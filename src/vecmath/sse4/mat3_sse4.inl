@@ -1,5 +1,5 @@
 #pragma once
-#define VECMATH_FLOAT
+#define VECMATH_SSE4
 #include "../mat3.h"
 
 namespace styx {
