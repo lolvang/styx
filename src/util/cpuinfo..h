@@ -1,0 +1,178 @@
+#pragma once
+#include <cstdio>
+#include <intrin.h>
+
+#define cpuid( info, x ) __cpuidex( info, x, 0 )
+
+
+struct cpuinfo {
+  //  Misc.
+  bool MMX;
+  bool x64;
+  bool ABM; // Advanced Bit Manipulation
+  bool RDRAND;
+  bool BMI1;
+  bool BMI2;
+  bool ADX;
+  bool PREFETCHWT1;
+
+  //  SIMD: 128-bit
+  bool SSE;
+  bool SSE2;
+  bool SSE3;
+  bool SSSE3;
+  bool SSE41;
+  bool SSE42;
+  bool SSE4a;
+  bool AES;
+  bool SHA;
+
+  //  SIMD: 256-bit
+  bool AVX;
+  bool XOP;
+  bool FMA3;
+  bool FMA4;
+  bool AVX2;
+
+  //  SIMD: 512-bit
+  bool AVX512F;    //  AVX512 Foundation
+  bool AVX512CD;   //  AVX512 Conflict Detection
+  bool AVX512PF;   //  AVX512 Prefetch
+  bool AVX512ER;   //  AVX512 Exponential + Reciprocal
+  bool AVX512VL;   //  AVX512 Vector Length Extensions
+  bool AVX512BW;   //  AVX512 Byte + Word
+  bool AVX512DQ;   //  AVX512 Doubleword + Quadword
+  bool AVX512IFMA; //  AVX512 Integer 52-bit Fused Multiply-Add
+  bool AVX512VBMI; //  AVX512 Vector Byte Manipulation Instructions
+
+
+  cpuinfo() {
+    int info[4];
+    cpuid( info, 0 );
+    int nIds = info[0];
+
+    cpuid( info, 0x80000000 );
+    unsigned nExIds = info[0];
+
+    //  Detect Features
+    if( nIds >= 0x00000001 ) {
+      cpuid( info, 0x00000001 );
+      MMX = ( info[3] & ( (int)1 << 23 ) ) != 0;
+      SSE = ( info[3] & ( (int)1 << 25 ) ) != 0;
+      SSE2 = ( info[3] & ( (int)1 << 26 ) ) != 0;
+      SSE3 = ( info[2] & ( (int)1 << 0 ) ) != 0;
+
+      SSSE3 = ( info[2] & ( (int)1 << 9 ) ) != 0;
+      SSE41 = ( info[2] & ( (int)1 << 19 ) ) != 0;
+      SSE42 = ( info[2] & ( (int)1 << 20 ) ) != 0;
+      AES = ( info[2] & ( (int)1 << 25 ) ) != 0;
+
+      AVX = ( info[2] & ( (int)1 << 28 ) ) != 0;
+      FMA3 = ( info[2] & ( (int)1 << 12 ) ) != 0;
+
+      RDRAND = ( info[2] & ( (int)1 << 30 ) ) != 0;
+    }
+    if( nIds >= 0x00000007 ) {
+      cpuid( info, 0x00000007 );
+      AVX2 = ( info[1] & ( (int)1 << 5 ) ) != 0;
+
+      BMI1 = ( info[1] & ( (int)1 << 3 ) ) != 0;
+      BMI2 = ( info[1] & ( (int)1 << 8 ) ) != 0;
+      ADX = ( info[1] & ( (int)1 << 19 ) ) != 0;
+      SHA = ( info[1] & ( (int)1 << 29 ) ) != 0;
+      PREFETCHWT1 = ( info[2] & ( (int)1 << 0 ) ) != 0;
+
+      AVX512F = ( info[1] & ( (int)1 << 16 ) ) != 0;
+      AVX512CD = ( info[1] & ( (int)1 << 28 ) ) != 0;
+      AVX512PF = ( info[1] & ( (int)1 << 26 ) ) != 0;
+      AVX512ER = ( info[1] & ( (int)1 << 27 ) ) != 0;
+      AVX512VL = ( info[1] & ( (int)1 << 31 ) ) != 0;
+      AVX512BW = ( info[1] & ( (int)1 << 30 ) ) != 0;
+      AVX512DQ = ( info[1] & ( (int)1 << 17 ) ) != 0;
+      AVX512IFMA = ( info[1] & ( (int)1 << 21 ) ) != 0;
+      AVX512VBMI = ( info[2] & ( (int)1 << 1 ) ) != 0;
+    }
+    if( nExIds >= 0x80000001 ) {
+      cpuid( info, 0x80000001 );
+      x64 = ( info[3] & ( (int)1 << 29 ) ) != 0;
+      ABM = ( info[2] & ( (int)1 << 5 ) ) != 0;
+      SSE4a = ( info[2] & ( (int)1 << 6 ) ) != 0;
+      FMA4 = ( info[2] & ( (int)1 << 16 ) ) != 0;
+      XOP = ( info[2] & ( (int)1 << 11 ) ) != 0;
+    }
+    bool avx_256_sup = false;
+    bool avx_512_sup = false;
+
+    // Checking for AVX requires 3 things:
+    // 1) CPUID indicates that the OS uses XSAVE and XRSTORE
+    //     instructions (allowing saving YMM registers on context
+    //     switch)
+    // 2) CPUID indicates support for AVX
+    // 3) XGETBV indicates the AVX registers will be saved and
+    //     restored on context switch
+    //
+    // Note that XGETBV is only available on 686 or later CPUs, so
+    // the instruction needs to be conditionally run.
+    int cpuInfo[4];
+    cpuid( cpuInfo, 1 );
+    bool osUsesXSAVE_XRSTORE = cpuInfo[2] & ( 1 << 27 ) || false;
+    if( osUsesXSAVE_XRSTORE ) {
+      // Check if the OS will save the YMM registers
+      unsigned long long xcrFeatureMask = _xgetbv( _XCR_XFEATURE_ENABLED_MASK );
+      avx_256_sup = ( xcrFeatureMask & 0x6 ) || false;
+      avx_512_sup = ( xcrFeatureMask & 0xe6 ) || false;
+    }
+    AVX = AVX && avx_256_sup;
+    AVX2 = AVX2 && avx_256_sup;
+
+    AVX512F = AVX512F && avx_512_sup;
+    AVX512CD = AVX512CD && avx_512_sup;
+    AVX512PF = AVX512PF && avx_512_sup;
+    AVX512ER = AVX512ER && avx_512_sup;
+    AVX512VL = AVX512VL && avx_512_sup;
+    AVX512BW = AVX512BW && avx_512_sup;
+    AVX512DQ = AVX512DQ && avx_512_sup;
+    AVX512IFMA = AVX512IFMA && avx_512_sup;
+    AVX512VBMI = AVX512VBMI && avx_512_sup;
+  }
+
+  void print_support() const {
+    printf( "MMX          = %s\n", MMX ? "true" : "false" );
+    printf( "x64          = %s\n", x64 ? "true" : "false" );
+    printf( "ABM          = %s\n", ABM ? "true" : "false" );
+    printf( "RDRAND       = %s\n", RDRAND ? "true" : "false" );
+    printf( "BMI1         = %s\n", BMI1 ? "true" : "false" );
+    printf( "BMI2         = %s\n", BMI2 ? "true" : "false" );
+    printf( "ADX          = %s\n", ADX ? "true" : "false" );
+    printf( "PREFETCHWT1  = %s\n", PREFETCHWT1 ? "true" : "false" );
+
+    printf( "\nSIMD: 128-bit operations:\n" );
+    printf( "SSE          = %s\n", SSE ? "true" : "false" );
+    printf( "SSE2         = %s\n", SSE2 ? "true" : "false" );
+    printf( "SSE3         = %s\n", SSE3 ? "true" : "false" );
+    printf( "SSSE3        = %s\n", SSSE3 ? "true" : "false" );
+    printf( "SSE41        = %s\n", SSE41 ? "true" : "false" );
+    printf( "SSE42        = %s\n", SSE42 ? "true" : "false" );
+    printf( "SSE4a        = %s\n", SSE4a ? "true" : "false" );
+    printf( "AES          = %s\n", AES ? "true" : "false" );
+    printf( "SHA          = %s\n", SHA ? "true" : "false" );
+
+    printf( "\nSIMD: 256-bit operations:\n" );
+    printf( "AVX          = %s\n", AVX ? "true" : "false" );
+    printf( "XOP          = %s\n", XOP ? "true" : "false" );
+    printf( "FMA3         = %s\n", FMA3 ? "true" : "false" );
+    printf( "FMA4         = %s\n", FMA4 ? "true" : "false" );
+    printf( "AVX2         = %s\n", AVX2 ? "true" : "false" );
+
+    printf( "\nSIMD: 512-bit operations:\n" );
+    printf( "AVX512F      = %s\n", AVX512F ? "true" : "false" );
+    printf( "AVX512CD     = %s\n", AVX512CD ? "true" : "false" );
+    printf( "AVX512PF     = %s\n", AVX512PF ? "true" : "false" );
+    printf( "AVX512ER     = %s\n", AVX512ER ? "true" : "false" );
+    printf( "AVX512VL     = %s\n", AVX512VL ? "true" : "false" );
+    printf( "AVX512BW     = %s\n", AVX512BW ? "true" : "false" );
+    printf( "AVX512DQ     = %s\n", AVX512DQ ? "true" : "false" );
+    printf( "AVX512IFMA   = %s\n", AVX512IFMA ? "true" : "false" );
+    printf( "AVX512VBMI   = %s\n", AVX512VBMI ? "true" : "false" );
+  }
+};

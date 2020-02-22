@@ -1,0 +1,140 @@
+#pragma once
+#include "../../src/math.h"
+#include "../../src/util/random.h"
+#include "../../src/vecmath/vecmath.h"
+#include "../catch.hpp"
+
+namespace styx {
+  namespace mat2_test {
+    TEST_CASE( "mat2_create_access" ) {
+      using vecmath::mat2;
+      using vecmath::vec2;
+      mat2 m0( 1, 2, 6, 7 );
+      mat2 m1( vec2( 1, 2 ), vec2( 6, 7 ) );
+      mat2 m2( m0( 0 ).to128(), m0( 1 ).to128() );
+      mat2 m3( m0( 0 ).to256d(), m0( 1 ).to256d() );
+      CHECK( m0 == m1 );
+      CHECK( m1 == m2 );
+      CHECK( m0 == m3 );
+      CHECK( m0( 0 ) == vec2( 1, 2 ) );
+      CHECK( m0( 1 ) == vec2( 6, 7 ) );
+      CHECK( m0( 0, 0 ) == 1 );
+      CHECK( m0( 0, 1 ) == 2 );
+      CHECK( m0( 1, 0 ) == 6 );
+      CHECK( m0( 1, 1 ) == 7 );
+      mat2 m4( 77 );
+      CHECK( m4( 0 ) == vec2( 77, 77 ) );
+      CHECK( m4( 1 ) == vec2( 77, 77 ) );
+      m4( 0 ) = vec2( 1, 2 );
+      CHECK( m4( 0 ) == vec2( 1, 2 ) );
+      m4( 0, 1 ) = 13.3;
+      CHECK( m4( 0, 1 ) == 13.3 );
+    }
+
+    TEST_CASE( "mat2_operators" ) {
+      using vecmath::mat2;
+      using vecmath::vec2;
+      vec2 r0( 1, 2 );
+      vec2 r1( 5, 6 );
+      vec2 r2( 9, 10 );
+      vec2 r3( 13, 14 );
+      mat2 A  = mat2( r0, r1 );
+      mat2 AT = transpose( A );
+      mat2 B  = mat2( r3, r2 );
+      mat2 BT = transpose( B );
+      mat2 I  = mat2::identity();
+      CHECK( ( A + B )( 0 ) == r0 + r3 );
+      CHECK( ( A + B )( 1 ) == r1 + r2 );
+      CHECK( ( A - B )( 0 ) == r0 - r3 );
+      CHECK( ( A - B )( 1 ) == r1 - r2 );
+      for( int i = 0; i < 2; ++i ) {
+        for( int j = 0; j < 2; ++j ) {
+          CHECK( ( A * B )( i, j ) == dot( A( i ), BT( j ) ) );
+        }
+      }
+      CHECK( ( A * I ) == A );
+      CHECK( A == ( I * A ) );
+      CHECK( ( A / 2 )( 0, 0 ) == 0.5 );
+      CHECK( ( A / 2 )( 0 ) == ( r0 / 2 ) );
+      CHECK( ( A / 2 )( 1 ) == ( r1 / 2 ) );
+      CHECK( ( A * 2 )( 0, 0 ) == 2 );
+      CHECK( ( A * 2.0 )( 0 ) == ( r0 * 2.0 ) );
+      CHECK( ( A * 2.0 )( 1 ) == ( r1 * 2.0 ) );
+      CHECK( ( 4 * A )( 0, 0 ) == 4 );
+      CHECK( ( 4 * A )( 0 ) == ( 4 * r0 ) );
+      CHECK( ( 4 * A )( 1 ) == ( 4 * r1 ) );
+      CHECK( ( A * r0 ).x == dot( A( 0 ), r0 ) );
+      CHECK( ( A * r0 ).y == dot( A( 1 ), r0 ) );
+      CHECK( ( r1 * B ).x == dot( BT( 0 ), r1 ) );
+      CHECK( ( r1 * B ).y == dot( BT( 1 ), r1 ) );
+    }
+
+    TEST_CASE( "mat2 mutators" ) {
+      using vecmath::mat2;
+      using vecmath::vec2;
+      vec2 r0( 1, 2 );
+      vec2 r1( 5, 6 );
+      vec2 r2( 9, 10 );
+      vec2 r3( 13, 14 );
+      mat2 A  = mat2( r0, r1 );
+      mat2 AT = transpose( A );
+      mat2 B  = mat2( r3, r2 );
+      mat2 BT = transpose( B );
+      mat2 I  = mat2::identity();
+      mat2 T  = A;
+      CHECK( T == A );
+      T += B;
+      CHECK( T == A + B );
+      T = A;
+      T -= B;
+      CHECK( T == A - B );
+      T = A;
+      T *= B;
+      CHECK( T == A * B );
+      T = A;
+      T *= 4;
+      CHECK( T == A * 4.0 );
+      T = A;
+      T /= 2;
+      CHECK( T == A / 2 );
+    }
+
+    TEST_CASE( "mat2 functions" ) {
+      using vecmath::mat2;
+      using vecmath::vec2;
+      vec2 r0( 1, 4 );
+      vec2 r1( 2, 1 );
+      mat2 A( r0, r1 );
+      CHECK( determinant( A ) == -7 );
+      vec2 v0( 3, 5 );
+      vec2 v1( 1, 4 );
+      mat2 B( v0, v1 );
+      CHECK( determinant( B ) == 7 );
+      vec2 c0( 1, 3 );
+      vec2 c1( 5, 15 );
+      mat2 C( c0, c1 );
+      CHECK( determinant( C ) == 0 );
+      mat2 invC = inverse( C );
+      for( int i = 0; i < 2; ++i ) {
+        for( int j = 0; j < 2; ++j ) {
+          CHECK( isfinite( invC( i, j ) ) == false );
+        }
+      }
+      mat2 invA = inverse( A );
+      mat2 invB = inverse( B );
+      vec2 x    = A * v0;
+      CHECK( close( invA * x, v0 ) );
+      if( !close( invA * x, v0 ) ) {
+        CHECK( invA * x == v0 ); // add extra check if fail to show expansion
+      }
+      vec2 y = B * r1;
+      CHECK( close( invB * y, r1 ) );
+      if( !close( invB * y, r1 ) ) {
+        CHECK( invB * y == r1 ); // add extra check if fail to show expansion
+      }
+      mat2 X = per_elem_mul( A, B );
+      CHECK( X( 0 ) == vec2( 3, 20 ) );
+      CHECK( X( 1 ) == vec2( 2, 4 ) );
+    }
+  } // namespace mat2_test
+} // namespace styx

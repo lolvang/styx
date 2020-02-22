@@ -1,0 +1,100 @@
+#pragma once
+#include "../src/geometric/geometric.h"
+#include "../src/math.h"
+#include "../src/util/random.h"
+#include "../src/vecmath/vecmath.h"
+#include "catch.hpp"
+
+
+namespace styx {
+  namespace math_test {
+
+    TEST_CASE( "barycentric coordinates" ) {
+      using geometric::barycentric;
+      using util::frand;
+      using vecmath::vec3;
+      vec3 a( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
+      vec3 b( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
+      vec3 c( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
+      vec3 p( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
+      vec3 bary = barycentric( p, a, b, c );
+      vec3 p2   = ( bary.x * a + bary.y * b + bary.z * c );
+      CHECK( len( p - p2 ) < fp64( 0.0005 ) );
+    }
+
+    TEST_CASE( "fp_exponent and error" ) {
+      using math::reps;
+
+      fp32 f  = 878236623.0923827f;
+      fp64 d  = 878236623.0923827;
+      fp32 f2 = 878236623.0923827e-43f;
+      fp64 d2 = 878236623.0923827e-43;
+      // printf("reps=%e in the visinity of fp32(%e)\n", reps(f), f);
+      // printf("reps=%e in the visinity of fp64(%e)\n", reps(d), d);
+      // printf("reps=%e in the visinity of fp32(%e)\n", reps(f2), f2);
+      // printf("reps=%e in the visinity of fp64(%e)\n", reps(d2), d2);
+      CHECK( reps( f ) > reps( d ) );
+      CHECK( reps( f2 ) > reps( d2 ) );
+      CHECK( reps( d2 ) < reps( d ) );
+      CHECK( reps( f2 ) < reps( f ) );
+    }
+
+    TEST_CASE( "fp_bit_manipulation_sign" ) {
+      uint64 o  = 0x3ff0000000000000;
+      uint32 of = 0x3f800000;
+      uint64 a  = 0xa000000000000000;
+      uint32 af = 0xa0000000;
+
+      double d1   = util::frand( -82667819282892.0, 82667819282892.0 );
+      double d2   = -d1;
+      float  f1   = float( d1 );
+      float  f2   = float( d2 );
+      uint64 uid1 = *(uint64*)&d1, uid2 = *(uint64*)&d2;
+      uint32 uif1 = *(uint32*)&f1, uif2 = *(uint32*)&f2;
+      uid1       = ( uid1 & a ) | o;
+      uid2       = ( uid2 & a ) | o;
+      uif1       = ( uif1 & af ) | of;
+      uif2       = ( uif2 & af ) | of;
+      double ds1 = *(double*)&uid1;
+      double ds2 = *(double*)&uid2;
+      float  fs1 = *(float*)&uif1;
+      float  fs2 = *(float*)&uif2;
+      CHECK( math::sgn( d1 ) == ds1 );
+      CHECK( math::sgn( d2 ) == ds2 );
+      CHECK( math::sgn( f1 ) == fs1 );
+      CHECK( math::sgn( f2 ) == fs2 );
+    }
+
+    TEST_CASE( "sse_bit_mask_sign" ) {
+      __m128 a = { float( util::frand( -82667819.0, 8266781.0 ) ),
+                   float( util::frand( -82667819.0, 8266781.0 ) ),
+                   float( util::frand( -82667819.0, 8266781.0 ) ),
+                   float( util::frand( -82667819.0, 8266781.0 ) ) };
+      __m128 s = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
+      __m128 o = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
+      __m128 b = _mm_and_ps( a, s );
+      __m128 c = _mm_or_ps( b, o );
+      CHECK( math::sgn( a.m128_f32[0] ) == c.m128_f32[0] );
+      CHECK( math::sgn( a.m128_f32[1] ) == c.m128_f32[1] );
+      CHECK( math::sgn( a.m128_f32[2] ) == c.m128_f32[2] );
+      CHECK( math::sgn( a.m128_f32[3] ) == c.m128_f32[3] );
+    }
+
+    TEST_CASE( "avx_bit_mask_sign" ) {
+      __m256d a = {
+        util::frand( -82667819282892.0, 82667819282892.0 ),
+        util::frand( -82667819282892.0, 82667819282892.0 ),
+        util::frand( -82667819282892.0, 82667819282892.0 ),
+        util::frand( -82667819282892.0, 82667819282892.0 ),
+      };
+      __m256d s = _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 );
+      __m256d o = _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 );
+      __m256d b = _mm256_and_pd( a, s );
+      __m256d c = _mm256_or_pd( b, o );
+      CHECK( math::sgn( a.m256d_f64[0] ) == c.m256d_f64[0] );
+      CHECK( math::sgn( a.m256d_f64[1] ) == c.m256d_f64[1] );
+      CHECK( math::sgn( a.m256d_f64[2] ) == c.m256d_f64[2] );
+      CHECK( math::sgn( a.m256d_f64[3] ) == c.m256d_f64[3] );
+    }
+  } // namespace math_test
+} // namespace styx
