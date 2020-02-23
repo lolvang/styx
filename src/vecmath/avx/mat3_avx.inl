@@ -1,7 +1,7 @@
 #pragma once
 #define VECMATH_AVX
 #include "../mat3.h"
-
+// TODO: whole file uses fp64 implementation, implement avx version
 namespace styx {
   namespace vecmath {
     using math::close;

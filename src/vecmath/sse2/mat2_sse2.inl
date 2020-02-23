@@ -1,7 +1,7 @@
 #pragma once
 #define VECMATH_SSE2
 #include "../mat2f.h"
-
+// TODO: whole file uses fp32 implementation, implement sse2 version
 namespace styx {
   namespace vecmath {
     using math::close;
