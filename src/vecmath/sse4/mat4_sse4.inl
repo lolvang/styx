@@ -40,16 +40,16 @@ namespace styx {
     }
 
     // clang-format off
-  inline mat4f::mat4f( const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3 ) {
-    _r[0].x = (fp32)r0.m256d_f64[0]; _r[0].y = (fp32)r0.m256d_f64[1]; 
-    _r[0].z = (fp32)r0.m256d_f64[2]; _r[0].w = (fp32)r0.m256d_f64[3];
-    _r[1].x = (fp32)r1.m256d_f64[0]; _r[1].y = (fp32)r1.m256d_f64[1]; 
-    _r[1].z = (fp32)r1.m256d_f64[2]; _r[1].w = (fp32)r1.m256d_f64[3];
-    _r[2].x = (fp32)r2.m256d_f64[0]; _r[2].y = (fp32)r2.m256d_f64[1]; 
-    _r[2].z = (fp32)r2.m256d_f64[2]; _r[2].w = (fp32)r2.m256d_f64[3];
-    _r[3].x = (fp32)r3.m256d_f64[0]; _r[3].y = (fp32)r3.m256d_f64[1]; 
-    _r[3].z = (fp32)r3.m256d_f64[2]; _r[3].w = (fp32)r3.m256d_f64[3];
-  }
+    inline mat4f::mat4f( const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3 ) {
+      _r[0].x = (fp32)r0.m256d_f64[0]; _r[0].y = (fp32)r0.m256d_f64[1];
+      _r[0].z = (fp32)r0.m256d_f64[2]; _r[0].w = (fp32)r0.m256d_f64[3];
+      _r[1].x = (fp32)r1.m256d_f64[0]; _r[1].y = (fp32)r1.m256d_f64[1];
+      _r[1].z = (fp32)r1.m256d_f64[2]; _r[1].w = (fp32)r1.m256d_f64[3];
+      _r[2].x = (fp32)r2.m256d_f64[0]; _r[2].y = (fp32)r2.m256d_f64[1];
+      _r[2].z = (fp32)r2.m256d_f64[2]; _r[2].w = (fp32)r2.m256d_f64[3];
+      _r[3].x = (fp32)r3.m256d_f64[0]; _r[3].y = (fp32)r3.m256d_f64[1];
+      _r[3].z = (fp32)r3.m256d_f64[2]; _r[3].w = (fp32)r3.m256d_f64[3];
+    }
     // clang-format on
 
     inline mat4f &mat4f::operator=( const mat4f &o ) {
@@ -61,21 +61,21 @@ namespace styx {
     }
 
     // clang-format off
-  inline mat4f & mat4f::operator+=(const mat4f &o) {
-    _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z; _r[0].w += o._r[0].w;
-    _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z; _r[1].w += o._r[1].w;
-    _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z; _r[2].w += o._r[2].w;
-    _r[3].x += o._r[3].x; _r[3].y += o._r[3].y; _r[3].z += o._r[3].z; _r[3].w += o._r[3].w;
-    return *this;
-  }
+    inline mat4f & mat4f::operator+=(const mat4f &o) {
+      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z; _r[0].w += o._r[0].w;
+      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z; _r[1].w += o._r[1].w;
+      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z; _r[2].w += o._r[2].w;
+      _r[3].x += o._r[3].x; _r[3].y += o._r[3].y; _r[3].z += o._r[3].z; _r[3].w += o._r[3].w;
+      return *this;
+    }
 
-  inline mat4f & mat4f::operator-=(const mat4f &o) {
-    _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z; _r[0].w -= o._r[0].w;
-    _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z; _r[1].w -= o._r[1].w;
-    _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z; _r[2].w -= o._r[2].w;
-    _r[3].x -= o._r[3].x; _r[3].y -= o._r[3].y; _r[3].z -= o._r[3].z; _r[3].w -= o._r[3].w;
-    return *this;
-  }
+    inline mat4f & mat4f::operator-=(const mat4f &o) {
+      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z; _r[0].w -= o._r[0].w;
+      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z; _r[1].w -= o._r[1].w;
+      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z; _r[2].w -= o._r[2].w;
+      _r[3].x -= o._r[3].x; _r[3].y -= o._r[3].y; _r[3].z -= o._r[3].z; _r[3].w -= o._r[3].w;
+      return *this;
+    }
     // clang-format on
 
     inline mat4f &mat4f::operator*=( const mat4f &o ) {
@@ -91,22 +91,22 @@ namespace styx {
     }
 
     // clang-format off
-  inline mat4f & mat4f::operator*=(fp32 o) {
-    _r[0].x *= o; _r[0].y *= o; _r[0].z *= o; _r[0].w *= o;
-    _r[1].x *= o; _r[1].y *= o; _r[1].z *= o; _r[1].w *= o;
-    _r[2].x *= o; _r[2].y *= o; _r[2].z *= o; _r[2].w *= o;
-    _r[3].x *= o; _r[3].y *= o; _r[3].z *= o; _r[3].w *= o;
-    return *this;
-  }
+    inline mat4f & mat4f::operator*=(fp32 o) {
+      _r[0].x *= o; _r[0].y *= o; _r[0].z *= o; _r[0].w *= o;
+      _r[1].x *= o; _r[1].y *= o; _r[1].z *= o; _r[1].w *= o;
+      _r[2].x *= o; _r[2].y *= o; _r[2].z *= o; _r[2].w *= o;
+      _r[3].x *= o; _r[3].y *= o; _r[3].z *= o; _r[3].w *= o;
+      return *this;
+    }
 
-  inline mat4f & mat4f::operator/=(fp32 o) {
-    fp32 n = 1/o;
-    _r[0].x *= n; _r[0].y *= n; _r[0].z *= n; _r[0].w *= n;
-    _r[1].x *= n; _r[1].y *= n; _r[1].z *= n; _r[1].w *= n;
-    _r[2].x *= n; _r[2].y *= n; _r[2].z *= n; _r[2].w *= n;
-    _r[3].x *= n; _r[3].y *= n; _r[3].z *= n; _r[3].w *= n;
-    return *this;
-  }
+    inline mat4f & mat4f::operator/=(fp32 o) {
+      fp32 n = 1/o;
+      _r[0].x *= n; _r[0].y *= n; _r[0].z *= n; _r[0].w *= n;
+      _r[1].x *= n; _r[1].y *= n; _r[1].z *= n; _r[1].w *= n;
+      _r[2].x *= n; _r[2].y *= n; _r[2].z *= n; _r[2].w *= n;
+      _r[3].x *= n; _r[3].y *= n; _r[3].z *= n; _r[3].w *= n;
+      return *this;
+    }
     // clang-format on
 
     inline vec4f &mat4f::operator()( uint32 n ) { return *( (vec4f *)&_r[n] ); }
@@ -150,7 +150,6 @@ namespace styx {
              close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
              close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
     }
-
 
     inline mat4f operator-( const mat4f &m ) {
       mat4f r;

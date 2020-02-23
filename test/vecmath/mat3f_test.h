@@ -38,7 +38,6 @@ namespace styx {
       CHECK( m4( 2, 1 ) == 13.3f );
     }
 
-
     TEST_CASE( "mat3f_operators" ) {
       using vecmath::mat3f;
       using vecmath::vec3f;

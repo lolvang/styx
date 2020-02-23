@@ -4,17 +4,12 @@
 #include "../src/vecmath/vecmath.h"
 #include "catch.hpp"
 
-
 namespace styx {
   namespace vec2_test {
     TEST_CASE( "vec2_to_from_128_256" ) {
       using vecmath::vec2;
-      /*
-      cast values to fp32 so that we know they can bestored exactly in
-      both single and double precision
-      */
-      fp64 sa = fp64( fp32( 1.2736392 ) ), sb = fp64( fp32( 2.4937838 ) ),
-           sc = fp64( fp32( 3.6029289 ) ), sd = fp64( fp32( 4.8893727 ) );
+      fp64 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+           sd = fp32( 4.8893727 );
       vec2 a( sa, sb );
       CHECK( vec2( a.to256d() ) == a );
       CHECK( vec2( a.to256d() ).x == sa );
@@ -26,8 +21,8 @@ namespace styx {
 
     TEST_CASE( "vec2_get_set" ) {
       using vecmath::vec2;
-      fp64 sa = fp64( fp32( 1.2736392 ) ), sb = fp64( fp32( 2.4937838 ) ),
-           sc = fp64( fp32( 3.6029289 ) ), sd = fp64( fp32( 4.8893727 ) );
+      fp64 sa = fp64( 1.2736392 ), sb = fp64( 2.4937838 ), sc = fp64( 3.6029289 ),
+           sd = fp64( 4.8893727 );
       vec2 a( sa, sb );
       CHECK( a.x == sa );
       CHECK( a.y == sb );

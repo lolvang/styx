@@ -94,7 +94,7 @@ namespace styx {
       _r[3].x *= o; _r[3].y *= o; _r[3].z *= o; _r[3].w *= o;
       return *this;
     }
-    
+
     inline mat4f & mat4f::operator/=(fp32 o) {
       fp32 n = 1/o;
       _r[0].x *= n; _r[0].y *= n; _r[0].z *= n; _r[0].w *= n;
@@ -146,7 +146,6 @@ namespace styx {
              close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
              close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
     }
-
 
     inline mat4f operator-( const mat4f &m ) {
       mat4f r;
@@ -350,6 +349,5 @@ namespace styx {
       }
       return r;
     }
-
   } // namespace vecmath
 } // namespace styx

@@ -65,7 +65,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128  vec3::to128() const { return _mm256_cvtpd_ps( s ); }
     inline __m256d vec3::to256d() const { return s; }
 
@@ -145,7 +144,6 @@ namespace styx {
       );
       return vec3( _mm256_permute4x64_pd( result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
     }
-
 
     inline fp64 len( const vec3 &a ) {
       __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]

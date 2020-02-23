@@ -88,7 +88,6 @@ namespace styx {
       return vec2( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
     }
 
-
     inline vec2 operator+( const vec2 &a, const vec2 &b ) {
       return vec2( _mm256_add_pd( a.s, b.s ) );
     }

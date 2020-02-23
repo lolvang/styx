@@ -147,7 +147,6 @@ namespace styx {
       return vec3( ret.m256d_f64[1], ret.m256d_f64[2], ret.m256d_f64[0] );
     }
 
-
     inline fp64 len( const vec3 &a ) {
       __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
       __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]

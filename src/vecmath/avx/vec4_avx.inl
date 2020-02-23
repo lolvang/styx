@@ -62,7 +62,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128  vec4::to128() const { return _mm256_cvtpd_ps( s ); }
     inline __m256d vec4::to256d() const { return s; }
 
@@ -85,7 +84,6 @@ namespace styx {
     inline vec4 operator-( const vec4 &v ) {
       return vec4( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
     }
-
 
     inline vec4 operator+( const vec4 &a, const vec4 &b ) {
       return vec4( _mm256_add_pd( a.s, b.s ) );
@@ -134,7 +132,6 @@ namespace styx {
       t          = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
       return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
     }
-
 
     inline fp64 len( const vec4 &a ) {
       __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]

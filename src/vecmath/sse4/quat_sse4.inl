@@ -39,7 +39,6 @@ namespace styx {
       r = (fp32)d.m256d_f64[3];
     }
 
-
     inline quatf &quatf::operator=( const quatf &o ) {
       i = o.i;
       j = o.j;
@@ -105,7 +104,6 @@ namespace styx {
       r /= o;
       return *this;
     }
-
 
     inline __m128  quatf::to128() const { return s; }
     inline __m256d quatf::to256d() const {

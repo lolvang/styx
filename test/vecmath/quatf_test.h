@@ -11,12 +11,8 @@ namespace styx {
   namespace quatf_test {
     TEST_CASE( "quatf_to_from_128_256" ) {
       using vecmath::quatf;
-      /*
-      cast values to fp32 so that we know they can bestored exactly in
-      both single and double precision
-      */
-      fp32 sa = fp32( fp32( 1.2736392 ) ), sb = fp32( fp32( 2.4937838 ) ),
-           sc = fp32( fp32( 3.6029289 ) ), sd = fp32( fp32( 4.8893727 ) );
+      fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+           sd = fp32( 4.8893727 );
       quatf a( sa, sb, sc, sd );
       CHECK( quatf( a.to256d() ) == a );
       CHECK( quatf( a.to256d() ).i == sa );
@@ -95,7 +91,6 @@ namespace styx {
                 ( b.r * a.k + b.i * a.j - b.j * a.i + b.k * a.r ),
                 ( b.r * a.r - b.i * a.i - b.j * a.j - b.k * a.k ) );
 
-
       CHECK( a * b == ab );
       CHECK( b * a == ba );
       CHECK( a * b != b * a );
@@ -124,7 +119,6 @@ namespace styx {
       CHECK( math::sgn( r( 2 ) ) == sr( 2 ) );
       CHECK( math::sgn( r( 3 ) ) == sr( 3 ) );
     }
-
 
     TEST_CASE( "quatf_asignment_test" ) {
       using vecmath::quatf;

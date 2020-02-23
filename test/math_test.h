@@ -5,7 +5,6 @@
 #include "../src/vecmath/vecmath.h"
 #include "catch.hpp"
 
-
 namespace styx {
   namespace math_test {
 
@@ -24,7 +23,6 @@ namespace styx {
 
     TEST_CASE( "fp_exponent and error" ) {
       using math::reps;
-
       fp32 f  = 878236623.0923827f;
       fp64 d  = 878236623.0923827;
       fp32 f2 = 878236623.0923827e-43f;

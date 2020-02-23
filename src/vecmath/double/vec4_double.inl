@@ -109,7 +109,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128 vec4::to128() const {
       __m128 ret;
       ret.m128_f32[0] = (float)x;
@@ -143,7 +142,6 @@ namespace styx {
       return r;
     }
 
-
     inline vec4 operator+( const vec4 &a, const vec4 &b ) {
       vec4 r;
       r.x = a.x + b.x;
@@ -169,7 +167,6 @@ namespace styx {
       r.w = s + v.w;
       return r;
     }
-
 
     inline vec4 operator-( const vec4 &a, const vec4 &b ) {
       vec4 r;
@@ -197,7 +194,6 @@ namespace styx {
       return r;
     }
 
-
     inline vec4 operator*( const vec4 &a, const vec4 &b ) {
       vec4 r;
       r.x = a.x * b.x;
@@ -223,7 +219,6 @@ namespace styx {
       r.w = s * v.w;
       return r;
     }
-
 
     inline vec4 operator/( const vec4 &a, const vec4 &b ) {
       vec4 r;
@@ -253,7 +248,6 @@ namespace styx {
     inline fp64 dot( const vec4 &a, const vec4 &b ) {
       return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
     }
-
 
     inline fp64 len( const vec4 &a ) {
       return sqrt( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w );

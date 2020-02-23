@@ -74,7 +74,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128  vec2f::to128() const { return s; }
     inline __m256d vec2f::to256d() const {
       __m256d ret;
@@ -147,7 +146,6 @@ namespace styx {
     inline vec2f operator/( const fp32 s, const vec2f &v ) {
       return vec2f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( s ), vec2f_mask ), v.s ) );
     }
-
 
     inline fp32 dot( const vec2f &a, const vec2f &b ) {
       __m128 tmp  = _mm_mul_ps( a.s, b.s );

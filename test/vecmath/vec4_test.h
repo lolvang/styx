@@ -4,17 +4,12 @@
 #include "../../src/vecmath/vecmath.h"
 #include "../catch.hpp"
 
-
 namespace styx {
   namespace vec4_test {
     TEST_CASE( "vec4_to_from_128_256" ) {
       using vecmath::vec4;
-      /*
-      cast values to fp32 so that we know they can bestored exactly in
-      both single and double precision
-      */
-      fp64 sa = fp64( fp32( 1.2736392 ) ), sb = fp64( fp32( 2.4937838 ) ),
-           sc = fp64( fp32( 3.6029289 ) ), sd = fp64( fp32( 4.8893727 ) );
+      fp64 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+           sd = fp32( 4.8893727 );
       vec4 a( sa, sb, sc, sd );
       CHECK( vec4( a.to256d() ) == a );
       CHECK( vec4( a.to256d() ).x == sa );
@@ -30,8 +25,8 @@ namespace styx {
 
     TEST_CASE( "vec4_get_set" ) {
       using vecmath::vec4;
-      fp64 sa = fp64( fp32( 1.2736392 ) ), sb = fp64( fp32( 2.4937838 ) ),
-           sc = fp64( fp32( 3.6029289 ) ), sd = fp64( fp32( 4.8893727 ) );
+      fp64 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+           sd = fp32( 4.8893727 );
       vec4 a( sa, sb, sc, sd );
       CHECK( a.x == sa );
       CHECK( a.y == sb );
@@ -131,7 +126,6 @@ namespace styx {
       c = a;
       c /= s2;
       CHECK( a / s2 == c );
-
       c = a;
       c += b;
       CHECK( a + b == c );

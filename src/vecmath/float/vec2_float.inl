@@ -99,7 +99,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128  vec2f::to128() const { return s; }
     inline __m256d vec2f::to256d() const {
       __m256d ret;
@@ -129,7 +128,6 @@ namespace styx {
       return ret;
     }
 
-
     inline vec2f operator+( const vec2f &a, const vec2f &b ) {
       vec2f r;
       r.x = a.x + b.x;
@@ -157,7 +155,6 @@ namespace styx {
       return ret;
     }
 
-
     inline vec2f operator-( const vec2f &a, const vec2f &b ) {
       vec2f ret;
       ret.x = a.x - b.x;
@@ -184,7 +181,6 @@ namespace styx {
       r.w = 0;
       return r;
     }
-
 
     inline vec2f operator*( const vec2f &a, const vec2f &b ) {
       vec2f r;

@@ -7,7 +7,6 @@
 #include "../src/util/types.h"
 #include <functional>
 
-
 namespace styx {
   namespace utils_test {
     struct foo {
@@ -41,9 +40,9 @@ namespace styx {
 
     TEST_CASE( "Timer class and global_tick give reasonable values", "[timer]" ) {
       auto x = timer::global_tick();
-      CHECK( timer::global_tick() > 0.0 );
+      CHECK( timer::global_tick() >= 0.0 );
       auto t = timer::Timer();
-      CHECK( t.tick() > 0.0 );
+      CHECK( t.tick() >= 0.0 );
     }
 
     TEST_CASE( "Integer and floating point types have the right size", "[types]" ) {
@@ -101,7 +100,6 @@ namespace styx {
         foo[i] = int64( i );
       }
     }
-
 
     TEST_CASE( "Lambda as function param test", "[types]" ) {
       auto   count = 5000U;

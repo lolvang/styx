@@ -27,18 +27,6 @@ namespace styx {
       __m256d to256d() const;
 
       fp64 operator()( uint32 n );
-
-      /*
-      fp64 x() const;
-      fp64 y() const;
-      fp64 z() const;
-      fp64 w() const;
-
-      void x( fp64 s );
-      void y( fp64 s );
-      void z( fp64 s );
-      void w( fp64 s );
-      */
     };
 
     // Comparison operators

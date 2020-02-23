@@ -1,7 +1,7 @@
 #pragma once
 #include "../util/types.h"
 #include <stdio.h>
-// define FEPS and DEPS as 2*machine_epsilon for binary32 and binary64
+// define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )
 #define DEPS ( fp64( 4 * 2.22e-16 ) )
 namespace styx {

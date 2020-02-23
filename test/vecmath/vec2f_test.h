@@ -4,15 +4,10 @@
 #include "../src/vecmath/vecmath.h"
 #include "catch.hpp"
 
-
 namespace styx {
   namespace vec2f_test {
     TEST_CASE( "vec2f_to_from_128_256" ) {
       using vecmath::vec2f;
-      /*
-      cast values to fp32 so that we know they can bestored exactly in
-      both single and double precision
-      */
       fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
            sd = fp32( 4.8893727 );
       vec2f a( sa, sb );

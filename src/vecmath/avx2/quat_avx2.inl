@@ -38,7 +38,6 @@ namespace styx {
     }
     inline quat::quat( const __m256d &d ) { s = d; }
 
-
     inline quat &quat::operator=( const quat &o ) {
       i = o.i;
       j = o.j;
@@ -104,7 +103,6 @@ namespace styx {
       r /= o;
       return *this;
     }
-
 
     inline __m128 quat::to128() const {
       __m128 ret;

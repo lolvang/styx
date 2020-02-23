@@ -4,17 +4,12 @@
 #include "../src/vecmath/vecmath.h"
 #include "catch.hpp"
 
-
 namespace styx {
   namespace vec3_test {
     TEST_CASE( "vec3_to_from_128_256" ) {
       using vecmath::vec3;
-      /*
-      cast values to fp32 so that we know they can bestored exactly in
-      both single and double precision
-      */
-      fp64 sa = fp64( fp32( 1.2736392 ) ), sb = fp64( fp32( 2.4937838 ) ),
-           sc = fp64( fp32( 3.6029289 ) ), sd = fp64( fp32( 4.8893727 ) );
+      fp64 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+           sd = fp32( 4.8893727 );
       vec3 a( sa, sb, sc );
       CHECK( vec3( a.to256d() ) == a );
       CHECK( vec3( a.to256d() ).x == sa );
@@ -28,8 +23,8 @@ namespace styx {
 
     TEST_CASE( "vec3_get_set" ) {
       using vecmath::vec3;
-      fp64 sa = fp64( fp32( 1.2736392 ) ), sb = fp64( fp32( 2.4937838 ) ),
-           sc = fp64( fp32( 3.6029289 ) ), sd = fp64( fp32( 4.8893727 ) );
+      fp64 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+           sd = fp32( 4.8893727 );
       vec3 a( sa, sb, sc );
       CHECK( a.x == sa );
       CHECK( a.y == sb );

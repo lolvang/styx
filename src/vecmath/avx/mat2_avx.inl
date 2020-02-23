@@ -9,20 +9,19 @@ namespace styx {
     inline mat2::mat2( fp64 s ){
       _r[0].x = s; _r[0].y = s; _r[0].z = 0; _r[0].w = 0;
       _r[1].x = s; _r[1].y = s; _r[1].z = 0; _r[1].w = 0;
-      
     }
 
     inline mat2::mat2(
       fp64 m00, fp64 m01,
-      fp64 m10, fp64 m11      
+      fp64 m10, fp64 m11
     ){
       _r[0].x = m00; _r[0].y = m01; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = 0; _r[1].w = 0;      
+      _r[1].x = m10; _r[1].y = m11; _r[1].z = 0; _r[1].w = 0;
     }
 
     inline mat2::mat2( const vec2 &r0, const vec2 &r1 ) {
       _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = 0; _r[1].w = 0;      
+      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = 0; _r[1].w = 0;
     }
     // clang-format on
 
@@ -54,14 +53,14 @@ namespace styx {
 
     // clang-format off
     inline mat2 &mat2::operator+=( const mat2 &o ) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y;  
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y;        
+      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y;
+      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y;
       return *this;
     }
 
     inline mat2 &mat2::operator-=( const mat2 &o ) {
       _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y;      
+      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y;
       return *this;
     }
     // clang-format on
@@ -84,11 +83,11 @@ namespace styx {
       _r[0].x *= o; _r[0].y *= o;
       _r[1].x *= o; _r[1].y *= o;
       return *this;
-    }    
+    }
 
     inline mat2 & mat2::operator/=(fp64 o) {
       _r[0].x /= o; _r[0].y /= o;
-      _r[1].x /= o; _r[1].y /= o;      
+      _r[1].x /= o; _r[1].y /= o;
       return *this;
     }
     // clang-format on

@@ -25,7 +25,7 @@ namespace styx {
       _r[3].x = m30; _r[3].y = m31; _r[3].z = m32; _r[3].w = m33;
     }
 
-    inline mat4::mat4(const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3) {        
+    inline mat4::mat4(const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3) {
       _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = r0.z; _r[0].w = r0.w;
       _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = r1.z; _r[1].w = r1.w;
       _r[2].x = r2.x; _r[2].y = r2.y; _r[2].z = r2.z; _r[2].w = r2.w;
@@ -56,7 +56,7 @@ namespace styx {
       _r[0].s = r0;
       _r[1].s = r1;
       _r[2].s = r2;
-      _r[3].s = r3;    
+      _r[3].s = r3;
     }
     // clang-format on
 
@@ -161,7 +161,6 @@ namespace styx {
              close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
     }
 
-
     inline mat4 operator-( const mat4 &m ) {
       mat4 r;
       for( auto i = 0; i < 4; ++i ) {
@@ -260,7 +259,7 @@ namespace styx {
     inline fp64 determinant( const mat4 &mat ) {
       // clang-format off
     auto a  = mat._r[0].x; auto e  = mat._r[0].y; auto i  = mat._r[0].z; auto m  = mat._r[0].w;
-    auto b  = mat._r[1].x; auto f  = mat._r[1].y; auto j  = mat._r[1].z; auto n  = mat._r[1].w; 
+    auto b  = mat._r[1].x; auto f  = mat._r[1].y; auto j  = mat._r[1].z; auto n  = mat._r[1].w;
     auto c  = mat._r[2].x; auto g  = mat._r[2].y; auto k  = mat._r[2].z; auto o  = mat._r[2].w;
     auto d  = mat._r[3].x; auto h  = mat._r[3].y; auto l  = mat._r[3].z; auto p  = mat._r[3].w;
       // clang-format on

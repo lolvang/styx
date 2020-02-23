@@ -1,11 +1,8 @@
 #pragma once
-
 #include "../vecmath/vecmath.h"
-
 namespace styx {
   namespace geometric {
     using vecmath::vec3;
-
 
     inline vec3 barycentric( const vec3 &p, const vec3 &a, const vec3 &b, const vec3 &c ) {
       auto abc = 1 / dot( a, cross( b, c ) );

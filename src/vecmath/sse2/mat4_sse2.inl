@@ -41,13 +41,13 @@ namespace styx {
 
     // clang-format off
     inline mat4f::mat4f(const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3) {
-      _r[0].x = (fp32)r0.m256d_f64[0]; _r[0].y = (fp32)r0.m256d_f64[1]; 
+      _r[0].x = (fp32)r0.m256d_f64[0]; _r[0].y = (fp32)r0.m256d_f64[1];
       _r[0].z = (fp32)r0.m256d_f64[2]; _r[0].w = (fp32)r0.m256d_f64[3];
-      _r[1].x = (fp32)r1.m256d_f64[0]; _r[1].y = (fp32)r1.m256d_f64[1]; 
+      _r[1].x = (fp32)r1.m256d_f64[0]; _r[1].y = (fp32)r1.m256d_f64[1];
       _r[1].z = (fp32)r1.m256d_f64[2]; _r[1].w = (fp32)r1.m256d_f64[3];
-      _r[2].x = (fp32)r2.m256d_f64[0]; _r[2].y = (fp32)r2.m256d_f64[1]; 
+      _r[2].x = (fp32)r2.m256d_f64[0]; _r[2].y = (fp32)r2.m256d_f64[1];
       _r[2].z = (fp32)r2.m256d_f64[2]; _r[2].w = (fp32)r2.m256d_f64[3];
-      _r[3].x = (fp32)r3.m256d_f64[0]; _r[3].y = (fp32)r3.m256d_f64[1]; 
+      _r[3].x = (fp32)r3.m256d_f64[0]; _r[3].y = (fp32)r3.m256d_f64[1];
       _r[3].z = (fp32)r3.m256d_f64[2]; _r[3].w = (fp32)r3.m256d_f64[3];
     }
     // clang-format on
@@ -150,7 +150,6 @@ namespace styx {
              close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
              close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
     }
-
 
     inline mat4f operator-( const mat4f &m ) {
       mat4f r;

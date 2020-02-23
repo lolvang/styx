@@ -103,7 +103,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128  vec3f::to128() const { return s; }
     inline __m256d vec3f::to256d() const {
       __m256d ret;
@@ -137,7 +136,6 @@ namespace styx {
       return r;
     }
 
-
     inline vec3f operator+( const vec3f &a, const vec3f &b ) {
       vec3f r;
       r.x = a.x + b.x;
@@ -164,7 +162,6 @@ namespace styx {
       ret.w = 0;
       return ret;
     }
-
 
     inline vec3f operator-( const vec3f &a, const vec3f &b ) {
       vec3f r;
@@ -193,7 +190,6 @@ namespace styx {
       return ret;
     }
 
-
     inline vec3f operator*( const vec3f &a, const vec3f &b ) {
       vec3f ret;
       ret.x = a.x * b.x;
@@ -221,7 +217,6 @@ namespace styx {
       return ret;
     }
 
-
     inline vec3f operator/( const vec3f &a, const vec3f &b ) {
       vec3f r;
       r.x = a.x / b.x;
@@ -248,7 +243,6 @@ namespace styx {
       ret.w = 0;
       return ret;
     }
-
 
     inline fp32 dot( const vec3f &a, const vec3f &b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 

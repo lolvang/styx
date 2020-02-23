@@ -9,12 +9,12 @@ namespace styx {
       mat4f() {}
       explicit mat4f( fp32 s );
       // clang-format off
-    mat4f(
-      fp32 m00, fp32 m01, fp32 m02, fp32 m03,
-      fp32 m10, fp32 m11, fp32 m12, fp32 m13,
-      fp32 m20, fp32 m21, fp32 m22, fp32 m23,
-      fp32 m30, fp32 m31, fp32 m32, fp32 m33
-    );
+      mat4f(
+        fp32 m00, fp32 m01, fp32 m02, fp32 m03,
+        fp32 m10, fp32 m11, fp32 m12, fp32 m13,
+        fp32 m20, fp32 m21, fp32 m22, fp32 m23,
+        fp32 m30, fp32 m31, fp32 m32, fp32 m33
+      );
       // clang-format on
       mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
       mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
@@ -48,7 +48,6 @@ namespace styx {
     mat4f operator*( const mat4f &m, const fp32 v );   // elemtwise multiplication by scalar
     mat4f operator*( const fp32 v, const mat4f &m );   // elemtwise multiplication by scalar
     mat4f operator/( const mat4f &m, const fp32 &s );  // Element-wise divide by scalar
-
 
     mat4f transpose( const mat4f &m );
     fp32  determinant( const mat4f &m );

@@ -52,7 +52,6 @@ namespace styx {
     vec3f operator/( const vec3f &v, const fp32 s );
     vec3f operator/( const fp32 s, const vec3f &v );
 
-
     fp32  dot( const vec3f &a, const vec3f &b );
     vec3f cross( const vec3f &a, const vec3f &b );
     fp32  len( const vec3f &a );

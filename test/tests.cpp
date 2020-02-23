@@ -1,4 +1,4 @@
-#define VECMATH_SSE4
+//#define VECMATH_SSE4
 //#define VECMATH_AVX2
 #include "../src/vecmath/vecmath.h"
 #include <iostream>
@@ -57,7 +57,6 @@ std::ostream& operator<<( std::ostream& os, mat4 const& v ) {
      << v._r[3].x << "," << v._r[3].y << "," << v._r[3].z << "," << v._r[3].w << "\n)";
   return os;
 }
-
 std::ostream& operator<<( std::ostream& os, mat4f const& v ) {
   os.precision( 16 );
   os << "mat4f(\n"
@@ -76,7 +75,6 @@ std::ostream& operator<<( std::ostream& os, mat3 const& v ) {
      << v._r[2].x << "," << v._r[2].y << "," << v._r[2].z << "\n)";
   return os;
 }
-
 std::ostream& operator<<( std::ostream& os, mat3f const& v ) {
   os.precision( 16 );
   os << "mat3f(\n"
@@ -93,7 +91,6 @@ std::ostream& operator<<( std::ostream& os, mat2 const& v ) {
      << v._r[1].x << "," << v._r[1].y << "\n)";
   return os;
 }
-
 std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
   os.precision( 16 );
   os << "matf2(\n"
@@ -106,9 +103,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 
 #include "../src/util/cpuinfo..h"
 #include "../src/util/random.h"
-
 #include "catch.hpp"
-
 #include "math_test.h"
 #include "utils_test.h"
 #include "vecmath/mat2_test.h"
@@ -169,7 +164,6 @@ bool check_compat() {
   }
   return true;
 }
-
 
 int main( int argc, char* argv[] ) {
   if( check_compat() ) {

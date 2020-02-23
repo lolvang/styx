@@ -125,7 +125,6 @@ namespace styx {
       return r;
     }
 
-
     inline vec2 operator+( const vec2 &a, const vec2 &b ) {
       vec2 r;
       r.x = a.x + b.x;
@@ -152,7 +151,6 @@ namespace styx {
       r.w = 0;
       return r;
     }
-
 
     inline vec2 operator-( const vec2 &a, const vec2 &b ) {
       vec2 r;
@@ -181,7 +179,6 @@ namespace styx {
       return r;
     }
 
-
     inline vec2 operator*( const vec2 &a, const vec2 &b ) {
       vec2 r;
       r.x = a.x * b.x;
@@ -208,7 +205,6 @@ namespace styx {
       r.w = 0;
       return r;
     }
-
 
     inline vec2 operator/( const vec2 &a, const vec2 &b ) {
       vec2 r;

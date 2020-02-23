@@ -70,7 +70,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128  vec4f::to128() const { return s; }
     inline __m256d vec4f::to256d() const {
       __m256d ret;
@@ -98,7 +97,6 @@ namespace styx {
     inline vec4f operator-( const vec4f &v ) {
       return vec4f( _mm_sub_ps( _mm_setzero_ps(), v.s ) );
     }
-
 
     inline vec4f operator+( const vec4f &a, const vec4f &b ) {
       return vec4f( _mm_add_ps( a.s, b.s ) );
@@ -143,7 +141,6 @@ namespace styx {
     inline fp32 dot( const vec4f &a, const vec4f &b ) {
       return _mm_cvtss_f32( _mm_dp_ps( a.s, b.s, 0xff ) );
     }
-
 
     inline fp32 len( const vec4f &a ) {
       return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );

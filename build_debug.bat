@@ -33,4 +33,3 @@ LINK tests.obj random.obj timer.obj /OUT:tests.exe
 
 tests
 popd
-

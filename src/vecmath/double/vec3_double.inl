@@ -104,7 +104,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128 vec3::to128() const {
       __m128 ret;
       ret.m128_f32[0] = (float)x;
@@ -138,7 +137,6 @@ namespace styx {
       return r;
     }
 
-
     inline vec3 operator+( const vec3 &a, const vec3 &b ) {
       vec3 ret;
       ret.x = a.x + b.x;
@@ -165,7 +163,6 @@ namespace styx {
       ret.w = 0;
       return ret;
     }
-
 
     inline vec3 operator-( const vec3 &a, const vec3 &b ) {
       vec3 ret;
@@ -194,7 +191,6 @@ namespace styx {
       return ret;
     }
 
-
     inline vec3 operator*( const vec3 &a, const vec3 &b ) {
       vec3 ret;
       ret.x = a.x * b.x;
@@ -221,7 +217,6 @@ namespace styx {
       ret.w = 0;
       return ret;
     }
-
 
     inline vec3 operator/( const vec3 &a, const vec3 &b ) {
       vec3 ret;

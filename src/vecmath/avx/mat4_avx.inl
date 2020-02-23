@@ -56,7 +56,7 @@ namespace styx {
       _r[0].s = r0;
       _r[1].s = r1;
       _r[2].s = r2;
-      _r[3].s = r3;    
+      _r[3].s = r3;
     }
     // clang-format on
 
@@ -105,7 +105,7 @@ namespace styx {
       _r[2].x *= o; _r[2].y *= o; _r[2].z *= o; _r[2].w *= o;
       _r[3].x *= o; _r[3].y *= o; _r[3].z *= o; _r[3].w *= o;
       return *this;
-    }  
+    }
 
     inline mat4 & mat4::operator/=(fp64 o) {
       fp64 s = 1/o;
@@ -260,7 +260,7 @@ namespace styx {
     inline fp64 determinant( const mat4 &mat ) {
       // clang-format off
       auto a  = mat._r[0].x; auto e  = mat._r[0].y; auto i  = mat._r[0].z; auto m  = mat._r[0].w;
-      auto b  = mat._r[1].x; auto f  = mat._r[1].y; auto j  = mat._r[1].z; auto n  = mat._r[1].w; 
+      auto b  = mat._r[1].x; auto f  = mat._r[1].y; auto j  = mat._r[1].z; auto n  = mat._r[1].w;
       auto c  = mat._r[2].x; auto g  = mat._r[2].y; auto k  = mat._r[2].z; auto o  = mat._r[2].w;
       auto d  = mat._r[3].x; auto h  = mat._r[3].y; auto l  = mat._r[3].z; auto p  = mat._r[3].w;
       // clang-format on

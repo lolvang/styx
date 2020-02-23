@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <intrin.h>
 
+
 #define cpuid( info, x ) __cpuidex( info, x, 0 )
 
 
@@ -16,6 +17,7 @@ struct cpuinfo {
   bool ADX;
   bool PREFETCHWT1;
 
+
   //  SIMD: 128-bit
   bool SSE;
   bool SSE2;
@@ -27,12 +29,14 @@ struct cpuinfo {
   bool AES;
   bool SHA;
 
+
   //  SIMD: 256-bit
   bool AVX;
   bool XOP;
   bool FMA3;
   bool FMA4;
   bool AVX2;
+
 
   //  SIMD: 512-bit
   bool AVX512F;    //  AVX512 Foundation
@@ -57,17 +61,17 @@ struct cpuinfo {
     //  Detect Features
     if( nIds >= 0x00000001 ) {
       cpuid( info, 0x00000001 );
-      MMX = ( info[3] & ( (int)1 << 23 ) ) != 0;
-      SSE = ( info[3] & ( (int)1 << 25 ) ) != 0;
+      MMX  = ( info[3] & ( (int)1 << 23 ) ) != 0;
+      SSE  = ( info[3] & ( (int)1 << 25 ) ) != 0;
       SSE2 = ( info[3] & ( (int)1 << 26 ) ) != 0;
       SSE3 = ( info[2] & ( (int)1 << 0 ) ) != 0;
 
       SSSE3 = ( info[2] & ( (int)1 << 9 ) ) != 0;
       SSE41 = ( info[2] & ( (int)1 << 19 ) ) != 0;
       SSE42 = ( info[2] & ( (int)1 << 20 ) ) != 0;
-      AES = ( info[2] & ( (int)1 << 25 ) ) != 0;
+      AES   = ( info[2] & ( (int)1 << 25 ) ) != 0;
 
-      AVX = ( info[2] & ( (int)1 << 28 ) ) != 0;
+      AVX  = ( info[2] & ( (int)1 << 28 ) ) != 0;
       FMA3 = ( info[2] & ( (int)1 << 12 ) ) != 0;
 
       RDRAND = ( info[2] & ( (int)1 << 30 ) ) != 0;
@@ -76,29 +80,29 @@ struct cpuinfo {
       cpuid( info, 0x00000007 );
       AVX2 = ( info[1] & ( (int)1 << 5 ) ) != 0;
 
-      BMI1 = ( info[1] & ( (int)1 << 3 ) ) != 0;
-      BMI2 = ( info[1] & ( (int)1 << 8 ) ) != 0;
-      ADX = ( info[1] & ( (int)1 << 19 ) ) != 0;
-      SHA = ( info[1] & ( (int)1 << 29 ) ) != 0;
+      BMI1        = ( info[1] & ( (int)1 << 3 ) ) != 0;
+      BMI2        = ( info[1] & ( (int)1 << 8 ) ) != 0;
+      ADX         = ( info[1] & ( (int)1 << 19 ) ) != 0;
+      SHA         = ( info[1] & ( (int)1 << 29 ) ) != 0;
       PREFETCHWT1 = ( info[2] & ( (int)1 << 0 ) ) != 0;
 
-      AVX512F = ( info[1] & ( (int)1 << 16 ) ) != 0;
-      AVX512CD = ( info[1] & ( (int)1 << 28 ) ) != 0;
-      AVX512PF = ( info[1] & ( (int)1 << 26 ) ) != 0;
-      AVX512ER = ( info[1] & ( (int)1 << 27 ) ) != 0;
-      AVX512VL = ( info[1] & ( (int)1 << 31 ) ) != 0;
-      AVX512BW = ( info[1] & ( (int)1 << 30 ) ) != 0;
-      AVX512DQ = ( info[1] & ( (int)1 << 17 ) ) != 0;
+      AVX512F    = ( info[1] & ( (int)1 << 16 ) ) != 0;
+      AVX512CD   = ( info[1] & ( (int)1 << 28 ) ) != 0;
+      AVX512PF   = ( info[1] & ( (int)1 << 26 ) ) != 0;
+      AVX512ER   = ( info[1] & ( (int)1 << 27 ) ) != 0;
+      AVX512VL   = ( info[1] & ( (int)1 << 31 ) ) != 0;
+      AVX512BW   = ( info[1] & ( (int)1 << 30 ) ) != 0;
+      AVX512DQ   = ( info[1] & ( (int)1 << 17 ) ) != 0;
       AVX512IFMA = ( info[1] & ( (int)1 << 21 ) ) != 0;
       AVX512VBMI = ( info[2] & ( (int)1 << 1 ) ) != 0;
     }
     if( nExIds >= 0x80000001 ) {
       cpuid( info, 0x80000001 );
-      x64 = ( info[3] & ( (int)1 << 29 ) ) != 0;
-      ABM = ( info[2] & ( (int)1 << 5 ) ) != 0;
+      x64   = ( info[3] & ( (int)1 << 29 ) ) != 0;
+      ABM   = ( info[2] & ( (int)1 << 5 ) ) != 0;
       SSE4a = ( info[2] & ( (int)1 << 6 ) ) != 0;
-      FMA4 = ( info[2] & ( (int)1 << 16 ) ) != 0;
-      XOP = ( info[2] & ( (int)1 << 11 ) ) != 0;
+      FMA4  = ( info[2] & ( (int)1 << 16 ) ) != 0;
+      XOP   = ( info[2] & ( (int)1 << 11 ) ) != 0;
     }
     bool avx_256_sup = false;
     bool avx_512_sup = false;
@@ -119,19 +123,19 @@ struct cpuinfo {
     if( osUsesXSAVE_XRSTORE ) {
       // Check if the OS will save the YMM registers
       unsigned long long xcrFeatureMask = _xgetbv( _XCR_XFEATURE_ENABLED_MASK );
-      avx_256_sup = ( xcrFeatureMask & 0x6 ) || false;
-      avx_512_sup = ( xcrFeatureMask & 0xe6 ) || false;
+      avx_256_sup                       = ( xcrFeatureMask & 0x6 ) || false;
+      avx_512_sup                       = ( xcrFeatureMask & 0xe6 ) || false;
     }
-    AVX = AVX && avx_256_sup;
+    AVX  = AVX && avx_256_sup;
     AVX2 = AVX2 && avx_256_sup;
 
-    AVX512F = AVX512F && avx_512_sup;
-    AVX512CD = AVX512CD && avx_512_sup;
-    AVX512PF = AVX512PF && avx_512_sup;
-    AVX512ER = AVX512ER && avx_512_sup;
-    AVX512VL = AVX512VL && avx_512_sup;
-    AVX512BW = AVX512BW && avx_512_sup;
-    AVX512DQ = AVX512DQ && avx_512_sup;
+    AVX512F    = AVX512F && avx_512_sup;
+    AVX512CD   = AVX512CD && avx_512_sup;
+    AVX512PF   = AVX512PF && avx_512_sup;
+    AVX512ER   = AVX512ER && avx_512_sup;
+    AVX512VL   = AVX512VL && avx_512_sup;
+    AVX512BW   = AVX512BW && avx_512_sup;
+    AVX512DQ   = AVX512DQ && avx_512_sup;
     AVX512IFMA = AVX512IFMA && avx_512_sup;
     AVX512VBMI = AVX512VBMI && avx_512_sup;
   }

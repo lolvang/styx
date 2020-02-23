@@ -109,7 +109,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128  vec4f::to128() const { return s; }
     inline __m256d vec4f::to256d() const {
       __m256d ret;
@@ -143,7 +142,6 @@ namespace styx {
       return ret;
     }
 
-
     inline vec4f operator+( const vec4f &a, const vec4f &b ) {
       vec4f r;
       r.x = a.x + b.x;
@@ -169,7 +167,6 @@ namespace styx {
       ret.w = o + v.w;
       return ret;
     }
-
 
     inline vec4f operator-( const vec4f &a, const vec4f &b ) {
       vec4f r;
@@ -198,7 +195,6 @@ namespace styx {
       return ret;
     }
 
-
     inline vec4f operator*( const vec4f &a, const vec4f &b ) {
       vec4f ret;
       ret.x = a.x * b.x;
@@ -224,7 +220,6 @@ namespace styx {
       ret.w = o * v.w;
       return ret;
     }
-
 
     inline vec4f operator/( const vec4f &a, const vec4f &b ) {
       vec4f ret;
@@ -252,11 +247,9 @@ namespace styx {
       return ret;
     }
 
-
     inline fp32 dot( const vec4f &a, const vec4f &b ) {
       return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
     }
-
 
     inline fp32 len( const vec4f &a ) {
       return sqrtf( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w );

@@ -4,7 +4,6 @@
 #include <smmintrin.h>
 #include <xmmintrin.h>
 
-
 #ifndef max_define
 #define max_define( a, b ) ( ( ( a ) > ( b ) ) ? ( a ) : ( b ) )
 #endif
@@ -77,14 +76,6 @@ namespace styx {
 #include "vec4.h"
 #include "vec4f.h"
 
-
-#if( defined( VECMATH_SSE4 ) || defined( VECMATH_SSE2 ) ) && \
-  ( defined( VECMATH_AVX ) || defined( VECMATH_AVX2 ) )
-#define VM_CALLCONV __vectorcall
-#else
-#define VM_CALLCONV __fastcall
-#endif
-
 #if defined( VECMATH_SSE4 )
 #include "sse4/mat2_sse4.inl"
 #include "sse4/mat3_sse4.inl"
@@ -109,7 +100,6 @@ namespace styx {
 #include "float/vec2_float.inl"
 #include "float/vec3_float.inl"
 #include "float/vec4_float.inl"
-
 #endif
 
 #if defined( VECMATH_AVX2 )
@@ -120,7 +110,6 @@ namespace styx {
 #include "avx2/vec2_avx2.inl"
 #include "avx2/vec3_avx2.inl"
 #include "avx2/vec4_avx2.inl"
-
 #elif defined( VECMATH_AVX )
 #include "avx/mat2_avx.inl"
 #include "avx/mat3_avx.inl"
@@ -129,7 +118,6 @@ namespace styx {
 #include "avx/vec2_avx.inl"
 #include "avx/vec3_avx.inl"
 #include "avx/vec4_avx.inl"
-
 #else // defined( VECMATH_DOUBLE )
 #include "double/mat2_double.inl"
 #include "double/mat3_double.inl"

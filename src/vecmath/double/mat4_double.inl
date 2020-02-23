@@ -56,7 +56,7 @@ namespace styx {
     _r[0].s = r0;
     _r[1].s = r1;
     _r[2].s = r2;
-    _r[3].s = r3;    
+    _r[3].s = r3;
   }
     // clang-format on
 
@@ -105,7 +105,7 @@ namespace styx {
       _r[2].x *= o; _r[2].y *= o; _r[2].z *= o; _r[2].w *= o;
       _r[3].x *= o; _r[3].y *= o; _r[3].z *= o; _r[3].w *= o;
       return *this;
-    }  
+    }
 
     inline mat4 & mat4::operator/=(fp64 o) {
       fp64 s = 1/o;
@@ -158,7 +158,6 @@ namespace styx {
              close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
              close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
     }
-
 
     inline mat4 operator-( const mat4 &m ) {
       mat4 r;
@@ -258,7 +257,7 @@ namespace styx {
     inline fp64 determinant( const mat4 &mat ) {
       // clang-format off
       fp64 a  = mat._r[0].x; fp64 e  = mat._r[0].y; fp64 i  = mat._r[0].z; fp64 m  = mat._r[0].w;
-      fp64 b  = mat._r[1].x; fp64 f  = mat._r[1].y; fp64 j  = mat._r[1].z; fp64 n  = mat._r[1].w; 
+      fp64 b  = mat._r[1].x; fp64 f  = mat._r[1].y; fp64 j  = mat._r[1].z; fp64 n  = mat._r[1].w;
       fp64 c  = mat._r[2].x; fp64 g  = mat._r[2].y; fp64 k  = mat._r[2].z; fp64 o  = mat._r[2].w;
       fp64 d  = mat._r[3].x; fp64 h  = mat._r[3].y; fp64 l  = mat._r[3].z; fp64 p  = mat._r[3].w;
       // clang-format on

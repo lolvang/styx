@@ -70,7 +70,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128  vec4f::to128() const { return s; }
     inline __m256d vec4f::to256d() const {
       __m256d ret;
@@ -99,7 +98,6 @@ namespace styx {
       return vec4f( _mm_sub_ps( _mm_setzero_ps(), v.s ) );
     }
 
-
     inline vec4f operator+( const vec4f &a, const vec4f &b ) {
       return vec4f( _mm_add_ps( a.s, b.s ) );
     }
@@ -110,7 +108,6 @@ namespace styx {
       return vec4f( _mm_add_ps( _mm_set_ps1( o ), v.s ) );
     }
 
-
     inline vec4f operator-( const vec4f &a, const vec4f &b ) {
       return vec4f( _mm_sub_ps( a.s, b.s ) );
     }
@@ -120,7 +117,6 @@ namespace styx {
     inline vec4f operator-( const fp32 o, const vec4f &v ) {
       return vec4f( _mm_sub_ps( _mm_set_ps1( o ), v.s ) );
     }
-
 
     inline vec4f operator*( const vec4f &a, const vec4f &b ) {
       return vec4f( _mm_mul_ps( a.s, b.s ) );
@@ -142,7 +138,6 @@ namespace styx {
       return vec4f( _mm_div_ps( _mm_set_ps1( o ), v.s ) );
     }
 
-
     inline fp32 dot( const vec4f &a, const vec4f &b ) {
       __m128 tmp  = _mm_mul_ps( a.s, b.s );
       __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
@@ -151,7 +146,6 @@ namespace styx {
       sums        = _mm_add_ss( sums, shuf );
       return _mm_cvtss_f32( sums );
     }
-
 
     inline fp32 len( const vec4f &a ) {
       __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D

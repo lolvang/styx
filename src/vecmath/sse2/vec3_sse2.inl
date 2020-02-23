@@ -73,7 +73,6 @@ namespace styx {
       return *this;
     }
 
-
     inline __m128  vec3f::to128() const { return s; }
     inline __m256d vec3f::to256d() const {
       __m256d ret;
@@ -103,7 +102,6 @@ namespace styx {
     inline vec3f operator-( const vec3f &v ) {
       return vec3f( _mm_sub_ps( _mm_setzero_ps(), v.s ) );
     }
-
 
     inline vec3f operator+( const vec3f &a, const vec3f &b ) {
       return vec3f( _mm_add_ps( a.s, b.s ) );
@@ -147,7 +145,6 @@ namespace styx {
       return vec3f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ), v.s ) );
     }
 
-
     inline fp32 dot( const vec3f &a, const vec3f &b ) {
       __m128 tmp  = _mm_mul_ps( a.s, b.s );
       __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
@@ -165,7 +162,6 @@ namespace styx {
       );
       return vec3f( _mm_shuffle_ps( result, result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
     }
-
 
     inline fp32 len( const vec3f &a ) {
       __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D

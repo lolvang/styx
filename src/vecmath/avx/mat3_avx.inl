@@ -62,9 +62,9 @@ namespace styx {
 
     // clang-format off
     inline mat3 &mat3::operator+=( const mat3 &o ) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z; 
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z; 
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z; 
+      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z;
+      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z;
+      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z;
       return *this;
     }
 
@@ -95,9 +95,9 @@ namespace styx {
     inline mat3 & mat3::operator*=(fp64 o) {
       _r[0].x *= o; _r[0].y *= o; _r[0].z *= o;
       _r[1].x *= o; _r[1].y *= o; _r[1].z *= o;
-      _r[2].x *= o; _r[2].y *= o; _r[2].z *= o;    
+      _r[2].x *= o; _r[2].y *= o; _r[2].z *= o;
       return *this;
-    }    
+    }
 
     inline mat3 & mat3::operator/=(fp64 o) {
       _r[0].x /= o; _r[0].y /= o; _r[0].z /= o;
@@ -135,11 +135,10 @@ namespace styx {
 
     inline bool close( const mat3 &a, const mat3 &b ) {
       return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-             close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-             close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-             close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
+             close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
+             close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
              close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-             close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w );
+             close( a._r[2].z, b._r[2].z );
     }
 
     inline mat3 operator-( const mat3 &m ) {
@@ -248,7 +247,7 @@ namespace styx {
       // clang-format off
       auto a = m._r[0].x; auto b = m._r[0].y; auto c = m._r[0].z;
       auto d = m._r[1].x; auto e = m._r[1].y; auto f = m._r[1].z;
-      auto g = m._r[2].x; auto h = m._r[2].y; auto i = m._r[2].z;    
+      auto g = m._r[2].x; auto h = m._r[2].y; auto i = m._r[2].z;
       return a*e*i + b*f*g + c*d*h - c*e*g - b*d*i - a*f*h;
       // clang-format on
     }

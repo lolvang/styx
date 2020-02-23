@@ -8,11 +8,11 @@ namespace styx {
       mat3f() {}
       explicit mat3f( fp32 s );
       // clang-format off
-    mat3f( 
-      fp32 m00, fp32 m01, fp32 m02, 
-      fp32 m10, fp32 m11, fp32 m12, 
-      fp32 m20, fp32 m21, fp32 m22 
-    );
+      mat3f(
+        fp32 m00, fp32 m01, fp32 m02,
+        fp32 m10, fp32 m11, fp32 m12,
+        fp32 m20, fp32 m21, fp32 m22
+      );
       // clang-format on
       mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 );
       mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 );
