@@ -165,7 +165,7 @@ bool check_compat() {
   return true;
 }
 
-int main( int argc, char* argv[] ) {
+int __cdecl main( int argc, char* argv[] ) {
   if( check_compat() ) {
     using styx::timer::Timer;
     styx::util::seed_xor_shift_rand( (unsigned long)time( NULL ) );
