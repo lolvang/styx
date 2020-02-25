@@ -1,6 +1,6 @@
 
 #pragma once
-#include "../math.h"
+
 namespace styx {
   namespace util {
     void seed_xor_shift_rand( unsigned long seed );

@@ -1,3 +1,5 @@
+#include "../vecmath/vecmath.h"
+
 #include "./timer.h"
 #include <windows.h>
 

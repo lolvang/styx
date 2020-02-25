@@ -1,11 +1,8 @@
 #pragma once
-#include "catch.hpp"
-#include <cmath>   /* frexp */
-#include <stdio.h> /* printf */
 
-#include "../src/util/timer.h"
-#include "../src/util/types.h"
+#include <cmath> /* frexp */
 #include <functional>
+#include <stdio.h> /* printf */
 
 namespace styx {
   namespace utils_test {
@@ -15,6 +12,7 @@ namespace styx {
     };
 
     TEST_CASE( "test_swap" ) {
+      using styx::util::swap;
       double a = 3.14159;
       double b = 2.7265;
       swap( a, b );

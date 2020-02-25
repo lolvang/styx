@@ -1,7 +1,5 @@
 #pragma once
 
-#include "types.h"
-
 namespace styx {
   namespace timer {
     struct Timer {

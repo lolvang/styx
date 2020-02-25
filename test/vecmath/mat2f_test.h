@@ -1,14 +1,8 @@
 #pragma once
-#include "../../src/math.h"
-#include "../../src/util/random.h"
-#include "../../src/vecmath/vecmath.h"
-#include "../catch.hpp"
 
 namespace styx {
   namespace mat2f_test {
     TEST_CASE( "mat2f_create_access" ) {
-      using vecmath::mat2f;
-      using vecmath::vec2f;
       mat2f m0( 1, 2, 6, 7 );
       mat2f m1( vec2f( 1, 2 ), vec2f( 6, 7 ) );
       mat2f m2( m0( 0 ).to128(), m0( 1 ).to128() );
@@ -32,8 +26,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat2f_operators" ) {
-      using vecmath::mat2f;
-      using vecmath::vec2f;
       vec2f r0( 1, 2 );
       vec2f r1( 5, 6 );
       vec2f r2( 9, 10 );
@@ -70,8 +62,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat2f mutators" ) {
-      using vecmath::mat2f;
-      using vecmath::vec2f;
       vec2f r0( 1, 2 );
       vec2f r1( 5, 6 );
       vec2f r2( 9, 10 );
@@ -100,8 +90,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat2f functions" ) {
-      using vecmath::mat2f;
-      using vecmath::vec2f;
       vec2f r0( 1, 4 );
       vec2f r1( 2, 1 );
       mat2f A( r0, r1 );

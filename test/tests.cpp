@@ -1,9 +1,14 @@
-//#define VECMATH_SSE4
-//#define VECMATH_AVX2
-#include "../src/vecmath/vecmath.h"
+#define VECMATH_SSE2
+#define VECMATH_AVX
+#include "../src/styx.h"
+//#include "../single_headers/styx.h"
+
+#include "../src/util/cpuinfo..h"
+#include "../src/util/random.h"
+#include "../src/util/timer.h"
 #include <iostream>
 
-using namespace styx::vecmath;
+using namespace styx;
 std::ostream& operator<<( std::ostream& os, quat const& v ) {
   os.precision( 16 );
   os << "quat(" << v.x << "," << v.y << "," << v.z << "," << v.w << ")";
@@ -101,8 +106,6 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 
 #define CATCH_CONFIG_RUNNER
 
-#include "../src/util/cpuinfo..h"
-#include "../src/util/random.h"
 #include "catch.hpp"
 #include "math_test.h"
 #include "utils_test.h"

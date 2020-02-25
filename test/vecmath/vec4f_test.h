@@ -1,13 +1,8 @@
 #pragma once
-#include "../src/math.h"
-#include "../src/util/random.h"
-#include "../src/vecmath/vecmath.h"
-#include "catch.hpp"
 
 namespace styx {
   namespace vec4f_test {
     TEST_CASE( "vec4f_to_from_128_256" ) {
-      using vecmath::vec4f;
       fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
            sd = fp32( 4.8893727 );
       vec4f a( sa, sb, sc, sd );
@@ -24,7 +19,6 @@ namespace styx {
     }
 
     TEST_CASE( "vec4f_get_set" ) {
-      using vecmath::vec4f;
       fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
            sd = fp32( 4.8893727 );
       vec4f a( sa, sb, sc, sd );
@@ -51,7 +45,6 @@ namespace styx {
     }
 
     TEST_CASE( "vec4f_function_test" ) {
-      using vecmath::vec4f;
       fp32  s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 );
       vec4f a( s1, s2, s3, s4 );
       vec4f b( s4, s3, s2, s1 );
@@ -60,14 +53,13 @@ namespace styx {
       CHECK( len( d ) == s2 );
       CHECK( norm( d ) == vec4f( 0.5f ) );
       /* need eps as sqrt is an aproximation */
-      CHECK( len( norm( a ) ) <= s1 + math::reps( s1 ) );
-      CHECK( len( norm( a ) ) >= s1 - math::reps( s1 ) );
+      CHECK( len( norm( a ) ) <= s1 + reps( s1 ) );
+      CHECK( len( norm( a ) ) >= s1 - reps( s1 ) );
       CHECK( clamp( a - b, emin( a, b ), emax( a, b ) ) == vec4f( a.x, a.y, b.z, s3 ) );
       CHECK( dot( a, b ) == s1 * s4 + s2 * s3 + s3 * s2 + s4 * s1 );
     }
 
     TEST_CASE( "vec4f_operator_test" ) {
-      using vecmath::vec4f;
       fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
            s6 = fp32( 6 );
       vec4f a( s1, s2, s3, s4 );
@@ -98,14 +90,13 @@ namespace styx {
       vec4f r( fp32( util::frand( -8.0e10, 8.0e10 ) ), fp32( util::frand( -8.0e10, 8.0e10 ) ),
                fp32( util::frand( -8.0e10, 8.0e10 ) ), fp32( util::frand( -8.0e10, 8.0e10 ) ) );
       vec4f sr = sgn( r );
-      CHECK( math::sgn( r( 0 ) ) == sr( 0 ) );
-      CHECK( math::sgn( r( 1 ) ) == sr( 1 ) );
-      CHECK( math::sgn( r( 2 ) ) == sr( 2 ) );
-      CHECK( math::sgn( r( 3 ) ) == sr( 3 ) );
+      CHECK( sgn( r( 0 ) ) == sr( 0 ) );
+      CHECK( sgn( r( 1 ) ) == sr( 1 ) );
+      CHECK( sgn( r( 2 ) ) == sr( 2 ) );
+      CHECK( sgn( r( 3 ) ) == sr( 3 ) );
     }
 
     TEST_CASE( "vec4f_asignment_test" ) {
-      using vecmath::vec4f;
       fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
            s6 = fp32( 6 );
       vec4f a( s1, s2, s3, s4 );

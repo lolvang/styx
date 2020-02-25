@@ -1,8 +1,4 @@
 #pragma once
-#include "../src/math.h"
-#include "../src/util/random.h"
-#include "../src/vecmath/vecmath.h"
-#include "catch.hpp"
 
 #define _USE_MATH_DEFINES
 #include <math.h>
@@ -10,7 +6,6 @@
 namespace styx {
   namespace quatf_test {
     TEST_CASE( "quatf_to_from_128_256" ) {
-      using vecmath::quatf;
       fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
            sd = fp32( 4.8893727 );
       quatf a( sa, sb, sc, sd );
@@ -27,7 +22,6 @@ namespace styx {
     }
 
     TEST_CASE( "quatf_get_set" ) {
-      using vecmath::quatf;
       fp32 sa = fp32( fp32( 1.2736392 ) ), sb = fp32( fp32( 2.4937838 ) ),
            sc = fp32( fp32( 3.6029289 ) ), sd = fp32( fp32( 4.8893727 ) );
       quatf a( sa, sb, sc, sd );
@@ -54,8 +48,6 @@ namespace styx {
     }
 
     TEST_CASE( "quatf_function_test" ) {
-      using vecmath::quatf;
-      using vecmath::vec3f;
       fp32  s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 );
       quatf a( s1, s2, s3, s4 );
       quatf b( s4, s3, s2, s1 );
@@ -64,19 +56,18 @@ namespace styx {
       CHECK( len( d ) == s2 );
       CHECK( norm( d ) == quatf( fp32( 0.5 ) ) );
       /* need eps as sqrt is an aproximation */
-      CHECK( len( norm( a ) ) <= s1 + math::reps( s1 ) );
-      CHECK( len( norm( a ) ) >= s1 - math::reps( s1 ) );
+      CHECK( len( norm( a ) ) <= s1 + reps( s1 ) );
+      CHECK( len( norm( a ) ) >= s1 - reps( s1 ) );
       CHECK( clamp( a - b, emin( a, b ), emax( a, b ) ) == quatf( a.i, a.j, b.k, s3 ) );
       CHECK( dot( a, b ) == s1 * s4 + s2 * s3 + s3 * s2 + s4 * s1 );
-      vec3f v = vecmath::rotate( vec3f( 0, 1, 2 ),
-                                 quatf::rotation( norm( vec3f( 1, 0, 0 ) ), fp32( M_PI * 0.5 ) ) );
-      CHECK( len( v - vec3f( 0, -2, 1 ) ) < 2 * math::reps( len( v ) ) );
+      vec3f v =
+        rotate( vec3f( 0, 1, 2 ), quatf::rotation( norm( vec3f( 1, 0, 0 ) ), fp32( M_PI * 0.5 ) ) );
+      CHECK( len( v - vec3f( 0, -2, 1 ) ) < 2 * reps( len( v ) ) );
       v = rotate( vec3f( 1, 2, 0 ), quatf::rotation( norm( vec3f( 0, 0, 1 ) ), fp32( M_PI * 0.5 ) ) );
-      CHECK( len( v - vec3f( -2, 1, 0 ) ) < 2 * math::reps( len( v ) ) );
+      CHECK( len( v - vec3f( -2, 1, 0 ) ) < 2 * reps( len( v ) ) );
     }
 
     TEST_CASE( "quatf_operator_test" ) {
-      using vecmath::quatf;
       fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
            s6 = fp32( 6 );
       quatf a( s1, s2, s3, s4 );
@@ -114,14 +105,13 @@ namespace styx {
       quatf r( fp32( util::frand( -8.0e10, 8.0e10 ) ), fp32( util::frand( -8.0e10, 8.0e10 ) ),
                fp32( util::frand( -8.0e10, 8.0e10 ) ), fp32( util::frand( -8.0e10, 8.0e10 ) ) );
       quatf sr = sgn( r );
-      CHECK( math::sgn( r( 0 ) ) == sr( 0 ) );
-      CHECK( math::sgn( r( 1 ) ) == sr( 1 ) );
-      CHECK( math::sgn( r( 2 ) ) == sr( 2 ) );
-      CHECK( math::sgn( r( 3 ) ) == sr( 3 ) );
+      CHECK( sgn( r( 0 ) ) == sr( 0 ) );
+      CHECK( sgn( r( 1 ) ) == sr( 1 ) );
+      CHECK( sgn( r( 2 ) ) == sr( 2 ) );
+      CHECK( sgn( r( 3 ) ) == sr( 3 ) );
     }
 
     TEST_CASE( "quatf_asignment_test" ) {
-      using vecmath::quatf;
       fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
            s6 = fp32( 6 );
       quatf a( s1, s2, s3, s4 );

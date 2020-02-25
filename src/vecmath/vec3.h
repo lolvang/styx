@@ -1,66 +1,64 @@
-#include "vecmath.h"
-
 #pragma once
 
 namespace styx {
-  namespace vecmath {
-    struct vec3 : public vec_union {
-      vec3() {}
-      vec3( fp64 x, fp64 y, fp64 z );
-      explicit vec3( fp64 v );
-      vec3( const __m128 &d );
-      vec3( const __m256d &d );
 
-      vec3 &operator=( const vec3 &o );
-      vec3 &operator=( const __m128 &o );
-      vec3 &operator=( const __m256d &o );
-      vec3 &operator+=( const vec3 &o );
-      vec3 &operator+=( const fp64 v );
-      vec3 &operator-=( const vec3 &o );
-      vec3 &operator-=( const fp64 v );
-      vec3 &operator*=( const vec3 &o );
-      vec3 &operator*=( fp64 o );
-      vec3 &operator/=( const vec3 &o );
-      vec3 &operator/=( fp64 o );
+  struct vec3 : public vec_union {
+    vec3() {}
+    vec3( fp64 x, fp64 y, fp64 z );
+    explicit vec3( fp64 v );
+    vec3( const __m128 &d );
+    vec3( const __m256d &d );
 
-      __m128  to128() const;
-      __m256d to256d() const;
+    vec3 &operator=( const vec3 &o );
+    vec3 &operator=( const __m128 &o );
+    vec3 &operator=( const __m256d &o );
+    vec3 &operator+=( const vec3 &o );
+    vec3 &operator+=( const fp64 v );
+    vec3 &operator-=( const vec3 &o );
+    vec3 &operator-=( const fp64 v );
+    vec3 &operator*=( const vec3 &o );
+    vec3 &operator*=( fp64 o );
+    vec3 &operator/=( const vec3 &o );
+    vec3 &operator/=( fp64 o );
 
-      fp64 operator()( uint32 n );
-    };
+    __m128  to128() const;
+    __m256d to256d() const;
 
-    // Comparison operators
-    bool operator==( const vec3 &a, const vec3 &b );
-    bool operator!=( const vec3 &a, const vec3 &b );
-    bool close( const vec3 &a, const vec3 &b );
+    fp64 operator()( uint32 n );
+  };
 
-    // Unary operators
-    inline vec3 operator+( const vec3 &v ) { return v; };
-    vec3        operator-( const vec3 &v );
+  // Comparison operators
+  bool operator==( const vec3 &a, const vec3 &b );
+  bool operator!=( const vec3 &a, const vec3 &b );
+  bool close( const vec3 &a, const vec3 &b );
 
-    // Binary operators
-    vec3 operator+( const vec3 &a, const vec3 &b );
-    vec3 operator+( const vec3 &v, const fp64 s );
-    vec3 operator+( const fp64 s, const vec3 &v );
-    vec3 operator-( const vec3 &a, const vec3 &b );
-    vec3 operator-( const vec3 &v, const fp64 s );
-    vec3 operator-( const fp64 s, const vec3 &v );
-    vec3 operator*( const vec3 &a, const vec3 &b );
-    vec3 operator*( const vec3 &v, const fp64 s );
-    vec3 operator*( const fp64 s, const vec3 &v );
-    vec3 operator/( const vec3 &a, const vec3 &b );
-    vec3 operator/( const vec3 &v, const fp64 s );
-    vec3 operator/( const fp64 s, const vec3 &v );
+  // Unary operators
+  inline vec3 operator+( const vec3 &v ) { return v; };
+  vec3        operator-( const vec3 &v );
 
-    fp64 dot( const vec3 &a, const vec3 &b );
-    vec3 cross( const vec3 &a, const vec3 &b );
-    fp64 len( const vec3 &a );
-    fp64 len_sqr( const vec3 &a );
-    vec3 norm( const vec3 &v );
-    vec3 clamp( const vec3 &a, const vec3 &min, const vec3 &max );
-    vec3 emin( const vec3 &a, const vec3 &b );
-    vec3 emax( const vec3 &a, const vec3 &b );
-    vec3 sgn( const vec3 &a ); // for n in range(3) ret(n) == 1 iff a(n)>=0 else -1
+  // Binary operators
+  vec3 operator+( const vec3 &a, const vec3 &b );
+  vec3 operator+( const vec3 &v, const fp64 s );
+  vec3 operator+( const fp64 s, const vec3 &v );
+  vec3 operator-( const vec3 &a, const vec3 &b );
+  vec3 operator-( const vec3 &v, const fp64 s );
+  vec3 operator-( const fp64 s, const vec3 &v );
+  vec3 operator*( const vec3 &a, const vec3 &b );
+  vec3 operator*( const vec3 &v, const fp64 s );
+  vec3 operator*( const fp64 s, const vec3 &v );
+  vec3 operator/( const vec3 &a, const vec3 &b );
+  vec3 operator/( const vec3 &v, const fp64 s );
+  vec3 operator/( const fp64 s, const vec3 &v );
 
-  } // namespace vecmath
+  fp64 dot( const vec3 &a, const vec3 &b );
+  vec3 cross( const vec3 &a, const vec3 &b );
+  fp64 len( const vec3 &a );
+  fp64 len_sqr( const vec3 &a );
+  vec3 norm( const vec3 &v );
+  vec3 clamp( const vec3 &a, const vec3 &min, const vec3 &max );
+  vec3 emin( const vec3 &a, const vec3 &b );
+  vec3 emax( const vec3 &a, const vec3 &b );
+  vec3 sgn( const vec3 &a ); // for n in range(3) ret(n) == 1 iff a(n)>=0 else -1
+
+
 } // namespace styx

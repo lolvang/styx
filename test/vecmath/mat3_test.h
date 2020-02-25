@@ -1,14 +1,8 @@
 #pragma once
-#include "../../src/math.h"
-#include "../../src/util/random.h"
-#include "../../src/vecmath/vecmath.h"
-#include "../catch.hpp"
 
 namespace styx {
   namespace mat3_test {
     TEST_CASE( "mat3_create_access" ) {
-      using vecmath::mat3;
-      using vecmath::vec3;
       mat3 m0( 1, 2, 3, 5, 6, 7, 9, 10, 11 );
       mat3 m1( vec3( 1, 2, 3 ), vec3( 5, 6, 7 ), vec3( 9, 10, 11 ) );
       mat3 m2( m0( 0 ).to128(), m0( 1 ).to128(), m0( 2 ).to128() );
@@ -39,8 +33,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat3_operators" ) {
-      using vecmath::mat3;
-      using vecmath::vec3;
       vec3 r0( 1, 2, 3 );
       vec3 r1( 5, 6, 7 );
       vec3 r2( 9, 10, 11 );
@@ -84,8 +76,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat3 mutators" ) {
-      using vecmath::mat3;
-      using vecmath::vec3;
       vec3 r0( 1, 2, 3 );
       vec3 r1( 5, 6, 7 );
       vec3 r2( 9, 10, 11 );
@@ -114,8 +104,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat3 functions" ) {
-      using vecmath::mat3;
-      using vecmath::vec3;
       vec3 r0( 1, 4, 3 );
       vec3 r1( 2, 1, 5 );
       vec3 r2( 3, 2, 1 );

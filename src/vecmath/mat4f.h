@@ -1,57 +1,56 @@
 #pragma once
-#include "vecmath.h"
 
 namespace styx {
-  namespace vecmath {
-    struct mat4f {
-      vec_union_f _r[4];
 
-      mat4f() {}
-      explicit mat4f( fp32 s );
-      // clang-format off
+  struct mat4f {
+    vec_union_f _r[4];
+
+    mat4f() {}
+    explicit mat4f( fp32 s );
+    // clang-format off
       mat4f(
         fp32 m00, fp32 m01, fp32 m02, fp32 m03,
         fp32 m10, fp32 m11, fp32 m12, fp32 m13,
         fp32 m20, fp32 m21, fp32 m22, fp32 m23,
         fp32 m30, fp32 m31, fp32 m32, fp32 m33
       );
-      // clang-format on
-      mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
-      mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
-      mat4f( const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3 );
+    // clang-format on
+    mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
+    mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
+    mat4f( const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3 );
 
-      mat4f &operator=( const mat4f &o );
-      mat4f &operator+=( const mat4f &o );
-      mat4f &operator-=( const mat4f &o );
-      mat4f &operator*=( const mat4f &o );
-      mat4f &operator*=( fp32 o );
-      mat4f &operator/=( fp32 o );
+    mat4f &operator=( const mat4f &o );
+    mat4f &operator+=( const mat4f &o );
+    mat4f &operator-=( const mat4f &o );
+    mat4f &operator*=( const mat4f &o );
+    mat4f &operator*=( fp32 o );
+    mat4f &operator/=( fp32 o );
 
-      vec4f &operator()( uint32 n ); // row as vec4
-      fp32 & operator()( uint32 row, uint32 col );
+    vec4f &operator()( uint32 n ); // row as vec4
+    fp32 & operator()( uint32 row, uint32 col );
 
-      static mat4f identity();
-    };
+    static mat4f identity();
+  };
 
-    bool operator==( const mat4f &a, const mat4f &b );
-    bool operator!=( const mat4f &a, const mat4f &b );
-    bool close( const mat4f &a, const mat4f &b );
+  bool operator==( const mat4f &a, const mat4f &b );
+  bool operator!=( const mat4f &a, const mat4f &b );
+  bool close( const mat4f &a, const mat4f &b );
 
-    inline mat4f operator+( const mat4f &m ) { return m; }
-    mat4f        operator-( const mat4f &m );
+  mat4f operator+( const mat4f &m );
+  mat4f operator-( const mat4f &m );
 
-    mat4f operator+( const mat4f &a, const mat4f &b ); // Element-wise add
-    mat4f operator-( const mat4f &a, const mat4f &b ); // Element-wise subtract
-    mat4f operator*( const mat4f &a, const mat4f &b ); // Matrix multiplication
-    vec4f operator*( const vec4f &v, const mat4f &m ); // row vector *matric mul
-    vec4f operator*( const mat4f &m, const vec4f &v ); // matric * column vector mul
-    mat4f operator*( const mat4f &m, const fp32 v );   // elemtwise multiplication by scalar
-    mat4f operator*( const fp32 v, const mat4f &m );   // elemtwise multiplication by scalar
-    mat4f operator/( const mat4f &m, const fp32 &s );  // Element-wise divide by scalar
+  mat4f operator+( const mat4f &a, const mat4f &b ); // Element-wise add
+  mat4f operator-( const mat4f &a, const mat4f &b ); // Element-wise subtract
+  mat4f operator*( const mat4f &a, const mat4f &b ); // Matrix multiplication
+  vec4f operator*( const vec4f &v, const mat4f &m ); // row vector *matric mul
+  vec4f operator*( const mat4f &m, const vec4f &v ); // matric * column vector mul
+  mat4f operator*( const mat4f &m, const fp32 v );   // elemtwise multiplication by scalar
+  mat4f operator*( const fp32 v, const mat4f &m );   // elemtwise multiplication by scalar
+  mat4f operator/( const mat4f &m, const fp32 &s );  // Element-wise divide by scalar
 
-    mat4f transpose( const mat4f &m );
-    fp32  determinant( const mat4f &m );
-    mat4f inverse( const mat4f &m );
-    mat4f per_elem_mul( const mat4f &a, const mat4f &b );
-  } // namespace vecmath
+  mat4f transpose( const mat4f &m );
+  fp32  determinant( const mat4f &m );
+  mat4f inverse( const mat4f &m );
+  mat4f per_elem_mul( const mat4f &a, const mat4f &b );
+
 } // namespace styx

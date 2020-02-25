@@ -1,9 +1,4 @@
 #pragma once
-#include "../src/geometric/geometric.h"
-#include "../src/math.h"
-#include "../src/util/random.h"
-#include "../src/vecmath/vecmath.h"
-#include "catch.hpp"
 
 namespace styx {
   namespace math_test {
@@ -11,7 +6,6 @@ namespace styx {
     TEST_CASE( "barycentric coordinates" ) {
       using geometric::barycentric;
       using util::frand;
-      using vecmath::vec3;
       vec3 a( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
       vec3 b( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
       vec3 c( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
@@ -22,7 +16,6 @@ namespace styx {
     }
 
     TEST_CASE( "fp_exponent and error" ) {
-      using math::reps;
       fp32 f  = 878236623.0923827f;
       fp64 d  = 878236623.0923827;
       fp32 f2 = 878236623.0923827e-43f;
@@ -57,10 +50,10 @@ namespace styx {
       double ds2 = *(double*)&uid2;
       float  fs1 = *(float*)&uif1;
       float  fs2 = *(float*)&uif2;
-      CHECK( math::sgn( d1 ) == ds1 );
-      CHECK( math::sgn( d2 ) == ds2 );
-      CHECK( math::sgn( f1 ) == fs1 );
-      CHECK( math::sgn( f2 ) == fs2 );
+      CHECK( sgn( d1 ) == ds1 );
+      CHECK( sgn( d2 ) == ds2 );
+      CHECK( sgn( f1 ) == fs1 );
+      CHECK( sgn( f2 ) == fs2 );
     }
 
     TEST_CASE( "sse_bit_mask_sign" ) {
@@ -72,10 +65,10 @@ namespace styx {
       __m128 o = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
       __m128 b = _mm_and_ps( a, s );
       __m128 c = _mm_or_ps( b, o );
-      CHECK( math::sgn( a.m128_f32[0] ) == c.m128_f32[0] );
-      CHECK( math::sgn( a.m128_f32[1] ) == c.m128_f32[1] );
-      CHECK( math::sgn( a.m128_f32[2] ) == c.m128_f32[2] );
-      CHECK( math::sgn( a.m128_f32[3] ) == c.m128_f32[3] );
+      CHECK( sgn( a.m128_f32[0] ) == c.m128_f32[0] );
+      CHECK( sgn( a.m128_f32[1] ) == c.m128_f32[1] );
+      CHECK( sgn( a.m128_f32[2] ) == c.m128_f32[2] );
+      CHECK( sgn( a.m128_f32[3] ) == c.m128_f32[3] );
     }
 
     TEST_CASE( "avx_bit_mask_sign" ) {
@@ -89,10 +82,10 @@ namespace styx {
       __m256d o = _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 );
       __m256d b = _mm256_and_pd( a, s );
       __m256d c = _mm256_or_pd( b, o );
-      CHECK( math::sgn( a.m256d_f64[0] ) == c.m256d_f64[0] );
-      CHECK( math::sgn( a.m256d_f64[1] ) == c.m256d_f64[1] );
-      CHECK( math::sgn( a.m256d_f64[2] ) == c.m256d_f64[2] );
-      CHECK( math::sgn( a.m256d_f64[3] ) == c.m256d_f64[3] );
+      CHECK( sgn( a.m256d_f64[0] ) == c.m256d_f64[0] );
+      CHECK( sgn( a.m256d_f64[1] ) == c.m256d_f64[1] );
+      CHECK( sgn( a.m256d_f64[2] ) == c.m256d_f64[2] );
+      CHECK( sgn( a.m256d_f64[3] ) == c.m256d_f64[3] );
     }
   } // namespace math_test
 } // namespace styx

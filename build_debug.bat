@@ -1,15 +1,15 @@
 @echo off
 
+rem quom src/styx.h single_headers/styx.h
 rem -D_LIB -DFREEGLUT_STATIC
 set lib_p=
 set cdefines=-DFREEGLUT_LIB_PRAGMAS=0
 rem set cdefines=%cdefines% -DUSE_FAST_INTS
-
 set ccf= -MTd -nologo -fp:precise -Od -Oi -Gv -WX -W4 -wd4201 -wd4100 -wd4189 
 set ccf= %ccf% -wd4505 -FC -Z7 %cdefines% 
 
 set ccfm=%ccf%  -GR- /EHa- 
-set ccft=%ccf% -EHsc -wd4702 /c
+set ccft=%ccfm% -EHsc -wd4702 /c
 
 set clf= /DEBUG -opt:ref %lib_p%
 set clf=%clf% kernel32.lib

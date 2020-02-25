@@ -1,14 +1,8 @@
 #pragma once
-#include "../../src/math.h"
-#include "../../src/util/random.h"
-#include "../../src/vecmath/vecmath.h"
-#include "../catch.hpp"
 
 namespace styx {
   namespace mat4_test {
     TEST_CASE( "mat4_create_access" ) {
-      using vecmath::mat4;
-      using vecmath::vec4;
       mat4 m0( 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 );
       mat4 m1( vec4( 1, 2, 3, 4 ), vec4( 5, 6, 7, 8 ), vec4( 9, 10, 11, 12 ), vec4( 13, 14, 15, 16 ) );
       mat4 m2( m0( 0 ).to128(), m0( 1 ).to128(), m0( 2 ).to128(), m0( 3 ).to128() );
@@ -48,8 +42,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat4_operators" ) {
-      using vecmath::mat4;
-      using vecmath::vec4;
       vec4 r0( 1, 2, 3, 4 );
       vec4 r1( 5, 6, 7, 8 );
       vec4 r2( 9, 10, 11, 12 );
@@ -100,8 +92,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat4 mutators" ) {
-      using vecmath::mat4;
-      using vecmath::vec4;
       vec4 r0( 1, 2, 3, 4 );
       vec4 r1( 5, 6, 7, 8 );
       vec4 r2( 9, 10, 11, 12 );
@@ -130,8 +120,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat4 functions" ) {
-      using vecmath::mat4;
-      using vecmath::vec4;
       vec4 r0( 4, 3, 2, 2 );
       vec4 r1( 0, 1, 0, -2 );
       vec4 r2( 1, -1, 3, 3 );

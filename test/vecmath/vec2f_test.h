@@ -1,13 +1,8 @@
 #pragma once
-#include "../src/math.h"
-#include "../src/util/random.h"
-#include "../src/vecmath/vecmath.h"
-#include "catch.hpp"
 
 namespace styx {
   namespace vec2f_test {
     TEST_CASE( "vec2f_to_from_128_256" ) {
-      using vecmath::vec2f;
       fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
            sd = fp32( 4.8893727 );
       vec2f a( sa, sb );
@@ -20,7 +15,6 @@ namespace styx {
     }
 
     TEST_CASE( "vec2f_get_set" ) {
-      using vecmath::vec2f;
       fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
            sd = fp32( 4.8893727 );
       vec2f a( sa, sb );
@@ -37,7 +31,6 @@ namespace styx {
     }
 
     TEST_CASE( "vec2f_function_test" ) {
-      using vecmath::vec2f;
       fp32 EPS = fp32( 5e-8 );
       CHECK( EPS > 0 );
       fp32  s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 );
@@ -65,12 +58,11 @@ namespace styx {
       CHECK( sgn( vec2f( -0.0 ) ) == vec2f( -1.0 ) );
       vec2f r( fp32( util::frand( -8.0e10, 8.0e10 ) ), fp32( util::frand( -8.0e10, 8.0e10 ) ) );
       vec2f sr = sgn( r );
-      CHECK( math::sgn( r( 0 ) ) == sr( 0 ) );
-      CHECK( math::sgn( r( 1 ) ) == sr( 1 ) );
+      CHECK( sgn( r( 0 ) ) == sr( 0 ) );
+      CHECK( sgn( r( 1 ) ) == sr( 1 ) );
     }
 
     TEST_CASE( "vec2f_operator_test" ) {
-      using vecmath::vec2f;
       fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
            s6 = fp32( 6 );
       vec2f a( s1, s2 );
@@ -98,7 +90,6 @@ namespace styx {
     }
 
     TEST_CASE( "vec2f_asignment_test" ) {
-      using vecmath::vec2f;
       fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
            s6 = fp32( 6 );
       vec2f a( s1, s2 );

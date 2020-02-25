@@ -1,14 +1,8 @@
 #pragma once
-#include "../../src/math.h"
-#include "../../src/util/random.h"
-#include "../../src/vecmath/vecmath.h"
-#include "../catch.hpp"
 
 namespace styx {
   namespace mat4f_test {
     TEST_CASE( "mat4f_create_access" ) {
-      using vecmath::mat4f;
-      using vecmath::vec4f;
       mat4f m0( 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 );
       mat4f m1( vec4f( 1, 2, 3, 4 ), vec4f( 5, 6, 7, 8 ), vec4f( 9, 10, 11, 12 ),
                 vec4f( 13, 14, 15, 16 ) );
@@ -49,8 +43,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat4f_operators" ) {
-      using vecmath::mat4f;
-      using vecmath::vec4f;
       vec4f r0( 1, 2, 3, 4 );
       vec4f r1( 5, 6, 7, 8 );
       vec4f r2( 9, 10, 11, 12 );
@@ -101,8 +93,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat4f mutators" ) {
-      using vecmath::mat4f;
-      using vecmath::vec4f;
       vec4f r0( 1, 2, 3, 4 );
       vec4f r1( 5, 6, 7, 8 );
       vec4f r2( 9, 10, 11, 12 );
@@ -131,8 +121,6 @@ namespace styx {
     }
 
     TEST_CASE( "mat4f functions" ) {
-      using vecmath::mat4f;
-      using vecmath::vec4f;
       vec4f r0( 4, 3, 2, 2 );
       vec4f r1( 0, 1, 0, -2 );
       vec4f r2( 1, -1, 3, 3 );

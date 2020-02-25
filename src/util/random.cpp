@@ -1,3 +1,6 @@
+
+#include "../styx.h"
+
 #include "random.h"
 
 namespace styx {

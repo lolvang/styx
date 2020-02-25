@@ -1,70 +1,68 @@
-#include "vecmath.h"
-
 #pragma once
 
 namespace styx {
-  namespace vecmath {
-    struct vec3;
 
-    struct quat : public vec_union {
-      quat() {}
-      quat( fp64 x, fp64 y, fp64 z, fp64 w );
-      quat( const vec3 &v, fp64 s );
-      explicit quat( fp64 s );
-      quat( const __m128 &d );
-      quat( const __m256d &d );
+  struct vec3;
 
-      quat &operator=( const quat &o );
-      quat &operator=( const __m128 &o );
-      quat &operator=( const __m256d &o );
-      quat &operator+=( const quat &o );
-      quat &operator-=( const quat &o );
-      quat &operator*=( const quat &o );
-      quat &operator*=( fp64 o );
-      quat &operator/=( const quat &o );
-      quat &operator/=( fp64 o );
+  struct quat : public vec_union {
+    quat() {}
+    quat( fp64 x, fp64 y, fp64 z, fp64 w );
+    quat( const vec3 &v, fp64 s );
+    explicit quat( fp64 s );
+    quat( const __m128 &d );
+    quat( const __m256d &d );
 
-      __m128  to128() const;
-      __m256d to256d() const;
+    quat &operator=( const quat &o );
+    quat &operator=( const __m128 &o );
+    quat &operator=( const __m256d &o );
+    quat &operator+=( const quat &o );
+    quat &operator-=( const quat &o );
+    quat &operator*=( const quat &o );
+    quat &operator*=( fp64 o );
+    quat &operator/=( const quat &o );
+    quat &operator/=( fp64 o );
 
-      fp64 operator()( uint32 n );
+    __m128  to128() const;
+    __m256d to256d() const;
 
-      // generator functions
-      static quat identity();
-      static quat rotation( const vec3 &unit_axel, fp64 radians );
-      static quat rotation_x( fp64 radians );
-      static quat rotation_y( fp64 radians );
-      static quat rotation_z( fp64 radians );
-    };
+    fp64 operator()( uint32 n );
 
-    // Comparison operators
-    bool operator==( const quat &a, const quat &b );
-    bool operator!=( const quat &a, const quat &b );
-    bool close( const quat &a, const quat &b );
+    // generator functions
+    static quat identity();
+    static quat rotation( const vec3 &unit_axel, fp64 radians );
+    static quat rotation_x( fp64 radians );
+    static quat rotation_y( fp64 radians );
+    static quat rotation_z( fp64 radians );
+  };
 
-    // Unary operators
-    inline quat operator+( const quat &v ) { return v; };
-    quat        operator-( const quat &v );
+  // Comparison operators
+  bool operator==( const quat &a, const quat &b );
+  bool operator!=( const quat &a, const quat &b );
+  bool close( const quat &a, const quat &b );
 
-    // Binary operators
-    quat operator+( const quat &a, const quat &b );
-    quat operator-( const quat &a, const quat &b );
-    quat operator*( const quat &a, const quat &b );
-    quat operator*( const quat &a, fp64 b );
-    quat operator*( fp64 a, const quat &b );
-    quat operator/( const quat &a, fp64 b );
+  // Unary operators
+  inline quat operator+( const quat &v ) { return v; };
+  quat        operator-( const quat &v );
 
-    // operations functions
-    fp64 dot( const quat &a, const quat &b );
-    fp64 len( const quat &a );
-    fp64 len_sqr( const quat &a );
-    quat norm( const quat &a );
-    quat clamp( const quat &a, const quat &min, const quat &max );
-    quat emin( const quat &a, const quat &b );
-    quat emax( const quat &a, const quat &b );
-    quat conj( const quat &a );
-    vec3 rotate( const vec3 &v, const quat &r );
-    quat sgn( const quat &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
+  // Binary operators
+  quat operator+( const quat &a, const quat &b );
+  quat operator-( const quat &a, const quat &b );
+  quat operator*( const quat &a, const quat &b );
+  quat operator*( const quat &a, fp64 b );
+  quat operator*( fp64 a, const quat &b );
+  quat operator/( const quat &a, fp64 b );
 
-  } // namespace vecmath
+  // operations functions
+  fp64 dot( const quat &a, const quat &b );
+  fp64 len( const quat &a );
+  fp64 len_sqr( const quat &a );
+  quat norm( const quat &a );
+  quat clamp( const quat &a, const quat &min, const quat &max );
+  quat emin( const quat &a, const quat &b );
+  quat emax( const quat &a, const quat &b );
+  quat conj( const quat &a );
+  vec3 rotate( const vec3 &v, const quat &r );
+  quat sgn( const quat &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
+
+
 } // namespace styx

@@ -1,8 +1,7 @@
 #pragma once
-#include "../vecmath/vecmath.h"
+
 namespace styx {
   namespace geometric {
-    using vecmath::vec3;
 
     inline vec3 barycentric( const vec3 &p, const vec3 &a, const vec3 &b, const vec3 &c ) {
       auto abc = 1 / dot( a, cross( b, c ) );
@@ -25,13 +24,14 @@ namespace styx {
     // if line_triangle_test returns 1 result will be the point of intersection
     inline int line_triangle_test( const vec3 &p, const vec3 &d, const vec3 &a, const vec3 &b,
                                    const vec3 &c, vec3 *result, vec3 *barycent ) {
+
       vec3 ab, ac, n, s, q;
       fp64 f, g, t, u, v;
       ab = b - a;
       ac = c - a;
       n  = cross( d, ac );
       g  = dot( ab, n );
-      if( math::close( g, 0 ) ) {
+      if( close( g, 0 ) ) {
         return 0;
       }
       f = 1.f / g;
