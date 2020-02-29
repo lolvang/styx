@@ -1,5 +1,5 @@
-#define VECMATH_SSE2
-#define VECMATH_AVX
+#define VECMATH_SSE4
+#define VECMATH_AVX2
 #include "../src/styx.h"
 //#include "../single_headers/styx.h"
 
@@ -105,24 +105,25 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 }
 
 #define CATCH_CONFIG_RUNNER
-
 #include "catch.hpp"
-#include "math_test.h"
-#include "utils_test.h"
-#include "vecmath/mat2_test.h"
-#include "vecmath/mat2f_test.h"
-#include "vecmath/mat3_test.h"
-#include "vecmath/mat3f_test.h"
-#include "vecmath/mat4_test.h"
-#include "vecmath/mat4f_test.h"
-#include "vecmath/quat_test.h"
-#include "vecmath/quatf_test.h"
-#include "vecmath/vec2_test.h"
-#include "vecmath/vec2f_test.h"
-#include "vecmath/vec3_test.h"
-#include "vecmath/vec3f_test.h"
-#include "vecmath/vec4_test.h"
-#include "vecmath/vec4f_test.h"
+
+#include "./math_test.h"
+#include "./utils_test.h"
+#include "./vecmath/mat2_test.h"
+#include "./vecmath/mat2f_test.h"
+#include "./vecmath/mat3_test.h"
+#include "./vecmath/mat3f_test.h"
+#include "./vecmath/mat4_test.h"
+#include "./vecmath/mat4f_test.h"
+#include "./vecmath/quat_test.h"
+#include "./vecmath/quatf_test.h"
+#include "./vecmath/vec2_test.h"
+#include "./vecmath/vec2f_test.h"
+#include "./vecmath/vec3_test.h"
+#include "./vecmath/vec3f_test.h"
+#include "./vecmath/vec4_test.h"
+#include "./vecmath/vec4f_test.h"
+
 
 bool check_compat() {
 #if defined( VECMATH_SSE2 )
@@ -167,6 +168,7 @@ bool check_compat() {
   }
   return true;
 }
+
 
 int __cdecl main( int argc, char* argv[] ) {
   if( check_compat() ) {

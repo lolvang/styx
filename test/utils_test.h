@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cmath> /* frexp */
 #include <functional>
 #include <stdio.h> /* printf */
@@ -36,11 +37,11 @@ namespace styx {
       CHECK( t2.z == 9.0 );
     }
 
-    TEST_CASE( "Timer class and global_tick give reasonable values", "[timer]" ) {
-      auto x = timer::global_tick();
-      CHECK( timer::global_tick() >= 0.0 );
+    TEST_CASE( "Timer class gives reasonable values", "[timer]" ) {
       auto t = timer::Timer();
       CHECK( t.tick() >= 0.0 );
+      CHECK( t.s_freq > 0.0 );
+      CHECK( t.s_freq < 0.000005 );
     }
 
     TEST_CASE( "Integer and floating point types have the right size", "[types]" ) {
@@ -104,24 +105,24 @@ namespace styx {
       int64 *foo   = (int64 *)malloc( sizeof( int64 ) * count );
       reset( foo, count );
       CHECK( check( foo, count, 1LL ) == true );
-
-      auto factor = 3LL;
-      timer::global_tick();
+      timer::Timer t      = timer::Timer();
+      auto         factor = 3LL;
+      t.tick();
       map1( foo, count, [factor]( int64 a ) { return a * factor; } );
-      auto time_map1 = timer::global_tick();
+      auto time_map1 = t.tick();
       CHECK( check( foo, count, factor ) == true );
       reset( foo, count );
 
-      timer::global_tick();
+      t.tick();
       map2( foo, count, [factor]( int64 a ) { return a * factor; } );
-      auto time_map2 = timer::global_tick();
+      auto time_map2 = t.tick();
       CHECK( check( foo, count, factor ) == true );
       reset( foo, count );
 
-      timer::global_tick();
+      t.tick();
       map3(
         foo, count, []( int64 a, void *d ) { return a * ( *(int64 *)d ); }, &factor );
-      auto time_map3 = timer::global_tick();
+      auto time_map3 = t.tick();
       CHECK( check( foo, count, factor ) == true );
 
       INFO( time_map1 );

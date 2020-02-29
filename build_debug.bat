@@ -3,7 +3,7 @@
 rem quom src/styx.h single_headers/styx.h
 rem -D_LIB -DFREEGLUT_STATIC
 set lib_p=
-set cdefines=-DFREEGLUT_LIB_PRAGMAS=0
+set cdefines=-DFREEGLUT_LIB_PRAGMAS=0 -D_WIN32=1
 rem set cdefines=%cdefines% -DUSE_FAST_INTS
 set ccf= -MTd -nologo -fp:precise -Od -Oi -Gv -WX -W4 -wd4201 -wd4100 -wd4189 
 set ccf= %ccf% -wd4505 -FC -Z7 %cdefines% 
@@ -22,10 +22,11 @@ pushd build
 del *.pdb > NUL 2> NUL
 REM 64-bit build
 
-cl %ccft% /c ..\test\tests.cpp /link %clft% 
-cl %ccft% /c ..\src\util\random.cpp /link %clft%
-cl %ccft% /c ..\src\util\timer.cpp /link %clft%
-LINK tests.obj random.obj timer.obj /OUT:tests.exe
+
+cl %ccft% /c ..\src\util\random.cpp 
+cl %ccft% /c ..\test\tests.cpp 
+
+LINK tests.obj random.obj  /OUT:tests.exe %clft%
 
 tests
 popd

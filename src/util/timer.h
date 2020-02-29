@@ -8,9 +8,8 @@ namespace styx {
       fp64  s_freq;
       int64 last;
     };
-
-    fp64 global_tick();
-
-    int64 cpu_ticker();
   } // namespace timer
 } // namespace styx
+
+
+#include "timer.inl"
