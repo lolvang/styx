@@ -1,6 +1,4 @@
-#include "../vecmath/vecmath.h"
 
-#include "./timer.h"
 
 #if( defined( _WIN32 ) || defined( _WIN64 ) )
 #include <windows.h>

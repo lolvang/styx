@@ -31,7 +31,9 @@ namespace styx {
     }
 
     TEST_CASE( "vec2_function_test" ) {
-      fp64 EPS = fp64( 5e-8 );
+      using xor_shift::Rng32;
+      Rng32 rng = Rng32( (unsigned long)time( NULL ) );
+      fp64  EPS = fp64( 5e-8 );
       CHECK( EPS > 0 );
       fp64 s1 = fp64( 1 ), s2 = fp64( 2 ), s3 = fp64( 3 ), s4 = fp64( 4 ), s5 = fp64( 5 );
       fp64 s05 = fp64( 0.5 ), s25 = fp64( 25 );
@@ -56,7 +58,7 @@ namespace styx {
 
       CHECK( sgn( vec2( 0.0 ) ) == vec2( 1.0 ) );
       CHECK( sgn( vec2( -0.0 ) ) == vec2( -1.0 ) );
-      vec2 r( fp64( util::frand( -8.0e10, 8.0e10 ) ), fp64( util::frand( -8.0e10, 8.0e10 ) ) );
+      vec2 r( fp64( rng.frand( -8.0e10, 8.0e10 ) ), fp64( rng.frand( -8.0e10, 8.0e10 ) ) );
       vec2 sr = sgn( r );
       CHECK( sgn( r( 0 ) ) == sr( 0 ) );
       CHECK( sgn( r( 1 ) ) == sr( 1 ) );

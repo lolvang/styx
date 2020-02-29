@@ -38,12 +38,14 @@ namespace styx {
     }
 
     TEST_CASE( "vec3_function_test" ) {
-      fp64 EPS = fp64( 5e-8 );
-      fp64 s1 = fp64( 1 ), s2 = fp64( 2 ), s3 = fp64( 3 ), s4 = fp64( 4 ), s5 = fp64( 5 );
-      fp64 s05 = fp64( 0.5 );
-      vec3 a( s1, s2, s3 );
-      vec3 b( s4, s3, s2 );
-      vec3 d( s1 );
+      using xor_shift::Rng32;
+      Rng32 rng = Rng32( (unsigned long)time( NULL ) );
+      fp64  EPS = fp64( 5e-8 );
+      fp64  s1 = fp64( 1 ), s2 = fp64( 2 ), s3 = fp64( 3 ), s4 = fp64( 4 ), s5 = fp64( 5 );
+      fp64  s05 = fp64( 0.5 );
+      vec3  a( s1, s2, s3 );
+      vec3  b( s4, s3, s2 );
+      vec3  d( s1 );
       CHECK( len_sqr( d ) == s3 );
       /* need eps as sqrt is an aproximation */
       CHECK( len( d ) * len( d ) <= s3 + EPS );
@@ -67,8 +69,8 @@ namespace styx {
 
       CHECK( sgn( vec3( 0.0 ) ) == vec3( 1.0 ) );
       CHECK( sgn( vec3( -0.0 ) ) == vec3( -1.0 ) );
-      vec3 r( fp64( util::frand( -8.0e10, 8.0e10 ) ), fp64( util::frand( -8.0e10, 8.0e10 ) ),
-              fp64( util::frand( -8.0e10, 8.0e10 ) ) );
+      vec3 r( fp64( rng.frand( -8.0e10, 8.0e10 ) ), fp64( rng.frand( -8.0e10, 8.0e10 ) ),
+              fp64( rng.frand( -8.0e10, 8.0e10 ) ) );
       vec3 sr = sgn( r );
       CHECK( sgn( r( 0 ) ) == sr( 0 ) );
       CHECK( sgn( r( 1 ) ) == sr( 1 ) );

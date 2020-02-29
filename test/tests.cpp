@@ -3,9 +3,6 @@
 #include "../src/styx.h"
 //#include "../single_headers/styx.h"
 
-#include "../src/util/cpuinfo..h"
-#include "../src/util/random.h"
-#include "../src/util/timer.h"
 #include <iostream>
 
 using namespace styx;
@@ -173,7 +170,6 @@ bool check_compat() {
 int __cdecl main( int argc, char* argv[] ) {
   if( check_compat() ) {
     using styx::timer::Timer;
-    styx::util::seed_xor_shift_rand( (unsigned long)time( NULL ) );
     Timer t      = Timer();
     fp64  tick   = t.tick();
     auto  result = Catch::Session().run( argc, argv );

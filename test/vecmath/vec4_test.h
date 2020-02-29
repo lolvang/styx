@@ -60,7 +60,9 @@ namespace styx {
     }
 
     TEST_CASE( "vec4_operator_test" ) {
-      fp64 s1 = fp64( 1 ), s2 = fp64( 2 ), s3 = fp64( 3 ), s4 = fp64( 4 ), s5 = fp64( 5 ),
+      using xor_shift::Rng32;
+      Rng32 rng = Rng32( (unsigned long)time( NULL ) );
+      fp64  s1 = fp64( 1 ), s2 = fp64( 2 ), s3 = fp64( 3 ), s4 = fp64( 4 ), s5 = fp64( 5 ),
            s6 = fp64( 6 );
       vec4 a( s1, s2, s3, s4 );
       vec4 b( s3, s4, s5, s6 );
@@ -87,8 +89,8 @@ namespace styx {
 
       CHECK( sgn( vec4( 0.0 ) ) == vec4( 1.0 ) );
       CHECK( sgn( vec4( -0.0 ) ) == vec4( -1.0 ) );
-      vec4 r( fp64( util::frand( -8.0e10, 8.0e10 ) ), fp64( util::frand( -8.0e10, 8.0e10 ) ),
-              fp64( util::frand( -8.0e10, 8.0e10 ) ), fp64( util::frand( -8.0e10, 8.0e10 ) ) );
+      vec4 r( fp64( rng.frand( -8.0e10, 8.0e10 ) ), fp64( rng.frand( -8.0e10, 8.0e10 ) ),
+              fp64( rng.frand( -8.0e10, 8.0e10 ) ), fp64( rng.frand( -8.0e10, 8.0e10 ) ) );
       vec4 sr = sgn( r );
       CHECK( sgn( r( 0 ) ) == sr( 0 ) );
       CHECK( sgn( r( 1 ) ) == sr( 1 ) );

@@ -23,10 +23,9 @@ del *.pdb > NUL 2> NUL
 REM 64-bit build
 
 
-cl %ccft% /c ..\src\util\random.cpp 
 cl %ccft% /c ..\test\tests.cpp 
 
-LINK tests.obj random.obj  /OUT:tests.exe %clft%
+LINK tests.obj  /OUT:tests.exe %clft%
 
 tests
 popd

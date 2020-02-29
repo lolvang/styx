@@ -5,13 +5,18 @@ namespace styx {
 
     TEST_CASE( "barycentric coordinates" ) {
       using geometric::barycentric;
-      using util::frand;
-      vec3 a( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
-      vec3 b( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
-      vec3 c( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
-      vec3 p( fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ), fp64( frand( -10, 10 ) ) );
-      vec3 bary = barycentric( p, a, b, c );
-      vec3 p2   = ( bary.x * a + bary.y * b + bary.z * c );
+      using xor_shift::Rng32;
+      Rng32 rng = Rng32( (uint32)time( NULL ) );
+      vec3  a( fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ),
+              fp64( rng.frand( -10, 10 ) ) );
+      vec3  b( fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ),
+              fp64( rng.frand( -10, 10 ) ) );
+      vec3  c( fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ),
+              fp64( rng.frand( -10, 10 ) ) );
+      vec3  p( fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ),
+              fp64( rng.frand( -10, 10 ) ) );
+      vec3  bary = barycentric( p, a, b, c );
+      vec3  p2   = ( bary.x * a + bary.y * b + bary.z * c );
       CHECK( len( p - p2 ) < fp64( 0.0005 ) );
     }
 
@@ -31,12 +36,14 @@ namespace styx {
     }
 
     TEST_CASE( "fp_bit_manipulation_sign" ) {
-      uint64 o  = 0x3ff0000000000000;
-      uint32 of = 0x3f800000;
-      uint64 a  = 0xa000000000000000;
-      uint32 af = 0xa0000000;
+      using xor_shift::Rng32;
+      Rng32  rng = Rng32( (unsigned long)time( NULL ) );
+      uint64 o   = 0x3ff0000000000000;
+      uint32 of  = 0x3f800000;
+      uint64 a   = 0xa000000000000000;
+      uint32 af  = 0xa0000000;
 
-      double d1   = util::frand( -82667819282892.0, 82667819282892.0 );
+      double d1   = rng.frand( -82667819282892.0, 82667819282892.0 );
       double d2   = -d1;
       float  f1   = float( d1 );
       float  f2   = float( d2 );
@@ -57,14 +64,16 @@ namespace styx {
     }
 
     TEST_CASE( "sse_bit_mask_sign" ) {
-      __m128 a = { float( util::frand( -82667819.0, 8266781.0 ) ),
-                   float( util::frand( -82667819.0, 8266781.0 ) ),
-                   float( util::frand( -82667819.0, 8266781.0 ) ),
-                   float( util::frand( -82667819.0, 8266781.0 ) ) };
-      __m128 s = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
-      __m128 o = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
-      __m128 b = _mm_and_ps( a, s );
-      __m128 c = _mm_or_ps( b, o );
+      using xor_shift::Rng32;
+      Rng32  rng = Rng32( (unsigned long)time( NULL ) );
+      __m128 a   = { float( rng.frand( -82667819.0, 8266781.0 ) ),
+                   float( rng.frand( -82667819.0, 8266781.0 ) ),
+                   float( rng.frand( -82667819.0, 8266781.0 ) ),
+                   float( rng.frand( -82667819.0, 8266781.0 ) ) };
+      __m128 s   = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
+      __m128 o   = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
+      __m128 b   = _mm_and_ps( a, s );
+      __m128 c   = _mm_or_ps( b, o );
       CHECK( sgn( a.m128_f32[0] ) == c.m128_f32[0] );
       CHECK( sgn( a.m128_f32[1] ) == c.m128_f32[1] );
       CHECK( sgn( a.m128_f32[2] ) == c.m128_f32[2] );
@@ -72,11 +81,13 @@ namespace styx {
     }
 
     TEST_CASE( "avx_bit_mask_sign" ) {
-      __m256d a = {
-        util::frand( -82667819282892.0, 82667819282892.0 ),
-        util::frand( -82667819282892.0, 82667819282892.0 ),
-        util::frand( -82667819282892.0, 82667819282892.0 ),
-        util::frand( -82667819282892.0, 82667819282892.0 ),
+      using xor_shift::Rng32;
+      Rng32   rng = Rng32( (unsigned long)time( NULL ) );
+      __m256d a   = {
+        rng.frand( -82667819282892.0, 82667819282892.0 ),
+        rng.frand( -82667819282892.0, 82667819282892.0 ),
+        rng.frand( -82667819282892.0, 82667819282892.0 ),
+        rng.frand( -82667819282892.0, 82667819282892.0 ),
       };
       __m256d s = _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 );
       __m256d o = _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 );
