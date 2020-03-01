@@ -3,8 +3,8 @@
 namespace styx {
 
 
-  static __m128 vec4f_signbits = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
-  static __m128 vec4f_onebits  = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
+  static const __m128 vec4f_signbits = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
+  static const __m128 vec4f_onebits  = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
   inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) {
     this->x = x;
     this->y = y;

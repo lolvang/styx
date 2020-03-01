@@ -2,9 +2,8 @@
 #include <cmath>
 #include <cstdint>
 #include <immintrin.h>
-#include <smmintrin.h>
 #include <utility>
-#include <xmmintrin.h>
+
 
 // define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )

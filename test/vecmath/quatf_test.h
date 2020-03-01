@@ -25,6 +25,8 @@ namespace styx {
       fp32 sa = fp32( fp32( 1.2736392 ) ), sb = fp32( fp32( 2.4937838 ) ),
            sc = fp32( fp32( 3.6029289 ) ), sd = fp32( fp32( 4.8893727 ) );
       quatf a( sa, sb, sc, sd );
+      quatf b( vec3f( sa, sb, sc ), sd );
+      CHECK( a == b );
       CHECK( a.i == sa );
       CHECK( a.j == sb );
       CHECK( a.k == sc );
