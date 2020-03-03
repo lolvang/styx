@@ -1,5 +1,5 @@
-#define VECMATH_SSE2
-#define VECMATH_AVX
+#define VECMATH_SSE4
+#define VECMATH_AVX2
 #include "../src/styx.h"
 //#include "../single_headers/styx.h"
 

@@ -11,8 +11,10 @@ namespace styx {
 
       Rng32( uint32 seed );
       void reseed( uint32 seed );
-      fp64 frand();
-      fp64 frand( fp64 lower, fp64 upper );
+      fp32 frand();
+      fp64 drand();
+      fp32 frand( fp32 lower, fp32 upper );
+      fp64 drand( fp64 lower, fp64 upper );
     };
 
     struct Rng64 {
@@ -23,8 +25,10 @@ namespace styx {
 
       Rng64( uint64 seed );
       void reseed( uint64 seed );
-      fp64 frand();
-      fp64 frand( fp64 lower, fp64 upper );
+      fp32 frand();
+      fp64 drand();
+      fp32 frand( fp32 lower, fp32 upper );
+      fp64 drand( fp64 lower, fp64 upper );
     };
 
   } // namespace xor_shift

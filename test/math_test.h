@@ -43,7 +43,7 @@ namespace styx {
       uint64 a   = 0xa000000000000000;
       uint32 af  = 0xa0000000;
 
-      double d1   = rng.frand( -82667819282892.0, 82667819282892.0 );
+      double d1   = rng.drand( -82667819282892.0, 82667819282892.0 );
       double d2   = -d1;
       float  f1   = float( d1 );
       float  f2   = float( d2 );
@@ -65,11 +65,9 @@ namespace styx {
 
     TEST_CASE( "sse_bit_mask_sign" ) {
       using xor_shift::Rng32;
-      Rng32  rng = Rng32( (unsigned long)time( NULL ) );
-      __m128 a   = { float( rng.frand( -82667819.0, 8266781.0 ) ),
-                   float( rng.frand( -82667819.0, 8266781.0 ) ),
-                   float( rng.frand( -82667819.0, 8266781.0 ) ),
-                   float( rng.frand( -82667819.0, 8266781.0 ) ) };
+      Rng32  rng = Rng32( (uint32)time( NULL ) );
+      __m128 a   = { rng.frand( -82667819.0f, 8266781.0f ), rng.frand( -82667819.0f, 8266781.0f ),
+                   rng.frand( -82667819.0f, 8266781.0f ), rng.frand( -82667819.0f, 8266781.0f ) };
       __m128 s   = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
       __m128 o   = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
       __m128 b   = _mm_and_ps( a, s );
@@ -84,10 +82,10 @@ namespace styx {
       using xor_shift::Rng32;
       Rng32   rng = Rng32( (unsigned long)time( NULL ) );
       __m256d a   = {
-        rng.frand( -82667819282892.0, 82667819282892.0 ),
-        rng.frand( -82667819282892.0, 82667819282892.0 ),
-        rng.frand( -82667819282892.0, 82667819282892.0 ),
-        rng.frand( -82667819282892.0, 82667819282892.0 ),
+        rng.drand( -82667819282892.0, 82667819282892.0 ),
+        rng.drand( -82667819282892.0, 82667819282892.0 ),
+        rng.drand( -82667819282892.0, 82667819282892.0 ),
+        rng.drand( -82667819282892.0, 82667819282892.0 ),
       };
       __m256d s = _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 );
       __m256d o = _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 );

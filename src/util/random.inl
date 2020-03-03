@@ -19,12 +19,20 @@ namespace styx {
 
     void Rng32::reseed( uint32 seed ) { state = seed; }
 
-    fp64 Rng32::frand() {
+    fp32 Rng32::frand() {
+      state = xor_shift_rand_32( state );
+      return fp32( FACTOR * ( state - 1 ) );
+    }
+    fp64 Rng32::drand() {
       state = xor_shift_rand_32( state );
       return FACTOR * ( state - 1 );
     }
 
-    fp64 Rng32::frand( fp64 lower, fp64 upper ) {
+    fp32 Rng32::frand( fp32 lower, fp32 upper ) {
+      fp32 range = upper - lower;
+      return frand() * range + lower;
+    }
+    fp64 Rng32::drand( fp64 lower, fp64 upper ) {
       fp64 range = upper - lower;
       return frand() * range + lower;
     }
@@ -33,12 +41,22 @@ namespace styx {
 
     void Rng64::reseed( uint64 seed ) { state = seed; }
 
-    fp64 Rng64::frand() {
+    fp32 Rng64::frand() {
+      state = xor_shift_rand_64( state );
+      return fp32( FACTOR * ( state - 1 ) );
+    }
+
+    fp64 Rng64::drand() {
       state = xor_shift_rand_64( state );
       return FACTOR * ( state - 1 );
     }
 
-    fp64 Rng64::frand( fp64 lower, fp64 upper ) {
+    fp32 Rng64::frand( fp32 lower, fp32 upper ) {
+      fp32 range = upper - lower;
+      return frand() * range + lower;
+    }
+
+    fp64 Rng64::drand( fp64 lower, fp64 upper ) {
       fp64 range = upper - lower;
       return frand() * range + lower;
     }

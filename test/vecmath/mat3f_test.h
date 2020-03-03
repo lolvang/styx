@@ -53,8 +53,8 @@ namespace styx {
           CHECK( ( A * B )( i, j ) == dot( A( i ), BT( j ) ) );
         }
       }
-      CHECK( ( A * I ) == A );
-      CHECK( A == ( I * A ) );
+      CHECK( A == I * A );
+      CHECK( A == A * I );
       CHECK( ( A / 2 )( 0, 0 ) == 0.5 );
       CHECK( ( A / 2 )( 0 ) == ( r0 / 2 ) );
       CHECK( ( A / 2 )( 1 ) == ( r1 / 2 ) );
