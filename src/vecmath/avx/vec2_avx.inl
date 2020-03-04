@@ -154,11 +154,11 @@ namespace styx {
   inline vec2 emin( const vec2 &a, const vec2 &b ) { return vec2( _mm256_min_pd( a.s, b.s ) ); }
   inline vec2 emax( const vec2 &a, const vec2 &b ) { return vec2( _mm256_max_pd( a.s, b.s ) ); }
   inline vec2 rot_90( const vec2 &a ) {
-    __m256d shuf = _mm256_permute4x64_pd( a.s, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // 0   0   x   y
+    __m256d shuf = _mm256_permute_pd( a.s, 0b0001 ); // 0   0   x   y
     return vec2( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, 1.0, -1.0 ), shuf ) );
   }
   inline vec2 rot_n90( const vec2 &a ) {
-    __m256d shuf = _mm256_permute4x64_pd( a.s, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // 0   0   x   y
+    __m256d shuf = _mm256_permute_pd( a.s, 0b0001 ); // 0   0   x   y
     return vec2( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, -1.0, 1.0 ), shuf ) );
   }
   inline vec2 sgn( const vec2 &a ) {

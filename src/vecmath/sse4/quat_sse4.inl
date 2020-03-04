@@ -1,10 +1,5 @@
 #pragma once
 
-#include <math.h>
-
-// TODO: this is just a copy of sse2 implementation
-// check if any sse3-4 instructions can be used to improve this
-
 namespace styx {
   static const __m128 quatf_vec_mask =
     _mm_castsi128_ps( _mm_set_epi32( 0, 0xffffffff, 0xffffffff, 0xffffffff ) );
@@ -15,12 +10,7 @@ namespace styx {
   static __m128 quatf_signbits = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
   static __m128 quatf_onebits  = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
 
-  inline quatf::quatf( fp32 i, fp32 j, fp32 k, fp32 r ) {
-    this->i = i;
-    this->j = j;
-    this->k = k;
-    this->r = r;
-  }
+  inline quatf::quatf( fp32 i, fp32 j, fp32 k, fp32 r ) { s = _mm_set_ps( r, k, j, i ); }
   inline quatf::quatf( fp32 o ) { s = _mm_set_ps1( o ); }
   inline quatf::quatf( const vec3f &v, fp32 o ) {
     s = _mm_and_ps( v.s, quatf_vec_mask );
@@ -172,37 +162,15 @@ namespace styx {
 
   // operations functions
   inline fp32 dot( const quatf &a, const quatf &b ) {
-    __m128 tmp  = _mm_mul_ps( a.s, b.s );
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sums = _mm_add_ps( tmp, shuf );
-    shuf        = _mm_movehl_ps( shuf, sums );
-    sums        = _mm_add_ss( sums, shuf );
-    return _mm_cvtss_f32( sums );
+    return _mm_cvtss_f32( _mm_dp_ps( a.s, b.s, 0xff ) );
   }
   inline fp32 len( const quatf &a ) {
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
-    sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    return _mm_cvtss_f32( _mm_sqrt_ps( sums ) );                         // sqrt(DCBA)
+    return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
   }
-  inline fp32 len_sqr( const quatf &a ) {
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
-    sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    return _mm_cvtss_f32( sums );                                        // DCBA
-  }
+  inline fp32  len_sqr( const quatf &a ) { return _mm_cvtss_f32( _mm_dp_ps( a.s, a.s, 0xff ) ); }
   inline quatf norm( const quatf &a ) {
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
-    sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    sums        = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) );   // __m128(sqrt(DCBA))
-    return quatf( _mm_div_ps( a.s, sums ) );
+    __m128 tmp = _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) );
+    return quatf( _mm_div_ps( a.s, tmp ) );
   }
   inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {
     return quatf( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );

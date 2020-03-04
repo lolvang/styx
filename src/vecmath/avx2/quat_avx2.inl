@@ -1,52 +1,29 @@
 #pragma once
 
-#include <math.h>
-
-// TODO: whole file uses fp64 implementation, implement avx2 version
-
 namespace styx {
   struct vec3;
-  static __m256d quat_signbits = _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 );
-  static __m256d quat_onebits  = _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 );
+  static const __m256d quat_signbits = _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 );
+  static const __m256d quat_onebits  = _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 );
+  static const __m256d quat_vec_mask = _mm256_castsi256_pd(
+    _mm256_set_epi64x( 0, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff ) );
+  static const __m256d quat_r_mask =
+    _mm256_castsi256_pd( _mm256_set_epi64x( 0xffffffffffffffff, 0, 0, 0 ) );
 
-  inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) {
-    this->i = i;
-    this->j = j;
-    this->k = k;
-    this->r = r;
+  inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) { s = _mm256_set_pd( r, k, j, i ); }
+  inline quat::quat( fp64 v ) { s = _mm256_set1_pd( v ); }
+  inline quat::quat( const vec3 &v, fp64 o ) {
+    s = _mm256_and_pd( v.s, quat_vec_mask );
+    r = o;
   }
-  inline quat::quat( fp64 v ) {
-    i = v;
-    j = v;
-    k = v;
-    r = v;
-  }
-  inline quat::quat( const vec3 &v, fp64 _r ) {
-    i = v.i;
-    j = v.j;
-    k = v.k;
-    r = _r;
-  }
-  inline quat::quat( const __m128 &d ) {
-    i = (fp64)d.m128_f32[0];
-    j = (fp64)d.m128_f32[1];
-    k = (fp64)d.m128_f32[2];
-    r = (fp64)d.m128_f32[3];
-  }
+  inline quat::quat( const __m128 &d ) { s = _mm256_cvtps_pd( d ); }
   inline quat::quat( const __m256d &d ) { s = d; }
 
   inline quat &quat::operator=( const quat &o ) {
-    i = o.i;
-    j = o.j;
-    k = o.k;
-    r = o.r;
+    s = o.s;
     return *this;
   }
   inline quat &quat::operator=( const __m128 &o ) {
-    i = (fp64)o.m128_f32[0];
-    j = (fp64)o.m128_f32[1];
-    k = (fp64)o.m128_f32[2];
-    r = (fp64)o.m128_f32[3];
+    s = _mm256_cvtps_pd( o );
     return *this;
   }
   inline quat &quat::operator=( const __m256d &o ) {
@@ -54,166 +31,190 @@ namespace styx {
     return *this;
   }
   inline quat &quat::operator+=( const quat &o ) {
-    i += o.i;
-    j += o.j;
-    k += o.k;
-    r += o.r;
+    s = _mm256_add_pd( s, o.s );
     return *this;
   }
   inline quat &quat::operator-=( const quat &o ) {
-    i -= o.i;
-    j -= o.j;
-    k -= o.k;
-    r -= o.r;
+    s = _mm256_sub_pd( s, o.s );
     return *this;
   }
   inline quat &quat::operator*=( const quat &o ) {
-    fp64 ii = i * o.i, jj = j * o.j, kk = k * o.k, rr = r * o.r;
-    fp64 ri = r * o.i, ir = i * o.r, jk = j * o.k, kj = k * o.j;
-    fp64 rj = r * o.j, jr = j * o.r, ki = k * o.i, ik = i * o.k;
-    fp64 rk = r * o.k, kr = k * o.r, ij = i * o.j, ji = j * o.i;
-
-    i = ri + ir + jk - kj;
-    j = rj + jr + ki - ik;
-    k = rk + kr + ij - ji;
-    r = rr - ii - jj - kk;
+    __m256d io = _mm256_mul_pd( _mm256_set1_pd( i ), o.s );                  // ii ij ik ir
+    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( j ), o.s );                  // ji jj jk jr
+    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( k ), o.s );                  // ki kj kk kr
+    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( r ), o.s );                  // ri rj rk rr
+    io         = _mm256_permute4x64_pd( io, _MM_SHUFFLE( 0, 1, 2, 3 ) );     // ir ik ij ii
+    jo         = _mm256_permute4x64_pd( jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );     // jk jr ji jj
+    ko         = _mm256_permute4x64_pd( ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );     // kj ki kr kk
+    io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // ir -ik ij -ii
+    jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // jk jr -ji -jj
+    ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
+    s = _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) );   // ro + ko + jo + io
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
-    i *= o;
-    j *= o;
-    k *= o;
-    r *= o;
+    s = _mm256_mul_pd( s, _mm256_set1_pd( o ) );
     return *this;
   }
   inline quat &quat::operator/=( const quat &o ) {
-    i /= o.i;
-    j /= o.j;
-    k /= o.k;
-    r /= o.r;
+    s = _mm256_div_pd( s, o.s );
     return *this;
   }
   inline quat &quat::operator/=( fp64 o ) {
-    i /= o;
-    j /= o;
-    k /= o;
-    r /= o;
+    s = _mm256_div_pd( s, _mm256_set1_pd( o ) );
     return *this;
   }
 
-  inline __m128 quat::to128() const {
-    __m128 ret;
-    ret.m128_f32[0] = (float)i;
-    ret.m128_f32[1] = (float)j;
-    ret.m128_f32[2] = (float)k;
-    ret.m128_f32[3] = (float)r;
-    return ret;
-  }
+  inline __m128  quat::to128() const { return _mm256_cvtpd_ps( s ); }
   inline __m256d quat::to256d() const { return s; }
 
   inline fp64 quat::operator()( uint32 n ) { return a[n]; }
 
   inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
   inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
-    fp64 a = radians * 0.5;
-    return quat( unit_axel * sin( a ), cos( a ) );
+    __m256d a     = _mm256_set1_pd( radians * 0.5 );
+    __m256d vpart = _mm256_mul_pd( unit_axel.s, _mm256_sin_pd( a ) );
+    __m256d rpart = _mm256_mul_pd( _mm256_set_pd( 1, 0, 0, 0 ), _mm256_cos_pd( a ) );
+    return quat( _mm256_or_pd( vpart, rpart ) );
   }
   inline quat quat::rotation_x( fp64 radians ) {
-    fp64 a = radians * 0.5;
-    return quat( sin( a ), 0, 0, cos( a ) );
+    __m256d a     = _mm256_set1_pd( radians * 0.5 );
+    __m256d vpart = _mm256_mul_pd( _mm256_set_pd( 0, 0, 0, 1 ), _mm256_sin_pd( a ) );
+    __m256d rpart = _mm256_mul_pd( _mm256_set_pd( 1, 0, 0, 0 ), _mm256_cos_pd( a ) );
+    return quat( _mm256_or_pd( vpart, rpart ) );
   }
   inline quat quat::rotation_y( fp64 radians ) {
-    fp64 a = radians * 0.5;
-    return quat( 0, sin( a ), 0, cos( a ) );
+    __m256d a     = _mm256_set1_pd( radians * 0.5 );
+    __m256d vpart = _mm256_mul_pd( _mm256_set_pd( 0, 0, 1, 0 ), _mm256_sin_pd( a ) );
+    __m256d rpart = _mm256_mul_pd( _mm256_set_pd( 1, 0, 0, 0 ), _mm256_cos_pd( a ) );
+    return quat( _mm256_or_pd( vpart, rpart ) );
   }
   inline quat quat::rotation_z( fp64 radians ) {
-    fp64 a = radians * 0.5;
-    return quat( 0, 0, sin( a ), cos( a ) );
+    __m256d a     = _mm256_set1_pd( radians * 0.5 );
+    __m256d vpart = _mm256_mul_pd( _mm256_set_pd( 0, 1, 0, 0 ), _mm256_sin_pd( a ) );
+    __m256d rpart = _mm256_mul_pd( _mm256_set_pd( 1, 0, 0, 0 ), _mm256_cos_pd( a ) );
+    return quat( _mm256_or_pd( vpart, rpart ) );
   }
 
   // Comparison operators
   inline bool operator==( const quat &a, const quat &b ) {
-    return a.i == b.i && a.j == b.j && a.k == b.k && a.r == b.r;
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    return _mm256_movemask_pd( t ) == 0;
   }
   inline bool operator!=( const quat &a, const quat &b ) {
-    return a.i != b.i || a.j != b.j || a.k != b.k || a.r != b.r;
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    return _mm256_movemask_pd( t ) != 0;
   }
   inline bool close( const quat &a, const quat &b ) {
     return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
 
   // Unary operators
-  inline quat operator-( const quat &v ) { return quat( -v.i, -v.j, -v.k, -v.r ); }
+  inline quat operator-( const quat &v ) {
+    return quat( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
+  }
 
   // Binary operators
   inline quat operator+( const quat &a, const quat &b ) {
-    return quat( a.i + b.i, a.j + b.j, a.k + b.k, a.r + b.r );
+    return quat( _mm256_add_pd( a.s, b.s ) );
   }
   inline quat operator-( const quat &a, const quat &b ) {
-    return quat( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
+    return quat( _mm256_sub_pd( a.s, b.s ) );
   }
   inline quat operator*( const quat &a, const quat &b ) {
-    return quat( ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-                 ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-                 ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-                 ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) ) );
+    __m256d io = _mm256_mul_pd( _mm256_set1_pd( a.i ), b.s );                // ii ij ik ir
+    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( a.j ), b.s );                // ji jj jk jr
+    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( a.k ), b.s );                // ki kj kk kr
+    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( a.r ), b.s );                // ri rj rk rr
+    io         = _mm256_permute4x64_pd( io, _MM_SHUFFLE( 0, 1, 2, 3 ) );     // ir ik ij ii
+    jo         = _mm256_permute4x64_pd( jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );     // ir -ik ij -ii
+    ko         = _mm256_permute4x64_pd( ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );     // jk jr ji jj
+    io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // jk jr -ji -jj
+    jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // kj ki kr kk
+    ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
+    return quat(
+      _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) ) ); // ro + ko + jo + io
   }
   inline quat operator*( const quat &a, fp64 b ) {
-    return quat( a.i * b, a.j * b, a.k * b, a.r * b );
+    return quat( _mm256_mul_pd( a.s, _mm256_set1_pd( b ) ) );
   }
   inline quat operator*( fp64 a, const quat &b ) {
-    return quat( a * b.i, a * b.j, a * b.k, a * b.r );
+    return quat( _mm256_mul_pd( _mm256_set1_pd( a ), b.s ) );
   }
 
   inline quat operator/( const quat &a, fp64 b ) {
-    return quat( a.i / b, a.j / b, a.k / b, a.r / b );
+    return quat( _mm256_div_pd( a.s, _mm256_set1_pd( b ) ) );
   }
 
   // operations functions
   inline fp64 dot( const quat &a, const quat &b ) {
-    return a.i * b.i + a.j * b.j + a.k * b.k + a.r * b.r;
+    __m256d ab = _mm256_mul_pd( a.s, b.s );              //[A B C D]
+    __m256d t  = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+    ab         = _mm256_hadd_pd( ab, t );                // AC BD CA DB
+    t          = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
   }
-  inline fp64 len( const quat &a ) { return sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r ); }
-  inline fp64 len_sqr( const quat &a ) { return a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r; }
+  inline fp64 len( const quat &a ) {
+    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
+    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
+    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
+    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
+    return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( t ) ) );
+  }
+  inline fp64 len_sqr( const quat &a ) {
+    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
+    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
+    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
+    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
+    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
+  }
   inline quat norm( const quat &a ) {
-    fp64 l = sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r );
-    return quat( a.i / l, a.j / l, a.k / l, a.r / l );
+    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
+    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
+    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
+    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
+    return quat( _mm256_div_pd( a.s, _mm256_sqrt_pd( t ) ) );
   }
   inline quat clamp( const quat &a, const quat &min, const quat &max ) {
-    quat r;
-    r.i = clamp( a.i, min.i, max.i );
-    r.j = clamp( a.j, min.j, max.j );
-    r.k = clamp( a.k, min.k, max.k );
-    r.r = clamp( a.r, min.r, max.r );
-    return r;
+    return quat( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
   }
-  inline quat emin( const quat &a, const quat &b ) {
-    quat r;
-    r.i = min_define( a.i, b.i );
-    r.j = min_define( a.j, b.j );
-    r.k = min_define( a.k, b.k );
-    r.r = min_define( a.r, b.r );
-    return r;
+  inline quat emin( const quat &a, const quat &b ) { return quat( _mm256_min_pd( a.s, b.s ) ); }
+  inline quat emax( const quat &a, const quat &b ) { return quat( _mm256_max_pd( a.s, b.s ) ); }
+  inline quat conj( const quat &a ) {
+    __m256d vec = _mm256_sub_pd( _mm256_setzero_pd(), _mm256_and_pd( quat_vec_mask, a.s ) );
+    __m256d r   = _mm256_and_pd( quat_r_mask, a.s );
+    return quat( _mm256_or_pd( vec, r ) );
   }
-  inline quat emax( const quat &a, const quat &b ) {
-    quat r;
-    r.i = max_define( a.i, b.i );
-    r.j = max_define( a.j, b.j );
-    r.k = max_define( a.k, b.k );
-    r.r = max_define( a.r, b.r );
-    return r;
-  }
-  inline quat conj( const quat &a ) { return quat( -a.i, -a.j, -a.k, a.r ); }
   inline vec3 rotate( const vec3 &v, const quat &r ) {
     // returns r*quat(v,0)*conj(r)
-    fp64 ti = ( r.r * v.i ) + ( r.j * v.k ) - ( r.k * v.j );
-    fp64 tj = ( r.r * v.j ) + ( r.k * v.i ) - ( r.i * v.k );
-    fp64 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
-    fp64 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
+    __m256d out   = r.s;
+    __m256d conjr = _mm256_sub_pd( _mm256_setzero_pd(), _mm256_and_pd( quat_vec_mask, out ) );
+    conjr         = _mm256_or_pd( conjr, _mm256_and_pd( quat_r_mask, out ) );
 
-    return vec3( ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-                 ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-                 ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) ) );
+    __m256d io = _mm256_mul_pd( _mm256_set1_pd( out.m256d_f64[0] ), v.s );   // ii ij ik ir
+    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( out.m256d_f64[1] ), v.s );   // ji jj jk jr
+    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( out.m256d_f64[2] ), v.s );   // ki kj kk kr
+    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( out.m256d_f64[3] ), v.s );   // ri rj rk rr
+    io         = _mm256_permute4x64_pd( io, _MM_SHUFFLE( 0, 1, 2, 3 ) );     // ir ik ij ii
+    jo         = _mm256_permute4x64_pd( jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );     // ir -ik ij -ii
+    ko         = _mm256_permute4x64_pd( ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );     // jk jr ji jj
+    io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // jk jr -ji -jj
+    jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // kj ki kr kk
+    ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
+    out = _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) ); // ro + ko + jo + io
+
+    __m256d io2 = _mm256_mul_pd( _mm256_set1_pd( out.m256d_f64[0] ), conjr );    // ii ij ik ir
+    __m256d jo2 = _mm256_mul_pd( _mm256_set1_pd( out.m256d_f64[1] ), conjr );    // ji jj jk jr
+    __m256d ko2 = _mm256_mul_pd( _mm256_set1_pd( out.m256d_f64[2] ), conjr );    // ki kj kk kr
+    __m256d ro2 = _mm256_mul_pd( _mm256_set1_pd( out.m256d_f64[3] ), conjr );    // ri rj rk rr
+    io2         = _mm256_permute4x64_pd( io2, _MM_SHUFFLE( 0, 1, 2, 3 ) );       // ir ik ij ii
+    jo2         = _mm256_permute4x64_pd( jo2, _MM_SHUFFLE( 1, 0, 3, 2 ) );       // jk jr ji jj
+    ko2         = _mm256_permute4x64_pd( ko2, _MM_SHUFFLE( 2, 3, 0, 1 ) );       // kj ki kr kk
+    io2         = _mm256_xor_pd( io2, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) );   // ir -ik ij -ii
+    jo2         = _mm256_xor_pd( jo2, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) );   // jk jr -ji -jj
+    ko2         = _mm256_xor_pd( ko2, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) );   // -kj ki kr -kk
+    out = _mm256_add_pd( ro2, _mm256_add_pd( ko2, _mm256_add_pd( jo2, io2 ) ) ); // ro + ko + jo + io
+    return vec3( out );
   }
   inline quat sgn( const quat &a ) {
     return quat( _mm256_or_pd( _mm256_and_pd( a.s, quat_signbits ), quat_onebits ) );

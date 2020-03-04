@@ -6,7 +6,7 @@ set lib_p=
 set cdefines=-DFREEGLUT_LIB_PRAGMAS=0 -DNDEBUG -D_WIN32
 rem set cdefines=%cdefines% -DUSE_FAST_INTS
 rem set ccf=-MT -nologo -fp:precise -Oi -Ot -Oy -Ob2 -GF -Gy -Gv -W4 -Zo
-set ccf=-MT -nologo -fp:precise -Ox -Gv -W4 -Zi -Zo
+set ccf=-MT -nologo -fp:precise -O2 -Gv -W4 -Zi -Zo
 set ccf=%ccf%  -wd4201 -wd4100 -wd4189 -wd4505  %cdefines% 
 
 set ccfm=%ccf% -GR- /EHa- -GL

@@ -11,12 +11,7 @@ namespace styx {
   static const __m128 quatf_signbits = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
   static const __m128 quatf_onebits  = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
 
-  inline quatf::quatf( fp32 i, fp32 j, fp32 k, fp32 r ) {
-    this->i = i;
-    this->j = j;
-    this->k = k;
-    this->r = r;
-  }
+  inline quatf::quatf( fp32 i, fp32 j, fp32 k, fp32 r ) { s = _mm_set_ps( r, k, j, i ); }
   inline quatf::quatf( fp32 o ) { s = _mm_set_ps1( o ); }
   inline quatf::quatf( const vec3f &v, fp32 o ) {
     s = _mm_and_ps( v.s, quatf_vec_mask );
