@@ -242,6 +242,7 @@ namespace styx {
   }
 
   inline fp64 determinant( const mat3 &m ) {
+    // return dot( vec3( m._r[0].s ), cross( vec3( m._r[1].s ), vec3( m._r[2].s ) ) );
     // clang-format off
       auto a = m._r[0].x; auto b = m._r[0].y; auto c = m._r[0].z;
       auto d = m._r[1].x; auto e = m._r[1].y; auto f = m._r[1].z;

@@ -157,7 +157,7 @@ namespace styx {
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
-    sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
+    sums        = _mm_add_ss( sums, shuf );                              // B   A   AB DCBA
     return _mm_cvtss_f32( sums );                                        // DCBA
   }
 
