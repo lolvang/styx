@@ -1,35 +1,34 @@
 #pragma once
 
 namespace styx {
-
+  inline mat4f::mat4f( fp32 s ) {
+    _r[0].s = _mm_set_ps1( s );
+    _r[1].s = _mm_set_ps1( s );
+    _r[2].s = _mm_set_ps1( s );
+    _r[3].s = _mm_set_ps1( s );
+  }
 
   // clang-format off
-    inline mat4f::mat4f(fp32 s) {
-      _r[0].s = _mm_set_ps1(s);
-      _r[1].s = _mm_set_ps1(s);
-      _r[2].s = _mm_set_ps1(s);
-      _r[3].s = _mm_set_ps1(s);      
-    }
-
-    inline mat4f::mat4f(
-      fp32 m00, fp32 m01, fp32 m02, fp32 m03,
-      fp32 m10, fp32 m11, fp32 m12, fp32 m13,
-      fp32 m20, fp32 m21, fp32 m22, fp32 m23,
-      fp32 m30, fp32 m31, fp32 m32, fp32 m33
-    ) {
-      _r[0].s = _mm_set_ps(  m03,m02,m01,m00);
-      _r[1].s = _mm_set_ps(  m13,m12,m11,m10);
-      _r[2].s = _mm_set_ps(  m23,m22,m21,m20);
-      _r[3].s = _mm_set_ps(  m33,m32,m31,m30);      
-    }
-
-    inline mat4f::mat4f(const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3) {
-      _r[0].s = r0.s;
-      _r[1].s = r1.s;
-      _r[2].s = r2.s;
-      _r[3].s = r3.s;      
-    }
+  inline mat4f::mat4f( 
+    fp32 m00, fp32 m01, fp32 m02, fp32 m03, 
+    fp32 m10, fp32 m11, fp32 m12, fp32 m13, 
+    fp32 m20, fp32 m21, fp32 m22, fp32 m23, 
+    fp32 m30, fp32 m31, fp32 m32, fp32 m33 
+  ) {                         
+    _r[0].s = _mm_set_ps( m03, m02, m01, m00 );
+    _r[1].s = _mm_set_ps( m13, m12, m11, m10 );
+    _r[2].s = _mm_set_ps( m23, m22, m21, m20 );
+    _r[3].s = _mm_set_ps( m33, m32, m31, m30 );
+  }
   // clang-format on
+
+  inline mat4f::mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 ) {
+    _r[0].s = r0.s;
+    _r[1].s = r1.s;
+    _r[2].s = r2.s;
+    _r[3].s = r3.s;
+  }
+
   inline mat4f::mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 ) {
     _r[0].s = r0;
     _r[1].s = r1;
@@ -38,16 +37,16 @@ namespace styx {
   }
 
   // clang-format off
-    inline mat4f::mat4f(const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3) {
-      _r[0].x = (fp32)r0.m256d_f64[0]; _r[0].y = (fp32)r0.m256d_f64[1];
-      _r[0].z = (fp32)r0.m256d_f64[2]; _r[0].w = (fp32)r0.m256d_f64[3];
-      _r[1].x = (fp32)r1.m256d_f64[0]; _r[1].y = (fp32)r1.m256d_f64[1];
-      _r[1].z = (fp32)r1.m256d_f64[2]; _r[1].w = (fp32)r1.m256d_f64[3];
-      _r[2].x = (fp32)r2.m256d_f64[0]; _r[2].y = (fp32)r2.m256d_f64[1];
-      _r[2].z = (fp32)r2.m256d_f64[2]; _r[2].w = (fp32)r2.m256d_f64[3];
-      _r[3].x = (fp32)r3.m256d_f64[0]; _r[3].y = (fp32)r3.m256d_f64[1];
-      _r[3].z = (fp32)r3.m256d_f64[2]; _r[3].w = (fp32)r3.m256d_f64[3];
-    }
+  inline mat4f::mat4f(const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3) {
+    _r[0].x = (fp32)r0.m256d_f64[0]; _r[0].y = (fp32)r0.m256d_f64[1];
+    _r[0].z = (fp32)r0.m256d_f64[2]; _r[0].w = (fp32)r0.m256d_f64[3];
+    _r[1].x = (fp32)r1.m256d_f64[0]; _r[1].y = (fp32)r1.m256d_f64[1];
+    _r[1].z = (fp32)r1.m256d_f64[2]; _r[1].w = (fp32)r1.m256d_f64[3];
+    _r[2].x = (fp32)r2.m256d_f64[0]; _r[2].y = (fp32)r2.m256d_f64[1];
+    _r[2].z = (fp32)r2.m256d_f64[2]; _r[2].w = (fp32)r2.m256d_f64[3];
+    _r[3].x = (fp32)r3.m256d_f64[0]; _r[3].y = (fp32)r3.m256d_f64[1];
+    _r[3].z = (fp32)r3.m256d_f64[2]; _r[3].w = (fp32)r3.m256d_f64[3];
+  }
   // clang-format on
 
   inline mat4f &mat4f::operator=( const mat4f &o ) {
@@ -58,23 +57,23 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat4f & mat4f::operator+=(const mat4f &o) {
-      _r[0].s = _mm_add_ps(_r[0].s, o._r[0].s);
-      _r[1].s = _mm_add_ps(_r[1].s, o._r[1].s);
-      _r[2].s = _mm_add_ps(_r[2].s, o._r[2].s);
-      _r[3].s = _mm_add_ps(_r[3].s, o._r[3].s);      
-      return *this;
-    }
 
-    inline mat4f & mat4f::operator-=(const mat4f &o) {
-      _r[0].s = _mm_sub_ps(_r[0].s, o._r[0].s);
-      _r[1].s = _mm_sub_ps(_r[1].s, o._r[1].s);
-      _r[2].s = _mm_sub_ps(_r[2].s, o._r[2].s);
-      _r[3].s = _mm_sub_ps(_r[3].s, o._r[3].s);      
-      return *this;
-    }
-  // clang-format on
+  inline mat4f &mat4f::operator+=( const mat4f &o ) {
+    _r[0].s = _mm_add_ps( _r[0].s, o._r[0].s );
+    _r[1].s = _mm_add_ps( _r[1].s, o._r[1].s );
+    _r[2].s = _mm_add_ps( _r[2].s, o._r[2].s );
+    _r[3].s = _mm_add_ps( _r[3].s, o._r[3].s );
+    return *this;
+  }
+
+  inline mat4f &mat4f::operator-=( const mat4f &o ) {
+    _r[0].s = _mm_sub_ps( _r[0].s, o._r[0].s );
+    _r[1].s = _mm_sub_ps( _r[1].s, o._r[1].s );
+    _r[2].s = _mm_sub_ps( _r[2].s, o._r[2].s );
+    _r[3].s = _mm_sub_ps( _r[3].s, o._r[3].s );
+    return *this;
+  }
+
 
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
     mat4f ot = transpose( o );
@@ -267,10 +266,12 @@ namespace styx {
   }
 
   inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    return mat4f( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[0].w * v, m._r[1].x * v,
-                  m._r[1].y * v, m._r[1].z * v, m._r[1].w * v, m._r[2].x * v, m._r[2].y * v,
-                  m._r[2].z * v, m._r[2].w * v, m._r[3].x * v, m._r[3].y * v, m._r[3].z * v,
-                  m._r[3].w * v );
+    mat4f r;
+    r._r[0].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[0].s );
+    r._r[1].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[1].s );
+    r._r[2].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[2].s );
+    r._r[3].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[3].s );
+    return r;
   }
 
   inline mat4f operator/( const mat4f &m, const fp32 &s ) {
