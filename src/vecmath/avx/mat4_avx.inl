@@ -343,10 +343,10 @@ namespace styx {
     vec3 r21( M._r[2].x, M._r[2].z, M._r[2].w );
     vec3 r31( M._r[3].x, M._r[3].z, M._r[3].w );
 
-    vec3 r02( M._r[0].x, M._r[0].y, M._r[0].w );
-    vec3 r12( M._r[1].x, M._r[1].y, M._r[1].w );
-    vec3 r22( M._r[2].x, M._r[2].y, M._r[2].w );
-    vec3 r32( M._r[3].x, M._r[3].y, M._r[3].w );
+    vec3 r02( _mm256_shuffle_pd( M._r[0].s, M._r[0].s, 0b0110 ) );
+    vec3 r12( _mm256_shuffle_pd( M._r[1].s, M._r[1].s, 0b0110 ) );
+    vec3 r22( _mm256_shuffle_pd( M._r[2].s, M._r[2].s, 0b0110 ) );
+    vec3 r32( _mm256_shuffle_pd( M._r[3].s, M._r[3].s, 0b0110 ) );
 
     vec3 r03( M._r[0].s );
     vec3 r13( M._r[1].s );
