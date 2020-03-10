@@ -1,34 +1,35 @@
 #pragma once
 
 namespace styx {
+  inline mat4::mat4( fp64 s ) {
+    __m256d ss = _mm256_set1_pd( s );
+    _r[0].s    = ss;
+    _r[1].s    = ss;
+    _r[2].s    = ss;
+    _r[3].s    = ss;
+  }
+
   // clang-format off
-    inline mat4::mat4(fp64 s){
-      __m256d ss = _mm256_set1_pd(s);
-      _r[0].s = ss;
-      _r[1].s = ss;
-      _r[2].s = ss;
-      _r[3].s = ss;      
-    }
-
-    inline mat4::mat4(
-      fp64 m00, fp64 m01, fp64 m02, fp64 m03,
-      fp64 m10, fp64 m11, fp64 m12, fp64 m13,
-      fp64 m20, fp64 m21, fp64 m22, fp64 m23,
-      fp64 m30, fp64 m31, fp64 m32, fp64 m33
-    ) {
-      _r[0].s = _mm256_set_pd(m03, m02, m01, m00);
-      _r[1].s = _mm256_set_pd(m13, m12, m11, m10);
-      _r[2].s = _mm256_set_pd(m23, m22, m21, m20);
-      _r[3].s = _mm256_set_pd(m33, m32, m31, m30);
-    }
-
-    inline mat4::mat4(const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3) {
-      _r[0].s = r0.s;
-      _r[1].s = r1.s;
-      _r[2].s = r2.s;
-      _r[3].s = r3.s;      
-    }
+  inline mat4::mat4( 
+    fp64 m00, fp64 m01, fp64 m02, fp64 m03, 
+    fp64 m10, fp64 m11, fp64 m12, fp64 m13,
+    fp64 m20, fp64 m21, fp64 m22, fp64 m23, 
+    fp64 m30, fp64 m31, fp64 m32, fp64 m33 
+  ) {
+    _r[0].s = _mm256_set_pd( m03, m02, m01, m00 );
+    _r[1].s = _mm256_set_pd( m13, m12, m11, m10 );
+    _r[2].s = _mm256_set_pd( m23, m22, m21, m20 );
+    _r[3].s = _mm256_set_pd( m33, m32, m31, m30 );
+  }
   // clang-format on
+
+  inline mat4::mat4( const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3 ) {
+    _r[0].s = r0.s;
+    _r[1].s = r1.s;
+    _r[2].s = r2.s;
+    _r[3].s = r3.s;
+  }
+
   inline mat4::mat4( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 ) {
     _r[0].s = _mm256_cvtps_pd( r0 );
     _r[1].s = _mm256_cvtps_pd( r1 );
@@ -36,14 +37,12 @@ namespace styx {
     _r[3].s = _mm256_cvtps_pd( r3 );
   }
 
-  // clang-format off
-    inline mat4::mat4(const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3) {
-      _r[0].s = r0;
-      _r[1].s = r1;
-      _r[2].s = r2;
-      _r[3].s = r3;
-    }
-  // clang-format on
+  inline mat4::mat4( const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3 ) {
+    _r[0].s = r0;
+    _r[1].s = r1;
+    _r[2].s = r2;
+    _r[3].s = r3;
+  }
 
   inline mat4 &mat4::operator=( const mat4 &o ) {
     _r[0] = o._r[0];
@@ -53,23 +52,21 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat4 & mat4::operator += (const mat4 &o) {
-      _r[0].s = _mm256_add_pd(_r[0].s, o._r[0].s);
-      _r[1].s = _mm256_add_pd(_r[1].s, o._r[1].s);
-      _r[2].s = _mm256_add_pd(_r[2].s, o._r[2].s);
-      _r[3].s = _mm256_add_pd(_r[3].s, o._r[3].s);      
-      return *this;
-    }
+  inline mat4 &mat4::operator+=( const mat4 &o ) {
+    _r[0].s = _mm256_add_pd( _r[0].s, o._r[0].s );
+    _r[1].s = _mm256_add_pd( _r[1].s, o._r[1].s );
+    _r[2].s = _mm256_add_pd( _r[2].s, o._r[2].s );
+    _r[3].s = _mm256_add_pd( _r[3].s, o._r[3].s );
+    return *this;
+  }
 
-    inline mat4 & mat4::operator -= (const mat4 &o) {
-      _r[0].s = _mm256_sub_pd(_r[0].s, o._r[0].s);
-      _r[1].s = _mm256_sub_pd(_r[1].s, o._r[1].s);
-      _r[2].s = _mm256_sub_pd(_r[2].s, o._r[2].s);
-      _r[3].s = _mm256_sub_pd(_r[3].s, o._r[3].s);      
-      return *this;
-    }
-  // clang-format on
+  inline mat4 &mat4::operator-=( const mat4 &o ) {
+    _r[0].s = _mm256_sub_pd( _r[0].s, o._r[0].s );
+    _r[1].s = _mm256_sub_pd( _r[1].s, o._r[1].s );
+    _r[2].s = _mm256_sub_pd( _r[2].s, o._r[2].s );
+    _r[3].s = _mm256_sub_pd( _r[3].s, o._r[3].s );
+    return *this;
+  }
 
   inline mat4 &mat4::operator*=( const mat4 &o ) {
     mat4 ot = transpose( o );
@@ -90,40 +87,36 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat4 & mat4::operator*=(fp64 o) {
-      __m256d os = _mm256_set1_pd(o);
-      _r[0].s = _mm256_mul_pd(_r[0].s, os);
-      _r[1].s = _mm256_mul_pd(_r[1].s, os);
-      _r[2].s = _mm256_mul_pd(_r[2].s, os);
-      _r[3].s = _mm256_mul_pd(_r[3].s, os);      
-      return *this;
-    }
+  inline mat4 &mat4::operator*=( fp64 o ) {
+    __m256d os = _mm256_set1_pd( o );
+    _r[0].s    = _mm256_mul_pd( _r[0].s, os );
+    _r[1].s    = _mm256_mul_pd( _r[1].s, os );
+    _r[2].s    = _mm256_mul_pd( _r[2].s, os );
+    _r[3].s    = _mm256_mul_pd( _r[3].s, os );
+    return *this;
+  }
 
-    inline mat4 & mat4::operator/=(fp64 o) {
-      __m256d n = _mm256_set1_pd(1/o);
-      _r[0].s = _mm256_mul_pd(_r[0].s, n);
-      _r[1].s = _mm256_mul_pd(_r[1].s, n);
-      _r[2].s = _mm256_mul_pd(_r[2].s, n);
-      _r[3].s = _mm256_mul_pd(_r[3].s, n);      
-      return *this;
-    }
-  // clang-format on
+  inline mat4 &mat4::operator/=( fp64 o ) {
+    __m256d n = _mm256_set1_pd( 1 / o );
+    _r[0].s   = _mm256_mul_pd( _r[0].s, n );
+    _r[1].s   = _mm256_mul_pd( _r[1].s, n );
+    _r[2].s   = _mm256_mul_pd( _r[2].s, n );
+    _r[3].s   = _mm256_mul_pd( _r[3].s, n );
+    return *this;
+  }
 
   inline vec4 &mat4::operator()( uint32 n ) { return *( (vec4 *)&_r[n] ); }
 
   inline fp64 &mat4::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
 
-  // clang-format off
-    inline mat4 mat4::identity() {
-      mat4 r;
-      r._r[0].s = _mm256_set_pd(0,0,0,1);
-      r._r[1].s = _mm256_set_pd(0,0,1,0);
-      r._r[2].s = _mm256_set_pd(0,1,0,0);
-      r._r[3].s = _mm256_set_pd(1,0,0,0);      
-      return r;
-    }
-  // clang-format on
+  inline mat4 mat4::identity() {
+    mat4 r;
+    r._r[0].s = _mm256_set_pd( 0, 0, 0, 1 );
+    r._r[1].s = _mm256_set_pd( 0, 0, 1, 0 );
+    r._r[2].s = _mm256_set_pd( 0, 1, 0, 0 );
+    r._r[3].s = _mm256_set_pd( 1, 0, 0, 0 );
+    return r;
+  }
 
   inline bool operator==( const mat4 &a, const mat4 &b ) {
     __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_OQ );
@@ -157,7 +150,6 @@ namespace styx {
            close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
            close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
   }
-
 
   inline mat4 operator+( const mat4 &m ) { return m; }
 
@@ -376,7 +368,6 @@ namespace styx {
     vec4 C3( dot( r13, x323 ), dot( r03, x323 ), dot( r33, x301 ), dot( r23, x301 ) );
     C3.s = _mm256_xor_pd( C3.s, invo );
 
-
     __m256d t1 = _mm256_unpackhi_pd( M._r[0].s, M._r[1].s );    // C G D H
     __m256d t2 = _mm256_unpackhi_pd( M._r[2].s, M._r[3].s );    // K O L P
     vec4    c3( _mm256_permute2f128_pd( t1, t2, 0b00110001 ) ); // D H L P
@@ -393,5 +384,4 @@ namespace styx {
     r._r[3].s = _mm256_mul_pd( a._r[3].s, b._r[3].s );
     return r;
   }
-
 } // namespace styx
