@@ -1439,10 +1439,11 @@ namespace styx {
 namespace styx {
 
   inline mat4f::mat4f( fp32 s ) {
-    _r[0].s = _mm_set_ps1( s );
-    _r[1].s = _mm_set_ps1( s );
-    _r[2].s = _mm_set_ps1( s );
-    _r[3].s = _mm_set_ps1( s );
+    __m128 ss = _mm_set_ps1( s );
+    _r[0].s   = ss;
+    _r[1].s   = ss;
+    _r[2].s   = ss;
+    _r[3].s   = ss;
   }
 
   // clang-format off
@@ -1527,10 +1528,11 @@ namespace styx {
 
   // clang-format off
     inline mat4f & mat4f::operator*=(fp32 o) {
-      _r[0].s = _mm_mul_ps(_r[0].s, _mm_set_ps1(o));
-      _r[1].s = _mm_mul_ps(_r[1].s, _mm_set_ps1(o));
-      _r[2].s = _mm_mul_ps(_r[2].s, _mm_set_ps1(o));
-      _r[3].s = _mm_mul_ps(_r[3].s, _mm_set_ps1(o));
+      __m128 os = _mm_set_ps1(o);
+      _r[0].s = _mm_mul_ps(_r[0].s, os);
+      _r[1].s = _mm_mul_ps(_r[1].s, os);
+      _r[2].s = _mm_mul_ps(_r[2].s, os);
+      _r[3].s = _mm_mul_ps(_r[3].s, os);
       return *this;
     }
 
@@ -1642,20 +1644,22 @@ namespace styx {
   }
 
   inline mat4f operator*( const mat4f &m, const fp32 v ) {
-    mat4f r;
-    r._r[0].s = _mm_mul_ps( m._r[0].s, _mm_set_ps1( v ) );
-    r._r[1].s = _mm_mul_ps( m._r[1].s, _mm_set_ps1( v ) );
-    r._r[2].s = _mm_mul_ps( m._r[2].s, _mm_set_ps1( v ) );
-    r._r[3].s = _mm_mul_ps( m._r[3].s, _mm_set_ps1( v ) );
+    mat4f  r;
+    __m128 vs = _mm_set_ps1( v );
+    r._r[0].s = _mm_mul_ps( m._r[0].s, vs );
+    r._r[1].s = _mm_mul_ps( m._r[1].s, vs );
+    r._r[2].s = _mm_mul_ps( m._r[2].s, vs );
+    r._r[3].s = _mm_mul_ps( m._r[3].s, vs );
     return r;
   }
 
   inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    mat4f r;
-    r._r[0].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[0].s );
-    r._r[1].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[1].s );
-    r._r[2].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[2].s );
-    r._r[3].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[3].s );
+    mat4f  r;
+    __m128 vs = _mm_set_ps1( v );
+    r._r[0].s = _mm_mul_ps( vs, m._r[0].s );
+    r._r[1].s = _mm_mul_ps( vs, m._r[1].s );
+    r._r[2].s = _mm_mul_ps( vs, m._r[2].s );
+    r._r[3].s = _mm_mul_ps( vs, m._r[3].s );
     return r;
   }
 
@@ -3039,10 +3043,11 @@ namespace styx {
 
 namespace styx {
   inline mat4f::mat4f( fp32 s ) {
-    _r[0].s = _mm_set_ps1( s );
-    _r[1].s = _mm_set_ps1( s );
-    _r[2].s = _mm_set_ps1( s );
-    _r[3].s = _mm_set_ps1( s );
+    __m128 ss = _mm_set_ps1( s );
+    _r[0].s   = ss;
+    _r[1].s   = ss;
+    _r[2].s   = ss;
+    _r[3].s   = ss;
   }
 
   // clang-format off
@@ -3132,10 +3137,11 @@ namespace styx {
 
   // clang-format off
     inline mat4f & mat4f::operator*=(fp32 o) {
-      _r[0].s = _mm_mul_ps(_r[0].s, _mm_set_ps1(o));
-      _r[1].s = _mm_mul_ps(_r[1].s, _mm_set_ps1(o));
-      _r[2].s = _mm_mul_ps(_r[2].s, _mm_set_ps1(o));
-      _r[3].s = _mm_mul_ps(_r[3].s, _mm_set_ps1(o));      
+      __m128 os = _mm_set_ps1(o);
+      _r[0].s = _mm_mul_ps(_r[0].s, os);
+      _r[1].s = _mm_mul_ps(_r[1].s, os);
+      _r[2].s = _mm_mul_ps(_r[2].s, os);
+      _r[3].s = _mm_mul_ps(_r[3].s, os);      
       return *this;
     }
 
@@ -3292,20 +3298,22 @@ namespace styx {
   }
 
   inline mat4f operator*( const mat4f &m, const fp32 v ) {
-    mat4f r;
-    r._r[0].s = _mm_mul_ps( m._r[0].s, _mm_set_ps1( v ) );
-    r._r[1].s = _mm_mul_ps( m._r[1].s, _mm_set_ps1( v ) );
-    r._r[2].s = _mm_mul_ps( m._r[2].s, _mm_set_ps1( v ) );
-    r._r[3].s = _mm_mul_ps( m._r[3].s, _mm_set_ps1( v ) );
+    mat4f  r;
+    __m128 vs = _mm_set_ps1( v );
+    r._r[0].s = _mm_mul_ps( m._r[0].s, vs );
+    r._r[1].s = _mm_mul_ps( m._r[1].s, vs );
+    r._r[2].s = _mm_mul_ps( m._r[2].s, vs );
+    r._r[3].s = _mm_mul_ps( m._r[3].s, vs );
     return r;
   }
 
   inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    mat4f r;
-    r._r[0].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[0].s );
-    r._r[1].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[1].s );
-    r._r[2].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[2].s );
-    r._r[3].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[3].s );
+    mat4f  r;
+    __m128 vs = _mm_set_ps1( v );
+    r._r[0].s = _mm_mul_ps( vs, m._r[0].s );
+    r._r[1].s = _mm_mul_ps( vs, m._r[1].s );
+    r._r[2].s = _mm_mul_ps( vs, m._r[2].s );
+    r._r[3].s = _mm_mul_ps( vs, m._r[3].s );
     return r;
   }
 
@@ -8280,15 +8288,14 @@ namespace styx {
 
 } // namespace styx
 
-// TODO: whole file uses fp64 implementation, implement avx version
 namespace styx {
-
   // clang-format off
     inline mat4::mat4(fp64 s){
-      _r[0].x = s; _r[0].y = s; _r[0].z = s; _r[0].w = s;
-      _r[1].x = s; _r[1].y = s; _r[1].z = s; _r[1].w = s;
-      _r[2].x = s; _r[2].y = s; _r[2].z = s; _r[2].w = s;
-      _r[3].x = s; _r[3].y = s; _r[3].z = s; _r[3].w = s;
+      __m256d ss = _mm256_set1_pd(s);
+      _r[0].s = ss;
+      _r[1].s = ss;
+      _r[2].s = ss;
+      _r[3].s = ss;      
     }
 
     inline mat4::mat4(
@@ -8297,36 +8304,24 @@ namespace styx {
       fp64 m20, fp64 m21, fp64 m22, fp64 m23,
       fp64 m30, fp64 m31, fp64 m32, fp64 m33
     ) {
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = m02; _r[0].w = m03;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = m12; _r[1].w = m13;
-      _r[2].x = m20; _r[2].y = m21; _r[2].z = m22; _r[2].w = m23;
-      _r[3].x = m30; _r[3].y = m31; _r[3].z = m32; _r[3].w = m33;
+      _r[0].s = _mm256_set_pd(m03, m02, m01, m00);
+      _r[1].s = _mm256_set_pd(m13, m12, m11, m10);
+      _r[2].s = _mm256_set_pd(m23, m22, m21, m20);
+      _r[3].s = _mm256_set_pd(m33, m32, m31, m30);
     }
 
     inline mat4::mat4(const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = r0.z; _r[0].w = r0.w;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = r1.z; _r[1].w = r1.w;
-      _r[2].x = r2.x; _r[2].y = r2.y; _r[2].z = r2.z; _r[2].w = r2.w;
-      _r[3].x = r3.x; _r[3].y = r3.y; _r[3].z = r3.z; _r[3].w = r3.w;
+      _r[0].s = r0.s;
+      _r[1].s = r1.s;
+      _r[2].s = r2.s;
+      _r[3].s = r3.s;      
     }
   // clang-format on
   inline mat4::mat4( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 ) {
-    _r[0].x = (fp64)r0.m128_f32[0];
-    _r[0].y = (fp64)r0.m128_f32[1];
-    _r[0].z = (fp64)r0.m128_f32[2];
-    _r[0].w = (fp64)r0.m128_f32[3];
-    _r[1].x = (fp64)r1.m128_f32[0];
-    _r[1].y = (fp64)r1.m128_f32[1];
-    _r[1].z = (fp64)r1.m128_f32[2];
-    _r[1].w = (fp64)r1.m128_f32[3];
-    _r[2].x = (fp64)r2.m128_f32[0];
-    _r[2].y = (fp64)r2.m128_f32[1];
-    _r[2].z = (fp64)r2.m128_f32[2];
-    _r[2].w = (fp64)r2.m128_f32[3];
-    _r[3].x = (fp64)r3.m128_f32[0];
-    _r[3].y = (fp64)r3.m128_f32[1];
-    _r[3].z = (fp64)r3.m128_f32[2];
-    _r[3].w = (fp64)r3.m128_f32[3];
+    _r[0].s = _mm256_cvtps_pd( r0 );
+    _r[1].s = _mm256_cvtps_pd( r1 );
+    _r[2].s = _mm256_cvtps_pd( r2 );
+    _r[3].s = _mm256_cvtps_pd( r3 );
   }
 
   // clang-format off
@@ -8348,49 +8343,57 @@ namespace styx {
 
   // clang-format off
     inline mat4 & mat4::operator += (const mat4 &o) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z; _r[0].w += o._r[0].w;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z; _r[1].w += o._r[1].w;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z; _r[2].w += o._r[2].w;
-      _r[3].x += o._r[3].x; _r[3].y += o._r[3].y; _r[3].z += o._r[3].z; _r[3].w += o._r[3].w;
+      _r[0].s = _mm256_add_pd(_r[0].s, o._r[0].s);
+      _r[1].s = _mm256_add_pd(_r[1].s, o._r[1].s);
+      _r[2].s = _mm256_add_pd(_r[2].s, o._r[2].s);
+      _r[3].s = _mm256_add_pd(_r[3].s, o._r[3].s);      
       return *this;
     }
 
     inline mat4 & mat4::operator -= (const mat4 &o) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z; _r[0].w -= o._r[0].w;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z; _r[1].w -= o._r[1].w;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z; _r[2].w -= o._r[2].w;
-      _r[3].x -= o._r[3].x; _r[3].y -= o._r[3].y; _r[3].z -= o._r[3].z; _r[3].w -= o._r[3].w;
+      _r[0].s = _mm256_sub_pd(_r[0].s, o._r[0].s);
+      _r[1].s = _mm256_sub_pd(_r[1].s, o._r[1].s);
+      _r[2].s = _mm256_sub_pd(_r[2].s, o._r[2].s);
+      _r[3].s = _mm256_sub_pd(_r[3].s, o._r[3].s);      
       return *this;
     }
   // clang-format on
 
   inline mat4 &mat4::operator*=( const mat4 &o ) {
+    mat4 ot = transpose( o );
     mat4 r;
     for( auto i = 0; i < 4; ++i ) {
       for( auto j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] +
-                       _r[i].a[2] * o._r[2].a[j] + _r[i].a[3] * o._r[3].a[j];
+        __m256d ab   = _mm256_mul_pd( _r[i].s, ot._r[j].s );   //[A B C D]
+        __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+        ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB
+        t            = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+        r._r[i].a[j] = _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
       }
     }
-    *this = r;
+    _r[0].s = r._r[0].s;
+    _r[1].s = r._r[1].s;
+    _r[2].s = r._r[2].s;
+    _r[3].s = r._r[3].s;
     return *this;
   }
 
   // clang-format off
     inline mat4 & mat4::operator*=(fp64 o) {
-      _r[0].x *= o; _r[0].y *= o; _r[0].z *= o; _r[0].w *= o;
-      _r[1].x *= o; _r[1].y *= o; _r[1].z *= o; _r[1].w *= o;
-      _r[2].x *= o; _r[2].y *= o; _r[2].z *= o; _r[2].w *= o;
-      _r[3].x *= o; _r[3].y *= o; _r[3].z *= o; _r[3].w *= o;
+      __m256d os = _mm256_set1_pd(o);
+      _r[0].s = _mm256_mul_pd(_r[0].s, os);
+      _r[1].s = _mm256_mul_pd(_r[1].s, os);
+      _r[2].s = _mm256_mul_pd(_r[2].s, os);
+      _r[3].s = _mm256_mul_pd(_r[3].s, os);      
       return *this;
     }
 
     inline mat4 & mat4::operator/=(fp64 o) {
-      fp64 s = 1/o;
-      _r[0].x *= s; _r[0].y *= s; _r[0].z *= s; _r[0].w *= s;
-      _r[1].x *= s; _r[1].y *= s; _r[1].z *= s; _r[1].w *= s;
-      _r[2].x *= s; _r[2].y *= s; _r[2].z *= s; _r[2].w *= s;
-      _r[3].x *= s; _r[3].y *= s; _r[3].z *= s; _r[3].w *= s;
+      __m256d n = _mm256_set1_pd(1/o);
+      _r[0].s = _mm256_mul_pd(_r[0].s, n);
+      _r[1].s = _mm256_mul_pd(_r[1].s, n);
+      _r[2].s = _mm256_mul_pd(_r[2].s, n);
+      _r[3].s = _mm256_mul_pd(_r[3].s, n);      
       return *this;
     }
   // clang-format on
@@ -8401,31 +8404,35 @@ namespace styx {
 
   // clang-format off
     inline mat4 mat4::identity() {
-      mat4 r( 0 );
-      r._r[0].x = 1;
-      r._r[1].y = 1;
-      r._r[2].z = 1;
-      r._r[3].w = 1;
+      mat4 r;
+      r._r[0].s = _mm256_set_pd(0,0,0,1);
+      r._r[1].s = _mm256_set_pd(0,0,1,0);
+      r._r[2].s = _mm256_set_pd(0,1,0,0);
+      r._r[3].s = _mm256_set_pd(1,0,0,0);      
       return r;
     }
   // clang-format on
 
   inline bool operator==( const mat4 &a, const mat4 &b ) {
-    return a._r[0].x == b._r[0].x && a._r[0].y == b._r[0].y && a._r[0].z == b._r[0].z &&
-           a._r[0].w == b._r[0].w && a._r[1].x == b._r[1].x && a._r[1].y == b._r[1].y &&
-           a._r[1].z == b._r[1].z && a._r[1].w == b._r[1].w && a._r[2].x == b._r[2].x &&
-           a._r[2].y == b._r[2].y && a._r[2].z == b._r[2].z && a._r[2].w == b._r[2].w &&
-           a._r[3].x == b._r[3].x && a._r[3].y == b._r[3].y && a._r[3].z == b._r[3].z &&
-           a._r[3].w == b._r[3].w;
+    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_OQ );
+    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_OQ );
+    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_OQ );
+    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_OQ );
+    t0         = _mm256_or_pd( t0, t1 );
+    t1         = _mm256_or_pd( t2, t3 );
+    t3         = _mm256_or_pd( t0, t1 );
+    return _mm256_movemask_pd( t3 ) == 0;
   }
 
   inline bool operator!=( const mat4 &a, const mat4 &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[0].z != b._r[0].z ||
-           a._r[0].w != b._r[0].w || a._r[1].x != b._r[1].x || a._r[1].y != b._r[1].y ||
-           a._r[1].z != b._r[1].z || a._r[1].w != b._r[1].w || a._r[2].x != b._r[2].x ||
-           a._r[2].y != b._r[2].y || a._r[2].z != b._r[2].z || a._r[2].w != b._r[2].w ||
-           a._r[3].x != b._r[3].x || a._r[3].y != b._r[3].y || a._r[3].z != b._r[3].z ||
-           a._r[3].w != b._r[3].w;
+    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_OQ );
+    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_OQ );
+    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_OQ );
+    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_OQ );
+    t0         = _mm256_or_pd( t0, t1 );
+    t1         = _mm256_or_pd( t2, t3 );
+    t3         = _mm256_or_pd( t0, t1 );
+    return _mm256_movemask_pd( t3 ) != 0;
   }
 
   inline bool close( const mat4 &a, const mat4 &b ) {
@@ -8443,194 +8450,233 @@ namespace styx {
 
   inline mat4 operator-( const mat4 &m ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = -m._r[i].a[j];
-      }
-    }
+    r._r[0].s = _mm256_sub_pd( _mm256_setzero_pd(), m._r[0].s );
+    r._r[1].s = _mm256_sub_pd( _mm256_setzero_pd(), m._r[1].s );
+    r._r[2].s = _mm256_sub_pd( _mm256_setzero_pd(), m._r[2].s );
+    r._r[3].s = _mm256_sub_pd( _mm256_setzero_pd(), m._r[3].s );
     return r;
   }
 
   inline mat4 operator+( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
-      }
-    }
+    r._r[0].s = _mm256_add_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_add_pd( a._r[1].s, b._r[1].s );
+    r._r[2].s = _mm256_add_pd( a._r[2].s, b._r[2].s );
+    r._r[3].s = _mm256_add_pd( a._r[3].s, b._r[3].s );
     return r;
   }
 
   inline mat4 operator-( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
-      }
-    }
+    r._r[0].s = _mm256_sub_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_sub_pd( a._r[1].s, b._r[1].s );
+    r._r[2].s = _mm256_sub_pd( a._r[2].s, b._r[2].s );
+    r._r[3].s = _mm256_sub_pd( a._r[3].s, b._r[3].s );
     return r;
   }
 
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
+    mat4 bt = transpose( b );
     mat4 r;
     for( auto i = 0; i < 4; ++i ) {
       for( auto j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] +
-                       a._r[i].a[2] * b._r[2].a[j] + a._r[i].a[3] * b._r[3].a[j];
+        __m256d ab   = _mm256_mul_pd( a._r[i].s, bt._r[j].s ); //[A B C D]
+        __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+        ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB
+        t            = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+        r._r[i].a[j] = _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
       }
     }
     return r;
   }
 
   inline vec4 operator*( const vec4 &v, const mat4 &m ) {
-    vec4 r;
-    r.x = v.x * m._r[0].x + v.y * m._r[1].x + v.z * m._r[2].x + v.w * m._r[3].x;
-    r.y = v.x * m._r[0].y + v.y * m._r[1].y + v.z * m._r[2].y + v.w * m._r[3].y;
-    r.z = v.x * m._r[0].z + v.y * m._r[1].z + v.z * m._r[2].z + v.w * m._r[3].z;
-    r.w = v.x * m._r[0].w + v.y * m._r[1].w + v.z * m._r[2].w + v.w * m._r[3].w;
+    mat4    mt = transpose( m );
+    vec4    r;
+    __m256d ab = _mm256_mul_pd( v.s, mt._r[0].s );       //[A B C D]
+    __m256d tx = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+    ab         = _mm256_hadd_pd( ab, tx );               // AC BD CA DB
+    tx         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+
+    ab         = _mm256_mul_pd( v.s, mt._r[1].s );       //[A B C D]
+    __m256d ty = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+    ab         = _mm256_hadd_pd( ab, ty );               // AC BD CA DB
+    ty         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+
+    ab         = _mm256_mul_pd( v.s, mt._r[2].s );       //[A B C D]
+    __m256d tz = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+    ab         = _mm256_hadd_pd( ab, tz );               // AC BD CA DB
+    tz         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+
+    ab         = _mm256_mul_pd( v.s, mt._r[3].s );       //[A B C D]
+    __m256d tw = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+    ab         = _mm256_hadd_pd( ab, tw );               // AC BD CA DB
+    tw         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+
+    r.s = _mm256_set_pd( _mm_cvtsd_f64( _mm256_castpd256_pd128( tw ) ),
+                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tz ) ),
+                         _mm_cvtsd_f64( _mm256_castpd256_pd128( ty ) ),
+                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tx ) ) );
     return r;
   }
 
   inline vec4 operator*( const mat4 &m, const vec4 &v ) {
-    vec4 r;
-    r.x = m._r[0].x * v.x + m._r[0].y * v.y + m._r[0].z * v.z + m._r[0].w * v.w;
-    r.y = m._r[1].x * v.x + m._r[1].y * v.y + m._r[1].z * v.z + m._r[1].w * v.w;
-    r.z = m._r[2].x * v.x + m._r[2].y * v.y + m._r[2].z * v.z + m._r[2].w * v.w;
-    r.w = m._r[3].x * v.x + m._r[3].y * v.y + m._r[3].z * v.z + m._r[3].w * v.w;
+    vec4    r;
+    __m256d ab = _mm256_mul_pd( m._r[0].s, v.s );        //[A B C D]
+    __m256d tx = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+    ab         = _mm256_hadd_pd( ab, tx );               // AC BD CA DB
+    tx         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+
+    ab         = _mm256_mul_pd( m._r[1].s, v.s );        //[A B C D]
+    __m256d ty = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+    ab         = _mm256_hadd_pd( ab, ty );               // AC BD CA DB
+    ty         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+
+    ab         = _mm256_mul_pd( m._r[2].s, v.s );        //[A B C D]
+    __m256d tz = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+    ab         = _mm256_hadd_pd( ab, tz );               // AC BD CA DB
+    tz         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+
+    ab         = _mm256_mul_pd( m._r[3].s, v.s );        //[A B C D]
+    __m256d tw = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
+    ab         = _mm256_hadd_pd( ab, tw );               // AC BD CA DB
+    tw         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
+
+    r.s = _mm256_set_pd( _mm_cvtsd_f64( _mm256_castpd256_pd128( tw ) ),
+                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tz ) ),
+                         _mm_cvtsd_f64( _mm256_castpd256_pd128( ty ) ),
+                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tx ) ) );
     return r;
   }
 
   inline mat4 operator*( const mat4 &m, const fp64 v ) {
-    return mat4( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[0].w * v, m._r[1].x * v,
-                 m._r[1].y * v, m._r[1].z * v, m._r[1].w * v, m._r[2].x * v, m._r[2].y * v,
-                 m._r[2].z * v, m._r[2].w * v, m._r[3].x * v, m._r[3].y * v, m._r[3].z * v,
-                 m._r[3].w * v );
+    mat4    r;
+    __m256d vs = _mm256_set1_pd( v );
+    r._r[0].s  = _mm256_mul_pd( m._r[0].s, vs );
+    r._r[1].s  = _mm256_mul_pd( m._r[1].s, vs );
+    r._r[2].s  = _mm256_mul_pd( m._r[2].s, vs );
+    r._r[3].s  = _mm256_mul_pd( m._r[3].s, vs );
+    return r;
   }
 
   inline mat4 operator*( const fp64 v, const mat4 &m ) {
-    return mat4( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[0].w * v, m._r[1].x * v,
-                 m._r[1].y * v, m._r[1].z * v, m._r[1].w * v, m._r[2].x * v, m._r[2].y * v,
-                 m._r[2].z * v, m._r[2].w * v, m._r[3].x * v, m._r[3].y * v, m._r[3].z * v,
-                 m._r[3].w * v );
+    mat4    r;
+    __m256d vs = _mm256_set1_pd( v );
+    r._r[0].s  = _mm256_mul_pd( vs, m._r[0].s );
+    r._r[1].s  = _mm256_mul_pd( vs, m._r[1].s );
+    r._r[2].s  = _mm256_mul_pd( vs, m._r[2].s );
+    r._r[3].s  = _mm256_mul_pd( vs, m._r[3].s );
+    return r;
   }
 
   inline mat4 operator/( const mat4 &m, const fp64 &s ) {
-    // clang-format off
-      fp64 n = 1/s;
-      return mat4(
-        m._r[0].x*n, m._r[0].y*n, m._r[0].z*n, m._r[0].w*n,
-        m._r[1].x*n, m._r[1].y*n, m._r[1].z*n, m._r[1].w*n,
-        m._r[2].x*n, m._r[2].y*n, m._r[2].z*n, m._r[2].w*n,
-        m._r[3].x*n, m._r[3].y*n, m._r[3].z*n, m._r[3].w*n
-      );
-    // clang-format on
+    mat4    r;
+    __m256d n = _mm256_set1_pd( 1 / s );
+    r._r[0].s = _mm256_mul_pd( m._r[0].s, n );
+    r._r[1].s = _mm256_mul_pd( m._r[1].s, n );
+    r._r[2].s = _mm256_mul_pd( m._r[2].s, n );
+    r._r[3].s = _mm256_mul_pd( m._r[3].s, n );
+    return r;
   }
 
   inline mat4 transpose( const mat4 &m ) {
-    mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    // m =
+    // A B C D
+    // E F G H
+    // I J K L
+    // M N O P
+    mat4    r;
+    __m256d t0 = _mm256_unpacklo_pd( m._r[0].s, m._r[1].s );   // A E B F
+    __m256d t1 = _mm256_unpacklo_pd( m._r[2].s, m._r[3].s );   // I M J N
+    __m256d t2 = _mm256_unpackhi_pd( m._r[0].s, m._r[1].s );   // C G D H
+    __m256d t3 = _mm256_unpackhi_pd( m._r[2].s, m._r[3].s );   // K O L P
+    r._r[0].s  = _mm256_permute2f128_pd( t0, t1, 0b00100000 ); // A E I M
+    r._r[1].s  = _mm256_permute2f128_pd( t2, t3, 0b00100000 ); // B F J N
+    r._r[2].s  = _mm256_permute2f128_pd( t0, t1, 0b00110001 ); // C G K O
+    r._r[3].s  = _mm256_permute2f128_pd( t2, t3, 0b00110001 ); // D H L P
     return r;
   }
 
   inline fp64 determinant( const mat4 &mat ) {
-    // clang-format off
-      auto a  = mat._r[0].x; auto e  = mat._r[0].y; auto i  = mat._r[0].z; auto m  = mat._r[0].w;
-      auto b  = mat._r[1].x; auto f  = mat._r[1].y; auto j  = mat._r[1].z; auto n  = mat._r[1].w;
-      auto c  = mat._r[2].x; auto g  = mat._r[2].y; auto k  = mat._r[2].z; auto o  = mat._r[2].w;
-      auto d  = mat._r[3].x; auto h  = mat._r[3].y; auto l  = mat._r[3].z; auto p  = mat._r[3].w;
-    // clang-format on
-    auto t0 = ( ( k * d ) - ( c * l ) );
-    auto t1 = ( ( o * h ) - ( g * p ) );
-    auto t2 = ( ( b * k ) - ( j * c ) );
-    auto t3 = ( ( f * o ) - ( n * g ) );
-    auto t4 = ( ( j * d ) - ( b * l ) );
-    auto t5 = ( ( n * h ) - ( f * p ) );
-    auto dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
-    auto dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
-    auto dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
-    auto dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
-    return ( ( ( ( a * dx ) + ( e * dy ) ) + ( i * dz ) ) + ( m * dw ) );
+    vec4    c3, co;
+    vec3    r0, r1, r2, r3, x01, x23;
+    __m256d inv_s;
+    fp64    v0, v1, v2, v3;
+    inv_s = _mm256_set_pd( 0.0, -0.0, 0.0, -0.0 );
+    c3    = vec4( mat._r[0].w, mat._r[1].w, mat._r[2].w, mat._r[3].w );
+    c3.s  = _mm256_xor_pd( c3.s, inv_s );
+    r0    = vec3( mat._r[0].s );
+    r1    = vec3( mat._r[1].s );
+    r2    = vec3( mat._r[2].s );
+    r3    = vec3( mat._r[3].s );
+    x01   = cross( r0, r1 );
+    x23   = cross( r2, r3 );
+    v0    = dot( r1, x23 );
+    v1    = dot( r0, x23 );
+    v2    = dot( r3, x01 );
+    v3    = dot( r2, x01 );
+    co    = vec4( v0, v1, v2, v3 );
+    return dot( c3, co );
   }
 
-  inline mat4 inverse( const mat4 &mat ) {
-    auto mA   = mat._r[0].x;
-    auto mE   = mat._r[0].y;
-    auto mI   = mat._r[0].z;
-    auto mM   = mat._r[0].w;
-    auto mB   = mat._r[1].x;
-    auto mF   = mat._r[1].y;
-    auto mJ   = mat._r[1].z;
-    auto mN   = mat._r[1].w;
-    auto mC   = mat._r[2].x;
-    auto mG   = mat._r[2].y;
-    auto mK   = mat._r[2].z;
-    auto mO   = mat._r[2].w;
-    auto mD   = mat._r[3].x;
-    auto mH   = mat._r[3].y;
-    auto mL   = mat._r[3].z;
-    auto mP   = mat._r[3].w;
-    auto tmp0 = ( ( mK * mD ) - ( mC * mL ) );
-    auto tmp1 = ( ( mO * mH ) - ( mG * mP ) );
-    auto tmp2 = ( ( mB * mK ) - ( mJ * mC ) );
-    auto tmp3 = ( ( mF * mO ) - ( mN * mG ) );
-    auto tmp4 = ( ( mJ * mD ) - ( mB * mL ) );
-    auto tmp5 = ( ( mN * mH ) - ( mF * mP ) );
-    auto c0x  = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
-    auto c0y  = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
-    auto c0z  = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
-    auto c0w  = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
-    auto di   = ( 1.0f / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
-    auto c1x  = mI * tmp1;
-    auto c1y  = mM * tmp0;
-    auto c1z  = mA * tmp1;
-    auto c1w  = mE * tmp0;
-    auto c2x  = mI * tmp5;
-    auto c2y  = mM * tmp4;
-    auto c2z  = mA * tmp5;
-    auto c2w  = mE * tmp4;
-    auto c3x  = mI * tmp3;
-    auto c3y  = mM * tmp2;
-    auto c3z  = mA * tmp3;
-    auto c3w  = mE * tmp2;
-    tmp0      = ( ( mI * mB ) - ( mA * mJ ) );
-    tmp1      = ( ( mM * mF ) - ( mE * mN ) );
-    tmp2      = ( ( mI * mD ) - ( mA * mL ) );
-    tmp3      = ( ( mM * mH ) - ( mE * mP ) );
-    tmp4      = ( ( mI * mC ) - ( mA * mK ) );
-    tmp5      = ( ( mM * mG ) - ( mE * mO ) );
-    c2x       = ( ( ( mL * tmp1 ) - ( mJ * tmp3 ) ) + c2x );
-    c2y       = ( ( ( mP * tmp0 ) - ( mN * tmp2 ) ) + c2y );
-    c2z       = ( ( ( mB * tmp3 ) - ( mD * tmp1 ) ) - c2z );
-    c2w       = ( ( ( mF * tmp2 ) - ( mH * tmp0 ) ) - c2w );
-    c3x       = ( ( ( mJ * tmp5 ) - ( mK * tmp1 ) ) + c3x );
-    c3y       = ( ( ( mN * tmp4 ) - ( mO * tmp0 ) ) + c3y );
-    c3z       = ( ( ( mC * tmp1 ) - ( mB * tmp5 ) ) - c3z );
-    c3w       = ( ( ( mG * tmp0 ) - ( mF * tmp4 ) ) - c3w );
-    c1x       = ( ( ( mK * tmp3 ) - ( mL * tmp5 ) ) - c1x );
-    c1y       = ( ( ( mO * tmp2 ) - ( mP * tmp4 ) ) - c1y );
-    c1z       = ( ( ( mD * tmp5 ) - ( mC * tmp3 ) ) + c1z );
-    c1w       = ( ( ( mH * tmp4 ) - ( mG * tmp2 ) ) + c1w );
-    // clang-format off
-      return mat4(
-        c0x * di, c1x * di, c2x * di, c3x * di,
-        c0y * di, c1y * di, c2y * di, c3y * di,
-        c0z * di, c1z * di, c2z * di, c3z * di,
-        c0w * di, c1w * di, c2w * di, c3w * di
-      );
-    // clang-format on
+  inline mat4 inverse( const mat4 &M ) {
+    vec3 r00( M._r[0].y, M._r[0].z, M._r[0].w );
+    vec3 r10( M._r[1].y, M._r[1].z, M._r[1].w );
+    vec3 r20( M._r[2].y, M._r[2].z, M._r[2].w );
+    vec3 r30( M._r[3].y, M._r[3].z, M._r[3].w );
+
+    vec3 r01( M._r[0].x, M._r[0].z, M._r[0].w );
+    vec3 r11( M._r[1].x, M._r[1].z, M._r[1].w );
+    vec3 r21( M._r[2].x, M._r[2].z, M._r[2].w );
+    vec3 r31( M._r[3].x, M._r[3].z, M._r[3].w );
+
+    vec3 r02( M._r[0].x, M._r[0].y, M._r[0].w );
+    vec3 r12( M._r[1].x, M._r[1].y, M._r[1].w );
+    vec3 r22( M._r[2].x, M._r[2].y, M._r[2].w );
+    vec3 r32( M._r[3].x, M._r[3].y, M._r[3].w );
+
+    vec3 r03( M._r[0].s );
+    vec3 r13( M._r[1].s );
+    vec3 r23( M._r[2].s );
+    vec3 r33( M._r[3].s );
+
+    __m256d invo = _mm256_set_pd( 0.0, -0.0, 0.0, -0.0 );
+    __m256d inve = _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 );
+
+    vec3 x001 = cross( r00, r10 );
+    vec3 x023 = cross( r20, r30 );
+    vec4 C0( dot( r10, x023 ), dot( r00, x023 ), dot( r30, x001 ), dot( r20, x001 ) );
+    C0.s = _mm256_xor_pd( C0.s, inve );
+
+    vec3 x101 = cross( r01, r11 );
+    vec3 x123 = cross( r21, r31 );
+    vec4 C1( dot( r11, x123 ), dot( r01, x123 ), dot( r31, x101 ), dot( r21, x101 ) );
+    C1.s = _mm256_xor_pd( C1.s, invo );
+
+    vec3 x201 = cross( r02, r12 );
+    vec3 x223 = cross( r22, r32 );
+    vec4 C2( dot( r12, x223 ), dot( r02, x223 ), dot( r32, x201 ), dot( r22, x201 ) );
+    C2.s = _mm256_xor_pd( C2.s, inve );
+
+    vec3 x301 = cross( r03, r13 );
+    vec3 x323 = cross( r23, r33 );
+    vec4 C3( dot( r13, x323 ), dot( r03, x323 ), dot( r33, x301 ), dot( r23, x301 ) );
+    C3.s = _mm256_xor_pd( C3.s, invo );
+
+    __m256d t1 = _mm256_unpackhi_pd( M._r[0].s, M._r[1].s );    // C G D H
+    __m256d t2 = _mm256_unpackhi_pd( M._r[2].s, M._r[3].s );    // K O L P
+    vec4    c3( _mm256_permute2f128_pd( t1, t2, 0b00110001 ) ); // D H L P
+    fp64    det_inv = 1 / dot( c3, C3 );
+    mat4    adj( C0, C1, C2, C3 );
+    return det_inv * adj;
   }
 
   inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] * b._r[i].a[j];
-      }
-    }
+    r._r[0].s = _mm256_mul_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_mul_pd( a._r[1].s, b._r[1].s );
+    r._r[2].s = _mm256_mul_pd( a._r[2].s, b._r[2].s );
+    r._r[3].s = _mm256_mul_pd( a._r[3].s, b._r[3].s );
     return r;
   }
 

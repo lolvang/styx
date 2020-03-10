@@ -1,5 +1,5 @@
-#define VECMATH_SSE4
-#define VECMATH_AVX2
+#define VECMATH_SSE2
+#define VECMATH_AVX
 #include "../src/styx.h"
 //#include "../single_headers/styx.h"
 
@@ -169,6 +169,7 @@ bool check_compat() {
 
 int __cdecl main( int argc, char* argv[] ) {
   if( check_compat() ) {
+    styx::xor_shift::Rng64 rng( (uint64)time( NULL ) );
     using styx::timer::Timer;
     Timer t      = Timer();
     fp64  tick   = t.tick();

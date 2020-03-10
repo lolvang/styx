@@ -126,6 +126,13 @@ namespace styx {
       vec4f r2( 1, -1, 3, 3 );
       vec4f r3( 2, 3, 1, 1 );
       mat4f A( r0, r1, r2, r3 );
+      mat4f AT;
+      for( int i = 0; i < 4; ++i ) {
+        for( int j = 0; j < 4; ++j ) {
+          AT( i, j ) = A( j, i );
+        }
+      }
+      CHECK( transpose( A ) == AT );
       CHECK( determinant( A ) == 30 );
       vec4f v0( 4, 3, 2, 2 );
       vec4f v1( 0, 1, -3, 3 );

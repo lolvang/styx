@@ -125,6 +125,13 @@ namespace styx {
       vec4 r2( 1, -1, 3, 3 );
       vec4 r3( 2, 3, 1, 1 );
       mat4 A( r0, r1, r2, r3 );
+      mat4 AT;
+      for( int i = 0; i < 4; ++i ) {
+        for( int j = 0; j < 4; ++j ) {
+          AT( i, j ) = A( j, i );
+        }
+      }
+      CHECK( transpose( A ) == AT );
       CHECK( determinant( A ) == 30 );
       vec4 v0( 4, 3, 2, 2 );
       vec4 v1( 0, 1, -3, 3 );
@@ -147,9 +154,15 @@ namespace styx {
       mat4 invA = inverse( A );
       mat4 invB = inverse( B );
       vec4 x    = A * v0;
-      CHECK( invA * x == v0 );
+      CHECK( close( invA * x, v0 ) );
+      if( !close( invA * x, v0 ) ) {
+        CHECK( invA * x == v0 );
+      }
       vec4 y = B * r3;
-      CHECK( invB * y == r3 );
+      CHECK( close( invB * y, r3 ) );
+      if( !close( invB * y, r3 ) ) {
+        CHECK( invB * y == r3 );
+      }
       mat4 X = per_elem_mul( A, B );
       CHECK( X( 0 ) == vec4( 16, 9, 4, 4 ) );
       CHECK( X( 1 ) == vec4( 0, 1, 0, -6 ) );

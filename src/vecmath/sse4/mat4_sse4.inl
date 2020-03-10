@@ -5,10 +5,11 @@ namespace styx {
 
 
   inline mat4f::mat4f( fp32 s ) {
-    _r[0].s = _mm_set_ps1( s );
-    _r[1].s = _mm_set_ps1( s );
-    _r[2].s = _mm_set_ps1( s );
-    _r[3].s = _mm_set_ps1( s );
+    __m128 ss = _mm_set_ps1( s );
+    _r[0].s   = ss;
+    _r[1].s   = ss;
+    _r[2].s   = ss;
+    _r[3].s   = ss;
   }
 
   // clang-format off
@@ -93,10 +94,11 @@ namespace styx {
 
   // clang-format off
     inline mat4f & mat4f::operator*=(fp32 o) {
-      _r[0].s = _mm_mul_ps(_r[0].s, _mm_set_ps1(o));
-      _r[1].s = _mm_mul_ps(_r[1].s, _mm_set_ps1(o));
-      _r[2].s = _mm_mul_ps(_r[2].s, _mm_set_ps1(o));
-      _r[3].s = _mm_mul_ps(_r[3].s, _mm_set_ps1(o));
+      __m128 os = _mm_set_ps1(o);
+      _r[0].s = _mm_mul_ps(_r[0].s, os);
+      _r[1].s = _mm_mul_ps(_r[1].s, os);
+      _r[2].s = _mm_mul_ps(_r[2].s, os);
+      _r[3].s = _mm_mul_ps(_r[3].s, os);
       return *this;
     }
 
@@ -208,20 +210,22 @@ namespace styx {
   }
 
   inline mat4f operator*( const mat4f &m, const fp32 v ) {
-    mat4f r;
-    r._r[0].s = _mm_mul_ps( m._r[0].s, _mm_set_ps1( v ) );
-    r._r[1].s = _mm_mul_ps( m._r[1].s, _mm_set_ps1( v ) );
-    r._r[2].s = _mm_mul_ps( m._r[2].s, _mm_set_ps1( v ) );
-    r._r[3].s = _mm_mul_ps( m._r[3].s, _mm_set_ps1( v ) );
+    mat4f  r;
+    __m128 vs = _mm_set_ps1( v );
+    r._r[0].s = _mm_mul_ps( m._r[0].s, vs );
+    r._r[1].s = _mm_mul_ps( m._r[1].s, vs );
+    r._r[2].s = _mm_mul_ps( m._r[2].s, vs );
+    r._r[3].s = _mm_mul_ps( m._r[3].s, vs );
     return r;
   }
 
   inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    mat4f r;
-    r._r[0].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[0].s );
-    r._r[1].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[1].s );
-    r._r[2].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[2].s );
-    r._r[3].s = _mm_mul_ps( _mm_set_ps1( v ), m._r[3].s );
+    mat4f  r;
+    __m128 vs = _mm_set_ps1( v );
+    r._r[0].s = _mm_mul_ps( vs, m._r[0].s );
+    r._r[1].s = _mm_mul_ps( vs, m._r[1].s );
+    r._r[2].s = _mm_mul_ps( vs, m._r[2].s );
+    r._r[3].s = _mm_mul_ps( vs, m._r[3].s );
     return r;
   }
 
