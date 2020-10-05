@@ -1,6 +1,5 @@
 #pragma once
 
-// TODO: whole file uses fp32 implementation, implement sse4 version
 namespace styx {
 
 
@@ -13,11 +12,11 @@ namespace styx {
   }
 
   // clang-format off
-  inline mat4f::mat4f( 
-    fp32 m00, fp32 m01, fp32 m02, fp32 m03, 
-    fp32 m10, fp32 m11, fp32 m12, fp32 m13, 
-    fp32 m20, fp32 m21, fp32 m22, fp32 m23, 
-    fp32 m30, fp32 m31, fp32 m32, fp32 m33 
+  inline mat4f::mat4f(
+    fp32 m00, fp32 m01, fp32 m02, fp32 m03,
+    fp32 m10, fp32 m11, fp32 m12, fp32 m13,
+    fp32 m20, fp32 m21, fp32 m22, fp32 m23,
+    fp32 m30, fp32 m31, fp32 m32, fp32 m33
   ) {
     _r[0].s = _mm_set_ps( m03, m02, m01, m00 );
     _r[1].s = _mm_set_ps( m13, m12, m11, m10 );

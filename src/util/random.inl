@@ -58,7 +58,7 @@ namespace styx {
 
     fp64 Rng64::drand( fp64 lower, fp64 upper ) {
       fp64 range = upper - lower;
-      return frand() * range + lower;
+      return drand() * range + lower;
     }
 
   } // namespace xor_shift
