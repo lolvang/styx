@@ -5,7 +5,10 @@ rem -D_LIB -DFREEGLUT_STATIC
 set lib_p=
 set cdefines=-DFREEGLUT_LIB_PRAGMAS=0 -D_WIN32=1
 rem set cdefines=%cdefines% -DUSE_FAST_INTS
-set ccf= -MTd -nologo -fp:precise -Od -Oi -Gv -WX -W4 -wd4201 -wd4100 -wd4189 
+rem Optional SIMD sets: build_debug.bat [SSE4^|SSE2^|FLOAT] [AVX2^|AVX^|DOUBLE] (default SSE4 AVX2)
+if not "%~1"=="" set cdefines=%cdefines% -DVECMATH_%~1
+if not "%~2"=="" set cdefines=%cdefines% -DVECMATH_%~2
+set ccf= -MTd -nologo -std:c++17 -fp:precise -Od -Oi -Gv -WX -W4 -wd4201 -wd4100 -wd4189 
 set ccf= %ccf% -wd4505 -FC -Z7 %cdefines% 
 
 set ccfm=%ccf%  -GR- /EHa- 

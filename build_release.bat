@@ -5,8 +5,11 @@ rem quom src/styx.h single_headers/styx.h
 set lib_p=
 set cdefines=-DFREEGLUT_LIB_PRAGMAS=0 -DNDEBUG -D_WIN32
 rem set cdefines=%cdefines% -DUSE_FAST_INTS
+rem Optional SIMD sets: build_release.bat [SSE4^|SSE2^|FLOAT] [AVX2^|AVX^|DOUBLE] (default SSE4 AVX2)
+if not "%~1"=="" set cdefines=%cdefines% -DVECMATH_%~1
+if not "%~2"=="" set cdefines=%cdefines% -DVECMATH_%~2
 rem set ccf=-MT -nologo -fp:precise -Oi -Ot -Oy -Ob2 -GF -Gy -Gv -W4 -Zo
-set ccf=-MT -nologo -fp:precise -O2 -Gv -W4 -Zi -Zo
+set ccf=-MT -nologo -std:c++17 -fp:precise -O2 -Gv -W4 -Zi -Zo
 set ccf=%ccf%  -wd4201 -wd4100 -wd4189 -wd4505  %cdefines% 
 
 set ccfm=%ccf% -GR- /EHa- -GL

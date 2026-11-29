@@ -1,7 +1,30 @@
+#define _USE_MATH_DEFINES
+// SIMD paths under test. The build may pass one float set (VECMATH_SSE4, VECMATH_SSE2 or
+// VECMATH_FLOAT) and one double set (VECMATH_AVX2, VECMATH_AVX or VECMATH_DOUBLE);
+// otherwise the fastest ones are used.
+#if !defined( VECMATH_SSE4 ) && !defined( VECMATH_SSE2 ) && !defined( VECMATH_FLOAT )
 #define VECMATH_SSE4
+#endif
+#if !defined( VECMATH_AVX2 ) && !defined( VECMATH_AVX ) && !defined( VECMATH_DOUBLE )
 #define VECMATH_AVX2
-#include "../src/styx.h"
-//#include "../single_headers/styx.h"
+#endif
+
+#if defined( VECMATH_SSE4 )
+#define VECMATH_FLOAT_SET "sse4"
+#elif defined( VECMATH_SSE2 )
+#define VECMATH_FLOAT_SET "sse2"
+#else
+#define VECMATH_FLOAT_SET "float"
+#endif
+#if defined( VECMATH_AVX2 )
+#define VECMATH_DOUBLE_SET "avx2"
+#elif defined( VECMATH_AVX )
+#define VECMATH_DOUBLE_SET "avx"
+#else
+#define VECMATH_DOUBLE_SET "double"
+#endif
+//#include "../src/styx.h"
+#include "../single_headers/styx.h"
 
 #include <iostream>
 
@@ -168,6 +191,7 @@ bool check_compat() {
 
 
 int __cdecl main( int argc, char* argv[] ) {
+  printf( "SIMD paths: float=%s double=%s\n", VECMATH_FLOAT_SET, VECMATH_DOUBLE_SET );
   if( check_compat() ) {
     styx::xor_shift::Rng64 rng( (uint64)time( NULL ) );
     using styx::timer::Timer;

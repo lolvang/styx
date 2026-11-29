@@ -2,3 +2,5 @@ build/
 .vs/
 .vscode/
 tests.rdbg
+.zig-cache
+zig-out/
