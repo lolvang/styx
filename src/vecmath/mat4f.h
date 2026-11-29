@@ -17,7 +17,7 @@ namespace styx {
     // clang-format on
     mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
     mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
-    mat4f( const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3 );
+    explicit mat4f( const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3 );
 
     mat4f &operator=( const mat4f &o );
     mat4f &operator+=( const mat4f &o );

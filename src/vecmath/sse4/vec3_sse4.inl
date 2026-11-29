@@ -3,7 +3,7 @@
 namespace styx {
 
 
-  static __m128 vec3f_mask     = _mm_cmpge_ps( { 1, 1, 1, 0 }, { 0, 0, 0, 1 } );
+  static __m128 vec3f_mask = _mm_cmpge_ps( _mm_setr_ps( 1, 1, 1, 0 ), _mm_setr_ps( 0, 0, 0, 1 ) );
   static __m128 vec3f_signbits = _mm_setr_ps( -0.f, -0.f, -0.f, 0.f );
   static __m128 vec3f_onebits  = _mm_setr_ps( 1.f, 1.f, 1.f, 0.f );
 
@@ -15,10 +15,8 @@ namespace styx {
   }
   inline vec3f::vec3f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ); }
   inline vec3f::vec3f( const __m128 &d ) { s = _mm_and_ps( d, vec3f_mask ); }
-  inline vec3f::vec3f( const __m256d &d ) {
-    x = (fp32)d.m256d_f64[0];
-    y = (fp32)d.m256d_f64[1];
-    z = (fp32)d.m256d_f64[2];
+  inline vec3f::vec3f( const vec_union &d ) {
+    s = cvt_m128( d );
     w = 0;
   }
 
@@ -28,13 +26,6 @@ namespace styx {
   }
   inline vec3f &vec3f::operator=( const __m128 &o ) {
     s = _mm_and_ps( o, vec3f_mask );
-    return *this;
-  }
-  inline vec3f &vec3f::operator=( const __m256d &o ) {
-    x = (fp32)o.m256d_f64[0];
-    y = (fp32)o.m256d_f64[1];
-    z = (fp32)o.m256d_f64[2];
-    w = 0;
     return *this;
   }
   inline vec3f &vec3f::operator+=( const vec3f &o ) {
@@ -70,15 +61,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128  vec3f::to128() const { return s; }
-  inline __m256d vec3f::to256d() const {
-    __m256d ret;
-    ret.m256d_f64[0] = x;
-    ret.m256d_f64[1] = y;
-    ret.m256d_f64[2] = z;
-    ret.m256d_f64[3] = w;
-    return ret;
-  }
+  inline __m128    vec3f::to128() const { return s; }
+  inline vec_union vec3f::to256d() const { return cvt_vec_union( s ); }
 
   inline fp32 vec3f::operator()( uint32 n ) { return a[n]; }
 

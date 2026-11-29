@@ -30,9 +30,9 @@ namespace styx {
     z = 0;
     w = 0;
   }
-  inline vec2f::vec2f( const __m256d &d ) {
-    x = (fp32)d.m256d_f64[0];
-    y = (fp32)d.m256d_f64[1];
+  inline vec2f::vec2f( const vec_union &d ) {
+    x = (fp32)d.a[0];
+    y = (fp32)d.a[1];
     z = 0;
     w = 0;
   }
@@ -46,11 +46,6 @@ namespace styx {
     s = o;
     z = 0;
     w = 0;
-    return *this;
-  }
-  inline vec2f &vec2f::operator=( const __m256d &o ) {
-    x = (fp32)o.m256d_f64[0];
-    y = (fp32)o.m256d_f64[1];
     return *this;
   }
   inline vec2f &vec2f::operator+=( const vec2f &o ) {
@@ -98,15 +93,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128  vec2f::to128() const { return s; }
-  inline __m256d vec2f::to256d() const {
-    __m256d ret;
-    ret.m256d_f64[0] = x;
-    ret.m256d_f64[1] = y;
-    ret.m256d_f64[2] = 0;
-    ret.m256d_f64[3] = 0;
-    return ret;
-  }
+  inline __m128    vec2f::to128() const { return s; }
+  inline vec_union vec2f::to256d() const { return make_vec_union( x, y, 0, 0 ); }
 
   inline fp32 vec2f::operator()( uint32 n ) { return a[n]; }
 

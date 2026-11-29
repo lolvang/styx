@@ -16,7 +16,7 @@ namespace styx {
     // clang-format on
     mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 );
     mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 );
-    mat3( const __m256d &r0, const __m256d &r1, const __m256d &r2 );
+    explicit mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
 
     mat3 &operator=( const mat3 &o );
     mat3 &operator+=( const mat3 &o );

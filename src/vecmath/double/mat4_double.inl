@@ -30,30 +30,30 @@ namespace styx {
     }
   // clang-format on
   inline mat4::mat4( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 ) {
-    _r[0].x = (fp64)r0.m128_f32[0];
-    _r[0].y = (fp64)r0.m128_f32[1];
-    _r[0].z = (fp64)r0.m128_f32[2];
-    _r[0].w = (fp64)r0.m128_f32[3];
-    _r[1].x = (fp64)r1.m128_f32[0];
-    _r[1].y = (fp64)r1.m128_f32[1];
-    _r[1].z = (fp64)r1.m128_f32[2];
-    _r[1].w = (fp64)r1.m128_f32[3];
-    _r[2].x = (fp64)r2.m128_f32[0];
-    _r[2].y = (fp64)r2.m128_f32[1];
-    _r[2].z = (fp64)r2.m128_f32[2];
-    _r[2].w = (fp64)r2.m128_f32[3];
-    _r[3].x = (fp64)r3.m128_f32[0];
-    _r[3].y = (fp64)r3.m128_f32[1];
-    _r[3].z = (fp64)r3.m128_f32[2];
-    _r[3].w = (fp64)r3.m128_f32[3];
+    _r[0].x = (fp64)lane( r0, 0 );
+    _r[0].y = (fp64)lane( r0, 1 );
+    _r[0].z = (fp64)lane( r0, 2 );
+    _r[0].w = (fp64)lane( r0, 3 );
+    _r[1].x = (fp64)lane( r1, 0 );
+    _r[1].y = (fp64)lane( r1, 1 );
+    _r[1].z = (fp64)lane( r1, 2 );
+    _r[1].w = (fp64)lane( r1, 3 );
+    _r[2].x = (fp64)lane( r2, 0 );
+    _r[2].y = (fp64)lane( r2, 1 );
+    _r[2].z = (fp64)lane( r2, 2 );
+    _r[2].w = (fp64)lane( r2, 3 );
+    _r[3].x = (fp64)lane( r3, 0 );
+    _r[3].y = (fp64)lane( r3, 1 );
+    _r[3].z = (fp64)lane( r3, 2 );
+    _r[3].w = (fp64)lane( r3, 3 );
   }
 
   // clang-format off
-  inline mat4::mat4(const __m256d &r0, const __m256d &r1, const __m256d &r2, const __m256d &r3) {
-    _r[0].s = r0;
-    _r[1].s = r1;
-    _r[2].s = r2;
-    _r[3].s = r3;
+  inline mat4::mat4(const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3) {
+    copy_d4( _r[0], r0 );
+    copy_d4( _r[1], r1 );
+    copy_d4( _r[2], r2 );
+    copy_d4( _r[3], r3 );
   }
   // clang-format on
 

@@ -17,6 +17,7 @@ namespace styx {
   inline vec3::vec3( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), vec3_mask ); }
   inline vec3::vec3( const __m128 &d ) { s = _mm256_and_pd( _mm256_cvtps_pd( d ), vec3_mask ); }
   inline vec3::vec3( const __m256d &d ) { s = _mm256_and_pd( d, vec3_mask ); }
+  inline vec3::vec3( const vec_union &d ) : vec3( d.s ) {}
 
   inline vec3 &vec3::operator=( const vec3 &o ) {
     s = o.s;
@@ -65,7 +66,11 @@ namespace styx {
 
 
   inline __m128  vec3::to128() const { return _mm256_cvtpd_ps( s ); }
-  inline __m256d vec3::to256d() const { return s; }
+  inline vec_union vec3::to256d() const {
+    vec_union ret;
+    ret.s = s;
+    return ret;
+  }
 
   inline fp64 vec3::operator()( uint32 n ) { return a[n]; }
 
@@ -142,7 +147,7 @@ namespace styx {
     __m256d ret = _mm256_sub_pd( _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
                                  _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
-    return vec3( ret.m256d_f64[1], ret.m256d_f64[2], ret.m256d_f64[0] );
+    return vec3( lane( ret, 1 ), lane( ret, 2 ), lane( ret, 0 ) );
   }
 
   inline fp64 len( const vec3 &a ) {

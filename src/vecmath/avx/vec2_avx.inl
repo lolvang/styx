@@ -16,6 +16,7 @@ namespace styx {
   inline vec2::vec2( fp64 o ) { s = _mm256_and_pd( _mm256_set1_pd( o ), vec2_mask ); }
   inline vec2::vec2( const __m128 &d ) { s = _mm256_and_pd( _mm256_cvtps_pd( d ), vec2_mask ); }
   inline vec2::vec2( const __m256d &d ) { s = _mm256_and_pd( d, vec2_mask ); }
+  inline vec2::vec2( const vec_union &d ) : vec2( d.s ) {}
 
   inline vec2 &vec2::operator=( const vec2 &o ) {
     s = o.s;
@@ -63,7 +64,11 @@ namespace styx {
   }
 
   inline __m128  vec2::to128() const { return _mm256_cvtpd_ps( s ); }
-  inline __m256d vec2::to256d() const { return s; }
+  inline vec_union vec2::to256d() const {
+    vec_union ret;
+    ret.s = s;
+    return ret;
+  }
 
   inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
 

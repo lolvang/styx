@@ -26,11 +26,11 @@ namespace styx {
     r = o;
   }
   inline quatf::quatf( const __m128 &d ) { s = d; }
-  inline quatf::quatf( const __m256d &d ) {
-    i = (fp32)d.m256d_f64[0];
-    j = (fp32)d.m256d_f64[1];
-    k = (fp32)d.m256d_f64[2];
-    r = (fp32)d.m256d_f64[3];
+  inline quatf::quatf( const vec_union &d ) {
+    i = (fp32)d.a[0];
+    j = (fp32)d.a[1];
+    k = (fp32)d.a[2];
+    r = (fp32)d.a[3];
   }
 
   inline quatf &quatf::operator=( const quatf &o ) {
@@ -42,13 +42,6 @@ namespace styx {
   }
   inline quatf &quatf::operator=( const __m128 &o ) {
     s = o;
-    return *this;
-  }
-  inline quatf &quatf::operator=( const __m256d &o ) {
-    i = (fp32)o.m256d_f64[0];
-    j = (fp32)o.m256d_f64[1];
-    k = (fp32)o.m256d_f64[2];
-    r = (fp32)o.m256d_f64[3];
     return *this;
   }
   inline quatf &quatf::operator+=( const quatf &o ) {
@@ -99,15 +92,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128  quatf::to128() const { return s; }
-  inline __m256d quatf::to256d() const {
-    __m256d ret;
-    ret.m256d_f64[0] = i;
-    ret.m256d_f64[1] = j;
-    ret.m256d_f64[2] = k;
-    ret.m256d_f64[3] = r;
-    return ret;
-  }
+  inline __m128    quatf::to128() const { return s; }
+  inline vec_union quatf::to256d() const { return make_vec_union( i, j, k, r ); }
 
   inline fp32 quatf::operator()( uint32 n ) { return a[n]; }
 

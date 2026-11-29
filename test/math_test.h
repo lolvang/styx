@@ -72,12 +72,14 @@ namespace styx {
       __m128 o   = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
       __m128 b   = _mm_and_ps( a, s );
       __m128 c   = _mm_or_ps( b, o );
-      CHECK( sgn( a.m128_f32[0] ) == c.m128_f32[0] );
-      CHECK( sgn( a.m128_f32[1] ) == c.m128_f32[1] );
-      CHECK( sgn( a.m128_f32[2] ) == c.m128_f32[2] );
-      CHECK( sgn( a.m128_f32[3] ) == c.m128_f32[3] );
+      CHECK( sgn( lane( a, 0 ) ) == lane( c, 0 ) );
+      CHECK( sgn( lane( a, 1 ) ) == lane( c, 1 ) );
+      CHECK( sgn( lane( a, 2 ) ) == lane( c, 2 ) );
+      CHECK( sgn( lane( a, 3 ) ) == lane( c, 3 ) );
     }
 
+    // Uses AVX intrinsics directly, so only built with an AVX path (clang needs AVX enabled).
+#if defined( VECMATH_AVX ) || defined( VECMATH_AVX2 )
     TEST_CASE( "avx_bit_mask_sign" ) {
       using xor_shift::Rng32;
       Rng32   rng = Rng32( (unsigned long)time( NULL ) );
@@ -91,10 +93,11 @@ namespace styx {
       __m256d o = _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 );
       __m256d b = _mm256_and_pd( a, s );
       __m256d c = _mm256_or_pd( b, o );
-      CHECK( sgn( a.m256d_f64[0] ) == c.m256d_f64[0] );
-      CHECK( sgn( a.m256d_f64[1] ) == c.m256d_f64[1] );
-      CHECK( sgn( a.m256d_f64[2] ) == c.m256d_f64[2] );
-      CHECK( sgn( a.m256d_f64[3] ) == c.m256d_f64[3] );
+      CHECK( sgn( lane( a, 0 ) ) == lane( c, 0 ) );
+      CHECK( sgn( lane( a, 1 ) ) == lane( c, 1 ) );
+      CHECK( sgn( lane( a, 2 ) ) == lane( c, 2 ) );
+      CHECK( sgn( lane( a, 3 ) ) == lane( c, 3 ) );
     }
+#endif
   } // namespace math_test
 } // namespace styx

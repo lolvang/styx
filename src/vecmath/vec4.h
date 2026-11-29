@@ -7,11 +7,17 @@ namespace styx {
     vec4( fp64 x, fp64 y, fp64 z, fp64 w );
     explicit vec4( fp64 v );
     vec4( const __m128 &d );
+    explicit vec4( const vec_union &d );
+    explicit vec4( const vec_union_f &d );
+#if defined( VECMATH_AVX_DOUBLE )
     vec4( const __m256d &d );
+#endif
 
     vec4 &operator=( const vec4 &o );
     vec4 &operator=( const __m128 &o );
+#if defined( VECMATH_AVX_DOUBLE )
     vec4 &operator=( const __m256d &o );
+#endif
     vec4 &operator+=( const vec4 &o );
     vec4 &operator+=( const fp64 v );
     vec4 &operator-=( const vec4 &o );
@@ -21,8 +27,8 @@ namespace styx {
     vec4 &operator/=( const vec4 &o );
     vec4 &operator/=( fp64 o );
 
-    __m128  to128() const;
-    __m256d to256d() const;
+    __m128    to128() const;
+    vec_union to256d() const;
 
     fp64 operator()( uint32 n );
   };

@@ -25,21 +25,21 @@ namespace styx {
   // clang-format on
 
   inline mat2::mat2( const __m128 &r0, const __m128 &r1 ) {
-    _r[0].x = fp64( r0.m128_f32[0] );
-    _r[0].y = fp64( r0.m128_f32[1] );
+    _r[0].x = fp64( lane( r0, 0 ) );
+    _r[0].y = fp64( lane( r0, 1 ) );
     _r[0].z = 0;
     _r[0].w = 0;
-    _r[1].x = fp64( r1.m128_f32[0] );
-    _r[1].y = fp64( r1.m128_f32[1] );
+    _r[1].x = fp64( lane( r1, 0 ) );
+    _r[1].y = fp64( lane( r1, 1 ) );
     _r[1].z = 0;
     _r[1].w = 0;
   }
 
-  inline mat2::mat2( const __m256d &r0, const __m256d &r1 ) {
-    _r[0].s = r0;
+  inline mat2::mat2( const vec_union &r0, const vec_union &r1 ) {
+    _r[0].s = r0.s;
     _r[0].z = 0;
     _r[0].w = 0;
-    _r[1].s = r1;
+    _r[1].s = r1.s;
     _r[1].w = 0;
     _r[1].z = 0;
   }

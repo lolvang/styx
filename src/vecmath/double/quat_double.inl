@@ -26,12 +26,12 @@ namespace styx {
     r = o;
   }
   inline quat::quat( const __m128 &d ) {
-    i = (fp64)d.m128_f32[0];
-    j = (fp64)d.m128_f32[1];
-    k = (fp64)d.m128_f32[2];
-    r = (fp64)d.m128_f32[3];
+    i = (fp64)lane( d, 0 );
+    j = (fp64)lane( d, 1 );
+    k = (fp64)lane( d, 2 );
+    r = (fp64)lane( d, 3 );
   }
-  inline quat::quat( const __m256d &d ) { s = d; }
+  inline quat::quat( const vec_union &d ) { copy_d4( *this, d ); }
 
   inline quat &quat::operator=( const quat &o ) {
     i = o.i;
@@ -41,14 +41,10 @@ namespace styx {
     return *this;
   }
   inline quat &quat::operator=( const __m128 &o ) {
-    i = (fp64)o.m128_f32[0];
-    j = (fp64)o.m128_f32[1];
-    k = (fp64)o.m128_f32[2];
-    r = (fp64)o.m128_f32[3];
-    return *this;
-  }
-  inline quat &quat::operator=( const __m256d &o ) {
-    s = o;
+    i = (fp64)lane( o, 0 );
+    j = (fp64)lane( o, 1 );
+    k = (fp64)lane( o, 2 );
+    r = (fp64)lane( o, 3 );
     return *this;
   }
   inline quat &quat::operator+=( const quat &o ) {
@@ -100,14 +96,13 @@ namespace styx {
   }
 
   inline __m128 quat::to128() const {
-    __m128 ret;
-    ret.m128_f32[0] = (float)i;
-    ret.m128_f32[1] = (float)j;
-    ret.m128_f32[2] = (float)k;
-    ret.m128_f32[3] = (float)r;
+    return _mm_setr_ps( (float)i, (float)j, (float)k, (float)r );
+  }
+  inline vec_union quat::to256d() const {
+    vec_union ret;
+    copy_d4( ret, *this );
     return ret;
   }
-  inline __m256d quat::to256d() const { return s; }
 
   inline fp64 quat::operator()( uint32 n ) { return a[n]; }
 

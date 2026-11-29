@@ -33,13 +33,13 @@ namespace styx {
     _r[1].z = 0;
   }
 
-  inline mat2f::mat2f( const __m256d &r0, const __m256d &r1 ) {
-    _r[0].x = fp32( r0.m256d_f64[0] );
-    _r[0].y = fp32( r0.m256d_f64[1] );
+  inline mat2f::mat2f( const vec_union &r0, const vec_union &r1 ) {
+    _r[0].x = fp32( r0.a[0] );
+    _r[0].y = fp32( r0.a[1] );
     _r[0].z = 0;
     _r[0].w = 0;
-    _r[1].x = fp32( r1.m256d_f64[0] );
-    _r[1].y = fp32( r1.m256d_f64[1] );
+    _r[1].x = fp32( r1.a[0] );
+    _r[1].y = fp32( r1.a[1] );
     _r[1].z = 0;
     _r[1].w = 0;
   }

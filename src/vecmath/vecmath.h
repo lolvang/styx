@@ -20,6 +20,13 @@
 #ifndef abs_def
 #define abs_def( a ) ( ( ( a ) > 0 ) ? ( a ) : ( -a ) )
 #endif
+
+// The double types use an AVX path, so they may use bare __m256d values and _mm256_* intrinsics.
+// Without it no code may hold a bare __m256d value: MSVC moves those with AVX instructions even
+// when not building for AVX. Cross-type conversions use vec_union instead (see below).
+#if defined( VECMATH_AVX ) || defined( VECMATH_AVX2 )
+#define VECMATH_AVX_DOUBLE
+#endif
 namespace styx {
 #if defined( USE_FAST_INTS )
   typedef int_fast8_t  int8;
@@ -45,6 +52,41 @@ namespace styx {
 
   typedef float  fp32;
   typedef double fp64;
+
+  // Read one lane of a SIMD register. MSVC exposes lanes as union members,
+  // clang and gcc as vector subscripts.
+#if defined( _MSC_VER ) && !defined( __clang__ )
+  inline fp32 lane( const __m128 &v, int i ) { return v.m128_f32[i]; }
+  inline fp64 lane( const __m256d &v, int i ) { return v.m256d_f64[i]; }
+#else
+  inline fp32 lane( const __m128 &v, int i ) { return v[i]; }
+  inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
+#endif
+
+  // sin(x) and cos(x) of one angle, broadcast to every lane. MSVC uses SVML sincos (fastest
+  // there); elsewhere one scalar std::sin + std::cos, which measured as fast as SVML for a
+  // single angle.
+#if defined( _MSC_VER ) && !defined( __clang__ )
+  inline void sincos_broadcast( fp32 x, __m128 &s, __m128 &c ) {
+    s = _mm_sincos_ps( &c, _mm_set1_ps( x ) );
+  }
+#if defined( VECMATH_AVX_DOUBLE )
+  inline void sincos_broadcast( fp64 x, __m256d &s, __m256d &c ) {
+    s = _mm256_sincos_pd( &c, _mm256_set1_pd( x ) );
+  }
+#endif
+#else
+  inline void sincos_broadcast( fp32 x, __m128 &s, __m128 &c ) {
+    s = _mm_set1_ps( std::sin( x ) );
+    c = _mm_set1_ps( std::cos( x ) );
+  }
+#if defined( VECMATH_AVX_DOUBLE )
+  inline void sincos_broadcast( fp64 x, __m256d &s, __m256d &c ) {
+    s = _mm256_set1_pd( std::sin( x ) );
+    c = _mm256_set1_pd( std::cos( x ) );
+  }
+#endif
+#endif
 
   inline fp32 reps( fp32 a ) {
     int  e;
@@ -116,10 +158,16 @@ namespace styx {
       };
     };
   };
+  // Storage of the double types, and the type the conversion API passes (to256d(), constructors
+  // and assignments from it, matN rows), so e.g. vec4( v3 ) and v3 = v4 just work. Only the AVX
+  // paths touch .s: MSVC moves a bare __m256d with AVX instructions even when not building for
+  // AVX. Everything else goes through .a or .h, which compile to SSE (or scalar) code on every
+  // compiler and merge into single AVX instructions where AVX is enabled.
   struct vec_union {
     union alignas( 32 ) {
       __m256d s;
       fp64    a[4];
+      __m128d h[2]; // SSE halves: lanes 0-1 and 2-3
       struct {
         fp64 x, y, z, w;
       };
@@ -128,6 +176,47 @@ namespace styx {
       };
     };
   };
+
+  inline vec_union make_vec_union( fp64 a, fp64 b, fp64 c, fp64 d ) {
+    vec_union r;
+    r.a[0] = a;
+    r.a[1] = b;
+    r.a[2] = c;
+    r.a[3] = d;
+    return r;
+  }
+
+  // 4 floats -> 4 doubles. __AVX__ is defined by clang/gcc for AVX targets and by MSVC for
+  // /arch:AVX and up.
+  inline vec_union cvt_vec_union( const __m128 &v ) {
+    vec_union r;
+#if defined( __AVX__ )
+    r.s = _mm256_cvtps_pd( v );
+#else
+    r.h[0] = _mm_cvtps_pd( v );
+    r.h[1] = _mm_cvtps_pd( _mm_movehl_ps( v, v ) );
+#endif
+    return r;
+  }
+
+  // 4 doubles -> 4 floats.
+  inline __m128 cvt_m128( const vec_union &v ) {
+#if defined( __AVX__ )
+    return _mm256_cvtpd_ps( v.s );
+#else
+    return _mm_movelh_ps( _mm_cvtpd_ps( v.h[0] ), _mm_cvtpd_ps( v.h[1] ) );
+#endif
+  }
+
+  // Copy 4 doubles between vec_union / vec_union without creating a bare __m256d value.
+  template <class D, class S> inline void copy_d4( D &dst, const S &src ) {
+#if defined( __AVX__ )
+    dst.s = src.s;
+#else
+    dst.h[0] = src.h[0];
+    dst.h[1] = src.h[1];
+#endif
+  }
   inline fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
     fp64 t = max_define( lo, a );
     return min_define( t, hi );
@@ -204,3 +293,5 @@ namespace styx {
 #include "double/vec3_double.inl"
 #include "double/vec4_double.inl"
 #endif
+
+#include "conversions.inl"

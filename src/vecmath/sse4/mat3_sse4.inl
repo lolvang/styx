@@ -37,18 +37,18 @@ namespace styx {
     _r[2].w = 0;
   }
 
-  inline mat3f::mat3f( const __m256d &r0, const __m256d &r1, const __m256d &r2 ) {
-    _r[0].x = fp32( r0.m256d_f64[0] );
-    _r[0].y = fp32( r0.m256d_f64[1] );
-    _r[0].z = fp32( r0.m256d_f64[2] );
+  inline mat3f::mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
+    _r[0].x = fp32( r0.a[0] );
+    _r[0].y = fp32( r0.a[1] );
+    _r[0].z = fp32( r0.a[2] );
     _r[0].w = 0;
-    _r[1].x = fp32( r1.m256d_f64[0] );
-    _r[1].y = fp32( r1.m256d_f64[1] );
-    _r[1].z = fp32( r1.m256d_f64[2] );
+    _r[1].x = fp32( r1.a[0] );
+    _r[1].y = fp32( r1.a[1] );
+    _r[1].z = fp32( r1.a[2] );
     _r[1].w = 0;
-    _r[2].x = fp32( r2.m256d_f64[0] );
-    _r[2].y = fp32( r2.m256d_f64[1] );
-    _r[2].z = fp32( r2.m256d_f64[2] );
+    _r[2].x = fp32( r2.a[0] );
+    _r[2].y = fp32( r2.a[1] );
+    _r[2].z = fp32( r2.a[2] );
     _r[2].w = 0;
   }
 

@@ -26,11 +26,11 @@ namespace styx {
     w = o;
   }
   inline vec4f::vec4f( const __m128 &d ) { s = d; }
-  inline vec4f::vec4f( const __m256d &d ) {
-    x = (fp32)d.m256d_f64[0];
-    y = (fp32)d.m256d_f64[1];
-    z = (fp32)d.m256d_f64[2];
-    w = (fp32)d.m256d_f64[3];
+  inline vec4f::vec4f( const vec_union &d ) {
+    x = (fp32)d.a[0];
+    y = (fp32)d.a[1];
+    z = (fp32)d.a[2];
+    w = (fp32)d.a[3];
   }
 
   inline vec4f &vec4f::operator=( const vec4f &o ) {
@@ -42,13 +42,6 @@ namespace styx {
   }
   inline vec4f &vec4f::operator=( const __m128 &o ) {
     s = o;
-    return *this;
-  }
-  inline vec4f &vec4f::operator=( const __m256d &o ) {
-    x = (fp32)o.m256d_f64[0];
-    y = (fp32)o.m256d_f64[1];
-    z = (fp32)o.m256d_f64[2];
-    w = (fp32)o.m256d_f64[3];
     return *this;
   }
   inline vec4f &vec4f::operator+=( const vec4f &o ) {
@@ -108,15 +101,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128  vec4f::to128() const { return s; }
-  inline __m256d vec4f::to256d() const {
-    __m256d ret;
-    ret.m256d_f64[0] = x;
-    ret.m256d_f64[1] = y;
-    ret.m256d_f64[2] = z;
-    ret.m256d_f64[3] = w;
-    return ret;
-  }
+  inline __m128    vec4f::to128() const { return s; }
+  inline vec_union vec4f::to256d() const { return make_vec_union( x, y, z, w ); }
 
   inline fp32 vec4f::operator()( uint32 n ) { return a[n]; }
 

@@ -12,7 +12,7 @@ namespace styx {
 
     mat2f( const vec2f &r0, const vec2f &r1 );
     mat2f( const __m128 &r0, const __m128 &r1 );
-    mat2f( const __m256d &r0, const __m256d &r1 );
+    explicit mat2f( const vec_union &r0, const vec_union &r1 );
 
     mat2f &operator=( const mat2f &o );
     mat2f &operator+=( const mat2f &o );

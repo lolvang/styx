@@ -26,13 +26,13 @@ namespace styx {
     w = 0;
   }
   inline vec2::vec2( const __m128 &d ) {
-    x = (fp64)d.m128_f32[0];
-    y = (fp64)d.m128_f32[1];
-    z = (fp64)d.m128_f32[2];
+    x = (fp64)lane( d, 0 );
+    y = (fp64)lane( d, 1 );
+    z = (fp64)lane( d, 2 );
     w = 0;
   }
-  inline vec2::vec2( const __m256d &d ) {
-    s = d;
+  inline vec2::vec2( const vec_union &d ) {
+    copy_d4( *this, d );
     z = 0;
     w = 0;
   }
@@ -43,14 +43,8 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator=( const __m128 &o ) {
-    x = (fp64)o.m128_f32[0];
-    y = (fp64)o.m128_f32[1];
-    return *this;
-  }
-  inline vec2 &vec2::operator=( const __m256d &o ) {
-    s = o;
-    z;
-    w = 0;
+    x = (fp64)lane( o, 0 );
+    y = (fp64)lane( o, 1 );
     return *this;
   }
   inline vec2 &vec2::operator+=( const vec2 &o ) {
@@ -95,15 +89,12 @@ namespace styx {
   }
 
 
-  inline __m128 vec2::to128() const {
-    __m128 ret;
-    ret.m128_f32[0] = (float)x;
-    ret.m128_f32[1] = (float)y;
-    ret.m128_f32[2] = 0;
-    ret.m128_f32[3] = 0;
+  inline __m128    vec2::to128() const { return _mm_setr_ps( (float)x, (float)y, 0, 0 ); }
+  inline vec_union vec2::to256d() const {
+    vec_union ret;
+    copy_d4( ret, *this );
     return ret;
   }
-  inline __m256d vec2::to256d() const { return s; }
 
   inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 
 namespace styx {
   namespace vec3_test {
@@ -14,6 +15,83 @@ namespace styx {
       CHECK( vec3( a.to128() ).x == sa );
       CHECK( vec3( a.to128() ).y == sb );
       CHECK( vec3( a.to128() ).z == sc );
+    }
+
+    // Conversions between all vector/quat types (any length, either precision) are explicit
+    // only: T( u ) works, but no implicit conversion and no cross-type assignment (t = u).
+    template <class T, class U> constexpr bool conversion_rules() {
+      return std::is_constructible<T, const U &>::value &&
+             ( std::is_same<T, U>::value || ( !std::is_convertible<const U &, T>::value &&
+                                              !std::is_assignable<T &, const U &>::value ) );
+    }
+    template <class T, class... Us> constexpr bool conversion_row() { // C++14: no fold expressions
+      const bool ok[] = { conversion_rules<T, Us>()... };
+      for( bool b : ok )
+        if( !b ) return false;
+      return true;
+    }
+    static_assert( conversion_row<vec2, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+                   "conversions to vec2 must be explicit-only" );
+    static_assert( conversion_row<vec3, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+                   "conversions to vec3 must be explicit-only" );
+    static_assert( conversion_row<vec4, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+                   "conversions to vec4 must be explicit-only" );
+    static_assert( conversion_row<quat, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+                   "conversions to quat must be explicit-only" );
+    static_assert( conversion_row<vec2f, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+                   "conversions to vec2f must be explicit-only" );
+    static_assert( conversion_row<vec3f, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+                   "conversions to vec3f must be explicit-only" );
+    static_assert( conversion_row<vec4f, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+                   "conversions to vec4f must be explicit-only" );
+    static_assert( conversion_row<quatf, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+                   "conversions to quatf must be explicit-only" );
+
+    // x, y, z, w of any vector type, as doubles
+    template <class V> void lanes( const V &v, fp64 out[4] ) {
+      out[0] = v.x;
+      out[1] = v.y;
+      out[2] = v.z;
+      out[3] = v.w;
+    }
+    // Converting src (4 lanes a, b, c, d; lanes beyond its length are 0) to T must keep the first
+    // n lanes and zero the rest.
+    template <class T, class S> void check_conversion( const S &src, int n ) {
+      fp64 in[4], out[4];
+      lanes( src, in );
+      lanes( T( src ), out );
+      for( int k = 0; k < 4; ++k ) CHECK( out[k] == ( k < n ? in[k] : 0.0 ) );
+    }
+
+    TEST_CASE( "vector_length_and_precision_conversion" ) {
+      // values exact in float, so float <-> double round trips compare exactly
+      vec2  d2( 1.5, -2.25 );
+      vec3  d3( 1.5, -2.25, 3.125 );
+      vec4  d4( 1.5, -2.25, 3.125, -4.75 );
+      vec2f f2( 1.5f, -2.25f );
+      vec3f f3( 1.5f, -2.25f, 3.125f );
+      vec4f f4( 1.5f, -2.25f, 3.125f, -4.75f );
+      // clang-format off
+      // to vec2 / vec2f: keep x, y
+      check_conversion<vec2>( d3, 2 ); check_conversion<vec2>( d4, 2 ); check_conversion<vec2>( f4, 2 );
+      check_conversion<vec2f>( f3, 2 ); check_conversion<vec2f>( f4, 2 ); check_conversion<vec2f>( d4, 2 );
+      // to vec3 / vec3f: keep x, y, z (from vec2 z is already 0)
+      check_conversion<vec3>( d2, 2 ); check_conversion<vec3>( d4, 3 ); check_conversion<vec3>( f4, 3 );
+      check_conversion<vec3f>( f2, 2 ); check_conversion<vec3f>( f4, 3 ); check_conversion<vec3f>( d4, 3 );
+      // to vec4 / vec4f: keep everything (lanes beyond the source's length are already 0)
+      check_conversion<vec4>( d2, 2 ); check_conversion<vec4>( d3, 3 ); check_conversion<vec4>( f3, 3 );
+      check_conversion<vec4f>( f2, 2 ); check_conversion<vec4f>( f3, 3 ); check_conversion<vec4f>( d3, 3 );
+      // same length, other precision
+      check_conversion<vec4>( f4, 4 ); check_conversion<vec4f>( d4, 4 );
+      check_conversion<vec3>( f3, 3 ); check_conversion<vec3f>( d3, 3 );
+      check_conversion<vec2>( f2, 2 ); check_conversion<vec2f>( d2, 2 );
+      // clang-format on
+
+      // assigning across types needs the explicit conversion
+      vec3 e( 9, 9, 9 );
+      e = vec3( d4 );
+      CHECK( e == vec3( 1.5, -2.25, 3.125 ) );
+      CHECK( e.w == 0 );
     }
 
     TEST_CASE( "vec3_get_set" ) {
