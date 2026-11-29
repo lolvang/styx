@@ -128,6 +128,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "catch.hpp"
 
 #include "./math_test.h"
+#include "./trig_test.h"
 #include "./utils_test.h"
 #include "./vecmath/mat2_test.h"
 #include "./vecmath/mat2f_test.h"
@@ -191,7 +192,12 @@ bool check_compat() {
 
 
 int __cdecl main( int argc, char* argv[] ) {
-  printf( "SIMD paths: float=%s double=%s\n", VECMATH_FLOAT_SET, VECMATH_DOUBLE_SET );
+#if defined( VECMATH_FAST_TRIG )
+  const char* trig = "fast";
+#else
+  const char* trig = "quality";
+#endif
+  printf( "SIMD paths: float=%s double=%s, trig=%s\n", VECMATH_FLOAT_SET, VECMATH_DOUBLE_SET, trig );
   if( check_compat() ) {
     styx::xor_shift::Rng64 rng( (uint64)time( NULL ) );
     using styx::timer::Timer;

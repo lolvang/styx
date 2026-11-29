@@ -3,6 +3,46 @@
 namespace styx {
   namespace math_test {
 
+    // styx assumes fp32 / fp64 are IEEE 754 binary32 / binary64 (as on every mainstream compiler);
+    // the SIMD code and the trig constants depend on it. The library doesn't enforce this, so this
+    // test is where an unusual platform shows up.
+    TEST_CASE( "fp32_fp64_are_ieee_binary32_binary64" ) {
+      CHECK( sizeof( fp32 ) == 4 );
+      CHECK( std::numeric_limits<fp32>::is_iec559 );
+      CHECK( std::numeric_limits<fp32>::radix == 2 );
+      CHECK( std::numeric_limits<fp32>::digits == 24 );
+      CHECK( std::numeric_limits<fp32>::max_exponent == 128 );
+      CHECK( sizeof( fp64 ) == 8 );
+      CHECK( std::numeric_limits<fp64>::is_iec559 );
+      CHECK( std::numeric_limits<fp64>::radix == 2 );
+      CHECK( std::numeric_limits<fp64>::digits == 53 );
+      CHECK( std::numeric_limits<fp64>::max_exponent == 1024 );
+    }
+
+    // int8..uint64 are exact-width unless USE_FAST_INTS picks the "fast" types, which are only
+    // guaranteed to be at least that wide.
+    TEST_CASE( "integer_type_sizes" ) {
+#if defined( USE_FAST_INTS )
+      CHECK( sizeof( int8 ) >= 1 );
+      CHECK( sizeof( int16 ) >= 2 );
+      CHECK( sizeof( int32 ) >= 4 );
+      CHECK( sizeof( int64 ) >= 8 );
+      CHECK( sizeof( uint8 ) >= 1 );
+      CHECK( sizeof( uint16 ) >= 2 );
+      CHECK( sizeof( uint32 ) >= 4 );
+      CHECK( sizeof( uint64 ) >= 8 );
+#else
+      CHECK( sizeof( int8 ) == 1 );
+      CHECK( sizeof( int16 ) == 2 );
+      CHECK( sizeof( int32 ) == 4 );
+      CHECK( sizeof( int64 ) == 8 );
+      CHECK( sizeof( uint8 ) == 1 );
+      CHECK( sizeof( uint16 ) == 2 );
+      CHECK( sizeof( uint32 ) == 4 );
+      CHECK( sizeof( uint64 ) == 8 );
+#endif
+    }
+
     TEST_CASE( "barycentric coordinates" ) {
       using geometric::barycentric;
       using xor_shift::Rng32;

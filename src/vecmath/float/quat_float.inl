@@ -99,20 +99,24 @@ namespace styx {
 
   inline quatf quatf::identity() { return quatf( 0, 0, 0, 1 ); }
   inline quatf quatf::rotation( const vec3f &unit_axel, fp32 radians ) {
-    fp32 a = radians * 0.5f;
-    return quatf( unit_axel * sinf( a ), cosf( a ) );
+    fp32         a  = radians * 0.5f;
+    sincos_res32 sc = sin_cos( a );
+    return quatf( unit_axel * sc.sin, sc.cos );
   }
   inline quatf quatf::rotation_x( fp32 radians ) {
-    fp32 a = radians * 0.5f;
-    return quatf( sinf( a ), 0, 0, cosf( a ) );
+    fp32         a  = radians * 0.5f;
+    sincos_res32 sc = sin_cos( a );
+    return quatf( sc.sin, 0, 0, sc.cos );
   }
   inline quatf quatf::rotation_y( fp32 radians ) {
-    fp32 a = radians * 0.5f;
-    return quatf( 0, sinf( a ), 0, cosf( a ) );
+    fp32         a  = radians * 0.5f;
+    sincos_res32 sc = sin_cos( a );
+    return quatf( 0, sc.sin, 0, sc.cos );
   }
   inline quatf quatf::rotation_z( fp32 radians ) {
-    fp32 a = radians * 0.5f;
-    return quatf( 0, 0, sinf( a ), cosf( a ) );
+    fp32         a  = radians * 0.5f;
+    sincos_res32 sc = sin_cos( a );
+    return quatf( 0, 0, sc.sin, sc.cos );
   }
 
   // Comparison operators

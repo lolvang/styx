@@ -63,31 +63,6 @@ namespace styx {
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
 #endif
 
-  // sin(x) and cos(x) of one angle, broadcast to every lane. MSVC uses SVML sincos (fastest
-  // there); elsewhere one scalar std::sin + std::cos, which measured as fast as SVML for a
-  // single angle.
-#if defined( _MSC_VER ) && !defined( __clang__ )
-  inline void sincos_broadcast( fp32 x, __m128 &s, __m128 &c ) {
-    s = _mm_sincos_ps( &c, _mm_set1_ps( x ) );
-  }
-#if defined( VECMATH_AVX_DOUBLE )
-  inline void sincos_broadcast( fp64 x, __m256d &s, __m256d &c ) {
-    s = _mm256_sincos_pd( &c, _mm256_set1_pd( x ) );
-  }
-#endif
-#else
-  inline void sincos_broadcast( fp32 x, __m128 &s, __m128 &c ) {
-    s = _mm_set1_ps( std::sin( x ) );
-    c = _mm_set1_ps( std::cos( x ) );
-  }
-#if defined( VECMATH_AVX_DOUBLE )
-  inline void sincos_broadcast( fp64 x, __m256d &s, __m256d &c ) {
-    s = _mm256_set1_pd( std::sin( x ) );
-    c = _mm256_set1_pd( std::cos( x ) );
-  }
-#endif
-#endif
-
   inline fp32 reps( fp32 a ) {
     int  e;
     auto b = frexp( a, &e );
@@ -227,6 +202,8 @@ namespace styx {
   }
 
 } // namespace styx
+#include "sincos.inl"
+
 #include "mat2.h"
 #include "mat2f.h"
 #include "mat3.h"

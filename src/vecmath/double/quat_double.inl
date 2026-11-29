@@ -108,20 +108,24 @@ namespace styx {
 
   inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
   inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
-    fp64 a = radians * 0.5;
-    return quat( unit_axel * sin( a ), cos( a ) );
+    fp64         a  = radians * 0.5;
+    sincos_res64 sc = sin_cos( a );
+    return quat( unit_axel * sc.sin, sc.cos );
   }
   inline quat quat::rotation_x( fp64 radians ) {
-    fp64 a = radians * 0.5;
-    return quat( sin( a ), 0, 0, cos( a ) );
+    fp64         a  = radians * 0.5;
+    sincos_res64 sc = sin_cos( a );
+    return quat( sc.sin, 0, 0, sc.cos );
   }
   inline quat quat::rotation_y( fp64 radians ) {
-    fp64 a = radians * 0.5;
-    return quat( 0, sin( a ), 0, cos( a ) );
+    fp64         a  = radians * 0.5;
+    sincos_res64 sc = sin_cos( a );
+    return quat( 0, sc.sin, 0, sc.cos );
   }
   inline quat quat::rotation_z( fp64 radians ) {
-    fp64 a = radians * 0.5;
-    return quat( 0, 0, sin( a ), cos( a ) );
+    fp64         a  = radians * 0.5;
+    sincos_res64 sc = sin_cos( a );
+    return quat( 0, 0, sc.sin, sc.cos );
   }
 
   // Comparison operators

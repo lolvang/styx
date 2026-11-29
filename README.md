@@ -21,6 +21,9 @@ All types live in namespace `styx`.
   `sgn`.
 - **Matrices:** `identity`, element-wise `+` / `-`, matrix and matrix-vector multiplication,
   `transpose`, `determinant`, `inverse`, `per_elem_mul`.
+- **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
+  `sincos_res32` with `.sin` and `.cos`; see
+  [Trigonometry](#trigonometry-quality-or-speed).
 - **Geometry** (`styx::geometric`): `barycentric`, `line_triangle_test`, `maxsupport`.
 - **Utilities:** xorshift random generators (`styx::xor_shift::Rng32`, `Rng64`), a timer
   (`styx::timer::Timer`) and runtime CPU feature detection (`cpuinfo`).
@@ -63,11 +66,32 @@ Each path only needs the instructions it uses, with both MSVC and clang. For exa
 with a target that has the instructions of the chosen paths (e.g. `-mavx2` or `-march=x86-64-v3`
 for AVX2). MSVC accepts the intrinsics without `/arch`.
 
+## Trigonometry: quality or speed
+
+`sin_cos` and the quaternion rotations (`rotation`, `rotation_x/y/z`) compute sine and cosine
+together with a polynomial. One define picks quality (the default) or speed:
+
+| | Default (quality) | `VECMATH_FAST_TRIG` (speed) |
+|---|---|---|
+| Algorithm | the same on every compiler and SIMD path | fastest per compiler |
+| double | within 1 ulp near the zeros of sin/cos, 1-2 ulp from the C library elsewhere | MSVC: Intel SVML, up to ~4 ulp; clang/gcc: same as the default |
+| float | computed in double and rounded: correctly rounded | MSVC: SVML; clang/gcc: float polynomial; up to 2 ulp |
+
+```cpp
+#define VECMATH_FAST_TRIG   // optional: trade a little accuracy for speed
+#include "styx.h"
+```
+
+The default only uses SSE2, so it works on every path. Angles beyond ±1e9 (and inf/NaN) are passed
+to `std::sin` / `std::cos`. The speed difference is a few nanoseconds per call (e.g. float: about
+6 ns vs 5 ns with clang), so the default suits most geometry and game code.
+
 ## Building and running the tests
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
 built from `test/tests.cpp`, which includes `single_headers/styx.h`. The test program prints which
-SIMD paths it was built with, then runs every test. The tests default to `SSE4` + `AVX2`. Both
+SIMD paths and trig mode it was built with, then runs every test. Two slower trig accuracy sweeps
+(10× the angles of the quick ones) are hidden; run them with `tests.exe "[trig]"`. The tests default to `SSE4` + `AVX2`. Both
 build setups compile as C++17.
 
 ### MSVC
@@ -87,7 +111,8 @@ build_debug.bat SSE2 DOUBLE
 build_release.bat FLOAT AVX
 ```
 
-Float path: `SSE4`, `SSE2` or `FLOAT`. Double path: `AVX2`, `AVX` or `DOUBLE`.
+Float path: `SSE4`, `SSE2` or `FLOAT`. Double path: `AVX2`, `AVX` or `DOUBLE`. Add `FAST_TRIG` as a
+third argument to build with `VECMATH_FAST_TRIG` (e.g. `build_release.bat SSE4 AVX2 FAST_TRIG`).
 
 ### Zig (clang)
 
@@ -103,7 +128,7 @@ zig build                             # build and install zig-out/bin/test(.exe)
 ```
 
 - `-Dfloat`: `sse4` (default), `sse2` or `float`. `-Ddouble`: `avx2` (default), `avx` or
-  `double`.
+  `double`. `-Dfast-trig` builds with `VECMATH_FAST_TRIG`; it works with every step.
 - The CPU target decides which instructions are allowed; the default is the machine you build on
   (override with `-Dcpu`, e.g. `-Dcpu=x86_64_v2`). `test-min-cpu` builds each combination for the
   oldest CPU its paths support (see the table above), which checks that no path uses instructions
@@ -133,6 +158,7 @@ src/
     float/ sse2/ sse4/      float-type implementations, one folder per path
     double/ avx/ avx2/      double-type implementations, one folder per path
     conversions.inl conversions from the float storage, shared by all paths
+    sincos.inl      sin_cos (trigonometry), shared by all paths
   geometric/        geometric functions
   util/             random numbers, timer, CPU feature detection
 single_headers/

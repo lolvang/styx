@@ -67,6 +67,7 @@ fn addTests(
   optimize: std.builtin.OptimizeMode,
   fs: FloatSimd,
   ds: DoubleSimd,
+  fast_trig: bool,
 ) *std.Build.Step.Compile {
   const module = b.createModule(.{
     .target = target,
@@ -75,6 +76,7 @@ fn addTests(
   });
   module.addCMacro(floatMacro(fs), "1");
   module.addCMacro(doubleMacro(ds), "1");
+  if (fast_trig) module.addCMacro("VECMATH_FAST_TRIG", "1");
   module.addCSourceFile(.{
     .file = b.path("test/tests.cpp"),
     .flags = &cflags
@@ -90,9 +92,11 @@ pub fn build(b: *std.Build) void {
   const optimize = b.standardOptimizeOption(.{});
   const float_simd = b.option(FloatSimd, "float", "SIMD path for the float types (default sse4)") orelse .sse4;
   const double_simd = b.option(DoubleSimd, "double", "SIMD path for the double types (default avx2)") orelse .avx2;
+  const fast_trig = b.option(bool, "fast-trig", "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality (default false)") orelse false;
 
-  // zig build / zig build test: one configuration, chosen by -Dfloat / -Ddouble.
-  const cpp_binary = addTests(b, "test", target, optimize, float_simd, double_simd);
+  // zig build / zig build test: one configuration, chosen by -Dfloat / -Ddouble (and -Dfast-trig,
+  // which applies to every step).
+  const cpp_binary = addTests(b, "test", target, optimize, float_simd, double_simd, fast_trig);
   b.installArtifact(cpp_binary);
 
   const run_tests = b.addRunArtifact(cpp_binary);
@@ -106,11 +110,11 @@ pub fn build(b: *std.Build) void {
   for ([_]FloatSimd{ .sse4, .sse2, .float }) |fs| {
     for ([_]DoubleSimd{ .avx2, .avx, .double }) |ds| {
       const name = b.fmt("test-{s}-{s}", .{ @tagName(fs), @tagName(ds) });
-      test_all.dependOn(&b.addRunArtifact(addTests(b, name, target, optimize, fs, ds)).step);
+      test_all.dependOn(&b.addRunArtifact(addTests(b, name, target, optimize, fs, ds, fast_trig)).step);
 
       const level = @max(floatLevel(fs), doubleLevel(ds));
       const min_name = b.fmt("test-min-{s}-{s}", .{ @tagName(fs), @tagName(ds) });
-      const min_exe = addTests(b, min_name, minCpuTarget(b, target, level), optimize, fs, ds);
+      const min_exe = addTests(b, min_name, minCpuTarget(b, target, level), optimize, fs, ds, fast_trig);
       test_min_cpu.dependOn(&b.addRunArtifact(min_exe).step);
     }
   }
