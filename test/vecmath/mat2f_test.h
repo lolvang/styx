@@ -99,8 +99,11 @@ namespace styx {
       mat2f B( v0, v1 );
       CHECK( determinant( B ) == 7 );
       vec2f c0( 1, 3 );
-      vec2f c1( 5, 15 );
-      mat2f C( c0, c1 );
+      // Read through volatile so the optimiser can't see that det( C ) is 0 at compile time
+      // (MSVC release warns C4723 for the intended division by zero in inverse( C )).
+      volatile fp32 c1y = 15;
+      vec2f         c1( 5, c1y );
+      mat2f         C( c0, c1 );
       CHECK( determinant( C ) == 0 );
       mat2f invC = inverse( C );
       for( int i = 0; i < 2; ++i ) {

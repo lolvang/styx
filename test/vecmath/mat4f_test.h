@@ -142,9 +142,12 @@ namespace styx {
       CHECK( determinant( B ) == -240 );
       vec4f c0( 1, 3, 9, 2 );
       vec4f c1( 5, 8, 4, 3 );
-      vec4f c2( 10, 16, 8, 6 );
-      vec4f c3( 2, 3, 1, 8 );
-      mat4f C( c0, c1, c2, c3 );
+      // Read through volatile so the optimiser can't see that det( C ) is 0 at compile time
+      // (MSVC release warns C4723 for the intended division by zero in inverse( C )).
+      volatile fp32 c2w = 6;
+      vec4f         c2( 10, 16, 8, c2w );
+      vec4f         c3( 2, 3, 1, 8 );
+      mat4f         C( c0, c1, c2, c3 );
       CHECK( determinant( C ) == 0 );
       mat4f invC = inverse( C );
       for( int i = 0; i < 4; ++i ) {

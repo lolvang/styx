@@ -116,8 +116,11 @@ namespace styx {
       CHECK( determinant( B ) == 100 );
       vec3 c0( 1, 3, 9 );
       vec3 c1( 5, 8, 4 );
-      vec3 c2( 10, 16, 8 );
-      mat3 C( c0, c1, c2 );
+      // Read through volatile so the optimiser can't see that det( C ) is 0 at compile time
+      // (MSVC release warns C4723 for the intended division by zero in inverse( C )).
+      volatile fp64 c2z = 8;
+      vec3          c2( 10, 16, c2z );
+      mat3          C( c0, c1, c2 );
       CHECK( determinant( C ) == 0 );
       mat3 invC = inverse( C );
       for( int i = 0; i < 3; ++i ) {
