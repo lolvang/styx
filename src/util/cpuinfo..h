@@ -1,9 +1,39 @@
 #pragma once
 #include <cstdio>
+#if defined( _MSC_VER ) && !defined( __clang__ )
 #include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
 
 
-#define cpuid( info, x ) __cpuidex( info, x, 0 )
+#ifndef _XCR_XFEATURE_ENABLED_MASK
+#define _XCR_XFEATURE_ENABLED_MASK 0
+#endif
+
+// CPUID and XGETBV for runtime feature detection. MSVC has intrinsics for both. clang and gcc
+// use <cpuid.h> and inline asm instead, because their _xgetbv intrinsic only compiles when the
+// target already enables xsave (e.g. -march=native), which a generic x86-64 build does not.
+#if defined( _MSC_VER ) && !defined( __clang__ )
+inline void               styx_cpuid( int info[4], int leaf ) { __cpuidex( info, leaf, 0 ); }
+inline unsigned long long styx_xgetbv( unsigned int xcr ) { return _xgetbv( xcr ); }
+#else
+inline void styx_cpuid( int info[4], int leaf ) {
+  unsigned int a, b, c, d;
+  __cpuid_count( (unsigned int)leaf, 0, a, b, c, d );
+  info[0] = (int)a;
+  info[1] = (int)b;
+  info[2] = (int)c;
+  info[3] = (int)d;
+}
+inline unsigned long long styx_xgetbv( unsigned int xcr ) {
+  unsigned int lo, hi;
+  __asm__ volatile( "xgetbv" : "=a"( lo ), "=d"( hi ) : "c"( xcr ) );
+  return ( (unsigned long long)hi << 32 ) | lo;
+}
+#endif
+
+#define cpuid( info, x ) styx_cpuid( info, x )
 
 
 struct cpuinfo {
@@ -122,7 +152,7 @@ struct cpuinfo {
     bool osUsesXSAVE_XRSTORE = cpuInfo[2] & ( 1 << 27 ) || false;
     if( osUsesXSAVE_XRSTORE ) {
       // Check if the OS will save the YMM registers
-      unsigned long long xcrFeatureMask = _xgetbv( _XCR_XFEATURE_ENABLED_MASK );
+      unsigned long long xcrFeatureMask = styx_xgetbv( _XCR_XFEATURE_ENABLED_MASK );
       avx_256_sup                       = ( xcrFeatureMask & 0x6 ) || false;
       avx_512_sup                       = ( xcrFeatureMask & 0xe6 ) || false;
     }
