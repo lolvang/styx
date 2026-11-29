@@ -94,24 +94,20 @@ Float path: `SSE4`, `SSE2` or `FLOAT`. Double path: `AVX2`, `AVX` or `DOUBLE`.
 With [Zig](https://ziglang.org/) on the PATH (tested with 0.17.1):
 
 ```sh
-zig build test                              # debug build, then run the tests
-zig build test -Doptimize=ReleaseFast       # optimised build
-zig build test -Dfloat-simd=sse2 -Ddouble-simd=double
-zig build test-all                          # all 9 float x double path combinations
-zig build                                   # build and install zig-out/bin/test(.exe)
+zig build test                        # debug build, then run the tests
+zig build test --release=fast         # optimised build
+zig build test -Dfloat=sse2 -Ddouble=avx
+zig build test-all                    # all 9 float x double path combinations
+zig build test-min-cpu                # all 9, each built for the oldest CPU it supports
+zig build                             # build and install zig-out/bin/test(.exe)
 ```
 
-- `-Dfloat-simd`: `sse4` (default), `sse2` or `float`. `-Ddouble-simd`: `avx2` (default), `avx`
-  or `double`.
-- The CPU target decides which instructions are allowed; the default is the machine you build on.
-  To check that a path really runs on its oldest CPU, set it with `-Dcpu`, for example:
-
-  ```sh
-  zig build test -Dcpu=baseline -Dfloat-simd=sse2 -Ddouble-simd=double
-  zig build test -Dcpu=x86_64_v2 -Dfloat-simd=sse4 -Ddouble-simd=double
-  zig build test -Dcpu=sandybridge -Dfloat-simd=sse4 -Ddouble-simd=avx
-  zig build test -Dcpu=x86_64_v3 -Dfloat-simd=sse4 -Ddouble-simd=avx2
-  ```
+- `-Dfloat`: `sse4` (default), `sse2` or `float`. `-Ddouble`: `avx2` (default), `avx` or
+  `double`.
+- The CPU target decides which instructions are allowed; the default is the machine you build on
+  (override with `-Dcpu`, e.g. `-Dcpu=x86_64_v2`). `test-min-cpu` builds each combination for the
+  oldest CPU its paths support (see the table above), which checks that no path uses instructions
+  it shouldn't. `--release=fast` works with every step.
 
 Both setups are tested on Windows. The code also compiles for x86-64 Linux targets.
 
