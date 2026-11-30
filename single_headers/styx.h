@@ -64,14 +64,14 @@ namespace styx {
 #endif
 
   inline fp32 reps( fp32 a ) {
-    int  e;
-    auto b = frexp( a, &e );
+    int e;
+    (void)frexp( a, &e ); // only the exponent is needed
     return ( e > 0 ) ? ( FEPS * fp32( 1 << ( e ) ) ) : FEPS;
   }
 
   inline fp64 reps( fp64 a ) {
-    int  e;
-    auto b = frexp( a, &e );
+    int e;
+    (void)frexp( a, &e ); // only the exponent is needed
     return ( e > 0 ) ? ( DEPS * fp64( 1ull << ( e ) ) ) : DEPS;
   }
 
@@ -182,15 +182,6 @@ namespace styx {
 #endif
   }
 
-  // Copy 4 doubles between vec_union / vec_union without creating a bare __m256d value.
-  template <class D, class S> inline void copy_d4( D &dst, const S &src ) {
-#if defined( __AVX__ )
-    dst.s = src.s;
-#else
-    dst.h[0] = src.h[0];
-    dst.h[1] = src.h[1];
-#endif
-  }
   inline fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
     fp64 t = max_define( lo, a );
     return min_define( t, hi );
@@ -1334,8 +1325,8 @@ namespace styx {
     mat2f r;
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
       }
     }
@@ -1385,8 +1376,8 @@ namespace styx {
 
   inline mat2f operator-( const mat2f &m ) {
     mat2f r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -1395,8 +1386,8 @@ namespace styx {
 
   inline mat2f operator+( const mat2f &a, const mat2f &b ) {
     mat2f r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -1405,8 +1396,8 @@ namespace styx {
 
   inline mat2f operator-( const mat2f &a, const mat2f &b ) {
     mat2f r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -1417,8 +1408,8 @@ namespace styx {
     mat2f r;
     r._r[0].w = 0;
     r._r[1].w = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
       }
     }
@@ -1457,8 +1448,8 @@ namespace styx {
 
   inline mat2f transpose( const mat2f &m ) {
     mat2f r;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -1560,8 +1551,8 @@ namespace styx {
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
     r._r[2].a[3] = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] + _r[i].a[2] * o._r[2].a[j];
       }
@@ -1622,8 +1613,8 @@ namespace styx {
 
   inline mat3f operator-( const mat3f &m ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -1632,8 +1623,8 @@ namespace styx {
 
   inline mat3f operator+( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -1642,8 +1633,8 @@ namespace styx {
 
   inline mat3f operator-( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -1655,8 +1646,8 @@ namespace styx {
     r._r[0].w = 0;
     r._r[1].w = 0;
     r._r[2].w = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] + a._r[i].a[2] * b._r[2].a[j];
       }
@@ -1694,8 +1685,8 @@ namespace styx {
 
   inline mat3f operator/( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
       }
     }
@@ -1714,8 +1705,8 @@ namespace styx {
 
   inline mat3f transpose( const mat3f &m ) {
     mat3f r;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -1724,9 +1715,9 @@ namespace styx {
 
   inline fp32 determinant( const mat3f &m ) {
     // clang-format off
-      auto a = m._r[0].x; auto b = m._r[0].y; auto c = m._r[0].z;
-      auto d = m._r[1].x; auto e = m._r[1].y; auto f = m._r[1].z;
-      auto g = m._r[2].x; auto h = m._r[2].y; auto i = m._r[2].z;
+      fp32 a = m._r[0].x; fp32 b = m._r[0].y; fp32 c = m._r[0].z;
+      fp32 d = m._r[1].x; fp32 e = m._r[1].y; fp32 f = m._r[1].z;
+      fp32 g = m._r[2].x; fp32 h = m._r[2].y; fp32 i = m._r[2].z;
       return a*e*i + b*f*g + c*d*h - c*e*g - b*d*i - a*f*h;
     // clang-format on
   }
@@ -1829,8 +1820,8 @@ namespace styx {
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
     mat4f ot = transpose( o );
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = _mm_cvtss_f32( _mm_dp_ps( _r[i].s, ot._r[j].s, 0xff ) );
       }
     }
@@ -1931,8 +1922,8 @@ namespace styx {
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     mat4f bt = transpose( b );
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = _mm_cvtss_f32( _mm_dp_ps( a._r[i].s, bt._r[j].s, 0xff ) );
       }
     }
@@ -2870,8 +2861,8 @@ namespace styx {
     mat2f r;
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
       }
     }
@@ -2921,8 +2912,8 @@ namespace styx {
 
   inline mat2f operator-( const mat2f &m ) {
     mat2f r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -2931,8 +2922,8 @@ namespace styx {
 
   inline mat2f operator+( const mat2f &a, const mat2f &b ) {
     mat2f r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -2941,8 +2932,8 @@ namespace styx {
 
   inline mat2f operator-( const mat2f &a, const mat2f &b ) {
     mat2f r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -2953,8 +2944,8 @@ namespace styx {
     mat2f r;
     r._r[0].w = 0;
     r._r[1].w = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
       }
     }
@@ -2993,8 +2984,8 @@ namespace styx {
 
   inline mat2f transpose( const mat2f &m ) {
     mat2f r;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -3096,8 +3087,8 @@ namespace styx {
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
     r._r[2].a[3] = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] + _r[i].a[2] * o._r[2].a[j];
       }
@@ -3158,8 +3149,8 @@ namespace styx {
 
   inline mat3f operator-( const mat3f &m ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -3168,8 +3159,8 @@ namespace styx {
 
   inline mat3f operator+( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -3178,8 +3169,8 @@ namespace styx {
 
   inline mat3f operator-( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -3191,8 +3182,8 @@ namespace styx {
     r._r[0].w = 0;
     r._r[1].w = 0;
     r._r[2].w = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] + a._r[i].a[2] * b._r[2].a[j];
       }
@@ -3230,8 +3221,8 @@ namespace styx {
 
   inline mat3f operator/( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
       }
     }
@@ -3250,8 +3241,8 @@ namespace styx {
 
   inline mat3f transpose( const mat3f &m ) {
     mat3f r;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -3260,9 +3251,9 @@ namespace styx {
 
   inline fp32 determinant( const mat3f &m ) {
     // clang-format off
-      auto a = m._r[0].x; auto b = m._r[0].y; auto c = m._r[0].z;
-      auto d = m._r[1].x; auto e = m._r[1].y; auto f = m._r[1].z;
-      auto g = m._r[2].x; auto h = m._r[2].y; auto i = m._r[2].z;
+      fp32 a = m._r[0].x; fp32 b = m._r[0].y; fp32 c = m._r[0].z;
+      fp32 d = m._r[1].x; fp32 e = m._r[1].y; fp32 f = m._r[1].z;
+      fp32 g = m._r[2].x; fp32 h = m._r[2].y; fp32 i = m._r[2].z;
       return a*e*i + b*f*g + c*d*h - c*e*g - b*d*i - a*f*h;
     // clang-format on
   }
@@ -3364,8 +3355,8 @@ namespace styx {
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
     mat4f ot = transpose( o );
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m128 tmp   = _mm_mul_ps( _r[i].s, ot._r[j].s );
         __m128 shuf  = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
         __m128 sums  = _mm_add_ps( tmp, shuf );
@@ -3471,8 +3462,8 @@ namespace styx {
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     mat4f bt = transpose( b );
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m128 tmp   = _mm_mul_ps( a._r[i].s, bt._r[j].s );
         __m128 shuf  = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
         __m128 sums  = _mm_add_ps( tmp, shuf );
@@ -4543,8 +4534,8 @@ namespace styx {
     mat2f r;
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
       }
     }
@@ -4594,8 +4585,8 @@ namespace styx {
 
   inline mat2f operator-( const mat2f &m ) {
     mat2f r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -4604,8 +4595,8 @@ namespace styx {
 
   inline mat2f operator+( const mat2f &a, const mat2f &b ) {
     mat2f r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -4614,8 +4605,8 @@ namespace styx {
 
   inline mat2f operator-( const mat2f &a, const mat2f &b ) {
     mat2f r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -4626,8 +4617,8 @@ namespace styx {
     mat2f r;
     r._r[0].w = 0;
     r._r[1].w = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
       }
     }
@@ -4666,8 +4657,8 @@ namespace styx {
 
   inline mat2f transpose( const mat2f &m ) {
     mat2f r;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -4768,8 +4759,8 @@ namespace styx {
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
     r._r[2].a[3] = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] + _r[i].a[2] * o._r[2].a[j];
       }
@@ -4830,8 +4821,8 @@ namespace styx {
 
   inline mat3f operator-( const mat3f &m ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -4840,8 +4831,8 @@ namespace styx {
 
   inline mat3f operator+( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -4850,8 +4841,8 @@ namespace styx {
 
   inline mat3f operator-( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -4863,8 +4854,8 @@ namespace styx {
     r._r[0].w = 0;
     r._r[1].w = 0;
     r._r[2].w = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] + a._r[i].a[2] * b._r[2].a[j];
       }
@@ -4902,8 +4893,8 @@ namespace styx {
 
   inline mat3f operator/( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
       }
     }
@@ -4922,8 +4913,8 @@ namespace styx {
 
   inline mat3f transpose( const mat3f &m ) {
     mat3f r;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -4932,9 +4923,9 @@ namespace styx {
 
   inline fp32 determinant( const mat3f &m ) {
     // clang-format off
-      auto a = m._r[0].x; auto b = m._r[0].y; auto c = m._r[0].z;
-      auto d = m._r[1].x; auto e = m._r[1].y; auto f = m._r[1].z;
-      auto g = m._r[2].x; auto h = m._r[2].y; auto i = m._r[2].z;
+      fp32 a = m._r[0].x; fp32 b = m._r[0].y; fp32 c = m._r[0].z;
+      fp32 d = m._r[1].x; fp32 e = m._r[1].y; fp32 f = m._r[1].z;
+      fp32 g = m._r[2].x; fp32 h = m._r[2].y; fp32 i = m._r[2].z;
       return a*e*i + b*f*g + c*d*h - c*e*g - b*d*i - a*f*h;
     // clang-format on
   }
@@ -5032,8 +5023,8 @@ namespace styx {
 
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] +
                        _r[i].a[2] * o._r[2].a[j] + _r[i].a[3] * o._r[3].a[j];
       }
@@ -5107,8 +5098,8 @@ namespace styx {
 
   inline mat4f operator-( const mat4f &m ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -5117,8 +5108,8 @@ namespace styx {
 
   inline mat4f operator+( const mat4f &a, const mat4f &b ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -5127,8 +5118,8 @@ namespace styx {
 
   inline mat4f operator-( const mat4f &a, const mat4f &b ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -5137,8 +5128,8 @@ namespace styx {
 
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] +
                        a._r[i].a[2] * b._r[2].a[j] + a._r[i].a[3] * b._r[3].a[j];
       }
@@ -5192,8 +5183,8 @@ namespace styx {
 
   inline mat4f transpose( const mat4f &m ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -5201,75 +5192,75 @@ namespace styx {
   }
 
   inline fp32 determinant( const mat4f &mat ) {
-    auto a  = mat._r[0].x;
-    auto e  = mat._r[0].y;
-    auto i  = mat._r[0].z;
-    auto m  = mat._r[0].w;
-    auto b  = mat._r[1].x;
-    auto f  = mat._r[1].y;
-    auto j  = mat._r[1].z;
-    auto n  = mat._r[1].w;
-    auto c  = mat._r[2].x;
-    auto g  = mat._r[2].y;
-    auto k  = mat._r[2].z;
-    auto o  = mat._r[2].w;
-    auto d  = mat._r[3].x;
-    auto h  = mat._r[3].y;
-    auto l  = mat._r[3].z;
-    auto p  = mat._r[3].w;
-    auto t0 = ( ( k * d ) - ( c * l ) );
-    auto t1 = ( ( o * h ) - ( g * p ) );
-    auto t2 = ( ( b * k ) - ( j * c ) );
-    auto t3 = ( ( f * o ) - ( n * g ) );
-    auto t4 = ( ( j * d ) - ( b * l ) );
-    auto t5 = ( ( n * h ) - ( f * p ) );
-    auto dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
-    auto dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
-    auto dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
-    auto dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
+    fp32 a  = mat._r[0].x;
+    fp32 e  = mat._r[0].y;
+    fp32 i  = mat._r[0].z;
+    fp32 m  = mat._r[0].w;
+    fp32 b  = mat._r[1].x;
+    fp32 f  = mat._r[1].y;
+    fp32 j  = mat._r[1].z;
+    fp32 n  = mat._r[1].w;
+    fp32 c  = mat._r[2].x;
+    fp32 g  = mat._r[2].y;
+    fp32 k  = mat._r[2].z;
+    fp32 o  = mat._r[2].w;
+    fp32 d  = mat._r[3].x;
+    fp32 h  = mat._r[3].y;
+    fp32 l  = mat._r[3].z;
+    fp32 p  = mat._r[3].w;
+    fp32 t0 = ( ( k * d ) - ( c * l ) );
+    fp32 t1 = ( ( o * h ) - ( g * p ) );
+    fp32 t2 = ( ( b * k ) - ( j * c ) );
+    fp32 t3 = ( ( f * o ) - ( n * g ) );
+    fp32 t4 = ( ( j * d ) - ( b * l ) );
+    fp32 t5 = ( ( n * h ) - ( f * p ) );
+    fp32 dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
+    fp32 dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
+    fp32 dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
+    fp32 dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
     return ( ( ( ( a * dx ) + ( e * dy ) ) + ( i * dz ) ) + ( m * dw ) );
   }
 
   inline mat4f inverse( const mat4f &mat ) {
-    auto mA   = mat._r[0].x;
-    auto mE   = mat._r[0].y;
-    auto mI   = mat._r[0].z;
-    auto mM   = mat._r[0].w;
-    auto mB   = mat._r[1].x;
-    auto mF   = mat._r[1].y;
-    auto mJ   = mat._r[1].z;
-    auto mN   = mat._r[1].w;
-    auto mC   = mat._r[2].x;
-    auto mG   = mat._r[2].y;
-    auto mK   = mat._r[2].z;
-    auto mO   = mat._r[2].w;
-    auto mD   = mat._r[3].x;
-    auto mH   = mat._r[3].y;
-    auto mL   = mat._r[3].z;
-    auto mP   = mat._r[3].w;
-    auto tmp0 = ( ( mK * mD ) - ( mC * mL ) );
-    auto tmp1 = ( ( mO * mH ) - ( mG * mP ) );
-    auto tmp2 = ( ( mB * mK ) - ( mJ * mC ) );
-    auto tmp3 = ( ( mF * mO ) - ( mN * mG ) );
-    auto tmp4 = ( ( mJ * mD ) - ( mB * mL ) );
-    auto tmp5 = ( ( mN * mH ) - ( mF * mP ) );
-    auto c0x  = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
-    auto c0y  = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
-    auto c0z  = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
-    auto c0w  = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
-    auto di   = ( 1.0f / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
-    auto c1x  = mI * tmp1;
-    auto c1y  = mM * tmp0;
-    auto c1z  = mA * tmp1;
-    auto c1w  = mE * tmp0;
-    auto c2x  = mI * tmp5;
-    auto c2y  = mM * tmp4;
-    auto c2z  = mA * tmp5;
-    auto c2w  = mE * tmp4;
-    auto c3x  = mI * tmp3;
-    auto c3y  = mM * tmp2;
-    auto c3z  = mA * tmp3;
-    auto c3w  = mE * tmp2;
+    fp32 mA   = mat._r[0].x;
+    fp32 mE   = mat._r[0].y;
+    fp32 mI   = mat._r[0].z;
+    fp32 mM   = mat._r[0].w;
+    fp32 mB   = mat._r[1].x;
+    fp32 mF   = mat._r[1].y;
+    fp32 mJ   = mat._r[1].z;
+    fp32 mN   = mat._r[1].w;
+    fp32 mC   = mat._r[2].x;
+    fp32 mG   = mat._r[2].y;
+    fp32 mK   = mat._r[2].z;
+    fp32 mO   = mat._r[2].w;
+    fp32 mD   = mat._r[3].x;
+    fp32 mH   = mat._r[3].y;
+    fp32 mL   = mat._r[3].z;
+    fp32 mP   = mat._r[3].w;
+    fp32 tmp0 = ( ( mK * mD ) - ( mC * mL ) );
+    fp32 tmp1 = ( ( mO * mH ) - ( mG * mP ) );
+    fp32 tmp2 = ( ( mB * mK ) - ( mJ * mC ) );
+    fp32 tmp3 = ( ( mF * mO ) - ( mN * mG ) );
+    fp32 tmp4 = ( ( mJ * mD ) - ( mB * mL ) );
+    fp32 tmp5 = ( ( mN * mH ) - ( mF * mP ) );
+    fp32 c0x  = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
+    fp32 c0y  = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
+    fp32 c0z  = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
+    fp32 c0w  = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
+    fp32 di   = ( 1.0f / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
+    fp32 c1x  = mI * tmp1;
+    fp32 c1y  = mM * tmp0;
+    fp32 c1z  = mA * tmp1;
+    fp32 c1w  = mE * tmp0;
+    fp32 c2x  = mI * tmp5;
+    fp32 c2y  = mM * tmp4;
+    fp32 c2z  = mA * tmp5;
+    fp32 c2w  = mE * tmp4;
+    fp32 c3x  = mI * tmp3;
+    fp32 c3y  = mM * tmp2;
+    fp32 c3z  = mA * tmp3;
+    fp32 c3w  = mE * tmp2;
     tmp0      = ( ( mI * mB ) - ( mA * mJ ) );
     tmp1      = ( ( mM * mF ) - ( mE * mN ) );
     tmp2      = ( ( mI * mD ) - ( mA * mL ) );
@@ -5300,8 +5291,8 @@ namespace styx {
 
   inline mat4f per_elem_mul( const mat4f &a, const mat4f &b ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] * b._r[i].a[j];
       }
     }
@@ -6434,8 +6425,8 @@ namespace styx {
     mat2 r;
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
       }
     }
@@ -6485,8 +6476,8 @@ namespace styx {
 
   inline mat2 operator-( const mat2 &m ) {
     mat2 r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -6495,8 +6486,8 @@ namespace styx {
 
   inline mat2 operator+( const mat2 &a, const mat2 &b ) {
     mat2 r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -6505,8 +6496,8 @@ namespace styx {
 
   inline mat2 operator-( const mat2 &a, const mat2 &b ) {
     mat2 r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -6517,8 +6508,8 @@ namespace styx {
     mat2 r;
     r._r[0].w = 0;
     r._r[1].w = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
       }
     }
@@ -6557,8 +6548,8 @@ namespace styx {
 
   inline mat2 transpose( const mat2 &m ) {
     mat2 r;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -6658,8 +6649,8 @@ namespace styx {
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
     r._r[2].a[3] = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] + _r[i].a[2] * o._r[2].a[j];
       }
@@ -6720,8 +6711,8 @@ namespace styx {
 
   inline mat3 operator-( const mat3 &m ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -6730,8 +6721,8 @@ namespace styx {
 
   inline mat3 operator+( const mat3 &a, const mat3 &b ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -6740,8 +6731,8 @@ namespace styx {
 
   inline mat3 operator-( const mat3 &a, const mat3 &b ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -6753,8 +6744,8 @@ namespace styx {
     r._r[0].w = 0;
     r._r[1].w = 0;
     r._r[2].w = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] + a._r[i].a[2] * b._r[2].a[j];
       }
@@ -6792,8 +6783,8 @@ namespace styx {
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
       }
     }
@@ -6812,8 +6803,8 @@ namespace styx {
 
   inline mat3 transpose( const mat3 &m ) {
     mat3 r;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -6822,9 +6813,9 @@ namespace styx {
 
   inline fp64 determinant( const mat3 &m ) {
     // clang-format off
-      auto a = m._r[0].x; auto b = m._r[0].y; auto c = m._r[0].z;
-      auto d = m._r[1].x; auto e = m._r[1].y; auto f = m._r[1].z;
-      auto g = m._r[2].x; auto h = m._r[2].y; auto i = m._r[2].z;
+      fp64 a = m._r[0].x; fp64 b = m._r[0].y; fp64 c = m._r[0].z;
+      fp64 d = m._r[1].x; fp64 e = m._r[1].y; fp64 f = m._r[1].z;
+      fp64 g = m._r[2].x; fp64 h = m._r[2].y; fp64 i = m._r[2].z;
       return a*e*i + b*f*g + c*d*h - c*e*g - b*d*i - a*f*h;
     // clang-format on
   }
@@ -6921,8 +6912,8 @@ namespace styx {
   inline mat4 &mat4::operator*=( const mat4 &o ) {
     mat4 ot = transpose( o );
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m256d ab   = _mm256_mul_pd( _r[i].s, ot._r[j].s );   //[A B C D]
         __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
         ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB
@@ -7033,8 +7024,8 @@ namespace styx {
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 bt = transpose( b );
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m256d ab   = _mm256_mul_pd( a._r[i].s, bt._r[j].s ); //[A B C D]
         __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
         ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB
@@ -8052,8 +8043,8 @@ namespace styx {
     mat2 r;
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
       }
     }
@@ -8103,8 +8094,8 @@ namespace styx {
 
   inline mat2 operator-( const mat2 &m ) {
     mat2 r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -8113,8 +8104,8 @@ namespace styx {
 
   inline mat2 operator+( const mat2 &a, const mat2 &b ) {
     mat2 r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -8123,8 +8114,8 @@ namespace styx {
 
   inline mat2 operator-( const mat2 &a, const mat2 &b ) {
     mat2 r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -8135,8 +8126,8 @@ namespace styx {
     mat2 r;
     r._r[0].w = 0;
     r._r[1].w = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
       }
     }
@@ -8175,8 +8166,8 @@ namespace styx {
 
   inline mat2 transpose( const mat2 &m ) {
     mat2 r;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -8276,8 +8267,8 @@ namespace styx {
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
     r._r[2].a[3] = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] + _r[i].a[2] * o._r[2].a[j];
       }
@@ -8338,8 +8329,8 @@ namespace styx {
 
   inline mat3 operator-( const mat3 &m ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -8348,8 +8339,8 @@ namespace styx {
 
   inline mat3 operator+( const mat3 &a, const mat3 &b ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -8358,8 +8349,8 @@ namespace styx {
 
   inline mat3 operator-( const mat3 &a, const mat3 &b ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -8371,8 +8362,8 @@ namespace styx {
     r._r[0].w = 0;
     r._r[1].w = 0;
     r._r[2].w = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] + a._r[i].a[2] * b._r[2].a[j];
       }
@@ -8410,8 +8401,8 @@ namespace styx {
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
       }
     }
@@ -8430,8 +8421,8 @@ namespace styx {
 
   inline mat3 transpose( const mat3 &m ) {
     mat3 r;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -8440,9 +8431,9 @@ namespace styx {
 
   inline fp64 determinant( const mat3 &m ) {
     // clang-format off
-      auto a = m._r[0].x; auto b = m._r[0].y; auto c = m._r[0].z;
-      auto d = m._r[1].x; auto e = m._r[1].y; auto f = m._r[1].z;
-      auto g = m._r[2].x; auto h = m._r[2].y; auto i = m._r[2].z;
+      fp64 a = m._r[0].x; fp64 b = m._r[0].y; fp64 c = m._r[0].z;
+      fp64 d = m._r[1].x; fp64 e = m._r[1].y; fp64 f = m._r[1].z;
+      fp64 g = m._r[2].x; fp64 h = m._r[2].y; fp64 i = m._r[2].z;
       return a*e*i + b*f*g + c*d*h - c*e*g - b*d*i - a*f*h;
     // clang-format on
   }
@@ -8539,8 +8530,8 @@ namespace styx {
   inline mat4 &mat4::operator*=( const mat4 &o ) {
     mat4 ot = transpose( o );
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m256d ab   = _mm256_mul_pd( _r[i].s, ot._r[j].s );   //[A B C D]
         __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
         ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB
@@ -8651,8 +8642,8 @@ namespace styx {
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 bt = transpose( b );
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m256d ab   = _mm256_mul_pd( a._r[i].s, bt._r[j].s ); //[A B C D]
         __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
         ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB
@@ -9642,10 +9633,10 @@ namespace styx {
   }
 
   inline mat2::mat2( const vec_union &r0, const vec_union &r1 ) {
-    copy_d4( _r[0], r0 );
+    _r[0]   = r0;
     _r[0].z = 0;
     _r[0].w = 0;
-    copy_d4( _r[1], r1 );
+    _r[1]   = r1;
     _r[1].w = 0;
     _r[1].z = 0;
   }
@@ -9674,8 +9665,8 @@ namespace styx {
     mat2 r;
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
       }
     }
@@ -9725,8 +9716,8 @@ namespace styx {
 
   inline mat2 operator-( const mat2 &m ) {
     mat2 r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -9735,8 +9726,8 @@ namespace styx {
 
   inline mat2 operator+( const mat2 &a, const mat2 &b ) {
     mat2 r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -9745,8 +9736,8 @@ namespace styx {
 
   inline mat2 operator-( const mat2 &a, const mat2 &b ) {
     mat2 r( 0 );
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -9757,8 +9748,8 @@ namespace styx {
     mat2 r;
     r._r[0].w = 0;
     r._r[1].w = 0;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
       }
     }
@@ -9797,8 +9788,8 @@ namespace styx {
 
   inline mat2 transpose( const mat2 &m ) {
     mat2 r;
-    for( auto i = 0; i < 2; ++i ) {
-      for( auto j = 0; j < 2; ++j ) {
+    for( uint32 i = 0; i < 2; ++i ) {
+      for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -9861,11 +9852,11 @@ namespace styx {
   }
 
   inline mat3::mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
-    copy_d4( _r[0], r0 );
+    _r[0]   = r0;
     _r[0].w = 0;
-    copy_d4( _r[1], r1 );
+    _r[1]   = r1;
     _r[1].w = 0;
-    copy_d4( _r[2], r2 );
+    _r[2]   = r2;
     _r[2].w = 0;
   }
 
@@ -9897,8 +9888,8 @@ namespace styx {
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
     r._r[2].a[3] = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] + _r[i].a[2] * o._r[2].a[j];
       }
@@ -9960,8 +9951,8 @@ namespace styx {
 
   inline mat3 operator-( const mat3 &m ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -9970,8 +9961,8 @@ namespace styx {
 
   inline mat3 operator+( const mat3 &a, const mat3 &b ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -9980,8 +9971,8 @@ namespace styx {
 
   inline mat3 operator-( const mat3 &a, const mat3 &b ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -9993,8 +9984,8 @@ namespace styx {
     r._r[0].w = 0;
     r._r[1].w = 0;
     r._r[2].w = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] + a._r[i].a[2] * b._r[2].a[j];
       }
@@ -10032,8 +10023,8 @@ namespace styx {
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
     mat3 r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
       }
     }
@@ -10052,8 +10043,8 @@ namespace styx {
 
   inline mat3 transpose( const mat3 &m ) {
     mat3 r;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -10063,9 +10054,9 @@ namespace styx {
   inline fp64 determinant( const mat3 &m ) {
     // return dot( vec3( m._r[0].s ), cross( vec3( m._r[1].s ), vec3( m._r[2].s ) ) );
     // clang-format off
-      auto a = m._r[0].x; auto b = m._r[0].y; auto c = m._r[0].z;
-      auto d = m._r[1].x; auto e = m._r[1].y; auto f = m._r[1].z;
-      auto g = m._r[2].x; auto h = m._r[2].y; auto i = m._r[2].z;
+      fp64 a = m._r[0].x; fp64 b = m._r[0].y; fp64 c = m._r[0].z;
+      fp64 d = m._r[1].x; fp64 e = m._r[1].y; fp64 f = m._r[1].z;
+      fp64 g = m._r[2].x; fp64 h = m._r[2].y; fp64 i = m._r[2].z;
       return a*e*i + b*f*g + c*d*h - c*e*g - b*d*i - a*f*h;
     // clang-format on
   }
@@ -10140,10 +10131,10 @@ namespace styx {
 
   // clang-format off
   inline mat4::mat4(const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3) {
-    copy_d4( _r[0], r0 );
-    copy_d4( _r[1], r1 );
-    copy_d4( _r[2], r2 );
-    copy_d4( _r[3], r3 );
+    _r[0] = r0;
+    _r[1] = r1;
+    _r[2] = r2;
+    _r[3] = r3;
   }
   // clang-format on
 
@@ -10175,8 +10166,8 @@ namespace styx {
 
   inline mat4 &mat4::operator*=( const mat4 &o ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] +
                        _r[i].a[2] * o._r[2].a[j] + _r[i].a[3] * o._r[3].a[j];
       }
@@ -10250,8 +10241,8 @@ namespace styx {
 
   inline mat4 operator-( const mat4 &m ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -10260,8 +10251,8 @@ namespace styx {
 
   inline mat4 operator+( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -10270,8 +10261,8 @@ namespace styx {
 
   inline mat4 operator-( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -10280,8 +10271,8 @@ namespace styx {
 
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] +
                        a._r[i].a[2] * b._r[2].a[j] + a._r[i].a[3] * b._r[3].a[j];
       }
@@ -10335,8 +10326,8 @@ namespace styx {
 
   inline mat4 transpose( const mat4 &m ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -10433,8 +10424,8 @@ namespace styx {
 
   inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] * b._r[i].a[j];
       }
     }
@@ -10473,7 +10464,7 @@ namespace styx {
     k = (fp64)lane( d, 2 );
     r = (fp64)lane( d, 3 );
   }
-  inline quat::quat( const vec_union &d ) { copy_d4( *this, d ); }
+  inline quat::quat( const vec_union &d ) { vec_union::operator=( d ); }
 
   inline quat &quat::operator=( const quat &o ) {
     i = o.i;
@@ -10540,11 +10531,7 @@ namespace styx {
   inline __m128 quat::to128() const {
     return _mm_setr_ps( (float)i, (float)j, (float)k, (float)r );
   }
-  inline vec_union quat::to256d() const {
-    vec_union ret;
-    copy_d4( ret, *this );
-    return ret;
-  }
+  inline vec_union quat::to256d() const { return *this; }
 
   inline fp64 quat::operator()( uint32 n ) { return a[n]; }
 
@@ -10693,7 +10680,7 @@ namespace styx {
     w = 0;
   }
   inline vec2::vec2( const vec_union &d ) {
-    copy_d4( *this, d );
+    vec_union::operator=( d );
     z = 0;
     w = 0;
   }
@@ -10750,11 +10737,7 @@ namespace styx {
   }
 
   inline __m128    vec2::to128() const { return _mm_setr_ps( (float)x, (float)y, 0, 0 ); }
-  inline vec_union vec2::to256d() const {
-    vec_union ret;
-    copy_d4( ret, *this );
-    return ret;
-  }
+  inline vec_union vec2::to256d() const { return *this; }
 
   inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
 
@@ -10964,7 +10947,7 @@ namespace styx {
     w = 0;
   }
   inline vec3::vec3( const vec_union &d ) {
-    copy_d4( *this, d );
+    vec_union::operator=( d );
     w = 0;
   }
 
@@ -11031,11 +11014,7 @@ namespace styx {
   }
 
   inline __m128    vec3::to128() const { return _mm_setr_ps( (float)x, (float)y, (float)z, 0 ); }
-  inline vec_union vec3::to256d() const {
-    vec_union ret;
-    copy_d4( ret, *this );
-    return ret;
-  }
+  inline vec_union vec3::to256d() const { return *this; }
 
   inline fp64 vec3::operator()( uint32 n ) { return a[n]; }
 
@@ -11254,7 +11233,7 @@ namespace styx {
     z = (fp64)lane( d, 2 );
     w = (fp64)lane( d, 3 );
   }
-  inline vec4::vec4( const vec_union &d ) { copy_d4( *this, d ); }
+  inline vec4::vec4( const vec_union &d ) { vec_union::operator=( d ); }
 
   inline vec4 &vec4::operator=( const vec4 &o ) {
     x = o.x;
@@ -11330,11 +11309,7 @@ namespace styx {
   inline __m128 vec4::to128() const {
     return _mm_setr_ps( (float)x, (float)y, (float)z, (float)w );
   }
-  inline vec_union vec4::to256d() const {
-    vec_union ret;
-    copy_d4( ret, *this );
-    return ret;
-  }
+  inline vec_union vec4::to256d() const { return *this; }
 
   inline fp64 vec4::operator()( uint32 n ) { return a[n]; }
 
@@ -11516,8 +11491,9 @@ namespace styx {
 #endif
 
 // Explicit conversions from the float storage (vec_union_f) to every vector/quat type. They only
-// use portable helpers (.s of vec_union_f is a plain SSE register; cvt_vec_union / copy_d4 pick
-// AVX or SSE themselves), so one definition serves every SIMD path. Lanes the target type does
+// use portable code (.s of vec_union_f is a plain SSE register, cvt_vec_union picks AVX or SSE
+// itself, and copying a whole vec_union stays SSE-only on MSVC), so one definition serves every
+// SIMD path. Lanes the target type does
 // not have are zeroed: vec2 keeps x and y, vec3 keeps x, y and z, vec4 and quat keep all four.
 // The conversions from the double storage (vec_union) live in each path's own files.
 
@@ -11538,16 +11514,16 @@ namespace styx {
 
   // ---- float -> double ----------------------------------------------------------------------
   inline vec2::vec2( const vec_union_f &d ) {
-    copy_d4( *this, cvt_vec_union( d.s ) );
+    vec_union::operator=( cvt_vec_union( d.s ) );
     z = 0;
     w = 0;
   }
   inline vec3::vec3( const vec_union_f &d ) {
-    copy_d4( *this, cvt_vec_union( d.s ) );
+    vec_union::operator=( cvt_vec_union( d.s ) );
     w = 0;
   }
-  inline vec4::vec4( const vec_union_f &d ) { copy_d4( *this, cvt_vec_union( d.s ) ); }
-  inline quat::quat( const vec_union_f &d ) { copy_d4( *this, cvt_vec_union( d.s ) ); }
+  inline vec4::vec4( const vec_union_f &d ) { vec_union::operator=( cvt_vec_union( d.s ) ); }
+  inline quat::quat( const vec_union_f &d ) { vec_union::operator=( cvt_vec_union( d.s ) ); }
 
 } // namespace styx
 
@@ -11676,7 +11652,7 @@ namespace styx {
     fp64 Timer::tick() {
       LARGE_INTEGER now;
       QueryPerformanceCounter( &now );
-      const auto elapsed = now.QuadPart - last;
+      const int64 elapsed = now.QuadPart - last;
       last               = now.QuadPart;
       return elapsed * s_freq;
     }
@@ -11691,18 +11667,15 @@ namespace styx {
     Timer::Timer() {
       typedef std::chrono::high_resolution_clock Clock;
 
-      auto period = Clock::period();
-      s_freq      = fp64( Clock::period::num ) / fp64( Clock::period::den );
-      auto now    = Clock::now();
-      auto epoch  = now.time_since_epoch();
-      last        = epoch.count();
+      s_freq = fp64( Clock::period::num ) / fp64( Clock::period::den );
+      last   = int64( Clock::now().time_since_epoch().count() );
     }
 
     fp64 Timer::tick() {
       typedef std::chrono::high_resolution_clock Clock;
 
-      auto now     = Clock::now().time_since_epoch().count();
-      auto elapsed = now - last;
+      int64 now     = int64( Clock::now().time_since_epoch().count() );
+      int64 elapsed = now - last;
       last         = now;
 
       return elapsed * s_freq;
@@ -11727,17 +11700,25 @@ namespace styx {
 // CPUID and XGETBV for runtime feature detection. MSVC has intrinsics for both. clang and gcc
 // use <cpuid.h> and inline asm instead, because their _xgetbv intrinsic only compiles when the
 // target already enables xsave (e.g. -march=native), which a generic x86-64 build does not.
+// The four registers CPUID returns.
+struct cpuid_res {
+  int eax, ebx, ecx, edx;
+};
+
 #if defined( _MSC_VER ) && !defined( __clang__ )
-inline void               styx_cpuid( int info[4], int leaf ) { __cpuidex( info, leaf, 0 ); }
+inline cpuid_res styx_cpuid( int leaf ) {
+  int r[4]; // the intrinsic itself writes into an array
+  __cpuidex( r, leaf, 0 );
+  cpuid_res res = { r[0], r[1], r[2], r[3] };
+  return res;
+}
 inline unsigned long long styx_xgetbv( unsigned int xcr ) { return _xgetbv( xcr ); }
 #else
-inline void styx_cpuid( int info[4], int leaf ) {
-  unsigned int a, b, c, d;
+inline cpuid_res styx_cpuid( int leaf ) {
+  unsigned int a, b, c, d; // __cpuid_count is a macro that assigns to its last 4 arguments
   __cpuid_count( (unsigned int)leaf, 0, a, b, c, d );
-  info[0] = (int)a;
-  info[1] = (int)b;
-  info[2] = (int)c;
-  info[3] = (int)d;
+  cpuid_res res = { (int)a, (int)b, (int)c, (int)d };
+  return res;
 }
 inline unsigned long long styx_xgetbv( unsigned int xcr ) {
   unsigned int lo, hi;
@@ -11745,8 +11726,6 @@ inline unsigned long long styx_xgetbv( unsigned int xcr ) {
   return ( (unsigned long long)hi << 32 ) | lo;
 }
 #endif
-
-#define cpuid( info, x ) styx_cpuid( info, x )
 
 struct cpuinfo {
   //  Misc.
@@ -11789,58 +11768,57 @@ struct cpuinfo {
   bool AVX512VBMI; //  AVX512 Vector Byte Manipulation Instructions
 
   cpuinfo() {
-    int info[4];
-    cpuid( info, 0 );
-    int nIds = info[0];
+    cpuid_res info = styx_cpuid( 0 );
+    int       nIds = info.eax;
 
-    cpuid( info, 0x80000000 );
-    unsigned nExIds = info[0];
+    info            = styx_cpuid( 0x80000000 );
+    unsigned nExIds = info.eax;
 
     //  Detect Features
     if( nIds >= 0x00000001 ) {
-      cpuid( info, 0x00000001 );
-      MMX  = ( info[3] & ( (int)1 << 23 ) ) != 0;
-      SSE  = ( info[3] & ( (int)1 << 25 ) ) != 0;
-      SSE2 = ( info[3] & ( (int)1 << 26 ) ) != 0;
-      SSE3 = ( info[2] & ( (int)1 << 0 ) ) != 0;
+      info = styx_cpuid( 0x00000001 );
+      MMX  = ( info.edx & ( (int)1 << 23 ) ) != 0;
+      SSE  = ( info.edx & ( (int)1 << 25 ) ) != 0;
+      SSE2 = ( info.edx & ( (int)1 << 26 ) ) != 0;
+      SSE3 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
 
-      SSSE3 = ( info[2] & ( (int)1 << 9 ) ) != 0;
-      SSE41 = ( info[2] & ( (int)1 << 19 ) ) != 0;
-      SSE42 = ( info[2] & ( (int)1 << 20 ) ) != 0;
-      AES   = ( info[2] & ( (int)1 << 25 ) ) != 0;
+      SSSE3 = ( info.ecx & ( (int)1 << 9 ) ) != 0;
+      SSE41 = ( info.ecx & ( (int)1 << 19 ) ) != 0;
+      SSE42 = ( info.ecx & ( (int)1 << 20 ) ) != 0;
+      AES   = ( info.ecx & ( (int)1 << 25 ) ) != 0;
 
-      AVX  = ( info[2] & ( (int)1 << 28 ) ) != 0;
-      FMA3 = ( info[2] & ( (int)1 << 12 ) ) != 0;
+      AVX  = ( info.ecx & ( (int)1 << 28 ) ) != 0;
+      FMA3 = ( info.ecx & ( (int)1 << 12 ) ) != 0;
 
-      RDRAND = ( info[2] & ( (int)1 << 30 ) ) != 0;
+      RDRAND = ( info.ecx & ( (int)1 << 30 ) ) != 0;
     }
     if( nIds >= 0x00000007 ) {
-      cpuid( info, 0x00000007 );
-      AVX2 = ( info[1] & ( (int)1 << 5 ) ) != 0;
+      info = styx_cpuid( 0x00000007 );
+      AVX2 = ( info.ebx & ( (int)1 << 5 ) ) != 0;
 
-      BMI1        = ( info[1] & ( (int)1 << 3 ) ) != 0;
-      BMI2        = ( info[1] & ( (int)1 << 8 ) ) != 0;
-      ADX         = ( info[1] & ( (int)1 << 19 ) ) != 0;
-      SHA         = ( info[1] & ( (int)1 << 29 ) ) != 0;
-      PREFETCHWT1 = ( info[2] & ( (int)1 << 0 ) ) != 0;
+      BMI1        = ( info.ebx & ( (int)1 << 3 ) ) != 0;
+      BMI2        = ( info.ebx & ( (int)1 << 8 ) ) != 0;
+      ADX         = ( info.ebx & ( (int)1 << 19 ) ) != 0;
+      SHA         = ( info.ebx & ( (int)1 << 29 ) ) != 0;
+      PREFETCHWT1 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
 
-      AVX512F    = ( info[1] & ( (int)1 << 16 ) ) != 0;
-      AVX512CD   = ( info[1] & ( (int)1 << 28 ) ) != 0;
-      AVX512PF   = ( info[1] & ( (int)1 << 26 ) ) != 0;
-      AVX512ER   = ( info[1] & ( (int)1 << 27 ) ) != 0;
-      AVX512VL   = ( info[1] & ( (int)1 << 31 ) ) != 0;
-      AVX512BW   = ( info[1] & ( (int)1 << 30 ) ) != 0;
-      AVX512DQ   = ( info[1] & ( (int)1 << 17 ) ) != 0;
-      AVX512IFMA = ( info[1] & ( (int)1 << 21 ) ) != 0;
-      AVX512VBMI = ( info[2] & ( (int)1 << 1 ) ) != 0;
+      AVX512F    = ( info.ebx & ( (int)1 << 16 ) ) != 0;
+      AVX512CD   = ( info.ebx & ( (int)1 << 28 ) ) != 0;
+      AVX512PF   = ( info.ebx & ( (int)1 << 26 ) ) != 0;
+      AVX512ER   = ( info.ebx & ( (int)1 << 27 ) ) != 0;
+      AVX512VL   = ( info.ebx & ( (int)1 << 31 ) ) != 0;
+      AVX512BW   = ( info.ebx & ( (int)1 << 30 ) ) != 0;
+      AVX512DQ   = ( info.ebx & ( (int)1 << 17 ) ) != 0;
+      AVX512IFMA = ( info.ebx & ( (int)1 << 21 ) ) != 0;
+      AVX512VBMI = ( info.ecx & ( (int)1 << 1 ) ) != 0;
     }
     if( nExIds >= 0x80000001 ) {
-      cpuid( info, 0x80000001 );
-      x64   = ( info[3] & ( (int)1 << 29 ) ) != 0;
-      ABM   = ( info[2] & ( (int)1 << 5 ) ) != 0;
-      SSE4a = ( info[2] & ( (int)1 << 6 ) ) != 0;
-      FMA4  = ( info[2] & ( (int)1 << 16 ) ) != 0;
-      XOP   = ( info[2] & ( (int)1 << 11 ) ) != 0;
+      info  = styx_cpuid( 0x80000001 );
+      x64   = ( info.edx & ( (int)1 << 29 ) ) != 0;
+      ABM   = ( info.ecx & ( (int)1 << 5 ) ) != 0;
+      SSE4a = ( info.ecx & ( (int)1 << 6 ) ) != 0;
+      FMA4  = ( info.ecx & ( (int)1 << 16 ) ) != 0;
+      XOP   = ( info.ecx & ( (int)1 << 11 ) ) != 0;
     }
     bool avx_256_sup = false;
     bool avx_512_sup = false;
@@ -11855,9 +11833,8 @@ struct cpuinfo {
     //
     // Note that XGETBV is only available on 686 or later CPUs, so
     // the instruction needs to be conditionally run.
-    int cpuInfo[4];
-    cpuid( cpuInfo, 1 );
-    bool osUsesXSAVE_XRSTORE = cpuInfo[2] & ( 1 << 27 ) || false;
+    cpuid_res cpuInfo             = styx_cpuid( 1 );
+    bool      osUsesXSAVE_XRSTORE = cpuInfo.ecx & ( 1 << 27 ) || false;
     if( osUsesXSAVE_XRSTORE ) {
       // Check if the OS will save the YMM registers
       unsigned long long xcrFeatureMask = styx_xgetbv( _XCR_XFEATURE_ENABLED_MASK );
@@ -11933,13 +11910,13 @@ namespace styx {
   namespace geometric {
 
     inline vec3 barycentric( const vec3 &p, const vec3 &a, const vec3 &b, const vec3 &c ) {
-      auto abc = 1 / dot( a, cross( b, c ) );
-      auto bcp = dot( b, cross( c, p ) );
-      auto cap = dot( c, cross( a, p ) );
-      auto abp = dot( a, cross( b, p ) );
-      auto u   = bcp * abc;
-      auto v   = cap * abc;
-      auto w   = abp * abc;
+      fp64 abc = 1 / dot( a, cross( b, c ) );
+      fp64 bcp = dot( b, cross( c, p ) );
+      fp64 cap = dot( c, cross( a, p ) );
+      fp64 abp = dot( a, cross( b, p ) );
+      fp64 u   = bcp * abc;
+      fp64 v   = cap * abc;
+      fp64 w   = abp * abc;
       return vec3( u, v, w );
     }
 
@@ -11947,37 +11924,45 @@ namespace styx {
       return dot( dir, sup1 ) > dot( dir, sup2 ) ? sup1 : sup2;
     }
 
-    // p is a point on the ray
-    // d is the direction of the ray
-    // a,b,c are the vertices of the triangle
-    // if line_triangle_test returns 1 result will be the point of intersection
-    inline int line_triangle_test( const vec3 &p, const vec3 &d, const vec3 &a, const vec3 &b,
-                                   const vec3 &c, vec3 *result, vec3 *barycent ) {
+    // Result of line_triangle_test. point and barycentric are only meaningful when hit is true
+    // (otherwise they are 0).
+    struct line_triangle_res {
+      bool hit;         // the line crosses the triangle
+      vec3 point;       // the intersection point
+      vec3 barycentric; // the point's barycentric coordinates for ( a, b, c )
+    };
 
-      vec3 ab, ac, n, s, q;
-      fp64 f, g, t, u, v;
-      ab = b - a;
-      ac = c - a;
-      n  = cross( d, ac );
-      g  = dot( ab, n );
-      if( close( g, 0 ) ) {
-        return 0;
+    // Intersection of the line through p with direction d and the triangle a, b, c.
+    inline line_triangle_res line_triangle_test( const vec3 &p, const vec3 &d, const vec3 &a,
+                                                 const vec3 &b, const vec3 &c ) {
+      line_triangle_res res;
+      res.hit         = false;
+      res.point       = vec3( 0, 0, 0 );
+      res.barycentric = vec3( 0, 0, 0 );
+
+      vec3 ab = b - a;
+      vec3 ac = c - a;
+      vec3 n  = cross( d, ac );
+      fp64 g  = dot( ab, n );
+      if( close( g, 0.0 ) ) {
+        return res; // line parallel to the triangle
       }
-      f = 1.f / g;
-      s = p - a;
-      u = f * dot( s, n );
-      if( u < 0 || u > 1.f ) {
-        return 0;
+      fp64 f = 1.0 / g;
+      vec3 s = p - a;
+      fp64 u = f * dot( s, n );
+      if( u < 0.0 || u > 1.0 ) {
+        return res;
       }
-      q = cross( s, ab );
-      v = f * dot( d, q );
-      if( v < 0.f || ( u + v ) > 1.f ) {
-        return 0;
+      vec3 q = cross( s, ab );
+      fp64 v = f * dot( d, q );
+      if( v < 0.0 || ( u + v ) > 1.0 ) {
+        return res;
       }
-      t = f * dot( ac, q );
-      if( result ) *result = p + d * t;
-      if( barycent ) *barycent = vec3( 1 - u - v, u, v );
-      return 1;
+      fp64 t          = f * dot( ac, q );
+      res.hit         = true;
+      res.point       = p + d * t;
+      res.barycentric = vec3( 1 - u - v, u, v );
+      return res;
     }
   } // namespace geometric
 } // namespace styx

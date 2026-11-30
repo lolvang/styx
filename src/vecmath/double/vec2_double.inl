@@ -32,7 +32,7 @@ namespace styx {
     w = 0;
   }
   inline vec2::vec2( const vec_union &d ) {
-    copy_d4( *this, d );
+    vec_union::operator=( d );
     z = 0;
     w = 0;
   }
@@ -90,11 +90,7 @@ namespace styx {
 
 
   inline __m128    vec2::to128() const { return _mm_setr_ps( (float)x, (float)y, 0, 0 ); }
-  inline vec_union vec2::to256d() const {
-    vec_union ret;
-    copy_d4( ret, *this );
-    return ret;
-  }
+  inline vec_union vec2::to256d() const { return *this; }
 
   inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
 

@@ -72,8 +72,8 @@ namespace styx {
   inline mat4 &mat4::operator*=( const mat4 &o ) {
     mat4 ot = transpose( o );
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m256d ab   = _mm256_mul_pd( _r[i].s, ot._r[j].s );   //[A B C D]
         __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
         ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB
@@ -184,8 +184,8 @@ namespace styx {
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 bt = transpose( b );
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m256d ab   = _mm256_mul_pd( a._r[i].s, bt._r[j].s ); //[A B C D]
         __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
         ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB

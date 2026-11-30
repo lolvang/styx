@@ -38,34 +38,19 @@ namespace styx {
     }
 
     TEST_CASE( "Timer class gives reasonable values", "[timer]" ) {
-      auto t = timer::Timer();
+      timer::Timer t = timer::Timer();
       CHECK( t.tick() >= 0.0 );
       CHECK( t.s_freq > 0.0 );
       CHECK( t.s_freq < 0.000005 );
     }
 
-    TEST_CASE( "Integer and floating point types have the right size", "[types]" ) {
-      CHECK( sizeof( uint8 ) == 1 );
-      CHECK( sizeof( uint16 ) == 2 );
-      CHECK( sizeof( uint32 ) == 4 );
-      CHECK( sizeof( uint64 ) == 8 );
-
-      CHECK( sizeof( int8 ) == 1 );
-      CHECK( sizeof( int16 ) == 2 );
-      CHECK( sizeof( int32 ) == 4 );
-      CHECK( sizeof( int64 ) == 8 );
-
-      CHECK( sizeof( fp32 ) == 4 );
-      CHECK( sizeof( fp64 ) == 8 );
-
-      auto x = 89U;
-      auto y = 89ULL;
-      auto z = 89;
-      auto w = 89LL;
-      CHECK( sizeof( x ) == 4 );
-      CHECK( sizeof( y ) == 8 );
-      CHECK( sizeof( z ) == 4 );
-      CHECK( sizeof( w ) == 8 );
+    // The styx integer and float types are checked by "integer_type_sizes" and
+    // "fp32_fp64_are_ieee_binary32_binary64" in math_test.h; this checks the literal suffixes.
+    TEST_CASE( "Integer literal suffixes give the expected sizes", "[types]" ) {
+      CHECK( sizeof( 89U ) == 4 );
+      CHECK( sizeof( 89ULL ) == 8 );
+      CHECK( sizeof( 89 ) == 4 );
+      CHECK( sizeof( 89LL ) == 8 );
     }
 
     void map1( int64 *a, uint32 length, std::function<int64( int64 )> transform ) {
@@ -75,54 +60,54 @@ namespace styx {
     }
 
     template <typename T, typename C, typename Func> void map2( T *a, C length, Func func ) {
-      for( auto i = 0U; i < length; ++i ) {
+      for( C i = 0U; i < length; ++i ) {
         a[i] = func( a[i] );
       }
     }
 
     void map3( int64 *a, uint32 length, int64 ( *func )( int64, void * ), void *data ) {
-      for( auto i = 0U; i < length; ++i ) {
+      for( uint32 i = 0U; i < length; ++i ) {
         a[i] = func( a[i], data );
       }
     }
 
     bool check( int64 *foo, uint32 count, int64 bar ) {
       bool test = true;
-      for( auto i = 0U; i < count; ++i ) {
+      for( uint32 i = 0U; i < count; ++i ) {
         test = test && ( foo[i] == i * bar );
       }
       return test;
     }
 
     void reset( int64 *foo, uint32 count ) {
-      for( auto i = 0U; i < count; ++i ) {
+      for( uint32 i = 0U; i < count; ++i ) {
         foo[i] = int64( i );
       }
     }
 
     TEST_CASE( "Lambda as function param test", "[types]" ) {
-      auto   count = 5000U;
+      uint32 count = 5000U;
       int64 *foo   = (int64 *)malloc( sizeof( int64 ) * count );
       reset( foo, count );
       CHECK( check( foo, count, 1LL ) == true );
       timer::Timer t      = timer::Timer();
-      auto         factor = 3LL;
+      int64        factor = 3LL;
       t.tick();
       map1( foo, count, [factor]( int64 a ) { return a * factor; } );
-      auto time_map1 = t.tick();
+      fp64 time_map1 = t.tick();
       CHECK( check( foo, count, factor ) == true );
       reset( foo, count );
 
       t.tick();
       map2( foo, count, [factor]( int64 a ) { return a * factor; } );
-      auto time_map2 = t.tick();
+      fp64 time_map2 = t.tick();
       CHECK( check( foo, count, factor ) == true );
       reset( foo, count );
 
       t.tick();
       map3(
         foo, count, []( int64 a, void *d ) { return a * ( *(int64 *)d ); }, &factor );
-      auto time_map3 = t.tick();
+      fp64 time_map3 = t.tick();
       CHECK( check( foo, count, factor ) == true );
 
       INFO( time_map1 );

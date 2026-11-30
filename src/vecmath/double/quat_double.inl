@@ -31,7 +31,7 @@ namespace styx {
     k = (fp64)lane( d, 2 );
     r = (fp64)lane( d, 3 );
   }
-  inline quat::quat( const vec_union &d ) { copy_d4( *this, d ); }
+  inline quat::quat( const vec_union &d ) { vec_union::operator=( d ); }
 
   inline quat &quat::operator=( const quat &o ) {
     i = o.i;
@@ -98,11 +98,7 @@ namespace styx {
   inline __m128 quat::to128() const {
     return _mm_setr_ps( (float)i, (float)j, (float)k, (float)r );
   }
-  inline vec_union quat::to256d() const {
-    vec_union ret;
-    copy_d4( ret, *this );
-    return ret;
-  }
+  inline vec_union quat::to256d() const { return *this; }
 
   inline fp64 quat::operator()( uint32 n ) { return a[n]; }
 

@@ -74,8 +74,8 @@ namespace styx {
 
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] +
                        _r[i].a[2] * o._r[2].a[j] + _r[i].a[3] * o._r[3].a[j];
       }
@@ -149,8 +149,8 @@ namespace styx {
 
   inline mat4f operator-( const mat4f &m ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -159,8 +159,8 @@ namespace styx {
 
   inline mat4f operator+( const mat4f &a, const mat4f &b ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -169,8 +169,8 @@ namespace styx {
 
   inline mat4f operator-( const mat4f &a, const mat4f &b ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -179,8 +179,8 @@ namespace styx {
 
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] +
                        a._r[i].a[2] * b._r[2].a[j] + a._r[i].a[3] * b._r[3].a[j];
       }
@@ -234,8 +234,8 @@ namespace styx {
 
   inline mat4f transpose( const mat4f &m ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -243,75 +243,75 @@ namespace styx {
   }
 
   inline fp32 determinant( const mat4f &mat ) {
-    auto a  = mat._r[0].x;
-    auto e  = mat._r[0].y;
-    auto i  = mat._r[0].z;
-    auto m  = mat._r[0].w;
-    auto b  = mat._r[1].x;
-    auto f  = mat._r[1].y;
-    auto j  = mat._r[1].z;
-    auto n  = mat._r[1].w;
-    auto c  = mat._r[2].x;
-    auto g  = mat._r[2].y;
-    auto k  = mat._r[2].z;
-    auto o  = mat._r[2].w;
-    auto d  = mat._r[3].x;
-    auto h  = mat._r[3].y;
-    auto l  = mat._r[3].z;
-    auto p  = mat._r[3].w;
-    auto t0 = ( ( k * d ) - ( c * l ) );
-    auto t1 = ( ( o * h ) - ( g * p ) );
-    auto t2 = ( ( b * k ) - ( j * c ) );
-    auto t3 = ( ( f * o ) - ( n * g ) );
-    auto t4 = ( ( j * d ) - ( b * l ) );
-    auto t5 = ( ( n * h ) - ( f * p ) );
-    auto dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
-    auto dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
-    auto dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
-    auto dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
+    fp32 a  = mat._r[0].x;
+    fp32 e  = mat._r[0].y;
+    fp32 i  = mat._r[0].z;
+    fp32 m  = mat._r[0].w;
+    fp32 b  = mat._r[1].x;
+    fp32 f  = mat._r[1].y;
+    fp32 j  = mat._r[1].z;
+    fp32 n  = mat._r[1].w;
+    fp32 c  = mat._r[2].x;
+    fp32 g  = mat._r[2].y;
+    fp32 k  = mat._r[2].z;
+    fp32 o  = mat._r[2].w;
+    fp32 d  = mat._r[3].x;
+    fp32 h  = mat._r[3].y;
+    fp32 l  = mat._r[3].z;
+    fp32 p  = mat._r[3].w;
+    fp32 t0 = ( ( k * d ) - ( c * l ) );
+    fp32 t1 = ( ( o * h ) - ( g * p ) );
+    fp32 t2 = ( ( b * k ) - ( j * c ) );
+    fp32 t3 = ( ( f * o ) - ( n * g ) );
+    fp32 t4 = ( ( j * d ) - ( b * l ) );
+    fp32 t5 = ( ( n * h ) - ( f * p ) );
+    fp32 dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
+    fp32 dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
+    fp32 dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
+    fp32 dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
     return ( ( ( ( a * dx ) + ( e * dy ) ) + ( i * dz ) ) + ( m * dw ) );
   }
 
   inline mat4f inverse( const mat4f &mat ) {
-    auto mA   = mat._r[0].x;
-    auto mE   = mat._r[0].y;
-    auto mI   = mat._r[0].z;
-    auto mM   = mat._r[0].w;
-    auto mB   = mat._r[1].x;
-    auto mF   = mat._r[1].y;
-    auto mJ   = mat._r[1].z;
-    auto mN   = mat._r[1].w;
-    auto mC   = mat._r[2].x;
-    auto mG   = mat._r[2].y;
-    auto mK   = mat._r[2].z;
-    auto mO   = mat._r[2].w;
-    auto mD   = mat._r[3].x;
-    auto mH   = mat._r[3].y;
-    auto mL   = mat._r[3].z;
-    auto mP   = mat._r[3].w;
-    auto tmp0 = ( ( mK * mD ) - ( mC * mL ) );
-    auto tmp1 = ( ( mO * mH ) - ( mG * mP ) );
-    auto tmp2 = ( ( mB * mK ) - ( mJ * mC ) );
-    auto tmp3 = ( ( mF * mO ) - ( mN * mG ) );
-    auto tmp4 = ( ( mJ * mD ) - ( mB * mL ) );
-    auto tmp5 = ( ( mN * mH ) - ( mF * mP ) );
-    auto c0x  = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
-    auto c0y  = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
-    auto c0z  = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
-    auto c0w  = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
-    auto di   = ( 1.0f / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
-    auto c1x  = mI * tmp1;
-    auto c1y  = mM * tmp0;
-    auto c1z  = mA * tmp1;
-    auto c1w  = mE * tmp0;
-    auto c2x  = mI * tmp5;
-    auto c2y  = mM * tmp4;
-    auto c2z  = mA * tmp5;
-    auto c2w  = mE * tmp4;
-    auto c3x  = mI * tmp3;
-    auto c3y  = mM * tmp2;
-    auto c3z  = mA * tmp3;
-    auto c3w  = mE * tmp2;
+    fp32 mA   = mat._r[0].x;
+    fp32 mE   = mat._r[0].y;
+    fp32 mI   = mat._r[0].z;
+    fp32 mM   = mat._r[0].w;
+    fp32 mB   = mat._r[1].x;
+    fp32 mF   = mat._r[1].y;
+    fp32 mJ   = mat._r[1].z;
+    fp32 mN   = mat._r[1].w;
+    fp32 mC   = mat._r[2].x;
+    fp32 mG   = mat._r[2].y;
+    fp32 mK   = mat._r[2].z;
+    fp32 mO   = mat._r[2].w;
+    fp32 mD   = mat._r[3].x;
+    fp32 mH   = mat._r[3].y;
+    fp32 mL   = mat._r[3].z;
+    fp32 mP   = mat._r[3].w;
+    fp32 tmp0 = ( ( mK * mD ) - ( mC * mL ) );
+    fp32 tmp1 = ( ( mO * mH ) - ( mG * mP ) );
+    fp32 tmp2 = ( ( mB * mK ) - ( mJ * mC ) );
+    fp32 tmp3 = ( ( mF * mO ) - ( mN * mG ) );
+    fp32 tmp4 = ( ( mJ * mD ) - ( mB * mL ) );
+    fp32 tmp5 = ( ( mN * mH ) - ( mF * mP ) );
+    fp32 c0x  = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
+    fp32 c0y  = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
+    fp32 c0z  = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
+    fp32 c0w  = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
+    fp32 di   = ( 1.0f / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
+    fp32 c1x  = mI * tmp1;
+    fp32 c1y  = mM * tmp0;
+    fp32 c1z  = mA * tmp1;
+    fp32 c1w  = mE * tmp0;
+    fp32 c2x  = mI * tmp5;
+    fp32 c2y  = mM * tmp4;
+    fp32 c2z  = mA * tmp5;
+    fp32 c2w  = mE * tmp4;
+    fp32 c3x  = mI * tmp3;
+    fp32 c3y  = mM * tmp2;
+    fp32 c3z  = mA * tmp3;
+    fp32 c3w  = mE * tmp2;
     tmp0      = ( ( mI * mB ) - ( mA * mJ ) );
     tmp1      = ( ( mM * mF ) - ( mE * mN ) );
     tmp2      = ( ( mI * mD ) - ( mA * mL ) );
@@ -342,8 +342,8 @@ namespace styx {
 
   inline mat4f per_elem_mul( const mat4f &a, const mat4f &b ) {
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] * b._r[i].a[j];
       }
     }

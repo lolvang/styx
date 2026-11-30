@@ -203,7 +203,7 @@ int __cdecl main( int argc, char* argv[] ) {
     using styx::timer::Timer;
     Timer t      = Timer();
     fp64  tick   = t.tick();
-    auto  result = Catch::Session().run( argc, argv );
+    int   result = Catch::Session().run( argc, argv );
     tick         = t.tick();
     printf( "Tests completed in %fs \n", tick );
     return result;

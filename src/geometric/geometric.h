@@ -4,13 +4,13 @@ namespace styx {
   namespace geometric {
 
     inline vec3 barycentric( const vec3 &p, const vec3 &a, const vec3 &b, const vec3 &c ) {
-      auto abc = 1 / dot( a, cross( b, c ) );
-      auto bcp = dot( b, cross( c, p ) );
-      auto cap = dot( c, cross( a, p ) );
-      auto abp = dot( a, cross( b, p ) );
-      auto u   = bcp * abc;
-      auto v   = cap * abc;
-      auto w   = abp * abc;
+      fp64 abc = 1 / dot( a, cross( b, c ) );
+      fp64 bcp = dot( b, cross( c, p ) );
+      fp64 cap = dot( c, cross( a, p ) );
+      fp64 abp = dot( a, cross( b, p ) );
+      fp64 u   = bcp * abc;
+      fp64 v   = cap * abc;
+      fp64 w   = abp * abc;
       return vec3( u, v, w );
     }
 
@@ -18,37 +18,45 @@ namespace styx {
       return dot( dir, sup1 ) > dot( dir, sup2 ) ? sup1 : sup2;
     }
 
-    // p is a point on the ray
-    // d is the direction of the ray
-    // a,b,c are the vertices of the triangle
-    // if line_triangle_test returns 1 result will be the point of intersection
-    inline int line_triangle_test( const vec3 &p, const vec3 &d, const vec3 &a, const vec3 &b,
-                                   const vec3 &c, vec3 *result, vec3 *barycent ) {
+    // Result of line_triangle_test. point and barycentric are only meaningful when hit is true
+    // (otherwise they are 0).
+    struct line_triangle_res {
+      bool hit;         // the line crosses the triangle
+      vec3 point;       // the intersection point
+      vec3 barycentric; // the point's barycentric coordinates for ( a, b, c )
+    };
 
-      vec3 ab, ac, n, s, q;
-      fp64 f, g, t, u, v;
-      ab = b - a;
-      ac = c - a;
-      n  = cross( d, ac );
-      g  = dot( ab, n );
-      if( close( g, 0 ) ) {
-        return 0;
+    // Intersection of the line through p with direction d and the triangle a, b, c.
+    inline line_triangle_res line_triangle_test( const vec3 &p, const vec3 &d, const vec3 &a,
+                                                 const vec3 &b, const vec3 &c ) {
+      line_triangle_res res;
+      res.hit         = false;
+      res.point       = vec3( 0, 0, 0 );
+      res.barycentric = vec3( 0, 0, 0 );
+
+      vec3 ab = b - a;
+      vec3 ac = c - a;
+      vec3 n  = cross( d, ac );
+      fp64 g  = dot( ab, n );
+      if( close( g, 0.0 ) ) {
+        return res; // line parallel to the triangle
       }
-      f = 1.f / g;
-      s = p - a;
-      u = f * dot( s, n );
-      if( u < 0 || u > 1.f ) {
-        return 0;
+      fp64 f = 1.0 / g;
+      vec3 s = p - a;
+      fp64 u = f * dot( s, n );
+      if( u < 0.0 || u > 1.0 ) {
+        return res;
       }
-      q = cross( s, ab );
-      v = f * dot( d, q );
-      if( v < 0.f || ( u + v ) > 1.f ) {
-        return 0;
+      vec3 q = cross( s, ab );
+      fp64 v = f * dot( d, q );
+      if( v < 0.0 || ( u + v ) > 1.0 ) {
+        return res;
       }
-      t = f * dot( ac, q );
-      if( result ) *result = p + d * t;
-      if( barycent ) *barycent = vec3( 1 - u - v, u, v );
-      return 1;
+      fp64 t          = f * dot( ac, q );
+      res.hit         = true;
+      res.point       = p + d * t;
+      res.barycentric = vec3( 1 - u - v, u, v );
+      return res;
     }
   } // namespace geometric
 } // namespace styx

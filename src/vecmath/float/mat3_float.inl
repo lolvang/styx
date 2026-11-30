@@ -79,8 +79,8 @@ namespace styx {
     r._r[0].a[3] = 0;
     r._r[1].a[3] = 0;
     r._r[2].a[3] = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] + _r[i].a[2] * o._r[2].a[j];
       }
@@ -141,8 +141,8 @@ namespace styx {
 
   inline mat3f operator-( const mat3f &m ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -151,8 +151,8 @@ namespace styx {
 
   inline mat3f operator+( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -161,8 +161,8 @@ namespace styx {
 
   inline mat3f operator-( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -174,8 +174,8 @@ namespace styx {
     r._r[0].w = 0;
     r._r[1].w = 0;
     r._r[2].w = 0;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] =
           a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] + a._r[i].a[2] * b._r[2].a[j];
       }
@@ -213,8 +213,8 @@ namespace styx {
 
   inline mat3f operator/( const mat3f &a, const mat3f &b ) {
     mat3f r( 0 );
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
       }
     }
@@ -233,8 +233,8 @@ namespace styx {
 
   inline mat3f transpose( const mat3f &m ) {
     mat3f r;
-    for( auto i = 0; i < 3; ++i ) {
-      for( auto j = 0; j < 3; ++j ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -243,9 +243,9 @@ namespace styx {
 
   inline fp32 determinant( const mat3f &m ) {
     // clang-format off
-      auto a = m._r[0].x; auto b = m._r[0].y; auto c = m._r[0].z;
-      auto d = m._r[1].x; auto e = m._r[1].y; auto f = m._r[1].z;
-      auto g = m._r[2].x; auto h = m._r[2].y; auto i = m._r[2].z;
+      fp32 a = m._r[0].x; fp32 b = m._r[0].y; fp32 c = m._r[0].z;
+      fp32 d = m._r[1].x; fp32 e = m._r[1].y; fp32 f = m._r[1].z;
+      fp32 g = m._r[2].x; fp32 h = m._r[2].y; fp32 i = m._r[2].z;
       return a*e*i + b*f*g + c*d*h - c*e*g - b*d*i - a*f*h;
     // clang-format on
   }

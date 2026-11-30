@@ -79,8 +79,8 @@ namespace styx {
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
     mat4f ot = transpose( o );
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m128 tmp   = _mm_mul_ps( _r[i].s, ot._r[j].s );
         __m128 shuf  = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
         __m128 sums  = _mm_add_ps( tmp, shuf );
@@ -186,8 +186,8 @@ namespace styx {
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     mat4f bt = transpose( b );
     mat4f r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         __m128 tmp   = _mm_mul_ps( a._r[i].s, bt._r[j].s );
         __m128 shuf  = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
         __m128 sums  = _mm_add_ps( tmp, shuf );

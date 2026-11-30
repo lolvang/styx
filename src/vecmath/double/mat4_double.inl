@@ -50,10 +50,10 @@ namespace styx {
 
   // clang-format off
   inline mat4::mat4(const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3) {
-    copy_d4( _r[0], r0 );
-    copy_d4( _r[1], r1 );
-    copy_d4( _r[2], r2 );
-    copy_d4( _r[3], r3 );
+    _r[0] = r0;
+    _r[1] = r1;
+    _r[2] = r2;
+    _r[3] = r3;
   }
   // clang-format on
 
@@ -85,8 +85,8 @@ namespace styx {
 
   inline mat4 &mat4::operator*=( const mat4 &o ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] +
                        _r[i].a[2] * o._r[2].a[j] + _r[i].a[3] * o._r[3].a[j];
       }
@@ -160,8 +160,8 @@ namespace styx {
 
   inline mat4 operator-( const mat4 &m ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = -m._r[i].a[j];
       }
     }
@@ -170,8 +170,8 @@ namespace styx {
 
   inline mat4 operator+( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
       }
     }
@@ -180,8 +180,8 @@ namespace styx {
 
   inline mat4 operator-( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
       }
     }
@@ -190,8 +190,8 @@ namespace styx {
 
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] +
                        a._r[i].a[2] * b._r[2].a[j] + a._r[i].a[3] * b._r[3].a[j];
       }
@@ -245,8 +245,8 @@ namespace styx {
 
   inline mat4 transpose( const mat4 &m ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
       }
     }
@@ -343,8 +343,8 @@ namespace styx {
 
   inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
     mat4 r;
-    for( auto i = 0; i < 4; ++i ) {
-      for( auto j = 0; j < 4; ++j ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
         r._r[i].a[j] = a._r[i].a[j] * b._r[i].a[j];
       }
     }

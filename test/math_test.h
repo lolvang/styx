@@ -60,6 +60,27 @@ namespace styx {
       CHECK( len( p - p2 ) < fp64( 0.0005 ) );
     }
 
+    TEST_CASE( "line_triangle_test" ) {
+      using geometric::line_triangle_res;
+      using geometric::line_triangle_test;
+      vec3 a( 0, 0, 0 ), b( 1, 0, 0 ), c( 0, 1, 0 ); // triangle in the z = 0 plane
+
+      // straight down through ( 0.25, 0.25 ): hits, at weights 0.5 a + 0.25 b + 0.25 c
+      line_triangle_res hit = line_triangle_test( vec3( 0.25, 0.25, 1 ), vec3( 0, 0, -1 ), a, b, c );
+      CHECK( hit.hit );
+      CHECK( close( hit.point, vec3( 0.25, 0.25, 0 ) ) );
+      CHECK( close( hit.barycentric, vec3( 0.5, 0.25, 0.25 ) ) );
+
+      // outside the triangle
+      line_triangle_res miss = line_triangle_test( vec3( 2, 2, 1 ), vec3( 0, 0, -1 ), a, b, c );
+      CHECK( !miss.hit );
+      CHECK( miss.point == vec3( 0, 0, 0 ) );
+
+      // parallel to the triangle's plane
+      line_triangle_res parallel = line_triangle_test( vec3( 0.25, 0.25, 1 ), vec3( 1, 0, 0 ), a, b, c );
+      CHECK( !parallel.hit );
+    }
+
     TEST_CASE( "fp_exponent and error" ) {
       fp32 f  = 878236623.0923827f;
       fp64 d  = 878236623.0923827;

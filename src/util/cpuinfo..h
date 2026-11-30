@@ -14,17 +14,25 @@
 // CPUID and XGETBV for runtime feature detection. MSVC has intrinsics for both. clang and gcc
 // use <cpuid.h> and inline asm instead, because their _xgetbv intrinsic only compiles when the
 // target already enables xsave (e.g. -march=native), which a generic x86-64 build does not.
+// The four registers CPUID returns.
+struct cpuid_res {
+  int eax, ebx, ecx, edx;
+};
+
 #if defined( _MSC_VER ) && !defined( __clang__ )
-inline void               styx_cpuid( int info[4], int leaf ) { __cpuidex( info, leaf, 0 ); }
+inline cpuid_res styx_cpuid( int leaf ) {
+  int r[4]; // the intrinsic itself writes into an array
+  __cpuidex( r, leaf, 0 );
+  cpuid_res res = { r[0], r[1], r[2], r[3] };
+  return res;
+}
 inline unsigned long long styx_xgetbv( unsigned int xcr ) { return _xgetbv( xcr ); }
 #else
-inline void styx_cpuid( int info[4], int leaf ) {
-  unsigned int a, b, c, d;
+inline cpuid_res styx_cpuid( int leaf ) {
+  unsigned int a, b, c, d; // __cpuid_count is a macro that assigns to its last 4 arguments
   __cpuid_count( (unsigned int)leaf, 0, a, b, c, d );
-  info[0] = (int)a;
-  info[1] = (int)b;
-  info[2] = (int)c;
-  info[3] = (int)d;
+  cpuid_res res = { (int)a, (int)b, (int)c, (int)d };
+  return res;
 }
 inline unsigned long long styx_xgetbv( unsigned int xcr ) {
   unsigned int lo, hi;
@@ -32,8 +40,6 @@ inline unsigned long long styx_xgetbv( unsigned int xcr ) {
   return ( (unsigned long long)hi << 32 ) | lo;
 }
 #endif
-
-#define cpuid( info, x ) styx_cpuid( info, x )
 
 
 struct cpuinfo {
@@ -81,58 +87,57 @@ struct cpuinfo {
 
 
   cpuinfo() {
-    int info[4];
-    cpuid( info, 0 );
-    int nIds = info[0];
+    cpuid_res info = styx_cpuid( 0 );
+    int       nIds = info.eax;
 
-    cpuid( info, 0x80000000 );
-    unsigned nExIds = info[0];
+    info            = styx_cpuid( 0x80000000 );
+    unsigned nExIds = info.eax;
 
     //  Detect Features
     if( nIds >= 0x00000001 ) {
-      cpuid( info, 0x00000001 );
-      MMX  = ( info[3] & ( (int)1 << 23 ) ) != 0;
-      SSE  = ( info[3] & ( (int)1 << 25 ) ) != 0;
-      SSE2 = ( info[3] & ( (int)1 << 26 ) ) != 0;
-      SSE3 = ( info[2] & ( (int)1 << 0 ) ) != 0;
+      info = styx_cpuid( 0x00000001 );
+      MMX  = ( info.edx & ( (int)1 << 23 ) ) != 0;
+      SSE  = ( info.edx & ( (int)1 << 25 ) ) != 0;
+      SSE2 = ( info.edx & ( (int)1 << 26 ) ) != 0;
+      SSE3 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
 
-      SSSE3 = ( info[2] & ( (int)1 << 9 ) ) != 0;
-      SSE41 = ( info[2] & ( (int)1 << 19 ) ) != 0;
-      SSE42 = ( info[2] & ( (int)1 << 20 ) ) != 0;
-      AES   = ( info[2] & ( (int)1 << 25 ) ) != 0;
+      SSSE3 = ( info.ecx & ( (int)1 << 9 ) ) != 0;
+      SSE41 = ( info.ecx & ( (int)1 << 19 ) ) != 0;
+      SSE42 = ( info.ecx & ( (int)1 << 20 ) ) != 0;
+      AES   = ( info.ecx & ( (int)1 << 25 ) ) != 0;
 
-      AVX  = ( info[2] & ( (int)1 << 28 ) ) != 0;
-      FMA3 = ( info[2] & ( (int)1 << 12 ) ) != 0;
+      AVX  = ( info.ecx & ( (int)1 << 28 ) ) != 0;
+      FMA3 = ( info.ecx & ( (int)1 << 12 ) ) != 0;
 
-      RDRAND = ( info[2] & ( (int)1 << 30 ) ) != 0;
+      RDRAND = ( info.ecx & ( (int)1 << 30 ) ) != 0;
     }
     if( nIds >= 0x00000007 ) {
-      cpuid( info, 0x00000007 );
-      AVX2 = ( info[1] & ( (int)1 << 5 ) ) != 0;
+      info = styx_cpuid( 0x00000007 );
+      AVX2 = ( info.ebx & ( (int)1 << 5 ) ) != 0;
 
-      BMI1        = ( info[1] & ( (int)1 << 3 ) ) != 0;
-      BMI2        = ( info[1] & ( (int)1 << 8 ) ) != 0;
-      ADX         = ( info[1] & ( (int)1 << 19 ) ) != 0;
-      SHA         = ( info[1] & ( (int)1 << 29 ) ) != 0;
-      PREFETCHWT1 = ( info[2] & ( (int)1 << 0 ) ) != 0;
+      BMI1        = ( info.ebx & ( (int)1 << 3 ) ) != 0;
+      BMI2        = ( info.ebx & ( (int)1 << 8 ) ) != 0;
+      ADX         = ( info.ebx & ( (int)1 << 19 ) ) != 0;
+      SHA         = ( info.ebx & ( (int)1 << 29 ) ) != 0;
+      PREFETCHWT1 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
 
-      AVX512F    = ( info[1] & ( (int)1 << 16 ) ) != 0;
-      AVX512CD   = ( info[1] & ( (int)1 << 28 ) ) != 0;
-      AVX512PF   = ( info[1] & ( (int)1 << 26 ) ) != 0;
-      AVX512ER   = ( info[1] & ( (int)1 << 27 ) ) != 0;
-      AVX512VL   = ( info[1] & ( (int)1 << 31 ) ) != 0;
-      AVX512BW   = ( info[1] & ( (int)1 << 30 ) ) != 0;
-      AVX512DQ   = ( info[1] & ( (int)1 << 17 ) ) != 0;
-      AVX512IFMA = ( info[1] & ( (int)1 << 21 ) ) != 0;
-      AVX512VBMI = ( info[2] & ( (int)1 << 1 ) ) != 0;
+      AVX512F    = ( info.ebx & ( (int)1 << 16 ) ) != 0;
+      AVX512CD   = ( info.ebx & ( (int)1 << 28 ) ) != 0;
+      AVX512PF   = ( info.ebx & ( (int)1 << 26 ) ) != 0;
+      AVX512ER   = ( info.ebx & ( (int)1 << 27 ) ) != 0;
+      AVX512VL   = ( info.ebx & ( (int)1 << 31 ) ) != 0;
+      AVX512BW   = ( info.ebx & ( (int)1 << 30 ) ) != 0;
+      AVX512DQ   = ( info.ebx & ( (int)1 << 17 ) ) != 0;
+      AVX512IFMA = ( info.ebx & ( (int)1 << 21 ) ) != 0;
+      AVX512VBMI = ( info.ecx & ( (int)1 << 1 ) ) != 0;
     }
     if( nExIds >= 0x80000001 ) {
-      cpuid( info, 0x80000001 );
-      x64   = ( info[3] & ( (int)1 << 29 ) ) != 0;
-      ABM   = ( info[2] & ( (int)1 << 5 ) ) != 0;
-      SSE4a = ( info[2] & ( (int)1 << 6 ) ) != 0;
-      FMA4  = ( info[2] & ( (int)1 << 16 ) ) != 0;
-      XOP   = ( info[2] & ( (int)1 << 11 ) ) != 0;
+      info  = styx_cpuid( 0x80000001 );
+      x64   = ( info.edx & ( (int)1 << 29 ) ) != 0;
+      ABM   = ( info.ecx & ( (int)1 << 5 ) ) != 0;
+      SSE4a = ( info.ecx & ( (int)1 << 6 ) ) != 0;
+      FMA4  = ( info.ecx & ( (int)1 << 16 ) ) != 0;
+      XOP   = ( info.ecx & ( (int)1 << 11 ) ) != 0;
     }
     bool avx_256_sup = false;
     bool avx_512_sup = false;
@@ -147,9 +152,8 @@ struct cpuinfo {
     //
     // Note that XGETBV is only available on 686 or later CPUs, so
     // the instruction needs to be conditionally run.
-    int cpuInfo[4];
-    cpuid( cpuInfo, 1 );
-    bool osUsesXSAVE_XRSTORE = cpuInfo[2] & ( 1 << 27 ) || false;
+    cpuid_res cpuInfo             = styx_cpuid( 1 );
+    bool      osUsesXSAVE_XRSTORE = cpuInfo.ecx & ( 1 << 27 ) || false;
     if( osUsesXSAVE_XRSTORE ) {
       // Check if the OS will save the YMM registers
       unsigned long long xcrFeatureMask = styx_xgetbv( _XCR_XFEATURE_ENABLED_MASK );

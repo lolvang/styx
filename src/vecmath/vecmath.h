@@ -64,14 +64,14 @@ namespace styx {
 #endif
 
   inline fp32 reps( fp32 a ) {
-    int  e;
-    auto b = frexp( a, &e );
+    int e;
+    (void)frexp( a, &e ); // only the exponent is needed
     return ( e > 0 ) ? ( FEPS * fp32( 1 << ( e ) ) ) : FEPS;
   }
 
   inline fp64 reps( fp64 a ) {
-    int  e;
-    auto b = frexp( a, &e );
+    int e;
+    (void)frexp( a, &e ); // only the exponent is needed
     return ( e > 0 ) ? ( DEPS * fp64( 1ull << ( e ) ) ) : DEPS;
   }
 
@@ -183,15 +183,6 @@ namespace styx {
 #endif
   }
 
-  // Copy 4 doubles between vec_union / vec_union without creating a bare __m256d value.
-  template <class D, class S> inline void copy_d4( D &dst, const S &src ) {
-#if defined( __AVX__ )
-    dst.s = src.s;
-#else
-    dst.h[0] = src.h[0];
-    dst.h[1] = src.h[1];
-#endif
-  }
   inline fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
     fp64 t = max_define( lo, a );
     return min_define( t, hi );

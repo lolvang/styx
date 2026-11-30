@@ -17,7 +17,7 @@ namespace styx {
     fp64 Timer::tick() {
       LARGE_INTEGER now;
       QueryPerformanceCounter( &now );
-      const auto elapsed = now.QuadPart - last;
+      const int64 elapsed = now.QuadPart - last;
       last               = now.QuadPart;
       return elapsed * s_freq;
     }
@@ -32,18 +32,15 @@ namespace styx {
     Timer::Timer() {
       typedef std::chrono::high_resolution_clock Clock;
 
-      auto period = Clock::period();
-      s_freq      = fp64( Clock::period::num ) / fp64( Clock::period::den );
-      auto now    = Clock::now();
-      auto epoch  = now.time_since_epoch();
-      last        = epoch.count();
+      s_freq = fp64( Clock::period::num ) / fp64( Clock::period::den );
+      last   = int64( Clock::now().time_since_epoch().count() );
     }
 
     fp64 Timer::tick() {
       typedef std::chrono::high_resolution_clock Clock;
 
-      auto now     = Clock::now().time_since_epoch().count();
-      auto elapsed = now - last;
+      int64 now     = int64( Clock::now().time_since_epoch().count() );
+      int64 elapsed = now - last;
       last         = now;
 
       return elapsed * s_freq;
