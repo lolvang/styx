@@ -16,6 +16,7 @@
 //    with the widest vectors the target CPU has.
 //  - single: loop vectorisation is disabled, so each operation is computed on its own, as in
 //    code that transforms one vector or matrix at a time. This compares the implementations.
+//    The loop is unrolled by hand to four operations per iteration (see BODY_4).
 // Guards against the optimiser removing work:
 //  - inputs come from mt19937, so nothing is known at compile time;
 //  - the input and output buffers escape through a volatile pointer, and a compiler barrier
@@ -107,6 +108,14 @@ static void report( const char *precision, const char *path, const char *op, dou
   printf( "%s\t%s\t%s\t%.3f\n", precision, path, op, ns );
 }
 
+// Compiler barrier that emits no instruction: keeps the SLP vectoriser from packing the unrolled
+// copies of single mode into one vector operation.
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#define SEPARATE() _ReadWriteBarrier()
+#else
+#define SEPARATE() __asm__ __volatile__( "" ::: "memory" )
+#endif
+
 // Disables vectorisation of the loop that follows (single mode).
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #define NO_VECTORIZE __pragma( loop( no_vector ) )
@@ -125,14 +134,14 @@ static void report( const char *precision, const char *path, const char *op, dou
 // lambda), with its own inlining budget.
 template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( args... ); }
 
-// Times `out[i] = EXPR` for i in [0, n), with LOOP_PRAGMA before the inner loop, and reports ns per
-// operation under PRECISION_MODE. IN_BYTES is the size of one element of every input EXPR reads;
-// n = inputs_in_l1( IN_BYTES + sizeof( OUT_T ) ), and the loop runs N * PASSES / n times. MODE is
-// the mode as a string literal (asm label).
-#define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, IN_BYTES, LOOP_PRAGMA )                 \
+// Times `out[i] = EXPR` for i in [0, n), as the loop BODY( EXPR ) with LOOP_PRAGMA before it, and
+// reports ns per operation under PRECISION_MODE. IN_BYTES is the size of one element of every input
+// EXPR reads; n is inputs_in_l1( IN_BYTES + sizeof( OUT_T ) ) rounded down to a multiple of 4 (for
+// BODY_4), and the loop runs N * PASSES / n times. MODE is the mode as a string literal (asm label).
+#define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, IN_BYTES, LOOP_PRAGMA, BODY )           \
   run(                                                                                            \
     [=]( BENCH_PARAMS ) {                                                                         \
-      constexpr int      n      = inputs_in_l1( IN_BYTES + sizeof( OUT_T ) );                     \
+      constexpr int      n      = inputs_in_l1( IN_BYTES + sizeof( OUT_T ) ) / 4 * 4;             \
       constexpr int      passes = N * PASSES / n;                                                 \
       std::vector<OUT_T> out_buf( n );                                                            \
       OUT_T             *out = out_buf.data();                                                    \
@@ -142,9 +151,7 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
         Clock::time_point t0 = Clock::now();                                                      \
         for( int pass = 0; pass < passes; ++pass ) {                                              \
           LOOP_PRAGMA                                                                             \
-          for( int i = 0; i < n; ++i ) {                                                          \
-            out[i] = EXPR;                                                                        \
-          }                                                                                       \
+          BODY( EXPR )                                                                            \
           CLOBBER( MODE " " OP );                                                                 \
         }                                                                                         \
         Clock::time_point t1 = Clock::now();                                                      \
@@ -158,10 +165,35 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
     },                                                                                            \
     BENCH_ARGS );
 
+// The loop of batch mode: one operation per iteration, which the compiler may vectorise.
+#define BODY_1( EXPR )           \
+  for( int i = 0; i < n; ++i ) { \
+    out[i] = EXPR;               \
+  }
+
+// The loop of single mode: four operations per iteration, so loop overhead and the loop's place in
+// the executable weigh little (MSVC unrolls loops of scalar code but not loops of intrinsics, and a
+// loop of one cheap operation runs up to 2x slower at some addresses). SEPARATE() between them
+// keeps the SLP vectoriser from packing the four into one vector operation. (8 per iteration
+// measured no better: the slow addresses just hit other loops.)
+#define STEP( EXPR, K ) \
+  {                     \
+    int i  = i0 + K;    \
+    out[i] = EXPR;      \
+    SEPARATE();         \
+  }
+#define BODY_4( EXPR )                 \
+  for( int i0 = 0; i0 < n; i0 += 4 ) { \
+    STEP( EXPR, 0 )                    \
+    STEP( EXPR, 1 )                    \
+    STEP( EXPR, 2 )                    \
+    STEP( EXPR, 3 )                    \
+  }
+
 // Times `out[i] = EXPR` in both modes; IN_BYTES: see TIME_LOOP.
-#define BENCH( OP, OUT_T, EXPR, IN_BYTES )                        \
-  TIME_LOOP( batch.c_str(), "batch", OP, OUT_T, EXPR, IN_BYTES, ) \
-  TIME_LOOP( single.c_str(), "single", OP, OUT_T, EXPR, IN_BYTES, NO_VECTORIZE )
+#define BENCH( OP, OUT_T, EXPR, IN_BYTES )                                 \
+  TIME_LOOP( batch.c_str(), "batch", OP, OUT_T, EXPR, IN_BYTES, , BODY_1 ) \
+  TIME_LOOP( single.c_str(), "single", OP, OUT_T, EXPR, IN_BYTES, NO_VECTORIZE, BODY_4 )
 
 // The input pointers of bench_precision, passed to every timed loop as parameters.
 #define BENCH_PARAMS                                                                            \

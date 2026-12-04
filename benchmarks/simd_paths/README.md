@@ -27,7 +27,12 @@ Every operation is timed in two modes:
   arrays. Here the compiler can process several elements per instruction with the scalar code.
   It uses the widest vectors the CPU has, so the scalar path often wins.
 - **single**: loop vectorisation is off, so each operation is computed on its own, as in code that
-  transforms one vector or matrix at a time. This compares the implementations themselves.
+  transforms one vector or matrix at a time. This compares the implementations themselves. The
+  loop is unrolled by hand into four operations per iteration, with a compiler barrier between
+  them so they can't be packed into one vector operation. Otherwise the loop overhead and code
+  placement decide cheap operations: MSVC unrolls the scalar build's loops but not loops of
+  intrinsics, and a loop doing one cheap operation per iteration can run up to twice as slow
+  depending on where it lands in the executable.
 
 Each operation's inputs and results fit in 16 KB, so they stay in L1 and the time is the
 operation's, not the cache's: a large type such as `mat4` uses fewer elements and more passes than
