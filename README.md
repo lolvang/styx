@@ -51,9 +51,9 @@ instructions of the levels below it.
 | `VECMATH_SCALAR` | - | any x86-64 | scalar | scalar |
 | `VECMATH_V1` | SSE2 | any x86-64 | SSE2 | scalar |
 | `VECMATH_V2` | SSE4.2 | x86-64-v2 (Nehalem, 2008) | SSE4.1 | scalar |
-| `VECMATH_AVX` | AVX | Sandy Bridge (2011) | SSE4.1 | AVX |
-| `VECMATH_V3` | AVX2, FMA | x86-64-v3 (Haswell, 2013) | SSE4.1 | AVX2 |
-| `VECMATH_V4` | AVX-512 F/BW/CD/DQ/VL | x86-64-v4 | SSE4.1 | AVX2 |
+| `VECMATH_AVX` | AVX | Sandy Bridge (2011) | SSE4.1, `mat4f` AVX | AVX |
+| `VECMATH_V3` | AVX2, FMA | x86-64-v3 (Haswell, 2013) | SSE4.1, `mat4f` AVX2 | AVX2 |
+| `VECMATH_V4` | AVX-512 F/BW/CD/DQ/VL | x86-64-v4 | SSE4.1, `mat4f` AVX-512 | AVX2 |
 
 ```cpp
 #define VECMATH_V3
@@ -193,7 +193,8 @@ src/
     vecmath.h       shared definitions, helpers and the CPU level selection
     *.h             type declarations
     float/ sse/     float-type implementations: scalar, SSE2 with SSE4 branches
-    double/ avx/    double-type implementations: scalar, AVX with AVX2 branches
+    double/ avx/    double-type implementations: scalar, AVX with AVX2 branches; avx/ also
+                    holds mat4f from the avx level (AVX2 and AVX-512 branches)
     conversions.inl conversions from the float storage, shared by all paths
     sincos.inl      sin_cos (trigonometry), shared by all paths
   geometric/        geometric functions

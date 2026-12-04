@@ -1379,7 +1379,8 @@ namespace styx {
 
 } // namespace styx
 
-// Float types: the sse code (with SSE4 branches from v2) from v1, else the scalar code.
+// Float types: the sse code (with SSE4 branches from v2) from v1, else the scalar code. mat4f has
+// avx code (with AVX2 and AVX-512 branches) from the avx level.
 #if defined( VECMATH_HAS_SSE2 )
 
 // TODO: whole file uses fp32 implementation, implement sse version
@@ -1970,6 +1971,603 @@ namespace styx {
 
 } // namespace styx
 
+#if defined( VECMATH_HAS_AVX )
+
+// mat4f from the avx level up. AVX is the baseline here; AVX2 (with FMA) and AVX-512 change only
+// the helpers in avx/mat4f_avx_detail.inl, never the operations.
+//
+// Every operation reads and writes a matrix whole, in the widest registers the level has: two ymm
+// (two rows each) below v4, one zmm at v4. A load takes its data straight from a pending store
+// only when the store wrote all of it in one piece: a 64-byte load of a matrix just written by
+// four 16-byte stores, or a 16-byte load of one just written by one 64-byte store, waits about
+// 6 ns until the stores reach the cache (explorations/mat4f_avx). Operations that work on rows
+// take them out of the registers.
+
+// The helpers of avx/mat4f_avx.inl: a mat4f in the widest registers the level has (two ymm below
+// v4, one zmm at v4) and the operations on it, so the mat4f operations are written once for every
+// level. All the level branches are here.
+namespace styx {
+
+  namespace detail {
+#if defined( VECMATH_HAS_AVX512 )
+    struct mat4f_regs {
+      __m512 z; // [ r0 | r1 | r2 | r3 ]
+    };
+#else
+    struct mat4f_regs {
+      __m256 lo; // [ r0 | r1 ]
+      __m256 hi; // [ r2 | r3 ]
+    };
+#endif
+
+    // Loads m whole.
+    inline mat4f_regs m4_load( const mat4f &m ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_loadu_ps( m._r[0].a );
+#else
+      r.lo = _mm256_loadu_ps( m._r[0].a );
+      r.hi = _mm256_loadu_ps( m._r[2].a );
+#endif
+      return r;
+    }
+
+    // Stores r into m whole.
+    inline void m4_store( mat4f &m, const mat4f_regs &r ) {
+#if defined( VECMATH_HAS_AVX512 )
+      _mm512_storeu_ps( m._r[0].a, r.z );
+#else
+      _mm256_storeu_ps( m._r[0].a, r.lo );
+      _mm256_storeu_ps( m._r[2].a, r.hi );
+#endif
+    }
+
+    // A new matrix stored from r.
+    inline mat4f m4_result( const mat4f_regs &r ) {
+      mat4f m;
+      m4_store( m, r );
+      return m;
+    }
+
+    // s in every element.
+    inline mat4f_regs m4_set1( fp32 s ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_set1_ps( s );
+#else
+      r.lo = _mm256_set1_ps( s );
+      r.hi = r.lo;
+#endif
+      return r;
+    }
+
+    // The four rows put together.
+    inline mat4f_regs m4_from_rows( __m128 r0, __m128 r1, __m128 r2, __m128 r3 ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      __m256 lo = _mm256_insertf128_ps( _mm256_castps128_ps256( r0 ), r1, 1 );
+      __m256 hi = _mm256_insertf128_ps( _mm256_castps128_ps256( r2 ), r3, 1 );
+      r.z       = _mm512_insertf32x8( _mm512_castps256_ps512( lo ), hi, 1 );
+#else
+      r.lo = _mm256_insertf128_ps( _mm256_castps128_ps256( r0 ), r1, 1 );
+      r.hi = _mm256_insertf128_ps( _mm256_castps128_ps256( r2 ), r3, 1 );
+#endif
+      return r;
+    }
+
+    // Row K.
+    template <int K> inline __m128 m4_row( const mat4f_regs &m ) {
+#if defined( VECMATH_HAS_AVX512 )
+      return _mm512_extractf32x4_ps( m.z, K );
+#else
+      const __m256 &half = K < 2 ? m.lo : m.hi;
+      return K % 2 ? _mm256_extractf128_ps( half, 1 ) : _mm256_castps256_ps128( half );
+#endif
+    }
+
+    // Row K in every row: [ mK | mK | mK | mK ].
+    template <int K> inline mat4f_regs m4_row_everywhere( const mat4f_regs &m ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_shuffle_f32x4( m.z, m.z, K * 0x55 );
+#else
+      const __m256 &half = K < 2 ? m.lo : m.hi;
+      r.lo               = _mm256_permute2f128_ps( half, half, ( K % 2 ) * 0x11 );
+      r.hi               = r.lo;
+#endif
+      return r;
+    }
+
+    // Element K of each row in all of that row: row i becomes [ miK miK miK miK ].
+    template <int K> inline mat4f_regs m4_splat( const mat4f_regs &m ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_permute_ps( m.z, K * 0x55 );
+#else
+      r.lo = _mm256_permute_ps( m.lo, K * 0x55 );
+      r.hi = _mm256_permute_ps( m.hi, K * 0x55 );
+#endif
+      return r;
+    }
+
+    // v in every row: [ v | v | v | v ].
+    inline mat4f_regs m4_vec_everywhere( __m128 v ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_broadcast_f32x4( v );
+#else
+      r.lo = _mm256_insertf128_ps( _mm256_castps128_ps256( v ), v, 1 );
+      r.hi = r.lo;
+#endif
+      return r;
+    }
+
+    // Element i of v in all of row i: [ v0 v0 v0 v0 | v1 v1 v1 v1 | v2 .. | v3 .. ].
+    inline mat4f_regs m4_vec_spread( __m128 v ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      __m512i index = _mm512_setr_epi32( 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3 );
+      r.z           = _mm512_permutexvar_ps( index, _mm512_castps128_ps512( v ) );
+#else
+      __m256 vv = _mm256_insertf128_ps( _mm256_castps128_ps256( v ), v, 1 ); // [ v | v ]
+      r.lo      = _mm256_permutevar_ps( vv, _mm256_setr_epi32( 0, 0, 0, 0, 1, 1, 1, 1 ) );
+      r.hi      = _mm256_permutevar_ps( vv, _mm256_setr_epi32( 2, 2, 2, 2, 3, 3, 3, 3 ) );
+#endif
+      return r;
+    }
+
+    // Element-wise a + b, a - b and a * b.
+    inline mat4f_regs m4_add( const mat4f_regs &a, const mat4f_regs &b ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_add_ps( a.z, b.z );
+#else
+      r.lo = _mm256_add_ps( a.lo, b.lo );
+      r.hi = _mm256_add_ps( a.hi, b.hi );
+#endif
+      return r;
+    }
+
+    inline mat4f_regs m4_sub( const mat4f_regs &a, const mat4f_regs &b ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_sub_ps( a.z, b.z );
+#else
+      r.lo = _mm256_sub_ps( a.lo, b.lo );
+      r.hi = _mm256_sub_ps( a.hi, b.hi );
+#endif
+      return r;
+    }
+
+    inline mat4f_regs m4_mul( const mat4f_regs &a, const mat4f_regs &b ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_mul_ps( a.z, b.z );
+#else
+      r.lo = _mm256_mul_ps( a.lo, b.lo );
+      r.hi = _mm256_mul_ps( a.hi, b.hi );
+#endif
+      return r;
+    }
+
+    // a * b + c, fused from AVX2 (one rounding), else a product and a sum (two).
+    inline mat4f_regs m4_mul_add( const mat4f_regs &a, const mat4f_regs &b, const mat4f_regs &c ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_fmadd_ps( a.z, b.z, c.z );
+#elif defined( VECMATH_HAS_AVX2 )
+      r.lo = _mm256_fmadd_ps( a.lo, b.lo, c.lo );
+      r.hi = _mm256_fmadd_ps( a.hi, b.hi, c.hi );
+#else
+      r.lo = _mm256_add_ps( _mm256_mul_ps( a.lo, b.lo ), c.lo );
+      r.hi = _mm256_add_ps( _mm256_mul_ps( a.hi, b.hi ), c.hi );
+#endif
+      return r;
+    }
+
+    // The transpose: row i becomes column i.
+    inline mat4f_regs m4_transpose( const mat4f_regs &m ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      __m512i index = _mm512_setr_epi32( 0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15 );
+      r.z           = _mm512_permutexvar_ps( index, m.z );
+#else
+      // m =
+      // A B C D
+      // E F G H
+      // I J K L
+      // M N O P
+      __m256 r02 = _mm256_permute2f128_ps( m.lo, m.hi, 0x20 );           // A B C D | I J K L
+      __m256 r13 = _mm256_permute2f128_ps( m.lo, m.hi, 0x31 );           // E F G H | M N O P
+      __m256 t0  = _mm256_unpacklo_ps( r02, r13 );                       // A E B F | I M J N
+      __m256 t1  = _mm256_unpackhi_ps( r02, r13 );                       // C G D H | K O L P
+      __m256 p   = _mm256_permute2f128_ps( t0, t1, 0x20 );               // A E B F | C G D H
+      __m256 q   = _mm256_permute2f128_ps( t0, t1, 0x31 );               // I M J N | K O L P
+      __m256 c02 = _mm256_shuffle_ps( p, q, _MM_SHUFFLE( 1, 0, 1, 0 ) ); // A E I M | C G K O
+      __m256 c13 = _mm256_shuffle_ps( p, q, _MM_SHUFFLE( 3, 2, 3, 2 ) ); // B F J N | D H L P
+      r.lo       = _mm256_permute2f128_ps( c02, c13, 0x20 );             // A E I M | B F J N
+      r.hi       = _mm256_permute2f128_ps( c02, c13, 0x31 );             // C G K O | D H L P
+#endif
+      return r;
+    }
+
+    // The sum of each row, ( ( mi0 + mi1 ) + mi2 ) + mi3, as [ row 0 row 1 row 2 row 3 ].
+    inline __m128 m4_row_sums( const mat4f_regs &m ) {
+#if defined( VECMATH_HAS_AVX512 )
+      mat4f_regs t = m4_transpose( m ); // column k of m in row k
+      __m128     x = _mm512_castps512_ps128( t.z );
+      __m128     s = _mm_add_ps( x, _mm512_extractf32x4_ps( t.z, 1 ) );
+      s            = _mm_add_ps( s, _mm512_extractf32x4_ps( t.z, 2 ) );
+      return _mm_add_ps( s, _mm512_extractf32x4_ps( t.z, 3 ) );
+#else
+      // Lanes below: m is [ m0 | m1 ], [ m2 | m3 ], mi = [ mix miy miz miw ].
+      __m256 t0 = _mm256_unpacklo_ps( m.lo, m.hi ); // m0x m2x m0y m2y | m1x m3x m1y m3y
+      __m256 t1 = _mm256_unpackhi_ps( m.lo, m.hi ); // m0z m2z m0w m2w | m1z m3z m1w m3w
+      __m128 u0 = _mm256_castps256_ps128( t0 );     // m0x m2x m0y m2y
+      __m128 u1 = _mm256_extractf128_ps( t0, 1 );   // m1x m3x m1y m3y
+      __m128 v0 = _mm256_castps256_ps128( t1 );     // m0z m2z m0w m2w
+      __m128 v1 = _mm256_extractf128_ps( t1, 1 );   // m1z m3z m1w m3w
+      __m128 x  = _mm_unpacklo_ps( u0, u1 );        // m0x m1x m2x m3x
+      __m128 y  = _mm_unpackhi_ps( u0, u1 );        // m0y m1y m2y m3y
+      __m128 z  = _mm_unpacklo_ps( v0, v1 );        // m0z m1z m2z m3z
+      __m128 w  = _mm_unpackhi_ps( v0, v1 );        // m0w m1w m2w m3w
+      return _mm_add_ps( _mm_add_ps( _mm_add_ps( x, y ), z ), w );
+#endif
+    }
+
+    // Whether every element of a equals the one in b (false where either is NaN).
+    inline bool m4_all_equal( const mat4f_regs &a, const mat4f_regs &b ) {
+#if defined( VECMATH_HAS_AVX512 )
+      return _mm512_cmp_ps_mask( a.z, b.z, _CMP_EQ_OQ ) == 0xffff;
+#else
+      __m256 eq = _mm256_and_ps(
+        _mm256_cmp_ps( a.lo, b.lo, _CMP_EQ_OQ ), _mm256_cmp_ps( a.hi, b.hi, _CMP_EQ_OQ )
+      );
+      return _mm256_movemask_ps( eq ) == 0xff;
+#endif
+    }
+
+    // Whether any element of a differs from the one in b (true where either is NaN).
+    inline bool m4_any_not_equal( const mat4f_regs &a, const mat4f_regs &b ) {
+#if defined( VECMATH_HAS_AVX512 )
+      return _mm512_cmp_ps_mask( a.z, b.z, _CMP_NEQ_UQ ) != 0;
+#else
+      __m256 ne = _mm256_or_ps(
+        _mm256_cmp_ps( a.lo, b.lo, _CMP_NEQ_UQ ), _mm256_cmp_ps( a.hi, b.hi, _CMP_NEQ_UQ )
+      );
+      return _mm256_movemask_ps( ne ) != 0;
+#endif
+    }
+
+    // 2x2 row-major matrices [ a0 a1 a2 a3 ] = [ a0 a1 ; a2 a3 ], one per register, for inverse.
+    // adjugate( a ) = [ a3 -a1 ; -a2 a0 ].
+    // a * b = [ a0b0+a1b2  a0b1+a1b3  a2b0+a3b2  a2b1+a3b3 ]
+    inline __m128 mat2_mul( __m128 a, __m128 b ) {
+      __m128 b0303 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 3, 0, 3, 0 ) ); // [ b0 b3 b0 b3 ]
+      __m128 a1032 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ a1 a0 a3 a2 ]
+      __m128 b2121 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 2, 1, 2 ) ); // [ b2 b1 b2 b1 ]
+      return _mm_add_ps( _mm_mul_ps( a, b0303 ), _mm_mul_ps( a1032, b2121 ) );
+    }
+
+    // adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ]
+    inline __m128 mat2_adj_mul( __m128 a, __m128 b ) {
+      __m128 a3300 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 0, 0, 3, 3 ) ); // [ a3 a3 a0 a0 ]
+      __m128 a1122 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 2, 2, 1, 1 ) ); // [ a1 a1 a2 a2 ]
+      __m128 b2301 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ b2 b3 b0 b1 ]
+      return _mm_sub_ps( _mm_mul_ps( a3300, b ), _mm_mul_ps( a1122, b2301 ) );
+    }
+
+    // a * adjugate( b ) = [ a0b3-a1b2  a1b0-a0b1  a2b3-a3b2  a3b0-a2b1 ]
+    inline __m128 mat2_mul_adj( __m128 a, __m128 b ) {
+      __m128 b3030 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 0, 3, 0, 3 ) ); // [ b3 b0 b3 b0 ]
+      __m128 a1032 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ a1 a0 a3 a2 ]
+      __m128 b2121 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 2, 1, 2 ) ); // [ b2 b1 b2 b1 ]
+      return _mm_sub_ps( _mm_mul_ps( a, b3030 ), _mm_mul_ps( a1032, b2121 ) );
+    }
+  } // namespace detail
+
+} // namespace styx
+
+namespace styx {
+
+  inline mat4f::mat4f( fp32 s ) { detail::m4_store( *this, detail::m4_set1( s ) ); }
+
+  // clang-format off
+  inline mat4f::mat4f(
+    fp32 m00, fp32 m01, fp32 m02, fp32 m03,
+    fp32 m10, fp32 m11, fp32 m12, fp32 m13,
+    fp32 m20, fp32 m21, fp32 m22, fp32 m23,
+    fp32 m30, fp32 m31, fp32 m32, fp32 m33
+  ) {
+    detail::m4_store( *this, detail::m4_from_rows(
+      _mm_setr_ps( m00, m01, m02, m03 ),
+      _mm_setr_ps( m10, m11, m12, m13 ),
+      _mm_setr_ps( m20, m21, m22, m23 ),
+      _mm_setr_ps( m30, m31, m32, m33 )
+    ) );
+  }
+  // clang-format on
+
+  inline mat4f::mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 ) {
+    detail::m4_store( *this, detail::m4_from_rows( r0.s, r1.s, r2.s, r3.s ) );
+  }
+
+  inline mat4f::mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 ) {
+    detail::m4_store( *this, detail::m4_from_rows( r0, r1, r2, r3 ) );
+  }
+
+  // Each row rounded from double, as ( fp32 ) does.
+  inline mat4f::mat4f(
+    const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+  ) {
+    // clang-format off
+    detail::m4_store( *this, detail::m4_from_rows(
+      _mm256_cvtpd_ps( r0.s ),
+      _mm256_cvtpd_ps( r1.s ),
+      _mm256_cvtpd_ps( r2.s ),
+      _mm256_cvtpd_ps( r3.s )
+    ) );
+    // clang-format on
+  }
+
+  inline mat4f &mat4f::operator=( const mat4f &o ) {
+    detail::m4_store( *this, detail::m4_load( o ) );
+    return *this;
+  }
+
+  inline mat4f &mat4f::operator+=( const mat4f &o ) {
+    detail::m4_store( *this, detail::m4_add( detail::m4_load( *this ), detail::m4_load( o ) ) );
+    return *this;
+  }
+
+  inline mat4f &mat4f::operator-=( const mat4f &o ) {
+    detail::m4_store( *this, detail::m4_sub( detail::m4_load( *this ), detail::m4_load( o ) ) );
+    return *this;
+  }
+
+  inline mat4f &mat4f::operator*=( const mat4f &o ) {
+    *this = *this * o;
+    return *this;
+  }
+
+  inline mat4f &mat4f::operator*=( fp32 o ) {
+    detail::m4_store( *this, detail::m4_mul( detail::m4_load( *this ), detail::m4_set1( o ) ) );
+    return *this;
+  }
+
+  inline mat4f &mat4f::operator/=( fp32 o ) {
+    detail::m4_store( *this, detail::m4_mul( detail::m4_load( *this ), detail::m4_set1( 1 / o ) ) );
+    return *this;
+  }
+
+  inline vec4f &mat4f::operator()( uint32 n ) { return *( (vec4f *)&_r[n] ); }
+
+  inline fp32 &mat4f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+
+  inline mat4f mat4f::identity() {
+    // clang-format off
+    return detail::m4_result( detail::m4_from_rows(
+      _mm_setr_ps( 1, 0, 0, 0 ),
+      _mm_setr_ps( 0, 1, 0, 0 ),
+      _mm_setr_ps( 0, 0, 1, 0 ),
+      _mm_setr_ps( 0, 0, 0, 1 )
+    ) );
+    // clang-format on
+  }
+
+  inline bool operator==( const mat4f &a, const mat4f &b ) {
+    return detail::m4_all_equal( detail::m4_load( a ), detail::m4_load( b ) );
+  }
+
+  inline bool operator!=( const mat4f &a, const mat4f &b ) {
+    return detail::m4_any_not_equal( detail::m4_load( a ), detail::m4_load( b ) );
+  }
+
+  inline bool close( const mat4f &a, const mat4f &b ) {
+    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
+           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
+           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
+           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
+           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
+           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
+           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
+           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
+  }
+
+  inline mat4f operator+( const mat4f &m ) { return m; }
+
+  inline mat4f operator-( const mat4f &m ) {
+    return detail::m4_result( detail::m4_sub( detail::m4_set1( 0 ), detail::m4_load( m ) ) );
+  }
+
+  inline mat4f operator+( const mat4f &a, const mat4f &b ) {
+    return detail::m4_result( detail::m4_add( detail::m4_load( a ), detail::m4_load( b ) ) );
+  }
+
+  inline mat4f operator-( const mat4f &a, const mat4f &b ) {
+    return detail::m4_result( detail::m4_sub( detail::m4_load( a ), detail::m4_load( b ) ) );
+  }
+
+  // Row i of the result is a[i].x * b[0] + a[i].y * b[1] + a[i].z * b[2] + a[i].w * b[3], for
+  // all rows at once: each element of a broadcast within its row, times the matching row of b in
+  // every row. Summed as ( ( a0 b0 + a1 b1 ) + a2 b2 ) + a3 b3 below AVX2, as the scalar version;
+  // from AVX2 fused as fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) ), the order clang fuses
+  // the scalar version in on an FMA CPU (explorations/mat4f_avx).
+  inline mat4f operator*( const mat4f &a, const mat4f &b ) {
+    detail::mat4f_regs ra  = detail::m4_load( a );
+    detail::mat4f_regs rb  = detail::m4_load( b );
+    detail::mat4f_regs a1  = detail::m4_splat<1>( ra );          // ai1 in row i
+    detail::mat4f_regs b1  = detail::m4_row_everywhere<1>( rb ); // b[1] in every row
+    detail::mat4f_regs sum = detail::m4_mul( a1, b1 );           // ai1 * b[1]
+    // clang-format off
+    sum = detail::m4_mul_add( detail::m4_splat<0>( ra ), detail::m4_row_everywhere<0>( rb ), sum );
+    sum = detail::m4_mul_add( detail::m4_splat<2>( ra ), detail::m4_row_everywhere<2>( rb ), sum );
+    sum = detail::m4_mul_add( detail::m4_splat<3>( ra ), detail::m4_row_everywhere<3>( rb ), sum );
+    // clang-format on
+    return detail::m4_result( sum );
+  }
+
+  // v * m = v.x * m[0] + v.y * m[1] + v.z * m[2] + v.w * m[3]: row k of m times v.k, all rows in
+  // one product, then the rows added in the same order as the scalar version.
+  inline vec4f operator*( const vec4f &v, const mat4f &m ) {
+    detail::mat4f_regs p   = detail::m4_mul( detail::m4_load( m ), detail::m4_vec_spread( v.s ) );
+    __m128             sum = _mm_add_ps( detail::m4_row<0>( p ), detail::m4_row<1>( p ) );
+    sum                    = _mm_add_ps( sum, detail::m4_row<2>( p ) );
+    sum                    = _mm_add_ps( sum, detail::m4_row<3>( p ) );
+    vec4f r;
+    r.s = sum;
+    return r;
+  }
+
+  // Element i of m * v is dot( m[i], v ): every row times v in one product, then each row's sum,
+  // ( ( pix + piy ) + piz ) + piw as in the scalar version.
+  inline vec4f operator*( const mat4f &m, const vec4f &v ) {
+    detail::mat4f_regs p = detail::m4_mul( detail::m4_load( m ), detail::m4_vec_everywhere( v.s ) );
+    vec4f              r;
+    r.s = detail::m4_row_sums( p );
+    return r;
+  }
+
+  inline mat4f operator*( const mat4f &m, const fp32 v ) {
+    return detail::m4_result( detail::m4_mul( detail::m4_load( m ), detail::m4_set1( v ) ) );
+  }
+
+  inline mat4f operator*( const fp32 v, const mat4f &m ) {
+    return detail::m4_result( detail::m4_mul( detail::m4_set1( v ), detail::m4_load( m ) ) );
+  }
+
+  inline mat4f operator/( const mat4f &m, const fp32 &s ) {
+    return detail::m4_result( detail::m4_mul( detail::m4_load( m ), detail::m4_set1( 1 / s ) ) );
+  }
+
+  inline mat4f transpose( const mat4f &m ) {
+    return detail::m4_result( detail::m4_transpose( detail::m4_load( m ) ) );
+  }
+
+  // Laplace expansion along rows 0 and 1: with aij = the 2x2 minor of rows 0, 1 in columns i, j
+  // and bij the same for rows 2, 3,
+  //   |M| = a01 b23 - a02 b13 + a03 b12 + a12 b03 - a13 b02 + a23 b01.
+  // The six minors of each row pair take two shuffled products, no horizontal sums until the end.
+  // Accuracy measured against the scalar version: explorations/mat4_determinant.
+  // Lanes below: M's elements are mRC (row R, column C).
+  inline fp32 determinant( const mat4f &M ) {
+    detail::mat4f_regs m  = detail::m4_load( M );
+    __m128             r0 = detail::m4_row<0>( m ); // [ m00 m01 m02 m03 ]
+    __m128             r1 = detail::m4_row<1>( m ); // [ m10 m11 m12 m13 ]
+    __m128             r2 = detail::m4_row<2>( m ); // [ m20 m21 m22 m23 ]
+    __m128             r3 = detail::m4_row<3>( m ); // [ m30 m31 m32 m33 ]
+
+    // Minors of neighbouring columns: aij = m0i m1j - m0j m1i, bij = m2i m3j - m2j m3i, so
+    // a = [ a01 a12 a23 a30 ] and b = [ b01 b12 b23 b30 ]
+    __m128 r0_rot = _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 0, 3, 2, 1 ) ); // [ m01 m02 m03 m00 ]
+    __m128 r1_rot = _mm_shuffle_ps( r1, r1, _MM_SHUFFLE( 0, 3, 2, 1 ) ); // [ m11 m12 m13 m10 ]
+    __m128 r2_rot = _mm_shuffle_ps( r2, r2, _MM_SHUFFLE( 0, 3, 2, 1 ) ); // [ m21 m22 m23 m20 ]
+    __m128 r3_rot = _mm_shuffle_ps( r3, r3, _MM_SHUFFLE( 0, 3, 2, 1 ) ); // [ m31 m32 m33 m30 ]
+    __m128 a      = _mm_sub_ps( _mm_mul_ps( r0, r1_rot ), _mm_mul_ps( r0_rot, r1 ) );
+    __m128 b      = _mm_sub_ps( _mm_mul_ps( r2, r3_rot ), _mm_mul_ps( r2_rot, r3 ) );
+
+    // Minors of columns 0, 2 and 1, 3 of both row pairs at once: c = [ a02 a13 b02 b13 ]
+    __m128 r02_lo = _mm_movelh_ps( r0, r2 ); // [ m00 m01 m20 m21 ]
+    __m128 r02_hi = _mm_movehl_ps( r2, r0 ); // [ m02 m03 m22 m23 ]
+    __m128 r13_lo = _mm_movelh_ps( r1, r3 ); // [ m10 m11 m30 m31 ]
+    __m128 r13_hi = _mm_movehl_ps( r3, r1 ); // [ m12 m13 m32 m33 ]
+    __m128 c      = _mm_sub_ps( _mm_mul_ps( r02_lo, r13_hi ), _mm_mul_ps( r02_hi, r13_lo ) );
+
+    // The six products; a30 = -a03 and b30 = -b03
+    __m128 signs = _mm_setr_ps( 0.f, -0.f, 0.f, -0.f );
+    __m128 b_rot = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ b23 b30 b01 b12 ]
+    __m128 b_neg = _mm_xor_ps( b_rot, signs );                        // [ b23 b03 b01 -b12 ]
+    __m128 p     = _mm_mul_ps( a, b_neg ); // [ a01b23 a12b03 a23b01 a03b12 ]
+    __m128 c_rev = _mm_shuffle_ps( c, c, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // [ b13 b02 a13 a02 ]
+    __m128 cc    = _mm_mul_ps( c, c_rev ); // [ a02b13 a13b02 b02a13 b13a02 ]
+    __m128 low2  = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) );
+    __m128 q     = _mm_and_ps( cc, low2 ); // [ a02b13 a13b02 0 0 ]
+
+    // |M| = the sum of p - q
+    __m128 s     = _mm_sub_ps( p, q );                                // [ s0 s1 s2 s3 ]
+    __m128 s_hi  = _mm_movehl_ps( s, s );                             // [ s2 s3 s2 s3 ]
+    __m128 t     = _mm_add_ps( s, s_hi );                             // [ s02 s13 .. .. ]
+    __m128 t_odd = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ s13 s13 s13 s13 ]
+    return _mm_cvtss_f32( _mm_add_ss( t, t_odd ) );                   // s02 + s13
+  }
+
+  // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
+  // Explained", 2019): with M = [ A B ; C D ] in 2x2 blocks, # = adjugate and |.| = determinant,
+  //   M^-1 = 1/|M| [ ( |D|A - B(D#C) )#   ( |B|C - D(A#B)# )# ]
+  //                [ ( |C|B - A(D#C)# )#  ( |A|D - C(A#B) )#  ]
+  // Each 2x2 block is one register. |M| is the expansion along row 0 with the adjugate's first
+  // column, as in the scalar version: the block formula |A||D| + |B||C| - tr( (A#B)(D#C) ) rounds
+  // to exactly 0 far more often for nearly singular float matrices. Accuracy measured against the
+  // scalar version: explorations/mat4_inverse.
+  // Lanes below: M's elements are mRC (row R, column C); a 2x2 block X is [ x0 x1 x2 x3 ] =
+  // [ x0 x1 ; x2 x3 ].
+  inline mat4f inverse( const mat4f &M ) {
+    detail::mat4f_regs m  = detail::m4_load( M );
+    __m128             r0 = detail::m4_row<0>( m );  // [ m00 m01 m02 m03 ]
+    __m128             r1 = detail::m4_row<1>( m );  // [ m10 m11 m12 m13 ]
+    __m128             r2 = detail::m4_row<2>( m );  // [ m20 m21 m22 m23 ]
+    __m128             r3 = detail::m4_row<3>( m );  // [ m30 m31 m32 m33 ]
+    __m128             A  = _mm_movelh_ps( r0, r1 ); // [ m00 m01 m10 m11 ]
+    __m128             B  = _mm_movehl_ps( r1, r0 ); // [ m02 m03 m12 m13 ]
+    __m128             C  = _mm_movelh_ps( r2, r3 ); // [ m20 m21 m30 m31 ]
+    __m128             D  = _mm_movehl_ps( r3, r2 ); // [ m22 m23 m32 m33 ]
+
+    // The blocks' determinants
+    __m128 r02_even = _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 2, 0, 2, 0 ) ); // [ m00 m02 m20 m22 ]
+    __m128 r13_odd  = _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 3, 1, 3, 1 ) ); // [ m11 m13 m31 m33 ]
+    __m128 r02_odd  = _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 3, 1, 3, 1 ) ); // [ m01 m03 m21 m23 ]
+    __m128 r13_even = _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 2, 0, 2, 0 ) ); // [ m10 m12 m30 m32 ]
+    // [ |A| |B| |C| |D| ]
+    __m128 det_sub = _mm_sub_ps( _mm_mul_ps( r02_even, r13_odd ), _mm_mul_ps( r02_odd, r13_even ) );
+    __m128 det_a   = _mm_shuffle_ps( det_sub, det_sub, 0x00 ); // [ |A| |A| |A| |A| ]
+    __m128 det_b   = _mm_shuffle_ps( det_sub, det_sub, 0x55 ); // [ |B| |B| |B| |B| ]
+    __m128 det_c   = _mm_shuffle_ps( det_sub, det_sub, 0xAA ); // [ |C| |C| |C| |C| ]
+    __m128 det_d   = _mm_shuffle_ps( det_sub, det_sub, 0xFF ); // [ |D| |D| |D| |D| ]
+
+    // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
+    // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
+    __m128 d_c = detail::mat2_adj_mul( D, C );
+    __m128 a_b = detail::mat2_adj_mul( A, B );
+    __m128 x   = _mm_sub_ps( _mm_mul_ps( det_d, A ), detail::mat2_mul( B, d_c ) );
+    __m128 y   = _mm_sub_ps( _mm_mul_ps( det_b, C ), detail::mat2_mul_adj( D, a_b ) );
+    __m128 z   = _mm_sub_ps( _mm_mul_ps( det_c, B ), detail::mat2_mul_adj( A, d_c ) );
+    __m128 w   = _mm_sub_ps( _mm_mul_ps( det_a, D ), detail::mat2_mul( C, a_b ) );
+
+    // |M| = row 0 . column 0 of the adjugate, which is [ x3 -x2 z3 -z2 ]
+    __m128 x3x2z3z2 = _mm_shuffle_ps( x, z, _MM_SHUFFLE( 2, 3, 2, 3 ) ); // [ x3 x2 z3 z2 ]
+    __m128 signs    = _mm_setr_ps( 1.f, -1.f, 1.f, -1.f );               // [ 1 -1 1 -1 ]
+    __m128 t        = _mm_mul_ps( r0, _mm_mul_ps( x3x2z3z2, signs ) );   // [ t0 t1 t2 t3 ]
+    __m128 t_pairs  = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ t1 t0 t3 t2 ]
+    t               = _mm_add_ps( t, t_pairs );                          // [ t01 t01 t23 t23 ]
+    __m128 t_halves = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ t23 t23 t01 t01 ]
+    __m128 det_m    = _mm_add_ps( t, t_halves );                         // [ |M| |M| |M| |M| ]
+
+    // The adjugate's signs and 1 / |M|: X becomes [ x0 -x1 -x2 x3 ] / |M| and so on; the
+    // shuffles then swap x0 and x3, completing each block's adjugate, while forming the rows.
+    __m128 adj_signs = _mm_setr_ps( 1.f, -1.f, -1.f, 1.f ); // [ 1 -1 -1 1 ]
+    __m128 rdet      = _mm_div_ps( adj_signs, det_m );      // [ 1 -1 -1 1 ] / |M|
+    x                = _mm_mul_ps( x, rdet );
+    y                = _mm_mul_ps( y, rdet );
+    z                = _mm_mul_ps( z, rdet );
+    w                = _mm_mul_ps( w, rdet );
+    // clang-format off
+    return detail::m4_result( detail::m4_from_rows(
+      _mm_shuffle_ps( x, y, _MM_SHUFFLE( 1, 3, 1, 3 ) ), // [ x3 x1 y3 y1 ]
+      _mm_shuffle_ps( x, y, _MM_SHUFFLE( 0, 2, 0, 2 ) ), // [ x2 x0 y2 y0 ]
+      _mm_shuffle_ps( z, w, _MM_SHUFFLE( 1, 3, 1, 3 ) ), // [ z3 z1 w3 w1 ]
+      _mm_shuffle_ps( z, w, _MM_SHUFFLE( 0, 2, 0, 2 ) )  // [ z2 z0 w2 w0 ]
+    ) );
+    // clang-format on
+  }
+
+  inline mat4f per_elem_mul( const mat4f &a, const mat4f &b ) {
+    return detail::m4_result( detail::m4_mul( detail::m4_load( a ), detail::m4_load( b ) ) );
+  }
+
+} // namespace styx
+
+#else
+
 namespace styx {
 
   inline mat4f::mat4f( fp32 s ) {
@@ -2403,6 +3001,8 @@ namespace styx {
   }
 
 } // namespace styx
+
+#endif
 
 #include <math.h>
 

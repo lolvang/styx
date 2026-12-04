@@ -186,7 +186,9 @@ int __cdecl main( int argc, char* argv[] ) {
 #else
   const char* level = "scalar";
 #endif
-#if defined( VECMATH_HAS_SSE2 )
+#if defined( VECMATH_HAS_AVX )
+  const char* float_code = "sse, mat4f avx";
+#elif defined( VECMATH_HAS_SSE2 )
   const char* float_code = "sse";
 #else
   const char* float_code = "float";

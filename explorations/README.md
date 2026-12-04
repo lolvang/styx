@@ -23,6 +23,7 @@ says what was tried, how to run it and what it showed.
 | [`avx_vec4_dot/`](avx_vec4_dot/README.md) | avx / avx2 `dot`, `len_sqr`, `len` and `norm` of vec4 and quat summed in the scalar order on the 128-bit halves: bit for bit the scalar formulas, `dot` 2× faster | `zig build avx-vec4-dot-exact` | `explorations\avx_vec4_dot\build_msvc.bat` |
 | [`sse_norm/`](sse_norm/README.md) | sse4 / sse2 `norm` of vec4f and quatf with the dot sum and `sqrt_ss` instead of `_mm_dp_ps` / a broadcast `sqrt_ps`: bit for bit the old results, steady speed on both compilers | `zig build sse-norm-exact`, `zig build sse-norm-speed` | `explorations\sse_norm\build_msvc.bat` |
 | [`fast_norm/`](fast_norm/README.md) | float `norm` with rsqrt and a Newton step instead of sqrt and division (`VECMATH_FAST_NORM`): accuracy, speed, the divider's limits | `zig build fast-norm-accuracy` (and `-variants`, `-soft-sqrt`, `-divider`) | `explorations\fast_norm\build_msvc.bat` |
+| [`mat4f_avx/`](mat4f_avx/README.md) | `mat4f` on whole-matrix registers from the avx level (two ymm, one zmm at v4), `a * b` with FMA from AVX2: bit for bit the scalar formulas (fused `a * b`: clang's fusion), store forwarding, speed | `zig build mat4f-avx-exact`, `zig build mat4f-avx-speed` | `explorations\mat4f_avx\build_msvc.bat` |
 
 Run the MSVC scripts from a Developer Command Prompt (x64); they write to `build\<folder>`.
 

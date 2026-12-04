@@ -1,0 +1,122 @@
+# Exploration: mat4f with AVX, AVX2 and AVX-512
+
+Before this, every level from v1 to v4 ran the same sse code for `mat4f`: four 16-byte rows,
+each operation working row by row. clang's scalar code built for AVX-512 was already faster for
+`a * b`: it holds a whole `mat4f` in one zmm register.
+
+## What the library does now
+
+From the avx level, `mat4f` has its own code, `src/vecmath/avx/mat4f_avx.inl`, with AVX as its
+baseline. The level branches are all in its helpers, `src/vecmath/avx/mat4f_avx_detail.inl`: a
+matrix in the widest registers the level has (two ymm, two rows each, below v4; one zmm at v4)
+and the operations on it (load, store, element-wise math, broadcasts, transpose, row sums). The
+`mat4f` operations are written once on top of them.
+
+Every operation reads and writes a matrix whole. That is the point of the design, not only a
+convenience: a load takes its data straight from a pending store only when that store wrote all
+of it. A 64-byte load of a matrix just written by four 16-byte stores, or 16-byte loads of one
+just written by one 64-byte store, wait until the stores reach the cache (`speed.cpp`'s chained
+modes, below). So no operation mixes the two: `a * b` reads `b` whole too and spreads its rows
+with lane shuffles instead of broadcasting them from memory, and operations that work on rows
+(`determinant`, `inverse`) take them out of the registers.
+
+`a * b` at v4: all of `a` in one zmm, one row per 128-bit lane. Each row of `b` goes to all
+four lanes, `vpermilps` broadcasts each element of `a` within its lane, so lane i of `x * b0` is
+`a[i].x * b[0]`. One multiply and three FMAs give the result. Below v4 the same runs on two ymm.
+From AVX2 the sums are fused in the order clang fuses the scalar formula on an FMA CPU:
+
+```
+r = fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 * b1 ) ) )
+```
+
+so the v3 and v4 code gives clang's scalar results bit for bit. The avx level keeps the unfused
+`( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3`. All other operations follow the scalar
+formulas bit for bit on every level.
+
+## Files
+
+- `exact.cpp` checks every `mat4f` operation of the library against the scalar formula it
+  follows, bit for bit, over 1 000 000 random inputs (every 5th with a zero or -0 element, every
+  13th with an infinity). `determinant` and `inverse` are left out: their code is the sse code on
+  rows taken out of the registers. It also measures the plain and fused `a * b`'s error against
+  the product in double, in ulps of the sum of the products' magnitudes (the scale of their error
+  bounds; ulps of the result would blow up where the products cancel). Built with clang for an
+  FMA CPU it checks that clang's fusion of the scalar formula gives the fused formula's bits.
+- `speed.cpp` times six versions of `a * b` in one executable built for AVX-512: the scalar
+  formula as the compiler builds it, the sse4 code, zmm versions with adds or FMAs and `b`'s rows
+  broadcast from memory, one that reads `a` as four 16-byte rows, and the library's (`zmm fma
+  wb`: `b` read whole). Four modes: the bench's batch and single modes, and two chained modes
+  where `a + b` is stored just before the product, as four 16-byte rows or one 64-byte store.
+
+## Running
+
+```sh
+zig build mat4f-avx-exact
+zig build mat4f-avx-speed
+```
+
+```bat
+explorations\mat4f_avx\build_msvc.bat
+```
+
+zig leaves out the levels this machine lacks, and the speed comparison needs AVX-512.
+
+## What it showed (2026-12-04)
+
+Exact: 0 differing elements on v4, v3, avx, v2 and v1 with clang and MSVC, and on the scalar
+level with MSVC. clang's fusion of the scalar formula equals the fused formula. One difference
+that was there before: the SIMD code negates as `0 - x`, the scalar code as `-x`, so `-( +0 )`
+is +0 on the SIMD levels and -0 in the scalar code; the check expects each level's own formula.
+
+Accuracy of `a * b` over the 15.7 million finite elements (clang; MSVC within 0.02 ulp, its
+random numbers differ):
+
+| formula | max error | mean error | closer to the exact product |
+|---|---:|---:|---:|
+| plain | 2.17 ulp | 0.281 ulp | 2.06 million elements |
+| fused | 1.95 ulp | 0.230 ulp | 4.28 million elements |
+
+The fused formula has the lower worst case and mean, and is closer twice as often. It is not
+closer in every element: in 13% of them the plain formula's roundings happen to cancel better.
+
+`speed.cpp`, ns per product (clang / MSVC):
+
+| version | single | chained, rows stored | chained, whole matrix stored |
+|---|---:|---:|---:|
+| scalar | 0.81 / 4.8 | 6.7 / 7.6 | 6.8 / 7.7 |
+| sse4 | 1.96 / 2.04 | 3.9 / 6.0 | 5.6 / 6.0 |
+| zmm, mul + add | 0.72 / 0.72 | 6.6 / 4.9 | 5.2 / 4.9 |
+| zmm, FMA | 0.62 / 0.60 | 7.1 / 4.4 | 4.8 / 4.3 |
+| zmm, FMA, a as 4 rows | 1.07 / 0.83 | 1.5 / 6.9 | 7.7 / 6.9 |
+| zmm, FMA, b whole (library) | 0.64 / 0.63 | 7.5 / 1.0 | 1.05 / 1.0 |
+
+Batch mode is within 0.06 of single for every version but clang's scalar loop (9.6 ns: its
+AVX-512 code for the whole loop is much slower than one product at a time; the bench shows the
+same for mat3 at v4). The library's version is the only one that stays fast when its inputs
+were just written whole, which every `mat4f` operation now does. MSVC merges the sse4 add's four
+16-byte adds into one zmm add and store, so its "rows stored" column is really a whole-matrix
+store too; clang keeps the four stores.
+
+The bench (`benchmarks/simd_paths`, single mode, ns, before → after; the levels' own CPUs):
+
+| operation | clang v3 | clang v4 | MSVC v3 | MSVC v4 |
+|---|---|---|---|---|
+| a+b | 0.87 → 0.56 | 0.87 → 0.43 | 0.43 → 0.43 | 0.28 → 0.28 |
+| a*s | 0.63 → 0.34 | 0.61 → 0.26 | 0.35 → 0.34 | 0.40 → 0.39 |
+| a*b | 1.96 → 1.03 | 1.98 → 0.69 | 2.02 → 1.02 | 2.02 → 0.62 |
+| m*v | 0.79 → 0.71 | 0.80 → 0.62 | 0.79 → 0.71 | 0.80 → 0.68 |
+| v*m | 0.72 → 0.53 | 0.72 → 0.56 | 0.52 → 0.52 | 0.53 → 0.56 |
+| transpose | 0.56 → 0.41 | 0.58 → 0.30 | 0.54 → 0.56 | 0.56 → 0.29 |
+| determinant | 1.47 → 1.49 | 1.48 → 1.50 | 1.48 → 1.60 | 1.47 → 1.72 |
+| inverse | 4.35 → 4.38 | 4.38 → 5.12 | 4.41 → 4.87 | 4.41 → 5.12 |
+
+`determinant` and `inverse` pay for taking the rows out of the registers (and `inverse` for
+putting its result together): extra shuffles on code already made of shuffles. They are the
+operations to tune next, e.g. an `inverse` that keeps the four 2x2 blocks in the lanes of one
+register.
+
+At the avx level, clang's numbers (e.g. transpose 0.57 → 0.98, m*v 0.79 → 1.19) come from its
+Sandy Bridge tuning, which splits every unaligned 32-byte load and store into two 16-byte
+halves. Built for Sandy Bridge but tuned for a current CPU (`-mtune=znver4`), the same code runs
+transpose in 0.30, m*v in 0.54 and a+b in 0.61 ns. MSVC's avx level (no such tuning) matches its
+v3: a*b 1.23, m*v 0.72, transpose 0.56.

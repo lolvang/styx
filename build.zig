@@ -357,4 +357,24 @@ pub fn build(b: *std.Build) void {
     run.has_side_effects = true;
     b.step(p[0], p[1]).dependOn(&run.step);
   }
+
+  // zig build mat4f-avx-exact: every mat4f operation against its scalar formula, bit for bit, and
+  // the plain and fused a * b's accuracy, at v4, v3, avx, v2 and v1, each built for its oldest
+  // CPU (levels this machine lacks are left out). mat4f-avx-speed: a * b on scalar, sse4 and zmm
+  // code timed in one executable built for x86_64_v4. Both in explorations/mat4f_avx.
+  const mat4f_avx_step = b.step("mat4f-avx-exact", "mat4f operations against the scalar formulas in explorations/mat4f_avx");
+  for ([_]Level{ .v4, .v3, .avx, .v2, .v1 }) |l| {
+    if (!cpuHasLevel(b.graph.host.result.cpu, l)) {
+      continue;
+    }
+    const run = b.addRunArtifact(addProgram(b, b.fmt("mat4f-avx-exact-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/mat4f_avx/exact.cpp", &.{levelMacro(l)}));
+    run.has_side_effects = true;
+    mat4f_avx_step.dependOn(&run.step);
+  }
+  const mat4f_avx_speed_step = b.step("mat4f-avx-speed", "mat4f a * b on scalar, sse4 and zmm code timed in explorations/mat4f_avx");
+  if (cpuHasLevel(b.graph.host.result.cpu, .v4)) {
+    const mat4f_avx_speed = b.addRunArtifact(addProgram(b, "mat4f-avx-speed", benchTarget(b, target, "x86_64_v4"), "explorations/mat4f_avx/speed.cpp", &.{}));
+    mat4f_avx_speed.has_side_effects = true;
+    mat4f_avx_speed_step.dependOn(&mat4f_avx_speed.step);
+  }
 }
