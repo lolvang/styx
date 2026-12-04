@@ -1935,22 +1935,45 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1] + v.z * m[2] + v.w * m[3]: broadcast each element of v and
+  // multiply-add whole rows, added in the same order as the scalar version.
+  // Lanes below: v is [ v0 v1 v2 v3 ], row k of m is m[k].
   inline vec4f operator*( const vec4f &v, const mat4f &m ) {
-    mat4f mt = transpose( m );
+    __m128 x   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ v0 v0 v0 v0 ]
+    __m128 y   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ v1 v1 v1 v1 ]
+    __m128 z   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 2, 2, 2, 2 ) ); // [ v2 v2 v2 v2 ]
+    __m128 w   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 3, 3, 3 ) ); // [ v3 v3 v3 v3 ]
+    __m128 sum = _mm_mul_ps( x, m._r[0].s );                            // v0 * m[0]
+    sum        = _mm_add_ps( sum, _mm_mul_ps( y, m._r[1].s ) );         // + v1 * m[1]
+    sum        = _mm_add_ps( sum, _mm_mul_ps( z, m._r[2].s ) );         // + v2 * m[2]
+    sum        = _mm_add_ps( sum, _mm_mul_ps( w, m._r[3].s ) );         // + v3 * m[3]
     vec4f r;
-    r.x = _mm_cvtss_f32( _mm_dp_ps( v.s, mt._r[0].s, 0xff ) );
-    r.y = _mm_cvtss_f32( _mm_dp_ps( v.s, mt._r[1].s, 0xff ) );
-    r.z = _mm_cvtss_f32( _mm_dp_ps( v.s, mt._r[2].s, 0xff ) );
-    r.w = _mm_cvtss_f32( _mm_dp_ps( v.s, mt._r[3].s, 0xff ) );
+    r.s = sum;
     return r;
   }
 
+  // Element i of m * v is dot( m[i], v ): multiply every row by v, transpose the four products and
+ // add the transposed rows, so each element is ( ( pix + piy ) + piz ) + piw as in the scalar
+ // version. No horizontal sums.
+ // Lanes below: pi = m[i] * v = [ pix piy piz piw ].
   inline vec4f operator*( const mat4f &m, const vec4f &v ) {
+    __m128 p0   = _mm_mul_ps( m._r[0].s, v.s ); // [ p0x p0y p0z p0w ]
+    __m128 p1   = _mm_mul_ps( m._r[1].s, v.s ); // [ p1x p1y p1z p1w ]
+    __m128 p2   = _mm_mul_ps( m._r[2].s, v.s ); // [ p2x p2y p2z p2w ]
+    __m128 p3   = _mm_mul_ps( m._r[3].s, v.s ); // [ p3x p3y p3z p3w ]
+    __m128 p01l = _mm_unpacklo_ps( p0, p1 );    // [ p0x p1x p0y p1y ]
+    __m128 p01h = _mm_unpackhi_ps( p0, p1 );    // [ p0z p1z p0w p1w ]
+    __m128 p23l = _mm_unpacklo_ps( p2, p3 );    // [ p2x p3x p2y p3y ]
+    __m128 p23h = _mm_unpackhi_ps( p2, p3 );    // [ p2z p3z p2w p3w ]
+    __m128 x    = _mm_movelh_ps( p01l, p23l );  // [ p0x p1x p2x p3x ]
+    __m128 y    = _mm_movehl_ps( p23l, p01l );  // [ p0y p1y p2y p3y ]
+    __m128 z    = _mm_movelh_ps( p01h, p23h );  // [ p0z p1z p2z p3z ]
+    __m128 w    = _mm_movehl_ps( p23h, p01h );  // [ p0w p1w p2w p3w ]
+    __m128 sum  = _mm_add_ps( x, y );           // x + y
+    sum         = _mm_add_ps( sum, z );         // + z
+    sum         = _mm_add_ps( sum, w );         // + w
     vec4f r;
-    r.x = _mm_cvtss_f32( _mm_dp_ps( m._r[0].s, v.s, 0xff ) );
-    r.y = _mm_cvtss_f32( _mm_dp_ps( m._r[1].s, v.s, 0xff ) );
-    r.z = _mm_cvtss_f32( _mm_dp_ps( m._r[2].s, v.s, 0xff ) );
-    r.w = _mm_cvtss_f32( _mm_dp_ps( m._r[3].s, v.s, 0xff ) );
+    r.s = sum;
     return r;
   }
 
@@ -3484,62 +3507,45 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1] + v.z * m[2] + v.w * m[3]: broadcast each element of v and
+  // multiply-add whole rows, added in the same order as the scalar version.
+  // Lanes below: v is [ v0 v1 v2 v3 ], row k of m is m[k].
   inline vec4f operator*( const vec4f &v, const mat4f &m ) {
-    mat4f  mt = transpose( m );
-    vec4f  r;
-    __m128 tmpx  = _mm_mul_ps( v.s, mt._r[0].s );
-    __m128 shufx = _mm_shuffle_ps( tmpx, tmpx, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sumsx = _mm_add_ps( tmpx, shufx );
-    shufx        = _mm_movehl_ps( shufx, sumsx );
-    sumsx        = _mm_add_ss( sumsx, shufx );
-    r.x          = _mm_cvtss_f32( sumsx );
-    __m128 tmpy  = _mm_mul_ps( v.s, mt._r[1].s );
-    __m128 shufy = _mm_shuffle_ps( tmpy, tmpy, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sumsy = _mm_add_ps( tmpy, shufy );
-    shufy        = _mm_movehl_ps( shufy, sumsy );
-    sumsy        = _mm_add_ss( sumsy, shufy );
-    r.y          = _mm_cvtss_f32( sumsy );
-    __m128 tmpz  = _mm_mul_ps( v.s, mt._r[2].s );
-    __m128 shufz = _mm_shuffle_ps( tmpz, tmpz, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sumsz = _mm_add_ps( tmpz, shufz );
-    shufz        = _mm_movehl_ps( shufz, sumsz );
-    sumsz        = _mm_add_ss( sumsz, shufz );
-    r.z          = _mm_cvtss_f32( sumsz );
-    __m128 tmpw  = _mm_mul_ps( v.s, mt._r[3].s );
-    __m128 shufw = _mm_shuffle_ps( tmpw, tmpw, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sumsw = _mm_add_ps( tmpw, shufw );
-    shufw        = _mm_movehl_ps( shufw, sumsw );
-    sumsw        = _mm_add_ss( sumsw, shufw );
-    r.w          = _mm_cvtss_f32( sumsw );
+    __m128 x   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ v0 v0 v0 v0 ]
+    __m128 y   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ v1 v1 v1 v1 ]
+    __m128 z   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 2, 2, 2, 2 ) ); // [ v2 v2 v2 v2 ]
+    __m128 w   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 3, 3, 3 ) ); // [ v3 v3 v3 v3 ]
+    __m128 sum = _mm_mul_ps( x, m._r[0].s );                            // v0 * m[0]
+    sum        = _mm_add_ps( sum, _mm_mul_ps( y, m._r[1].s ) );         // + v1 * m[1]
+    sum        = _mm_add_ps( sum, _mm_mul_ps( z, m._r[2].s ) );         // + v2 * m[2]
+    sum        = _mm_add_ps( sum, _mm_mul_ps( w, m._r[3].s ) );         // + v3 * m[3]
+    vec4f r;
+    r.s = sum;
     return r;
   }
 
+  // Element i of m * v is dot( m[i], v ): multiply every row by v, transpose the four products and
+ // add the transposed rows, so each element is ( ( pix + piy ) + piz ) + piw as in the scalar
+ // version. No horizontal sums.
+ // Lanes below: pi = m[i] * v = [ pix piy piz piw ].
   inline vec4f operator*( const mat4f &m, const vec4f &v ) {
-    vec4f  r;
-    __m128 tmpx  = _mm_mul_ps( m._r[0].s, v.s );
-    __m128 shufx = _mm_shuffle_ps( tmpx, tmpx, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sumsx = _mm_add_ps( tmpx, shufx );
-    shufx        = _mm_movehl_ps( shufx, sumsx );
-    sumsx        = _mm_add_ss( sumsx, shufx );
-    r.x          = _mm_cvtss_f32( sumsx );
-    __m128 tmpy  = _mm_mul_ps( m._r[1].s, v.s );
-    __m128 shufy = _mm_shuffle_ps( tmpy, tmpy, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sumsy = _mm_add_ps( tmpy, shufy );
-    shufy        = _mm_movehl_ps( shufy, sumsy );
-    sumsy        = _mm_add_ss( sumsy, shufy );
-    r.y          = _mm_cvtss_f32( sumsy );
-    __m128 tmpz  = _mm_mul_ps( m._r[2].s, v.s );
-    __m128 shufz = _mm_shuffle_ps( tmpz, tmpz, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sumsz = _mm_add_ps( tmpz, shufz );
-    shufz        = _mm_movehl_ps( shufz, sumsz );
-    sumsz        = _mm_add_ss( sumsz, shufz );
-    r.z          = _mm_cvtss_f32( sumsz );
-    __m128 tmpw  = _mm_mul_ps( m._r[3].s, v.s );
-    __m128 shufw = _mm_shuffle_ps( tmpw, tmpw, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sumsw = _mm_add_ps( tmpw, shufw );
-    shufw        = _mm_movehl_ps( shufw, sumsw );
-    sumsw        = _mm_add_ss( sumsw, shufw );
-    r.w          = _mm_cvtss_f32( sumsw );
+    __m128 p0   = _mm_mul_ps( m._r[0].s, v.s ); // [ p0x p0y p0z p0w ]
+    __m128 p1   = _mm_mul_ps( m._r[1].s, v.s ); // [ p1x p1y p1z p1w ]
+    __m128 p2   = _mm_mul_ps( m._r[2].s, v.s ); // [ p2x p2y p2z p2w ]
+    __m128 p3   = _mm_mul_ps( m._r[3].s, v.s ); // [ p3x p3y p3z p3w ]
+    __m128 p01l = _mm_unpacklo_ps( p0, p1 );    // [ p0x p1x p0y p1y ]
+    __m128 p01h = _mm_unpackhi_ps( p0, p1 );    // [ p0z p1z p0w p1w ]
+    __m128 p23l = _mm_unpacklo_ps( p2, p3 );    // [ p2x p3x p2y p3y ]
+    __m128 p23h = _mm_unpackhi_ps( p2, p3 );    // [ p2z p3z p2w p3w ]
+    __m128 x    = _mm_movelh_ps( p01l, p23l );  // [ p0x p1x p2x p3x ]
+    __m128 y    = _mm_movehl_ps( p23l, p01l );  // [ p0y p1y p2y p3y ]
+    __m128 z    = _mm_movelh_ps( p01h, p23h );  // [ p0z p1z p2z p3z ]
+    __m128 w    = _mm_movehl_ps( p23h, p01h );  // [ p0w p1w p2w p3w ]
+    __m128 sum  = _mm_add_ps( x, y );           // x + y
+    sum         = _mm_add_ps( sum, z );         // + z
+    sum         = _mm_add_ps( sum, w );         // + w
+    vec4f r;
+    r.s = sum;
     return r;
   }
 
@@ -7026,62 +7032,45 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1] + v.z * m[2] + v.w * m[3]: broadcast each element of v and
+  // multiply-add whole rows, added in the same order as the scalar version.
+  // Lanes below: v is [ v0 v1 v2 v3 ], row k of m is m[k].
   inline vec4 operator*( const vec4 &v, const mat4 &m ) {
-    mat4    mt = transpose( m );
-    vec4    r;
-    __m256d ab = _mm256_mul_pd( v.s, mt._r[0].s );       //[A B C D]
-    __m256d tx = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tx );               // AC BD CA DB
-    tx         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( v.s, mt._r[1].s );       //[A B C D]
-    __m256d ty = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, ty );               // AC BD CA DB
-    ty         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( v.s, mt._r[2].s );       //[A B C D]
-    __m256d tz = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tz );               // AC BD CA DB
-    tz         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( v.s, mt._r[3].s );       //[A B C D]
-    __m256d tw = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tw );               // AC BD CA DB
-    tw         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    r.s = _mm256_set_pd( _mm_cvtsd_f64( _mm256_castpd256_pd128( tw ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tz ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( ty ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tx ) ) );
+    __m256d x   = _mm256_broadcast_sd( &v.a[0] );                      // [ v0 v0 v0 v0 ]
+    __m256d y   = _mm256_broadcast_sd( &v.a[1] );                      // [ v1 v1 v1 v1 ]
+    __m256d z   = _mm256_broadcast_sd( &v.a[2] );                      // [ v2 v2 v2 v2 ]
+    __m256d w   = _mm256_broadcast_sd( &v.a[3] );                      // [ v3 v3 v3 v3 ]
+    __m256d sum = _mm256_mul_pd( x, m._r[0].s );                       // v0 * m[0]
+    sum         = _mm256_add_pd( sum, _mm256_mul_pd( y, m._r[1].s ) ); // + v1 * m[1]
+    sum         = _mm256_add_pd( sum, _mm256_mul_pd( z, m._r[2].s ) ); // + v2 * m[2]
+    sum         = _mm256_add_pd( sum, _mm256_mul_pd( w, m._r[3].s ) ); // + v3 * m[3]
+    vec4 r;
+    r.s = sum;
     return r;
   }
 
+  // Element i of m * v is dot( m[i], v ): multiply every row by v, transpose the four products and
+  // add the transposed rows, so each element is ( ( pix + piy ) + piz ) + piw as in the scalar
+  // version. No horizontal sums.
+  // Lanes below: pi = m[i] * v = [ pix piy piz piw ].
   inline vec4 operator*( const mat4 &m, const vec4 &v ) {
-    vec4    r;
-    __m256d ab = _mm256_mul_pd( m._r[0].s, v.s );        //[A B C D]
-    __m256d tx = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tx );               // AC BD CA DB
-    tx         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( m._r[1].s, v.s );        //[A B C D]
-    __m256d ty = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, ty );               // AC BD CA DB
-    ty         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( m._r[2].s, v.s );        //[A B C D]
-    __m256d tz = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tz );               // AC BD CA DB
-    tz         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( m._r[3].s, v.s );        //[A B C D]
-    __m256d tw = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tw );               // AC BD CA DB
-    tw         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    r.s = _mm256_set_pd( _mm_cvtsd_f64( _mm256_castpd256_pd128( tw ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tz ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( ty ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tx ) ) );
+    __m256d p0   = _mm256_mul_pd( m._r[0].s, v.s );            // [ p0x p0y p0z p0w ]
+    __m256d p1   = _mm256_mul_pd( m._r[1].s, v.s );            // [ p1x p1y p1z p1w ]
+    __m256d p2   = _mm256_mul_pd( m._r[2].s, v.s );            // [ p2x p2y p2z p2w ]
+    __m256d p3   = _mm256_mul_pd( m._r[3].s, v.s );            // [ p3x p3y p3z p3w ]
+    __m256d p01l = _mm256_unpacklo_pd( p0, p1 );               // [ p0x p1x p0z p1z ]
+    __m256d p01h = _mm256_unpackhi_pd( p0, p1 );               // [ p0y p1y p0w p1w ]
+    __m256d p23l = _mm256_unpacklo_pd( p2, p3 );               // [ p2x p3x p2z p3z ]
+    __m256d p23h = _mm256_unpackhi_pd( p2, p3 );               // [ p2y p3y p2w p3w ]
+    __m256d x    = _mm256_permute2f128_pd( p01l, p23l, 0x20 ); // [ p0x p1x p2x p3x ]
+    __m256d y    = _mm256_permute2f128_pd( p01h, p23h, 0x20 ); // [ p0y p1y p2y p3y ]
+    __m256d z    = _mm256_permute2f128_pd( p01l, p23l, 0x31 ); // [ p0z p1z p2z p3z ]
+    __m256d w    = _mm256_permute2f128_pd( p01h, p23h, 0x31 ); // [ p0w p1w p2w p3w ]
+    __m256d sum  = _mm256_add_pd( x, y );                      // x + y
+    sum          = _mm256_add_pd( sum, z );                    // + z
+    sum          = _mm256_add_pd( sum, w );                    // + w
+    vec4 r;
+    r.s = sum;
     return r;
   }
 
@@ -8700,62 +8689,45 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1] + v.z * m[2] + v.w * m[3]: broadcast each element of v and
+  // multiply-add whole rows, added in the same order as the scalar version.
+  // Lanes below: v is [ v0 v1 v2 v3 ], row k of m is m[k].
   inline vec4 operator*( const vec4 &v, const mat4 &m ) {
-    mat4    mt = transpose( m );
-    vec4    r;
-    __m256d ab = _mm256_mul_pd( v.s, mt._r[0].s );       //[A B C D]
-    __m256d tx = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tx );               // AC BD CA DB
-    tx         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( v.s, mt._r[1].s );       //[A B C D]
-    __m256d ty = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, ty );               // AC BD CA DB
-    ty         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( v.s, mt._r[2].s );       //[A B C D]
-    __m256d tz = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tz );               // AC BD CA DB
-    tz         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( v.s, mt._r[3].s );       //[A B C D]
-    __m256d tw = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tw );               // AC BD CA DB
-    tw         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    r.s = _mm256_set_pd( _mm_cvtsd_f64( _mm256_castpd256_pd128( tw ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tz ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( ty ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tx ) ) );
+    __m256d x   = _mm256_broadcast_sd( &v.a[0] );                      // [ v0 v0 v0 v0 ]
+    __m256d y   = _mm256_broadcast_sd( &v.a[1] );                      // [ v1 v1 v1 v1 ]
+    __m256d z   = _mm256_broadcast_sd( &v.a[2] );                      // [ v2 v2 v2 v2 ]
+    __m256d w   = _mm256_broadcast_sd( &v.a[3] );                      // [ v3 v3 v3 v3 ]
+    __m256d sum = _mm256_mul_pd( x, m._r[0].s );                       // v0 * m[0]
+    sum         = _mm256_add_pd( sum, _mm256_mul_pd( y, m._r[1].s ) ); // + v1 * m[1]
+    sum         = _mm256_add_pd( sum, _mm256_mul_pd( z, m._r[2].s ) ); // + v2 * m[2]
+    sum         = _mm256_add_pd( sum, _mm256_mul_pd( w, m._r[3].s ) ); // + v3 * m[3]
+    vec4 r;
+    r.s = sum;
     return r;
   }
 
+  // Element i of m * v is dot( m[i], v ): multiply every row by v, transpose the four products and
+  // add the transposed rows, so each element is ( ( pix + piy ) + piz ) + piw as in the scalar
+  // version. No horizontal sums.
+  // Lanes below: pi = m[i] * v = [ pix piy piz piw ].
   inline vec4 operator*( const mat4 &m, const vec4 &v ) {
-    vec4    r;
-    __m256d ab = _mm256_mul_pd( m._r[0].s, v.s );        //[A B C D]
-    __m256d tx = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tx );               // AC BD CA DB
-    tx         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( m._r[1].s, v.s );        //[A B C D]
-    __m256d ty = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, ty );               // AC BD CA DB
-    ty         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( m._r[2].s, v.s );        //[A B C D]
-    __m256d tz = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tz );               // AC BD CA DB
-    tz         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    ab         = _mm256_mul_pd( m._r[3].s, v.s );        //[A B C D]
-    __m256d tw = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, tw );               // AC BD CA DB
-    tw         = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-
-    r.s = _mm256_set_pd( _mm_cvtsd_f64( _mm256_castpd256_pd128( tw ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tz ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( ty ) ),
-                         _mm_cvtsd_f64( _mm256_castpd256_pd128( tx ) ) );
+    __m256d p0   = _mm256_mul_pd( m._r[0].s, v.s );            // [ p0x p0y p0z p0w ]
+    __m256d p1   = _mm256_mul_pd( m._r[1].s, v.s );            // [ p1x p1y p1z p1w ]
+    __m256d p2   = _mm256_mul_pd( m._r[2].s, v.s );            // [ p2x p2y p2z p2w ]
+    __m256d p3   = _mm256_mul_pd( m._r[3].s, v.s );            // [ p3x p3y p3z p3w ]
+    __m256d p01l = _mm256_unpacklo_pd( p0, p1 );               // [ p0x p1x p0z p1z ]
+    __m256d p01h = _mm256_unpackhi_pd( p0, p1 );               // [ p0y p1y p0w p1w ]
+    __m256d p23l = _mm256_unpacklo_pd( p2, p3 );               // [ p2x p3x p2z p3z ]
+    __m256d p23h = _mm256_unpackhi_pd( p2, p3 );               // [ p2y p3y p2w p3w ]
+    __m256d x    = _mm256_permute2f128_pd( p01l, p23l, 0x20 ); // [ p0x p1x p2x p3x ]
+    __m256d y    = _mm256_permute2f128_pd( p01h, p23h, 0x20 ); // [ p0y p1y p2y p3y ]
+    __m256d z    = _mm256_permute2f128_pd( p01l, p23l, 0x31 ); // [ p0z p1z p2z p3z ]
+    __m256d w    = _mm256_permute2f128_pd( p01h, p23h, 0x31 ); // [ p0w p1w p2w p3w ]
+    __m256d sum  = _mm256_add_pd( x, y );                      // x + y
+    sum          = _mm256_add_pd( sum, z );                    // + z
+    sum          = _mm256_add_pd( sum, w );                    // + w
+    vec4 r;
+    r.s = sum;
     return r;
   }
 
