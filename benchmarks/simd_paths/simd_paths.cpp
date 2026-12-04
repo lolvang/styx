@@ -20,6 +20,9 @@
 //    follows every pass, so as far as the compiler knows the results are read and the inputs
 //    changed between passes: every pass must compute and store everything again;
 //  - every byte of the results is summed afterwards.
+// Every timed loop is its own out-of-line function (BENCH passes it to run() as a lambda), and
+// the loops index raw pointers. In one large function MSVC runs out of inlining budget and timed
+// some operations, and even std::vector's operator[], through calls.
 //
 // Output, one line per operation and mode:
 //   precision (mode) <tab> path <tab> operation <tab> ns per operation
@@ -99,12 +102,24 @@ static void report( const char *precision, const char *path, const char *op, dou
 #define NO_VECTORIZE _Pragma( "clang loop vectorize(disable) interleave(disable)" )
 #endif
 
+// Keeps a function out of line.
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#define NOINLINE __declspec( noinline )
+#else
+#define NOINLINE __attribute__( ( noinline ) )
+#endif
+
+// Runs f out of line: every timed loop is a function of its own (one instantiation per lambda),
+// with its own inlining budget.
+template <class F> NOINLINE void run( const F &f ) { f(); }
+
 // Times PASSES x `out[i] = EXPR` for i in [0, N), with LOOP_PRAGMA before the inner loop, and
 // reports ns per operation under PRECISION_MODE. MODE is the mode as a string literal (asm label).
 #define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, LOOP_PRAGMA )                         \
-  {                                                                                             \
-    std::vector<OUT_T> out( N );                                                                \
-    escape( out.data() );                                                                       \
+  run( [=]() {                                                                                  \
+    std::vector<OUT_T> out_buf( N );                                                            \
+    OUT_T             *out = out_buf.data();                                                    \
+    escape( out );                                                                              \
     double best = 1e300;                                                                        \
     for( int rep = 0; rep < REPS; ++rep ) {                                                     \
       Clock::time_point t0 = Clock::now();                                                      \
@@ -121,9 +136,9 @@ static void report( const char *precision, const char *path, const char *op, dou
         best = ns;                                                                              \
       }                                                                                         \
     }                                                                                           \
-    consume( out.data(), sizeof( OUT_T ) * N );                                                 \
+    consume( out, sizeof( OUT_T ) * N );                                                        \
     report( PRECISION_MODE, path, OP, best );                                                   \
-  }
+  } );
 
 // Times `out[i] = EXPR` in both modes.
 #define BENCH( OP, OUT_T, EXPR )                        \
@@ -140,14 +155,32 @@ void bench_precision( const char *precision, const char *path ) {
   std::uniform_real_distribution<> any( -1.0, 1.0 );
   std::uniform_real_distribution<> pos( 1.0, 2.0 ); // divisors
 
-  std::vector<S>  s( N );
-  std::vector<V2> v2a( N ), v2b( N ), v2c( N );
-  std::vector<V3> v3a( N ), v3b( N ), v3c( N );
-  std::vector<V4> v4a( N ), v4b( N ), v4c( N );
-  std::vector<Q>  qa( N ), qb( N );
-  std::vector<M2> m2a( N ), m2b( N );
-  std::vector<M3> m3a( N ), m3b( N );
-  std::vector<M4> m4a( N ), m4b( N );
+  std::vector<S>  s_buf( N );
+  std::vector<V2> v2a_buf( N ), v2b_buf( N ), v2c_buf( N );
+  std::vector<V3> v3a_buf( N ), v3b_buf( N ), v3c_buf( N );
+  std::vector<V4> v4a_buf( N ), v4b_buf( N ), v4c_buf( N );
+  std::vector<Q>  qa_buf( N ), qb_buf( N );
+  std::vector<M2> m2a_buf( N ), m2b_buf( N );
+  std::vector<M3> m3a_buf( N ), m3b_buf( N );
+  std::vector<M4> m4a_buf( N ), m4b_buf( N );
+  S              *s   = s_buf.data();
+  V2             *v2a = v2a_buf.data();
+  V2             *v2b = v2b_buf.data();
+  V2             *v2c = v2c_buf.data();
+  V3             *v3a = v3a_buf.data();
+  V3             *v3b = v3b_buf.data();
+  V3             *v3c = v3c_buf.data();
+  V4             *v4a = v4a_buf.data();
+  V4             *v4b = v4b_buf.data();
+  V4             *v4c = v4c_buf.data();
+  Q              *qa  = qa_buf.data();
+  Q              *qb  = qb_buf.data();
+  M2             *m2a = m2a_buf.data();
+  M2             *m2b = m2b_buf.data();
+  M3             *m3a = m3a_buf.data();
+  M3             *m3b = m3b_buf.data();
+  M4             *m4a = m4a_buf.data();
+  M4             *m4b = m4b_buf.data();
   for( int i = 0; i < N; ++i ) {
     s[i]   = S( pos( rng ) );
     v2a[i] = V2( S( any( rng ) ), S( any( rng ) ) );
@@ -168,9 +201,8 @@ void bench_precision( const char *precision, const char *path ) {
     m4a[i] = M4( v4a[i], v4c[i], v4b[i] + v4c[i], v4b[i] );
     m4b[i] = M4( v4b[i], v4a[i], v4c[i], v4a[i] - v4c[i] );
   }
-  void *inputs[] = { s.data(),   v2a.data(), v2b.data(), v2c.data(), v3a.data(), v3b.data(),
-                     v3c.data(), v4a.data(), v4b.data(), v4c.data(), qa.data(),  qb.data(),
-                     m2a.data(), m2b.data(), m3a.data(), m3b.data(), m4a.data(), m4b.data() };
+  void *inputs[] = { s,   v2a, v2b, v2c, v3a, v3b, v3c, v4a, v4b,
+                     v4c, qa,  qb,  m2a, m2b, m3a, m3b, m4a, m4b };
   for( void *p : inputs ) {
     escape( p );
   }

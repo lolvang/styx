@@ -61,6 +61,8 @@ its rel errors on the cond sets about 25% smaller, but that measures the compile
 
 Decision: the library uses the two-row Laplace expansion on all four SIMD paths. It is as
 accurate as the scalar formula and 1.45-1.8× faster than the scalar code at the same instruction
-set with clang, 2.1-2.7× with MSVC (`benchmarks/simd_paths`, single mode), where the old version
-was 0.53-0.94× and 0.2-1.3×. In batch mode it now matches clang's vectorised scalar loop (0.9-1.0×,
-was 0.3-0.5×).
+set with clang, 1.6-1.8× with MSVC (`benchmarks/simd_paths`, single mode), where the old version
+was 0.53-0.94× with clang. In batch mode it now matches clang's vectorised scalar loop (0.9-1.0×,
+was 0.3-0.5×). (The first MSVC numbers, 2.1-2.7× and 0.2-1.3× for the old version, came from the
+bench before every timed loop got its own function, when MSVC called some operations instead of
+inlining them.)

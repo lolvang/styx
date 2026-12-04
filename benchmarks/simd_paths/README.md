@@ -69,6 +69,12 @@ The MSVC script also writes an asm listing per build (`bench-SSE4-AVX2.asm` and 
 source lines as comments. To find an operation, search it for its `BENCH(` line, e.g.
 `BENCH( "mat4 inverse"`. The listings add about 3% to the build time.
 
+Every timed loop is its own function, a lambda's `operator()` (`??R<lambda_...>`). That keeps
+MSVC inlining the timed operation: when all loops were in one function it ran out of inlining
+budget and timed some operations through a call. A `call` to a styx function inside a timed loop
+means the operation wasn't inlined. On the scalar paths MSVC leaves `mat4 inverse` out of line,
+as it would in user code.
+
 With clang, every timed loop ends with a `# bench: <batch|single> <operation>` comment. Compile one
 path combination to asm and search for it:
 
