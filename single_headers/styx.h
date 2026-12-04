@@ -7023,38 +7023,36 @@ namespace styx {
     s = _mm256_sub_pd( s, o.s );
     return *this;
   }
+  // The scalar product, ( ro + io ) + ( jo + ko ) in each lane as in the scalar code: io, jo and
+  // ko are ai, aj and ak times b in the lane orders below, ro is ar times b, each with the
+  // formula's signs. A subtraction is the addition of the negated product, which gives the same
+  // bits.
+  //   io = ai [ br -bk bj -bi ], jo = aj [ bk br -bi -bj ], ko = ak [ -bj bi br -bk ]
+  inline __m256d quat_mul( const quat &a, const quat &b ) {
+    __m256d io = _mm256_mul_pd( _mm256_set1_pd( a.i ), b.s ); // ii ij ik ir
+    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( a.j ), b.s ); // ji jj jk jr
+    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( a.k ), b.s ); // ki kj kk kr
+    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( a.r ), b.s ); // ri rj rk rr
 #if defined( VECMATH_HAS_AVX2 )
-  inline quat &quat::operator*=( const quat &o ) {
-    __m256d io = _mm256_mul_pd( _mm256_set1_pd( i ), o.s );                  // ii ij ik ir
-    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( j ), o.s );                  // ji jj jk jr
-    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( k ), o.s );                  // ki kj kk kr
-    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( r ), o.s );                  // ri rj rk rr
-    io         = _mm256_permute4x64_pd( io, _MM_SHUFFLE( 0, 1, 2, 3 ) );     // ir ik ij ii
-    jo         = _mm256_permute4x64_pd( jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );     // jk jr ji jj
-    ko         = _mm256_permute4x64_pd( ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );     // kj ki kr kk
-    io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // ir -ik ij -ii
-    jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // jk jr -ji -jj
-    ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
-    s = _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) );   // ro + ko + jo + io
-    return *this;
-  }
+    io = _mm256_permute4x64_pd( io, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // ir ik ij ii
+    jo = _mm256_permute4x64_pd( jo, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // jk jr ji jj
+    ko = _mm256_permute4x64_pd( ko, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // kj ki kr kk
 #else
+    io = _mm256_permute_pd( io, 0b0101 );              // ij ii ir ik
+    io = _mm256_permute2f128_pd( io, io, 0b00000001 ); // ir ik ij ii
+    jo = _mm256_permute2f128_pd( jo, jo, 0b00000001 ); // jk jr ji jj
+    ko = _mm256_permute_pd( ko, 0b0101 );              // kj ki kr kk
+#endif
+    io = _mm256_xor_pd( io, _mm256_setr_pd( 0.0, -0.0, 0.0, -0.0 ) ); // ir -ik ij -ii
+    jo = _mm256_xor_pd( jo, _mm256_setr_pd( 0.0, 0.0, -0.0, -0.0 ) ); // jk jr -ji -jj
+    ko = _mm256_xor_pd( ko, _mm256_setr_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
+    return _mm256_add_pd( _mm256_add_pd( ro, io ), _mm256_add_pd( jo, ko ) );
+  }
+
   inline quat &quat::operator*=( const quat &o ) {
-    __m256d io = _mm256_mul_pd( _mm256_set1_pd( i ), o.s );                  // ii ij ik ir
-    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( j ), o.s );                  // ji jj jk jr
-    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( k ), o.s );                  // ki kj kk kr
-    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( r ), o.s );                  // ri rj rk rr
-    io         = _mm256_permute_pd( io, 0b0101 );                            // ij ii ir ik
-    io         = _mm256_permute2f128_pd( io, io, 0b00000001 );               // ir ik ij ii
-    jo         = _mm256_permute2f128_pd( jo, jo, 0b00000001 );               // jk jr ji jj
-    ko         = _mm256_permute_pd( ko, 0b0101 );                            // kj ki kr kk
-    io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // jk jr -ji -jj
-    jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // ir -ik ij -ii
-    ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
-    s = _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) );   // ro + ko + jo + io
+    s = quat_mul( *this, o );
     return *this;
   }
-#endif
   inline quat &quat::operator*=( fp64 o ) {
     s = _mm256_mul_pd( s, _mm256_set1_pd( o ) );
     return *this;
@@ -7128,38 +7126,7 @@ namespace styx {
   inline quat operator-( const quat &a, const quat &b ) {
     return quat( _mm256_sub_pd( a.s, b.s ) );
   }
-#if defined( VECMATH_HAS_AVX2 )
-  inline quat operator*( const quat &a, const quat &b ) {
-    __m256d io = _mm256_mul_pd( _mm256_set1_pd( a.i ), b.s );                // ii ij ik ir
-    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( a.j ), b.s );                // ji jj jk jr
-    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( a.k ), b.s );                // ki kj kk kr
-    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( a.r ), b.s );                // ri rj rk rr
-    io         = _mm256_permute4x64_pd( io, _MM_SHUFFLE( 0, 1, 2, 3 ) );     // ir ik ij ii
-    jo         = _mm256_permute4x64_pd( jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );     // ir -ik ij -ii
-    ko         = _mm256_permute4x64_pd( ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );     // jk jr ji jj
-    io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // jk jr -ji -jj
-    jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // kj ki kr kk
-    ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
-    // ro + ko + jo + io
-    return quat( _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) ) );
-  }
-#else
-  inline quat operator*( const quat &a, const quat &b ) {
-    __m256d io = _mm256_mul_pd( _mm256_set1_pd( a.i ), b.s );                // ii ij ik ir
-    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( a.j ), b.s );                // ji jj jk jr
-    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( a.k ), b.s );                // ki kj kk kr
-    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( a.r ), b.s );                // ri rj rk rr
-    io         = _mm256_permute_pd( io, 0b0101 );                            // ij ii ir ik
-    io         = _mm256_permute2f128_pd( io, io, 0b00000001 );               // ir ik ij ii
-    jo         = _mm256_permute2f128_pd( jo, jo, 0b00000001 );               // jk jr ji jj
-    ko         = _mm256_permute_pd( ko, 0b0101 );                            // kj ki kr kk
-    io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // jk jr -ji -jj
-    jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // ir -ik ij -ii
-    ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
-    // ro + ko + jo + io
-    return quat( _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) ) );
-  }
-#endif
+  inline quat operator*( const quat &a, const quat &b ) { return quat( quat_mul( a, b ) ); }
   inline quat operator*( const quat &a, fp64 b ) {
     return quat( _mm256_mul_pd( a.s, _mm256_set1_pd( b ) ) );
   }
@@ -8782,33 +8749,32 @@ namespace styx {
     h[1] = _mm_sub_pd( h[1], o.h[1] );
     return *this;
   }
-  // The scalar product, its terms added in the scalar order. A subtraction is the addition of the
-  // negated product, which gives the same bits.
-  //   [ i j ] = ( ( ar [ bi bj ] + [ ai aj ] br ) + [ aj ak ] [ bk bi ] ) - [ ak ai ] [ bj bk ]
-  //   [ k r ] = ( ( ar [ bk br ] + [ ak -ai ] [ br bi ] ) + [ ai -aj ] [ bj bj ] )
-  //             - [ aj ak ] [ bi bk ]
+  // The scalar product, ( ro + io ) + ( jo + ko ) in each lane as in the scalar code: io, jo and
+  // ko are ai, aj and ak times b in the lane orders below, ro is ar times b, each with the
+  // formula's signs. A subtraction is the addition of the negated
+  // product, which gives the same bits.
+  //   io = ai [ br -bk | bj -bi ], jo = aj [ bk br | -bi -bj ], ko = ak [ -bj bi | br -bk ]
   inline quat quat_mul( const quat &a, const quat &b ) {
-    __m128d ar    = _mm_unpackhi_pd( a.h[1], a.h[1] );     // [ ar ar ]
-    __m128d br    = _mm_unpackhi_pd( b.h[1], b.h[1] );     // [ br br ]
-    __m128d aj_ak = _mm_shuffle_pd( a.h[0], a.h[1], 0x1 ); // [ aj ak ]
-    __m128d ak_ai = _mm_shuffle_pd( a.h[1], a.h[0], 0x0 ); // [ ak ai ]
-    __m128d bk_bi = _mm_shuffle_pd( b.h[1], b.h[0], 0x0 ); // [ bk bi ]
-    __m128d bj_bk = _mm_shuffle_pd( b.h[0], b.h[1], 0x1 ); // [ bj bk ]
-    __m128d br_bi = _mm_shuffle_pd( b.h[1], b.h[0], 0x1 ); // [ br bi ]
-    __m128d bj_bj = _mm_unpackhi_pd( b.h[0], b.h[0] );     // [ bj bj ]
-    __m128d bi_bk = _mm_unpacklo_pd( b.h[0], b.h[1] );     // [ bi bk ]
-
-    __m128d lo = _mm_add_pd( _mm_mul_pd( ar, b.h[0] ), _mm_mul_pd( a.h[0], br ) );
-    lo         = _mm_add_pd( lo, _mm_mul_pd( aj_ak, bk_bi ) );
-    lo         = _mm_sub_pd( lo, _mm_mul_pd( ak_ai, bj_bk ) );
-
-    __m128d hi = _mm_xor_pd( _mm_mul_pd( ak_ai, br_bi ), quat_lo_sign() );
-    hi         = _mm_add_pd( _mm_mul_pd( ar, b.h[1] ), hi );
-    hi         = _mm_add_pd( hi, _mm_xor_pd( _mm_mul_pd( a.h[0], bj_bj ), quat_lo_sign() ) );
-    hi         = _mm_sub_pd( hi, _mm_mul_pd( aj_ak, bi_bk ) );
-    quat q;
-    q.h[0] = lo;
-    q.h[1] = hi;
+    __m128d ai  = _mm_set1_pd( a.i );
+    __m128d aj  = _mm_set1_pd( a.j );
+    __m128d ak  = _mm_set1_pd( a.k );
+    __m128d ar  = _mm_set1_pd( a.r );
+    __m128d bs0 = _mm_shuffle_pd( b.h[0], b.h[0], 0x1 );   // [ bj bi ]
+    __m128d bs1 = _mm_shuffle_pd( b.h[1], b.h[1], 0x1 );   // [ br bk ]
+    __m128d hi  = quat_lo_sign();                          // [ 0 -0 ]
+    __m128d io0 = _mm_xor_pd( _mm_mul_pd( ai, bs1 ), hi ); // [ ai br, -ai bk ]
+    __m128d io1 = _mm_xor_pd( _mm_mul_pd( ai, bs0 ), hi ); // [ ai bj, -ai bi ]
+    __m128d jo0 = _mm_mul_pd( aj, b.h[1] );                // [ aj bk, aj br ]
+    __m128d jo1 = _mm_mul_pd( aj, b.h[0] );                // [ aj bi, aj bj ], negated
+    __m128d ko0 =
+      _mm_xor_pd( _mm_mul_pd( ak, bs0 ), _mm_setr_pd( -0.0, 0.0 ) ); // [ -ak bj, ak bi ]
+    __m128d ko1 = _mm_xor_pd( _mm_mul_pd( ak, bs1 ), hi );           // [ ak br, -ak bk ]
+    __m128d ro0 = _mm_mul_pd( ar, b.h[0] );
+    __m128d ro1 = _mm_mul_pd( ar, b.h[1] );
+    quat    q;
+    // ( ro + io ) + ( jo + ko ); jo + ko in the high half is ko - jo1.
+    q.h[0] = _mm_add_pd( _mm_add_pd( ro0, io0 ), _mm_add_pd( jo0, ko0 ) );
+    q.h[1] = _mm_add_pd( _mm_add_pd( ro1, io1 ), _mm_sub_pd( ko1, jo1 ) );
     return q;
   }
   inline quat &quat::operator*=( const quat &o ) {
@@ -10556,16 +10522,14 @@ namespace styx {
     r -= o.r;
     return *this;
   }
+  // The sums of operator*( quat, quat ) below, in the same order.
   inline quat &quat::operator*=( const quat &o ) {
-    fp64 ii = i * o.i, jj = j * o.j, kk = k * o.k, rr = r * o.r;
-    fp64 ri = r * o.i, ir = i * o.r, jk = j * o.k, kj = k * o.j;
-    fp64 rj = r * o.j, jr = j * o.r, ki = k * o.i, ik = i * o.k;
-    fp64 rk = r * o.k, kr = k * o.r, ij = i * o.j, ji = j * o.i;
-
-    i = ri + ir + jk - kj;
-    j = rj + jr + ki - ik;
-    k = rk + kr + ij - ji;
-    r = rr - ii - jj - kk;
+    fp64 ai = i, aj = j, ak = k, ar = r;
+    fp64 bi = o.i, bj = o.j, bk = o.k, br = o.r;
+    i = ( ar * bi + ai * br ) + ( aj * bk + -ak * bj );
+    j = ( ar * bj + -ai * bk ) + ( aj * br + ak * bi );
+    k = ( ar * bk + ai * bj ) + ( -aj * bi + ak * br );
+    r = ( ar * br + -ai * bi ) + ( -aj * bj + -ak * bk );
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
@@ -10640,12 +10604,18 @@ namespace styx {
   inline quat operator-( const quat &a, const quat &b ) {
     return quat( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
   }
+  // Each lane is ( ro + io ) + ( jo + ko ): ro = ar times an element of b, io, jo, ko = ai, aj, ak
+  // times one, the formula's minus signs on the a factor (-x * y is -( x * y ) exactly, and adding
+  // it gives the bits of subtracting x * y). The SIMD code adds the same terms in the same order;
+  // pairs instead of a chain of sums make it slightly more accurate.
   inline quat operator*( const quat &a, const quat &b ) {
+    fp64 ai = a.i, aj = a.j, ak = a.k, ar = a.r;
+    fp64 bi = b.i, bj = b.j, bk = b.k, br = b.r;
     return quat(
-      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
+      ( ar * bi + ai * br ) + ( aj * bk + -ak * bj ),
+      ( ar * bj + -ai * bk ) + ( aj * br + ak * bi ),
+      ( ar * bk + ai * bj ) + ( -aj * bi + ak * br ),
+      ( ar * br + -ai * bi ) + ( -aj * bj + -ak * bk )
     );
   }
   inline quat operator*( const quat &a, fp64 b ) {

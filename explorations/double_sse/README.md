@@ -80,8 +80,9 @@ per-executable placement effect, not the code.
 ### quat (2026-12-04)
 
 Exact: 0 differing results at v2, v1 and the scalar level with clang and MSVC. Built at v3, the
-check also shows that the avx quat `a * b` adds its four terms in another order than the scalar
-code (`ro + ( ko + ( jo + io ) )`), so it differs in the last bit.
+check also showed that the avx quat `a * b` added its four terms in another order than the scalar
+code (`ro + ( ko + ( jo + io ) )`), so it differed in the last bit. Every level now adds them as
+`( ro + io ) + ( jo + ko )`; see `explorations/quat_mul_order`.
 
 The bench, single mode, ns, scalar → sse (the bench has `a * b`, `norm` and `rotate` for quat):
 

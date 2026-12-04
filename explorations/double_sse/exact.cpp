@@ -209,10 +209,10 @@ static void check_quat( const double *pa, const double *pb, const double *pc, do
   // The product, as the scalar code writes it ([ i j k r ]).
   double ai = pa[0], aj = pa[1], ak = pa[2], ar = pa[3];
   double bi = pb[0], bj = pb[1], bk = pb[2], br = pb[3];
-  e[0] = ( ( ar * bi ) + ( ai * br ) + ( aj * bk ) - ( ak * bj ) );
-  e[1] = ( ( ar * bj ) + ( aj * br ) + ( ak * bi ) - ( ai * bk ) );
-  e[2] = ( ( ar * bk ) + ( ak * br ) + ( ai * bj ) - ( aj * bi ) );
-  e[3] = ( ( ar * br ) - ( ai * bi ) - ( aj * bj ) - ( ak * bk ) );
+  e[0] = ( ( ar * bi ) + ( ai * br ) ) + ( ( aj * bk ) - ( ak * bj ) );
+  e[1] = ( ( ar * bj ) - ( ai * bk ) ) + ( ( aj * br ) + ( ak * bi ) );
+  e[2] = ( ( ar * bk ) + ( ai * bj ) ) + ( ( ak * br ) - ( aj * bi ) );
+  e[3] = ( ( ar * br ) - ( ai * bi ) ) - ( ( aj * bj ) + ( ak * bk ) );
   check( "quat a*b", ( a * b ).to256d(), e, 4 );
   quat t = a;
   t *= b;

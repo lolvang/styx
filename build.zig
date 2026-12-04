@@ -279,6 +279,11 @@ pub fn build(b: *std.Build) void {
   determinant_accuracy.has_side_effects = true;
   b.step("mat4-determinant-accuracy", "Accuracy of the mat4 determinant variants in explorations/mat4_determinant").dependOn(&determinant_accuracy.step);
 
+  // zig build quat-mul-order-accuracy: accuracy of the quat product's summation orders (explorations/quat_mul_order).
+  const quat_mul_order_accuracy = b.addRunArtifact(addProgram(b, "quat-mul-order-accuracy", target, "explorations/quat_mul_order/accuracy.cpp", &.{}));
+  quat_mul_order_accuracy.has_side_effects = true;
+  b.step("quat-mul-order-accuracy", "Accuracy of the quat product's summation orders in explorations/quat_mul_order").dependOn(&quat_mul_order_accuracy.step);
+
   // The exact checks below run once per CPU level that has different code for them: v3 (sse4,
   // avx2), avx (sse4, avx) and v1 (sse2; the double types' code is scalar there).
   const pair_levels = [_]Level{ .v3, .avx, .v1 };

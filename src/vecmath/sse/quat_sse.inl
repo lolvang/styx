@@ -50,33 +50,32 @@ namespace styx {
     h[1] = _mm_sub_pd( h[1], o.h[1] );
     return *this;
   }
-  // The scalar product, its terms added in the scalar order. A subtraction is the addition of the
-  // negated product, which gives the same bits.
-  //   [ i j ] = ( ( ar [ bi bj ] + [ ai aj ] br ) + [ aj ak ] [ bk bi ] ) - [ ak ai ] [ bj bk ]
-  //   [ k r ] = ( ( ar [ bk br ] + [ ak -ai ] [ br bi ] ) + [ ai -aj ] [ bj bj ] )
-  //             - [ aj ak ] [ bi bk ]
+  // The scalar product, ( ro + io ) + ( jo + ko ) in each lane as in the scalar code: io, jo and
+  // ko are ai, aj and ak times b in the lane orders below, ro is ar times b, each with the
+  // formula's signs. A subtraction is the addition of the negated
+  // product, which gives the same bits.
+  //   io = ai [ br -bk | bj -bi ], jo = aj [ bk br | -bi -bj ], ko = ak [ -bj bi | br -bk ]
   inline quat quat_mul( const quat &a, const quat &b ) {
-    __m128d ar    = _mm_unpackhi_pd( a.h[1], a.h[1] );     // [ ar ar ]
-    __m128d br    = _mm_unpackhi_pd( b.h[1], b.h[1] );     // [ br br ]
-    __m128d aj_ak = _mm_shuffle_pd( a.h[0], a.h[1], 0x1 ); // [ aj ak ]
-    __m128d ak_ai = _mm_shuffle_pd( a.h[1], a.h[0], 0x0 ); // [ ak ai ]
-    __m128d bk_bi = _mm_shuffle_pd( b.h[1], b.h[0], 0x0 ); // [ bk bi ]
-    __m128d bj_bk = _mm_shuffle_pd( b.h[0], b.h[1], 0x1 ); // [ bj bk ]
-    __m128d br_bi = _mm_shuffle_pd( b.h[1], b.h[0], 0x1 ); // [ br bi ]
-    __m128d bj_bj = _mm_unpackhi_pd( b.h[0], b.h[0] );     // [ bj bj ]
-    __m128d bi_bk = _mm_unpacklo_pd( b.h[0], b.h[1] );     // [ bi bk ]
-
-    __m128d lo = _mm_add_pd( _mm_mul_pd( ar, b.h[0] ), _mm_mul_pd( a.h[0], br ) );
-    lo         = _mm_add_pd( lo, _mm_mul_pd( aj_ak, bk_bi ) );
-    lo         = _mm_sub_pd( lo, _mm_mul_pd( ak_ai, bj_bk ) );
-
-    __m128d hi = _mm_xor_pd( _mm_mul_pd( ak_ai, br_bi ), quat_lo_sign() );
-    hi         = _mm_add_pd( _mm_mul_pd( ar, b.h[1] ), hi );
-    hi         = _mm_add_pd( hi, _mm_xor_pd( _mm_mul_pd( a.h[0], bj_bj ), quat_lo_sign() ) );
-    hi         = _mm_sub_pd( hi, _mm_mul_pd( aj_ak, bi_bk ) );
-    quat q;
-    q.h[0] = lo;
-    q.h[1] = hi;
+    __m128d ai  = _mm_set1_pd( a.i );
+    __m128d aj  = _mm_set1_pd( a.j );
+    __m128d ak  = _mm_set1_pd( a.k );
+    __m128d ar  = _mm_set1_pd( a.r );
+    __m128d bs0 = _mm_shuffle_pd( b.h[0], b.h[0], 0x1 );   // [ bj bi ]
+    __m128d bs1 = _mm_shuffle_pd( b.h[1], b.h[1], 0x1 );   // [ br bk ]
+    __m128d hi  = quat_lo_sign();                          // [ 0 -0 ]
+    __m128d io0 = _mm_xor_pd( _mm_mul_pd( ai, bs1 ), hi ); // [ ai br, -ai bk ]
+    __m128d io1 = _mm_xor_pd( _mm_mul_pd( ai, bs0 ), hi ); // [ ai bj, -ai bi ]
+    __m128d jo0 = _mm_mul_pd( aj, b.h[1] );                // [ aj bk, aj br ]
+    __m128d jo1 = _mm_mul_pd( aj, b.h[0] );                // [ aj bi, aj bj ], negated
+    __m128d ko0 =
+      _mm_xor_pd( _mm_mul_pd( ak, bs0 ), _mm_setr_pd( -0.0, 0.0 ) ); // [ -ak bj, ak bi ]
+    __m128d ko1 = _mm_xor_pd( _mm_mul_pd( ak, bs1 ), hi );           // [ ak br, -ak bk ]
+    __m128d ro0 = _mm_mul_pd( ar, b.h[0] );
+    __m128d ro1 = _mm_mul_pd( ar, b.h[1] );
+    quat    q;
+    // ( ro + io ) + ( jo + ko ); jo + ko in the high half is ko - jo1.
+    q.h[0] = _mm_add_pd( _mm_add_pd( ro0, io0 ), _mm_add_pd( jo0, ko0 ) );
+    q.h[1] = _mm_add_pd( _mm_add_pd( ro1, io1 ), _mm_sub_pd( ko1, jo1 ) );
     return q;
   }
   inline quat &quat::operator*=( const quat &o ) {

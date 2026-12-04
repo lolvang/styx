@@ -61,16 +61,14 @@ namespace styx {
     r -= o.r;
     return *this;
   }
+  // The sums of operator*( quat, quat ) below, in the same order.
   inline quat &quat::operator*=( const quat &o ) {
-    fp64 ii = i * o.i, jj = j * o.j, kk = k * o.k, rr = r * o.r;
-    fp64 ri = r * o.i, ir = i * o.r, jk = j * o.k, kj = k * o.j;
-    fp64 rj = r * o.j, jr = j * o.r, ki = k * o.i, ik = i * o.k;
-    fp64 rk = r * o.k, kr = k * o.r, ij = i * o.j, ji = j * o.i;
-
-    i = ri + ir + jk - kj;
-    j = rj + jr + ki - ik;
-    k = rk + kr + ij - ji;
-    r = rr - ii - jj - kk;
+    fp64 ai = i, aj = j, ak = k, ar = r;
+    fp64 bi = o.i, bj = o.j, bk = o.k, br = o.r;
+    i = ( ar * bi + ai * br ) + ( aj * bk + -ak * bj );
+    j = ( ar * bj + -ai * bk ) + ( aj * br + ak * bi );
+    k = ( ar * bk + ai * bj ) + ( -aj * bi + ak * br );
+    r = ( ar * br + -ai * bi ) + ( -aj * bj + -ak * bk );
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
@@ -145,12 +143,18 @@ namespace styx {
   inline quat operator-( const quat &a, const quat &b ) {
     return quat( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
   }
+  // Each lane is ( ro + io ) + ( jo + ko ): ro = ar times an element of b, io, jo, ko = ai, aj, ak
+  // times one, the formula's minus signs on the a factor (-x * y is -( x * y ) exactly, and adding
+  // it gives the bits of subtracting x * y). The SIMD code adds the same terms in the same order;
+  // pairs instead of a chain of sums make it slightly more accurate.
   inline quat operator*( const quat &a, const quat &b ) {
+    fp64 ai = a.i, aj = a.j, ak = a.k, ar = a.r;
+    fp64 bi = b.i, bj = b.j, bk = b.k, br = b.r;
     return quat(
-      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
+      ( ar * bi + ai * br ) + ( aj * bk + -ak * bj ),
+      ( ar * bj + -ai * bk ) + ( aj * br + ak * bi ),
+      ( ar * bk + ai * bj ) + ( -aj * bi + ak * br ),
+      ( ar * br + -ai * bi ) + ( -aj * bj + -ak * bk )
     );
   }
   inline quat operator*( const quat &a, fp64 b ) {
