@@ -261,5 +261,24 @@ namespace styx {
       c /= b;
       CHECK( a / b == c );
     }
+
+    // vec3 doesn't use w, but it must stay +0 (explicit conversions to vec4 keep it). A
+    // negative or infinite scalar times w (0) is -0 or NaN, so it must be cleared.
+    TEST_CASE( "vec3_unused_lane_stays_zero" ) {
+      vec3 a( 1, -2, 3 );
+      fp64 inf = std::numeric_limits<fp64>::infinity();
+      for( fp64 t : { fp64( 5 ), fp64( -5 ), fp64( -0.0 ), inf, -inf } ) {
+        vec3 c = a;
+        c *= t;
+        CHECK( ( c.w == 0 && !std::signbit( c.w ) ) );
+        c = a;
+        c /= t;
+        CHECK( ( c.w == 0 && !std::signbit( c.w ) ) );
+        vec3 p = a * t, q = t * a, r = a / t;
+        CHECK( ( p.w == 0 && !std::signbit( p.w ) ) );
+        CHECK( ( q.w == 0 && !std::signbit( q.w ) ) );
+        CHECK( ( r.w == 0 && !std::signbit( r.w ) ) );
+      }
+    }
   } // namespace vec3_test
 } // namespace styx

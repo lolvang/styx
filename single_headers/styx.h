@@ -2537,7 +2537,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator*=( fp32 o ) {
-    s = _mm_mul_ps( s, _mm_set_ps1( o ) );
+    s = _mm_and_ps( _mm_mul_ps( s, _mm_set_ps1( o ) ), vec2f_mask ); // z, w: 0 o = -0 or NaN
     return *this;
   }
   inline vec2f &vec2f::operator/=( const vec2f &o ) {
@@ -2711,7 +2711,7 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator*=( fp32 o ) {
-    s = _mm_mul_ps( s, _mm_set_ps1( o ) );
+    s = _mm_and_ps( _mm_mul_ps( s, _mm_set_ps1( o ) ), vec3f_mask ); // w: 0 o = -0 or NaN
     return *this;
   }
   inline vec3f &vec3f::operator/=( const vec3f &o ) {
@@ -4234,7 +4234,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator*=( fp32 o ) {
-    s = _mm_mul_ps( s, _mm_set_ps1( o ) );
+    s = _mm_and_ps( _mm_mul_ps( s, _mm_set_ps1( o ) ), vec2f_mask ); // z, w: 0 o = -0 or NaN
     return *this;
   }
   inline vec2f &vec2f::operator/=( const vec2f &o ) {
@@ -4412,7 +4412,7 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator*=( fp32 o ) {
-    s = _mm_mul_ps( s, _mm_set_ps1( o ) );
+    s = _mm_and_ps( _mm_mul_ps( s, _mm_set_ps1( o ) ), vec3f_mask ); // w: 0 o = -0 or NaN
     return *this;
   }
   inline vec3f &vec3f::operator/=( const vec3f &o ) {
@@ -7838,7 +7838,7 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator*=( fp64 o ) {
-    s = _mm256_mul_pd( s, _mm256_set1_pd( o ) );
+    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), vec2_mask ); // z, w: 0 o = -0 or NaN
     return *this;
   }
   inline vec2 &vec2::operator/=( const vec2 &o ) {
@@ -8010,7 +8010,7 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator*=( fp64 o ) {
-    s = _mm256_mul_pd( s, _mm256_set1_pd( o ) );
+    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), vec3_mask ); // w: 0 o = -0 or NaN
     return *this;
   }
   inline vec3 &vec3::operator/=( const vec3 &o ) {
@@ -9561,7 +9561,7 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator*=( fp64 o ) {
-    s = _mm256_mul_pd( s, _mm256_set1_pd( o ) );
+    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), vec2_mask ); // z, w: 0 o = -0 or NaN
     return *this;
   }
   inline vec2 &vec2::operator/=( const vec2 &o ) {
@@ -9732,7 +9732,7 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator*=( fp64 o ) {
-    s = _mm256_mul_pd( s, _mm256_set1_pd( o ) );
+    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), vec3_mask ); // w: 0 o = -0 or NaN
     return *this;
   }
   inline vec3 &vec3::operator/=( const vec3 &o ) {

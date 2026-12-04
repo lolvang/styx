@@ -52,7 +52,7 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator*=( fp64 o ) {
-    s = _mm256_mul_pd( s, _mm256_set1_pd( o ) );
+    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), vec3_mask ); // w: 0 o = -0 or NaN
     return *this;
   }
   inline vec3 &vec3::operator/=( const vec3 &o ) {

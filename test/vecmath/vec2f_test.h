@@ -156,7 +156,10 @@ namespace styx {
 
     // vec2f doesn't use z and w, but they must stay 0 so that explicit conversions to vec3 / vec4
     // give zeroed lanes.
-    inline bool zw_zero( const vec2f &v ) { return v.z == 0 && v.w == 0; }
+    // +0 exactly: -0 == 0, so check the sign too.
+    inline bool zw_zero( const vec2f &v ) {
+      return v.z == 0 && v.w == 0 && !std::signbit( v.z ) && !std::signbit( v.w );
+    }
 
     TEST_CASE( "vec2f_unused_lanes_stay_zero" ) {
       vec2f a( 1, -2 );
@@ -217,6 +220,20 @@ namespace styx {
       CHECK( zw_zero( c ) );
       c /= s;
       CHECK( zw_zero( c ) );
+
+      // z and w times a negative or infinite scalar are -0 or NaN: they must be cleared
+      fp32 inf = std::numeric_limits<fp32>::infinity();
+      for( fp32 t : { -s, fp32( -0.0 ), inf, -inf } ) {
+        CHECK( zw_zero( a * t ) );
+        CHECK( zw_zero( t * a ) );
+        CHECK( zw_zero( a / t ) );
+        c = a;
+        c *= t;
+        CHECK( zw_zero( c ) );
+        c = a;
+        c /= t;
+        CHECK( zw_zero( c ) );
+      }
     }
   } // namespace vec2f_test
 } // namespace styx
