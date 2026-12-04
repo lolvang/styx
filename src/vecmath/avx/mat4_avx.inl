@@ -106,11 +106,12 @@ namespace styx {
     return r;
   }
 
+  // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat4 &a, const mat4 &b ) {
-    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_OQ );
-    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_OQ );
-    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_OQ );
-    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_OQ );
+    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_UQ );
+    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_UQ );
+    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_UQ );
+    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_UQ );
     t0         = _mm256_or_pd( t0, t1 );
     t1         = _mm256_or_pd( t2, t3 );
     t3         = _mm256_or_pd( t0, t1 );
@@ -118,10 +119,10 @@ namespace styx {
   }
 
   inline bool operator!=( const mat4 &a, const mat4 &b ) {
-    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_OQ );
-    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_OQ );
-    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_OQ );
-    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_OQ );
+    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_UQ );
+    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_UQ );
+    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_UQ );
+    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_UQ );
     t0         = _mm256_or_pd( t0, t1 );
     t1         = _mm256_or_pd( t2, t3 );
     t3         = _mm256_or_pd( t0, t1 );

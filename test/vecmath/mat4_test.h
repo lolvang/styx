@@ -204,5 +204,17 @@ namespace styx {
       CHECK( inverse( P ) == transpose( P ) );
       CHECK( S * inverse( S ) == mat4( 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ) );
     }
+
+    // A NaN element makes == false and != true on every CPU level, as in the scalar code.
+    TEST_CASE( "mat4_compare_nan" ) {
+      for( uint32 r = 0; r < 4; ++r ) {
+        for( uint32 c = 0; c < 4; ++c ) {
+          mat4 a( 1 );
+          a( r, c ) = std::nan( "" );
+          CHECK_FALSE( a == a );
+          CHECK( a != a );
+        }
+      }
+    }
   } // namespace mat4_test
 } // namespace styx

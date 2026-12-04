@@ -47,8 +47,9 @@ Both run v2, v1 and the scalar level (where the check checks itself).
 ## What it showed (2026-12-04)
 
 Exact: 0 differing results at v2, v1 and the scalar level with clang and MSVC. Built at v3 the same
-check finds the avx code's two known differences: negation as `0 - x`, and `==` / `!=` on NaN lanes
-(the avx code compares ordered, so vectors with a NaN compare equal).
+check finds the avx code's known differences, such as negation as `0 - x`. It also found that the
+avx `==` / `!=` compared ordered, so vectors with a NaN compared equal; they now compare unordered,
+as here.
 
 The bench (`benchmarks/simd_paths`, single mode, ns, each level against the scalar code built for
 the same CPU):

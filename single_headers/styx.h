@@ -6493,11 +6493,12 @@ namespace styx {
     return r;
   }
 
+  // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat4 &a, const mat4 &b ) {
-    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_OQ );
-    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_OQ );
-    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_OQ );
-    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_OQ );
+    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_UQ );
+    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_UQ );
+    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_UQ );
+    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_UQ );
     t0         = _mm256_or_pd( t0, t1 );
     t1         = _mm256_or_pd( t2, t3 );
     t3         = _mm256_or_pd( t0, t1 );
@@ -6505,10 +6506,10 @@ namespace styx {
   }
 
   inline bool operator!=( const mat4 &a, const mat4 &b ) {
-    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_OQ );
-    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_OQ );
-    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_OQ );
-    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_OQ );
+    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_UQ );
+    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_UQ );
+    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_UQ );
+    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_UQ );
     t0         = _mm256_or_pd( t0, t1 );
     t1         = _mm256_or_pd( t2, t3 );
     t3         = _mm256_or_pd( t0, t1 );
@@ -7102,13 +7103,13 @@ namespace styx {
     return quat( _mm256_or_pd( vpart, rpart ) );
   }
 
-  // Comparison operators
+  // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const quat &a, const quat &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return _mm256_movemask_pd( t ) == 0;
   }
   inline bool operator!=( const quat &a, const quat &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return _mm256_movemask_pd( t ) != 0;
   }
   inline bool close( const quat &a, const quat &b ) {
@@ -7359,13 +7360,14 @@ namespace styx {
 
   inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
 
+  // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const vec2 &a, const vec2 &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return ( _mm256_movemask_pd( t ) & 3 ) == 0;
   }
 
   inline bool operator!=( const vec2 &a, const vec2 &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return ( _mm256_movemask_pd( t ) & 3 ) != 0;
   }
 
@@ -7541,13 +7543,14 @@ namespace styx {
 
   inline fp64 vec3::operator()( uint32 n ) { return a[n]; }
 
+  // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const vec3 &a, const vec3 &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return ( _mm256_movemask_pd( t ) & 7 ) == 0;
   }
 
   inline bool operator!=( const vec3 &a, const vec3 &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return ( _mm256_movemask_pd( t ) & 7 ) != 0;
   }
 
@@ -7728,13 +7731,14 @@ namespace styx {
 
   inline fp64 vec4::operator()( uint32 n ) { return a[n]; }
 
+  // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const vec4 &a, const vec4 &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return _mm256_movemask_pd( t ) == 0;
   }
 
   inline bool operator!=( const vec4 &a, const vec4 &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return _mm256_movemask_pd( t ) != 0;
   }
 

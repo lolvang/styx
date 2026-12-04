@@ -70,13 +70,14 @@ namespace styx {
 
   inline fp64 vec4::operator()( uint32 n ) { return a[n]; }
 
+  // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const vec4 &a, const vec4 &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return _mm256_movemask_pd( t ) == 0;
   }
 
   inline bool operator!=( const vec4 &a, const vec4 &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return _mm256_movemask_pd( t ) != 0;
   }
 

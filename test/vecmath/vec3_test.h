@@ -309,5 +309,25 @@ namespace styx {
         CHECK( ( r.w == 0 && !std::signbit( r.w ) ) );
       }
     }
+
+    // A NaN element makes == false and != true on every CPU level, as in the scalar code.
+    TEST_CASE( "vec3_compare_nan" ) {
+      fp64 n = std::nan( "" );
+      {
+        vec3 a( n, 2, 3 );
+        CHECK_FALSE( a == a );
+        CHECK( a != a );
+      }
+      {
+        vec3 a( 1, n, 3 );
+        CHECK_FALSE( a == a );
+        CHECK( a != a );
+      }
+      {
+        vec3 a( 1, 2, n );
+        CHECK_FALSE( a == a );
+        CHECK( a != a );
+      }
+    }
   } // namespace vec3_test
 } // namespace styx

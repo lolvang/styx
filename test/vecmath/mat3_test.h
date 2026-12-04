@@ -145,5 +145,17 @@ namespace styx {
       CHECK( X( 1 ) == vec3( 2, 4, 10 ) );
       CHECK( X( 2 ) == vec3( 21, 2, 9 ) );
     }
+
+    // A NaN element makes == false and != true on every CPU level, as in the scalar code.
+    TEST_CASE( "mat3_compare_nan" ) {
+      for( uint32 r = 0; r < 3; ++r ) {
+        for( uint32 c = 0; c < 3; ++c ) {
+          mat3 a( 1 );
+          a( r, c ) = std::nan( "" );
+          CHECK_FALSE( a == a );
+          CHECK( a != a );
+        }
+      }
+    }
   } // namespace mat3_test
 } // namespace styx

@@ -153,5 +153,30 @@ namespace styx {
       c *= b;
       CHECK( a * b == c );
     }
+
+    // A NaN element makes == false and != true on every CPU level, as in the scalar code.
+    TEST_CASE( "quat_compare_nan" ) {
+      fp64 n = std::nan( "" );
+      {
+        quat a( n, 2, 3, 4 );
+        CHECK_FALSE( a == a );
+        CHECK( a != a );
+      }
+      {
+        quat a( 1, n, 3, 4 );
+        CHECK_FALSE( a == a );
+        CHECK( a != a );
+      }
+      {
+        quat a( 1, 2, n, 4 );
+        CHECK_FALSE( a == a );
+        CHECK( a != a );
+      }
+      {
+        quat a( 1, 2, 3, n );
+        CHECK_FALSE( a == a );
+        CHECK( a != a );
+      }
+    }
   } // namespace quat_test
 } // namespace styx

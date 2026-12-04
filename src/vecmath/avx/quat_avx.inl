@@ -119,13 +119,13 @@ namespace styx {
     return quat( _mm256_or_pd( vpart, rpart ) );
   }
 
-  // Comparison operators
+  // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const quat &a, const quat &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return _mm256_movemask_pd( t ) == 0;
   }
   inline bool operator!=( const quat &a, const quat &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_OQ );
+    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return _mm256_movemask_pd( t ) != 0;
   }
   inline bool close( const quat &a, const quat &b ) {
