@@ -1,119 +1,128 @@
 // Puts the output of several simd_paths runs side by side.
 #define _CRT_SECURE_NO_WARNINGS // fopen / sscanf on MSVC
 //
-//   compare [--title <text>] <results file> [<results file> ...] [--scalar <results file>]
+//   compare [--title <text>] <level file> <scalar file> [<level file> <scalar file> ...]
 //
-// Each file holds the lines simd_paths prints (precision and mode, path, operation, ns). With
-// --scalar, the scalar paths' times come only from that file, which can be built for another CPU
-// than the SIMD paths' files. A path timed by more than one file (sse4 by the v3 and avx builds)
-// keeps the time from the first file that has it. The title is printed first (e.g. which CPU each
-// build was for).
-// For each precision and mode it prints one row per operation: the time on every path, then for
-// every SIMD path its speedup over the scalar path (scalar time / path time). A speedup near 1
-// means the hand-written SIMD gains nothing over what the compiler makes of the scalar code.
+// Each file holds what simd_paths prints: its CPU level, then one line per operation and mode
+// (precision and mode, path, operation, ns). The files come in pairs: a SIMD level's run and the
+// run of the scalar code it is compared with, usually built for the same CPU. The title is
+// printed first (e.g. which CPU each build was for), then the levels that were skipped.
+// For each precision and mode it prints one row per operation and two columns per level: the
+// time of the level's code, and its speedup over the scalar code of its pair (scalar time / level
+// time). A speedup near 1 means the hand-written SIMD gains nothing over what the compiler makes
+// of the scalar code with the same instructions. Levels whose code for a precision is the scalar
+// code (the double types below avx) have no columns for that precision.
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
 #include <vector>
 
-struct Precision {
-  std::string                                          name;
-  std::string                                          scalar_path; // "float" or "double"
-  std::vector<std::string>                             paths;       // in order of appearance
-  std::vector<std::string>                             ops;         // in order of appearance
-  std::map<std::string, std::map<std::string, double>> ns;          // ns[op][path]
+struct Times {
+  std::vector<std::string>      ops;  // in order of appearance
+  std::map<std::string, double> ns;   // ns[op]
+  std::string                   path; // the code that was timed, e.g. "sse4" or "float"
 };
 
-static Precision *find_or_add( std::vector<Precision> &all, const std::string &name ) {
-  for( size_t i = 0; i < all.size(); ++i ) {
-    if( all[i].name == name ) {
-      return &all[i];
-    }
-  }
-  Precision p;
-  p.name        = name;
-  p.scalar_path = name.substr( 0, name.find( ' ' ) ); // named after the precision: "float (batch)"
-  all.push_back( p );
-  return &all.back();
-}
+struct Run {
+  std::string                  file;
+  std::string                  level;
+  std::string                  skipped;    // why the level was not timed, or empty
+  std::vector<std::string>     precisions; // "float (batch)" ..., in order of appearance
+  std::map<std::string, Times> times;      // times[precision]
+};
 
-static void add_unique( std::vector<std::string> &list, const std::string &s ) {
-  for( size_t i = 0; i < list.size(); ++i ) {
-    if( list[i] == s ) {
-      return;
-    }
-  }
-  list.push_back( s );
-}
-
-// scalar_file: 1 = the --scalar file (scalar paths only), 0 = a SIMD paths' file (scalar paths
-// skipped), -1 = no --scalar file given (everything kept).
-static bool read_file( const char *file, int scalar_file, std::vector<Precision> &all ) {
+static bool read_run( const char *file, Run &run ) {
   FILE *f = fopen( file, "r" );
   if( !f ) {
     fprintf( stderr, "can't open %s\n", file );
     return false;
   }
+  run.file = file;
   char line[256];
   while( fgets( line, sizeof( line ), f ) ) {
+    line[strcspn( line, "\r\n" )] = 0;
+    if( strncmp( line, "level\t", 6 ) == 0 ) {
+      const char *rest = line + 6;
+      const char *tab  = strchr( rest, '\t' );
+      run.level        = tab ? std::string( rest, tab ) : std::string( rest );
+      run.skipped      = tab ? std::string( tab + 1 ) : std::string();
+      continue;
+    }
     char   precision[32], path[32], op[64];
     double ns = 0;
     if( sscanf( line, "%31[^\t]\t%31[^\t]\t%63[^\t]\t%lf", precision, path, op, &ns ) != 4 ) {
       continue;
     }
-    Precision *p         = find_or_add( all, precision );
-    bool       is_scalar = p->scalar_path == path;
-    if( ( scalar_file == 1 && !is_scalar ) || ( scalar_file == 0 && is_scalar ) ) {
-      continue;
+    if( run.times.count( precision ) == 0 ) {
+      run.precisions.push_back( precision );
     }
-    add_unique( p->paths, path );
-    add_unique( p->ops, op );
-    if( p->ns[op].count( path ) == 0 ) {
-      p->ns[op][path] = ns;
+    Times &t = run.times[precision];
+    t.path   = path;
+    if( t.ns.count( op ) == 0 ) {
+      t.ops.push_back( op );
     }
+    t.ns[op] = ns;
   }
   fclose( f );
+  if( run.level.empty() ) {
+    fprintf( stderr, "%s has no level line (not simd_paths output?)\n", file );
+    return false;
+  }
   return true;
 }
 
-static void print_precision( const Precision &p ) {
-  std::vector<std::string> simd;
-  for( size_t i = 0; i < p.paths.size(); ++i ) {
-    if( p.paths[i] != p.scalar_path ) {
-      simd.push_back( p.paths[i] );
+struct Pair {
+  Run simd;
+  Run scalar;
+};
+
+// The scalar code's path is named after the precision: "float (batch)" -> "float".
+static std::string scalar_path( const std::string &precision ) {
+  return precision.substr( 0, precision.find( ' ' ) );
+}
+
+static void print_precision( const std::string &precision, const std::vector<Pair> &pairs ) {
+  std::vector<const Pair *> cols;
+  for( size_t i = 0; i < pairs.size(); ++i ) {
+    std::map<std::string, Times>::const_iterator t = pairs[i].simd.times.find( precision );
+    if( t != pairs[i].simd.times.end() && t->second.path != scalar_path( precision ) ) {
+      cols.push_back( &pairs[i] );
     }
   }
-  printf( "\n%s, ns per operation", p.name.c_str() );
-  if( !simd.empty() ) {
-    printf( " and speedup over %s", p.scalar_path.c_str() );
+  if( cols.empty() ) {
+    return;
   }
-  printf( "\n%-18s", "operation" );
-  for( size_t i = 0; i < p.paths.size(); ++i ) {
-    printf( "%9s", p.paths[i].c_str() );
-  }
-  for( size_t i = 0; i < simd.size(); ++i ) {
-    printf( "%9s", ( simd[i] + " x" ).c_str() );
+  printf(
+    "\n%s: ns per operation of each level's code and its speedup over scalar code\n",
+    precision.c_str()
+  );
+  printf( "%-18s", "operation" );
+  for( size_t c = 0; c < cols.size(); ++c ) {
+    std::string label = cols[c]->simd.level + ":" + cols[c]->simd.times.at( precision ).path;
+    printf( "%10s%7s", label.c_str(), "x" );
   }
   printf( "\n" );
-  for( size_t o = 0; o < p.ops.size(); ++o ) {
-    const std::map<std::string, double> &row = p.ns.at( p.ops[o] );
-    printf( "%-18s", p.ops[o].c_str() );
-    for( size_t i = 0; i < p.paths.size(); ++i ) {
-      std::map<std::string, double>::const_iterator t = row.find( p.paths[i] );
-      if( t == row.end() ) {
-        printf( "%9s", "-" );
-      } else {
-        printf( "%9.2f", t->second );
+  const std::vector<std::string> &ops = cols[0]->simd.times.at( precision ).ops;
+  for( size_t o = 0; o < ops.size(); ++o ) {
+    printf( "%-18s", ops[o].c_str() );
+    for( size_t c = 0; c < cols.size(); ++c ) {
+      const Times                                  &simd = cols[c]->simd.times.at( precision );
+      std::map<std::string, double>::const_iterator t    = simd.ns.find( ops[o] );
+      double                                        sc   = -1;
+      std::map<std::string, Times>::const_iterator  st   = cols[c]->scalar.times.find( precision );
+      if( st != cols[c]->scalar.times.end() ) {
+        std::map<std::string, double>::const_iterator s = st->second.ns.find( ops[o] );
+        if( s != st->second.ns.end() ) {
+          sc = s->second;
+        }
       }
-    }
-    std::map<std::string, double>::const_iterator scalar = row.find( p.scalar_path );
-    for( size_t i = 0; i < simd.size(); ++i ) {
-      std::map<std::string, double>::const_iterator t = row.find( simd[i] );
-      if( scalar == row.end() || t == row.end() || t->second <= 0 ) {
-        printf( "%9s", "-" );
+      if( t == simd.ns.end() ) {
+        printf( "%10s%7s", "-", "-" );
+      } else if( sc < 0 || t->second <= 0 ) {
+        printf( "%10.2f%7s", t->second, "-" );
       } else {
-        printf( "%9.2f", scalar->second / t->second );
+        printf( "%10.2f%7.2f", t->second, sc / t->second );
       }
     }
     printf( "\n" );
@@ -121,39 +130,47 @@ static void print_precision( const Precision &p ) {
 }
 
 int main( int argc, char **argv ) {
-  const char               *title  = 0;
-  const char               *scalar = 0;
+  const char               *title = 0;
   std::vector<const char *> files;
   for( int i = 1; i < argc; ++i ) {
     if( strcmp( argv[i], "--title" ) == 0 && i + 1 < argc ) {
       title = argv[++i];
-    } else if( strcmp( argv[i], "--scalar" ) == 0 && i + 1 < argc ) {
-      scalar = argv[++i];
     } else {
       files.push_back( argv[i] );
     }
   }
-  if( files.empty() && !scalar ) {
+  if( files.empty() || files.size() % 2 != 0 ) {
     fprintf(
-      stderr, "usage: compare [--title <text>] <results file> [<results file> ...] "
-              "[--scalar <results file>]\n"
+      stderr, "usage: compare [--title <text>] <level file> <scalar file> "
+              "[<level file> <scalar file> ...]\n"
     );
     return 2;
   }
   if( title ) {
     printf( "%s\n", title );
   }
-  std::vector<Precision> all;
-  if( scalar && !read_file( scalar, 1, all ) ) {
-    return 1;
-  }
-  for( size_t i = 0; i < files.size(); ++i ) {
-    if( !read_file( files[i], scalar ? 0 : -1, all ) ) {
+  std::vector<Pair> pairs;
+  for( size_t i = 0; i < files.size(); i += 2 ) {
+    Pair p;
+    if( !read_run( files[i], p.simd ) || !read_run( files[i + 1], p.scalar ) ) {
       return 1;
     }
+    if( !p.simd.skipped.empty() ) {
+      printf( "%s: %s\n", p.simd.level.c_str(), p.simd.skipped.c_str() );
+      continue;
+    }
+    if( !p.scalar.skipped.empty() ) {
+      printf( "%s: its scalar build was %s\n", p.simd.level.c_str(), p.scalar.skipped.c_str() );
+      continue;
+    }
+    pairs.push_back( p );
   }
-  for( size_t i = 0; i < all.size(); ++i ) {
-    print_precision( all[i] );
+  if( pairs.empty() ) {
+    return 0;
+  }
+  // Precisions and modes in the order the first level printed them.
+  for( size_t i = 0; i < pairs[0].simd.precisions.size(); ++i ) {
+    print_precision( pairs[0].simd.precisions[i], pairs );
   }
   return 0;
 }

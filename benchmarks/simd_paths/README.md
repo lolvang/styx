@@ -1,27 +1,24 @@
 # Benchmark: SIMD paths
 
-`simd_paths.cpp` times styx's operations on every SIMD path and `compare.cpp` puts the runs side
-by side, so you can see where a hand-written SIMD version is
-faster than the scalar one and where it isn't. It covers vectors, quaternions and matrices, in
+`simd_paths.cpp` times styx's operations on every CPU level and `compare.cpp` puts the runs side
+by side, so you can see where a hand-written SIMD version is faster than the scalar one and where
+it isn't. It covers vectors, quaternions and matrices, in
 both precisions. Arithmetic, `dot`, `cross`, `len`, `norm` and `clamp` are timed, plus for matrices
 `a*b`, `m*v`, `v*m`, `transpose`, `determinant` and `inverse`.
 
 One build covers one CPU level (see `src/vecmath/vecmath.h`), so one float path and one double
-path. Four release builds cover all six: `v3` (`sse4` + `avx2`), `avx` (`sse4` again + `avx`),
-`v1` (`sse2`; its double types use the scalar code, whose times are not kept) and `scalar`
-(`float` + `double`). A path timed twice keeps its first time (`sse4` from `v3`). The SIMD levels'
-builds and the scalar build each take their own CPU, i.e. the instructions the compiler may use:
+path. By default every SIMD level (`v1`, `v2`, `avx`, `v3`, `v4`) is built for the oldest CPU it
+runs on, next to a build of the scalar code (`VECMATH_SCALAR`) for the same CPU. Each such pair
+is fair: the compiler gets the same instructions for the scalar code as the level's code may use,
+so the pair shows whether the hand-written version beats what the compiler makes of the scalar
+code. The CPUs can also be chosen, e.g. scalar code built for AVX-512 against every level, to see
+what the compiler gains from wider vectors.
 
-- the same CPU for both compares the implementations with equal tools. Built for a path's own
-  CPU (e.g. x86-64-v2 for `sse4`), this shows whether the hand-written version beats what the
-  compiler makes of the scalar code with the same instructions;
-- a newer CPU for the scalar build shows what the compiler gains from wider vectors, e.g. scalar
-  code built for AVX-512 against the `sse4` path, which never uses more than SSE4.
-
-`compare` then prints which CPUs were used and one table per precision and mode.
-Each table shows the time on every path in ns per operation. It also shows each SIMD path's
-speedup over the scalar path (scalar time / SIMD time): above 1 the SIMD version is faster, around
-1 or below it gains nothing.
+`compare` then prints which CPUs were used, the levels left out, and one table per precision and
+mode. Each table has two columns per level: the time of the level's code in ns per operation
+(headed with the level and its code, e.g. `v3:sse4`), and its speedup over the scalar code of
+its pair (scalar time / level time): above 1 the SIMD version is faster, around 1 or below it
+gains nothing. The double types have SIMD code from `avx` up, so their tables start there.
 
 Every operation is timed in two modes:
 
@@ -47,38 +44,40 @@ How the work is kept from being optimised away is described at the top of `simd_
 Zig (clang), from the repo root:
 
 ```sh
-zig build bench-simd-paths                  # everything for this machine's CPU, run, compare
-zig build bench-simd-paths -Dbench-cpu=x86_64_v2   # SIMD paths and scalar code for x86-64-v2
-zig build bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # SIMD paths native, scalar AVX-512
+zig build bench-simd-paths                  # fair pairs: each level and scalar for its oldest CPU
+zig build bench-simd-paths -Dbench-cpu=native     # every level and the scalar code for this CPU
+zig build bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # every level against scalar AVX-512
 zig build bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
 zig build bench-simd-paths -Dfast-norm      # with VECMATH_FAST_NORM
 ```
 
-`-Dbench-cpu` is the CPU for the SIMD levels' builds, `-Dbench-scalar-cpu` the one for the scalar
-build; each takes `native`, `baseline` or a zig CPU name (`x86_64_v2`, `sandybridge`,
-`x86_64_v3`, `x86_64_v4`, `znver5`, ...; `zig targets` lists them). `-Dbench-cpu` defaults to the
-target CPU (`-Dcpu`, default native), `-Dbench-scalar-cpu` to `-Dbench-cpu`. Paths that need
-instructions `-Dbench-cpu` lacks are left out and named at the top of the output (e.g. `avx2` and
-`avx` for `x86_64_v2`, where `v2` times `sse4` instead of `v3`). The CPUs must run on this machine.
+`-Dbench-cpu` is the CPU for every level's build (default: each level's oldest CPU),
+`-Dbench-scalar-cpu` the one for the scalar builds (default: the CPU of the level each is paired
+with); each takes `native`, `baseline` or a zig CPU name (`x86_64_v2`, `sandybridge`, `x86_64_v3`,
+`x86_64_v4`, `znver5`, ...; `zig targets` lists them). Levels that need instructions `-Dbench-cpu`
+or this machine lack are left out and named at the top of the output (e.g. `avx`, `v3` and `v4`
+for `x86_64_v2`). A CPU named for the scalar builds must run on this machine.
 
-MSVC, from a Developer Command Prompt (x64). The first argument is the instruction set for the
-SIMD levels' builds, the second the one for the scalar build: `SSE2` (no `-arch` switch), `AVX`,
-`AVX2` or `AVX512`. The first defaults to `AVX2`, the second to the first. MSVC compiles every
-level for any of them.
+MSVC, from a Developer Command Prompt (x64). Without arguments it builds the fair pairs: each
+level with the `-arch` switch of its oldest CPU (`v1` and `v2`: none, `avx`: `AVX`, `v3`: `AVX2`,
+`v4`: `AVX512`) next to scalar code with the same switch. The optional first argument builds every
+level with one instruction set instead, the second the scalar code (default: the first): `SSE2`
+(no `-arch` switch), `AVX`, `AVX2` or `AVX512`. MSVC compiles every level for any of them; a
+level this CPU lacks is skipped when it runs.
 
 ```bat
 benchmarks\simd_paths\build_msvc.bat
-benchmarks\simd_paths\build_msvc.bat SSE2 SSE2
-benchmarks\simd_paths\build_msvc.bat AVX2 AVX512 FAST_TRIG
+benchmarks\simd_paths\build_msvc.bat FAST_TRIG
+benchmarks\simd_paths\build_msvc.bat AVX2 AVX512
 benchmarks\simd_paths\build_msvc.bat SSE2 SSE2 FAST_NORM
 ```
 
-The MSVC script writes its programs and the raw results (`V3.txt` and so on) to
-`build\bench\simd_paths`. A run takes about 10 seconds.
+The MSVC script writes its programs and the raw results (`V3-AVX2.txt`, `SCALAR-AVX2.txt` and so
+on) to `build\bench\simd_paths`. A run takes about 30 seconds.
 
 ## Reading the asm
 
-The MSVC script also writes an asm listing per build (`bench-V3.asm` and so on), with the
+The MSVC script also writes an asm listing per build (`bench-V3-AVX2.asm` and so on), with the
 source lines as comments. To find an operation, search it for its `BENCH(` line, e.g.
 `BENCH( "mat4 inverse"`. The listings add about 3% to the build time.
 

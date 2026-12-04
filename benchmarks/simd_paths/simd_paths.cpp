@@ -2,10 +2,11 @@
 //
 // One build covers one CPU level (VECMATH_V3, VECMATH_AVX, ...; see src/vecmath/vecmath.h), so
 // one path for the float types (sse4, sse2 or the scalar float code) and one for the double types
-// (avx2, avx or the scalar double code). The build scripts build the v3, avx, v1 and scalar
-// levels, which together cover all six paths, and compare.cpp puts the results side by side. The
-// SIMD levels' builds and the scalar build each get their own CPU (instruction set), so a path can
-// be compared with scalar code built for the same CPU or for any other.
+// (avx2, avx or the scalar double code). The build scripts build every SIMD level, each for the
+// oldest CPU it runs on, and next to each a scalar build (VECMATH_SCALAR) for the same CPU, so
+// each level is compared with what the compiler makes of the scalar code with the same
+// instructions. compare.cpp puts the pairs side by side. The CPUs can also be chosen (see the
+// build scripts), e.g. every level and the scalar code for this machine's CPU.
 //
 // Each operation runs over n inputs, as many as fit with its results in L1_BYTES (so the time is
 // the operation's, not the cache's: large types such as mat4 double would otherwise wait on L2),
@@ -31,8 +32,10 @@
 // pointers live in the lambda object, which the stores to the (escaped) output could alias as far
 // as MSVC knows, so it reloaded them for every element of SIMD types.
 //
-// Output, one line per operation and mode:
+// Output: first the level, then one line per operation and mode:
+//   level <tab> v3
 //   precision (mode) <tab> path <tab> operation <tab> ns per operation
+// A build for a level this CPU lacks prints only "level <tab> v4 <tab> skipped: <reason>".
 #include "../../src/styx.h"
 
 // The paths the level uses; the scalar ones are named after their type.
@@ -49,6 +52,20 @@
 #define DOUBLE_PATH "avx"
 #else
 #define DOUBLE_PATH "double"
+#endif
+
+#if defined( VECMATH_V4 )
+#define LEVEL "v4"
+#elif defined( VECMATH_V3 )
+#define LEVEL "v3"
+#elif defined( VECMATH_AVX )
+#define LEVEL "avx"
+#elif defined( VECMATH_V2 )
+#define LEVEL "v2"
+#elif defined( VECMATH_V1 )
+#define LEVEL "v1"
+#else
+#define LEVEL "scalar"
 #endif
 
 #include <chrono>
@@ -319,7 +336,44 @@ void bench_precision( const char *precision, const char *path ) {
   BENCH( "mat4 inverse", M4, inverse( m4a[i] ), sizeof( M4 ) );
 }
 
+// The instruction sets the level uses that this CPU lacks, or 0 when it has them all.
+static const char *missing_instructions() {
+  cpuinfo d;
+#if defined( VECMATH_HAS_SSE2 )
+  if( !d.SSE2 ) {
+    return "SSE2";
+  }
+#endif
+#if defined( VECMATH_HAS_SSE4 )
+  if( !d.SSE3 || !d.SSSE3 || !d.SSE41 || !d.SSE42 ) {
+    return "SSE4.2";
+  }
+#endif
+#if defined( VECMATH_HAS_AVX )
+  if( !d.AVX ) {
+    return "AVX";
+  }
+#endif
+#if defined( VECMATH_HAS_AVX2 )
+  if( !d.AVX2 || !d.FMA3 ) {
+    return "AVX2 / FMA";
+  }
+#endif
+#if defined( VECMATH_HAS_AVX512 )
+  if( !d.AVX512F || !d.AVX512BW || !d.AVX512CD || !d.AVX512DQ || !d.AVX512VL ) {
+    return "AVX-512";
+  }
+#endif
+  return 0;
+}
+
 int main() {
+  const char *missing = missing_instructions();
+  if( missing ) {
+    printf( "level\t%s\tskipped: this CPU lacks %s\n", LEVEL, missing );
+    return 0;
+  }
+  printf( "level\t%s\n", LEVEL );
   bench_precision<fp32, vec2f, vec3f, vec4f, quatf, mat2f, mat3f, mat4f>( "float", FLOAT_PATH );
   bench_precision<fp64, vec2, vec3, vec4, quat, mat2, mat3, mat4>( "double", DOUBLE_PATH );
   return g_checksum == 0xffffffffu ? 1 : 0; // uses the checksum; practically always 0

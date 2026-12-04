@@ -183,79 +183,80 @@ pub fn build(b: *std.Build) void {
   // zig build bench: every benchmark in benchmarks/. Each also has its own step.
   const bench_step = b.step("bench", "Run every benchmark in benchmarks/");
 
-  // zig build bench-simd-paths: every SIMD code path, timed in release builds, then compared.
-  // Each build times the float types' code and the double types' code of one CPU level: v3
-  // (sse4, avx2; v2 when the CPU has no AVX2), avx (sse4 again, avx) and v1 (sse2; the double
-  // types' code is scalar there) for the library CPU (-Dbench-cpu), and scalar for the scalar
-  // CPU (-Dbench-scalar-cpu), so any path can be compared with scalar code built for any CPU,
-  // e.g. sse4 against scalar code that may only use SSE4 too. compare keeps the first time of a
-  // path (sse4 from v3) and takes the scalar times only from the scalar build. -Dbench-cpu
-  // defaults to the target CPU (-Dcpu, default native), -Dbench-scalar-cpu to -Dbench-cpu. Paths
-  // whose instructions the library CPU lacks (e.g. avx2 on x86_64_v2) are left out and named in
-  // the title. A build for a CPU this machine doesn't have fails when it runs. The runs go one
-  // after another so they don't compete for the CPU, and always run again (no cached results).
-  const simd_paths_step = b.step("bench-simd-paths", "Benchmark every SIMD path (release builds) and compare them");
-  const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths: CPU for the SIMD levels' builds, e.g. x86_64_v2 (default: the target CPU)");
-  const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths: CPU for the scalar build (default: -Dbench-cpu)");
-  const lib_target = benchTarget(b, target, bench_cpu);
-  const scalar_target = benchTarget(b, target, bench_scalar_cpu orelse bench_cpu);
+  // zig build bench-simd-paths: every SIMD level's code timed against scalar code, in release
+  // builds, then compared. By default each level (v1, v2, avx, v3, v4) is built for the oldest
+  // CPU it runs on, next to a scalar build (VECMATH_SCALAR) for the same CPU: the fair pair, where
+  // the compiler has the same instructions for the scalar code as the level's code uses.
+  // -Dbench-cpu builds every level for that CPU instead (levels it lacks are left out), and
+  // -Dbench-scalar-cpu builds the scalar code for that CPU (default: the level's CPU), e.g. native
+  // to see what the compiler gains with AVX-512. Levels this machine can't run are left out and
+  // named at the top of the output. The runs go one after another so they don't compete for the
+  // CPU, and always run again (no cached results).
+  const simd_paths_step = b.step("bench-simd-paths", "Benchmark every SIMD level against scalar code (release builds) and compare them");
+  const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU)");
+  const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths: CPU for the scalar builds (default: the CPU of the level they are compared with)");
+  const host_cpu = b.graph.host.result.cpu;
   const compare = b.addRunArtifact(addProgram(b, "bench-compare", target, "benchmarks/simd_paths/compare.cpp", &.{}));
   compare.has_side_effects = true;
-  const lib_cpu = lib_target.result.cpu;
-  var bench_levels = std.ArrayList(Level).empty;
   var skipped = std.ArrayList(u8).empty;
-  if (cpuHasLevel(lib_cpu, .v3)) {
-    bench_levels.append(b.allocator, .v3) catch @panic("OOM");
-  } else {
-    skipped.appendSlice(b.allocator, " avx2") catch @panic("OOM");
-    if (cpuHasLevel(lib_cpu, .v2)) {
-      bench_levels.append(b.allocator, .v2) catch @panic("OOM");
-    } else {
-      skipped.appendSlice(b.allocator, " sse4") catch @panic("OOM");
+  var bench_macros = std.ArrayList([]const u8).empty;
+  if (fast_trig) {
+    bench_macros.append(b.allocator, "VECMATH_FAST_TRIG") catch @panic("OOM");
+  }
+  if (fast_norm) {
+    bench_macros.append(b.allocator, "VECMATH_FAST_NORM") catch @panic("OOM");
+  }
+  // One build and run per (level, CPU); a scalar build shared by several levels runs once.
+  var outputs = std.StringHashMap(std.Build.LazyPath).init(b.allocator);
+  var previous: ?*std.Build.Step = null;
+  const BenchRun = struct {
+    fn get(
+      bb: *std.Build,
+      outs: *std.StringHashMap(std.Build.LazyPath),
+      prev: *?*std.Build.Step,
+      l: Level,
+      t: std.Build.ResolvedTarget,
+      extra: []const []const u8,
+    ) std.Build.LazyPath {
+      const name = bb.fmt("bench-{s}-{s}", .{ @tagName(l), t.result.cpu.model.name });
+      if (outs.get(name)) |out| {
+        return out;
+      }
+      var macros = std.ArrayList([]const u8).empty;
+      macros.append(bb.allocator, levelMacro(l)) catch @panic("OOM");
+      macros.appendSlice(bb.allocator, extra) catch @panic("OOM");
+      const run = bb.addRunArtifact(addProgram(bb, name, t, "benchmarks/simd_paths/simd_paths.cpp", macros.items));
+      run.has_side_effects = true;
+      if (prev.*) |p| {
+        run.step.dependOn(p);
+      }
+      prev.* = &run.step;
+      const out = run.captureStdOut(.{ .basename = bb.fmt("{s}.txt", .{name}) });
+      outs.put(name, out) catch @panic("OOM");
+      return out;
     }
+  };
+  for ([_]Level{ .v1, .v2, .avx, .v3, .v4 }) |l| {
+    const level_target = if (bench_cpu != null) benchTarget(b, target, bench_cpu) else minCpuTarget(b, target, l);
+    if (!cpuHasLevel(level_target.result.cpu, l)) {
+      skipped.appendSlice(b.allocator, b.fmt(" {s} (-Dbench-cpu lacks its instructions)", .{@tagName(l)})) catch @panic("OOM");
+      continue;
+    }
+    if (!cpuHasLevel(host_cpu, l)) {
+      skipped.appendSlice(b.allocator, b.fmt(" {s} (this machine lacks its instructions)", .{@tagName(l)})) catch @panic("OOM");
+      continue;
+    }
+    const scalar_target = if (bench_scalar_cpu != null) benchTarget(b, target, bench_scalar_cpu) else level_target;
+    compare.addFileArg(BenchRun.get(b, &outputs, &previous, l, level_target, bench_macros.items));
+    compare.addFileArg(BenchRun.get(b, &outputs, &previous, .scalar, scalar_target, bench_macros.items));
   }
-  if (cpuHasLevel(lib_cpu, .avx)) {
-    bench_levels.append(b.allocator, .avx) catch @panic("OOM");
-  } else {
-    skipped.appendSlice(b.allocator, " avx") catch @panic("OOM");
-  }
-  bench_levels.append(b.allocator, .v1) catch @panic("OOM");
   compare.addArg("--title");
   compare.addArg(b.fmt("SIMD levels built for {s}, scalar code built for {s}{s}{s}", .{
-    lib_cpu.model.name,
-    scalar_target.result.cpu.model.name,
-    if (skipped.items.len > 0) "; left out (CPU lacks their instructions):" else "",
+    bench_cpu orelse "each level's oldest CPU",
+    bench_scalar_cpu orelse "the same CPU as the level",
+    if (skipped.items.len > 0) "; left out:" else "",
     skipped.items,
   }));
-  const BenchBuild = struct { level: Level, target: std.Build.ResolvedTarget };
-  var bench_builds = std.ArrayList(BenchBuild).empty;
-  for (bench_levels.items) |l| {
-    bench_builds.append(b.allocator, .{ .level = l, .target = lib_target }) catch @panic("OOM");
-  }
-  bench_builds.append(b.allocator, .{ .level = .scalar, .target = scalar_target }) catch @panic("OOM");
-  var previous: ?*std.Build.Step = null;
-  for (bench_builds.items) |c| {
-    var macros = std.ArrayList([]const u8).empty;
-    macros.append(b.allocator, levelMacro(c.level)) catch @panic("OOM");
-    if (fast_trig) {
-      macros.append(b.allocator, "VECMATH_FAST_TRIG") catch @panic("OOM");
-    }
-    if (fast_norm) {
-      macros.append(b.allocator, "VECMATH_FAST_NORM") catch @panic("OOM");
-    }
-    const name = b.fmt("bench-{s}", .{@tagName(c.level)});
-    const exe = addProgram(b, name, c.target, "benchmarks/simd_paths/simd_paths.cpp", macros.items);
-    const run = b.addRunArtifact(exe);
-    run.has_side_effects = true;
-    if (previous) |p| {
-      run.step.dependOn(p);
-    }
-    previous = &run.step;
-    if (c.level == .scalar) {
-      compare.addArg("--scalar");
-    }
-    compare.addFileArg(run.captureStdOut(.{ .basename = b.fmt("{s}.txt", .{name}) }));
-  }
   simd_paths_step.dependOn(&compare.step);
   bench_step.dependOn(simd_paths_step);
 

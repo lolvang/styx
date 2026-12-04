@@ -7,7 +7,7 @@ benchmark measures and how to read its results.
 
 | Folder | Measures | Zig (clang) | MSVC |
 |---|---|---|---|
-| [`simd_paths/`](simd_paths/README.md) | every operation on every SIMD path, side by side | `zig build bench-simd-paths` | `benchmarks\simd_paths\build_msvc.bat` |
+| [`simd_paths/`](simd_paths/README.md) | every operation on every CPU level against scalar code for the same CPU | `zig build bench-simd-paths` | `benchmarks\simd_paths\build_msvc.bat` |
 
 `zig build bench` runs every benchmark. Run the MSVC scripts from a Developer Command Prompt (x64);
 they write to `build\bench\<folder>`.

@@ -1,12 +1,14 @@
 @echo off
-rem Benchmarks every SIMD path with MSVC (release) and prints the comparison; see simd_paths.cpp.
-rem Run from a Developer Command Prompt (cl on PATH), from any folder:
+rem Benchmarks every SIMD level against scalar code with MSVC (release) and prints the comparison;
+rem see simd_paths.cpp. Run from a Developer Command Prompt (cl on PATH), from any folder:
 rem   benchmarks\simd_paths\build_msvc.bat [LIB_ARCH [SCALAR_ARCH]] [FAST_TRIG] [FAST_NORM]
-rem LIB_ARCH is the instruction set the SIMD paths' builds may use, SCALAR_ARCH the one for the
-rem scalar build: SSE2 (no -arch switch), AVX, AVX2 or AVX512; both default to AVX2. MSVC compiles
-rem every level for any -arch. The V3, AVX, V1 and SCALAR level builds cover all six paths (sse4
-rem comes from V3). Output goes to build\bench\simd_paths, with an asm listing per build
-rem (bench-<level>.asm; search it for the BENCH source line).
+rem Without an arch, each level is built with the -arch switch of the oldest CPU it runs on (v1
+rem and v2: none, avx: AVX, v3: AVX2, v4: AVX512), next to a scalar build with the same switch:
+rem the fair pair. LIB_ARCH builds every level with one switch instead, SCALAR_ARCH (default
+rem LIB_ARCH) the scalar code: SSE2 (no -arch switch), AVX, AVX2 or AVX512. MSVC compiles every
+rem level for any -arch. A level this CPU lacks is skipped when it runs. Output goes to
+rem build\bench\simd_paths, with an asm listing per build (bench-<level>-<arch>.asm; search it for
+rem the BENCH source line).
 setlocal
 set here=%~dp0
 set root=%here%..\..
@@ -28,33 +30,60 @@ if /i "%~1"=="FAST_TRIG" (
 shift
 goto args
 :args_done
-if not defined lib_arch set lib_arch=AVX2
-if not defined scalar_arch set scalar_arch=%lib_arch%
-call :arch_flag %lib_arch% lib_flag || goto fail
-call :arch_flag %scalar_arch% scalar_flag || goto fail
+if defined lib_arch if not defined scalar_arch set scalar_arch=%lib_arch%
 if not exist "%out%" mkdir "%out%"
 pushd "%out%"
 cl %flags% "%here%compare.cpp" -Fe:compare.exe || goto fail
-call :bench V3 "%lib_flag%" || goto fail
-call :bench AVX "%lib_flag%" || goto fail
-call :bench V1 "%lib_flag%" || goto fail
-call :bench SCALAR "%scalar_flag%" || goto fail
-"%out%\compare.exe" --title "SIMD levels built for %lib_arch%, scalar code built for %scalar_arch%" "%out%\V3.txt" "%out%\AVX.txt" "%out%\V1.txt" --scalar "%out%\SCALAR.txt"
+if defined lib_arch goto chosen_arch
+
+rem Fair pairs: each level and its scalar code with the level's own -arch switch.
+call :bench V1 SSE2 || goto fail
+call :bench V2 SSE2 || goto fail
+call :bench AVX AVX || goto fail
+call :bench V3 AVX2 || goto fail
+call :bench V4 AVX512 || goto fail
+call :bench SCALAR SSE2 || goto fail
+call :bench SCALAR AVX || goto fail
+call :bench SCALAR AVX2 || goto fail
+call :bench SCALAR AVX512 || goto fail
+"%out%\compare.exe" --title "SIMD levels built with each level's own -arch switch, scalar code with the same switch" ^
+  "%out%\V1-SSE2.txt" "%out%\SCALAR-SSE2.txt" "%out%\V2-SSE2.txt" "%out%\SCALAR-SSE2.txt" ^
+  "%out%\AVX-AVX.txt" "%out%\SCALAR-AVX.txt" "%out%\V3-AVX2.txt" "%out%\SCALAR-AVX2.txt" ^
+  "%out%\V4-AVX512.txt" "%out%\SCALAR-AVX512.txt"
 popd
 exit /b 0
 
-rem :arch_flag <arch> <variable>: sets the variable to the -arch switch for the arch name.
-:arch_flag
-if /i "%1"=="SSE2" set %2=& exit /b 0
-if /i "%1"=="AVX" set %2=-arch:AVX& exit /b 0
-if /i "%1"=="AVX2" set %2=-arch:AVX2& exit /b 0
-if /i "%1"=="AVX512" set %2=-arch:AVX512& exit /b 0
-echo unknown arch %1: use SSE2, AVX, AVX2 or AVX512
-exit /b 1
+:chosen_arch
+call :bench V1 %lib_arch% || goto fail
+call :bench V2 %lib_arch% || goto fail
+call :bench AVX %lib_arch% || goto fail
+call :bench V3 %lib_arch% || goto fail
+call :bench V4 %lib_arch% || goto fail
+call :bench SCALAR %scalar_arch% || goto fail
+set s="%out%\SCALAR-%scalar_arch%.txt"
+"%out%\compare.exe" --title "SIMD levels built for %lib_arch%, scalar code built for %scalar_arch%" ^
+  "%out%\V1-%lib_arch%.txt" %s% "%out%\V2-%lib_arch%.txt" %s% "%out%\AVX-%lib_arch%.txt" %s% ^
+  "%out%\V3-%lib_arch%.txt" %s% "%out%\V4-%lib_arch%.txt" %s%
+popd
+exit /b 0
 
+rem :bench <level> <arch>: builds and runs simd_paths for the level with the arch's -arch switch.
 :bench
-cl %flags% %~2 -DVECMATH_%1 "%here%simd_paths.cpp" -Fe:bench-%1.exe -Fo:bench-%1.obj -FAs -Fabench-%1.asm || exit /b 1
-"%out%\bench-%1.exe" > "%out%\%1.txt" || exit /b 1
+set arch_flag=
+if /i "%2"=="SSE2" (
+  set arch_flag=
+) else if /i "%2"=="AVX" (
+  set arch_flag=-arch:AVX
+) else if /i "%2"=="AVX2" (
+  set arch_flag=-arch:AVX2
+) else if /i "%2"=="AVX512" (
+  set arch_flag=-arch:AVX512
+) else (
+  echo unknown arch %2: use SSE2, AVX, AVX2 or AVX512
+  exit /b 1
+)
+cl %flags% %arch_flag% -DVECMATH_%1 "%here%simd_paths.cpp" -Fe:bench-%1-%2.exe -Fo:bench-%1-%2.obj -FAs -Fabench-%1-%2.asm || exit /b 1
+"%out%\bench-%1-%2.exe" > "%out%\%1-%2.txt" || exit /b 1
 exit /b 0
 
 :fail
