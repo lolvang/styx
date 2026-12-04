@@ -8072,12 +8072,14 @@ namespace styx {
     return vec3( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec3_mask ), v.s ) );
   }
 
+  // ( p0 + p1 ) + p2 on the 128-bit halves, the scalar version's order. Two 256-bit hadds after
+  // a cross-lane permute (as in vec4's dot) took 0.73 ns, the scalar code 0.56.
   inline fp64 dot( const vec3 &a, const vec3 &b ) {
-    __m256d ab = _mm256_mul_pd( a.s, b.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
+    __m256d p  = _mm256_mul_pd( a.s, b.s );                   // [ p0 p1 p2 0 ]
+    __m128d lo = _mm256_castpd256_pd128( p );                 // [ p0 p1 ]
+    __m128d hi = _mm256_extractf128_pd( p, 1 );               // [ p2 0 ]
+    __m128d s  = _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ); // [ p0+p1 .. ]
+    return _mm_cvtsd_f64( _mm_add_sd( s, hi ) );              // ( p0+p1 ) + p2
   }
 
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
@@ -8097,13 +8099,7 @@ namespace styx {
     return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( t ) ) );
   }
 
-  inline fp64 len_sqr( const vec3 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
-  }
+  inline fp64 len_sqr( const vec3 &a ) { return dot( a, a ); }
 
   inline vec3 norm( const vec3 &a ) {
     __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
@@ -9817,12 +9813,14 @@ namespace styx {
     return vec3( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( o ), vec3_mask ), v.s ) );
   }
 
+  // ( p0 + p1 ) + p2 on the 128-bit halves, the scalar version's order. Two 256-bit hadds after
+  // a cross-lane permute (as in vec4's dot) took 0.73 ns, the scalar code 0.56.
   inline fp64 dot( const vec3 &a, const vec3 &b ) {
-    __m256d ab = _mm256_mul_pd( a.s, b.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
+    __m256d p  = _mm256_mul_pd( a.s, b.s );                   // [ p0 p1 p2 0 ]
+    __m128d lo = _mm256_castpd256_pd128( p );                 // [ p0 p1 ]
+    __m128d hi = _mm256_extractf128_pd( p, 1 );               // [ p2 0 ]
+    __m128d s  = _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ); // [ p0+p1 .. ]
+    return _mm_cvtsd_f64( _mm_add_sd( s, hi ) );              // ( p0+p1 ) + p2
   }
 
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
@@ -9842,13 +9840,7 @@ namespace styx {
     return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( t ) ) );
   }
 
-  inline fp64 len_sqr( const vec3 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
-  }
+  inline fp64 len_sqr( const vec3 &a ) { return dot( a, a ); }
 
   inline vec3 norm( const vec3 &a ) {
     __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]

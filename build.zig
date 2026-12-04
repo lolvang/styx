@@ -282,6 +282,16 @@ pub fn build(b: *std.Build) void {
   mul_vec3_v1.has_side_effects = true;
   mul_vec3_step.dependOn(&mul_vec3_v1.step);
 
+  // zig build avx-vec3-dot-exact: the avx / avx2 path's dot / len_sqr( vec3 ) against the scalar
+  // formula, bit for bit (explorations/avx_vec3_dot).
+  const avx_dot_step = b.step("avx-vec3-dot-exact", "avx / avx2 vec3 dot against the scalar formula in explorations/avx_vec3_dot");
+  const avx_dot_v3 = b.addRunArtifact(addProgram(b, "avx-vec3-dot-exact-avx2", target, "explorations/avx_vec3_dot/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_AVX2" }));
+  avx_dot_v3.has_side_effects = true;
+  avx_dot_step.dependOn(&avx_dot_v3.step);
+  const avx_dot_v1 = b.addRunArtifact(addProgram(b, "avx-vec3-dot-exact-avx", target, "explorations/avx_vec3_dot/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_AVX" }));
+  avx_dot_v1.has_side_effects = true;
+  avx_dot_step.dependOn(&avx_dot_v1.step);
+
   // zig build sse4-dot-exact: the sse4 path's dot / len_sqr against _mm_dp_ps, bit for bit
   // (explorations/sse4_dot).
   const dot_exact = b.addRunArtifact(addProgram(b, "sse4-dot-exact", target, "explorations/sse4_dot/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_DOUBLE" }));
