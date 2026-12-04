@@ -49,19 +49,18 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat2 &mat2::operator+=( const mat2 &o ) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y;
-      return *this;
-    }
+  // Whole rows: z and w are +0 in both, and +0 + +0 = +0 - +0 = +0.
+  inline mat2 &mat2::operator+=( const mat2 &o ) {
+    _r[0].s = _mm256_add_pd( _r[0].s, o._r[0].s );
+    _r[1].s = _mm256_add_pd( _r[1].s, o._r[1].s );
+    return *this;
+  }
 
-    inline mat2 &mat2::operator-=( const mat2 &o ) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y;
-      return *this;
-    }
-  // clang-format on
+  inline mat2 &mat2::operator-=( const mat2 &o ) {
+    _r[0].s = _mm256_sub_pd( _r[0].s, o._r[0].s );
+    _r[1].s = _mm256_sub_pd( _r[1].s, o._r[1].s );
+    return *this;
+  }
 
   inline mat2 &mat2::operator*=( const mat2 &o ) {
     mat2 r = *this; // z and w are already 0 in every mat2; only x and y are overwritten
@@ -124,23 +123,18 @@ namespace styx {
     return r;
   }
 
+  // Whole rows: z and w are +0 in both, and +0 + +0 = +0 - +0 = +0.
   inline mat2 operator+( const mat2 &a, const mat2 &b ) {
-    mat2 r( 0 );
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
-      }
-    }
+    mat2 r;
+    r._r[0].s = _mm256_add_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_add_pd( a._r[1].s, b._r[1].s );
     return r;
   }
 
   inline mat2 operator-( const mat2 &a, const mat2 &b ) {
-    mat2 r( 0 );
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
-      }
-    }
+    mat2 r;
+    r._r[0].s = _mm256_sub_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_sub_pd( a._r[1].s, b._r[1].s );
     return r;
   }
 
