@@ -272,6 +272,16 @@ pub fn build(b: *std.Build) void {
   inverse3_exact_v1.has_side_effects = true;
   inverse3_exact_step.dependOn(&inverse3_exact_v1.step);
 
+  // zig build mat3-mul-vec-exact: the SIMD mat3 * vec3 and vec3 * mat3 against the scalar
+  // formulas, bit for bit, on the sse4 + avx2 and sse2 + avx paths (explorations/mat3_mul_vec).
+  const mul_vec3_step = b.step("mat3-mul-vec-exact", "SIMD mat3 * vec3 and vec3 * mat3 against the scalar formulas in explorations/mat3_mul_vec");
+  const mul_vec3_v3 = b.addRunArtifact(addProgram(b, "mat3-mul-vec-exact-sse4-avx2", target, "explorations/mat3_mul_vec/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_AVX2" }));
+  mul_vec3_v3.has_side_effects = true;
+  mul_vec3_step.dependOn(&mul_vec3_v3.step);
+  const mul_vec3_v1 = b.addRunArtifact(addProgram(b, "mat3-mul-vec-exact-sse2-avx", target, "explorations/mat3_mul_vec/exact.cpp", &.{ "VECMATH_SSE2", "VECMATH_AVX" }));
+  mul_vec3_v1.has_side_effects = true;
+  mul_vec3_step.dependOn(&mul_vec3_v1.step);
+
   // zig build sse4-dot-exact: the sse4 path's dot / len_sqr against _mm_dp_ps, bit for bit
   // (explorations/sse4_dot).
   const dot_exact = b.addRunArtifact(addProgram(b, "sse4-dot-exact", target, "explorations/sse4_dot/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_DOUBLE" }));

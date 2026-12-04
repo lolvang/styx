@@ -184,21 +184,40 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1] + v.z * m[2]: broadcast each element of v and multiply-add
+  // whole rows, added in the same order as the scalar version.
+  // Lanes below: v is [ v0 v1 v2 0 ], row k of m is m[k] = [ mk0 mk1 mk2 0 ].
   inline vec3f operator*( const vec3f &v, const mat3f &m ) {
-    vec3f r;
-    r.x = v.x * m._r[0].x + v.y * m._r[1].x + v.z * m._r[2].x;
-    r.y = v.x * m._r[0].y + v.y * m._r[1].y + v.z * m._r[2].y;
-    r.z = v.x * m._r[0].z + v.y * m._r[1].z + v.z * m._r[2].z;
-    r.w = 0;
+    __m128 x    = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ v0 v0 v0 v0 ]
+    __m128 y    = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ v1 v1 v1 v1 ]
+    __m128 z    = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 2, 2, 2, 2 ) ); // [ v2 v2 v2 v2 ]
+    __m128 sum  = _mm_mul_ps( x, m._r[0].s );                            // v0 * m[0]
+    sum         = _mm_add_ps( sum, _mm_mul_ps( y, m._r[1].s ) );         // + v1 * m[1]
+    sum         = _mm_add_ps( sum, _mm_mul_ps( z, m._r[2].s ) );         // + v2 * m[2]
+    __m128 mask = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) );
+    vec3f  r;
+    r.s = _mm_and_ps( sum, mask ); // w = 0 (it could be -0 or NaN: v0 * 0 with v0 < 0 or inf)
     return r;
   }
 
+  // Element i of m * v is dot( m[i], v ): multiply every row by v, transpose the three products
+  // (with a zero fourth row) and add the transposed rows, so each element is
+  // ( pix + piy ) + piz as in the scalar version, and w is 0. No horizontal sums.
+  // Lanes below: pi = m[i] * v = [ pix piy piz 0 ].
   inline vec3f operator*( const mat3f &m, const vec3f &v ) {
-    vec3f r;
-    r.x = m._r[0].x * v.x + m._r[0].y * v.y + m._r[0].z * v.z;
-    r.y = m._r[1].x * v.x + m._r[1].y * v.y + m._r[1].z * v.z;
-    r.z = m._r[2].x * v.x + m._r[2].y * v.y + m._r[2].z * v.z;
-    r.w = 0;
+    __m128 zero = _mm_setzero_ps();
+    __m128 p0   = _mm_mul_ps( m._r[0].s, v.s ); // [ p0x p0y p0z 0 ]
+    __m128 p1   = _mm_mul_ps( m._r[1].s, v.s ); // [ p1x p1y p1z 0 ]
+    __m128 p2   = _mm_mul_ps( m._r[2].s, v.s ); // [ p2x p2y p2z 0 ]
+    __m128 p01l = _mm_unpacklo_ps( p0, p1 );    // [ p0x p1x p0y p1y ]
+    __m128 p01h = _mm_unpackhi_ps( p0, p1 );    // [ p0z p1z 0 0 ]
+    __m128 p2l  = _mm_unpacklo_ps( p2, zero );  // [ p2x 0 p2y 0 ]
+    __m128 p2h  = _mm_unpackhi_ps( p2, zero );  // [ p2z 0 0 0 ]
+    __m128 x    = _mm_movelh_ps( p01l, p2l );   // [ p0x p1x p2x 0 ]
+    __m128 y    = _mm_movehl_ps( p2l, p01l );   // [ p0y p1y p2y 0 ]
+    __m128 z    = _mm_movelh_ps( p01h, p2h );   // [ p0z p1z p2z 0 ]
+    vec3f  r;
+    r.s = _mm_add_ps( _mm_add_ps( x, y ), z ); // ( x + y ) + z
     return r;
   }
 
