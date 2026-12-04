@@ -84,6 +84,18 @@ namespace styx {
   }
 #endif
 
+#if defined( VECMATH_AVX2 ) || defined( VECMATH_AVX )
+  // Lane 0: ( ( p0 + p1 ) + p2 ) + p3, the scalar version's order, so dot, len and norm of vec4
+  // and quat are bit for bit the scalar ones. Added on the 128-bit halves.
+  inline __m128d sum4_sd( const __m256d &p ) {
+    __m128d lo = _mm256_castpd256_pd128( p );                 // [ p0 p1 ]
+    __m128d hi = _mm256_extractf128_pd( p, 1 );               // [ p2 p3 ]
+    __m128d s  = _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ); // [ p0+p1 .. ]
+    s          = _mm_add_sd( s, hi );                         // [ ( p0+p1 )+p2 .. ]
+    return _mm_add_sd( s, _mm_unpackhi_pd( hi, hi ) );        // [ ( ( p0+p1 )+p2 )+p3 .. ]
+  }
+#endif
+
   inline fp32 reps( fp32 a ) {
     int e;
     (void)frexp( a, &e ); // only the exponent is needed
@@ -7724,33 +7736,21 @@ namespace styx {
   }
 
   // operations functions
+  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
+  // bit the scalar ones.
   inline fp64 dot( const quat &a, const quat &b ) {
-    __m256d ab = _mm256_mul_pd( a.s, b.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
+    return _mm_cvtsd_f64( sum4_sd( _mm256_mul_pd( a.s, b.s ) ) );
   }
   inline fp64 len( const quat &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( t ) ) );
+    __m128d s = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
-  inline fp64 len_sqr( const quat &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
-  }
+  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return quat( _mm256_div_pd( a.s, _mm256_sqrt_pd( t ) ) );
+    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m256d ll = _mm256_broadcastsd_pd( _mm_sqrt_sd( s, s ) ); // [ l l l l ]
+    return quat( _mm256_div_pd( a.s, ll ) );
   }
   inline quat clamp( const quat &a, const quat &min, const quat &max ) {
     return quat( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
@@ -8275,36 +8275,21 @@ namespace styx {
     return vec4( _mm256_div_pd( _mm256_set1_pd( s ), v.s ) );
   }
 
+  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
+  // bit the scalar ones.
   inline fp64 dot( const vec4 &a, const vec4 &b ) {
-    __m256d ab = _mm256_mul_pd( a.s, b.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
+    return _mm_cvtsd_f64( sum4_sd( _mm256_mul_pd( a.s, b.s ) ) );
   }
-
   inline fp64 len( const vec4 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( t ) ) );
+    __m128d s = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
-
-  inline fp64 len_sqr( const vec4 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
-  }
-
+  inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec4 norm( const vec4 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return vec4( _mm256_div_pd( a.s, _mm256_sqrt_pd( t ) ) );
+    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m256d ll = _mm256_broadcastsd_pd( _mm_sqrt_sd( s, s ) ); // [ l l l l ]
+    return vec4( _mm256_div_pd( a.s, ll ) );
   }
   inline vec4 clamp( const vec4 &a, const vec4 &min, const vec4 &max ) {
     return vec4( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
@@ -9464,33 +9449,22 @@ namespace styx {
   }
 
   // operations functions
+  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
+  // bit the scalar ones.
   inline fp64 dot( const quat &a, const quat &b ) {
-    __m256d ab = _mm256_mul_pd( a.s, b.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
+    return _mm_cvtsd_f64( sum4_sd( _mm256_mul_pd( a.s, b.s ) ) );
   }
   inline fp64 len( const quat &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( t ) ) );
+    __m128d s = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
-  inline fp64 len_sqr( const quat &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
-  }
+  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return quat( _mm256_div_pd( a.s, _mm256_sqrt_pd( t ) ) );
+    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d l  = _mm_movedup_pd( _mm_sqrt_sd( s, s ) );                     // [ l l ]
+    __m256d ll = _mm256_insertf128_pd( _mm256_castpd128_pd256( l ), l, 1 ); // [ l l l l ]
+    return quat( _mm256_div_pd( a.s, ll ) );
   }
   inline quat clamp( const quat &a, const quat &min, const quat &max ) {
     return quat( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
@@ -10023,36 +9997,22 @@ namespace styx {
     return vec4( _mm256_div_pd( _mm256_set1_pd( s ), v.s ) );
   }
 
+  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
+  // bit the scalar ones.
   inline fp64 dot( const vec4 &a, const vec4 &b ) {
-    __m256d ab = _mm256_mul_pd( a.s, b.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
+    return _mm_cvtsd_f64( sum4_sd( _mm256_mul_pd( a.s, b.s ) ) );
   }
-
   inline fp64 len( const vec4 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( t ) ) );
+    __m128d s = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
-
-  inline fp64 len_sqr( const vec4 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
-  }
-
+  inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec4 norm( const vec4 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return vec4( _mm256_div_pd( a.s, _mm256_sqrt_pd( t ) ) );
+    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d l  = _mm_movedup_pd( _mm_sqrt_sd( s, s ) );                     // [ l l ]
+    __m256d ll = _mm256_insertf128_pd( _mm256_castpd128_pd256( l ), l, 1 ); // [ l l l l ]
+    return vec4( _mm256_div_pd( a.s, ll ) );
   }
   inline vec4 clamp( const vec4 &a, const vec4 &min, const vec4 &max ) {
     return vec4( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );

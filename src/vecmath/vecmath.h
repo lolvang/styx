@@ -84,6 +84,18 @@ namespace styx {
   }
 #endif
 
+#if defined( VECMATH_AVX2 ) || defined( VECMATH_AVX )
+  // Lane 0: ( ( p0 + p1 ) + p2 ) + p3, the scalar version's order, so dot, len and norm of vec4
+  // and quat are bit for bit the scalar ones. Added on the 128-bit halves.
+  inline __m128d sum4_sd( const __m256d &p ) {
+    __m128d lo = _mm256_castpd256_pd128( p );                 // [ p0 p1 ]
+    __m128d hi = _mm256_extractf128_pd( p, 1 );               // [ p2 p3 ]
+    __m128d s  = _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ); // [ p0+p1 .. ]
+    s          = _mm_add_sd( s, hi );                         // [ ( p0+p1 )+p2 .. ]
+    return _mm_add_sd( s, _mm_unpackhi_pd( hi, hi ) );        // [ ( ( p0+p1 )+p2 )+p3 .. ]
+  }
+#endif
+
   inline fp32 reps( fp32 a ) {
     int e;
     (void)frexp( a, &e ); // only the exponent is needed

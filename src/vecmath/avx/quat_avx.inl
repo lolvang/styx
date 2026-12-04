@@ -158,33 +158,22 @@ namespace styx {
   }
 
   // operations functions
+  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
+  // bit the scalar ones.
   inline fp64 dot( const quat &a, const quat &b ) {
-    __m256d ab = _mm256_mul_pd( a.s, b.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-    ab         = _mm256_hadd_pd( ab, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
+    return _mm_cvtsd_f64( sum4_sd( _mm256_mul_pd( a.s, b.s ) ) );
   }
   inline fp64 len( const quat &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( t ) ) );
+    __m128d s = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
-  inline fp64 len_sqr( const quat &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
-  }
+  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return quat( _mm256_div_pd( a.s, _mm256_sqrt_pd( t ) ) );
+    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d l  = _mm_movedup_pd( _mm_sqrt_sd( s, s ) );                     // [ l l ]
+    __m256d ll = _mm256_insertf128_pd( _mm256_castpd128_pd256( l ), l, 1 ); // [ l l l l ]
+    return quat( _mm256_div_pd( a.s, ll ) );
   }
   inline quat clamp( const quat &a, const quat &min, const quat &max ) {
     return quat( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
