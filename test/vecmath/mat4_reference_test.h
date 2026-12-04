@@ -1,21 +1,22 @@
 #pragma once
-// mat4 and mat4f determinant and inverse against a copy of the scalar formulas (the 2x2 block
-// method) over random matrices, at whatever level the tests are built for.
+// mat4 and mat4f determinant and inverse, and the mat4f product, against a copy of the scalar
+// formulas over random matrices, at whatever level the tests are built for.
 //
-// By default every level must give the scalar formulas' bits, so the results are compared bit for
-// bit (equal bits, or both NaN). Two builds compare within an error bound instead:
+// Every level must give the scalar formulas' bits, so the results are compared bit for bit (equal
+// bits, or both NaN). Two builds compare within an error bound instead:
 // - VECMATH_FAST_SIMD for the operations it may compute in another order (the README lists them):
 //   mat4 determinant and inverse.
-// - The scalar level on a target with FMA: clang may fuse the scalar code's a * b - c * d into an
-//   FMA, which differences between levels allow for now.
-// The reference itself is built without fusing (clang's pragma below; MSVC does not fuse at
-// -fp:precise).
+// - The scalar level on a target with FMA, for mat4 and mat4f determinant and inverse: clang still
+//   fuses their plain a * b - c * d there, until they are written with fmadd.
+// The references fuse exactly where the library does with VECMATH_HAS_FMA (std::fma here) and
+// nowhere else (clang's pragma below; MSVC does not fuse at -fp:precise).
+#include <cmath>
 #include <cstring>
 #include <random>
 
 namespace styx {
   namespace mat4_reference_test {
-#if defined( VECMATH_SCALAR ) && defined( __FMA__ )
+#if defined( VECMATH_SCALAR ) && defined( __clang__ ) && defined( __FMA__ )
     const bool scalar_fused = true;
 #else
     const bool scalar_fused = false;
@@ -197,6 +198,51 @@ namespace styx {
 
     TEST_CASE( "mat4f determinant and inverse match the scalar formulas" ) {
       check<fp32, mat4f>( !scalar_fused, fp32( 1.1920929e-07 ), 20000 );
+    }
+
+    // a * b + c as the library computes it.
+    inline fp32 mul_add_ref( fp32 a, fp32 b, fp32 c ) {
+#if defined( __clang__ )
+#pragma clang fp contract( off )
+#endif
+#if defined( VECMATH_HAS_FMA )
+      return std::fma( a, b, c );
+#else
+      return a * b + c;
+#endif
+    }
+
+    TEST_CASE( "mat4f a * b matches the scalar formula" ) {
+      std::mt19937_64 rng( 0x5eed );
+      int             bad = 0;
+      for( int k = 0; k < 20000; ++k ) {
+        M16<fp32> a = random_matrix<fp32>( rng, k, false );
+        M16<fp32> b = random_matrix<fp32>( rng, k + 1, false );
+        // clang-format off
+        mat4f ma( a.x[0],  a.x[1],  a.x[2],  a.x[3],  a.x[4],  a.x[5],  a.x[6],  a.x[7],
+                  a.x[8],  a.x[9],  a.x[10], a.x[11], a.x[12], a.x[13], a.x[14], a.x[15] );
+        mat4f mb( b.x[0],  b.x[1],  b.x[2],  b.x[3],  b.x[4],  b.x[5],  b.x[6],  b.x[7],
+                  b.x[8],  b.x[9],  b.x[10], b.x[11], b.x[12], b.x[13], b.x[14], b.x[15] );
+        // clang-format on
+        mat4f p  = ma * mb;
+        bool  ok = true;
+        for( int i = 0; i < 4; ++i ) {
+          for( int j = 0; j < 4; ++j ) {
+            // fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) )
+            fp32 a1b1 = a.x[4 * i + 1] * b.x[4 + j];
+            fp32 s    = mul_add_ref( a.x[4 * i], b.x[j], a1b1 );
+            s         = mul_add_ref( a.x[4 * i + 2], b.x[8 + j], s );
+            s         = mul_add_ref( a.x[4 * i + 3], b.x[12 + j], s );
+            if( !same_bits( p( i, j ), s ) ) {
+              ok = false;
+            }
+          }
+        }
+        if( !ok ) {
+          ++bad;
+        }
+      }
+      CHECK( bad == 0 );
     }
   } // namespace mat4_reference_test
 } // namespace styx

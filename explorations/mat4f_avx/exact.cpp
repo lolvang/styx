@@ -1,9 +1,10 @@
 // Checks every mat4f operation of the library against the scalar formula it follows, bit for bit,
 // and measures how far the plain and the fused a * b are from the exact product.
 //
-// From AVX2 (levels v3 and v4) a * b fuses its sums: r = fma( a3, b3, fma( a2, b2, fma( a0, b0,
-// a1 * b1 ) ) ) per element, the order clang fuses the scalar formula in on an FMA CPU. Below it
-// adds the four products unfused, ( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3. The other
+// With FMA (levels v3 and v4, and the scalar level on an FMA target) a * b fuses its sums:
+// r = fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 * b1 ) ) ) per element, the order clang fuses the
+// scalar formula in on an FMA CPU. Without it it adds the four products unfused,
+// ( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3. The other
 // operations follow the scalar formulas on every level: element-wise +, -, * and / (as a product
 // with 1 / s), negation (0 - x on the SIMD levels, -x in the scalar code), the transpose, m * v and
 // v * m summed in the scalar order, determinant, inverse, == and !=, the constructors and
@@ -44,7 +45,8 @@ static const char *path = "sse2";
 #else
 static const char *path = "float";
 #endif
-#if defined( VECMATH_HAS_AVX2 )
+// The library fuses a * b with VECMATH_HAS_FMA (v3, v4, and the scalar level on an FMA target).
+#if defined( VECMATH_HAS_FMA )
 static const bool fused = true;
 #else
 static const bool fused = false;
@@ -56,7 +58,7 @@ static float plain( const float *a, const float *b, int i, int j ) {
          a[i * 4 + 3] * b[12 + j];
 }
 
-// The same, fused as clang fuses it.
+// The same, fused as the library fuses it with VECMATH_HAS_FMA (and as clang fuses it).
 static float fused_formula( const float *a, const float *b, int i, int j ) {
   float s = std::fma( a[i * 4], b[j], a[i * 4 + 1] * b[4 + j] );
   s       = std::fma( a[i * 4 + 2], b[8 + j], s );

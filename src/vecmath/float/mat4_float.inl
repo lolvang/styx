@@ -73,14 +73,7 @@ namespace styx {
   // clang-format on
 
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
-    mat4f r;
-    for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] +
-                       _r[i].a[2] * o._r[2].a[j] + _r[i].a[3] * o._r[3].a[j];
-      }
-    }
-    *this = r;
+    *this = *this * o;
     return *this;
   }
 
@@ -177,12 +170,16 @@ namespace styx {
     return r;
   }
 
+  // Element ( i, j ) is fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) ) with ak = a( i, k ) and
+  // bk = b( k, j ), the form the SIMD code fuses in (explorations/mat4f_avx). Without FMA it is
+  // ( ( a0 b0 + a1 b1 ) + a2 b2 ) + a3 b3.
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     mat4f r;
     for( uint32 i = 0; i < 4; ++i ) {
       for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] +
-                       a._r[i].a[2] * b._r[2].a[j] + a._r[i].a[3] * b._r[3].a[j];
+        fp32 s       = fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] );
+        s            = fmadd( a._r[i].a[2], b._r[2].a[j], s );
+        r._r[i].a[j] = fmadd( a._r[i].a[3], b._r[3].a[j], s );
       }
     }
     return r;

@@ -133,9 +133,9 @@ namespace styx {
 
   // Row i of the result is a[i].x * b[0] + a[i].y * b[1] + a[i].z * b[2] + a[i].w * b[3], for
   // all rows at once: each element of a broadcast within its row, times the matching row of b in
-  // every row. Summed as ( ( a0 b0 + a1 b1 ) + a2 b2 ) + a3 b3 below AVX2, as the scalar version;
-  // from AVX2 fused as fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) ), the order clang fuses
-  // the scalar version in on an FMA CPU (explorations/mat4f_avx).
+  // every row. Summed as ( ( a0 b0 + a1 b1 ) + a2 b2 ) + a3 b3 below AVX2; from AVX2 fused as
+  // fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) ), as the scalar version with FMA
+  // (explorations/mat4f_avx).
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     detail::mat4f_regs ra  = detail::m4_load( a );
     detail::mat4f_regs rb  = detail::m4_load( b );

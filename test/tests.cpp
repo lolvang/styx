@@ -206,9 +206,14 @@ int __cdecl main( int argc, char* argv[] ) {
 #else
   const char* double_code = "double";
 #endif
+#if defined( VECMATH_HAS_FMA )
+  const char* fma_mode = "yes";
+#else
+  const char* fma_mode = "no";
+#endif
   printf(
-    "CPU level: %s (float types: %s, double types: %s), trig=%s, norm=%s, simd=%s\n", level,
-    float_code, double_code, trig, norm_mode, simd_mode
+    "CPU level: %s (float types: %s, double types: %s), fma=%s, trig=%s, norm=%s, simd=%s\n", level,
+    float_code, double_code, fma_mode, trig, norm_mode, simd_mode
   );
   if( check_compat() ) {
     styx::xor_shift::Rng64 rng( (uint64)time( NULL ) );

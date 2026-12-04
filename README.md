@@ -69,9 +69,16 @@ clang/gcc, compile with a target that has the level's instructions (e.g. `-march
 ## Speed or exact results
 
 By default styx picks accuracy and reproducibility: every level computes each operation with the
-scalar code's formulas, in the same order, so every level gives the same bits. (The exception for
-now: on a target with FMA the compiler may fuse the scalar code's multiply-adds.) Three defines
-trade some of that for speed. Each is on when defined empty or non-zero and off when defined as 0.
+scalar code's formulas, in the same order, so every level gives the same bits. The one split is
+FMA: levels with fused multiply-add (`V3`, `V4`, and `VECMATH_SCALAR` when the compiler targets a
+CPU with FMA) fuse some multiply-adds, rounding once instead of twice, so they give one set of
+bits and the levels without it (`V1`, `V2`, `AVX`, and `VECMATH_SCALAR` otherwise) another. Each
+set is meant to be the same on clang and MSVC, with styx fusing exactly where its formulas say
+so. That is work in progress: so far `mat4f` `a * b` fuses on purpose; in the other operations
+clang may still fuse on its own at the levels with FMA (MSVC never does).
+
+Three defines trade some of the reproducibility for speed. Each is on when defined empty or
+non-zero and off when defined as 0.
 
 | Define | Turns on | Changes |
 |---|---|---|

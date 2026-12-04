@@ -29,8 +29,10 @@ From AVX2 the sums are fused in the order clang fuses the scalar formula on an F
 r = fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 * b1 ) ) )
 ```
 
-so the v3 and v4 code gives clang's scalar results bit for bit. The avx level keeps the unfused
-`( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3`. All other operations follow the scalar
+so the v3 and v4 code gave clang's scalar results bit for bit. Since 2026-12-04 the scalar code
+writes this fused form itself with `VECMATH_HAS_FMA` (and the library turns the compiler's own
+fusing off), so the scalar level on an FMA target gives these bits with MSVC too. The avx level
+keeps the unfused `( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3`. All other operations follow the scalar
 formulas bit for bit on every level.
 
 ## Files

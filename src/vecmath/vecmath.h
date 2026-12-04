@@ -78,6 +78,18 @@
 #if defined( VECMATH_HAS_SSE4 ) || defined( VECMATH_V1 )
 #define VECMATH_HAS_SSE2
 #endif
+// VECMATH_HAS_FMA: the code fuses multiply-adds (v3 and v4, and the scalar level when its target
+// has FMA: __FMA__ on clang and gcc, /arch:AVX2 on MSVC, which defines __AVX2__ but not __FMA__).
+// Levels with it give one set of results, levels without it another; within each set every level
+// gives the same bits. The library fuses where it says so (fmadd and the FMA intrinsics). clang
+// still fuses the plain a * b + c in operations not yet written with fmadd when the target has
+// FMA; once every operation is, styx.h will turn that off for the library's code.
+#if defined( VECMATH_HAS_AVX2 ) || \
+  ( defined( VECMATH_SCALAR ) &&   \
+    ( defined( __FMA__ ) ||        \
+      ( defined( _MSC_VER ) && !defined( __clang__ ) && defined( __AVX2__ ) ) ) )
+#define VECMATH_HAS_FMA
+#endif
 
 // Speed options. Each is on when defined empty or non-zero and off when defined as 0, so
 // -DVECMATH_FAST_NORM=0 turns fast norm off even with VECMATH_FAST_SIMD. The code tests the
@@ -149,6 +161,36 @@ namespace styx {
 
   typedef float  fp32;
   typedef double fp64;
+
+  // a * b + c, a * b - c and c - a * b, fused (one rounding) with VECMATH_HAS_FMA, else a multiply
+  // and an add. The scalar code writes every multiply-add it fuses with these.
+#if defined( VECMATH_HAS_FMA )
+  inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) {
+    return _mm_cvtss_f32( _mm_fmadd_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
+  }
+  inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) {
+    return _mm_cvtss_f32( _mm_fmsub_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
+  }
+  inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) {
+    return _mm_cvtss_f32( _mm_fnmadd_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
+  }
+  inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) {
+    return _mm_cvtsd_f64( _mm_fmadd_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
+  }
+  inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) {
+    return _mm_cvtsd_f64( _mm_fmsub_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
+  }
+  inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) {
+    return _mm_cvtsd_f64( _mm_fnmadd_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
+  }
+#else
+  inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) { return a * b + c; }
+  inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) { return a * b - c; }
+  inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) { return c - a * b; }
+  inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) { return a * b + c; }
+  inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) { return a * b - c; }
+  inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) { return c - a * b; }
+#endif
 
   // Read one lane of a SIMD register. MSVC exposes lanes as union members,
   // clang and gcc as vector subscripts.

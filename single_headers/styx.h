@@ -78,6 +78,18 @@
 #if defined( VECMATH_HAS_SSE4 ) || defined( VECMATH_V1 )
 #define VECMATH_HAS_SSE2
 #endif
+// VECMATH_HAS_FMA: the code fuses multiply-adds (v3 and v4, and the scalar level when its target
+// has FMA: __FMA__ on clang and gcc, /arch:AVX2 on MSVC, which defines __AVX2__ but not __FMA__).
+// Levels with it give one set of results, levels without it another; within each set every level
+// gives the same bits. The library fuses where it says so (fmadd and the FMA intrinsics). clang
+// still fuses the plain a * b + c in operations not yet written with fmadd when the target has
+// FMA; once every operation is, styx.h will turn that off for the library's code.
+#if defined( VECMATH_HAS_AVX2 ) || \
+  ( defined( VECMATH_SCALAR ) &&   \
+    ( defined( __FMA__ ) ||        \
+      ( defined( _MSC_VER ) && !defined( __clang__ ) && defined( __AVX2__ ) ) ) )
+#define VECMATH_HAS_FMA
+#endif
 
 // Speed options. Each is on when defined empty or non-zero and off when defined as 0, so
 // -DVECMATH_FAST_NORM=0 turns fast norm off even with VECMATH_FAST_SIMD. The code tests the
@@ -149,6 +161,36 @@ namespace styx {
 
   typedef float  fp32;
   typedef double fp64;
+
+  // a * b + c, a * b - c and c - a * b, fused (one rounding) with VECMATH_HAS_FMA, else a multiply
+  // and an add. The scalar code writes every multiply-add it fuses with these.
+#if defined( VECMATH_HAS_FMA )
+  inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) {
+    return _mm_cvtss_f32( _mm_fmadd_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
+  }
+  inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) {
+    return _mm_cvtss_f32( _mm_fmsub_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
+  }
+  inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) {
+    return _mm_cvtss_f32( _mm_fnmadd_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
+  }
+  inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) {
+    return _mm_cvtsd_f64( _mm_fmadd_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
+  }
+  inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) {
+    return _mm_cvtsd_f64( _mm_fmsub_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
+  }
+  inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) {
+    return _mm_cvtsd_f64( _mm_fnmadd_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
+  }
+#else
+  inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) { return a * b + c; }
+  inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) { return a * b - c; }
+  inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) { return c - a * b; }
+  inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) { return a * b + c; }
+  inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) { return a * b - c; }
+  inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) { return c - a * b; }
+#endif
 
   // Read one lane of a SIMD register. MSVC exposes lanes as union members,
   // clang and gcc as vector subscripts.
@@ -2194,12 +2236,12 @@ namespace styx {
       return r;
     }
 
-    // a * b + c, fused from AVX2 (one rounding), else a product and a sum (two).
+    // a * b + c, fused with FMA (one rounding), else a product and a sum (two).
     inline mat4f_regs m4_mul_add( const mat4f_regs &a, const mat4f_regs &b, const mat4f_regs &c ) {
       mat4f_regs r;
 #if defined( VECMATH_HAS_AVX512 )
       r.z = _mm512_fmadd_ps( a.z, b.z, c.z );
-#elif defined( VECMATH_HAS_AVX2 )
+#elif defined( VECMATH_HAS_FMA )
       r.lo = _mm256_fmadd_ps( a.lo, b.lo, c.lo );
       r.hi = _mm256_fmadd_ps( a.hi, b.hi, c.hi );
 #else
@@ -2434,9 +2476,9 @@ namespace styx {
 
   // Row i of the result is a[i].x * b[0] + a[i].y * b[1] + a[i].z * b[2] + a[i].w * b[3], for
   // all rows at once: each element of a broadcast within its row, times the matching row of b in
-  // every row. Summed as ( ( a0 b0 + a1 b1 ) + a2 b2 ) + a3 b3 below AVX2, as the scalar version;
-  // from AVX2 fused as fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) ), the order clang fuses
-  // the scalar version in on an FMA CPU (explorations/mat4f_avx).
+  // every row. Summed as ( ( a0 b0 + a1 b1 ) + a2 b2 ) + a3 b3 below AVX2; from AVX2 fused as
+  // fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) ), as the scalar version with FMA
+  // (explorations/mat4f_avx).
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     detail::mat4f_regs ra  = detail::m4_load( a );
     detail::mat4f_regs rb  = detail::m4_load( b );
@@ -4485,14 +4527,7 @@ namespace styx {
   // clang-format on
 
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
-    mat4f r;
-    for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] +
-                       _r[i].a[2] * o._r[2].a[j] + _r[i].a[3] * o._r[3].a[j];
-      }
-    }
-    *this = r;
+    *this = *this * o;
     return *this;
   }
 
@@ -4589,12 +4624,16 @@ namespace styx {
     return r;
   }
 
+  // Element ( i, j ) is fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) ) with ak = a( i, k ) and
+  // bk = b( k, j ), the form the SIMD code fuses in (explorations/mat4f_avx). Without FMA it is
+  // ( ( a0 b0 + a1 b1 ) + a2 b2 ) + a3 b3.
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     mat4f r;
     for( uint32 i = 0; i < 4; ++i ) {
       for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] +
-                       a._r[i].a[2] * b._r[2].a[j] + a._r[i].a[3] * b._r[3].a[j];
+        fp32 s       = fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] );
+        s            = fmadd( a._r[i].a[2], b._r[2].a[j], s );
+        r._r[i].a[j] = fmadd( a._r[i].a[3], b._r[3].a[j], s );
       }
     }
     return r;

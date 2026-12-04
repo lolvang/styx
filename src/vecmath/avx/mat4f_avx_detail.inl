@@ -167,12 +167,12 @@ namespace styx {
       return r;
     }
 
-    // a * b + c, fused from AVX2 (one rounding), else a product and a sum (two).
+    // a * b + c, fused with FMA (one rounding), else a product and a sum (two).
     inline mat4f_regs m4_mul_add( const mat4f_regs &a, const mat4f_regs &b, const mat4f_regs &c ) {
       mat4f_regs r;
 #if defined( VECMATH_HAS_AVX512 )
       r.z = _mm512_fmadd_ps( a.z, b.z, c.z );
-#elif defined( VECMATH_HAS_AVX2 )
+#elif defined( VECMATH_HAS_FMA )
       r.lo = _mm256_fmadd_ps( a.lo, b.lo, c.lo );
       r.hi = _mm256_fmadd_ps( a.hi, b.hi, c.hi );
 #else
