@@ -3,10 +3,9 @@
 namespace styx {
 
 
-  static __m128 vec2f_mask =
-    _mm_cmpge_ps( _mm_set_ps( 0.f, 0.f, 1.f, 1.f ), _mm_set_ps( 1.f, 1.f, 0.f, 0.f ) );
-  static __m128 vec2f_signbits = _mm_setr_ps( -0.f, -0.f, 0.f, 0.f );
-  static __m128 vec2f_onebits  = _mm_setr_ps( 1.f, 1.f, 0.f, 0.f );
+  inline __m128 vec2f_mask() { return _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) ); }
+  inline __m128 vec2f_signbits() { return _mm_setr_ps( -0.f, -0.f, 0.f, 0.f ); }
+  inline __m128 vec2f_onebits() { return _mm_setr_ps( 1.f, 1.f, 0.f, 0.f ); }
 
   inline vec2f::vec2f( fp32 x, fp32 y ) {
     this->x = x;
@@ -14,8 +13,8 @@ namespace styx {
     this->z = 0;
     this->w = 0;
   }
-  inline vec2f::vec2f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), vec2f_mask ); }
-  inline vec2f::vec2f( const __m128 &d ) { s = _mm_and_ps( d, vec2f_mask ); }
+  inline vec2f::vec2f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), vec2f_mask() ); }
+  inline vec2f::vec2f( const __m128 &d ) { s = _mm_and_ps( d, vec2f_mask() ); }
 
   inline vec2f::vec2f( const vec_union &d ) {
     s = cvt_m128( d );
@@ -28,7 +27,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator=( const __m128 &o ) {
-    s = _mm_and_ps( o, vec2f_mask );
+    s = _mm_and_ps( o, vec2f_mask() );
     return *this;
   }
   inline vec2f &vec2f::operator+=( const vec2f &o ) {
@@ -36,7 +35,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator+=( const fp32 o ) {
-    s = _mm_add_ps( s, _mm_and_ps( _mm_set_ps1( o ), vec2f_mask ) );
+    s = _mm_add_ps( s, _mm_and_ps( _mm_set_ps1( o ), vec2f_mask() ) );
     return *this;
   }
 
@@ -45,7 +44,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator-=( const fp32 o ) {
-    s = _mm_sub_ps( s, _mm_and_ps( _mm_set_ps1( o ), vec2f_mask ) );
+    s = _mm_sub_ps( s, _mm_and_ps( _mm_set_ps1( o ), vec2f_mask() ) );
     return *this;
   }
 
@@ -54,15 +53,15 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator*=( fp32 o ) {
-    s = _mm_and_ps( _mm_mul_ps( s, _mm_set_ps1( o ) ), vec2f_mask ); // z, w: 0 o = -0 or NaN
+    s = _mm_and_ps( _mm_mul_ps( s, _mm_set_ps1( o ) ), vec2f_mask() ); // z, w: 0 o = -0 or NaN
     return *this;
   }
   inline vec2f &vec2f::operator/=( const vec2f &o ) {
-    s = _mm_and_ps( _mm_div_ps( s, o.s ), vec2f_mask );
+    s = _mm_and_ps( _mm_div_ps( s, o.s ), vec2f_mask() );
     return *this;
   }
   inline vec2f &vec2f::operator/=( fp32 o ) {
-    s = _mm_and_ps( _mm_div_ps( s, _mm_set_ps1( o ) ), vec2f_mask );
+    s = _mm_and_ps( _mm_div_ps( s, _mm_set_ps1( o ) ), vec2f_mask() );
     return *this;
   }
 
@@ -91,20 +90,20 @@ namespace styx {
     return vec2f( _mm_add_ps( a.s, b.s ) );
   }
   inline vec2f operator+( const vec2f &v, const fp32 o ) {
-    return vec2f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), vec2f_mask ) ) );
+    return vec2f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), vec2f_mask() ) ) );
   }
   inline vec2f operator+( const fp32 o, const vec2f &v ) {
-    return vec2f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), vec2f_mask ), v.s ) );
+    return vec2f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), vec2f_mask() ), v.s ) );
   }
 
   inline vec2f operator-( const vec2f &a, const vec2f &b ) {
     return vec2f( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec2f operator-( const vec2f &v, const fp32 s ) {
-    return vec2f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), vec2f_mask ) ) );
+    return vec2f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), vec2f_mask() ) ) );
   }
   inline vec2f operator-( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), vec2f_mask ), v.s ) );
+    return vec2f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), vec2f_mask() ), v.s ) );
   }
 
   inline vec2f operator*( const vec2f &a, const vec2f &b ) {
@@ -124,7 +123,7 @@ namespace styx {
     return vec2f( _mm_div_ps( v.s, _mm_set_ps1( s ) ) );
   }
   inline vec2f operator/( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( s ), vec2f_mask ), v.s ) );
+    return vec2f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( s ), vec2f_mask() ), v.s ) );
   }
 
   inline fp32 dot( const vec2f &a, const vec2f &b ) {
@@ -175,7 +174,7 @@ namespace styx {
     return vec2f( _mm_mul_ps( _mm_set_ps( 0.f, 0.f, -1.f, 1.f ), shuf ) ); // 0   0  -x   y
   }
   inline vec2f sgn( const vec2f &a ) {
-    return vec2f( _mm_or_ps( _mm_and_ps( a.s, vec2f_signbits ), vec2f_onebits ) );
+    return vec2f( _mm_or_ps( _mm_and_ps( a.s, vec2f_signbits() ), vec2f_onebits() ) );
   }
 
 } // namespace styx

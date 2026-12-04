@@ -3,18 +3,17 @@
 #include <math.h>
 
 namespace styx {
-  static const __m128 quatf_vec_mask =
-    _mm_castsi128_ps( _mm_set_epi32( 0, 0xffffffff, 0xffffffff, 0xffffffff ) );
-  static const __m128 quatf_r_mask = _mm_castsi128_ps( _mm_set_epi32( 0xffffffff, 0, 0, 0 ) );
+  inline __m128 quatf_vec_mask() { return _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) ); }
+  inline __m128 quatf_r_mask() { return _mm_castsi128_ps( _mm_setr_epi32( 0, 0, 0, -1 ) ); }
 
   struct vec3;
-  static const __m128 quatf_signbits = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
-  static const __m128 quatf_onebits  = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
+  inline __m128 quatf_signbits() { return _mm_setr_ps( -0.f, -0.f, -0.f, -0.f ); }
+  inline __m128 quatf_onebits() { return _mm_setr_ps( 1.f, 1.f, 1.f, 1.f ); }
 
   inline quatf::quatf( fp32 i, fp32 j, fp32 k, fp32 r ) { s = _mm_set_ps( r, k, j, i ); }
   inline quatf::quatf( fp32 o ) { s = _mm_set_ps1( o ); }
   inline quatf::quatf( const vec3f &v, fp32 o ) {
-    s = _mm_and_ps( v.s, quatf_vec_mask );
+    s = _mm_and_ps( v.s, quatf_vec_mask() );
     r = o;
   }
   inline quatf::quatf( const __m128 &d ) { s = d; }
@@ -75,7 +74,7 @@ namespace styx {
     __m128       rpart = _mm_mul_ps( _mm_set_ps( 1.f, 0.f, 0.f, 0.f ), _mm_set1_ps( sc.cos ) );
 
     // should not be needed as unit_axel should have 4th component = 0
-    // vpart = _mm_and_ps( vpart, quatf_vec_mask );
+    // vpart = _mm_and_ps( vpart, quatf_vec_mask() );
     return quatf( _mm_or_ps( vpart, rpart ) );
   }
   inline quatf quatf::rotation_x( fp32 radians ) {
@@ -189,8 +188,8 @@ namespace styx {
   inline quatf emax( const quatf &a, const quatf &b ) { return quatf( _mm_max_ps( a.s, b.s ) ); }
   inline quatf conj( const quatf &a ) {
     // returns quatf( -a.i, -a.j, -a.k, a.r );
-    __m128 vec = _mm_sub_ps( _mm_setzero_ps(), _mm_and_ps( quatf_vec_mask, a.s ) );
-    __m128 r   = _mm_and_ps( quatf_r_mask, a.s );
+    __m128 vec = _mm_sub_ps( _mm_setzero_ps(), _mm_and_ps( quatf_vec_mask(), a.s ) );
+    __m128 r   = _mm_and_ps( quatf_r_mask(), a.s );
     return quatf( _mm_or_ps( vec, r ) );
   }
   // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order. With
@@ -228,7 +227,7 @@ namespace styx {
   }
 
   inline quatf sgn( const quatf &a ) {
-    return quatf( _mm_or_ps( _mm_and_ps( a.s, quatf_signbits ), quatf_onebits ) );
+    return quatf( _mm_or_ps( _mm_and_ps( a.s, quatf_signbits() ), quatf_onebits() ) );
   }
 
 } // namespace styx

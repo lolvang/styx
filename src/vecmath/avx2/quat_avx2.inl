@@ -2,17 +2,17 @@
 
 namespace styx {
   struct vec3;
-  static const __m256d quat_signbits = _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 );
-  static const __m256d quat_onebits  = _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 );
-  static const __m256d quat_vec_mask = _mm256_castsi256_pd(
-    _mm256_set_epi64x( 0, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff ) );
-  static const __m256d quat_r_mask =
-    _mm256_castsi256_pd( _mm256_set_epi64x( 0xffffffffffffffff, 0, 0, 0 ) );
+  inline __m256d quat_signbits() { return _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 ); }
+  inline __m256d quat_onebits() { return _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 ); }
+  inline __m256d quat_vec_mask() {
+    return _mm256_castsi256_pd( _mm256_setr_epi64x( -1, -1, -1, 0 ) );
+  }
+  inline __m256d quat_r_mask() { return _mm256_castsi256_pd( _mm256_setr_epi64x( 0, 0, 0, -1 ) ); }
 
   inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) { s = _mm256_set_pd( r, k, j, i ); }
   inline quat::quat( fp64 v ) { s = _mm256_set1_pd( v ); }
   inline quat::quat( const vec3 &v, fp64 o ) {
-    s = _mm256_and_pd( v.s, quat_vec_mask );
+    s = _mm256_and_pd( v.s, quat_vec_mask() );
     r = o;
   }
   inline quat::quat( const __m128 &d ) { s = _mm256_cvtps_pd( d ); }
@@ -174,8 +174,8 @@ namespace styx {
   inline quat emin( const quat &a, const quat &b ) { return quat( _mm256_min_pd( a.s, b.s ) ); }
   inline quat emax( const quat &a, const quat &b ) { return quat( _mm256_max_pd( a.s, b.s ) ); }
   inline quat conj( const quat &a ) {
-    __m256d vec = _mm256_sub_pd( _mm256_setzero_pd(), _mm256_and_pd( quat_vec_mask, a.s ) );
-    __m256d r   = _mm256_and_pd( quat_r_mask, a.s );
+    __m256d vec = _mm256_sub_pd( _mm256_setzero_pd(), _mm256_and_pd( quat_vec_mask(), a.s ) );
+    __m256d r   = _mm256_and_pd( quat_r_mask(), a.s );
     return quat( _mm256_or_pd( vec, r ) );
   }
   // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order. With
@@ -211,6 +211,6 @@ namespace styx {
     return res;
   }
   inline quat sgn( const quat &a ) {
-    return quat( _mm256_or_pd( _mm256_and_pd( a.s, quat_signbits ), quat_onebits ) );
+    return quat( _mm256_or_pd( _mm256_and_pd( a.s, quat_signbits() ), quat_onebits() ) );
   }
 } // namespace styx

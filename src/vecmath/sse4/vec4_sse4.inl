@@ -3,8 +3,8 @@
 namespace styx {
 
 
-  static __m128 vec4f_signbits = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
-  static __m128 vec4f_onebits  = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
+  inline __m128 vec4f_signbits() { return _mm_setr_ps( -0.f, -0.f, -0.f, -0.f ); }
+  inline __m128 vec4f_onebits() { return _mm_setr_ps( 1.f, 1.f, 1.f, 1.f ); }
   inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) {
     this->x = x;
     this->y = y;
@@ -150,7 +150,7 @@ namespace styx {
   inline vec4f emin( const vec4f &a, const vec4f &b ) { return vec4f( _mm_min_ps( a.s, b.s ) ); }
   inline vec4f emax( const vec4f &a, const vec4f &b ) { return vec4f( _mm_max_ps( a.s, b.s ) ); }
   inline vec4f sgn( const vec4f &a ) {
-    return vec4f( _mm_or_ps( _mm_and_ps( a.s, vec4f_signbits ), vec4f_onebits ) );
+    return vec4f( _mm_or_ps( _mm_and_ps( a.s, vec4f_signbits() ), vec4f_onebits() ) );
   }
 
 } // namespace styx

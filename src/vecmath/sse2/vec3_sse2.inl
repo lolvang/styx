@@ -3,10 +3,9 @@
 namespace styx {
 
 
-  static const __m128 vec3f_mask =
-    _mm_cmpge_ps( _mm_set_ps( 0.f, 1.f, 1.f, 1.f ), _mm_set_ps( 1.f, 0.f, 0.f, 0.f ) );
-  static const __m128 vec3f_signbits = _mm_setr_ps( -0.f, -0.f, -0.f, 0.f );
-  static const __m128 vec3f_onebits  = _mm_setr_ps( 1.f, 1.f, 1.f, 0.f );
+  inline __m128 vec3f_mask() { return _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) ); }
+  inline __m128 vec3f_signbits() { return _mm_setr_ps( -0.f, -0.f, -0.f, 0.f ); }
+  inline __m128 vec3f_onebits() { return _mm_setr_ps( 1.f, 1.f, 1.f, 0.f ); }
 
   inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) {
     this->x = x;
@@ -14,8 +13,8 @@ namespace styx {
     this->z = z;
     this->w = 0;
   }
-  inline vec3f::vec3f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ); }
-  inline vec3f::vec3f( const __m128 &d ) { s = _mm_and_ps( d, vec3f_mask ); }
+  inline vec3f::vec3f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), vec3f_mask() ); }
+  inline vec3f::vec3f( const __m128 &d ) { s = _mm_and_ps( d, vec3f_mask() ); }
   inline vec3f::vec3f( const vec_union &d ) {
     s = cvt_m128( d );
     w = 0;
@@ -26,7 +25,7 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator=( const __m128 &o ) {
-    s = _mm_and_ps( o, vec3f_mask );
+    s = _mm_and_ps( o, vec3f_mask() );
     return *this;
   }
   inline vec3f &vec3f::operator+=( const vec3f &o ) {
@@ -34,7 +33,7 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator+=( const fp32 o ) {
-    s = _mm_add_ps( s, _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ) );
+    s = _mm_add_ps( s, _mm_and_ps( _mm_set_ps1( o ), vec3f_mask() ) );
     return *this;
   }
   inline vec3f &vec3f::operator-=( const vec3f &o ) {
@@ -42,7 +41,7 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator-=( const fp32 o ) {
-    s = _mm_sub_ps( s, _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ) );
+    s = _mm_sub_ps( s, _mm_and_ps( _mm_set_ps1( o ), vec3f_mask() ) );
     return *this;
   }
   inline vec3f &vec3f::operator*=( const vec3f &o ) {
@@ -50,15 +49,15 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator*=( fp32 o ) {
-    s = _mm_and_ps( _mm_mul_ps( s, _mm_set_ps1( o ) ), vec3f_mask ); // w: 0 o = -0 or NaN
+    s = _mm_and_ps( _mm_mul_ps( s, _mm_set_ps1( o ) ), vec3f_mask() ); // w: 0 o = -0 or NaN
     return *this;
   }
   inline vec3f &vec3f::operator/=( const vec3f &o ) {
-    s = _mm_and_ps( _mm_div_ps( s, o.s ), vec3f_mask );
+    s = _mm_and_ps( _mm_div_ps( s, o.s ), vec3f_mask() );
     return *this;
   }
   inline vec3f &vec3f::operator/=( fp32 o ) {
-    s = _mm_and_ps( _mm_div_ps( s, _mm_set_ps1( o ) ), vec3f_mask );
+    s = _mm_and_ps( _mm_div_ps( s, _mm_set_ps1( o ) ), vec3f_mask() );
     return *this;
   }
 
@@ -88,21 +87,21 @@ namespace styx {
   }
 
   inline vec3f operator+( const vec3f &v, const fp32 o ) {
-    return vec3f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ) ) );
+    return vec3f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), vec3f_mask() ) ) );
   }
 
   inline vec3f operator+( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ), v.s ) );
+    return vec3f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), vec3f_mask() ), v.s ) );
   }
 
   inline vec3f operator-( const vec3f &a, const vec3f &b ) {
     return vec3f( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec3f operator-( const vec3f &v, const fp32 o ) {
-    return vec3f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ) ) );
+    return vec3f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), vec3f_mask() ) ) );
   }
   inline vec3f operator-( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ), v.s ) );
+    return vec3f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), vec3f_mask() ), v.s ) );
   }
 
   inline vec3f operator*( const vec3f &a, const vec3f &b ) {
@@ -122,7 +121,7 @@ namespace styx {
     return vec3f( _mm_div_ps( v.s, _mm_set_ps1( o ) ) );
   }
   inline vec3f operator/( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( o ), vec3f_mask ), v.s ) );
+    return vec3f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( o ), vec3f_mask() ), v.s ) );
   }
 
   inline fp32 dot( const vec3f &a, const vec3f &b ) {
@@ -183,7 +182,7 @@ namespace styx {
   inline vec3f emax( const vec3f &a, const vec3f &b ) { return vec3f( _mm_max_ps( a.s, b.s ) ); }
 
   inline vec3f sgn( const vec3f &a ) {
-    return vec3f( _mm_or_ps( _mm_and_ps( a.s, vec3f_signbits ), vec3f_onebits ) );
+    return vec3f( _mm_or_ps( _mm_and_ps( a.s, vec3f_signbits() ), vec3f_onebits() ) );
   }
 
 } // namespace styx

@@ -2,10 +2,9 @@
 
 namespace styx {
 
-  static __m256d vec2_mask     = _mm256_cmp_pd( _mm256_set_pd( 0.0, 0.0, 1.0, 1.0 ),
-                                            _mm256_set_pd( 1.0, 1.0, 0.0, 0.0 ), _CMP_GE_OQ );
-  static __m256d vec2_signbits = _mm256_setr_pd( -0.0, -0.0, 0.0, 0.0 );
-  static __m256d vec2_onebits  = _mm256_setr_pd( 1.0, 1.0, 0.0, 0.0 );
+  inline __m256d vec2_mask() { return _mm256_castsi256_pd( _mm256_setr_epi64x( -1, -1, 0, 0 ) ); }
+  inline __m256d vec2_signbits() { return _mm256_setr_pd( -0.0, -0.0, 0.0, 0.0 ); }
+  inline __m256d vec2_onebits() { return _mm256_setr_pd( 1.0, 1.0, 0.0, 0.0 ); }
 
   inline vec2::vec2( fp64 x, fp64 y ) {
     this->x = x;
@@ -13,9 +12,9 @@ namespace styx {
     this->z = 0;
     this->w = 0;
   }
-  inline vec2::vec2( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), vec2_mask ); }
-  inline vec2::vec2( const __m128 &d ) { s = _mm256_and_pd( _mm256_cvtps_pd( d ), vec2_mask ); }
-  inline vec2::vec2( const __m256d &d ) { s = _mm256_and_pd( d, vec2_mask ); }
+  inline vec2::vec2( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), vec2_mask() ); }
+  inline vec2::vec2( const __m128 &d ) { s = _mm256_and_pd( _mm256_cvtps_pd( d ), vec2_mask() ); }
+  inline vec2::vec2( const __m256d &d ) { s = _mm256_and_pd( d, vec2_mask() ); }
   inline vec2::vec2( const vec_union &d ) : vec2( d.s ) {}
 
   inline vec2 &vec2::operator=( const vec2 &o ) {
@@ -23,11 +22,11 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator=( const __m128 &o ) {
-    s = _mm256_and_pd( _mm256_cvtps_pd( o ), vec2_mask );
+    s = _mm256_and_pd( _mm256_cvtps_pd( o ), vec2_mask() );
     return *this;
   }
   inline vec2 &vec2::operator=( const __m256d &o ) {
-    s = _mm256_and_pd( o, vec2_mask );
+    s = _mm256_and_pd( o, vec2_mask() );
     return *this;
   }
   inline vec2 &vec2::operator+=( const vec2 &o ) {
@@ -35,7 +34,7 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator+=( const fp64 v ) {
-    s = _mm256_add_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), vec2_mask ) );
+    s = _mm256_add_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), vec2_mask() ) );
     return *this;
   }
   inline vec2 &vec2::operator-=( const vec2 &o ) {
@@ -43,7 +42,7 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator-=( const fp64 v ) {
-    s = _mm256_sub_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), vec2_mask ) );
+    s = _mm256_sub_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), vec2_mask() ) );
     return *this;
   }
   inline vec2 &vec2::operator*=( const vec2 &o ) {
@@ -51,15 +50,16 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator*=( fp64 o ) {
-    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), vec2_mask ); // z, w: 0 o = -0 or NaN
+    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ),
+                       vec2_mask() ); // z, w: 0 o = -0 or NaN
     return *this;
   }
   inline vec2 &vec2::operator/=( const vec2 &o ) {
-    s = _mm256_and_pd( _mm256_div_pd( s, o.s ), vec2_mask );
+    s = _mm256_and_pd( _mm256_div_pd( s, o.s ), vec2_mask() );
     return *this;
   }
   inline vec2 &vec2::operator/=( fp64 o ) {
-    s = _mm256_and_pd( _mm256_div_pd( s, _mm256_set1_pd( o ) ), vec2_mask );
+    s = _mm256_and_pd( _mm256_div_pd( s, _mm256_set1_pd( o ) ), vec2_mask() );
     return *this;
   }
 
@@ -94,20 +94,20 @@ namespace styx {
     return vec2( _mm256_add_pd( a.s, b.s ) );
   }
   inline vec2 operator+( const vec2 &v, const fp64 s ) {
-    return vec2( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask ) ) );
+    return vec2( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask() ) ) );
   }
   inline vec2 operator+( const fp64 s, const vec2 &v ) {
-    return vec2( _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask ), v.s ) );
+    return vec2( _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask() ), v.s ) );
   }
 
   inline vec2 operator-( const vec2 &a, const vec2 &b ) {
     return vec2( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec2 operator-( const vec2 &v, const fp64 s ) {
-    return vec2( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask ) ) );
+    return vec2( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask() ) ) );
   }
   inline vec2 operator-( const fp64 s, const vec2 &v ) {
-    return vec2( _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask ), v.s ) );
+    return vec2( _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask() ), v.s ) );
   }
 
   inline vec2 operator*( const vec2 &a, const vec2 &b ) {
@@ -127,7 +127,7 @@ namespace styx {
     return vec2( _mm256_div_pd( v.s, _mm256_set1_pd( s ) ) );
   }
   inline vec2 operator/( const fp64 s, const vec2 &v ) {
-    return vec2( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask ), v.s ) );
+    return vec2( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask() ), v.s ) );
   }
 
   inline fp64 dot( const vec2 &a, const vec2 &b ) {
@@ -167,7 +167,7 @@ namespace styx {
     return vec2( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, -1.0, 1.0 ), shuf ) );
   }
   inline vec2 sgn( const vec2 &a ) {
-    return vec2( _mm256_or_pd( _mm256_and_pd( a.s, vec2_signbits ), vec2_onebits ) );
+    return vec2( _mm256_or_pd( _mm256_and_pd( a.s, vec2_signbits() ), vec2_onebits() ) );
   }
 
 } // namespace styx

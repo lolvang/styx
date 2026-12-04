@@ -3,8 +3,8 @@
 namespace styx {
 
 
-  static __m256d vec4_signbits = _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 );
-  static __m256d vec4_onebits  = _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 );
+  inline __m256d vec4_signbits() { return _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 ); }
+  inline __m256d vec4_onebits() { return _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 ); }
   inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) {
     this->x = x;
     this->y = y;
@@ -150,6 +150,6 @@ namespace styx {
   inline vec4 emin( const vec4 &a, const vec4 &b ) { return vec4( _mm256_min_pd( a.s, b.s ) ); }
   inline vec4 emax( const vec4 &a, const vec4 &b ) { return vec4( _mm256_max_pd( a.s, b.s ) ); }
   inline vec4 sgn( const vec4 &a ) {
-    return vec4( _mm256_or_pd( _mm256_and_pd( a.s, vec4_signbits ), vec4_onebits ) );
+    return vec4( _mm256_or_pd( _mm256_and_pd( a.s, vec4_signbits() ), vec4_onebits() ) );
   }
 } // namespace styx
