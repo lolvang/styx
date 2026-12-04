@@ -794,7 +794,9 @@ namespace styx {
 
 namespace styx {
 
-  struct mat4f {
+  // 64-byte aligned on every level, so one matrix never crosses a cache line: a 64-byte load or
+  // store of one that does costs about as much again (explorations/mat4f_avx).
+  struct alignas( 64 ) mat4f {
     vec_union_f _r[4];
 
     mat4f() {}

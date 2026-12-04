@@ -1,8 +1,8 @@
 @echo off
-rem Builds and runs the mat4f check on every CPU level and the a * b speed comparison with MSVC
-rem (release), each level with the -arch switch of its oldest CPU. A level this CPU lacks fails
-rem to run, and the speed comparison needs AVX-512. Run from a Developer Command Prompt (cl on
-rem PATH), from any folder:
+rem Builds and runs the mat4f check on every CPU level, the a * b speed comparison and the
+rem alignment comparison with MSVC (release), each level with the -arch switch of its oldest CPU.
+rem A level this CPU lacks fails to run, and the speed and alignment comparisons need AVX-512.
+rem Run from a Developer Command Prompt (cl on PATH), from any folder:
 rem   explorations\mat4f_avx\build_msvc.bat
 rem Output goes to build\mat4f_avx, with asm listings.
 setlocal
@@ -19,6 +19,8 @@ call :exact V1 || goto fail
 call :exact SCALAR || goto fail
 cl %flags% -arch:AVX512 "%here%speed.cpp" -Fe:speed.exe -Fo:speed.obj -Faspeed.asm || goto fail
 "%out%\speed.exe"
+cl %flags% -arch:AVX512 -DVECMATH_V4 "%here%align.cpp" -Fe:align.exe -Fo:align.obj -Faalign.asm || goto fail
+"%out%\align.exe"
 popd
 exit /b 0
 

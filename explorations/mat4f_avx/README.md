@@ -47,19 +47,24 @@ formulas bit for bit on every level.
   broadcast from memory, one that reads `a` as four 16-byte rows, and the library's (`zmm fma
   wb`: `b` read whole). Four modes: the bench's batch and single modes, and two chained modes
   where `a + b` is stored just before the product, as four 16-byte rows or one 64-byte store.
+- `align.cpp` times the library's `a + b`, `a * b` and `transpose` at v4 with the matrices at
+  different offsets from a 64-byte boundary (through casts, since `mat4f` is now 64-byte
+  aligned).
 
 ## Running
 
 ```sh
 zig build mat4f-avx-exact
 zig build mat4f-avx-speed
+zig build mat4f-avx-align
 ```
 
 ```bat
 explorations\mat4f_avx\build_msvc.bat
 ```
 
-zig leaves out the levels this machine lacks, and the speed comparison needs AVX-512.
+zig leaves out the levels this machine lacks, and the speed and alignment comparisons need
+AVX-512.
 
 ## What it showed (2026-12-04)
 
@@ -120,3 +125,38 @@ Sandy Bridge tuning, which splits every unaligned 32-byte load and store into tw
 halves. Built for Sandy Bridge but tuned for a current CPU (`-mtune=znver4`), the same code runs
 transpose in 0.30, m*v in 0.54 and a+b in 0.61 ns. MSVC's avx level (no such tuning) matches its
 v3: a*b 1.23, m*v 0.72, transpose 0.56.
+
+## Alignment (2026-12-04)
+
+`mat4f` was 16-byte aligned (its rows' alignment), so a 64-byte load or store of one crossed a
+cache line three times in four. The bench's buffers landed at different offsets with each
+compiler (clang: inputs at 32 and 48 mod 64, output at 0; MSVC: all at 32), and that, not the
+code, made clang's v4 `a + b` slower (0.43 vs 0.28 ns): the instructions are identical.
+
+`align.cpp`, ns (clang / MSVC), offsets of a, b and out mod 64:
+
+| offsets | a+b | a*b | transpose |
+|---|---:|---:|---:|
+| 0 0 0 | 0.21 / 0.22 | 0.62 / 0.61 | 0.19 / 0.22 |
+| 32 32 32 | 0.40 / 0.42 | 0.68 / 0.68 | 0.35 / 0.29 |
+| 16 16 16 | 0.41 / 0.41 | 0.68 / 0.67 | 0.35 / 0.30 |
+| 0 0 32 | 0.37 / 0.46 | 0.69 / 0.71 | 0.32 / 0.35 |
+| 32 48 0 | 0.61 / 0.85 | 0.67 / 0.91 | 0.33 / 0.58 |
+| 32 32 0 | 0.64 / 0.87 | 0.66 / 0.91 | 0.33 / 0.58 |
+
+Split inputs with an aligned output are the slowest case of all. With every matrix aligned the
+cheap operations take half the time; `a * b` is bound by its arithmetic and gains little.
+
+So `mat4f` is now `alignas( 64 )` on every level. Its layout stays the same on every level (only
+the alignment changes, everywhere), unlike an `__m512` member, which would have existed only at
+v4. Structs that hold a `mat4f` may grow padding; heap arrays get the alignment from C++17's
+aligned `new`. The bench, single mode, ns, before → after:
+
+| operation | clang v3 | clang v4 | MSVC v3 | MSVC v4 |
+|---|---|---|---|---|
+| a+b | 0.56 → 0.43 | 0.43 → 0.20 | 0.43 → 0.43 | 0.28 → 0.20 |
+| a*s | 0.34 → 0.34 | 0.26 → 0.21 | 0.34 → 0.34 | 0.39 → 0.21 |
+| a*b | 1.03 → 1.03 | 0.69 → 0.63 | 1.02 → 1.02 | 0.62 → 0.63 |
+| transpose | 0.41 → 0.41 | 0.30 → 0.18 | 0.56 → 0.56 | 0.29 → 0.18 |
+
+The other operations and levels are unchanged within the noise.

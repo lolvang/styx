@@ -377,4 +377,12 @@ pub fn build(b: *std.Build) void {
     mat4f_avx_speed.has_side_effects = true;
     mat4f_avx_speed_step.dependOn(&mat4f_avx_speed.step);
   }
+  // zig build mat4f-avx-align: mat4f a + b, a * b and transpose with the matrices at different
+  // offsets from a 64-byte boundary, at v4 (explorations/mat4f_avx/align.cpp).
+  const mat4f_avx_align_step = b.step("mat4f-avx-align", "mat4f operations at different offsets from a 64-byte boundary in explorations/mat4f_avx");
+  if (cpuHasLevel(b.graph.host.result.cpu, .v4)) {
+    const mat4f_avx_align = b.addRunArtifact(addProgram(b, "mat4f-avx-align", minCpuTarget(b, target, .v4), "explorations/mat4f_avx/align.cpp", &.{levelMacro(.v4)}));
+    mat4f_avx_align.has_side_effects = true;
+    mat4f_avx_align_step.dependOn(&mat4f_avx_align.step);
+  }
 }
