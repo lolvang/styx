@@ -22,7 +22,10 @@
 //  - every byte of the results is summed afterwards.
 // Every timed loop is its own out-of-line function (BENCH passes it to run() as a lambda), and
 // the loops index raw pointers. In one large function MSVC runs out of inlining budget and timed
-// some operations, and even std::vector's operator[], through calls.
+// some operations, and even std::vector's operator[], through calls. The input pointers are the
+// lambda's parameters, not captures: MSVC keeps the lambda's body out of line, and captured
+// pointers live in the lambda object, which the stores to the (escaped) output could alias as far
+// as MSVC knows, so it reloaded them for every element of SIMD types.
 //
 // Output, one line per operation and mode:
 //   precision (mode) <tab> path <tab> operation <tab> ns per operation
@@ -109,41 +112,50 @@ static void report( const char *precision, const char *path, const char *op, dou
 #define NOINLINE __attribute__( ( noinline ) )
 #endif
 
-// Runs f out of line: every timed loop is a function of its own (one instantiation per lambda),
-// with its own inlining budget.
-template <class F> NOINLINE void run( const F &f ) { f(); }
+// Runs f( args... ) out of line: every timed loop is a function of its own (one instantiation per
+// lambda), with its own inlining budget.
+template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( args... ); }
 
 // Times PASSES x `out[i] = EXPR` for i in [0, N), with LOOP_PRAGMA before the inner loop, and
 // reports ns per operation under PRECISION_MODE. MODE is the mode as a string literal (asm label).
-#define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, LOOP_PRAGMA )                         \
-  run( [=]() {                                                                                  \
-    std::vector<OUT_T> out_buf( N );                                                            \
-    OUT_T             *out = out_buf.data();                                                    \
-    escape( out );                                                                              \
-    double best = 1e300;                                                                        \
-    for( int rep = 0; rep < REPS; ++rep ) {                                                     \
-      Clock::time_point t0 = Clock::now();                                                      \
-      for( int pass = 0; pass < PASSES; ++pass ) {                                              \
-        LOOP_PRAGMA                                                                             \
-        for( int i = 0; i < N; ++i ) {                                                          \
-          out[i] = EXPR;                                                                        \
-        }                                                                                       \
-        CLOBBER( MODE " " OP );                                                                 \
-      }                                                                                         \
-      Clock::time_point t1 = Clock::now();                                                      \
-      double ns = std::chrono::duration<double, std::nano>( t1 - t0 ).count() / ( N * PASSES ); \
-      if( ns < best ) {                                                                         \
-        best = ns;                                                                              \
-      }                                                                                         \
-    }                                                                                           \
-    consume( out, sizeof( OUT_T ) * N );                                                        \
-    report( PRECISION_MODE, path, OP, best );                                                   \
-  } );
+#define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, LOOP_PRAGMA )                           \
+  run(                                                                                            \
+    [=]( BENCH_PARAMS ) {                                                                         \
+      std::vector<OUT_T> out_buf( N );                                                            \
+      OUT_T             *out = out_buf.data();                                                    \
+      escape( out );                                                                              \
+      double best = 1e300;                                                                        \
+      for( int rep = 0; rep < REPS; ++rep ) {                                                     \
+        Clock::time_point t0 = Clock::now();                                                      \
+        for( int pass = 0; pass < PASSES; ++pass ) {                                              \
+          LOOP_PRAGMA                                                                             \
+          for( int i = 0; i < N; ++i ) {                                                          \
+            out[i] = EXPR;                                                                        \
+          }                                                                                       \
+          CLOBBER( MODE " " OP );                                                                 \
+        }                                                                                         \
+        Clock::time_point t1 = Clock::now();                                                      \
+        double ns = std::chrono::duration<double, std::nano>( t1 - t0 ).count() / ( N * PASSES ); \
+        if( ns < best ) {                                                                         \
+          best = ns;                                                                              \
+        }                                                                                         \
+      }                                                                                           \
+      consume( out, sizeof( OUT_T ) * N );                                                        \
+      report( PRECISION_MODE, path, OP, best );                                                   \
+    },                                                                                            \
+    BENCH_ARGS );
 
 // Times `out[i] = EXPR` in both modes.
 #define BENCH( OP, OUT_T, EXPR )                        \
   TIME_LOOP( batch.c_str(), "batch", OP, OUT_T, EXPR, ) \
   TIME_LOOP( single.c_str(), "single", OP, OUT_T, EXPR, NO_VECTORIZE )
+
+// The input pointers of bench_precision, passed to every timed loop as parameters.
+#define BENCH_PARAMS                                                                            \
+  S *s, V2 *v2a, V2 *v2b, V2 *v2c, V3 *v3a, V3 *v3b, V3 *v3c, V4 *v4a, V4 *v4b, V4 *v4c, Q *qa, \
+    Q *qb, M2 *m2a, M2 *m2b, M3 *m3a, M3 *m3b, M4 *m4a, M4 *m4b
+#define BENCH_ARGS \
+  s, v2a, v2b, v2c, v3a, v3b, v3c, v4a, v4b, v4c, qa, qb, m2a, m2b, m3a, m3b, m4a, m4b
 
 // The same operations for both precisions: S is the scalar type, V2..M4 the matching types.
 template <class S, class V2, class V3, class V4, class Q, class M2, class M3, class M4>

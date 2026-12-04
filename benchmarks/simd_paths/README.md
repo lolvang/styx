@@ -77,6 +77,12 @@ budget and timed some operations through a call. A `call` to a styx function ins
 means the operation wasn't inlined. On the scalar paths MSVC leaves `mat4 inverse` out of line,
 as it would in user code.
 
+The input arrays reach each loop as the lambda's parameters, not as captures. MSVC keeps the
+lambda's body out of line, so captured pointers live in the lambda object, and since the stores to
+the output could alias it as far as MSVC knows, it reloaded both pointers for every element of the
+SIMD types: about 0.2 ns per operation, enough to put e.g. mat4 `v*m` at 0.8× when it really is
+1×.
+
 With clang, every timed loop ends with a `# bench: <batch|single> <operation>` comment. Compile one
 path combination to asm and search for it:
 
