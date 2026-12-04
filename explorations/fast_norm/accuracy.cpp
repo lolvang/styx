@@ -82,10 +82,12 @@ template <class T> static long edge( const float *e, int n, const T &v ) {
 }
 
 static void print( const char *name, const Errors &r ) {
-  std::printf( "  %-6s element ulp max %4.2f mean %.3f, same as exact %.1f%%;  |len(norm) - 1| eps "
-               "max %4.2f mean %.3f\n",
-               name, r.elem_max, r.elem_sum / r.elem_n, 100.0 * r.elem_same / r.elem_n, r.unit_max,
-               r.unit_sum / r.unit_n );
+  std::printf(
+    "  %-6s element ulp max %4.2f mean %.3f, same as exact %.1f%%;  |len(norm) - 1| eps "
+    "max %4.2f mean %.3f\n",
+    name, r.elem_max, r.elem_sum / r.elem_n, 100.0 * r.elem_same / r.elem_n, r.unit_max,
+    r.unit_sum / r.unit_n
+  );
 }
 
 int main() {
@@ -129,8 +131,10 @@ int main() {
       }
     }
   }
-  std::printf( "edge cases (zero, tiny, huge, inf, NaN): %ld elements differing from the exact "
-               "version (%ld vectors)\n",
-               bad, cases );
+  std::printf(
+    "edge cases (zero, tiny, huge, inf, NaN): %ld elements differing from the exact "
+    "version (%ld vectors)\n",
+    bad, cases
+  );
   return bad != 0;
 }

@@ -28,7 +28,7 @@ namespace styx {
     mat3f &operator/=( fp32 o );
 
     vec3f &operator()( uint32 n ); // row as vec3
-    fp32 & operator()( uint32 row, uint32 col );
+    fp32  &operator()( uint32 row, uint32 col );
 
     static mat3f identity();
   };

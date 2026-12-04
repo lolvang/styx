@@ -10,13 +10,13 @@
 //    in the loop into its own vector math calls.
 // "identical lanes" variants broadcast one angle, like styx's quat rotation does; the
 // compiler merging those 4 identical calls into 1 is legitimate and also happens in styx.
-#include <immintrin.h>
+#include "sincos_poly.h"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <immintrin.h>
 #include <random>
 #include <vector>
-#include "sincos_poly.h"
 
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #define HAVE_SVML 1
@@ -43,12 +43,16 @@ static inline SCf f_scalar( const float *a ) {
 }
 static inline SCf f_perlane_same( const float *a ) { // styx clang fallback on a broadcast
   float x = a[0];
-  return { _mm_setr_ps( std::sin( x ), std::sin( x ), std::sin( x ), std::sin( x ) ),
-           _mm_setr_ps( std::cos( x ), std::cos( x ), std::cos( x ), std::cos( x ) ) };
+  return {
+    _mm_setr_ps( std::sin( x ), std::sin( x ), std::sin( x ), std::sin( x ) ),
+    _mm_setr_ps( std::cos( x ), std::cos( x ), std::cos( x ), std::cos( x ) )
+  };
 }
 static inline SCf f_perlane_distinct( const float *a ) {
-  return { _mm_setr_ps( std::sin( a[0] ), std::sin( a[1] ), std::sin( a[2] ), std::sin( a[3] ) ),
-           _mm_setr_ps( std::cos( a[0] ), std::cos( a[1] ), std::cos( a[2] ), std::cos( a[3] ) ) };
+  return {
+    _mm_setr_ps( std::sin( a[0] ), std::sin( a[1] ), std::sin( a[2] ), std::sin( a[3] ) ),
+    _mm_setr_ps( std::cos( a[0] ), std::cos( a[1] ), std::cos( a[2] ), std::cos( a[3] ) )
+  };
 }
 #if HAVE_SVML
 static inline SCf f_svml_same( const float *a ) {
@@ -77,12 +81,16 @@ static inline SCd d_scalar( const double *a ) {
 }
 static inline SCd d_perlane_same( const double *a ) {
   double x = a[0];
-  return { _mm256_setr_pd( std::sin( x ), std::sin( x ), std::sin( x ), std::sin( x ) ),
-           _mm256_setr_pd( std::cos( x ), std::cos( x ), std::cos( x ), std::cos( x ) ) };
+  return {
+    _mm256_setr_pd( std::sin( x ), std::sin( x ), std::sin( x ), std::sin( x ) ),
+    _mm256_setr_pd( std::cos( x ), std::cos( x ), std::cos( x ), std::cos( x ) )
+  };
 }
 static inline SCd d_perlane_distinct( const double *a ) {
-  return { _mm256_setr_pd( std::sin( a[0] ), std::sin( a[1] ), std::sin( a[2] ), std::sin( a[3] ) ),
-           _mm256_setr_pd( std::cos( a[0] ), std::cos( a[1] ), std::cos( a[2] ), std::cos( a[3] ) ) };
+  return {
+    _mm256_setr_pd( std::sin( a[0] ), std::sin( a[1] ), std::sin( a[2] ), std::sin( a[3] ) ),
+    _mm256_setr_pd( std::cos( a[0] ), std::cos( a[1] ), std::cos( a[2] ), std::cos( a[3] ) )
+  };
 }
 #if HAVE_SVML
 static inline SCd d_svml_same( const double *a ) {
@@ -124,34 +132,132 @@ static inline SCd d_x87_same( const double *a ) {
 #endif
 
 
-
 // ---- polynomial sincos variants (checked) ----
-static inline SCf f_fred_same( const float *a ) { SCf r; poly::sincos_ps_checked( _mm_set1_ps( a[0] ), r.s, r.c ); return r; }
-static inline SCf f_fred_dist( const float *a ) { SCf r; poly::sincos_ps_checked( _mm_loadu_ps( a ), r.s, r.c ); return r; }
-static inline SCf f_dred_same( const float *a ) { SCf r; poly::sincos_ps_dred_checked( _mm_set1_ps( a[0] ), r.s, r.c ); return r; }
-static inline SCf f_dred_dist( const float *a ) { SCf r; poly::sincos_ps_dred_checked( _mm_loadu_ps( a ), r.s, r.c ); return r; }
-static inline SCf f_dred2_same( const float *a ) { SCf r; poly::sincos_ps_dred_sse2_checked( _mm_set1_ps( a[0] ), r.s, r.c ); return r; }
-static inline SCf f_dred2_dist( const float *a ) { SCf r; poly::sincos_ps_dred_sse2_checked( _mm_loadu_ps( a ), r.s, r.c ); return r; }
-static inline SCd d_ceph2_same( const double *a ) { __m128d s, c; poly::sincos_pd_checked( _mm_set1_pd( a[0] ), s, c ); return { _mm256_set_m128d( s, s ), _mm256_set_m128d( c, c ) }; }
-static inline SCd d_ceph2_dist( const double *a ) { __m128d s0, c0, s1, c1; poly::sincos_pd_checked( _mm_loadu_pd( a ), s0, c0 ); poly::sincos_pd_checked( _mm_loadu_pd( a + 2 ), s1, c1 ); return { _mm256_set_m128d( s1, s0 ), _mm256_set_m128d( c1, c0 ) }; }
-static inline SCd d_split2_same( const double *a ) { __m128d s, c; poly::sincos_pd_split_checked( _mm_set1_pd( a[0] ), s, c ); return { _mm256_set_m128d( s, s ), _mm256_set_m128d( c, c ) }; }
-static inline SCd d_split2_dist( const double *a ) { __m128d s0, c0, s1, c1; poly::sincos_pd_split_checked( _mm_loadu_pd( a ), s0, c0 ); poly::sincos_pd_split_checked( _mm_loadu_pd( a + 2 ), s1, c1 ); return { _mm256_set_m128d( s1, s0 ), _mm256_set_m128d( c1, c0 ) }; }
-static inline SCd d_fma2_same( const double *a ) { __m128d s, c; poly::sincos_pd_fma_checked( _mm_set1_pd( a[0] ), s, c ); return { _mm256_set_m128d( s, s ), _mm256_set_m128d( c, c ) }; }
-static inline SCd d_fma2_dist( const double *a ) { __m128d s0, c0, s1, c1; poly::sincos_pd_fma_checked( _mm_loadu_pd( a ), s0, c0 ); poly::sincos_pd_fma_checked( _mm_loadu_pd( a + 2 ), s1, c1 ); return { _mm256_set_m128d( s1, s0 ), _mm256_set_m128d( c1, c0 ) }; }
-static inline SCd d_ceph4_same( const double *a ) { SCd r; poly::sincos_pd4_checked( _mm256_set1_pd( a[0] ), r.s, r.c ); return r; }
-static inline SCd d_ceph4_dist( const double *a ) { SCd r; poly::sincos_pd4_checked( _mm256_loadu_pd( a ), r.s, r.c ); return r; }
-static inline SCd d_split4_same( const double *a ) { SCd r; poly::sincos_pd4_split_checked( _mm256_set1_pd( a[0] ), r.s, r.c ); return r; }
-static inline SCd d_split4_dist( const double *a ) { SCd r; poly::sincos_pd4_split_checked( _mm256_loadu_pd( a ), r.s, r.c ); return r; }
-static inline SCd d_fma4_same( const double *a ) { SCd r; poly::sincos_pd4_fma_checked( _mm256_set1_pd( a[0] ), r.s, r.c ); return r; }
-static inline SCd d_fma4_dist( const double *a ) { SCd r; poly::sincos_pd4_fma_checked( _mm256_loadu_pd( a ), r.s, r.c ); return r; }
+static inline SCf f_fred_same( const float *a ) {
+  SCf r;
+  poly::sincos_ps_checked( _mm_set1_ps( a[0] ), r.s, r.c );
+  return r;
+}
+static inline SCf f_fred_dist( const float *a ) {
+  SCf r;
+  poly::sincos_ps_checked( _mm_loadu_ps( a ), r.s, r.c );
+  return r;
+}
+static inline SCf f_dred_same( const float *a ) {
+  SCf r;
+  poly::sincos_ps_dred_checked( _mm_set1_ps( a[0] ), r.s, r.c );
+  return r;
+}
+static inline SCf f_dred_dist( const float *a ) {
+  SCf r;
+  poly::sincos_ps_dred_checked( _mm_loadu_ps( a ), r.s, r.c );
+  return r;
+}
+static inline SCf f_dred2_same( const float *a ) {
+  SCf r;
+  poly::sincos_ps_dred_sse2_checked( _mm_set1_ps( a[0] ), r.s, r.c );
+  return r;
+}
+static inline SCf f_dred2_dist( const float *a ) {
+  SCf r;
+  poly::sincos_ps_dred_sse2_checked( _mm_loadu_ps( a ), r.s, r.c );
+  return r;
+}
+static inline SCd d_ceph2_same( const double *a ) {
+  __m128d s, c;
+  poly::sincos_pd_checked( _mm_set1_pd( a[0] ), s, c );
+  return { _mm256_set_m128d( s, s ), _mm256_set_m128d( c, c ) };
+}
+static inline SCd d_ceph2_dist( const double *a ) {
+  __m128d s0, c0, s1, c1;
+  poly::sincos_pd_checked( _mm_loadu_pd( a ), s0, c0 );
+  poly::sincos_pd_checked( _mm_loadu_pd( a + 2 ), s1, c1 );
+  return { _mm256_set_m128d( s1, s0 ), _mm256_set_m128d( c1, c0 ) };
+}
+static inline SCd d_split2_same( const double *a ) {
+  __m128d s, c;
+  poly::sincos_pd_split_checked( _mm_set1_pd( a[0] ), s, c );
+  return { _mm256_set_m128d( s, s ), _mm256_set_m128d( c, c ) };
+}
+static inline SCd d_split2_dist( const double *a ) {
+  __m128d s0, c0, s1, c1;
+  poly::sincos_pd_split_checked( _mm_loadu_pd( a ), s0, c0 );
+  poly::sincos_pd_split_checked( _mm_loadu_pd( a + 2 ), s1, c1 );
+  return { _mm256_set_m128d( s1, s0 ), _mm256_set_m128d( c1, c0 ) };
+}
+static inline SCd d_fma2_same( const double *a ) {
+  __m128d s, c;
+  poly::sincos_pd_fma_checked( _mm_set1_pd( a[0] ), s, c );
+  return { _mm256_set_m128d( s, s ), _mm256_set_m128d( c, c ) };
+}
+static inline SCd d_fma2_dist( const double *a ) {
+  __m128d s0, c0, s1, c1;
+  poly::sincos_pd_fma_checked( _mm_loadu_pd( a ), s0, c0 );
+  poly::sincos_pd_fma_checked( _mm_loadu_pd( a + 2 ), s1, c1 );
+  return { _mm256_set_m128d( s1, s0 ), _mm256_set_m128d( c1, c0 ) };
+}
+static inline SCd d_ceph4_same( const double *a ) {
+  SCd r;
+  poly::sincos_pd4_checked( _mm256_set1_pd( a[0] ), r.s, r.c );
+  return r;
+}
+static inline SCd d_ceph4_dist( const double *a ) {
+  SCd r;
+  poly::sincos_pd4_checked( _mm256_loadu_pd( a ), r.s, r.c );
+  return r;
+}
+static inline SCd d_split4_same( const double *a ) {
+  SCd r;
+  poly::sincos_pd4_split_checked( _mm256_set1_pd( a[0] ), r.s, r.c );
+  return r;
+}
+static inline SCd d_split4_dist( const double *a ) {
+  SCd r;
+  poly::sincos_pd4_split_checked( _mm256_loadu_pd( a ), r.s, r.c );
+  return r;
+}
+static inline SCd d_fma4_same( const double *a ) {
+  SCd r;
+  poly::sincos_pd4_fma_checked( _mm256_set1_pd( a[0] ), r.s, r.c );
+  return r;
+}
+static inline SCd d_fma4_dist( const double *a ) {
+  SCd r;
+  poly::sincos_pd4_fma_checked( _mm256_loadu_pd( a ), r.s, r.c );
+  return r;
+}
 
 // ---- float through the double algorithm ----
-static inline SCf f_viab_split_same( const float *a ) { SCf r; poly::sincos_ps_via_pd_broadcast<poly::sincos_pd_split_checked>( a[0], r.s, r.c ); return r; }
-static inline SCf f_viab_fma_same( const float *a ) { SCf r; poly::sincos_ps_via_pd_broadcast<poly::sincos_pd_fma_checked>( a[0], r.s, r.c ); return r; }
-static inline SCf f_via_split2_dist( const float *a ) { SCf r; poly::sincos_ps_via_split2( _mm_loadu_ps( a ), r.s, r.c ); return r; }
-static inline SCf f_via_fma2_dist( const float *a ) { SCf r; poly::sincos_ps_via_fma2( _mm_loadu_ps( a ), r.s, r.c ); return r; }
-static inline SCf f_via_split4_dist( const float *a ) { SCf r; poly::sincos_ps_via_split4( _mm_loadu_ps( a ), r.s, r.c ); return r; }
-static inline SCf f_via_fma4_dist( const float *a ) { SCf r; poly::sincos_ps_via_fma4( _mm_loadu_ps( a ), r.s, r.c ); return r; }
+static inline SCf f_viab_split_same( const float *a ) {
+  SCf r;
+  poly::sincos_ps_via_pd_broadcast<poly::sincos_pd_split_checked>( a[0], r.s, r.c );
+  return r;
+}
+static inline SCf f_viab_fma_same( const float *a ) {
+  SCf r;
+  poly::sincos_ps_via_pd_broadcast<poly::sincos_pd_fma_checked>( a[0], r.s, r.c );
+  return r;
+}
+static inline SCf f_via_split2_dist( const float *a ) {
+  SCf r;
+  poly::sincos_ps_via_split2( _mm_loadu_ps( a ), r.s, r.c );
+  return r;
+}
+static inline SCf f_via_fma2_dist( const float *a ) {
+  SCf r;
+  poly::sincos_ps_via_fma2( _mm_loadu_ps( a ), r.s, r.c );
+  return r;
+}
+static inline SCf f_via_split4_dist( const float *a ) {
+  SCf r;
+  poly::sincos_ps_via_split4( _mm_loadu_ps( a ), r.s, r.c );
+  return r;
+}
+static inline SCf f_via_fma4_dist( const float *a ) {
+  SCf r;
+  poly::sincos_ps_via_fma4( _mm_loadu_ps( a ), r.s, r.c );
+  return r;
+}
 
 static inline void store( float *p, __m128 v ) { _mm_storeu_ps( p, v ); }
 static inline void store( double *p, __m256d v ) { _mm256_storeu_pd( p, v ); }
@@ -159,17 +265,23 @@ static inline void store( double *p, __m256d v ) { _mm256_storeu_pd( p, v ); }
 // Max abs error over every stored lane vs a long-double reference.
 // distinct=false: all 4 lanes must equal sin/cos of angle lane 0.
 template <class T>
-double check( const std::vector<T> &ang, const std::vector<T> &os, const std::vector<T> &oc,
-              bool distinct ) {
+double check(
+  const std::vector<T> &ang, const std::vector<T> &os, const std::vector<T> &oc, bool distinct
+) {
   double worst = 0;
-  for( int i = 0; i < N; ++i )
+  for( int i = 0; i < N; ++i ) {
     for( int k = 0; k < 4; ++k ) {
       long double x  = ang[i * 4 + ( distinct ? k : 0 )];
       double      es = std::fabs( (double)( os[i * 4 + k] - std::sin( x ) ) );
       double      ec = std::fabs( (double)( oc[i * 4 + k] - std::cos( x ) ) );
-      if( !( es <= worst ) ) worst = es; // also catches NaN
-      if( !( ec <= worst ) ) worst = ec;
+      if( !( es <= worst ) ) {
+        worst = es; // also catches NaN
+      }
+      if( !( ec <= worst ) ) {
+        worst = ec;
+      }
     }
+  }
   return worst;
 }
 
@@ -190,7 +302,9 @@ NOINLINE double run_tput( F f, const std::vector<T> &in, std::vector<T> &os, std
     }
     auto   t1 = std::chrono::steady_clock::now();
     double ns = std::chrono::duration<double, std::nano>( t1 - t0 ).count() / N;
-    if( ns < best ) best = ns;
+    if( ns < best ) {
+      best = ns;
+    }
   }
   return best;
 }
@@ -198,18 +312,19 @@ NOINLINE double run_tput( F f, const std::vector<T> &in, std::vector<T> &os, std
 // Latency: next angles = random angles + small multiple of the sum of all 8 result lanes
 // of the previous call, so each call waits on the previous one and no lane is dead.
 template <class T, class F>
-NOINLINE double run_lat( F f, const std::vector<T> &in, std::vector<T> &ang, std::vector<T> &os,
-                         std::vector<T> &oc ) {
+NOINLINE double run_lat(
+  F f, const std::vector<T> &in, std::vector<T> &ang, std::vector<T> &os, std::vector<T> &oc
+) {
   double best = 1e30;
   for( int r = 0; r < REPS; ++r ) {
     T    carry = 0;
     auto t0    = std::chrono::steady_clock::now();
     NOVEC for( int i = 0; i < N; ++i ) {
-      T *a = &ang[i * 4];
-      a[0] = in[i * 4 + 0] + carry;
-      a[1] = in[i * 4 + 1] + carry;
-      a[2] = in[i * 4 + 2] + carry;
-      a[3] = in[i * 4 + 3] + carry;
+      T *a   = &ang[i * 4];
+      a[0]   = in[i * 4 + 0] + carry;
+      a[1]   = in[i * 4 + 1] + carry;
+      a[2]   = in[i * 4 + 2] + carry;
+      a[3]   = in[i * 4 + 3] + carry;
       auto v = f( a );
       store( &os[i * 4], v.s );
       store( &oc[i * 4], v.c );
@@ -219,7 +334,9 @@ NOINLINE double run_lat( F f, const std::vector<T> &in, std::vector<T> &ang, std
     }
     auto   t1 = std::chrono::steady_clock::now();
     double ns = std::chrono::duration<double, std::nano>( t1 - t0 ).count() / N;
-    if( ns < best ) best = ns;
+    if( ns < best ) {
+      best = ns;
+    }
   }
   return best;
 }
@@ -227,11 +344,11 @@ NOINLINE double run_lat( F f, const std::vector<T> &in, std::vector<T> &ang, std
 template <class T, class F> Result bench( F f, const std::vector<T> &in, bool distinct ) {
   std::vector<T> os( N * 4 ), oc( N * 4 ), ang( N * 4 );
   Result         r;
-  r.tput   = run_tput<T>( f, in, os, oc );
+  r.tput    = run_tput<T>( f, in, os, oc );
   double e1 = check( in, os, oc, distinct );
-  r.lat    = run_lat<T>( f, in, ang, os, oc );
+  r.lat     = run_lat<T>( f, in, ang, os, oc );
   double e2 = check( ang, os, oc, distinct );
-  r.err    = e1 > e2 ? e1 : e2;
+  r.err     = e1 > e2 ? e1 : e2;
   return r;
 }
 
@@ -256,8 +373,9 @@ int main() {
 #else
   std::printf( "compiler: MSVC %d\n", _MSC_FULL_VER );
 #endif
-  std::printf( "seed %u; ns per call (4 sin + 4 cos lanes), min of %d runs x %d calls\n", seed,
-               REPS, N );
+  std::printf(
+    "seed %u; ns per call (4 sin + 4 cos lanes), min of %d runs x %d calls\n", seed, REPS, N
+  );
   std::printf( "%-44s %10s %10s %12s\n", "variant", "throughput", "latency", "max abs err" );
 
   row( "float  scalar std, broadcast", bench( f_scalar, inf, false ) );

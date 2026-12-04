@@ -61,13 +61,14 @@ namespace styx {
     t3           = _mm_add_ps( t1, t2 );
     t4           = _mm_movehl_ps( t2, t3 );
     __m128 v3    = _mm_add_ss( t4, t3 );
-    __m128 co    = _mm_set_ps( _mm_cvtss_f32( v3 ), _mm_cvtss_f32( v2 ), _mm_cvtss_f32( v1 ),
-                               _mm_cvtss_f32( v0 ) );
-    t1           = _mm_mul_ps( c3, co );
-    t2           = _mm_shuffle_ps( t1, t1, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    t3           = _mm_add_ps( t1, t2 );
-    t4           = _mm_movehl_ps( t2, t3 );
-    t5           = _mm_add_ss( t3, t4 );
+    __m128 co    = _mm_set_ps(
+      _mm_cvtss_f32( v3 ), _mm_cvtss_f32( v2 ), _mm_cvtss_f32( v1 ), _mm_cvtss_f32( v0 )
+    );
+    t1 = _mm_mul_ps( c3, co );
+    t2 = _mm_shuffle_ps( t1, t1, _MM_SHUFFLE( 2, 3, 0, 1 ) );
+    t3 = _mm_add_ps( t1, t2 );
+    t4 = _mm_movehl_ps( t2, t3 );
+    t5 = _mm_add_ss( t3, t4 );
     return _mm_cvtss_f32( t5 );
   }
 

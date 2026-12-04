@@ -13,35 +13,48 @@
 #include <cmath>
 #include <immintrin.h>
 
-#if defined( __FMA__ ) || defined( __AVX2__ ) // AVX2 CPUs (x86-64-v3) all have FMA; MSVC /arch:AVX2 doesn't define __FMA__
+// AVX2 CPUs (x86-64-v3) all have FMA; MSVC /arch:AVX2 doesn't define __FMA__
+#if defined( __FMA__ ) || defined( __AVX2__ )
 #define POLY_HAVE_FMA 1
 #endif
 
 namespace poly {
 
   // ================================ float =================================================
-  static const float FOPI_F = 1.27323954473516f; // 4/pi
-  static const double FOPI = 1.27323954473516268615;
+  static const float  FOPI_F = 1.27323954473516f; // 4/pi
+  static const double FOPI   = 1.27323954473516268615;
 
   // j (int32 octants, already even) + reduced r -> sin, cos
   inline void finish_ps( __m128 r, __m128i j, __m128 sign_sin, __m128 &s, __m128 &c ) {
-    __m128 swap_sin  = _mm_castsi128_ps( _mm_slli_epi32( _mm_and_si128( j, _mm_set1_epi32( 4 ) ), 29 ) );
-    __m128 poly_mask = _mm_castsi128_ps( _mm_cmpeq_epi32( _mm_and_si128( j, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() ) );
-    __m128 sign_cos  = _mm_castsi128_ps(
-      _mm_slli_epi32( _mm_andnot_si128( _mm_sub_epi32( j, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 29 ) );
-    sign_sin = _mm_xor_ps( sign_sin, swap_sin );
+    __m128 swap_sin =
+      _mm_castsi128_ps( _mm_slli_epi32( _mm_and_si128( j, _mm_set1_epi32( 4 ) ), 29 ) );
+    __m128 poly_mask = _mm_castsi128_ps(
+      _mm_cmpeq_epi32( _mm_and_si128( j, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() )
+    );
+    __m128 sign_cos = _mm_castsi128_ps( _mm_slli_epi32(
+      _mm_andnot_si128( _mm_sub_epi32( j, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 29
+    ) );
+    sign_sin        = _mm_xor_ps( sign_sin, swap_sin );
 
     __m128 z  = _mm_mul_ps( r, r );
-    __m128 yc = _mm_add_ps( _mm_mul_ps( _mm_set1_ps( 2.443315711809948e-5f ), z ), _mm_set1_ps( -1.388731625493765e-3f ) );
-    yc        = _mm_add_ps( _mm_mul_ps( yc, z ), _mm_set1_ps( 4.166664568298827e-2f ) );
-    yc        = _mm_mul_ps( _mm_mul_ps( yc, z ), z );
-    yc        = _mm_add_ps( _mm_sub_ps( yc, _mm_mul_ps( z, _mm_set1_ps( 0.5f ) ) ), _mm_set1_ps( 1.0f ) );
-    __m128 ys = _mm_add_ps( _mm_mul_ps( _mm_set1_ps( -1.9515295891e-4f ), z ), _mm_set1_ps( 8.3321608736e-3f ) );
-    ys        = _mm_add_ps( _mm_mul_ps( ys, z ), _mm_set1_ps( -1.6666654611e-1f ) );
-    ys        = _mm_add_ps( _mm_mul_ps( _mm_mul_ps( ys, z ), r ), r );
+    __m128 yc = _mm_add_ps(
+      _mm_mul_ps( _mm_set1_ps( 2.443315711809948e-5f ), z ), _mm_set1_ps( -1.388731625493765e-3f )
+    );
+    yc = _mm_add_ps( _mm_mul_ps( yc, z ), _mm_set1_ps( 4.166664568298827e-2f ) );
+    yc = _mm_mul_ps( _mm_mul_ps( yc, z ), z );
+    yc = _mm_add_ps( _mm_sub_ps( yc, _mm_mul_ps( z, _mm_set1_ps( 0.5f ) ) ), _mm_set1_ps( 1.0f ) );
+    __m128 ys = _mm_add_ps(
+      _mm_mul_ps( _mm_set1_ps( -1.9515295891e-4f ), z ), _mm_set1_ps( 8.3321608736e-3f )
+    );
+    ys = _mm_add_ps( _mm_mul_ps( ys, z ), _mm_set1_ps( -1.6666654611e-1f ) );
+    ys = _mm_add_ps( _mm_mul_ps( _mm_mul_ps( ys, z ), r ), r );
 
-    s = _mm_xor_ps( _mm_or_ps( _mm_and_ps( poly_mask, ys ), _mm_andnot_ps( poly_mask, yc ) ), sign_sin );
-    c = _mm_xor_ps( _mm_or_ps( _mm_and_ps( poly_mask, yc ), _mm_andnot_ps( poly_mask, ys ) ), sign_cos );
+    s = _mm_xor_ps(
+      _mm_or_ps( _mm_and_ps( poly_mask, ys ), _mm_andnot_ps( poly_mask, yc ) ), sign_sin
+    );
+    c = _mm_xor_ps(
+      _mm_or_ps( _mm_and_ps( poly_mask, yc ), _mm_andnot_ps( poly_mask, ys ) ), sign_cos
+    );
   }
 
   inline __m128i even( __m128i j ) {
@@ -78,11 +91,12 @@ namespace poly {
   inline void sincos_ps_dred_sse2( __m128 x, __m128 &s, __m128 &c ) {
     __m128 sign_sin = _mm_and_ps( x, _mm_set1_ps( -0.0f ) );
     x               = _mm_andnot_ps( _mm_set1_ps( -0.0f ), x );
-    __m128d lo  = _mm_cvtps_pd( x ), hi = _mm_cvtps_pd( _mm_movehl_ps( x, x ) );
+    __m128d lo = _mm_cvtps_pd( x ), hi = _mm_cvtps_pd( _mm_movehl_ps( x, x ) );
     __m128i jlo = _mm_cvttpd_epi32( _mm_mul_pd( lo, _mm_set1_pd( FOPI ) ) );
     __m128i jhi = _mm_cvttpd_epi32( _mm_mul_pd( hi, _mm_set1_pd( FOPI ) ) );
     __m128i j   = even( _mm_unpacklo_epi64( jlo, jhi ) );
-    __m128d ylo = _mm_cvtepi32_pd( j ), yhi = _mm_cvtepi32_pd( _mm_shuffle_epi32( j, _MM_SHUFFLE( 3, 2, 3, 2 ) ) );
+    __m128d ylo = _mm_cvtepi32_pd( j ),
+            yhi = _mm_cvtepi32_pd( _mm_shuffle_epi32( j, _MM_SHUFFLE( 3, 2, 3, 2 ) ) );
     lo          = _mm_sub_pd( lo, _mm_mul_pd( ylo, _mm_set1_pd( DP1 ) ) );
     lo          = _mm_sub_pd( lo, _mm_mul_pd( ylo, _mm_set1_pd( DP2 ) ) );
     lo          = _mm_sub_pd( lo, _mm_mul_pd( ylo, _mm_set1_pd( DP3 ) ) );
@@ -97,13 +111,13 @@ namespace poly {
 #if defined( __AVX__ )
     __m128 sign_sin = _mm_and_ps( x, _mm_set1_ps( -0.0f ) );
     x               = _mm_andnot_ps( _mm_set1_ps( -0.0f ), x );
-    __m256d xd = _mm256_cvtps_pd( x );
-    __m128i j  = even( _mm256_cvttpd_epi32( _mm256_mul_pd( xd, _mm256_set1_pd( FOPI ) ) ) );
-    __m256d y  = _mm256_cvtepi32_pd( j );
-    xd         = _mm256_sub_pd( xd, _mm256_mul_pd( y, _mm256_set1_pd( DP1 ) ) );
-    xd         = _mm256_sub_pd( xd, _mm256_mul_pd( y, _mm256_set1_pd( DP2 ) ) );
-    xd         = _mm256_sub_pd( xd, _mm256_mul_pd( y, _mm256_set1_pd( DP3 ) ) );
-    __m128 r   = _mm256_cvtpd_ps( xd );
+    __m256d xd      = _mm256_cvtps_pd( x );
+    __m128i j       = even( _mm256_cvttpd_epi32( _mm256_mul_pd( xd, _mm256_set1_pd( FOPI ) ) ) );
+    __m256d y       = _mm256_cvtepi32_pd( j );
+    xd              = _mm256_sub_pd( xd, _mm256_mul_pd( y, _mm256_set1_pd( DP1 ) ) );
+    xd              = _mm256_sub_pd( xd, _mm256_mul_pd( y, _mm256_set1_pd( DP2 ) ) );
+    xd              = _mm256_sub_pd( xd, _mm256_mul_pd( y, _mm256_set1_pd( DP3 ) ) );
+    __m128 r        = _mm256_cvtpd_ps( xd );
     finish_ps( r, j, sign_sin, s, c );
 #else
     sincos_ps_dred_sse2( x, s, c );
@@ -126,11 +140,15 @@ namespace poly {
     return _mm_cvtepi32_pd( j );
   }
   inline void finish_pd( __m128d r, __m128i jj, __m128d sign_sin, __m128d &s, __m128d &c ) {
-    __m128d swap_sin  = _mm_castsi128_pd( _mm_slli_epi64( _mm_and_si128( jj, _mm_set1_epi32( 4 ) ), 61 ) );
-    __m128d poly_mask = _mm_castsi128_pd( _mm_cmpeq_epi32( _mm_and_si128( jj, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() ) );
-    __m128d sign_cos  = _mm_castsi128_pd(
-      _mm_slli_epi64( _mm_andnot_si128( _mm_sub_epi32( jj, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 61 ) );
-    sign_sin = _mm_xor_pd( sign_sin, swap_sin );
+    __m128d swap_sin =
+      _mm_castsi128_pd( _mm_slli_epi64( _mm_and_si128( jj, _mm_set1_epi32( 4 ) ), 61 ) );
+    __m128d poly_mask = _mm_castsi128_pd(
+      _mm_cmpeq_epi32( _mm_and_si128( jj, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() )
+    );
+    __m128d sign_cos = _mm_castsi128_pd( _mm_slli_epi64(
+      _mm_andnot_si128( _mm_sub_epi32( jj, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 61
+    ) );
+    sign_sin         = _mm_xor_pd( sign_sin, swap_sin );
 
     __m128d z  = _mm_mul_pd( r, r );
     __m128d yc = _mm_set1_pd( C0 );
@@ -140,7 +158,7 @@ namespace poly {
     yc         = _mm_add_pd( _mm_mul_pd( yc, z ), _mm_set1_pd( C4 ) );
     yc         = _mm_add_pd( _mm_mul_pd( yc, z ), _mm_set1_pd( C5 ) );
     yc         = _mm_mul_pd( _mm_mul_pd( yc, z ), z );
-    yc         = _mm_add_pd( _mm_sub_pd( yc, _mm_mul_pd( z, _mm_set1_pd( 0.5 ) ) ), _mm_set1_pd( 1.0 ) );
+    yc = _mm_add_pd( _mm_sub_pd( yc, _mm_mul_pd( z, _mm_set1_pd( 0.5 ) ) ), _mm_set1_pd( 1.0 ) );
     __m128d ys = _mm_set1_pd( S0 );
     ys         = _mm_add_pd( _mm_mul_pd( ys, z ), _mm_set1_pd( S1 ) );
     ys         = _mm_add_pd( _mm_mul_pd( ys, z ), _mm_set1_pd( S2 ) );
@@ -149,8 +167,12 @@ namespace poly {
     ys         = _mm_add_pd( _mm_mul_pd( ys, z ), _mm_set1_pd( S5 ) );
     ys         = _mm_add_pd( _mm_mul_pd( _mm_mul_pd( ys, z ), r ), r );
 
-    s = _mm_xor_pd( _mm_or_pd( _mm_and_pd( poly_mask, ys ), _mm_andnot_pd( poly_mask, yc ) ), sign_sin );
-    c = _mm_xor_pd( _mm_or_pd( _mm_and_pd( poly_mask, yc ), _mm_andnot_pd( poly_mask, ys ) ), sign_cos );
+    s = _mm_xor_pd(
+      _mm_or_pd( _mm_and_pd( poly_mask, ys ), _mm_andnot_pd( poly_mask, yc ) ), sign_sin
+    );
+    c = _mm_xor_pd(
+      _mm_or_pd( _mm_and_pd( poly_mask, yc ), _mm_andnot_pd( poly_mask, ys ) ), sign_cos
+    );
   }
 
   inline void sincos_pd( __m128d x, __m128d &s, __m128d &c ) {
@@ -201,12 +223,19 @@ namespace poly {
     return _mm256_cvtepi32_pd( j32 );
   }
   inline void finish_pd4( __m256d r, __m256i j, __m256d sign_sin, __m256d &s, __m256d &c ) {
-    __m256d swap_sin  = _mm256_castsi256_pd( _mm256_slli_epi64( _mm256_and_si256( j, _mm256_set1_epi64x( 4 ) ), 61 ) );
+    __m256d swap_sin = _mm256_castsi256_pd(
+      _mm256_slli_epi64( _mm256_and_si256( j, _mm256_set1_epi64x( 4 ) ), 61 )
+    );
     __m256d poly_mask = _mm256_castsi256_pd(
-      _mm256_cmpeq_epi64( _mm256_and_si256( j, _mm256_set1_epi64x( 2 ) ), _mm256_setzero_si256() ) );
+      _mm256_cmpeq_epi64( _mm256_and_si256( j, _mm256_set1_epi64x( 2 ) ), _mm256_setzero_si256() )
+    );
     __m256d sign_cos = _mm256_castsi256_pd( _mm256_slli_epi64(
-      _mm256_andnot_si256( _mm256_sub_epi64( j, _mm256_set1_epi64x( 2 ) ), _mm256_set1_epi64x( 4 ) ), 61 ) );
-    sign_sin = _mm256_xor_pd( sign_sin, swap_sin );
+      _mm256_andnot_si256(
+        _mm256_sub_epi64( j, _mm256_set1_epi64x( 2 ) ), _mm256_set1_epi64x( 4 )
+      ),
+      61
+    ) );
+    sign_sin         = _mm256_xor_pd( sign_sin, swap_sin );
 
     __m256d z  = _mm256_mul_pd( r, r );
     __m256d yc = _mm256_set1_pd( C0 );
@@ -216,7 +245,9 @@ namespace poly {
     yc         = _mm256_add_pd( _mm256_mul_pd( yc, z ), _mm256_set1_pd( C4 ) );
     yc         = _mm256_add_pd( _mm256_mul_pd( yc, z ), _mm256_set1_pd( C5 ) );
     yc         = _mm256_mul_pd( _mm256_mul_pd( yc, z ), z );
-    yc         = _mm256_add_pd( _mm256_sub_pd( yc, _mm256_mul_pd( z, _mm256_set1_pd( 0.5 ) ) ), _mm256_set1_pd( 1.0 ) );
+    yc         = _mm256_add_pd(
+      _mm256_sub_pd( yc, _mm256_mul_pd( z, _mm256_set1_pd( 0.5 ) ) ), _mm256_set1_pd( 1.0 )
+    );
     __m256d ys = _mm256_set1_pd( S0 );
     ys         = _mm256_add_pd( _mm256_mul_pd( ys, z ), _mm256_set1_pd( S1 ) );
     ys         = _mm256_add_pd( _mm256_mul_pd( ys, z ), _mm256_set1_pd( S2 ) );
@@ -225,8 +256,12 @@ namespace poly {
     ys         = _mm256_add_pd( _mm256_mul_pd( ys, z ), _mm256_set1_pd( S5 ) );
     ys         = _mm256_add_pd( _mm256_mul_pd( _mm256_mul_pd( ys, z ), r ), r );
 
-    s = _mm256_xor_pd( _mm256_or_pd( _mm256_and_pd( poly_mask, ys ), _mm256_andnot_pd( poly_mask, yc ) ), sign_sin );
-    c = _mm256_xor_pd( _mm256_or_pd( _mm256_and_pd( poly_mask, yc ), _mm256_andnot_pd( poly_mask, ys ) ), sign_cos );
+    s = _mm256_xor_pd(
+      _mm256_or_pd( _mm256_and_pd( poly_mask, ys ), _mm256_andnot_pd( poly_mask, yc ) ), sign_sin
+    );
+    c = _mm256_xor_pd(
+      _mm256_or_pd( _mm256_and_pd( poly_mask, yc ), _mm256_andnot_pd( poly_mask, ys ) ), sign_cos
+    );
   }
 
   inline void sincos_pd4( __m256d x, __m256d &s, __m256d &c ) {
@@ -300,24 +335,34 @@ namespace poly {
   template <void ( *F )( __m128, __m128 &, __m128 & )>
   inline void checked_ps( __m128 x, __m128 &s, __m128 &c, float limit ) {
     F( x, s, c );
-    int m = _mm_movemask_ps( _mm_cmpge_ps( _mm_andnot_ps( _mm_set1_ps( -0.0f ), x ), _mm_set1_ps( limit ) ) );
+    int m = _mm_movemask_ps(
+      _mm_cmpge_ps( _mm_andnot_ps( _mm_set1_ps( -0.0f ), x ), _mm_set1_ps( limit ) )
+    );
     if( m ) {
       alignas( 16 ) float xs[4], ss[4], cs[4];
       _mm_store_ps( xs, x ), _mm_store_ps( ss, s ), _mm_store_ps( cs, c );
-      for( int k = 0; k < 4; ++k )
-        if( m & ( 1 << k ) ) ss[k] = std::sin( xs[k] ), cs[k] = std::cos( xs[k] );
+      for( int k = 0; k < 4; ++k ) {
+        if( m & ( 1 << k ) ) {
+          ss[k] = std::sin( xs[k] ), cs[k] = std::cos( xs[k] );
+        }
+      }
       s = _mm_load_ps( ss ), c = _mm_load_ps( cs );
     }
   }
   template <void ( *F )( __m128d, __m128d &, __m128d & )>
   inline void checked_pd( __m128d x, __m128d &s, __m128d &c, double limit ) {
     F( x, s, c );
-    int m = _mm_movemask_pd( _mm_cmpge_pd( _mm_andnot_pd( _mm_set1_pd( -0.0 ), x ), _mm_set1_pd( limit ) ) );
+    int m = _mm_movemask_pd(
+      _mm_cmpge_pd( _mm_andnot_pd( _mm_set1_pd( -0.0 ), x ), _mm_set1_pd( limit ) )
+    );
     if( m ) {
       alignas( 16 ) double xs[2], ss[2], cs[2];
       _mm_store_pd( xs, x ), _mm_store_pd( ss, s ), _mm_store_pd( cs, c );
-      for( int k = 0; k < 2; ++k )
-        if( m & ( 1 << k ) ) ss[k] = std::sin( xs[k] ), cs[k] = std::cos( xs[k] );
+      for( int k = 0; k < 2; ++k ) {
+        if( m & ( 1 << k ) ) {
+          ss[k] = std::sin( xs[k] ), cs[k] = std::cos( xs[k] );
+        }
+      }
       s = _mm_load_pd( ss ), c = _mm_load_pd( cs );
     }
   }
@@ -325,12 +370,17 @@ namespace poly {
   template <void ( *F )( __m256d, __m256d &, __m256d & )>
   inline void checked_pd4( __m256d x, __m256d &s, __m256d &c, double limit ) {
     F( x, s, c );
-    int m = _mm256_movemask_pd( _mm256_cmp_pd( _mm256_andnot_pd( _mm256_set1_pd( -0.0 ), x ), _mm256_set1_pd( limit ), _CMP_GE_OQ ) );
+    int m = _mm256_movemask_pd( _mm256_cmp_pd(
+      _mm256_andnot_pd( _mm256_set1_pd( -0.0 ), x ), _mm256_set1_pd( limit ), _CMP_GE_OQ
+    ) );
     if( m ) {
       alignas( 32 ) double xs[4], ss[4], cs[4];
       _mm256_store_pd( xs, x ), _mm256_store_pd( ss, s ), _mm256_store_pd( cs, c );
-      for( int k = 0; k < 4; ++k )
-        if( m & ( 1 << k ) ) ss[k] = std::sin( xs[k] ), cs[k] = std::cos( xs[k] );
+      for( int k = 0; k < 4; ++k ) {
+        if( m & ( 1 << k ) ) {
+          ss[k] = std::sin( xs[k] ), cs[k] = std::cos( xs[k] );
+        }
+      }
       s = _mm256_load_pd( ss ), c = _mm256_load_pd( cs );
     }
   }
@@ -338,27 +388,53 @@ namespace poly {
 
   // Range limits: float reduction 8192 (Cephes); double reduction (incl. float dred) 1e9,
   // bounded by the int32 octant (|x| * 4/pi < 2^31).
-  inline void sincos_ps_checked( __m128 x, __m128 &s, __m128 &c ) { checked_ps<sincos_ps>( x, s, c, 8192.0f ); }
-  inline void sincos_ps_dred_sse2_checked( __m128 x, __m128 &s, __m128 &c ) { checked_ps<sincos_ps_dred_sse2>( x, s, c, 1e9f ); }
-  inline void sincos_ps_dred_checked( __m128 x, __m128 &s, __m128 &c ) { checked_ps<sincos_ps_dred>( x, s, c, 1e9f ); }
-  inline void sincos_pd_checked( __m128d x, __m128d &s, __m128d &c ) { checked_pd<sincos_pd>( x, s, c, 1e9 ); }
-  inline void sincos_pd_split_checked( __m128d x, __m128d &s, __m128d &c ) { checked_pd<sincos_pd_split>( x, s, c, 1e9 ); }
+  inline void sincos_ps_checked( __m128 x, __m128 &s, __m128 &c ) {
+    checked_ps<sincos_ps>( x, s, c, 8192.0f );
+  }
+  inline void sincos_ps_dred_sse2_checked( __m128 x, __m128 &s, __m128 &c ) {
+    checked_ps<sincos_ps_dred_sse2>( x, s, c, 1e9f );
+  }
+  inline void sincos_ps_dred_checked( __m128 x, __m128 &s, __m128 &c ) {
+    checked_ps<sincos_ps_dred>( x, s, c, 1e9f );
+  }
+  inline void sincos_pd_checked( __m128d x, __m128d &s, __m128d &c ) {
+    checked_pd<sincos_pd>( x, s, c, 1e9 );
+  }
+  inline void sincos_pd_split_checked( __m128d x, __m128d &s, __m128d &c ) {
+    checked_pd<sincos_pd_split>( x, s, c, 1e9 );
+  }
 #if defined( POLY_HAVE_FMA )
-  inline void sincos_pd_fma_checked( __m128d x, __m128d &s, __m128d &c ) { checked_pd<sincos_pd_fma>( x, s, c, 1e9 ); }
+  inline void sincos_pd_fma_checked( __m128d x, __m128d &s, __m128d &c ) {
+    checked_pd<sincos_pd_fma>( x, s, c, 1e9 );
+  }
 #endif
 #if defined( __AVX2__ )
-  inline void sincos_pd4_checked( __m256d x, __m256d &s, __m256d &c ) { checked_pd4<sincos_pd4>( x, s, c, 1e9 ); }
-  inline void sincos_pd4_split_checked( __m256d x, __m256d &s, __m256d &c ) { checked_pd4<sincos_pd4_split>( x, s, c, 1e9 ); }
-  inline void sincos_pd4_fma_checked( __m256d x, __m256d &s, __m256d &c ) { checked_pd4<sincos_pd4_fma>( x, s, c, 1e9 ); }
+  inline void sincos_pd4_checked( __m256d x, __m256d &s, __m256d &c ) {
+    checked_pd4<sincos_pd4>( x, s, c, 1e9 );
+  }
+  inline void sincos_pd4_split_checked( __m256d x, __m256d &s, __m256d &c ) {
+    checked_pd4<sincos_pd4_split>( x, s, c, 1e9 );
+  }
+  inline void sincos_pd4_fma_checked( __m256d x, __m256d &s, __m256d &c ) {
+    checked_pd4<sincos_pd4_fma>( x, s, c, 1e9 );
+  }
 #endif
 
-  inline void sincos_ps_via_split2( __m128 x, __m128 &s, __m128 &c ) { sincos_ps_via_pd2<sincos_pd_split_checked>( x, s, c ); }
+  inline void sincos_ps_via_split2( __m128 x, __m128 &s, __m128 &c ) {
+    sincos_ps_via_pd2<sincos_pd_split_checked>( x, s, c );
+  }
 #if defined( POLY_HAVE_FMA )
-  inline void sincos_ps_via_fma2( __m128 x, __m128 &s, __m128 &c ) { sincos_ps_via_pd2<sincos_pd_fma_checked>( x, s, c ); }
+  inline void sincos_ps_via_fma2( __m128 x, __m128 &s, __m128 &c ) {
+    sincos_ps_via_pd2<sincos_pd_fma_checked>( x, s, c );
+  }
 #endif
 #if defined( __AVX2__ )
-  inline void sincos_ps_via_split4( __m128 x, __m128 &s, __m128 &c ) { sincos_ps_via_pd4<sincos_pd4_split_checked>( x, s, c ); }
-  inline void sincos_ps_via_fma4( __m128 x, __m128 &s, __m128 &c ) { sincos_ps_via_pd4<sincos_pd4_fma_checked>( x, s, c ); }
+  inline void sincos_ps_via_split4( __m128 x, __m128 &s, __m128 &c ) {
+    sincos_ps_via_pd4<sincos_pd4_split_checked>( x, s, c );
+  }
+  inline void sincos_ps_via_fma4( __m128 x, __m128 &s, __m128 &c ) {
+    sincos_ps_via_pd4<sincos_pd4_fma_checked>( x, s, c );
+  }
 #endif
 
 } // namespace poly

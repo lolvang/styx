@@ -19,8 +19,9 @@ __attribute__( ( noinline ) ) void halves( const M2 *a, const M2 *b, M2 *o, int 
   AS_WRITTEN
   for( int i = 0; i < n; ++i ) {
     for( int k = 0; k < 2; ++k ) {
-      __m128d s = _mm_add_pd( _mm256_castpd256_pd128( a[i].r[k] ),
-                              _mm256_castpd256_pd128( b[i].r[k] ) ); // [ x y ]
+      // [ x y ]
+      __m128d s =
+        _mm_add_pd( _mm256_castpd256_pd128( a[i].r[k] ), _mm256_castpd256_pd128( b[i].r[k] ) );
       _mm_store_pd( (double *)&o[i].r[k], s );
       _mm_store_pd( (double *)&o[i].r[k] + 2, _mm_setzero_pd() ); // [ 0 0 ]
     }
@@ -45,7 +46,9 @@ template <class F> static double time( F f, const M2 *a, const M2 *b, M2 *o, int
       __asm__ __volatile__( "" ::: "memory" );
     }
     std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
-    double ns = std::chrono::duration<double, std::nano>( t1 - t0 ).count() / ( double( reps ) * n );
+
+    double ns =
+      std::chrono::duration<double, std::nano>( t1 - t0 ).count() / ( double( reps ) * n );
     if( ns < best ) {
       best = ns;
     }
@@ -64,8 +67,10 @@ int main() {
   }
   const int sizes[] = { 64, 1024 };
   for( int n : sizes ) {
-    std::printf( "%4d matrices: xmm add + zero stores %.3f ns, whole-row ymm add %.3f ns\n", n,
-                 time( halves, a, b, o, n ), time( rows, a, b, o, n ) );
+    std::printf(
+      "%4d matrices: xmm add + zero stores %.3f ns, whole-row ymm add %.3f ns\n", n,
+      time( halves, a, b, o, n ), time( rows, a, b, o, n )
+    );
   }
   return 0;
 }

@@ -95,9 +95,13 @@ int main() {
   long      bad_f = run<styx::mat2f, float>( count, zw_f );
   long      bad_d = run<styx::mat2, double>( count, zw_d );
   std::printf( "SIMD paths: float=%s double=%s\n", float_path, double_path );
-  std::printf( "elements of a+b, a-b, += and -= differing from the scalar formulas: float %ld, "
-               "double %ld (of %d each)\n",
-               bad_f, bad_d, 16 * count );
-  std::printf( "rows with z or w != +0: float %ld, double %ld (of %d each)\n", zw_f, zw_d, 8 * count );
+  std::printf(
+    "elements of a+b, a-b, += and -= differing from the scalar formulas: float %ld, "
+    "double %ld (of %d each)\n",
+    bad_f, bad_d, 16 * count
+  );
+  std::printf(
+    "rows with z or w != +0: float %ld, double %ld (of %d each)\n", zw_f, zw_d, 8 * count
+  );
   return bad_f != 0 || bad_d != 0 || zw_f != 0 || zw_d != 0;
 }

@@ -134,8 +134,10 @@ int main( int argc, char **argv ) {
     }
   }
   if( files.empty() && !scalar ) {
-    fprintf( stderr, "usage: compare [--title <text>] <results file> [<results file> ...] "
-                     "[--scalar <results file>]\n" );
+    fprintf(
+      stderr, "usage: compare [--title <text>] <results file> [<results file> ...] "
+              "[--scalar <results file>]\n"
+    );
     return 2;
   }
   if( title ) {

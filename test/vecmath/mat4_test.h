@@ -4,7 +4,9 @@ namespace styx {
   namespace mat4_test {
     TEST_CASE( "mat4_create_access" ) {
       mat4 m0( 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 );
-      mat4 m1( vec4( 1, 2, 3, 4 ), vec4( 5, 6, 7, 8 ), vec4( 9, 10, 11, 12 ), vec4( 13, 14, 15, 16 ) );
+      mat4 m1(
+        vec4( 1, 2, 3, 4 ), vec4( 5, 6, 7, 8 ), vec4( 9, 10, 11, 12 ), vec4( 13, 14, 15, 16 )
+      );
       mat4 m2( m0( 0 ).to128(), m0( 1 ).to128(), m0( 2 ).to128(), m0( 3 ).to128() );
       mat4 m3( m0( 0 ).to256d(), m0( 1 ).to256d(), m0( 2 ).to256d(), m0( 3 ).to256d() );
       CHECK( m0 == m1 );

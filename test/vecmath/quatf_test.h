@@ -6,8 +6,8 @@
 namespace styx {
   namespace quatf_test {
     TEST_CASE( "quatf_to_from_128_256" ) {
-      fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
-           sd = fp32( 4.8893727 );
+      fp32  sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+            sd = fp32( 4.8893727 );
       quatf a( sa, sb, sc, sd );
       CHECK( quatf( a.to256d() ) == a );
       CHECK( quatf( a.to256d() ).i == sa );
@@ -22,8 +22,8 @@ namespace styx {
     }
 
     TEST_CASE( "quatf_get_set" ) {
-      fp32 sa = fp32( fp32( 1.2736392 ) ), sb = fp32( fp32( 2.4937838 ) ),
-           sc = fp32( fp32( 3.6029289 ) ), sd = fp32( fp32( 4.8893727 ) );
+      fp32  sa = fp32( fp32( 1.2736392 ) ), sb = fp32( fp32( 2.4937838 ) ),
+            sc = fp32( fp32( 3.6029289 ) ), sd = fp32( fp32( 4.8893727 ) );
       quatf a( sa, sb, sc, sd );
       quatf b( vec3f( sa, sb, sc ), sd );
       CHECK( a == b );
@@ -65,7 +65,8 @@ namespace styx {
       vec3f v =
         rotate( vec3f( 0, 1, 2 ), quatf::rotation( norm( vec3f( 1, 0, 0 ) ), fp32( M_PI * 0.5 ) ) );
       CHECK( len( v - vec3f( 0, -2, 1 ) ) < 2 * reps( len( v ) ) );
-      v = rotate( vec3f( 1, 2, 0 ), quatf::rotation( norm( vec3f( 0, 0, 1 ) ), fp32( M_PI * 0.5 ) ) );
+      v =
+        rotate( vec3f( 1, 2, 0 ), quatf::rotation( norm( vec3f( 0, 0, 1 ) ), fp32( M_PI * 0.5 ) ) );
       CHECK( len( v - vec3f( -2, 1, 0 ) ) < 2 * reps( len( v ) ) );
     }
 
@@ -73,18 +74,22 @@ namespace styx {
       using xor_shift::Rng32;
       Rng32 rng = Rng32( (unsigned long)time( NULL ) );
       fp32  s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
-           s6 = fp32( 6 );
+            s6 = fp32( 6 );
       quatf a( s1, s2, s3, s4 );
       quatf b( s3, s4, s5, s6 );
-      quatf ab( ( a.r * b.i + a.i * b.r + a.j * b.k - a.k * b.j ),
-                ( a.r * b.j - a.i * b.k + a.j * b.r + a.k * b.i ),
-                ( a.r * b.k + a.i * b.j - a.j * b.i + a.k * b.r ),
-                ( a.r * b.r - a.i * b.i - a.j * b.j - a.k * b.k ) );
+      quatf ab(
+        ( a.r * b.i + a.i * b.r + a.j * b.k - a.k * b.j ),
+        ( a.r * b.j - a.i * b.k + a.j * b.r + a.k * b.i ),
+        ( a.r * b.k + a.i * b.j - a.j * b.i + a.k * b.r ),
+        ( a.r * b.r - a.i * b.i - a.j * b.j - a.k * b.k )
+      );
 
-      quatf ba( ( b.r * a.i + b.i * a.r + b.j * a.k - b.k * a.j ),
-                ( b.r * a.j - b.i * a.k + b.j * a.r + b.k * a.i ),
-                ( b.r * a.k + b.i * a.j - b.j * a.i + b.k * a.r ),
-                ( b.r * a.r - b.i * a.i - b.j * a.j - b.k * a.k ) );
+      quatf ba(
+        ( b.r * a.i + b.i * a.r + b.j * a.k - b.k * a.j ),
+        ( b.r * a.j - b.i * a.k + b.j * a.r + b.k * a.i ),
+        ( b.r * a.k + b.i * a.j - b.j * a.i + b.k * a.r ),
+        ( b.r * a.r - b.i * a.i - b.j * a.j - b.k * a.k )
+      );
 
       CHECK( a * b == ab );
       CHECK( b * a == ba );
@@ -106,8 +111,10 @@ namespace styx {
 
       CHECK( sgn( quatf( 0.0 ) ) == quatf( 1.0 ) );
       CHECK( sgn( quatf( -0.0 ) ) == quatf( -1.0 ) );
-      quatf r( fp32( rng.frand( -8.0e10, 8.0e10 ) ), fp32( rng.frand( -8.0e10, 8.0e10 ) ),
-               fp32( rng.frand( -8.0e10, 8.0e10 ) ), fp32( rng.frand( -8.0e10, 8.0e10 ) ) );
+      quatf r(
+        fp32( rng.frand( -8.0e10, 8.0e10 ) ), fp32( rng.frand( -8.0e10, 8.0e10 ) ),
+        fp32( rng.frand( -8.0e10, 8.0e10 ) ), fp32( rng.frand( -8.0e10, 8.0e10 ) )
+      );
       quatf sr = sgn( r );
       CHECK( sgn( r( 0 ) ) == sr( 0 ) );
       CHECK( sgn( r( 1 ) ) == sr( 1 ) );
@@ -116,8 +123,8 @@ namespace styx {
     }
 
     TEST_CASE( "quatf_asignment_test" ) {
-      fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
-           s6 = fp32( 6 );
+      fp32  s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
+            s6 = fp32( 6 );
       quatf a( s1, s2, s3, s4 );
       quatf b( s4, s3, s2, s1 );
       quatf c = a;

@@ -207,9 +207,9 @@ namespace styx {
   }
 
   // Element i of m * v is dot( m[i], v ): multiply every row by v, transpose the four products and
- // add the transposed rows, so each element is ( ( pix + piy ) + piz ) + piw as in the scalar
- // version. No horizontal sums.
- // Lanes below: pi = m[i] * v = [ pix piy piz piw ].
+  // add the transposed rows, so each element is ( ( pix + piy ) + piz ) + piw as in the scalar
+  // version. No horizontal sums.
+  // Lanes below: pi = m[i] * v = [ pix piy piz piw ].
   inline vec4f operator*( const mat4f &m, const vec4f &v ) {
     __m128 p0   = _mm_mul_ps( m._r[0].s, v.s ); // [ p0x p0y p0z p0w ]
     __m128 p1   = _mm_mul_ps( m._r[1].s, v.s ); // [ p1x p1y p1z p1w ]
@@ -253,8 +253,14 @@ namespace styx {
 
   inline mat4f operator/( const mat4f &m, const fp32 &s ) {
     __m128 invs = _mm_set_ps1( 1 / s );
-    return mat4f( _mm_mul_ps( m._r[0].s, invs ), _mm_mul_ps( m._r[1].s, invs ),
-                  _mm_mul_ps( m._r[2].s, invs ), _mm_mul_ps( m._r[3].s, invs ) );
+    // clang-format off
+    return mat4f(
+      _mm_mul_ps( m._r[0].s, invs ),
+      _mm_mul_ps( m._r[1].s, invs ),
+      _mm_mul_ps( m._r[2].s, invs ),
+      _mm_mul_ps( m._r[3].s, invs )
+    );
+    // clang-format on
   }
 
   inline mat4f transpose( const mat4f &m ) {
@@ -267,11 +273,14 @@ namespace styx {
     __m128 t1 = _mm_unpacklo_ps( m._r[2].s, m._r[3].s ); // I M J N
     __m128 t2 = _mm_unpackhi_ps( m._r[0].s, m._r[1].s ); // C G D H
     __m128 t3 = _mm_unpackhi_ps( m._r[2].s, m._r[3].s ); // K O L P
-    return mat4f( _mm_movelh_ps( t0, t1 ),               // A E I M
-                  _mm_movehl_ps( t1, t0 ),               // B F J N
-                  _mm_movelh_ps( t2, t3 ),               // C G K O
-                  _mm_movehl_ps( t3, t2 )                // D H L P
+    // clang-format off
+    return mat4f(
+      _mm_movelh_ps( t0, t1 ), // A E I M
+      _mm_movehl_ps( t1, t0 ), // B F J N
+      _mm_movelh_ps( t2, t3 ), // C G K O
+      _mm_movehl_ps( t3, t2 )  // D H L P
     );
+    // clang-format on
   }
 
   // Laplace expansion along rows 0 and 1: with aij = the 2x2 minor of rows 0, 1 in columns i, j
@@ -374,12 +383,12 @@ namespace styx {
     __m128 r13_odd  = _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 3, 1, 3, 1 ) ); // [ m11 m13 m31 m33 ]
     __m128 r02_odd  = _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 3, 1, 3, 1 ) ); // [ m01 m03 m21 m23 ]
     __m128 r13_even = _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 2, 0, 2, 0 ) ); // [ m10 m12 m30 m32 ]
-    __m128 det_sub  = _mm_sub_ps( _mm_mul_ps( r02_even, r13_odd ),
-                                  _mm_mul_ps( r02_odd, r13_even ) ); // [ |A| |B| |C| |D| ]
-    __m128 det_a    = _mm_shuffle_ps( det_sub, det_sub, 0x00 );      // [ |A| |A| |A| |A| ]
-    __m128 det_b    = _mm_shuffle_ps( det_sub, det_sub, 0x55 );      // [ |B| |B| |B| |B| ]
-    __m128 det_c    = _mm_shuffle_ps( det_sub, det_sub, 0xAA );      // [ |C| |C| |C| |C| ]
-    __m128 det_d    = _mm_shuffle_ps( det_sub, det_sub, 0xFF );      // [ |D| |D| |D| |D| ]
+    // [ |A| |B| |C| |D| ]
+    __m128 det_sub = _mm_sub_ps( _mm_mul_ps( r02_even, r13_odd ), _mm_mul_ps( r02_odd, r13_even ) );
+    __m128 det_a   = _mm_shuffle_ps( det_sub, det_sub, 0x00 ); // [ |A| |A| |A| |A| ]
+    __m128 det_b   = _mm_shuffle_ps( det_sub, det_sub, 0x55 ); // [ |B| |B| |B| |B| ]
+    __m128 det_c   = _mm_shuffle_ps( det_sub, det_sub, 0xAA ); // [ |C| |C| |C| |C| ]
+    __m128 det_d   = _mm_shuffle_ps( det_sub, det_sub, 0xFF ); // [ |D| |D| |D| |D| ]
 
     // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)

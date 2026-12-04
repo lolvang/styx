@@ -68,8 +68,12 @@ fn addTests(
     .link_libcpp = true
   });
   module.addCMacro(levelMacro(level), "1");
-  if (fast_trig) module.addCMacro("VECMATH_FAST_TRIG", "1");
-  if (fast_norm) module.addCMacro("VECMATH_FAST_NORM", "1");
+  if (fast_trig) {
+    module.addCMacro("VECMATH_FAST_TRIG", "1");
+  }
+  if (fast_norm) {
+    module.addCMacro("VECMATH_FAST_NORM", "1");
+  }
   module.addCSourceFile(.{
     .file = b.path("test/tests.cpp"),
     .flags = &cflags
@@ -113,7 +117,9 @@ fn addProgram(
     .optimize = .ReleaseFast,
     .link_libcpp = true
   });
-  for (macros) |m| module.addCMacro(m, "1");
+  for (macros) |m| {
+    module.addCMacro(m, "1");
+  }
   module.addCSourceFile(.{
     .file = b.path(source),
     .flags = &.{ "-std=c++17" }
@@ -202,9 +208,17 @@ pub fn build(b: *std.Build) void {
     bench_levels.append(b.allocator, .v3) catch @panic("OOM");
   } else {
     skipped.appendSlice(b.allocator, " avx2") catch @panic("OOM");
-    if (cpuHasLevel(lib_cpu, .v2)) bench_levels.append(b.allocator, .v2) catch @panic("OOM") else skipped.appendSlice(b.allocator, " sse4") catch @panic("OOM");
+    if (cpuHasLevel(lib_cpu, .v2)) {
+      bench_levels.append(b.allocator, .v2) catch @panic("OOM");
+    } else {
+      skipped.appendSlice(b.allocator, " sse4") catch @panic("OOM");
+    }
   }
-  if (cpuHasLevel(lib_cpu, .avx)) bench_levels.append(b.allocator, .avx) catch @panic("OOM") else skipped.appendSlice(b.allocator, " avx") catch @panic("OOM");
+  if (cpuHasLevel(lib_cpu, .avx)) {
+    bench_levels.append(b.allocator, .avx) catch @panic("OOM");
+  } else {
+    skipped.appendSlice(b.allocator, " avx") catch @panic("OOM");
+  }
   bench_levels.append(b.allocator, .v1) catch @panic("OOM");
   compare.addArg("--title");
   compare.addArg(b.fmt("SIMD levels built for {s}, scalar code built for {s}{s}{s}", .{
@@ -215,21 +229,31 @@ pub fn build(b: *std.Build) void {
   }));
   const BenchBuild = struct { level: Level, target: std.Build.ResolvedTarget };
   var bench_builds = std.ArrayList(BenchBuild).empty;
-  for (bench_levels.items) |l| bench_builds.append(b.allocator, .{ .level = l, .target = lib_target }) catch @panic("OOM");
+  for (bench_levels.items) |l| {
+    bench_builds.append(b.allocator, .{ .level = l, .target = lib_target }) catch @panic("OOM");
+  }
   bench_builds.append(b.allocator, .{ .level = .scalar, .target = scalar_target }) catch @panic("OOM");
   var previous: ?*std.Build.Step = null;
   for (bench_builds.items) |c| {
     var macros = std.ArrayList([]const u8).empty;
     macros.append(b.allocator, levelMacro(c.level)) catch @panic("OOM");
-    if (fast_trig) macros.append(b.allocator, "VECMATH_FAST_TRIG") catch @panic("OOM");
-    if (fast_norm) macros.append(b.allocator, "VECMATH_FAST_NORM") catch @panic("OOM");
+    if (fast_trig) {
+      macros.append(b.allocator, "VECMATH_FAST_TRIG") catch @panic("OOM");
+    }
+    if (fast_norm) {
+      macros.append(b.allocator, "VECMATH_FAST_NORM") catch @panic("OOM");
+    }
     const name = b.fmt("bench-{s}", .{@tagName(c.level)});
     const exe = addProgram(b, name, c.target, "benchmarks/simd_paths/simd_paths.cpp", macros.items);
     const run = b.addRunArtifact(exe);
     run.has_side_effects = true;
-    if (previous) |p| run.step.dependOn(p);
+    if (previous) |p| {
+      run.step.dependOn(p);
+    }
     previous = &run.step;
-    if (c.level == .scalar) compare.addArg("--scalar");
+    if (c.level == .scalar) {
+      compare.addArg("--scalar");
+    }
     compare.addFileArg(run.captureStdOut(.{ .basename = b.fmt("{s}.txt", .{name}) }));
   }
   simd_paths_step.dependOn(&compare.step);

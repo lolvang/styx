@@ -96,12 +96,17 @@ int main() {
     old_diff +=
       !same_bits( old_dot( va.s, vb.s ), a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] );
   }
-  std::printf( "double path %s, differing from the scalar formulas (of %d; norm: of %d "
-               "elements):\n",
-               double_path, count, 4 * count );
-  std::printf( "  vec4: dot %ld, len_sqr %ld, len %ld, norm %ld\n", v4.dot, v4.len_sqr, v4.len,
-               v4.norm );
-  std::printf( "  quat: dot %ld, len_sqr %ld, len %ld, norm %ld\n", q.dot, q.len_sqr, q.len, q.norm );
+  std::printf(
+    "double path %s, differing from the scalar formulas (of %d; norm: of %d "
+    "elements):\n",
+    double_path, count, 4 * count
+  );
+  std::printf(
+    "  vec4: dot %ld, len_sqr %ld, len %ld, norm %ld\n", v4.dot, v4.len_sqr, v4.len, v4.norm
+  );
+  std::printf(
+    "  quat: dot %ld, len_sqr %ld, len %ld, norm %ld\n", q.dot, q.len_sqr, q.len, q.norm
+  );
   std::printf( "the old dot differed in %ld\n", old_diff );
   return ( v4.dot | v4.len_sqr | v4.len | v4.norm | q.dot | q.len_sqr | q.len | q.norm ) != 0;
 }

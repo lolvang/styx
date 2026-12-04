@@ -47,16 +47,20 @@ namespace styx {
       using geometric::barycentric;
       using xor_shift::Rng32;
       Rng32 rng = Rng32( (uint32)time( NULL ) );
-      vec3  a( fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ),
-              fp64( rng.frand( -10, 10 ) ) );
-      vec3  b( fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ),
-              fp64( rng.frand( -10, 10 ) ) );
-      vec3  c( fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ),
-              fp64( rng.frand( -10, 10 ) ) );
-      vec3  p( fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ),
-              fp64( rng.frand( -10, 10 ) ) );
-      vec3  bary = barycentric( p, a, b, c );
-      vec3  p2   = ( bary.x * a + bary.y * b + bary.z * c );
+      vec3  a(
+        fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) )
+      );
+      vec3 b(
+        fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) )
+      );
+      vec3 c(
+        fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) )
+      );
+      vec3 p(
+        fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) ), fp64( rng.frand( -10, 10 ) )
+      );
+      vec3 bary = barycentric( p, a, b, c );
+      vec3 p2   = ( bary.x * a + bary.y * b + bary.z * c );
       CHECK( len( p - p2 ) < fp64( 0.0005 ) );
     }
 
@@ -66,7 +70,8 @@ namespace styx {
       vec3 a( 0, 0, 0 ), b( 1, 0, 0 ), c( 0, 1, 0 ); // triangle in the z = 0 plane
 
       // straight down through ( 0.25, 0.25 ): hits, at weights 0.5 a + 0.25 b + 0.25 c
-      line_triangle_res hit = line_triangle_test( vec3( 0.25, 0.25, 1 ), vec3( 0, 0, -1 ), a, b, c );
+      line_triangle_res hit =
+        line_triangle_test( vec3( 0.25, 0.25, 1 ), vec3( 0, 0, -1 ), a, b, c );
       CHECK( hit.hit );
       CHECK( close( hit.point, vec3( 0.25, 0.25, 0 ) ) );
       CHECK( close( hit.barycentric, vec3( 0.5, 0.25, 0.25 ) ) );
@@ -77,7 +82,8 @@ namespace styx {
       CHECK( miss.point == vec3( 0, 0, 0 ) );
 
       // parallel to the triangle's plane
-      line_triangle_res parallel = line_triangle_test( vec3( 0.25, 0.25, 1 ), vec3( 1, 0, 0 ), a, b, c );
+      line_triangle_res parallel =
+        line_triangle_test( vec3( 0.25, 0.25, 1 ), vec3( 1, 0, 0 ), a, b, c );
       CHECK( !parallel.hit );
     }
 
@@ -127,12 +133,13 @@ namespace styx {
     TEST_CASE( "sse_bit_mask_sign" ) {
       using xor_shift::Rng32;
       Rng32  rng = Rng32( (uint32)time( NULL ) );
-      __m128 a   = { rng.frand( -82667819.0f, 8266781.0f ), rng.frand( -82667819.0f, 8266781.0f ),
-                   rng.frand( -82667819.0f, 8266781.0f ), rng.frand( -82667819.0f, 8266781.0f ) };
-      __m128 s   = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
-      __m128 o   = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
-      __m128 b   = _mm_and_ps( a, s );
-      __m128 c   = _mm_or_ps( b, o );
+      __m128 a =
+        { rng.frand( -82667819.0f, 8266781.0f ), rng.frand( -82667819.0f, 8266781.0f ),
+          rng.frand( -82667819.0f, 8266781.0f ), rng.frand( -82667819.0f, 8266781.0f ) };
+      __m128 s = _mm_setr_ps( -0.f, -0.f, -0.f, -0.f );
+      __m128 o = _mm_setr_ps( 1.f, 1.f, 1.f, 1.f );
+      __m128 b = _mm_and_ps( a, s );
+      __m128 c = _mm_or_ps( b, o );
       CHECK( sgn( lane( a, 0 ) ) == lane( c, 0 ) );
       CHECK( sgn( lane( a, 1 ) ) == lane( c, 1 ) );
       CHECK( sgn( lane( a, 2 ) ) == lane( c, 2 ) );

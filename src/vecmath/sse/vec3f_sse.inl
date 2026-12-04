@@ -144,8 +144,9 @@ namespace styx {
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
     __m128 t1     = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
     __m128 t2     = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
-    __m128 result = _mm_sub_ps( _mm_mul_ps( a.s, t2 ),                     //[ 0 az*bx ay*bz ax*by ]
-                                _mm_mul_ps( b.s, t1 )                      //[ 0 bz*ax by*az bx*ay ]
+    __m128 result = _mm_sub_ps(
+      _mm_mul_ps( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
+      _mm_mul_ps( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
     return vec3f( _mm_shuffle_ps( result, result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }

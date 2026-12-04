@@ -18,7 +18,9 @@ template <class T, class F> NOINL double thr( const T *in, T *out, F f ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int p = 0; p < PASSES; ++p ) {
 #pragma clang loop vectorize( disable ) interleave( disable )
-      for( int i = 0; i < N; ++i ) out[i] = f( in[i] );
+      for( int i = 0; i < N; ++i ) {
+        out[i] = f( in[i] );
+      }
       asm volatile( "" ::: "memory" );
     }
     double ns =
@@ -32,7 +34,9 @@ template <class T, class F> NOINL double lat( T x, F f ) {
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
-    for( int i = 0; i < N * PASSES; ++i ) x = f( x );
+    for( int i = 0; i < N * PASSES; ++i ) {
+      x = f( x );
+    }
     asm volatile( "" ::"x"( x ) );
     double ns =
       std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count();
@@ -59,18 +63,22 @@ int main() {
             hi = _mm_sqrt_pd( _mm256_extractf128_pd( x, 1 ) );
     return _mm256_insertf128_pd( _mm256_castpd128_pd256( lo ), hi, 1 );
   };
-  std::printf( "float  thr/lat ns: sqrtss %.2f/%.2f  sqrtps %.2f/%.2f  divps %.2f/%.2f  sqrt+div "
-               "%.2f/%.2f  rsqrtps %.2f/%.2f  mulps %.2f/%.2f\n",
-               thr( f4.data(), o4.data(), sqrtss ), lat( _mm_set1_ps( 1.7f ), sqrtss ),
-               thr( f4.data(), o4.data(), sqrtps ), lat( _mm_set1_ps( 1.7f ), sqrtps ),
-               thr( f4.data(), o4.data(), divps ), lat( _mm_set1_ps( 1.7f ), divps ),
-               thr( f4.data(), o4.data(), sqdiv ), lat( _mm_set1_ps( 1.7f ), sqdiv ),
-               thr( f4.data(), o4.data(), rsqrtps ), lat( _mm_set1_ps( 1.7f ), rsqrtps ),
-               thr( f4.data(), o4.data(), mulps ), lat( _mm_set1_ps( 1.7f ), mulps ) );
-  std::printf( "double thr/lat ns: sqrtpd ymm %.2f/%.2f  2x128 %.2f/%.2f  divpd ymm %.2f/%.2f  "
-               "sqrt+div %.2f/%.2f\n",
-               thr( d4.data(), od.data(), sqrtpd ), lat( _mm256_set1_pd( 1.7 ), sqrtpd ),
-               thr( d4.data(), od.data(), sqrtpdx ), lat( _mm256_set1_pd( 1.7 ), sqrtpdx ),
-               thr( d4.data(), od.data(), divpd ), lat( _mm256_set1_pd( 1.7 ), divpd ),
-               thr( d4.data(), od.data(), sqdivd ), lat( _mm256_set1_pd( 1.7 ), sqdivd ) );
+  std::printf(
+    "float  thr/lat ns: sqrtss %.2f/%.2f  sqrtps %.2f/%.2f  divps %.2f/%.2f  sqrt+div "
+    "%.2f/%.2f  rsqrtps %.2f/%.2f  mulps %.2f/%.2f\n",
+    thr( f4.data(), o4.data(), sqrtss ), lat( _mm_set1_ps( 1.7f ), sqrtss ),
+    thr( f4.data(), o4.data(), sqrtps ), lat( _mm_set1_ps( 1.7f ), sqrtps ),
+    thr( f4.data(), o4.data(), divps ), lat( _mm_set1_ps( 1.7f ), divps ),
+    thr( f4.data(), o4.data(), sqdiv ), lat( _mm_set1_ps( 1.7f ), sqdiv ),
+    thr( f4.data(), o4.data(), rsqrtps ), lat( _mm_set1_ps( 1.7f ), rsqrtps ),
+    thr( f4.data(), o4.data(), mulps ), lat( _mm_set1_ps( 1.7f ), mulps )
+  );
+  std::printf(
+    "double thr/lat ns: sqrtpd ymm %.2f/%.2f  2x128 %.2f/%.2f  divpd ymm %.2f/%.2f  "
+    "sqrt+div %.2f/%.2f\n",
+    thr( d4.data(), od.data(), sqrtpd ), lat( _mm256_set1_pd( 1.7 ), sqrtpd ),
+    thr( d4.data(), od.data(), sqrtpdx ), lat( _mm256_set1_pd( 1.7 ), sqrtpdx ),
+    thr( d4.data(), od.data(), divpd ), lat( _mm256_set1_pd( 1.7 ), divpd ),
+    thr( d4.data(), od.data(), sqdivd ), lat( _mm256_set1_pd( 1.7 ), sqdivd )
+  );
 }

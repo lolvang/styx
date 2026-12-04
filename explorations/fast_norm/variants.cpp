@@ -42,12 +42,14 @@ struct F3 {
     return _mm_mul_ps( a, nr( _mm_rsqrt_ps( s ), s ) );
   }
 };
-struct F3g { // guarded: positive normal finite s takes rsqrt + 1 Newton, everything else a / sqrt( s )
+struct F3g { // guarded: positive normal finite s takes rsqrt + 1 Newton, everything else a / sqrt(
+             // s )
   static __m128 f( __m128 a ) {
     __m128   s    = dot_bc( a );
     unsigned bits = (unsigned)_mm_cvtsi128_si32( _mm_castps_si128( s ) );
-    if( __builtin_expect( bits - 0x00800000u < 0x7f800000u - 0x00800000u, 1 ) )
+    if( __builtin_expect( bits - 0x00800000u < 0x7f800000u - 0x00800000u, 1 ) ) {
       return _mm_mul_ps( a, nr( _mm_rsqrt_ps( s ), s ) );
+    }
     return _mm_div_ps( a, _mm_sqrt_ps( s ) );
   }
 };
@@ -77,7 +79,9 @@ struct D0 {
 };
 struct D1 {
   static __m256d f( __m256d a ) {
-    return _mm256_mul_pd( a, _mm256_div_pd( _mm256_set1_pd( 1.0 ), _mm256_sqrt_pd( dot_bc_d( a ) ) ) );
+    return _mm256_mul_pd(
+      a, _mm256_div_pd( _mm256_set1_pd( 1.0 ), _mm256_sqrt_pd( dot_bc_d( a ) ) )
+    );
   }
 };
 struct D3 {
@@ -99,7 +103,9 @@ template <class V, class T> NOINL double thr( const T *in, T *out ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int p = 0; p < PASSES; ++p ) {
 #pragma clang loop vectorize( disable ) interleave( disable )
-      for( int i = 0; i < N; ++i ) out[i] = V::f( in[i] );
+      for( int i = 0; i < N; ++i ) {
+        out[i] = V::f( in[i] );
+      }
       asm volatile( "" ::: "memory" );
     }
     double ns =
@@ -113,7 +119,9 @@ NOINL double lat( T x ) { // dependent chain: the result is normalised again
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
-    for( int i = 0; i < N * PASSES; ++i ) x = V::f( x );
+    for( int i = 0; i < N * PASSES; ++i ) {
+      x = V::f( x );
+    }
     asm volatile( "" ::"x"( x ) );
     double ns =
       std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count();
@@ -141,7 +149,9 @@ int main() {
   for( int k = 0; k < M; ++k ) {
     int   e = ex( rng );
     float v[4];
-    for( float &x : v ) x = (float)std::ldexp( u( rng ), e );
+    for( float &x : v ) {
+      x = (float)std::ldexp( u( rng ), e );
+    }
     __m128 a = _mm_loadu_ps( v ), s = dot_bc( a );
     double sd   = _mm_cvtss_f32( s );
     __m128 r[5] = { F0::f( a ), F1::f( a ), F2::f( a ), F3::f( a ), F4::f( a ) };
@@ -151,7 +161,9 @@ int main() {
       _mm_storeu_ps( o0, r[0] );
       double len2 = 0;
       for( int i = 0; i < 4; ++i ) {
-        if( v[i] == 0 ) continue;
+        if( v[i] == 0 ) {
+          continue;
+        }
         double ref = v[i] / std::sqrt( sd );
         double err = std::fabs( o[i] - ref ) / ulp_f( (float)ref );
         sf[m].max  = err > sf[m].max ? err : sf[m].max;
@@ -172,7 +184,9 @@ int main() {
   for( int k = 0; k < M; ++k ) {
     int    e = ex( rng );
     double v[4];
-    for( double &x : v ) x = std::ldexp( u( rng ), e );
+    for( double &x : v ) {
+      x = std::ldexp( u( rng ), e );
+    }
     __m256d a    = _mm256_loadu_pd( v );
     double  s    = _mm256_cvtsd_f64( dot_bc_d( a ) );
     double  q    = std::sqrt( s );
@@ -208,45 +222,64 @@ int main() {
     fa[i] = _mm_setr_ps( (float)u( rng ), (float)u( rng ), (float)u( rng ), (float)u( rng ) );
     da[i] = _mm256_setr_pd( u( rng ), u( rng ), u( rng ), u( rng ) );
   }
-  const char *fn[5] = { "a / sqrt( s )        ", "a * ( 1 / sqrt( s ) )", "a * rsqrt( s )       ",
-                        "a * rsqrt + 1 Newton  ", "a * rsqrt + 2 Newton  " };
-  double      tf[5] = { thr<F0>( fa.data(), fo.data() ), thr<F1>( fa.data(), fo.data() ),
-                        thr<F2>( fa.data(), fo.data() ), thr<F3>( fa.data(), fo.data() ),
-                        thr<F4>( fa.data(), fo.data() ) };
-  __m128      x0    = _mm_setr_ps( 0.3f, -0.5f, 0.6f, 0.2f );
-  double      lf[5] = { lat<F0>( x0 ), lat<F1>( x0 ), lat<F2>( x0 ), lat<F3>( x0 ), lat<F4>( x0 ) };
-  std::printf( "float (sse, no FMA)    elem ulp max / mean   |len-1| eps max / mean   same as "
-               "a/sqrt   thr / lat ns\n" );
-  for( int m = 0; m < 5; ++m )
-    std::printf( "  %s  %8.3f / %.3f        %8.3f / %.3f           %6.2f%%       %.2f / %.2f\n",
-                 fn[m], sf[m].max, sf[m].sum / sf[m].n, sf[m].maxlen, sf[m].sumlen / sf[m].vecs,
-                 100.0 * sf[m].same / sf[m].n, tf[m], lf[m] );
-  const char *dn[4] = { "a / sqrt( s )        ", "a * ( 1 / sqrt( s ) )", "a * rsqrt + 3 Newton  ",
-                        "a * rsqrt + 4 Newton  " };
-  double      td[4] = { thr<D0>( da.data(), dout.data() ), thr<D1>( da.data(), dout.data() ),
-                        thr<D3>( da.data(), dout.data() ), thr<D4>( da.data(), dout.data() ) };
-  __m256d     y0    = _mm256_setr_pd( 0.3, -0.5, 0.6, 0.2 );
-  double      ld[4] = { lat<D0>( y0 ), lat<D1>( y0 ), lat<D3>( y0 ), lat<D4>( y0 ) };
+  const char *fn[5] =
+    { "a / sqrt( s )        ", "a * ( 1 / sqrt( s ) )", "a * rsqrt( s )       ",
+      "a * rsqrt + 1 Newton  ", "a * rsqrt + 2 Newton  " };
+  double tf[5] =
+    { thr<F0>( fa.data(), fo.data() ), thr<F1>( fa.data(), fo.data() ),
+      thr<F2>( fa.data(), fo.data() ), thr<F3>( fa.data(), fo.data() ),
+      thr<F4>( fa.data(), fo.data() ) };
+  __m128 x0    = _mm_setr_ps( 0.3f, -0.5f, 0.6f, 0.2f );
+  double lf[5] = { lat<F0>( x0 ), lat<F1>( x0 ), lat<F2>( x0 ), lat<F3>( x0 ), lat<F4>( x0 ) };
+  std::printf(
+    "float (sse, no FMA)    elem ulp max / mean   |len-1| eps max / mean   same as "
+    "a/sqrt   thr / lat ns\n"
+  );
+  for( int m = 0; m < 5; ++m ) {
+    std::printf(
+      "  %s  %8.3f / %.3f        %8.3f / %.3f           %6.2f%%       %.2f / %.2f\n", fn[m],
+      sf[m].max, sf[m].sum / sf[m].n, sf[m].maxlen, sf[m].sumlen / sf[m].vecs,
+      100.0 * sf[m].same / sf[m].n, tf[m], lf[m]
+    );
+  }
+  const char *dn[4] =
+    { "a / sqrt( s )        ", "a * ( 1 / sqrt( s ) )", "a * rsqrt + 3 Newton  ",
+      "a * rsqrt + 4 Newton  " };
+  double td[4] =
+    { thr<D0>( da.data(), dout.data() ), thr<D1>( da.data(), dout.data() ),
+      thr<D3>( da.data(), dout.data() ), thr<D4>( da.data(), dout.data() ) };
+  __m256d y0    = _mm256_setr_pd( 0.3, -0.5, 0.6, 0.2 );
+  double  ld[4] = { lat<D0>( y0 ), lat<D1>( y0 ), lat<D3>( y0 ), lat<D4>( y0 ) };
   {
     double t = thr<F3g>( fa.data(), fo.data() ), l = lat<F3g>( x0 );
     // fallback taken every time: tiny vectors (s denormal)
     std::vector<__m128> tiny( N );
-    for( int i = 0; i < N; ++i ) tiny[i] = _mm_mul_ps( fa[i], _mm_set1_ps( 1e-21f ) );
+    for( int i = 0; i < N; ++i ) {
+      tiny[i] = _mm_mul_ps( fa[i], _mm_set1_ps( 1e-21f ) );
+    }
     double tt = thr<F3g>( tiny.data(), fo.data() );
     // fallback at random for 1 in 16 vectors: the predictor's worst case at a realistic rate
     std::vector<__m128> mix( fa );
     std::mt19937        r2( 3 );
-    for( int i = 0; i < N; ++i )
-      if( r2() % 16 == 0 ) mix[i] = tiny[i];
+    for( int i = 0; i < N; ++i ) {
+      if( r2() % 16 == 0 ) {
+        mix[i] = tiny[i];
+      }
+    }
     double tm = thr<F3g>( mix.data(), fo.data() ), t0m = thr<F0>( mix.data(), fo.data() );
-    std::printf( "  guarded rsqrt + 1 Newton: thr %.2f / lat %.2f ns; all fallback %.2f; 1 in 16 "
-                 "at random %.2f "
-                 "(a / sqrt on the same data %.2f)\n",
-                 t, l, tt, tm, t0m );
+    std::printf(
+      "  guarded rsqrt + 1 Newton: thr %.2f / lat %.2f ns; all fallback %.2f; 1 in 16 "
+      "at random %.2f "
+      "(a / sqrt on the same data %.2f)\n",
+      t, l, tt, tm, t0m
+    );
   }
   std::printf( "double (avx2, FMA)\n" );
-  for( int m = 0; m < 4; ++m )
-    std::printf( "  %s  %8.3f / %.3f        %8.3f / %.3f           %6.2f%%       %.2f / %.2f\n",
-                 dn[m], sd4[m].max, sd4[m].sum / sd4[m].n, sd4[m].maxlen,
-                 sd4[m].sumlen / sd4[m].vecs, 100.0 * sd4[m].same / sd4[m].n, td[m], ld[m] );
+  for( int m = 0; m < 4; ++m ) {
+    std::printf(
+      "  %s  %8.3f / %.3f        %8.3f / %.3f           %6.2f%%       %.2f / %.2f\n", dn[m],
+      sd4[m].max, sd4[m].sum / sd4[m].n, sd4[m].maxlen, sd4[m].sumlen / sd4[m].vecs,
+      100.0 * sd4[m].same / sd4[m].n, td[m], ld[m]
+    );
+  }
 }

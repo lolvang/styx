@@ -1,7 +1,7 @@
 #define _USE_MATH_DEFINES
 // CPU level under test: the build may define one (VECMATH_SCALAR, VECMATH_V1, VECMATH_V2,
 // VECMATH_AVX, VECMATH_V3, VECMATH_V4); otherwise vecmath.h uses the level the compiler targets.
-//#include "../src/styx.h"
+// #include "../src/styx.h"
 #include "../single_headers/styx.h"
 
 #include <iostream>
@@ -196,8 +196,10 @@ int __cdecl main( int argc, char* argv[] ) {
 #else
   const char* double_code = "double";
 #endif
-  printf( "CPU level: %s (float types: %s, double types: %s), trig=%s, norm=%s\n", level,
-          float_code, double_code, trig, norm_mode );
+  printf(
+    "CPU level: %s (float types: %s, double types: %s), trig=%s, norm=%s\n", level, float_code,
+    double_code, trig, norm_mode
+  );
   if( check_compat() ) {
     styx::xor_shift::Rng64 rng( (uint64)time( NULL ) );
     using styx::timer::Timer;

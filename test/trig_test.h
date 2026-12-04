@@ -19,12 +19,16 @@ namespace styx {
 
     inline double ulp_of( float r ) {
       float a = std::fabs( r );
-      if( a < ( std::numeric_limits<float>::min )() ) a = ( std::numeric_limits<float>::min )();
+      if( a < ( std::numeric_limits<float>::min )() ) {
+        a = ( std::numeric_limits<float>::min )();
+      }
       return double( std::nextafter( a, std::numeric_limits<float>::infinity() ) ) - a;
     }
     inline double ulp_of( double r ) {
       double a = std::fabs( r );
-      if( a < ( std::numeric_limits<double>::min )() ) a = ( std::numeric_limits<double>::min )();
+      if( a < ( std::numeric_limits<double>::min )() ) {
+        a = ( std::numeric_limits<double>::min )();
+      }
       return std::nextafter( a, std::numeric_limits<double>::infinity() ) - a;
     }
 
@@ -50,9 +54,13 @@ namespace styx {
       for( T x : xs ) {
         typename sincos_res_of<T>::type sc = sin_cos( x );
         T      rs = T( std::sin( double( x ) ) ), rc = T( std::cos( double( x ) ) );
-        double e = std::fmax( std::fabs( double( sc.sin ) - rs ) / ulp_of( rs ),
-                              std::fabs( double( sc.cos ) - rc ) / ulp_of( rc ) );
-        if( !( e <= worst.ulp ) ) worst.ulp = e, worst.worst_x = x; // also catches NaN
+        double e = std::fmax(
+          std::fabs( double( sc.sin ) - rs ) / ulp_of( rs ),
+          std::fabs( double( sc.cos ) - rc ) / ulp_of( rc )
+        );
+        if( !( e <= worst.ulp ) ) {
+          worst.ulp = e, worst.worst_x = x; // also catches NaN
+        }
       }
       return worst;
     }
@@ -61,7 +69,9 @@ namespace styx {
       std::mt19937_64                        rng( seed );
       std::uniform_real_distribution<double> d( -range, range );
       std::vector<T>                         xs( count );
-      for( T &x : xs ) x = T( d( rng ) );
+      for( T &x : xs ) {
+        x = T( d( rng ) );
+      }
       return xs;
     }
     // k * pi/2 to about double precision without long double (whose size depends on the
@@ -81,9 +91,11 @@ namespace styx {
       std::vector<T>                           xs( count );
       for( T &x : xs ) {
         x = T( k_half_pi( double( kd( rng ) ) ) );
-        for( int o = od( rng ); o != 0; o += o > 0 ? -1 : 1 )
-          x = std::nextafter( x, o > 0 ? ( std::numeric_limits<T>::max )() :
-                                         std::numeric_limits<T>::lowest() );
+        for( int o = od( rng ); o != 0; o += o > 0 ? -1 : 1 ) {
+          x = std::nextafter(
+            x, o > 0 ? ( std::numeric_limits<T>::max )() : std::numeric_limits<T>::lowest()
+          );
+        }
       }
       return xs;
     }
@@ -93,8 +105,10 @@ namespace styx {
       for( double range : { 3.14159265358979, 100.0, 8192.0, 1e6 } ) {
         ulp_error<float> r = max_ulp_error( random_angles<float>( range, 1, count ) );
         ulp_error<float> z = max_ulp_error( near_zero_angles<float>( range, 2, count ) );
-        INFO( "|x| < " << range << ": random " << r.ulp << " ulp at x " << r.worst_x
-                       << ", near zeros " << z.ulp << " ulp at x " << z.worst_x );
+        INFO(
+          "|x| < " << range << ": random " << r.ulp << " ulp at x " << r.worst_x << ", near zeros "
+                   << z.ulp << " ulp at x " << z.worst_x
+        );
         CHECK( r.ulp <= FLOAT_ULP_TOL );
         CHECK( z.ulp <= FLOAT_ULP_TOL );
       }
@@ -103,8 +117,10 @@ namespace styx {
       for( double range : { 3.14159265358979, 100.0, 1e6, 1e9 } ) {
         ulp_error<double> r = max_ulp_error( random_angles<double>( range, 3, count ) );
         ulp_error<double> z = max_ulp_error( near_zero_angles<double>( range, 4, count ) );
-        INFO( "|x| < " << range << ": random " << r.ulp << " ulp at x " << r.worst_x
-                       << ", near zeros " << z.ulp << " ulp at x " << z.worst_x );
+        INFO(
+          "|x| < " << range << ": random " << r.ulp << " ulp at x " << r.worst_x << ", near zeros "
+                   << z.ulp << " ulp at x " << z.worst_x
+        );
         CHECK( r.ulp <= DOUBLE_ULP_TOL );
         CHECK( z.ulp <= DOUBLE_ULP_TOL );
       }
@@ -145,8 +161,10 @@ namespace styx {
       CHECK( std::isnan( f.sin ) );
       CHECK( std::isnan( f.cos ) );
       f = sin_cos( 1e12f );
-      CHECK( std::fabs( f.sin - float( std::sin( double( 1e12f ) ) ) ) <=
-             FLOAT_ULP_TOL * ulp_of( float( std::sin( double( 1e12f ) ) ) ) );
+      CHECK(
+        std::fabs( f.sin - float( std::sin( double( 1e12f ) ) ) ) <=
+        FLOAT_ULP_TOL * ulp_of( float( std::sin( double( 1e12f ) ) ) )
+      );
     }
 
   } // namespace trig_test

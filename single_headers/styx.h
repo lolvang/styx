@@ -359,7 +359,8 @@ namespace styx {
       __m128d sign_sin = _mm_and_pd( x, _mm_set1_pd( -0.0 ) );
       x                = _mm_andnot_pd( _mm_set1_pd( -0.0 ), x );
 
-      __m128i j = even( _mm_cvttpd_epi32( _mm_mul_pd( x, _mm_set1_pd( FOPI ) ) ) ); // [j0, j1, 0, 0]
+      __m128i j =
+        even( _mm_cvttpd_epi32( _mm_mul_pd( x, _mm_set1_pd( FOPI ) ) ) ); // [j0, j1, 0, 0]
       __m128d y = _mm_cvtepi32_pd( j );
       // each j in both 32-bit halves of its 64-bit lane, so 32-bit masks are 64-bit masks
       __m128i jj = _mm_shuffle_epi32( j, _MM_SHUFFLE( 1, 1, 0, 0 ) );
@@ -379,9 +380,11 @@ namespace styx {
       __m128d swap_sin =
         _mm_castsi128_pd( _mm_slli_epi64( _mm_and_si128( jj, _mm_set1_epi32( 4 ) ), 61 ) );
       __m128d poly_mask = _mm_castsi128_pd(
-        _mm_cmpeq_epi32( _mm_and_si128( jj, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() ) );
+        _mm_cmpeq_epi32( _mm_and_si128( jj, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() )
+      );
       __m128d sign_cos = _mm_castsi128_pd( _mm_slli_epi64(
-        _mm_andnot_si128( _mm_sub_epi32( jj, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 61 ) );
+        _mm_andnot_si128( _mm_sub_epi32( jj, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 61
+      ) );
       sign_sin         = _mm_xor_pd( sign_sin, swap_sin );
 
       __m128d z  = _mm_mul_pd( x, x );
@@ -403,12 +406,12 @@ namespace styx {
 
       // octants 0, 1 (mod 4): sin = ys, cos = yc; otherwise swapped
       sincos_res64 r;
-      r.sin = _mm_cvtsd_f64(
-        _mm_xor_pd( _mm_or_pd( _mm_and_pd( poly_mask, ys ), _mm_andnot_pd( poly_mask, yc ) ),
-                    sign_sin ) );
-      r.cos = _mm_cvtsd_f64(
-        _mm_xor_pd( _mm_or_pd( _mm_and_pd( poly_mask, yc ), _mm_andnot_pd( poly_mask, ys ) ),
-                    sign_cos ) );
+      r.sin = _mm_cvtsd_f64( _mm_xor_pd(
+        _mm_or_pd( _mm_and_pd( poly_mask, ys ), _mm_andnot_pd( poly_mask, yc ) ), sign_sin
+      ) );
+      r.cos = _mm_cvtsd_f64( _mm_xor_pd(
+        _mm_or_pd( _mm_and_pd( poly_mask, yc ), _mm_andnot_pd( poly_mask, ys ) ), sign_cos
+      ) );
       return r;
     }
 
@@ -437,29 +440,34 @@ namespace styx {
       __m128 swap_sin =
         _mm_castsi128_ps( _mm_slli_epi32( _mm_and_si128( j, _mm_set1_epi32( 4 ) ), 29 ) );
       __m128 poly_mask = _mm_castsi128_ps(
-        _mm_cmpeq_epi32( _mm_and_si128( j, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() ) );
+        _mm_cmpeq_epi32( _mm_and_si128( j, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() )
+      );
       __m128 sign_cos = _mm_castsi128_ps( _mm_slli_epi32(
-        _mm_andnot_si128( _mm_sub_epi32( j, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 29 ) );
+        _mm_andnot_si128( _mm_sub_epi32( j, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 29
+      ) );
       sign_sin        = _mm_xor_ps( sign_sin, swap_sin );
 
       __m128 z  = _mm_mul_ps( r, r );
-      __m128 yc = _mm_add_ps( _mm_mul_ps( _mm_set1_ps( 2.443315711809948e-5f ), z ),
-                              _mm_set1_ps( -1.388731625493765e-3f ) );
-      yc        = _mm_add_ps( _mm_mul_ps( yc, z ), _mm_set1_ps( 4.166664568298827e-2f ) );
-      yc        = _mm_mul_ps( _mm_mul_ps( yc, z ), z );
-      yc = _mm_add_ps( _mm_sub_ps( yc, _mm_mul_ps( z, _mm_set1_ps( 0.5f ) ) ), _mm_set1_ps( 1.0f ) );
-      __m128 ys = _mm_add_ps( _mm_mul_ps( _mm_set1_ps( -1.9515295891e-4f ), z ),
-                              _mm_set1_ps( 8.3321608736e-3f ) );
-      ys        = _mm_add_ps( _mm_mul_ps( ys, z ), _mm_set1_ps( -1.6666654611e-1f ) );
-      ys        = _mm_add_ps( _mm_mul_ps( _mm_mul_ps( ys, z ), r ), r );
+      __m128 yc = _mm_add_ps(
+        _mm_mul_ps( _mm_set1_ps( 2.443315711809948e-5f ), z ), _mm_set1_ps( -1.388731625493765e-3f )
+      );
+      yc = _mm_add_ps( _mm_mul_ps( yc, z ), _mm_set1_ps( 4.166664568298827e-2f ) );
+      yc = _mm_mul_ps( _mm_mul_ps( yc, z ), z );
+      yc =
+        _mm_add_ps( _mm_sub_ps( yc, _mm_mul_ps( z, _mm_set1_ps( 0.5f ) ) ), _mm_set1_ps( 1.0f ) );
+      __m128 ys = _mm_add_ps(
+        _mm_mul_ps( _mm_set1_ps( -1.9515295891e-4f ), z ), _mm_set1_ps( 8.3321608736e-3f )
+      );
+      ys = _mm_add_ps( _mm_mul_ps( ys, z ), _mm_set1_ps( -1.6666654611e-1f ) );
+      ys = _mm_add_ps( _mm_mul_ps( _mm_mul_ps( ys, z ), r ), r );
 
       sincos_res32 res;
-      res.sin = _mm_cvtss_f32(
-        _mm_xor_ps( _mm_or_ps( _mm_and_ps( poly_mask, ys ), _mm_andnot_ps( poly_mask, yc ) ),
-                    sign_sin ) );
-      res.cos = _mm_cvtss_f32(
-        _mm_xor_ps( _mm_or_ps( _mm_and_ps( poly_mask, yc ), _mm_andnot_ps( poly_mask, ys ) ),
-                    sign_cos ) );
+      res.sin = _mm_cvtss_f32( _mm_xor_ps(
+        _mm_or_ps( _mm_and_ps( poly_mask, ys ), _mm_andnot_ps( poly_mask, yc ) ), sign_sin
+      ) );
+      res.cos = _mm_cvtss_f32( _mm_xor_ps(
+        _mm_or_ps( _mm_and_ps( poly_mask, yc ), _mm_andnot_ps( poly_mask, ys ) ), sign_cos
+      ) );
       return res;
     }
 #endif
@@ -593,7 +601,7 @@ namespace styx {
     mat2f &operator/=( fp32 o );
 
     vec2f &operator()( uint32 n ); // row as vec
-    fp32 & operator()( uint32 row, uint32 col );
+    fp32  &operator()( uint32 row, uint32 col );
 
     static mat2f identity();
   };
@@ -699,7 +707,7 @@ namespace styx {
     mat3f &operator/=( fp32 o );
 
     vec3f &operator()( uint32 n ); // row as vec3
-    fp32 & operator()( uint32 row, uint32 col );
+    fp32  &operator()( uint32 row, uint32 col );
 
     static mat3f identity();
   };
@@ -742,8 +750,9 @@ namespace styx {
     // clang-format on
     mat4( const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3 );
     mat4( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
-    explicit mat4( const vec_union &r0, const vec_union &r1, const vec_union &r2,
-                   const vec_union &r3 );
+    explicit mat4(
+      const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+    );
 
     explicit mat4( const mat4f &m ); // change of precision
 
@@ -800,7 +809,9 @@ namespace styx {
     // clang-format on
     mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
     mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
-    explicit mat4f( const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3 );
+    explicit mat4f(
+      const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+    );
 
     explicit mat4f( const mat4 &m ); // change of precision
 
@@ -812,7 +823,7 @@ namespace styx {
     mat4f &operator/=( fp32 o );
 
     vec4f &operator()( uint32 n ); // row as vec4
-    fp32 & operator()( uint32 row, uint32 col );
+    fp32  &operator()( uint32 row, uint32 col );
 
     static mat4f identity();
   };
@@ -1577,8 +1588,9 @@ namespace styx {
   }
 
   inline mat2f per_elem_mul( const mat2f &a, const mat2f &b ) {
-    return mat2f( a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x,
-                  a._r[1].y * b._r[1].y );
+    return mat2f(
+      a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x, a._r[1].y * b._r[1].y
+    );
   }
 
 } // namespace styx
@@ -1804,13 +1816,17 @@ namespace styx {
   }
 
   inline mat3f operator*( const mat3f &m, const fp32 v ) {
-    return mat3f( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                  m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3f(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3f operator*( const fp32 v, const mat3f &m ) {
-    return mat3f( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                  m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3f(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3f operator/( const mat3f &a, const mat3f &b ) {
@@ -2160,9 +2176,9 @@ namespace styx {
   }
 
   // Element i of m * v is dot( m[i], v ): multiply every row by v, transpose the four products and
- // add the transposed rows, so each element is ( ( pix + piy ) + piz ) + piw as in the scalar
- // version. No horizontal sums.
- // Lanes below: pi = m[i] * v = [ pix piy piz piw ].
+  // add the transposed rows, so each element is ( ( pix + piy ) + piz ) + piw as in the scalar
+  // version. No horizontal sums.
+  // Lanes below: pi = m[i] * v = [ pix piy piz piw ].
   inline vec4f operator*( const mat4f &m, const vec4f &v ) {
     __m128 p0   = _mm_mul_ps( m._r[0].s, v.s ); // [ p0x p0y p0z p0w ]
     __m128 p1   = _mm_mul_ps( m._r[1].s, v.s ); // [ p1x p1y p1z p1w ]
@@ -2206,8 +2222,14 @@ namespace styx {
 
   inline mat4f operator/( const mat4f &m, const fp32 &s ) {
     __m128 invs = _mm_set_ps1( 1 / s );
-    return mat4f( _mm_mul_ps( m._r[0].s, invs ), _mm_mul_ps( m._r[1].s, invs ),
-                  _mm_mul_ps( m._r[2].s, invs ), _mm_mul_ps( m._r[3].s, invs ) );
+    // clang-format off
+    return mat4f(
+      _mm_mul_ps( m._r[0].s, invs ),
+      _mm_mul_ps( m._r[1].s, invs ),
+      _mm_mul_ps( m._r[2].s, invs ),
+      _mm_mul_ps( m._r[3].s, invs )
+    );
+    // clang-format on
   }
 
   inline mat4f transpose( const mat4f &m ) {
@@ -2220,11 +2242,14 @@ namespace styx {
     __m128 t1 = _mm_unpacklo_ps( m._r[2].s, m._r[3].s ); // I M J N
     __m128 t2 = _mm_unpackhi_ps( m._r[0].s, m._r[1].s ); // C G D H
     __m128 t3 = _mm_unpackhi_ps( m._r[2].s, m._r[3].s ); // K O L P
-    return mat4f( _mm_movelh_ps( t0, t1 ),               // A E I M
-                  _mm_movehl_ps( t1, t0 ),               // B F J N
-                  _mm_movelh_ps( t2, t3 ),               // C G K O
-                  _mm_movehl_ps( t3, t2 )                // D H L P
+    // clang-format off
+    return mat4f(
+      _mm_movelh_ps( t0, t1 ), // A E I M
+      _mm_movehl_ps( t1, t0 ), // B F J N
+      _mm_movelh_ps( t2, t3 ), // C G K O
+      _mm_movehl_ps( t3, t2 )  // D H L P
     );
+    // clang-format on
   }
 
   // Laplace expansion along rows 0 and 1: with aij = the 2x2 minor of rows 0, 1 in columns i, j
@@ -2327,12 +2352,12 @@ namespace styx {
     __m128 r13_odd  = _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 3, 1, 3, 1 ) ); // [ m11 m13 m31 m33 ]
     __m128 r02_odd  = _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 3, 1, 3, 1 ) ); // [ m01 m03 m21 m23 ]
     __m128 r13_even = _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 2, 0, 2, 0 ) ); // [ m10 m12 m30 m32 ]
-    __m128 det_sub  = _mm_sub_ps( _mm_mul_ps( r02_even, r13_odd ),
-                                  _mm_mul_ps( r02_odd, r13_even ) ); // [ |A| |B| |C| |D| ]
-    __m128 det_a    = _mm_shuffle_ps( det_sub, det_sub, 0x00 );      // [ |A| |A| |A| |A| ]
-    __m128 det_b    = _mm_shuffle_ps( det_sub, det_sub, 0x55 );      // [ |B| |B| |B| |B| ]
-    __m128 det_c    = _mm_shuffle_ps( det_sub, det_sub, 0xAA );      // [ |C| |C| |C| |C| ]
-    __m128 det_d    = _mm_shuffle_ps( det_sub, det_sub, 0xFF );      // [ |D| |D| |D| |D| ]
+    // [ |A| |B| |C| |D| ]
+    __m128 det_sub = _mm_sub_ps( _mm_mul_ps( r02_even, r13_odd ), _mm_mul_ps( r02_odd, r13_even ) );
+    __m128 det_a   = _mm_shuffle_ps( det_sub, det_sub, 0x00 ); // [ |A| |A| |A| |A| ]
+    __m128 det_b   = _mm_shuffle_ps( det_sub, det_sub, 0x55 ); // [ |B| |B| |B| |B| ]
+    __m128 det_c   = _mm_shuffle_ps( det_sub, det_sub, 0xAA ); // [ |C| |C| |C| |C| ]
+    __m128 det_d   = _mm_shuffle_ps( det_sub, det_sub, 0xFF ); // [ |D| |D| |D| |D| ]
 
     // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
@@ -2992,8 +3017,9 @@ namespace styx {
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
     __m128 t1     = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
     __m128 t2     = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
-    __m128 result = _mm_sub_ps( _mm_mul_ps( a.s, t2 ),                     //[ 0 az*bx ay*bz ax*by ]
-                                _mm_mul_ps( b.s, t1 )                      //[ 0 bz*ax by*az bx*ay ]
+    __m128 result = _mm_sub_ps(
+      _mm_mul_ps( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
+      _mm_mul_ps( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
     return vec3f( _mm_shuffle_ps( result, result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
@@ -3460,8 +3486,9 @@ namespace styx {
   }
 
   inline mat2f per_elem_mul( const mat2f &a, const mat2f &b ) {
-    return mat2f( a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x,
-                  a._r[1].y * b._r[1].y );
+    return mat2f(
+      a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x, a._r[1].y * b._r[1].y
+    );
   }
 
 } // namespace styx
@@ -3667,13 +3694,17 @@ namespace styx {
   }
 
   inline mat3f operator*( const mat3f &m, const fp32 v ) {
-    return mat3f( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                  m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3f(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3f operator*( const fp32 v, const mat3f &m ) {
-    return mat3f( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                  m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3f(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3f operator/( const mat3f &a, const mat3f &b ) {
@@ -3941,17 +3972,25 @@ namespace styx {
   }
 
   inline mat4f operator*( const mat4f &m, const fp32 v ) {
-    return mat4f( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[0].w * v, m._r[1].x * v,
-                  m._r[1].y * v, m._r[1].z * v, m._r[1].w * v, m._r[2].x * v, m._r[2].y * v,
-                  m._r[2].z * v, m._r[2].w * v, m._r[3].x * v, m._r[3].y * v, m._r[3].z * v,
-                  m._r[3].w * v );
+    // clang-format off
+      return mat4f(
+        m._r[0].x*v, m._r[0].y*v, m._r[0].z*v, m._r[0].w*v,
+        m._r[1].x*v, m._r[1].y*v, m._r[1].z*v, m._r[1].w*v,
+        m._r[2].x*v, m._r[2].y*v, m._r[2].z*v, m._r[2].w*v,
+        m._r[3].x*v, m._r[3].y*v, m._r[3].z*v, m._r[3].w*v
+      );
+    // clang-format on
   }
 
   inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    return mat4f( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[0].w * v, m._r[1].x * v,
-                  m._r[1].y * v, m._r[1].z * v, m._r[1].w * v, m._r[2].x * v, m._r[2].y * v,
-                  m._r[2].z * v, m._r[2].w * v, m._r[3].x * v, m._r[3].y * v, m._r[3].z * v,
-                  m._r[3].w * v );
+    // clang-format off
+      return mat4f(
+        m._r[0].x*v, m._r[0].y*v, m._r[0].z*v, m._r[0].w*v,
+        m._r[1].x*v, m._r[1].y*v, m._r[1].z*v, m._r[1].w*v,
+        m._r[2].x*v, m._r[2].y*v, m._r[2].z*v, m._r[2].w*v,
+        m._r[3].x*v, m._r[3].y*v, m._r[3].z*v, m._r[3].w*v
+      );
+    // clang-format on
   }
 
   inline mat4f operator/( const mat4f &m, const fp32 &s ) {
@@ -4226,10 +4265,12 @@ namespace styx {
     return quatf( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
   }
   inline quatf operator*( const quatf &a, const quatf &b ) {
-    return quatf( ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-                  ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-                  ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-                  ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) ) );
+    return quatf(
+      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
+      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
+      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
+      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
+    );
   }
   inline quatf operator*( const quatf &a, fp32 b ) {
     return quatf( a.i * b, a.j * b, a.k * b, a.r * b );
@@ -4286,14 +4327,17 @@ namespace styx {
     fp32 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
     fp32 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
 
-    return vec3f( ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-                  ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-                  ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) ) );
+    return vec3f(
+      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
+      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
+      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
+    );
   }
   inline quatf sgn( const quatf &a ) {
     using std::copysign;
-    return quatf( copysign( 1.f, a.i ), copysign( 1.f, a.j ), copysign( 1.f, a.k ),
-                  copysign( 1.f, a.r ) );
+    return quatf(
+      copysign( 1.f, a.i ), copysign( 1.f, a.j ), copysign( 1.f, a.k ), copysign( 1.f, a.r )
+    );
   }
 
 } // namespace styx
@@ -5132,8 +5176,9 @@ namespace styx {
 
   inline vec4f sgn( const vec4f &a ) {
     using std::copysign;
-    return vec4f( copysign( 1.f, a.x ), copysign( 1.f, a.y ), copysign( 1.f, a.z ),
-                  copysign( 1.f, a.w ) );
+    return vec4f(
+      copysign( 1.f, a.x ), copysign( 1.f, a.y ), copysign( 1.f, a.z ), copysign( 1.f, a.w )
+    );
   }
 
 } // namespace styx
@@ -5344,8 +5389,9 @@ namespace styx {
   }
 
   inline mat2 per_elem_mul( const mat2 &a, const mat2 &b ) {
-    return mat2( a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x,
-                 a._r[1].y * b._r[1].y );
+    return mat2(
+      a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x, a._r[1].y * b._r[1].y
+    );
   }
 
 } // namespace styx
@@ -5570,13 +5616,17 @@ namespace styx {
   }
 
   inline mat3 operator*( const mat3 &m, const fp64 v ) {
-    return mat3( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                 m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3 operator*( const fp64 v, const mat3 &m ) {
-    return mat3( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                 m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
@@ -5764,8 +5814,9 @@ namespace styx {
     _r[3].s = _mm256_cvtps_pd( r3 );
   }
 
-  inline mat4::mat4( const vec_union &r0, const vec_union &r1, const vec_union &r2,
-                     const vec_union &r3 ) {
+  inline mat4::mat4(
+    const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+  ) {
     _r[0].s = r0.s;
     _r[1].s = r1.s;
     _r[2].s = r2.s;
@@ -6104,12 +6155,13 @@ namespace styx {
     __m256d r13_odd  = _mm256_unpackhi_pd( r1, r3 ); // [ m11 m31 m13 m33 ]
     __m256d r02_odd  = _mm256_unpackhi_pd( r0, r2 ); // [ m01 m21 m03 m23 ]
     __m256d r13_even = _mm256_unpacklo_pd( r1, r3 ); // [ m10 m30 m12 m32 ]
-    __m256d det_sub  = _mm256_sub_pd( _mm256_mul_pd( r02_even, r13_odd ),
-                                      _mm256_mul_pd( r02_odd, r13_even ) ); // [ |A| |C| |B| |D| ]
-    __m256d det_a    = _mm256_permute4x64_pd( det_sub, 0x00 );              // [ |A| |A| |A| |A| ]
-    __m256d det_c    = _mm256_permute4x64_pd( det_sub, 0x55 );              // [ |C| |C| |C| |C| ]
-    __m256d det_b    = _mm256_permute4x64_pd( det_sub, 0xAA );              // [ |B| |B| |B| |B| ]
-    __m256d det_d    = _mm256_permute4x64_pd( det_sub, 0xFF );              // [ |D| |D| |D| |D| ]
+    // [ |A| |C| |B| |D| ]
+    __m256d det_sub =
+      _mm256_sub_pd( _mm256_mul_pd( r02_even, r13_odd ), _mm256_mul_pd( r02_odd, r13_even ) );
+    __m256d det_a = _mm256_permute4x64_pd( det_sub, 0x00 ); // [ |A| |A| |A| |A| ]
+    __m256d det_c = _mm256_permute4x64_pd( det_sub, 0x55 ); // [ |C| |C| |C| |C| ]
+    __m256d det_b = _mm256_permute4x64_pd( det_sub, 0xAA ); // [ |B| |B| |B| |B| ]
+    __m256d det_d = _mm256_permute4x64_pd( det_sub, 0xFF ); // [ |D| |D| |D| |D| ]
 
     // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
@@ -6262,14 +6314,15 @@ namespace styx {
     __m256d r13_odd  = _mm256_unpackhi_pd( r1, r3 ); // [ m11 m31 m13 m33 ]
     __m256d r02_odd  = _mm256_unpackhi_pd( r0, r2 ); // [ m01 m21 m03 m23 ]
     __m256d r13_even = _mm256_unpacklo_pd( r1, r3 ); // [ m10 m30 m12 m32 ]
-    __m256d det_sub  = _mm256_sub_pd( _mm256_mul_pd( r02_even, r13_odd ),
-                                      _mm256_mul_pd( r02_odd, r13_even ) ); // [ |A| |C| |B| |D| ]
-    __m256d det_lo   = _mm256_permute2f128_pd( det_sub, det_sub, 0x00 );    // [ |A| |C| |A| |C| ]
-    __m256d det_hi   = _mm256_permute2f128_pd( det_sub, det_sub, 0x11 );    // [ |B| |D| |B| |D| ]
-    __m256d det_a    = _mm256_permute_pd( det_lo, 0x0 );                    // [ |A| |A| |A| |A| ]
-    __m256d det_c    = _mm256_permute_pd( det_lo, 0xF );                    // [ |C| |C| |C| |C| ]
-    __m256d det_b    = _mm256_permute_pd( det_hi, 0x0 );                    // [ |B| |B| |B| |B| ]
-    __m256d det_d    = _mm256_permute_pd( det_hi, 0xF );                    // [ |D| |D| |D| |D| ]
+    // [ |A| |C| |B| |D| ]
+    __m256d det_sub =
+      _mm256_sub_pd( _mm256_mul_pd( r02_even, r13_odd ), _mm256_mul_pd( r02_odd, r13_even ) );
+    __m256d det_lo = _mm256_permute2f128_pd( det_sub, det_sub, 0x00 ); // [ |A| |C| |A| |C| ]
+    __m256d det_hi = _mm256_permute2f128_pd( det_sub, det_sub, 0x11 ); // [ |B| |D| |B| |D| ]
+    __m256d det_a  = _mm256_permute_pd( det_lo, 0x0 );                 // [ |A| |A| |A| |A| ]
+    __m256d det_c  = _mm256_permute_pd( det_lo, 0xF );                 // [ |C| |C| |C| |C| ]
+    __m256d det_b  = _mm256_permute_pd( det_hi, 0x0 );                 // [ |B| |B| |B| |B| ]
+    __m256d det_d  = _mm256_permute_pd( det_hi, 0xF );                 // [ |D| |D| |D| |D| ]
 
     // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
@@ -6476,8 +6529,8 @@ namespace styx {
     io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // jk jr -ji -jj
     jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // kj ki kr kk
     ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
-    return quat(
-      _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) ) ); // ro + ko + jo + io
+    // ro + ko + jo + io
+    return quat( _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) ) );
   }
 #else
   inline quat operator*( const quat &a, const quat &b ) {
@@ -6492,8 +6545,8 @@ namespace styx {
     io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // jk jr -ji -jj
     jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // ir -ik ij -ii
     ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
-    return quat(
-      _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) ) ); // ro + ko + jo + io
+    // ro + ko + jo + io
+    return quat( _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) ) );
   }
 #endif
   inline quat operator*( const quat &a, fp64 b ) {
@@ -6674,8 +6727,8 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator*=( fp64 o ) {
-    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ),
-                       vec2_mask() ); // z, w: 0 o = -0 or NaN
+    // z, w: 0 o = -0 or NaN
+    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), vec2_mask() );
     return *this;
   }
   inline vec2 &vec2::operator/=( const vec2 &o ) {
@@ -6687,7 +6740,7 @@ namespace styx {
     return *this;
   }
 
-  inline __m128  vec2::to128() const { return _mm256_cvtpd_ps( s ); }
+  inline __m128    vec2::to128() const { return _mm256_cvtpd_ps( s ); }
   inline vec_union vec2::to256d() const {
     vec_union ret;
     ret.s = s;
@@ -6869,7 +6922,7 @@ namespace styx {
     return *this;
   }
 
-  inline __m128  vec3::to128() const { return _mm256_cvtpd_ps( s ); }
+  inline __m128    vec3::to128() const { return _mm256_cvtpd_ps( s ); }
   inline vec_union vec3::to256d() const {
     vec_union ret;
     ret.s = s;
@@ -6950,17 +7003,19 @@ namespace styx {
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
     __m256d t1     = _mm256_permute4x64_pd( a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
     __m256d t2     = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
-    __m256d result = _mm256_sub_pd( _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
-                                    _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
+    __m256d result = _mm256_sub_pd(
+      _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
+      _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
     return vec3( _mm256_permute4x64_pd( result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
 #else
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
-    __m256d t1  = _mm256_setr_pd( a.y, a.z, a.x, 0 );      //[ 0 ax az ay ]
-    __m256d t2  = _mm256_setr_pd( b.y, b.z, b.x, 0 );      //[ 0 bx bz by ]
-    __m256d ret = _mm256_sub_pd( _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
-                                 _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
+    __m256d t1  = _mm256_setr_pd( a.y, a.z, a.x, 0 ); //[ 0 ax az ay ]
+    __m256d t2  = _mm256_setr_pd( b.y, b.z, b.x, 0 ); //[ 0 bx bz by ]
+    __m256d ret = _mm256_sub_pd(
+      _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
+      _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
     return vec3( lane( ret, 1 ), lane( ret, 2 ), lane( ret, 0 ) );
   }
@@ -7357,8 +7412,9 @@ namespace styx {
   }
 
   inline mat2 per_elem_mul( const mat2 &a, const mat2 &b ) {
-    return mat2( a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x,
-                 a._r[1].y * b._r[1].y );
+    return mat2(
+      a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x, a._r[1].y * b._r[1].y
+    );
   }
 
 } // namespace styx
@@ -7565,13 +7621,17 @@ namespace styx {
   }
 
   inline mat3 operator*( const mat3 &m, const fp64 v ) {
-    return mat3( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                 m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3 operator*( const fp64 v, const mat3 &m ) {
-    return mat3( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                 m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
@@ -7852,17 +7912,25 @@ namespace styx {
   }
 
   inline mat4 operator*( const mat4 &m, const fp64 v ) {
-    return mat4( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[0].w * v, m._r[1].x * v,
-                 m._r[1].y * v, m._r[1].z * v, m._r[1].w * v, m._r[2].x * v, m._r[2].y * v,
-                 m._r[2].z * v, m._r[2].w * v, m._r[3].x * v, m._r[3].y * v, m._r[3].z * v,
-                 m._r[3].w * v );
+    // clang-format off
+      return mat4(
+        m._r[0].x*v, m._r[0].y*v, m._r[0].z*v, m._r[0].w*v,
+        m._r[1].x*v, m._r[1].y*v, m._r[1].z*v, m._r[1].w*v,
+        m._r[2].x*v, m._r[2].y*v, m._r[2].z*v, m._r[2].w*v,
+        m._r[3].x*v, m._r[3].y*v, m._r[3].z*v, m._r[3].w*v
+      );
+    // clang-format on
   }
 
   inline mat4 operator*( const fp64 v, const mat4 &m ) {
-    return mat4( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[0].w * v, m._r[1].x * v,
-                 m._r[1].y * v, m._r[1].z * v, m._r[1].w * v, m._r[2].x * v, m._r[2].y * v,
-                 m._r[2].z * v, m._r[2].w * v, m._r[3].x * v, m._r[3].y * v, m._r[3].z * v,
-                 m._r[3].w * v );
+    // clang-format off
+      return mat4(
+        m._r[0].x*v, m._r[0].y*v, m._r[0].z*v, m._r[0].w*v,
+        m._r[1].x*v, m._r[1].y*v, m._r[1].z*v, m._r[1].w*v,
+        m._r[2].x*v, m._r[2].y*v, m._r[2].z*v, m._r[2].w*v,
+        m._r[3].x*v, m._r[3].y*v, m._r[3].z*v, m._r[3].w*v
+      );
+    // clang-format on
   }
 
   inline mat4 operator/( const mat4 &m, const fp64 &s ) {
@@ -8132,10 +8200,12 @@ namespace styx {
     return quat( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
   }
   inline quat operator*( const quat &a, const quat &b ) {
-    return quat( ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-                 ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-                 ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-                 ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) ) );
+    return quat(
+      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
+      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
+      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
+      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
+    );
   }
   inline quat operator*( const quat &a, fp64 b ) {
     return quat( a.i * b, a.j * b, a.k * b, a.r * b );
@@ -8190,14 +8260,17 @@ namespace styx {
     fp64 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
     fp64 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
 
-    return vec3( ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-                 ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-                 ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) ) );
+    return vec3(
+      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
+      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
+      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
+    );
   }
   inline quat sgn( const quat &a ) {
     using std::copysign;
-    return quat( copysign( 1.0, a.i ), copysign( 1.0, a.j ), copysign( 1.0, a.k ),
-                 copysign( 1.0, a.r ) );
+    return quat(
+      copysign( 1.0, a.i ), copysign( 1.0, a.j ), copysign( 1.0, a.k ), copysign( 1.0, a.r )
+    );
   }
 
 } // namespace styx
@@ -9036,8 +9109,9 @@ namespace styx {
 
   inline vec4 sgn( const vec4 &a ) {
     using std::copysign;
-    return vec4( copysign( 1.0, a.x ), copysign( 1.0, a.y ), copysign( 1.0, a.z ),
-                 copysign( 1.0, a.w ) );
+    return vec4(
+      copysign( 1.0, a.x ), copysign( 1.0, a.y ), copysign( 1.0, a.z ), copysign( 1.0, a.w )
+    );
   }
 
 } // namespace styx
@@ -9203,7 +9277,7 @@ namespace styx {
   } // namespace timer
 } // namespace styx
 
-#if( defined( _WIN32 ) || defined( _WIN64 ) )
+#if ( defined( _WIN32 ) || defined( _WIN64 ) )
 #include <windows.h>
 namespace styx {
   namespace timer {
@@ -9220,7 +9294,7 @@ namespace styx {
       LARGE_INTEGER now;
       QueryPerformanceCounter( &now );
       const int64 elapsed = now.QuadPart - last;
-      last               = now.QuadPart;
+      last                = now.QuadPart;
       return elapsed * s_freq;
     }
   } // namespace timer
@@ -9243,7 +9317,7 @@ namespace styx {
 
       int64 now     = int64( Clock::now().time_since_epoch().count() );
       int64 elapsed = now - last;
-      last         = now;
+      last          = now;
 
       return elapsed * s_freq;
     }
@@ -9500,8 +9574,9 @@ namespace styx {
     };
 
     // Intersection of the line through p with direction d and the triangle a, b, c.
-    inline line_triangle_res line_triangle_test( const vec3 &p, const vec3 &d, const vec3 &a,
-                                                 const vec3 &b, const vec3 &c ) {
+    inline line_triangle_res line_triangle_test(
+      const vec3 &p, const vec3 &d, const vec3 &a, const vec3 &b, const vec3 &c
+    ) {
       line_triangle_res res;
       res.hit         = false;
       res.point       = vec3( 0, 0, 0 );

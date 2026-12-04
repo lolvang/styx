@@ -112,9 +112,11 @@ int main() {
     bad_d += check( Vd * Md, od, bad_w );
   }
   std::printf( "SIMD paths: float=%s double=%s\n", float_path, double_path );
-  std::printf( "elements of m*v and v*m differing from the scalar formulas: float %ld, double %ld "
-               "(of %d each)\n",
-               bad_f, bad_d, 6 * count );
+  std::printf(
+    "elements of m*v and v*m differing from the scalar formulas: float %ld, double %ld "
+    "(of %d each)\n",
+    bad_f, bad_d, 6 * count
+  );
   std::printf( "results with w != +0: %ld (of %d)\n", bad_w, 4 * count );
   return bad_f != 0 || bad_d != 0 || bad_w != 0;
 }

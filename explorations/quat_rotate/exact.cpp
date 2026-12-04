@@ -99,8 +99,10 @@ int main() {
     bad_w += w_bad;
   }
   std::printf( "SIMD paths: float=%s double=%s\n", float_path, double_path );
-  std::printf( "elements differing from the scalar formula: float %ld, double %ld (of %d each)\n",
-               bad_f, bad_d, 3 * count );
+  std::printf(
+    "elements differing from the scalar formula: float %ld, double %ld (of %d each)\n", bad_f,
+    bad_d, 3 * count
+  );
   std::printf( "results with w != +0: %ld (of %d)\n", bad_w, count );
   return bad_f != 0 || bad_d != 0 || bad_w != 0;
 }

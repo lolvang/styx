@@ -27,8 +27,9 @@ namespace styx {
     };
 
     // Intersection of the line through p with direction d and the triangle a, b, c.
-    inline line_triangle_res line_triangle_test( const vec3 &p, const vec3 &d, const vec3 &a,
-                                                 const vec3 &b, const vec3 &c ) {
+    inline line_triangle_res line_triangle_test(
+      const vec3 &p, const vec3 &d, const vec3 &a, const vec3 &b, const vec3 &c
+    ) {
       line_triangle_res res;
       res.hit         = false;
       res.point       = vec3( 0, 0, 0 );

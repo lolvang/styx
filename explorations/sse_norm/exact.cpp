@@ -62,8 +62,10 @@ int main() {
 #else
   const char *path = "sse2";
 #endif
-  std::printf( "%s: norm differing from a / sqrt( ( p0 + p1 ) + ( p2 + p3 ) ): vec4 %ld, quat %ld "
-               "(of %d each)\n",
-               path, bad4, badq, count );
+  std::printf(
+    "%s: norm differing from a / sqrt( ( p0 + p1 ) + ( p2 + p3 ) ): vec4 %ld, quat %ld "
+    "(of %d each)\n",
+    path, bad4, badq, count
+  );
   return bad4 != 0 || badq != 0;
 }

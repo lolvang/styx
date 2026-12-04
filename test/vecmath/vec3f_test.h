@@ -3,8 +3,8 @@
 namespace styx {
   namespace vec3f_test {
     TEST_CASE( "vec3f_to_from_128_256" ) {
-      fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
-           sd = fp32( 4.8893727 );
+      fp32  sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+            sd = fp32( 4.8893727 );
       vec3f a( sa, sb, sc );
       CHECK( vec3f( a.to256d() ) == a );
       CHECK( vec3f( a.to256d() ).x == sa );
@@ -17,8 +17,8 @@ namespace styx {
     }
 
     TEST_CASE( "vec3f_get_set" ) {
-      fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
-           sd = fp32( 4.8893727 );
+      fp32  sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+            sd = fp32( 4.8893727 );
       vec3f a( sa, sb, sc );
       CHECK( a.x == sa );
       CHECK( a.y == sb );
@@ -69,8 +69,10 @@ namespace styx {
 
       CHECK( sgn( vec3f( 0.0 ) ) == vec3f( 1.0 ) );
       CHECK( sgn( vec3f( -0.0 ) ) == vec3f( -1.0 ) );
-      vec3f r( fp32( rng.frand( -8.0e10, 8.0e10 ) ), fp32( rng.frand( -8.0e10, 8.0e10 ) ),
-               fp32( rng.frand( -8.0e10, 8.0e10 ) ) );
+      vec3f r(
+        fp32( rng.frand( -8.0e10, 8.0e10 ) ), fp32( rng.frand( -8.0e10, 8.0e10 ) ),
+        fp32( rng.frand( -8.0e10, 8.0e10 ) )
+      );
       vec3f sr = sgn( r );
       CHECK( sgn( r( 0 ) ) == sr( 0 ) );
       CHECK( sgn( r( 1 ) ) == sr( 1 ) );
@@ -78,8 +80,8 @@ namespace styx {
     }
 
     TEST_CASE( "vec3f_operator_test" ) {
-      fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
-           s6 = fp32( 6 );
+      fp32  s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
+            s6 = fp32( 6 );
       vec3f a( s1, s2, s3 );
       vec3f b( s3, s4, s5 );
 
@@ -105,8 +107,8 @@ namespace styx {
     }
 
     TEST_CASE( "vec3f_asignment_test" ) {
-      fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
-           s6 = fp32( 6 );
+      fp32  s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
+            s6 = fp32( 6 );
       vec3f a( s1, s2, s3 );
       vec3f b( s4, s3, s2 );
       vec3f c = a;

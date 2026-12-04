@@ -50,8 +50,8 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator*=( fp64 o ) {
-    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ),
-                       vec2_mask() ); // z, w: 0 o = -0 or NaN
+    // z, w: 0 o = -0 or NaN
+    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), vec2_mask() );
     return *this;
   }
   inline vec2 &vec2::operator/=( const vec2 &o ) {
@@ -63,7 +63,7 @@ namespace styx {
     return *this;
   }
 
-  inline __m128  vec2::to128() const { return _mm256_cvtpd_ps( s ); }
+  inline __m128    vec2::to128() const { return _mm256_cvtpd_ps( s ); }
   inline vec_union vec2::to256d() const {
     vec_union ret;
     ret.s = s;

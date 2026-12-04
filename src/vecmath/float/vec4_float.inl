@@ -279,8 +279,9 @@ namespace styx {
 
   inline vec4f sgn( const vec4f &a ) {
     using std::copysign;
-    return vec4f( copysign( 1.f, a.x ), copysign( 1.f, a.y ), copysign( 1.f, a.z ),
-                  copysign( 1.f, a.w ) );
+    return vec4f(
+      copysign( 1.f, a.x ), copysign( 1.f, a.y ), copysign( 1.f, a.z ), copysign( 1.f, a.w )
+    );
   }
 
 } // namespace styx

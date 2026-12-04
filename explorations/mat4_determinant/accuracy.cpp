@@ -44,27 +44,41 @@ static double uni( double lo, double hi ) {
 static double gauss() { return std::normal_distribution<double>( 0, 1 )( rng ); }
 
 static void mul4( const double *a, const double *b, double *r ) {
-  for( int i = 0; i < 4; ++i )
+  for( int i = 0; i < 4; ++i ) {
     for( int j = 0; j < 4; ++j ) {
       double s = 0;
-      for( int k = 0; k < 4; ++k ) s += a[i * 4 + k] * b[k * 4 + j];
+      for( int k = 0; k < 4; ++k ) {
+        s += a[i * 4 + k] * b[k * 4 + j];
+      }
       r[i * 4 + j] = s;
     }
+  }
 }
 
 static void random_orthogonal( double *q ) {
-  for( int i = 0; i < 16; ++i ) q[i] = gauss();
+  for( int i = 0; i < 16; ++i ) {
+    q[i] = gauss();
+  }
   for( int i = 0; i < 4; ++i ) { // Gram-Schmidt on rows, twice for accuracy
-    for( int pass = 0; pass < 2; ++pass )
+    for( int pass = 0; pass < 2; ++pass ) {
       for( int j = 0; j < i; ++j ) {
         double d = 0;
-        for( int k = 0; k < 4; ++k ) d += q[i * 4 + k] * q[j * 4 + k];
-        for( int k = 0; k < 4; ++k ) q[i * 4 + k] -= d * q[j * 4 + k];
+        for( int k = 0; k < 4; ++k ) {
+          d += q[i * 4 + k] * q[j * 4 + k];
+        }
+        for( int k = 0; k < 4; ++k ) {
+          q[i * 4 + k] -= d * q[j * 4 + k];
+        }
       }
+    }
     double n = 0;
-    for( int k = 0; k < 4; ++k ) n += q[i * 4 + k] * q[i * 4 + k];
+    for( int k = 0; k < 4; ++k ) {
+      n += q[i * 4 + k] * q[i * 4 + k];
+    }
     n = std::sqrt( n );
-    for( int k = 0; k < 4; ++k ) q[i * 4 + k] /= n;
+    for( int k = 0; k < 4; ++k ) {
+      q[i * 4 + k] /= n;
+    }
   }
 }
 
@@ -73,10 +87,14 @@ static const char *set_name[] = { "generic", "affine", "cond 1e3", "cond 1e6", "
 
 static void make( Set s, double *m ) {
   if( s == GENERIC ) {
-    for( int i = 0; i < 16; ++i ) m[i] = uni( -1, 1 );
+    for( int i = 0; i < 16; ++i ) {
+      m[i] = uni( -1, 1 );
+    }
   } else if( s == AFFINE ) {
     double q[4], n = 0;
-    for( int i = 0; i < 4; ++i ) q[i] = gauss(), n += q[i] * q[i];
+    for( int i = 0; i < 4; ++i ) {
+      q[i] = gauss(), n += q[i] * q[i];
+    }
     n        = std::sqrt( n );
     double w = q[0] / n, x = q[1] / n, y = q[2] / n, z = q[3] / n;
     // clang-format off
@@ -87,9 +105,13 @@ static void make( Set s, double *m ) {
     };
     // clang-format on
     double sc[3];
-    for( int i = 0; i < 3; ++i ) sc[i] = std::pow( 10.0, uni( -2, 2 ) );
     for( int i = 0; i < 3; ++i ) {
-      for( int j = 0; j < 3; ++j ) m[i * 4 + j] = R[i * 3 + j] * sc[j];
+      sc[i] = std::pow( 10.0, uni( -2, 2 ) );
+    }
+    for( int i = 0; i < 3; ++i ) {
+      for( int j = 0; j < 3; ++j ) {
+        m[i * 4 + j] = R[i * 3 + j] * sc[j];
+      }
       m[i * 4 + 3] = uni( -1000, 1000 );
     }
     m[12] = m[13] = m[14] = 0, m[15] = 1;
@@ -97,11 +119,16 @@ static void make( Set s, double *m ) {
     int    k = s == COND3 ? 3 : s == COND6 ? 6 : 12;
     double u[16], v[16], d[16] = { 0 }, t[16];
     random_orthogonal( u ), random_orthogonal( v );
-    for( int i = 0; i < 4; ++i ) d[i * 5] = std::pow( 10.0, -k * i / 3.0 );
+    for( int i = 0; i < 4; ++i ) {
+      d[i * 5] = std::pow( 10.0, -k * i / 3.0 );
+    }
     mul4( u, d, t );
     double vt[16];
-    for( int i = 0; i < 4; ++i )
-      for( int j = 0; j < 4; ++j ) vt[i * 4 + j] = v[j * 4 + i];
+    for( int i = 0; i < 4; ++i ) {
+      for( int j = 0; j < 4; ++j ) {
+        vt[i * 4 + j] = v[j * 4 + i];
+      }
+    }
     mul4( t, vt, m );
   }
 }
@@ -130,11 +157,12 @@ static dd prod( double a, double b ) { return { a * b, std::fma( a, b, -( a * b 
 // Laplace expansion along rows 0 and 1 in double-double.
 static double reference( const double *m ) {
   dd a[4][4], b[4][4];
-  for( int i = 0; i < 4; ++i )
+  for( int i = 0; i < 4; ++i ) {
     for( int j = i + 1; j < 4; ++j ) {
       a[i][j] = dd_add( prod( m[i], m[4 + j] ), dd_neg( prod( m[j], m[4 + i] ) ) );
       b[i][j] = dd_add( prod( m[8 + i], m[12 + j] ), dd_neg( prod( m[8 + j], m[12 + i] ) ) );
     }
+  }
   dd s = dd_mul( a[0][1], b[2][3] );
   s    = dd_add( s, dd_neg( dd_mul( a[0][2], b[1][3] ) ) );
   s    = dd_add( s, dd_mul( a[0][3], b[1][2] ) );
@@ -174,12 +202,16 @@ template <typename T> static T scalar_determinant( const T *mm ) {
 }
 
 static styx::mat4f to_mat4f( const float *m ) {
-  return styx::mat4f( m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11],
-                      m[12], m[13], m[14], m[15] );
+  return styx::mat4f(
+    m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14],
+    m[15]
+  );
 }
 static styx::mat4 to_mat4( const double *m ) {
-  return styx::mat4( m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11],
-                     m[12], m[13], m[14], m[15] );
+  return styx::mat4(
+    m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14],
+    m[15]
+  );
 }
 
 typedef float ( *DetF )( const float * );
@@ -209,15 +241,19 @@ static int sgn( double x ) { return x > 0 ? 1 : x < 0 ? -1 : 0; }
 template <typename T, typename Fn>
 static void run_sets( const char *title, double eps, const Fn *fns ) {
   const int N = 200000;
-  std::printf( "\n%s\n%-10s %-22s %29s   %30s %8s\n", title, "set", "variant",
-               "rel: median p99 max", "scaled: median p99 max", "sign" );
+  std::printf(
+    "\n%s\n%-10s %-22s %29s   %30s %8s\n", title, "set", "variant", "rel: median p99 max",
+    "scaled: median p99 max", "sign"
+  );
   for( int s = 0; s < SET_COUNT; ++s ) {
     std::vector<T>      mats( N * 16 );
     std::vector<double> ref( N ), perm( N );
     for( int n = 0; n < N; ++n ) {
       double m[16], md[16];
       make( (Set)s, m );
-      for( int i = 0; i < 16; ++i ) mats[n * 16 + i] = (T)m[i], md[i] = (double)mats[n * 16 + i];
+      for( int i = 0; i < 16; ++i ) {
+        mats[n * 16 + i] = (T)m[i], md[i] = (double)mats[n * 16 + i];
+      }
       ref[n] = reference( md ), perm[n] = permanent_abs( md );
     }
     for( int v = 0; v < NV; ++v ) {
@@ -245,23 +281,34 @@ int main() {
   int       ok_f[NV] = { 0 }, ok_d[NV] = { 0 }, zero_f[NV] = { 0 }, zero_d[NV] = { 0 };
   for( int n = 0; n < N; ++n ) {
     double m[16], z[16];
-    for( int i = 0; i < 16; ++i ) m[i] = std::floor( uni( -8, 9 ) );
-    for( int i = 0; i < 12; ++i ) z[i] = m[i];
-    for( int j = 0; j < 4; ++j ) z[12 + j] = z[j] + z[4 + j] - z[8 + j];
+    for( int i = 0; i < 16; ++i ) {
+      m[i] = std::floor( uni( -8, 9 ) );
+    }
+    for( int i = 0; i < 12; ++i ) {
+      z[i] = m[i];
+    }
+    for( int j = 0; j < 4; ++j ) {
+      z[12 + j] = z[j] + z[4 + j] - z[8 + j];
+    }
     double exact = reference( m );
     float  mf[16], zf[16];
-    for( int i = 0; i < 16; ++i ) mf[i] = (float)m[i], zf[i] = (float)z[i];
+    for( int i = 0; i < 16; ++i ) {
+      mf[i] = (float)m[i], zf[i] = (float)z[i];
+    }
     for( int v = 0; v < NV; ++v ) {
       ok_f[v] += fns_f[v]( mf ) == exact, ok_d[v] += fns_d[v]( m ) == exact;
       zero_f[v] += fns_f[v]( zf ) == 0, zero_d[v] += fns_d[v]( z ) == 0;
     }
   }
   std::printf( "\ninteger matrices (entries -8 .. 8), exact results out of %d:\n", N );
-  for( int v = 0; v < NV; ++v )
+  for( int v = 0; v < NV; ++v ) {
     std::printf( "  %-22s float %d, double %d\n", names[v], ok_f[v], ok_d[v] );
+  }
   std::printf(
-    "\nsingular integer matrices (row 3 = row 0 + row 1 - row 2), exactly 0 out of %d:\n", N );
-  for( int v = 0; v < NV; ++v )
+    "\nsingular integer matrices (row 3 = row 0 + row 1 - row 2), exactly 0 out of %d:\n", N
+  );
+  for( int v = 0; v < NV; ++v ) {
     std::printf( "  %-22s float %d, double %d\n", names[v], zero_f[v], zero_d[v] );
+  }
   return 0;
 }

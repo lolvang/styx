@@ -38,7 +38,9 @@ template <typename T> void cofactor_inverse( const T *m, T *r ) {
   c1x = mK * tmp3 - mL * tmp5 - c1x, c1y = mO * tmp2 - mP * tmp4 - c1y;
   c1z = mD * tmp5 - mC * tmp3 + c1z, c1w = mH * tmp4 - mG * tmp2 + c1w;
   T out[16] = { c0x, c1x, c2x, c3x, c0y, c1y, c2y, c3y, c0z, c1z, c2z, c3z, c0w, c1w, c2w, c3w };
-  for( int i = 0; i < 16; ++i ) r[i] = out[i] * di;
+  for( int i = 0; i < 16; ++i ) {
+    r[i] = out[i] * di;
+  }
 }
 
 // ---- float, SSE2 only ----
@@ -47,16 +49,19 @@ template <typename T> void cofactor_inverse( const T *m, T *r ) {
 
 // 2x2 row-major blocks, one per register: a * b, adj( a ) * b, a * adj( b ).
 static inline __m128 m2_mul( __m128 a, __m128 b ) {
-  return _mm_add_ps( _mm_mul_ps( a, SWZ( b, 0, 3, 0, 3 ) ),
-                     _mm_mul_ps( SWZ( a, 1, 0, 3, 2 ), SWZ( b, 2, 1, 2, 1 ) ) );
+  return _mm_add_ps(
+    _mm_mul_ps( a, SWZ( b, 0, 3, 0, 3 ) ), _mm_mul_ps( SWZ( a, 1, 0, 3, 2 ), SWZ( b, 2, 1, 2, 1 ) )
+  );
 }
 static inline __m128 m2_adj_mul( __m128 a, __m128 b ) {
-  return _mm_sub_ps( _mm_mul_ps( SWZ( a, 3, 3, 0, 0 ), b ),
-                     _mm_mul_ps( SWZ( a, 1, 1, 2, 2 ), SWZ( b, 2, 3, 0, 1 ) ) );
+  return _mm_sub_ps(
+    _mm_mul_ps( SWZ( a, 3, 3, 0, 0 ), b ), _mm_mul_ps( SWZ( a, 1, 1, 2, 2 ), SWZ( b, 2, 3, 0, 1 ) )
+  );
 }
 static inline __m128 m2_mul_adj( __m128 a, __m128 b ) {
-  return _mm_sub_ps( _mm_mul_ps( a, SWZ( b, 3, 0, 3, 0 ) ),
-                     _mm_mul_ps( SWZ( a, 1, 0, 3, 2 ), SWZ( b, 2, 1, 2, 1 ) ) );
+  return _mm_sub_ps(
+    _mm_mul_ps( a, SWZ( b, 3, 0, 3, 0 ) ), _mm_mul_ps( SWZ( a, 1, 0, 3, 2 ), SWZ( b, 2, 1, 2, 1 ) )
+  );
 }
 
 template <bool ROW0_DET> void block_inverse_sse( const float *m, float *r ) {
@@ -65,10 +70,16 @@ template <bool ROW0_DET> void block_inverse_sse( const float *m, float *r ) {
   __m128 A = _mm_movelh_ps( r0, r1 ), B = _mm_movehl_ps( r1, r0 );
   __m128 C = _mm_movelh_ps( r2, r3 ), D = _mm_movehl_ps( r3, r2 );
   // ( |A|, |B|, |C|, |D| )
-  __m128 det_sub = _mm_sub_ps( _mm_mul_ps( _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 2, 0, 2, 0 ) ),
-                                           _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 3, 1, 3, 1 ) ) ),
-                               _mm_mul_ps( _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 3, 1, 3, 1 ) ),
-                                           _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 2, 0, 2, 0 ) ) ) );
+  __m128 det_sub = _mm_sub_ps(
+    _mm_mul_ps(
+      _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 2, 0, 2, 0 ) ),
+      _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 3, 1, 3, 1 ) )
+    ),
+    _mm_mul_ps(
+      _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 3, 1, 3, 1 ) ),
+      _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 2, 0, 2, 0 ) )
+    )
+  );
   __m128 det_a = SWZ( det_sub, 0, 0, 0, 0 ), det_b = SWZ( det_sub, 1, 1, 1, 1 );
   __m128 det_c = SWZ( det_sub, 2, 2, 2, 2 ), det_d = SWZ( det_sub, 3, 3, 3, 3 );
   __m128 d_c = m2_adj_mul( D, C );
@@ -79,10 +90,12 @@ template <bool ROW0_DET> void block_inverse_sse( const float *m, float *r ) {
   __m128 z   = _mm_sub_ps( _mm_mul_ps( det_c, B ), m2_mul_adj( A, d_c ) );
   __m128 det_m;
   if( ROW0_DET ) { // r0 . ( X3, -X2, Z3, -Z2 )
-    __m128 t = _mm_mul_ps( _mm_mul_ps( r0, _mm_shuffle_ps( x, z, _MM_SHUFFLE( 2, 3, 2, 3 ) ) ),
-                           _mm_setr_ps( 1.f, -1.f, 1.f, -1.f ) );
-    t        = _mm_add_ps( t, SWZ( t, 1, 0, 3, 2 ) );
-    det_m    = _mm_add_ps( t, SWZ( t, 2, 3, 0, 1 ) );
+    __m128 t = _mm_mul_ps(
+      _mm_mul_ps( r0, _mm_shuffle_ps( x, z, _MM_SHUFFLE( 2, 3, 2, 3 ) ) ),
+      _mm_setr_ps( 1.f, -1.f, 1.f, -1.f )
+    );
+    t     = _mm_add_ps( t, SWZ( t, 1, 0, 3, 2 ) );
+    det_m = _mm_add_ps( t, SWZ( t, 2, 3, 0, 1 ) );
   } else {
     det_m     = _mm_add_ps( _mm_mul_ps( det_a, det_d ), _mm_mul_ps( det_b, det_c ) );
     __m128 tr = _mm_mul_ps( a_b, SWZ( d_c, 0, 2, 1, 3 ) );
@@ -131,8 +144,9 @@ static inline __m256d m2_mul( __m256d a, __m256d b ) {
   return _mm256_add_pd( _mm256_mul_pd( a, s0303( b ) ), _mm256_mul_pd( s1032( a ), s2121( b ) ) );
 }
 static inline __m256d m2_adj_mul( __m256d a, __m256d b ) {
-  return _mm256_sub_pd( _mm256_mul_pd( s3300( a ), b ),
-                        _mm256_mul_pd( s1122( a ), swap_halves( b ) ) );
+  return _mm256_sub_pd(
+    _mm256_mul_pd( s3300( a ), b ), _mm256_mul_pd( s1122( a ), swap_halves( b ) )
+  );
 }
 static inline __m256d m2_mul_adj( __m256d a, __m256d b ) {
   return _mm256_sub_pd( _mm256_mul_pd( a, s3030( b ) ), _mm256_mul_pd( s1032( a ), s2121( b ) ) );
@@ -144,9 +158,10 @@ template <bool ROW0_DET> void block_inverse_avx( const double *m, double *r ) {
   __m256d A = _mm256_permute2f128_pd( r0, r1, 0x20 ), B = _mm256_permute2f128_pd( r0, r1, 0x31 );
   __m256d C = _mm256_permute2f128_pd( r2, r3, 0x20 ), D = _mm256_permute2f128_pd( r2, r3, 0x31 );
   // ( |A|, |C|, |B|, |D| )
-  __m256d det_sub =
-    _mm256_sub_pd( _mm256_mul_pd( _mm256_unpacklo_pd( r0, r2 ), _mm256_unpackhi_pd( r1, r3 ) ),
-                   _mm256_mul_pd( _mm256_unpackhi_pd( r0, r2 ), _mm256_unpacklo_pd( r1, r3 ) ) );
+  __m256d det_sub = _mm256_sub_pd(
+    _mm256_mul_pd( _mm256_unpacklo_pd( r0, r2 ), _mm256_unpackhi_pd( r1, r3 ) ),
+    _mm256_mul_pd( _mm256_unpackhi_pd( r0, r2 ), _mm256_unpacklo_pd( r1, r3 ) )
+  );
   __m256d det_a = bcast0( det_sub ), det_c = bcast1( det_sub ), det_b = bcast2( det_sub ),
           det_d = bcast3( det_sub );
   __m256d d_c   = m2_adj_mul( D, C );

@@ -73,18 +73,22 @@ namespace styx {
       using xor_shift::Rng64;
       Rng64 rnd = Rng64( (uint64)time( NULL ) );
       fp64  s1 = fp64( 1 ), s2 = fp64( 2 ), s3 = fp64( 3 ), s4 = fp64( 4 ), s5 = fp64( 5 ),
-           s6 = fp64( 6 );
-      quat a( s1, s2, s3, s4 );
-      quat b( s3, s4, s5, s6 );
-      quat ab( ( a.r * b.i + a.i * b.r + a.j * b.k - a.k * b.j ),
-               ( a.r * b.j - a.i * b.k + a.j * b.r + a.k * b.i ),
-               ( a.r * b.k + a.i * b.j - a.j * b.i + a.k * b.r ),
-               ( a.r * b.r - a.i * b.i - a.j * b.j - a.k * b.k ) );
+            s6 = fp64( 6 );
+      quat  a( s1, s2, s3, s4 );
+      quat  b( s3, s4, s5, s6 );
+      quat  ab(
+        ( a.r * b.i + a.i * b.r + a.j * b.k - a.k * b.j ),
+        ( a.r * b.j - a.i * b.k + a.j * b.r + a.k * b.i ),
+        ( a.r * b.k + a.i * b.j - a.j * b.i + a.k * b.r ),
+        ( a.r * b.r - a.i * b.i - a.j * b.j - a.k * b.k )
+      );
 
-      quat ba( ( b.r * a.i + b.i * a.r + b.j * a.k - b.k * a.j ),
-               ( b.r * a.j - b.i * a.k + b.j * a.r + b.k * a.i ),
-               ( b.r * a.k + b.i * a.j - b.j * a.i + b.k * a.r ),
-               ( b.r * a.r - b.i * a.i - b.j * a.j - b.k * a.k ) );
+      quat ba(
+        ( b.r * a.i + b.i * a.r + b.j * a.k - b.k * a.j ),
+        ( b.r * a.j - b.i * a.k + b.j * a.r + b.k * a.i ),
+        ( b.r * a.k + b.i * a.j - b.j * a.i + b.k * a.r ),
+        ( b.r * a.r - b.i * a.i - b.j * a.j - b.k * a.k )
+      );
 
       CHECK( a * b == ab );
       CHECK( b * a == ba );
@@ -106,8 +110,10 @@ namespace styx {
 
       CHECK( sgn( quat( 0.0 ) ) == quat( 1.0 ) );
       CHECK( sgn( quat( -0.0 ) ) == quat( -1.0 ) );
-      quat r( fp64( rnd.frand( -8.0e10, 8.0e10 ) ), fp64( rnd.frand( -8.0e10, 8.0e10 ) ),
-              fp64( rnd.frand( -8.0e10, 8.0e10 ) ), fp64( rnd.frand( -8.0e10, 8.0e10 ) ) );
+      quat r(
+        fp64( rnd.frand( -8.0e10, 8.0e10 ) ), fp64( rnd.frand( -8.0e10, 8.0e10 ) ),
+        fp64( rnd.frand( -8.0e10, 8.0e10 ) ), fp64( rnd.frand( -8.0e10, 8.0e10 ) )
+      );
       quat sr = sgn( r );
       CHECK( sgn( r( 0 ) ) == sr( 0 ) );
       CHECK( sgn( r( 1 ) ) == sr( 1 ) );

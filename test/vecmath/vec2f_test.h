@@ -3,8 +3,8 @@
 namespace styx {
   namespace vec2f_test {
     TEST_CASE( "vec2f_to_from_128_256" ) {
-      fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
-           sd = fp32( 4.8893727 );
+      fp32  sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+            sd = fp32( 4.8893727 );
       vec2f a( sa, sb );
       CHECK( vec2f( a.to256d() ) == a );
       CHECK( vec2f( a.to256d() ).x == sa );
@@ -15,8 +15,8 @@ namespace styx {
     }
 
     TEST_CASE( "vec2f_get_set" ) {
-      fp32 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
-           sd = fp32( 4.8893727 );
+      fp32  sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
+            sd = fp32( 4.8893727 );
       vec2f a( sa, sb );
       CHECK( a.x == sa );
       CHECK( a.y == sb );
@@ -65,8 +65,8 @@ namespace styx {
     }
 
     TEST_CASE( "vec2f_operator_test" ) {
-      fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
-           s6 = fp32( 6 );
+      fp32  s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
+            s6 = fp32( 6 );
       vec2f a( s1, s2 );
       vec2f b( s3, s4 );
 
@@ -92,8 +92,8 @@ namespace styx {
     }
 
     TEST_CASE( "vec2f_asignment_test" ) {
-      fp32 s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
-           s6 = fp32( 6 );
+      fp32  s1 = fp32( 1 ), s2 = fp32( 2 ), s3 = fp32( 3 ), s4 = fp32( 4 ), s5 = fp32( 5 ),
+            s6 = fp32( 6 );
       vec2f a( s1, s2 );
       vec2f b( s4, s3 );
       vec2f c = a;

@@ -17,7 +17,9 @@ namespace styx {
     // clang-format on
     mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
     mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
-    explicit mat4f( const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3 );
+    explicit mat4f(
+      const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+    );
 
     explicit mat4f( const mat4 &m ); // change of precision
 
@@ -29,7 +31,7 @@ namespace styx {
     mat4f &operator/=( fp32 o );
 
     vec4f &operator()( uint32 n ); // row as vec4
-    fp32 & operator()( uint32 row, uint32 col );
+    fp32  &operator()( uint32 row, uint32 col );
 
     static mat4f identity();
   };

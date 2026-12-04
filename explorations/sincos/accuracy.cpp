@@ -15,25 +15,37 @@ struct Stat {
   double max_ulp = 0, sum_ulp = 0, worst_x = 0;
   long   n = 0, bad = 0;
   void   add( double x, double v, double ref, double ulp ) {
-    if( !std::isfinite( v ) ) { ++bad; return; }
+    if( !std::isfinite( v ) ) {
+      ++bad;
+      return;
+    }
     double u = std::fabs( v - ref ) / ulp;
-    if( u > max_ulp ) max_ulp = u, worst_x = x;
+    if( u > max_ulp ) {
+      max_ulp = u, worst_x = x;
+    }
     sum_ulp += u, ++n;
   }
 };
 static double ulp_f( double r ) {
   float a = (float)std::fabs( r );
-  if( a < std::numeric_limits<float>::min() ) a = std::numeric_limits<float>::min();
+  if( a < std::numeric_limits<float>::min() ) {
+    a = std::numeric_limits<float>::min();
+  }
   return (double)std::nextafter( a, std::numeric_limits<float>::infinity() ) - a;
 }
 static double ulp_d( double r ) {
   double a = std::fabs( r );
-  if( a < std::numeric_limits<double>::min() ) a = std::numeric_limits<double>::min();
+  if( a < std::numeric_limits<double>::min() ) {
+    a = std::numeric_limits<double>::min();
+  }
   return std::nextafter( a, std::numeric_limits<double>::infinity() ) - a;
 }
 static void cell( const Stat &s ) {
-  if( s.bad ) std::printf( " %14s", "NON-FINITE" );
-  else std::printf( " %7.1f/%-6.3f", s.max_ulp, s.n ? s.sum_ulp / s.n : 0.0 );
+  if( s.bad ) {
+    std::printf( " %14s", "NON-FINITE" );
+  } else {
+    std::printf( " %7.1f/%-6.3f", s.max_ulp, s.n ? s.sum_ulp / s.n : 0.0 );
+  }
 }
 
 typedef void ( *FnF )( __m128, __m128 &, __m128 & );
@@ -41,7 +53,9 @@ typedef void ( *FnD )( __m128d, __m128d &, __m128d & );
 static void lib_ps( __m128 x, __m128 &s, __m128 &c ) {
   alignas( 16 ) float xs[4], ss[4], cs[4];
   _mm_store_ps( xs, x );
-  for( int k = 0; k < 4; ++k ) ss[k] = std::sin( xs[k] ), cs[k] = std::cos( xs[k] );
+  for( int k = 0; k < 4; ++k ) {
+    ss[k] = std::sin( xs[k] ), cs[k] = std::cos( xs[k] );
+  }
   s = _mm_load_ps( ss ), c = _mm_load_ps( cs );
 }
 
@@ -51,7 +65,8 @@ static void svml_pd( __m128d x, __m128d &s, __m128d &c ) { s = _mm_sincos_pd( &c
 #endif
 #if defined( __AVX2__ )
 // 4-lane AVX2 versions run as 2 x 2 lanes through this adapter so one loop covers all
-template <void ( *F4 )( __m256d, __m256d &, __m256d & )> static void as2( __m128d x, __m128d &s, __m128d &c ) {
+template <void ( *F4 )( __m256d, __m256d &, __m256d & )>
+static void as2( __m128d x, __m128d &s, __m128d &c ) {
   __m256d s4, c4;
   F4( _mm256_set_m128d( x, x ), s4, c4 );
   s = _mm256_castpd256_pd128( s4 ), c = _mm256_castpd256_pd128( c4 );
@@ -67,9 +82,14 @@ int main() {
 #else
   const char *isa = "SSE2 build (no AVX)";
 #endif
-  std::printf( "%s, seed %u, %d random angles per range; cells: max ulp / mean ulp\n", isa, seed, N );
+  std::printf(
+    "%s, seed %u, %d random angles per range; cells: max ulp / mean ulp\n", isa, seed, N
+  );
 
-  struct VF { const char *name; FnF f; } vf[] = {
+  struct VF {
+    const char *name;
+    FnF         f;
+  } vf[] = {
     { "C library sinf/cosf", lib_ps },
     { "poly, float reduction", poly::sincos_ps_checked },
     { "poly, double reduction", poly::sincos_ps_dred_checked },
@@ -87,7 +107,9 @@ int main() {
   };
   const double fr[] = { 3.14159265358979, 100, 8192, 1e5, 1e7 };
   std::printf( "\nfloat %-26s", "" );
-  for( double R : fr ) std::printf( "  |x| < %-7g", R );
+  for( double R : fr ) {
+    std::printf( "  |x| < %-7g", R );
+  }
   std::printf( "\n" );
   for( const char *which : { "sin", "cos" } ) {
     for( auto &v : vf ) {
@@ -97,7 +119,9 @@ int main() {
         Stat                                   st;
         for( int i = 0; i < N; i += 4 ) {
           alignas( 16 ) float x[4], s[4], c[4];
-          for( int k = 0; k < 4; ++k ) x[k] = (float)d( rng );
+          for( int k = 0; k < 4; ++k ) {
+            x[k] = (float)d( rng );
+          }
           __m128 vs, vc;
           v.f( _mm_load_ps( x ), vs, vc );
           _mm_store_ps( s, vs ), _mm_store_ps( c, vc );
@@ -113,7 +137,10 @@ int main() {
     }
   }
 
-  struct VD { const char *name; FnD f; } vd[] = {
+  struct VD {
+    const char *name;
+    FnD         f;
+  } vd[] = {
 #if defined( _MSC_VER ) && !defined( __clang__ )
     { "MSVC SVML _mm_sincos_pd", svml_pd },
 #endif
@@ -130,7 +157,9 @@ int main() {
   };
   const double dr[] = { 3.14159265358979, 100, 1e6, 1e8, 1e9 };
   std::printf( "\ndouble (difference from C library) " );
-  for( double R : dr ) std::printf( "  |x| < %-7g", R );
+  for( double R : dr ) {
+    std::printf( "  |x| < %-7g", R );
+  }
   std::printf( "\n" );
   for( const char *which : { "sin", "cos" } ) {
     for( auto &v : vd ) {
@@ -159,9 +188,13 @@ int main() {
   // Worst case: angles within a few ulps of k*pi/2, where sin or cos is near 0 and the
   // reduction error is largest relative to the result. k*pi/2 is computed in long double.
   const long double HALF_PI = 1.570796326794896619231321691639751442L;
-  std::printf( "\nnear zero crossings (x within 8 ulps of k*pi/2, random k); cells: max ulp / mean ulp\n" );
+  std::printf(
+    "\nnear zero crossings (x within 8 ulps of k*pi/2, random k); cells: max ulp / mean ulp\n"
+  );
   std::printf( "float %-26s", "" );
-  for( double R : fr ) std::printf( "  |x| < %-7g", R );
+  for( double R : fr ) {
+    std::printf( "  |x| < %-7g", R );
+  }
   std::printf( "\n" );
   for( auto &v : vf ) {
     std::printf( "  %-30s", v.name );
@@ -173,7 +206,9 @@ int main() {
         alignas( 16 ) float x[4], s[4], c[4];
         for( int k = 0; k < 4; ++k ) {
           float b = (float)( HALF_PI * (long double)kd( rng ) );
-          for( int o = od( rng ); o != 0; o += ( o > 0 ? -1 : 1 ) ) b = std::nextafter( b, o > 0 ? 1e30f : -1e30f );
+          for( int o = od( rng ); o != 0; o += ( o > 0 ? -1 : 1 ) ) {
+            b = std::nextafter( b, o > 0 ? 1e30f : -1e30f );
+          }
           x[k] = b;
         }
         __m128 vs, vc;
@@ -189,7 +224,9 @@ int main() {
     std::printf( "\n" );
   }
   std::printf( "double (difference from C library) " );
-  for( double R : dr ) std::printf( "  |x| < %-7g", R );
+  for( double R : dr ) {
+    std::printf( "  |x| < %-7g", R );
+  }
   std::printf( "\n" );
   for( auto &v : vd ) {
     std::printf( "  %-34s", v.name );
@@ -201,7 +238,9 @@ int main() {
         alignas( 16 ) double x[2], s[2], c[2];
         for( int k = 0; k < 2; ++k ) {
           double b = (double)( HALF_PI * (long double)kd( rng ) );
-          for( int o = od( rng ); o != 0; o += ( o > 0 ? -1 : 1 ) ) b = std::nextafter( b, o > 0 ? 1e300 : -1e300 );
+          for( int o = od( rng ); o != 0; o += ( o > 0 ? -1 : 1 ) ) {
+            b = std::nextafter( b, o > 0 ? 1e300 : -1e300 );
+          }
           x[k] = b;
         }
         __m128d vs, vc;
@@ -218,13 +257,19 @@ int main() {
   }
 
   std::printf( "\nspecial values: float dred | double FMA (or Cephes)\n" );
-  const double inf = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
-  for( double x : { 0.0, -0.0, 1e-30, 3.14159265358979323846 / 2, 3.14159265358979323846, inf, -inf, nan, 2e9 } ) {
+  const double inf = std::numeric_limits<double>::infinity(),
+               nan = std::numeric_limits<double>::quiet_NaN();
+  for( double x :
+       { 0.0, -0.0, 1e-30, 3.14159265358979323846 / 2, 3.14159265358979323846, inf, -inf, nan,
+         2e9 } ) {
     __m128  fs, fc;
     __m128d ds, dc;
     poly::sincos_ps_dred_checked( _mm_set1_ps( (float)x ), fs, fc );
     vd[sizeof vd / sizeof vd[0] > 1 ? 1 : 0].f( _mm_set1_pd( x ), ds, dc );
-    std::printf( "  x = %-10g sin %-13.6g cos %-13.6g | sin %-22.17g cos %-22.17g\n", x, (double)_mm_cvtss_f32( fs ),
-                 (double)_mm_cvtss_f32( fc ), _mm_cvtsd_f64( ds ), _mm_cvtsd_f64( dc ) );
+    std::printf(
+      "  x = %-10g sin %-13.6g cos %-13.6g | sin %-22.17g cos %-22.17g\n", x,
+      (double)_mm_cvtss_f32( fs ), (double)_mm_cvtss_f32( fc ), _mm_cvtsd_f64( ds ),
+      _mm_cvtsd_f64( dc )
+    );
   }
 }

@@ -280,8 +280,9 @@ namespace styx {
 
   inline vec4 sgn( const vec4 &a ) {
     using std::copysign;
-    return vec4( copysign( 1.0, a.x ), copysign( 1.0, a.y ), copysign( 1.0, a.z ),
-                 copysign( 1.0, a.w ) );
+    return vec4(
+      copysign( 1.0, a.x ), copysign( 1.0, a.y ), copysign( 1.0, a.z ), copysign( 1.0, a.w )
+    );
   }
 
 } // namespace styx

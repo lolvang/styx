@@ -37,8 +37,9 @@ namespace styx {
     _r[3].s = _mm256_cvtps_pd( r3 );
   }
 
-  inline mat4::mat4( const vec_union &r0, const vec_union &r1, const vec_union &r2,
-                     const vec_union &r3 ) {
+  inline mat4::mat4(
+    const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+  ) {
     _r[0].s = r0.s;
     _r[1].s = r1.s;
     _r[2].s = r2.s;
@@ -377,12 +378,13 @@ namespace styx {
     __m256d r13_odd  = _mm256_unpackhi_pd( r1, r3 ); // [ m11 m31 m13 m33 ]
     __m256d r02_odd  = _mm256_unpackhi_pd( r0, r2 ); // [ m01 m21 m03 m23 ]
     __m256d r13_even = _mm256_unpacklo_pd( r1, r3 ); // [ m10 m30 m12 m32 ]
-    __m256d det_sub  = _mm256_sub_pd( _mm256_mul_pd( r02_even, r13_odd ),
-                                      _mm256_mul_pd( r02_odd, r13_even ) ); // [ |A| |C| |B| |D| ]
-    __m256d det_a    = _mm256_permute4x64_pd( det_sub, 0x00 );              // [ |A| |A| |A| |A| ]
-    __m256d det_c    = _mm256_permute4x64_pd( det_sub, 0x55 );              // [ |C| |C| |C| |C| ]
-    __m256d det_b    = _mm256_permute4x64_pd( det_sub, 0xAA );              // [ |B| |B| |B| |B| ]
-    __m256d det_d    = _mm256_permute4x64_pd( det_sub, 0xFF );              // [ |D| |D| |D| |D| ]
+    // [ |A| |C| |B| |D| ]
+    __m256d det_sub =
+      _mm256_sub_pd( _mm256_mul_pd( r02_even, r13_odd ), _mm256_mul_pd( r02_odd, r13_even ) );
+    __m256d det_a = _mm256_permute4x64_pd( det_sub, 0x00 ); // [ |A| |A| |A| |A| ]
+    __m256d det_c = _mm256_permute4x64_pd( det_sub, 0x55 ); // [ |C| |C| |C| |C| ]
+    __m256d det_b = _mm256_permute4x64_pd( det_sub, 0xAA ); // [ |B| |B| |B| |B| ]
+    __m256d det_d = _mm256_permute4x64_pd( det_sub, 0xFF ); // [ |D| |D| |D| |D| ]
 
     // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
@@ -535,14 +537,15 @@ namespace styx {
     __m256d r13_odd  = _mm256_unpackhi_pd( r1, r3 ); // [ m11 m31 m13 m33 ]
     __m256d r02_odd  = _mm256_unpackhi_pd( r0, r2 ); // [ m01 m21 m03 m23 ]
     __m256d r13_even = _mm256_unpacklo_pd( r1, r3 ); // [ m10 m30 m12 m32 ]
-    __m256d det_sub  = _mm256_sub_pd( _mm256_mul_pd( r02_even, r13_odd ),
-                                      _mm256_mul_pd( r02_odd, r13_even ) ); // [ |A| |C| |B| |D| ]
-    __m256d det_lo   = _mm256_permute2f128_pd( det_sub, det_sub, 0x00 );    // [ |A| |C| |A| |C| ]
-    __m256d det_hi   = _mm256_permute2f128_pd( det_sub, det_sub, 0x11 );    // [ |B| |D| |B| |D| ]
-    __m256d det_a    = _mm256_permute_pd( det_lo, 0x0 );                    // [ |A| |A| |A| |A| ]
-    __m256d det_c    = _mm256_permute_pd( det_lo, 0xF );                    // [ |C| |C| |C| |C| ]
-    __m256d det_b    = _mm256_permute_pd( det_hi, 0x0 );                    // [ |B| |B| |B| |B| ]
-    __m256d det_d    = _mm256_permute_pd( det_hi, 0xF );                    // [ |D| |D| |D| |D| ]
+    // [ |A| |C| |B| |D| ]
+    __m256d det_sub =
+      _mm256_sub_pd( _mm256_mul_pd( r02_even, r13_odd ), _mm256_mul_pd( r02_odd, r13_even ) );
+    __m256d det_lo = _mm256_permute2f128_pd( det_sub, det_sub, 0x00 ); // [ |A| |C| |A| |C| ]
+    __m256d det_hi = _mm256_permute2f128_pd( det_sub, det_sub, 0x11 ); // [ |B| |D| |B| |D| ]
+    __m256d det_a  = _mm256_permute_pd( det_lo, 0x0 );                 // [ |A| |A| |A| |A| ]
+    __m256d det_c  = _mm256_permute_pd( det_lo, 0xF );                 // [ |C| |C| |C| |C| ]
+    __m256d det_b  = _mm256_permute_pd( det_hi, 0x0 );                 // [ |B| |B| |B| |B| ]
+    __m256d det_d  = _mm256_permute_pd( det_hi, 0xF );                 // [ |D| |D| |D| |D| ]
 
     // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)

@@ -202,13 +202,17 @@ namespace styx {
   }
 
   inline mat3 operator*( const mat3 &m, const fp64 v ) {
-    return mat3( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                 m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3 operator*( const fp64 v, const mat3 &m ) {
-    return mat3( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v,
-                 m._r[1].z * v, m._r[2].x * v, m._r[2].y * v, m._r[2].z * v );
+    return mat3(
+      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
+      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
+    );
   }
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {

@@ -66,7 +66,8 @@ namespace styx {
       __m128d sign_sin = _mm_and_pd( x, _mm_set1_pd( -0.0 ) );
       x                = _mm_andnot_pd( _mm_set1_pd( -0.0 ), x );
 
-      __m128i j = even( _mm_cvttpd_epi32( _mm_mul_pd( x, _mm_set1_pd( FOPI ) ) ) ); // [j0, j1, 0, 0]
+      __m128i j =
+        even( _mm_cvttpd_epi32( _mm_mul_pd( x, _mm_set1_pd( FOPI ) ) ) ); // [j0, j1, 0, 0]
       __m128d y = _mm_cvtepi32_pd( j );
       // each j in both 32-bit halves of its 64-bit lane, so 32-bit masks are 64-bit masks
       __m128i jj = _mm_shuffle_epi32( j, _MM_SHUFFLE( 1, 1, 0, 0 ) );
@@ -86,9 +87,11 @@ namespace styx {
       __m128d swap_sin =
         _mm_castsi128_pd( _mm_slli_epi64( _mm_and_si128( jj, _mm_set1_epi32( 4 ) ), 61 ) );
       __m128d poly_mask = _mm_castsi128_pd(
-        _mm_cmpeq_epi32( _mm_and_si128( jj, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() ) );
+        _mm_cmpeq_epi32( _mm_and_si128( jj, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() )
+      );
       __m128d sign_cos = _mm_castsi128_pd( _mm_slli_epi64(
-        _mm_andnot_si128( _mm_sub_epi32( jj, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 61 ) );
+        _mm_andnot_si128( _mm_sub_epi32( jj, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 61
+      ) );
       sign_sin         = _mm_xor_pd( sign_sin, swap_sin );
 
       __m128d z  = _mm_mul_pd( x, x );
@@ -110,12 +113,12 @@ namespace styx {
 
       // octants 0, 1 (mod 4): sin = ys, cos = yc; otherwise swapped
       sincos_res64 r;
-      r.sin = _mm_cvtsd_f64(
-        _mm_xor_pd( _mm_or_pd( _mm_and_pd( poly_mask, ys ), _mm_andnot_pd( poly_mask, yc ) ),
-                    sign_sin ) );
-      r.cos = _mm_cvtsd_f64(
-        _mm_xor_pd( _mm_or_pd( _mm_and_pd( poly_mask, yc ), _mm_andnot_pd( poly_mask, ys ) ),
-                    sign_cos ) );
+      r.sin = _mm_cvtsd_f64( _mm_xor_pd(
+        _mm_or_pd( _mm_and_pd( poly_mask, ys ), _mm_andnot_pd( poly_mask, yc ) ), sign_sin
+      ) );
+      r.cos = _mm_cvtsd_f64( _mm_xor_pd(
+        _mm_or_pd( _mm_and_pd( poly_mask, yc ), _mm_andnot_pd( poly_mask, ys ) ), sign_cos
+      ) );
       return r;
     }
 
@@ -144,29 +147,34 @@ namespace styx {
       __m128 swap_sin =
         _mm_castsi128_ps( _mm_slli_epi32( _mm_and_si128( j, _mm_set1_epi32( 4 ) ), 29 ) );
       __m128 poly_mask = _mm_castsi128_ps(
-        _mm_cmpeq_epi32( _mm_and_si128( j, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() ) );
+        _mm_cmpeq_epi32( _mm_and_si128( j, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() )
+      );
       __m128 sign_cos = _mm_castsi128_ps( _mm_slli_epi32(
-        _mm_andnot_si128( _mm_sub_epi32( j, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 29 ) );
+        _mm_andnot_si128( _mm_sub_epi32( j, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 29
+      ) );
       sign_sin        = _mm_xor_ps( sign_sin, swap_sin );
 
       __m128 z  = _mm_mul_ps( r, r );
-      __m128 yc = _mm_add_ps( _mm_mul_ps( _mm_set1_ps( 2.443315711809948e-5f ), z ),
-                              _mm_set1_ps( -1.388731625493765e-3f ) );
-      yc        = _mm_add_ps( _mm_mul_ps( yc, z ), _mm_set1_ps( 4.166664568298827e-2f ) );
-      yc        = _mm_mul_ps( _mm_mul_ps( yc, z ), z );
-      yc = _mm_add_ps( _mm_sub_ps( yc, _mm_mul_ps( z, _mm_set1_ps( 0.5f ) ) ), _mm_set1_ps( 1.0f ) );
-      __m128 ys = _mm_add_ps( _mm_mul_ps( _mm_set1_ps( -1.9515295891e-4f ), z ),
-                              _mm_set1_ps( 8.3321608736e-3f ) );
-      ys        = _mm_add_ps( _mm_mul_ps( ys, z ), _mm_set1_ps( -1.6666654611e-1f ) );
-      ys        = _mm_add_ps( _mm_mul_ps( _mm_mul_ps( ys, z ), r ), r );
+      __m128 yc = _mm_add_ps(
+        _mm_mul_ps( _mm_set1_ps( 2.443315711809948e-5f ), z ), _mm_set1_ps( -1.388731625493765e-3f )
+      );
+      yc = _mm_add_ps( _mm_mul_ps( yc, z ), _mm_set1_ps( 4.166664568298827e-2f ) );
+      yc = _mm_mul_ps( _mm_mul_ps( yc, z ), z );
+      yc =
+        _mm_add_ps( _mm_sub_ps( yc, _mm_mul_ps( z, _mm_set1_ps( 0.5f ) ) ), _mm_set1_ps( 1.0f ) );
+      __m128 ys = _mm_add_ps(
+        _mm_mul_ps( _mm_set1_ps( -1.9515295891e-4f ), z ), _mm_set1_ps( 8.3321608736e-3f )
+      );
+      ys = _mm_add_ps( _mm_mul_ps( ys, z ), _mm_set1_ps( -1.6666654611e-1f ) );
+      ys = _mm_add_ps( _mm_mul_ps( _mm_mul_ps( ys, z ), r ), r );
 
       sincos_res32 res;
-      res.sin = _mm_cvtss_f32(
-        _mm_xor_ps( _mm_or_ps( _mm_and_ps( poly_mask, ys ), _mm_andnot_ps( poly_mask, yc ) ),
-                    sign_sin ) );
-      res.cos = _mm_cvtss_f32(
-        _mm_xor_ps( _mm_or_ps( _mm_and_ps( poly_mask, yc ), _mm_andnot_ps( poly_mask, ys ) ),
-                    sign_cos ) );
+      res.sin = _mm_cvtss_f32( _mm_xor_ps(
+        _mm_or_ps( _mm_and_ps( poly_mask, ys ), _mm_andnot_ps( poly_mask, yc ) ), sign_sin
+      ) );
+      res.cos = _mm_cvtss_f32( _mm_xor_ps(
+        _mm_or_ps( _mm_and_ps( poly_mask, yc ), _mm_andnot_ps( poly_mask, ys ) ), sign_cos
+      ) );
       return res;
     }
 #endif

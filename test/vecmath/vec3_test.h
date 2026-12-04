@@ -26,26 +26,45 @@ namespace styx {
     }
     template <class T, class... Us> constexpr bool conversion_row() { // C++14: no fold expressions
       const bool ok[] = { conversion_rules<T, Us>()... };
-      for( bool b : ok )
-        if( !b ) return false;
+      for( bool b : ok ) {
+        if( !b ) {
+          return false;
+        }
+      }
       return true;
     }
-    static_assert( conversion_row<vec2, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
-                   "conversions to vec2 must be explicit-only" );
-    static_assert( conversion_row<vec3, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
-                   "conversions to vec3 must be explicit-only" );
-    static_assert( conversion_row<vec4, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
-                   "conversions to vec4 must be explicit-only" );
-    static_assert( conversion_row<quat, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
-                   "conversions to quat must be explicit-only" );
-    static_assert( conversion_row<vec2f, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
-                   "conversions to vec2f must be explicit-only" );
-    static_assert( conversion_row<vec3f, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
-                   "conversions to vec3f must be explicit-only" );
-    static_assert( conversion_row<vec4f, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
-                   "conversions to vec4f must be explicit-only" );
-    static_assert( conversion_row<quatf, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
-                   "conversions to quatf must be explicit-only" );
+    static_assert(
+      conversion_row<vec2, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+      "conversions to vec2 must be explicit-only"
+    );
+    static_assert(
+      conversion_row<vec3, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+      "conversions to vec3 must be explicit-only"
+    );
+    static_assert(
+      conversion_row<vec4, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+      "conversions to vec4 must be explicit-only"
+    );
+    static_assert(
+      conversion_row<quat, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+      "conversions to quat must be explicit-only"
+    );
+    static_assert(
+      conversion_row<vec2f, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+      "conversions to vec2f must be explicit-only"
+    );
+    static_assert(
+      conversion_row<vec3f, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+      "conversions to vec3f must be explicit-only"
+    );
+    static_assert(
+      conversion_row<vec4f, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+      "conversions to vec4f must be explicit-only"
+    );
+    static_assert(
+      conversion_row<quatf, vec2, vec3, vec4, quat, vec2f, vec3f, vec4f, quatf>(),
+      "conversions to quatf must be explicit-only"
+    );
 
     // x, y, z, w of any vector type, as doubles
     template <class V> void lanes( const V &v, fp64 out[4] ) {
@@ -60,7 +79,9 @@ namespace styx {
       fp64 in[4], out[4];
       lanes( src, in );
       lanes( T( src ), out );
-      for( int k = 0; k < 4; ++k ) CHECK( out[k] == ( k < n ? in[k] : 0.0 ) );
+      for( int k = 0; k < 4; ++k ) {
+        CHECK( out[k] == ( k < n ? in[k] : 0.0 ) );
+      }
     }
 
     TEST_CASE( "vector_length_and_precision_conversion" ) {
@@ -95,12 +116,18 @@ namespace styx {
     }
 
     // Matrices change precision only explicitly too; there are no mixed-precision operators.
-    static_assert( conversion_rules<mat2, mat2f>() && conversion_rules<mat2f, mat2>(),
-                   "mat2 <-> mat2f must be explicit-only" );
-    static_assert( conversion_rules<mat3, mat3f>() && conversion_rules<mat3f, mat3>(),
-                   "mat3 <-> mat3f must be explicit-only" );
-    static_assert( conversion_rules<mat4, mat4f>() && conversion_rules<mat4f, mat4>(),
-                   "mat4 <-> mat4f must be explicit-only" );
+    static_assert(
+      conversion_rules<mat2, mat2f>() && conversion_rules<mat2f, mat2>(),
+      "mat2 <-> mat2f must be explicit-only"
+    );
+    static_assert(
+      conversion_rules<mat3, mat3f>() && conversion_rules<mat3f, mat3>(),
+      "mat3 <-> mat3f must be explicit-only"
+    );
+    static_assert(
+      conversion_rules<mat4, mat4f>() && conversion_rules<mat4f, mat4>(),
+      "mat4 <-> mat4f must be explicit-only"
+    );
 
     TEST_CASE( "matrix_precision_conversion" ) {
       // values exact in float, so both directions compare exactly
@@ -190,8 +217,10 @@ namespace styx {
 
       CHECK( sgn( vec3( 0.0 ) ) == vec3( 1.0 ) );
       CHECK( sgn( vec3( -0.0 ) ) == vec3( -1.0 ) );
-      vec3 r( fp64( rng.frand( -8.0e10, 8.0e10 ) ), fp64( rng.frand( -8.0e10, 8.0e10 ) ),
-              fp64( rng.frand( -8.0e10, 8.0e10 ) ) );
+      vec3 r(
+        fp64( rng.frand( -8.0e10, 8.0e10 ) ), fp64( rng.frand( -8.0e10, 8.0e10 ) ),
+        fp64( rng.frand( -8.0e10, 8.0e10 ) )
+      );
       vec3 sr = sgn( r );
       CHECK( sgn( r( 0 ) ) == sr( 0 ) );
       CHECK( sgn( r( 1 ) ) == sr( 1 ) );

@@ -141,10 +141,12 @@ namespace styx {
     return quatf( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
   }
   inline quatf operator*( const quatf &a, const quatf &b ) {
-    return quatf( ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-                  ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-                  ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-                  ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) ) );
+    return quatf(
+      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
+      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
+      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
+      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
+    );
   }
   inline quatf operator*( const quatf &a, fp32 b ) {
     return quatf( a.i * b, a.j * b, a.k * b, a.r * b );
@@ -201,14 +203,17 @@ namespace styx {
     fp32 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
     fp32 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
 
-    return vec3f( ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-                  ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-                  ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) ) );
+    return vec3f(
+      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
+      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
+      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
+    );
   }
   inline quatf sgn( const quatf &a ) {
     using std::copysign;
-    return quatf( copysign( 1.f, a.i ), copysign( 1.f, a.j ), copysign( 1.f, a.k ),
-                  copysign( 1.f, a.r ) );
+    return quatf(
+      copysign( 1.f, a.i ), copysign( 1.f, a.j ), copysign( 1.f, a.k ), copysign( 1.f, a.r )
+    );
   }
 
 } // namespace styx

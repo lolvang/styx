@@ -132,7 +132,8 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
 // Times `out[i] = EXPR` for i in [0, n), as the loop BODY( EXPR ) with LOOP_PRAGMA before it, and
 // reports ns per operation under PRECISION_MODE. IN_BYTES is the size of one element of every input
 // EXPR reads; n is inputs_in_l1( IN_BYTES + sizeof( OUT_T ) ) rounded down to a multiple of 4 (for
-// BODY_4), and the loop runs N * PASSES / n times. MODE is the mode as a string literal (asm label).
+// BODY_4), and the loop runs N * PASSES / n times. MODE is the mode as a string literal (asm
+// label).
 #define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, IN_BYTES, LOOP_PRAGMA, BODY )           \
   run(                                                                                            \
     [=]( BENCH_PARAMS ) {                                                                         \
@@ -158,7 +159,8 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
       consume( out, sizeof( OUT_T ) * n );                                                        \
       report( PRECISION_MODE, path, OP, best );                                                   \
     },                                                                                            \
-    BENCH_ARGS );
+    BENCH_ARGS                                                                                    \
+  );
 
 // The loop of batch mode: one operation per iteration, which the compiler may vectorise.
 #define BODY_1( EXPR )           \

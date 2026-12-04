@@ -207,17 +207,25 @@ namespace styx {
   }
 
   inline mat4f operator*( const mat4f &m, const fp32 v ) {
-    return mat4f( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[0].w * v, m._r[1].x * v,
-                  m._r[1].y * v, m._r[1].z * v, m._r[1].w * v, m._r[2].x * v, m._r[2].y * v,
-                  m._r[2].z * v, m._r[2].w * v, m._r[3].x * v, m._r[3].y * v, m._r[3].z * v,
-                  m._r[3].w * v );
+    // clang-format off
+      return mat4f(
+        m._r[0].x*v, m._r[0].y*v, m._r[0].z*v, m._r[0].w*v,
+        m._r[1].x*v, m._r[1].y*v, m._r[1].z*v, m._r[1].w*v,
+        m._r[2].x*v, m._r[2].y*v, m._r[2].z*v, m._r[2].w*v,
+        m._r[3].x*v, m._r[3].y*v, m._r[3].z*v, m._r[3].w*v
+      );
+    // clang-format on
   }
 
   inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    return mat4f( m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[0].w * v, m._r[1].x * v,
-                  m._r[1].y * v, m._r[1].z * v, m._r[1].w * v, m._r[2].x * v, m._r[2].y * v,
-                  m._r[2].z * v, m._r[2].w * v, m._r[3].x * v, m._r[3].y * v, m._r[3].z * v,
-                  m._r[3].w * v );
+    // clang-format off
+      return mat4f(
+        m._r[0].x*v, m._r[0].y*v, m._r[0].z*v, m._r[0].w*v,
+        m._r[1].x*v, m._r[1].y*v, m._r[1].z*v, m._r[1].w*v,
+        m._r[2].x*v, m._r[2].y*v, m._r[2].z*v, m._r[2].w*v,
+        m._r[3].x*v, m._r[3].y*v, m._r[3].z*v, m._r[3].w*v
+      );
+    // clang-format on
   }
 
   inline mat4f operator/( const mat4f &m, const fp32 &s ) {

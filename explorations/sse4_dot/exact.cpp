@@ -58,8 +58,10 @@ int main() {
     float d3     = styx::dot( a3, b3 );
     bad_scalar += !( d3 == scalar || ( d3 != d3 && scalar != scalar ) );
   }
-  std::printf( "differing from _mm_dp_ps: dot vec3 %ld, vec4 %ld, quat %ld (of %d each)\n", bad3,
-               bad4, badq, count );
+  std::printf(
+    "differing from _mm_dp_ps: dot vec3 %ld, vec4 %ld, quat %ld (of %d each)\n", bad3, bad4, badq,
+    count
+  );
   std::printf( "len_sqr differing from _mm_dp_ps: %ld (of %d)\n", badl, 3 * count );
   std::printf( "dot( vec3f ) differing from the scalar formula: %ld (of %d)\n", bad_scalar, count );
   return bad3 != 0 || bad4 != 0 || badq != 0 || badl != 0 || bad_scalar != 0;

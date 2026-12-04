@@ -146,10 +146,12 @@ namespace styx {
     return quat( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
   }
   inline quat operator*( const quat &a, const quat &b ) {
-    return quat( ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-                 ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-                 ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-                 ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) ) );
+    return quat(
+      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
+      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
+      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
+      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
+    );
   }
   inline quat operator*( const quat &a, fp64 b ) {
     return quat( a.i * b, a.j * b, a.k * b, a.r * b );
@@ -204,14 +206,17 @@ namespace styx {
     fp64 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
     fp64 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
 
-    return vec3( ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-                 ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-                 ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) ) );
+    return vec3(
+      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
+      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
+      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
+    );
   }
   inline quat sgn( const quat &a ) {
     using std::copysign;
-    return quat( copysign( 1.0, a.i ), copysign( 1.0, a.j ), copysign( 1.0, a.k ),
-                 copysign( 1.0, a.r ) );
+    return quat(
+      copysign( 1.0, a.i ), copysign( 1.0, a.j ), copysign( 1.0, a.k ), copysign( 1.0, a.r )
+    );
   }
 
 } // namespace styx

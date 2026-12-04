@@ -105,8 +105,7 @@ namespace styx {
       reset( foo, count );
 
       t.tick();
-      map3(
-        foo, count, []( int64 a, void *d ) { return a * ( *(int64 *)d ); }, &factor );
+      map3( foo, count, []( int64 a, void *d ) { return a * ( *(int64 *)d ); }, &factor );
       fp64 time_map3 = t.tick();
       CHECK( check( foo, count, factor ) == true );
 

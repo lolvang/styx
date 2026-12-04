@@ -63,7 +63,7 @@ namespace styx {
     return *this;
   }
 
-  inline __m128  vec3::to128() const { return _mm256_cvtpd_ps( s ); }
+  inline __m128    vec3::to128() const { return _mm256_cvtpd_ps( s ); }
   inline vec_union vec3::to256d() const {
     vec_union ret;
     ret.s = s;
@@ -144,17 +144,19 @@ namespace styx {
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
     __m256d t1     = _mm256_permute4x64_pd( a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
     __m256d t2     = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
-    __m256d result = _mm256_sub_pd( _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
-                                    _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
+    __m256d result = _mm256_sub_pd(
+      _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
+      _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
     return vec3( _mm256_permute4x64_pd( result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
 #else
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
-    __m256d t1  = _mm256_setr_pd( a.y, a.z, a.x, 0 );      //[ 0 ax az ay ]
-    __m256d t2  = _mm256_setr_pd( b.y, b.z, b.x, 0 );      //[ 0 bx bz by ]
-    __m256d ret = _mm256_sub_pd( _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
-                                 _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
+    __m256d t1  = _mm256_setr_pd( a.y, a.z, a.x, 0 ); //[ 0 ax az ay ]
+    __m256d t2  = _mm256_setr_pd( b.y, b.z, b.x, 0 ); //[ 0 bx bz by ]
+    __m256d ret = _mm256_sub_pd(
+      _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
+      _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
     return vec3( lane( ret, 1 ), lane( ret, 2 ), lane( ret, 0 ) );
   }

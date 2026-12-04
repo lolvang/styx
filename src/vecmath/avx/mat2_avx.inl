@@ -200,8 +200,9 @@ namespace styx {
   }
 
   inline mat2 per_elem_mul( const mat2 &a, const mat2 &b ) {
-    return mat2( a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x,
-                 a._r[1].y * b._r[1].y );
+    return mat2(
+      a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x, a._r[1].y * b._r[1].y
+    );
   }
 
 } // namespace styx

@@ -1,6 +1,6 @@
 
 
-#if( defined( _WIN32 ) || defined( _WIN64 ) )
+#if ( defined( _WIN32 ) || defined( _WIN64 ) )
 #include <windows.h>
 namespace styx {
   namespace timer {
@@ -18,7 +18,7 @@ namespace styx {
       LARGE_INTEGER now;
       QueryPerformanceCounter( &now );
       const int64 elapsed = now.QuadPart - last;
-      last               = now.QuadPart;
+      last                = now.QuadPart;
       return elapsed * s_freq;
     }
   } // namespace timer
@@ -41,7 +41,7 @@ namespace styx {
 
       int64 now     = int64( Clock::now().time_since_epoch().count() );
       int64 elapsed = now - last;
-      last         = now;
+      last          = now;
 
       return elapsed * s_freq;
     }

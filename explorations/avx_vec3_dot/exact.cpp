@@ -74,8 +74,10 @@ int main() {
     bad_sqr += !same_bits( styx::len_sqr( va ), square );
     old_diff += !same_bits( old_dot( va, vb ), scalar );
   }
-  std::printf( "double path %s: dot differing from the scalar formula %ld, len_sqr %ld (of %d); "
-               "the old dot differed in %ld\n",
-               double_path, bad_dot, bad_sqr, count, old_diff );
+  std::printf(
+    "double path %s: dot differing from the scalar formula %ld, len_sqr %ld (of %d); "
+    "the old dot differed in %ld\n",
+    double_path, bad_dot, bad_sqr, count, old_diff
+  );
   return bad_dot != 0 || bad_sqr != 0;
 }

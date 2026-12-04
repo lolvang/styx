@@ -48,7 +48,9 @@ template <class T, class F> NOINL double thr( const T *in, T *out, F f ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int p = 0; p < PASSES; ++p ) {
 #pragma clang loop vectorize( disable ) interleave( disable )
-      for( int i = 0; i < N; ++i ) out[i] = f( in[i] );
+      for( int i = 0; i < N; ++i ) {
+        out[i] = f( in[i] );
+      }
       asm volatile( "" ::: "memory" );
     }
     double ns =
@@ -61,7 +63,9 @@ template <class T, class F> NOINL double lat( T x, F f ) {
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
-    for( int i = 0; i < N * PASSES; ++i ) x = f( x );
+    for( int i = 0; i < N * PASSES; ++i ) {
+      x = f( x );
+    }
     asm volatile( "" ::"x"( x ) );
     double ns =
       std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count();
@@ -101,14 +105,18 @@ int main() {
   std::uniform_real_distribution<double> m( 1, 2 );
   std::uniform_int_distribution<int>     ex( -120, 120 );
   for( int i = 0; i < 4000000; ++i ) {
-    __m256d x =
-      _mm256_setr_pd( std::ldexp( m( rng ), ex( rng ) ), std::ldexp( m( rng ), ex( rng ) ),
-                      std::ldexp( m( rng ), ex( rng ) ), std::ldexp( m( rng ), ex( rng ) ) );
+    __m256d x = _mm256_setr_pd(
+      std::ldexp( m( rng ), ex( rng ) ), std::ldexp( m( rng ), ex( rng ) ),
+      std::ldexp( m( rng ), ex( rng ) ), std::ldexp( m( rng ), ex( rng ) )
+    );
     bad_d += __builtin_popcount(
-      _mm256_movemask_pd( _mm256_cmp_pd( soft_sqrt_pd( x ), _mm256_sqrt_pd( x ), _CMP_NEQ_OQ ) ) );
+      _mm256_movemask_pd( _mm256_cmp_pd( soft_sqrt_pd( x ), _mm256_sqrt_pd( x ), _CMP_NEQ_OQ ) )
+    );
     n_d += 4;
   }
-  std::printf( "differing from sqrt: float %ld of %ld, double %ld of %ld\n", bad_f, n_f, bad_d, n_d );
+  std::printf(
+    "differing from sqrt: float %ld of %ld, double %ld of %ld\n", bad_f, n_f, bad_d, n_d
+  );
 
   std::vector<__m128>  f4( N, _mm_set1_ps( 1.7f ) ), o4( N );
   std::vector<__m256d> d4( N, _mm256_set1_pd( 1.7 ) ), od( N );
@@ -120,16 +128,20 @@ int main() {
   auto                 sw_d  = []( __m256d x ) { return soft_sqrt_pd( x ); };
   auto                 hwn_d = []( __m256d x ) { return _mm256_div_pd( x, _mm256_sqrt_pd( x ) ); };
   auto                 swn_d = []( __m256d x ) { return _mm256_div_pd( x, soft_sqrt_pd( x ) ); };
-  std::printf( "float  thr/lat ns: sqrt hw %.2f/%.2f sw %.2f/%.2f | norm hw %.2f/%.2f sw "
-               "%.2f/%.2f\n",
-               thr( f4.data(), o4.data(), hw_f ), lat( _mm_set1_ps( 1.7f ), hw_f ),
-               thr( f4.data(), o4.data(), sw_f ), lat( _mm_set1_ps( 1.7f ), sw_f ),
-               thr( f4.data(), o4.data(), hwn_f ), lat( _mm_set1_ps( 1.7f ), hwn_f ),
-               thr( f4.data(), o4.data(), swn_f ), lat( _mm_set1_ps( 1.7f ), swn_f ) );
-  std::printf( "double thr/lat ns: sqrt hw %.2f/%.2f sw %.2f/%.2f | norm hw %.2f/%.2f sw "
-               "%.2f/%.2f\n",
-               thr( d4.data(), od.data(), hw_d ), lat( _mm256_set1_pd( 1.7 ), hw_d ),
-               thr( d4.data(), od.data(), sw_d ), lat( _mm256_set1_pd( 1.7 ), sw_d ),
-               thr( d4.data(), od.data(), hwn_d ), lat( _mm256_set1_pd( 1.7 ), hwn_d ),
-               thr( d4.data(), od.data(), swn_d ), lat( _mm256_set1_pd( 1.7 ), swn_d ) );
+  std::printf(
+    "float  thr/lat ns: sqrt hw %.2f/%.2f sw %.2f/%.2f | norm hw %.2f/%.2f sw "
+    "%.2f/%.2f\n",
+    thr( f4.data(), o4.data(), hw_f ), lat( _mm_set1_ps( 1.7f ), hw_f ),
+    thr( f4.data(), o4.data(), sw_f ), lat( _mm_set1_ps( 1.7f ), sw_f ),
+    thr( f4.data(), o4.data(), hwn_f ), lat( _mm_set1_ps( 1.7f ), hwn_f ),
+    thr( f4.data(), o4.data(), swn_f ), lat( _mm_set1_ps( 1.7f ), swn_f )
+  );
+  std::printf(
+    "double thr/lat ns: sqrt hw %.2f/%.2f sw %.2f/%.2f | norm hw %.2f/%.2f sw "
+    "%.2f/%.2f\n",
+    thr( d4.data(), od.data(), hw_d ), lat( _mm256_set1_pd( 1.7 ), hw_d ),
+    thr( d4.data(), od.data(), sw_d ), lat( _mm256_set1_pd( 1.7 ), sw_d ),
+    thr( d4.data(), od.data(), hwn_d ), lat( _mm256_set1_pd( 1.7 ), hwn_d ),
+    thr( d4.data(), od.data(), swn_d ), lat( _mm256_set1_pd( 1.7 ), swn_d )
+  );
 }
