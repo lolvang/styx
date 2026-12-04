@@ -2351,12 +2351,16 @@ namespace styx {
 
   // operations functions
   inline fp32 dot( const quatf &a, const quatf &b ) {
-    return _mm_cvtss_f32( _mm_dp_ps( a.s, b.s, 0xff ) );
+    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+    __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
+    return _mm_cvtss_f32( s );
   }
   inline fp32 len( const quatf &a ) {
     return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
   }
-  inline fp32  len_sqr( const quatf &a ) { return _mm_cvtss_f32( _mm_dp_ps( a.s, a.s, 0xff ) ); }
+  inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
   inline quatf norm( const quatf &a ) {
     __m128 tmp = _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) );
     return quatf( _mm_div_ps( a.s, tmp ) );
@@ -2707,7 +2711,11 @@ namespace styx {
   }
 
   inline fp32 dot( const vec3f &a, const vec3f &b ) {
-    return _mm_cvtss_f32( _mm_dp_ps( a.s, b.s, 0xff ) );
+    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+    __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
+    return _mm_cvtss_f32( s );
   }
 
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
@@ -2723,7 +2731,7 @@ namespace styx {
     return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
   }
 
-  inline fp32 len_sqr( const vec3f &a ) { return _mm_cvtss_f32( _mm_dp_ps( a.s, a.s, 0xff ) ); }
+  inline fp32 len_sqr( const vec3f &a ) { return dot( a, a ); }
 
   inline vec3f norm( const vec3f &a ) {
     __m128 tmp = _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) );
@@ -2855,14 +2863,18 @@ namespace styx {
   }
 
   inline fp32 dot( const vec4f &a, const vec4f &b ) {
-    return _mm_cvtss_f32( _mm_dp_ps( a.s, b.s, 0xff ) );
+    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+    __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
+    return _mm_cvtss_f32( s );
   }
 
   inline fp32 len( const vec4f &a ) {
     return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
   }
 
-  inline fp32 len_sqr( const vec4f &a ) { return _mm_cvtss_f32( _mm_dp_ps( a.s, a.s, 0xff ) ); }
+  inline fp32 len_sqr( const vec4f &a ) { return dot( a, a ); }
 
   inline vec4f norm( const vec4f &a ) {
     __m128 tmp = _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) );
