@@ -154,8 +154,10 @@ namespace styx {
       return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
     }
 #endif
-    sums = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) ); // __m128(sqrt(DCBA))
-    return vec4f( _mm_div_ps( a.s, sums ) );
+    // sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it, slower
+    __m128 l = _mm_sqrt_ss( sums );                               // sqrt(DCBA) in lane 0
+    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
+    return vec4f( _mm_div_ps( a.s, b ) );
   }
   inline vec4f clamp( const vec4f &a, const vec4f &min, const vec4f &max ) {
     return vec4f( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );

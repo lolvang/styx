@@ -333,6 +333,20 @@ pub fn build(b: *std.Build) void {
   dot_exact.has_side_effects = true;
   b.step("sse4-dot-exact", "sse4 dot / len_sqr against _mm_dp_ps in explorations/sse4_dot").dependOn(&dot_exact.step);
 
+  // zig build sse-norm-exact: the sse4 and sse2 paths' norm of vec4f and quatf against the old
+  // formula, bit for bit. sse-norm-speed: dpps, sqrt_ps and sqrt_ss norms timed in one
+  // executable, built for x86_64_v3 like the MSVC AVX2 build. Both in explorations/sse_norm.
+  const sse_norm_step = b.step("sse-norm-exact", "sse4 / sse2 vec4f and quatf norm against the old formula in explorations/sse_norm");
+  const sse_norm_v2 = b.addRunArtifact(addProgram(b, "sse-norm-exact-sse4", target, "explorations/sse_norm/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_DOUBLE" }));
+  sse_norm_v2.has_side_effects = true;
+  sse_norm_step.dependOn(&sse_norm_v2.step);
+  const sse_norm_v1 = b.addRunArtifact(addProgram(b, "sse-norm-exact-sse2", target, "explorations/sse_norm/exact.cpp", &.{ "VECMATH_SSE2", "VECMATH_DOUBLE" }));
+  sse_norm_v1.has_side_effects = true;
+  sse_norm_step.dependOn(&sse_norm_v1.step);
+  const sse_norm_speed = b.addRunArtifact(addProgram(b, "sse-norm-speed", benchTarget(b, target, "x86_64_v3"), "explorations/sse_norm/speed.cpp", &.{}));
+  sse_norm_speed.has_side_effects = true;
+  b.step("sse-norm-speed", "dpps, sqrt_ps and sqrt_ss norms timed in one executable in explorations/sse_norm").dependOn(&sse_norm_speed.step);
+
   // zig build fast-norm-accuracy: VECMATH_FAST_NORM's norm against the exact one on the sse4 and
   // sse2 paths. fast-norm-variants, fast-norm-soft-sqrt, fast-norm-divider: the measurements
   // behind it, built for x86_64_v3 (they use AVX2 and FMA). All in explorations/fast_norm.

@@ -19,7 +19,8 @@ s = s + movehl( s )        ( p0 + p1 ) + ( p2 + p3 )
 and for `vec3f` (w = 0) the scalar formula's `( ax bx + ay by ) + az bz`. `len_sqr` is now
 `dot( a, a )`.
 
-`len` and `norm` keep `dpps`. Both are bound by the divider: `len` by its square root (0.82 ns,
+`len` and `norm` kept `dpps` (`norm` of vec4f and quatf no longer does: see
+[`sse_norm`](../sse_norm/README.md)). Both are bound by the divider: `len` by its square root (0.82 ns,
 the same as the scalar code), `norm` by a square root and a division (1.25-1.4 ns, a bare
 `sqrt` + `div` loop takes 1.23-1.31 ns). The `dpps` latency hides behind them. Replacing it was
 tried (2026-12-04): `len` with the sum above and `sqrt_ss` stayed at 0.82 ns; `norm` with a

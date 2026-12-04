@@ -153,19 +153,20 @@ namespace styx {
   }
   inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
   inline quatf norm( const quatf &a ) {
-#if defined( VECMATH_FAST_NORM )
+    // The sum of dot( a, a ), in the order of _mm_dp_ps( .., 0xff ), whose speed varies from loop
+    // to loop. sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it.
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+#if defined( VECMATH_FAST_NORM )
     if( fast_norm_ok( s ) ) {
       __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
       return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
     }
-    __m128 b = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ s s s s ]
-    return quatf( _mm_div_ps( a.s, _mm_sqrt_ps( b ) ) );
-#else
-    return quatf( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
 #endif
+    __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
+    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
+    return quatf( _mm_div_ps( a.s, b ) );
   }
   inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {
     return quatf( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
