@@ -28,7 +28,7 @@ namespace styx {
   inline vec2::vec2( const __m128 &d ) {
     x = (fp64)lane( d, 0 );
     y = (fp64)lane( d, 1 );
-    z = (fp64)lane( d, 2 );
+    z = 0;
     w = 0;
   }
   inline vec2::vec2( const vec_union &d ) {
@@ -38,13 +38,14 @@ namespace styx {
   }
 
   inline vec2 &vec2::operator=( const vec2 &o ) {
-    x = o.x;
-    y = o.y;
+    vec_union::operator=( o ); // all four lanes: z and w are 0 in o
     return *this;
   }
   inline vec2 &vec2::operator=( const __m128 &o ) {
     x = (fp64)lane( o, 0 );
     y = (fp64)lane( o, 1 );
+    z = 0;
+    w = 0;
     return *this;
   }
   inline vec2 &vec2::operator+=( const vec2 &o ) {

@@ -1334,9 +1334,7 @@ namespace styx {
   // clang-format on
 
   inline mat2f &mat2f::operator*=( const mat2f &o ) {
-    mat2f r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
+    mat2f r = *this; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
@@ -1417,9 +1415,7 @@ namespace styx {
   }
 
   inline mat2f operator*( const mat2f &a, const mat2f &b ) {
-    mat2f r;
-    r._r[0].w = 0;
-    r._r[1].w = 0;
+    mat2f r = a; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
@@ -1459,12 +1455,9 @@ namespace styx {
   }
 
   inline mat2f transpose( const mat2f &m ) {
-    mat2f r;
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    mat2f r   = m; // the diagonal and the zeroed z and w stay
+    r._r[0].y = m._r[1].x;
+    r._r[1].x = m._r[0].y;
     return r;
   }
 
@@ -2870,9 +2863,7 @@ namespace styx {
   // clang-format on
 
   inline mat2f &mat2f::operator*=( const mat2f &o ) {
-    mat2f r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
+    mat2f r = *this; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
@@ -2953,9 +2944,7 @@ namespace styx {
   }
 
   inline mat2f operator*( const mat2f &a, const mat2f &b ) {
-    mat2f r;
-    r._r[0].w = 0;
-    r._r[1].w = 0;
+    mat2f r = a; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
@@ -2995,12 +2984,9 @@ namespace styx {
   }
 
   inline mat2f transpose( const mat2f &m ) {
-    mat2f r;
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    mat2f r   = m; // the diagonal and the zeroed z and w stay
+    r._r[0].y = m._r[1].x;
+    r._r[1].x = m._r[0].y;
     return r;
   }
 
@@ -4543,9 +4529,7 @@ namespace styx {
   // clang-format on
 
   inline mat2f &mat2f::operator*=( const mat2f &o ) {
-    mat2f r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
+    mat2f r = *this; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
@@ -4626,9 +4610,7 @@ namespace styx {
   }
 
   inline mat2f operator*( const mat2f &a, const mat2f &b ) {
-    mat2f r;
-    r._r[0].w = 0;
-    r._r[1].w = 0;
+    mat2f r = a; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
@@ -4668,12 +4650,9 @@ namespace styx {
   }
 
   inline mat2f transpose( const mat2f &m ) {
-    mat2f r;
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    mat2f r   = m; // the diagonal and the zeroed z and w stay
+    r._r[0].y = m._r[1].x;
+    r._r[1].x = m._r[0].y;
     return r;
   }
 
@@ -5562,8 +5541,7 @@ namespace styx {
   }
 
   inline vec2f &vec2f::operator=( const vec2f &o ) {
-    x = o.x;
-    y = o.y;
+    vec_union_f::operator=( o ); // all four lanes: z and w are 0 in o
     return *this;
   }
   inline vec2f &vec2f::operator=( const __m128 &o ) {
@@ -6434,9 +6412,7 @@ namespace styx {
   // clang-format on
 
   inline mat2 &mat2::operator*=( const mat2 &o ) {
-    mat2 r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
+    mat2 r = *this; // z and w are already 0 in every mat2; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
@@ -6517,9 +6493,7 @@ namespace styx {
   }
 
   inline mat2 operator*( const mat2 &a, const mat2 &b ) {
-    mat2 r;
-    r._r[0].w = 0;
-    r._r[1].w = 0;
+    mat2 r = a; // z and w are already 0 in every mat2; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
@@ -6559,12 +6533,9 @@ namespace styx {
   }
 
   inline mat2 transpose( const mat2 &m ) {
-    mat2 r;
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    mat2 r    = m; // the diagonal and the zeroed z and w stay
+    r._r[0].y = m._r[1].x;
+    r._r[1].x = m._r[0].y;
     return r;
   }
 
@@ -8052,9 +8023,7 @@ namespace styx {
   // clang-format on
 
   inline mat2 &mat2::operator*=( const mat2 &o ) {
-    mat2 r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
+    mat2 r = *this; // z and w are already 0 in every mat2; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
@@ -8135,9 +8104,7 @@ namespace styx {
   }
 
   inline mat2 operator*( const mat2 &a, const mat2 &b ) {
-    mat2 r;
-    r._r[0].w = 0;
-    r._r[1].w = 0;
+    mat2 r = a; // z and w are already 0 in every mat2; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
@@ -8177,12 +8144,9 @@ namespace styx {
   }
 
   inline mat2 transpose( const mat2 &m ) {
-    mat2 r;
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    mat2 r    = m; // the diagonal and the zeroed z and w stay
+    r._r[0].y = m._r[1].x;
+    r._r[1].x = m._r[0].y;
     return r;
   }
 
@@ -9674,9 +9638,7 @@ namespace styx {
   // clang-format on
 
   inline mat2 &mat2::operator*=( const mat2 &o ) {
-    mat2 r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
+    mat2 r = *this; // z and w are already 0 in every mat2; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
@@ -9757,9 +9719,7 @@ namespace styx {
   }
 
   inline mat2 operator*( const mat2 &a, const mat2 &b ) {
-    mat2 r;
-    r._r[0].w = 0;
-    r._r[1].w = 0;
+    mat2 r = a; // z and w are already 0 in every mat2; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
@@ -9799,12 +9759,9 @@ namespace styx {
   }
 
   inline mat2 transpose( const mat2 &m ) {
-    mat2 r;
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    mat2 r    = m; // the diagonal and the zeroed z and w stay
+    r._r[0].y = m._r[1].x;
+    r._r[1].x = m._r[0].y;
     return r;
   }
 
@@ -10688,7 +10645,7 @@ namespace styx {
   inline vec2::vec2( const __m128 &d ) {
     x = (fp64)lane( d, 0 );
     y = (fp64)lane( d, 1 );
-    z = (fp64)lane( d, 2 );
+    z = 0;
     w = 0;
   }
   inline vec2::vec2( const vec_union &d ) {
@@ -10698,13 +10655,14 @@ namespace styx {
   }
 
   inline vec2 &vec2::operator=( const vec2 &o ) {
-    x = o.x;
-    y = o.y;
+    vec_union::operator=( o ); // all four lanes: z and w are 0 in o
     return *this;
   }
   inline vec2 &vec2::operator=( const __m128 &o ) {
     x = (fp64)lane( o, 0 );
     y = (fp64)lane( o, 1 );
+    z = 0;
+    w = 0;
     return *this;
   }
   inline vec2 &vec2::operator+=( const vec2 &o ) {

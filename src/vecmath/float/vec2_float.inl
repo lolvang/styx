@@ -38,8 +38,7 @@ namespace styx {
   }
 
   inline vec2f &vec2f::operator=( const vec2f &o ) {
-    x = o.x;
-    y = o.y;
+    vec_union_f::operator=( o ); // all four lanes: z and w are 0 in o
     return *this;
   }
   inline vec2f &vec2f::operator=( const __m128 &o ) {

@@ -64,9 +64,7 @@ namespace styx {
   // clang-format on
 
   inline mat2f &mat2f::operator*=( const mat2f &o ) {
-    mat2f r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
+    mat2f r = *this; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j];
@@ -147,9 +145,7 @@ namespace styx {
   }
 
   inline mat2f operator*( const mat2f &a, const mat2f &b ) {
-    mat2f r;
-    r._r[0].w = 0;
-    r._r[1].w = 0;
+    mat2f r = a; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
         r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j];
@@ -189,12 +185,9 @@ namespace styx {
   }
 
   inline mat2f transpose( const mat2f &m ) {
-    mat2f r;
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    mat2f r   = m; // the diagonal and the zeroed z and w stay
+    r._r[0].y = m._r[1].x;
+    r._r[1].x = m._r[0].y;
     return r;
   }
 

@@ -126,5 +126,97 @@ namespace styx {
       c /= b;
       CHECK( a / b == c );
     }
+
+    TEST_CASE( "vec2f_unary_and_compare" ) {
+      vec2f a( 1, -2 );
+      vec2f b( 1, 3 );
+      CHECK( -a == vec2f( -1, 2 ) );
+      CHECK( +a == a );
+      CHECK( a != b );              // only y differs
+      CHECK( a != vec2f( 3, -2 ) ); // only x differs
+      CHECK_FALSE( a != a );
+      CHECK_FALSE( a == b );
+      CHECK( close( a, a ) );
+      CHECK( close( a, a + FEPS ) );
+      CHECK_FALSE( close( a, a + fp32( 0.001 ) ) );
+      CHECK_FALSE( close( a, b ) );
+    }
+
+    TEST_CASE( "vec2f_norm_clamp_emin_emax" ) {
+      CHECK( close( norm( vec2f( 3, 4 ) ), vec2f( fp32( 0.6 ), fp32( 0.8 ) ) ) );
+      CHECK( close( norm( vec2f( 0, -7 ) ), vec2f( 0, -1 ) ) );
+      vec2f lo( -1, -1 );
+      vec2f hi( 1, 2 );
+      CHECK( clamp( vec2f( -5, 5 ), lo, hi ) == vec2f( -1, 2 ) );
+      CHECK( clamp( vec2f( 5, -5 ), lo, hi ) == vec2f( 1, -1 ) );
+      CHECK( clamp( vec2f( fp32( 0.5 ), 0 ), lo, hi ) == vec2f( fp32( 0.5 ), 0 ) );
+      CHECK( emin( vec2f( 1, 4 ), vec2f( 3, 2 ) ) == vec2f( 1, 2 ) );
+      CHECK( emax( vec2f( 1, 4 ), vec2f( 3, 2 ) ) == vec2f( 3, 4 ) );
+    }
+
+    // vec2f doesn't use z and w, but they must stay 0 so that explicit conversions to vec3 / vec4
+    // give zeroed lanes.
+    inline bool zw_zero( const vec2f &v ) { return v.z == 0 && v.w == 0; }
+
+    TEST_CASE( "vec2f_unused_lanes_stay_zero" ) {
+      vec2f a( 1, -2 );
+      vec2f b( 3, 4 );
+      fp32  s = 5;
+      CHECK( zw_zero( a ) );
+      CHECK( zw_zero( vec2f( s ) ) );
+      CHECK( zw_zero( vec2f( _mm_setr_ps( 1, 2, 3, 4 ) ) ) );
+      CHECK( zw_zero( -a ) );
+      CHECK( zw_zero( +a ) );
+      CHECK( zw_zero( a + b ) );
+      CHECK( zw_zero( a + s ) );
+      CHECK( zw_zero( s + a ) );
+      CHECK( zw_zero( a - b ) );
+      CHECK( zw_zero( a - s ) );
+      CHECK( zw_zero( s - a ) );
+      CHECK( zw_zero( a * b ) );
+      CHECK( zw_zero( a * s ) );
+      CHECK( zw_zero( s * a ) );
+      CHECK( zw_zero( a / b ) );
+      CHECK( zw_zero( a / s ) );
+      CHECK( zw_zero( s / a ) );
+      CHECK( zw_zero( norm( a ) ) );
+      CHECK( zw_zero( clamp( a, -b, b ) ) );
+      CHECK( zw_zero( emin( a, b ) ) );
+      CHECK( zw_zero( emax( a, b ) ) );
+      CHECK( zw_zero( rot_90( a ) ) );
+      CHECK( zw_zero( rot_n90( a ) ) );
+      CHECK( zw_zero( sgn( a ) ) );
+
+      // assignment overwrites all four lanes, whatever z and w held before
+      vec2f c( 7, 7 );
+      c.z = 7;
+      c.w = 7;
+      c   = a;
+      CHECK( c == a );
+      CHECK( zw_zero( c ) );
+      c.z = 7;
+      c.w = 7;
+      c   = _mm_setr_ps( 1, 2, 3, 4 );
+      CHECK( c == vec2f( 1, 2 ) );
+      CHECK( zw_zero( c ) );
+
+      c = a;
+      c += b;
+      CHECK( zw_zero( c ) );
+      c += s;
+      CHECK( zw_zero( c ) );
+      c -= b;
+      CHECK( zw_zero( c ) );
+      c -= s;
+      CHECK( zw_zero( c ) );
+      c *= b;
+      CHECK( zw_zero( c ) );
+      c *= s;
+      CHECK( zw_zero( c ) );
+      c /= b;
+      CHECK( zw_zero( c ) );
+      c /= s;
+      CHECK( zw_zero( c ) );
+    }
   } // namespace vec2f_test
 } // namespace styx

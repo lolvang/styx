@@ -127,5 +127,86 @@ namespace styx {
       CHECK( X( 0 ) == vec2( 3, 20 ) );
       CHECK( X( 1 ) == vec2( 2, 4 ) );
     }
+
+    TEST_CASE( "mat2_transpose_identity_inverse" ) {
+      // det( A ) = -2, so every element of the inverse and of the products is exact
+      // clang-format off
+      mat2 A(    1,           2,
+                 3,           4 );
+      mat2 AT(   1,           3,
+                 2,           4 );
+      mat2 invA( -2,          1,
+                 fp64( 1.5 ), fp64( -0.5 ) );
+      mat2 I(    1,           0,
+                 0,           1 );
+      // clang-format on
+      CHECK( transpose( A ) == AT );
+      CHECK( transpose( transpose( A ) ) == A );
+      CHECK( mat2::identity() == I );
+      CHECK( inverse( A ) == invA );
+      CHECK( inverse( A ) * A == I );
+      CHECK( A * inverse( A ) == I );
+    }
+
+    TEST_CASE( "mat2_compare" ) {
+      // clang-format off
+      mat2 A( 1, 2,
+              3, 4 );
+      // clang-format on
+      mat2 B    = A;
+      B( 1, 1 ) = 5;
+      CHECK( A != B ); // one element differs
+      CHECK( A != transpose( A ) );
+      CHECK_FALSE( A != A );
+      CHECK_FALSE( A == B );
+      CHECK( close( A, A ) );
+      CHECK( close( A, A + mat2( DEPS ) ) );
+      CHECK_FALSE( close( A, A + mat2( fp64( 0.001 ) ) ) );
+      CHECK_FALSE( close( A, B ) );
+    }
+
+    // The rows are vec2s: z and w must stay 0 (see vec2_unused_lanes_stay_zero).
+    inline bool rows_zw_zero( const mat2 &m ) {
+      return m._r[0].z == 0 && m._r[0].w == 0 && m._r[1].z == 0 && m._r[1].w == 0;
+    }
+    inline bool zw_zero( const vec2 &v ) { return v.z == 0 && v.w == 0; }
+
+    TEST_CASE( "mat2_unused_lanes_stay_zero" ) {
+      // clang-format off
+      mat2 A( 1, 2,
+              3, 4 );
+      mat2 B( 5, -6,
+              7,  8 );
+      // clang-format on
+      vec2 v( 1, -1 );
+      CHECK( rows_zw_zero( A ) );
+      CHECK( rows_zw_zero( mat2( 3 ) ) );
+      CHECK( rows_zw_zero( mat2( v, v ) ) );
+      CHECK( rows_zw_zero( mat2( _mm_setr_ps( 1, 2, 3, 4 ), _mm_setr_ps( 5, 6, 7, 8 ) ) ) );
+      CHECK( rows_zw_zero( mat2::identity() ) );
+      CHECK( rows_zw_zero( A + B ) );
+      CHECK( rows_zw_zero( A - B ) );
+      CHECK( rows_zw_zero( A * B ) );
+      CHECK( rows_zw_zero( A * fp64( 2 ) ) );
+      CHECK( rows_zw_zero( fp64( 2 ) * A ) );
+      CHECK( rows_zw_zero( A / fp64( 2 ) ) );
+      CHECK( rows_zw_zero( transpose( A ) ) );
+      CHECK( rows_zw_zero( inverse( A ) ) );
+      CHECK( rows_zw_zero( per_elem_mul( A, B ) ) );
+      CHECK( zw_zero( A * v ) );
+      CHECK( zw_zero( v * A ) );
+
+      mat2 T = A;
+      T += B;
+      CHECK( rows_zw_zero( T ) );
+      T -= B;
+      CHECK( rows_zw_zero( T ) );
+      T *= B;
+      CHECK( rows_zw_zero( T ) );
+      T *= fp64( 2 );
+      CHECK( rows_zw_zero( T ) );
+      T /= fp64( 2 );
+      CHECK( rows_zw_zero( T ) );
+    }
   } // namespace mat2_test
 } // namespace styx
