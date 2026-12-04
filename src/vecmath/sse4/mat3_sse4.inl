@@ -251,12 +251,48 @@ namespace styx {
     // clang-format on
   }
 
+  // Rows of the inverse are the crosses of m's columns over the determinant, i.e. the transpose of
+  // c0 = cross( r1, r2 ), c1 = cross( r2, r0 ), c2 = cross( r0, r1 ) of m's rows, divided by
+  // det = ( c0x m00 + c1x m10 ) + c2x m20. Same products, sums and divisions in the same order as
+  // the scalar version. With rot2( x ) = [ x2 x0 x1 ]:
+  //   cross( a, b ) = rot2( rot2( a ) b - a rot2( b ) )
+  // Lane 3 of c0..c2 is "don't care": the transpose takes w from a zero row. The finished rows are
+  // divided by [ det det det 1 ] (w = 0 / 1 = +0), so only the stores wait on the slow divisions;
+  // dividing before the transpose left the shuffles waiting too, and the loop fell behind the
+  // divider. aij below is det times element ij of the inverse.
   inline mat3f inverse( const mat3f &m ) {
-    vec3f x0  = vec3f( m._r[0].x, m._r[1].x, m._r[2].x );
-    vec3f x1  = vec3f( m._r[0].y, m._r[1].y, m._r[2].y );
-    vec3f x2  = vec3f( m._r[0].z, m._r[1].z, m._r[2].z );
-    fp32  det = dot( x0, cross( x1, x2 ) );
-    return mat3f( cross( x1, x2 ), cross( x2, x0 ), cross( x0, x1 ) ) / det;
+    __m128 r0      = m._r[0].s;                                           // [ m00 m01 m02 0 ]
+    __m128 r1      = m._r[1].s;                                           // [ m10 m11 m12 0 ]
+    __m128 r2      = m._r[2].s;                                           // [ m20 m21 m22 0 ]
+    __m128 r0_rot2 = _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ m02 m00 m01 0 ]
+    __m128 r1_rot2 = _mm_shuffle_ps( r1, r1, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ m12 m10 m11 0 ]
+    __m128 r2_rot2 = _mm_shuffle_ps( r2, r2, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ m22 m20 m21 0 ]
+
+    __m128 d0 = _mm_sub_ps( _mm_mul_ps( r1_rot2, r2 ), _mm_mul_ps( r1, r2_rot2 ) );
+    __m128 d1 = _mm_sub_ps( _mm_mul_ps( r2_rot2, r0 ), _mm_mul_ps( r2, r0_rot2 ) );
+    __m128 d2 = _mm_sub_ps( _mm_mul_ps( r0_rot2, r1 ), _mm_mul_ps( r0, r1_rot2 ) );
+    __m128 c0 = _mm_shuffle_ps( d0, d0, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // cross( r1, r2 )
+    __m128 c1 = _mm_shuffle_ps( d1, d1, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // cross( r2, r0 )
+    __m128 c2 = _mm_shuffle_ps( d2, d2, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // cross( r0, r1 )
+
+    __m128 q01 = _mm_add_ps( _mm_mul_ps( c0, r0 ), _mm_mul_ps( c1, r1 ) );
+    __m128 q   = _mm_add_ps( q01, _mm_mul_ps( c2, r2 ) );           // [ det .. .. .. ]
+    __m128 det = _mm_shuffle_ps( q, q, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ det det det det ]
+    det        = _mm_blend_ps( det, _mm_set1_ps( 1.f ), 0x8 );      // [ det det det 1 ]
+
+    __m128 zero = _mm_setzero_ps();
+    __m128 c01l = _mm_unpacklo_ps( c0, c1 );   // [ a00 a01 a10 a11 ]
+    __m128 c01h = _mm_unpackhi_ps( c0, c1 );   // [ a20 a21 .. .. ]
+    __m128 c2l  = _mm_unpacklo_ps( c2, zero ); // [ a02 0 a12 0 ]
+    __m128 c2h  = _mm_unpackhi_ps( c2, zero ); // [ a22 0 .. 0 ]
+    __m128 a0   = _mm_movelh_ps( c01l, c2l );  // [ a00 a01 a02 0 ]
+    __m128 a1   = _mm_movehl_ps( c2l, c01l );  // [ a10 a11 a12 0 ]
+    __m128 a2   = _mm_movelh_ps( c01h, c2h );  // [ a20 a21 a22 0 ]
+    mat3f  r;
+    r._r[0].s = _mm_div_ps( a0, det );
+    r._r[1].s = _mm_div_ps( a1, det );
+    r._r[2].s = _mm_div_ps( a2, det );
+    return r;
   }
 
   inline mat3f per_elem_mul( const mat3f &a, const mat3f &b ) {

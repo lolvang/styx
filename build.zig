@@ -257,4 +257,14 @@ pub fn build(b: *std.Build) void {
   const rotate_exact_v1 = b.addRunArtifact(addProgram(b, "quat-rotate-exact-sse2-avx", target, "explorations/quat_rotate/exact.cpp", &.{ "VECMATH_SSE2", "VECMATH_AVX" }));
   rotate_exact_v1.has_side_effects = true;
   rotate_exact_step.dependOn(&rotate_exact_v1.step);
+
+  // zig build mat3-inverse-exact: the SIMD mat3 inverse against the scalar formula, bit for bit, on
+  // the sse4 + avx2 and sse2 + avx paths (explorations/mat3_inverse).
+  const inverse3_exact_step = b.step("mat3-inverse-exact", "SIMD mat3 inverse against the scalar formula in explorations/mat3_inverse");
+  const inverse3_exact_v3 = b.addRunArtifact(addProgram(b, "mat3-inverse-exact-sse4-avx2", target, "explorations/mat3_inverse/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_AVX2" }));
+  inverse3_exact_v3.has_side_effects = true;
+  inverse3_exact_step.dependOn(&inverse3_exact_v3.step);
+  const inverse3_exact_v1 = b.addRunArtifact(addProgram(b, "mat3-inverse-exact-sse2-avx", target, "explorations/mat3_inverse/exact.cpp", &.{ "VECMATH_SSE2", "VECMATH_AVX" }));
+  inverse3_exact_v1.has_side_effects = true;
+  inverse3_exact_step.dependOn(&inverse3_exact_v1.step);
 }

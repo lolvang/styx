@@ -14,6 +14,7 @@ says what was tried, how to run it and what it showed.
 | [`mat4_inverse/`](mat4_inverse/README.md) | mat4 `inverse` methods: accuracy of the old SIMD version, the scalar formula and the 2x2 block method | `zig build mat4-inverse-accuracy` | `explorations\mat4_inverse\build_msvc.bat` |
 | [`mat4_determinant/`](mat4_determinant/README.md) | mat4 `determinant` methods: accuracy of the old SIMD version, the scalar formula and the two-row Laplace expansion | `zig build mat4-determinant-accuracy` | `explorations\mat4_determinant\build_msvc.bat` |
 | [`quat_rotate/`](quat_rotate/README.md) | quat `rotate` with lane rotations instead of broadcasts: bit for bit the scalar formula on every SIMD path | `zig build quat-rotate-exact` | `explorations\quat_rotate\build_msvc.bat` |
+| [`mat3_inverse/`](mat3_inverse/README.md) | mat3 `inverse` from row crosses in registers: bit for bit the scalar formula on every SIMD path | `zig build mat3-inverse-exact` | `explorations\mat3_inverse\build_msvc.bat` |
 
 Run the MSVC scripts from a Developer Command Prompt (x64); they write to `build\<folder>`.
 
