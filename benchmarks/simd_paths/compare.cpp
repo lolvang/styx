@@ -1,9 +1,11 @@
 // Puts the output of several simd_paths runs side by side.
 #define _CRT_SECURE_NO_WARNINGS // fopen / sscanf on MSVC
 //
-//   compare <results file> [<results file> ...]
+//   compare [--title <text>] <results file> [<results file> ...] [--scalar <results file>]
 //
-// Each file holds the lines simd_paths prints (precision and mode, path, operation, ns).
+// Each file holds the lines simd_paths prints (precision and mode, path, operation, ns). With
+// --scalar, the scalar paths' times come only from that file, which can be built for another CPU
+// than the SIMD paths' files. The title is printed first (e.g. which CPU each build was for).
 // For each precision and mode it prints one row per operation: the time on every path, then for
 // every SIMD path its speedup over the scalar path (scalar time / path time). A speedup near 1
 // means the hand-written SIMD gains nothing over what the compiler makes of the scalar code.
@@ -43,7 +45,9 @@ static void add_unique( std::vector<std::string> &list, const std::string &s ) {
   list.push_back( s );
 }
 
-static bool read_file( const char *file, std::vector<Precision> &all ) {
+// scalar_file: 1 = the --scalar file (scalar paths only), 0 = a SIMD paths' file (scalar paths
+// skipped), -1 = no --scalar file given (everything kept).
+static bool read_file( const char *file, int scalar_file, std::vector<Precision> &all ) {
   FILE *f = fopen( file, "r" );
   if( !f ) {
     fprintf( stderr, "can't open %s\n", file );
@@ -56,7 +60,11 @@ static bool read_file( const char *file, std::vector<Precision> &all ) {
     if( sscanf( line, "%31[^\t]\t%31[^\t]\t%63[^\t]\t%lf", precision, path, op, &ns ) != 4 ) {
       continue;
     }
-    Precision *p = find_or_add( all, precision );
+    Precision *p         = find_or_add( all, precision );
+    bool       is_scalar = p->scalar_path == path;
+    if( ( scalar_file == 1 && !is_scalar ) || ( scalar_file == 0 && is_scalar ) ) {
+      continue;
+    }
     add_unique( p->paths, path );
     add_unique( p->ops, op );
     p->ns[op][path] = ns;
@@ -109,13 +117,32 @@ static void print_precision( const Precision &p ) {
 }
 
 int main( int argc, char **argv ) {
-  if( argc < 2 ) {
-    fprintf( stderr, "usage: compare <results file> [<results file> ...]\n" );
+  const char               *title  = 0;
+  const char               *scalar = 0;
+  std::vector<const char *> files;
+  for( int i = 1; i < argc; ++i ) {
+    if( strcmp( argv[i], "--title" ) == 0 && i + 1 < argc ) {
+      title = argv[++i];
+    } else if( strcmp( argv[i], "--scalar" ) == 0 && i + 1 < argc ) {
+      scalar = argv[++i];
+    } else {
+      files.push_back( argv[i] );
+    }
+  }
+  if( files.empty() && !scalar ) {
+    fprintf( stderr, "usage: compare [--title <text>] <results file> [<results file> ...] "
+                     "[--scalar <results file>]\n" );
     return 2;
   }
+  if( title ) {
+    printf( "%s\n", title );
+  }
   std::vector<Precision> all;
-  for( int i = 1; i < argc; ++i ) {
-    if( !read_file( argv[i], all ) ) {
+  if( scalar && !read_file( scalar, 1, all ) ) {
+    return 1;
+  }
+  for( size_t i = 0; i < files.size(); ++i ) {
+    if( !read_file( files[i], scalar ? 0 : -1, all ) ) {
       return 1;
     }
   }

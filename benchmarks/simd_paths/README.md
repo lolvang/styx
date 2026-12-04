@@ -7,8 +7,16 @@ both precisions. Arithmetic, `dot`, `cross`, `len`, `norm` and `clamp` are timed
 `a*b`, `m*v`, `v*m`, `transpose`, `determinant` and `inverse`.
 
 One build covers one float path and one double path, so three release builds cover all six:
-`sse4` + `avx2`, `sse2` + `avx` and `float` + `double`. All three are built for the same CPU, so the
-implementation is the only difference. `compare` then prints one table per precision and mode.
+`sse4` + `avx2`, `sse2` + `avx` and `float` + `double`. The SIMD paths' builds and the scalar build
+(`float` + `double`) each take their own CPU, i.e. the instructions the compiler may use:
+
+- the same CPU for both compares the implementations with equal tools. Built for a path's own
+  CPU (e.g. x86-64-v2 for `sse4`), this shows whether the hand-written version beats what the
+  compiler makes of the scalar code with the same instructions;
+- a newer CPU for the scalar build shows what the compiler gains from wider vectors, e.g. scalar
+  code built for AVX-512 against the `sse4` path, which never uses more than SSE4.
+
+`compare` then prints which CPUs were used and one table per precision and mode.
 Each table shows the time on every path in ns per operation. It also shows each SIMD path's
 speedup over the scalar path (scalar time / SIMD time): above 1 the SIMD version is faster, around
 1 or below it gains nothing.
@@ -28,16 +36,28 @@ How the work is kept from being optimised away is described at the top of `simd_
 Zig (clang), from the repo root:
 
 ```sh
-zig build bench-simd-paths                  # build for this machine's CPU, run, compare
-zig build bench-simd-paths -Dcpu=x86_64_v3  # for another CPU (it must run on this one)
+zig build bench-simd-paths                  # everything for this machine's CPU, run, compare
+zig build bench-simd-paths -Dbench-cpu=x86_64_v2   # SIMD paths and scalar code for x86-64-v2
+zig build bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # SIMD paths native, scalar AVX-512
 zig build bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
 ```
 
-MSVC, from a Developer Command Prompt (x64); the builds use `-arch:AVX2`:
+`-Dbench-cpu` is the CPU for the SIMD paths' builds, `-Dbench-scalar-cpu` the one for the scalar
+build; each takes `native`, `baseline` or a zig CPU name (`x86_64_v2`, `sandybridge`,
+`x86_64_v3`, `x86_64_v4`, `znver5`, ...; `zig targets` lists them). `-Dbench-cpu` defaults to the
+target CPU (`-Dcpu`, default native), `-Dbench-scalar-cpu` to `-Dbench-cpu`. Paths that need instructions `-Dbench-cpu` lacks are left out and named
+at the top of the output (e.g. `avx2` and `avx` for `x86_64_v2`). The CPUs must run on this
+machine.
+
+MSVC, from a Developer Command Prompt (x64). The first argument is the instruction set for the
+SIMD paths' builds, the second the one for the scalar build: `SSE2` (no `-arch` switch), `AVX`,
+`AVX2` or `AVX512`. The first defaults to `AVX2`, the second to the first. MSVC compiles every path
+for any of them.
 
 ```bat
 benchmarks\simd_paths\build_msvc.bat
-benchmarks\simd_paths\build_msvc.bat FAST_TRIG
+benchmarks\simd_paths\build_msvc.bat SSE2 SSE2
+benchmarks\simd_paths\build_msvc.bat AVX2 AVX512 FAST_TRIG
 ```
 
 The MSVC script writes its programs and the raw results (`SSE4-AVX2.txt` and so on) to

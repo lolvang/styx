@@ -3,7 +3,8 @@
 // One build covers one float path (VECMATH_SSE4 / VECMATH_SSE2 / VECMATH_FLOAT) and one double
 // path (VECMATH_AVX2 / VECMATH_AVX / VECMATH_DOUBLE). The build scripts build three
 // combinations, which together cover all six paths, and compare.cpp puts the results side by
-// side. Build every combination for the same CPU, so the implementation is the only difference.
+// side. The SIMD paths' builds and the scalar build each get their own CPU (instruction set), so
+// a path can be compared with scalar code built for the same CPU or for any other.
 //
 // Each operation runs PASSES times over N inputs and stores every result; the time is the
 // fastest of REPS runs, in ns per operation (throughput over arrays that fit in L2). Every
@@ -61,12 +62,14 @@ static const int PASSES = 256;  // passes over the inputs per timed run
 static const int REPS   = 15;   // timed runs; the fastest counts
 
 // Compiler barrier: memory may have been read or changed here, so every pass must load the
-// inputs and store the results again instead of reusing the previous pass.
+// inputs and store the results again instead of reusing the previous pass. On clang/gcc it also
+// puts "# bench: <mode> <operation>" into the asm right after the timed loop, so the loop is
+// easy to find in an asm listing (-S).
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #include <intrin.h>
-#define CLOBBER() _ReadWriteBarrier()
+#define CLOBBER( LABEL ) _ReadWriteBarrier()
 #else
-#define CLOBBER() __asm__ __volatile__( "" ::: "memory" )
+#define CLOBBER( LABEL ) __asm__ __volatile__( "# bench: " LABEL ::: "memory" )
 #endif
 
 static void *volatile g_escape    = nullptr;
@@ -97,8 +100,8 @@ static void report( const char *precision, const char *path, const char *op, dou
 #endif
 
 // Times PASSES x `out[i] = EXPR` for i in [0, N), with LOOP_PRAGMA before the inner loop, and
-// reports ns per operation under PRECISION_MODE.
-#define TIME_LOOP( PRECISION_MODE, OP, OUT_T, EXPR, LOOP_PRAGMA )                               \
+// reports ns per operation under PRECISION_MODE. MODE is the mode as a string literal (asm label).
+#define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, LOOP_PRAGMA )                         \
   {                                                                                             \
     std::vector<OUT_T> out( N );                                                                \
     escape( out.data() );                                                                       \
@@ -110,7 +113,7 @@ static void report( const char *precision, const char *path, const char *op, dou
         for( int i = 0; i < N; ++i ) {                                                          \
           out[i] = EXPR;                                                                        \
         }                                                                                       \
-        CLOBBER();                                                                              \
+        CLOBBER( MODE " " OP );                                                                 \
       }                                                                                         \
       Clock::time_point t1 = Clock::now();                                                      \
       double ns = std::chrono::duration<double, std::nano>( t1 - t0 ).count() / ( N * PASSES ); \
@@ -123,9 +126,9 @@ static void report( const char *precision, const char *path, const char *op, dou
   }
 
 // Times `out[i] = EXPR` in both modes.
-#define BENCH( OP, OUT_T, EXPR )               \
-  TIME_LOOP( batch.c_str(), OP, OUT_T, EXPR, ) \
-  TIME_LOOP( single.c_str(), OP, OUT_T, EXPR, NO_VECTORIZE )
+#define BENCH( OP, OUT_T, EXPR )                        \
+  TIME_LOOP( batch.c_str(), "batch", OP, OUT_T, EXPR, ) \
+  TIME_LOOP( single.c_str(), "single", OP, OUT_T, EXPR, NO_VECTORIZE )
 
 // The same operations for both precisions: S is the scalar type, V2..M4 the matching types.
 template <class S, class V2, class V3, class V4, class Q, class M2, class M3, class M4>

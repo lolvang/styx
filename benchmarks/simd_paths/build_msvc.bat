@@ -1,27 +1,54 @@
 @echo off
 rem Benchmarks every SIMD path with MSVC (release) and prints the comparison; see simd_paths.cpp.
 rem Run from a Developer Command Prompt (cl on PATH), from any folder:
-rem   benchmarks\simd_paths\build_msvc.bat [FAST_TRIG]
-rem Three builds cover all six paths; all are built with -arch:AVX2, so only the implementation
-rem differs. Output goes to build\bench\simd_paths.
+rem   benchmarks\simd_paths\build_msvc.bat [LIB_ARCH [SCALAR_ARCH]] [FAST_TRIG]
+rem LIB_ARCH is the instruction set the SIMD paths' builds may use, SCALAR_ARCH the one for the
+rem scalar build: SSE2 (no -arch switch), AVX, AVX2 or AVX512; both default to AVX2. MSVC compiles
+rem every path for any -arch. Three builds cover all six paths. Output goes to build\bench\simd_paths.
 setlocal
 set here=%~dp0
 set root=%here%..\..
 set out=%root%\build\bench\simd_paths
-set flags=-nologo -std:c++17 -fp:precise -O2 -Oi -arch:AVX2 -EHsc -W4 -wd4201 -wd4100 -wd4189 -wd4505 -DNDEBUG
-if not "%~1"=="" set flags=%flags% -DVECMATH_%~1
+set flags=-nologo -std:c++17 -fp:precise -O2 -Oi -EHsc -W4 -wd4201 -wd4100 -wd4189 -wd4505 -DNDEBUG
+set lib_arch=
+set scalar_arch=
+:args
+if "%~1"=="" goto args_done
+if /i "%~1"=="FAST_TRIG" (
+  set flags=%flags% -DVECMATH_FAST_TRIG
+) else if not defined lib_arch (
+  set lib_arch=%~1
+) else (
+  set scalar_arch=%~1
+)
+shift
+goto args
+:args_done
+if not defined lib_arch set lib_arch=AVX2
+if not defined scalar_arch set scalar_arch=%lib_arch%
+call :arch_flag %lib_arch% lib_flag || goto fail
+call :arch_flag %scalar_arch% scalar_flag || goto fail
 if not exist "%out%" mkdir "%out%"
 pushd "%out%"
 cl %flags% "%here%compare.cpp" -Fe:compare.exe || goto fail
-call :bench SSE4 AVX2 || goto fail
-call :bench SSE2 AVX || goto fail
-call :bench FLOAT DOUBLE || goto fail
-"%out%\compare.exe" "%out%\SSE4-AVX2.txt" "%out%\SSE2-AVX.txt" "%out%\FLOAT-DOUBLE.txt"
+call :bench SSE4 AVX2 "%lib_flag%" || goto fail
+call :bench SSE2 AVX "%lib_flag%" || goto fail
+call :bench FLOAT DOUBLE "%scalar_flag%" || goto fail
+"%out%\compare.exe" --title "SIMD paths built for %lib_arch%, scalar code built for %scalar_arch%" "%out%\SSE4-AVX2.txt" "%out%\SSE2-AVX.txt" --scalar "%out%\FLOAT-DOUBLE.txt"
 popd
 exit /b 0
 
+rem :arch_flag <arch> <variable>: sets the variable to the -arch switch for the arch name.
+:arch_flag
+if /i "%1"=="SSE2" set %2=& exit /b 0
+if /i "%1"=="AVX" set %2=-arch:AVX& exit /b 0
+if /i "%1"=="AVX2" set %2=-arch:AVX2& exit /b 0
+if /i "%1"=="AVX512" set %2=-arch:AVX512& exit /b 0
+echo unknown arch %1: use SSE2, AVX, AVX2 or AVX512
+exit /b 1
+
 :bench
-cl %flags% -DVECMATH_%1 -DVECMATH_%2 "%here%simd_paths.cpp" -Fe:bench-%1-%2.exe -Fo:bench-%1-%2.obj || exit /b 1
+cl %flags% %~3 -DVECMATH_%1 -DVECMATH_%2 "%here%simd_paths.cpp" -Fe:bench-%1-%2.exe -Fo:bench-%1-%2.obj || exit /b 1
 "%out%\bench-%1-%2.exe" > "%out%\%1-%2.txt" || exit /b 1
 exit /b 0
 

@@ -87,6 +87,26 @@ fn addTests(
   });
 }
 
+// The given target with its CPU replaced by the named one ("native", "baseline" or a zig CPU
+// name such as x86_64_v2), or unchanged when no name is given.
+fn benchTarget(b: *std.Build, base: std.Build.ResolvedTarget, cpu: ?[]const u8) std.Build.ResolvedTarget {
+  const name = cpu orelse return base;
+  var q = base.query;
+  q.cpu_arch = .x86_64;
+  if (std.mem.eql(u8, name, "native")) {
+    q.cpu_model = .native;
+  } else if (std.mem.eql(u8, name, "baseline")) {
+    q.cpu_model = .baseline;
+  } else {
+    const model = std.Target.Cpu.Arch.parseCpuModel(.x86_64, name) orelse
+      std.debug.panic("unknown CPU '{s}' (see zig targets for the x86_64 CPU names)", .{name});
+    q.cpu_model = .{ .explicit = model };
+  }
+  q.cpu_features_add = .empty;
+  q.cpu_features_sub = .empty;
+  return b.resolveTargetQuery(q);
+}
+
 // A release program from one source file (benchmarks and explorations), with the given macros.
 fn addProgram(
   b: *std.Build,
@@ -146,29 +166,65 @@ pub fn build(b: *std.Build) void {
   // zig build bench: every benchmark in benchmarks/. Each also has its own step.
   const bench_step = b.step("bench", "Run every benchmark in benchmarks/");
 
-  // zig build bench-simd-paths: every SIMD path, timed in release builds for the target CPU, then compared.
-  // Three builds cover all six paths (each build times one float and one double path). They run
-  // one after another so they don't compete for the CPU, and always run again (no cached results).
+  // zig build bench-simd-paths: every SIMD path, timed in release builds, then compared.
+  // Three builds cover all six paths (each build times one float and one double path): sse4 +
+  // avx2 and sse2 + avx for the library CPU (-Dbench-cpu), float + double (the scalar code) for the
+  // scalar CPU (-Dbench-scalar-cpu), so any pair can be compared, e.g. sse4 against scalar code
+  // that may only use SSE4 too. -Dbench-cpu defaults to the target CPU (-Dcpu, default native),
+  // -Dbench-scalar-cpu to -Dbench-cpu. Paths whose instructions the library CPU lacks (e.g. avx2
+  // on x86_64_v2) are left out and named in the title. A build for a CPU this machine doesn't
+  // have fails when it runs. The runs go one after another so they don't compete for the CPU,
+  // and always run again (no cached results).
   const simd_paths_step = b.step("bench-simd-paths", "Benchmark every SIMD path (release builds) and compare them");
+  const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths: CPU for the SIMD paths' builds, e.g. x86_64_v2 (default: the target CPU)");
+  const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths: CPU for the scalar build (default: -Dbench-cpu)");
+  const lib_target = benchTarget(b, target, bench_cpu);
+  const scalar_target = benchTarget(b, target, bench_scalar_cpu orelse bench_cpu);
   const compare = b.addRunArtifact(addProgram(b, "bench-compare", target, "benchmarks/simd_paths/compare.cpp", &.{}));
   compare.has_side_effects = true;
-  const bench_combos = [_][2][]const u8{
-    .{ "sse4", "avx2" },
-    .{ "sse2", "avx" },
-    .{ "float", "double" },
-  };
+  // The SIMD paths the library CPU can build, paired into as few builds as possible. When one
+  // family has no path left, its scalar code fills the build; compare skips those times.
+  const lib_cpu = lib_target.result.cpu;
+  var float_paths = std.ArrayList(FloatSimd).empty;
+  var double_paths = std.ArrayList(DoubleSimd).empty;
+  var skipped = std.ArrayList(u8).empty;
+  if (lib_cpu.has(.x86, .sse4_1)) float_paths.append(b.allocator, .sse4) catch @panic("OOM") else skipped.appendSlice(b.allocator, " sse4") catch @panic("OOM");
+  float_paths.append(b.allocator, .sse2) catch @panic("OOM");
+  if (lib_cpu.has(.x86, .avx2)) double_paths.append(b.allocator, .avx2) catch @panic("OOM") else skipped.appendSlice(b.allocator, " avx2") catch @panic("OOM");
+  if (lib_cpu.has(.x86, .avx)) double_paths.append(b.allocator, .avx) catch @panic("OOM") else skipped.appendSlice(b.allocator, " avx") catch @panic("OOM");
+  compare.addArg("--title");
+  compare.addArg(b.fmt("SIMD paths built for {s}, scalar code built for {s}{s}{s}", .{
+    lib_cpu.model.name,
+    scalar_target.result.cpu.model.name,
+    if (skipped.items.len > 0) "; left out (CPU lacks their instructions):" else "",
+    skipped.items,
+  }));
+  const BenchBuild = struct { fs: FloatSimd, ds: DoubleSimd, target: std.Build.ResolvedTarget };
+  var bench_builds = std.ArrayList(BenchBuild).empty;
+  const lib_count = @max(float_paths.items.len, double_paths.items.len);
+  for (0..lib_count) |i| {
+    bench_builds.append(b.allocator, .{
+      .fs = if (i < float_paths.items.len) float_paths.items[i] else .float,
+      .ds = if (i < double_paths.items.len) double_paths.items[i] else .double,
+      .target = lib_target,
+    }) catch @panic("OOM");
+  }
+  bench_builds.append(b.allocator, .{ .fs = .float, .ds = .double, .target = scalar_target }) catch @panic("OOM");
   var previous: ?*std.Build.Step = null;
-  for (bench_combos) |c| {
+  for (bench_builds.items, 0..) |c, i| {
     var macros = std.ArrayList([]const u8).empty;
-    macros.append(b.allocator, floatMacro(std.meta.stringToEnum(FloatSimd, c[0]).?)) catch @panic("OOM");
-    macros.append(b.allocator, doubleMacro(std.meta.stringToEnum(DoubleSimd, c[1]).?)) catch @panic("OOM");
+    macros.append(b.allocator, floatMacro(c.fs)) catch @panic("OOM");
+    macros.append(b.allocator, doubleMacro(c.ds)) catch @panic("OOM");
     if (fast_trig) macros.append(b.allocator, "VECMATH_FAST_TRIG") catch @panic("OOM");
-    const exe = addProgram(b, b.fmt("bench-{s}-{s}", .{ c[0], c[1] }), target, "benchmarks/simd_paths/simd_paths.cpp", macros.items);
+    const name = b.fmt("bench-{s}-{s}", .{ @tagName(c.fs), @tagName(c.ds) });
+    const exe = addProgram(b, b.fmt("{s}-{d}", .{ name, i }), c.target, "benchmarks/simd_paths/simd_paths.cpp", macros.items);
     const run = b.addRunArtifact(exe);
     run.has_side_effects = true;
     if (previous) |p| run.step.dependOn(p);
     previous = &run.step;
-    compare.addFileArg(run.captureStdOut(.{ .basename = b.fmt("{s}-{s}.txt", .{ c[0], c[1] }) }));
+    // The last build is the scalar one.
+    if (i + 1 == bench_builds.items.len) compare.addArg("--scalar");
+    compare.addFileArg(run.captureStdOut(.{ .basename = b.fmt("{s}-{d}.txt", .{ name, i }) }));
   }
   simd_paths_step.dependOn(&compare.step);
   bench_step.dependOn(simd_paths_step);
