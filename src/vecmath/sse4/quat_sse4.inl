@@ -164,36 +164,38 @@ namespace styx {
     __m128 r   = _mm_and_ps( quatf_r_mask, a.s );
     return quatf( _mm_or_ps( vec, r ) );
   }
+  // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order. With
+  // rot1( x ) = [ x1 x2 x0 ], rot2( x ) = [ x2 x0 x1 ] and r = [ ri rj rk rr ]:
+  //   t   = ( rr v + rot1( r ) rot2( v ) ) - rot2( r ) rot1( v )
+  //   tr  = -( ( ri vi + rj vj ) + rk vk )
+  //   out = ( ( rr t - tr r ) - rot1( t ) rot2( r ) ) + rot2( t ) rot1( r ), w = 0
+  // Lane 3 is "don't care" until the final mask.
   inline vec3f rotate( const vec3f &v, const quatf &r ) {
-    // returns r*quatf(v,0)*conj(r)
-    __m128 out   = r.s;
-    __m128 conjr = _mm_sub_ps( _mm_setzero_ps(), _mm_and_ps( quatf_vec_mask, out ) );
-    conjr        = _mm_or_ps( conjr, _mm_and_ps( quatf_r_mask, out ) );
+    __m128 r_rot1 = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ rj rk ri rr ]
+    __m128 r_rot2 = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ rk ri rj rr ]
+    __m128 rr     = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 3, 3, 3 ) ); // [ rr rr rr rr ]
+    __m128 v_rot1 = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ vj vk vi 0 ]
+    __m128 v_rot2 = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ vk vi vj 0 ]
 
-    __m128 io = _mm_mul_ps( _mm_set_ps1( lane( out, 0 ) ), v.s );         // ii ij ik ir
-    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) );      // ir ik ij ii
-    io        = _mm_xor_ps( io, _mm_set_ps( -0.f, 0.f, -0.f, 0.f ) );     // ir -ik ij -ii
-    __m128 jo = _mm_mul_ps( _mm_set_ps1( lane( out, 1 ) ), v.s );         // ji jj jk jr
-    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );      // jk jr ji jj
-    jo        = _mm_xor_ps( jo, _mm_set_ps( -0.f, -0.f, 0.f, 0.f ) );     // jk jr -ji -jj
-    __m128 ko = _mm_mul_ps( _mm_set_ps1( lane( out, 2 ) ), v.s );         // ki kj kk kr
-    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );      // kj ki kr kk
-    ko        = _mm_xor_ps( ko, _mm_set_ps( -0.f, 0.f, 0.f, -0.f ) );     // -kj ki kr -kk
-    __m128 ro = _mm_mul_ps( _mm_set_ps1( lane( out, 3 ) ), v.s );         // ri rj rk rr
-    out       = _mm_add_ps( ro, _mm_add_ps( ko, _mm_add_ps( jo, io ) ) ); // ro + ko + jo + io
+    // t = r * quat( v, 0 ): vector part t, real part tr broadcast
+    __m128 t    = _mm_add_ps( _mm_mul_ps( rr, v.s ), _mm_mul_ps( r_rot1, v_rot2 ) ); // rr v + ..
+    t           = _mm_sub_ps( t, _mm_mul_ps( r_rot2, v_rot1 ) );            // [ ti tj tk .. ]
+    __m128 p    = _mm_mul_ps( r.s, v.s );                                   // [ rivi rjvj rkvk 0 ]
+    __m128 p_sw = _mm_shuffle_ps( p, p, _MM_SHUFFLE( 2, 3, 0, 1 ) );        // [ rjvj rivi 0 rkvk ]
+    __m128 s    = _mm_add_ps( p, p_sw );                                    // [ p01 p01 p2 p2 ]
+    __m128 s_sw = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 1, 0, 3, 2 ) );        // [ p2 p2 p01 p01 ]
+    __m128 tr   = _mm_xor_ps( _mm_add_ps( s, s_sw ), _mm_set1_ps( -0.f ) ); // [ tr tr tr tr ]
 
-    __m128 io2 = _mm_mul_ps( _mm_set_ps1( lane( out, 0 ) ), conjr );           // ii ij ik ir
-    io2        = _mm_shuffle_ps( io2, io2, _MM_SHUFFLE( 0, 1, 2, 3 ) );        // ir ik ij ii
-    io2        = _mm_xor_ps( io2, _mm_set_ps( -0.f, 0.f, -0.f, 0.f ) );        // ir -ik ij -ii
-    __m128 jo2 = _mm_mul_ps( _mm_set_ps1( lane( out, 1 ) ), conjr );           // ji jj jk jr
-    jo2        = _mm_shuffle_ps( jo2, jo2, _MM_SHUFFLE( 1, 0, 3, 2 ) );        // jk jr ji jj
-    jo2        = _mm_xor_ps( jo2, _mm_set_ps( -0.f, -0.f, 0.f, 0.f ) );        // jk jr -ji -jj
-    __m128 ko2 = _mm_mul_ps( _mm_set_ps1( lane( out, 2 ) ), conjr );           // ki kj kk kr
-    ko2        = _mm_shuffle_ps( ko2, ko2, _MM_SHUFFLE( 2, 3, 0, 1 ) );        // kj ki kr kk
-    ko2        = _mm_xor_ps( ko2, _mm_set_ps( -0.f, 0.f, 0.f, -0.f ) );        // -kj ki kr -kk
-    __m128 ro2 = _mm_mul_ps( _mm_set_ps1( lane( out, 3 ) ), conjr );           // ri rj rk rr
-    out        = _mm_add_ps( ro2, _mm_add_ps( ko2, _mm_add_ps( jo2, io2 ) ) ); // ro + ko + jo + io
-    return vec3f( out );
+    // out = t * conj( r ), vector part
+    __m128 t_rot1 = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ tj tk ti .. ]
+    __m128 t_rot2 = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ tk ti tj .. ]
+    __m128 out    = _mm_sub_ps( _mm_mul_ps( rr, t ), _mm_mul_ps( tr, r.s ) );
+    out           = _mm_sub_ps( out, _mm_mul_ps( t_rot1, r_rot2 ) );
+    out           = _mm_add_ps( out, _mm_mul_ps( t_rot2, r_rot1 ) );
+    __m128 xyz    = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) );
+    vec3f  res;
+    res.s = _mm_and_ps( out, xyz ); // w = 0
+    return res;
   }
 
   inline quatf sgn( const quatf &a ) {

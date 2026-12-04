@@ -247,4 +247,14 @@ pub fn build(b: *std.Build) void {
   const determinant_accuracy = b.addRunArtifact(addProgram(b, "mat4-determinant-accuracy", target, "explorations/mat4_determinant/accuracy.cpp", &.{}));
   determinant_accuracy.has_side_effects = true;
   b.step("mat4-determinant-accuracy", "Accuracy of the mat4 determinant variants in explorations/mat4_determinant").dependOn(&determinant_accuracy.step);
+
+  // zig build quat-rotate-exact: the SIMD quat rotate against the scalar formula, bit for bit, on
+  // the sse4 + avx2 and sse2 + avx paths (explorations/quat_rotate).
+  const rotate_exact_step = b.step("quat-rotate-exact", "SIMD quat rotate against the scalar formula in explorations/quat_rotate");
+  const rotate_exact_v3 = b.addRunArtifact(addProgram(b, "quat-rotate-exact-sse4-avx2", target, "explorations/quat_rotate/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_AVX2" }));
+  rotate_exact_v3.has_side_effects = true;
+  rotate_exact_step.dependOn(&rotate_exact_v3.step);
+  const rotate_exact_v1 = b.addRunArtifact(addProgram(b, "quat-rotate-exact-sse2-avx", target, "explorations/quat_rotate/exact.cpp", &.{ "VECMATH_SSE2", "VECMATH_AVX" }));
+  rotate_exact_v1.has_side_effects = true;
+  rotate_exact_step.dependOn(&rotate_exact_v1.step);
 }

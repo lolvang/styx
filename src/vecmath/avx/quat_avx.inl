@@ -196,38 +196,45 @@ namespace styx {
     __m256d r   = _mm256_and_pd( quat_r_mask, a.s );
     return quat( _mm256_or_pd( vec, r ) );
   }
+  // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order. With
+  // rot1( x ) = [ x1 x2 x0 ], rot2( x ) = [ x2 x0 x1 ] and r = [ ri rj rk rr ]:
+  //   t   = ( rr v + rot1( r ) rot2( v ) ) - rot2( r ) rot1( v )
+  //   tr  = -( ( ri vi + rj vj ) + rk vk )
+  //   out = ( ( rr t - tr r ) - rot1( t ) rot2( r ) ) + rot2( t ) rot1( r ), w = 0
+  // Lane 3 is "don't care" until the final mask.
   inline vec3 rotate( const vec3 &v, const quat &r ) {
-    // returns r*quat(v,0)*conj(r)
-    __m256d out   = r.s;
-    __m256d conjr = _mm256_sub_pd( _mm256_setzero_pd(), _mm256_and_pd( quat_vec_mask, out ) );
-    conjr         = _mm256_or_pd( conjr, _mm256_and_pd( quat_r_mask, out ) );
+    // rot1 / rot2 from x, its halves swapped and its low half twice (no 4-lane permute in avx)
+    __m256d r_sw   = _mm256_permute2f128_pd( r.s, r.s, 0x01 ); // [ rk rr ri rj ]
+    __m256d r_lo   = _mm256_permute2f128_pd( r.s, r.s, 0x00 ); // [ ri rj ri rj ]
+    __m256d r_hi   = _mm256_permute2f128_pd( r.s, r.s, 0x11 ); // [ rk rr rk rr ]
+    __m256d r_rot1 = _mm256_shuffle_pd( r_lo, r_sw, 0x1 );     // [ rj rk ri .. ]
+    __m256d r_rot2 = _mm256_shuffle_pd( r_sw, r.s, 0x4 );      // [ rk ri rj .. ]
+    __m256d rr     = _mm256_permute_pd( r_hi, 0xF );           // [ rr rr rr rr ]
+    __m256d v_sw   = _mm256_permute2f128_pd( v.s, v.s, 0x01 ); // [ vk 0 vi vj ]
+    __m256d v_lo   = _mm256_permute2f128_pd( v.s, v.s, 0x00 ); // [ vi vj vi vj ]
+    __m256d v_rot1 = _mm256_shuffle_pd( v_lo, v_sw, 0x1 );     // [ vj vk vi .. ]
+    __m256d v_rot2 = _mm256_shuffle_pd( v_sw, v.s, 0x4 );      // [ vk vi vj .. ]
 
-    __m256d io = _mm256_mul_pd( _mm256_set1_pd( lane( out, 0 ) ), v.s );     // ii ij ik ir
-    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( lane( out, 1 ) ), v.s );     // ji jj jk jr
-    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( lane( out, 2 ) ), v.s );     // ki kj kk kr
-    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( lane( out, 3 ) ), v.s );     // ri rj rk rr
-    io         = _mm256_permute_pd( io, 0b0101 );                            // ij ii ir ik
-    io         = _mm256_permute2f128_pd( io, io, 0b00000001 );               // ir ik ij ii
-    jo         = _mm256_permute2f128_pd( jo, jo, 0b00000001 );               // jk jr ji jj
-    ko         = _mm256_permute_pd( ko, 0b0101 );                            // kj ki kr kk
-    io         = _mm256_xor_pd( io, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) ); // jk jr -ji -jj
-    jo         = _mm256_xor_pd( jo, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) ); // ir -ik ij -ii
-    ko         = _mm256_xor_pd( ko, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
-    out = _mm256_add_pd( ro, _mm256_add_pd( ko, _mm256_add_pd( jo, io ) ) ); // ro + ko + jo + io
+    // t = r * quat( v, 0 ): vector part t, real part tr broadcast
+    __m256d t    = _mm256_add_pd( _mm256_mul_pd( rr, v.s ), _mm256_mul_pd( r_rot1, v_rot2 ) );
+    t            = _mm256_sub_pd( t, _mm256_mul_pd( r_rot2, v_rot1 ) ); // [ ti tj tk .. ]
+    __m256d p    = _mm256_mul_pd( r.s, v.s );                           // [ rivi rjvj rkvk 0 ]
+    __m256d p_sw = _mm256_permute_pd( p, 0x5 );                         // [ rjvj rivi 0 rkvk ]
+    __m256d s    = _mm256_add_pd( p, p_sw );                            // [ p01 p01 p2 p2 ]
+    __m256d s_sw = _mm256_permute2f128_pd( s, s, 0x01 );                // [ p2 p2 p01 p01 ]
+    __m256d tr   = _mm256_xor_pd( _mm256_add_pd( s, s_sw ), _mm256_set1_pd( -0.0 ) ); // [ tr .. ]
 
-    __m256d io2 = _mm256_mul_pd( _mm256_set1_pd( lane( out, 0 ) ), conjr );      // ii ij ik ir
-    __m256d jo2 = _mm256_mul_pd( _mm256_set1_pd( lane( out, 1 ) ), conjr );      // ji jj jk jr
-    __m256d ko2 = _mm256_mul_pd( _mm256_set1_pd( lane( out, 2 ) ), conjr );      // ki kj kk kr
-    __m256d ro2 = _mm256_mul_pd( _mm256_set1_pd( lane( out, 3 ) ), conjr );      // ri rj rk rr
-    io2         = _mm256_permute_pd( io2, 0b0101 );                              // ij ii ir ik
-    io2         = _mm256_permute2f128_pd( io2, io2, 0b00000001 );                // ir ik ij ii
-    jo2         = _mm256_permute2f128_pd( jo2, jo2, 0b00000001 );                // jk jr ji jj
-    ko2         = _mm256_permute_pd( ko2, 0b0101 );                              // kj ki kr kk
-    io2         = _mm256_xor_pd( io2, _mm256_set_pd( -0.0, 0.0, -0.0, 0.0 ) );   // jk jr -ji -jj
-    jo2         = _mm256_xor_pd( jo2, _mm256_set_pd( -0.0, -0.0, 0.0, 0.0 ) );   // ir -ik ij -ii
-    ko2         = _mm256_xor_pd( ko2, _mm256_set_pd( -0.0, 0.0, 0.0, -0.0 ) );   // -kj ki kr -kk
-    out = _mm256_add_pd( ro2, _mm256_add_pd( ko2, _mm256_add_pd( jo2, io2 ) ) ); // ro + ko + jo + io
-    return vec3( out );
+    // out = t * conj( r ), vector part
+    __m256d t_sw   = _mm256_permute2f128_pd( t, t, 0x01 ); // [ tk .. ti tj ]
+    __m256d t_lo   = _mm256_permute2f128_pd( t, t, 0x00 ); // [ ti tj ti tj ]
+    __m256d t_rot1 = _mm256_shuffle_pd( t_lo, t_sw, 0x1 ); // [ tj tk ti .. ]
+    __m256d t_rot2 = _mm256_shuffle_pd( t_sw, t, 0x4 );    // [ tk ti tj .. ]
+    __m256d out    = _mm256_sub_pd( _mm256_mul_pd( rr, t ), _mm256_mul_pd( tr, r.s ) );
+    out            = _mm256_sub_pd( out, _mm256_mul_pd( t_rot1, r_rot2 ) );
+    out            = _mm256_add_pd( out, _mm256_mul_pd( t_rot2, r_rot1 ) );
+    vec3 res;
+    res.s = _mm256_blend_pd( out, _mm256_setzero_pd(), 0x8 ); // w = 0
+    return res;
   }
   inline quat sgn( const quat &a ) {
     return quat( _mm256_or_pd( _mm256_and_pd( a.s, quat_signbits ), quat_onebits ) );
