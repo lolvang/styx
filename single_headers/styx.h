@@ -151,15 +151,20 @@ namespace styx {
   }
 #endif
 
+#if defined( VECMATH_HAS_SSE2 )
+  // Lane 0: ( ( p0 + p1 ) + p2 ) + p3 of lo = [ p0 p1 ], hi = [ p2 p3 ], the scalar version's
+  // order, so dot, len and norm of vec4 and quat are bit for bit the scalar ones.
+  inline __m128d sum4_sd( const __m128d &lo, const __m128d &hi ) {
+    __m128d s = _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ); // [ p0+p1 .. ]
+    s         = _mm_add_sd( s, hi );                         // [ ( p0+p1 )+p2 .. ]
+    return _mm_add_sd( s, _mm_unpackhi_pd( hi, hi ) );       // [ ( ( p0+p1 )+p2 )+p3 .. ]
+  }
+#endif
+
 #if defined( VECMATH_HAS_AVX )
-  // Lane 0: ( ( p0 + p1 ) + p2 ) + p3, the scalar version's order, so dot, len and norm of vec4
-  // and quat are bit for bit the scalar ones. Added on the 128-bit halves.
+  // sum4_sd on the 128-bit halves of p.
   inline __m128d sum4_sd( const __m256d &p ) {
-    __m128d lo = _mm256_castpd256_pd128( p );                 // [ p0 p1 ]
-    __m128d hi = _mm256_extractf128_pd( p, 1 );               // [ p2 p3 ]
-    __m128d s  = _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ); // [ p0+p1 .. ]
-    s          = _mm_add_sd( s, hi );                         // [ ( p0+p1 )+p2 .. ]
-    return _mm_add_sd( s, _mm_unpackhi_pd( hi, hi ) );        // [ ( ( p0+p1 )+p2 )+p3 .. ]
+    return sum4_sd( _mm256_castpd256_pd128( p ), _mm256_extractf128_pd( p, 1 ) );
   }
 #endif
 
@@ -5790,8 +5795,8 @@ namespace styx {
 
 #endif
 
-// Double types: the avx code (with AVX2 branches from v3) from the avx level, else the scalar
-// code.
+// Double types: the avx code (with AVX2 branches from v3) from the avx level; at v1 and v2 the
+// sse code for the vectors and the scalar code for the rest; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 
 // TODO: whole file uses fp64 implementation, implement avx version
@@ -7818,6 +7823,7 @@ namespace styx {
 } // namespace styx
 
 #else
+// Each file is included once: the single header keeps only the first include of a file.
 
 namespace styx {
 
@@ -8880,6 +8886,654 @@ namespace styx {
 
 } // namespace styx
 
+#if defined( VECMATH_HAS_SSE2 )
+
+// vec2 (double) for the levels with SSE2 but without AVX: x and y in the low half,
+// h[0] = [ x y ]; the high half h[1] = [ z w ] stays +0.
+
+namespace styx {
+
+  inline __m128d vec2_signbits() { return _mm_set1_pd( -0.0 ); }
+  inline __m128d vec2_onebits() { return _mm_set1_pd( 1.0 ); }
+
+  // A vec2 with h[0] = xy and z = w = +0.
+  inline vec2 vec2_xy( const __m128d &xy ) {
+    vec2 r;
+    r.h[0] = xy;
+    r.h[1] = _mm_setzero_pd();
+    return r;
+  }
+
+  inline vec2::vec2( fp64 x, fp64 y ) {
+    h[0] = _mm_setr_pd( x, y );
+    h[1] = _mm_setzero_pd();
+  }
+  inline vec2::vec2( fp64 v ) {
+    h[0] = _mm_set1_pd( v );
+    h[1] = _mm_setzero_pd();
+  }
+  inline vec2::vec2( const __m128 &d ) {
+    h[0] = _mm_cvtps_pd( d );
+    h[1] = _mm_setzero_pd();
+  }
+  inline vec2::vec2( const vec_union &d ) {
+    h[0] = d.h[0];
+    h[1] = _mm_setzero_pd();
+  }
+
+  inline vec2 &vec2::operator=( const vec2 &o ) {
+    h[0] = o.h[0];
+    h[1] = o.h[1];
+    return *this;
+  }
+  inline vec2 &vec2::operator=( const __m128 &o ) {
+    h[0] = _mm_cvtps_pd( o );
+    h[1] = _mm_setzero_pd();
+    return *this;
+  }
+  inline vec2 &vec2::operator+=( const vec2 &o ) {
+    h[0] = _mm_add_pd( h[0], o.h[0] );
+    return *this;
+  }
+  inline vec2 &vec2::operator+=( const fp64 v ) {
+    h[0] = _mm_add_pd( h[0], _mm_set1_pd( v ) );
+    return *this;
+  }
+  inline vec2 &vec2::operator-=( const vec2 &o ) {
+    h[0] = _mm_sub_pd( h[0], o.h[0] );
+    return *this;
+  }
+  inline vec2 &vec2::operator-=( const fp64 v ) {
+    h[0] = _mm_sub_pd( h[0], _mm_set1_pd( v ) );
+    return *this;
+  }
+  inline vec2 &vec2::operator*=( const vec2 &o ) {
+    h[0] = _mm_mul_pd( h[0], o.h[0] );
+    return *this;
+  }
+  inline vec2 &vec2::operator*=( fp64 o ) {
+    h[0] = _mm_mul_pd( h[0], _mm_set1_pd( o ) );
+    return *this;
+  }
+  inline vec2 &vec2::operator/=( const vec2 &o ) {
+    h[0] = _mm_div_pd( h[0], o.h[0] );
+    return *this;
+  }
+  inline vec2 &vec2::operator/=( fp64 o ) {
+    h[0] = _mm_div_pd( h[0], _mm_set1_pd( o ) );
+    return *this;
+  }
+
+  inline __m128    vec2::to128() const { return _mm_cvtpd_ps( h[0] ); }
+  inline vec_union vec2::to256d() const { return *this; }
+
+  inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
+
+  inline bool operator==( const vec2 &a, const vec2 &b ) {
+    return _mm_movemask_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ) ) == 0;
+  }
+
+  inline bool operator!=( const vec2 &a, const vec2 &b ) {
+    return _mm_movemask_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ) ) != 0;
+  }
+
+  inline bool close( const vec2 &a, const vec2 &b ) {
+    return close( a.x, b.x ) && close( a.y, b.y );
+  }
+
+  inline vec2 operator-( const vec2 &v ) {
+    return vec2_xy( _mm_xor_pd( v.h[0], vec2_signbits() ) );
+  }
+
+  inline vec2 operator+( const vec2 &a, const vec2 &b ) {
+    return vec2_xy( _mm_add_pd( a.h[0], b.h[0] ) );
+  }
+  inline vec2 operator+( const vec2 &v, const fp64 s ) {
+    return vec2_xy( _mm_add_pd( v.h[0], _mm_set1_pd( s ) ) );
+  }
+  inline vec2 operator+( const fp64 s, const vec2 &v ) {
+    return vec2_xy( _mm_add_pd( _mm_set1_pd( s ), v.h[0] ) );
+  }
+
+  inline vec2 operator-( const vec2 &a, const vec2 &b ) {
+    return vec2_xy( _mm_sub_pd( a.h[0], b.h[0] ) );
+  }
+  inline vec2 operator-( const vec2 &v, const fp64 s ) {
+    return vec2_xy( _mm_sub_pd( v.h[0], _mm_set1_pd( s ) ) );
+  }
+  inline vec2 operator-( const fp64 s, const vec2 &v ) {
+    return vec2_xy( _mm_sub_pd( _mm_set1_pd( s ), v.h[0] ) );
+  }
+
+  inline vec2 operator*( const vec2 &a, const vec2 &b ) {
+    return vec2_xy( _mm_mul_pd( a.h[0], b.h[0] ) );
+  }
+  inline vec2 operator*( const vec2 &v, const fp64 s ) {
+    return vec2_xy( _mm_mul_pd( v.h[0], _mm_set1_pd( s ) ) );
+  }
+  inline vec2 operator*( const fp64 s, const vec2 &v ) {
+    return vec2_xy( _mm_mul_pd( _mm_set1_pd( s ), v.h[0] ) );
+  }
+
+  inline vec2 operator/( const vec2 &a, const vec2 &b ) {
+    return vec2_xy( _mm_div_pd( a.h[0], b.h[0] ) );
+  }
+  inline vec2 operator/( const vec2 &v, const fp64 s ) {
+    return vec2_xy( _mm_div_pd( v.h[0], _mm_set1_pd( s ) ) );
+  }
+  inline vec2 operator/( const fp64 s, const vec2 &v ) {
+    return vec2_xy( _mm_div_pd( _mm_set1_pd( s ), v.h[0] ) );
+  }
+
+  // Lane 0: p0 + p1 of p = [ p0 p1 ], the scalar version's sum.
+  inline __m128d vec2_sum_sd( const __m128d &p ) {
+    return _mm_add_sd( p, _mm_unpackhi_pd( p, p ) );
+  }
+
+  inline fp64 dot( const vec2 &a, const vec2 &b ) {
+    return _mm_cvtsd_f64( vec2_sum_sd( _mm_mul_pd( a.h[0], b.h[0] ) ) );
+  }
+
+  inline fp64 len( const vec2 &a ) {
+    __m128d s = vec2_sum_sd( _mm_mul_pd( a.h[0], a.h[0] ) );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
+  }
+
+  inline fp64 len_sqr( const vec2 &a ) { return dot( a, a ); }
+
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
+  inline vec2 norm( const vec2 &a ) {
+    __m128d s = vec2_sum_sd( _mm_mul_pd( a.h[0], a.h[0] ) );
+    s         = _mm_sqrt_sd( s, s );
+    return vec2_xy( _mm_div_pd( a.h[0], _mm_unpacklo_pd( s, s ) ) );
+  }
+  inline vec2 clamp( const vec2 &a, const vec2 &min, const vec2 &max ) {
+    return vec2_xy( _mm_min_pd( _mm_max_pd( min.h[0], a.h[0] ), max.h[0] ) );
+  }
+  inline vec2 emin( const vec2 &a, const vec2 &b ) {
+    return vec2_xy( _mm_min_pd( a.h[0], b.h[0] ) );
+  }
+  inline vec2 emax( const vec2 &a, const vec2 &b ) {
+    return vec2_xy( _mm_max_pd( a.h[0], b.h[0] ) );
+  }
+  // ( -y, x ) and ( y, -x ): swap the lanes, then flip the sign of one.
+  inline vec2 rot_90( const vec2 &a ) {
+    __m128d yx = _mm_shuffle_pd( a.h[0], a.h[0], 1 );
+    return vec2_xy( _mm_xor_pd( yx, _mm_setr_pd( -0.0, 0.0 ) ) );
+  }
+  inline vec2 rot_n90( const vec2 &a ) {
+    __m128d yx = _mm_shuffle_pd( a.h[0], a.h[0], 1 );
+    return vec2_xy( _mm_xor_pd( yx, _mm_setr_pd( 0.0, -0.0 ) ) );
+  }
+  inline vec2 sgn( const vec2 &a ) {
+    return vec2_xy( _mm_or_pd( _mm_and_pd( a.h[0], vec2_signbits() ), vec2_onebits() ) );
+  }
+
+} // namespace styx
+
+// vec3 (double) for the levels with SSE2 but without AVX: h[0] = [ x y ], h[1] = [ z w ] with w
+// +0. Operations whose w lane could become something else (-0, NaN) put +0 back with vec3_zw.
+
+namespace styx {
+
+  inline __m128d vec3_signbits() { return _mm_set1_pd( -0.0 ); }
+  inline __m128d vec3_onebits() { return _mm_set1_pd( 1.0 ); }
+
+  // [ v0 +0 ]: the high half of a vec3 from lane 0 of v.
+  inline __m128d vec3_zw( const __m128d &v ) { return _mm_move_sd( _mm_setzero_pd(), v ); }
+
+  inline vec3 vec3_halves( const __m128d &xy, const __m128d &zw ) {
+    vec3 r;
+    r.h[0] = xy;
+    r.h[1] = zw;
+    return r;
+  }
+
+  inline vec3::vec3( fp64 x, fp64 y, fp64 z ) {
+    h[0] = _mm_setr_pd( x, y );
+    h[1] = _mm_setr_pd( z, 0 );
+  }
+  inline vec3::vec3( fp64 v ) {
+    h[0] = _mm_set1_pd( v );
+    h[1] = vec3_zw( h[0] );
+  }
+  inline vec3::vec3( const __m128 &d ) {
+    h[0] = _mm_cvtps_pd( d );
+    h[1] = vec3_zw( _mm_cvtps_pd( _mm_movehl_ps( d, d ) ) );
+  }
+  inline vec3::vec3( const vec_union &d ) {
+    h[0] = d.h[0];
+    h[1] = vec3_zw( d.h[1] );
+  }
+
+  inline vec3 &vec3::operator=( const vec3 &o ) {
+    h[0] = o.h[0];
+    h[1] = o.h[1];
+    return *this;
+  }
+  inline vec3 &vec3::operator=( const __m128 &o ) {
+    h[0] = _mm_cvtps_pd( o );
+    h[1] = vec3_zw( _mm_cvtps_pd( _mm_movehl_ps( o, o ) ) );
+    return *this;
+  }
+  inline vec3 &vec3::operator+=( const vec3 &o ) {
+    h[0] = _mm_add_pd( h[0], o.h[0] );
+    h[1] = _mm_add_sd( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec3 &vec3::operator+=( const fp64 v ) {
+    __m128d vv = _mm_set1_pd( v );
+    h[0]       = _mm_add_pd( h[0], vv );
+    h[1]       = _mm_add_sd( h[1], vv );
+    return *this;
+  }
+  inline vec3 &vec3::operator-=( const vec3 &o ) {
+    h[0] = _mm_sub_pd( h[0], o.h[0] );
+    h[1] = _mm_sub_sd( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec3 &vec3::operator-=( const fp64 v ) {
+    __m128d vv = _mm_set1_pd( v );
+    h[0]       = _mm_sub_pd( h[0], vv );
+    h[1]       = _mm_sub_sd( h[1], vv );
+    return *this;
+  }
+  inline vec3 &vec3::operator*=( const vec3 &o ) {
+    h[0] = _mm_mul_pd( h[0], o.h[0] );
+    h[1] = _mm_mul_sd( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec3 &vec3::operator*=( fp64 o ) {
+    __m128d oo = _mm_set1_pd( o );
+    h[0]       = _mm_mul_pd( h[0], oo );
+    h[1]       = _mm_mul_sd( h[1], oo );
+    return *this;
+  }
+  inline vec3 &vec3::operator/=( const vec3 &o ) {
+    h[0] = _mm_div_pd( h[0], o.h[0] );
+    h[1] = _mm_div_sd( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec3 &vec3::operator/=( fp64 o ) {
+    __m128d oo = _mm_set1_pd( o );
+    h[0]       = _mm_div_pd( h[0], oo );
+    h[1]       = _mm_div_sd( h[1], oo );
+    return *this;
+  }
+
+  inline __m128 vec3::to128() const {
+    return _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) );
+  }
+  inline vec_union vec3::to256d() const { return *this; }
+
+  inline fp64 vec3::operator()( uint32 n ) { return a[n]; }
+
+  inline bool operator==( const vec3 &a, const vec3 &b ) {
+    __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_sd( a.h[1], b.h[1] ) );
+    return _mm_movemask_pd( t ) == 0;
+  }
+
+  inline bool operator!=( const vec3 &a, const vec3 &b ) {
+    __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_sd( a.h[1], b.h[1] ) );
+    return _mm_movemask_pd( t ) != 0;
+  }
+
+  inline bool close( const vec3 &a, const vec3 &b ) {
+    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
+  }
+
+  inline vec3 operator-( const vec3 &v ) {
+    return vec3_halves(
+      _mm_xor_pd( v.h[0], vec3_signbits() ), vec3_zw( _mm_xor_pd( v.h[1], vec3_signbits() ) )
+    );
+  }
+
+  // The _sd forms on the high half leave w as it is (+0) in the first operand; where the scalar
+  // comes first, vec3_zw puts +0 in w.
+  inline vec3 operator+( const vec3 &a, const vec3 &b ) {
+    return vec3_halves( _mm_add_pd( a.h[0], b.h[0] ), _mm_add_sd( a.h[1], b.h[1] ) );
+  }
+  inline vec3 operator+( const vec3 &v, const fp64 s ) {
+    __m128d ss = _mm_set1_pd( s );
+    return vec3_halves( _mm_add_pd( v.h[0], ss ), _mm_add_sd( v.h[1], ss ) );
+  }
+  inline vec3 operator+( const fp64 s, const vec3 &v ) {
+    __m128d ss = _mm_set1_pd( s );
+    return vec3_halves( _mm_add_pd( ss, v.h[0] ), vec3_zw( _mm_add_sd( ss, v.h[1] ) ) );
+  }
+
+  inline vec3 operator-( const vec3 &a, const vec3 &b ) {
+    return vec3_halves( _mm_sub_pd( a.h[0], b.h[0] ), _mm_sub_sd( a.h[1], b.h[1] ) );
+  }
+  inline vec3 operator-( const vec3 &v, const fp64 s ) {
+    __m128d ss = _mm_set1_pd( s );
+    return vec3_halves( _mm_sub_pd( v.h[0], ss ), _mm_sub_sd( v.h[1], ss ) );
+  }
+  inline vec3 operator-( const fp64 s, const vec3 &v ) {
+    __m128d ss = _mm_set1_pd( s );
+    return vec3_halves( _mm_sub_pd( ss, v.h[0] ), vec3_zw( _mm_sub_sd( ss, v.h[1] ) ) );
+  }
+
+  inline vec3 operator*( const vec3 &a, const vec3 &b ) {
+    return vec3_halves( _mm_mul_pd( a.h[0], b.h[0] ), _mm_mul_sd( a.h[1], b.h[1] ) );
+  }
+  inline vec3 operator*( const vec3 &v, const fp64 s ) {
+    __m128d ss = _mm_set1_pd( s );
+    return vec3_halves( _mm_mul_pd( v.h[0], ss ), _mm_mul_sd( v.h[1], ss ) );
+  }
+  inline vec3 operator*( const fp64 s, const vec3 &v ) {
+    __m128d ss = _mm_set1_pd( s );
+    return vec3_halves( _mm_mul_pd( ss, v.h[0] ), vec3_zw( _mm_mul_sd( ss, v.h[1] ) ) );
+  }
+
+  inline vec3 operator/( const vec3 &a, const vec3 &b ) {
+    return vec3_halves( _mm_div_pd( a.h[0], b.h[0] ), _mm_div_sd( a.h[1], b.h[1] ) );
+  }
+  inline vec3 operator/( const vec3 &v, const fp64 s ) {
+    __m128d ss = _mm_set1_pd( s );
+    return vec3_halves( _mm_div_pd( v.h[0], ss ), _mm_div_sd( v.h[1], ss ) );
+  }
+  inline vec3 operator/( const fp64 s, const vec3 &v ) {
+    __m128d ss = _mm_set1_pd( s );
+    return vec3_halves( _mm_div_pd( ss, v.h[0] ), vec3_zw( _mm_div_sd( ss, v.h[1] ) ) );
+  }
+
+  // Lane 0: ( p0 + p1 ) + p2 of lo = [ p0 p1 ], hi = [ p2 .. ], the scalar version's order.
+  inline __m128d vec3_sum_sd( const __m128d &lo, const __m128d &hi ) {
+    return _mm_add_sd( _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ), hi );
+  }
+
+  inline fp64 dot( const vec3 &a, const vec3 &b ) {
+    return _mm_cvtsd_f64(
+      vec3_sum_sd( _mm_mul_pd( a.h[0], b.h[0] ), _mm_mul_sd( a.h[1], b.h[1] ) )
+    );
+  }
+
+  // The scalar formula: clang builds it with two shuffles, reading [ y z ] with one unaligned load,
+  // and ran it in 0.46 ns at v1 against 0.64 for the best SSE version (MSVC: 0.64 against 0.60).
+  inline vec3 cross( const vec3 &a, const vec3 &b ) {
+    vec3 r;
+    r.x = a.y * b.z - a.z * b.y;
+    r.y = a.z * b.x - a.x * b.z;
+    r.z = a.x * b.y - a.y * b.x;
+    r.w = 0;
+    return r;
+  }
+
+  inline fp64 len( const vec3 &a ) {
+    __m128d s = vec3_sum_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_sd( a.h[1], a.h[1] ) );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
+  }
+
+  inline fp64 len_sqr( const vec3 &a ) { return dot( a, a ); }
+
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
+  inline vec3 norm( const vec3 &a ) {
+    __m128d s = vec3_sum_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_sd( a.h[1], a.h[1] ) );
+    s         = _mm_sqrt_sd( s, s );
+    return vec3_halves( _mm_div_pd( a.h[0], _mm_unpacklo_pd( s, s ) ), _mm_div_sd( a.h[1], s ) );
+  }
+  inline vec3 clamp( const vec3 &a, const vec3 &min, const vec3 &max ) {
+    return vec3_halves(
+      _mm_min_pd( _mm_max_pd( min.h[0], a.h[0] ), max.h[0] ),
+      _mm_min_sd( _mm_max_sd( min.h[1], a.h[1] ), max.h[1] )
+    );
+  }
+  inline vec3 emin( const vec3 &a, const vec3 &b ) {
+    return vec3_halves( _mm_min_pd( a.h[0], b.h[0] ), _mm_min_sd( a.h[1], b.h[1] ) );
+  }
+  inline vec3 emax( const vec3 &a, const vec3 &b ) {
+    return vec3_halves( _mm_max_pd( a.h[0], b.h[0] ), _mm_max_sd( a.h[1], b.h[1] ) );
+  }
+  inline vec3 sgn( const vec3 &a ) {
+    return vec3_halves(
+      _mm_or_pd( _mm_and_pd( a.h[0], vec3_signbits() ), vec3_onebits() ),
+      vec3_zw( _mm_or_pd( _mm_and_pd( a.h[1], vec3_signbits() ), vec3_onebits() ) )
+    );
+  }
+
+} // namespace styx
+
+// vec4 (double) for the levels with SSE2 but without AVX: each operation on the two 128-bit
+// halves, h[0] = [ x y ] and h[1] = [ z w ].
+
+namespace styx {
+
+  inline __m128d vec4_signbits() { return _mm_set1_pd( -0.0 ); }
+  inline __m128d vec4_onebits() { return _mm_set1_pd( 1.0 ); }
+
+  inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) {
+    h[0] = _mm_setr_pd( x, y );
+    h[1] = _mm_setr_pd( z, w );
+  }
+  inline vec4::vec4( fp64 v ) {
+    h[0] = _mm_set1_pd( v );
+    h[1] = h[0];
+  }
+  inline vec4::vec4( const __m128 &d ) {
+    h[0] = _mm_cvtps_pd( d );
+    h[1] = _mm_cvtps_pd( _mm_movehl_ps( d, d ) );
+  }
+  inline vec4::vec4( const vec_union &d ) {
+    h[0] = d.h[0];
+    h[1] = d.h[1];
+  }
+
+  inline vec4 &vec4::operator=( const vec4 &o ) {
+    h[0] = o.h[0];
+    h[1] = o.h[1];
+    return *this;
+  }
+  inline vec4 &vec4::operator=( const __m128 &o ) {
+    h[0] = _mm_cvtps_pd( o );
+    h[1] = _mm_cvtps_pd( _mm_movehl_ps( o, o ) );
+    return *this;
+  }
+  inline vec4 &vec4::operator+=( const vec4 &o ) {
+    h[0] = _mm_add_pd( h[0], o.h[0] );
+    h[1] = _mm_add_pd( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec4 &vec4::operator+=( const fp64 v ) {
+    __m128d vv = _mm_set1_pd( v );
+    h[0]       = _mm_add_pd( h[0], vv );
+    h[1]       = _mm_add_pd( h[1], vv );
+    return *this;
+  }
+  inline vec4 &vec4::operator-=( const vec4 &o ) {
+    h[0] = _mm_sub_pd( h[0], o.h[0] );
+    h[1] = _mm_sub_pd( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec4 &vec4::operator-=( const fp64 v ) {
+    __m128d vv = _mm_set1_pd( v );
+    h[0]       = _mm_sub_pd( h[0], vv );
+    h[1]       = _mm_sub_pd( h[1], vv );
+    return *this;
+  }
+  inline vec4 &vec4::operator*=( const vec4 &o ) {
+    h[0] = _mm_mul_pd( h[0], o.h[0] );
+    h[1] = _mm_mul_pd( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec4 &vec4::operator*=( fp64 o ) {
+    __m128d oo = _mm_set1_pd( o );
+    h[0]       = _mm_mul_pd( h[0], oo );
+    h[1]       = _mm_mul_pd( h[1], oo );
+    return *this;
+  }
+  inline vec4 &vec4::operator/=( const vec4 &o ) {
+    h[0] = _mm_div_pd( h[0], o.h[0] );
+    h[1] = _mm_div_pd( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec4 &vec4::operator/=( fp64 o ) {
+    __m128d oo = _mm_set1_pd( o );
+    h[0]       = _mm_div_pd( h[0], oo );
+    h[1]       = _mm_div_pd( h[1], oo );
+    return *this;
+  }
+
+  inline __m128 vec4::to128() const {
+    return _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) );
+  }
+  inline vec_union vec4::to256d() const { return *this; }
+
+  inline fp64 vec4::operator()( uint32 n ) { return a[n]; }
+
+  inline bool operator==( const vec4 &a, const vec4 &b ) {
+    __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_pd( a.h[1], b.h[1] ) );
+    return _mm_movemask_pd( t ) == 0;
+  }
+
+  inline bool operator!=( const vec4 &a, const vec4 &b ) {
+    __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_pd( a.h[1], b.h[1] ) );
+    return _mm_movemask_pd( t ) != 0;
+  }
+
+  inline bool close( const vec4 &a, const vec4 &b ) {
+    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
+  }
+
+  inline vec4 operator-( const vec4 &v ) {
+    vec4 r;
+    r.h[0] = _mm_xor_pd( v.h[0], vec4_signbits() );
+    r.h[1] = _mm_xor_pd( v.h[1], vec4_signbits() );
+    return r;
+  }
+
+  inline vec4 operator+( const vec4 &a, const vec4 &b ) {
+    vec4 r;
+    r.h[0] = _mm_add_pd( a.h[0], b.h[0] );
+    r.h[1] = _mm_add_pd( a.h[1], b.h[1] );
+    return r;
+  }
+  inline vec4 operator+( const vec4 &v, const fp64 s ) {
+    __m128d ss = _mm_set1_pd( s );
+    vec4    r;
+    r.h[0] = _mm_add_pd( v.h[0], ss );
+    r.h[1] = _mm_add_pd( v.h[1], ss );
+    return r;
+  }
+  inline vec4 operator+( const fp64 s, const vec4 &v ) {
+    __m128d ss = _mm_set1_pd( s );
+    vec4    r;
+    r.h[0] = _mm_add_pd( ss, v.h[0] );
+    r.h[1] = _mm_add_pd( ss, v.h[1] );
+    return r;
+  }
+
+  inline vec4 operator-( const vec4 &a, const vec4 &b ) {
+    vec4 r;
+    r.h[0] = _mm_sub_pd( a.h[0], b.h[0] );
+    r.h[1] = _mm_sub_pd( a.h[1], b.h[1] );
+    return r;
+  }
+  inline vec4 operator-( const vec4 &v, const fp64 s ) {
+    __m128d ss = _mm_set1_pd( s );
+    vec4    r;
+    r.h[0] = _mm_sub_pd( v.h[0], ss );
+    r.h[1] = _mm_sub_pd( v.h[1], ss );
+    return r;
+  }
+  inline vec4 operator-( const fp64 s, const vec4 &v ) {
+    __m128d ss = _mm_set1_pd( s );
+    vec4    r;
+    r.h[0] = _mm_sub_pd( ss, v.h[0] );
+    r.h[1] = _mm_sub_pd( ss, v.h[1] );
+    return r;
+  }
+
+  inline vec4 operator*( const vec4 &a, const vec4 &b ) {
+    vec4 r;
+    r.h[0] = _mm_mul_pd( a.h[0], b.h[0] );
+    r.h[1] = _mm_mul_pd( a.h[1], b.h[1] );
+    return r;
+  }
+  inline vec4 operator*( const vec4 &v, const fp64 s ) {
+    __m128d ss = _mm_set1_pd( s );
+    vec4    r;
+    r.h[0] = _mm_mul_pd( v.h[0], ss );
+    r.h[1] = _mm_mul_pd( v.h[1], ss );
+    return r;
+  }
+  inline vec4 operator*( const fp64 s, const vec4 &v ) {
+    __m128d ss = _mm_set1_pd( s );
+    vec4    r;
+    r.h[0] = _mm_mul_pd( ss, v.h[0] );
+    r.h[1] = _mm_mul_pd( ss, v.h[1] );
+    return r;
+  }
+
+  inline vec4 operator/( const vec4 &a, const vec4 &b ) {
+    vec4 r;
+    r.h[0] = _mm_div_pd( a.h[0], b.h[0] );
+    r.h[1] = _mm_div_pd( a.h[1], b.h[1] );
+    return r;
+  }
+  inline vec4 operator/( const vec4 &v, const fp64 s ) {
+    __m128d ss = _mm_set1_pd( s );
+    vec4    r;
+    r.h[0] = _mm_div_pd( v.h[0], ss );
+    r.h[1] = _mm_div_pd( v.h[1], ss );
+    return r;
+  }
+  inline vec4 operator/( const fp64 s, const vec4 &v ) {
+    __m128d ss = _mm_set1_pd( s );
+    vec4    r;
+    r.h[0] = _mm_div_pd( ss, v.h[0] );
+    r.h[1] = _mm_div_pd( ss, v.h[1] );
+    return r;
+  }
+
+  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
+  // bit the scalar ones.
+  inline fp64 dot( const vec4 &a, const vec4 &b ) {
+    return _mm_cvtsd_f64( sum4_sd( _mm_mul_pd( a.h[0], b.h[0] ), _mm_mul_pd( a.h[1], b.h[1] ) ) );
+  }
+  inline fp64 len( const vec4 &a ) {
+    __m128d s = sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
+  }
+  inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
+  inline vec4 norm( const vec4 &a ) {
+    __m128d s = sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
+    s         = _mm_sqrt_sd( s, s );
+    __m128d l = _mm_unpacklo_pd( s, s ); // [ l l ]
+    vec4    r;
+    r.h[0] = _mm_div_pd( a.h[0], l );
+    r.h[1] = _mm_div_pd( a.h[1], l );
+    return r;
+  }
+  inline vec4 clamp( const vec4 &a, const vec4 &min, const vec4 &max ) {
+    vec4 r;
+    r.h[0] = _mm_min_pd( _mm_max_pd( min.h[0], a.h[0] ), max.h[0] );
+    r.h[1] = _mm_min_pd( _mm_max_pd( min.h[1], a.h[1] ), max.h[1] );
+    return r;
+  }
+  inline vec4 emin( const vec4 &a, const vec4 &b ) {
+    vec4 r;
+    r.h[0] = _mm_min_pd( a.h[0], b.h[0] );
+    r.h[1] = _mm_min_pd( a.h[1], b.h[1] );
+    return r;
+  }
+  inline vec4 emax( const vec4 &a, const vec4 &b ) {
+    vec4 r;
+    r.h[0] = _mm_max_pd( a.h[0], b.h[0] );
+    r.h[1] = _mm_max_pd( a.h[1], b.h[1] );
+    return r;
+  }
+  inline vec4 sgn( const vec4 &a ) {
+    vec4 r;
+    r.h[0] = _mm_or_pd( _mm_and_pd( a.h[0], vec4_signbits() ), vec4_onebits() );
+    r.h[1] = _mm_or_pd( _mm_and_pd( a.h[1], vec4_signbits() ), vec4_onebits() );
+    return r;
+  }
+} // namespace styx
+
+#else
+
 #include <math.h>
 
 #ifndef max_define
@@ -9721,6 +10375,7 @@ namespace styx {
 
 } // namespace styx
 
+#endif
 #endif
 
 // Explicit conversions shared by every SIMD path:

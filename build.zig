@@ -371,6 +371,17 @@ pub fn build(b: *std.Build) void {
     run.has_side_effects = true;
     mat4f_avx_step.dependOn(&run.step);
   }
+  // zig build double-sse-exact: the double vec2, vec3 and vec4 operations against the scalar
+  // formulas, bit for bit, at v2, v1 and the scalar level (explorations/double_sse).
+  const double_sse_step = b.step("double-sse-exact", "double vector operations against the scalar formulas in explorations/double_sse");
+  for ([_]Level{ .v2, .v1, .scalar }) |l| {
+    if (!cpuHasLevel(b.graph.host.result.cpu, l)) {
+      continue;
+    }
+    const run = b.addRunArtifact(addProgram(b, b.fmt("double-sse-exact-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/double_sse/exact.cpp", &.{levelMacro(l)}));
+    run.has_side_effects = true;
+    double_sse_step.dependOn(&run.step);
+  }
   const mat4f_avx_speed_step = b.step("mat4f-avx-speed", "mat4f a * b on scalar, sse4 and zmm code timed in explorations/mat4f_avx");
   if (cpuHasLevel(b.graph.host.result.cpu, .v4)) {
     const mat4f_avx_speed = b.addRunArtifact(addProgram(b, "mat4f-avx-speed", benchTarget(b, target, "x86_64_v4"), "explorations/mat4f_avx/speed.cpp", &.{}));

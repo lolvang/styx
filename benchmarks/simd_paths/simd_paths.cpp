@@ -50,6 +50,8 @@
 #define DOUBLE_PATH "avx2"
 #elif defined( VECMATH_HAS_AVX )
 #define DOUBLE_PATH "avx"
+#elif defined( VECMATH_HAS_SSE2 )
+#define DOUBLE_PATH "sse2"
 #else
 #define DOUBLE_PATH "double"
 #endif

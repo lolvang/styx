@@ -151,15 +151,20 @@ namespace styx {
   }
 #endif
 
+#if defined( VECMATH_HAS_SSE2 )
+  // Lane 0: ( ( p0 + p1 ) + p2 ) + p3 of lo = [ p0 p1 ], hi = [ p2 p3 ], the scalar version's
+  // order, so dot, len and norm of vec4 and quat are bit for bit the scalar ones.
+  inline __m128d sum4_sd( const __m128d &lo, const __m128d &hi ) {
+    __m128d s = _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ); // [ p0+p1 .. ]
+    s         = _mm_add_sd( s, hi );                         // [ ( p0+p1 )+p2 .. ]
+    return _mm_add_sd( s, _mm_unpackhi_pd( hi, hi ) );       // [ ( ( p0+p1 )+p2 )+p3 .. ]
+  }
+#endif
+
 #if defined( VECMATH_HAS_AVX )
-  // Lane 0: ( ( p0 + p1 ) + p2 ) + p3, the scalar version's order, so dot, len and norm of vec4
-  // and quat are bit for bit the scalar ones. Added on the 128-bit halves.
+  // sum4_sd on the 128-bit halves of p.
   inline __m128d sum4_sd( const __m256d &p ) {
-    __m128d lo = _mm256_castpd256_pd128( p );                 // [ p0 p1 ]
-    __m128d hi = _mm256_extractf128_pd( p, 1 );               // [ p2 p3 ]
-    __m128d s  = _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ); // [ p0+p1 .. ]
-    s          = _mm_add_sd( s, hi );                         // [ ( p0+p1 )+p2 .. ]
-    return _mm_add_sd( s, _mm_unpackhi_pd( hi, hi ) );        // [ ( ( p0+p1 )+p2 )+p3 .. ]
+    return sum4_sd( _mm256_castpd256_pd128( p ), _mm256_extractf128_pd( p, 1 ) );
   }
 #endif
 
@@ -334,8 +339,8 @@ namespace styx {
 #include "float/vec4_float.inl"
 #endif
 
-// Double types: the avx code (with AVX2 branches from v3) from the avx level, else the scalar
-// code.
+// Double types: the avx code (with AVX2 branches from v3) from the avx level; at v1 and v2 the
+// sse code for the vectors and the scalar code for the rest; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 #include "avx/mat2_avx.inl"
 #include "avx/mat3_avx.inl"
@@ -345,13 +350,20 @@ namespace styx {
 #include "avx/vec3_avx.inl"
 #include "avx/vec4_avx.inl"
 #else
+// Each file is included once: the single header keeps only the first include of a file.
 #include "double/mat2_double.inl"
 #include "double/mat3_double.inl"
 #include "double/mat4_double.inl"
 #include "double/quat_double.inl"
+#if defined( VECMATH_HAS_SSE2 )
+#include "sse/vec2_sse.inl"
+#include "sse/vec3_sse.inl"
+#include "sse/vec4_sse.inl"
+#else
 #include "double/vec2_double.inl"
 #include "double/vec3_double.inl"
 #include "double/vec4_double.inl"
+#endif
 #endif
 
 #include "conversions.inl"

@@ -10,8 +10,8 @@
 // For each precision and mode it prints one row per operation and two columns per level: the
 // time of the level's code, and its speedup over the scalar code of its pair (scalar time / level
 // time). A speedup near 1 means the hand-written SIMD gains nothing over what the compiler makes
-// of the scalar code with the same instructions. Levels whose code for a precision is the scalar
-// code (the double types below avx) have no columns for that precision.
+// of the scalar code with the same instructions. A level whose code for a precision is the scalar
+// code has no columns for that precision.
 #include <cstdio>
 #include <cstring>
 #include <map>

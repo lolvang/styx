@@ -195,6 +195,8 @@ int __cdecl main( int argc, char* argv[] ) {
 #endif
 #if defined( VECMATH_HAS_AVX )
   const char* double_code = "avx";
+#elif defined( VECMATH_HAS_SSE2 )
+  const char* double_code = "sse vectors";
 #else
   const char* double_code = "double";
 #endif
