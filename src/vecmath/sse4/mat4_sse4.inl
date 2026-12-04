@@ -77,17 +77,7 @@ namespace styx {
   }
 
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
-    mat4f ot = transpose( o );
-    mat4f r;
-    for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = _mm_cvtss_f32( _mm_dp_ps( _r[i].s, ot._r[j].s, 0xff ) );
-      }
-    }
-    _r[0].s = r._r[0].s;
-    _r[1].s = r._r[1].s;
-    _r[2].s = r._r[2].s;
-    _r[3].s = r._r[3].s;
+    *this = *this * o;
     return *this;
   }
 
@@ -178,13 +168,23 @@ namespace styx {
     return r;
   }
 
+  // Row i of the result is a[i].x * b[0] + a[i].y * b[1] + a[i].z * b[2] + a[i].w * b[3]: broadcast
+  // each element of a's row and multiply-add whole rows of b. No transpose and no horizontal sums,
+  // and the sums are added in the same order as the scalar version.
+  // Lanes below: row i of a is [ a0 a1 a2 a3 ], row k of b is b[k].
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
-    mat4f bt = transpose( b );
     mat4f r;
     for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = _mm_cvtss_f32( _mm_dp_ps( a._r[i].s, bt._r[j].s, 0xff ) );
-      }
+      __m128 row = a._r[i].s;                                             // [ a0 a1 a2 a3 ]
+      __m128 x   = _mm_shuffle_ps( row, row, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ a0 a0 a0 a0 ]
+      __m128 y   = _mm_shuffle_ps( row, row, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ a1 a1 a1 a1 ]
+      __m128 z   = _mm_shuffle_ps( row, row, _MM_SHUFFLE( 2, 2, 2, 2 ) ); // [ a2 a2 a2 a2 ]
+      __m128 w   = _mm_shuffle_ps( row, row, _MM_SHUFFLE( 3, 3, 3, 3 ) ); // [ a3 a3 a3 a3 ]
+      __m128 sum = _mm_mul_ps( x, b._r[0].s );                            // a0 * b[0]
+      sum        = _mm_add_ps( sum, _mm_mul_ps( y, b._r[1].s ) );         // + a1 * b[1]
+      sum        = _mm_add_ps( sum, _mm_mul_ps( z, b._r[2].s ) );         // + a2 * b[2]
+      sum        = _mm_add_ps( sum, _mm_mul_ps( w, b._r[3].s ) );         // + a3 * b[3]
+      r._r[i].s  = sum;
     }
     return r;
   }

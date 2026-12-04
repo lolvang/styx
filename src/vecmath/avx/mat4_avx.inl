@@ -70,21 +70,7 @@ namespace styx {
   }
 
   inline mat4 &mat4::operator*=( const mat4 &o ) {
-    mat4 ot = transpose( o );
-    mat4 r;
-    for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        __m256d ab   = _mm256_mul_pd( _r[i].s, ot._r[j].s );   //[A B C D]
-        __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-        ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB
-        t            = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-        r._r[i].a[j] = _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
-      }
-    }
-    _r[0].s = r._r[0].s;
-    _r[1].s = r._r[1].s;
-    _r[2].s = r._r[2].s;
-    _r[3].s = r._r[3].s;
+    *this = *this * o;
     return *this;
   }
 
@@ -181,17 +167,22 @@ namespace styx {
     return r;
   }
 
+  // Row i of the result is a[i].x * b[0] + a[i].y * b[1] + a[i].z * b[2] + a[i].w * b[3]: broadcast
+  // each element of a's row and multiply-add whole rows of b. No transpose and no horizontal sums,
+  // and the sums are added in the same order as the scalar version.
+  // Lanes below: row i of a is [ a0 a1 a2 a3 ], row k of b is b[k].
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
-    mat4 bt = transpose( b );
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        __m256d ab   = _mm256_mul_pd( a._r[i].s, bt._r[j].s ); //[A B C D]
-        __m256d t    = _mm256_permute2f128_pd( ab, ab, 0x21 ); //[C D A B]
-        ab           = _mm256_hadd_pd( ab, t );                // AC BD CA DB
-        t            = _mm256_hadd_pd( ab, ab );               // ACBD ACBD CADB CADB
-        r._r[i].a[j] = _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
-      }
+      __m256d x   = _mm256_broadcast_sd( &a._r[i].a[0] );                // [ a0 a0 a0 a0 ]
+      __m256d y   = _mm256_broadcast_sd( &a._r[i].a[1] );                // [ a1 a1 a1 a1 ]
+      __m256d z   = _mm256_broadcast_sd( &a._r[i].a[2] );                // [ a2 a2 a2 a2 ]
+      __m256d w   = _mm256_broadcast_sd( &a._r[i].a[3] );                // [ a3 a3 a3 a3 ]
+      __m256d sum = _mm256_mul_pd( x, b._r[0].s );                       // a0 * b[0]
+      sum         = _mm256_add_pd( sum, _mm256_mul_pd( y, b._r[1].s ) ); // + a1 * b[1]
+      sum         = _mm256_add_pd( sum, _mm256_mul_pd( z, b._r[2].s ) ); // + a2 * b[2]
+      sum         = _mm256_add_pd( sum, _mm256_mul_pd( w, b._r[3].s ) ); // + a3 * b[3]
+      r._r[i].s   = sum;
     }
     return r;
   }
