@@ -2,8 +2,8 @@
 
 Below the avx level the double types ran the scalar code. Step 3 of the CPU-level work gives them
 SSE2 code, one type group at a time; this covers vec2, vec3, vec4 (`src/vecmath/sse/vec2_sse.inl`,
-`vec3_sse.inl`, `vec4_sse.inl`), quat (`quat_sse.inl`), mat2 and mat3 (`mat2_sse.inl`,
-`mat3_sse.inl`).
+`vec3_sse.inl`, `vec4_sse.inl`), quat (`quat_sse.inl`), mat2, mat3 and mat4 (`mat2_sse.inl`,
+`mat3_sse.inl`, `mat4_sse.inl`).
 
 ## What the library does now
 
@@ -28,7 +28,7 @@ types needs one.
 
 ## Files
 
-- `exact.cpp` checks every vec2, vec3, vec4, quat, mat2 and mat3 operation against the scalar formula, bit for bit
+- `exact.cpp` checks every vec2, vec3, vec4, quat, mat2, mat3 and mat4 operation against the scalar formula, bit for bit
   on all four lanes (unused lanes must be +0), over 1 000 000 random input triples with zeros, -0,
   infinities and NaNs mixed in, plus `rot_90`, `rot_n90`, `cross`, quat `a * b`, `rotate`, `conj` and the conversions.
 
@@ -132,3 +132,33 @@ The bench, single mode, ns, scalar → sse:
   forms.
 - `mat3 inverse` is bound by the divider (six `divpd`/`divsd` against three `vdivpd` for avx);
   clang's scalar build is as fast.
+
+### mat4 (2026-12-04)
+
+Each row on its two halves. `a * b`, `v * m` and `m * v` as for mat3. `determinant` and `inverse`
+keep the scalar version's formulas (not the avx code's Laplace expansion and 2x2 block method,
+which give other bits) with their terms two to a register: the scalar code's temporaries come in
+pairs that sit in row halves, e.g. `[ t0 t1 ] = [ m22 m23 ][ m30 m31 ] - [ m20 m21 ][ m32 m33 ]`.
+Exact: 0 differing results at v2, v1 and the scalar level with clang and MSVC.
+
+Legend: `scalar ns → sse ns (speedup)`. ns = time per operation in the bench's single mode
+(`benchmarks/simd_paths`), lower is better; speedup = scalar ns / sse ns, above 1× the sse code is
+faster. Scalar = the `VECMATH_SCALAR` build of the same compiler for the same CPU. MSVC builds v1
+and v2 with the same instructions for these types, so its column is v1 (v2 within 0.02 ns).
+
+| operation | clang v1 | clang v2 | MSVC v1 |
+|---|---|---|---|
+| mat4 transpose | 2.07 → 1.08 (1.92×) | 2.06 → 1.08 (1.91×) | 2.05 → 1.09 (1.88×) |
+| mat4 determinant | 2.70 → 1.72 (1.57×) | 2.68 → 1.72 (1.56×) | 2.77 → 1.75 (1.58×) |
+| mat4 inverse | 10.29 → 5.95 (1.73×) | 13.19 → 5.94 (2.22×) | 11.53 → 5.71 (2.02×) |
+| mat4 m*v | 1.56 → 1.29 (1.21×) | 1.27 → 1.20 (1.06×) | 1.95 → 1.29 (1.51×) |
+| mat4 v*m | 1.11 → 1.00 (1.11×) | 1.12 → 1.20 (0.93×) | 1.17 → 0.99 (1.18×) |
+| mat4 a*b | 4.38 → 4.42 (0.99×) | 3.91 → 3.76 (1.04×) | 4.98 → 4.61 (1.08×) |
+
+- The SSE `inverse` runs as fast as the avx code's 2x2 block method (5.8 ns), with the scalar
+  version's bits.
+- The element-wise operations (`a ± b`, `±=`, `-m`, `a * s`, `/ s`, `per_elem_mul`) keep the scalar
+  formulas. In SSE, `a + b` ran the same 8 loads, adds and stores as clang's scalar build but
+  slower (1.75 against 1.46 ns, the loads grouped before the stores; the avx code shows the same
+  0.86× at v3 and v4), and MSVC gained 1.01-1.06×. `a * s` must be written element by element:
+  through the 16-value constructor (pairs of `setr` here) MSVC took 1.82 ns against 1.15.

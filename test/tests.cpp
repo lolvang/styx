@@ -196,7 +196,7 @@ int __cdecl main( int argc, char* argv[] ) {
 #if defined( VECMATH_HAS_AVX )
   const char* double_code = "avx";
 #elif defined( VECMATH_HAS_SSE2 )
-  const char* double_code = "sse but mat4";
+  const char* double_code = "sse";
 #else
   const char* double_code = "double";
 #endif

@@ -18,8 +18,7 @@ what the compiler gains from wider vectors.
 mode. Each table has two columns per level: the time of the level's code in ns per operation
 (headed with the level and its code, e.g. `v3:sse4`), and its speedup over the scalar code of
 its pair (scalar time / level time): above 1 the SIMD version is faster, around 1 or below it
-gains nothing. The double types have SSE2 code at `v1` and `v2` (`sse2`; for now all but mat4,
-which still runs the scalar code there) and avx code from `avx` up.
+gains nothing. The double types have SSE2 code at `v1` and `v2` (`sse2`) and avx code from `avx` up.
 
 Every operation is timed in two modes:
 

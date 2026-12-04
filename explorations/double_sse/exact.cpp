@@ -1,7 +1,7 @@
-// Checks the double vec2, vec3, vec4, quat, mat2 and mat3 operations of the library against the
-// scalar formulas (src/vecmath/double/), bit for bit, on all four lanes: the lanes a type does not
-// use must stay +0. Any NaN counts as equal to any NaN. Comparisons (==, !=) must give the scalar
-// result.
+// Checks the double vec2, vec3, vec4, quat, mat2, mat3 and mat4 operations of the library against
+// the scalar formulas (src/vecmath/double/), bit for bit, on all four lanes: the lanes a type does
+// not use must stay +0. Any NaN counts as equal to any NaN. Comparisons (==, !=) must give the
+// scalar result.
 //
 // Build it once per CPU level (zig build double-sse-exact runs v2, v1 and the scalar level; the
 // SSE code is the one at v1 and v2, the scalar level checks the check).
@@ -268,6 +268,12 @@ static void check_quat( const double *pa, const double *pb, const double *pc, do
 // The mat2 and mat3 checks: every row's four lanes (the unused ones must be +0) against the
 // scalar formulas, with the elements in row-major order.
 static mat2 make_m( const double *e, mat2 * ) { return mat2( e[0], e[1], e[2], e[3] ); }
+static mat4 make_m( const double *e, mat4 * ) {
+  return mat4(
+    e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9], e[10], e[11], e[12], e[13], e[14],
+    e[15]
+  );
+}
 static mat3 make_m( const double *e, mat3 * ) {
   return mat3( e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8] );
 }
@@ -283,6 +289,58 @@ static double det2( const double *m ) { return m[0] * m[3] - m[1] * m[2]; }
 static double det3( const double *m ) {
   double a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
   return a * e * i + b * f * g + c * d * h - c * e * g - b * d * i - a * f * h;
+}
+// The scalar version's formulas (src/vecmath/double/mat4_double.inl), letters as there.
+static double det4( const double *M ) {
+  double a = M[0], e = M[1], i = M[2], m = M[3], b = M[4], f = M[5], j = M[6], n = M[7];
+  double c = M[8], g = M[9], k = M[10], o = M[11], d = M[12], h = M[13], l = M[14], p = M[15];
+  double t0 = ( ( k * d ) - ( c * l ) ), t1 = ( ( o * h ) - ( g * p ) );
+  double t2 = ( ( b * k ) - ( j * c ) ), t3 = ( ( f * o ) - ( n * g ) );
+  double t4 = ( ( j * d ) - ( b * l ) ), t5 = ( ( n * h ) - ( f * p ) );
+  double dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
+  double dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
+  double dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
+  double dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
+  return ( ( ( ( a * dx ) + ( e * dy ) ) + ( i * dz ) ) + ( m * dw ) );
+}
+static void inverse4( const double *M, double *r ) {
+  double mA = M[0], mE = M[1], mI = M[2], mM = M[3], mB = M[4], mF = M[5], mJ = M[6], mN = M[7];
+  double mC = M[8], mG = M[9], mK = M[10], mO = M[11], mD = M[12], mH = M[13], mL = M[14];
+  double mP   = M[15];
+  double tmp0 = ( ( mK * mD ) - ( mC * mL ) ), tmp1 = ( ( mO * mH ) - ( mG * mP ) );
+  double tmp2 = ( ( mB * mK ) - ( mJ * mC ) ), tmp3 = ( ( mF * mO ) - ( mN * mG ) );
+  double tmp4 = ( ( mJ * mD ) - ( mB * mL ) ), tmp5 = ( ( mN * mH ) - ( mF * mP ) );
+  double c0x = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
+  double c0y = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
+  double c0z = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
+  double c0w = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
+  double di  = ( 1.0 / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
+  double c1x = mI * tmp1, c1y = mM * tmp0, c1z = mA * tmp1, c1w = mE * tmp0;
+  double c2x = mI * tmp5, c2y = mM * tmp4, c2z = mA * tmp5, c2w = mE * tmp4;
+  double c3x = mI * tmp3, c3y = mM * tmp2, c3z = mA * tmp3, c3w = mE * tmp2;
+  tmp0           = ( ( mI * mB ) - ( mA * mJ ) );
+  tmp1           = ( ( mM * mF ) - ( mE * mN ) );
+  tmp2           = ( ( mI * mD ) - ( mA * mL ) );
+  tmp3           = ( ( mM * mH ) - ( mE * mP ) );
+  tmp4           = ( ( mI * mC ) - ( mA * mK ) );
+  tmp5           = ( ( mM * mG ) - ( mE * mO ) );
+  c2x            = ( ( ( mL * tmp1 ) - ( mJ * tmp3 ) ) + c2x );
+  c2y            = ( ( ( mP * tmp0 ) - ( mN * tmp2 ) ) + c2y );
+  c2z            = ( ( ( mB * tmp3 ) - ( mD * tmp1 ) ) - c2z );
+  c2w            = ( ( ( mF * tmp2 ) - ( mH * tmp0 ) ) - c2w );
+  c3x            = ( ( ( mJ * tmp5 ) - ( mK * tmp1 ) ) + c3x );
+  c3y            = ( ( ( mN * tmp4 ) - ( mO * tmp0 ) ) + c3y );
+  c3z            = ( ( ( mC * tmp1 ) - ( mB * tmp5 ) ) - c3z );
+  c3w            = ( ( ( mG * tmp0 ) - ( mF * tmp4 ) ) - c3w );
+  c1x            = ( ( ( mK * tmp3 ) - ( mL * tmp5 ) ) - c1x );
+  c1y            = ( ( ( mO * tmp2 ) - ( mP * tmp4 ) ) - c1y );
+  c1z            = ( ( ( mD * tmp5 ) - ( mC * tmp3 ) ) + c1z );
+  c1w            = ( ( ( mH * tmp4 ) - ( mG * tmp2 ) ) + c1w );
+  double out[16] = { c0x, c1x, c2x, c3x, c0y, c1y, c2y, c3y,
+                     c0z, c1z, c2z, c3z, c0w, c1w, c2w, c3w };
+  for( int q = 0; q < 16; ++q ) {
+    r[q] = out[q] * di;
+  }
 }
 static void inverse2( const double *m, double *r ) {
   double det = m[0] * m[3] - m[1] * m[2];
@@ -319,7 +377,7 @@ static void check_mat(
 ) {
   M      a = make_m( ea, (M *)nullptr ), b = make_m( eb, (M *)nullptr );
   V      v = make<V>( ev, N );
-  double e[9];
+  double e[16];
   // clang-format off
 #define MCHECK( OPNAME, LIB, EXPR )                                                                  for( int k = 0; k < N * N; ++k ) {                                                                   e[k] = EXPR;                                                                                     }                                                                                                  check_m<N>( name, OPNAME, LIB, e );
   // clang-format on
@@ -330,7 +388,7 @@ static void check_mat(
   MCHECK( "a-b", a - b, ea[k] - eb[k] )
   MCHECK( "a*s", a * s, ea[k] * s )
   MCHECK( "s*a", s * a, ea[k] * s )
-  MCHECK( "a/s", a / s, ea[k] / s )
+  MCHECK( "a/s", a / s, N == 4 ? ea[k] * ( 1 / s ) : ea[k] / s )
   MCHECK( "per_elem_mul", per_elem_mul( a, b ), ea[k] * eb[k] )
   MCHECK( "transpose", transpose( a ), ea[( k % N ) * N + k / N] ) {
     M t = a;
@@ -344,7 +402,7 @@ static void check_mat(
     MCHECK( "*=s", t, ea[k] * s )
     t = a;
     t /= s;
-    MCHECK( "/=s", t, ea[k] / s )
+    MCHECK( "/=s", t, N == 4 ? ea[k] * ( 1 / s ) : ea[k] / s )
   }
 #undef MCHECK
   // a * b, row by row in the scalar order
@@ -362,7 +420,7 @@ static void check_mat(
   t *= b;
   check_m<N>( name, "*=", t, e );
   // v * m and m * v
-  double ve[3];
+  double ve[4];
   for( int j = 0; j < N; ++j ) {
     double acc = ev[0] * ea[j];
     for( int k = 1; k < N; ++k ) {
@@ -383,11 +441,13 @@ static void check_mat(
   snprintf( op, sizeof( op ), "%s m*v", name );
   check( op, ( a * v ).to256d(), ve, N );
   snprintf( op, sizeof( op ), "%s determinant", name );
-  check_s( op, determinant( a ), N == 2 ? det2( ea ) : det3( ea ) );
+  check_s( op, determinant( a ), N == 2 ? det2( ea ) : N == 3 ? det3( ea ) : det4( ea ) );
   if( N == 2 ) {
     inverse2( ea, e );
-  } else {
+  } else if( N == 3 ) {
     inverse3( ea, e );
+  } else {
+    inverse4( ea, e );
   }
   check_m<N>( name, "inverse", inverse( a ), e );
   bool eq = true, ne = false, self = true;
@@ -402,8 +462,8 @@ static void check_mat(
   snprintf( op, sizeof( op ), "%s !=", name );
   check_b( op, a != b, ne );
   // Conversions from float rows and from vec_union rows whose unused lanes hold other values.
-  __m128    f[3];
-  vec_union u[3];
+  __m128    f[4];
+  vec_union u[4];
   for( int i = 0; i < N; ++i ) {
     float fl[4] =
       { (float)ea[i * N], (float)ea[i * N + 1], (float)ea[( i * N + 2 ) % ( N * N )], 7.0f };
@@ -411,14 +471,18 @@ static void check_mat(
     for( int j = 0; j < N; ++j ) {
       e[i * N + j] = (double)fl[j];
     }
-    u[i] = make_vec_union( ea[i * N], ea[i * N + 1], N == 3 ? ea[i * N + 2] : -0.0, s );
+    u[i] = N == 4 ? make_vec_union( ea[i * 4], ea[i * 4 + 1], ea[i * 4 + 2], ea[i * 4 + 3] ) :
+                    make_vec_union( ea[i * N], ea[i * N + 1], N == 3 ? ea[i * N + 2] : -0.0, s );
   }
   if( N == 2 ) {
     check_m<N>( name, "from float", mat2( f[0], f[1] ), e );
     check_m<N>( name, "from vec_union", mat2( u[0], u[1] ), ea );
-  } else {
+  } else if( N == 3 ) {
     check_m<N>( name, "from float", mat3( f[0], f[1], f[2] ), e );
     check_m<N>( name, "from vec_union", mat3( u[0], u[1], u[2] ), ea );
+  } else {
+    check_m<N>( name, "from float", mat4( f[0], f[1], f[2], f[3] ), e );
+    check_m<N>( name, "from vec_union", mat4( u[0], u[1], u[2], u[3] ), ea );
   }
   for( int k = 0; k < N * N; ++k ) {
     e[k] = k % ( N + 1 ) == 0 ? 1.0 : 0.0;
@@ -505,6 +569,13 @@ int main() {
     double m2b[4] = { p[1][0], p[1][1], p[1][2], p[1][3] };
     check_mat<2, mat2, vec2>( "mat2", p[0], m2b, p[2], s );
     check_mat<3, mat3, vec3>( "mat3", m[0], m[1], m[2], s );
+    double m4[3][16];
+    for( int j = 0; j < 3; ++j ) {
+      for( int i = 0; i < 16; ++i ) {
+        m4[j][i] = p[( j + i / 4 ) % 3][i % 4];
+      }
+    }
+    check_mat<4, mat4, vec4>( "mat4", m4[0], m4[1], m4[2], s );
     check_extra( p[0], p[1] );
   }
   printf( "%s: %lld checks, %lld differ\n", path, g_checked, g_bad );

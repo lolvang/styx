@@ -105,7 +105,14 @@ namespace styx {
 
   inline fp64 &mat2::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
 
-  inline mat2 mat2::identity() { return mat2( 1, 0, 0, 1 ); }
+  // clang-format off
+  inline mat2 mat2::identity() {
+    return mat2(
+      1, 0,
+      0, 1
+    );
+  }
+  // clang-format on
 
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat2 &a, const mat2 &b ) {

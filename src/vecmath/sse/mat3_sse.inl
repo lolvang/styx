@@ -136,7 +136,15 @@ namespace styx {
 
   inline fp64 &mat3::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
 
-  inline mat3 mat3::identity() { return mat3( 1, 0, 0, 0, 1, 0, 0, 0, 1 ); }
+  // clang-format off
+  inline mat3 mat3::identity() {
+    return mat3(
+      1, 0, 0,
+      0, 1, 0,
+      0, 0, 1
+    );
+  }
+  // clang-format on
 
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat3 &a, const mat3 &b ) {
