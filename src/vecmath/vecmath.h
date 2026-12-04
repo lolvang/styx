@@ -340,7 +340,7 @@ namespace styx {
 #endif
 
 // Double types: the avx code (with AVX2 branches from v3) from the avx level; at v1 and v2 the
-// sse code for the vectors and the scalar code for the rest; else the scalar code.
+// sse code for the vectors and quat and the scalar code for the matrices; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 #include "avx/mat2_avx.inl"
 #include "avx/mat3_avx.inl"
@@ -354,12 +354,13 @@ namespace styx {
 #include "double/mat2_double.inl"
 #include "double/mat3_double.inl"
 #include "double/mat4_double.inl"
-#include "double/quat_double.inl"
 #if defined( VECMATH_HAS_SSE2 )
+#include "sse/quat_sse.inl"
 #include "sse/vec2_sse.inl"
 #include "sse/vec3_sse.inl"
 #include "sse/vec4_sse.inl"
 #else
+#include "double/quat_double.inl"
 #include "double/vec2_double.inl"
 #include "double/vec3_double.inl"
 #include "double/vec4_double.inl"

@@ -5796,7 +5796,7 @@ namespace styx {
 #endif
 
 // Double types: the avx code (with AVX2 branches from v3) from the avx level; at v1 and v2 the
-// sse code for the vectors and the scalar code for the rest; else the scalar code.
+// sse code for the vectors and quat and the scalar code for the matrices; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 
 // TODO: whole file uses fp64 implementation, implement avx version
@@ -8666,102 +8666,111 @@ namespace styx {
 
 } // namespace styx
 
-#include <math.h>
+#if defined( VECMATH_HAS_SSE2 )
+
+// quat (double) for the levels with SSE2 but without AVX: each operation on the two 128-bit
+// halves, h[0] = [ i j ] and h[1] = [ k r ]. Every operation gives the scalar formula's bits.
 
 namespace styx {
-
   struct vec3;
+  inline __m128d quat_signbits() { return _mm_set1_pd( -0.0 ); }
+  inline __m128d quat_onebits() { return _mm_set1_pd( 1.0 ); }
+  inline __m128d quat_lo_sign() { return _mm_setr_pd( 0.0, -0.0 ); } // flips the high lane
 
   inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) {
-    this->i = i;
-    this->j = j;
-    this->k = k;
-    this->r = r;
+    h[0] = _mm_setr_pd( i, j );
+    h[1] = _mm_setr_pd( k, r );
   }
   inline quat::quat( fp64 v ) {
-    i = v;
-    j = v;
-    k = v;
-    r = v;
+    h[0] = _mm_set1_pd( v );
+    h[1] = h[0];
   }
   inline quat::quat( const vec3 &v, fp64 o ) {
-    i = v.i;
-    j = v.j;
-    k = v.k;
-    r = o;
+    h[0] = v.h[0];
+    h[1] = _mm_move_sd( _mm_set1_pd( o ), v.h[1] ); // [ k o ]
   }
   inline quat::quat( const __m128 &d ) {
-    i = (fp64)lane( d, 0 );
-    j = (fp64)lane( d, 1 );
-    k = (fp64)lane( d, 2 );
-    r = (fp64)lane( d, 3 );
+    h[0] = _mm_cvtps_pd( d );
+    h[1] = _mm_cvtps_pd( _mm_movehl_ps( d, d ) );
   }
-  inline quat::quat( const vec_union &d ) { vec_union::operator=( d ); }
+  inline quat::quat( const vec_union &d ) {
+    h[0] = d.h[0];
+    h[1] = d.h[1];
+  }
 
   inline quat &quat::operator=( const quat &o ) {
-    i = o.i;
-    j = o.j;
-    k = o.k;
-    r = o.r;
+    h[0] = o.h[0];
+    h[1] = o.h[1];
     return *this;
   }
   inline quat &quat::operator=( const __m128 &o ) {
-    i = (fp64)lane( o, 0 );
-    j = (fp64)lane( o, 1 );
-    k = (fp64)lane( o, 2 );
-    r = (fp64)lane( o, 3 );
+    h[0] = _mm_cvtps_pd( o );
+    h[1] = _mm_cvtps_pd( _mm_movehl_ps( o, o ) );
     return *this;
   }
   inline quat &quat::operator+=( const quat &o ) {
-    i += o.i;
-    j += o.j;
-    k += o.k;
-    r += o.r;
+    h[0] = _mm_add_pd( h[0], o.h[0] );
+    h[1] = _mm_add_pd( h[1], o.h[1] );
     return *this;
   }
   inline quat &quat::operator-=( const quat &o ) {
-    i -= o.i;
-    j -= o.j;
-    k -= o.k;
-    r -= o.r;
+    h[0] = _mm_sub_pd( h[0], o.h[0] );
+    h[1] = _mm_sub_pd( h[1], o.h[1] );
     return *this;
   }
-  inline quat &quat::operator*=( const quat &o ) {
-    fp64 ii = i * o.i, jj = j * o.j, kk = k * o.k, rr = r * o.r;
-    fp64 ri = r * o.i, ir = i * o.r, jk = j * o.k, kj = k * o.j;
-    fp64 rj = r * o.j, jr = j * o.r, ki = k * o.i, ik = i * o.k;
-    fp64 rk = r * o.k, kr = k * o.r, ij = i * o.j, ji = j * o.i;
+  // The scalar product, its terms added in the scalar order. A subtraction is the addition of the
+  // negated product, which gives the same bits.
+  //   [ i j ] = ( ( ar [ bi bj ] + [ ai aj ] br ) + [ aj ak ] [ bk bi ] ) - [ ak ai ] [ bj bk ]
+  //   [ k r ] = ( ( ar [ bk br ] + [ ak -ai ] [ br bi ] ) + [ ai -aj ] [ bj bj ] )
+  //             - [ aj ak ] [ bi bk ]
+  inline quat quat_mul( const quat &a, const quat &b ) {
+    __m128d ar    = _mm_unpackhi_pd( a.h[1], a.h[1] );     // [ ar ar ]
+    __m128d br    = _mm_unpackhi_pd( b.h[1], b.h[1] );     // [ br br ]
+    __m128d aj_ak = _mm_shuffle_pd( a.h[0], a.h[1], 0x1 ); // [ aj ak ]
+    __m128d ak_ai = _mm_shuffle_pd( a.h[1], a.h[0], 0x0 ); // [ ak ai ]
+    __m128d bk_bi = _mm_shuffle_pd( b.h[1], b.h[0], 0x0 ); // [ bk bi ]
+    __m128d bj_bk = _mm_shuffle_pd( b.h[0], b.h[1], 0x1 ); // [ bj bk ]
+    __m128d br_bi = _mm_shuffle_pd( b.h[1], b.h[0], 0x1 ); // [ br bi ]
+    __m128d bj_bj = _mm_unpackhi_pd( b.h[0], b.h[0] );     // [ bj bj ]
+    __m128d bi_bk = _mm_unpacklo_pd( b.h[0], b.h[1] );     // [ bi bk ]
 
-    i = ri + ir + jk - kj;
-    j = rj + jr + ki - ik;
-    k = rk + kr + ij - ji;
-    r = rr - ii - jj - kk;
+    __m128d lo = _mm_add_pd( _mm_mul_pd( ar, b.h[0] ), _mm_mul_pd( a.h[0], br ) );
+    lo         = _mm_add_pd( lo, _mm_mul_pd( aj_ak, bk_bi ) );
+    lo         = _mm_sub_pd( lo, _mm_mul_pd( ak_ai, bj_bk ) );
+
+    __m128d hi = _mm_xor_pd( _mm_mul_pd( ak_ai, br_bi ), quat_lo_sign() );
+    hi         = _mm_add_pd( _mm_mul_pd( ar, b.h[1] ), hi );
+    hi         = _mm_add_pd( hi, _mm_xor_pd( _mm_mul_pd( a.h[0], bj_bj ), quat_lo_sign() ) );
+    hi         = _mm_sub_pd( hi, _mm_mul_pd( aj_ak, bi_bk ) );
+    quat q;
+    q.h[0] = lo;
+    q.h[1] = hi;
+    return q;
+  }
+  inline quat &quat::operator*=( const quat &o ) {
+    *this = quat_mul( *this, o );
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
-    i *= o;
-    j *= o;
-    k *= o;
-    r *= o;
+    __m128d oo = _mm_set1_pd( o );
+    h[0]       = _mm_mul_pd( h[0], oo );
+    h[1]       = _mm_mul_pd( h[1], oo );
     return *this;
   }
   inline quat &quat::operator/=( const quat &o ) {
-    i /= o.i;
-    j /= o.j;
-    k /= o.k;
-    r /= o.r;
+    h[0] = _mm_div_pd( h[0], o.h[0] );
+    h[1] = _mm_div_pd( h[1], o.h[1] );
     return *this;
   }
   inline quat &quat::operator/=( fp64 o ) {
-    i /= o;
-    j /= o;
-    k /= o;
-    r /= o;
+    __m128d oo = _mm_set1_pd( o );
+    h[0]       = _mm_div_pd( h[0], oo );
+    h[1]       = _mm_div_pd( h[1], oo );
     return *this;
   }
 
   inline __m128 quat::to128() const {
-    return _mm_setr_ps( (float)i, (float)j, (float)k, (float)r );
+    return _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) );
   }
   inline vec_union quat::to256d() const { return *this; }
 
@@ -8769,124 +8778,172 @@ namespace styx {
 
   inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
   inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
-    fp64         a  = radians * 0.5;
-    sincos_res64 sc = sin_cos( a );
+    sincos_res64 sc = sin_cos( radians * 0.5 );
     return quat( unit_axel * sc.sin, sc.cos );
   }
   inline quat quat::rotation_x( fp64 radians ) {
-    fp64         a  = radians * 0.5;
-    sincos_res64 sc = sin_cos( a );
+    sincos_res64 sc = sin_cos( radians * 0.5 );
     return quat( sc.sin, 0, 0, sc.cos );
   }
   inline quat quat::rotation_y( fp64 radians ) {
-    fp64         a  = radians * 0.5;
-    sincos_res64 sc = sin_cos( a );
+    sincos_res64 sc = sin_cos( radians * 0.5 );
     return quat( 0, sc.sin, 0, sc.cos );
   }
   inline quat quat::rotation_z( fp64 radians ) {
-    fp64         a  = radians * 0.5;
-    sincos_res64 sc = sin_cos( a );
+    sincos_res64 sc = sin_cos( radians * 0.5 );
     return quat( 0, 0, sc.sin, sc.cos );
   }
 
-  // Comparison operators
+  // Comparison operators: unordered, so a NaN lane makes == false and != true, as in the scalar
+  // code.
   inline bool operator==( const quat &a, const quat &b ) {
-    return a.i == b.i && a.j == b.j && a.k == b.k && a.r == b.r;
+    __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_pd( a.h[1], b.h[1] ) );
+    return _mm_movemask_pd( t ) == 0;
   }
   inline bool operator!=( const quat &a, const quat &b ) {
-    return a.i != b.i || a.j != b.j || a.k != b.k || a.r != b.r;
+    __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_pd( a.h[1], b.h[1] ) );
+    return _mm_movemask_pd( t ) != 0;
   }
   inline bool close( const quat &a, const quat &b ) {
     return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
 
   // Unary operators
-  inline quat operator-( const quat &v ) { return quat( -v.i, -v.j, -v.k, -v.r ); }
+  inline quat operator-( const quat &v ) {
+    quat q;
+    q.h[0] = _mm_xor_pd( v.h[0], quat_signbits() );
+    q.h[1] = _mm_xor_pd( v.h[1], quat_signbits() );
+    return q;
+  }
 
   // Binary operators
   inline quat operator+( const quat &a, const quat &b ) {
-    return quat( a.i + b.i, a.j + b.j, a.k + b.k, a.r + b.r );
+    quat q;
+    q.h[0] = _mm_add_pd( a.h[0], b.h[0] );
+    q.h[1] = _mm_add_pd( a.h[1], b.h[1] );
+    return q;
   }
   inline quat operator-( const quat &a, const quat &b ) {
-    return quat( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
+    quat q;
+    q.h[0] = _mm_sub_pd( a.h[0], b.h[0] );
+    q.h[1] = _mm_sub_pd( a.h[1], b.h[1] );
+    return q;
   }
-  inline quat operator*( const quat &a, const quat &b ) {
-    return quat(
-      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
-    );
-  }
+  inline quat operator*( const quat &a, const quat &b ) { return quat_mul( a, b ); }
   inline quat operator*( const quat &a, fp64 b ) {
-    return quat( a.i * b, a.j * b, a.k * b, a.r * b );
+    __m128d bb = _mm_set1_pd( b );
+    quat    q;
+    q.h[0] = _mm_mul_pd( a.h[0], bb );
+    q.h[1] = _mm_mul_pd( a.h[1], bb );
+    return q;
   }
   inline quat operator*( fp64 a, const quat &b ) {
-    return quat( a * b.i, a * b.j, a * b.k, a * b.r );
+    __m128d aa = _mm_set1_pd( a );
+    quat    q;
+    q.h[0] = _mm_mul_pd( aa, b.h[0] );
+    q.h[1] = _mm_mul_pd( aa, b.h[1] );
+    return q;
   }
 
   inline quat operator/( const quat &a, fp64 b ) {
-    return quat( a.i / b, a.j / b, a.k / b, a.r / b );
+    __m128d bb = _mm_set1_pd( b );
+    quat    q;
+    q.h[0] = _mm_div_pd( a.h[0], bb );
+    q.h[1] = _mm_div_pd( a.h[1], bb );
+    return q;
   }
 
   // operations functions
+  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
+  // bit the scalar ones.
   inline fp64 dot( const quat &a, const quat &b ) {
-    return a.i * b.i + a.j * b.j + a.k * b.k + a.r * b.r;
+    return _mm_cvtsd_f64( sum4_sd( _mm_mul_pd( a.h[0], b.h[0] ), _mm_mul_pd( a.h[1], b.h[1] ) ) );
   }
-  inline fp64 len( const quat &a ) { return sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r ); }
-  inline fp64 len_sqr( const quat &a ) { return a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r; }
+  inline fp64 len( const quat &a ) {
+    __m128d s = sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
+  }
+  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {
-    fp64 l = sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r );
-    return quat( a.i / l, a.j / l, a.k / l, a.r / l );
+    __m128d s = sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
+    s         = _mm_sqrt_sd( s, s );
+    __m128d l = _mm_unpacklo_pd( s, s ); // [ l l ]
+    quat    q;
+    q.h[0] = _mm_div_pd( a.h[0], l );
+    q.h[1] = _mm_div_pd( a.h[1], l );
+    return q;
   }
   inline quat clamp( const quat &a, const quat &min, const quat &max ) {
-    quat r;
-    r.i = clamp( a.i, min.i, max.i );
-    r.j = clamp( a.j, min.j, max.j );
-    r.k = clamp( a.k, min.k, max.k );
-    r.r = clamp( a.r, min.r, max.r );
-    return r;
+    quat q;
+    q.h[0] = _mm_min_pd( _mm_max_pd( min.h[0], a.h[0] ), max.h[0] );
+    q.h[1] = _mm_min_pd( _mm_max_pd( min.h[1], a.h[1] ), max.h[1] );
+    return q;
   }
   inline quat emin( const quat &a, const quat &b ) {
-    quat r;
-    r.i = min_define( a.i, b.i );
-    r.j = min_define( a.j, b.j );
-    r.k = min_define( a.k, b.k );
-    r.r = min_define( a.r, b.r );
-    return r;
+    quat q;
+    q.h[0] = _mm_min_pd( a.h[0], b.h[0] );
+    q.h[1] = _mm_min_pd( a.h[1], b.h[1] );
+    return q;
   }
   inline quat emax( const quat &a, const quat &b ) {
-    quat r;
-    r.i = max_define( a.i, b.i );
-    r.j = max_define( a.j, b.j );
-    r.k = max_define( a.k, b.k );
-    r.r = max_define( a.r, b.r );
-    return r;
+    quat q;
+    q.h[0] = _mm_max_pd( a.h[0], b.h[0] );
+    q.h[1] = _mm_max_pd( a.h[1], b.h[1] );
+    return q;
   }
-  inline quat conj( const quat &a ) { return quat( -a.i, -a.j, -a.k, a.r ); }
+  inline quat conj( const quat &a ) {
+    quat q;
+    q.h[0] = _mm_xor_pd( a.h[0], quat_signbits() );
+    q.h[1] = _mm_xor_pd( a.h[1], _mm_setr_pd( -0.0, 0.0 ) ); // r keeps its sign
+    return q;
+  }
+  // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order; [ x y ] on
+  // the low half, z with the _sd forms:
+  //   t   = ( rr v + [ rj rk ri ] [ vk vi vj ] ) - [ rk ri rj ] [ vj vk vi ]
+  //   s   = -tr = ( ri vi + rj vj ) + rk vk, in both lanes
+  //   out = ( ( rr t + s r ) - [ tj tk ti ] [ rk ri rj ] ) + [ tk ti tj ] [ rj rk ri ], w = +0
+  // Adding s r gives the bits of the scalar code's subtraction of tr r. Faster than a version that
+  // sums s with _sd adds and negates it (clang v1 2.41 against 2.17 ns, MSVC 2.26 against 2.10).
   inline vec3 rotate( const vec3 &v, const quat &r ) {
-    // returns r*quat(v,0)*conj(r)
-    fp64 ti = ( r.r * v.i ) + ( r.j * v.k ) - ( r.k * v.j );
-    fp64 tj = ( r.r * v.j ) + ( r.k * v.i ) - ( r.i * v.k );
-    fp64 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
-    fp64 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
+    __m128d rr    = _mm_unpackhi_pd( r.h[1], r.h[1] );     // [ rr rr ]
+    __m128d rj_rk = _mm_shuffle_pd( r.h[0], r.h[1], 0x1 ); // [ rj rk ]
+    __m128d rk_ri = _mm_shuffle_pd( r.h[1], r.h[0], 0x0 ); // [ rk ri ]
+    __m128d vk_vi = _mm_shuffle_pd( v.h[1], v.h[0], 0x0 ); // [ vk vi ]
+    __m128d vj_vk = _mm_shuffle_pd( v.h[0], v.h[1], 0x1 ); // [ vj vk ]
 
-    return vec3(
-      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
-    );
+    // t = r * quat( v, 0 ): [ ti tj ], tk, and s = -tr in both lanes
+    __m128d t_lo = _mm_add_pd( _mm_mul_pd( rr, v.h[0] ), _mm_mul_pd( rj_rk, vk_vi ) );
+    t_lo         = _mm_sub_pd( t_lo, _mm_mul_pd( rk_ri, vj_vk ) );
+    __m128d t_hi = _mm_add_sd( _mm_mul_sd( rr, v.h[1] ), _mm_mul_sd( r.h[0], vj_vk ) );
+    t_hi         = _mm_sub_sd( t_hi, _mm_mul_sd( rj_rk, v.h[0] ) );
+    __m128d p    = _mm_mul_pd( r.h[0], v.h[0] );                 // [ rivi rjvj ]
+    __m128d s    = _mm_add_pd( p, _mm_shuffle_pd( p, p, 0x1 ) ); // [ p01 p01 ]
+    __m128d rkvk =
+      _mm_mul_pd( _mm_unpacklo_pd( r.h[1], r.h[1] ), _mm_unpacklo_pd( v.h[1], v.h[1] ) );
+    s = _mm_add_pd( s, rkvk );
+
+    // out = t * conj( r ), vector part
+    __m128d tj_tk = _mm_shuffle_pd( t_lo, t_hi, 0x1 ); // [ tj tk ]
+    __m128d tk_ti = _mm_shuffle_pd( t_hi, t_lo, 0x0 ); // [ tk ti ]
+    __m128d lo    = _mm_add_pd( _mm_mul_pd( t_lo, rr ), _mm_mul_pd( s, r.h[0] ) );
+    lo            = _mm_sub_pd( lo, _mm_mul_pd( tj_tk, rk_ri ) );
+    lo            = _mm_add_pd( lo, _mm_mul_pd( tk_ti, rj_rk ) );
+    __m128d hi    = _mm_add_sd( _mm_mul_sd( t_hi, rr ), _mm_mul_sd( s, r.h[1] ) );
+    hi            = _mm_sub_sd( hi, _mm_mul_sd( t_lo, rj_rk ) );
+    hi            = _mm_add_sd( hi, _mm_mul_sd( tj_tk, r.h[0] ) );
+    vec3 res;
+    res.h[0] = lo;
+    res.h[1] = _mm_move_sd( _mm_setzero_pd(), hi ); // [ z +0 ]
+    return res;
   }
   inline quat sgn( const quat &a ) {
-    using std::copysign;
-    return quat(
-      copysign( 1.0, a.i ), copysign( 1.0, a.j ), copysign( 1.0, a.k ), copysign( 1.0, a.r )
-    );
+    quat q;
+    q.h[0] = _mm_or_pd( _mm_and_pd( a.h[0], quat_signbits() ), quat_onebits() );
+    q.h[1] = _mm_or_pd( _mm_and_pd( a.h[1], quat_signbits() ), quat_onebits() );
+    return q;
   }
-
 } // namespace styx
-
-#if defined( VECMATH_HAS_SSE2 )
 
 // vec2 (double) for the levels with SSE2 but without AVX: x and y in the low half,
 // h[0] = [ x y ]; the high half h[1] = [ z w ] stays +0.
@@ -9533,6 +9590,226 @@ namespace styx {
 } // namespace styx
 
 #else
+
+#include <math.h>
+
+namespace styx {
+
+  struct vec3;
+
+  inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) {
+    this->i = i;
+    this->j = j;
+    this->k = k;
+    this->r = r;
+  }
+  inline quat::quat( fp64 v ) {
+    i = v;
+    j = v;
+    k = v;
+    r = v;
+  }
+  inline quat::quat( const vec3 &v, fp64 o ) {
+    i = v.i;
+    j = v.j;
+    k = v.k;
+    r = o;
+  }
+  inline quat::quat( const __m128 &d ) {
+    i = (fp64)lane( d, 0 );
+    j = (fp64)lane( d, 1 );
+    k = (fp64)lane( d, 2 );
+    r = (fp64)lane( d, 3 );
+  }
+  inline quat::quat( const vec_union &d ) { vec_union::operator=( d ); }
+
+  inline quat &quat::operator=( const quat &o ) {
+    i = o.i;
+    j = o.j;
+    k = o.k;
+    r = o.r;
+    return *this;
+  }
+  inline quat &quat::operator=( const __m128 &o ) {
+    i = (fp64)lane( o, 0 );
+    j = (fp64)lane( o, 1 );
+    k = (fp64)lane( o, 2 );
+    r = (fp64)lane( o, 3 );
+    return *this;
+  }
+  inline quat &quat::operator+=( const quat &o ) {
+    i += o.i;
+    j += o.j;
+    k += o.k;
+    r += o.r;
+    return *this;
+  }
+  inline quat &quat::operator-=( const quat &o ) {
+    i -= o.i;
+    j -= o.j;
+    k -= o.k;
+    r -= o.r;
+    return *this;
+  }
+  inline quat &quat::operator*=( const quat &o ) {
+    fp64 ii = i * o.i, jj = j * o.j, kk = k * o.k, rr = r * o.r;
+    fp64 ri = r * o.i, ir = i * o.r, jk = j * o.k, kj = k * o.j;
+    fp64 rj = r * o.j, jr = j * o.r, ki = k * o.i, ik = i * o.k;
+    fp64 rk = r * o.k, kr = k * o.r, ij = i * o.j, ji = j * o.i;
+
+    i = ri + ir + jk - kj;
+    j = rj + jr + ki - ik;
+    k = rk + kr + ij - ji;
+    r = rr - ii - jj - kk;
+    return *this;
+  }
+  inline quat &quat::operator*=( fp64 o ) {
+    i *= o;
+    j *= o;
+    k *= o;
+    r *= o;
+    return *this;
+  }
+  inline quat &quat::operator/=( const quat &o ) {
+    i /= o.i;
+    j /= o.j;
+    k /= o.k;
+    r /= o.r;
+    return *this;
+  }
+  inline quat &quat::operator/=( fp64 o ) {
+    i /= o;
+    j /= o;
+    k /= o;
+    r /= o;
+    return *this;
+  }
+
+  inline __m128 quat::to128() const {
+    return _mm_setr_ps( (float)i, (float)j, (float)k, (float)r );
+  }
+  inline vec_union quat::to256d() const { return *this; }
+
+  inline fp64 quat::operator()( uint32 n ) { return a[n]; }
+
+  inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
+  inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
+    fp64         a  = radians * 0.5;
+    sincos_res64 sc = sin_cos( a );
+    return quat( unit_axel * sc.sin, sc.cos );
+  }
+  inline quat quat::rotation_x( fp64 radians ) {
+    fp64         a  = radians * 0.5;
+    sincos_res64 sc = sin_cos( a );
+    return quat( sc.sin, 0, 0, sc.cos );
+  }
+  inline quat quat::rotation_y( fp64 radians ) {
+    fp64         a  = radians * 0.5;
+    sincos_res64 sc = sin_cos( a );
+    return quat( 0, sc.sin, 0, sc.cos );
+  }
+  inline quat quat::rotation_z( fp64 radians ) {
+    fp64         a  = radians * 0.5;
+    sincos_res64 sc = sin_cos( a );
+    return quat( 0, 0, sc.sin, sc.cos );
+  }
+
+  // Comparison operators
+  inline bool operator==( const quat &a, const quat &b ) {
+    return a.i == b.i && a.j == b.j && a.k == b.k && a.r == b.r;
+  }
+  inline bool operator!=( const quat &a, const quat &b ) {
+    return a.i != b.i || a.j != b.j || a.k != b.k || a.r != b.r;
+  }
+  inline bool close( const quat &a, const quat &b ) {
+    return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
+  }
+
+  // Unary operators
+  inline quat operator-( const quat &v ) { return quat( -v.i, -v.j, -v.k, -v.r ); }
+
+  // Binary operators
+  inline quat operator+( const quat &a, const quat &b ) {
+    return quat( a.i + b.i, a.j + b.j, a.k + b.k, a.r + b.r );
+  }
+  inline quat operator-( const quat &a, const quat &b ) {
+    return quat( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
+  }
+  inline quat operator*( const quat &a, const quat &b ) {
+    return quat(
+      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
+      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
+      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
+      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
+    );
+  }
+  inline quat operator*( const quat &a, fp64 b ) {
+    return quat( a.i * b, a.j * b, a.k * b, a.r * b );
+  }
+  inline quat operator*( fp64 a, const quat &b ) {
+    return quat( a * b.i, a * b.j, a * b.k, a * b.r );
+  }
+
+  inline quat operator/( const quat &a, fp64 b ) {
+    return quat( a.i / b, a.j / b, a.k / b, a.r / b );
+  }
+
+  // operations functions
+  inline fp64 dot( const quat &a, const quat &b ) {
+    return a.i * b.i + a.j * b.j + a.k * b.k + a.r * b.r;
+  }
+  inline fp64 len( const quat &a ) { return sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r ); }
+  inline fp64 len_sqr( const quat &a ) { return a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r; }
+  inline quat norm( const quat &a ) {
+    fp64 l = sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r );
+    return quat( a.i / l, a.j / l, a.k / l, a.r / l );
+  }
+  inline quat clamp( const quat &a, const quat &min, const quat &max ) {
+    quat r;
+    r.i = clamp( a.i, min.i, max.i );
+    r.j = clamp( a.j, min.j, max.j );
+    r.k = clamp( a.k, min.k, max.k );
+    r.r = clamp( a.r, min.r, max.r );
+    return r;
+  }
+  inline quat emin( const quat &a, const quat &b ) {
+    quat r;
+    r.i = min_define( a.i, b.i );
+    r.j = min_define( a.j, b.j );
+    r.k = min_define( a.k, b.k );
+    r.r = min_define( a.r, b.r );
+    return r;
+  }
+  inline quat emax( const quat &a, const quat &b ) {
+    quat r;
+    r.i = max_define( a.i, b.i );
+    r.j = max_define( a.j, b.j );
+    r.k = max_define( a.k, b.k );
+    r.r = max_define( a.r, b.r );
+    return r;
+  }
+  inline quat conj( const quat &a ) { return quat( -a.i, -a.j, -a.k, a.r ); }
+  inline vec3 rotate( const vec3 &v, const quat &r ) {
+    // returns r*quat(v,0)*conj(r)
+    fp64 ti = ( r.r * v.i ) + ( r.j * v.k ) - ( r.k * v.j );
+    fp64 tj = ( r.r * v.j ) + ( r.k * v.i ) - ( r.i * v.k );
+    fp64 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
+    fp64 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
+
+    return vec3(
+      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
+      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
+      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
+    );
+  }
+  inline quat sgn( const quat &a ) {
+    using std::copysign;
+    return quat(
+      copysign( 1.0, a.i ), copysign( 1.0, a.j ), copysign( 1.0, a.k ), copysign( 1.0, a.r )
+    );
+  }
+
+} // namespace styx
 
 #include <math.h>
 

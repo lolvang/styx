@@ -1,4 +1,4 @@
-// Checks the double vec2, vec3 and vec4 operations of the library against the scalar formulas
+// Checks the double vec2, vec3, vec4 and quat operations of the library against the scalar formulas
 // (src/vecmath/double/), bit for bit, on all four lanes: the lanes a type does not use must stay
 // +0. Any NaN counts as equal to any NaN. Comparisons (==, !=) must give the scalar result.
 //
@@ -167,6 +167,103 @@ void check_type(
 #undef CHECK
 }
 
+// The quat checks: the element-wise operations, the product, conj, rotate and the sums.
+static void check_quat( const double *pa, const double *pb, const double *pc, double s ) {
+  quat   a( pa[0], pa[1], pa[2], pa[3] ), b( pb[0], pb[1], pb[2], pb[3] );
+  quat   c( pc[0], pc[1], pc[2], pc[3] );
+  double e[4];
+  // clang-format off
+#define QCHECK( OPNAME, LIB, EXPR )                                                                  for( int i = 0; i < 4; ++i ) {                                                                       e[i] = EXPR;                                                                                     }                                                                                                  check( "quat " OPNAME, ( LIB ).to256d(), e, 4 );
+  // clang-format on
+  QCHECK( "ctor", a, pa[i] )
+  QCHECK( "ctor(s)", quat( s ), s )
+  QCHECK( "-a", -a, -pa[i] )
+  QCHECK( "a+b", a + b, pa[i] + pb[i] )
+  QCHECK( "a-b", a - b, pa[i] - pb[i] )
+  QCHECK( "a*s", a * s, pa[i] * s )
+  QCHECK( "s*a", s * a, s * pa[i] )
+  QCHECK( "a/s", a / s, pa[i] / s )
+  QCHECK( "emin", emin( a, b ), mn( pa[i], pb[i] ) )
+  QCHECK( "emax", emax( a, b ), mx( pa[i], pb[i] ) )
+  QCHECK( "clamp", clamp( a, b, c ), cl( pa[i], pb[i], pc[i] ) )
+  QCHECK( "sgn", sgn( a ), std::copysign( 1.0, pa[i] ) )
+  QCHECK( "conj", conj( a ), i < 3 ? -pa[i] : pa[i] ) {
+    quat t = a;
+    t += b;
+    QCHECK( "+=", t, pa[i] + pb[i] )
+    t = a;
+    t -= b;
+    QCHECK( "-=", t, pa[i] - pb[i] )
+    t = a;
+    t *= s;
+    QCHECK( "*=s", t, pa[i] * s )
+    t = a;
+    t /= b;
+    QCHECK( "/=", t, pa[i] / pb[i] )
+    t = a;
+    t /= s;
+    QCHECK( "/=s", t, pa[i] / s )
+  }
+#undef QCHECK
+  // The product, as the scalar code writes it ([ i j k r ]).
+  double ai = pa[0], aj = pa[1], ak = pa[2], ar = pa[3];
+  double bi = pb[0], bj = pb[1], bk = pb[2], br = pb[3];
+  e[0] = ( ( ar * bi ) + ( ai * br ) + ( aj * bk ) - ( ak * bj ) );
+  e[1] = ( ( ar * bj ) + ( aj * br ) + ( ak * bi ) - ( ai * bk ) );
+  e[2] = ( ( ar * bk ) + ( ak * br ) + ( ai * bj ) - ( aj * bi ) );
+  e[3] = ( ( ar * br ) - ( ai * bi ) - ( aj * bj ) - ( ak * bk ) );
+  check( "quat a*b", ( a * b ).to256d(), e, 4 );
+  quat t = a;
+  t *= b;
+  check( "quat *=", t.to256d(), e, 4 );
+  // rotate( v, r ) with v = the first three of b and r = a.
+  vec3   v( bi, bj, bk );
+  double ti = ( ar * bi ) + ( aj * bk ) - ( ak * bj );
+  double tj = ( ar * bj ) + ( ak * bi ) - ( ai * bk );
+  double tk = ( ar * bk ) + ( ai * bj ) - ( aj * bi );
+  double tr = -( ai * bi ) - ( aj * bj ) - ( ak * bk );
+  e[0]      = ( ( ti * ar ) - ( tr * ai ) - ( tj * ak ) + ( tk * aj ) );
+  e[1]      = ( ( tj * ar ) - ( tr * aj ) - ( tk * ai ) + ( ti * ak ) );
+  e[2]      = ( ( tk * ar ) - ( tr * ak ) - ( ti * aj ) + ( tj * ai ) );
+  check( "quat rotate", rotate( v, a ).to256d(), e, 3 );
+  e[0] = bi;
+  e[1] = bj;
+  e[2] = bk;
+  e[3] = s;
+  check( "quat ctor(v,s)", quat( v, s ).to256d(), e, 4 );
+  // Sums in the scalar order.
+  double d  = ai * bi + aj * bj + ak * bk + ar * br;
+  double l  = ai * ai + aj * aj + ak * ak + ar * ar;
+  double ln = std::sqrt( l );
+  check_s( "quat dot", dot( a, b ), d );
+  check_s( "quat len_sqr", len_sqr( a ), l );
+  check_s( "quat len", len( a ), ln );
+  for( int i = 0; i < 4; ++i ) {
+    e[i] = pa[i] / ln;
+  }
+  check( "quat norm", norm( a ).to256d(), e, 4 );
+  bool eq = true, ne = false, self = true;
+  for( int i = 0; i < 4; ++i ) {
+    eq   = eq && pa[i] == pb[i];
+    ne   = ne || pa[i] != pb[i];
+    self = self && pa[i] == pa[i];
+  }
+  check_b( "quat ==", a == b, eq );
+  check_b( "quat ==", a == a, self );
+  check_b( "quat !=", a != b, ne );
+  // Conversions from and to float.
+  __m128 f = _mm_setr_ps( (float)pa[0], (float)pa[1], (float)pa[2], (float)pa[3] );
+  for( int i = 0; i < 4; ++i ) {
+    e[i] = (double)(float)pa[i];
+  }
+  check( "quat from float", quat( f ).to256d(), e, 4 );
+  float back[4];
+  _mm_storeu_ps( back, a.to128() );
+  for( int i = 0; i < 4; ++i ) {
+    check_s( "quat to128", (double)back[i], (double)(float)pa[i] );
+  }
+}
+
 static void check_extra( const double *pa, const double *pb ) {
   vec2   a2( pa[0], pa[1] );
   double e[3];
@@ -235,6 +332,7 @@ int main() {
     check_type<vec2>( "vec2", 2, p[0], p[1], p[2], s );
     check_type<vec3>( "vec3", 3, p[0], p[1], p[2], s );
     check_type<vec4>( "vec4", 4, p[0], p[1], p[2], s );
+    check_quat( p[0], p[1], p[2], s );
     check_extra( p[0], p[1] );
   }
   printf( "%s: %lld checks, %lld differ\n", path, g_checked, g_bad );
