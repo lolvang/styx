@@ -282,6 +282,16 @@ pub fn build(b: *std.Build) void {
   mul_vec2_v1.has_side_effects = true;
   mul_vec2_step.dependOn(&mul_vec2_v1.step);
 
+  // zig build mat2-add-exact: the sse4 / sse2 mat2f a + b, a - b, += and -= against the scalar
+  // formulas, bit for bit (explorations/mat2_add).
+  const mat2_add_step = b.step("mat2-add-exact", "sse4 / sse2 mat2f a + b, a - b, += and -= against the scalar formulas in explorations/mat2_add");
+  const mat2_add_v2 = b.addRunArtifact(addProgram(b, "mat2-add-exact-sse4", target, "explorations/mat2_add/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_DOUBLE" }));
+  mat2_add_v2.has_side_effects = true;
+  mat2_add_step.dependOn(&mat2_add_v2.step);
+  const mat2_add_v1 = b.addRunArtifact(addProgram(b, "mat2-add-exact-sse2", target, "explorations/mat2_add/exact.cpp", &.{ "VECMATH_SSE2", "VECMATH_DOUBLE" }));
+  mat2_add_v1.has_side_effects = true;
+  mat2_add_step.dependOn(&mat2_add_v1.step);
+
   // zig build mat3-mul-vec-exact: the SIMD mat3 * vec3 and vec3 * mat3 against the scalar
   // formulas, bit for bit, on the sse4 + avx2 and sse2 + avx paths (explorations/mat3_mul_vec).
   const mul_vec3_step = b.step("mat3-mul-vec-exact", "SIMD mat3 * vec3 and vec3 * mat3 against the scalar formulas in explorations/mat3_mul_vec");
