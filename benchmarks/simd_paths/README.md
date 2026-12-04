@@ -29,6 +29,10 @@ Every operation is timed in two modes:
 - **single**: loop vectorisation is off, so each operation is computed on its own, as in code that
   transforms one vector or matrix at a time. This compares the implementations themselves.
 
+Each operation's inputs and results fit in 16 KB, so they stay in L1 and the time is the
+operation's, not the cache's: a large type such as `mat4` uses fewer elements and more passes than
+`vec2`, and every operation computes the same number of results per run.
+
 How the work is kept from being optimised away is described at the top of `simd_paths.cpp`.
 
 ## Running

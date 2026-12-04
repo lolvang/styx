@@ -6,9 +6,11 @@
 // side. The SIMD paths' builds and the scalar build each get their own CPU (instruction set), so
 // a path can be compared with scalar code built for the same CPU or for any other.
 //
-// Each operation runs PASSES times over N inputs and stores every result; the time is the
-// fastest of REPS runs, in ns per operation (throughput over arrays that fit in L2). Every
-// operation is timed in two modes:
+// Each operation runs over n inputs, as many as fit with its results in L1_BYTES (so the time is
+// the operation's, not the cache's: large types such as mat4 double would otherwise wait on L2),
+// and stores every result. It makes N * PASSES / n passes, so every operation computes N * PASSES
+// results per timed run whatever its size; the time is the fastest of REPS runs, in ns per
+// operation. Every operation is timed in two modes:
 //  - batch: the compiler may vectorise the loop across elements, as in real batch code. The
 //    scalar paths often win here: the compiler processes several elements per instruction,
 //    with the widest vectors the target CPU has.
@@ -63,9 +65,16 @@ using namespace styx;
 
 typedef std::chrono::steady_clock Clock;
 
-static const int N      = 1024; // inputs per operation: all buffers together fit in L2
-static const int PASSES = 256;  // passes over the inputs per timed run
-static const int REPS   = 15;   // timed runs; the fastest counts
+static const int    N        = 1024;      // inputs allocated; an operation uses at most N
+static const int    PASSES   = 256;       // N * PASSES results per timed run
+static const int    REPS     = 15;        // timed runs; the fastest counts
+static const size_t L1_BYTES = 16 * 1024; // an operation's inputs and results: half of a 32 KB L1
+
+// Inputs an operation uses: as many as fit in L1_BYTES with bytes per input and result, at least
+// 16 (the largest, mat4 double a*b at 384 bytes, gets 42) and at most N.
+constexpr int inputs_in_l1( size_t bytes ) {
+  return L1_BYTES / bytes < 16 ? 16 : L1_BYTES / bytes > size_t( N ) ? N : int( L1_BYTES / bytes );
+}
 
 // Compiler barrier: memory may have been read or changed here, so every pass must load the
 // inputs and store the results again instead of reusing the previous pass. On clang/gcc it also
@@ -116,39 +125,43 @@ static void report( const char *precision, const char *path, const char *op, dou
 // lambda), with its own inlining budget.
 template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( args... ); }
 
-// Times PASSES x `out[i] = EXPR` for i in [0, N), with LOOP_PRAGMA before the inner loop, and
-// reports ns per operation under PRECISION_MODE. MODE is the mode as a string literal (asm label).
-#define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, LOOP_PRAGMA )                           \
+// Times `out[i] = EXPR` for i in [0, n), with LOOP_PRAGMA before the inner loop, and reports ns per
+// operation under PRECISION_MODE. IN_BYTES is the size of one element of every input EXPR reads;
+// n = inputs_in_l1( IN_BYTES + sizeof( OUT_T ) ), and the loop runs N * PASSES / n times. MODE is
+// the mode as a string literal (asm label).
+#define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, IN_BYTES, LOOP_PRAGMA )                 \
   run(                                                                                            \
     [=]( BENCH_PARAMS ) {                                                                         \
-      std::vector<OUT_T> out_buf( N );                                                            \
+      constexpr int      n      = inputs_in_l1( IN_BYTES + sizeof( OUT_T ) );                     \
+      constexpr int      passes = N * PASSES / n;                                                 \
+      std::vector<OUT_T> out_buf( n );                                                            \
       OUT_T             *out = out_buf.data();                                                    \
       escape( out );                                                                              \
       double best = 1e300;                                                                        \
       for( int rep = 0; rep < REPS; ++rep ) {                                                     \
         Clock::time_point t0 = Clock::now();                                                      \
-        for( int pass = 0; pass < PASSES; ++pass ) {                                              \
+        for( int pass = 0; pass < passes; ++pass ) {                                              \
           LOOP_PRAGMA                                                                             \
-          for( int i = 0; i < N; ++i ) {                                                          \
+          for( int i = 0; i < n; ++i ) {                                                          \
             out[i] = EXPR;                                                                        \
           }                                                                                       \
           CLOBBER( MODE " " OP );                                                                 \
         }                                                                                         \
         Clock::time_point t1 = Clock::now();                                                      \
-        double ns = std::chrono::duration<double, std::nano>( t1 - t0 ).count() / ( N * PASSES ); \
+        double ns = std::chrono::duration<double, std::nano>( t1 - t0 ).count() / ( n * passes ); \
         if( ns < best ) {                                                                         \
           best = ns;                                                                              \
         }                                                                                         \
       }                                                                                           \
-      consume( out, sizeof( OUT_T ) * N );                                                        \
+      consume( out, sizeof( OUT_T ) * n );                                                        \
       report( PRECISION_MODE, path, OP, best );                                                   \
     },                                                                                            \
     BENCH_ARGS );
 
-// Times `out[i] = EXPR` in both modes.
-#define BENCH( OP, OUT_T, EXPR )                        \
-  TIME_LOOP( batch.c_str(), "batch", OP, OUT_T, EXPR, ) \
-  TIME_LOOP( single.c_str(), "single", OP, OUT_T, EXPR, NO_VECTORIZE )
+// Times `out[i] = EXPR` in both modes; IN_BYTES: see TIME_LOOP.
+#define BENCH( OP, OUT_T, EXPR, IN_BYTES )                        \
+  TIME_LOOP( batch.c_str(), "batch", OP, OUT_T, EXPR, IN_BYTES, ) \
+  TIME_LOOP( single.c_str(), "single", OP, OUT_T, EXPR, IN_BYTES, NO_VECTORIZE )
 
 // The input pointers of bench_precision, passed to every timed loop as parameters.
 #define BENCH_PARAMS                                                                            \
@@ -219,62 +232,62 @@ void bench_precision( const char *precision, const char *path ) {
     escape( p );
   }
 
-  BENCH( "vec2 a+b", V2, v2a[i] + v2b[i] );
-  BENCH( "vec2 a*s", V2, v2a[i] * s[i] );
-  BENCH( "vec2 a/b", V2, v2a[i] / v2c[i] );
-  BENCH( "vec2 dot", S, dot( v2a[i], v2b[i] ) );
-  BENCH( "vec2 len", S, len( v2a[i] ) );
-  BENCH( "vec2 norm", V2, norm( v2c[i] ) );
+  BENCH( "vec2 a+b", V2, v2a[i] + v2b[i], 2 * sizeof( V2 ) );
+  BENCH( "vec2 a*s", V2, v2a[i] * s[i], sizeof( V2 ) + sizeof( S ) );
+  BENCH( "vec2 a/b", V2, v2a[i] / v2c[i], 2 * sizeof( V2 ) );
+  BENCH( "vec2 dot", S, dot( v2a[i], v2b[i] ), 2 * sizeof( V2 ) );
+  BENCH( "vec2 len", S, len( v2a[i] ), sizeof( V2 ) );
+  BENCH( "vec2 norm", V2, norm( v2c[i] ), sizeof( V2 ) );
   // clamp( a, b, c ): b is in [-1, 1] and c in [1, 2], so b <= c
-  BENCH( "vec2 clamp", V2, clamp( v2a[i], v2b[i], v2c[i] ) );
+  BENCH( "vec2 clamp", V2, clamp( v2a[i], v2b[i], v2c[i] ), 3 * sizeof( V2 ) );
 
-  BENCH( "vec3 a+b", V3, v3a[i] + v3b[i] );
-  BENCH( "vec3 a*s", V3, v3a[i] * s[i] );
-  BENCH( "vec3 a/b", V3, v3a[i] / v3c[i] );
-  BENCH( "vec3 dot", S, dot( v3a[i], v3b[i] ) );
-  BENCH( "vec3 cross", V3, cross( v3a[i], v3b[i] ) );
-  BENCH( "vec3 len", S, len( v3a[i] ) );
-  BENCH( "vec3 norm", V3, norm( v3c[i] ) );
-  BENCH( "vec3 clamp", V3, clamp( v3a[i], v3b[i], v3c[i] ) );
+  BENCH( "vec3 a+b", V3, v3a[i] + v3b[i], 2 * sizeof( V3 ) );
+  BENCH( "vec3 a*s", V3, v3a[i] * s[i], sizeof( V3 ) + sizeof( S ) );
+  BENCH( "vec3 a/b", V3, v3a[i] / v3c[i], 2 * sizeof( V3 ) );
+  BENCH( "vec3 dot", S, dot( v3a[i], v3b[i] ), 2 * sizeof( V3 ) );
+  BENCH( "vec3 cross", V3, cross( v3a[i], v3b[i] ), 2 * sizeof( V3 ) );
+  BENCH( "vec3 len", S, len( v3a[i] ), sizeof( V3 ) );
+  BENCH( "vec3 norm", V3, norm( v3c[i] ), sizeof( V3 ) );
+  BENCH( "vec3 clamp", V3, clamp( v3a[i], v3b[i], v3c[i] ), 3 * sizeof( V3 ) );
 
-  BENCH( "vec4 a+b", V4, v4a[i] + v4b[i] );
-  BENCH( "vec4 a*s", V4, v4a[i] * s[i] );
-  BENCH( "vec4 a/b", V4, v4a[i] / v4c[i] );
-  BENCH( "vec4 dot", S, dot( v4a[i], v4b[i] ) );
-  BENCH( "vec4 len", S, len( v4a[i] ) );
-  BENCH( "vec4 norm", V4, norm( v4c[i] ) );
-  BENCH( "vec4 clamp", V4, clamp( v4a[i], v4b[i], v4c[i] ) );
+  BENCH( "vec4 a+b", V4, v4a[i] + v4b[i], 2 * sizeof( V4 ) );
+  BENCH( "vec4 a*s", V4, v4a[i] * s[i], sizeof( V4 ) + sizeof( S ) );
+  BENCH( "vec4 a/b", V4, v4a[i] / v4c[i], 2 * sizeof( V4 ) );
+  BENCH( "vec4 dot", S, dot( v4a[i], v4b[i] ), 2 * sizeof( V4 ) );
+  BENCH( "vec4 len", S, len( v4a[i] ), sizeof( V4 ) );
+  BENCH( "vec4 norm", V4, norm( v4c[i] ), sizeof( V4 ) );
+  BENCH( "vec4 clamp", V4, clamp( v4a[i], v4b[i], v4c[i] ), 3 * sizeof( V4 ) );
 
-  BENCH( "quat a*b", Q, qa[i] * qb[i] );
-  BENCH( "quat norm", Q, norm( qa[i] ) );
-  BENCH( "quat rotate", V3, rotate( v3a[i], qa[i] ) );
+  BENCH( "quat a*b", Q, qa[i] * qb[i], 2 * sizeof( Q ) );
+  BENCH( "quat norm", Q, norm( qa[i] ), sizeof( Q ) );
+  BENCH( "quat rotate", V3, rotate( v3a[i], qa[i] ), sizeof( V3 ) + sizeof( Q ) );
 
-  BENCH( "mat2 a+b", M2, m2a[i] + m2b[i] );
-  BENCH( "mat2 a*s", M2, m2a[i] * s[i] );
-  BENCH( "mat2 a*b", M2, m2a[i] * m2b[i] );
-  BENCH( "mat2 m*v", V2, m2a[i] * v2b[i] );
-  BENCH( "mat2 v*m", V2, v2b[i] * m2a[i] );
-  BENCH( "mat2 transpose", M2, transpose( m2a[i] ) );
-  BENCH( "mat2 determinant", S, determinant( m2a[i] ) );
-  BENCH( "mat2 inverse", M2, inverse( m2a[i] ) );
+  BENCH( "mat2 a+b", M2, m2a[i] + m2b[i], 2 * sizeof( M2 ) );
+  BENCH( "mat2 a*s", M2, m2a[i] * s[i], sizeof( M2 ) + sizeof( S ) );
+  BENCH( "mat2 a*b", M2, m2a[i] * m2b[i], 2 * sizeof( M2 ) );
+  BENCH( "mat2 m*v", V2, m2a[i] * v2b[i], sizeof( M2 ) + sizeof( V2 ) );
+  BENCH( "mat2 v*m", V2, v2b[i] * m2a[i], sizeof( V2 ) + sizeof( M2 ) );
+  BENCH( "mat2 transpose", M2, transpose( m2a[i] ), sizeof( M2 ) );
+  BENCH( "mat2 determinant", S, determinant( m2a[i] ), sizeof( M2 ) );
+  BENCH( "mat2 inverse", M2, inverse( m2a[i] ), sizeof( M2 ) );
 
-  BENCH( "mat3 a+b", M3, m3a[i] + m3b[i] );
-  BENCH( "mat3 a*s", M3, m3a[i] * s[i] );
-  BENCH( "mat3 a*b", M3, m3a[i] * m3b[i] );
-  BENCH( "mat3 m*v", V3, m3a[i] * v3b[i] );
-  BENCH( "mat3 v*m", V3, v3b[i] * m3a[i] );
-  BENCH( "mat3 transpose", M3, transpose( m3a[i] ) );
-  BENCH( "mat3 determinant", S, determinant( m3a[i] ) );
-  BENCH( "mat3 inverse", M3, inverse( m3a[i] ) );
+  BENCH( "mat3 a+b", M3, m3a[i] + m3b[i], 2 * sizeof( M3 ) );
+  BENCH( "mat3 a*s", M3, m3a[i] * s[i], sizeof( M3 ) + sizeof( S ) );
+  BENCH( "mat3 a*b", M3, m3a[i] * m3b[i], 2 * sizeof( M3 ) );
+  BENCH( "mat3 m*v", V3, m3a[i] * v3b[i], sizeof( M3 ) + sizeof( V3 ) );
+  BENCH( "mat3 v*m", V3, v3b[i] * m3a[i], sizeof( V3 ) + sizeof( M3 ) );
+  BENCH( "mat3 transpose", M3, transpose( m3a[i] ), sizeof( M3 ) );
+  BENCH( "mat3 determinant", S, determinant( m3a[i] ), sizeof( M3 ) );
+  BENCH( "mat3 inverse", M3, inverse( m3a[i] ), sizeof( M3 ) );
 
-  BENCH( "mat4 a+b", M4, m4a[i] + m4b[i] );
-  BENCH( "mat4 a*s", M4, m4a[i] * s[i] );
-  BENCH( "mat4 a*b", M4, m4a[i] * m4b[i] );
-  BENCH( "mat4 m*v", V4, m4a[i] * v4b[i] );
-  BENCH( "mat4 v*m", V4, v4b[i] * m4a[i] );
-  BENCH( "mat4 transpose", M4, transpose( m4a[i] ) );
-  BENCH( "mat4 determinant", S, determinant( m4a[i] ) );
-  BENCH( "mat4 inverse", M4, inverse( m4a[i] ) );
+  BENCH( "mat4 a+b", M4, m4a[i] + m4b[i], 2 * sizeof( M4 ) );
+  BENCH( "mat4 a*s", M4, m4a[i] * s[i], sizeof( M4 ) + sizeof( S ) );
+  BENCH( "mat4 a*b", M4, m4a[i] * m4b[i], 2 * sizeof( M4 ) );
+  BENCH( "mat4 m*v", V4, m4a[i] * v4b[i], sizeof( M4 ) + sizeof( V4 ) );
+  BENCH( "mat4 v*m", V4, v4b[i] * m4a[i], sizeof( V4 ) + sizeof( M4 ) );
+  BENCH( "mat4 transpose", M4, transpose( m4a[i] ), sizeof( M4 ) );
+  BENCH( "mat4 determinant", S, determinant( m4a[i] ), sizeof( M4 ) );
+  BENCH( "mat4 inverse", M4, inverse( m4a[i] ), sizeof( M4 ) );
 }
 
 int main() {
