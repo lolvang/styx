@@ -1445,21 +1445,32 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1]: broadcast each element of v and multiply-add whole rows,
+  // added as in the scalar version. z and w are v0 * 0 + v1 * 0, -0 or NaN for negative or
+  // infinite elements, so they are cleared to +0.
+  // Lanes below: v is [ v0 v1 0 0 ], row k of m is m[k] = [ mk0 mk1 0 0 ].
   inline vec2f operator*( const vec2f &v, const mat2f &m ) {
-    vec2f r;
-    r.x = v.x * m._r[0].x + v.y * m._r[1].x;
-    r.y = v.x * m._r[0].y + v.y * m._r[1].y;
-    r.z = 0;
-    r.w = 0;
+    __m128 x    = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ v0 v0 v0 v0 ]
+    __m128 y    = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ v1 v1 v1 v1 ]
+    __m128 sum  = _mm_add_ps( _mm_mul_ps( x, m._r[0].s ), _mm_mul_ps( y, m._r[1].s ) );
+    __m128 mask = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) );
+    vec2f  r;
+    r.s = _mm_and_ps( sum, mask ); // [ v0m00+v1m10 v0m01+v1m11 0 0 ]
     return r;
   }
 
+  // Element i of m * v is m[i].x v.x + m[i].y v.y: both rows in one register, multiplied by
+  // [ v0 v1 v0 v1 ], then the even and odd products added, as in the scalar version; z and w are
+  // +0.
   inline vec2f operator*( const mat2f &m, const vec2f &v ) {
-    vec2f r;
-    r.x = m._r[0].x * v.x + m._r[0].y * v.y;
-    r.y = m._r[1].x * v.x + m._r[1].y * v.y;
-    r.z = 0;
-    r.w = 0;
+    __m128 zero = _mm_setzero_ps();
+    __m128 vv   = _mm_movelh_ps( v.s, v.s );                            // [ v0 v1 v0 v1 ]
+    __m128 rows = _mm_movelh_ps( m._r[0].s, m._r[1].s );                // [ m00 m01 m10 m11 ]
+    __m128 p    = _mm_mul_ps( rows, vv );                               // [ p00 p01 p10 p11 ]
+    __m128 even = _mm_shuffle_ps( p, zero, _MM_SHUFFLE( 0, 0, 2, 0 ) ); // [ p00 p10 0 0 ]
+    __m128 odd  = _mm_shuffle_ps( p, zero, _MM_SHUFFLE( 0, 0, 3, 1 ) ); // [ p01 p11 0 0 ]
+    vec2f  r;
+    r.s = _mm_add_ps( even, odd );
     return r;
   }
 
@@ -3126,21 +3137,32 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1]: broadcast each element of v and multiply-add whole rows,
+  // added as in the scalar version. z and w are v0 * 0 + v1 * 0, -0 or NaN for negative or
+  // infinite elements, so they are cleared to +0.
+  // Lanes below: v is [ v0 v1 0 0 ], row k of m is m[k] = [ mk0 mk1 0 0 ].
   inline vec2f operator*( const vec2f &v, const mat2f &m ) {
-    vec2f r;
-    r.x = v.x * m._r[0].x + v.y * m._r[1].x;
-    r.y = v.x * m._r[0].y + v.y * m._r[1].y;
-    r.z = 0;
-    r.w = 0;
+    __m128 x    = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ v0 v0 v0 v0 ]
+    __m128 y    = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ v1 v1 v1 v1 ]
+    __m128 sum  = _mm_add_ps( _mm_mul_ps( x, m._r[0].s ), _mm_mul_ps( y, m._r[1].s ) );
+    __m128 mask = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) );
+    vec2f  r;
+    r.s = _mm_and_ps( sum, mask ); // [ v0m00+v1m10 v0m01+v1m11 0 0 ]
     return r;
   }
 
+  // Element i of m * v is m[i].x v.x + m[i].y v.y: both rows in one register, multiplied by
+  // [ v0 v1 v0 v1 ], then the even and odd products added, as in the scalar version; z and w are
+  // +0.
   inline vec2f operator*( const mat2f &m, const vec2f &v ) {
-    vec2f r;
-    r.x = m._r[0].x * v.x + m._r[0].y * v.y;
-    r.y = m._r[1].x * v.x + m._r[1].y * v.y;
-    r.z = 0;
-    r.w = 0;
+    __m128 zero = _mm_setzero_ps();
+    __m128 vv   = _mm_movelh_ps( v.s, v.s );                            // [ v0 v1 v0 v1 ]
+    __m128 rows = _mm_movelh_ps( m._r[0].s, m._r[1].s );                // [ m00 m01 m10 m11 ]
+    __m128 p    = _mm_mul_ps( rows, vv );                               // [ p00 p01 p10 p11 ]
+    __m128 even = _mm_shuffle_ps( p, zero, _MM_SHUFFLE( 0, 0, 2, 0 ) ); // [ p00 p10 0 0 ]
+    __m128 odd  = _mm_shuffle_ps( p, zero, _MM_SHUFFLE( 0, 0, 3, 1 ) ); // [ p01 p11 0 0 ]
+    vec2f  r;
+    r.s = _mm_add_ps( even, odd );
     return r;
   }
 
@@ -6734,21 +6756,28 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1] on the 128-bit halves (a mat2 row is [ mk0 mk1 0 0 ]),
+  // added as in the scalar version; z and w are +0.
   inline vec2 operator*( const vec2 &v, const mat2 &m ) {
-    vec2 r;
-    r.x = v.x * m._r[0].x + v.y * m._r[1].x;
-    r.y = v.x * m._r[0].y + v.y * m._r[1].y;
-    r.z = 0;
-    r.w = 0;
+    __m128d x   = _mm_loaddup_pd( &v.a[0] );                              // [ v0 v0 ]
+    __m128d y   = _mm_loaddup_pd( &v.a[1] );                              // [ v1 v1 ]
+    __m128d r0  = _mm256_castpd256_pd128( m._r[0].s );                    // [ m00 m01 ]
+    __m128d r1  = _mm256_castpd256_pd128( m._r[1].s );                    // [ m10 m11 ]
+    __m128d sum = _mm_add_pd( _mm_mul_pd( x, r0 ), _mm_mul_pd( y, r1 ) ); // v0 m[0] + v1 m[1]
+    vec2    r;
+    r.s = _mm256_zextpd128_pd256( sum ); // [ .. .. 0 0 ]
     return r;
   }
 
+  // Element i of m * v is m[i].x v.x + m[i].y v.y: multiply both rows by v, then add the products
+  // of each row (unpack instead of a horizontal add), as in the scalar version; z and w are +0.
   inline vec2 operator*( const mat2 &m, const vec2 &v ) {
-    vec2 r;
-    r.x = m._r[0].x * v.x + m._r[0].y * v.y;
-    r.y = m._r[1].x * v.x + m._r[1].y * v.y;
-    r.z = 0;
-    r.w = 0;
+    __m128d v01 = _mm256_castpd256_pd128( v.s );                          // [ v0 v1 ]
+    __m128d p0  = _mm_mul_pd( _mm256_castpd256_pd128( m._r[0].s ), v01 ); // [ p00 p01 ]
+    __m128d p1  = _mm_mul_pd( _mm256_castpd256_pd128( m._r[1].s ), v01 ); // [ p10 p11 ]
+    __m128d sum = _mm_add_pd( _mm_unpacklo_pd( p0, p1 ), _mm_unpackhi_pd( p0, p1 ) );
+    vec2    r;
+    r.s = _mm256_zextpd128_pd256( sum ); // [ p00+p01 p10+p11 0 0 ]
     return r;
   }
 
@@ -8443,21 +8472,28 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1] on the 128-bit halves (a mat2 row is [ mk0 mk1 0 0 ]),
+  // added as in the scalar version; z and w are +0.
   inline vec2 operator*( const vec2 &v, const mat2 &m ) {
-    vec2 r;
-    r.x = v.x * m._r[0].x + v.y * m._r[1].x;
-    r.y = v.x * m._r[0].y + v.y * m._r[1].y;
-    r.z = 0;
-    r.w = 0;
+    __m128d x   = _mm_loaddup_pd( &v.a[0] );                              // [ v0 v0 ]
+    __m128d y   = _mm_loaddup_pd( &v.a[1] );                              // [ v1 v1 ]
+    __m128d r0  = _mm256_castpd256_pd128( m._r[0].s );                    // [ m00 m01 ]
+    __m128d r1  = _mm256_castpd256_pd128( m._r[1].s );                    // [ m10 m11 ]
+    __m128d sum = _mm_add_pd( _mm_mul_pd( x, r0 ), _mm_mul_pd( y, r1 ) ); // v0 m[0] + v1 m[1]
+    vec2    r;
+    r.s = _mm256_zextpd128_pd256( sum ); // [ .. .. 0 0 ]
     return r;
   }
 
+  // Element i of m * v is m[i].x v.x + m[i].y v.y: multiply both rows by v, then add the products
+  // of each row (unpack instead of a horizontal add), as in the scalar version; z and w are +0.
   inline vec2 operator*( const mat2 &m, const vec2 &v ) {
-    vec2 r;
-    r.x = m._r[0].x * v.x + m._r[0].y * v.y;
-    r.y = m._r[1].x * v.x + m._r[1].y * v.y;
-    r.z = 0;
-    r.w = 0;
+    __m128d v01 = _mm256_castpd256_pd128( v.s );                          // [ v0 v1 ]
+    __m128d p0  = _mm_mul_pd( _mm256_castpd256_pd128( m._r[0].s ), v01 ); // [ p00 p01 ]
+    __m128d p1  = _mm_mul_pd( _mm256_castpd256_pd128( m._r[1].s ), v01 ); // [ p10 p11 ]
+    __m128d sum = _mm_add_pd( _mm_unpacklo_pd( p0, p1 ), _mm_unpackhi_pd( p0, p1 ) );
+    vec2    r;
+    r.s = _mm256_zextpd128_pd256( sum ); // [ p00+p01 p10+p11 0 0 ]
     return r;
   }
 

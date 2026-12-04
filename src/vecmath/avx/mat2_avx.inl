@@ -155,21 +155,28 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1] on the 128-bit halves (a mat2 row is [ mk0 mk1 0 0 ]),
+  // added as in the scalar version; z and w are +0.
   inline vec2 operator*( const vec2 &v, const mat2 &m ) {
-    vec2 r;
-    r.x = v.x * m._r[0].x + v.y * m._r[1].x;
-    r.y = v.x * m._r[0].y + v.y * m._r[1].y;
-    r.z = 0;
-    r.w = 0;
+    __m128d x   = _mm_loaddup_pd( &v.a[0] );                              // [ v0 v0 ]
+    __m128d y   = _mm_loaddup_pd( &v.a[1] );                              // [ v1 v1 ]
+    __m128d r0  = _mm256_castpd256_pd128( m._r[0].s );                    // [ m00 m01 ]
+    __m128d r1  = _mm256_castpd256_pd128( m._r[1].s );                    // [ m10 m11 ]
+    __m128d sum = _mm_add_pd( _mm_mul_pd( x, r0 ), _mm_mul_pd( y, r1 ) ); // v0 m[0] + v1 m[1]
+    vec2    r;
+    r.s = _mm256_zextpd128_pd256( sum ); // [ .. .. 0 0 ]
     return r;
   }
 
+  // Element i of m * v is m[i].x v.x + m[i].y v.y: multiply both rows by v, then add the products
+  // of each row (unpack instead of a horizontal add), as in the scalar version; z and w are +0.
   inline vec2 operator*( const mat2 &m, const vec2 &v ) {
-    vec2 r;
-    r.x = m._r[0].x * v.x + m._r[0].y * v.y;
-    r.y = m._r[1].x * v.x + m._r[1].y * v.y;
-    r.z = 0;
-    r.w = 0;
+    __m128d v01 = _mm256_castpd256_pd128( v.s );                          // [ v0 v1 ]
+    __m128d p0  = _mm_mul_pd( _mm256_castpd256_pd128( m._r[0].s ), v01 ); // [ p00 p01 ]
+    __m128d p1  = _mm_mul_pd( _mm256_castpd256_pd128( m._r[1].s ), v01 ); // [ p10 p11 ]
+    __m128d sum = _mm_add_pd( _mm_unpacklo_pd( p0, p1 ), _mm_unpackhi_pd( p0, p1 ) );
+    vec2    r;
+    r.s = _mm256_zextpd128_pd256( sum ); // [ p00+p01 p10+p11 0 0 ]
     return r;
   }
 

@@ -155,21 +155,32 @@ namespace styx {
     return r;
   }
 
+  // v * m = v.x * m[0] + v.y * m[1]: broadcast each element of v and multiply-add whole rows,
+  // added as in the scalar version. z and w are v0 * 0 + v1 * 0, -0 or NaN for negative or
+  // infinite elements, so they are cleared to +0.
+  // Lanes below: v is [ v0 v1 0 0 ], row k of m is m[k] = [ mk0 mk1 0 0 ].
   inline vec2f operator*( const vec2f &v, const mat2f &m ) {
-    vec2f r;
-    r.x = v.x * m._r[0].x + v.y * m._r[1].x;
-    r.y = v.x * m._r[0].y + v.y * m._r[1].y;
-    r.z = 0;
-    r.w = 0;
+    __m128 x    = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ v0 v0 v0 v0 ]
+    __m128 y    = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ v1 v1 v1 v1 ]
+    __m128 sum  = _mm_add_ps( _mm_mul_ps( x, m._r[0].s ), _mm_mul_ps( y, m._r[1].s ) );
+    __m128 mask = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) );
+    vec2f  r;
+    r.s = _mm_and_ps( sum, mask ); // [ v0m00+v1m10 v0m01+v1m11 0 0 ]
     return r;
   }
 
+  // Element i of m * v is m[i].x v.x + m[i].y v.y: both rows in one register, multiplied by
+  // [ v0 v1 v0 v1 ], then the even and odd products added, as in the scalar version; z and w are
+  // +0.
   inline vec2f operator*( const mat2f &m, const vec2f &v ) {
-    vec2f r;
-    r.x = m._r[0].x * v.x + m._r[0].y * v.y;
-    r.y = m._r[1].x * v.x + m._r[1].y * v.y;
-    r.z = 0;
-    r.w = 0;
+    __m128 zero = _mm_setzero_ps();
+    __m128 vv   = _mm_movelh_ps( v.s, v.s );                            // [ v0 v1 v0 v1 ]
+    __m128 rows = _mm_movelh_ps( m._r[0].s, m._r[1].s );                // [ m00 m01 m10 m11 ]
+    __m128 p    = _mm_mul_ps( rows, vv );                               // [ p00 p01 p10 p11 ]
+    __m128 even = _mm_shuffle_ps( p, zero, _MM_SHUFFLE( 0, 0, 2, 0 ) ); // [ p00 p10 0 0 ]
+    __m128 odd  = _mm_shuffle_ps( p, zero, _MM_SHUFFLE( 0, 0, 3, 1 ) ); // [ p01 p11 0 0 ]
+    vec2f  r;
+    r.s = _mm_add_ps( even, odd );
     return r;
   }
 
