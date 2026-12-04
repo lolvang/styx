@@ -434,6 +434,8 @@ namespace styx {
     mat2( const __m128 &r0, const __m128 &r1 );
     explicit mat2( const vec_union &r0, const vec_union &r1 );
 
+    explicit mat2( const mat2f &m ); // change of precision
+
     mat2 &operator=( const mat2 &o );
     mat2 &operator+=( const mat2 &o );
     mat2 &operator-=( const mat2 &o );
@@ -481,6 +483,8 @@ namespace styx {
     mat2f( const __m128 &r0, const __m128 &r1 );
     explicit mat2f( const vec_union &r0, const vec_union &r1 );
 
+    explicit mat2f( const mat2 &m ); // change of precision
+
     mat2f &operator=( const mat2f &o );
     mat2f &operator+=( const mat2f &o );
     mat2f &operator-=( const mat2f &o );
@@ -501,8 +505,8 @@ namespace styx {
   mat2f operator+( const mat2f &a, const mat2f &b ); // element-wise add
   mat2f operator-( const mat2f &a, const mat2f &b ); // element-wise subtract
   mat2f operator*( const mat2f &a, const mat2f &b ); // matrix multiplication
-  vec2  operator*( const vec2 &v, const mat2f &m );  // row-vector * matrix mul
-  vec2  operator*( const mat2f &m, const vec2 &v );  // matrix * columnt vector mul
+  vec2f operator*( const vec2f &v, const mat2f &m ); // row-vector * matrix mul
+  vec2f operator*( const mat2f &m, const vec2f &v ); // matrix * column vector mul
   mat2f operator*( const mat2f &m, const fp32 v );   // elemtwise multiplication by scalar
   mat2f operator*( const fp32 v, const mat2f &m );   // elemtwise multiplication by scalar
   mat2f operator/( const mat2f &m, const fp32 &s );  // elementwise division by scalar
@@ -531,6 +535,8 @@ namespace styx {
     mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 );
     mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 );
     explicit mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
+
+    explicit mat3( const mat3f &m ); // change of precision
 
     mat3 &operator=( const mat3 &o );
     mat3 &operator+=( const mat3 &o );
@@ -582,6 +588,8 @@ namespace styx {
     mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 );
     mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 );
     explicit mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
+
+    explicit mat3f( const mat3 &m ); // change of precision
 
     mat3f &operator=( const mat3f &o );
     mat3f &operator+=( const mat3f &o );
@@ -637,6 +645,8 @@ namespace styx {
     explicit mat4( const vec_union &r0, const vec_union &r1, const vec_union &r2,
                    const vec_union &r3 );
 
+    explicit mat4( const mat4f &m ); // change of precision
+
     mat4 &operator=( const mat4 &o );
     mat4 &operator+=( const mat4 &o );
     mat4 &operator-=( const mat4 &o );
@@ -691,6 +701,8 @@ namespace styx {
     mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
     mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
     explicit mat4f( const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3 );
+
+    explicit mat4f( const mat4 &m ); // change of precision
 
     mat4f &operator=( const mat4f &o );
     mat4f &operator+=( const mat4f &o );
@@ -1164,7 +1176,7 @@ namespace styx {
   // Comparison operators
   bool operator==( const vec4 &a, const vec4 &b );
   bool operator!=( const vec4 &a, const vec4 &b );
-  bool close( const vec3f &a, const vec3f &b );
+  bool close( const vec4 &a, const vec4 &b );
 
   // Unary operators
   inline vec4 operator+( const vec4 &v ) { return v; };
@@ -1225,7 +1237,7 @@ namespace styx {
   // Comparison operators
   bool operator==( const vec4f &a, const vec4f &b );
   bool operator!=( const vec4f &a, const vec4f &b );
-  bool close( const vec3f &a, const vec3f &b );
+  bool close( const vec4f &a, const vec4f &b );
 
   // Unary operators
   inline vec4f operator+( const vec4f &v ) { return v; };
@@ -11490,12 +11502,14 @@ namespace styx {
 
 #endif
 
-// Explicit conversions from the float storage (vec_union_f) to every vector/quat type. They only
-// use portable code (.s of vec_union_f is a plain SSE register, cvt_vec_union picks AVX or SSE
-// itself, and copying a whole vec_union stays SSE-only on MSVC), so one definition serves every
-// SIMD path. Lanes the target type does
-// not have are zeroed: vec2 keeps x and y, vec3 keeps x, y and z, vec4 and quat keep all four.
+// Explicit conversions shared by every SIMD path:
+// - from the float storage (vec_union_f) to every vector/quat type. They only use portable code
+//   (.s of vec_union_f is a plain SSE register, cvt_vec_union picks AVX or SSE itself, and copying
+//   a whole vec_union stays SSE-only on MSVC). Lanes the target type does not have are zeroed:
+//   vec2 keeps x and y, vec3 keeps x, y and z, vec4 and quat keep all four.
+// - between the precisions of each matrix size, row by row through the vector conversions.
 // The conversions from the double storage (vec_union) live in each path's own files.
+// There are no operators that mix precisions: convert one operand first, e.g. vec2( v2f ).
 
 namespace styx {
 
@@ -11524,6 +11538,17 @@ namespace styx {
   }
   inline vec4::vec4( const vec_union_f &d ) { vec_union::operator=( cvt_vec_union( d.s ) ); }
   inline quat::quat( const vec_union_f &d ) { vec_union::operator=( cvt_vec_union( d.s ) ); }
+
+  // ---- matrices: change of precision ----------------------------------------------------------
+  inline mat2::mat2( const mat2f &m ) : mat2( vec2( m._r[0] ), vec2( m._r[1] ) ) {}
+  inline mat2f::mat2f( const mat2 &m ) : mat2f( vec2f( m._r[0] ), vec2f( m._r[1] ) ) {}
+  inline mat3::mat3( const mat3f &m ) : mat3( vec3( m._r[0] ), vec3( m._r[1] ), vec3( m._r[2] ) ) {}
+  inline mat3f::mat3f( const mat3 &m )
+  : mat3f( vec3f( m._r[0] ), vec3f( m._r[1] ), vec3f( m._r[2] ) ) {}
+  inline mat4::mat4( const mat4f &m )
+  : mat4( vec4( m._r[0] ), vec4( m._r[1] ), vec4( m._r[2] ), vec4( m._r[3] ) ) {}
+  inline mat4f::mat4f( const mat4 &m )
+  : mat4f( vec4f( m._r[0] ), vec4f( m._r[1] ), vec4f( m._r[2] ), vec4f( m._r[3] ) ) {}
 
 } // namespace styx
 

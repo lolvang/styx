@@ -19,6 +19,8 @@ namespace styx {
     mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
     explicit mat4f( const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3 );
 
+    explicit mat4f( const mat4 &m ); // change of precision
+
     mat4f &operator=( const mat4f &o );
     mat4f &operator+=( const mat4f &o );
     mat4f &operator-=( const mat4f &o );

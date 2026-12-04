@@ -14,6 +14,8 @@ namespace styx {
     mat2f( const __m128 &r0, const __m128 &r1 );
     explicit mat2f( const vec_union &r0, const vec_union &r1 );
 
+    explicit mat2f( const mat2 &m ); // change of precision
+
     mat2f &operator=( const mat2f &o );
     mat2f &operator+=( const mat2f &o );
     mat2f &operator-=( const mat2f &o );
@@ -34,8 +36,8 @@ namespace styx {
   mat2f operator+( const mat2f &a, const mat2f &b ); // element-wise add
   mat2f operator-( const mat2f &a, const mat2f &b ); // element-wise subtract
   mat2f operator*( const mat2f &a, const mat2f &b ); // matrix multiplication
-  vec2  operator*( const vec2 &v, const mat2f &m );  // row-vector * matrix mul
-  vec2  operator*( const mat2f &m, const vec2 &v );  // matrix * columnt vector mul
+  vec2f operator*( const vec2f &v, const mat2f &m ); // row-vector * matrix mul
+  vec2f operator*( const mat2f &m, const vec2f &v ); // matrix * column vector mul
   mat2f operator*( const mat2f &m, const fp32 v );   // elemtwise multiplication by scalar
   mat2f operator*( const fp32 v, const mat2f &m );   // elemtwise multiplication by scalar
   mat2f operator/( const mat2f &m, const fp32 &s );  // elementwise division by scalar

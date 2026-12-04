@@ -20,6 +20,8 @@ namespace styx {
     explicit mat4( const vec_union &r0, const vec_union &r1, const vec_union &r2,
                    const vec_union &r3 );
 
+    explicit mat4( const mat4f &m ); // change of precision
+
     mat4 &operator=( const mat4 &o );
     mat4 &operator+=( const mat4 &o );
     mat4 &operator-=( const mat4 &o );

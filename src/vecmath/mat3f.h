@@ -18,6 +18,8 @@ namespace styx {
     mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 );
     explicit mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
 
+    explicit mat3f( const mat3 &m ); // change of precision
+
     mat3f &operator=( const mat3f &o );
     mat3f &operator+=( const mat3f &o );
     mat3f &operator-=( const mat3f &o );

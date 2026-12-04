@@ -94,6 +94,49 @@ namespace styx {
       CHECK( e.w == 0 );
     }
 
+    // Matrices change precision only explicitly too; there are no mixed-precision operators.
+    static_assert( conversion_rules<mat2, mat2f>() && conversion_rules<mat2f, mat2>(),
+                   "mat2 <-> mat2f must be explicit-only" );
+    static_assert( conversion_rules<mat3, mat3f>() && conversion_rules<mat3f, mat3>(),
+                   "mat3 <-> mat3f must be explicit-only" );
+    static_assert( conversion_rules<mat4, mat4f>() && conversion_rules<mat4f, mat4>(),
+                   "mat4 <-> mat4f must be explicit-only" );
+
+    TEST_CASE( "matrix_precision_conversion" ) {
+      // values exact in float, so both directions compare exactly
+      // clang-format off
+      mat2f a2( 1.5f,  -2.25f,
+                3.125f, -4.75f );
+      mat2  e2( 1.5,   -2.25,
+                3.125, -4.75 );
+      mat3  a3( 1.5,   -2.25, 3.125,
+               -4.75,   5.5, -6.25,
+                7.125, -8.5,  9.75 );
+      mat3f e3( 1.5f,   -2.25f, 3.125f,
+               -4.75f,   5.5f, -6.25f,
+                7.125f, -8.5f,  9.75f );
+      mat4  a4( 1.5,   -2.25,   3.125, -4.75,
+                5.5,   -6.25,   7.125, -8.5,
+                9.75,  -10.5,  11.25, -12.125,
+               13.5,   -14.25, 15.75, -16.5 );
+      mat2f m2f( 1, 2,
+                 3, 4 );
+      // clang-format on
+      CHECK( mat2f( mat2( a2 ) ) == a2 );
+      CHECK( mat2( a2 ) == e2 );
+      CHECK( mat3( mat3f( a3 ) ) == a3 );
+      CHECK( mat3f( a3 ) == e3 );
+      CHECK( mat4( mat4f( a4 ) ) == a4 );
+
+      // convert, then use the same-precision operators
+      vec2f v( 2, 1 );
+      CHECK( vec2( m2f * v ) == mat2( m2f ) * vec2( v ) );
+
+      // close() for vec4 / vec4f (their declarations used to name vec3f)
+      CHECK( close( vec4( 1, 2, 3, 4 ), vec4( 1, 2, 3, 4 ) ) );
+      CHECK( close( vec4f( 1, 2, 3, 4 ), vec4f( 1, 2, 3, 4 ) ) );
+    }
+
     TEST_CASE( "vec3_get_set" ) {
       fp64 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
            sd = fp32( 4.8893727 );

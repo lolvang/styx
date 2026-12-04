@@ -30,7 +30,7 @@ namespace styx {
   // Comparison operators
   bool operator==( const vec4f &a, const vec4f &b );
   bool operator!=( const vec4f &a, const vec4f &b );
-  bool close( const vec3f &a, const vec3f &b );
+  bool close( const vec4f &a, const vec4f &b );
 
   // Unary operators
   inline vec4f operator+( const vec4f &v ) { return v; };
