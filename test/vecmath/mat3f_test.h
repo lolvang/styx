@@ -146,5 +146,62 @@ namespace styx {
       CHECK( X( 2 ) == vec3f( 21, 2, 9 ) );
     }
 
+    // The rows are vec3s: w must stay +0 after every constructor, operator and function.
+    inline bool w_zero( fp32 w ) { return w == 0 && !std::signbit( w ); }
+    inline bool rows_w_zero( const mat3f &m ) {
+      return w_zero( m._r[0].w ) && w_zero( m._r[1].w ) && w_zero( m._r[2].w );
+    }
+
+    TEST_CASE( "mat3f_unused_lanes_stay_zero" ) {
+      // clang-format off
+      mat3f A( 1, 2,  3,
+               4, 5,  6,
+               7, 8, 10 );
+      mat3f B(  5, -6,  1,
+                7,  8, -2,
+               -3,  4,  9 );
+      // clang-format on
+      vec3f     v( 1, -1, 2 );
+      vec_union u;
+      u.x = 1;
+      u.y = 2;
+      u.z = 3;
+      u.w = 4;
+      CHECK( rows_w_zero( A ) );
+      CHECK( rows_w_zero( mat3f( 3 ) ) );
+      CHECK( rows_w_zero( mat3f( v, v, v ) ) );
+      CHECK( rows_w_zero(
+        mat3f( _mm_setr_ps( 1, 2, 3, 4 ), _mm_setr_ps( 5, 6, 7, 8 ), _mm_setr_ps( 9, 1, 2, 3 ) )
+      ) );
+      CHECK( rows_w_zero( mat3f( u, u, u ) ) );
+      CHECK( rows_w_zero( mat3f( mat3( 2 ) ) ) );
+      CHECK( rows_w_zero( mat3f::identity() ) );
+      CHECK( rows_w_zero( A + B ) );
+      CHECK( rows_w_zero( A - B ) );
+      CHECK( rows_w_zero( A * B ) );
+      CHECK( rows_w_zero( A * fp32( 2 ) ) );
+      CHECK( rows_w_zero( fp32( 2 ) * A ) );
+      CHECK( rows_w_zero( A / fp32( 2 ) ) );
+      CHECK( rows_w_zero( transpose( A ) ) );
+      CHECK( rows_w_zero( inverse( A ) ) );
+      CHECK( rows_w_zero( per_elem_mul( A, B ) ) );
+      CHECK( w_zero( ( A * v ).w ) );
+      CHECK( w_zero( ( v * A ).w ) );
+      CHECK( transpose( transpose( A ) ) == A );
+
+      mat3f T = A;
+      T += B;
+      CHECK( rows_w_zero( T ) );
+      T -= B;
+      CHECK( rows_w_zero( T ) );
+      T *= B;
+      CHECK( rows_w_zero( T ) );
+      T *= fp32( 2 );
+      CHECK( rows_w_zero( T ) );
+      T /= fp32( 2 );
+      CHECK( rows_w_zero( T ) );
+      T = transpose( B );
+      CHECK( rows_w_zero( T ) );
+    }
   } // namespace mat3f_test
 } // namespace styx

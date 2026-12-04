@@ -157,5 +157,63 @@ namespace styx {
         }
       }
     }
+
+    // The rows are vec3s: w must stay +0 after every constructor, operator and function.
+    inline bool w_zero( fp64 w ) { return w == 0 && !std::signbit( w ); }
+    inline bool rows_w_zero( const mat3 &m ) {
+      return w_zero( m._r[0].w ) && w_zero( m._r[1].w ) && w_zero( m._r[2].w );
+    }
+
+    TEST_CASE( "mat3_unused_lanes_stay_zero" ) {
+      // clang-format off
+      mat3 A( 1, 2,  3,
+              4, 5,  6,
+              7, 8, 10 );
+      mat3 B(  5, -6,  1,
+               7,  8, -2,
+              -3,  4,  9 );
+      // clang-format on
+      vec3      v( 1, -1, 2 );
+      vec_union u;
+      u.x = 1;
+      u.y = 2;
+      u.z = 3;
+      u.w = 4;
+      CHECK( rows_w_zero( A ) );
+      CHECK( rows_w_zero( mat3( 3 ) ) );
+      CHECK( rows_w_zero( mat3( v, v, v ) ) );
+      CHECK( rows_w_zero(
+        mat3( _mm_setr_ps( 1, 2, 3, 4 ), _mm_setr_ps( 5, 6, 7, 8 ), _mm_setr_ps( 9, 1, 2, 3 ) )
+      ) );
+      CHECK( rows_w_zero( mat3( u, u, u ) ) );
+      CHECK( rows_w_zero( mat3( mat3f( 2 ) ) ) );
+      CHECK( rows_w_zero( mat3::identity() ) );
+      CHECK( rows_w_zero( A + B ) );
+      CHECK( rows_w_zero( A - B ) );
+      CHECK( rows_w_zero( A * B ) );
+      CHECK( rows_w_zero( A * fp64( 2 ) ) );
+      CHECK( rows_w_zero( fp64( 2 ) * A ) );
+      CHECK( rows_w_zero( A / fp64( 2 ) ) );
+      CHECK( rows_w_zero( transpose( A ) ) );
+      CHECK( rows_w_zero( inverse( A ) ) );
+      CHECK( rows_w_zero( per_elem_mul( A, B ) ) );
+      CHECK( w_zero( ( A * v ).w ) );
+      CHECK( w_zero( ( v * A ).w ) );
+      CHECK( transpose( transpose( A ) ) == A );
+
+      mat3 T = A;
+      T += B;
+      CHECK( rows_w_zero( T ) );
+      T -= B;
+      CHECK( rows_w_zero( T ) );
+      T *= B;
+      CHECK( rows_w_zero( T ) );
+      T *= fp64( 2 );
+      CHECK( rows_w_zero( T ) );
+      T /= fp64( 2 );
+      CHECK( rows_w_zero( T ) );
+      T = transpose( B );
+      CHECK( rows_w_zero( T ) );
+    }
   } // namespace mat3_test
 } // namespace styx

@@ -257,6 +257,9 @@ namespace styx {
 
   inline mat3f transpose( const mat3f &m ) {
     mat3f r;
+    r._r[0].w = 0;
+    r._r[1].w = 0;
+    r._r[2].w = 0;
     for( uint32 i = 0; i < 3; ++i ) {
       for( uint32 j = 0; j < 3; ++j ) {
         r._r[i].a[j] = m._r[j].a[i];
