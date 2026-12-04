@@ -172,5 +172,33 @@ namespace styx {
       CHECK( X( 2 ) == vec4( 0, 1, 9, 9 ) );
       CHECK( X( 3 ) == vec4( 0, 9, 1, 1 ) );
     }
+
+    TEST_CASE( "mat4 inverse exact" ) {
+      // Scale + translation and permutation matrices have exactly representable inverses; every
+      // path must return them bit for bit.
+      // clang-format off
+      mat4 S(
+        2, 0, 0,   3,
+        0, 4, 0,   -8,
+        0, 0, 0.5, 12,
+        0, 0, 0,   1
+      );
+      mat4 S_inv(
+        0.5, 0,    0, -1.5,
+        0,   0.25, 0, 2,
+        0,   0,    2, -24,
+        0,   0,    0, 1
+      );
+      mat4 P(
+        0, 1, 0, 0,
+        0, 0, 0, 1,
+        1, 0, 0, 0,
+        0, 0, 1, 0
+      );
+      // clang-format on
+      CHECK( inverse( S ) == S_inv );
+      CHECK( inverse( P ) == transpose( P ) );
+      CHECK( S * inverse( S ) == mat4( 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ) );
+    }
   } // namespace mat4_test
 } // namespace styx

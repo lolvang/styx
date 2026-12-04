@@ -292,83 +292,99 @@ namespace styx {
     return _mm_cvtss_f32( _mm_dp_ps( c3, co, 0xff ) );
   }
 
+  namespace detail {
+    // 2x2 row-major matrices [ a0 a1 a2 a3 ] = [ a0 a1 ; a2 a3 ], one per register.
+    // adjugate( a ) = [ a3 -a1 ; -a2 a0 ].
+
+    // a * b = [ a0b0+a1b2  a0b1+a1b3  a2b0+a3b2  a2b1+a3b3 ]
+    inline __m128 mat2_mul( __m128 a, __m128 b ) {
+      __m128 b0303 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 3, 0, 3, 0 ) ); // [ b0 b3 b0 b3 ]
+      __m128 a1032 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ a1 a0 a3 a2 ]
+      __m128 b2121 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 2, 1, 2 ) ); // [ b2 b1 b2 b1 ]
+      return _mm_add_ps( _mm_mul_ps( a, b0303 ), _mm_mul_ps( a1032, b2121 ) );
+    }
+
+    // adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ]
+    inline __m128 mat2_adj_mul( __m128 a, __m128 b ) {
+      __m128 a3300 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 0, 0, 3, 3 ) ); // [ a3 a3 a0 a0 ]
+      __m128 a1122 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 2, 2, 1, 1 ) ); // [ a1 a1 a2 a2 ]
+      __m128 b2301 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ b2 b3 b0 b1 ]
+      return _mm_sub_ps( _mm_mul_ps( a3300, b ), _mm_mul_ps( a1122, b2301 ) );
+    }
+
+    // a * adjugate( b ) = [ a0b3-a1b2  a1b0-a0b1  a2b3-a3b2  a3b0-a2b1 ]
+    inline __m128 mat2_mul_adj( __m128 a, __m128 b ) {
+      __m128 b3030 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 0, 3, 0, 3 ) ); // [ b3 b0 b3 b0 ]
+      __m128 a1032 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ a1 a0 a3 a2 ]
+      __m128 b2121 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 2, 1, 2 ) ); // [ b2 b1 b2 b1 ]
+      return _mm_sub_ps( _mm_mul_ps( a, b3030 ), _mm_mul_ps( a1032, b2121 ) );
+    }
+  } // namespace detail
+
+  // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
+  // Explained", 2019): with M = [ A B ; C D ] in 2x2 blocks, # = adjugate and |.| = determinant,
+  //   M^-1 = 1/|M| [ ( |D|A - B(D#C) )#   ( |B|C - D(A#B)# )# ]
+  //                [ ( |C|B - A(D#C)# )#  ( |A|D - C(A#B) )#  ]
+  // Each 2x2 block is one register. |M| is the expansion along row 0 with the adjugate's first
+  // column, as in the scalar version: the block formula |A||D| + |B||C| - tr( (A#B)(D#C) ) rounds
+  // to exactly 0 far more often for nearly singular float matrices. Accuracy measured against the
+  // scalar version: explorations/mat4_inverse.
+  // Lanes below: M's elements are mRC (row R, column C); a 2x2 block X is [ x0 x1 x2 x3 ] =
+  // [ x0 x1 ; x2 x3 ].
   inline mat4f inverse( const mat4f &M ) {
-    __m128 r00s = _mm_shuffle_ps( M._r[0].s, M._r[0].s, _MM_SHUFFLE( 0, 3, 2, 1 ) );
-    vec3f  r00( r00s );
-    __m128 r10s = _mm_shuffle_ps( M._r[1].s, M._r[1].s, _MM_SHUFFLE( 0, 3, 2, 1 ) );
-    vec3f  r10( r10s );
-    __m128 r20s = _mm_shuffle_ps( M._r[2].s, M._r[2].s, _MM_SHUFFLE( 0, 3, 2, 1 ) );
-    vec3f  r20( r20s );
-    __m128 r30s = _mm_shuffle_ps( M._r[3].s, M._r[3].s, _MM_SHUFFLE( 0, 3, 2, 1 ) );
-    vec3f  r30( r30s );
+    __m128 r0 = M._r[0].s;               // [ m00 m01 m02 m03 ]
+    __m128 r1 = M._r[1].s;               // [ m10 m11 m12 m13 ]
+    __m128 r2 = M._r[2].s;               // [ m20 m21 m22 m23 ]
+    __m128 r3 = M._r[3].s;               // [ m30 m31 m32 m33 ]
+    __m128 A  = _mm_movelh_ps( r0, r1 ); // [ m00 m01 m10 m11 ]
+    __m128 B  = _mm_movehl_ps( r1, r0 ); // [ m02 m03 m12 m13 ]
+    __m128 C  = _mm_movelh_ps( r2, r3 ); // [ m20 m21 m30 m31 ]
+    __m128 D  = _mm_movehl_ps( r3, r2 ); // [ m22 m23 m32 m33 ]
 
-    __m128 r01s = _mm_shuffle_ps( M._r[0].s, M._r[0].s, _MM_SHUFFLE( 1, 3, 2, 0 ) );
-    vec3f  r01( r01s );
-    __m128 r11s = _mm_shuffle_ps( M._r[1].s, M._r[1].s, _MM_SHUFFLE( 1, 3, 2, 0 ) );
-    vec3f  r11( r11s );
-    __m128 r21s = _mm_shuffle_ps( M._r[2].s, M._r[2].s, _MM_SHUFFLE( 1, 3, 2, 0 ) );
-    vec3f  r21( r21s );
-    __m128 r31s = _mm_shuffle_ps( M._r[3].s, M._r[3].s, _MM_SHUFFLE( 1, 3, 2, 0 ) );
-    vec3f  r31( r31s );
+    // The blocks' determinants
+    __m128 r02_even = _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 2, 0, 2, 0 ) ); // [ m00 m02 m20 m22 ]
+    __m128 r13_odd  = _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 3, 1, 3, 1 ) ); // [ m11 m13 m31 m33 ]
+    __m128 r02_odd  = _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 3, 1, 3, 1 ) ); // [ m01 m03 m21 m23 ]
+    __m128 r13_even = _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 2, 0, 2, 0 ) ); // [ m10 m12 m30 m32 ]
+    __m128 det_sub  = _mm_sub_ps( _mm_mul_ps( r02_even, r13_odd ),
+                                  _mm_mul_ps( r02_odd, r13_even ) ); // [ |A| |B| |C| |D| ]
+    __m128 det_a    = _mm_shuffle_ps( det_sub, det_sub, 0x00 );      // [ |A| |A| |A| |A| ]
+    __m128 det_b    = _mm_shuffle_ps( det_sub, det_sub, 0x55 );      // [ |B| |B| |B| |B| ]
+    __m128 det_c    = _mm_shuffle_ps( det_sub, det_sub, 0xAA );      // [ |C| |C| |C| |C| ]
+    __m128 det_d    = _mm_shuffle_ps( det_sub, det_sub, 0xFF );      // [ |D| |D| |D| |D| ]
 
-    __m128 r02s = _mm_shuffle_ps( M._r[0].s, M._r[0].s, _MM_SHUFFLE( 2, 3, 1, 0 ) );
-    vec3f  r02( r02s );
-    __m128 r12s = _mm_shuffle_ps( M._r[1].s, M._r[1].s, _MM_SHUFFLE( 2, 3, 1, 0 ) );
-    vec3f  r12( r12s );
-    __m128 r22s = _mm_shuffle_ps( M._r[2].s, M._r[2].s, _MM_SHUFFLE( 2, 3, 1, 0 ) );
-    vec3f  r22( r22s );
-    __m128 r32s = _mm_shuffle_ps( M._r[3].s, M._r[3].s, _MM_SHUFFLE( 2, 3, 1, 0 ) );
-    vec3f  r32( r32s );
+    // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
+    // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
+    __m128 d_c = detail::mat2_adj_mul( D, C );
+    __m128 a_b = detail::mat2_adj_mul( A, B );
+    __m128 x   = _mm_sub_ps( _mm_mul_ps( det_d, A ), detail::mat2_mul( B, d_c ) );
+    __m128 y   = _mm_sub_ps( _mm_mul_ps( det_b, C ), detail::mat2_mul_adj( D, a_b ) );
+    __m128 z   = _mm_sub_ps( _mm_mul_ps( det_c, B ), detail::mat2_mul_adj( A, d_c ) );
+    __m128 w   = _mm_sub_ps( _mm_mul_ps( det_a, D ), detail::mat2_mul( C, a_b ) );
 
-    vec3f r03( M._r[0].s );
-    vec3f r13( M._r[1].s );
-    vec3f r23( M._r[2].s );
-    vec3f r33( M._r[3].s );
+    // |M| = row 0 . column 0 of the adjugate, which is [ x3 -x2 z3 -z2 ]
+    __m128 x3x2z3z2 = _mm_shuffle_ps( x, z, _MM_SHUFFLE( 2, 3, 2, 3 ) ); // [ x3 x2 z3 z2 ]
+    __m128 signs    = _mm_setr_ps( 1.f, -1.f, 1.f, -1.f );               // [ 1 -1 1 -1 ]
+    __m128 t        = _mm_mul_ps( r0, _mm_mul_ps( x3x2z3z2, signs ) );   // [ t0 t1 t2 t3 ]
+    __m128 t_pairs  = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ t1 t0 t3 t2 ]
+    t               = _mm_add_ps( t, t_pairs );                          // [ t01 t01 t23 t23 ]
+    __m128 t_halves = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ t23 t23 t01 t01 ]
+    __m128 det_m    = _mm_add_ps( t, t_halves );                         // [ |M| |M| |M| |M| ]
 
-    __m128 invo = _mm_set_ps( 0.f, -0.f, 0.f, -0.f );
-    __m128 inve = _mm_set_ps( -0.f, 0.f, -0.f, 0.f );
-
-    vec3f  x001 = cross( r00, r10 );
-    vec3f  x023 = cross( r20, r30 );
-    __m128 C0   = _mm_set_ps( _mm_cvtss_f32( _mm_dp_ps( r20.s, x001.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r30.s, x001.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r00.s, x023.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r10.s, x023.s, 0xff ) ) );
-    C0          = _mm_xor_ps( C0, inve );
-
-    vec3f  x101 = cross( r01, r11 );
-    vec3f  x123 = cross( r21, r31 );
-    __m128 C1   = _mm_set_ps( _mm_cvtss_f32( _mm_dp_ps( r21.s, x101.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r31.s, x101.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r01.s, x123.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r11.s, x123.s, 0xff ) ) );
-    C1          = _mm_xor_ps( C1, invo );
-
-    vec3f  x201 = cross( r02, r12 );
-    vec3f  x223 = cross( r22, r32 );
-    __m128 C2   = _mm_set_ps( _mm_cvtss_f32( _mm_dp_ps( r22.s, x201.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r32.s, x201.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r02.s, x223.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r12.s, x223.s, 0xff ) ) );
-    C2          = _mm_xor_ps( C2, inve );
-
-    vec3f  x301 = cross( r03, r13 );
-    vec3f  x323 = cross( r23, r33 );
-    __m128 C3   = _mm_set_ps( _mm_cvtss_f32( _mm_dp_ps( r23.s, x301.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r33.s, x301.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r03.s, x323.s, 0xff ) ),
-                            _mm_cvtss_f32( _mm_dp_ps( r13.s, x323.s, 0xff ) ) );
-    C3          = _mm_xor_ps( C3, invo );
-
-    __m128 t1 = _mm_unpackhi_ps( M._r[0].s, M._r[1].s ); // C G D H
-    __m128 t2 = _mm_unpackhi_ps( M._r[2].s, M._r[3].s ); // K O L P
-    __m128 c3 = _mm_movehl_ps( t2, t1 );
-
-    fp32 det     = _mm_cvtss_f32( _mm_dp_ps( c3, C3, 0xff ) );
-    fp32 det_inv = ( 1 / det );
-
-    mat4f adj( C0, C1, C2, C3 );
-    return det_inv * adj;
+    // The adjugate's signs and 1 / |M|: X becomes [ x0 -x1 -x2 x3 ] / |M| and so on; the
+    // shuffles then swap x0 and x3, completing each block's adjugate, while forming the rows.
+    __m128 adj_signs = _mm_setr_ps( 1.f, -1.f, -1.f, 1.f ); // [ 1 -1 -1 1 ]
+    __m128 rdet      = _mm_div_ps( adj_signs, det_m );      // [ 1 -1 -1 1 ] / |M|
+    x                = _mm_mul_ps( x, rdet );
+    y                = _mm_mul_ps( y, rdet );
+    z                = _mm_mul_ps( z, rdet );
+    w                = _mm_mul_ps( w, rdet );
+    mat4f r;
+    r._r[0].s = _mm_shuffle_ps( x, y, _MM_SHUFFLE( 1, 3, 1, 3 ) ); // [ x3 x1 y3 y1 ]
+    r._r[1].s = _mm_shuffle_ps( x, y, _MM_SHUFFLE( 0, 2, 0, 2 ) ); // [ x2 x0 y2 y0 ]
+    r._r[2].s = _mm_shuffle_ps( z, w, _MM_SHUFFLE( 1, 3, 1, 3 ) ); // [ z3 z1 w3 w1 ]
+    r._r[3].s = _mm_shuffle_ps( z, w, _MM_SHUFFLE( 0, 2, 0, 2 ) ); // [ z2 z0 w2 w0 ]
+    return r;
   }
 
   inline mat4f per_elem_mul( const mat4f &a, const mat4f &b ) {

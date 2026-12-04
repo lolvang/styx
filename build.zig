@@ -237,4 +237,9 @@ pub fn build(b: *std.Build) void {
   const sincos_accuracy = b.addRunArtifact(addProgram(b, "sincos-accuracy", target, "explorations/sincos/accuracy.cpp", &.{}));
   sincos_accuracy.has_side_effects = true;
   b.step("sincos-accuracy", "Accuracy of the sin/cos variants in explorations/sincos").dependOn(&sincos_accuracy.step);
+
+  // zig build mat4-inverse-accuracy: accuracy of the mat4 inverse variants (explorations/mat4_inverse).
+  const inverse_accuracy = b.addRunArtifact(addProgram(b, "mat4-inverse-accuracy", target, "explorations/mat4_inverse/accuracy.cpp", &.{}));
+  inverse_accuracy.has_side_effects = true;
+  b.step("mat4-inverse-accuracy", "Accuracy of the mat4 inverse variants in explorations/mat4_inverse").dependOn(&inverse_accuracy.step);
 }
