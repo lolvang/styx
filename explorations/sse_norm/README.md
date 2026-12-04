@@ -31,6 +31,9 @@ Why `sqrt_ss` and not `sqrt_ps`: with `sqrt_ps`, clang moves the broadcast in fr
 root (two `shufps` and an `addps`, then `sqrtps` of four equal lanes). That ran at 1.39-1.45 ns
 on clang every time. `sqrt_ss` makes the broadcast depend on the root, and clang keeps the order.
 
+With FMA (v3, v4; since 2026-12-04) the norm's sum is fused as the scalar formula is
+(`dot4_fma_ss` in `vecmath.h`); this check builds without FMA and compares the unfused sum.
+
 ## Running
 
 ```sh

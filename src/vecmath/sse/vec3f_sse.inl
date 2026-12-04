@@ -123,50 +123,70 @@ namespace styx {
   }
 
 #if defined( VECMATH_HAS_SSE4 )
+  // ( p0 + p1 ) + p2, the scalar version's order (with VECMATH_HAS_FMA its
+  // fmadd( ax, bx, ay by ) + az bz). Not ( p0 + p1 ) + ( p2 + p3 ): p2 + p3 turns a -0 p2 into +0.
   inline fp32 dot( const vec3f &a, const vec3f &b ) {
-    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( dot3_fma_ss( a.s, b.s ) );
+#else
     __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
-    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
-    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
+    __m128 s = _mm_add_ss( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. .. .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( p, p ) ); // [ ( p0+p1 )+p2 .. .. .. ]
     return _mm_cvtss_f32( s );
+#endif
   }
 #else
+  // ( p0 + p1 ) + p2, the scalar version's order.
   inline fp32 dot( const vec3f &a, const vec3f &b ) {
-    __m128 tmp  = _mm_mul_ps( a.s, b.s );
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sums = _mm_add_ps( tmp, shuf );
-    shuf        = _mm_movehl_ps( shuf, sums );
-    sums        = _mm_add_ss( sums, shuf );
-    return _mm_cvtss_f32( sums );
+    __m128 p = _mm_mul_ps( a.s, b.s ); // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ss( p, _mm_shuffle_ps( p, p, _MM_SHUFFLE( 1, 1, 1, 1 ) ) ); // [ p0+p1 .. ]
+    return _mm_cvtss_f32( _mm_add_ss( s, _mm_movehl_ps( p, p ) ) );                // ( p0+p1 )+p2
   }
 #endif
 
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
-    __m128 t1     = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
-    __m128 t2     = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
+    __m128 t1 = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
+    __m128 t2 = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
+#if defined( VECMATH_HAS_FMA )
+    // fmsub( a, t2, b t1 ): the scalar version's fmsub( ay, bz, az by ) and so on.
+    __m128 result = _mm_fmsub_ps( a.s, t2, _mm_mul_ps( b.s, t1 ) );
+#else
     __m128 result = _mm_sub_ps(
       _mm_mul_ps( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
       _mm_mul_ps( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
+#endif
     return vec3f( _mm_shuffle_ps( result, result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
 
 #if defined( VECMATH_HAS_SSE4 )
   inline fp32 len( const vec3f &a ) {
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( _mm_sqrt_ss( dot3_fma_ss( a.s, a.s ) ) );
+#else
     return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
+#endif
   }
   inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
   inline vec3f norm( const vec3f &a ) {
-#if defined( VECMATH_FAST_NORM_ON )
+#if defined( VECMATH_FAST_NORM_ON ) || defined( VECMATH_HAS_FMA )
+#if defined( VECMATH_HAS_FMA )
+    __m128 s = dot3_fma_ss( a.s, a.s ); // [ s .. .. .. ], as dot( a, a )
+#else
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+#endif
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( s ) ) {
       __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
       return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
     }
-    __m128 b = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ s s s s ]
-    return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( b ) ) );
+#endif
+    // sqrt_ss before the broadcast, as in vec4f's norm.
+    __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
+    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
+    return vec3f( _mm_div_ps( a.s, b ) );
 #else
     return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
 #endif

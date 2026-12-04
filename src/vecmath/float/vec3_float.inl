@@ -230,24 +230,31 @@ namespace styx {
     return ret;
   }
 
-  inline fp32 dot( const vec3f &a, const vec3f &b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+  // ( ax bx + ay by ) + az bz, as fmadd( ax, bx, ay by ) + az bz: the first pair fused with
+  // VECMATH_HAS_FMA, so every level of a family gives the same bits (see fmadd in vecmath.h). The
+  // last product is its own statement, so clang doesn't fuse it into the sum.
+  inline fp32 dot( const vec3f &a, const vec3f &b ) {
+    fp32 z = a.z * b.z;
+    return fmadd( a.x, b.x, a.y * b.y ) + z;
+  }
 
+  // Each element a * b - c * d as fmsub( a, b, c d ), fused with VECMATH_HAS_FMA.
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
     vec3f ret;
-    ret.x = a.y * b.z - a.z * b.y;
-    ret.y = a.z * b.x - a.x * b.z;
-    ret.z = a.x * b.y - a.y * b.x;
+    ret.x = fmsub( a.y, b.z, a.z * b.y );
+    ret.y = fmsub( a.z, b.x, a.x * b.z );
+    ret.z = fmsub( a.x, b.y, a.y * b.x );
     ret.w = 0;
     return ret;
   }
 
-  inline fp32 len( const vec3f &a ) { return sqrtf( a.x * a.x + a.y * a.y + a.z * a.z ); }
+  inline fp32 len( const vec3f &a ) { return sqrtf( dot( a, a ) ); }
 
-  inline fp32 len_sqr( const vec3f &a ) { return a.x * a.x + a.y * a.y + a.z * a.z; }
+  inline fp32 len_sqr( const vec3f &a ) { return dot( a, a ); }
 
   inline vec3f norm( const vec3f &a ) {
     vec3f ret;
-    fp32  b = sqrtf( a.x * a.x + a.y * a.y + a.z * a.z );
+    fp32  b = sqrtf( dot( a, a ) );
 
     ret.x = a.x / b;
     ret.y = a.y / b;

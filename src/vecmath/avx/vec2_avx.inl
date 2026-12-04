@@ -131,28 +131,24 @@ namespace styx {
     return vec2( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask() ), v.s ) );
   }
 
+  // The scalar formula's sum on the low halves (dot2_sd), fused with VECMATH_HAS_FMA.
   inline fp64 dot( const vec2 &a, const vec2 &b ) {
-    __m256d ab = _mm256_mul_pd( a.s, b.s ); //[A B C D]
-    ab         = _mm256_hadd_pd( ab, ab );  // AB AB CD CD
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( ab ) );
+    return _mm_cvtsd_f64( dot2_sd( _mm256_castpd256_pd128( a.s ), _mm256_castpd256_pd128( b.s ) ) );
   }
 
   inline fp64 len( const vec2 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s ); //[A B C D]
-    aa         = _mm256_hadd_pd( aa, aa );  // AB AB CD CD
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( aa ) ) );
+    __m128d lo = _mm256_castpd256_pd128( a.s );
+    __m128d s  = dot2_sd( lo, lo );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
 
-  inline fp64 len_sqr( const vec2 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s ); //[A B C D]
-    aa         = _mm256_hadd_pd( aa, aa );  // AB AB CD CD
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( aa ) );
-  }
+  inline fp64 len_sqr( const vec2 &a ) { return dot( a, a ); }
 
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec2 norm( const vec2 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s ); //[A B C D]
-    aa         = _mm256_hadd_pd( aa, aa );  // AB AB CD CD
-    return vec2( _mm256_div_pd( a.s, _mm256_sqrt_pd( aa ) ) );
+    __m128d lo = _mm256_castpd256_pd128( a.s );
+    __m128d s  = dot2_sd( lo, lo );
+    return vec2( _mm256_div_pd( a.s, _mm256_set1_pd( _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) ) ) ) );
   }
   inline vec2 clamp( const vec2 &a, const vec2 &min, const vec2 &max ) {
     return vec2( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );

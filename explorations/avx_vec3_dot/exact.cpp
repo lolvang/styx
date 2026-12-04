@@ -1,12 +1,15 @@
 // Checks the avx / avx2 path's dot( vec3 ) and len_sqr( vec3 ) against the scalar formula
 // ( ax bx + ay by ) + az bz, bit for bit (NaN matches NaN, the sign of zero must match), and
 // counts how often the old version (256-bit hadds, ( p0 + p1 ) + ( p2 + 0 )) differed from it.
+// With VECMATH_HAS_FMA (v3) the first pair is fused as the library writes it since 2026-12-04,
+// fmadd( ax, bx, ay by ) + az bz; the old version is still compared with the plain formula.
 //
 // Build it with -DVECMATH_V3 or -DVECMATH_AVX (zig build avx-vec3-dot-exact does both).
 // Inputs: 4 000 000 random pairs, elements in [-100, 100] scaled by 2^-500 .. 2^500, with zeros
 // of both signs, infinities, NaN, a denormal and a large value mixed in.
 // Contraction to FMA is off: clang would fuse a * b + c in the scalar formula on an FMA CPU and
-// compare the compiler instead of the method. MSVC doesn't contract by default.
+// compare the compiler instead of the method. MSVC doesn't contract by default. The fused
+// formula uses std::fma.
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
@@ -34,6 +37,15 @@ static double old_dot( const styx::vec3 &a, const styx::vec3 &b ) {
   ab         = _mm256_hadd_pd( ab, t );
   t          = _mm256_hadd_pd( ab, ab );
   return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
+}
+
+// a * b + c as the library computes it: fused (one rounding) with VECMATH_HAS_FMA, at v3 and v4.
+static double mul_add( double a, double b, double c ) {
+#if defined( VECMATH_HAS_FMA )
+  return std::fma( a, b, c );
+#else
+  return a * b + c;
+#endif
 }
 
 static bool same_bits( double a, double b ) {
@@ -68,11 +80,12 @@ int main() {
       }
     }
     styx::vec3 va( a[0], a[1], a[2] ), vb( b[0], b[1], b[2] );
-    double     scalar = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    double     square = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+    double     scalar = mul_add( a[0], b[0], a[1] * b[1] ) + a[2] * b[2];
+    double     square = mul_add( a[0], a[0], a[1] * a[1] ) + a[2] * a[2];
+    double     plain  = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     bad_dot += !same_bits( styx::dot( va, vb ), scalar );
     bad_sqr += !same_bits( styx::len_sqr( va ), square );
-    old_diff += !same_bits( old_dot( va, vb ), scalar );
+    old_diff += !same_bits( old_dot( va, vb ), plain );
   }
   std::printf(
     "double path %s: dot differing from the scalar formula %ld, len_sqr %ld (of %d); "

@@ -299,6 +299,11 @@ pub fn build(b: *std.Build) void {
   quat_mul_order_accuracy.has_side_effects = true;
   b.step("quat-mul-order-accuracy", "Accuracy of the quat product's summation orders in explorations/quat_mul_order").dependOn(&quat_mul_order_accuracy.step);
 
+  // zig build fma-accuracy: accuracy of the plain and fused forms of the vector operations (explorations/fma).
+  const fma_accuracy = b.addRunArtifact(addProgram(b, "fma-accuracy", target, "explorations/fma/accuracy.cpp", &.{}));
+  fma_accuracy.has_side_effects = true;
+  b.step("fma-accuracy", "Accuracy of the plain and fused forms of the vector operations in explorations/fma").dependOn(&fma_accuracy.step);
+
   // zig build mat4-avx-paired-exact / mat4-avx-paired-speed: the mat4 (double) determinant and
   // inverse variants against the cofactor formulas the scalar code used until 2026-12-04, bit for
   // bit, and their speed, at avx, v3 and v4, each built for its oldest CPU

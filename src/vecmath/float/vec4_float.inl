@@ -232,19 +232,19 @@ namespace styx {
     return ret;
   }
 
+  // ( ax bx + ay by ) + ( az bz + aw bw ), each pair fused with VECMATH_HAS_FMA: the order of the
+  // sse code's sum, so every level of a family gives the same bits.
   inline fp32 dot( const vec4f &a, const vec4f &b ) {
-    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    return fmadd( a.x, b.x, a.y * b.y ) + fmadd( a.z, b.z, a.w * b.w );
   }
 
-  inline fp32 len( const vec4f &a ) {
-    return sqrtf( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w );
-  }
+  inline fp32 len( const vec4f &a ) { return sqrtf( dot( a, a ) ); }
 
-  inline fp32 len_sqr( const vec4f &a ) { return a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w; }
+  inline fp32 len_sqr( const vec4f &a ) { return dot( a, a ); }
 
   inline vec4f norm( const vec4f &a ) {
     vec4f ret;
-    fp32  b = sqrtf( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w );
+    fp32  b = sqrtf( dot( a, a ) );
 
     ret.x = a.x / b;
     ret.y = a.y / b;

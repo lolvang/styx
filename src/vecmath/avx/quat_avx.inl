@@ -155,27 +155,25 @@ namespace styx {
   }
 
   // operations functions
-  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
-  // bit the scalar ones.
-  inline fp64 dot( const quat &a, const quat &b ) {
-    return _mm_cvtsd_f64( sum4_sd( _mm256_mul_pd( a.s, b.s ) ) );
-  }
+  // The sum of the products in the scalar version's order and fusion (dot4_sd), so the results
+  // are bit for bit the scalar ones.
+  inline fp64 dot( const quat &a, const quat &b ) { return _mm_cvtsd_f64( dot4_sd( a.s, b.s ) ); }
   inline fp64 len( const quat &a ) {
-    __m128d s = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d s = dot4_sd( a.s, a.s );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
   inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
 #if defined( VECMATH_HAS_AVX2 )
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {
-    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d s  = dot4_sd( a.s, a.s );
     __m256d ll = _mm256_broadcastsd_pd( _mm_sqrt_sd( s, s ) ); // [ l l l l ]
     return quat( _mm256_div_pd( a.s, ll ) );
   }
 #else
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {
-    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d s  = dot4_sd( a.s, a.s );
     __m128d l  = _mm_movedup_pd( _mm_sqrt_sd( s, s ) );                     // [ l l ]
     __m256d ll = _mm256_insertf128_pd( _mm256_castpd128_pd256( l ), l, 1 ); // [ l l l l ]
     return quat( _mm256_div_pd( a.s, ll ) );

@@ -32,6 +32,24 @@ static const char *path = "double";
 static long long g_bad     = 0;
 static long long g_checked = 0;
 
+// a * b + c and a * b - c as the library computes them (fmadd, fmsub): fused with
+// VECMATH_HAS_FMA, at v3 and v4. The library fuses the vector operations' dot, len, norm and cross
+// since 2026-12-04, the other operations not yet.
+static double mul_add( double a, double b, double c ) {
+#if defined( VECMATH_HAS_FMA )
+  return std::fma( a, b, c );
+#else
+  return a * b + c;
+#endif
+}
+static double mul_sub( double a, double b, double c ) {
+#if defined( VECMATH_HAS_FMA )
+  return std::fma( a, b, -c );
+#else
+  return a * b - c;
+#endif
+}
+
 static bool same( double a, double b ) {
   if( a != a && b != b ) {
     return true;
@@ -137,11 +155,12 @@ void check_type(
     t /= s;
     CHECK( "/=s", t, pa[i] / s )
   }
-  // Sums in the scalar order.
-  double d = 0, l = 0;
-  for( int i = 0; i < n; ++i ) {
-    d = i == 0 ? pa[0] * pb[0] : d + pa[i] * pb[i];
-    l = i == 0 ? pa[0] * pa[0] : l + pa[i] * pa[i];
+  // Sums in the scalar order and fusion.
+  double d = mul_add( pa[0], pb[0], pa[1] * pb[1] );
+  double l = mul_add( pa[0], pa[0], pa[1] * pa[1] );
+  for( int i = 2; i < n; ++i ) {
+    d = d + pa[i] * pb[i];
+    l = l + pa[i] * pa[i];
   }
   double ln = std::sqrt( l );
   snprintf( op, sizeof( op ), "%s dot", name );
@@ -232,9 +251,9 @@ static void check_quat( const double *pa, const double *pb, const double *pc, do
   e[2] = bk;
   e[3] = s;
   check( "quat ctor(v,s)", quat( v, s ).to256d(), e, 4 );
-  // Sums in the scalar order.
-  double d  = ai * bi + aj * bj + ak * bk + ar * br;
-  double l  = ai * ai + aj * aj + ak * ak + ar * ar;
+  // Sums in the scalar order and fusion.
+  double d  = ( mul_add( ai, bi, aj * bj ) + ak * bk ) + ar * br;
+  double l  = ( mul_add( ai, ai, aj * aj ) + ak * ak ) + ar * ar;
   double ln = std::sqrt( l );
   check_s( "quat dot", dot( a, b ), d );
   check_s( "quat len_sqr", len_sqr( a ), l );
@@ -491,9 +510,9 @@ static void check_extra( const double *pa, const double *pb ) {
   e[1] = -pa[0];
   check( "vec2 rot_n90", rot_n90( a2 ).to256d(), e, 2 );
   vec3 a3( pa[0], pa[1], pa[2] ), b3( pb[0], pb[1], pb[2] );
-  e[0] = pa[1] * pb[2] - pa[2] * pb[1];
-  e[1] = pa[2] * pb[0] - pa[0] * pb[2];
-  e[2] = pa[0] * pb[1] - pa[1] * pb[0];
+  e[0] = mul_sub( pa[1], pb[2], pa[2] * pb[1] );
+  e[1] = mul_sub( pa[2], pb[0], pa[0] * pb[2] );
+  e[2] = mul_sub( pa[0], pb[1], pa[1] * pb[0] );
   check( "vec3 cross", cross( a3, b3 ).to256d(), e, 3 );
   // Conversions from and to float and vec_union.
   __m128 f = _mm_setr_ps( (float)pa[0], (float)pa[1], (float)pa[2], (float)pa[3] );

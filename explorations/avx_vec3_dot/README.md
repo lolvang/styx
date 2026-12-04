@@ -25,6 +25,10 @@ bit. `exact.cpp` checks `dot` and `len_sqr` over 4 000 000 random pairs (element
 2^-500 .. 2^500, with zeros of both signs, infinities, NaN, a denormal and a large value mixed in,
 and every 11th pair all -0 products), and counts how often the old version differed.
 
+With FMA (v3, v4; since 2026-12-04) the first pair is fused as in the scalar formula,
+`fmadd( ax, bx, ay by ) + az bz` (`dot3_sd` in `vecmath.h`), and `exact.cpp` compares with that
+formula there (`std::fma`); the old version is still compared with the plain one.
+
 ## Running
 
 ```sh

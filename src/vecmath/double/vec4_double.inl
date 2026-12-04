@@ -235,17 +235,22 @@ namespace styx {
     return r;
   }
 
+  // ( ( ax bx + ay by ) + az bz ) + aw bw, as ( fmadd( ax, bx, ay by ) + az bz ) + aw bw: the
+  // first pair fused with VECMATH_HAS_FMA, the order of the SIMD code's sum4_sd and dot4_sd. The
+  // other products are their own statements, so clang doesn't fuse them into the sum.
   inline fp64 dot( const vec4 &a, const vec4 &b ) {
-    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    fp64 z = a.z * b.z;
+    fp64 w = a.w * b.w;
+    return ( fmadd( a.x, b.x, a.y * b.y ) + z ) + w;
   }
 
-  inline fp64 len( const vec4 &a ) { return sqrt( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w ); }
+  inline fp64 len( const vec4 &a ) { return sqrt( dot( a, a ) ); }
 
-  inline fp64 len_sqr( const vec4 &a ) { return a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w; }
+  inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
 
   inline vec4 norm( const vec4 &a ) {
     vec4 r;
-    fp64 b = sqrt( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w );
+    fp64 b = sqrt( dot( a, a ) );
 
     r.x = a.x / b;
     r.y = a.y / b;

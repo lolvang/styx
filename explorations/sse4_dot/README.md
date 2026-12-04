@@ -33,6 +33,13 @@ divider operation, and it changes the results.
 `exact.cpp` checks this over 4 000 000 random pairs, with zeros of both signs, infinities, NaN, a
 denormal and a large value mixed in.
 
+With FMA (v3, v4; since 2026-12-04) the sse4 code fuses these sums as the scalar formulas are
+(`dot3_fma_ss`, `dot4_fma_ss` in `vecmath.h`: `vec3f` `fmadd( ax, bx, ay by ) + az bz`, `vec4f`
+and `quatf` `fmadd( ax, bx, ay by ) + fmadd( az, bz, aw bw )`), so they no longer match `dpps`;
+this check builds at v2. `len` and `norm` use the fused sum and `sqrt_ss` there instead of
+`dpps`. Also since then `dot( vec3f )` adds `( p0 + p1 ) + p2` without the w lane: `p2 + p3`
+turned a -0 `p2` into +0, so a dot of -0 products gave +0 where the scalar code gives -0.
+
 ## Running
 
 ```sh

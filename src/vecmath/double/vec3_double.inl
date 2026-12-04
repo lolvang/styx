@@ -232,24 +232,31 @@ namespace styx {
     return ret;
   }
 
-  inline fp64 dot( const vec3 &a, const vec3 &b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+  // ( ax bx + ay by ) + az bz, as fmadd( ax, bx, ay by ) + az bz: the first pair fused with
+  // VECMATH_HAS_FMA, so every level of a family gives the same bits (see fmadd in vecmath.h). The
+  // last product is its own statement, so clang doesn't fuse it into the sum.
+  inline fp64 dot( const vec3 &a, const vec3 &b ) {
+    fp64 z = a.z * b.z;
+    return fmadd( a.x, b.x, a.y * b.y ) + z;
+  }
 
+  // Each element a * b - c * d as fmsub( a, b, c d ), fused with VECMATH_HAS_FMA.
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
     vec3 ret;
-    ret.x = a.y * b.z - a.z * b.y;
-    ret.y = a.z * b.x - a.x * b.z;
-    ret.z = a.x * b.y - a.y * b.x;
+    ret.x = fmsub( a.y, b.z, a.z * b.y );
+    ret.y = fmsub( a.z, b.x, a.x * b.z );
+    ret.z = fmsub( a.x, b.y, a.y * b.x );
     ret.w = 0;
     return ret;
   }
 
-  inline fp64 len( const vec3 &a ) { return sqrt( a.x * a.x + a.y * a.y + a.z * a.z ); }
+  inline fp64 len( const vec3 &a ) { return sqrt( dot( a, a ) ); }
 
-  inline fp64 len_sqr( const vec3 &a ) { return a.x * a.x + a.y * a.y + a.z * a.z; }
+  inline fp64 len_sqr( const vec3 &a ) { return dot( a, a ); }
 
   inline vec3 norm( const vec3 &a ) {
     vec3 ret;
-    fp64 b = sqrt( a.x * a.x + a.y * a.y + a.z * a.z );
+    fp64 b = sqrt( dot( a, a ) );
 
     ret.x = a.x / b;
     ret.y = a.y / b;

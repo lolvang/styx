@@ -180,11 +180,15 @@ namespace styx {
 
   // The scalar formula: clang builds it with two shuffles, reading [ y z ] with one unaligned load,
   // and ran it in 0.46 ns at v1 against 0.64 for the best SSE version (MSVC: 0.64 against 0.60).
+  // The products are their own statements, so clang doesn't fuse them when the CPU has FMA (this
+  // code has none: v1 and v2).
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
+    fp64 yz = a.y * b.z, zx = a.z * b.x, xy = a.x * b.y;
+    fp64 zy = a.z * b.y, xz = a.x * b.z, yx = a.y * b.x;
     vec3 r;
-    r.x = a.y * b.z - a.z * b.y;
-    r.y = a.z * b.x - a.x * b.z;
-    r.z = a.x * b.y - a.y * b.x;
+    r.x = yz - zy;
+    r.y = zx - xz;
+    r.z = xy - yx;
     r.w = 0;
     return r;
   }

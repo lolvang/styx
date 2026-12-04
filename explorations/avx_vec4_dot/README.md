@@ -29,6 +29,10 @@ in [-100, 100], half scaled by 2^-500 .. 2^500, with zeros of both signs, infini
 denormal and a large value mixed in, and every 11th pair all -0 products), and counts how often the
 old `dot` differed from the scalar formula.
 
+With FMA (v3, v4; since 2026-12-04) `dot4_sd` replaces `sum4_sd`: the same order with the first
+pair fused, `( fmadd( a0, b0, a1 b1 ) + p2 ) + p3`, as in the scalar formula. `exact.cpp` compares
+with that formula at v3 (`std::fma`); the old version is still compared with the plain dot.
+
 ## Running
 
 ```sh

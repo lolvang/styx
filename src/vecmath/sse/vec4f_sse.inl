@@ -116,23 +116,36 @@ namespace styx {
   }
 
 #if defined( VECMATH_HAS_SSE4 )
+  // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower, and of
+  // the scalar version; with VECMATH_HAS_FMA each pair fused, as the scalar version does.
   inline fp32 dot( const vec4f &a, const vec4f &b ) {
-    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( dot4_fma_ss( a.s, b.s ) );
+#else
     __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
     return _mm_cvtss_f32( s );
+#endif
   }
   inline fp32 len( const vec4f &a ) {
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( _mm_sqrt_ss( dot4_fma_ss( a.s, a.s ) ) );
+#else
     return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
+#endif
   }
   inline fp32  len_sqr( const vec4f &a ) { return dot( a, a ); }
   inline vec4f norm( const vec4f &a ) {
     // The sum of dot( a, a ), in the order of _mm_dp_ps( .., 0xff ), whose speed varies from loop
     // to loop. sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it.
+#if defined( VECMATH_HAS_FMA )
+    __m128 s = dot4_fma_ss( a.s, a.s ); // [ s .. .. .. ], as dot( a, a )
+#else
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+#endif
 #if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( s ) ) {
       __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]

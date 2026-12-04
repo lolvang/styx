@@ -2,6 +2,8 @@
 // formulas ( ( p0 + p1 ) + p2 ) + p3, sqrt of that, and each element divided by the sqrt, bit for
 // bit (NaN matches NaN, the sign of zero must match). Also counts how often the old version
 // (256-bit hadds, ( p0 + p1 ) + ( p2 + p3 )) differed from the scalar dot.
+// With VECMATH_HAS_FMA (v3) the first pair is fused as the library writes it since 2026-12-04,
+// ( fmadd( a0, b0, a1 b1 ) + p2 ) + p3; the old version is still compared with the plain dot.
 //
 // Build it with -DVECMATH_V3 or -DVECMATH_AVX (zig build avx-vec4-dot-exact does both).
 // Inputs: 4 000 000 random pairs, elements in [-100, 100] (every odd pair scaled by 2^-500 ..
@@ -9,7 +11,8 @@
 // of both signs, infinities, NaN, a denormal and a large value mixed in, and every 11th pair with
 // all products -0.
 // Contraction to FMA is off: clang would fuse a * b + c in the scalar formula on an FMA CPU and
-// compare the compiler instead of the method. MSVC doesn't contract by default.
+// compare the compiler instead of the method. MSVC doesn't contract by default. The fused
+// formulas use std::fma.
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
@@ -39,6 +42,15 @@ static double old_dot( const __m256d &a, const __m256d &b ) {
   return _mm_cvtsd_f64( _mm256_castpd256_pd128( t ) );
 }
 
+// a * b + c as the library computes it: fused (one rounding) with VECMATH_HAS_FMA, at v3 and v4.
+static double mul_add( double a, double b, double c ) {
+#if defined( VECMATH_HAS_FMA )
+  return std::fma( a, b, c );
+#else
+  return a * b + c;
+#endif
+}
+
 static bool same_bits( double a, double b ) {
   return std::memcmp( &a, &b, sizeof( a ) ) == 0 || ( a != a && b != b );
 }
@@ -50,8 +62,8 @@ struct counts {
 // T is vec4 or quat; a and b hold the elements in storage order (x y z w, or i j k r).
 template <class T> static void check( const double a[4], const double b[4], counts &c ) {
   T      va( a[0], a[1], a[2], a[3] ), vb( b[0], b[1], b[2], b[3] );
-  double dot    = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-  double square = a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3];
+  double dot    = ( mul_add( a[0], b[0], a[1] * b[1] ) + a[2] * b[2] ) + a[3] * b[3];
+  double square = ( mul_add( a[0], a[0], a[1] * a[1] ) + a[2] * a[2] ) + a[3] * a[3];
   double l      = std::sqrt( square );
   c.dot += !same_bits( styx::dot( va, vb ), dot );
   c.len_sqr += !same_bits( styx::len_sqr( va ), square );

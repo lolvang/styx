@@ -123,6 +123,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./vecmath/vec3f_test.h"
 #include "./vecmath/vec4_test.h"
 #include "./vecmath/vec4f_test.h"
+#include "./vecmath/vec_reference_test.h"
 
 
 // The instruction sets the build may use, against what the CPU has.

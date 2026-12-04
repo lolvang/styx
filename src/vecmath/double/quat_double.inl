@@ -169,13 +169,18 @@ namespace styx {
   }
 
   // operations functions
+  // ( ( ai bi + aj bj ) + ak bk ) + ar br, as ( fmadd( ai, bi, aj bj ) + ak bk ) + ar br: the
+  // first pair fused with VECMATH_HAS_FMA, the order of the SIMD code's sum4_sd and dot4_sd. The
+  // other products are their own statements, so clang doesn't fuse them into the sum.
   inline fp64 dot( const quat &a, const quat &b ) {
-    return a.i * b.i + a.j * b.j + a.k * b.k + a.r * b.r;
+    fp64 k = a.k * b.k;
+    fp64 r = a.r * b.r;
+    return ( fmadd( a.i, b.i, a.j * b.j ) + k ) + r;
   }
-  inline fp64 len( const quat &a ) { return sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r ); }
-  inline fp64 len_sqr( const quat &a ) { return a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r; }
+  inline fp64 len( const quat &a ) { return sqrt( dot( a, a ) ); }
+  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
   inline quat norm( const quat &a ) {
-    fp64 l = sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r );
+    fp64 l = sqrt( dot( a, a ) );
     return quat( a.i / l, a.j / l, a.k / l, a.r / l );
   }
   inline quat clamp( const quat &a, const quat &min, const quat &max ) {

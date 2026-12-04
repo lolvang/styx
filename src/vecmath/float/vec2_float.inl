@@ -222,15 +222,17 @@ namespace styx {
     return r;
   }
 
-  inline fp32 dot( const vec2f &a, const vec2f &b ) { return a.x * b.x + a.y * b.y; }
+  // ax bx + ay by, as fmadd( ax, bx, ay by ): fused with VECMATH_HAS_FMA, so every level of a
+  // family gives the same bits (see fmadd in vecmath.h).
+  inline fp32 dot( const vec2f &a, const vec2f &b ) { return fmadd( a.x, b.x, a.y * b.y ); }
 
-  inline fp32 len( const vec2f &a ) { return sqrtf( a.x * a.x + a.y * a.y ); }
+  inline fp32 len( const vec2f &a ) { return sqrtf( dot( a, a ) ); }
 
-  inline fp32 len_sqr( const vec2f &a ) { return a.x * a.x + a.y * a.y; }
+  inline fp32 len_sqr( const vec2f &a ) { return dot( a, a ); }
 
   inline vec2f norm( const vec2f &a ) {
     vec2f r;
-    fp32  b = sqrtf( a.x * a.x + a.y * a.y );
+    fp32  b = sqrtf( dot( a, a ) );
     r.x     = a.x / b;
     r.y     = a.y / b;
     r.z     = 0;

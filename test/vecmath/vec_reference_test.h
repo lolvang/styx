@@ -1,0 +1,196 @@
+#pragma once
+// dot, len_sqr, len and norm of the vectors and quaternions, and vec3 cross, against a copy of the
+// scalar formulas over random vectors, at whatever level the tests are built for.
+//
+// Every level must give the scalar formulas' bits, so the results are compared bit for bit (equal
+// bits, or both NaN). The references fuse exactly where the library does with VECMATH_HAS_FMA
+// (std::fma here) and nowhere else (clang's pragma below; MSVC does not fuse at -fp:precise).
+// The float norm is left out with VECMATH_FAST_NORM at the SIMD levels: its own tests bound it.
+#include <cmath>
+#include <cstring>
+#include <random>
+
+namespace styx {
+  namespace vec_reference_test {
+#if defined( VECMATH_FAST_NORM_ON ) && !defined( VECMATH_SCALAR )
+    const bool fast_float_norm = true;
+#else
+    const bool fast_float_norm = false;
+#endif
+
+    template <typename T> bool same_bits( T a, T b ) {
+      return std::memcmp( &a, &b, sizeof( T ) ) == 0 || ( a != a && b != b );
+    }
+
+    // a * b + c and a * b - c as the library computes them (fmadd, fmsub).
+    template <typename T> T mul_add( T a, T b, T c ) {
+#if defined( __clang__ )
+#pragma clang fp contract( off )
+#endif
+#if defined( VECMATH_HAS_FMA )
+      return std::fma( a, b, c );
+#else
+      return a * b + c;
+#endif
+    }
+    template <typename T> T mul_sub( T a, T b, T c ) {
+#if defined( __clang__ )
+#pragma clang fp contract( off )
+#endif
+#if defined( VECMATH_HAS_FMA )
+      return std::fma( a, b, -c );
+#else
+      return a * b - c;
+#endif
+    }
+
+    // The scalar formulas: fmadd( a0, b0, a1 b1 ), then the further products added plain, except
+    // the float 4-element types, which add the two fused pairs: the order of their sse code.
+    template <typename T> T dot_ref( const T *a, const T *b, int n ) {
+#if defined( __clang__ )
+#pragma clang fp contract( off )
+#endif
+      if( n == 4 && sizeof( T ) == 4 ) {
+        return mul_add( a[0], b[0], a[1] * b[1] ) + mul_add( a[2], b[2], a[3] * b[3] );
+      }
+      T s = mul_add( a[0], b[0], a[1] * b[1] );
+      for( int i = 2; i < n; ++i ) {
+        s = s + a[i] * b[i];
+      }
+      return s;
+    }
+
+    inline fp32 sqrt_ref( fp32 x ) { return std::sqrt( x ); }
+    inline fp64 sqrt_ref( fp64 x ) { return std::sqrt( x ); }
+
+    // Elements in [-100, 100] scaled by 2^-15 .. 2^15, with zeros of both signs, infinities, NaN,
+    // a denormal and a large value mixed in, and every 13th vector all -0 (a dot of -0 products is
+    // -0, unless a +0 from an unused lane slips into the sum).
+    template <typename T> void random_elements( std::mt19937_64 &rng, int k, T *x ) {
+      std::uniform_real_distribution<T> u( -100, 100 );
+      std::uniform_int_distribution<int> e( -15, 15 );
+      const T special[] = { T( 0 ),
+                            -T( 0 ),
+                            T( INFINITY ),
+                            -T( INFINITY ),
+                            T( NAN ),
+                            sizeof( T ) == 4 ? T( 1e-40f ) : T( 1e-310 ),
+                            sizeof( T ) == 4 ? T( 3e38f ) : T( 1e308 ) };
+      for( int i = 0; i < 4; ++i ) {
+        x[i] = std::ldexp( u( rng ), e( rng ) );
+      }
+      if( k % 11 == 0 ) {
+        x[k % 4] = special[( k / 11 ) % 7];
+      }
+      if( k % 13 == 0 ) {
+        for( int i = 0; i < 4; ++i ) {
+          x[i] = -T( 0 );
+        }
+      }
+    }
+
+    inline vec2  make( const fp64 *x, const vec2 * ) { return vec2( x[0], x[1] ); }
+    inline vec3  make( const fp64 *x, const vec3 * ) { return vec3( x[0], x[1], x[2] ); }
+    inline vec4  make( const fp64 *x, const vec4 * ) { return vec4( x[0], x[1], x[2], x[3] ); }
+    inline quat  make( const fp64 *x, const quat * ) { return quat( x[0], x[1], x[2], x[3] ); }
+    inline vec2f make( const fp32 *x, const vec2f * ) { return vec2f( x[0], x[1] ); }
+    inline vec3f make( const fp32 *x, const vec3f * ) { return vec3f( x[0], x[1], x[2] ); }
+    inline vec4f make( const fp32 *x, const vec4f * ) { return vec4f( x[0], x[1], x[2], x[3] ); }
+    inline quatf make( const fp32 *x, const quatf * ) { return quatf( x[0], x[1], x[2], x[3] ); }
+
+    struct Bad {
+      int dot = 0, len_sqr = 0, len = 0, norm = 0;
+    };
+
+    // n random pairs of the N-element type V through dot, len_sqr, len and norm; norm's unused
+    // lanes must stay +0.
+    template <typename T, typename V, int N> Bad check( bool with_norm, int n ) {
+      std::mt19937_64 rng( 0x5eed + N );
+      Bad             bad;
+      for( int k = 0; k < n; ++k ) {
+        T a[4], b[4];
+        random_elements( rng, k, a );
+        random_elements( rng, k + 5, b );
+        for( int i = N; i < 4; ++i ) {
+          a[i] = 0;
+          b[i] = 0;
+        }
+        V va = make( a, (const V *)nullptr );
+        V vb = make( b, (const V *)nullptr );
+        T aa = dot_ref( a, a, N );
+        if( !same_bits( dot( va, vb ), dot_ref( a, b, N ) ) ) {
+          ++bad.dot;
+        }
+        if( !same_bits( len_sqr( va ), aa ) ) {
+          ++bad.len_sqr;
+        }
+        T l = sqrt_ref( aa );
+        if( !same_bits( len( va ), l ) ) {
+          ++bad.len;
+        }
+        if( with_norm ) {
+          V    r  = norm( va );
+          bool ok = true;
+          for( int i = 0; i < 4; ++i ) {
+            if( !same_bits( r.a[i], i < N ? a[i] / l : T( 0 ) ) ) {
+              ok = false;
+            }
+          }
+          if( !ok ) {
+            ++bad.norm;
+          }
+        }
+      }
+      return bad;
+    }
+
+    template <typename T, typename V> int check_cross( int n ) {
+      std::mt19937_64 rng( 0xc055 );
+      int             bad = 0;
+      for( int k = 0; k < n; ++k ) {
+        T a[4], b[4];
+        random_elements( rng, k, a );
+        random_elements( rng, k + 5, b );
+        V    r     = cross( make( a, (const V *)nullptr ), make( b, (const V *)nullptr ) );
+        T    ref[] = { mul_sub( a[1], b[2], a[2] * b[1] ),
+                       mul_sub( a[2], b[0], a[0] * b[2] ),
+                       mul_sub( a[0], b[1], a[1] * b[0] ),
+                       T( 0 ) };
+        bool ok    = true;
+        for( int i = 0; i < 4; ++i ) {
+          if( !same_bits( r.a[i], ref[i] ) ) {
+            ok = false;
+          }
+        }
+        if( !ok ) {
+          ++bad;
+        }
+      }
+      return bad;
+    }
+
+    template <typename T, typename V, int N> void check_type( bool with_norm ) {
+      Bad bad = check<T, V, N>( with_norm, 20000 );
+      CHECK( bad.dot == 0 );
+      CHECK( bad.len_sqr == 0 );
+      CHECK( bad.len == 0 );
+      CHECK( bad.norm == 0 );
+    }
+
+    TEST_CASE( "double vectors and quat match the scalar formulas" ) {
+      check_type<fp64, vec2, 2>( true );
+      check_type<fp64, vec3, 3>( true );
+      check_type<fp64, vec4, 4>( true );
+      check_type<fp64, quat, 4>( true );
+      CHECK( check_cross<fp64, vec3>( 20000 ) == 0 );
+    }
+
+    TEST_CASE( "float vectors and quatf match the scalar formulas" ) {
+      check_type<fp32, vec2f, 2>( !fast_float_norm );
+      check_type<fp32, vec3f, 3>( !fast_float_norm );
+      check_type<fp32, vec4f, 4>( !fast_float_norm );
+      check_type<fp32, quatf, 4>( !fast_float_norm );
+      CHECK( check_cross<fp32, vec3f>( 20000 ) == 0 );
+    }
+  } // namespace vec_reference_test
+} // namespace styx

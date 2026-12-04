@@ -160,15 +160,15 @@ namespace styx {
   }
 
   // operations functions
+  // ( ai bi + aj bj ) + ( ak bk + ar br ), each pair fused with VECMATH_HAS_FMA: the order of the
+  // sse code's sum, so every level of a family gives the same bits.
   inline fp32 dot( const quatf &a, const quatf &b ) {
-    return a.i * b.i + a.j * b.j + a.k * b.k + a.r * b.r;
+    return fmadd( a.i, b.i, a.j * b.j ) + fmadd( a.k, b.k, a.r * b.r );
   }
-  inline fp32 len( const quatf &a ) {
-    return sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r );
-  }
-  inline fp32  len_sqr( const quatf &a ) { return a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r; }
+  inline fp32  len( const quatf &a ) { return sqrt( dot( a, a ) ); }
+  inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
   inline quatf norm( const quatf &a ) {
-    fp32 l = sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r );
+    fp32 l = sqrt( dot( a, a ) );
     return quatf( a.i / l, a.j / l, a.k / l, a.r / l );
   }
   inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {

@@ -163,7 +163,9 @@ namespace styx {
   typedef double fp64;
 
   // a * b + c, a * b - c and c - a * b, fused (one rounding) with VECMATH_HAS_FMA, else a multiply
-  // and an add. The scalar code writes every multiply-add it fuses with these.
+  // and an add. The scalar code writes every multiply-add it fuses with these. Without FMA the
+  // product is its own statement, so clang doesn't fuse it either when the CPU has FMA but the
+  // level doesn't (e.g. v2 built for a v3 CPU).
 #if defined( VECMATH_HAS_FMA )
   inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) {
     return _mm_cvtss_f32( _mm_fmadd_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
@@ -184,12 +186,30 @@ namespace styx {
     return _mm_cvtsd_f64( _mm_fnmadd_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
   }
 #else
-  inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) { return a * b + c; }
-  inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) { return a * b - c; }
-  inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) { return c - a * b; }
-  inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) { return a * b + c; }
-  inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) { return a * b - c; }
-  inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) { return c - a * b; }
+  inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) {
+    fp32 p = a * b;
+    return p + c;
+  }
+  inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) {
+    fp32 p = a * b;
+    return p - c;
+  }
+  inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) {
+    fp32 p = a * b;
+    return c - p;
+  }
+  inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) {
+    fp64 p = a * b;
+    return p + c;
+  }
+  inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) {
+    fp64 p = a * b;
+    return p - c;
+  }
+  inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) {
+    fp64 p = a * b;
+    return c - p;
+  }
 #endif
 
   // Read one lane of a SIMD register. MSVC exposes lanes as union members,
@@ -237,6 +257,80 @@ namespace styx {
   // sum4_sd on the 128-bit halves of p.
   inline __m128d sum4_sd( const __m256d &p ) {
     return sum4_sd( _mm256_castpd256_pd128( p ), _mm256_extractf128_pd( p, 1 ) );
+  }
+#endif
+
+#if defined( VECMATH_HAS_AVX )
+  // The double types' dot products for the avx code, in lane 0, in the scalar formulas' order and
+  // fusion: the first two products added as fmadd( a0, b0, a1 * b1 ) with VECMATH_HAS_FMA (plain
+  // without it), the further products added plain. Fusing those too (a chain of FMAs) needs every
+  // element of a and b in lane 0 and made dot 40-60% slower at v3 (explorations/fma).
+
+  // a0 b0 + a1 b1, given the products p = [ p0 p1 ] of a = [ a0 a1 ] and b = [ b0 b1 ].
+  inline __m128d sum2_sd( const __m128d &a, const __m128d &b, const __m128d &p ) {
+#if defined( VECMATH_HAS_FMA )
+    return _mm_fmadd_sd( a, b, _mm_unpackhi_pd( p, p ) ); // [ a0 b0 + p1 .. ]
+#else
+    return _mm_add_sd( p, _mm_unpackhi_pd( p, p ) ); // [ p0 + p1 .. ]
+#endif
+  }
+
+  // a0 b0 + a1 b1.
+  inline __m128d dot2_sd( const __m128d &a, const __m128d &b ) {
+    __m128d x = a, y = b; // see dot3_sd
+    return sum2_sd( x, y, _mm_mul_pd( x, y ) );
+  }
+
+  // ( a0 b0 + a1 b1 ) + a2 b2 of the first three lanes.
+  // a and b are copied first: on the references MSVC loads them again for the FMA, two more loads
+  // per dot, which made the bench's dot 40% slower.
+  inline __m128d dot3_sd( const __m256d &a, const __m256d &b ) {
+    __m256d x = a, y = b;
+    __m256d p  = _mm256_mul_pd( x, y ); // [ p0 p1 p2 0 ]
+    __m128d lo = _mm256_castpd256_pd128( p );
+    __m128d s  = sum2_sd( _mm256_castpd256_pd128( x ), _mm256_castpd256_pd128( y ), lo );
+    return _mm_add_sd( s, _mm256_extractf128_pd( p, 1 ) ); // ( p0+p1 ) + p2
+  }
+
+  // ( ( a0 b0 + a1 b1 ) + a2 b2 ) + a3 b3, the order of sum4_sd.
+  inline __m128d dot4_sd( const __m256d &a, const __m256d &b ) {
+    __m256d x = a, y = b;               // see dot3_sd
+    __m256d p  = _mm256_mul_pd( x, y ); // [ p0 p1 p2 p3 ]
+    __m128d lo = _mm256_castpd256_pd128( p );
+    __m128d hi = _mm256_extractf128_pd( p, 1 );
+    __m128d s  = sum2_sd( _mm256_castpd256_pd128( x ), _mm256_castpd256_pd128( y ), lo );
+    s          = _mm_add_sd( s, hi );                  // ( p0+p1 )+p2
+    return _mm_add_sd( s, _mm_unpackhi_pd( hi, hi ) ); // ( ( p0+p1 )+p2 )+p3
+  }
+#endif
+
+#if defined( VECMATH_HAS_FMA ) && defined( VECMATH_HAS_SSE4 )
+  // The float types' dot products for the sse code with FMA, in lane 0, fused as the scalar
+  // formulas are: each sum of two products as fmadd( a, b, c * d ). Without FMA the sse code
+  // computes the same sums unfused. a and b are copied first, as in dot3_sd.
+
+  // fmadd( a0, b0, a1 * b1 ).
+  inline __m128 dot2_fma_ss( const __m128 &a, const __m128 &b ) {
+    __m128 x = a, y = b;
+    __m128 p = _mm_mul_ps( x, y );                     // [ p0 p1 p2 p3 ]
+    return _mm_fmadd_ss( x, y, _mm_movehdup_ps( p ) ); // [ a0 b0 + p1 .. .. .. ]
+  }
+
+  // fmadd( a0, b0, a1 * b1 ) + a2 * b2.
+  inline __m128 dot3_fma_ss( const __m128 &a, const __m128 &b ) {
+    __m128 x = a, y = b;
+    __m128 p = _mm_mul_ps( x, y );                         // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_fmadd_ss( x, y, _mm_movehdup_ps( p ) ); // [ a0 b0 + p1 .. .. .. ]
+    return _mm_add_ss( s, _mm_movehl_ps( p, p ) );         // [ .. + p2 .. .. .. ]
+  }
+
+  // fmadd( a0, b0, a1 * b1 ) + fmadd( a2, b2, a3 * b3 ): the sse sum ( p0 + p1 ) + ( p2 + p3 ) with
+  // each pair fused.
+  inline __m128 dot4_fma_ss( const __m128 &a, const __m128 &b ) {
+    __m128 x = a, y = b;
+    __m128 p = _mm_mul_ps( x, y );                         // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_fmadd_ps( x, y, _mm_movehdup_ps( p ) ); // [ a0 b0 + p1 .. a2 b2 + p3 .. ]
+    return _mm_add_ss( s, _mm_movehl_ps( s, s ) );         // [ sum .. .. .. ]
   }
 #endif
 
@@ -3250,23 +3344,36 @@ namespace styx {
 
 #if defined( VECMATH_HAS_SSE4 )
   // operations functions
+  // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower, and of
+  // the scalar version; with VECMATH_HAS_FMA each pair fused, as the scalar version does.
   inline fp32 dot( const quatf &a, const quatf &b ) {
-    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( dot4_fma_ss( a.s, b.s ) );
+#else
     __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
     return _mm_cvtss_f32( s );
+#endif
   }
   inline fp32 len( const quatf &a ) {
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( _mm_sqrt_ss( dot4_fma_ss( a.s, a.s ) ) );
+#else
     return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
+#endif
   }
   inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
   inline quatf norm( const quatf &a ) {
     // The sum of dot( a, a ), in the order of _mm_dp_ps( .., 0xff ), whose speed varies from loop
     // to loop. sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it.
+#if defined( VECMATH_HAS_FMA )
+    __m128 s = dot4_fma_ss( a.s, a.s ); // [ s .. .. .. ], as dot( a, a )
+#else
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+#endif
 #if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( s ) ) {
       __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
@@ -3507,31 +3614,48 @@ namespace styx {
     return vec2f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( s ), vec2f_mask() ), v.s ) );
   }
 
+  // ax bx + ay by, fused with VECMATH_HAS_FMA as the scalar version is.
   inline fp32 dot( const vec2f &a, const vec2f &b ) {
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( dot2_fma_ss( a.s, b.s ) );
+#else
     __m128 tmp  = _mm_mul_ps( a.s, b.s );
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
     __m128 sums = _mm_add_ps( tmp, shuf );
     return _mm_cvtss_f32( sums );
+#endif
   }
 
   inline fp32 len( const vec2f &a ) {
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( _mm_sqrt_ss( dot2_fma_ss( a.s, a.s ) ) );
+#else
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     return _mm_cvtss_f32( _mm_sqrt_ps( sums ) );                         // sqrt(DCBA)
+#endif
   }
 
   inline fp32 len_sqr( const vec2f &a ) {
+#if defined( VECMATH_HAS_FMA )
+    return dot( a, a );
+#else
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     return _mm_cvtss_f32( sums );                                        // DCBA
+#endif
   }
 
   inline vec2f norm( const vec2f &a ) {
+#if defined( VECMATH_HAS_FMA )
+    __m128 sums = dot2_fma_ss( a.s, a.s ); // [ dot( a, a ) .. .. .. ]
+#else
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
+#endif
 #if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( sums ) ) {
       __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
@@ -3682,50 +3806,70 @@ namespace styx {
   }
 
 #if defined( VECMATH_HAS_SSE4 )
+  // ( p0 + p1 ) + p2, the scalar version's order (with VECMATH_HAS_FMA its
+  // fmadd( ax, bx, ay by ) + az bz). Not ( p0 + p1 ) + ( p2 + p3 ): p2 + p3 turns a -0 p2 into +0.
   inline fp32 dot( const vec3f &a, const vec3f &b ) {
-    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( dot3_fma_ss( a.s, b.s ) );
+#else
     __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
-    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
-    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
+    __m128 s = _mm_add_ss( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. .. .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( p, p ) ); // [ ( p0+p1 )+p2 .. .. .. ]
     return _mm_cvtss_f32( s );
+#endif
   }
 #else
+  // ( p0 + p1 ) + p2, the scalar version's order.
   inline fp32 dot( const vec3f &a, const vec3f &b ) {
-    __m128 tmp  = _mm_mul_ps( a.s, b.s );
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sums = _mm_add_ps( tmp, shuf );
-    shuf        = _mm_movehl_ps( shuf, sums );
-    sums        = _mm_add_ss( sums, shuf );
-    return _mm_cvtss_f32( sums );
+    __m128 p = _mm_mul_ps( a.s, b.s ); // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ss( p, _mm_shuffle_ps( p, p, _MM_SHUFFLE( 1, 1, 1, 1 ) ) ); // [ p0+p1 .. ]
+    return _mm_cvtss_f32( _mm_add_ss( s, _mm_movehl_ps( p, p ) ) );                // ( p0+p1 )+p2
   }
 #endif
 
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
-    __m128 t1     = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
-    __m128 t2     = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
+    __m128 t1 = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
+    __m128 t2 = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
+#if defined( VECMATH_HAS_FMA )
+    // fmsub( a, t2, b t1 ): the scalar version's fmsub( ay, bz, az by ) and so on.
+    __m128 result = _mm_fmsub_ps( a.s, t2, _mm_mul_ps( b.s, t1 ) );
+#else
     __m128 result = _mm_sub_ps(
       _mm_mul_ps( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
       _mm_mul_ps( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
+#endif
     return vec3f( _mm_shuffle_ps( result, result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
 
 #if defined( VECMATH_HAS_SSE4 )
   inline fp32 len( const vec3f &a ) {
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( _mm_sqrt_ss( dot3_fma_ss( a.s, a.s ) ) );
+#else
     return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
+#endif
   }
   inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
   inline vec3f norm( const vec3f &a ) {
-#if defined( VECMATH_FAST_NORM_ON )
+#if defined( VECMATH_FAST_NORM_ON ) || defined( VECMATH_HAS_FMA )
+#if defined( VECMATH_HAS_FMA )
+    __m128 s = dot3_fma_ss( a.s, a.s ); // [ s .. .. .. ], as dot( a, a )
+#else
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+#endif
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( s ) ) {
       __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
       return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
     }
-    __m128 b = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ s s s s ]
-    return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( b ) ) );
+#endif
+    // sqrt_ss before the broadcast, as in vec4f's norm.
+    __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
+    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
+    return vec3f( _mm_div_ps( a.s, b ) );
 #else
     return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
 #endif
@@ -3889,23 +4033,36 @@ namespace styx {
   }
 
 #if defined( VECMATH_HAS_SSE4 )
+  // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower, and of
+  // the scalar version; with VECMATH_HAS_FMA each pair fused, as the scalar version does.
   inline fp32 dot( const vec4f &a, const vec4f &b ) {
-    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( dot4_fma_ss( a.s, b.s ) );
+#else
     __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
     return _mm_cvtss_f32( s );
+#endif
   }
   inline fp32 len( const vec4f &a ) {
+#if defined( VECMATH_HAS_FMA )
+    return _mm_cvtss_f32( _mm_sqrt_ss( dot4_fma_ss( a.s, a.s ) ) );
+#else
     return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
+#endif
   }
   inline fp32  len_sqr( const vec4f &a ) { return dot( a, a ); }
   inline vec4f norm( const vec4f &a ) {
     // The sum of dot( a, a ), in the order of _mm_dp_ps( .., 0xff ), whose speed varies from loop
     // to loop. sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it.
+#if defined( VECMATH_HAS_FMA )
+    __m128 s = dot4_fma_ss( a.s, a.s ); // [ s .. .. .. ], as dot( a, a )
+#else
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+#endif
 #if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( s ) ) {
       __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
@@ -4963,15 +5120,15 @@ namespace styx {
   }
 
   // operations functions
+  // ( ai bi + aj bj ) + ( ak bk + ar br ), each pair fused with VECMATH_HAS_FMA: the order of the
+  // sse code's sum, so every level of a family gives the same bits.
   inline fp32 dot( const quatf &a, const quatf &b ) {
-    return a.i * b.i + a.j * b.j + a.k * b.k + a.r * b.r;
+    return fmadd( a.i, b.i, a.j * b.j ) + fmadd( a.k, b.k, a.r * b.r );
   }
-  inline fp32 len( const quatf &a ) {
-    return sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r );
-  }
-  inline fp32  len_sqr( const quatf &a ) { return a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r; }
+  inline fp32  len( const quatf &a ) { return sqrt( dot( a, a ) ); }
+  inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
   inline quatf norm( const quatf &a ) {
-    fp32 l = sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r );
+    fp32 l = sqrt( dot( a, a ) );
     return quatf( a.i / l, a.j / l, a.k / l, a.r / l );
   }
   inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {
@@ -5242,15 +5399,17 @@ namespace styx {
     return r;
   }
 
-  inline fp32 dot( const vec2f &a, const vec2f &b ) { return a.x * b.x + a.y * b.y; }
+  // ax bx + ay by, as fmadd( ax, bx, ay by ): fused with VECMATH_HAS_FMA, so every level of a
+  // family gives the same bits (see fmadd in vecmath.h).
+  inline fp32 dot( const vec2f &a, const vec2f &b ) { return fmadd( a.x, b.x, a.y * b.y ); }
 
-  inline fp32 len( const vec2f &a ) { return sqrtf( a.x * a.x + a.y * a.y ); }
+  inline fp32 len( const vec2f &a ) { return sqrtf( dot( a, a ) ); }
 
-  inline fp32 len_sqr( const vec2f &a ) { return a.x * a.x + a.y * a.y; }
+  inline fp32 len_sqr( const vec2f &a ) { return dot( a, a ); }
 
   inline vec2f norm( const vec2f &a ) {
     vec2f r;
-    fp32  b = sqrtf( a.x * a.x + a.y * a.y );
+    fp32  b = sqrtf( dot( a, a ) );
     r.x     = a.x / b;
     r.y     = a.y / b;
     r.z     = 0;
@@ -5521,24 +5680,31 @@ namespace styx {
     return ret;
   }
 
-  inline fp32 dot( const vec3f &a, const vec3f &b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+  // ( ax bx + ay by ) + az bz, as fmadd( ax, bx, ay by ) + az bz: the first pair fused with
+  // VECMATH_HAS_FMA, so every level of a family gives the same bits (see fmadd in vecmath.h). The
+  // last product is its own statement, so clang doesn't fuse it into the sum.
+  inline fp32 dot( const vec3f &a, const vec3f &b ) {
+    fp32 z = a.z * b.z;
+    return fmadd( a.x, b.x, a.y * b.y ) + z;
+  }
 
+  // Each element a * b - c * d as fmsub( a, b, c d ), fused with VECMATH_HAS_FMA.
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
     vec3f ret;
-    ret.x = a.y * b.z - a.z * b.y;
-    ret.y = a.z * b.x - a.x * b.z;
-    ret.z = a.x * b.y - a.y * b.x;
+    ret.x = fmsub( a.y, b.z, a.z * b.y );
+    ret.y = fmsub( a.z, b.x, a.x * b.z );
+    ret.z = fmsub( a.x, b.y, a.y * b.x );
     ret.w = 0;
     return ret;
   }
 
-  inline fp32 len( const vec3f &a ) { return sqrtf( a.x * a.x + a.y * a.y + a.z * a.z ); }
+  inline fp32 len( const vec3f &a ) { return sqrtf( dot( a, a ) ); }
 
-  inline fp32 len_sqr( const vec3f &a ) { return a.x * a.x + a.y * a.y + a.z * a.z; }
+  inline fp32 len_sqr( const vec3f &a ) { return dot( a, a ); }
 
   inline vec3f norm( const vec3f &a ) {
     vec3f ret;
-    fp32  b = sqrtf( a.x * a.x + a.y * a.y + a.z * a.z );
+    fp32  b = sqrtf( dot( a, a ) );
 
     ret.x = a.x / b;
     ret.y = a.y / b;
@@ -5808,19 +5974,19 @@ namespace styx {
     return ret;
   }
 
+  // ( ax bx + ay by ) + ( az bz + aw bw ), each pair fused with VECMATH_HAS_FMA: the order of the
+  // sse code's sum, so every level of a family gives the same bits.
   inline fp32 dot( const vec4f &a, const vec4f &b ) {
-    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    return fmadd( a.x, b.x, a.y * b.y ) + fmadd( a.z, b.z, a.w * b.w );
   }
 
-  inline fp32 len( const vec4f &a ) {
-    return sqrtf( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w );
-  }
+  inline fp32 len( const vec4f &a ) { return sqrtf( dot( a, a ) ); }
 
-  inline fp32 len_sqr( const vec4f &a ) { return a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w; }
+  inline fp32 len_sqr( const vec4f &a ) { return dot( a, a ); }
 
   inline vec4f norm( const vec4f &a ) {
     vec4f ret;
-    fp32  b = sqrtf( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w );
+    fp32  b = sqrtf( dot( a, a ) );
 
     ret.x = a.x / b;
     ret.y = a.y / b;
@@ -7211,27 +7377,25 @@ namespace styx {
   }
 
   // operations functions
-  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
-  // bit the scalar ones.
-  inline fp64 dot( const quat &a, const quat &b ) {
-    return _mm_cvtsd_f64( sum4_sd( _mm256_mul_pd( a.s, b.s ) ) );
-  }
+  // The sum of the products in the scalar version's order and fusion (dot4_sd), so the results
+  // are bit for bit the scalar ones.
+  inline fp64 dot( const quat &a, const quat &b ) { return _mm_cvtsd_f64( dot4_sd( a.s, b.s ) ); }
   inline fp64 len( const quat &a ) {
-    __m128d s = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d s = dot4_sd( a.s, a.s );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
   inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
 #if defined( VECMATH_HAS_AVX2 )
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {
-    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d s  = dot4_sd( a.s, a.s );
     __m256d ll = _mm256_broadcastsd_pd( _mm_sqrt_sd( s, s ) ); // [ l l l l ]
     return quat( _mm256_div_pd( a.s, ll ) );
   }
 #else
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {
-    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d s  = dot4_sd( a.s, a.s );
     __m128d l  = _mm_movedup_pd( _mm_sqrt_sd( s, s ) );                     // [ l l ]
     __m256d ll = _mm256_insertf128_pd( _mm256_castpd128_pd256( l ), l, 1 ); // [ l l l l ]
     return quat( _mm256_div_pd( a.s, ll ) );
@@ -7458,28 +7622,24 @@ namespace styx {
     return vec2( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec2_mask() ), v.s ) );
   }
 
+  // The scalar formula's sum on the low halves (dot2_sd), fused with VECMATH_HAS_FMA.
   inline fp64 dot( const vec2 &a, const vec2 &b ) {
-    __m256d ab = _mm256_mul_pd( a.s, b.s ); //[A B C D]
-    ab         = _mm256_hadd_pd( ab, ab );  // AB AB CD CD
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( ab ) );
+    return _mm_cvtsd_f64( dot2_sd( _mm256_castpd256_pd128( a.s ), _mm256_castpd256_pd128( b.s ) ) );
   }
 
   inline fp64 len( const vec2 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s ); //[A B C D]
-    aa         = _mm256_hadd_pd( aa, aa );  // AB AB CD CD
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( aa ) ) );
+    __m128d lo = _mm256_castpd256_pd128( a.s );
+    __m128d s  = dot2_sd( lo, lo );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
 
-  inline fp64 len_sqr( const vec2 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s ); //[A B C D]
-    aa         = _mm256_hadd_pd( aa, aa );  // AB AB CD CD
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( aa ) );
-  }
+  inline fp64 len_sqr( const vec2 &a ) { return dot( a, a ); }
 
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec2 norm( const vec2 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s ); //[A B C D]
-    aa         = _mm256_hadd_pd( aa, aa );  // AB AB CD CD
-    return vec2( _mm256_div_pd( a.s, _mm256_sqrt_pd( aa ) ) );
+    __m128d lo = _mm256_castpd256_pd128( a.s );
+    __m128d s  = dot2_sd( lo, lo );
+    return vec2( _mm256_div_pd( a.s, _mm256_set1_pd( _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) ) ) ) );
   }
   inline vec2 clamp( const vec2 &a, const vec2 &min, const vec2 &max ) {
     return vec2( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
@@ -7641,24 +7801,23 @@ namespace styx {
     return vec3( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec3_mask() ), v.s ) );
   }
 
-  // ( p0 + p1 ) + p2 on the 128-bit halves, the scalar version's order. Two 256-bit hadds after
-  // a cross-lane permute (as in vec4's dot) took 0.73 ns, the scalar code 0.56.
-  inline fp64 dot( const vec3 &a, const vec3 &b ) {
-    __m256d p  = _mm256_mul_pd( a.s, b.s );                   // [ p0 p1 p2 0 ]
-    __m128d lo = _mm256_castpd256_pd128( p );                 // [ p0 p1 ]
-    __m128d hi = _mm256_extractf128_pd( p, 1 );               // [ p2 0 ]
-    __m128d s  = _mm_add_sd( lo, _mm_unpackhi_pd( lo, lo ) ); // [ p0+p1 .. ]
-    return _mm_cvtsd_f64( _mm_add_sd( s, hi ) );              // ( p0+p1 ) + p2
-  }
+  // ( p0 + p1 ) + p2 on the 128-bit halves (dot3_sd), the scalar version's order and fusion. Two
+  // 256-bit hadds after a cross-lane permute (as in vec4's dot) took 0.73 ns, the scalar code 0.56.
+  inline fp64 dot( const vec3 &a, const vec3 &b ) { return _mm_cvtsd_f64( dot3_sd( a.s, b.s ) ); }
 
 #if defined( VECMATH_HAS_AVX2 )
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
-    __m256d t1     = _mm256_permute4x64_pd( a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
-    __m256d t2     = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
+    __m256d t1 = _mm256_permute4x64_pd( a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
+    __m256d t2 = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
+#if defined( VECMATH_HAS_FMA )
+    // fmsub( a, t2, b t1 ): the scalar version's fmsub( ay, bz, az by ) and so on.
+    __m256d result = _mm256_fmsub_pd( a.s, t2, _mm256_mul_pd( b.s, t1 ) );
+#else
     __m256d result = _mm256_sub_pd(
       _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
       _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
+#endif
     return vec3( _mm256_permute4x64_pd( result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
 #else
@@ -7674,21 +7833,16 @@ namespace styx {
 #endif
 
   inline fp64 len( const vec3 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return _mm_cvtsd_f64( _mm256_castpd256_pd128( _mm256_sqrt_pd( t ) ) );
+    __m128d s = dot3_sd( a.s, a.s );
+    return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
 
   inline fp64 len_sqr( const vec3 &a ) { return dot( a, a ); }
 
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec3 norm( const vec3 &a ) {
-    __m256d aa = _mm256_mul_pd( a.s, a.s );              //[A B C D]
-    __m256d t  = _mm256_permute2f128_pd( aa, aa, 0x21 ); //[C D A B]
-    aa         = _mm256_hadd_pd( aa, t );                // AC BD CA DB
-    t          = _mm256_hadd_pd( aa, aa );               // ACBD ACBD CADB CADB
-    return vec3( _mm256_div_pd( a.s, _mm256_sqrt_pd( t ) ) );
+    __m128d s = dot3_sd( a.s, a.s );
+    return vec3( _mm256_div_pd( a.s, _mm256_set1_pd( _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) ) ) ) );
   }
   inline vec3 clamp( const vec3 &a, const vec3 &min, const vec3 &max ) {
     return vec3( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
@@ -7829,27 +7983,25 @@ namespace styx {
     return vec4( _mm256_div_pd( _mm256_set1_pd( s ), v.s ) );
   }
 
-  // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
-  // bit the scalar ones.
-  inline fp64 dot( const vec4 &a, const vec4 &b ) {
-    return _mm_cvtsd_f64( sum4_sd( _mm256_mul_pd( a.s, b.s ) ) );
-  }
+  // The sum of the products in the scalar version's order and fusion (dot4_sd), so the results
+  // are bit for bit the scalar ones.
+  inline fp64 dot( const vec4 &a, const vec4 &b ) { return _mm_cvtsd_f64( dot4_sd( a.s, b.s ) ); }
   inline fp64 len( const vec4 &a ) {
-    __m128d s = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d s = dot4_sd( a.s, a.s );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
   inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
 #if defined( VECMATH_HAS_AVX2 )
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec4 norm( const vec4 &a ) {
-    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d s  = dot4_sd( a.s, a.s );
     __m256d ll = _mm256_broadcastsd_pd( _mm_sqrt_sd( s, s ) ); // [ l l l l ]
     return vec4( _mm256_div_pd( a.s, ll ) );
   }
 #else
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec4 norm( const vec4 &a ) {
-    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m128d s  = dot4_sd( a.s, a.s );
     __m128d l  = _mm_movedup_pd( _mm_sqrt_sd( s, s ) );                     // [ l l ]
     __m256d ll = _mm256_insertf128_pd( _mm256_castpd128_pd256( l ), l, 1 ); // [ l l l l ]
     return vec4( _mm256_div_pd( a.s, ll ) );
@@ -9530,11 +9682,15 @@ namespace styx {
 
   // The scalar formula: clang builds it with two shuffles, reading [ y z ] with one unaligned load,
   // and ran it in 0.46 ns at v1 against 0.64 for the best SSE version (MSVC: 0.64 against 0.60).
+  // The products are their own statements, so clang doesn't fuse them when the CPU has FMA (this
+  // code has none: v1 and v2).
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
+    fp64 yz = a.y * b.z, zx = a.z * b.x, xy = a.x * b.y;
+    fp64 zy = a.z * b.y, xz = a.x * b.z, yx = a.y * b.x;
     vec3 r;
-    r.x = a.y * b.z - a.z * b.y;
-    r.y = a.z * b.x - a.x * b.z;
-    r.z = a.x * b.y - a.y * b.x;
+    r.x = yz - zy;
+    r.y = zx - xz;
+    r.z = xy - yx;
     r.w = 0;
     return r;
   }
@@ -10828,13 +10984,18 @@ namespace styx {
   }
 
   // operations functions
+  // ( ( ai bi + aj bj ) + ak bk ) + ar br, as ( fmadd( ai, bi, aj bj ) + ak bk ) + ar br: the
+  // first pair fused with VECMATH_HAS_FMA, the order of the SIMD code's sum4_sd and dot4_sd. The
+  // other products are their own statements, so clang doesn't fuse them into the sum.
   inline fp64 dot( const quat &a, const quat &b ) {
-    return a.i * b.i + a.j * b.j + a.k * b.k + a.r * b.r;
+    fp64 k = a.k * b.k;
+    fp64 r = a.r * b.r;
+    return ( fmadd( a.i, b.i, a.j * b.j ) + k ) + r;
   }
-  inline fp64 len( const quat &a ) { return sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r ); }
-  inline fp64 len_sqr( const quat &a ) { return a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r; }
+  inline fp64 len( const quat &a ) { return sqrt( dot( a, a ) ); }
+  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
   inline quat norm( const quat &a ) {
-    fp64 l = sqrt( a.i * a.i + a.j * a.j + a.k * a.k + a.r * a.r );
+    fp64 l = sqrt( dot( a, a ) );
     return quat( a.i / l, a.j / l, a.k / l, a.r / l );
   }
   inline quat clamp( const quat &a, const quat &min, const quat &max ) {
@@ -11102,15 +11263,17 @@ namespace styx {
     return r;
   }
 
-  inline fp64 dot( const vec2 &a, const vec2 &b ) { return a.x * b.x + a.y * b.y; }
+  // ax bx + ay by, as fmadd( ax, bx, ay by ): fused with VECMATH_HAS_FMA, so every level of a
+  // family gives the same bits (see fmadd in vecmath.h).
+  inline fp64 dot( const vec2 &a, const vec2 &b ) { return fmadd( a.x, b.x, a.y * b.y ); }
 
-  inline fp64 len( const vec2 &a ) { return sqrt( a.x * a.x + a.y * a.y ); }
+  inline fp64 len( const vec2 &a ) { return sqrt( dot( a, a ) ); }
 
-  inline fp64 len_sqr( const vec2 &a ) { return a.x * a.x + a.y * a.y; }
+  inline fp64 len_sqr( const vec2 &a ) { return dot( a, a ); }
 
   inline vec2 norm( const vec2 &a ) {
     vec2 r;
-    fp64 b = sqrt( a.x * a.x + a.y * a.y );
+    fp64 b = sqrt( dot( a, a ) );
     r.x    = a.x / b;
     r.y    = a.y / b;
     r.z    = 0;
@@ -11383,24 +11546,31 @@ namespace styx {
     return ret;
   }
 
-  inline fp64 dot( const vec3 &a, const vec3 &b ) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+  // ( ax bx + ay by ) + az bz, as fmadd( ax, bx, ay by ) + az bz: the first pair fused with
+  // VECMATH_HAS_FMA, so every level of a family gives the same bits (see fmadd in vecmath.h). The
+  // last product is its own statement, so clang doesn't fuse it into the sum.
+  inline fp64 dot( const vec3 &a, const vec3 &b ) {
+    fp64 z = a.z * b.z;
+    return fmadd( a.x, b.x, a.y * b.y ) + z;
+  }
 
+  // Each element a * b - c * d as fmsub( a, b, c d ), fused with VECMATH_HAS_FMA.
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
     vec3 ret;
-    ret.x = a.y * b.z - a.z * b.y;
-    ret.y = a.z * b.x - a.x * b.z;
-    ret.z = a.x * b.y - a.y * b.x;
+    ret.x = fmsub( a.y, b.z, a.z * b.y );
+    ret.y = fmsub( a.z, b.x, a.x * b.z );
+    ret.z = fmsub( a.x, b.y, a.y * b.x );
     ret.w = 0;
     return ret;
   }
 
-  inline fp64 len( const vec3 &a ) { return sqrt( a.x * a.x + a.y * a.y + a.z * a.z ); }
+  inline fp64 len( const vec3 &a ) { return sqrt( dot( a, a ) ); }
 
-  inline fp64 len_sqr( const vec3 &a ) { return a.x * a.x + a.y * a.y + a.z * a.z; }
+  inline fp64 len_sqr( const vec3 &a ) { return dot( a, a ); }
 
   inline vec3 norm( const vec3 &a ) {
     vec3 ret;
-    fp64 b = sqrt( a.x * a.x + a.y * a.y + a.z * a.z );
+    fp64 b = sqrt( dot( a, a ) );
 
     ret.x = a.x / b;
     ret.y = a.y / b;
@@ -11673,17 +11843,22 @@ namespace styx {
     return r;
   }
 
+  // ( ( ax bx + ay by ) + az bz ) + aw bw, as ( fmadd( ax, bx, ay by ) + az bz ) + aw bw: the
+  // first pair fused with VECMATH_HAS_FMA, the order of the SIMD code's sum4_sd and dot4_sd. The
+  // other products are their own statements, so clang doesn't fuse them into the sum.
   inline fp64 dot( const vec4 &a, const vec4 &b ) {
-    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    fp64 z = a.z * b.z;
+    fp64 w = a.w * b.w;
+    return ( fmadd( a.x, b.x, a.y * b.y ) + z ) + w;
   }
 
-  inline fp64 len( const vec4 &a ) { return sqrt( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w ); }
+  inline fp64 len( const vec4 &a ) { return sqrt( dot( a, a ) ); }
 
-  inline fp64 len_sqr( const vec4 &a ) { return a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w; }
+  inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
 
   inline vec4 norm( const vec4 &a ) {
     vec4 r;
-    fp64 b = sqrt( a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w );
+    fp64 b = sqrt( dot( a, a ) );
 
     r.x = a.x / b;
     r.y = a.y / b;
