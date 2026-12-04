@@ -1,6 +1,7 @@
-// Checks the double vec2, vec3, vec4 and quat operations of the library against the scalar formulas
-// (src/vecmath/double/), bit for bit, on all four lanes: the lanes a type does not use must stay
-// +0. Any NaN counts as equal to any NaN. Comparisons (==, !=) must give the scalar result.
+// Checks the double vec2, vec3, vec4, quat, mat2 and mat3 operations of the library against the
+// scalar formulas (src/vecmath/double/), bit for bit, on all four lanes: the lanes a type does not
+// use must stay +0. Any NaN counts as equal to any NaN. Comparisons (==, !=) must give the scalar
+// result.
 //
 // Build it once per CPU level (zig build double-sse-exact runs v2, v1 and the scalar level; the
 // SSE code is the one at v1 and v2, the scalar level checks the check).
@@ -264,6 +265,167 @@ static void check_quat( const double *pa, const double *pb, const double *pc, do
   }
 }
 
+// The mat2 and mat3 checks: every row's four lanes (the unused ones must be +0) against the
+// scalar formulas, with the elements in row-major order.
+static mat2 make_m( const double *e, mat2 * ) { return mat2( e[0], e[1], e[2], e[3] ); }
+static mat3 make_m( const double *e, mat3 * ) {
+  return mat3( e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8] );
+}
+template <int N, typename M>
+static void check_m( const char *name, const char *op, const M &m, const double *e ) {
+  char full[64];
+  snprintf( full, sizeof( full ), "%s %s", name, op );
+  for( int i = 0; i < N; ++i ) {
+    check( full, m._r[i], e + i * N, N );
+  }
+}
+static double det2( const double *m ) { return m[0] * m[3] - m[1] * m[2]; }
+static double det3( const double *m ) {
+  double a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
+  return a * e * i + b * f * g + c * d * h - c * e * g - b * d * i - a * f * h;
+}
+static void inverse2( const double *m, double *r ) {
+  double det = m[0] * m[3] - m[1] * m[2];
+  r[0]       = m[3] / det;
+  r[1]       = -m[1] / det;
+  r[2]       = -m[2] / det;
+  r[3]       = m[0] / det;
+}
+// The scalar version: the crosses of the columns over det = dot( x0, cross( x1, x2 ) ).
+static void inverse3( const double *m, double *r ) {
+  double x[3][3], c[3][3];
+  for( int j = 0; j < 3; ++j ) {
+    for( int i = 0; i < 3; ++i ) {
+      x[j][i] = m[i * 3 + j];
+    }
+  }
+  for( int k = 0; k < 3; ++k ) {
+    const double *a = x[( k + 1 ) % 3], *b = x[( k + 2 ) % 3];
+    c[k][0] = a[1] * b[2] - a[2] * b[1];
+    c[k][1] = a[2] * b[0] - a[0] * b[2];
+    c[k][2] = a[0] * b[1] - a[1] * b[0];
+  }
+  double det = x[0][0] * c[0][0] + x[0][1] * c[0][1] + x[0][2] * c[0][2];
+  for( int k = 0; k < 3; ++k ) {
+    for( int i = 0; i < 3; ++i ) {
+      r[k * 3 + i] = c[k][i] / det;
+    }
+  }
+}
+
+template <int N, typename M, typename V>
+static void check_mat(
+  const char *name, const double *ea, const double *eb, const double *ev, double s
+) {
+  M      a = make_m( ea, (M *)nullptr ), b = make_m( eb, (M *)nullptr );
+  V      v = make<V>( ev, N );
+  double e[9];
+  // clang-format off
+#define MCHECK( OPNAME, LIB, EXPR )                                                                  for( int k = 0; k < N * N; ++k ) {                                                                   e[k] = EXPR;                                                                                     }                                                                                                  check_m<N>( name, OPNAME, LIB, e );
+  // clang-format on
+  MCHECK( "ctor", a, ea[k] )
+  MCHECK( "ctor(s)", M( s ), s )
+  MCHECK( "-a", -a, -ea[k] )
+  MCHECK( "a+b", a + b, ea[k] + eb[k] )
+  MCHECK( "a-b", a - b, ea[k] - eb[k] )
+  MCHECK( "a*s", a * s, ea[k] * s )
+  MCHECK( "s*a", s * a, ea[k] * s )
+  MCHECK( "a/s", a / s, ea[k] / s )
+  MCHECK( "per_elem_mul", per_elem_mul( a, b ), ea[k] * eb[k] )
+  MCHECK( "transpose", transpose( a ), ea[( k % N ) * N + k / N] ) {
+    M t = a;
+    t += b;
+    MCHECK( "+=", t, ea[k] + eb[k] )
+    t = a;
+    t -= b;
+    MCHECK( "-=", t, ea[k] - eb[k] )
+    t = a;
+    t *= s;
+    MCHECK( "*=s", t, ea[k] * s )
+    t = a;
+    t /= s;
+    MCHECK( "/=s", t, ea[k] / s )
+  }
+#undef MCHECK
+  // a * b, row by row in the scalar order
+  for( int i = 0; i < N; ++i ) {
+    for( int j = 0; j < N; ++j ) {
+      double acc = ea[i * N] * eb[j];
+      for( int k = 1; k < N; ++k ) {
+        acc = acc + ea[i * N + k] * eb[k * N + j];
+      }
+      e[i * N + j] = acc;
+    }
+  }
+  check_m<N>( name, "a*b", a * b, e );
+  M t = a;
+  t *= b;
+  check_m<N>( name, "*=", t, e );
+  // v * m and m * v
+  double ve[3];
+  for( int j = 0; j < N; ++j ) {
+    double acc = ev[0] * ea[j];
+    for( int k = 1; k < N; ++k ) {
+      acc = acc + ev[k] * ea[k * N + j];
+    }
+    ve[j] = acc;
+  }
+  char op[64];
+  snprintf( op, sizeof( op ), "%s v*m", name );
+  check( op, ( v * a ).to256d(), ve, N );
+  for( int i = 0; i < N; ++i ) {
+    double acc = ea[i * N] * ev[0];
+    for( int k = 1; k < N; ++k ) {
+      acc = acc + ea[i * N + k] * ev[k];
+    }
+    ve[i] = acc;
+  }
+  snprintf( op, sizeof( op ), "%s m*v", name );
+  check( op, ( a * v ).to256d(), ve, N );
+  snprintf( op, sizeof( op ), "%s determinant", name );
+  check_s( op, determinant( a ), N == 2 ? det2( ea ) : det3( ea ) );
+  if( N == 2 ) {
+    inverse2( ea, e );
+  } else {
+    inverse3( ea, e );
+  }
+  check_m<N>( name, "inverse", inverse( a ), e );
+  bool eq = true, ne = false, self = true;
+  for( int k = 0; k < N * N; ++k ) {
+    eq   = eq && ea[k] == eb[k];
+    ne   = ne || ea[k] != eb[k];
+    self = self && ea[k] == ea[k];
+  }
+  snprintf( op, sizeof( op ), "%s ==", name );
+  check_b( op, a == b, eq );
+  check_b( op, a == a, self );
+  snprintf( op, sizeof( op ), "%s !=", name );
+  check_b( op, a != b, ne );
+  // Conversions from float rows and from vec_union rows whose unused lanes hold other values.
+  __m128    f[3];
+  vec_union u[3];
+  for( int i = 0; i < N; ++i ) {
+    float fl[4] =
+      { (float)ea[i * N], (float)ea[i * N + 1], (float)ea[( i * N + 2 ) % ( N * N )], 7.0f };
+    f[i] = _mm_loadu_ps( fl );
+    for( int j = 0; j < N; ++j ) {
+      e[i * N + j] = (double)fl[j];
+    }
+    u[i] = make_vec_union( ea[i * N], ea[i * N + 1], N == 3 ? ea[i * N + 2] : -0.0, s );
+  }
+  if( N == 2 ) {
+    check_m<N>( name, "from float", mat2( f[0], f[1] ), e );
+    check_m<N>( name, "from vec_union", mat2( u[0], u[1] ), ea );
+  } else {
+    check_m<N>( name, "from float", mat3( f[0], f[1], f[2] ), e );
+    check_m<N>( name, "from vec_union", mat3( u[0], u[1], u[2] ), ea );
+  }
+  for( int k = 0; k < N * N; ++k ) {
+    e[k] = k % ( N + 1 ) == 0 ? 1.0 : 0.0;
+  }
+  check_m<N>( name, "identity", M::identity(), e );
+}
+
 static void check_extra( const double *pa, const double *pb ) {
   vec2   a2( pa[0], pa[1] );
   double e[3];
@@ -333,6 +495,16 @@ int main() {
     check_type<vec3>( "vec3", 3, p[0], p[1], p[2], s );
     check_type<vec4>( "vec4", 4, p[0], p[1], p[2], s );
     check_quat( p[0], p[1], p[2], s );
+    double m[3][9];
+    for( int j = 0; j < 3; ++j ) {
+      for( int i = 0; i < 9; ++i ) {
+        int q   = j * 4 + i;
+        m[j][i] = p[( q / 4 ) % 3][q % 4];
+      }
+    }
+    double m2b[4] = { p[1][0], p[1][1], p[1][2], p[1][3] };
+    check_mat<2, mat2, vec2>( "mat2", p[0], m2b, p[2], s );
+    check_mat<3, mat3, vec3>( "mat3", m[0], m[1], m[2], s );
     check_extra( p[0], p[1] );
   }
   printf( "%s: %lld checks, %lld differ\n", path, g_checked, g_bad );

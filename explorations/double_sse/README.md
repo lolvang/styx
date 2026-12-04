@@ -2,7 +2,8 @@
 
 Below the avx level the double types ran the scalar code. Step 3 of the CPU-level work gives them
 SSE2 code, one type group at a time; this covers vec2, vec3, vec4 (`src/vecmath/sse/vec2_sse.inl`,
-`vec3_sse.inl`, `vec4_sse.inl`) and quat (`quat_sse.inl`).
+`vec3_sse.inl`, `vec4_sse.inl`), quat (`quat_sse.inl`), mat2 and mat3 (`mat2_sse.inl`,
+`mat3_sse.inl`).
 
 ## What the library does now
 
@@ -27,7 +28,7 @@ types needs one.
 
 ## Files
 
-- `exact.cpp` checks every vec2, vec3, vec4 and quat operation against the scalar formula, bit for bit
+- `exact.cpp` checks every vec2, vec3, vec4, quat, mat2 and mat3 operation against the scalar formula, bit for bit
   on all four lanes (unused lanes must be +0), over 1 000 000 random input triples with zeros, -0,
   infinities and NaNs mixed in, plus `rot_90`, `rot_n90`, `cross`, quat `a * b`, `rotate`, `conj` and the conversions.
 
@@ -94,3 +95,40 @@ negated it; summing it in both lanes and adding `s * r` instead was faster on bo
 (scratch bench, ns, clang v1 / MSVC v1: 2.41 → 2.17 / 2.26 → 2.10). clang's scalar `rotate` at v1
 stays 0.16 ns faster in the bench (in the scratch bench the two were equal); MSVC gains 1.12×, so
 the SSE code stays.
+
+### mat2 and mat3 (2026-12-04)
+
+A matrix row is a `vec_union` like a vector: mat2 works on the low halves (the high ones stay +0),
+mat3 on both, with the `_sd` forms or a final `[ z +0 ]` move where lane 3 could become -0 or NaN.
+`a * b` and `v * m` broadcast the elements of the left row; `m * v` adds the row products
+transposed; `mat3 inverse` takes the crosses of the rows in registers and transposes them, as the
+avx code does. Exact: 0 differing results at v2, v1 and the scalar level with clang and MSVC.
+
+The bench, single mode, ns, scalar → sse:
+
+| operation | clang v1 | clang v2 | MSVC v1 | MSVC v2 |
+|---|---|---|---|---|
+| mat2 a*s | 0.42 → 0.41 | 0.43 → 0.44 | 0.46 → 0.42 | 0.46 → 0.42 |
+| mat2 a*b | 0.78 → 0.76 | 0.75 → 0.69 | 0.98 → 0.77 | 0.98 → 0.77 |
+| mat2 m*v | 0.47 → 0.37 | 0.44 → 0.45 | 0.69 → 0.32 | 0.69 → 0.32 |
+| mat2 v*m | 0.45 → 0.34 | 0.44 → 0.44 | 0.47 → 0.36 | 0.46 → 0.35 |
+| mat2 transpose | 0.77 → 0.36 | 0.72 → 0.36 | 0.73 → 0.38 | 0.73 → 0.38 |
+| mat2 inverse | 1.43 → 1.44 | 1.43 → 1.44 | 2.81 → 1.44 | 2.82 → 1.44 |
+| mat3 a+b | 1.39 → 1.30 | 1.37 → 1.27 | 1.43 → 1.29 | 1.43 → 1.29 |
+| mat3 a*s | 0.95 → 0.88 | 0.97 → 0.85 | 0.99 → 0.88 | 1.00 → 0.88 |
+| mat3 a*b | 2.29 → 2.46 | 2.17 → 2.26 | 3.10 → 2.52 | 3.09 → 2.51 |
+| mat3 m*v | 0.99 → 0.83 | 1.01 → 0.92 | 1.19 → 0.83 | 1.19 → 0.83 |
+| mat3 v*m | 0.90 → 0.81 | 0.91 → 0.90 | 0.89 → 0.82 | 0.89 → 0.81 |
+| mat3 transpose | 1.17 → 0.78 | 1.17 → 0.76 | 1.08 → 0.75 | 1.08 → 0.75 |
+| mat3 inverse | 4.22 → 4.31 | 4.26 → 4.26 | 6.33 → 4.28 | 6.36 → 4.27 |
+
+- `mat2 a+b` (and `a-b`, `+=`, `-=`) keeps the scalar formula: the SSE version gained on neither
+  compiler (clang 0.96×, MSVC 0.99×). Both `determinant`s keep it too, as on every level.
+- `mat3 a*b` is 4-7 % slower than clang's scalar build, but MSVC gains 1.23×, so it stays.
+- `mat3 v*m` first used the `_sd` forms on the high half, as `a * b` does; at v2 clang then loaded
+  each element of `v` twice (`movddup` and `movsd` from memory) and the loop was load-bound
+  (1.07 ns, against 0.78 at v1). The broadcasts at full width with a final `[ z +0 ]` move bring it
+  to 0.90; the same change made `a * b` slower (MSVC 2.52 → 2.79), so `a * b` keeps the `_sd`
+  forms.
+- `mat3 inverse` is bound by the divider (six `divpd`/`divsd` against three `vdivpd` for avx);
+  clang's scalar build is as fast.
