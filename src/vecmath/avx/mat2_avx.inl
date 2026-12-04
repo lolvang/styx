@@ -3,7 +3,6 @@
 // TODO: whole file uses fp64 implementation, implement avx version
 namespace styx {
 
-
   // clang-format off
     inline mat2::mat2( fp64 s ){
       _r[0].x = s; _r[0].y = s; _r[0].z = 0; _r[0].w = 0;
@@ -204,6 +203,5 @@ namespace styx {
     return mat2( a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x,
                  a._r[1].y * b._r[1].y );
   }
-
 
 } // namespace styx

@@ -70,15 +70,25 @@ namespace styx {
 
   inline fp32 vec2f::operator()( uint32 n ) { return a[n]; }
 
+#if defined( VECMATH_HAS_SSE4 )
   inline bool operator==( const vec2f &a, const vec2f &b ) {
     __m128 t = _mm_cmpeq_ps( a.s, b.s );
     return ( ( ( _mm_movemask_ps( t ) & 7 ) == 7 ) != 0 );
   }
-
   inline bool operator!=( const vec2f &a, const vec2f &b ) {
     __m128 t = _mm_cmpeq_ps( a.s, b.s );
     return ( ( ( _mm_movemask_ps( t ) & 7 ) != 7 ) != 0 );
   }
+#else
+  inline bool operator==( const vec2f &a, const vec2f &b ) {
+    __m128 t = _mm_cmpeq_ps( a.s, b.s );
+    return ( ( ( _mm_movemask_ps( t ) & 3 ) == 3 ) != 0 );
+  }
+  inline bool operator!=( const vec2f &a, const vec2f &b ) {
+    __m128 t = _mm_cmpeq_ps( a.s, b.s );
+    return ( ( ( _mm_movemask_ps( t ) & 3 ) != 3 ) != 0 );
+  }
+#endif
 
   inline bool close( const vec2f &a, const vec2f &b ) {
     return close( a.x, b.x ) && close( a.y, b.y );

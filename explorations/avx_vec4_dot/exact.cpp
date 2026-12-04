@@ -3,28 +3,28 @@
 // bit (NaN matches NaN, the sign of zero must match). Also counts how often the old version
 // (256-bit hadds, ( p0 + p1 ) + ( p2 + p3 )) differed from the scalar dot.
 //
-// Build it with -DVECMATH_AVX2 or -DVECMATH_AVX (zig build avx-vec4-dot-exact does both).
+// Build it with -DVECMATH_V3 or -DVECMATH_AVX (zig build avx-vec4-dot-exact does both).
 // Inputs: 4 000 000 random pairs, elements in [-100, 100] (every odd pair scaled by 2^-500 ..
 // 2^500, where one product usually dominates and the order rarely matters), with zeros
 // of both signs, infinities, NaN, a denormal and a large value mixed in, and every 11th pair with
 // all products -0.
 // Contraction to FMA is off: clang would fuse a * b + c in the scalar formula on an FMA CPU and
 // compare the compiler instead of the method. MSVC doesn't contract by default.
-#if !defined( VECMATH_AVX ) && !defined( VECMATH_AVX2 )
-#error "build with VECMATH_AVX or VECMATH_AVX2"
-#endif
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
 #define NOMINMAX // styx's timer includes windows.h; keep std::min / std::max usable
 #include "../../src/styx.h"
+#if !defined( VECMATH_HAS_AVX )
+#error "build with VECMATH_AVX or a higher CPU level"
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <random>
 
-#if defined( VECMATH_AVX2 )
+#if defined( VECMATH_HAS_AVX2 )
 static const char *double_path = "avx2";
 #else
 static const char *double_path = "avx";

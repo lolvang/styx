@@ -1,28 +1,6 @@
 #define _USE_MATH_DEFINES
-// SIMD paths under test. The build may pass one float set (VECMATH_SSE4, VECMATH_SSE2 or
-// VECMATH_FLOAT) and one double set (VECMATH_AVX2, VECMATH_AVX or VECMATH_DOUBLE);
-// otherwise the fastest ones are used.
-#if !defined( VECMATH_SSE4 ) && !defined( VECMATH_SSE2 ) && !defined( VECMATH_FLOAT )
-#define VECMATH_SSE4
-#endif
-#if !defined( VECMATH_AVX2 ) && !defined( VECMATH_AVX ) && !defined( VECMATH_DOUBLE )
-#define VECMATH_AVX2
-#endif
-
-#if defined( VECMATH_SSE4 )
-#define VECMATH_FLOAT_SET "sse4"
-#elif defined( VECMATH_SSE2 )
-#define VECMATH_FLOAT_SET "sse2"
-#else
-#define VECMATH_FLOAT_SET "float"
-#endif
-#if defined( VECMATH_AVX2 )
-#define VECMATH_DOUBLE_SET "avx2"
-#elif defined( VECMATH_AVX )
-#define VECMATH_DOUBLE_SET "avx"
-#else
-#define VECMATH_DOUBLE_SET "double"
-#endif
+// CPU level under test: the build may define one (VECMATH_SCALAR, VECMATH_V1, VECMATH_V2,
+// VECMATH_AVX, VECMATH_V3, VECMATH_V4); otherwise vecmath.h uses the level the compiler targets.
 //#include "../src/styx.h"
 #include "../single_headers/styx.h"
 
@@ -146,48 +124,41 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./vecmath/vec4f_test.h"
 
 
+// The instruction sets the build may use, against what the CPU has.
 bool check_compat() {
-#if defined( VECMATH_SSE2 )
-  bool bsse2 = true;
-#else
-  bool bsse2 = false;
-#endif
-
-#if defined( VECMATH_SSE4 )
-  bool bsse4 = true;
-#else
-  bool bsse4 = false;
-#endif
-
-#if defined( VECMATH_AVX )
-  bool bavx = true;
-#else
-  bool bavx  = false;
-#endif
-
-#if defined( VECMATH_AVX2 )
-  bool bavx2 = true;
-#else
-  bool bavx2 = false;
-#endif
   cpuinfo d;
-  if( bavx && !d.AVX ) {
-    printf( "Tests built with AVX but cpu does not support this\n" );
-    return false;
-  }
-  if( bavx2 && !d.AVX2 ) {
-    printf( "Tests built with AVX2 but cpu does not support this\n" );
-    return false;
-  }
-  if( bsse2 && !d.SSE2 ) {
+  bool    ok = true;
+#if defined( VECMATH_HAS_SSE2 )
+  if( !d.SSE2 ) {
     printf( "Tests built with SSE2 but cpu does not support this\n" );
-    return false;
+    ok = false;
   }
-  if( bsse4 && !d.SSE42 ) {
+#endif
+#if defined( VECMATH_HAS_SSE4 )
+  if( !d.SSE3 || !d.SSSE3 || !d.SSE41 || !d.SSE42 ) {
     printf( "Tests built with SSE4.2 but cpu does not support this\n" );
-    return false;
+    ok = false;
   }
-  return true;
+#endif
+#if defined( VECMATH_HAS_AVX )
+  if( !d.AVX ) {
+    printf( "Tests built with AVX but cpu does not support this\n" );
+    ok = false;
+  }
+#endif
+#if defined( VECMATH_HAS_AVX2 )
+  if( !d.AVX2 || !d.FMA3 ) {
+    printf( "Tests built with AVX2 and FMA but cpu does not support this\n" );
+    ok = false;
+  }
+#endif
+#if defined( VECMATH_HAS_AVX512 )
+  if( !d.AVX512F || !d.AVX512BW || !d.AVX512CD || !d.AVX512DQ || !d.AVX512VL ) {
+    printf( "Tests built with AVX-512 but cpu does not support this\n" );
+    ok = false;
+  }
+#endif
+  return ok;
 }
 
 
@@ -202,8 +173,31 @@ int __cdecl main( int argc, char* argv[] ) {
 #else
   const char* norm_mode = "exact";
 #endif
-  printf( "SIMD paths: float=%s double=%s, trig=%s, norm=%s\n", VECMATH_FLOAT_SET,
-          VECMATH_DOUBLE_SET, trig, norm_mode );
+#if defined( VECMATH_V4 )
+  const char* level = "v4";
+#elif defined( VECMATH_V3 )
+  const char* level = "v3";
+#elif defined( VECMATH_AVX )
+  const char* level = "avx";
+#elif defined( VECMATH_V2 )
+  const char* level = "v2";
+#elif defined( VECMATH_V1 )
+  const char* level = "v1";
+#else
+  const char* level = "scalar";
+#endif
+#if defined( VECMATH_HAS_SSE2 )
+  const char* float_code = "sse";
+#else
+  const char* float_code = "float";
+#endif
+#if defined( VECMATH_HAS_AVX )
+  const char* double_code = "avx";
+#else
+  const char* double_code = "double";
+#endif
+  printf( "CPU level: %s (float types: %s, double types: %s), trig=%s, norm=%s\n", level,
+          float_code, double_code, trig, norm_mode );
   if( check_compat() ) {
     styx::xor_shift::Rng64 rng( (uint64)time( NULL ) );
     using styx::timer::Timer;

@@ -5,7 +5,9 @@
 //
 // Each file holds the lines simd_paths prints (precision and mode, path, operation, ns). With
 // --scalar, the scalar paths' times come only from that file, which can be built for another CPU
-// than the SIMD paths' files. The title is printed first (e.g. which CPU each build was for).
+// than the SIMD paths' files. A path timed by more than one file (sse4 by the v3 and avx builds)
+// keeps the time from the first file that has it. The title is printed first (e.g. which CPU each
+// build was for).
 // For each precision and mode it prints one row per operation: the time on every path, then for
 // every SIMD path its speedup over the scalar path (scalar time / path time). A speedup near 1
 // means the hand-written SIMD gains nothing over what the compiler makes of the scalar code.
@@ -67,7 +69,9 @@ static bool read_file( const char *file, int scalar_file, std::vector<Precision>
     }
     add_unique( p->paths, path );
     add_unique( p->ops, op );
-    p->ns[op][path] = ns;
+    if( p->ns[op].count( path ) == 0 ) {
+      p->ns[op][path] = ns;
+    }
   }
   fclose( f );
   return true;

@@ -1,6 +1,6 @@
 #pragma once
 
-// TODO: whole file uses fp32 implementation, implement sse2 version
+// TODO: whole file uses fp32 implementation, implement sse version
 namespace styx {
 
 

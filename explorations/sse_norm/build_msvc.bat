@@ -9,8 +9,8 @@ set out=%here%..\..\build\sse_norm
 set flags=-nologo -std:c++17 -fp:precise -O2 -EHsc -DNDEBUG -FAs
 if not exist "%out%" mkdir "%out%"
 pushd "%out%"
-for %%p in (SSE4 SSE2) do (
-  cl %flags% -DVECMATH_%%p -DVECMATH_DOUBLE "%here%exact.cpp" -Fe:exact-%%p.exe -Fo:exact-%%p.obj -Faexact-%%p.asm || goto fail
+for %%p in (V2 V1) do (
+  cl %flags% -DVECMATH_%%p "%here%exact.cpp" -Fe:exact-%%p.exe -Fo:exact-%%p.obj -Faexact-%%p.asm || goto fail
   "%out%\exact-%%p.exe" || goto fail
 )
 cl %flags% -arch:AVX2 "%here%speed.cpp" -Fe:speed.exe || goto fail

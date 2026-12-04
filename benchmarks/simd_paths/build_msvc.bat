@@ -4,8 +4,9 @@ rem Run from a Developer Command Prompt (cl on PATH), from any folder:
 rem   benchmarks\simd_paths\build_msvc.bat [LIB_ARCH [SCALAR_ARCH]] [FAST_TRIG] [FAST_NORM]
 rem LIB_ARCH is the instruction set the SIMD paths' builds may use, SCALAR_ARCH the one for the
 rem scalar build: SSE2 (no -arch switch), AVX, AVX2 or AVX512; both default to AVX2. MSVC compiles
-rem every path for any -arch. Three builds cover all six paths. Output goes to build\bench\simd_paths,
-rem with an asm listing per build (bench-<paths>.asm; search it for the BENCH source line).
+rem every level for any -arch. The V3, AVX, V1 and SCALAR level builds cover all six paths (sse4
+rem comes from V3). Output goes to build\bench\simd_paths, with an asm listing per build
+rem (bench-<level>.asm; search it for the BENCH source line).
 setlocal
 set here=%~dp0
 set root=%here%..\..
@@ -34,10 +35,11 @@ call :arch_flag %scalar_arch% scalar_flag || goto fail
 if not exist "%out%" mkdir "%out%"
 pushd "%out%"
 cl %flags% "%here%compare.cpp" -Fe:compare.exe || goto fail
-call :bench SSE4 AVX2 "%lib_flag%" || goto fail
-call :bench SSE2 AVX "%lib_flag%" || goto fail
-call :bench FLOAT DOUBLE "%scalar_flag%" || goto fail
-"%out%\compare.exe" --title "SIMD paths built for %lib_arch%, scalar code built for %scalar_arch%" "%out%\SSE4-AVX2.txt" "%out%\SSE2-AVX.txt" --scalar "%out%\FLOAT-DOUBLE.txt"
+call :bench V3 "%lib_flag%" || goto fail
+call :bench AVX "%lib_flag%" || goto fail
+call :bench V1 "%lib_flag%" || goto fail
+call :bench SCALAR "%scalar_flag%" || goto fail
+"%out%\compare.exe" --title "SIMD levels built for %lib_arch%, scalar code built for %scalar_arch%" "%out%\V3.txt" "%out%\AVX.txt" "%out%\V1.txt" --scalar "%out%\SCALAR.txt"
 popd
 exit /b 0
 
@@ -51,8 +53,8 @@ echo unknown arch %1: use SSE2, AVX, AVX2 or AVX512
 exit /b 1
 
 :bench
-cl %flags% %~3 -DVECMATH_%1 -DVECMATH_%2 "%here%simd_paths.cpp" -Fe:bench-%1-%2.exe -Fo:bench-%1-%2.obj -FAs -Fabench-%1-%2.asm || exit /b 1
-"%out%\bench-%1-%2.exe" > "%out%\%1-%2.txt" || exit /b 1
+cl %flags% %~2 -DVECMATH_%1 "%here%simd_paths.cpp" -Fe:bench-%1.exe -Fo:bench-%1.obj -FAs -Fabench-%1.asm || exit /b 1
+"%out%\bench-%1.exe" > "%out%\%1.txt" || exit /b 1
 exit /b 0
 
 :fail

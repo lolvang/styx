@@ -78,43 +78,72 @@ namespace styx {
   inline vec4f operator+( const vec4f &a, const vec4f &b ) {
     return vec4f( _mm_add_ps( a.s, b.s ) );
   }
-  inline vec4f operator+( const vec4f &v, const fp32 o ) {
-    return vec4f( _mm_add_ps( v.s, _mm_set_ps1( o ) ) );
+  inline vec4f operator+( const vec4f &v, const fp32 s ) {
+    return vec4f( _mm_add_ps( v.s, _mm_set_ps1( s ) ) );
   }
-  inline vec4f operator+( const fp32 o, const vec4f &v ) {
-    return vec4f( _mm_add_ps( _mm_set_ps1( o ), v.s ) );
+  inline vec4f operator+( const fp32 s, const vec4f &v ) {
+    return vec4f( _mm_add_ps( _mm_set_ps1( s ), v.s ) );
   }
 
   inline vec4f operator-( const vec4f &a, const vec4f &b ) {
     return vec4f( _mm_sub_ps( a.s, b.s ) );
   }
-  inline vec4f operator-( const vec4f &v, const fp32 o ) {
-    return vec4f( _mm_sub_ps( v.s, _mm_set_ps1( o ) ) );
+  inline vec4f operator-( const vec4f &v, const fp32 s ) {
+    return vec4f( _mm_sub_ps( v.s, _mm_set_ps1( s ) ) );
   }
-  inline vec4f operator-( const fp32 o, const vec4f &v ) {
-    return vec4f( _mm_sub_ps( _mm_set_ps1( o ), v.s ) );
+  inline vec4f operator-( const fp32 s, const vec4f &v ) {
+    return vec4f( _mm_sub_ps( _mm_set_ps1( s ), v.s ) );
   }
 
   inline vec4f operator*( const vec4f &a, const vec4f &b ) {
     return vec4f( _mm_mul_ps( a.s, b.s ) );
   }
-  inline vec4f operator*( const vec4f &v, const fp32 o ) {
-    return vec4f( _mm_mul_ps( v.s, _mm_set_ps1( o ) ) );
+  inline vec4f operator*( const vec4f &v, const fp32 s ) {
+    return vec4f( _mm_mul_ps( v.s, _mm_set_ps1( s ) ) );
   }
-  inline vec4f operator*( const fp32 o, const vec4f &v ) {
-    return vec4f( _mm_mul_ps( _mm_set_ps1( o ), v.s ) );
+  inline vec4f operator*( const fp32 s, const vec4f &v ) {
+    return vec4f( _mm_mul_ps( _mm_set_ps1( s ), v.s ) );
   }
 
   inline vec4f operator/( const vec4f &a, const vec4f &b ) {
     return vec4f( _mm_div_ps( a.s, b.s ) );
   }
-  inline vec4f operator/( const vec4f &v, const fp32 o ) {
-    return vec4f( _mm_div_ps( v.s, _mm_set_ps1( o ) ) );
+  inline vec4f operator/( const vec4f &v, const fp32 s ) {
+    return vec4f( _mm_div_ps( v.s, _mm_set_ps1( s ) ) );
   }
-  inline vec4f operator/( const fp32 o, const vec4f &v ) {
-    return vec4f( _mm_div_ps( _mm_set_ps1( o ), v.s ) );
+  inline vec4f operator/( const fp32 s, const vec4f &v ) {
+    return vec4f( _mm_div_ps( _mm_set_ps1( s ), v.s ) );
   }
 
+#if defined( VECMATH_HAS_SSE4 )
+  inline fp32 dot( const vec4f &a, const vec4f &b ) {
+    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+    __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
+    return _mm_cvtss_f32( s );
+  }
+  inline fp32 len( const vec4f &a ) {
+    return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
+  }
+  inline fp32  len_sqr( const vec4f &a ) { return dot( a, a ); }
+  inline vec4f norm( const vec4f &a ) {
+    // The sum of dot( a, a ), in the order of _mm_dp_ps( .., 0xff ), whose speed varies from loop
+    // to loop. sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it.
+    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+#if defined( VECMATH_FAST_NORM )
+    if( fast_norm_ok( s ) ) {
+      __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
+      return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+#endif
+    __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
+    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
+    return vec4f( _mm_div_ps( a.s, b ) );
+  }
+#else
   inline fp32 dot( const vec4f &a, const vec4f &b ) {
     __m128 tmp  = _mm_mul_ps( a.s, b.s );
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
@@ -123,7 +152,6 @@ namespace styx {
     sums        = _mm_add_ss( sums, shuf );
     return _mm_cvtss_f32( sums );
   }
-
   inline fp32 len( const vec4f &a ) {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
@@ -132,7 +160,6 @@ namespace styx {
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
     return _mm_cvtss_f32( _mm_sqrt_ps( sums ) );                         // sqrt(DCBA)
   }
-
   inline fp32 len_sqr( const vec4f &a ) {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
@@ -141,7 +168,6 @@ namespace styx {
     sums        = _mm_add_ss( sums, shuf );                              // B   A   AB DCBA
     return _mm_cvtss_f32( sums );                                        // DCBA
   }
-
   inline vec4f norm( const vec4f &a ) {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
@@ -159,12 +185,12 @@ namespace styx {
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
     return vec4f( _mm_div_ps( a.s, b ) );
   }
+#endif
   inline vec4f clamp( const vec4f &a, const vec4f &min, const vec4f &max ) {
     return vec4f( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
   }
   inline vec4f emin( const vec4f &a, const vec4f &b ) { return vec4f( _mm_min_ps( a.s, b.s ) ); }
   inline vec4f emax( const vec4f &a, const vec4f &b ) { return vec4f( _mm_max_ps( a.s, b.s ) ); }
-
   inline vec4f sgn( const vec4f &a ) {
     return vec4f( _mm_or_ps( _mm_and_ps( a.s, vec4f_signbits() ), vec4f_onebits() ) );
   }

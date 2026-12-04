@@ -9,13 +9,13 @@ namespace styx {
     vec3( const __m128 &d );
     explicit vec3( const vec_union &d );
     explicit vec3( const vec_union_f &d );
-#if defined( VECMATH_AVX_DOUBLE )
+#if defined( VECMATH_HAS_AVX )
     vec3( const __m256d &d );
 #endif
 
     vec3 &operator=( const vec3 &o );
     vec3 &operator=( const __m128 &o );
-#if defined( VECMATH_AVX_DOUBLE )
+#if defined( VECMATH_HAS_AVX )
     vec3 &operator=( const __m256d &o );
 #endif
     vec3 &operator+=( const vec3 &o );

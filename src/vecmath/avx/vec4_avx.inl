@@ -138,6 +138,14 @@ namespace styx {
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
   inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
+#if defined( VECMATH_HAS_AVX2 )
+  // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
+  inline vec4 norm( const vec4 &a ) {
+    __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
+    __m256d ll = _mm256_broadcastsd_pd( _mm_sqrt_sd( s, s ) ); // [ l l l l ]
+    return vec4( _mm256_div_pd( a.s, ll ) );
+  }
+#else
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec4 norm( const vec4 &a ) {
     __m128d s  = sum4_sd( _mm256_mul_pd( a.s, a.s ) );
@@ -145,6 +153,7 @@ namespace styx {
     __m256d ll = _mm256_insertf128_pd( _mm256_castpd128_pd256( l ), l, 1 ); // [ l l l l ]
     return vec4( _mm256_div_pd( a.s, ll ) );
   }
+#endif
   inline vec4 clamp( const vec4 &a, const vec4 &min, const vec4 &max ) {
     return vec4( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
   }

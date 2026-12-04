@@ -14,12 +14,11 @@
 //         (float only: double is effectively exact for a float input).
 //  - res: max |M X - I| / ( |M| |X| ) with max-row-sum norms, the residual computed with
 //         error-free products and sums (backward-error-like; a stable method stays at a few eps).
-#if defined( VECMATH_SSE4 ) || defined( VECMATH_FLOAT ) || defined( VECMATH_AVX2 ) || \
-  defined( VECMATH_DOUBLE )
-#error "built with the sse2 and avx paths only (old_simd_inverse.h uses their vec3f / vec3)"
+#if defined( VECMATH_SCALAR ) || defined( VECMATH_V1 ) || defined( VECMATH_V2 ) || \
+  defined( VECMATH_V3 ) || defined( VECMATH_V4 )
+#error "built with the avx CPU level only (old_simd_inverse.h uses its vec3f / vec3)"
 #endif
 #define NOMINMAX // styx's timer includes windows.h; keep std::min / std::max usable
-#define VECMATH_SSE2
 #define VECMATH_AVX
 #include "../../src/styx.h"
 #include "inverse_variants.h"

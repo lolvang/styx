@@ -1,10 +1,11 @@
-// Speed of styx's operations on the SIMD paths this build was compiled for.
+// Speed of styx's operations on the code paths of the CPU level this build was compiled for.
 //
-// One build covers one float path (VECMATH_SSE4 / VECMATH_SSE2 / VECMATH_FLOAT) and one double
-// path (VECMATH_AVX2 / VECMATH_AVX / VECMATH_DOUBLE). The build scripts build three
-// combinations, which together cover all six paths, and compare.cpp puts the results side by
-// side. The SIMD paths' builds and the scalar build each get their own CPU (instruction set), so
-// a path can be compared with scalar code built for the same CPU or for any other.
+// One build covers one CPU level (VECMATH_V3, VECMATH_AVX, ...; see src/vecmath/vecmath.h), so
+// one path for the float types (sse4, sse2 or the scalar float code) and one for the double types
+// (avx2, avx or the scalar double code). The build scripts build the v3, avx, v1 and scalar
+// levels, which together cover all six paths, and compare.cpp puts the results side by side. The
+// SIMD levels' builds and the scalar build each get their own CPU (instruction set), so a path can
+// be compared with scalar code built for the same CPU or for any other.
 //
 // Each operation runs over n inputs, as many as fit with its results in L1_BYTES (so the time is
 // the operation's, not the cache's: large types such as mat4 double would otherwise wait on L2),
@@ -32,29 +33,23 @@
 //
 // Output, one line per operation and mode:
 //   precision (mode) <tab> path <tab> operation <tab> ns per operation
-#if !defined( VECMATH_SSE4 ) && !defined( VECMATH_SSE2 ) && !defined( VECMATH_FLOAT )
-#define VECMATH_SSE4
-#endif
-#if !defined( VECMATH_AVX2 ) && !defined( VECMATH_AVX ) && !defined( VECMATH_DOUBLE )
-#define VECMATH_AVX2
-#endif
+#include "../../src/styx.h"
 
-#if defined( VECMATH_SSE4 )
+// The paths the level uses; the scalar ones are named after their type.
+#if defined( VECMATH_HAS_SSE4 )
 #define FLOAT_PATH "sse4"
-#elif defined( VECMATH_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 )
 #define FLOAT_PATH "sse2"
 #else
 #define FLOAT_PATH "float"
 #endif
-#if defined( VECMATH_AVX2 )
+#if defined( VECMATH_HAS_AVX2 )
 #define DOUBLE_PATH "avx2"
-#elif defined( VECMATH_AVX )
+#elif defined( VECMATH_HAS_AVX )
 #define DOUBLE_PATH "avx"
 #else
 #define DOUBLE_PATH "double"
 #endif
-
-#include "../../src/styx.h"
 
 #include <chrono>
 #include <cstdio>

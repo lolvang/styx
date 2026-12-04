@@ -19,15 +19,14 @@
 // Contraction to FMA is off: clang fuses a * b - c * d in the scalar formula when the CPU has FMA,
 // which makes it more accurate (rel about 25% lower on the cond sets) but compares the compiler
 // rather than the methods. MSVC doesn't contract by default.
-#if defined( VECMATH_SSE4 ) || defined( VECMATH_FLOAT ) || defined( VECMATH_AVX2 ) || \
-  defined( VECMATH_DOUBLE )
-#error "built with the sse2 and avx paths only (old_simd_determinant.h uses their vec3 / vec4)"
+#if defined( VECMATH_SCALAR ) || defined( VECMATH_V1 ) || defined( VECMATH_V2 ) || \
+  defined( VECMATH_V3 ) || defined( VECMATH_V4 )
+#error "built with the avx CPU level only (old_simd_determinant.h uses its vec3f / vec3)"
 #endif
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
 #define NOMINMAX // styx's timer includes windows.h; keep std::min / std::max usable
-#define VECMATH_SSE2
 #define VECMATH_AVX
 #include "../../src/styx.h"
 #include "old_simd_determinant.h"

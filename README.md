@@ -41,30 +41,30 @@ vec4f f = vec4f( v4 );  // ok: double -> float
 // v4 = v3;             // does not compile: the conversion must be explicit
 ```
 
-## Choosing the SIMD paths
+## Choosing the CPU level
 
-The float types and the double types each have their own implementation, picked with one define
-per family before including styx. Without a define, the plain scalar version is used.
+One define before including styx picks the oldest CPU the code must run on. Each level may use the
+instructions of the levels below it.
 
-| Family | Define | Instructions used | Oldest CPU it runs on |
-|---|---|---|---|
-| float | *(none)* or `VECMATH_FLOAT` | scalar | any x86-64 |
-| float | `VECMATH_SSE2` | SSE2 | any x86-64 |
-| float | `VECMATH_SSE4` | SSE4.1 | x86-64-v2 (Nehalem, 2008) |
-| double | *(none)* or `VECMATH_DOUBLE` | scalar / SSE2 | any x86-64 |
-| double | `VECMATH_AVX` | AVX | Sandy Bridge (2011) |
-| double | `VECMATH_AVX2` | AVX2 | x86-64-v3 (Haswell, 2013) |
+| Define | Adds | Oldest CPU it runs on | Float types | Double types |
+|---|---|---|---|---|
+| `VECMATH_SCALAR` | - | any x86-64 | scalar | scalar |
+| `VECMATH_V1` | SSE2 | any x86-64 | SSE2 | scalar |
+| `VECMATH_V2` | SSE4.2 | x86-64-v2 (Nehalem, 2008) | SSE4.1 | scalar |
+| `VECMATH_AVX` | AVX | Sandy Bridge (2011) | SSE4.1 | AVX |
+| `VECMATH_V3` | AVX2, FMA | x86-64-v3 (Haswell, 2013) | SSE4.1 | AVX2 |
+| `VECMATH_V4` | AVX-512 F/BW/CD/DQ/VL | x86-64-v4 | SSE4.1 | AVX2 |
 
 ```cpp
-#define VECMATH_SSE4
-#define VECMATH_AVX2
+#define VECMATH_V3
 #include "styx.h"
 ```
 
-Each path only needs the instructions it uses, with both MSVC and clang. For example
-`VECMATH_SSE2` + `VECMATH_DOUBLE` compiles to code without any AVX instructions. On clang/gcc, compile
-with a target that has the instructions of the chosen paths (e.g. `-mavx2` or `-march=x86-64-v3`
-for AVX2). MSVC accepts the intrinsics without `/arch`.
+Without a define, the level is taken from the compiler's target (`__AVX2__`, `__SSE4_1__`, ...):
+on MSVC without `/arch` that is `V1`. Each level only needs the instructions listed, with both
+MSVC and clang; for example `VECMATH_V2` compiles to code without any AVX instructions. On
+clang/gcc, compile with a target that has the level's instructions (e.g. `-march=x86-64-v3` for
+`V3`); a level the target lacks is a compile error. MSVC accepts the intrinsics without `/arch`.
 
 ## Trigonometry: quality or speed
 
@@ -111,8 +111,8 @@ The float `norm` divides by a square root, which is limited by the CPU's divider
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
 built from `test/tests.cpp`, which includes `single_headers/styx.h`. The test program prints which
-SIMD paths, trig and norm modes it was built with, then runs every test. Two slower trig accuracy sweeps
-(10× the angles of the quick ones) are hidden; run them with `tests.exe "[trig]"`. The tests default to `SSE4` + `AVX2`. Both
+CPU level, trig and norm modes it was built with, then runs every test. Two slower trig accuracy sweeps
+(10× the angles of the quick ones) are hidden; run them with `tests.exe "[trig]"`. The tests default to the `V3` level. Both
 build setups compile as C++17.
 
 ### MSVC
@@ -125,16 +125,16 @@ build_release.bat
 ```
 
 Both build `build\tests.exe` and run it. The debug build uses `-W4 -WX`, so warnings fail it. To
-test other SIMD paths, pass the float path and the double path as arguments:
+test another CPU level, pass it as the first argument:
 
 ```bat
-build_debug.bat SSE2 DOUBLE
-build_release.bat FLOAT AVX
+build_debug.bat V1
+build_release.bat AVX
 ```
 
-Float path: `SSE4`, `SSE2` or `FLOAT`. Double path: `AVX2`, `AVX` or `DOUBLE`. Add `FAST_TRIG`
-and/or `FAST_NORM` after them to build with `VECMATH_FAST_TRIG` / `VECMATH_FAST_NORM` (e.g.
-`build_release.bat SSE4 AVX2 FAST_TRIG FAST_NORM`).
+Level: `V4`, `V3` (default), `AVX`, `V2`, `V1` or `SCALAR`. Add `FAST_TRIG` and/or `FAST_NORM`
+after it to build with `VECMATH_FAST_TRIG` / `VECMATH_FAST_NORM` (e.g.
+`build_release.bat V3 FAST_TRIG FAST_NORM`).
 
 ### Zig (clang)
 
@@ -143,19 +143,19 @@ With [Zig](https://ziglang.org/) on the PATH (tested with 0.17.1):
 ```sh
 zig build test                        # debug build, then run the tests
 zig build test --release=fast         # optimised build
-zig build test -Dfloat=sse2 -Ddouble=avx
-zig build test-all                    # all 9 float x double path combinations
-zig build test-min-cpu                # all 9, each built for the oldest CPU it supports
+zig build test -Dlevel=avx
+zig build test-all                    # every CPU level this machine has
+zig build test-min-cpu                # all 6 levels, each built for the oldest CPU it runs on
 zig build                             # build and install zig-out/bin/test(.exe)
 ```
 
-- `-Dfloat`: `sse4` (default), `sse2` or `float`. `-Ddouble`: `avx2` (default), `avx` or
-  `double`. `-Dfast-trig` builds with `VECMATH_FAST_TRIG`, `-Dfast-norm` with
-  `VECMATH_FAST_NORM`; they work with every step.
+- `-Dlevel`: `v4`, `v3` (default), `avx`, `v2`, `v1` or `scalar`. `-Dfast-trig` builds with
+  `VECMATH_FAST_TRIG`, `-Dfast-norm` with `VECMATH_FAST_NORM`; they work with every step.
 - The CPU target decides which instructions are allowed; the default is the machine you build on
-  (override with `-Dcpu`, e.g. `-Dcpu=x86_64_v2`). `test-min-cpu` builds each combination for the
-  oldest CPU its paths support (see the table above), which checks that no path uses instructions
-  it shouldn't. `--release=fast` works with every step.
+  (override with `-Dcpu`, e.g. `-Dcpu=x86_64_v2`). `test-all` skips the levels the target CPU
+  lacks. `test-min-cpu` builds each level for the oldest CPU it runs on (see the table above),
+  which checks that no level uses instructions it shouldn't. `--release=fast` works with every
+  step.
 
 Both setups are tested on Windows. The code also compiles for x86-64 Linux targets.
 
@@ -190,10 +190,10 @@ quom src/styx.h single_headers/styx.h
 src/
   styx.h            entry point: includes vecmath, util and geometric
   vecmath/          vector, quaternion and matrix types
-    vecmath.h       shared definitions, helpers and the path selection
+    vecmath.h       shared definitions, helpers and the CPU level selection
     *.h             type declarations
-    float/ sse2/ sse4/      float-type implementations, one folder per path
-    double/ avx/ avx2/      double-type implementations, one folder per path
+    float/ sse/     float-type implementations: scalar, SSE2 with SSE4 branches
+    double/ avx/    double-type implementations: scalar, AVX with AVX2 branches
     conversions.inl conversions from the float storage, shared by all paths
     sincos.inl      sin_cos (trigonometry), shared by all paths
   geometric/        geometric functions

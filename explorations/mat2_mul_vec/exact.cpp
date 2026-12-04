@@ -2,8 +2,9 @@
 // for bit. The SIMD versions compute the same products and add them in the same order, so every
 // element must have the same bits (any NaN counts as equal to any NaN), and z and w must be +0.
 //
-// Build it once per path pair, e.g. with -DVECMATH_SSE4 -DVECMATH_AVX2 and with -DVECMATH_SSE2
-// -DVECMATH_AVX (zig build mat2-mul-vec-exact does both).
+// Build it once per CPU level that has its own code: -DVECMATH_V3 (sse4 + avx2), -DVECMATH_AVX
+// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (zig build mat2-mul-vec-exact does all
+// three).
 //
 // Inputs: 2 000 000 random matrices and vectors (elements in [-10, 10]); every 5th has one zero
 // or -0 element in the vector and in the matrix, every 13th an infinity in one of them.
@@ -20,16 +21,16 @@
 #include <limits>
 #include <random>
 
-#if defined( VECMATH_SSE4 )
+#if defined( VECMATH_HAS_SSE4 )
 static const char *float_path = "sse4";
-#elif defined( VECMATH_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 )
 static const char *float_path = "sse2";
 #else
 static const char *float_path = "float";
 #endif
-#if defined( VECMATH_AVX2 )
+#if defined( VECMATH_HAS_AVX2 )
 static const char *double_path = "avx2";
-#elif defined( VECMATH_AVX )
+#elif defined( VECMATH_HAS_AVX )
 static const char *double_path = "avx";
 #else
 static const char *double_path = "double";

@@ -1,5 +1,4 @@
 #pragma once
-
 #include <math.h>
 
 namespace styx {
@@ -7,6 +6,7 @@ namespace styx {
   inline __m128 quatf_r_mask() { return _mm_castsi128_ps( _mm_setr_epi32( 0, 0, 0, -1 ) ); }
 
   struct vec3;
+
   inline __m128 quatf_signbits() { return _mm_setr_ps( -0.f, -0.f, -0.f, -0.f ); }
   inline __m128 quatf_onebits() { return _mm_setr_ps( 1.f, 1.f, 1.f, 1.f ); }
 
@@ -117,6 +117,21 @@ namespace styx {
   inline quatf operator-( const quatf &a, const quatf &b ) {
     return quatf( _mm_sub_ps( a.s, b.s ) );
   }
+#if defined( VECMATH_HAS_SSE4 )
+  inline quatf operator*( const quatf &a, const quatf &b ) {
+    __m128 io = _mm_mul_ps( _mm_set_ps1( a.i ), b.s );                        // ii ij ik ir
+    __m128 jo = _mm_mul_ps( _mm_set_ps1( a.j ), b.s );                        // ji jj jk jr
+    __m128 ko = _mm_mul_ps( _mm_set_ps1( a.k ), b.s );                        // ki kj kk kr
+    __m128 ro = _mm_mul_ps( _mm_set_ps1( a.r ), b.s );                        // ri rj rk rr
+    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) );          // ir ik ij ii
+    io        = _mm_xor_ps( io, _mm_set_ps( -0.f, 0.f, -0.f, 0.f ) );         // ir -ik ij -ii
+    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );          // jk jr ji jj
+    jo        = _mm_xor_ps( jo, _mm_set_ps( -0.f, -0.f, 0.f, 0.f ) );         // jk jr -ji -jj
+    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );          // kj ki kr kk
+    ko        = _mm_xor_ps( ko, _mm_set_ps( -0.f, 0.f, 0.f, -0.f ) );         // -kj ki kr -kk
+    return quatf( _mm_add_ps( ro, _mm_add_ps( ko, _mm_add_ps( jo, io ) ) ) ); // ro + ko + jo + io
+  }
+#else
   inline quatf operator*( const quatf &a, const quatf &b ) {
     __m128 io = _mm_mul_ps( _mm_set_ps1( a.i ), b.s );                        // ii ij ik ir
     io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) );          // ir ik ij ii
@@ -130,6 +145,7 @@ namespace styx {
     __m128 ro = _mm_mul_ps( _mm_set_ps1( a.r ), b.s );                        // ri rj rk rr
     return quatf( _mm_add_ps( ro, _mm_add_ps( ko, _mm_add_ps( jo, io ) ) ) ); // ro + ko + jo + io
   }
+#endif
   inline quatf operator*( const quatf &a, fp32 b ) {
     return quatf( _mm_mul_ps( a.s, _mm_set_ps1( b ) ) );
   }
@@ -141,6 +157,36 @@ namespace styx {
     return quatf( _mm_div_ps( a.s, _mm_set_ps1( b ) ) );
   }
 
+#if defined( VECMATH_HAS_SSE4 )
+  // operations functions
+  inline fp32 dot( const quatf &a, const quatf &b ) {
+    // ( p0 + p1 ) + ( p2 + p3 ): the order of _mm_dp_ps( .., 0xff ), which is much slower
+    __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ p0+p1+p2+p3 .. .. .. ]
+    return _mm_cvtss_f32( s );
+  }
+  inline fp32 len( const quatf &a ) {
+    return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
+  }
+  inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
+  inline quatf norm( const quatf &a ) {
+    // The sum of dot( a, a ), in the order of _mm_dp_ps( .., 0xff ), whose speed varies from loop
+    // to loop. sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it.
+    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+#if defined( VECMATH_FAST_NORM )
+    if( fast_norm_ok( s ) ) {
+      __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
+      return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+#endif
+    __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
+    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
+    return quatf( _mm_div_ps( a.s, b ) );
+  }
+#else
   // operations functions
   inline fp32 dot( const quatf &a, const quatf &b ) {
     __m128 tmp  = _mm_mul_ps( a.s, b.s );
@@ -183,6 +229,7 @@ namespace styx {
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
     return quatf( _mm_div_ps( a.s, b ) );
   }
+#endif
   inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {
     return quatf( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
   }

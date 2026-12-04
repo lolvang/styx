@@ -1,8 +1,8 @@
 // The SIMD mat4 determinants styx had before the two-row Laplace expansion (replaced
 // 2026-12-04), copied from the sse2 and avx paths with only the names changed: the expansion
 // along column 3, from two cross products and four dot products. The avx one uses the vec3 / vec4
-// operations of the path the program is built with, so accuracy.cpp is built with VECMATH_SSE2
-// and VECMATH_AVX.
+// operations of the path the program is built with, so accuracy.cpp is built with the avx CPU
+// level (VECMATH_AVX).
 #pragma once
 
 namespace styx {

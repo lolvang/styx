@@ -4,8 +4,9 @@
 // unused lane's rr * 0, which can turn a zero's sign),
 // and w must be +0.
 //
-// Build it once per path pair, e.g. with -DVECMATH_SSE4 -DVECMATH_AVX2 and with -DVECMATH_SSE2
-// -DVECMATH_AVX (zig build quat-rotate-exact does both).
+// Build it once per CPU level that has its own code: -DVECMATH_V3 (sse4 + avx2), -DVECMATH_AVX
+// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (zig build quat-rotate-exact does all
+// three).
 //
 // Inputs: 2 000 000 random vectors (elements in [-10, 10]) and quaternions, half of them
 // normalised, every 7th with one zero element in each.
@@ -21,16 +22,16 @@
 #include <cstring>
 #include <random>
 
-#if defined( VECMATH_SSE4 )
+#if defined( VECMATH_HAS_SSE4 )
 static const char *float_path = "sse4";
-#elif defined( VECMATH_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 )
 static const char *float_path = "sse2";
 #else
 static const char *float_path = "float";
 #endif
-#if defined( VECMATH_AVX2 )
+#if defined( VECMATH_HAS_AVX2 )
 static const char *double_path = "avx2";
-#elif defined( VECMATH_AVX )
+#elif defined( VECMATH_HAS_AVX )
 static const char *double_path = "avx";
 #else
 static const char *double_path = "double";

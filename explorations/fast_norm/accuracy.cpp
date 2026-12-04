@@ -22,9 +22,9 @@
 #include <limits>
 #include <random>
 
-#if defined( VECMATH_SSE4 )
+#if defined( VECMATH_HAS_SSE4 )
 static const char *float_path = "sse4";
-#elif defined( VECMATH_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 )
 static const char *float_path = "sse2";
 #else
 #error "VECMATH_FAST_NORM only changes the sse4 and sse2 paths"

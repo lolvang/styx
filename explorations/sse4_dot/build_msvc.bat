@@ -6,7 +6,7 @@ rem Output goes to build\sse4_dot, with an asm listing (exact.asm).
 setlocal
 set here=%~dp0
 set out=%here%..\..\build\sse4_dot
-set flags=-nologo -std:c++17 -fp:precise -O2 -EHsc -DNDEBUG -FAs -DVECMATH_SSE4 -DVECMATH_DOUBLE
+set flags=-nologo -std:c++17 -fp:precise -O2 -EHsc -DNDEBUG -FAs -DVECMATH_V2
 if not exist "%out%" mkdir "%out%"
 pushd "%out%"
 cl %flags% "%here%exact.cpp" -Fe:exact.exe || goto fail

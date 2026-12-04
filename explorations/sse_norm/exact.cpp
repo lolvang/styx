@@ -1,5 +1,5 @@
-// Checks norm( vec4f ) and norm( quatf ) on the sse4 or sse2 path (whichever is defined) against
-// the formula the old code computed, bit for bit (NaN matches NaN):
+// Checks norm( vec4f ) and norm( quatf ) on the sse4 or sse2 code (whichever the CPU level uses)
+// against the formula the old code computed, bit for bit (NaN matches NaN):
 //   s = ( p0 + p1 ) + ( p2 + p3 ), pi = ai * ai, each step rounded to float
 //   norm = a / sqrt( s ), element by element
 // That is the order of _mm_dp_ps( a, a, 0xff ) (the old sse4 code) and of the old sse2 shuffles.
@@ -7,14 +7,14 @@
 // Inputs: 4 000 000 random vectors, elements in [-100, 100] scaled by 2^-15 .. 2^15, with zeros of
 // both signs, infinities, NaN, a denormal and a large value mixed in.
 // Contraction to FMA is off: clang would fuse the reference's a * a + b on an FMA CPU.
-#if !defined( VECMATH_SSE4 ) && !defined( VECMATH_SSE2 )
-#error "built with the sse4 or the sse2 path"
-#endif
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
 #define NOMINMAX // styx's timer includes windows.h; keep std::min / std::max usable
 #include "../../src/styx.h"
+#if !defined( VECMATH_HAS_SSE2 )
+#error "built with VECMATH_V1 (sse2) or a higher CPU level (sse4)"
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -57,7 +57,7 @@ int main() {
     bad4 += !same_norm( a, styx::norm( styx::vec4f( a[0], a[1], a[2], a[3] ) ).s );
     badq += !same_norm( a, styx::norm( styx::quatf( a[0], a[1], a[2], a[3] ) ).s );
   }
-#if defined( VECMATH_SSE4 )
+#if defined( VECMATH_HAS_SSE4 )
   const char *path = "sse4";
 #else
   const char *path = "sse2";

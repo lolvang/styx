@@ -6,9 +6,11 @@ faster than the scalar one and where it isn't. It covers vectors, quaternions an
 both precisions. Arithmetic, `dot`, `cross`, `len`, `norm` and `clamp` are timed, plus for matrices
 `a*b`, `m*v`, `v*m`, `transpose`, `determinant` and `inverse`.
 
-One build covers one float path and one double path, so three release builds cover all six:
-`sse4` + `avx2`, `sse2` + `avx` and `float` + `double`. The SIMD paths' builds and the scalar build
-(`float` + `double`) each take their own CPU, i.e. the instructions the compiler may use:
+One build covers one CPU level (see `src/vecmath/vecmath.h`), so one float path and one double
+path. Four release builds cover all six: `v3` (`sse4` + `avx2`), `avx` (`sse4` again + `avx`),
+`v1` (`sse2`; its double types use the scalar code, whose times are not kept) and `scalar`
+(`float` + `double`). A path timed twice keeps its first time (`sse4` from `v3`). The SIMD levels'
+builds and the scalar build each take their own CPU, i.e. the instructions the compiler may use:
 
 - the same CPU for both compares the implementations with equal tools. Built for a path's own
   CPU (e.g. x86-64-v2 for `sse4`), this shows whether the hand-written version beats what the
@@ -52,17 +54,17 @@ zig build bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
 zig build bench-simd-paths -Dfast-norm      # with VECMATH_FAST_NORM
 ```
 
-`-Dbench-cpu` is the CPU for the SIMD paths' builds, `-Dbench-scalar-cpu` the one for the scalar
+`-Dbench-cpu` is the CPU for the SIMD levels' builds, `-Dbench-scalar-cpu` the one for the scalar
 build; each takes `native`, `baseline` or a zig CPU name (`x86_64_v2`, `sandybridge`,
 `x86_64_v3`, `x86_64_v4`, `znver5`, ...; `zig targets` lists them). `-Dbench-cpu` defaults to the
-target CPU (`-Dcpu`, default native), `-Dbench-scalar-cpu` to `-Dbench-cpu`. Paths that need instructions `-Dbench-cpu` lacks are left out and named
-at the top of the output (e.g. `avx2` and `avx` for `x86_64_v2`). The CPUs must run on this
-machine.
+target CPU (`-Dcpu`, default native), `-Dbench-scalar-cpu` to `-Dbench-cpu`. Paths that need
+instructions `-Dbench-cpu` lacks are left out and named at the top of the output (e.g. `avx2` and
+`avx` for `x86_64_v2`, where `v2` times `sse4` instead of `v3`). The CPUs must run on this machine.
 
 MSVC, from a Developer Command Prompt (x64). The first argument is the instruction set for the
-SIMD paths' builds, the second the one for the scalar build: `SSE2` (no `-arch` switch), `AVX`,
-`AVX2` or `AVX512`. The first defaults to `AVX2`, the second to the first. MSVC compiles every path
-for any of them.
+SIMD levels' builds, the second the one for the scalar build: `SSE2` (no `-arch` switch), `AVX`,
+`AVX2` or `AVX512`. The first defaults to `AVX2`, the second to the first. MSVC compiles every
+level for any of them.
 
 ```bat
 benchmarks\simd_paths\build_msvc.bat
@@ -71,12 +73,12 @@ benchmarks\simd_paths\build_msvc.bat AVX2 AVX512 FAST_TRIG
 benchmarks\simd_paths\build_msvc.bat SSE2 SSE2 FAST_NORM
 ```
 
-The MSVC script writes its programs and the raw results (`SSE4-AVX2.txt` and so on) to
+The MSVC script writes its programs and the raw results (`V3.txt` and so on) to
 `build\bench\simd_paths`. A run takes about 10 seconds.
 
 ## Reading the asm
 
-The MSVC script also writes an asm listing per build (`bench-SSE4-AVX2.asm` and so on), with the
+The MSVC script also writes an asm listing per build (`bench-V3.asm` and so on), with the
 source lines as comments. To find an operation, search it for its `BENCH(` line, e.g.
 `BENCH( "mat4 inverse"`. The listings add about 3% to the build time.
 
@@ -93,10 +95,10 @@ SIMD types: about 0.2 ns per operation, enough to put e.g. mat4 `v*m` at 0.8× w
 1×.
 
 With clang, every timed loop ends with a `# bench: <batch|single> <operation>` comment. Compile one
-path combination to asm and search for it:
+CPU level to asm and search for it:
 
 ```sh
-zig c++ -std=c++17 -O3 -march=x86_64_v3 -DNDEBUG -DVECMATH_SSE4 -DVECMATH_AVX2 -S -masm=intel benchmarks/simd_paths/simd_paths.cpp -o bench.s
+zig c++ -std=c++17 -O3 -march=x86_64_v3 -DNDEBUG -DVECMATH_V3 -S -masm=intel benchmarks/simd_paths/simd_paths.cpp -o bench.s
 ```
 
 The loop is the last backward jump above the comment. Each operation name appears twice, once for

@@ -5,12 +5,15 @@ rem -D_LIB -DFREEGLUT_STATIC
 set lib_p=
 set cdefines=-DFREEGLUT_LIB_PRAGMAS=0 -D_WIN32=1
 rem set cdefines=%cdefines% -DUSE_FAST_INTS
-rem Optional SIMD sets, trig and norm modes:
-rem   build_debug.bat [SSE4^|SSE2^|FLOAT] [AVX2^|AVX^|DOUBLE] [FAST_TRIG] [FAST_NORM]   (default SSE4 AVX2, quality trig, exact norm)
-if not "%~1"=="" set cdefines=%cdefines% -DVECMATH_%~1
+rem Optional CPU level, trig and norm modes:
+rem   build_debug.bat [V3^|V4^|AVX^|V2^|V1^|SCALAR] [FAST_TRIG] [FAST_NORM]   (default V3, quality trig, exact norm)
+rem The level picks the SIMD code (see src/vecmath/vecmath.h); no -arch switch is added, MSVC
+rem compiles every level for any -arch.
+set level=%~1
+if not defined level set level=V3
+set cdefines=%cdefines% -DVECMATH_%level%
 if not "%~2"=="" set cdefines=%cdefines% -DVECMATH_%~2
 if not "%~3"=="" set cdefines=%cdefines% -DVECMATH_%~3
-if not "%~4"=="" set cdefines=%cdefines% -DVECMATH_%~4
 set ccf= -MTd -nologo -std:c++17 -fp:precise -Od -Oi -Gv -WX -W4 -wd4201 -wd4100 -wd4189 
 set ccf= %ccf% -wd4505 -FC -Z7 %cdefines% 
 

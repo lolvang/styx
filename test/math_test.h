@@ -139,8 +139,8 @@ namespace styx {
       CHECK( sgn( lane( a, 3 ) ) == lane( c, 3 ) );
     }
 
-    // Uses AVX intrinsics directly, so only built with an AVX path (clang needs AVX enabled).
-#if defined( VECMATH_AVX ) || defined( VECMATH_AVX2 )
+    // Uses AVX intrinsics directly, so only built from the AVX level up (clang needs AVX enabled).
+#if defined( VECMATH_HAS_AVX )
     TEST_CASE( "avx_bit_mask_sign" ) {
       using xor_shift::Rng32;
       Rng32   rng = Rng32( (unsigned long)time( NULL ) );

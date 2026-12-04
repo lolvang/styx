@@ -6,16 +6,13 @@
 // both signs, infinities, NaN, a denormal and a large value mixed in.
 // Contraction to FMA is off: clang would fuse a * b + c in the scalar formula on an FMA CPU and
 // compare the compiler instead of the method. MSVC doesn't contract by default.
-#if defined( VECMATH_SSE2 ) || defined( VECMATH_FLOAT )
-#error "built with the sse4 path only"
+#if defined( VECMATH_SCALAR ) || defined( VECMATH_V1 )
+#error "built with the sse4 code only: VECMATH_V2 or a higher CPU level"
 #endif
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
 #define NOMINMAX // styx's timer includes windows.h; keep std::min / std::max usable
-#ifndef VECMATH_SSE4
-#define VECMATH_SSE4
-#endif
 #include "../../src/styx.h"
 #include <cmath>
 #include <cstdio>

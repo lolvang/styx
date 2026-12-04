@@ -1,7 +1,7 @@
 // The SIMD mat4 inverses styx had before the 2x2 block method (replaced 2026-12-04), copied
 // verbatim from the sse2 and avx paths: cofactors from 8 cross products and 16 dot products. They
 // use the vec3f / vec3 operations of the paths the program is built with, so accuracy.cpp is built
-// with VECMATH_SSE2 and VECMATH_AVX.
+// with the avx CPU level (VECMATH_AVX; its sse4 vec3f dot and cross match the sse2 ones).
 #pragma once
 
 namespace styx {

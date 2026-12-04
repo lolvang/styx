@@ -21,11 +21,78 @@
 #define abs_def( a ) ( ( ( a ) > 0 ) ? ( a ) : ( -a ) )
 #endif
 
-// The double types use an AVX path, so they may use bare __m256d values and _mm256_* intrinsics.
-// Without it no code may hold a bare __m256d value: MSVC moves those with AVX instructions even
-// when not building for AVX. Cross-type conversions use vec_union instead (see below).
-#if defined( VECMATH_AVX ) || defined( VECMATH_AVX2 )
-#define VECMATH_AVX_DOUBLE
+// CPU level. The build may define one of
+//   VECMATH_SCALAR  no SIMD: the scalar code (reference build)
+//   VECMATH_V1      x86-64 baseline: SSE2
+//   VECMATH_V2      x86-64-v2: + SSE3, SSSE3, SSE4.1, SSE4.2
+//   VECMATH_AVX     Sandy Bridge / Ivy Bridge: + AVX
+//   VECMATH_V3      x86-64-v3: + AVX2, FMA
+//   VECMATH_V4      x86-64-v4: + AVX-512 F, BW, CD, DQ, VL
+// otherwise the level the compiler targets is used. Each level includes the ones above it.
+#if defined( VECMATH_SSE4 ) || defined( VECMATH_SSE2 ) || defined( VECMATH_FLOAT ) || \
+  defined( VECMATH_AVX2 ) || defined( VECMATH_DOUBLE )
+#error \
+  "the per-type SIMD paths are replaced by CPU levels: define one of VECMATH_SCALAR, VECMATH_V1, VECMATH_V2, VECMATH_AVX, VECMATH_V3, VECMATH_V4"
+#endif
+#if defined( VECMATH_SCALAR ) + defined( VECMATH_V1 ) + defined( VECMATH_V2 ) + \
+    defined( VECMATH_AVX ) + defined( VECMATH_V3 ) + defined( VECMATH_V4 ) >    \
+  1
+#error "define at most one CPU level"
+#endif
+#if !defined( VECMATH_SCALAR ) && !defined( VECMATH_V1 ) && !defined( VECMATH_V2 ) && \
+  !defined( VECMATH_AVX ) && !defined( VECMATH_V3 ) && !defined( VECMATH_V4 )
+#if defined( __AVX512F__ ) && defined( __AVX512VL__ ) && defined( __AVX512BW__ ) && \
+  defined( __AVX512DQ__ ) && defined( __AVX512CD__ )
+#define VECMATH_V4
+#elif defined( __AVX2__ )
+#define VECMATH_V3
+#elif defined( __AVX__ )
+#define VECMATH_AVX
+#elif defined( __SSE4_1__ )
+#define VECMATH_V2
+#elif defined( __SSE2__ ) || defined( _M_X64 ) || ( defined( _M_IX86_FP ) && _M_IX86_FP >= 2 )
+#define VECMATH_V1
+#else
+#define VECMATH_SCALAR
+#endif
+#endif
+
+// Instruction sets the code may use, derived from the level. The code tests these, never the
+// level, so a branch for one instruction set serves every level that includes it.
+#if defined( VECMATH_V4 )
+#define VECMATH_HAS_AVX512 // AVX-512 F, BW, CD, DQ, VL
+#endif
+#if defined( VECMATH_HAS_AVX512 ) || defined( VECMATH_V3 )
+#define VECMATH_HAS_AVX2 // and FMA
+#endif
+#if defined( VECMATH_HAS_AVX2 ) || defined( VECMATH_AVX )
+// The double types use the AVX code, so they may use bare __m256d values and _mm256_*
+// intrinsics. Without it no code may hold a bare __m256d value: MSVC moves those with AVX
+// instructions even when not building for AVX. Cross-type conversions use vec_union instead (see
+// below).
+#define VECMATH_HAS_AVX
+#endif
+#if defined( VECMATH_HAS_AVX ) || defined( VECMATH_V2 )
+#define VECMATH_HAS_SSE4 // and SSE3, SSSE3
+#endif
+#if defined( VECMATH_HAS_SSE4 ) || defined( VECMATH_V1 )
+#define VECMATH_HAS_SSE2
+#endif
+
+// clang and gcc compile an intrinsic only when the target CPU has its instructions. MSVC compiles
+// any intrinsic for any target, so a level above the /arch switch builds there.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#if defined( VECMATH_HAS_AVX512 ) &&                                                 \
+  !( defined( __AVX512F__ ) && defined( __AVX512VL__ ) && defined( __AVX512BW__ ) && \
+     defined( __AVX512DQ__ ) && defined( __AVX512CD__ ) )
+#error "VECMATH_V4 needs a target with AVX-512 F, BW, CD, DQ and VL (e.g. -march=x86-64-v4)"
+#elif defined( VECMATH_HAS_AVX2 ) && !( defined( __AVX2__ ) && defined( __FMA__ ) )
+#error "VECMATH_V3 needs a target with AVX2 and FMA (e.g. -march=x86-64-v3)"
+#elif defined( VECMATH_HAS_AVX ) && !defined( __AVX__ )
+#error "VECMATH_AVX needs a target with AVX (e.g. -march=sandybridge)"
+#elif defined( VECMATH_HAS_SSE4 ) && !( defined( __SSE4_2__ ) && defined( __SSSE3__ ) )
+#error "VECMATH_V2 needs a target with SSE4.2 (e.g. -march=x86-64-v2)"
+#endif
 #endif
 namespace styx {
 #if defined( USE_FAST_INTS )
@@ -63,7 +130,7 @@ namespace styx {
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
 #endif
 
-#if defined( VECMATH_FAST_NORM ) && ( defined( VECMATH_SSE4 ) || defined( VECMATH_SSE2 ) )
+#if defined( VECMATH_FAST_NORM ) && defined( VECMATH_HAS_SSE2 )
   // VECMATH_FAST_NORM: the float norm multiplies by an approximate 1 / sqrt instead of taking a
   // square root and dividing (see explorations/fast_norm). len keeps sqrt: it was no faster.
 
@@ -84,7 +151,7 @@ namespace styx {
   }
 #endif
 
-#if defined( VECMATH_AVX2 ) || defined( VECMATH_AVX )
+#if defined( VECMATH_HAS_AVX )
   // Lane 0: ( ( p0 + p1 ) + p2 ) + p3, the scalar version's order, so dot, len and norm of vec4
   // and quat are bit for bit the scalar ones. Added on the 128-bit halves.
   inline __m128d sum4_sd( const __m256d &p ) {
@@ -243,23 +310,16 @@ namespace styx {
 #include "vec4.h"
 #include "vec4f.h"
 
-#if defined( VECMATH_SSE4 )
-#include "sse4/mat2_sse4.inl"
-#include "sse4/mat3_sse4.inl"
-#include "sse4/mat4_sse4.inl"
-#include "sse4/quat_sse4.inl"
-#include "sse4/vec2_sse4.inl"
-#include "sse4/vec3_sse4.inl"
-#include "sse4/vec4_sse4.inl"
-#elif defined( VECMATH_SSE2 )
-#include "sse2/mat2_sse2.inl"
-#include "sse2/mat3_sse2.inl"
-#include "sse2/mat4_sse2.inl"
-#include "sse2/quat_sse2.inl"
-#include "sse2/vec2_sse2.inl"
-#include "sse2/vec3_sse2.inl"
-#include "sse2/vec4_sse2.inl"
-#else // VECMATH_FLOAT
+// Float types: the sse code (with SSE4 branches from v2) from v1, else the scalar code.
+#if defined( VECMATH_HAS_SSE2 )
+#include "sse/mat2f_sse.inl"
+#include "sse/mat3f_sse.inl"
+#include "sse/mat4f_sse.inl"
+#include "sse/quatf_sse.inl"
+#include "sse/vec2f_sse.inl"
+#include "sse/vec3f_sse.inl"
+#include "sse/vec4f_sse.inl"
+#else
 #include "float/mat2_float.inl"
 #include "float/mat3_float.inl"
 #include "float/mat4_float.inl"
@@ -269,15 +329,9 @@ namespace styx {
 #include "float/vec4_float.inl"
 #endif
 
-#if defined( VECMATH_AVX2 )
-#include "avx2/mat2_avx2.inl"
-#include "avx2/mat3_avx2.inl"
-#include "avx2/mat4_avx2.inl"
-#include "avx2/quat_avx2.inl"
-#include "avx2/vec2_avx2.inl"
-#include "avx2/vec3_avx2.inl"
-#include "avx2/vec4_avx2.inl"
-#elif defined( VECMATH_AVX )
+// Double types: the avx code (with AVX2 branches from v3) from the avx level, else the scalar
+// code.
+#if defined( VECMATH_HAS_AVX )
 #include "avx/mat2_avx.inl"
 #include "avx/mat3_avx.inl"
 #include "avx/mat4_avx.inl"
@@ -285,7 +339,7 @@ namespace styx {
 #include "avx/vec2_avx.inl"
 #include "avx/vec3_avx.inl"
 #include "avx/vec4_avx.inl"
-#else // defined( VECMATH_DOUBLE )
+#else
 #include "double/mat2_double.inl"
 #include "double/mat3_double.inl"
 #include "double/mat4_double.inl"

@@ -6,11 +6,11 @@ rem Output goes to build\avx_vec4_dot, with asm listings (exact-*.asm).
 setlocal
 set here=%~dp0
 set out=%here%..\..\build\avx_vec4_dot
-set flags=-nologo -std:c++17 -fp:precise -O2 -arch:AVX2 -EHsc -DNDEBUG -FAs -DVECMATH_SSE4
+set flags=-nologo -std:c++17 -fp:precise -O2 -arch:AVX2 -EHsc -DNDEBUG -FAs
 if not exist "%out%" mkdir "%out%"
 pushd "%out%"
-cl %flags% -DVECMATH_AVX2 "%here%exact.cpp" -Fe:exact-avx2.exe -Faexact-avx2.asm || goto fail
-"%out%\exact-avx2.exe" || goto fail
+cl %flags% -DVECMATH_V3 "%here%exact.cpp" -Fe:exact-v3.exe -Faexact-v3.asm || goto fail
+"%out%\exact-v3.exe" || goto fail
 cl %flags% -DVECMATH_AVX "%here%exact.cpp" -Fe:exact-avx.exe -Faexact-avx.asm || goto fail
 "%out%\exact-avx.exe" || goto fail
 popd

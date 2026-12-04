@@ -12,13 +12,13 @@ namespace styx {
     quat( const __m128 &d );
     explicit quat( const vec_union &d );
     explicit quat( const vec_union_f &d );
-#if defined( VECMATH_AVX_DOUBLE )
+#if defined( VECMATH_HAS_AVX )
     quat( const __m256d &d );
 #endif
 
     quat &operator=( const quat &o );
     quat &operator=( const __m128 &o );
-#if defined( VECMATH_AVX_DOUBLE )
+#if defined( VECMATH_HAS_AVX )
     quat &operator=( const __m256d &o );
 #endif
     quat &operator+=( const quat &o );
