@@ -87,6 +87,30 @@ fn addTests(
   });
 }
 
+// A release program from one source file (benchmarks and explorations), with the given macros.
+fn addProgram(
+  b: *std.Build,
+  name: []const u8,
+  target: std.Build.ResolvedTarget,
+  source: []const u8,
+  macros: []const []const u8,
+) *std.Build.Step.Compile {
+  const module = b.createModule(.{
+    .target = target,
+    .optimize = .ReleaseFast,
+    .link_libcpp = true
+  });
+  for (macros) |m| module.addCMacro(m, "1");
+  module.addCSourceFile(.{
+    .file = b.path(source),
+    .flags = &.{ "-std=c++17" }
+  });
+  return b.addExecutable(.{
+    .name = name,
+    .root_module = module
+  });
+}
+
 pub fn build(b: *std.Build) void {
   const target = b.standardTargetOptions(.{});
   const optimize = b.standardOptimizeOption(.{});
@@ -118,4 +142,43 @@ pub fn build(b: *std.Build) void {
       test_min_cpu.dependOn(&b.addRunArtifact(min_exe).step);
     }
   }
+
+  // zig build bench: every benchmark in benchmarks/. Each also has its own step.
+  const bench_step = b.step("bench", "Run every benchmark in benchmarks/");
+
+  // zig build bench-simd-paths: every SIMD path, timed in release builds for the target CPU, then compared.
+  // Three builds cover all six paths (each build times one float and one double path). They run
+  // one after another so they don't compete for the CPU, and always run again (no cached results).
+  const simd_paths_step = b.step("bench-simd-paths", "Benchmark every SIMD path (release builds) and compare them");
+  const compare = b.addRunArtifact(addProgram(b, "bench-compare", target, "benchmarks/simd_paths/compare.cpp", &.{}));
+  compare.has_side_effects = true;
+  const bench_combos = [_][2][]const u8{
+    .{ "sse4", "avx2" },
+    .{ "sse2", "avx" },
+    .{ "float", "double" },
+  };
+  var previous: ?*std.Build.Step = null;
+  for (bench_combos) |c| {
+    var macros = std.ArrayList([]const u8).empty;
+    macros.append(b.allocator, floatMacro(std.meta.stringToEnum(FloatSimd, c[0]).?)) catch @panic("OOM");
+    macros.append(b.allocator, doubleMacro(std.meta.stringToEnum(DoubleSimd, c[1]).?)) catch @panic("OOM");
+    if (fast_trig) macros.append(b.allocator, "VECMATH_FAST_TRIG") catch @panic("OOM");
+    const exe = addProgram(b, b.fmt("bench-{s}-{s}", .{ c[0], c[1] }), target, "benchmarks/simd_paths/simd_paths.cpp", macros.items);
+    const run = b.addRunArtifact(exe);
+    run.has_side_effects = true;
+    if (previous) |p| run.step.dependOn(p);
+    previous = &run.step;
+    compare.addFileArg(run.captureStdOut(.{ .basename = b.fmt("{s}-{s}.txt", .{ c[0], c[1] }) }));
+  }
+  simd_paths_step.dependOn(&compare.step);
+  bench_step.dependOn(simd_paths_step);
+
+  // Explorations (explorations/), one step per program.
+  // zig build sincos-bench / sincos-accuracy: the sin/cos explorations (explorations/sincos).
+  const sincos_bench = b.addRunArtifact(addProgram(b, "sincos-bench", target, "explorations/sincos/sincos_bench.cpp", &.{}));
+  sincos_bench.has_side_effects = true;
+  b.step("sincos-bench", "Speed of the sin/cos variants in explorations/sincos").dependOn(&sincos_bench.step);
+  const sincos_accuracy = b.addRunArtifact(addProgram(b, "sincos-accuracy", target, "explorations/sincos/accuracy.cpp", &.{}));
+  sincos_accuracy.has_side_effects = true;
+  b.step("sincos-accuracy", "Accuracy of the sin/cos variants in explorations/sincos").dependOn(&sincos_accuracy.step);
 }

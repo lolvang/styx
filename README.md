@@ -136,6 +136,20 @@ zig build                             # build and install zig-out/bin/test(.exe)
 
 Both setups are tested on Windows. The code also compiles for x86-64 Linux targets.
 
+## Benchmarks
+
+`benchmarks/` holds programs that measure styx's speed, one folder per benchmark. They help
+decide, for example, where a hand-written SIMD version pays off. `zig build bench` runs them all
+with clang. Each folder has its own zig step and an MSVC script.
+[benchmarks/README.md](benchmarks/README.md) lists them and explains how to add one.
+
+## Explorations
+
+`explorations/` holds research code, one folder per topic: experiments that compare alternatives
+before styx commits to one, and keep the evidence behind the decision. An example is the sin/cos
+variants measured for `sin_cos`. [explorations/README.md](explorations/README.md) lists them and
+explains how to add one.
+
 ## Regenerating the single header
 
 `single_headers/styx.h` is generated from `src/` with [quom](https://github.com/Viatorus/quom), so
@@ -164,6 +178,8 @@ src/
 single_headers/
   styx.h            generated amalgamation of src/
 test/               Catch tests (tests.cpp includes the single header)
+benchmarks/         speed measurements, one folder per benchmark
+explorations/       research code behind design decisions, one folder per topic
 build_debug.bat, build_release.bat   MSVC builds
 build.zig           Zig (clang) build
 .clang-format       code style

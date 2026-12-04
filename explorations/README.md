@@ -1,0 +1,25 @@
+# Explorations
+
+Research code: experiments that compare ways of implementing something before styx commits to
+one, and that keep the evidence behind a decision. None of it is part of the library or the tests.
+It may break the library's rules (out-parameters, `auto`) and code style, because it measures
+alternatives rather than shipping one.
+
+Each exploration has its own folder with its sources, an MSVC build script and a README. The README
+says what was tried, how to run it and what it showed.
+
+| Folder | Explores | Zig (clang) | MSVC |
+|---|---|---|---|
+| [`sincos/`](sincos/README.md) | sin/cos variants for `sin_cos`: speed and accuracy | `zig build sincos-bench`, `zig build sincos-accuracy` | `explorations\sincos\build_msvc.bat` |
+
+Run the MSVC scripts from a Developer Command Prompt (x64); they write to `build\<folder>`.
+
+## Adding an exploration
+
+1. Add a folder here with the sources, a `README.md` (what was tried, how to run it, what it
+   showed) and a `build_msvc.bat`.
+2. In `build.zig`, add a `<name>-…` step for each program, built in release and run with
+   `has_side_effects = true`.
+3. Add a row to the table above.
+4. When it leads to a decision, put the conclusion in its README, so the reason stays next to
+   the evidence.

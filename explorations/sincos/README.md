@@ -1,0 +1,48 @@
+# sin/cos explorations
+
+The code that led to `sin_cos` in `src/vecmath/sincos.inl`. It compares the C library, Intel SVML
+(MSVC), x87 `fsincos` (clang inline asm) and several polynomial variants, for speed and for
+accuracy. It predates the library's API rules, so it still uses out-parameters.
+
+- `sincos_poly.h`: all polynomial variants:
+  - float and double;
+  - range reductions: in float, in double, Cephes' 3-part π/4, an exact 5-part split, FMA;
+  - float computed through double;
+  - `_checked` versions that fall back to `std` for huge angles.
+- `sincos_bench.cpp`: speed of every variant (std, SVML, x87, the polynomials), as throughput and
+  as latency in ns per sin+cos call. Every lane of every result is stored and checked against a
+  reference, so the optimiser can't drop work.
+- `accuracy.cpp`: maximum and mean error in ulp per angle range. It uses random angles and angles
+  within a few ulp of the zeros of sin/cos, where an inexact range reduction shows.
+
+## Running
+
+Zig (clang), from the repo root:
+
+```sh
+zig build sincos-bench
+zig build sincos-accuracy
+zig build sincos-bench -Dcpu=x86_64      # SSE2 only: the branches without FMA/AVX
+```
+
+MSVC, from a Developer Command Prompt (x64); builds with `-arch:AVX2` and runs both:
+
+```bat
+explorations\sincos\build_msvc.bat
+```
+
+## What it showed
+
+- SSE and AVX have no sin/cos instruction. SVML's `_mm_sin_ps` and the like are library calls,
+  and clang calls `std::sin` and `std::cos` separately.
+- A polynomial with a double-precision Cephes reduction is fast but can be off by millions of ulp
+  near the zeros of sin/cos. An exact reduction keeps every range within 1 ulp:
+  - with FMA: π/4 as the sum of three doubles;
+  - without FMA: π/4 in five parts, each short enough that multiplying it by the octant is exact.
+- Float computed through the double algorithm and rounded once is correctly rounded. It costs
+  about 1-2 ns per call more than the float polynomial.
+- SVML is the fastest on MSVC but up to 2 ulp off for float and 3-4 ulp for double, and its
+  results differ from clang's.
+
+That is why styx defaults to the shared double algorithm (quality) on every compiler, and
+`VECMATH_FAST_TRIG` switches to SVML on MSVC or the float polynomial on clang.
