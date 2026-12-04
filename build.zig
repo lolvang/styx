@@ -284,6 +284,24 @@ pub fn build(b: *std.Build) void {
   quat_mul_order_accuracy.has_side_effects = true;
   b.step("quat-mul-order-accuracy", "Accuracy of the quat product's summation orders in explorations/quat_mul_order").dependOn(&quat_mul_order_accuracy.step);
 
+  // zig build mat4-avx-paired-exact / mat4-avx-paired-speed: the mat4 (double) determinant and
+  // inverse variants against the cofactor formulas the scalar code used until 2026-12-04, bit for
+  // bit, and their speed, at avx, v3 and v4, each built for its oldest CPU
+  // (explorations/mat4_avx_paired).
+  const mat4_avx_paired_exact_step = b.step("mat4-avx-paired-exact", "mat4 determinant and inverse variants against the former scalar (cofactor) formulas in explorations/mat4_avx_paired");
+  const mat4_avx_paired_speed_step = b.step("mat4-avx-paired-speed", "mat4 determinant and inverse variants timed in explorations/mat4_avx_paired");
+  for ([_]Level{ .avx, .v3, .v4 }) |l| {
+    if (!cpuHasLevel(b.graph.host.result.cpu, l)) {
+      continue;
+    }
+    const exact = b.addRunArtifact(addProgram(b, b.fmt("mat4-avx-paired-exact-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/mat4_avx_paired/exact.cpp", &.{}));
+    exact.has_side_effects = true;
+    mat4_avx_paired_exact_step.dependOn(&exact.step);
+    const speed = b.addRunArtifact(addProgram(b, b.fmt("mat4-avx-paired-speed-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/mat4_avx_paired/speed.cpp", &.{}));
+    speed.has_side_effects = true;
+    mat4_avx_paired_speed_step.dependOn(&speed.step);
+  }
+
   // The exact checks below run once per CPU level that has different code for them: v3 (sse4,
   // avx2), avx (sse4, avx) and v1 (sse2; the double types' code is scalar there).
   const pair_levels = [_]Level{ .v3, .avx, .v1 };

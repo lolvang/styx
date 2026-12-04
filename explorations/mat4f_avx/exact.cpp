@@ -6,9 +6,8 @@
 // adds the four products unfused, ( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3. The other
 // operations follow the scalar formulas on every level: element-wise +, -, * and / (as a product
 // with 1 / s), negation (0 - x on the SIMD levels, -x in the scalar code), the transpose, m * v and
-// v * m summed in the scalar order, == and !=, the constructors and identity(). Every element must
-// have the bits of its formula (any NaN counts as equal to any NaN). determinant and inverse are
-// left out: their code is the sse code on rows taken out of the registers.
+// v * m summed in the scalar order, determinant, inverse, == and !=, the constructors and
+// identity(). Every element must have the bits of its formula (any NaN counts as equal to any NaN).
 //
 // Accuracy of a * b: both formulas against the product in double (each product of two floats is
 // exact in double, and the sums' rounding is far below a float ulp). The error is counted in ulps
@@ -96,6 +95,50 @@ static double ulps( float r, double e, double s ) {
   return std::fabs( r - e ) / ulp;
 }
 
+// The scalar determinant: Laplace expansion along rows 0 and 1
+// (src/vecmath/float/mat4_float.inl).
+static float det_formula( const float *M ) {
+  float m00 = M[0], m01 = M[1], m02 = M[2], m03 = M[3], m10 = M[4], m11 = M[5], m12 = M[6];
+  float m13 = M[7], m20 = M[8], m21 = M[9], m22 = M[10], m23 = M[11], m30 = M[12], m31 = M[13];
+  float m32 = M[14], m33 = M[15];
+  float a01 = m00 * m11 - m01 * m10, a12 = m01 * m12 - m02 * m11, a23 = m02 * m13 - m03 * m12;
+  float a30 = m03 * m10 - m00 * m13, a02 = m00 * m12 - m02 * m10, a13 = m01 * m13 - m03 * m11;
+  float b01 = m20 * m31 - m21 * m30, b12 = m21 * m32 - m22 * m31, b23 = m22 * m33 - m23 * m32;
+  float b30 = m23 * m30 - m20 * m33, b02 = m20 * m32 - m22 * m30, b13 = m21 * m33 - m23 * m31;
+  float s0 = a01 * b23 - a02 * b13, s1 = a12 * -b30 - a13 * b02, s2 = a23 * b01, s3 = a30 * -b12;
+  return ( s0 + s2 ) + ( s1 + s3 );
+}
+// The scalar inverse: the 2x2 block method (src/vecmath/float/mat4_float.inl).
+static void inverse_formula( const float *M, float *r ) {
+  float a0 = M[0], a1 = M[1], b0 = M[2], b1 = M[3], a2 = M[4], a3 = M[5], b2 = M[6], b3 = M[7];
+  float c0 = M[8], c1 = M[9], d0 = M[10], d1 = M[11], c2 = M[12], c3 = M[13], d2 = M[14];
+  float d3    = M[15];
+  float det_a = a0 * a3 - a1 * a2, det_b = b0 * b3 - b1 * b2;
+  float det_c = c0 * c3 - c1 * c2, det_d = d0 * d3 - d1 * d2;
+  float dc0 = d3 * c0 - d1 * c2, dc1 = d3 * c1 - d1 * c3, dc2 = d0 * c2 - d2 * c0;
+  float dc3 = d0 * c3 - d2 * c1, ab0 = a3 * b0 - a1 * b2, ab1 = a3 * b1 - a1 * b3;
+  float ab2 = a0 * b2 - a2 * b0, ab3 = a0 * b3 - a2 * b1;
+  float x0 = det_d * a0 - ( b0 * dc0 + b1 * dc2 ), x1 = det_d * a1 - ( b0 * dc1 + b1 * dc3 );
+  float x2 = det_d * a2 - ( b2 * dc0 + b3 * dc2 ), x3 = det_d * a3 - ( b2 * dc1 + b3 * dc3 );
+  float y0 = det_b * c0 - ( d0 * ab3 - d1 * ab2 ), y1 = det_b * c1 - ( d1 * ab0 - d0 * ab1 );
+  float y2 = det_b * c2 - ( d2 * ab3 - d3 * ab2 ), y3 = det_b * c3 - ( d3 * ab0 - d2 * ab1 );
+  float z0 = det_c * b0 - ( a0 * dc3 - a1 * dc2 ), z1 = det_c * b1 - ( a1 * dc0 - a0 * dc1 );
+  float z2 = det_c * b2 - ( a2 * dc3 - a3 * dc2 ), z3 = det_c * b3 - ( a3 * dc0 - a2 * dc1 );
+  float w0 = det_a * d0 - ( c0 * ab0 + c1 * ab2 ), w1 = det_a * d1 - ( c0 * ab1 + c1 * ab3 );
+  float w2 = det_a * d2 - ( c2 * ab0 + c3 * ab2 ), w3 = det_a * d3 - ( c2 * ab1 + c3 * ab3 );
+  float s = 1.0f / ( ( a0 * x3 - a1 * x2 ) + ( b0 * z3 - b1 * z2 ) );
+  // clang-format off
+  float o[16] = {  x3 * s, -x1 * s,  y3 * s, -y1 * s,
+               -x2 * s,  x0 * s, -y2 * s,  y0 * s,
+                z3 * s, -z1 * s,  w3 * s, -w1 * s,
+               -z2 * s,  z0 * s, -w2 * s,  w0 * s };
+  // clang-format on
+  for( int q = 0; q < 16; ++q ) {
+    r[q] = o[q];
+  }
+}
+
+
 static bool same( float a, float b ) {
   return std::memcmp( &a, &b, sizeof( a ) ) == 0 || ( a != a && b != b );
 }
@@ -130,8 +173,8 @@ static styx::mat4f make( const float *m ) {
 
 // Differing elements per operation.
 struct Counts {
-  const char *name[24];
-  long        bad[24];
+  const char *name[32];
+  long        bad[32];
   int         n;
   Counts() : n( 0 ) {}
   void add( const char *op, long b ) {
@@ -270,6 +313,12 @@ int main() {
       o[j] = v[0] * a[j] + v[1] * a[4 + j] + v[2] * a[8 + j] + v[3] * a[12 + j];
     }
     counts.add( "v * m", differ( V * A, o ) );
+
+    // determinant, inverse
+    float det = det_formula( a );
+    counts.add( "determinant", !same( styx::determinant( A ), det ) );
+    inverse_formula( a, o );
+    counts.add( "inverse", differ( styx::inverse( A ), o ) );
 
     // comparisons: against a copy, against b, and with one element changed
     bool eq_ab = true;

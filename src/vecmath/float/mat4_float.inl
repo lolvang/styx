@@ -250,101 +250,94 @@ namespace styx {
     return r;
   }
 
-  inline fp32 determinant( const mat4f &mat ) {
-    fp32 a  = mat._r[0].x;
-    fp32 e  = mat._r[0].y;
-    fp32 i  = mat._r[0].z;
-    fp32 m  = mat._r[0].w;
-    fp32 b  = mat._r[1].x;
-    fp32 f  = mat._r[1].y;
-    fp32 j  = mat._r[1].z;
-    fp32 n  = mat._r[1].w;
-    fp32 c  = mat._r[2].x;
-    fp32 g  = mat._r[2].y;
-    fp32 k  = mat._r[2].z;
-    fp32 o  = mat._r[2].w;
-    fp32 d  = mat._r[3].x;
-    fp32 h  = mat._r[3].y;
-    fp32 l  = mat._r[3].z;
-    fp32 p  = mat._r[3].w;
-    fp32 t0 = ( ( k * d ) - ( c * l ) );
-    fp32 t1 = ( ( o * h ) - ( g * p ) );
-    fp32 t2 = ( ( b * k ) - ( j * c ) );
-    fp32 t3 = ( ( f * o ) - ( n * g ) );
-    fp32 t4 = ( ( j * d ) - ( b * l ) );
-    fp32 t5 = ( ( n * h ) - ( f * p ) );
-    fp32 dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
-    fp32 dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
-    fp32 dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
-    fp32 dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
-    return ( ( ( ( a * dx ) + ( e * dy ) ) + ( i * dz ) ) + ( m * dw ) );
+  // Laplace expansion along rows 0 and 1: with aij the 2x2 minor of rows 0, 1 in columns i, j and
+  // bij the same for rows 2, 3,
+  //   |M| = ( ( a01 b23 - a02 b13 ) + a23 b01 ) + ( ( a12 b03 - a13 b02 ) + a03 b12 )
+  // in the order the SIMD code adds them (four terms to a register, then two horizontal sums).
+  // a03 and b03 are written as -a30 and -b30, as the SIMD code gets them from the rows rotated by
+  // one: the same value, but a minor that is exactly 0 is +0 both ways, so the sign of a zero
+  // determinant would differ.
+  inline fp32 determinant( const mat4f &m ) {
+    // clang-format off
+    fp32 m00 = m._r[0].x, m01 = m._r[0].y, m02 = m._r[0].z, m03 = m._r[0].w;
+    fp32 m10 = m._r[1].x, m11 = m._r[1].y, m12 = m._r[1].z, m13 = m._r[1].w;
+    fp32 m20 = m._r[2].x, m21 = m._r[2].y, m22 = m._r[2].z, m23 = m._r[2].w;
+    fp32 m30 = m._r[3].x, m31 = m._r[3].y, m32 = m._r[3].z, m33 = m._r[3].w;
+    // clang-format on
+    fp32 a01 = m00 * m11 - m01 * m10;
+    fp32 a12 = m01 * m12 - m02 * m11;
+    fp32 a23 = m02 * m13 - m03 * m12;
+    fp32 a30 = m03 * m10 - m00 * m13;
+    fp32 a02 = m00 * m12 - m02 * m10;
+    fp32 a13 = m01 * m13 - m03 * m11;
+    fp32 b01 = m20 * m31 - m21 * m30;
+    fp32 b12 = m21 * m32 - m22 * m31;
+    fp32 b23 = m22 * m33 - m23 * m32;
+    fp32 b30 = m23 * m30 - m20 * m33;
+    fp32 b02 = m20 * m32 - m22 * m30;
+    fp32 b13 = m21 * m33 - m23 * m31;
+    fp32 s0  = a01 * b23 - a02 * b13;
+    fp32 s1  = a12 * -b30 - a13 * b02;
+    fp32 s2  = a23 * b01;
+    fp32 s3  = a30 * -b12;
+    return ( s0 + s2 ) + ( s1 + s3 );
   }
 
-  inline mat4f inverse( const mat4f &mat ) {
-    fp32 mA   = mat._r[0].x;
-    fp32 mE   = mat._r[0].y;
-    fp32 mI   = mat._r[0].z;
-    fp32 mM   = mat._r[0].w;
-    fp32 mB   = mat._r[1].x;
-    fp32 mF   = mat._r[1].y;
-    fp32 mJ   = mat._r[1].z;
-    fp32 mN   = mat._r[1].w;
-    fp32 mC   = mat._r[2].x;
-    fp32 mG   = mat._r[2].y;
-    fp32 mK   = mat._r[2].z;
-    fp32 mO   = mat._r[2].w;
-    fp32 mD   = mat._r[3].x;
-    fp32 mH   = mat._r[3].y;
-    fp32 mL   = mat._r[3].z;
-    fp32 mP   = mat._r[3].w;
-    fp32 tmp0 = ( ( mK * mD ) - ( mC * mL ) );
-    fp32 tmp1 = ( ( mO * mH ) - ( mG * mP ) );
-    fp32 tmp2 = ( ( mB * mK ) - ( mJ * mC ) );
-    fp32 tmp3 = ( ( mF * mO ) - ( mN * mG ) );
-    fp32 tmp4 = ( ( mJ * mD ) - ( mB * mL ) );
-    fp32 tmp5 = ( ( mN * mH ) - ( mF * mP ) );
-    fp32 c0x  = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
-    fp32 c0y  = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
-    fp32 c0z  = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
-    fp32 c0w  = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
-    fp32 di   = ( 1.0f / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
-    fp32 c1x  = mI * tmp1;
-    fp32 c1y  = mM * tmp0;
-    fp32 c1z  = mA * tmp1;
-    fp32 c1w  = mE * tmp0;
-    fp32 c2x  = mI * tmp5;
-    fp32 c2y  = mM * tmp4;
-    fp32 c2z  = mA * tmp5;
-    fp32 c2w  = mE * tmp4;
-    fp32 c3x  = mI * tmp3;
-    fp32 c3y  = mM * tmp2;
-    fp32 c3z  = mA * tmp3;
-    fp32 c3w  = mE * tmp2;
-    tmp0      = ( ( mI * mB ) - ( mA * mJ ) );
-    tmp1      = ( ( mM * mF ) - ( mE * mN ) );
-    tmp2      = ( ( mI * mD ) - ( mA * mL ) );
-    tmp3      = ( ( mM * mH ) - ( mE * mP ) );
-    tmp4      = ( ( mI * mC ) - ( mA * mK ) );
-    tmp5      = ( ( mM * mG ) - ( mE * mO ) );
-    c2x       = ( ( ( mL * tmp1 ) - ( mJ * tmp3 ) ) + c2x );
-    c2y       = ( ( ( mP * tmp0 ) - ( mN * tmp2 ) ) + c2y );
-    c2z       = ( ( ( mB * tmp3 ) - ( mD * tmp1 ) ) - c2z );
-    c2w       = ( ( ( mF * tmp2 ) - ( mH * tmp0 ) ) - c2w );
-    c3x       = ( ( ( mJ * tmp5 ) - ( mK * tmp1 ) ) + c3x );
-    c3y       = ( ( ( mN * tmp4 ) - ( mO * tmp0 ) ) + c3y );
-    c3z       = ( ( ( mC * tmp1 ) - ( mB * tmp5 ) ) - c3z );
-    c3w       = ( ( ( mG * tmp0 ) - ( mF * tmp4 ) ) - c3w );
-    c1x       = ( ( ( mK * tmp3 ) - ( mL * tmp5 ) ) - c1x );
-    c1y       = ( ( ( mO * tmp2 ) - ( mP * tmp4 ) ) - c1y );
-    c1z       = ( ( ( mD * tmp5 ) - ( mC * tmp3 ) ) + c1z );
-    c1w       = ( ( ( mH * tmp4 ) - ( mG * tmp2 ) ) + c1w );
+  // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
+  // Explained", 2019), the formula every level computes: with M = [ A B ; C D ] in 2x2 blocks,
+  // # = adjugate and |.| = determinant,
+  //   M^-1 = 1/|M| [ ( |D|A - B(D#C) )#   ( |B|C - D(A#B)# )# ]
+  //                [ ( |C|B - A(D#C)# )#  ( |A|D - C(A#B) )#  ]
+  // A 2x2 block X is [ x0 x1 ; x2 x3 ] and X# = [ x3 -x1 ; -x2 x0 ]. |M| is the expansion along
+  // row 0 with the adjugate's first column: the block formula |A||D| + |B||C| - tr( (A#B)(D#C) )
+  // rounds to exactly 0 far more often for nearly singular float matrices
+  // (explorations/mat4_inverse).
+  inline mat4f inverse( const mat4f &m ) {
     // clang-format off
-      return mat4f(
-        c0x * di, c1x * di, c2x * di, c3x * di,
-        c0y * di, c1y * di, c2y * di, c3y * di,
-        c0z * di, c1z * di, c2z * di, c3z * di,
-        c0w * di, c1w * di, c2w * di, c3w * di
-      );
+    fp32 a0 = m._r[0].x, a1 = m._r[0].y, b0 = m._r[0].z, b1 = m._r[0].w;
+    fp32 a2 = m._r[1].x, a3 = m._r[1].y, b2 = m._r[1].z, b3 = m._r[1].w;
+    fp32 c0 = m._r[2].x, c1 = m._r[2].y, d0 = m._r[2].z, d1 = m._r[2].w;
+    fp32 c2 = m._r[3].x, c3 = m._r[3].y, d2 = m._r[3].z, d3 = m._r[3].w;
+    // clang-format on
+    fp32 det_a = a0 * a3 - a1 * a2;
+    fp32 det_b = b0 * b3 - b1 * b2;
+    fp32 det_c = c0 * c3 - c1 * c2;
+    fp32 det_d = d0 * d3 - d1 * d2;
+    // D#C and A#B
+    fp32 dc0 = d3 * c0 - d1 * c2;
+    fp32 dc1 = d3 * c1 - d1 * c3;
+    fp32 dc2 = d0 * c2 - d2 * c0;
+    fp32 dc3 = d0 * c3 - d2 * c1;
+    fp32 ab0 = a3 * b0 - a1 * b2;
+    fp32 ab1 = a3 * b1 - a1 * b3;
+    fp32 ab2 = a0 * b2 - a2 * b0;
+    fp32 ab3 = a0 * b3 - a2 * b1;
+    // X = |D|A - B(D#C), Y = |B|C - D(A#B)#, Z = |C|B - A(D#C)#, W = |A|D - C(A#B)
+    fp32 x0 = det_d * a0 - ( b0 * dc0 + b1 * dc2 );
+    fp32 x1 = det_d * a1 - ( b0 * dc1 + b1 * dc3 );
+    fp32 x2 = det_d * a2 - ( b2 * dc0 + b3 * dc2 );
+    fp32 x3 = det_d * a3 - ( b2 * dc1 + b3 * dc3 );
+    fp32 y0 = det_b * c0 - ( d0 * ab3 - d1 * ab2 );
+    fp32 y1 = det_b * c1 - ( d1 * ab0 - d0 * ab1 );
+    fp32 y2 = det_b * c2 - ( d2 * ab3 - d3 * ab2 );
+    fp32 y3 = det_b * c3 - ( d3 * ab0 - d2 * ab1 );
+    fp32 z0 = det_c * b0 - ( a0 * dc3 - a1 * dc2 );
+    fp32 z1 = det_c * b1 - ( a1 * dc0 - a0 * dc1 );
+    fp32 z2 = det_c * b2 - ( a2 * dc3 - a3 * dc2 );
+    fp32 z3 = det_c * b3 - ( a3 * dc0 - a2 * dc1 );
+    fp32 w0 = det_a * d0 - ( c0 * ab0 + c1 * ab2 );
+    fp32 w1 = det_a * d1 - ( c0 * ab1 + c1 * ab3 );
+    fp32 w2 = det_a * d2 - ( c2 * ab0 + c3 * ab2 );
+    fp32 w3 = det_a * d3 - ( c2 * ab1 + c3 * ab3 );
+    // |M| = row 0 . the adjugate's column 0, which is [ x3 -x2 z3 -z2 ]
+    fp32 r = 1.0f / ( ( a0 * x3 - a1 * x2 ) + ( b0 * z3 - b1 * z2 ) );
+    // clang-format off
+    return mat4f(
+       x3 * r, -x1 * r,  y3 * r, -y1 * r,
+      -x2 * r,  x0 * r, -y2 * r,  y0 * r,
+       z3 * r, -z1 * r,  w3 * r, -w1 * r,
+      -z2 * r,  z0 * r, -w2 * r,  w0 * r
+    );
     // clang-format on
   }
 

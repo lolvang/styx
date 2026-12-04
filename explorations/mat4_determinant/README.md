@@ -66,3 +66,6 @@ was 0.53-0.94× with clang. In batch mode it now matches clang's vectorised scal
 was 0.3-0.5×). (The first MSVC numbers, 2.1-2.7× and 0.2-1.3× for the old version, came from the
 bench before every timed loop got its own function, when MSVC called some operations instead of
 inlining them.)
+
+Later (2026-12-04) the scalar code and the SSE2 code at v1 and v2 switched to the Laplace
+expansion too, so every level gives the same bits (`explorations/mat4_avx_paired`).

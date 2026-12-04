@@ -138,9 +138,9 @@ The bench, single mode, ns, scalar → sse:
 ### mat4 (2026-12-04)
 
 Each row on its two halves. `a * b`, `v * m` and `m * v` as for mat3. `determinant` and `inverse`
-keep the scalar version's formulas (not the avx code's Laplace expansion and 2x2 block method,
-which give other bits) with their terms two to a register: the scalar code's temporaries come in
-pairs that sit in row halves, e.g. `[ t0 t1 ] = [ m22 m23 ][ m30 m31 ] - [ m20 m21 ][ m32 m33 ]`.
+use the two-row Laplace expansion and the 2x2 block method, the formulas the scalar code and every
+other level use (`explorations/mat4_avx_paired`). The inverse pairs the blocks X with W and Z with
+Y in one register (`[ x_k w_k ]`, `[ z_k y_k ]`), so it needs no broadcasts.
 Exact: 0 differing results at v2, v1 and the scalar level with clang and MSVC.
 
 Legend: `scalar ns → sse ns (speedup)`. ns = time per operation in the bench's single mode
@@ -151,14 +151,16 @@ and v2 with the same instructions for these types, so its column is v1 (v2 withi
 | operation | clang v1 | clang v2 | MSVC v1 |
 |---|---|---|---|
 | mat4 transpose | 2.07 → 1.08 (1.92×) | 2.06 → 1.08 (1.91×) | 2.05 → 1.09 (1.88×) |
-| mat4 determinant | 2.70 → 1.72 (1.57×) | 2.68 → 1.72 (1.56×) | 2.77 → 1.75 (1.58×) |
-| mat4 inverse | 10.29 → 5.95 (1.73×) | 13.19 → 5.94 (2.22×) | 11.53 → 5.71 (2.02×) |
+| mat4 determinant | 2.96 → 1.86 (1.59×) | 2.96 → 1.78 (1.66×) | 2.78 → 1.92 (1.45×) |
+| mat4 inverse | 12.25 → 6.75 (1.81×) | 13.92 → 6.62 (2.10×) | 10.61 → 6.82 (1.55×) |
 | mat4 m*v | 1.56 → 1.29 (1.21×) | 1.27 → 1.20 (1.06×) | 1.95 → 1.29 (1.51×) |
 | mat4 v*m | 1.11 → 1.00 (1.11×) | 1.12 → 1.20 (0.93×) | 1.17 → 0.99 (1.18×) |
 | mat4 a*b | 4.38 → 4.42 (0.99×) | 3.91 → 3.76 (1.04×) | 4.98 → 4.61 (1.08×) |
 
-- The SSE `inverse` runs as fast as the avx code's 2x2 block method (5.8 ns), with the scalar
-  version's bits.
+- `determinant` and `inverse` were measured again after the switch to the block formulas
+  (2026-12-04). The earlier SSE code kept the scalar cofactor formulas paired in registers and was
+  faster at these levels (1.70-1.72 and 5.70-5.98 ns); `explorations/mat4_avx_paired` has the
+  comparison.
 - The element-wise operations (`a ± b`, `±=`, `-m`, `a * s`, `/ s`, `per_elem_mul`) keep the scalar
   formulas. In SSE, `a + b` ran the same 8 loads, adds and stores as clang's scalar build but
   slower (1.75 against 1.46 ns, the loads grouped before the stores; the avx code shows the same

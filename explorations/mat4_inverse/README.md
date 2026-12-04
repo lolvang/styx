@@ -57,3 +57,6 @@ formula into FMAs, which makes its errors slightly smaller than without FMA.
 Decision: the library uses the block method with the row-0 determinant on all four SIMD paths.
 It behaves like the scalar formula and is 1.4-2.4× faster than the scalar code at the same
 instruction set (`benchmarks/simd_paths`), where the old version was 0.4-0.85×.
+
+Later (2026-12-04) the scalar code and the SSE2 code at v1 and v2 switched to the block method
+too, so every level gives the same bits (`explorations/mat4_avx_paired`).

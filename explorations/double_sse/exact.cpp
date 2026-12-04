@@ -290,58 +290,49 @@ static double det3( const double *m ) {
   double a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
   return a * e * i + b * f * g + c * d * h - c * e * g - b * d * i - a * f * h;
 }
-// The scalar version's formulas (src/vecmath/double/mat4_double.inl), letters as there.
+// The scalar determinant: Laplace expansion along rows 0 and 1
+// (src/vecmath/double/mat4_double.inl).
 static double det4( const double *M ) {
-  double a = M[0], e = M[1], i = M[2], m = M[3], b = M[4], f = M[5], j = M[6], n = M[7];
-  double c = M[8], g = M[9], k = M[10], o = M[11], d = M[12], h = M[13], l = M[14], p = M[15];
-  double t0 = ( ( k * d ) - ( c * l ) ), t1 = ( ( o * h ) - ( g * p ) );
-  double t2 = ( ( b * k ) - ( j * c ) ), t3 = ( ( f * o ) - ( n * g ) );
-  double t4 = ( ( j * d ) - ( b * l ) ), t5 = ( ( n * h ) - ( f * p ) );
-  double dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
-  double dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
-  double dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
-  double dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
-  return ( ( ( ( a * dx ) + ( e * dy ) ) + ( i * dz ) ) + ( m * dw ) );
+  double m00 = M[0], m01 = M[1], m02 = M[2], m03 = M[3], m10 = M[4], m11 = M[5], m12 = M[6];
+  double m13 = M[7], m20 = M[8], m21 = M[9], m22 = M[10], m23 = M[11], m30 = M[12], m31 = M[13];
+  double m32 = M[14], m33 = M[15];
+  double a01 = m00 * m11 - m01 * m10, a12 = m01 * m12 - m02 * m11, a23 = m02 * m13 - m03 * m12;
+  double a30 = m03 * m10 - m00 * m13, a02 = m00 * m12 - m02 * m10, a13 = m01 * m13 - m03 * m11;
+  double b01 = m20 * m31 - m21 * m30, b12 = m21 * m32 - m22 * m31, b23 = m22 * m33 - m23 * m32;
+  double b30 = m23 * m30 - m20 * m33, b02 = m20 * m32 - m22 * m30, b13 = m21 * m33 - m23 * m31;
+  double s0 = a01 * b23 - a02 * b13, s1 = a12 * -b30 - a13 * b02, s2 = a23 * b01, s3 = a30 * -b12;
+  return ( s0 + s2 ) + ( s1 + s3 );
 }
+// The scalar inverse: the 2x2 block method (src/vecmath/double/mat4_double.inl).
 static void inverse4( const double *M, double *r ) {
-  double mA = M[0], mE = M[1], mI = M[2], mM = M[3], mB = M[4], mF = M[5], mJ = M[6], mN = M[7];
-  double mC = M[8], mG = M[9], mK = M[10], mO = M[11], mD = M[12], mH = M[13], mL = M[14];
-  double mP   = M[15];
-  double tmp0 = ( ( mK * mD ) - ( mC * mL ) ), tmp1 = ( ( mO * mH ) - ( mG * mP ) );
-  double tmp2 = ( ( mB * mK ) - ( mJ * mC ) ), tmp3 = ( ( mF * mO ) - ( mN * mG ) );
-  double tmp4 = ( ( mJ * mD ) - ( mB * mL ) ), tmp5 = ( ( mN * mH ) - ( mF * mP ) );
-  double c0x = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
-  double c0y = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
-  double c0z = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
-  double c0w = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
-  double di  = ( 1.0 / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
-  double c1x = mI * tmp1, c1y = mM * tmp0, c1z = mA * tmp1, c1w = mE * tmp0;
-  double c2x = mI * tmp5, c2y = mM * tmp4, c2z = mA * tmp5, c2w = mE * tmp4;
-  double c3x = mI * tmp3, c3y = mM * tmp2, c3z = mA * tmp3, c3w = mE * tmp2;
-  tmp0           = ( ( mI * mB ) - ( mA * mJ ) );
-  tmp1           = ( ( mM * mF ) - ( mE * mN ) );
-  tmp2           = ( ( mI * mD ) - ( mA * mL ) );
-  tmp3           = ( ( mM * mH ) - ( mE * mP ) );
-  tmp4           = ( ( mI * mC ) - ( mA * mK ) );
-  tmp5           = ( ( mM * mG ) - ( mE * mO ) );
-  c2x            = ( ( ( mL * tmp1 ) - ( mJ * tmp3 ) ) + c2x );
-  c2y            = ( ( ( mP * tmp0 ) - ( mN * tmp2 ) ) + c2y );
-  c2z            = ( ( ( mB * tmp3 ) - ( mD * tmp1 ) ) - c2z );
-  c2w            = ( ( ( mF * tmp2 ) - ( mH * tmp0 ) ) - c2w );
-  c3x            = ( ( ( mJ * tmp5 ) - ( mK * tmp1 ) ) + c3x );
-  c3y            = ( ( ( mN * tmp4 ) - ( mO * tmp0 ) ) + c3y );
-  c3z            = ( ( ( mC * tmp1 ) - ( mB * tmp5 ) ) - c3z );
-  c3w            = ( ( ( mG * tmp0 ) - ( mF * tmp4 ) ) - c3w );
-  c1x            = ( ( ( mK * tmp3 ) - ( mL * tmp5 ) ) - c1x );
-  c1y            = ( ( ( mO * tmp2 ) - ( mP * tmp4 ) ) - c1y );
-  c1z            = ( ( ( mD * tmp5 ) - ( mC * tmp3 ) ) + c1z );
-  c1w            = ( ( ( mH * tmp4 ) - ( mG * tmp2 ) ) + c1w );
-  double out[16] = { c0x, c1x, c2x, c3x, c0y, c1y, c2y, c3y,
-                     c0z, c1z, c2z, c3z, c0w, c1w, c2w, c3w };
+  double a0 = M[0], a1 = M[1], b0 = M[2], b1 = M[3], a2 = M[4], a3 = M[5], b2 = M[6], b3 = M[7];
+  double c0 = M[8], c1 = M[9], d0 = M[10], d1 = M[11], c2 = M[12], c3 = M[13], d2 = M[14];
+  double d3    = M[15];
+  double det_a = a0 * a3 - a1 * a2, det_b = b0 * b3 - b1 * b2;
+  double det_c = c0 * c3 - c1 * c2, det_d = d0 * d3 - d1 * d2;
+  double dc0 = d3 * c0 - d1 * c2, dc1 = d3 * c1 - d1 * c3, dc2 = d0 * c2 - d2 * c0;
+  double dc3 = d0 * c3 - d2 * c1, ab0 = a3 * b0 - a1 * b2, ab1 = a3 * b1 - a1 * b3;
+  double ab2 = a0 * b2 - a2 * b0, ab3 = a0 * b3 - a2 * b1;
+  double x0 = det_d * a0 - ( b0 * dc0 + b1 * dc2 ), x1 = det_d * a1 - ( b0 * dc1 + b1 * dc3 );
+  double x2 = det_d * a2 - ( b2 * dc0 + b3 * dc2 ), x3 = det_d * a3 - ( b2 * dc1 + b3 * dc3 );
+  double y0 = det_b * c0 - ( d0 * ab3 - d1 * ab2 ), y1 = det_b * c1 - ( d1 * ab0 - d0 * ab1 );
+  double y2 = det_b * c2 - ( d2 * ab3 - d3 * ab2 ), y3 = det_b * c3 - ( d3 * ab0 - d2 * ab1 );
+  double z0 = det_c * b0 - ( a0 * dc3 - a1 * dc2 ), z1 = det_c * b1 - ( a1 * dc0 - a0 * dc1 );
+  double z2 = det_c * b2 - ( a2 * dc3 - a3 * dc2 ), z3 = det_c * b3 - ( a3 * dc0 - a2 * dc1 );
+  double w0 = det_a * d0 - ( c0 * ab0 + c1 * ab2 ), w1 = det_a * d1 - ( c0 * ab1 + c1 * ab3 );
+  double w2 = det_a * d2 - ( c2 * ab0 + c3 * ab2 ), w3 = det_a * d3 - ( c2 * ab1 + c3 * ab3 );
+  double s = 1.0 / ( ( a0 * x3 - a1 * x2 ) + ( b0 * z3 - b1 * z2 ) );
+  // clang-format off
+  double o[16] = {  x3 * s, -x1 * s,  y3 * s, -y1 * s,
+               -x2 * s,  x0 * s, -y2 * s,  y0 * s,
+                z3 * s, -z1 * s,  w3 * s, -w1 * s,
+               -z2 * s,  z0 * s, -w2 * s,  w0 * s };
+  // clang-format on
   for( int q = 0; q < 16; ++q ) {
-    r[q] = out[q] * di;
+    r[q] = o[q];
   }
 }
+
 static void inverse2( const double *m, double *r ) {
   double det = m[0] * m[3] - m[1] * m[2];
   r[0]       = m[3] / det;

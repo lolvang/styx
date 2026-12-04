@@ -4631,101 +4631,94 @@ namespace styx {
     return r;
   }
 
-  inline fp32 determinant( const mat4f &mat ) {
-    fp32 a  = mat._r[0].x;
-    fp32 e  = mat._r[0].y;
-    fp32 i  = mat._r[0].z;
-    fp32 m  = mat._r[0].w;
-    fp32 b  = mat._r[1].x;
-    fp32 f  = mat._r[1].y;
-    fp32 j  = mat._r[1].z;
-    fp32 n  = mat._r[1].w;
-    fp32 c  = mat._r[2].x;
-    fp32 g  = mat._r[2].y;
-    fp32 k  = mat._r[2].z;
-    fp32 o  = mat._r[2].w;
-    fp32 d  = mat._r[3].x;
-    fp32 h  = mat._r[3].y;
-    fp32 l  = mat._r[3].z;
-    fp32 p  = mat._r[3].w;
-    fp32 t0 = ( ( k * d ) - ( c * l ) );
-    fp32 t1 = ( ( o * h ) - ( g * p ) );
-    fp32 t2 = ( ( b * k ) - ( j * c ) );
-    fp32 t3 = ( ( f * o ) - ( n * g ) );
-    fp32 t4 = ( ( j * d ) - ( b * l ) );
-    fp32 t5 = ( ( n * h ) - ( f * p ) );
-    fp32 dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
-    fp32 dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
-    fp32 dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
-    fp32 dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
-    return ( ( ( ( a * dx ) + ( e * dy ) ) + ( i * dz ) ) + ( m * dw ) );
+  // Laplace expansion along rows 0 and 1: with aij the 2x2 minor of rows 0, 1 in columns i, j and
+  // bij the same for rows 2, 3,
+  //   |M| = ( ( a01 b23 - a02 b13 ) + a23 b01 ) + ( ( a12 b03 - a13 b02 ) + a03 b12 )
+  // in the order the SIMD code adds them (four terms to a register, then two horizontal sums).
+  // a03 and b03 are written as -a30 and -b30, as the SIMD code gets them from the rows rotated by
+  // one: the same value, but a minor that is exactly 0 is +0 both ways, so the sign of a zero
+  // determinant would differ.
+  inline fp32 determinant( const mat4f &m ) {
+    // clang-format off
+    fp32 m00 = m._r[0].x, m01 = m._r[0].y, m02 = m._r[0].z, m03 = m._r[0].w;
+    fp32 m10 = m._r[1].x, m11 = m._r[1].y, m12 = m._r[1].z, m13 = m._r[1].w;
+    fp32 m20 = m._r[2].x, m21 = m._r[2].y, m22 = m._r[2].z, m23 = m._r[2].w;
+    fp32 m30 = m._r[3].x, m31 = m._r[3].y, m32 = m._r[3].z, m33 = m._r[3].w;
+    // clang-format on
+    fp32 a01 = m00 * m11 - m01 * m10;
+    fp32 a12 = m01 * m12 - m02 * m11;
+    fp32 a23 = m02 * m13 - m03 * m12;
+    fp32 a30 = m03 * m10 - m00 * m13;
+    fp32 a02 = m00 * m12 - m02 * m10;
+    fp32 a13 = m01 * m13 - m03 * m11;
+    fp32 b01 = m20 * m31 - m21 * m30;
+    fp32 b12 = m21 * m32 - m22 * m31;
+    fp32 b23 = m22 * m33 - m23 * m32;
+    fp32 b30 = m23 * m30 - m20 * m33;
+    fp32 b02 = m20 * m32 - m22 * m30;
+    fp32 b13 = m21 * m33 - m23 * m31;
+    fp32 s0  = a01 * b23 - a02 * b13;
+    fp32 s1  = a12 * -b30 - a13 * b02;
+    fp32 s2  = a23 * b01;
+    fp32 s3  = a30 * -b12;
+    return ( s0 + s2 ) + ( s1 + s3 );
   }
 
-  inline mat4f inverse( const mat4f &mat ) {
-    fp32 mA   = mat._r[0].x;
-    fp32 mE   = mat._r[0].y;
-    fp32 mI   = mat._r[0].z;
-    fp32 mM   = mat._r[0].w;
-    fp32 mB   = mat._r[1].x;
-    fp32 mF   = mat._r[1].y;
-    fp32 mJ   = mat._r[1].z;
-    fp32 mN   = mat._r[1].w;
-    fp32 mC   = mat._r[2].x;
-    fp32 mG   = mat._r[2].y;
-    fp32 mK   = mat._r[2].z;
-    fp32 mO   = mat._r[2].w;
-    fp32 mD   = mat._r[3].x;
-    fp32 mH   = mat._r[3].y;
-    fp32 mL   = mat._r[3].z;
-    fp32 mP   = mat._r[3].w;
-    fp32 tmp0 = ( ( mK * mD ) - ( mC * mL ) );
-    fp32 tmp1 = ( ( mO * mH ) - ( mG * mP ) );
-    fp32 tmp2 = ( ( mB * mK ) - ( mJ * mC ) );
-    fp32 tmp3 = ( ( mF * mO ) - ( mN * mG ) );
-    fp32 tmp4 = ( ( mJ * mD ) - ( mB * mL ) );
-    fp32 tmp5 = ( ( mN * mH ) - ( mF * mP ) );
-    fp32 c0x  = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
-    fp32 c0y  = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
-    fp32 c0z  = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
-    fp32 c0w  = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
-    fp32 di   = ( 1.0f / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
-    fp32 c1x  = mI * tmp1;
-    fp32 c1y  = mM * tmp0;
-    fp32 c1z  = mA * tmp1;
-    fp32 c1w  = mE * tmp0;
-    fp32 c2x  = mI * tmp5;
-    fp32 c2y  = mM * tmp4;
-    fp32 c2z  = mA * tmp5;
-    fp32 c2w  = mE * tmp4;
-    fp32 c3x  = mI * tmp3;
-    fp32 c3y  = mM * tmp2;
-    fp32 c3z  = mA * tmp3;
-    fp32 c3w  = mE * tmp2;
-    tmp0      = ( ( mI * mB ) - ( mA * mJ ) );
-    tmp1      = ( ( mM * mF ) - ( mE * mN ) );
-    tmp2      = ( ( mI * mD ) - ( mA * mL ) );
-    tmp3      = ( ( mM * mH ) - ( mE * mP ) );
-    tmp4      = ( ( mI * mC ) - ( mA * mK ) );
-    tmp5      = ( ( mM * mG ) - ( mE * mO ) );
-    c2x       = ( ( ( mL * tmp1 ) - ( mJ * tmp3 ) ) + c2x );
-    c2y       = ( ( ( mP * tmp0 ) - ( mN * tmp2 ) ) + c2y );
-    c2z       = ( ( ( mB * tmp3 ) - ( mD * tmp1 ) ) - c2z );
-    c2w       = ( ( ( mF * tmp2 ) - ( mH * tmp0 ) ) - c2w );
-    c3x       = ( ( ( mJ * tmp5 ) - ( mK * tmp1 ) ) + c3x );
-    c3y       = ( ( ( mN * tmp4 ) - ( mO * tmp0 ) ) + c3y );
-    c3z       = ( ( ( mC * tmp1 ) - ( mB * tmp5 ) ) - c3z );
-    c3w       = ( ( ( mG * tmp0 ) - ( mF * tmp4 ) ) - c3w );
-    c1x       = ( ( ( mK * tmp3 ) - ( mL * tmp5 ) ) - c1x );
-    c1y       = ( ( ( mO * tmp2 ) - ( mP * tmp4 ) ) - c1y );
-    c1z       = ( ( ( mD * tmp5 ) - ( mC * tmp3 ) ) + c1z );
-    c1w       = ( ( ( mH * tmp4 ) - ( mG * tmp2 ) ) + c1w );
+  // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
+  // Explained", 2019), the formula every level computes: with M = [ A B ; C D ] in 2x2 blocks,
+  // # = adjugate and |.| = determinant,
+  //   M^-1 = 1/|M| [ ( |D|A - B(D#C) )#   ( |B|C - D(A#B)# )# ]
+  //                [ ( |C|B - A(D#C)# )#  ( |A|D - C(A#B) )#  ]
+  // A 2x2 block X is [ x0 x1 ; x2 x3 ] and X# = [ x3 -x1 ; -x2 x0 ]. |M| is the expansion along
+  // row 0 with the adjugate's first column: the block formula |A||D| + |B||C| - tr( (A#B)(D#C) )
+  // rounds to exactly 0 far more often for nearly singular float matrices
+  // (explorations/mat4_inverse).
+  inline mat4f inverse( const mat4f &m ) {
     // clang-format off
-      return mat4f(
-        c0x * di, c1x * di, c2x * di, c3x * di,
-        c0y * di, c1y * di, c2y * di, c3y * di,
-        c0z * di, c1z * di, c2z * di, c3z * di,
-        c0w * di, c1w * di, c2w * di, c3w * di
-      );
+    fp32 a0 = m._r[0].x, a1 = m._r[0].y, b0 = m._r[0].z, b1 = m._r[0].w;
+    fp32 a2 = m._r[1].x, a3 = m._r[1].y, b2 = m._r[1].z, b3 = m._r[1].w;
+    fp32 c0 = m._r[2].x, c1 = m._r[2].y, d0 = m._r[2].z, d1 = m._r[2].w;
+    fp32 c2 = m._r[3].x, c3 = m._r[3].y, d2 = m._r[3].z, d3 = m._r[3].w;
+    // clang-format on
+    fp32 det_a = a0 * a3 - a1 * a2;
+    fp32 det_b = b0 * b3 - b1 * b2;
+    fp32 det_c = c0 * c3 - c1 * c2;
+    fp32 det_d = d0 * d3 - d1 * d2;
+    // D#C and A#B
+    fp32 dc0 = d3 * c0 - d1 * c2;
+    fp32 dc1 = d3 * c1 - d1 * c3;
+    fp32 dc2 = d0 * c2 - d2 * c0;
+    fp32 dc3 = d0 * c3 - d2 * c1;
+    fp32 ab0 = a3 * b0 - a1 * b2;
+    fp32 ab1 = a3 * b1 - a1 * b3;
+    fp32 ab2 = a0 * b2 - a2 * b0;
+    fp32 ab3 = a0 * b3 - a2 * b1;
+    // X = |D|A - B(D#C), Y = |B|C - D(A#B)#, Z = |C|B - A(D#C)#, W = |A|D - C(A#B)
+    fp32 x0 = det_d * a0 - ( b0 * dc0 + b1 * dc2 );
+    fp32 x1 = det_d * a1 - ( b0 * dc1 + b1 * dc3 );
+    fp32 x2 = det_d * a2 - ( b2 * dc0 + b3 * dc2 );
+    fp32 x3 = det_d * a3 - ( b2 * dc1 + b3 * dc3 );
+    fp32 y0 = det_b * c0 - ( d0 * ab3 - d1 * ab2 );
+    fp32 y1 = det_b * c1 - ( d1 * ab0 - d0 * ab1 );
+    fp32 y2 = det_b * c2 - ( d2 * ab3 - d3 * ab2 );
+    fp32 y3 = det_b * c3 - ( d3 * ab0 - d2 * ab1 );
+    fp32 z0 = det_c * b0 - ( a0 * dc3 - a1 * dc2 );
+    fp32 z1 = det_c * b1 - ( a1 * dc0 - a0 * dc1 );
+    fp32 z2 = det_c * b2 - ( a2 * dc3 - a3 * dc2 );
+    fp32 z3 = det_c * b3 - ( a3 * dc0 - a2 * dc1 );
+    fp32 w0 = det_a * d0 - ( c0 * ab0 + c1 * ab2 );
+    fp32 w1 = det_a * d1 - ( c0 * ab1 + c1 * ab3 );
+    fp32 w2 = det_a * d2 - ( c2 * ab0 + c3 * ab2 );
+    fp32 w3 = det_a * d3 - ( c2 * ab1 + c3 * ab3 );
+    // |M| = row 0 . the adjugate's column 0, which is [ x3 -x2 z3 -z2 ]
+    fp32 r = 1.0f / ( ( a0 * x3 - a1 * x2 ) + ( b0 * z3 - b1 * z2 ) );
+    // clang-format off
+    return mat4f(
+       x3 * r, -x1 * r,  y3 * r, -y1 * r,
+      -x2 * r,  x0 * r, -y2 * r,  y0 * r,
+       z3 * r, -z1 * r,  w3 * r, -w1 * r,
+      -z2 * r,  z0 * r, -w2 * r,  w0 * r
+    );
     // clang-format on
   }
 
@@ -8611,89 +8604,117 @@ namespace styx {
     return r;
   }
 
-  // The scalar version's terms, two per register. With the rows [ a e | i m ], [ b f | j n ],
-  // [ c g | k o ], [ d h | l p ] (h[0] | h[1]):
-  //   [ t0 t1 ] = [ k o ][ d h ] - [ c g ][ l p ]
-  //   [ t2 t3 ] = [ b f ][ k o ] - [ j n ][ c g ]
-  //   [ t4 t5 ] = [ j n ][ d h ] - [ b f ][ l p ]
-  //   [ dx dy ] = ( [ j n ][ t1 t0 ] - [ l p ][ t3 t2 ] ) - [ k o ][ t5 t4 ]
-  //   [ dz dw ] = ( [ d h ][ t3 t2 ] + [ c g ][ t5 t4 ] ) - [ b f ][ t1 t0 ]
-  //   det       = ( ( a dx + e dy ) + i dz ) + m dw
-  struct mat4_cofactors {
-    __m128d t01_sw, t23_sw, t45_sw; // [ t1 t0 ], [ t3 t2 ], [ t5 t4 ]
-    __m128d dxy, dzw;               // [ dx dy ], [ dz dw ]
-  };
-  inline mat4_cofactors mat4_first_cofactors( const mat4 &m ) {
-    const __m128d &bf = m._r[1].h[0], &jn = m._r[1].h[1];
-    const __m128d &cg = m._r[2].h[0], &ko = m._r[2].h[1];
-    const __m128d &dh = m._r[3].h[0], &lp = m._r[3].h[1];
-    __m128d        t01 = _mm_sub_pd( _mm_mul_pd( ko, dh ), _mm_mul_pd( cg, lp ) );
-    __m128d        t23 = _mm_sub_pd( _mm_mul_pd( bf, ko ), _mm_mul_pd( jn, cg ) );
-    __m128d        t45 = _mm_sub_pd( _mm_mul_pd( jn, dh ), _mm_mul_pd( bf, lp ) );
-    mat4_cofactors c;
-    c.t01_sw = mat4_swap( t01 );
-    c.t23_sw = mat4_swap( t23 );
-    c.t45_sw = mat4_swap( t45 );
-    c.dxy    = _mm_sub_pd( _mm_mul_pd( jn, c.t01_sw ), _mm_mul_pd( lp, c.t23_sw ) );
-    c.dxy    = _mm_sub_pd( c.dxy, _mm_mul_pd( ko, c.t45_sw ) );
-    c.dzw    = _mm_add_pd( _mm_mul_pd( dh, c.t23_sw ), _mm_mul_pd( cg, c.t45_sw ) );
-    c.dzw    = _mm_sub_pd( c.dzw, _mm_mul_pd( bf, c.t01_sw ) );
-    return c;
-  }
-
+  // Laplace expansion along rows 0 and 1, as the scalar version: with aij the 2x2 minor of rows
+  // 0, 1 in columns i, j and bij the same for rows 2, 3,
+  //   |M| = ( ( a01 b23 - a02 b13 ) + a23 b01 ) + ( ( a12 b03 - a13 b02 ) + a03 b12 ).
+  // a = [ a01 a12 | a23 a30 ] comes from each row and the row rotated by one (a03 = -a30 and
+  // b03 = -b30, as the scalar version writes them); c = [ a02 a13 | b02 b13 ] from the halves.
   inline fp64 determinant( const mat4 &m ) {
-    mat4_cofactors c = mat4_first_cofactors( m );
-    return _mm_cvtsd_f64(
-      sum4_sd( _mm_mul_pd( m._r[0].h[0], c.dxy ), _mm_mul_pd( m._r[0].h[1], c.dzw ) )
-    );
+    const __m128d &r0l = m._r[0].h[0], &r0h = m._r[0].h[1];
+    const __m128d &r1l = m._r[1].h[0], &r1h = m._r[1].h[1];
+    const __m128d &r2l = m._r[2].h[0], &r2h = m._r[2].h[1];
+    const __m128d &r3l = m._r[3].h[0], &r3h = m._r[3].h[1];
+    // [ x1 x2 | x3 x0 ] of a row [ x0 x1 | x2 x3 ]
+    __m128d r0rl = _mm_shuffle_pd( r0l, r0h, 0x1 ), r0rh = _mm_shuffle_pd( r0h, r0l, 0x1 );
+    __m128d r1rl = _mm_shuffle_pd( r1l, r1h, 0x1 ), r1rh = _mm_shuffle_pd( r1h, r1l, 0x1 );
+    __m128d r2rl = _mm_shuffle_pd( r2l, r2h, 0x1 ), r2rh = _mm_shuffle_pd( r2h, r2l, 0x1 );
+    __m128d r3rl = _mm_shuffle_pd( r3l, r3h, 0x1 ), r3rh = _mm_shuffle_pd( r3h, r3l, 0x1 );
+    __m128d al     = _mm_sub_pd( _mm_mul_pd( r0l, r1rl ), _mm_mul_pd( r0rl, r1l ) ); // [ a01 a12 ]
+    __m128d ah     = _mm_sub_pd( _mm_mul_pd( r0h, r1rh ), _mm_mul_pd( r0rh, r1h ) ); // [ a23 a30 ]
+    __m128d bl     = _mm_sub_pd( _mm_mul_pd( r2l, r3rl ), _mm_mul_pd( r2rl, r3l ) ); // [ b01 b12 ]
+    __m128d bh     = _mm_sub_pd( _mm_mul_pd( r2h, r3rh ), _mm_mul_pd( r2rh, r3h ) ); // [ b23 b30 ]
+    __m128d ca     = _mm_sub_pd( _mm_mul_pd( r0l, r1h ), _mm_mul_pd( r0h, r1l ) );   // [ a02 a13 ]
+    __m128d cb     = _mm_sub_pd( _mm_mul_pd( r2l, r3h ), _mm_mul_pd( r2h, r3l ) );   // [ b02 b13 ]
+    __m128d neg_hi = _mm_set_pd( -0.0, 0.0 );
+    __m128d pl     = _mm_mul_pd( al, _mm_xor_pd( bh, neg_hi ) ); // [ a01 b23, a12 b03 ]
+    __m128d ph     = _mm_mul_pd( ah, _mm_xor_pd( bl, neg_hi ) ); // [ a23 b01, a03 b12 ]
+    __m128d q      = _mm_mul_pd( ca, mat4_swap( cb ) );          // [ a02 b13, a13 b02 ]
+    __m128d t      = _mm_add_pd( _mm_sub_pd( pl, q ), ph );      // [ s0 + s2, s1 + s3 ]
+    return _mm_cvtsd_f64( _mm_add_sd( t, _mm_unpackhi_pd( t, t ) ) );
   }
 
-  // The scalar version's cofactors, two per register (names as in determinant; c0 = d):
-  //   [ c1x c1y ] = [ i m ][ t1 t0 ], [ c1z c1w ] = [ a e ][ t1 t0 ], c2 with [ t5 t4 ],
-  //   c3 with [ t3 t2 ]; then with
-  //   [ u0 u1 ] = [ i m ][ b f ] - [ a e ][ j n ]
-  //   [ u2 u3 ] = [ i m ][ d h ] - [ a e ][ l p ]
-  //   [ u4 u5 ] = [ i m ][ c g ] - [ a e ][ k o ]
-  //   c2xy = ( [ l p ][ u1 u0 ] - [ j n ][ u3 u2 ] ) + c2xy,
-  //   c2zw = ( [ b f ][ u3 u2 ] - [ d h ][ u1 u0 ] ) - c2zw, and so on for c3 and c1.
-  // Row k of the inverse is [ c0k c1k c2k c3k ] times 1 / det.
+  // Inverse by the 2x2 block method, as the scalar version (see there): with M = [ A B ; C D ],
+  //   M^-1 = 1/|M| [ X# Y# ; Z# W# ] / |M|,  X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,
+  //                                           Z = |C|B - A(D#C)#,  W = |A|D - C(A#B).
+  // Swapping A with D and B with C turns X into W, Y into Z and D#C into A#B, so each register
+  // holds an element of two blocks, [ x_k w_k ] or [ z_k y_k ], computed by the same formula in
+  // both lanes: no broadcasts. A block X = [ x0 x1 ; x2 x3 ].
   inline mat4 inverse( const mat4 &m ) {
-    const __m128d &ae = m._r[0].h[0], &im = m._r[0].h[1];
-    const __m128d &bf = m._r[1].h[0], &jn = m._r[1].h[1];
-    const __m128d &cg = m._r[2].h[0], &ko = m._r[2].h[1];
-    const __m128d &dh = m._r[3].h[0], &lp = m._r[3].h[1];
-    mat4_cofactors c = mat4_first_cofactors( m );
-    __m128d        d = sum4_sd( _mm_mul_pd( ae, c.dxy ), _mm_mul_pd( im, c.dzw ) );
-    d                = _mm_div_sd( _mm_set_sd( 1.0 ), d );
-    __m128d di       = _mm_unpacklo_pd( d, d ); // [ 1/det 1/det ]
+    const __m128d &At = m._r[0].h[0], &Ab = m._r[1].h[0];
+    const __m128d &Bt = m._r[0].h[1], &Bb = m._r[1].h[1];
+    const __m128d &Ct = m._r[2].h[0], &Cb = m._r[3].h[0];
+    const __m128d &Dt = m._r[2].h[1], &Db = m._r[3].h[1];
+    // [ a_k d_k ], [ b_k c_k ], [ c_k b_k ] and [ d_k a_k ]
+    __m128d ad0 = _mm_unpacklo_pd( At, Dt ), ad1 = _mm_unpackhi_pd( At, Dt );
+    __m128d ad2 = _mm_unpacklo_pd( Ab, Db ), ad3 = _mm_unpackhi_pd( Ab, Db );
+    __m128d bc0 = _mm_unpacklo_pd( Bt, Ct ), bc1 = _mm_unpackhi_pd( Bt, Ct );
+    __m128d bc2 = _mm_unpacklo_pd( Bb, Cb ), bc3 = _mm_unpackhi_pd( Bb, Cb );
 
-    __m128d u01_sw = mat4_swap( _mm_sub_pd( _mm_mul_pd( im, bf ), _mm_mul_pd( ae, jn ) ) );
-    __m128d u23_sw = mat4_swap( _mm_sub_pd( _mm_mul_pd( im, dh ), _mm_mul_pd( ae, lp ) ) );
-    __m128d u45_sw = mat4_swap( _mm_sub_pd( _mm_mul_pd( im, cg ), _mm_mul_pd( ae, ko ) ) );
+    // [ |A| |D| ] and [ |B| |C| ]
+    __m128d det_ad = _mm_sub_pd( _mm_mul_pd( ad0, ad3 ), _mm_mul_pd( ad1, ad2 ) );
+    __m128d det_bc = _mm_sub_pd( _mm_mul_pd( bc0, bc3 ), _mm_mul_pd( bc1, bc2 ) );
 
-    __m128d c2xy = _mm_sub_pd( _mm_mul_pd( lp, u01_sw ), _mm_mul_pd( jn, u23_sw ) );
-    c2xy         = _mm_add_pd( c2xy, _mm_mul_pd( im, c.t45_sw ) );
-    __m128d c2zw = _mm_sub_pd( _mm_mul_pd( bf, u23_sw ), _mm_mul_pd( dh, u01_sw ) );
-    c2zw         = _mm_sub_pd( c2zw, _mm_mul_pd( ae, c.t45_sw ) );
-    __m128d c3xy = _mm_sub_pd( _mm_mul_pd( jn, u45_sw ), _mm_mul_pd( ko, u01_sw ) );
-    c3xy         = _mm_add_pd( c3xy, _mm_mul_pd( im, c.t23_sw ) );
-    __m128d c3zw = _mm_sub_pd( _mm_mul_pd( cg, u01_sw ), _mm_mul_pd( bf, u45_sw ) );
-    c3zw         = _mm_sub_pd( c3zw, _mm_mul_pd( ae, c.t23_sw ) );
-    __m128d c1xy = _mm_sub_pd( _mm_mul_pd( ko, u23_sw ), _mm_mul_pd( lp, u45_sw ) );
-    c1xy         = _mm_sub_pd( c1xy, _mm_mul_pd( im, c.t01_sw ) );
-    __m128d c1zw = _mm_sub_pd( _mm_mul_pd( dh, u45_sw ), _mm_mul_pd( cg, u23_sw ) );
-    c1zw         = _mm_add_pd( c1zw, _mm_mul_pd( ae, c.t01_sw ) );
+    // [ ab_k dc_k ] of A#B = [ a3b0-a1b2  a3b1-a1b3 ; a0b2-a2b0  a0b3-a2b1 ] and D#C likewise
+    __m128d e0 = _mm_sub_pd( _mm_mul_pd( ad3, bc0 ), _mm_mul_pd( ad1, bc2 ) );
+    __m128d e1 = _mm_sub_pd( _mm_mul_pd( ad3, bc1 ), _mm_mul_pd( ad1, bc3 ) );
+    __m128d e2 = _mm_sub_pd( _mm_mul_pd( ad0, bc2 ), _mm_mul_pd( ad2, bc0 ) );
+    __m128d e3 = _mm_sub_pd( _mm_mul_pd( ad0, bc3 ), _mm_mul_pd( ad2, bc1 ) );
 
-    mat4 r;
-    r._r[0].h[0] = _mm_mul_pd( _mm_unpacklo_pd( c.dxy, c1xy ), di ); // [ c0x c1x ]
-    r._r[0].h[1] = _mm_mul_pd( _mm_unpacklo_pd( c2xy, c3xy ), di );  // [ c2x c3x ]
-    r._r[1].h[0] = _mm_mul_pd( _mm_unpackhi_pd( c.dxy, c1xy ), di ); // [ c0y c1y ]
-    r._r[1].h[1] = _mm_mul_pd( _mm_unpackhi_pd( c2xy, c3xy ), di );  // [ c2y c3y ]
-    r._r[2].h[0] = _mm_mul_pd( _mm_unpacklo_pd( c.dzw, c1zw ), di ); // [ c0z c1z ]
-    r._r[2].h[1] = _mm_mul_pd( _mm_unpacklo_pd( c2zw, c3zw ), di );  // [ c2z c3z ]
-    r._r[3].h[0] = _mm_mul_pd( _mm_unpackhi_pd( c.dzw, c1zw ), di ); // [ c0w c1w ]
-    r._r[3].h[1] = _mm_mul_pd( _mm_unpackhi_pd( c2zw, c3zw ), di );  // [ c2w c3w ]
-    return r;
+    // [ x_k w_k ]: x0 = |D|a0 - ( b0 dc0 + b1 dc2 ), x1 = |D|a1 - ( b0 dc1 + b1 dc3 ),
+    // x2 = |D|a2 - ( b2 dc0 + b3 dc2 ), x3 = |D|a3 - ( b2 dc1 + b3 dc3 )
+    __m128d det_da = mat4_swap( det_ad );
+    __m128d f0 = mat4_swap( e0 ), f1 = mat4_swap( e1 ); // [ dc_k ab_k ]
+    __m128d f2 = mat4_swap( e2 ), f3 = mat4_swap( e3 );
+    __m128d xw0 = _mm_sub_pd(
+      _mm_mul_pd( det_da, ad0 ), _mm_add_pd( _mm_mul_pd( bc0, f0 ), _mm_mul_pd( bc1, f2 ) )
+    );
+    __m128d xw1 = _mm_sub_pd(
+      _mm_mul_pd( det_da, ad1 ), _mm_add_pd( _mm_mul_pd( bc0, f1 ), _mm_mul_pd( bc1, f3 ) )
+    );
+    __m128d xw2 = _mm_sub_pd(
+      _mm_mul_pd( det_da, ad2 ), _mm_add_pd( _mm_mul_pd( bc2, f0 ), _mm_mul_pd( bc3, f2 ) )
+    );
+    __m128d xw3 = _mm_sub_pd(
+      _mm_mul_pd( det_da, ad3 ), _mm_add_pd( _mm_mul_pd( bc2, f1 ), _mm_mul_pd( bc3, f3 ) )
+    );
+
+    // [ z_k y_k ]: z0 = |C|b0 - ( a0 dc3 - a1 dc2 ), z1 = |C|b1 - ( a1 dc0 - a0 dc1 ),
+    // z2 = |C|b2 - ( a2 dc3 - a3 dc2 ), z3 = |C|b3 - ( a3 dc0 - a2 dc1 ); this lane order needs
+    // only the registers X and W use
+    __m128d det_cb = mat4_swap( det_bc );
+    __m128d zy0    = _mm_sub_pd(
+      _mm_mul_pd( det_cb, bc0 ), _mm_sub_pd( _mm_mul_pd( ad0, f3 ), _mm_mul_pd( ad1, f2 ) )
+    );
+    __m128d zy1 = _mm_sub_pd(
+      _mm_mul_pd( det_cb, bc1 ), _mm_sub_pd( _mm_mul_pd( ad1, f0 ), _mm_mul_pd( ad0, f1 ) )
+    );
+    __m128d zy2 = _mm_sub_pd(
+      _mm_mul_pd( det_cb, bc2 ), _mm_sub_pd( _mm_mul_pd( ad2, f3 ), _mm_mul_pd( ad3, f2 ) )
+    );
+    __m128d zy3 = _mm_sub_pd(
+      _mm_mul_pd( det_cb, bc3 ), _mm_sub_pd( _mm_mul_pd( ad3, f0 ), _mm_mul_pd( ad2, f1 ) )
+    );
+
+    // |M| = ( a0 x3 - a1 x2 ) + ( b0 z3 - b1 z2 ), row 0 . the adjugate's column 0
+    __m128d ux  = _mm_sub_pd( _mm_mul_pd( ad0, xw3 ), _mm_mul_pd( ad1, xw2 ) );
+    __m128d uz  = _mm_sub_pd( _mm_mul_pd( bc0, zy3 ), _mm_mul_pd( bc1, zy2 ) );
+    __m128d det = _mm_add_sd( ux, uz );
+    det         = _mm_unpacklo_pd( det, det ); // [ |M| |M| ]
+
+    // The adjugates' signs with 1 / |M| ( -1 / |M| is -( 1 / |M| ) exactly).
+    __m128d r  = _mm_div_pd( _mm_set1_pd( 1.0 ), det );
+    __m128d rt = _mm_xor_pd( r, _mm_set_pd( -0.0, 0.0 ) ); // [ 1 -1 ] / |M|
+    __m128d rb = _mm_xor_pd( r, _mm_set_pd( 0.0, -0.0 ) ); // [ -1 1 ] / |M|
+    mat4    o;
+    o._r[0].h[0] = _mm_mul_pd( _mm_unpacklo_pd( xw3, xw1 ), rt ); // [ x3 -x1 ]
+    o._r[0].h[1] = _mm_mul_pd( _mm_unpackhi_pd( zy3, zy1 ), rt ); // [ y3 -y1 ]
+    o._r[1].h[0] = _mm_mul_pd( _mm_unpacklo_pd( xw2, xw0 ), rb ); // [ -x2 x0 ]
+    o._r[1].h[1] = _mm_mul_pd( _mm_unpackhi_pd( zy2, zy0 ), rb ); // [ -y2 y0 ]
+    o._r[2].h[0] = _mm_mul_pd( _mm_unpacklo_pd( zy3, zy1 ), rt ); // [ z3 -z1 ]
+    o._r[2].h[1] = _mm_mul_pd( _mm_unpackhi_pd( xw3, xw1 ), rt ); // [ w3 -w1 ]
+    o._r[3].h[0] = _mm_mul_pd( _mm_unpacklo_pd( zy2, zy0 ), rb ); // [ -z2 z0 ]
+    o._r[3].h[1] = _mm_mul_pd( _mm_unpackhi_pd( xw2, xw0 ), rb ); // [ -w2 w0 ]
+    return o;
   }
 
   inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
@@ -10374,91 +10395,94 @@ namespace styx {
     return r;
   }
 
-  inline fp64 determinant( const mat4 &mat ) {
+  // Laplace expansion along rows 0 and 1: with aij the 2x2 minor of rows 0, 1 in columns i, j and
+  // bij the same for rows 2, 3,
+  //   |M| = ( ( a01 b23 - a02 b13 ) + a23 b01 ) + ( ( a12 b03 - a13 b02 ) + a03 b12 )
+  // in the order the SIMD code adds them (four terms to a register, then two horizontal sums).
+  // a03 and b03 are written as -a30 and -b30, as the SIMD code gets them from the rows rotated by
+  // one: the same value, but a minor that is exactly 0 is +0 both ways, so the sign of a zero
+  // determinant would differ.
+  inline fp64 determinant( const mat4 &m ) {
     // clang-format off
-      fp64 a  = mat._r[0].x; fp64 e  = mat._r[0].y; fp64 i  = mat._r[0].z; fp64 m  = mat._r[0].w;
-      fp64 b  = mat._r[1].x; fp64 f  = mat._r[1].y; fp64 j  = mat._r[1].z; fp64 n  = mat._r[1].w;
-      fp64 c  = mat._r[2].x; fp64 g  = mat._r[2].y; fp64 k  = mat._r[2].z; fp64 o  = mat._r[2].w;
-      fp64 d  = mat._r[3].x; fp64 h  = mat._r[3].y; fp64 l  = mat._r[3].z; fp64 p  = mat._r[3].w;
+    fp64 m00 = m._r[0].x, m01 = m._r[0].y, m02 = m._r[0].z, m03 = m._r[0].w;
+    fp64 m10 = m._r[1].x, m11 = m._r[1].y, m12 = m._r[1].z, m13 = m._r[1].w;
+    fp64 m20 = m._r[2].x, m21 = m._r[2].y, m22 = m._r[2].z, m23 = m._r[2].w;
+    fp64 m30 = m._r[3].x, m31 = m._r[3].y, m32 = m._r[3].z, m33 = m._r[3].w;
     // clang-format on
-    fp64 t0 = ( ( k * d ) - ( c * l ) );
-    fp64 t1 = ( ( o * h ) - ( g * p ) );
-    fp64 t2 = ( ( b * k ) - ( j * c ) );
-    fp64 t3 = ( ( f * o ) - ( n * g ) );
-    fp64 t4 = ( ( j * d ) - ( b * l ) );
-    fp64 t5 = ( ( n * h ) - ( f * p ) );
-    fp64 dx = ( ( ( j * t1 ) - ( l * t3 ) ) - ( k * t5 ) );
-    fp64 dy = ( ( ( n * t0 ) - ( p * t2 ) ) - ( o * t4 ) );
-    fp64 dz = ( ( ( d * t3 ) + ( c * t5 ) ) - ( b * t1 ) );
-    fp64 dw = ( ( ( h * t2 ) + ( g * t4 ) ) - ( f * t0 ) );
-    return ( ( ( ( a * dx ) + ( e * dy ) ) + ( i * dz ) ) + ( m * dw ) );
+    fp64 a01 = m00 * m11 - m01 * m10;
+    fp64 a12 = m01 * m12 - m02 * m11;
+    fp64 a23 = m02 * m13 - m03 * m12;
+    fp64 a30 = m03 * m10 - m00 * m13;
+    fp64 a02 = m00 * m12 - m02 * m10;
+    fp64 a13 = m01 * m13 - m03 * m11;
+    fp64 b01 = m20 * m31 - m21 * m30;
+    fp64 b12 = m21 * m32 - m22 * m31;
+    fp64 b23 = m22 * m33 - m23 * m32;
+    fp64 b30 = m23 * m30 - m20 * m33;
+    fp64 b02 = m20 * m32 - m22 * m30;
+    fp64 b13 = m21 * m33 - m23 * m31;
+    fp64 s0  = a01 * b23 - a02 * b13;
+    fp64 s1  = a12 * -b30 - a13 * b02;
+    fp64 s2  = a23 * b01;
+    fp64 s3  = a30 * -b12;
+    return ( s0 + s2 ) + ( s1 + s3 );
   }
 
-  inline mat4 inverse( const mat4 &mat ) {
-    fp64 mA   = mat._r[0].x;
-    fp64 mE   = mat._r[0].y;
-    fp64 mI   = mat._r[0].z;
-    fp64 mM   = mat._r[0].w;
-    fp64 mB   = mat._r[1].x;
-    fp64 mF   = mat._r[1].y;
-    fp64 mJ   = mat._r[1].z;
-    fp64 mN   = mat._r[1].w;
-    fp64 mC   = mat._r[2].x;
-    fp64 mG   = mat._r[2].y;
-    fp64 mK   = mat._r[2].z;
-    fp64 mO   = mat._r[2].w;
-    fp64 mD   = mat._r[3].x;
-    fp64 mH   = mat._r[3].y;
-    fp64 mL   = mat._r[3].z;
-    fp64 mP   = mat._r[3].w;
-    fp64 tmp0 = ( ( mK * mD ) - ( mC * mL ) );
-    fp64 tmp1 = ( ( mO * mH ) - ( mG * mP ) );
-    fp64 tmp2 = ( ( mB * mK ) - ( mJ * mC ) );
-    fp64 tmp3 = ( ( mF * mO ) - ( mN * mG ) );
-    fp64 tmp4 = ( ( mJ * mD ) - ( mB * mL ) );
-    fp64 tmp5 = ( ( mN * mH ) - ( mF * mP ) );
-    fp64 c0x  = ( ( ( mJ * tmp1 ) - ( mL * tmp3 ) ) - ( mK * tmp5 ) );
-    fp64 c0y  = ( ( ( mN * tmp0 ) - ( mP * tmp2 ) ) - ( mO * tmp4 ) );
-    fp64 c0z  = ( ( ( mD * tmp3 ) + ( mC * tmp5 ) ) - ( mB * tmp1 ) );
-    fp64 c0w  = ( ( ( mH * tmp2 ) + ( mG * tmp4 ) ) - ( mF * tmp0 ) );
-    fp64 di   = ( 1.0 / ( ( ( ( mA * c0x ) + ( mE * c0y ) ) + ( mI * c0z ) ) + ( mM * c0w ) ) );
-    fp64 c1x  = mI * tmp1;
-    fp64 c1y  = mM * tmp0;
-    fp64 c1z  = mA * tmp1;
-    fp64 c1w  = mE * tmp0;
-    fp64 c2x  = mI * tmp5;
-    fp64 c2y  = mM * tmp4;
-    fp64 c2z  = mA * tmp5;
-    fp64 c2w  = mE * tmp4;
-    fp64 c3x  = mI * tmp3;
-    fp64 c3y  = mM * tmp2;
-    fp64 c3z  = mA * tmp3;
-    fp64 c3w  = mE * tmp2;
-    tmp0      = ( ( mI * mB ) - ( mA * mJ ) );
-    tmp1      = ( ( mM * mF ) - ( mE * mN ) );
-    tmp2      = ( ( mI * mD ) - ( mA * mL ) );
-    tmp3      = ( ( mM * mH ) - ( mE * mP ) );
-    tmp4      = ( ( mI * mC ) - ( mA * mK ) );
-    tmp5      = ( ( mM * mG ) - ( mE * mO ) );
-    c2x       = ( ( ( mL * tmp1 ) - ( mJ * tmp3 ) ) + c2x );
-    c2y       = ( ( ( mP * tmp0 ) - ( mN * tmp2 ) ) + c2y );
-    c2z       = ( ( ( mB * tmp3 ) - ( mD * tmp1 ) ) - c2z );
-    c2w       = ( ( ( mF * tmp2 ) - ( mH * tmp0 ) ) - c2w );
-    c3x       = ( ( ( mJ * tmp5 ) - ( mK * tmp1 ) ) + c3x );
-    c3y       = ( ( ( mN * tmp4 ) - ( mO * tmp0 ) ) + c3y );
-    c3z       = ( ( ( mC * tmp1 ) - ( mB * tmp5 ) ) - c3z );
-    c3w       = ( ( ( mG * tmp0 ) - ( mF * tmp4 ) ) - c3w );
-    c1x       = ( ( ( mK * tmp3 ) - ( mL * tmp5 ) ) - c1x );
-    c1y       = ( ( ( mO * tmp2 ) - ( mP * tmp4 ) ) - c1y );
-    c1z       = ( ( ( mD * tmp5 ) - ( mC * tmp3 ) ) + c1z );
-    c1w       = ( ( ( mH * tmp4 ) - ( mG * tmp2 ) ) + c1w );
+  // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
+  // Explained", 2019), the formula every level computes: with M = [ A B ; C D ] in 2x2 blocks,
+  // # = adjugate and |.| = determinant,
+  //   M^-1 = 1/|M| [ ( |D|A - B(D#C) )#   ( |B|C - D(A#B)# )# ]
+  //                [ ( |C|B - A(D#C)# )#  ( |A|D - C(A#B) )#  ]
+  // A 2x2 block X is [ x0 x1 ; x2 x3 ] and X# = [ x3 -x1 ; -x2 x0 ]. |M| is the expansion along
+  // row 0 with the adjugate's first column: the block formula |A||D| + |B||C| - tr( (A#B)(D#C) )
+  // rounds to exactly 0 far more often for nearly singular float matrices
+  // (explorations/mat4_inverse).
+  inline mat4 inverse( const mat4 &m ) {
     // clang-format off
-      return mat4(
-        c0x * di, c1x * di, c2x * di, c3x * di,
-        c0y * di, c1y * di, c2y * di, c3y * di,
-        c0z * di, c1z * di, c2z * di, c3z * di,
-        c0w * di, c1w * di, c2w * di, c3w * di
-      );
+    fp64 a0 = m._r[0].x, a1 = m._r[0].y, b0 = m._r[0].z, b1 = m._r[0].w;
+    fp64 a2 = m._r[1].x, a3 = m._r[1].y, b2 = m._r[1].z, b3 = m._r[1].w;
+    fp64 c0 = m._r[2].x, c1 = m._r[2].y, d0 = m._r[2].z, d1 = m._r[2].w;
+    fp64 c2 = m._r[3].x, c3 = m._r[3].y, d2 = m._r[3].z, d3 = m._r[3].w;
+    // clang-format on
+    fp64 det_a = a0 * a3 - a1 * a2;
+    fp64 det_b = b0 * b3 - b1 * b2;
+    fp64 det_c = c0 * c3 - c1 * c2;
+    fp64 det_d = d0 * d3 - d1 * d2;
+    // D#C and A#B
+    fp64 dc0 = d3 * c0 - d1 * c2;
+    fp64 dc1 = d3 * c1 - d1 * c3;
+    fp64 dc2 = d0 * c2 - d2 * c0;
+    fp64 dc3 = d0 * c3 - d2 * c1;
+    fp64 ab0 = a3 * b0 - a1 * b2;
+    fp64 ab1 = a3 * b1 - a1 * b3;
+    fp64 ab2 = a0 * b2 - a2 * b0;
+    fp64 ab3 = a0 * b3 - a2 * b1;
+    // X = |D|A - B(D#C), Y = |B|C - D(A#B)#, Z = |C|B - A(D#C)#, W = |A|D - C(A#B)
+    fp64 x0 = det_d * a0 - ( b0 * dc0 + b1 * dc2 );
+    fp64 x1 = det_d * a1 - ( b0 * dc1 + b1 * dc3 );
+    fp64 x2 = det_d * a2 - ( b2 * dc0 + b3 * dc2 );
+    fp64 x3 = det_d * a3 - ( b2 * dc1 + b3 * dc3 );
+    fp64 y0 = det_b * c0 - ( d0 * ab3 - d1 * ab2 );
+    fp64 y1 = det_b * c1 - ( d1 * ab0 - d0 * ab1 );
+    fp64 y2 = det_b * c2 - ( d2 * ab3 - d3 * ab2 );
+    fp64 y3 = det_b * c3 - ( d3 * ab0 - d2 * ab1 );
+    fp64 z0 = det_c * b0 - ( a0 * dc3 - a1 * dc2 );
+    fp64 z1 = det_c * b1 - ( a1 * dc0 - a0 * dc1 );
+    fp64 z2 = det_c * b2 - ( a2 * dc3 - a3 * dc2 );
+    fp64 z3 = det_c * b3 - ( a3 * dc0 - a2 * dc1 );
+    fp64 w0 = det_a * d0 - ( c0 * ab0 + c1 * ab2 );
+    fp64 w1 = det_a * d1 - ( c0 * ab1 + c1 * ab3 );
+    fp64 w2 = det_a * d2 - ( c2 * ab0 + c3 * ab2 );
+    fp64 w3 = det_a * d3 - ( c2 * ab1 + c3 * ab3 );
+    // |M| = row 0 . the adjugate's column 0, which is [ x3 -x2 z3 -z2 ]
+    fp64 r = 1.0 / ( ( a0 * x3 - a1 * x2 ) + ( b0 * z3 - b1 * z2 ) );
+    // clang-format off
+    return mat4(
+       x3 * r, -x1 * r,  y3 * r, -y1 * r,
+      -x2 * r,  x0 * r, -y2 * r,  y0 * r,
+       z3 * r, -z1 * r,  w3 * r, -w1 * r,
+      -z2 * r,  z0 * r, -w2 * r,  w0 * r
+    );
     // clang-format on
   }
 
