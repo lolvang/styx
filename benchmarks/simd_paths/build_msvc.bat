@@ -4,7 +4,8 @@ rem Run from a Developer Command Prompt (cl on PATH), from any folder:
 rem   benchmarks\simd_paths\build_msvc.bat [LIB_ARCH [SCALAR_ARCH]] [FAST_TRIG]
 rem LIB_ARCH is the instruction set the SIMD paths' builds may use, SCALAR_ARCH the one for the
 rem scalar build: SSE2 (no -arch switch), AVX, AVX2 or AVX512; both default to AVX2. MSVC compiles
-rem every path for any -arch. Three builds cover all six paths. Output goes to build\bench\simd_paths.
+rem every path for any -arch. Three builds cover all six paths. Output goes to build\bench\simd_paths,
+rem with an asm listing per build (bench-<paths>.asm; search it for the BENCH source line).
 setlocal
 set here=%~dp0
 set root=%here%..\..
@@ -48,7 +49,7 @@ echo unknown arch %1: use SSE2, AVX, AVX2 or AVX512
 exit /b 1
 
 :bench
-cl %flags% %~3 -DVECMATH_%1 -DVECMATH_%2 "%here%simd_paths.cpp" -Fe:bench-%1-%2.exe -Fo:bench-%1-%2.obj || exit /b 1
+cl %flags% %~3 -DVECMATH_%1 -DVECMATH_%2 "%here%simd_paths.cpp" -Fe:bench-%1-%2.exe -Fo:bench-%1-%2.obj -FAs -Fabench-%1-%2.asm || exit /b 1
 "%out%\bench-%1-%2.exe" > "%out%\%1-%2.txt" || exit /b 1
 exit /b 0
 

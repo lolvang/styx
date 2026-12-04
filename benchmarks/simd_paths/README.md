@@ -63,6 +63,22 @@ benchmarks\simd_paths\build_msvc.bat AVX2 AVX512 FAST_TRIG
 The MSVC script writes its programs and the raw results (`SSE4-AVX2.txt` and so on) to
 `build\bench\simd_paths`. A run takes about 10 seconds.
 
+## Reading the asm
+
+The MSVC script also writes an asm listing per build (`bench-SSE4-AVX2.asm` and so on), with the
+source lines as comments. To find an operation, search it for its `BENCH(` line, e.g.
+`BENCH( "mat4 inverse"`. The listings add about 3% to the build time.
+
+With clang, every timed loop ends with a `# bench: <batch|single> <operation>` comment. Compile one
+path combination to asm and search for it:
+
+```sh
+zig c++ -std=c++17 -O3 -march=x86_64_v3 -DNDEBUG -DVECMATH_SSE4 -DVECMATH_AVX2 -S -masm=intel benchmarks/simd_paths/simd_paths.cpp -o bench.s
+```
+
+The loop is the last backward jump above the comment. Each operation name appears twice, once for
+float and once for double.
+
 The two compilers give very different results: clang vectorises scalar code much more than MSVC.
 Check both before deciding that a SIMD version isn't worth it. Close the heavier programs while
 it runs; the time is the fastest of 15 runs, which removes most of the noise.
