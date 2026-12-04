@@ -385,4 +385,14 @@ pub fn build(b: *std.Build) void {
     mat4f_avx_align.has_side_effects = true;
     mat4f_avx_align_step.dependOn(&mat4f_avx_align.step);
   }
+  // zig build mat4-align: mat4 (double) a + b, a * b and transpose with the matrices at different
+  // offsets from a 64-byte boundary, at v4 and v3 (explorations/mat4_align/align.cpp).
+  const mat4_align_step = b.step("mat4-align", "mat4 (double) operations at different offsets from a 64-byte boundary in explorations/mat4_align");
+  for ([_]Level{ .v4, .v3 }) |l| {
+    if (cpuHasLevel(b.graph.host.result.cpu, l)) {
+      const mat4_align = b.addRunArtifact(addProgram(b, b.fmt("mat4-align-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/mat4_align/align.cpp", &.{levelMacro(l)}));
+      mat4_align.has_side_effects = true;
+      mat4_align_step.dependOn(&mat4_align.step);
+    }
+  }
 }

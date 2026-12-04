@@ -735,7 +735,10 @@ namespace styx {
 
 namespace styx {
 
-  struct mat4 {
+  // 64-byte aligned on every level, so each pair of rows fills one cache line: MSVC merges row
+  // operations into 64-byte ones at v4, which cost twice as much on matrices 32 bytes off
+  // (explorations/mat4_align).
+  struct alignas( 64 ) mat4 {
     vec_union _r[4];
 
     mat4() {}
