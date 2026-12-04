@@ -174,8 +174,8 @@ namespace styx {
     }
 
     TEST_CASE( "mat4 inverse exact" ) {
-      // Scale + translation and permutation matrices have exactly representable inverses; every
-      // path must return them bit for bit.
+      // Scale + translation and permutation matrices have exactly representable determinants and
+      // inverses; every path must return them bit for bit.
       // clang-format off
       mat4 S(
         2, 0, 0,   3,
@@ -196,6 +196,8 @@ namespace styx {
         0, 0, 1, 0
       );
       // clang-format on
+      CHECK( determinant( S ) == 4 );
+      CHECK( determinant( P ) == -1 );
       CHECK( inverse( S ) == S_inv );
       CHECK( inverse( P ) == transpose( P ) );
       CHECK( S * inverse( S ) == mat4( 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ) );

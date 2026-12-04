@@ -12,6 +12,7 @@ says what was tried, how to run it and what it showed.
 |---|---|---|---|
 | [`sincos/`](sincos/README.md) | sin/cos variants for `sin_cos`: speed and accuracy | `zig build sincos-bench`, `zig build sincos-accuracy` | `explorations\sincos\build_msvc.bat` |
 | [`mat4_inverse/`](mat4_inverse/README.md) | mat4 `inverse` methods: accuracy of the old SIMD version, the scalar formula and the 2x2 block method | `zig build mat4-inverse-accuracy` | `explorations\mat4_inverse\build_msvc.bat` |
+| [`mat4_determinant/`](mat4_determinant/README.md) | mat4 `determinant` methods: accuracy of the old SIMD version, the scalar formula and the two-row Laplace expansion | `zig build mat4-determinant-accuracy` | `explorations\mat4_determinant\build_msvc.bat` |
 
 Run the MSVC scripts from a Developer Command Prompt (x64); they write to `build\<folder>`.
 

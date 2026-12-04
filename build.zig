@@ -242,4 +242,9 @@ pub fn build(b: *std.Build) void {
   const inverse_accuracy = b.addRunArtifact(addProgram(b, "mat4-inverse-accuracy", target, "explorations/mat4_inverse/accuracy.cpp", &.{}));
   inverse_accuracy.has_side_effects = true;
   b.step("mat4-inverse-accuracy", "Accuracy of the mat4 inverse variants in explorations/mat4_inverse").dependOn(&inverse_accuracy.step);
+
+  // zig build mat4-determinant-accuracy: accuracy of the mat4 determinant variants (explorations/mat4_determinant).
+  const determinant_accuracy = b.addRunArtifact(addProgram(b, "mat4-determinant-accuracy", target, "explorations/mat4_determinant/accuracy.cpp", &.{}));
+  determinant_accuracy.has_side_effects = true;
+  b.step("mat4-determinant-accuracy", "Accuracy of the mat4 determinant variants in explorations/mat4_determinant").dependOn(&determinant_accuracy.step);
 }

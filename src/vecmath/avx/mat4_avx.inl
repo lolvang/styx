@@ -294,26 +294,57 @@ namespace styx {
     return r;
   }
 
-  inline fp64 determinant( const mat4 &mat ) {
-    vec4    c3, co;
-    vec3    r0, r1, r2, r3, x01, x23;
-    __m256d inv_s;
-    fp64    v0, v1, v2, v3;
-    inv_s = _mm256_set_pd( 0.0, -0.0, 0.0, -0.0 );
-    c3    = vec4( mat._r[0].w, mat._r[1].w, mat._r[2].w, mat._r[3].w );
-    c3.s  = _mm256_xor_pd( c3.s, inv_s );
-    r0    = vec3( mat._r[0].s );
-    r1    = vec3( mat._r[1].s );
-    r2    = vec3( mat._r[2].s );
-    r3    = vec3( mat._r[3].s );
-    x01   = cross( r0, r1 );
-    x23   = cross( r2, r3 );
-    v0    = dot( r1, x23 );
-    v1    = dot( r0, x23 );
-    v2    = dot( r3, x01 );
-    v3    = dot( r2, x01 );
-    co    = vec4( v0, v1, v2, v3 );
-    return dot( c3, co );
+  // Laplace expansion along rows 0 and 1: with aij = the 2x2 minor of rows 0, 1 in columns i, j
+  // and bij the same for rows 2, 3,
+  //   |M| = a01 b23 - a02 b13 + a03 b12 + a12 b03 - a13 b02 + a23 b01.
+  // The six minors of each row pair take two shuffled products, no horizontal sums until the end.
+  // Accuracy measured against the scalar version: explorations/mat4_determinant.
+  // Lanes below: M's elements are mRC (row R, column C).
+  inline fp64 determinant( const mat4 &M ) {
+    __m256d r0 = M._r[0].s; // [ m00 m01 m02 m03 ]
+    __m256d r1 = M._r[1].s; // [ m10 m11 m12 m13 ]
+    __m256d r2 = M._r[2].s; // [ m20 m21 m22 m23 ]
+    __m256d r3 = M._r[3].s; // [ m30 m31 m32 m33 ]
+
+    // Minors of neighbouring columns: aij = m0i m1j - m0j m1i, bij = m2i m3j - m2j m3i, so
+    // a = [ a01 a12 a23 a30 ] and b = [ b01 b12 b23 b30 ]
+    // [ x1 x2 x3 x0 ]: swap the halves, then take x1 x3 from x and x2 x0 from the swap
+    __m256d r0_sw  = _mm256_permute2f128_pd( r0, r0, 0x01 ); // [ m02 m03 m00 m01 ]
+    __m256d r1_sw  = _mm256_permute2f128_pd( r1, r1, 0x01 ); // [ m12 m13 m10 m11 ]
+    __m256d r2_sw  = _mm256_permute2f128_pd( r2, r2, 0x01 ); // [ m22 m23 m20 m21 ]
+    __m256d r3_sw  = _mm256_permute2f128_pd( r3, r3, 0x01 ); // [ m32 m33 m30 m31 ]
+    __m256d r0_rot = _mm256_shuffle_pd( r0, r0_sw, 0x5 );    // [ m01 m02 m03 m00 ]
+    __m256d r1_rot = _mm256_shuffle_pd( r1, r1_sw, 0x5 );    // [ m11 m12 m13 m10 ]
+    __m256d r2_rot = _mm256_shuffle_pd( r2, r2_sw, 0x5 );    // [ m21 m22 m23 m20 ]
+    __m256d r3_rot = _mm256_shuffle_pd( r3, r3_sw, 0x5 );    // [ m31 m32 m33 m30 ]
+    __m256d a      = _mm256_sub_pd( _mm256_mul_pd( r0, r1_rot ), _mm256_mul_pd( r0_rot, r1 ) );
+    __m256d b      = _mm256_sub_pd( _mm256_mul_pd( r2, r3_rot ), _mm256_mul_pd( r2_rot, r3 ) );
+
+    // Minors of columns 0, 2 and 1, 3 of both row pairs at once: c = [ a02 a13 b02 b13 ]
+    __m256d r02_lo = _mm256_permute2f128_pd( r0, r2, 0x20 ); // [ m00 m01 m20 m21 ]
+    __m256d r02_hi = _mm256_permute2f128_pd( r0, r2, 0x31 ); // [ m02 m03 m22 m23 ]
+    __m256d r13_lo = _mm256_permute2f128_pd( r1, r3, 0x20 ); // [ m10 m11 m30 m31 ]
+    __m256d r13_hi = _mm256_permute2f128_pd( r1, r3, 0x31 ); // [ m12 m13 m32 m33 ]
+    __m256d c_lr   = _mm256_mul_pd( r02_lo, r13_hi );
+    __m256d c      = _mm256_sub_pd( c_lr, _mm256_mul_pd( r02_hi, r13_lo ) );
+
+    // The six products; a30 = -a03 and b30 = -b03
+    __m256d signs = _mm256_setr_pd( 0.0, -0.0, 0.0, -0.0 );
+    __m256d b_rot = _mm256_permute2f128_pd( b, b, 0x01 ); // [ b23 b30 b01 b12 ]
+    __m256d b_neg = _mm256_xor_pd( b_rot, signs );        // [ b23 b03 b01 -b12 ]
+    __m256d p     = _mm256_mul_pd( a, b_neg );            // [ a01b23 a12b03 a23b01 a03b12 ]
+    __m256d c_sw  = _mm256_permute2f128_pd( c, c, 0x01 ); // [ b02 b13 a02 a13 ]
+    __m256d c_rev = _mm256_permute_pd( c_sw, 0x5 );       // [ b13 b02 a13 a02 ]
+    __m256d cc    = _mm256_mul_pd( c, c_rev );            // [ a02b13 a13b02 b02a13 b13a02 ]
+    __m256d q     = _mm256_blend_pd( cc, _mm256_setzero_pd(), 0xC ); // [ a02b13 a13b02 0 0 ]
+
+    // |M| = the sum of p - q
+    __m256d s     = _mm256_sub_pd( p, q );          // [ s0 s1 s2 s3 ]
+    __m128d s_lo  = _mm256_castpd256_pd128( s );    // [ s0 s1 ]
+    __m128d s_hi  = _mm256_extractf128_pd( s, 1 );  // [ s2 s3 ]
+    __m128d t     = _mm_add_pd( s_lo, s_hi );       // [ s02 s13 ]
+    __m128d t_odd = _mm_unpackhi_pd( t, t );        // [ s13 s13 ]
+    return _mm_cvtsd_f64( _mm_add_sd( t, t_odd ) ); // s02 + s13
   }
 
   namespace detail {
