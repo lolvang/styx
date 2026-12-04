@@ -16,6 +16,7 @@ says what was tried, how to run it and what it showed.
 | [`quat_rotate/`](quat_rotate/README.md) | quat `rotate` with lane rotations instead of broadcasts: bit for bit the scalar formula on every SIMD path | `zig build quat-rotate-exact` | `explorations\quat_rotate\build_msvc.bat` |
 | [`mat3_inverse/`](mat3_inverse/README.md) | mat3 `inverse` from row crosses in registers: bit for bit the scalar formula on every SIMD path | `zig build mat3-inverse-exact` | `explorations\mat3_inverse\build_msvc.bat` |
 | [`sse4_dot/`](sse4_dot/README.md) | sse4 `dot` / `len_sqr` with shuffles and adds instead of `_mm_dp_ps`: bit for bit the old results | `zig build sse4-dot-exact` | `explorations\sse4_dot\build_msvc.bat` |
+| [`fast_norm/`](fast_norm/README.md) | float `norm` with rsqrt and a Newton step instead of sqrt and division (`VECMATH_FAST_NORM`): accuracy, speed, the divider's limits | `zig build fast-norm-accuracy` (and `-variants`, `-soft-sqrt`, `-divider`) | `explorations\fast_norm\build_msvc.bat` |
 
 Run the MSVC scripts from a Developer Command Prompt (x64); they write to `build\<folder>`.
 

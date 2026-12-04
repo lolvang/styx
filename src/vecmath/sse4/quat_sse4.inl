@@ -154,8 +154,19 @@ namespace styx {
   }
   inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
   inline quatf norm( const quatf &a ) {
-    __m128 tmp = _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) );
-    return quatf( _mm_div_ps( a.s, tmp ) );
+#if defined( VECMATH_FAST_NORM )
+    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+    if( fast_norm_ok( s ) ) {
+      __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
+      return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+    __m128 b = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ s s s s ]
+    return quatf( _mm_div_ps( a.s, _mm_sqrt_ps( b ) ) );
+#else
+    return quatf( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
+#endif
   }
   inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {
     return quatf( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );

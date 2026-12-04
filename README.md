@@ -18,7 +18,7 @@ All types live in namespace `styx`.
   `dot`, `cross` (vec3), `len`, `len_sqr`, `norm`, `clamp`, `emin`, `emax`, `sgn`.
 - **Quaternions:** `identity`, `rotation( axis, radians )`, `rotation_x/y/z`, `conj`,
   `rotate( vec3, quat )`, plus `dot`, `len`, `len_sqr`, `norm`, `close`, `clamp`, `emin`, `emax`,
-  `sgn`.
+  `sgn`. The float `norm` has an opt-in fast mode; see [Fast norm](#fast-norm).
 - **Matrices:** `identity`, element-wise `+` / `-`, matrix and matrix-vector multiplication,
   `transpose`, `determinant`, `inverse`, `per_elem_mul`.
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
@@ -86,11 +86,32 @@ The default only uses SSE2, so it works on every path. Angles beyond ±1e9 (and 
 to `std::sin` / `std::cos`. The speed difference is a few nanoseconds per call (e.g. float: about
 6 ns vs 5 ns with clang), so the default suits most geometry and game code.
 
+## Fast norm
+
+The float `norm` divides by a square root, which is limited by the CPU's divider. Defining
+`VECMATH_FAST_NORM` makes the sse4 and sse2 paths multiply by an approximate `1 / sqrt` instead
+(`rsqrt` and one Newton step):
+
+| | Default (exact) | `VECMATH_FAST_NORM` |
+|---|---|---|
+| float `norm` (sse4, sse2) | `a / sqrt( s )`: up to 1.5 ulp, as the scalar code | up to 3.6 ulp, mean 0.45; length within 2 float epsilons of 1 |
+| speed (Zen 5) | 1.3-1.4 ns | 0.85-1.1 ns |
+| zero, denormal, inf, NaN | | the exact code, same results |
+| same on every CPU | yes | no: `rsqrt` differs between Intel and AMD |
+
+```cpp
+#define VECMATH_FAST_NORM   // optional: faster float norm, slightly less accurate
+#include "styx.h"
+```
+
+`len`, the float path and the double types are not affected. The measurements are in
+[explorations/fast_norm](explorations/fast_norm/README.md).
+
 ## Building and running the tests
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
 built from `test/tests.cpp`, which includes `single_headers/styx.h`. The test program prints which
-SIMD paths and trig mode it was built with, then runs every test. Two slower trig accuracy sweeps
+SIMD paths, trig and norm modes it was built with, then runs every test. Two slower trig accuracy sweeps
 (10× the angles of the quick ones) are hidden; run them with `tests.exe "[trig]"`. The tests default to `SSE4` + `AVX2`. Both
 build setups compile as C++17.
 
@@ -111,8 +132,9 @@ build_debug.bat SSE2 DOUBLE
 build_release.bat FLOAT AVX
 ```
 
-Float path: `SSE4`, `SSE2` or `FLOAT`. Double path: `AVX2`, `AVX` or `DOUBLE`. Add `FAST_TRIG` as a
-third argument to build with `VECMATH_FAST_TRIG` (e.g. `build_release.bat SSE4 AVX2 FAST_TRIG`).
+Float path: `SSE4`, `SSE2` or `FLOAT`. Double path: `AVX2`, `AVX` or `DOUBLE`. Add `FAST_TRIG`
+and/or `FAST_NORM` after them to build with `VECMATH_FAST_TRIG` / `VECMATH_FAST_NORM` (e.g.
+`build_release.bat SSE4 AVX2 FAST_TRIG FAST_NORM`).
 
 ### Zig (clang)
 
@@ -128,7 +150,8 @@ zig build                             # build and install zig-out/bin/test(.exe)
 ```
 
 - `-Dfloat`: `sse4` (default), `sse2` or `float`. `-Ddouble`: `avx2` (default), `avx` or
-  `double`. `-Dfast-trig` builds with `VECMATH_FAST_TRIG`; it works with every step.
+  `double`. `-Dfast-trig` builds with `VECMATH_FAST_TRIG`, `-Dfast-norm` with
+  `VECMATH_FAST_NORM`; they work with every step.
 - The CPU target decides which instructions are allowed; the default is the machine you build on
   (override with `-Dcpu`, e.g. `-Dcpu=x86_64_v2`). `test-min-cpu` builds each combination for the
   oldest CPU its paths support (see the table above), which checks that no path uses instructions

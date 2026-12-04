@@ -63,6 +63,27 @@ namespace styx {
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
 #endif
 
+#if defined( VECMATH_FAST_NORM ) && ( defined( VECMATH_SSE4 ) || defined( VECMATH_SSE2 ) )
+  // VECMATH_FAST_NORM: the float norm multiplies by an approximate 1 / sqrt instead of taking a
+  // square root and dividing (see explorations/fast_norm). len keeps sqrt: it was no faster.
+
+  // True when lane 0 of s is a positive, normal, finite float: the range where fast_rsqrt is
+  // accurate. Zero, denormals, inf, NaN and negatives take the exact code.
+  inline bool fast_norm_ok( const __m128 &s ) {
+    uint32 bits = uint32( _mm_cvtsi128_si32( _mm_castps_si128( s ) ) );
+    return bits - 0x00800000u < 0x7f800000u - 0x00800000u;
+  }
+
+  // 1 / sqrt( s ) per lane: rsqrt (12 bits) and one Newton step, y ( 1.5 - 0.5 s y^2 ), about
+  // 22 bits. rsqrt differs between CPU vendors, so the result can too.
+  inline __m128 fast_rsqrt( const __m128 &s ) {
+    __m128 y   = _mm_rsqrt_ps( s );
+    __m128 hs  = _mm_mul_ps( s, _mm_set1_ps( 0.5f ) );
+    __m128 hsy = _mm_mul_ps( hs, _mm_mul_ps( y, y ) );
+    return _mm_mul_ps( y, _mm_sub_ps( _mm_set1_ps( 1.5f ), hsy ) );
+  }
+#endif
+
   inline fp32 reps( fp32 a ) {
     int e;
     (void)frexp( a, &e ); // only the exponent is needed
@@ -2362,8 +2383,19 @@ namespace styx {
   }
   inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
   inline quatf norm( const quatf &a ) {
-    __m128 tmp = _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) );
-    return quatf( _mm_div_ps( a.s, tmp ) );
+#if defined( VECMATH_FAST_NORM )
+    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+    if( fast_norm_ok( s ) ) {
+      __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
+      return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+    __m128 b = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ s s s s ]
+    return quatf( _mm_div_ps( a.s, _mm_sqrt_ps( b ) ) );
+#else
+    return quatf( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
+#endif
   }
   inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {
     return quatf( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
@@ -2567,7 +2599,13 @@ namespace styx {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    sums        = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) );   // __m128(sqrt(DCBA))
+#if defined( VECMATH_FAST_NORM )
+    if( fast_norm_ok( sums ) ) {
+      __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
+      return vec2f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+#endif
+    sums = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) ); // __m128(sqrt(DCBA))
     return vec2f( _mm_div_ps( a.s, sums ) );
   }
   inline vec2f clamp( const vec2f &a, const vec2f &min, const vec2f &max ) {
@@ -2734,8 +2772,19 @@ namespace styx {
   inline fp32 len_sqr( const vec3f &a ) { return dot( a, a ); }
 
   inline vec3f norm( const vec3f &a ) {
-    __m128 tmp = _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) );
-    return vec3f( _mm_div_ps( a.s, tmp ) );
+#if defined( VECMATH_FAST_NORM )
+    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+    if( fast_norm_ok( s ) ) {
+      __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
+      return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+    __m128 b = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ s s s s ]
+    return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( b ) ) );
+#else
+    return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
+#endif
   }
   inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {
     return vec3f( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
@@ -2877,8 +2926,19 @@ namespace styx {
   inline fp32 len_sqr( const vec4f &a ) { return dot( a, a ); }
 
   inline vec4f norm( const vec4f &a ) {
-    __m128 tmp = _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) );
-    return vec4f( _mm_div_ps( a.s, tmp ) );
+#if defined( VECMATH_FAST_NORM )
+    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+    if( fast_norm_ok( s ) ) {
+      __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
+      return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+    __m128 b = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ s s s s ]
+    return vec4f( _mm_div_ps( a.s, _mm_sqrt_ps( b ) ) );
+#else
+    return vec4f( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
+#endif
   }
   inline vec4f clamp( const vec4f &a, const vec4f &min, const vec4f &max ) {
     return vec4f( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
@@ -4003,7 +4063,13 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    sums        = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) );   // __m128(sqrt(DCBA))
+#if defined( VECMATH_FAST_NORM )
+    if( fast_norm_ok( sums ) ) {
+      __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
+      return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+#endif
+    sums = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) ); // __m128(sqrt(DCBA))
     return quatf( _mm_div_ps( a.s, sums ) );
   }
   inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {
@@ -4209,7 +4275,13 @@ namespace styx {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    sums        = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) );   // __m128(sqrt(DCBA))
+#if defined( VECMATH_FAST_NORM )
+    if( fast_norm_ok( sums ) ) {
+      __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
+      return vec2f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+#endif
+    sums = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) ); // __m128(sqrt(DCBA))
     return vec2f( _mm_div_ps( a.s, sums ) );
   }
   inline vec2f clamp( const vec2f &a, const vec2f &min, const vec2f &max ) {
@@ -4397,7 +4469,13 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    sums        = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) );   // __m128(sqrt(DCBA))
+#if defined( VECMATH_FAST_NORM )
+    if( fast_norm_ok( sums ) ) {
+      __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
+      return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+#endif
+    sums = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) ); // __m128(sqrt(DCBA))
     return vec3f( _mm_div_ps( a.s, sums ) );
   }
   inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {
@@ -4559,7 +4637,13 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    sums        = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) );   // __m128(sqrt(DCBA))
+#if defined( VECMATH_FAST_NORM )
+    if( fast_norm_ok( sums ) ) {
+      __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
+      return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+#endif
+    sums = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) ); // __m128(sqrt(DCBA))
     return vec4f( _mm_div_ps( a.s, sums ) );
   }
   inline vec4f clamp( const vec4f &a, const vec4f &min, const vec4f &max ) {

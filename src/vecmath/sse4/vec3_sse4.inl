@@ -146,8 +146,19 @@ namespace styx {
   inline fp32 len_sqr( const vec3f &a ) { return dot( a, a ); }
 
   inline vec3f norm( const vec3f &a ) {
-    __m128 tmp = _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) );
-    return vec3f( _mm_div_ps( a.s, tmp ) );
+#if defined( VECMATH_FAST_NORM )
+    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+    if( fast_norm_ok( s ) ) {
+      __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
+      return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+    __m128 b = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ s s s s ]
+    return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( b ) ) );
+#else
+    return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
+#endif
   }
   inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {
     return vec3f( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );

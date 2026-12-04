@@ -40,6 +40,7 @@ zig build bench-simd-paths                  # everything for this machine's CPU,
 zig build bench-simd-paths -Dbench-cpu=x86_64_v2   # SIMD paths and scalar code for x86-64-v2
 zig build bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # SIMD paths native, scalar AVX-512
 zig build bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
+zig build bench-simd-paths -Dfast-norm      # with VECMATH_FAST_NORM
 ```
 
 `-Dbench-cpu` is the CPU for the SIMD paths' builds, `-Dbench-scalar-cpu` the one for the scalar
@@ -58,6 +59,7 @@ for any of them.
 benchmarks\simd_paths\build_msvc.bat
 benchmarks\simd_paths\build_msvc.bat SSE2 SSE2
 benchmarks\simd_paths\build_msvc.bat AVX2 AVX512 FAST_TRIG
+benchmarks\simd_paths\build_msvc.bat SSE2 SSE2 FAST_NORM
 ```
 
 The MSVC script writes its programs and the raw results (`SSE4-AVX2.txt` and so on) to

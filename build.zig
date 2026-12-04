@@ -68,6 +68,7 @@ fn addTests(
   fs: FloatSimd,
   ds: DoubleSimd,
   fast_trig: bool,
+  fast_norm: bool,
 ) *std.Build.Step.Compile {
   const module = b.createModule(.{
     .target = target,
@@ -77,6 +78,7 @@ fn addTests(
   module.addCMacro(floatMacro(fs), "1");
   module.addCMacro(doubleMacro(ds), "1");
   if (fast_trig) module.addCMacro("VECMATH_FAST_TRIG", "1");
+  if (fast_norm) module.addCMacro("VECMATH_FAST_NORM", "1");
   module.addCSourceFile(.{
     .file = b.path("test/tests.cpp"),
     .flags = &cflags
@@ -137,10 +139,11 @@ pub fn build(b: *std.Build) void {
   const float_simd = b.option(FloatSimd, "float", "SIMD path for the float types (default sse4)") orelse .sse4;
   const double_simd = b.option(DoubleSimd, "double", "SIMD path for the double types (default avx2)") orelse .avx2;
   const fast_trig = b.option(bool, "fast-trig", "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality (default false)") orelse false;
+  const fast_norm = b.option(bool, "fast-norm", "Fast float norm / len (VECMATH_FAST_NORM) instead of exact (default false)") orelse false;
 
   // zig build / zig build test: one configuration, chosen by -Dfloat / -Ddouble (and -Dfast-trig,
-  // which applies to every step).
-  const cpp_binary = addTests(b, "test", target, optimize, float_simd, double_simd, fast_trig);
+  // -Dfast-norm, which apply to every step).
+  const cpp_binary = addTests(b, "test", target, optimize, float_simd, double_simd, fast_trig, fast_norm);
   b.installArtifact(cpp_binary);
 
   const run_tests = b.addRunArtifact(cpp_binary);
@@ -154,11 +157,11 @@ pub fn build(b: *std.Build) void {
   for ([_]FloatSimd{ .sse4, .sse2, .float }) |fs| {
     for ([_]DoubleSimd{ .avx2, .avx, .double }) |ds| {
       const name = b.fmt("test-{s}-{s}", .{ @tagName(fs), @tagName(ds) });
-      test_all.dependOn(&b.addRunArtifact(addTests(b, name, target, optimize, fs, ds, fast_trig)).step);
+      test_all.dependOn(&b.addRunArtifact(addTests(b, name, target, optimize, fs, ds, fast_trig, fast_norm)).step);
 
       const level = @max(floatLevel(fs), doubleLevel(ds));
       const min_name = b.fmt("test-min-{s}-{s}", .{ @tagName(fs), @tagName(ds) });
-      const min_exe = addTests(b, min_name, minCpuTarget(b, target, level), optimize, fs, ds, fast_trig);
+      const min_exe = addTests(b, min_name, minCpuTarget(b, target, level), optimize, fs, ds, fast_trig, fast_norm);
       test_min_cpu.dependOn(&b.addRunArtifact(min_exe).step);
     }
   }
@@ -216,6 +219,7 @@ pub fn build(b: *std.Build) void {
     macros.append(b.allocator, floatMacro(c.fs)) catch @panic("OOM");
     macros.append(b.allocator, doubleMacro(c.ds)) catch @panic("OOM");
     if (fast_trig) macros.append(b.allocator, "VECMATH_FAST_TRIG") catch @panic("OOM");
+    if (fast_norm) macros.append(b.allocator, "VECMATH_FAST_NORM") catch @panic("OOM");
     const name = b.fmt("bench-{s}-{s}", .{ @tagName(c.fs), @tagName(c.ds) });
     const exe = addProgram(b, b.fmt("{s}-{d}", .{ name, i }), c.target, "benchmarks/simd_paths/simd_paths.cpp", macros.items);
     const run = b.addRunArtifact(exe);
@@ -273,4 +277,27 @@ pub fn build(b: *std.Build) void {
   const dot_exact = b.addRunArtifact(addProgram(b, "sse4-dot-exact", target, "explorations/sse4_dot/exact.cpp", &.{ "VECMATH_SSE4", "VECMATH_DOUBLE" }));
   dot_exact.has_side_effects = true;
   b.step("sse4-dot-exact", "sse4 dot / len_sqr against _mm_dp_ps in explorations/sse4_dot").dependOn(&dot_exact.step);
+
+  // zig build fast-norm-accuracy: VECMATH_FAST_NORM's norm against the exact one on the sse4 and
+  // sse2 paths. fast-norm-variants, fast-norm-soft-sqrt, fast-norm-divider: the measurements
+  // behind it, built for x86_64_v3 (they use AVX2 and FMA). All in explorations/fast_norm.
+  const fast_norm_step = b.step("fast-norm-accuracy", "VECMATH_FAST_NORM norm against the exact one in explorations/fast_norm");
+  const fast_norm_v2 = b.addRunArtifact(addProgram(b, "fast-norm-accuracy-sse4", target, "explorations/fast_norm/accuracy.cpp", &.{ "VECMATH_SSE4", "VECMATH_DOUBLE", "VECMATH_FAST_NORM" }));
+  fast_norm_v2.has_side_effects = true;
+  fast_norm_step.dependOn(&fast_norm_v2.step);
+  const fast_norm_v1 = b.addRunArtifact(addProgram(b, "fast-norm-accuracy-sse2", target, "explorations/fast_norm/accuracy.cpp", &.{ "VECMATH_SSE2", "VECMATH_DOUBLE", "VECMATH_FAST_NORM" }));
+  fast_norm_v1.has_side_effects = true;
+  fast_norm_step.dependOn(&fast_norm_v1.step);
+  const v3_target = benchTarget(b, target, "x86_64_v3");
+  const fast_norm_programs = [_][2][]const u8{
+    .{ "fast-norm-variants", "Precision and speed of the norm variants in explorations/fast_norm" },
+    .{ "fast-norm-soft-sqrt", "Divider-free exact sqrt in explorations/fast_norm" },
+    .{ "fast-norm-divider", "Throughput and latency of sqrt, div and rsqrt in explorations/fast_norm" },
+  };
+  const fast_norm_sources = [_][]const u8{ "variants.cpp", "soft_sqrt.cpp", "divider.cpp" };
+  for (fast_norm_programs, fast_norm_sources) |p, src| {
+    const run = b.addRunArtifact(addProgram(b, p[0], v3_target, b.fmt("explorations/fast_norm/{s}", .{src}), &.{}));
+    run.has_side_effects = true;
+    b.step(p[0], p[1]).dependOn(&run.step);
+  }
 }

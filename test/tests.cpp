@@ -197,7 +197,13 @@ int __cdecl main( int argc, char* argv[] ) {
 #else
   const char* trig = "quality";
 #endif
-  printf( "SIMD paths: float=%s double=%s, trig=%s\n", VECMATH_FLOAT_SET, VECMATH_DOUBLE_SET, trig );
+#if defined( VECMATH_FAST_NORM )
+  const char* norm_mode = "fast";
+#else
+  const char* norm_mode = "exact";
+#endif
+  printf( "SIMD paths: float=%s double=%s, trig=%s, norm=%s\n", VECMATH_FLOAT_SET,
+          VECMATH_DOUBLE_SET, trig, norm_mode );
   if( check_compat() ) {
     styx::xor_shift::Rng64 rng( (uint64)time( NULL ) );
     using styx::timer::Timer;

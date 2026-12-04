@@ -1,7 +1,7 @@
 @echo off
 rem Benchmarks every SIMD path with MSVC (release) and prints the comparison; see simd_paths.cpp.
 rem Run from a Developer Command Prompt (cl on PATH), from any folder:
-rem   benchmarks\simd_paths\build_msvc.bat [LIB_ARCH [SCALAR_ARCH]] [FAST_TRIG]
+rem   benchmarks\simd_paths\build_msvc.bat [LIB_ARCH [SCALAR_ARCH]] [FAST_TRIG] [FAST_NORM]
 rem LIB_ARCH is the instruction set the SIMD paths' builds may use, SCALAR_ARCH the one for the
 rem scalar build: SSE2 (no -arch switch), AVX, AVX2 or AVX512; both default to AVX2. MSVC compiles
 rem every path for any -arch. Three builds cover all six paths. Output goes to build\bench\simd_paths,
@@ -17,6 +17,8 @@ set scalar_arch=
 if "%~1"=="" goto args_done
 if /i "%~1"=="FAST_TRIG" (
   set flags=%flags% -DVECMATH_FAST_TRIG
+) else if /i "%~1"=="FAST_NORM" (
+  set flags=%flags% -DVECMATH_FAST_NORM
 ) else if not defined lib_arch (
   set lib_arch=%~1
 ) else (

@@ -63,6 +63,27 @@ namespace styx {
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
 #endif
 
+#if defined( VECMATH_FAST_NORM ) && ( defined( VECMATH_SSE4 ) || defined( VECMATH_SSE2 ) )
+  // VECMATH_FAST_NORM: the float norm multiplies by an approximate 1 / sqrt instead of taking a
+  // square root and dividing (see explorations/fast_norm). len keeps sqrt: it was no faster.
+
+  // True when lane 0 of s is a positive, normal, finite float: the range where fast_rsqrt is
+  // accurate. Zero, denormals, inf, NaN and negatives take the exact code.
+  inline bool fast_norm_ok( const __m128 &s ) {
+    uint32 bits = uint32( _mm_cvtsi128_si32( _mm_castps_si128( s ) ) );
+    return bits - 0x00800000u < 0x7f800000u - 0x00800000u;
+  }
+
+  // 1 / sqrt( s ) per lane: rsqrt (12 bits) and one Newton step, y ( 1.5 - 0.5 s y^2 ), about
+  // 22 bits. rsqrt differs between CPU vendors, so the result can too.
+  inline __m128 fast_rsqrt( const __m128 &s ) {
+    __m128 y   = _mm_rsqrt_ps( s );
+    __m128 hs  = _mm_mul_ps( s, _mm_set1_ps( 0.5f ) );
+    __m128 hsy = _mm_mul_ps( hs, _mm_mul_ps( y, y ) );
+    return _mm_mul_ps( y, _mm_sub_ps( _mm_set1_ps( 1.5f ), hsy ) );
+  }
+#endif
+
   inline fp32 reps( fp32 a ) {
     int e;
     (void)frexp( a, &e ); // only the exponent is needed

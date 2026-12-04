@@ -167,7 +167,13 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    sums        = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) );   // __m128(sqrt(DCBA))
+#if defined( VECMATH_FAST_NORM )
+    if( fast_norm_ok( sums ) ) {
+      __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
+      return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
+    }
+#endif
+    sums = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) ); // __m128(sqrt(DCBA))
     return vec3f( _mm_div_ps( a.s, sums ) );
   }
   inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {
