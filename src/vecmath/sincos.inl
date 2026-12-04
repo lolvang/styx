@@ -9,7 +9,8 @@
 //                      correctly rounded.
 //   VECMATH_FAST_TRIG  Fastest version per compiler. MSVC: Intel SVML (_mm_sincos_ps/pd, up to
 //                      2 ulp for float, 4 ulp for double). Clang/gcc: double as above; float with a
-//                      float polynomial on a double-precision reduction (within 2 ulp).
+//                      float polynomial on a double-precision reduction (within 2 ulp). On with
+//                      VECMATH_FAST_SIMD too, unless defined as 0 (see vecmath.h).
 //
 // Method (Cephes, Stephen L. Moshier): |x| = j*pi/4 + r with j even and |r| <= pi/4; sin(r) and
 // cos(r) are short minimax polynomials and j selects which one is sin or cos and the signs.
@@ -122,7 +123,7 @@ namespace styx {
       return r;
     }
 
-#if defined( VECMATH_FAST_TRIG ) && !( defined( _MSC_VER ) && !defined( __clang__ ) )
+#if defined( VECMATH_FAST_TRIG_ON ) && !( defined( _MSC_VER ) && !defined( __clang__ ) )
     // Fast float (clang/gcc): reduction in double (two SSE2 halves), polynomial in float
     // (Cephes sinf.c). Within 2 ulp. |x| < MAX_ARG.
     inline sincos_res32 sincos_poly( fp32 angle ) {
@@ -181,7 +182,7 @@ namespace styx {
 
   } // namespace sincos_impl
 
-#if defined( VECMATH_FAST_TRIG ) && defined( _MSC_VER ) && !defined( __clang__ )
+#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ )
   // ---- fast, MSVC: Intel SVML ---------------------------------------------------------------
   inline sincos_res64 sin_cos( fp64 x ) {
     __m128d      cv;
@@ -211,7 +212,7 @@ namespace styx {
     return sincos_impl::sincos_poly( x );
   }
 
-#if defined( VECMATH_FAST_TRIG )
+#if defined( VECMATH_FAST_TRIG_ON )
   inline sincos_res32 sin_cos( fp32 x ) {
     if( !( std::fabs( x ) < fp32( sincos_impl::MAX_ARG ) ) ) {
       sincos_res32 r;

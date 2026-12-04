@@ -1,7 +1,9 @@
 @echo off
 rem Benchmarks every SIMD level against scalar code with MSVC (release) and prints the comparison;
 rem see simd_paths.cpp. Run from a Developer Command Prompt (cl on PATH), from any folder:
-rem   benchmarks\simd_paths\build_msvc.bat [LIB_ARCH [SCALAR_ARCH]] [FAST_TRIG] [FAST_NORM]
+rem   benchmarks\simd_paths\build_msvc.bat [LIB_ARCH [SCALAR_ARCH]] [FAST_TRIG] [FAST_NORM] [FAST_SIMD]
+rem     [NO_FAST_TRIG] [NO_FAST_NORM]   (FAST_SIMD turns on FAST_TRIG and FAST_NORM; NO_X defines
+rem     VECMATH_X=0, which keeps X off even with FAST_SIMD)
 rem Without an arch, each level is built with the -arch switch of the oldest CPU it runs on (v1
 rem and v2: none, avx: AVX, v3: AVX2, v4: AVX512), next to a scalar build with the same switch:
 rem the fair pair. LIB_ARCH builds every level with one switch instead, SCALAR_ARCH (default
@@ -22,6 +24,12 @@ if /i "%~1"=="FAST_TRIG" (
   set flags=%flags% -DVECMATH_FAST_TRIG
 ) else if /i "%~1"=="FAST_NORM" (
   set flags=%flags% -DVECMATH_FAST_NORM
+) else if /i "%~1"=="NO_FAST_TRIG" (
+  set flags=%flags% -DVECMATH_FAST_TRIG=0
+) else if /i "%~1"=="NO_FAST_NORM" (
+  set flags=%flags% -DVECMATH_FAST_NORM=0
+) else if /i "%~1"=="FAST_SIMD" (
+  set flags=%flags% -DVECMATH_FAST_SIMD
 ) else if not defined lib_arch (
   set lib_arch=%~1
 ) else (

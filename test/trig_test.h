@@ -7,7 +7,7 @@
 namespace styx {
   namespace trig_test {
 
-#if defined( VECMATH_FAST_TRIG )
+#if defined( VECMATH_FAST_TRIG_ON )
     // fast: SVML on MSVC (float up to 2 ulp, double up to 4), float polynomial on clang/gcc
     static const double FLOAT_ULP_TOL = 4, DOUBLE_ULP_TOL = 8;
 #else

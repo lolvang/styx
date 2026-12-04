@@ -59,8 +59,9 @@ fn addTests(
   target: std.Build.ResolvedTarget,
   optimize: std.builtin.OptimizeMode,
   level: Level,
-  fast_trig: bool,
-  fast_norm: bool,
+  fast_trig: ?bool,
+  fast_norm: ?bool,
+  fast_simd: bool,
 ) *std.Build.Step.Compile {
   const module = b.createModule(.{
     .target = target,
@@ -68,11 +69,14 @@ fn addTests(
     .link_libcpp = true
   });
   module.addCMacro(levelMacro(level), "1");
-  if (fast_trig) {
-    module.addCMacro("VECMATH_FAST_TRIG", "1");
+  if (fast_trig) |on| {
+    module.addCMacro("VECMATH_FAST_TRIG", if (on) "1" else "0");
   }
-  if (fast_norm) {
-    module.addCMacro("VECMATH_FAST_NORM", "1");
+  if (fast_norm) |on| {
+    module.addCMacro("VECMATH_FAST_NORM", if (on) "1" else "0");
+  }
+  if (fast_simd) {
+    module.addCMacro("VECMATH_FAST_SIMD", "1");
   }
   module.addCSourceFile(.{
     .file = b.path("test/tests.cpp"),
@@ -118,7 +122,12 @@ fn addProgram(
     .link_libcpp = true
   });
   for (macros) |m| {
-    module.addCMacro(m, "1");
+    // "NAME=VALUE" or "NAME" (value 1)
+    if (std.mem.indexOfScalar(u8, m, '=')) |i| {
+      module.addCMacro(m[0..i], m[i + 1 ..]);
+    } else {
+      module.addCMacro(m, "1");
+    }
   }
   module.addCSourceFile(.{
     .file = b.path(source),
@@ -154,12 +163,15 @@ pub fn build(b: *std.Build) void {
   const target = b.standardTargetOptions(.{});
   const optimize = b.standardOptimizeOption(.{});
   const level = b.option(Level, "level", "CPU level: scalar, v1, v2, avx, v3 or v4 (default v3)") orelse .v3;
-  const fast_trig = b.option(bool, "fast-trig", "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality (default false)") orelse false;
-  const fast_norm = b.option(bool, "fast-norm", "Fast float norm / len (VECMATH_FAST_NORM) instead of exact (default false)") orelse false;
+  const fast_trig = b.option(bool, "fast-trig", "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality (default: on with -Dfast-simd, else off)");
+  // fast_trig and fast_norm are null when not given: then -Dfast-simd decides. =false defines the
+  // macro as 0, which keeps quality trig / the exact norm even with -Dfast-simd.
+  const fast_norm = b.option(bool, "fast-norm", "Fast float norm (VECMATH_FAST_NORM) instead of exact (default: on with -Dfast-simd, else off)");
+  const fast_simd = b.option(bool, "fast-simd", "Fastest SIMD algorithm per operation, not bit-identical between levels (VECMATH_FAST_SIMD; default false)") orelse false;
 
   // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig,
-  // -Dfast-norm, which apply to every step).
-  const cpp_binary = addTests(b, "test", target, optimize, level, fast_trig, fast_norm);
+  // -Dfast-norm, -Dfast-simd, which apply to every step).
+  const cpp_binary = addTests(b, "test", target, optimize, level, fast_trig, fast_norm, fast_simd);
   b.installArtifact(cpp_binary);
 
   const run_tests = b.addRunArtifact(cpp_binary);
@@ -173,10 +185,10 @@ pub fn build(b: *std.Build) void {
   for (all_levels) |l| {
     if (cpuHasLevel(target.result.cpu, l)) {
       const name = b.fmt("test-{s}", .{@tagName(l)});
-      test_all.dependOn(&b.addRunArtifact(addTests(b, name, target, optimize, l, fast_trig, fast_norm)).step);
+      test_all.dependOn(&b.addRunArtifact(addTests(b, name, target, optimize, l, fast_trig, fast_norm, fast_simd)).step);
     }
     const min_name = b.fmt("test-min-{s}", .{@tagName(l)});
-    const min_exe = addTests(b, min_name, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_norm);
+    const min_exe = addTests(b, min_name, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_norm, fast_simd);
     test_min_cpu.dependOn(&b.addRunArtifact(min_exe).step);
   }
 
@@ -200,11 +212,14 @@ pub fn build(b: *std.Build) void {
   compare.has_side_effects = true;
   var skipped = std.ArrayList(u8).empty;
   var bench_macros = std.ArrayList([]const u8).empty;
-  if (fast_trig) {
-    bench_macros.append(b.allocator, "VECMATH_FAST_TRIG") catch @panic("OOM");
+  if (fast_trig) |on| {
+    bench_macros.append(b.allocator, if (on) "VECMATH_FAST_TRIG" else "VECMATH_FAST_TRIG=0") catch @panic("OOM");
   }
-  if (fast_norm) {
-    bench_macros.append(b.allocator, "VECMATH_FAST_NORM") catch @panic("OOM");
+  if (fast_norm) |on| {
+    bench_macros.append(b.allocator, if (on) "VECMATH_FAST_NORM" else "VECMATH_FAST_NORM=0") catch @panic("OOM");
+  }
+  if (fast_simd) {
+    bench_macros.append(b.allocator, "VECMATH_FAST_SIMD") catch @panic("OOM");
   }
   // One build and run per (level, CPU); a scalar build shared by several levels runs once.
   var outputs = std.StringHashMap(std.Build.LazyPath).init(b.allocator);

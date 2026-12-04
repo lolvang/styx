@@ -79,6 +79,36 @@
 #define VECMATH_HAS_SSE2
 #endif
 
+// Speed options. Each is on when defined empty or non-zero and off when defined as 0, so
+// -DVECMATH_FAST_NORM=0 turns fast norm off even with VECMATH_FAST_SIMD. The code tests the
+// _ON forms. ( 0 - X - 1 ) is 1 for an empty X and -1 for X = 0.
+//   VECMATH_FAST_SIMD: each operation may use its fastest SIMD algorithm, as long as it is as
+//     stable and about as precise, even when that changes the order of the computation. Results
+//     then differ between levels and from the scalar code in the last bits. Without it the SIMD
+//     code follows the scalar formulas bit for bit. The README lists the operations it changes.
+//     It turns on VECMATH_FAST_NORM and VECMATH_FAST_TRIG unless they are defined as 0.
+//   VECMATH_FAST_NORM: see fast_norm_ok below.
+//   VECMATH_FAST_TRIG: see sincos.inl.
+#if defined( VECMATH_FAST_SIMD )
+#if ( 0 - VECMATH_FAST_SIMD - 1 ) != -1
+#define VECMATH_FAST_SIMD_ON
+#endif
+#endif
+#if defined( VECMATH_FAST_NORM )
+#if ( 0 - VECMATH_FAST_NORM - 1 ) != -1
+#define VECMATH_FAST_NORM_ON
+#endif
+#elif defined( VECMATH_FAST_SIMD_ON )
+#define VECMATH_FAST_NORM_ON
+#endif
+#if defined( VECMATH_FAST_TRIG )
+#if ( 0 - VECMATH_FAST_TRIG - 1 ) != -1
+#define VECMATH_FAST_TRIG_ON
+#endif
+#elif defined( VECMATH_FAST_SIMD_ON )
+#define VECMATH_FAST_TRIG_ON
+#endif
+
 // clang and gcc compile an intrinsic only when the target CPU has its instructions. MSVC compiles
 // any intrinsic for any target, so a level above the /arch switch builds there.
 #if defined( __clang__ ) || defined( __GNUC__ )
@@ -130,7 +160,7 @@ namespace styx {
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
 #endif
 
-#if defined( VECMATH_FAST_NORM ) && defined( VECMATH_HAS_SSE2 )
+#if defined( VECMATH_FAST_NORM_ON ) && defined( VECMATH_HAS_SSE2 )
   // VECMATH_FAST_NORM: the float norm multiplies by an approximate 1 / sqrt instead of taking a
   // square root and dividing (see explorations/fast_norm). len keeps sqrt: it was no faster.
 

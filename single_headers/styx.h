@@ -79,6 +79,36 @@
 #define VECMATH_HAS_SSE2
 #endif
 
+// Speed options. Each is on when defined empty or non-zero and off when defined as 0, so
+// -DVECMATH_FAST_NORM=0 turns fast norm off even with VECMATH_FAST_SIMD. The code tests the
+// _ON forms. ( 0 - X - 1 ) is 1 for an empty X and -1 for X = 0.
+//   VECMATH_FAST_SIMD: each operation may use its fastest SIMD algorithm, as long as it is as
+//     stable and about as precise, even when that changes the order of the computation. Results
+//     then differ between levels and from the scalar code in the last bits. Without it the SIMD
+//     code follows the scalar formulas bit for bit. The README lists the operations it changes.
+//     It turns on VECMATH_FAST_NORM and VECMATH_FAST_TRIG unless they are defined as 0.
+//   VECMATH_FAST_NORM: see fast_norm_ok below.
+//   VECMATH_FAST_TRIG: see sincos.inl.
+#if defined( VECMATH_FAST_SIMD )
+#if ( 0 - VECMATH_FAST_SIMD - 1 ) != -1
+#define VECMATH_FAST_SIMD_ON
+#endif
+#endif
+#if defined( VECMATH_FAST_NORM )
+#if ( 0 - VECMATH_FAST_NORM - 1 ) != -1
+#define VECMATH_FAST_NORM_ON
+#endif
+#elif defined( VECMATH_FAST_SIMD_ON )
+#define VECMATH_FAST_NORM_ON
+#endif
+#if defined( VECMATH_FAST_TRIG )
+#if ( 0 - VECMATH_FAST_TRIG - 1 ) != -1
+#define VECMATH_FAST_TRIG_ON
+#endif
+#elif defined( VECMATH_FAST_SIMD_ON )
+#define VECMATH_FAST_TRIG_ON
+#endif
+
 // clang and gcc compile an intrinsic only when the target CPU has its instructions. MSVC compiles
 // any intrinsic for any target, so a level above the /arch switch builds there.
 #if defined( __clang__ ) || defined( __GNUC__ )
@@ -130,7 +160,7 @@ namespace styx {
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
 #endif
 
-#if defined( VECMATH_FAST_NORM ) && defined( VECMATH_HAS_SSE2 )
+#if defined( VECMATH_FAST_NORM_ON ) && defined( VECMATH_HAS_SSE2 )
   // VECMATH_FAST_NORM: the float norm multiplies by an approximate 1 / sqrt instead of taking a
   // square root and dividing (see explorations/fast_norm). len keeps sqrt: it was no faster.
 
@@ -307,7 +337,8 @@ namespace styx {
 //                      correctly rounded.
 //   VECMATH_FAST_TRIG  Fastest version per compiler. MSVC: Intel SVML (_mm_sincos_ps/pd, up to
 //                      2 ulp for float, 4 ulp for double). Clang/gcc: double as above; float with a
-//                      float polynomial on a double-precision reduction (within 2 ulp).
+//                      float polynomial on a double-precision reduction (within 2 ulp). On with
+//                      VECMATH_FAST_SIMD too, unless defined as 0 (see vecmath.h).
 //
 // Method (Cephes, Stephen L. Moshier): |x| = j*pi/4 + r with j even and |r| <= pi/4; sin(r) and
 // cos(r) are short minimax polynomials and j selects which one is sin or cos and the signs.
@@ -420,7 +451,7 @@ namespace styx {
       return r;
     }
 
-#if defined( VECMATH_FAST_TRIG ) && !( defined( _MSC_VER ) && !defined( __clang__ ) )
+#if defined( VECMATH_FAST_TRIG_ON ) && !( defined( _MSC_VER ) && !defined( __clang__ ) )
     // Fast float (clang/gcc): reduction in double (two SSE2 halves), polynomial in float
     // (Cephes sinf.c). Within 2 ulp. |x| < MAX_ARG.
     inline sincos_res32 sincos_poly( fp32 angle ) {
@@ -479,7 +510,7 @@ namespace styx {
 
   } // namespace sincos_impl
 
-#if defined( VECMATH_FAST_TRIG ) && defined( _MSC_VER ) && !defined( __clang__ )
+#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ )
   // ---- fast, MSVC: Intel SVML ---------------------------------------------------------------
   inline sincos_res64 sin_cos( fp64 x ) {
     __m128d      cv;
@@ -509,7 +540,7 @@ namespace styx {
     return sincos_impl::sincos_poly( x );
   }
 
-#if defined( VECMATH_FAST_TRIG )
+#if defined( VECMATH_FAST_TRIG_ON )
   inline sincos_res32 sin_cos( fp32 x ) {
     if( !( std::fabs( x ) < fp32( sincos_impl::MAX_ARG ) ) ) {
       sincos_res32 r;
@@ -3194,7 +3225,7 @@ namespace styx {
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( s ) ) {
       __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
       return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
@@ -3236,7 +3267,7 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( sums ) ) {
       __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
       return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
@@ -3459,7 +3490,7 @@ namespace styx {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( sums ) ) {
       __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
       return vec2f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
@@ -3643,7 +3674,7 @@ namespace styx {
   }
   inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
   inline vec3f norm( const vec3f &a ) {
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
@@ -3680,7 +3711,7 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( sums ) ) {
       __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
       return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
@@ -3833,7 +3864,7 @@ namespace styx {
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( s ) ) {
       __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
       return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
@@ -3874,7 +3905,7 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( sums ) ) {
       __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
       return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
@@ -8604,6 +8635,97 @@ namespace styx {
     return r;
   }
 
+#if defined( VECMATH_FAST_SIMD_ON )
+  // VECMATH_FAST_SIMD: the cofactor formulas (expansion along row 0 with shared 2x2 subfactors)
+  // paired in registers, faster at v1 and v2 than the block method the other levels use (inverse
+  // 5.7-6.0 against 6.6-6.8 ns, determinant 1.70 against 1.78-1.93), but with other bits in the
+  // last places. Same accuracy (explorations/mat4_avx_paired).
+  //
+  // The cofactor terms, two per register. With the rows [ a e | i m ], [ b f | j n ],
+  // [ c g | k o ], [ d h | l p ] (h[0] | h[1]):
+  //   [ t0 t1 ] = [ k o ][ d h ] - [ c g ][ l p ]
+  //   [ t2 t3 ] = [ b f ][ k o ] - [ j n ][ c g ]
+  //   [ t4 t5 ] = [ j n ][ d h ] - [ b f ][ l p ]
+  //   [ dx dy ] = ( [ j n ][ t1 t0 ] - [ l p ][ t3 t2 ] ) - [ k o ][ t5 t4 ]
+  //   [ dz dw ] = ( [ d h ][ t3 t2 ] + [ c g ][ t5 t4 ] ) - [ b f ][ t1 t0 ]
+  //   det       = ( ( a dx + e dy ) + i dz ) + m dw
+  struct mat4_cofactors {
+    __m128d t01_sw, t23_sw, t45_sw; // [ t1 t0 ], [ t3 t2 ], [ t5 t4 ]
+    __m128d dxy, dzw;               // [ dx dy ], [ dz dw ]
+  };
+  inline mat4_cofactors mat4_first_cofactors( const mat4 &m ) {
+    const __m128d &bf = m._r[1].h[0], &jn = m._r[1].h[1];
+    const __m128d &cg = m._r[2].h[0], &ko = m._r[2].h[1];
+    const __m128d &dh = m._r[3].h[0], &lp = m._r[3].h[1];
+    __m128d        t01 = _mm_sub_pd( _mm_mul_pd( ko, dh ), _mm_mul_pd( cg, lp ) );
+    __m128d        t23 = _mm_sub_pd( _mm_mul_pd( bf, ko ), _mm_mul_pd( jn, cg ) );
+    __m128d        t45 = _mm_sub_pd( _mm_mul_pd( jn, dh ), _mm_mul_pd( bf, lp ) );
+    mat4_cofactors c;
+    c.t01_sw = mat4_swap( t01 );
+    c.t23_sw = mat4_swap( t23 );
+    c.t45_sw = mat4_swap( t45 );
+    c.dxy    = _mm_sub_pd( _mm_mul_pd( jn, c.t01_sw ), _mm_mul_pd( lp, c.t23_sw ) );
+    c.dxy    = _mm_sub_pd( c.dxy, _mm_mul_pd( ko, c.t45_sw ) );
+    c.dzw    = _mm_add_pd( _mm_mul_pd( dh, c.t23_sw ), _mm_mul_pd( cg, c.t45_sw ) );
+    c.dzw    = _mm_sub_pd( c.dzw, _mm_mul_pd( bf, c.t01_sw ) );
+    return c;
+  }
+
+  inline fp64 determinant( const mat4 &m ) {
+    mat4_cofactors c = mat4_first_cofactors( m );
+    return _mm_cvtsd_f64(
+      sum4_sd( _mm_mul_pd( m._r[0].h[0], c.dxy ), _mm_mul_pd( m._r[0].h[1], c.dzw ) )
+    );
+  }
+
+  // The cofactors, two per register (names as in determinant; c0 = d):
+  //   [ c1x c1y ] = [ i m ][ t1 t0 ], [ c1z c1w ] = [ a e ][ t1 t0 ], c2 with [ t5 t4 ],
+  //   c3 with [ t3 t2 ]; then with
+  //   [ u0 u1 ] = [ i m ][ b f ] - [ a e ][ j n ]
+  //   [ u2 u3 ] = [ i m ][ d h ] - [ a e ][ l p ]
+  //   [ u4 u5 ] = [ i m ][ c g ] - [ a e ][ k o ]
+  //   c2xy = ( [ l p ][ u1 u0 ] - [ j n ][ u3 u2 ] ) + c2xy,
+  //   c2zw = ( [ b f ][ u3 u2 ] - [ d h ][ u1 u0 ] ) - c2zw, and so on for c3 and c1.
+  // Row k of the inverse is [ c0k c1k c2k c3k ] times 1 / det.
+  inline mat4 inverse( const mat4 &m ) {
+    const __m128d &ae = m._r[0].h[0], &im = m._r[0].h[1];
+    const __m128d &bf = m._r[1].h[0], &jn = m._r[1].h[1];
+    const __m128d &cg = m._r[2].h[0], &ko = m._r[2].h[1];
+    const __m128d &dh = m._r[3].h[0], &lp = m._r[3].h[1];
+    mat4_cofactors c = mat4_first_cofactors( m );
+    __m128d        d = sum4_sd( _mm_mul_pd( ae, c.dxy ), _mm_mul_pd( im, c.dzw ) );
+    d                = _mm_div_sd( _mm_set_sd( 1.0 ), d );
+    __m128d di       = _mm_unpacklo_pd( d, d ); // [ 1/det 1/det ]
+
+    __m128d u01_sw = mat4_swap( _mm_sub_pd( _mm_mul_pd( im, bf ), _mm_mul_pd( ae, jn ) ) );
+    __m128d u23_sw = mat4_swap( _mm_sub_pd( _mm_mul_pd( im, dh ), _mm_mul_pd( ae, lp ) ) );
+    __m128d u45_sw = mat4_swap( _mm_sub_pd( _mm_mul_pd( im, cg ), _mm_mul_pd( ae, ko ) ) );
+
+    __m128d c2xy = _mm_sub_pd( _mm_mul_pd( lp, u01_sw ), _mm_mul_pd( jn, u23_sw ) );
+    c2xy         = _mm_add_pd( c2xy, _mm_mul_pd( im, c.t45_sw ) );
+    __m128d c2zw = _mm_sub_pd( _mm_mul_pd( bf, u23_sw ), _mm_mul_pd( dh, u01_sw ) );
+    c2zw         = _mm_sub_pd( c2zw, _mm_mul_pd( ae, c.t45_sw ) );
+    __m128d c3xy = _mm_sub_pd( _mm_mul_pd( jn, u45_sw ), _mm_mul_pd( ko, u01_sw ) );
+    c3xy         = _mm_add_pd( c3xy, _mm_mul_pd( im, c.t23_sw ) );
+    __m128d c3zw = _mm_sub_pd( _mm_mul_pd( cg, u01_sw ), _mm_mul_pd( bf, u45_sw ) );
+    c3zw         = _mm_sub_pd( c3zw, _mm_mul_pd( ae, c.t23_sw ) );
+    __m128d c1xy = _mm_sub_pd( _mm_mul_pd( ko, u23_sw ), _mm_mul_pd( lp, u45_sw ) );
+    c1xy         = _mm_sub_pd( c1xy, _mm_mul_pd( im, c.t01_sw ) );
+    __m128d c1zw = _mm_sub_pd( _mm_mul_pd( dh, u45_sw ), _mm_mul_pd( cg, u23_sw ) );
+    c1zw         = _mm_add_pd( c1zw, _mm_mul_pd( ae, c.t01_sw ) );
+
+    mat4 r;
+    r._r[0].h[0] = _mm_mul_pd( _mm_unpacklo_pd( c.dxy, c1xy ), di ); // [ c0x c1x ]
+    r._r[0].h[1] = _mm_mul_pd( _mm_unpacklo_pd( c2xy, c3xy ), di );  // [ c2x c3x ]
+    r._r[1].h[0] = _mm_mul_pd( _mm_unpackhi_pd( c.dxy, c1xy ), di ); // [ c0y c1y ]
+    r._r[1].h[1] = _mm_mul_pd( _mm_unpackhi_pd( c2xy, c3xy ), di );  // [ c2y c3y ]
+    r._r[2].h[0] = _mm_mul_pd( _mm_unpacklo_pd( c.dzw, c1zw ), di ); // [ c0z c1z ]
+    r._r[2].h[1] = _mm_mul_pd( _mm_unpacklo_pd( c2zw, c3zw ), di );  // [ c2z c3z ]
+    r._r[3].h[0] = _mm_mul_pd( _mm_unpackhi_pd( c.dzw, c1zw ), di ); // [ c0w c1w ]
+    r._r[3].h[1] = _mm_mul_pd( _mm_unpackhi_pd( c2zw, c3zw ), di );  // [ c2w c3w ]
+    return r;
+  }
+#else
   // Laplace expansion along rows 0 and 1, as the scalar version: with aij the 2x2 minor of rows
   // 0, 1 in columns i, j and bij the same for rows 2, 3,
   //   |M| = ( ( a01 b23 - a02 b13 ) + a23 b01 ) + ( ( a12 b03 - a13 b02 ) + a03 b12 ).
@@ -8716,6 +8838,7 @@ namespace styx {
     o._r[3].h[1] = _mm_mul_pd( _mm_unpackhi_pd( xw2, xw0 ), rb ); // [ -w2 w0 ]
     return o;
   }
+#endif // VECMATH_FAST_SIMD
 
   inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
     mat4 r;

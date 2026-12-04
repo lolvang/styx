@@ -112,6 +112,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./vecmath/mat2f_test.h"
 #include "./vecmath/mat3_test.h"
 #include "./vecmath/mat3f_test.h"
+#include "./vecmath/mat4_reference_test.h"
 #include "./vecmath/mat4_test.h"
 #include "./vecmath/mat4f_test.h"
 #include "./vecmath/quat_test.h"
@@ -163,15 +164,20 @@ bool check_compat() {
 
 
 int __cdecl main( int argc, char* argv[] ) {
-#if defined( VECMATH_FAST_TRIG )
+#if defined( VECMATH_FAST_TRIG_ON )
   const char* trig = "fast";
 #else
   const char* trig = "quality";
 #endif
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
   const char* norm_mode = "fast";
 #else
   const char* norm_mode = "exact";
+#endif
+#if defined( VECMATH_FAST_SIMD_ON )
+  const char* simd_mode = "fast";
+#else
+  const char* simd_mode = "exact";
 #endif
 #if defined( VECMATH_V4 )
   const char* level = "v4";
@@ -201,8 +207,8 @@ int __cdecl main( int argc, char* argv[] ) {
   const char* double_code = "double";
 #endif
   printf(
-    "CPU level: %s (float types: %s, double types: %s), trig=%s, norm=%s\n", level, float_code,
-    double_code, trig, norm_mode
+    "CPU level: %s (float types: %s, double types: %s), trig=%s, norm=%s, simd=%s\n", level,
+    float_code, double_code, trig, norm_mode, simd_mode
   );
   if( check_compat() ) {
     styx::xor_shift::Rng64 rng( (uint64)time( NULL ) );

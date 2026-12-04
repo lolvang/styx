@@ -49,6 +49,7 @@ zig build bench-simd-paths -Dbench-cpu=native     # every level and the scalar c
 zig build bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # every level against scalar AVX-512
 zig build bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
 zig build bench-simd-paths -Dfast-norm      # with VECMATH_FAST_NORM
+zig build bench-simd-paths -Dfast-simd      # with VECMATH_FAST_SIMD (and fast trig and norm)
 ```
 
 `-Dbench-cpu` is the CPU for every level's build (default: each level's oldest CPU),
@@ -70,6 +71,7 @@ benchmarks\simd_paths\build_msvc.bat
 benchmarks\simd_paths\build_msvc.bat FAST_TRIG
 benchmarks\simd_paths\build_msvc.bat AVX2 AVX512
 benchmarks\simd_paths\build_msvc.bat SSE2 SSE2 FAST_NORM
+benchmarks\simd_paths\build_msvc.bat FAST_SIMD NO_FAST_NORM
 ```
 
 The MSVC script writes its programs and the raw results (`V3-AVX2.txt`, `SCALAR-AVX2.txt` and so

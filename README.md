@@ -23,7 +23,7 @@ All types live in namespace `styx`.
   `transpose`, `determinant`, `inverse`, `per_elem_mul`.
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
   `sincos_res32` with `.sin` and `.cos`; see
-  [Trigonometry](#trigonometry-quality-or-speed).
+  [Fast trigonometry](#fast-trigonometry).
 - **Geometry** (`styx::geometric`): `barycentric`, `line_triangle_test`, `maxsupport`.
 - **Utilities:** xorshift random generators (`styx::xor_shift::Rng32`, `Rng64`), a timer
   (`styx::timer::Timer`) and runtime CPU feature detection (`cpuinfo`).
@@ -66,10 +66,54 @@ MSVC and clang; for example `VECMATH_V2` compiles to code without any AVX instru
 clang/gcc, compile with a target that has the level's instructions (e.g. `-march=x86-64-v3` for
 `V3`); a level the target lacks is a compile error. MSVC accepts the intrinsics without `/arch`.
 
-## Trigonometry: quality or speed
+## Speed or exact results
+
+By default styx picks accuracy and reproducibility: every level computes each operation with the
+scalar code's formulas, in the same order, so every level gives the same bits. (The exception for
+now: on a target with FMA the compiler may fuse the scalar code's multiply-adds.) Three defines
+trade some of that for speed. Each is on when defined empty or non-zero and off when defined as 0.
+
+| Define | Turns on | Changes |
+|---|---|---|
+| `VECMATH_FAST_SIMD` | itself, `VECMATH_FAST_TRIG` and `VECMATH_FAST_NORM` (each unless defined as 0) | the fastest SIMD algorithm per operation |
+| `VECMATH_FAST_TRIG` | itself | `sin_cos` and the quaternion rotations |
+| `VECMATH_FAST_NORM` | itself | the float `norm` |
+
+```cpp
+#define VECMATH_FAST_SIMD      // optional: fastest code everywhere
+#define VECMATH_FAST_NORM 0    // optional: but keep the exact norm
+#include "styx.h"
+```
+
+### Fast SIMD
+
+Some operations have a faster SIMD algorithm that is as stable and about as precise but rounds in
+another order. `VECMATH_FAST_SIMD` lets them use it, so results differ in the last bits between
+levels and from the scalar code. It also turns on fast trigonometry and the fast norm (below),
+unless they are defined as 0. Every operation it changes:
+
+| Operation | Levels | Default | With `VECMATH_FAST_SIMD` | Precision | Time (ns) |
+|---|---|---|---|---|---|
+| mat4 `determinant` | v1, v2 | two-row Laplace expansion | expansion along row 0 with shared 2x2 subfactors, two terms per register | the same | 1.78-1.93 → 1.70-1.73 |
+| mat4 `inverse` | v1, v2 | 2x2 block method | cofactors from shared 2x2 subfactors, two per register | the same | 6.6-6.8 → 5.7-6.0 |
+| `sin_cos`, quat `rotation`, `rotation_x/y/z` | all | see [Fast trigonometry](#fast-trigonometry) | | | |
+| float `norm` (vec2f, vec3f, vec4f, quatf) | v1-v4 | see [Fast norm](#fast-norm) | | | |
+
+Legend: time per call in the single mode of `benchmarks/simd_paths`, default → fast, over clang
+and MSVC; lower is better. "The same": both formulas have the same accuracy on random and
+ill-conditioned matrices ([explorations/mat4_determinant](explorations/mat4_determinant/README.md),
+[explorations/mat4_inverse](explorations/mat4_inverse/README.md)); the comparison of the two is
+in [explorations/mat4_avx_paired](explorations/mat4_avx_paired/README.md).
+
+Every other operation keeps the default code. In a build with the flag, the tests compare the
+operations in this table with the scalar formulas within an error bound instead of bit for bit
+(`test/vecmath/mat4_reference_test.h`; the trigonometry and norm tests use their own bounds for
+each mode).
+
+### Fast trigonometry
 
 `sin_cos` and the quaternion rotations (`rotation`, `rotation_x/y/z`) compute sine and cosine
-together with a polynomial. One define picks quality (the default) or speed:
+together with a polynomial. By default they favour quality; `VECMATH_FAST_TRIG` picks speed:
 
 | | Default (quality) | `VECMATH_FAST_TRIG` (speed) |
 |---|---|---|
@@ -77,18 +121,13 @@ together with a polynomial. One define picks quality (the default) or speed:
 | double | within 1 ulp near the zeros of sin/cos, 1-2 ulp from the C library elsewhere | MSVC: Intel SVML, up to ~4 ulp; clang/gcc: same as the default |
 | float | computed in double and rounded: correctly rounded | MSVC: SVML; clang/gcc: float polynomial; up to 2 ulp |
 
-```cpp
-#define VECMATH_FAST_TRIG   // optional: trade a little accuracy for speed
-#include "styx.h"
-```
-
 The default only uses SSE2, so it works on every path. Angles beyond ±1e9 (and inf/NaN) are passed
 to `std::sin` / `std::cos`. The speed difference is a few nanoseconds per call (e.g. float: about
 6 ns vs 5 ns with clang), so the default suits most geometry and game code.
 
-## Fast norm
+### Fast norm
 
-The float `norm` divides by a square root, which is limited by the CPU's divider. Defining
+The float `norm` divides by a square root, which is limited by the CPU's divider.
 `VECMATH_FAST_NORM` makes the sse4 and sse2 paths multiply by an approximate `1 / sqrt` instead
 (`rsqrt` and one Newton step):
 
@@ -99,11 +138,6 @@ The float `norm` divides by a square root, which is limited by the CPU's divider
 | zero, denormal, inf, NaN | | the exact code, same results |
 | same on every CPU | yes | no: `rsqrt` differs between Intel and AMD |
 
-```cpp
-#define VECMATH_FAST_NORM   // optional: faster float norm, slightly less accurate
-#include "styx.h"
-```
-
 `len`, the float path and the double types are not affected. The measurements are in
 [explorations/fast_norm](explorations/fast_norm/README.md).
 
@@ -111,7 +145,7 @@ The float `norm` divides by a square root, which is limited by the CPU's divider
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
 built from `test/tests.cpp`, which includes `single_headers/styx.h`. The test program prints which
-CPU level, trig and norm modes it was built with, then runs every test. Two slower trig accuracy sweeps
+CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig accuracy sweeps
 (10× the angles of the quick ones) are hidden; run them with `tests.exe "[trig]"`. The tests default to the `V3` level. Both
 build setups compile as C++17.
 
@@ -132,9 +166,10 @@ build_debug.bat V1
 build_release.bat AVX
 ```
 
-Level: `V4`, `V3` (default), `AVX`, `V2`, `V1` or `SCALAR`. Add `FAST_TRIG` and/or `FAST_NORM`
-after it to build with `VECMATH_FAST_TRIG` / `VECMATH_FAST_NORM` (e.g.
-`build_release.bat V3 FAST_TRIG FAST_NORM`).
+Level: `V4`, `V3` (default), `AVX`, `V2`, `V1` or `SCALAR`. Add `FAST_TRIG`, `FAST_NORM` and/or
+`FAST_SIMD` after it to build with `VECMATH_FAST_TRIG` / `VECMATH_FAST_NORM` /
+`VECMATH_FAST_SIMD`, and `NO_FAST_TRIG` / `NO_FAST_NORM` to define them as 0 (e.g.
+`build_release.bat V3 FAST_TRIG FAST_NORM`, `build_release.bat V1 FAST_SIMD NO_FAST_NORM`).
 
 ### Zig (clang)
 
@@ -150,7 +185,10 @@ zig build                             # build and install zig-out/bin/test(.exe)
 ```
 
 - `-Dlevel`: `v4`, `v3` (default), `avx`, `v2`, `v1` or `scalar`. `-Dfast-trig` builds with
-  `VECMATH_FAST_TRIG`, `-Dfast-norm` with `VECMATH_FAST_NORM`; they work with every step.
+  `VECMATH_FAST_TRIG`, `-Dfast-norm` with `VECMATH_FAST_NORM`, `-Dfast-simd` with
+  `VECMATH_FAST_SIMD` (`-Dfast-trig=false` / `-Dfast-norm=false` define them as 0, which keeps
+  quality trigonometry / the exact norm with `-Dfast-simd`); they work with every
+  step.
 - The CPU target decides which instructions are allowed; the default is the machine you build on
   (override with `-Dcpu`, e.g. `-Dcpu=x86_64_v2`). `test-all` skips the levels the target CPU
   lacks. `test-min-cpu` builds each level for the oldest CPU it runs on (see the table above),

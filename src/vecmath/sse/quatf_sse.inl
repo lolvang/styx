@@ -176,7 +176,7 @@ namespace styx {
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( s ) ) {
       __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
       return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
@@ -218,7 +218,7 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-#if defined( VECMATH_FAST_NORM )
+#if defined( VECMATH_FAST_NORM_ON )
     if( fast_norm_ok( sums ) ) {
       __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
       return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
