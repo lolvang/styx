@@ -40,7 +40,7 @@ zig build mat4-determinant-accuracy
 ```
 
 ```bat
-explorations\mat4_determinant\build_msvc.bat
+python build.py mat4-determinant-accuracy
 ```
 
 The program always uses the sse2 and avx paths (the old avx version needs their `vec3` / `vec4`).

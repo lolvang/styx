@@ -42,7 +42,8 @@ zig build sse-norm-speed
 ```
 
 ```bat
-explorations\sse_norm\build_msvc.bat
+python build.py sse-norm-exact
+python build.py sse-norm-speed
 ```
 
 ## What it showed (2026-12-04)

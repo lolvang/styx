@@ -46,7 +46,7 @@ zig build double-sse-exact
 ```
 
 ```bat
-explorations\double_sse\build_msvc.bat
+python build.py double-sse-exact
 ```
 
 Both run v2, v1 and the scalar level (where the check checks itself).

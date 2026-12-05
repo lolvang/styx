@@ -411,7 +411,7 @@ zig build fma-accuracy
 ```
 
 ```bat
-explorations\fma\build_msvc.bat
+python build.py fma-accuracy
 ```
 
 The bit-for-bit checks are in the tests (`test/vecmath/vec_reference_test.h` for the vectors and

@@ -36,7 +36,7 @@ zig build mat4-inverse-accuracy
 ```
 
 ```bat
-explorations\mat4_inverse\build_msvc.bat
+python build.py mat4-inverse-accuracy
 ```
 
 The program always uses the sse2 and avx paths (the old versions need their `vec3f` / `vec3`). A

@@ -59,7 +59,7 @@ CPU_ARCH: dict[str, str | None] = {"baseline": None, "x86_64": None, "x86_64_v2"
 COMMON: list[str] = ["-nologo", "-std:c++17", "-fp:precise", "-W4", "-wd4201", "-wd4100", "-wd4189", "-wd4505", "-FC", "-Z7"]
 DEBUG: list[str] = ["-Od", "-Oi", "-MTd"]
 RELEASE: list[str] = ["-O2", "-MT", "-Zo", "-DNDEBUG"]
-# The tests: as build_debug.bat / build_release.bat.
+# The tests' own flags, on top of COMMON and DEBUG / RELEASE.
 TEST_COMMON: list[str] = ["-Gv", "-GR-", "-EHsc", "-wd4702", "-DFREEGLUT_LIB_PRAGMAS=0", "-D_WIN32=1"]
 TEST_DEBUG: list[str] = ["-WX"]
 TEST_RELEASE: list[str] = ["-GL"]

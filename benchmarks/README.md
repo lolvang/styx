@@ -2,16 +2,16 @@
 
 Programs that measure how fast styx is, so decisions about its implementation rest on numbers.
 For example, they show whether an operation is worth a hand-written SIMD version. Each benchmark
-has its own folder with its sources, an MSVC build script and a README. The README says what the
+has its own folder with its sources and a README. The README says what the
 benchmark measures and how to read its results.
 
 | Folder | Measures | Zig (clang) | MSVC |
 |---|---|---|---|
-| [`simd_paths/`](simd_paths/README.md) | every operation on every CPU level against scalar code for the same CPU | `zig build bench-simd-paths` | `benchmarks\simd_paths\build_msvc.bat` |
-| [`mixed/`](mixed/README.md) | operations in random straight-line programs of mixed operations (per-value code), per level against scalar code | `zig build bench-mixed` | `benchmarks\mixed\build_msvc.bat` |
+| [`simd_paths/`](simd_paths/README.md) | every operation on every CPU level against scalar code for the same CPU | `zig build bench-simd-paths` | `python build.py bench-simd-paths` |
+| [`mixed/`](mixed/README.md) | operations in random straight-line programs of mixed operations (per-value code), per level against scalar code | `zig build bench-mixed` | `python build.py bench-mixed` |
 
-`zig build bench` runs every benchmark. Run the MSVC scripts from a Developer Command Prompt (x64);
-they write to `build\bench\<folder>`.
+`zig build bench` and `python build.py bench` run every benchmark; both builds take the same steps
+and options. build.py finds Visual Studio itself and writes to `build\msvc\<step>`.
 
 ## Writing a benchmark
 
@@ -24,8 +24,8 @@ they write to `build\bench\<folder>`.
 
 ## Adding a benchmark
 
-1. Add a folder here with the sources, a `README.md` and a `build_msvc.bat` that builds and runs it
-   in release.
+1. Add a folder here with the sources and a `README.md`.
 2. In `build.zig`, add a `bench-<name>` step that builds it in release and runs it
    (`has_side_effects = true`, so results are never cached). Make the `bench` step depend on it.
+   Add the same step to `build.py` (`STEPS`), so MSVC runs it too.
 3. Add a row to the table above.

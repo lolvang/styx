@@ -33,7 +33,8 @@ zig build mat4-avx-paired-speed
 ```
 
 ```
-explorations\mat4_avx_paired\build_msvc.bat
+python build.py mat4-avx-paired-exact
+python build.py mat4-avx-paired-speed
 ```
 
 Both build the avx, v3 and v4 levels, each for its oldest CPU.

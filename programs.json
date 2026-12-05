@@ -9,8 +9,7 @@
     {
       "step": "sincos-accuracy",
       "description": "Accuracy of the sin/cos variants in explorations/sincos",
-      "source": "explorations/sincos/accuracy.cpp",
-      "min_level": "v3"
+      "source": "explorations/sincos/accuracy.cpp"
     },
     {
       "step": "mat4-inverse-accuracy",

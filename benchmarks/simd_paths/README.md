@@ -57,31 +57,29 @@ zig build bench-simd-paths -Dfast-simd      # with VECMATH_FAST_SIMD (and fast t
 with); each takes `native`, `baseline` or a zig CPU name (`x86_64_v2`, `sandybridge`, `x86_64_v3`,
 `x86_64_v4`, `znver5`, ...; `zig targets` lists them). Levels that need instructions `-Dbench-cpu`
 or this machine lack are left out and named at the top of the output (e.g. `avx`, `v3` and `v4`
-for `x86_64_v2`). A CPU named for the scalar builds must run on this machine.
+for `x86_64_v2`). A CPU named in either option must run on this machine, else the build stops
+with an error.
 
-MSVC, from a Developer Command Prompt (x64). Without arguments it builds the fair pairs: each
-level with the `-arch` switch of its oldest CPU (`v1` and `v2`: none, `avx`: `AVX`, `v3`: `AVX2`,
-`v4`: `AVX512`) next to scalar code with the same switch. The optional first argument builds every
-level with one instruction set instead, the second the scalar code (default: the first): `SSE2`
-(no `-arch` switch), `AVX`, `AVX2` or `AVX512`. MSVC compiles every level for any of them; a
-level this CPU lacks is skipped when it runs.
+MSVC takes the same step and options; a CPU maps to the `-arch` switch of its level (`x86_64`,
+`x86_64_v2`: none, `sandybridge`: `AVX`, `x86_64_v3`: `AVX2`, `x86_64_v4`: `AVX512`, `native`: this
+machine's highest):
 
 ```bat
-benchmarks\simd_paths\build_msvc.bat
-benchmarks\simd_paths\build_msvc.bat FAST_TRIG
-benchmarks\simd_paths\build_msvc.bat AVX2 AVX512
-benchmarks\simd_paths\build_msvc.bat SSE2 SSE2 FAST_NORM
-benchmarks\simd_paths\build_msvc.bat FAST_SIMD NO_FAST_NORM
+python build.py bench-simd-paths
+python build.py bench-simd-paths -Dfast-trig
+python build.py bench-simd-paths -Dbench-cpu=x86_64_v3 -Dbench-scalar-cpu=x86_64_v4
+python build.py bench-simd-paths -Dfast-simd -Dfast-norm=false
 ```
 
-The MSVC script writes its programs and the raw results (`V3-AVX2.txt`, `SCALAR-AVX2.txt` and so
-on) to `build\bench\simd_paths`. A run takes about 30 seconds.
+build.py writes the programs and their raw results (`bench-v3-x86_64_v3.txt`,
+`bench-scalar-x86_64_v3.txt` and so on) to `build\msvc\bench-simd-paths`.
 
 ## Reading the asm
 
-The MSVC script also writes an asm listing per build (`bench-V3-AVX2.asm` and so on), with the
-source lines as comments. To find an operation, search it for its `BENCH(` line, e.g.
-`BENCH( "mat4 inverse"`. The listings add about 3% to the build time.
+build.py also writes an asm listing per MSVC build, gzipped (`bench-v3-x86_64_v3.asm.gz` and so
+on), with the source lines as comments. To find an operation, search it for its `BENCH(` line,
+e.g. `rg -z -n "BENCH\( \"mat4 inverse\"" build\msvc\bench-simd-paths\bench-v3-x86_64_v3.asm.gz`, or
+open it with `zless`.
 
 Every timed loop is its own function, a lambda's `operator()` (`??R<lambda_...>`). That keeps
 MSVC inlining the timed operation: when all loops were in one function it ran out of inlining

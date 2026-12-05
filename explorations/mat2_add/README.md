@@ -30,7 +30,8 @@ zig build mat2-add-l1
 ```
 
 ```bat
-explorations\mat2_add\build_msvc.bat
+python build.py mat2-add-exact
+python build.py mat2-add-l1
 ```
 
 ## What it showed (2026-12-04)

@@ -62,7 +62,9 @@ zig build mat4f-avx-align
 ```
 
 ```bat
-explorations\mat4f_avx\build_msvc.bat
+python build.py mat4f-avx-exact
+python build.py mat4f-avx-speed
+python build.py mat4f-avx-align
 ```
 
 zig leaves out the levels this machine lacks, and the speed and alignment comparisons need

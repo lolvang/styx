@@ -47,7 +47,7 @@ zig build sse4-dot-exact
 ```
 
 ```bat
-explorations\sse4_dot\build_msvc.bat
+python build.py sse4-dot-exact
 ```
 
 ## What it showed (2026-12-04)

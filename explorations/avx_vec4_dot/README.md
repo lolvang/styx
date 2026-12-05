@@ -40,7 +40,7 @@ zig build avx-vec4-dot-exact
 ```
 
 ```bat
-explorations\avx_vec4_dot\build_msvc.bat
+python build.py avx-vec4-dot-exact
 ```
 
 ## What it showed (2026-12-04)

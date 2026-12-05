@@ -80,8 +80,8 @@ in the way, the `dpps` latency shows (vec4 1.11 against 0.93 ns).
 `accuracy.cpp` checks the library's fast `norm` against the exact version: errors over 2 000 000
 random vectors per type, and exact equality on zero, tiny, huge, infinite and NaN inputs (those
 whose sum of squares is outside the fast code's range; combinations of them with ordinary values
-whose sum is in range are skipped). zig runs it at v4, v3, v2 and v1, `build_msvc.bat` at v2 and
-v1.
+whose sum is in range are skipped). Both builds run it at v4, v3, v2 and v1 (each
+level this machine has).
 
 ## Running
 
@@ -93,11 +93,15 @@ zig build fast-norm-divider
 ```
 
 ```bat
-explorations\fast_norm\build_msvc.bat
+python build.py fast-norm-accuracy
+python build.py fast-norm-variants
+python build.py fast-norm-soft-sqrt
+python build.py fast-norm-divider
 ```
 
-`variants.cpp`, `soft_sqrt.cpp` and `divider.cpp` use GCC-style asm barriers and AVX2 + FMA, so
-they build with clang or gcc only (zig builds them for x86_64_v3).
+`variants.cpp`, `soft_sqrt.cpp` and `divider.cpp` need AVX2 + FMA (`min_level` v3); their compiler
+hints (no inlining, no vectorising, barriers) come from [`../compiler.h`](../compiler.h), so clang
+and MSVC both build them.
 
 ## What it showed (2026-12-04)
 

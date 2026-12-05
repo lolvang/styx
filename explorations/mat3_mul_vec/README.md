@@ -30,7 +30,7 @@ zig build mat3-mul-vec-exact
 ```
 
 ```bat
-explorations\mat3_mul_vec\build_msvc.bat
+python build.py mat3-mul-vec-exact
 ```
 
 FMA contraction is off in `exact.cpp` (`#pragma clang fp contract`; MSVC doesn't contract by

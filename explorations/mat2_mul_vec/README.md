@@ -31,7 +31,7 @@ zig build mat2-mul-vec-exact
 ```
 
 ```bat
-explorations\mat2_mul_vec\build_msvc.bat
+python build.py mat2-mul-vec-exact
 ```
 
 ## What it showed (2026-12-04)

@@ -22,13 +22,14 @@ Zig (clang), from the repo root:
 ```sh
 zig build sincos-bench
 zig build sincos-accuracy
-zig build sincos-bench -Dcpu=x86_64      # SSE2 only: the branches without FMA/AVX
+zig build sincos-accuracy -Dcpu=x86_64   # SSE2 only: the branches without FMA/AVX
 ```
 
-MSVC, from a Developer Command Prompt (x64); builds with `-arch:AVX2` and runs both:
+MSVC (the same steps and options; `sincos-bench` needs AVX2, its `min_level` is v3):
 
 ```bat
-explorations\sincos\build_msvc.bat
+python build.py sincos-bench
+python build.py sincos-accuracy
 ```
 
 ## What it showed

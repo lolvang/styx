@@ -157,30 +157,29 @@ The float `norm` divides by a square root, which is limited by the CPU's divider
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
 built from `test/tests.cpp`, which includes `single_headers/styx.h`. The test program prints which
 CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig accuracy sweeps
-(10× the angles of the quick ones) are hidden; run them with `tests.exe "[trig]"`. The tests default to the `V3` level. Both
-build setups compile as C++17.
+(10× the angles of the quick ones) are hidden; run them with `tests.exe "[trig]"`. The tests default to the highest level the target CPU
+(the machine you build on) has. Both build setups compile as C++17.
 
 ### MSVC
 
-From a Developer Command Prompt for Visual Studio (x64):
+With Python 3 and Visual Studio (or its Build Tools) with the C++ workload, from any prompt:
 
 ```bat
-build_debug.bat
-build_release.bat
+python build.py test
+python build.py test --release=fast
+python build.py test -Dlevel=avx
+python build.py test-all
+python build.py test-min-cpu
+python build.py -l
 ```
 
-Both build `build\tests.exe` and run it. The debug build uses `-W4 -WX`, so warnings fail it. To
-test another CPU level, pass it as the first argument:
-
-```bat
-build_debug.bat V1
-build_release.bat AVX
-```
-
-Level: `V4`, `V3` (default), `AVX`, `V2`, `V1` or `SCALAR`. Add `FAST_TRIG`, `FAST_NORM` and/or
-`FAST_SIMD` after it to build with `VECMATH_FAST_TRIG` / `VECMATH_FAST_NORM` /
-`VECMATH_FAST_SIMD`, and `NO_FAST_TRIG` / `NO_FAST_NORM` to define them as 0 (e.g.
-`build_release.bat V3 FAST_TRIG FAST_NORM`, `build_release.bat V1 FAST_SIMD NO_FAST_NORM`).
+`build.py` has the steps and options of `build.zig` above, in zig's syntax (`-l` lists the steps,
+`-h` the options); `build_msvc.bat` runs it with the same arguments. It finds Visual Studio with
+vswhere (or the `VCVARSALL` environment variable naming `vcvarsall.bat`) and needs only Python's
+standard library. Output goes to `build\msvc\<step>\`, each program with its PDB for a debugger.
+`-Dcpu` picks the `-arch` switch (`x86_64_v3` → `-arch:AVX2`, `x86_64_v4` → `-arch:AVX512`; the
+default is this machine's highest). The debug build uses `-W4 -WX`, so warnings fail it. MSVC has
+no safe or small mode: `--release=safe` and `--release=small` build with the release flags.
 
 ### Zig (clang)
 
@@ -273,10 +272,9 @@ single_headers/
 test/               Catch tests (tests.cpp includes the single header)
 benchmarks/         speed measurements, one folder per benchmark
 explorations/       research code behind design decisions, one folder per topic
-build_debug.bat, build_release.bat   MSVC builds
-build.py, build_msvc.bat   MSVC build with build.zig's steps and options (in progress, replaces the .bat files)
+build.py, build_msvc.bat   MSVC build with build.zig's steps and options
 tools/single_header.py   regenerates single_headers/styx.h (both builds run it)
 build.zig           Zig (clang) build
-programs.json       the exploration programs, read by build.zig
+programs.json       the exploration programs, read by build.zig and build.py
 .clang-format       code style
 ```
