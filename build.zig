@@ -139,6 +139,82 @@ fn addProgram(
   });
 }
 
+// One SIMD level's build and the scalar build it is compared with (zig build bench-*).
+const BenchPair = struct {
+  level: Level,
+  level_target: std.Build.ResolvedTarget,
+  scalar_target: std.Build.ResolvedTarget,
+};
+
+// A benchmark built per level and scalar: its program name prefix, source, extra include
+// directory and the title of its comparison.
+const BenchSpec = struct {
+  prefix: []const u8,
+  source: []const u8,
+  include: ?std.Build.LazyPath,
+  title: []const u8,
+};
+
+// Runs of a benchmark for every pair, one after another, then compare. Programs are built once
+// per (prefix, level, CPU) and shared by the chains that run them; within a chain a scalar build
+// shared by several levels runs once.
+const BenchChains = struct {
+  b: *std.Build,
+  compare: *std.Build.Step.Compile,
+  pairs: []const BenchPair,
+  macros: []const []const u8,
+  exes: std.StringHashMap(*std.Build.Step.Compile),
+
+  fn exe(self: *BenchChains, spec: BenchSpec, name: []const u8, l: Level, t: std.Build.ResolvedTarget) *std.Build.Step.Compile {
+    if (self.exes.get(name)) |e| {
+      return e;
+    }
+    var macros = std.ArrayList([]const u8).empty;
+    macros.append(self.b.allocator, levelMacro(l)) catch @panic("OOM");
+    macros.appendSlice(self.b.allocator, self.macros) catch @panic("OOM");
+    const e = addProgram(self.b, name, t, spec.source, macros.items);
+    if (spec.include) |dir| {
+      e.root_module.addIncludePath(dir);
+    }
+    self.exes.put(name, e) catch @panic("OOM");
+    return e;
+  }
+
+  // The chain's compare step; its first run waits for `after`, if given.
+  fn chain(self: *BenchChains, spec: BenchSpec, after: ?*std.Build.Step) *std.Build.Step {
+    const b = self.b;
+    const compare = b.addRunArtifact(self.compare);
+    compare.has_side_effects = true;
+    var outputs = std.StringHashMap(std.Build.LazyPath).init(b.allocator);
+    var previous: ?*std.Build.Step = after;
+    for (self.pairs) |p| {
+      for ([_]Level{ p.level, .scalar }) |l| {
+        const t = if (l == .scalar) p.scalar_target else p.level_target;
+        const name = b.fmt("{s}-{s}-{s}", .{ spec.prefix, @tagName(l), t.result.cpu.model.name });
+        if (outputs.get(name)) |out| {
+          compare.addFileArg(out);
+          continue;
+        }
+        const run = b.addRunArtifact(self.exe(spec, name, l, t));
+        run.has_side_effects = true;
+        if (previous) |prev| {
+          run.step.dependOn(prev);
+        }
+        previous = &run.step;
+        const out = run.captureStdOut(.{ .basename = b.fmt("{s}.txt", .{name}) });
+        outputs.put(name, out) catch @panic("OOM");
+        compare.addFileArg(out);
+      }
+    }
+    compare.addArg("--title");
+    compare.addArg(spec.title);
+    if (previous) |prev| {
+      compare.step.dependOn(prev);
+    }
+    return &compare.step;
+  }
+};
+
 // Runs a release program from one source file once per CPU level, as part of the step.
 fn addLevelRuns(
   b: *std.Build,
@@ -192,7 +268,7 @@ pub fn build(b: *std.Build) void {
     test_min_cpu.dependOn(&b.addRunArtifact(min_exe).step);
   }
 
-  // zig build bench: every benchmark in benchmarks/. Each also has its own step.
+  // zig build bench: every benchmark in benchmarks/, one after another. Each also has its own step.
   const bench_step = b.step("bench", "Run every benchmark in benchmarks/");
 
   // zig build bench-simd-paths: every SIMD level's code timed against scalar code, in release
@@ -204,13 +280,15 @@ pub fn build(b: *std.Build) void {
   // to see what the compiler gains with AVX-512. Levels this machine can't run are left out and
   // named at the top of the output. The runs go one after another so they don't compete for the
   // CPU, and always run again (no cached results).
+  //
+  // zig build bench-mixed: the same pairs of builds for benchmarks/mixed, generated straight-line
+  // programs of mixed operations timed whole, with each operation's cost fitted by least squares.
+  // The generator runs on the host; its output (mixed_programs.inl) is included by mixed.cpp.
   const simd_paths_step = b.step("bench-simd-paths", "Benchmark every SIMD level against scalar code (release builds) and compare them");
-  const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU)");
-  const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths: CPU for the scalar builds (default: the CPU of the level they are compared with)");
+  const mixed_step = b.step("bench-mixed", "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs");
+  const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU)");
+  const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with)");
   const host_cpu = b.graph.host.result.cpu;
-  const compare = b.addRunArtifact(addProgram(b, "bench-compare", target, "benchmarks/simd_paths/compare.cpp", &.{}));
-  compare.has_side_effects = true;
-  var skipped = std.ArrayList(u8).empty;
   var bench_macros = std.ArrayList([]const u8).empty;
   if (fast_trig) |on| {
     bench_macros.append(b.allocator, if (on) "VECMATH_FAST_TRIG" else "VECMATH_FAST_TRIG=0") catch @panic("OOM");
@@ -221,36 +299,9 @@ pub fn build(b: *std.Build) void {
   if (fast_simd) {
     bench_macros.append(b.allocator, "VECMATH_FAST_SIMD") catch @panic("OOM");
   }
-  // One build and run per (level, CPU); a scalar build shared by several levels runs once.
-  var outputs = std.StringHashMap(std.Build.LazyPath).init(b.allocator);
-  var previous: ?*std.Build.Step = null;
-  const BenchRun = struct {
-    fn get(
-      bb: *std.Build,
-      outs: *std.StringHashMap(std.Build.LazyPath),
-      prev: *?*std.Build.Step,
-      l: Level,
-      t: std.Build.ResolvedTarget,
-      extra: []const []const u8,
-    ) std.Build.LazyPath {
-      const name = bb.fmt("bench-{s}-{s}", .{ @tagName(l), t.result.cpu.model.name });
-      if (outs.get(name)) |out| {
-        return out;
-      }
-      var macros = std.ArrayList([]const u8).empty;
-      macros.append(bb.allocator, levelMacro(l)) catch @panic("OOM");
-      macros.appendSlice(bb.allocator, extra) catch @panic("OOM");
-      const run = bb.addRunArtifact(addProgram(bb, name, t, "benchmarks/simd_paths/simd_paths.cpp", macros.items));
-      run.has_side_effects = true;
-      if (prev.*) |p| {
-        run.step.dependOn(p);
-      }
-      prev.* = &run.step;
-      const out = run.captureStdOut(.{ .basename = bb.fmt("{s}.txt", .{name}) });
-      outs.put(name, out) catch @panic("OOM");
-      return out;
-    }
-  };
+  // The (level, scalar) pairs of builds, and the levels left out.
+  var pairs = std.ArrayList(BenchPair).empty;
+  var skipped = std.ArrayList(u8).empty;
   for ([_]Level{ .v1, .v2, .avx, .v3, .v4 }) |l| {
     const level_target = if (bench_cpu != null) benchTarget(b, target, bench_cpu) else minCpuTarget(b, target, l);
     if (!cpuHasLevel(level_target.result.cpu, l)) {
@@ -262,18 +313,30 @@ pub fn build(b: *std.Build) void {
       continue;
     }
     const scalar_target = if (bench_scalar_cpu != null) benchTarget(b, target, bench_scalar_cpu) else level_target;
-    compare.addFileArg(BenchRun.get(b, &outputs, &previous, l, level_target, bench_macros.items));
-    compare.addFileArg(BenchRun.get(b, &outputs, &previous, .scalar, scalar_target, bench_macros.items));
+    pairs.append(b.allocator, .{ .level = l, .level_target = level_target, .scalar_target = scalar_target }) catch @panic("OOM");
   }
-  compare.addArg("--title");
-  compare.addArg(b.fmt("SIMD levels built for {s}, scalar code built for {s}{s}{s}", .{
+  const title = b.fmt("SIMD levels built for {s}, scalar code built for {s}{s}{s}", .{
     bench_cpu orelse "each level's oldest CPU",
     bench_scalar_cpu orelse "the same CPU as the level",
     if (skipped.items.len > 0) "; left out:" else "",
     skipped.items,
-  }));
-  simd_paths_step.dependOn(&compare.step);
-  bench_step.dependOn(simd_paths_step);
+  });
+  const generate = b.addRunArtifact(addProgram(b, "mixed-generate", b.graph.host, "benchmarks/mixed/generate.cpp", &.{}));
+  const mixed_dir = generate.addOutputFileArg("mixed_programs.inl").dirname();
+  var bench = BenchChains{
+    .b = b,
+    .compare = addProgram(b, "bench-compare", target, "benchmarks/simd_paths/compare.cpp", &.{}),
+    .pairs = pairs.items,
+    .macros = bench_macros.items,
+    .exes = std.StringHashMap(*std.Build.Step.Compile).init(b.allocator),
+  };
+  const simd_paths_spec = BenchSpec{ .prefix = "bench", .source = "benchmarks/simd_paths/simd_paths.cpp", .include = null, .title = title };
+  const mixed_spec = BenchSpec{ .prefix = "mixed", .source = "benchmarks/mixed/mixed.cpp", .include = mixed_dir, .title = b.fmt("Mixed programs. {s}", .{title}) };
+  // Each step on its own runs only its own benchmark; zig build bench runs mixed after simd_paths.
+  simd_paths_step.dependOn(bench.chain(simd_paths_spec, null));
+  mixed_step.dependOn(bench.chain(mixed_spec, null));
+  const all_simd_paths = bench.chain(simd_paths_spec, null);
+  bench_step.dependOn(bench.chain(mixed_spec, all_simd_paths));
 
   // Explorations (explorations/), one step per program.
   // zig build sincos-bench / sincos-accuracy: the sin/cos explorations (explorations/sincos).

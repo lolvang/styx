@@ -11,7 +11,8 @@
 // time of the level's code, and its speedup over the scalar code of its pair (scalar time / level
 // time). A speedup near 1 means the hand-written SIMD gains nothing over what the compiler makes
 // of the scalar code with the same instructions. A level whose code for a precision is the scalar
-// code has no columns for that precision.
+// code has no columns for that precision. Lines starting with "note\t" (the mixed benchmark's fit
+// quality) are printed at the end, once per file, after the file's name and level.
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -30,6 +31,7 @@ struct Run {
   std::string                  skipped;    // why the level was not timed, or empty
   std::vector<std::string>     precisions; // "float (batch)" ..., in order of appearance
   std::map<std::string, Times> times;      // times[precision]
+  std::vector<std::string>     notes;      // the "note\t" lines, without the prefix
 };
 
 static bool read_run( const char *file, Run &run ) {
@@ -39,7 +41,7 @@ static bool read_run( const char *file, Run &run ) {
     return false;
   }
   run.file = file;
-  char line[256];
+  char line[512];
   while( fgets( line, sizeof( line ), f ) ) {
     line[strcspn( line, "\r\n" )] = 0;
     if( strncmp( line, "level\t", 6 ) == 0 ) {
@@ -47,6 +49,10 @@ static bool read_run( const char *file, Run &run ) {
       const char *tab  = strchr( rest, '\t' );
       run.level        = tab ? std::string( rest, tab ) : std::string( rest );
       run.skipped      = tab ? std::string( tab + 1 ) : std::string();
+      continue;
+    }
+    if( strncmp( line, "note\t", 5 ) == 0 ) {
+      run.notes.push_back( line + 5 );
       continue;
     }
     char   precision[32], path[32], op[64];
@@ -129,6 +135,44 @@ static void print_precision( const std::string &precision, const std::vector<Pai
   }
 }
 
+// The notes of every file, each file once (a scalar run can be paired with several levels).
+static void print_notes( const std::vector<Pair> &pairs ) {
+  std::vector<const Run *> runs;
+  for( size_t i = 0; i < pairs.size(); ++i ) {
+    runs.push_back( &pairs[i].simd );
+    runs.push_back( &pairs[i].scalar );
+  }
+  std::vector<std::string> done;
+  bool                     header = false;
+  for( size_t r = 0; r < runs.size(); ++r ) {
+    if( runs[r]->notes.empty() ) {
+      continue;
+    }
+    bool seen = false;
+    for( size_t d = 0; d < done.size(); ++d ) {
+      if( done[d] == runs[r]->file ) {
+        seen = true;
+      }
+    }
+    if( seen ) {
+      continue;
+    }
+    done.push_back( runs[r]->file );
+    if( !header ) {
+      printf( "\nnotes\n" );
+      header = true;
+    }
+    std::string name  = runs[r]->file;
+    size_t      slash = name.find_last_of( "/\\" );
+    if( slash != std::string::npos ) {
+      name = name.substr( slash + 1 );
+    }
+    for( size_t n = 0; n < runs[r]->notes.size(); ++n ) {
+      printf( "%s (%s): %s\n", runs[r]->level.c_str(), name.c_str(), runs[r]->notes[n].c_str() );
+    }
+  }
+}
+
 int main( int argc, char **argv ) {
   const char               *title = 0;
   std::vector<const char *> files;
@@ -172,5 +216,6 @@ int main( int argc, char **argv ) {
   for( size_t i = 0; i < pairs[0].simd.precisions.size(); ++i ) {
     print_precision( pairs[0].simd.precisions[i], pairs );
   }
+  print_notes( pairs );
   return 0;
 }
