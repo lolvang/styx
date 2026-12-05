@@ -12,13 +12,13 @@ matrix in the widest registers the level has (two ymm, two rows each, below v4; 
 and the operations on it (load, store, element-wise math, broadcasts, transpose, row sums). The
 `mat4f` operations are written once on top of them.
 
-Every operation reads and writes a matrix whole. That is the point of the design, not only a
-convenience: a load takes its data straight from a pending store only when that store wrote all
-of it. A 64-byte load of a matrix just written by four 16-byte stores, or 16-byte loads of one
-just written by one 64-byte store, wait until the stores reach the cache (`speed.cpp`'s chained
-modes, below). So no operation mixes the two: `a * b` reads `b` whole too and spreads its rows
-with lane shuffles instead of broadcasting them from memory, and operations that work on rows
-(`determinant`, `inverse`) take them out of the registers.
+Every operation writes a matrix whole. That is the point of the design, not only a convenience:
+a load takes its data straight from a pending store only when that store wrote all of it. A
+64-byte load of a matrix just written by four 16-byte stores waits until the stores reach the
+cache (`speed.cpp`'s chained modes, below). So `a * b` reads `b` whole too and spreads its rows
+with lane shuffles instead of broadcasting them from memory. 16-byte loads of a matrix just
+written by one 64-byte store wait only when that store crossed a cache line, which a 64-byte
+aligned `mat4f` never does; `determinant` and `inverse` read their rows that way (2026-12-05).
 
 `a * b` at v4: all of `a` in one zmm, one row per 128-bit lane. Each row of `b` goes to all
 four lanes, `vpermilps` broadcasts each element of `a` within its lane, so lane i of `x * b0` is
@@ -118,15 +118,49 @@ The bench (`benchmarks/simd_paths`, single mode, ns, before → after; the level
 | inverse | 4.35 → 4.38 | 4.38 → 5.12 | 4.41 → 4.87 | 4.41 → 5.12 |
 
 `determinant` and `inverse` pay for taking the rows out of the registers (and `inverse` for
-putting its result together): extra shuffles on code already made of shuffles. They are the
-operations to tune next, e.g. an `inverse` that keeps the four 2x2 blocks in the lanes of one
-register.
+putting its result together): extra shuffles on code already made of shuffles. Since 2026-12-05
+they read their rows with 16-byte loads instead (see "Rows by 16-byte loads" below).
 
 At the avx level, clang's numbers (e.g. transpose 0.57 → 0.98, m*v 0.79 → 1.19) come from its
 Sandy Bridge tuning, which splits every unaligned 32-byte load and store into two 16-byte
 halves. Built for Sandy Bridge but tuned for a current CPU (`-mtune=znver4`), the same code runs
 transpose in 0.30, m*v in 0.54 and a+b in 0.61 ns. MSVC's avx level (no such tuning) matches its
 v3: a*b 1.23, m*v 0.72, transpose 0.56.
+
+## Rows by 16-byte loads (2026-12-05)
+
+At v4, `determinant` and `inverse` were slower than at v3 (clang 1.5 against 1.2 ns, 5.0 against
+4.1). They took their four rows out of the zmm with `vextractf32x4`, which costs more on Zen 5
+than the ymm extracts at v3; clang made it worse by rewriting the `fmsub`s into a zmm `vxorps`
+from memory plus a `vpermpd zmm`. Keeping the zmm load (an empty asm statement stops clang's
+rewrite) was slower still: determinant 1.7 ns. Now every avx level reads the rows with four
+16-byte loads, as clang already did at v3.
+
+Store forwarding allows it for aligned matrices. `speed.cpp`'s chained mode after one 64-byte
+store (`zmm add chained`, ns per product, lower is better), matrices 16 bytes off a 64-byte
+boundary as in the program, then aligned:
+
+| version | 16 bytes off | aligned |
+|---|---:|---:|
+| zmm fma (a whole, b rows broadcast) | 4.85 | 1.00 |
+| zmm fma 4x (a as four 16-byte rows) | 7.73 | 1.49 |
+| zmm fma wb (library) | 1.05 | 1.04 |
+
+The other direction still waits when aligned: a 64-byte load after four 16-byte stores
+(`chained`) 6.7-7.2 ns.
+
+The bench (`benchmarks/simd_paths`, ns, before → after, best of two runs, lower is better):
+
+| operation | clang v3 | clang v4 | MSVC avx | MSVC v3 | MSVC v4 |
+|---|---|---|---|---|---|
+| determinant single | 1.23 → 1.22 | 1.48 → 1.22 | 1.63 → 1.48 | 1.37 → 1.26 | 1.52 → 1.25 |
+| inverse single | 4.14 → 4.12 | 4.99 → 3.99 | 4.89 → 4.64 | 4.61 → 4.40 | 4.96 → 4.50 |
+
+clang's avx level is unchanged (its Sandy Bridge tuning). After a whole-matrix store, in a
+scratch test (128 independent matrices, `T = a * b` then `inverse( T )` or `determinant( T )`,
+ns per matrix): clang v4 9.1 → 8.05 and 3.48 → 3.0, MSVC v4 9.3 → 8.45 and 3.43 → 3.0, v3 the same
+or faster on both compilers. Every level gives the same bits as before (`exact.cpp`: 0 elements
+differ).
 
 ## Alignment (2026-12-04)
 

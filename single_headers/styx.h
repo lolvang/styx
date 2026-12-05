@@ -2338,12 +2338,14 @@ namespace styx {
 // mat4f from the avx level up. AVX is the baseline here; AVX2 (with FMA) and AVX-512 change only
 // the helpers in avx/helpers/mat4f_avx_helpers.inl, never the operations.
 //
-// Every operation reads and writes a matrix whole, in the widest registers the level has: two ymm
-// (two rows each) below v4, one zmm at v4. A load takes its data straight from a pending store
-// only when the store wrote all of it in one piece: a 64-byte load of a matrix just written by
-// four 16-byte stores, or a 16-byte load of one just written by one 64-byte store, waits about
-// 6 ns until the stores reach the cache (explorations/mat4f_avx). Operations that work on rows
-// take them out of the registers.
+// Every operation writes a matrix whole, in the widest registers the level has: two ymm (two rows
+// each) below v4, one zmm at v4, and reads it the same way. A load takes its data straight from a
+// pending store only when one store wrote all of it: a 64-byte load of a matrix just written by
+// four 16-byte stores waits about 6 ns until the stores reach the cache (explorations/mat4f_avx).
+// determinant and inverse, which work on rows, read them with four 16-byte loads instead: each
+// lies inside the whole-matrix store, which never crosses a cache line (mat4f is 64-byte
+// aligned), so it doesn't wait, and taking rows out of a zmm costs more (v4: determinant 1.5 ->
+// 1.2 ns, inverse 5.0 -> 4.0, as fast as v3).
 
 // The helpers of avx/mat4f_avx.inl: a mat4f in the widest registers the level has (two ymm below
 // v4, one zmm at v4) and the operations on it, so the mat4f operations are written once for every
@@ -2849,11 +2851,10 @@ namespace styx {
   // explorations/fma.
   // Lanes below: M's elements are mRC (row R, column C).
   inline fp32 determinant( const mat4f &M ) {
-    avx::mat4f_regs m  = avx::m4_load( M );
-    __m128          r0 = avx::m4_row<0>( m ); // [ m00 m01 m02 m03 ]
-    __m128          r1 = avx::m4_row<1>( m ); // [ m10 m11 m12 m13 ]
-    __m128          r2 = avx::m4_row<2>( m ); // [ m20 m21 m22 m23 ]
-    __m128          r3 = avx::m4_row<3>( m ); // [ m30 m31 m32 m33 ]
+    __m128 r0 = _mm_loadu_ps( M._r[0].a ); // [ m00 m01 m02 m03 ]
+    __m128 r1 = _mm_loadu_ps( M._r[1].a ); // [ m10 m11 m12 m13 ]
+    __m128 r2 = _mm_loadu_ps( M._r[2].a ); // [ m20 m21 m22 m23 ]
+    __m128 r3 = _mm_loadu_ps( M._r[3].a ); // [ m30 m31 m32 m33 ]
 
     // Minors of neighbouring columns: aij = m0i m1j - m0j m1i, bij = m2i m3j - m2j m3i, so
     // a = [ a01 a12 a23 a30 ] and b = [ b01 b12 b23 b30 ]
@@ -2912,15 +2913,14 @@ namespace styx {
   // Lanes below: M's elements are mRC (row R, column C); a 2x2 block X is [ x0 x1 x2 x3 ] =
   // [ x0 x1 ; x2 x3 ].
   inline mat4f inverse( const mat4f &M ) {
-    avx::mat4f_regs m  = avx::m4_load( M );
-    __m128          r0 = avx::m4_row<0>( m );     // [ m00 m01 m02 m03 ]
-    __m128          r1 = avx::m4_row<1>( m );     // [ m10 m11 m12 m13 ]
-    __m128          r2 = avx::m4_row<2>( m );     // [ m20 m21 m22 m23 ]
-    __m128          r3 = avx::m4_row<3>( m );     // [ m30 m31 m32 m33 ]
-    __m128          A  = _mm_movelh_ps( r0, r1 ); // [ m00 m01 m10 m11 ]
-    __m128          B  = _mm_movehl_ps( r1, r0 ); // [ m02 m03 m12 m13 ]
-    __m128          C  = _mm_movelh_ps( r2, r3 ); // [ m20 m21 m30 m31 ]
-    __m128          D  = _mm_movehl_ps( r3, r2 ); // [ m22 m23 m32 m33 ]
+    __m128 r0 = _mm_loadu_ps( M._r[0].a ); // [ m00 m01 m02 m03 ]
+    __m128 r1 = _mm_loadu_ps( M._r[1].a ); // [ m10 m11 m12 m13 ]
+    __m128 r2 = _mm_loadu_ps( M._r[2].a ); // [ m20 m21 m22 m23 ]
+    __m128 r3 = _mm_loadu_ps( M._r[3].a ); // [ m30 m31 m32 m33 ]
+    __m128 A  = _mm_movelh_ps( r0, r1 );   // [ m00 m01 m10 m11 ]
+    __m128 B  = _mm_movehl_ps( r1, r0 );   // [ m02 m03 m12 m13 ]
+    __m128 C  = _mm_movelh_ps( r2, r3 );   // [ m20 m21 m30 m31 ]
+    __m128 D  = _mm_movehl_ps( r3, r2 );   // [ m22 m23 m32 m33 ]
 
     // The blocks' determinants
     __m128 r02_even = _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 2, 0, 2, 0 ) ); // [ m00 m02 m20 m22 ]
