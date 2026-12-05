@@ -174,6 +174,9 @@ python build.py <step> [options]
 `build_msvc.bat <step> [options]` runs `build.py` too. The options are the same for both, in zig's
 syntax: `-Dname=value`, a bare `-Dname` for a true bool. `-l` lists the steps, `-h` the options.
 With no step, both build the test program without running it.
+Both rebuild only what changed and compile a step's programs in parallel; the programs then run one
+after another, so benchmark timings don't compete. build.py keeps what each program was built from
+in `build/msvc/<step>/<program>.build.json` (the commands, and the source and headers cl read).
 
 Every step puts its programs in `build/clang/<step>/` or `build/msvc/<step>/`, each with its PDB
 and absolute source paths, so a debugger (RemedyBG, RAD Debugger, WinDbg or cdb) can start them

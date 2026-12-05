@@ -12,6 +12,7 @@ Standard library only.
 """
 
 import _winapi
+import concurrent.futures
 import ctypes
 import gzip
 import io
@@ -187,15 +188,13 @@ class Msvc:
                 fail(f"{tool}.exe not found in the vcvarsall environment (delete build/msvc/vcvars.json and retry)")
             self.tools[tool] = found
 
-    def run(self, cmd: list[str], cwd: Path) -> None:
-        """Runs a tool from the MSVC environment; fails with its output if it fails."""
+    def run(self, cmd: list[str], cwd: Path, log: list[str]) -> None:
+        """Runs a tool from the MSVC environment, adding what it printed to log (cl's echo of the
+        source name left out); fails if it fails."""
         cmd = [self.tools.get(cmd[0], cmd[0])] + cmd[1:]
         r = subprocess.run(cmd, cwd=cwd, env=self.env, capture_output=True, text=True, errors="replace")
         out = (r.stdout + r.stderr).strip()
-        # cl prints the source file's name on success; show anything else (warnings, errors).
-        lines = [l for l in out.splitlines() if l.strip() and not l.strip().endswith((".cpp", ".c"))]
-        if lines:
-            print("\n".join(lines))
+        log += [l for l in out.splitlines() if l.strip() and not l.strip().endswith((".cpp", ".c"))]
         if r.returncode != 0:
             fail(f"{Path(cmd[0]).name} failed (exit {r.returncode})")
 
@@ -289,8 +288,12 @@ def update_single_header(opts: Options) -> None:
 class GzipPipe:
     """A named pipe that gzips what is written to it into a file, so cl's asm listing (-Fa<pipe>)
     goes to <name>.asm.gz without the plain listing touching the disk. cl opens the listing twice
-    (first without writing), so the pipe takes several connections, one after another; the bytes
-    of all of them go to the file in order. Use as a context manager around the cl run."""
+    (first without writing), so INSTANCES pipe instances wait for it from the start, each on its
+    own thread: an instance created only after the first connection can come too late when many
+    builds run at once (cl then fails with C1083). Only one connection may write. Use as a
+    context manager around the cl run."""
+
+    INSTANCES = 4
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -298,41 +301,27 @@ class GzipPipe:
         self.name = f"\\\\.\\pipe\\styx-{os.getpid()}-{path.name}"
         self.lock = threading.Lock()
         self.writers: set[int] = set()  # the connections that wrote, to catch interleaved writes
-        self.drains: list[threading.Thread] = []
         self.error: str | None = None
         self.done = False
 
     def __enter__(self) -> "GzipPipe":
         self.gz = gzip.open(self.path, "wb", compresslevel=6)
-        self.first = self.create()  # exists before cl starts
-        self.server = threading.Thread(target=self.serve, daemon=True)
-        self.server.start()
+        # PIPE_ACCESS_INBOUND 1, PIPE_TYPE_BYTE | PIPE_WAIT 0, PIPE_UNLIMITED_INSTANCES 255
+        handles = [_winapi.CreateNamedPipe(self.name, 1, 0, 255, 0, 1 << 20, 0, _winapi.NULL)
+                   for _ in range(self.INSTANCES)]
+        self.threads = [threading.Thread(target=self.serve, args=(h, i), daemon=True) for i, h in enumerate(handles)]
+        for t in self.threads:
+            t.start()
         return self
 
-    def create(self) -> int:
-        # PIPE_ACCESS_INBOUND 1, PIPE_TYPE_BYTE | PIPE_WAIT 0, PIPE_UNLIMITED_INSTANCES 255
-        return _winapi.CreateNamedPipe(self.name, 1, 0, 255, 0, 1 << 20, 0, _winapi.NULL)
-
-    def serve(self) -> None:
-        h = self.first
-        i = 0
-        while True:
+    def serve(self, h: int, i: int) -> None:
+        """Waits for a connection on instance i and copies what it writes into the file."""
+        try:
             try:
                 _winapi.ConnectNamedPipe(h)
             except OSError:
                 pass  # the client connected before ConnectNamedPipe (ERROR_PIPE_CONNECTED)
-            if self.done:
-                _winapi.CloseHandle(h)
-                return
-            t = threading.Thread(target=self.drain, args=(h, i), daemon=True)
-            t.start()
-            self.drains.append(t)
-            i += 1
-            h = self.create()
-
-    def drain(self, h: int, i: int) -> None:
-        try:
-            while True:
+            while not self.done:
                 try:
                     data, _ = _winapi.ReadFile(h, 1 << 20)
                 except BrokenPipeError:
@@ -349,78 +338,150 @@ class GzipPipe:
             _winapi.CloseHandle(h)
 
     def __exit__(self, *exc: object) -> None:
-        # Wake the server's last ConnectNamedPipe with a connection of our own, then finish.
+        # Wake the instances cl didn't use with connections of our own, then finish.
         self.done = True
-        while self.server.is_alive():
+        while any(t.is_alive() for t in self.threads):
             try:
                 open(self.name, "wb").close()
             except OSError:
-                pass  # its next pipe isn't created yet, or is busy
-            self.server.join(0.05)
-        for t in self.drains:
-            t.join()
+                pass  # every waiting instance is taken
+            for t in self.threads:
+                t.join(0.01)
         self.gz.close()
         if self.error and exc[0] is None:
             fail(f"{self.path.name}: {self.error}")
 
 
-def build_program(msvc: Msvc, out: Path, name: str, flags: list[str], source: Path, debug: bool, ltcg: bool = False,
-                  asm: bool = False) -> None:
-    """Compiles one source file with the cl flags and links it into out/<name>.exe, with
-    out/<name>.pdb. ltcg: link-time code generation for a release build (the tests' -GL).
-    asm: also write cl's asm listing with source lines, gzipped, to out/<name>.asm.gz (read it
-    with zless, zgrep or rg -z)."""
-    out.mkdir(parents=True, exist_ok=True)
-    cl = ["cl"] + flags + ["/c", str(source), f"-Fo:{name}.obj"]
-    if asm:
-        with GzipPipe(out / f"{name}.asm.gz") as pipe:
-            msvc.run(cl + ["-FAs", f"-Fa{pipe.name}"], out)
+class Job:
+    """One program to build: out/<name>.exe with out/<name>.pdb from one source file. ltcg:
+    link-time code generation for a release build (the tests' -GL). asm: also write cl's asm
+    listing with source lines, gzipped, to out/<name>.asm.gz (read it with zless, zgrep or rg -z).
+    label: how the build is announced, e.g. "test-v3 (debug, level v3)"."""
+
+    def __init__(self, out: Path, name: str, flags: list[str], source: Path, debug: bool, ltcg: bool = False,
+                 asm: bool = False, label: str = "") -> None:
+        self.out, self.name, self.source, self.asm = out, name, source, asm
+        self.label = label or name
+        self.log: list[str] = []  # the tools' messages of the last build
+        self.cl = ["cl"] + flags + ["/c", str(source), f"-Fo:{name}.obj"]
+        self.link = ["link", f"{name}.obj", f"/OUT:{name}.exe", f"-PDB:{name}.pdb"] + LINK_COMMON
+        if not debug:
+            self.link += LINK_RELEASE if ltcg else ["-incremental:no"]
+
+    def path(self, ext: str) -> Path:
+        return self.out / f"{self.name}{ext}"
+
+    def commands(self, msvc: Msvc) -> list[object]:
+        """What decides the build besides the files: the tools (their paths name the MSVC
+        version) and the command lines."""
+        return [msvc.tools["cl"], msvc.tools["link"], self.cl, self.link, self.asm]
+
+    def up_to_date(self, msvc: Msvc) -> bool:
+        """True when the last build of this program used the same commands and no source or
+        header it read (cl /sourceDependencies) changed since: out/<name>.build.json."""
+        exe = self.path(".exe")
+        wanted = [exe, self.path(".pdb")] + ([self.path(".asm.gz")] if self.asm else [])
+        try:
+            stamp = json.loads(self.path(".build.json").read_text(encoding="utf-8"))
+            if stamp.get("commands") != json.loads(json.dumps(self.commands(msvc))):
+                return False
+            built = min(f.stat().st_mtime for f in wanted)
+            return all(Path(f).stat().st_mtime <= built for f in stamp["inputs"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def build(self, msvc: Msvc) -> list[str]:
+        """Compiles and links the program; returns the tools' messages (warnings)."""
+        self.out.mkdir(parents=True, exist_ok=True)
+        stamp = self.path(".build.json")
+        stamp.unlink(missing_ok=True)  # a failed build leaves no stamp
+        log = self.log = []
+        cl = self.cl + ["/sourceDependencies", f"{self.name}.deps.json"]
+        if self.asm:
+            with GzipPipe(self.path(".asm.gz")) as pipe:
+                msvc.run(cl + ["-FAs", f"-Fa{pipe.name}"], self.out, log)
+        else:
+            self.path(".asm.gz").unlink(missing_ok=True)  # an earlier build's, no longer this program's
+            msvc.run(cl, self.out, log)
+        msvc.run(self.link, self.out, log)
+        deps = json.loads(self.path(".deps.json").read_text(encoding="utf-8"))["Data"]
+        inputs = [deps["Source"], *deps["Includes"]]
+        stamp.write_text(json.dumps({"commands": self.commands(msvc), "inputs": inputs}), encoding="utf-8")
+        return log
+
+
+def build_all(msvc: Msvc, jobs: list[Job]) -> list[Job]:
+    """Builds the jobs that aren't up to date, several at a time (about one per core), and
+    prints each one's result with its messages when it is done. Returns the jobs that failed."""
+    todo = [j for j in jobs if not j.up_to_date(msvc)]
+    for j in jobs:
+        if j not in todo:
+            print(f"{j.label}: up to date")
+    failed: list[Job] = []
+    if not todo:
+        return failed
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        futures = {pool.submit(j.build, msvc): j for j in todo}
+        for f in concurrent.futures.as_completed(futures):
+            j = futures[f]
+            try:
+                log = f.result()
+                print("\n".join([f"{j.label}: built"] + log))
+            except BuildError as e:
+                failed.append(j)
+                print("\n".join([f"{j.label}: build failed"] + j.log), file=sys.stderr)
+                print(f"error: {e}", file=sys.stderr)
+    return failed
+
+
+def run_program(exe: Path, name: str, stdout: Path | None = None) -> None:
+    """Runs a built program in its folder; fails if it fails. stdout: a file for its output."""
+    print(f"{name}: running")
+    if stdout is None:
+        r = subprocess.run([str(exe)], cwd=exe.parent)
     else:
-        (out / f"{name}.asm.gz").unlink(missing_ok=True)  # an earlier build's, no longer this program's
-        msvc.run(cl, out)
-    link = ["link", f"{name}.obj", f"/OUT:{name}.exe", f"-PDB:{name}.pdb"] + LINK_COMMON
-    if not debug:
-        link += LINK_RELEASE if ltcg else ["-incremental:no"]
-    msvc.run(link, out)
+        with stdout.open("wb") as f:
+            r = subprocess.run([str(exe)], cwd=exe.parent, stdout=f)
+    if r.returncode != 0:
+        fail(f"{name} failed (exit {r.returncode})")
 
 
-def build_test(msvc: Msvc, opts: Options, step: str, name: str, level: str, run: bool, cpu: str | None = None) -> None:
-    """Builds test/tests.cpp for the level into build/msvc/<step>/<name>.exe, and runs it if run
-    and -Drun isn't false. cpu: the CPU to build for (default -Dcpu)."""
-    update_single_header(opts)
+def test_job(opts: Options, step: str, name: str, level: str, cpu: str | None = None) -> Job:
+    """test/tests.cpp for the level, as build/msvc/<step>/<name>.exe. cpu: the CPU to build for
+    (default -Dcpu)."""
     debug = optimize_of(opts, "debug") == "debug"
-    out = OUT / step
     flags = (COMMON + (DEBUG if debug else RELEASE) + TEST_COMMON + (TEST_DEBUG if debug else TEST_RELEASE)
              + arch_flags(cpu or target_cpu(opts)) + vecmath_macros(opts, level))
-    print(f"{name}: building ({'debug' if debug else 'release'}, level {level}{f', {cpu}' if cpu else ''})")
-    build_program(msvc, out, name, flags, ROOT / "test" / "tests.cpp", debug, ltcg=True)
+    label = f"{name} ({'debug' if debug else 'release'}, level {level}{f', {cpu}' if cpu else ''})"
+    return Job(OUT / step, name, flags, ROOT / "test" / "tests.cpp", debug, ltcg=True, label=label)
+
+
+def run_tests(msvc: Msvc, opts: Options, step: str, builds: list[tuple[str, str, str | None]], run: bool = True) -> None:
+    """Builds every (name, level, cpu) test program into build/msvc/<step>/, in parallel, then
+    runs them one after another (unless run is false or -Drun=false). Goes on after a failure as
+    zig does, and fails at the end if any build or run did."""
+    update_single_header(opts)
+    jobs = [test_job(opts, step, name, level, cpu) for name, level, cpu in builds]
+    failed = [j.name for j in build_all(msvc, jobs)]
     if run and runs(opts):
-        print(f"{name}: running")
-        r = subprocess.run([str(out / f"{name}.exe")], cwd=out)
-        if r.returncode != 0:
-            fail(f"{name}: tests failed (exit {r.returncode})")
+        for j in jobs:
+            if j.name in failed:
+                continue
+            try:
+                run_program(j.path(".exe"), j.name)
+            except BuildError as e:
+                print(f"error: {e}", file=sys.stderr)
+                failed.append(j.name)
+    if failed:
+        fail(f"failed: {', '.join(failed)}")
 
 
 def step_install(msvc: Msvc, opts: Options) -> None:
-    build_test(msvc, opts, "test", "test", target_level(opts), run=False)
+    run_tests(msvc, opts, "test", [("test", target_level(opts), None)], run=False)
 
 
 def step_test(msvc: Msvc, opts: Options) -> None:
-    build_test(msvc, opts, "test", "test", target_level(opts), run=True)
-
-
-def run_all(msvc: Msvc, opts: Options, step: str, builds: list[tuple[str, str, str | None]]) -> None:
-    """Builds and runs every (name, level, cpu) test program into build/msvc/<step>/, going on
-    after a failure as zig does, and fails at the end if any did."""
-    failed = []
-    for name, level, cpu in builds:
-        try:
-            build_test(msvc, opts, step, name, level, run=True, cpu=cpu)
-        except BuildError as e:
-            print(f"error: {e}", file=sys.stderr)
-            failed.append(name)
-    if failed:
-        fail(f"failed: {', '.join(failed)}")
+    run_tests(msvc, opts, "test", [("test", target_level(opts), None)])
 
 
 def target_levels(cpu: str | None) -> list[str]:
@@ -462,11 +523,11 @@ def check_cpu_options(opts: Options) -> None:
 
 def step_test_all(msvc: Msvc, opts: Options) -> None:
     levels = target_levels(target_cpu(opts))
-    run_all(msvc, opts, "test-all", [(f"test-{l}", l, None) for l in levels])
+    run_tests(msvc, opts, "test-all", [(f"test-{l}", l, None) for l in levels])
 
 
 def step_test_min_cpu(msvc: Msvc, opts: Options) -> None:
-    run_all(msvc, opts, "test-min-cpu", [(f"test-min-{l}", l, LEVEL_CPU[l]) for l in LEVELS])
+    run_tests(msvc, opts, "test-min-cpu", [(f"test-min-{l}", l, LEVEL_CPU[l]) for l in LEVELS])
 
 
 # --- benchmarks ---------------------------------------------------------------------------------
@@ -503,46 +564,42 @@ class Bench:
                       f"scalar code built for {scalar_cpu or 'the same CPU as the level'}"
                       + (f", {self.mode} builds" if self.mode != "fast" else "")
                       + (f"; left out:{skipped}" if skipped else ""))
-        self.built: set[str] = set()  # the programs built in this run, as out/name
+        self.built: set[str] = set()  # the programs built (or found up to date) in this run, as out/name
 
-    def tool(self, out: Path, name: str, source: Path) -> Path:
+    def tool(self, out: Path, name: str, source: Path) -> Job:
         """A helper program (compare, the generator): always a release build."""
-        if str(out / name) not in self.built:
-            build_program(self.msvc, out, name, COMMON + RELEASE + ["-EHsc"], source, debug=False)
-            self.built.add(str(out / name))
-        return out / f"{name}.exe"
+        return Job(out, name, COMMON + RELEASE + ["-EHsc"], source, debug=False)
+
+    def build(self, jobs: list[Job]) -> None:
+        """Builds the jobs not built yet in this run of build.py, in parallel; fails if any fails."""
+        todo = [j for j in jobs if str(j.path("")) not in self.built]
+        failed = build_all(self.msvc, todo)
+        if failed:
+            fail(f"failed: {', '.join(j.name for j in failed)}")
+        self.built.update(str(j.path("")) for j in todo)
 
     def run(self, step: str, prefix: str, source: Path, title: str, extra: list[str], asm: bool) -> None:
-        """Builds and runs every pair's programs one after another (a scalar build shared by
-        several levels runs once), then compares them. With -Drun=false it only builds them."""
+        """Builds every pair's programs (in parallel), runs them one after another (a scalar
+        build shared by several levels runs once), then compares them. With -Drun=false it only
+        builds them."""
         out = OUT / step
         compare = self.tool(out, "compare", ROOT / "benchmarks" / "simd_paths" / "compare.cpp")
+        jobs: dict[str, Job] = {}
         files: list[str] = []
-        done: set[str] = set()
         for level, level_cpu, scalar_cpu in self.pairs:
             for l, cpu in ((level, level_cpu), ("scalar", scalar_cpu)):
                 name = f"{prefix}-{l}-{cpu}"
-                txt = out / f"{name}.txt"
-                files.append(str(txt))
-                if name in done:
-                    continue
-                done.add(name)
-                if str(out / name) not in self.built:
-                    print(f"{step}: building {name} ({self.mode})")
+                files.append(str(out / f"{name}.txt"))
+                if name not in jobs:
                     flags = (COMMON + (DEBUG if self.debug else RELEASE) + ["-EHsc"] + extra
                              + arch_flags(cpu) + vecmath_macros(self.opts, l))
-                    build_program(self.msvc, out, name, flags, source, self.debug, asm=asm)
-                    self.built.add(str(out / name))
-                if not runs(self.opts):
-                    continue
-                print(f"{step}: running {name}")
-                with txt.open("wb") as f:
-                    r = subprocess.run([str(out / f"{name}.exe")], cwd=out, stdout=f)
-                if r.returncode != 0:
-                    fail(f"{name} failed (exit {r.returncode})")
+                    jobs[name] = Job(out, name, flags, source, self.debug, asm=asm, label=f"{step}: {name} ({self.mode})")
+        self.build([compare, *jobs.values()])
         if not runs(self.opts):
             return
-        r = subprocess.run([str(compare)] + files + ["--title", title], cwd=out)
+        for name, j in jobs.items():
+            run_program(j.path(".exe"), name, stdout=out / f"{name}.txt")
+        r = subprocess.run([str(compare.path(".exe"))] + files + ["--title", title], cwd=out)
         if r.returncode != 0:
             fail(f"{step}: compare failed (exit {r.returncode})")
 
@@ -550,11 +607,20 @@ class Bench:
         self.run("bench-simd-paths", "bench", ROOT / "benchmarks" / "simd_paths" / "simd_paths.cpp", self.title, [], asm=True)
 
     def mixed(self) -> None:
+        """The generator writes mixed_programs.inl, which mixed.cpp includes; it is replaced only
+        when its content changed, so an unchanged one doesn't make the programs rebuild."""
         out = OUT / "bench-mixed"
         generate = self.tool(out, "mixed-generate", ROOT / "benchmarks" / "mixed" / "generate.cpp")
-        r = subprocess.run([str(generate), str(out / "mixed_programs.inl")], cwd=out)
+        self.build([generate])
+        inl = out / "mixed_programs.inl"
+        new = out / "mixed_programs.inl.new"
+        r = subprocess.run([str(generate.path(".exe")), str(new)], cwd=out)
         if r.returncode != 0:
             fail(f"mixed-generate failed (exit {r.returncode})")
+        if inl.exists() and inl.read_bytes() == new.read_bytes():
+            new.unlink()
+        else:
+            os.replace(new, inl)
         self.run("bench-mixed", "mixed", ROOT / "benchmarks" / "mixed" / "mixed.cpp", f"Mixed programs. {self.title}",
                  ["-bigobj", f"-I{out}"], asm=self.opts.get("bench-asm") is True)
 
@@ -631,9 +697,10 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
     oldest CPU; levels this machine lacks are skipped). min_level: the entry is skipped when the
     target CPU lacks that level. Release builds (zig: ReleaseFast) with the
     entry's macros only, each with its asm listing gzipped; output in build/msvc/<step>/. Goes on
-    after a failing program, as zig does, and fails at the end. -Drun=false only builds them."""
+    after a failing program, as zig does, and fails at the end. The programs are built in
+    parallel, then run one after another; -Drun=false only builds them."""
     host = host_levels()
-    failed: list[str] = []
+    jobs: list[Job] = []
     for p in entries:
         step = str(p["step"])
         min_level = p.get("min_level")
@@ -654,20 +721,18 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
             level_cpu = LEVEL_CPU[l] if cpu == "oldest" else target_cpu(opts)
             level_macro = [f"-DVECMATH_{l.upper()}"] if p.get("level_macro", True) is not False else []
             builds.append((f"{step}-{l}", arch_flags(level_cpu) + level_macro + macros))
-        out = OUT / step
-        for name, flags in builds:
+        jobs += [Job(OUT / step, name, COMMON + RELEASE + ["-EHsc"] + flags, ROOT / str(p["source"]), debug=False, asm=True)
+                 for name, flags in builds]
+    failed = [j.name for j in build_all(msvc, jobs)]
+    if runs(opts):
+        for j in jobs:
+            if j.name in failed:
+                continue
             try:
-                print(f"{name}: building")
-                build_program(msvc, out, name, COMMON + RELEASE + ["-EHsc"] + flags, ROOT / str(p["source"]), debug=False, asm=True)
-                if not runs(opts):
-                    continue
-                print(f"{name}: running")
-                r = subprocess.run([str(out / f"{name}.exe")], cwd=out)
-                if r.returncode != 0:
-                    fail(f"{name} failed (exit {r.returncode})")
+                run_program(j.path(".exe"), j.name)
             except BuildError as e:
                 print(f"error: {e}", file=sys.stderr)
-                failed.append(name)
+                failed.append(j.name)
     if failed:
         fail(f"failed: {', '.join(failed)}")
 
