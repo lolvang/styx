@@ -265,7 +265,11 @@ namespace styx {
       fp64 a = m._r[0].x; fp64 b = m._r[0].y; fp64 c = m._r[0].z;
       fp64 d = m._r[1].x; fp64 e = m._r[1].y; fp64 f = m._r[1].z;
       fp64 g = m._r[2].x; fp64 h = m._r[2].y; fp64 i = m._r[2].z;
-      return a*e*i + b*f*g + c*d*h - c*e*g - b*d*i - a*f*h;
+      fp64 s = fmadd( a*e, i, b*f*g );
+      s = fmadd( c*d, h, s );
+      s = fnmadd( c*e, g, s );
+      s = fnmadd( b*d, i, s );
+      return fnmadd( a*f, h, s );
     // clang-format on
   }
 

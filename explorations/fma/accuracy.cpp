@@ -13,6 +13,11 @@
 // - fused:         fmsub( a, b, c d ) = fma( a, b, -( c d ) )
 // quat a * b, each lane ( x0 y0 + x1 y1 ) + ( x2 y2 + x3 y3 ): plain, or each pair fused.
 // rotate: plain, the first product of each sum fused, or every product fused (a chain).
+// mat3 determinant, the six products aei + bfg + cdh - ceg - bdi - afh: plain, each product's
+// last multiply fused into the sum (a chain, styx), or the cofactor form
+// a ( ei - fh ) + b ( fg - di ) + c ( dh - eg ) (plain, or fused as vec3's cross and dot).
+// mat2 and mat3 a * b, m * v and v * m are the 2- and 3-element dots above, the mat2 determinant
+// and the mat3 inverse's crosses are cross's a b - c d.
 //
 // styx uses the first pair for dot, except for 4 floats (vec4f, quatf), which use the fused pairs:
 // the order of their sse code. The chain was tried first and made dot 40-60% slower at v3. The
@@ -373,6 +378,65 @@ template <typename T> void run_rotate( const char *type, int set ) {
   st[2].print( "fused chain" );
 }
 
+// The mat3 determinant of m = [ a b c ; d e f ; g h i ]: form 0 plain, 1 the fused chain (styx),
+// 2 the cofactor form plain, 3 the cofactor form fused.
+template <typename T> T det3_form( const T *m, int form ) {
+  T a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
+  if( form == 0 ) {
+    return a * e * i + b * f * g + c * d * h - c * e * g - b * d * i - a * f * h;
+  }
+  if( form == 1 ) {
+    T s = fma_t( a * e, i, b * f * g );
+    s   = fma_t( c * d, h, s );
+    s   = fma_t( -( c * e ), g, s );
+    s   = fma_t( -( b * d ), i, s );
+    return fma_t( -( a * f ), h, s );
+  }
+  if( form == 2 ) {
+    return ( a * ( e * i - f * h ) + b * ( f * g - d * i ) ) + c * ( d * h - e * g );
+  }
+  T x0 = fma_t( e, i, -( f * h ) ), x1 = fma_t( f, g, -( d * i ) ), x2 = fma_t( d, h, -( e * g ) );
+  return fma_t( a, x0, b * x1 ) + c * x2;
+}
+
+// set 0: elements in [-1, 1]; 1: nearly singular, row 2 = row 0 + row 1 plus 1e-3 noise.
+template <typename T> void run_det3( const char *type, int set ) {
+  std::mt19937_64                        rng( 555 + set );
+  std::uniform_real_distribution<double> u( -1.0, 1.0 );
+  const double                           eps   = sizeof( T ) == 4 ? 0x1p-23 : 0x1p-52;
+  const int                              count = 2000000;
+  Stat                                   st[4];
+  for( int t = 0; t < count; ++t ) {
+    T m[9];
+    for( int k = 0; k < 9; ++k ) {
+      m[k] = T( u( rng ) );
+    }
+    if( set == 1 ) {
+      for( int k = 0; k < 3; ++k ) {
+        m[6 + k] = T( double( m[k] ) + m[3 + k] + 1e-3 * u( rng ) );
+      }
+    }
+    // the six products, exact in double-double, and their magnitudes
+    const int p[6][3] = { { 0, 4, 8 }, { 1, 5, 6 }, { 2, 3, 7 },
+                          { 2, 4, 6 }, { 1, 3, 8 }, { 0, 5, 7 } };
+    dd        e       = { 0, 0 };
+    double    scale   = 0;
+    for( int k = 0; k < 6; ++k ) {
+      dd q = mul( prod( m[p[k][0]], m[p[k][1]] ), m[p[k][2]] );
+      e    = add( e, k < 3 ? q : neg( q ) );
+      scale += std::fabs( q.hi );
+    }
+    for( int f = 0; f < 4; ++f ) {
+      st[f].add_value( det3_form( m, f ), e, scale, eps );
+    }
+  }
+  printf( "  %s mat3 determinant\n", type );
+  st[0].print( "plain" );
+  st[1].print( "fused chain" );
+  st[2].print( "cofactor" );
+  st[3].print( "cof. fused" );
+}
+
 int main() {
   printf(
     "Error in units of eps times the sum of the products' magnitudes (eps = 2^-23 float, 2^-52 "
@@ -407,6 +471,13 @@ int main() {
     );
     run_rotate<float>( "float", set );
     run_rotate<double>( "double", set );
+  }
+  const char *dsets[2] =
+    { "elements in [-1, 1]", "nearly singular (row 2 = row 0 + row 1 + 1e-3)" };
+  for( int set = 0; set < 2; ++set ) {
+    printf( "mat3 determinant, %s, 2 000 000 matrices\n", dsets[set] );
+    run_det3<float>( "float", set );
+    run_det3<double>( "double", set );
   }
   return 0;
 }

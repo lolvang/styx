@@ -34,7 +34,20 @@ explorations\mat3_mul_vec\build_msvc.bat
 ```
 
 FMA contraction is off in `exact.cpp` (`#pragma clang fp contract`; MSVC doesn't contract by
-default), so the scalar reference is the plain formula.
+default): the reference fuses exactly where the library does (`mul_add`, fused with
+`VECMATH_HAS_FMA`), and clang would fuse other products.
+
+## FMA (2026-12-05)
+
+At the levels with FMA (v3, v4) each element is `fmadd( x2, y2, fmadd( x0, y0, x1 y1 ) )`, and
+the scalar code says so with `fmadd`. `v * m` multiply-adds the broadcast elements of v into whole
+rows, as before. `m * v` needs the factors in the transposed layout, not the products: the float
+version transposes m and multiply-adds its columns by the elements of v broadcast from memory
+(the same shuffles, no cost); the double one takes columns 0 and 2 of m and the products
+m[i].y v.y from the rows times v. w is cleared, as in `v * m`. The double `m * v` is slower with
+clang (0.60 → 0.84 ns at v3 and v4; MSVC 0.65 → 0.66-0.69): clang reloads the rows for the column
+shuffles and the loads limit it; to be replaced or improved (`explorations/fma` lists what was
+tried). 0 differing elements and 0 bad w at every level, clang and MSVC.
 
 ## What it showed (2026-12-04)
 

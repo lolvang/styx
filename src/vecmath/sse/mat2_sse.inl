@@ -201,7 +201,9 @@ namespace styx {
   }
 
   // The scalar formula, as on every level: two products and a subtraction gain nothing in SSE.
-  inline fp64 determinant( const mat2 &m ) { return m._r[0].x * m._r[1].y - m._r[0].y * m._r[1].x; }
+  inline fp64 determinant( const mat2 &m ) {
+    return fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+  }
 
   // [ m11 -m01 ] and [ -m10 m00 ] divided by det = m00 m11 - m01 m10, as in the scalar version.
   inline mat2 inverse( const mat2 &m ) {

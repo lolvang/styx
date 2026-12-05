@@ -8,8 +8,8 @@
 //
 // Inputs: 2 000 000 random matrices and vectors (elements in [-10, 10]); every 5th has one zero
 // or -0 element in the vector and in the matrix, every 13th an infinity in one of them.
-// Contraction to FMA is off: clang would fuse a * b + c in the scalar formula on an FMA CPU and
-// compare the compiler instead of the method. MSVC doesn't contract by default.
+// Contraction to FMA is off: the reference fuses exactly where the library does (mul_add), and
+// clang would fuse other a * b + c on an FMA CPU. MSVC doesn't contract by default.
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
@@ -36,15 +36,25 @@ static const char *double_path = "avx";
 static const char *double_path = "double";
 #endif
 
+// a * b + c as the library computes it (fmadd): fused with VECMATH_HAS_FMA (v3, v4). a * b - c is
+// mul_add( a, b, -c ), the same bits fused or not.
+template <class T> static T mul_add( T a, T b, T c ) {
+#if defined( VECMATH_HAS_FMA )
+  return std::fma( a, b, c );
+#else
+  return a * b + c;
+#endif
+}
+
 // The scalar library formulas (src/vecmath/double/mat3_double.inl), m row-major.
 template <class T> static void scalar_mv( const T m[9], const T v[3], T o[3] ) {
   for( int i = 0; i < 3; ++i ) {
-    o[i] = m[i * 3] * v[0] + m[i * 3 + 1] * v[1] + m[i * 3 + 2] * v[2];
+    o[i] = mul_add( m[i * 3 + 2], v[2], mul_add( m[i * 3], v[0], m[i * 3 + 1] * v[1] ) );
   }
 }
 template <class T> static void scalar_vm( const T v[3], const T m[9], T o[3] ) {
   for( int j = 0; j < 3; ++j ) {
-    o[j] = v[0] * m[j] + v[1] * m[3 + j] + v[2] * m[6 + j];
+    o[j] = mul_add( v[2], m[6 + j], mul_add( v[0], m[j], v[1] * m[3 + j] ) );
   }
 }
 

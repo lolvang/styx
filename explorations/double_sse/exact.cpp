@@ -34,7 +34,8 @@ static long long g_checked = 0;
 
 // a * b + c and a * b - c as the library computes them (fmadd, fmsub): fused with
 // VECMATH_HAS_FMA, at v3 and v4. The library fuses the vector operations' dot, len, norm and cross
-// since 2026-12-04 and the quat product and rotate since 2026-12-05, the other operations not yet.
+// since 2026-12-04, the quat product and rotate and the mat2 and mat3 operations since 2026-12-05,
+// mat4 not yet.
 static double mul_add( double a, double b, double c ) {
 #if defined( VECMATH_HAS_FMA )
   return std::fma( a, b, c );
@@ -47,6 +48,14 @@ static double mul_sub( double a, double b, double c ) {
   return std::fma( a, b, -c );
 #else
   return a * b - c;
+#endif
+}
+// c - a * b (fnmadd)
+static double nmul_add( double a, double b, double c ) {
+#if defined( VECMATH_HAS_FMA )
+  return std::fma( -a, b, c );
+#else
+  return c - a * b;
 #endif
 }
 
@@ -238,7 +247,7 @@ static void check_quat( const double *pa, const double *pb, const double *pc, do
   t *= b;
   check( "quat *=", t.to256d(), e, 4 );
   // rotate( v, r ) with v = the first three of b and r = a.
-  vec3   v( bi, bj, bk );
+  vec3 v( bi, bj, bk );
   // with VECMATH_HAS_FMA every product of t and of the result fused into its sum (c - x y is
   // mul_add( -x, y, c ), the same bits fused or not), tr as vec3's dot
   double ti = mul_add( -ak, bj, mul_add( ar, bi, aj * bk ) );
@@ -307,10 +316,14 @@ static void check_m( const char *name, const char *op, const M &m, const double 
     check( full, m._r[i], e + i * N, N );
   }
 }
-static double det2( const double *m ) { return m[0] * m[3] - m[1] * m[2]; }
+static double det2( const double *m ) { return mul_sub( m[0], m[3], m[1] * m[2] ); }
 static double det3( const double *m ) {
   double a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
-  return a * e * i + b * f * g + c * d * h - c * e * g - b * d * i - a * f * h;
+  double s = mul_add( a * e, i, b * f * g );
+  s        = mul_add( c * d, h, s );
+  s        = nmul_add( c * e, g, s );
+  s        = nmul_add( b * d, i, s );
+  return nmul_add( a * f, h, s );
 }
 // The scalar determinant: Laplace expansion along rows 0 and 1
 // (src/vecmath/double/mat4_double.inl).
@@ -356,13 +369,14 @@ static void inverse4( const double *M, double *r ) {
 }
 
 static void inverse2( const double *m, double *r ) {
-  double det = m[0] * m[3] - m[1] * m[2];
+  double det = mul_sub( m[0], m[3], m[1] * m[2] );
   r[0]       = m[3] / det;
   r[1]       = -m[1] / det;
   r[2]       = -m[2] / det;
   r[3]       = m[0] / det;
 }
-// The scalar version: the crosses of the columns over det = dot( x0, cross( x1, x2 ) ).
+// The scalar version: the crosses of the columns over det = dot( x0, cross( x1, x2 ) ), fused as
+// the library's cross and dot.
 static void inverse3( const double *m, double *r ) {
   double x[3][3], c[3][3];
   for( int j = 0; j < 3; ++j ) {
@@ -372,16 +386,33 @@ static void inverse3( const double *m, double *r ) {
   }
   for( int k = 0; k < 3; ++k ) {
     const double *a = x[( k + 1 ) % 3], *b = x[( k + 2 ) % 3];
-    c[k][0] = a[1] * b[2] - a[2] * b[1];
-    c[k][1] = a[2] * b[0] - a[0] * b[2];
-    c[k][2] = a[0] * b[1] - a[1] * b[0];
+    c[k][0] = mul_sub( a[1], b[2], a[2] * b[1] );
+    c[k][1] = mul_sub( a[2], b[0], a[0] * b[2] );
+    c[k][2] = mul_sub( a[0], b[1], a[1] * b[0] );
   }
-  double det = x[0][0] * c[0][0] + x[0][1] * c[0][1] + x[0][2] * c[0][2];
+  double det = mul_add( x[0][0], c[0][0], x[0][1] * c[0][1] ) + x[0][2] * c[0][2];
   for( int k = 0; k < 3; ++k ) {
     for( int i = 0; i < 3; ++i ) {
       r[k * 3 + i] = c[k][i] / det;
     }
   }
+}
+
+// x0 y0 + x1 y1 + .. in the scalar order: for mat2 and mat3 fmadd( x0, y0, x1 y1 ), then each
+// further product fused into the sum; mat4 (not fused yet) adds the plain products in order.
+static double sum_products( const double *x, const double *y, int n ) {
+  if( n == 4 ) {
+    double acc = x[0] * y[0];
+    for( int k = 1; k < n; ++k ) {
+      acc = acc + x[k] * y[k];
+    }
+    return acc;
+  }
+  double acc = mul_add( x[0], y[0], x[1] * y[1] );
+  for( int k = 2; k < n; ++k ) {
+    acc = mul_add( x[k], y[k], acc );
+  }
+  return acc;
 }
 
 template <int N, typename M, typename V>
@@ -419,13 +450,14 @@ static void check_mat(
   }
 #undef MCHECK
   // a * b, row by row in the scalar order
+  double x[4], y[4];
   for( int i = 0; i < N; ++i ) {
     for( int j = 0; j < N; ++j ) {
-      double acc = ea[i * N] * eb[j];
-      for( int k = 1; k < N; ++k ) {
-        acc = acc + ea[i * N + k] * eb[k * N + j];
+      for( int k = 0; k < N; ++k ) {
+        x[k] = ea[i * N + k];
+        y[k] = eb[k * N + j];
       }
-      e[i * N + j] = acc;
+      e[i * N + j] = sum_products( x, y, N );
     }
   }
   check_m<N>( name, "a*b", a * b, e );
@@ -435,21 +467,16 @@ static void check_mat(
   // v * m and m * v
   double ve[4];
   for( int j = 0; j < N; ++j ) {
-    double acc = ev[0] * ea[j];
-    for( int k = 1; k < N; ++k ) {
-      acc = acc + ev[k] * ea[k * N + j];
+    for( int k = 0; k < N; ++k ) {
+      y[k] = ea[k * N + j];
     }
-    ve[j] = acc;
+    ve[j] = sum_products( ev, y, N );
   }
   char op[64];
   snprintf( op, sizeof( op ), "%s v*m", name );
   check( op, ( v * a ).to256d(), ve, N );
   for( int i = 0; i < N; ++i ) {
-    double acc = ea[i * N] * ev[0];
-    for( int k = 1; k < N; ++k ) {
-      acc = acc + ea[i * N + k] * ev[k];
-    }
-    ve[i] = acc;
+    ve[i] = sum_products( ea + i * N, ev, N );
   }
   snprintf( op, sizeof( op ), "%s m*v", name );
   check( op, ( a * v ).to256d(), ve, N );

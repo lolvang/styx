@@ -9,13 +9,14 @@
 //
 // Inputs: 2 000 000 random matrices (elements in [-10, 10]), every 5th with a zero element, every
 // 1000th singular (row 2 = row 0).
-// Contraction to FMA is off: clang would fuse a * b - c * d in the scalar formula on an FMA CPU
-// and compare the compiler instead of the method. MSVC doesn't contract by default.
+// Contraction to FMA is off: the reference fuses exactly where the library does (mul_add), and
+// clang would fuse other a * b + c on an FMA CPU. MSVC doesn't contract by default.
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
 #define NOMINMAX // styx's timer includes windows.h; keep std::min / std::max usable
 #include "../../src/styx.h"
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -35,9 +36,19 @@ static const char *double_path = "avx";
 static const char *double_path = "double";
 #endif
 
+// a * b + c as the library computes it (fmadd): fused with VECMATH_HAS_FMA (v3, v4). a * b - c is
+// mul_add( a, b, -c ), the same bits fused or not.
+template <class T> static T mul_add( T a, T b, T c ) {
+#if defined( VECMATH_HAS_FMA )
+  return std::fma( a, b, c );
+#else
+  return a * b + c;
+#endif
+}
+
 // The scalar library formula (src/vecmath/double/mat3_double.inl), m row-major: with columns x0,
 // x1, x2, rows of the inverse are cross( x1, x2 ), cross( x2, x0 ), cross( x0, x1 ) over
-// det = dot( x0, cross( x1, x2 ) ).
+// det = dot( x0, cross( x1, x2 ) ), fused as the library's cross and dot.
 template <class T> static void scalar_inverse( const T m[9], T o[9] ) {
   // clang-format off
   T x[3][3] = { { m[0], m[3], m[6] },
@@ -48,11 +59,11 @@ template <class T> static void scalar_inverse( const T m[9], T o[9] ) {
   for( int r = 0; r < 3; ++r ) {
     const T *a = x[( r + 1 ) % 3];
     const T *b = x[( r + 2 ) % 3];
-    c[r][0]    = a[1] * b[2] - a[2] * b[1];
-    c[r][1]    = a[2] * b[0] - a[0] * b[2];
-    c[r][2]    = a[0] * b[1] - a[1] * b[0];
+    c[r][0]    = mul_add( a[1], b[2], -( a[2] * b[1] ) );
+    c[r][1]    = mul_add( a[2], b[0], -( a[0] * b[2] ) );
+    c[r][2]    = mul_add( a[0], b[1], -( a[1] * b[0] ) );
   }
-  T det = x[0][0] * c[0][0] + x[0][1] * c[0][1] + x[0][2] * c[0][2];
+  T det = mul_add( x[0][0], c[0][0], x[0][1] * c[0][1] ) + x[0][2] * c[0][2];
   for( int r = 0; r < 3; ++r ) {
     for( int k = 0; k < 3; ++k ) {
       o[r * 3 + k] = c[r][k] / det;

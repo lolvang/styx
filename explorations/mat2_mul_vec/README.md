@@ -60,3 +60,14 @@ broadcasts v0 and v1 from memory and computes `col0 v0 + col1 v1` with a multipl
 SIMD version's two multiplies and `vhaddpd` (clang's merge of the unpacks and add), but more
 instructions, and the fused result is not the unfused formula bit for bit. Without FMA the column
 method costs more than the row method used here.
+
+## FMA (2026-12-05)
+
+At the levels with FMA (v3, v4) both products fuse their first product, `fmadd( x0, y0, x1 y1 )`,
+and the scalar code says so with `fmadd`. An FMA needs its factors in the transposed layout, not
+the products: the double `m*v` multiply-adds column 0 of m (one unpack) with the broadcast v0 into
+the products m[i].y v1 (unpacked from the rows times v, as before). The float `m*v` keeps both
+rows in one register and moves the odd products under the even ones, added by the even lanes'
+FMA. Both cost a little at v3 and v4 (double: clang 0.41 → 0.42-0.44 ns, MSVC 0.29 → 0.33; float:
+clang 0.29 → 0.35, MSVC 0.34 → 0.35). 0 differing elements at every level, clang and MSVC; speed
+and accuracy in `explorations/fma`.

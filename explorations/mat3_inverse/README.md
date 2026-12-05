@@ -51,8 +51,17 @@ explorations\mat3_inverse\build_msvc.bat
 ```
 
 FMA contraction is off in `exact.cpp` (`#pragma clang fp contract`; MSVC doesn't contract by
-default): contracted, clang fuses different operations in the scalar formula than in the SIMD
-one and the results differ in the last bit.
+default): the reference fuses exactly where the library does (`mul_add`, fused with
+`VECMATH_HAS_FMA`), and clang would fuse other products.
+
+## FMA (2026-12-05)
+
+At the levels with FMA (v3, v4) the inverse fuses as the scalar code's `cross` and `dot`, which
+fuse since 2026-12-04: each cross element `fmsub( rot2( a ), b, a rot2( b ) )` and
+`det = fmadd( c0x, m00, c1x m10 ) + c2x m20`. Until then the scalar level on an FMA target gave
+other bits than v3 and v4. The AVX2 branch of the double inverse is FMA only (AVX2 always comes
+with FMA). 0 differing elements and 0 bad w at every level, clang and MSVC; the accuracy is in
+`explorations/fma`.
 
 ## What it showed (2026-12-04)
 
