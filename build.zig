@@ -382,12 +382,12 @@ pub fn build(b: *std.Build) void {
   sse_norm_speed.has_side_effects = true;
   b.step("sse-norm-speed", "dpps, sqrt_ps and sqrt_ss norms timed in one executable in explorations/sse_norm").dependOn(&sse_norm_speed.step);
 
-  // zig build fast-norm-accuracy: VECMATH_FAST_NORM's norm against the exact one on the sse4 and
-  // sse2 code (levels v2 and v1). fast-norm-variants, fast-norm-soft-sqrt, fast-norm-divider: the
+  // zig build fast-norm-accuracy: VECMATH_FAST_NORM's norm against the exact one at levels v4,
+  // v3, v2 and v1. fast-norm-variants, fast-norm-soft-sqrt, fast-norm-divider: the
   // measurements behind it, built for x86_64_v3 (they use AVX2 and FMA). All in
   // explorations/fast_norm.
   const fast_norm_step = b.step("fast-norm-accuracy", "VECMATH_FAST_NORM norm against the exact one in explorations/fast_norm");
-  addLevelRuns(b, fast_norm_step, "fast-norm-accuracy", target, "explorations/fast_norm/accuracy.cpp", &.{ .v2, .v1 }, &.{"VECMATH_FAST_NORM"});
+  addLevelRuns(b, fast_norm_step, "fast-norm-accuracy", target, "explorations/fast_norm/accuracy.cpp", &.{ .v4, .v3, .v2, .v1 }, &.{"VECMATH_FAST_NORM"});
   const v3_target = benchTarget(b, target, "x86_64_v3");
   const fast_norm_programs = [_][2][]const u8{
     .{ "fast-norm-variants", "Precision and speed of the norm variants in explorations/fast_norm" },

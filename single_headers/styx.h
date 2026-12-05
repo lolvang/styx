@@ -3716,7 +3716,9 @@ namespace styx {
     }
 
     // 1 / sqrt( s ) per lane: rsqrt (12 bits) and one Newton step, y ( 1.5 - 0.5 s y^2 ), about
-    // 22 bits. rsqrt differs between CPU vendors, so the result can too.
+    // 22 bits. rsqrt differs between CPU vendors, so the result can too. rsqrt14 at v4 (exactly
+    // specified, same on every CPU) was tried: max error 3.6 -> 2.8 ulp, but 0.05-0.13 ns slower
+    // on Zen 5 (latency 0.87 against 0.71 ns), so not used.
     inline __m128 fast_rsqrt( const __m128 &s ) {
       __m128 y   = _mm_rsqrt_ps( s );
       __m128 hs  = _mm_mul_ps( s, _mm_set1_ps( 0.5f ) );
@@ -3739,21 +3741,23 @@ namespace styx {
     //   io = ai [ br -bk bj -bi ], jo = aj [ bk br -bi -bj ], ko = ak [ -bj bi br -bk ]
     // With VECMATH_HAS_FMA each pair is fused on its first product, as in the scalar code:
     // fmadd( ar, b, io ) + fmadd( aj', b', ko ), the permutes on b and the signs on the broadcast a
-    // elements (-x * y is -( x * y ) exactly).
+    // elements (-x * y is -( x * y ) exactly), except io's (- in lanes 1 and 3), which fmsubadd
+    // applies (ar b - io there is the same rounding as ar b + ( -io )).
     inline __m128 quatf_mul( const quatf &a, const quatf &b ) {
-      const __m128 sign_i = _mm_setr_ps( 0.f, -0.f, 0.f, -0.f );
       const __m128 sign_j = _mm_setr_ps( 0.f, 0.f, -0.f, -0.f );
       const __m128 sign_k = _mm_setr_ps( -0.f, 0.f, 0.f, -0.f );
 #if defined( VECMATH_HAS_FMA )
       __m128 b_i = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 0, 1, 2, 3 ) );       // br bk bj bi
       __m128 b_j = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 1, 0, 3, 2 ) );       // bk br bi bj
       __m128 b_k = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 2, 3, 0, 1 ) );       // bj bi br bk
-      __m128 io  = _mm_mul_ps( _mm_xor_ps( _mm_set_ps1( a.i ), sign_i ), b_i ); // ir -ik ij -ii
+      __m128 io  = _mm_mul_ps( _mm_set_ps1( a.i ), b_i );                       // ir ik ij ii
       __m128 ko  = _mm_mul_ps( _mm_xor_ps( _mm_set_ps1( a.k ), sign_k ), b_k ); // -kj ki kr -kk
-      __m128 s0  = _mm_fmadd_ps( _mm_set_ps1( a.r ), b.s, io );                 // ro + io
+      __m128 s0  = _mm_fmsubadd_ps( _mm_set_ps1( a.r ), b.s, io ); // ro + io, - in lanes 1, 3
       __m128 s1  = _mm_fmadd_ps( _mm_xor_ps( _mm_set_ps1( a.j ), sign_j ), b_j, ko ); // jo + ko
       return _mm_add_ps( s0, s1 );
 #else
+      const __m128 sign_i = _mm_setr_ps( 0.f, -0.f, 0.f, -0.f );
+
       __m128 io = _mm_mul_ps( _mm_set_ps1( a.i ), b.s );               // ii ij ik ir
       __m128 jo = _mm_mul_ps( _mm_set_ps1( a.j ), b.s );               // ji jj jk jr
       __m128 ko = _mm_mul_ps( _mm_set_ps1( a.k ), b.s );               // ki kj kk kr
@@ -8293,19 +8297,20 @@ namespace styx {
     // fmadd( ar, b, io ) + fmadd( aj', b', ko ). The permutes move from the products to b and the
     // signs to the broadcast a elements (-x * y is -( x * y ) exactly), so jo is a product of two
     // registers and can be fused: 2 multiplies, 2 FMAs and 1 add instead of 4 multiplies and 3
-    // adds. VECMATH_HAS_FMA comes with AVX2 here (v3, v4); the plain code is the avx level's.
+    // adds. io's signs (- in lanes 1 and 3) come from fmsubadd instead (ar b - io there is the
+    // same rounding as ar b + ( -io )). VECMATH_HAS_FMA comes with AVX2 here (v3, v4); the plain
+    // code is the avx level's.
     inline __m256d quat_mul( const quat &a, const quat &b ) {
 #if defined( VECMATH_HAS_FMA )
       __m256d b_i = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // br bk bj bi
       __m256d b_j = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // bk br bi bj
-      __m256d b_k = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // bj bi br bk
-      __m256d a_i = _mm256_xor_pd( _mm256_set1_pd( a.i ), _mm256_setr_pd( 0.0, -0.0, 0.0, -0.0 ) );
+      __m256d b_k = _mm256_permute_pd( b.s, 0b0101 );                        // bj bi br bk
       __m256d a_j = _mm256_xor_pd( _mm256_set1_pd( a.j ), _mm256_setr_pd( 0.0, 0.0, -0.0, -0.0 ) );
       __m256d a_k = _mm256_xor_pd( _mm256_set1_pd( a.k ), _mm256_setr_pd( -0.0, 0.0, 0.0, -0.0 ) );
-      __m256d io  = _mm256_mul_pd( a_i, b_i );                         // ir -ik ij -ii
-      __m256d ko  = _mm256_mul_pd( a_k, b_k );                         // -kj ki kr -kk
-      __m256d s0  = _mm256_fmadd_pd( _mm256_set1_pd( a.r ), b.s, io ); // ro + io
-      __m256d s1  = _mm256_fmadd_pd( a_j, b_j, ko );                   // jo + ko
+      __m256d io  = _mm256_mul_pd( _mm256_set1_pd( a.i ), b_i );          // ir ik ij ii
+      __m256d ko  = _mm256_mul_pd( a_k, b_k );                            // -kj ki kr -kk
+      __m256d s0  = _mm256_fmsubadd_pd( _mm256_set1_pd( a.r ), b.s, io ); // ro + io, - in 1, 3
+      __m256d s1  = _mm256_fmadd_pd( a_j, b_j, ko );                      // jo + ko
       return _mm256_add_pd( s0, s1 );
 #else
       __m256d io = _mm256_mul_pd( _mm256_set1_pd( a.i ), b.s );                 // ii ij ik ir

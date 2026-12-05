@@ -70,11 +70,26 @@ template <class T> static void measure( const float *e, int n, const T &v, Error
   r.unit_n++;
 }
 
-// On an edge case the fast version must give the exact version's bits.
+// Whether the fast code handles s (a positive, normal, finite float: fast_norm_ok's range).
+static bool fast_range( float s ) {
+  unsigned bits;
+  std::memcpy( &bits, &s, sizeof( bits ) );
+  return bits - 0x00800000u < 0x7f800000u - 0x00800000u;
+}
+
+// On an edge case (s outside the fast code's range) the fast version must give the exact
+// version's bits. Combinations whose s is in range (e.g. 0.5 with zeros) are ordinary inputs,
+// covered by the statistics above, and skipped here.
+static long                    edge_checked = 0;
 template <class T> static long edge( const float *e, int n, const T &v ) {
-  float exact = std::sqrt( styx::len_sqr( v ) );
-  T     u     = styx::norm( v );
-  long  bad   = 0;
+  float s     = styx::len_sqr( v );
+  float exact = std::sqrt( s );
+  if( fast_range( s ) ) {
+    return 0;
+  }
+  ++edge_checked;
+  T    u   = styx::norm( v );
+  long bad = 0;
   for( int i = 0; i < n; ++i ) {
     bad += !same_bits( u.a[i], e[i] / exact );
   }
@@ -133,8 +148,8 @@ int main() {
   }
   std::printf(
     "edge cases (zero, tiny, huge, inf, NaN): %ld elements differing from the exact "
-    "version (%ld vectors)\n",
-    bad, cases
+    "version (%ld of %ld vectors outside the fast range)\n",
+    bad, edge_checked, cases
   );
   return bad != 0;
 }

@@ -15,19 +15,20 @@ namespace styx {
     // fmadd( ar, b, io ) + fmadd( aj', b', ko ). The permutes move from the products to b and the
     // signs to the broadcast a elements (-x * y is -( x * y ) exactly), so jo is a product of two
     // registers and can be fused: 2 multiplies, 2 FMAs and 1 add instead of 4 multiplies and 3
-    // adds. VECMATH_HAS_FMA comes with AVX2 here (v3, v4); the plain code is the avx level's.
+    // adds. io's signs (- in lanes 1 and 3) come from fmsubadd instead (ar b - io there is the
+    // same rounding as ar b + ( -io )). VECMATH_HAS_FMA comes with AVX2 here (v3, v4); the plain
+    // code is the avx level's.
     inline __m256d quat_mul( const quat &a, const quat &b ) {
 #if defined( VECMATH_HAS_FMA )
       __m256d b_i = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // br bk bj bi
       __m256d b_j = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // bk br bi bj
-      __m256d b_k = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // bj bi br bk
-      __m256d a_i = _mm256_xor_pd( _mm256_set1_pd( a.i ), _mm256_setr_pd( 0.0, -0.0, 0.0, -0.0 ) );
+      __m256d b_k = _mm256_permute_pd( b.s, 0b0101 );                        // bj bi br bk
       __m256d a_j = _mm256_xor_pd( _mm256_set1_pd( a.j ), _mm256_setr_pd( 0.0, 0.0, -0.0, -0.0 ) );
       __m256d a_k = _mm256_xor_pd( _mm256_set1_pd( a.k ), _mm256_setr_pd( -0.0, 0.0, 0.0, -0.0 ) );
-      __m256d io  = _mm256_mul_pd( a_i, b_i );                         // ir -ik ij -ii
-      __m256d ko  = _mm256_mul_pd( a_k, b_k );                         // -kj ki kr -kk
-      __m256d s0  = _mm256_fmadd_pd( _mm256_set1_pd( a.r ), b.s, io ); // ro + io
-      __m256d s1  = _mm256_fmadd_pd( a_j, b_j, ko );                   // jo + ko
+      __m256d io  = _mm256_mul_pd( _mm256_set1_pd( a.i ), b_i );          // ir ik ij ii
+      __m256d ko  = _mm256_mul_pd( a_k, b_k );                            // -kj ki kr -kk
+      __m256d s0  = _mm256_fmsubadd_pd( _mm256_set1_pd( a.r ), b.s, io ); // ro + io, - in 1, 3
+      __m256d s1  = _mm256_fmadd_pd( a_j, b_j, ko );                      // jo + ko
       return _mm256_add_pd( s0, s1 );
 #else
       __m256d io = _mm256_mul_pd( _mm256_set1_pd( a.i ), b.s );                 // ii ij ik ir

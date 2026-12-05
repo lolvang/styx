@@ -77,9 +77,11 @@ macro.
 The sse4 fast `norm` sums `s` with shuffles (as `dot`) rather than `dpps`: without the divider
 in the way, the `dpps` latency shows (vec4 1.11 against 0.93 ns).
 
-`accuracy.cpp` checks the library's fast `norm` on the sse4 and sse2 paths against the exact
-version: errors over 2 000 000 random vectors per type, and exact equality on zero, tiny, huge,
-infinite and NaN inputs.
+`accuracy.cpp` checks the library's fast `norm` against the exact version: errors over 2 000 000
+random vectors per type, and exact equality on zero, tiny, huge, infinite and NaN inputs (those
+whose sum of squares is outside the fast code's range; combinations of them with ordinary values
+whose sum is in range are skipped). zig runs it at v4, v3, v2 and v1, `build_msvc.bat` at v2 and
+v1.
 
 ## Running
 
@@ -109,6 +111,14 @@ libraries' random distributions differ):
 | vec4f, quatf | 3.62 / 0.44 | 57% | 1.94 / 0.31 |
 
 0 differences from the exact version on the edge cases (5324 vectors), on both paths.
+
+2026-12-05: the edge check now skips the 362 combinations whose sum of squares is in the fast
+range (e.g. 0.5 with zeros): they are ordinary inputs and only matched the exact bits by chance.
+`rsqrt14` (AVX-512, exactly specified, so the same on Intel and AMD) instead of `rsqrt` at v4
+broke that chance (100 elements 1 ulp off) and a library test (`len( norm( 1, 2, 3 ) )` 1 ulp
+above 1). Its errors were lower (element max 3.62 -> 2.84 ulp, mean 0.441 -> 0.426), but on
+Zen 5 its latency is 0.87 ns against `rsqrt`'s 0.71 and the v4 fast norms got 0.04-0.13 ns
+slower, so it is not used.
 
 Speed (`benchmarks/simd_paths`, single mode, ns; clang for x86_64_v2, MSVC without `-arch`):
 
