@@ -1,7 +1,24 @@
 #pragma once
 
-// TODO: whole file uses fp64 implementation, implement avx version
 namespace styx {
+
+  // The x and y of a row ([ x y 0 0 ]): the element-wise operations work on these and put them
+  // back with z and w +0 (_mm256_zextpd128_pd256), whatever the operation gives in those lanes.
+  inline __m128d mat2_xy( const vec_union &r ) { return _mm256_castpd256_pd128( r.s ); }
+
+  // m00 m11 - m01 m10 in lane 0, as the scalar version: fmsub( m00, m11, m01 m10 ).
+  inline __m128d mat2_det( const mat2 &m ) {
+    __m128d x0  = mat2_xy( m._r[0] );          // [ m00 m01 ]
+    __m128d x1  = mat2_xy( m._r[1] );          // [ m10 m11 ]
+    __m128d x1s = _mm_shuffle_pd( x1, x1, 1 ); // [ m11 m10 ]
+    __m128d p   = _mm_mul_pd( x0, x1s );       // [ m00 m11  m01 m10 ]
+    __m128d p1  = _mm_unpackhi_pd( p, p );     // [ m01 m10 .. ]
+#if defined( VECMATH_HAS_FMA )
+    return _mm_fmsub_sd( x0, x1s, p1 );
+#else
+    return _mm_sub_sd( p, p1 );
+#endif
+  }
 
   // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] on the 128-bit halves (a
   // mat2 row is [ bk0 bk1 0 0 ]), added as in the scalar version, with FMA
@@ -88,19 +105,20 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat2 & mat2::operator*=(fp64 o) {
-      _r[0].x *= o; _r[0].y *= o;
-      _r[1].x *= o; _r[1].y *= o;
-      return *this;
-    }
+  // x and y times or over s, z and w +0 (mat2_xy).
+  inline mat2 &mat2::operator*=( fp64 o ) {
+    __m128d s = _mm_set1_pd( o );
+    _r[0].s   = _mm256_zextpd128_pd256( _mm_mul_pd( mat2_xy( _r[0] ), s ) );
+    _r[1].s   = _mm256_zextpd128_pd256( _mm_mul_pd( mat2_xy( _r[1] ), s ) );
+    return *this;
+  }
 
-    inline mat2 & mat2::operator/=(fp64 o) {
-      _r[0].x /= o; _r[0].y /= o;
-      _r[1].x /= o; _r[1].y /= o;
-      return *this;
-    }
-  // clang-format on
+  inline mat2 &mat2::operator/=( fp64 o ) {
+    __m128d s = _mm_set1_pd( o );
+    _r[0].s   = _mm256_zextpd128_pd256( _mm_div_pd( mat2_xy( _r[0] ), s ) );
+    _r[1].s   = _mm256_zextpd128_pd256( _mm_div_pd( mat2_xy( _r[1] ), s ) );
+    return *this;
+  }
 
   inline vec2 &mat2::operator()( uint32 n ) { return *( (vec2 *)&_r[n] ); }
 
@@ -113,14 +131,17 @@ namespace styx {
     return r;
   }
 
+  // x and y of both rows in one register each; NaN compares unequal, as in the scalar version.
   inline bool operator==( const mat2 &a, const mat2 &b ) {
-    return a._r[0].x == b._r[0].x && a._r[0].y == b._r[0].y && a._r[1].x == b._r[1].x &&
-           a._r[1].y == b._r[1].y;
+    __m256d ea = _mm256_insertf128_pd( a._r[0].s, mat2_xy( a._r[1] ), 1 ); // [ a00 a01 a10 a11 ]
+    __m256d eb = _mm256_insertf128_pd( b._r[0].s, mat2_xy( b._r[1] ), 1 );
+    return _mm256_movemask_pd( _mm256_cmp_pd( ea, eb, _CMP_EQ_OQ ) ) == 0xF;
   }
 
   inline bool operator!=( const mat2 &a, const mat2 &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[1].x != b._r[1].x ||
-           a._r[1].y != b._r[1].y;
+    __m256d ea = _mm256_insertf128_pd( a._r[0].s, mat2_xy( a._r[1] ), 1 );
+    __m256d eb = _mm256_insertf128_pd( b._r[0].s, mat2_xy( b._r[1] ), 1 );
+    return _mm256_movemask_pd( _mm256_cmp_pd( ea, eb, _CMP_NEQ_UQ ) ) != 0;
   }
 
   inline bool close( const mat2 &a, const mat2 &b ) {
@@ -128,13 +149,12 @@ namespace styx {
            close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y );
   }
 
+  // -x as the scalar version (a sign flip, so -( +0 ) = -0), on x and y only: z and w stay +0.
   inline mat2 operator-( const mat2 &m ) {
-    mat2 r( 0 );
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = -m._r[i].a[j];
-      }
-    }
+    __m256d sign = _mm256_setr_pd( -0.0, -0.0, 0.0, 0.0 );
+    mat2    r;
+    r._r[0].s = _mm256_xor_pd( m._r[0].s, sign );
+    r._r[1].s = _mm256_xor_pd( m._r[1].s, sign );
     return r;
   }
 
@@ -198,38 +218,57 @@ namespace styx {
   }
 #endif
 
+  // x and y times or over s (each element m s, as in the scalar version), z and w +0.
   inline mat2 operator*( const mat2 &m, const fp64 v ) {
-    return mat2( m._r[0].x * v, m._r[0].y * v, m._r[1].x * v, m._r[1].y * v );
-  }
-
-  inline mat2 operator*( const fp64 v, const mat2 &m ) {
-    return mat2( m._r[0].x * v, m._r[0].y * v, m._r[1].x * v, m._r[1].y * v );
-  }
-
-  inline mat2 operator/( const mat2 &m, const fp64 &s ) {
-    return mat2( m._r[0].x / s, m._r[0].y / s, m._r[1].x / s, m._r[1].y / s );
-  }
-
-  inline mat2 transpose( const mat2 &m ) {
-    mat2 r    = m; // the diagonal and the zeroed z and w stay
-    r._r[0].y = m._r[1].x;
-    r._r[1].x = m._r[0].y;
+    __m128d s = _mm_set1_pd( v );
+    mat2    r;
+    r._r[0].s = _mm256_zextpd128_pd256( _mm_mul_pd( mat2_xy( m._r[0] ), s ) );
+    r._r[1].s = _mm256_zextpd128_pd256( _mm_mul_pd( mat2_xy( m._r[1] ), s ) );
     return r;
   }
 
-  inline fp64 determinant( const mat2 &m ) {
-    return fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+  inline mat2 operator*( const fp64 v, const mat2 &m ) { return m * v; }
+
+  inline mat2 operator/( const mat2 &m, const fp64 &s ) {
+    __m128d sv = _mm_set1_pd( s );
+    mat2    r;
+    r._r[0].s = _mm256_zextpd128_pd256( _mm_div_pd( mat2_xy( m._r[0] ), sv ) );
+    r._r[1].s = _mm256_zextpd128_pd256( _mm_div_pd( mat2_xy( m._r[1] ), sv ) );
+    return r;
   }
 
+  inline mat2 transpose( const mat2 &m ) {
+    __m128d x0 = mat2_xy( m._r[0] );
+    __m128d x1 = mat2_xy( m._r[1] );
+    mat2    r;
+    r._r[0].s = _mm256_zextpd128_pd256( _mm_unpacklo_pd( x0, x1 ) ); // [ m00 m10 0 0 ]
+    r._r[1].s = _mm256_zextpd128_pd256( _mm_unpackhi_pd( x0, x1 ) ); // [ m01 m11 0 0 ]
+    return r;
+  }
+
+  inline fp64 determinant( const mat2 &m ) { return _mm_cvtsd_f64( mat2_det( m ) ); }
+
+  // [ m11 -m01 ] [ -m10 m00 ] / det, each element divided as in the scalar version.
   inline mat2 inverse( const mat2 &m ) {
-    fp64 det = fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
-    return mat2( m._r[1].y, -m._r[0].y, -m._r[1].x, m._r[0].x ) / det;
+    __m128d det = _mm_movedup_pd( mat2_det( m ) );
+    __m128d x0  = mat2_xy( m._r[0] );
+    __m128d x1  = mat2_xy( m._r[1] );
+    __m128d a0  = _mm_shuffle_pd( x1, x0, 3 ); // [ m11 m01 ]
+    __m128d a1  = _mm_shuffle_pd( x1, x0, 0 ); // [ m10 m00 ]
+    a0          = _mm_xor_pd( a0, _mm_setr_pd( 0.0, -0.0 ) );
+    a1          = _mm_xor_pd( a1, _mm_setr_pd( -0.0, 0.0 ) );
+    mat2 r;
+    r._r[0].s = _mm256_zextpd128_pd256( _mm_div_pd( a0, det ) );
+    r._r[1].s = _mm256_zextpd128_pd256( _mm_div_pd( a1, det ) );
+    return r;
   }
 
+  // Whole rows: z and w are +0 in both, and +0 +0 = +0.
   inline mat2 per_elem_mul( const mat2 &a, const mat2 &b ) {
-    return mat2(
-      a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x, a._r[1].y * b._r[1].y
-    );
+    mat2 r;
+    r._r[0].s = _mm256_mul_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_mul_pd( a._r[1].s, b._r[1].s );
+    return r;
   }
 
 } // namespace styx

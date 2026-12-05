@@ -1581,8 +1581,27 @@ namespace styx {
 // avx code (with AVX2 and AVX-512 branches) from the avx level.
 #if defined( VECMATH_HAS_SSE2 )
 
-// TODO: whole file uses fp32 implementation, implement sse version
 namespace styx {
+
+  // x with z and w cleared to +0: after an operation that turns the zero lanes into -0 or NaN
+  // (0 s for negative or infinite s, 0 / s).
+  inline __m128 mat2f_xy( const __m128 &x ) {
+    return _mm_and_ps( x, _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) ) );
+  }
+
+  // m00 m11 - m01 m10 in lane 0, as the scalar version: fmsub( m00, m11, m01 m10 ).
+  inline __m128 mat2f_det( const mat2f &m ) {
+    __m128 r0  = m._r[0].s;                                           // [ m00 m01 0 0 ]
+    __m128 r1  = m._r[1].s;                                           // [ m10 m11 0 0 ]
+    __m128 r1s = _mm_shuffle_ps( r1, r1, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ m11 m10 .. ]
+    __m128 p   = _mm_mul_ps( r0, r1s );                               // [ m00 m11  m01 m10 .. ]
+    __m128 p1  = _mm_shuffle_ps( p, p, _MM_SHUFFLE( 1, 1, 1, 1 ) );   // [ m01 m10 .. ]
+#if defined( VECMATH_HAS_FMA )
+    return _mm_fmsub_ss( r0, r1s, p1 );
+#else
+    return _mm_sub_ss( p, p1 );
+#endif
+  }
 
   // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] with x = [ x0 x1 .. .. ],
   // each element broadcast and multiplied by a whole row of b, added as in the scalar version (with
@@ -1670,19 +1689,20 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat2f & mat2f::operator*=(fp32 o) {
-      _r[0].x *= o; _r[0].y *= o;
-      _r[1].x *= o; _r[1].y *= o;
-      return *this;
-    }
+  // Whole rows times or over s, z and w cleared to +0 (mat2f_xy).
+  inline mat2f &mat2f::operator*=( fp32 o ) {
+    __m128 s = _mm_set1_ps( o );
+    _r[0].s  = mat2f_xy( _mm_mul_ps( _r[0].s, s ) );
+    _r[1].s  = mat2f_xy( _mm_mul_ps( _r[1].s, s ) );
+    return *this;
+  }
 
-    inline mat2f & mat2f::operator/=(fp32 o) {
-      _r[0].x /= o; _r[0].y /= o;
-      _r[1].x /= o; _r[1].y /= o;
-      return *this;
-    }
-  // clang-format on
+  inline mat2f &mat2f::operator/=( fp32 o ) {
+    __m128 s = _mm_set1_ps( o );
+    _r[0].s  = mat2f_xy( _mm_div_ps( _r[0].s, s ) );
+    _r[1].s  = mat2f_xy( _mm_div_ps( _r[1].s, s ) );
+    return *this;
+  }
 
   inline vec2f &mat2f::operator()( uint32 n ) { return *( (vec2f *)&_r[n] ); }
 
@@ -1695,14 +1715,17 @@ namespace styx {
     return r;
   }
 
+  // x and y of both rows in one register each; NaN compares unequal, as in the scalar version.
   inline bool operator==( const mat2f &a, const mat2f &b ) {
-    return a._r[0].x == b._r[0].x && a._r[0].y == b._r[0].y && a._r[1].x == b._r[1].x &&
-           a._r[1].y == b._r[1].y;
+    __m128 ea = _mm_movelh_ps( a._r[0].s, a._r[1].s ); // [ a00 a01 a10 a11 ]
+    __m128 eb = _mm_movelh_ps( b._r[0].s, b._r[1].s ); // [ b00 b01 b10 b11 ]
+    return _mm_movemask_ps( _mm_cmpeq_ps( ea, eb ) ) == 0xF;
   }
 
   inline bool operator!=( const mat2f &a, const mat2f &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[1].x != b._r[1].x ||
-           a._r[1].y != b._r[1].y;
+    __m128 ea = _mm_movelh_ps( a._r[0].s, a._r[1].s );
+    __m128 eb = _mm_movelh_ps( b._r[0].s, b._r[1].s );
+    return _mm_movemask_ps( _mm_cmpneq_ps( ea, eb ) ) != 0;
   }
 
   inline bool close( const mat2f &a, const mat2f &b ) {
@@ -1710,13 +1733,12 @@ namespace styx {
            close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y );
   }
 
+  // -x as the scalar version (a sign flip, so -( +0 ) = -0), on x and y only: z and w stay +0.
   inline mat2f operator-( const mat2f &m ) {
-    mat2f r( 0 );
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = -m._r[i].a[j];
-      }
-    }
+    __m128 sign = _mm_setr_ps( -0.0f, -0.0f, 0.0f, 0.0f );
+    mat2f  r;
+    r._r[0].s = _mm_xor_ps( m._r[0].s, sign );
+    r._r[1].s = _mm_xor_ps( m._r[1].s, sign );
     return r;
   }
 
@@ -1780,44 +1802,68 @@ namespace styx {
   }
 #endif
 
+  // Whole rows times or over s (each element m s, as in the scalar version), z and w cleared.
   inline mat2f operator*( const mat2f &m, const fp32 v ) {
-    return mat2f( m._r[0].x * v, m._r[0].y * v, m._r[1].x * v, m._r[1].y * v );
-  }
-
-  inline mat2f operator*( const fp32 v, const mat2f &m ) {
-    return mat2f( m._r[0].x * v, m._r[0].y * v, m._r[1].x * v, m._r[1].y * v );
-  }
-
-  inline mat2f operator/( const mat2f &m, const fp32 &s ) {
-    return mat2f( m._r[0].x / s, m._r[0].y / s, m._r[1].x / s, m._r[1].y / s );
-  }
-
-  inline mat2f transpose( const mat2f &m ) {
-    mat2f r   = m; // the diagonal and the zeroed z and w stay
-    r._r[0].y = m._r[1].x;
-    r._r[1].x = m._r[0].y;
+    __m128 s = _mm_set1_ps( v );
+    mat2f  r;
+    r._r[0].s = mat2f_xy( _mm_mul_ps( m._r[0].s, s ) );
+    r._r[1].s = mat2f_xy( _mm_mul_ps( m._r[1].s, s ) );
     return r;
   }
 
-  inline fp32 determinant( const mat2f &m ) {
-    return fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+  inline mat2f operator*( const fp32 v, const mat2f &m ) { return m * v; }
+
+  inline mat2f operator/( const mat2f &m, const fp32 &s ) {
+    __m128 sv = _mm_set1_ps( s );
+    mat2f  r;
+    r._r[0].s = mat2f_xy( _mm_div_ps( m._r[0].s, sv ) );
+    r._r[1].s = mat2f_xy( _mm_div_ps( m._r[1].s, sv ) );
+    return r;
   }
 
+  inline mat2f transpose( const mat2f &m ) {
+    __m128 zero = _mm_setzero_ps();
+    __m128 t    = _mm_unpacklo_ps( m._r[0].s, m._r[1].s ); // [ m00 m10 m01 m11 ]
+    mat2f  r;
+    r._r[0].s = _mm_movelh_ps( t, zero ); // [ m00 m10 0 0 ]
+    r._r[1].s = _mm_movehl_ps( zero, t ); // [ m01 m11 0 0 ]
+    return r;
+  }
+
+  inline fp32 determinant( const mat2f &m ) { return _mm_cvtss_f32( mat2f_det( m ) ); }
+
+  // [ m11 -m01 ] [ -m10 m00 ] / det, each element divided as in the scalar version.
   inline mat2f inverse( const mat2f &m ) {
-    fp32 det = fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
-    return mat2f( m._r[1].y, -m._r[0].y, -m._r[1].x, m._r[0].x ) / det;
+    __m128 det  = mat2f_det( m );
+    det         = _mm_shuffle_ps( det, det, _MM_SHUFFLE( 0, 0, 0, 0 ) );
+    __m128 rows = _mm_movelh_ps( m._r[0].s, m._r[1].s );                   // [ m00 m01 m10 m11 ]
+    __m128 adj  = _mm_shuffle_ps( rows, rows, _MM_SHUFFLE( 0, 2, 1, 3 ) ); // [ m11 m01 m10 m00 ]
+    adj      = _mm_xor_ps( adj, _mm_setr_ps( 0.0f, -0.0f, -0.0f, 0.0f ) ); // [ m11 -m01 -m10 m00 ]
+    __m128 q = _mm_div_ps( adj, det );
+    __m128 zero = _mm_setzero_ps();
+    mat2f  r;
+    r._r[0].s = _mm_movelh_ps( q, zero );
+    r._r[1].s = _mm_movehl_ps( zero, q );
+    return r;
   }
 
+  // Whole rows: z and w are +0 in both, and +0 +0 = +0.
   inline mat2f per_elem_mul( const mat2f &a, const mat2f &b ) {
-    return mat2f(
-      a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x, a._r[1].y * b._r[1].y
-    );
+    mat2f r;
+    r._r[0].s = _mm_mul_ps( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm_mul_ps( a._r[1].s, b._r[1].s );
+    return r;
   }
 
 } // namespace styx
 
-// TODO: whole file uses fp32 implementation, implement sse version
 namespace styx {
+
+  // x with w cleared to +0: after an operation that turns the zero lane into -0 or NaN (0 s for
+  // negative or infinite s, 0 / s, 0 / 0).
+  inline __m128 mat3f_xyz( const __m128 &x ) {
+    return _mm_and_ps( x, _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) ) );
+  }
 
   // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] + x2 b[2], each element of
   // x broadcast and multiplied by a whole row of b, added in the same order as the scalar version
@@ -1895,21 +1941,20 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat3f &mat3f::operator+=( const mat3f &o ) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z;
-      return *this;
-    }
+  // Whole rows: w is +0 in both, and +0 + +0 = +0 - +0 = +0.
+  inline mat3f &mat3f::operator+=( const mat3f &o ) {
+    _r[0].s = _mm_add_ps( _r[0].s, o._r[0].s );
+    _r[1].s = _mm_add_ps( _r[1].s, o._r[1].s );
+    _r[2].s = _mm_add_ps( _r[2].s, o._r[2].s );
+    return *this;
+  }
 
-    inline mat3f &mat3f::operator-=( const mat3f &o ) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z;
-      return *this;
-    }
-  // clang-format on
+  inline mat3f &mat3f::operator-=( const mat3f &o ) {
+    _r[0].s = _mm_sub_ps( _r[0].s, o._r[0].s );
+    _r[1].s = _mm_sub_ps( _r[1].s, o._r[1].s );
+    _r[2].s = _mm_sub_ps( _r[2].s, o._r[2].s );
+    return *this;
+  }
 
   // Row i of a * b is row i of a times b (mat3f_row); every row is computed before any is stored,
   // so a *= a works.
@@ -1923,21 +1968,22 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat3f & mat3f::operator*=(fp32 o) {
-      _r[0].x *= o; _r[0].y *= o; _r[0].z *= o;
-      _r[1].x *= o; _r[1].y *= o; _r[1].z *= o;
-      _r[2].x *= o; _r[2].y *= o; _r[2].z *= o;
-      return *this;
-    }
+  // Whole rows times or over s, w cleared to +0 (mat3f_xyz).
+  inline mat3f &mat3f::operator*=( fp32 o ) {
+    __m128 s = _mm_set1_ps( o );
+    _r[0].s  = mat3f_xyz( _mm_mul_ps( _r[0].s, s ) );
+    _r[1].s  = mat3f_xyz( _mm_mul_ps( _r[1].s, s ) );
+    _r[2].s  = mat3f_xyz( _mm_mul_ps( _r[2].s, s ) );
+    return *this;
+  }
 
-    inline mat3f & mat3f::operator/=(fp32 o) {
-      _r[0].x /= o; _r[0].y /= o; _r[0].z /= o;
-      _r[1].x /= o; _r[1].y /= o; _r[1].z /= o;
-      _r[2].x /= o; _r[2].y /= o; _r[2].z /= o;
-      return *this;
-    }
-  // clang-format on
+  inline mat3f &mat3f::operator/=( fp32 o ) {
+    __m128 s = _mm_set1_ps( o );
+    _r[0].s  = mat3f_xyz( _mm_div_ps( _r[0].s, s ) );
+    _r[1].s  = mat3f_xyz( _mm_div_ps( _r[1].s, s ) );
+    _r[2].s  = mat3f_xyz( _mm_div_ps( _r[2].s, s ) );
+    return *this;
+  }
 
   inline vec3f &mat3f::operator()( uint32 n ) { return *( (vec3f *)&_r[n] ); }
 
@@ -1951,18 +1997,19 @@ namespace styx {
     return r;
   }
 
+  // All four lanes of every row, as the scalar version (w is +0 in both); NaN compares unequal.
   inline bool operator==( const mat3f &a, const mat3f &b ) {
-    return a._r[0].x == b._r[0].x && a._r[0].y == b._r[0].y && a._r[0].z == b._r[0].z &&
-           a._r[0].w == b._r[0].w && a._r[1].x == b._r[1].x && a._r[1].y == b._r[1].y &&
-           a._r[1].z == b._r[1].z && a._r[1].w == b._r[1].w && a._r[2].x == b._r[2].x &&
-           a._r[2].y == b._r[2].y && a._r[2].z == b._r[2].z && a._r[2].w == b._r[2].w;
+    __m128 e0 = _mm_cmpeq_ps( a._r[0].s, b._r[0].s );
+    __m128 e1 = _mm_cmpeq_ps( a._r[1].s, b._r[1].s );
+    __m128 e2 = _mm_cmpeq_ps( a._r[2].s, b._r[2].s );
+    return _mm_movemask_ps( _mm_and_ps( _mm_and_ps( e0, e1 ), e2 ) ) == 0xF;
   }
 
   inline bool operator!=( const mat3f &a, const mat3f &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[0].z != b._r[0].z ||
-           a._r[0].w != b._r[0].w || a._r[1].x != b._r[1].x || a._r[1].y != b._r[1].y ||
-           a._r[1].z != b._r[1].z || a._r[1].w != b._r[1].w || a._r[2].x != b._r[2].x ||
-           a._r[2].y != b._r[2].y || a._r[2].z != b._r[2].z || a._r[2].w != b._r[2].w;
+    __m128 n0 = _mm_cmpneq_ps( a._r[0].s, b._r[0].s );
+    __m128 n1 = _mm_cmpneq_ps( a._r[1].s, b._r[1].s );
+    __m128 n2 = _mm_cmpneq_ps( a._r[2].s, b._r[2].s );
+    return _mm_movemask_ps( _mm_or_ps( _mm_or_ps( n0, n1 ), n2 ) ) != 0;
   }
 
   inline bool close( const mat3f &a, const mat3f &b ) {
@@ -1973,33 +2020,30 @@ namespace styx {
            close( a._r[2].z, b._r[2].z );
   }
 
+  // -x as the scalar version (a sign flip, so -( +0 ) = -0), on x, y and z only: w stays +0.
   inline mat3f operator-( const mat3f &m ) {
-    mat3f r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = -m._r[i].a[j];
-      }
-    }
+    __m128 sign = _mm_setr_ps( -0.0f, -0.0f, -0.0f, 0.0f );
+    mat3f  r;
+    r._r[0].s = _mm_xor_ps( m._r[0].s, sign );
+    r._r[1].s = _mm_xor_ps( m._r[1].s, sign );
+    r._r[2].s = _mm_xor_ps( m._r[2].s, sign );
     return r;
   }
 
+  // Whole rows: w is +0 in both, and +0 + +0 = +0 - +0 = +0.
   inline mat3f operator+( const mat3f &a, const mat3f &b ) {
-    mat3f r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
-      }
-    }
+    mat3f r;
+    r._r[0].s = _mm_add_ps( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm_add_ps( a._r[1].s, b._r[1].s );
+    r._r[2].s = _mm_add_ps( a._r[2].s, b._r[2].s );
     return r;
   }
 
   inline mat3f operator-( const mat3f &a, const mat3f &b ) {
-    mat3f r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
-      }
-    }
+    mat3f r;
+    r._r[0].s = _mm_sub_ps( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm_sub_ps( a._r[1].s, b._r[1].s );
+    r._r[2].s = _mm_sub_ps( a._r[2].s, b._r[2].s );
     return r;
   }
 
@@ -2064,64 +2108,90 @@ namespace styx {
   }
 #endif
 
+  // Whole rows times or over s, or over b (each element as in the scalar version), w cleared.
   inline mat3f operator*( const mat3f &m, const fp32 v ) {
-    return mat3f(
-      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
-      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
-    );
+    __m128 s = _mm_set1_ps( v );
+    mat3f  r;
+    r._r[0].s = mat3f_xyz( _mm_mul_ps( m._r[0].s, s ) );
+    r._r[1].s = mat3f_xyz( _mm_mul_ps( m._r[1].s, s ) );
+    r._r[2].s = mat3f_xyz( _mm_mul_ps( m._r[2].s, s ) );
+    return r;
   }
 
-  inline mat3f operator*( const fp32 v, const mat3f &m ) {
-    return mat3f(
-      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
-      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
-    );
-  }
+  inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
 
   inline mat3f operator/( const mat3f &a, const mat3f &b ) {
-    mat3f r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
-      }
-    }
+    mat3f r;
+    r._r[0].s = mat3f_xyz( _mm_div_ps( a._r[0].s, b._r[0].s ) );
+    r._r[1].s = mat3f_xyz( _mm_div_ps( a._r[1].s, b._r[1].s ) );
+    r._r[2].s = mat3f_xyz( _mm_div_ps( a._r[2].s, b._r[2].s ) );
     return r;
   }
 
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
-    // clang-format off
-      return mat3f(
-        m._r[0].x/s, m._r[0].y/s, m._r[0].z/s,
-        m._r[1].x/s, m._r[1].y/s, m._r[1].z/s,
-        m._r[2].x/s, m._r[2].y/s, m._r[2].z/s
-      );
-    // clang-format on
-  }
-
-  inline mat3f transpose( const mat3f &m ) {
-    mat3f r;
-    r._r[0].w = 0;
-    r._r[1].w = 0;
-    r._r[2].w = 0;
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    __m128 sv = _mm_set1_ps( s );
+    mat3f  r;
+    r._r[0].s = mat3f_xyz( _mm_div_ps( m._r[0].s, sv ) );
+    r._r[1].s = mat3f_xyz( _mm_div_ps( m._r[1].s, sv ) );
+    r._r[2].s = mat3f_xyz( _mm_div_ps( m._r[2].s, sv ) );
     return r;
   }
 
+  // The rows with a zero fourth row, transposed as a 4x4.
+  inline mat3f transpose( const mat3f &m ) {
+    __m128 zero = _mm_setzero_ps();
+    __m128 m01l = _mm_unpacklo_ps( m._r[0].s, m._r[1].s ); // [ m00 m10 m01 m11 ]
+    __m128 m01h = _mm_unpackhi_ps( m._r[0].s, m._r[1].s ); // [ m02 m12 0 0 ]
+    __m128 m2l  = _mm_unpacklo_ps( m._r[2].s, zero );      // [ m20 0 m21 0 ]
+    __m128 m2h  = _mm_unpackhi_ps( m._r[2].s, zero );      // [ m22 0 0 0 ]
+    mat3f  r;
+    r._r[0].s = _mm_movelh_ps( m01l, m2l ); // [ m00 m10 m20 0 ]
+    r._r[1].s = _mm_movehl_ps( m2l, m01l ); // [ m01 m11 m21 0 ]
+    r._r[2].s = _mm_movelh_ps( m01h, m2h ); // [ m02 m12 m22 0 ]
+    return r;
+  }
+
+  // The scalar version's chain, with rows [ a b c ] [ d e f ] [ g h i ]:
+  //   ( a e ) i + ( b f ) g + ( c d ) h - ( c e ) g - ( b d ) i - ( a f ) h
+  // added in the same order (with FMA each product fused into the sum, the first into ( b f ) g).
+  // The six products of two elements are made two at a time in lanes 0 and 1; the sum is serial,
+  // in lane 0.
   inline fp32 determinant( const mat3f &m ) {
-    // clang-format off
-      fp32 a = m._r[0].x; fp32 b = m._r[0].y; fp32 c = m._r[0].z;
-      fp32 d = m._r[1].x; fp32 e = m._r[1].y; fp32 f = m._r[1].z;
-      fp32 g = m._r[2].x; fp32 h = m._r[2].y; fp32 i = m._r[2].z;
-      fp32 s = fmadd( a*e, i, b*f*g );
-      s = fmadd( c*d, h, s );
-      s = fnmadd( c*e, g, s );
-      s = fnmadd( b*d, i, s );
-      return fnmadd( a*f, h, s );
-    // clang-format on
+    __m128 r0 = m._r[0].s;                                           // [ a b .. ]
+    __m128 r1 = m._r[1].s;                                           // [ d e .. ]
+    __m128 r2 = m._r[2].s;                                           // [ g h .. ]
+    __m128 ed = _mm_shuffle_ps( r1, r1, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ e d .. ]
+    __m128 ba = _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ b a .. ]
+    __m128 hg = _mm_shuffle_ps( r2, r2, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ h g .. ]
+    __m128 cc = _mm_set1_ps( m._r[0].z );                            // [ c c .. ]
+    __m128 ff = _mm_set1_ps( m._r[1].z );                            // [ f f .. ]
+    __m128 ii = _mm_set1_ps( m._r[2].z );                            // [ i i .. ]
+    __m128 pa = _mm_mul_ps( r0, ed );                                // [ ae bd .. ]
+    __m128 pb = _mm_mul_ps( cc, r1 );                                // [ cd ce .. ]
+    __m128 pc = _mm_mul_ps( ba, ff );                                // [ bf af .. ]
+    __m128 qc = _mm_mul_ps( pc, r2 );                                // [ bfg afh .. ]
+#if defined( VECMATH_HAS_FMA )
+    __m128 pa1 = _mm_shuffle_ps( pa, pa, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ bd .. ]
+    __m128 pb1 = _mm_shuffle_ps( pb, pb, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ ce .. ]
+    __m128 pc1 = _mm_shuffle_ps( pc, pc, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ af .. ]
+    __m128 s   = _mm_fmadd_ss( pa, ii, qc );                          // ae i + bfg
+    s          = _mm_fmadd_ss( pb, hg, s );                           // + cd h
+    s          = _mm_fnmadd_ss( pb1, r2, s );                         // - ce g
+    s          = _mm_fnmadd_ss( pa1, ii, s );                         // - bd i
+    s          = _mm_fnmadd_ss( pc1, hg, s );                         // - af h
+#else
+    __m128 qa  = _mm_mul_ps( pa, ii );                                // [ aei bdi .. ]
+    __m128 qb  = _mm_mul_ps( pb, hg );                                // [ cdh ceg .. ]
+    __m128 qa1 = _mm_shuffle_ps( qa, qa, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ bdi .. ]
+    __m128 qb1 = _mm_shuffle_ps( qb, qb, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ ceg .. ]
+    __m128 qc1 = _mm_shuffle_ps( qc, qc, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ afh .. ]
+    __m128 s   = _mm_add_ss( qa, qc );                                // aei + bfg
+    s          = _mm_add_ss( qb, s );                                 // cdh + ..
+    s          = _mm_sub_ss( s, qb1 );                                // - ceg
+    s          = _mm_sub_ss( s, qa1 );                                // - bdi
+    s          = _mm_sub_ss( s, qc1 );                                // - afh
+#endif
+    return _mm_cvtss_f32( s );
   }
 
 #if defined( VECMATH_HAS_SSE4 )
@@ -2226,14 +2296,13 @@ namespace styx {
   }
 #endif
 
+  // Whole rows: w is +0 in both, and +0 +0 = +0.
   inline mat3f per_elem_mul( const mat3f &a, const mat3f &b ) {
-    // clang-format off
-      return mat3f(
-        a._r[0].x*b._r[0].x, a._r[0].y*b._r[0].y, a._r[0].z*b._r[0].z,
-        a._r[1].x*b._r[1].x, a._r[1].y*b._r[1].y, a._r[1].z*b._r[1].z,
-        a._r[2].x*b._r[2].x, a._r[2].y*b._r[2].y, a._r[2].z*b._r[2].z
-      );
-    // clang-format on
+    mat3f r;
+    r._r[0].s = _mm_mul_ps( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm_mul_ps( a._r[1].s, b._r[1].s );
+    r._r[2].s = _mm_mul_ps( a._r[2].s, b._r[2].s );
+    return r;
   }
 
 } // namespace styx
@@ -6258,8 +6327,25 @@ namespace styx {
 // and v2; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 
-// TODO: whole file uses fp64 implementation, implement avx version
 namespace styx {
+
+  // The x and y of a row ([ x y 0 0 ]): the element-wise operations work on these and put them
+  // back with z and w +0 (_mm256_zextpd128_pd256), whatever the operation gives in those lanes.
+  inline __m128d mat2_xy( const vec_union &r ) { return _mm256_castpd256_pd128( r.s ); }
+
+  // m00 m11 - m01 m10 in lane 0, as the scalar version: fmsub( m00, m11, m01 m10 ).
+  inline __m128d mat2_det( const mat2 &m ) {
+    __m128d x0  = mat2_xy( m._r[0] );          // [ m00 m01 ]
+    __m128d x1  = mat2_xy( m._r[1] );          // [ m10 m11 ]
+    __m128d x1s = _mm_shuffle_pd( x1, x1, 1 ); // [ m11 m10 ]
+    __m128d p   = _mm_mul_pd( x0, x1s );       // [ m00 m11  m01 m10 ]
+    __m128d p1  = _mm_unpackhi_pd( p, p );     // [ m01 m10 .. ]
+#if defined( VECMATH_HAS_FMA )
+    return _mm_fmsub_sd( x0, x1s, p1 );
+#else
+    return _mm_sub_sd( p, p1 );
+#endif
+  }
 
   // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] on the 128-bit halves (a
   // mat2 row is [ bk0 bk1 0 0 ]), added as in the scalar version, with FMA
@@ -6346,19 +6432,20 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat2 & mat2::operator*=(fp64 o) {
-      _r[0].x *= o; _r[0].y *= o;
-      _r[1].x *= o; _r[1].y *= o;
-      return *this;
-    }
+  // x and y times or over s, z and w +0 (mat2_xy).
+  inline mat2 &mat2::operator*=( fp64 o ) {
+    __m128d s = _mm_set1_pd( o );
+    _r[0].s   = _mm256_zextpd128_pd256( _mm_mul_pd( mat2_xy( _r[0] ), s ) );
+    _r[1].s   = _mm256_zextpd128_pd256( _mm_mul_pd( mat2_xy( _r[1] ), s ) );
+    return *this;
+  }
 
-    inline mat2 & mat2::operator/=(fp64 o) {
-      _r[0].x /= o; _r[0].y /= o;
-      _r[1].x /= o; _r[1].y /= o;
-      return *this;
-    }
-  // clang-format on
+  inline mat2 &mat2::operator/=( fp64 o ) {
+    __m128d s = _mm_set1_pd( o );
+    _r[0].s   = _mm256_zextpd128_pd256( _mm_div_pd( mat2_xy( _r[0] ), s ) );
+    _r[1].s   = _mm256_zextpd128_pd256( _mm_div_pd( mat2_xy( _r[1] ), s ) );
+    return *this;
+  }
 
   inline vec2 &mat2::operator()( uint32 n ) { return *( (vec2 *)&_r[n] ); }
 
@@ -6371,14 +6458,17 @@ namespace styx {
     return r;
   }
 
+  // x and y of both rows in one register each; NaN compares unequal, as in the scalar version.
   inline bool operator==( const mat2 &a, const mat2 &b ) {
-    return a._r[0].x == b._r[0].x && a._r[0].y == b._r[0].y && a._r[1].x == b._r[1].x &&
-           a._r[1].y == b._r[1].y;
+    __m256d ea = _mm256_insertf128_pd( a._r[0].s, mat2_xy( a._r[1] ), 1 ); // [ a00 a01 a10 a11 ]
+    __m256d eb = _mm256_insertf128_pd( b._r[0].s, mat2_xy( b._r[1] ), 1 );
+    return _mm256_movemask_pd( _mm256_cmp_pd( ea, eb, _CMP_EQ_OQ ) ) == 0xF;
   }
 
   inline bool operator!=( const mat2 &a, const mat2 &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[1].x != b._r[1].x ||
-           a._r[1].y != b._r[1].y;
+    __m256d ea = _mm256_insertf128_pd( a._r[0].s, mat2_xy( a._r[1] ), 1 );
+    __m256d eb = _mm256_insertf128_pd( b._r[0].s, mat2_xy( b._r[1] ), 1 );
+    return _mm256_movemask_pd( _mm256_cmp_pd( ea, eb, _CMP_NEQ_UQ ) ) != 0;
   }
 
   inline bool close( const mat2 &a, const mat2 &b ) {
@@ -6386,13 +6476,12 @@ namespace styx {
            close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y );
   }
 
+  // -x as the scalar version (a sign flip, so -( +0 ) = -0), on x and y only: z and w stay +0.
   inline mat2 operator-( const mat2 &m ) {
-    mat2 r( 0 );
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = -m._r[i].a[j];
-      }
-    }
+    __m256d sign = _mm256_setr_pd( -0.0, -0.0, 0.0, 0.0 );
+    mat2    r;
+    r._r[0].s = _mm256_xor_pd( m._r[0].s, sign );
+    r._r[1].s = _mm256_xor_pd( m._r[1].s, sign );
     return r;
   }
 
@@ -6456,44 +6545,77 @@ namespace styx {
   }
 #endif
 
+  // x and y times or over s (each element m s, as in the scalar version), z and w +0.
   inline mat2 operator*( const mat2 &m, const fp64 v ) {
-    return mat2( m._r[0].x * v, m._r[0].y * v, m._r[1].x * v, m._r[1].y * v );
-  }
-
-  inline mat2 operator*( const fp64 v, const mat2 &m ) {
-    return mat2( m._r[0].x * v, m._r[0].y * v, m._r[1].x * v, m._r[1].y * v );
-  }
-
-  inline mat2 operator/( const mat2 &m, const fp64 &s ) {
-    return mat2( m._r[0].x / s, m._r[0].y / s, m._r[1].x / s, m._r[1].y / s );
-  }
-
-  inline mat2 transpose( const mat2 &m ) {
-    mat2 r    = m; // the diagonal and the zeroed z and w stay
-    r._r[0].y = m._r[1].x;
-    r._r[1].x = m._r[0].y;
+    __m128d s = _mm_set1_pd( v );
+    mat2    r;
+    r._r[0].s = _mm256_zextpd128_pd256( _mm_mul_pd( mat2_xy( m._r[0] ), s ) );
+    r._r[1].s = _mm256_zextpd128_pd256( _mm_mul_pd( mat2_xy( m._r[1] ), s ) );
     return r;
   }
 
-  inline fp64 determinant( const mat2 &m ) {
-    return fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+  inline mat2 operator*( const fp64 v, const mat2 &m ) { return m * v; }
+
+  inline mat2 operator/( const mat2 &m, const fp64 &s ) {
+    __m128d sv = _mm_set1_pd( s );
+    mat2    r;
+    r._r[0].s = _mm256_zextpd128_pd256( _mm_div_pd( mat2_xy( m._r[0] ), sv ) );
+    r._r[1].s = _mm256_zextpd128_pd256( _mm_div_pd( mat2_xy( m._r[1] ), sv ) );
+    return r;
   }
 
+  inline mat2 transpose( const mat2 &m ) {
+    __m128d x0 = mat2_xy( m._r[0] );
+    __m128d x1 = mat2_xy( m._r[1] );
+    mat2    r;
+    r._r[0].s = _mm256_zextpd128_pd256( _mm_unpacklo_pd( x0, x1 ) ); // [ m00 m10 0 0 ]
+    r._r[1].s = _mm256_zextpd128_pd256( _mm_unpackhi_pd( x0, x1 ) ); // [ m01 m11 0 0 ]
+    return r;
+  }
+
+  inline fp64 determinant( const mat2 &m ) { return _mm_cvtsd_f64( mat2_det( m ) ); }
+
+  // [ m11 -m01 ] [ -m10 m00 ] / det, each element divided as in the scalar version.
   inline mat2 inverse( const mat2 &m ) {
-    fp64 det = fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
-    return mat2( m._r[1].y, -m._r[0].y, -m._r[1].x, m._r[0].x ) / det;
+    __m128d det = _mm_movedup_pd( mat2_det( m ) );
+    __m128d x0  = mat2_xy( m._r[0] );
+    __m128d x1  = mat2_xy( m._r[1] );
+    __m128d a0  = _mm_shuffle_pd( x1, x0, 3 ); // [ m11 m01 ]
+    __m128d a1  = _mm_shuffle_pd( x1, x0, 0 ); // [ m10 m00 ]
+    a0          = _mm_xor_pd( a0, _mm_setr_pd( 0.0, -0.0 ) );
+    a1          = _mm_xor_pd( a1, _mm_setr_pd( -0.0, 0.0 ) );
+    mat2 r;
+    r._r[0].s = _mm256_zextpd128_pd256( _mm_div_pd( a0, det ) );
+    r._r[1].s = _mm256_zextpd128_pd256( _mm_div_pd( a1, det ) );
+    return r;
   }
 
+  // Whole rows: z and w are +0 in both, and +0 +0 = +0.
   inline mat2 per_elem_mul( const mat2 &a, const mat2 &b ) {
-    return mat2(
-      a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x, a._r[1].y * b._r[1].y
-    );
+    mat2 r;
+    r._r[0].s = _mm256_mul_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_mul_pd( a._r[1].s, b._r[1].s );
+    return r;
   }
 
 } // namespace styx
 
-// TODO: whole file uses fp64 implementation, implement avx version
 namespace styx {
+
+  // x with w cleared to +0: after an operation that turns the zero lane into -0 or NaN (0 s for
+  // negative or infinite s, 0 / s, 0 / 0).
+  inline __m256d mat3_xyz( const __m256d &x ) {
+    return _mm256_blend_pd( x, _mm256_setzero_pd(), 0x8 );
+  }
+
+  // Lane-wise x == y (ordered: false for NaN) and x != y (unordered: true for NaN), as the scalar
+  // == and !=.
+  inline __m256d mat3_cmp_eq( const __m256d &x, const __m256d &y ) {
+    return _mm256_cmp_pd( x, y, _CMP_EQ_OQ );
+  }
+  inline __m256d mat3_cmp_neq( const __m256d &x, const __m256d &y ) {
+    return _mm256_cmp_pd( x, y, _CMP_NEQ_UQ );
+  }
 
   // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] + x2 b[2], each element of
   // x broadcast from memory and multiplied by a whole row of b, added in the same order as the
@@ -6570,21 +6692,20 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat3 &mat3::operator+=( const mat3 &o ) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z;
-      return *this;
-    }
+  // Whole rows: w is +0 in both, and +0 + +0 = +0 - +0 = +0.
+  inline mat3 &mat3::operator+=( const mat3 &o ) {
+    _r[0].s = _mm256_add_pd( _r[0].s, o._r[0].s );
+    _r[1].s = _mm256_add_pd( _r[1].s, o._r[1].s );
+    _r[2].s = _mm256_add_pd( _r[2].s, o._r[2].s );
+    return *this;
+  }
 
-    inline mat3 &mat3::operator-=( const mat3 &o ) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z;
-      return *this;
-    }
-  // clang-format on
+  inline mat3 &mat3::operator-=( const mat3 &o ) {
+    _r[0].s = _mm256_sub_pd( _r[0].s, o._r[0].s );
+    _r[1].s = _mm256_sub_pd( _r[1].s, o._r[1].s );
+    _r[2].s = _mm256_sub_pd( _r[2].s, o._r[2].s );
+    return *this;
+  }
 
   // Row i of a * b is row i of a times b (mat3_avx_row); every row is computed before any is
   // stored, so a *= a works.
@@ -6598,21 +6719,22 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat3 & mat3::operator*=(fp64 o) {
-      _r[0].x *= o; _r[0].y *= o; _r[0].z *= o;
-      _r[1].x *= o; _r[1].y *= o; _r[1].z *= o;
-      _r[2].x *= o; _r[2].y *= o; _r[2].z *= o;
-      return *this;
-    }
+  // Whole rows times or over s, w cleared to +0 (mat3_xyz).
+  inline mat3 &mat3::operator*=( fp64 o ) {
+    __m256d s = _mm256_set1_pd( o );
+    _r[0].s   = mat3_xyz( _mm256_mul_pd( _r[0].s, s ) );
+    _r[1].s   = mat3_xyz( _mm256_mul_pd( _r[1].s, s ) );
+    _r[2].s   = mat3_xyz( _mm256_mul_pd( _r[2].s, s ) );
+    return *this;
+  }
 
-    inline mat3 & mat3::operator/=(fp64 o) {
-      _r[0].x /= o; _r[0].y /= o; _r[0].z /= o;
-      _r[1].x /= o; _r[1].y /= o; _r[1].z /= o;
-      _r[2].x /= o; _r[2].y /= o; _r[2].z /= o;
-      return *this;
-    }
-  // clang-format on
+  inline mat3 &mat3::operator/=( fp64 o ) {
+    __m256d s = _mm256_set1_pd( o );
+    _r[0].s   = mat3_xyz( _mm256_div_pd( _r[0].s, s ) );
+    _r[1].s   = mat3_xyz( _mm256_div_pd( _r[1].s, s ) );
+    _r[2].s   = mat3_xyz( _mm256_div_pd( _r[2].s, s ) );
+    return *this;
+  }
 
   inline vec3 &mat3::operator()( uint32 n ) { return *( (vec3 *)&_r[n] ); }
 
@@ -6626,18 +6748,19 @@ namespace styx {
     return r;
   }
 
+  // All four lanes of every row, as the scalar version (w is +0 in both); NaN compares unequal.
   inline bool operator==( const mat3 &a, const mat3 &b ) {
-    return a._r[0].x == b._r[0].x && a._r[0].y == b._r[0].y && a._r[0].z == b._r[0].z &&
-           a._r[0].w == b._r[0].w && a._r[1].x == b._r[1].x && a._r[1].y == b._r[1].y &&
-           a._r[1].z == b._r[1].z && a._r[1].w == b._r[1].w && a._r[2].x == b._r[2].x &&
-           a._r[2].y == b._r[2].y && a._r[2].z == b._r[2].z && a._r[2].w == b._r[2].w;
+    __m256d e0 = mat3_cmp_eq( a._r[0].s, b._r[0].s );
+    __m256d e1 = mat3_cmp_eq( a._r[1].s, b._r[1].s );
+    __m256d e2 = mat3_cmp_eq( a._r[2].s, b._r[2].s );
+    return _mm256_movemask_pd( _mm256_and_pd( _mm256_and_pd( e0, e1 ), e2 ) ) == 0xF;
   }
 
   inline bool operator!=( const mat3 &a, const mat3 &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[0].z != b._r[0].z ||
-           a._r[0].w != b._r[0].w || a._r[1].x != b._r[1].x || a._r[1].y != b._r[1].y ||
-           a._r[1].z != b._r[1].z || a._r[1].w != b._r[1].w || a._r[2].x != b._r[2].x ||
-           a._r[2].y != b._r[2].y || a._r[2].z != b._r[2].z || a._r[2].w != b._r[2].w;
+    __m256d n0 = mat3_cmp_neq( a._r[0].s, b._r[0].s );
+    __m256d n1 = mat3_cmp_neq( a._r[1].s, b._r[1].s );
+    __m256d n2 = mat3_cmp_neq( a._r[2].s, b._r[2].s );
+    return _mm256_movemask_pd( _mm256_or_pd( _mm256_or_pd( n0, n1 ), n2 ) ) != 0;
   }
 
   inline bool close( const mat3 &a, const mat3 &b ) {
@@ -6648,33 +6771,30 @@ namespace styx {
            close( a._r[2].z, b._r[2].z );
   }
 
+  // -x as the scalar version (a sign flip, so -( +0 ) = -0), on x, y and z only: w stays +0.
   inline mat3 operator-( const mat3 &m ) {
-    mat3 r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = -m._r[i].a[j];
-      }
-    }
+    __m256d sign = _mm256_setr_pd( -0.0, -0.0, -0.0, 0.0 );
+    mat3    r;
+    r._r[0].s = _mm256_xor_pd( m._r[0].s, sign );
+    r._r[1].s = _mm256_xor_pd( m._r[1].s, sign );
+    r._r[2].s = _mm256_xor_pd( m._r[2].s, sign );
     return r;
   }
 
+  // Whole rows: w is +0 in both, and +0 + +0 = +0 - +0 = +0.
   inline mat3 operator+( const mat3 &a, const mat3 &b ) {
-    mat3 r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
-      }
-    }
+    mat3 r;
+    r._r[0].s = _mm256_add_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_add_pd( a._r[1].s, b._r[1].s );
+    r._r[2].s = _mm256_add_pd( a._r[2].s, b._r[2].s );
     return r;
   }
 
   inline mat3 operator-( const mat3 &a, const mat3 &b ) {
-    mat3 r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
-      }
-    }
+    mat3 r;
+    r._r[0].s = _mm256_sub_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_sub_pd( a._r[1].s, b._r[1].s );
+    r._r[2].s = _mm256_sub_pd( a._r[2].s, b._r[2].s );
     return r;
   }
 
@@ -6746,64 +6866,84 @@ namespace styx {
   }
 #endif
 
+  // Whole rows times or over s, or over b (each element as in the scalar version), w cleared.
   inline mat3 operator*( const mat3 &m, const fp64 v ) {
-    return mat3(
-      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
-      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
-    );
+    __m256d s = _mm256_set1_pd( v );
+    mat3    r;
+    r._r[0].s = mat3_xyz( _mm256_mul_pd( m._r[0].s, s ) );
+    r._r[1].s = mat3_xyz( _mm256_mul_pd( m._r[1].s, s ) );
+    r._r[2].s = mat3_xyz( _mm256_mul_pd( m._r[2].s, s ) );
+    return r;
   }
 
-  inline mat3 operator*( const fp64 v, const mat3 &m ) {
-    return mat3(
-      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
-      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
-    );
-  }
+  inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
-    mat3 r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
-      }
-    }
+    mat3 r;
+    r._r[0].s = mat3_xyz( _mm256_div_pd( a._r[0].s, b._r[0].s ) );
+    r._r[1].s = mat3_xyz( _mm256_div_pd( a._r[1].s, b._r[1].s ) );
+    r._r[2].s = mat3_xyz( _mm256_div_pd( a._r[2].s, b._r[2].s ) );
     return r;
   }
 
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
-    // clang-format off
-      return mat3(
-        m._r[0].x/s, m._r[0].y/s, m._r[0].z/s,
-        m._r[1].x/s, m._r[1].y/s, m._r[1].z/s,
-        m._r[2].x/s, m._r[2].y/s, m._r[2].z/s
-      );
-    // clang-format on
-  }
-
-  inline mat3 transpose( const mat3 &m ) {
-    mat3 r;
-    r._r[0].w = 0;
-    r._r[1].w = 0;
-    r._r[2].w = 0;
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = m._r[j].a[i];
-      }
-    }
+    __m256d sv = _mm256_set1_pd( s );
+    mat3    r;
+    r._r[0].s = mat3_xyz( _mm256_div_pd( m._r[0].s, sv ) );
+    r._r[1].s = mat3_xyz( _mm256_div_pd( m._r[1].s, sv ) );
+    r._r[2].s = mat3_xyz( _mm256_div_pd( m._r[2].s, sv ) );
     return r;
   }
 
+  // The rows with a zero fourth row, transposed as a 4x4.
+  inline mat3 transpose( const mat3 &m ) {
+    __m256d zero = _mm256_setzero_pd();
+    __m256d m01l = _mm256_unpacklo_pd( m._r[0].s, m._r[1].s ); // [ m00 m10 m02 m12 ]
+    __m256d m01h = _mm256_unpackhi_pd( m._r[0].s, m._r[1].s ); // [ m01 m11 0 0 ]
+    __m256d m2l  = _mm256_unpacklo_pd( m._r[2].s, zero );      // [ m20 0 m22 0 ]
+    __m256d m2h  = _mm256_unpackhi_pd( m._r[2].s, zero );      // [ m21 0 0 0 ]
+    mat3    r;
+    r._r[0].s = _mm256_permute2f128_pd( m01l, m2l, 0x20 ); // [ m00 m10 m20 0 ]
+    r._r[1].s = _mm256_permute2f128_pd( m01h, m2h, 0x20 ); // [ m01 m11 m21 0 ]
+    r._r[2].s = _mm256_permute2f128_pd( m01l, m2l, 0x31 ); // [ m02 m12 m22 0 ]
+    return r;
+  }
+
+  // The scalar version's chain, with rows [ a b c ] [ d e f ] [ g h i ]:
+  //   ( a e ) i + ( b f ) g + ( c d ) h - ( c e ) g - ( b d ) i - ( a f ) h
+  // added in the same order (with FMA each product fused into the sum, the first into ( b f ) g).
+  // The six products of two elements are made two at a time on the low halves of the rows; the sum
+  // is serial, in lane 0.
   inline fp64 determinant( const mat3 &m ) {
-    // clang-format off
-      fp64 a = m._r[0].x; fp64 b = m._r[0].y; fp64 c = m._r[0].z;
-      fp64 d = m._r[1].x; fp64 e = m._r[1].y; fp64 f = m._r[1].z;
-      fp64 g = m._r[2].x; fp64 h = m._r[2].y; fp64 i = m._r[2].z;
-      fp64 s = fmadd( a*e, i, b*f*g );
-      s = fmadd( c*d, h, s );
-      s = fnmadd( c*e, g, s );
-      s = fnmadd( b*d, i, s );
-      return fnmadd( a*f, h, s );
-    // clang-format on
+    __m128d r0 = _mm256_castpd256_pd128( m._r[0].s ); // [ a b ]
+    __m128d r1 = _mm256_castpd256_pd128( m._r[1].s ); // [ d e ]
+    __m128d r2 = _mm256_castpd256_pd128( m._r[2].s ); // [ g h ]
+    __m128d ed = _mm_shuffle_pd( r1, r1, 1 );         // [ e d ]
+    __m128d ba = _mm_shuffle_pd( r0, r0, 1 );         // [ b a ]
+    __m128d hg = _mm_shuffle_pd( r2, r2, 1 );         // [ h g ]
+    __m128d cc = _mm_loaddup_pd( &m._r[0].z );        // [ c c ]
+    __m128d ff = _mm_loaddup_pd( &m._r[1].z );        // [ f f ]
+    __m128d ii = _mm_loaddup_pd( &m._r[2].z );        // [ i i ]
+    __m128d pa = _mm_mul_pd( r0, ed );                // [ ae bd ]
+    __m128d pb = _mm_mul_pd( cc, r1 );                // [ cd ce ]
+    __m128d pc = _mm_mul_pd( ba, ff );                // [ bf af ]
+    __m128d qc = _mm_mul_pd( pc, r2 );                // [ bfg afh ]
+#if defined( VECMATH_HAS_FMA )
+    __m128d s = _mm_fmadd_sd( pa, ii, qc );                        // ae i + bfg
+    s         = _mm_fmadd_sd( pb, hg, s );                         // + cd h
+    s         = _mm_fnmadd_sd( _mm_unpackhi_pd( pb, pb ), r2, s ); // - ce g
+    s         = _mm_fnmadd_sd( _mm_unpackhi_pd( pa, pa ), ii, s ); // - bd i
+    s         = _mm_fnmadd_sd( _mm_unpackhi_pd( pc, pc ), hg, s ); // - af h
+#else
+    __m128d qa = _mm_mul_pd( pa, ii );                       // [ aei bdi ]
+    __m128d qb = _mm_mul_pd( pb, hg );                       // [ cdh ceg ]
+    __m128d s  = _mm_add_sd( qa, qc );                       // aei + bfg
+    s          = _mm_add_sd( qb, s );                        // cdh + ..
+    s          = _mm_sub_sd( s, _mm_unpackhi_pd( qb, qb ) ); // - ceg
+    s          = _mm_sub_sd( s, _mm_unpackhi_pd( qa, qa ) ); // - bdi
+    s          = _mm_sub_sd( s, _mm_unpackhi_pd( qc, qc ) ); // - afh
+#endif
+    return _mm_cvtsd_f64( s );
   }
 
 #if defined( VECMATH_HAS_AVX2 )
@@ -6904,14 +7044,13 @@ namespace styx {
   }
 #endif
 
+  // Whole rows: w is +0 in both, and +0 +0 = +0.
   inline mat3 per_elem_mul( const mat3 &a, const mat3 &b ) {
-    // clang-format off
-      return mat3(
-        a._r[0].x*b._r[0].x, a._r[0].y*b._r[0].y, a._r[0].z*b._r[0].z,
-        a._r[1].x*b._r[1].x, a._r[1].y*b._r[1].y, a._r[1].z*b._r[1].z,
-        a._r[2].x*b._r[2].x, a._r[2].y*b._r[2].y, a._r[2].z*b._r[2].z
-      );
-    // clang-format on
+    mat3 r;
+    r._r[0].s = _mm256_mul_pd( a._r[0].s, b._r[0].s );
+    r._r[1].s = _mm256_mul_pd( a._r[1].s, b._r[1].s );
+    r._r[2].s = _mm256_mul_pd( a._r[2].s, b._r[2].s );
+    return r;
   }
 
 } // namespace styx

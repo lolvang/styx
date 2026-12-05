@@ -1,6 +1,7 @@
 #pragma once
-// mat2 and mat3 and their float versions: a * b, *=, v * m, m * v, determinant and inverse against
-// a copy of the scalar formulas over random inputs, at whatever level the tests are built for.
+// mat2 and mat3 and their float versions: a * b, *=, v * m, m * v, determinant, inverse, the
+// element-wise operations, transpose, == and != against a copy of the scalar formulas over random
+// inputs, at whatever level the tests are built for.
 //
 // Every level must give the scalar formulas' bits, so the results are compared bit for bit (equal
 // bits, or both NaN), the unused lanes included (+0). The references fuse exactly where the
@@ -86,6 +87,12 @@ namespace styx {
         }
       }
     }
+
+    // a / b element by element: mat3 and mat3f only (never called for mat2).
+    inline mat2  div_elements( const mat2 &a, const mat2 & ) { return a; }
+    inline mat2f div_elements( const mat2f &a, const mat2f & ) { return a; }
+    inline mat3  div_elements( const mat3 &a, const mat3 &b ) { return a / b; }
+    inline mat3f div_elements( const mat3f &a, const mat3f &b ) { return a / b; }
 
     struct Bad {
       int mul = 0, mul_assign = 0, vm = 0, mv = 0, det = 0, inverse = 0;
@@ -177,7 +184,84 @@ namespace styx {
       return bad;
     }
 
+    // The element-wise operations, transpose, == and != against the scalar formulas, element by
+    // element (the unused lanes must stay +0). Returns the number of inputs with a wrong result.
+    template <typename T, typename M, int N> int check_elementwise( int n ) {
+#if defined( __clang__ )
+#pragma clang fp contract( off )
+#endif
+      std::mt19937_64 rng( 0x5e1 + N );
+      const T         special[] = { T( 0 ), -T( 0 ), T( INFINITY ), -T( INFINITY ), T( NAN ) };
+      int             bad       = 0;
+      for( int k = 0; k < n; ++k ) {
+        T ea[12], eb[12], es[4];
+        for( int i = 0; i < 3; ++i ) {
+          random_elements( rng, k + i, ea + 4 * i );
+          random_elements( rng, k + 5 + i, eb + 4 * i );
+        }
+        if( k % 7 == 0 ) {
+          for( int i = 0; i < N * N; i += 2 ) {
+            eb[i] = ea[i]; // some equal elements for == and !=
+          }
+        }
+        if( k % 9 == 0 ) {
+          for( int i = 0; i < N * N; ++i ) {
+            eb[i] = ea[i];
+          }
+        }
+        random_elements( rng, k + 3, es );
+        T s = k % 5 == 0 ? special[( k / 5 ) % 5] : es[0];
+
+        const M a = make_m( ea, (const M *)nullptr ), b = make_m( eb, (const M *)nullptr );
+        T       e[9];
+        bool    ok = true;
+        // clang-format off
+#define STYX_ELEMENTWISE( LIB, EXPR )                                                              \
+  for( int q = 0; q < N * N; ++q ) {                                                               \
+    e[q] = EXPR;                                                                                   \
+  }                                                                                                \
+  ok = ok && same_m<T, M, N>( LIB, e );
+        // clang-format on
+        STYX_ELEMENTWISE( -a, -ea[q] )
+        STYX_ELEMENTWISE( a + b, ea[q] + eb[q] )
+        STYX_ELEMENTWISE( a - b, ea[q] - eb[q] )
+        STYX_ELEMENTWISE( a * s, ea[q] * s )
+        STYX_ELEMENTWISE( s * a, ea[q] * s )
+        STYX_ELEMENTWISE( a / s, ea[q] / s )
+        STYX_ELEMENTWISE( per_elem_mul( a, b ), ea[q] * eb[q] )
+        if( N == 3 ) {
+          STYX_ELEMENTWISE( div_elements( a, b ), ea[q] / eb[q] )
+        }
+        STYX_ELEMENTWISE( transpose( a ), ea[( q % N ) * N + q / N] )
+        M t = a;
+        t += b;
+        STYX_ELEMENTWISE( t, ea[q] + eb[q] )
+        t = a;
+        t -= b;
+        STYX_ELEMENTWISE( t, ea[q] - eb[q] )
+        t = a;
+        t *= s;
+        STYX_ELEMENTWISE( t, ea[q] * s )
+        t = a;
+        t /= s;
+        STYX_ELEMENTWISE( t, ea[q] / s )
+#undef STYX_ELEMENTWISE
+        bool eq = true, ne = false, self = true;
+        for( int q = 0; q < N * N; ++q ) {
+          eq   = eq && ea[q] == eb[q];
+          ne   = ne || ea[q] != eb[q];
+          self = self && ea[q] == ea[q];
+        }
+        ok = ok && ( a == b ) == eq && ( a != b ) == ne && ( a == a ) == self;
+        if( !ok ) {
+          ++bad;
+        }
+      }
+      return bad;
+    }
+
     template <typename T, typename M, typename V, int N> void check_type() {
+      CHECK( check_elementwise<T, M, N>( 20000 ) == 0 );
       Bad bad = check<T, M, V, N>( 20000 );
       CHECK( bad.mul == 0 );
       CHECK( bad.mul_assign == 0 );
