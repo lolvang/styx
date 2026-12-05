@@ -212,7 +212,9 @@ Both setups are tested on Windows. The code also compiles for x86-64 Linux targe
 
 `benchmarks/` holds programs that measure styx's speed, one folder per benchmark. They help
 decide, for example, where a hand-written SIMD version pays off. `zig build bench` runs them all
-with clang. Each folder has its own zig step and an MSVC script.
+with clang. Each folder has its own zig step and an MSVC script. The benchmark steps take the same
+optimize options as the rest of the build but default to `--release=fast` when none is given;
+`-Doptimize=debug` times debug builds.
 [benchmarks/README.md](benchmarks/README.md) lists them and explains how to add one.
 
 ## Explorations

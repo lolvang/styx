@@ -163,6 +163,7 @@ const BenchChains = struct {
   compare: *std.Build.Step.Compile,
   pairs: []const BenchPair,
   macros: []const []const u8,
+  optimize: std.builtin.OptimizeMode,
   exes: std.StringHashMap(*std.Build.Step.Compile),
 
   fn exe(self: *BenchChains, spec: BenchSpec, name: []const u8, l: Level, t: std.Build.ResolvedTarget) *std.Build.Step.Compile {
@@ -173,6 +174,7 @@ const BenchChains = struct {
     macros.append(self.b.allocator, levelMacro(l)) catch @panic("OOM");
     macros.appendSlice(self.b.allocator, self.macros) catch @panic("OOM");
     const e = addProgram(self.b, name, t, spec.source, macros.items);
+    e.root_module.optimize = self.optimize;
     if (spec.include) |dir| {
       e.root_module.addIncludePath(dir);
     }
@@ -288,6 +290,11 @@ pub fn build(b: *std.Build) void {
   const mixed_step = b.step("bench-mixed", "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs");
   const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU)");
   const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with)");
+  // The timed programs (per level and scalar) use the same optimize mode as the rest of the
+  // build (--release=..., -Doptimize=...), but default to fast when none is given; compare and the
+  // generator are always fast. -Doptimize=debug times debug builds.
+  const optimize_given = b.graph.release_mode != .off or b.user_input_options.get("optimize") != null;
+  const bench_optimize: std.builtin.Optimize = if (optimize_given) optimize else .fast;
   const host_cpu = b.graph.host.result.cpu;
   var bench_macros = std.ArrayList([]const u8).empty;
   if (fast_trig) |on| {
@@ -315,9 +322,10 @@ pub fn build(b: *std.Build) void {
     const scalar_target = if (bench_scalar_cpu != null) benchTarget(b, target, bench_scalar_cpu) else level_target;
     pairs.append(b.allocator, .{ .level = l, .level_target = level_target, .scalar_target = scalar_target }) catch @panic("OOM");
   }
-  const title = b.fmt("SIMD levels built for {s}, scalar code built for {s}{s}{s}", .{
+  const title = b.fmt("SIMD levels built for {s}, scalar code built for {s}{s}{s}{s}", .{
     bench_cpu orelse "each level's oldest CPU",
     bench_scalar_cpu orelse "the same CPU as the level",
+    if (bench_optimize != .fast) b.fmt(", {s} builds", .{@tagName(bench_optimize)}) else "",
     if (skipped.items.len > 0) "; left out:" else "",
     skipped.items,
   });
@@ -328,6 +336,7 @@ pub fn build(b: *std.Build) void {
     .compare = addProgram(b, "bench-compare", target, "benchmarks/simd_paths/compare.cpp", &.{}),
     .pairs = pairs.items,
     .macros = bench_macros.items,
+    .optimize = bench_optimize,
     .exes = std.StringHashMap(*std.Build.Step.Compile).init(b.allocator),
   };
   const simd_paths_spec = BenchSpec{ .prefix = "bench", .source = "benchmarks/simd_paths/simd_paths.cpp", .include = null, .title = title };
