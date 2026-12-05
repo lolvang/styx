@@ -7213,14 +7213,212 @@ namespace styx {
 #endif
 } // namespace styx
 
+// The helpers of avx/mat4_avx.inl: a mat4 (double) in the registers the level reads and writes it
+// with (four ymm below v4, two zmm at v4) and the operations on it, so the mat4 operations are
+// written once for every level. All the level branches are here. Namespace styx::avx, not part of
+// the API: every avx level has them (the bodies differ by level).
+//
+// At v4 a matrix is written whole by two 64-byte stores, so a later 64-byte load of it takes the
+// data straight from the store; one written by four 32-byte stores would make that load wait
+// (explorations/mat4f_avx, the same rule as mat4f). Smaller loads inside one 64-byte store, such
+// as a row or an element, don't wait: mat4 is 64-byte aligned, so the store never crosses a cache
+// line.
 namespace styx {
-  inline mat4::mat4( fp64 s ) {
-    __m256d ss = _mm256_set1_pd( s );
-    _r[0].s    = ss;
-    _r[1].s    = ss;
-    _r[2].s    = ss;
-    _r[3].s    = ss;
-  }
+
+  namespace avx {
+#if defined( VECMATH_HAS_AVX512 )
+    struct mat4_regs {
+      __m512d z0; // [ r0 | r1 ]
+      __m512d z1; // [ r2 | r3 ]
+    };
+#else
+    struct mat4_regs {
+      __m256d r0, r1, r2, r3;
+    };
+#endif
+
+    // Loads m whole.
+    inline mat4_regs m4_load( const mat4 &m ) {
+      mat4_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z0 = _mm512_load_pd( m._r[0].a );
+      r.z1 = _mm512_load_pd( m._r[2].a );
+#else
+      r.r0 = m._r[0].s;
+      r.r1 = m._r[1].s;
+      r.r2 = m._r[2].s;
+      r.r3 = m._r[3].s;
+#endif
+      return r;
+    }
+
+    // Stores r into m whole.
+    inline void m4_store( mat4 &m, const mat4_regs &r ) {
+#if defined( VECMATH_HAS_AVX512 )
+      _mm512_store_pd( m._r[0].a, r.z0 );
+      _mm512_store_pd( m._r[2].a, r.z1 );
+#else
+      m._r[0].s = r.r0;
+      m._r[1].s = r.r1;
+      m._r[2].s = r.r2;
+      m._r[3].s = r.r3;
+#endif
+    }
+
+    // A new matrix stored from r.
+    inline mat4 m4_result( const mat4_regs &r ) {
+      mat4 m;
+      m4_store( m, r );
+      return m;
+    }
+
+    // s in every element.
+    inline mat4_regs m4_set1( fp64 s ) {
+      mat4_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z0 = _mm512_set1_pd( s );
+      r.z1 = r.z0;
+#else
+      r.r0 = _mm256_set1_pd( s );
+      r.r1 = r.r0;
+      r.r2 = r.r0;
+      r.r3 = r.r0;
+#endif
+      return r;
+    }
+
+    // The four rows put together.
+    inline mat4_regs m4_from_rows( __m256d r0, __m256d r1, __m256d r2, __m256d r3 ) {
+      mat4_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z0 = _mm512_insertf64x4( _mm512_castpd256_pd512( r0 ), r1, 1 );
+      r.z1 = _mm512_insertf64x4( _mm512_castpd256_pd512( r2 ), r3, 1 );
+#else
+      r.r0 = r0;
+      r.r1 = r1;
+      r.r2 = r2;
+      r.r3 = r3;
+#endif
+      return r;
+    }
+
+    // Element-wise a + b, a - b, a * b and 0 - a.
+    inline mat4_regs m4_add( const mat4_regs &a, const mat4_regs &b ) {
+      mat4_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z0 = _mm512_add_pd( a.z0, b.z0 );
+      r.z1 = _mm512_add_pd( a.z1, b.z1 );
+#else
+      r.r0 = _mm256_add_pd( a.r0, b.r0 );
+      r.r1 = _mm256_add_pd( a.r1, b.r1 );
+      r.r2 = _mm256_add_pd( a.r2, b.r2 );
+      r.r3 = _mm256_add_pd( a.r3, b.r3 );
+#endif
+      return r;
+    }
+
+    inline mat4_regs m4_sub( const mat4_regs &a, const mat4_regs &b ) {
+      mat4_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z0 = _mm512_sub_pd( a.z0, b.z0 );
+      r.z1 = _mm512_sub_pd( a.z1, b.z1 );
+#else
+      r.r0 = _mm256_sub_pd( a.r0, b.r0 );
+      r.r1 = _mm256_sub_pd( a.r1, b.r1 );
+      r.r2 = _mm256_sub_pd( a.r2, b.r2 );
+      r.r3 = _mm256_sub_pd( a.r3, b.r3 );
+#endif
+      return r;
+    }
+
+    inline mat4_regs m4_mul( const mat4_regs &a, const mat4_regs &b ) {
+      mat4_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z0 = _mm512_mul_pd( a.z0, b.z0 );
+      r.z1 = _mm512_mul_pd( a.z1, b.z1 );
+#else
+      r.r0 = _mm256_mul_pd( a.r0, b.r0 );
+      r.r1 = _mm256_mul_pd( a.r1, b.r1 );
+      r.r2 = _mm256_mul_pd( a.r2, b.r2 );
+      r.r3 = _mm256_mul_pd( a.r3, b.r3 );
+#endif
+      return r;
+    }
+
+    inline mat4_regs m4_neg( const mat4_regs &a ) { return m4_sub( m4_set1( 0.0 ), a ); }
+
+    // Whether any element of a differs from the one in b (true where either is NaN).
+    inline bool m4_any_not_equal( const mat4_regs &a, const mat4_regs &b ) {
+#if defined( VECMATH_HAS_AVX512 )
+      __mmask8 ne0 = _mm512_cmp_pd_mask( a.z0, b.z0, _CMP_NEQ_UQ );
+      __mmask8 ne1 = _mm512_cmp_pd_mask( a.z1, b.z1, _CMP_NEQ_UQ );
+      return ( ne0 | ne1 ) != 0;
+#else
+      __m256d t0 = _mm256_cmp_pd( a.r0, b.r0, _CMP_NEQ_UQ );
+      __m256d t1 = _mm256_cmp_pd( a.r1, b.r1, _CMP_NEQ_UQ );
+      __m256d t2 = _mm256_cmp_pd( a.r2, b.r2, _CMP_NEQ_UQ );
+      __m256d t3 = _mm256_cmp_pd( a.r3, b.r3, _CMP_NEQ_UQ );
+      __m256d t  = _mm256_or_pd( _mm256_or_pd( t0, t1 ), _mm256_or_pd( t2, t3 ) );
+      return _mm256_movemask_pd( t ) != 0;
+#endif
+    }
+
+    // The transpose: row i becomes column i.
+    inline mat4_regs m4_transpose( const mat4_regs &m ) {
+      mat4_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      // Element j of row i is element 4 i + j of [ z0 | z1 ] (indices 8-15 pick from z1).
+      __m512i c01 = _mm512_setr_epi64( 0, 4, 8, 12, 1, 5, 9, 13 );
+      __m512i c23 = _mm512_setr_epi64( 2, 6, 10, 14, 3, 7, 11, 15 );
+      r.z0        = _mm512_permutex2var_pd( m.z0, c01, m.z1 );
+      r.z1        = _mm512_permutex2var_pd( m.z0, c23, m.z1 );
+#else
+      // m =
+      // A B C D
+      // E F G H
+      // I J K L
+      // M N O P
+      __m256d t0 = _mm256_unpacklo_pd( m.r0, m.r1 );       // A E B F
+      __m256d t1 = _mm256_unpacklo_pd( m.r2, m.r3 );       // I M J N
+      __m256d t2 = _mm256_unpackhi_pd( m.r0, m.r1 );       // C G D H
+      __m256d t3 = _mm256_unpackhi_pd( m.r2, m.r3 );       // K O L P
+      r.r0       = _mm256_permute2f128_pd( t0, t1, 0x20 ); // A E I M
+      r.r1       = _mm256_permute2f128_pd( t2, t3, 0x20 ); // B F J N
+      r.r2       = _mm256_permute2f128_pd( t0, t1, 0x31 ); // C G K O
+      r.r3       = _mm256_permute2f128_pd( t2, t3, 0x31 ); // D H L P
+#endif
+      return r;
+    }
+
+#if defined( VECMATH_HAS_AVX512 )
+    // The matrix product a * b at v4, in operator*'s order: two rows of the result per zmm, element
+    // k of rows 0 and 1 (2 and 3) of a in all of their half, times row k of b in both halves.
+    inline mat4_regs m4_product( const mat4 &a, const mat4 &b ) {
+      mat4_regs r;
+      __m512d   a01 = _mm512_load_pd( a._r[0].a ); // [ a0 | a1 ]
+      __m512d   a23 = _mm512_load_pd( a._r[2].a ); // [ a2 | a3 ]
+      __m512d   b0  = _mm512_broadcast_f64x4( b._r[0].s );
+      __m512d   b1  = _mm512_broadcast_f64x4( b._r[1].s );
+      __m512d   b2  = _mm512_broadcast_f64x4( b._r[2].s );
+      __m512d   b3  = _mm512_broadcast_f64x4( b._r[3].s );
+      __m512d   s01 = _mm512_mul_pd( _mm512_permutex_pd( a01, 0x55 ), b1 );
+      __m512d   s23 = _mm512_mul_pd( _mm512_permutex_pd( a23, 0x55 ), b1 );
+      s01           = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0x00 ), b0, s01 );
+      s23           = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0x00 ), b0, s23 );
+      s01           = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xAA ), b2, s01 );
+      s23           = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xAA ), b2, s23 );
+      r.z0          = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xFF ), b3, s01 );
+      r.z1          = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xFF ), b3, s23 );
+      return r;
+    }
+#endif
+
+  } // namespace avx
+
+} // namespace styx
+
+namespace styx {
+  inline mat4::mat4( fp64 s ) { avx::m4_store( *this, avx::m4_set1( s ) ); }
 
   // clang-format off
   inline mat4::mat4( 
@@ -7229,57 +7427,46 @@ namespace styx {
     fp64 m20, fp64 m21, fp64 m22, fp64 m23, 
     fp64 m30, fp64 m31, fp64 m32, fp64 m33 
   ) {
-    _r[0].s = _mm256_set_pd( m03, m02, m01, m00 );
-    _r[1].s = _mm256_set_pd( m13, m12, m11, m10 );
-    _r[2].s = _mm256_set_pd( m23, m22, m21, m20 );
-    _r[3].s = _mm256_set_pd( m33, m32, m31, m30 );
+    avx::m4_store( *this, avx::m4_from_rows(
+      _mm256_setr_pd( m00, m01, m02, m03 ),
+      _mm256_setr_pd( m10, m11, m12, m13 ),
+      _mm256_setr_pd( m20, m21, m22, m23 ),
+      _mm256_setr_pd( m30, m31, m32, m33 )
+    ) );
   }
   // clang-format on
 
   inline mat4::mat4( const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3 ) {
-    _r[0].s = r0.s;
-    _r[1].s = r1.s;
-    _r[2].s = r2.s;
-    _r[3].s = r3.s;
+    avx::m4_store( *this, avx::m4_from_rows( r0.s, r1.s, r2.s, r3.s ) );
   }
 
   inline mat4::mat4( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 ) {
-    _r[0].s = _mm256_cvtps_pd( r0 );
-    _r[1].s = _mm256_cvtps_pd( r1 );
-    _r[2].s = _mm256_cvtps_pd( r2 );
-    _r[3].s = _mm256_cvtps_pd( r3 );
+    avx::m4_store(
+      *this,
+      avx::m4_from_rows(
+        _mm256_cvtps_pd( r0 ), _mm256_cvtps_pd( r1 ), _mm256_cvtps_pd( r2 ), _mm256_cvtps_pd( r3 )
+      )
+    );
   }
 
   inline mat4::mat4(
     const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
   ) {
-    _r[0].s = r0.s;
-    _r[1].s = r1.s;
-    _r[2].s = r2.s;
-    _r[3].s = r3.s;
+    avx::m4_store( *this, avx::m4_from_rows( r0.s, r1.s, r2.s, r3.s ) );
   }
 
   inline mat4 &mat4::operator=( const mat4 &o ) {
-    _r[0] = o._r[0];
-    _r[1] = o._r[1];
-    _r[2] = o._r[2];
-    _r[3] = o._r[3];
+    avx::m4_store( *this, avx::m4_load( o ) );
     return *this;
   }
 
   inline mat4 &mat4::operator+=( const mat4 &o ) {
-    _r[0].s = _mm256_add_pd( _r[0].s, o._r[0].s );
-    _r[1].s = _mm256_add_pd( _r[1].s, o._r[1].s );
-    _r[2].s = _mm256_add_pd( _r[2].s, o._r[2].s );
-    _r[3].s = _mm256_add_pd( _r[3].s, o._r[3].s );
+    avx::m4_store( *this, avx::m4_add( avx::m4_load( *this ), avx::m4_load( o ) ) );
     return *this;
   }
 
   inline mat4 &mat4::operator-=( const mat4 &o ) {
-    _r[0].s = _mm256_sub_pd( _r[0].s, o._r[0].s );
-    _r[1].s = _mm256_sub_pd( _r[1].s, o._r[1].s );
-    _r[2].s = _mm256_sub_pd( _r[2].s, o._r[2].s );
-    _r[3].s = _mm256_sub_pd( _r[3].s, o._r[3].s );
+    avx::m4_store( *this, avx::m4_sub( avx::m4_load( *this ), avx::m4_load( o ) ) );
     return *this;
   }
 
@@ -7289,20 +7476,12 @@ namespace styx {
   }
 
   inline mat4 &mat4::operator*=( fp64 o ) {
-    __m256d os = _mm256_set1_pd( o );
-    _r[0].s    = _mm256_mul_pd( _r[0].s, os );
-    _r[1].s    = _mm256_mul_pd( _r[1].s, os );
-    _r[2].s    = _mm256_mul_pd( _r[2].s, os );
-    _r[3].s    = _mm256_mul_pd( _r[3].s, os );
+    avx::m4_store( *this, avx::m4_mul( avx::m4_load( *this ), avx::m4_set1( o ) ) );
     return *this;
   }
 
   inline mat4 &mat4::operator/=( fp64 o ) {
-    __m256d n = _mm256_set1_pd( 1 / o );
-    _r[0].s   = _mm256_mul_pd( _r[0].s, n );
-    _r[1].s   = _mm256_mul_pd( _r[1].s, n );
-    _r[2].s   = _mm256_mul_pd( _r[2].s, n );
-    _r[3].s   = _mm256_mul_pd( _r[3].s, n );
+    avx::m4_store( *this, avx::m4_mul( avx::m4_load( *this ), avx::m4_set1( 1 / o ) ) );
     return *this;
   }
 
@@ -7311,35 +7490,23 @@ namespace styx {
   inline fp64 &mat4::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
 
   inline mat4 mat4::identity() {
-    mat4 r;
-    r._r[0].s = _mm256_set_pd( 0, 0, 0, 1 );
-    r._r[1].s = _mm256_set_pd( 0, 0, 1, 0 );
-    r._r[2].s = _mm256_set_pd( 0, 1, 0, 0 );
-    r._r[3].s = _mm256_set_pd( 1, 0, 0, 0 );
-    return r;
+    // clang-format off
+    return avx::m4_result( avx::m4_from_rows(
+      _mm256_setr_pd( 1, 0, 0, 0 ),
+      _mm256_setr_pd( 0, 1, 0, 0 ),
+      _mm256_setr_pd( 0, 0, 1, 0 ),
+      _mm256_setr_pd( 0, 0, 0, 1 )
+    ) );
+    // clang-format on
   }
 
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat4 &a, const mat4 &b ) {
-    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_UQ );
-    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_UQ );
-    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_UQ );
-    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_UQ );
-    t0         = _mm256_or_pd( t0, t1 );
-    t1         = _mm256_or_pd( t2, t3 );
-    t3         = _mm256_or_pd( t0, t1 );
-    return _mm256_movemask_pd( t3 ) == 0;
+    return !avx::m4_any_not_equal( avx::m4_load( a ), avx::m4_load( b ) );
   }
 
   inline bool operator!=( const mat4 &a, const mat4 &b ) {
-    __m256d t0 = _mm256_cmp_pd( a._r[0].s, b._r[0].s, _CMP_NEQ_UQ );
-    __m256d t1 = _mm256_cmp_pd( a._r[1].s, b._r[1].s, _CMP_NEQ_UQ );
-    __m256d t2 = _mm256_cmp_pd( a._r[2].s, b._r[2].s, _CMP_NEQ_UQ );
-    __m256d t3 = _mm256_cmp_pd( a._r[3].s, b._r[3].s, _CMP_NEQ_UQ );
-    t0         = _mm256_or_pd( t0, t1 );
-    t1         = _mm256_or_pd( t2, t3 );
-    t3         = _mm256_or_pd( t0, t1 );
-    return _mm256_movemask_pd( t3 ) != 0;
+    return avx::m4_any_not_equal( avx::m4_load( a ), avx::m4_load( b ) );
   }
 
   inline bool close( const mat4 &a, const mat4 &b ) {
@@ -7356,37 +7523,29 @@ namespace styx {
   inline mat4 operator+( const mat4 &m ) { return m; }
 
   inline mat4 operator-( const mat4 &m ) {
-    mat4 r;
-    r._r[0].s = _mm256_sub_pd( _mm256_setzero_pd(), m._r[0].s );
-    r._r[1].s = _mm256_sub_pd( _mm256_setzero_pd(), m._r[1].s );
-    r._r[2].s = _mm256_sub_pd( _mm256_setzero_pd(), m._r[2].s );
-    r._r[3].s = _mm256_sub_pd( _mm256_setzero_pd(), m._r[3].s );
-    return r;
+    return avx::m4_result( avx::m4_neg( avx::m4_load( m ) ) );
   }
 
   inline mat4 operator+( const mat4 &a, const mat4 &b ) {
-    mat4 r;
-    r._r[0].s = _mm256_add_pd( a._r[0].s, b._r[0].s );
-    r._r[1].s = _mm256_add_pd( a._r[1].s, b._r[1].s );
-    r._r[2].s = _mm256_add_pd( a._r[2].s, b._r[2].s );
-    r._r[3].s = _mm256_add_pd( a._r[3].s, b._r[3].s );
-    return r;
+    return avx::m4_result( avx::m4_add( avx::m4_load( a ), avx::m4_load( b ) ) );
   }
 
   inline mat4 operator-( const mat4 &a, const mat4 &b ) {
-    mat4 r;
-    r._r[0].s = _mm256_sub_pd( a._r[0].s, b._r[0].s );
-    r._r[1].s = _mm256_sub_pd( a._r[1].s, b._r[1].s );
-    r._r[2].s = _mm256_sub_pd( a._r[2].s, b._r[2].s );
-    r._r[3].s = _mm256_sub_pd( a._r[3].s, b._r[3].s );
-    return r;
+    return avx::m4_result( avx::m4_sub( avx::m4_load( a ), avx::m4_load( b ) ) );
   }
 
   // Row i of the result is a[i].x * b[0] + a[i].y * b[1] + a[i].z * b[2] + a[i].w * b[3]: broadcast
   // each element of a's row and multiply-add whole rows of b. No transpose and no horizontal sums,
   // and the sums are added in the same order as the scalar version, with FMA
   // fma( a3, b[3], fma( a2, b[2], fma( a0, b[0], a1 b[1] ) ) ).
+  // At v4 two rows per zmm (avx::m4_product). Below v4 one row at a time, written straight into the
+  // result: through the helpers' four-register struct, MSVC's avx level took 3.0 ns instead of 2.0.
   // Lanes below: row i of a is [ a0 a1 a2 a3 ], row k of b is b[k].
+#if defined( VECMATH_HAS_AVX512 )
+  inline mat4 operator*( const mat4 &a, const mat4 &b ) {
+    return avx::m4_result( avx::m4_product( a, b ) );
+  }
+#else
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
@@ -7408,6 +7567,7 @@ namespace styx {
     }
     return r;
   }
+#endif
 
   // v * m = v.x * m[0] + v.y * m[1] + v.z * m[2] + v.w * m[3]: broadcast each element of v and
   // multiply-add whole rows, added in the same order as the scalar version, with FMA
@@ -7483,51 +7643,19 @@ namespace styx {
 #endif
 
   inline mat4 operator*( const mat4 &m, const fp64 v ) {
-    mat4    r;
-    __m256d vs = _mm256_set1_pd( v );
-    r._r[0].s  = _mm256_mul_pd( m._r[0].s, vs );
-    r._r[1].s  = _mm256_mul_pd( m._r[1].s, vs );
-    r._r[2].s  = _mm256_mul_pd( m._r[2].s, vs );
-    r._r[3].s  = _mm256_mul_pd( m._r[3].s, vs );
-    return r;
+    return avx::m4_result( avx::m4_mul( avx::m4_load( m ), avx::m4_set1( v ) ) );
   }
 
   inline mat4 operator*( const fp64 v, const mat4 &m ) {
-    mat4    r;
-    __m256d vs = _mm256_set1_pd( v );
-    r._r[0].s  = _mm256_mul_pd( vs, m._r[0].s );
-    r._r[1].s  = _mm256_mul_pd( vs, m._r[1].s );
-    r._r[2].s  = _mm256_mul_pd( vs, m._r[2].s );
-    r._r[3].s  = _mm256_mul_pd( vs, m._r[3].s );
-    return r;
+    return avx::m4_result( avx::m4_mul( avx::m4_set1( v ), avx::m4_load( m ) ) );
   }
 
   inline mat4 operator/( const mat4 &m, const fp64 &s ) {
-    mat4    r;
-    __m256d n = _mm256_set1_pd( 1 / s );
-    r._r[0].s = _mm256_mul_pd( m._r[0].s, n );
-    r._r[1].s = _mm256_mul_pd( m._r[1].s, n );
-    r._r[2].s = _mm256_mul_pd( m._r[2].s, n );
-    r._r[3].s = _mm256_mul_pd( m._r[3].s, n );
-    return r;
+    return avx::m4_result( avx::m4_mul( avx::m4_load( m ), avx::m4_set1( 1 / s ) ) );
   }
 
   inline mat4 transpose( const mat4 &m ) {
-    // m =
-    // A B C D
-    // E F G H
-    // I J K L
-    // M N O P
-    mat4    r;
-    __m256d t0 = _mm256_unpacklo_pd( m._r[0].s, m._r[1].s );   // A E B F
-    __m256d t1 = _mm256_unpacklo_pd( m._r[2].s, m._r[3].s );   // I M J N
-    __m256d t2 = _mm256_unpackhi_pd( m._r[0].s, m._r[1].s );   // C G D H
-    __m256d t3 = _mm256_unpackhi_pd( m._r[2].s, m._r[3].s );   // K O L P
-    r._r[0].s  = _mm256_permute2f128_pd( t0, t1, 0b00100000 ); // A E I M
-    r._r[1].s  = _mm256_permute2f128_pd( t2, t3, 0b00100000 ); // B F J N
-    r._r[2].s  = _mm256_permute2f128_pd( t0, t1, 0b00110001 ); // C G K O
-    r._r[3].s  = _mm256_permute2f128_pd( t2, t3, 0b00110001 ); // D H L P
-    return r;
+    return avx::m4_result( avx::m4_transpose( avx::m4_load( m ) ) );
   }
 
 #if defined( VECMATH_HAS_AVX2 )
@@ -7648,12 +7776,14 @@ namespace styx {
     __m256d xy_lo     = _mm256_permute2f128_pd( x, y, 0x20 ); // [ x0 x1 y0 y1 ]
     __m256d zw_hi     = _mm256_permute2f128_pd( z, w, 0x31 ); // [ z2 z3 w2 w3 ]
     __m256d zw_lo     = _mm256_permute2f128_pd( z, w, 0x20 ); // [ z0 z1 w0 w1 ]
-    mat4    r;
-    r._r[0].s = _mm256_shuffle_pd( xy_hi, xy_lo, 0xF ); // [ x3 x1 y3 y1 ]
-    r._r[1].s = _mm256_shuffle_pd( xy_hi, xy_lo, 0x0 ); // [ x2 x0 y2 y0 ]
-    r._r[2].s = _mm256_shuffle_pd( zw_hi, zw_lo, 0xF ); // [ z3 z1 w3 w1 ]
-    r._r[3].s = _mm256_shuffle_pd( zw_hi, zw_lo, 0x0 ); // [ z2 z0 w2 w0 ]
-    return r;
+    // clang-format off
+    return avx::m4_result( avx::m4_from_rows(
+      _mm256_shuffle_pd( xy_hi, xy_lo, 0xF ), // [ x3 x1 y3 y1 ]
+      _mm256_shuffle_pd( xy_hi, xy_lo, 0x0 ), // [ x2 x0 y2 y0 ]
+      _mm256_shuffle_pd( zw_hi, zw_lo, 0xF ), // [ z3 z1 w3 w1 ]
+      _mm256_shuffle_pd( zw_hi, zw_lo, 0x0 )  // [ z2 z0 w2 w0 ]
+    ) );
+    // clang-format on
   }
 #else
   // Laplace expansion along rows 0 and 1: with aij = the 2x2 minor of rows 0, 1 in columns i, j
@@ -7773,22 +7903,19 @@ namespace styx {
     __m256d xy_lo     = _mm256_permute2f128_pd( x, y, 0x20 ); // [ x0 x1 y0 y1 ]
     __m256d zw_hi     = _mm256_permute2f128_pd( z, w, 0x31 ); // [ z2 z3 w2 w3 ]
     __m256d zw_lo     = _mm256_permute2f128_pd( z, w, 0x20 ); // [ z0 z1 w0 w1 ]
-    mat4    r;
-    r._r[0].s = _mm256_shuffle_pd( xy_hi, xy_lo, 0xF ); // [ x3 x1 y3 y1 ]
-    r._r[1].s = _mm256_shuffle_pd( xy_hi, xy_lo, 0x0 ); // [ x2 x0 y2 y0 ]
-    r._r[2].s = _mm256_shuffle_pd( zw_hi, zw_lo, 0xF ); // [ z3 z1 w3 w1 ]
-    r._r[3].s = _mm256_shuffle_pd( zw_hi, zw_lo, 0x0 ); // [ z2 z0 w2 w0 ]
-    return r;
+    // clang-format off
+    return avx::m4_result( avx::m4_from_rows(
+      _mm256_shuffle_pd( xy_hi, xy_lo, 0xF ), // [ x3 x1 y3 y1 ]
+      _mm256_shuffle_pd( xy_hi, xy_lo, 0x0 ), // [ x2 x0 y2 y0 ]
+      _mm256_shuffle_pd( zw_hi, zw_lo, 0xF ), // [ z3 z1 w3 w1 ]
+      _mm256_shuffle_pd( zw_hi, zw_lo, 0x0 )  // [ z2 z0 w2 w0 ]
+    ) );
+    // clang-format on
   }
 #endif
 
   inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
-    mat4 r;
-    r._r[0].s = _mm256_mul_pd( a._r[0].s, b._r[0].s );
-    r._r[1].s = _mm256_mul_pd( a._r[1].s, b._r[1].s );
-    r._r[2].s = _mm256_mul_pd( a._r[2].s, b._r[2].s );
-    r._r[3].s = _mm256_mul_pd( a._r[3].s, b._r[3].s );
-    return r;
+    return avx::m4_result( avx::m4_mul( avx::m4_load( a ), avx::m4_load( b ) ) );
   }
 } // namespace styx
 
