@@ -270,10 +270,16 @@ def opt_str(opts: Options, name: str) -> str | None:
 
 # --- steps --------------------------------------------------------------------------------------
 
+_single_header_done = False
+
+
 def update_single_header(opts: Options) -> None:
-    """Regenerates single_headers/styx.h from src/ (tools/single_header.py) unless -Dsingle-header=false."""
-    if opts.get("single-header", True) is False:
+    """Regenerates single_headers/styx.h from src/ (tools/single_header.py) unless
+    -Dsingle-header=false; once per run of build.py."""
+    global _single_header_done
+    if _single_header_done or opts.get("single-header", True) is False:
         return
+    _single_header_done = True
     try:
         if single_header.write(single_header.OUTPUT):
             print("single_headers/styx.h: regenerated from src/")
@@ -281,15 +287,16 @@ def update_single_header(opts: Options) -> None:
         fail(f"{e} (or build with -Dsingle-header=false)")
 
 
-def build_test(msvc: Msvc, opts: Options, name: str, level: str, run: bool) -> None:
-    """Builds test/tests.cpp for the level into build/msvc/<name>/<name>.exe, and runs it."""
+def build_test(msvc: Msvc, opts: Options, name: str, level: str, run: bool, cpu: str | None = None) -> None:
+    """Builds test/tests.cpp for the level into build/msvc/<name>/<name>.exe, and runs it.
+    cpu: the CPU to build for (default -Dcpu)."""
     update_single_header(opts)
     debug = optimize_of(opts, "debug") == "debug"
     out = OUT / name
     out.mkdir(parents=True, exist_ok=True)
     cl = (["cl"] + COMMON + (DEBUG if debug else RELEASE) + TEST_COMMON + (TEST_DEBUG if debug else TEST_RELEASE)
-          + arch_flags(opt_str(opts, "cpu")) + vecmath_macros(opts, level) + ["/c", str(ROOT / "test" / "tests.cpp"), f"-Fo:{name}.obj"])
-    print(f"{name}: building ({'debug' if debug else 'release'}, level {level})")
+          + arch_flags(cpu or opt_str(opts, "cpu")) + vecmath_macros(opts, level) + ["/c", str(ROOT / "test" / "tests.cpp"), f"-Fo:{name}.obj"])
+    print(f"{name}: building ({'debug' if debug else 'release'}, level {level}{f', {cpu}' if cpu else ''})")
     msvc.run(cl, out)
     link = ["link", f"{name}.obj", f"/OUT:{name}.exe", f"-PDB:{name}.pdb"] + LINK_COMMON + ([] if debug else LINK_RELEASE)
     msvc.run(link, out)
@@ -308,9 +315,46 @@ def step_test(msvc: Msvc, opts: Options) -> None:
     build_test(msvc, opts, "test", opt_str(opts, "level") or "v3", run=True)
 
 
+def run_all(msvc: Msvc, opts: Options, builds: list[tuple[str, str, str | None]]) -> None:
+    """Builds and runs every (name, level, cpu) test program, going on after a failure as zig
+    does, and fails at the end if any did."""
+    failed = []
+    for name, level, cpu in builds:
+        try:
+            build_test(msvc, opts, name, level, run=True, cpu=cpu)
+        except BuildError as e:
+            print(f"error: {e}", file=sys.stderr)
+            failed.append(name)
+    if failed:
+        fail(f"failed: {', '.join(failed)}")
+
+
+def target_levels(cpu: str | None) -> list[str]:
+    """The levels the target CPU has: this machine's, or those of -Dcpu (a zig CPU name)."""
+    if cpu is None or cpu == "native":
+        return host_levels()
+    top = max((l for l in LEVELS if LEVEL_CPU[l] == cpu), key=LEVELS.index, default=None)
+    if top is None:
+        if cpu not in CPU_ARCH:
+            fail(f"unknown CPU for MSVC: {cpu} (use native, {', '.join(CPU_ARCH)})")
+        top = "v1"
+    return LEVELS[: LEVELS.index(top) + 1]
+
+
+def step_test_all(msvc: Msvc, opts: Options) -> None:
+    levels = target_levels(opt_str(opts, "cpu"))
+    run_all(msvc, opts, [(f"test-{l}", l, None) for l in levels])
+
+
+def step_test_min_cpu(msvc: Msvc, opts: Options) -> None:
+    run_all(msvc, opts, [(f"test-min-{l}", l, LEVEL_CPU[l]) for l in LEVELS])
+
+
 STEPS: dict[str, tuple[Callable[[Msvc, Options], None], str]] = {
     "install": (step_install, "Build the test program (default step)"),
     "test": (step_test, "Build and run the Catch tests"),
+    "test-all": (step_test_all, "Build and run the tests for every CPU level the target CPU has"),
+    "test-min-cpu": (step_test_min_cpu, "Build and run the tests for every CPU level, each built for the oldest CPU it runs on"),
 }
 
 
