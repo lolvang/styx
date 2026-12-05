@@ -266,5 +266,6 @@ benchmarks/         speed measurements, one folder per benchmark
 explorations/       research code behind design decisions, one folder per topic
 build_debug.bat, build_release.bat   MSVC builds
 build.zig           Zig (clang) build
+programs.json       the exploration programs, read by build.zig
 .clang-format       code style
 ```

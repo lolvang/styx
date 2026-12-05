@@ -36,8 +36,10 @@ Run the MSVC scripts from a Developer Command Prompt (x64); they write to `build
 
 1. Add a folder here with the sources, a `README.md` (what was tried, how to run it, what it
    showed) and a `build_msvc.bat`.
-2. In `build.zig`, add a `<name>-…` step for each program, built in release and run with
-   `has_side_effects = true`.
+2. In `programs.json` (repo root), add an entry per program: the step name (`<name>-…`), a
+   description, the source, and optionally the levels, the CPU (`target`, `oldest` or a CPU
+   name), extra macros and a level the machine `needs`. `build.zig` makes the steps from it; the
+   comment above `addPrograms` there explains each field.
 3. Add a row to the table above.
 4. When it leads to a decision, put the conclusion in its README, so the reason stays next to
    the evidence.

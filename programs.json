@@ -1,0 +1,176 @@
+{
+  "programs": [
+    {
+      "step": "sincos-bench",
+      "description": "Speed of the sin/cos variants in explorations/sincos",
+      "source": "explorations/sincos/sincos_bench.cpp"
+    },
+    {
+      "step": "sincos-accuracy",
+      "description": "Accuracy of the sin/cos variants in explorations/sincos",
+      "source": "explorations/sincos/accuracy.cpp"
+    },
+    {
+      "step": "mat4-inverse-accuracy",
+      "description": "Accuracy of the mat4 inverse variants in explorations/mat4_inverse",
+      "source": "explorations/mat4_inverse/accuracy.cpp"
+    },
+    {
+      "step": "mat4-determinant-accuracy",
+      "description": "Accuracy of the mat4 determinant variants in explorations/mat4_determinant",
+      "source": "explorations/mat4_determinant/accuracy.cpp"
+    },
+    {
+      "step": "quat-mul-order-accuracy",
+      "description": "Accuracy of the quat product's summation orders in explorations/quat_mul_order",
+      "source": "explorations/quat_mul_order/accuracy.cpp"
+    },
+    {
+      "step": "fma-accuracy",
+      "description": "Accuracy of the plain and fused forms of the vector operations in explorations/fma",
+      "source": "explorations/fma/accuracy.cpp"
+    },
+    {
+      "step": "mat4-avx-paired-exact",
+      "description": "mat4 determinant and inverse variants against the former scalar (cofactor) formulas in explorations/mat4_avx_paired",
+      "source": "explorations/mat4_avx_paired/exact.cpp",
+      "levels": ["avx", "v3", "v4"],
+      "level_macro": false,
+      "cpu": "oldest"
+    },
+    {
+      "step": "mat4-avx-paired-speed",
+      "description": "mat4 determinant and inverse variants timed in explorations/mat4_avx_paired",
+      "source": "explorations/mat4_avx_paired/speed.cpp",
+      "levels": ["avx", "v3", "v4"],
+      "level_macro": false,
+      "cpu": "oldest"
+    },
+    {
+      "step": "quat-rotate-exact",
+      "description": "SIMD quat rotate against the scalar formula in explorations/quat_rotate",
+      "source": "explorations/quat_rotate/exact.cpp",
+      "levels": ["v3", "avx", "v1"]
+    },
+    {
+      "step": "mat3-inverse-exact",
+      "description": "SIMD mat3 inverse against the scalar formula in explorations/mat3_inverse",
+      "source": "explorations/mat3_inverse/exact.cpp",
+      "levels": ["v3", "avx", "v1"]
+    },
+    {
+      "step": "mat2-mul-vec-exact",
+      "description": "SIMD mat2 * vec2 and vec2 * mat2 against the scalar formulas in explorations/mat2_mul_vec",
+      "source": "explorations/mat2_mul_vec/exact.cpp",
+      "levels": ["v3", "avx", "v1"]
+    },
+    {
+      "step": "mat2-add-exact",
+      "description": "SIMD mat2f / mat2 a + b, a - b, += and -= against the scalar formulas in explorations/mat2_add",
+      "source": "explorations/mat2_add/exact.cpp",
+      "levels": ["v3", "avx", "v1"]
+    },
+    {
+      "step": "mat2-add-l1",
+      "description": "mat2 a + b loop shapes in L1 and at the bench size in explorations/mat2_add",
+      "source": "explorations/mat2_add/l1.cpp",
+      "cpu": "x86_64_v3"
+    },
+    {
+      "step": "mat3-mul-vec-exact",
+      "description": "SIMD mat3 * vec3 and vec3 * mat3 against the scalar formulas in explorations/mat3_mul_vec",
+      "source": "explorations/mat3_mul_vec/exact.cpp",
+      "levels": ["v3", "avx", "v1"]
+    },
+    {
+      "step": "avx-vec3-dot-exact",
+      "description": "avx / avx2 vec3 dot against the scalar formula in explorations/avx_vec3_dot",
+      "source": "explorations/avx_vec3_dot/exact.cpp",
+      "levels": ["v3", "avx"]
+    },
+    {
+      "step": "avx-vec4-dot-exact",
+      "description": "avx / avx2 vec4 and quat dot, len and norm against the scalar formulas in explorations/avx_vec4_dot",
+      "source": "explorations/avx_vec4_dot/exact.cpp",
+      "levels": ["v3", "avx"]
+    },
+    {
+      "step": "sse4-dot-exact",
+      "description": "sse4 dot / len_sqr against _mm_dp_ps in explorations/sse4_dot",
+      "source": "explorations/sse4_dot/exact.cpp",
+      "macros": ["VECMATH_V2"]
+    },
+    {
+      "step": "sse-norm-exact",
+      "description": "sse4 / sse2 vec4f and quatf norm against the old formula in explorations/sse_norm",
+      "source": "explorations/sse_norm/exact.cpp",
+      "levels": ["v2", "v1"]
+    },
+    {
+      "step": "sse-norm-speed",
+      "description": "dpps, sqrt_ps and sqrt_ss norms timed in one executable in explorations/sse_norm",
+      "source": "explorations/sse_norm/speed.cpp",
+      "cpu": "x86_64_v3"
+    },
+    {
+      "step": "fast-norm-accuracy",
+      "description": "VECMATH_FAST_NORM norm against the exact one in explorations/fast_norm",
+      "source": "explorations/fast_norm/accuracy.cpp",
+      "levels": ["v4", "v3", "v2", "v1"],
+      "macros": ["VECMATH_FAST_NORM"]
+    },
+    {
+      "step": "fast-norm-variants",
+      "description": "Precision and speed of the norm variants in explorations/fast_norm",
+      "source": "explorations/fast_norm/variants.cpp",
+      "cpu": "x86_64_v3"
+    },
+    {
+      "step": "fast-norm-soft-sqrt",
+      "description": "Divider-free exact sqrt in explorations/fast_norm",
+      "source": "explorations/fast_norm/soft_sqrt.cpp",
+      "cpu": "x86_64_v3"
+    },
+    {
+      "step": "fast-norm-divider",
+      "description": "Throughput and latency of sqrt, div and rsqrt in explorations/fast_norm",
+      "source": "explorations/fast_norm/divider.cpp",
+      "cpu": "x86_64_v3"
+    },
+    {
+      "step": "mat4f-avx-exact",
+      "description": "mat4f operations against the scalar formulas in explorations/mat4f_avx",
+      "source": "explorations/mat4f_avx/exact.cpp",
+      "levels": ["v4", "v3", "avx", "v2", "v1"],
+      "cpu": "oldest"
+    },
+    {
+      "step": "double-sse-exact",
+      "description": "double vector operations against the scalar formulas in explorations/double_sse",
+      "source": "explorations/double_sse/exact.cpp",
+      "levels": ["v2", "v1", "scalar"],
+      "cpu": "oldest"
+    },
+    {
+      "step": "mat4f-avx-speed",
+      "description": "mat4f a * b on scalar, sse4 and zmm code timed in explorations/mat4f_avx",
+      "source": "explorations/mat4f_avx/speed.cpp",
+      "cpu": "x86_64_v4",
+      "needs": "v4"
+    },
+    {
+      "step": "mat4f-avx-align",
+      "description": "mat4f operations at different offsets from a 64-byte boundary in explorations/mat4f_avx",
+      "source": "explorations/mat4f_avx/align.cpp",
+      "levels": ["v4"],
+      "cpu": "oldest"
+    },
+    {
+      "step": "mat4-align",
+      "description": "mat4 (double) operations at different offsets from a 64-byte boundary in explorations/mat4_align",
+      "source": "explorations/mat4_align/align.cpp",
+      "levels": ["v4", "v3"],
+      "cpu": "oldest"
+    }
+  ]
+}

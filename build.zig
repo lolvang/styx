@@ -217,24 +217,80 @@ const BenchChains = struct {
   }
 };
 
-// Runs a release program from one source file once per CPU level, as part of the step.
-fn addLevelRuns(
+// One entry of programs.json: a program a step builds and runs. See addPrograms.
+const ProgramSpec = struct {
+  step: []const u8,
+  description: []const u8,
+  source: []const u8,
+  levels: []const Level = &.{},
+  level_macro: bool = true,
+  cpu: []const u8 = "target",
+  macros: []const []const u8 = &.{},
+  needs: ?Level = null,
+  single_header: bool = false,
+};
+
+const ProgramsFile = struct {
+  programs: []const ProgramSpec,
+};
+
+// The steps listed in programs.json (the explorations; build.py reads the same file for MSVC).
+// Each entry builds its source in release and runs it, once per level if it has levels (with
+// VECMATH_<LEVEL> unless level_macro is false, the program named <step>-<level>), else once
+// (named <step>). cpu: "target" builds for the target CPU, "oldest" for each level's oldest CPU
+// (levels this machine lacks are left out), any other value names a zig CPU (e.g. x86_64_v3).
+// needs: the step runs nothing unless this machine has that level. Entries with the same step
+// name add to one step.
+fn addPrograms(b: *std.Build, target: std.Build.ResolvedTarget) void {
+  b.dependOnFileContents(b.path("programs.json"));
+  const file = b.root.joinString(b.allocator, "programs.json") catch @panic("OOM");
+  const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, file, b.allocator, .limited(1 << 20)) catch |err| {
+    std.debug.panic("cannot read {s}: {t}", .{ file, err });
+  };
+  const parsed = std.json.parseFromSliceLeaky(ProgramsFile, b.allocator, text, .{}) catch |err| {
+    std.debug.panic("{s}: {t}", .{ file, err });
+  };
+  const host = b.graph.host.result.cpu;
+  for (parsed.programs) |p| {
+    const step = if (b.top_level_steps.get(p.step)) |tls| &tls.step else b.step(p.step, p.description);
+    if (p.needs) |n| {
+      if (!cpuHasLevel(host, n)) {
+        continue;
+      }
+    }
+    const oldest = std.mem.eql(u8, p.cpu, "oldest");
+    const named: ?[]const u8 = if (oldest or std.mem.eql(u8, p.cpu, "target")) null else p.cpu;
+    if (p.levels.len == 0) {
+      addProgramRun(b, step, p.step, benchTarget(b, target, named), p.source, p.macros);
+      continue;
+    }
+    for (p.levels) |l| {
+      if (oldest and !cpuHasLevel(host, l)) {
+        continue;
+      }
+      const t = if (oldest) minCpuTarget(b, target, l) else benchTarget(b, target, named);
+      var macros = std.ArrayList([]const u8).empty;
+      if (p.level_macro) {
+        macros.append(b.allocator, levelMacro(l)) catch @panic("OOM");
+      }
+      macros.appendSlice(b.allocator, p.macros) catch @panic("OOM");
+      addProgramRun(b, step, b.fmt("{s}-{s}", .{ p.step, @tagName(l) }), t, p.source, macros.items);
+    }
+  }
+}
+
+// Builds a release program and runs it (always, no cached result) as part of the step.
+fn addProgramRun(
   b: *std.Build,
   step: *std.Build.Step,
   name: []const u8,
   target: std.Build.ResolvedTarget,
   source: []const u8,
-  levels: []const Level,
-  extra: []const []const u8,
+  macros: []const []const u8,
 ) void {
-  for (levels) |l| {
-    var macros = std.ArrayList([]const u8).empty;
-    macros.append(b.allocator, levelMacro(l)) catch @panic("OOM");
-    macros.appendSlice(b.allocator, extra) catch @panic("OOM");
-    const run = b.addRunArtifact(addProgram(b, b.fmt("{s}-{s}", .{ name, @tagName(l) }), target, source, macros.items));
-    run.has_side_effects = true;
-    step.dependOn(&run.step);
-  }
+  const run = b.addRunArtifact(addProgram(b, name, target, source, macros));
+  run.has_side_effects = true;
+  step.dependOn(&run.step);
 }
 
 pub fn build(b: *std.Build) void {
@@ -347,178 +403,6 @@ pub fn build(b: *std.Build) void {
   const all_simd_paths = bench.chain(simd_paths_spec, null);
   bench_step.dependOn(bench.chain(mixed_spec, all_simd_paths));
 
-  // Explorations (explorations/), one step per program.
-  // zig build sincos-bench / sincos-accuracy: the sin/cos explorations (explorations/sincos).
-  const sincos_bench = b.addRunArtifact(addProgram(b, "sincos-bench", target, "explorations/sincos/sincos_bench.cpp", &.{}));
-  sincos_bench.has_side_effects = true;
-  b.step("sincos-bench", "Speed of the sin/cos variants in explorations/sincos").dependOn(&sincos_bench.step);
-  const sincos_accuracy = b.addRunArtifact(addProgram(b, "sincos-accuracy", target, "explorations/sincos/accuracy.cpp", &.{}));
-  sincos_accuracy.has_side_effects = true;
-  b.step("sincos-accuracy", "Accuracy of the sin/cos variants in explorations/sincos").dependOn(&sincos_accuracy.step);
-
-  // zig build mat4-inverse-accuracy: accuracy of the mat4 inverse variants (explorations/mat4_inverse).
-  const inverse_accuracy = b.addRunArtifact(addProgram(b, "mat4-inverse-accuracy", target, "explorations/mat4_inverse/accuracy.cpp", &.{}));
-  inverse_accuracy.has_side_effects = true;
-  b.step("mat4-inverse-accuracy", "Accuracy of the mat4 inverse variants in explorations/mat4_inverse").dependOn(&inverse_accuracy.step);
-
-  // zig build mat4-determinant-accuracy: accuracy of the mat4 determinant variants (explorations/mat4_determinant).
-  const determinant_accuracy = b.addRunArtifact(addProgram(b, "mat4-determinant-accuracy", target, "explorations/mat4_determinant/accuracy.cpp", &.{}));
-  determinant_accuracy.has_side_effects = true;
-  b.step("mat4-determinant-accuracy", "Accuracy of the mat4 determinant variants in explorations/mat4_determinant").dependOn(&determinant_accuracy.step);
-
-  // zig build quat-mul-order-accuracy: accuracy of the quat product's summation orders (explorations/quat_mul_order).
-  const quat_mul_order_accuracy = b.addRunArtifact(addProgram(b, "quat-mul-order-accuracy", target, "explorations/quat_mul_order/accuracy.cpp", &.{}));
-  quat_mul_order_accuracy.has_side_effects = true;
-  b.step("quat-mul-order-accuracy", "Accuracy of the quat product's summation orders in explorations/quat_mul_order").dependOn(&quat_mul_order_accuracy.step);
-
-  // zig build fma-accuracy: accuracy of the plain and fused forms of the vector operations (explorations/fma).
-  const fma_accuracy = b.addRunArtifact(addProgram(b, "fma-accuracy", target, "explorations/fma/accuracy.cpp", &.{}));
-  fma_accuracy.has_side_effects = true;
-  b.step("fma-accuracy", "Accuracy of the plain and fused forms of the vector operations in explorations/fma").dependOn(&fma_accuracy.step);
-
-  // zig build mat4-avx-paired-exact / mat4-avx-paired-speed: the mat4 (double) determinant and
-  // inverse variants against the cofactor formulas the scalar code used until 2026-12-04, bit for
-  // bit, and their speed, at avx, v3 and v4, each built for its oldest CPU
-  // (explorations/mat4_avx_paired).
-  const mat4_avx_paired_exact_step = b.step("mat4-avx-paired-exact", "mat4 determinant and inverse variants against the former scalar (cofactor) formulas in explorations/mat4_avx_paired");
-  const mat4_avx_paired_speed_step = b.step("mat4-avx-paired-speed", "mat4 determinant and inverse variants timed in explorations/mat4_avx_paired");
-  for ([_]Level{ .avx, .v3, .v4 }) |l| {
-    if (!cpuHasLevel(b.graph.host.result.cpu, l)) {
-      continue;
-    }
-    const exact = b.addRunArtifact(addProgram(b, b.fmt("mat4-avx-paired-exact-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/mat4_avx_paired/exact.cpp", &.{}));
-    exact.has_side_effects = true;
-    mat4_avx_paired_exact_step.dependOn(&exact.step);
-    const speed = b.addRunArtifact(addProgram(b, b.fmt("mat4-avx-paired-speed-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/mat4_avx_paired/speed.cpp", &.{}));
-    speed.has_side_effects = true;
-    mat4_avx_paired_speed_step.dependOn(&speed.step);
-  }
-
-  // The exact checks below run once per CPU level that has different code for them: v3 (sse4,
-  // avx2), avx (sse4, avx) and v1 (sse2; the double types' code is scalar there).
-  const pair_levels = [_]Level{ .v3, .avx, .v1 };
-
-  // zig build quat-rotate-exact: the SIMD quat rotate against the scalar formula, bit for bit
-  // (explorations/quat_rotate).
-  const rotate_exact_step = b.step("quat-rotate-exact", "SIMD quat rotate against the scalar formula in explorations/quat_rotate");
-  addLevelRuns(b, rotate_exact_step, "quat-rotate-exact", target, "explorations/quat_rotate/exact.cpp", &pair_levels, &.{});
-
-  // zig build mat3-inverse-exact: the SIMD mat3 inverse against the scalar formula, bit for bit
-  // (explorations/mat3_inverse).
-  const inverse3_exact_step = b.step("mat3-inverse-exact", "SIMD mat3 inverse against the scalar formula in explorations/mat3_inverse");
-  addLevelRuns(b, inverse3_exact_step, "mat3-inverse-exact", target, "explorations/mat3_inverse/exact.cpp", &pair_levels, &.{});
-
-  // zig build mat2-mul-vec-exact: the SIMD mat2 * vec2 and vec2 * mat2 against the scalar
-  // formulas, bit for bit (explorations/mat2_mul_vec).
-  const mul_vec2_step = b.step("mat2-mul-vec-exact", "SIMD mat2 * vec2 and vec2 * mat2 against the scalar formulas in explorations/mat2_mul_vec");
-  addLevelRuns(b, mul_vec2_step, "mat2-mul-vec-exact", target, "explorations/mat2_mul_vec/exact.cpp", &pair_levels, &.{});
-
-  // zig build mat2-add-exact: the SIMD mat2f / mat2 a + b, a - b, += and -= against the scalar
-  // formulas, bit for bit (explorations/mat2_add).
-  const mat2_add_step = b.step("mat2-add-exact", "SIMD mat2f / mat2 a + b, a - b, += and -= against the scalar formulas in explorations/mat2_add");
-  addLevelRuns(b, mat2_add_step, "mat2-add-exact", target, "explorations/mat2_add/exact.cpp", &pair_levels, &.{});
-  // zig build mat2-add-l1: mat2 a + b loop shapes with the data in L1 and at the bench size,
-  // built for x86_64_v3 (explorations/mat2_add/l1.cpp).
-  const mat2_add_l1 = b.addRunArtifact(addProgram(b, "mat2-add-l1", benchTarget(b, target, "x86_64_v3"), "explorations/mat2_add/l1.cpp", &.{}));
-  mat2_add_l1.has_side_effects = true;
-  b.step("mat2-add-l1", "mat2 a + b loop shapes in L1 and at the bench size in explorations/mat2_add").dependOn(&mat2_add_l1.step);
-
-  // zig build mat3-mul-vec-exact: the SIMD mat3 * vec3 and vec3 * mat3 against the scalar
-  // formulas, bit for bit (explorations/mat3_mul_vec).
-  const mul_vec3_step = b.step("mat3-mul-vec-exact", "SIMD mat3 * vec3 and vec3 * mat3 against the scalar formulas in explorations/mat3_mul_vec");
-  addLevelRuns(b, mul_vec3_step, "mat3-mul-vec-exact", target, "explorations/mat3_mul_vec/exact.cpp", &pair_levels, &.{});
-
-  // zig build avx-vec3-dot-exact: the avx code's dot / len_sqr( vec3 ) against the scalar
-  // formula, bit for bit, at the v3 (avx2) and avx levels (explorations/avx_vec3_dot).
-  const avx_dot_step = b.step("avx-vec3-dot-exact", "avx / avx2 vec3 dot against the scalar formula in explorations/avx_vec3_dot");
-  addLevelRuns(b, avx_dot_step, "avx-vec3-dot-exact", target, "explorations/avx_vec3_dot/exact.cpp", &.{ .v3, .avx }, &.{});
-
-  // zig build avx-vec4-dot-exact: the avx code's dot, len_sqr, len and norm of vec4 and quat
-  // against the scalar formulas, bit for bit, at the v3 (avx2) and avx levels
-  // (explorations/avx_vec4_dot).
-  const avx_dot4_step = b.step("avx-vec4-dot-exact", "avx / avx2 vec4 and quat dot, len and norm against the scalar formulas in explorations/avx_vec4_dot");
-  addLevelRuns(b, avx_dot4_step, "avx-vec4-dot-exact", target, "explorations/avx_vec4_dot/exact.cpp", &.{ .v3, .avx }, &.{});
-
-  // zig build sse4-dot-exact: the sse4 code's dot / len_sqr against _mm_dp_ps, bit for bit
-  // (explorations/sse4_dot).
-  const dot_exact = b.addRunArtifact(addProgram(b, "sse4-dot-exact", target, "explorations/sse4_dot/exact.cpp", &.{"VECMATH_V2"}));
-  dot_exact.has_side_effects = true;
-  b.step("sse4-dot-exact", "sse4 dot / len_sqr against _mm_dp_ps in explorations/sse4_dot").dependOn(&dot_exact.step);
-
-  // zig build sse-norm-exact: the sse4 and sse2 code's norm of vec4f and quatf against the old
-  // formula, bit for bit (levels v2 and v1). sse-norm-speed: dpps, sqrt_ps and sqrt_ss norms timed in one
-  // executable, built for x86_64_v3 like the MSVC AVX2 build. Both in explorations/sse_norm.
-  const sse_norm_step = b.step("sse-norm-exact", "sse4 / sse2 vec4f and quatf norm against the old formula in explorations/sse_norm");
-  addLevelRuns(b, sse_norm_step, "sse-norm-exact", target, "explorations/sse_norm/exact.cpp", &.{ .v2, .v1 }, &.{});
-  const sse_norm_speed = b.addRunArtifact(addProgram(b, "sse-norm-speed", benchTarget(b, target, "x86_64_v3"), "explorations/sse_norm/speed.cpp", &.{}));
-  sse_norm_speed.has_side_effects = true;
-  b.step("sse-norm-speed", "dpps, sqrt_ps and sqrt_ss norms timed in one executable in explorations/sse_norm").dependOn(&sse_norm_speed.step);
-
-  // zig build fast-norm-accuracy: VECMATH_FAST_NORM's norm against the exact one at levels v4,
-  // v3, v2 and v1. fast-norm-variants, fast-norm-soft-sqrt, fast-norm-divider: the
-  // measurements behind it, built for x86_64_v3 (they use AVX2 and FMA). All in
-  // explorations/fast_norm.
-  const fast_norm_step = b.step("fast-norm-accuracy", "VECMATH_FAST_NORM norm against the exact one in explorations/fast_norm");
-  addLevelRuns(b, fast_norm_step, "fast-norm-accuracy", target, "explorations/fast_norm/accuracy.cpp", &.{ .v4, .v3, .v2, .v1 }, &.{"VECMATH_FAST_NORM"});
-  const v3_target = benchTarget(b, target, "x86_64_v3");
-  const fast_norm_programs = [_][2][]const u8{
-    .{ "fast-norm-variants", "Precision and speed of the norm variants in explorations/fast_norm" },
-    .{ "fast-norm-soft-sqrt", "Divider-free exact sqrt in explorations/fast_norm" },
-    .{ "fast-norm-divider", "Throughput and latency of sqrt, div and rsqrt in explorations/fast_norm" },
-  };
-  const fast_norm_sources = [_][]const u8{ "variants.cpp", "soft_sqrt.cpp", "divider.cpp" };
-  for (fast_norm_programs, fast_norm_sources) |p, src| {
-    const run = b.addRunArtifact(addProgram(b, p[0], v3_target, b.fmt("explorations/fast_norm/{s}", .{src}), &.{}));
-    run.has_side_effects = true;
-    b.step(p[0], p[1]).dependOn(&run.step);
-  }
-
-  // zig build mat4f-avx-exact: every mat4f operation against its scalar formula, bit for bit, and
-  // the plain and fused a * b's accuracy, at v4, v3, avx, v2 and v1, each built for its oldest
-  // CPU (levels this machine lacks are left out). mat4f-avx-speed: a * b on scalar, sse4 and zmm
-  // code timed in one executable built for x86_64_v4. Both in explorations/mat4f_avx.
-  const mat4f_avx_step = b.step("mat4f-avx-exact", "mat4f operations against the scalar formulas in explorations/mat4f_avx");
-  for ([_]Level{ .v4, .v3, .avx, .v2, .v1 }) |l| {
-    if (!cpuHasLevel(b.graph.host.result.cpu, l)) {
-      continue;
-    }
-    const run = b.addRunArtifact(addProgram(b, b.fmt("mat4f-avx-exact-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/mat4f_avx/exact.cpp", &.{levelMacro(l)}));
-    run.has_side_effects = true;
-    mat4f_avx_step.dependOn(&run.step);
-  }
-  // zig build double-sse-exact: the double vec2, vec3 and vec4 operations against the scalar
-  // formulas, bit for bit, at v2, v1 and the scalar level (explorations/double_sse).
-  const double_sse_step = b.step("double-sse-exact", "double vector operations against the scalar formulas in explorations/double_sse");
-  for ([_]Level{ .v2, .v1, .scalar }) |l| {
-    if (!cpuHasLevel(b.graph.host.result.cpu, l)) {
-      continue;
-    }
-    const run = b.addRunArtifact(addProgram(b, b.fmt("double-sse-exact-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/double_sse/exact.cpp", &.{levelMacro(l)}));
-    run.has_side_effects = true;
-    double_sse_step.dependOn(&run.step);
-  }
-  const mat4f_avx_speed_step = b.step("mat4f-avx-speed", "mat4f a * b on scalar, sse4 and zmm code timed in explorations/mat4f_avx");
-  if (cpuHasLevel(b.graph.host.result.cpu, .v4)) {
-    const mat4f_avx_speed = b.addRunArtifact(addProgram(b, "mat4f-avx-speed", benchTarget(b, target, "x86_64_v4"), "explorations/mat4f_avx/speed.cpp", &.{}));
-    mat4f_avx_speed.has_side_effects = true;
-    mat4f_avx_speed_step.dependOn(&mat4f_avx_speed.step);
-  }
-  // zig build mat4f-avx-align: mat4f a + b, a * b and transpose with the matrices at different
-  // offsets from a 64-byte boundary, at v4 (explorations/mat4f_avx/align.cpp).
-  const mat4f_avx_align_step = b.step("mat4f-avx-align", "mat4f operations at different offsets from a 64-byte boundary in explorations/mat4f_avx");
-  if (cpuHasLevel(b.graph.host.result.cpu, .v4)) {
-    const mat4f_avx_align = b.addRunArtifact(addProgram(b, "mat4f-avx-align", minCpuTarget(b, target, .v4), "explorations/mat4f_avx/align.cpp", &.{levelMacro(.v4)}));
-    mat4f_avx_align.has_side_effects = true;
-    mat4f_avx_align_step.dependOn(&mat4f_avx_align.step);
-  }
-  // zig build mat4-align: mat4 (double) a + b, a * b and transpose with the matrices at different
-  // offsets from a 64-byte boundary, at v4 and v3 (explorations/mat4_align/align.cpp).
-  const mat4_align_step = b.step("mat4-align", "mat4 (double) operations at different offsets from a 64-byte boundary in explorations/mat4_align");
-  for ([_]Level{ .v4, .v3 }) |l| {
-    if (cpuHasLevel(b.graph.host.result.cpu, l)) {
-      const mat4_align = b.addRunArtifact(addProgram(b, b.fmt("mat4-align-{s}", .{@tagName(l)}), minCpuTarget(b, target, l), "explorations/mat4_align/align.cpp", &.{levelMacro(l)}));
-      mat4_align.has_side_effects = true;
-      mat4_align_step.dependOn(&mat4_align.step);
-    }
-  }
+  // Explorations (explorations/): the steps listed in programs.json.
+  addPrograms(b, target);
 }
