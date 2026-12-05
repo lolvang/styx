@@ -3,12 +3,11 @@
 // quat (double) for the levels with SSE2 but without AVX: each operation on the two 128-bit
 // halves, h[0] = [ i j ] and h[1] = [ k r ]. Every operation gives the scalar formula's bits.
 
+#include "helpers/quat_sse_helpers.inl"
+#include "helpers/sums.inl"
+
 namespace styx {
   struct vec3;
-  inline __m128d quat_signbits() { return _mm_set1_pd( -0.0 ); }
-  inline __m128d quat_onebits() { return _mm_set1_pd( 1.0 ); }
-  inline __m128d quat_lo_sign() { return _mm_setr_pd( 0.0, -0.0 ); } // flips the high lane
-
   inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) {
     h[0] = _mm_setr_pd( i, j );
     h[1] = _mm_setr_pd( k, r );
@@ -50,36 +49,8 @@ namespace styx {
     h[1] = _mm_sub_pd( h[1], o.h[1] );
     return *this;
   }
-  // The scalar product, ( ro + io ) + ( jo + ko ) in each lane as in the scalar code: io, jo and
-  // ko are ai, aj and ak times b in the lane orders below, ro is ar times b, each with the
-  // formula's signs. A subtraction is the addition of the negated
-  // product, which gives the same bits.
-  //   io = ai [ br -bk | bj -bi ], jo = aj [ bk br | -bi -bj ], ko = ak [ -bj bi | br -bk ]
-  inline quat quat_mul( const quat &a, const quat &b ) {
-    __m128d ai  = _mm_set1_pd( a.i );
-    __m128d aj  = _mm_set1_pd( a.j );
-    __m128d ak  = _mm_set1_pd( a.k );
-    __m128d ar  = _mm_set1_pd( a.r );
-    __m128d bs0 = _mm_shuffle_pd( b.h[0], b.h[0], 0x1 );   // [ bj bi ]
-    __m128d bs1 = _mm_shuffle_pd( b.h[1], b.h[1], 0x1 );   // [ br bk ]
-    __m128d hi  = quat_lo_sign();                          // [ 0 -0 ]
-    __m128d io0 = _mm_xor_pd( _mm_mul_pd( ai, bs1 ), hi ); // [ ai br, -ai bk ]
-    __m128d io1 = _mm_xor_pd( _mm_mul_pd( ai, bs0 ), hi ); // [ ai bj, -ai bi ]
-    __m128d jo0 = _mm_mul_pd( aj, b.h[1] );                // [ aj bk, aj br ]
-    __m128d jo1 = _mm_mul_pd( aj, b.h[0] );                // [ aj bi, aj bj ], negated
-    __m128d ko0 =
-      _mm_xor_pd( _mm_mul_pd( ak, bs0 ), _mm_setr_pd( -0.0, 0.0 ) ); // [ -ak bj, ak bi ]
-    __m128d ko1 = _mm_xor_pd( _mm_mul_pd( ak, bs1 ), hi );           // [ ak br, -ak bk ]
-    __m128d ro0 = _mm_mul_pd( ar, b.h[0] );
-    __m128d ro1 = _mm_mul_pd( ar, b.h[1] );
-    quat    q;
-    // ( ro + io ) + ( jo + ko ); jo + ko in the high half is ko - jo1.
-    q.h[0] = _mm_add_pd( _mm_add_pd( ro0, io0 ), _mm_add_pd( jo0, ko0 ) );
-    q.h[1] = _mm_add_pd( _mm_add_pd( ro1, io1 ), _mm_sub_pd( ko1, jo1 ) );
-    return q;
-  }
   inline quat &quat::operator*=( const quat &o ) {
-    *this = quat_mul( *this, o );
+    *this = sse::quat_mul( *this, o );
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
@@ -142,8 +113,8 @@ namespace styx {
   // Unary operators
   inline quat operator-( const quat &v ) {
     quat q;
-    q.h[0] = _mm_xor_pd( v.h[0], quat_signbits() );
-    q.h[1] = _mm_xor_pd( v.h[1], quat_signbits() );
+    q.h[0] = _mm_xor_pd( v.h[0], helpers::signs_pd() );
+    q.h[1] = _mm_xor_pd( v.h[1], helpers::signs_pd() );
     return q;
   }
 
@@ -160,7 +131,7 @@ namespace styx {
     q.h[1] = _mm_sub_pd( a.h[1], b.h[1] );
     return q;
   }
-  inline quat operator*( const quat &a, const quat &b ) { return quat_mul( a, b ); }
+  inline quat operator*( const quat &a, const quat &b ) { return sse::quat_mul( a, b ); }
   inline quat operator*( const quat &a, fp64 b ) {
     __m128d bb = _mm_set1_pd( b );
     quat    q;
@@ -188,16 +159,18 @@ namespace styx {
   // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
   // bit the scalar ones.
   inline fp64 dot( const quat &a, const quat &b ) {
-    return _mm_cvtsd_f64( sum4_sd( _mm_mul_pd( a.h[0], b.h[0] ), _mm_mul_pd( a.h[1], b.h[1] ) ) );
+    return _mm_cvtsd_f64(
+      sse::sum4_sd( _mm_mul_pd( a.h[0], b.h[0] ), _mm_mul_pd( a.h[1], b.h[1] ) )
+    );
   }
   inline fp64 len( const quat &a ) {
-    __m128d s = sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
+    __m128d s = sse::sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
   inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {
-    __m128d s = sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
+    __m128d s = sse::sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
     s         = _mm_sqrt_sd( s, s );
     __m128d l = _mm_unpacklo_pd( s, s ); // [ l l ]
     quat    q;
@@ -225,8 +198,8 @@ namespace styx {
   }
   inline quat conj( const quat &a ) {
     quat q;
-    q.h[0] = _mm_xor_pd( a.h[0], quat_signbits() );
-    q.h[1] = _mm_xor_pd( a.h[1], _mm_setr_pd( -0.0, 0.0 ) ); // r keeps its sign
+    q.h[0] = _mm_xor_pd( a.h[0], helpers::signs_pd() );
+    q.h[1] = _mm_xor_pd( a.h[1], helpers::signs_lo_pd() ); // r keeps its sign
     return q;
   }
   // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order; [ x y ] on
@@ -265,13 +238,13 @@ namespace styx {
     hi            = _mm_add_sd( hi, _mm_mul_sd( tj_tk, r.h[0] ) );
     vec3 res;
     res.h[0] = lo;
-    res.h[1] = _mm_move_sd( _mm_setzero_pd(), hi ); // [ z +0 ]
+    res.h[1] = helpers::zero_hi_pd( hi ); // [ z +0 ]
     return res;
   }
   inline quat sgn( const quat &a ) {
     quat q;
-    q.h[0] = _mm_or_pd( _mm_and_pd( a.h[0], quat_signbits() ), quat_onebits() );
-    q.h[1] = _mm_or_pd( _mm_and_pd( a.h[1], quat_signbits() ), quat_onebits() );
+    q.h[0] = _mm_or_pd( _mm_and_pd( a.h[0], helpers::signs_pd() ), helpers::ones_pd() );
+    q.h[1] = _mm_or_pd( _mm_and_pd( a.h[1], helpers::signs_pd() ), helpers::ones_pd() );
     return q;
   }
 } // namespace styx

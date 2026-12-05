@@ -239,14 +239,20 @@ quom src/styx.h single_headers/styx.h
 src/
   styx.h            entry point: includes vecmath, util and geometric
   vecmath/          vector, quaternion and matrix types
-    vecmath.h       shared definitions, helpers and the CPU level selection
+    vecmath.h       shared definitions and the CPU level selection
+    helpers/        internal helpers used by more than one folder, by purpose (lanes.inl,
+                    fma.inl, convert.inl, ...), namespace styx::helpers
     *.h             type declarations
     scalar/         the scalar code for both precisions (vec4_float.inl, vec4_double.inl)
     sse/            float types from v1: SSE2 with SSE4 branches; also the double types at
                     v1 and v2 (vec4_sse.inl next to vec4f_sse.inl)
     avx/            double types from the avx level: AVX with AVX2 branches; also mat4f from
                     the avx level (AVX2 and AVX-512 branches)
-    avx/helpers/    internal helpers of the avx files (mat4f_avx_helpers.inl)
+    sse/helpers/ avx/helpers/
+                    internal helpers of one folder, by purpose (sums.inl, lanes.inl, dots.inl),
+                    plus type-specific ones (quat_sse_helpers.inl for quat_sse.inl), in a namespace
+                    per instruction set: styx::sse, styx::avx, styx::avx2 or styx::fma for helpers
+                    that exist only with that set
     conversions.inl conversions from the float storage, shared by all paths
     sincos.inl      sin_cos (trigonometry), shared by all paths
   geometric/        geometric functions

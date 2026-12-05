@@ -1,42 +1,9 @@
 #pragma once
 
+#include "helpers/lanes.inl"
+#include "helpers/mat3_avx_helpers.inl"
+
 namespace styx {
-
-  // x with w cleared to +0: after an operation that turns the zero lane into -0 or NaN (0 s for
-  // negative or infinite s, 0 / s, 0 / 0).
-  inline __m256d mat3_xyz( const __m256d &x ) {
-    return _mm256_blend_pd( x, _mm256_setzero_pd(), 0x8 );
-  }
-
-  // Lane-wise x == y (ordered: false for NaN) and x != y (unordered: true for NaN), as the scalar
-  // == and !=.
-  inline __m256d mat3_cmp_eq( const __m256d &x, const __m256d &y ) {
-    return _mm256_cmp_pd( x, y, _CMP_EQ_OQ );
-  }
-  inline __m256d mat3_cmp_neq( const __m256d &x, const __m256d &y ) {
-    return _mm256_cmp_pd( x, y, _CMP_NEQ_UQ );
-  }
-
-  // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] + x2 b[2], each element of
-  // x broadcast from memory and multiplied by a whole row of b, added in the same order as the
-  // scalar version (with FMA fmadd( x2, b[2], fmadd( x0, b[0], x1 b[1] ) )). w is x0 0 + .., -0 or
-  // NaN for negative or infinite elements, so it is cleared to +0.
-  // Lanes below: row k of b is b[k] = [ bk0 bk1 bk2 0 ].
-  inline __m256d mat3_avx_row( const fp64 *x, const mat3 &b ) {
-    __m256d x0 = _mm256_broadcast_sd( &x[0] ); // [ x0 x0 x0 x0 ]
-    __m256d x1 = _mm256_broadcast_sd( &x[1] ); // [ x1 x1 x1 x1 ]
-    __m256d x2 = _mm256_broadcast_sd( &x[2] ); // [ x2 x2 x2 x2 ]
-#if defined( VECMATH_HAS_FMA )
-    __m256d sum = _mm256_fmadd_pd( x0, b._r[0].s, _mm256_mul_pd( x1, b._r[1].s ) );
-    sum         = _mm256_fmadd_pd( x2, b._r[2].s, sum );
-#else
-    __m256d sum = _mm256_mul_pd( x0, b._r[0].s );                       // x0 * b[0]
-    sum         = _mm256_add_pd( sum, _mm256_mul_pd( x1, b._r[1].s ) ); // + x1 * b[1]
-    sum         = _mm256_add_pd( sum, _mm256_mul_pd( x2, b._r[2].s ) ); // + x2 * b[2]
-#endif
-    return _mm256_blend_pd( sum, _mm256_setzero_pd(), 0x8 ); // w = +0
-  }
-
 
   // clang-format off
     inline mat3::mat3( fp64 s ){
@@ -108,32 +75,32 @@ namespace styx {
     return *this;
   }
 
-  // Row i of a * b is row i of a times b (mat3_avx_row); every row is computed before any is
+  // Row i of a * b is row i of a times b (avx::mat3_avx_row); every row is computed before any is
   // stored, so a *= a works.
   inline mat3 &mat3::operator*=( const mat3 &o ) {
-    __m256d r0 = mat3_avx_row( _r[0].a, o );
-    __m256d r1 = mat3_avx_row( _r[1].a, o );
-    __m256d r2 = mat3_avx_row( _r[2].a, o );
+    __m256d r0 = avx::mat3_avx_row( _r[0].a, o );
+    __m256d r1 = avx::mat3_avx_row( _r[1].a, o );
+    __m256d r2 = avx::mat3_avx_row( _r[2].a, o );
     _r[0].s    = r0;
     _r[1].s    = r1;
     _r[2].s    = r2;
     return *this;
   }
 
-  // Whole rows times or over s, w cleared to +0 (mat3_xyz).
+  // Whole rows times or over s, w cleared to +0 (avx::keep_xyz_pd).
   inline mat3 &mat3::operator*=( fp64 o ) {
     __m256d s = _mm256_set1_pd( o );
-    _r[0].s   = mat3_xyz( _mm256_mul_pd( _r[0].s, s ) );
-    _r[1].s   = mat3_xyz( _mm256_mul_pd( _r[1].s, s ) );
-    _r[2].s   = mat3_xyz( _mm256_mul_pd( _r[2].s, s ) );
+    _r[0].s   = avx::keep_xyz_pd( _mm256_mul_pd( _r[0].s, s ) );
+    _r[1].s   = avx::keep_xyz_pd( _mm256_mul_pd( _r[1].s, s ) );
+    _r[2].s   = avx::keep_xyz_pd( _mm256_mul_pd( _r[2].s, s ) );
     return *this;
   }
 
   inline mat3 &mat3::operator/=( fp64 o ) {
     __m256d s = _mm256_set1_pd( o );
-    _r[0].s   = mat3_xyz( _mm256_div_pd( _r[0].s, s ) );
-    _r[1].s   = mat3_xyz( _mm256_div_pd( _r[1].s, s ) );
-    _r[2].s   = mat3_xyz( _mm256_div_pd( _r[2].s, s ) );
+    _r[0].s   = avx::keep_xyz_pd( _mm256_div_pd( _r[0].s, s ) );
+    _r[1].s   = avx::keep_xyz_pd( _mm256_div_pd( _r[1].s, s ) );
+    _r[2].s   = avx::keep_xyz_pd( _mm256_div_pd( _r[2].s, s ) );
     return *this;
   }
 
@@ -151,16 +118,16 @@ namespace styx {
 
   // All four lanes of every row, as the scalar version (w is +0 in both); NaN compares unequal.
   inline bool operator==( const mat3 &a, const mat3 &b ) {
-    __m256d e0 = mat3_cmp_eq( a._r[0].s, b._r[0].s );
-    __m256d e1 = mat3_cmp_eq( a._r[1].s, b._r[1].s );
-    __m256d e2 = mat3_cmp_eq( a._r[2].s, b._r[2].s );
+    __m256d e0 = avx::cmp_eq_pd( a._r[0].s, b._r[0].s );
+    __m256d e1 = avx::cmp_eq_pd( a._r[1].s, b._r[1].s );
+    __m256d e2 = avx::cmp_eq_pd( a._r[2].s, b._r[2].s );
     return _mm256_movemask_pd( _mm256_and_pd( _mm256_and_pd( e0, e1 ), e2 ) ) == 0xF;
   }
 
   inline bool operator!=( const mat3 &a, const mat3 &b ) {
-    __m256d n0 = mat3_cmp_neq( a._r[0].s, b._r[0].s );
-    __m256d n1 = mat3_cmp_neq( a._r[1].s, b._r[1].s );
-    __m256d n2 = mat3_cmp_neq( a._r[2].s, b._r[2].s );
+    __m256d n0 = avx::cmp_neq_pd( a._r[0].s, b._r[0].s );
+    __m256d n1 = avx::cmp_neq_pd( a._r[1].s, b._r[1].s );
+    __m256d n2 = avx::cmp_neq_pd( a._r[2].s, b._r[2].s );
     return _mm256_movemask_pd( _mm256_or_pd( _mm256_or_pd( n0, n1 ), n2 ) ) != 0;
   }
 
@@ -174,7 +141,7 @@ namespace styx {
 
   // -x as the scalar version (a sign flip, so -( +0 ) = -0), on x, y and z only: w stays +0.
   inline mat3 operator-( const mat3 &m ) {
-    __m256d sign = _mm256_setr_pd( -0.0, -0.0, -0.0, 0.0 );
+    __m256d sign = avx::signs_xyz_pd();
     mat3    r;
     r._r[0].s = _mm256_xor_pd( m._r[0].s, sign );
     r._r[1].s = _mm256_xor_pd( m._r[1].s, sign );
@@ -201,15 +168,15 @@ namespace styx {
 
   inline mat3 operator*( const mat3 &a, const mat3 &b ) {
     mat3 r;
-    r._r[0].s = mat3_avx_row( a._r[0].a, b );
-    r._r[1].s = mat3_avx_row( a._r[1].a, b );
-    r._r[2].s = mat3_avx_row( a._r[2].a, b );
+    r._r[0].s = avx::mat3_avx_row( a._r[0].a, b );
+    r._r[1].s = avx::mat3_avx_row( a._r[1].a, b );
+    r._r[2].s = avx::mat3_avx_row( a._r[2].a, b );
     return r;
   }
 
   inline vec3 operator*( const vec3 &v, const mat3 &m ) {
     vec3 r;
-    r.s = mat3_avx_row( v.a, m );
+    r.s = avx::mat3_avx_row( v.a, m );
     return r;
   }
 
@@ -271,9 +238,9 @@ namespace styx {
   inline mat3 operator*( const mat3 &m, const fp64 v ) {
     __m256d s = _mm256_set1_pd( v );
     mat3    r;
-    r._r[0].s = mat3_xyz( _mm256_mul_pd( m._r[0].s, s ) );
-    r._r[1].s = mat3_xyz( _mm256_mul_pd( m._r[1].s, s ) );
-    r._r[2].s = mat3_xyz( _mm256_mul_pd( m._r[2].s, s ) );
+    r._r[0].s = avx::keep_xyz_pd( _mm256_mul_pd( m._r[0].s, s ) );
+    r._r[1].s = avx::keep_xyz_pd( _mm256_mul_pd( m._r[1].s, s ) );
+    r._r[2].s = avx::keep_xyz_pd( _mm256_mul_pd( m._r[2].s, s ) );
     return r;
   }
 
@@ -281,18 +248,18 @@ namespace styx {
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
     mat3 r;
-    r._r[0].s = mat3_xyz( _mm256_div_pd( a._r[0].s, b._r[0].s ) );
-    r._r[1].s = mat3_xyz( _mm256_div_pd( a._r[1].s, b._r[1].s ) );
-    r._r[2].s = mat3_xyz( _mm256_div_pd( a._r[2].s, b._r[2].s ) );
+    r._r[0].s = avx::keep_xyz_pd( _mm256_div_pd( a._r[0].s, b._r[0].s ) );
+    r._r[1].s = avx::keep_xyz_pd( _mm256_div_pd( a._r[1].s, b._r[1].s ) );
+    r._r[2].s = avx::keep_xyz_pd( _mm256_div_pd( a._r[2].s, b._r[2].s ) );
     return r;
   }
 
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
     __m256d sv = _mm256_set1_pd( s );
     mat3    r;
-    r._r[0].s = mat3_xyz( _mm256_div_pd( m._r[0].s, sv ) );
-    r._r[1].s = mat3_xyz( _mm256_div_pd( m._r[1].s, sv ) );
-    r._r[2].s = mat3_xyz( _mm256_div_pd( m._r[2].s, sv ) );
+    r._r[0].s = avx::keep_xyz_pd( _mm256_div_pd( m._r[0].s, sv ) );
+    r._r[1].s = avx::keep_xyz_pd( _mm256_div_pd( m._r[1].s, sv ) );
+    r._r[2].s = avx::keep_xyz_pd( _mm256_div_pd( m._r[2].s, sv ) );
     return r;
   }
 

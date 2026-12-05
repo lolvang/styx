@@ -3,26 +3,10 @@
 // mat4 (double) for the levels with SSE2 but without AVX: each row on its two 128-bit halves,
 // h[0] = [ mk0 mk1 ] and h[1] = [ mk2 mk3 ]. Every operation gives the scalar formula's bits.
 
+#include "helpers/mat4_sse_helpers.inl"
+#include "helpers/sums.inl"
+
 namespace styx {
-
-  // [ x1 x0 ]
-  inline __m128d mat4_swap( const __m128d &x ) { return _mm_shuffle_pd( x, x, 0x1 ); }
-
-  // Row r of a * b (or the vector r times b): ( ( r0 b[0] + r1 b[1] ) + r2 b[2] ) + r3 b[3], as in
-  // the scalar version. lo and hi are the halves of r.
-  inline vec_union mat4_row_mul( const __m128d &lo, const __m128d &hi, const mat4 &b ) {
-    __m128d   x = _mm_unpacklo_pd( lo, lo ); // [ r0 r0 ]
-    __m128d   y = _mm_unpackhi_pd( lo, lo ); // [ r1 r1 ]
-    __m128d   z = _mm_unpacklo_pd( hi, hi ); // [ r2 r2 ]
-    __m128d   w = _mm_unpackhi_pd( hi, hi ); // [ r3 r3 ]
-    vec_union r;
-    for( uint32 k = 0; k < 2; ++k ) {
-      __m128d s = _mm_add_pd( _mm_mul_pd( x, b._r[0].h[k] ), _mm_mul_pd( y, b._r[1].h[k] ) );
-      s         = _mm_add_pd( s, _mm_mul_pd( z, b._r[2].h[k] ) );
-      r.h[k]    = _mm_add_pd( s, _mm_mul_pd( w, b._r[3].h[k] ) );
-    }
-    return r;
-  }
 
   inline mat4::mat4( fp64 s ) {
     __m128d ss = _mm_set1_pd( s );
@@ -199,14 +183,14 @@ namespace styx {
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
-      r._r[i] = mat4_row_mul( a._r[i].h[0], a._r[i].h[1], b );
+      r._r[i] = sse::mat4_row_mul( a._r[i].h[0], a._r[i].h[1], b );
     }
     return r;
   }
 
   inline vec4 operator*( const vec4 &v, const mat4 &m ) {
     vec4 r;
-    r.vec_union::operator=( mat4_row_mul( v.h[0], v.h[1], m ) );
+    r.vec_union::operator=( sse::mat4_row_mul( v.h[0], v.h[1], m ) );
     return r;
   }
 
@@ -261,41 +245,11 @@ namespace styx {
   // paired in registers, faster at v1 and v2 than the block method the other levels use (inverse
   // 5.7-6.0 against 6.6-6.8 ns, determinant 1.70 against 1.78-1.93), but with other bits in the
   // last places. Same accuracy (explorations/mat4_avx_paired).
-  //
-  // The cofactor terms, two per register. With the rows [ a e | i m ], [ b f | j n ],
-  // [ c g | k o ], [ d h | l p ] (h[0] | h[1]):
-  //   [ t0 t1 ] = [ k o ][ d h ] - [ c g ][ l p ]
-  //   [ t2 t3 ] = [ b f ][ k o ] - [ j n ][ c g ]
-  //   [ t4 t5 ] = [ j n ][ d h ] - [ b f ][ l p ]
-  //   [ dx dy ] = ( [ j n ][ t1 t0 ] - [ l p ][ t3 t2 ] ) - [ k o ][ t5 t4 ]
-  //   [ dz dw ] = ( [ d h ][ t3 t2 ] + [ c g ][ t5 t4 ] ) - [ b f ][ t1 t0 ]
-  //   det       = ( ( a dx + e dy ) + i dz ) + m dw
-  struct mat4_cofactors {
-    __m128d t01_sw, t23_sw, t45_sw; // [ t1 t0 ], [ t3 t2 ], [ t5 t4 ]
-    __m128d dxy, dzw;               // [ dx dy ], [ dz dw ]
-  };
-  inline mat4_cofactors mat4_first_cofactors( const mat4 &m ) {
-    const __m128d &bf = m._r[1].h[0], &jn = m._r[1].h[1];
-    const __m128d &cg = m._r[2].h[0], &ko = m._r[2].h[1];
-    const __m128d &dh = m._r[3].h[0], &lp = m._r[3].h[1];
-    __m128d        t01 = _mm_sub_pd( _mm_mul_pd( ko, dh ), _mm_mul_pd( cg, lp ) );
-    __m128d        t23 = _mm_sub_pd( _mm_mul_pd( bf, ko ), _mm_mul_pd( jn, cg ) );
-    __m128d        t45 = _mm_sub_pd( _mm_mul_pd( jn, dh ), _mm_mul_pd( bf, lp ) );
-    mat4_cofactors c;
-    c.t01_sw = mat4_swap( t01 );
-    c.t23_sw = mat4_swap( t23 );
-    c.t45_sw = mat4_swap( t45 );
-    c.dxy    = _mm_sub_pd( _mm_mul_pd( jn, c.t01_sw ), _mm_mul_pd( lp, c.t23_sw ) );
-    c.dxy    = _mm_sub_pd( c.dxy, _mm_mul_pd( ko, c.t45_sw ) );
-    c.dzw    = _mm_add_pd( _mm_mul_pd( dh, c.t23_sw ), _mm_mul_pd( cg, c.t45_sw ) );
-    c.dzw    = _mm_sub_pd( c.dzw, _mm_mul_pd( bf, c.t01_sw ) );
-    return c;
-  }
 
   inline fp64 determinant( const mat4 &m ) {
-    mat4_cofactors c = mat4_first_cofactors( m );
+    sse::mat4_cofactors c = sse::mat4_first_cofactors( m );
     return _mm_cvtsd_f64(
-      sum4_sd( _mm_mul_pd( m._r[0].h[0], c.dxy ), _mm_mul_pd( m._r[0].h[1], c.dzw ) )
+      sse::sum4_sd( _mm_mul_pd( m._r[0].h[0], c.dxy ), _mm_mul_pd( m._r[0].h[1], c.dzw ) )
     );
   }
 
@@ -309,18 +263,18 @@ namespace styx {
   //   c2zw = ( [ b f ][ u3 u2 ] - [ d h ][ u1 u0 ] ) - c2zw, and so on for c3 and c1.
   // Row k of the inverse is [ c0k c1k c2k c3k ] times 1 / det.
   inline mat4 inverse( const mat4 &m ) {
-    const __m128d &ae = m._r[0].h[0], &im = m._r[0].h[1];
-    const __m128d &bf = m._r[1].h[0], &jn = m._r[1].h[1];
-    const __m128d &cg = m._r[2].h[0], &ko = m._r[2].h[1];
-    const __m128d &dh = m._r[3].h[0], &lp = m._r[3].h[1];
-    mat4_cofactors c = mat4_first_cofactors( m );
-    __m128d        d = sum4_sd( _mm_mul_pd( ae, c.dxy ), _mm_mul_pd( im, c.dzw ) );
-    d                = _mm_div_sd( _mm_set_sd( 1.0 ), d );
-    __m128d di       = _mm_unpacklo_pd( d, d ); // [ 1/det 1/det ]
+    const __m128d      &ae = m._r[0].h[0], &im = m._r[0].h[1];
+    const __m128d      &bf = m._r[1].h[0], &jn = m._r[1].h[1];
+    const __m128d      &cg = m._r[2].h[0], &ko = m._r[2].h[1];
+    const __m128d      &dh = m._r[3].h[0], &lp = m._r[3].h[1];
+    sse::mat4_cofactors c = sse::mat4_first_cofactors( m );
+    __m128d             d = sse::sum4_sd( _mm_mul_pd( ae, c.dxy ), _mm_mul_pd( im, c.dzw ) );
+    d                     = _mm_div_sd( _mm_set_sd( 1.0 ), d );
+    __m128d di            = _mm_unpacklo_pd( d, d ); // [ 1/det 1/det ]
 
-    __m128d u01_sw = mat4_swap( _mm_sub_pd( _mm_mul_pd( im, bf ), _mm_mul_pd( ae, jn ) ) );
-    __m128d u23_sw = mat4_swap( _mm_sub_pd( _mm_mul_pd( im, dh ), _mm_mul_pd( ae, lp ) ) );
-    __m128d u45_sw = mat4_swap( _mm_sub_pd( _mm_mul_pd( im, cg ), _mm_mul_pd( ae, ko ) ) );
+    __m128d u01_sw = helpers::swap_pd( _mm_sub_pd( _mm_mul_pd( im, bf ), _mm_mul_pd( ae, jn ) ) );
+    __m128d u23_sw = helpers::swap_pd( _mm_sub_pd( _mm_mul_pd( im, dh ), _mm_mul_pd( ae, lp ) ) );
+    __m128d u45_sw = helpers::swap_pd( _mm_sub_pd( _mm_mul_pd( im, cg ), _mm_mul_pd( ae, ko ) ) );
 
     __m128d c2xy = _mm_sub_pd( _mm_mul_pd( lp, u01_sw ), _mm_mul_pd( jn, u23_sw ) );
     c2xy         = _mm_add_pd( c2xy, _mm_mul_pd( im, c.t45_sw ) );
@@ -371,7 +325,7 @@ namespace styx {
     __m128d neg_hi = _mm_set_pd( -0.0, 0.0 );
     __m128d pl     = _mm_mul_pd( al, _mm_xor_pd( bh, neg_hi ) ); // [ a01 b23, a12 b03 ]
     __m128d ph     = _mm_mul_pd( ah, _mm_xor_pd( bl, neg_hi ) ); // [ a23 b01, a03 b12 ]
-    __m128d q      = _mm_mul_pd( ca, mat4_swap( cb ) );          // [ a02 b13, a13 b02 ]
+    __m128d q      = _mm_mul_pd( ca, helpers::swap_pd( cb ) );   // [ a02 b13, a13 b02 ]
     __m128d t      = _mm_add_pd( _mm_sub_pd( pl, q ), ph );      // [ s0 + s2, s1 + s3 ]
     return _mm_cvtsd_f64( _mm_add_sd( t, _mm_unpackhi_pd( t, t ) ) );
   }
@@ -405,9 +359,9 @@ namespace styx {
 
     // [ x_k w_k ]: x0 = |D|a0 - ( b0 dc0 + b1 dc2 ), x1 = |D|a1 - ( b0 dc1 + b1 dc3 ),
     // x2 = |D|a2 - ( b2 dc0 + b3 dc2 ), x3 = |D|a3 - ( b2 dc1 + b3 dc3 )
-    __m128d det_da = mat4_swap( det_ad );
-    __m128d f0 = mat4_swap( e0 ), f1 = mat4_swap( e1 ); // [ dc_k ab_k ]
-    __m128d f2 = mat4_swap( e2 ), f3 = mat4_swap( e3 );
+    __m128d det_da = helpers::swap_pd( det_ad );
+    __m128d f0 = helpers::swap_pd( e0 ), f1 = helpers::swap_pd( e1 ); // [ dc_k ab_k ]
+    __m128d f2 = helpers::swap_pd( e2 ), f3 = helpers::swap_pd( e3 );
     __m128d xw0 = _mm_sub_pd(
       _mm_mul_pd( det_da, ad0 ), _mm_add_pd( _mm_mul_pd( bc0, f0 ), _mm_mul_pd( bc1, f2 ) )
     );
@@ -424,7 +378,7 @@ namespace styx {
     // [ z_k y_k ]: z0 = |C|b0 - ( a0 dc3 - a1 dc2 ), z1 = |C|b1 - ( a1 dc0 - a0 dc1 ),
     // z2 = |C|b2 - ( a2 dc3 - a3 dc2 ), z3 = |C|b3 - ( a3 dc0 - a2 dc1 ); this lane order needs
     // only the registers X and W use
-    __m128d det_cb = mat4_swap( det_bc );
+    __m128d det_cb = helpers::swap_pd( det_bc );
     __m128d zy0    = _mm_sub_pd(
       _mm_mul_pd( det_cb, bc0 ), _mm_sub_pd( _mm_mul_pd( ad0, f3 ), _mm_mul_pd( ad1, f2 ) )
     );

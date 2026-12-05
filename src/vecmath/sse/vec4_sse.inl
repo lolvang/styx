@@ -3,10 +3,9 @@
 // vec4 (double) for the levels with SSE2 but without AVX: each operation on the two 128-bit
 // halves, h[0] = [ x y ] and h[1] = [ z w ].
 
-namespace styx {
+#include "helpers/sums.inl"
 
-  inline __m128d vec4_signbits() { return _mm_set1_pd( -0.0 ); }
-  inline __m128d vec4_onebits() { return _mm_set1_pd( 1.0 ); }
+namespace styx {
 
   inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) {
     h[0] = _mm_setr_pd( x, y );
@@ -103,8 +102,8 @@ namespace styx {
 
   inline vec4 operator-( const vec4 &v ) {
     vec4 r;
-    r.h[0] = _mm_xor_pd( v.h[0], vec4_signbits() );
-    r.h[1] = _mm_xor_pd( v.h[1], vec4_signbits() );
+    r.h[0] = _mm_xor_pd( v.h[0], helpers::signs_pd() );
+    r.h[1] = _mm_xor_pd( v.h[1], helpers::signs_pd() );
     return r;
   }
 
@@ -195,16 +194,18 @@ namespace styx {
   // The sum of the products in the scalar version's order (sum4_sd), so the results are bit for
   // bit the scalar ones.
   inline fp64 dot( const vec4 &a, const vec4 &b ) {
-    return _mm_cvtsd_f64( sum4_sd( _mm_mul_pd( a.h[0], b.h[0] ), _mm_mul_pd( a.h[1], b.h[1] ) ) );
+    return _mm_cvtsd_f64(
+      sse::sum4_sd( _mm_mul_pd( a.h[0], b.h[0] ), _mm_mul_pd( a.h[1], b.h[1] ) )
+    );
   }
   inline fp64 len( const vec4 &a ) {
-    __m128d s = sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
+    __m128d s = sse::sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
   inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec4 norm( const vec4 &a ) {
-    __m128d s = sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
+    __m128d s = sse::sum4_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_pd( a.h[1], a.h[1] ) );
     s         = _mm_sqrt_sd( s, s );
     __m128d l = _mm_unpacklo_pd( s, s ); // [ l l ]
     vec4    r;
@@ -232,8 +233,8 @@ namespace styx {
   }
   inline vec4 sgn( const vec4 &a ) {
     vec4 r;
-    r.h[0] = _mm_or_pd( _mm_and_pd( a.h[0], vec4_signbits() ), vec4_onebits() );
-    r.h[1] = _mm_or_pd( _mm_and_pd( a.h[1], vec4_signbits() ), vec4_onebits() );
+    r.h[0] = _mm_or_pd( _mm_and_pd( a.h[0], helpers::signs_pd() ), helpers::ones_pd() );
+    r.h[1] = _mm_or_pd( _mm_and_pd( a.h[1], helpers::signs_pd() ), helpers::ones_pd() );
     return r;
   }
 } // namespace styx

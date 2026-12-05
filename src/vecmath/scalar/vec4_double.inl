@@ -241,7 +241,7 @@ namespace styx {
   inline fp64 dot( const vec4 &a, const vec4 &b ) {
     fp64 z = a.z * b.z;
     fp64 w = a.w * b.w;
-    return ( fmadd( a.x, b.x, a.y * b.y ) + z ) + w;
+    return ( helpers::fmadd( a.x, b.x, a.y * b.y ) + z ) + w;
   }
 
   inline fp64 len( const vec4 &a ) { return sqrt( dot( a, a ) ); }

@@ -1,10 +1,10 @@
 #pragma once
 
+#include "helpers/dots.inl"
+#include "helpers/lanes.inl"
+
 namespace styx {
 
-
-  inline __m256d vec4_signbits() { return _mm256_setr_pd( -0.0, -0.0, -0.0, -0.0 ); }
-  inline __m256d vec4_onebits() { return _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 ); }
   inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) {
     this->x = x;
     this->y = y;
@@ -131,23 +131,25 @@ namespace styx {
 
   // The sum of the products in the scalar version's order and fusion (dot4_sd), so the results
   // are bit for bit the scalar ones.
-  inline fp64 dot( const vec4 &a, const vec4 &b ) { return _mm_cvtsd_f64( dot4_sd( a.s, b.s ) ); }
+  inline fp64 dot( const vec4 &a, const vec4 &b ) {
+    return _mm_cvtsd_f64( avx::dot4_sd( a.s, b.s ) );
+  }
   inline fp64 len( const vec4 &a ) {
-    __m128d s = dot4_sd( a.s, a.s );
+    __m128d s = avx::dot4_sd( a.s, a.s );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
   inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
 #if defined( VECMATH_HAS_AVX2 )
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec4 norm( const vec4 &a ) {
-    __m128d s  = dot4_sd( a.s, a.s );
+    __m128d s  = avx::dot4_sd( a.s, a.s );
     __m256d ll = _mm256_broadcastsd_pd( _mm_sqrt_sd( s, s ) ); // [ l l l l ]
     return vec4( _mm256_div_pd( a.s, ll ) );
   }
 #else
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec4 norm( const vec4 &a ) {
-    __m128d s  = dot4_sd( a.s, a.s );
+    __m128d s  = avx::dot4_sd( a.s, a.s );
     __m128d l  = _mm_movedup_pd( _mm_sqrt_sd( s, s ) );                     // [ l l ]
     __m256d ll = _mm256_insertf128_pd( _mm256_castpd128_pd256( l ), l, 1 ); // [ l l l l ]
     return vec4( _mm256_div_pd( a.s, ll ) );
@@ -159,6 +161,6 @@ namespace styx {
   inline vec4 emin( const vec4 &a, const vec4 &b ) { return vec4( _mm256_min_pd( a.s, b.s ) ); }
   inline vec4 emax( const vec4 &a, const vec4 &b ) { return vec4( _mm256_max_pd( a.s, b.s ) ); }
   inline vec4 sgn( const vec4 &a ) {
-    return vec4( _mm256_or_pd( _mm256_and_pd( a.s, vec4_signbits() ), vec4_onebits() ) );
+    return vec4( _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_pd() ), avx::ones_pd() ) );
   }
 } // namespace styx

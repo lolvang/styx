@@ -65,10 +65,10 @@ namespace styx {
   inline quat &quat::operator*=( const quat &o ) {
     fp64 ai = i, aj = j, ak = k, ar = r;
     fp64 bi = o.i, bj = o.j, bk = o.k, br = o.r;
-    i = fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj );
-    j = fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi );
-    k = fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br );
-    r = fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk );
+    i = helpers::fmadd( ar, bi, ai * br ) + helpers::fmadd( aj, bk, -ak * bj );
+    j = helpers::fmadd( ar, bj, -ai * bk ) + helpers::fmadd( aj, br, ak * bi );
+    k = helpers::fmadd( ar, bk, ai * bj ) + helpers::fmadd( -aj, bi, ak * br );
+    r = helpers::fmadd( ar, br, -ai * bi ) + helpers::fmadd( -aj, bj, -ak * bk );
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
@@ -152,10 +152,10 @@ namespace styx {
     fp64 ai = a.i, aj = a.j, ak = a.k, ar = a.r;
     fp64 bi = b.i, bj = b.j, bk = b.k, br = b.r;
     return quat(
-      fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj ),
-      fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi ),
-      fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br ),
-      fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk )
+      helpers::fmadd( ar, bi, ai * br ) + helpers::fmadd( aj, bk, -ak * bj ),
+      helpers::fmadd( ar, bj, -ai * bk ) + helpers::fmadd( aj, br, ak * bi ),
+      helpers::fmadd( ar, bk, ai * bj ) + helpers::fmadd( -aj, bi, ak * br ),
+      helpers::fmadd( ar, br, -ai * bi ) + helpers::fmadd( -aj, bj, -ak * bk )
     );
   }
   inline quat operator*( const quat &a, fp64 b ) {
@@ -176,7 +176,7 @@ namespace styx {
   inline fp64 dot( const quat &a, const quat &b ) {
     fp64 k = a.k * b.k;
     fp64 r = a.r * b.r;
-    return ( fmadd( a.i, b.i, a.j * b.j ) + k ) + r;
+    return ( helpers::fmadd( a.i, b.i, a.j * b.j ) + k ) + r;
   }
   inline fp64 len( const quat &a ) { return sqrt( dot( a, a ) ); }
   inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
@@ -214,16 +214,16 @@ namespace styx {
   // it costs no shuffles), and tr = -dot( r.ijk, v ) as vec3's dot: fmadd( ri, vi, rj vj ) + rk vk.
   // The SIMD code computes the same operations in the same order.
   inline vec3 rotate( const vec3 &v, const quat &r ) {
-    fp64 ti = fnmadd( r.k, v.j, fmadd( r.r, v.i, r.j * v.k ) );
-    fp64 tj = fnmadd( r.i, v.k, fmadd( r.r, v.j, r.k * v.i ) );
-    fp64 tk = fnmadd( r.j, v.i, fmadd( r.r, v.k, r.i * v.j ) );
+    fp64 ti = helpers::fnmadd( r.k, v.j, helpers::fmadd( r.r, v.i, r.j * v.k ) );
+    fp64 tj = helpers::fnmadd( r.i, v.k, helpers::fmadd( r.r, v.j, r.k * v.i ) );
+    fp64 tk = helpers::fnmadd( r.j, v.i, helpers::fmadd( r.r, v.k, r.i * v.j ) );
     fp64 rk = r.k * v.k; // its own statement, so clang doesn't fuse it into the sum
-    fp64 tr = -( fmadd( r.i, v.i, r.j * v.j ) + rk );
+    fp64 tr = -( helpers::fmadd( r.i, v.i, r.j * v.j ) + rk );
 
     return vec3(
-      fmadd( tk, r.j, fnmadd( tj, r.k, fmsub( ti, r.r, tr * r.i ) ) ),
-      fmadd( ti, r.k, fnmadd( tk, r.i, fmsub( tj, r.r, tr * r.j ) ) ),
-      fmadd( tj, r.i, fnmadd( ti, r.j, fmsub( tk, r.r, tr * r.k ) ) )
+      helpers::fmadd( tk, r.j, helpers::fnmadd( tj, r.k, helpers::fmsub( ti, r.r, tr * r.i ) ) ),
+      helpers::fmadd( ti, r.k, helpers::fnmadd( tk, r.i, helpers::fmsub( tj, r.r, tr * r.j ) ) ),
+      helpers::fmadd( tj, r.i, helpers::fnmadd( ti, r.j, helpers::fmsub( tk, r.r, tr * r.k ) ) )
     );
   }
   inline quat sgn( const quat &a ) {

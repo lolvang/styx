@@ -97,7 +97,7 @@ namespace styx {
   }
 
   inline __m128    vec3f::to128() const { return s; }
-  inline vec_union vec3f::to256d() const { return make_vec_union( x, y, z, 0 ); }
+  inline vec_union vec3f::to256d() const { return helpers::make_vec_union( x, y, z, 0 ); }
 
   inline fp32 vec3f::operator()( uint32 n ) { return a[n]; }
 
@@ -235,15 +235,15 @@ namespace styx {
   // last product is its own statement, so clang doesn't fuse it into the sum.
   inline fp32 dot( const vec3f &a, const vec3f &b ) {
     fp32 z = a.z * b.z;
-    return fmadd( a.x, b.x, a.y * b.y ) + z;
+    return helpers::fmadd( a.x, b.x, a.y * b.y ) + z;
   }
 
   // Each element a * b - c * d as fmsub( a, b, c d ), fused with VECMATH_HAS_FMA.
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
     vec3f ret;
-    ret.x = fmsub( a.y, b.z, a.z * b.y );
-    ret.y = fmsub( a.z, b.x, a.x * b.z );
-    ret.z = fmsub( a.x, b.y, a.y * b.x );
+    ret.x = helpers::fmsub( a.y, b.z, a.z * b.y );
+    ret.y = helpers::fmsub( a.z, b.x, a.x * b.z );
+    ret.z = helpers::fmsub( a.x, b.y, a.y * b.x );
     ret.w = 0;
     return ret;
   }

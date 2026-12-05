@@ -223,7 +223,7 @@ namespace styx {
 
   // ax bx + ay by, as fmadd( ax, bx, ay by ): fused with VECMATH_HAS_FMA, so every level of a
   // family gives the same bits (see fmadd in vecmath.h).
-  inline fp64 dot( const vec2 &a, const vec2 &b ) { return fmadd( a.x, b.x, a.y * b.y ); }
+  inline fp64 dot( const vec2 &a, const vec2 &b ) { return helpers::fmadd( a.x, b.x, a.y * b.y ); }
 
   inline fp64 len( const vec2 &a ) { return sqrt( dot( a, a ) ); }
 

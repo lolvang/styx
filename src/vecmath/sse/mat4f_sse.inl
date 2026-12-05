@@ -2,7 +2,6 @@
 
 namespace styx {
 
-
   inline mat4f::mat4f( fp32 s ) {
     __m128 ss = _mm_set_ps1( s );
     _r[0].s   = ss;
@@ -318,7 +317,7 @@ namespace styx {
     __m128 p     = _mm_mul_ps( a, b_neg ); // [ a01b23 a12b03 a23b01 a03b12 ]
     __m128 c_rev = _mm_shuffle_ps( c, c, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // [ b13 b02 a13 a02 ]
     __m128 cc    = _mm_mul_ps( c, c_rev ); // [ a02b13 a13b02 b02a13 b13a02 ]
-    __m128 low2  = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) );
+    __m128 low2  = helpers::mask_xy_ps();
     __m128 q     = _mm_and_ps( cc, low2 ); // [ a02b13 a13b02 0 0 ]
 
     // |M| = the sum of p - q
@@ -328,35 +327,6 @@ namespace styx {
     __m128 t_odd = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ s13 s13 s13 s13 ]
     return _mm_cvtss_f32( _mm_add_ss( t, t_odd ) );                   // s02 + s13
   }
-
-  namespace detail {
-    // 2x2 row-major matrices [ a0 a1 a2 a3 ] = [ a0 a1 ; a2 a3 ], one per register.
-    // adjugate( a ) = [ a3 -a1 ; -a2 a0 ].
-
-    // a * b = [ a0b0+a1b2  a0b1+a1b3  a2b0+a3b2  a2b1+a3b3 ]
-    inline __m128 mat2_mul( __m128 a, __m128 b ) {
-      __m128 b0303 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 3, 0, 3, 0 ) ); // [ b0 b3 b0 b3 ]
-      __m128 a1032 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ a1 a0 a3 a2 ]
-      __m128 b2121 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 2, 1, 2 ) ); // [ b2 b1 b2 b1 ]
-      return _mm_add_ps( _mm_mul_ps( a, b0303 ), _mm_mul_ps( a1032, b2121 ) );
-    }
-
-    // adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ]
-    inline __m128 mat2_adj_mul( __m128 a, __m128 b ) {
-      __m128 a3300 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 0, 0, 3, 3 ) ); // [ a3 a3 a0 a0 ]
-      __m128 a1122 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 2, 2, 1, 1 ) ); // [ a1 a1 a2 a2 ]
-      __m128 b2301 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ b2 b3 b0 b1 ]
-      return _mm_sub_ps( _mm_mul_ps( a3300, b ), _mm_mul_ps( a1122, b2301 ) );
-    }
-
-    // a * adjugate( b ) = [ a0b3-a1b2  a1b0-a0b1  a2b3-a3b2  a3b0-a2b1 ]
-    inline __m128 mat2_mul_adj( __m128 a, __m128 b ) {
-      __m128 b3030 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 0, 3, 0, 3 ) ); // [ b3 b0 b3 b0 ]
-      __m128 a1032 = _mm_shuffle_ps( a, a, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ a1 a0 a3 a2 ]
-      __m128 b2121 = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 2, 1, 2 ) ); // [ b2 b1 b2 b1 ]
-      return _mm_sub_ps( _mm_mul_ps( a, b3030 ), _mm_mul_ps( a1032, b2121 ) );
-    }
-  } // namespace detail
 
   // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
   // Explained", 2019): with M = [ A B ; C D ] in 2x2 blocks, # = adjugate and |.| = determinant,
@@ -392,12 +362,12 @@ namespace styx {
 
     // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
-    __m128 d_c = detail::mat2_adj_mul( D, C );
-    __m128 a_b = detail::mat2_adj_mul( A, B );
-    __m128 x   = _mm_sub_ps( _mm_mul_ps( det_d, A ), detail::mat2_mul( B, d_c ) );
-    __m128 y   = _mm_sub_ps( _mm_mul_ps( det_b, C ), detail::mat2_mul_adj( D, a_b ) );
-    __m128 z   = _mm_sub_ps( _mm_mul_ps( det_c, B ), detail::mat2_mul_adj( A, d_c ) );
-    __m128 w   = _mm_sub_ps( _mm_mul_ps( det_a, D ), detail::mat2_mul( C, a_b ) );
+    __m128 d_c = helpers::mat2_adj_mul( D, C );
+    __m128 a_b = helpers::mat2_adj_mul( A, B );
+    __m128 x   = _mm_sub_ps( _mm_mul_ps( det_d, A ), helpers::mat2_mul( B, d_c ) );
+    __m128 y   = _mm_sub_ps( _mm_mul_ps( det_b, C ), helpers::mat2_mul_adj( D, a_b ) );
+    __m128 z   = _mm_sub_ps( _mm_mul_ps( det_c, B ), helpers::mat2_mul_adj( A, d_c ) );
+    __m128 w   = _mm_sub_ps( _mm_mul_ps( det_a, D ), helpers::mat2_mul( C, a_b ) );
 
     // |M| = row 0 . column 0 of the adjugate, which is [ x3 -x2 z3 -z2 ]
     __m128 x3x2z3z2 = _mm_shuffle_ps( x, z, _MM_SHUFFLE( 2, 3, 2, 3 ) ); // [ x3 x2 z3 z2 ]

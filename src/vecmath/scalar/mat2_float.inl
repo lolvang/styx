@@ -67,7 +67,7 @@ namespace styx {
     mat2f r = *this; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] );
+        r._r[i].a[j] = helpers::fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] );
       }
     }
     *this = r;
@@ -148,7 +148,7 @@ namespace styx {
     mat2f r = a; // z and w are already 0 in every mat2f; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] );
+        r._r[i].a[j] = helpers::fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] );
       }
     }
     return r;
@@ -156,8 +156,8 @@ namespace styx {
 
   inline vec2f operator*( const vec2f &v, const mat2f &m ) {
     vec2f r;
-    r.x = fmadd( v.x, m._r[0].x, v.y * m._r[1].x );
-    r.y = fmadd( v.x, m._r[0].y, v.y * m._r[1].y );
+    r.x = helpers::fmadd( v.x, m._r[0].x, v.y * m._r[1].x );
+    r.y = helpers::fmadd( v.x, m._r[0].y, v.y * m._r[1].y );
     r.z = 0;
     r.w = 0;
     return r;
@@ -165,8 +165,8 @@ namespace styx {
 
   inline vec2f operator*( const mat2f &m, const vec2f &v ) {
     vec2f r;
-    r.x = fmadd( m._r[0].x, v.x, m._r[0].y * v.y );
-    r.y = fmadd( m._r[1].x, v.x, m._r[1].y * v.y );
+    r.x = helpers::fmadd( m._r[0].x, v.x, m._r[0].y * v.y );
+    r.y = helpers::fmadd( m._r[1].x, v.x, m._r[1].y * v.y );
     r.z = 0;
     r.w = 0;
     return r;
@@ -192,11 +192,11 @@ namespace styx {
   }
 
   inline fp32 determinant( const mat2f &m ) {
-    return fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+    return helpers::fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
   }
 
   inline mat2f inverse( const mat2f &m ) {
-    fp32 det = fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+    fp32 det = helpers::fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
     return mat2f( m._r[1].y, -m._r[0].y, -m._r[1].x, m._r[0].x ) / det;
   }
 

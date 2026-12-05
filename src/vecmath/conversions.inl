@@ -26,16 +26,20 @@ namespace styx {
 
   // ---- float -> double ----------------------------------------------------------------------
   inline vec2::vec2( const vec_union_f &d ) {
-    vec_union::operator=( cvt_vec_union( d.s ) );
+    vec_union::operator=( helpers::cvt_vec_union( d.s ) );
     z = 0;
     w = 0;
   }
   inline vec3::vec3( const vec_union_f &d ) {
-    vec_union::operator=( cvt_vec_union( d.s ) );
+    vec_union::operator=( helpers::cvt_vec_union( d.s ) );
     w = 0;
   }
-  inline vec4::vec4( const vec_union_f &d ) { vec_union::operator=( cvt_vec_union( d.s ) ); }
-  inline quat::quat( const vec_union_f &d ) { vec_union::operator=( cvt_vec_union( d.s ) ); }
+  inline vec4::vec4( const vec_union_f &d ) {
+    vec_union::operator=( helpers::cvt_vec_union( d.s ) );
+  }
+  inline quat::quat( const vec_union_f &d ) {
+    vec_union::operator=( helpers::cvt_vec_union( d.s ) );
+  }
 
   // ---- matrices: change of precision ----------------------------------------------------------
   inline mat2::mat2( const mat2f &m ) : mat2( vec2( m._r[0] ), vec2( m._r[1] ) ) {}

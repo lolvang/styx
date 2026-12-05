@@ -4,44 +4,9 @@
 // h[1] = [ mk2 0 ]. The high halves use the _sd forms (which keep the +0 in lane 1) wherever a
 // lane-1 result could be anything else (-0, NaN). Every operation gives the scalar formula's bits.
 
+#include "helpers/mat3_sse_helpers.inl"
+
 namespace styx {
-
-  // [ v0 +0 ]: the high half of a row from lane 0 of v.
-  inline __m128d mat3_z0( const __m128d &v ) { return _mm_move_sd( _mm_setzero_pd(), v ); }
-
-  // Row r of a * b: ( r0 b[0] + r1 b[1] ) + r2 b[2], as in the scalar version. lo and hi are the
-  // halves of r; the high half uses the _sd forms, which keep its +0.
-  inline vec_union mat3_row_mul( const __m128d &lo, const __m128d &hi, const mat3 &b ) {
-    __m128d   x = _mm_unpacklo_pd( lo, lo ); // [ r0 r0 ]
-    __m128d   y = _mm_unpackhi_pd( lo, lo ); // [ r1 r1 ]
-    __m128d   z = _mm_unpacklo_pd( hi, hi ); // [ r2 r2 ]
-    vec_union r;
-    r.h[0] = _mm_add_pd( _mm_mul_pd( x, b._r[0].h[0] ), _mm_mul_pd( y, b._r[1].h[0] ) );
-    r.h[0] = _mm_add_pd( r.h[0], _mm_mul_pd( z, b._r[2].h[0] ) );
-    r.h[1] = _mm_add_sd( _mm_mul_sd( b._r[0].h[1], x ), _mm_mul_sd( b._r[1].h[1], y ) );
-    r.h[1] = _mm_add_sd( r.h[1], _mm_mul_sd( b._r[2].h[1], z ) ); // [ .. 0 ]
-    return r;
-  }
-
-  // m with every element multiplied (OP _mm_mul) or divided (_mm_div) by s; w stays +0.
-  inline mat3 mat3_mul_s( const mat3 &m, fp64 s ) {
-    __m128d ss = _mm_set1_pd( s );
-    mat3    r;
-    for( uint32 i = 0; i < 3; ++i ) {
-      r._r[i].h[0] = _mm_mul_pd( m._r[i].h[0], ss );
-      r._r[i].h[1] = _mm_mul_sd( m._r[i].h[1], ss );
-    }
-    return r;
-  }
-  inline mat3 mat3_div_s( const mat3 &m, fp64 s ) {
-    __m128d ss = _mm_set1_pd( s );
-    mat3    r;
-    for( uint32 i = 0; i < 3; ++i ) {
-      r._r[i].h[0] = _mm_div_pd( m._r[i].h[0], ss );
-      r._r[i].h[1] = _mm_div_sd( m._r[i].h[1], ss );
-    }
-    return r;
-  }
 
   inline mat3::mat3( fp64 s ) {
     __m128d ss = _mm_set1_pd( s );
@@ -72,20 +37,20 @@ namespace styx {
 
   inline mat3::mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
     _r[0].h[0] = _mm_cvtps_pd( r0 );
-    _r[0].h[1] = mat3_z0( _mm_cvtps_pd( _mm_movehl_ps( r0, r0 ) ) );
+    _r[0].h[1] = helpers::zero_hi_pd( _mm_cvtps_pd( _mm_movehl_ps( r0, r0 ) ) );
     _r[1].h[0] = _mm_cvtps_pd( r1 );
-    _r[1].h[1] = mat3_z0( _mm_cvtps_pd( _mm_movehl_ps( r1, r1 ) ) );
+    _r[1].h[1] = helpers::zero_hi_pd( _mm_cvtps_pd( _mm_movehl_ps( r1, r1 ) ) );
     _r[2].h[0] = _mm_cvtps_pd( r2 );
-    _r[2].h[1] = mat3_z0( _mm_cvtps_pd( _mm_movehl_ps( r2, r2 ) ) );
+    _r[2].h[1] = helpers::zero_hi_pd( _mm_cvtps_pd( _mm_movehl_ps( r2, r2 ) ) );
   }
 
   inline mat3::mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
     _r[0].h[0] = r0.h[0];
-    _r[0].h[1] = mat3_z0( r0.h[1] );
+    _r[0].h[1] = helpers::zero_hi_pd( r0.h[1] );
     _r[1].h[0] = r1.h[0];
-    _r[1].h[1] = mat3_z0( r1.h[1] );
+    _r[1].h[1] = helpers::zero_hi_pd( r1.h[1] );
     _r[2].h[0] = r2.h[0];
-    _r[2].h[1] = mat3_z0( r2.h[1] );
+    _r[2].h[1] = helpers::zero_hi_pd( r2.h[1] );
   }
 
   inline mat3 &mat3::operator=( const mat3 &o ) {
@@ -113,9 +78,9 @@ namespace styx {
   }
 
   inline mat3 &mat3::operator*=( const mat3 &o ) {
-    vec_union r0 = mat3_row_mul( _r[0].h[0], _r[0].h[1], o );
-    vec_union r1 = mat3_row_mul( _r[1].h[0], _r[1].h[1], o );
-    vec_union r2 = mat3_row_mul( _r[2].h[0], _r[2].h[1], o );
+    vec_union r0 = sse::mat3_row_mul( _r[0].h[0], _r[0].h[1], o );
+    vec_union r1 = sse::mat3_row_mul( _r[1].h[0], _r[1].h[1], o );
+    vec_union r2 = sse::mat3_row_mul( _r[2].h[0], _r[2].h[1], o );
     _r[0]        = r0;
     _r[1]        = r1;
     _r[2]        = r2;
@@ -123,12 +88,12 @@ namespace styx {
   }
 
   inline mat3 &mat3::operator*=( fp64 o ) {
-    *this = mat3_mul_s( *this, o );
+    *this = sse::mat3_mul_s( *this, o );
     return *this;
   }
 
   inline mat3 &mat3::operator/=( fp64 o ) {
-    *this = mat3_div_s( *this, o );
+    *this = sse::mat3_div_s( *this, o );
     return *this;
   }
 
@@ -167,7 +132,7 @@ namespace styx {
   }
 
   inline mat3 operator-( const mat3 &m ) {
-    __m128d sign    = _mm_set1_pd( -0.0 );
+    __m128d sign    = helpers::signs_pd();
     __m128d sign_z0 = _mm_set_sd( -0.0 ); // [ -0 +0 ]: w stays +0
     mat3    r;
     for( uint32 i = 0; i < 3; ++i ) {
@@ -191,9 +156,9 @@ namespace styx {
 
   inline mat3 operator*( const mat3 &a, const mat3 &b ) {
     mat3 r;
-    r._r[0] = mat3_row_mul( a._r[0].h[0], a._r[0].h[1], b );
-    r._r[1] = mat3_row_mul( a._r[1].h[0], a._r[1].h[1], b );
-    r._r[2] = mat3_row_mul( a._r[2].h[0], a._r[2].h[1], b );
+    r._r[0] = sse::mat3_row_mul( a._r[0].h[0], a._r[0].h[1], b );
+    r._r[1] = sse::mat3_row_mul( a._r[1].h[0], a._r[1].h[1], b );
+    r._r[2] = sse::mat3_row_mul( a._r[2].h[0], a._r[2].h[1], b );
     return r;
   }
 
@@ -209,7 +174,7 @@ namespace styx {
     r.h[0] = _mm_add_pd( _mm_mul_pd( x, m._r[0].h[0] ), _mm_mul_pd( y, m._r[1].h[0] ) );
     r.h[0] = _mm_add_pd( r.h[0], _mm_mul_pd( z, m._r[2].h[0] ) );
     r.h[1] = _mm_add_pd( _mm_mul_pd( x, m._r[0].h[1] ), _mm_mul_pd( y, m._r[1].h[1] ) );
-    r.h[1] = mat3_z0( _mm_add_pd( r.h[1], _mm_mul_pd( z, m._r[2].h[1] ) ) );
+    r.h[1] = helpers::zero_hi_pd( _mm_add_pd( r.h[1], _mm_mul_pd( z, m._r[2].h[1] ) ) );
     return r;
   }
 
@@ -232,9 +197,9 @@ namespace styx {
     return r;
   }
 
-  inline mat3 operator*( const mat3 &m, const fp64 v ) { return mat3_mul_s( m, v ); }
+  inline mat3 operator*( const mat3 &m, const fp64 v ) { return sse::mat3_mul_s( m, v ); }
 
-  inline mat3 operator*( const fp64 v, const mat3 &m ) { return mat3_mul_s( m, v ); }
+  inline mat3 operator*( const fp64 v, const mat3 &m ) { return sse::mat3_mul_s( m, v ); }
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
     mat3 r;
@@ -245,13 +210,13 @@ namespace styx {
     return r;
   }
 
-  inline mat3 operator/( const mat3 &m, const fp64 &s ) { return mat3_div_s( m, s ); }
+  inline mat3 operator/( const mat3 &m, const fp64 &s ) { return sse::mat3_div_s( m, s ); }
 
   inline mat3 transpose( const mat3 &m ) {
     __m128d zero = _mm_setzero_pd();
     mat3    r;
     r._r[0].h[0] = _mm_unpacklo_pd( m._r[0].h[0], m._r[1].h[0] ); // [ m00 m10 ]
-    r._r[0].h[1] = mat3_z0( m._r[2].h[0] );                       // [ m20 0 ]
+    r._r[0].h[1] = helpers::zero_hi_pd( m._r[2].h[0] );           // [ m20 0 ]
     r._r[1].h[0] = _mm_unpackhi_pd( m._r[0].h[0], m._r[1].h[0] ); // [ m01 m11 ]
     r._r[1].h[1] = _mm_unpackhi_pd( m._r[2].h[0], zero );         // [ m21 0 ]
     r._r[2].h[0] = _mm_unpacklo_pd( m._r[0].h[1], m._r[1].h[1] ); // [ m02 m12 ]
@@ -265,11 +230,11 @@ namespace styx {
       fp64 a = m._r[0].x; fp64 b = m._r[0].y; fp64 c = m._r[0].z;
       fp64 d = m._r[1].x; fp64 e = m._r[1].y; fp64 f = m._r[1].z;
       fp64 g = m._r[2].x; fp64 h = m._r[2].y; fp64 i = m._r[2].z;
-      fp64 s = fmadd( a*e, i, b*f*g );
-      s = fmadd( c*d, h, s );
-      s = fnmadd( c*e, g, s );
-      s = fnmadd( b*d, i, s );
-      return fnmadd( a*f, h, s );
+      fp64 s = helpers::fmadd( a*e, i, b*f*g );
+      s = helpers::fmadd( c*d, h, s );
+      s = helpers::fnmadd( c*e, g, s );
+      s = helpers::fnmadd( b*d, i, s );
+      return helpers::fnmadd( a*f, h, s );
     // clang-format on
   }
 
@@ -297,11 +262,11 @@ namespace styx {
 
     // the transpose: a0 = [ d0x d1x | d2x 0 ], a1 = [ d0y d1y | d2y 0 ], a2 = [ e0 e1 | e2 0 ]
     __m128d a0l = _mm_unpacklo_pd( d0, d1 );
-    __m128d a0h = mat3_z0( d2 );
+    __m128d a0h = helpers::zero_hi_pd( d2 );
     __m128d a1l = _mm_unpackhi_pd( d0, d1 );
     __m128d a1h = _mm_unpackhi_pd( d2, zero );
     __m128d a2l = _mm_unpacklo_pd( e0, e1 );
-    __m128d a2h = mat3_z0( e2 );
+    __m128d a2h = helpers::zero_hi_pd( e2 );
 
     __m128d q   = _mm_add_sd( _mm_mul_sd( m._r[0].h[0], a0l ), _mm_mul_sd( m._r[1].h[0], d1 ) );
     q           = _mm_add_sd( q, _mm_mul_sd( m._r[2].h[0], d2 ) );

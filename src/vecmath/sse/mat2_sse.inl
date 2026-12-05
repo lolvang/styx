@@ -4,23 +4,9 @@
 // operation works on the low halves, h[0], and the high halves, h[1], stay +0. Every operation
 // gives the scalar formula's bits.
 
+#include "helpers/mat2_sse_helpers.inl"
+
 namespace styx {
-
-  inline mat2 mat2_rows( const __m128d &r0, const __m128d &r1 ) {
-    mat2 r;
-    r._r[0].h[0] = r0;
-    r._r[0].h[1] = _mm_setzero_pd();
-    r._r[1].h[0] = r1;
-    r._r[1].h[1] = _mm_setzero_pd();
-    return r;
-  }
-
-  // Row r of a * b: r0 b[0] + r1 b[1], as in the scalar version.
-  inline __m128d mat2_row_mul( const __m128d &r, const mat2 &b ) {
-    __m128d x = _mm_unpacklo_pd( r, r ); // [ r0 r0 ]
-    __m128d y = _mm_unpackhi_pd( r, r ); // [ r1 r1 ]
-    return _mm_add_pd( _mm_mul_pd( x, b._r[0].h[0] ), _mm_mul_pd( y, b._r[1].h[0] ) );
-  }
 
   inline mat2::mat2( fp64 s ) {
     _r[0].h[0] = _mm_set1_pd( s );
@@ -80,8 +66,8 @@ namespace styx {
   // clang-format on
 
   inline mat2 &mat2::operator*=( const mat2 &o ) {
-    __m128d r0 = mat2_row_mul( _r[0].h[0], o );
-    __m128d r1 = mat2_row_mul( _r[1].h[0], o );
+    __m128d r0 = sse::mat2_row_mul( _r[0].h[0], o );
+    __m128d r1 = sse::mat2_row_mul( _r[1].h[0], o );
     _r[0].h[0] = r0;
     _r[1].h[0] = r1;
     return *this;
@@ -135,8 +121,8 @@ namespace styx {
   }
 
   inline mat2 operator-( const mat2 &m ) {
-    __m128d sign = _mm_set1_pd( -0.0 );
-    return mat2_rows( _mm_xor_pd( m._r[0].h[0], sign ), _mm_xor_pd( m._r[1].h[0], sign ) );
+    __m128d sign = helpers::signs_pd();
+    return sse::mat2_rows( _mm_xor_pd( m._r[0].h[0], sign ), _mm_xor_pd( m._r[1].h[0], sign ) );
   }
 
   inline mat2 operator+( const mat2 &a, const mat2 &b ) {
@@ -160,13 +146,15 @@ namespace styx {
   }
 
   inline mat2 operator*( const mat2 &a, const mat2 &b ) {
-    return mat2_rows( mat2_row_mul( a._r[0].h[0], b ), mat2_row_mul( a._r[1].h[0], b ) );
+    return sse::mat2_rows(
+      sse::mat2_row_mul( a._r[0].h[0], b ), sse::mat2_row_mul( a._r[1].h[0], b )
+    );
   }
 
   // v * m = v.x * m[0] + v.y * m[1], added as in the scalar version; z and w are +0.
   inline vec2 operator*( const vec2 &v, const mat2 &m ) {
     vec2 r;
-    r.h[0] = mat2_row_mul( v.h[0], m );
+    r.h[0] = sse::mat2_row_mul( v.h[0], m );
     r.h[1] = _mm_setzero_pd();
     return r;
   }
@@ -184,25 +172,25 @@ namespace styx {
 
   inline mat2 operator*( const mat2 &m, const fp64 v ) {
     __m128d vv = _mm_set1_pd( v );
-    return mat2_rows( _mm_mul_pd( m._r[0].h[0], vv ), _mm_mul_pd( m._r[1].h[0], vv ) );
+    return sse::mat2_rows( _mm_mul_pd( m._r[0].h[0], vv ), _mm_mul_pd( m._r[1].h[0], vv ) );
   }
 
   inline mat2 operator*( const fp64 v, const mat2 &m ) { return m * v; }
 
   inline mat2 operator/( const mat2 &m, const fp64 &s ) {
     __m128d ss = _mm_set1_pd( s );
-    return mat2_rows( _mm_div_pd( m._r[0].h[0], ss ), _mm_div_pd( m._r[1].h[0], ss ) );
+    return sse::mat2_rows( _mm_div_pd( m._r[0].h[0], ss ), _mm_div_pd( m._r[1].h[0], ss ) );
   }
 
   inline mat2 transpose( const mat2 &m ) {
-    return mat2_rows(
+    return sse::mat2_rows(
       _mm_unpacklo_pd( m._r[0].h[0], m._r[1].h[0] ), _mm_unpackhi_pd( m._r[0].h[0], m._r[1].h[0] )
     );
   }
 
   // The scalar formula, as on every level: two products and a subtraction gain nothing in SSE.
   inline fp64 determinant( const mat2 &m ) {
-    return fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+    return helpers::fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
   }
 
   // [ m11 -m01 ] and [ -m10 m00 ] divided by det = m00 m11 - m01 m10, as in the scalar version.
@@ -215,13 +203,13 @@ namespace styx {
     __m128d det = _mm_unpacklo_pd( d, d );                     // [ det det ]
     __m128d a0  = _mm_shuffle_pd( r1, r0, 0x3 );               // [ m11 m01 ]
     __m128d a1  = _mm_shuffle_pd( r1, r0, 0x0 );               // [ m10 m00 ]
-    a0          = _mm_xor_pd( a0, _mm_setr_pd( 0.0, -0.0 ) );  // [ m11 -m01 ]
-    a1          = _mm_xor_pd( a1, _mm_setr_pd( -0.0, 0.0 ) );  // [ -m10 m00 ]
-    return mat2_rows( _mm_div_pd( a0, det ), _mm_div_pd( a1, det ) );
+    a0          = _mm_xor_pd( a0, helpers::signs_hi_pd() );    // [ m11 -m01 ]
+    a1          = _mm_xor_pd( a1, helpers::signs_lo_pd() );    // [ -m10 m00 ]
+    return sse::mat2_rows( _mm_div_pd( a0, det ), _mm_div_pd( a1, det ) );
   }
 
   inline mat2 per_elem_mul( const mat2 &a, const mat2 &b ) {
-    return mat2_rows(
+    return sse::mat2_rows(
       _mm_mul_pd( a._r[0].h[0], b._r[0].h[0] ), _mm_mul_pd( a._r[1].h[0], b._r[1].h[0] )
     );
   }

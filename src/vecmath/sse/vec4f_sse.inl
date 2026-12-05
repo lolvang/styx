@@ -1,10 +1,10 @@
 #pragma once
 
+#include "helpers/fast_norm.inl"
+#include "helpers/sums.inl"
+
 namespace styx {
 
-
-  inline __m128 vec4f_signbits() { return _mm_setr_ps( -0.f, -0.f, -0.f, -0.f ); }
-  inline __m128 vec4f_onebits() { return _mm_setr_ps( 1.f, 1.f, 1.f, 1.f ); }
   inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) {
     this->x = x;
     this->y = y;
@@ -13,7 +13,7 @@ namespace styx {
   }
   inline vec4f::vec4f( fp32 o ) { s = _mm_set_ps1( o ); }
   inline vec4f::vec4f( const __m128 &d ) { s = d; }
-  inline vec4f::vec4f( const vec_union &d ) { s = cvt_m128( d ); }
+  inline vec4f::vec4f( const vec_union &d ) { s = helpers::cvt_m128( d ); }
 
   inline vec4f &vec4f::operator=( const vec4f &o ) {
     s = o.s;
@@ -57,7 +57,7 @@ namespace styx {
   }
 
   inline __m128    vec4f::to128() const { return s; }
-  inline vec_union vec4f::to256d() const { return cvt_vec_union( s ); }
+  inline vec_union vec4f::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 vec4f::operator()( uint32 n ) { return a[n]; }
 
@@ -120,7 +120,7 @@ namespace styx {
   // the scalar version; with VECMATH_HAS_FMA each pair fused, as the scalar version does.
   inline fp32 dot( const vec4f &a, const vec4f &b ) {
 #if defined( VECMATH_HAS_FMA )
-    return _mm_cvtss_f32( dot4_fma_ss( a.s, b.s ) );
+    return _mm_cvtss_f32( fma::dot4_ss( a.s, b.s ) );
 #else
     __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
@@ -130,7 +130,7 @@ namespace styx {
   }
   inline fp32 len( const vec4f &a ) {
 #if defined( VECMATH_HAS_FMA )
-    return _mm_cvtss_f32( _mm_sqrt_ss( dot4_fma_ss( a.s, a.s ) ) );
+    return _mm_cvtss_f32( _mm_sqrt_ss( fma::dot4_ss( a.s, a.s ) ) );
 #else
     return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
 #endif
@@ -140,15 +140,15 @@ namespace styx {
     // The sum of dot( a, a ), in the order of _mm_dp_ps( .., 0xff ), whose speed varies from loop
     // to loop. sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it.
 #if defined( VECMATH_HAS_FMA )
-    __m128 s = dot4_fma_ss( a.s, a.s ); // [ s .. .. .. ], as dot( a, a )
+    __m128 s = fma::dot4_ss( a.s, a.s ); // [ s .. .. .. ], as dot( a, a )
 #else
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
 #endif
 #if defined( VECMATH_FAST_NORM_ON )
-    if( fast_norm_ok( s ) ) {
-      __m128 r = fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
+    if( sse::fast_norm_ok( s ) ) {
+      __m128 r = sse::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
       return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
     }
 #endif
@@ -188,8 +188,8 @@ namespace styx {
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
 #if defined( VECMATH_FAST_NORM_ON )
-    if( fast_norm_ok( sums ) ) {
-      __m128 r = fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
+    if( sse::fast_norm_ok( sums ) ) {
+      __m128 r = sse::fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
       return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
     }
 #endif
@@ -205,7 +205,7 @@ namespace styx {
   inline vec4f emin( const vec4f &a, const vec4f &b ) { return vec4f( _mm_min_ps( a.s, b.s ) ); }
   inline vec4f emax( const vec4f &a, const vec4f &b ) { return vec4f( _mm_max_ps( a.s, b.s ) ); }
   inline vec4f sgn( const vec4f &a ) {
-    return vec4f( _mm_or_ps( _mm_and_ps( a.s, vec4f_signbits() ), vec4f_onebits() ) );
+    return vec4f( _mm_or_ps( _mm_and_ps( a.s, helpers::signs_ps() ), helpers::ones_ps() ) );
   }
 
 } // namespace styx

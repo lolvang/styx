@@ -1,5 +1,7 @@
 #pragma once
 
+#include "helpers/mat2_blocks.inl"
+
 namespace styx {
   inline mat4::mat4( fp64 s ) {
     __m256d ss = _mm256_set1_pd( s );
@@ -368,34 +370,6 @@ namespace styx {
     __m128d t_odd = _mm_unpackhi_pd( t, t );                                 // [ s13 s13 ]
     return _mm_cvtsd_f64( _mm_add_sd( t, t_odd ) );                          // s02 + s13
   }
-  namespace detail {
-    // 2x2 row-major matrices [ a0 a1 a2 a3 ] = [ a0 a1 ; a2 a3 ], one per register.
-    // adjugate( a ) = [ a3 -a1 ; -a2 a0 ]. Each lane fuses its first product.
-
-    // a * b = [ a0b0+a1b2  a1b3+a0b1  a2b0+a3b2  a3b3+a2b1 ]
-    inline __m256d mat2_mul( __m256d a, __m256d b ) {
-      __m256d b0303 = _mm256_permute4x64_pd( b, _MM_SHUFFLE( 3, 0, 3, 0 ) ); // [ b0 b3 b0 b3 ]
-      __m256d a1032 = _mm256_permute_pd( a, 0x5 );                           // [ a1 a0 a3 a2 ]
-      __m256d b2121 = _mm256_permute4x64_pd( b, _MM_SHUFFLE( 1, 2, 1, 2 ) ); // [ b2 b1 b2 b1 ]
-      return _mm256_fmadd_pd( a, b0303, _mm256_mul_pd( a1032, b2121 ) );
-    }
-
-    // adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ]
-    inline __m256d mat2_adj_mul( __m256d a, __m256d b ) {
-      __m256d a3300 = _mm256_permute4x64_pd( a, _MM_SHUFFLE( 0, 0, 3, 3 ) ); // [ a3 a3 a0 a0 ]
-      __m256d a1122 = _mm256_permute_pd( a, 0x3 );                           // [ a1 a1 a2 a2 ]
-      __m256d b2301 = _mm256_permute2f128_pd( b, b, 0x01 );                  // [ b2 b3 b0 b1 ]
-      return _mm256_fmsub_pd( a3300, b, _mm256_mul_pd( a1122, b2301 ) );
-    }
-
-    // a * adjugate( b ) = [ a0b3-a1b2  a1b0-a0b1  a2b3-a3b2  a3b0-a2b1 ]
-    inline __m256d mat2_mul_adj( __m256d a, __m256d b ) {
-      __m256d b3030 = _mm256_permute4x64_pd( b, _MM_SHUFFLE( 0, 3, 0, 3 ) ); // [ b3 b0 b3 b0 ]
-      __m256d a1032 = _mm256_permute_pd( a, 0x5 );                           // [ a1 a0 a3 a2 ]
-      __m256d b2121 = _mm256_permute4x64_pd( b, _MM_SHUFFLE( 1, 2, 1, 2 ) ); // [ b2 b1 b2 b1 ]
-      return _mm256_fmsub_pd( a, b3030, _mm256_mul_pd( a1032, b2121 ) );
-    }
-  } // namespace detail
   // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
   // Explained", 2019): with M = [ A B ; C D ] in 2x2 blocks, # = adjugate and |.| = determinant,
   //   M^-1 = 1/|M| [ ( |D|A - B(D#C) )#   ( |B|C - D(A#B)# )# ]
@@ -431,12 +405,12 @@ namespace styx {
 
     // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
-    __m256d d_c = detail::mat2_adj_mul( D, C );
-    __m256d a_b = detail::mat2_adj_mul( A, B );
-    __m256d x   = _mm256_fmsub_pd( det_d, A, detail::mat2_mul( B, d_c ) );
-    __m256d y   = _mm256_fmsub_pd( det_b, C, detail::mat2_mul_adj( D, a_b ) );
-    __m256d z   = _mm256_fmsub_pd( det_c, B, detail::mat2_mul_adj( A, d_c ) );
-    __m256d w   = _mm256_fmsub_pd( det_a, D, detail::mat2_mul( C, a_b ) );
+    __m256d d_c = avx2::mat2_adj_mul( D, C );
+    __m256d a_b = avx2::mat2_adj_mul( A, B );
+    __m256d x   = _mm256_fmsub_pd( det_d, A, avx2::mat2_mul( B, d_c ) );
+    __m256d y   = _mm256_fmsub_pd( det_b, C, avx2::mat2_mul_adj( D, a_b ) );
+    __m256d z   = _mm256_fmsub_pd( det_c, B, avx2::mat2_mul_adj( A, d_c ) );
+    __m256d w   = _mm256_fmsub_pd( det_a, D, avx2::mat2_mul( C, a_b ) );
 
     // |M| = row 0 . column 0 of the adjugate, which is [ x3 -x2 z3 -z2 ]
     __m256d xz_hi    = _mm256_permute2f128_pd( x, z, 0x31 );   // [ x2 x3 z2 z3 ]
@@ -523,42 +497,6 @@ namespace styx {
     __m128d t_odd = _mm_unpackhi_pd( t, t );        // [ s13 s13 ]
     return _mm_cvtsd_f64( _mm_add_sd( t, t_odd ) ); // s02 + s13
   }
-  namespace detail {
-    // 2x2 row-major matrices [ a0 a1 a2 a3 ] = [ a0 a1 ; a2 a3 ], one per register.
-    // adjugate( a ) = [ a3 -a1 ; -a2 a0 ].
-
-    // a * b = [ a0b0+a1b2  a0b1+a1b3  a2b0+a3b2  a2b1+a3b3 ]
-    inline __m256d mat2_mul( __m256d a, __m256d b ) {
-      __m256d b_lo  = _mm256_permute2f128_pd( b, b, 0x00 ); // [ b0 b1 b0 b1 ]
-      __m256d b_hi  = _mm256_permute2f128_pd( b, b, 0x11 ); // [ b2 b3 b2 b3 ]
-      __m256d b0303 = _mm256_blend_pd( b_lo, b_hi, 0xA );   // [ b0 b3 b0 b3 ]
-      __m256d a1032 = _mm256_permute_pd( a, 0x5 );          // [ a1 a0 a3 a2 ]
-      __m256d b2121 = _mm256_blend_pd( b_hi, b_lo, 0xA );   // [ b2 b1 b2 b1 ]
-      return _mm256_add_pd( _mm256_mul_pd( a, b0303 ), _mm256_mul_pd( a1032, b2121 ) );
-    }
-
-    // adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ]
-    inline __m256d mat2_adj_mul( __m256d a, __m256d b ) {
-      __m256d a2301 = _mm256_permute2f128_pd( a, a, 0x01 ); // [ a2 a3 a0 a1 ]
-      __m256d a3300 = _mm256_permute_pd( a2301, 0x3 );      // [ a3 a3 a0 a0 ]
-      __m256d a1122 = _mm256_permute_pd( a, 0x3 );          // [ a1 a1 a2 a2 ]
-      __m256d b2301 = _mm256_permute2f128_pd( b, b, 0x01 ); // [ b2 b3 b0 b1 ]
-      return _mm256_sub_pd( _mm256_mul_pd( a3300, b ), _mm256_mul_pd( a1122, b2301 ) );
-    }
-
-    // a * adjugate( b ) = [ a0b3-a1b2  a1b0-a0b1  a2b3-a3b2  a3b0-a2b1 ]
-    inline __m256d mat2_mul_adj( __m256d a, __m256d b ) {
-      __m256d b1032    = _mm256_permute_pd( b, 0x5 );                  // [ b1 b0 b3 b2 ]
-      __m256d b1032_lo = _mm256_permute2f128_pd( b1032, b1032, 0x00 ); // [ b1 b0 b1 b0 ]
-      __m256d b1032_hi = _mm256_permute2f128_pd( b1032, b1032, 0x11 ); // [ b3 b2 b3 b2 ]
-      __m256d b3030    = _mm256_blend_pd( b1032_hi, b1032_lo, 0xA );   // [ b3 b0 b3 b0 ]
-      __m256d a1032    = _mm256_permute_pd( a, 0x5 );                  // [ a1 a0 a3 a2 ]
-      __m256d b_lo     = _mm256_permute2f128_pd( b, b, 0x00 );         // [ b0 b1 b0 b1 ]
-      __m256d b_hi     = _mm256_permute2f128_pd( b, b, 0x11 );         // [ b2 b3 b2 b3 ]
-      __m256d b2121    = _mm256_blend_pd( b_hi, b_lo, 0xA );           // [ b2 b1 b2 b1 ]
-      return _mm256_sub_pd( _mm256_mul_pd( a, b3030 ), _mm256_mul_pd( a1032, b2121 ) );
-    }
-  } // namespace detail
   // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
   // Explained", 2019): with M = [ A B ; C D ] in 2x2 blocks, # = adjugate and |.| = determinant,
   //   M^-1 = 1/|M| [ ( |D|A - B(D#C) )#   ( |B|C - D(A#B)# )# ]
@@ -596,12 +534,12 @@ namespace styx {
 
     // The four blocks of |M| M^-1, each before its adjugate (X = [ x0 x1 x2 x3 ] and so on):
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
-    __m256d d_c = detail::mat2_adj_mul( D, C );
-    __m256d a_b = detail::mat2_adj_mul( A, B );
-    __m256d x   = _mm256_sub_pd( _mm256_mul_pd( det_d, A ), detail::mat2_mul( B, d_c ) );
-    __m256d y   = _mm256_sub_pd( _mm256_mul_pd( det_b, C ), detail::mat2_mul_adj( D, a_b ) );
-    __m256d z   = _mm256_sub_pd( _mm256_mul_pd( det_c, B ), detail::mat2_mul_adj( A, d_c ) );
-    __m256d w   = _mm256_sub_pd( _mm256_mul_pd( det_a, D ), detail::mat2_mul( C, a_b ) );
+    __m256d d_c = avx::mat2_adj_mul( D, C );
+    __m256d a_b = avx::mat2_adj_mul( A, B );
+    __m256d x   = _mm256_sub_pd( _mm256_mul_pd( det_d, A ), avx::mat2_mul( B, d_c ) );
+    __m256d y   = _mm256_sub_pd( _mm256_mul_pd( det_b, C ), avx::mat2_mul_adj( D, a_b ) );
+    __m256d z   = _mm256_sub_pd( _mm256_mul_pd( det_c, B ), avx::mat2_mul_adj( A, d_c ) );
+    __m256d w   = _mm256_sub_pd( _mm256_mul_pd( det_a, D ), avx::mat2_mul( C, a_b ) );
 
     // |M| = row 0 . column 0 of the adjugate, which is [ x3 -x2 z3 -z2 ]
     __m256d xz_hi    = _mm256_permute2f128_pd( x, z, 0x31 );                  // [ x2 x3 z2 z3 ]

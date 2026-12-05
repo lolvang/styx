@@ -1,11 +1,9 @@
 #pragma once
 
+#include "helpers/dots.inl"
+#include "helpers/lanes.inl"
+
 namespace styx {
-
-
-  inline __m256d vec3_mask() { return _mm256_castsi256_pd( _mm256_setr_epi64x( -1, -1, -1, 0 ) ); }
-  inline __m256d vec3_signbits() { return _mm256_setr_pd( -0.0, -0.0, -0.0, 0.0 ); }
-  inline __m256d vec3_onebits() { return _mm256_setr_pd( 1.0, 1.0, 1.0, 0.0 ); }
 
   inline vec3::vec3( fp64 x, fp64 y, fp64 z ) {
     this->x = x;
@@ -13,9 +11,11 @@ namespace styx {
     this->z = z;
     this->w = 0;
   }
-  inline vec3::vec3( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), vec3_mask() ); }
-  inline vec3::vec3( const __m128 &d ) { s = _mm256_and_pd( _mm256_cvtps_pd( d ), vec3_mask() ); }
-  inline vec3::vec3( const __m256d &d ) { s = _mm256_and_pd( d, vec3_mask() ); }
+  inline vec3::vec3( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ); }
+  inline vec3::vec3( const __m128 &d ) {
+    s = _mm256_and_pd( _mm256_cvtps_pd( d ), avx::mask_xyz_pd() );
+  }
+  inline vec3::vec3( const __m256d &d ) { s = _mm256_and_pd( d, avx::mask_xyz_pd() ); }
   inline vec3::vec3( const vec_union &d ) : vec3( d.s ) {}
 
   inline vec3 &vec3::operator=( const vec3 &o ) {
@@ -23,11 +23,11 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator=( const __m128 &o ) {
-    s = _mm256_and_pd( _mm256_cvtps_pd( o ), vec3_mask() );
+    s = _mm256_and_pd( _mm256_cvtps_pd( o ), avx::mask_xyz_pd() );
     return *this;
   }
   inline vec3 &vec3::operator=( const __m256d &o ) {
-    s = _mm256_and_pd( o, vec3_mask() );
+    s = _mm256_and_pd( o, avx::mask_xyz_pd() );
     return *this;
   }
   inline vec3 &vec3::operator+=( const vec3 &o ) {
@@ -35,7 +35,7 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator+=( const fp64 v ) {
-    s = _mm256_add_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), vec3_mask() ) );
+    s = _mm256_add_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ) );
     return *this;
   }
   inline vec3 &vec3::operator-=( const vec3 &o ) {
@@ -43,7 +43,7 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator-=( const fp64 v ) {
-    s = _mm256_sub_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), vec3_mask() ) );
+    s = _mm256_sub_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ) );
     return *this;
   }
   inline vec3 &vec3::operator*=( const vec3 &o ) {
@@ -51,15 +51,16 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator*=( fp64 o ) {
-    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), vec3_mask() ); // w: 0 o = -0 or NaN
+    s = _mm256_and_pd( _mm256_mul_pd( s, _mm256_set1_pd( o ) ), avx::mask_xyz_pd() ); // w: 0 o = -0
+                                                                                      // or NaN
     return *this;
   }
   inline vec3 &vec3::operator/=( const vec3 &o ) {
-    s = _mm256_and_pd( _mm256_div_pd( s, o.s ), vec3_mask() );
+    s = _mm256_and_pd( _mm256_div_pd( s, o.s ), avx::mask_xyz_pd() );
     return *this;
   }
   inline vec3 &vec3::operator/=( fp64 o ) {
-    s = _mm256_and_pd( _mm256_div_pd( s, _mm256_set1_pd( o ) ), vec3_mask() );
+    s = _mm256_and_pd( _mm256_div_pd( s, _mm256_set1_pd( o ) ), avx::mask_xyz_pd() );
     return *this;
   }
 
@@ -95,20 +96,20 @@ namespace styx {
     return vec3( _mm256_add_pd( a.s, b.s ) );
   }
   inline vec3 operator+( const vec3 &v, const fp64 o ) {
-    return vec3( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), vec3_mask() ) ) );
+    return vec3( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) ) );
   }
   inline vec3 operator+( const fp64 o, const vec3 &v ) {
-    return vec3( _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( o ), vec3_mask() ), v.s ) );
+    return vec3( _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s ) );
   }
 
   inline vec3 operator-( const vec3 &a, const vec3 &b ) {
     return vec3( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec3 operator-( const vec3 &v, const fp64 o ) {
-    return vec3( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), vec3_mask() ) ) );
+    return vec3( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) ) );
   }
   inline vec3 operator-( const fp64 o, const vec3 &v ) {
-    return vec3( _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( o ), vec3_mask() ), v.s ) );
+    return vec3( _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s ) );
   }
 
   inline vec3 operator*( const vec3 &a, const vec3 &b ) {
@@ -128,12 +129,14 @@ namespace styx {
     return vec3( _mm256_div_pd( v.s, _mm256_set1_pd( s ) ) );
   }
   inline vec3 operator/( const fp64 s, const vec3 &v ) {
-    return vec3( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), vec3_mask() ), v.s ) );
+    return vec3( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xyz_pd() ), v.s ) );
   }
 
   // ( p0 + p1 ) + p2 on the 128-bit halves (dot3_sd), the scalar version's order and fusion. Two
   // 256-bit hadds after a cross-lane permute (as in vec4's dot) took 0.73 ns, the scalar code 0.56.
-  inline fp64 dot( const vec3 &a, const vec3 &b ) { return _mm_cvtsd_f64( dot3_sd( a.s, b.s ) ); }
+  inline fp64 dot( const vec3 &a, const vec3 &b ) {
+    return _mm_cvtsd_f64( avx::dot3_sd( a.s, b.s ) );
+  }
 
 #if defined( VECMATH_HAS_AVX2 )
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
@@ -163,7 +166,7 @@ namespace styx {
 #endif
 
   inline fp64 len( const vec3 &a ) {
-    __m128d s = dot3_sd( a.s, a.s );
+    __m128d s = avx::dot3_sd( a.s, a.s );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
 
@@ -171,7 +174,7 @@ namespace styx {
 
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec3 norm( const vec3 &a ) {
-    __m128d s = dot3_sd( a.s, a.s );
+    __m128d s = avx::dot3_sd( a.s, a.s );
     return vec3( _mm256_div_pd( a.s, _mm256_set1_pd( _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) ) ) ) );
   }
   inline vec3 clamp( const vec3 &a, const vec3 &min, const vec3 &max ) {
@@ -180,7 +183,7 @@ namespace styx {
   inline vec3 emin( const vec3 &a, const vec3 &b ) { return vec3( _mm256_min_pd( a.s, b.s ) ); }
   inline vec3 emax( const vec3 &a, const vec3 &b ) { return vec3( _mm256_max_pd( a.s, b.s ) ); }
   inline vec3 sgn( const vec3 &a ) {
-    return vec3( _mm256_or_pd( _mm256_and_pd( a.s, vec3_signbits() ), vec3_onebits() ) );
+    return vec3( _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_xyz_pd() ), avx::ones_xyz_pd() ) );
   }
 
 } // namespace styx

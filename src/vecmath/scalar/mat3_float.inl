@@ -81,8 +81,9 @@ namespace styx {
     r._r[2].a[3] = 0;
     for( uint32 i = 0; i < 3; ++i ) {
       for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = fmadd(
-          _r[i].a[2], o._r[2].a[j], fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] )
+        r._r[i].a[j] = helpers::fmadd(
+          _r[i].a[2], o._r[2].a[j],
+          helpers::fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] )
         );
       }
     }
@@ -177,9 +178,9 @@ namespace styx {
     r._r[2].w = 0;
     for( uint32 i = 0; i < 3; ++i ) {
       for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = fmadd(
+        r._r[i].a[j] = helpers::fmadd(
           a._r[i].a[2], b._r[2].a[j],
-          fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] )
+          helpers::fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] )
         );
       }
     }
@@ -188,18 +189,18 @@ namespace styx {
 
   inline vec3f operator*( const vec3f &v, const mat3f &m ) {
     vec3f r;
-    r.x = fmadd( v.z, m._r[2].x, fmadd( v.x, m._r[0].x, v.y * m._r[1].x ) );
-    r.y = fmadd( v.z, m._r[2].y, fmadd( v.x, m._r[0].y, v.y * m._r[1].y ) );
-    r.z = fmadd( v.z, m._r[2].z, fmadd( v.x, m._r[0].z, v.y * m._r[1].z ) );
+    r.x = helpers::fmadd( v.z, m._r[2].x, helpers::fmadd( v.x, m._r[0].x, v.y * m._r[1].x ) );
+    r.y = helpers::fmadd( v.z, m._r[2].y, helpers::fmadd( v.x, m._r[0].y, v.y * m._r[1].y ) );
+    r.z = helpers::fmadd( v.z, m._r[2].z, helpers::fmadd( v.x, m._r[0].z, v.y * m._r[1].z ) );
     r.w = 0;
     return r;
   }
 
   inline vec3f operator*( const mat3f &m, const vec3f &v ) {
     vec3f r;
-    r.x = fmadd( m._r[0].z, v.z, fmadd( m._r[0].x, v.x, m._r[0].y * v.y ) );
-    r.y = fmadd( m._r[1].z, v.z, fmadd( m._r[1].x, v.x, m._r[1].y * v.y ) );
-    r.z = fmadd( m._r[2].z, v.z, fmadd( m._r[2].x, v.x, m._r[2].y * v.y ) );
+    r.x = helpers::fmadd( m._r[0].z, v.z, helpers::fmadd( m._r[0].x, v.x, m._r[0].y * v.y ) );
+    r.y = helpers::fmadd( m._r[1].z, v.z, helpers::fmadd( m._r[1].x, v.x, m._r[1].y * v.y ) );
+    r.z = helpers::fmadd( m._r[2].z, v.z, helpers::fmadd( m._r[2].x, v.x, m._r[2].y * v.y ) );
     r.w = 0;
     return r;
   }
@@ -256,11 +257,11 @@ namespace styx {
       fp32 a = m._r[0].x; fp32 b = m._r[0].y; fp32 c = m._r[0].z;
       fp32 d = m._r[1].x; fp32 e = m._r[1].y; fp32 f = m._r[1].z;
       fp32 g = m._r[2].x; fp32 h = m._r[2].y; fp32 i = m._r[2].z;
-      fp32 s = fmadd( a*e, i, b*f*g );
-      s = fmadd( c*d, h, s );
-      s = fnmadd( c*e, g, s );
-      s = fnmadd( b*d, i, s );
-      return fnmadd( a*f, h, s );
+      fp32 s = helpers::fmadd( a*e, i, b*f*g );
+      s = helpers::fmadd( c*d, h, s );
+      s = helpers::fnmadd( c*e, g, s );
+      s = helpers::fnmadd( b*d, i, s );
+      return helpers::fnmadd( a*f, h, s );
     // clang-format on
   }
 

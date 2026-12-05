@@ -93,7 +93,7 @@ namespace styx {
   }
 
   inline __m128    vec2f::to128() const { return s; }
-  inline vec_union vec2f::to256d() const { return make_vec_union( x, y, 0, 0 ); }
+  inline vec_union vec2f::to256d() const { return helpers::make_vec_union( x, y, 0, 0 ); }
 
   inline fp32 vec2f::operator()( uint32 n ) { return a[n]; }
 
@@ -224,7 +224,9 @@ namespace styx {
 
   // ax bx + ay by, as fmadd( ax, bx, ay by ): fused with VECMATH_HAS_FMA, so every level of a
   // family gives the same bits (see fmadd in vecmath.h).
-  inline fp32 dot( const vec2f &a, const vec2f &b ) { return fmadd( a.x, b.x, a.y * b.y ); }
+  inline fp32 dot( const vec2f &a, const vec2f &b ) {
+    return helpers::fmadd( a.x, b.x, a.y * b.y );
+  }
 
   inline fp32 len( const vec2f &a ) { return sqrtf( dot( a, a ) ); }
 

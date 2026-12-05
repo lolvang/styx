@@ -81,7 +81,7 @@ static void check( const char *op, const vec_union &r, const double *e, int n ) 
   }
 }
 static void check_s( const char *op, double r, double e ) {
-  vec_union u = make_vec_union( r, 0, 0, 0 );
+  vec_union u = helpers::make_vec_union( r, 0, 0, 0 );
   check( op, u, &e, 1 );
 }
 static void check_b( const char *op, bool r, bool e ) {
@@ -515,8 +515,9 @@ static void check_mat(
     for( int j = 0; j < N; ++j ) {
       e[i * N + j] = (double)fl[j];
     }
-    u[i] = N == 4 ? make_vec_union( ea[i * 4], ea[i * 4 + 1], ea[i * 4 + 2], ea[i * 4 + 3] ) :
-                    make_vec_union( ea[i * N], ea[i * N + 1], N == 3 ? ea[i * N + 2] : -0.0, s );
+    u[i] = N == 4 ?
+             helpers::make_vec_union( ea[i * 4], ea[i * 4 + 1], ea[i * 4 + 2], ea[i * 4 + 3] ) :
+             helpers::make_vec_union( ea[i * N], ea[i * N + 1], N == 3 ? ea[i * N + 2] : -0.0, s );
   }
   if( N == 2 ) {
     check_m<N>( name, "from float", mat2( f[0], f[1] ), e );
@@ -557,7 +558,7 @@ static void check_extra( const double *pa, const double *pb ) {
   check( "vec2 from float", vec2( f ).to256d(), ef, 2 );
   check( "vec3 from float", vec3( f ).to256d(), ef, 3 );
   check( "vec4 from float", vec4( f ).to256d(), ef, 4 );
-  vec_union u = make_vec_union( pa[0], pa[1], pa[2], pa[3] );
+  vec_union u = helpers::make_vec_union( pa[0], pa[1], pa[2], pa[3] );
   check( "vec2 from vec_union", vec2( u ).to256d(), pa, 2 );
   check( "vec3 from vec_union", vec3( u ).to256d(), pa, 3 );
   check( "vec4 from vec_union", vec4( u ).to256d(), pa, 4 );

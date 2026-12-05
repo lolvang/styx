@@ -1,34 +1,8 @@
 #pragma once
 
+#include "helpers/mat3f_sse_helpers.inl"
+
 namespace styx {
-
-  // x with w cleared to +0: after an operation that turns the zero lane into -0 or NaN (0 s for
-  // negative or infinite s, 0 / s, 0 / 0).
-  inline __m128 mat3f_xyz( const __m128 &x ) {
-    return _mm_and_ps( x, _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) ) );
-  }
-
-  // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] + x2 b[2], each element of
-  // x broadcast and multiplied by a whole row of b, added in the same order as the scalar version
-  // (with FMA fmadd( x2, b[2], fmadd( x0, b[0], x1 b[1] ) )). w is x0 0 + .., -0 or NaN for
-  // negative or infinite elements, so it is cleared to +0.
-  // Lanes below: x is [ x0 x1 x2 .. ], row k of b is b[k] = [ bk0 bk1 bk2 0 ].
-  inline __m128 mat3f_row( const __m128 &x, const mat3f &b ) {
-    __m128 x0 = _mm_shuffle_ps( x, x, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ x0 x0 x0 x0 ]
-    __m128 x1 = _mm_shuffle_ps( x, x, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ x1 x1 x1 x1 ]
-    __m128 x2 = _mm_shuffle_ps( x, x, _MM_SHUFFLE( 2, 2, 2, 2 ) ); // [ x2 x2 x2 x2 ]
-#if defined( VECMATH_HAS_FMA )
-    __m128 sum = _mm_fmadd_ps( x0, b._r[0].s, _mm_mul_ps( x1, b._r[1].s ) );
-    sum        = _mm_fmadd_ps( x2, b._r[2].s, sum );
-#else
-    __m128 sum = _mm_mul_ps( x0, b._r[0].s );                    // x0 * b[0]
-    sum        = _mm_add_ps( sum, _mm_mul_ps( x1, b._r[1].s ) ); // + x1 * b[1]
-    sum        = _mm_add_ps( sum, _mm_mul_ps( x2, b._r[2].s ) ); // + x2 * b[2]
-#endif
-    __m128 mask = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) );
-    return _mm_and_ps( sum, mask ); // w = +0
-  }
-
 
   // clang-format off
     inline mat3f::mat3f( fp32 s ){
@@ -100,32 +74,32 @@ namespace styx {
     return *this;
   }
 
-  // Row i of a * b is row i of a times b (mat3f_row); every row is computed before any is stored,
-  // so a *= a works.
+  // Row i of a * b is row i of a times b (sse::mat3f_row); every row is computed before any is
+  // stored, so a *= a works.
   inline mat3f &mat3f::operator*=( const mat3f &o ) {
-    __m128 r0 = mat3f_row( _r[0].s, o );
-    __m128 r1 = mat3f_row( _r[1].s, o );
-    __m128 r2 = mat3f_row( _r[2].s, o );
+    __m128 r0 = sse::mat3f_row( _r[0].s, o );
+    __m128 r1 = sse::mat3f_row( _r[1].s, o );
+    __m128 r2 = sse::mat3f_row( _r[2].s, o );
     _r[0].s   = r0;
     _r[1].s   = r1;
     _r[2].s   = r2;
     return *this;
   }
 
-  // Whole rows times or over s, w cleared to +0 (mat3f_xyz).
+  // Whole rows times or over s, w cleared to +0 (helpers::keep_xyz_ps).
   inline mat3f &mat3f::operator*=( fp32 o ) {
     __m128 s = _mm_set1_ps( o );
-    _r[0].s  = mat3f_xyz( _mm_mul_ps( _r[0].s, s ) );
-    _r[1].s  = mat3f_xyz( _mm_mul_ps( _r[1].s, s ) );
-    _r[2].s  = mat3f_xyz( _mm_mul_ps( _r[2].s, s ) );
+    _r[0].s  = helpers::keep_xyz_ps( _mm_mul_ps( _r[0].s, s ) );
+    _r[1].s  = helpers::keep_xyz_ps( _mm_mul_ps( _r[1].s, s ) );
+    _r[2].s  = helpers::keep_xyz_ps( _mm_mul_ps( _r[2].s, s ) );
     return *this;
   }
 
   inline mat3f &mat3f::operator/=( fp32 o ) {
     __m128 s = _mm_set1_ps( o );
-    _r[0].s  = mat3f_xyz( _mm_div_ps( _r[0].s, s ) );
-    _r[1].s  = mat3f_xyz( _mm_div_ps( _r[1].s, s ) );
-    _r[2].s  = mat3f_xyz( _mm_div_ps( _r[2].s, s ) );
+    _r[0].s  = helpers::keep_xyz_ps( _mm_div_ps( _r[0].s, s ) );
+    _r[1].s  = helpers::keep_xyz_ps( _mm_div_ps( _r[1].s, s ) );
+    _r[2].s  = helpers::keep_xyz_ps( _mm_div_ps( _r[2].s, s ) );
     return *this;
   }
 
@@ -166,7 +140,7 @@ namespace styx {
 
   // -x as the scalar version (a sign flip, so -( +0 ) = -0), on x, y and z only: w stays +0.
   inline mat3f operator-( const mat3f &m ) {
-    __m128 sign = _mm_setr_ps( -0.0f, -0.0f, -0.0f, 0.0f );
+    __m128 sign = helpers::signs_xyz_ps();
     mat3f  r;
     r._r[0].s = _mm_xor_ps( m._r[0].s, sign );
     r._r[1].s = _mm_xor_ps( m._r[1].s, sign );
@@ -193,15 +167,15 @@ namespace styx {
 
   inline mat3f operator*( const mat3f &a, const mat3f &b ) {
     mat3f r;
-    r._r[0].s = mat3f_row( a._r[0].s, b );
-    r._r[1].s = mat3f_row( a._r[1].s, b );
-    r._r[2].s = mat3f_row( a._r[2].s, b );
+    r._r[0].s = sse::mat3f_row( a._r[0].s, b );
+    r._r[1].s = sse::mat3f_row( a._r[1].s, b );
+    r._r[2].s = sse::mat3f_row( a._r[2].s, b );
     return r;
   }
 
   inline vec3f operator*( const vec3f &v, const mat3f &m ) {
     vec3f r;
-    r.s = mat3f_row( v.s, m );
+    r.s = sse::mat3f_row( v.s, m );
     return r;
   }
 
@@ -224,7 +198,7 @@ namespace styx {
     __m128 z    = _mm_broadcast_ss( &v.a[2] );             // [ v2 v2 v2 v2 ]
     __m128 sum  = _mm_fmadd_ps( c0, x, _mm_mul_ps( c1, y ) );
     sum         = _mm_fmadd_ps( c2, z, sum );
-    __m128 mask = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) );
+    __m128 mask = helpers::mask_xyz_ps();
     vec3f  r;
     r.s = _mm_and_ps( sum, mask ); // w = +0
     return r;
@@ -256,9 +230,9 @@ namespace styx {
   inline mat3f operator*( const mat3f &m, const fp32 v ) {
     __m128 s = _mm_set1_ps( v );
     mat3f  r;
-    r._r[0].s = mat3f_xyz( _mm_mul_ps( m._r[0].s, s ) );
-    r._r[1].s = mat3f_xyz( _mm_mul_ps( m._r[1].s, s ) );
-    r._r[2].s = mat3f_xyz( _mm_mul_ps( m._r[2].s, s ) );
+    r._r[0].s = helpers::keep_xyz_ps( _mm_mul_ps( m._r[0].s, s ) );
+    r._r[1].s = helpers::keep_xyz_ps( _mm_mul_ps( m._r[1].s, s ) );
+    r._r[2].s = helpers::keep_xyz_ps( _mm_mul_ps( m._r[2].s, s ) );
     return r;
   }
 
@@ -266,18 +240,18 @@ namespace styx {
 
   inline mat3f operator/( const mat3f &a, const mat3f &b ) {
     mat3f r;
-    r._r[0].s = mat3f_xyz( _mm_div_ps( a._r[0].s, b._r[0].s ) );
-    r._r[1].s = mat3f_xyz( _mm_div_ps( a._r[1].s, b._r[1].s ) );
-    r._r[2].s = mat3f_xyz( _mm_div_ps( a._r[2].s, b._r[2].s ) );
+    r._r[0].s = helpers::keep_xyz_ps( _mm_div_ps( a._r[0].s, b._r[0].s ) );
+    r._r[1].s = helpers::keep_xyz_ps( _mm_div_ps( a._r[1].s, b._r[1].s ) );
+    r._r[2].s = helpers::keep_xyz_ps( _mm_div_ps( a._r[2].s, b._r[2].s ) );
     return r;
   }
 
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     __m128 sv = _mm_set1_ps( s );
     mat3f  r;
-    r._r[0].s = mat3f_xyz( _mm_div_ps( m._r[0].s, sv ) );
-    r._r[1].s = mat3f_xyz( _mm_div_ps( m._r[1].s, sv ) );
-    r._r[2].s = mat3f_xyz( _mm_div_ps( m._r[2].s, sv ) );
+    r._r[0].s = helpers::keep_xyz_ps( _mm_div_ps( m._r[0].s, sv ) );
+    r._r[1].s = helpers::keep_xyz_ps( _mm_div_ps( m._r[1].s, sv ) );
+    r._r[2].s = helpers::keep_xyz_ps( _mm_div_ps( m._r[2].s, sv ) );
     return r;
   }
 

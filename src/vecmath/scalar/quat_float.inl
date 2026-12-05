@@ -62,10 +62,10 @@ namespace styx {
   inline quatf &quatf::operator*=( const quatf &o ) {
     fp32 ai = i, aj = j, ak = k, ar = r;
     fp32 bi = o.i, bj = o.j, bk = o.k, br = o.r;
-    i = fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj );
-    j = fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi );
-    k = fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br );
-    r = fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk );
+    i = helpers::fmadd( ar, bi, ai * br ) + helpers::fmadd( aj, bk, -ak * bj );
+    j = helpers::fmadd( ar, bj, -ai * bk ) + helpers::fmadd( aj, br, ak * bi );
+    k = helpers::fmadd( ar, bk, ai * bj ) + helpers::fmadd( -aj, bi, ak * br );
+    r = helpers::fmadd( ar, br, -ai * bi ) + helpers::fmadd( -aj, bj, -ak * bk );
     return *this;
   }
   inline quatf &quatf::operator*=( fp32 o ) {
@@ -91,7 +91,7 @@ namespace styx {
   }
 
   inline __m128    quatf::to128() const { return s; }
-  inline vec_union quatf::to256d() const { return make_vec_union( i, j, k, r ); }
+  inline vec_union quatf::to256d() const { return helpers::make_vec_union( i, j, k, r ); }
 
   inline fp32 quatf::operator()( uint32 n ) { return a[n]; }
 
@@ -147,10 +147,10 @@ namespace styx {
     fp32 ai = a.i, aj = a.j, ak = a.k, ar = a.r;
     fp32 bi = b.i, bj = b.j, bk = b.k, br = b.r;
     return quatf(
-      fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj ),
-      fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi ),
-      fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br ),
-      fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk )
+      helpers::fmadd( ar, bi, ai * br ) + helpers::fmadd( aj, bk, -ak * bj ),
+      helpers::fmadd( ar, bj, -ai * bk ) + helpers::fmadd( aj, br, ak * bi ),
+      helpers::fmadd( ar, bk, ai * bj ) + helpers::fmadd( -aj, bi, ak * br ),
+      helpers::fmadd( ar, br, -ai * bi ) + helpers::fmadd( -aj, bj, -ak * bk )
     );
   }
   inline quatf operator*( const quatf &a, fp32 b ) {
@@ -168,7 +168,7 @@ namespace styx {
   // ( ai bi + aj bj ) + ( ak bk + ar br ), each pair fused with VECMATH_HAS_FMA: the order of the
   // sse code's sum, so every level of a family gives the same bits.
   inline fp32 dot( const quatf &a, const quatf &b ) {
-    return fmadd( a.i, b.i, a.j * b.j ) + fmadd( a.k, b.k, a.r * b.r );
+    return helpers::fmadd( a.i, b.i, a.j * b.j ) + helpers::fmadd( a.k, b.k, a.r * b.r );
   }
   inline fp32  len( const quatf &a ) { return sqrt( dot( a, a ) ); }
   inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
@@ -206,16 +206,16 @@ namespace styx {
   // it costs no shuffles), and tr = -dot( r.ijk, v ) as vec3's dot: fmadd( ri, vi, rj vj ) + rk vk.
   // The SIMD code computes the same operations in the same order.
   inline vec3f rotate( const vec3f &v, const quatf &r ) {
-    fp32 ti = fnmadd( r.k, v.j, fmadd( r.r, v.i, r.j * v.k ) );
-    fp32 tj = fnmadd( r.i, v.k, fmadd( r.r, v.j, r.k * v.i ) );
-    fp32 tk = fnmadd( r.j, v.i, fmadd( r.r, v.k, r.i * v.j ) );
+    fp32 ti = helpers::fnmadd( r.k, v.j, helpers::fmadd( r.r, v.i, r.j * v.k ) );
+    fp32 tj = helpers::fnmadd( r.i, v.k, helpers::fmadd( r.r, v.j, r.k * v.i ) );
+    fp32 tk = helpers::fnmadd( r.j, v.i, helpers::fmadd( r.r, v.k, r.i * v.j ) );
     fp32 rk = r.k * v.k; // its own statement, so clang doesn't fuse it into the sum
-    fp32 tr = -( fmadd( r.i, v.i, r.j * v.j ) + rk );
+    fp32 tr = -( helpers::fmadd( r.i, v.i, r.j * v.j ) + rk );
 
     return vec3f(
-      fmadd( tk, r.j, fnmadd( tj, r.k, fmsub( ti, r.r, tr * r.i ) ) ),
-      fmadd( ti, r.k, fnmadd( tk, r.i, fmsub( tj, r.r, tr * r.j ) ) ),
-      fmadd( tj, r.i, fnmadd( ti, r.j, fmsub( tk, r.r, tr * r.k ) ) )
+      helpers::fmadd( tk, r.j, helpers::fnmadd( tj, r.k, helpers::fmsub( ti, r.r, tr * r.i ) ) ),
+      helpers::fmadd( ti, r.k, helpers::fnmadd( tk, r.i, helpers::fmsub( tj, r.r, tr * r.j ) ) ),
+      helpers::fmadd( tj, r.i, helpers::fnmadd( ti, r.j, helpers::fmsub( tk, r.r, tr * r.k ) ) )
     );
   }
   inline quatf sgn( const quatf &a ) {

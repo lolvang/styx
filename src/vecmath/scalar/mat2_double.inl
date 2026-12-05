@@ -67,7 +67,7 @@ namespace styx {
     mat2 r = *this; // z and w are already 0 in every mat2; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] );
+        r._r[i].a[j] = helpers::fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] );
       }
     }
     *this = r;
@@ -148,7 +148,7 @@ namespace styx {
     mat2 r = a; // z and w are already 0 in every mat2; only x and y are overwritten
     for( uint32 i = 0; i < 2; ++i ) {
       for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] );
+        r._r[i].a[j] = helpers::fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] );
       }
     }
     return r;
@@ -156,8 +156,8 @@ namespace styx {
 
   inline vec2 operator*( const vec2 &v, const mat2 &m ) {
     vec2 r;
-    r.x = fmadd( v.x, m._r[0].x, v.y * m._r[1].x );
-    r.y = fmadd( v.x, m._r[0].y, v.y * m._r[1].y );
+    r.x = helpers::fmadd( v.x, m._r[0].x, v.y * m._r[1].x );
+    r.y = helpers::fmadd( v.x, m._r[0].y, v.y * m._r[1].y );
     r.z = 0;
     r.w = 0;
     return r;
@@ -165,8 +165,8 @@ namespace styx {
 
   inline vec2 operator*( const mat2 &m, const vec2 &v ) {
     vec2 r;
-    r.x = fmadd( m._r[0].x, v.x, m._r[0].y * v.y );
-    r.y = fmadd( m._r[1].x, v.x, m._r[1].y * v.y );
+    r.x = helpers::fmadd( m._r[0].x, v.x, m._r[0].y * v.y );
+    r.y = helpers::fmadd( m._r[1].x, v.x, m._r[1].y * v.y );
     r.z = 0;
     r.w = 0;
     return r;
@@ -192,11 +192,11 @@ namespace styx {
   }
 
   inline fp64 determinant( const mat2 &m ) {
-    return fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+    return helpers::fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
   }
 
   inline mat2 inverse( const mat2 &m ) {
-    fp64 det = fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+    fp64 det = helpers::fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
     return mat2( m._r[1].y, -m._r[0].y, -m._r[1].x, m._r[0].x ) / det;
   }
 
