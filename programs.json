@@ -3,12 +3,14 @@
     {
       "step": "sincos-bench",
       "description": "Speed of the sin/cos variants in explorations/sincos",
-      "source": "explorations/sincos/sincos_bench.cpp"
+      "source": "explorations/sincos/sincos_bench.cpp",
+      "min_level": "v3"
     },
     {
       "step": "sincos-accuracy",
       "description": "Accuracy of the sin/cos variants in explorations/sincos",
-      "source": "explorations/sincos/accuracy.cpp"
+      "source": "explorations/sincos/accuracy.cpp",
+      "min_level": "v3"
     },
     {
       "step": "mat4-inverse-accuracy",
@@ -74,7 +76,7 @@
       "step": "mat2-add-l1",
       "description": "mat2 a + b loop shapes in L1 and at the bench size in explorations/mat2_add",
       "source": "explorations/mat2_add/l1.cpp",
-      "cpu": "x86_64_v3"
+      "min_level": "v3"
     },
     {
       "step": "mat3-mul-vec-exact",
@@ -110,7 +112,7 @@
       "step": "sse-norm-speed",
       "description": "dpps, sqrt_ps and sqrt_ss norms timed in one executable in explorations/sse_norm",
       "source": "explorations/sse_norm/speed.cpp",
-      "cpu": "x86_64_v3"
+      "min_level": "v3"
     },
     {
       "step": "fast-norm-accuracy",
@@ -123,19 +125,19 @@
       "step": "fast-norm-variants",
       "description": "Precision and speed of the norm variants in explorations/fast_norm",
       "source": "explorations/fast_norm/variants.cpp",
-      "cpu": "x86_64_v3"
+      "min_level": "v3"
     },
     {
       "step": "fast-norm-soft-sqrt",
       "description": "Divider-free exact sqrt in explorations/fast_norm",
       "source": "explorations/fast_norm/soft_sqrt.cpp",
-      "cpu": "x86_64_v3"
+      "min_level": "v3"
     },
     {
       "step": "fast-norm-divider",
       "description": "Throughput and latency of sqrt, div and rsqrt in explorations/fast_norm",
       "source": "explorations/fast_norm/divider.cpp",
-      "cpu": "x86_64_v3"
+      "min_level": "v3"
     },
     {
       "step": "mat4f-avx-exact",
@@ -155,8 +157,7 @@
       "step": "mat4f-avx-speed",
       "description": "mat4f a * b on scalar, sse4 and zmm code timed in explorations/mat4f_avx",
       "source": "explorations/mat4f_avx/speed.cpp",
-      "cpu": "x86_64_v4",
-      "needs": "v4"
+      "min_level": "v4"
     },
     {
       "step": "mat4f-avx-align",

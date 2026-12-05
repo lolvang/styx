@@ -1,6 +1,6 @@
 // Throughput (independent iterations over 1024 inputs) and latency (dependent chain) of the
 // divider instructions, in ns.
-// clang/gcc only (GCC-style asm barriers), for an AVX2 + FMA CPU: zig build fast-norm-divider.
+// For an AVX2 + FMA CPU: zig build fast-norm-divider, or build.py fast-norm-divider (MSVC).
 #if defined( __clang__ )
 #pragma clang fp contract( off ) // the variants are written out op by op; keep them that way
 #endif
@@ -9,7 +9,8 @@
 #include <immintrin.h>
 #include <vector>
 
-#define NOINL __attribute__( ( noinline ) )
+#include "../compiler.h"
+
 static const int N = 1024, PASSES = 256;
 
 template <class T, class F> NOINL double thr( const T *in, T *out, F f ) {
@@ -17,11 +18,11 @@ template <class T, class F> NOINL double thr( const T *in, T *out, F f ) {
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int p = 0; p < PASSES; ++p ) {
-#pragma clang loop vectorize( disable ) interleave( disable )
+NO_VECTORIZE
       for( int i = 0; i < N; ++i ) {
         out[i] = f( in[i] );
       }
-      asm volatile( "" ::: "memory" );
+      MEMORY_BARRIER();
     }
     double ns =
       std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count();
@@ -30,14 +31,15 @@ template <class T, class F> NOINL double thr( const T *in, T *out, F f ) {
   return best;
 }
 
-template <class T, class F> NOINL double lat( T x, F f ) {
+template <class T, class F> NOINL double lat( T start, F f ) {
+  T x = start; // a local: MSVC keeps an __m128 / __m256d parameter in memory (passed by reference)
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int i = 0; i < N * PASSES; ++i ) {
       x = f( x );
     }
-    asm volatile( "" ::"x"( x ) );
+    keep_value( x );
     double ns =
       std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count();
     best = ns / ( N * PASSES ) < best ? ns / ( N * PASSES ) : best;

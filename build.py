@@ -39,15 +39,15 @@ OPTIMIZE_MODES: list[str] = ["debug", "safe", "fast", "small"]
 # The project's options, as build.zig declares them: name -> (kind, help). kind is "bool",
 # "string" or a list of the allowed values.
 OPTIONS: dict[str, tuple[str | list[str], str]] = {
-    "level": (LEVELS, "CPU level: scalar, v1, v2, avx, v3 or v4 (default v3)"),
+    "level": (LEVELS, "CPU level: scalar, v1, v2, avx, v3 or v4 (default: the highest level the target CPU has; one it lacks is an error)"),
     "fast-trig": ("bool", "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality (default: on with -Dfast-simd, else off)"),
     "fast-norm": ("bool", "Fast float norm (VECMATH_FAST_NORM) instead of exact (default: on with -Dfast-simd, else off)"),
     "single-header": ("bool", "Regenerate single_headers/styx.h from src/ with quom before building the tests (default true; needs Python and quom)"),
     "fast-simd": ("bool", "Fastest SIMD algorithm per operation, not bit-identical between levels (VECMATH_FAST_SIMD; default false)"),
     "optimize": (OPTIMIZE_MODES, "Prioritize performance, safety, or binary size (default: debug; benchmarks and explorations: fast)"),
-    "cpu": ("string", "Target CPU: native or a zig CPU name (x86_64, x86_64_v2, sandybridge, x86_64_v3, x86_64_v4); MSVC maps it to an -arch switch (default: none)"),
-    "bench-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU)"),
-    "bench-scalar-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with)"),
+    "cpu": ("string", "Target CPU: native or a zig CPU name (x86_64, x86_64_v2, sandybridge, x86_64_v3, x86_64_v4); MSVC maps it to an -arch switch (default: native, this machine; a CPU this machine can't run is an error)"),
+    "bench-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU; a CPU this machine can't run is an error)"),
+    "bench-scalar-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with; a CPU this machine can't run is an error)"),
     "bench-asm": ("bool", "bench-mixed: also write each program's asm listing, gzipped, with source lines (build.py only, to build/msvc/bench-mixed/<program>.asm.gz; zig build writes none; about 6 s more per program) (default false)"),
 }
 
@@ -396,7 +396,7 @@ def build_test(msvc: Msvc, opts: Options, name: str, level: str, run: bool, cpu:
     debug = optimize_of(opts, "debug") == "debug"
     out = OUT / name
     flags = (COMMON + (DEBUG if debug else RELEASE) + TEST_COMMON + (TEST_DEBUG if debug else TEST_RELEASE)
-             + arch_flags(cpu or opt_str(opts, "cpu")) + vecmath_macros(opts, level))
+             + arch_flags(cpu or target_cpu(opts)) + vecmath_macros(opts, level))
     print(f"{name}: building ({'debug' if debug else 'release'}, level {level}{f', {cpu}' if cpu else ''})")
     build_program(msvc, out, name, flags, ROOT / "test" / "tests.cpp", debug, ltcg=True)
     if run:
@@ -407,11 +407,11 @@ def build_test(msvc: Msvc, opts: Options, name: str, level: str, run: bool, cpu:
 
 
 def step_install(msvc: Msvc, opts: Options) -> None:
-    build_test(msvc, opts, "test", opt_str(opts, "level") or "v3", run=False)
+    build_test(msvc, opts, "test", target_level(opts), run=False)
 
 
 def step_test(msvc: Msvc, opts: Options) -> None:
-    build_test(msvc, opts, "test", opt_str(opts, "level") or "v3", run=True)
+    build_test(msvc, opts, "test", target_level(opts), run=True)
 
 
 def run_all(msvc: Msvc, opts: Options, builds: list[tuple[str, str, str | None]]) -> None:
@@ -440,8 +440,33 @@ def target_levels(cpu: str | None) -> list[str]:
     return LEVELS[: LEVELS.index(top) + 1]
 
 
+def target_cpu(opts: Options) -> str:
+    """-Dcpu, or native (this machine) as zig's default target."""
+    return opt_str(opts, "cpu") or "native"
+
+
+def target_level(opts: Options) -> str:
+    """-Dlevel, or the highest level the target CPU has."""
+    return opt_str(opts, "level") or target_levels(target_cpu(opts))[-1]
+
+
+def check_cpu_options(opts: Options) -> None:
+    """Fails on a CPU option naming a CPU this machine can't run, or a -Dlevel the target CPU
+    lacks (owner 2026-12-05: defaults follow this machine; explicit values must run here)."""
+    host = host_levels()
+    for name in ("cpu", "bench-cpu", "bench-scalar-cpu"):
+        cpu = opt_str(opts, name)
+        if cpu is not None and cpu != "native":
+            top = target_levels(cpu)[-1]
+            if top not in host:
+                fail(f"-D{name}={cpu}: this machine lacks {top} (it has up to {host[-1]})")
+    level = opt_str(opts, "level")
+    if level is not None and level not in target_levels(target_cpu(opts)):
+        fail(f"-Dlevel={level}: the target CPU ({target_cpu(opts)}) lacks it (it has up to {target_levels(target_cpu(opts))[-1]})")
+
+
 def step_test_all(msvc: Msvc, opts: Options) -> None:
-    levels = target_levels(opt_str(opts, "cpu"))
+    levels = target_levels(target_cpu(opts))
     run_all(msvc, opts, [(f"test-{l}", l, None) for l in levels])
 
 
@@ -549,6 +574,99 @@ def step_bench(msvc: Msvc, opts: Options) -> None:
     bench.mixed()
 
 
+# --- programs.json (the explorations) -----------------------------------------------------------
+
+PROGRAM_FIELDS = {"step", "description", "source", "levels", "level_macro", "cpu", "min_level", "macros", "single_header"}
+
+
+def load_programs() -> list[dict[str, object]]:
+    """programs.json's entries, checked as build.zig's ProgramSpec reads them."""
+    path = ROOT / "programs.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        fail(f"cannot read {path.name}: {e}")
+    programs: list[dict[str, object]] = data.get("programs", []) if isinstance(data, dict) else []
+    for p in programs:
+        unknown = set(p) - PROGRAM_FIELDS
+        if unknown or not all(isinstance(p.get(k), str) for k in ("step", "description", "source")):
+            fail(f"{path.name}: bad entry {p.get('step', p)} (unknown fields: {', '.join(sorted(unknown)) or 'none'})")
+        for l in [*str_list(p, "levels"), *([p["min_level"]] if "min_level" in p else [])]:
+            if l not in LEVELS:
+                fail(f"{path.name}: {p['step']}: unknown level {l}")
+        if p.get("cpu", "target") not in ("target", "oldest"):
+            fail(f"{path.name}: {p['step']}: cpu must be target or oldest, not {p['cpu']} (min_level names a level the program needs)")
+    return programs
+
+
+def str_list(p: dict[str, object], key: str) -> list[str]:
+    value = p.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        fail(f"programs.json: {p.get('step')}: {key} must be a list of strings")
+    return [str(v) for v in value]
+
+
+def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) -> None:
+    """Builds and runs a programs.json step's programs, as build.zig's addPrograms makes them:
+    one program per level (<step>-<level>, with VECMATH_<LEVEL> unless level_macro is false) or
+    one without levels (<step>). cpu: target (-Dcpu, default this machine) or oldest (each level's
+    oldest CPU; levels this machine lacks are skipped). min_level: the entry is skipped when the
+    target CPU lacks that level. Release builds (zig: ReleaseFast) with the
+    entry's macros only, each with its asm listing gzipped; output in build/msvc/<step>/. Goes on
+    after a failing program, as zig does, and fails at the end."""
+    host = host_levels()
+    failed: list[str] = []
+    for p in entries:
+        step = str(p["step"])
+        min_level = p.get("min_level")
+        if isinstance(min_level, str) and min_level not in target_levels(target_cpu(opts)):
+            print(f"{step}: skipped (the target CPU, {target_cpu(opts)}, lacks {min_level})")
+            continue
+        if p.get("single_header") is True:
+            update_single_header(opts)
+        cpu = str(p.get("cpu", "target"))
+        macros = [f"-D{m}" for m in str_list(p, "macros")]
+        levels = str_list(p, "levels")
+        builds: list[tuple[str, list[str]]] = []  # (program name, flags)
+        if not levels:
+            builds.append((step, arch_flags(target_cpu(opts)) + macros))
+        for l in levels:
+            if cpu == "oldest" and l not in host:
+                continue
+            level_cpu = LEVEL_CPU[l] if cpu == "oldest" else target_cpu(opts)
+            level_macro = [f"-DVECMATH_{l.upper()}"] if p.get("level_macro", True) is not False else []
+            builds.append((f"{step}-{l}", arch_flags(level_cpu) + level_macro + macros))
+        out = OUT / step
+        for name, flags in builds:
+            try:
+                print(f"{name}: building")
+                build_program(msvc, out, name, COMMON + RELEASE + ["-EHsc"] + flags, ROOT / str(p["source"]), debug=False, asm=True)
+                print(f"{name}: running")
+                r = subprocess.run([str(out / f"{name}.exe")], cwd=out)
+                if r.returncode != 0:
+                    fail(f"{name} failed (exit {r.returncode})")
+            except BuildError as e:
+                print(f"error: {e}", file=sys.stderr)
+                failed.append(name)
+    if failed:
+        fail(f"failed: {', '.join(failed)}")
+
+
+def add_program_steps() -> None:
+    """A step per programs.json step name; entries sharing a name run in file order."""
+    groups: dict[str, list[dict[str, object]]] = {}
+    for p in load_programs():
+        groups.setdefault(str(p["step"]), []).append(p)
+    for step, entries in groups.items():
+        if step in STEPS:
+            fail(f"programs.json: step {step} is one of build.py's own")
+
+        def run(msvc: Msvc, opts: Options, entries: list[dict[str, object]] = entries) -> None:
+            run_programs(msvc, opts, entries)
+
+        STEPS[step] = (run, str(entries[0]["description"]))
+
+
 STEPS: dict[str, tuple[Callable[[Msvc, Options], None], str]] = {
     "install": (step_install, "Build the test program (default step)"),
     "test": (step_test, "Build and run the Catch tests"),
@@ -565,6 +683,7 @@ def main(argv: list[str]) -> int:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(line_buffering=True)
     try:
+        add_program_steps()
         steps, opts = parse_args(argv)
         if opts.pop("help", False):
             print_help()
@@ -572,6 +691,7 @@ def main(argv: list[str]) -> int:
         if opts.pop("list", False):
             print_steps()
             return 0
+        check_cpu_options(opts)
         for s in steps:
             if s not in STEPS:
                 fail(f"no such step: {s} (python build.py -l lists them)")

@@ -195,13 +195,15 @@ zig build test-min-cpu                # all 6 levels, each built for the oldest 
 zig build                             # build and install zig-out/bin/test(.exe)
 ```
 
-- `-Dlevel`: `v4`, `v3` (default), `avx`, `v2`, `v1` or `scalar`. `-Dfast-trig` builds with
+- `-Dlevel`: `v4`, `v3`, `avx`, `v2`, `v1` or `scalar`; the default is the highest level the target
+  CPU has, and a level it lacks is an error. `-Dfast-trig` builds with
   `VECMATH_FAST_TRIG`, `-Dfast-norm` with `VECMATH_FAST_NORM`, `-Dfast-simd` with
   `VECMATH_FAST_SIMD` (`-Dfast-trig=false` / `-Dfast-norm=false` define them as 0, which keeps
   quality trigonometry / the exact norm with `-Dfast-simd`); they work with every
   step.
 - The CPU target decides which instructions are allowed; the default is the machine you build on
-  (override with `-Dcpu`, e.g. `-Dcpu=x86_64_v2`). `test-all` skips the levels the target CPU
+  (override with `-Dcpu`, e.g. `-Dcpu=x86_64_v2`; a CPU this machine can't run is an error, as
+  are `-Dbench-cpu` and `-Dbench-scalar-cpu` values it can't run). `test-all` skips the levels the target CPU
   lacks. `test-min-cpu` builds each level for the oldest CPU it runs on (see the table above),
   which checks that no level uses instructions it shouldn't. `--release=fast` works with every
   step.

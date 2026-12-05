@@ -37,6 +37,27 @@ fn cpuHasLevel(cpu: std.Target.Cpu, l: Level) bool {
   };
 }
 
+// The highest level the CPU has.
+fn topLevel(cpu: std.Target.Cpu) Level {
+  var top: Level = .scalar;
+  for (all_levels) |l| {
+    if (cpuHasLevel(cpu, l)) {
+      top = l;
+    }
+  }
+  return top;
+}
+
+// Fails unless this machine runs code built for the CPU that the -D<option> chose (owner
+// 2026-12-05: the defaults follow this machine, and an explicit CPU must run here).
+fn checkRunsHere(b: *std.Build, option: []const u8, cpu: std.Target.Cpu) void {
+  const host_top = topLevel(b.graph.host.result.cpu);
+  const top = topLevel(cpu);
+  if (@intFromEnum(top) > @intFromEnum(host_top)) {
+    std.process.fatal("-D{s}: this machine lacks {t} (it has up to {t})", .{ option, top, host_top });
+  }
+}
+
 // The given target with its CPU replaced by the oldest one the level runs on.
 fn minCpuTarget(b: *std.Build, base: std.Build.ResolvedTarget, l: Level) std.Build.ResolvedTarget {
   var q = base.query;
@@ -261,8 +282,8 @@ const ProgramSpec = struct {
   levels: []const Level = &.{},
   level_macro: bool = true,
   cpu: []const u8 = "target",
+  min_level: ?Level = null,
   macros: []const []const u8 = &.{},
-  needs: ?Level = null,
   single_header: bool = false,
 };
 
@@ -273,10 +294,10 @@ const ProgramsFile = struct {
 // The steps listed in programs.json (the explorations; build.py reads the same file for MSVC).
 // Each entry builds its source in release and runs it, once per level if it has levels (with
 // VECMATH_<LEVEL> unless level_macro is false, the program named <step>-<level>), else once
-// (named <step>). cpu: "target" builds for the target CPU, "oldest" for each level's oldest CPU
-// (levels this machine lacks are left out), any other value names a zig CPU (e.g. x86_64_v3).
-// needs: the step runs nothing unless this machine has that level. Entries with the same step
-// name add to one step.
+// (named <step>). cpu: "target" builds for the target CPU (default: this machine), "oldest" for
+// each level's oldest CPU (levels this machine lacks are left out). min_level: the level the
+// program needs at least; the entry is left out when the target CPU lacks it. Entries with the
+// same step name add to one step.
 fn addPrograms(b: *std.Build, target: std.Build.ResolvedTarget) void {
   b.dependOnFileContents(b.path("programs.json"));
   const file = b.root.joinString(b.allocator, "programs.json") catch @panic("OOM");
@@ -289,22 +310,24 @@ fn addPrograms(b: *std.Build, target: std.Build.ResolvedTarget) void {
   const host = b.graph.host.result.cpu;
   for (parsed.programs) |p| {
     const step = if (b.top_level_steps.get(p.step)) |tls| &tls.step else b.step(p.step, p.description);
-    if (p.needs) |n| {
-      if (!cpuHasLevel(host, n)) {
+    const oldest = std.mem.eql(u8, p.cpu, "oldest");
+    if (!oldest and !std.mem.eql(u8, p.cpu, "target")) {
+      std.process.fatal("programs.json: {s}: cpu must be target or oldest, not {s} (min_level names a level the program needs)", .{ p.step, p.cpu });
+    }
+    if (p.min_level) |m| {
+      if (!cpuHasLevel(target.result.cpu, m)) {
         continue;
       }
     }
-    const oldest = std.mem.eql(u8, p.cpu, "oldest");
-    const named: ?[]const u8 = if (oldest or std.mem.eql(u8, p.cpu, "target")) null else p.cpu;
     if (p.levels.len == 0) {
-      addProgramRun(b, step, p.step, benchTarget(b, target, named), p.source, p.macros);
+      addProgramRun(b, step, p.step, target, p.source, p.macros);
       continue;
     }
     for (p.levels) |l| {
       if (oldest and !cpuHasLevel(host, l)) {
         continue;
       }
-      const t = if (oldest) minCpuTarget(b, target, l) else benchTarget(b, target, named);
+      const t = if (oldest) minCpuTarget(b, target, l) else target;
       var macros = std.ArrayList([]const u8).empty;
       if (p.level_macro) {
         macros.append(b.allocator, levelMacro(l)) catch @panic("OOM");
@@ -332,7 +355,15 @@ fn addProgramRun(
 pub fn build(b: *std.Build) void {
   const target = b.standardTargetOptions(.{});
   const optimize = b.standardOptimizeOption(.{});
-  const level = b.option(Level, "level", "CPU level: scalar, v1, v2, avx, v3 or v4 (default v3)") orelse .v3;
+  // The target CPU defaults to this machine (native); -Dlevel to the highest level it has.
+  if (b.user_input_options.get("cpu") != null) {
+    checkRunsHere(b, "cpu", target.result.cpu);
+  }
+  const target_top = topLevel(target.result.cpu);
+  const level = b.option(Level, "level", "CPU level: scalar, v1, v2, avx, v3 or v4 (default: the highest level the target CPU has; one it lacks is an error)") orelse target_top;
+  if (!cpuHasLevel(target.result.cpu, level)) {
+    std.process.fatal("-Dlevel={t}: the target CPU ({s}) lacks it (it has up to {t})", .{ level, target.result.cpu.model.name, target_top });
+  }
   const fast_trig = b.option(bool, "fast-trig", "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality (default: on with -Dfast-simd, else off)");
   // fast_trig and fast_norm are null when not given: then -Dfast-simd decides. =false defines the
   // macro as 0, which keeps quality trig / the exact norm even with -Dfast-simd.
@@ -382,8 +413,14 @@ pub fn build(b: *std.Build) void {
   // The generator runs on the host; its output (mixed_programs.inl) is included by mixed.cpp.
   const simd_paths_step = b.step("bench-simd-paths", "Benchmark every SIMD level against scalar code (release builds) and compare them");
   const mixed_step = b.step("bench-mixed", "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs");
-  const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU)");
-  const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with)");
+  const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU; a CPU this machine can't run is an error)");
+  const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with; a CPU this machine can't run is an error)");
+  if (bench_cpu != null) {
+    checkRunsHere(b, "bench-cpu", benchTarget(b, target, bench_cpu).result.cpu);
+  }
+  if (bench_scalar_cpu != null) {
+    checkRunsHere(b, "bench-scalar-cpu", benchTarget(b, target, bench_scalar_cpu).result.cpu);
+  }
   // Declared so both builds take the same options; only build.py (cl -Fa) writes listings.
   _ = b.option(bool, "bench-asm", "bench-mixed: also write each program's asm listing, gzipped, with source lines (build.py only, to build/msvc/bench-mixed/<program>.asm.gz; zig build writes none; about 6 s more per program) (default false)");
   // The timed programs (per level and scalar) use the same optimize mode as the rest of the

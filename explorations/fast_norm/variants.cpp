@@ -1,7 +1,7 @@
 // norm( a ) = a / sqrt( s ), s = dot( a, a ): precision and speed of reciprocal variants.
 // Error of each result element in ulps of that element against a / sqrt( s ) with the same s
 // (the dot's rounding is common to all variants), from a reference with extra precision.
-// clang/gcc only (GCC-style asm barriers), for an AVX2 + FMA CPU: zig build fast-norm-variants.
+// For an AVX2 + FMA CPU: zig build fast-norm-variants, or build.py fast-norm-variants (MSVC).
 #if defined( __clang__ )
 #pragma clang fp contract( off ) // the variants are written out op by op; keep them that way
 #endif
@@ -12,7 +12,8 @@
 #include <random>
 #include <vector>
 
-#define NOINL __attribute__( ( noinline ) )
+#include "../compiler.h"
+
 static const int N = 1024, PASSES = 256;
 
 // ---------- float, sse only (no FMA) ----------
@@ -47,7 +48,7 @@ struct F3g { // guarded: positive normal finite s takes rsqrt + 1 Newton, everyt
   static __m128 f( __m128 a ) {
     __m128   s    = dot_bc( a );
     unsigned bits = (unsigned)_mm_cvtsi128_si32( _mm_castps_si128( s ) );
-    if( __builtin_expect( bits - 0x00800000u < 0x7f800000u - 0x00800000u, 1 ) ) {
+    if( LIKELY( bits - 0x00800000u < 0x7f800000u - 0x00800000u ) ) {
       return _mm_mul_ps( a, nr( _mm_rsqrt_ps( s ), s ) );
     }
     return _mm_div_ps( a, _mm_sqrt_ps( s ) );
@@ -102,11 +103,11 @@ template <class V, class T> NOINL double thr( const T *in, T *out ) {
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int p = 0; p < PASSES; ++p ) {
-#pragma clang loop vectorize( disable ) interleave( disable )
+NO_VECTORIZE
       for( int i = 0; i < N; ++i ) {
         out[i] = V::f( in[i] );
       }
-      asm volatile( "" ::: "memory" );
+      MEMORY_BARRIER();
     }
     double ns =
       std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count();
@@ -115,14 +116,15 @@ template <class V, class T> NOINL double thr( const T *in, T *out ) {
   return best;
 }
 template <class V, class T>
-NOINL double lat( T x ) { // dependent chain: the result is normalised again
+NOINL double lat( T start ) { // dependent chain: the result is normalised again
+  T x = start; // a local: MSVC keeps an __m128 / __m256d parameter in memory (passed by reference)
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int i = 0; i < N * PASSES; ++i ) {
       x = V::f( x );
     }
-    asm volatile( "" ::"x"( x ) );
+    keep_value( x );
     double ns =
       std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count();
     best = ns / ( N * PASSES ) < best ? ns / ( N * PASSES ) : best;

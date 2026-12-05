@@ -3,19 +3,26 @@
 // With 64 matrices the data stays in L1; with 1024 (the size benchmarks/simd_paths uses) the three
 // buffers are 192 KB and both shapes wait on L2 bandwidth.
 //
-// Built for x86_64_v3 by zig build mat2-add-l1 (clang loop pragmas keep the loops as written).
+// Needs AVX2: zig build mat2-add-l1, or build.py mat2-add-l1 (MSVC). clang keeps the loops as
+// written (no vectorising, interleaving or unrolling); MSVC can only be kept from vectorising.
 #include <chrono>
 #include <cstdio>
 #include <immintrin.h>
 
-// Keeps the loop that follows as written: no vectorisation across matrices, no unrolling.
+#include "../compiler.h"
+
+// Keeps the loop that follows as written: no vectorisation across matrices, no unrolling (clang).
+#if defined( __clang__ )
 #define AS_WRITTEN _Pragma( "clang loop vectorize(disable) interleave(disable) unroll(disable)" )
+#else
+#define AS_WRITTEN NO_VECTORIZE
+#endif
 
 struct alignas( 32 ) M2 {
   __m256d r[2];
 };
 
-__attribute__( ( noinline ) ) void halves( const M2 *a, const M2 *b, M2 *o, int n ) {
+NOINL void halves( const M2 *a, const M2 *b, M2 *o, int n ) {
   AS_WRITTEN
   for( int i = 0; i < n; ++i ) {
     for( int k = 0; k < 2; ++k ) {
@@ -28,7 +35,7 @@ __attribute__( ( noinline ) ) void halves( const M2 *a, const M2 *b, M2 *o, int 
   }
 }
 
-__attribute__( ( noinline ) ) void rows( const M2 *a, const M2 *b, M2 *o, int n ) {
+NOINL void rows( const M2 *a, const M2 *b, M2 *o, int n ) {
   AS_WRITTEN
   for( int i = 0; i < n; ++i ) {
     o[i].r[0] = _mm256_add_pd( a[i].r[0], b[i].r[0] ); // [ x y 0 0 ]
@@ -43,7 +50,7 @@ template <class F> static double time( F f, const M2 *a, const M2 *b, M2 *o, int
     std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     for( long p = 0; p < reps; ++p ) {
       f( a, b, o, n );
-      __asm__ __volatile__( "" ::: "memory" );
+      MEMORY_BARRIER();
     }
     std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
 

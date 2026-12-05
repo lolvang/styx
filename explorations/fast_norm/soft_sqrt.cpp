@@ -2,7 +2,7 @@
 // best case: FMA available, positive normal inputs only (no zero / inf / NaN / denormal /
 // out-of-float-range handling). Checks it against sqrt and times it against sqrt alone and in
 // the norm shape a / sqrt( s ).
-// clang/gcc only (GCC-style asm barriers), for an AVX2 + FMA CPU: zig build fast-norm-soft-sqrt.
+// For an AVX2 + FMA CPU: zig build fast-norm-soft-sqrt, or build.py fast-norm-soft-sqrt (MSVC).
 #if defined( __clang__ )
 #pragma clang fp contract( off ) // the variants are written out op by op; keep them that way
 #endif
@@ -15,7 +15,8 @@
 #include <random>
 #include <vector>
 
-#define NOINL __attribute__( ( noinline ) )
+#include "../compiler.h"
+
 static const int N = 1024, PASSES = 256;
 
 static inline __m128 soft_sqrt_ps( __m128 x ) {
@@ -47,11 +48,11 @@ template <class T, class F> NOINL double thr( const T *in, T *out, F f ) {
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int p = 0; p < PASSES; ++p ) {
-#pragma clang loop vectorize( disable ) interleave( disable )
+NO_VECTORIZE
       for( int i = 0; i < N; ++i ) {
         out[i] = f( in[i] );
       }
-      asm volatile( "" ::: "memory" );
+      MEMORY_BARRIER();
     }
     double ns =
       std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count();
@@ -59,14 +60,15 @@ template <class T, class F> NOINL double thr( const T *in, T *out, F f ) {
   }
   return best;
 }
-template <class T, class F> NOINL double lat( T x, F f ) {
+template <class T, class F> NOINL double lat( T start, F f ) {
+  T x = start; // a local: MSVC keeps an __m128 / __m256d parameter in memory (passed by reference)
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int i = 0; i < N * PASSES; ++i ) {
       x = f( x );
     }
-    asm volatile( "" ::"x"( x ) );
+    keep_value( x );
     double ns =
       std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count();
     best = ns / ( N * PASSES ) < best ? ns / ( N * PASSES ) : best;
@@ -85,7 +87,7 @@ int main() {
       std::memcpy( &v[k], &bb, 4 );
     }
     __m128 x = _mm_loadu_ps( v ), s = soft_sqrt_ps( x ), t = _mm_sqrt_ps( x );
-    bad_f += __builtin_popcount( _mm_movemask_ps( _mm_cmpneq_ps( s, t ) ) );
+    bad_f += POPCOUNT( _mm_movemask_ps( _mm_cmpneq_ps( s, t ) ) );
     n_f += 4;
   }
   std::mt19937_64 rng( 9 );
@@ -97,7 +99,7 @@ int main() {
     }
     __m128 x = _mm_loadu_ps( v );
     bad_f +=
-      __builtin_popcount( _mm_movemask_ps( _mm_cmpneq_ps( soft_sqrt_ps( x ), _mm_sqrt_ps( x ) ) ) );
+      POPCOUNT( _mm_movemask_ps( _mm_cmpneq_ps( soft_sqrt_ps( x ), _mm_sqrt_ps( x ) ) ) );
     n_f += 4;
   }
   // double: random doubles within float range (the rsqrt seed's range)
@@ -109,7 +111,7 @@ int main() {
       std::ldexp( m( rng ), ex( rng ) ), std::ldexp( m( rng ), ex( rng ) ),
       std::ldexp( m( rng ), ex( rng ) ), std::ldexp( m( rng ), ex( rng ) )
     );
-    bad_d += __builtin_popcount(
+    bad_d += POPCOUNT(
       _mm256_movemask_pd( _mm256_cmp_pd( soft_sqrt_pd( x ), _mm256_sqrt_pd( x ), _CMP_NEQ_OQ ) )
     );
     n_d += 4;
