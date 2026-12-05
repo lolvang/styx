@@ -342,8 +342,63 @@ const ProgramSpec = struct {
   single_header: bool = false,
 };
 
-const ProgramsFile = struct {
+// An option of the build (both tools): its help text and default, for zig build --help, build.py
+// -h and the README. Options marked standard are declared by zig itself (its own help text).
+const OptionSpec = struct {
+  name: []const u8,
+  type: []const u8,
+  values: ?std.json.Value = null,
+  default: []const u8,
+  help: []const u8,
+  standard: bool = false,
+  zig_only: bool = false,
+};
+
+// A step of the build other than the programs.json ones: its description, and for the README the
+// group it is listed in and what it builds.
+const StepSpec = struct {
+  step: []const u8,
+  group: []const u8,
+  description: []const u8,
+  builds: []const u8,
+};
+
+// programs.json: the options, the steps and the programs, read by build.zig and build.py.
+const Spec = struct {
+  options: []const OptionSpec,
+  steps: []const StepSpec,
   programs: []const ProgramSpec,
+
+  fn load(b: *std.Build) Spec {
+    b.dependOnFileContents(b.path("programs.json"));
+    const file = b.root.joinString(b.allocator, "programs.json") catch @panic("OOM");
+    const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, file, b.allocator, .limited(1 << 20)) catch |err| {
+      std.debug.panic("cannot read {s}: {t}", .{ file, err });
+    };
+    return std.json.parseFromSliceLeaky(Spec, b.allocator, text, .{}) catch |err| {
+      std.debug.panic("{s}: {t}", .{ file, err });
+    };
+  }
+
+  // The option's help text with its default, as zig build --help and build.py -h show it.
+  fn option(self: Spec, b: *std.Build, name: []const u8) []const u8 {
+    for (self.options) |o| {
+      if (std.mem.eql(u8, o.name, name)) {
+        return b.fmt("{s} (default: {s})", .{ o.help, o.default });
+      }
+    }
+    std.process.fatal("programs.json: no option {s}", .{name});
+  }
+
+  // A step declared with its description from programs.json.
+  fn step(self: Spec, b: *std.Build, name: []const u8) *std.Build.Step {
+    for (self.steps) |s| {
+      if (std.mem.eql(u8, s.step, name)) {
+        return b.step(name, s.description);
+      }
+    }
+    std.process.fatal("programs.json: no step {s}", .{name});
+  }
 };
 
 // The steps listed in programs.json (the explorations; build.py reads the same file for MSVC).
@@ -353,17 +408,9 @@ const ProgramsFile = struct {
 // each level's oldest CPU (levels this machine lacks are left out). min_level: the level the
 // program needs at least; the entry is left out when the target CPU lacks it. Entries with the
 // same step name add to one step.
-fn addPrograms(b: *std.Build, out: *Out, target: std.Build.ResolvedTarget) void {
-  b.dependOnFileContents(b.path("programs.json"));
-  const file = b.root.joinString(b.allocator, "programs.json") catch @panic("OOM");
-  const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, file, b.allocator, .limited(1 << 20)) catch |err| {
-    std.debug.panic("cannot read {s}: {t}", .{ file, err });
-  };
-  const parsed = std.json.parseFromSliceLeaky(ProgramsFile, b.allocator, text, .{}) catch |err| {
-    std.debug.panic("{s}: {t}", .{ file, err });
-  };
+fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedTarget) void {
   const host = b.graph.host.result.cpu;
-  for (parsed.programs) |p| {
+  for (spec.programs) |p| {
     const step = if (b.top_level_steps.get(p.step)) |tls| &tls.step else b.step(p.step, p.description);
     const oldest = std.mem.eql(u8, p.cpu, "oldest");
     if (!oldest and !std.mem.eql(u8, p.cpu, "target")) {
@@ -394,6 +441,7 @@ fn addPrograms(b: *std.Build, out: *Out, target: std.Build.ResolvedTarget) void 
 }
 
 pub fn build(b: *std.Build) void {
+  const spec = Spec.load(b);
   const target = b.standardTargetOptions(.{});
   const optimize = b.standardOptimizeOption(.{});
   // The target CPU defaults to this machine (native); -Dlevel to the highest level it has.
@@ -401,18 +449,18 @@ pub fn build(b: *std.Build) void {
     checkRunsHere(b, "cpu", target.result.cpu);
   }
   const target_top = topLevel(target.result.cpu);
-  const level = b.option(Level, "level", "CPU level: scalar, v1, v2, avx, v3 or v4 (default: the highest level the target CPU has; one it lacks is an error)") orelse target_top;
+  const level = b.option(Level, "level", spec.option(b, "level")) orelse target_top;
   if (!cpuHasLevel(target.result.cpu, level)) {
     std.process.fatal("-Dlevel={t}: the target CPU ({s}) lacks it (it has up to {t})", .{ level, target.result.cpu.model.name, target_top });
   }
-  const fast_trig = b.option(bool, "fast-trig", "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality (default: on with -Dfast-simd, else off)");
+  const fast_trig = b.option(bool, "fast-trig", spec.option(b, "fast-trig"));
   // fast_trig and fast_norm are null when not given: then -Dfast-simd decides. =false defines the
   // macro as 0, which keeps quality trig / the exact norm even with -Dfast-simd.
-  const fast_norm = b.option(bool, "fast-norm", "Fast float norm (VECMATH_FAST_NORM) instead of exact (default: on with -Dfast-simd, else off)");
-  const single_header = b.option(bool, "single-header", "Regenerate single_headers/styx.h from src/ with quom before building the tests (default true; needs Python and quom)") orelse true;
+  const fast_norm = b.option(bool, "fast-norm", spec.option(b, "fast-norm"));
+  const single_header = b.option(bool, "single-header", spec.option(b, "single-header")) orelse true;
   const header: ?*std.Build.Step = if (single_header) addSingleHeader(b) else null;
-  const fast_simd = b.option(bool, "fast-simd", "Fastest SIMD algorithm per operation, not bit-identical between levels (VECMATH_FAST_SIMD; default false)") orelse false;
-  const run = b.option(bool, "run", "Run the step's programs (default true); false only builds them, each with its PDB in build/clang/<step>/ (build.py: build/msvc/<step>/), to start in a debugger") orelse true;
+  const fast_simd = b.option(bool, "fast-simd", spec.option(b, "fast-simd")) orelse false;
+  const run = b.option(bool, "run", spec.option(b, "run")) orelse true;
   var out = Out{ .b = b, .run = run, .placed = std.StringHashMap(*std.Build.Step).init(b.allocator) };
 
   // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig,
@@ -421,13 +469,13 @@ pub fn build(b: *std.Build) void {
   const cpp_binary = addTests(b, "test", target, optimize, level, fast_trig, fast_norm, fast_simd, header);
   b.getInstallStep().dependOn(out.place("test", cpp_binary));
 
-  const test_step = b.step("test", "Build and run the Catch tests");
+  const test_step = spec.step(b, "test");
   out.add(test_step, "test", cpp_binary);
 
   // zig build test-all: every CPU level the target CPU has, built for the target CPU.
   // zig build test-min-cpu: every level, each built for the oldest CPU it runs on.
-  const test_all = b.step("test-all", "Build and run the tests for every CPU level the target CPU has");
-  const test_min_cpu = b.step("test-min-cpu", "Build and run the tests for every CPU level, each built for the oldest CPU it runs on");
+  const test_all = spec.step(b, "test-all");
+  const test_min_cpu = spec.step(b, "test-min-cpu");
   for (all_levels) |l| {
     if (cpuHasLevel(target.result.cpu, l)) {
       const name = b.fmt("test-{s}", .{@tagName(l)});
@@ -439,7 +487,7 @@ pub fn build(b: *std.Build) void {
   }
 
   // zig build bench: every benchmark in benchmarks/, one after another. Each also has its own step.
-  const bench_step = b.step("bench", "Run every benchmark in benchmarks/");
+  const bench_step = spec.step(b, "bench");
 
   // zig build bench-simd-paths: every SIMD level's code timed against scalar code, in release
   // builds, then compared. By default each level (v1, v2, avx, v3, v4) is built for the oldest
@@ -454,10 +502,10 @@ pub fn build(b: *std.Build) void {
   // zig build bench-mixed: the same pairs of builds for benchmarks/mixed, generated straight-line
   // programs of mixed operations timed whole, with each operation's cost fitted by least squares.
   // The generator runs on the host; its output (mixed_programs.inl) is included by mixed.cpp.
-  const simd_paths_step = b.step("bench-simd-paths", "Benchmark every SIMD level against scalar code (release builds) and compare them");
-  const mixed_step = b.step("bench-mixed", "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs");
-  const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU; a CPU this machine can't run is an error)");
-  const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with; a CPU this machine can't run is an error)");
+  const simd_paths_step = spec.step(b, "bench-simd-paths");
+  const mixed_step = spec.step(b, "bench-mixed");
+  const bench_cpu = b.option([]const u8, "bench-cpu", spec.option(b, "bench-cpu"));
+  const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", spec.option(b, "bench-scalar-cpu"));
   if (bench_cpu != null) {
     checkRunsHere(b, "bench-cpu", benchTarget(b, target, bench_cpu).result.cpu);
   }
@@ -465,7 +513,7 @@ pub fn build(b: *std.Build) void {
     checkRunsHere(b, "bench-scalar-cpu", benchTarget(b, target, bench_scalar_cpu).result.cpu);
   }
   // Declared so both builds take the same options; only build.py (cl -Fa) writes listings.
-  _ = b.option(bool, "bench-asm", "bench-mixed: also write each program's asm listing, gzipped, with source lines (build.py only, to build/msvc/bench-mixed/<program>.asm.gz; zig build writes none; about 6 s more per program) (default false)");
+  _ = b.option(bool, "bench-asm", spec.option(b, "bench-asm"));
   // The timed programs (per level and scalar) use the same optimize mode as the rest of the
   // build (--release=..., -Doptimize=...), but default to fast when none is given; compare and the
   // generator are always fast. -Doptimize=debug times debug builds.
@@ -529,5 +577,5 @@ pub fn build(b: *std.Build) void {
   bench_step.dependOn(bench.chain(mixed_spec, all_simd_paths));
 
   // Explorations (explorations/): the steps listed in programs.json.
-  addPrograms(b, &out, target);
+  addPrograms(b, spec, &out, target);
 }

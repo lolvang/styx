@@ -1,4 +1,140 @@
 {
+  "options": [
+    {
+      "name": "level",
+      "type": "enum",
+      "values": ["scalar", "v1", "v2", "avx", "v3", "v4"],
+      "default": "the target CPU's highest",
+      "help": "CPU level the tests build styx for (VECMATH_<LEVEL>); a level the target CPU lacks is an error"
+    },
+    {
+      "name": "fast-trig",
+      "type": "bool",
+      "default": "on with -Dfast-simd, else off",
+      "help": "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality; false defines it as 0, which keeps quality trigonometry with -Dfast-simd"
+    },
+    {
+      "name": "fast-norm",
+      "type": "bool",
+      "default": "on with -Dfast-simd, else off",
+      "help": "Fast float norm (VECMATH_FAST_NORM) instead of exact; false defines it as 0, which keeps the exact norm with -Dfast-simd"
+    },
+    {
+      "name": "fast-simd",
+      "type": "bool",
+      "default": "false",
+      "help": "Fastest SIMD algorithm per operation, not bit-identical between levels (VECMATH_FAST_SIMD)"
+    },
+    {
+      "name": "single-header",
+      "type": "bool",
+      "default": "true",
+      "help": "Regenerate single_headers/styx.h from src/ with quom before building (needs Python and quom)"
+    },
+    {
+      "name": "run",
+      "type": "bool",
+      "default": "true",
+      "help": "Run the step's programs; false only builds them, each with its PDB in build/<clang|msvc>/<step>/, to start in a debugger"
+    },
+    {
+      "name": "optimize",
+      "type": "enum",
+      "values": ["debug", "safe", "fast", "small"],
+      "default": "debug; benchmarks and explorations: fast",
+      "help": "Optimize mode; MSVC has no safe or small mode and builds them with its release flags",
+      "standard": true
+    },
+    {
+      "name": "release",
+      "type": "release",
+      "values": ["fast", "safe", "small"],
+      "default": "off",
+      "help": "The same as -Doptimize=<mode>; a bare --release is an error (the project names no preferred mode)",
+      "standard": true
+    },
+    {
+      "name": "cpu",
+      "type": "string",
+      "values": ["native", "x86_64", "x86_64_v2", "sandybridge", "x86_64_v3", "x86_64_v4"],
+      "default": "native, this machine",
+      "help": "Target CPU: the instructions the compiler may use (MSVC: the -arch switch; zig takes any zig CPU name); a CPU this machine can't run is an error",
+      "standard": true
+    },
+    {
+      "name": "target",
+      "type": "string",
+      "values": "a zig target, e.g. x86_64-linux-gnu",
+      "default": "native, this machine",
+      "help": "Target OS and ABI (zig build only)",
+      "standard": true,
+      "zig_only": true
+    },
+    {
+      "name": "bench-cpu",
+      "type": "string",
+      "values": "native or a CPU name as for -Dcpu",
+      "default": "each level's oldest CPU",
+      "help": "bench-simd-paths and bench-mixed: CPU for every SIMD level's build; a CPU this machine can't run is an error"
+    },
+    {
+      "name": "bench-scalar-cpu",
+      "type": "string",
+      "values": "native or a CPU name as for -Dcpu",
+      "default": "the CPU of the level it is compared with",
+      "help": "bench-simd-paths and bench-mixed: CPU for the scalar builds; a CPU this machine can't run is an error"
+    },
+    {
+      "name": "bench-asm",
+      "type": "bool",
+      "default": "false",
+      "help": "bench-mixed: also write each program's asm listing, gzipped, with source lines, to build/msvc/bench-mixed/<program>.asm.gz (build.py only; zig build accepts it and writes none; about 6 s more per program)"
+    }
+  ],
+  "steps": [
+    {
+      "step": "install",
+      "group": "tests",
+      "description": "Build the test program without running it (default step)",
+      "builds": "-Dlevel, for the target CPU"
+    },
+    {
+      "step": "test",
+      "group": "tests",
+      "description": "Build and run the Catch tests",
+      "builds": "-Dlevel, for the target CPU"
+    },
+    {
+      "step": "test-all",
+      "group": "tests",
+      "description": "Build and run the tests for every CPU level the target CPU has",
+      "builds": "every level the target CPU has, for the target CPU"
+    },
+    {
+      "step": "test-min-cpu",
+      "group": "tests",
+      "description": "Build and run the tests for every CPU level, each built for the oldest CPU it runs on",
+      "builds": "every level, each for its oldest CPU"
+    },
+    {
+      "step": "bench",
+      "group": "benchmarks",
+      "description": "Run every benchmark in benchmarks/",
+      "builds": "bench-simd-paths, then bench-mixed"
+    },
+    {
+      "step": "bench-simd-paths",
+      "group": "benchmarks",
+      "description": "Benchmark every SIMD level against scalar code (release builds) and compare them",
+      "builds": "v1 to v4 (those this machine has), each for its oldest CPU or -Dbench-cpu, next to scalar code for the same CPU or -Dbench-scalar-cpu"
+    },
+    {
+      "step": "bench-mixed",
+      "group": "benchmarks",
+      "description": "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs",
+      "builds": "as bench-simd-paths"
+    }
+  ],
   "programs": [
     {
       "step": "sincos-bench",

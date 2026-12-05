@@ -152,72 +152,170 @@ The float `norm` divides by a square root, which is limited by the CPU's divider
 `len`, the float path and the double types are not affected. The measurements are in
 [explorations/fast_norm](explorations/fast_norm/README.md).
 
-## Building and running the tests
+## Building
+
+Two builds with the same steps and options: `zig build` compiles with clang, `build.py` with MSVC.
+Both are tested on Windows; the code also compiles for x86-64 Linux targets with zig.
+
+- **zig:** [Zig](https://ziglang.org/) 0.17.1 on the PATH.
+- **MSVC:** Python 3 and Visual Studio (or its Build Tools) with the C++ workload. `build.py` finds
+  Visual Studio with vswhere (or the `VCVARSALL` environment variable naming `vcvarsall.bat`), so
+  any prompt works, and needs only Python's standard library.
+- **Both:** [quom](https://github.com/Viatorus/quom) to regenerate the single header (see
+  [below](#regenerating-the-single-header)).
+
+### Running a step
+
+```sh
+zig build <step> [options]
+python build.py <step> [options]
+```
+
+`build_msvc.bat <step> [options]` runs `build.py` too. The options are the same for both, in zig's
+syntax: `-Dname=value`, a bare `-Dname` for a true bool. `-l` lists the steps, `-h` the options.
+With no step, both build the test program without running it.
+
+Every step puts its programs in `build/clang/<step>/` or `build/msvc/<step>/`, each with its PDB
+and absolute source paths, so a debugger (RemedyBG, RAD Debugger, WinDbg or cdb) can start them
+from a fixed path. `-Drun=false` builds a step without running it.
+
+### Common commands
+
+Debug build of the tests, run:
+
+```sh
+zig build test
+```
+
+Release build of the tests at every CPU level this machine has:
+
+```sh
+python build.py test-all --release=fast
+```
+
+Tests at one level, built for the oldest CPU of that level:
+
+```sh
+zig build test -Dlevel=avx -Dcpu=sandybridge
+```
+
+A benchmark, and the same benchmark with debug builds:
+
+```sh
+zig build bench-simd-paths
+```
+
+```sh
+python build.py bench-simd-paths -Doptimize=debug
+```
+
+An exploration:
+
+```sh
+zig build sincos-accuracy
+```
+
+A build to debug, not run:
+
+```sh
+python build.py test -Drun=false
+```
+
+### Options
+
+<!-- build:options -->
+| Option | Values | Default | What it does |
+|---|---|---|---|
+| `-Dlevel=<level>` | `scalar`, `v1`, `v2`, `avx`, `v3`, `v4` | the target CPU's highest | CPU level the tests build styx for (`VECMATH_<LEVEL>`); a level the target CPU lacks is an error |
+| `-Dfast-trig`, `-Dfast-trig=false` | `true`, `false` | on with `-Dfast-simd`, else off | Fast trigonometry (`VECMATH_FAST_TRIG`) instead of quality; false defines it as 0, which keeps quality trigonometry with `-Dfast-simd` |
+| `-Dfast-norm`, `-Dfast-norm=false` | `true`, `false` | on with `-Dfast-simd`, else off | Fast float norm (`VECMATH_FAST_NORM`) instead of exact; false defines it as 0, which keeps the exact norm with `-Dfast-simd` |
+| `-Dfast-simd`, `-Dfast-simd=false` | `true`, `false` | false | Fastest SIMD algorithm per operation, not bit-identical between levels (`VECMATH_FAST_SIMD`) |
+| `-Dsingle-header=false` | `true`, `false` | true | Regenerate `single_headers/styx.h` from `src/` with quom before building (needs Python and quom) |
+| `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<clang\|msvc>/<step>/`, to start in a debugger |
+| `-Doptimize=<mode>` | `debug`, `safe`, `fast`, `small` | debug; benchmarks and explorations: fast | Optimize mode; MSVC has no safe or small mode and builds them with its release flags |
+| `--release[=mode]` | `fast`, `safe`, `small` | off | The same as `-Doptimize=<mode>`; a bare `--release` is an error (the project names no preferred mode) |
+| `-Dcpu=<cpu>` | `native`, `x86_64`, `x86_64_v2`, `sandybridge`, `x86_64_v3`, `x86_64_v4` | native, this machine | Target CPU: the instructions the compiler may use (MSVC: the -arch switch; zig takes any zig CPU name); a CPU this machine can't run is an error |
+| `-Dtarget=<target>` | a zig target, e.g. `x86_64-linux-gnu` | native, this machine | Target OS and ABI (zig build only) |
+| `-Dbench-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | each level's oldest CPU | bench-simd-paths and bench-mixed: CPU for every SIMD level's build; a CPU this machine can't run is an error |
+| `-Dbench-scalar-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | the CPU of the level it is compared with | bench-simd-paths and bench-mixed: CPU for the scalar builds; a CPU this machine can't run is an error |
+| `-Dbench-asm`, `-Dbench-asm=false` | `true`, `false` | false | bench-mixed: also write each program's asm listing, gzipped, with source lines, to `build/msvc/bench-mixed/<program>.asm.gz` (`build.py` only; zig build accepts it and writes none; about 6 s more per program) |
+<!-- /build:options -->
+
+`-Dtarget`, `-Dcpu` and `-Doptimize` are zig's standard options; `zig build -h` words them its own
+way. With MSVC, `-Dcpu` picks the `-arch` switch: `x86_64_v3` → `-arch:AVX2`, `x86_64_v4` →
+`-arch:AVX512`, `sandybridge` → `-arch:AVX`, none for older CPUs. Debug test builds use `-W4 -WX`
+on MSVC, so warnings fail them.
+
+### Steps
+
+<!-- build:steps -->
+**Tests**
+
+| Step | What it does | Builds |
+|---|---|---|
+| `install` | Build the test program without running it (default step) | `-Dlevel`, for the target CPU |
+| `test` | Build and run the Catch tests | `-Dlevel`, for the target CPU |
+| `test-all` | Build and run the tests for every CPU level the target CPU has | every level the target CPU has, for the target CPU |
+| `test-min-cpu` | Build and run the tests for every CPU level, each built for the oldest CPU it runs on | every level, each for its oldest CPU |
+
+**Benchmarks**
+
+| Step | What it does | Builds |
+|---|---|---|
+| `bench` | Run every benchmark in `benchmarks/` | bench-simd-paths, then bench-mixed |
+| `bench-simd-paths` | Benchmark every SIMD level against scalar code (release builds) and compare them | v1 to v4 (those this machine has), each for its oldest CPU or `-Dbench-cpu`, next to scalar code for the same CPU or `-Dbench-scalar-cpu` |
+| `bench-mixed` | Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs | as bench-simd-paths |
+
+**Explorations**
+
+| Step | What it does | Builds |
+|---|---|---|
+| `sincos-bench` | Speed of the `sin/cos` variants in `explorations/sincos` | the target CPU (needs v3 or higher, else left out) |
+| `sincos-accuracy` | Accuracy of the `sin/cos` variants in `explorations/sincos` | the target CPU |
+| `mat4-inverse-accuracy` | Accuracy of the mat4 inverse variants in `explorations/mat4_inverse` | the target CPU |
+| `mat4-determinant-accuracy` | Accuracy of the mat4 determinant variants in `explorations/mat4_determinant` | the target CPU |
+| `quat-mul-order-accuracy` | Accuracy of the quat product's summation orders in `explorations/quat_mul_order` | the target CPU |
+| `fma-accuracy` | Accuracy of the plain and fused forms of the vector operations in `explorations/fma` | the target CPU |
+| `mat4-avx-paired-exact` | mat4 determinant and inverse variants against the former scalar (cofactor) formulas in `explorations/mat4_avx_paired` | v4, v3, avx, each for its oldest CPU |
+| `mat4-avx-paired-speed` | mat4 determinant and inverse variants timed in `explorations/mat4_avx_paired` | v4, v3, avx, each for its oldest CPU |
+| `quat-rotate-exact` | SIMD quat rotate against the scalar formula in `explorations/quat_rotate` | v3, avx, v1, for the target CPU |
+| `mat3-inverse-exact` | SIMD mat3 inverse against the scalar formula in `explorations/mat3_inverse` | v3, avx, v1, for the target CPU |
+| `mat2-mul-vec-exact` | SIMD mat2 * vec2 and vec2 * mat2 against the scalar formulas in `explorations/mat2_mul_vec` | v3, avx, v1, for the target CPU |
+| `mat2-add-exact` | SIMD mat2f / mat2 a + b, a - b, += and -= against the scalar formulas in `explorations/mat2_add` | v3, avx, v1, for the target CPU |
+| `mat2-add-l1` | mat2 a + b loop shapes in L1 and at the bench size in `explorations/mat2_add` | the target CPU (needs v3 or higher, else left out) |
+| `mat3-mul-vec-exact` | SIMD mat3 * vec3 and vec3 * mat3 against the scalar formulas in `explorations/mat3_mul_vec` | v3, avx, v1, for the target CPU |
+| `avx-vec3-dot-exact` | avx / avx2 vec3 dot against the scalar formula in `explorations/avx_vec3_dot` | v3, avx, for the target CPU |
+| `avx-vec4-dot-exact` | avx / avx2 vec4 and quat dot, len and norm against the scalar formulas in `explorations/avx_vec4_dot` | v3, avx, for the target CPU |
+| `sse4-dot-exact` | sse4 dot / `len_sqr` against `_mm_dp_ps` in `explorations/sse4_dot` | the target CPU, with `VECMATH_V2` |
+| `sse-norm-exact` | sse4 / sse2 vec4f and quatf norm against the old formula in `explorations/sse_norm` | v2, v1, for the target CPU |
+| `sse-norm-speed` | dpps, `sqrt_ps` and `sqrt_ss` norms timed in one executable in `explorations/sse_norm` | the target CPU (needs v3 or higher, else left out) |
+| `fast-norm-accuracy` | `VECMATH_FAST_NORM` norm against the exact one in `explorations/fast_norm` | v4, v3, v2, v1, for the target CPU, with `VECMATH_FAST_NORM` |
+| `fast-norm-variants` | Precision and speed of the norm variants in `explorations/fast_norm` | the target CPU (needs v3 or higher, else left out) |
+| `fast-norm-soft-sqrt` | Divider-free exact sqrt in `explorations/fast_norm` | the target CPU (needs v3 or higher, else left out) |
+| `fast-norm-divider` | Throughput and latency of sqrt, div and rsqrt in `explorations/fast_norm` | the target CPU (needs v3 or higher, else left out) |
+| `mat4f-avx-exact` | mat4f operations against the scalar formulas in `explorations/mat4f_avx` | v4, v3, avx, v2, v1, each for its oldest CPU |
+| `double-sse-exact` | double vector operations against the scalar formulas in `explorations/double_sse` | v2, v1, scalar, each for its oldest CPU |
+| `mat4f-avx-speed` | mat4f a * b on scalar, sse4 and zmm code timed in `explorations/mat4f_avx` | the target CPU (needs v4 or higher, else left out) |
+| `mat4f-avx-align` | mat4f operations at different offsets from a 64-byte boundary in `explorations/mat4f_avx` | v4, each for its oldest CPU |
+| `mat4-align` | mat4 (double) operations at different offsets from a 64-byte boundary in `explorations/mat4_align` | v4, v3, each for its oldest CPU |
+<!-- /build:steps -->
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
 built from `test/tests.cpp`, which includes `single_headers/styx.h`. The test program prints which
-CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig accuracy sweeps
-(10× the angles of the quick ones) are hidden; run them with `tests.exe "[trig]"`. The tests default to the highest level the target CPU
-(the machine you build on) has. Both build setups compile as C++17.
+CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig
+accuracy sweeps (10× the angles of the quick ones) are hidden; run them with `test.exe "[trig]"`.
+`test-min-cpu` builds each level for the oldest CPU it runs on (see the table above), which checks
+that no level uses instructions it shouldn't. Both builds compile as C++17.
 
-### MSVC
-
-With Python 3 and Visual Studio (or its Build Tools) with the C++ workload, from any prompt:
-
-```bat
-python build.py test
-python build.py test --release=fast
-python build.py test -Dlevel=avx
-python build.py test-all
-python build.py test-min-cpu
-python build.py -l
-```
-
-`build.py` has the steps and options of `build.zig` above, in zig's syntax (`-l` lists the steps,
-`-h` the options); `build_msvc.bat` runs it with the same arguments. It finds Visual Studio with
-vswhere (or the `VCVARSALL` environment variable naming `vcvarsall.bat`) and needs only Python's
-standard library. Output goes to `build\msvc\<step>\`, each program with its PDB for a debugger.
-`-Dcpu` picks the `-arch` switch (`x86_64_v3` → `-arch:AVX2`, `x86_64_v4` → `-arch:AVX512`; the
-default is this machine's highest). The debug build uses `-W4 -WX`, so warnings fail it. MSVC has
-no safe or small mode: `--release=safe` and `--release=small` build with the release flags.
-
-### Zig (clang)
-
-With [Zig](https://ziglang.org/) on the PATH (tested with 0.17.1):
-
-```sh
-zig build test                        # debug build, then run the tests
-zig build test --release=fast         # optimised build
-zig build test -Dlevel=avx
-zig build test-all                    # every CPU level this machine has
-zig build test-min-cpu                # all 6 levels, each built for the oldest CPU it runs on
-zig build                             # build build/clang/test/test(.exe) without running it
-zig build bench-mixed -Drun=false     # build a step's programs without running them
-```
-
-- `-Dlevel`: `v4`, `v3`, `avx`, `v2`, `v1` or `scalar`; the default is the highest level the target
-  CPU has, and a level it lacks is an error. `-Dfast-trig` builds with
-  `VECMATH_FAST_TRIG`, `-Dfast-norm` with `VECMATH_FAST_NORM`, `-Dfast-simd` with
-  `VECMATH_FAST_SIMD` (`-Dfast-trig=false` / `-Dfast-norm=false` define them as 0, which keeps
-  quality trigonometry / the exact norm with `-Dfast-simd`); they work with every
-  step.
-- The CPU target decides which instructions are allowed; the default is the machine you build on
-  (override with `-Dcpu`, e.g. `-Dcpu=x86_64_v2`; a CPU this machine can't run is an error, as
-  are `-Dbench-cpu` and `-Dbench-scalar-cpu` values it can't run). `test-all` skips the levels the target CPU
-  lacks. `test-min-cpu` builds each level for the oldest CPU it runs on (see the table above),
-  which checks that no level uses instructions it shouldn't. `--release=fast` works with every
-  step.
-- Every step copies its programs to `build/clang/<step>/` (MSVC: `build\msvc\<step>\`), each with
-  its PDB and absolute source paths, so a debugger such as RemedyBG or RAD Debugger can start them
-  from a fixed path. `-Drun=false` (in both builds) builds a step without running it.
-
-Both setups are tested on Windows. The code also compiles for x86-64 Linux targets.
+The tables above are generated from `programs.json`, which `build.zig` and `build.py` read too:
+after changing an option, a step or a program there, run `python build.py readme`
+(`python build.py readme --check` tells whether the README is up to date).
 
 ## Benchmarks
 
 `benchmarks/` holds programs that measure styx's speed, one folder per benchmark. They help
 decide, for example, where a hand-written SIMD version pays off. `zig build bench` runs them all
-with clang. Each folder has its own zig step and an MSVC script. The benchmark steps take the same
+with clang, `python build.py bench` with MSVC; each benchmark also has its own step. The benchmark steps take the same
 optimize options as the rest of the build but default to `--release=fast` when none is given;
 `-Doptimize=debug` times debug builds.
 [benchmarks/README.md](benchmarks/README.md) lists them and explains how to add one.

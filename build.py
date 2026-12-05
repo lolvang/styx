@@ -16,6 +16,7 @@ import ctypes
 import gzip
 import io
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -36,21 +37,9 @@ OUT = ROOT / "build" / "msvc"
 LEVELS: list[str] = ["scalar", "v1", "v2", "avx", "v3", "v4"]
 OPTIMIZE_MODES: list[str] = ["debug", "safe", "fast", "small"]
 
-# The project's options, as build.zig declares them: name -> (kind, help). kind is "bool",
-# "string" or a list of the allowed values.
-OPTIONS: dict[str, tuple[str | list[str], str]] = {
-    "level": (LEVELS, "CPU level: scalar, v1, v2, avx, v3 or v4 (default: the highest level the target CPU has; one it lacks is an error)"),
-    "fast-trig": ("bool", "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality (default: on with -Dfast-simd, else off)"),
-    "fast-norm": ("bool", "Fast float norm (VECMATH_FAST_NORM) instead of exact (default: on with -Dfast-simd, else off)"),
-    "single-header": ("bool", "Regenerate single_headers/styx.h from src/ with quom before building the tests (default true; needs Python and quom)"),
-    "fast-simd": ("bool", "Fastest SIMD algorithm per operation, not bit-identical between levels (VECMATH_FAST_SIMD; default false)"),
-    "optimize": (OPTIMIZE_MODES, "Prioritize performance, safety, or binary size (default: debug; benchmarks and explorations: fast)"),
-    "cpu": ("string", "Target CPU: native or a zig CPU name (x86_64, x86_64_v2, sandybridge, x86_64_v3, x86_64_v4); MSVC maps it to an -arch switch (default: native, this machine; a CPU this machine can't run is an error)"),
-    "bench-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU; a CPU this machine can't run is an error)"),
-    "bench-scalar-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with; a CPU this machine can't run is an error)"),
-    "run": ("bool", "Run the step's programs (default true); false only builds them, each with its PDB in build/clang/<step>/ (build.py: build/msvc/<step>/), to start in a debugger"),
-    "bench-asm": ("bool", "bench-mixed: also write each program's asm listing, gzipped, with source lines (build.py only, to build/msvc/bench-mixed/<program>.asm.gz; zig build writes none; about 6 s more per program) (default false)"),
-}
+# The options both tools take, filled from programs.json by load_spec(): name -> (kind, help).
+# kind is "bool", "string" or a list of the allowed values; help ends with the default.
+OPTIONS: dict[str, tuple[str | list[str], str]] = {}
 
 # Each level's oldest CPU (zig's name) and the MSVC -arch switch for a zig CPU name.
 LEVEL_CPU: dict[str, str] = {"scalar": "x86_64", "v1": "x86_64", "v2": "x86_64_v2", "avx": "sandybridge", "v3": "x86_64_v3", "v4": "x86_64_v4"}
@@ -587,26 +576,45 @@ def step_bench(msvc: Msvc, opts: Options) -> None:
 # --- programs.json (the explorations) -----------------------------------------------------------
 
 PROGRAM_FIELDS = {"step", "description", "source", "levels", "level_macro", "cpu", "min_level", "macros", "single_header"}
+OPTION_FIELDS = {"name", "type", "values", "default", "help", "standard", "zig_only"}
+STEP_FIELDS = {"step", "group", "description", "builds"}
+
+# programs.json, as load_spec() read it: "options", "steps" and "programs" lists.
+Spec = dict[str, list[dict[str, object]]]
 
 
-def load_programs() -> list[dict[str, object]]:
-    """programs.json's entries, checked as build.zig's ProgramSpec reads them."""
+def load_spec() -> Spec:
+    """programs.json's options, steps and programs, checked as build.zig's Spec reads them, and
+    OPTIONS filled from its options."""
     path = ROOT / "programs.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         fail(f"cannot read {path.name}: {e}")
-    programs: list[dict[str, object]] = data.get("programs", []) if isinstance(data, dict) else []
-    for p in programs:
-        unknown = set(p) - PROGRAM_FIELDS
-        if unknown or not all(isinstance(p.get(k), str) for k in ("step", "description", "source")):
-            fail(f"{path.name}: bad entry {p.get('step', p)} (unknown fields: {', '.join(sorted(unknown)) or 'none'})")
+    if not isinstance(data, dict) or set(data) != {"options", "steps", "programs"}:
+        fail(f"{path.name}: expected the lists options, steps and programs")
+    spec: Spec = data
+    for key, fields, required in (("options", OPTION_FIELDS, ("name", "type", "default", "help")),
+                                  ("steps", STEP_FIELDS, ("step", "group", "description", "builds")),
+                                  ("programs", PROGRAM_FIELDS, ("step", "description", "source"))):
+        for entry in spec[key]:
+            unknown = set(entry) - fields
+            if unknown or not all(isinstance(entry.get(k), str) for k in required):
+                fail(f"{path.name}: bad {key} entry {entry.get('name', entry.get('step', entry))} (unknown fields: {', '.join(sorted(unknown)) or 'none'})")
+    for p in spec["programs"]:
         for l in [*str_list(p, "levels"), *([p["min_level"]] if "min_level" in p else [])]:
             if l not in LEVELS:
                 fail(f"{path.name}: {p['step']}: unknown level {l}")
         if p.get("cpu", "target") not in ("target", "oldest"):
             fail(f"{path.name}: {p['step']}: cpu must be target or oldest, not {p['cpu']} (min_level names a level the program needs)")
-    return programs
+    for o in spec["options"]:
+        kind = o["type"]
+        if o.get("zig_only") or kind == "release":
+            continue
+        values = o.get("values")
+        shape: str | list[str] = [str(v) for v in values] if kind == "enum" and isinstance(values, list) else str(kind)
+        OPTIONS[str(o["name"])] = (shape, f"{o['help']} (default: {o['default']})")
+    return spec
 
 
 def str_list(p: dict[str, object], key: str) -> list[str]:
@@ -664,10 +672,18 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
         fail(f"failed: {', '.join(failed)}")
 
 
-def add_program_steps() -> None:
-    """A step per programs.json step name; entries sharing a name run in file order."""
+def add_steps(spec: Spec) -> None:
+    """STEPS: build.py's own steps with their descriptions from programs.json, then a step per
+    programs.json program step name (entries sharing a name run in file order)."""
+    for e in spec["steps"]:
+        name = str(e["step"])
+        if name not in STEP_FUNCS:
+            fail(f"programs.json: step {name} has no function in build.py")
+        STEPS[name] = (STEP_FUNCS[name], str(e["description"]))
+    if set(STEPS) != set(STEP_FUNCS):
+        fail(f"programs.json: steps missing: {', '.join(sorted(set(STEP_FUNCS) - set(STEPS)))}")
     groups: dict[str, list[dict[str, object]]] = {}
-    for p in load_programs():
+    for p in spec["programs"]:
         groups.setdefault(str(p["step"]), []).append(p)
     for step, entries in groups.items():
         if step in STEPS:
@@ -679,15 +695,126 @@ def add_program_steps() -> None:
         STEPS[step] = (run, str(entries[0]["description"]))
 
 
-STEPS: dict[str, tuple[Callable[[Msvc, Options], None], str]] = {
-    "install": (step_install, "Build the test program (default step)"),
-    "test": (step_test, "Build and run the Catch tests"),
-    "test-all": (step_test_all, "Build and run the tests for every CPU level the target CPU has"),
-    "test-min-cpu": (step_test_min_cpu, "Build and run the tests for every CPU level, each built for the oldest CPU it runs on"),
-    "bench": (step_bench, "Run every benchmark in benchmarks/"),
-    "bench-simd-paths": (step_bench_simd_paths, "Benchmark every SIMD level against scalar code (release builds) and compare them"),
-    "bench-mixed": (step_bench_mixed, "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs"),
+STEP_FUNCS: dict[str, Callable[[Msvc, Options], None]] = {
+    "install": step_install,
+    "test": step_test,
+    "test-all": step_test_all,
+    "test-min-cpu": step_test_min_cpu,
+    "bench": step_bench,
+    "bench-simd-paths": step_bench_simd_paths,
+    "bench-mixed": step_bench_mixed,
 }
+
+# Every step: name -> (function, description), filled by add_steps().
+STEPS: dict[str, tuple[Callable[[Msvc, Options], None], str]] = {}
+
+
+# --- the README's build reference (python build.py readme [--check]) ---------------------------
+
+README_PARTS = ("options", "steps")
+CODE_WORD = re.compile(r"[/<>_]|^-D|^--|^\w+\.\w+$")
+
+
+def cell(text: str) -> str:
+    """Text for a markdown table cell: words that are code (paths, macros, options, file names)
+    in backticks, and | escaped so it doesn't end the cell."""
+    words = []
+    for w in text.split(" "):
+        lead = len(w) - len(w.lstrip("("))
+        core = w[lead:].rstrip(",;:)")
+        tail = w[lead + len(core):]
+        if len(core) > 1 and "`" not in core and CODE_WORD.search(core) and not core.startswith("bench-"):
+            w = f"{w[:lead]}`{core}`{tail}"
+        words.append(w)
+    return " ".join(words).replace("|", "\\|")
+
+
+def option_usage(o: dict[str, object]) -> str:
+    """The option as typed: -Dlevel=<level>, -Dfast-trig[=false], --release[=mode]."""
+    name, kind = o["name"], o["type"]
+    if kind == "release":
+        return "`--release[=mode]`"
+    if kind == "bool":
+        return f"`-D{name}`, `-D{name}=false`" if o["default"] != "true" else f"`-D{name}=false`"
+    return f"`-D{name}=<{'mode' if name == 'optimize' else name}>`" if kind == "enum" else f"`-D{name}=<cpu>`" if "cpu" in str(name) else f"`-D{name}=<{name}>`"
+
+
+def option_values(o: dict[str, object]) -> str:
+    values = o.get("values")
+    if isinstance(values, list):
+        return ", ".join(f"`{v}`" for v in values)
+    if o["type"] == "bool":
+        return "`true`, `false`"
+    return str(values or "")
+
+
+def program_builds(entries: list[dict[str, object]]) -> str:
+    """What a programs.json step builds, for the README: its levels and CPU, or its minimum level."""
+    parts = []
+    for p in entries:
+        levels = str_list(p, "levels")
+        if levels:
+            order = sorted(levels, key=LEVELS.index, reverse=True)
+            cpu = "each for its oldest CPU" if p.get("cpu") == "oldest" else "for the target CPU"
+            text = f"{', '.join(order)}, {cpu}"
+        else:
+            text = "the target CPU"
+        if "min_level" in p:
+            text += f" (needs {p['min_level']} or higher, else left out)"
+        macros = str_list(p, "macros")
+        if macros:
+            text += f", with {', '.join(macros)}"
+        source = str(p["source"]).rsplit("/", 1)[-1]
+        parts.append(f"{text}" if len(entries) == 1 else f"`{source}`: {text}")
+    return "; ".join(parts)
+
+
+def readme_part(spec: Spec, part: str) -> str:
+    """The generated markdown between the README's <!-- build:<part> --> markers."""
+    lines: list[str] = []
+    if part == "options":
+        lines += ["| Option | Values | Default | What it does |", "|---|---|---|---|"]
+        for o in spec["options"]:
+            lines.append(f"| {option_usage(o)} | {cell(option_values(o))} | {cell(str(o['default']))} | {cell(str(o['help']))} |")
+        return "\n".join(lines)
+    groups: dict[str, list[tuple[str, str, str]]] = {}
+    for e in spec["steps"]:
+        groups.setdefault(str(e["group"]), []).append((str(e["step"]), str(e["description"]), str(e["builds"])))
+    programs: dict[str, list[dict[str, object]]] = {}
+    for p in spec["programs"]:
+        programs.setdefault(str(p["step"]), []).append(p)
+    groups["explorations"] = [(step, str(entries[0]["description"]), program_builds(entries)) for step, entries in programs.items()]
+    for group, rows in groups.items():
+        lines += [f"**{group.capitalize()}**", "", "| Step | What it does | Builds |", "|---|---|---|"]
+        lines += [f"| `{step}` | {cell(text)} | {cell(builds)} |" for step, text, builds in rows]
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def readme(spec: Spec, check: bool) -> int:
+    """Writes the generated parts of README.md (between <!-- build:<part> --> and
+    <!-- /build:<part> -->), or with check tells whether they are up to date."""
+    path = ROOT / "README.md"
+    text = path.read_text(encoding="utf-8")
+    new = text
+    for part in README_PARTS:
+        begin, end = f"<!-- build:{part} -->", f"<!-- /build:{part} -->"
+        if new.count(begin) != 1 or new.count(end) != 1:
+            fail(f"README.md: needs one {begin} and one {end}")
+        head, rest = new.split(begin)
+        new = f"{head}{begin}\n{readme_part(spec, part)}\n{end}{rest.split(end, 1)[1]}"
+    if check:
+        if new != text:
+            print("README.md: the build reference is out of date; run python build.py readme")
+            return 1
+        print("README.md: the build reference is up to date")
+        return 0
+    if new != text:
+        path.write_bytes(new.encode("utf-8"))
+        print("README.md: build reference updated")
+    else:
+        print("README.md: build reference already up to date")
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -695,7 +822,12 @@ def main(argv: list[str]) -> int:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(line_buffering=True)
     try:
-        add_program_steps()
+        spec = load_spec()
+        add_steps(spec)
+        if argv[:1] == ["readme"]:
+            if argv[1:] not in ([], ["--check"]):
+                fail("usage: python build.py readme [--check]")
+            return readme(spec, check=argv[1:] == ["--check"])
         steps, opts = parse_args(argv)
         if opts.pop("help", False):
             print_help()
