@@ -62,6 +62,7 @@ fn addTests(
   fast_trig: ?bool,
   fast_norm: ?bool,
   fast_simd: bool,
+  header: ?*std.Build.Step,
 ) *std.Build.Step.Compile {
   const module = b.createModule(.{
     .target = target,
@@ -82,10 +83,45 @@ fn addTests(
     .file = b.path("test/tests.cpp"),
     .flags = &cflags
   });
-  return b.addExecutable(.{
+  const exe = b.addExecutable(.{
     .name = name,
     .root_module = module
   });
+  if (header) |h| {
+    exe.step.dependOn(h);
+  }
+  return exe;
+}
+
+// The single header (single_headers/styx.h), which the tests include: tools/single_header.py
+// makes it from src/ with quom, rerun only when a file under src/ (or the script) changed, and
+// the result is copied into the repo (written only if it differs). Needs Python and quom on the
+// PATH; -Dsingle-header=false leaves the header as it is.
+fn addSingleHeader(b: *std.Build) *std.Build.Step {
+  const run = b.addSystemCommand(&.{ "python" });
+  run.addFileArg(b.path("tools/single_header.py"));
+  const out = run.addOutputFileArg("styx.h");
+  const io = b.graph.io;
+  const src = b.root.joinString(b.allocator, "src") catch @panic("OOM");
+  var dir = std.Io.Dir.cwd().openDir(io, src, .{ .iterate = true }) catch |err| {
+    std.debug.panic("cannot open {s}: {t}", .{ src, err });
+  };
+  defer dir.close(io);
+  b.dependOnDirectoryContents(b.path("src"));
+  var walker = dir.walk(b.allocator) catch @panic("OOM");
+  defer walker.deinit();
+  while (walker.next(io) catch |err| std.debug.panic("cannot list {s}: {t}", .{ src, err })) |entry| {
+    const rel = b.fmt("src/{s}", .{entry.path});
+    std.mem.replaceScalar(u8, rel, '\\', '/');
+    switch (entry.kind) {
+      .directory => b.dependOnDirectoryContents(b.path(rel)),
+      .file => run.addFileInput(b.path(rel)),
+      else => {},
+    }
+  }
+  const copy = b.addUpdateSourceFiles();
+  copy.addCopyFileToSource(out, "single_headers/styx.h");
+  return &copy.step;
 }
 
 // The given target with its CPU replaced by the named one ("native", "baseline" or a zig CPU
@@ -301,11 +337,13 @@ pub fn build(b: *std.Build) void {
   // fast_trig and fast_norm are null when not given: then -Dfast-simd decides. =false defines the
   // macro as 0, which keeps quality trig / the exact norm even with -Dfast-simd.
   const fast_norm = b.option(bool, "fast-norm", "Fast float norm (VECMATH_FAST_NORM) instead of exact (default: on with -Dfast-simd, else off)");
+  const single_header = b.option(bool, "single-header", "Regenerate single_headers/styx.h from src/ with quom before building the tests (default true; needs Python and quom)") orelse true;
+  const header: ?*std.Build.Step = if (single_header) addSingleHeader(b) else null;
   const fast_simd = b.option(bool, "fast-simd", "Fastest SIMD algorithm per operation, not bit-identical between levels (VECMATH_FAST_SIMD; default false)") orelse false;
 
   // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig,
   // -Dfast-norm, -Dfast-simd, which apply to every step).
-  const cpp_binary = addTests(b, "test", target, optimize, level, fast_trig, fast_norm, fast_simd);
+  const cpp_binary = addTests(b, "test", target, optimize, level, fast_trig, fast_norm, fast_simd, header);
   b.installArtifact(cpp_binary);
 
   const run_tests = b.addRunArtifact(cpp_binary);
@@ -319,10 +357,10 @@ pub fn build(b: *std.Build) void {
   for (all_levels) |l| {
     if (cpuHasLevel(target.result.cpu, l)) {
       const name = b.fmt("test-{s}", .{@tagName(l)});
-      test_all.dependOn(&b.addRunArtifact(addTests(b, name, target, optimize, l, fast_trig, fast_norm, fast_simd)).step);
+      test_all.dependOn(&b.addRunArtifact(addTests(b, name, target, optimize, l, fast_trig, fast_norm, fast_simd, header)).step);
     }
     const min_name = b.fmt("test-min-{s}", .{@tagName(l)});
-    const min_exe = addTests(b, min_name, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_norm, fast_simd);
+    const min_exe = addTests(b, min_name, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_norm, fast_simd, header);
     test_min_cpu.dependOn(&b.addRunArtifact(min_exe).step);
   }
 

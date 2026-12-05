@@ -227,12 +227,19 @@ explains how to add one.
 ## Regenerating the single header
 
 `single_headers/styx.h` is generated from `src/` with [quom](https://github.com/Viatorus/quom), so
-make changes in `src/`, never in the single header. The tests include the single header, so
-regenerate it before building them:
+make changes in `src/`, never in the single header. Both builds regenerate it before building the
+tests (`zig build` only when a file under `src/` changed), which needs Python and quom:
 
 ```sh
-pip install quom
-quom src/styx.h single_headers/styx.h
+python -m pip install --user quom
+```
+
+`-Dsingle-header=false` (either build) skips it. By hand, `tools/single_header.py` writes it with
+the LF line endings the repo keeps, and `--check` tells whether it is up to date:
+
+```sh
+python tools/single_header.py
+python tools/single_header.py --check
 ```
 
 ## Layout
@@ -266,6 +273,7 @@ benchmarks/         speed measurements, one folder per benchmark
 explorations/       research code behind design decisions, one folder per topic
 build_debug.bat, build_release.bat   MSVC builds
 build.py, build_msvc.bat   MSVC build with build.zig's steps and options (in progress, replaces the .bat files)
+tools/single_header.py   regenerates single_headers/styx.h (both builds run it)
 build.zig           Zig (clang) build
 programs.json       the exploration programs, read by build.zig
 .clang-format       code style

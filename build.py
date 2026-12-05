@@ -22,6 +22,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
+from tools import single_header
+
 # The parsed options: -Dname values (str, or bool for bool options), plus "help" and "list".
 Options = dict[str, str | bool]
 
@@ -37,6 +39,7 @@ OPTIONS: dict[str, tuple[str | list[str], str]] = {
     "level": (LEVELS, "CPU level: scalar, v1, v2, avx, v3 or v4 (default v3)"),
     "fast-trig": ("bool", "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality (default: on with -Dfast-simd, else off)"),
     "fast-norm": ("bool", "Fast float norm (VECMATH_FAST_NORM) instead of exact (default: on with -Dfast-simd, else off)"),
+    "single-header": ("bool", "Regenerate single_headers/styx.h from src/ with quom before building the tests (default true; needs Python and quom)"),
     "fast-simd": ("bool", "Fastest SIMD algorithm per operation, not bit-identical between levels (VECMATH_FAST_SIMD; default false)"),
     "optimize": (OPTIMIZE_MODES, "Prioritize performance, safety, or binary size (default: debug; benchmarks and explorations: fast)"),
     "cpu": ("string", "Target CPU: native or a zig CPU name (x86_64, x86_64_v2, sandybridge, x86_64_v3, x86_64_v4); MSVC maps it to an -arch switch (default: none)"),
@@ -267,8 +270,20 @@ def opt_str(opts: Options, name: str) -> str | None:
 
 # --- steps --------------------------------------------------------------------------------------
 
+def update_single_header(opts: Options) -> None:
+    """Regenerates single_headers/styx.h from src/ (tools/single_header.py) unless -Dsingle-header=false."""
+    if opts.get("single-header", True) is False:
+        return
+    try:
+        if single_header.write(single_header.OUTPUT):
+            print("single_headers/styx.h: regenerated from src/")
+    except single_header.SingleHeaderError as e:
+        fail(f"{e} (or build with -Dsingle-header=false)")
+
+
 def build_test(msvc: Msvc, opts: Options, name: str, level: str, run: bool) -> None:
     """Builds test/tests.cpp for the level into build/msvc/<name>/<name>.exe, and runs it."""
+    update_single_header(opts)
     debug = optimize_of(opts, "debug") == "debug"
     out = OUT / name
     out.mkdir(parents=True, exist_ok=True)
