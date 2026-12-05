@@ -11,13 +11,16 @@ environment is read once and kept in build/msvc/vcvars.json. Output goes to buil
 Standard library only.
 """
 
+import _winapi
 import ctypes
+import gzip
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
@@ -45,6 +48,7 @@ OPTIONS: dict[str, tuple[str | list[str], str]] = {
     "cpu": ("string", "Target CPU: native or a zig CPU name (x86_64, x86_64_v2, sandybridge, x86_64_v3, x86_64_v4); MSVC maps it to an -arch switch (default: none)"),
     "bench-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU)"),
     "bench-scalar-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with)"),
+    "bench-asm": ("bool", "bench-mixed: also write each program's asm listing, gzipped, with source lines (build.py only, to build/msvc/bench-mixed/<program>.asm.gz; zig build writes none; about 6 s more per program) (default false)"),
 }
 
 # Each level's oldest CPU (zig's name) and the MSVC -arch switch for a zig CPU name.
@@ -287,19 +291,114 @@ def update_single_header(opts: Options) -> None:
         fail(f"{e} (or build with -Dsingle-header=false)")
 
 
+class GzipPipe:
+    """A named pipe that gzips what is written to it into a file, so cl's asm listing (-Fa<pipe>)
+    goes to <name>.asm.gz without the plain listing touching the disk. cl opens the listing twice
+    (first without writing), so the pipe takes several connections, one after another; the bytes
+    of all of them go to the file in order. Use as a context manager around the cl run."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        # cl adds .asm to a listing name without an extension.
+        self.name = f"\\\\.\\pipe\\styx-{os.getpid()}-{path.name}"
+        self.lock = threading.Lock()
+        self.writers: set[int] = set()  # the connections that wrote, to catch interleaved writes
+        self.drains: list[threading.Thread] = []
+        self.error: str | None = None
+        self.done = False
+
+    def __enter__(self) -> "GzipPipe":
+        self.gz = gzip.open(self.path, "wb", compresslevel=6)
+        self.first = self.create()  # exists before cl starts
+        self.server = threading.Thread(target=self.serve, daemon=True)
+        self.server.start()
+        return self
+
+    def create(self) -> int:
+        # PIPE_ACCESS_INBOUND 1, PIPE_TYPE_BYTE | PIPE_WAIT 0, PIPE_UNLIMITED_INSTANCES 255
+        return _winapi.CreateNamedPipe(self.name, 1, 0, 255, 0, 1 << 20, 0, _winapi.NULL)
+
+    def serve(self) -> None:
+        h = self.first
+        i = 0
+        while True:
+            try:
+                _winapi.ConnectNamedPipe(h)
+            except OSError:
+                pass  # the client connected before ConnectNamedPipe (ERROR_PIPE_CONNECTED)
+            if self.done:
+                _winapi.CloseHandle(h)
+                return
+            t = threading.Thread(target=self.drain, args=(h, i), daemon=True)
+            t.start()
+            self.drains.append(t)
+            i += 1
+            h = self.create()
+
+    def drain(self, h: int, i: int) -> None:
+        try:
+            while True:
+                try:
+                    data, _ = _winapi.ReadFile(h, 1 << 20)
+                except BrokenPipeError:
+                    return
+                if not data:
+                    return
+                with self.lock:
+                    self.writers.add(i)
+                    if len(self.writers) > 1:
+                        self.error = "cl wrote the listing through two connections"
+                        return
+                    self.gz.write(data)
+        finally:
+            _winapi.CloseHandle(h)
+
+    def __exit__(self, *exc: object) -> None:
+        # Wake the server's last ConnectNamedPipe with a connection of our own, then finish.
+        self.done = True
+        while self.server.is_alive():
+            try:
+                open(self.name, "wb").close()
+            except OSError:
+                pass  # its next pipe isn't created yet, or is busy
+            self.server.join(0.05)
+        for t in self.drains:
+            t.join()
+        self.gz.close()
+        if self.error and exc[0] is None:
+            fail(f"{self.path.name}: {self.error}")
+
+
+def build_program(msvc: Msvc, out: Path, name: str, flags: list[str], source: Path, debug: bool, ltcg: bool = False,
+                  asm: bool = False) -> None:
+    """Compiles one source file with the cl flags and links it into out/<name>.exe, with
+    out/<name>.pdb. ltcg: link-time code generation for a release build (the tests' -GL).
+    asm: also write cl's asm listing with source lines, gzipped, to out/<name>.asm.gz (read it
+    with zless, zgrep or rg -z)."""
+    out.mkdir(parents=True, exist_ok=True)
+    cl = ["cl"] + flags + ["/c", str(source), f"-Fo:{name}.obj"]
+    if asm:
+        with GzipPipe(out / f"{name}.asm.gz") as pipe:
+            msvc.run(cl + ["-FAs", f"-Fa{pipe.name}"], out)
+    else:
+        (out / f"{name}.asm.gz").unlink(missing_ok=True)  # an earlier build's, no longer this program's
+        msvc.run(cl, out)
+    link = ["link", f"{name}.obj", f"/OUT:{name}.exe", f"-PDB:{name}.pdb"] + LINK_COMMON
+    if not debug:
+        link += LINK_RELEASE if ltcg else ["-incremental:no"]
+    msvc.run(link, out)
+
+
 def build_test(msvc: Msvc, opts: Options, name: str, level: str, run: bool, cpu: str | None = None) -> None:
     """Builds test/tests.cpp for the level into build/msvc/<name>/<name>.exe, and runs it.
     cpu: the CPU to build for (default -Dcpu)."""
     update_single_header(opts)
     debug = optimize_of(opts, "debug") == "debug"
     out = OUT / name
-    out.mkdir(parents=True, exist_ok=True)
-    cl = (["cl"] + COMMON + (DEBUG if debug else RELEASE) + TEST_COMMON + (TEST_DEBUG if debug else TEST_RELEASE)
-          + arch_flags(cpu or opt_str(opts, "cpu")) + vecmath_macros(opts, level) + ["/c", str(ROOT / "test" / "tests.cpp"), f"-Fo:{name}.obj"])
+    flags = (COMMON + (DEBUG if debug else RELEASE) + TEST_COMMON + (TEST_DEBUG if debug else TEST_RELEASE)
+             + arch_flags(cpu or opt_str(opts, "cpu")) + vecmath_macros(opts, level))
     print(f"{name}: building ({'debug' if debug else 'release'}, level {level}{f', {cpu}' if cpu else ''})")
-    msvc.run(cl, out)
-    link = ["link", f"{name}.obj", f"/OUT:{name}.exe", f"-PDB:{name}.pdb"] + LINK_COMMON + ([] if debug else LINK_RELEASE)
-    msvc.run(link, out)
+    build_program(msvc, out, name, flags, ROOT / "test" / "tests.cpp", debug, ltcg=True)
     if run:
         print(f"{name}: running")
         r = subprocess.run([str(out / f"{name}.exe")], cwd=out)
@@ -350,11 +449,114 @@ def step_test_min_cpu(msvc: Msvc, opts: Options) -> None:
     run_all(msvc, opts, [(f"test-min-{l}", l, LEVEL_CPU[l]) for l in LEVELS])
 
 
+# --- benchmarks ---------------------------------------------------------------------------------
+
+BENCH_LEVELS: list[str] = ["v1", "v2", "avx", "v3", "v4"]
+
+
+class Bench:
+    """The (level, scalar) pairs of builds for bench-simd-paths and bench-mixed, as build.zig
+    makes them: each level built for -Dbench-cpu (default: its oldest CPU), its scalar code for
+    -Dbench-scalar-cpu (default: the level's CPU). A level the bench CPU or this machine lacks is
+    left out. Each program is built once per run of build.py; output goes to build/msvc/<step>/."""
+
+    def __init__(self, msvc: Msvc, opts: Options) -> None:
+        self.msvc = msvc
+        self.opts = opts
+        self.mode = optimize_of(opts, "fast")
+        self.debug = self.mode == "debug"
+        bench_cpu = opt_str(opts, "bench-cpu")
+        scalar_cpu = opt_str(opts, "bench-scalar-cpu")
+        host = host_levels()
+        self.pairs: list[tuple[str, str, str]] = []  # (level, level CPU, scalar CPU)
+        skipped = ""
+        for l in BENCH_LEVELS:
+            cpu = bench_cpu or LEVEL_CPU[l]
+            if l not in target_levels(cpu):
+                skipped += f" {l} (-Dbench-cpu lacks its instructions)"
+            elif l not in host:
+                skipped += f" {l} (this machine lacks its instructions)"
+            else:
+                self.pairs.append((l, cpu, scalar_cpu or cpu))
+        oldest = "each level's oldest CPU"
+        self.title = (f"SIMD levels built for {bench_cpu or oldest}, "
+                      f"scalar code built for {scalar_cpu or 'the same CPU as the level'}"
+                      + (f", {self.mode} builds" if self.mode != "fast" else "")
+                      + (f"; left out:{skipped}" if skipped else ""))
+        self.built: set[str] = set()  # the programs built in this run, as out/name
+
+    def tool(self, out: Path, name: str, source: Path) -> Path:
+        """A helper program (compare, the generator): always a release build."""
+        if str(out / name) not in self.built:
+            build_program(self.msvc, out, name, COMMON + RELEASE + ["-EHsc"], source, debug=False)
+            self.built.add(str(out / name))
+        return out / f"{name}.exe"
+
+    def run(self, step: str, prefix: str, source: Path, title: str, extra: list[str], asm: bool) -> None:
+        """Builds and runs every pair's programs one after another (a scalar build shared by
+        several levels runs once), then compares them."""
+        out = OUT / step
+        compare = self.tool(out, "compare", ROOT / "benchmarks" / "simd_paths" / "compare.cpp")
+        files: list[str] = []
+        done: set[str] = set()
+        for level, level_cpu, scalar_cpu in self.pairs:
+            for l, cpu in ((level, level_cpu), ("scalar", scalar_cpu)):
+                name = f"{prefix}-{l}-{cpu}"
+                txt = out / f"{name}.txt"
+                files.append(str(txt))
+                if name in done:
+                    continue
+                done.add(name)
+                if str(out / name) not in self.built:
+                    print(f"{step}: building {name} ({self.mode})")
+                    flags = (COMMON + (DEBUG if self.debug else RELEASE) + ["-EHsc"] + extra
+                             + arch_flags(cpu) + vecmath_macros(self.opts, l))
+                    build_program(self.msvc, out, name, flags, source, self.debug, asm=asm)
+                    self.built.add(str(out / name))
+                print(f"{step}: running {name}")
+                with txt.open("wb") as f:
+                    r = subprocess.run([str(out / f"{name}.exe")], cwd=out, stdout=f)
+                if r.returncode != 0:
+                    fail(f"{name} failed (exit {r.returncode})")
+        r = subprocess.run([str(compare)] + files + ["--title", title], cwd=out)
+        if r.returncode != 0:
+            fail(f"{step}: compare failed (exit {r.returncode})")
+
+    def simd_paths(self) -> None:
+        self.run("bench-simd-paths", "bench", ROOT / "benchmarks" / "simd_paths" / "simd_paths.cpp", self.title, [], asm=True)
+
+    def mixed(self) -> None:
+        out = OUT / "bench-mixed"
+        generate = self.tool(out, "mixed-generate", ROOT / "benchmarks" / "mixed" / "generate.cpp")
+        r = subprocess.run([str(generate), str(out / "mixed_programs.inl")], cwd=out)
+        if r.returncode != 0:
+            fail(f"mixed-generate failed (exit {r.returncode})")
+        self.run("bench-mixed", "mixed", ROOT / "benchmarks" / "mixed" / "mixed.cpp", f"Mixed programs. {self.title}",
+                 ["-bigobj", f"-I{out}"], asm=self.opts.get("bench-asm") is True)
+
+
+def step_bench_simd_paths(msvc: Msvc, opts: Options) -> None:
+    Bench(msvc, opts).simd_paths()
+
+
+def step_bench_mixed(msvc: Msvc, opts: Options) -> None:
+    Bench(msvc, opts).mixed()
+
+
+def step_bench(msvc: Msvc, opts: Options) -> None:
+    bench = Bench(msvc, opts)
+    bench.simd_paths()
+    bench.mixed()
+
+
 STEPS: dict[str, tuple[Callable[[Msvc, Options], None], str]] = {
     "install": (step_install, "Build the test program (default step)"),
     "test": (step_test, "Build and run the Catch tests"),
     "test-all": (step_test_all, "Build and run the tests for every CPU level the target CPU has"),
     "test-min-cpu": (step_test_min_cpu, "Build and run the tests for every CPU level, each built for the oldest CPU it runs on"),
+    "bench": (step_bench, "Run every benchmark in benchmarks/"),
+    "bench-simd-paths": (step_bench_simd_paths, "Benchmark every SIMD level against scalar code (release builds) and compare them"),
+    "bench-mixed": (step_bench_mixed, "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs"),
 }
 
 

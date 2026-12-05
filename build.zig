@@ -384,6 +384,8 @@ pub fn build(b: *std.Build) void {
   const mixed_step = b.step("bench-mixed", "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs");
   const bench_cpu = b.option([]const u8, "bench-cpu", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU)");
   const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with)");
+  // Declared so both builds take the same options; only build.py (cl -Fa) writes listings.
+  _ = b.option(bool, "bench-asm", "bench-mixed: also write each program's asm listing, gzipped, with source lines (build.py only, to build/msvc/bench-mixed/<program>.asm.gz; zig build writes none; about 6 s more per program) (default false)");
   // The timed programs (per level and scalar) use the same optimize mode as the rest of the
   // build (--release=..., -Doptimize=...), but default to fast when none is given; compare and the
   // generator are always fast. -Doptimize=debug times debug builds.
