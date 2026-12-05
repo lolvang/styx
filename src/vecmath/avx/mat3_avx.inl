@@ -337,14 +337,18 @@ namespace styx {
     __m256d d1 = _mm256_fmsub_pd( r2_rot2, r0, _mm256_mul_pd( r2, r0_rot2 ) );
     __m256d d2 = _mm256_fmsub_pd( r0_rot2, r1, _mm256_mul_pd( r0, r1_rot2 ) );
 
-    // det in lane 2, from the first column broadcast from memory (a load, no shuffle)
-    __m256d m00 = _mm256_broadcast_sd( &m._r[0].x ); // [ m00 m00 m00 m00 ]
-    __m256d m10 = _mm256_broadcast_sd( &m._r[1].x ); // [ m10 m10 m10 m10 ]
-    __m256d m20 = _mm256_broadcast_sd( &m._r[2].x ); // [ m20 m20 m20 m20 ]
-    __m256d q01 = _mm256_fmadd_pd( d0, m00, _mm256_mul_pd( d1, m10 ) );
-    __m256d q   = _mm256_add_pd( q01, _mm256_mul_pd( d2, m20 ) );        // [ .. .. det .. ]
-    __m256d det = _mm256_permute4x64_pd( q, _MM_SHUFFLE( 2, 2, 2, 2 ) ); // [ det det det det ]
-    det         = _mm256_blend_pd( det, _mm256_set1_pd( 1.0 ), 0x8 );    // [ det det det 1 ]
+    // det from the x of each cross (lane 2 of di) and the first column, in scalar (sd) operations.
+    // Not as a 4-lane product with only lane 2 used: clang (x86-64-v4) then filled the unused lanes
+    // of the m20 broadcast with a constant whose bits are denormal doubles, and the multiply took a
+    // microcode assist on Zen 5 (programs with a double mat3 inverse ran up to 2.5x as long).
+    __m128d c0x = _mm256_extractf128_pd( d0, 1 ); // [ c0x .. ]
+    __m128d c1x = _mm256_extractf128_pd( d1, 1 ); // [ c1x .. ]
+    __m128d c2x = _mm256_extractf128_pd( d2, 1 ); // [ c2x .. ]
+    __m128d q01 =
+      _mm_fmadd_sd( c0x, _mm_load_sd( &m._r[0].x ), _mm_mul_sd( c1x, _mm_load_sd( &m._r[1].x ) ) );
+    __m128d q   = _mm_add_sd( q01, _mm_mul_sd( c2x, _mm_load_sd( &m._r[2].x ) ) ); // [ det .. ]
+    __m256d det = _mm256_broadcastsd_pd( q );                         // [ det det det det ]
+    det         = _mm256_blend_pd( det, _mm256_set1_pd( 1.0 ), 0x8 ); // [ det det det 1 ]
 
     __m256d zero = _mm256_setzero_pd();
     __m256d d01l = _mm256_unpacklo_pd( d0, d1 );              // [ a10 a11 a00 a01 ]
