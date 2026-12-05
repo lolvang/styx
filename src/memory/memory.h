@@ -4,3 +4,5 @@
 // code that needs memory takes it from an arena the caller owns.
 
 #include "os_memory.h"
+
+#include "arena.h"

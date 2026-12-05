@@ -1,6 +1,14 @@
 #define _USE_MATH_DEFINES
 // The tests run with styx's opt-in alignment check on, so the check is compiled and exercised.
 #define VECMATH_ALIGN_CHECK
+// A full arena throws in the tests instead of printing and aborting, so a test can check that a
+// push fails (the hook never returns, so the arena's abort after it isn't reached).
+#include <string>
+struct styx_test_mem_fail {
+  std::string msg;
+};
+#define STYX_MEM_FAIL( msg ) \
+  throw styx_test_mem_fail { msg }
 // CPU level under test: the build may define one (VECMATH_SCALAR, VECMATH_V1, VECMATH_V2,
 // VECMATH_AVX, VECMATH_V3, VECMATH_V4); otherwise vecmath.h uses the level the compiler targets.
 // #include "../src/styx.h"
@@ -108,6 +116,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "catch.hpp"
 
 #include "./math_test.h"
+#include "./memory/arena_test.h"
 #include "./memory/os_memory_test.h"
 #include "./trig_test.h"
 #include "./utils_test.h"

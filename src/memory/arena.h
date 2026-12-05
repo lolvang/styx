@@ -1,0 +1,99 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+
+namespace styx {
+  namespace mem {
+    // The state every arena kind has, and all that a push and a reset need: a plain struct held
+    // as a member by each arena class. The shared code is the free functions in `detail` below,
+    // so the arena classes are thin and share no base class.
+    //
+    // Everything in an arena has one lifetime: it is pushed during one phase and dies together
+    // at the next reset. Nothing frees part of an arena.
+    struct arena_state {
+      char       *data;     // first usable byte
+      std::size_t pos;      // bytes in use
+      std::size_t end;      // bytes usable now (committed); a push past it takes the slow path
+      std::size_t cap;      // bytes it can ever hold; end < cap means it can grow
+      std::size_t step;     // bytes committed per grow (unused while end == cap)
+      std::size_t initial;  // bytes kept committed by reset_and_decommit (growing only)
+      std::size_t reserved; // bytes reserved from the OS, for release (0: not the arena's own)
+    };
+
+    // A non-owning handle to any arena, for functions that push into memory the caller owns.
+    // It can push but not reset: the lifetime belongs to the arena's owner. It points at the
+    // state inside its arena object, so it is valid while that object lives, and must not be
+    // kept across a move of the arena (the moved-from arena is empty, so a push through such a
+    // ref fails as on a full arena while the source exists).
+    class arena_ref {
+      public:
+      explicit arena_ref( arena_state &s ) : s_( &s ) {}
+
+      // `size` bytes aligned to `align` (a power of two). push_bytes never returns null: on a
+      // full arena it reports through STYX_MEM_FAIL and aborts. try_push_bytes returns nullptr
+      // instead. The _zeroed forms zero the bytes; the others leave them as they were.
+      void       *push_bytes( std::size_t size, std::size_t align );
+      void       *try_push_bytes( std::size_t size, std::size_t align );
+      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      std::size_t pos() const;
+      std::size_t capacity() const;
+
+      private:
+      arena_state *s_;
+    };
+
+    // An arena over memory the caller owns (a static buffer, the stack, memory from another
+    // allocator). It never frees that memory and never grows; the whole buffer is usable.
+    class buffer_arena {
+      public:
+      buffer_arena( void *memory, std::size_t bytes );
+      buffer_arena( const buffer_arena & )            = delete;
+      buffer_arena &operator=( const buffer_arena & ) = delete;
+      buffer_arena( buffer_arena &&other ) noexcept;
+      buffer_arena &operator=( buffer_arena &&other ) noexcept;
+
+      void       *push_bytes( std::size_t size, std::size_t align );
+      void       *try_push_bytes( std::size_t size, std::size_t align );
+      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      std::size_t pos() const;
+      std::size_t capacity() const;
+      void        reset();   // ends the lifetime of everything in it; O(1)
+      void        release(); // lets go of the buffer (the caller still owns it); then empty
+                  operator arena_ref();
+
+      private:
+      arena_state s_;
+    };
+
+    // An arena of `bytes` taken from the OS at creation (reserved and committed at once) and
+    // given back by the destructor or release(). It never grows. The OS hands out whole pages,
+    // so it takes `bytes` rounded up to the page size; capacity() is `bytes`. If the OS refuses
+    // the memory, construction reports through STYX_MEM_FAIL and aborts.
+    class fixed_arena {
+      public:
+      explicit fixed_arena( std::size_t bytes );
+      ~fixed_arena();
+      fixed_arena( const fixed_arena & )            = delete;
+      fixed_arena &operator=( const fixed_arena & ) = delete;
+      fixed_arena( fixed_arena &&other ) noexcept;
+      fixed_arena &operator=( fixed_arena &&other ) noexcept;
+
+      void       *push_bytes( std::size_t size, std::size_t align );
+      void       *try_push_bytes( std::size_t size, std::size_t align );
+      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      std::size_t pos() const;
+      std::size_t capacity() const;
+      void        reset();   // ends the lifetime of everything in it; O(1), keeps the memory
+      void        release(); // gives the memory back to the OS now; then empty
+                  operator arena_ref();
+
+      private:
+      arena_state s_;
+    };
+  } // namespace mem
+} // namespace styx
+
+#include "arena.inl"
