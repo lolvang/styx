@@ -165,6 +165,42 @@ fn benchTarget(b: *std.Build, base: std.Build.ResolvedTarget, cpu: ?[]const u8) 
   return b.resolveTargetQuery(q);
 }
 
+// Where the programs go and whether they run. Every step copies its programs with their PDBs to
+// build/clang/<step>/ (build.py: build/msvc/<step>/), fixed paths for a debugger; zig's cache
+// paths change with every change to the build. -Drun=false builds and copies without running.
+const Out = struct {
+  b: *std.Build,
+  run: bool,
+  placed: std.StringHashMap(*std.Build.Step),
+
+  // The step that copies exe (and its PDB, on Windows) to build/clang/<dir>/, made once per path.
+  fn place(self: *Out, dir: []const u8, exe: *std.Build.Step.Compile) *std.Build.Step {
+    const b = self.b;
+    const path = b.fmt("build/clang/{s}/{s}", .{ dir, exe.out_filename });
+    if (self.placed.get(path)) |s| {
+      return s;
+    }
+    const copy = b.addUpdateSourceFiles();
+    copy.addCopyFileToSource(exe.getEmittedBin(), path);
+    if (exe.rootModuleTarget().os.tag == .windows) {
+      copy.addCopyFileToSource(exe.getEmittedPdb(), b.fmt("build/clang/{s}/{s}.pdb", .{ dir, exe.name }));
+    }
+    self.placed.put(path, &copy.step) catch @panic("OOM");
+    return &copy.step;
+  }
+
+  // Adds exe to step: copied to build/clang/<dir>/ and, unless -Drun=false, run (always, no
+  // cached result).
+  fn add(self: *Out, step: *std.Build.Step, dir: []const u8, exe: *std.Build.Step.Compile) void {
+    step.dependOn(self.place(dir, exe));
+    if (self.run) {
+      const run = self.b.addRunArtifact(exe);
+      run.has_side_effects = true;
+      step.dependOn(&run.step);
+    }
+  }
+};
+
 // A release program from one source file (benchmarks and explorations), with the given macros.
 fn addProgram(
   b: *std.Build,
@@ -210,6 +246,7 @@ const BenchSpec = struct {
   source: []const u8,
   include: ?std.Build.LazyPath,
   title: []const u8,
+  dir: []const u8,
 };
 
 // Runs of a benchmark for every pair, one after another, then compare. Programs are built once
@@ -217,6 +254,7 @@ const BenchSpec = struct {
 // shared by several levels runs once.
 const BenchChains = struct {
   b: *std.Build,
+  out: *Out,
   compare: *std.Build.Step.Compile,
   pairs: []const BenchPair,
   macros: []const []const u8,
@@ -239,10 +277,25 @@ const BenchChains = struct {
     return e;
   }
 
-  // The chain's compare step; its first run waits for `after`, if given.
+  // The chain's compare step; its first run waits for `after`, if given. With -Drun=false the
+  // step only builds the programs and copies them to build/clang/<spec.dir>/.
   fn chain(self: *BenchChains, spec: BenchSpec, after: ?*std.Build.Step) *std.Build.Step {
     const b = self.b;
+    if (!self.out.run) {
+      // An empty copy step as the group (zig 0.17 has no plain custom steps).
+      const step = &b.addUpdateSourceFiles().step;
+      step.dependOn(self.out.place(spec.dir, self.compare));
+      for (self.pairs) |p| {
+        for ([_]Level{ p.level, .scalar }) |l| {
+          const t = if (l == .scalar) p.scalar_target else p.level_target;
+          const name = b.fmt("{s}-{s}-{s}", .{ spec.prefix, @tagName(l), t.result.cpu.model.name });
+          step.dependOn(self.out.place(spec.dir, self.exe(spec, name, l, t)));
+        }
+      }
+      return step;
+    }
     const compare = b.addRunArtifact(self.compare);
+    compare.step.dependOn(self.out.place(spec.dir, self.compare));
     compare.has_side_effects = true;
     var outputs = std.StringHashMap(std.Build.LazyPath).init(b.allocator);
     var previous: ?*std.Build.Step = after;
@@ -254,7 +307,9 @@ const BenchChains = struct {
           compare.addFileArg(out);
           continue;
         }
-        const run = b.addRunArtifact(self.exe(spec, name, l, t));
+        const e = self.exe(spec, name, l, t);
+        compare.step.dependOn(self.out.place(spec.dir, e));
+        const run = b.addRunArtifact(e);
         run.has_side_effects = true;
         if (previous) |prev| {
           run.step.dependOn(prev);
@@ -298,7 +353,7 @@ const ProgramsFile = struct {
 // each level's oldest CPU (levels this machine lacks are left out). min_level: the level the
 // program needs at least; the entry is left out when the target CPU lacks it. Entries with the
 // same step name add to one step.
-fn addPrograms(b: *std.Build, target: std.Build.ResolvedTarget) void {
+fn addPrograms(b: *std.Build, out: *Out, target: std.Build.ResolvedTarget) void {
   b.dependOnFileContents(b.path("programs.json"));
   const file = b.root.joinString(b.allocator, "programs.json") catch @panic("OOM");
   const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, file, b.allocator, .limited(1 << 20)) catch |err| {
@@ -320,7 +375,7 @@ fn addPrograms(b: *std.Build, target: std.Build.ResolvedTarget) void {
       }
     }
     if (p.levels.len == 0) {
-      addProgramRun(b, step, p.step, target, p.source, p.macros);
+      out.add(step, p.step, addProgram(b, p.step, target, p.source, p.macros));
       continue;
     }
     for (p.levels) |l| {
@@ -333,23 +388,9 @@ fn addPrograms(b: *std.Build, target: std.Build.ResolvedTarget) void {
         macros.append(b.allocator, levelMacro(l)) catch @panic("OOM");
       }
       macros.appendSlice(b.allocator, p.macros) catch @panic("OOM");
-      addProgramRun(b, step, b.fmt("{s}-{s}", .{ p.step, @tagName(l) }), t, p.source, macros.items);
+      out.add(step, p.step, addProgram(b, b.fmt("{s}-{s}", .{ p.step, @tagName(l) }), t, p.source, macros.items));
     }
   }
-}
-
-// Builds a release program and runs it (always, no cached result) as part of the step.
-fn addProgramRun(
-  b: *std.Build,
-  step: *std.Build.Step,
-  name: []const u8,
-  target: std.Build.ResolvedTarget,
-  source: []const u8,
-  macros: []const []const u8,
-) void {
-  const run = b.addRunArtifact(addProgram(b, name, target, source, macros));
-  run.has_side_effects = true;
-  step.dependOn(&run.step);
 }
 
 pub fn build(b: *std.Build) void {
@@ -371,15 +412,17 @@ pub fn build(b: *std.Build) void {
   const single_header = b.option(bool, "single-header", "Regenerate single_headers/styx.h from src/ with quom before building the tests (default true; needs Python and quom)") orelse true;
   const header: ?*std.Build.Step = if (single_header) addSingleHeader(b) else null;
   const fast_simd = b.option(bool, "fast-simd", "Fastest SIMD algorithm per operation, not bit-identical between levels (VECMATH_FAST_SIMD; default false)") orelse false;
+  const run = b.option(bool, "run", "Run the step's programs (default true); false only builds them, each with its PDB in build/clang/<step>/ (build.py: build/msvc/<step>/), to start in a debugger") orelse true;
+  var out = Out{ .b = b, .run = run, .placed = std.StringHashMap(*std.Build.Step).init(b.allocator) };
 
   // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig,
-  // -Dfast-norm, -Dfast-simd, which apply to every step).
+  // -Dfast-norm, -Dfast-simd, which apply to every step). zig build (install) copies the test
+  // program to build/clang/test/ without running it; zig-out is not used.
   const cpp_binary = addTests(b, "test", target, optimize, level, fast_trig, fast_norm, fast_simd, header);
-  b.installArtifact(cpp_binary);
+  b.getInstallStep().dependOn(out.place("test", cpp_binary));
 
-  const run_tests = b.addRunArtifact(cpp_binary);
   const test_step = b.step("test", "Build and run the Catch tests");
-  test_step.dependOn(&run_tests.step);
+  out.add(test_step, "test", cpp_binary);
 
   // zig build test-all: every CPU level the target CPU has, built for the target CPU.
   // zig build test-min-cpu: every level, each built for the oldest CPU it runs on.
@@ -388,11 +431,11 @@ pub fn build(b: *std.Build) void {
   for (all_levels) |l| {
     if (cpuHasLevel(target.result.cpu, l)) {
       const name = b.fmt("test-{s}", .{@tagName(l)});
-      test_all.dependOn(&b.addRunArtifact(addTests(b, name, target, optimize, l, fast_trig, fast_norm, fast_simd, header)).step);
+      out.add(test_all, "test-all", addTests(b, name, target, optimize, l, fast_trig, fast_norm, fast_simd, header));
     }
     const min_name = b.fmt("test-min-{s}", .{@tagName(l)});
     const min_exe = addTests(b, min_name, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_norm, fast_simd, header);
-    test_min_cpu.dependOn(&b.addRunArtifact(min_exe).step);
+    out.add(test_min_cpu, "test-min-cpu", min_exe);
   }
 
   // zig build bench: every benchmark in benchmarks/, one after another. Each also has its own step.
@@ -462,18 +505,23 @@ pub fn build(b: *std.Build) void {
     if (skipped.items.len > 0) "; left out:" else "",
     skipped.items,
   });
-  const generate = b.addRunArtifact(addProgram(b, "mixed-generate", b.graph.host, "benchmarks/mixed/generate.cpp", &.{}));
+  const generator = addProgram(b, "mixed-generate", b.graph.host, "benchmarks/mixed/generate.cpp", &.{});
+  const generate = b.addRunArtifact(generator);
   const mixed_dir = generate.addOutputFileArg("mixed_programs.inl").dirname();
+  // The generator always runs (mixed.cpp includes its output); it is copied next to the programs.
+  mixed_step.dependOn(out.place("bench-mixed", generator));
+  bench_step.dependOn(out.place("bench-mixed", generator));
   var bench = BenchChains{
     .b = b,
-    .compare = addProgram(b, "bench-compare", target, "benchmarks/simd_paths/compare.cpp", &.{}),
+    .out = &out,
+    .compare = addProgram(b, "compare", target, "benchmarks/simd_paths/compare.cpp", &.{}),
     .pairs = pairs.items,
     .macros = bench_macros.items,
     .optimize = bench_optimize,
     .exes = std.StringHashMap(*std.Build.Step.Compile).init(b.allocator),
   };
-  const simd_paths_spec = BenchSpec{ .prefix = "bench", .source = "benchmarks/simd_paths/simd_paths.cpp", .include = null, .title = title };
-  const mixed_spec = BenchSpec{ .prefix = "mixed", .source = "benchmarks/mixed/mixed.cpp", .include = mixed_dir, .title = b.fmt("Mixed programs. {s}", .{title}) };
+  const simd_paths_spec = BenchSpec{ .prefix = "bench", .source = "benchmarks/simd_paths/simd_paths.cpp", .include = null, .title = title, .dir = "bench-simd-paths" };
+  const mixed_spec = BenchSpec{ .prefix = "mixed", .source = "benchmarks/mixed/mixed.cpp", .include = mixed_dir, .title = b.fmt("Mixed programs. {s}", .{title}), .dir = "bench-mixed" };
   // Each step on its own runs only its own benchmark; zig build bench runs mixed after simd_paths.
   simd_paths_step.dependOn(bench.chain(simd_paths_spec, null));
   mixed_step.dependOn(bench.chain(mixed_spec, null));
@@ -481,5 +529,5 @@ pub fn build(b: *std.Build) void {
   bench_step.dependOn(bench.chain(mixed_spec, all_simd_paths));
 
   // Explorations (explorations/): the steps listed in programs.json.
-  addPrograms(b, target);
+  addPrograms(b, &out, target);
 }

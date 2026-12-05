@@ -191,7 +191,8 @@ zig build test --release=fast         # optimised build
 zig build test -Dlevel=avx
 zig build test-all                    # every CPU level this machine has
 zig build test-min-cpu                # all 6 levels, each built for the oldest CPU it runs on
-zig build                             # build and install zig-out/bin/test(.exe)
+zig build                             # build build/clang/test/test(.exe) without running it
+zig build bench-mixed -Drun=false     # build a step's programs without running them
 ```
 
 - `-Dlevel`: `v4`, `v3`, `avx`, `v2`, `v1` or `scalar`; the default is the highest level the target
@@ -206,6 +207,9 @@ zig build                             # build and install zig-out/bin/test(.exe)
   lacks. `test-min-cpu` builds each level for the oldest CPU it runs on (see the table above),
   which checks that no level uses instructions it shouldn't. `--release=fast` works with every
   step.
+- Every step copies its programs to `build/clang/<step>/` (MSVC: `build\msvc\<step>\`), each with
+  its PDB and absolute source paths, so a debugger such as RemedyBG or RAD Debugger can start them
+  from a fixed path. `-Drun=false` (in both builds) builds a step without running it.
 
 Both setups are tested on Windows. The code also compiles for x86-64 Linux targets.
 

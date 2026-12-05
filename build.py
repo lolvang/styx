@@ -48,6 +48,7 @@ OPTIONS: dict[str, tuple[str | list[str], str]] = {
     "cpu": ("string", "Target CPU: native or a zig CPU name (x86_64, x86_64_v2, sandybridge, x86_64_v3, x86_64_v4); MSVC maps it to an -arch switch (default: native, this machine; a CPU this machine can't run is an error)"),
     "bench-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for every SIMD level's build, e.g. native (default: each level's oldest CPU; a CPU this machine can't run is an error)"),
     "bench-scalar-cpu": ("string", "bench-simd-paths and bench-mixed: CPU for the scalar builds (default: the CPU of the level they are compared with; a CPU this machine can't run is an error)"),
+    "run": ("bool", "Run the step's programs (default true); false only builds them, each with its PDB in build/clang/<step>/ (build.py: build/msvc/<step>/), to start in a debugger"),
     "bench-asm": ("bool", "bench-mixed: also write each program's asm listing, gzipped, with source lines (build.py only, to build/msvc/bench-mixed/<program>.asm.gz; zig build writes none; about 6 s more per program) (default false)"),
 }
 
@@ -264,6 +265,11 @@ def optimize_of(opts: Options, default: str) -> str:
     return mode
 
 
+def runs(opts: Options) -> bool:
+    """Whether the steps run their programs (-Drun, default true)."""
+    return opts.get("run") is not False
+
+
 def opt_str(opts: Options, name: str) -> str | None:
     """A string option's value, or None when not given."""
     value = opts.get(name)
@@ -389,17 +395,17 @@ def build_program(msvc: Msvc, out: Path, name: str, flags: list[str], source: Pa
     msvc.run(link, out)
 
 
-def build_test(msvc: Msvc, opts: Options, name: str, level: str, run: bool, cpu: str | None = None) -> None:
-    """Builds test/tests.cpp for the level into build/msvc/<name>/<name>.exe, and runs it.
-    cpu: the CPU to build for (default -Dcpu)."""
+def build_test(msvc: Msvc, opts: Options, step: str, name: str, level: str, run: bool, cpu: str | None = None) -> None:
+    """Builds test/tests.cpp for the level into build/msvc/<step>/<name>.exe, and runs it if run
+    and -Drun isn't false. cpu: the CPU to build for (default -Dcpu)."""
     update_single_header(opts)
     debug = optimize_of(opts, "debug") == "debug"
-    out = OUT / name
+    out = OUT / step
     flags = (COMMON + (DEBUG if debug else RELEASE) + TEST_COMMON + (TEST_DEBUG if debug else TEST_RELEASE)
              + arch_flags(cpu or target_cpu(opts)) + vecmath_macros(opts, level))
     print(f"{name}: building ({'debug' if debug else 'release'}, level {level}{f', {cpu}' if cpu else ''})")
     build_program(msvc, out, name, flags, ROOT / "test" / "tests.cpp", debug, ltcg=True)
-    if run:
+    if run and runs(opts):
         print(f"{name}: running")
         r = subprocess.run([str(out / f"{name}.exe")], cwd=out)
         if r.returncode != 0:
@@ -407,20 +413,20 @@ def build_test(msvc: Msvc, opts: Options, name: str, level: str, run: bool, cpu:
 
 
 def step_install(msvc: Msvc, opts: Options) -> None:
-    build_test(msvc, opts, "test", target_level(opts), run=False)
+    build_test(msvc, opts, "test", "test", target_level(opts), run=False)
 
 
 def step_test(msvc: Msvc, opts: Options) -> None:
-    build_test(msvc, opts, "test", target_level(opts), run=True)
+    build_test(msvc, opts, "test", "test", target_level(opts), run=True)
 
 
-def run_all(msvc: Msvc, opts: Options, builds: list[tuple[str, str, str | None]]) -> None:
-    """Builds and runs every (name, level, cpu) test program, going on after a failure as zig
-    does, and fails at the end if any did."""
+def run_all(msvc: Msvc, opts: Options, step: str, builds: list[tuple[str, str, str | None]]) -> None:
+    """Builds and runs every (name, level, cpu) test program into build/msvc/<step>/, going on
+    after a failure as zig does, and fails at the end if any did."""
     failed = []
     for name, level, cpu in builds:
         try:
-            build_test(msvc, opts, name, level, run=True, cpu=cpu)
+            build_test(msvc, opts, step, name, level, run=True, cpu=cpu)
         except BuildError as e:
             print(f"error: {e}", file=sys.stderr)
             failed.append(name)
@@ -467,11 +473,11 @@ def check_cpu_options(opts: Options) -> None:
 
 def step_test_all(msvc: Msvc, opts: Options) -> None:
     levels = target_levels(target_cpu(opts))
-    run_all(msvc, opts, [(f"test-{l}", l, None) for l in levels])
+    run_all(msvc, opts, "test-all", [(f"test-{l}", l, None) for l in levels])
 
 
 def step_test_min_cpu(msvc: Msvc, opts: Options) -> None:
-    run_all(msvc, opts, [(f"test-min-{l}", l, LEVEL_CPU[l]) for l in LEVELS])
+    run_all(msvc, opts, "test-min-cpu", [(f"test-min-{l}", l, LEVEL_CPU[l]) for l in LEVELS])
 
 
 # --- benchmarks ---------------------------------------------------------------------------------
@@ -519,7 +525,7 @@ class Bench:
 
     def run(self, step: str, prefix: str, source: Path, title: str, extra: list[str], asm: bool) -> None:
         """Builds and runs every pair's programs one after another (a scalar build shared by
-        several levels runs once), then compares them."""
+        several levels runs once), then compares them. With -Drun=false it only builds them."""
         out = OUT / step
         compare = self.tool(out, "compare", ROOT / "benchmarks" / "simd_paths" / "compare.cpp")
         files: list[str] = []
@@ -538,11 +544,15 @@ class Bench:
                              + arch_flags(cpu) + vecmath_macros(self.opts, l))
                     build_program(self.msvc, out, name, flags, source, self.debug, asm=asm)
                     self.built.add(str(out / name))
+                if not runs(self.opts):
+                    continue
                 print(f"{step}: running {name}")
                 with txt.open("wb") as f:
                     r = subprocess.run([str(out / f"{name}.exe")], cwd=out, stdout=f)
                 if r.returncode != 0:
                     fail(f"{name} failed (exit {r.returncode})")
+        if not runs(self.opts):
+            return
         r = subprocess.run([str(compare)] + files + ["--title", title], cwd=out)
         if r.returncode != 0:
             fail(f"{step}: compare failed (exit {r.returncode})")
@@ -613,7 +623,7 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
     oldest CPU; levels this machine lacks are skipped). min_level: the entry is skipped when the
     target CPU lacks that level. Release builds (zig: ReleaseFast) with the
     entry's macros only, each with its asm listing gzipped; output in build/msvc/<step>/. Goes on
-    after a failing program, as zig does, and fails at the end."""
+    after a failing program, as zig does, and fails at the end. -Drun=false only builds them."""
     host = host_levels()
     failed: list[str] = []
     for p in entries:
@@ -641,6 +651,8 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
             try:
                 print(f"{name}: building")
                 build_program(msvc, out, name, COMMON + RELEASE + ["-EHsc"] + flags, ROOT / str(p["source"]), debug=False, asm=True)
+                if not runs(opts):
+                    continue
                 print(f"{name}: running")
                 r = subprocess.run([str(out / f"{name}.exe")], cwd=out)
                 if r.returncode != 0:
