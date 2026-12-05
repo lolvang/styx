@@ -1,4 +1,6 @@
 #define _USE_MATH_DEFINES
+// The tests run with styx's opt-in alignment check on, so the check is compiled and exercised.
+#define VECMATH_ALIGN_CHECK
 // CPU level under test: the build may define one (VECMATH_SCALAR, VECMATH_V1, VECMATH_V2,
 // VECMATH_AVX, VECMATH_V3, VECMATH_V4); otherwise vecmath.h uses the level the compiler targets.
 // #include "../src/styx.h"

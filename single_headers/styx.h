@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <immintrin.h>
 #include <utility>
-#if !defined( NDEBUG ) && !defined( VECMATH_NO_ALIGN_CHECK )
+#if defined( VECMATH_ALIGN_CHECK )
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -247,15 +247,16 @@ namespace styx {
   struct mat3f;
   struct mat4;
   struct mat4f;
-  // Debug builds check that styx objects sit at their type's alignment (16, 32 or 64 bytes): a
-  // misaligned one (from a cast into a byte buffer, a packed struct or an allocator that ignores
-  // alignas) makes the SIMD code fault with an access violation that names no cause. Checked in
-  // every default constructor and copy assignment, and where mat4's zmm code loads and stores.
-  // Off when NDEBUG is defined (release builds) or with VECMATH_NO_ALIGN_CHECK. On a misaligned
-  // object it calls VECMATH_ALIGN_FAIL( message ), by default align_fail(): the message to stderr,
-  // then abort() (without MSVC's debug dialog). Define it before including styx to report it
-  // another way, e.g. to a log or a breakpoint.
-#if !defined( NDEBUG ) && !defined( VECMATH_NO_ALIGN_CHECK )
+  // With VECMATH_ALIGN_CHECK defined before including styx (in any build), styx checks that its
+  // objects sit at their type's alignment (16, 32 or 64 bytes): a misaligned one (from a cast into
+  // a byte buffer, a packed struct or an allocator that ignores alignas) makes the SIMD code fault
+  // with an access violation that names no cause. Checked in every default constructor and copy
+  // assignment, and where mat4's zmm code loads and stores. Off by default, also in debug builds:
+  // it runs on every vector operation, and debug builds of real-time code must stay fast enough to
+  // run. On a misaligned object it calls VECMATH_ALIGN_FAIL( message ), by default align_fail():
+  // the message to stderr, then abort() (without MSVC's debug dialog). Define it before including
+  // styx to report it another way, e.g. to a log or a breakpoint.
+#if defined( VECMATH_ALIGN_CHECK )
   namespace helpers {
     // The default VECMATH_ALIGN_FAIL: the message to stderr, then abort(). MSVC's debug runtime
     // would turn abort() into a "Debug Error" dialog, so that and its crash report are switched

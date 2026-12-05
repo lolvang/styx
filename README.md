@@ -74,16 +74,19 @@ of it for variables, members and `new` (C++17). A misaligned object, from a cast
 a packed struct or an allocator that ignores `alignas`, makes the SIMD code fault with an access
 violation that names no cause, on clang more than on MSVC (which mostly emits unaligned moves).
 
-Debug builds check it: without `NDEBUG`, every default constructor, copy assignment and the `mat4`
-zmm code check the address, and a misaligned object stops the program with a message:
+An opt-in check finds such objects: with `VECMATH_ALIGN_CHECK` defined before including styx (in
+any build), every default constructor, copy assignment and the `mat4` zmm code check the address,
+and a misaligned object stops the program with a message:
 
 ```
 styx: mat4 at 00007FF78FD390A0 is not 64-byte aligned (mat4 needs alignas(64) storage)
 ```
 
-Release builds (`NDEBUG`) have no check and no cost. `VECMATH_NO_ALIGN_CHECK` turns it off in debug
-builds too, and defining `VECMATH_ALIGN_FAIL( msg )` before including styx reports it your way
-instead (a log, a breakpoint, an exception). The check covers what styx writes; an object only read
+It is off by default, in debug builds too: it runs in every vector operation, and debug builds of
+real-time code (a fixed-timestep simulation that must keep up with the clock) have to stay fast
+enough to run. Turn it on when hunting a crash. Defining `VECMATH_ALIGN_FAIL( msg )` before
+including styx reports it your way instead (a log, a breakpoint, an exception). The tests build
+with it on. The check covers what styx writes; an object only read
 after being put in place by other means (`memcpy`, a cast) is caught at its first styx assignment,
 or by the fault. clang's `-fsanitize=undefined` (on in zig's debug builds) catches the same thing
 at every member access.
