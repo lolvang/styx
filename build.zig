@@ -116,10 +116,13 @@ fn addTests(
 
 // The single header (single_headers/styx.h), which the tests include: tools/single_header.py
 // makes it from src/ with quom, rerun only when a file under src/ (or the script) changed, and
-// the result is copied into the repo (written only if it differs). Needs Python and quom on the
+// the result is copied into the repo (written only if it differs). Needs Python 3 and quom on the
 // PATH; -Dsingle-header=false leaves the header as it is.
 fn addSingleHeader(b: *std.Build) *std.Build.Step {
-  const run = b.addSystemCommand(&.{ "python" });
+  // Python 3 is "python" on Windows (where "python3" may be the Microsoft Store stub) and
+  // "python3" elsewhere (PEP 394; Debian and Ubuntu have no "python" by default).
+  const python = if (b.graph.host.result.os.tag == .windows) "python" else "python3";
+  const run = b.addSystemCommand(&.{ python });
   run.addFileArg(b.path("tools/single_header.py"));
   const out = run.addOutputFileArg("styx.h");
   const io = b.graph.io;

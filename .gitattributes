@@ -1,2 +1,4 @@
 # cmd needs CRLF: with LF-only line endings, call :label / goto can land on the wrong line.
 *.bat text eol=crlf
+# sh needs LF: a CR at the end of a line becomes part of the command.
+*.sh text eol=lf

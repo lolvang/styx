@@ -177,7 +177,9 @@ The float `norm` divides by a square root, which is limited by the CPU's divider
 ## Building
 
 Two builds with the same steps and options: `zig build` compiles with clang, `build.py` with MSVC.
-Both are tested on Windows; the code also compiles for x86-64 Linux targets with zig.
+Both are tested on Windows, and the zig build also on Linux: with Docker,
+`python tools/linux/linux.py <step> [options]` runs `zig build` in a Debian container (see the
+script for its options).
 
 - **zig:** [Zig](https://ziglang.org/) 0.17.1 on the PATH.
 - **MSVC:** Python 3 and Visual Studio (or its Build Tools) with the C++ workload. `build.py` finds
