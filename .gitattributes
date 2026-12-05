@@ -1,0 +1,2 @@
+# cmd needs CRLF: with LF-only line endings, call :label / goto can land on the wrong line.
+*.bat text eol=crlf
