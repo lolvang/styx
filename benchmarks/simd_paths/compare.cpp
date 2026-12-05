@@ -7,12 +7,13 @@
 // (precision and mode, path, operation, ns). The files come in pairs: a SIMD level's run and the
 // run of the scalar code it is compared with, usually built for the same CPU. The title is
 // printed first (e.g. which CPU each build was for), then the levels that were skipped.
-// For each precision and mode it prints one row per operation and two columns per level: the
-// time of the level's code, and its speedup over the scalar code of its pair (scalar time / level
-// time). A speedup near 1 means the hand-written SIMD gains nothing over what the compiler makes
-// of the scalar code with the same instructions. A level whose code for a precision is the scalar
-// code has no columns for that precision. Lines starting with "note\t" (the mixed benchmark's fit
-// quality) are printed at the end, once per file, after the file's name and level.
+// For each precision and mode it prints one row per operation and three columns per level: the
+// time of the scalar code of its pair, the time of the level's code, and the level's speedup
+// (scalar time / level time). A speedup near 1 means the hand-written SIMD gains nothing over what
+// the compiler makes of the scalar code with the same instructions. A level whose code for a
+// precision is the scalar code has no columns for that precision. Lines starting with "note\t" (the
+// mixed benchmark's fit quality) are printed at the end, once per file, after the file's name and
+// level.
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -100,32 +101,40 @@ static void print_precision( const std::string &precision, const std::vector<Pai
     return;
   }
   printf(
-    "\n%s: ns per operation of each level's code and its speedup over scalar code\n",
+    "\n%s: ns per operation of the scalar code and each level's code, and the level's speedup\n",
     precision.c_str()
   );
   printf( "%-18s", "operation" );
   for( size_t c = 0; c < cols.size(); ++c ) {
     std::string label = cols[c]->simd.level + ":" + cols[c]->simd.times.at( precision ).path;
-    printf( "%10s%7s", label.c_str(), "x" );
+    printf( "%9s%10s%7s", "scalar", label.c_str(), "x" );
   }
   printf( "\n" );
   const std::vector<std::string> &ops = cols[0]->simd.times.at( precision ).ops;
   for( size_t o = 0; o < ops.size(); ++o ) {
     printf( "%-18s", ops[o].c_str() );
     for( size_t c = 0; c < cols.size(); ++c ) {
-      const Times                                  &simd = cols[c]->simd.times.at( precision );
-      std::map<std::string, double>::const_iterator t    = simd.ns.find( ops[o] );
-      double                                        sc   = -1;
-      std::map<std::string, Times>::const_iterator  st   = cols[c]->scalar.times.find( precision );
+      const Times                                  &simd   = cols[c]->simd.times.at( precision );
+      std::map<std::string, double>::const_iterator t      = simd.ns.find( ops[o] );
+      double                                        sc     = 0;
+      bool                                          has_sc = false;
+      std::map<std::string, Times>::const_iterator  st = cols[c]->scalar.times.find( precision );
       if( st != cols[c]->scalar.times.end() ) {
         std::map<std::string, double>::const_iterator s = st->second.ns.find( ops[o] );
         if( s != st->second.ns.end() ) {
-          sc = s->second;
+          sc     = s->second;
+          has_sc = true;
         }
       }
+      if( has_sc ) {
+        printf( "%9.2f", sc );
+      } else {
+        printf( "%9s", "-" );
+      }
+      // The speedup only for positive times (the mixed benchmark's fitted costs can be 0 or less).
       if( t == simd.ns.end() ) {
         printf( "%10s%7s", "-", "-" );
-      } else if( sc < 0 || t->second <= 0 ) {
+      } else if( !has_sc || sc <= 0 || t->second <= 0 ) {
         printf( "%10.2f%7s", t->second, "-" );
       } else {
         printf( "%10.2f%7.2f", t->second, sc / t->second );

@@ -19,8 +19,11 @@
 // denormal (slow on some CPUs) are left out of the fit and counted in the notes.
 //
 // Output: the level, then one line per operation as in simd_paths (precision "float (mixed)" or
-// "double (mixed)"), so simd_paths/compare.cpp puts the levels side by side; the fitted load,
-// store and per-run costs; "(whole program)", the mean time of all programs, measured, not
+// "double (mixed)"), so simd_paths/compare.cpp puts the levels side by side; the fitted cost of
+// one more input load ("(input load)") and result store ("(result store)"), and the fixed cost of
+// a program run whatever its operations ("(per program run)": the loop around it and the like; a
+// run is one pass of a program over one input index); "(whole program)", the mean time of all
+// programs per run, measured, not
 // fitted (its speedup is the most reliable number); and "note" lines with the fit's quality
 // (compare prints them).
 #include "../../src/styx.h"

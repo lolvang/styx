@@ -15,10 +15,10 @@ code. The CPUs can also be chosen, e.g. scalar code built for AVX-512 against ev
 what the compiler gains from wider vectors.
 
 `compare` then prints which CPUs were used, the levels left out, and one table per precision and
-mode. Each table has two columns per level: the time of the level's code in ns per operation
-(headed with the level and its code, e.g. `v3:sse4`), and its speedup over the scalar code of
-its pair (scalar time / level time): above 1 the SIMD version is faster, around 1 or below it
-gains nothing. The double types have SSE2 code at `v1` and `v2` (`sse2`) and avx code from `avx` up.
+mode. Each table has three columns per level: the time of the scalar code of its pair
+(`scalar`) and of the level's code (headed with the level and its code, e.g. `v3:sse4`), both in
+ns per operation, and the level's speedup (`x`, scalar time / level time): above 1 the SIMD
+version is faster, around 1 or below it gains nothing. The double types have SSE2 code at `v1` and `v2` (`sse2`) and avx code from `avx` up.
 
 Every operation is timed in two modes:
 

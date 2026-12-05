@@ -20,9 +20,9 @@ folded operations show up as cheap (e.g. `a*s` that becomes part of the next ope
 
 The same pairs of builds as `simd_paths` are run (each level for the oldest CPU it runs on, next to
 scalar code for the same CPU, and `-Dbench-cpu` / `-Dbench-scalar-cpu` with zig), and
-`simd_paths/compare.cpp` prints them side by side: one table per precision with the level's cost in
-ns per operation and its speedup over scalar code (scalar ns / level ns, above 1 = the level is
-faster).
+`simd_paths/compare.cpp` prints them side by side: one table per precision with the scalar code's
+and the level's cost in ns per operation and the level's speedup (scalar ns / level ns, above 1 =
+the level is faster).
 
 ## Reading the results
 
@@ -34,8 +34,19 @@ faster).
   by about 0.05 ns on average and up to 0.2 ns. So a speedup of an operation that costs 0.1-0.3 ns
   says little; the slower operations (matrix products, inverses, determinants, quaternions) are
   resolved.
-- `(input load)`, `(result store)` and `(per program run)` absorb the loop and memory costs. They
-  can come out slightly negative: they are fit terms, not measurements.
+- **A program run** is one pass of a program over one input index: its operations on one set of
+  inputs, with its results stored. Every time in these tables is per program run (the measured
+  time of NI inputs × PASSES passes, divided by both).
+- The three fit terms that are not operations, in ns:
+  - `(input load)`: what one more value read from the input pools adds (`const vec3 l0 = ...`).
+  - `(result store)`: what one more result written to the output adds (`store( o + 64, t5 )`).
+  - `(per program run)`: the fixed cost of a program run whatever its operations: the loop
+    around it (counter, branch, output pointer) and anything else the same in every program
+    (clang 2026-12-05: 0.3-1.0 ns at the SIMD levels).
+
+  They absorb loop and memory costs and can trade time with the operations (in MSVC's scalar
+  build the cheap vector operations fit to about 0, and their time shows up in `(input load)`),
+  so they can come out at 0 or slightly negative: they are fit terms, not measurements.
 - The notes give per build: the programs fitted, how many were left out (an output was inf, NaN or
   denormal; they also stay out of the fit), the mean program time, R^2 and the residual. R^2 is
   about 0.9: the rest is how operations interact, which no per-operation cost can capture.
