@@ -265,6 +265,7 @@ test/               Catch tests (tests.cpp includes the single header)
 benchmarks/         speed measurements, one folder per benchmark
 explorations/       research code behind design decisions, one folder per topic
 build_debug.bat, build_release.bat   MSVC builds
+build.py, build_msvc.bat   MSVC build with build.zig's steps and options (in progress, replaces the .bat files)
 build.zig           Zig (clang) build
 programs.json       the exploration programs, read by build.zig
 .clang-format       code style
