@@ -108,6 +108,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "catch.hpp"
 
 #include "./math_test.h"
+#include "./memory/os_memory_test.h"
 #include "./trig_test.h"
 #include "./utils_test.h"
 #include "./vecmath/mat2_test.h"

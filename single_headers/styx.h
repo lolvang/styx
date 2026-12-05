@@ -13584,6 +13584,143 @@ namespace styx {
   } // namespace util
 } // namespace styx
 
+// styx::mem: memory for styx's higher-level code. styx never allocates behind the caller's back;
+// code that needs memory takes it from an arena the caller owns.
+
+#include <cstddef>
+
+namespace styx {
+  namespace mem {
+    // The OS page calls the arenas are built on: reserve address space, then commit pages of it
+    // as they are needed. This is the only OS-specific code in styx::mem; a new platform gets its
+    // own branch of these five functions in os_memory.inl.
+    //
+    // Reserved memory costs address space but no RAM; committed memory can be read and written
+    // and reads as zero until it is first written. Addresses passed to commit, decommit and
+    // release must lie inside one reservation, start on a page boundary and cover whole pages
+    // (multiples of info().page_size).
+    namespace os {
+      struct page_info {
+        std::size_t page_size;           // commit granularity: 4 KiB on x86-64
+        std::size_t reserve_granularity; // reservations start on multiples of this (64 KiB on
+                                         // Windows, the page size elsewhere)
+      };
+
+      // The page size and reserve granularity, read from the OS once.
+      page_info info();
+
+      // Reserves `bytes` of address space, not yet usable. Returns nullptr on failure.
+      void *reserve( std::size_t bytes );
+
+      // Makes [p, p + bytes) readable and writable. Committing pages that are already committed is
+      // allowed and keeps their contents. Returns false on failure (on Windows when the commit
+      // limit, RAM plus page file, is reached).
+      bool commit( void *p, std::size_t bytes );
+
+      // Gives the RAM of [p, p + bytes) back to the OS and makes the range inaccessible again; it
+      // stays reserved, and a later commit gives zeroed pages.
+      void decommit( void *p, std::size_t bytes );
+
+      // Releases a whole reservation: `p` and `bytes` as returned by and passed to reserve().
+      void release( void *p, std::size_t bytes );
+    } // namespace os
+  } // namespace mem
+} // namespace styx
+
+#if defined( _WIN32 )
+#include <windows.h>
+
+namespace styx {
+  namespace mem {
+    namespace os {
+      inline page_info info() {
+        static const page_info cached = []() {
+          SYSTEM_INFO si;
+          GetSystemInfo( &si );
+          return page_info{
+            std::size_t( si.dwPageSize ), std::size_t( si.dwAllocationGranularity )
+          };
+        }();
+        return cached;
+      }
+
+      inline void *reserve( std::size_t bytes ) {
+        return VirtualAlloc( nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS );
+      }
+
+      inline bool commit( void *p, std::size_t bytes ) {
+        return VirtualAlloc( p, bytes, MEM_COMMIT, PAGE_READWRITE ) != nullptr;
+      }
+
+      inline void decommit( void *p, std::size_t bytes ) {
+        // MEM_DECOMMIT is what this call is for; MSVC's analyzer warns about it (C6250) as if
+        // MEM_RELEASE had been meant.
+        VirtualFree( p, bytes, MEM_DECOMMIT );
+      }
+
+      inline void release( void *p, std::size_t bytes ) {
+        (void)bytes; // MEM_RELEASE takes size 0 and frees the whole reservation
+        VirtualFree( p, 0, MEM_RELEASE );
+      }
+    } // namespace os
+  } // namespace mem
+} // namespace styx
+
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+
+// MAP_NORESERVE: don't reserve swap for the range (matters where overcommit is off). macOS has
+// no such flag and needs none.
+#if defined( MAP_NORESERVE )
+#define STYX_MEM_MAP_NORESERVE MAP_NORESERVE
+#else
+#define STYX_MEM_MAP_NORESERVE 0
+#endif
+
+namespace styx {
+  namespace mem {
+    namespace os {
+      inline page_info info() {
+        static const page_info cached = []() {
+          const std::size_t page = std::size_t( sysconf( _SC_PAGESIZE ) );
+          return page_info{ page, page };
+        }();
+        return cached;
+      }
+
+      inline void *reserve( std::size_t bytes ) {
+        void *p = mmap(
+          nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
+        );
+        if( p == MAP_FAILED ) {
+          return nullptr;
+        }
+        return p;
+      }
+
+      inline bool commit( void *p, std::size_t bytes ) {
+        return mprotect( p, bytes, PROT_READ | PROT_WRITE ) == 0;
+      }
+
+      inline void decommit( void *p, std::size_t bytes ) {
+        // Map fresh inaccessible pages over the range: drops the old pages and their RAM at once,
+        // on Linux and macOS alike (mprotect alone would keep the contents, and macOS's
+        // MADV_DONTNEED doesn't free right away).
+        mmap(
+          p, bytes, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1,
+          0
+        );
+      }
+
+      inline void release( void *p, std::size_t bytes ) { munmap( p, bytes ); }
+    } // namespace os
+  } // namespace mem
+} // namespace styx
+
+#undef STYX_MEM_MAP_NORESERVE
+#endif
+
 namespace styx {
   namespace geometric {
 
