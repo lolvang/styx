@@ -65,10 +65,10 @@ namespace styx {
   inline quat &quat::operator*=( const quat &o ) {
     fp64 ai = i, aj = j, ak = k, ar = r;
     fp64 bi = o.i, bj = o.j, bk = o.k, br = o.r;
-    i = ( ar * bi + ai * br ) + ( aj * bk + -ak * bj );
-    j = ( ar * bj + -ai * bk ) + ( aj * br + ak * bi );
-    k = ( ar * bk + ai * bj ) + ( -aj * bi + ak * br );
-    r = ( ar * br + -ai * bi ) + ( -aj * bj + -ak * bk );
+    i = fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj );
+    j = fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi );
+    k = fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br );
+    r = fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk );
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
@@ -145,16 +145,17 @@ namespace styx {
   }
   // Each lane is ( ro + io ) + ( jo + ko ): ro = ar times an element of b, io, jo, ko = ai, aj, ak
   // times one, the formula's minus signs on the a factor (-x * y is -( x * y ) exactly, and adding
-  // it gives the bits of subtracting x * y). The SIMD code adds the same terms in the same order;
-  // pairs instead of a chain of sums make it slightly more accurate.
+  // it gives the bits of subtracting x * y). With VECMATH_HAS_FMA each pair is fused on its first
+  // product, fmadd( ar, b., io ) + fmadd( aj, b., ko ). The SIMD code adds the same terms in the
+  // same order; pairs instead of a chain of sums make it slightly more accurate.
   inline quat operator*( const quat &a, const quat &b ) {
     fp64 ai = a.i, aj = a.j, ak = a.k, ar = a.r;
     fp64 bi = b.i, bj = b.j, bk = b.k, br = b.r;
     return quat(
-      ( ar * bi + ai * br ) + ( aj * bk + -ak * bj ),
-      ( ar * bj + -ai * bk ) + ( aj * br + ak * bi ),
-      ( ar * bk + ai * bj ) + ( -aj * bi + ak * br ),
-      ( ar * br + -ai * bi ) + ( -aj * bj + -ak * bk )
+      fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj ),
+      fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi ),
+      fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br ),
+      fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk )
     );
   }
   inline quat operator*( const quat &a, fp64 b ) {
@@ -208,17 +209,21 @@ namespace styx {
     return r;
   }
   inline quat conj( const quat &a ) { return quat( -a.i, -a.j, -a.k, a.r ); }
+  // r * quat( v, 0 ) * conj( r ). With VECMATH_HAS_FMA every product of t and of the result but
+  // the first of each sum is fused into it (a chain: in the SIMD code the sums are lane by lane, so
+  // it costs no shuffles), and tr = -dot( r.ijk, v ) as vec3's dot: fmadd( ri, vi, rj vj ) + rk vk.
+  // The SIMD code computes the same operations in the same order.
   inline vec3 rotate( const vec3 &v, const quat &r ) {
-    // returns r*quat(v,0)*conj(r)
-    fp64 ti = ( r.r * v.i ) + ( r.j * v.k ) - ( r.k * v.j );
-    fp64 tj = ( r.r * v.j ) + ( r.k * v.i ) - ( r.i * v.k );
-    fp64 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
-    fp64 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
+    fp64 ti = fnmadd( r.k, v.j, fmadd( r.r, v.i, r.j * v.k ) );
+    fp64 tj = fnmadd( r.i, v.k, fmadd( r.r, v.j, r.k * v.i ) );
+    fp64 tk = fnmadd( r.j, v.i, fmadd( r.r, v.k, r.i * v.j ) );
+    fp64 rk = r.k * v.k; // its own statement, so clang doesn't fuse it into the sum
+    fp64 tr = -( fmadd( r.i, v.i, r.j * v.j ) + rk );
 
     return vec3(
-      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
+      fmadd( tk, r.j, fnmadd( tj, r.k, fmsub( ti, r.r, tr * r.i ) ) ),
+      fmadd( ti, r.k, fnmadd( tk, r.i, fmsub( tj, r.r, tr * r.j ) ) ),
+      fmadd( tj, r.i, fnmadd( ti, r.j, fmsub( tk, r.r, tr * r.k ) ) )
     );
   }
   inline quat sgn( const quat &a ) {

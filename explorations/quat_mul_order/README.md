@@ -10,6 +10,11 @@ Every level now uses the same order, picked for the SIMD code rather than for th
 scalar order costs the avx code permutes, while the avx orders cost the scalar and SSE2 code
 nothing.
 
+quatf (float) had the same mismatch, its sse code adding `ro + ( ko + ( jo + io ) )` and its
+scalar code the formula's order; since 2026-12-05 it adds pairwise too. With FMA (v3, v4, the
+scalar level on an FMA target) each pair is fused on its first product,
+`fmadd( ar, b., io ) + fmadd( aj, b., ko )`; see `explorations/fma`.
+
 ## What was tried
 
 - **chain**: `ro + ( ko + ( jo + io ) )`, the old avx order.

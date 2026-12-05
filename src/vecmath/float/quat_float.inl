@@ -58,16 +58,14 @@ namespace styx {
     r -= o.r;
     return *this;
   }
+  // The sums of operator*( quatf, quatf ) below, in the same order.
   inline quatf &quatf::operator*=( const quatf &o ) {
-    fp32 ii = i * o.i, jj = j * o.j, kk = k * o.k, rr = r * o.r;
-    fp32 ri = r * o.i, ir = i * o.r, jk = j * o.k, kj = k * o.j;
-    fp32 rj = r * o.j, jr = j * o.r, ki = k * o.i, ik = i * o.k;
-    fp32 rk = r * o.k, kr = k * o.r, ij = i * o.j, ji = j * o.i;
-
-    i = ri + ir + jk - kj;
-    j = rj + jr + ki - ik;
-    k = rk + kr + ij - ji;
-    r = rr - ii - jj - kk;
+    fp32 ai = i, aj = j, ak = k, ar = r;
+    fp32 bi = o.i, bj = o.j, bk = o.k, br = o.r;
+    i = fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj );
+    j = fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi );
+    k = fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br );
+    r = fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk );
     return *this;
   }
   inline quatf &quatf::operator*=( fp32 o ) {
@@ -140,12 +138,19 @@ namespace styx {
   inline quatf operator-( const quatf &a, const quatf &b ) {
     return quatf( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
   }
+  // Each lane is ( ro + io ) + ( jo + ko ): ro = ar times an element of b, io, jo, ko = ai, aj, ak
+  // times one, the formula's minus signs on the a factor (-x * y is -( x * y ) exactly, and adding
+  // it gives the bits of subtracting x * y). With VECMATH_HAS_FMA each pair is fused on its first
+  // product, fmadd( ar, b., io ) + fmadd( aj, b., ko ). The SIMD code adds the same terms in the
+  // same order; pairs instead of a chain of sums make it slightly more accurate.
   inline quatf operator*( const quatf &a, const quatf &b ) {
+    fp32 ai = a.i, aj = a.j, ak = a.k, ar = a.r;
+    fp32 bi = b.i, bj = b.j, bk = b.k, br = b.r;
     return quatf(
-      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
+      fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj ),
+      fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi ),
+      fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br ),
+      fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk )
     );
   }
   inline quatf operator*( const quatf &a, fp32 b ) {
@@ -196,17 +201,21 @@ namespace styx {
     return r;
   }
   inline quatf conj( const quatf &a ) { return quatf( -a.i, -a.j, -a.k, a.r ); }
+  // r * quat( v, 0 ) * conj( r ). With VECMATH_HAS_FMA every product of t and of the result but
+  // the first of each sum is fused into it (a chain: in the SIMD code the sums are lane by lane, so
+  // it costs no shuffles), and tr = -dot( r.ijk, v ) as vec3's dot: fmadd( ri, vi, rj vj ) + rk vk.
+  // The SIMD code computes the same operations in the same order.
   inline vec3f rotate( const vec3f &v, const quatf &r ) {
-    // returns r*quatf(v,0)*conj(r)
-    fp32 ti = ( r.r * v.i ) + ( r.j * v.k ) - ( r.k * v.j );
-    fp32 tj = ( r.r * v.j ) + ( r.k * v.i ) - ( r.i * v.k );
-    fp32 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
-    fp32 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
+    fp32 ti = fnmadd( r.k, v.j, fmadd( r.r, v.i, r.j * v.k ) );
+    fp32 tj = fnmadd( r.i, v.k, fmadd( r.r, v.j, r.k * v.i ) );
+    fp32 tk = fnmadd( r.j, v.i, fmadd( r.r, v.k, r.i * v.j ) );
+    fp32 rk = r.k * v.k; // its own statement, so clang doesn't fuse it into the sum
+    fp32 tr = -( fmadd( r.i, v.i, r.j * v.j ) + rk );
 
     return vec3f(
-      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
+      fmadd( tk, r.j, fnmadd( tj, r.k, fmsub( ti, r.r, tr * r.i ) ) ),
+      fmadd( ti, r.k, fnmadd( tk, r.i, fmsub( tj, r.r, tr * r.j ) ) ),
+      fmadd( tj, r.i, fnmadd( ti, r.j, fmsub( tk, r.r, tr * r.k ) ) )
     );
   }
   inline quatf sgn( const quatf &a ) {

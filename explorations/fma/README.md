@@ -104,6 +104,76 @@ change (commit 3ae52ad); chain is the first version, which fused every product.
 - Nothing changed at v1 and v2 beyond code placement: loops with the same instructions as before
   moved by up to 0.35 ns in batch mode.
 
+## Quaternions (2026-12-05)
+
+| Operation | Fused form | Without FMA |
+|---|---|---|
+| quat, quatf `a * b`, `*=` (each lane) | `fmadd( ar, b., io ) + fmadd( aj, b., ko )` | `( ro + io ) + ( jo + ko )` |
+| quat, quatf `rotate`: `t` (each element) | `fnmadd( rk, vj, fmadd( rr, vi, rj vk ) )` | `( rr vi + rj vk ) - rk vj` |
+| `rotate`: `tr` | `-( fmadd( ri, vi, rj vj ) + rk vk )` | `-( ( ri vi + rj vj ) + rk vk )` |
+| `rotate`: result (each element) | `fmadd( tk, rj, fnmadd( tj, rk, fmsub( ti, rr, tr ri ) ) )` | `( ( ti rr - tr ri ) - tj rk ) + tk rj` |
+
+ro is ar times an element of b; io, jo and ko are ai, aj and ak times one, with the formula's
+signs on the a factor (`-x * y` is `-( x * y )` exactly).
+
+- **The product fuses each pair**, keeping the pairwise order every level already uses
+  (`explorations/quat_mul_order`). The SIMD code permutes b instead of the products and puts the
+  signs on the broadcast a elements, so `jo` is a product of two registers and can be fused:
+  2 multiplies, 2 FMAs and 1 add instead of 4 multiplies and 3 adds.
+- **`rotate` fuses every product of `t` and of the result** (a chain): unlike `dot`, every sum is
+  lane by lane, so the chain costs no shuffles and replaces 5 of the 7 multiplies. `tr` is vec3's
+  fused `dot`.
+- **quatf `a * b` gave other bits on the sse levels than in the scalar code**, for every level
+  (pre-existing): the sse code added `ro + ( ko + ( jo + io ) )`, the scalar code the formula's
+  order. Both now add pairwise, as quat does.
+- **`rotate`'s `tr` summed all four lanes** at v1, v2 and avx (pre-existing), adding the unused
+  lane's `rr * 0`: NaN for an infinite `rr`, and the sign of a zero could flip. It now sums the
+  three used lanes in lane 0, `( p0 + p1 ) + p2` as the scalar code does, then broadcasts: one more
+  shuffle on sse, two on avx (table below). Setting the unused lane's product to -0 and keeping
+  the four-lane sum (`p2 + -0` is `p2`) was tried and was slower still (clang: float `rotate` at v1
+  1.50 ns, double at avx 1.96 ns).
+- `rotation` and `rotation_x/y/z` have no sums to fuse.
+
+### Accuracy
+
+| Operation | Set | plain | fused (styx) | first pair |
+|---|---|---|---|---|
+| float `a * b` | random | 0.189 / 1.26 | **0.169 / 1.22** | |
+| double `a * b` | random | 0.189 / 1.25 | **0.169 / 1.18** | |
+| float `a * b` | near the identity | 0.158 / 1.18 | **0.135 / 1.15** | |
+| double `a * b` | near the identity | 0.158 / 1.24 | **0.135 / 1.14** | |
+| float `rotate` | random r | 0.224 / 1.93 | **0.191 / 1.73** | 0.211 / 1.73 |
+| double `rotate` | random r | 0.224 / 2.08 | **0.191 / 2.08** | 0.211 / 2.08 |
+| float `rotate` | unit r | 0.224 / 1.80 | **0.190 / 1.67** | 0.211 / 1.74 |
+| double `rotate` | unit r | 0.224 / 1.82 | **0.190 / 1.82** | 0.211 / 1.82 |
+
+Legend: error in units of eps (2^-23 float, 2^-52 double) times the sum of the lane's products'
+magnitudes (`a * b`) or times |r|^2 |v| (`rotate`), mean / max over 500 000 inputs per line; lower
+is better. Bold: the form styx uses. Elements in [-1, 1]; "near the identity" is a near
+conj( b ) / |b|^2, so the vector lanes cancel. "first pair" fuses only the first product of each
+of `rotate`'s sums.
+
+### Speed
+
+| Operation | level | clang HEAD → styx | MSVC HEAD → styx |
+|---|---|---|---|
+| float `a * b` | v3, v4 | 0.66-0.69 → 0.51-0.58 | 0.70-0.72 → 0.53-0.59 |
+| double `a * b` | v3, v4 | 0.74-0.76 → 0.59-0.65 | 0.69-0.73 → 0.54-0.60 |
+| float `rotate` | v3, v4 | 1.27 → 1.07-1.09 | 1.42 → 1.19 |
+| double `rotate` | v3, v4 | 1.36-1.38 → 1.31-1.32 | 1.56-1.57 → 1.33-1.34 |
+| float `rotate` | v1, v2 | 1.34-1.35 → 1.38-1.40 | 1.46 → 1.51 |
+| float `rotate` | avx | 1.27 → 1.30 | 1.42 → 1.43 |
+| double `rotate` | avx | 1.69 → 1.85 | 1.84 → 1.97 |
+
+Legend: ns per call, single mode of `benchmarks/simd_paths`, the fastest of two runs (a range:
+over the two levels); lower is better. HEAD is the code before this change (commit 6e8ab4c).
+
+At v3 and v4 the fused product and `rotate` are 10-25% faster: fewer instructions (FMAs replace
+multiplies and adds) and, in `rotate`, no extra shuffles. The rows at v1, v2 and avx are the cost
+of the `tr` fix, no fusion: float `rotate` 2-4%, double `rotate` at avx 7-9% (two more shuffles
+without AVX2's broadcast). The double `rotate` at v1 and v2 (SSE2, scalar-like code) and the
+`*=` operators (not in the bench) are unchanged or use the same code as `a * b`.
+
 ## Running
 
 ```sh
@@ -115,6 +185,6 @@ explorations\fma\build_msvc.bat
 ```
 
 The bit-for-bit checks are in the tests (`test/vecmath/vec_reference_test.h` for the vectors and
-quaternions, `test/vecmath/mat4_reference_test.h` for mat4f `a * b`) and in the explorations
+quaternions, the quaternion product and `rotate` included, `test/vecmath/mat4_reference_test.h` for mat4f `a * b`) and in the explorations
 that check an operation at every level (`double_sse`, `avx_vec3_dot`, `avx_vec4_dot`,
-`mat4f_avx`), whose references fuse with `VECMATH_HAS_FMA`.
+`quat_rotate`, `mat4f_avx`), whose references fuse with `VECMATH_HAS_FMA`.

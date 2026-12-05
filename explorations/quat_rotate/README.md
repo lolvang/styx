@@ -13,18 +13,23 @@ The scalar formula's operations in the same order, with lane rotations instead o
 With `rot1( x ) = [ x1 x2 x0 ]`, `rot2( x ) = [ x2 x0 x1 ]` and `r = [ ri rj rk rr ]`:
 
 - `t = ( rr v + rot1( r ) rot2( v ) ) - rot2( r ) rot1( v )` (the vector part of `r * quat( v, 0 )`),
-- `tr = -( ( ri vi + rj vj ) + rk vk )` (its real part, broadcast by two shuffle-and-add steps),
+- `tr = -( ( ri vi + rj vj ) + rk vk )` (its real part: the three used lanes summed in lane 0, as
+  vec3's `dot`, then broadcast),
 - `out = ( ( rr t - tr r ) - rot1( t ) rot2( r ) ) + rot2( t ) rot1( r )`, then w set to 0.
 
-That is 9 shuffles on sse and avx2 and 16 on avx (no 4-lane permute: rotations from
+That is 10 shuffles on sse and avx2 and 18 on avx (no 4-lane permute: rotations from
 `permute2f128` + `shuffle_pd`), no lane extracts.
 
+With FMA (v3, v4; since 2026-12-05) every product of `t` and `out` but the first of each sum is
+fused into it, as the scalar code does: the sums are lane by lane, so the chain of FMAs costs no
+shuffles. `tr` is vec3's fused `dot`, `fmadd( ri, vi, rj vj ) + rk vk`. The accuracy of the forms
+is in `explorations/fma`.
+
 Every product and sum is the scalar formula's, in its order, so the result is bit for bit the
-scalar one: no accuracy question to answer. `exact.cpp` checks this over 2 000 000 random
-vectors and quaternions (half of them normalised, every 7th with zero elements) on all four paths,
-and that w is +0. Only the sign of a zero may differ (`tr` negates a sum where the scalar code
-subtracts each term from `-( ri vi )`, and adds the unused lane's `rr * 0`), which the check
-counts as equal.
+scalar one. `exact.cpp` checks this over 2 000 000 random vectors and quaternions (half of them
+normalised, every 7th with zero elements) on all four paths, zeros' signs included, and that w is
++0. Until 2026-12-05 `tr` added the unused lane's `rr * 0`: NaN for an infinite `rr`, and it
+could turn the sign of a zero (the check then counted +0 and -0 as equal).
 
 ## Running
 
@@ -37,8 +42,8 @@ explorations\quat_rotate\build_msvc.bat
 ```
 
 FMA contraction is off in `exact.cpp` (`#pragma clang fp contract`; MSVC doesn't contract by
-default): contracted, clang fuses different operations in the scalar formula than in the SIMD
-one and the results differ in the last bit.
+default): the reference fuses exactly where the library does (with `VECMATH_HAS_FMA`), and clang
+would fuse other operations of it.
 
 ## What it showed (2026-12-04)
 

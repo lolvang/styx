@@ -1,9 +1,9 @@
-// Accuracy of the plain and fused forms of the vector operations, against a double-double
-// reference. See README.md.
+// Accuracy of the plain and fused forms of the vector and quaternion operations, against a
+// double-double reference. See README.md.
 //
 // dot (2, 3 and 4 elements, float and double):
-// - plain:         the unfused sum, ( ( p0 + p1 ) + p2 ) + p3, or for 4 floats ( p0 + p1 ) + ( p2 +
-// p3 )
+// - plain:         the unfused sum, ( ( p0 + p1 ) + p2 ) + p3, or for 4 floats
+//                  ( p0 + p1 ) + ( p2 + p3 )
 // - first pair:    ( fmadd( a0, b0, a1 b1 ) + p2 ) + p3
 // - fused chain:   fmadd( a3, b3, fmadd( a2, b2, fmadd( a0, b0, a1 b1 ) ) )
 // - fused pairs:   fmadd( a0, b0, a1 b1 ) + fmadd( a2, b2, a3 b3 )   (4 elements)
@@ -11,10 +11,13 @@
 // cross (float and double), each element a b - c d:
 // - plain:         a b - c d
 // - fused:         fmsub( a, b, c d ) = fma( a, b, -( c d ) )
+// quat a * b, each lane ( x0 y0 + x1 y1 ) + ( x2 y2 + x3 y3 ): plain, or each pair fused.
+// rotate: plain, the first product of each sum fused, or every product fused (a chain).
 //
-// styx uses the first pair, except for 4 floats (vec4f, quatf), which use the fused pairs: the
-// order of their sse code. The chain was tried first and made dot 40-60% slower at v3. The fused
-// forms are computed with std::fma here, so this runs on any CPU.
+// styx uses the first pair for dot, except for 4 floats (vec4f, quatf), which use the fused pairs:
+// the order of their sse code. The chain was tried first and made dot 40-60% slower at v3. The
+// quat product fuses each pair, rotate the chain. The fused forms are computed with std::fma
+// here, so this runs on any CPU.
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
@@ -194,6 +197,182 @@ template <typename T> void run_cross( const char *type, int set ) {
   fused.print( "fused" );
 }
 
+// a double-double times a double.
+static dd mul( const dd &a, double b ) {
+  dd p = prod( a.hi, b );
+  p.lo += a.lo * b;
+  return two_sum( p.hi, p.lo );
+}
+static dd neg( const dd &a ) { return dd{ -a.hi, -a.lo }; }
+
+// The quaternion product a * b, [ i j k r ]: lane l is ( x0 y0 + x1 y1 ) + ( x2 y2 + x3 y3 ), the
+// styx order ( ro + io ) + ( jo + ko ) with the formula's signs on the a factor.
+template <typename T> void quat_terms( const T *a, const T *b, T x[4][4], T y[4][4] ) {
+  const T ai = a[0], aj = a[1], ak = a[2], ar = a[3];
+  const T bi = b[0], bj = b[1], bk = b[2], br = b[3];
+  const T xs[4][4] =
+    { { ar, ai, aj, -ak }, { ar, -ai, aj, ak }, { ar, ai, -aj, ak }, { ar, -ai, -aj, -ak } };
+  const T ys[4][4] =
+    { { bi, br, bk, bj }, { bj, bk, br, bi }, { bk, bj, bi, br }, { br, bi, bj, bk } };
+  for( int l = 0; l < 4; ++l ) {
+    for( int i = 0; i < 4; ++i ) {
+      x[l][i] = xs[l][i];
+      y[l][i] = ys[l][i];
+    }
+  }
+}
+
+// plain, or each pair fused on its first product.
+template <typename T> void quat_mul_form( const T *a, const T *b, T *o, bool fused ) {
+  T x[4][4], y[4][4];
+  quat_terms( a, b, x, y );
+  for( int l = 0; l < 4; ++l ) {
+    if( fused ) {
+      o[l] =
+        fma_t( x[l][0], y[l][0], x[l][1] * y[l][1] ) + fma_t( x[l][2], y[l][2], x[l][3] * y[l][3] );
+    } else {
+      o[l] = ( x[l][0] * y[l][0] + x[l][1] * y[l][1] ) + ( x[l][2] * y[l][2] + x[l][3] * y[l][3] );
+    }
+  }
+}
+
+// rotate( v, r ) = r * quat( v, 0 ) * conj( r ), r = [ ri rj rk rr ]. form 0: plain, 1: the first
+// product of each sum fused, 2: every product fused (a chain); tr as fmadd( ri, vi, rj vj ) + rk vk
+// in 1 and 2.
+template <typename T> void rotate_form( const T *v, const T *r, T *o, int form ) {
+  const T ri = r[0], rj = r[1], rk = r[2], rr = r[3];
+  T       ti, tj, tk, tr;
+  if( form == 0 ) {
+    ti = ( rr * v[0] + rj * v[2] ) - rk * v[1];
+    tj = ( rr * v[1] + rk * v[0] ) - ri * v[2];
+    tk = ( rr * v[2] + ri * v[1] ) - rj * v[0];
+    tr = -( ( ri * v[0] + rj * v[1] ) + rk * v[2] );
+  } else if( form == 1 ) {
+    ti = fma_t( rr, v[0], rj * v[2] ) - rk * v[1];
+    tj = fma_t( rr, v[1], rk * v[0] ) - ri * v[2];
+    tk = fma_t( rr, v[2], ri * v[1] ) - rj * v[0];
+    tr = -( fma_t( ri, v[0], rj * v[1] ) + rk * v[2] );
+  } else {
+    ti = fma_t( -rk, v[1], fma_t( rr, v[0], rj * v[2] ) );
+    tj = fma_t( -ri, v[2], fma_t( rr, v[1], rk * v[0] ) );
+    tk = fma_t( -rj, v[0], fma_t( rr, v[2], ri * v[1] ) );
+    tr = -( fma_t( ri, v[0], rj * v[1] ) + rk * v[2] );
+  }
+  const T t[3] = { ti, tj, tk }, q[3] = { ri, rj, rk };
+  for( int l = 0; l < 3; ++l ) {
+    const int l1 = ( l + 1 ) % 3, l2 = ( l + 2 ) % 3;
+    // ( ( t_l rr - tr q_l ) - t_l1 q_l2 ) + t_l2 q_l1
+    if( form == 0 ) {
+      o[l] = ( ( t[l] * rr - tr * q[l] ) - t[l1] * q[l2] ) + t[l2] * q[l1];
+    } else if( form == 1 ) {
+      o[l] = ( fma_t( t[l], rr, -( tr * q[l] ) ) - t[l1] * q[l2] ) + t[l2] * q[l1];
+    } else {
+      o[l] = fma_t( t[l2], q[l1], fma_t( -t[l1], q[l2], fma_t( t[l], rr, -( tr * q[l] ) ) ) );
+    }
+  }
+}
+
+template <typename T> void run_quat_mul( const char *type, int set ) {
+  std::mt19937_64                        rng( 555 + set );
+  std::uniform_real_distribution<double> u( -1.0, 1.0 );
+  const double                           eps   = sizeof( T ) == 4 ? 0x1p-23 : 0x1p-52;
+  const int                              count = 500000;
+  Stat                                   plain, fused;
+  for( int t = 0; t < count; ++t ) {
+    T a[4], b[4];
+    for( int i = 0; i < 4; ++i ) {
+      a[i] = T( u( rng ) );
+      b[i] = T( u( rng ) );
+    }
+    if( set == 1 ) { // a near conj( b ) / |b|^2: the product near 1, the vector lanes cancel
+      double l = 0;
+      for( int i = 0; i < 4; ++i ) {
+        l += double( b[i] ) * b[i];
+      }
+      for( int i = 0; i < 4; ++i ) {
+        a[i] = T( ( i < 3 ? -b[i] : b[i] ) / l + 1e-3 * u( rng ) );
+      }
+    }
+    T op[4], of[4];
+    quat_mul_form( a, b, op, false );
+    quat_mul_form( a, b, of, true );
+    T x[4][4], y[4][4];
+    quat_terms( a, b, x, y );
+    for( int l = 0; l < 4; ++l ) {
+      dd     e     = prod( x[l][0], y[l][0] );
+      double scale = std::fabs( double( x[l][0] ) * y[l][0] );
+      for( int i = 1; i < 4; ++i ) {
+        e = add( e, prod( x[l][i], y[l][i] ) );
+        scale += std::fabs( double( x[l][i] ) * y[l][i] );
+      }
+      plain.add_value( op[l], e, scale, eps );
+      fused.add_value( of[l], e, scale, eps );
+    }
+  }
+  printf( "  %s quat a * b (per lane)\n", type );
+  plain.print( "plain pairs" );
+  fused.print( "fused pairs" );
+}
+
+template <typename T> void run_rotate( const char *type, int set ) {
+  std::mt19937_64                        rng( 333 + set );
+  std::uniform_real_distribution<double> u( -1.0, 1.0 );
+  const double                           eps   = sizeof( T ) == 4 ? 0x1p-23 : 0x1p-52;
+  const int                              count = 500000;
+  Stat                                   st[3];
+  for( int t = 0; t < count; ++t ) {
+    T      v[3], r[4];
+    double l = 0;
+    for( int i = 0; i < 4; ++i ) {
+      r[i] = T( u( rng ) );
+      l += double( r[i] ) * r[i];
+    }
+    if( set == 1 ) { // unit quaternions
+      for( int i = 0; i < 4; ++i ) {
+        r[i] = T( r[i] / std::sqrt( l ) );
+      }
+    }
+    for( int i = 0; i < 3; ++i ) {
+      v[i] = T( u( rng ) );
+    }
+    // reference: t and tr as exact sums of the exact products, out in double-double
+    const double ri = r[0], rj = r[1], rk = r[2], rr = r[3];
+    const double vi = v[0], vj = v[1], vk = v[2];
+    dd           ti    = add( add( prod( rr, vi ), prod( rj, vk ) ), prod( -rk, vj ) );
+    dd           tj    = add( add( prod( rr, vj ), prod( rk, vi ) ), prod( -ri, vk ) );
+    dd           tk    = add( add( prod( rr, vk ), prod( ri, vj ) ), prod( -rj, vi ) );
+    dd           tr    = neg( add( add( prod( ri, vi ), prod( rj, vj ) ), prod( rk, vk ) ) );
+    const dd     tt[3] = { ti, tj, tk };
+    const double q[3]  = { ri, rj, rk };
+    double       rn = 0, vn = 0;
+    for( int i = 0; i < 4; ++i ) {
+      rn += double( r[i] ) * r[i];
+    }
+    for( int i = 0; i < 3; ++i ) {
+      vn += double( v[i] ) * v[i];
+    }
+    const double scale = rn * std::sqrt( vn ); // |r|^2 |v|, the size of the result
+    T            o[3][3];
+    for( int f = 0; f < 3; ++f ) {
+      rotate_form( v, r, o[f], f );
+    }
+    for( int k = 0; k < 3; ++k ) {
+      const int k1 = ( k + 1 ) % 3, k2 = ( k + 2 ) % 3;
+      dd        e = add(
+        add( mul( tt[k], rr ), neg( mul( tr, q[k] ) ) ),
+        add( neg( mul( tt[k1], q[k2] ) ), mul( tt[k2], q[k1] ) )
+      );
+      for( int f = 0; f < 3; ++f ) {
+        st[f].add_value( o[f][k], e, scale, eps );
+      }
+    }
+  }
+  printf( "  %s rotate (per element)\n", type );
+  st[0].print( "plain" );
+  st[1].print( "first pair" );
+  st[2].print( "fused chain" );
+}
+
 int main() {
   printf(
     "Error in units of eps times the sum of the products' magnitudes (eps = 2^-23 float, 2^-52 "
@@ -212,6 +391,22 @@ int main() {
     }
     run_cross<float>( "float", set );
     run_cross<double>( "double", set );
+  }
+  const char *qsets[2] = { "elements in [-1, 1]", "a near conj( b ) / |b|^2 (product near 1)" };
+  for( int set = 0; set < 2; ++set ) {
+    printf( "quat a * b, %s, 500 000 products\n", qsets[set] );
+    run_quat_mul<float>( "float", set );
+    run_quat_mul<double>( "double", set );
+  }
+  const char *rsets[2] = { "r elements in [-1, 1]", "r unit" };
+  for( int set = 0; set < 2; ++set ) {
+    printf(
+      "rotate, %s, v elements in [-1, 1], 500 000 rotations; error in units of eps times "
+      "|r|^2 |v|\n",
+      rsets[set]
+    );
+    run_rotate<float>( "float", set );
+    run_rotate<double>( "double", set );
   }
   return 0;
 }

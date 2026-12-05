@@ -3220,18 +3220,44 @@ namespace styx {
     s = _mm_sub_ps( s, o.s );
     return *this;
   }
+  // The scalar product, ( ro + io ) + ( jo + ko ) in each lane as in the scalar code: io, jo and
+  // ko are ai, aj and ak times b in the lane orders below, ro is ar times b, each with the
+  // formula's signs. A subtraction is the addition of the negated product, which gives the same
+  // bits.
+  //   io = ai [ br -bk bj -bi ], jo = aj [ bk br -bi -bj ], ko = ak [ -bj bi br -bk ]
+  // With VECMATH_HAS_FMA each pair is fused on its first product, as in the scalar code:
+  // fmadd( ar, b, io ) + fmadd( aj', b', ko ), the permutes on b and the signs on the broadcast a
+  // elements (-x * y is -( x * y ) exactly).
+  inline __m128 quatf_mul( const quatf &a, const quatf &b ) {
+    const __m128 sign_i = _mm_setr_ps( 0.f, -0.f, 0.f, -0.f );
+    const __m128 sign_j = _mm_setr_ps( 0.f, 0.f, -0.f, -0.f );
+    const __m128 sign_k = _mm_setr_ps( -0.f, 0.f, 0.f, -0.f );
+#if defined( VECMATH_HAS_FMA )
+    __m128 b_i = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 0, 1, 2, 3 ) );             // br bk bj bi
+    __m128 b_j = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 1, 0, 3, 2 ) );             // bk br bi bj
+    __m128 b_k = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 2, 3, 0, 1 ) );             // bj bi br bk
+    __m128 io  = _mm_mul_ps( _mm_xor_ps( _mm_set_ps1( a.i ), sign_i ), b_i );       // ir -ik ij -ii
+    __m128 ko  = _mm_mul_ps( _mm_xor_ps( _mm_set_ps1( a.k ), sign_k ), b_k );       // -kj ki kr -kk
+    __m128 s0  = _mm_fmadd_ps( _mm_set_ps1( a.r ), b.s, io );                       // ro + io
+    __m128 s1  = _mm_fmadd_ps( _mm_xor_ps( _mm_set_ps1( a.j ), sign_j ), b_j, ko ); // jo + ko
+    return _mm_add_ps( s0, s1 );
+#else
+    __m128 io = _mm_mul_ps( _mm_set_ps1( a.i ), b.s );               // ii ij ik ir
+    __m128 jo = _mm_mul_ps( _mm_set_ps1( a.j ), b.s );               // ji jj jk jr
+    __m128 ko = _mm_mul_ps( _mm_set_ps1( a.k ), b.s );               // ki kj kk kr
+    __m128 ro = _mm_mul_ps( _mm_set_ps1( a.r ), b.s );               // ri rj rk rr
+    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // ir ik ij ii
+    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // jk jr ji jj
+    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // kj ki kr kk
+    io        = _mm_xor_ps( io, sign_i );                            // ir -ik ij -ii
+    jo        = _mm_xor_ps( jo, sign_j );                            // jk jr -ji -jj
+    ko        = _mm_xor_ps( ko, sign_k );                            // -kj ki kr -kk
+    return _mm_add_ps( _mm_add_ps( ro, io ), _mm_add_ps( jo, ko ) );
+#endif
+  }
+
   inline quatf &quatf::operator*=( const quatf &o ) {
-    __m128 io = _mm_mul_ps( _mm_set_ps1( i ), o.s );                      // ii ij ik ir
-    __m128 jo = _mm_mul_ps( _mm_set_ps1( j ), o.s );                      // ji jj jk jr
-    __m128 ko = _mm_mul_ps( _mm_set_ps1( k ), o.s );                      // ki kj kk kr
-    __m128 ro = _mm_mul_ps( _mm_set_ps1( r ), o.s );                      // ri rj rk rr
-    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) );      // ir ik ij ii
-    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );      // jk jr ji jj
-    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );      // kj ki kr kk
-    io        = _mm_xor_ps( io, _mm_set_ps( -0.f, 0.f, -0.f, 0.f ) );     // ir -ik ij -ii
-    jo        = _mm_xor_ps( jo, _mm_set_ps( -0.f, -0.f, 0.f, 0.f ) );     // jk jr -ji -jj
-    ko        = _mm_xor_ps( ko, _mm_set_ps( -0.f, 0.f, 0.f, -0.f ) );     // -kj ki kr -kk
-    s         = _mm_add_ps( ro, _mm_add_ps( ko, _mm_add_ps( jo, io ) ) ); // ro + ko + jo + io
+    s = quatf_mul( *this, o );
     return *this;
   }
   inline quatf &quatf::operator*=( fp32 o ) {
@@ -3302,35 +3328,7 @@ namespace styx {
   inline quatf operator-( const quatf &a, const quatf &b ) {
     return quatf( _mm_sub_ps( a.s, b.s ) );
   }
-#if defined( VECMATH_HAS_SSE4 )
-  inline quatf operator*( const quatf &a, const quatf &b ) {
-    __m128 io = _mm_mul_ps( _mm_set_ps1( a.i ), b.s );                        // ii ij ik ir
-    __m128 jo = _mm_mul_ps( _mm_set_ps1( a.j ), b.s );                        // ji jj jk jr
-    __m128 ko = _mm_mul_ps( _mm_set_ps1( a.k ), b.s );                        // ki kj kk kr
-    __m128 ro = _mm_mul_ps( _mm_set_ps1( a.r ), b.s );                        // ri rj rk rr
-    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) );          // ir ik ij ii
-    io        = _mm_xor_ps( io, _mm_set_ps( -0.f, 0.f, -0.f, 0.f ) );         // ir -ik ij -ii
-    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );          // jk jr ji jj
-    jo        = _mm_xor_ps( jo, _mm_set_ps( -0.f, -0.f, 0.f, 0.f ) );         // jk jr -ji -jj
-    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );          // kj ki kr kk
-    ko        = _mm_xor_ps( ko, _mm_set_ps( -0.f, 0.f, 0.f, -0.f ) );         // -kj ki kr -kk
-    return quatf( _mm_add_ps( ro, _mm_add_ps( ko, _mm_add_ps( jo, io ) ) ) ); // ro + ko + jo + io
-  }
-#else
-  inline quatf operator*( const quatf &a, const quatf &b ) {
-    __m128 io = _mm_mul_ps( _mm_set_ps1( a.i ), b.s );                        // ii ij ik ir
-    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) );          // ir ik ij ii
-    io        = _mm_xor_ps( io, _mm_set_ps( -0.f, 0.f, -0.f, 0.f ) );         // ir -ik ij -ii
-    __m128 jo = _mm_mul_ps( _mm_set_ps1( a.j ), b.s );                        // ji jj jk jr
-    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );          // jk jr ji jj
-    jo        = _mm_xor_ps( jo, _mm_set_ps( -0.f, -0.f, 0.f, 0.f ) );         // jk jr -ji -jj
-    __m128 ko = _mm_mul_ps( _mm_set_ps1( a.k ), b.s );                        // ki kj kk kr
-    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );          // kj ki kr kk
-    ko        = _mm_xor_ps( ko, _mm_set_ps( -0.f, 0.f, 0.f, -0.f ) );         // -kj ki kr -kk
-    __m128 ro = _mm_mul_ps( _mm_set_ps1( a.r ), b.s );                        // ri rj rk rr
-    return quatf( _mm_add_ps( ro, _mm_add_ps( ko, _mm_add_ps( jo, io ) ) ) ); // ro + ko + jo + io
-  }
-#endif
+  inline quatf operator*( const quatf &a, const quatf &b ) { return quatf( quatf_mul( a, b ) ); }
   inline quatf operator*( const quatf &a, fp32 b ) {
     return quatf( _mm_mul_ps( a.s, _mm_set_ps1( b ) ) );
   }
@@ -3442,9 +3440,12 @@ namespace styx {
   // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order. With
   // rot1( x ) = [ x1 x2 x0 ], rot2( x ) = [ x2 x0 x1 ] and r = [ ri rj rk rr ]:
   //   t   = ( rr v + rot1( r ) rot2( v ) ) - rot2( r ) rot1( v )
-  //   tr  = -( ( ri vi + rj vj ) + rk vk )
+  //   tr  = -( ( ri vi + rj vj ) + rk vk ), broadcast
   //   out = ( ( rr t - tr r ) - rot1( t ) rot2( r ) ) + rot2( t ) rot1( r ), w = 0
-  // Lane 3 is "don't care" until the final mask.
+  // With VECMATH_HAS_FMA every product of t and out but the first is fused into its sum, as the
+  // scalar code does (all are lane by lane, so the chain costs no shuffles), and tr's sum is
+  // dot3_fma_ss. tr sums the three used lanes only: the unused lane's rr * 0 is NaN for an
+  // infinite rr, and could turn the sign of a zero. Lane 3 is "don't care" until the final mask.
   inline vec3f rotate( const vec3f &v, const quatf &r ) {
     __m128 r_rot1 = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ rj rk ri rr ]
     __m128 r_rot2 = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ rk ri rj rr ]
@@ -3453,21 +3454,34 @@ namespace styx {
     __m128 v_rot2 = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ vk vi vj 0 ]
 
     // t = r * quat( v, 0 ): vector part t, real part tr broadcast
-    __m128 t    = _mm_add_ps( _mm_mul_ps( rr, v.s ), _mm_mul_ps( r_rot1, v_rot2 ) ); // rr v + ..
-    t           = _mm_sub_ps( t, _mm_mul_ps( r_rot2, v_rot1 ) );            // [ ti tj tk .. ]
-    __m128 p    = _mm_mul_ps( r.s, v.s );                                   // [ rivi rjvj rkvk 0 ]
-    __m128 p_sw = _mm_shuffle_ps( p, p, _MM_SHUFFLE( 2, 3, 0, 1 ) );        // [ rjvj rivi 0 rkvk ]
-    __m128 s    = _mm_add_ps( p, p_sw );                                    // [ p01 p01 p2 p2 ]
-    __m128 s_sw = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 1, 0, 3, 2 ) );        // [ p2 p2 p01 p01 ]
-    __m128 tr   = _mm_xor_ps( _mm_add_ps( s, s_sw ), _mm_set1_ps( -0.f ) ); // [ tr tr tr tr ]
+#if defined( VECMATH_HAS_FMA )
+    __m128 t  = _mm_fmadd_ps( rr, v.s, _mm_mul_ps( r_rot1, v_rot2 ) );
+    t         = _mm_fnmadd_ps( r_rot2, v_rot1, t );                // [ ti tj tk .. ]
+    __m128 d  = dot3_fma_ss( r.s, v.s );                           // [ dot .. .. .. ]
+    __m128 tr = _mm_shuffle_ps( d, d, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ dot dot dot dot ]
+#else
+    __m128 t  = _mm_add_ps( _mm_mul_ps( rr, v.s ), _mm_mul_ps( r_rot1, v_rot2 ) );
+    t         = _mm_sub_ps( t, _mm_mul_ps( r_rot2, v_rot1 ) ); // [ ti tj tk .. ]
+    __m128 p  = _mm_mul_ps( r.s, v.s );                        // [ p0 p1 p2 .. ]
+    __m128 d  = _mm_add_ss( p, _mm_shuffle_ps( p, p, _MM_SHUFFLE( 1, 1, 1, 1 ) ) ); // [ p0+p1 .. ]
+    d         = _mm_add_ss( d, _mm_movehl_ps( p, p ) );                             // [ dot .. ]
+    __m128 tr = _mm_shuffle_ps( d, d, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ dot dot dot dot ]
+#endif
+    tr = _mm_xor_ps( tr, _mm_set1_ps( -0.f ) ); // [ tr tr tr tr ]
 
     // out = t * conj( r ), vector part
     __m128 t_rot1 = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ tj tk ti .. ]
     __m128 t_rot2 = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ tk ti tj .. ]
-    __m128 out    = _mm_sub_ps( _mm_mul_ps( rr, t ), _mm_mul_ps( tr, r.s ) );
-    out           = _mm_sub_ps( out, _mm_mul_ps( t_rot1, r_rot2 ) );
-    out           = _mm_add_ps( out, _mm_mul_ps( t_rot2, r_rot1 ) );
-    __m128 xyz    = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) );
+#if defined( VECMATH_HAS_FMA )
+    __m128 out = _mm_fmsub_ps( rr, t, _mm_mul_ps( tr, r.s ) );
+    out        = _mm_fnmadd_ps( t_rot1, r_rot2, out );
+    out        = _mm_fmadd_ps( t_rot2, r_rot1, out );
+#else
+    __m128 out = _mm_sub_ps( _mm_mul_ps( rr, t ), _mm_mul_ps( tr, r.s ) );
+    out        = _mm_sub_ps( out, _mm_mul_ps( t_rot1, r_rot2 ) );
+    out        = _mm_add_ps( out, _mm_mul_ps( t_rot2, r_rot1 ) );
+#endif
+    __m128 xyz = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) );
     vec3f  res;
     res.s = _mm_and_ps( out, xyz ); // w = 0
     return res;
@@ -5018,16 +5032,14 @@ namespace styx {
     r -= o.r;
     return *this;
   }
+  // The sums of operator*( quatf, quatf ) below, in the same order.
   inline quatf &quatf::operator*=( const quatf &o ) {
-    fp32 ii = i * o.i, jj = j * o.j, kk = k * o.k, rr = r * o.r;
-    fp32 ri = r * o.i, ir = i * o.r, jk = j * o.k, kj = k * o.j;
-    fp32 rj = r * o.j, jr = j * o.r, ki = k * o.i, ik = i * o.k;
-    fp32 rk = r * o.k, kr = k * o.r, ij = i * o.j, ji = j * o.i;
-
-    i = ri + ir + jk - kj;
-    j = rj + jr + ki - ik;
-    k = rk + kr + ij - ji;
-    r = rr - ii - jj - kk;
+    fp32 ai = i, aj = j, ak = k, ar = r;
+    fp32 bi = o.i, bj = o.j, bk = o.k, br = o.r;
+    i = fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj );
+    j = fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi );
+    k = fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br );
+    r = fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk );
     return *this;
   }
   inline quatf &quatf::operator*=( fp32 o ) {
@@ -5100,12 +5112,19 @@ namespace styx {
   inline quatf operator-( const quatf &a, const quatf &b ) {
     return quatf( a.i - b.i, a.j - b.j, a.k - b.k, a.r - b.r );
   }
+  // Each lane is ( ro + io ) + ( jo + ko ): ro = ar times an element of b, io, jo, ko = ai, aj, ak
+  // times one, the formula's minus signs on the a factor (-x * y is -( x * y ) exactly, and adding
+  // it gives the bits of subtracting x * y). With VECMATH_HAS_FMA each pair is fused on its first
+  // product, fmadd( ar, b., io ) + fmadd( aj, b., ko ). The SIMD code adds the same terms in the
+  // same order; pairs instead of a chain of sums make it slightly more accurate.
   inline quatf operator*( const quatf &a, const quatf &b ) {
+    fp32 ai = a.i, aj = a.j, ak = a.k, ar = a.r;
+    fp32 bi = b.i, bj = b.j, bk = b.k, br = b.r;
     return quatf(
-      ( ( a.r * b.i ) + ( a.i * b.r ) + ( a.j * b.k ) - ( a.k * b.j ) ),
-      ( ( a.r * b.j ) + ( a.j * b.r ) + ( a.k * b.i ) - ( a.i * b.k ) ),
-      ( ( a.r * b.k ) + ( a.k * b.r ) + ( a.i * b.j ) - ( a.j * b.i ) ),
-      ( ( a.r * b.r ) - ( a.i * b.i ) - ( a.j * b.j ) - ( a.k * b.k ) )
+      fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj ),
+      fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi ),
+      fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br ),
+      fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk )
     );
   }
   inline quatf operator*( const quatf &a, fp32 b ) {
@@ -5156,17 +5175,21 @@ namespace styx {
     return r;
   }
   inline quatf conj( const quatf &a ) { return quatf( -a.i, -a.j, -a.k, a.r ); }
+  // r * quat( v, 0 ) * conj( r ). With VECMATH_HAS_FMA every product of t and of the result but
+  // the first of each sum is fused into it (a chain: in the SIMD code the sums are lane by lane, so
+  // it costs no shuffles), and tr = -dot( r.ijk, v ) as vec3's dot: fmadd( ri, vi, rj vj ) + rk vk.
+  // The SIMD code computes the same operations in the same order.
   inline vec3f rotate( const vec3f &v, const quatf &r ) {
-    // returns r*quatf(v,0)*conj(r)
-    fp32 ti = ( r.r * v.i ) + ( r.j * v.k ) - ( r.k * v.j );
-    fp32 tj = ( r.r * v.j ) + ( r.k * v.i ) - ( r.i * v.k );
-    fp32 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
-    fp32 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
+    fp32 ti = fnmadd( r.k, v.j, fmadd( r.r, v.i, r.j * v.k ) );
+    fp32 tj = fnmadd( r.i, v.k, fmadd( r.r, v.j, r.k * v.i ) );
+    fp32 tk = fnmadd( r.j, v.i, fmadd( r.r, v.k, r.i * v.j ) );
+    fp32 rk = r.k * v.k; // its own statement, so clang doesn't fuse it into the sum
+    fp32 tr = -( fmadd( r.i, v.i, r.j * v.j ) + rk );
 
     return vec3f(
-      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
+      fmadd( tk, r.j, fnmadd( tj, r.k, fmsub( ti, r.r, tr * r.i ) ) ),
+      fmadd( ti, r.k, fnmadd( tk, r.i, fmsub( tj, r.r, tr * r.j ) ) ),
+      fmadd( tj, r.i, fnmadd( ti, r.j, fmsub( tk, r.r, tr * r.k ) ) )
     );
   }
   inline quatf sgn( const quatf &a ) {
@@ -7266,25 +7289,39 @@ namespace styx {
   // formula's signs. A subtraction is the addition of the negated product, which gives the same
   // bits.
   //   io = ai [ br -bk bj -bi ], jo = aj [ bk br -bi -bj ], ko = ak [ -bj bi br -bk ]
+  //
+  // With VECMATH_HAS_FMA each pair is fused on its first product, as in the scalar code:
+  // fmadd( ar, b, io ) + fmadd( aj', b', ko ). The permutes move from the products to b and the
+  // signs to the broadcast a elements (-x * y is -( x * y ) exactly), so jo is a product of two
+  // registers and can be fused: 2 multiplies, 2 FMAs and 1 add instead of 4 multiplies and 3 adds.
+  // VECMATH_HAS_FMA comes with AVX2 here (v3, v4); the plain code is the avx level's.
   inline __m256d quat_mul( const quat &a, const quat &b ) {
-    __m256d io = _mm256_mul_pd( _mm256_set1_pd( a.i ), b.s ); // ii ij ik ir
-    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( a.j ), b.s ); // ji jj jk jr
-    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( a.k ), b.s ); // ki kj kk kr
-    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( a.r ), b.s ); // ri rj rk rr
-#if defined( VECMATH_HAS_AVX2 )
-    io = _mm256_permute4x64_pd( io, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // ir ik ij ii
-    jo = _mm256_permute4x64_pd( jo, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // jk jr ji jj
-    ko = _mm256_permute4x64_pd( ko, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // kj ki kr kk
+#if defined( VECMATH_HAS_FMA )
+    __m256d b_i = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // br bk bj bi
+    __m256d b_j = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // bk br bi bj
+    __m256d b_k = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // bj bi br bk
+    __m256d a_i = _mm256_xor_pd( _mm256_set1_pd( a.i ), _mm256_setr_pd( 0.0, -0.0, 0.0, -0.0 ) );
+    __m256d a_j = _mm256_xor_pd( _mm256_set1_pd( a.j ), _mm256_setr_pd( 0.0, 0.0, -0.0, -0.0 ) );
+    __m256d a_k = _mm256_xor_pd( _mm256_set1_pd( a.k ), _mm256_setr_pd( -0.0, 0.0, 0.0, -0.0 ) );
+    __m256d io  = _mm256_mul_pd( a_i, b_i );                         // ir -ik ij -ii
+    __m256d ko  = _mm256_mul_pd( a_k, b_k );                         // -kj ki kr -kk
+    __m256d s0  = _mm256_fmadd_pd( _mm256_set1_pd( a.r ), b.s, io ); // ro + io
+    __m256d s1  = _mm256_fmadd_pd( a_j, b_j, ko );                   // jo + ko
+    return _mm256_add_pd( s0, s1 );
 #else
-    io = _mm256_permute_pd( io, 0b0101 );              // ij ii ir ik
-    io = _mm256_permute2f128_pd( io, io, 0b00000001 ); // ir ik ij ii
-    jo = _mm256_permute2f128_pd( jo, jo, 0b00000001 ); // jk jr ji jj
-    ko = _mm256_permute_pd( ko, 0b0101 );              // kj ki kr kk
-#endif
-    io = _mm256_xor_pd( io, _mm256_setr_pd( 0.0, -0.0, 0.0, -0.0 ) ); // ir -ik ij -ii
-    jo = _mm256_xor_pd( jo, _mm256_setr_pd( 0.0, 0.0, -0.0, -0.0 ) ); // jk jr -ji -jj
-    ko = _mm256_xor_pd( ko, _mm256_setr_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
+    __m256d io = _mm256_mul_pd( _mm256_set1_pd( a.i ), b.s );                 // ii ij ik ir
+    __m256d jo = _mm256_mul_pd( _mm256_set1_pd( a.j ), b.s );                 // ji jj jk jr
+    __m256d ko = _mm256_mul_pd( _mm256_set1_pd( a.k ), b.s );                 // ki kj kk kr
+    __m256d ro = _mm256_mul_pd( _mm256_set1_pd( a.r ), b.s );                 // ri rj rk rr
+    io         = _mm256_permute_pd( io, 0b0101 );                             // ij ii ir ik
+    io         = _mm256_permute2f128_pd( io, io, 0b00000001 );                // ir ik ij ii
+    jo         = _mm256_permute2f128_pd( jo, jo, 0b00000001 );                // jk jr ji jj
+    ko         = _mm256_permute_pd( ko, 0b0101 );                             // kj ki kr kk
+    io         = _mm256_xor_pd( io, _mm256_setr_pd( 0.0, -0.0, 0.0, -0.0 ) ); // ir -ik ij -ii
+    jo         = _mm256_xor_pd( jo, _mm256_setr_pd( 0.0, 0.0, -0.0, -0.0 ) ); // jk jr -ji -jj
+    ko         = _mm256_xor_pd( ko, _mm256_setr_pd( -0.0, 0.0, 0.0, -0.0 ) ); // -kj ki kr -kk
     return _mm256_add_pd( _mm256_add_pd( ro, io ), _mm256_add_pd( jo, ko ) );
+#endif
   }
 
   inline quat &quat::operator*=( const quat &o ) {
@@ -7412,12 +7449,14 @@ namespace styx {
     return quat( _mm256_or_pd( vec, r ) );
   }
 #if defined( VECMATH_HAS_AVX2 )
-  // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order. With
-  // rot1( x ) = [ x1 x2 x0 ], rot2( x ) = [ x2 x0 x1 ] and r = [ ri rj rk rr ]:
-  //   t   = ( rr v + rot1( r ) rot2( v ) ) - rot2( r ) rot1( v )
-  //   tr  = -( ( ri vi + rj vj ) + rk vk )
-  //   out = ( ( rr t - tr r ) - rot1( t ) rot2( r ) ) + rot2( t ) rot1( r ), w = 0
-  // Lane 3 is "don't care" until the final mask.
+  // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order, fused as it
+  // is with VECMATH_HAS_FMA (which comes with AVX2). With rot1( x ) = [ x1 x2 x0 ],
+  // rot2( x ) = [ x2 x0 x1 ] and r = [ ri rj rk rr ]:
+  //   t   = fnmadd( rot2( r ), rot1( v ), fmadd( rr, v, rot1( r ) rot2( v ) ) )
+  //   tr  = -dot3_sd( r, v ) = -( fmadd( ri, vi, rj vj ) + rk vk ), broadcast
+  //   out = fmadd( rot2( t ), rot1( r ), fnmadd( rot1( t ), rot2( r ), fmsub( rr, t, tr r ) ) )
+  // and w = 0. Every product but the first of each sum is fused: all are lane by lane, so the chain
+  // costs no shuffles. Lane 3 is "don't care" until the final mask.
   inline vec3 rotate( const vec3 &v, const quat &r ) {
     __m256d r_rot1 = _mm256_permute4x64_pd( r.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ rj rk ri rr ]
     __m256d r_rot2 = _mm256_permute4x64_pd( r.s, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ rk ri rj rr ]
@@ -7426,20 +7465,17 @@ namespace styx {
     __m256d v_rot2 = _mm256_permute4x64_pd( v.s, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ vk vi vj 0 ]
 
     // t = r * quat( v, 0 ): vector part t, real part tr broadcast
-    __m256d t    = _mm256_add_pd( _mm256_mul_pd( rr, v.s ), _mm256_mul_pd( r_rot1, v_rot2 ) );
-    t            = _mm256_sub_pd( t, _mm256_mul_pd( r_rot2, v_rot1 ) ); // [ ti tj tk .. ]
-    __m256d p    = _mm256_mul_pd( r.s, v.s );                           // [ rivi rjvj rkvk 0 ]
-    __m256d p_sw = _mm256_permute_pd( p, 0x5 );                         // [ rjvj rivi 0 rkvk ]
-    __m256d s    = _mm256_add_pd( p, p_sw );                            // [ p01 p01 p2 p2 ]
-    __m256d s_sw = _mm256_permute2f128_pd( s, s, 0x01 );                // [ p2 p2 p01 p01 ]
-    __m256d tr   = _mm256_xor_pd( _mm256_add_pd( s, s_sw ), _mm256_set1_pd( -0.0 ) ); // [ tr .. ]
+    __m256d t  = _mm256_fmadd_pd( rr, v.s, _mm256_mul_pd( r_rot1, v_rot2 ) );
+    t          = _mm256_fnmadd_pd( r_rot2, v_rot1, t ); // [ ti tj tk .. ]
+    __m256d tr = _mm256_broadcastsd_pd( dot3_sd( r.s, v.s ) );
+    tr         = _mm256_xor_pd( tr, _mm256_set1_pd( -0.0 ) ); // [ tr tr tr tr ]
 
     // out = t * conj( r ), vector part
     __m256d t_rot1 = _mm256_permute4x64_pd( t, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ tj tk ti .. ]
     __m256d t_rot2 = _mm256_permute4x64_pd( t, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ tk ti tj .. ]
-    __m256d out    = _mm256_sub_pd( _mm256_mul_pd( rr, t ), _mm256_mul_pd( tr, r.s ) );
-    out            = _mm256_sub_pd( out, _mm256_mul_pd( t_rot1, r_rot2 ) );
-    out            = _mm256_add_pd( out, _mm256_mul_pd( t_rot2, r_rot1 ) );
+    __m256d out    = _mm256_fmsub_pd( rr, t, _mm256_mul_pd( tr, r.s ) );
+    out            = _mm256_fnmadd_pd( t_rot1, r_rot2, out );
+    out            = _mm256_fmadd_pd( t_rot2, r_rot1, out );
     vec3 res;
     res.s = _mm256_blend_pd( out, _mm256_setzero_pd(), 0x8 ); // w = 0
     return res;
@@ -7465,13 +7501,13 @@ namespace styx {
     __m256d v_rot2 = _mm256_shuffle_pd( v_sw, v.s, 0x4 );      // [ vk vi vj .. ]
 
     // t = r * quat( v, 0 ): vector part t, real part tr broadcast
-    __m256d t    = _mm256_add_pd( _mm256_mul_pd( rr, v.s ), _mm256_mul_pd( r_rot1, v_rot2 ) );
-    t            = _mm256_sub_pd( t, _mm256_mul_pd( r_rot2, v_rot1 ) ); // [ ti tj tk .. ]
-    __m256d p    = _mm256_mul_pd( r.s, v.s );                           // [ rivi rjvj rkvk 0 ]
-    __m256d p_sw = _mm256_permute_pd( p, 0x5 );                         // [ rjvj rivi 0 rkvk ]
-    __m256d s    = _mm256_add_pd( p, p_sw );                            // [ p01 p01 p2 p2 ]
-    __m256d s_sw = _mm256_permute2f128_pd( s, s, 0x01 );                // [ p2 p2 p01 p01 ]
-    __m256d tr   = _mm256_xor_pd( _mm256_add_pd( s, s_sw ), _mm256_set1_pd( -0.0 ) ); // [ tr .. ]
+    __m256d t = _mm256_add_pd( _mm256_mul_pd( rr, v.s ), _mm256_mul_pd( r_rot1, v_rot2 ) );
+    t         = _mm256_sub_pd( t, _mm256_mul_pd( r_rot2, v_rot1 ) ); // [ ti tj tk .. ]
+    // tr from the three used lanes only, as the scalar code: summing all four added rr * 0, NaN for
+    // an infinite rr, and could turn the sign of a zero.
+    __m128d d  = _mm_movedup_pd( dot3_sd( r.s, v.s ) );                     // [ s s ]
+    __m256d tr = _mm256_insertf128_pd( _mm256_castpd128_pd256( d ), d, 1 ); // [ s s s s ]
+    tr         = _mm256_xor_pd( tr, _mm256_set1_pd( -0.0 ) );               // [ tr tr tr tr ]
 
     // out = t * conj( r ), vector part
     __m256d t_sw   = _mm256_permute2f128_pd( t, t, 0x01 ); // [ tk .. ti tj ]
@@ -10880,10 +10916,10 @@ namespace styx {
   inline quat &quat::operator*=( const quat &o ) {
     fp64 ai = i, aj = j, ak = k, ar = r;
     fp64 bi = o.i, bj = o.j, bk = o.k, br = o.r;
-    i = ( ar * bi + ai * br ) + ( aj * bk + -ak * bj );
-    j = ( ar * bj + -ai * bk ) + ( aj * br + ak * bi );
-    k = ( ar * bk + ai * bj ) + ( -aj * bi + ak * br );
-    r = ( ar * br + -ai * bi ) + ( -aj * bj + -ak * bk );
+    i = fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj );
+    j = fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi );
+    k = fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br );
+    r = fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk );
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
@@ -10960,16 +10996,17 @@ namespace styx {
   }
   // Each lane is ( ro + io ) + ( jo + ko ): ro = ar times an element of b, io, jo, ko = ai, aj, ak
   // times one, the formula's minus signs on the a factor (-x * y is -( x * y ) exactly, and adding
-  // it gives the bits of subtracting x * y). The SIMD code adds the same terms in the same order;
-  // pairs instead of a chain of sums make it slightly more accurate.
+  // it gives the bits of subtracting x * y). With VECMATH_HAS_FMA each pair is fused on its first
+  // product, fmadd( ar, b., io ) + fmadd( aj, b., ko ). The SIMD code adds the same terms in the
+  // same order; pairs instead of a chain of sums make it slightly more accurate.
   inline quat operator*( const quat &a, const quat &b ) {
     fp64 ai = a.i, aj = a.j, ak = a.k, ar = a.r;
     fp64 bi = b.i, bj = b.j, bk = b.k, br = b.r;
     return quat(
-      ( ar * bi + ai * br ) + ( aj * bk + -ak * bj ),
-      ( ar * bj + -ai * bk ) + ( aj * br + ak * bi ),
-      ( ar * bk + ai * bj ) + ( -aj * bi + ak * br ),
-      ( ar * br + -ai * bi ) + ( -aj * bj + -ak * bk )
+      fmadd( ar, bi, ai * br ) + fmadd( aj, bk, -ak * bj ),
+      fmadd( ar, bj, -ai * bk ) + fmadd( aj, br, ak * bi ),
+      fmadd( ar, bk, ai * bj ) + fmadd( -aj, bi, ak * br ),
+      fmadd( ar, br, -ai * bi ) + fmadd( -aj, bj, -ak * bk )
     );
   }
   inline quat operator*( const quat &a, fp64 b ) {
@@ -11023,17 +11060,21 @@ namespace styx {
     return r;
   }
   inline quat conj( const quat &a ) { return quat( -a.i, -a.j, -a.k, a.r ); }
+  // r * quat( v, 0 ) * conj( r ). With VECMATH_HAS_FMA every product of t and of the result but
+  // the first of each sum is fused into it (a chain: in the SIMD code the sums are lane by lane, so
+  // it costs no shuffles), and tr = -dot( r.ijk, v ) as vec3's dot: fmadd( ri, vi, rj vj ) + rk vk.
+  // The SIMD code computes the same operations in the same order.
   inline vec3 rotate( const vec3 &v, const quat &r ) {
-    // returns r*quat(v,0)*conj(r)
-    fp64 ti = ( r.r * v.i ) + ( r.j * v.k ) - ( r.k * v.j );
-    fp64 tj = ( r.r * v.j ) + ( r.k * v.i ) - ( r.i * v.k );
-    fp64 tk = ( r.r * v.k ) + ( r.i * v.j ) - ( r.j * v.i );
-    fp64 tr = -( r.i * v.i ) - ( r.j * v.j ) - ( r.k * v.k );
+    fp64 ti = fnmadd( r.k, v.j, fmadd( r.r, v.i, r.j * v.k ) );
+    fp64 tj = fnmadd( r.i, v.k, fmadd( r.r, v.j, r.k * v.i ) );
+    fp64 tk = fnmadd( r.j, v.i, fmadd( r.r, v.k, r.i * v.j ) );
+    fp64 rk = r.k * v.k; // its own statement, so clang doesn't fuse it into the sum
+    fp64 tr = -( fmadd( r.i, v.i, r.j * v.j ) + rk );
 
     return vec3(
-      ( ( ti * r.r ) - ( tr * r.i ) - ( tj * r.k ) + ( tk * r.j ) ),
-      ( ( tj * r.r ) - ( tr * r.j ) - ( tk * r.i ) + ( ti * r.k ) ),
-      ( ( tk * r.r ) - ( tr * r.k ) - ( ti * r.j ) + ( tj * r.i ) )
+      fmadd( tk, r.j, fnmadd( tj, r.k, fmsub( ti, r.r, tr * r.i ) ) ),
+      fmadd( ti, r.k, fnmadd( tk, r.i, fmsub( tj, r.r, tr * r.j ) ) ),
+      fmadd( tj, r.i, fnmadd( ti, r.j, fmsub( tk, r.r, tr * r.k ) ) )
     );
   }
   inline quat sgn( const quat &a ) {

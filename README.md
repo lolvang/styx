@@ -74,9 +74,10 @@ FMA: levels with fused multiply-add (`V3`, `V4`, and `VECMATH_SCALAR` when the c
 CPU with FMA) fuse some multiply-adds, rounding once instead of twice, so they give one set of
 bits and the levels without it (`V1`, `V2`, `AVX`, and `VECMATH_SCALAR` otherwise) another. Each
 set is meant to be the same on clang and MSVC, with styx fusing exactly where its formulas say
-so. That is work in progress: so far `mat4f` `a * b` and the vectors' and quaternions' `dot`,
-`len_sqr`, `len`, `norm` and `cross` fuse on purpose; in the other operations clang may still
-fuse on its own at the levels with FMA (MSVC never does).
+so. That is work in progress: so far `mat4f` `a * b`, the vectors' and quaternions' `dot`,
+`len_sqr`, `len`, `norm` and `cross`, and the quaternions' `a * b`, `*=` and `rotate` fuse on
+purpose; in the other operations clang may still fuse on its own at the levels with FMA (MSVC
+never does).
 
 Three defines trade some of the reproducibility for speed. Each is on when defined empty or
 non-zero and off when defined as 0.

@@ -1,8 +1,7 @@
 // Checks the library's SIMD rotate( vec3, quat ) against the scalar library formula, bit for bit.
-// The SIMD version computes the scalar formula's operations in the same order, so every element
-// must be equal (+0 and -0 count as equal: the SIMD version negates a sum for tr and adds the
-// unused lane's rr * 0, which can turn a zero's sign),
-// and w must be +0.
+// The SIMD version computes the scalar formula's operations in the same order (fused as it is with
+// VECMATH_HAS_FMA), so every element must have the same bits, zeros' signs included, and w must
+// be +0.
 //
 // Build it once per CPU level that has its own code: -DVECMATH_V3 (sse4 + avx2), -DVECMATH_AVX
 // (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (zig build quat-rotate-exact does all
@@ -10,8 +9,8 @@
 //
 // Inputs: 2 000 000 random vectors (elements in [-10, 10]) and quaternions, half of them
 // normalised, every 7th with one zero element in each.
-// Contraction to FMA is off: clang would fuse a * b + c in the scalar formula on an FMA CPU and
-// compare the compiler instead of the method. MSVC doesn't contract by default.
+// Contraction to FMA is off: the reference fuses exactly where the library does (mul_add), and
+// clang would fuse other a * b + c on an FMA CPU. MSVC doesn't contract by default.
 #if defined( __clang__ )
 #pragma clang fp contract( off )
 #endif
@@ -37,15 +36,26 @@ static const char *double_path = "avx";
 static const char *double_path = "double";
 #endif
 
-// The scalar library formula (src/vecmath/double/quat_double.inl), q = [ i j k r ].
+// a * b + c as the library computes it (fmadd): fused with VECMATH_HAS_FMA (v3, v4). c - a * b is
+// mul_add( -a, b, c ), the same bits fused or not.
+template <class T> static T mul_add( T a, T b, T c ) {
+#if defined( VECMATH_HAS_FMA )
+  return std::fma( a, b, c );
+#else
+  return a * b + c;
+#endif
+}
+
+// The scalar library formula (src/vecmath/double/quat_double.inl), q = [ i j k r ]: with
+// VECMATH_HAS_FMA every product of t and of the result fused into its sum, tr as vec3's dot.
 template <class T> static void scalar_rotate( const T v[3], const T q[4], T o[3] ) {
-  T ti = ( q[3] * v[0] ) + ( q[1] * v[2] ) - ( q[2] * v[1] );
-  T tj = ( q[3] * v[1] ) + ( q[2] * v[0] ) - ( q[0] * v[2] );
-  T tk = ( q[3] * v[2] ) + ( q[0] * v[1] ) - ( q[1] * v[0] );
-  T tr = -( q[0] * v[0] ) - ( q[1] * v[1] ) - ( q[2] * v[2] );
-  o[0] = ( ( ti * q[3] ) - ( tr * q[0] ) - ( tj * q[2] ) + ( tk * q[1] ) );
-  o[1] = ( ( tj * q[3] ) - ( tr * q[1] ) - ( tk * q[0] ) + ( ti * q[2] ) );
-  o[2] = ( ( tk * q[3] ) - ( tr * q[2] ) - ( ti * q[1] ) + ( tj * q[0] ) );
+  T ti = mul_add( -q[2], v[1], mul_add( q[3], v[0], q[1] * v[2] ) );
+  T tj = mul_add( -q[0], v[2], mul_add( q[3], v[1], q[2] * v[0] ) );
+  T tk = mul_add( -q[1], v[0], mul_add( q[3], v[2], q[0] * v[1] ) );
+  T tr = -( mul_add( q[0], v[0], q[1] * v[1] ) + q[2] * v[2] );
+  o[0] = mul_add( tk, q[1], mul_add( -tj, q[2], mul_add( ti, q[3], -( tr * q[0] ) ) ) );
+  o[1] = mul_add( ti, q[2], mul_add( -tk, q[0], mul_add( tj, q[3], -( tr * q[1] ) ) ) );
+  o[2] = mul_add( tj, q[0], mul_add( -ti, q[1], mul_add( tk, q[3], -( tr * q[2] ) ) ) );
 }
 
 int main() {
@@ -87,8 +97,10 @@ int main() {
     scalar_rotate( vf, qf, of );
     scalar_rotate( vd, qd, od );
     for( int i = 0; i < 3; ++i ) {
-      bad_f += rf.a[i] != of[i];
-      bad_d += rd.a[i] != od[i];
+      float  xf = rf.a[i];
+      double xd = rd.a[i];
+      bad_f += std::memcmp( &xf, &of[i], sizeof( xf ) ) != 0;
+      bad_d += std::memcmp( &xd, &od[i], sizeof( xd ) ) != 0;
     }
     float  wf = rf.a[3];
     double wd = rd.a[3];

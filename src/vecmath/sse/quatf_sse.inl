@@ -35,18 +35,44 @@ namespace styx {
     s = _mm_sub_ps( s, o.s );
     return *this;
   }
+  // The scalar product, ( ro + io ) + ( jo + ko ) in each lane as in the scalar code: io, jo and
+  // ko are ai, aj and ak times b in the lane orders below, ro is ar times b, each with the
+  // formula's signs. A subtraction is the addition of the negated product, which gives the same
+  // bits.
+  //   io = ai [ br -bk bj -bi ], jo = aj [ bk br -bi -bj ], ko = ak [ -bj bi br -bk ]
+  // With VECMATH_HAS_FMA each pair is fused on its first product, as in the scalar code:
+  // fmadd( ar, b, io ) + fmadd( aj', b', ko ), the permutes on b and the signs on the broadcast a
+  // elements (-x * y is -( x * y ) exactly).
+  inline __m128 quatf_mul( const quatf &a, const quatf &b ) {
+    const __m128 sign_i = _mm_setr_ps( 0.f, -0.f, 0.f, -0.f );
+    const __m128 sign_j = _mm_setr_ps( 0.f, 0.f, -0.f, -0.f );
+    const __m128 sign_k = _mm_setr_ps( -0.f, 0.f, 0.f, -0.f );
+#if defined( VECMATH_HAS_FMA )
+    __m128 b_i = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 0, 1, 2, 3 ) );             // br bk bj bi
+    __m128 b_j = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 1, 0, 3, 2 ) );             // bk br bi bj
+    __m128 b_k = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 2, 3, 0, 1 ) );             // bj bi br bk
+    __m128 io  = _mm_mul_ps( _mm_xor_ps( _mm_set_ps1( a.i ), sign_i ), b_i );       // ir -ik ij -ii
+    __m128 ko  = _mm_mul_ps( _mm_xor_ps( _mm_set_ps1( a.k ), sign_k ), b_k );       // -kj ki kr -kk
+    __m128 s0  = _mm_fmadd_ps( _mm_set_ps1( a.r ), b.s, io );                       // ro + io
+    __m128 s1  = _mm_fmadd_ps( _mm_xor_ps( _mm_set_ps1( a.j ), sign_j ), b_j, ko ); // jo + ko
+    return _mm_add_ps( s0, s1 );
+#else
+    __m128 io = _mm_mul_ps( _mm_set_ps1( a.i ), b.s );               // ii ij ik ir
+    __m128 jo = _mm_mul_ps( _mm_set_ps1( a.j ), b.s );               // ji jj jk jr
+    __m128 ko = _mm_mul_ps( _mm_set_ps1( a.k ), b.s );               // ki kj kk kr
+    __m128 ro = _mm_mul_ps( _mm_set_ps1( a.r ), b.s );               // ri rj rk rr
+    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // ir ik ij ii
+    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // jk jr ji jj
+    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // kj ki kr kk
+    io        = _mm_xor_ps( io, sign_i );                            // ir -ik ij -ii
+    jo        = _mm_xor_ps( jo, sign_j );                            // jk jr -ji -jj
+    ko        = _mm_xor_ps( ko, sign_k );                            // -kj ki kr -kk
+    return _mm_add_ps( _mm_add_ps( ro, io ), _mm_add_ps( jo, ko ) );
+#endif
+  }
+
   inline quatf &quatf::operator*=( const quatf &o ) {
-    __m128 io = _mm_mul_ps( _mm_set_ps1( i ), o.s );                      // ii ij ik ir
-    __m128 jo = _mm_mul_ps( _mm_set_ps1( j ), o.s );                      // ji jj jk jr
-    __m128 ko = _mm_mul_ps( _mm_set_ps1( k ), o.s );                      // ki kj kk kr
-    __m128 ro = _mm_mul_ps( _mm_set_ps1( r ), o.s );                      // ri rj rk rr
-    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) );      // ir ik ij ii
-    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );      // jk jr ji jj
-    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );      // kj ki kr kk
-    io        = _mm_xor_ps( io, _mm_set_ps( -0.f, 0.f, -0.f, 0.f ) );     // ir -ik ij -ii
-    jo        = _mm_xor_ps( jo, _mm_set_ps( -0.f, -0.f, 0.f, 0.f ) );     // jk jr -ji -jj
-    ko        = _mm_xor_ps( ko, _mm_set_ps( -0.f, 0.f, 0.f, -0.f ) );     // -kj ki kr -kk
-    s         = _mm_add_ps( ro, _mm_add_ps( ko, _mm_add_ps( jo, io ) ) ); // ro + ko + jo + io
+    s = quatf_mul( *this, o );
     return *this;
   }
   inline quatf &quatf::operator*=( fp32 o ) {
@@ -117,35 +143,7 @@ namespace styx {
   inline quatf operator-( const quatf &a, const quatf &b ) {
     return quatf( _mm_sub_ps( a.s, b.s ) );
   }
-#if defined( VECMATH_HAS_SSE4 )
-  inline quatf operator*( const quatf &a, const quatf &b ) {
-    __m128 io = _mm_mul_ps( _mm_set_ps1( a.i ), b.s );                        // ii ij ik ir
-    __m128 jo = _mm_mul_ps( _mm_set_ps1( a.j ), b.s );                        // ji jj jk jr
-    __m128 ko = _mm_mul_ps( _mm_set_ps1( a.k ), b.s );                        // ki kj kk kr
-    __m128 ro = _mm_mul_ps( _mm_set_ps1( a.r ), b.s );                        // ri rj rk rr
-    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) );          // ir ik ij ii
-    io        = _mm_xor_ps( io, _mm_set_ps( -0.f, 0.f, -0.f, 0.f ) );         // ir -ik ij -ii
-    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );          // jk jr ji jj
-    jo        = _mm_xor_ps( jo, _mm_set_ps( -0.f, -0.f, 0.f, 0.f ) );         // jk jr -ji -jj
-    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );          // kj ki kr kk
-    ko        = _mm_xor_ps( ko, _mm_set_ps( -0.f, 0.f, 0.f, -0.f ) );         // -kj ki kr -kk
-    return quatf( _mm_add_ps( ro, _mm_add_ps( ko, _mm_add_ps( jo, io ) ) ) ); // ro + ko + jo + io
-  }
-#else
-  inline quatf operator*( const quatf &a, const quatf &b ) {
-    __m128 io = _mm_mul_ps( _mm_set_ps1( a.i ), b.s );                        // ii ij ik ir
-    io        = _mm_shuffle_ps( io, io, _MM_SHUFFLE( 0, 1, 2, 3 ) );          // ir ik ij ii
-    io        = _mm_xor_ps( io, _mm_set_ps( -0.f, 0.f, -0.f, 0.f ) );         // ir -ik ij -ii
-    __m128 jo = _mm_mul_ps( _mm_set_ps1( a.j ), b.s );                        // ji jj jk jr
-    jo        = _mm_shuffle_ps( jo, jo, _MM_SHUFFLE( 1, 0, 3, 2 ) );          // jk jr ji jj
-    jo        = _mm_xor_ps( jo, _mm_set_ps( -0.f, -0.f, 0.f, 0.f ) );         // jk jr -ji -jj
-    __m128 ko = _mm_mul_ps( _mm_set_ps1( a.k ), b.s );                        // ki kj kk kr
-    ko        = _mm_shuffle_ps( ko, ko, _MM_SHUFFLE( 2, 3, 0, 1 ) );          // kj ki kr kk
-    ko        = _mm_xor_ps( ko, _mm_set_ps( -0.f, 0.f, 0.f, -0.f ) );         // -kj ki kr -kk
-    __m128 ro = _mm_mul_ps( _mm_set_ps1( a.r ), b.s );                        // ri rj rk rr
-    return quatf( _mm_add_ps( ro, _mm_add_ps( ko, _mm_add_ps( jo, io ) ) ) ); // ro + ko + jo + io
-  }
-#endif
+  inline quatf operator*( const quatf &a, const quatf &b ) { return quatf( quatf_mul( a, b ) ); }
   inline quatf operator*( const quatf &a, fp32 b ) {
     return quatf( _mm_mul_ps( a.s, _mm_set_ps1( b ) ) );
   }
@@ -257,9 +255,12 @@ namespace styx {
   // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order. With
   // rot1( x ) = [ x1 x2 x0 ], rot2( x ) = [ x2 x0 x1 ] and r = [ ri rj rk rr ]:
   //   t   = ( rr v + rot1( r ) rot2( v ) ) - rot2( r ) rot1( v )
-  //   tr  = -( ( ri vi + rj vj ) + rk vk )
+  //   tr  = -( ( ri vi + rj vj ) + rk vk ), broadcast
   //   out = ( ( rr t - tr r ) - rot1( t ) rot2( r ) ) + rot2( t ) rot1( r ), w = 0
-  // Lane 3 is "don't care" until the final mask.
+  // With VECMATH_HAS_FMA every product of t and out but the first is fused into its sum, as the
+  // scalar code does (all are lane by lane, so the chain costs no shuffles), and tr's sum is
+  // dot3_fma_ss. tr sums the three used lanes only: the unused lane's rr * 0 is NaN for an
+  // infinite rr, and could turn the sign of a zero. Lane 3 is "don't care" until the final mask.
   inline vec3f rotate( const vec3f &v, const quatf &r ) {
     __m128 r_rot1 = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ rj rk ri rr ]
     __m128 r_rot2 = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ rk ri rj rr ]
@@ -268,21 +269,34 @@ namespace styx {
     __m128 v_rot2 = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ vk vi vj 0 ]
 
     // t = r * quat( v, 0 ): vector part t, real part tr broadcast
-    __m128 t    = _mm_add_ps( _mm_mul_ps( rr, v.s ), _mm_mul_ps( r_rot1, v_rot2 ) ); // rr v + ..
-    t           = _mm_sub_ps( t, _mm_mul_ps( r_rot2, v_rot1 ) );            // [ ti tj tk .. ]
-    __m128 p    = _mm_mul_ps( r.s, v.s );                                   // [ rivi rjvj rkvk 0 ]
-    __m128 p_sw = _mm_shuffle_ps( p, p, _MM_SHUFFLE( 2, 3, 0, 1 ) );        // [ rjvj rivi 0 rkvk ]
-    __m128 s    = _mm_add_ps( p, p_sw );                                    // [ p01 p01 p2 p2 ]
-    __m128 s_sw = _mm_shuffle_ps( s, s, _MM_SHUFFLE( 1, 0, 3, 2 ) );        // [ p2 p2 p01 p01 ]
-    __m128 tr   = _mm_xor_ps( _mm_add_ps( s, s_sw ), _mm_set1_ps( -0.f ) ); // [ tr tr tr tr ]
+#if defined( VECMATH_HAS_FMA )
+    __m128 t  = _mm_fmadd_ps( rr, v.s, _mm_mul_ps( r_rot1, v_rot2 ) );
+    t         = _mm_fnmadd_ps( r_rot2, v_rot1, t );                // [ ti tj tk .. ]
+    __m128 d  = dot3_fma_ss( r.s, v.s );                           // [ dot .. .. .. ]
+    __m128 tr = _mm_shuffle_ps( d, d, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ dot dot dot dot ]
+#else
+    __m128 t  = _mm_add_ps( _mm_mul_ps( rr, v.s ), _mm_mul_ps( r_rot1, v_rot2 ) );
+    t         = _mm_sub_ps( t, _mm_mul_ps( r_rot2, v_rot1 ) ); // [ ti tj tk .. ]
+    __m128 p  = _mm_mul_ps( r.s, v.s );                        // [ p0 p1 p2 .. ]
+    __m128 d  = _mm_add_ss( p, _mm_shuffle_ps( p, p, _MM_SHUFFLE( 1, 1, 1, 1 ) ) ); // [ p0+p1 .. ]
+    d         = _mm_add_ss( d, _mm_movehl_ps( p, p ) );                             // [ dot .. ]
+    __m128 tr = _mm_shuffle_ps( d, d, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ dot dot dot dot ]
+#endif
+    tr = _mm_xor_ps( tr, _mm_set1_ps( -0.f ) ); // [ tr tr tr tr ]
 
     // out = t * conj( r ), vector part
     __m128 t_rot1 = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ tj tk ti .. ]
     __m128 t_rot2 = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ tk ti tj .. ]
-    __m128 out    = _mm_sub_ps( _mm_mul_ps( rr, t ), _mm_mul_ps( tr, r.s ) );
-    out           = _mm_sub_ps( out, _mm_mul_ps( t_rot1, r_rot2 ) );
-    out           = _mm_add_ps( out, _mm_mul_ps( t_rot2, r_rot1 ) );
-    __m128 xyz    = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) );
+#if defined( VECMATH_HAS_FMA )
+    __m128 out = _mm_fmsub_ps( rr, t, _mm_mul_ps( tr, r.s ) );
+    out        = _mm_fnmadd_ps( t_rot1, r_rot2, out );
+    out        = _mm_fmadd_ps( t_rot2, r_rot1, out );
+#else
+    __m128 out = _mm_sub_ps( _mm_mul_ps( rr, t ), _mm_mul_ps( tr, r.s ) );
+    out        = _mm_sub_ps( out, _mm_mul_ps( t_rot1, r_rot2 ) );
+    out        = _mm_add_ps( out, _mm_mul_ps( t_rot2, r_rot1 ) );
+#endif
+    __m128 xyz = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) );
     vec3f  res;
     res.s = _mm_and_ps( out, xyz ); // w = 0
     return res;

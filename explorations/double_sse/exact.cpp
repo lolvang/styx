@@ -34,7 +34,7 @@ static long long g_checked = 0;
 
 // a * b + c and a * b - c as the library computes them (fmadd, fmsub): fused with
 // VECMATH_HAS_FMA, at v3 and v4. The library fuses the vector operations' dot, len, norm and cross
-// since 2026-12-04, the other operations not yet.
+// since 2026-12-04 and the quat product and rotate since 2026-12-05, the other operations not yet.
 static double mul_add( double a, double b, double c ) {
 #if defined( VECMATH_HAS_FMA )
   return std::fma( a, b, c );
@@ -225,26 +225,29 @@ static void check_quat( const double *pa, const double *pb, const double *pc, do
     QCHECK( "/=s", t, pa[i] / s )
   }
 #undef QCHECK
-  // The product, as the scalar code writes it ([ i j k r ]).
+  // The product, as the scalar code writes it ([ i j k r ]): each pair fused on its first product
+  // with VECMATH_HAS_FMA.
   double ai = pa[0], aj = pa[1], ak = pa[2], ar = pa[3];
   double bi = pb[0], bj = pb[1], bk = pb[2], br = pb[3];
-  e[0] = ( ( ar * bi ) + ( ai * br ) ) + ( ( aj * bk ) - ( ak * bj ) );
-  e[1] = ( ( ar * bj ) - ( ai * bk ) ) + ( ( aj * br ) + ( ak * bi ) );
-  e[2] = ( ( ar * bk ) + ( ai * bj ) ) + ( ( ak * br ) - ( aj * bi ) );
-  e[3] = ( ( ar * br ) - ( ai * bi ) ) - ( ( aj * bj ) + ( ak * bk ) );
+  e[0] = mul_add( ar, bi, ai * br ) + mul_add( aj, bk, -ak * bj );
+  e[1] = mul_add( ar, bj, -ai * bk ) + mul_add( aj, br, ak * bi );
+  e[2] = mul_add( ar, bk, ai * bj ) + mul_add( -aj, bi, ak * br );
+  e[3] = mul_add( ar, br, -ai * bi ) + mul_add( -aj, bj, -ak * bk );
   check( "quat a*b", ( a * b ).to256d(), e, 4 );
   quat t = a;
   t *= b;
   check( "quat *=", t.to256d(), e, 4 );
   // rotate( v, r ) with v = the first three of b and r = a.
   vec3   v( bi, bj, bk );
-  double ti = ( ar * bi ) + ( aj * bk ) - ( ak * bj );
-  double tj = ( ar * bj ) + ( ak * bi ) - ( ai * bk );
-  double tk = ( ar * bk ) + ( ai * bj ) - ( aj * bi );
-  double tr = -( ai * bi ) - ( aj * bj ) - ( ak * bk );
-  e[0]      = ( ( ti * ar ) - ( tr * ai ) - ( tj * ak ) + ( tk * aj ) );
-  e[1]      = ( ( tj * ar ) - ( tr * aj ) - ( tk * ai ) + ( ti * ak ) );
-  e[2]      = ( ( tk * ar ) - ( tr * ak ) - ( ti * aj ) + ( tj * ai ) );
+  // with VECMATH_HAS_FMA every product of t and of the result fused into its sum (c - x y is
+  // mul_add( -x, y, c ), the same bits fused or not), tr as vec3's dot
+  double ti = mul_add( -ak, bj, mul_add( ar, bi, aj * bk ) );
+  double tj = mul_add( -ai, bk, mul_add( ar, bj, ak * bi ) );
+  double tk = mul_add( -aj, bi, mul_add( ar, bk, ai * bj ) );
+  double tr = -( mul_add( ai, bi, aj * bj ) + ak * bk );
+  e[0]      = mul_add( tk, aj, mul_add( -tj, ak, mul_sub( ti, ar, tr * ai ) ) );
+  e[1]      = mul_add( ti, ak, mul_add( -tk, ai, mul_sub( tj, ar, tr * aj ) ) );
+  e[2]      = mul_add( tj, ai, mul_add( -ti, aj, mul_sub( tk, ar, tr * ak ) ) );
   check( "quat rotate", rotate( v, a ).to256d(), e, 3 );
   e[0] = bi;
   e[1] = bj;
