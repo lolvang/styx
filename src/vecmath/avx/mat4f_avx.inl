@@ -1,7 +1,7 @@
 #pragma once
 
 // mat4f from the avx level up. AVX is the baseline here; AVX2 (with FMA) and AVX-512 change only
-// the helpers in avx/mat4f_avx_detail.inl, never the operations.
+// the helpers in avx/helpers/mat4f_avx_helpers.inl, never the operations.
 //
 // Every operation reads and writes a matrix whole, in the widest registers the level has: two ymm
 // (two rows each) below v4, one zmm at v4. A load takes its data straight from a pending store
@@ -9,7 +9,7 @@
 // four 16-byte stores, or a 16-byte load of one just written by one 64-byte store, waits about
 // 6 ns until the stores reach the cache (explorations/mat4f_avx). Operations that work on rows
 // take them out of the registers.
-#include "mat4f_avx_detail.inl"
+#include "helpers/mat4f_avx_helpers.inl"
 
 namespace styx {
 

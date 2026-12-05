@@ -1,5 +1,5 @@
 // Checks the double vec2, vec3, vec4, quat, mat2, mat3 and mat4 operations of the library against
-// the scalar formulas (src/vecmath/double/), bit for bit, on all four lanes: the lanes a type does
+// the scalar formulas (src/vecmath/scalar/), bit for bit, on all four lanes: the lanes a type does
 // not use must stay +0. Any NaN counts as equal to any NaN. Comparisons (==, !=) must give the
 // scalar result.
 //
@@ -326,7 +326,7 @@ static double det3( const double *m ) {
   return nmul_add( a * f, h, s );
 }
 // The scalar determinant: Laplace expansion along rows 0 and 1
-// (src/vecmath/double/mat4_double.inl).
+// (src/vecmath/scalar/mat4_double.inl).
 static double det4( const double *M ) {
   double m00 = M[0], m01 = M[1], m02 = M[2], m03 = M[3], m10 = M[4], m11 = M[5], m12 = M[6];
   double m13 = M[7], m20 = M[8], m21 = M[9], m22 = M[10], m23 = M[11], m30 = M[12], m31 = M[13];
@@ -340,7 +340,7 @@ static double det4( const double *M ) {
   double s0 = mul_sub( a01, b23, a02 * b13 ), s1 = mul_sub( a12, -b30, a13 * b02 );
   return mul_add( a23, b01, s0 ) + mul_add( a30, -b12, s1 );
 }
-// The scalar inverse: the 2x2 block method (src/vecmath/double/mat4_double.inl).
+// The scalar inverse: the 2x2 block method (src/vecmath/scalar/mat4_double.inl).
 static void inverse4( const double *M, double *r ) {
   double a0 = M[0], a1 = M[1], b0 = M[2], b1 = M[3], a2 = M[4], a3 = M[5], b2 = M[6], b3 = M[7];
   double c0 = M[8], c1 = M[9], d0 = M[10], d1 = M[11], c2 = M[12], c3 = M[13], d2 = M[14];

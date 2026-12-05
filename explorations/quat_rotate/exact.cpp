@@ -46,7 +46,7 @@ template <class T> static T mul_add( T a, T b, T c ) {
 #endif
 }
 
-// The scalar library formula (src/vecmath/double/quat_double.inl), q = [ i j k r ]: with
+// The scalar library formula (src/vecmath/scalar/quat_double.inl), q = [ i j k r ]: with
 // VECMATH_HAS_FMA every product of t and of the result fused into its sum, tr as vec3's dot.
 template <class T> static void scalar_rotate( const T v[3], const T q[4], T o[3] ) {
   T ti = mul_add( -q[2], v[1], mul_add( q[3], v[0], q[1] * v[2] ) );

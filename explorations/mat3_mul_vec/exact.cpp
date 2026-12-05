@@ -46,7 +46,7 @@ template <class T> static T mul_add( T a, T b, T c ) {
 #endif
 }
 
-// The scalar library formulas (src/vecmath/double/mat3_double.inl), m row-major.
+// The scalar library formulas (src/vecmath/scalar/mat3_double.inl), m row-major.
 template <class T> static void scalar_mv( const T m[9], const T v[3], T o[3] ) {
   for( int i = 0; i < 3; ++i ) {
     o[i] = mul_add( m[i * 3 + 2], v[2], mul_add( m[i * 3], v[0], m[i * 3 + 1] * v[1] ) );

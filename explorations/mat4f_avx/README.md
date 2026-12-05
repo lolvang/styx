@@ -7,7 +7,7 @@ each operation working row by row. clang's scalar code built for AVX-512 was alr
 ## What the library does now
 
 From the avx level, `mat4f` has its own code, `src/vecmath/avx/mat4f_avx.inl`, with AVX as its
-baseline. The level branches are all in its helpers, `src/vecmath/avx/mat4f_avx_detail.inl`: a
+baseline. The level branches are all in its helpers, `src/vecmath/avx/helpers/mat4f_avx_helpers.inl`: a
 matrix in the widest registers the level has (two ymm, two rows each, below v4; one zmm at v4)
 and the operations on it (load, store, element-wise math, broadcasts, transpose, row sums). The
 `mat4f` operations are written once on top of them.

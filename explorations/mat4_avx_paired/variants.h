@@ -11,7 +11,7 @@ struct M {
 };
 
 // ---------------------------------------------------------------------------------------------
-// The cofactor formulas src/vecmath/double/mat4_double.inl used until 2026-12-04, on plain doubles.
+// The cofactor formulas src/vecmath/scalar/mat4_double.inl used until 2026-12-04, on plain doubles.
 
 inline double det_scalar( const double *x ) {
   // clang-format off

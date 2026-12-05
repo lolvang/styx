@@ -182,7 +182,7 @@ static double permanent_abs( const double *m ) {
   return s;
 }
 
-// The scalar library formula (float/mat4_float.inl, double/mat4_double.inl).
+// The scalar library formula (scalar/mat4_float.inl, scalar/mat4_double.inl).
 template <typename T> static T scalar_determinant( const T *mm ) {
   T a = mm[0], e = mm[1], i = mm[2], m = mm[3];
   T b = mm[4], f = mm[5], j = mm[6], n = mm[7];

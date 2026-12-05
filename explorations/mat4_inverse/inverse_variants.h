@@ -1,6 +1,6 @@
 // mat4 inverse variants compared by accuracy.cpp. All take and return row-major 4x4 matrices as
 // arrays of 16 values.
-//  - cofactor_*: the scalar library formula (src/vecmath/float/mat4_float.inl), copied: cofactors
+//  - cofactor_*: the scalar library formula (src/vecmath/scalar/mat4_float.inl), copied: cofactors
 //    from shared 2x2 subfactors, one division.
 //  - block_*: the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD, Explained",
 //    2019). M = [A B; C D] in 2x2 blocks; with # = adjugate and |.| = determinant,

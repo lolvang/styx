@@ -507,13 +507,13 @@ namespace styx {
 #include "sse/vec3f_sse.inl"
 #include "sse/vec4f_sse.inl"
 #else
-#include "float/mat2_float.inl"
-#include "float/mat3_float.inl"
-#include "float/mat4_float.inl"
-#include "float/quat_float.inl"
-#include "float/vec2_float.inl"
-#include "float/vec3_float.inl"
-#include "float/vec4_float.inl"
+#include "scalar/mat2_float.inl"
+#include "scalar/mat3_float.inl"
+#include "scalar/mat4_float.inl"
+#include "scalar/quat_float.inl"
+#include "scalar/vec2_float.inl"
+#include "scalar/vec3_float.inl"
+#include "scalar/vec4_float.inl"
 #endif
 
 // Double types: the avx code (with AVX2 branches from v3) from the avx level; the sse code at v1
@@ -537,13 +537,13 @@ namespace styx {
 #include "sse/vec3_sse.inl"
 #include "sse/vec4_sse.inl"
 #else
-#include "double/mat2_double.inl"
-#include "double/mat3_double.inl"
-#include "double/mat4_double.inl"
-#include "double/quat_double.inl"
-#include "double/vec2_double.inl"
-#include "double/vec3_double.inl"
-#include "double/vec4_double.inl"
+#include "scalar/mat2_double.inl"
+#include "scalar/mat3_double.inl"
+#include "scalar/mat4_double.inl"
+#include "scalar/quat_double.inl"
+#include "scalar/vec2_double.inl"
+#include "scalar/vec3_double.inl"
+#include "scalar/vec4_double.inl"
 #endif
 #endif
 

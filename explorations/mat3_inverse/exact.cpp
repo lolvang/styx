@@ -46,7 +46,7 @@ template <class T> static T mul_add( T a, T b, T c ) {
 #endif
 }
 
-// The scalar library formula (src/vecmath/double/mat3_double.inl), m row-major: with columns x0,
+// The scalar library formula (src/vecmath/scalar/mat3_double.inl), m row-major: with columns x0,
 // x1, x2, rows of the inverse are cross( x1, x2 ), cross( x2, x0 ), cross( x0, x1 ) over
 // det = dot( x0, cross( x1, x2 ) ), fused as the library's cross and dot.
 template <class T> static void scalar_inverse( const T m[9], T o[9] ) {

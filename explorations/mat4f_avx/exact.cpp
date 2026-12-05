@@ -6,7 +6,7 @@
 // scalar formula in on an FMA CPU. Without it it adds the four products unfused,
 // ( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3. m * v and v * m are summed the same way, and
 // the determinant and inverse fuse each a b - c d and a b + c d on its first product with FMA
-// (src/vecmath/float/mat4_float.inl). The other operations follow the scalar formulas on every
+// (src/vecmath/scalar/mat4_float.inl). The other operations follow the scalar formulas on every
 // level: element-wise +, -, * and / (as a product with 1 / s), negation (0 - x on the SIMD levels,
 // -x in the scalar code), the transpose, == and !=, the constructors and identity(). Every element
 // must have the bits of its formula (any NaN counts as equal to any NaN).
@@ -53,7 +53,7 @@ static const bool fused = true;
 static const bool fused = false;
 #endif
 
-// The scalar library formula (src/vecmath/float/mat4_float.inl), unfused; a and b row-major.
+// The scalar library formula (src/vecmath/scalar/mat4_float.inl), unfused; a and b row-major.
 static float plain( const float *a, const float *b, int i, int j ) {
   return a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] +
          a[i * 4 + 3] * b[12 + j];
@@ -114,7 +114,7 @@ static float sum4(
 }
 
 // The scalar determinant: Laplace expansion along rows 0 and 1
-// (src/vecmath/float/mat4_float.inl).
+// (src/vecmath/scalar/mat4_float.inl).
 static float det_formula( const float *M ) {
   float m00 = M[0], m01 = M[1], m02 = M[2], m03 = M[3], m10 = M[4], m11 = M[5], m12 = M[6];
   float m13 = M[7], m20 = M[8], m21 = M[9], m22 = M[10], m23 = M[11], m30 = M[12], m31 = M[13];
@@ -128,7 +128,7 @@ static float det_formula( const float *M ) {
   float s0 = mul_sub( a01, b23, a02 * b13 ), s1 = mul_sub( a12, -b30, a13 * b02 );
   return mul_add( a23, b01, s0 ) + mul_add( a30, -b12, s1 );
 }
-// The scalar inverse: the 2x2 block method (src/vecmath/float/mat4_float.inl).
+// The scalar inverse: the 2x2 block method (src/vecmath/scalar/mat4_float.inl).
 static void inverse_formula( const float *M, float *r ) {
   float a0 = M[0], a1 = M[1], b0 = M[2], b1 = M[3], a2 = M[4], a3 = M[5], b2 = M[6], b3 = M[7];
   float c0 = M[8], c1 = M[9], d0 = M[10], d1 = M[11], c2 = M[12], c3 = M[13], d2 = M[14];

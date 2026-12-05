@@ -241,10 +241,12 @@ src/
   vecmath/          vector, quaternion and matrix types
     vecmath.h       shared definitions, helpers and the CPU level selection
     *.h             type declarations
-    float/ sse/     float-type implementations: scalar, SSE2 with SSE4 branches; sse/ also
-                    holds the double types at v1 and v2 (vec4_sse.inl next to vec4f_sse.inl)
-    double/ avx/    double-type implementations: scalar, AVX with AVX2 branches; avx/ also
-                    holds mat4f from the avx level (AVX2 and AVX-512 branches)
+    scalar/         the scalar code for both precisions (vec4_float.inl, vec4_double.inl)
+    sse/            float types from v1: SSE2 with SSE4 branches; also the double types at
+                    v1 and v2 (vec4_sse.inl next to vec4f_sse.inl)
+    avx/            double types from the avx level: AVX with AVX2 branches; also mat4f from
+                    the avx level (AVX2 and AVX-512 branches)
+    avx/helpers/    internal helpers of the avx files (mat4f_avx_helpers.inl)
     conversions.inl conversions from the float storage, shared by all paths
     sincos.inl      sin_cos (trigonometry), shared by all paths
   geometric/        geometric functions

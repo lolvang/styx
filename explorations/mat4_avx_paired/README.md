@@ -66,8 +66,8 @@ So both directions cost about the same at avx and up. The deciding cost is at v1
 
 ## Results: the block formulas on scalar and SSE2
 
-The scalar code now uses the block formulas (`src/vecmath/double/mat4_double.inl`,
-`src/vecmath/float/mat4_float.inl`). The SSE2 code (`src/vecmath/sse/mat4_sse.inl`) follows them.
+The scalar code now uses the block formulas (`src/vecmath/scalar/mat4_double.inl`,
+`src/vecmath/scalar/mat4_float.inl`). The SSE2 code (`src/vecmath/sse/mat4_sse.inl`) follows them.
 
 **Zero signs.** The Laplace expansion's minors a03 and b03 must be written as -a30 and -b30, as the
 avx code does. Writing a03 = m00 m13 - m03 m10 directly gives +0 where the avx code gives -0, since

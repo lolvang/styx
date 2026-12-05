@@ -2310,7 +2310,7 @@ namespace styx {
 #if defined( VECMATH_HAS_AVX )
 
 // mat4f from the avx level up. AVX is the baseline here; AVX2 (with FMA) and AVX-512 change only
-// the helpers in avx/mat4f_avx_detail.inl, never the operations.
+// the helpers in avx/helpers/mat4f_avx_helpers.inl, never the operations.
 //
 // Every operation reads and writes a matrix whole, in the widest registers the level has: two ymm
 // (two rows each) below v4, one zmm at v4. A load takes its data straight from a pending store
