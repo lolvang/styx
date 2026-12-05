@@ -305,10 +305,14 @@ namespace styx {
 #include "vec4.h"
 #include "vec4f.h"
 
-// Float types: the sse code (with SSE4 branches from v2) from v1, else the scalar code. mat4f has
-// avx code (with AVX2 and AVX-512 branches) from the avx level.
+// Float types: the sse code (with SSE4 branches from v2) from v1, else the scalar code. mat2f and
+// mat4f have avx code (with AVX2 and AVX-512 branches) from the avx level.
 #if defined( VECMATH_HAS_SSE2 )
+#if defined( VECMATH_HAS_AVX )
+#include "avx/mat2f_avx.inl"
+#else
 #include "sse/mat2f_sse.inl"
+#endif
 #include "sse/mat3f_sse.inl"
 #if defined( VECMATH_HAS_AVX )
 #include "avx/mat4f_avx.inl"
