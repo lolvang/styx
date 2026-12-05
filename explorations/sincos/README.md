@@ -46,3 +46,7 @@ explorations\sincos\build_msvc.bat
 
 That is why styx defaults to the shared double algorithm (quality) on every compiler, and
 `VECMATH_FAST_TRIG` switches to SVML on MSVC or the float polynomial on clang.
+
+Since 2026-12-05 styx also fuses the polynomials at the levels with FMA (`VECMATH_HAS_FMA`): the
+variant "FMA red. + poly" (`sincos_pd_fma_fpoly`) has the same accuracy and is about 15% faster
+(`explorations/fma`, sin_cos).

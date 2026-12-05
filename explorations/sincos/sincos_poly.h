@@ -139,7 +139,20 @@ namespace poly {
     jj        = _mm_shuffle_epi32( j, _MM_SHUFFLE( 1, 1, 0, 0 ) );
     return _mm_cvtepi32_pd( j );
   }
-  inline void finish_pd( __m128d r, __m128i jj, __m128d sign_sin, __m128d &s, __m128d &c ) {
+  // a * b + c: one fused multiply-add when fused (needs FMA), else a multiply and an add
+  inline __m128d horner_pd( __m128d a, __m128d b, __m128d c, bool fused ) {
+#if defined( POLY_HAVE_FMA )
+    if( fused ) {
+      return _mm_fmadd_pd( a, b, c );
+    }
+#endif
+    (void)fused;
+    return _mm_add_pd( _mm_mul_pd( a, b ), c );
+  }
+  // fused: every Horner step and the last ys r + r fused (styx sin_cos with VECMATH_HAS_FMA)
+  inline void finish_pd(
+    __m128d r, __m128i jj, __m128d sign_sin, __m128d &s, __m128d &c, bool fused = false
+  ) {
     __m128d swap_sin =
       _mm_castsi128_pd( _mm_slli_epi64( _mm_and_si128( jj, _mm_set1_epi32( 4 ) ), 61 ) );
     __m128d poly_mask = _mm_castsi128_pd(
@@ -152,20 +165,20 @@ namespace poly {
 
     __m128d z  = _mm_mul_pd( r, r );
     __m128d yc = _mm_set1_pd( C0 );
-    yc         = _mm_add_pd( _mm_mul_pd( yc, z ), _mm_set1_pd( C1 ) );
-    yc         = _mm_add_pd( _mm_mul_pd( yc, z ), _mm_set1_pd( C2 ) );
-    yc         = _mm_add_pd( _mm_mul_pd( yc, z ), _mm_set1_pd( C3 ) );
-    yc         = _mm_add_pd( _mm_mul_pd( yc, z ), _mm_set1_pd( C4 ) );
-    yc         = _mm_add_pd( _mm_mul_pd( yc, z ), _mm_set1_pd( C5 ) );
+    yc         = horner_pd( yc, z, _mm_set1_pd( C1 ), fused );
+    yc         = horner_pd( yc, z, _mm_set1_pd( C2 ), fused );
+    yc         = horner_pd( yc, z, _mm_set1_pd( C3 ), fused );
+    yc         = horner_pd( yc, z, _mm_set1_pd( C4 ), fused );
+    yc         = horner_pd( yc, z, _mm_set1_pd( C5 ), fused );
     yc         = _mm_mul_pd( _mm_mul_pd( yc, z ), z );
     yc = _mm_add_pd( _mm_sub_pd( yc, _mm_mul_pd( z, _mm_set1_pd( 0.5 ) ) ), _mm_set1_pd( 1.0 ) );
     __m128d ys = _mm_set1_pd( S0 );
-    ys         = _mm_add_pd( _mm_mul_pd( ys, z ), _mm_set1_pd( S1 ) );
-    ys         = _mm_add_pd( _mm_mul_pd( ys, z ), _mm_set1_pd( S2 ) );
-    ys         = _mm_add_pd( _mm_mul_pd( ys, z ), _mm_set1_pd( S3 ) );
-    ys         = _mm_add_pd( _mm_mul_pd( ys, z ), _mm_set1_pd( S4 ) );
-    ys         = _mm_add_pd( _mm_mul_pd( ys, z ), _mm_set1_pd( S5 ) );
-    ys         = _mm_add_pd( _mm_mul_pd( _mm_mul_pd( ys, z ), r ), r );
+    ys         = horner_pd( ys, z, _mm_set1_pd( S1 ), fused );
+    ys         = horner_pd( ys, z, _mm_set1_pd( S2 ), fused );
+    ys         = horner_pd( ys, z, _mm_set1_pd( S3 ), fused );
+    ys         = horner_pd( ys, z, _mm_set1_pd( S4 ), fused );
+    ys         = horner_pd( ys, z, _mm_set1_pd( S5 ), fused );
+    ys         = horner_pd( _mm_mul_pd( ys, z ), r, r, fused );
 
     s = _mm_xor_pd(
       _mm_or_pd( _mm_and_pd( poly_mask, ys ), _mm_andnot_pd( poly_mask, yc ) ), sign_sin
@@ -212,6 +225,18 @@ namespace poly {
     x         = _mm_fnmadd_pd( y, _mm_set1_pd( PIO4_B ), x );
     x         = _mm_fnmadd_pd( y, _mm_set1_pd( PIO4_C ), x );
     finish_pd( x, jj, sign_sin, s, c );
+  }
+
+  // option 2 with the polynomials fused too (styx sin_cos with VECMATH_HAS_FMA)
+  inline void sincos_pd_fma_fpoly( __m128d x, __m128d &s, __m128d &c ) {
+    __m128d sign_sin = _mm_and_pd( x, _mm_set1_pd( -0.0 ) );
+    x                = _mm_andnot_pd( _mm_set1_pd( -0.0 ), x );
+    __m128i jj;
+    __m128d y = octants_pd( x, jj );
+    x         = _mm_fnmadd_pd( y, _mm_set1_pd( PIO4_A ), x );
+    x         = _mm_fnmadd_pd( y, _mm_set1_pd( PIO4_B ), x );
+    x         = _mm_fnmadd_pd( y, _mm_set1_pd( PIO4_C ), x );
+    finish_pd( x, jj, sign_sin, s, c, true );
   }
 #endif
 
@@ -407,6 +432,9 @@ namespace poly {
   inline void sincos_pd_fma_checked( __m128d x, __m128d &s, __m128d &c ) {
     checked_pd<sincos_pd_fma>( x, s, c, 1e9 );
   }
+  inline void sincos_pd_fma_fpoly_checked( __m128d x, __m128d &s, __m128d &c ) {
+    checked_pd<sincos_pd_fma_fpoly>( x, s, c, 1e9 );
+  }
 #endif
 #if defined( __AVX2__ )
   inline void sincos_pd4_checked( __m256d x, __m256d &s, __m256d &c ) {
@@ -426,6 +454,9 @@ namespace poly {
 #if defined( POLY_HAVE_FMA )
   inline void sincos_ps_via_fma2( __m128 x, __m128 &s, __m128 &c ) {
     sincos_ps_via_pd2<sincos_pd_fma_checked>( x, s, c );
+  }
+  inline void sincos_ps_via_fma_fpoly2( __m128 x, __m128 &s, __m128 &c ) {
+    sincos_ps_via_pd2<sincos_pd_fma_fpoly_checked>( x, s, c );
   }
 #endif
 #if defined( __AVX2__ )

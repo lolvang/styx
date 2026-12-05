@@ -190,6 +190,11 @@ static inline SCd d_fma2_same( const double *a ) {
   poly::sincos_pd_fma_checked( _mm_set1_pd( a[0] ), s, c );
   return { _mm256_set_m128d( s, s ), _mm256_set_m128d( c, c ) };
 }
+static inline SCd d_fma2p_same( const double *a ) {
+  __m128d s, c;
+  poly::sincos_pd_fma_fpoly_checked( _mm_set1_pd( a[0] ), s, c );
+  return { _mm256_set_m128d( s, s ), _mm256_set_m128d( c, c ) };
+}
 static inline SCd d_fma2_dist( const double *a ) {
   __m128d s0, c0, s1, c1;
   poly::sincos_pd_fma_checked( _mm_loadu_pd( a ), s0, c0 );
@@ -409,6 +414,7 @@ int main() {
   row( "double poly SSE2 Cephes, same       ", bench( d_ceph2_same, ind, false ) );
   row( "double poly SSE2 split (2b), same   ", bench( d_split2_same, ind, false ) );
   row( "double poly SSE2 FMA (2), same      ", bench( d_fma2_same, ind, false ) );
+  row( "double poly SSE2 FMA+poly, same     ", bench( d_fma2p_same, ind, false ) );
   row( "double poly AVX2 Cephes, same       ", bench( d_ceph4_same, ind, false ) );
   row( "double poly AVX2 split (2b), same   ", bench( d_split4_same, ind, false ) );
   row( "double poly AVX2 FMA (2), same      ", bench( d_fma4_same, ind, false ) );

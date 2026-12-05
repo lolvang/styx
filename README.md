@@ -73,12 +73,11 @@ scalar code's formulas, in the same order, so every level gives the same bits. T
 FMA: levels with fused multiply-add (`V3`, `V4`, and `VECMATH_SCALAR` when the compiler targets a
 CPU with FMA) fuse some multiply-adds, rounding once instead of twice, so they give one set of
 bits and the levels without it (`V1`, `V2`, `AVX`, and `VECMATH_SCALAR` otherwise) another. Each
-set is meant to be the same on clang and MSVC, with styx fusing exactly where its formulas say
-so. That is work in progress: so far the vectors' and quaternions' `dot`, `len_sqr`, `len`,
-`norm` and `cross`, the quaternions' `a * b`, `*=` and `rotate`, mat2's and mat3's `a * b`, `*=`,
-`m * v`, `v * m`, `determinant` and `inverse`, and mat4f's and mat4's `a * b`, `*=`, `m * v`,
-`v * m`, `determinant` and `inverse` fuse on purpose; in the other operations clang may still fuse on its
-own at the levels with FMA (MSVC never does).
+set is the same on clang and MSVC, whatever CPU the build targets (a `V1` build for an FMA CPU
+gives the `V1` bits): styx fuses exactly where its formulas say so (`dot`, `cross`, the matrix
+products, determinants and inverses, `sin_cos`' polynomials, ...) and turns clang's own fusion
+off inside the library. Your code after the header is compiled as before.
+[explorations/fma](explorations/fma/README.md) lists every fused form, its accuracy and speed.
 
 Three defines trade some of the reproducibility for speed. Each is on when defined empty or
 non-zero and off when defined as 0.
@@ -131,7 +130,9 @@ together with a polynomial. By default they favour quality; `VECMATH_FAST_TRIG` 
 | double | within 1 ulp near the zeros of sin/cos, 1-2 ulp from the C library elsewhere | MSVC: Intel SVML, up to ~4 ulp; clang/gcc: same as the default |
 | float | computed in double and rounded: correctly rounded | MSVC: SVML; clang/gcc: float polynomial; up to 2 ulp |
 
-The default only uses SSE2, so it works on every path. Angles beyond ±1e9 (and inf/NaN) are passed
+The default only uses SSE2 (and FMA at the levels with FMA, where it fuses the range reduction
+and the polynomials; double results follow the two FMA families above, float is correctly rounded
+in both), so it works on every path. Angles beyond ±1e9 (and inf/NaN) are passed
 to `std::sin` / `std::cos`. The speed difference is a few nanoseconds per call (e.g. float: about
 6 ns vs 5 ns with clang), so the default suits most geometry and game code.
 

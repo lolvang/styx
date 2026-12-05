@@ -96,6 +96,7 @@ int main() {
     { "via double, 2b, 2xSSE2", poly::sincos_ps_via_split2 },
 #if defined( POLY_HAVE_FMA )
     { "via double, FMA, 2xSSE2", poly::sincos_ps_via_fma2 },
+    { "via double, FMA + poly, 2xSSE2", poly::sincos_ps_via_fma_fpoly2 },
 #endif
 #if defined( __AVX2__ )
     { "via double, 2b, AVX2", poly::sincos_ps_via_split4 },
@@ -148,6 +149,7 @@ int main() {
     { "poly SSE2, exact split (2b)", poly::sincos_pd_split_checked },
 #if defined( POLY_HAVE_FMA )
     { "poly SSE2, FMA reduction", poly::sincos_pd_fma_checked },
+    { "poly SSE2, FMA red. + poly", poly::sincos_pd_fma_fpoly_checked },
 #endif
 #if defined( __AVX2__ )
     { "poly AVX2, Cephes reduction", as2<poly::sincos_pd4_checked> },

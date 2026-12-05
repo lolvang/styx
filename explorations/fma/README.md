@@ -9,8 +9,9 @@ level without it the other, on clang and MSVC alike.
 
 For each operation the fused form is picked for the SIMD layout: it must not be less accurate
 than the plain one, and without FMA it must be the order the other levels already use. This
-folder keeps the accuracy measurements and speeds behind each choice. Operations are added step
-by step (the order is in the library's README, "Speed or exact results").
+folder keeps the accuracy measurements and speeds behind each choice, in the order the operations
+were converted (2026-12-04 to 2026-12-05). Inside the library clang's own contraction is off on
+targets with FMA (`#pragma clang fp contract( off )` in `vecmath.h`), so only these forms fuse.
 
 ## Vectors and quaternions (2026-12-04)
 
@@ -369,6 +370,39 @@ Legend: ns per call, double single mode of `benchmarks/simd_paths`, the fastest 
 lower is better. HEAD is the code before this change (commit a5081f7). The levels without FMA
 (v1, v2, avx) and the other mat4 operations stay within 0.06 ns, except MSVC avx `inverse`
 (6.09 → 6.25), whose code did not change.
+
+## sin_cos, contraction and the rest (2026-12-05)
+
+- **`sin_cos` picked its reduction by the target, not the level**: `__FMA__` (MSVC `__AVX2__`),
+  so a v1, v2 or avx build for a CPU with FMA used the FMA reduction and gave the FMA family's
+  double bits. It now keys on `VECMATH_HAS_FMA`. A hash of 2 000 000 results per build gives two
+  values for double, one for v1, v2, avx (for x86-64 and for x86-64-v3 CPUs) and scalar without
+  FMA, one for v3, v4 and scalar with FMA, the same on clang and MSVC; float (computed in double
+  and rounded) gives one value everywhere.
+- **`sin_cos` fuses its polynomials** with `VECMATH_HAS_FMA`: every Horner step
+  `fmadd( y, z, c )` and the last `ys z x + x`. Same accuracy, faster:
+
+| Variant | max / mean ulp, sin | max / mean ulp, cos | ns per call (throughput) | ns per call (latency) |
+|---|---|---|---|---|
+| FMA reduction, plain polynomial | 1-2 / 0.113-0.163 | 1-2 / 0.163-0.165 | 5.16 | 22.92 |
+| FMA reduction, fused polynomial (styx) | **1 / 0.116-0.164** | **1 / 0.163-0.165** | **4.30** | **21.13** |
+
+Legend: double error against the C library over 5 angle ranges (|x| < pi to 1e9), the range of
+the per-range values; ns per call of 4 sin + 4 cos lanes, SSE2 with FMA, clang at x86-64-v3, the
+fastest of two runs of `zig build sincos-bench`; lower is better. Float through double stays
+correctly rounded (0 ulp) with both. `explorations/sincos` has the variant
+(`sincos_pd_fma_fpoly`).
+
+- **The contraction pragma**: `vecmath.h` turns clang's contraction off for the library on
+  targets with FMA (`float_control( push )` ... `pop`, so user code is unaffected). Without FMA
+  the pragma would only change clang's vectorising (mat3f `a * b` at v1: 2.3 → 3.5 ns), and there
+  is nothing to fuse. With every operation fused explicitly it costs nothing: the bench at v1-v4
+  is within noise of the previous step. A check of the test suite's IR (clang, x86-64-v3 CPU, v1,
+  v3 and scalar) finds no `fmuladd` left in any library function.
+- **`util`'s `Rng::frand( lower, upper )`** was the last implicit fusion (`frand() * range +
+  lower`, outside `vecmath.h`): the product is now its own statement, plain on every compiler.
+- **`geometric`** (`barycentric`, `line_triangle_test`, `maxsupport`) has no multiply-add of its
+  own: it fuses through `dot` and `cross`.
 
 ## Running
 

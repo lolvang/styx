@@ -29,12 +29,14 @@ namespace styx {
     }
 
     fp32 Rng32::frand( fp32 lower, fp32 upper ) {
-      fp32 range = upper - lower;
-      return frand() * range + lower;
+      fp32 range  = upper - lower;
+      fp32 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
     }
     fp64 Rng32::drand( fp64 lower, fp64 upper ) {
-      fp64 range = upper - lower;
-      return frand() * range + lower;
+      fp64 range  = upper - lower;
+      fp64 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
     }
 
     Rng64::Rng64( uint64 seed ) { state = seed; }
@@ -52,13 +54,15 @@ namespace styx {
     }
 
     fp32 Rng64::frand( fp32 lower, fp32 upper ) {
-      fp32 range = upper - lower;
-      return frand() * range + lower;
+      fp32 range  = upper - lower;
+      fp32 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
     }
 
     fp64 Rng64::drand( fp64 lower, fp64 upper ) {
-      fp64 range = upper - lower;
-      return drand() * range + lower;
+      fp64 range  = upper - lower;
+      fp64 scaled = drand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
     }
 
   } // namespace xor_shift

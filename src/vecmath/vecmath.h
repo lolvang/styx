@@ -4,6 +4,16 @@
 #include <immintrin.h>
 #include <utility>
 
+// No implicit fusion inside vecmath: only fmadd, fmsub, fnmadd and the FMA intrinsics fuse, so a
+// level's results don't depend on what the compiler contracts. clang contracts a * b + c within a
+// statement by default; on targets with FMA that is turned off here and restored at the end of
+// this file, so user code is unaffected. On targets without FMA there is nothing to contract, and
+// the pragma would only change clang's vectorising (slower). MSVC never contracts at -fp:precise.
+#if defined( __clang__ ) && defined( __FMA__ )
+#pragma float_control( push )
+#pragma clang fp contract( off )
+#define VECMATH_CONTRACT_OFF
+#endif
 
 // define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )
@@ -539,3 +549,8 @@ namespace styx {
 #endif
 
 #include "conversions.inl"
+
+#if defined( VECMATH_CONTRACT_OFF )
+#pragma float_control( pop )
+#undef VECMATH_CONTRACT_OFF
+#endif
