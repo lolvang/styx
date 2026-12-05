@@ -162,3 +162,13 @@ aligned `new`. The bench, single mode, ns, before → after:
 | transpose | 0.41 → 0.41 | 0.30 → 0.18 | 0.56 → 0.56 | 0.29 → 0.18 |
 
 The other operations and levels are unchanged within the noise.
+
+## FMA (2026-12-05)
+
+`m * v`, `v * m`, `determinant` and `inverse` fuse too at the levels with FMA (v3, v4, and the
+scalar level on an FMA target), and `exact.cpp` checks them against the fused formulas there:
+`m * v` and `v * m` as `a * b`'s chain, `fma( x3, y3, fma( x2, y2, fma( x0, y0, x1 y1 ) ) )`; the
+determinant and inverse fuse every `a b - c d` and `a b + c d` on its first product. `m * v`
+transposes m and multiply-adds its columns (an FMA needs the factors in the transposed layout,
+the plain version transposes the products). 0 differing elements at every level, clang and MSVC;
+speed and accuracy in `explorations/fma`.

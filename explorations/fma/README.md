@@ -260,6 +260,80 @@ over the levels named); lower is better. HEAD is the code before this change (co
 The other mat2 and mat3 rows (`determinant`, the double `inverse`, mat3f `m * v`, `v * m`) and
 the double sse code at v1 and v2 stay within 0.04 ns.
 
+## mat4f (2026-12-05)
+
+| Operation | Fused form | Without FMA |
+|---|---|---|
+| `m * v`, `v * m` (each element) | `fmadd( x3, y3, fmadd( x2, y2, fmadd( x0, y0, x1 y1 ) ) )`, as `a * b` | `( ( x0 y0 + x1 y1 ) + x2 y2 ) + x3 y3` |
+| `determinant`: the 2x2 minors | `fmsub( m0i, m1j, m0j m1i )` | `m0i m1j - m0j m1i` |
+| `determinant`: the sum | `fmadd( a23, b01, fmsub( a01, b23, a02 b13 ) ) + fmadd( a03, b12, fmsub( a12, b03, a13 b02 ) )` | `( ( a01 b23 - a02 b13 ) + a23 b01 ) + ( ( a12 b03 - a13 b02 ) + a03 b12 )` |
+| `inverse` | every `a b - c d` and `a b + c d` of the block method fused on its first product, each block element `fmsub( \|D\|, a0, .. )` | the same unfused |
+
+x and y are a row of the left factor and a column of the right one; aij and bij are the minors of
+rows 0, 1 and 2, 3. mat4 (double) follows in the next step.
+
+- **The determinant fuses its last two products too** (`+ s2 s3` in the table below): more
+  accurate than fusing only the minors and s0, s1, and no slower (two `movehl` instead of a mask
+  and a `movehl`).
+- **The inverse's lanes fuse in their own order**: `B (D#C)` gives `b1 dc3 + b0 dc1` in lane 1,
+  so the scalar code fuses `b1 dc3` there (`x1 = fmsub( |D|, a1, fmadd( b1, dc3, b0 dc1 ) )`).
+  Its |M| is `fmsub( a0, x3, a1 x2 ) + fmsub( b0, z3, b1 z2 )`: one more shuffle to put lanes 0
+  and 2 of the fused pair sums together.
+- **`m * v` transposes m instead of the products** (an FMA needs its factors in the transposed
+  layout): at v3 with the same 8 shuffles that transposed the products, straight into 128-bit
+  columns (the 256-bit `m4_transpose` plus row extracts was slower: clang 0.94, MSVC 1.15 ns), at
+  v4 with one `permutexvar`. The elements of v are broadcast from memory (MSVC 0.83 ns with
+  shuffles).
+- **`v * m` is slower with clang at v3 and v4** (0.54 → 0.73 ns): clang turns the broadcasts into
+  loads, 8 loads per call with m's rows, where the plain code took 3 (one wide product of all
+  rows, then the row sums). Computing it from the whole-matrix registers didn't help: clang made
+  the same code. MSVC is faster (0.53 → 0.46). The bench takes a new matrix per call; with m in
+  registers the row loads go.
+
+### Accuracy
+
+| Type | Set | plain | minors, s0 s1 | + s2 s3 (styx) |
+|---|---|---|---|---|
+| float | random | 0.283 / 14.3 | 0.248 / 8.98 | **0.240 / 8.98** |
+| double | random | 0.284 / 15.9 | 0.249 / 9.62 | **0.240 / 9.62** |
+| float | nearly singular | 0.264 / 15.3 | 0.220 / 9.52 | **0.213 / 9.39** |
+| double | nearly singular | 0.264 / 31.8 | 0.221 / 15.3 | **0.213 / 15.3** |
+
+Legend: determinant error in units of eps (2^-23 float, 2^-52 double) times the sum of the six
+minor products' magnitudes, mean / max over 1 000 000 matrices per line; lower is better. Bold:
+the form styx uses. Elements in [-1, 1]; "nearly singular" has row 3 = rows 0 + 1 + 2 plus noise
+of 1e-3. The reference is the minors and their products in double-double. The double rows are for
+the next step (mat4).
+
+| Set | plain | fused (styx) |
+|---|---|---|
+| well conditioned | 0.168 / 3.55 | **0.136 / 2.64** |
+| elements in [-1, 1] | 1.52 / 139 055 | **1.35 / 137 132** |
+
+Legend: mat4f inverse, error of each element in units of eps (2^-23) times the largest element
+of the inverse, mean / max over 500 000 matrices; lower is better. The reference is Gauss-Jordan
+elimination in double. "Well conditioned" adds 4 to the diagonal; the random set has some nearly
+singular matrices, which give the large maxima for both forms.
+
+The sums of `m * v` and `v * m` are the 4-element chain of `dot` above.
+
+### Speed
+
+| Operation | level | clang HEAD → styx | MSVC HEAD → styx |
+|---|---|---|---|
+| `m * v` | v3 | 0.72 → 0.71 | 0.72 → 0.71 |
+| `m * v` | v4 | 0.63 → 0.58 | 0.67 → 0.64 |
+| `v * m` | v3 | 0.54 → 0.73 | 0.53 → 0.46 |
+| `v * m` | v4 | 0.56 → 0.73 | 0.57 → 0.47 |
+| `determinant` | v3 | 1.51 → 1.23 | 1.62 → 1.38 |
+| `determinant` | v4 | 1.51 → 1.46 | 1.73 → 1.52 |
+| `inverse` | v3 | 4.42 → 4.12 | 4.89 → 4.62 |
+| `inverse` | v4 | 4.98 → 5.02 | 5.24 → 4.94 |
+
+Legend: ns per call, single mode of `benchmarks/simd_paths`, the fastest of two runs; lower is
+better. HEAD is the code before this change (commit 68c9f7c). The levels without FMA (v1, v2,
+avx) and the other mat4f operations stay within 0.06 ns.
+
 ## Running
 
 ```sh
@@ -272,7 +346,7 @@ explorations\fma\build_msvc.bat
 
 The bit-for-bit checks are in the tests (`test/vecmath/vec_reference_test.h` for the vectors and
 quaternions, the quaternion product and `rotate` included, `test/vecmath/mat_reference_test.h`
-for mat2 and mat3, `test/vecmath/mat4_reference_test.h` for mat4f `a * b`) and in the explorations
+for mat2 and mat3, `test/vecmath/mat4_reference_test.h` for mat4f) and in the explorations
 that check an operation at every level (`double_sse`, `avx_vec3_dot`, `avx_vec4_dot`,
 `quat_rotate`, `mat2_mul_vec`, `mat3_mul_vec`, `mat3_inverse`, `mat4f_avx`), whose references
 fuse with `VECMATH_HAS_FMA`.

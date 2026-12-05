@@ -69,3 +69,10 @@ inlining them.)
 
 Later (2026-12-04) the scalar code and the SSE2 code at v1 and v2 switched to the Laplace
 expansion too, so every level gives the same bits (`explorations/mat4_avx_paired`).
+
+## FMA (2026-12-05)
+
+The numbers above are without FMA. At the levels with FMA (v3, v4, and the scalar level on an FMA
+target) the mat4f determinant now fuses every minor, `fmsub( m0i, m1j, m0j m1i )`, and its two
+halves, `fmadd( a23, b01, fmsub( a01, b23, a02 b13 ) )` and the same for the second; the mean
+error drops by about 15% (`explorations/fma`). The double one (mat4) follows in a later step.

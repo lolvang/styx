@@ -271,6 +271,8 @@ namespace styx {
 #if defined( VECMATH_HAS_FMA )
     return _mm_fmadd_sd( a, b, _mm_unpackhi_pd( p, p ) ); // [ a0 b0 + p1 .. ]
 #else
+    (void)a; // the factors are only needed for the FMA
+    (void)b;
     return _mm_add_sd( p, _mm_unpackhi_pd( p, p ) ); // [ p0 + p1 .. ]
 #endif
   }

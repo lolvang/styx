@@ -4,11 +4,12 @@
 // With FMA (levels v3 and v4, and the scalar level on an FMA target) a * b fuses its sums:
 // r = fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 * b1 ) ) ) per element, the order clang fuses the
 // scalar formula in on an FMA CPU. Without it it adds the four products unfused,
-// ( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3. The other
-// operations follow the scalar formulas on every level: element-wise +, -, * and / (as a product
-// with 1 / s), negation (0 - x on the SIMD levels, -x in the scalar code), the transpose, m * v and
-// v * m summed in the scalar order, determinant, inverse, == and !=, the constructors and
-// identity(). Every element must have the bits of its formula (any NaN counts as equal to any NaN).
+// ( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3. m * v and v * m are summed the same way, and
+// the determinant and inverse fuse each a b - c d and a b + c d on its first product with FMA
+// (src/vecmath/float/mat4_float.inl). The other operations follow the scalar formulas on every
+// level: element-wise +, -, * and / (as a product with 1 / s), negation (0 - x on the SIMD levels,
+// -x in the scalar code), the transpose, == and !=, the constructors and identity(). Every element
+// must have the bits of its formula (any NaN counts as equal to any NaN).
 //
 // Accuracy of a * b: both formulas against the product in double (each product of two floats is
 // exact in double, and the sums' rounding is far below a float ulp). The error is counted in ulps
@@ -97,38 +98,64 @@ static double ulps( float r, double e, double s ) {
   return std::fabs( r - e ) / ulp;
 }
 
+// a * b + c and a * b - c as the library's fmadd and fmsub: fused with VECMATH_HAS_FMA.
+static float mul_add( float a, float b, float c ) {
+  return fused ? std::fma( a, b, c ) : a * b + c;
+}
+static float mul_sub( float a, float b, float c ) {
+  return fused ? std::fma( a, b, -c ) : a * b - c;
+}
+
+// The scalar m * v and v * m: fma( x3, y3, fma( x2, y2, fma( x0, y0, x1 y1 ) ) ).
+static float sum4(
+  float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3
+) {
+  return mul_add( x3, y3, mul_add( x2, y2, mul_add( x0, y0, x1 * y1 ) ) );
+}
+
 // The scalar determinant: Laplace expansion along rows 0 and 1
 // (src/vecmath/float/mat4_float.inl).
 static float det_formula( const float *M ) {
   float m00 = M[0], m01 = M[1], m02 = M[2], m03 = M[3], m10 = M[4], m11 = M[5], m12 = M[6];
   float m13 = M[7], m20 = M[8], m21 = M[9], m22 = M[10], m23 = M[11], m30 = M[12], m31 = M[13];
   float m32 = M[14], m33 = M[15];
-  float a01 = m00 * m11 - m01 * m10, a12 = m01 * m12 - m02 * m11, a23 = m02 * m13 - m03 * m12;
-  float a30 = m03 * m10 - m00 * m13, a02 = m00 * m12 - m02 * m10, a13 = m01 * m13 - m03 * m11;
-  float b01 = m20 * m31 - m21 * m30, b12 = m21 * m32 - m22 * m31, b23 = m22 * m33 - m23 * m32;
-  float b30 = m23 * m30 - m20 * m33, b02 = m20 * m32 - m22 * m30, b13 = m21 * m33 - m23 * m31;
-  float s0 = a01 * b23 - a02 * b13, s1 = a12 * -b30 - a13 * b02, s2 = a23 * b01, s3 = a30 * -b12;
-  return ( s0 + s2 ) + ( s1 + s3 );
+  float a01 = mul_sub( m00, m11, m01 * m10 ), a12 = mul_sub( m01, m12, m02 * m11 );
+  float a23 = mul_sub( m02, m13, m03 * m12 ), a30 = mul_sub( m03, m10, m00 * m13 );
+  float a02 = mul_sub( m00, m12, m02 * m10 ), a13 = mul_sub( m01, m13, m03 * m11 );
+  float b01 = mul_sub( m20, m31, m21 * m30 ), b12 = mul_sub( m21, m32, m22 * m31 );
+  float b23 = mul_sub( m22, m33, m23 * m32 ), b30 = mul_sub( m23, m30, m20 * m33 );
+  float b02 = mul_sub( m20, m32, m22 * m30 ), b13 = mul_sub( m21, m33, m23 * m31 );
+  float s0 = mul_sub( a01, b23, a02 * b13 ), s1 = mul_sub( a12, -b30, a13 * b02 );
+  return mul_add( a23, b01, s0 ) + mul_add( a30, -b12, s1 );
 }
 // The scalar inverse: the 2x2 block method (src/vecmath/float/mat4_float.inl).
 static void inverse_formula( const float *M, float *r ) {
   float a0 = M[0], a1 = M[1], b0 = M[2], b1 = M[3], a2 = M[4], a3 = M[5], b2 = M[6], b3 = M[7];
   float c0 = M[8], c1 = M[9], d0 = M[10], d1 = M[11], c2 = M[12], c3 = M[13], d2 = M[14];
   float d3    = M[15];
-  float det_a = a0 * a3 - a1 * a2, det_b = b0 * b3 - b1 * b2;
-  float det_c = c0 * c3 - c1 * c2, det_d = d0 * d3 - d1 * d2;
-  float dc0 = d3 * c0 - d1 * c2, dc1 = d3 * c1 - d1 * c3, dc2 = d0 * c2 - d2 * c0;
-  float dc3 = d0 * c3 - d2 * c1, ab0 = a3 * b0 - a1 * b2, ab1 = a3 * b1 - a1 * b3;
-  float ab2 = a0 * b2 - a2 * b0, ab3 = a0 * b3 - a2 * b1;
-  float x0 = det_d * a0 - ( b0 * dc0 + b1 * dc2 ), x1 = det_d * a1 - ( b0 * dc1 + b1 * dc3 );
-  float x2 = det_d * a2 - ( b2 * dc0 + b3 * dc2 ), x3 = det_d * a3 - ( b2 * dc1 + b3 * dc3 );
-  float y0 = det_b * c0 - ( d0 * ab3 - d1 * ab2 ), y1 = det_b * c1 - ( d1 * ab0 - d0 * ab1 );
-  float y2 = det_b * c2 - ( d2 * ab3 - d3 * ab2 ), y3 = det_b * c3 - ( d3 * ab0 - d2 * ab1 );
-  float z0 = det_c * b0 - ( a0 * dc3 - a1 * dc2 ), z1 = det_c * b1 - ( a1 * dc0 - a0 * dc1 );
-  float z2 = det_c * b2 - ( a2 * dc3 - a3 * dc2 ), z3 = det_c * b3 - ( a3 * dc0 - a2 * dc1 );
-  float w0 = det_a * d0 - ( c0 * ab0 + c1 * ab2 ), w1 = det_a * d1 - ( c0 * ab1 + c1 * ab3 );
-  float w2 = det_a * d2 - ( c2 * ab0 + c3 * ab2 ), w3 = det_a * d3 - ( c2 * ab1 + c3 * ab3 );
-  float s = 1.0f / ( ( a0 * x3 - a1 * x2 ) + ( b0 * z3 - b1 * z2 ) );
+  float det_a = mul_sub( a0, a3, a1 * a2 ), det_b = mul_sub( b0, b3, b1 * b2 );
+  float det_c = mul_sub( c0, c3, c1 * c2 ), det_d = mul_sub( d0, d3, d1 * d2 );
+  float dc0 = mul_sub( d3, c0, d1 * c2 ), dc1 = mul_sub( d3, c1, d1 * c3 );
+  float dc2 = mul_sub( d0, c2, d2 * c0 ), dc3 = mul_sub( d0, c3, d2 * c1 );
+  float ab0 = mul_sub( a3, b0, a1 * b2 ), ab1 = mul_sub( a3, b1, a1 * b3 );
+  float ab2 = mul_sub( a0, b2, a2 * b0 ), ab3 = mul_sub( a0, b3, a2 * b1 );
+  float x0 = mul_sub( det_d, a0, mul_add( b0, dc0, b1 * dc2 ) );
+  float x1 = mul_sub( det_d, a1, mul_add( b1, dc3, b0 * dc1 ) );
+  float x2 = mul_sub( det_d, a2, mul_add( b2, dc0, b3 * dc2 ) );
+  float x3 = mul_sub( det_d, a3, mul_add( b3, dc3, b2 * dc1 ) );
+  float y0 = mul_sub( det_b, c0, mul_sub( d0, ab3, d1 * ab2 ) );
+  float y1 = mul_sub( det_b, c1, mul_sub( d1, ab0, d0 * ab1 ) );
+  float y2 = mul_sub( det_b, c2, mul_sub( d2, ab3, d3 * ab2 ) );
+  float y3 = mul_sub( det_b, c3, mul_sub( d3, ab0, d2 * ab1 ) );
+  float z0 = mul_sub( det_c, b0, mul_sub( a0, dc3, a1 * dc2 ) );
+  float z1 = mul_sub( det_c, b1, mul_sub( a1, dc0, a0 * dc1 ) );
+  float z2 = mul_sub( det_c, b2, mul_sub( a2, dc3, a3 * dc2 ) );
+  float z3 = mul_sub( det_c, b3, mul_sub( a3, dc0, a2 * dc1 ) );
+  float w0 = mul_sub( det_a, d0, mul_add( c0, ab0, c1 * ab2 ) );
+  float w1 = mul_sub( det_a, d1, mul_add( c1, ab3, c0 * ab1 ) );
+  float w2 = mul_sub( det_a, d2, mul_add( c2, ab0, c3 * ab2 ) );
+  float w3 = mul_sub( det_a, d3, mul_add( c3, ab3, c2 * ab1 ) );
+  float s  = 1.0f / ( mul_sub( a0, x3, a1 * x2 ) + mul_sub( b0, z3, b1 * z2 ) );
   // clang-format off
   float o[16] = {  x3 * s, -x1 * s,  y3 * s, -y1 * s,
                -x2 * s,  x0 * s, -y2 * s,  y0 * s,
@@ -308,11 +335,11 @@ int main() {
     }
     counts.add( "transpose", differ( styx::transpose( A ), o ) );
     for( int i = 0; i < 4; ++i ) {
-      o[i] = a[i * 4] * v[0] + a[i * 4 + 1] * v[1] + a[i * 4 + 2] * v[2] + a[i * 4 + 3] * v[3];
+      o[i] = sum4( a[i * 4], v[0], a[i * 4 + 1], v[1], a[i * 4 + 2], v[2], a[i * 4 + 3], v[3] );
     }
     counts.add( "m * v", differ( A * V, o ) );
     for( int j = 0; j < 4; ++j ) {
-      o[j] = v[0] * a[j] + v[1] * a[4 + j] + v[2] * a[8 + j] + v[3] * a[12 + j];
+      o[j] = sum4( v[0], a[j], v[1], a[4 + j], v[2], a[8 + j], v[3], a[12 + j] );
     }
     counts.add( "v * m", differ( V * A, o ) );
 

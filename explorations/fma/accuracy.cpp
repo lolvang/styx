@@ -18,6 +18,11 @@
 // a ( ei - fh ) + b ( fg - di ) + c ( dh - eg ) (plain, or fused as vec3's cross and dot).
 // mat2 and mat3 a * b, m * v and v * m are the 2- and 3-element dots above, the mat2 determinant
 // and the mat3 inverse's crosses are cross's a b - c d.
+// mat4 determinant (float and double), the Laplace expansion along rows 0 and 1 with the 2x2
+// minors aij, bij: plain; the minors and s0, s1 fused (fmsub( a01, b23, a02 b13 ) ..); or also
+// s2, s3 fused into them, fmadd( a23, b01, s0 ) + fmadd( a03, b12, s1 ).
+// mat4f inverse, the 2x2 block method: plain, or each a b - c d, a b + c d and |D| A - B (D#C)
+// fused on its first product (styx).
 //
 // styx uses the first pair for dot, except for 4 floats (vec4f, quatf), which use the fused pairs:
 // the order of their sse code. The chain was tried first and made dot 40-60% slower at v3. The
@@ -437,6 +442,222 @@ template <typename T> void run_det3( const char *type, int set ) {
   st[3].print( "cof. fused" );
 }
 
+// A double-double times a double-double (to about 2^-100 relative).
+static dd mul_dd( const dd &a, const dd &b ) { return add( mul( a, b.hi ), dd{ a.hi * b.lo, 0 } ); }
+
+template <typename T> T fmsub_t( T a, T b, T c ) { return std::fma( a, b, -c ); }
+
+// The mat4 determinant of row-major m: form 0 plain (the scalar code before FMA), 1 the minors and
+// s0, s1 fused, 2 also s2 and s3 fused into s0 and s1.
+template <typename T> T det4_form( const T *m, int form ) {
+  // clang-format off
+  T m00 = m[0],  m01 = m[1],  m02 = m[2],  m03 = m[3];
+  T m10 = m[4],  m11 = m[5],  m12 = m[6],  m13 = m[7];
+  T m20 = m[8],  m21 = m[9],  m22 = m[10], m23 = m[11];
+  T m30 = m[12], m31 = m[13], m32 = m[14], m33 = m[15];
+  // clang-format on
+  if( form == 0 ) {
+    T a01 = m00 * m11 - m01 * m10, a12 = m01 * m12 - m02 * m11, a23 = m02 * m13 - m03 * m12;
+    T a30 = m03 * m10 - m00 * m13, a02 = m00 * m12 - m02 * m10, a13 = m01 * m13 - m03 * m11;
+    T b01 = m20 * m31 - m21 * m30, b12 = m21 * m32 - m22 * m31, b23 = m22 * m33 - m23 * m32;
+    T b30 = m23 * m30 - m20 * m33, b02 = m20 * m32 - m22 * m30, b13 = m21 * m33 - m23 * m31;
+    T s0 = a01 * b23 - a02 * b13, s1 = a12 * -b30 - a13 * b02;
+    T s2 = a23 * b01, s3 = a30 * -b12;
+    return ( s0 + s2 ) + ( s1 + s3 );
+  }
+  T a01 = fmsub_t( m00, m11, m01 * m10 ), a12 = fmsub_t( m01, m12, m02 * m11 );
+  T a23 = fmsub_t( m02, m13, m03 * m12 ), a30 = fmsub_t( m03, m10, m00 * m13 );
+  T a02 = fmsub_t( m00, m12, m02 * m10 ), a13 = fmsub_t( m01, m13, m03 * m11 );
+  T b01 = fmsub_t( m20, m31, m21 * m30 ), b12 = fmsub_t( m21, m32, m22 * m31 );
+  T b23 = fmsub_t( m22, m33, m23 * m32 ), b30 = fmsub_t( m23, m30, m20 * m33 );
+  T b02 = fmsub_t( m20, m32, m22 * m30 ), b13 = fmsub_t( m21, m33, m23 * m31 );
+  T s0 = fmsub_t( a01, b23, a02 * b13 ), s1 = fmsub_t( a12, -b30, a13 * b02 );
+  if( form == 1 ) {
+    return ( s0 + a23 * b01 ) + ( s1 + a30 * -b12 );
+  }
+  return fma_t( a23, b01, s0 ) + fma_t( a30, -b12, s1 );
+}
+
+// set 0: elements in [-1, 1]; 1: nearly singular, row 3 = row 0 + row 1 + row 2 plus 1e-3 noise.
+template <typename T> void random_mat4( std::mt19937_64 &rng, int set, T *m ) {
+  std::uniform_real_distribution<double> u( -1.0, 1.0 );
+  for( int k = 0; k < 16; ++k ) {
+    m[k] = T( u( rng ) );
+  }
+  if( set == 1 ) {
+    for( int k = 0; k < 4; ++k ) {
+      m[12 + k] = T( double( m[k] ) + m[4 + k] + m[8 + k] + 1e-3 * u( rng ) );
+    }
+  }
+}
+
+template <typename T> void run_det4( const char *type, int set ) {
+  std::mt19937_64 rng( 777 + set );
+  const double    eps   = sizeof( T ) == 4 ? 0x1p-23 : 0x1p-52;
+  const int       count = 1000000;
+  Stat            st[3];
+  for( int t = 0; t < count; ++t ) {
+    T m[16];
+    random_mat4( rng, set, m );
+    // the minors in double-double ( a01 a12 a23 a30 a02 a13 ), then the six products of minors
+    const int pa[6][2] = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 }, { 0, 2 }, { 1, 3 } };
+    dd        a[6], b[6];
+    for( int k = 0; k < 6; ++k ) {
+      int i = pa[k][0], j = pa[k][1];
+      a[k] = add( prod( m[i], m[4 + j] ), neg( prod( m[j], m[4 + i] ) ) );
+      b[k] = add( prod( m[8 + i], m[12 + j] ), neg( prod( m[8 + j], m[12 + i] ) ) );
+    }
+    // |M| = a01 b23 - a02 b13 - a30 b12 - a12 b30 - a13 b02 + a23 b01
+    // clang-format off
+    dd q[6] = { mul_dd( a[0], b[2] ),        neg( mul_dd( a[4], b[5] ) ),
+                neg( mul_dd( a[3], b[1] ) ), neg( mul_dd( a[1], b[3] ) ),
+                neg( mul_dd( a[5], b[4] ) ), mul_dd( a[2], b[0] ) };
+    // clang-format on
+    dd     e     = { 0, 0 };
+    double scale = 0;
+    for( int k = 0; k < 6; ++k ) {
+      e = add( e, q[k] );
+      scale += std::fabs( q[k].hi );
+    }
+    for( int f = 0; f < 3; ++f ) {
+      st[f].add_value( det4_form( m, f ), e, scale, eps );
+    }
+  }
+  printf( "  %s mat4 determinant\n", type );
+  st[0].print( "plain" );
+  st[1].print( "minors s0 s1" );
+  st[2].print( "+ s2 s3" );
+}
+
+// a b - c d, a b + c d and a b - c, fused on the first product or plain.
+static float ms( bool f, float a, float b, float c, float d ) {
+  return f ? std::fma( a, b, -( c * d ) ) : a * b - c * d;
+}
+static float ma( bool f, float a, float b, float c, float d ) {
+  return f ? std::fma( a, b, c * d ) : a * b + c * d;
+}
+static float mx( bool f, float a, float b, float c ) {
+  return f ? std::fma( a, b, -c ) : a * b - c;
+}
+
+// The mat4f inverse by the block method (the scalar code's formula), plain or fused as styx.
+static void inv4_form( const float *m, float *o, bool f ) {
+  // clang-format off
+  float a0 = m[0],  a1 = m[1],  b0 = m[2],  b1 = m[3];
+  float a2 = m[4],  a3 = m[5],  b2 = m[6],  b3 = m[7];
+  float c0 = m[8],  c1 = m[9],  d0 = m[10], d1 = m[11];
+  float c2 = m[12], c3 = m[13], d2 = m[14], d3 = m[15];
+  // clang-format on
+  float det_a = ms( f, a0, a3, a1, a2 ), det_b = ms( f, b0, b3, b1, b2 );
+  float det_c = ms( f, c0, c3, c1, c2 ), det_d = ms( f, d0, d3, d1, d2 );
+  float dc0 = ms( f, d3, c0, d1, c2 ), dc1 = ms( f, d3, c1, d1, c3 );
+  float dc2 = ms( f, d0, c2, d2, c0 ), dc3 = ms( f, d0, c3, d2, c1 );
+  float ab0 = ms( f, a3, b0, a1, b2 ), ab1 = ms( f, a3, b1, a1, b3 );
+  float ab2 = ms( f, a0, b2, a2, b0 ), ab3 = ms( f, a0, b3, a2, b1 );
+  float x0 = mx( f, det_d, a0, ma( f, b0, dc0, b1, dc2 ) );
+  float x1 = mx( f, det_d, a1, ma( f, b1, dc3, b0, dc1 ) );
+  float x2 = mx( f, det_d, a2, ma( f, b2, dc0, b3, dc2 ) );
+  float x3 = mx( f, det_d, a3, ma( f, b3, dc3, b2, dc1 ) );
+  float y0 = mx( f, det_b, c0, ms( f, d0, ab3, d1, ab2 ) );
+  float y1 = mx( f, det_b, c1, ms( f, d1, ab0, d0, ab1 ) );
+  float y2 = mx( f, det_b, c2, ms( f, d2, ab3, d3, ab2 ) );
+  float y3 = mx( f, det_b, c3, ms( f, d3, ab0, d2, ab1 ) );
+  float z0 = mx( f, det_c, b0, ms( f, a0, dc3, a1, dc2 ) );
+  float z1 = mx( f, det_c, b1, ms( f, a1, dc0, a0, dc1 ) );
+  float z2 = mx( f, det_c, b2, ms( f, a2, dc3, a3, dc2 ) );
+  float z3 = mx( f, det_c, b3, ms( f, a3, dc0, a2, dc1 ) );
+  float w0 = mx( f, det_a, d0, ma( f, c0, ab0, c1, ab2 ) );
+  float w1 = mx( f, det_a, d1, ma( f, c1, ab3, c0, ab1 ) );
+  float w2 = mx( f, det_a, d2, ma( f, c2, ab0, c3, ab2 ) );
+  float w3 = mx( f, det_a, d3, ma( f, c3, ab3, c2, ab1 ) );
+  float r  = 1.0f / ( ms( f, a0, x3, a1, x2 ) + ms( f, b0, z3, b1, z2 ) );
+  // clang-format off
+  float res[16] = {
+     x3 * r, -x1 * r,  y3 * r, -y1 * r,
+    -x2 * r,  x0 * r, -y2 * r,  y0 * r,
+     z3 * r, -z1 * r,  w3 * r, -w1 * r,
+    -z2 * r,  z0 * r, -w2 * r,  w0 * r };
+  // clang-format on
+  for( int k = 0; k < 16; ++k ) {
+    o[k] = res[k];
+  }
+}
+
+// The inverse in double by Gauss-Jordan elimination with partial pivoting.
+static void inv4_double( const float *m, double *o ) {
+  double a[4][8];
+  for( int i = 0; i < 4; ++i ) {
+    for( int j = 0; j < 4; ++j ) {
+      a[i][j]     = m[4 * i + j];
+      a[i][4 + j] = i == j ? 1 : 0;
+    }
+  }
+  for( int c = 0; c < 4; ++c ) {
+    int p = c;
+    for( int i = c + 1; i < 4; ++i ) {
+      if( std::fabs( a[i][c] ) > std::fabs( a[p][c] ) ) {
+        p = i;
+      }
+    }
+    for( int j = 0; j < 8; ++j ) {
+      double t = a[c][j];
+      a[c][j]  = a[p][j];
+      a[p][j]  = t;
+    }
+    double d = a[c][c];
+    for( int j = 0; j < 8; ++j ) {
+      a[c][j] /= d;
+    }
+    for( int i = 0; i < 4; ++i ) {
+      if( i != c ) {
+        double g = a[i][c];
+        for( int j = 0; j < 8; ++j ) {
+          a[i][j] -= g * a[c][j];
+        }
+      }
+    }
+  }
+  for( int i = 0; i < 4; ++i ) {
+    for( int j = 0; j < 4; ++j ) {
+      o[4 * i + j] = a[i][4 + j];
+    }
+  }
+}
+
+// Error of each element in units of eps times the largest element of the double inverse; set 0
+// well conditioned (4 added to the diagonal), 1 elements in [-1, 1].
+static void run_inv4( int set ) {
+  std::mt19937_64                        rng( 999 + set );
+  std::uniform_real_distribution<double> u( -1.0, 1.0 );
+  const int                              count = 500000;
+  Stat                                   st[2];
+  for( int t = 0; t < count; ++t ) {
+    float m[16];
+    for( int k = 0; k < 16; ++k ) {
+      m[k] = float( u( rng ) );
+    }
+    if( set == 0 ) {
+      for( int i = 0; i < 4; ++i ) {
+        m[5 * i] += m[5 * i] < 0 ? -4.0f : 4.0f;
+      }
+    }
+    double e[16], big = 0;
+    inv4_double( m, e );
+    for( int k = 0; k < 16; ++k ) {
+      big = std::fabs( e[k] ) > big ? std::fabs( e[k] ) : big;
+    }
+    for( int f = 0; f < 2; ++f ) {
+      float o[16];
+      inv4_form( m, o, f == 1 );
+      for( int k = 0; k < 16; ++k ) {
+        st[f].add_value( o[k], dd{ e[k], 0 }, big, 0x1p-23 );
+      }
+    }
+  }
+  st[0].print( "plain" );
+  st[1].print( "fused" );
+}
+
 int main() {
   printf(
     "Error in units of eps times the sum of the products' magnitudes (eps = 2^-23 float, 2^-52 "
@@ -478,6 +699,26 @@ int main() {
     printf( "mat3 determinant, %s, 2 000 000 matrices\n", dsets[set] );
     run_det3<float>( "float", set );
     run_det3<double>( "double", set );
+  }
+  const char *d4sets[2] =
+    { "elements in [-1, 1]", "nearly singular (row 3 = rows 0 + 1 + 2 + 1e-3)" };
+  for( int set = 0; set < 2; ++set ) {
+    printf(
+      "mat4 determinant, %s, 1 000 000 matrices; error in units of eps times the sum of the six "
+      "minor products' magnitudes\n",
+      d4sets[set]
+    );
+    run_det4<float>( "float", set );
+    run_det4<double>( "double", set );
+  }
+  const char *i4sets[2] = { "well conditioned (4 added to the diagonal)", "elements in [-1, 1]" };
+  for( int set = 0; set < 2; ++set ) {
+    printf(
+      "mat4f inverse, %s, 500 000 matrices; error per element in units of eps times the largest "
+      "element of the inverse (double reference)\n",
+      i4sets[set]
+    );
+    run_inv4( set );
   }
   return 0;
 }

@@ -150,6 +150,63 @@ namespace styx {
     return detail::m4_result( sum );
   }
 
+#if defined( VECMATH_HAS_FMA )
+  // v * m = fma( v3, m[3], fma( v2, m[2], fma( v0, m[0], v1 m[1] ) ) ) as in the scalar version:
+  // each element of v broadcast and multiply-added with a whole row of m. clang turns the shuffles
+  // into broadcasts from memory, 8 loads with the rows: slower than without FMA when m comes from
+  // memory each call (0.54 -> 0.73 ns at v3); MSVC keeps them (0.53 -> 0.46 ns, broadcasts from
+  // memory 0.73).
+  inline vec4f operator*( const vec4f &v, const mat4f &m ) {
+    __m128 x   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ v0 v0 v0 v0 ]
+    __m128 y   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ v1 v1 v1 v1 ]
+    __m128 z   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 2, 2, 2, 2 ) ); // [ v2 v2 v2 v2 ]
+    __m128 w   = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 3, 3, 3 ) ); // [ v3 v3 v3 v3 ]
+    __m128 sum = _mm_fmadd_ps( x, m._r[0].s, _mm_mul_ps( y, m._r[1].s ) );
+    sum        = _mm_fmadd_ps( z, m._r[2].s, sum );
+    sum        = _mm_fmadd_ps( w, m._r[3].s, sum );
+    vec4f r;
+    r.s = sum;
+    return r;
+  }
+
+  // Element i of m * v is fma( mi3, v3, fma( mi2, v2, fma( mi0, v0, mi1 v1 ) ) ) as in the scalar
+  // version: an FMA needs its factors in the transposed layout, so m is transposed (instead of the
+  // products, as without FMA) and its columns are multiply-added with the elements of v broadcast
+  // from memory.
+  inline vec4f operator*( const mat4f &m, const vec4f &v ) {
+    detail::mat4f_regs mm = detail::m4_load( m );
+#if defined( VECMATH_HAS_AVX512 )
+    detail::mat4f_regs t  = detail::m4_transpose( mm ); // column k in row k
+    __m128             c0 = detail::m4_row<0>( t );     // [ m00 m10 m20 m30 ]
+    __m128             c1 = detail::m4_row<1>( t );     // [ m01 m11 m21 m31 ]
+    __m128             c2 = detail::m4_row<2>( t );     // [ m02 m12 m22 m32 ]
+    __m128             c3 = detail::m4_row<3>( t );     // [ m03 m13 m23 m33 ]
+#else
+    // Lanes below: m is [ m0 | m1 ], [ m2 | m3 ], mi = [ mi0 mi1 mi2 mi3 ].
+    __m256 t0 = _mm256_unpacklo_ps( mm.lo, mm.hi ); // m00 m20 m01 m21 | m10 m30 m11 m31
+    __m256 t1 = _mm256_unpackhi_ps( mm.lo, mm.hi ); // m02 m22 m03 m23 | m12 m32 m13 m33
+    __m128 u0 = _mm256_castps256_ps128( t0 );       // m00 m20 m01 m21
+    __m128 u1 = _mm256_extractf128_ps( t0, 1 );     // m10 m30 m11 m31
+    __m128 w0 = _mm256_castps256_ps128( t1 );       // m02 m22 m03 m23
+    __m128 w1 = _mm256_extractf128_ps( t1, 1 );     // m12 m32 m13 m33
+    __m128 c0 = _mm_unpacklo_ps( u0, u1 );          // m00 m10 m20 m30
+    __m128 c1 = _mm_unpackhi_ps( u0, u1 );          // m01 m11 m21 m31
+    __m128 c2 = _mm_unpacklo_ps( w0, w1 );          // m02 m12 m22 m32
+    __m128 c3 = _mm_unpackhi_ps( w0, w1 );          // m03 m13 m23 m33
+#endif
+    __m128 x   = _mm_broadcast_ss( &v.a[0] ); // [ v0 v0 v0 v0 ]
+    __m128 y   = _mm_broadcast_ss( &v.a[1] ); // [ v1 v1 v1 v1 ]
+    __m128 z   = _mm_broadcast_ss( &v.a[2] ); // [ v2 v2 v2 v2 ]
+    __m128 w   = _mm_broadcast_ss( &v.a[3] ); // [ v3 v3 v3 v3 ]
+    __m128 sum = _mm_mul_ps( c1, y );
+    sum        = _mm_fmadd_ps( c0, x, sum );
+    sum        = _mm_fmadd_ps( c2, z, sum );
+    sum        = _mm_fmadd_ps( c3, w, sum );
+    vec4f r;
+    r.s = sum;
+    return r;
+  }
+#else
   // v * m = v.x * m[0] + v.y * m[1] + v.z * m[2] + v.w * m[3]: row k of m times v.k, all rows in
   // one product, then the rows added in the same order as the scalar version.
   inline vec4f operator*( const vec4f &v, const mat4f &m ) {
@@ -170,6 +227,7 @@ namespace styx {
     r.s = detail::m4_row_sums( p );
     return r;
   }
+#endif
 
   inline mat4f operator*( const mat4f &m, const fp32 v ) {
     return detail::m4_result( detail::m4_mul( detail::m4_load( m ), detail::m4_set1( v ) ) );
@@ -191,7 +249,9 @@ namespace styx {
   // and bij the same for rows 2, 3,
   //   |M| = a01 b23 - a02 b13 + a03 b12 + a12 b03 - a13 b02 + a23 b01.
   // The six minors of each row pair take two shuffled products, no horizontal sums until the end.
-  // Accuracy measured against the scalar version: explorations/mat4_determinant.
+  // With FMA every minor and product pair fuses as in the scalar version. Accuracy measured
+  // against the scalar version: explorations/mat4_determinant; plain against fused:
+  // explorations/fma.
   // Lanes below: M's elements are mRC (row R, column C).
   inline fp32 determinant( const mat4f &M ) {
     detail::mat4f_regs m  = detail::m4_load( M );
@@ -206,25 +266,35 @@ namespace styx {
     __m128 r1_rot = _mm_shuffle_ps( r1, r1, _MM_SHUFFLE( 0, 3, 2, 1 ) ); // [ m11 m12 m13 m10 ]
     __m128 r2_rot = _mm_shuffle_ps( r2, r2, _MM_SHUFFLE( 0, 3, 2, 1 ) ); // [ m21 m22 m23 m20 ]
     __m128 r3_rot = _mm_shuffle_ps( r3, r3, _MM_SHUFFLE( 0, 3, 2, 1 ) ); // [ m31 m32 m33 m30 ]
-    __m128 a      = _mm_sub_ps( _mm_mul_ps( r0, r1_rot ), _mm_mul_ps( r0_rot, r1 ) );
-    __m128 b      = _mm_sub_ps( _mm_mul_ps( r2, r3_rot ), _mm_mul_ps( r2_rot, r3 ) );
+    __m128 a      = detail::mul_sub_ps( r0, r1_rot, _mm_mul_ps( r0_rot, r1 ) );
+    __m128 b      = detail::mul_sub_ps( r2, r3_rot, _mm_mul_ps( r2_rot, r3 ) );
 
     // Minors of columns 0, 2 and 1, 3 of both row pairs at once: c = [ a02 a13 b02 b13 ]
     __m128 r02_lo = _mm_movelh_ps( r0, r2 ); // [ m00 m01 m20 m21 ]
     __m128 r02_hi = _mm_movehl_ps( r2, r0 ); // [ m02 m03 m22 m23 ]
     __m128 r13_lo = _mm_movelh_ps( r1, r3 ); // [ m10 m11 m30 m31 ]
     __m128 r13_hi = _mm_movehl_ps( r3, r1 ); // [ m12 m13 m32 m33 ]
-    __m128 c      = _mm_sub_ps( _mm_mul_ps( r02_lo, r13_hi ), _mm_mul_ps( r02_hi, r13_lo ) );
+    __m128 c      = detail::mul_sub_ps( r02_lo, r13_hi, _mm_mul_ps( r02_hi, r13_lo ) );
 
     // The six products; a30 = -a03 and b30 = -b03
     __m128 signs = _mm_setr_ps( 0.f, -0.f, 0.f, -0.f );
     __m128 b_rot = _mm_shuffle_ps( b, b, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ b23 b30 b01 b12 ]
     __m128 b_neg = _mm_xor_ps( b_rot, signs );                        // [ b23 b03 b01 -b12 ]
-    __m128 p     = _mm_mul_ps( a, b_neg ); // [ a01b23 a12b03 a23b01 a03b12 ]
     __m128 c_rev = _mm_shuffle_ps( c, c, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // [ b13 b02 a13 a02 ]
     __m128 cc    = _mm_mul_ps( c, c_rev ); // [ a02b13 a13b02 b02a13 b13a02 ]
-    __m128 low2  = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) );
-    __m128 q     = _mm_and_ps( cc, low2 ); // [ a02b13 a13b02 0 0 ]
+#if defined( VECMATH_HAS_FMA )
+    // |M| = fma( a23, b01, s0 ) + fma( a03, b12, s1 ), s0 = fmsub( a01, b23, a02 b13 ) and s1 the
+    // same: lanes 2 and 3 of a and b_neg are multiply-added into lanes 0 and 1.
+    __m128 s     = _mm_fmsub_ps( a, b_neg, cc );                      // [ s0 s1 .. .. ]
+    __m128 a_hi  = _mm_movehl_ps( a, a );                             // [ a23 a30 .. .. ]
+    __m128 b_hi  = _mm_movehl_ps( b_neg, b_neg );                     // [ b01 -b12 .. .. ]
+    __m128 t     = _mm_fmadd_ps( a_hi, b_hi, s );                     // [ s02 s13 .. .. ]
+    __m128 t_odd = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ s13 s13 s13 s13 ]
+    return _mm_cvtss_f32( _mm_add_ss( t, t_odd ) );                   // s02 + s13
+#else
+    __m128 p    = _mm_mul_ps( a, b_neg ); // [ a01b23 a12b03 a23b01 a03b12 ]
+    __m128 low2 = _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) );
+    __m128 q    = _mm_and_ps( cc, low2 ); // [ a02b13 a13b02 0 0 ]
 
     // |M| = the sum of p - q
     __m128 s     = _mm_sub_ps( p, q );                                // [ s0 s1 s2 s3 ]
@@ -232,6 +302,7 @@ namespace styx {
     __m128 t     = _mm_add_ps( s, s_hi );                             // [ s02 s13 .. .. ]
     __m128 t_odd = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ s13 s13 s13 s13 ]
     return _mm_cvtss_f32( _mm_add_ss( t, t_odd ) );                   // s02 + s13
+#endif
   }
 
   // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
@@ -241,7 +312,8 @@ namespace styx {
   // Each 2x2 block is one register. |M| is the expansion along row 0 with the adjugate's first
   // column, as in the scalar version: the block formula |A||D| + |B||C| - tr( (A#B)(D#C) ) rounds
   // to exactly 0 far more often for nearly singular float matrices. Accuracy measured against the
-  // scalar version: explorations/mat4_inverse.
+  // scalar version: explorations/mat4_inverse. With FMA every a b - c d, a b + c d and block
+  // element fuses as in the scalar version.
   // Lanes below: M's elements are mRC (row R, column C); a 2x2 block X is [ x0 x1 x2 x3 ] =
   // [ x0 x1 ; x2 x3 ].
   inline mat4f inverse( const mat4f &M ) {
@@ -261,7 +333,7 @@ namespace styx {
     __m128 r02_odd  = _mm_shuffle_ps( r0, r2, _MM_SHUFFLE( 3, 1, 3, 1 ) ); // [ m01 m03 m21 m23 ]
     __m128 r13_even = _mm_shuffle_ps( r1, r3, _MM_SHUFFLE( 2, 0, 2, 0 ) ); // [ m10 m12 m30 m32 ]
     // [ |A| |B| |C| |D| ]
-    __m128 det_sub = _mm_sub_ps( _mm_mul_ps( r02_even, r13_odd ), _mm_mul_ps( r02_odd, r13_even ) );
+    __m128 det_sub = detail::mul_sub_ps( r02_even, r13_odd, _mm_mul_ps( r02_odd, r13_even ) );
     __m128 det_a   = _mm_shuffle_ps( det_sub, det_sub, 0x00 ); // [ |A| |A| |A| |A| ]
     __m128 det_b   = _mm_shuffle_ps( det_sub, det_sub, 0x55 ); // [ |B| |B| |B| |B| ]
     __m128 det_c   = _mm_shuffle_ps( det_sub, det_sub, 0xAA ); // [ |C| |C| |C| |C| ]
@@ -271,19 +343,28 @@ namespace styx {
     // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B)
     __m128 d_c = detail::mat2_adj_mul( D, C );
     __m128 a_b = detail::mat2_adj_mul( A, B );
-    __m128 x   = _mm_sub_ps( _mm_mul_ps( det_d, A ), detail::mat2_mul( B, d_c ) );
-    __m128 y   = _mm_sub_ps( _mm_mul_ps( det_b, C ), detail::mat2_mul_adj( D, a_b ) );
-    __m128 z   = _mm_sub_ps( _mm_mul_ps( det_c, B ), detail::mat2_mul_adj( A, d_c ) );
-    __m128 w   = _mm_sub_ps( _mm_mul_ps( det_a, D ), detail::mat2_mul( C, a_b ) );
+    __m128 x   = detail::mul_sub_ps( det_d, A, detail::mat2_mul( B, d_c ) );
+    __m128 y   = detail::mul_sub_ps( det_b, C, detail::mat2_mul_adj( D, a_b ) );
+    __m128 z   = detail::mul_sub_ps( det_c, B, detail::mat2_mul_adj( A, d_c ) );
+    __m128 w   = detail::mul_sub_ps( det_a, D, detail::mat2_mul( C, a_b ) );
 
     // |M| = row 0 . column 0 of the adjugate, which is [ x3 -x2 z3 -z2 ]
     __m128 x3x2z3z2 = _mm_shuffle_ps( x, z, _MM_SHUFFLE( 2, 3, 2, 3 ) ); // [ x3 x2 z3 z2 ]
     __m128 signs    = _mm_setr_ps( 1.f, -1.f, 1.f, -1.f );               // [ 1 -1 1 -1 ]
-    __m128 t        = _mm_mul_ps( r0, _mm_mul_ps( x3x2z3z2, signs ) );   // [ t0 t1 t2 t3 ]
+    __m128 col0     = _mm_mul_ps( x3x2z3z2, signs );                     // [ x3 -x2 z3 -z2 ]
+    __m128 t        = _mm_mul_ps( r0, col0 );                            // [ t0 t1 t2 t3 ]
     __m128 t_pairs  = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ t1 t0 t3 t2 ]
+#if defined( VECMATH_HAS_FMA )
+    // fmsub( m00, x3, m01 x2 ) + fmsub( m02, z3, m03 z2 ): lanes 0 and 2 fuse t0 and t2
+    __m128 u      = _mm_fmadd_ps( r0, col0, t_pairs );                 // [ t01 .. t23 .. ]
+    __m128 u_even = _mm_shuffle_ps( u, u, _MM_SHUFFLE( 2, 2, 0, 0 ) ); // [ t01 t01 t23 t23 ]
+    __m128 u_swap = _mm_shuffle_ps( u, u, _MM_SHUFFLE( 0, 0, 2, 2 ) ); // [ t23 t23 t01 t01 ]
+    __m128 det_m  = _mm_add_ps( u_even, u_swap );                      // [ |M| |M| |M| |M| ]
+#else
     t               = _mm_add_ps( t, t_pairs );                          // [ t01 t01 t23 t23 ]
     __m128 t_halves = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ t23 t23 t01 t01 ]
     __m128 det_m    = _mm_add_ps( t, t_halves );                         // [ |M| |M| |M| |M| ]
+#endif
 
     // The adjugate's signs and 1 / |M|: X becomes [ x0 -x1 -x2 x3 ] / |M| and so on; the
     // shuffles then swap x0 and x3, completing each block's adjugate, while forming the rows.
