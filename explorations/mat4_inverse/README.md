@@ -64,6 +64,6 @@ too, so every level gives the same bits (`explorations/mat4_avx_paired`).
 ## FMA (2026-12-05)
 
 The numbers above are without FMA. At the levels with FMA (v3, v4, and the scalar level on an FMA
-target) the mat4f inverse now fuses every `a b - c d` and `a b + c d` of the block method on its
+target) the mat4f and mat4 inverses now fuse every `a b - c d` and `a b + c d` of the block method on its
 first product, and each block element `|D| a0 - ( .. )` as `fmsub( |D|, a0, .. )`; the mean error
-drops by about 10-20% (`explorations/fma`). The double one (mat4) follows in a later step.
+drops by about 10-20% for mat4f (`explorations/fma`).

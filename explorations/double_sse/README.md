@@ -28,8 +28,8 @@ types needs one.
 
 Since 2026-12-04 the vector operations' `dot`, `len_sqr`, `len`, `norm` and `cross` are fused
 with FMA, and since 2026-12-05 quat `a * b`, `*=` and `rotate` and the mat2 and mat3 `a * b`,
-`*=`, `m * v`, `v * m`, `determinant` and `inverse`, so `exact.cpp`'s references for them fuse
-with `VECMATH_HAS_FMA` (`std::fma`; mat4 not yet). Built at
+`*=`, `m * v`, `v * m`, `determinant` and `inverse`, and the same mat4 operations, so
+`exact.cpp`'s references for them fuse with `VECMATH_HAS_FMA` (`std::fma`). Built at
 avx, v3 and v4 (outside `zig build double-sse-exact`) it reports only `-a` and quat `conj`: the
 avx code negates as `0 - a`, which gives +0 for a +0 element where the scalar `-a` gives -0.
 

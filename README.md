@@ -76,8 +76,8 @@ bits and the levels without it (`V1`, `V2`, `AVX`, and `VECMATH_SCALAR` otherwis
 set is meant to be the same on clang and MSVC, with styx fusing exactly where its formulas say
 so. That is work in progress: so far the vectors' and quaternions' `dot`, `len_sqr`, `len`,
 `norm` and `cross`, the quaternions' `a * b`, `*=` and `rotate`, mat2's and mat3's `a * b`, `*=`,
-`m * v`, `v * m`, `determinant` and `inverse`, and mat4f's `a * b`, `m * v`, `v * m`,
-`determinant` and `inverse` fuse on purpose; in the other operations clang may still fuse on its
+`m * v`, `v * m`, `determinant` and `inverse`, and mat4f's and mat4's `a * b`, `*=`, `m * v`,
+`v * m`, `determinant` and `inverse` fuse on purpose; in the other operations clang may still fuse on its
 own at the levels with FMA (MSVC never does).
 
 Three defines trade some of the reproducibility for speed. Each is on when defined empty or

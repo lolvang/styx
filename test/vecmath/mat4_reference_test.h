@@ -1,27 +1,18 @@
 #pragma once
-// mat4 and mat4f determinant and inverse, and the mat4f a * b, m * v and v * m, against a copy of
-// the scalar formulas over random matrices, at whatever level the tests are built for.
+// mat4 and mat4f determinant, inverse, a * b, m * v and v * m against a copy of the scalar
+// formulas over random matrices, at whatever level the tests are built for.
 //
 // Every level must give the scalar formulas' bits, so the results are compared bit for bit (equal
-// bits, or both NaN). Two builds compare within an error bound instead:
-// - VECMATH_FAST_SIMD for the operations it may compute in another order (the README lists them):
-//   mat4 determinant and inverse.
-// - The scalar level on a target with FMA, for mat4 determinant and inverse: clang still fuses
-//   their plain a * b - c * d there, until they are written with fmadd.
-// The references fuse exactly where the library does with VECMATH_HAS_FMA (std::fma here; mat4f
-// only, mat4 is not fused yet) and nowhere else (clang's pragma below; MSVC does not fuse at
-// -fp:precise).
+// bits, or both NaN). VECMATH_FAST_SIMD compares within an error bound instead, for the operations
+// it may compute in another order (the README lists them): mat4 determinant and inverse.
+// The references fuse exactly where the library does with VECMATH_HAS_FMA (std::fma here) and
+// nowhere else (clang's pragma below; MSVC does not fuse at -fp:precise).
 #include <cmath>
 #include <cstring>
 #include <random>
 
 namespace styx {
   namespace mat4_reference_test {
-#if defined( VECMATH_SCALAR ) && defined( __clang__ ) && defined( __FMA__ )
-    const bool scalar_fused = true;
-#else
-    const bool scalar_fused = false;
-#endif
 #if defined( VECMATH_FAST_SIMD_ON )
     const bool fast_mat4 = true;
 #else
@@ -55,7 +46,7 @@ namespace styx {
       return f ? std::fma( a, b, -c ) : a * b - c;
     }
 
-    // f: fuse as the library does with FMA (the mat4f code since the FMA step for mat4f).
+    // f: fuse as the library does with FMA.
     template <typename T> T det_ref( const M16<T> &m, bool f ) {
 #if defined( __clang__ )
 #pragma clang fp contract( off )
@@ -215,38 +206,37 @@ namespace styx {
     }
 
     TEST_CASE( "mat4 determinant and inverse match the scalar formulas" ) {
-      check<fp64, mat4>( !fast_mat4 && !scalar_fused, false, fp64( 2.220446049250313e-16 ), 20000 );
+      check<fp64, mat4>( !fast_mat4, lib_fma, fp64( 2.220446049250313e-16 ), 20000 );
     }
 
     TEST_CASE( "mat4f determinant and inverse match the scalar formulas" ) {
       check<fp32, mat4f>( true, lib_fma, fp32( 1.1920929e-07 ), 20000 );
     }
 
-    // a * b + c as the library computes it.
-    inline fp32 mul_add_ref( fp32 a, fp32 b, fp32 c ) { return ma( lib_fma, a, b, c ); }
+    template <typename MT, typename T> MT make_matrix( const M16<T> &a ) {
+      // clang-format off
+      return MT( a.x[0],  a.x[1],  a.x[2],  a.x[3],  a.x[4],  a.x[5],  a.x[6],  a.x[7],
+                 a.x[8],  a.x[9],  a.x[10], a.x[11], a.x[12], a.x[13], a.x[14], a.x[15] );
+      // clang-format on
+    }
 
-    TEST_CASE( "mat4f a * b matches the scalar formula" ) {
+    // a * b and a *= b: element ( i, j ) is fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) ).
+    template <typename T, typename MT> void check_mul( int n ) {
       std::mt19937_64 rng( 0x5eed );
       int             bad = 0;
-      for( int k = 0; k < 20000; ++k ) {
-        M16<fp32> a = random_matrix<fp32>( rng, k, false );
-        M16<fp32> b = random_matrix<fp32>( rng, k + 1, false );
-        // clang-format off
-        mat4f ma( a.x[0],  a.x[1],  a.x[2],  a.x[3],  a.x[4],  a.x[5],  a.x[6],  a.x[7],
-                  a.x[8],  a.x[9],  a.x[10], a.x[11], a.x[12], a.x[13], a.x[14], a.x[15] );
-        mat4f mb( b.x[0],  b.x[1],  b.x[2],  b.x[3],  b.x[4],  b.x[5],  b.x[6],  b.x[7],
-                  b.x[8],  b.x[9],  b.x[10], b.x[11], b.x[12], b.x[13], b.x[14], b.x[15] );
-        // clang-format on
-        mat4f p  = ma * mb;
-        bool  ok = true;
+      for( int k = 0; k < n; ++k ) {
+        M16<T> a = random_matrix<T>( rng, k, false );
+        M16<T> b = random_matrix<T>( rng, k + 1, false );
+        MT     p = make_matrix<MT>( a ) * make_matrix<MT>( b );
+        MT     q = make_matrix<MT>( a );
+        q *= make_matrix<MT>( b );
+        bool ok = true;
         for( int i = 0; i < 4; ++i ) {
           for( int j = 0; j < 4; ++j ) {
-            // fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) )
-            fp32 a1b1 = a.x[4 * i + 1] * b.x[4 + j];
-            fp32 s    = mul_add_ref( a.x[4 * i], b.x[j], a1b1 );
-            s         = mul_add_ref( a.x[4 * i + 2], b.x[8 + j], s );
-            s         = mul_add_ref( a.x[4 * i + 3], b.x[12 + j], s );
-            if( !same_bits( p( i, j ), s ) ) {
+            T s = ma( lib_fma, a.x[4 * i], b.x[j], a.x[4 * i + 1] * b.x[4 + j] );
+            s   = ma( lib_fma, a.x[4 * i + 2], b.x[8 + j], s );
+            s   = ma( lib_fma, a.x[4 * i + 3], b.x[12 + j], s );
+            if( !same_bits( p( i, j ), s ) || !same_bits( q( i, j ), s ) ) {
               ok = false;
             }
           }
@@ -258,29 +248,27 @@ namespace styx {
       CHECK( bad == 0 );
     }
 
-    TEST_CASE( "mat4f m * v and v * m match the scalar formulas" ) {
+    // m * v and v * m: element i is fma( mi3, v3, fma( mi2, v2, fma( mi0, v0, mi1 v1 ) ) ) and the
+    // same with column i of m.
+    template <typename T, typename MT, typename VT> void check_mul_vec( int n ) {
       std::mt19937_64 rng( 0x5eed );
       int             bad = 0;
-      for( int k = 0; k < 20000; ++k ) {
-        M16<fp32> a = random_matrix<fp32>( rng, k, false );
-        M16<fp32> b = random_matrix<fp32>( rng, k + 1, false );
-        // clang-format off
-        mat4f m( a.x[0],  a.x[1],  a.x[2],  a.x[3],  a.x[4],  a.x[5],  a.x[6],  a.x[7],
-                 a.x[8],  a.x[9],  a.x[10], a.x[11], a.x[12], a.x[13], a.x[14], a.x[15] );
-        // clang-format on
-        fp32  v[4] = { b.x[0], b.x[1], b.x[2], b.x[3] };
-        vec4f vv( v[0], v[1], v[2], v[3] );
-        vec4f mv = m * vv;
-        vec4f vm = vv * m;
-        bool  ok = true;
+      for( int k = 0; k < n; ++k ) {
+        M16<T> a    = random_matrix<T>( rng, k, false );
+        M16<T> b    = random_matrix<T>( rng, k + 1, false );
+        MT     m    = make_matrix<MT>( a );
+        T      v[4] = { b.x[0], b.x[1], b.x[2], b.x[3] };
+        VT     vv( v[0], v[1], v[2], v[3] );
+        VT     mv = m * vv;
+        VT     vm = vv * m;
+        bool   ok = true;
         for( int i = 0; i < 4; ++i ) {
-          // fma( mi3, v3, fma( mi2, v2, fma( mi0, v0, mi1 v1 ) ) ) and the same with column i
-          fp32 s = mul_add_ref( a.x[4 * i], v[0], a.x[4 * i + 1] * v[1] );
-          s      = mul_add_ref( a.x[4 * i + 2], v[2], s );
-          s      = mul_add_ref( a.x[4 * i + 3], v[3], s );
-          fp32 t = mul_add_ref( v[0], a.x[i], v[1] * a.x[4 + i] );
-          t      = mul_add_ref( v[2], a.x[8 + i], t );
-          t      = mul_add_ref( v[3], a.x[12 + i], t );
+          T s = ma( lib_fma, a.x[4 * i], v[0], a.x[4 * i + 1] * v[1] );
+          s   = ma( lib_fma, a.x[4 * i + 2], v[2], s );
+          s   = ma( lib_fma, a.x[4 * i + 3], v[3], s );
+          T t = ma( lib_fma, v[0], a.x[i], v[1] * a.x[4 + i] );
+          t   = ma( lib_fma, v[2], a.x[8 + i], t );
+          t   = ma( lib_fma, v[3], a.x[12 + i], t );
           if( !same_bits( mv.a[i], s ) || !same_bits( vm.a[i], t ) ) {
             ok = false;
           }
@@ -290,6 +278,16 @@ namespace styx {
         }
       }
       CHECK( bad == 0 );
+    }
+
+    TEST_CASE( "mat4 and mat4f a * b and a *= b match the scalar formula" ) {
+      check_mul<fp64, mat4>( 20000 );
+      check_mul<fp32, mat4f>( 20000 );
+    }
+
+    TEST_CASE( "mat4 and mat4f m * v and v * m match the scalar formulas" ) {
+      check_mul_vec<fp64, mat4, vec4>( 20000 );
+      check_mul_vec<fp32, mat4f, vec4f>( 20000 );
     }
   } // namespace mat4_reference_test
 } // namespace styx

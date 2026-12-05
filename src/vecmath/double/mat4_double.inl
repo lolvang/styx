@@ -84,14 +84,7 @@ namespace styx {
   // clang-format on
 
   inline mat4 &mat4::operator*=( const mat4 &o ) {
-    mat4 r;
-    for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = _r[i].a[0] * o._r[0].a[j] + _r[i].a[1] * o._r[1].a[j] +
-                       _r[i].a[2] * o._r[2].a[j] + _r[i].a[3] * o._r[3].a[j];
-      }
-    }
-    *this = r;
+    *this = *this * o;
     return *this;
   }
 
@@ -188,32 +181,41 @@ namespace styx {
     return r;
   }
 
+  // Element ( i, j ) is fma( a3, b3, fma( a2, b2, fma( a0, b0, a1 b1 ) ) ) with ak = a( i, k ) and
+  // bk = b( k, j ), the form the SIMD code fuses in, as mat4f. Without FMA it is
+  // ( ( a0 b0 + a1 b1 ) + a2 b2 ) + a3 b3.
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
       for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[0] * b._r[0].a[j] + a._r[i].a[1] * b._r[1].a[j] +
-                       a._r[i].a[2] * b._r[2].a[j] + a._r[i].a[3] * b._r[3].a[j];
+        fp64 s       = fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] );
+        s            = fmadd( a._r[i].a[2], b._r[2].a[j], s );
+        r._r[i].a[j] = fmadd( a._r[i].a[3], b._r[3].a[j], s );
       }
     }
     return r;
   }
 
+  // Element j of v * m is fma( v3, m3j, fma( v2, m2j, fma( v0, m0j, v1 m1j ) ) ), the form of
+  // a * b; without FMA ( ( v0 m0j + v1 m1j ) + v2 m2j ) + v3 m3j.
   inline vec4 operator*( const vec4 &v, const mat4 &m ) {
     vec4 r;
-    r.x = v.x * m._r[0].x + v.y * m._r[1].x + v.z * m._r[2].x + v.w * m._r[3].x;
-    r.y = v.x * m._r[0].y + v.y * m._r[1].y + v.z * m._r[2].y + v.w * m._r[3].y;
-    r.z = v.x * m._r[0].z + v.y * m._r[1].z + v.z * m._r[2].z + v.w * m._r[3].z;
-    r.w = v.x * m._r[0].w + v.y * m._r[1].w + v.z * m._r[2].w + v.w * m._r[3].w;
+    for( uint32 j = 0; j < 4; ++j ) {
+      fp64 s = fmadd( v.x, m._r[0].a[j], v.y * m._r[1].a[j] );
+      s      = fmadd( v.z, m._r[2].a[j], s );
+      r.a[j] = fmadd( v.w, m._r[3].a[j], s );
+    }
     return r;
   }
 
+  // Element i of m * v is fma( mi3, v3, fma( mi2, v2, fma( mi0, v0, mi1 v1 ) ) ), the same form.
   inline vec4 operator*( const mat4 &m, const vec4 &v ) {
     vec4 r;
-    r.x = m._r[0].x * v.x + m._r[0].y * v.y + m._r[0].z * v.z + m._r[0].w * v.w;
-    r.y = m._r[1].x * v.x + m._r[1].y * v.y + m._r[1].z * v.z + m._r[1].w * v.w;
-    r.z = m._r[2].x * v.x + m._r[2].y * v.y + m._r[2].z * v.z + m._r[2].w * v.w;
-    r.w = m._r[3].x * v.x + m._r[3].y * v.y + m._r[3].z * v.z + m._r[3].w * v.w;
+    for( uint32 i = 0; i < 4; ++i ) {
+      fp64 s = fmadd( m._r[i].x, v.x, m._r[i].y * v.y );
+      s      = fmadd( m._r[i].z, v.z, s );
+      r.a[i] = fmadd( m._r[i].w, v.w, s );
+    }
     return r;
   }
 
@@ -264,7 +266,9 @@ namespace styx {
   // Laplace expansion along rows 0 and 1: with aij the 2x2 minor of rows 0, 1 in columns i, j and
   // bij the same for rows 2, 3,
   //   |M| = ( ( a01 b23 - a02 b13 ) + a23 b01 ) + ( ( a12 b03 - a13 b02 ) + a03 b12 )
-  // in the order the SIMD code adds them (four terms to a register, then two horizontal sums).
+  // in the order the SIMD code adds them. With FMA each minor is fmsub( m0i, m1j, m0j m1i ), and
+  // the two halves are fma( a23, b01, fmsub( a01, b23, a02 b13 ) ) and the same for the second
+  // (more accurate than fusing less, explorations/fma).
   // a03 and b03 are written as -a30 and -b30, as the SIMD code gets them from the rows rotated by
   // one: the same value, but a minor that is exactly 0 is +0 both ways, so the sign of a zero
   // determinant would differ.
@@ -275,23 +279,21 @@ namespace styx {
     fp64 m20 = m._r[2].x, m21 = m._r[2].y, m22 = m._r[2].z, m23 = m._r[2].w;
     fp64 m30 = m._r[3].x, m31 = m._r[3].y, m32 = m._r[3].z, m33 = m._r[3].w;
     // clang-format on
-    fp64 a01 = m00 * m11 - m01 * m10;
-    fp64 a12 = m01 * m12 - m02 * m11;
-    fp64 a23 = m02 * m13 - m03 * m12;
-    fp64 a30 = m03 * m10 - m00 * m13;
-    fp64 a02 = m00 * m12 - m02 * m10;
-    fp64 a13 = m01 * m13 - m03 * m11;
-    fp64 b01 = m20 * m31 - m21 * m30;
-    fp64 b12 = m21 * m32 - m22 * m31;
-    fp64 b23 = m22 * m33 - m23 * m32;
-    fp64 b30 = m23 * m30 - m20 * m33;
-    fp64 b02 = m20 * m32 - m22 * m30;
-    fp64 b13 = m21 * m33 - m23 * m31;
-    fp64 s0  = a01 * b23 - a02 * b13;
-    fp64 s1  = a12 * -b30 - a13 * b02;
-    fp64 s2  = a23 * b01;
-    fp64 s3  = a30 * -b12;
-    return ( s0 + s2 ) + ( s1 + s3 );
+    fp64 a01 = fmsub( m00, m11, m01 * m10 );
+    fp64 a12 = fmsub( m01, m12, m02 * m11 );
+    fp64 a23 = fmsub( m02, m13, m03 * m12 );
+    fp64 a30 = fmsub( m03, m10, m00 * m13 );
+    fp64 a02 = fmsub( m00, m12, m02 * m10 );
+    fp64 a13 = fmsub( m01, m13, m03 * m11 );
+    fp64 b01 = fmsub( m20, m31, m21 * m30 );
+    fp64 b12 = fmsub( m21, m32, m22 * m31 );
+    fp64 b23 = fmsub( m22, m33, m23 * m32 );
+    fp64 b30 = fmsub( m23, m30, m20 * m33 );
+    fp64 b02 = fmsub( m20, m32, m22 * m30 );
+    fp64 b13 = fmsub( m21, m33, m23 * m31 );
+    fp64 s0  = fmsub( a01, b23, a02 * b13 );
+    fp64 s1  = fmsub( a12, -b30, a13 * b02 );
+    return fmadd( a23, b01, s0 ) + fmadd( a30, -b12, s1 );
   }
 
   // Inverse by the 2x2 block method (E. Zhang, "Fast 4x4 Matrix Inverse with SSE SIMD,
@@ -303,6 +305,9 @@ namespace styx {
   // row 0 with the adjugate's first column: the block formula |A||D| + |B||C| - tr( (A#B)(D#C) )
   // rounds to exactly 0 far more often for nearly singular float matrices
   // (explorations/mat4_inverse).
+  // With FMA every a b - c d and a b + c d fuses its first product, in the order of the SIMD
+  // lanes (x1 = |D| a1 - ( b1 dc3 + b0 dc1 ), so b1 dc3 is fused), and each block element
+  // |D| a0 - ( .. ) is fmsub( |D|, a0, .. ).
   inline mat4 inverse( const mat4 &m ) {
     // clang-format off
     fp64 a0 = m._r[0].x, a1 = m._r[0].y, b0 = m._r[0].z, b1 = m._r[0].w;
@@ -310,38 +315,38 @@ namespace styx {
     fp64 c0 = m._r[2].x, c1 = m._r[2].y, d0 = m._r[2].z, d1 = m._r[2].w;
     fp64 c2 = m._r[3].x, c3 = m._r[3].y, d2 = m._r[3].z, d3 = m._r[3].w;
     // clang-format on
-    fp64 det_a = a0 * a3 - a1 * a2;
-    fp64 det_b = b0 * b3 - b1 * b2;
-    fp64 det_c = c0 * c3 - c1 * c2;
-    fp64 det_d = d0 * d3 - d1 * d2;
+    fp64 det_a = fmsub( a0, a3, a1 * a2 );
+    fp64 det_b = fmsub( b0, b3, b1 * b2 );
+    fp64 det_c = fmsub( c0, c3, c1 * c2 );
+    fp64 det_d = fmsub( d0, d3, d1 * d2 );
     // D#C and A#B
-    fp64 dc0 = d3 * c0 - d1 * c2;
-    fp64 dc1 = d3 * c1 - d1 * c3;
-    fp64 dc2 = d0 * c2 - d2 * c0;
-    fp64 dc3 = d0 * c3 - d2 * c1;
-    fp64 ab0 = a3 * b0 - a1 * b2;
-    fp64 ab1 = a3 * b1 - a1 * b3;
-    fp64 ab2 = a0 * b2 - a2 * b0;
-    fp64 ab3 = a0 * b3 - a2 * b1;
+    fp64 dc0 = fmsub( d3, c0, d1 * c2 );
+    fp64 dc1 = fmsub( d3, c1, d1 * c3 );
+    fp64 dc2 = fmsub( d0, c2, d2 * c0 );
+    fp64 dc3 = fmsub( d0, c3, d2 * c1 );
+    fp64 ab0 = fmsub( a3, b0, a1 * b2 );
+    fp64 ab1 = fmsub( a3, b1, a1 * b3 );
+    fp64 ab2 = fmsub( a0, b2, a2 * b0 );
+    fp64 ab3 = fmsub( a0, b3, a2 * b1 );
     // X = |D|A - B(D#C), Y = |B|C - D(A#B)#, Z = |C|B - A(D#C)#, W = |A|D - C(A#B)
-    fp64 x0 = det_d * a0 - ( b0 * dc0 + b1 * dc2 );
-    fp64 x1 = det_d * a1 - ( b0 * dc1 + b1 * dc3 );
-    fp64 x2 = det_d * a2 - ( b2 * dc0 + b3 * dc2 );
-    fp64 x3 = det_d * a3 - ( b2 * dc1 + b3 * dc3 );
-    fp64 y0 = det_b * c0 - ( d0 * ab3 - d1 * ab2 );
-    fp64 y1 = det_b * c1 - ( d1 * ab0 - d0 * ab1 );
-    fp64 y2 = det_b * c2 - ( d2 * ab3 - d3 * ab2 );
-    fp64 y3 = det_b * c3 - ( d3 * ab0 - d2 * ab1 );
-    fp64 z0 = det_c * b0 - ( a0 * dc3 - a1 * dc2 );
-    fp64 z1 = det_c * b1 - ( a1 * dc0 - a0 * dc1 );
-    fp64 z2 = det_c * b2 - ( a2 * dc3 - a3 * dc2 );
-    fp64 z3 = det_c * b3 - ( a3 * dc0 - a2 * dc1 );
-    fp64 w0 = det_a * d0 - ( c0 * ab0 + c1 * ab2 );
-    fp64 w1 = det_a * d1 - ( c0 * ab1 + c1 * ab3 );
-    fp64 w2 = det_a * d2 - ( c2 * ab0 + c3 * ab2 );
-    fp64 w3 = det_a * d3 - ( c2 * ab1 + c3 * ab3 );
+    fp64 x0 = fmsub( det_d, a0, fmadd( b0, dc0, b1 * dc2 ) );
+    fp64 x1 = fmsub( det_d, a1, fmadd( b1, dc3, b0 * dc1 ) );
+    fp64 x2 = fmsub( det_d, a2, fmadd( b2, dc0, b3 * dc2 ) );
+    fp64 x3 = fmsub( det_d, a3, fmadd( b3, dc3, b2 * dc1 ) );
+    fp64 y0 = fmsub( det_b, c0, fmsub( d0, ab3, d1 * ab2 ) );
+    fp64 y1 = fmsub( det_b, c1, fmsub( d1, ab0, d0 * ab1 ) );
+    fp64 y2 = fmsub( det_b, c2, fmsub( d2, ab3, d3 * ab2 ) );
+    fp64 y3 = fmsub( det_b, c3, fmsub( d3, ab0, d2 * ab1 ) );
+    fp64 z0 = fmsub( det_c, b0, fmsub( a0, dc3, a1 * dc2 ) );
+    fp64 z1 = fmsub( det_c, b1, fmsub( a1, dc0, a0 * dc1 ) );
+    fp64 z2 = fmsub( det_c, b2, fmsub( a2, dc3, a3 * dc2 ) );
+    fp64 z3 = fmsub( det_c, b3, fmsub( a3, dc0, a2 * dc1 ) );
+    fp64 w0 = fmsub( det_a, d0, fmadd( c0, ab0, c1 * ab2 ) );
+    fp64 w1 = fmsub( det_a, d1, fmadd( c1, ab3, c0 * ab1 ) );
+    fp64 w2 = fmsub( det_a, d2, fmadd( c2, ab0, c3 * ab2 ) );
+    fp64 w3 = fmsub( det_a, d3, fmadd( c3, ab3, c2 * ab1 ) );
     // |M| = row 0 . the adjugate's column 0, which is [ x3 -x2 z3 -z2 ]
-    fp64 r = 1.0 / ( ( a0 * x3 - a1 * x2 ) + ( b0 * z3 - b1 * z2 ) );
+    fp64 r = 1.0 / ( fmsub( a0, x3, a1 * x2 ) + fmsub( b0, z3, b1 * z2 ) );
     // clang-format off
     return mat4(
        x3 * r, -x1 * r,  y3 * r, -y1 * r,

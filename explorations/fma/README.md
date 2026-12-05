@@ -270,7 +270,7 @@ the double sse code at v1 and v2 stay within 0.04 ns.
 | `inverse` | every `a b - c d` and `a b + c d` of the block method fused on its first product, each block element `fmsub( \|D\|, a0, .. )` | the same unfused |
 
 x and y are a row of the left factor and a column of the right one; aij and bij are the minors of
-rows 0, 1 and 2, 3. mat4 (double) follows in the next step.
+rows 0, 1 and 2, 3. mat4 (double) uses the same forms (next section).
 
 - **The determinant fuses its last two products too** (`+ s2 s3` in the table below): more
   accurate than fusing only the minors and s0, s1, and no slower (two `movehl` instead of a mask
@@ -302,8 +302,8 @@ rows 0, 1 and 2, 3. mat4 (double) follows in the next step.
 Legend: determinant error in units of eps (2^-23 float, 2^-52 double) times the sum of the six
 minor products' magnitudes, mean / max over 1 000 000 matrices per line; lower is better. Bold:
 the form styx uses. Elements in [-1, 1]; "nearly singular" has row 3 = rows 0 + 1 + 2 plus noise
-of 1e-3. The reference is the minors and their products in double-double. The double rows are for
-the next step (mat4).
+of 1e-3. The reference is the minors and their products in double-double. The double rows are
+mat4's (next section).
 
 | Set | plain | fused (styx) |
 |---|---|---|
@@ -334,6 +334,42 @@ Legend: ns per call, single mode of `benchmarks/simd_paths`, the fastest of two 
 better. HEAD is the code before this change (commit 68c9f7c). The levels without FMA (v1, v2,
 avx) and the other mat4f operations stay within 0.06 ns.
 
+## mat4 (2026-12-05)
+
+mat4 (double) fuses `a * b`, `*=`, `m * v`, `v * m`, `determinant` and `inverse` with the same
+forms as mat4f (tables above), in the scalar code and in the avx code at v3 and v4. The avx (no
+FMA) branch is unchanged. The determinant's accuracy is in the double rows of the mat4f table:
+mean 0.284 → 0.240, max 15.9 → 9.62 for random matrices, and the max halves for nearly singular
+ones (31.8 → 15.3).
+
+- **`m * v` transposes m**, as in mat4f: `unpacklo`/`unpackhi` and `permute2f128` give the four
+  columns, the elements of v are broadcast from memory, then `c1 v1` and three FMAs.
+- **The determinant needs no blend**: the minors are `fmsub`, and the sum is one 256-bit `fmsub`
+  and one 128-bit `fmadd` on the high halves.
+- **The inverse's |M|** fuses the pair sums in one `fmadd` (`r0 col0` plus the swapped products),
+  then adds lanes 0 and 2, as in mat4f.
+- **Scalar `*=` had its own unfused loop**: it now calls `a * b`, like mat4f's.
+
+### Speed
+
+| Operation | level | clang HEAD → styx | MSVC HEAD → styx |
+|---|---|---|---|
+| `a * b` | v3 | 2.02 → 2.00 | 2.02 → 2.02 |
+| `a * b` | v4 | 1.95 → 1.98 | 1.93 → 2.02 |
+| `m * v` | v3 | 0.80 → 0.76 | 0.80 → 0.76 |
+| `m * v` | v4 | 0.80 → 0.76 | 0.80 → 0.76 |
+| `v * m` | v3 | 0.77 → 0.76 | 0.74 → 0.74 |
+| `v * m` | v4 | 0.74 → 0.77 | 0.74 → 0.71 |
+| `determinant` | v3 | 1.65 → 1.64 | 1.63 → 1.56 |
+| `determinant` | v4 | 1.65 → 1.65 | 1.65 → 1.56 |
+| `inverse` | v3 | 5.52 → 5.12 | 5.56 → 5.31 |
+| `inverse` | v4 | 5.50 → 5.41 | 5.54 → 5.31 |
+
+Legend: ns per call, double single mode of `benchmarks/simd_paths`, the fastest of two runs;
+lower is better. HEAD is the code before this change (commit a5081f7). The levels without FMA
+(v1, v2, avx) and the other mat4 operations stay within 0.06 ns, except MSVC avx `inverse`
+(6.09 → 6.25), whose code did not change.
+
 ## Running
 
 ```sh
@@ -346,7 +382,7 @@ explorations\fma\build_msvc.bat
 
 The bit-for-bit checks are in the tests (`test/vecmath/vec_reference_test.h` for the vectors and
 quaternions, the quaternion product and `rotate` included, `test/vecmath/mat_reference_test.h`
-for mat2 and mat3, `test/vecmath/mat4_reference_test.h` for mat4f) and in the explorations
+for mat2 and mat3, `test/vecmath/mat4_reference_test.h` for mat4 and mat4f) and in the explorations
 that check an operation at every level (`double_sse`, `avx_vec3_dot`, `avx_vec4_dot`,
 `quat_rotate`, `mat2_mul_vec`, `mat3_mul_vec`, `mat3_inverse`, `mat4f_avx`), whose references
 fuse with `VECMATH_HAS_FMA`.
