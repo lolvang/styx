@@ -92,9 +92,8 @@
 // VECMATH_HAS_FMA: the code fuses multiply-adds (v3 and v4, and the scalar level when its target
 // has FMA: __FMA__ on clang and gcc, /arch:AVX2 on MSVC, which defines __AVX2__ but not __FMA__).
 // Levels with it give one set of results, levels without it another; within each set every level
-// gives the same bits. The library fuses where it says so (fmadd and the FMA intrinsics). clang
-// still fuses the plain a * b + c in operations not yet written with fmadd when the target has
-// FMA; once every operation is, styx.h will turn that off for the library's code.
+// gives the same bits. The library fuses only where it says so (fmadd and the FMA intrinsics);
+// clang's own contraction is off for the library's code (pragma at the top of this file).
 #if defined( VECMATH_HAS_AVX2 ) || \
   ( defined( VECMATH_SCALAR ) &&   \
     ( defined( __FMA__ ) ||        \
