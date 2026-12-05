@@ -28,6 +28,7 @@ namespace styx {
     inline mat4_regs m4_load( const mat4 &m ) {
       mat4_regs r;
 #if defined( VECMATH_HAS_AVX512 )
+      VECMATH_CHECK_ALIGN_OF( &m, mat4 );
       r.z0 = _mm512_load_pd( m._r[0].a );
       r.z1 = _mm512_load_pd( m._r[2].a );
 #else
@@ -42,6 +43,7 @@ namespace styx {
     // Stores r into m whole.
     inline void m4_store( mat4 &m, const mat4_regs &r ) {
 #if defined( VECMATH_HAS_AVX512 )
+      VECMATH_CHECK_ALIGN_OF( &m, mat4 );
       _mm512_store_pd( m._r[0].a, r.z0 );
       _mm512_store_pd( m._r[2].a, r.z1 );
 #else
@@ -182,20 +184,21 @@ namespace styx {
     // k of rows 0 and 1 (2 and 3) of a in all of their half, times row k of b in both halves.
     inline mat4_regs m4_product( const mat4 &a, const mat4 &b ) {
       mat4_regs r;
-      __m512d   a01 = _mm512_load_pd( a._r[0].a ); // [ a0 | a1 ]
-      __m512d   a23 = _mm512_load_pd( a._r[2].a ); // [ a2 | a3 ]
-      __m512d   b0  = _mm512_broadcast_f64x4( b._r[0].s );
-      __m512d   b1  = _mm512_broadcast_f64x4( b._r[1].s );
-      __m512d   b2  = _mm512_broadcast_f64x4( b._r[2].s );
-      __m512d   b3  = _mm512_broadcast_f64x4( b._r[3].s );
-      __m512d   s01 = _mm512_mul_pd( _mm512_permutex_pd( a01, 0x55 ), b1 );
-      __m512d   s23 = _mm512_mul_pd( _mm512_permutex_pd( a23, 0x55 ), b1 );
-      s01           = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0x00 ), b0, s01 );
-      s23           = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0x00 ), b0, s23 );
-      s01           = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xAA ), b2, s01 );
-      s23           = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xAA ), b2, s23 );
-      r.z0          = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xFF ), b3, s01 );
-      r.z1          = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xFF ), b3, s23 );
+      VECMATH_CHECK_ALIGN_OF( &a, mat4 );
+      __m512d a01 = _mm512_load_pd( a._r[0].a ); // [ a0 | a1 ]
+      __m512d a23 = _mm512_load_pd( a._r[2].a ); // [ a2 | a3 ]
+      __m512d b0  = _mm512_broadcast_f64x4( b._r[0].s );
+      __m512d b1  = _mm512_broadcast_f64x4( b._r[1].s );
+      __m512d b2  = _mm512_broadcast_f64x4( b._r[2].s );
+      __m512d b3  = _mm512_broadcast_f64x4( b._r[3].s );
+      __m512d s01 = _mm512_mul_pd( _mm512_permutex_pd( a01, 0x55 ), b1 );
+      __m512d s23 = _mm512_mul_pd( _mm512_permutex_pd( a23, 0x55 ), b1 );
+      s01         = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0x00 ), b0, s01 );
+      s23         = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0x00 ), b0, s23 );
+      s01         = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xAA ), b2, s01 );
+      s23         = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xAA ), b2, s23 );
+      r.z0        = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xFF ), b3, s01 );
+      r.z1        = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xFF ), b3, s23 );
       return r;
     }
 #endif

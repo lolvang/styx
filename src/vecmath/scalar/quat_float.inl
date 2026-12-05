@@ -34,6 +34,7 @@ namespace styx {
   }
 
   inline quatf &quatf::operator=( const quatf &o ) {
+    VECMATH_CHECK_ALIGN( quatf );
     i = o.i;
     j = o.j;
     k = o.k;

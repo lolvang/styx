@@ -3,7 +3,7 @@
 namespace styx {
 
   struct vec3 : public vec_union {
-    vec3() {}
+    vec3() { VECMATH_CHECK_ALIGN( vec3 ); }
     vec3( fp64 x, fp64 y, fp64 z );
     explicit vec3( fp64 v );
     vec3( const __m128 &d );

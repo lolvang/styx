@@ -47,6 +47,7 @@ namespace styx {
   // clang-format on
 
   inline mat4f &mat4f::operator=( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];

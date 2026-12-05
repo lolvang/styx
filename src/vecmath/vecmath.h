@@ -3,6 +3,14 @@
 #include <cstdint>
 #include <immintrin.h>
 #include <utility>
+#if !defined( NDEBUG ) && !defined( VECMATH_NO_ALIGN_CHECK )
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#ifndef VECMATH_ALIGN_FAIL
+#define VECMATH_ALIGN_FAIL( msg ) ::styx::helpers::align_fail( msg )
+#endif
+#endif
 
 // No implicit fusion inside vecmath: only fmadd, fmsub, fnmadd and the FMA intrinsics fuse, so a
 // level's results don't depend on what the compiler contracts. clang contracts a * b + c within a
@@ -239,6 +247,46 @@ namespace styx {
   struct mat3f;
   struct mat4;
   struct mat4f;
+  // Debug builds check that styx objects sit at their type's alignment (16, 32 or 64 bytes): a
+  // misaligned one (from a cast into a byte buffer, a packed struct or an allocator that ignores
+  // alignas) makes the SIMD code fault with an access violation that names no cause. Checked in
+  // every default constructor and copy assignment, and where mat4's zmm code loads and stores.
+  // Off when NDEBUG is defined (release builds) or with VECMATH_NO_ALIGN_CHECK. On a misaligned
+  // object it calls VECMATH_ALIGN_FAIL( message ), by default align_fail(): the message to stderr,
+  // then abort() (without MSVC's debug dialog). Define it before including styx to report it
+  // another way, e.g. to a log or a breakpoint.
+#if !defined( NDEBUG ) && !defined( VECMATH_NO_ALIGN_CHECK )
+  namespace helpers {
+    // The default VECMATH_ALIGN_FAIL: the message to stderr, then abort(). MSVC's debug runtime
+    // would turn abort() into a "Debug Error" dialog, so that and its crash report are switched
+    // off first; the program ends with exit code 3 as on a plain abort().
+    [[noreturn]] inline void align_fail( const char *msg ) {
+      std::fputs( msg, stderr );
+      std::fputc( '\n', stderr );
+      std::fflush( stderr );
+#if defined( _MSC_VER )
+      _set_abort_behavior( 0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT );
+#endif
+      std::abort();
+    }
+
+    inline void check_align( const void *p, std::size_t align, const char *type ) {
+      if( reinterpret_cast<std::uintptr_t>( p ) % align != 0 ) {
+        char msg[192];
+        std::snprintf(
+          msg, sizeof msg, "styx: %s at %p is not %u-byte aligned (%s needs alignas(%u) storage)",
+          type, p, (unsigned)align, type, (unsigned)align
+        );
+        VECMATH_ALIGN_FAIL( msg );
+      }
+    }
+  } // namespace helpers
+#define VECMATH_CHECK_ALIGN_OF( ptr, T ) ::styx::helpers::check_align( ptr, alignof( T ), #T )
+#else
+#define VECMATH_CHECK_ALIGN_OF( ptr, T ) ( (void)0 )
+#endif
+#define VECMATH_CHECK_ALIGN( T ) VECMATH_CHECK_ALIGN_OF( this, T )
+
   struct vec_union_f {
     union alignas( 16 ) {
       __m128 s;

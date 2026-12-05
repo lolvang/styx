@@ -44,6 +44,7 @@ namespace styx {
   }
 
   inline mat2 &mat2::operator=( const mat2 &o ) {
+    VECMATH_CHECK_ALIGN( mat2 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     return *this;

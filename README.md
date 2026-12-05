@@ -66,6 +66,28 @@ MSVC and clang; for example `VECMATH_V2` compiles to code without any AVX instru
 clang/gcc, compile with a target that has the level's instructions (e.g. `-march=x86-64-v3` for
 `V3`); a level the target lacks is a compile error. MSVC accepts the intrinsics without `/arch`.
 
+### Alignment
+
+The types need their alignment: 16 bytes for the float vectors and quaternions, 32 for the double
+ones, 64 for `mat4` and `mat4f` (the other matrices take their rows'). Their `alignas` takes care
+of it for variables, members and `new` (C++17). A misaligned object, from a cast into a byte buffer,
+a packed struct or an allocator that ignores `alignas`, makes the SIMD code fault with an access
+violation that names no cause, on clang more than on MSVC (which mostly emits unaligned moves).
+
+Debug builds check it: without `NDEBUG`, every default constructor, copy assignment and the `mat4`
+zmm code check the address, and a misaligned object stops the program with a message:
+
+```
+styx: mat4 at 00007FF78FD390A0 is not 64-byte aligned (mat4 needs alignas(64) storage)
+```
+
+Release builds (`NDEBUG`) have no check and no cost. `VECMATH_NO_ALIGN_CHECK` turns it off in debug
+builds too, and defining `VECMATH_ALIGN_FAIL( msg )` before including styx reports it your way
+instead (a log, a breakpoint, an exception). The check covers what styx writes; an object only read
+after being put in place by other means (`memcpy`, a cast) is caught at its first styx assignment,
+or by the fault. clang's `-fsanitize=undefined` (on in zig's debug builds) catches the same thing
+at every member access.
+
 ## Speed or exact results
 
 By default styx picks accuracy and reproducibility: every level computes each operation with the

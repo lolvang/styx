@@ -8,7 +8,7 @@ namespace styx {
   struct alignas( 64 ) mat4 {
     vec_union _r[4];
 
-    mat4() {}
+    mat4() { VECMATH_CHECK_ALIGN( mat4 ); }
     explicit mat4( fp64 s );
     // clang-format off
     mat4(

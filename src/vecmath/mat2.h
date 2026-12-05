@@ -5,7 +5,7 @@ namespace styx {
   struct mat2 {
     vec_union _r[2];
 
-    mat2() {}
+    mat2() { VECMATH_CHECK_ALIGN( mat2 ); }
     explicit mat2( fp64 s );
 
     mat2( fp64 m00, fp64 m01, fp64 m10, fp64 m11 );

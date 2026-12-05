@@ -3,7 +3,7 @@
 namespace styx {
 
   struct vec2f : public vec_union_f {
-    vec2f() {}
+    vec2f() { VECMATH_CHECK_ALIGN( vec2f ); }
     vec2f( fp32 x, fp32 y );
     explicit vec2f( fp32 s );
     vec2f( const __m128 &d );

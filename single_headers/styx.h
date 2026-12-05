@@ -4,6 +4,14 @@
 #include <cstdint>
 #include <immintrin.h>
 #include <utility>
+#if !defined( NDEBUG ) && !defined( VECMATH_NO_ALIGN_CHECK )
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#ifndef VECMATH_ALIGN_FAIL
+#define VECMATH_ALIGN_FAIL( msg ) ::styx::helpers::align_fail( msg )
+#endif
+#endif
 
 // No implicit fusion inside vecmath: only fmadd, fmsub, fnmadd and the FMA intrinsics fuse, so a
 // level's results don't depend on what the compiler contracts. clang contracts a * b + c within a
@@ -239,6 +247,46 @@ namespace styx {
   struct mat3f;
   struct mat4;
   struct mat4f;
+  // Debug builds check that styx objects sit at their type's alignment (16, 32 or 64 bytes): a
+  // misaligned one (from a cast into a byte buffer, a packed struct or an allocator that ignores
+  // alignas) makes the SIMD code fault with an access violation that names no cause. Checked in
+  // every default constructor and copy assignment, and where mat4's zmm code loads and stores.
+  // Off when NDEBUG is defined (release builds) or with VECMATH_NO_ALIGN_CHECK. On a misaligned
+  // object it calls VECMATH_ALIGN_FAIL( message ), by default align_fail(): the message to stderr,
+  // then abort() (without MSVC's debug dialog). Define it before including styx to report it
+  // another way, e.g. to a log or a breakpoint.
+#if !defined( NDEBUG ) && !defined( VECMATH_NO_ALIGN_CHECK )
+  namespace helpers {
+    // The default VECMATH_ALIGN_FAIL: the message to stderr, then abort(). MSVC's debug runtime
+    // would turn abort() into a "Debug Error" dialog, so that and its crash report are switched
+    // off first; the program ends with exit code 3 as on a plain abort().
+    [[noreturn]] inline void align_fail( const char *msg ) {
+      std::fputs( msg, stderr );
+      std::fputc( '\n', stderr );
+      std::fflush( stderr );
+#if defined( _MSC_VER )
+      _set_abort_behavior( 0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT );
+#endif
+      std::abort();
+    }
+
+    inline void check_align( const void *p, std::size_t align, const char *type ) {
+      if( reinterpret_cast<std::uintptr_t>( p ) % align != 0 ) {
+        char msg[192];
+        std::snprintf(
+          msg, sizeof msg, "styx: %s at %p is not %u-byte aligned (%s needs alignas(%u) storage)",
+          type, p, (unsigned)align, type, (unsigned)align
+        );
+        VECMATH_ALIGN_FAIL( msg );
+      }
+    }
+  } // namespace helpers
+#define VECMATH_CHECK_ALIGN_OF( ptr, T ) ::styx::helpers::check_align( ptr, alignof( T ), #T )
+#else
+#define VECMATH_CHECK_ALIGN_OF( ptr, T ) ( (void)0 )
+#endif
+#define VECMATH_CHECK_ALIGN( T ) VECMATH_CHECK_ALIGN_OF( this, T )
+
   struct vec_union_f {
     union alignas( 16 ) {
       __m128 s;
@@ -748,7 +796,7 @@ namespace styx {
   struct mat2 {
     vec_union _r[2];
 
-    mat2() {}
+    mat2() { VECMATH_CHECK_ALIGN( mat2 ); }
     explicit mat2( fp64 s );
 
     mat2( fp64 m00, fp64 m01, fp64 m10, fp64 m11 );
@@ -797,7 +845,7 @@ namespace styx {
   struct mat2f {
     vec_union_f _r[2];
 
-    mat2f() {}
+    mat2f() { VECMATH_CHECK_ALIGN( mat2f ); }
     explicit mat2f( fp32 s );
 
     mat2f( fp32 m00, fp32 m01, fp32 m10, fp32 m11 );
@@ -846,7 +894,7 @@ namespace styx {
   struct mat3 {
     vec_union _r[3];
 
-    mat3() {}
+    mat3() { VECMATH_CHECK_ALIGN( mat3 ); }
     explicit mat3( fp64 s );
     // clang-format off
       mat3(
@@ -899,7 +947,7 @@ namespace styx {
   struct mat3f {
     vec_union_f _r[3];
 
-    mat3f() {}
+    mat3f() { VECMATH_CHECK_ALIGN( mat3f ); }
     explicit mat3f( fp32 s );
     // clang-format off
       mat3f(
@@ -956,7 +1004,7 @@ namespace styx {
   struct alignas( 64 ) mat4 {
     vec_union _r[4];
 
-    mat4() {}
+    mat4() { VECMATH_CHECK_ALIGN( mat4 ); }
     explicit mat4( fp64 s );
     // clang-format off
     mat4(
@@ -1017,7 +1065,7 @@ namespace styx {
   struct alignas( 64 ) mat4f {
     vec_union_f _r[4];
 
-    mat4f() {}
+    mat4f() { VECMATH_CHECK_ALIGN( mat4f ); }
     explicit mat4f( fp32 s );
     // clang-format off
       mat4f(
@@ -1076,7 +1124,7 @@ namespace styx {
   struct vec3;
 
   struct quat : public vec_union {
-    quat() {}
+    quat() { VECMATH_CHECK_ALIGN( quat ); }
     quat( fp64 x, fp64 y, fp64 z, fp64 w );
     quat( const vec3 &v, fp64 s );
     explicit quat( fp64 s );
@@ -1148,7 +1196,7 @@ namespace styx {
   struct vec3f;
 
   struct quatf : public vec_union_f {
-    quatf() {}
+    quatf() { VECMATH_CHECK_ALIGN( quatf ); }
     quatf( fp32 x, fp32 y, fp32 z, fp32 w );
     quatf( const vec3f &v, fp32 s );
     explicit quatf( fp32 s );
@@ -1212,7 +1260,7 @@ namespace styx {
 namespace styx {
 
   struct vec2 : public vec_union {
-    vec2() {}
+    vec2() { VECMATH_CHECK_ALIGN( vec2 ); }
     vec2( fp64 x, fp64 y );
     explicit vec2( fp64 s );
     vec2( const __m128 &d );
@@ -1281,7 +1329,7 @@ namespace styx {
 namespace styx {
 
   struct vec2f : public vec_union_f {
-    vec2f() {}
+    vec2f() { VECMATH_CHECK_ALIGN( vec2f ); }
     vec2f( fp32 x, fp32 y );
     explicit vec2f( fp32 s );
     vec2f( const __m128 &d );
@@ -1344,7 +1392,7 @@ namespace styx {
 namespace styx {
 
   struct vec3 : public vec_union {
-    vec3() {}
+    vec3() { VECMATH_CHECK_ALIGN( vec3 ); }
     vec3( fp64 x, fp64 y, fp64 z );
     explicit vec3( fp64 v );
     vec3( const __m128 &d );
@@ -1412,7 +1460,7 @@ namespace styx {
 namespace styx {
 
   struct vec3f : public vec_union_f {
-    vec3f() {}
+    vec3f() { VECMATH_CHECK_ALIGN( vec3f ); }
     vec3f( fp32 x, fp32 y, fp32 z );
     explicit vec3f( fp32 s );
     vec3f( const __m128 &d );
@@ -1474,7 +1522,7 @@ namespace styx {
 namespace styx {
 
   struct vec4 : public vec_union {
-    vec4() {}
+    vec4() { VECMATH_CHECK_ALIGN( vec4 ); }
     vec4( fp64 x, fp64 y, fp64 z, fp64 w );
     explicit vec4( fp64 v );
     vec4( const __m128 &d );
@@ -1541,7 +1589,7 @@ namespace styx {
 namespace styx {
 
   struct vec4f : public vec_union_f {
-    vec4f() {}
+    vec4f() { VECMATH_CHECK_ALIGN( vec4f ); }
     vec4f( fp32 x, fp32 y, fp32 z, fp32 w );
     explicit vec4f( fp32 s );
     vec4f( const __m128 &d );
@@ -1728,6 +1776,7 @@ namespace styx {
   }
 
   inline mat2f &mat2f::operator=( const mat2f &o ) {
+    VECMATH_CHECK_ALIGN( mat2f );
     avx::m2f_store( *this, avx::m2f_load( o ) );
     return *this;
   }
@@ -1989,6 +2038,7 @@ namespace styx {
   }
 
   inline mat2f &mat2f::operator=( const mat2f &o ) {
+    VECMATH_CHECK_ALIGN( mat2f );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     return *this;
@@ -2267,6 +2317,7 @@ namespace styx {
   }
 
   inline mat3f &mat3f::operator=( const mat3f &o ) {
+    VECMATH_CHECK_ALIGN( mat3f );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
@@ -2957,6 +3008,7 @@ namespace styx {
   }
 
   inline mat4f &mat4f::operator=( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
     avx::m4_store( *this, avx::m4_load( o ) );
     return *this;
   }
@@ -3345,6 +3397,7 @@ namespace styx {
   // clang-format on
 
   inline mat4f &mat4f::operator=( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
@@ -3850,6 +3903,7 @@ namespace styx {
   inline quatf::quatf( const vec_union &d ) { s = helpers::cvt_m128( d ); }
 
   inline quatf &quatf::operator=( const quatf &o ) {
+    VECMATH_CHECK_ALIGN( quatf );
     s = o.s;
     return *this;
   }
@@ -4122,6 +4176,7 @@ namespace styx {
   }
 
   inline vec2f &vec2f::operator=( const vec2f &o ) {
+    VECMATH_CHECK_ALIGN( vec2f );
     s = o.s;
     return *this;
   }
@@ -4322,6 +4377,7 @@ namespace styx {
   }
 
   inline vec3f &vec3f::operator=( const vec3f &o ) {
+    VECMATH_CHECK_ALIGN( vec3f );
     s = o.s;
     return *this;
   }
@@ -4550,6 +4606,7 @@ namespace styx {
   inline vec4f::vec4f( const vec_union &d ) { s = helpers::cvt_m128( d ); }
 
   inline vec4f &vec4f::operator=( const vec4f &o ) {
+    VECMATH_CHECK_ALIGN( vec4f );
     s = o.s;
     return *this;
   }
@@ -4789,6 +4846,7 @@ namespace styx {
   }
 
   inline mat2f &mat2f::operator=( const mat2f &o ) {
+    VECMATH_CHECK_ALIGN( mat2f );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     return *this;
@@ -5004,6 +5062,7 @@ namespace styx {
   }
 
   inline mat3f &mat3f::operator=( const mat3f &o ) {
+    VECMATH_CHECK_ALIGN( mat3f );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
@@ -5283,6 +5342,7 @@ namespace styx {
   // clang-format on
 
   inline mat4f &mat4f::operator=( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
@@ -5627,6 +5687,7 @@ namespace styx {
   }
 
   inline quatf &quatf::operator=( const quatf &o ) {
+    VECMATH_CHECK_ALIGN( quatf );
     i = o.i;
     j = o.j;
     k = o.k;
@@ -5857,6 +5918,7 @@ namespace styx {
   }
 
   inline vec2f &vec2f::operator=( const vec2f &o ) {
+    VECMATH_CHECK_ALIGN( vec2f );
     vec_union_f::operator=( o ); // all four lanes: z and w are 0 in o
     return *this;
   }
@@ -6131,6 +6193,7 @@ namespace styx {
   }
 
   inline vec3f &vec3f::operator=( const vec3f &o ) {
+    VECMATH_CHECK_ALIGN( vec3f );
     x = o.x;
     y = o.y;
     z = o.z;
@@ -6420,6 +6483,7 @@ namespace styx {
   }
 
   inline vec4f &vec4f::operator=( const vec4f &o ) {
+    VECMATH_CHECK_ALIGN( vec4f );
     x = o.x;
     y = o.y;
     z = o.z;
@@ -6805,6 +6869,7 @@ namespace styx {
   }
 
   inline mat2 &mat2::operator=( const mat2 &o ) {
+    VECMATH_CHECK_ALIGN( mat2 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     return *this;
@@ -7081,6 +7146,7 @@ namespace styx {
   }
 
   inline mat3 &mat3::operator=( const mat3 &o ) {
+    VECMATH_CHECK_ALIGN( mat3 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
@@ -7555,6 +7621,7 @@ namespace styx {
     inline mat4_regs m4_load( const mat4 &m ) {
       mat4_regs r;
 #if defined( VECMATH_HAS_AVX512 )
+      VECMATH_CHECK_ALIGN_OF( &m, mat4 );
       r.z0 = _mm512_load_pd( m._r[0].a );
       r.z1 = _mm512_load_pd( m._r[2].a );
 #else
@@ -7569,6 +7636,7 @@ namespace styx {
     // Stores r into m whole.
     inline void m4_store( mat4 &m, const mat4_regs &r ) {
 #if defined( VECMATH_HAS_AVX512 )
+      VECMATH_CHECK_ALIGN_OF( &m, mat4 );
       _mm512_store_pd( m._r[0].a, r.z0 );
       _mm512_store_pd( m._r[2].a, r.z1 );
 #else
@@ -7709,20 +7777,21 @@ namespace styx {
     // k of rows 0 and 1 (2 and 3) of a in all of their half, times row k of b in both halves.
     inline mat4_regs m4_product( const mat4 &a, const mat4 &b ) {
       mat4_regs r;
-      __m512d   a01 = _mm512_load_pd( a._r[0].a ); // [ a0 | a1 ]
-      __m512d   a23 = _mm512_load_pd( a._r[2].a ); // [ a2 | a3 ]
-      __m512d   b0  = _mm512_broadcast_f64x4( b._r[0].s );
-      __m512d   b1  = _mm512_broadcast_f64x4( b._r[1].s );
-      __m512d   b2  = _mm512_broadcast_f64x4( b._r[2].s );
-      __m512d   b3  = _mm512_broadcast_f64x4( b._r[3].s );
-      __m512d   s01 = _mm512_mul_pd( _mm512_permutex_pd( a01, 0x55 ), b1 );
-      __m512d   s23 = _mm512_mul_pd( _mm512_permutex_pd( a23, 0x55 ), b1 );
-      s01           = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0x00 ), b0, s01 );
-      s23           = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0x00 ), b0, s23 );
-      s01           = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xAA ), b2, s01 );
-      s23           = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xAA ), b2, s23 );
-      r.z0          = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xFF ), b3, s01 );
-      r.z1          = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xFF ), b3, s23 );
+      VECMATH_CHECK_ALIGN_OF( &a, mat4 );
+      __m512d a01 = _mm512_load_pd( a._r[0].a ); // [ a0 | a1 ]
+      __m512d a23 = _mm512_load_pd( a._r[2].a ); // [ a2 | a3 ]
+      __m512d b0  = _mm512_broadcast_f64x4( b._r[0].s );
+      __m512d b1  = _mm512_broadcast_f64x4( b._r[1].s );
+      __m512d b2  = _mm512_broadcast_f64x4( b._r[2].s );
+      __m512d b3  = _mm512_broadcast_f64x4( b._r[3].s );
+      __m512d s01 = _mm512_mul_pd( _mm512_permutex_pd( a01, 0x55 ), b1 );
+      __m512d s23 = _mm512_mul_pd( _mm512_permutex_pd( a23, 0x55 ), b1 );
+      s01         = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0x00 ), b0, s01 );
+      s23         = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0x00 ), b0, s23 );
+      s01         = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xAA ), b2, s01 );
+      s23         = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xAA ), b2, s23 );
+      r.z0        = _mm512_fmadd_pd( _mm512_permutex_pd( a01, 0xFF ), b3, s01 );
+      r.z1        = _mm512_fmadd_pd( _mm512_permutex_pd( a23, 0xFF ), b3, s23 );
       return r;
     }
 #endif
@@ -7770,6 +7839,7 @@ namespace styx {
   }
 
   inline mat4 &mat4::operator=( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
     avx::m4_store( *this, avx::m4_load( o ) );
     return *this;
   }
@@ -8348,6 +8418,7 @@ namespace styx {
   inline quat::quat( const vec_union &d ) : quat( d.s ) {}
 
   inline quat &quat::operator=( const quat &o ) {
+    VECMATH_CHECK_ALIGN( quat );
     s = o.s;
     return *this;
   }
@@ -8588,6 +8659,7 @@ namespace styx {
   inline vec2::vec2( const vec_union &d ) : vec2( d.s ) {}
 
   inline vec2 &vec2::operator=( const vec2 &o ) {
+    VECMATH_CHECK_ALIGN( vec2 );
     s = o.s;
     return *this;
   }
@@ -8768,6 +8840,7 @@ namespace styx {
   inline vec3::vec3( const vec_union &d ) : vec3( d.s ) {}
 
   inline vec3 &vec3::operator=( const vec3 &o ) {
+    VECMATH_CHECK_ALIGN( vec3 );
     s = o.s;
     return *this;
   }
@@ -8951,6 +9024,7 @@ namespace styx {
   inline vec4::vec4( const vec_union &d ) : vec4( d.s ) {}
 
   inline vec4 &vec4::operator=( const vec4 &o ) {
+    VECMATH_CHECK_ALIGN( vec4 );
     s = o.s;
     return *this;
   }
@@ -9169,6 +9243,7 @@ namespace styx {
   }
 
   inline mat2 &mat2::operator=( const mat2 &o ) {
+    VECMATH_CHECK_ALIGN( mat2 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     return *this;
@@ -9436,6 +9511,7 @@ namespace styx {
   }
 
   inline mat3 &mat3::operator=( const mat3 &o ) {
+    VECMATH_CHECK_ALIGN( mat3 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
@@ -9785,6 +9861,7 @@ namespace styx {
   }
 
   inline mat4 &mat4::operator=( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
@@ -10218,6 +10295,7 @@ namespace styx {
   }
 
   inline quat &quat::operator=( const quat &o ) {
+    VECMATH_CHECK_ALIGN( quat );
     h[0] = o.h[0];
     h[1] = o.h[1];
     return *this;
@@ -10476,6 +10554,7 @@ namespace styx {
   }
 
   inline vec2 &vec2::operator=( const vec2 &o ) {
+    VECMATH_CHECK_ALIGN( vec2 );
     h[0] = o.h[0];
     h[1] = o.h[1];
     return *this;
@@ -10661,6 +10740,7 @@ namespace styx {
   }
 
   inline vec3 &vec3::operator=( const vec3 &o ) {
+    VECMATH_CHECK_ALIGN( vec3 );
     h[0] = o.h[0];
     h[1] = o.h[1];
     return *this;
@@ -10883,6 +10963,7 @@ namespace styx {
   }
 
   inline vec4 &vec4::operator=( const vec4 &o ) {
+    VECMATH_CHECK_ALIGN( vec4 );
     h[0] = o.h[0];
     h[1] = o.h[1];
     return *this;
@@ -11142,6 +11223,7 @@ namespace styx {
   }
 
   inline mat2 &mat2::operator=( const mat2 &o ) {
+    VECMATH_CHECK_ALIGN( mat2 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     return *this;
@@ -11357,6 +11439,7 @@ namespace styx {
   }
 
   inline mat3 &mat3::operator=( const mat3 &o ) {
+    VECMATH_CHECK_ALIGN( mat3 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
@@ -11650,6 +11733,7 @@ namespace styx {
   // clang-format on
 
   inline mat4 &mat4::operator=( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
@@ -11994,6 +12078,7 @@ namespace styx {
   inline quat::quat( const vec_union &d ) { vec_union::operator=( d ); }
 
   inline quat &quat::operator=( const quat &o ) {
+    VECMATH_CHECK_ALIGN( quat );
     i = o.i;
     j = o.j;
     k = o.k;
@@ -12232,6 +12317,7 @@ namespace styx {
   }
 
   inline vec2 &vec2::operator=( const vec2 &o ) {
+    VECMATH_CHECK_ALIGN( vec2 );
     vec_union::operator=( o ); // all four lanes: z and w are 0 in o
     return *this;
   }
@@ -12501,6 +12587,7 @@ namespace styx {
   }
 
   inline vec3 &vec3::operator=( const vec3 &o ) {
+    VECMATH_CHECK_ALIGN( vec3 );
     x = o.x;
     y = o.y;
     z = o.z;
@@ -12792,6 +12879,7 @@ namespace styx {
   inline vec4::vec4( const vec_union &d ) { vec_union::operator=( d ); }
 
   inline vec4 &vec4::operator=( const vec4 &o ) {
+    VECMATH_CHECK_ALIGN( vec4 );
     x = o.x;
     y = o.y;
     z = o.z;

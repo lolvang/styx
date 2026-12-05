@@ -42,6 +42,7 @@ namespace styx {
   }
 
   inline mat2f &mat2f::operator=( const mat2f &o ) {
+    VECMATH_CHECK_ALIGN( mat2f );
     avx::m2f_store( *this, avx::m2f_load( o ) );
     return *this;
   }

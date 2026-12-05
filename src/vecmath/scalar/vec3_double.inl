@@ -37,6 +37,7 @@ namespace styx {
   }
 
   inline vec3 &vec3::operator=( const vec3 &o ) {
+    VECMATH_CHECK_ALIGN( vec3 );
     x = o.x;
     y = o.y;
     z = o.z;

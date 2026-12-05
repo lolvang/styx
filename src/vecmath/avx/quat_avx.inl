@@ -17,6 +17,7 @@ namespace styx {
   inline quat::quat( const vec_union &d ) : quat( d.s ) {}
 
   inline quat &quat::operator=( const quat &o ) {
+    VECMATH_CHECK_ALIGN( quat );
     s = o.s;
     return *this;
   }

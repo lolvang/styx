@@ -30,6 +30,7 @@ namespace styx {
   }
 
   inline quat &quat::operator=( const quat &o ) {
+    VECMATH_CHECK_ALIGN( quat );
     h[0] = o.h[0];
     h[1] = o.h[1];
     return *this;

@@ -38,6 +38,7 @@ namespace styx {
   }
 
   inline vec2 &vec2::operator=( const vec2 &o ) {
+    VECMATH_CHECK_ALIGN( vec2 );
     vec_union::operator=( o ); // all four lanes: z and w are 0 in o
     return *this;
   }

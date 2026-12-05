@@ -53,6 +53,7 @@ namespace styx {
   }
 
   inline mat3f &mat3f::operator=( const mat3f &o ) {
+    VECMATH_CHECK_ALIGN( mat3f );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];

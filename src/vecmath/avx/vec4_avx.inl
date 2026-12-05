@@ -17,6 +17,7 @@ namespace styx {
   inline vec4::vec4( const vec_union &d ) : vec4( d.s ) {}
 
   inline vec4 &vec4::operator=( const vec4 &o ) {
+    VECMATH_CHECK_ALIGN( vec4 );
     s = o.s;
     return *this;
   }

@@ -2,8 +2,12 @@
 // offsets from a 64-byte boundary, in the bench's single mode (a compiler barrier after each
 // operation), 64 matrices per array (in L1), fastest of 15 runs. Build it for the v4 level (zig
 // build mat4-align). mat4 is 64-byte aligned since this measurement; offset 32 puts matrices where
-// the type no longer allows them, through casts, to show what the alignment saves. Offsets that
-// are not a multiple of 32 crash: the code reads rows with aligned 32-byte loads.
+// the type no longer allows them, through casts, to show what the alignment saves. That works only
+// at v3, whose code reads rows with aligned 32-byte loads: the v4 code loads and stores whole
+// matrices with aligned 64-byte zmm moves, which fault at offset 32 with clang (MSVC emits
+// unaligned moves), so v4 leaves those cases out. Offsets that are not a multiple of 32 crash at
+// both levels. Release builds only: a debug build stops at the first misaligned matrix (styx's
+// alignment check).
 #define NOMINMAX
 #include "../../src/styx.h"
 #include <chrono>
@@ -68,6 +72,15 @@ int main() {
   // clang-format on
   printf( "offsets a b out   a+b    a*b    transpose  (ns, single mode)\n" );
   for( int c = 0; c < 6; ++c ) {
+#if defined( VECMATH_HAS_AVX512 )
+    if( cases[c][0] != 0 || cases[c][1] != 0 || cases[c][2] != 0 ) {
+      printf(
+        "        %2d %2d %2d   n/a: the v4 code needs mat4's 64-byte alignment\n", cases[c][0],
+        cases[c][1], cases[c][2]
+      );
+      continue;
+    }
+#endif
     mat4 *p[3];
     for( int j = 0; j < 3; ++j ) {
       size_t base = ( 64 - (size_t)buf[j] % 64 ) % 64 + cases[c][j];

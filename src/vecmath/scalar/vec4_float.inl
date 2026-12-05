@@ -34,6 +34,7 @@ namespace styx {
   }
 
   inline vec4f &vec4f::operator=( const vec4f &o ) {
+    VECMATH_CHECK_ALIGN( vec4f );
     x = o.x;
     y = o.y;
     z = o.z;

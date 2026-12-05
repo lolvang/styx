@@ -5,7 +5,7 @@ namespace styx {
   struct mat3 {
     vec_union _r[3];
 
-    mat3() {}
+    mat3() { VECMATH_CHECK_ALIGN( mat3 ); }
     explicit mat3( fp64 s );
     // clang-format off
       mat3(

@@ -21,6 +21,7 @@ namespace styx {
   }
 
   inline vec2f &vec2f::operator=( const vec2f &o ) {
+    VECMATH_CHECK_ALIGN( vec2f );
     s = o.s;
     return *this;
   }

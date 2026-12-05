@@ -5,7 +5,7 @@ namespace styx {
   struct vec3;
 
   struct quat : public vec_union {
-    quat() {}
+    quat() { VECMATH_CHECK_ALIGN( quat ); }
     quat( fp64 x, fp64 y, fp64 z, fp64 w );
     quat( const vec3 &v, fp64 s );
     explicit quat( fp64 s );

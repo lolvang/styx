@@ -42,6 +42,7 @@ namespace styx {
   }
 
   inline mat4 &mat4::operator=( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
     avx::m4_store( *this, avx::m4_load( o ) );
     return *this;
   }

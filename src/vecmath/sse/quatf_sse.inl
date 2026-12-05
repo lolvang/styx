@@ -19,6 +19,7 @@ namespace styx {
   inline quatf::quatf( const vec_union &d ) { s = helpers::cvt_m128( d ); }
 
   inline quatf &quatf::operator=( const quatf &o ) {
+    VECMATH_CHECK_ALIGN( quatf );
     s = o.s;
     return *this;
   }

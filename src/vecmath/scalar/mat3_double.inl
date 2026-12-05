@@ -51,6 +51,7 @@ namespace styx {
   }
 
   inline mat3 &mat3::operator=( const mat3 &o ) {
+    VECMATH_CHECK_ALIGN( mat3 );
     _r[0] = o._r[0];
     _r[1] = o._r[1];
     _r[2] = o._r[2];
