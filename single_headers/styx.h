@@ -5,12 +5,46 @@
 #include <immintrin.h>
 #include <utility>
 #if defined( VECMATH_ALIGN_CHECK )
-#include <cstddef>
-#include <cstdio>
-#include <cstdlib>
 #ifndef VECMATH_ALIGN_FAIL
 #define VECMATH_ALIGN_FAIL( msg ) ::styx::helpers::align_fail( msg )
 #endif
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+// The alignment check's code (namespace styx::helpers, not part of the API), included by
+// vecmath.h only with VECMATH_ALIGN_CHECK; vecmath.h documents the check and defines its macros.
+
+namespace styx {
+  namespace helpers {
+    // The default VECMATH_ALIGN_FAIL: the message to stderr, then abort(). MSVC's debug runtime
+    // would turn abort() into a "Debug Error" dialog, so that and its crash report are switched
+    // off first; the program ends with exit code 3 as on a plain abort().
+    [[noreturn]] inline void align_fail( const char *msg ) {
+      std::fputs( msg, stderr );
+      std::fputc( '\n', stderr );
+      std::fflush( stderr );
+#if defined( _MSC_VER )
+      _set_abort_behavior( 0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT );
+#endif
+      std::abort();
+    }
+
+    inline void check_align( const void *p, std::size_t align, const char *type ) {
+      if( reinterpret_cast<std::uintptr_t>( p ) % align != 0 ) {
+        char msg[192];
+        std::snprintf(
+          msg, sizeof msg, "styx: %s at %p is not %u-byte aligned (%s needs alignas(%u) storage)",
+          type, p, (unsigned)align, type, (unsigned)align
+        );
+        VECMATH_ALIGN_FAIL( msg );
+      }
+    }
+  } // namespace helpers
+} // namespace styx
+
 #endif
 
 // No implicit fusion inside vecmath: only fmadd, fmsub, fnmadd and the FMA intrinsics fuse, so a
@@ -253,35 +287,11 @@ namespace styx {
   // with an access violation that names no cause. Checked in every default constructor and copy
   // assignment, and where mat4's zmm code loads and stores. Off by default, also in debug builds:
   // it runs on every vector operation, and debug builds of real-time code must stay fast enough to
-  // run. On a misaligned object it calls VECMATH_ALIGN_FAIL( message ), by default align_fail():
-  // the message to stderr, then abort() (without MSVC's debug dialog). Define it before including
-  // styx to report it another way, e.g. to a log or a breakpoint.
+  // run. On a misaligned object it calls VECMATH_ALIGN_FAIL( message ), by default
+  // helpers::align_fail() (helpers/align_check.inl): the message to stderr, then abort() (without
+  // MSVC's debug dialog). Define it before including styx to report it another way, e.g. to a log
+  // or a breakpoint.
 #if defined( VECMATH_ALIGN_CHECK )
-  namespace helpers {
-    // The default VECMATH_ALIGN_FAIL: the message to stderr, then abort(). MSVC's debug runtime
-    // would turn abort() into a "Debug Error" dialog, so that and its crash report are switched
-    // off first; the program ends with exit code 3 as on a plain abort().
-    [[noreturn]] inline void align_fail( const char *msg ) {
-      std::fputs( msg, stderr );
-      std::fputc( '\n', stderr );
-      std::fflush( stderr );
-#if defined( _MSC_VER )
-      _set_abort_behavior( 0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT );
-#endif
-      std::abort();
-    }
-
-    inline void check_align( const void *p, std::size_t align, const char *type ) {
-      if( reinterpret_cast<std::uintptr_t>( p ) % align != 0 ) {
-        char msg[192];
-        std::snprintf(
-          msg, sizeof msg, "styx: %s at %p is not %u-byte aligned (%s needs alignas(%u) storage)",
-          type, p, (unsigned)align, type, (unsigned)align
-        );
-        VECMATH_ALIGN_FAIL( msg );
-      }
-    }
-  } // namespace helpers
 #define VECMATH_CHECK_ALIGN_OF( ptr, T ) ::styx::helpers::check_align( ptr, alignof( T ), #T )
 #else
 #define VECMATH_CHECK_ALIGN_OF( ptr, T ) ( (void)0 )
