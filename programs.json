@@ -330,6 +330,11 @@
       "step": "arena-stats-cost",
       "description": "the cost of memory statistics counters on an arena's push fast path, timed in explorations/arena_stats",
       "source": "explorations/arena_stats/cost.cpp"
+    },
+    {
+      "step": "arena-fill-speed",
+      "description": "ways to fill a styx arena with data (copy from an array, or compute each element) against memcpy and std::vector, timed in explorations/arena_fill",
+      "source": "explorations/arena_fill/speed.cpp"
     }
   ]
 }

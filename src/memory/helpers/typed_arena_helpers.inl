@@ -93,11 +93,21 @@ namespace styx {
         return a;
       }
       // n elements copy-constructed from values[0..n), which must not lie in the pushed range.
+      // A type whose copy constructor is trivial (it copies the bytes) is copied with memcpy,
+      // as std::uninitialized_copy does: MSVC's memcpy writes large blocks about 25% faster
+      // than the loop (explorations/arena_fill), and the compilers make the same code of both
+      // for small ones.
       template <class T> T *place_copies( void *p, const T *values, std::size_t n ) {
         check_type<T>();
         T *a = static_cast<T *>( p );
-        for( std::size_t i = 0; i < n; ++i ) {
-          new( a + i ) T( values[i] );
+        if constexpr( std::is_trivially_copy_constructible<T>::value ) {
+          if( n != 0 ) {
+            std::memcpy( static_cast<void *>( a ), values, n * sizeof( T ) );
+          }
+        } else {
+          for( std::size_t i = 0; i < n; ++i ) {
+            new( a + i ) T( values[i] );
+          }
         }
         return a;
       }

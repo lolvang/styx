@@ -278,6 +278,28 @@ namespace styx {
       CHECK( g.push_array( src, 3 )[2].value == 3.5 );
     }
 
+    // A copy constructor that isn't trivial runs for each element (the memcpy path is only for
+    // trivial ones): this one marks its copies.
+    struct marked {
+      int id;
+      int copies;
+      marked( int i ) : id( i ), copies( 0 ) {}
+      marked( const marked &o ) : id( o.id ), copies( o.copies + 1 ) {}
+    };
+
+    TEST_CASE( "typed_arena_push_copies_runs_copy_constructor" ) {
+      const marked              src[3] = { marked( 1 ), marked( 2 ), marked( 3 ) };
+      typed_fixed_arena<marked> t( 10 );
+      marked                   *p = t.push_array( src, 3 );
+      CHECK( p[2].id == 3 );
+      CHECK( p[2].copies == 1 );
+      fixed_arena u( 1024 );
+      marked     *q = u.push_array( p, 3 );
+      CHECK( q[0].id == 1 );
+      CHECK( q[0].copies == 2 );
+      CHECK( u.try_push_array( src, 0 ) != nullptr );
+    }
+
     TEST_CASE( "typed_arena_styx_types" ) {
       typed_growing_arena<mat4> m( 10, 10, 1000 );
       for( int i = 0; i < 100; ++i ) {
