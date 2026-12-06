@@ -8,7 +8,7 @@
 namespace styx {
   namespace typed_arena_test {
     using namespace styx::mem;
-    using namespace styx::os_memory_test; // page_state, test-only
+    using namespace styx::os_test; // page_state, test-only
     using arena_test::aligned;
     using arena_test::fail_message;
     using arena_test::k_page;

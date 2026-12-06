@@ -9,7 +9,7 @@
 namespace styx {
   namespace arena_test {
     using namespace styx::mem;
-    using namespace styx::os_memory_test; // page_state, test-only
+    using namespace styx::os_test; // page_state, test-only
 
     inline bool aligned( const void *p, std::size_t align ) {
       return reinterpret_cast<std::uintptr_t>( p ) % align == 0;

@@ -8,8 +8,7 @@
 #endif
 
 namespace styx {
-  namespace os_memory_test {
-    using namespace styx::mem;
+  namespace os_test {
 
     // A byte pattern that differs between neighbouring bytes and pages.
     inline uint8 pattern( std::size_t i ) { return uint8( ( i * 7 + i / 4096 + 1 ) & 0xff ); }
@@ -56,7 +55,7 @@ namespace styx {
       return mbi.State == MEM_RESERVE ? page::reserved : page::free;
     }
 #else
-    // Linux has no reserved/committed query: styx::mem::os reserves with PROT_NONE and commits
+    // Linux has no reserved/committed query: styx::os reserves with PROT_NONE and commits
     // by making pages readable and writable, so the permissions of the mapping that holds p
     // (from /proc/self/maps) give the state; an address in no mapping is free.
     inline page page_state( const void *p ) {
@@ -156,5 +155,5 @@ namespace styx {
       CHECK( static_cast<uint8 *>( base )[0] == 1 );
       os::release( base, reserved );
     }
-  } // namespace os_memory_test
+  } // namespace os_test
 } // namespace styx

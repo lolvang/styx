@@ -4,3 +4,4 @@ build/
 tests.rdbg
 .zig-cache
 zig-out/
+__pycache__/

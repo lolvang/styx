@@ -13201,6 +13201,192 @@ namespace styx {
 #undef VECMATH_CONTRACT_OFF
 #endif
 
+// styx::os: the OS calls styx is built on, one plain function per call, with a branch per
+// platform (Windows, POSIX). All of styx's OS-specific code lives here; the rest of styx
+// (the arenas in styx::mem, the Timer in styx::timer) is written against these functions.
+// They are public: code outside styx may call them too.
+
+#include <cstdint>
+
+namespace styx {
+  namespace os {
+    // The OS's high-resolution monotonic clock, raw: a tick count and the length of one tick.
+    // The count only goes forward and is meant for measuring intervals (its zero point is
+    // arbitrary). styx::timer::Timer wraps it for elapsed seconds.
+
+    // The current tick count: QueryPerformanceCounter on Windows, std::chrono::steady_clock
+    // elsewhere.
+    std::int64_t ticks();
+
+    // Seconds per tick, read from the OS once.
+    double tick_seconds();
+  } // namespace os
+} // namespace styx
+
+#if defined( _WIN32 )
+#include <windows.h>
+
+namespace styx {
+  namespace os {
+    inline std::int64_t ticks() {
+      LARGE_INTEGER now;
+      QueryPerformanceCounter( &now );
+      return std::int64_t( now.QuadPart );
+    }
+
+    inline double tick_seconds() {
+      static const double cached = []() {
+        LARGE_INTEGER freq;
+        QueryPerformanceFrequency( &freq );
+        return 1.0 / double( freq.QuadPart );
+      }();
+      return cached;
+    }
+  } // namespace os
+} // namespace styx
+
+#else
+#include <chrono>
+
+namespace styx {
+  namespace os {
+    inline std::int64_t ticks() {
+      return std::int64_t( std::chrono::steady_clock::now().time_since_epoch().count() );
+    }
+
+    inline double tick_seconds() {
+      using period = std::chrono::steady_clock::period;
+      return double( period::num ) / double( period::den );
+    }
+  } // namespace os
+} // namespace styx
+#endif
+
+#include <cstddef>
+
+namespace styx {
+  // The OS page calls styx::mem's arenas are built on: reserve address space, then commit
+  // pages of it as they are needed. A new platform gets its own branch of these five functions
+  // in memory.inl.
+  //
+  // Reserved memory costs address space but no RAM; committed memory can be read and written
+  // and reads as zero until it is first written. Addresses passed to commit, decommit and
+  // release must lie inside one reservation, start on a page boundary and cover whole pages
+  // (multiples of info().page_size).
+  namespace os {
+    struct page_info {
+      std::size_t page_size;           // commit granularity: 4 KiB on x86-64
+      std::size_t reserve_granularity; // reservations start on multiples of this (64 KiB on
+                                       // Windows, the page size elsewhere)
+    };
+
+    // The page size and reserve granularity, read from the OS once.
+    page_info info();
+
+    // Reserves `bytes` of address space, not yet usable. Returns nullptr on failure.
+    void *reserve( std::size_t bytes );
+
+    // Makes [p, p + bytes) readable and writable. Committing pages that are already committed is
+    // allowed and keeps their contents. Returns false on failure (on Windows when the commit
+    // limit, RAM plus page file, is reached).
+    bool commit( void *p, std::size_t bytes );
+
+    // Gives the RAM of [p, p + bytes) back to the OS and makes the range inaccessible again; it
+    // stays reserved, and a later commit gives zeroed pages.
+    void decommit( void *p, std::size_t bytes );
+
+    // Releases a whole reservation: `p` and `bytes` as returned by and passed to reserve().
+    void release( void *p, std::size_t bytes );
+  } // namespace os
+} // namespace styx
+
+#if defined( _WIN32 )
+#include <windows.h>
+
+namespace styx {
+  namespace os {
+    inline page_info info() {
+      static const page_info cached = []() {
+        SYSTEM_INFO si;
+        GetSystemInfo( &si );
+        return page_info{ std::size_t( si.dwPageSize ), std::size_t( si.dwAllocationGranularity ) };
+      }();
+      return cached;
+    }
+
+    inline void *reserve( std::size_t bytes ) {
+      return VirtualAlloc( nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS );
+    }
+
+    inline bool commit( void *p, std::size_t bytes ) {
+      return VirtualAlloc( p, bytes, MEM_COMMIT, PAGE_READWRITE ) != nullptr;
+    }
+
+    inline void decommit( void *p, std::size_t bytes ) {
+      // MEM_DECOMMIT is what this call is for; MSVC's analyzer warns about it (C6250) as if
+      // MEM_RELEASE had been meant.
+      VirtualFree( p, bytes, MEM_DECOMMIT );
+    }
+
+    inline void release( void *p, std::size_t bytes ) {
+      (void)bytes; // MEM_RELEASE takes size 0 and frees the whole reservation
+      VirtualFree( p, 0, MEM_RELEASE );
+    }
+  } // namespace os
+} // namespace styx
+
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+
+// MAP_NORESERVE: don't reserve swap for the range (matters where overcommit is off). macOS has
+// no such flag and needs none.
+#if defined( MAP_NORESERVE )
+#define STYX_MEM_MAP_NORESERVE MAP_NORESERVE
+#else
+#define STYX_MEM_MAP_NORESERVE 0
+#endif
+
+namespace styx {
+  namespace os {
+    inline page_info info() {
+      static const page_info cached = []() {
+        const std::size_t page = std::size_t( sysconf( _SC_PAGESIZE ) );
+        return page_info{ page, page };
+      }();
+      return cached;
+    }
+
+    inline void *reserve( std::size_t bytes ) {
+      void *p = mmap(
+        nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
+      );
+      if( p == MAP_FAILED ) {
+        return nullptr;
+      }
+      return p;
+    }
+
+    inline bool commit( void *p, std::size_t bytes ) {
+      return mprotect( p, bytes, PROT_READ | PROT_WRITE ) == 0;
+    }
+
+    inline void decommit( void *p, std::size_t bytes ) {
+      // Map fresh inaccessible pages over the range: drops the old pages and their RAM at once,
+      // on Linux and macOS alike (mprotect alone would keep the contents, and macOS's
+      // MADV_DONTNEED doesn't free right away).
+      mmap(
+        p, bytes, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
+      );
+    }
+
+    inline void release( void *p, std::size_t bytes ) { munmap( p, bytes ); }
+  } // namespace os
+} // namespace styx
+
+#undef STYX_MEM_MAP_NORESERVE
+#endif
+
 namespace styx {
   namespace xor_shift {
     struct Rng32 {
@@ -13305,6 +13491,8 @@ namespace styx {
 
 namespace styx {
   namespace timer {
+    // Elapsed time in seconds, over the OS's monotonic clock (styx::os::ticks). tick() returns
+    // the seconds since construction or since the previous tick().
     struct Timer {
       Timer();
       fp64  tick();
@@ -13314,55 +13502,18 @@ namespace styx {
   } // namespace timer
 } // namespace styx
 
-#if ( defined( _WIN32 ) || defined( _WIN64 ) )
-#include <windows.h>
 namespace styx {
   namespace timer {
+    inline Timer::Timer() : s_freq( os::tick_seconds() ), last( os::ticks() ) {}
 
-    Timer::Timer() {
-      LARGE_INTEGER c;
-      QueryPerformanceFrequency( &c );
-      s_freq = 1.0 / double( c.QuadPart );
-      QueryPerformanceCounter( &c );
-      last = c.QuadPart;
-    }
-
-    fp64 Timer::tick() {
-      LARGE_INTEGER now;
-      QueryPerformanceCounter( &now );
-      const int64 elapsed = now.QuadPart - last;
-      last                = now.QuadPart;
+    inline fp64 Timer::tick() {
+      const int64 now     = os::ticks();
+      const int64 elapsed = now - last;
+      last                = now;
       return elapsed * s_freq;
     }
   } // namespace timer
 } // namespace styx
-
-#else
-#include <chrono>
-namespace styx {
-  namespace timer {
-
-    Timer::Timer() {
-      typedef std::chrono::high_resolution_clock Clock;
-
-      s_freq = fp64( Clock::period::num ) / fp64( Clock::period::den );
-      last   = int64( Clock::now().time_since_epoch().count() );
-    }
-
-    fp64 Timer::tick() {
-      typedef std::chrono::high_resolution_clock Clock;
-
-      int64 now     = int64( Clock::now().time_since_epoch().count() );
-      int64 elapsed = now - last;
-      last          = now;
-
-      return elapsed * s_freq;
-    }
-
-  } // namespace timer
-} // namespace styx
-
-#endif
 
 #include <cstdio>
 #if defined( _MSC_VER ) && !defined( __clang__ )
@@ -13586,140 +13737,6 @@ namespace styx {
 
 // styx::mem: memory for styx's higher-level code. styx never allocates behind the caller's back;
 // code that needs memory takes it from an arena the caller owns.
-
-#include <cstddef>
-
-namespace styx {
-  namespace mem {
-    // The OS page calls the arenas are built on: reserve address space, then commit pages of it
-    // as they are needed. This is the only OS-specific code in styx::mem; a new platform gets its
-    // own branch of these five functions in memory.inl.
-    //
-    // Reserved memory costs address space but no RAM; committed memory can be read and written
-    // and reads as zero until it is first written. Addresses passed to commit, decommit and
-    // release must lie inside one reservation, start on a page boundary and cover whole pages
-    // (multiples of info().page_size).
-    namespace os {
-      struct page_info {
-        std::size_t page_size;           // commit granularity: 4 KiB on x86-64
-        std::size_t reserve_granularity; // reservations start on multiples of this (64 KiB on
-                                         // Windows, the page size elsewhere)
-      };
-
-      // The page size and reserve granularity, read from the OS once.
-      page_info info();
-
-      // Reserves `bytes` of address space, not yet usable. Returns nullptr on failure.
-      void *reserve( std::size_t bytes );
-
-      // Makes [p, p + bytes) readable and writable. Committing pages that are already committed is
-      // allowed and keeps their contents. Returns false on failure (on Windows when the commit
-      // limit, RAM plus page file, is reached).
-      bool commit( void *p, std::size_t bytes );
-
-      // Gives the RAM of [p, p + bytes) back to the OS and makes the range inaccessible again; it
-      // stays reserved, and a later commit gives zeroed pages.
-      void decommit( void *p, std::size_t bytes );
-
-      // Releases a whole reservation: `p` and `bytes` as returned by and passed to reserve().
-      void release( void *p, std::size_t bytes );
-    } // namespace os
-  } // namespace mem
-} // namespace styx
-
-#if defined( _WIN32 )
-#include <windows.h>
-
-namespace styx {
-  namespace mem {
-    namespace os {
-      inline page_info info() {
-        static const page_info cached = []() {
-          SYSTEM_INFO si;
-          GetSystemInfo( &si );
-          return page_info{
-            std::size_t( si.dwPageSize ), std::size_t( si.dwAllocationGranularity )
-          };
-        }();
-        return cached;
-      }
-
-      inline void *reserve( std::size_t bytes ) {
-        return VirtualAlloc( nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS );
-      }
-
-      inline bool commit( void *p, std::size_t bytes ) {
-        return VirtualAlloc( p, bytes, MEM_COMMIT, PAGE_READWRITE ) != nullptr;
-      }
-
-      inline void decommit( void *p, std::size_t bytes ) {
-        // MEM_DECOMMIT is what this call is for; MSVC's analyzer warns about it (C6250) as if
-        // MEM_RELEASE had been meant.
-        VirtualFree( p, bytes, MEM_DECOMMIT );
-      }
-
-      inline void release( void *p, std::size_t bytes ) {
-        (void)bytes; // MEM_RELEASE takes size 0 and frees the whole reservation
-        VirtualFree( p, 0, MEM_RELEASE );
-      }
-    } // namespace os
-  } // namespace mem
-} // namespace styx
-
-#else
-#include <sys/mman.h>
-#include <unistd.h>
-
-// MAP_NORESERVE: don't reserve swap for the range (matters where overcommit is off). macOS has
-// no such flag and needs none.
-#if defined( MAP_NORESERVE )
-#define STYX_MEM_MAP_NORESERVE MAP_NORESERVE
-#else
-#define STYX_MEM_MAP_NORESERVE 0
-#endif
-
-namespace styx {
-  namespace mem {
-    namespace os {
-      inline page_info info() {
-        static const page_info cached = []() {
-          const std::size_t page = std::size_t( sysconf( _SC_PAGESIZE ) );
-          return page_info{ page, page };
-        }();
-        return cached;
-      }
-
-      inline void *reserve( std::size_t bytes ) {
-        void *p = mmap(
-          nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
-        );
-        if( p == MAP_FAILED ) {
-          return nullptr;
-        }
-        return p;
-      }
-
-      inline bool commit( void *p, std::size_t bytes ) {
-        return mprotect( p, bytes, PROT_READ | PROT_WRITE ) == 0;
-      }
-
-      inline void decommit( void *p, std::size_t bytes ) {
-        // Map fresh inaccessible pages over the range: drops the old pages and their RAM at once,
-        // on Linux and macOS alike (mprotect alone would keep the contents, and macOS's
-        // MADV_DONTNEED doesn't free right away).
-        mmap(
-          p, bytes, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1,
-          0
-        );
-      }
-
-      inline void release( void *p, std::size_t bytes ) { munmap( p, bytes ); }
-    } // namespace os
-  } // namespace mem
-} // namespace styx
-
-#undef STYX_MEM_MAP_NORESERVE
-#endif
 
 #include <cstddef>
 #include <cstdint>
