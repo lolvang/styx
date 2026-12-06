@@ -129,6 +129,19 @@ static void report( const char *precision, const char *path, const char *op, dou
 #define NOINLINE __attribute__( ( noinline ) )
 #endif
 
+// Leaves the timed loop's own code (the indexing of the inputs and of out) out of
+// -fsanitize=undefined, which zig's release-safe builds use. clang can't always lift those checks
+// out of the loop: with the output in the shared block (bench_block.h) it kept a null, overflow and
+// alignment check per element, which cost more than the operation (0.31 -> 0.56 ns for a single
+// vec2 dot). styx's own functions, inlined into the loop, keep their checks, since clang adds the
+// checks to each function's own code. Optimized builds only, so debug builds time the same code as
+// before.
+#if defined( __clang__ ) && defined( __OPTIMIZE__ )
+#define LOOP_NO_UBSAN __attribute__( ( no_sanitize( "undefined" ) ) )
+#else
+#define LOOP_NO_UBSAN
+#endif
+
 // Runs f( args... ) out of line: every timed loop is a function of its own (one instantiation per
 // lambda), with its own inlining budget.
 template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( args... ); }
@@ -140,7 +153,7 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
 // label).
 #define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, IN_BYTES, LOOP_PRAGMA, BODY )           \
   run(                                                                                            \
-    [=]( BENCH_PARAMS ) {                                                                         \
+    [=]( BENCH_PARAMS ) LOOP_NO_UBSAN {                                                           \
       constexpr int      n      = inputs_in_l1( IN_BYTES + sizeof( OUT_T ) ) / 4 * 4;             \
       constexpr int      passes = N * PASSES / n;                                                 \
       OUT_T             *out = reinterpret_cast<OUT_T *>( out_area );                             \
