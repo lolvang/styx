@@ -13,6 +13,8 @@
 //   malloc_free      malloc N times, then free each
 //   raw_bump         the floor: a hand-written bump pointer over a plain array (a bounds check,
 //                    no alignment step, since every object has the same size)
+//   raw_align_base   a hand-written untyped push, aligning the address (data + pos)
+//   raw_align_nobase the same, aligning the position alone
 // and two that create their arena every frame (the first use of an arena: reserve, commit and
 // the page faults of first touch, then release):
 //   fixed_cold       a new fixed_arena for N particles each frame
@@ -21,6 +23,7 @@
 // The times are ns per object, the fastest frame of `frames`; the whole set runs twice so a
 // time that moves between runs shows up as such.
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -68,6 +71,57 @@ NOINL void frame_raw_bump() {
   }
   g_sink    = g_raw.data[N - 1].id;
   g_raw.pos = 0;
+}
+
+// The untyped push's alignment step, on a plain struct: as the arena does it (relative to the
+// data's address, so any data works) and without the address (correct only when the data is
+// aligned at least as much as the push).
+struct raw_arena {
+  char       *data;
+  std::size_t pos, end;
+};
+alignas( 64 ) char g_raw_bytes[N * sizeof( particle )];
+raw_arena g_raw_a{ g_raw_bytes, 0, sizeof g_raw_bytes };
+
+inline void *raw_push_base( raw_arena &s, std::size_t size, std::size_t align ) {
+  const std::uintptr_t base  = reinterpret_cast<std::uintptr_t>( s.data );
+  const std::uintptr_t mask  = std::uintptr_t( align - 1 );
+  const std::size_t    start = std::size_t( ( ( base + s.pos + mask ) & ~mask ) - base );
+  if( start <= s.end && size <= s.end - start ) {
+    s.pos = start + size;
+    return s.data + start;
+  }
+  std::abort();
+}
+
+inline void *raw_push_nobase( raw_arena &s, std::size_t size, std::size_t align ) {
+  const std::size_t mask  = align - 1;
+  const std::size_t start = ( s.pos + mask ) & ~mask;
+  if( start <= s.end && size <= s.end - start ) {
+    s.pos = start + size;
+    return s.data + start;
+  }
+  std::abort();
+}
+
+NOINL void frame_raw_align_base() {
+  particle *last = nullptr;
+  for( int i = 0; i < N; ++i ) {
+    last = new( raw_push_base( g_raw_a, sizeof( particle ), alignof( particle ) ) )
+      particle( make( i ) );
+  }
+  g_sink      = last->id;
+  g_raw_a.pos = 0;
+}
+
+NOINL void frame_raw_align_nobase() {
+  particle *last = nullptr;
+  for( int i = 0; i < N; ++i ) {
+    last = new( raw_push_nobase( g_raw_a, sizeof( particle ), alignof( particle ) ) )
+      particle( make( i ) );
+  }
+  g_sink      = last->id;
+  g_raw_a.pos = 0;
 }
 
 NOINL void frame_typed_fixed() {
@@ -200,6 +254,8 @@ int main() {
     { "new_delete", frame_new_delete },
     { "malloc_free", frame_malloc_free },
     { "raw_bump", frame_raw_bump },
+    { "raw_align_base", frame_raw_align_base },
+    { "raw_align_nobase", frame_raw_align_nobase },
     { "fixed_cold", frame_fixed_cold },
     { "growing_cold", frame_growing_cold },
   };

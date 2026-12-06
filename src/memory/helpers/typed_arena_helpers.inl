@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <new>
 
 // The typed arenas' shared code (namespace styx::mem::helpers, not part of the API): element
@@ -57,6 +58,18 @@ namespace styx {
       template <class T> T *construct( void *p, const T &value ) {
         return p == nullptr ? nullptr : new( p ) T( value );
       }
+      // As construct, for the pushes that never return null (push_array( 0 ) on an empty arena
+      // returns null, but constructs nothing): no null check, so the compiler doesn't test the
+      // arena's data on every push.
+      template <class T> T *place( void *p ) { return new( p ) T; }
+      template <class T> T *place( void *p, const T &value ) { return new( p ) T( value ); }
+      template <class T> T *place_array( void *p, std::size_t n ) {
+        T *a = static_cast<T *>( p );
+        for( std::size_t i = 0; i < n; ++i ) {
+          new( a + i ) T;
+        }
+        return a;
+      }
       template <class T> T *construct_array( void *p, std::size_t n ) {
         if( p == nullptr ) {
           return nullptr;
@@ -74,7 +87,7 @@ namespace styx {
       // alignment step. Only the fit is checked (pos <= end always). What doesn't fit takes the
       // untyped slow path, whose alignment step then changes nothing.
       inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
-        if( size <= s.end - s.pos ) {
+        if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
           s.pos += size;
           unpoison( p, size );
@@ -85,7 +98,7 @@ namespace styx {
       inline void *push_packed(
         arena_state &s, std::size_t size, std::size_t align, const char *kind
       ) {
-        if( size <= s.end - s.pos ) {
+        if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
           s.pos += size;
           unpoison( p, size );
@@ -100,13 +113,13 @@ namespace styx {
 
       // The typed pushes, over an arena's state; `kind` names the arena in failure messages.
       template <class T> T *typed_push( arena_state &s, const char *kind ) {
-        return construct<T>( push_packed( s, sizeof( T ), alignof( T ), kind ) );
+        return place<T>( push_packed( s, sizeof( T ), alignof( T ), kind ) );
       }
       template <class T> T *typed_push( arena_state &s, const T &value, const char *kind ) {
-        return construct<T>( push_packed( s, sizeof( T ), alignof( T ), kind ), value );
+        return place<T>( push_packed( s, sizeof( T ), alignof( T ), kind ), value );
       }
       template <class T> T *typed_push_array( arena_state &s, std::size_t n, const char *kind ) {
-        return construct_array<T>(
+        return place_array<T>(
           push_packed( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
         );
       }
@@ -122,8 +135,8 @@ namespace styx {
         );
       }
       template <class T> T *typed_push_zeroed( arena_state &s, const char *kind ) {
-        return construct<T>(
-          zeroed( push_packed( s, sizeof( T ), alignof( T ), kind ), sizeof( T ) )
+        return place<T>(
+          std::memset( push_packed( s, sizeof( T ), alignof( T ), kind ), 0, sizeof( T ) )
         );
       }
       template <class T>

@@ -54,6 +54,21 @@ namespace styx {
       void *p64 = a.push_bytes( 8, 64 );
       CHECK( aligned( p64, 64 ) );
       CHECK( a.pos() == std::size_t( static_cast<char *>( p64 ) - p1 ) + 8 );
+
+      // Data on an 8-byte boundary but not a 16-byte one: pushes aligned to at most 8 align
+      // the position alone, larger ones go by the address. Both must give aligned pointers.
+      buffer_arena b( mem + 8, 1000 );
+      char        *q1 = static_cast<char *>( b.push_bytes( 3, 1 ) );
+      CHECK( q1 == reinterpret_cast<char *>( mem + 8 ) );
+      void *q8 = b.push_bytes( 8, 8 );
+      CHECK( q8 == mem + 16 );
+      void *q16 = b.push_bytes( 16, 16 );
+      CHECK( q16 == mem + 32 );
+      void *q4 = b.push_bytes( 4, 4 );
+      CHECK( q4 == mem + 48 );
+      void *q64b = b.push_bytes( 1, 64 );
+      CHECK( q64b == mem + 64 );
+      CHECK( b.pos() == 64 - 8 + 1 );
     }
 
     TEST_CASE( "buffer_arena_full" ) {

@@ -13,15 +13,17 @@ namespace styx {
     // Everything in an arena has one lifetime: it is pushed during one phase and dies together
     // at the next reset. Nothing frees part of an arena.
     struct arena_state {
-      char       *data;     // first usable byte
-      std::size_t pos;      // bytes in use
-      std::size_t end;      // bytes usable now (committed); a push past it takes the slow path
-      std::size_t cap;      // bytes it can ever hold; end < cap means it can grow
-      std::size_t step;     // bytes committed per grow (unused while end == cap)
-      std::size_t initial;  // bytes kept committed by reset_and_decommit (growing only)
-      std::size_t reserved; // bytes reserved from the OS, for release (0: not the arena's own)
-      std::size_t lead;     // bytes from the reservation's start to data (an alignment above
-                            // the reserve granularity); release frees from data - lead
+      char       *data;       // first usable byte
+      std::size_t pos;        // bytes in use
+      std::size_t end;        // bytes usable now (committed); a push past it takes the slow path
+      std::size_t cap;        // bytes it can ever hold; end < cap means it can grow
+      std::size_t step;       // bytes committed per grow (unused while end == cap)
+      std::size_t initial;    // bytes kept committed by reset_and_decommit (growing only)
+      std::size_t reserved;   // bytes reserved from the OS, for release (0: not the arena's own)
+      std::size_t lead;       // bytes from the reservation's start to data (an alignment above
+                              // the reserve granularity); release frees from data - lead
+      std::size_t data_align; // the largest power of two data is a multiple of (0: no data);
+                              // a push aligned to at most this aligns pos alone
     };
 
     // A non-owning handle to any arena, for functions that push into memory the caller owns.

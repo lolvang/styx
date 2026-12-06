@@ -14,6 +14,15 @@
 #else
 #define STYX_MEM_NOINLINE __attribute__( ( noinline ) )
 #endif
+// STYX_MEM_LIKELY( c ): c, marked as the usual case so the compiler lays the push out as
+// straight-line code (clang otherwise jumps around the slow path on every push). MSVC has no
+// such hint before C++20 and lays it out well anyway. Not undefined at the end of this file:
+// typed_arena_helpers.inl uses it too.
+#if defined( __GNUC__ ) || defined( __clang__ )
+#define STYX_MEM_LIKELY( c ) __builtin_expect( !!( c ), 1 )
+#else
+#define STYX_MEM_LIKELY( c ) ( c )
+#endif
 
 // STYX_MEM_POISON (opt-in, any build): keep the memory at and above an arena's position from
 // being used by mistake. Built with AddressSanitizer, the arenas poison [pos, end): pushes
@@ -94,15 +103,35 @@ namespace styx {
 
       // The state of an arena that owns nothing: a moved-from or released one. end == cap == 0,
       // so every push takes the slow path and finds it full.
-      inline arena_state empty_state() { return arena_state{ nullptr, 0, 0, 0, 0, 0, 0, 0 }; }
+      inline arena_state empty_state() { return arena_state{ nullptr, 0, 0, 0, 0, 0, 0, 0, 0 }; }
 
       // The position the next push aligned to `align` starts at. Aligns the real address, so
       // memory that doesn't start aligned (a buffer_arena's) still gives aligned pushes.
-      inline std::size_t aligned_pos( const arena_state &s, std::size_t align ) {
+      // The largest power of two p is a multiple of (0 for nullptr): an arena's data_align.
+      inline std::size_t address_align( const void *p ) {
+        const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( p );
+        return std::size_t( a & ( ~a + 1 ) );
+      }
+
+      // The first position at or after pos whose address is a multiple of `align`. When the
+      // data is aligned at least as much (the usual case: OS arenas start on a page), aligning
+      // pos is enough; only a larger alignment needs the data's address. Keeping the address
+      // out of the usual case takes two operations off the chain from one push's pos to the
+      // next (explorations/arena_push).
+      STYX_MEM_NOINLINE inline std::size_t aligned_pos_by_address(
+        const arena_state &s, std::size_t align
+      ) {
         const std::uintptr_t base    = reinterpret_cast<std::uintptr_t>( s.data );
         const std::uintptr_t mask    = std::uintptr_t( align - 1 );
         const std::uintptr_t aligned = ( base + s.pos + mask ) & ~mask;
         return std::size_t( aligned - base );
+      }
+      inline std::size_t aligned_pos( const arena_state &s, std::size_t align ) {
+        if( !STYX_MEM_LIKELY( align <= s.data_align ) ) {
+          return aligned_pos_by_address( s, align ); // rare: kept out of the push's code
+        }
+        const std::size_t mask = align - 1;
+        return ( s.pos + mask ) & ~mask;
       }
 
       // Where a push of `size` bytes aligned to `align` would start, if it fits in what is usable
@@ -163,7 +192,7 @@ namespace styx {
         return s.data + start;
       }
 
-      STYX_MEM_NOINLINE inline void push_fail(
+      [[noreturn]] STYX_MEM_NOINLINE inline void push_fail(
         const arena_state &s, std::size_t size, std::size_t align, const char *kind
       ) {
         char        msg[256];
@@ -188,7 +217,7 @@ namespace styx {
       // `size` bytes aligned to `align` (a power of two), or nullptr when the arena is full.
       inline void *try_push( arena_state &s, std::size_t size, std::size_t align ) {
         std::size_t start;
-        if( fits( s, size, align, start ) ) {
+        if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
           s.pos = start + size;
           unpoison( s.data + start, size );
           return s.data + start;
@@ -199,7 +228,7 @@ namespace styx {
       // As try_push, but never null: a full arena is reported through STYX_MEM_FAIL, then abort.
       inline void *push( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
         std::size_t start;
-        if( fits( s, size, align, start ) ) {
+        if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
           s.pos = start + size;
           unpoison( s.data + start, size );
           return s.data + start;
@@ -269,7 +298,8 @@ namespace styx {
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
       inline arena_state make_buffer( void *memory, std::size_t bytes ) {
         poison_new( static_cast<char *>( memory ), bytes );
-        return arena_state{ static_cast<char *>( memory ), 0, bytes, bytes, 0, 0, 0, 0 };
+        return arena_state{ static_cast<char *>( memory ), 0, bytes, bytes, 0, 0, 0, 0,
+                            address_align( memory ) };
       }
 
       // Rewinds to 0 and gives the committed pages above `initial` back to the OS. `initial` is
@@ -304,7 +334,7 @@ namespace styx {
           fail( msg );
         }
         poison_new( data, bytes );
-        return arena_state{ data, 0, bytes, bytes, 0, 0, reserved, lead };
+        return arena_state{ data, 0, bytes, bytes, 0, 0, reserved, lead, address_align( data ) };
       }
 
       // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
@@ -346,7 +376,9 @@ namespace styx {
         }
         const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
         poison_new( data, first );
-        return arena_state{ data, 0, first, cap, grow_by, first, reserved, lead };
+        return arena_state{ data,     0,       first,
+                            cap,      grow_by, first,
+                            reserved, lead,    address_align( data ) };
       }
     } // namespace helpers
   } // namespace mem

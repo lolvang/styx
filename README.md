@@ -219,14 +219,14 @@ prints to stderr; define it before including styx to log, break or throw.
 | (ASan) | `-Dasan` (MSVC only; zig ships no ASan runtime on Windows) | builds with `-fsanitize=address` |
 
 **Speed.** A push onto a warm typed arena costs 0.55-0.65 ns, as fast as a hand-written bump
-pointer, against about 19 ns for `malloc`/`free` and 19-32 ns for `new`/`delete`. Untyped pushes
-cost 0.3 ns more (they align each push). ns per 32-byte object, 10000 made and freed per frame,
-fastest of 300 frames, lower is better (Zen 5):
+pointer, against about 19 ns for `malloc`/`free` and 19-31 ns for `new`/`delete`. Untyped
+pushes cost 0.1-0.2 ns more (they align each push). ns per 32-byte object, 10000 made and freed
+per frame, fastest of 300 frames, lower is better (Zen 5):
 
 | | `typed_fixed_arena` | `malloc`/`free` | `new`/`delete` | `std::vector`, reused | new arena every frame |
 |---|---:|---:|---:|---:|---:|
-| clang (zig) | 0.55 | 18.8 | 18.9-32.2 | 3.37 | 5.3 |
-| MSVC | 0.62 | 18.7 | 19.9 | 0.65 | 5.5 |
+| clang (zig) | 0.55 | 18.5-19.0 | 18.9-30.8 | 3.37 | 4.7-4.9 |
+| MSVC | 0.64 | 18.3-18.9 | 19.4 | 0.67 | 5.5-5.6 |
 
 The last column is the cost of a cold arena (reserve, commit, first-touch page faults, release),
 so keep arenas alive across frames. The program and the full results are in
