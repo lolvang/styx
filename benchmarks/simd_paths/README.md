@@ -6,8 +6,10 @@ it isn't. It covers vectors, quaternions and matrices, in
 both precisions. Arithmetic, `dot`, `cross`, `len`, `norm` and `clamp` are timed, plus for matrices
 `a*b`, `m*v`, `v*m`, `transpose`, `determinant` and `inverse`.
 
-One build covers one CPU level (see `src/vecmath/vecmath.h`), so one float path and one double
-path. By default every SIMD level (`v1`, `v2`, `avx`, `v3`, `v4`) is built for the oldest CPU it
+One build covers one CPU level (see `src/vecmath/vecmath.h`), and each type runs the code its
+files have for that level: the float vectors, quaternions and mat3f the sse files, mat2f and mat4f
+the avx files from `avx` up, and the double types the sse files at `v1` and `v2` and the avx files
+from `avx` up. `code_path.h` names that code per operation. By default every SIMD level (`v1`, `v2`, `avx`, `v3`, `v4`) is built for the oldest CPU it
 runs on, next to a build of the scalar code (`VECMATH_SCALAR`) for the same CPU. Each such pair
 is fair: the compiler gets the same instructions for the scalar code as the level's code may use,
 so the pair shows whether the hand-written version beats what the compiler makes of the scalar
@@ -15,10 +17,15 @@ code. The CPUs can also be chosen, e.g. scalar code built for AVX-512 against ev
 what the compiler gains from wider vectors.
 
 `compare` then prints which CPUs were used, the levels left out, and one table per precision and
-mode. Each table has three columns per level: the time of the scalar code of its pair
-(`scalar`) and of the level's code (headed with the level and its code, e.g. `v3:sse4`), both in
-ns per operation, and the level's speedup (`x`, scalar time / level time): above 1 the SIMD
-version is faster, around 1 or below it gains nothing. The double types have SSE2 code at `v1` and `v2` (`sse2`) and avx code from `avx` up.
+mode. Each table has four columns per level: the code the operation runs (`code`), the time of
+the scalar code of its pair (`scalar`) and of the level's code (headed with the level, e.g. `v3`),
+both in ns per operation, and the level's speedup (`x`, scalar time / level time): above 1 the
+SIMD version is faster, around 1 or below it gains nothing.
+
+The code is named after its files and the newest instruction set whose branches it takes: `sse2`
+or `sse4` for the sse files, `avx`, `avx2` or `avx512` for the avx files (only mat4f and mat4 have
+AVX-512 branches), and `float` or `double` for the scalar code. At `v4`, for example, the float
+table shows `sse4` for the vectors, `avx2` for mat2f and `avx512` for mat4f.
 
 Every operation is timed in two modes:
 

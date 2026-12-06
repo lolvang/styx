@@ -28,22 +28,7 @@
 // (compare prints them).
 #include "../../src/styx.h"
 
-#if defined( VECMATH_HAS_SSE4 )
-#define FLOAT_PATH "sse4"
-#elif defined( VECMATH_HAS_SSE2 )
-#define FLOAT_PATH "sse2"
-#else
-#define FLOAT_PATH "float"
-#endif
-#if defined( VECMATH_HAS_AVX2 )
-#define DOUBLE_PATH "avx2"
-#elif defined( VECMATH_HAS_AVX )
-#define DOUBLE_PATH "avx"
-#elif defined( VECMATH_HAS_SSE2 )
-#define DOUBLE_PATH "sse2"
-#else
-#define DOUBLE_PATH "double"
-#endif
+#include "../simd_paths/code_path.h"
 
 #if defined( VECMATH_V4 )
 #define LEVEL "v4"
@@ -254,7 +239,8 @@ static bool solve(
   return true;
 }
 
-template <class T> static void bench_precision( const char *precision, const char *path ) {
+template <class T> static void bench_precision( const char *precision ) {
+  const bool is_float = sizeof( typename T::S ) == 4;
   MIXED_TYPES( T )
   Inputs<T>                 *in = new Inputs<T>;
   std::vector<unsigned char> out_buf( size_t( NI ) * OUT_STRIDE + 64 );
@@ -340,21 +326,36 @@ template <class T> static void bench_precision( const char *precision, const cha
   }
   std::string label = std::string( precision ) + " (mixed)";
   for( int j = 0; j < MIXED_OPS; ++j ) {
-    printf( "%s\t%s\t%s\t%.3f\n", label.c_str(), path, mixed_op_names[j], x[j] );
+    printf(
+      "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, mixed_op_names[j] ),
+      mixed_op_names[j], x[j]
+    );
   }
-  printf( "%s\t%s\t%s\t%.3f\n", label.c_str(), path, "(input load)", x[MIXED_OPS] );
-  printf( "%s\t%s\t%s\t%.3f\n", label.c_str(), path, "(result store)", x[MIXED_OPS + 1] );
-  printf( "%s\t%s\t%s\t%.3f\n", label.c_str(), path, "(per program run)", x[k - 1] );
+  printf(
+    "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, "(input load)" ), "(input load)",
+    x[MIXED_OPS]
+  );
+  printf(
+    "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, "(result store)" ), "(result store)",
+    x[MIXED_OPS + 1]
+  );
+  printf(
+    "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, "(per program run)" ),
+    "(per program run)", x[k - 1]
+  );
   // Every program's time, left-out ones included, so all builds average the same programs.
   double all = 0;
   for( int p = 0; p < MIXED_PROGRAMS; ++p ) {
     all += ns[p];
   }
-  printf( "%s\t%s\t%s\t%.3f\n", label.c_str(), path, "(whole program)", all / MIXED_PROGRAMS );
   printf(
-    "note\t%s %s: %d programs fitted (%d left out: inf, NaN or denormal outputs), program "
+    "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, "(whole program)" ),
+    "(whole program)", all / MIXED_PROGRAMS
+  );
+  printf(
+    "note\t%s: %d programs fitted (%d left out: inf, NaN or denormal outputs), program "
     "%.1f ns on average, R^2 %.4f, residual %.2f ns, standard error per cost %.3f-%.3f ns\n",
-    precision, path, used, excluded, mean, 1 - rss / tss, sigma, se_lo, se_hi
+    precision, used, excluded, mean, 1 - rss / tss, sigma, se_lo, se_hi
   );
   delete in;
 }
@@ -397,7 +398,7 @@ int main() {
     return 0;
   }
   printf( "level\t%s\n", LEVEL );
-  bench_precision<Float>( "float", FLOAT_PATH );
-  bench_precision<Double>( "double", DOUBLE_PATH );
+  bench_precision<Float>( "float" );
+  bench_precision<Double>( "double" );
   return 0;
 }

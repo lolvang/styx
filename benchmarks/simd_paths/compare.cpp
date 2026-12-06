@@ -7,13 +7,13 @@
 // (precision and mode, path, operation, ns). The files come in pairs: a SIMD level's run and the
 // run of the scalar code it is compared with, usually built for the same CPU. The title is
 // printed first (e.g. which CPU each build was for), then the levels that were skipped.
-// For each precision and mode it prints one row per operation and three columns per level: the
-// time of the scalar code of its pair, the time of the level's code, and the level's speedup
-// (scalar time / level time). A speedup near 1 means the hand-written SIMD gains nothing over what
-// the compiler makes of the scalar code with the same instructions. A level whose code for a
-// precision is the scalar code has no columns for that precision. Lines starting with "note\t" (the
-// mixed benchmark's fit quality) are printed at the end, once per file, after the file's name and
-// level.
+// For each precision and mode it prints one row per operation and four columns per level: the code
+// the operation runs at the level (e.g. sse4, or avx512 for mat4), the time of the scalar code of
+// its pair, the time of the level's code, and the level's speedup (scalar time / level time). A
+// speedup near 1 means the hand-written SIMD gains nothing over what the compiler makes of the
+// scalar code with the same instructions. A level whose code for a precision is the scalar code has
+// no columns for that precision. Lines starting with "note\t" (the mixed benchmark's fit quality)
+// are printed at the end, once per file, after the file's name and level.
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -21,9 +21,9 @@
 #include <vector>
 
 struct Times {
-  std::vector<std::string>      ops;  // in order of appearance
-  std::map<std::string, double> ns;   // ns[op]
-  std::string                   path; // the code that was timed, e.g. "sse4" or "float"
+  std::vector<std::string>           ops;  // in order of appearance
+  std::map<std::string, double>      ns;   // ns[op]
+  std::map<std::string, std::string> path; // path[op]: the code that was timed, e.g. "sse4"
 };
 
 struct Run {
@@ -64,8 +64,8 @@ static bool read_run( const char *file, Run &run ) {
     if( run.times.count( precision ) == 0 ) {
       run.precisions.push_back( precision );
     }
-    Times &t = run.times[precision];
-    t.path   = path;
+    Times &t   = run.times[precision];
+    t.path[op] = path;
     if( t.ns.count( op ) == 0 ) {
       t.ops.push_back( op );
     }
@@ -93,8 +93,16 @@ static void print_precision( const std::string &precision, const std::vector<Pai
   std::vector<const Pair *> cols;
   for( size_t i = 0; i < pairs.size(); ++i ) {
     std::map<std::string, Times>::const_iterator t = pairs[i].simd.times.find( precision );
-    if( t != pairs[i].simd.times.end() && t->second.path != scalar_path( precision ) ) {
-      cols.push_back( &pairs[i] );
+    if( t == pairs[i].simd.times.end() ) {
+      continue;
+    }
+    // A level gets columns when any operation runs other code than the scalar code.
+    for( std::map<std::string, std::string>::const_iterator p = t->second.path.begin();
+         p != t->second.path.end(); ++p ) {
+      if( p->second != scalar_path( precision ) ) {
+        cols.push_back( &pairs[i] );
+        break;
+      }
     }
   }
   if( cols.empty() ) {
@@ -106,19 +114,20 @@ static void print_precision( const std::string &precision, const std::vector<Pai
   );
   printf( "%-18s", "operation" );
   for( size_t c = 0; c < cols.size(); ++c ) {
-    std::string label = cols[c]->simd.level + ":" + cols[c]->simd.times.at( precision ).path;
-    printf( "%9s%10s%7s", "scalar", label.c_str(), "x" );
+    printf( "%8s%9s%10s%7s", "code", "scalar", cols[c]->simd.level.c_str(), "x" );
   }
   printf( "\n" );
   const std::vector<std::string> &ops = cols[0]->simd.times.at( precision ).ops;
   for( size_t o = 0; o < ops.size(); ++o ) {
     printf( "%-18s", ops[o].c_str() );
     for( size_t c = 0; c < cols.size(); ++c ) {
-      const Times                                  &simd   = cols[c]->simd.times.at( precision );
-      std::map<std::string, double>::const_iterator t      = simd.ns.find( ops[o] );
-      double                                        sc     = 0;
-      bool                                          has_sc = false;
-      std::map<std::string, Times>::const_iterator  st = cols[c]->scalar.times.find( precision );
+      const Times                                       &simd = cols[c]->simd.times.at( precision );
+      std::map<std::string, double>::const_iterator      t    = simd.ns.find( ops[o] );
+      std::map<std::string, std::string>::const_iterator p    = simd.path.find( ops[o] );
+      printf( "%8s", p == simd.path.end() ? "-" : p->second.c_str() );
+      double                                       sc     = 0;
+      bool                                         has_sc = false;
+      std::map<std::string, Times>::const_iterator st     = cols[c]->scalar.times.find( precision );
       if( st != cols[c]->scalar.times.end() ) {
         std::map<std::string, double>::const_iterator s = st->second.ns.find( ops[o] );
         if( s != st->second.ns.end() ) {

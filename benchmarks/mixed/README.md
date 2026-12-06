@@ -20,9 +20,10 @@ folded operations show up as cheap (e.g. `a*s` that becomes part of the next ope
 
 The same pairs of builds as `simd_paths` are run (each level for the oldest CPU it runs on, next to
 scalar code for the same CPU, and `-Dbench-cpu` / `-Dbench-scalar-cpu` with zig), and
-`simd_paths/compare.cpp` prints them side by side: one table per precision with the scalar code's
-and the level's cost in ns per operation and the level's speedup (scalar ns / level ns, above 1 =
-the level is faster).
+`simd_paths/compare.cpp` prints them side by side: one table per precision with the code each
+operation runs at the level (as in `simd_paths`, e.g. `avx512` for mat4 at `v4`; the rows in
+parentheses get the code of the precision's vectors), the scalar code's and the level's cost in ns
+per operation, and the level's speedup (scalar ns / level ns, above 1 = the level is faster).
 
 ## Reading the results
 

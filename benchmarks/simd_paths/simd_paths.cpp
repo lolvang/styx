@@ -1,8 +1,8 @@
 // Speed of styx's operations on the code paths of the CPU level this build was compiled for.
 //
-// One build covers one CPU level (VECMATH_V3, VECMATH_AVX, ...; see src/vecmath/vecmath.h), so
-// one path for the float types (sse4, sse2 or the scalar float code) and one for the double types
-// (avx2, avx or the scalar double code). The build scripts build every SIMD level, each for the
+// One build covers one CPU level (VECMATH_V3, VECMATH_AVX, ...; see src/vecmath/vecmath.h), and
+// each type runs the code its files have for that level (code_path.h names it per operation: sse4,
+// avx2, avx512 or the scalar float or double code). The build scripts build every SIMD level, each for the
 // oldest CPU it runs on, and next to each a scalar build (VECMATH_SCALAR) for the same CPU, so
 // each level is compared with what the compiler makes of the scalar code with the same
 // instructions. compare.cpp puts the pairs side by side. The CPUs can also be chosen (see the
@@ -38,23 +38,7 @@
 // A build for a level this CPU lacks prints only "level <tab> v4 <tab> skipped: <reason>".
 #include "../../src/styx.h"
 
-// The paths the level uses; the scalar ones are named after their type.
-#if defined( VECMATH_HAS_SSE4 )
-#define FLOAT_PATH "sse4"
-#elif defined( VECMATH_HAS_SSE2 )
-#define FLOAT_PATH "sse2"
-#else
-#define FLOAT_PATH "float"
-#endif
-#if defined( VECMATH_HAS_AVX2 )
-#define DOUBLE_PATH "avx2"
-#elif defined( VECMATH_HAS_AVX )
-#define DOUBLE_PATH "avx"
-#elif defined( VECMATH_HAS_SSE2 )
-#define DOUBLE_PATH "sse2"
-#else
-#define DOUBLE_PATH "double"
-#endif
+#include "code_path.h"
 
 #if defined( VECMATH_V4 )
 #define LEVEL "v4"
@@ -176,7 +160,7 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
         }                                                                                         \
       }                                                                                           \
       consume( out, sizeof( OUT_T ) * n );                                                        \
-      report( PRECISION_MODE, path, OP, best );                                                   \
+      report( PRECISION_MODE, code_path( is_float, OP ), OP, best );                              \
     },                                                                                            \
     BENCH_ARGS                                                                                    \
   );
@@ -220,7 +204,8 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
 
 // The same operations for both precisions: S is the scalar type, V2..M4 the matching types.
 template <class S, class V2, class V3, class V4, class Q, class M2, class M3, class M4>
-void bench_precision( const char *precision, const char *path ) {
+void bench_precision( const char *precision ) {
+  const bool is_float = sizeof( S ) == 4;
   std::string batch  = std::string( precision ) + " (batch)";
   std::string single = std::string( precision ) + " (single)";
 
@@ -376,7 +361,7 @@ int main() {
     return 0;
   }
   printf( "level\t%s\n", LEVEL );
-  bench_precision<fp32, vec2f, vec3f, vec4f, quatf, mat2f, mat3f, mat4f>( "float", FLOAT_PATH );
-  bench_precision<fp64, vec2, vec3, vec4, quat, mat2, mat3, mat4>( "double", DOUBLE_PATH );
+  bench_precision<fp32, vec2f, vec3f, vec4f, quatf, mat2f, mat3f, mat4f>( "float" );
+  bench_precision<fp64, vec2, vec3, vec4, quat, mat2, mat3, mat4>( "double" );
   return g_checksum == 0xffffffffu ? 1 : 0; // uses the checksum; practically always 0
 }
