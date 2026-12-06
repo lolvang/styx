@@ -125,7 +125,7 @@ namespace styx {
   inline mat4f operator+( const mat4f &m ) { return m; }
 
   inline mat4f operator-( const mat4f &m ) {
-    return avx::m4_result( avx::m4_sub( avx::m4_set1( 0 ), avx::m4_load( m ) ) );
+    return avx::m4_result( avx::m4_neg( avx::m4_load( m ) ) );
   }
 
   inline mat4f operator+( const mat4f &a, const mat4f &b ) {

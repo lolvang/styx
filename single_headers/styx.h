@@ -477,7 +477,6 @@ namespace styx {
     // All bits set in the named lanes, zero elsewhere.
     inline __m128 mask_xy_ps() { return _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) ); }
     inline __m128 mask_xyz_ps() { return _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) ); }
-    inline __m128 mask_w_ps() { return _mm_castsi128_ps( _mm_setr_epi32( 0, 0, 0, -1 ) ); }
 
     // x with the other lanes cleared to +0: after an operation that turns zero lanes into -0 or NaN
     // (0 s for negative or infinite s, 0 / s, 0 / 0).
@@ -2872,6 +2871,18 @@ namespace styx {
       return r;
     }
 
+    // -a element-wise: the sign flipped, so -( +0 ) = -0 as in the scalar version.
+    inline mat4f_regs m4_neg( const mat4f_regs &a ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_xor_ps( a.z, _mm512_set1_ps( -0.f ) );
+#else
+      r.lo = _mm256_xor_ps( a.lo, _mm256_set1_ps( -0.f ) );
+      r.hi = _mm256_xor_ps( a.hi, _mm256_set1_ps( -0.f ) );
+#endif
+      return r;
+    }
+
     inline mat4f_regs m4_mul( const mat4f_regs &a, const mat4f_regs &b ) {
       mat4f_regs r;
 #if defined( VECMATH_HAS_AVX512 )
@@ -3086,7 +3097,7 @@ namespace styx {
   inline mat4f operator+( const mat4f &m ) { return m; }
 
   inline mat4f operator-( const mat4f &m ) {
-    return avx::m4_result( avx::m4_sub( avx::m4_set1( 0 ), avx::m4_load( m ) ) );
+    return avx::m4_result( avx::m4_neg( avx::m4_load( m ) ) );
   }
 
   inline mat4f operator+( const mat4f &a, const mat4f &b ) {
@@ -3583,11 +3594,12 @@ namespace styx {
   inline mat4f operator+( const mat4f &m ) { return m; }
 
   inline mat4f operator-( const mat4f &m ) {
-    mat4f r;
-    r._r[0].s = _mm_sub_ps( _mm_setzero_ps(), m._r[0].s );
-    r._r[1].s = _mm_sub_ps( _mm_setzero_ps(), m._r[1].s );
-    r._r[2].s = _mm_sub_ps( _mm_setzero_ps(), m._r[2].s );
-    r._r[3].s = _mm_sub_ps( _mm_setzero_ps(), m._r[3].s );
+    mat4f  r;
+    __m128 sign = helpers::signs_ps();
+    r._r[0].s   = _mm_xor_ps( m._r[0].s, sign );
+    r._r[1].s   = _mm_xor_ps( m._r[1].s, sign );
+    r._r[2].s   = _mm_xor_ps( m._r[2].s, sign );
+    r._r[3].s   = _mm_xor_ps( m._r[3].s, sign );
     return r;
   }
 
@@ -4078,7 +4090,9 @@ namespace styx {
   }
 
   // Unary operators
-  inline quatf operator-( const quatf &v ) { return quatf( _mm_sub_ps( _mm_setzero_ps(), v.s ) ); }
+  inline quatf operator-( const quatf &v ) {
+    return quatf( _mm_xor_ps( v.s, helpers::signs_ps() ) );
+  }
 
   // Binary operators
   inline quatf operator+( const quatf &a, const quatf &b ) {
@@ -4199,9 +4213,7 @@ namespace styx {
   inline quatf emax( const quatf &a, const quatf &b ) { return quatf( _mm_max_ps( a.s, b.s ) ); }
   inline quatf conj( const quatf &a ) {
     // returns quatf( -a.i, -a.j, -a.k, a.r );
-    __m128 vec = _mm_sub_ps( _mm_setzero_ps(), _mm_and_ps( helpers::mask_xyz_ps(), a.s ) );
-    __m128 r   = _mm_and_ps( helpers::mask_w_ps(), a.s );
-    return quatf( _mm_or_ps( vec, r ) );
+    return quatf( _mm_xor_ps( a.s, helpers::signs_xyz_ps() ) );
   }
   // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order. With
   // rot1( x ) = [ x1 x2 x0 ], rot2( x ) = [ x2 x0 x1 ] and r = [ ri rj rk rr ]:
@@ -4350,7 +4362,9 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y );
   }
 
-  inline vec2f operator-( const vec2f &v ) { return vec2f( _mm_sub_ps( _mm_setzero_ps(), v.s ) ); }
+  inline vec2f operator-( const vec2f &v ) {
+    return vec2f( _mm_xor_ps( v.s, helpers::signs_xy_ps() ) ); // z, w stay +0
+  }
 
   inline vec2f operator+( const vec2f &a, const vec2f &b ) {
     return vec2f( _mm_add_ps( a.s, b.s ) );
@@ -4542,7 +4556,9 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
-  inline vec3f operator-( const vec3f &v ) { return vec3f( _mm_sub_ps( _mm_setzero_ps(), v.s ) ); }
+  inline vec3f operator-( const vec3f &v ) {
+    return vec3f( _mm_xor_ps( v.s, helpers::signs_xyz_ps() ) ); // w stays +0
+  }
 
   inline vec3f operator+( const vec3f &a, const vec3f &b ) {
     return vec3f( _mm_add_ps( a.s, b.s ) );
@@ -4772,7 +4788,9 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
-  inline vec4f operator-( const vec4f &v ) { return vec4f( _mm_sub_ps( _mm_setzero_ps(), v.s ) ); }
+  inline vec4f operator-( const vec4f &v ) {
+    return vec4f( _mm_xor_ps( v.s, helpers::signs_ps() ) );
+  }
 
   inline vec4f operator+( const vec4f &a, const vec4f &b ) {
     return vec4f( _mm_add_ps( a.s, b.s ) );
@@ -6868,7 +6886,6 @@ namespace styx {
     inline __m256d mask_xyz_pd() {
       return _mm256_castsi256_pd( _mm256_setr_epi64x( -1, -1, -1, 0 ) );
     }
-    inline __m256d mask_w_pd() { return _mm256_castsi256_pd( _mm256_setr_epi64x( 0, 0, 0, -1 ) ); }
 
     // x with w cleared to +0: after an operation that turns the zero lane into -0 or NaN (0 s for
     // negative or infinite s, 0 / s, 0 / 0).
@@ -7882,7 +7899,21 @@ namespace styx {
       return r;
     }
 
-    inline mat4_regs m4_neg( const mat4_regs &a ) { return m4_sub( m4_set1( 0.0 ), a ); }
+    // -a element-wise: the sign flipped, so -( +0 ) = -0 as in the scalar version.
+    inline mat4_regs m4_neg( const mat4_regs &a ) {
+      mat4_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z0 = _mm512_xor_pd( a.z0, _mm512_set1_pd( -0.0 ) );
+      r.z1 = _mm512_xor_pd( a.z1, _mm512_set1_pd( -0.0 ) );
+#else
+      __m256d sign = _mm256_set1_pd( -0.0 );
+      r.r0         = _mm256_xor_pd( a.r0, sign );
+      r.r1         = _mm256_xor_pd( a.r1, sign );
+      r.r2         = _mm256_xor_pd( a.r2, sign );
+      r.r3         = _mm256_xor_pd( a.r3, sign );
+#endif
+      return r;
+    }
 
     // Whether any element of a differs from the one in b (true where either is NaN).
     inline bool m4_any_not_equal( const mat4_regs &a, const mat4_regs &b ) {
@@ -8716,9 +8747,7 @@ namespace styx {
   }
 
   // Unary operators
-  inline quat operator-( const quat &v ) {
-    return quat( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
-  }
+  inline quat operator-( const quat &v ) { return quat( _mm256_xor_pd( v.s, avx::signs_pd() ) ); }
 
   // Binary operators
   inline quat operator+( const quat &a, const quat &b ) {
@@ -8771,11 +8800,7 @@ namespace styx {
   }
   inline quat emin( const quat &a, const quat &b ) { return quat( _mm256_min_pd( a.s, b.s ) ); }
   inline quat emax( const quat &a, const quat &b ) { return quat( _mm256_max_pd( a.s, b.s ) ); }
-  inline quat conj( const quat &a ) {
-    __m256d vec = _mm256_sub_pd( _mm256_setzero_pd(), _mm256_and_pd( avx::mask_xyz_pd(), a.s ) );
-    __m256d r   = _mm256_and_pd( avx::mask_w_pd(), a.s );
-    return quat( _mm256_or_pd( vec, r ) );
-  }
+  inline quat conj( const quat &a ) { return quat( _mm256_xor_pd( a.s, avx::signs_xyz_pd() ) ); }
 #if defined( VECMATH_HAS_AVX2 )
   // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order, fused as it
   // is with VECMATH_HAS_FMA (which comes with AVX2). With rot1( x ) = [ x1 x2 x0 ],
@@ -8942,7 +8967,7 @@ namespace styx {
   }
 
   inline vec2 operator-( const vec2 &v ) {
-    return vec2( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
+    return vec2( _mm256_xor_pd( v.s, avx::signs_xy_pd() ) );
   }
 
   inline vec2 operator+( const vec2 &a, const vec2 &b ) {
@@ -9123,7 +9148,7 @@ namespace styx {
   }
 
   inline vec3 operator-( const vec3 &v ) {
-    return vec3( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
+    return vec3( _mm256_xor_pd( v.s, avx::signs_xyz_pd() ) );
   }
 
   inline vec3 operator+( const vec3 &a, const vec3 &b ) {
@@ -9305,9 +9330,7 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
-  inline vec4 operator-( const vec4 &v ) {
-    return vec4( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
-  }
+  inline vec4 operator-( const vec4 &v ) { return vec4( _mm256_xor_pd( v.s, avx::signs_pd() ) ); }
 
   inline vec4 operator+( const vec4 &a, const vec4 &b ) {
     return vec4( _mm256_add_pd( a.s, b.s ) );

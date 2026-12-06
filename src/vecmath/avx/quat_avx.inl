@@ -103,9 +103,7 @@ namespace styx {
   }
 
   // Unary operators
-  inline quat operator-( const quat &v ) {
-    return quat( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
-  }
+  inline quat operator-( const quat &v ) { return quat( _mm256_xor_pd( v.s, avx::signs_pd() ) ); }
 
   // Binary operators
   inline quat operator+( const quat &a, const quat &b ) {
@@ -158,11 +156,7 @@ namespace styx {
   }
   inline quat emin( const quat &a, const quat &b ) { return quat( _mm256_min_pd( a.s, b.s ) ); }
   inline quat emax( const quat &a, const quat &b ) { return quat( _mm256_max_pd( a.s, b.s ) ); }
-  inline quat conj( const quat &a ) {
-    __m256d vec = _mm256_sub_pd( _mm256_setzero_pd(), _mm256_and_pd( avx::mask_xyz_pd(), a.s ) );
-    __m256d r   = _mm256_and_pd( avx::mask_w_pd(), a.s );
-    return quat( _mm256_or_pd( vec, r ) );
-  }
+  inline quat conj( const quat &a ) { return quat( _mm256_xor_pd( a.s, avx::signs_xyz_pd() ) ); }
 #if defined( VECMATH_HAS_AVX2 )
   // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order, fused as it
   // is with VECMATH_HAS_FMA (which comes with AVX2). With rot1( x ) = [ x1 x2 x0 ],

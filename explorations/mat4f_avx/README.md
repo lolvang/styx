@@ -75,7 +75,8 @@ AVX-512.
 Exact: 0 differing elements on v4, v3, avx, v2 and v1 with clang and MSVC, and on the scalar
 level with MSVC. clang's fusion of the scalar formula equals the fused formula. One difference
 that was there before: the SIMD code negates as `0 - x`, the scalar code as `-x`, so `-( +0 )`
-is +0 on the SIMD levels and -0 in the scalar code; the check expects each level's own formula.
+is +0 on the SIMD levels and -0 in the scalar code. Since 2026-12-06 every level flips the sign
+bit, and the check expects -x everywhere.
 
 Accuracy of `a * b` over the 15.7 million finite elements (clang; MSVC within 0.02 ulp, its
 random numbers differ):

@@ -86,9 +86,7 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
-  inline vec4 operator-( const vec4 &v ) {
-    return vec4( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
-  }
+  inline vec4 operator-( const vec4 &v ) { return vec4( _mm256_xor_pd( v.s, avx::signs_pd() ) ); }
 
   inline vec4 operator+( const vec4 &a, const vec4 &b ) {
     return vec4( _mm256_add_pd( a.s, b.s ) );

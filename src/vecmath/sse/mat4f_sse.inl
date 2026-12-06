@@ -142,11 +142,12 @@ namespace styx {
   inline mat4f operator+( const mat4f &m ) { return m; }
 
   inline mat4f operator-( const mat4f &m ) {
-    mat4f r;
-    r._r[0].s = _mm_sub_ps( _mm_setzero_ps(), m._r[0].s );
-    r._r[1].s = _mm_sub_ps( _mm_setzero_ps(), m._r[1].s );
-    r._r[2].s = _mm_sub_ps( _mm_setzero_ps(), m._r[2].s );
-    r._r[3].s = _mm_sub_ps( _mm_setzero_ps(), m._r[3].s );
+    mat4f  r;
+    __m128 sign = helpers::signs_ps();
+    r._r[0].s   = _mm_xor_ps( m._r[0].s, sign );
+    r._r[1].s   = _mm_xor_ps( m._r[1].s, sign );
+    r._r[2].s   = _mm_xor_ps( m._r[2].s, sign );
+    r._r[3].s   = _mm_xor_ps( m._r[3].s, sign );
     return r;
   }
 

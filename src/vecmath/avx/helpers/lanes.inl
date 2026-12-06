@@ -13,7 +13,6 @@ namespace styx {
     inline __m256d mask_xyz_pd() {
       return _mm256_castsi256_pd( _mm256_setr_epi64x( -1, -1, -1, 0 ) );
     }
-    inline __m256d mask_w_pd() { return _mm256_castsi256_pd( _mm256_setr_epi64x( 0, 0, 0, -1 ) ); }
 
     // x with w cleared to +0: after an operation that turns the zero lane into -0 or NaN (0 s for
     // negative or infinite s, 0 / s, 0 / 0).

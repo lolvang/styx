@@ -157,6 +157,18 @@ namespace styx {
       return r;
     }
 
+    // -a element-wise: the sign flipped, so -( +0 ) = -0 as in the scalar version.
+    inline mat4f_regs m4_neg( const mat4f_regs &a ) {
+      mat4f_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z = _mm512_xor_ps( a.z, _mm512_set1_ps( -0.f ) );
+#else
+      r.lo = _mm256_xor_ps( a.lo, _mm256_set1_ps( -0.f ) );
+      r.hi = _mm256_xor_ps( a.hi, _mm256_set1_ps( -0.f ) );
+#endif
+      return r;
+    }
+
     inline mat4f_regs m4_mul( const mat4f_regs &a, const mat4f_regs &b ) {
       mat4f_regs r;
 #if defined( VECMATH_HAS_AVX512 )

@@ -94,7 +94,9 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y );
   }
 
-  inline vec2f operator-( const vec2f &v ) { return vec2f( _mm_sub_ps( _mm_setzero_ps(), v.s ) ); }
+  inline vec2f operator-( const vec2f &v ) {
+    return vec2f( _mm_xor_ps( v.s, helpers::signs_xy_ps() ) ); // z, w stay +0
+  }
 
   inline vec2f operator+( const vec2f &a, const vec2f &b ) {
     return vec2f( _mm_add_ps( a.s, b.s ) );

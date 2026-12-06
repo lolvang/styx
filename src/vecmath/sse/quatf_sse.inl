@@ -98,7 +98,9 @@ namespace styx {
   }
 
   // Unary operators
-  inline quatf operator-( const quatf &v ) { return quatf( _mm_sub_ps( _mm_setzero_ps(), v.s ) ); }
+  inline quatf operator-( const quatf &v ) {
+    return quatf( _mm_xor_ps( v.s, helpers::signs_ps() ) );
+  }
 
   // Binary operators
   inline quatf operator+( const quatf &a, const quatf &b ) {
@@ -219,9 +221,7 @@ namespace styx {
   inline quatf emax( const quatf &a, const quatf &b ) { return quatf( _mm_max_ps( a.s, b.s ) ); }
   inline quatf conj( const quatf &a ) {
     // returns quatf( -a.i, -a.j, -a.k, a.r );
-    __m128 vec = _mm_sub_ps( _mm_setzero_ps(), _mm_and_ps( helpers::mask_xyz_ps(), a.s ) );
-    __m128 r   = _mm_and_ps( helpers::mask_w_ps(), a.s );
-    return quatf( _mm_or_ps( vec, r ) );
+    return quatf( _mm_xor_ps( a.s, helpers::signs_xyz_ps() ) );
   }
   // r * quat( v, 0 ) * conj( r ) with the scalar version's operations, in its order. With
   // rot1( x ) = [ x1 x2 x0 ], rot2( x ) = [ x2 x0 x1 ] and r = [ ri rj rk rr ]:

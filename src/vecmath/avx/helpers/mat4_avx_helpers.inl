@@ -134,7 +134,21 @@ namespace styx {
       return r;
     }
 
-    inline mat4_regs m4_neg( const mat4_regs &a ) { return m4_sub( m4_set1( 0.0 ), a ); }
+    // -a element-wise: the sign flipped, so -( +0 ) = -0 as in the scalar version.
+    inline mat4_regs m4_neg( const mat4_regs &a ) {
+      mat4_regs r;
+#if defined( VECMATH_HAS_AVX512 )
+      r.z0 = _mm512_xor_pd( a.z0, _mm512_set1_pd( -0.0 ) );
+      r.z1 = _mm512_xor_pd( a.z1, _mm512_set1_pd( -0.0 ) );
+#else
+      __m256d sign = _mm256_set1_pd( -0.0 );
+      r.r0         = _mm256_xor_pd( a.r0, sign );
+      r.r1         = _mm256_xor_pd( a.r1, sign );
+      r.r2         = _mm256_xor_pd( a.r2, sign );
+      r.r3         = _mm256_xor_pd( a.r3, sign );
+#endif
+      return r;
+    }
 
     // Whether any element of a differs from the one in b (true where either is NaN).
     inline bool m4_any_not_equal( const mat4_regs &a, const mat4_regs &b ) {

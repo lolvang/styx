@@ -90,7 +90,7 @@ namespace styx {
   }
 
   inline vec2 operator-( const vec2 &v ) {
-    return vec2( _mm256_sub_pd( _mm256_setzero_pd(), v.s ) );
+    return vec2( _mm256_xor_pd( v.s, avx::signs_xy_pd() ) );
   }
 
   inline vec2 operator+( const vec2 &a, const vec2 &b ) {

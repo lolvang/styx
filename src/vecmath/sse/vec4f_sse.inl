@@ -74,7 +74,9 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
-  inline vec4f operator-( const vec4f &v ) { return vec4f( _mm_sub_ps( _mm_setzero_ps(), v.s ) ); }
+  inline vec4f operator-( const vec4f &v ) {
+    return vec4f( _mm_xor_ps( v.s, helpers::signs_ps() ) );
+  }
 
   inline vec4f operator+( const vec4f &a, const vec4f &b ) {
     return vec4f( _mm_add_ps( a.s, b.s ) );

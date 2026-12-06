@@ -14,7 +14,7 @@ leave w as it is (+0). Every operation follows the scalar formula bit for bit:
 - `dot`, `len_sqr`, `len` and `norm` add the products in the scalar order (`( p0 + p1 ) + p2 ...`)
   with `_sd` adds; `norm` takes one square root and divides by it, as the scalar code does.
 - Negation flips the sign bit (`-x`, so `-( +0 )` is -0, as in the scalar code; the avx code
-  computes `0 - x`).
+  computed `0 - x` until 2026-12-06 and now flips the sign bit too).
 - `==` and `!=` use unordered compares, so a NaN lane makes `==` false and `!=` true, as in the
   scalar code.
 
@@ -30,8 +30,9 @@ Since 2026-12-04 the vector operations' `dot`, `len_sqr`, `len`, `norm` and `cro
 with FMA, and since 2026-12-05 quat `a * b`, `*=` and `rotate` and the mat2 and mat3 `a * b`,
 `*=`, `m * v`, `v * m`, `determinant` and `inverse`, and the same mat4 operations, so
 `exact.cpp`'s references for them fuse with `VECMATH_HAS_FMA` (`std::fma`). Built at
-avx, v3 and v4 (outside `zig build double-sse-exact`) it reports only `-a` and quat `conj`: the
-avx code negates as `0 - a`, which gives +0 for a +0 element where the scalar `-a` gives -0.
+avx, v3 and v4 (outside `zig build double-sse-exact`) it reported only `-a` and quat `conj`: the
+avx code negated as `0 - a`, which gives +0 for a +0 element where the scalar `-a` gives -0. Since
+2026-12-06 the avx code flips the sign bit too.
 
 ## Files
 

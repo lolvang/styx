@@ -80,7 +80,9 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
-  inline vec3f operator-( const vec3f &v ) { return vec3f( _mm_sub_ps( _mm_setzero_ps(), v.s ) ); }
+  inline vec3f operator-( const vec3f &v ) {
+    return vec3f( _mm_xor_ps( v.s, helpers::signs_xyz_ps() ) ); // w stays +0
+  }
 
   inline vec3f operator+( const vec3f &a, const vec3f &b ) {
     return vec3f( _mm_add_ps( a.s, b.s ) );

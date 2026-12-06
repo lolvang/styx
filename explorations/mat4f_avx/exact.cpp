@@ -7,9 +7,9 @@
 // ( ( a0 * b0 + a1 * b1 ) + a2 * b2 ) + a3 * b3. m * v and v * m are summed the same way, and
 // the determinant and inverse fuse each a b - c d and a b + c d on its first product with FMA
 // (src/vecmath/scalar/mat4_float.inl). The other operations follow the scalar formulas on every
-// level: element-wise +, -, * and / (as a product with 1 / s), negation (0 - x on the SIMD levels,
-// -x in the scalar code), the transpose, == and !=, the constructors and identity(). Every element
-// must have the bits of its formula (any NaN counts as equal to any NaN).
+// level: element-wise +, -, * and / (as a product with 1 / s), negation (-x, a flip of the sign
+// bit, on every level since 2026-12-06), the transpose, == and !=, the constructors and identity().
+// Every element must have the bits of its formula (any NaN counts as equal to any NaN).
 //
 // Accuracy of a * b: both formulas against the product in double (each product of two floats is
 // exact in double, and the sums' rounding is far below a float ulp). The error is counted in ulps
@@ -303,13 +303,9 @@ int main() {
       o[k] = a[k] * b[k];
     }
     counts.add( "per_elem_mul", differ( styx::per_elem_mul( A, B ), o ) );
-    // The SIMD code negates as 0 - x (so -( +0 ) = +0), the scalar code as -x.
+    // Every level negates as -x, so -( +0 ) = -0 (until 2026-12-06 the SIMD code computed 0 - x).
     for( int k = 0; k < 16; ++k ) {
-#if defined( VECMATH_HAS_SSE2 )
-      o[k] = 0.f - a[k];
-#else
       o[k] = -a[k];
-#endif
     }
     counts.add( "-a", differ( -A, o ) );
     counts.add( "+a", differ( +A, a ) );
