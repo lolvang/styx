@@ -284,22 +284,30 @@ const BenchChains = struct {
     return e;
   }
 
-  // The chain's compare step; its first run waits for `after`, if given. With -Drun=false the
-  // step only builds the programs and copies them to build/clang/<spec.dir>/.
-  fn chain(self: *BenchChains, spec: BenchSpec, after: ?*std.Build.Step) *std.Build.Step {
+  // A step that builds the benchmark's programs and copies them to build/clang/<spec.dir>/.
+  fn builds(self: *BenchChains, spec: BenchSpec) *std.Build.Step {
     const b = self.b;
-    if (!self.out.run) {
-      // An empty copy step as the group (zig 0.17 has no plain custom steps).
-      const step = &b.addUpdateSourceFiles().step;
-      step.dependOn(self.out.place(spec.dir, self.compare));
-      for (self.pairs) |p| {
-        for ([_]Level{ p.level, .scalar }) |l| {
-          const t = if (l == .scalar) p.scalar_target else p.level_target;
-          const name = b.fmt("{s}-{s}-{s}", .{ spec.prefix, @tagName(l), t.result.cpu.model.name });
-          step.dependOn(self.out.place(spec.dir, self.exe(spec, name, l, t)));
-        }
+    // An empty copy step as the group (zig 0.17 has no plain custom steps).
+    const step = &b.addUpdateSourceFiles().step;
+    step.dependOn(self.out.place(spec.dir, self.compare));
+    for (self.pairs) |p| {
+      for ([_]Level{ p.level, .scalar }) |l| {
+        const t = if (l == .scalar) p.scalar_target else p.level_target;
+        const name = b.fmt("{s}-{s}-{s}", .{ spec.prefix, @tagName(l), t.result.cpu.model.name });
+        step.dependOn(self.out.place(spec.dir, self.exe(spec, name, l, t)));
       }
-      return step;
+    }
+    return step;
+  }
+
+  // The chain's compare step. Its first run waits for every program of the benchmark to be built,
+  // so no compile shares the CPUs with a timed run, and for `after` and `wait`, if given. With
+  // -Drun=false the step only builds the programs (see builds).
+  fn chain(self: *BenchChains, spec: BenchSpec, after: ?*std.Build.Step, wait: ?*std.Build.Step) *std.Build.Step {
+    const b = self.b;
+    const all_built = self.builds(spec);
+    if (!self.out.run) {
+      return all_built;
     }
     const compare = b.addRunArtifact(self.compare);
     compare.step.dependOn(self.out.place(spec.dir, self.compare));
@@ -318,6 +326,10 @@ const BenchChains = struct {
         compare.step.dependOn(self.out.place(spec.dir, e));
         const run = b.addRunArtifact(e);
         run.has_side_effects = true;
+        run.step.dependOn(all_built);
+        if (wait) |w| {
+          run.step.dependOn(w);
+        }
         if (previous) |prev| {
           run.step.dependOn(prev);
         }
@@ -580,10 +592,11 @@ pub fn build(b: *std.Build) void {
   const simd_paths_spec = BenchSpec{ .prefix = "bench", .source = "benchmarks/simd_paths/simd_paths.cpp", .include = null, .title = title, .dir = "bench-simd-paths" };
   const mixed_spec = BenchSpec{ .prefix = "mixed", .source = "benchmarks/mixed/mixed.cpp", .include = mixed_dir, .title = b.fmt("Mixed programs. {s}", .{title}), .dir = "bench-mixed" };
   // Each step on its own runs only its own benchmark; zig build bench runs mixed after simd_paths.
-  simd_paths_step.dependOn(bench.chain(simd_paths_spec, null));
-  mixed_step.dependOn(bench.chain(mixed_spec, null));
-  const all_simd_paths = bench.chain(simd_paths_spec, null);
-  bench_step.dependOn(bench.chain(mixed_spec, all_simd_paths));
+  // In zig build bench, simd_paths' first run also waits for mixed's programs to be built.
+  simd_paths_step.dependOn(bench.chain(simd_paths_spec, null, null));
+  mixed_step.dependOn(bench.chain(mixed_spec, null, null));
+  const all_simd_paths = bench.chain(simd_paths_spec, null, bench.builds(mixed_spec));
+  bench_step.dependOn(bench.chain(mixed_spec, all_simd_paths, null));
 
   // Explorations (explorations/): the steps listed in programs.json.
   addPrograms(b, spec, &out, target);
