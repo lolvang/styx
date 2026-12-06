@@ -32,11 +32,13 @@ namespace styx {
 
     inline buffer_arena::buffer_arena( void *memory, std::size_t bytes )
     : s_( helpers::make_buffer( memory, bytes ) ) {}
+    inline buffer_arena::~buffer_arena() { helpers::release( s_ ); }
     inline buffer_arena::buffer_arena( buffer_arena &&other ) noexcept : s_( other.s_ ) {
       other.s_ = helpers::empty_state();
     }
     inline buffer_arena &buffer_arena::operator=( buffer_arena &&other ) noexcept {
       if( this != &other ) {
+        helpers::release( s_ ); // lets go of the old buffer
         s_       = other.s_;
         other.s_ = helpers::empty_state();
       }

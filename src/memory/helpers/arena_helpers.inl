@@ -15,6 +15,26 @@
 #define STYX_MEM_NOINLINE __attribute__( ( noinline ) )
 #endif
 
+// STYX_MEM_POISON (opt-in, any build): keep the memory at and above an arena's position from
+// being used by mistake. Built with AddressSanitizer, the arenas poison [pos, end): pushes
+// unpoison what they hand out, a reset or rewind poisons what it frees, a grow poisons the new
+// pages, and any access above the position is reported with its stack. Without ASan, a reset or
+// rewind fills what it frees with 0xDD, so a stale read shows obvious garbage. Without
+// STYX_MEM_POISON the hooks below are empty and a reset is one store.
+// STYX_MEM_ASAN is set here (not by the user) when both are on.
+#if defined( STYX_MEM_POISON ) && !defined( STYX_MEM_ASAN )
+#if defined( __SANITIZE_ADDRESS__ )
+#define STYX_MEM_ASAN 1
+#elif defined( __has_feature )
+#if __has_feature( address_sanitizer )
+#define STYX_MEM_ASAN 1
+#endif
+#endif
+#endif
+#if defined( STYX_MEM_ASAN )
+#include <sanitizer/asan_interface.h>
+#endif
+
 namespace styx {
   namespace mem {
     namespace helpers {
@@ -31,6 +51,45 @@ namespace styx {
         _set_abort_behavior( 0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT );
 #endif
         std::abort();
+      }
+
+      // The byte a reset fills freed memory with under STYX_MEM_POISON without ASan.
+      constexpr unsigned char poison_fill = 0xDD;
+
+      // The poison hooks (see STYX_MEM_POISON above); empty without it.
+
+      // [p, p + n) is no longer in use: poisoned under ASan, filled with poison_fill without.
+      inline void poison_freed( char *p, std::size_t n ) {
+#if defined( STYX_MEM_ASAN )
+        ASAN_POISON_MEMORY_REGION( p, n );
+#elif defined( STYX_MEM_POISON )
+        std::memset( p, poison_fill, n );
+#else
+        (void)p;
+        (void)n;
+#endif
+      }
+
+      // [p, p + n) is new, not yet pushed memory: poisoned under ASan (it is fresh, so nothing
+      // to fill without).
+      inline void poison_new( char *p, std::size_t n ) {
+#if defined( STYX_MEM_ASAN )
+        ASAN_POISON_MEMORY_REGION( p, n );
+#else
+        (void)p;
+        (void)n;
+#endif
+      }
+
+      // [p, p + n) is handed out by a push, or given back to its owner (a released buffer, OS
+      // memory about to be released): unpoisoned under ASan.
+      inline void unpoison( char *p, std::size_t n ) {
+#if defined( STYX_MEM_ASAN )
+        ASAN_UNPOISON_MEMORY_REGION( p, n );
+#else
+        (void)p;
+        (void)n;
+#endif
       }
 
       // The state of an arena that owns nothing: a moved-from or released one. end == cap == 0,
@@ -83,7 +142,9 @@ namespace styx {
         if( !os::commit( s.data + s.end, to - s.end ) ) {
           return false;
         }
-        s.end = to < s.cap ? to : s.cap;
+        const std::size_t old_end = s.end;
+        s.end                     = to < s.cap ? to : s.cap;
+        poison_new( s.data + old_end, s.end - old_end );
         return true;
       }
 
@@ -98,6 +159,7 @@ namespace styx {
           return nullptr;
         }
         s.pos = start + size;
+        unpoison( s.data + start, size );
         return s.data + start;
       }
 
@@ -128,6 +190,7 @@ namespace styx {
         std::size_t start;
         if( fits( s, size, align, start ) ) {
           s.pos = start + size;
+          unpoison( s.data + start, size );
           return s.data + start;
         }
         return push_slow( s, size, align );
@@ -138,6 +201,7 @@ namespace styx {
         std::size_t start;
         if( fits( s, size, align, start ) ) {
           s.pos = start + size;
+          unpoison( s.data + start, size );
           return s.data + start;
         }
         void *p = push_slow( s, size, align );
@@ -156,10 +220,17 @@ namespace styx {
 
       // Moves the position back to `pos`, ending the lifetime of everything above it. reset() is
       // rewind_to( s, 0 ); last-in-first-out marks, if ever added, would rewind to a saved pos.
-      inline void rewind_to( arena_state &s, std::size_t pos ) { s.pos = pos; }
+      inline void rewind_to( arena_state &s, std::size_t pos ) {
+        if( pos < s.pos ) {
+          poison_freed( s.data + pos, s.pos - pos );
+        }
+        s.pos = pos;
+      }
 
-      // Gives an arena's OS memory back, if it owns any, and leaves the state empty.
+      // Gives an arena's OS memory back, if it owns any, and leaves the state empty. A buffer goes
+      // back to its owner unpoisoned.
       inline void release( arena_state &s ) {
+        unpoison( s.data, s.end );
         if( s.reserved != 0 ) {
           os::release( s.data - s.lead, s.reserved );
         }
@@ -197,6 +268,7 @@ namespace styx {
 
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
       inline arena_state make_buffer( void *memory, std::size_t bytes ) {
+        poison_new( static_cast<char *>( memory ), bytes );
         return arena_state{ static_cast<char *>( memory ), 0, bytes, bytes, 0, 0, 0, 0 };
       }
 
@@ -231,6 +303,7 @@ namespace styx {
           std::snprintf( msg, sizeof msg, "styx: %s: the OS refused %zu bytes", kind, body );
           fail( msg );
         }
+        poison_new( data, bytes );
         return arena_state{ data, 0, bytes, bytes, 0, 0, reserved, lead };
       }
 
@@ -272,6 +345,7 @@ namespace styx {
           fail( msg );
         }
         const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
+        poison_new( data, first );
         return arena_state{ data, 0, first, cap, grow_by, first, reserved, lead };
       }
     } // namespace helpers

@@ -434,14 +434,15 @@ def build_all(msvc: Msvc, jobs: list[Job]) -> list[Job]:
     return failed
 
 
-def run_program(exe: Path, name: str, stdout: Path | None = None) -> None:
-    """Runs a built program in its folder; fails if it fails. stdout: a file for its output."""
+def run_program(exe: Path, name: str, stdout: Path | None = None, env: dict[str, str] | None = None) -> None:
+    """Runs a built program in its folder; fails if it fails. stdout: a file for its output. env:
+    the environment (default this process's), e.g. MSVC's, whose PATH has the ASan runtime."""
     print(f"{name}: running")
     if stdout is None:
-        r = subprocess.run([str(exe)], cwd=exe.parent)
+        r = subprocess.run([str(exe)], cwd=exe.parent, env=env)
     else:
         with stdout.open("wb") as f:
-            r = subprocess.run([str(exe)], cwd=exe.parent, stdout=f)
+            r = subprocess.run([str(exe)], cwd=exe.parent, stdout=f, env=env)
     if r.returncode != 0:
         fail(f"{name} failed (exit {r.returncode})")
 
@@ -451,7 +452,9 @@ def test_job(opts: Options, step: str, name: str, level: str, cpu: str | None = 
     (default -Dcpu)."""
     debug = optimize_of(opts, "debug") == "debug"
     flags = (COMMON + (DEBUG if debug else RELEASE) + TEST_COMMON + (TEST_DEBUG if debug else TEST_RELEASE)
-             + arch_flags(cpu or target_cpu(opts)) + vecmath_macros(opts, level))
+             + arch_flags(cpu or target_cpu(opts)) + vecmath_macros(opts, level)
+             + (["-DSTYX_MEM_POISON"] if opts.get("mem-poison") else [])
+             + (["-fsanitize=address"] if opts.get("asan") else []))
     label = f"{name} ({'debug' if debug else 'release'}, level {level}{f', {cpu}' if cpu else ''})"
     return Job(OUT / step, name, flags, ROOT / "test" / "tests.cpp", debug, ltcg=True, label=label)
 
@@ -468,7 +471,7 @@ def run_tests(msvc: Msvc, opts: Options, step: str, builds: list[tuple[str, str,
             if j.name in failed:
                 continue
             try:
-                run_program(j.path(".exe"), j.name)
+                run_program(j.path(".exe"), j.name, env=msvc.env if opts.get("asan") else None)
             except BuildError as e:
                 print(f"error: {e}", file=sys.stderr)
                 failed.append(j.name)
@@ -642,7 +645,7 @@ def step_bench(msvc: Msvc, opts: Options) -> None:
 # --- programs.json (the explorations) -----------------------------------------------------------
 
 PROGRAM_FIELDS = {"step", "description", "source", "levels", "level_macro", "cpu", "min_level", "macros", "single_header"}
-OPTION_FIELDS = {"name", "type", "values", "default", "help", "standard", "zig_only"}
+OPTION_FIELDS = {"name", "type", "values", "default", "help", "standard", "zig_only", "msvc_only"}
 STEP_FIELDS = {"step", "group", "description", "builds"}
 
 # programs.json, as load_spec() read it: "options", "steps" and "programs" lists.

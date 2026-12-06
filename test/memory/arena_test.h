@@ -96,7 +96,9 @@ namespace styx {
       for( int i = 0; i < 32; ++i ) {
         CHECK( z[i] == 0 );
       }
+#if !defined( STYX_MEM_ASAN ) // under ASan the byte past the push is poisoned: no reading it
       CHECK( z[32] == 0xab ); // and touches nothing past the push
+#endif
       CHECK( a.try_push_bytes_zeroed( 1000, 1 ) == nullptr );
     }
 
@@ -354,7 +356,11 @@ namespace styx {
 #endif
       unsigned char *q = static_cast<unsigned char *>( a.push_bytes( 20 * k_page, 1 ) );
       CHECK( q == p );
-      CHECK( q[0] == 0xab );       // the initial pages keep their contents
+#if defined( STYX_MEM_POISON ) && !defined( STYX_MEM_ASAN )
+      CHECK( q[0] == 0xDD ); // the reset filled what it freed
+#else
+      CHECK( q[0] == 0xab ); // the initial pages keep their contents
+#endif
       CHECK( q[2 * k_page] == 0 ); // the pages above come back zeroed
       CHECK( q[20 * k_page - 1] == 0 );
       a.reset_and_decommit();

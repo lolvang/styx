@@ -137,7 +137,7 @@ namespace styx {
       char *base = s.data - s.lead;
       CHECK( page_state( s.data ) == page::committed );
       CHECK( page_state( s.data + 3 * k_page ) == page::reserved );
-      s.data[3 * k_page - 1] = 1;
+      static_cast<char *>( mem::helpers::push( s, 3 * k_page, 1, "test" ) )[3 * k_page - 1] = 1;
       mem::helpers::release( s );
       CHECK( page_state( base ) == page::free );
 
@@ -163,7 +163,9 @@ namespace styx {
       for( int i = 0; i < 10; ++i ) {
         CHECK( za[i].id == 0 );
       }
-      CHECK( za[10].id != 0 ); // past the push: still dirty
+#if !defined( STYX_MEM_ASAN )  // under ASan the element past the push is poisoned
+      CHECK( za[10].id != 0 ); // past the push: still dirty (0xab, or 0xDD under the fill)
+#endif
       CHECK( a.try_push_zeroed() != nullptr );
       CHECK( a.try_push_array_zeroed( 52 ) != nullptr );
       CHECK( a.try_push_array_zeroed( 1 ) == nullptr );

@@ -1,6 +1,9 @@
 #define _USE_MATH_DEFINES
 // The tests run with styx's opt-in alignment check on, so the check is compiled and exercised.
 #define VECMATH_ALIGN_CHECK
+// ... and with the arenas' opt-in index check on (STYX_MEM_POISON comes from the build:
+// -Dmem-poison, with MSVC also -Dasan).
+#define STYX_MEM_CHECK
 // A full arena throws in the tests instead of printing and aborting, so a test can check that a
 // push fails (the hook never returns, so the arena's abort after it isn't reached).
 #include <string>
@@ -117,6 +120,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 
 #include "./math_test.h"
 #include "./memory/arena_test.h"
+#include "./memory/poison_test.h"
 #include "./memory/typed_arena_test.h"
 #include "./os/clock_test.h"
 #include "./os/memory_test.h"

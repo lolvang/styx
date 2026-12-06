@@ -31,6 +31,28 @@ namespace styx {
         return n * size;
       }
 
+      // STYX_MEM_CHECK (opt-in, any build): the typed arenas' operator[] checks that the index is
+      // below count(), i.e. that the element lies below the position, and reports through
+      // STYX_MEM_FAIL, then aborts, if not. Without it, operator[] is a plain index.
+      inline void check_index(
+        const arena_state &s, std::size_t i, std::size_t size, const char *kind
+      ) {
+#if defined( STYX_MEM_CHECK )
+        if( i >= s.pos / size ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: index %zu out of range (count %zu)", kind, i, s.pos / size
+          );
+          fail( msg );
+        }
+#else
+        (void)s;
+        (void)i;
+        (void)size;
+        (void)kind;
+#endif
+      }
+
       template <class T> T *construct( void *p ) { return p == nullptr ? nullptr : new( p ) T; }
       template <class T> T *construct( void *p, const T &value ) {
         return p == nullptr ? nullptr : new( p ) T( value );

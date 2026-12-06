@@ -13791,6 +13791,7 @@ namespace styx {
     class buffer_arena {
       public:
       buffer_arena( void *memory, std::size_t bytes );
+      ~buffer_arena(); // lets go of the buffer (and unpoisons it under STYX_MEM_POISON)
       buffer_arena( const buffer_arena & )            = delete;
       buffer_arena &operator=( const buffer_arena & ) = delete;
       buffer_arena( buffer_arena &&other ) noexcept;
@@ -13903,6 +13904,26 @@ namespace styx {
 #define STYX_MEM_NOINLINE __attribute__( ( noinline ) )
 #endif
 
+// STYX_MEM_POISON (opt-in, any build): keep the memory at and above an arena's position from
+// being used by mistake. Built with AddressSanitizer, the arenas poison [pos, end): pushes
+// unpoison what they hand out, a reset or rewind poisons what it frees, a grow poisons the new
+// pages, and any access above the position is reported with its stack. Without ASan, a reset or
+// rewind fills what it frees with 0xDD, so a stale read shows obvious garbage. Without
+// STYX_MEM_POISON the hooks below are empty and a reset is one store.
+// STYX_MEM_ASAN is set here (not by the user) when both are on.
+#if defined( STYX_MEM_POISON ) && !defined( STYX_MEM_ASAN )
+#if defined( __SANITIZE_ADDRESS__ )
+#define STYX_MEM_ASAN 1
+#elif defined( __has_feature )
+#if __has_feature( address_sanitizer )
+#define STYX_MEM_ASAN 1
+#endif
+#endif
+#endif
+#if defined( STYX_MEM_ASAN )
+#include <sanitizer/asan_interface.h>
+#endif
+
 namespace styx {
   namespace mem {
     namespace helpers {
@@ -13919,6 +13940,45 @@ namespace styx {
         _set_abort_behavior( 0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT );
 #endif
         std::abort();
+      }
+
+      // The byte a reset fills freed memory with under STYX_MEM_POISON without ASan.
+      constexpr unsigned char poison_fill = 0xDD;
+
+      // The poison hooks (see STYX_MEM_POISON above); empty without it.
+
+      // [p, p + n) is no longer in use: poisoned under ASan, filled with poison_fill without.
+      inline void poison_freed( char *p, std::size_t n ) {
+#if defined( STYX_MEM_ASAN )
+        ASAN_POISON_MEMORY_REGION( p, n );
+#elif defined( STYX_MEM_POISON )
+        std::memset( p, poison_fill, n );
+#else
+        (void)p;
+        (void)n;
+#endif
+      }
+
+      // [p, p + n) is new, not yet pushed memory: poisoned under ASan (it is fresh, so nothing
+      // to fill without).
+      inline void poison_new( char *p, std::size_t n ) {
+#if defined( STYX_MEM_ASAN )
+        ASAN_POISON_MEMORY_REGION( p, n );
+#else
+        (void)p;
+        (void)n;
+#endif
+      }
+
+      // [p, p + n) is handed out by a push, or given back to its owner (a released buffer, OS
+      // memory about to be released): unpoisoned under ASan.
+      inline void unpoison( char *p, std::size_t n ) {
+#if defined( STYX_MEM_ASAN )
+        ASAN_UNPOISON_MEMORY_REGION( p, n );
+#else
+        (void)p;
+        (void)n;
+#endif
       }
 
       // The state of an arena that owns nothing: a moved-from or released one. end == cap == 0,
@@ -13971,7 +14031,9 @@ namespace styx {
         if( !os::commit( s.data + s.end, to - s.end ) ) {
           return false;
         }
-        s.end = to < s.cap ? to : s.cap;
+        const std::size_t old_end = s.end;
+        s.end                     = to < s.cap ? to : s.cap;
+        poison_new( s.data + old_end, s.end - old_end );
         return true;
       }
 
@@ -13986,6 +14048,7 @@ namespace styx {
           return nullptr;
         }
         s.pos = start + size;
+        unpoison( s.data + start, size );
         return s.data + start;
       }
 
@@ -14016,6 +14079,7 @@ namespace styx {
         std::size_t start;
         if( fits( s, size, align, start ) ) {
           s.pos = start + size;
+          unpoison( s.data + start, size );
           return s.data + start;
         }
         return push_slow( s, size, align );
@@ -14026,6 +14090,7 @@ namespace styx {
         std::size_t start;
         if( fits( s, size, align, start ) ) {
           s.pos = start + size;
+          unpoison( s.data + start, size );
           return s.data + start;
         }
         void *p = push_slow( s, size, align );
@@ -14044,10 +14109,17 @@ namespace styx {
 
       // Moves the position back to `pos`, ending the lifetime of everything above it. reset() is
       // rewind_to( s, 0 ); last-in-first-out marks, if ever added, would rewind to a saved pos.
-      inline void rewind_to( arena_state &s, std::size_t pos ) { s.pos = pos; }
+      inline void rewind_to( arena_state &s, std::size_t pos ) {
+        if( pos < s.pos ) {
+          poison_freed( s.data + pos, s.pos - pos );
+        }
+        s.pos = pos;
+      }
 
-      // Gives an arena's OS memory back, if it owns any, and leaves the state empty.
+      // Gives an arena's OS memory back, if it owns any, and leaves the state empty. A buffer goes
+      // back to its owner unpoisoned.
       inline void release( arena_state &s ) {
+        unpoison( s.data, s.end );
         if( s.reserved != 0 ) {
           os::release( s.data - s.lead, s.reserved );
         }
@@ -14085,6 +14157,7 @@ namespace styx {
 
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
       inline arena_state make_buffer( void *memory, std::size_t bytes ) {
+        poison_new( static_cast<char *>( memory ), bytes );
         return arena_state{ static_cast<char *>( memory ), 0, bytes, bytes, 0, 0, 0, 0 };
       }
 
@@ -14119,6 +14192,7 @@ namespace styx {
           std::snprintf( msg, sizeof msg, "styx: %s: the OS refused %zu bytes", kind, body );
           fail( msg );
         }
+        poison_new( data, bytes );
         return arena_state{ data, 0, bytes, bytes, 0, 0, reserved, lead };
       }
 
@@ -14160,6 +14234,7 @@ namespace styx {
           fail( msg );
         }
         const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
+        poison_new( data, first );
         return arena_state{ data, 0, first, cap, grow_by, first, reserved, lead };
       }
     } // namespace helpers
@@ -14191,11 +14266,13 @@ namespace styx {
 
     inline buffer_arena::buffer_arena( void *memory, std::size_t bytes )
     : s_( helpers::make_buffer( memory, bytes ) ) {}
+    inline buffer_arena::~buffer_arena() { helpers::release( s_ ); }
     inline buffer_arena::buffer_arena( buffer_arena &&other ) noexcept : s_( other.s_ ) {
       other.s_ = helpers::empty_state();
     }
     inline buffer_arena &buffer_arena::operator=( buffer_arena &&other ) noexcept {
       if( this != &other ) {
+        helpers::release( s_ ); // lets go of the old buffer
         s_       = other.s_;
         other.s_ = helpers::empty_state();
       }
@@ -14330,6 +14407,28 @@ namespace styx {
         return n * size;
       }
 
+      // STYX_MEM_CHECK (opt-in, any build): the typed arenas' operator[] checks that the index is
+      // below count(), i.e. that the element lies below the position, and reports through
+      // STYX_MEM_FAIL, then aborts, if not. Without it, operator[] is a plain index.
+      inline void check_index(
+        const arena_state &s, std::size_t i, std::size_t size, const char *kind
+      ) {
+#if defined( STYX_MEM_CHECK )
+        if( i >= s.pos / size ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: index %zu out of range (count %zu)", kind, i, s.pos / size
+          );
+          fail( msg );
+        }
+#else
+        (void)s;
+        (void)i;
+        (void)size;
+        (void)kind;
+#endif
+      }
+
       template <class T> T *construct( void *p ) { return p == nullptr ? nullptr : new( p ) T; }
       template <class T> T *construct( void *p, const T &value ) {
         return p == nullptr ? nullptr : new( p ) T( value );
@@ -14441,12 +14540,18 @@ namespace styx {
       std::size_t capacity() const { return ( *s_ ).cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
       const T    *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
-      T          &operator[]( std::size_t i ) { return data()[i]; }
-      const T    &operator[]( std::size_t i ) const { return data()[i]; }
-      T          *begin() { return data(); }
-      T          *end() { return data() + count(); }
-      const T    *begin() const { return data(); }
-      const T    *end() const { return data() + count(); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
+        return data()[i];
+      }
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
 
       private:
       arena_state *s_;
@@ -14467,6 +14572,7 @@ namespace styx {
             memory, helpers::element_bytes( count, sizeof( T ), "typed_buffer_arena" )
           )
         ) {}
+      ~typed_buffer_arena() { helpers::release( s_ ); } // lets go of the buffer
       typed_buffer_arena( const typed_buffer_arena & )            = delete;
       typed_buffer_arena &operator=( const typed_buffer_arena & ) = delete;
       typed_buffer_arena( typed_buffer_arena &&other ) noexcept : s_( other.s_ ) {
@@ -14474,6 +14580,7 @@ namespace styx {
       }
       typed_buffer_arena &operator=( typed_buffer_arena &&other ) noexcept {
         if( this != &other ) {
+          helpers::release( s_ ); // lets go of the old buffer
           s_       = other.s_;
           other.s_ = helpers::empty_state();
         }
@@ -14502,15 +14609,21 @@ namespace styx {
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) { return data()[i]; }
-      const T    &operator[]( std::size_t i ) const { return data()[i]; }
-      T          *begin() { return data(); }
-      T          *end() { return data() + count(); }
-      const T    *begin() const { return data(); }
-      const T    *end() const { return data() + count(); }
-      void reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      void release() { helpers::release( s_ ); }    // lets go of the buffer; then empty
-           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
+        return data()[i];
+      }
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
+      void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
+      void     release() { helpers::release( s_ ); }    // lets go of the buffer; then empty
+               operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
 
       private:
       arena_state s_;
@@ -14568,15 +14681,21 @@ namespace styx {
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) { return data()[i]; }
-      const T    &operator[]( std::size_t i ) const { return data()[i]; }
-      T          *begin() { return data(); }
-      T          *end() { return data() + count(); }
-      const T    *begin() const { return data(); }
-      const T    *end() const { return data() + count(); }
-      void reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      void release() { helpers::release( s_ ); }    // gives the memory back to the OS; then empty
-           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
+        return data()[i];
+      }
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
+      void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
+      void     release() { helpers::release( s_ ); } // gives the memory back to the OS; then empty
+               operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
 
       private:
       arena_state s_;
@@ -14639,8 +14758,14 @@ namespace styx {
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) { return data()[i]; }
-      const T    &operator[]( std::size_t i ) const { return data()[i]; }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
+        return data()[i];
+      }
       T          *begin() { return data(); }
       T          *end() { return data() + count(); }
       const T    *begin() const { return data(); }

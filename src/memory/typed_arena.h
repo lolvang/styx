@@ -63,12 +63,18 @@ namespace styx {
       std::size_t capacity() const { return ( *s_ ).cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
       const T    *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
-      T          &operator[]( std::size_t i ) { return data()[i]; }
-      const T    &operator[]( std::size_t i ) const { return data()[i]; }
-      T          *begin() { return data(); }
-      T          *end() { return data() + count(); }
-      const T    *begin() const { return data(); }
-      const T    *end() const { return data() + count(); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
+        return data()[i];
+      }
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
 
       private:
       arena_state *s_;
@@ -89,6 +95,7 @@ namespace styx {
             memory, helpers::element_bytes( count, sizeof( T ), "typed_buffer_arena" )
           )
         ) {}
+      ~typed_buffer_arena() { helpers::release( s_ ); } // lets go of the buffer
       typed_buffer_arena( const typed_buffer_arena & )            = delete;
       typed_buffer_arena &operator=( const typed_buffer_arena & ) = delete;
       typed_buffer_arena( typed_buffer_arena &&other ) noexcept : s_( other.s_ ) {
@@ -96,6 +103,7 @@ namespace styx {
       }
       typed_buffer_arena &operator=( typed_buffer_arena &&other ) noexcept {
         if( this != &other ) {
+          helpers::release( s_ ); // lets go of the old buffer
           s_       = other.s_;
           other.s_ = helpers::empty_state();
         }
@@ -124,15 +132,21 @@ namespace styx {
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) { return data()[i]; }
-      const T    &operator[]( std::size_t i ) const { return data()[i]; }
-      T          *begin() { return data(); }
-      T          *end() { return data() + count(); }
-      const T    *begin() const { return data(); }
-      const T    *end() const { return data() + count(); }
-      void reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      void release() { helpers::release( s_ ); }    // lets go of the buffer; then empty
-           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
+        return data()[i];
+      }
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
+      void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
+      void     release() { helpers::release( s_ ); }    // lets go of the buffer; then empty
+               operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
 
       private:
       arena_state s_;
@@ -190,15 +204,21 @@ namespace styx {
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) { return data()[i]; }
-      const T    &operator[]( std::size_t i ) const { return data()[i]; }
-      T          *begin() { return data(); }
-      T          *end() { return data() + count(); }
-      const T    *begin() const { return data(); }
-      const T    *end() const { return data() + count(); }
-      void reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      void release() { helpers::release( s_ ); }    // gives the memory back to the OS; then empty
-           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
+        return data()[i];
+      }
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
+      void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
+      void     release() { helpers::release( s_ ); } // gives the memory back to the OS; then empty
+               operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
 
       private:
       arena_state s_;
@@ -261,8 +281,14 @@ namespace styx {
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) { return data()[i]; }
-      const T    &operator[]( std::size_t i ) const { return data()[i]; }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
+        return data()[i];
+      }
       T          *begin() { return data(); }
       T          *end() { return data() + count(); }
       const T    *begin() const { return data(); }

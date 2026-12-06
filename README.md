@@ -260,6 +260,8 @@ python build.py test -Drun=false
 | `-Dfast-trig`, `-Dfast-trig=false` | `true`, `false` | on with `-Dfast-simd`, else off | Fast trigonometry (`VECMATH_FAST_TRIG`) instead of quality; false defines it as 0, which keeps quality trigonometry with `-Dfast-simd` |
 | `-Dfast-norm`, `-Dfast-norm=false` | `true`, `false` | on with `-Dfast-simd`, else off | Fast float norm (`VECMATH_FAST_NORM`) instead of exact; false defines it as 0, which keeps the exact norm with `-Dfast-simd` |
 | `-Dfast-simd`, `-Dfast-simd=false` | `true`, `false` | false | Fastest SIMD algorithm per operation, not bit-identical between levels (`VECMATH_FAST_SIMD`) |
+| `-Dmem-poison`, `-Dmem-poison=false` | `true`, `false` | false | Build the tests with `STYX_MEM_POISON`: the arenas poison (under ASan) or fill with 0xDD the memory at and above their position |
+| `-Dasan`, `-Dasan=false` | `true`, `false` | false | Build the tests with -fsanitize=address (AddressSanitizer); MSVC only, zig on Windows ships no ASan runtime |
 | `-Dsingle-header=false` | `true`, `false` | true | Regenerate `single_headers/styx.h` from `src/` with quom before building (needs Python and quom) |
 | `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<clang\|msvc>/<step>/`, to start in a debugger |
 | `-Doptimize=<mode>` | `debug`, `safe`, `fast`, `small` | debug; benchmarks and explorations: fast | Optimize mode; MSVC has no safe or small mode and builds them with its release flags |

@@ -52,6 +52,7 @@ namespace styx {
     class buffer_arena {
       public:
       buffer_arena( void *memory, std::size_t bytes );
+      ~buffer_arena(); // lets go of the buffer (and unpoisons it under STYX_MEM_POISON)
       buffer_arena( const buffer_arena & )            = delete;
       buffer_arena &operator=( const buffer_arena & ) = delete;
       buffer_arena( buffer_arena &&other ) noexcept;

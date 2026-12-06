@@ -26,6 +26,19 @@
       "help": "Fastest SIMD algorithm per operation, not bit-identical between levels (VECMATH_FAST_SIMD)"
     },
     {
+      "name": "mem-poison",
+      "type": "bool",
+      "default": "false",
+      "help": "Build the tests with STYX_MEM_POISON: the arenas poison (under ASan) or fill with 0xDD the memory at and above their position"
+    },
+    {
+      "name": "asan",
+      "type": "bool",
+      "default": "false",
+      "help": "Build the tests with -fsanitize=address (AddressSanitizer); MSVC only, zig on Windows ships no ASan runtime",
+      "msvc_only": true
+    },
+    {
       "name": "single-header",
       "type": "bool",
       "default": "true",
