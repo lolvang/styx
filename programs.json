@@ -325,6 +325,11 @@
       "step": "arena-push-speed",
       "description": "styx arena pushes against new/delete, malloc/free and std::vector, timed in explorations/arena_push",
       "source": "explorations/arena_push/speed.cpp"
+    },
+    {
+      "step": "arena-stats-cost",
+      "description": "the cost of memory statistics counters on an arena's push fast path, timed in explorations/arena_stats",
+      "source": "explorations/arena_stats/cost.cpp"
     }
   ]
 }
