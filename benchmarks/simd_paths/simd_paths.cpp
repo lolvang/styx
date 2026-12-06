@@ -39,6 +39,7 @@
 #include "../../src/styx.h"
 
 #include "code_path.h"
+#include "bench_block.h"
 
 #if defined( VECMATH_V4 )
 #define LEVEL "v4"
@@ -56,9 +57,9 @@
 
 #include <chrono>
 #include <cstdio>
+#include <memory>
 #include <random>
 #include <string>
-#include <vector>
 
 using namespace styx;
 
@@ -142,8 +143,8 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
     [=]( BENCH_PARAMS ) {                                                                         \
       constexpr int      n      = inputs_in_l1( IN_BYTES + sizeof( OUT_T ) ) / 4 * 4;             \
       constexpr int      passes = N * PASSES / n;                                                 \
-      std::vector<OUT_T> out_buf( n );                                                            \
-      OUT_T             *out = out_buf.data();                                                    \
+      OUT_T             *out = reinterpret_cast<OUT_T *>( out_area );                             \
+      std::uninitialized_default_construct_n( out, n );                                           \
       escape( out );                                                                              \
       double best = 1e300;                                                                        \
       for( int rep = 0; rep < REPS; ++rep ) {                                                     \
@@ -213,32 +214,28 @@ void bench_precision( const char *precision ) {
   std::uniform_real_distribution<> any( -1.0, 1.0 );
   std::uniform_real_distribution<> pos( 1.0, 2.0 ); // divisors
 
-  std::vector<S>  s_buf( N );
-  std::vector<V2> v2a_buf( N ), v2b_buf( N ), v2c_buf( N );
-  std::vector<V3> v3a_buf( N ), v3b_buf( N ), v3c_buf( N );
-  std::vector<V4> v4a_buf( N ), v4b_buf( N ), v4c_buf( N );
-  std::vector<Q>  qa_buf( N ), qb_buf( N );
-  std::vector<M2> m2a_buf( N ), m2b_buf( N );
-  std::vector<M3> m3a_buf( N ), m3b_buf( N );
-  std::vector<M4> m4a_buf( N ), m4b_buf( N );
-  S              *s   = s_buf.data();
-  V2             *v2a = v2a_buf.data();
-  V2             *v2b = v2b_buf.data();
-  V2             *v2c = v2c_buf.data();
-  V3             *v3a = v3a_buf.data();
-  V3             *v3b = v3b_buf.data();
-  V3             *v3c = v3c_buf.data();
-  V4             *v4a = v4a_buf.data();
-  V4             *v4b = v4b_buf.data();
-  V4             *v4c = v4c_buf.data();
-  Q              *qa  = qa_buf.data();
-  Q              *qb  = qb_buf.data();
-  M2             *m2a = m2a_buf.data();
-  M2             *m2b = m2b_buf.data();
-  M3             *m3a = m3a_buf.data();
-  M3             *m3b = m3b_buf.data();
-  M4             *m4a = m4a_buf.data();
-  M4             *m4b = m4b_buf.data();
+  // Every buffer in one block at fixed offsets (see bench_block.h); out_area holds each loop's
+  // results (n * sizeof( OUT_T ) <= L1_BYTES).
+  BenchBlock     block;
+  S             *s        = block.arena.push_array<S>( N );
+  V2            *v2a      = block.arena.push_array<V2>( N );
+  V2            *v2b      = block.arena.push_array<V2>( N );
+  V2            *v2c      = block.arena.push_array<V2>( N );
+  V3            *v3a      = block.arena.push_array<V3>( N );
+  V3            *v3b      = block.arena.push_array<V3>( N );
+  V3            *v3c      = block.arena.push_array<V3>( N );
+  V4            *v4a      = block.arena.push_array<V4>( N );
+  V4            *v4b      = block.arena.push_array<V4>( N );
+  V4            *v4c      = block.arena.push_array<V4>( N );
+  Q             *qa       = block.arena.push_array<Q>( N );
+  Q             *qb       = block.arena.push_array<Q>( N );
+  M2            *m2a      = block.arena.push_array<M2>( N );
+  M2            *m2b      = block.arena.push_array<M2>( N );
+  M3            *m3a      = block.arena.push_array<M3>( N );
+  M3            *m3b      = block.arena.push_array<M3>( N );
+  M4            *m4a      = block.arena.push_array<M4>( N );
+  M4            *m4b      = block.arena.push_array<M4>( N );
+  unsigned char *out_area = static_cast<unsigned char *>( block.arena.push_bytes( L1_BYTES, 64 ) );
   for( int i = 0; i < N; ++i ) {
     s[i]   = S( pos( rng ) );
     v2a[i] = V2( S( any( rng ) ), S( any( rng ) ) );

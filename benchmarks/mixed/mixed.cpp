@@ -28,6 +28,7 @@
 // (compare prints them).
 #include "../../src/styx.h"
 
+#include "../simd_paths/bench_block.h"
 #include "../simd_paths/code_path.h"
 
 #if defined( VECMATH_V4 )
@@ -242,9 +243,11 @@ static bool solve(
 template <class T> static void bench_precision( const char *precision ) {
   const bool is_float = sizeof( typename T::S ) == 4;
   MIXED_TYPES( T )
-  Inputs<T>                 *in = new Inputs<T>;
-  std::vector<unsigned char> out_buf( size_t( NI ) * OUT_STRIDE + 64 );
-  unsigned char             *out = out_buf.data() + ( 64 - size_t( out_buf.data() ) % 64 ) % 64;
+  // The inputs and the results in one block at fixed offsets (see bench_block.h).
+  BenchBlock     block;
+  Inputs<T>     *in = block.arena.push<Inputs<T>>();
+  unsigned char *out =
+    static_cast<unsigned char *>( block.arena.push_bytes( size_t( NI ) * OUT_STRIDE, 64 ) );
   fill( *in );
   g_escape = in;
   g_escape = out;
@@ -301,7 +304,6 @@ template <class T> static void bench_precision( const char *precision ) {
   std::vector<double> x, inv_diag;
   if( used <= k || !solve( ata, atb, k, x, inv_diag ) ) {
     printf( "note\t%s: the fit failed (%d usable programs)\n", precision, used );
-    delete in;
     return;
   }
   double rss = 0;
@@ -357,7 +359,6 @@ template <class T> static void bench_precision( const char *precision ) {
     "%.1f ns on average, R^2 %.4f, residual %.2f ns, standard error per cost %.3f-%.3f ns\n",
     precision, used, excluded, mean, 1 - rss / tss, sigma, se_lo, se_hi
   );
-  delete in;
 }
 
 // The instruction sets the level uses that this CPU lacks, or 0 when it has them all.

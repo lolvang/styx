@@ -44,6 +44,12 @@ Each operation's inputs and results fit in 16 KB, so they stay in L1 and the tim
 operation's, not the cache's: a large type such as `mat4` uses fewer elements and more passes than
 `vec2`, and every operation computes the same number of results per run.
 
+Every buffer sits in one 1 MB block aligned to 1 MB (`bench_block.h`, a styx arena), so every
+run puts every buffer at the same address below 1 MB. With heap buffers some rows jumped between
+runs: clang mat2f `transpose` and `a*s` took 15-25% longer in about 1 run in 3, exactly the runs
+where an input and the output landed in different 1 MB blocks (Zen 5). `benchmarks/mixed` uses
+the same block.
+
 How the work is kept from being optimised away is described at the top of `simd_paths.cpp`.
 
 ## Running
