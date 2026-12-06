@@ -415,6 +415,8 @@ on MSVC, so warnings fail them.
 | `mat4f-avx-speed` | mat4f a * b on scalar, sse4 and zmm code timed in `explorations/mat4f_avx` | the target CPU (needs v4 or higher, else left out) |
 | `mat4f-avx-align` | mat4f operations at different offsets from a 64-byte boundary in `explorations/mat4f_avx` | v4, each for its oldest CPU |
 | `mat4-align` | mat4 (double) operations at different offsets from a 64-byte boundary in `explorations/mat4_align` | v4, v3, each for its oldest CPU |
+| `mat4-inverse-zmm-exact` | mat4 and mat4f inverse with the 2x2 block products in zmm registers, against the library's bits, in `explorations/mat4_inverse_zmm` | the target CPU (needs v4 or higher, else left out) |
+| `mat4-inverse-zmm-speed` | mat4 and mat4f inverse with the 2x2 block products in zmm registers, timed in `explorations/mat4_inverse_zmm` | the target CPU (needs v4 or higher, else left out) |
 | `arena-push-speed` | styx arena pushes against `new/delete`, `malloc/free` and std::vector, timed in `explorations/arena_push` | the target CPU |
 | `arena-stats-cost` | the cost of memory statistics counters on an arena's push fast path, timed in `explorations/arena_stats` | the target CPU |
 | `arena-fill-speed` | ways to fill a styx arena with data (copy from an array, or compute each element) against memcpy and std::vector, timed in `explorations/arena_fill` | the target CPU |

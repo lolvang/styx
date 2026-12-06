@@ -307,6 +307,62 @@ namespace styx {
   // as in the scalar version.
   // Lanes below: M's elements are mRC (row R, column C); a 2x2 block X is [ x0 x1 x2 x3 ] =
   // [ x0 x1 ; x2 x3 ].
+#if defined( VECMATH_HAS_AVX512 )
+  // At v4 two blocks sit in each zmm, one per 256-bit half, paired so that one instruction makes
+  // two of the four products: X with W and Y with Z. 1.1-1.3x the throughput of the version after
+  // #else with the same bits; the latency is within a nanosecond (explorations/mat4_inverse_zmm).
+  // In a two-register permute of M's zmm pair [ r0 | r1 ], [ r2 | r3 ], A is lanes 0 1 4 5, B
+  // 2 3 6 7, C 8 9 12 13 and D 10 11 14 15.
+  inline mat4 inverse( const mat4 &M ) {
+    avx::mat4_regs m = avx::m4_load( M );
+    // clang-format off
+    __m512d DA = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 10, 11, 14, 15,  0, 1, 4, 5 ), m.z1 );
+    __m512d AD = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 0, 1, 4, 5,  10, 11, 14, 15 ), m.z1 );
+    __m512d BC = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 2, 3, 6, 7,  8, 9, 12, 13 ), m.z1 );
+    __m512d CB = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 8, 9, 12, 13,  2, 3, 6, 7 ), m.z1 );
+    // clang-format on
+
+    // The blocks' determinants
+    __m512d det_da = avx512::mat2_dets( DA ); // [ |D| x4 | |A| x4 ]
+    __m512d det_bc = avx512::mat2_dets( BC ); // [ |B| x4 | |C| x4 ]
+
+    // [ X | W ] = [ |D|A - B(D#C) | |A|D - C(A#B) ], [ Y | Z ] = [ |B|C - D(A#B)# | |C|B - A(D#C)#
+    // ]
+    __m512d dc_ab = avx512::mat2_adj_mul( DA, CB );             // [ D#C | A#B ]
+    __m512d ab_dc = _mm512_shuffle_f64x2( dc_ab, dc_ab, 0x4E ); // [ A#B | D#C ]
+    __m512d xw    = _mm512_fmsub_pd( det_da, AD, avx512::mat2_mul( BC, dc_ab ) );
+    __m512d yz    = _mm512_fmsub_pd( det_bc, CB, avx512::mat2_mul_adj( DA, ab_dc ) );
+
+    // |M| = row 0 . column 0 of the adjugate, [ x3 -x2 z3 -z2 ], fused as in the version after
+    // #else, in every lane
+    // clang-format off
+    __m512d x3x2z3z2 = _mm512_permutex2var_pd(
+      xw, _mm512_setr_epi64( 3, 2, 15, 14,  3, 2, 15, 14 ), yz );
+    __m512d signs    = _mm512_setr_pd( 1.0, -1.0, 1.0, -1.0,  1.0, -1.0, 1.0, -1.0 );
+    // clang-format on
+    __m512d col0    = _mm512_mul_pd( x3x2z3z2, signs );
+    __m512d r0r0    = _mm512_shuffle_f64x2( m.z0, m.z0, 0x44 );               // [ r0 | r0 ]
+    __m512d t       = _mm512_mul_pd( r0r0, col0 );                            // [ t0 t1 t2 t3 ]
+    __m512d t_pairs = _mm512_permute_pd( t, 0x55 );                           // [ t1 t0 t3 t2 ]
+    __m512d u       = _mm512_fmadd_pd( r0r0, col0, t_pairs );                 // [ t01 .. t23 .. ]
+    __m512d u_even  = _mm512_permute_pd( u, 0x00 );                           // [ t01 t01 t23 t23 ]
+    __m512d u_swap = _mm512_permutex_pd( u_even, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ t23 t23 t01 t01 ]
+    __m512d det_m  = _mm512_add_pd( u_even, u_swap );                         // |M| everywhere
+
+    // The adjugate's signs and 1 / |M|, then the rows [ x3 x1 y3 y1 | x2 x0 y2 y0 ] and
+    // [ z3 z1 w3 w1 | z2 z0 w2 w0 ], which swap x0 and x3 and so on
+    // clang-format off
+    __m512d adj_signs = _mm512_setr_pd( 1.0, -1.0, -1.0, 1.0,  1.0, -1.0, -1.0, 1.0 );
+    __m512d rdet      = _mm512_div_pd( adj_signs, det_m );
+    xw                = _mm512_mul_pd( xw, rdet );
+    yz                = _mm512_mul_pd( yz, rdet );
+    avx::mat4_regs r;
+    r.z0 = _mm512_permutex2var_pd( xw, _mm512_setr_epi64( 3, 1, 11, 9,  2, 0, 10, 8 ), yz );
+    r.z1 = _mm512_permutex2var_pd( xw, _mm512_setr_epi64( 15, 13, 7, 5,  14, 12, 6, 4 ), yz );
+    // clang-format on
+    return avx::m4_result( r );
+  }
+#else
   inline mat4 inverse( const mat4 &M ) {
     __m256d r0 = M._r[0].s;                              // [ m00 m01 m02 m03 ]
     __m256d r1 = M._r[1].s;                              // [ m10 m11 m12 m13 ]
@@ -372,6 +428,7 @@ namespace styx {
     ) );
     // clang-format on
   }
+#endif
 #else
   // Laplace expansion along rows 0 and 1: with aij = the 2x2 minor of rows 0, 1 in columns i, j
   // and bij the same for rows 2, 3,

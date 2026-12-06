@@ -7,10 +7,11 @@
 // each) below v4, one zmm at v4, and reads it the same way. A load takes its data straight from a
 // pending store only when one store wrote all of it: a 64-byte load of a matrix just written by
 // four 16-byte stores waits about 6 ns until the stores reach the cache (explorations/mat4f_avx).
-// determinant and inverse, which work on rows, read them with four 16-byte loads instead: each
-// lies inside the whole-matrix store, which never crosses a cache line (mat4f is 64-byte
-// aligned), so it doesn't wait, and taking rows out of a zmm costs more (v4: determinant 1.5 ->
-// 1.2 ns, inverse 5.0 -> 4.0, as fast as v3).
+// determinant, which works on rows, reads them with four 16-byte loads instead: each lies inside
+// the whole-matrix store, which never crosses a cache line (mat4f is 64-byte aligned), so it
+// doesn't wait, and taking rows out of a zmm costs more (v4: determinant 1.5 -> 1.2 ns). inverse
+// does the same below v4; at v4 it works on all four 2x2 blocks in one zmm and reads M whole
+// (explorations/mat4_inverse_zmm).
 
 #include "helpers/mat4f_avx_helpers.inl"
 
@@ -319,6 +320,90 @@ namespace styx {
   // element fuses as in the scalar version.
   // Lanes below: M's elements are mRC (row R, column C); a 2x2 block X is [ x0 x1 x2 x3 ] =
   // [ x0 x1 ; x2 x3 ].
+#if defined( VECMATH_HAS_AVX512 )
+  // At v4 all four blocks sit in one zmm, one per 128-bit lane, so each step below works on four
+  // blocks at once: 1.6-1.7x the throughput of the version after #else with the same bits
+  // (explorations/mat4_inverse_zmm). It reads M whole, as the other operations do at v4.
+  inline mat4f inverse( const mat4f &M ) {
+    __m512 m = avx::m4_load( M ).z; // [ r0 | r1 | r2 | r3 ]
+
+    // The blocks in the orders the steps below need, each from m in one permute. In m, A is
+    // elements 0 1 4 5, B 2 3 6 7, C 8 9 12 13 and D 10 11 14 15.
+    // clang-format off
+    __m512 abcd = _mm512_permutexvar_ps(
+      _mm512_setr_epi32( 0, 1, 4, 5,  2, 3, 6, 7,  8, 9, 12, 13,  10, 11, 14, 15 ), m );
+    __m512 dada = _mm512_permutexvar_ps(
+      _mm512_setr_epi32( 10, 11, 14, 15,  0, 1, 4, 5,  10, 11, 14, 15,  0, 1, 4, 5 ), m );
+    __m512 cbcb = _mm512_permutexvar_ps(
+      _mm512_setr_epi32( 8, 9, 12, 13,  2, 3, 6, 7,  8, 9, 12, 13,  2, 3, 6, 7 ), m );
+    __m512 bdac = _mm512_permutexvar_ps(
+      _mm512_setr_epi32( 2, 3, 6, 7,  10, 11, 14, 15,  0, 1, 4, 5,  8, 9, 12, 13 ), m );
+    __m512 acbd = _mm512_permutexvar_ps(
+      _mm512_setr_epi32( 0, 1, 4, 5,  8, 9, 12, 13,  2, 3, 6, 7,  10, 11, 14, 15 ), m );
+    // clang-format on
+
+    // The blocks' determinants x0 x3 - x1 x2: [ |A| x4 | |B| x4 | |C| x4 | |D| x4 ]
+    __m512 x3210 = _mm512_permute_ps( abcd, _MM_SHUFFLE( 0, 1, 2, 3 ) ); // [ x3 x2 x1 x0 ]
+    __m512 x1032 = _mm512_permute_ps( abcd, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ x1 x0 x3 x2 ]
+    __m512 x2301 = _mm512_permute_ps( abcd, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ x2 x3 x0 x1 ]
+    __m512 dets  = _mm512_fmsub_ps( abcd, x3210, _mm512_mul_ps( x1032, x2301 ) );
+    dets         = _mm512_permute_ps( dets, 0x00 );
+
+    // [ D#C | A#B | D#C | A#B ], adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ]
+    __m512 a3300 = _mm512_permute_ps( dada, _MM_SHUFFLE( 0, 0, 3, 3 ) );
+    __m512 a1122 = _mm512_permute_ps( dada, _MM_SHUFFLE( 2, 2, 1, 1 ) );
+    __m512 b2301 = _mm512_permute_ps( cbcb, _MM_SHUFFLE( 1, 0, 3, 2 ) );
+    __m512 adj   = _mm512_fmsub_ps( a3300, cbcb, _mm512_mul_ps( a1122, b2301 ) );
+
+    // The four products [ B(D#C) | D(A#B)# | A(D#C)# | C(A#B) ]. With b = adj's lane,
+    // a * b = [ a0b0+a1b2  a1b3+a0b1  a2b0+a3b2  a3b3+a2b1 ] and
+    // a * adjugate( b ) = [ a0b3-a1b2  a1b0-a0b1  a2b3-a3b2  a3b0-a2b1 ]: they differ only in the
+    // first factor's b shuffle and in the sign, and a b - p = a b + ( -p ) to the bit, so the
+    // middle lanes take [ b3 b0 b3 b0 ] where the others take [ b0 b3 b0 b3 ], and negate p.
+    // clang-format off
+    __m512i b_sel  = _mm512_setr_epi32( 0, 3, 0, 3,  3, 0, 3, 0,  3, 0, 3, 0,  0, 3, 0, 3 );
+    __m512  neg    = _mm512_setr_ps(
+      0.f, 0.f, 0.f, 0.f,  -0.f, -0.f, -0.f, -0.f,  -0.f, -0.f, -0.f, -0.f,  0.f, 0.f, 0.f, 0.f );
+    // clang-format on
+    __m512 a1032    = _mm512_permute_ps( bdac, _MM_SHUFFLE( 2, 3, 0, 1 ) );
+    __m512 b2121    = _mm512_permute_ps( adj, _MM_SHUFFLE( 1, 2, 1, 2 ) );
+    __m512 b_first  = _mm512_permutevar_ps( adj, b_sel );
+    __m512 p        = _mm512_xor_ps( _mm512_mul_ps( a1032, b2121 ), neg );
+    __m512 products = _mm512_fmadd_ps( bdac, b_first, p );
+
+    // [ X | Y | Z | W ] = [ |D|A | |B|C | |C|B | |A|D ] - the products
+    __m512 det_dbca = _mm512_shuffle_f32x4( dets, dets, _MM_SHUFFLE( 0, 2, 1, 3 ) );
+    __m512 xyzw     = _mm512_fmsub_ps( det_dbca, acbd, products );
+
+    // |M| = row 0 . column 0 of the adjugate, [ x3 -x2 z3 -z2 ], fused as in the version after
+    // #else, in every lane
+    // clang-format off
+    __m512i col_idx = _mm512_setr_epi32( 3, 2, 11, 10,  3, 2, 11, 10,  3, 2, 11, 10,  3, 2, 11, 10 );
+    __m512  signs   = _mm512_setr_ps(
+      1.f, -1.f, 1.f, -1.f,  1.f, -1.f, 1.f, -1.f,  1.f, -1.f, 1.f, -1.f,  1.f, -1.f, 1.f, -1.f );
+    // clang-format on
+    __m512 col0    = _mm512_mul_ps( _mm512_permutexvar_ps( col_idx, xyzw ), signs );
+    __m512 r0      = _mm512_shuffle_f32x4( m, m, 0x00 );                // [ r0 | r0 | r0 | r0 ]
+    __m512 t       = _mm512_mul_ps( r0, col0 );                         // [ t0 t1 t2 t3 ]
+    __m512 t_pairs = _mm512_permute_ps( t, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ t1 t0 t3 t2 ]
+    __m512 u       = _mm512_fmadd_ps( r0, col0, t_pairs );              // [ t01 .. t23 .. ]
+    __m512 u_even  = _mm512_permute_ps( u, _MM_SHUFFLE( 2, 2, 0, 0 ) ); // [ t01 t01 t23 t23 ]
+    __m512 u_swap  = _mm512_permute_ps( u, _MM_SHUFFLE( 0, 0, 2, 2 ) ); // [ t23 t23 t01 t01 ]
+    __m512 det_m   = _mm512_add_ps( u_even, u_swap );                   // |M| everywhere
+
+    // The adjugate's signs and 1 / |M|, then the rows
+    // [ x3 x1 y3 y1 | x2 x0 y2 y0 | z3 z1 w3 w1 | z2 z0 w2 w0 ], which swap x0 and x3 and so on
+    // clang-format off
+    __m512  adj_signs = _mm512_setr_ps(
+      1.f, -1.f, -1.f, 1.f,  1.f, -1.f, -1.f, 1.f,  1.f, -1.f, -1.f, 1.f,  1.f, -1.f, -1.f, 1.f );
+    __m512i rows      = _mm512_setr_epi32( 3, 1, 7, 5,  2, 0, 6, 4,  11, 9, 15, 13,  10, 8, 14, 12 );
+    // clang-format on
+    xyzw = _mm512_mul_ps( xyzw, _mm512_div_ps( adj_signs, det_m ) );
+    avx::mat4f_regs r;
+    r.z = _mm512_permutexvar_ps( rows, xyzw );
+    return avx::m4_result( r );
+  }
+#else
   inline mat4f inverse( const mat4f &M ) {
     __m128 r0 = _mm_loadu_ps( M._r[0].a ); // [ m00 m01 m02 m03 ]
     __m128 r1 = _mm_loadu_ps( M._r[1].a ); // [ m10 m11 m12 m13 ]
@@ -385,6 +470,7 @@ namespace styx {
     ) );
     // clang-format on
   }
+#endif
 
   inline mat4f per_elem_mul( const mat4f &a, const mat4f &b ) {
     return avx::m4_result( avx::m4_mul( avx::m4_load( a ), avx::m4_load( b ) ) );

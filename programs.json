@@ -322,6 +322,18 @@
       "cpu": "oldest"
     },
     {
+      "step": "mat4-inverse-zmm-exact",
+      "description": "mat4 and mat4f inverse with the 2x2 block products in zmm registers, against the library's bits, in explorations/mat4_inverse_zmm",
+      "source": "explorations/mat4_inverse_zmm/exact.cpp",
+      "min_level": "v4"
+    },
+    {
+      "step": "mat4-inverse-zmm-speed",
+      "description": "mat4 and mat4f inverse with the 2x2 block products in zmm registers, timed in explorations/mat4_inverse_zmm",
+      "source": "explorations/mat4_inverse_zmm/speed.cpp",
+      "min_level": "v4"
+    },
+    {
       "step": "arena-push-speed",
       "description": "styx arena pushes against new/delete, malloc/free and std::vector, timed in explorations/arena_push",
       "source": "explorations/arena_push/speed.cpp"
