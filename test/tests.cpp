@@ -121,6 +121,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./math_test.h"
 #include "./memory/arena_test.h"
 #include "./memory/poison_test.h"
+#include "./memory/tracker_test.h"
 #include "./memory/typed_arena_test.h"
 #include "./os/clock_test.h"
 #include "./os/memory_test.h"

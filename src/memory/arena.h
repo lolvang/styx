@@ -4,6 +4,18 @@
 
 namespace styx {
   namespace mem {
+    class memory_tracker;
+    struct arena_state;
+
+    // An arena's place in its memory_tracker's list of arenas: the list runs through the
+    // arenas' own states (an intrusive doubly linked list), so a tracker allocates nothing.
+    // All null when the arena isn't tracked.
+    struct arena_link {
+      memory_tracker *tracker;
+      arena_state    *prev;
+      arena_state    *next;
+    };
+
     // The state every arena kind has, and all that a push and a reset need: a plain struct held
     // as a member by each arena class. The shared code is the free functions in
     // helpers/arena_helpers.inl (namespace helpers, not part of the API), so the arena classes
@@ -24,7 +36,18 @@ namespace styx {
                               // the reserve granularity); release frees from data - lead
       std::size_t data_align; // the largest power of two data is a multiple of (0: no data);
                               // a push aligned to at most this aligns pos alone
+      std::size_t high;       // the most pos was before any rewind; the peak is max( high, pos )
+      arena_link  link;       // its tracker's list, if tracked
+      // pos, end and high are written with relaxed atomic stores, so a memory_tracker may read
+      // them from another thread while the arena is pushed to.
     };
+  } // namespace mem
+} // namespace styx
+
+#include "memory_tracker.h"
+
+namespace styx {
+  namespace mem {
 
     // A non-owning handle to any arena, for functions that push into memory the caller owns.
     // It can push but not reset: the lifetime belongs to the arena's owner. It points at the
@@ -44,6 +67,7 @@ namespace styx {
       void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
       std::size_t pos() const;
       std::size_t capacity() const;
+      std::size_t high_water() const; // the most bytes in use at any time since creation
 
       private:
       arena_state *s_;
@@ -53,7 +77,7 @@ namespace styx {
     // allocator). It never frees that memory and never grows; the whole buffer is usable.
     class buffer_arena {
       public:
-      buffer_arena( void *memory, std::size_t bytes );
+      buffer_arena( void *memory, std::size_t bytes, memory_tracker *tracker = nullptr );
       ~buffer_arena(); // lets go of the buffer (and unpoisons it under STYX_MEM_POISON)
       buffer_arena( const buffer_arena & )            = delete;
       buffer_arena &operator=( const buffer_arena & ) = delete;
@@ -66,7 +90,8 @@ namespace styx {
       void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
       std::size_t pos() const;
       std::size_t capacity() const;
-      void        reset();   // ends the lifetime of everything in it; O(1)
+      std::size_t high_water() const; // the most bytes in use at any time since creation
+      void        reset();            // ends the lifetime of everything in it; O(1)
       void        release(); // lets go of the buffer (the caller still owns it); then empty
                   operator arena_ref();
 
@@ -80,7 +105,7 @@ namespace styx {
     // the memory, construction reports through STYX_MEM_FAIL and aborts.
     class fixed_arena {
       public:
-      explicit fixed_arena( std::size_t bytes );
+      explicit fixed_arena( std::size_t bytes, memory_tracker *tracker = nullptr );
       ~fixed_arena();
       fixed_arena( const fixed_arena & )            = delete;
       fixed_arena &operator=( const fixed_arena & ) = delete;
@@ -93,6 +118,7 @@ namespace styx {
       void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
       std::size_t pos() const;
       std::size_t capacity() const;
+      std::size_t high_water() const; // the most bytes in use at any time since creation
       void        reset();   // ends the lifetime of everything in it; O(1), keeps the memory
       void        release(); // gives the memory back to the OS now; then empty
                   operator arena_ref();
@@ -117,7 +143,9 @@ namespace styx {
     // release().
     class growing_arena {
       public:
-      growing_arena( std::size_t initial, std::size_t step, std::size_t cap );
+      growing_arena(
+        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
+      );
       ~growing_arena();
       growing_arena( const growing_arena & )            = delete;
       growing_arena &operator=( const growing_arena & ) = delete;
@@ -130,8 +158,9 @@ namespace styx {
       void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
       std::size_t pos() const;
       std::size_t capacity() const;
-      std::size_t committed() const; // bytes usable without another commit
-      void        reset();           // ends the lifetime of everything in it; O(1), keeps commits
+      std::size_t committed() const;  // bytes usable without another commit
+      std::size_t high_water() const; // the most bytes in use at any time since creation
+      void        reset();            // ends the lifetime of everything in it; O(1), keeps commits
       void        reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
       void        release();            // gives the memory back to the OS now; then empty
                   operator arena_ref();

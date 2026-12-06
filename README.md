@@ -210,6 +210,30 @@ an OS that refuses memory) is reported through `STYX_MEM_FAIL( msg )` and the pr
 `try_push…` returns `nullptr` instead, for code that can handle it. By default `STYX_MEM_FAIL`
 prints to stderr; define it before including styx to log, break or throw.
 
+**Memory statistics.** Every arena has `high_water()`, the most it has held since creation
+(bytes, or elements for the typed arenas), kept when it rewinds, so a push pays nothing. For
+sums, give arenas a `memory_tracker` as their constructor's optional last parameter:
+
+```cpp
+styx::mem::memory_tracker render;
+styx::mem::growing_arena  meshes( 1 << 20, 1 << 20, 1 << 30, &render );
+styx::mem::typed_fixed_arena<particle> particles( 10000, &render );
+// ...
+const styx::mem::memory_report &r = render.update();
+// r.arenas, r.in_use, r.committed, r.reserved, each with its peak over updates
+```
+
+The arenas count nothing: `update()` reads each tracked arena's position, committed and
+reserved bytes and peak, and `for_each` visits each arena's numbers. One tracker per subsystem
+gives usage per subsystem. The tracked arenas form a list through their own states, so a tracker
+allocates nothing; an arena keeps its place through moves and leaves on `release` or
+destruction. A tracker moves too, taking its arenas along, so a struct holding a tracker and its
+arenas (tracker declared first) can be moved. `update()` and the tracked arenas' construction, moves and destruction belong on
+one thread; pushes, resets and grows may run on others meanwhile (the arenas write what
+`update()` reads with relaxed atomic stores, which cost a push nothing). The sums are exact when
+read; their peaks are the largest seen by an update, so a peak between two updates is missed
+(`peaks`, the sum of the arenas' own exact peaks, bounds it from above).
+
 **Debug checks** are opt-in in every build:
 
 | Macro | Build option | What it does |
@@ -457,7 +481,8 @@ src/
     conversions.inl conversions from the float storage, shared by all paths
     sincos.inl      sin_cos (trigonometry), shared by all paths
   geometric/        geometric functions
-  memory/           the arenas, namespace styx::mem (arena.h, typed_arena.h)
+  memory/           the arenas and memory_tracker, namespace styx::mem (arena.h,
+                    typed_arena.h, memory_tracker.h)
     helpers/        the arenas' shared internals, namespace styx::mem::helpers
   os/               the OS calls styx is built on, namespace styx::os (memory.h, clock.h)
   util/             random numbers, timer, CPU feature detection

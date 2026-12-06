@@ -13743,6 +13743,18 @@ namespace styx {
 
 namespace styx {
   namespace mem {
+    class memory_tracker;
+    struct arena_state;
+
+    // An arena's place in its memory_tracker's list of arenas: the list runs through the
+    // arenas' own states (an intrusive doubly linked list), so a tracker allocates nothing.
+    // All null when the arena isn't tracked.
+    struct arena_link {
+      memory_tracker *tracker;
+      arena_state    *prev;
+      arena_state    *next;
+    };
+
     // The state every arena kind has, and all that a push and a reset need: a plain struct held
     // as a member by each arena class. The shared code is the free functions in
     // helpers/arena_helpers.inl (namespace helpers, not part of the API), so the arena classes
@@ -13763,7 +13775,92 @@ namespace styx {
                               // the reserve granularity); release frees from data - lead
       std::size_t data_align; // the largest power of two data is a multiple of (0: no data);
                               // a push aligned to at most this aligns pos alone
+      std::size_t high;       // the most pos was before any rewind; the peak is max( high, pos )
+      arena_link  link;       // its tracker's list, if tracked
+      // pos, end and high are written with relaxed atomic stores, so a memory_tracker may read
+      // them from another thread while the arena is pushed to.
     };
+  } // namespace mem
+} // namespace styx
+
+#include <cstddef>
+
+// Included by arena.h after arena_state: memory_tracker needs only a pointer to it.
+
+namespace styx {
+  namespace mem {
+    struct arena_state;
+    namespace helpers {
+      struct tracker_list;
+    }
+
+    // One arena's numbers, in bytes, read when asked.
+    struct arena_stats {
+      std::size_t in_use;    // bytes pushed since the last reset (pos)
+      std::size_t peak;      // the most in use at any time since creation (exact)
+      std::size_t committed; // bytes committed from the OS and usable (0 for a buffer arena)
+      std::size_t reserved;  // bytes of address space reserved from the OS (0 for a buffer arena)
+    };
+
+    // The sums over a tracker's arenas, from its last update(). The sums are exact at the moment
+    // of the update; their _peak fields are the largest sums seen by any update so far, so a
+    // peak that rises and falls between two updates is missed. `peaks` is the sum of the arenas'
+    // own exact peaks: at least the true peak of `in_use`, more if the arenas peaked at
+    // different times.
+    struct memory_report {
+      std::size_t arenas;
+      std::size_t in_use, in_use_peak;
+      std::size_t peaks;
+      std::size_t committed, committed_peak;
+      std::size_t reserved, reserved_peak;
+    };
+
+    // Memory statistics for a set of arenas, by polling: the arenas count nothing, and update()
+    // reads each tracked arena's position, committed and reserved bytes and its peak. Give a
+    // tracker to an arena's constructor (the optional last parameter) to track it; several
+    // trackers give usage per subsystem. An arena is in at most one tracker, keeps its place
+    // through moves (a moved-to arena takes the moved-from one's place; move assignment drops
+    // the target's old arena from its tracker), and leaves on destruction or release().
+    //
+    // The tracked arenas form a list through their own states (an intrusive doubly linked list,
+    // arena_link), so a tracker allocates nothing and can live anywhere, the stack included. It
+    // can't be copied. A move hands its arenas and last report to the new tracker (it walks the
+    // list to point each arena at it) and leaves the old one empty; move assignment first lets go
+    // of the target's own arenas. So a struct holding a tracker and its arenas can be moved
+    // (declare the tracker before the arenas: their constructors use it). Destroying a tracker
+    // first leaves its arenas untracked and usable.
+    //
+    // Threads: update(), and every construction, move, release and destruction of the tracked
+    // arenas, happen on one thread. Pushes, resets and grows may happen on any thread (one at a
+    // time per arena, as always) while update() runs: the arenas write what it reads with
+    // relaxed atomic stores, and it reads with relaxed atomic loads, so a push costs the same
+    // as without tracking.
+    class memory_tracker {
+      public:
+      memory_tracker() = default;
+      ~memory_tracker();
+      memory_tracker( const memory_tracker & )            = delete;
+      memory_tracker &operator=( const memory_tracker & ) = delete;
+      memory_tracker( memory_tracker &&other ) noexcept;
+      memory_tracker &operator=( memory_tracker &&other ) noexcept;
+
+      // Reads every tracked arena, updates the report and returns it.
+      const memory_report &update();
+      // The report of the last update() (all zeros before the first).
+      const memory_report &report() const { return last_; }
+      // Calls f( const arena_stats & ) for each tracked arena, read now.
+      template <class F> void for_each( F f ) const;
+
+      private:
+      friend struct helpers::tracker_list;
+      arena_state  *head_ = nullptr;
+      memory_report last_ = {};
+    };
+  } // namespace mem
+} // namespace styx
+
+namespace styx {
+  namespace mem {
 
     // A non-owning handle to any arena, for functions that push into memory the caller owns.
     // It can push but not reset: the lifetime belongs to the arena's owner. It points at the
@@ -13783,6 +13880,7 @@ namespace styx {
       void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
       std::size_t pos() const;
       std::size_t capacity() const;
+      std::size_t high_water() const; // the most bytes in use at any time since creation
 
       private:
       arena_state *s_;
@@ -13792,7 +13890,7 @@ namespace styx {
     // allocator). It never frees that memory and never grows; the whole buffer is usable.
     class buffer_arena {
       public:
-      buffer_arena( void *memory, std::size_t bytes );
+      buffer_arena( void *memory, std::size_t bytes, memory_tracker *tracker = nullptr );
       ~buffer_arena(); // lets go of the buffer (and unpoisons it under STYX_MEM_POISON)
       buffer_arena( const buffer_arena & )            = delete;
       buffer_arena &operator=( const buffer_arena & ) = delete;
@@ -13805,7 +13903,8 @@ namespace styx {
       void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
       std::size_t pos() const;
       std::size_t capacity() const;
-      void        reset();   // ends the lifetime of everything in it; O(1)
+      std::size_t high_water() const; // the most bytes in use at any time since creation
+      void        reset();            // ends the lifetime of everything in it; O(1)
       void        release(); // lets go of the buffer (the caller still owns it); then empty
                   operator arena_ref();
 
@@ -13819,7 +13918,7 @@ namespace styx {
     // the memory, construction reports through STYX_MEM_FAIL and aborts.
     class fixed_arena {
       public:
-      explicit fixed_arena( std::size_t bytes );
+      explicit fixed_arena( std::size_t bytes, memory_tracker *tracker = nullptr );
       ~fixed_arena();
       fixed_arena( const fixed_arena & )            = delete;
       fixed_arena &operator=( const fixed_arena & ) = delete;
@@ -13832,6 +13931,7 @@ namespace styx {
       void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
       std::size_t pos() const;
       std::size_t capacity() const;
+      std::size_t high_water() const; // the most bytes in use at any time since creation
       void        reset();   // ends the lifetime of everything in it; O(1), keeps the memory
       void        release(); // gives the memory back to the OS now; then empty
                   operator arena_ref();
@@ -13856,7 +13956,9 @@ namespace styx {
     // release().
     class growing_arena {
       public:
-      growing_arena( std::size_t initial, std::size_t step, std::size_t cap );
+      growing_arena(
+        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
+      );
       ~growing_arena();
       growing_arena( const growing_arena & )            = delete;
       growing_arena &operator=( const growing_arena & ) = delete;
@@ -13869,8 +13971,9 @@ namespace styx {
       void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
       std::size_t pos() const;
       std::size_t capacity() const;
-      std::size_t committed() const; // bytes usable without another commit
-      void        reset();           // ends the lifetime of everything in it; O(1), keeps commits
+      std::size_t committed() const;  // bytes usable without another commit
+      std::size_t high_water() const; // the most bytes in use at any time since creation
+      void        reset();            // ends the lifetime of everything in it; O(1), keeps commits
       void        reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
       void        release();            // gives the memory back to the OS now; then empty
                   operator arena_ref();
@@ -13934,6 +14037,9 @@ namespace styx {
 #if defined( STYX_MEM_ASAN )
 #include <sanitizer/asan_interface.h>
 #endif
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h> // __iso_volatile_load64 / store64
+#endif
 
 namespace styx {
   namespace mem {
@@ -13951,6 +14057,36 @@ namespace styx {
         _set_abort_behavior( 0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT );
 #endif
         std::abort();
+      }
+
+      // The fields a memory_tracker polls (pos, end, high) are written with a relaxed atomic
+      // store and read by the tracker with a relaxed atomic load, through compiler intrinsics
+      // (no <atomic>: the state stays a plain copyable struct). On x86-64 and ARM64 both are
+      // plain moves; they only make a read from another thread well-defined.
+      static_assert( sizeof( std::size_t ) == 8, "the relaxed stores are 64-bit" );
+      inline void store_relaxed( std::size_t &field, std::size_t value ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+        __iso_volatile_store64(
+          reinterpret_cast<volatile long long *>( &field ), static_cast<long long>( value )
+        );
+#else
+        __atomic_store_n( &field, value, __ATOMIC_RELAXED );
+#endif
+      }
+      inline std::size_t load_relaxed( const std::size_t &field ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+        return static_cast<std::size_t>(
+          __iso_volatile_load64( reinterpret_cast<const volatile long long *>( &field ) )
+        );
+#else
+        return __atomic_load_n( &field, __ATOMIC_RELAXED );
+#endif
+      }
+
+      // The most bytes the arena has held: high keeps the peaks of earlier fills (rewind_to
+      // records them), pos is the current one.
+      inline std::size_t high_water( const arena_state &s ) {
+        return s.pos > s.high ? s.pos : s.high;
       }
 
       // The byte a reset fills freed memory with under STYX_MEM_POISON without ASan.
@@ -13994,7 +14130,96 @@ namespace styx {
 
       // The state of an arena that owns nothing: a moved-from or released one. end == cap == 0,
       // so every push takes the slow path and finds it full.
-      inline arena_state empty_state() { return arena_state{ nullptr, 0, 0, 0, 0, 0, 0, 0, 0 }; }
+      inline arena_state empty_state() {
+        return arena_state{
+          nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, arena_link{ nullptr, nullptr, nullptr }
+        };
+      }
+
+      // A memory_tracker's list of arenas (memory_tracker.h), run through the arenas' own states:
+      // the arena classes call these from their constructors, moves, release and destructor,
+      // the tracker from its destructor. All on the tracker's thread.
+      struct tracker_list {
+        // Puts s at the head of t's list; nothing when t is null.
+        static void link( arena_state &s, memory_tracker *t ) {
+          if( t == nullptr ) {
+            return;
+          }
+          s.link = arena_link{ t, nullptr, t->head_ };
+          if( t->head_ != nullptr ) {
+            t->head_->link.prev = &s;
+          }
+          t->head_ = &s;
+        }
+        // Takes s out of its tracker's list, if it is in one.
+        static void unlink( arena_state &s ) {
+          memory_tracker *t = s.link.tracker;
+          if( t == nullptr ) {
+            return;
+          }
+          if( s.link.prev != nullptr ) {
+            s.link.prev->link.next = s.link.next;
+          } else {
+            t->head_ = s.link.next;
+          }
+          if( s.link.next != nullptr ) {
+            s.link.next->link.prev = s.link.prev;
+          }
+          s.link = arena_link{ nullptr, nullptr, nullptr };
+        }
+        // s is a copy of a tracked state at a new address (a move): its neighbours, or the
+        // tracker's head, now point at s instead of the old address.
+        static void moved_to( arena_state &s ) {
+          memory_tracker *t = s.link.tracker;
+          if( t == nullptr ) {
+            return;
+          }
+          if( s.link.prev != nullptr ) {
+            s.link.prev->link.next = &s;
+          } else {
+            t->head_ = &s;
+          }
+          if( s.link.next != nullptr ) {
+            s.link.next->link.prev = &s;
+          }
+        }
+        // t has taken over another tracker's list (a move): every arena in it now points at t.
+        static void adopt( memory_tracker &t ) {
+          for( arena_state *s = t.head_; s != nullptr; s = s->link.next ) {
+            s->link.tracker = &t;
+          }
+        }
+        // Every arena in t's list leaves it (t is being destroyed, or move-assigned to).
+        static void clear( memory_tracker &t ) {
+          arena_state *s = t.head_;
+          while( s != nullptr ) {
+            arena_state *next = s->link.next;
+            s->link           = arena_link{ nullptr, nullptr, nullptr };
+            s                 = next;
+          }
+          t.head_ = nullptr;
+        }
+      };
+
+      // A move constructor's body: `to` was copied from `from`; it takes from's place in its
+      // tracker's list, and from is left empty.
+      inline void moved( arena_state &to, arena_state &from ) {
+        tracker_list::moved_to( to );
+        from = empty_state();
+      }
+
+      inline void release( arena_state &s );
+
+      // A move assignment: the old state of `to` ends (released, and out of its tracker), then
+      // `to` takes `from`'s state and its place in its tracker's list.
+      inline void move_assign( arena_state &to, arena_state &from ) {
+        if( &to == &from ) {
+          return;
+        }
+        release( to );
+        to = from;
+        moved( to, from );
+      }
 
       // The position the next push aligned to `align` starts at. Aligns the real address, so
       // memory that doesn't start aligned (a buffer_arena's) still gives aligned pushes.
@@ -14063,7 +14288,7 @@ namespace styx {
           return false;
         }
         const std::size_t old_end = s.end;
-        s.end                     = to < s.cap ? to : s.cap;
+        store_relaxed( s.end, to < s.cap ? to : s.cap );
         poison_new( s.data + old_end, s.end - old_end );
         return true;
       }
@@ -14078,7 +14303,7 @@ namespace styx {
         if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
           return nullptr;
         }
-        s.pos = start + size;
+        store_relaxed( s.pos, start + size );
         unpoison( s.data + start, size );
         return s.data + start;
       }
@@ -14109,7 +14334,7 @@ namespace styx {
       inline void *try_push( arena_state &s, std::size_t size, std::size_t align ) {
         std::size_t start;
         if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
-          s.pos = start + size;
+          store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
         }
@@ -14120,7 +14345,7 @@ namespace styx {
       inline void *push( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
         std::size_t start;
         if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
-          s.pos = start + size;
+          store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
         }
@@ -14144,12 +14369,16 @@ namespace styx {
         if( pos < s.pos ) {
           poison_freed( s.data + pos, s.pos - pos );
         }
-        s.pos = pos;
+        if( s.pos > s.high ) {
+          store_relaxed( s.high, s.pos ); // the fill being rewound may be the peak
+        }
+        store_relaxed( s.pos, pos );
       }
 
       // Gives an arena's OS memory back, if it owns any, and leaves the state empty. A buffer goes
       // back to its owner unpoisoned.
       inline void release( arena_state &s ) {
+        tracker_list::unlink( s );
         unpoison( s.data, s.end );
         if( s.reserved != 0 ) {
           os::release( s.data - s.lead, s.reserved );
@@ -14189,8 +14418,17 @@ namespace styx {
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
       inline arena_state make_buffer( void *memory, std::size_t bytes ) {
         poison_new( static_cast<char *>( memory ), bytes );
-        return arena_state{ static_cast<char *>( memory ), 0, bytes, bytes, 0, 0, 0, 0,
-                            address_align( memory ) };
+        return arena_state{ static_cast<char *>( memory ),
+                            0,
+                            bytes,
+                            bytes,
+                            0,
+                            0,
+                            0,
+                            0,
+                            address_align( memory ),
+                            0,
+                            arena_link{ nullptr, nullptr, nullptr } };
       }
 
       // Rewinds to 0 and gives the committed pages above `initial` back to the OS. `initial` is
@@ -14201,7 +14439,7 @@ namespace styx {
         if( s.end > s.initial ) {
           const std::size_t top = round_up( s.end, os::info().page_size );
           os::decommit( s.data + s.initial, top - s.initial );
-          s.end = s.initial;
+          store_relaxed( s.end, s.initial );
         }
       }
 
@@ -14225,7 +14463,19 @@ namespace styx {
           fail( msg );
         }
         poison_new( data, bytes );
-        return arena_state{ data, 0, bytes, bytes, 0, 0, reserved, lead, address_align( data ) };
+        return arena_state{
+          data,
+          0,
+          bytes,
+          bytes,
+          0,
+          0,
+          reserved,
+          lead,
+          address_align( data ),
+          0,
+          arena_link{ nullptr, nullptr, nullptr }
+        };
       }
 
       // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
@@ -14267,9 +14517,19 @@ namespace styx {
         }
         const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
         poison_new( data, first );
-        return arena_state{ data,     0,       first,
-                            cap,      grow_by, first,
-                            reserved, lead,    address_align( data ) };
+        return arena_state{
+          data,
+          0,
+          first,
+          cap,
+          grow_by,
+          first,
+          reserved,
+          lead,
+          address_align( data ),
+          0,
+          arena_link{ nullptr, nullptr, nullptr }
+        };
       }
     } // namespace helpers
   } // namespace mem
@@ -14295,21 +14555,20 @@ namespace styx {
     }
     inline std::size_t arena_ref::pos() const { return s_->pos; }
     inline std::size_t arena_ref::capacity() const { return s_->cap; }
+    inline std::size_t arena_ref::high_water() const { return helpers::high_water( *s_ ); }
 
     // buffer_arena
 
-    inline buffer_arena::buffer_arena( void *memory, std::size_t bytes )
-    : s_( helpers::make_buffer( memory, bytes ) ) {}
+    inline buffer_arena::buffer_arena( void *memory, std::size_t bytes, memory_tracker *tracker )
+    : s_( helpers::make_buffer( memory, bytes ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
     inline buffer_arena::~buffer_arena() { helpers::release( s_ ); }
     inline buffer_arena::buffer_arena( buffer_arena &&other ) noexcept : s_( other.s_ ) {
-      other.s_ = helpers::empty_state();
+      helpers::moved( s_, other.s_ );
     }
     inline buffer_arena &buffer_arena::operator=( buffer_arena &&other ) noexcept {
-      if( this != &other ) {
-        helpers::release( s_ ); // lets go of the old buffer
-        s_       = other.s_;
-        other.s_ = helpers::empty_state();
-      }
+      helpers::move_assign( s_, other.s_ ); // lets go of the old buffer
       return *this;
     }
     inline void *buffer_arena::push_bytes( std::size_t size, std::size_t align ) {
@@ -14326,6 +14585,7 @@ namespace styx {
     }
     inline std::size_t buffer_arena::pos() const { return s_.pos; }
     inline std::size_t buffer_arena::capacity() const { return s_.cap; }
+    inline std::size_t buffer_arena::high_water() const { return helpers::high_water( s_ ); }
     inline void        buffer_arena::reset() { helpers::rewind_to( s_, 0 ); }
     inline void        buffer_arena::release() {
       helpers::release( s_ ); // reserved == 0: lets go of the buffer without freeing it
@@ -14334,18 +14594,16 @@ namespace styx {
 
     // fixed_arena
 
-    inline fixed_arena::fixed_arena( std::size_t bytes )
-    : s_( helpers::make_fixed( bytes, 1, "fixed_arena" ) ) {}
+    inline fixed_arena::fixed_arena( std::size_t bytes, memory_tracker *tracker )
+    : s_( helpers::make_fixed( bytes, 1, "fixed_arena" ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
     inline fixed_arena::~fixed_arena() { helpers::release( s_ ); }
     inline fixed_arena::fixed_arena( fixed_arena &&other ) noexcept : s_( other.s_ ) {
-      other.s_ = helpers::empty_state();
+      helpers::moved( s_, other.s_ );
     }
     inline fixed_arena &fixed_arena::operator=( fixed_arena &&other ) noexcept {
-      if( this != &other ) {
-        helpers::release( s_ ); // the old memory's lifetime ends here
-        s_       = other.s_;
-        other.s_ = helpers::empty_state();
-      }
+      helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
       return *this;
     }
     inline void *fixed_arena::push_bytes( std::size_t size, std::size_t align ) {
@@ -14362,24 +14620,25 @@ namespace styx {
     }
     inline std::size_t  fixed_arena::pos() const { return s_.pos; }
     inline std::size_t  fixed_arena::capacity() const { return s_.cap; }
+    inline std::size_t  fixed_arena::high_water() const { return helpers::high_water( s_ ); }
     inline void         fixed_arena::reset() { helpers::rewind_to( s_, 0 ); }
     inline void         fixed_arena::release() { helpers::release( s_ ); }
     inline fixed_arena::operator arena_ref() { return arena_ref( s_ ); }
 
     // growing_arena
 
-    inline growing_arena::growing_arena( std::size_t initial, std::size_t step, std::size_t cap )
-    : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena" ) ) {}
+    inline growing_arena::growing_arena(
+      std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+    )
+    : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena" ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
     inline growing_arena::~growing_arena() { helpers::release( s_ ); }
     inline growing_arena::growing_arena( growing_arena &&other ) noexcept : s_( other.s_ ) {
-      other.s_ = helpers::empty_state();
+      helpers::moved( s_, other.s_ );
     }
     inline growing_arena &growing_arena::operator=( growing_arena &&other ) noexcept {
-      if( this != &other ) {
-        helpers::release( s_ ); // the old memory's lifetime ends here
-        s_       = other.s_;
-        other.s_ = helpers::empty_state();
-      }
+      helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
       return *this;
     }
     inline void *growing_arena::push_bytes( std::size_t size, std::size_t align ) {
@@ -14397,10 +14656,93 @@ namespace styx {
     inline std::size_t    growing_arena::pos() const { return s_.pos; }
     inline std::size_t    growing_arena::capacity() const { return s_.cap; }
     inline std::size_t    growing_arena::committed() const { return s_.end; }
+    inline std::size_t    growing_arena::high_water() const { return helpers::high_water( s_ ); }
     inline void           growing_arena::reset() { helpers::rewind_to( s_, 0 ); }
     inline void           growing_arena::reset_and_decommit() { helpers::reset_and_decommit( s_ ); }
     inline void           growing_arena::release() { helpers::release( s_ ); }
     inline growing_arena::operator arena_ref() { return arena_ref( s_ ); }
+  } // namespace mem
+} // namespace styx
+
+// memory_tracker's members (memory_tracker.h), after the helpers they read the arenas with.
+
+// memory_tracker's shared code (namespace styx::mem::helpers, not part of the API): reading one
+// arena's numbers for update() and for_each. The list the tracked arenas form
+// (helpers::tracker_list) is in arena_helpers.inl, since every arena's release uses it. Code
+// outside styx::mem calls these at its own risk: they may change without notice.
+
+namespace styx {
+  namespace mem {
+    namespace helpers {
+      // One arena's numbers, read with relaxed loads: the arena may be pushed to on another
+      // thread meanwhile. Committed and reserved are the arena's own OS memory (0 for a buffer).
+      inline arena_stats read_stats( const arena_state &s ) {
+        const std::size_t pos  = load_relaxed( s.pos );
+        const std::size_t high = load_relaxed( s.high );
+        const std::size_t end  = load_relaxed( s.end );
+        const bool        os   = s.reserved != 0;
+        return arena_stats{ pos, pos > high ? pos : high, os ? end : 0, s.reserved };
+      }
+
+      inline void raise( std::size_t &peak, std::size_t value ) {
+        if( value > peak ) {
+          peak = value;
+        }
+      }
+    } // namespace helpers
+  } // namespace mem
+} // namespace styx
+
+namespace styx {
+  namespace mem {
+    inline memory_tracker::~memory_tracker() { helpers::tracker_list::clear( *this ); }
+
+    inline memory_tracker::memory_tracker( memory_tracker &&other ) noexcept
+    : head_( other.head_ ), last_( other.last_ ) {
+      helpers::tracker_list::adopt( *this );
+      other.head_ = nullptr;
+      other.last_ = memory_report{};
+    }
+
+    inline memory_tracker &memory_tracker::operator=( memory_tracker &&other ) noexcept {
+      if( this != &other ) {
+        helpers::tracker_list::clear( *this ); // its own arenas become untracked
+        head_ = other.head_;
+        last_ = other.last_;
+        helpers::tracker_list::adopt( *this );
+        other.head_ = nullptr;
+        other.last_ = memory_report{};
+      }
+      return *this;
+    }
+
+    inline const memory_report &memory_tracker::update() {
+      memory_report r = last_;
+      r.arenas        = 0;
+      r.in_use        = 0;
+      r.peaks         = 0;
+      r.committed     = 0;
+      r.reserved      = 0;
+      for( const arena_state *s = head_; s != nullptr; s = s->link.next ) {
+        const arena_stats a = helpers::read_stats( *s );
+        ++r.arenas;
+        r.in_use += a.in_use;
+        r.peaks += a.peak;
+        r.committed += a.committed;
+        r.reserved += a.reserved;
+      }
+      helpers::raise( r.in_use_peak, r.in_use );
+      helpers::raise( r.committed_peak, r.committed );
+      helpers::raise( r.reserved_peak, r.reserved );
+      last_ = r;
+      return last_;
+    }
+
+    template <class F> void memory_tracker::for_each( F f ) const {
+      for( const arena_state *s = head_; s != nullptr; s = s->link.next ) {
+        f( helpers::read_stats( *s ) );
+      }
+    }
   } // namespace mem
 } // namespace styx
 
@@ -14499,7 +14841,7 @@ namespace styx {
       inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
         if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
-          s.pos += size;
+          store_relaxed( s.pos, s.pos + size );
           unpoison( p, size );
           return p;
         }
@@ -14510,7 +14852,7 @@ namespace styx {
       ) {
         if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
-          s.pos += size;
+          store_relaxed( s.pos, s.pos + size );
           unpoison( p, size );
           return p;
         }
@@ -14622,6 +14964,8 @@ namespace styx {
         return helpers::typed_try_push_array_zeroed<T>( *s_, n );
       }
       std::size_t count() const { return ( *s_ ).pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( *s_ ) / sizeof( T ); }
       std::size_t capacity() const { return ( *s_ ).cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
       const T    *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
@@ -14651,24 +14995,22 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      typed_buffer_arena( T *memory, std::size_t count )
+      typed_buffer_arena( T *memory, std::size_t count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_buffer(
             memory, helpers::element_bytes( count, sizeof( T ), "typed_buffer_arena" )
           )
-        ) {}
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
       ~typed_buffer_arena() { helpers::release( s_ ); } // lets go of the buffer
       typed_buffer_arena( const typed_buffer_arena & )            = delete;
       typed_buffer_arena &operator=( const typed_buffer_arena & ) = delete;
       typed_buffer_arena( typed_buffer_arena &&other ) noexcept : s_( other.s_ ) {
-        other.s_ = helpers::empty_state();
+        helpers::moved( s_, other.s_ );
       }
       typed_buffer_arena &operator=( typed_buffer_arena &&other ) noexcept {
-        if( this != &other ) {
-          helpers::release( s_ ); // lets go of the old buffer
-          s_       = other.s_;
-          other.s_ = helpers::empty_state();
-        }
+        helpers::move_assign( s_, other.s_ ); // lets go of the old buffer
         return *this;
       }
 
@@ -14691,6 +15033,8 @@ namespace styx {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
       std::size_t count() const { return s_.pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
@@ -14724,25 +15068,23 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      explicit typed_fixed_arena( std::size_t count )
+      explicit typed_fixed_arena( std::size_t count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_fixed(
             helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
             "typed_fixed_arena"
           )
-        ) {}
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
       ~typed_fixed_arena() { helpers::release( s_ ); }
       typed_fixed_arena( const typed_fixed_arena & )            = delete;
       typed_fixed_arena &operator=( const typed_fixed_arena & ) = delete;
       typed_fixed_arena( typed_fixed_arena &&other ) noexcept : s_( other.s_ ) {
-        other.s_ = helpers::empty_state();
+        helpers::moved( s_, other.s_ );
       }
       typed_fixed_arena &operator=( typed_fixed_arena &&other ) noexcept {
-        if( this != &other ) {
-          helpers::release( s_ ); // the old memory's lifetime ends here
-          s_       = other.s_;
-          other.s_ = helpers::empty_state();
-        }
+        helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
         return *this;
       }
 
@@ -14763,6 +15105,8 @@ namespace styx {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
       std::size_t count() const { return s_.pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
@@ -14797,7 +15141,9 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      typed_growing_arena( std::size_t initial, std::size_t step, std::size_t cap )
+      typed_growing_arena(
+        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
+      )
       : s_(
           helpers::make_growing(
             helpers::element_bytes( initial, sizeof( T ), "typed_growing_arena" ),
@@ -14805,19 +15151,17 @@ namespace styx {
             helpers::element_bytes( cap, sizeof( T ), "typed_growing_arena" ), alignof( T ),
             "typed_growing_arena"
           )
-        ) {}
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
       ~typed_growing_arena() { helpers::release( s_ ); }
       typed_growing_arena( const typed_growing_arena & )            = delete;
       typed_growing_arena &operator=( const typed_growing_arena & ) = delete;
       typed_growing_arena( typed_growing_arena &&other ) noexcept : s_( other.s_ ) {
-        other.s_ = helpers::empty_state();
+        helpers::moved( s_, other.s_ );
       }
       typed_growing_arena &operator=( typed_growing_arena &&other ) noexcept {
-        if( this != &other ) {
-          helpers::release( s_ ); // the old memory's lifetime ends here
-          s_       = other.s_;
-          other.s_ = helpers::empty_state();
-        }
+        helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
         return *this;
       }
 
@@ -14840,6 +15184,8 @@ namespace styx {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
       std::size_t count() const { return s_.pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }

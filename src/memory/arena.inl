@@ -27,21 +27,20 @@ namespace styx {
     }
     inline std::size_t arena_ref::pos() const { return s_->pos; }
     inline std::size_t arena_ref::capacity() const { return s_->cap; }
+    inline std::size_t arena_ref::high_water() const { return helpers::high_water( *s_ ); }
 
     // buffer_arena
 
-    inline buffer_arena::buffer_arena( void *memory, std::size_t bytes )
-    : s_( helpers::make_buffer( memory, bytes ) ) {}
+    inline buffer_arena::buffer_arena( void *memory, std::size_t bytes, memory_tracker *tracker )
+    : s_( helpers::make_buffer( memory, bytes ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
     inline buffer_arena::~buffer_arena() { helpers::release( s_ ); }
     inline buffer_arena::buffer_arena( buffer_arena &&other ) noexcept : s_( other.s_ ) {
-      other.s_ = helpers::empty_state();
+      helpers::moved( s_, other.s_ );
     }
     inline buffer_arena &buffer_arena::operator=( buffer_arena &&other ) noexcept {
-      if( this != &other ) {
-        helpers::release( s_ ); // lets go of the old buffer
-        s_       = other.s_;
-        other.s_ = helpers::empty_state();
-      }
+      helpers::move_assign( s_, other.s_ ); // lets go of the old buffer
       return *this;
     }
     inline void *buffer_arena::push_bytes( std::size_t size, std::size_t align ) {
@@ -58,6 +57,7 @@ namespace styx {
     }
     inline std::size_t buffer_arena::pos() const { return s_.pos; }
     inline std::size_t buffer_arena::capacity() const { return s_.cap; }
+    inline std::size_t buffer_arena::high_water() const { return helpers::high_water( s_ ); }
     inline void        buffer_arena::reset() { helpers::rewind_to( s_, 0 ); }
     inline void        buffer_arena::release() {
       helpers::release( s_ ); // reserved == 0: lets go of the buffer without freeing it
@@ -66,18 +66,16 @@ namespace styx {
 
     // fixed_arena
 
-    inline fixed_arena::fixed_arena( std::size_t bytes )
-    : s_( helpers::make_fixed( bytes, 1, "fixed_arena" ) ) {}
+    inline fixed_arena::fixed_arena( std::size_t bytes, memory_tracker *tracker )
+    : s_( helpers::make_fixed( bytes, 1, "fixed_arena" ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
     inline fixed_arena::~fixed_arena() { helpers::release( s_ ); }
     inline fixed_arena::fixed_arena( fixed_arena &&other ) noexcept : s_( other.s_ ) {
-      other.s_ = helpers::empty_state();
+      helpers::moved( s_, other.s_ );
     }
     inline fixed_arena &fixed_arena::operator=( fixed_arena &&other ) noexcept {
-      if( this != &other ) {
-        helpers::release( s_ ); // the old memory's lifetime ends here
-        s_       = other.s_;
-        other.s_ = helpers::empty_state();
-      }
+      helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
       return *this;
     }
     inline void *fixed_arena::push_bytes( std::size_t size, std::size_t align ) {
@@ -94,24 +92,25 @@ namespace styx {
     }
     inline std::size_t  fixed_arena::pos() const { return s_.pos; }
     inline std::size_t  fixed_arena::capacity() const { return s_.cap; }
+    inline std::size_t  fixed_arena::high_water() const { return helpers::high_water( s_ ); }
     inline void         fixed_arena::reset() { helpers::rewind_to( s_, 0 ); }
     inline void         fixed_arena::release() { helpers::release( s_ ); }
     inline fixed_arena::operator arena_ref() { return arena_ref( s_ ); }
 
     // growing_arena
 
-    inline growing_arena::growing_arena( std::size_t initial, std::size_t step, std::size_t cap )
-    : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena" ) ) {}
+    inline growing_arena::growing_arena(
+      std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+    )
+    : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena" ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
     inline growing_arena::~growing_arena() { helpers::release( s_ ); }
     inline growing_arena::growing_arena( growing_arena &&other ) noexcept : s_( other.s_ ) {
-      other.s_ = helpers::empty_state();
+      helpers::moved( s_, other.s_ );
     }
     inline growing_arena &growing_arena::operator=( growing_arena &&other ) noexcept {
-      if( this != &other ) {
-        helpers::release( s_ ); // the old memory's lifetime ends here
-        s_       = other.s_;
-        other.s_ = helpers::empty_state();
-      }
+      helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
       return *this;
     }
     inline void *growing_arena::push_bytes( std::size_t size, std::size_t align ) {
@@ -129,9 +128,12 @@ namespace styx {
     inline std::size_t    growing_arena::pos() const { return s_.pos; }
     inline std::size_t    growing_arena::capacity() const { return s_.cap; }
     inline std::size_t    growing_arena::committed() const { return s_.end; }
+    inline std::size_t    growing_arena::high_water() const { return helpers::high_water( s_ ); }
     inline void           growing_arena::reset() { helpers::rewind_to( s_, 0 ); }
     inline void           growing_arena::reset_and_decommit() { helpers::reset_and_decommit( s_ ); }
     inline void           growing_arena::release() { helpers::release( s_ ); }
     inline growing_arena::operator arena_ref() { return arena_ref( s_ ); }
   } // namespace mem
 } // namespace styx
+
+#include "memory_tracker.inl"

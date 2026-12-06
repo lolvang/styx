@@ -43,6 +43,9 @@
 #if defined( STYX_MEM_ASAN )
 #include <sanitizer/asan_interface.h>
 #endif
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h> // __iso_volatile_load64 / store64
+#endif
 
 namespace styx {
   namespace mem {
@@ -60,6 +63,36 @@ namespace styx {
         _set_abort_behavior( 0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT );
 #endif
         std::abort();
+      }
+
+      // The fields a memory_tracker polls (pos, end, high) are written with a relaxed atomic
+      // store and read by the tracker with a relaxed atomic load, through compiler intrinsics
+      // (no <atomic>: the state stays a plain copyable struct). On x86-64 and ARM64 both are
+      // plain moves; they only make a read from another thread well-defined.
+      static_assert( sizeof( std::size_t ) == 8, "the relaxed stores are 64-bit" );
+      inline void store_relaxed( std::size_t &field, std::size_t value ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+        __iso_volatile_store64(
+          reinterpret_cast<volatile long long *>( &field ), static_cast<long long>( value )
+        );
+#else
+        __atomic_store_n( &field, value, __ATOMIC_RELAXED );
+#endif
+      }
+      inline std::size_t load_relaxed( const std::size_t &field ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+        return static_cast<std::size_t>(
+          __iso_volatile_load64( reinterpret_cast<const volatile long long *>( &field ) )
+        );
+#else
+        return __atomic_load_n( &field, __ATOMIC_RELAXED );
+#endif
+      }
+
+      // The most bytes the arena has held: high keeps the peaks of earlier fills (rewind_to
+      // records them), pos is the current one.
+      inline std::size_t high_water( const arena_state &s ) {
+        return s.pos > s.high ? s.pos : s.high;
       }
 
       // The byte a reset fills freed memory with under STYX_MEM_POISON without ASan.
@@ -103,7 +136,96 @@ namespace styx {
 
       // The state of an arena that owns nothing: a moved-from or released one. end == cap == 0,
       // so every push takes the slow path and finds it full.
-      inline arena_state empty_state() { return arena_state{ nullptr, 0, 0, 0, 0, 0, 0, 0, 0 }; }
+      inline arena_state empty_state() {
+        return arena_state{
+          nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, arena_link{ nullptr, nullptr, nullptr }
+        };
+      }
+
+      // A memory_tracker's list of arenas (memory_tracker.h), run through the arenas' own states:
+      // the arena classes call these from their constructors, moves, release and destructor,
+      // the tracker from its destructor. All on the tracker's thread.
+      struct tracker_list {
+        // Puts s at the head of t's list; nothing when t is null.
+        static void link( arena_state &s, memory_tracker *t ) {
+          if( t == nullptr ) {
+            return;
+          }
+          s.link = arena_link{ t, nullptr, t->head_ };
+          if( t->head_ != nullptr ) {
+            t->head_->link.prev = &s;
+          }
+          t->head_ = &s;
+        }
+        // Takes s out of its tracker's list, if it is in one.
+        static void unlink( arena_state &s ) {
+          memory_tracker *t = s.link.tracker;
+          if( t == nullptr ) {
+            return;
+          }
+          if( s.link.prev != nullptr ) {
+            s.link.prev->link.next = s.link.next;
+          } else {
+            t->head_ = s.link.next;
+          }
+          if( s.link.next != nullptr ) {
+            s.link.next->link.prev = s.link.prev;
+          }
+          s.link = arena_link{ nullptr, nullptr, nullptr };
+        }
+        // s is a copy of a tracked state at a new address (a move): its neighbours, or the
+        // tracker's head, now point at s instead of the old address.
+        static void moved_to( arena_state &s ) {
+          memory_tracker *t = s.link.tracker;
+          if( t == nullptr ) {
+            return;
+          }
+          if( s.link.prev != nullptr ) {
+            s.link.prev->link.next = &s;
+          } else {
+            t->head_ = &s;
+          }
+          if( s.link.next != nullptr ) {
+            s.link.next->link.prev = &s;
+          }
+        }
+        // t has taken over another tracker's list (a move): every arena in it now points at t.
+        static void adopt( memory_tracker &t ) {
+          for( arena_state *s = t.head_; s != nullptr; s = s->link.next ) {
+            s->link.tracker = &t;
+          }
+        }
+        // Every arena in t's list leaves it (t is being destroyed, or move-assigned to).
+        static void clear( memory_tracker &t ) {
+          arena_state *s = t.head_;
+          while( s != nullptr ) {
+            arena_state *next = s->link.next;
+            s->link           = arena_link{ nullptr, nullptr, nullptr };
+            s                 = next;
+          }
+          t.head_ = nullptr;
+        }
+      };
+
+      // A move constructor's body: `to` was copied from `from`; it takes from's place in its
+      // tracker's list, and from is left empty.
+      inline void moved( arena_state &to, arena_state &from ) {
+        tracker_list::moved_to( to );
+        from = empty_state();
+      }
+
+      inline void release( arena_state &s );
+
+      // A move assignment: the old state of `to` ends (released, and out of its tracker), then
+      // `to` takes `from`'s state and its place in its tracker's list.
+      inline void move_assign( arena_state &to, arena_state &from ) {
+        if( &to == &from ) {
+          return;
+        }
+        release( to );
+        to = from;
+        moved( to, from );
+      }
 
       // The position the next push aligned to `align` starts at. Aligns the real address, so
       // memory that doesn't start aligned (a buffer_arena's) still gives aligned pushes.
@@ -172,7 +294,7 @@ namespace styx {
           return false;
         }
         const std::size_t old_end = s.end;
-        s.end                     = to < s.cap ? to : s.cap;
+        store_relaxed( s.end, to < s.cap ? to : s.cap );
         poison_new( s.data + old_end, s.end - old_end );
         return true;
       }
@@ -187,7 +309,7 @@ namespace styx {
         if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
           return nullptr;
         }
-        s.pos = start + size;
+        store_relaxed( s.pos, start + size );
         unpoison( s.data + start, size );
         return s.data + start;
       }
@@ -218,7 +340,7 @@ namespace styx {
       inline void *try_push( arena_state &s, std::size_t size, std::size_t align ) {
         std::size_t start;
         if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
-          s.pos = start + size;
+          store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
         }
@@ -229,7 +351,7 @@ namespace styx {
       inline void *push( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
         std::size_t start;
         if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
-          s.pos = start + size;
+          store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
         }
@@ -253,12 +375,16 @@ namespace styx {
         if( pos < s.pos ) {
           poison_freed( s.data + pos, s.pos - pos );
         }
-        s.pos = pos;
+        if( s.pos > s.high ) {
+          store_relaxed( s.high, s.pos ); // the fill being rewound may be the peak
+        }
+        store_relaxed( s.pos, pos );
       }
 
       // Gives an arena's OS memory back, if it owns any, and leaves the state empty. A buffer goes
       // back to its owner unpoisoned.
       inline void release( arena_state &s ) {
+        tracker_list::unlink( s );
         unpoison( s.data, s.end );
         if( s.reserved != 0 ) {
           os::release( s.data - s.lead, s.reserved );
@@ -298,8 +424,17 @@ namespace styx {
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
       inline arena_state make_buffer( void *memory, std::size_t bytes ) {
         poison_new( static_cast<char *>( memory ), bytes );
-        return arena_state{ static_cast<char *>( memory ), 0, bytes, bytes, 0, 0, 0, 0,
-                            address_align( memory ) };
+        return arena_state{ static_cast<char *>( memory ),
+                            0,
+                            bytes,
+                            bytes,
+                            0,
+                            0,
+                            0,
+                            0,
+                            address_align( memory ),
+                            0,
+                            arena_link{ nullptr, nullptr, nullptr } };
       }
 
       // Rewinds to 0 and gives the committed pages above `initial` back to the OS. `initial` is
@@ -310,7 +445,7 @@ namespace styx {
         if( s.end > s.initial ) {
           const std::size_t top = round_up( s.end, os::info().page_size );
           os::decommit( s.data + s.initial, top - s.initial );
-          s.end = s.initial;
+          store_relaxed( s.end, s.initial );
         }
       }
 
@@ -334,7 +469,19 @@ namespace styx {
           fail( msg );
         }
         poison_new( data, bytes );
-        return arena_state{ data, 0, bytes, bytes, 0, 0, reserved, lead, address_align( data ) };
+        return arena_state{
+          data,
+          0,
+          bytes,
+          bytes,
+          0,
+          0,
+          reserved,
+          lead,
+          address_align( data ),
+          0,
+          arena_link{ nullptr, nullptr, nullptr }
+        };
       }
 
       // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
@@ -376,9 +523,19 @@ namespace styx {
         }
         const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
         poison_new( data, first );
-        return arena_state{ data,     0,       first,
-                            cap,      grow_by, first,
-                            reserved, lead,    address_align( data ) };
+        return arena_state{
+          data,
+          0,
+          first,
+          cap,
+          grow_by,
+          first,
+          reserved,
+          lead,
+          address_align( data ),
+          0,
+          arena_link{ nullptr, nullptr, nullptr }
+        };
       }
     } // namespace helpers
   } // namespace mem

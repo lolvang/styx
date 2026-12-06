@@ -89,7 +89,7 @@ namespace styx {
       inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
         if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
-          s.pos += size;
+          store_relaxed( s.pos, s.pos + size );
           unpoison( p, size );
           return p;
         }
@@ -100,7 +100,7 @@ namespace styx {
       ) {
         if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
-          s.pos += size;
+          store_relaxed( s.pos, s.pos + size );
           unpoison( p, size );
           return p;
         }

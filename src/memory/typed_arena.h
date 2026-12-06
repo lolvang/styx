@@ -60,6 +60,8 @@ namespace styx {
         return helpers::typed_try_push_array_zeroed<T>( *s_, n );
       }
       std::size_t count() const { return ( *s_ ).pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( *s_ ) / sizeof( T ); }
       std::size_t capacity() const { return ( *s_ ).cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
       const T    *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
@@ -89,24 +91,22 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      typed_buffer_arena( T *memory, std::size_t count )
+      typed_buffer_arena( T *memory, std::size_t count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_buffer(
             memory, helpers::element_bytes( count, sizeof( T ), "typed_buffer_arena" )
           )
-        ) {}
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
       ~typed_buffer_arena() { helpers::release( s_ ); } // lets go of the buffer
       typed_buffer_arena( const typed_buffer_arena & )            = delete;
       typed_buffer_arena &operator=( const typed_buffer_arena & ) = delete;
       typed_buffer_arena( typed_buffer_arena &&other ) noexcept : s_( other.s_ ) {
-        other.s_ = helpers::empty_state();
+        helpers::moved( s_, other.s_ );
       }
       typed_buffer_arena &operator=( typed_buffer_arena &&other ) noexcept {
-        if( this != &other ) {
-          helpers::release( s_ ); // lets go of the old buffer
-          s_       = other.s_;
-          other.s_ = helpers::empty_state();
-        }
+        helpers::move_assign( s_, other.s_ ); // lets go of the old buffer
         return *this;
       }
 
@@ -129,6 +129,8 @@ namespace styx {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
       std::size_t count() const { return s_.pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
@@ -162,25 +164,23 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      explicit typed_fixed_arena( std::size_t count )
+      explicit typed_fixed_arena( std::size_t count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_fixed(
             helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
             "typed_fixed_arena"
           )
-        ) {}
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
       ~typed_fixed_arena() { helpers::release( s_ ); }
       typed_fixed_arena( const typed_fixed_arena & )            = delete;
       typed_fixed_arena &operator=( const typed_fixed_arena & ) = delete;
       typed_fixed_arena( typed_fixed_arena &&other ) noexcept : s_( other.s_ ) {
-        other.s_ = helpers::empty_state();
+        helpers::moved( s_, other.s_ );
       }
       typed_fixed_arena &operator=( typed_fixed_arena &&other ) noexcept {
-        if( this != &other ) {
-          helpers::release( s_ ); // the old memory's lifetime ends here
-          s_       = other.s_;
-          other.s_ = helpers::empty_state();
-        }
+        helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
         return *this;
       }
 
@@ -201,6 +201,8 @@ namespace styx {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
       std::size_t count() const { return s_.pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
@@ -235,7 +237,9 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      typed_growing_arena( std::size_t initial, std::size_t step, std::size_t cap )
+      typed_growing_arena(
+        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
+      )
       : s_(
           helpers::make_growing(
             helpers::element_bytes( initial, sizeof( T ), "typed_growing_arena" ),
@@ -243,19 +247,17 @@ namespace styx {
             helpers::element_bytes( cap, sizeof( T ), "typed_growing_arena" ), alignof( T ),
             "typed_growing_arena"
           )
-        ) {}
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
       ~typed_growing_arena() { helpers::release( s_ ); }
       typed_growing_arena( const typed_growing_arena & )            = delete;
       typed_growing_arena &operator=( const typed_growing_arena & ) = delete;
       typed_growing_arena( typed_growing_arena &&other ) noexcept : s_( other.s_ ) {
-        other.s_ = helpers::empty_state();
+        helpers::moved( s_, other.s_ );
       }
       typed_growing_arena &operator=( typed_growing_arena &&other ) noexcept {
-        if( this != &other ) {
-          helpers::release( s_ ); // the old memory's lifetime ends here
-          s_       = other.s_;
-          other.s_ = helpers::empty_state();
-        }
+        helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
         return *this;
       }
 
@@ -278,6 +280,8 @@ namespace styx {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
       std::size_t count() const { return s_.pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
       std::size_t capacity() const { return s_.cap / sizeof( T ); }
       T          *data() { return reinterpret_cast<T *>( s_.data ); }
       const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
