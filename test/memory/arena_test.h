@@ -9,6 +9,7 @@
 namespace styx {
   namespace arena_test {
     using namespace styx::mem;
+    using namespace styx::os_memory_test; // page_state, test-only
 
     inline bool aligned( const void *p, std::size_t align ) {
       return reinterpret_cast<std::uintptr_t>( p ) % align == 0;
@@ -29,8 +30,11 @@ namespace styx {
       CHECK( !std::is_copy_assignable<buffer_arena>::value );
       CHECK( !std::is_copy_constructible<fixed_arena>::value );
       CHECK( !std::is_copy_assignable<fixed_arena>::value );
+      CHECK( !std::is_copy_constructible<growing_arena>::value );
+      CHECK( !std::is_copy_assignable<growing_arena>::value );
       CHECK( std::is_nothrow_move_constructible<buffer_arena>::value );
       CHECK( std::is_nothrow_move_constructible<fixed_arena>::value );
+      CHECK( std::is_nothrow_move_constructible<growing_arena>::value );
     }
 
     // Pushes follow each other, each aligned as asked, measured from the buffer's real address
@@ -181,11 +185,7 @@ namespace styx {
       CHECK( e.capacity() == 4096 );
       CHECK( *p == 42 );
       CHECK( b.capacity() == 0 );
-#if defined( _WIN32 )
-      CHECK( os_memory_test::page_state( old ) == MEM_FREE );
-#else
-      (void)old;
-#endif
+      CHECK( page_state( old ) == page::free );
     }
 
     TEST_CASE( "arena_release" ) {
@@ -194,11 +194,7 @@ namespace styx {
       f.release();
       CHECK( f.capacity() == 0 );
       CHECK( f.try_push_bytes( 1, 1 ) == nullptr );
-#if defined( _WIN32 )
-      CHECK( os_memory_test::page_state( p ) == MEM_FREE );
-#else
-      (void)p;
-#endif
+      CHECK( page_state( p ) == page::free );
       f.release(); // releasing an empty arena does nothing
 
       unsigned char mem[64];
@@ -211,6 +207,195 @@ namespace styx {
       buffer_arena d( std::move( c ) );
       CHECK( c.capacity() == 0 );
       CHECK( d.capacity() == 64 );
+    }
+
+    // The page size these tests assume for their numbers; checked, so a machine with larger
+    // pages fails here instead of in odd places below.
+    constexpr std::size_t k_page = 4096;
+
+    // `initial` is committed at creation and used before any grow; then the arena commits a
+    // step at a time.
+    TEST_CASE( "growing_arena_initial_and_step" ) {
+      REQUIRE( os::info().page_size == k_page );
+      growing_arena a( 16 * k_page, 4 * k_page, 1024 * k_page );
+      CHECK( a.capacity() == 1024 * k_page );
+      CHECK( a.committed() == 16 * k_page );
+      char *p = static_cast<char *>( a.push_bytes( 16 * k_page, 1 ) );
+      CHECK( aligned( p, k_page ) );
+      p[0]               = 1;
+      p[16 * k_page - 1] = 2;
+      CHECK( a.committed() == 16 * k_page ); // exactly initial: no grow yet
+      CHECK( page_state( p + 16 * k_page ) == page::reserved );
+      char *q = static_cast<char *>( a.push_bytes( 1, 1 ) );
+      CHECK( q == p + 16 * k_page ); // the next byte: the memory never moves
+      CHECK( a.committed() == 20 * k_page );
+      CHECK( page_state( p + 20 * k_page - 1 ) == page::committed );
+      CHECK( page_state( p + 20 * k_page ) == page::reserved );
+      CHECK( p[0] == 1 );
+      CHECK( p[16 * k_page - 1] == 2 );
+    }
+
+    // Many small pushes across many commit steps stay one contiguous block, and what was
+    // written before a grow is still there after it.
+    TEST_CASE( "growing_arena_pushes_across_steps" ) {
+      growing_arena a( 0, k_page, 256 * k_page );
+      CHECK( a.committed() == 0 );
+      int *first           = static_cast<int *>( a.push_bytes( sizeof( int ), alignof( int ) ) );
+      *first               = 0;
+      const int n          = int( 40 * k_page / sizeof( int ) );
+      bool      contiguous = true;
+      for( int i = 1; i < n; ++i ) {
+        int *p     = static_cast<int *>( a.push_bytes( sizeof( int ), alignof( int ) ) );
+        contiguous = contiguous && p == first + i;
+        *p         = i;
+      }
+      CHECK( contiguous );
+      CHECK( a.committed() == 40 * k_page );
+      bool same = true;
+      for( int i = 0; i < n; ++i ) {
+        same = same && first[i] == i;
+      }
+      CHECK( same );
+    }
+
+    // A push bigger than a step commits what it needs, rounded up to a page.
+    TEST_CASE( "growing_arena_push_larger_than_step" ) {
+      growing_arena a( k_page, k_page, 1024 * k_page );
+      a.push_bytes( 100, 1 );
+      unsigned char *p = static_cast<unsigned char *>( a.push_bytes( 10 * k_page, 1 ) );
+      CHECK( a.committed() == 11 * k_page );
+      std::memset( p, 1, 10 * k_page ); // every byte is usable
+      CHECK( p[10 * k_page - 1] == 1 );
+    }
+
+    // A step that isn't a whole number of pages is rounded up to one, and so is initial.
+    TEST_CASE( "growing_arena_step_rounds_to_pages" ) {
+      growing_arena a( 5000, 5000, 64 * k_page );
+      CHECK( a.committed() == 2 * k_page );
+      a.push_bytes( 2 * k_page + 1, 1 );
+      CHECK( a.committed() == 4 * k_page ); // one step: 5000 bytes rounded up to two pages
+      a.push_bytes( 2 * k_page, 1 );
+      CHECK( a.committed() == 6 * k_page );
+    }
+
+    // The arena stops at cap, not at the next page: cap need not be a whole number of pages.
+    TEST_CASE( "growing_arena_cap" ) {
+      growing_arena a( 0, k_page, 10000 );
+      CHECK( a.capacity() == 10000 );
+      CHECK( a.push_bytes( 9000, 1 ) != nullptr );
+      CHECK( a.try_push_bytes( 1001, 1 ) == nullptr ); // 9000 + 1001 > 10000
+      CHECK( a.pos() == 9000 );                        // a failed push changes nothing
+      CHECK( a.try_push_bytes( 1000, 1 ) != nullptr ); // exactly full
+      CHECK( a.committed() == 10000 );
+      CHECK( a.try_push_bytes( 1, 1 ) == nullptr );
+      const std::string msg = fail_message( [&]() { a.push_bytes( 32, 16 ); } );
+      CHECK(
+        msg == "styx: growing_arena full: push of 32 bytes (align 16) at position 10000 of 10000"
+      );
+
+      // initial rounds up past cap: everything is committed at creation.
+      growing_arena b( 5000, k_page, 6000 );
+      CHECK( b.committed() == 6000 );
+      CHECK( b.try_push_bytes( 6000, 1 ) != nullptr );
+      CHECK( b.try_push_bytes( 1, 1 ) == nullptr );
+
+      // A large reserve costs address space only.
+      growing_arena c( 0, 16 * k_page, std::size_t( 1 ) << 30 );
+      CHECK( c.capacity() == std::size_t( 1 ) << 30 );
+      CHECK( c.committed() == 0 );
+      CHECK( c.push_bytes( 100, 1 ) != nullptr );
+      CHECK( c.committed() == 16 * k_page );
+    }
+
+    TEST_CASE( "growing_arena_bad_sizes" ) {
+      CHECK(
+        fail_message(
+          []() { growing_arena a( 2 * k_page, k_page, k_page ); }
+        ).find( "styx: growing_arena: bad sizes: initial 8192, step 4096, cap 4096" ) == 0
+      );
+      CHECK(
+        fail_message(
+          []() { growing_arena a( k_page, 0, 2 * k_page ); }
+        ).find( "styx: growing_arena: bad sizes" ) == 0
+      );
+      // step 0 is fine when there is nothing to grow into, and so is an empty arena.
+      CHECK( fail_message( []() { growing_arena a( k_page, 0, k_page ); } ) == "" );
+      growing_arena empty( 0, 0, 0 );
+      CHECK( empty.capacity() == 0 );
+      CHECK( empty.try_push_bytes( 1, 1 ) == nullptr );
+    }
+
+    // reset keeps the commits, so a refill makes no OS calls.
+    TEST_CASE( "growing_arena_reset_keeps_commits" ) {
+      growing_arena a( k_page, k_page, 64 * k_page );
+      void         *p = a.push_bytes( 10 * k_page, 1 );
+      CHECK( a.committed() == 10 * k_page );
+      a.reset();
+      CHECK( a.pos() == 0 );
+      CHECK( a.committed() == 10 * k_page );
+      CHECK( a.push_bytes( 10 * k_page, 1 ) == p );
+      CHECK( a.committed() == 10 * k_page );
+    }
+
+    // reset_and_decommit gives the pages above initial back; the initial pages and their
+    // contents stay, and the pages above come back zeroed when the arena grows again.
+    TEST_CASE( "growing_arena_reset_and_decommit" ) {
+      growing_arena  a( 2 * k_page, k_page, 64 * k_page );
+      unsigned char *p = static_cast<unsigned char *>( a.push_bytes( 20 * k_page, 1 ) );
+      std::memset( p, 0xab, 20 * k_page );
+      CHECK( a.committed() == 20 * k_page );
+      a.reset_and_decommit();
+      CHECK( a.pos() == 0 );
+      CHECK( a.committed() == 2 * k_page );
+      CHECK( page_state( p + 2 * k_page - 1 ) == page::committed );
+      CHECK( page_state( p + 2 * k_page ) == page::reserved );
+#if !defined( _WIN32 )
+      CHECK( resident_pages( p + 2 * k_page, 18 * k_page ) == 0 );
+#endif
+      unsigned char *q = static_cast<unsigned char *>( a.push_bytes( 20 * k_page, 1 ) );
+      CHECK( q == p );
+      CHECK( q[0] == 0xab );       // the initial pages keep their contents
+      CHECK( q[2 * k_page] == 0 ); // the pages above come back zeroed
+      CHECK( q[20 * k_page - 1] == 0 );
+      a.reset_and_decommit();
+      a.reset_and_decommit(); // nothing above initial: does nothing
+      CHECK( a.committed() == 2 * k_page );
+    }
+
+    // A function given an arena_ref grows the arena behind it.
+    TEST_CASE( "growing_arena_ref" ) {
+      growing_arena a( 0, k_page, 64 * k_page );
+      int          *p = push_ints( a, 3000 ); // 12000 bytes, three pages
+      CHECK( p[2999] == 2999 );
+      CHECK( a.committed() == 3 * k_page );
+      arena_ref r = a;
+      CHECK( r.capacity() == 64 * k_page );
+    }
+
+    TEST_CASE( "growing_arena_move_and_release" ) {
+      growing_arena a( k_page, k_page, 64 * k_page );
+      int          *p = static_cast<int *>( a.push_bytes( sizeof( int ), alignof( int ) ) );
+      *p              = 42;
+      growing_arena b( std::move( a ) );
+      CHECK( *p == 42 );
+      CHECK( b.pos() == sizeof( int ) );
+      CHECK( a.capacity() == 0 );
+      CHECK( a.committed() == 0 );
+      CHECK( a.try_push_bytes( 1, 1 ) == nullptr );
+      CHECK( b.push_bytes( 4 * k_page, 1 ) != nullptr ); // the moved-to arena still grows
+
+      // Move assignment frees the target's old memory, then takes the source's.
+      growing_arena e( k_page, k_page, 8 * k_page );
+      void         *old = e.push_bytes( 1, 1 );
+      e                 = std::move( b );
+      CHECK( e.capacity() == 64 * k_page );
+      CHECK( *p == 42 );
+      CHECK( page_state( old ) == page::free );
+      e.release();
+      CHECK( e.capacity() == 0 );
+      CHECK( e.try_push_bytes( 1, 1 ) == nullptr );
+      CHECK( page_state( p ) == page::free );
+      e.release(); // releasing an empty arena does nothing
     }
   } // namespace arena_test
 } // namespace styx

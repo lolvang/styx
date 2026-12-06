@@ -93,6 +93,45 @@ namespace styx {
       private:
       arena_state s_;
     };
+
+    // An arena over `cap` bytes of address space reserved from the OS at creation, committed as
+    // it fills: `initial` bytes at creation, then at least `step` bytes at a time as pushes pass
+    // the committed end. All three are the caller's choice, with no defaults: `initial` is what
+    // the arena is expected to hold (so a known fill doesn't grow step by step), `cap` the most
+    // it may ever hold. initial <= cap, and step > 0 when initial < cap.
+    //
+    // All sizes are in bytes, so they mean the same on every platform (pages are 4 KiB on x64,
+    // 16 KiB on Apple Silicon, 64 KiB on some ARM Linux). The OS commits whole pages, so
+    // `initial` and `step` are rounded up to the page size; that wastes nothing, since every
+    // committed byte below `cap` can be pushed. A small step only costs more OS calls (one per
+    // grow); committed pages take RAM only when first written. Bad sizes, or an OS that refuses the
+    // reserve or the initial commit, are reported through STYX_MEM_FAIL, then abort. The memory
+    // never moves, so pointers into it stay valid as it grows. Given back by the destructor or
+    // release().
+    class growing_arena {
+      public:
+      growing_arena( std::size_t initial, std::size_t step, std::size_t cap );
+      ~growing_arena();
+      growing_arena( const growing_arena & )            = delete;
+      growing_arena &operator=( const growing_arena & ) = delete;
+      growing_arena( growing_arena &&other ) noexcept;
+      growing_arena &operator=( growing_arena &&other ) noexcept;
+
+      void       *push_bytes( std::size_t size, std::size_t align );
+      void       *try_push_bytes( std::size_t size, std::size_t align );
+      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      std::size_t pos() const;
+      std::size_t capacity() const;
+      std::size_t committed() const; // bytes usable without another commit
+      void        reset();           // ends the lifetime of everything in it; O(1), keeps commits
+      void        reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
+      void        release();            // gives the memory back to the OS now; then empty
+                  operator arena_ref();
+
+      private:
+      arena_state s_;
+    };
   } // namespace mem
 } // namespace styx
 

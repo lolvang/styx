@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdio>
 #include <cstring>
 #if defined( _WIN32 )
 #include <windows.h>
@@ -37,15 +38,47 @@ namespace styx {
       return true;
     }
 
+    // TEST-ONLY HELPERS: page_state and resident_pages ask the OS about memory so the tests can
+    // check what styx::mem did. styx itself never needs them: an arena knows its own state
+    // (`end`, `reserved`), and asking the OS is slow (a system call; on Linux it reads and
+    // parses /proc/self/maps). Don't copy them into production code to manage arenas.
+
+    // What the OS says about the page at p, the same three states on every platform.
+    enum class page { free, reserved, committed };
+
 #if defined( _WIN32 )
-    // The state of the page at p: MEM_FREE, MEM_RESERVE or MEM_COMMIT.
-    inline DWORD page_state( const void *p ) {
+    inline page page_state( const void *p ) {
       MEMORY_BASIC_INFORMATION mbi;
       VirtualQuery( p, &mbi, sizeof mbi );
-      return mbi.State;
+      if( mbi.State == MEM_COMMIT ) {
+        return page::committed;
+      }
+      return mbi.State == MEM_RESERVE ? page::reserved : page::free;
     }
 #else
-    // How many of the pages in [p, p + bytes) are in RAM.
+    // Linux has no reserved/committed query: styx::mem::os reserves with PROT_NONE and commits
+    // by making pages readable and writable, so the permissions of the mapping that holds p
+    // (from /proc/self/maps) give the state; an address in no mapping is free.
+    inline page page_state( const void *p ) {
+      const unsigned long long a = reinterpret_cast<std::uintptr_t>( p );
+      FILE                    *f = std::fopen( "/proc/self/maps", "r" );
+      REQUIRE( f != nullptr );
+      page result = page::free;
+      char line[512];
+      while( std::fgets( line, sizeof line, f ) != nullptr ) {
+        unsigned long long lo, hi;
+        char               perms[5];
+        if( std::sscanf( line, "%llx-%llx %4s", &lo, &hi, perms ) == 3 && lo <= a && a < hi ) {
+          result = perms[0] == 'r' && perms[1] == 'w' ? page::committed : page::reserved;
+          break;
+        }
+      }
+      std::fclose( f );
+      return result;
+    }
+
+    // How many of the pages in [p, p + bytes) are in RAM. Committed pages that were never
+    // written aren't, so this can't tell committed from reserved; page_state does that.
     inline std::size_t resident_pages( void *p, std::size_t bytes ) {
       const std::size_t page  = os::info().page_size;
       const std::size_t pages = bytes / page;
@@ -69,7 +102,7 @@ namespace styx {
     }
 
     // Reserve, commit in the middle, write, decommit, commit again, release; with the page
-    // states checked through the OS (VirtualQuery on Windows, mincore elsewhere).
+    // states checked through the OS (page_state; on Linux also mincore for what is in RAM).
     TEST_CASE( "os_memory_reserve_commit_decommit_release" ) {
       const std::size_t reserved = std::size_t( 1 ) << 30;   // 1 GiB
       const std::size_t offset   = std::size_t( 512 ) << 20; // 512 MiB in
@@ -81,16 +114,12 @@ namespace styx {
       REQUIRE( base != nullptr );
       CHECK( reinterpret_cast<std::uintptr_t>( base ) % os::info().reserve_granularity == 0 );
       uint8 *p = static_cast<uint8 *>( base ) + offset;
-#if defined( _WIN32 )
-      CHECK( page_state( p ) == MEM_RESERVE );
-#endif
+      CHECK( page_state( p ) == page::reserved );
 
       // Committed pages read as zero, then hold what is written.
       REQUIRE( os::commit( p, bytes ) );
-#if defined( _WIN32 )
-      CHECK( page_state( p ) == MEM_COMMIT );
-      CHECK( page_state( p + bytes ) == MEM_RESERVE );
-#endif
+      CHECK( page_state( p ) == page::committed );
+      CHECK( page_state( p + bytes ) == page::reserved );
       CHECK( all_zero( p, bytes ) );
       fill( p, bytes );
       CHECK( holds_pattern( p, bytes ) );
@@ -105,18 +134,15 @@ namespace styx {
       // Decommit gives the pages back: the range is reserved again, holds no RAM, and a new
       // commit gives zeroed pages.
       os::decommit( p, bytes );
-#if defined( _WIN32 )
-      CHECK( page_state( p ) == MEM_RESERVE );
-#else
+      CHECK( page_state( p ) == page::reserved );
+#if !defined( _WIN32 )
       CHECK( resident_pages( p, bytes ) == 0 );
 #endif
       REQUIRE( os::commit( p, bytes ) );
       CHECK( all_zero( p, bytes ) );
 
       os::release( base, reserved );
-#if defined( _WIN32 )
-      CHECK( page_state( base ) == MEM_FREE );
-#endif
+      CHECK( page_state( base ) == page::free );
     }
 
     // A large reservation costs address space, not RAM, so it succeeds on a 64-bit system even

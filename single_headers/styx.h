@@ -13815,6 +13815,45 @@ namespace styx {
       private:
       arena_state s_;
     };
+
+    // An arena over `cap` bytes of address space reserved from the OS at creation, committed as
+    // it fills: `initial` bytes at creation, then at least `step` bytes at a time as pushes pass
+    // the committed end. All three are the caller's choice, with no defaults: `initial` is what
+    // the arena is expected to hold (so a known fill doesn't grow step by step), `cap` the most
+    // it may ever hold. initial <= cap, and step > 0 when initial < cap.
+    //
+    // All sizes are in bytes, so they mean the same on every platform (pages are 4 KiB on x64,
+    // 16 KiB on Apple Silicon, 64 KiB on some ARM Linux). The OS commits whole pages, so
+    // `initial` and `step` are rounded up to the page size; that wastes nothing, since every
+    // committed byte below `cap` can be pushed. A small step only costs more OS calls (one per
+    // grow); committed pages take RAM only when first written. Bad sizes, or an OS that refuses the
+    // reserve or the initial commit, are reported through STYX_MEM_FAIL, then abort. The memory
+    // never moves, so pointers into it stay valid as it grows. Given back by the destructor or
+    // release().
+    class growing_arena {
+      public:
+      growing_arena( std::size_t initial, std::size_t step, std::size_t cap );
+      ~growing_arena();
+      growing_arena( const growing_arena & )            = delete;
+      growing_arena &operator=( const growing_arena & ) = delete;
+      growing_arena( growing_arena &&other ) noexcept;
+      growing_arena &operator=( growing_arena &&other ) noexcept;
+
+      void       *push_bytes( std::size_t size, std::size_t align );
+      void       *try_push_bytes( std::size_t size, std::size_t align );
+      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      std::size_t pos() const;
+      std::size_t capacity() const;
+      std::size_t committed() const; // bytes usable without another commit
+      void        reset();           // ends the lifetime of everything in it; O(1), keeps commits
+      void        reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
+      void        release();            // gives the memory back to the OS now; then empty
+                  operator arena_ref();
+
+      private:
+      arena_state s_;
+    };
   } // namespace mem
 } // namespace styx
 
@@ -13859,38 +13898,88 @@ namespace styx {
       // so every push takes the slow path and finds it full.
       inline arena_state empty_state() { return arena_state{ nullptr, 0, 0, 0, 0, 0, 0 }; }
 
-      // Where a push of `size` bytes aligned to `align` would start, if it fits in what is usable
-      // now: true and `start` set, or false. Aligns the real address, so memory that doesn't
-      // start aligned (a buffer_arena's) still gives aligned pushes.
-      inline bool fits(
-        const arena_state &s, std::size_t size, std::size_t align, std::size_t &start
-      ) {
+      // The position the next push aligned to `align` starts at. Aligns the real address, so
+      // memory that doesn't start aligned (a buffer_arena's) still gives aligned pushes.
+      inline std::size_t aligned_pos( const arena_state &s, std::size_t align ) {
         const std::uintptr_t base    = reinterpret_cast<std::uintptr_t>( s.data );
         const std::uintptr_t mask    = std::uintptr_t( align - 1 );
         const std::uintptr_t aligned = ( base + s.pos + mask ) & ~mask;
-        start                        = std::size_t( aligned - base );
+        return std::size_t( aligned - base );
+      }
+
+      // Where a push of `size` bytes aligned to `align` would start, if it fits in what is usable
+      // now: true and `start` set, or false.
+      inline bool fits(
+        const arena_state &s, std::size_t size, std::size_t align, std::size_t &start
+      ) {
+        start = aligned_pos( s, align );
         return start <= s.end && size <= s.end - start;
       }
 
-      // The slow path: the push doesn't fit in what is usable now. The fixed kinds (end == cap)
-      // are full.
+      inline std::size_t round_up( std::size_t n, std::size_t to ) {
+        return ( n + to - 1 ) / to * to;
+      }
+
+      // Whether a push of `size` bytes aligned to `align` would fit below `cap` if the arena
+      // grew all the way: true and `start` set, or false.
+      inline bool fits_cap(
+        const arena_state &s, std::size_t size, std::size_t align, std::size_t &start
+      ) {
+        start = aligned_pos( s, align );
+        return start <= s.cap && size <= s.cap - start;
+      }
+
+      // Commits more of the reserve so that `end` reaches at least `needed`: a whole `step` at
+      // least, or what the push needs if that is more, never past `cap`. `end` is a whole number
+      // of pages until it reaches `cap`, so the commit starts on a page. False if the OS refuses.
+      inline bool grow( arena_state &s, std::size_t needed ) {
+        const std::size_t page = os::info().page_size;
+        std::size_t       to   = s.end + s.step;
+        if( to < needed ) {
+          to = round_up( needed, page );
+        }
+        if( to > s.reserved ) {
+          to = s.reserved;
+        }
+        if( !os::commit( s.data + s.end, to - s.end ) ) {
+          return false;
+        }
+        s.end = to < s.cap ? to : s.cap;
+        return true;
+      }
+
+      // The slow path: the push doesn't fit in what is usable now. An arena with end < cap
+      // grows; the fixed kinds (end == cap) are full. nullptr when the push doesn't fit below
+      // cap or the OS refuses the commit.
       STYX_MEM_NOINLINE inline void *push_slow(
         arena_state &s, std::size_t size, std::size_t align
       ) {
-        (void)s;
-        (void)size;
-        (void)align;
-        return nullptr;
+        std::size_t start;
+        if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
+          return nullptr;
+        }
+        s.pos = start + size;
+        return s.data + start;
       }
 
       STYX_MEM_NOINLINE inline void push_fail(
         const arena_state &s, std::size_t size, std::size_t align, const char *kind
       ) {
-        char msg[256];
-        std::snprintf(
-          msg, sizeof msg, "styx: %s full: push of %zu bytes (align %zu) at position %zu of %zu",
-          kind, size, align, s.pos, s.cap
-        );
+        char        msg[256];
+        std::size_t start;
+        if( s.end < s.cap && fits_cap( s, size, align, start ) ) {
+          std::snprintf(
+            msg, sizeof msg,
+            "styx: %s: the OS refused to commit memory for a push of %zu bytes (align %zu) at "
+            "position %zu",
+            kind, size, align, s.pos
+          );
+        } else {
+          std::snprintf(
+            msg, sizeof msg, "styx: %s full: push of %zu bytes (align %zu) at position %zu of %zu",
+            kind, size, align, s.pos, s.cap
+          );
+        }
         STYX_MEM_FAIL( msg );
         abort_quietly();
       }
@@ -14040,6 +14129,87 @@ namespace styx {
     inline void         fixed_arena::reset() { detail::rewind_to( s_, 0 ); }
     inline void         fixed_arena::release() { detail::release( s_ ); }
     inline fixed_arena::operator arena_ref() { return arena_ref( s_ ); }
+
+    // growing_arena
+
+    inline growing_arena::growing_arena( std::size_t initial, std::size_t step, std::size_t cap )
+    : s_( detail::empty_state() ) {
+      char msg[160];
+      if( initial > cap || ( step == 0 && initial < cap ) ) {
+        std::snprintf(
+          msg, sizeof msg,
+          "styx: growing_arena: bad sizes: initial %zu, step %zu, cap %zu (need initial <= cap, "
+          "and step > 0 when initial < cap)",
+          initial, step, cap
+        );
+        STYX_MEM_FAIL( msg );
+        detail::abort_quietly();
+      }
+      if( cap == 0 ) {
+        return;
+      }
+      const std::size_t page     = os::info().page_size;
+      const std::size_t reserved = detail::round_up( cap, page );
+      std::size_t       first    = detail::round_up( initial, page );
+      if( first > cap ) {
+        first = cap; // the whole reserve: commit it all, end == cap
+      }
+      void *p = os::reserve( reserved );
+      if( p != nullptr && first != 0 && !os::commit( p, detail::round_up( first, page ) ) ) {
+        os::release( p, reserved );
+        p = nullptr;
+      }
+      if( p == nullptr ) {
+        std::snprintf(
+          msg, sizeof msg, "styx: growing_arena: the OS refused %zu bytes (%zu reserved)",
+          detail::round_up( first, page ), reserved
+        );
+        STYX_MEM_FAIL( msg );
+        detail::abort_quietly();
+      }
+      s_ = arena_state{ static_cast<char *>( p ),       0,     first,   cap,
+                        detail::round_up( step, page ), first, reserved };
+    }
+    inline growing_arena::~growing_arena() { detail::release( s_ ); }
+    inline growing_arena::growing_arena( growing_arena &&other ) noexcept : s_( other.s_ ) {
+      other.s_ = detail::empty_state();
+    }
+    inline growing_arena &growing_arena::operator=( growing_arena &&other ) noexcept {
+      if( this != &other ) {
+        detail::release( s_ ); // the old memory's lifetime ends here
+        s_       = other.s_;
+        other.s_ = detail::empty_state();
+      }
+      return *this;
+    }
+    inline void *growing_arena::push_bytes( std::size_t size, std::size_t align ) {
+      return detail::push( s_, size, align, "growing_arena" );
+    }
+    inline void *growing_arena::try_push_bytes( std::size_t size, std::size_t align ) {
+      return detail::try_push( s_, size, align );
+    }
+    inline void *growing_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return detail::zeroed( detail::push( s_, size, align, "growing_arena" ), size );
+    }
+    inline void *growing_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return detail::zeroed( detail::try_push( s_, size, align ), size );
+    }
+    inline std::size_t growing_arena::pos() const { return s_.pos; }
+    inline std::size_t growing_arena::capacity() const { return s_.cap; }
+    inline std::size_t growing_arena::committed() const { return s_.end; }
+    inline void        growing_arena::reset() { detail::rewind_to( s_, 0 ); }
+    inline void        growing_arena::reset_and_decommit() {
+      detail::rewind_to( s_, 0 );
+      if( s_.end > s_.initial ) {
+        // initial is a whole number of pages here (it is below end, so below cap), and the
+        // committed pages run to end rounded up to a page.
+        const std::size_t top = detail::round_up( s_.end, os::info().page_size );
+        os::decommit( s_.data + s_.initial, top - s_.initial );
+        s_.end = s_.initial;
+      }
+    }
+    inline void           growing_arena::release() { detail::release( s_ ); }
+    inline growing_arena::operator arena_ref() { return arena_ref( s_ ); }
   } // namespace mem
 } // namespace styx
 
