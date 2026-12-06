@@ -68,41 +68,79 @@ namespace styx {
         return a;
       }
 
+      // The typed arenas' fast path. A typed arena's data starts at a multiple of alignof( T )
+      // and every push is a whole number of elements, so pos is always a multiple of
+      // sizeof( T ), itself a multiple of alignof( T ): the next push starts at pos, with no
+      // alignment step. Only the fit is checked (pos <= end always). What doesn't fit takes the
+      // untyped slow path, whose alignment step then changes nothing.
+      inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
+        if( size <= s.end - s.pos ) {
+          char *p = s.data + s.pos;
+          s.pos += size;
+          unpoison( p, size );
+          return p;
+        }
+        return push_slow( s, size, align );
+      }
+      inline void *push_packed(
+        arena_state &s, std::size_t size, std::size_t align, const char *kind
+      ) {
+        if( size <= s.end - s.pos ) {
+          char *p = s.data + s.pos;
+          s.pos += size;
+          unpoison( p, size );
+          return p;
+        }
+        void *p = push_slow( s, size, align );
+        if( p == nullptr ) {
+          push_fail( s, size, align, kind );
+        }
+        return p;
+      }
+
       // The typed pushes, over an arena's state; `kind` names the arena in failure messages.
       template <class T> T *typed_push( arena_state &s, const char *kind ) {
-        return construct<T>( push( s, sizeof( T ), alignof( T ), kind ) );
+        return construct<T>( push_packed( s, sizeof( T ), alignof( T ), kind ) );
       }
       template <class T> T *typed_push( arena_state &s, const T &value, const char *kind ) {
-        return construct<T>( push( s, sizeof( T ), alignof( T ), kind ), value );
+        return construct<T>( push_packed( s, sizeof( T ), alignof( T ), kind ), value );
       }
       template <class T> T *typed_push_array( arena_state &s, std::size_t n, const char *kind ) {
         return construct_array<T>(
-          push( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
+          push_packed( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
         );
       }
       template <class T> T *typed_try_push( arena_state &s ) {
-        return construct<T>( try_push( s, sizeof( T ), alignof( T ) ) );
+        return construct<T>( try_push_packed( s, sizeof( T ), alignof( T ) ) );
       }
       template <class T> T *typed_try_push( arena_state &s, const T &value ) {
-        return construct<T>( try_push( s, sizeof( T ), alignof( T ) ), value );
+        return construct<T>( try_push_packed( s, sizeof( T ), alignof( T ) ), value );
       }
       template <class T> T *typed_try_push_array( arena_state &s, std::size_t n ) {
-        return construct_array<T>( try_push( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), n );
+        return construct_array<T>(
+          try_push_packed( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), n
+        );
       }
       template <class T> T *typed_push_zeroed( arena_state &s, const char *kind ) {
-        return construct<T>( zeroed( push( s, sizeof( T ), alignof( T ), kind ), sizeof( T ) ) );
+        return construct<T>(
+          zeroed( push_packed( s, sizeof( T ), alignof( T ), kind ), sizeof( T ) )
+        );
       }
       template <class T>
       T *typed_push_array_zeroed( arena_state &s, std::size_t n, const char *kind ) {
         const std::size_t bytes = array_bytes( n, sizeof( T ) );
-        return construct_array<T>( zeroed( push( s, bytes, alignof( T ), kind ), bytes ), n );
+        return construct_array<T>(
+          zeroed( push_packed( s, bytes, alignof( T ), kind ), bytes ), n
+        );
       }
       template <class T> T *typed_try_push_zeroed( arena_state &s ) {
-        return construct<T>( zeroed( try_push( s, sizeof( T ), alignof( T ) ), sizeof( T ) ) );
+        return construct<T>(
+          zeroed( try_push_packed( s, sizeof( T ), alignof( T ) ), sizeof( T ) )
+        );
       }
       template <class T> T *typed_try_push_array_zeroed( arena_state &s, std::size_t n ) {
         const std::size_t bytes = array_bytes( n, sizeof( T ) );
-        return construct_array<T>( zeroed( try_push( s, bytes, alignof( T ) ), bytes ), n );
+        return construct_array<T>( zeroed( try_push_packed( s, bytes, alignof( T ) ), bytes ), n );
       }
     } // namespace helpers
   } // namespace mem

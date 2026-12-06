@@ -25,6 +25,10 @@ All types live in namespace `styx`.
   `sincos_res32` with `.sin` and `.cos`; see
   [Fast trigonometry](#fast-trigonometry).
 - **Geometry** (`styx::geometric`): `barycentric`, `line_triangle_test`, `maxsupport`.
+- **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
+  [Memory arenas](#memory-arenas).
+- **OS layer** (`styx::os`): the page calls (reserve, commit, decommit, release) and the raw
+  clock (`ticks`, `tick_seconds`) the rest of styx is built on, one function per OS call.
 - **Utilities:** xorshift random generators (`styx::xor_shift::Rng32`, `Rng64`), a timer
   (`styx::timer::Timer`) and runtime CPU feature detection (`cpuinfo`).
 
@@ -176,6 +180,57 @@ The float `norm` divides by a square root, which is limited by the CPU's divider
 
 `len`, the float path and the double types are not affected. The measurements are in
 [explorations/fast_norm](explorations/fast_norm/README.md).
+
+## Memory arenas
+
+styx never allocates behind the caller's back: code that needs memory takes it from an arena the
+caller owns. An arena hands out memory by moving a position forward (a push) and frees all of it
+at once (a reset), so everything in one arena has one lifetime: pushed during one phase (a frame,
+a step of an algorithm), dead together at the next reset. Nothing frees part of an arena.
+
+| Kind | Memory | Grows |
+|---|---|---|
+| `buffer_arena` | a buffer the caller owns (static, stack, another allocator) | no |
+| `fixed_arena` | `bytes` from the OS, reserved and committed at creation | no |
+| `growing_arena` | `cap` bytes of address space reserved, committed as it fills (`initial`, then `step` at a time) | up to `cap` |
+
+All sizes are in bytes. A growing arena's memory never moves, so pointers into it stay valid as
+it grows. `reset` is O(1) and keeps the memory; `growing_arena::reset_and_decommit` also gives the
+pages above `initial` back; `release` (or the destructor) gives everything back.
+
+- **Untyped:** `push_bytes( size, align )`, `push_bytes_zeroed`, and the `try_` forms.
+- **Typed:** `typed_buffer_arena<T>`, `typed_fixed_arena<T>`, `typed_growing_arena<T>` hold one
+  array of a trivially destructible `T`, sized in elements: `push()`, `push( value )`,
+  `push_array( n )`, the `_zeroed` and `try_` forms, `operator[]`, `count()`, `data()`.
+- **Refs:** `arena_ref` and `typed_arena_ref<T>` let a function push into an arena it doesn't
+  own; they can't reset it. A ref must not outlive a move of its arena.
+
+**A full arena.** `push…` never returns null: an arena that can't give what was asked (full, or
+an OS that refuses memory) is reported through `STYX_MEM_FAIL( msg )` and the program aborts.
+`try_push…` returns `nullptr` instead, for code that can handle it. By default `STYX_MEM_FAIL`
+prints to stderr; define it before including styx to log, break or throw.
+
+**Debug checks** are opt-in in every build:
+
+| Macro | Build option | What it does |
+|---|---|---|
+| `STYX_MEM_CHECK` | (the tests always define it) | the typed `operator[]` checks the index against `count()` and reports through `STYX_MEM_FAIL` |
+| `STYX_MEM_POISON` | `-Dmem-poison` | memory at and above the position is poisoned under ASan, so a stale or overrunning access is reported; without ASan a reset fills what it frees with 0xDD |
+| (ASan) | `-Dasan` (MSVC only; zig ships no ASan runtime on Windows) | builds with `-fsanitize=address` |
+
+**Speed.** A push onto a warm typed arena costs 0.55-0.65 ns, as fast as a hand-written bump
+pointer, against about 19 ns for `malloc`/`free` and 19-32 ns for `new`/`delete`. Untyped pushes
+cost 0.3 ns more (they align each push). ns per 32-byte object, 10000 made and freed per frame,
+fastest of 300 frames, lower is better (Zen 5):
+
+| | `typed_fixed_arena` | `malloc`/`free` | `new`/`delete` | `std::vector`, reused | new arena every frame |
+|---|---:|---:|---:|---:|---:|
+| clang (zig) | 0.55 | 18.8 | 18.9-32.2 | 3.37 | 5.3 |
+| MSVC | 0.62 | 18.7 | 19.9 | 0.65 | 5.5 |
+
+The last column is the cost of a cold arena (reserve, commit, first-touch page faults, release),
+so keep arenas alive across frames. The program and the full results are in
+[explorations/arena_push](explorations/arena_push/README.md).
 
 ## Building
 
@@ -330,6 +385,7 @@ on MSVC, so warnings fail them.
 | `mat4f-avx-speed` | mat4f a * b on scalar, sse4 and zmm code timed in `explorations/mat4f_avx` | the target CPU (needs v4 or higher, else left out) |
 | `mat4f-avx-align` | mat4f operations at different offsets from a 64-byte boundary in `explorations/mat4f_avx` | v4, each for its oldest CPU |
 | `mat4-align` | mat4 (double) operations at different offsets from a 64-byte boundary in `explorations/mat4_align` | v4, v3, each for its oldest CPU |
+| `arena-push-speed` | styx arena pushes against `new/delete`, `malloc/free` and std::vector, timed in `explorations/arena_push` | the target CPU |
 <!-- /build:steps -->
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
@@ -381,7 +437,7 @@ python tools/single_header.py --check
 
 ```
 src/
-  styx.h            entry point: includes vecmath, util and geometric
+  styx.h            entry point: includes vecmath, os, util, memory and geometric
   vecmath/          vector, quaternion and matrix types
     vecmath.h       shared definitions and the CPU level selection
     helpers/        internal helpers used by more than one folder, by purpose (lanes.inl,
@@ -400,6 +456,9 @@ src/
     conversions.inl conversions from the float storage, shared by all paths
     sincos.inl      sin_cos (trigonometry), shared by all paths
   geometric/        geometric functions
+  memory/           the arenas, namespace styx::mem (arena.h, typed_arena.h)
+    helpers/        the arenas' shared internals, namespace styx::mem::helpers
+  os/               the OS calls styx is built on, namespace styx::os (memory.h, clock.h)
   util/             random numbers, timer, CPU feature detection
 single_headers/
   styx.h            generated amalgamation of src/

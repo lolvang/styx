@@ -195,6 +195,29 @@ namespace styx {
       CHECK( a.committed() == k_page / sizeof( item ) );
     }
 
+    // An element size that doesn't divide the page: pushes straddle each committed end, so the
+    // fast path's fit check must send them to the slow path, which grows and places them right
+    // after the last element (the typed pushes skip the alignment step).
+    struct rgb {
+      unsigned char r, g, b;
+    };
+
+    TEST_CASE( "typed_growing_arena_odd_size_across_steps" ) {
+      static_assert( sizeof( rgb ) == 3, "rgb has no padding" );
+      typed_growing_arena<rgb> a( 1, 1, 100000 ); // a page at a time
+      rgb                     *first      = a.data();
+      bool                     contiguous = true;
+      for( int i = 0; i < 9000; ++i ) {
+        rgb *p     = i % 3 == 0 ? a.push_array( 2 ) : a.push( rgb{ 1, 2, 3 } );
+        contiguous = contiguous && p == first + ( a.count() - ( i % 3 == 0 ? 2 : 1 ) );
+      }
+      CHECK( contiguous );
+      CHECK( a.count() == 12000 );
+      CHECK( a.committed() >= 12000 );
+      CHECK( a.committed() * sizeof( rgb ) < 12000 * sizeof( rgb ) + k_page ); // a page at a time
+      CHECK( a[11999].b == 3 );
+    }
+
     // A subfunction pushes through a typed_arena_ref and sees the same count as the arena.
     inline void push_squares( typed_arena_ref<int> out, int n ) {
       for( int i = 0; i < n; ++i ) {

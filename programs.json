@@ -320,6 +320,11 @@
       "source": "explorations/mat4_align/align.cpp",
       "levels": ["v4", "v3"],
       "cpu": "oldest"
+    },
+    {
+      "step": "arena-push-speed",
+      "description": "styx arena pushes against new/delete, malloc/free and std::vector, timed in explorations/arena_push",
+      "source": "explorations/arena_push/speed.cpp"
     }
   ]
 }
