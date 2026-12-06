@@ -8,6 +8,7 @@
 #endif
 
 #include "helpers/arena_helpers.inl"
+#include "helpers/typed_arena_helpers.inl"
 
 namespace styx {
   namespace mem {
@@ -24,6 +25,42 @@ namespace styx {
     }
     inline void *arena_ref::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
       return helpers::zeroed( helpers::try_push( *s_, size, align ), size );
+    }
+    template <class T> inline T *arena_ref::push() {
+      return helpers::typed_push<T, false>( *s_, "arena" );
+    }
+    template <class T> inline T *arena_ref::push( const T &value ) {
+      return helpers::typed_push<T, false>( *s_, value, "arena" );
+    }
+    template <class T> inline T *arena_ref::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( *s_, n, "arena" );
+    }
+    template <class T> inline T *arena_ref::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( *s_, values, n, "arena" );
+    }
+    template <class T> inline T *arena_ref::try_push() {
+      return helpers::typed_try_push<T, false>( *s_ );
+    }
+    template <class T> inline T *arena_ref::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( *s_, value );
+    }
+    template <class T> inline T *arena_ref::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( *s_, n );
+    }
+    template <class T> inline T *arena_ref::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( *s_, values, n );
+    }
+    template <class T> inline T *arena_ref::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( *s_, "arena" );
+    }
+    template <class T> inline T *arena_ref::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( *s_, n, "arena" );
+    }
+    template <class T> inline T *arena_ref::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( *s_ );
+    }
+    template <class T> inline T *arena_ref::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( *s_, n );
     }
     inline std::size_t arena_ref::pos() const { return s_->pos; }
     inline std::size_t arena_ref::capacity() const { return s_->cap; }
@@ -54,6 +91,42 @@ namespace styx {
     }
     inline void *buffer_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
       return helpers::zeroed( helpers::try_push( s_, size, align ), size );
+    }
+    template <class T> inline T *buffer_arena::push() {
+      return helpers::typed_push<T, false>( s_, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push( const T &value ) {
+      return helpers::typed_push<T, false>( s_, value, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( s_, n, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( s_, values, n, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::try_push() {
+      return helpers::typed_try_push<T, false>( s_ );
+    }
+    template <class T> inline T *buffer_arena::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( s_, value );
+    }
+    template <class T> inline T *buffer_arena::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( s_, n );
+    }
+    template <class T> inline T *buffer_arena::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( s_, values, n );
+    }
+    template <class T> inline T *buffer_arena::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( s_, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( s_, n, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( s_ );
+    }
+    template <class T> inline T *buffer_arena::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
     }
     inline std::size_t buffer_arena::pos() const { return s_.pos; }
     inline std::size_t buffer_arena::capacity() const { return s_.cap; }
@@ -90,6 +163,42 @@ namespace styx {
     inline void *fixed_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
       return helpers::zeroed( helpers::try_push( s_, size, align ), size );
     }
+    template <class T> inline T *fixed_arena::push() {
+      return helpers::typed_push<T, false>( s_, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push( const T &value ) {
+      return helpers::typed_push<T, false>( s_, value, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( s_, n, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( s_, values, n, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::try_push() {
+      return helpers::typed_try_push<T, false>( s_ );
+    }
+    template <class T> inline T *fixed_arena::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( s_, value );
+    }
+    template <class T> inline T *fixed_arena::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( s_, n );
+    }
+    template <class T> inline T *fixed_arena::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( s_, values, n );
+    }
+    template <class T> inline T *fixed_arena::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( s_, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( s_, n, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( s_ );
+    }
+    template <class T> inline T *fixed_arena::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
+    }
     inline std::size_t  fixed_arena::pos() const { return s_.pos; }
     inline std::size_t  fixed_arena::capacity() const { return s_.cap; }
     inline std::size_t  fixed_arena::high_water() const { return helpers::high_water( s_ ); }
@@ -124,6 +233,42 @@ namespace styx {
     }
     inline void *growing_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
       return helpers::zeroed( helpers::try_push( s_, size, align ), size );
+    }
+    template <class T> inline T *growing_arena::push() {
+      return helpers::typed_push<T, false>( s_, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push( const T &value ) {
+      return helpers::typed_push<T, false>( s_, value, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( s_, n, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( s_, values, n, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::try_push() {
+      return helpers::typed_try_push<T, false>( s_ );
+    }
+    template <class T> inline T *growing_arena::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( s_, value );
+    }
+    template <class T> inline T *growing_arena::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( s_, n );
+    }
+    template <class T> inline T *growing_arena::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( s_, values, n );
+    }
+    template <class T> inline T *growing_arena::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( s_, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( s_, n, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( s_ );
+    }
+    template <class T> inline T *growing_arena::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
     }
     inline std::size_t    growing_arena::pos() const { return s_.pos; }
     inline std::size_t    growing_arena::capacity() const { return s_.cap; }

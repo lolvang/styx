@@ -26,6 +26,7 @@ namespace styx {
     //   push()                 one element, default-initialised
     //   push( value )          one element, copied from value
     //   push_array( n )        n contiguous elements, default-initialised
+    //   push_array( values, n )  n contiguous elements, copied from values[0 .. n)
     //   push_zeroed(), push_array_zeroed( n )   the bytes zeroed, then default-initialised
     // push… never returns null: a full arena is reported through STYX_MEM_FAIL, then abort.
     // try_push… returns nullptr instead.
@@ -51,6 +52,12 @@ namespace styx {
       T *try_push() { return helpers::typed_try_push<T>( *s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( *s_, value ); }
       T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( *s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( *s_, values, n, "typed arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( *s_, values, n );
+      }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( *s_, "typed arena" ); }
       T *push_array_zeroed( std::size_t n ) {
         return helpers::typed_push_array_zeroed<T>( *s_, n, "typed arena" );
@@ -120,6 +127,12 @@ namespace styx {
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
       T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( s_, values, n, "typed_buffer_arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( s_, values, n );
+      }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_buffer_arena" ); }
       T *push_array_zeroed( std::size_t n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_buffer_arena" );
@@ -192,6 +205,12 @@ namespace styx {
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
       T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( s_, values, n, "typed_fixed_arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( s_, values, n );
+      }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_fixed_arena" ); }
       T *push_array_zeroed( std::size_t n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_fixed_arena" );
@@ -271,6 +290,12 @@ namespace styx {
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
       T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( s_, values, n, "typed_growing_arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( s_, values, n );
+      }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_growing_arena" ); }
       T *push_array_zeroed( std::size_t n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_growing_arena" );

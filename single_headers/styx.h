@@ -13885,10 +13885,29 @@ namespace styx {
       // `size` bytes aligned to `align` (a power of two). push_bytes never returns null: on a
       // full arena it reports through STYX_MEM_FAIL and aborts. try_push_bytes returns nullptr
       // instead. The _zeroed forms zero the bytes; the others leave them as they were.
-      void       *push_bytes( std::size_t size, std::size_t align );
-      void       *try_push_bytes( std::size_t size, std::size_t align );
-      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Objects of a trivially destructible T, aligned to alignof( T ) and constructed in place
+      // (the same as the typed arenas' pushes): push<T>() default-initialises one, push( value )
+      // copies value, push_array<T>( n ) makes n in a row, push_array( values, n ) copies n from
+      // values. The _zeroed forms zero the bytes first; the try_ forms return nullptr when the
+      // arena is full.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t high_water() const; // the most bytes in use at any time since creation
@@ -13908,10 +13927,25 @@ namespace styx {
       buffer_arena( buffer_arena &&other ) noexcept;
       buffer_arena &operator=( buffer_arena &&other ) noexcept;
 
-      void       *push_bytes( std::size_t size, std::size_t align );
-      void       *try_push_bytes( std::size_t size, std::size_t align );
-      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Typed pushes, as on arena_ref.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t high_water() const; // the most bytes in use at any time since creation
@@ -13936,10 +13970,25 @@ namespace styx {
       fixed_arena( fixed_arena &&other ) noexcept;
       fixed_arena &operator=( fixed_arena &&other ) noexcept;
 
-      void       *push_bytes( std::size_t size, std::size_t align );
-      void       *try_push_bytes( std::size_t size, std::size_t align );
-      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Typed pushes, as on arena_ref.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t high_water() const; // the most bytes in use at any time since creation
@@ -13976,10 +14025,25 @@ namespace styx {
       growing_arena( growing_arena &&other ) noexcept;
       growing_arena &operator=( growing_arena &&other ) noexcept;
 
-      void       *push_bytes( std::size_t size, std::size_t align );
-      void       *try_push_bytes( std::size_t size, std::size_t align );
-      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Typed pushes, as on arena_ref.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t committed() const;  // bytes usable without another commit
@@ -14548,6 +14612,240 @@ namespace styx {
 
 #undef STYX_MEM_NOINLINE
 
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <new>
+#include <type_traits>
+
+// The typed pushes' shared code (namespace styx::mem::helpers, not part of the API): element
+// sizes and the typed pushes, which construct T in what the untyped pushes return. The typed
+// classes in typed_arena.h, and the untyped arenas' push<T> members, are thin one-line calls
+// into these. Code outside styx::mem calls them at its own risk: they may change without
+// notice.
+
+namespace styx {
+  namespace mem {
+    namespace helpers {
+      // n elements of `size` bytes, or SIZE_MAX (which never fits) if that overflows.
+      inline std::size_t array_bytes( std::size_t n, std::size_t size ) {
+        return n > SIZE_MAX / size ? SIZE_MAX : n * size;
+      }
+
+      // n elements of `size` bytes, for a typed arena's sizes; an overflow goes through
+      // STYX_MEM_FAIL, then abort.
+      inline std::size_t element_bytes( std::size_t n, std::size_t size, const char *kind ) {
+        if( n > SIZE_MAX / size ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: %zu elements of %zu bytes is more than memory can hold",
+            kind, n, size
+          );
+          fail( msg );
+        }
+        return n * size;
+      }
+
+      // STYX_MEM_CHECK (opt-in, any build): the typed arenas' operator[] checks that the index is
+      // below count(), i.e. that the element lies below the position, and reports through
+      // STYX_MEM_FAIL, then aborts, if not. Without it, operator[] is a plain index.
+      inline void check_index(
+        const arena_state &s, std::size_t i, std::size_t size, const char *kind
+      ) {
+#if defined( STYX_MEM_CHECK )
+        if( i >= s.pos / size ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: index %zu out of range (count %zu)", kind, i, s.pos / size
+          );
+          fail( msg );
+        }
+#else
+        (void)s;
+        (void)i;
+        (void)size;
+        (void)kind;
+#endif
+      }
+
+      // The arenas never run destructors, so every typed push takes only trivially destructible
+      // types. The typed classes check it too, for a clearer error at the class.
+      template <class T> void check_type() {
+        static_assert(
+          std::is_trivially_destructible<T>::value,
+          "styx arenas never run destructors: T must be trivially destructible"
+        );
+      }
+
+      template <class T> T *construct( void *p ) {
+        check_type<T>();
+        return p == nullptr ? nullptr : new( p ) T;
+      }
+      template <class T> T *construct( void *p, const T &value ) {
+        check_type<T>();
+        return p == nullptr ? nullptr : new( p ) T( value );
+      }
+      // As construct, for the pushes that never return null (push_array( 0 ) on an empty arena
+      // returns null, but constructs nothing): no null check, so the compiler doesn't test the
+      // arena's data on every push.
+      template <class T> T *place( void *p ) {
+        check_type<T>();
+        return new( p ) T;
+      }
+      template <class T> T *place( void *p, const T &value ) {
+        check_type<T>();
+        return new( p ) T( value );
+      }
+      template <class T> T *place_array( void *p, std::size_t n ) {
+        check_type<T>();
+        T *a = static_cast<T *>( p );
+        for( std::size_t i = 0; i < n; ++i ) {
+          new( a + i ) T;
+        }
+        return a;
+      }
+      // n elements copy-constructed from values[0..n), which must not lie in the pushed range.
+      template <class T> T *place_copies( void *p, const T *values, std::size_t n ) {
+        check_type<T>();
+        T *a = static_cast<T *>( p );
+        for( std::size_t i = 0; i < n; ++i ) {
+          new( a + i ) T( values[i] );
+        }
+        return a;
+      }
+      template <class T> T *construct_copies( void *p, const T *values, std::size_t n ) {
+        return p == nullptr ? nullptr : place_copies<T>( p, values, n );
+      }
+      template <class T> T *construct_array( void *p, std::size_t n ) {
+        check_type<T>();
+        if( p == nullptr ) {
+          return nullptr;
+        }
+        T *a = static_cast<T *>( p );
+        for( std::size_t i = 0; i < n; ++i ) {
+          new( a + i ) T;
+        }
+        return a;
+      }
+
+      // The typed arenas' fast path. A typed arena's data starts at a multiple of alignof( T )
+      // and every push is a whole number of elements, so pos is always a multiple of
+      // sizeof( T ), itself a multiple of alignof( T ): the next push starts at pos, with no
+      // alignment step. Only the fit is checked (pos <= end always). What doesn't fit takes the
+      // untyped slow path, whose alignment step then changes nothing.
+      inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
+        if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
+          char *p = s.data + s.pos;
+          store_relaxed( s.pos, s.pos + size );
+          unpoison( p, size );
+          return p;
+        }
+        return push_slow( s, size, align );
+      }
+      inline void *push_packed(
+        arena_state &s, std::size_t size, std::size_t align, const char *kind
+      ) {
+        if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
+          char *p = s.data + s.pos;
+          store_relaxed( s.pos, s.pos + size );
+          unpoison( p, size );
+          return p;
+        }
+        void *p = push_slow( s, size, align );
+        if( p == nullptr ) {
+          push_fail( s, size, align, kind );
+        }
+        return p;
+      }
+
+      // The raw push for a typed push: packed for a typed arena (pos is always a whole number of
+      // elements), aligned for an untyped arena, whose pos may be anywhere.
+      template <bool packed>
+      void *push_for( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
+        if constexpr( packed ) {
+          return push_packed( s, size, align, kind );
+        } else {
+          return push( s, size, align, kind );
+        }
+      }
+      template <bool packed>
+      void *try_push_for( arena_state &s, std::size_t size, std::size_t align ) {
+        if constexpr( packed ) {
+          return try_push_packed( s, size, align );
+        } else {
+          return try_push( s, size, align );
+        }
+      }
+
+      // The typed pushes, over an arena's state; `kind` names the arena in failure messages.
+      // `packed` is true for the typed arenas, false for the untyped arenas' push<T>.
+      template <class T, bool packed = true> T *typed_push( arena_state &s, const char *kind ) {
+        return place<T>( push_for<packed>( s, sizeof( T ), alignof( T ), kind ) );
+      }
+      template <class T, bool packed = true>
+      T *typed_push( arena_state &s, const T &value, const char *kind ) {
+        return place<T>( push_for<packed>( s, sizeof( T ), alignof( T ), kind ), value );
+      }
+      template <class T, bool packed = true>
+      T *typed_push_array( arena_state &s, std::size_t n, const char *kind ) {
+        return place_array<T>(
+          push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_push_copies( arena_state &s, const T *values, std::size_t n, const char *kind ) {
+        return place_copies<T>(
+          push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), values, n
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_try_push_copies( arena_state &s, const T *values, std::size_t n ) {
+        return construct_copies<T>(
+          try_push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), values, n
+        );
+      }
+      template <class T, bool packed = true> T *typed_try_push( arena_state &s ) {
+        return construct<T>( try_push_for<packed>( s, sizeof( T ), alignof( T ) ) );
+      }
+      template <class T, bool packed = true> T *typed_try_push( arena_state &s, const T &value ) {
+        return construct<T>( try_push_for<packed>( s, sizeof( T ), alignof( T ) ), value );
+      }
+      template <class T, bool packed = true>
+      T *typed_try_push_array( arena_state &s, std::size_t n ) {
+        return construct_array<T>(
+          try_push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), n
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_push_zeroed( arena_state &s, const char *kind ) {
+        return place<T>(
+          std::memset( push_for<packed>( s, sizeof( T ), alignof( T ), kind ), 0, sizeof( T ) )
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_push_array_zeroed( arena_state &s, std::size_t n, const char *kind ) {
+        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+        return construct_array<T>(
+          zeroed( push_for<packed>( s, bytes, alignof( T ), kind ), bytes ), n
+        );
+      }
+      template <class T, bool packed = true> T *typed_try_push_zeroed( arena_state &s ) {
+        return construct<T>(
+          zeroed( try_push_for<packed>( s, sizeof( T ), alignof( T ) ), sizeof( T ) )
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_try_push_array_zeroed( arena_state &s, std::size_t n ) {
+        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+        return construct_array<T>(
+          zeroed( try_push_for<packed>( s, bytes, alignof( T ) ), bytes ), n
+        );
+      }
+    } // namespace helpers
+  } // namespace mem
+} // namespace styx
+
 namespace styx {
   namespace mem {
     // arena_ref
@@ -14563,6 +14861,42 @@ namespace styx {
     }
     inline void *arena_ref::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
       return helpers::zeroed( helpers::try_push( *s_, size, align ), size );
+    }
+    template <class T> inline T *arena_ref::push() {
+      return helpers::typed_push<T, false>( *s_, "arena" );
+    }
+    template <class T> inline T *arena_ref::push( const T &value ) {
+      return helpers::typed_push<T, false>( *s_, value, "arena" );
+    }
+    template <class T> inline T *arena_ref::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( *s_, n, "arena" );
+    }
+    template <class T> inline T *arena_ref::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( *s_, values, n, "arena" );
+    }
+    template <class T> inline T *arena_ref::try_push() {
+      return helpers::typed_try_push<T, false>( *s_ );
+    }
+    template <class T> inline T *arena_ref::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( *s_, value );
+    }
+    template <class T> inline T *arena_ref::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( *s_, n );
+    }
+    template <class T> inline T *arena_ref::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( *s_, values, n );
+    }
+    template <class T> inline T *arena_ref::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( *s_, "arena" );
+    }
+    template <class T> inline T *arena_ref::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( *s_, n, "arena" );
+    }
+    template <class T> inline T *arena_ref::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( *s_ );
+    }
+    template <class T> inline T *arena_ref::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( *s_, n );
     }
     inline std::size_t arena_ref::pos() const { return s_->pos; }
     inline std::size_t arena_ref::capacity() const { return s_->cap; }
@@ -14593,6 +14927,42 @@ namespace styx {
     }
     inline void *buffer_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
       return helpers::zeroed( helpers::try_push( s_, size, align ), size );
+    }
+    template <class T> inline T *buffer_arena::push() {
+      return helpers::typed_push<T, false>( s_, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push( const T &value ) {
+      return helpers::typed_push<T, false>( s_, value, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( s_, n, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( s_, values, n, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::try_push() {
+      return helpers::typed_try_push<T, false>( s_ );
+    }
+    template <class T> inline T *buffer_arena::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( s_, value );
+    }
+    template <class T> inline T *buffer_arena::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( s_, n );
+    }
+    template <class T> inline T *buffer_arena::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( s_, values, n );
+    }
+    template <class T> inline T *buffer_arena::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( s_, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( s_, n, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( s_ );
+    }
+    template <class T> inline T *buffer_arena::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
     }
     inline std::size_t buffer_arena::pos() const { return s_.pos; }
     inline std::size_t buffer_arena::capacity() const { return s_.cap; }
@@ -14629,6 +14999,42 @@ namespace styx {
     inline void *fixed_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
       return helpers::zeroed( helpers::try_push( s_, size, align ), size );
     }
+    template <class T> inline T *fixed_arena::push() {
+      return helpers::typed_push<T, false>( s_, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push( const T &value ) {
+      return helpers::typed_push<T, false>( s_, value, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( s_, n, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( s_, values, n, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::try_push() {
+      return helpers::typed_try_push<T, false>( s_ );
+    }
+    template <class T> inline T *fixed_arena::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( s_, value );
+    }
+    template <class T> inline T *fixed_arena::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( s_, n );
+    }
+    template <class T> inline T *fixed_arena::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( s_, values, n );
+    }
+    template <class T> inline T *fixed_arena::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( s_, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( s_, n, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( s_ );
+    }
+    template <class T> inline T *fixed_arena::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
+    }
     inline std::size_t  fixed_arena::pos() const { return s_.pos; }
     inline std::size_t  fixed_arena::capacity() const { return s_.cap; }
     inline std::size_t  fixed_arena::high_water() const { return helpers::high_water( s_ ); }
@@ -14663,6 +15069,42 @@ namespace styx {
     }
     inline void *growing_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
       return helpers::zeroed( helpers::try_push( s_, size, align ), size );
+    }
+    template <class T> inline T *growing_arena::push() {
+      return helpers::typed_push<T, false>( s_, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push( const T &value ) {
+      return helpers::typed_push<T, false>( s_, value, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( s_, n, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( s_, values, n, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::try_push() {
+      return helpers::typed_try_push<T, false>( s_ );
+    }
+    template <class T> inline T *growing_arena::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( s_, value );
+    }
+    template <class T> inline T *growing_arena::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( s_, n );
+    }
+    template <class T> inline T *growing_arena::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( s_, values, n );
+    }
+    template <class T> inline T *growing_arena::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( s_, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( s_, n, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( s_ );
+    }
+    template <class T> inline T *growing_arena::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
     }
     inline std::size_t    growing_arena::pos() const { return s_.pos; }
     inline std::size_t    growing_arena::capacity() const { return s_.cap; }
@@ -14762,166 +15204,6 @@ namespace styx {
 #include <new>
 #include <type_traits>
 
-#include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <new>
-
-// The typed arenas' shared code (namespace styx::mem::helpers, not part of the API): element
-// sizes and the typed pushes, which construct T in what the untyped pushes return. The typed
-// classes in typed_arena.h are thin one-line calls into these. Code outside styx::mem calls
-// them at its own risk: they may change without notice.
-
-namespace styx {
-  namespace mem {
-    namespace helpers {
-      // n elements of `size` bytes, or SIZE_MAX (which never fits) if that overflows.
-      inline std::size_t array_bytes( std::size_t n, std::size_t size ) {
-        return n > SIZE_MAX / size ? SIZE_MAX : n * size;
-      }
-
-      // n elements of `size` bytes, for a typed arena's sizes; an overflow goes through
-      // STYX_MEM_FAIL, then abort.
-      inline std::size_t element_bytes( std::size_t n, std::size_t size, const char *kind ) {
-        if( n > SIZE_MAX / size ) {
-          char msg[160];
-          std::snprintf(
-            msg, sizeof msg, "styx: %s: %zu elements of %zu bytes is more than memory can hold",
-            kind, n, size
-          );
-          fail( msg );
-        }
-        return n * size;
-      }
-
-      // STYX_MEM_CHECK (opt-in, any build): the typed arenas' operator[] checks that the index is
-      // below count(), i.e. that the element lies below the position, and reports through
-      // STYX_MEM_FAIL, then aborts, if not. Without it, operator[] is a plain index.
-      inline void check_index(
-        const arena_state &s, std::size_t i, std::size_t size, const char *kind
-      ) {
-#if defined( STYX_MEM_CHECK )
-        if( i >= s.pos / size ) {
-          char msg[160];
-          std::snprintf(
-            msg, sizeof msg, "styx: %s: index %zu out of range (count %zu)", kind, i, s.pos / size
-          );
-          fail( msg );
-        }
-#else
-        (void)s;
-        (void)i;
-        (void)size;
-        (void)kind;
-#endif
-      }
-
-      template <class T> T *construct( void *p ) { return p == nullptr ? nullptr : new( p ) T; }
-      template <class T> T *construct( void *p, const T &value ) {
-        return p == nullptr ? nullptr : new( p ) T( value );
-      }
-      // As construct, for the pushes that never return null (push_array( 0 ) on an empty arena
-      // returns null, but constructs nothing): no null check, so the compiler doesn't test the
-      // arena's data on every push.
-      template <class T> T *place( void *p ) { return new( p ) T; }
-      template <class T> T *place( void *p, const T &value ) { return new( p ) T( value ); }
-      template <class T> T *place_array( void *p, std::size_t n ) {
-        T *a = static_cast<T *>( p );
-        for( std::size_t i = 0; i < n; ++i ) {
-          new( a + i ) T;
-        }
-        return a;
-      }
-      template <class T> T *construct_array( void *p, std::size_t n ) {
-        if( p == nullptr ) {
-          return nullptr;
-        }
-        T *a = static_cast<T *>( p );
-        for( std::size_t i = 0; i < n; ++i ) {
-          new( a + i ) T;
-        }
-        return a;
-      }
-
-      // The typed arenas' fast path. A typed arena's data starts at a multiple of alignof( T )
-      // and every push is a whole number of elements, so pos is always a multiple of
-      // sizeof( T ), itself a multiple of alignof( T ): the next push starts at pos, with no
-      // alignment step. Only the fit is checked (pos <= end always). What doesn't fit takes the
-      // untyped slow path, whose alignment step then changes nothing.
-      inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
-        if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
-          char *p = s.data + s.pos;
-          store_relaxed( s.pos, s.pos + size );
-          unpoison( p, size );
-          return p;
-        }
-        return push_slow( s, size, align );
-      }
-      inline void *push_packed(
-        arena_state &s, std::size_t size, std::size_t align, const char *kind
-      ) {
-        if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
-          char *p = s.data + s.pos;
-          store_relaxed( s.pos, s.pos + size );
-          unpoison( p, size );
-          return p;
-        }
-        void *p = push_slow( s, size, align );
-        if( p == nullptr ) {
-          push_fail( s, size, align, kind );
-        }
-        return p;
-      }
-
-      // The typed pushes, over an arena's state; `kind` names the arena in failure messages.
-      template <class T> T *typed_push( arena_state &s, const char *kind ) {
-        return place<T>( push_packed( s, sizeof( T ), alignof( T ), kind ) );
-      }
-      template <class T> T *typed_push( arena_state &s, const T &value, const char *kind ) {
-        return place<T>( push_packed( s, sizeof( T ), alignof( T ), kind ), value );
-      }
-      template <class T> T *typed_push_array( arena_state &s, std::size_t n, const char *kind ) {
-        return place_array<T>(
-          push_packed( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
-        );
-      }
-      template <class T> T *typed_try_push( arena_state &s ) {
-        return construct<T>( try_push_packed( s, sizeof( T ), alignof( T ) ) );
-      }
-      template <class T> T *typed_try_push( arena_state &s, const T &value ) {
-        return construct<T>( try_push_packed( s, sizeof( T ), alignof( T ) ), value );
-      }
-      template <class T> T *typed_try_push_array( arena_state &s, std::size_t n ) {
-        return construct_array<T>(
-          try_push_packed( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), n
-        );
-      }
-      template <class T> T *typed_push_zeroed( arena_state &s, const char *kind ) {
-        return place<T>(
-          std::memset( push_packed( s, sizeof( T ), alignof( T ), kind ), 0, sizeof( T ) )
-        );
-      }
-      template <class T>
-      T *typed_push_array_zeroed( arena_state &s, std::size_t n, const char *kind ) {
-        const std::size_t bytes = array_bytes( n, sizeof( T ) );
-        return construct_array<T>(
-          zeroed( push_packed( s, bytes, alignof( T ), kind ), bytes ), n
-        );
-      }
-      template <class T> T *typed_try_push_zeroed( arena_state &s ) {
-        return construct<T>(
-          zeroed( try_push_packed( s, sizeof( T ), alignof( T ) ), sizeof( T ) )
-        );
-      }
-      template <class T> T *typed_try_push_array_zeroed( arena_state &s, std::size_t n ) {
-        const std::size_t bytes = array_bytes( n, sizeof( T ) );
-        return construct_array<T>( zeroed( try_push_packed( s, bytes, alignof( T ) ), bytes ), n );
-      }
-    } // namespace helpers
-  } // namespace mem
-} // namespace styx
-
 namespace styx {
   namespace mem {
     // Typed arenas: an array of one type T that grows at the end and is emptied all at once.
@@ -14941,6 +15223,7 @@ namespace styx {
     //   push()                 one element, default-initialised
     //   push( value )          one element, copied from value
     //   push_array( n )        n contiguous elements, default-initialised
+    //   push_array( values, n )  n contiguous elements, copied from values[0 .. n)
     //   push_zeroed(), push_array_zeroed( n )   the bytes zeroed, then default-initialised
     // push… never returns null: a full arena is reported through STYX_MEM_FAIL, then abort.
     // try_push… returns nullptr instead.
@@ -14966,6 +15249,12 @@ namespace styx {
       T *try_push() { return helpers::typed_try_push<T>( *s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( *s_, value ); }
       T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( *s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( *s_, values, n, "typed arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( *s_, values, n );
+      }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( *s_, "typed arena" ); }
       T *push_array_zeroed( std::size_t n ) {
         return helpers::typed_push_array_zeroed<T>( *s_, n, "typed arena" );
@@ -15035,6 +15324,12 @@ namespace styx {
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
       T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( s_, values, n, "typed_buffer_arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( s_, values, n );
+      }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_buffer_arena" ); }
       T *push_array_zeroed( std::size_t n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_buffer_arena" );
@@ -15107,6 +15402,12 @@ namespace styx {
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
       T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( s_, values, n, "typed_fixed_arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( s_, values, n );
+      }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_fixed_arena" ); }
       T *push_array_zeroed( std::size_t n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_fixed_arena" );
@@ -15186,6 +15487,12 @@ namespace styx {
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
       T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( s_, values, n, "typed_growing_arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( s_, values, n );
+      }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_growing_arena" ); }
       T *push_array_zeroed( std::size_t n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_growing_arena" );

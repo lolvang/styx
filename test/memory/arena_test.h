@@ -173,6 +173,102 @@ namespace styx {
       CHECK( v->y == 2.0f );
     }
 
+    // The typed pushes on an untyped arena: each object gets its type's alignment wherever the
+    // position is, and is constructed in place.
+    TEST_CASE( "untyped_arena_typed_pushes" ) {
+      fixed_arena a( 4096 );
+      a.push_bytes( 1, 1 );
+      mat4 *m = a.push<mat4>();
+      CHECK( aligned( m, 64 ) );
+      mat4 *m2 = a.push( mat4( 2.0 ) ); // T deduced from the value
+      CHECK( aligned( m2, 64 ) );
+      CHECK( m2->_r[3].w == 2.0 );
+      a.push_bytes( 3, 1 );
+      vec3f *v = a.push_array<vec3f>( 10 );
+      CHECK( aligned( v, 16 ) );
+      CHECK( aligned( v + 9, 16 ) );
+      double *d = a.push<double>( 1.5 );
+      CHECK( aligned( d, alignof( double ) ) );
+      CHECK( *d == 1.5 );
+
+      // Zeroed pushes over dirty memory.
+      a.reset();
+      std::memset( a.push_bytes( 512, 1 ), 0xAB, 512 );
+      a.reset();
+      a.push_bytes( 1, 1 );
+      int *z = a.push_array_zeroed<int>( 100 );
+      CHECK( aligned( z, alignof( int ) ) );
+      CHECK( z[0] == 0 );
+      CHECK( z[99] == 0 );
+      vec4f *zv = a.push_zeroed<vec4f>();
+      CHECK( zv->x == 0.0f );
+      CHECK( zv->w == 0.0f );
+
+      // Full: the try_ forms return nullptr, the others report.
+      fixed_arena tiny( 64 );
+      CHECK( tiny.try_push<mat4f>() != nullptr ); // 64 bytes: fills it
+      CHECK( tiny.try_push<mat4f>() == nullptr );
+      CHECK( tiny.try_push( 1.0 ) == nullptr );
+      CHECK( tiny.try_push_array<int>( 1 ) == nullptr );
+      CHECK( tiny.try_push_zeroed<int>() == nullptr );
+      CHECK( tiny.try_push_array_zeroed<int>( 1 ) == nullptr );
+      CHECK( fail_message( [&]() { tiny.push<int>(); } ).find( "styx: fixed_arena full" ) == 0 );
+    }
+
+    // push_array( values, n ) copies n elements into the arena, aligned for their type: here
+    // elements 50 to 149 of one arena's array into another arena, at an odd position.
+    TEST_CASE( "untyped_arena_push_copies" ) {
+      fixed_arena a( 8192 );
+      fixed_arena b( 8192 );
+      vec3f      *all = a.push_array<vec3f>( 200 );
+      for( int i = 0; i < 200; ++i ) {
+        all[i] = vec3f( float( i ), float( i ) + 0.5f, -float( i ) );
+      }
+      b.push_bytes( 1, 1 );
+      vec3f *part = b.push_array( all + 50, 100 ); // T deduced from the pointer
+      CHECK( aligned( part, 16 ) );
+      bool same = true;
+      for( int k = 0; k < 100; ++k ) {
+        same = same && part[k].x == all[50 + k].x && part[k].y == all[50 + k].y &&
+               part[k].z == all[50 + k].z;
+      }
+      CHECK( same );
+      CHECK( part[0].x == 50.0f );
+      CHECK( part[99].z == -149.0f );
+
+      // Full: try_ returns nullptr and pushes nothing, the plain form reports.
+      fixed_arena tiny( 64 );
+      CHECK( tiny.try_push_array( all, 3 ) != nullptr ); // 48 bytes
+      CHECK( tiny.try_push_array( all, 3 ) == nullptr );
+      CHECK( tiny.pos() == 48 );
+      CHECK(
+        fail_message( [&]() { tiny.push_array( all, 3 ); } ).find( "styx: fixed_arena full" ) == 0
+      );
+    }
+
+    // The same through a ref, and on the buffer and growing arenas.
+    TEST_CASE( "untyped_arena_typed_pushes_other_kinds" ) {
+      alignas( 64 ) unsigned char mem[1024 + 3];
+      buffer_arena                b( mem + 3, 1024 );
+      arena_ref                   r = b;
+      vec3                       *v = r.push( vec3( 1.0, 2.0, 3.0 ) );
+      CHECK( aligned( v, alignof( vec3 ) ) );
+      CHECK( v->z == 3.0 );
+      CHECK( aligned( b.push<mat4f>(), 64 ) );
+      const int n[4] = { 1, 2, 3, 4 };
+      CHECK( r.push_array( n, 4 )[3] == 4 );
+      CHECK( r.try_push_array<mat4>( 100 ) == nullptr );
+      CHECK( fail_message( [&]() { r.push_array<mat4>( 100 ); } ).find( "styx: arena full" ) == 0 );
+
+      const std::size_t page = 4096;
+      growing_arena     g( 0, page, 64 * page );
+      mat4             *p = g.push_array<mat4>( 3 * page / sizeof( mat4 ) ); // grows to 3 pages
+      CHECK( aligned( p, 64 ) );
+      CHECK( g.committed() >= 3 * page );
+      quatf *q = g.push( quatf( 1.0f, 0.0f, 0.0f, 0.0f ) );
+      CHECK( aligned( q, alignof( quatf ) ) );
+    }
+
     // A move hands over the memory: pointers into it stay valid, the source is left empty.
     TEST_CASE( "fixed_arena_move" ) {
       fixed_arena a( 4096 );
@@ -252,7 +348,7 @@ namespace styx {
       CHECK( p[16 * k_page - 1] == 2 );
     }
 
-    // Many small pushes across many commit steps stay one contiguous block, and what was
+    // Many tiny pushes across many commit steps stay one contiguous block, and what was
     // written before a grow is still there after it.
     TEST_CASE( "growing_arena_pushes_across_steps" ) {
       growing_arena a( 0, k_page, 256 * k_page );

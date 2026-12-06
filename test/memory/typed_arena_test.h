@@ -253,6 +253,31 @@ namespace styx {
 
     // styx's own types: each element is aligned for SIMD (the tests' VECMATH_ALIGN_CHECK checks
     // it again in the constructors).
+    // push_array( values, n ) appends copies of n elements, on every kind and through a ref.
+    TEST_CASE( "typed_arena_push_copies" ) {
+      const item              src[3] = { { 1, 1.5 }, { 2, 2.5 }, { 3, 3.5 } };
+      typed_fixed_arena<item> f( 10 );
+      f.push( item{ 0, 0.5 } );
+      item *p = f.push_array( src, 3 );
+      CHECK( p == f.data() + 1 );
+      CHECK( f.count() == 4 );
+      CHECK( f[3].id == 3 );
+      CHECK( f[3].value == 3.5 );
+      typed_arena_ref<item> r = f;
+      r.push_array( src, 3 );
+      CHECK( f.count() == 7 );
+      CHECK( f.try_push_array( src, 3 ) != nullptr );
+      CHECK( f.try_push_array( src, 3 ) == nullptr ); // 10 elements: full
+      CHECK( f.count() == 10 );
+
+      item                     mem[3];
+      typed_buffer_arena<item> b( mem, 3 );
+      b.push_array( src, 3 );
+      CHECK( mem[1].id == 2 );
+      typed_growing_arena<item> g( 0, 1, 1000 );
+      CHECK( g.push_array( src, 3 )[2].value == 3.5 );
+    }
+
     TEST_CASE( "typed_arena_styx_types" ) {
       typed_growing_arena<mat4> m( 10, 10, 1000 );
       for( int i = 0; i < 100; ++i ) {

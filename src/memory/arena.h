@@ -61,10 +61,29 @@ namespace styx {
       // `size` bytes aligned to `align` (a power of two). push_bytes never returns null: on a
       // full arena it reports through STYX_MEM_FAIL and aborts. try_push_bytes returns nullptr
       // instead. The _zeroed forms zero the bytes; the others leave them as they were.
-      void       *push_bytes( std::size_t size, std::size_t align );
-      void       *try_push_bytes( std::size_t size, std::size_t align );
-      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Objects of a trivially destructible T, aligned to alignof( T ) and constructed in place
+      // (the same as the typed arenas' pushes): push<T>() default-initialises one, push( value )
+      // copies value, push_array<T>( n ) makes n in a row, push_array( values, n ) copies n from
+      // values. The _zeroed forms zero the bytes first; the try_ forms return nullptr when the
+      // arena is full.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t high_water() const; // the most bytes in use at any time since creation
@@ -84,10 +103,25 @@ namespace styx {
       buffer_arena( buffer_arena &&other ) noexcept;
       buffer_arena &operator=( buffer_arena &&other ) noexcept;
 
-      void       *push_bytes( std::size_t size, std::size_t align );
-      void       *try_push_bytes( std::size_t size, std::size_t align );
-      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Typed pushes, as on arena_ref.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t high_water() const; // the most bytes in use at any time since creation
@@ -112,10 +146,25 @@ namespace styx {
       fixed_arena( fixed_arena &&other ) noexcept;
       fixed_arena &operator=( fixed_arena &&other ) noexcept;
 
-      void       *push_bytes( std::size_t size, std::size_t align );
-      void       *try_push_bytes( std::size_t size, std::size_t align );
-      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Typed pushes, as on arena_ref.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t high_water() const; // the most bytes in use at any time since creation
@@ -152,10 +201,25 @@ namespace styx {
       growing_arena( growing_arena &&other ) noexcept;
       growing_arena &operator=( growing_arena &&other ) noexcept;
 
-      void       *push_bytes( std::size_t size, std::size_t align );
-      void       *try_push_bytes( std::size_t size, std::size_t align );
-      void       *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void       *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Typed pushes, as on arena_ref.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t committed() const;  // bytes usable without another commit

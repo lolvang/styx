@@ -198,10 +198,16 @@ All sizes are in bytes. A growing arena's memory never moves, so pointers into i
 it grows. `reset` is O(1) and keeps the memory; `growing_arena::reset_and_decommit` also gives the
 pages above `initial` back; `release` (or the destructor) gives everything back.
 
-- **Untyped:** `push_bytes( size, align )`, `push_bytes_zeroed`, and the `try_` forms.
+- **Untyped:** `push_bytes( size, align )`, `push_bytes_zeroed`, and the `try_` forms, for raw
+  bytes. For objects of any trivially destructible type, `push<T>()`, `push( value )`,
+  `push_array<T>( n )`, `push_array( values, n )` (copies `n` elements from `values`) and their
+  `_zeroed` and `try_` forms align and construct them in place:
+  `mat4 *m = arena.push( mat4( 2.0 ) );`. Use these rather than casting `push_bytes`' result:
+  C++ needs an object constructed before it is used.
 - **Typed:** `typed_buffer_arena<T>`, `typed_fixed_arena<T>`, `typed_growing_arena<T>` hold one
   array of a trivially destructible `T`, sized in elements: `push()`, `push( value )`,
-  `push_array( n )`, the `_zeroed` and `try_` forms, `operator[]`, `count()`, `data()`.
+  `push_array( n )`, `push_array( values, n )`, the `_zeroed` and `try_` forms, `operator[]`,
+  `count()`, `data()`.
 - **Refs:** `arena_ref` and `typed_arena_ref<T>` let a function push into an arena it doesn't
   own; they can't reset it. A ref must not outlive a move of its arena.
 
