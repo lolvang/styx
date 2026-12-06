@@ -1,0 +1,87 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <new>
+
+// The typed arenas' shared code (namespace styx::mem::helpers, not part of the API): element
+// sizes and the typed pushes, which construct T in what the untyped pushes return. The typed
+// classes in typed_arena.h are thin one-line calls into these. Code outside styx::mem calls
+// them at its own risk: they may change without notice.
+
+namespace styx {
+  namespace mem {
+    namespace helpers {
+      // n elements of `size` bytes, or SIZE_MAX (which never fits) if that overflows.
+      inline std::size_t array_bytes( std::size_t n, std::size_t size ) {
+        return n > SIZE_MAX / size ? SIZE_MAX : n * size;
+      }
+
+      // n elements of `size` bytes, for a typed arena's sizes; an overflow goes through
+      // STYX_MEM_FAIL, then abort.
+      inline std::size_t element_bytes( std::size_t n, std::size_t size, const char *kind ) {
+        if( n > SIZE_MAX / size ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: %zu elements of %zu bytes is more than memory can hold",
+            kind, n, size
+          );
+          fail( msg );
+        }
+        return n * size;
+      }
+
+      template <class T> T *construct( void *p ) { return p == nullptr ? nullptr : new( p ) T; }
+      template <class T> T *construct( void *p, const T &value ) {
+        return p == nullptr ? nullptr : new( p ) T( value );
+      }
+      template <class T> T *construct_array( void *p, std::size_t n ) {
+        if( p == nullptr ) {
+          return nullptr;
+        }
+        T *a = static_cast<T *>( p );
+        for( std::size_t i = 0; i < n; ++i ) {
+          new( a + i ) T;
+        }
+        return a;
+      }
+
+      // The typed pushes, over an arena's state; `kind` names the arena in failure messages.
+      template <class T> T *typed_push( arena_state &s, const char *kind ) {
+        return construct<T>( push( s, sizeof( T ), alignof( T ), kind ) );
+      }
+      template <class T> T *typed_push( arena_state &s, const T &value, const char *kind ) {
+        return construct<T>( push( s, sizeof( T ), alignof( T ), kind ), value );
+      }
+      template <class T> T *typed_push_array( arena_state &s, std::size_t n, const char *kind ) {
+        return construct_array<T>(
+          push( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
+        );
+      }
+      template <class T> T *typed_try_push( arena_state &s ) {
+        return construct<T>( try_push( s, sizeof( T ), alignof( T ) ) );
+      }
+      template <class T> T *typed_try_push( arena_state &s, const T &value ) {
+        return construct<T>( try_push( s, sizeof( T ), alignof( T ) ), value );
+      }
+      template <class T> T *typed_try_push_array( arena_state &s, std::size_t n ) {
+        return construct_array<T>( try_push( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), n );
+      }
+      template <class T> T *typed_push_zeroed( arena_state &s, const char *kind ) {
+        return construct<T>( zeroed( push( s, sizeof( T ), alignof( T ), kind ), sizeof( T ) ) );
+      }
+      template <class T>
+      T *typed_push_array_zeroed( arena_state &s, std::size_t n, const char *kind ) {
+        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+        return construct_array<T>( zeroed( push( s, bytes, alignof( T ), kind ), bytes ), n );
+      }
+      template <class T> T *typed_try_push_zeroed( arena_state &s ) {
+        return construct<T>( zeroed( try_push( s, sizeof( T ), alignof( T ) ), sizeof( T ) ) );
+      }
+      template <class T> T *typed_try_push_array_zeroed( arena_state &s, std::size_t n ) {
+        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+        return construct_array<T>( zeroed( try_push( s, bytes, alignof( T ) ), bytes ), n );
+      }
+    } // namespace helpers
+  } // namespace mem
+} // namespace styx

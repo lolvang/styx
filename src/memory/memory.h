@@ -6,3 +6,4 @@
 #include "os_memory.h"
 
 #include "arena.h"
+#include "typed_arena.h"

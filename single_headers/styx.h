@@ -13727,8 +13727,10 @@ namespace styx {
 namespace styx {
   namespace mem {
     // The state every arena kind has, and all that a push and a reset need: a plain struct held
-    // as a member by each arena class. The shared code is the free functions in `detail` below,
-    // so the arena classes are thin and share no base class.
+    // as a member by each arena class. The shared code is the free functions in
+    // helpers/arena_helpers.inl (namespace helpers, not part of the API), so the arena classes
+    // are thin and share no base class. The struct is visible only because the refs point at
+    // it; use the arena classes' members, not its fields.
     //
     // Everything in an arena has one lifetime: it is pushed during one phase and dies together
     // at the next reset. Nothing frees part of an arena.
@@ -13740,6 +13742,8 @@ namespace styx {
       std::size_t step;     // bytes committed per grow (unused while end == cap)
       std::size_t initial;  // bytes kept committed by reset_and_decommit (growing only)
       std::size_t reserved; // bytes reserved from the OS, for release (0: not the arena's own)
+      std::size_t lead;     // bytes from the reservation's start to data (an alignment above
+                            // the reserve granularity); release frees from data - lead
     };
 
     // A non-owning handle to any arena, for functions that push into memory the caller owns.
@@ -13857,9 +13861,24 @@ namespace styx {
   } // namespace mem
 } // namespace styx
 
+// STYX_MEM_FAIL( msg ) reports an arena that can't give what was asked (a push on a full arena,
+// an OS that refuses memory). By default it prints the message to stderr. Define it before
+// including styx to report another way (a log, a breakpoint); it may return: the arena code
+// aborts right after it, since it has no memory to hand out. A hook that throws or longjmps
+// never comes back, so that works too.
+#ifndef STYX_MEM_FAIL
+#define STYX_MEM_FAIL( msg ) ::styx::mem::helpers::report( msg )
+#endif
+
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+// The arenas' shared code (namespace styx::mem::helpers, not part of the API): the push, grow,
+// reset and release logic over an arena_state, and the OS setup of each kind. The arena classes
+// in arena.h are thin one-line calls into these. Code outside styx::mem calls them at its own
+// risk: they may change without notice.
 
 #if defined( _MSC_VER )
 #define STYX_MEM_NOINLINE __declspec( noinline )
@@ -13867,18 +13886,9 @@ namespace styx {
 #define STYX_MEM_NOINLINE __attribute__( ( noinline ) )
 #endif
 
-// STYX_MEM_FAIL( msg ) reports an arena that can't give what was asked (a push on a full arena,
-// an OS that refuses memory). By default it prints the message to stderr. Define it before
-// including styx to report another way (a log, a breakpoint); it may return: the arena code
-// aborts right after it, since it has no memory to hand out. A hook that throws or longjmps
-// never comes back, so that works too.
-#ifndef STYX_MEM_FAIL
-#define STYX_MEM_FAIL( msg ) ::styx::mem::detail::report( msg )
-#endif
-
 namespace styx {
   namespace mem {
-    namespace detail {
+    namespace helpers {
       inline void report( const char *msg ) {
         std::fputs( msg, stderr );
         std::fputc( '\n', stderr );
@@ -13896,7 +13906,7 @@ namespace styx {
 
       // The state of an arena that owns nothing: a moved-from or released one. end == cap == 0,
       // so every push takes the slow path and finds it full.
-      inline arena_state empty_state() { return arena_state{ nullptr, 0, 0, 0, 0, 0, 0 }; }
+      inline arena_state empty_state() { return arena_state{ nullptr, 0, 0, 0, 0, 0, 0, 0 }; }
 
       // The position the next push aligned to `align` starts at. Aligns the real address, so
       // memory that doesn't start aligned (a buffer_arena's) still gives aligned pushes.
@@ -14022,25 +14032,140 @@ namespace styx {
       // Gives an arena's OS memory back, if it owns any, and leaves the state empty.
       inline void release( arena_state &s ) {
         if( s.reserved != 0 ) {
-          os::release( s.data, s.reserved );
+          os::release( s.data - s.lead, s.reserved );
         }
         s = empty_state();
       }
-    } // namespace detail
 
+      [[noreturn]] inline void fail( const char *msg ) {
+        STYX_MEM_FAIL( msg );
+        abort_quietly();
+      }
+
+      // Reserves address space for `bytes` (a whole number of pages) of data starting at a
+      // multiple of `align`. A reservation starts on the reserve granularity (64 KiB on Windows,
+      // a page elsewhere); a larger alignment reserves `align` more and starts the data inside,
+      // `lead` bytes in. Returns the data, or nullptr if the OS refuses.
+      inline char *reserve_aligned(
+        std::size_t bytes, std::size_t align, std::size_t &reserved, std::size_t &lead
+      ) {
+        const std::size_t granularity = os::info().reserve_granularity;
+        const std::size_t extra       = align > granularity ? align : 0;
+        if( bytes > SIZE_MAX / 2 - extra ) {
+          return nullptr; // no address space is that large
+        }
+        reserved   = bytes + extra;
+        char *base = static_cast<char *>( os::reserve( reserved ) );
+        if( base == nullptr ) {
+          return nullptr;
+        }
+        const std::uintptr_t mask = std::uintptr_t( align - 1 );
+        char                *data =
+          reinterpret_cast<char *>( ( reinterpret_cast<std::uintptr_t>( base ) + mask ) & ~mask );
+        lead = std::size_t( data - base );
+        return data;
+      }
+
+      // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
+      inline arena_state make_buffer( void *memory, std::size_t bytes ) {
+        return arena_state{ static_cast<char *>( memory ), 0, bytes, bytes, 0, 0, 0, 0 };
+      }
+
+      // Rewinds to 0 and gives the committed pages above `initial` back to the OS. `initial` is
+      // a whole number of pages here (it is below end, so below cap), and the committed pages
+      // run to end rounded up to a page.
+      inline void reset_and_decommit( arena_state &s ) {
+        rewind_to( s, 0 );
+        if( s.end > s.initial ) {
+          const std::size_t top = round_up( s.end, os::info().page_size );
+          os::decommit( s.data + s.initial, top - s.initial );
+          s.end = s.initial;
+        }
+      }
+
+      // The state of a fixed arena of `bytes`, its data aligned to `align`: reserved and
+      // committed at once. An OS refusal goes through STYX_MEM_FAIL, then abort.
+      inline arena_state make_fixed( std::size_t bytes, std::size_t align, const char *kind ) {
+        if( bytes == 0 ) {
+          return empty_state();
+        }
+        const std::size_t page     = os::info().page_size;
+        const std::size_t body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
+        std::size_t       reserved = 0, lead = 0;
+        char             *data = reserve_aligned( body, align, reserved, lead );
+        if( data != nullptr && !os::commit( data, body ) ) {
+          os::release( data - lead, reserved );
+          data = nullptr;
+        }
+        if( data == nullptr ) {
+          char msg[160];
+          std::snprintf( msg, sizeof msg, "styx: %s: the OS refused %zu bytes", kind, body );
+          fail( msg );
+        }
+        return arena_state{ data, 0, bytes, bytes, 0, 0, reserved, lead };
+      }
+
+      // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
+      // `initial` committed. Bad sizes or an OS refusal go through STYX_MEM_FAIL, then abort.
+      inline arena_state make_growing(
+        std::size_t initial, std::size_t step, std::size_t cap, std::size_t align, const char *kind
+      ) {
+        char msg[192];
+        if( initial > cap || ( step == 0 && initial < cap ) ) {
+          std::snprintf(
+            msg, sizeof msg,
+            "styx: %s: bad sizes: initial %zu, step %zu, cap %zu (need initial <= cap, and step "
+            "> 0 when initial < cap)",
+            kind, initial, step, cap
+          );
+          fail( msg );
+        }
+        if( cap == 0 ) {
+          return empty_state();
+        }
+        const std::size_t page  = os::info().page_size;
+        const std::size_t body  = cap > SIZE_MAX / 2 ? cap : round_up( cap, page );
+        std::size_t       first = round_up( initial, page );
+        if( first > cap ) {
+          first = cap; // the whole reserve: commit it all, end == cap
+        }
+        std::size_t reserved = 0, lead = 0;
+        char       *data = reserve_aligned( body, align, reserved, lead );
+        if( data != nullptr && first != 0 && !os::commit( data, round_up( first, page ) ) ) {
+          os::release( data - lead, reserved );
+          data = nullptr;
+        }
+        if( data == nullptr ) {
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: the OS refused %zu bytes (%zu reserved)", kind,
+            round_up( first, page ), body
+          );
+          fail( msg );
+        }
+        const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
+        return arena_state{ data, 0, first, cap, grow_by, first, reserved, lead };
+      }
+    } // namespace helpers
+  } // namespace mem
+} // namespace styx
+
+#undef STYX_MEM_NOINLINE
+
+namespace styx {
+  namespace mem {
     // arena_ref
 
     inline void *arena_ref::push_bytes( std::size_t size, std::size_t align ) {
-      return detail::push( *s_, size, align, "arena" );
+      return helpers::push( *s_, size, align, "arena" );
     }
     inline void *arena_ref::try_push_bytes( std::size_t size, std::size_t align ) {
-      return detail::try_push( *s_, size, align );
+      return helpers::try_push( *s_, size, align );
     }
     inline void *arena_ref::push_bytes_zeroed( std::size_t size, std::size_t align ) {
-      return detail::zeroed( detail::push( *s_, size, align, "arena" ), size );
+      return helpers::zeroed( helpers::push( *s_, size, align, "arena" ), size );
     }
     inline void *arena_ref::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
-      return detail::zeroed( detail::try_push( *s_, size, align ), size );
+      return helpers::zeroed( helpers::try_push( *s_, size, align ), size );
     }
     inline std::size_t arena_ref::pos() const { return s_->pos; }
     inline std::size_t arena_ref::capacity() const { return s_->cap; }
@@ -14048,172 +14173,472 @@ namespace styx {
     // buffer_arena
 
     inline buffer_arena::buffer_arena( void *memory, std::size_t bytes )
-    : s_{ static_cast<char *>( memory ), 0, bytes, bytes, 0, 0, 0 } {}
+    : s_( helpers::make_buffer( memory, bytes ) ) {}
     inline buffer_arena::buffer_arena( buffer_arena &&other ) noexcept : s_( other.s_ ) {
-      other.s_ = detail::empty_state();
+      other.s_ = helpers::empty_state();
     }
     inline buffer_arena &buffer_arena::operator=( buffer_arena &&other ) noexcept {
       if( this != &other ) {
         s_       = other.s_;
-        other.s_ = detail::empty_state();
+        other.s_ = helpers::empty_state();
       }
       return *this;
     }
     inline void *buffer_arena::push_bytes( std::size_t size, std::size_t align ) {
-      return detail::push( s_, size, align, "buffer_arena" );
+      return helpers::push( s_, size, align, "buffer_arena" );
     }
     inline void *buffer_arena::try_push_bytes( std::size_t size, std::size_t align ) {
-      return detail::try_push( s_, size, align );
+      return helpers::try_push( s_, size, align );
     }
     inline void *buffer_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
-      return detail::zeroed( detail::push( s_, size, align, "buffer_arena" ), size );
+      return helpers::zeroed( helpers::push( s_, size, align, "buffer_arena" ), size );
     }
     inline void *buffer_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
-      return detail::zeroed( detail::try_push( s_, size, align ), size );
+      return helpers::zeroed( helpers::try_push( s_, size, align ), size );
     }
     inline std::size_t buffer_arena::pos() const { return s_.pos; }
     inline std::size_t buffer_arena::capacity() const { return s_.cap; }
-    inline void        buffer_arena::reset() { detail::rewind_to( s_, 0 ); }
+    inline void        buffer_arena::reset() { helpers::rewind_to( s_, 0 ); }
     inline void        buffer_arena::release() {
-      detail::release( s_ ); // reserved == 0: lets go of the buffer without freeing it
+      helpers::release( s_ ); // reserved == 0: lets go of the buffer without freeing it
     }
     inline buffer_arena::operator arena_ref() { return arena_ref( s_ ); }
 
     // fixed_arena
 
-    inline fixed_arena::fixed_arena( std::size_t bytes ) : s_( detail::empty_state() ) {
-      if( bytes == 0 ) {
-        return;
-      }
-      const std::size_t page     = os::info().page_size;
-      const std::size_t reserved = ( bytes + page - 1 ) / page * page;
-      void             *p        = os::reserve( reserved );
-      if( p != nullptr && !os::commit( p, reserved ) ) {
-        os::release( p, reserved );
-        p = nullptr;
-      }
-      if( p == nullptr ) {
-        char msg[128];
-        std::snprintf( msg, sizeof msg, "styx: fixed_arena: the OS refused %zu bytes", reserved );
-        STYX_MEM_FAIL( msg );
-        detail::abort_quietly();
-      }
-      s_ = arena_state{ static_cast<char *>( p ), 0, bytes, bytes, 0, 0, reserved };
-    }
-    inline fixed_arena::~fixed_arena() { detail::release( s_ ); }
+    inline fixed_arena::fixed_arena( std::size_t bytes )
+    : s_( helpers::make_fixed( bytes, 1, "fixed_arena" ) ) {}
+    inline fixed_arena::~fixed_arena() { helpers::release( s_ ); }
     inline fixed_arena::fixed_arena( fixed_arena &&other ) noexcept : s_( other.s_ ) {
-      other.s_ = detail::empty_state();
+      other.s_ = helpers::empty_state();
     }
     inline fixed_arena &fixed_arena::operator=( fixed_arena &&other ) noexcept {
       if( this != &other ) {
-        detail::release( s_ ); // the old memory's lifetime ends here
+        helpers::release( s_ ); // the old memory's lifetime ends here
         s_       = other.s_;
-        other.s_ = detail::empty_state();
+        other.s_ = helpers::empty_state();
       }
       return *this;
     }
     inline void *fixed_arena::push_bytes( std::size_t size, std::size_t align ) {
-      return detail::push( s_, size, align, "fixed_arena" );
+      return helpers::push( s_, size, align, "fixed_arena" );
     }
     inline void *fixed_arena::try_push_bytes( std::size_t size, std::size_t align ) {
-      return detail::try_push( s_, size, align );
+      return helpers::try_push( s_, size, align );
     }
     inline void *fixed_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
-      return detail::zeroed( detail::push( s_, size, align, "fixed_arena" ), size );
+      return helpers::zeroed( helpers::push( s_, size, align, "fixed_arena" ), size );
     }
     inline void *fixed_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
-      return detail::zeroed( detail::try_push( s_, size, align ), size );
+      return helpers::zeroed( helpers::try_push( s_, size, align ), size );
     }
     inline std::size_t  fixed_arena::pos() const { return s_.pos; }
     inline std::size_t  fixed_arena::capacity() const { return s_.cap; }
-    inline void         fixed_arena::reset() { detail::rewind_to( s_, 0 ); }
-    inline void         fixed_arena::release() { detail::release( s_ ); }
+    inline void         fixed_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline void         fixed_arena::release() { helpers::release( s_ ); }
     inline fixed_arena::operator arena_ref() { return arena_ref( s_ ); }
 
     // growing_arena
 
     inline growing_arena::growing_arena( std::size_t initial, std::size_t step, std::size_t cap )
-    : s_( detail::empty_state() ) {
-      char msg[160];
-      if( initial > cap || ( step == 0 && initial < cap ) ) {
-        std::snprintf(
-          msg, sizeof msg,
-          "styx: growing_arena: bad sizes: initial %zu, step %zu, cap %zu (need initial <= cap, "
-          "and step > 0 when initial < cap)",
-          initial, step, cap
-        );
-        STYX_MEM_FAIL( msg );
-        detail::abort_quietly();
-      }
-      if( cap == 0 ) {
-        return;
-      }
-      const std::size_t page     = os::info().page_size;
-      const std::size_t reserved = detail::round_up( cap, page );
-      std::size_t       first    = detail::round_up( initial, page );
-      if( first > cap ) {
-        first = cap; // the whole reserve: commit it all, end == cap
-      }
-      void *p = os::reserve( reserved );
-      if( p != nullptr && first != 0 && !os::commit( p, detail::round_up( first, page ) ) ) {
-        os::release( p, reserved );
-        p = nullptr;
-      }
-      if( p == nullptr ) {
-        std::snprintf(
-          msg, sizeof msg, "styx: growing_arena: the OS refused %zu bytes (%zu reserved)",
-          detail::round_up( first, page ), reserved
-        );
-        STYX_MEM_FAIL( msg );
-        detail::abort_quietly();
-      }
-      s_ = arena_state{ static_cast<char *>( p ),       0,     first,   cap,
-                        detail::round_up( step, page ), first, reserved };
-    }
-    inline growing_arena::~growing_arena() { detail::release( s_ ); }
+    : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena" ) ) {}
+    inline growing_arena::~growing_arena() { helpers::release( s_ ); }
     inline growing_arena::growing_arena( growing_arena &&other ) noexcept : s_( other.s_ ) {
-      other.s_ = detail::empty_state();
+      other.s_ = helpers::empty_state();
     }
     inline growing_arena &growing_arena::operator=( growing_arena &&other ) noexcept {
       if( this != &other ) {
-        detail::release( s_ ); // the old memory's lifetime ends here
+        helpers::release( s_ ); // the old memory's lifetime ends here
         s_       = other.s_;
-        other.s_ = detail::empty_state();
+        other.s_ = helpers::empty_state();
       }
       return *this;
     }
     inline void *growing_arena::push_bytes( std::size_t size, std::size_t align ) {
-      return detail::push( s_, size, align, "growing_arena" );
+      return helpers::push( s_, size, align, "growing_arena" );
     }
     inline void *growing_arena::try_push_bytes( std::size_t size, std::size_t align ) {
-      return detail::try_push( s_, size, align );
+      return helpers::try_push( s_, size, align );
     }
     inline void *growing_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
-      return detail::zeroed( detail::push( s_, size, align, "growing_arena" ), size );
+      return helpers::zeroed( helpers::push( s_, size, align, "growing_arena" ), size );
     }
     inline void *growing_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
-      return detail::zeroed( detail::try_push( s_, size, align ), size );
+      return helpers::zeroed( helpers::try_push( s_, size, align ), size );
     }
-    inline std::size_t growing_arena::pos() const { return s_.pos; }
-    inline std::size_t growing_arena::capacity() const { return s_.cap; }
-    inline std::size_t growing_arena::committed() const { return s_.end; }
-    inline void        growing_arena::reset() { detail::rewind_to( s_, 0 ); }
-    inline void        growing_arena::reset_and_decommit() {
-      detail::rewind_to( s_, 0 );
-      if( s_.end > s_.initial ) {
-        // initial is a whole number of pages here (it is below end, so below cap), and the
-        // committed pages run to end rounded up to a page.
-        const std::size_t top = detail::round_up( s_.end, os::info().page_size );
-        os::decommit( s_.data + s_.initial, top - s_.initial );
-        s_.end = s_.initial;
-      }
-    }
-    inline void           growing_arena::release() { detail::release( s_ ); }
+    inline std::size_t    growing_arena::pos() const { return s_.pos; }
+    inline std::size_t    growing_arena::capacity() const { return s_.cap; }
+    inline std::size_t    growing_arena::committed() const { return s_.end; }
+    inline void           growing_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline void           growing_arena::reset_and_decommit() { helpers::reset_and_decommit( s_ ); }
+    inline void           growing_arena::release() { helpers::release( s_ ); }
     inline growing_arena::operator arena_ref() { return arena_ref( s_ ); }
   } // namespace mem
 } // namespace styx
 
-#undef STYX_MEM_NOINLINE
+#include <cstddef>
+#include <cstdint>
+#include <new>
+#include <type_traits>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <new>
+
+// The typed arenas' shared code (namespace styx::mem::helpers, not part of the API): element
+// sizes and the typed pushes, which construct T in what the untyped pushes return. The typed
+// classes in typed_arena.h are thin one-line calls into these. Code outside styx::mem calls
+// them at its own risk: they may change without notice.
+
+namespace styx {
+  namespace mem {
+    namespace helpers {
+      // n elements of `size` bytes, or SIZE_MAX (which never fits) if that overflows.
+      inline std::size_t array_bytes( std::size_t n, std::size_t size ) {
+        return n > SIZE_MAX / size ? SIZE_MAX : n * size;
+      }
+
+      // n elements of `size` bytes, for a typed arena's sizes; an overflow goes through
+      // STYX_MEM_FAIL, then abort.
+      inline std::size_t element_bytes( std::size_t n, std::size_t size, const char *kind ) {
+        if( n > SIZE_MAX / size ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: %zu elements of %zu bytes is more than memory can hold",
+            kind, n, size
+          );
+          fail( msg );
+        }
+        return n * size;
+      }
+
+      template <class T> T *construct( void *p ) { return p == nullptr ? nullptr : new( p ) T; }
+      template <class T> T *construct( void *p, const T &value ) {
+        return p == nullptr ? nullptr : new( p ) T( value );
+      }
+      template <class T> T *construct_array( void *p, std::size_t n ) {
+        if( p == nullptr ) {
+          return nullptr;
+        }
+        T *a = static_cast<T *>( p );
+        for( std::size_t i = 0; i < n; ++i ) {
+          new( a + i ) T;
+        }
+        return a;
+      }
+
+      // The typed pushes, over an arena's state; `kind` names the arena in failure messages.
+      template <class T> T *typed_push( arena_state &s, const char *kind ) {
+        return construct<T>( push( s, sizeof( T ), alignof( T ), kind ) );
+      }
+      template <class T> T *typed_push( arena_state &s, const T &value, const char *kind ) {
+        return construct<T>( push( s, sizeof( T ), alignof( T ), kind ), value );
+      }
+      template <class T> T *typed_push_array( arena_state &s, std::size_t n, const char *kind ) {
+        return construct_array<T>(
+          push( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
+        );
+      }
+      template <class T> T *typed_try_push( arena_state &s ) {
+        return construct<T>( try_push( s, sizeof( T ), alignof( T ) ) );
+      }
+      template <class T> T *typed_try_push( arena_state &s, const T &value ) {
+        return construct<T>( try_push( s, sizeof( T ), alignof( T ) ), value );
+      }
+      template <class T> T *typed_try_push_array( arena_state &s, std::size_t n ) {
+        return construct_array<T>( try_push( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), n );
+      }
+      template <class T> T *typed_push_zeroed( arena_state &s, const char *kind ) {
+        return construct<T>( zeroed( push( s, sizeof( T ), alignof( T ), kind ), sizeof( T ) ) );
+      }
+      template <class T>
+      T *typed_push_array_zeroed( arena_state &s, std::size_t n, const char *kind ) {
+        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+        return construct_array<T>( zeroed( push( s, bytes, alignof( T ), kind ), bytes ), n );
+      }
+      template <class T> T *typed_try_push_zeroed( arena_state &s ) {
+        return construct<T>( zeroed( try_push( s, sizeof( T ), alignof( T ) ), sizeof( T ) ) );
+      }
+      template <class T> T *typed_try_push_array_zeroed( arena_state &s, std::size_t n ) {
+        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+        return construct_array<T>( zeroed( try_push( s, bytes, alignof( T ) ), bytes ), n );
+      }
+    } // namespace helpers
+  } // namespace mem
+} // namespace styx
+
+namespace styx {
+  namespace mem {
+    // Typed arenas: an array of one type T that grows at the end and is emptied all at once.
+    // One class template per arena kind, plus typed_arena_ref<T> to pass to subfunctions. They
+    // hold the same arena_state as the untyped arenas and share all their code: each member is
+    // a one-line call to a function in helpers/ (namespace helpers, not part of the API) with
+    // T's size and alignment.
+    //
+    // The data starts at a multiple of alignof( T ) and every push is a whole number of
+    // elements, so element i is at data() + i with no padding, count() is pos / sizeof( T ), and
+    // the elements form one array: data()[0 .. count()).
+    //
+    // Pushes construct the elements with placement new, so the objects formally exist. Nothing
+    // ever runs a destructor: T must be trivially destructible, which every styx type is.
+    //
+    // Sizes and counts are in elements. The pushes are the same in every typed class:
+    //   push()                 one element, default-initialised
+    //   push( value )          one element, copied from value
+    //   push_array( n )        n contiguous elements, default-initialised
+    //   push_zeroed(), push_array_zeroed( n )   the bytes zeroed, then default-initialised
+    // push… never returns null: a full arena is reported through STYX_MEM_FAIL, then abort.
+    // try_push… returns nullptr instead.
+
+    // A non-owning handle to any typed arena of T, for subfunctions that push into an array the
+    // caller owns: push and read, but no reset (the lifetime belongs to the owner, as with
+    // arena_ref). It points at the state inside its arena object, so it must not be kept
+    // across a move of the arena.
+    template <class T> class typed_arena_ref {
+      public:
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      explicit typed_arena_ref( arena_state &s ) : s_( &s ) {}
+
+      T *push() { return helpers::typed_push<T>( *s_, "typed arena" ); }
+      T *push( const T &value ) { return helpers::typed_push<T>( *s_, value, "typed arena" ); }
+      T *push_array( std::size_t n ) {
+        return helpers::typed_push_array<T>( *s_, n, "typed arena" );
+      }
+      T *try_push() { return helpers::typed_try_push<T>( *s_ ); }
+      T *try_push( const T &value ) { return helpers::typed_try_push<T>( *s_, value ); }
+      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( *s_, n ); }
+      T *push_zeroed() { return helpers::typed_push_zeroed<T>( *s_, "typed arena" ); }
+      T *push_array_zeroed( std::size_t n ) {
+        return helpers::typed_push_array_zeroed<T>( *s_, n, "typed arena" );
+      }
+      T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( *s_ ); }
+      T *try_push_array_zeroed( std::size_t n ) {
+        return helpers::typed_try_push_array_zeroed<T>( *s_, n );
+      }
+      std::size_t count() const { return ( *s_ ).pos / sizeof( T ); }
+      std::size_t capacity() const { return ( *s_ ).cap / sizeof( T ); }
+      T          *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
+      const T    *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
+      T          &operator[]( std::size_t i ) { return data()[i]; }
+      const T    &operator[]( std::size_t i ) const { return data()[i]; }
+      T          *begin() { return data(); }
+      T          *end() { return data() + count(); }
+      const T    *begin() const { return data(); }
+      const T    *end() const { return data() + count(); }
+
+      private:
+      arena_state *s_;
+    };
+
+    // An array of T over memory the caller owns: `count` elements at `memory`. It never frees
+    // that memory and never grows.
+    template <class T> class typed_buffer_arena {
+      public:
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      typed_buffer_arena( T *memory, std::size_t count )
+      : s_(
+          helpers::make_buffer(
+            memory, helpers::element_bytes( count, sizeof( T ), "typed_buffer_arena" )
+          )
+        ) {}
+      typed_buffer_arena( const typed_buffer_arena & )            = delete;
+      typed_buffer_arena &operator=( const typed_buffer_arena & ) = delete;
+      typed_buffer_arena( typed_buffer_arena &&other ) noexcept : s_( other.s_ ) {
+        other.s_ = helpers::empty_state();
+      }
+      typed_buffer_arena &operator=( typed_buffer_arena &&other ) noexcept {
+        if( this != &other ) {
+          s_       = other.s_;
+          other.s_ = helpers::empty_state();
+        }
+        return *this;
+      }
+
+      T *push() { return helpers::typed_push<T>( s_, "typed_buffer_arena" ); }
+      T *push( const T &value ) {
+        return helpers::typed_push<T>( s_, value, "typed_buffer_arena" );
+      }
+      T *push_array( std::size_t n ) {
+        return helpers::typed_push_array<T>( s_, n, "typed_buffer_arena" );
+      }
+      T *try_push() { return helpers::typed_try_push<T>( s_ ); }
+      T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
+      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_buffer_arena" ); }
+      T *push_array_zeroed( std::size_t n ) {
+        return helpers::typed_push_array_zeroed<T>( s_, n, "typed_buffer_arena" );
+      }
+      T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
+      T *try_push_array_zeroed( std::size_t n ) {
+        return helpers::typed_try_push_array_zeroed<T>( s_, n );
+      }
+      std::size_t count() const { return s_.pos / sizeof( T ); }
+      std::size_t capacity() const { return s_.cap / sizeof( T ); }
+      T          *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T          &operator[]( std::size_t i ) { return data()[i]; }
+      const T    &operator[]( std::size_t i ) const { return data()[i]; }
+      T          *begin() { return data(); }
+      T          *end() { return data() + count(); }
+      const T    *begin() const { return data(); }
+      const T    *end() const { return data() + count(); }
+      void reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
+      void release() { helpers::release( s_ ); }    // lets go of the buffer; then empty
+           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+
+      private:
+      arena_state s_;
+    };
+
+    // An array of up to `count` T taken from the OS at creation (reserved and committed at
+    // once) and given back by the destructor or release(). It never grows; capacity() is
+    // exactly `count`. If the OS refuses, construction reports through STYX_MEM_FAIL and aborts.
+    template <class T> class typed_fixed_arena {
+      public:
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      explicit typed_fixed_arena( std::size_t count )
+      : s_(
+          helpers::make_fixed(
+            helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
+            "typed_fixed_arena"
+          )
+        ) {}
+      ~typed_fixed_arena() { helpers::release( s_ ); }
+      typed_fixed_arena( const typed_fixed_arena & )            = delete;
+      typed_fixed_arena &operator=( const typed_fixed_arena & ) = delete;
+      typed_fixed_arena( typed_fixed_arena &&other ) noexcept : s_( other.s_ ) {
+        other.s_ = helpers::empty_state();
+      }
+      typed_fixed_arena &operator=( typed_fixed_arena &&other ) noexcept {
+        if( this != &other ) {
+          helpers::release( s_ ); // the old memory's lifetime ends here
+          s_       = other.s_;
+          other.s_ = helpers::empty_state();
+        }
+        return *this;
+      }
+
+      T *push() { return helpers::typed_push<T>( s_, "typed_fixed_arena" ); }
+      T *push( const T &value ) { return helpers::typed_push<T>( s_, value, "typed_fixed_arena" ); }
+      T *push_array( std::size_t n ) {
+        return helpers::typed_push_array<T>( s_, n, "typed_fixed_arena" );
+      }
+      T *try_push() { return helpers::typed_try_push<T>( s_ ); }
+      T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
+      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_fixed_arena" ); }
+      T *push_array_zeroed( std::size_t n ) {
+        return helpers::typed_push_array_zeroed<T>( s_, n, "typed_fixed_arena" );
+      }
+      T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
+      T *try_push_array_zeroed( std::size_t n ) {
+        return helpers::typed_try_push_array_zeroed<T>( s_, n );
+      }
+      std::size_t count() const { return s_.pos / sizeof( T ); }
+      std::size_t capacity() const { return s_.cap / sizeof( T ); }
+      T          *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T          &operator[]( std::size_t i ) { return data()[i]; }
+      const T    &operator[]( std::size_t i ) const { return data()[i]; }
+      T          *begin() { return data(); }
+      T          *end() { return data() + count(); }
+      const T    *begin() const { return data(); }
+      const T    *end() const { return data() + count(); }
+      void reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
+      void release() { helpers::release( s_ ); }    // gives the memory back to the OS; then empty
+           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+
+      private:
+      arena_state s_;
+    };
+
+    // An array of T over `cap` elements of reserved address space, committed as it fills:
+    // `initial` elements at creation, then at least `step` elements at a time. As growing_arena,
+    // with sizes in elements (in bytes they are rounded up to whole pages). The array never
+    // moves, so pointers into it stay valid as it grows.
+    template <class T> class typed_growing_arena {
+      public:
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      typed_growing_arena( std::size_t initial, std::size_t step, std::size_t cap )
+      : s_(
+          helpers::make_growing(
+            helpers::element_bytes( initial, sizeof( T ), "typed_growing_arena" ),
+            helpers::element_bytes( step, sizeof( T ), "typed_growing_arena" ),
+            helpers::element_bytes( cap, sizeof( T ), "typed_growing_arena" ), alignof( T ),
+            "typed_growing_arena"
+          )
+        ) {}
+      ~typed_growing_arena() { helpers::release( s_ ); }
+      typed_growing_arena( const typed_growing_arena & )            = delete;
+      typed_growing_arena &operator=( const typed_growing_arena & ) = delete;
+      typed_growing_arena( typed_growing_arena &&other ) noexcept : s_( other.s_ ) {
+        other.s_ = helpers::empty_state();
+      }
+      typed_growing_arena &operator=( typed_growing_arena &&other ) noexcept {
+        if( this != &other ) {
+          helpers::release( s_ ); // the old memory's lifetime ends here
+          s_       = other.s_;
+          other.s_ = helpers::empty_state();
+        }
+        return *this;
+      }
+
+      T *push() { return helpers::typed_push<T>( s_, "typed_growing_arena" ); }
+      T *push( const T &value ) {
+        return helpers::typed_push<T>( s_, value, "typed_growing_arena" );
+      }
+      T *push_array( std::size_t n ) {
+        return helpers::typed_push_array<T>( s_, n, "typed_growing_arena" );
+      }
+      T *try_push() { return helpers::typed_try_push<T>( s_ ); }
+      T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
+      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_growing_arena" ); }
+      T *push_array_zeroed( std::size_t n ) {
+        return helpers::typed_push_array_zeroed<T>( s_, n, "typed_growing_arena" );
+      }
+      T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
+      T *try_push_array_zeroed( std::size_t n ) {
+        return helpers::typed_try_push_array_zeroed<T>( s_, n );
+      }
+      std::size_t count() const { return s_.pos / sizeof( T ); }
+      std::size_t capacity() const { return s_.cap / sizeof( T ); }
+      T          *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T          &operator[]( std::size_t i ) { return data()[i]; }
+      const T    &operator[]( std::size_t i ) const { return data()[i]; }
+      T          *begin() { return data(); }
+      T          *end() { return data() + count(); }
+      const T    *begin() const { return data(); }
+      const T    *end() const { return data() + count(); }
+      std::size_t committed() const { return s_.end / sizeof( T ); } // fit without a commit
+      void        reset() { helpers::rewind_to( s_, 0 ); } // ends every element's lifetime; O(1)
+      void reset_and_decommit() { helpers::reset_and_decommit( s_ ); } // and pages above initial
+      void release() { helpers::release( s_ ); } // gives the memory back to the OS; then empty
+           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+
+      private:
+      arena_state s_;
+    };
+  } // namespace mem
+} // namespace styx
 
 namespace styx {
   namespace geometric {

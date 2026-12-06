@@ -5,8 +5,10 @@
 namespace styx {
   namespace mem {
     // The state every arena kind has, and all that a push and a reset need: a plain struct held
-    // as a member by each arena class. The shared code is the free functions in `detail` below,
-    // so the arena classes are thin and share no base class.
+    // as a member by each arena class. The shared code is the free functions in
+    // helpers/arena_helpers.inl (namespace helpers, not part of the API), so the arena classes
+    // are thin and share no base class. The struct is visible only because the refs point at
+    // it; use the arena classes' members, not its fields.
     //
     // Everything in an arena has one lifetime: it is pushed during one phase and dies together
     // at the next reset. Nothing frees part of an arena.
@@ -18,6 +20,8 @@ namespace styx {
       std::size_t step;     // bytes committed per grow (unused while end == cap)
       std::size_t initial;  // bytes kept committed by reset_and_decommit (growing only)
       std::size_t reserved; // bytes reserved from the OS, for release (0: not the arena's own)
+      std::size_t lead;     // bytes from the reservation's start to data (an alignment above
+                            // the reserve granularity); release frees from data - lead
     };
 
     // A non-owning handle to any arena, for functions that push into memory the caller owns.
