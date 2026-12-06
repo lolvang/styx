@@ -2,7 +2,6 @@
 #include <cmath>
 #include <cstdint>
 #include <immintrin.h>
-#include <utility>
 #if defined( VECMATH_ALIGN_CHECK )
 #ifndef VECMATH_ALIGN_FAIL
 #define VECMATH_ALIGN_FAIL( msg ) ::styx::helpers::align_fail( msg )
