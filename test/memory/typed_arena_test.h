@@ -3,7 +3,7 @@
 #include <type_traits>
 #include <utility>
 
-#include "arena_test.h" // aligned, fail_message, k_page; page_state through os_memory_test.h
+#include "arena_test.h" // aligned, fail_message, k_page; page_state through os/memory_test.h
 
 namespace styx {
   namespace typed_arena_test {

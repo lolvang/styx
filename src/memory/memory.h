@@ -3,7 +3,7 @@
 // styx::mem: memory for styx's higher-level code. styx never allocates behind the caller's back;
 // code that needs memory takes it from an arena the caller owns.
 
-#include "os_memory.h"
+#include "../os/memory.h"
 
 #include "arena.h"
 #include "typed_arena.h"

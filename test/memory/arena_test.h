@@ -4,7 +4,7 @@
 #include <type_traits>
 #include <utility>
 
-#include "os_memory_test.h" // page_state, for checks that memory went back to the OS
+#include "../os/memory_test.h" // page_state, for checks that memory went back to the OS
 
 namespace styx {
   namespace arena_test {

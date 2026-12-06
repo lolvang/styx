@@ -13593,7 +13593,7 @@ namespace styx {
   namespace mem {
     // The OS page calls the arenas are built on: reserve address space, then commit pages of it
     // as they are needed. This is the only OS-specific code in styx::mem; a new platform gets its
-    // own branch of these five functions in os_memory.inl.
+    // own branch of these five functions in memory.inl.
     //
     // Reserved memory costs address space but no RAM; committed memory can be read and written
     // and reads as zero until it is first written. Addresses passed to commit, decommit and
