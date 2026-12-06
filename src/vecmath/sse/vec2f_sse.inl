@@ -155,7 +155,7 @@ namespace styx {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    return _mm_cvtss_f32( _mm_sqrt_ps( sums ) );                         // sqrt(DCBA)
+    return _mm_cvtss_f32( _mm_sqrt_ss( sums ) );                         // sqrt(AB)
 #endif
   }
 
@@ -184,8 +184,11 @@ namespace styx {
       return vec2f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
     }
 #endif
-    sums = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) ); // __m128(sqrt(DCBA))
-    return vec2f( _mm_div_ps( a.s, sums ) );
+    // sqrt_ss before the broadcast, as in vec4f's norm: clang turns a broadcast of sqrt_ps into a
+    // sqrt of all four lanes after the broadcast, which is slower.
+    __m128 l = _mm_sqrt_ss( sums );                               // sqrt(AB) in lane 0
+    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
+    return vec2f( _mm_div_ps( a.s, b ) );
   }
   inline vec2f clamp( const vec2f &a, const vec2f &min, const vec2f &max ) {
     return vec2f( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );

@@ -164,7 +164,7 @@ namespace styx {
 #if defined( VECMATH_HAS_FMA )
     return _mm_cvtss_f32( _mm_sqrt_ss( fma::dot3_ss( a.s, a.s ) ) );
 #else
-    return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
+    return _mm_cvtss_f32( _mm_sqrt_ss( _mm_set_ss( dot( a, a ) ) ) );
 #endif
   }
   inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
@@ -188,6 +188,8 @@ namespace styx {
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
     return vec3f( _mm_div_ps( a.s, b ) );
 #else
+    // dpps puts the sum in every lane, so no broadcast; here it is faster than the sum above
+    // (simd_paths v2 and avx, clang and MSVC: 1.25 against 1.32 ns).
     return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
 #endif
   }
@@ -198,7 +200,7 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    return _mm_cvtss_f32( _mm_sqrt_ps( sums ) );                         // sqrt(DCBA)
+    return _mm_cvtss_f32( _mm_sqrt_ss( sums ) );                         // sqrt(DCBA)
   }
   inline fp32 len_sqr( const vec3f &a ) {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
@@ -220,8 +222,10 @@ namespace styx {
       return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
     }
 #endif
-    sums = _mm_set_ps1( _mm_cvtss_f32( _mm_sqrt_ps( sums ) ) ); // __m128(sqrt(DCBA))
-    return vec3f( _mm_div_ps( a.s, sums ) );
+    // sqrt_ss before the broadcast, as in vec4f's norm.
+    __m128 l = _mm_sqrt_ss( sums );                               // sqrt(DCBA) in lane 0
+    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
+    return vec3f( _mm_div_ps( a.s, b ) );
   }
 #endif
   inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {

@@ -133,7 +133,12 @@ namespace styx {
 #if defined( VECMATH_HAS_FMA )
     return _mm_cvtss_f32( _mm_sqrt_ss( fma::dot4_ss( a.s, a.s ) ) );
 #else
-    return _mm_cvtss_f32( _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) );
+    // The sum of dot( a, a ); _mm_dp_ps adds in the same order, but its speed varies from loop
+    // to loop (see norm).
+    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
+    return _mm_cvtss_f32( _mm_sqrt_ss( s ) );
 #endif
   }
   inline fp32  len_sqr( const vec4f &a ) { return dot( a, a ); }
@@ -172,7 +177,7 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    return _mm_cvtss_f32( _mm_sqrt_ps( sums ) );                         // sqrt(DCBA)
+    return _mm_cvtss_f32( _mm_sqrt_ss( sums ) );                         // sqrt(DCBA)
   }
   inline fp32 len_sqr( const vec4f &a ) {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
