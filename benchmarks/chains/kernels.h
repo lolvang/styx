@@ -403,17 +403,55 @@ template <class T> inline void k_gram_schmidt( const In<T> &in, int i, Out &o ) 
   st( o, make_m3( r0, r1, cross( r0, r1 ) ) );
 }
 
-// Gravity on one body from four others (n-body, softened).
+// The softened gravity pull between bodies at pj and pk, without the masses:
+// d / ( |d|^2 + 0.01 )^1.5 for d = pk - pj, so it falls off with the square of the distance.
+template <class S, class V3> inline V3 nbody_pull( const V3 &pj, const V3 &pk ) {
+  V3 d   = pk - pj;
+  S  inv = S( 1 ) / sqrt_( dot( d, d ) + S( 0.01 ) );
+  return d * ( inv * inv * inv );
+}
+
+// Three bodies under softened gravity (n-body), one velocity Verlet step: the three pair pulls
+// give the accelerations, the positions move with them, and the pulls at the new positions finish
+// the velocities. The second force evaluation needs the first, so the two form a chain; the pairs
+// within one are independent. (The midpoint method would not chain them: its midpoint positions
+// only need the starting velocities.)
 template <class T> inline void k_nbody( const In<T> &in, int i, Out &o ) {
   KTYPES( T )
-  V3 p = ld( in.v3[0][i] );
-  V3 a = ld( in.v3[5][i] );
-  for( int j = 1; j < 5; ++j ) {
-    V3 d   = ld( in.v3[j][i] ) - p;
-    S  inv = S( 1 ) / sqrt_( dot( d, d ) + S( 0.01 ) );
-    a      = a + d * ( ld( in.s[j - 1][i] ) * ( inv * inv * inv ) );
-  }
-  st( o, a );
+  S  dt = ld( in.dt[i] );
+  S  h  = dt * S( 0.5 );
+  S  m0 = ld( in.s[0][i] );
+  S  m1 = ld( in.s[1][i] );
+  S  m2 = ld( in.s[2][i] );
+  V3 p0 = ld( in.v3[0][i] );
+  V3 p1 = ld( in.v3[1][i] );
+  V3 p2 = ld( in.v3[2][i] );
+  V3 v0 = ld( in.v3[3][i] );
+  V3 v1 = ld( in.v3[4][i] );
+  V3 v2 = ld( in.v3[5][i] );
+
+  // The accelerations at the start, and the velocities half a step on.
+  V3 f01 = nbody_pull<S>( p0, p1 );
+  V3 f02 = nbody_pull<S>( p0, p2 );
+  V3 f12 = nbody_pull<S>( p1, p2 );
+  v0     = v0 + ( f01 * m1 + f02 * m2 ) * h;
+  v1     = v1 + ( f12 * m2 - f01 * m0 ) * h;
+  v2     = v2 - ( f02 * m0 + f12 * m1 ) * h;
+
+  // The new positions, p + v dt + a dt^2 / 2, then the second half of the velocity step with the
+  // accelerations there.
+  p0  = p0 + v0 * dt;
+  p1  = p1 + v1 * dt;
+  p2  = p2 + v2 * dt;
+  f01 = nbody_pull<S>( p0, p1 );
+  f02 = nbody_pull<S>( p0, p2 );
+  f12 = nbody_pull<S>( p1, p2 );
+  st( o, p0 );
+  st( o, p1 );
+  st( o, p2 );
+  st( o, v0 + ( f01 * m1 + f02 * m2 ) * h );
+  st( o, v1 + ( f12 * m2 - f01 * m0 ) * h );
+  st( o, v2 - ( f02 * m0 + f12 * m1 ) * h );
 }
 
 // A damped spring between two particles (cloth, mass-spring systems).
@@ -665,7 +703,7 @@ template <class T> inline void k_sprite_2d_v( const In<T> &in, int i, Out &o ) {
   X( k_world_inertia, "world inertia" )                \
   X( k_world_inertia_q, "world inertia (quat)" )       \
   X( k_gram_schmidt, "re-orthonormalise" )             \
-  X( k_nbody, "n-body, 4 bodies" )                     \
+  X( k_nbody, "n-body, 3 bodies" )                     \
   X( k_spring, "damped spring" )                       \
   X( k_fem_triangle, "FEM triangle" )                  \
   X( k_fem_tet, "FEM tetrahedron" )                    \

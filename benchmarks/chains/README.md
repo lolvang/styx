@@ -59,7 +59,7 @@ the same operations.
 | world inertia | a body's world inverse inertia R I⁻¹ Rᵀ and its angular velocity |
 | world inertia (quat) | the same with the orientation as a quaternion: momentum to the body frame, body inverse inertia, back |
 | re-orthonormalise | Gram-Schmidt on a drifting rotation's rows |
-| n-body, 4 bodies | softened gravity from four bodies (GPU Gems 3, chapter 31) |
+| n-body, 3 bodies | softened gravity between three bodies, one velocity Verlet step (GPU Gems 3, chapter 31) |
 | damped spring | a spring with damping between two particles (mass-spring cloth) |
 | FEM triangle | stable neo-Hookean force on a linear triangle (Smith, de Goes and Kim 2018): deformation gradient, determinant, inverse, stress, nodal forces |
 | FEM tetrahedron | the same in 3D |
