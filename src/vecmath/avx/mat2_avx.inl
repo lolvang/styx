@@ -174,12 +174,14 @@ namespace styx {
     return r;
   }
 #else
+  // The halves swapped, then [ m00 m10 | . . ] and [ . . | m01 m11 ] unpacked and blended, all in
+  // registers.
   inline mat2 transpose( const mat2 &m ) {
-    mat2 r;
-    r._m.s = avx::mat2_from_rows(
-      _mm_unpacklo_pd( m._m.h[0], m._m.h[1] ), // [ m00 m10 ]
-      _mm_unpackhi_pd( m._m.h[0], m._m.h[1] )  // [ m01 m11 ]
-    );
+    __m256d sw = _mm256_permute2f128_pd( m._m.s, m._m.s, 0x01 ); // [ m10 m11 m00 m01 ]
+    __m256d lo = _mm256_unpacklo_pd( m._m.s, sw );               // [ m00 m10 m10 m00 ]
+    __m256d hi = _mm256_unpackhi_pd( sw, m._m.s );               // [ m11 m01 m01 m11 ]
+    mat2    r;
+    r._m.s = _mm256_blend_pd( lo, hi, 0xC ); // [ m00 m10 m01 m11 ]
     return r;
   }
 #endif
