@@ -85,12 +85,25 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
+  namespace avx {
+    // A vec3 from a register whose w lane is already 0: the result of an op that keeps a zero w
+    // (0 + 0, 0 * 0, the cross product's 0 * 0 - 0 * 0, min and max of zeros, a sign flip of
+    // x, y and z only). The register constructor masks w after every op, and MSVC can't see that
+    // the mask changes nothing, so it lands on every chain of vec3 ops (dual quaternion skinning
+    // 17 ns against clang's 11).
+    inline vec3 vec3_no_mask( const __m256d &d ) {
+      vec3 r;
+      r.s = d;
+      return r;
+    }
+  } // namespace avx
+
   inline vec3 operator-( const vec3 &v ) {
-    return vec3( _mm256_xor_pd( v.s, avx::signs_xyz_pd() ) );
+    return avx::vec3_no_mask( _mm256_xor_pd( v.s, avx::signs_xyz_pd() ) );
   }
 
   inline vec3 operator+( const vec3 &a, const vec3 &b ) {
-    return vec3( _mm256_add_pd( a.s, b.s ) );
+    return avx::vec3_no_mask( _mm256_add_pd( a.s, b.s ) );
   }
   inline vec3 operator+( const vec3 &v, const fp64 o ) {
     return vec3( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) ) );
@@ -100,7 +113,7 @@ namespace styx {
   }
 
   inline vec3 operator-( const vec3 &a, const vec3 &b ) {
-    return vec3( _mm256_sub_pd( a.s, b.s ) );
+    return avx::vec3_no_mask( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec3 operator-( const vec3 &v, const fp64 o ) {
     return vec3( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) ) );
@@ -110,7 +123,7 @@ namespace styx {
   }
 
   inline vec3 operator*( const vec3 &a, const vec3 &b ) {
-    return vec3( _mm256_mul_pd( a.s, b.s ) );
+    return avx::vec3_no_mask( _mm256_mul_pd( a.s, b.s ) );
   }
   inline vec3 operator*( const vec3 &v, const fp64 s ) {
     return vec3( _mm256_mul_pd( v.s, _mm256_set1_pd( s ) ) );
@@ -148,7 +161,7 @@ namespace styx {
       _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
 #endif
-    return vec3( _mm256_permute4x64_pd( result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
+    return avx::vec3_no_mask( _mm256_permute4x64_pd( result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
 #else
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
@@ -175,12 +188,18 @@ namespace styx {
     return vec3( _mm256_div_pd( a.s, _mm256_set1_pd( _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) ) ) ) );
   }
   inline vec3 clamp( const vec3 &a, const vec3 &min, const vec3 &max ) {
-    return vec3( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
+    return avx::vec3_no_mask( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
   }
-  inline vec3 emin( const vec3 &a, const vec3 &b ) { return vec3( _mm256_min_pd( a.s, b.s ) ); }
-  inline vec3 emax( const vec3 &a, const vec3 &b ) { return vec3( _mm256_max_pd( a.s, b.s ) ); }
+  inline vec3 emin( const vec3 &a, const vec3 &b ) {
+    return avx::vec3_no_mask( _mm256_min_pd( a.s, b.s ) );
+  }
+  inline vec3 emax( const vec3 &a, const vec3 &b ) {
+    return avx::vec3_no_mask( _mm256_max_pd( a.s, b.s ) );
+  }
   inline vec3 sgn( const vec3 &a ) {
-    return vec3( _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_xyz_pd() ), avx::ones_xyz_pd() ) );
+    return avx::vec3_no_mask(
+      _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_xyz_pd() ), avx::ones_xyz_pd() )
+    );
   }
 
 } // namespace styx

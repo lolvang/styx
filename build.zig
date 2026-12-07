@@ -58,19 +58,30 @@ fn checkRunsHere(b: *std.Build, option: []const u8, cpu: std.Target.Cpu) void {
   }
 }
 
-// The given target with its CPU replaced by the oldest one the level runs on.
+// The given target with its CPU replaced by the oldest one the level runs on. That CPU's
+// instruction set, but not two of its tuning flags, which are wrong on the CPUs that run these
+// levels today: slow_unaligned_mem_32 (x86_64_v2, sandybridge) splits every unaligned 32-byte
+// access in two, and fast_variable_crosslane_shuffle (x86_64_v3, v4) takes vpermps for cheap (Zen 5
+// chains, v3 float FEM tetrahedron 16.6 against 9.6 ns, avx double kernels 5% slower). Clang takes
+// its tuning from the CPU's feature list, so removing them here is how to change it; zig reads
+// -mtune as the CPU.
 fn minCpuTarget(b: *std.Build, base: std.Build.ResolvedTarget, l: Level) std.Build.ResolvedTarget {
+  const x86 = std.Target.x86;
   var q = base.query;
   q.cpu_arch = .x86_64;
   q.cpu_model = switch (l) {
     .scalar, .v1 => .baseline,
-    .v2 => .{ .explicit = &std.Target.x86.cpu.x86_64_v2 },
-    .avx => .{ .explicit = &std.Target.x86.cpu.sandybridge },
-    .v3 => .{ .explicit = &std.Target.x86.cpu.x86_64_v3 },
-    .v4 => .{ .explicit = &std.Target.x86.cpu.x86_64_v4 },
+    .v2 => .{ .explicit = &x86.cpu.x86_64_v2 },
+    .avx => .{ .explicit = &x86.cpu.sandybridge },
+    .v3 => .{ .explicit = &x86.cpu.x86_64_v3 },
+    .v4 => .{ .explicit = &x86.cpu.x86_64_v4 },
   };
   q.cpu_features_add = .empty;
-  q.cpu_features_sub = .empty;
+  q.cpu_features_sub = switch (l) {
+    .scalar, .v1 => .empty,
+    .v2, .avx => x86.featureSet(&.{.slow_unaligned_mem_32}),
+    .v3, .v4 => x86.featureSet(&.{.fast_variable_crosslane_shuffle}),
+  };
   return b.resolveTargetQuery(q);
 }
 

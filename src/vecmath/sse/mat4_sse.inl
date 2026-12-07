@@ -156,8 +156,8 @@ namespace styx {
   inline mat4 operator-( const mat4 &m ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = -m._r[i].a[j];
+      for( uint32 k = 0; k < 2; ++k ) {
+        r._r[i].h[k] = _mm_xor_pd( m._r[i].h[k], _mm_set1_pd( -0.0 ) );
       }
     }
     return r;
@@ -166,8 +166,8 @@ namespace styx {
   inline mat4 operator+( const mat4 &a, const mat4 &b ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
+      for( uint32 k = 0; k < 2; ++k ) {
+        r._r[i].h[k] = _mm_add_pd( a._r[i].h[k], b._r[i].h[k] );
       }
     }
     return r;
@@ -176,8 +176,8 @@ namespace styx {
   inline mat4 operator-( const mat4 &a, const mat4 &b ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
+      for( uint32 k = 0; k < 2; ++k ) {
+        r._r[i].h[k] = _mm_sub_pd( a._r[i].h[k], b._r[i].h[k] );
       }
     }
     return r;
@@ -215,13 +215,15 @@ namespace styx {
     return r;
   }
 
-  // Element by element, as the scalar code: through the 16-value constructor (setr pairs here)
-  // MSVC took 1.82 ns against 1.15 for its scalar build.
+  // Two lanes at a time on the rows' halves. Not through the 16-value constructor (setr pairs:
+  // MSVC 1.82 ns against 1.15 scalar), and not element by element: MSVC wrote that result with
+  // 8-byte stores that the next op read back 16 bytes at a time, a store-forwarding stall in
+  // every kernel (skinning, 4 bones 24 ns against 7). The same holds for +, -, -a and per_elem_mul.
   inline mat4 operator*( const mat4 &m, const fp64 v ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = m._r[i].a[j] * v;
+      for( uint32 k = 0; k < 2; ++k ) {
+        r._r[i].h[k] = _mm_mul_pd( m._r[i].h[k], _mm_set1_pd( v ) );
       }
     }
     return r;
@@ -421,8 +423,8 @@ namespace styx {
   inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
-      for( uint32 j = 0; j < 4; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] * b._r[i].a[j];
+      for( uint32 k = 0; k < 2; ++k ) {
+        r._r[i].h[k] = _mm_mul_pd( a._r[i].h[k], b._r[i].h[k] );
       }
     }
     return r;

@@ -85,12 +85,23 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y );
   }
 
+  namespace avx {
+    // A vec2 from a register whose z and w lanes are already 0, for the ops that keep the padding
+    // at 0 (as avx::vec3_no_mask): the register constructor's mask after every op lands on MSVC's
+    // chains.
+    inline vec2 vec2_no_mask( const __m256d &d ) {
+      vec2 r;
+      r.s = d;
+      return r;
+    }
+  } // namespace avx
+
   inline vec2 operator-( const vec2 &v ) {
-    return vec2( _mm256_xor_pd( v.s, avx::signs_xy_pd() ) );
+    return avx::vec2_no_mask( _mm256_xor_pd( v.s, avx::signs_xy_pd() ) );
   }
 
   inline vec2 operator+( const vec2 &a, const vec2 &b ) {
-    return vec2( _mm256_add_pd( a.s, b.s ) );
+    return avx::vec2_no_mask( _mm256_add_pd( a.s, b.s ) );
   }
   inline vec2 operator+( const vec2 &v, const fp64 s ) {
     return vec2( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) ) );
@@ -100,7 +111,7 @@ namespace styx {
   }
 
   inline vec2 operator-( const vec2 &a, const vec2 &b ) {
-    return vec2( _mm256_sub_pd( a.s, b.s ) );
+    return avx::vec2_no_mask( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec2 operator-( const vec2 &v, const fp64 s ) {
     return vec2( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) ) );
@@ -110,7 +121,7 @@ namespace styx {
   }
 
   inline vec2 operator*( const vec2 &a, const vec2 &b ) {
-    return vec2( _mm256_mul_pd( a.s, b.s ) );
+    return avx::vec2_no_mask( _mm256_mul_pd( a.s, b.s ) );
   }
   inline vec2 operator*( const vec2 &v, const fp64 s ) {
     return vec2( _mm256_mul_pd( v.s, _mm256_set1_pd( s ) ) );
@@ -151,31 +162,37 @@ namespace styx {
     return vec2( _mm256_div_pd( a.s, _mm256_set1_pd( _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) ) ) ) );
   }
   inline vec2 clamp( const vec2 &a, const vec2 &min, const vec2 &max ) {
-    return vec2( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
+    return avx::vec2_no_mask( _mm256_min_pd( _mm256_max_pd( min.s, a.s ), max.s ) );
   }
-  inline vec2 emin( const vec2 &a, const vec2 &b ) { return vec2( _mm256_min_pd( a.s, b.s ) ); }
-  inline vec2 emax( const vec2 &a, const vec2 &b ) { return vec2( _mm256_max_pd( a.s, b.s ) ); }
+  inline vec2 emin( const vec2 &a, const vec2 &b ) {
+    return avx::vec2_no_mask( _mm256_min_pd( a.s, b.s ) );
+  }
+  inline vec2 emax( const vec2 &a, const vec2 &b ) {
+    return avx::vec2_no_mask( _mm256_max_pd( a.s, b.s ) );
+  }
 #if defined( VECMATH_HAS_AVX2 )
   inline vec2 rot_90( const vec2 &a ) {
     __m256d shuf = _mm256_permute4x64_pd( a.s, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // 0   0   x   y
-    return vec2( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, 1.0, -1.0 ), shuf ) );
+    return avx::vec2_no_mask( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, 1.0, -1.0 ), shuf ) );
   }
   inline vec2 rot_n90( const vec2 &a ) {
     __m256d shuf = _mm256_permute4x64_pd( a.s, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // 0   0   x   y
-    return vec2( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, -1.0, 1.0 ), shuf ) );
+    return avx::vec2_no_mask( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, -1.0, 1.0 ), shuf ) );
   }
 #else
   inline vec2 rot_90( const vec2 &a ) {
     __m256d shuf = _mm256_permute_pd( a.s, 0b0001 ); // 0   0   x   y
-    return vec2( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, 1.0, -1.0 ), shuf ) );
+    return avx::vec2_no_mask( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, 1.0, -1.0 ), shuf ) );
   }
   inline vec2 rot_n90( const vec2 &a ) {
     __m256d shuf = _mm256_permute_pd( a.s, 0b0001 ); // 0   0   x   y
-    return vec2( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, -1.0, 1.0 ), shuf ) );
+    return avx::vec2_no_mask( _mm256_mul_pd( _mm256_set_pd( 0.0, 0.0, -1.0, 1.0 ), shuf ) );
   }
 #endif
   inline vec2 sgn( const vec2 &a ) {
-    return vec2( _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_xy_pd() ), avx::ones_xy_pd() ) );
+    return avx::vec2_no_mask(
+      _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_xy_pd() ), avx::ones_xy_pd() )
+    );
   }
 
 } // namespace styx

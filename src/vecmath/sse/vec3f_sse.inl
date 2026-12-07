@@ -75,12 +75,22 @@ namespace styx {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
+  namespace sse {
+    // A vec3f from a register whose w lane is already 0, for the ops that keep the padding at 0 (as
+    // avx::vec3_no_mask): the register constructor's mask after every op lands on MSVC's chains.
+    inline vec3f vec3f_no_mask( const __m128 &d ) {
+      vec3f r;
+      r.s = d;
+      return r;
+    }
+  } // namespace sse
+
   inline vec3f operator-( const vec3f &v ) {
-    return vec3f( _mm_xor_ps( v.s, helpers::signs_xyz_ps() ) ); // w stays +0
+    return sse::vec3f_no_mask( _mm_xor_ps( v.s, helpers::signs_xyz_ps() ) ); // w stays +0
   }
 
   inline vec3f operator+( const vec3f &a, const vec3f &b ) {
-    return vec3f( _mm_add_ps( a.s, b.s ) );
+    return sse::vec3f_no_mask( _mm_add_ps( a.s, b.s ) );
   }
   inline vec3f operator+( const vec3f &v, const fp32 o ) {
     return vec3f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) ) );
@@ -90,7 +100,7 @@ namespace styx {
   }
 
   inline vec3f operator-( const vec3f &a, const vec3f &b ) {
-    return vec3f( _mm_sub_ps( a.s, b.s ) );
+    return sse::vec3f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec3f operator-( const vec3f &v, const fp32 o ) {
     return vec3f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) ) );
@@ -100,7 +110,7 @@ namespace styx {
   }
 
   inline vec3f operator*( const vec3f &a, const vec3f &b ) {
-    return vec3f( _mm_mul_ps( a.s, b.s ) );
+    return sse::vec3f_no_mask( _mm_mul_ps( a.s, b.s ) );
   }
   inline vec3f operator*( const vec3f &v, const fp32 o ) {
     return vec3f( _mm_mul_ps( v.s, _mm_set_ps1( o ) ) );
@@ -144,7 +154,7 @@ namespace styx {
       _mm_mul_ps( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
       _mm_mul_ps( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
-    return vec3f( _mm_shuffle_ps( result, result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
+    return sse::vec3f_no_mask( _mm_shuffle_ps( result, result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
 
 #if defined( VECMATH_HAS_SSE4 )
@@ -209,12 +219,18 @@ namespace styx {
   }
 #endif
   inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {
-    return vec3f( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
+    return sse::vec3f_no_mask( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
   }
-  inline vec3f emin( const vec3f &a, const vec3f &b ) { return vec3f( _mm_min_ps( a.s, b.s ) ); }
-  inline vec3f emax( const vec3f &a, const vec3f &b ) { return vec3f( _mm_max_ps( a.s, b.s ) ); }
+  inline vec3f emin( const vec3f &a, const vec3f &b ) {
+    return sse::vec3f_no_mask( _mm_min_ps( a.s, b.s ) );
+  }
+  inline vec3f emax( const vec3f &a, const vec3f &b ) {
+    return sse::vec3f_no_mask( _mm_max_ps( a.s, b.s ) );
+  }
   inline vec3f sgn( const vec3f &a ) {
-    return vec3f( _mm_or_ps( _mm_and_ps( a.s, helpers::signs_xyz_ps() ), helpers::ones_xyz_ps() ) );
+    return sse::vec3f_no_mask(
+      _mm_or_ps( _mm_and_ps( a.s, helpers::signs_xyz_ps() ), helpers::ones_xyz_ps() )
+    );
   }
 
 } // namespace styx
