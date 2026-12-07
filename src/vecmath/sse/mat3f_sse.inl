@@ -105,8 +105,8 @@ namespace styx {
 
   inline vec3f mat3f::operator()( uint32 n ) const { return *( (const vec3f *)&_r[n] ); }
 
-  inline fp32 &mat3f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
-  inline fp32  mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
+  inline void mat3f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
+  inline fp32 mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3f mat3f::identity() {
     mat3f r;

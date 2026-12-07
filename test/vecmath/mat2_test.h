@@ -19,7 +19,7 @@ namespace styx {
       mat2 m4( 77 );
       CHECK( m4( 0 ) == vec2( 77, 77 ) );
       CHECK( m4( 1 ) == vec2( 77, 77 ) );
-      m4( 0, 1 ) = 13.3;
+      m4.set( 0, 1, 13.3 );
       CHECK( m4( 0, 1 ) == 13.3 );
       const mat2 &c = m0; // const access: row and element
       CHECK( c( 1 ) == m0( 1 ) );
@@ -154,8 +154,8 @@ namespace styx {
       mat2 A( 1, 2,
               3, 4 );
       // clang-format on
-      mat2 B    = A;
-      B( 1, 1 ) = 5;
+      mat2 B = A;
+      B.set( 1, 1, 5 );
       CHECK( A != B ); // one element differs
       CHECK( A != transpose( A ) );
       CHECK_FALSE( A != A );
@@ -215,7 +215,7 @@ namespace styx {
       for( uint32 r = 0; r < 2; ++r ) {
         for( uint32 c = 0; c < 2; ++c ) {
           mat2 a( 1 );
-          a( r, c ) = std::nan( "" );
+          a.set( r, c, std::nan( "" ) );
           CHECK_FALSE( a == a );
           CHECK( a != a );
         }

@@ -37,7 +37,7 @@ namespace styx {
       CHECK( m4( 1 ) == vec4( 77, 77, 77, 77 ) );
       CHECK( m4( 2 ) == vec4( 77, 77, 77, 77 ) );
       CHECK( m4( 3 ) == vec4( 77, 77, 77, 77 ) );
-      m4( 2, 3 ) = 13.3;
+      m4.set( 2, 3, 13.3 );
       CHECK( m4( 2, 3 ) == 13.3 );
       const mat4 &c = m0; // const access: row and element
       CHECK( c( 1 ) == m0( 1 ) );
@@ -131,7 +131,7 @@ namespace styx {
       mat4 AT;
       for( int i = 0; i < 4; ++i ) {
         for( int j = 0; j < 4; ++j ) {
-          AT( i, j ) = A( j, i );
+          AT.set( i, j, A( j, i ) );
         }
       }
       CHECK( transpose( A ) == AT );
@@ -211,7 +211,7 @@ namespace styx {
       for( uint32 r = 0; r < 4; ++r ) {
         for( uint32 c = 0; c < 4; ++c ) {
           mat4 a( 1 );
-          a( r, c ) = std::nan( "" );
+          a.set( r, c, std::nan( "" ) );
           CHECK_FALSE( a == a );
           CHECK( a != a );
         }

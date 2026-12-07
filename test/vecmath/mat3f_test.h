@@ -26,7 +26,7 @@ namespace styx {
       CHECK( m4( 0 ) == vec3f( 77, 77, 77 ) );
       CHECK( m4( 1 ) == vec3f( 77, 77, 77 ) );
       CHECK( m4( 2 ) == vec3f( 77, 77, 77 ) );
-      m4( 2, 1 ) = 13.3f;
+      m4.set( 2, 1, 13.3f );
       CHECK( m4( 2, 1 ) == 13.3f );
       const mat3f &c = m0; // const access: row and element
       CHECK( c( 1 ) == m0( 1 ) );

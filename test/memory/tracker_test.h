@@ -60,8 +60,9 @@ namespace styx {
       b.push_bytes( 10, 1 );
       f.push_bytes( 100, 1 );
       g.push_bytes( 3 * k_page, 1 ); // grows to 3 pages
-      const memory_report &r = t.update();
-      CHECK( &r == &t.report() );
+      const memory_report r = t.update();
+      CHECK( t.report().in_use == r.in_use ); // report() keeps what update() returned
+      CHECK( t.report().reserved == r.reserved );
       CHECK( r.arenas == 3 );
       CHECK( visited( t ) == 3 );
       CHECK( r.in_use == 10 + 100 + 3 * k_page );

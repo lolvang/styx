@@ -113,8 +113,8 @@ namespace styx {
 
   inline vec4 mat4::operator()( uint32 n ) const { return *( (const vec4 *)&_r[n] ); }
 
-  inline fp64 &mat4::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
-  inline fp64  mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
+  inline void mat4::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
+  inline fp64 mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   // clang-format off
   inline mat4 mat4::identity() {

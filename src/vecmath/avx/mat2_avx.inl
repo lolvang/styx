@@ -85,8 +85,8 @@ namespace styx {
 
   inline vec2 mat2::operator()( uint32 n ) const { return *( (const vec2 *)&_r[n] ); }
 
-  inline fp64 &mat2::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
-  inline fp64  mat2::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
+  inline void mat2::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
+  inline fp64 mat2::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2 mat2::identity() {
     mat2 r;

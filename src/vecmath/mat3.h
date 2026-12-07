@@ -30,9 +30,9 @@ namespace styx {
     mat3 &operator*=( fp64 o );
     mat3 &operator/=( fp64 o );
 
-    vec3  operator()( uint32 n ) const; // row n, by value
-    fp64 &operator()( uint32 row, uint32 col );
-    fp64  operator()( uint32 row, uint32 col ) const;
+    vec3 operator()( uint32 n ) const;               // row n, by value
+    void set( uint32 row, uint32 col, fp64 v );      // element ( row, col ) = v
+    fp64 operator()( uint32 row, uint32 col ) const; // element, by value
 
     static mat3 identity();
   };

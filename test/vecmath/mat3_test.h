@@ -26,7 +26,7 @@ namespace styx {
       CHECK( m4( 0 ) == vec3( 77, 77, 77 ) );
       CHECK( m4( 1 ) == vec3( 77, 77, 77 ) );
       CHECK( m4( 2 ) == vec3( 77, 77, 77 ) );
-      m4( 2, 1 ) = 13.3;
+      m4.set( 2, 1, 13.3 );
       CHECK( m4( 2, 1 ) == 13.3 );
       const mat3 &c = m0; // const access: row and element
       CHECK( c( 1 ) == m0( 1 ) );
@@ -152,7 +152,7 @@ namespace styx {
       for( uint32 r = 0; r < 3; ++r ) {
         for( uint32 c = 0; c < 3; ++c ) {
           mat3 a( 1 );
-          a( r, c ) = std::nan( "" );
+          a.set( r, c, std::nan( "" ) );
           CHECK_FALSE( a == a );
           CHECK( a != a );
         }

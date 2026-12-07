@@ -19,7 +19,7 @@ namespace styx {
       mat2f m4( 77 );
       CHECK( m4( 0 ) == vec2f( 77, 77 ) );
       CHECK( m4( 1 ) == vec2f( 77, 77 ) );
-      m4( 0, 1 ) = 13.3f;
+      m4.set( 0, 1, 13.3f );
       CHECK( m4( 0, 1 ) == 13.3f );
       const mat2f &c = m0; // const access: row and element
       CHECK( c( 1 ) == m0( 1 ) );
@@ -154,8 +154,8 @@ namespace styx {
       mat2f A( 1, 2,
                3, 4 );
       // clang-format on
-      mat2f B   = A;
-      B( 1, 1 ) = 5;
+      mat2f B = A;
+      B.set( 1, 1, 5 );
       CHECK( A != B ); // one element differs
       CHECK( A != transpose( A ) );
       CHECK_FALSE( A != A );

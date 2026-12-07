@@ -37,7 +37,7 @@ namespace styx {
       CHECK( m4( 1 ) == vec4f( 77, 77, 77, 77 ) );
       CHECK( m4( 2 ) == vec4f( 77, 77, 77, 77 ) );
       CHECK( m4( 3 ) == vec4f( 77, 77, 77, 77 ) );
-      m4( 2, 3 ) = 13.3f;
+      m4.set( 2, 3, 13.3f );
       CHECK( m4( 2, 3 ) == 13.3f );
       const mat4f &c = m0; // const access: row and element
       CHECK( c( 1 ) == m0( 1 ) );
@@ -131,7 +131,7 @@ namespace styx {
       mat4f AT;
       for( int i = 0; i < 4; ++i ) {
         for( int j = 0; j < 4; ++j ) {
-          AT( i, j ) = A( j, i );
+          AT.set( i, j, A( j, i ) );
         }
       }
       CHECK( transpose( A ) == AT );

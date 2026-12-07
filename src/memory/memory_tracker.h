@@ -61,9 +61,9 @@ namespace styx {
       memory_tracker &operator=( memory_tracker &&other ) noexcept;
 
       // Reads every tracked arena, updates the report and returns it.
-      const memory_report &update();
+      memory_report update();
       // The report of the last update() (all zeros before the first).
-      const memory_report &report() const { return last_; }
+      memory_report report() const { return last_; }
       // Calls f( const arena_stats & ) for each tracked arena, read now.
       template <class F> void for_each( F f ) const;
 

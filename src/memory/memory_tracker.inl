@@ -24,7 +24,7 @@ namespace styx {
       return *this;
     }
 
-    inline const memory_report &memory_tracker::update() {
+    inline memory_report memory_tracker::update() {
       memory_report r = last_;
       r.arenas        = 0;
       r.in_use        = 0;

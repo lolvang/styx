@@ -28,7 +28,7 @@ All types live in namespace `styx`.
   `len`, `len_sqr`, `norm`, `close`, `clamp`, `emin`, `emax`, `sgn`. The float `norm` has an
   opt-in fast mode; see [Fast norm](#fast-norm).
 - **Matrices:** `identity`, element access `m( row, col )` and row access `m( row )`
-  (read-only, returns a copy of the row),
+  (both read-only, returning a copy), `m.set( row, col, v )` to change one element,
   element-wise `+` / `-`, multiplication and division by a scalar, the matrix product,
   matrix × column vector and row vector × matrix, `==` / `!=`, `close`, `transpose`,
   `determinant`, `inverse`, `per_elem_mul`.
@@ -267,7 +267,7 @@ styx::mem::memory_tracker render;
 styx::mem::growing_arena  meshes( 1 << 20, 1 << 20, 1 << 30, &render );
 styx::mem::typed_fixed_arena<particle> particles( 10000, &render );
 // ...
-const styx::mem::memory_report &r = render.update();
+const styx::mem::memory_report r = render.update();
 // r.arenas, r.in_use, r.committed, r.reserved, each with its peak over updates
 ```
 

@@ -90,8 +90,8 @@ namespace styx {
 
   inline vec4f mat4f::operator()( uint32 n ) const { return *( (const vec4f *)&_r[n] ); }
 
-  inline fp32 &mat4f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
-  inline fp32  mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
+  inline void mat4f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
+  inline fp32 mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat4f mat4f::identity() {
     // clang-format off
