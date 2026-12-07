@@ -72,7 +72,7 @@ namespace styx {
   inline __m128    vec2::to128() const { return _mm_cvtpd_ps( h[0] ); }
   inline vec_union vec2::to256d() const { return *this; }
 
-  inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec2::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec2 &a, const vec2 &b ) {
     return _mm_movemask_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ) ) == 0;

@@ -41,6 +41,9 @@ namespace styx {
       CHECK( m4( 0 ) == vec4f( 1, 2, 3, 4 ) );
       m4( 2, 3 ) = 13.3f;
       CHECK( m4( 2, 3 ) == 13.3f );
+      const mat4f &c = m0; // const access: row and element
+      CHECK( c( 1 ) == m0( 1 ) );
+      CHECK( c( 1, 0 ) == m0( 1, 0 ) );
     }
 
     TEST_CASE( "mat4f_operators" ) {

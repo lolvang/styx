@@ -110,7 +110,7 @@ namespace styx {
   }
   inline vec_union vec4::to256d() const { return *this; }
 
-  inline fp64 vec4::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec4::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4 &a, const vec4 &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;

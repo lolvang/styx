@@ -23,6 +23,9 @@ namespace styx {
       CHECK( m4( 0 ) == vec2( 1, 2 ) );
       m4( 0, 1 ) = 13.3;
       CHECK( m4( 0, 1 ) == 13.3 );
+      const mat2 &c = m0; // const access: row and element
+      CHECK( c( 1 ) == m0( 1 ) );
+      CHECK( c( 1, 0 ) == m0( 1, 0 ) );
     }
 
     TEST_CASE( "mat2_operators" ) {

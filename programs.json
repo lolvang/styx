@@ -88,20 +88,20 @@
       "type": "string",
       "values": "native or a CPU name as for -Dcpu",
       "default": "each level's oldest CPU",
-      "help": "bench-simd-paths and bench-mixed: CPU for every SIMD level's build; a CPU this machine can't run is an error"
+      "help": "bench-simd-paths, bench-mixed and bench-chains: CPU for every SIMD level's build; a CPU this machine can't run is an error"
     },
     {
       "name": "bench-scalar-cpu",
       "type": "string",
       "values": "native or a CPU name as for -Dcpu",
       "default": "the CPU of the level it is compared with",
-      "help": "bench-simd-paths and bench-mixed: CPU for the scalar builds; a CPU this machine can't run is an error"
+      "help": "bench-simd-paths, bench-mixed and bench-chains: CPU for the scalar builds; a CPU this machine can't run is an error"
     },
     {
       "name": "bench-asm",
       "type": "bool",
       "default": "false",
-      "help": "bench-mixed: also write each program's asm listing, gzipped, with source lines, to build/msvc/bench-mixed/<program>.asm.gz (build.py only; zig build accepts it and writes none; about 6 s more per program)"
+      "help": "bench-mixed and bench-chains: also write each program's asm listing, gzipped, with source lines, to build/msvc/<step>/<program>.asm.gz (build.py only; zig build accepts it and writes none; about 6 s more per program)"
     }
   ],
   "steps": [
@@ -133,7 +133,7 @@
       "step": "bench",
       "group": "benchmarks",
       "description": "Run every benchmark in benchmarks/",
-      "builds": "bench-simd-paths, then bench-mixed"
+      "builds": "bench-simd-paths, then bench-mixed, then bench-chains"
     },
     {
       "step": "bench-simd-paths",
@@ -145,6 +145,12 @@
       "step": "bench-mixed",
       "group": "benchmarks",
       "description": "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs",
+      "builds": "as bench-simd-paths"
+    },
+    {
+      "step": "bench-chains",
+      "group": "benchmarks",
+      "description": "Benchmark real kernels (graphics, animation, physics, geometry, filtering) per SIMD level against scalar code, with models from each operation alone and fitted per-operation costs",
       "builds": "as bench-simd-paths"
     }
   ],

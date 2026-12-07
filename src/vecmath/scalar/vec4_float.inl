@@ -105,7 +105,7 @@ namespace styx {
   inline __m128    vec4f::to128() const { return s; }
   inline vec_union vec4f::to256d() const { return helpers::make_vec_union( x, y, z, w ); }
 
-  inline fp32 vec4f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4f &a, const vec4f &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;

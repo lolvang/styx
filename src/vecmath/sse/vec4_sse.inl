@@ -85,7 +85,7 @@ namespace styx {
   }
   inline vec_union vec4::to256d() const { return *this; }
 
-  inline fp64 vec4::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec4::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4 &a, const vec4 &b ) {
     __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_pd( a.h[1], b.h[1] ) );

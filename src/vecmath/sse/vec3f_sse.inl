@@ -64,7 +64,7 @@ namespace styx {
   inline __m128    vec3f::to128() const { return s; }
   inline vec_union vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 vec3f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec3f &a, const vec3f &b ) {
     __m128 t = _mm_cmpeq_ps( a.s, b.s );

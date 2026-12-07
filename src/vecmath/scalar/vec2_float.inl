@@ -96,7 +96,7 @@ namespace styx {
   inline __m128    vec2f::to128() const { return s; }
   inline vec_union vec2f::to256d() const { return helpers::make_vec_union( x, y, 0, 0 ); }
 
-  inline fp32 vec2f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec2f &a, const vec2f &b ) { return a.x == b.x && a.y == b.y; }
 

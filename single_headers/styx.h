@@ -840,8 +840,10 @@ namespace styx {
     mat2 &operator*=( fp64 o );
     mat2 &operator/=( fp64 o );
 
-    vec2 &operator()( uint32 n ); // row as vec3
-    fp64 &operator()( uint32 row, uint32 col );
+    vec2       &operator()( uint32 n ); // row n
+    const vec2 &operator()( uint32 n ) const;
+    fp64       &operator()( uint32 row, uint32 col );
+    fp64        operator()( uint32 row, uint32 col ) const;
 
     static mat2 identity();
   };
@@ -891,8 +893,10 @@ namespace styx {
     mat2f &operator*=( fp32 o );
     mat2f &operator/=( fp32 o );
 
-    vec2f &operator()( uint32 n ); // row as vec
-    fp32  &operator()( uint32 row, uint32 col );
+    vec2f       &operator()( uint32 n ); // row n
+    const vec2f &operator()( uint32 n ) const;
+    fp32        &operator()( uint32 row, uint32 col );
+    fp32         operator()( uint32 row, uint32 col ) const;
 
     static mat2f identity();
   };
@@ -947,8 +951,10 @@ namespace styx {
     mat3 &operator*=( fp64 o );
     mat3 &operator/=( fp64 o );
 
-    vec3 &operator()( uint32 n ); // row as vec3
-    fp64 &operator()( uint32 row, uint32 col );
+    vec3       &operator()( uint32 n ); // row n
+    const vec3 &operator()( uint32 n ) const;
+    fp64       &operator()( uint32 row, uint32 col );
+    fp64        operator()( uint32 row, uint32 col ) const;
 
     static mat3 identity();
   };
@@ -1006,8 +1012,10 @@ namespace styx {
     mat3f &operator*=( fp32 o );
     mat3f &operator/=( fp32 o );
 
-    vec3f &operator()( uint32 n ); // row as vec3
-    fp32  &operator()( uint32 row, uint32 col );
+    vec3f       &operator()( uint32 n ); // row n
+    const vec3f &operator()( uint32 n ) const;
+    fp32        &operator()( uint32 row, uint32 col );
+    fp32         operator()( uint32 row, uint32 col ) const;
 
     static mat3f identity();
   };
@@ -1066,8 +1074,10 @@ namespace styx {
     mat4 &operator*=( fp64 o );
     mat4 &operator/=( fp64 o );
 
-    vec4 &operator()( uint32 n ); // row as vec4
-    fp64 &operator()( uint32 row, uint32 col );
+    vec4       &operator()( uint32 n ); // row n
+    const vec4 &operator()( uint32 n ) const;
+    fp64       &operator()( uint32 row, uint32 col );
+    fp64        operator()( uint32 row, uint32 col ) const;
 
     static mat4 identity();
   };
@@ -1127,8 +1137,10 @@ namespace styx {
     mat4f &operator*=( fp32 o );
     mat4f &operator/=( fp32 o );
 
-    vec4f &operator()( uint32 n ); // row as vec4
-    fp32  &operator()( uint32 row, uint32 col );
+    vec4f       &operator()( uint32 n ); // row n
+    const vec4f &operator()( uint32 n ) const;
+    fp32        &operator()( uint32 row, uint32 col );
+    fp32         operator()( uint32 row, uint32 col ) const;
 
     static mat4f identity();
   };
@@ -1187,7 +1199,7 @@ namespace styx {
     __m128    to128() const;
     vec_union to256d() const;
 
-    fp64 operator()( uint32 n );
+    fp64 operator()( uint32 n ) const;
 
     // generator functions
     static quat identity();
@@ -1253,7 +1265,7 @@ namespace styx {
     __m128    to128() const;
     vec_union to256d() const;
 
-    fp32 operator()( uint32 n );
+    fp32 operator()( uint32 n ) const;
 
     // generator functions
     static quatf identity();
@@ -1324,7 +1336,7 @@ namespace styx {
     __m128    to128() const;
     vec_union to256d() const;
 
-    fp64 operator()( uint32 n );
+    fp64 operator()( uint32 n ) const;
   };
 
   // Comparison operators
@@ -1387,7 +1399,7 @@ namespace styx {
     __m128    to128() const;
     vec_union to256d() const;
 
-    fp32 operator()( uint32 n );
+    fp32 operator()( uint32 n ) const;
   };
 
   // Comparison operators
@@ -1456,7 +1468,7 @@ namespace styx {
     __m128    to128() const;
     vec_union to256d() const;
 
-    fp64 operator()( uint32 n );
+    fp64 operator()( uint32 n ) const;
   };
 
   // Comparison operators
@@ -1518,7 +1530,7 @@ namespace styx {
     __m128    to128() const;
     vec_union to256d() const;
 
-    fp32 operator()( uint32 n );
+    fp32 operator()( uint32 n ) const;
   };
 
   // Comparison operators
@@ -1586,7 +1598,7 @@ namespace styx {
     __m128    to128() const;
     vec_union to256d() const;
 
-    fp64 operator()( uint32 n );
+    fp64 operator()( uint32 n ) const;
   };
 
   // Comparison operators
@@ -1647,7 +1659,7 @@ namespace styx {
     __m128    to128() const;
     vec_union to256d() const;
 
-    fp32 operator()( uint32 n );
+    fp32 operator()( uint32 n ) const;
   };
 
   // Comparison operators
@@ -1852,9 +1864,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec2f &mat2f::operator()( uint32 n ) { return *( (vec2f *)&_r[n] ); }
+  inline vec2f       &mat2f::operator()( uint32 n ) { return *( (vec2f *)&_r[n] ); }
+  inline const vec2f &mat2f::operator()( uint32 n ) const { return *( (const vec2f *)&_r[n] ); }
 
   inline fp32 &mat2f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat2f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2f mat2f::identity() {
     return avx::m2f_result( _mm256_setr_ps( 1, 0, 0, 0, 0, 1, 0, 0 ) );
@@ -2344,9 +2358,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec3f &mat3f::operator()( uint32 n ) { return *( (vec3f *)&_r[n] ); }
+  inline vec3f       &mat3f::operator()( uint32 n ) { return *( (vec3f *)&_r[n] ); }
+  inline const vec3f &mat3f::operator()( uint32 n ) const { return *( (const vec3f *)&_r[n] ); }
 
   inline fp32 &mat3f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3f mat3f::identity() {
     return avx::m3f_result( _mm256_setr_ps( 1, 0, 0, 0, 0, 1, 0, 0 ), _mm_setr_ps( 0, 0, 1, 0 ) );
@@ -2943,9 +2959,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec4f &mat4f::operator()( uint32 n ) { return *( (vec4f *)&_r[n] ); }
+  inline vec4f       &mat4f::operator()( uint32 n ) { return *( (vec4f *)&_r[n] ); }
+  inline const vec4f &mat4f::operator()( uint32 n ) const { return *( (const vec4f *)&_r[n] ); }
 
   inline fp32 &mat4f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat4f mat4f::identity() {
     // clang-format off
@@ -3542,7 +3560,7 @@ namespace styx {
   inline __m128    quatf::to128() const { return s; }
   inline vec_union quatf::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 quatf::operator()( uint32 n ) { return a[n]; }
+  inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
 
   inline quatf quatf::identity() { return quatf( 0, 0, 0, 1 ); }
   inline quatf quatf::rotation( const vec3f &unit_axel, fp32 radians ) {
@@ -3786,7 +3804,7 @@ namespace styx {
   inline __m128    vec2f::to128() const { return s; }
   inline vec_union vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 vec2f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec2f &a, const vec2f &b ) {
     __m128 t = _mm_cmpeq_ps( a.s, b.s );
@@ -3979,7 +3997,7 @@ namespace styx {
   inline __m128    vec3f::to128() const { return s; }
   inline vec_union vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 vec3f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec3f &a, const vec3f &b ) {
     __m128 t = _mm_cmpeq_ps( a.s, b.s );
@@ -4168,7 +4186,7 @@ namespace styx {
   inline __m128    vec4f::to128() const { return s; }
   inline vec_union vec4f::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 vec4f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4f &a, const vec4f &b ) {
     return ( ( _mm_movemask_ps( _mm_cmpeq_ps( a.s, b.s ) ) == 0x0f ) != 0 );
@@ -4403,9 +4421,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec2f &mat2f::operator()( uint32 n ) { return *( (vec2f *)&_r[n] ); }
+  inline vec2f       &mat2f::operator()( uint32 n ) { return *( (vec2f *)&_r[n] ); }
+  inline const vec2f &mat2f::operator()( uint32 n ) const { return *( (const vec2f *)&_r[n] ); }
 
   inline fp32 &mat2f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat2f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2f mat2f::identity() {
     mat2f r( 0 );
@@ -4671,9 +4691,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec3f &mat3f::operator()( uint32 n ) { return *( (vec3f *)&_r[n] ); }
+  inline vec3f       &mat3f::operator()( uint32 n ) { return *( (vec3f *)&_r[n] ); }
+  inline const vec3f &mat3f::operator()( uint32 n ) const { return *( (const vec3f *)&_r[n] ); }
 
   inline fp32 &mat3f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3f mat3f::identity() {
     mat3f r( 0 );
@@ -5045,9 +5067,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec4f &mat4f::operator()( uint32 n ) { return *( (vec4f *)&_r[n] ); }
+  inline vec4f       &mat4f::operator()( uint32 n ) { return *( (vec4f *)&_r[n] ); }
+  inline const vec4f &mat4f::operator()( uint32 n ) const { return *( (const vec4f *)&_r[n] ); }
 
   inline fp32 &mat4f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat4f mat4f::identity() {
     mat4f r;
@@ -5487,7 +5511,7 @@ namespace styx {
   inline __m128    quatf::to128() const { return s; }
   inline vec_union quatf::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 quatf::operator()( uint32 n ) { return a[n]; }
+  inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
 
   inline quatf quatf::identity() { return quatf( 0, 0, 0, 1 ); }
   inline quatf quatf::rotation( const vec3f &unit_axel, fp32 radians ) {
@@ -5749,7 +5773,7 @@ namespace styx {
   inline __m128    vec2f::to128() const { return s; }
   inline vec_union vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 vec2f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
 
 #if defined( VECMATH_HAS_SSE4 )
   inline bool operator==( const vec2f &a, const vec2f &b ) {
@@ -5937,7 +5961,7 @@ namespace styx {
   inline __m128    vec3f::to128() const { return s; }
   inline vec_union vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 vec3f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec3f &a, const vec3f &b ) {
     __m128 t = _mm_cmpeq_ps( a.s, b.s );
@@ -6154,7 +6178,7 @@ namespace styx {
   inline __m128    vec4f::to128() const { return s; }
   inline vec_union vec4f::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 vec4f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4f &a, const vec4f &b ) {
     return ( ( _mm_movemask_ps( _mm_cmpeq_ps( a.s, b.s ) ) == 0x0f ) != 0 );
@@ -6390,9 +6414,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec2f &mat2f::operator()( uint32 n ) { return *( (vec2f *)&_r[n] ); }
+  inline vec2f       &mat2f::operator()( uint32 n ) { return *( (vec2f *)&_r[n] ); }
+  inline const vec2f &mat2f::operator()( uint32 n ) const { return *( (const vec2f *)&_r[n] ); }
 
   inline fp32 &mat2f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat2f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2f mat2f::identity() {
     mat2f r( 0 );
@@ -6624,9 +6650,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec3f &mat3f::operator()( uint32 n ) { return *( (vec3f *)&_r[n] ); }
+  inline vec3f       &mat3f::operator()( uint32 n ) { return *( (vec3f *)&_r[n] ); }
+  inline const vec3f &mat3f::operator()( uint32 n ) const { return *( (const vec3f *)&_r[n] ); }
 
   inline fp32 &mat3f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3f mat3f::identity() {
     mat3f r( 0 );
@@ -6898,9 +6926,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec4f &mat4f::operator()( uint32 n ) { return *( (vec4f *)&_r[n] ); }
+  inline vec4f       &mat4f::operator()( uint32 n ) { return *( (vec4f *)&_r[n] ); }
+  inline const vec4f &mat4f::operator()( uint32 n ) const { return *( (const vec4f *)&_r[n] ); }
 
   inline fp32 &mat4f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat4f mat4f::identity() {
     mat4f r( 0 );
@@ -7253,7 +7283,7 @@ namespace styx {
   inline __m128    quatf::to128() const { return s; }
   inline vec_union quatf::to256d() const { return helpers::make_vec_union( i, j, k, r ); }
 
-  inline fp32 quatf::operator()( uint32 n ) { return a[n]; }
+  inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
 
   inline quatf quatf::identity() { return quatf( 0, 0, 0, 1 ); }
   inline quatf quatf::rotation( const vec3f &unit_axel, fp32 radians ) {
@@ -7482,7 +7512,7 @@ namespace styx {
   inline __m128    vec2f::to128() const { return s; }
   inline vec_union vec2f::to256d() const { return helpers::make_vec_union( x, y, 0, 0 ); }
 
-  inline fp32 vec2f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec2f &a, const vec2f &b ) { return a.x == b.x && a.y == b.y; }
 
@@ -7762,7 +7792,7 @@ namespace styx {
   inline __m128    vec3f::to128() const { return s; }
   inline vec_union vec3f::to256d() const { return helpers::make_vec_union( x, y, z, 0 ); }
 
-  inline fp32 vec3f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec3f &a, const vec3f &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z;
@@ -8060,7 +8090,7 @@ namespace styx {
   inline __m128    vec4f::to128() const { return s; }
   inline vec_union vec4f::to256d() const { return helpers::make_vec_union( x, y, z, w ); }
 
-  inline fp32 vec4f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4f &a, const vec4f &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
@@ -8419,9 +8449,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec2 &mat2::operator()( uint32 n ) { return *( (vec2 *)&_r[n] ); }
+  inline vec2       &mat2::operator()( uint32 n ) { return *( (vec2 *)&_r[n] ); }
+  inline const vec2 &mat2::operator()( uint32 n ) const { return *( (const vec2 *)&_r[n] ); }
 
   inline fp64 &mat2::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat2::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2 mat2::identity() {
     mat2 r( 0 );
@@ -8703,9 +8735,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec3 &mat3::operator()( uint32 n ) { return *( (vec3 *)&_r[n] ); }
+  inline vec3       &mat3::operator()( uint32 n ) { return *( (vec3 *)&_r[n] ); }
+  inline const vec3 &mat3::operator()( uint32 n ) const { return *( (const vec3 *)&_r[n] ); }
 
   inline fp64 &mat3::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3 mat3::identity() {
     mat3 r( 0 );
@@ -9431,9 +9465,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec4 &mat4::operator()( uint32 n ) { return *( (vec4 *)&_r[n] ); }
+  inline vec4       &mat4::operator()( uint32 n ) { return *( (vec4 *)&_r[n] ); }
+  inline const vec4 &mat4::operator()( uint32 n ) const { return *( (const vec4 *)&_r[n] ); }
 
   inline fp64 &mat4::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat4 mat4::identity() {
     // clang-format off
@@ -10028,7 +10064,7 @@ namespace styx {
     return ret;
   }
 
-  inline fp64 quat::operator()( uint32 n ) { return a[n]; }
+  inline fp64 quat::operator()( uint32 n ) const { return a[n]; }
 
   inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
   inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
@@ -10272,7 +10308,7 @@ namespace styx {
     return ret;
   }
 
-  inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec2::operator()( uint32 n ) const { return a[n]; }
 
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const vec2 &a, const vec2 &b ) {
@@ -10453,7 +10489,7 @@ namespace styx {
     return ret;
   }
 
-  inline fp64 vec3::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec3::operator()( uint32 n ) const { return a[n]; }
 
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const vec3 &a, const vec3 &b ) {
@@ -10636,7 +10672,7 @@ namespace styx {
     return ret;
   }
 
-  inline fp64 vec4::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec4::operator()( uint32 n ) const { return a[n]; }
 
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const vec4 &a, const vec4 &b ) {
@@ -10845,9 +10881,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec2 &mat2::operator()( uint32 n ) { return *( (vec2 *)&_r[n] ); }
+  inline vec2       &mat2::operator()( uint32 n ) { return *( (vec2 *)&_r[n] ); }
+  inline const vec2 &mat2::operator()( uint32 n ) const { return *( (const vec2 *)&_r[n] ); }
 
   inline fp64 &mat2::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat2::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   // clang-format off
   inline mat2 mat2::identity() {
@@ -11113,9 +11151,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec3 &mat3::operator()( uint32 n ) { return *( (vec3 *)&_r[n] ); }
+  inline vec3       &mat3::operator()( uint32 n ) { return *( (vec3 *)&_r[n] ); }
+  inline const vec3 &mat3::operator()( uint32 n ) const { return *( (const vec3 *)&_r[n] ); }
 
   inline fp64 &mat3::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   // clang-format off
   inline mat3 mat3::identity() {
@@ -11472,9 +11512,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec4 &mat4::operator()( uint32 n ) { return *( (vec4 *)&_r[n] ); }
+  inline vec4       &mat4::operator()( uint32 n ) { return *( (vec4 *)&_r[n] ); }
+  inline const vec4 &mat4::operator()( uint32 n ) const { return *( (const vec4 *)&_r[n] ); }
 
   inline fp64 &mat4::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   // clang-format off
   inline mat4 mat4::identity() {
@@ -11900,7 +11942,7 @@ namespace styx {
   }
   inline vec_union quat::to256d() const { return *this; }
 
-  inline fp64 quat::operator()( uint32 n ) { return a[n]; }
+  inline fp64 quat::operator()( uint32 n ) const { return a[n]; }
 
   inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
   inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
@@ -12158,7 +12200,7 @@ namespace styx {
   inline __m128    vec2::to128() const { return _mm_cvtpd_ps( h[0] ); }
   inline vec_union vec2::to256d() const { return *this; }
 
-  inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec2::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec2 &a, const vec2 &b ) {
     return _mm_movemask_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ) ) == 0;
@@ -12358,7 +12400,7 @@ namespace styx {
   }
   inline vec_union vec3::to256d() const { return *this; }
 
-  inline fp64 vec3::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec3::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec3 &a, const vec3 &b ) {
     __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_sd( a.h[1], b.h[1] ) );
@@ -12581,7 +12623,7 @@ namespace styx {
   }
   inline vec_union vec4::to256d() const { return *this; }
 
-  inline fp64 vec4::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec4::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4 &a, const vec4 &b ) {
     __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_pd( a.h[1], b.h[1] ) );
@@ -12826,9 +12868,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec2 &mat2::operator()( uint32 n ) { return *( (vec2 *)&_r[n] ); }
+  inline vec2       &mat2::operator()( uint32 n ) { return *( (vec2 *)&_r[n] ); }
+  inline const vec2 &mat2::operator()( uint32 n ) const { return *( (const vec2 *)&_r[n] ); }
 
   inline fp64 &mat2::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat2::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2 mat2::identity() {
     mat2 r( 0 );
@@ -13053,9 +13097,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec3 &mat3::operator()( uint32 n ) { return *( (vec3 *)&_r[n] ); }
+  inline vec3       &mat3::operator()( uint32 n ) { return *( (vec3 *)&_r[n] ); }
+  inline const vec3 &mat3::operator()( uint32 n ) const { return *( (const vec3 *)&_r[n] ); }
 
   inline fp64 &mat3::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3 mat3::identity() {
     mat3 r( 0 );
@@ -13341,9 +13387,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec4 &mat4::operator()( uint32 n ) { return *( (vec4 *)( &_r[n] ) ); }
+  inline vec4       &mat4::operator()( uint32 n ) { return *( (vec4 *)( &_r[n] ) ); }
+  inline const vec4 &mat4::operator()( uint32 n ) const { return *( (const vec4 *)&_r[n] ); }
 
   inline fp64 &mat4::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat4 mat4::identity() {
     mat4 r( 0 );
@@ -13701,7 +13749,7 @@ namespace styx {
   }
   inline vec_union quat::to256d() const { return *this; }
 
-  inline fp64 quat::operator()( uint32 n ) { return a[n]; }
+  inline fp64 quat::operator()( uint32 n ) const { return a[n]; }
 
   inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
   inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
@@ -13930,7 +13978,7 @@ namespace styx {
   inline __m128    vec2::to128() const { return _mm_setr_ps( (float)x, (float)y, 0, 0 ); }
   inline vec_union vec2::to256d() const { return *this; }
 
-  inline fp64 vec2::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec2::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec2 &a, const vec2 &b ) { return a.x == b.x && a.y == b.y; }
 
@@ -14210,7 +14258,7 @@ namespace styx {
   inline __m128    vec3::to128() const { return _mm_setr_ps( (float)x, (float)y, (float)z, 0 ); }
   inline vec_union vec3::to256d() const { return *this; }
 
-  inline fp64 vec3::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec3::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec3 &a, const vec3 &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z;
@@ -14513,7 +14561,7 @@ namespace styx {
   }
   inline vec_union vec4::to256d() const { return *this; }
 
-  inline fp64 vec4::operator()( uint32 n ) { return a[n]; }
+  inline fp64 vec4::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4 &a, const vec4 &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;

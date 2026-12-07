@@ -523,8 +523,12 @@ pub fn build(b: *std.Build) void {
   // zig build bench-mixed: the same pairs of builds for benchmarks/mixed, generated straight-line
   // programs of mixed operations timed whole, with each operation's cost fitted by least squares.
   // The generator runs on the host; its output (mixed_programs.inl) is included by mixed.cpp.
+  //
+  // zig build bench-chains: the same pairs of builds for benchmarks/chains, real kernels timed
+  // whole, next to models built from each operation timed alone and a fit of each operation's cost.
   const simd_paths_step = spec.step(b, "bench-simd-paths");
   const mixed_step = spec.step(b, "bench-mixed");
+  const chains_step = spec.step(b, "bench-chains");
   const bench_cpu = b.option([]const u8, "bench-cpu", spec.option(b, "bench-cpu"));
   const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", spec.option(b, "bench-scalar-cpu"));
   if (bench_cpu != null) {
@@ -591,12 +595,18 @@ pub fn build(b: *std.Build) void {
   };
   const simd_paths_spec = BenchSpec{ .prefix = "bench", .source = "benchmarks/simd_paths/simd_paths.cpp", .include = null, .title = title, .dir = "bench-simd-paths" };
   const mixed_spec = BenchSpec{ .prefix = "mixed", .source = "benchmarks/mixed/mixed.cpp", .include = mixed_dir, .title = b.fmt("Mixed programs. {s}", .{title}), .dir = "bench-mixed" };
-  // Each step on its own runs only its own benchmark; zig build bench runs mixed after simd_paths.
-  // In zig build bench, simd_paths' first run also waits for mixed's programs to be built.
+  const chains_spec = BenchSpec{ .prefix = "chains", .source = "benchmarks/chains/chains.cpp", .include = null, .title = b.fmt("Kernels. {s}", .{title}), .dir = "bench-chains" };
+  // Each step on its own runs only its own benchmark; zig build bench runs simd_paths, mixed and
+  // chains one after another, and simd_paths' first run waits for the others' programs to be built.
   simd_paths_step.dependOn(bench.chain(simd_paths_spec, null, null));
   mixed_step.dependOn(bench.chain(mixed_spec, null, null));
-  const all_simd_paths = bench.chain(simd_paths_spec, null, bench.builds(mixed_spec));
-  bench_step.dependOn(bench.chain(mixed_spec, all_simd_paths, null));
+  chains_step.dependOn(bench.chain(chains_spec, null, null));
+  const later_builds = &b.addUpdateSourceFiles().step;
+  later_builds.dependOn(bench.builds(mixed_spec));
+  later_builds.dependOn(bench.builds(chains_spec));
+  const all_simd_paths = bench.chain(simd_paths_spec, null, later_builds);
+  const all_mixed = bench.chain(mixed_spec, all_simd_paths, null);
+  bench_step.dependOn(bench.chain(chains_spec, all_mixed, null));
 
   // Explorations (explorations/): the steps listed in programs.json.
   addPrograms(b, spec, &out, target);

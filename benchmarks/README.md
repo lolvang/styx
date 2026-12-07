@@ -7,8 +7,14 @@ benchmark measures and how to read its results.
 
 | Folder | Measures | Zig (clang) | MSVC |
 |---|---|---|---|
+| [`chains/`](chains/README.md) | real kernels (graphics, animation, physics, geometry, filtering) per level against scalar code, next to models from each operation alone and a fit of each operation's cost in them | `zig build bench-chains` | `python build.py bench-chains` |
 | [`simd_paths/`](simd_paths/README.md) | every operation on every CPU level against scalar code for the same CPU | `zig build bench-simd-paths` | `python build.py bench-simd-paths` |
 | [`mixed/`](mixed/README.md) | operations in random straight-line programs of mixed operations (per-value code), per level against scalar code | `zig build bench-mixed` | `python build.py bench-mixed` |
+
+`chains` is the main benchmark. Its kernels are real problems, so an outlier comes with a concrete
+piece of code to reason about, and it builds and runs in about half the time of `mixed`. Run
+`simd_paths` and `mixed` as points of contrast: `simd_paths` for one operation alone, with nothing
+around it, and `mixed` for an even mix of every operation in random orders.
 
 `zig build bench` and `python build.py bench` run every benchmark; both builds take the same steps
 and options. build.py finds Visual Studio itself and writes to `build\msvc\<step>`.

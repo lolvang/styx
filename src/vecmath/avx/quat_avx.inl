@@ -61,7 +61,7 @@ namespace styx {
     return ret;
   }
 
-  inline fp64 quat::operator()( uint32 n ) { return a[n]; }
+  inline fp64 quat::operator()( uint32 n ) const { return a[n]; }
 
   inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
   inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {

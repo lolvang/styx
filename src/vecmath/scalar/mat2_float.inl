@@ -89,9 +89,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec2f &mat2f::operator()( uint32 n ) { return *( (vec2f *)&_r[n] ); }
+  inline vec2f       &mat2f::operator()( uint32 n ) { return *( (vec2f *)&_r[n] ); }
+  inline const vec2f &mat2f::operator()( uint32 n ) const { return *( (const vec2f *)&_r[n] ); }
 
   inline fp32 &mat2f::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp32  mat2f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2f mat2f::identity() {
     mat2f r( 0 );

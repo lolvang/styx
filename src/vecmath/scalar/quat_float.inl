@@ -94,7 +94,7 @@ namespace styx {
   inline __m128    quatf::to128() const { return s; }
   inline vec_union quatf::to256d() const { return helpers::make_vec_union( i, j, k, r ); }
 
-  inline fp32 quatf::operator()( uint32 n ) { return a[n]; }
+  inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
 
   inline quatf quatf::identity() { return quatf( 0, 0, 0, 1 ); }
   inline quatf quatf::rotation( const vec3f &unit_axel, fp32 radians ) {

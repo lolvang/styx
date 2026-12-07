@@ -107,9 +107,11 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec3 &mat3::operator()( uint32 n ) { return *( (vec3 *)&_r[n] ); }
+  inline vec3       &mat3::operator()( uint32 n ) { return *( (vec3 *)&_r[n] ); }
+  inline const vec3 &mat3::operator()( uint32 n ) const { return *( (const vec3 *)&_r[n] ); }
 
   inline fp64 &mat3::operator()( uint32 row, uint32 col ) { return _r[row].a[col]; }
+  inline fp64  mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3 mat3::identity() {
     mat3 r( 0 );

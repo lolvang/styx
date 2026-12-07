@@ -31,7 +31,7 @@ namespace styx {
     __m128    to128() const;
     vec_union to256d() const;
 
-    fp64 operator()( uint32 n );
+    fp64 operator()( uint32 n ) const;
 
     // generator functions
     static quat identity();

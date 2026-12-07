@@ -100,7 +100,7 @@ namespace styx {
   inline __m128    vec3f::to128() const { return s; }
   inline vec_union vec3f::to256d() const { return helpers::make_vec_union( x, y, z, 0 ); }
 
-  inline fp32 vec3f::operator()( uint32 n ) { return a[n]; }
+  inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec3f &a, const vec3f &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z;

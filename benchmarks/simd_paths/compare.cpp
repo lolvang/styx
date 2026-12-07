@@ -35,6 +35,23 @@ struct Run {
   std::vector<std::string>     notes;      // the "note\t" lines, without the prefix
 };
 
+// Reads one line of any length into s, without its line ending. False at the end of the file.
+static bool read_line( FILE *f, std::string &s ) {
+  s.clear();
+  char buf[512];
+  while( fgets( buf, sizeof( buf ), f ) ) {
+    s += buf;
+    if( !s.empty() && s.back() == '\n' ) {
+      break;
+    }
+  }
+  if( s.empty() ) {
+    return false;
+  }
+  s.erase( s.find_last_not_of( "\r\n" ) + 1 );
+  return true;
+}
+
 static bool read_run( const char *file, Run &run ) {
   FILE *f = fopen( file, "r" );
   if( !f ) {
@@ -42,9 +59,9 @@ static bool read_run( const char *file, Run &run ) {
     return false;
   }
   run.file = file;
-  char line[512];
-  while( fgets( line, sizeof( line ), f ) ) {
-    line[strcspn( line, "\r\n" )] = 0;
+  std::string text;
+  while( read_line( f, text ) ) {
+    const char *line = text.c_str();
     if( strncmp( line, "level\t", 6 ) == 0 ) {
       const char *rest = line + 6;
       const char *tab  = strchr( rest, '\t' );

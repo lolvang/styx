@@ -539,7 +539,7 @@ BENCH_LEVELS: list[str] = ["v1", "v2", "avx", "v3", "v4"]
 
 
 class Bench:
-    """The (level, scalar) pairs of builds for bench-simd-paths and bench-mixed, as build.zig
+    """The (level, scalar) pairs of builds for bench-simd-paths, bench-mixed and bench-chains, as build.zig
     makes them: each level built for -Dbench-cpu (default: its oldest CPU), its scalar code for
     -Dbench-scalar-cpu (default: the level's CPU). A level the bench CPU or this machine lacks is
     left out. Each program is built once per run of build.py; output goes to build/msvc/<step>/."""
@@ -628,6 +628,11 @@ class Bench:
                  ["-bigobj", f"-I{out}"], asm=self.opts.get("bench-asm") is True)
 
 
+    def chains(self) -> None:
+        self.run("bench-chains", "chains", ROOT / "benchmarks" / "chains" / "chains.cpp", f"Kernels. {self.title}", [],
+                 asm=self.opts.get("bench-asm") is True)
+
+
 def step_bench_simd_paths(msvc: Msvc, opts: Options) -> None:
     Bench(msvc, opts).simd_paths()
 
@@ -636,10 +641,15 @@ def step_bench_mixed(msvc: Msvc, opts: Options) -> None:
     Bench(msvc, opts).mixed()
 
 
+def step_bench_chains(msvc: Msvc, opts: Options) -> None:
+    Bench(msvc, opts).chains()
+
+
 def step_bench(msvc: Msvc, opts: Options) -> None:
     bench = Bench(msvc, opts)
     bench.simd_paths()
     bench.mixed()
+    bench.chains()
 
 
 # --- programs.json (the explorations) -----------------------------------------------------------
@@ -771,6 +781,7 @@ STEP_FUNCS: dict[str, Callable[[Msvc, Options], None]] = {
     "bench": step_bench,
     "bench-simd-paths": step_bench_simd_paths,
     "bench-mixed": step_bench_mixed,
+    "bench-chains": step_bench_chains,
 }
 
 # Every step: name -> (function, description), filled by add_steps().
