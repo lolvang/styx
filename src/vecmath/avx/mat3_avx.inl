@@ -5,52 +5,43 @@
 
 namespace styx {
 
+  // Every constructor builds its rows in registers: element stores followed by a row load stall
+  // store forwarding.
+  inline mat3::mat3( fp64 s ) {
+    __m256d r = _mm256_setr_pd( s, s, s, 0 );
+    _r[0].s   = r;
+    _r[1].s   = r;
+    _r[2].s   = r;
+  }
+
   // clang-format off
-    inline mat3::mat3( fp64 s ){
-      _r[0].x = s; _r[0].y = s; _r[0].z = s; _r[0].w = 0;
-      _r[1].x = s; _r[1].y = s; _r[1].z = s; _r[1].w = 0;
-      _r[2].x = s; _r[2].y = s; _r[2].z = s; _r[2].w = 0;
-    }
-
-    inline mat3::mat3(
-      fp64 m00, fp64 m01, fp64 m02,
-      fp64 m10, fp64 m11, fp64 m12,
-      fp64 m20, fp64 m21, fp64 m22
-    ){
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = m02; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = m12; _r[1].w = 0;
-      _r[2].x = m20; _r[2].y = m21; _r[2].z = m22; _r[2].w = 0;
-    }
-
-    inline mat3::mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 ) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = r0.z; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = r1.z; _r[1].w = 0;
-      _r[2].x = r2.x; _r[2].y = r2.y; _r[2].z = r2.z; _r[2].w = 0;
-    }
+  inline mat3::mat3(
+    fp64 m00, fp64 m01, fp64 m02,
+    fp64 m10, fp64 m11, fp64 m12,
+    fp64 m20, fp64 m21, fp64 m22
+  ) {
+    _r[0].s = _mm256_setr_pd( m00, m01, m02, 0 );
+    _r[1].s = _mm256_setr_pd( m10, m11, m12, 0 );
+    _r[2].s = _mm256_setr_pd( m20, m21, m22, 0 );
+  }
   // clang-format on
 
+  inline mat3::mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 ) {
+    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xyz_pd() );
+    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xyz_pd() );
+    _r[2].s = _mm256_and_pd( r2.s, avx::mask_xyz_pd() );
+  }
+
   inline mat3::mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
-    _r[0].x = fp64( lane( r0, 0 ) );
-    _r[0].y = fp64( lane( r0, 1 ) );
-    _r[0].z = fp64( lane( r0, 2 ) );
-    _r[0].w = 0;
-    _r[1].x = fp64( lane( r1, 0 ) );
-    _r[1].y = fp64( lane( r1, 1 ) );
-    _r[1].z = fp64( lane( r1, 2 ) );
-    _r[1].w = 0;
-    _r[2].x = fp64( lane( r2, 0 ) );
-    _r[2].y = fp64( lane( r2, 1 ) );
-    _r[2].z = fp64( lane( r2, 2 ) );
-    _r[2].w = 0;
+    _r[0].s = _mm256_and_pd( _mm256_cvtps_pd( r0 ), avx::mask_xyz_pd() );
+    _r[1].s = _mm256_and_pd( _mm256_cvtps_pd( r1 ), avx::mask_xyz_pd() );
+    _r[2].s = _mm256_and_pd( _mm256_cvtps_pd( r2 ), avx::mask_xyz_pd() );
   }
 
   inline mat3::mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
-    _r[0].s = r0.s;
-    _r[0].w = 0;
-    _r[1].s = r1.s;
-    _r[1].w = 0;
-    _r[2].s = r2.s;
-    _r[2].w = 0;
+    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xyz_pd() );
+    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xyz_pd() );
+    _r[2].s = _mm256_and_pd( r2.s, avx::mask_xyz_pd() );
   }
 
   inline mat3 &mat3::operator=( const mat3 &o ) {
@@ -112,10 +103,10 @@ namespace styx {
   inline fp64  mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3 mat3::identity() {
-    mat3 r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
-    r._r[2].z = 1;
+    mat3 r;
+    r._r[0].s = _mm256_setr_pd( 1, 0, 0, 0 );
+    r._r[1].s = _mm256_setr_pd( 0, 1, 0, 0 );
+    r._r[2].s = _mm256_setr_pd( 0, 0, 1, 0 );
     return r;
   }
 

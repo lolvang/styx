@@ -5,19 +5,13 @@
 
 namespace styx {
 
-  inline vec2f::vec2f( fp32 x, fp32 y ) {
-    this->x = x;
-    this->y = y;
-    this->z = 0;
-    this->w = 0;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec2f::vec2f( fp32 x, fp32 y ) { s = _mm_setr_ps( x, y, 0, 0 ); }
   inline vec2f::vec2f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ); }
   inline vec2f::vec2f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xy_ps() ); }
 
   inline vec2f::vec2f( const vec_union &d ) {
-    s = helpers::cvt_m128( d );
-    z = 0;
-    w = 0;
+    s = _mm_and_ps( helpers::cvt_m128( d ), helpers::mask_xy_ps() );
   }
 
   inline vec2f &vec2f::operator=( const vec2f &o ) {

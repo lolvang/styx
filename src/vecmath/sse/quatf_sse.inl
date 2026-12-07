@@ -12,8 +12,9 @@ namespace styx {
   inline quatf::quatf( fp32 i, fp32 j, fp32 k, fp32 r ) { s = _mm_set_ps( r, k, j, i ); }
   inline quatf::quatf( fp32 o ) { s = _mm_set_ps1( o ); }
   inline quatf::quatf( const vec3f &v, fp32 o ) {
-    s = _mm_and_ps( v.s, helpers::mask_xyz_ps() );
-    r = o;
+    // ( x, y, z, o ) by shuffles; writing r after s would stall the next load of s.
+    __m128 oz = _mm_shuffle_ps( _mm_set_ss( o ), v.s, _MM_SHUFFLE( 2, 2, 0, 0 ) ); // [ o o z z ]
+    s         = _mm_shuffle_ps( v.s, oz, _MM_SHUFFLE( 0, 2, 1, 0 ) );              // [ x y z o ]
   }
   inline quatf::quatf( const __m128 &d ) { s = d; }
   inline quatf::quatf( const vec_union &d ) { s = helpers::cvt_m128( d ); }

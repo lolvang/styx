@@ -4,44 +4,38 @@
 
 namespace styx {
 
-  // clang-format off
-    inline mat2f::mat2f( fp32 s ){
-      _r[0].x = s; _r[0].y = s; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = s; _r[1].y = s; _r[1].z = 0; _r[1].w = 0;
-    }
-
-    inline mat2f::mat2f(
-      fp32 m00, fp32 m01,
-      fp32 m10, fp32 m11
-    ){
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = 0; _r[1].w = 0;
-    }
-
-    inline mat2f::mat2f( const vec2f &r0, const vec2f &r1 ) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = 0; _r[1].w = 0;
-    }
-  // clang-format on
-
-  inline mat2f::mat2f( const __m128 &r0, const __m128 &r1 ) {
-    _r[0].s = r0;
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1].s = r1;
-    _r[1].w = 0;
-    _r[1].z = 0;
+  // Every constructor builds its rows in registers: element stores followed by a row load stall
+  // store forwarding.
+  inline mat2f::mat2f( fp32 s ) {
+    __m128 r = _mm_setr_ps( s, s, 0, 0 );
+    _r[0].s  = r;
+    _r[1].s  = r;
   }
 
+  // clang-format off
+  inline mat2f::mat2f(
+    fp32 m00, fp32 m01,
+    fp32 m10, fp32 m11
+  ) {
+    _r[0].s = _mm_setr_ps( m00, m01, 0, 0 );
+    _r[1].s = _mm_setr_ps( m10, m11, 0, 0 );
+  }
+  // clang-format on
+
+  inline mat2f::mat2f( const vec2f &r0, const vec2f &r1 ) {
+    _r[0].s = _mm_and_ps( r0.s, helpers::mask_xy_ps() );
+    _r[1].s = _mm_and_ps( r1.s, helpers::mask_xy_ps() );
+  }
+
+  inline mat2f::mat2f( const __m128 &r0, const __m128 &r1 ) {
+    _r[0].s = _mm_and_ps( r0, helpers::mask_xy_ps() );
+    _r[1].s = _mm_and_ps( r1, helpers::mask_xy_ps() );
+  }
+
+  // Each element rounded from double, as ( fp32 ) does.
   inline mat2f::mat2f( const vec_union &r0, const vec_union &r1 ) {
-    _r[0].x = fp32( r0.a[0] );
-    _r[0].y = fp32( r0.a[1] );
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1].x = fp32( r1.a[0] );
-    _r[1].y = fp32( r1.a[1] );
-    _r[1].z = 0;
-    _r[1].w = 0;
+    _r[0].s = _mm_and_ps( helpers::cvt_m128( r0 ), helpers::mask_xy_ps() );
+    _r[1].s = _mm_and_ps( helpers::cvt_m128( r1 ), helpers::mask_xy_ps() );
   }
 
   inline mat2f &mat2f::operator=( const mat2f &o ) {
@@ -96,9 +90,9 @@ namespace styx {
   inline fp32  mat2f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2f mat2f::identity() {
-    mat2f r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
+    mat2f r;
+    r._r[0].s = _mm_setr_ps( 1, 0, 0, 0 );
+    r._r[1].s = _mm_setr_ps( 0, 1, 0, 0 );
     return r;
   }
 

@@ -4,52 +4,44 @@
 
 namespace styx {
 
-  // clang-format off
-    inline mat3f::mat3f( fp32 s ){
-      _r[0].x = s; _r[0].y = s; _r[0].z = s; _r[0].w = 0;
-      _r[1].x = s; _r[1].y = s; _r[1].z = s; _r[1].w = 0;
-      _r[2].x = s; _r[2].y = s; _r[2].z = s; _r[2].w = 0;
-    }
-
-    inline mat3f::mat3f(
-      fp32 m00, fp32 m01, fp32 m02,
-      fp32 m10, fp32 m11, fp32 m12,
-      fp32 m20, fp32 m21, fp32 m22
-    ){
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = m02; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = m12; _r[1].w = 0;
-      _r[2].x = m20; _r[2].y = m21; _r[2].z = m22; _r[2].w = 0;
-    }
-
-    inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = r0.z; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = r1.z; _r[1].w = 0;
-      _r[2].x = r2.x; _r[2].y = r2.y; _r[2].z = r2.z; _r[2].w = 0;
-    }
-  // clang-format on
-
-  inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
-    _r[0].s = r0;
-    _r[0].w = 0;
-    _r[1].s = r1;
-    _r[1].w = 0;
-    _r[2].s = r2;
-    _r[2].w = 0;
+  // Every constructor builds its rows in registers: element stores followed by a row load stall
+  // store forwarding.
+  inline mat3f::mat3f( fp32 s ) {
+    __m128 r = _mm_setr_ps( s, s, s, 0 );
+    _r[0].s  = r;
+    _r[1].s  = r;
+    _r[2].s  = r;
   }
 
+  // clang-format off
+  inline mat3f::mat3f(
+    fp32 m00, fp32 m01, fp32 m02,
+    fp32 m10, fp32 m11, fp32 m12,
+    fp32 m20, fp32 m21, fp32 m22
+  ) {
+    _r[0].s = _mm_setr_ps( m00, m01, m02, 0 );
+    _r[1].s = _mm_setr_ps( m10, m11, m12, 0 );
+    _r[2].s = _mm_setr_ps( m20, m21, m22, 0 );
+  }
+  // clang-format on
+
+  inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
+    _r[0].s = _mm_and_ps( r0.s, helpers::mask_xyz_ps() );
+    _r[1].s = _mm_and_ps( r1.s, helpers::mask_xyz_ps() );
+    _r[2].s = _mm_and_ps( r2.s, helpers::mask_xyz_ps() );
+  }
+
+  inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
+    _r[0].s = _mm_and_ps( r0, helpers::mask_xyz_ps() );
+    _r[1].s = _mm_and_ps( r1, helpers::mask_xyz_ps() );
+    _r[2].s = _mm_and_ps( r2, helpers::mask_xyz_ps() );
+  }
+
+  // Each element rounded from double, as ( fp32 ) does.
   inline mat3f::mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
-    _r[0].x = fp32( r0.a[0] );
-    _r[0].y = fp32( r0.a[1] );
-    _r[0].z = fp32( r0.a[2] );
-    _r[0].w = 0;
-    _r[1].x = fp32( r1.a[0] );
-    _r[1].y = fp32( r1.a[1] );
-    _r[1].z = fp32( r1.a[2] );
-    _r[1].w = 0;
-    _r[2].x = fp32( r2.a[0] );
-    _r[2].y = fp32( r2.a[1] );
-    _r[2].z = fp32( r2.a[2] );
-    _r[2].w = 0;
+    _r[0].s = _mm_and_ps( helpers::cvt_m128( r0 ), helpers::mask_xyz_ps() );
+    _r[1].s = _mm_and_ps( helpers::cvt_m128( r1 ), helpers::mask_xyz_ps() );
+    _r[2].s = _mm_and_ps( helpers::cvt_m128( r2 ), helpers::mask_xyz_ps() );
   }
 
   inline mat3f::mat3f( const mat3f &o ) {
@@ -118,10 +110,10 @@ namespace styx {
   inline fp32  mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3f mat3f::identity() {
-    mat3f r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
-    r._r[2].z = 1;
+    mat3f r;
+    r._r[0].s = _mm_setr_ps( 1, 0, 0, 0 );
+    r._r[1].s = _mm_setr_ps( 0, 1, 0, 0 );
+    r._r[2].s = _mm_setr_ps( 0, 0, 1, 0 );
     return r;
   }
 

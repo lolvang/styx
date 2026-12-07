@@ -138,10 +138,32 @@ namespace styx {
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
+#if defined( __clang__ )
+      // clang: broadcast from the row in a register. From memory, in a chain of products clang
+      // spills the previous product and reloads it with loads that span two stores, which stalls
+      // store forwarding (benchmarks/chains bone chain, v3 double: 26.8 -> 17.1 ns). MSVC keeps
+      // the matrices in memory, where a broadcast is one load and the shuffles cost more
+      // (simd_paths a*b, avx double: 2.0 ns from memory, 2.7 from registers).
+      __m256d row = a._r[i].s;
+#if defined( VECMATH_HAS_AVX2 )
+      __m256d x = _mm256_permute4x64_pd( row, 0x00 ); // [ a0 a0 a0 a0 ]
+      __m256d y = _mm256_permute4x64_pd( row, 0x55 ); // [ a1 a1 a1 a1 ]
+      __m256d z = _mm256_permute4x64_pd( row, 0xAA ); // [ a2 a2 a2 a2 ]
+      __m256d w = _mm256_permute4x64_pd( row, 0xFF ); // [ a3 a3 a3 a3 ]
+#else
+      __m256d lo = _mm256_permute2f128_pd( row, row, 0x00 ); // [ a0 a1 a0 a1 ]
+      __m256d hi = _mm256_permute2f128_pd( row, row, 0x11 ); // [ a2 a3 a2 a3 ]
+      __m256d x  = _mm256_permute_pd( lo, 0x0 );             // [ a0 a0 a0 a0 ]
+      __m256d y  = _mm256_permute_pd( lo, 0xF );             // [ a1 a1 a1 a1 ]
+      __m256d z  = _mm256_permute_pd( hi, 0x0 );             // [ a2 a2 a2 a2 ]
+      __m256d w  = _mm256_permute_pd( hi, 0xF );             // [ a3 a3 a3 a3 ]
+#endif
+#else
       __m256d x = _mm256_broadcast_sd( &a._r[i].a[0] ); // [ a0 a0 a0 a0 ]
       __m256d y = _mm256_broadcast_sd( &a._r[i].a[1] ); // [ a1 a1 a1 a1 ]
       __m256d z = _mm256_broadcast_sd( &a._r[i].a[2] ); // [ a2 a2 a2 a2 ]
       __m256d w = _mm256_broadcast_sd( &a._r[i].a[3] ); // [ a3 a3 a3 a3 ]
+#endif
 #if defined( VECMATH_HAS_FMA )
       __m256d sum = _mm256_fmadd_pd( x, b._r[0].s, _mm256_mul_pd( y, b._r[1].s ) );
       sum         = _mm256_fmadd_pd( z, b._r[2].s, sum );

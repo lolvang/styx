@@ -38,18 +38,16 @@ namespace styx {
     _r[3].s = r3;
   }
 
-  // clang-format off
-  inline mat4f::mat4f( const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3 ) {
-    _r[0].x = (fp32)r0.a[0]; _r[0].y = (fp32)r0.a[1];
-    _r[0].z = (fp32)r0.a[2]; _r[0].w = (fp32)r0.a[3];
-    _r[1].x = (fp32)r1.a[0]; _r[1].y = (fp32)r1.a[1];
-    _r[1].z = (fp32)r1.a[2]; _r[1].w = (fp32)r1.a[3];
-    _r[2].x = (fp32)r2.a[0]; _r[2].y = (fp32)r2.a[1];
-    _r[2].z = (fp32)r2.a[2]; _r[2].w = (fp32)r2.a[3];
-    _r[3].x = (fp32)r3.a[0]; _r[3].y = (fp32)r3.a[1];
-    _r[3].z = (fp32)r3.a[2]; _r[3].w = (fp32)r3.a[3];
+  // Each element rounded from double, as ( fp32 ) does; built in registers, as element stores
+  // followed by a row load stall store forwarding.
+  inline mat4f::mat4f(
+    const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+  ) {
+    _r[0].s = helpers::cvt_m128( r0 );
+    _r[1].s = helpers::cvt_m128( r1 );
+    _r[2].s = helpers::cvt_m128( r2 );
+    _r[3].s = helpers::cvt_m128( r3 );
   }
-  // clang-format on
 
   inline mat4f &mat4f::operator=( const mat4f &o ) {
     VECMATH_CHECK_ALIGN( mat4f );

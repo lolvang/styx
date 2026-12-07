@@ -3517,8 +3517,9 @@ namespace styx {
   inline quatf::quatf( fp32 i, fp32 j, fp32 k, fp32 r ) { s = _mm_set_ps( r, k, j, i ); }
   inline quatf::quatf( fp32 o ) { s = _mm_set_ps1( o ); }
   inline quatf::quatf( const vec3f &v, fp32 o ) {
-    s = _mm_and_ps( v.s, helpers::mask_xyz_ps() );
-    r = o;
+    // ( x, y, z, o ) by shuffles; writing r after s would stall the next load of s.
+    __m128 oz = _mm_shuffle_ps( _mm_set_ss( o ), v.s, _MM_SHUFFLE( 2, 2, 0, 0 ) ); // [ o o z z ]
+    s         = _mm_shuffle_ps( v.s, oz, _MM_SHUFFLE( 0, 2, 1, 0 ) );              // [ x y z o ]
   }
   inline quatf::quatf( const __m128 &d ) { s = d; }
   inline quatf::quatf( const vec_union &d ) { s = helpers::cvt_m128( d ); }
@@ -3741,19 +3742,13 @@ namespace styx {
 
 namespace styx {
 
-  inline vec2f::vec2f( fp32 x, fp32 y ) {
-    this->x = x;
-    this->y = y;
-    this->z = 0;
-    this->w = 0;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec2f::vec2f( fp32 x, fp32 y ) { s = _mm_setr_ps( x, y, 0, 0 ); }
   inline vec2f::vec2f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ); }
   inline vec2f::vec2f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xy_ps() ); }
 
   inline vec2f::vec2f( const vec_union &d ) {
-    s = helpers::cvt_m128( d );
-    z = 0;
-    w = 0;
+    s = _mm_and_ps( helpers::cvt_m128( d ), helpers::mask_xy_ps() );
   }
 
   inline vec2f &vec2f::operator=( const vec2f &o ) {
@@ -3938,17 +3933,12 @@ namespace styx {
 
 namespace styx {
 
-  inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) {
-    this->x = x;
-    this->y = y;
-    this->z = z;
-    this->w = 0;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) { s = _mm_setr_ps( x, y, z, 0 ); }
   inline vec3f::vec3f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ); }
   inline vec3f::vec3f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xyz_ps() ); }
   inline vec3f::vec3f( const vec_union &d ) {
-    s = helpers::cvt_m128( d );
-    w = 0;
+    s = _mm_and_ps( helpers::cvt_m128( d ), helpers::mask_xyz_ps() );
   }
 
   inline vec3f &vec3f::operator=( const vec3f &o ) {
@@ -4131,12 +4121,8 @@ namespace styx {
 
 namespace styx {
 
-  inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) {
-    this->x = x;
-    this->y = y;
-    this->z = z;
-    this->w = w;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) { s = _mm_setr_ps( x, y, z, w ); }
   inline vec4f::vec4f( fp32 o ) { s = _mm_set_ps1( o ); }
   inline vec4f::vec4f( const __m128 &d ) { s = d; }
   inline vec4f::vec4f( const vec_union &d ) { s = helpers::cvt_m128( d ); }
@@ -4336,44 +4322,38 @@ namespace styx {
 
 namespace styx {
 
-  // clang-format off
-    inline mat2f::mat2f( fp32 s ){
-      _r[0].x = s; _r[0].y = s; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = s; _r[1].y = s; _r[1].z = 0; _r[1].w = 0;
-    }
-
-    inline mat2f::mat2f(
-      fp32 m00, fp32 m01,
-      fp32 m10, fp32 m11
-    ){
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = 0; _r[1].w = 0;
-    }
-
-    inline mat2f::mat2f( const vec2f &r0, const vec2f &r1 ) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = 0; _r[1].w = 0;
-    }
-  // clang-format on
-
-  inline mat2f::mat2f( const __m128 &r0, const __m128 &r1 ) {
-    _r[0].s = r0;
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1].s = r1;
-    _r[1].w = 0;
-    _r[1].z = 0;
+  // Every constructor builds its rows in registers: element stores followed by a row load stall
+  // store forwarding.
+  inline mat2f::mat2f( fp32 s ) {
+    __m128 r = _mm_setr_ps( s, s, 0, 0 );
+    _r[0].s  = r;
+    _r[1].s  = r;
   }
 
+  // clang-format off
+  inline mat2f::mat2f(
+    fp32 m00, fp32 m01,
+    fp32 m10, fp32 m11
+  ) {
+    _r[0].s = _mm_setr_ps( m00, m01, 0, 0 );
+    _r[1].s = _mm_setr_ps( m10, m11, 0, 0 );
+  }
+  // clang-format on
+
+  inline mat2f::mat2f( const vec2f &r0, const vec2f &r1 ) {
+    _r[0].s = _mm_and_ps( r0.s, helpers::mask_xy_ps() );
+    _r[1].s = _mm_and_ps( r1.s, helpers::mask_xy_ps() );
+  }
+
+  inline mat2f::mat2f( const __m128 &r0, const __m128 &r1 ) {
+    _r[0].s = _mm_and_ps( r0, helpers::mask_xy_ps() );
+    _r[1].s = _mm_and_ps( r1, helpers::mask_xy_ps() );
+  }
+
+  // Each element rounded from double, as ( fp32 ) does.
   inline mat2f::mat2f( const vec_union &r0, const vec_union &r1 ) {
-    _r[0].x = fp32( r0.a[0] );
-    _r[0].y = fp32( r0.a[1] );
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1].x = fp32( r1.a[0] );
-    _r[1].y = fp32( r1.a[1] );
-    _r[1].z = 0;
-    _r[1].w = 0;
+    _r[0].s = _mm_and_ps( helpers::cvt_m128( r0 ), helpers::mask_xy_ps() );
+    _r[1].s = _mm_and_ps( helpers::cvt_m128( r1 ), helpers::mask_xy_ps() );
   }
 
   inline mat2f &mat2f::operator=( const mat2f &o ) {
@@ -4428,9 +4408,9 @@ namespace styx {
   inline fp32  mat2f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2f mat2f::identity() {
-    mat2f r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
+    mat2f r;
+    r._r[0].s = _mm_setr_ps( 1, 0, 0, 0 );
+    r._r[1].s = _mm_setr_ps( 0, 1, 0, 0 );
     return r;
   }
 
@@ -4584,52 +4564,44 @@ namespace styx {
 
 namespace styx {
 
-  // clang-format off
-    inline mat3f::mat3f( fp32 s ){
-      _r[0].x = s; _r[0].y = s; _r[0].z = s; _r[0].w = 0;
-      _r[1].x = s; _r[1].y = s; _r[1].z = s; _r[1].w = 0;
-      _r[2].x = s; _r[2].y = s; _r[2].z = s; _r[2].w = 0;
-    }
-
-    inline mat3f::mat3f(
-      fp32 m00, fp32 m01, fp32 m02,
-      fp32 m10, fp32 m11, fp32 m12,
-      fp32 m20, fp32 m21, fp32 m22
-    ){
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = m02; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = m12; _r[1].w = 0;
-      _r[2].x = m20; _r[2].y = m21; _r[2].z = m22; _r[2].w = 0;
-    }
-
-    inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = r0.z; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = r1.z; _r[1].w = 0;
-      _r[2].x = r2.x; _r[2].y = r2.y; _r[2].z = r2.z; _r[2].w = 0;
-    }
-  // clang-format on
-
-  inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
-    _r[0].s = r0;
-    _r[0].w = 0;
-    _r[1].s = r1;
-    _r[1].w = 0;
-    _r[2].s = r2;
-    _r[2].w = 0;
+  // Every constructor builds its rows in registers: element stores followed by a row load stall
+  // store forwarding.
+  inline mat3f::mat3f( fp32 s ) {
+    __m128 r = _mm_setr_ps( s, s, s, 0 );
+    _r[0].s  = r;
+    _r[1].s  = r;
+    _r[2].s  = r;
   }
 
+  // clang-format off
+  inline mat3f::mat3f(
+    fp32 m00, fp32 m01, fp32 m02,
+    fp32 m10, fp32 m11, fp32 m12,
+    fp32 m20, fp32 m21, fp32 m22
+  ) {
+    _r[0].s = _mm_setr_ps( m00, m01, m02, 0 );
+    _r[1].s = _mm_setr_ps( m10, m11, m12, 0 );
+    _r[2].s = _mm_setr_ps( m20, m21, m22, 0 );
+  }
+  // clang-format on
+
+  inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
+    _r[0].s = _mm_and_ps( r0.s, helpers::mask_xyz_ps() );
+    _r[1].s = _mm_and_ps( r1.s, helpers::mask_xyz_ps() );
+    _r[2].s = _mm_and_ps( r2.s, helpers::mask_xyz_ps() );
+  }
+
+  inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
+    _r[0].s = _mm_and_ps( r0, helpers::mask_xyz_ps() );
+    _r[1].s = _mm_and_ps( r1, helpers::mask_xyz_ps() );
+    _r[2].s = _mm_and_ps( r2, helpers::mask_xyz_ps() );
+  }
+
+  // Each element rounded from double, as ( fp32 ) does.
   inline mat3f::mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
-    _r[0].x = fp32( r0.a[0] );
-    _r[0].y = fp32( r0.a[1] );
-    _r[0].z = fp32( r0.a[2] );
-    _r[0].w = 0;
-    _r[1].x = fp32( r1.a[0] );
-    _r[1].y = fp32( r1.a[1] );
-    _r[1].z = fp32( r1.a[2] );
-    _r[1].w = 0;
-    _r[2].x = fp32( r2.a[0] );
-    _r[2].y = fp32( r2.a[1] );
-    _r[2].z = fp32( r2.a[2] );
-    _r[2].w = 0;
+    _r[0].s = _mm_and_ps( helpers::cvt_m128( r0 ), helpers::mask_xyz_ps() );
+    _r[1].s = _mm_and_ps( helpers::cvt_m128( r1 ), helpers::mask_xyz_ps() );
+    _r[2].s = _mm_and_ps( helpers::cvt_m128( r2 ), helpers::mask_xyz_ps() );
   }
 
   inline mat3f::mat3f( const mat3f &o ) {
@@ -4698,10 +4670,10 @@ namespace styx {
   inline fp32  mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3f mat3f::identity() {
-    mat3f r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
-    r._r[2].z = 1;
+    mat3f r;
+    r._r[0].s = _mm_setr_ps( 1, 0, 0, 0 );
+    r._r[1].s = _mm_setr_ps( 0, 1, 0, 0 );
+    r._r[2].s = _mm_setr_ps( 0, 0, 1, 0 );
     return r;
   }
 
@@ -5004,18 +4976,16 @@ namespace styx {
     _r[3].s = r3;
   }
 
-  // clang-format off
-  inline mat4f::mat4f( const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3 ) {
-    _r[0].x = (fp32)r0.a[0]; _r[0].y = (fp32)r0.a[1];
-    _r[0].z = (fp32)r0.a[2]; _r[0].w = (fp32)r0.a[3];
-    _r[1].x = (fp32)r1.a[0]; _r[1].y = (fp32)r1.a[1];
-    _r[1].z = (fp32)r1.a[2]; _r[1].w = (fp32)r1.a[3];
-    _r[2].x = (fp32)r2.a[0]; _r[2].y = (fp32)r2.a[1];
-    _r[2].z = (fp32)r2.a[2]; _r[2].w = (fp32)r2.a[3];
-    _r[3].x = (fp32)r3.a[0]; _r[3].y = (fp32)r3.a[1];
-    _r[3].z = (fp32)r3.a[2]; _r[3].w = (fp32)r3.a[3];
+  // Each element rounded from double, as ( fp32 ) does; built in registers, as element stores
+  // followed by a row load stall store forwarding.
+  inline mat4f::mat4f(
+    const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+  ) {
+    _r[0].s = helpers::cvt_m128( r0 );
+    _r[1].s = helpers::cvt_m128( r1 );
+    _r[2].s = helpers::cvt_m128( r2 );
+    _r[3].s = helpers::cvt_m128( r3 );
   }
-  // clang-format on
 
   inline mat4f &mat4f::operator=( const mat4f &o ) {
     VECMATH_CHECK_ALIGN( mat4f );
@@ -5468,8 +5438,9 @@ namespace styx {
   inline quatf::quatf( fp32 i, fp32 j, fp32 k, fp32 r ) { s = _mm_set_ps( r, k, j, i ); }
   inline quatf::quatf( fp32 o ) { s = _mm_set_ps1( o ); }
   inline quatf::quatf( const vec3f &v, fp32 o ) {
-    s = _mm_and_ps( v.s, helpers::mask_xyz_ps() );
-    r = o;
+    // ( x, y, z, o ) by shuffles; writing r after s would stall the next load of s.
+    __m128 oz = _mm_shuffle_ps( _mm_set_ss( o ), v.s, _MM_SHUFFLE( 2, 2, 0, 0 ) ); // [ o o z z ]
+    s         = _mm_shuffle_ps( v.s, oz, _MM_SHUFFLE( 0, 2, 1, 0 ) );              // [ x y z o ]
   }
   inline quatf::quatf( const __m128 &d ) { s = d; }
   inline quatf::quatf( const vec_union &d ) { s = helpers::cvt_m128( d ); }
@@ -5710,19 +5681,13 @@ namespace styx {
 
 namespace styx {
 
-  inline vec2f::vec2f( fp32 x, fp32 y ) {
-    this->x = x;
-    this->y = y;
-    this->z = 0;
-    this->w = 0;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec2f::vec2f( fp32 x, fp32 y ) { s = _mm_setr_ps( x, y, 0, 0 ); }
   inline vec2f::vec2f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ); }
   inline vec2f::vec2f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xy_ps() ); }
 
   inline vec2f::vec2f( const vec_union &d ) {
-    s = helpers::cvt_m128( d );
-    z = 0;
-    w = 0;
+    s = _mm_and_ps( helpers::cvt_m128( d ), helpers::mask_xy_ps() );
   }
 
   inline vec2f &vec2f::operator=( const vec2f &o ) {
@@ -5902,17 +5867,12 @@ namespace styx {
 
 namespace styx {
 
-  inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) {
-    this->x = x;
-    this->y = y;
-    this->z = z;
-    this->w = 0;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) { s = _mm_setr_ps( x, y, z, 0 ); }
   inline vec3f::vec3f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ); }
   inline vec3f::vec3f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xyz_ps() ); }
   inline vec3f::vec3f( const vec_union &d ) {
-    s = helpers::cvt_m128( d );
-    w = 0;
+    s = _mm_and_ps( helpers::cvt_m128( d ), helpers::mask_xyz_ps() );
   }
 
   inline vec3f &vec3f::operator=( const vec3f &o ) {
@@ -6123,12 +6083,8 @@ namespace styx {
 
 namespace styx {
 
-  inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) {
-    this->x = x;
-    this->y = y;
-    this->z = z;
-    this->w = w;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) { s = _mm_setr_ps( x, y, z, w ); }
   inline vec4f::vec4f( fp32 o ) { s = _mm_set_ps1( o ); }
   inline vec4f::vec4f( const __m128 &d ) { s = d; }
   inline vec4f::vec4f( const vec_union &d ) { s = helpers::cvt_m128( d ); }
@@ -8364,44 +8320,37 @@ namespace styx {
 
 namespace styx {
 
+  // Every constructor builds its rows in registers: element stores followed by a row load stall
+  // store forwarding.
+  inline mat2::mat2( fp64 s ) {
+    __m256d r = _mm256_setr_pd( s, s, 0, 0 );
+    _r[0].s   = r;
+    _r[1].s   = r;
+  }
+
   // clang-format off
-    inline mat2::mat2( fp64 s ){
-      _r[0].x = s; _r[0].y = s; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = s; _r[1].y = s; _r[1].z = 0; _r[1].w = 0;
-    }
-
-    inline mat2::mat2(
-      fp64 m00, fp64 m01,
-      fp64 m10, fp64 m11
-    ){
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = 0; _r[1].w = 0;
-    }
-
-    inline mat2::mat2( const vec2 &r0, const vec2 &r1 ) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = 0; _r[1].w = 0;
-    }
+  inline mat2::mat2(
+    fp64 m00, fp64 m01,
+    fp64 m10, fp64 m11
+  ) {
+    _r[0].s = _mm256_setr_pd( m00, m01, 0, 0 );
+    _r[1].s = _mm256_setr_pd( m10, m11, 0, 0 );
+  }
   // clang-format on
 
+  inline mat2::mat2( const vec2 &r0, const vec2 &r1 ) {
+    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xy_pd() );
+    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xy_pd() );
+  }
+
   inline mat2::mat2( const __m128 &r0, const __m128 &r1 ) {
-    _r[0].x = fp64( lane( r0, 0 ) );
-    _r[0].y = fp64( lane( r0, 1 ) );
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1].x = fp64( lane( r1, 0 ) );
-    _r[1].y = fp64( lane( r1, 1 ) );
-    _r[1].z = 0;
-    _r[1].w = 0;
+    _r[0].s = _mm256_and_pd( _mm256_cvtps_pd( r0 ), avx::mask_xy_pd() );
+    _r[1].s = _mm256_and_pd( _mm256_cvtps_pd( r1 ), avx::mask_xy_pd() );
   }
 
   inline mat2::mat2( const vec_union &r0, const vec_union &r1 ) {
-    _r[0].s = r0.s;
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1].s = r1.s;
-    _r[1].w = 0;
-    _r[1].z = 0;
+    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xy_pd() );
+    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xy_pd() );
   }
 
   inline mat2 &mat2::operator=( const mat2 &o ) {
@@ -8456,9 +8405,9 @@ namespace styx {
   inline fp64  mat2::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2 mat2::identity() {
-    mat2 r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
+    mat2 r;
+    r._r[0].s = _mm256_setr_pd( 1, 0, 0, 0 );
+    r._r[1].s = _mm256_setr_pd( 0, 1, 0, 0 );
     return r;
   }
 
@@ -8635,52 +8584,43 @@ namespace styx {
 
 namespace styx {
 
+  // Every constructor builds its rows in registers: element stores followed by a row load stall
+  // store forwarding.
+  inline mat3::mat3( fp64 s ) {
+    __m256d r = _mm256_setr_pd( s, s, s, 0 );
+    _r[0].s   = r;
+    _r[1].s   = r;
+    _r[2].s   = r;
+  }
+
   // clang-format off
-    inline mat3::mat3( fp64 s ){
-      _r[0].x = s; _r[0].y = s; _r[0].z = s; _r[0].w = 0;
-      _r[1].x = s; _r[1].y = s; _r[1].z = s; _r[1].w = 0;
-      _r[2].x = s; _r[2].y = s; _r[2].z = s; _r[2].w = 0;
-    }
-
-    inline mat3::mat3(
-      fp64 m00, fp64 m01, fp64 m02,
-      fp64 m10, fp64 m11, fp64 m12,
-      fp64 m20, fp64 m21, fp64 m22
-    ){
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = m02; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = m12; _r[1].w = 0;
-      _r[2].x = m20; _r[2].y = m21; _r[2].z = m22; _r[2].w = 0;
-    }
-
-    inline mat3::mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 ) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = r0.z; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = r1.z; _r[1].w = 0;
-      _r[2].x = r2.x; _r[2].y = r2.y; _r[2].z = r2.z; _r[2].w = 0;
-    }
+  inline mat3::mat3(
+    fp64 m00, fp64 m01, fp64 m02,
+    fp64 m10, fp64 m11, fp64 m12,
+    fp64 m20, fp64 m21, fp64 m22
+  ) {
+    _r[0].s = _mm256_setr_pd( m00, m01, m02, 0 );
+    _r[1].s = _mm256_setr_pd( m10, m11, m12, 0 );
+    _r[2].s = _mm256_setr_pd( m20, m21, m22, 0 );
+  }
   // clang-format on
 
+  inline mat3::mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 ) {
+    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xyz_pd() );
+    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xyz_pd() );
+    _r[2].s = _mm256_and_pd( r2.s, avx::mask_xyz_pd() );
+  }
+
   inline mat3::mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
-    _r[0].x = fp64( lane( r0, 0 ) );
-    _r[0].y = fp64( lane( r0, 1 ) );
-    _r[0].z = fp64( lane( r0, 2 ) );
-    _r[0].w = 0;
-    _r[1].x = fp64( lane( r1, 0 ) );
-    _r[1].y = fp64( lane( r1, 1 ) );
-    _r[1].z = fp64( lane( r1, 2 ) );
-    _r[1].w = 0;
-    _r[2].x = fp64( lane( r2, 0 ) );
-    _r[2].y = fp64( lane( r2, 1 ) );
-    _r[2].z = fp64( lane( r2, 2 ) );
-    _r[2].w = 0;
+    _r[0].s = _mm256_and_pd( _mm256_cvtps_pd( r0 ), avx::mask_xyz_pd() );
+    _r[1].s = _mm256_and_pd( _mm256_cvtps_pd( r1 ), avx::mask_xyz_pd() );
+    _r[2].s = _mm256_and_pd( _mm256_cvtps_pd( r2 ), avx::mask_xyz_pd() );
   }
 
   inline mat3::mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
-    _r[0].s = r0.s;
-    _r[0].w = 0;
-    _r[1].s = r1.s;
-    _r[1].w = 0;
-    _r[2].s = r2.s;
-    _r[2].w = 0;
+    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xyz_pd() );
+    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xyz_pd() );
+    _r[2].s = _mm256_and_pd( r2.s, avx::mask_xyz_pd() );
   }
 
   inline mat3 &mat3::operator=( const mat3 &o ) {
@@ -8742,10 +8682,10 @@ namespace styx {
   inline fp64  mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat3 mat3::identity() {
-    mat3 r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
-    r._r[2].z = 1;
+    mat3 r;
+    r._r[0].s = _mm256_setr_pd( 1, 0, 0, 0 );
+    r._r[1].s = _mm256_setr_pd( 0, 1, 0, 0 );
+    r._r[2].s = _mm256_setr_pd( 0, 0, 1, 0 );
     return r;
   }
 
@@ -9531,10 +9471,32 @@ namespace styx {
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
     for( uint32 i = 0; i < 4; ++i ) {
+#if defined( __clang__ )
+      // clang: broadcast from the row in a register. From memory, in a chain of products clang
+      // spills the previous product and reloads it with loads that span two stores, which stalls
+      // store forwarding (benchmarks/chains bone chain, v3 double: 26.8 -> 17.1 ns). MSVC keeps
+      // the matrices in memory, where a broadcast is one load and the shuffles cost more
+      // (simd_paths a*b, avx double: 2.0 ns from memory, 2.7 from registers).
+      __m256d row = a._r[i].s;
+#if defined( VECMATH_HAS_AVX2 )
+      __m256d x = _mm256_permute4x64_pd( row, 0x00 ); // [ a0 a0 a0 a0 ]
+      __m256d y = _mm256_permute4x64_pd( row, 0x55 ); // [ a1 a1 a1 a1 ]
+      __m256d z = _mm256_permute4x64_pd( row, 0xAA ); // [ a2 a2 a2 a2 ]
+      __m256d w = _mm256_permute4x64_pd( row, 0xFF ); // [ a3 a3 a3 a3 ]
+#else
+      __m256d lo = _mm256_permute2f128_pd( row, row, 0x00 ); // [ a0 a1 a0 a1 ]
+      __m256d hi = _mm256_permute2f128_pd( row, row, 0x11 ); // [ a2 a3 a2 a3 ]
+      __m256d x  = _mm256_permute_pd( lo, 0x0 );             // [ a0 a0 a0 a0 ]
+      __m256d y  = _mm256_permute_pd( lo, 0xF );             // [ a1 a1 a1 a1 ]
+      __m256d z  = _mm256_permute_pd( hi, 0x0 );             // [ a2 a2 a2 a2 ]
+      __m256d w  = _mm256_permute_pd( hi, 0xF );             // [ a3 a3 a3 a3 ]
+#endif
+#else
       __m256d x = _mm256_broadcast_sd( &a._r[i].a[0] ); // [ a0 a0 a0 a0 ]
       __m256d y = _mm256_broadcast_sd( &a._r[i].a[1] ); // [ a1 a1 a1 a1 ]
       __m256d z = _mm256_broadcast_sd( &a._r[i].a[2] ); // [ a2 a2 a2 a2 ]
       __m256d w = _mm256_broadcast_sd( &a._r[i].a[3] ); // [ a3 a3 a3 a3 ]
+#endif
 #if defined( VECMATH_HAS_FMA )
       __m256d sum = _mm256_fmadd_pd( x, b._r[0].s, _mm256_mul_pd( y, b._r[1].s ) );
       sum         = _mm256_fmadd_pd( z, b._r[2].s, sum );
@@ -10012,8 +9974,8 @@ namespace styx {
   inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) { s = _mm256_set_pd( r, k, j, i ); }
   inline quat::quat( fp64 v ) { s = _mm256_set1_pd( v ); }
   inline quat::quat( const vec3 &v, fp64 o ) {
-    s = _mm256_and_pd( v.s, avx::mask_xyz_pd() );
-    r = o;
+    // r from a register; writing r after s would stall the next load of s.
+    s = _mm256_blend_pd( v.s, _mm256_set1_pd( o ), 8 );
   }
   inline quat::quat( const __m128 &d ) { s = _mm256_cvtps_pd( d ); }
   inline quat::quat( const __m256d &d ) { s = d; }
@@ -10241,12 +10203,8 @@ namespace styx {
 
 namespace styx {
 
-  inline vec2::vec2( fp64 x, fp64 y ) {
-    this->x = x;
-    this->y = y;
-    this->z = 0;
-    this->w = 0;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec2::vec2( fp64 x, fp64 y ) { s = _mm256_setr_pd( x, y, 0, 0 ); }
   inline vec2::vec2( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xy_pd() ); }
   inline vec2::vec2( const __m128 &d ) {
     s = _mm256_and_pd( _mm256_cvtps_pd( d ), avx::mask_xy_pd() );
@@ -10422,12 +10380,8 @@ namespace styx {
 
 namespace styx {
 
-  inline vec3::vec3( fp64 x, fp64 y, fp64 z ) {
-    this->x = x;
-    this->y = y;
-    this->z = z;
-    this->w = 0;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec3::vec3( fp64 x, fp64 y, fp64 z ) { s = _mm256_setr_pd( x, y, z, 0 ); }
   inline vec3::vec3( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ); }
   inline vec3::vec3( const __m128 &d ) {
     s = _mm256_and_pd( _mm256_cvtps_pd( d ), avx::mask_xyz_pd() );
@@ -10608,12 +10562,8 @@ namespace styx {
 
 namespace styx {
 
-  inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) {
-    this->x = x;
-    this->y = y;
-    this->z = z;
-    this->w = w;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) { s = _mm256_setr_pd( x, y, z, w ); }
   inline vec4::vec4( fp64 v ) { s = _mm256_set1_pd( v ); }
   inline vec4::vec4( const __m128 &d ) { s = _mm256_cvtps_pd( d ); }
   inline vec4::vec4( const __m256d &d ) { s = d; }
@@ -14759,6 +14709,9 @@ namespace styx {
 namespace styx {
 
   // ---- float -> float (change of length) ----------------------------------------------------
+#if defined( VECMATH_SCALAR )
+  // Element by element: the scalar code reads the elements one by one, and the masked forms below
+  // made MSVC's scalar build slower (benchmarks/chains, skinning, orthonormal: 13.8 -> 28 ns).
   inline vec2f::vec2f( const vec_union_f &d ) {
     s = d.s;
     z = 0;
@@ -14768,10 +14721,18 @@ namespace styx {
     s = d.s;
     w = 0;
   }
+#else
+  // The unused lanes are zeroed in the register (and with a mask), never by element stores after
+  // the whole-register write: the next load of the vector would wait for both stores (store
+  // forwarding fails), as it did on MSVC.
+  inline vec2f::vec2f( const vec_union_f &d ) { s = helpers::keep_xy_ps( d.s ); }
+  inline vec3f::vec3f( const vec_union_f &d ) { s = helpers::keep_xyz_ps( d.s ); }
+#endif
   inline vec4f::vec4f( const vec_union_f &d ) { s = d.s; }
   inline quatf::quatf( const vec_union_f &d ) { s = d.s; }
 
   // ---- float -> double ----------------------------------------------------------------------
+#if defined( VECMATH_SCALAR )
   inline vec2::vec2( const vec_union_f &d ) {
     vec_union::operator=( helpers::cvt_vec_union( d.s ) );
     z = 0;
@@ -14781,6 +14742,15 @@ namespace styx {
     vec_union::operator=( helpers::cvt_vec_union( d.s ) );
     w = 0;
   }
+#else
+  // Zeroed before the conversion: +0 float converts to +0 double.
+  inline vec2::vec2( const vec_union_f &d ) {
+    vec_union::operator=( helpers::cvt_vec_union( helpers::keep_xy_ps( d.s ) ) );
+  }
+  inline vec3::vec3( const vec_union_f &d ) {
+    vec_union::operator=( helpers::cvt_vec_union( helpers::keep_xyz_ps( d.s ) ) );
+  }
+#endif
   inline vec4::vec4( const vec_union_f &d ) {
     vec_union::operator=( helpers::cvt_vec_union( d.s ) );
   }

@@ -5,44 +5,37 @@
 
 namespace styx {
 
+  // Every constructor builds its rows in registers: element stores followed by a row load stall
+  // store forwarding.
+  inline mat2::mat2( fp64 s ) {
+    __m256d r = _mm256_setr_pd( s, s, 0, 0 );
+    _r[0].s   = r;
+    _r[1].s   = r;
+  }
+
   // clang-format off
-    inline mat2::mat2( fp64 s ){
-      _r[0].x = s; _r[0].y = s; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = s; _r[1].y = s; _r[1].z = 0; _r[1].w = 0;
-    }
-
-    inline mat2::mat2(
-      fp64 m00, fp64 m01,
-      fp64 m10, fp64 m11
-    ){
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = 0; _r[1].w = 0;
-    }
-
-    inline mat2::mat2( const vec2 &r0, const vec2 &r1 ) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = 0; _r[1].w = 0;
-    }
+  inline mat2::mat2(
+    fp64 m00, fp64 m01,
+    fp64 m10, fp64 m11
+  ) {
+    _r[0].s = _mm256_setr_pd( m00, m01, 0, 0 );
+    _r[1].s = _mm256_setr_pd( m10, m11, 0, 0 );
+  }
   // clang-format on
 
+  inline mat2::mat2( const vec2 &r0, const vec2 &r1 ) {
+    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xy_pd() );
+    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xy_pd() );
+  }
+
   inline mat2::mat2( const __m128 &r0, const __m128 &r1 ) {
-    _r[0].x = fp64( lane( r0, 0 ) );
-    _r[0].y = fp64( lane( r0, 1 ) );
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1].x = fp64( lane( r1, 0 ) );
-    _r[1].y = fp64( lane( r1, 1 ) );
-    _r[1].z = 0;
-    _r[1].w = 0;
+    _r[0].s = _mm256_and_pd( _mm256_cvtps_pd( r0 ), avx::mask_xy_pd() );
+    _r[1].s = _mm256_and_pd( _mm256_cvtps_pd( r1 ), avx::mask_xy_pd() );
   }
 
   inline mat2::mat2( const vec_union &r0, const vec_union &r1 ) {
-    _r[0].s = r0.s;
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1].s = r1.s;
-    _r[1].w = 0;
-    _r[1].z = 0;
+    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xy_pd() );
+    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xy_pd() );
   }
 
   inline mat2 &mat2::operator=( const mat2 &o ) {
@@ -97,9 +90,9 @@ namespace styx {
   inline fp64  mat2::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
 
   inline mat2 mat2::identity() {
-    mat2 r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
+    mat2 r;
+    r._r[0].s = _mm256_setr_pd( 1, 0, 0, 0 );
+    r._r[1].s = _mm256_setr_pd( 0, 1, 0, 0 );
     return r;
   }
 

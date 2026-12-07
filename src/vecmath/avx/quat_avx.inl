@@ -9,8 +9,8 @@ namespace styx {
   inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) { s = _mm256_set_pd( r, k, j, i ); }
   inline quat::quat( fp64 v ) { s = _mm256_set1_pd( v ); }
   inline quat::quat( const vec3 &v, fp64 o ) {
-    s = _mm256_and_pd( v.s, avx::mask_xyz_pd() );
-    r = o;
+    // r from a register; writing r after s would stall the next load of s.
+    s = _mm256_blend_pd( v.s, _mm256_set1_pd( o ), 8 );
   }
   inline quat::quat( const __m128 &d ) { s = _mm256_cvtps_pd( d ); }
   inline quat::quat( const __m256d &d ) { s = d; }

@@ -5,12 +5,8 @@
 
 namespace styx {
 
-  inline vec3::vec3( fp64 x, fp64 y, fp64 z ) {
-    this->x = x;
-    this->y = y;
-    this->z = z;
-    this->w = 0;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec3::vec3( fp64 x, fp64 y, fp64 z ) { s = _mm256_setr_pd( x, y, z, 0 ); }
   inline vec3::vec3( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ); }
   inline vec3::vec3( const __m128 &d ) {
     s = _mm256_and_pd( _mm256_cvtps_pd( d ), avx::mask_xyz_pd() );

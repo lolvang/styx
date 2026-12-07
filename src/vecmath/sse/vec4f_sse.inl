@@ -5,12 +5,8 @@
 
 namespace styx {
 
-  inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) {
-    this->x = x;
-    this->y = y;
-    this->z = z;
-    this->w = w;
-  }
+  // Built in a register: element stores followed by a vector load stall store forwarding.
+  inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) { s = _mm_setr_ps( x, y, z, w ); }
   inline vec4f::vec4f( fp32 o ) { s = _mm_set_ps1( o ); }
   inline vec4f::vec4f( const __m128 &d ) { s = d; }
   inline vec4f::vec4f( const vec_union &d ) { s = helpers::cvt_m128( d ); }
