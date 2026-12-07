@@ -138,48 +138,32 @@ namespace styx {
     return vec2f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s ) );
   }
 
-  // ax bx + ay by, fused with VECMATH_HAS_FMA as the scalar version is.
+  // ax bx + ay by, as the scalar version.
   inline fp32 dot( const vec2f &a, const vec2f &b ) {
-#if defined( VECMATH_HAS_FMA )
-    return _mm_cvtss_f32( fma::dot2_ss( a.s, b.s ) );
-#else
     __m128 tmp  = _mm_mul_ps( a.s, b.s );
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
     __m128 sums = _mm_add_ps( tmp, shuf );
     return _mm_cvtss_f32( sums );
-#endif
   }
 
   inline fp32 len( const vec2f &a ) {
-#if defined( VECMATH_HAS_FMA )
-    return _mm_cvtss_f32( _mm_sqrt_ss( fma::dot2_ss( a.s, a.s ) ) );
-#else
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     return _mm_cvtss_f32( _mm_sqrt_ss( sums ) );                         // sqrt(AB)
-#endif
   }
 
   inline fp32 len_sqr( const vec2f &a ) {
-#if defined( VECMATH_HAS_FMA )
-    return dot( a, a );
-#else
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     return _mm_cvtss_f32( sums );                                        // DCBA
-#endif
   }
 
   inline vec2f norm( const vec2f &a ) {
-#if defined( VECMATH_HAS_FMA )
-    __m128 sums = fma::dot2_ss( a.s, a.s ); // [ dot( a, a ) .. .. .. ]
-#else
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-#endif
 #if defined( VECMATH_FAST_NORM_ON )
     if( sse::fast_norm_ok( sums ) ) {
       __m128 r = sse::fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0

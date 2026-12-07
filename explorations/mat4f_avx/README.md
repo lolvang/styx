@@ -130,6 +130,13 @@ halves. Built for Sandy Bridge but tuned for a current CPU (`-mtune=znver4`), th
 transpose in 0.30, m*v in 0.54 and a+b in 0.61 ns. MSVC's avx level (no such tuning) matches its
 v3: a*b 1.23, m*v 0.72, transpose 0.56.
 
+Since 2026-12-07 the helpers pass the matrix pointer through `helpers::assume_aligned<64>` (in
+`vecmath.h`), so clang knows the accesses are aligned and keeps them whole under that tuning too:
+simd_paths at clang avx, a + b 0.91 → 0.43, a * b 1.40 → 1.05, transpose 0.94 → 0.69, m * v 1.22
+→ 1.08 ns (lower is better). The aligned intrinsics would do the same for clang, but MSVC then
+stopped unrolling the timed loops (v4 a + b 0.20 → 0.34 ns), so the intrinsics stay the
+unaligned ones and only clang and gcc get the hint (`explorations/avx_float/README.md`).
+
 ## Rows by 16-byte loads (2026-12-05)
 
 At v4, `determinant` and `inverse` were slower than at v3 (clang 1.5 against 1.2 ns, 5.0 against

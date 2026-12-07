@@ -2,8 +2,11 @@
 
 namespace styx {
 
-  struct mat3 {
+  // 64-byte aligned at every level, so a matrix starts on a cache line (explorations/wide_aligned);
+  // 128 bytes with the padding, which nothing reads or writes.
+  struct alignas( 64 ) mat3 {
     vec_union _r[3];
+    fp64      _pad[4]; // unused, makes the padding explicit (MSVC warns about implicit padding)
 
     mat3() { VECMATH_CHECK_ALIGN( mat3 ); }
     explicit mat3( fp64 s );

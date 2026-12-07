@@ -2,10 +2,16 @@
 
 namespace styx {
 
-  struct mat3f {
+  // 64-byte aligned at every level, as mat4f: each matrix sits in one cache line, and the avx code
+  // reads and writes it with aligned accesses: rows 0 and 1 in 32 bytes below v4, all 64 bytes
+  // with one zmm at v4 (explorations/wide_aligned). 64 bytes with the padding, which the v4 code
+  // keeps at +0.
+  struct alignas( 64 ) mat3f {
     vec_union_f _r[3];
+    fp32        _pad[4]; // unused, makes the padding explicit (MSVC warns about implicit padding)
 
     mat3f() { VECMATH_CHECK_ALIGN( mat3f ); }
+    mat3f( const mat3f &o ); // the avx code copies it as its other writers store it
     explicit mat3f( fp32 s );
     // clang-format off
       mat3f(

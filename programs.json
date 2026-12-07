@@ -35,7 +35,7 @@
       "name": "asan",
       "type": "bool",
       "default": "false",
-      "help": "Build the tests with -fsanitize=address (AddressSanitizer); MSVC only, zig on Windows ships no ASan runtime",
+      "help": "Build the tests with -fsanitize=address (AddressSanitizer); MSVC only: zig ships no ASan runtime",
       "msvc_only": true
     },
     {
@@ -332,6 +332,34 @@
       "description": "mat4 and mat4f inverse with the 2x2 block products in zmm registers, timed in explorations/mat4_inverse_zmm",
       "source": "explorations/mat4_inverse_zmm/speed.cpp",
       "min_level": "v4"
+    },
+    {
+      "step": "avx-float-exact",
+      "description": "AVX, FMA and AVX-512 candidates for mat3f, quatf and vec3f against the library's bits, in explorations/avx_float",
+      "source": "explorations/avx_float/exact.cpp",
+      "levels": ["avx", "v3", "v4"],
+      "cpu": "oldest"
+    },
+    {
+      "step": "avx-float-speed",
+      "description": "AVX, FMA and AVX-512 candidates for mat3f, quatf and vec3f timed against the library, in explorations/avx_float",
+      "source": "explorations/avx_float/speed.cpp",
+      "levels": ["avx", "v3", "v4"],
+      "cpu": "oldest"
+    },
+    {
+      "step": "wide-aligned-exact",
+      "description": "wider-register matrix code ruled out before the present alignments, against the library's bits, in explorations/wide_aligned",
+      "source": "explorations/wide_aligned/exact.cpp",
+      "levels": ["avx", "v3", "v4"],
+      "cpu": "oldest"
+    },
+    {
+      "step": "wide-aligned-speed",
+      "description": "wider-register matrix code ruled out before the present alignments, timed against the library, in explorations/wide_aligned",
+      "source": "explorations/wide_aligned/speed.cpp",
+      "levels": ["avx", "v3", "v4"],
+      "cpu": "oldest"
     },
     {
       "step": "arena-push-speed",

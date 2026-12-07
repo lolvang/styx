@@ -121,6 +121,19 @@ template <class X> inline void store( unsigned char *p, const X &x ) {
   memcpy( p, &x, sizeof( X ) );
 }
 
+// mat3f and mat3 whole, then their padding zeroed in the output: the operations need not write
+// it, and outputs_ok would see whatever was there before (it left out up to a third of MSVC's v4
+// programs). Copying only the rows was no fix: MSVC copied 48 bytes out of a mat3f just written
+// by one zmm store, which waits (a + b at v4: 0.23 -> 1.30 ns).
+inline void store( unsigned char *p, const styx::mat3f &x ) {
+  memcpy( p, &x, sizeof( x ) );
+  memset( p + sizeof( x._r ), 0, sizeof( x._pad ) );
+}
+inline void store( unsigned char *p, const styx::mat3 &x ) {
+  memcpy( p, &x, sizeof( x ) );
+  memset( p + sizeof( x._r ), 0, sizeof( x._pad ) );
+}
+
 #include "mixed_programs.inl"
 
 static void *volatile g_escape      = nullptr;

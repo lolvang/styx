@@ -18,14 +18,15 @@ namespace styx {
     };
 #endif
 
-    // Loads m whole.
+    // Loads m whole (mat4f is 64-byte aligned; helpers::assume_aligned says why the intrinsics are
+    // the unaligned ones).
     inline mat4f_regs m4_load( const mat4f &m ) {
       mat4f_regs r;
 #if defined( VECMATH_HAS_AVX512 )
-      r.z = _mm512_loadu_ps( m._r[0].a );
+      r.z = _mm512_loadu_ps( helpers::assume_aligned<64>( m._r[0].a ) );
 #else
-      r.lo = _mm256_loadu_ps( m._r[0].a );
-      r.hi = _mm256_loadu_ps( m._r[2].a );
+      r.lo = _mm256_loadu_ps( helpers::assume_aligned<64>( m._r[0].a ) );
+      r.hi = _mm256_loadu_ps( helpers::assume_aligned<32>( m._r[2].a ) );
 #endif
       return r;
     }
@@ -33,10 +34,10 @@ namespace styx {
     // Stores r into m whole.
     inline void m4_store( mat4f &m, const mat4f_regs &r ) {
 #if defined( VECMATH_HAS_AVX512 )
-      _mm512_storeu_ps( m._r[0].a, r.z );
+      _mm512_storeu_ps( helpers::assume_aligned<64>( m._r[0].a ), r.z );
 #else
-      _mm256_storeu_ps( m._r[0].a, r.lo );
-      _mm256_storeu_ps( m._r[2].a, r.hi );
+      _mm256_storeu_ps( helpers::assume_aligned<64>( m._r[0].a ), r.lo );
+      _mm256_storeu_ps( helpers::assume_aligned<32>( m._r[2].a ), r.hi );
 #endif
     }
 

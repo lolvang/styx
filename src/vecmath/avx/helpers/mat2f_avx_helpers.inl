@@ -12,11 +12,16 @@ namespace styx {
 
   namespace avx {
 
-    // Loads m whole. mat2f is 16-byte aligned, so the load is unaligned.
-    inline __m256 m2f_load( const mat2f &m ) { return _mm256_loadu_ps( m._r[0].a ); }
+    // Loads m whole (mat2f is 32-byte aligned; helpers::assume_aligned says why the intrinsic is
+    // the unaligned one).
+    inline __m256 m2f_load( const mat2f &m ) {
+      return _mm256_loadu_ps( helpers::assume_aligned<32>( m._r[0].a ) );
+    }
 
     // Stores r into m whole.
-    inline void m2f_store( mat2f &m, const __m256 &r ) { _mm256_storeu_ps( m._r[0].a, r ); }
+    inline void m2f_store( mat2f &m, const __m256 &r ) {
+      _mm256_storeu_ps( helpers::assume_aligned<32>( m._r[0].a ), r );
+    }
 
     // A new matrix stored from r.
     inline mat2f m2f_result( const __m256 &r ) {

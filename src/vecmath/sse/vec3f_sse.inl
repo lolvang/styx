@@ -125,17 +125,13 @@ namespace styx {
   }
 
 #if defined( VECMATH_HAS_SSE4 )
-  // ( p0 + p1 ) + p2, the scalar version's order (with VECMATH_HAS_FMA its
-  // fmadd( ax, bx, ay by ) + az bz). Not ( p0 + p1 ) + ( p2 + p3 ): p2 + p3 turns a -0 p2 into +0.
+  // ( p0 + p1 ) + p2, the scalar version's order. Not ( p0 + p1 ) + ( p2 + p3 ): p2 + p3 turns a
+  // -0 p2 into +0.
   inline fp32 dot( const vec3f &a, const vec3f &b ) {
-#if defined( VECMATH_HAS_FMA )
-    return _mm_cvtss_f32( fma::dot3_ss( a.s, b.s ) );
-#else
     __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ss( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. .. .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( p, p ) ); // [ ( p0+p1 )+p2 .. .. .. ]
     return _mm_cvtss_f32( s );
-#endif
   }
 #else
   // ( p0 + p1 ) + p2, the scalar version's order.
@@ -147,38 +143,25 @@ namespace styx {
 #endif
 
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
-    __m128 t1 = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
-    __m128 t2 = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
-#if defined( VECMATH_HAS_FMA )
-    // fmsub( a, t2, b t1 ): the scalar version's fmsub( ay, bz, az by ) and so on.
-    __m128 result = _mm_fmsub_ps( a.s, t2, _mm_mul_ps( b.s, t1 ) );
-#else
+    __m128 t1     = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
+    __m128 t2     = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
     __m128 result = _mm_sub_ps(
       _mm_mul_ps( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
       _mm_mul_ps( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
     );
-#endif
     return vec3f( _mm_shuffle_ps( result, result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
 
 #if defined( VECMATH_HAS_SSE4 )
   inline fp32 len( const vec3f &a ) {
-#if defined( VECMATH_HAS_FMA )
-    return _mm_cvtss_f32( _mm_sqrt_ss( fma::dot3_ss( a.s, a.s ) ) );
-#else
     return _mm_cvtss_f32( _mm_sqrt_ss( _mm_set_ss( dot( a, a ) ) ) );
-#endif
   }
   inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
   inline vec3f norm( const vec3f &a ) {
-#if defined( VECMATH_FAST_NORM_ON ) || defined( VECMATH_HAS_FMA )
-#if defined( VECMATH_HAS_FMA )
-    __m128 s = fma::dot3_ss( a.s, a.s ); // [ s .. .. .. ], as dot( a, a )
-#else
+#if defined( VECMATH_FAST_NORM_ON )
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#endif
 #if defined( VECMATH_FAST_NORM_ON )
     if( sse::fast_norm_ok( s ) ) {
       __m128 r = sse::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]

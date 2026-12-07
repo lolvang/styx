@@ -9,13 +9,15 @@
 namespace styx {
   namespace negation_test {
 
-    // Whether every element of v has the sign s (true: -0) and every unused lane is +0. v is read
-    // as rows of equal width; the first cols lanes of each row are elements.
-    template <typename F, typename T> bool zeros( const T &v, int rows, int cols, bool s ) {
-      const std::size_t lanes = sizeof( T ) / sizeof( F );
+    // Whether every element of v has the sign s (true: -0) and every unused lane is +0. The first
+    // bytes of v are read as rows of equal width (all of v, or mat3f's rows without its padding);
+    // the first cols lanes of each row are elements.
+    template <typename F, typename T>
+    bool zeros( const T &v, int rows, int cols, bool s, std::size_t bytes ) {
+      const std::size_t lanes = bytes / sizeof( F );
       const std::size_t width = lanes / std::size_t( rows );
       F                 x[64];
-      std::memcpy( x, &v, sizeof( T ) );
+      std::memcpy( x, &v, bytes );
       for( std::size_t i = 0; i < lanes; ++i ) {
         const bool used = i % width < std::size_t( cols );
         if( x[i] != F( 0 ) || std::signbit( x[i] ) != ( used && s ) ) {
@@ -25,11 +27,12 @@ namespace styx {
       return true;
     }
 
-    template <typename F, typename T> bool flips( const T &zero, int rows, int cols ) {
+    template <typename F, typename T>
+    bool flips( const T &zero, int rows, int cols, std::size_t bytes = sizeof( T ) ) {
       T neg  = -zero;
       T back = -neg;
-      return zeros<F>( zero, rows, cols, false ) && zeros<F>( neg, rows, cols, true ) &&
-             zeros<F>( back, rows, cols, false );
+      return zeros<F>( zero, rows, cols, false, bytes ) &&
+             zeros<F>( neg, rows, cols, true, bytes ) && zeros<F>( back, rows, cols, false, bytes );
     }
 
     TEST_CASE( "negation gives -0 for +0, as the scalar version" ) {
@@ -47,10 +50,10 @@ namespace styx {
       vec3  z3( 0, 0, 0 );
       vec4  z4( 0, 0, 0, 0 );
       CHECK( flips<fp32>( mat2f( 0, 0, 0, 0 ), 2, 2 ) );
-      CHECK( flips<fp32>( mat3f( z3f, z3f, z3f ), 3, 3 ) );
+      CHECK( flips<fp32>( mat3f( z3f, z3f, z3f ), 3, 3, sizeof( mat3f::_r ) ) );
       CHECK( flips<fp32>( mat4f( z4f, z4f, z4f, z4f ), 4, 4 ) );
       CHECK( flips<fp64>( mat2( 0, 0, 0, 0 ), 2, 2 ) );
-      CHECK( flips<fp64>( mat3( z3, z3, z3 ), 3, 3 ) );
+      CHECK( flips<fp64>( mat3( z3, z3, z3 ), 3, 3, sizeof( mat3::_r ) ) );
       CHECK( flips<fp64>( mat4( z4, z4, z4, z4 ), 4, 4 ) );
     }
 

@@ -1,8 +1,14 @@
 # styx
 
-A header-only C++ collection of linear algebra types and geometric functions, with SIMD
-implementations (SSE2, SSE4, AVX, AVX2) next to plain scalar ones. The whole library is also
-available as one amalgamated header, `single_headers/styx.h`.
+A header-only C++17 collection of linear algebra types and geometric functions for x86-64, with
+hand-written SIMD code (SSE2 and SSE4, AVX and AVX2, FMA, AVX-512) next to plain scalar code. The
+whole library is also available as one amalgamated header, `single_headers/styx.h`.
+
+styx runs on x86-64 CPUs only: its vector types keep their values in SSE and AVX registers
+(`<immintrin.h>`), even in the scalar build. It is built and tested on Windows with MSVC and with
+clang (the clang that ships with zig), and on Linux with the same clang. The few OS calls it makes
+(memory pages and the clock) have a Windows and a POSIX version. gcc has its own branches in the
+code but is not tested.
 
 ## What's in it
 
@@ -14,28 +20,35 @@ All types live in namespace `styx`.
 | `quat` | `quatf` | quaternions |
 | `mat2`, `mat3`, `mat4` | `mat2f`, `mat3f`, `mat4f` | row-major matrices |
 
-- **Vectors:** arithmetic operators (element-wise, and with scalars), `==` / `!=`, `close`,
-  `dot`, `cross` (vec3), `len`, `len_sqr`, `norm`, `clamp`, `emin`, `emax`, `sgn`.
-- **Quaternions:** `identity`, `rotation( axis, radians )`, `rotation_x/y/z`, `conj`,
-  `rotate( vec3, quat )`, plus `dot`, `len`, `len_sqr`, `norm`, `close`, `clamp`, `emin`, `emax`,
-  `sgn`. The float `norm` has an opt-in fast mode; see [Fast norm](#fast-norm).
-- **Matrices:** `identity`, element-wise `+` / `-`, matrix and matrix-vector multiplication,
-  `transpose`, `determinant`, `inverse`, `per_elem_mul`.
+- **Vectors:** element access `v( n )`, arithmetic operators (element-wise, and with scalars on
+  either side), unary `-`, `==` / `!=`, `close`, `dot`, `cross` (vec3), `len`, `len_sqr`, `norm`,
+  `clamp`, `emin`, `emax`, `sgn`, and `rot_90` / `rot_n90` (vec2).
+- **Quaternions:** `identity`, `rotation( axis, radians )`, `rotation_x/y/z`, the quaternion
+  product `a * b`, `+`, `-`, scaling by a scalar, `conj`, `rotate( vec3, quat )`, plus `dot`,
+  `len`, `len_sqr`, `norm`, `close`, `clamp`, `emin`, `emax`, `sgn`. The float `norm` has an
+  opt-in fast mode; see [Fast norm](#fast-norm).
+- **Matrices:** `identity`, element access `m( row, col )` and row access `m( row )`,
+  element-wise `+` / `-`, multiplication and division by a scalar, the matrix product,
+  matrix × column vector and row vector × matrix, `==` / `!=`, `close`, `transpose`,
+  `determinant`, `inverse`, `per_elem_mul`.
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
-  `sincos_res32` with `.sin` and `.cos`; see
-  [Fast trigonometry](#fast-trigonometry).
+  `sincos_res32` with `.sin` and `.cos`; see [Fast trigonometry](#fast-trigonometry).
 - **Geometry** (`styx::geometric`): `barycentric`, `line_triangle_test`, `maxsupport`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
-- **OS layer** (`styx::os`): the page calls (reserve, commit, decommit, release) and the raw
-  clock (`ticks`, `tick_seconds`) the rest of styx is built on, one function per OS call.
+- **OS layer** (`styx::os`): the page calls (`info`, `reserve`, `commit`, `decommit`, `release`)
+  and the raw clock (`ticks`, `tick_seconds`) the rest of styx is built on, one function per OS
+  call.
 - **Utilities:** xorshift random generators (`styx::xor_shift::Rng32`, `Rng64`), a timer
-  (`styx::timer::Timer`) and runtime CPU feature detection (`cpuinfo`).
+  (`styx::timer::Timer`), `styx::util::swap`, and the CPU's features read at run time (the
+  `cpuinfo` struct, in the global namespace).
 
 ### Converting between types
 
 Every vector and quaternion type can be built from any other, of any length and either precision,
-but only explicitly. Lanes the target type doesn't have are zeroed.
+but only explicitly. Lanes the target type doesn't have are zeroed. Each matrix converts to the
+other precision of the same size the same way (`mat4f( m )`, `mat2( m2f )`). No operator mixes
+precisions: convert one operand first.
 
 ```cpp
 vec3 v3( 1, 2, 3 );
@@ -47,40 +60,64 @@ vec4f f = vec4f( v4 );  // ok: double -> float
 
 ## Choosing the CPU level
 
-One define before including styx picks the oldest CPU the code must run on. Each level may use the
-instructions of the levels below it.
+Two separate settings decide which instructions a program with styx uses, and this README keeps
+their names apart:
 
-| Define | Adds | Oldest CPU it runs on | Float types | Double types |
+- The **CPU level** picks which of styx's own SIMD code is compiled in. It is one define before
+  including styx (`-Dlevel` in styx's own builds).
+- The **target CPU** is what the compiler may use for all the code it compiles, yours included:
+  `-march=` on clang and gcc, `/arch:` on MSVC (`-Dcpu` in styx's own builds).
+
+A program runs on a CPU that has the instructions of both. The levels follow the x86-64
+microarchitecture levels (x86-64-v1 to x86-64-v4), with one more, `AVX`, between v2 and v3:
+
+| Define | Instructions styx's code uses | Oldest CPUs with them | Float types | Double types |
 |---|---|---|---|---|
-| `VECMATH_SCALAR` | - | any x86-64 | scalar | scalar |
-| `VECMATH_V1` | SSE2 | any x86-64 | SSE2 | SSE2 |
-| `VECMATH_V2` | SSE4.2 | x86-64-v2 (Nehalem, 2008) | SSE4.1 | SSE2 |
-| `VECMATH_AVX` | AVX | Sandy Bridge (2011) | SSE4.1, `mat4f` AVX | AVX |
-| `VECMATH_V3` | AVX2, FMA | x86-64-v3 (Haswell, 2013) | SSE4.1, `mat4f` AVX2 | AVX2 |
-| `VECMATH_V4` | AVX-512 F/BW/CD/DQ/VL | x86-64-v4 | SSE4.1, `mat4f` AVX-512 | AVX2 |
+| `VECMATH_SCALAR` | none (plain C++) | any x86-64 | scalar code | scalar code |
+| `VECMATH_V1` | SSE2 | any x86-64 | sse code | sse code |
+| `VECMATH_V2` | + SSE3, SSSE3, SSE4.1, SSE4.2 | x86-64-v2: Intel Nehalem (2008), AMD Bulldozer (2011) | sse code, SSE4 branches | sse code |
+| `VECMATH_AVX` | + AVX | Intel Sandy Bridge (2011), AMD Bulldozer (2011) | avx code | avx code |
+| `VECMATH_V3` | + AVX2, FMA | x86-64-v3: Intel Haswell (2013), AMD Excavator (2015) | avx code, AVX2 and FMA branches | avx code, AVX2 and FMA branches |
+| `VECMATH_V4` | + AVX-512 F, BW, CD, DQ, VL | x86-64-v4: Intel Skylake-SP (2017), AMD Zen 4 (2022) | as `V3`; `mat4f` also AVX-512 | as `V3`; `mat4` also AVX-512 |
+
+Each level may use the instructions of the levels above it in the table. "sse code" and "avx code"
+are the two families of SIMD code, the folders `src/vecmath/sse/` and `src/vecmath/avx/`: a type
+uses one family at a given level, plus the branches for the newer instruction sets the level has.
 
 ```cpp
 #define VECMATH_V3
 #include "styx.h"
 ```
 
-Without a define, the level is taken from the compiler's target (`__AVX2__`, `__SSE4_1__`, ...):
-on MSVC without `/arch` that is `V1`. Each level only needs the instructions listed, with both
-MSVC and clang; for example `VECMATH_V2` compiles to code without any AVX instructions. On
-clang/gcc, compile with a target that has the level's instructions (e.g. `-march=x86-64-v3` for
-`V3`); a level the target lacks is a compile error. MSVC accepts the intrinsics without `/arch`.
+Without a define, styx takes the highest level the target CPU has, from the compiler's macros
+(`__AVX2__`, `__SSE4_1__`, ...). On MSVC that means `/arch:AVX512` gives `V4`, `/arch:AVX2`
+`V3`, `/arch:AVX` `AVX`, and no `/arch` `V1`: MSVC has no switch for SSE4, so `V2` needs the
+define.
+
+The level and the target CPU need not match:
+
+- **A target CPU above the level** is fine. styx runs the level's algorithms and gives the
+  level's results (see [Speed or exact results](#speed-or-exact-results)), though the compiler
+  may encode them with the newer instructions and use those in your own code. Built for a target
+  CPU of its own level, a level needs nothing more: `VECMATH_V2` for an x86-64-v2 target
+  contains no AVX instruction, on MSVC and on clang.
+- **A level above the target CPU** is a compile error on clang and gcc, which compile an
+  intrinsic only for a target that has it: build `V3` with `-march=x86-64-v3` or newer. MSVC
+  compiles every intrinsic for any `/arch`, so there the level alone decides what the program
+  needs.
 
 ### Alignment
 
 The types need their alignment: 16 bytes for the float vectors and quaternions, 32 for the double
-ones, 64 for `mat4` and `mat4f` (the other matrices take their rows'). Their `alignas` takes care
-of it for variables, members and `new` (C++17). A misaligned object, from a cast into a byte buffer,
-a packed struct or an allocator that ignores `alignas`, makes the SIMD code fault with an access
-violation that names no cause, on clang more than on MSVC (which mostly emits unaligned moves).
+ones, 32 for `mat2f`, and 64 for every other matrix (`mat3f` is 64 bytes and `mat3` 128 with
+their padding). Their `alignas` takes care of it for variables, members and `new` (C++17). A
+misaligned object, from a cast into a byte buffer, a packed struct or an allocator that ignores
+`alignas`, makes the SIMD code fault with an access violation that names no cause, on clang more
+than on MSVC (which mostly emits unaligned moves).
 
 An opt-in check finds such objects: with `VECMATH_ALIGN_CHECK` defined before including styx (in
-any build), every default constructor, copy assignment and the `mat4` zmm code check the address,
-and a misaligned object stops the program with a message:
+any build), every default constructor, every copy assignment and, at `V4`, the `mat4` code check
+the address, and a misaligned object stops the program with a message:
 
 ```
 styx: mat4 at 00007FF78FD390A0 is not 64-byte aligned (mat4 needs alignas(64) storage)
@@ -90,22 +127,21 @@ It is off by default, in debug builds too: it runs in every vector operation, an
 real-time code (a fixed-timestep simulation that must keep up with the clock) have to stay fast
 enough to run. Turn it on when hunting a crash. Defining `VECMATH_ALIGN_FAIL( msg )` before
 including styx reports it your way instead (a log, a breakpoint, an exception). The tests build
-with it on. The check covers what styx writes; an object only read
-after being put in place by other means (`memcpy`, a cast) is caught at its first styx assignment,
-or by the fault. clang's `-fsanitize=undefined` (on in zig's debug builds) catches the same thing
-at every member access.
+with it on. The check covers what styx writes; an object only read after being put in place by
+other means (`memcpy`, a cast) is caught at its first styx assignment, or by the fault. clang's `-fsanitize=undefined` (on in zig's debug and release-safe builds)
+catches the same thing at every member access.
 
 ## Speed or exact results
 
 By default styx picks accuracy and reproducibility: every level computes each operation with the
 scalar code's formulas, in the same order, so every level gives the same bits. The one split is
-FMA: levels with fused multiply-add (`V3`, `V4`, and `VECMATH_SCALAR` when the compiler targets a
-CPU with FMA) fuse some multiply-adds, rounding once instead of twice, so they give one set of
-bits and the levels without it (`V1`, `V2`, `AVX`, and `VECMATH_SCALAR` otherwise) another. Each
-set is the same on clang and MSVC, whatever CPU the build targets (a `V1` build for an FMA CPU
-gives the `V1` bits): styx fuses exactly where its formulas say so (`dot`, `cross`, the matrix
-products, determinants and inverses, `sin_cos`' polynomials, ...) and turns clang's own fusion
-off inside the library. Your code after the header is compiled as before.
+FMA: levels with fused multiply-add (`V3`, `V4`, and `VECMATH_SCALAR` when the target CPU has
+FMA) fuse some multiply-adds, rounding once instead of twice, so they give one set of bits and the
+levels without it (`V1`, `V2`, `AVX`, and `VECMATH_SCALAR` otherwise) another. Each set is the
+same on clang and MSVC, whatever the target CPU (a `V1` build with a target CPU that has FMA gives
+the `V1` bits): styx fuses exactly where its formulas say so (`dot`, `cross`, the matrix products,
+determinants and inverses, `sin_cos`' polynomials, ...) and turns clang's own fusion off inside
+the library. Your code after the header is compiled as before.
 [explorations/fma](explorations/fma/README.md) lists every fused form, its accuracy and speed.
 
 Three defines trade some of the reproducibility for speed. Each is on when defined empty or
@@ -132,14 +168,15 @@ unless they are defined as 0. Every operation it changes:
 
 | Operation | Levels | Default | With `VECMATH_FAST_SIMD` | Precision | Time (ns) |
 |---|---|---|---|---|---|
-| mat4 `determinant` | v1, v2 | two-row Laplace expansion | expansion along row 0 with shared 2x2 subfactors, two terms per register | the same | 1.78-1.93 → 1.70-1.73 |
-| mat4 `inverse` | v1, v2 | 2x2 block method | cofactors from shared 2x2 subfactors, two per register | the same | 6.6-6.8 → 5.7-6.0 |
+| mat4 `determinant` | V1, V2 (sse code) | two-row Laplace expansion | expansion along row 0 with shared 2x2 subfactors, two terms per register | the same | 1.82-1.96 → 1.72-1.77 |
+| mat4 `inverse` | V1, V2 (sse code) | 2x2 block method | cofactors from shared 2x2 subfactors, two per register | the same | 6.8-6.9 → 5.7-6.0 |
 | `sin_cos`, quat `rotation`, `rotation_x/y/z` | all | see [Fast trigonometry](#fast-trigonometry) | | | |
-| float `norm` (vec2f, vec3f, vec4f, quatf) | v1-v4 | see [Fast norm](#fast-norm) | | | |
+| float `norm` (vec2f, vec3f, vec4f, quatf) | V1 to V4 | see [Fast norm](#fast-norm) | | | |
 
-Legend: time per call in the single mode of `benchmarks/simd_paths`, default → fast, over clang
-and MSVC; lower is better. "The same": both formulas have the same accuracy on random and
-ill-conditioned matrices ([explorations/mat4_determinant](explorations/mat4_determinant/README.md),
+Legend: ns per call in the single mode of `benchmarks/simd_paths` on an AMD Zen 5 CPU, default →
+fast, the range over clang and MSVC and both levels; lower is better. "The same": both formulas
+have the same accuracy on random and ill-conditioned matrices
+([explorations/mat4_determinant](explorations/mat4_determinant/README.md),
 [explorations/mat4_inverse](explorations/mat4_inverse/README.md)); the comparison of the two is
 in [explorations/mat4_avx_paired](explorations/mat4_avx_paired/README.md).
 
@@ -155,31 +192,34 @@ together with a polynomial. By default they favour quality; `VECMATH_FAST_TRIG` 
 
 | | Default (quality) | `VECMATH_FAST_TRIG` (speed) |
 |---|---|---|
-| Algorithm | the same on every compiler and SIMD path | fastest per compiler |
+| Algorithm | the same on every compiler and level | fastest per compiler |
 | double | within 1 ulp near the zeros of sin/cos, 1-2 ulp from the C library elsewhere | MSVC: Intel SVML, up to ~4 ulp; clang/gcc: same as the default |
 | float | computed in double and rounded: correctly rounded | MSVC: SVML; clang/gcc: float polynomial; up to 2 ulp |
 
 The default only uses SSE2 (and FMA at the levels with FMA, where it fuses the range reduction
 and the polynomials; double results follow the two FMA families above, float is correctly rounded
-in both), so it works on every path. Angles beyond ±1e9 (and inf/NaN) are passed
-to `std::sin` / `std::cos`. The speed difference is a few nanoseconds per call (e.g. float: about
-6 ns vs 5 ns with clang), so the default suits most geometry and game code.
+in both), so it works at every level, `VECMATH_SCALAR` included. Angles beyond ±1e9 (and
+inf/NaN) are passed to `std::sin` / `std::cos`. The speed difference is 1-2 ns per call (float:
+about 6 ns against 5 ns with clang), so the default suits most geometry and game code.
 
 ### Fast norm
 
 The float `norm` divides by a square root, which is limited by the CPU's divider.
-`VECMATH_FAST_NORM` makes the sse4 and sse2 paths multiply by an approximate `1 / sqrt` instead
-(`rsqrt` and one Newton step):
+`VECMATH_FAST_NORM` makes the float types' SIMD code, at every level from `V1` to `V4`, multiply
+by an approximate `1 / sqrt` instead (`rsqrt` and one Newton step):
 
 | | Default (exact) | `VECMATH_FAST_NORM` |
 |---|---|---|
-| float `norm` (sse4, sse2) | `a / sqrt( s )`: up to 1.5 ulp, as the scalar code | up to 3.6 ulp, mean 0.45; length within 2 float epsilons of 1 |
-| speed (Zen 5) | 1.3-1.4 ns | 0.85-1.1 ns |
+| float `norm` | `a / sqrt( s )`: up to 1.5 ulp, as the scalar code | up to 3.6 ulp, mean 0.45; length within 2 float epsilons of 1 |
+| ns per call (AMD Zen 5) | 1.25-1.35 | 0.80-1.05 |
 | zero, denormal, inf, NaN | | the exact code, same results |
-| same on every CPU | yes | no: `rsqrt` differs between Intel and AMD |
+| same on every CPU | yes | no: `rsqrt` gives other bits on Intel than on AMD |
 
-`len`, the float path and the double types are not affected. The measurements are in
-[explorations/fast_norm](explorations/fast_norm/README.md).
+Legend: ulp = units in the last place, error against the exact quotient, lower is better; ns per
+call in the single mode of `benchmarks/simd_paths`, over clang and MSVC, lower is better.
+
+`len`, the scalar code (`VECMATH_SCALAR`) and the double types are not affected. The measurements
+are in [explorations/fast_norm](explorations/fast_norm/README.md).
 
 ## Memory arenas
 
@@ -207,7 +247,7 @@ pages above `initial` back; `release` (or the destructor) gives everything back.
 - **Typed:** `typed_buffer_arena<T>`, `typed_fixed_arena<T>`, `typed_growing_arena<T>` hold one
   array of a trivially destructible `T`, sized in elements: `push()`, `push( value )`,
   `push_array( n )`, `push_array( values, n )`, the `_zeroed` and `try_` forms, `operator[]`,
-  `count()`, `data()`.
+  `count()`, `capacity()`, `data()`, and `begin()` / `end()` for range-for loops.
 - **Refs:** `arena_ref` and `typed_arena_ref<T>` let a function push into an arena it doesn't
   own; they can't reset it. A ref must not outlive a move of its arena.
 
@@ -230,13 +270,14 @@ const styx::mem::memory_report &r = render.update();
 ```
 
 The arenas count nothing: `update()` reads each tracked arena's position, committed and
-reserved bytes and peak, and `for_each` visits each arena's numbers. One tracker per subsystem
-gives usage per subsystem. The tracked arenas form a list through their own states, so a tracker
-allocates nothing; an arena keeps its place through moves and leaves on `release` or
-destruction. A tracker moves too, taking its arenas along, so a struct holding a tracker and its
-arenas (tracker declared first) can be moved. `update()` and the tracked arenas' construction, moves and destruction belong on
-one thread; pushes, resets and grows may run on others meanwhile (the arenas write what
-`update()` reads with relaxed atomic stores, which cost a push nothing). The sums are exact when
+reserved bytes and peak, `report()` returns the last update's sums, and `for_each` visits each
+arena's numbers. One tracker per subsystem gives usage per subsystem. The tracked arenas form a
+list through their own states, so a tracker allocates nothing; an arena keeps its place through
+moves and leaves on `release` or destruction. A tracker moves too, taking its arenas along, so a
+struct holding a tracker and its arenas (tracker declared first) can be moved. `update()` and the
+tracked arenas' construction, moves and destruction belong on one thread; pushes, resets and
+grows may run on others meanwhile (the arenas write what `update()` reads with relaxed atomic
+stores, which cost a push nothing). The sums are exact when
 read; their peaks are the largest seen by an update, so a peak between two updates is missed
 (`peaks`, the sum of the arenas' own exact peaks, bounds it from above).
 
@@ -246,12 +287,12 @@ read; their peaks are the largest seen by an update, so a peak between two updat
 |---|---|---|
 | `STYX_MEM_CHECK` | (the tests always define it) | the typed `operator[]` checks the index against `count()` and reports through `STYX_MEM_FAIL` |
 | `STYX_MEM_POISON` | `-Dmem-poison` | memory at and above the position is poisoned under ASan, so a stale or overrunning access is reported; without ASan a reset fills what it frees with 0xDD |
-| (ASan) | `-Dasan` (MSVC only; zig ships no ASan runtime on Windows) | builds with `-fsanitize=address` |
+| (ASan) | `-Dasan` (MSVC only: zig ships no ASan runtime) | builds with `-fsanitize=address` |
 
 **Speed.** A push onto a warm typed arena costs 0.55-0.65 ns, as fast as a hand-written bump
 pointer, against about 19 ns for `malloc`/`free` and 19-31 ns for `new`/`delete`. Untyped
 pushes cost 0.1-0.2 ns more (they align each push). ns per 32-byte object, 10000 made and freed
-per frame, fastest of 300 frames, lower is better (Zen 5):
+per frame, fastest of 300 frames, lower is better (AMD Zen 5):
 
 | | `typed_fixed_arena` | `malloc`/`free` | `new`/`delete` | `std::vector`, reused | new arena every frame |
 |---|---:|---:|---:|---:|---:|
@@ -264,10 +305,16 @@ so keep arenas alive across frames. The program and the full results are in
 
 ## Building
 
-Two builds with the same steps and options: `zig build` compiles with clang, `build.py` with MSVC.
-Both are tested on Windows, and the zig build also on Linux: with Docker,
-`python tools/linux/linux.py <step> [options]` runs `zig build` in a Debian container (see the
-script for its options).
+Two builds with the same steps and options: `zig build` compiles with clang (zig's own), and
+`build.py` with MSVC. Both run on x86-64 Windows. The zig build also runs on x86-64 Linux; on a
+Windows machine with Docker, `python tools/linux/linux.py <step> [options]` runs it in a Debian
+container (see the script for its options).
+
+Both builds compile for the machine they run on unless told otherwise: the target CPU defaults to
+this machine's CPU (`-Dcpu`), and the CPU level of the tests to the highest that target CPU has
+(`-Dlevel`). The benchmarks instead build each level with its oldest target CPU (`-Dbench-cpu`).
+A target CPU or level this machine can't run is an error, since the step would fail when it runs
+the programs.
 
 - **zig:** [Zig](https://ziglang.org/) 0.17.1 on the PATH.
 - **MSVC:** Python 3 and Visual Studio (or its Build Tools) with the C++ workload. `build.py` finds
@@ -283,15 +330,16 @@ zig build <step> [options]
 python build.py <step> [options]
 ```
 
-`build_msvc.bat <step> [options]` runs `build.py` too. The options are the same for both, in zig's
+`build_msvc.bat <step> [options]` runs `build.py` too. The options are the same for both, apart
+from the few the table marks as one build's only (`-Dasan` exists only in `build.py`), in zig's
 syntax: `-Dname=value`, a bare `-Dname` for a true bool. `-l` lists the steps, `-h` the options.
-With no step, both build the test program without running it.
-Both rebuild only what changed and compile a step's programs in parallel; the programs then run one
-after another, so benchmark timings don't compete. build.py keeps what each program was built from
+With no step, both build the test program without running it. Both rebuild only what changed
+and compile a step's programs in parallel; the programs then run one after another, so benchmark
+timings don't compete. build.py keeps what each program was built from
 in `build/msvc/<step>/<program>.build.json` (the commands, and the source and headers cl read).
 
-Every step puts its programs in `build/clang/<step>/` or `build/msvc/<step>/`, each with its PDB
-and absolute source paths, so a debugger (RemedyBG, RAD Debugger, WinDbg or cdb) can start them
+Every step puts its programs in `build/clang/<step>/` or `build/msvc/<step>/`, on Windows each
+with its PDB and absolute source paths, so a debugger (RemedyBG, RAD Debugger, WinDbg or cdb) can start them
 from a fixed path. `-Drun=false` builds a step without running it.
 
 ### Common commands
@@ -308,7 +356,7 @@ Release build of the tests at every CPU level this machine has:
 python build.py test-all --release=fast
 ```
 
-Tests at one level, built for the oldest CPU of that level:
+Tests at one level, with the oldest target CPU of that level:
 
 ```sh
 zig build test -Dlevel=avx -Dcpu=sandybridge
@@ -346,7 +394,7 @@ python build.py test -Drun=false
 | `-Dfast-norm`, `-Dfast-norm=false` | `true`, `false` | on with `-Dfast-simd`, else off | Fast float norm (`VECMATH_FAST_NORM`) instead of exact; false defines it as 0, which keeps the exact norm with `-Dfast-simd` |
 | `-Dfast-simd`, `-Dfast-simd=false` | `true`, `false` | false | Fastest SIMD algorithm per operation, not bit-identical between levels (`VECMATH_FAST_SIMD`) |
 | `-Dmem-poison`, `-Dmem-poison=false` | `true`, `false` | false | Build the tests with `STYX_MEM_POISON`: the arenas poison (under ASan) or fill with 0xDD the memory at and above their position |
-| `-Dasan`, `-Dasan=false` | `true`, `false` | false | Build the tests with -fsanitize=address (AddressSanitizer); MSVC only, zig on Windows ships no ASan runtime |
+| `-Dasan`, `-Dasan=false` | `true`, `false` | false | Build the tests with -fsanitize=address (AddressSanitizer); MSVC only: zig ships no ASan runtime |
 | `-Dsingle-header=false` | `true`, `false` | true | Regenerate `single_headers/styx.h` from `src/` with quom before building (needs Python and quom) |
 | `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<clang\|msvc>/<step>/`, to start in a debugger |
 | `-Doptimize=<mode>` | `debug`, `safe`, `fast`, `small` | debug; benchmarks and explorations: fast | Optimize mode; MSVC has no safe or small mode and builds them with its release flags |
@@ -417,6 +465,10 @@ on MSVC, so warnings fail them.
 | `mat4-align` | mat4 (double) operations at different offsets from a 64-byte boundary in `explorations/mat4_align` | v4, v3, each for its oldest CPU |
 | `mat4-inverse-zmm-exact` | mat4 and mat4f inverse with the 2x2 block products in zmm registers, against the library's bits, in `explorations/mat4_inverse_zmm` | the target CPU (needs v4 or higher, else left out) |
 | `mat4-inverse-zmm-speed` | mat4 and mat4f inverse with the 2x2 block products in zmm registers, timed in `explorations/mat4_inverse_zmm` | the target CPU (needs v4 or higher, else left out) |
+| `avx-float-exact` | AVX, FMA and AVX-512 candidates for mat3f, quatf and vec3f against the library's bits, in `explorations/avx_float` | v4, v3, avx, each for its oldest CPU |
+| `avx-float-speed` | AVX, FMA and AVX-512 candidates for mat3f, quatf and vec3f timed against the library, in `explorations/avx_float` | v4, v3, avx, each for its oldest CPU |
+| `wide-aligned-exact` | wider-register matrix code ruled out before the present alignments, against the library's bits, in `explorations/wide_aligned` | v4, v3, avx, each for its oldest CPU |
+| `wide-aligned-speed` | wider-register matrix code ruled out before the present alignments, timed against the library, in `explorations/wide_aligned` | v4, v3, avx, each for its oldest CPU |
 | `arena-push-speed` | styx arena pushes against `new/delete`, `malloc/free` and std::vector, timed in `explorations/arena_push` | the target CPU |
 | `arena-stats-cost` | the cost of memory statistics counters on an arena's push fast path, timed in `explorations/arena_stats` | the target CPU |
 | `arena-fill-speed` | ways to fill a styx arena with data (copy from an array, or compute each element) against memcpy and std::vector, timed in `explorations/arena_fill` | the target CPU |
@@ -426,8 +478,9 @@ The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test
 built from `test/tests.cpp`, which includes `single_headers/styx.h`. The test program prints which
 CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig
 accuracy sweeps (10× the angles of the quick ones) are hidden; run them with `test.exe "[trig]"`.
-`test-min-cpu` builds each level for the oldest CPU it runs on (see the table above), which checks
-that no level uses instructions it shouldn't. Both builds compile as C++17.
+`test-min-cpu` builds each level with the oldest target CPU it runs on (see
+[Choosing the CPU level](#choosing-the-cpu-level)), which checks that no level uses instructions
+it shouldn't. Both builds compile as C++17.
 
 The tables above are generated from `programs.json`, which `build.zig` and `build.py` read too:
 after changing an option, a step or a program there, run `python build.py readme`
@@ -437,9 +490,11 @@ after changing an option, a step or a program there, run `python build.py readme
 
 `benchmarks/` holds programs that measure styx's speed, one folder per benchmark. They help
 decide, for example, where a hand-written SIMD version pays off. `zig build bench` runs them all
-with clang, `python build.py bench` with MSVC; each benchmark also has its own step. The benchmark steps take the same
-optimize options as the rest of the build but default to `--release=fast` when none is given;
-`-Doptimize=debug` times debug builds.
+with clang, `python build.py bench` with MSVC; each benchmark also has its own step. The benchmark
+steps take the same optimize options as the rest of the build but default to `--release=fast`
+when none is given; `-Doptimize=debug` times debug builds. They build every level this machine
+has, each with that level's oldest target CPU, next to the scalar code built with the same target
+CPU.
 [benchmarks/README.md](benchmarks/README.md) lists them and explains how to add one.
 
 ## Explorations
@@ -471,38 +526,51 @@ python tools/single_header.py --check
 
 ```
 src/
-  styx.h            entry point: includes vecmath, os, util, memory and geometric
-  vecmath/          vector, quaternion and matrix types
-    vecmath.h       shared definitions and the CPU level selection
-    helpers/        internal helpers used by more than one folder, by purpose (lanes.inl,
-                    fma.inl, convert.inl, ...), namespace styx::helpers
-    *.h             type declarations
-    scalar/         the scalar code for both precisions (vec4_float.inl, vec4_double.inl)
-    sse/            float types from v1: SSE2 with SSE4 branches; also the double types at
-                    v1 and v2 (vec4_sse.inl next to vec4f_sse.inl)
-    avx/            double types from the avx level: AVX with AVX2 branches; also mat4f from
-                    the avx level (AVX2 and AVX-512 branches)
-    sse/helpers/ avx/helpers/
-                    internal helpers of one folder, by purpose (sums.inl, lanes.inl, dots.inl),
-                    plus type-specific ones (quat_sse_helpers.inl for quat_sse.inl), in a namespace
-                    per instruction set: styx::sse, styx::avx, styx::avx2 or styx::fma for helpers
-                    that exist only with that set
-    conversions.inl conversions from the float storage, shared by all paths
-    sincos.inl      sin_cos (trigonometry), shared by all paths
-  geometric/        geometric functions
-  memory/           the arenas and memory_tracker, namespace styx::mem (arena.h,
-                    typed_arena.h, memory_tracker.h)
-    helpers/        the arenas' shared internals, namespace styx::mem::helpers
-  os/               the OS calls styx is built on, namespace styx::os (memory.h, clock.h)
-  util/             random numbers, timer, CPU feature detection
+  styx.h              entry point: includes vecmath, os, util, memory and geometric, in that order
+  vecmath/            vector, quaternion and matrix types (namespace styx)
+    vecmath.h         shared definitions, the CPU level selection, the speed options, and the
+                      includes that pick each type's code for the level
+    vec2.h ... mat4f.h  the types' declarations, one header per type
+    scalar/           the implementation with no SIMD and no instruction set beyond x86-64's
+                      base; used only with VECMATH_SCALAR. One file per type and precision
+                      (vec4_double.inl, vec4_float.inl, ...)
+    sse/              the implementation that assumes SSE2 as its baseline; SSE4 is used only
+                      behind #if defined( VECMATH_HAS_SSE4 ) checks. One file per type
+                      (vec4_sse.inl for vec4, vec4f_sse.inl for vec4f)
+    avx/              the implementation that assumes SSE2, SSE4 and AVX as its baseline; AVX2,
+                      FMA and AVX-512 are used only behind #if defined( VECMATH_HAS_... ) checks.
+                      One file per type (vec4_avx.inl for vec4, vec4f_avx.inl for vec4f)
+    helpers/          internals shared by more than one of those folders, by purpose (lanes,
+                      fma, arith, convert, the sin_cos polynomial, the alignment check, ...),
+                      namespace styx::helpers
+    sse/helpers/      internals of one folder: one file per type (vec3_sse_helpers.inl for
+    avx/helpers/      vec3_sse.inl, ...) plus shared ones (sse: sums, fast_norm; avx: lanes,
+                      dots, fast_norm, mat2_blocks), in a namespace per instruction set: styx::sse,
+                      styx::avx, styx::avx2, styx::avx512, or styx::fma for helpers that exist
+                      only with FMA
+    conversions.inl   the explicit conversions every level shares (from the float storage, and
+                      between the matrix precisions)
+    sincos.inl        sin_cos, shared by every level
+  geometric/          geometric functions, namespace styx::geometric
+  memory/             the arenas and memory_tracker, namespace styx::mem (arena.h,
+                      typed_arena.h, memory_tracker.h; memory.h includes them all)
+    helpers/          the arenas' shared internals, namespace styx::mem::helpers
+  os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
+                      (memory.h, clock.h; os.h includes both)
+  util/               random numbers, timer, swap, CPU feature detection (cpuinfo..h)
 single_headers/
-  styx.h            generated amalgamation of src/
-test/               Catch tests (tests.cpp includes the single header)
-benchmarks/         speed measurements, one folder per benchmark
-explorations/       research code behind design decisions, one folder per topic
-build.py, build_msvc.bat   MSVC build with build.zig's steps and options
-tools/single_header.py   regenerates single_headers/styx.h (both builds run it)
-build.zig           Zig (clang) build
-programs.json       the exploration programs, read by build.zig and build.py
-.clang-format       code style
+  styx.h              generated amalgamation of src/; don't edit
+test/                 Catch2 tests: tests.cpp includes the single header and the *_test.h
+                      files, which are grouped like src/ (vecmath/, memory/, os/)
+benchmarks/           speed measurements, one folder per benchmark
+explorations/         research code behind design decisions, one folder per topic
+tools/
+  single_header.py    regenerates single_headers/styx.h (both builds run it)
+  linux/              Docker image and script that run the zig build on Linux
+build.zig             the zig (clang) build
+build.py              the MSVC build, with build.zig's steps and options
+build_msvc.bat        runs build.py
+programs.json         the build's options, steps and programs, read by build.zig and build.py
+                      (and by `build.py readme` for the tables above)
+.clang-format         code style
 ```

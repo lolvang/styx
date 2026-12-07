@@ -261,6 +261,21 @@ namespace styx {
 #endif
 #define VECMATH_CHECK_ALIGN( T ) VECMATH_CHECK_ALIGN_OF( this, T )
 
+  namespace helpers {
+    // p, which the caller knows is N-byte aligned, with that alignment told to clang and gcc. The
+    // avx code loads and stores whole matrices with the unaligned intrinsics on such a pointer:
+    // clang then keeps its 32-byte accesses whole even under tunings that split unaligned ones
+    // (sandybridge, x86-64-v2 + AVX), and MSVC, which unrolls loops around the aligned intrinsics
+    // less (mat4f a + b at v4: 0.20 against 0.34 ns), sees plain unaligned ones.
+    template <unsigned N, typename T> inline T *assume_aligned( T *p ) {
+#if defined( __clang__ ) || defined( __GNUC__ )
+      return static_cast<T *>( __builtin_assume_aligned( p, N ) );
+#else
+      return p;
+#endif
+    }
+  } // namespace helpers
+
   struct vec_union_f {
     union alignas( 16 ) {
       __m128 s;
@@ -327,20 +342,22 @@ namespace styx {
 #include "vec4.h"
 #include "vec4f.h"
 
-// Float types: the sse code (with SSE4 branches from v2) from v1, else the scalar code. mat2f and
-// mat4f have avx code (with AVX2 and AVX-512 branches) from the avx level.
-#if defined( VECMATH_HAS_SSE2 )
+// Float types: the avx code (with AVX2, FMA and AVX-512 branches) from the avx level; the sse code
+// (with SSE4 and FMA branches) at v1 and v2; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 #include "avx/mat2f_avx.inl"
-#else
-#include "sse/mat2f_sse.inl"
-#endif
-#include "sse/mat3f_sse.inl"
-#if defined( VECMATH_HAS_AVX )
+#include "avx/mat3f_avx.inl"
 #include "avx/mat4f_avx.inl"
+#include "avx/quatf_avx.inl"
+#include "avx/vec2f_avx.inl"
+#include "avx/vec3f_avx.inl"
+#include "avx/vec4f_avx.inl"
 #else
+// Each file is included once: the single header keeps only the first include of a file.
+#if defined( VECMATH_HAS_SSE2 )
+#include "sse/mat2f_sse.inl"
+#include "sse/mat3f_sse.inl"
 #include "sse/mat4f_sse.inl"
-#endif
 #include "sse/quatf_sse.inl"
 #include "sse/vec2f_sse.inl"
 #include "sse/vec3f_sse.inl"
@@ -353,6 +370,7 @@ namespace styx {
 #include "scalar/vec2_float.inl"
 #include "scalar/vec3_float.inl"
 #include "scalar/vec4_float.inl"
+#endif
 #endif
 
 // Double types: the avx code (with AVX2 branches from v3) from the avx level; the sse code at v1

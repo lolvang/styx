@@ -52,6 +52,13 @@ namespace styx {
     _r[2].w = 0;
   }
 
+  inline mat3f::mat3f( const mat3f &o ) {
+    VECMATH_CHECK_ALIGN( mat3f );
+    _r[0] = o._r[0];
+    _r[1] = o._r[1];
+    _r[2] = o._r[2];
+  }
+
   inline mat3f &mat3f::operator=( const mat3f &o ) {
     VECMATH_CHECK_ALIGN( mat3f );
     _r[0] = o._r[0];
@@ -180,31 +187,6 @@ namespace styx {
     return r;
   }
 
-#if defined( VECMATH_HAS_FMA )
-  // Element i of m * v is fmadd( m[i].z, v.z, fmadd( m[i].x, v.x, m[i].y v.y ) ), as in the scalar
-  // version: transpose m (with a zero fourth row) and multiply-add its columns by the elements of v
-  // broadcast from memory (the FMA levels have AVX), the same shuffles as transposing the products.
-  // w is 0 * v.x .., -0 or NaN for negative or infinite elements, so it is cleared to +0.
-  inline vec3f operator*( const mat3f &m, const vec3f &v ) {
-    __m128 zero = _mm_setzero_ps();
-    __m128 m01l = _mm_unpacklo_ps( m._r[0].s, m._r[1].s ); // [ m00 m10 m01 m11 ]
-    __m128 m01h = _mm_unpackhi_ps( m._r[0].s, m._r[1].s ); // [ m02 m12 0 0 ]
-    __m128 m2l  = _mm_unpacklo_ps( m._r[2].s, zero );      // [ m20 0 m21 0 ]
-    __m128 m2h  = _mm_unpackhi_ps( m._r[2].s, zero );      // [ m22 0 0 0 ]
-    __m128 c0   = _mm_movelh_ps( m01l, m2l );              // [ m00 m10 m20 0 ]
-    __m128 c1   = _mm_movehl_ps( m2l, m01l );              // [ m01 m11 m21 0 ]
-    __m128 c2   = _mm_movelh_ps( m01h, m2h );              // [ m02 m12 m22 0 ]
-    __m128 x    = _mm_broadcast_ss( &v.a[0] );             // [ v0 v0 v0 v0 ]
-    __m128 y    = _mm_broadcast_ss( &v.a[1] );             // [ v1 v1 v1 v1 ]
-    __m128 z    = _mm_broadcast_ss( &v.a[2] );             // [ v2 v2 v2 v2 ]
-    __m128 sum  = _mm_fmadd_ps( c0, x, _mm_mul_ps( c1, y ) );
-    sum         = _mm_fmadd_ps( c2, z, sum );
-    __m128 mask = helpers::mask_xyz_ps();
-    vec3f  r;
-    r.s = _mm_and_ps( sum, mask ); // w = +0
-    return r;
-  }
-#else
   // Element i of m * v is dot( m[i], v ): multiply every row by v, transpose the three products
   // (with a zero fourth row) and add the transposed rows, so each element is
   // ( pix + piy ) + piz as in the scalar version, and w is 0. No horizontal sums.
@@ -225,7 +207,6 @@ namespace styx {
     r.s = _mm_add_ps( _mm_add_ps( x, y ), z ); // ( x + y ) + z
     return r;
   }
-#endif
 
   // Whole rows times or over s, or over b (each element as in the scalar version), w cleared.
   inline mat3f operator*( const mat3f &m, const fp32 v ) {
@@ -272,33 +253,23 @@ namespace styx {
 
   // The scalar version's chain, with rows [ a b c ] [ d e f ] [ g h i ]:
   //   ( a e ) i + ( b f ) g + ( c d ) h - ( c e ) g - ( b d ) i - ( a f ) h
-  // added in the same order (with FMA each product fused into the sum, the first into ( b f ) g).
+  // added in the same order.
   // The six products of two elements are made two at a time in lanes 0 and 1; the sum is serial,
   // in lane 0.
   inline fp32 determinant( const mat3f &m ) {
-    __m128 r0 = m._r[0].s;                                           // [ a b .. ]
-    __m128 r1 = m._r[1].s;                                           // [ d e .. ]
-    __m128 r2 = m._r[2].s;                                           // [ g h .. ]
-    __m128 ed = _mm_shuffle_ps( r1, r1, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ e d .. ]
-    __m128 ba = _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ b a .. ]
-    __m128 hg = _mm_shuffle_ps( r2, r2, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ h g .. ]
-    __m128 cc = _mm_set1_ps( m._r[0].z );                            // [ c c .. ]
-    __m128 ff = _mm_set1_ps( m._r[1].z );                            // [ f f .. ]
-    __m128 ii = _mm_set1_ps( m._r[2].z );                            // [ i i .. ]
-    __m128 pa = _mm_mul_ps( r0, ed );                                // [ ae bd .. ]
-    __m128 pb = _mm_mul_ps( cc, r1 );                                // [ cd ce .. ]
-    __m128 pc = _mm_mul_ps( ba, ff );                                // [ bf af .. ]
-    __m128 qc = _mm_mul_ps( pc, r2 );                                // [ bfg afh .. ]
-#if defined( VECMATH_HAS_FMA )
-    __m128 pa1 = _mm_shuffle_ps( pa, pa, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ bd .. ]
-    __m128 pb1 = _mm_shuffle_ps( pb, pb, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ ce .. ]
-    __m128 pc1 = _mm_shuffle_ps( pc, pc, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ af .. ]
-    __m128 s   = _mm_fmadd_ss( pa, ii, qc );                          // ae i + bfg
-    s          = _mm_fmadd_ss( pb, hg, s );                           // + cd h
-    s          = _mm_fnmadd_ss( pb1, r2, s );                         // - ce g
-    s          = _mm_fnmadd_ss( pa1, ii, s );                         // - bd i
-    s          = _mm_fnmadd_ss( pc1, hg, s );                         // - af h
-#else
+    __m128 r0  = m._r[0].s;                                           // [ a b .. ]
+    __m128 r1  = m._r[1].s;                                           // [ d e .. ]
+    __m128 r2  = m._r[2].s;                                           // [ g h .. ]
+    __m128 ed  = _mm_shuffle_ps( r1, r1, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ e d .. ]
+    __m128 ba  = _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ b a .. ]
+    __m128 hg  = _mm_shuffle_ps( r2, r2, _MM_SHUFFLE( 3, 2, 0, 1 ) ); // [ h g .. ]
+    __m128 cc  = _mm_set1_ps( m._r[0].z );                            // [ c c .. ]
+    __m128 ff  = _mm_set1_ps( m._r[1].z );                            // [ f f .. ]
+    __m128 ii  = _mm_set1_ps( m._r[2].z );                            // [ i i .. ]
+    __m128 pa  = _mm_mul_ps( r0, ed );                                // [ ae bd .. ]
+    __m128 pb  = _mm_mul_ps( cc, r1 );                                // [ cd ce .. ]
+    __m128 pc  = _mm_mul_ps( ba, ff );                                // [ bf af .. ]
+    __m128 qc  = _mm_mul_ps( pc, r2 );                                // [ bfg afh .. ]
     __m128 qa  = _mm_mul_ps( pa, ii );                                // [ aei bdi .. ]
     __m128 qb  = _mm_mul_ps( pb, hg );                                // [ cdh ceg .. ]
     __m128 qa1 = _mm_shuffle_ps( qa, qa, _MM_SHUFFLE( 1, 1, 1, 1 ) ); // [ bdi .. ]
@@ -309,7 +280,6 @@ namespace styx {
     s          = _mm_sub_ss( s, qb1 );                                // - ceg
     s          = _mm_sub_ss( s, qa1 );                                // - bdi
     s          = _mm_sub_ss( s, qc1 );                                // - afh
-#endif
     return _mm_cvtss_f32( s );
   }
 
@@ -317,9 +287,7 @@ namespace styx {
   // Rows of the inverse are the crosses of m's columns over the determinant, i.e. the transpose of
   // c0 = cross( r1, r2 ), c1 = cross( r2, r0 ), c2 = cross( r0, r1 ) of m's rows, divided by
   // det = ( c0x m00 + c1x m10 ) + c2x m20. Same products, sums and divisions in the same order as
-  // the scalar version, with FMA fused as its dot and cross (det = fmadd( c0x, m00, c1x m10 ) +
-  // c2x m20, rot2( a ) b - a rot2( b ) = fmsub( rot2( a ), b, a rot2( b ) )). With
-  // rot2( x ) = [ x2 x0 x1 ]:
+  // the scalar version. With rot2( x ) = [ x2 x0 x1 ]:
   //   cross( a, b ) = rot2( rot2( a ) b - a rot2( b ) )
   // Lane 3 of c0..c2 is "don't care": the transpose takes w from a zero row. The finished rows are
   // divided by [ det det det 1 ] (w = 0 / 1 = +0), so only the stores wait on the slow divisions;
@@ -333,24 +301,14 @@ namespace styx {
     __m128 r1_rot2 = _mm_shuffle_ps( r1, r1, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ m12 m10 m11 0 ]
     __m128 r2_rot2 = _mm_shuffle_ps( r2, r2, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ m22 m20 m21 0 ]
 
-#if defined( VECMATH_HAS_FMA )
-    __m128 d0 = _mm_fmsub_ps( r1_rot2, r2, _mm_mul_ps( r1, r2_rot2 ) );
-    __m128 d1 = _mm_fmsub_ps( r2_rot2, r0, _mm_mul_ps( r2, r0_rot2 ) );
-    __m128 d2 = _mm_fmsub_ps( r0_rot2, r1, _mm_mul_ps( r0, r1_rot2 ) );
-#else
     __m128 d0 = _mm_sub_ps( _mm_mul_ps( r1_rot2, r2 ), _mm_mul_ps( r1, r2_rot2 ) );
     __m128 d1 = _mm_sub_ps( _mm_mul_ps( r2_rot2, r0 ), _mm_mul_ps( r2, r0_rot2 ) );
     __m128 d2 = _mm_sub_ps( _mm_mul_ps( r0_rot2, r1 ), _mm_mul_ps( r0, r1_rot2 ) );
-#endif
     __m128 c0 = _mm_shuffle_ps( d0, d0, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // cross( r1, r2 )
     __m128 c1 = _mm_shuffle_ps( d1, d1, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // cross( r2, r0 )
     __m128 c2 = _mm_shuffle_ps( d2, d2, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // cross( r0, r1 )
 
-#if defined( VECMATH_HAS_FMA )
-    __m128 q01 = _mm_fmadd_ps( c0, r0, _mm_mul_ps( c1, r1 ) );
-#else
     __m128 q01 = _mm_add_ps( _mm_mul_ps( c0, r0 ), _mm_mul_ps( c1, r1 ) );
-#endif
     __m128 q   = _mm_add_ps( q01, _mm_mul_ps( c2, r2 ) );           // [ det .. .. .. ]
     __m128 det = _mm_shuffle_ps( q, q, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ det det det det ]
     det        = _mm_blend_ps( det, _mm_set1_ps( 1.f ), 0x8 );      // [ det det det 1 ]

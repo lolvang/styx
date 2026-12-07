@@ -2,7 +2,9 @@
 
 namespace styx {
 
-  struct mat2f {
+  // 32-byte aligned at every level, so the avx code reads and writes the matrix with aligned
+  // 32-byte accesses.
+  struct alignas( 32 ) mat2f {
     vec_union_f _r[2];
 
     mat2f() { VECMATH_CHECK_ALIGN( mat2f ); }

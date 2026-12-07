@@ -1,7 +1,7 @@
 #pragma once
 
-// Dot products of the double types in lane 0, in the scalar formulas' order and fusion
-// (namespace styx::avx, not part of the API).
+// Dot products in lane 0, in the scalar formulas' order and fusion: the double types', and the
+// float types' with FMA (namespace styx::avx, not part of the API).
 
 namespace styx {
   namespace avx {
@@ -49,6 +49,36 @@ namespace styx {
       s          = _mm_add_sd( s, hi );                  // ( p0+p1 )+p2
       return _mm_add_sd( s, _mm_unpackhi_pd( hi, hi ) ); // ( ( p0+p1 )+p2 )+p3
     }
+
+#if defined( VECMATH_HAS_FMA )
+    // The float types' dot products with FMA, in lane 0, fused as the scalar formulas are: each sum
+    // of two products as fmadd( a, b, c * d ). Without FMA the float avx code computes the same
+    // sums unfused. a and b are copied first, as in dot3_sd.
+
+    // fmadd( a0, b0, a1 * b1 ).
+    inline __m128 dot2_ss( const __m128 &a, const __m128 &b ) {
+      __m128 x = a, y = b;
+      __m128 p = _mm_mul_ps( x, y );                     // [ p0 p1 p2 p3 ]
+      return _mm_fmadd_ss( x, y, _mm_movehdup_ps( p ) ); // [ a0 b0 + p1 .. .. .. ]
+    }
+
+    // fmadd( a0, b0, a1 * b1 ) + a2 * b2.
+    inline __m128 dot3_ss( const __m128 &a, const __m128 &b ) {
+      __m128 x = a, y = b;
+      __m128 p = _mm_mul_ps( x, y );                         // [ p0 p1 p2 p3 ]
+      __m128 s = _mm_fmadd_ss( x, y, _mm_movehdup_ps( p ) ); // [ a0 b0 + p1 .. .. .. ]
+      return _mm_add_ss( s, _mm_movehl_ps( p, p ) );         // [ .. + p2 .. .. .. ]
+    }
+
+    // fmadd( a0, b0, a1 * b1 ) + fmadd( a2, b2, a3 * b3 ): the sum ( p0 + p1 ) + ( p2 + p3 ) with
+    // each pair fused.
+    inline __m128 dot4_ss( const __m128 &a, const __m128 &b ) {
+      __m128 x = a, y = b;
+      __m128 p = _mm_mul_ps( x, y );                         // [ p0 p1 p2 p3 ]
+      __m128 s = _mm_fmadd_ps( x, y, _mm_movehdup_ps( p ) ); // [ a0 b0 + p1 .. a2 b2 + p3 .. ]
+      return _mm_add_ss( s, _mm_movehl_ps( s, s ) );         // [ sum .. .. .. ]
+    }
+#endif
 
   } // namespace avx
 } // namespace styx

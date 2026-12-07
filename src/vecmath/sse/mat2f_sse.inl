@@ -155,22 +155,6 @@ namespace styx {
     return r;
   }
 
-#if defined( VECMATH_HAS_FMA )
-  // Element i of m * v is fmadd( m[i].x, v.x, m[i].y v.y ), as in the scalar version: both rows in
-  // one register times [ v0 v1 v0 v1 ], each odd product moved under the even element before it and
-  // added to that element's fused product; z and w are +0.
-  inline vec2f operator*( const mat2f &m, const vec2f &v ) {
-    __m128 zero = _mm_setzero_ps();
-    __m128 vv   = _mm_movelh_ps( v.s, v.s );                         // [ v0 v1 v0 v1 ]
-    __m128 rows = _mm_movelh_ps( m._r[0].s, m._r[1].s );             // [ m00 m01 m10 m11 ]
-    __m128 p    = _mm_mul_ps( rows, vv );                            // [ p00 p01 p10 p11 ]
-    __m128 odd  = _mm_shuffle_ps( p, p, _MM_SHUFFLE( 3, 3, 1, 1 ) ); // [ p01 p01 p11 p11 ]
-    __m128 s    = _mm_fmadd_ps( rows, vv, odd );                     // [ r0 .. r1 .. ]
-    vec2f  r;
-    r.s = _mm_shuffle_ps( s, zero, _MM_SHUFFLE( 0, 0, 2, 0 ) ); // [ r0 r1 0 0 ]
-    return r;
-  }
-#else
   // Element i of m * v is m[i].x v.x + m[i].y v.y: both rows in one register, multiplied by
   // [ v0 v1 v0 v1 ], then the even and odd products added, as in the scalar version; z and w are
   // +0.
@@ -185,7 +169,6 @@ namespace styx {
     r.s = _mm_add_ps( even, odd );
     return r;
   }
-#endif
 
   // Whole rows times or over s (each element m s, as in the scalar version), z and w cleared.
   inline mat2f operator*( const mat2f &m, const fp32 v ) {
