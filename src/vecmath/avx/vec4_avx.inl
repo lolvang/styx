@@ -7,6 +7,9 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) { s = _mm256_setr_pd( x, y, z, w ); }
+  // v's lanes and w in a register with one blend; built from the elements ( vec4( v.x, v.y, v.z,
+  // w ) ) it takes a shuffle per element.
+  inline vec4::vec4( const vec3 &v, fp64 w ) { s = _mm256_blend_pd( v.s, _mm256_set1_pd( w ), 8 ); }
   inline vec4::vec4( fp64 v ) { s = _mm256_set1_pd( v ); }
   inline vec4::vec4( const __m128 &d ) { s = _mm256_cvtps_pd( d ); }
   inline vec4::vec4( const __m256d &d ) { s = d; }

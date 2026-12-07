@@ -1570,9 +1570,12 @@ namespace styx {
 
 namespace styx {
 
+  struct vec3;
+
   struct vec4 : public vec_union {
     vec4() { VECMATH_CHECK_ALIGN( vec4 ); }
     vec4( fp64 x, fp64 y, fp64 z, fp64 w );
+    vec4( const vec3 &v, fp64 w ); // ( v.x, v.y, v.z, w )
     explicit vec4( fp64 v );
     vec4( const __m128 &d );
     explicit vec4( const vec_union &d );
@@ -1637,9 +1640,12 @@ namespace styx {
 
 namespace styx {
 
+  struct vec3f;
+
   struct vec4f : public vec_union_f {
     vec4f() { VECMATH_CHECK_ALIGN( vec4f ); }
     vec4f( fp32 x, fp32 y, fp32 z, fp32 w );
+    vec4f( const vec3f &v, fp32 w ); // ( v.x, v.y, v.z, w )
     explicit vec4f( fp32 s );
     vec4f( const __m128 &d );
     explicit vec4f( const vec_union &d );
@@ -4123,6 +4129,9 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) { s = _mm_setr_ps( x, y, z, w ); }
+  // v's lanes and w in a register with one blend; built from the elements ( vec4f( v.x, v.y, v.z,
+  // w ) ) it takes three inserts.
+  inline vec4f::vec4f( const vec3f &v, fp32 w ) { s = _mm_blend_ps( v.s, _mm_set1_ps( w ), 8 ); }
   inline vec4f::vec4f( fp32 o ) { s = _mm_set_ps1( o ); }
   inline vec4f::vec4f( const __m128 &d ) { s = d; }
   inline vec4f::vec4f( const vec_union &d ) { s = helpers::cvt_m128( d ); }
@@ -6085,6 +6094,16 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) { s = _mm_setr_ps( x, y, z, w ); }
+  // v's lanes and w in a register: one blend, or two shuffles without SSE4. Built from the elements
+  // ( vec4f( v.x, v.y, v.z, w ) ) it takes three inserts.
+  inline vec4f::vec4f( const vec3f &v, fp32 w ) {
+#if defined( VECMATH_HAS_SSE4 )
+    s = _mm_blend_ps( v.s, _mm_set1_ps( w ), 8 );
+#else
+    __m128 wz = _mm_shuffle_ps( _mm_set_ss( w ), v.s, _MM_SHUFFLE( 2, 2, 0, 0 ) ); // [ w w z z ]
+    s         = _mm_shuffle_ps( v.s, wz, _MM_SHUFFLE( 0, 2, 1, 0 ) );              // [ x y z w ]
+#endif
+  }
   inline vec4f::vec4f( fp32 o ) { s = _mm_set_ps1( o ); }
   inline vec4f::vec4f( const __m128 &d ) { s = d; }
   inline vec4f::vec4f( const vec_union &d ) { s = helpers::cvt_m128( d ); }
@@ -7958,6 +7977,12 @@ namespace styx {
     this->x = x;
     this->y = y;
     this->z = z;
+    this->w = w;
+  }
+  inline vec4f::vec4f( const vec3f &v, fp32 w ) {
+    this->x = v.x;
+    this->y = v.y;
+    this->z = v.z;
     this->w = w;
   }
   inline vec4f::vec4f( fp32 o ) {
@@ -10564,6 +10589,9 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) { s = _mm256_setr_pd( x, y, z, w ); }
+  // v's lanes and w in a register with one blend; built from the elements ( vec4( v.x, v.y, v.z,
+  // w ) ) it takes a shuffle per element.
+  inline vec4::vec4( const vec3 &v, fp64 w ) { s = _mm256_blend_pd( v.s, _mm256_set1_pd( w ), 8 ); }
   inline vec4::vec4( fp64 v ) { s = _mm256_set1_pd( v ); }
   inline vec4::vec4( const __m128 &d ) { s = _mm256_cvtps_pd( d ); }
   inline vec4::vec4( const __m256d &d ) { s = d; }
@@ -12499,6 +12527,10 @@ namespace styx {
     h[0] = _mm_setr_pd( x, y );
     h[1] = _mm_setr_pd( z, w );
   }
+  inline vec4::vec4( const vec3 &v, fp64 w ) {
+    h[0] = v.h[0];
+    h[1] = _mm_move_sd( _mm_set1_pd( w ), v.h[1] ); // [ z w ]
+  }
   inline vec4::vec4( fp64 v ) {
     h[0] = _mm_set1_pd( v );
     h[1] = h[0];
@@ -14418,6 +14450,12 @@ namespace styx {
     this->x = x;
     this->y = y;
     this->z = z;
+    this->w = w;
+  }
+  inline vec4::vec4( const vec3 &v, fp64 w ) {
+    this->x = v.x;
+    this->y = v.y;
+    this->z = v.z;
     this->w = w;
   }
   inline vec4::vec4( fp64 s ) {

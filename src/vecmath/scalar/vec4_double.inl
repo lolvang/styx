@@ -19,6 +19,12 @@ namespace styx {
     this->z = z;
     this->w = w;
   }
+  inline vec4::vec4( const vec3 &v, fp64 w ) {
+    this->x = v.x;
+    this->y = v.y;
+    this->z = v.z;
+    this->w = w;
+  }
   inline vec4::vec4( fp64 s ) {
     x = s;
     y = s;

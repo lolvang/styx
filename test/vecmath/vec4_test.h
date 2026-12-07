@@ -18,6 +18,14 @@ namespace styx {
       CHECK( vec4( a.to128() ).w == sd );
     }
 
+    TEST_CASE( "vec4_from_vec3_and_w" ) {
+      vec3 v( 1.5, -2.25, 3.75 );
+      CHECK( vec4( v, 4.5 ) == vec4( 1.5, -2.25, 3.75, 4.5 ) );
+      CHECK( vec4( v, -0.0 ).w == 0 );
+      CHECK( std::signbit( vec4( v, -0.0 ).w ) );
+      CHECK( vec4( v, 1 ) == vec4( v.x, v.y, v.z, 1 ) );
+    }
+
     TEST_CASE( "vec4_get_set" ) {
       fp64 sa = fp32( 1.2736392 ), sb = fp32( 2.4937838 ), sc = fp32( 3.6029289 ),
            sd = fp32( 4.8893727 );

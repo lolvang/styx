@@ -52,10 +52,11 @@ precisions: convert one operand first.
 
 ```cpp
 vec3 v3( 1, 2, 3 );
-vec4 v4 = vec4( v3 );   // ok: ( 1, 2, 3, 0 )
-vec3 b  = vec3( v4 );   // ok: drops w
-vec4f f = vec4f( v4 );  // ok: double -> float
-// v4 = v3;             // does not compile: the conversion must be explicit
+vec4 v4 = vec4( v3 );    // ok: ( 1, 2, 3, 0 )
+vec4 p  = vec4( v3, 1 ); // ok: ( 1, 2, 3, 1 ), a vec3 and w
+vec3 b  = vec3( v4 );    // ok: drops w
+vec4f f = vec4f( v4 );   // ok: double -> float
+// v4 = v3;              // does not compile: the conversion must be explicit
 ```
 
 ## Choosing the CPU level

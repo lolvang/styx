@@ -11,6 +11,10 @@ namespace styx {
     h[0] = _mm_setr_pd( x, y );
     h[1] = _mm_setr_pd( z, w );
   }
+  inline vec4::vec4( const vec3 &v, fp64 w ) {
+    h[0] = v.h[0];
+    h[1] = _mm_move_sd( _mm_set1_pd( w ), v.h[1] ); // [ z w ]
+  }
   inline vec4::vec4( fp64 v ) {
     h[0] = _mm_set1_pd( v );
     h[1] = h[0];

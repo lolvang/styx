@@ -139,8 +139,8 @@ inline vec3f make_v3( fp32 x, fp32 y, fp32 z ) { return vec3f( x, y, z ); }
 inline vec3  make_v3( fp64 x, fp64 y, fp64 z ) { return vec3( x, y, z ); }
 inline vec4f make_v4( fp32 x, fp32 y, fp32 z, fp32 w ) { return vec4f( x, y, z, w ); }
 inline vec4  make_v4( fp64 x, fp64 y, fp64 z, fp64 w ) { return vec4( x, y, z, w ); }
-inline vec4f make_v4( const vec3f &v, fp32 w ) { return vec4f( v.x, v.y, v.z, w ); }
-inline vec4  make_v4( const vec3 &v, fp64 w ) { return vec4( v.x, v.y, v.z, w ); }
+inline vec4f make_v4( const vec3f &v, fp32 w ) { return vec4f( v, w ); }
+inline vec4  make_v4( const vec3 &v, fp64 w ) { return vec4( v, w ); }
 inline vec3f xyz( const vec4f &v ) { return vec3f( v ); }
 inline vec3  xyz( const vec4 &v ) { return vec3( v ); }
 inline quatf make_q( const vec3f &v, fp32 s ) { return quatf( v, s ); }

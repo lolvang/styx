@@ -2,9 +2,12 @@
 
 namespace styx {
 
+  struct vec3f;
+
   struct vec4f : public vec_union_f {
     vec4f() { VECMATH_CHECK_ALIGN( vec4f ); }
     vec4f( fp32 x, fp32 y, fp32 z, fp32 w );
+    vec4f( const vec3f &v, fp32 w ); // ( v.x, v.y, v.z, w )
     explicit vec4f( fp32 s );
     vec4f( const __m128 &d );
     explicit vec4f( const vec_union &d );
