@@ -8504,14 +8504,24 @@ namespace styx {
   namespace avx {
 
     // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] + x2 b[2], each element
-    // of x broadcast from memory and multiplied by a whole row of b, added in the same order as the
-    // scalar version (with FMA fmadd( x2, b[2], fmadd( x0, b[0], x1 b[1] ) )). w is x0 0 + .., -0
-    // or NaN for negative or infinite elements, so it is cleared to +0. Lanes below: row k of b is
-    // b[k] = [ bk0 bk1 bk2 0 ].
-    inline __m256d mat3_avx_row( const fp64 *x, const mat3 &b ) {
-      __m256d x0 = _mm256_broadcast_sd( &x[0] ); // [ x0 x0 x0 x0 ]
-      __m256d x1 = _mm256_broadcast_sd( &x[1] ); // [ x1 x1 x1 x1 ]
-      __m256d x2 = _mm256_broadcast_sd( &x[2] ); // [ x2 x2 x2 x2 ]
+    // of x broadcast and multiplied by a whole row of b, added in the same order as the scalar
+    // version (with FMA fmadd( x2, b[2], fmadd( x0, b[0], x1 b[1] ) )). w is x0 0 + .., -0 or NaN
+    // for negative or infinite elements, so it is cleared to +0. Lanes below: row k of b is
+    // b[k] = [ bk0 bk1 bk2 0 ]. X is a vec3 or a matrix row (it has s and a).
+    //
+    // x0 is broadcast from memory: one broadcast load when x is in memory, one register broadcast
+    // when it is in a register. With AVX2, x1 and x2 are one lane permute each from the register
+    // (from memory, MSVC extracts and then broadcasts a row it already holds, two instructions);
+    // with AVX only, a register broadcast of them takes two, so they come from memory too.
+    template <class X> inline __m256d mat3_avx_row( const X &x, const mat3 &b ) {
+      __m256d x0 = _mm256_broadcast_sd( &x.a[0] ); // [ x0 x0 x0 x0 ]
+#if defined( VECMATH_HAS_AVX2 )
+      __m256d x1 = _mm256_permute4x64_pd( x.s, 0x55 ); // [ x1 x1 x1 x1 ]
+      __m256d x2 = _mm256_permute4x64_pd( x.s, 0xAA ); // [ x2 x2 x2 x2 ]
+#else
+      __m256d x1 = _mm256_broadcast_sd( &x.a[1] ); // [ x1 x1 x1 x1 ]
+      __m256d x2 = _mm256_broadcast_sd( &x.a[2] ); // [ x2 x2 x2 x2 ]
+#endif
 #if defined( VECMATH_HAS_FMA )
       __m256d sum = _mm256_fmadd_pd( x0, b._r[0].s, _mm256_mul_pd( x1, b._r[1].s ) );
       sum         = _mm256_fmadd_pd( x2, b._r[2].s, sum );
@@ -8593,9 +8603,9 @@ namespace styx {
   // Row i of a * b is row i of a times b (avx::mat3_avx_row); every row is computed before any is
   // stored, so a *= a works.
   inline mat3 &mat3::operator*=( const mat3 &o ) {
-    __m256d r0 = avx::mat3_avx_row( _r[0].a, o );
-    __m256d r1 = avx::mat3_avx_row( _r[1].a, o );
-    __m256d r2 = avx::mat3_avx_row( _r[2].a, o );
+    __m256d r0 = avx::mat3_avx_row( _r[0], o );
+    __m256d r1 = avx::mat3_avx_row( _r[1], o );
+    __m256d r2 = avx::mat3_avx_row( _r[2], o );
     _r[0].s    = r0;
     _r[1].s    = r1;
     _r[2].s    = r2;
@@ -8684,15 +8694,15 @@ namespace styx {
 
   inline mat3 operator*( const mat3 &a, const mat3 &b ) {
     mat3 r;
-    r._r[0].s = avx::mat3_avx_row( a._r[0].a, b );
-    r._r[1].s = avx::mat3_avx_row( a._r[1].a, b );
-    r._r[2].s = avx::mat3_avx_row( a._r[2].a, b );
+    r._r[0].s = avx::mat3_avx_row( a._r[0], b );
+    r._r[1].s = avx::mat3_avx_row( a._r[1], b );
+    r._r[2].s = avx::mat3_avx_row( a._r[2], b );
     return r;
   }
 
   inline vec3 operator*( const vec3 &v, const mat3 &m ) {
     vec3 r;
-    r.s = avx::mat3_avx_row( v.a, m );
+    r.s = avx::mat3_avx_row( v, m );
     return r;
   }
 

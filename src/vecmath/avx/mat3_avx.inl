@@ -70,9 +70,9 @@ namespace styx {
   // Row i of a * b is row i of a times b (avx::mat3_avx_row); every row is computed before any is
   // stored, so a *= a works.
   inline mat3 &mat3::operator*=( const mat3 &o ) {
-    __m256d r0 = avx::mat3_avx_row( _r[0].a, o );
-    __m256d r1 = avx::mat3_avx_row( _r[1].a, o );
-    __m256d r2 = avx::mat3_avx_row( _r[2].a, o );
+    __m256d r0 = avx::mat3_avx_row( _r[0], o );
+    __m256d r1 = avx::mat3_avx_row( _r[1], o );
+    __m256d r2 = avx::mat3_avx_row( _r[2], o );
     _r[0].s    = r0;
     _r[1].s    = r1;
     _r[2].s    = r2;
@@ -161,15 +161,15 @@ namespace styx {
 
   inline mat3 operator*( const mat3 &a, const mat3 &b ) {
     mat3 r;
-    r._r[0].s = avx::mat3_avx_row( a._r[0].a, b );
-    r._r[1].s = avx::mat3_avx_row( a._r[1].a, b );
-    r._r[2].s = avx::mat3_avx_row( a._r[2].a, b );
+    r._r[0].s = avx::mat3_avx_row( a._r[0], b );
+    r._r[1].s = avx::mat3_avx_row( a._r[1], b );
+    r._r[2].s = avx::mat3_avx_row( a._r[2], b );
     return r;
   }
 
   inline vec3 operator*( const vec3 &v, const mat3 &m ) {
     vec3 r;
-    r.s = avx::mat3_avx_row( v.a, m );
+    r.s = avx::mat3_avx_row( v, m );
     return r;
   }
 
