@@ -111,8 +111,8 @@ The level and the target CPU need not match:
 ### Alignment
 
 The types need their alignment: 16 bytes for the float vectors and quaternions, 32 for the double
-ones, 32 for `mat2f`, and 64 for every other matrix (`mat3f` is 64 bytes and `mat3` 128 with
-their padding). Their `alignas` takes care of it for variables, members and `new` (C++17). A
+ones, 16 for `mat2f` and 32 for `mat2` (each packed into one register's width, no padding), and
+64 for the other matrices (`mat3f` is 64 bytes and `mat3` 128 with their padding). Their `alignas` takes care of it for variables, members and `new` (C++17). A
 misaligned object, from a cast into a byte buffer, a packed struct or an allocator that ignores
 `alignas`, makes the SIMD code fault with an access violation that names no cause, on clang more
 than on MSVC (which mostly emits unaligned moves).

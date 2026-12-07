@@ -98,3 +98,7 @@ Mixed benchmark at v4, zmm layouts off → on, ns per operation, lower is better
 Whole programs, ns per program at v4: clang 2.7 float and 3.7 double with or without the layouts; MSVC float 3.0 both ways, MSVC double 4.1 → 4.2-4.3. mat3f keeps clang's a * b gain and leaves MSVC float programs unchanged; mat2 and mat3 lose more on their readers than they gain.
 
 While mat2 was in zmm, MSVC with -arch:AVX512 merged two zero-extended 128-bit divisions into one zmm division by a vector whose upper lanes were undefined, so z and w came out NaN. Code that builds a row from a computed low half with a zero-extension can meet this; dividing the whole row by `[ s s 1 1 ]` avoided it.
+
+## mat2 candidates removed (2026-12-07)
+
+mat2 later became one packed 32-byte block, `[ m00 m01 m10 m11 ]` with no padding, so a whole matrix fits one ymm and the "one zmm" candidate above no longer has a layout to load. Its code was taken out of variants.h, exact.cpp and speed.cpp; the figures above stay as the record of the padded-row layout.

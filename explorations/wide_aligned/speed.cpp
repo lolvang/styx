@@ -36,7 +36,6 @@ inline void mul3f_lib( mat3f &r, const mat3f &a, const mat3f &b ) { r = a * b; }
 inline void inv3f_lib( mat3f &r, const mat3f &a, const mat3f & ) { r = inverse( a ); }
 inline void inv3f_zl( mat3f &r, const mat3f &a, const mat3f & ) { cand::inv3f_zmm<false>( r, a ); }
 inline void inv3f_zz( mat3f &r, const mat3f &a, const mat3f & ) { cand::inv3f_zmm<true>( r, a ); }
-inline void add2_lib( mat2 &r, const mat2 &a, const mat2 &b ) { r = a + b; }
 inline void add3_lib( mat3 &r, const mat3 &a, const mat3 &b ) { r = a + b; }
 inline fp64 det4_lib( const mat4 &a, const mat4 & ) { return determinant( a ); }
 inline fp64 det4_ext( const mat4 &a, const mat4 & ) { return cand::det4_extract( a ); }
@@ -99,8 +98,6 @@ LOOPS( mul3f_zmm, mat3f, cand::mul3f_zmm, cand::neg3f_zmm )
 LOOPS( inv3f_lib, mat3f, inv3f_lib, cand::neg3f_lib )
 LOOPS( inv3f_zl, mat3f, inv3f_zl, cand::neg3f_zmm )
 LOOPS( inv3f_zz, mat3f, inv3f_zz, cand::neg3f_zmm )
-LOOPS( add2_lib, mat2, add2_lib, cand::neg2_lib )
-LOOPS( add2_zmm, mat2, cand::add2_zmm, cand::neg2_zmm )
 LOOPS( add3_lib, mat3, add3_lib, cand::neg3_lib )
 LOOPS( add3_zy, mat3, cand::add3_zy, cand::neg3_zy )
 LOOPS( add3_zz, mat3, cand::add3_zz, cand::neg3_zz )
@@ -163,7 +160,6 @@ static void run(
 
 static mat4f m4f_a[N], m4f_out[N];
 static mat3f m3f_a[N], m3f_b[N], m3f_rot[N], m3f_out[N];
-static mat2  m2_a[N], m2_b[N], m2_out[N];
 static mat3  m3_a[N], m3_b[N], m3_out[N];
 static mat4  m4_a[N], m4_out[N];
 static fp32  f_out[N];
@@ -200,13 +196,11 @@ int main() {
     }
     m3f_a[i] = mat3f( x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8] );
     m3_a[i]  = mat3( x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8] );
-    m2_a[i]  = mat2( x[0], x[1], x[2], x[3] );
     for( int k = 0; k < 9; ++k ) {
       x[k] = any( rng ) * 1e-3f; // small, so chains of sums stay bounded
     }
     m3f_b[i]   = mat3f( x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8] );
     m3_b[i]    = mat3( x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8] );
-    m2_b[i]    = mat2( x[0], x[1], x[2], x[3] );
     m3f_rot[i] = rotation( any( rng ), any( rng ), any( rng ), any( rng ) );
   }
 
@@ -255,11 +249,6 @@ int main() {
     { "zmm division, rows out of a zmm", V4( inv3f_zz ) },
   };
   run( "mat3f inverse", i3f, 3, m3f_a, m3f_b, m3f_out );
-  const variant<mat2, mat2> a2[2] = {
-    { "library (two ymm)", V4( add2_lib ) },
-    { "one zmm", V4( add2_zmm ) },
-  };
-  run( "mat2 a + b", a2, 2, m2_a, m2_b, m2_out );
   const variant<mat3, mat3> a3[3] = {
     { "library (three ymm)", V4( add3_lib ) },
     { "zmm + ymm", V4( add3_zy ) },
@@ -280,8 +269,8 @@ int main() {
 #endif
   // clang-format on
   keep_value(
-    f_out[0] + d_out[0] + m3f_out[0]._r[0].a[0] + m2_out[0]._r[0].a[0] + m3_out[0]._r[0].a[0] +
-    m4f_out[0]._r[0].a[0] + m4_out[0]._r[0].a[0]
+    f_out[0] + d_out[0] + m3f_out[0]._r[0].a[0] + m3_out[0]._r[0].a[0] + m4f_out[0]._r[0].a[0] +
+    m4_out[0]._r[0].a[0]
   );
   return 0;
 }

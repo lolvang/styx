@@ -1,7 +1,8 @@
 // Wider-register versions of matrix operations that were ruled out before the matrices had their
-// present alignment (mat2f 32 bytes, mat2, mat3f and mat3 64 bytes, all from 2026-12-07), or that
-// take rows out of a wide register. Each gives the library's bits: the same products and sums in
-// the same order, only the registers, loads and stores differ. See README.md.
+// present alignment (mat3f and mat3 64 bytes, from 2026-12-07; the mat2 candidates went when mat2
+// was packed into 32 bytes), or that take rows out of a wide register. Each gives the library's
+// bits: the same products and sums in the same order, only the registers, loads and stores differ.
+// See README.md.
 #pragma once
 
 #include "../../src/styx.h"
@@ -218,27 +219,6 @@ namespace cand {
       _mm512_castps256_ps512( avx::m3f_from_rows( det, det ) ), avx::m3f_from_rows( det, one ), 1
     );
     m3f_store( r, _mm512_div_ps( num, den ) );
-  }
-
-  // --- mat2 (double): one zmm instead of two ymm -----------------------------------------------
-
-  inline __m512d m2_load( const mat2 &m ) {
-    return _mm512_loadu_pd( helpers::assume_aligned<64>( m._r[0].a ) );
-  }
-
-  inline void m2_store( mat2 &r, const __m512d &z ) {
-    _mm512_storeu_pd( helpers::assume_aligned<64>( r._r[0].a ), z );
-  }
-
-  inline void neg2_lib( mat2 &r, const mat2 &m ) { r = -m; }
-
-  inline void neg2_zmm( mat2 &r, const mat2 &m ) {
-    __m512d sign = _mm512_setr_pd( -0.0, -0.0, 0.0, 0.0, -0.0, -0.0, 0.0, 0.0 );
-    m2_store( r, _mm512_xor_pd( m2_load( m ), sign ) );
-  }
-
-  inline void add2_zmm( mat2 &r, const mat2 &a, const mat2 &b ) {
-    m2_store( r, _mm512_add_pd( m2_load( a ), m2_load( b ) ) );
   }
 
   // --- mat3 (double): zmm + ymm, or two zmm over the padding -----------------------------------

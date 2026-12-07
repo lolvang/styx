@@ -166,9 +166,11 @@ namespace styx {
       CHECK_FALSE( close( A, B ) );
     }
 
-    // The rows are vec2s: z and w must stay 0 (see vec2_unused_lanes_stay_zero).
+    // The rows are vec2s: their z and w must be 0 (see vec2_unused_lanes_stay_zero).
     inline bool rows_zw_zero( const mat2 &m ) {
-      return m._r[0].z == 0 && m._r[0].w == 0 && m._r[1].z == 0 && m._r[1].w == 0;
+      vec2 r0 = m( 0 );
+      vec2 r1 = m( 1 );
+      return r0.z == 0 && r0.w == 0 && r1.z == 0 && r1.w == 0;
     }
     inline bool zw_zero( const vec2 &v ) { return v.z == 0 && v.w == 0; }
 

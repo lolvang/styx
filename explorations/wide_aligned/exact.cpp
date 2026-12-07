@@ -114,14 +114,6 @@ int main() {
     r1 = -a;
     cand::neg3f_zmm( r2, a );
     check( 7, "mat3f negation, one zmm", same( r1._r[0].a, r2._r[0].a, 12 ) );
-    mat2 p( any_value(), any_value(), any_value(), any_value() );
-    mat2 q( any_value(), any_value(), any_value(), any_value() );
-    mat2 s1 = p + q, s2;
-    cand::add2_zmm( s2, p, q );
-    check( 8, "mat2 a + b, one zmm", same( s1._r[0].a, s2._r[0].a, 8 ) );
-    s1 = -p;
-    cand::neg2_zmm( s2, p );
-    check( 9, "mat2 negation, one zmm", same( s1._r[0].a, s2._r[0].a, 8 ) );
     mat3 g = any_mat3<mat3, double>(), h = any_mat3<mat3, double>();
     mat3 t1 = g + h, t2;
     cand::add3_zy( t2, g, h );

@@ -241,7 +241,7 @@ static void orthogonal( Rng &r, double e[16], int n ) {
   }
 }
 template <class M2> static M2 mk2( const double *e ) {
-  typedef decltype( get_x( M2()._r[0] ) ) S;
+  typedef decltype( get_x( M2()( 0 ) ) ) S;
   return M2( S( e[0] ), S( e[1] ), S( e[4] ), S( e[5] ) );
 }
 template <class M3> static M3 mk3( const double *e ) {

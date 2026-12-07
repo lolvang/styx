@@ -313,7 +313,7 @@ static void check_m( const char *name, const char *op, const M &m, const double 
   char full[64];
   snprintf( full, sizeof( full ), "%s %s", name, op );
   for( int i = 0; i < N; ++i ) {
-    check( full, m._r[i], e + i * N, N );
+    check( full, m( uint32( i ) ), e + i * N, N );
   }
 }
 static double det2( const double *m ) { return mul_sub( m[0], m[3], m[1] * m[2] ); }

@@ -2,15 +2,21 @@
 
 #include "lanes.inl"
 
-// Internal helpers of avx/mat2_avx.inl (namespace styx::avx, not part of the API).
+// Internal helpers of avx/mat2_avx.inl (namespace styx::avx, not part of the API). A mat2 is one
+// ymm, [ m00 m01 m10 m11 ]; its rows are the 128-bit halves h[0] and h[1].
 
 namespace styx {
   namespace avx {
 
+    // [ r0 | r1 ].
+    inline __m256d mat2_from_rows( const __m128d &r0, const __m128d &r1 ) {
+      return _mm256_insertf128_pd( _mm256_castpd128_pd256( r0 ), r1, 1 );
+    }
+
     // m00 m11 - m01 m10 in lane 0, as the scalar version: fmsub( m00, m11, m01 m10 ).
     inline __m128d mat2_det( const mat2 &m ) {
-      __m128d x0  = avx::low_pd( m._r[0].s );    // [ m00 m01 ]
-      __m128d x1  = avx::low_pd( m._r[1].s );    // [ m10 m11 ]
+      __m128d x0  = m._m.h[0];                   // [ m00 m01 ]
+      __m128d x1  = m._m.h[1];                   // [ m10 m11 ]
       __m128d x1s = _mm_shuffle_pd( x1, x1, 1 ); // [ m11 m10 ]
       __m128d p   = _mm_mul_pd( x0, x1s );       // [ m00 m11  m01 m10 ]
       __m128d p1  = _mm_unpackhi_pd( p, p );     // [ m01 m10 .. ]
@@ -21,20 +27,64 @@ namespace styx {
 #endif
     }
 
-    // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] on the 128-bit halves (a
-    // mat2 row is [ bk0 bk1 0 0 ]), added as in the scalar version, with FMA
-    // fmadd( x0, b[0], x1 b[1] ); z and w are +0.
-    inline __m256d mat2_avx_row( const fp64 *x, const mat2 &b ) {
-      __m128d x0 = _mm_loaddup_pd( &x[0] );             // [ x0 x0 ]
-      __m128d x1 = _mm_loaddup_pd( &x[1] );             // [ x1 x1 ]
-      __m128d b0 = _mm256_castpd256_pd128( b._r[0].s ); // [ b00 b01 ]
-      __m128d b1 = _mm256_castpd256_pd128( b._r[1].s ); // [ b10 b11 ]
-#if defined( VECMATH_HAS_FMA )
-      __m128d sum = _mm_fmadd_pd( x0, b0, _mm_mul_pd( x1, b1 ) );
+    // [ x0 x0 x0 x0 ] for lane k of m ( m00, m01, m10 or m11 ).
+    template <int K> inline __m256d mat2_lane4( const __m256d &m ) {
+#if defined( VECMATH_HAS_AVX2 )
+      return _mm256_permute4x64_pd( m, _MM_SHUFFLE( K, K, K, K ) );
 #else
-      __m128d sum = _mm_add_pd( _mm_mul_pd( x0, b0 ), _mm_mul_pd( x1, b1 ) );
+      __m256d half = _mm256_permute2f128_pd( m, m, K < 2 ? 0x00 : 0x11 ); // that row in both
+      return _mm256_permute_pd( half, ( K & 1 ) ? 0xF : 0x0 );
 #endif
-      return _mm256_zextpd128_pd256( sum ); // [ .. .. 0 0 ]
+    }
+
+    // The determinant in all four lanes, each lane computed as the scalar version does:
+    // fmsub( m00, m11, m01 m10 ). Each factor broadcast first, so the chain is one lane move, the
+    // product and the subtraction, with no lane extract after it.
+    inline __m256d mat2_det4( const __m256d &m ) {
+      __m256d bc = _mm256_mul_pd( mat2_lane4<1>( m ), mat2_lane4<2>( m ) );
+#if defined( VECMATH_HAS_FMA )
+      return _mm256_fmsub_pd( mat2_lane4<0>( m ), mat2_lane4<3>( m ), bc );
+#else
+      return _mm256_sub_pd( _mm256_mul_pd( mat2_lane4<0>( m ), mat2_lane4<3>( m ) ), bc );
+#endif
+    }
+
+    // [ m11 m01 m10 m00 ], the adjugate before its signs.
+    inline __m256d mat2_adj_unsigned( const __m256d &m ) {
+#if defined( VECMATH_HAS_AVX2 )
+      return _mm256_permute4x64_pd( m, _MM_SHUFFLE( 0, 2, 1, 3 ) );
+#else
+      __m256d t  = _mm256_permute2f128_pd( m, m, 0x01 ); // [ m10 m11 m00 m01 ]
+      __m256d lo = _mm256_shuffle_pd( t, m, 0x3 );       // [ m11 m01 .. .. ]
+      __m256d hi = _mm256_shuffle_pd( m, t, 0x0 );       // [ .. .. m10 m00 ]
+      return _mm256_blend_pd( lo, hi, 0xC );
+#endif
+    }
+
+    // x times b for x = [ x0 x1 ] (v * m): x0 b[0] + x1 b[1], added as in the scalar version,
+    // with FMA fmadd( x0, b[0], x1 b[1] ).
+    inline __m128d mat2_row_mul( const __m128d &x, const mat2 &b ) {
+      __m128d x0 = _mm_unpacklo_pd( x, x ); // [ x0 x0 ]
+      __m128d x1 = _mm_unpackhi_pd( x, x ); // [ x1 x1 ]
+#if defined( VECMATH_HAS_FMA )
+      return _mm_fmadd_pd( x0, b._m.h[0], _mm_mul_pd( x1, b._m.h[1] ) );
+#else
+      return _mm_add_pd( _mm_mul_pd( x0, b._m.h[0] ), _mm_mul_pd( x1, b._m.h[1] ) );
+#endif
+    }
+
+    // a * b, both rows at once: element ( i, j ) is a[i][0] b[0][j] + a[i][1] b[1][j], as in the
+    // scalar version (with FMA fmadd( a[i][0], b[0][j], a[i][1] b[1][j] )).
+    inline __m256d mat2_product( const mat2 &a, const mat2 &b ) {
+      __m256d x0 = _mm256_permute_pd( a._m.s, 0x0 );  // [ a00 a00 a10 a10 ]
+      __m256d x1 = _mm256_permute_pd( a._m.s, 0xF );  // [ a01 a01 a11 a11 ]
+      __m256d b0 = _mm256_broadcast_pd( &b._m.h[0] ); // [ b00 b01 b00 b01 ]
+      __m256d b1 = _mm256_broadcast_pd( &b._m.h[1] ); // [ b10 b11 b10 b11 ]
+#if defined( VECMATH_HAS_FMA )
+      return _mm256_fmadd_pd( x0, b0, _mm256_mul_pd( x1, b1 ) );
+#else
+      return _mm256_add_pd( _mm256_mul_pd( x0, b0 ), _mm256_mul_pd( x1, b1 ) );
+#endif
     }
 
   } // namespace avx

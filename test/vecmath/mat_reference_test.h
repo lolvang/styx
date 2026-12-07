@@ -102,7 +102,7 @@ namespace styx {
     template <typename T, typename M, int N> bool same_m( const M &m, const T *e ) {
       for( int i = 0; i < N; ++i ) {
         for( int j = 0; j < 4; ++j ) {
-          if( !same_bits( m._r[i].a[j], j < N ? e[i * N + j] : T( 0 ) ) ) {
+          if( !same_bits( m( uint32( i ) ).a[j], j < N ? e[i * N + j] : T( 0 ) ) ) {
             return false;
           }
         }

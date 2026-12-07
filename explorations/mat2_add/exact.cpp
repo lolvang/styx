@@ -38,9 +38,10 @@ template <class M, class T> static long check( const M &r, const T o[4], long &b
   long bad = 0;
   for( int i = 0; i < 2; ++i ) {
     for( int j = 0; j < 2; ++j ) {
-      bad += !same( r._r[i].a[j], o[i * 2 + j] );
+      bad += !same( r( styx::uint32( i ), styx::uint32( j ) ), o[i * 2 + j] );
     }
-    bad_zw += !same( r._r[i].a[2], T( 0 ) ) || !same( r._r[i].a[3], T( 0 ) );
+    bad_zw +=
+      !same( r( styx::uint32( i ) ).a[2], T( 0 ) ) || !same( r( styx::uint32( i ) ).a[3], T( 0 ) );
   }
   return bad;
 }

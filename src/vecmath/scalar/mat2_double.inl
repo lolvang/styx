@@ -1,210 +1,168 @@
 #pragma once
 
+// mat2 (double) in the scalar build: the four elements a[2 * row + col], one at a time.
+
 namespace styx {
 
-
   // clang-format off
-    inline mat2::mat2( fp64 s ){
-      _r[0].x = s; _r[0].y = s; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = s; _r[1].y = s; _r[1].z = 0; _r[1].w = 0;
-    }
+  inline mat2::mat2( fp64 s ) {
+    _m.a[0] = s; _m.a[1] = s;
+    _m.a[2] = s; _m.a[3] = s;
+  }
 
-    inline mat2::mat2(
-      fp64 m00, fp64 m01,
-      fp64 m10, fp64 m11
-    ){
-      _r[0].x = m00; _r[0].y = m01; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = m10; _r[1].y = m11; _r[1].z = 0; _r[1].w = 0;
-    }
+  inline mat2::mat2(
+    fp64 m00, fp64 m01,
+    fp64 m10, fp64 m11
+  ) {
+    _m.a[0] = m00; _m.a[1] = m01;
+    _m.a[2] = m10; _m.a[3] = m11;
+  }
 
-    inline mat2::mat2( const vec2 &r0, const vec2 &r1 ) {
-      _r[0].x = r0.x; _r[0].y = r0.y; _r[0].z = 0; _r[0].w = 0;
-      _r[1].x = r1.x; _r[1].y = r1.y; _r[1].z = 0; _r[1].w = 0;
-    }
-  // clang-format on
+  inline mat2::mat2( const vec2 &r0, const vec2 &r1 ) {
+    _m.a[0] = r0.x; _m.a[1] = r0.y;
+    _m.a[2] = r1.x; _m.a[3] = r1.y;
+  }
 
   inline mat2::mat2( const __m128 &r0, const __m128 &r1 ) {
-    _r[0].x = fp64( lane( r0, 0 ) );
-    _r[0].y = fp64( lane( r0, 1 ) );
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1].x = fp64( lane( r1, 0 ) );
-    _r[1].y = fp64( lane( r1, 1 ) );
-    _r[1].z = 0;
-    _r[1].w = 0;
+    _m.a[0] = fp64( lane( r0, 0 ) ); _m.a[1] = fp64( lane( r0, 1 ) );
+    _m.a[2] = fp64( lane( r1, 0 ) ); _m.a[3] = fp64( lane( r1, 1 ) );
   }
 
   inline mat2::mat2( const vec_union &r0, const vec_union &r1 ) {
-    _r[0]   = r0;
-    _r[0].z = 0;
-    _r[0].w = 0;
-    _r[1]   = r1;
-    _r[1].w = 0;
-    _r[1].z = 0;
+    _m.a[0] = r0.a[0]; _m.a[1] = r0.a[1];
+    _m.a[2] = r1.a[0]; _m.a[3] = r1.a[1];
   }
+  // clang-format on
 
   inline mat2 &mat2::operator=( const mat2 &o ) {
     VECMATH_CHECK_ALIGN( mat2 );
-    _r[0] = o._r[0];
-    _r[1] = o._r[1];
+    for( uint32 i = 0; i < 4; ++i ) {
+      _m.a[i] = o._m.a[i];
+    }
     return *this;
   }
 
-  // clang-format off
-    inline mat2 &mat2::operator+=( const mat2 &o ) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y;
-      return *this;
+  inline mat2 &mat2::operator+=( const mat2 &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      _m.a[i] += o._m.a[i];
     }
+    return *this;
+  }
 
-    inline mat2 &mat2::operator-=( const mat2 &o ) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y;
-      return *this;
+  inline mat2 &mat2::operator-=( const mat2 &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      _m.a[i] -= o._m.a[i];
     }
-  // clang-format on
+    return *this;
+  }
 
   inline mat2 &mat2::operator*=( const mat2 &o ) {
-    mat2 r = *this; // z and w are already 0 in every mat2; only x and y are overwritten
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = helpers::fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] );
-      }
-    }
-    *this = r;
+    *this = *this * o;
     return *this;
   }
 
-  // clang-format off
-    inline mat2 & mat2::operator*=(fp64 o) {
-      _r[0].x *= o; _r[0].y *= o;
-      _r[1].x *= o; _r[1].y *= o;
-      return *this;
+  inline mat2 &mat2::operator*=( fp64 o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      _m.a[i] *= o;
     }
-
-    inline mat2 & mat2::operator/=(fp64 o) {
-      _r[0].x /= o; _r[0].y /= o;
-      _r[1].x /= o; _r[1].y /= o;
-      return *this;
-    }
-  // clang-format on
-
-  inline vec2 mat2::operator()( uint32 n ) const { return *( (const vec2 *)&_r[n] ); }
-
-  inline void mat2::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
-  inline fp64 mat2::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat2 mat2::identity() {
-    mat2 r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
-    return r;
+    return *this;
   }
 
+  inline mat2 &mat2::operator/=( fp64 o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      _m.a[i] /= o;
+    }
+    return *this;
+  }
+
+  inline vec2 mat2::operator()( uint32 n ) const { return vec2( _m.a[2 * n], _m.a[2 * n + 1] ); }
+
+  inline void mat2::set( uint32 row, uint32 col, fp64 v ) { _m.a[2 * row + col] = v; }
+  inline fp64 mat2::operator()( uint32 row, uint32 col ) const { return _m.a[2 * row + col]; }
+
+  inline mat2 mat2::identity() { return mat2( 1, 0, 0, 1 ); }
+
   inline bool operator==( const mat2 &a, const mat2 &b ) {
-    return a._r[0].x == b._r[0].x && a._r[0].y == b._r[0].y && a._r[1].x == b._r[1].x &&
-           a._r[1].y == b._r[1].y;
+    return a._m.a[0] == b._m.a[0] && a._m.a[1] == b._m.a[1] && a._m.a[2] == b._m.a[2] &&
+           a._m.a[3] == b._m.a[3];
   }
 
   inline bool operator!=( const mat2 &a, const mat2 &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[1].x != b._r[1].x ||
-           a._r[1].y != b._r[1].y;
+    return a._m.a[0] != b._m.a[0] || a._m.a[1] != b._m.a[1] || a._m.a[2] != b._m.a[2] ||
+           a._m.a[3] != b._m.a[3];
   }
 
   inline bool close( const mat2 &a, const mat2 &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y );
+    return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
+           close( a._m.a[2], b._m.a[2] ) && close( a._m.a[3], b._m.a[3] );
   }
 
   inline mat2 operator-( const mat2 &m ) {
-    mat2 r( 0 );
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = -m._r[i].a[j];
-      }
-    }
-    return r;
+    return mat2( -m._m.a[0], -m._m.a[1], -m._m.a[2], -m._m.a[3] );
   }
 
   inline mat2 operator+( const mat2 &a, const mat2 &b ) {
-    mat2 r( 0 );
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] + b._r[i].a[j];
-      }
-    }
-    return r;
+    return mat2(
+      a._m.a[0] + b._m.a[0], a._m.a[1] + b._m.a[1], a._m.a[2] + b._m.a[2], a._m.a[3] + b._m.a[3]
+    );
   }
 
   inline mat2 operator-( const mat2 &a, const mat2 &b ) {
-    mat2 r( 0 );
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] - b._r[i].a[j];
-      }
-    }
-    return r;
+    return mat2(
+      a._m.a[0] - b._m.a[0], a._m.a[1] - b._m.a[1], a._m.a[2] - b._m.a[2], a._m.a[3] - b._m.a[3]
+    );
   }
 
+  // Element ( i, j ) is fmadd( a[i][0], b[0][j], a[i][1] b[1][j] ).
   inline mat2 operator*( const mat2 &a, const mat2 &b ) {
-    mat2 r = a; // z and w are already 0 in every mat2; only x and y are overwritten
-    for( uint32 i = 0; i < 2; ++i ) {
-      for( uint32 j = 0; j < 2; ++j ) {
-        r._r[i].a[j] = helpers::fmadd( a._r[i].a[0], b._r[0].a[j], a._r[i].a[1] * b._r[1].a[j] );
-      }
-    }
-    return r;
+    // clang-format off
+    return mat2(
+      helpers::fmadd( a._m.a[0], b._m.a[0], a._m.a[1] * b._m.a[2] ), helpers::fmadd( a._m.a[0], b._m.a[1], a._m.a[1] * b._m.a[3] ),
+      helpers::fmadd( a._m.a[2], b._m.a[0], a._m.a[3] * b._m.a[2] ), helpers::fmadd( a._m.a[2], b._m.a[1], a._m.a[3] * b._m.a[3] )
+    );
+    // clang-format on
   }
 
   inline vec2 operator*( const vec2 &v, const mat2 &m ) {
-    vec2 r;
-    r.x = helpers::fmadd( v.x, m._r[0].x, v.y * m._r[1].x );
-    r.y = helpers::fmadd( v.x, m._r[0].y, v.y * m._r[1].y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2(
+      helpers::fmadd( v.x, m._m.a[0], v.y * m._m.a[2] ),
+      helpers::fmadd( v.x, m._m.a[1], v.y * m._m.a[3] )
+    );
   }
 
   inline vec2 operator*( const mat2 &m, const vec2 &v ) {
-    vec2 r;
-    r.x = helpers::fmadd( m._r[0].x, v.x, m._r[0].y * v.y );
-    r.y = helpers::fmadd( m._r[1].x, v.x, m._r[1].y * v.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2(
+      helpers::fmadd( m._m.a[0], v.x, m._m.a[1] * v.y ),
+      helpers::fmadd( m._m.a[2], v.x, m._m.a[3] * v.y )
+    );
   }
 
   inline mat2 operator*( const mat2 &m, const fp64 v ) {
-    return mat2( m._r[0].x * v, m._r[0].y * v, m._r[1].x * v, m._r[1].y * v );
+    return mat2( m._m.a[0] * v, m._m.a[1] * v, m._m.a[2] * v, m._m.a[3] * v );
   }
 
-  inline mat2 operator*( const fp64 v, const mat2 &m ) {
-    return mat2( m._r[0].x * v, m._r[0].y * v, m._r[1].x * v, m._r[1].y * v );
-  }
+  inline mat2 operator*( const fp64 v, const mat2 &m ) { return m * v; }
 
   inline mat2 operator/( const mat2 &m, const fp64 &s ) {
-    return mat2( m._r[0].x / s, m._r[0].y / s, m._r[1].x / s, m._r[1].y / s );
+    return mat2( m._m.a[0] / s, m._m.a[1] / s, m._m.a[2] / s, m._m.a[3] / s );
   }
 
   inline mat2 transpose( const mat2 &m ) {
-    mat2 r    = m; // the diagonal and the zeroed z and w stay
-    r._r[0].y = m._r[1].x;
-    r._r[1].x = m._r[0].y;
-    return r;
+    return mat2( m._m.a[0], m._m.a[2], m._m.a[1], m._m.a[3] );
   }
 
   inline fp64 determinant( const mat2 &m ) {
-    return helpers::fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
+    return helpers::fmsub( m._m.a[0], m._m.a[3], m._m.a[1] * m._m.a[2] );
   }
 
   inline mat2 inverse( const mat2 &m ) {
-    fp64 det = helpers::fmsub( m._r[0].x, m._r[1].y, m._r[0].y * m._r[1].x );
-    return mat2( m._r[1].y, -m._r[0].y, -m._r[1].x, m._r[0].x ) / det;
+    fp64 det = helpers::fmsub( m._m.a[0], m._m.a[3], m._m.a[1] * m._m.a[2] );
+    return mat2( m._m.a[3], -m._m.a[1], -m._m.a[2], m._m.a[0] ) / det;
   }
 
   inline mat2 per_elem_mul( const mat2 &a, const mat2 &b ) {
     return mat2(
-      a._r[0].x * b._r[0].x, a._r[0].y * b._r[0].y, a._r[1].x * b._r[1].x, a._r[1].y * b._r[1].y
+      a._m.a[0] * b._m.a[0], a._m.a[1] * b._m.a[1], a._m.a[2] * b._m.a[2], a._m.a[3] * b._m.a[3]
     );
   }
 

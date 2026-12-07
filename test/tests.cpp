@@ -103,15 +103,15 @@ std::ostream& operator<<( std::ostream& os, mat3f const& v ) {
 std::ostream& operator<<( std::ostream& os, mat2 const& v ) {
   os.precision( 16 );
   os << "mat2(\n"
-     << v._r[0].x << "," << v._r[0].y << ",\n"
-     << v._r[1].x << "," << v._r[1].y << "\n)";
+     << v( 0, 0 ) << "," << v( 0, 1 ) << ",\n"
+     << v( 1, 0 ) << "," << v( 1, 1 ) << "\n)";
   return os;
 }
 std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
   os.precision( 16 );
   os << "matf2(\n"
-     << v._r[0].x << "," << v._r[0].y << ",\n"
-     << v._r[1].x << "," << v._r[1].y << "\n)";
+     << v( 0, 0 ) << "," << v( 0, 1 ) << ",\n"
+     << v( 1, 0 ) << "," << v( 1, 1 ) << "\n)";
   return os;
 }
 

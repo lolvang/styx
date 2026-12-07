@@ -2,10 +2,10 @@
 
 namespace styx {
 
-  // 32-byte aligned at every level, so the avx code reads and writes the matrix with aligned
-  // 32-byte accesses.
-  struct alignas( 32 ) mat2f {
-    vec_union_f _r[2];
+  // The whole matrix in one register, [ m00 m01 m10 m11 ], at every level: 16 bytes, no padding.
+  // Rows and elements are handed out by value, so they need no storage of their own.
+  struct alignas( 16 ) mat2f {
+    vec_union_f _m; // a[2 * row + col]
 
     mat2f() { VECMATH_CHECK_ALIGN( mat2f ); }
     explicit mat2f( fp32 s );

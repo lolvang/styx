@@ -62,8 +62,8 @@ namespace styx {
   }
 
   // ---- matrices: change of precision ----------------------------------------------------------
-  inline mat2::mat2( const mat2f &m ) : mat2( vec2( m._r[0] ), vec2( m._r[1] ) ) {}
-  inline mat2f::mat2f( const mat2 &m ) : mat2f( vec2f( m._r[0] ), vec2f( m._r[1] ) ) {}
+  inline mat2::mat2( const mat2f &m ) : mat2( vec2( m( 0 ) ), vec2( m( 1 ) ) ) {}
+  inline mat2f::mat2f( const mat2 &m ) : mat2f( vec2f( m( 0 ) ), vec2f( m( 1 ) ) ) {}
   inline mat3::mat3( const mat3f &m ) : mat3( vec3( m._r[0] ), vec3( m._r[1] ), vec3( m._r[2] ) ) {}
   inline mat3f::mat3f( const mat3 &m )
   : mat3f( vec3f( m._r[0] ), vec3f( m._r[1] ), vec3f( m._r[2] ) ) {}

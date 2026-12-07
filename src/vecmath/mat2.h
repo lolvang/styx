@@ -2,10 +2,11 @@
 
 namespace styx {
 
-  // 64-byte aligned at every level (64 bytes, no padding), so a matrix never crosses a cache line
-  // (explorations/wide_aligned).
-  struct alignas( 64 ) mat2 {
-    vec_union _r[2];
+  // The whole matrix in 32 bytes, [ m00 m01 m10 m11 ], at every level: one ymm from the avx level,
+  // a row per 128-bit half at the sse levels. 32-byte aligned, so it never crosses a cache line.
+  // Rows and elements are handed out by value, so they need no storage of their own.
+  struct alignas( 32 ) mat2 {
+    vec_union _m; // a[2 * row + col]; h[k] = row k
 
     mat2() { VECMATH_CHECK_ALIGN( mat2 ); }
     explicit mat2( fp64 s );

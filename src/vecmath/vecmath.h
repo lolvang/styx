@@ -324,6 +324,7 @@ namespace styx {
 #include "helpers/fma.inl"
 #include "helpers/lanes.inl"
 #include "helpers/mat2_blocks.inl"
+#include "helpers/mat2f_ops.inl"
 
 #include "sincos.inl"
 
