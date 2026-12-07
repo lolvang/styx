@@ -8164,6 +8164,30 @@ namespace styx {
       return _mm256_blend_pd( x, _mm256_setzero_pd(), 0x8 );
     }
 
+    // [ y z x w ]: x, y and z rotated one lane down, w kept. With AVX2 one lane permute; with AVX
+    // only, the halves swapped ( [ z w x y ] ), blended with x ( [ z y x w ] ) and the low half's
+    // two lanes swapped, all in registers.
+    inline __m256d yzx_pd( const __m256d &x ) {
+#if defined( VECMATH_HAS_AVX2 )
+      return _mm256_permute4x64_pd( x, _MM_SHUFFLE( 3, 0, 2, 1 ) );
+#else
+      __m256d sw = _mm256_permute2f128_pd( x, x, 0x01 );              // [ z w x y ]
+      return _mm256_permute_pd( _mm256_blend_pd( x, sw, 0x5 ), 0x9 ); // [ z y x w ] -> [ y z x w ]
+#endif
+    }
+
+    // [ z x y w ]: x, y and z rotated one lane up, w kept. With AVX2 one lane permute; with AVX
+    // only, the halves swapped ( [ z w x y ], the same swap as yzx_pd, so the two share it ) and
+    // one in-half shuffle with x.
+    inline __m256d zxy_pd( const __m256d &x ) {
+#if defined( VECMATH_HAS_AVX2 )
+      return _mm256_permute4x64_pd( x, _MM_SHUFFLE( 3, 1, 0, 2 ) );
+#else
+      __m256d sw = _mm256_permute2f128_pd( x, x, 0x01 ); // [ z w x y ]
+      return _mm256_shuffle_pd( sw, x, 0xC );            // [ z x y w ]
+#endif
+    }
+
     // [ x y ], the low half.
     inline __m128d low_pd( const __m256d &x ) { return _mm256_castpd256_pd128( x ); }
 
@@ -10458,32 +10482,21 @@ namespace styx {
     return _mm_cvtsd_f64( avx::dot3_sd( a.s, b.s ) );
   }
 
-#if defined( VECMATH_HAS_AVX2 )
+  // a.yzx b.zxy - a.zxy b.yzx: lane x is ay bz - az by and so on, as in the scalar version (with
+  // FMA fmsub( ay, bz, az by )); w is 0 0 - 0 0 = +0. Only the inputs are shuffled, in parallel,
+  // so nothing follows the subtraction.
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
-    __m256d t1 = _mm256_permute4x64_pd( a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
-    __m256d t2 = _mm256_permute4x64_pd( b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
+    __m256d a1 = avx::yzx_pd( a.s ); // [ ay az ax 0 ]
+    __m256d a2 = avx::zxy_pd( a.s ); // [ az ax ay 0 ]
+    __m256d b1 = avx::yzx_pd( b.s ); // [ by bz bx 0 ]
+    __m256d b2 = avx::zxy_pd( b.s ); // [ bz bx by 0 ]
 #if defined( VECMATH_HAS_FMA )
-    // fmsub( a, t2, b t1 ): the scalar version's fmsub( ay, bz, az by ) and so on.
-    __m256d result = _mm256_fmsub_pd( a.s, t2, _mm256_mul_pd( b.s, t1 ) );
+    __m256d result = _mm256_fmsub_pd( a1, b2, _mm256_mul_pd( a2, b1 ) );
 #else
-    __m256d result = _mm256_sub_pd(
-      _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
-      _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
-    );
+    __m256d result = _mm256_sub_pd( _mm256_mul_pd( a1, b2 ), _mm256_mul_pd( a2, b1 ) );
 #endif
-    return avx::vec3_no_mask( _mm256_permute4x64_pd( result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
+    return avx::vec3_no_mask( result );
   }
-#else
-  inline vec3 cross( const vec3 &a, const vec3 &b ) {
-    __m256d t1  = _mm256_setr_pd( a.y, a.z, a.x, 0 ); //[ 0 ax az ay ]
-    __m256d t2  = _mm256_setr_pd( b.y, b.z, b.x, 0 ); //[ 0 bx bz by ]
-    __m256d ret = _mm256_sub_pd(
-      _mm256_mul_pd( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
-      _mm256_mul_pd( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
-    );
-    return vec3( lane( ret, 1 ), lane( ret, 2 ), lane( ret, 0 ) );
-  }
-#endif
 
   inline fp64 len( const vec3 &a ) {
     __m128d s = avx::dot3_sd( a.s, a.s );
