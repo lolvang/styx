@@ -33,10 +33,9 @@ namespace styx {
     mat4 &operator*=( fp64 o );
     mat4 &operator/=( fp64 o );
 
-    vec4       &operator()( uint32 n ); // row n
-    const vec4 &operator()( uint32 n ) const;
-    fp64       &operator()( uint32 row, uint32 col );
-    fp64        operator()( uint32 row, uint32 col ) const;
+    vec4  operator()( uint32 n ) const; // row n, by value
+    fp64 &operator()( uint32 row, uint32 col );
+    fp64  operator()( uint32 row, uint32 col ) const;
 
     static mat4 identity();
   };

@@ -19,8 +19,6 @@ namespace styx {
       mat2f m4( 77 );
       CHECK( m4( 0 ) == vec2f( 77, 77 ) );
       CHECK( m4( 1 ) == vec2f( 77, 77 ) );
-      m4( 0 ) = vec2f( 1, 2 );
-      CHECK( m4( 0 ) == vec2f( 1, 2 ) );
       m4( 0, 1 ) = 13.3f;
       CHECK( m4( 0, 1 ) == 13.3f );
       const mat2f &c = m0; // const access: row and element

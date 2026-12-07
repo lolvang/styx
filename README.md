@@ -27,7 +27,8 @@ All types live in namespace `styx`.
   product `a * b`, `+`, `-`, scaling by a scalar, `conj`, `rotate( vec3, quat )`, plus `dot`,
   `len`, `len_sqr`, `norm`, `close`, `clamp`, `emin`, `emax`, `sgn`. The float `norm` has an
   opt-in fast mode; see [Fast norm](#fast-norm).
-- **Matrices:** `identity`, element access `m( row, col )` and row access `m( row )`,
+- **Matrices:** `identity`, element access `m( row, col )` and row access `m( row )`
+  (read-only, returns a copy of the row),
   element-wise `+` / `-`, multiplication and division by a scalar, the matrix product,
   matrix × column vector and row vector × matrix, `==` / `!=`, `close`, `transpose`,
   `determinant`, `inverse`, `per_elem_mul`.

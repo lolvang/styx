@@ -37,8 +37,6 @@ namespace styx {
       CHECK( m4( 1 ) == vec4f( 77, 77, 77, 77 ) );
       CHECK( m4( 2 ) == vec4f( 77, 77, 77, 77 ) );
       CHECK( m4( 3 ) == vec4f( 77, 77, 77, 77 ) );
-      m4( 0 ) = vec4f( 1, 2, 3, 4 );
-      CHECK( m4( 0 ) == vec4f( 1, 2, 3, 4 ) );
       m4( 2, 3 ) = 13.3f;
       CHECK( m4( 2, 3 ) == 13.3f );
       const mat4f &c = m0; // const access: row and element
