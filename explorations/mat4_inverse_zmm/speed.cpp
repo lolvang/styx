@@ -46,6 +46,8 @@ const int PASSES = 2000;
 LOOPS( d_lib, mat4, styx::inverse )
 LOOPS( d_perm, mat4, zmm::inverse_permutes )
 LOOPS( d_swap, mat4, zmm::inverse_swaps )
+LOOPS( d_short, mat4, zmm::inverse_short )
+LOOPS( d_direct, mat4, zmm::inverse_direct )
 LOOPS( f_lib, mat4f, styx::inverse )
 LOOPS( f_zmm, mat4f, zmm::inverse_f )
 // clang-format on
@@ -71,7 +73,7 @@ template <class T> struct variant {
 
 template <class T>
 static void run( const char *type, const variant<T> *v, int count, const T *in, T *out ) {
-  double t[2][3][4];
+  double t[2][3][5];
   for( int run = 0; run < 2; ++run ) {
     for( int mode = 0; mode < 3; ++mode ) {
       for( int j = 0; j < count; ++j ) {
@@ -123,17 +125,19 @@ int main() {
     "throughput of independent inverses; chained: latency, each inverse waits for the last.\n"
   );
   // clang-format off
-  const variant<mat4> d[3] = {
+  const variant<mat4> d[5] = {
     { "library", { batch_d_lib, single_d_lib, chained_d_lib } },
     { "zmm, permutes", { batch_d_perm, single_d_perm, chained_d_perm } },
     { "zmm, swaps", { batch_d_swap, single_d_swap, chained_d_swap } },
+    { "zmm, short", { batch_d_short, single_d_short, chained_d_short } },
+    { "zmm, direct", { batch_d_direct, single_d_direct, chained_d_direct } },
   };
   const variant<mat4f> f[2] = {
     { "library", { batch_f_lib, single_f_lib, chained_f_lib } },
     { "zmm", { batch_f_zmm, single_f_zmm, chained_f_zmm } },
   };
   // clang-format on
-  run( "mat4 (double)", d, 3, in_d, out_d );
+  run( "mat4 (double)", d, 5, in_d, out_d );
   run( "mat4f", f, 2, in_f, out_f );
   keep_value( out_d[0]._r[0].a[0] + out_f[0]._r[0].a[0] );
   return 0;

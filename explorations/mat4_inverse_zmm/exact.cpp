@@ -43,10 +43,12 @@ struct counts {
 template <class M, class F> static void check( const F *x, counts *c, int variants ) {
   M m   = make<M, F>( x );
   M lib = styx::inverse( m );
-  M var[2];
+  M var[4];
   if constexpr( sizeof( F ) == 8 ) {
     var[0] = zmm::inverse_permutes( m );
     var[1] = zmm::inverse_swaps( m );
+    var[2] = zmm::inverse_short( m );
+    var[3] = zmm::inverse_direct( m );
   } else {
     var[0] = zmm::inverse_f( m );
   }
@@ -59,7 +61,7 @@ template <class M, class F> static void check( const F *x, counts *c, int varian
 }
 
 template <class M, class F> static void run( const char *type, const char **names, int variants ) {
-  counts                             c[2];
+  counts                             c[4];
   std::mt19937_64                    rng( 2026 );
   std::uniform_real_distribution<F>  any( F( -1 ), F( 1 ) );
   std::uniform_int_distribution<int> pos( 0, 15 );
@@ -103,9 +105,9 @@ template <class M, class F> static void run( const char *type, const char **name
 }
 
 int main() {
-  const char *double_names[2] = { "permutes", "swaps" };
+  const char *double_names[4] = { "permutes", "swaps", "short", "direct" };
   const char *float_names[1]  = { "zmm" };
-  run<styx::mat4, double>( "mat4", double_names, 2 );
+  run<styx::mat4, double>( "mat4", double_names, 4 );
   run<styx::mat4f, float>( "mat4f", float_names, 1 );
   return 0;
 }

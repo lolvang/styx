@@ -9217,7 +9217,7 @@ namespace styx {
 // The 2x2 block products of the mat4 (double) inverse, avx/mat4_avx.inl (not part of the API).
 // With AVX2 they use its lane permutes (namespace styx::avx2), else AVX only (styx::avx). At v4
 // the inverse keeps two blocks per zmm, and namespace styx::avx512 has the same products on both
-// 256-bit halves at once.
+// 256-bit halves at once; adjugate( a ) * b is made in the inverse itself, from M's rows.
 
 namespace styx {
 #if defined( VECMATH_HAS_AVX512 )
@@ -9232,14 +9232,6 @@ namespace styx {
       __m512d a1032 = _mm512_permute_pd( a, 0x55 );                       // [ a1 a0 a3 a2 ]
       __m512d b2121 = _mm512_permutex_pd( b, _MM_SHUFFLE( 1, 2, 1, 2 ) ); // [ b2 b1 b2 b1 ]
       return _mm512_fmadd_pd( a, b0303, _mm512_mul_pd( a1032, b2121 ) );
-    }
-
-    // adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ], per half
-    inline __m512d mat2_adj_mul( __m512d a, __m512d b ) {
-      __m512d a3300 = _mm512_permutex_pd( a, _MM_SHUFFLE( 0, 0, 3, 3 ) ); // [ a3 a3 a0 a0 ]
-      __m512d a1122 = _mm512_permute_pd( a, 0x33 );                       // [ a1 a1 a2 a2 ]
-      __m512d b2301 = _mm512_permutex_pd( b, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ b2 b3 b0 b1 ]
-      return _mm512_fmsub_pd( a3300, b, _mm512_mul_pd( a1122, b2301 ) );
     }
 
     // a * adjugate( b ) = [ a0b3-a1b2  a1b0-a0b1  a2b3-a3b2  a3b0-a2b1 ], per half
@@ -9886,57 +9878,64 @@ namespace styx {
   // [ x0 x1 ; x2 x3 ].
 #if defined( VECMATH_HAS_AVX512 )
   // At v4 two blocks sit in each zmm, one per 256-bit half, paired so that one instruction makes
-  // two of the four products: X with W and Y with Z. 1.1-1.3x the throughput of the version after
-  // #else with the same bits; the latency is within a nanosecond (explorations/mat4_inverse_zmm).
+  // two of the four products: X with W and Z with Y. Lane-crossing permutes take about 3 cycles,
+  // so they are kept off the critical path: the shuffled inputs of D#C and A#B come straight from
+  // M's rows, Z and Y are made as [ Z | Y ] so D#C and A#B need no swap of halves, |M| takes x2
+  // x3 and z2 z3 in the lanes they are in, and the rows are formed while 1 / |M| is computed.
+  // The same bits as the version after #else, with 1.1x its throughput and 0.85x its latency
+  // (explorations/mat4_inverse_zmm, the "short" form).
   // In a two-register permute of M's zmm pair [ r0 | r1 ], [ r2 | r3 ], A is lanes 0 1 4 5, B
   // 2 3 6 7, C 8 9 12 13 and D 10 11 14 15.
   inline mat4 inverse( const mat4 &M ) {
     avx::mat4_regs m = avx::m4_load( M );
     // clang-format off
-    __m512d DA = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 10, 11, 14, 15,  0, 1, 4, 5 ), m.z1 );
     __m512d AD = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 0, 1, 4, 5,  10, 11, 14, 15 ), m.z1 );
     __m512d BC = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 2, 3, 6, 7,  8, 9, 12, 13 ), m.z1 );
     __m512d CB = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 8, 9, 12, 13,  2, 3, 6, 7 ), m.z1 );
+    __m512d DA = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 10, 11, 14, 15,  0, 1, 4, 5 ), m.z1 );
+    // adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ] per half, as the avx2
+    // version: its shuffles of DA and CB, [ a3 a3 a0 a0 ], [ a1 a1 a2 a2 ] and [ b2 b3 b0 b1 ]
+    __m512d da_3300 = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 15, 15, 10, 10,  5, 5, 0, 0 ), m.z1 );
+    __m512d da_1122 = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 11, 11, 14, 14,  1, 1, 4, 4 ), m.z1 );
+    __m512d cb_2301 = _mm512_permutex2var_pd( m.z0, _mm512_setr_epi64( 12, 13, 8, 9,  6, 7, 2, 3 ), m.z1 );
     // clang-format on
 
     // The blocks' determinants
     __m512d det_da = avx512::mat2_dets( DA ); // [ |D| x4 | |A| x4 ]
-    __m512d det_bc = avx512::mat2_dets( BC ); // [ |B| x4 | |C| x4 ]
+    __m512d det_cb = avx512::mat2_dets( CB ); // [ |C| x4 | |B| x4 ]
 
-    // [ X | W ] = [ |D|A - B(D#C) | |A|D - C(A#B) ], [ Y | Z ] = [ |B|C - D(A#B)# | |C|B - A(D#C)#
-    // ]
-    __m512d dc_ab = avx512::mat2_adj_mul( DA, CB );             // [ D#C | A#B ]
-    __m512d ab_dc = _mm512_shuffle_f64x2( dc_ab, dc_ab, 0x4E ); // [ A#B | D#C ]
-    __m512d xw    = _mm512_fmsub_pd( det_da, AD, avx512::mat2_mul( BC, dc_ab ) );
-    __m512d yz    = _mm512_fmsub_pd( det_bc, CB, avx512::mat2_mul_adj( DA, ab_dc ) );
+    // [ X | W ] = [ |D|A - B(D#C) | |A|D - C(A#B) ]
+    // [ Z | Y ] = [ |C|B - A(D#C)# | |B|C - D(A#B)# ]
+    __m512d dc_ab =
+      _mm512_fmsub_pd( da_3300, CB, _mm512_mul_pd( da_1122, cb_2301 ) ); // [ D#C | A#B ]
+    __m512d xw = _mm512_fmsub_pd( det_da, AD, avx512::mat2_mul( BC, dc_ab ) );
+    __m512d zy = _mm512_fmsub_pd( det_cb, BC, avx512::mat2_mul_adj( AD, dc_ab ) );
 
-    // |M| = row 0 . column 0 of the adjugate, [ x3 -x2 z3 -z2 ], fused as in the version after
-    // #else, in every lane
+    // |M| = row 0 . column 0 of the adjugate = fmsub( m00, x3, m01 x2 ) + fmsub( m02, z3, m03 z2 ),
+    // fused as in the version after #else: in lane 3, with row 0 shuffled beforehand to
+    // [ . . -m01 m00 ] for xw and [ . . -m03 m02 ] for zy, then broadcast
     // clang-format off
-    __m512d x3x2z3z2 = _mm512_permutex2var_pd(
-      xw, _mm512_setr_epi64( 3, 2, 15, 14,  3, 2, 15, 14 ), yz );
-    __m512d signs    = _mm512_setr_pd( 1.0, -1.0, 1.0, -1.0,  1.0, -1.0, 1.0, -1.0 );
+    __m512d signs = _mm512_setr_pd( 1.0, 1.0, -1.0, 1.0,  1.0, 1.0, 1.0, 1.0 );
+    __m512d r0_x  = _mm512_mul_pd( _mm512_permutexvar_pd( _mm512_setr_epi64( 0, 0, 1, 0,  0, 0, 0, 0 ), m.z0 ), signs );
+    __m512d r0_z  = _mm512_mul_pd( _mm512_permutexvar_pd( _mm512_setr_epi64( 0, 0, 3, 2,  0, 0, 0, 0 ), m.z0 ), signs );
     // clang-format on
-    __m512d col0    = _mm512_mul_pd( x3x2z3z2, signs );
-    __m512d r0r0    = _mm512_shuffle_f64x2( m.z0, m.z0, 0x44 );               // [ r0 | r0 ]
-    __m512d t       = _mm512_mul_pd( r0r0, col0 );                            // [ t0 t1 t2 t3 ]
-    __m512d t_pairs = _mm512_permute_pd( t, 0x55 );                           // [ t1 t0 t3 t2 ]
-    __m512d u       = _mm512_fmadd_pd( r0r0, col0, t_pairs );                 // [ t01 .. t23 .. ]
-    __m512d u_even  = _mm512_permute_pd( u, 0x00 );                           // [ t01 t01 t23 t23 ]
-    __m512d u_swap = _mm512_permutex_pd( u_even, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ t23 t23 t01 t01 ]
-    __m512d det_m  = _mm512_add_pd( u_even, u_swap );                         // |M| everywhere
+    __m512d t_x   = _mm512_mul_pd( r0_x, xw );                                   // lane 2: -m01 x2
+    __m512d t_z   = _mm512_mul_pd( r0_z, zy );                                   // lane 2: -m03 z2
+    __m512d u_x   = _mm512_fmadd_pd( r0_x, xw, _mm512_permute_pd( t_x, 0x55 ) ); // lane 3
+    __m512d u_z   = _mm512_fmadd_pd( r0_z, zy, _mm512_permute_pd( t_z, 0x55 ) ); // lane 3
+    __m512d det_m = _mm512_permutexvar_pd( _mm512_set1_epi64( 3 ), _mm512_add_pd( u_x, u_z ) );
 
-    // The adjugate's signs and 1 / |M|, then the rows [ x3 x1 y3 y1 | x2 x0 y2 y0 ] and
-    // [ z3 z1 w3 w1 | z2 z0 w2 w0 ], which swap x0 and x3 and so on
+    // The rows [ x3 x1 y3 y1 | x2 x0 y2 y0 ] and [ z3 z1 w3 w1 | z2 z0 w2 w0 ], which swap x0 and
+    // x3 and so on, then each element times its adjugate sign / |M|
     // clang-format off
-    __m512d adj_signs = _mm512_setr_pd( 1.0, -1.0, -1.0, 1.0,  1.0, -1.0, -1.0, 1.0 );
-    __m512d rdet      = _mm512_div_pd( adj_signs, det_m );
-    xw                = _mm512_mul_pd( xw, rdet );
-    yz                = _mm512_mul_pd( yz, rdet );
+    __m512d row01     = _mm512_permutex2var_pd( xw, _mm512_setr_epi64( 3, 1, 15, 13,  2, 0, 14, 12 ), zy );
+    __m512d row23     = _mm512_permutex2var_pd( xw, _mm512_setr_epi64( 11, 9, 7, 5,  10, 8, 6, 4 ), zy );
+    __m512d adj_signs = _mm512_setr_pd( 1.0, -1.0, 1.0, -1.0,  -1.0, 1.0, -1.0, 1.0 );
+    // clang-format on
+    __m512d        rdet = _mm512_div_pd( adj_signs, det_m );
     avx::mat4_regs r;
-    r.z0 = _mm512_permutex2var_pd( xw, _mm512_setr_epi64( 3, 1, 11, 9,  2, 0, 10, 8 ), yz );
-    r.z1 = _mm512_permutex2var_pd( xw, _mm512_setr_epi64( 15, 13, 7, 5,  14, 12, 6, 4 ), yz );
-    // clang-format on
+    r.z0 = _mm512_mul_pd( row01, rdet );
+    r.z1 = _mm512_mul_pd( row23, rdet );
     return avx::m4_result( r );
   }
 #else

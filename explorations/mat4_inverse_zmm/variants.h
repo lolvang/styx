@@ -193,4 +193,111 @@ namespace zmm {
     r.z = _mm512_permutexvar_ps( rows, xyzw );
     return avx::m4_result( r );
   }
+  // --- mat4 (double): a shorter critical path ---------------------------------------------------
+  //
+  // The library's v4 inverse (inverse_permutes above) is slower than its ymm version when each
+  // inverse waits on the last: lane-crossing permutes, about 3 cycles each, sit on its critical
+  // path. These keep every arithmetic operation of it, with the same operands, so the bits are the
+  // same, and move the permutes off the path:
+  //   - the shuffled inputs of D#C and A#B come straight from M's rows, one permute each
+  //   - Y and Z are made as [ Z | Y ], so A#B and D#C need no swap of halves
+  //   - |M| takes x2 x3 and z2 z3 where they are (the same lanes of xw and zy) and multiplies
+  //     them by M's row 0 shuffled ahead of time, so only the final broadcast crosses lanes
+  //   - the rows are formed before 1 / |M| is ready, and multiplied by it last
+  // inverse_direct also makes D#C and A#B in the two shuffles the block products need, straight
+  // from M's rows, so nothing permutes them after they are made.
+
+  // The lanes of M's zmm pair [ r0 | r1 ], [ r2 | r3 ] in a two-register permute: element k of
+  // block A is lane at[A][k], and so on.
+  constexpr int at[4][4] = { { 0, 1, 4, 5 }, { 2, 3, 6, 7 }, { 8, 9, 12, 13 }, { 10, 11, 14, 15 } };
+
+  // Block X in the low half and block Y in the high half, element p_k of each in lane k.
+  template <int X, int Y, int p0, int p1, int p2, int p3>
+  inline __m512d pick( const avx::mat4_regs &m ) {
+    return _mm512_permutex2var_pd(
+      m.z0,
+      _mm512_setr_epi64(
+        at[X][p0], at[X][p1], at[X][p2], at[X][p3], at[Y][p0], at[Y][p1], at[Y][p2], at[Y][p3]
+      ),
+      m.z1
+    );
+  }
+
+  // The end shared by both: [ X | W ] and [ Z | Y ] to the inverse.
+  inline mat4 inverse_end( const avx::mat4_regs &m, __m512d xw, __m512d zy ) {
+    // |M| = fmsub( m00, x3, m01 x2 ) + fmsub( m02, z3, m03 z2 ), as the library fuses it: lane 3
+    // of u_x and u_z, with row 0 shuffled to [ . . -m01 m00 ] and [ . . -m03 m02 ] beforehand
+    __m512d r0_x = _mm512_mul_pd(
+      _mm512_permutexvar_pd( _mm512_setr_epi64( 0, 0, 1, 0, 0, 0, 0, 0 ), m.z0 ),
+      _mm512_setr_pd( 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0 )
+    );
+    __m512d r0_z = _mm512_mul_pd(
+      _mm512_permutexvar_pd( _mm512_setr_epi64( 0, 0, 3, 2, 0, 0, 0, 0 ), m.z0 ),
+      _mm512_setr_pd( 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0 )
+    );
+    __m512d t_x   = _mm512_mul_pd( r0_x, xw ); // lane 2: -m01 x2
+    __m512d t_z   = _mm512_mul_pd( r0_z, zy ); // lane 2: -m03 z2
+    __m512d u_x   = _mm512_fmadd_pd( r0_x, xw, _mm512_permute_pd( t_x, 0x55 ) );
+    __m512d u_z   = _mm512_fmadd_pd( r0_z, zy, _mm512_permute_pd( t_z, 0x55 ) );
+    __m512d det_m = _mm512_permutexvar_pd( _mm512_set1_epi64( 3 ), _mm512_add_pd( u_x, u_z ) );
+
+    // The rows [ x3 x1 y3 y1 | x2 x0 y2 y0 ] and [ z3 z1 w3 w1 | z2 z0 w2 w0 ] while |M| is on its
+    // way, then each times its adjugate sign / |M|
+    __m512d row01 =
+      _mm512_permutex2var_pd( xw, _mm512_setr_epi64( 3, 1, 15, 13, 2, 0, 14, 12 ), zy );
+    __m512d row23 = _mm512_permutex2var_pd( xw, _mm512_setr_epi64( 11, 9, 7, 5, 10, 8, 6, 4 ), zy );
+    __m512d rdet =
+      _mm512_div_pd( _mm512_setr_pd( 1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 1.0 ), det_m );
+    avx::mat4_regs r;
+    r.z0 = _mm512_mul_pd( row01, rdet );
+    r.z1 = _mm512_mul_pd( row23, rdet );
+    return avx::m4_result( r );
+  }
+
+  inline mat4 inverse_short( const mat4 &M ) {
+    avx::mat4_regs m      = avx::m4_load( M );
+    __m512d        AD     = pick<A, D, 0, 1, 2, 3>( m );
+    __m512d        BC     = pick<B, C, 0, 1, 2, 3>( m );
+    __m512d        CB     = pick<C, B, 0, 1, 2, 3>( m );
+    __m512d        det_da = mat2_dets( pick<D, A, 0, 1, 2, 3>( m ) ); // [ |D| x4 | |A| x4 ]
+    __m512d        det_cb = mat2_dets( CB );                          // [ |C| x4 | |B| x4 ]
+
+    // [ D#C | A#B ] as mat2_adj_mul( DA, CB )
+    __m512d dc_ab = _mm512_fmsub_pd(
+      pick<D, A, 3, 3, 0, 0>( m ), CB,
+      _mm512_mul_pd( pick<D, A, 1, 1, 2, 2>( m ), pick<C, B, 2, 3, 0, 1>( m ) )
+    );
+    __m512d xw = _mm512_fmsub_pd( det_da, AD, mat2_mul( BC, dc_ab ) );     // [ X | W ]
+    __m512d zy = _mm512_fmsub_pd( det_cb, BC, mat2_mul_adj( AD, dc_ab ) ); // [ Z | Y ]
+    return inverse_end( m, xw, zy );
+  }
+
+  inline mat4 inverse_direct( const mat4 &M ) {
+    avx::mat4_regs m      = avx::m4_load( M );
+    __m512d        AD     = pick<A, D, 0, 1, 2, 3>( m );
+    __m512d        BC     = pick<B, C, 0, 1, 2, 3>( m );
+    __m512d        det_da = mat2_dets( pick<D, A, 0, 1, 2, 3>( m ) ); // [ |D| x4 | |A| x4 ]
+    __m512d        det_cb = mat2_dets( pick<C, B, 0, 1, 2, 3>( m ) ); // [ |C| x4 | |B| x4 ]
+
+    // [ D#C | A#B ] in lanes 0 3 0 3 and 2 1 2 1 of each half: element k of mat2_adj_mul( DA, CB )
+    // is fmsub( DA[ 3 3 0 0 ][k], CB[k], DA[ 1 1 2 2 ][k] CB[ 2 3 0 1 ][k] )
+    __m512d cb_0303 = pick<C, B, 0, 3, 0, 3>( m );
+    __m512d cb_2121 = pick<C, B, 2, 1, 2, 1>( m );
+    __m512d p0303   = _mm512_fmsub_pd(
+      pick<D, A, 3, 0, 3, 0>( m ), cb_0303, _mm512_mul_pd( pick<D, A, 1, 2, 1, 2>( m ), cb_2121 )
+    );
+    __m512d p2121 = _mm512_fmsub_pd(
+      pick<D, A, 0, 3, 0, 3>( m ), cb_2121, _mm512_mul_pd( pick<D, A, 2, 1, 2, 1>( m ), cb_0303 )
+    );
+    __m512d p3030 = _mm512_permute_pd( p0303, 0x55 );
+
+    // mat2_mul( BC, dc_ab ) and mat2_mul_adj( AD, dc_ab ) with those
+    __m512d bc_mul =
+      _mm512_fmadd_pd( BC, p0303, _mm512_mul_pd( _mm512_permute_pd( BC, 0x55 ), p2121 ) );
+    __m512d ad_adj =
+      _mm512_fmsub_pd( AD, p3030, _mm512_mul_pd( _mm512_permute_pd( AD, 0x55 ), p2121 ) );
+    __m512d xw = _mm512_fmsub_pd( det_da, AD, bc_mul ); // [ X | W ]
+    __m512d zy = _mm512_fmsub_pd( det_cb, BC, ad_adj ); // [ Z | Y ]
+    return inverse_end( m, xw, zy );
+  }
 } // namespace zmm

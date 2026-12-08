@@ -25,6 +25,8 @@ share and isn't part of this.
     becomes an addition of the negated product, which gives the same bits. The block determinants,
     the determinant of the matrix and the scaling by its reciprocal also run on all four blocks
     at once.
+  - Two more mat4 forms, `short` and `direct` (added 2026-12-08), do the same arithmetic as
+    `permutes` with the permutes moved off the critical path; see the last section.
 - `exact.cpp` compares each zmm version with the library's `inverse`, bit for bit. It runs over
   1 000 000 random matrices per type: every 5th has a zero or -0 element, every 13th an infinity,
   and every 17th is singular. It also checks four matrices whose inverses are exact: an identity,
@@ -114,4 +116,47 @@ better.
 | double | 4.75 → 4.09 | 3.71 → 3.68 | 6.27 → 5.17 | 4.18 → 4.08 |
 
 Since the library now holds these versions, `exact.cpp` compares them with themselves; it stays
-as the record of the check that was made before the move.
+as the record of the check that was made before the move. (From 2026-12-08 the library's mat4
+inverse is the `short` form of the last section.)
+
+## A shorter critical path for mat4 (2026-12-08)
+
+In the chains benchmark the library's v4 mat4 inverse was about 2 ns slower than the ymm version
+when each inverse waits on the last (clang 13.8 -> 15.6 ns, MSVC 14.1 -> 16.4), although its
+throughput was better. Its critical path held several lane-crossing permutes of about 3 cycles
+each: one to swap the halves of A#B and D#C, one per shuffle of them in the block products, one to
+gather x2 x3 z2 z3 for the determinant, one more in its reduction, and two to form the rows after
+the scaling by 1 / |M|.
+
+The `short` form keeps every arithmetic operation, with the same operands in the same order, and
+moves those permutes off the path:
+
+- the shuffled inputs of A#B and D#C are taken straight from M's rows, one permute each
+- Y and Z are made as [ Z | Y ], so A#B and D#C need no swap of halves
+- |M| multiplies x2 x3 and z2 z3 where they already are (the same lanes of the two registers) by
+  row 0 shuffled ahead of time, so only the final broadcast crosses lanes
+- the rows are formed while 1 / |M| is computed, and multiplied by it last
+
+The `direct` form also makes A#B and D#C in the two shuffles the block products need, straight
+from M's rows. It saves one more permute on the path but adds six to the work.
+
+Both give the library's bits on every matrix, with clang and with MSVC.
+
+Legend: ns per inverse, run 1 / run 2; lower is better. Batch and single measure throughput,
+chained measures latency.
+
+| | clang batch | clang single | clang chained | MSVC batch | MSVC single | MSVC chained |
+|---|---:|---:|---:|---:|---:|---:|
+| permutes (the library) | 4.34 / 4.34 | 4.30 / 4.29 | 15.39 / 15.37 | 4.19 / 4.19 | 4.20 / 4.21 | 15.92 / 15.85 |
+| short | 3.85 / 3.76 | 3.97 / 3.95 | 12.17 / 12.16 | 3.90 / 3.86 | 3.90 / 3.89 | 11.59 / 11.54 |
+| direct | 4.13 / 4.10 | 4.15 / 4.13 | 12.25 / 12.23 | 4.17 / 4.15 | 4.15 / 4.15 | 11.98 / 11.99 |
+
+`short` cuts the latency by 3.2 ns with clang and 4.3 ns with MSVC, which puts it below the ymm
+version's (about 14 ns), and its throughput improves too, by 7-11%. `direct` is no faster chained
+and slower in throughput, so the extra permutes cost more than the one they save.
+
+`short` replaced `permutes` in `src/vecmath/avx/mat4_avx.inl` on 2026-12-08, and the zmm
+adjugate product it no longer needs left `src/vecmath/avx/helpers/mat2_blocks.inl`. The tests pass
+at every level with zig and MSVC, debug and release, and every form here still gives the library's
+bits. In this program the library now times as `short` did: clang 3.7 batch and 12.0 chained,
+MSVC 3.7 and 11.6 (ns per inverse, lower is better).
