@@ -1192,7 +1192,17 @@ namespace styx {
   quat emin( const quat &a, const quat &b );
   quat emax( const quat &a, const quat &b );
   quat conj( const quat &a );
+  // v turned by r: r * quat( v, 0 ) * conj( r ), the vector part. r must have length 1: a longer
+  // or shorter r turns v the same way but also scales it by |r|^2. Quaternions updated by repeated
+  // products drift from length 1; renormalise them (norm) now and then.
   vec3 rotate( const vec3 &v, const quat &r );
+  // v turned by r with two cross products, with u = r's vector part:
+  //   t = 2 cross( u, v ), result v + r.r t + cross( u, t )
+  // About 1.3x faster than rotate and less accurate: about 1.35x rotate's error on average, up to
+  // 2x (explorations/quat_rotate). r must have length 1, more strictly than for rotate: for
+  // |r|^2 = 1 + d the result is R v + d ( R v - v ), a blend of v and the turned v R v instead of
+  // a scaled rotation.
+  vec3 rotate_fast( const vec3 &v, const quat &r );
   quat sgn( const quat &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 } // namespace styx
@@ -1258,7 +1268,17 @@ namespace styx {
   quatf emin( const quatf &a, const quatf &b );
   quatf emax( const quatf &a, const quatf &b );
   quatf conj( const quatf &a );
+  // v turned by r: r * quat( v, 0 ) * conj( r ), the vector part. r must have length 1: a longer
+  // or shorter r turns v the same way but also scales it by |r|^2. Quaternions updated by repeated
+  // products drift from length 1; renormalise them (norm) now and then.
   vec3f rotate( const vec3f &v, const quatf &r );
+  // v turned by r with two cross products, with u = r's vector part:
+  //   t = 2 cross( u, v ), result v + r.r t + cross( u, t )
+  // About 1.3x faster than rotate and less accurate: about 1.35x rotate's error on average, up to
+  // 2x (explorations/quat_rotate). r must have length 1, more strictly than for rotate: for
+  // |r|^2 = 1 + d the result is R v + d ( R v - v ), a blend of v and the turned v R v instead of
+  // a scaled rotation.
+  vec3f rotate_fast( const vec3f &v, const quatf &r );
   quatf sgn( const quatf &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 } // namespace styx
@@ -3547,6 +3567,31 @@ namespace styx {
     return res;
   }
 
+  // The scalar version's operations in its order, with each cross as
+  // rot1( a rot1( b ) - rot1( a ) b ), rot1( x ) = [ x1 x2 x0 ]: three shuffles, and the second
+  // cross reuses rot1( r ), so five in all and the broadcast of rr (half the sandwich's).
+  //   t'  = r rot1( v ) - rot1( r ) v      [ tz tx ty ] / 2, doubled
+  //   c'  = r rot1( t ) - rot1( r ) t      [ cz cx cy ], t = rot1( t' ), rot1( t ) = rot2( t' )
+  //   out = ( rr t + v ) + rot1( c' ), w = 0
+  // Lane 3 is r's rr times v's or t's 0, minus the same: 0 unless rr is infinite or NaN, and
+  // masked at the end.
+  inline vec3f rotate_fast( const vec3f &v, const quatf &r ) {
+    __m128 r_rot1 = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 0, 2, 1 ) );    // [ rj rk ri rr ]
+    __m128 v_rot1 = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 0, 2, 1 ) );    // [ vj vk vi 0 ]
+    __m128 t = helpers::mul_sub_ps( r.s, v_rot1, _mm_mul_ps( r_rot1, v.s ) ); // [ tz tx ty .. ] / 2
+    t        = _mm_add_ps( t, t );
+    __m128 t_xyz  = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ tx ty tz .. ]
+    __m128 t_rot1 = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ ty tz tx .. ]
+    __m128 c      = helpers::mul_sub_ps( r.s, t_rot1, _mm_mul_ps( r_rot1, t_xyz ) ); // [ cz cx cy ]
+    __m128 rr     = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 3, 3, 3 ) );           // [ rr .. ]
+    __m128 out    = _mm_add_ps(
+      helpers::mul_add_ps( rr, t_xyz, v.s ), _mm_shuffle_ps( c, c, _MM_SHUFFLE( 3, 0, 2, 1 ) )
+    );
+    vec3f res;
+    res.s = _mm_and_ps( out, helpers::mask_xyz_ps() ); // w = 0
+    return res;
+  }
+
   inline quatf sgn( const quatf &a ) {
     return quatf( _mm_or_ps( _mm_and_ps( a.s, helpers::signs_ps() ), helpers::ones_ps() ) );
   }
@@ -5384,6 +5429,31 @@ namespace styx {
     return res;
   }
 
+  // The scalar version's operations in its order, with each cross as
+  // rot1( a rot1( b ) - rot1( a ) b ), rot1( x ) = [ x1 x2 x0 ]: three shuffles, and the second
+  // cross reuses rot1( r ), so five in all and the broadcast of rr (half the sandwich's).
+  //   t'  = r rot1( v ) - rot1( r ) v      [ tz tx ty ] / 2, doubled
+  //   c'  = r rot1( t ) - rot1( r ) t      [ cz cx cy ], t = rot1( t' ), rot1( t ) = rot2( t' )
+  //   out = ( rr t + v ) + rot1( c' ), w = 0
+  // Lane 3 is r's rr times v's or t's 0, minus the same: 0 unless rr is infinite or NaN, and
+  // masked at the end.
+  inline vec3f rotate_fast( const vec3f &v, const quatf &r ) {
+    __m128 r_rot1 = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 0, 2, 1 ) );    // [ rj rk ri rr ]
+    __m128 v_rot1 = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 0, 2, 1 ) );    // [ vj vk vi 0 ]
+    __m128 t = helpers::mul_sub_ps( r.s, v_rot1, _mm_mul_ps( r_rot1, v.s ) ); // [ tz tx ty .. ] / 2
+    t        = _mm_add_ps( t, t );
+    __m128 t_xyz  = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ tx ty tz .. ]
+    __m128 t_rot1 = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ ty tz tx .. ]
+    __m128 c      = helpers::mul_sub_ps( r.s, t_rot1, _mm_mul_ps( r_rot1, t_xyz ) ); // [ cz cx cy ]
+    __m128 rr     = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 3, 3, 3 ) );           // [ rr .. ]
+    __m128 out    = _mm_add_ps(
+      helpers::mul_add_ps( rr, t_xyz, v.s ), _mm_shuffle_ps( c, c, _MM_SHUFFLE( 3, 0, 2, 1 ) )
+    );
+    vec3f res;
+    res.s = _mm_and_ps( out, helpers::mask_xyz_ps() ); // w = 0
+    return res;
+  }
+
   inline quatf sgn( const quatf &a ) {
     return quatf( _mm_or_ps( _mm_and_ps( a.s, helpers::signs_ps() ), helpers::ones_ps() ) );
   }
@@ -7035,6 +7105,24 @@ namespace styx {
       helpers::fmadd( tk, r.j, helpers::fnmadd( tj, r.k, helpers::fmsub( ti, r.r, tr * r.i ) ) ),
       helpers::fmadd( ti, r.k, helpers::fnmadd( tk, r.i, helpers::fmsub( tj, r.r, tr * r.j ) ) ),
       helpers::fmadd( tj, r.i, helpers::fnmadd( ti, r.j, helpers::fmsub( tk, r.r, tr * r.k ) ) )
+    );
+  }
+  // t = 2 cross( u, v ) with u = r.ijk (cross's fmsub( a, b, c d ), then doubled: exact), result
+  // fmadd( r.r, t, v ) + cross( u, t ). The SIMD code computes the same operations in the same
+  // order.
+  inline vec3f rotate_fast( const vec3f &v, const quatf &r ) {
+    fp32 tx = helpers::fmsub( r.j, v.z, r.k * v.y );
+    fp32 ty = helpers::fmsub( r.k, v.x, r.i * v.z );
+    fp32 tz = helpers::fmsub( r.i, v.y, r.j * v.x );
+    tx      = tx + tx;
+    ty      = ty + ty;
+    tz      = tz + tz;
+    fp32 cx = helpers::fmsub( r.j, tz, r.k * ty );
+    fp32 cy = helpers::fmsub( r.k, tx, r.i * tz );
+    fp32 cz = helpers::fmsub( r.i, ty, r.j * tx );
+    return vec3f(
+      helpers::fmadd( r.r, tx, v.x ) + cx, helpers::fmadd( r.r, ty, v.y ) + cy,
+      helpers::fmadd( r.r, tz, v.z ) + cz
     );
   }
   inline quatf sgn( const quatf &a ) {
@@ -9937,6 +10025,41 @@ namespace styx {
     return res;
   }
 #endif
+  // The scalar version's operations in its order, with each cross as
+  // rot1( a rot1( b ) - rot1( a ) b ), rot1 = yzx_pd: five lane rotations (the second cross reuses
+  // rot1( r ); rot2 of t shares rot1's half swap on avx) and the broadcast of rr.
+  //   t'  = r rot1( v ) - rot1( r ) v      [ tz tx ty ] / 2, doubled
+  //   c'  = r rot1( t ) - rot1( r ) t      [ cz cx cy ], t = rot1( t' ), rot1( t ) = rot2( t' )
+  //   out = ( rr t + v ) + rot1( c' ), w = 0
+  // Lane 3 is 0 unless rr is infinite or NaN, and masked at the end.
+  inline vec3 rotate_fast( const vec3 &v, const quat &r ) {
+    __m256d r_rot1 = avx::yzx_pd( r.s ); // [ rj rk ri rr ]
+    __m256d v_rot1 = avx::yzx_pd( v.s ); // [ vj vk vi 0 ]
+#if defined( VECMATH_HAS_FMA )
+    __m256d t = _mm256_fmsub_pd( r.s, v_rot1, _mm256_mul_pd( r_rot1, v.s ) );
+#else
+    __m256d t = _mm256_sub_pd( _mm256_mul_pd( r.s, v_rot1 ), _mm256_mul_pd( r_rot1, v.s ) );
+#endif
+    t              = _mm256_add_pd( t, t ); // [ tz tx ty .. ]
+    __m256d t_xyz  = avx::yzx_pd( t );      // [ tx ty tz .. ]
+    __m256d t_rot1 = avx::zxy_pd( t );      // [ ty tz tx .. ]
+#if defined( VECMATH_HAS_AVX2 )
+    __m256d rr = _mm256_permute4x64_pd( r.s, _MM_SHUFFLE( 3, 3, 3, 3 ) );
+#else
+    __m256d rr = _mm256_permute_pd( _mm256_permute2f128_pd( r.s, r.s, 0x11 ), 0xF );
+#endif
+#if defined( VECMATH_HAS_FMA )
+    __m256d c   = _mm256_fmsub_pd( r.s, t_rot1, _mm256_mul_pd( r_rot1, t_xyz ) ); // [ cz cx cy ]
+    __m256d out = _mm256_add_pd( _mm256_fmadd_pd( rr, t_xyz, v.s ), avx::yzx_pd( c ) );
+#else
+    __m256d c = _mm256_sub_pd( _mm256_mul_pd( r.s, t_rot1 ), _mm256_mul_pd( r_rot1, t_xyz ) );
+    __m256d out =
+      _mm256_add_pd( _mm256_add_pd( _mm256_mul_pd( rr, t_xyz ), v.s ), avx::yzx_pd( c ) );
+#endif
+    vec3 res;
+    res.s = avx::keep_xyz_pd( out ); // w = 0
+    return res;
+  }
   inline quat sgn( const quat &a ) {
     return quat( _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_pd() ), avx::ones_pd() ) );
   }
@@ -11790,6 +11913,20 @@ namespace styx {
     res.h[1] = helpers::zero_hi_pd( hi ); // [ z +0 ]
     return res;
   }
+  // The scalar formula: clang builds it with few shuffles, as vec3's cross (this code has no FMA:
+  // v1 and v2).
+  inline vec3 rotate_fast( const vec3 &v, const quat &r ) {
+    fp64 tx = r.j * v.z - r.k * v.y;
+    fp64 ty = r.k * v.x - r.i * v.z;
+    fp64 tz = r.i * v.y - r.j * v.x;
+    tx      = tx + tx;
+    ty      = ty + ty;
+    tz      = tz + tz;
+    fp64 cx = r.j * tz - r.k * ty;
+    fp64 cy = r.k * tx - r.i * tz;
+    fp64 cz = r.i * ty - r.j * tx;
+    return vec3( ( r.r * tx + v.x ) + cx, ( r.r * ty + v.y ) + cy, ( r.r * tz + v.z ) + cz );
+  }
   inline quat sgn( const quat &a ) {
     quat q;
     q.h[0] = _mm_or_pd( _mm_and_pd( a.h[0], helpers::signs_pd() ), helpers::ones_pd() );
@@ -13518,6 +13655,24 @@ namespace styx {
       helpers::fmadd( tk, r.j, helpers::fnmadd( tj, r.k, helpers::fmsub( ti, r.r, tr * r.i ) ) ),
       helpers::fmadd( ti, r.k, helpers::fnmadd( tk, r.i, helpers::fmsub( tj, r.r, tr * r.j ) ) ),
       helpers::fmadd( tj, r.i, helpers::fnmadd( ti, r.j, helpers::fmsub( tk, r.r, tr * r.k ) ) )
+    );
+  }
+  // t = 2 cross( u, v ) with u = r.ijk (cross's fmsub( a, b, c d ), then doubled: exact), result
+  // fmadd( r.r, t, v ) + cross( u, t ). The SIMD code computes the same operations in the same
+  // order.
+  inline vec3 rotate_fast( const vec3 &v, const quat &r ) {
+    fp64 tx = helpers::fmsub( r.j, v.z, r.k * v.y );
+    fp64 ty = helpers::fmsub( r.k, v.x, r.i * v.z );
+    fp64 tz = helpers::fmsub( r.i, v.y, r.j * v.x );
+    tx      = tx + tx;
+    ty      = ty + ty;
+    tz      = tz + tz;
+    fp64 cx = helpers::fmsub( r.j, tz, r.k * ty );
+    fp64 cy = helpers::fmsub( r.k, tx, r.i * tz );
+    fp64 cz = helpers::fmsub( r.i, ty, r.j * tx );
+    return vec3(
+      helpers::fmadd( r.r, tx, v.x ) + cx, helpers::fmadd( r.r, ty, v.y ) + cy,
+      helpers::fmadd( r.r, tz, v.z ) + cz
     );
   }
   inline quat sgn( const quat &a ) {

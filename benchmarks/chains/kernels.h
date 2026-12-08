@@ -57,6 +57,14 @@ template <class T> inline void k_vertex_transform_q( const In<T> &in, int i, Out
   st( o, rotate( ld( in.n3[0][i] ), q ) );
 }
 
+// The same with rotate_fast.
+template <class T> inline void k_vertex_transform_qf( const In<T> &in, int i, Out &o ) {
+  KTYPES( T )
+  Q q = ld( in.q[0][i] );
+  st( o, rotate_fast( ld( in.v3[0][i] ) * ld( in.s[0][i] ), q ) + ld( in.v3[2][i] ) );
+  st( o, rotate_fast( ld( in.n3[0][i] ), q ) );
+}
+
 // Linear blend skinning with four bones: the blended matrix, then position and normal.
 template <class T> inline void k_skinning( const In<T> &in, int i, Out &o ) {
   KTYPES( T )
@@ -686,6 +694,7 @@ template <class T> inline void k_sprite_2d_v( const In<T> &in, int i, Out &o ) {
 #define CHAINS_KERNELS( X )                            \
   X( k_vertex_transform, "vertex transform" )          \
   X( k_vertex_transform_q, "vertex transform (quat)" ) \
+  X( k_vertex_transform_qf, "vertex transform (quat, rotate_fast)" ) \
   X( k_skinning, "skinning, 4 bones" )                 \
   X( k_skinning_q_scaled, "skinning (quat, no sqrt)" )  \
   X( k_skinning_ortho, "skinning, orthonormal" )      \

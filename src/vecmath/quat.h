@@ -67,7 +67,17 @@ namespace styx {
   quat emin( const quat &a, const quat &b );
   quat emax( const quat &a, const quat &b );
   quat conj( const quat &a );
+  // v turned by r: r * quat( v, 0 ) * conj( r ), the vector part. r must have length 1: a longer
+  // or shorter r turns v the same way but also scales it by |r|^2. Quaternions updated by repeated
+  // products drift from length 1; renormalise them (norm) now and then.
   vec3 rotate( const vec3 &v, const quat &r );
+  // v turned by r with two cross products, with u = r's vector part:
+  //   t = 2 cross( u, v ), result v + r.r t + cross( u, t )
+  // About 1.3x faster than rotate and less accurate: about 1.35x rotate's error on average, up to
+  // 2x (explorations/quat_rotate). r must have length 1, more strictly than for rotate: for
+  // |r|^2 = 1 + d the result is R v + d ( R v - v ), a blend of v and the turned v R v instead of
+  // a scaled rotation.
+  vec3 rotate_fast( const vec3 &v, const quat &r );
   quat sgn( const quat &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 

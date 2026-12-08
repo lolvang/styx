@@ -234,6 +234,31 @@ namespace styx {
     return res;
   }
 
+  // The scalar version's operations in its order, with each cross as
+  // rot1( a rot1( b ) - rot1( a ) b ), rot1( x ) = [ x1 x2 x0 ]: three shuffles, and the second
+  // cross reuses rot1( r ), so five in all and the broadcast of rr (half the sandwich's).
+  //   t'  = r rot1( v ) - rot1( r ) v      [ tz tx ty ] / 2, doubled
+  //   c'  = r rot1( t ) - rot1( r ) t      [ cz cx cy ], t = rot1( t' ), rot1( t ) = rot2( t' )
+  //   out = ( rr t + v ) + rot1( c' ), w = 0
+  // Lane 3 is r's rr times v's or t's 0, minus the same: 0 unless rr is infinite or NaN, and
+  // masked at the end.
+  inline vec3f rotate_fast( const vec3f &v, const quatf &r ) {
+    __m128 r_rot1 = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 0, 2, 1 ) );    // [ rj rk ri rr ]
+    __m128 v_rot1 = _mm_shuffle_ps( v.s, v.s, _MM_SHUFFLE( 3, 0, 2, 1 ) );    // [ vj vk vi 0 ]
+    __m128 t = helpers::mul_sub_ps( r.s, v_rot1, _mm_mul_ps( r_rot1, v.s ) ); // [ tz tx ty .. ] / 2
+    t        = _mm_add_ps( t, t );
+    __m128 t_xyz  = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ tx ty tz .. ]
+    __m128 t_rot1 = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ ty tz tx .. ]
+    __m128 c      = helpers::mul_sub_ps( r.s, t_rot1, _mm_mul_ps( r_rot1, t_xyz ) ); // [ cz cx cy ]
+    __m128 rr     = _mm_shuffle_ps( r.s, r.s, _MM_SHUFFLE( 3, 3, 3, 3 ) );           // [ rr .. ]
+    __m128 out    = _mm_add_ps(
+      helpers::mul_add_ps( rr, t_xyz, v.s ), _mm_shuffle_ps( c, c, _MM_SHUFFLE( 3, 0, 2, 1 ) )
+    );
+    vec3f res;
+    res.s = _mm_and_ps( out, helpers::mask_xyz_ps() ); // w = 0
+    return res;
+  }
+
   inline quatf sgn( const quatf &a ) {
     return quatf( _mm_or_ps( _mm_and_ps( a.s, helpers::signs_ps() ), helpers::ones_ps() ) );
   }

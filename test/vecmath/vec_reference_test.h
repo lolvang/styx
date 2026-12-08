@@ -1,7 +1,7 @@
 #pragma once
-// dot, len_sqr, len and norm of the vectors and quaternions, vec3 cross, and the quaternion product
-// and rotate, against a copy of the scalar formulas over random inputs, at whatever level the
-// tests are built for.
+// dot, len_sqr, len and norm of the vectors and quaternions, vec3 cross, and the quaternion
+// product, rotate and rotate_fast, against a copy of the scalar formulas over random inputs, at
+// whatever level the tests are built for.
 //
 // Every level must give the scalar formulas' bits, so the results are compared bit for bit (equal
 // bits, or both NaN). The references fuse exactly where the library does with VECMATH_HAS_FMA
@@ -232,6 +232,46 @@ namespace styx {
       return bad;
     }
 
+    // rotate_fast( v, r ): t = 2 cross( u, v ) (cross's fused form, doubled), then
+    // fmadd( rr, t, v ) + cross( u, t ); w must be +0.
+    template <typename T, typename Q, typename V> int check_rotate_fast( int n ) {
+#if defined( __clang__ )
+#pragma clang fp contract( off )
+#endif
+      std::mt19937_64 rng( 0x70f );
+      int             bad = 0;
+      for( int k = 0; k < n; ++k ) {
+        T q[4], v[4];
+        random_elements( rng, k, q );
+        random_elements( rng, k + 5, v );
+        v[3]       = 0;
+        const T ri = q[0], rj = q[1], rk = q[2], rr = q[3];
+        T       tx = mul_sub( rj, v[2], rk * v[1] );
+        T       ty = mul_sub( rk, v[0], ri * v[2] );
+        T       tz = mul_sub( ri, v[1], rj * v[0] );
+        tx         = tx + tx;
+        ty         = ty + ty;
+        tz         = tz + tz;
+        T cx       = mul_sub( rj, tz, rk * ty );
+        T cy       = mul_sub( rk, tx, ri * tz );
+        T cz       = mul_sub( ri, ty, rj * tx );
+        T ref[] =
+          { mul_add( rr, tx, v[0] ) + cx, mul_add( rr, ty, v[1] ) + cy,
+            mul_add( rr, tz, v[2] ) + cz, T( 0 ) };
+        V    r  = rotate_fast( make( v, (const V *)nullptr ), make( q, (const Q *)nullptr ) );
+        bool ok = true;
+        for( int i = 0; i < 4; ++i ) {
+          if( !same_bits( r.a[i], ref[i] ) ) {
+            ok = false;
+          }
+        }
+        if( !ok ) {
+          ++bad;
+        }
+      }
+      return bad;
+    }
+
     template <typename T, typename V, int N> void check_type() {
       Bad bad = check<T, V, N>( 20000 );
       CHECK( bad.dot == 0 );
@@ -248,6 +288,7 @@ namespace styx {
       CHECK( check_cross<fp64, vec3>( 20000 ) == 0 );
       CHECK( check_quat_mul<fp64, quat>( 20000 ) == 0 );
       CHECK( check_rotate<fp64, quat, vec3>( 20000 ) == 0 );
+      CHECK( check_rotate_fast<fp64, quat, vec3>( 20000 ) == 0 );
     }
 
     TEST_CASE( "float vectors and quatf match the scalar formulas" ) {
@@ -258,6 +299,7 @@ namespace styx {
       CHECK( check_cross<fp32, vec3f>( 20000 ) == 0 );
       CHECK( check_quat_mul<fp32, quatf>( 20000 ) == 0 );
       CHECK( check_rotate<fp32, quatf, vec3f>( 20000 ) == 0 );
+      CHECK( check_rotate_fast<fp32, quatf, vec3f>( 20000 ) == 0 );
     }
   } // namespace vec_reference_test
 } // namespace styx

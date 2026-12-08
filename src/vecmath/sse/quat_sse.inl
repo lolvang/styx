@@ -242,6 +242,20 @@ namespace styx {
     res.h[1] = helpers::zero_hi_pd( hi ); // [ z +0 ]
     return res;
   }
+  // The scalar formula: clang builds it with few shuffles, as vec3's cross (this code has no FMA:
+  // v1 and v2).
+  inline vec3 rotate_fast( const vec3 &v, const quat &r ) {
+    fp64 tx = r.j * v.z - r.k * v.y;
+    fp64 ty = r.k * v.x - r.i * v.z;
+    fp64 tz = r.i * v.y - r.j * v.x;
+    tx      = tx + tx;
+    ty      = ty + ty;
+    tz      = tz + tz;
+    fp64 cx = r.j * tz - r.k * ty;
+    fp64 cy = r.k * tx - r.i * tz;
+    fp64 cz = r.i * ty - r.j * tx;
+    return vec3( ( r.r * tx + v.x ) + cx, ( r.r * ty + v.y ) + cy, ( r.r * tz + v.z ) + cz );
+  }
   inline quat sgn( const quat &a ) {
     quat q;
     q.h[0] = _mm_or_pd( _mm_and_pd( a.h[0], helpers::signs_pd() ), helpers::ones_pd() );

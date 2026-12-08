@@ -231,6 +231,41 @@ namespace styx {
     return res;
   }
 #endif
+  // The scalar version's operations in its order, with each cross as
+  // rot1( a rot1( b ) - rot1( a ) b ), rot1 = yzx_pd: five lane rotations (the second cross reuses
+  // rot1( r ); rot2 of t shares rot1's half swap on avx) and the broadcast of rr.
+  //   t'  = r rot1( v ) - rot1( r ) v      [ tz tx ty ] / 2, doubled
+  //   c'  = r rot1( t ) - rot1( r ) t      [ cz cx cy ], t = rot1( t' ), rot1( t ) = rot2( t' )
+  //   out = ( rr t + v ) + rot1( c' ), w = 0
+  // Lane 3 is 0 unless rr is infinite or NaN, and masked at the end.
+  inline vec3 rotate_fast( const vec3 &v, const quat &r ) {
+    __m256d r_rot1 = avx::yzx_pd( r.s ); // [ rj rk ri rr ]
+    __m256d v_rot1 = avx::yzx_pd( v.s ); // [ vj vk vi 0 ]
+#if defined( VECMATH_HAS_FMA )
+    __m256d t = _mm256_fmsub_pd( r.s, v_rot1, _mm256_mul_pd( r_rot1, v.s ) );
+#else
+    __m256d t = _mm256_sub_pd( _mm256_mul_pd( r.s, v_rot1 ), _mm256_mul_pd( r_rot1, v.s ) );
+#endif
+    t              = _mm256_add_pd( t, t ); // [ tz tx ty .. ]
+    __m256d t_xyz  = avx::yzx_pd( t );      // [ tx ty tz .. ]
+    __m256d t_rot1 = avx::zxy_pd( t );      // [ ty tz tx .. ]
+#if defined( VECMATH_HAS_AVX2 )
+    __m256d rr = _mm256_permute4x64_pd( r.s, _MM_SHUFFLE( 3, 3, 3, 3 ) );
+#else
+    __m256d rr = _mm256_permute_pd( _mm256_permute2f128_pd( r.s, r.s, 0x11 ), 0xF );
+#endif
+#if defined( VECMATH_HAS_FMA )
+    __m256d c   = _mm256_fmsub_pd( r.s, t_rot1, _mm256_mul_pd( r_rot1, t_xyz ) ); // [ cz cx cy ]
+    __m256d out = _mm256_add_pd( _mm256_fmadd_pd( rr, t_xyz, v.s ), avx::yzx_pd( c ) );
+#else
+    __m256d c = _mm256_sub_pd( _mm256_mul_pd( r.s, t_rot1 ), _mm256_mul_pd( r_rot1, t_xyz ) );
+    __m256d out =
+      _mm256_add_pd( _mm256_add_pd( _mm256_mul_pd( rr, t_xyz ), v.s ), avx::yzx_pd( c ) );
+#endif
+    vec3 res;
+    res.s = avx::keep_xyz_pd( out ); // w = 0
+    return res;
+  }
   inline quat sgn( const quat &a ) {
     return quat( _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_pd() ), avx::ones_pd() ) );
   }

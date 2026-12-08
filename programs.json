@@ -221,6 +221,11 @@
       "levels": ["v3", "avx", "v1"]
     },
     {
+      "step": "quat-rotate-accuracy",
+      "description": "Accuracy of rotate and rotate_fast for unit and drifted quaternions in explorations/quat_rotate",
+      "source": "explorations/quat_rotate/accuracy.cpp"
+    },
+    {
       "step": "mat2-add-l1",
       "description": "mat2 a + b loop shapes in L1 and at the bench size in explorations/mat2_add",
       "source": "explorations/mat2_add/l1.cpp",

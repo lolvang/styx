@@ -227,6 +227,24 @@ namespace styx {
       helpers::fmadd( tj, r.i, helpers::fnmadd( ti, r.j, helpers::fmsub( tk, r.r, tr * r.k ) ) )
     );
   }
+  // t = 2 cross( u, v ) with u = r.ijk (cross's fmsub( a, b, c d ), then doubled: exact), result
+  // fmadd( r.r, t, v ) + cross( u, t ). The SIMD code computes the same operations in the same
+  // order.
+  inline vec3 rotate_fast( const vec3 &v, const quat &r ) {
+    fp64 tx = helpers::fmsub( r.j, v.z, r.k * v.y );
+    fp64 ty = helpers::fmsub( r.k, v.x, r.i * v.z );
+    fp64 tz = helpers::fmsub( r.i, v.y, r.j * v.x );
+    tx      = tx + tx;
+    ty      = ty + ty;
+    tz      = tz + tz;
+    fp64 cx = helpers::fmsub( r.j, tz, r.k * ty );
+    fp64 cy = helpers::fmsub( r.k, tx, r.i * tz );
+    fp64 cz = helpers::fmsub( r.i, ty, r.j * tx );
+    return vec3(
+      helpers::fmadd( r.r, tx, v.x ) + cx, helpers::fmadd( r.r, ty, v.y ) + cy,
+      helpers::fmadd( r.r, tz, v.z ) + cz
+    );
+  }
   inline quat sgn( const quat &a ) {
     using std::copysign;
     return quat(

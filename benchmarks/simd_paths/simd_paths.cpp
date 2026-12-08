@@ -304,6 +304,7 @@ void bench_precision( const char *precision ) {
   BENCH( "quat a*b", Q, qa[i] * qb[i], 2 * sizeof( Q ) );
   BENCH( "quat norm", Q, norm( qa[i] ), sizeof( Q ) );
   BENCH( "quat rotate", V3, rotate( v3a[i], qa[i] ), sizeof( V3 ) + sizeof( Q ) );
+  BENCH( "quat rotate_fast", V3, rotate_fast( v3a[i], qa[i] ), sizeof( V3 ) + sizeof( Q ) );
 
   BENCH( "mat2 a+b", M2, m2a[i] + m2b[i], 2 * sizeof( M2 ) );
   BENCH( "mat2 a*s", M2, m2a[i] * s[i], sizeof( M2 ) + sizeof( S ) );

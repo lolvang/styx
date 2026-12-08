@@ -24,8 +24,9 @@ All types live in namespace `styx`.
   either side), unary `-`, `==` / `!=`, `close`, `dot`, `cross` (vec3), `len`, `len_sqr`, `norm`,
   `clamp`, `emin`, `emax`, `sgn`, and `rot_90` / `rot_n90` (vec2).
 - **Quaternions:** `identity`, `rotation( axis, radians )`, `rotation_x/y/z`, the quaternion
-  product `a * b`, `+`, `-`, scaling by a scalar, `conj`, `rotate( vec3, quat )`, plus `dot`,
-  `len`, `len_sqr`, `norm`, `close`, `clamp`, `emin`, `emax`, `sgn`.
+  product `a * b`, `+`, `-`, scaling by a scalar, `conj`, `rotate( vec3, quat )` and the faster,
+  less accurate `rotate_fast( vec3, quat )` (both need a unit quaternion), plus `dot`, `len`,
+  `len_sqr`, `norm`, `close`, `clamp`, `emin`, `emax`, `sgn`.
 - **Matrices:** `identity`, element access `m( row, col )` and row access `m( row )`
   (both read-only, returning a copy), `m.set( row, col, v )` to change one element,
   element-wise `+` / `-`, multiplication and division by a scalar, the matrix product,
@@ -427,6 +428,7 @@ on MSVC, so warnings fail them.
 | `mat4-avx-paired-exact` | mat4 determinant and inverse variants against the former scalar (cofactor) formulas in `explorations/mat4_avx_paired` | v4, v3, avx, each for its oldest CPU |
 | `mat4-avx-paired-speed` | mat4 determinant and inverse variants timed in `explorations/mat4_avx_paired` | v4, v3, avx, each for its oldest CPU |
 | `quat-rotate-exact` | SIMD quat rotate against the scalar formula in `explorations/quat_rotate` | v3, avx, v1, for the target CPU |
+| `quat-rotate-accuracy` | Accuracy of rotate and `rotate_fast` for unit and drifted quaternions in `explorations/quat_rotate` | the target CPU |
 | `mat3-inverse-exact` | SIMD mat3 inverse against the scalar formula in `explorations/mat3_inverse` | v3, avx, v1, for the target CPU |
 | `mat2-mul-vec-exact` | SIMD mat2 * vec2 and vec2 * mat2 against the scalar formulas in `explorations/mat2_mul_vec` | v3, avx, v1, for the target CPU |
 | `mat2-add-exact` | SIMD mat2f / mat2 a + b, a - b, += and -= against the scalar formulas in `explorations/mat2_add` | v3, avx, v1, for the target CPU |

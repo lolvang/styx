@@ -68,6 +68,15 @@ namespace styx {
       v =
         rotate( vec3f( 1, 2, 0 ), quatf::rotation( norm( vec3f( 0, 0, 1 ) ), fp32( M_PI * 0.5 ) ) );
       CHECK( len( v - vec3f( -2, 1, 0 ) ) < 2 * reps( len( v ) ) );
+      // rotate_fast rounds differently (up to about twice rotate's error)
+      v = rotate_fast(
+        vec3f( 0, 1, 2 ), quatf::rotation( norm( vec3f( 1, 0, 0 ) ), fp32( M_PI * 0.5 ) )
+      );
+      CHECK( len( v - vec3f( 0, -2, 1 ) ) < 4 * reps( len( v ) ) );
+      v = rotate_fast(
+        vec3f( 1, 2, 0 ), quatf::rotation( norm( vec3f( 0, 0, 1 ) ), fp32( M_PI * 0.5 ) )
+      );
+      CHECK( len( v - vec3f( -2, 1, 0 ) ) < 4 * reps( len( v ) ) );
     }
 
     TEST_CASE( "quatf_operator_test" ) {

@@ -30,6 +30,7 @@ the same operations.
 |---|---|
 | vertex transform | a vertex shader on the CPU: position to clip space, normal by the normal matrix |
 | vertex transform (quat) | the same with the transform as rotation quaternion, scale and translation |
+| vertex transform (quat, rotate_fast) | the same with `rotate_fast` |
 | skinning, 4 bones | linear blend skinning: four bone matrices blended, then position and normal |
 | skinning (quat, no sqrt) | quaternion bones blended without normalising (hemisphere alignment done beforehand, per bone); the rotated position and normal divided by dot( q, q ), which gives exactly the normalised result, as `rotate` computes q v q* |
 | skinning, orthonormal | the blended 3x3 rotation orthonormalised (Gram-Schmidt), translations blended |
