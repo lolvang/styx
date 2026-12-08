@@ -1,0 +1,169 @@
+// Ways to copy n bytes known only at run time, timed from 16 bytes to 64 MiB: where
+// styx::mem::copy( dst, src, n ) should switch from its exact pieces to its large path, and how
+// both compare with memcpy, rep movsb and non-temporal stores.
+//
+//   pieces    styx's exact pieces: the level's widest register, then the tail by the bits of n
+//   large     styx's large path at every size from 4 pieces: an unaligned head, then aligned
+//             pieces four per loop, and an overlapping last piece
+//   movsb     one rep movsb (fast on CPUs with ERMS / FSRM); no longer in the library
+//   memcpy    the C runtime's memcpy, for reference
+//   stream    styx::mem::copy_stream: the large path with non-temporal stores
+//   copy      styx::mem::copy as it is (pieces below copy_large_min, the large path from there)
+//
+// Each variant is an out-of-line function, so every one pays the same call. A sample copies the
+// same src to the same dst over and over, enough times to move about 256 MiB (at least 64
+// copies); the time is the fastest of five samples, so small sizes run from L1 and the largest
+// from memory. Two placements: dst and src 64-byte aligned, and dst 13 and src 7 bytes past it.
+#include <chrono>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <new>
+
+#include "../../src/styx.h"
+#include "../compiler.h"
+
+using namespace styx;
+
+typedef void ( *copy_fn )( unsigned char *, const unsigned char *, std::size_t );
+
+NOINL void v_pieces( unsigned char *d, const unsigned char *s, std::size_t n ) {
+  mem::copy_detail::pieces_n<mem::copy_max_width>( d, s, n );
+}
+NOINL void v_large( unsigned char *d, const unsigned char *s, std::size_t n ) {
+  if( n >= 4 * mem::copy_max_width ) {
+    mem::copy_detail::large<mem::copy_max_width, false>( d, s, n );
+  } else {
+    mem::copy_detail::pieces_n<mem::copy_max_width>( d, s, n );
+  }
+}
+NOINL void v_movsb( unsigned char *d, const unsigned char *s, std::size_t n ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+  __movsb( d, s, n );
+#else
+  __asm__ __volatile__( "rep movsb" : "+D"( d ), "+S"( s ), "+c"( n ) : : "memory" );
+#endif
+}
+NOINL void v_memcpy( unsigned char *d, const unsigned char *s, std::size_t n ) {
+  std::memcpy( d, s, n );
+}
+NOINL void v_stream( unsigned char *d, const unsigned char *s, std::size_t n ) {
+  mem::copy_stream( d, s, n );
+}
+NOINL void v_copy( unsigned char *d, const unsigned char *s, std::size_t n ) {
+  mem::copy( d, s, n );
+}
+
+struct variant {
+  const char *name;
+  copy_fn     fn;
+  bool        aligned_only;
+};
+// clang-format off
+const variant variants[] = {
+  { "pieces", v_pieces, false },
+  { "large", v_large, false },
+  { "movsb", v_movsb, false },
+  { "memcpy", v_memcpy, false },
+  { "stream", v_stream, false },
+  { "copy", v_copy, false },
+};
+// clang-format on
+constexpr int n_variants = sizeof( variants ) / sizeof( variants[0] );
+
+volatile std::size_t g_n; // the size, read at run time so no call sees a constant
+
+// ns per copy of n bytes, fastest of five samples.
+double time_copy( copy_fn fn, unsigned char *d, const unsigned char *s, std::size_t n ) {
+  std::size_t reps = ( std::size_t( 256 ) << 20 ) / ( n ? n : 1 );
+  if( reps < 64 ) {
+    reps = 64;
+  }
+  if( reps > 2000000 ) {
+    reps = 2000000;
+  }
+  double best = 1e30;
+  for( int sample = 0; sample < 5; ++sample ) {
+    g_n     = n;
+    auto t0 = std::chrono::steady_clock::now();
+    for( std::size_t r = 0; r < reps; ++r ) {
+      fn( d, s, g_n );
+      MEMORY_BARRIER();
+    }
+    auto   t1 = std::chrono::steady_clock::now();
+    double ns = std::chrono::duration<double, std::nano>( t1 - t0 ).count() / double( reps );
+    if( ns < best ) {
+      best = ns;
+    }
+  }
+  return best;
+}
+
+int main() {
+  constexpr std::size_t max_n = std::size_t( 64 ) << 20;
+  unsigned char        *src =
+    static_cast<unsigned char *>( ::operator new( max_n + 128, std::align_val_t( 64 ) ) );
+  unsigned char *dst =
+    static_cast<unsigned char *>( ::operator new( max_n + 128, std::align_val_t( 64 ) ) );
+  for( std::size_t i = 0; i < max_n + 128; ++i ) {
+    src[i] = (unsigned char)( i * 37 );
+    dst[i] = 0;
+  }
+  // clang-format off
+  const std::size_t sizes[] = {
+    16,      32,      48,      64,       96,       128,      160,      192,     224,     256,
+    320,     384,     448,     512,      640,      768,      1024,     1536,    2048,    4096,
+    8192,    16384,   32768,   65536,    131072,   262144,   524288,   1048576, 2097152, 4194304,
+    8388608, 16777216, 33554432, 67108864,
+  };
+  // clang-format on
+  struct placement {
+    const char *name;
+    std::size_t dst_off, src_off;
+  } placements[] =
+    { { "aligned (dst and src at 64-byte boundaries)", 0, 0 },
+      { "unaligned (dst +13, src +7 bytes)", 13, 7 } };
+
+  std::printf(
+    "mem_copy speed, level %s, copy_max_width %d, copy_large_min %d\n",
+#if defined( VECMATH_HAS_AVX512 )
+    "v4",
+#elif defined( VECMATH_HAS_AVX2 )
+    "v3",
+#elif defined( VECMATH_HAS_AVX )
+    "avx",
+#elif defined( VECMATH_HAS_SSE4 )
+    "v2",
+#else
+    "v1 or scalar",
+#endif
+    int( mem::copy_max_width ), int( mem::copy_large_min )
+  );
+  for( auto &pl : placements ) {
+    std::printf( "\n%s: ns per copy (lower is better), and GB/s of the best variant\n", pl.name );
+    std::printf( "%10s", "bytes" );
+    for( auto &v : variants ) {
+      std::printf( " %9s", v.name );
+    }
+    std::printf( "  %8s %s\n", "GB/s", "best" );
+    for( std::size_t n : sizes ) {
+      std::printf( "%10zu", n );
+      double      best      = 1e30;
+      const char *best_name = "";
+      for( auto &v : variants ) {
+        if( v.aligned_only && pl.dst_off != 0 ) {
+          std::printf( " %9s", "-" );
+          continue;
+        }
+        double ns = time_copy( v.fn, dst + pl.dst_off, src + pl.src_off, n );
+        std::printf( " %9.2f", ns );
+        if( ns < best ) {
+          best      = ns;
+          best_name = v.name;
+        }
+      }
+      std::printf( "  %8.1f %s\n", double( n ) / best, best_name );
+    }
+  }
+  return 0;
+}

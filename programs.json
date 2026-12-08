@@ -393,6 +393,12 @@
       "step": "arena-fill-speed",
       "description": "ways to fill a styx arena with data (copy from an array, or compute each element) against memcpy and std::vector, timed in explorations/arena_fill",
       "source": "explorations/arena_fill/speed.cpp"
+    },
+    {
+      "step": "mem-copy-speed",
+      "description": "run-time size copies (styx pieces, rep movsb, memcpy, non-temporal stores) from 16 bytes to 64 MiB, timed in explorations/mem_copy",
+      "source": "explorations/mem_copy/speed.cpp",
+      "levels": ["v2", "v3", "v4"]
     }
   ]
 }

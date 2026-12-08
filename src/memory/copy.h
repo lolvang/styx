@@ -1,12 +1,11 @@
 #pragma once
 #include <cstddef>
-#include <cstring>
 
 #include "../vecmath/level.h"
 
-// styx::mem::copy: a copy of a size known at compile time, in pieces whose width the caller
-// controls. It needs only the CPU level (vecmath/level.h), so vecmath.h includes it for the
-// vecmath types' own copies.
+// styx::mem::copy: a copy in pieces whose width the caller controls, of a size known at compile
+// time or at run time, without the standard library. It needs only the CPU level
+// (vecmath/level.h), so vecmath.h includes it for the vecmath types' own copies.
 //
 // The width matters for store forwarding: a load waits when the bytes it reads were written by
 // more than one store still in flight (explorations/mat4f_avx: a 64-byte load after four 16-byte
@@ -17,6 +16,9 @@
 //   mem::copy<Size>( dst, src )                    pieces as wide as the level allows
 //   mem::copy<Size, MaxWidth>( dst, src )          pieces no wider than MaxWidth bytes
 //   mem::copy<Size, MaxWidth, Align>( dst, src )   dst and src aligned to Align bytes
+//   mem::copy( dst, src, n )                       n bytes, n known at run time
+//   mem::copy<MaxWidth, Align>( dst, src, n )      the same with the width and alignment
+//   mem::copy_stream( dst, src, n )                n bytes with non-temporal stores
 //
 // The pieces are laid out from the start: as many MaxWidth-byte pieces as fit, then the rest in
 // halving widths (Size 48 at width 32: 32 + 16); they are written last first (see pieces). MaxWidth
@@ -25,6 +27,21 @@
 // Align only tells clang and gcc what they may assume (__builtin_assume_aligned); the loads and
 // stores are the unaligned intrinsics on every compiler, since the aligned ones stopped MSVC
 // unrolling loops (explorations/avx_float). dst and src must not overlap.
+//
+// The run-time version lays out its pieces the same way below copy_large_min bytes, so both
+// write the same bytes with the same stores, in order (the last pieces by the bits of n, widest
+// first). From copy_large_min it is built for speed instead, like a C runtime memcpy: one
+// unaligned piece at the start, then pieces from dst's next W-byte boundary, four per loop, and a
+// last piece ending at the end of the copy (head and last piece overlap their neighbours). By
+// the time anything reads such a copy back, its stores have long left the store buffer, so their
+// layout no longer matters. rep movsb was measured and dropped (explorations/mem_copy): slow
+// below 32 KiB, and on Zen 5 it switches to non-temporal stores at a few MiB, which made aligned
+// 4-16 MiB copies twice as slow as plain stores while the data still fit the cache.
+//
+// copy_stream is the large path with non-temporal stores (they bypass the cache, then an
+// sfence): only for copies larger than the last-level cache whose destination isn't read soon
+// (64 MiB: about 15% faster than plain stores; anything that fits the cache: up to 4x slower).
+// Which sizes those are depends on the machine, so copy never picks it itself.
 namespace styx {
   namespace mem {
 #if defined( VECMATH_HAS_AVX512 )
@@ -47,6 +64,22 @@ namespace styx {
         return p;
 #endif
       }
+
+#if !defined( __clang__ ) && !defined( __GNUC__ )
+      template <std::size_t W> struct int_of;
+      template <> struct int_of<1> {
+        using type = unsigned char;
+      };
+      template <> struct int_of<2> {
+        using type = unsigned short;
+      };
+      template <> struct int_of<4> {
+        using type = unsigned int;
+      };
+      template <> struct int_of<8> {
+        using type = unsigned long long;
+      };
+#endif
 
       // One piece of W bytes at d from s.
       template <std::size_t W> inline void piece( unsigned char *d, const unsigned char *s ) {
@@ -75,8 +108,15 @@ namespace styx {
         }
 #endif
         if constexpr( W <= 8 ) {
-          // A fixed-size memcpy of up to 8 bytes is one integer move on every compiler.
-          std::memcpy( d, s, W );
+          // One integer move. clang and gcc: the builtin (no library call for a fixed size, and
+          // no aliasing assumptions); MSVC doesn't assume strict aliasing, so a plain integer
+          // access through the pointer is safe there.
+#if defined( __clang__ ) || defined( __GNUC__ )
+          __builtin_memcpy( d, s, W );
+#else
+          using word                     = typename int_of<W>::type;
+          *reinterpret_cast<word *>( d ) = *reinterpret_cast<const word *>( s );
+#endif
         }
       }
 
@@ -99,7 +139,102 @@ namespace styx {
           pieces<Size, W / 2>( d, s );
         }
       }
+
+      // The tail of a run-time copy: a piece of W bytes if n has that bit, then the narrower ones.
+      template <std::size_t W>
+      inline void tail( unsigned char *&d, const unsigned char *&s, std::size_t n ) {
+        if constexpr( W >= 1 ) {
+          if( n & W ) {
+            piece<W>( d, s );
+            d += W;
+            s += W;
+          }
+          tail<W / 2>( d, s, n );
+        }
+      }
+
+      // n bytes in pieces of W from the start, then the rest by the bits of n below W.
+      template <std::size_t W>
+      inline void pieces_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
+        for( ; n >= W; n -= W, d += W, s += W ) {
+          piece<W>( d, s );
+        }
+        tail<W / 2>( d, s, n );
+      }
+
+      // One piece of W bytes with a non-temporal store; d is W-byte aligned. Without SSE2 (the
+      // scalar level) a plain piece.
+      template <std::size_t W>
+      inline void stream_piece( unsigned char *d, const unsigned char *s ) {
+#if defined( VECMATH_HAS_AVX512 )
+        if constexpr( W == 64 ) {
+          _mm512_stream_si512( reinterpret_cast<__m512i *>( d ), _mm512_loadu_si512( s ) );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_AVX )
+        if constexpr( W == 32 ) {
+          _mm256_stream_si256(
+            reinterpret_cast<__m256i *>( d ),
+            _mm256_loadu_si256( reinterpret_cast<const __m256i *>( s ) )
+          );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_SSE2 )
+        if constexpr( W == 16 ) {
+          _mm_stream_si128(
+            reinterpret_cast<__m128i *>( d ),
+            _mm_loadu_si128( reinterpret_cast<const __m128i *>( s ) )
+          );
+          return;
+        }
+#endif
+        piece<W>( d, s );
+      }
+
+      template <std::size_t W, bool Stream>
+      inline void body_piece( unsigned char *d, const unsigned char *s ) {
+        if constexpr( Stream ) {
+          stream_piece<W>( d, s );
+        } else {
+          piece<W>( d, s );
+        }
+      }
+
+      // The large path, for n >= 4 W: an unaligned piece at the start, then pieces from dst's next
+      // W-byte boundary, four per loop, and a last piece ending at the end (overlapping).
+      template <std::size_t W, bool Stream>
+      inline void large( unsigned char *d, const unsigned char *s, std::size_t n ) {
+        unsigned char       *d_end = d + n;
+        const unsigned char *s_end = s + n;
+        piece<W>( d, s );
+        std::size_t skip = W - ( reinterpret_cast<std::size_t>( d ) & ( W - 1 ) );
+        d += skip;
+        s += skip;
+        n -= skip;
+        for( ; n >= 4 * W; n -= 4 * W, d += 4 * W, s += 4 * W ) {
+          body_piece<W, Stream>( d, s );
+          body_piece<W, Stream>( d + W, s + W );
+          body_piece<W, Stream>( d + 2 * W, s + 2 * W );
+          body_piece<W, Stream>( d + 3 * W, s + 3 * W );
+        }
+        for( ; n >= W; n -= W, d += W, s += W ) {
+          body_piece<W, Stream>( d, s );
+        }
+        if constexpr( Stream ) {
+#if defined( VECMATH_HAS_SSE2 )
+          _mm_sfence();
+#endif
+        }
+        if( n != 0 ) {
+          piece<W>( d_end - W, s_end - W );
+        }
+      }
     } // namespace copy_detail
+
+    // From this many bytes the run-time copy takes the large path (explorations/mem_copy).
+    constexpr std::size_t copy_large_min = 256;
 
     template <std::size_t Size, std::size_t MaxWidth = copy_max_width, std::size_t Align = 1>
     inline void copy( void *dst, const void *src ) {
@@ -110,6 +245,32 @@ namespace styx {
       const unsigned char  *s =
         copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
       copy_detail::pieces<Size, w>( d, s );
+    }
+
+    template <std::size_t MaxWidth = copy_max_width, std::size_t Align = 1>
+    inline void copy( void *dst, const void *src, std::size_t n ) {
+      static_assert( copy_detail::pow2( MaxWidth ), "mem::copy: MaxWidth must be a power of two" );
+      static_assert( copy_detail::pow2( Align ), "mem::copy: Align must be a power of two" );
+      constexpr std::size_t w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
+      unsigned char        *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
+      const unsigned char  *s =
+        copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
+      if( n >= copy_large_min && n >= 4 * w ) {
+        copy_detail::large<w, false>( d, s, n );
+        return;
+      }
+      copy_detail::pieces_n<w>( d, s, n );
+    }
+
+    inline void copy_stream( void *dst, const void *src, std::size_t n ) {
+      constexpr std::size_t w = copy_max_width;
+      unsigned char        *d = static_cast<unsigned char *>( dst );
+      const unsigned char  *s = static_cast<const unsigned char *>( src );
+      if( n >= 4 * w ) {
+        copy_detail::large<w, true>( d, s, n );
+        return;
+      }
+      copy_detail::pieces_n<w>( d, s, n );
     }
   } // namespace mem
 } // namespace styx

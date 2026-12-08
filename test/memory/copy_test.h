@@ -64,6 +64,75 @@ namespace styx {
       CHECK( failures<mem::copy_max_width>( sizes() ) == 0 );
     }
 
+    // The run-time copy: n bytes at the offsets of dst and src from a 64-byte boundary, nothing
+    // written before or after them.
+    template <std::size_t Width, std::size_t Align, bool Stream = false>
+    bool copies_n_exactly( std::size_t n, std::size_t dst_offset, std::size_t src_offset ) {
+      alignas( 64 ) static unsigned char src[8192 + 128];
+      alignas( 64 ) static unsigned char dst[8192 + 128 + 2 * guard];
+      for( std::size_t i = 0; i < sizeof( src ); ++i ) {
+        src[i] = static_cast<unsigned char>( i * 37 + n + 1 );
+      }
+      for( std::size_t i = 0; i < sizeof( dst ); ++i ) {
+        dst[i] = 0xA5;
+      }
+      unsigned char       *d = dst + guard + dst_offset;
+      const unsigned char *s = src + src_offset;
+      if constexpr( Stream ) {
+        mem::copy_stream( d, s, n );
+      } else {
+        mem::copy<Width, Align>( d, s, n );
+      }
+      for( std::size_t i = 0; i < sizeof( dst ); ++i ) {
+        bool          inside = &dst[i] >= d && &dst[i] < d + n;
+        unsigned char want   = inside ? s[&dst[i] - d] : 0xA5;
+        if( dst[i] != want ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    template <std::size_t Width> int failures_n() {
+      int n = 0;
+      // Every size up to 300 bytes at a few offsets, then larger ones.
+      const std::size_t offsets[][2] = { { 0, 0 }, { 1, 0 }, { 0, 5 }, { 16, 48 }, { 63, 33 } };
+      for( std::size_t size = 0; size <= 300; ++size ) {
+        for( auto &o : offsets ) {
+          n += copies_n_exactly<Width, 1>( size, o[0], o[1] ) ? 0 : 1;
+        }
+        n += copies_n_exactly<Width, 64>( size, 0, 0 ) ? 0 : 1;
+      }
+      // Sizes of the large path (from copy_large_min, up to 300 above) with every head and tail.
+      const std::size_t big[] = { 511, 512, 513, 1000, 1023, 4095, 4096, 8191 };
+      for( std::size_t size : big ) {
+        for( auto &o : offsets ) {
+          n += copies_n_exactly<Width, 1>( size, o[0], o[1] ) ? 0 : 1;
+        }
+      }
+      return n;
+    }
+
+    TEST_CASE( "mem_copy_run_time_size" ) {
+      CHECK( failures_n<1>() == 0 );
+      CHECK( failures_n<8>() == 0 );
+      CHECK( failures_n<16>() == 0 );
+      CHECK( failures_n<32>() == 0 );
+      CHECK( failures_n<64>() == 0 );
+      CHECK( failures_n<mem::copy_max_width>() == 0 );
+    }
+
+    TEST_CASE( "mem_copy_stream" ) {
+      const std::size_t offsets[][2] = { { 0, 0 }, { 1, 0 }, { 0, 5 }, { 16, 48 }, { 63, 33 } };
+      int               n            = 0;
+      for( std::size_t size = 0; size <= 8191; size += ( size < 300 ? 1 : 97 ) ) {
+        for( auto &o : offsets ) {
+          n += copies_n_exactly<mem::copy_max_width, 1, true>( size, o[0], o[1] ) ? 0 : 1;
+        }
+      }
+      CHECK( n == 0 );
+    }
+
     TEST_CASE( "mem_copy_max_width_per_level" ) {
 #if defined( VECMATH_HAS_AVX512 )
       CHECK( mem::copy_max_width == 64 );
