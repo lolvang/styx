@@ -48,6 +48,12 @@ python build.py sincos-accuracy
 That is why styx defaults to the shared double algorithm (quality) on every compiler, and
 `VECMATH_FAST_TRIG` switches to SVML on MSVC or the float polynomial on clang.
 
+Narrowed 2026-12-07: measured in a real kernel (chains' orbit camera, two `sin_cos` per run),
+SVML double was 5-37% slower than the default and clang's float polynomial 10% slower at the
+levels with FMA (6-7% faster without it), while SVML float was 1.4-1.7x faster. `VECMATH_FAST_TRIG`
+now changes only float on MSVC; the clang float polynomial was removed from the library and
+stays here as a variant.
+
 Since 2026-12-05 styx also fuses the polynomials at the levels with FMA (`VECMATH_HAS_FMA`): the
 variant "FMA red. + poly" (`sincos_pd_fma_fpoly`) has the same accuracy and is about 15% faster
 (`explorations/fma`, sin_cos).

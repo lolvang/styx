@@ -238,9 +238,8 @@ def arch_flags(cpu: str | None) -> list[str]:
 def vecmath_macros(opts: Options, level: str) -> list[str]:
     """-D switches for the level and the fast options, as build.zig adds them."""
     macros = [f"-DVECMATH_{level.upper()}"]
-    for name, macro in (("fast-trig", "VECMATH_FAST_TRIG"), ("fast-norm", "VECMATH_FAST_NORM")):
-        if name in opts:
-            macros.append(f"-D{macro}={1 if opts[name] else 0}")
+    if "fast-trig" in opts:
+        macros.append(f"-DVECMATH_FAST_TRIG={1 if opts['fast-trig'] else 0}")
     if opts.get("fast-simd"):
         macros.append("-DVECMATH_FAST_SIMD=1")
     return macros

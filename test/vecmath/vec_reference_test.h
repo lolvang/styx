@@ -6,19 +6,12 @@
 // Every level must give the scalar formulas' bits, so the results are compared bit for bit (equal
 // bits, or both NaN). The references fuse exactly where the library does with VECMATH_HAS_FMA
 // (std::fma here) and nowhere else (clang's pragma below; MSVC does not fuse at -fp:precise).
-// The float norm is left out with VECMATH_FAST_NORM at the SIMD levels: its own tests bound it.
 #include <cmath>
 #include <cstring>
 #include <random>
 
 namespace styx {
   namespace vec_reference_test {
-#if defined( VECMATH_FAST_NORM_ON ) && !defined( VECMATH_SCALAR )
-    const bool fast_float_norm = true;
-#else
-    const bool fast_float_norm = false;
-#endif
-
     template <typename T> bool same_bits( T a, T b ) {
       return std::memcmp( &a, &b, sizeof( T ) ) == 0 || ( a != a && b != b );
     }
@@ -105,7 +98,7 @@ namespace styx {
 
     // n random pairs of the N-element type V through dot, len_sqr, len and norm; norm's unused
     // lanes must stay +0.
-    template <typename T, typename V, int N> Bad check( bool with_norm, int n ) {
+    template <typename T, typename V, int N> Bad check( int n ) {
       std::mt19937_64 rng( 0x5eed + N );
       Bad             bad;
       for( int k = 0; k < n; ++k ) {
@@ -129,17 +122,15 @@ namespace styx {
         if( !same_bits( len( va ), l ) ) {
           ++bad.len;
         }
-        if( with_norm ) {
-          V    r  = norm( va );
-          bool ok = true;
-          for( int i = 0; i < 4; ++i ) {
-            if( !same_bits( r.a[i], i < N ? a[i] / l : T( 0 ) ) ) {
-              ok = false;
-            }
+        V    r  = norm( va );
+        bool ok = true;
+        for( int i = 0; i < 4; ++i ) {
+          if( !same_bits( r.a[i], i < N ? a[i] / l : T( 0 ) ) ) {
+            ok = false;
           }
-          if( !ok ) {
-            ++bad.norm;
-          }
+        }
+        if( !ok ) {
+          ++bad.norm;
         }
       }
       return bad;
@@ -241,8 +232,8 @@ namespace styx {
       return bad;
     }
 
-    template <typename T, typename V, int N> void check_type( bool with_norm ) {
-      Bad bad = check<T, V, N>( with_norm, 20000 );
+    template <typename T, typename V, int N> void check_type() {
+      Bad bad = check<T, V, N>( 20000 );
       CHECK( bad.dot == 0 );
       CHECK( bad.len_sqr == 0 );
       CHECK( bad.len == 0 );
@@ -250,20 +241,20 @@ namespace styx {
     }
 
     TEST_CASE( "double vectors and quat match the scalar formulas" ) {
-      check_type<fp64, vec2, 2>( true );
-      check_type<fp64, vec3, 3>( true );
-      check_type<fp64, vec4, 4>( true );
-      check_type<fp64, quat, 4>( true );
+      check_type<fp64, vec2, 2>();
+      check_type<fp64, vec3, 3>();
+      check_type<fp64, vec4, 4>();
+      check_type<fp64, quat, 4>();
       CHECK( check_cross<fp64, vec3>( 20000 ) == 0 );
       CHECK( check_quat_mul<fp64, quat>( 20000 ) == 0 );
       CHECK( check_rotate<fp64, quat, vec3>( 20000 ) == 0 );
     }
 
     TEST_CASE( "float vectors and quatf match the scalar formulas" ) {
-      check_type<fp32, vec2f, 2>( !fast_float_norm );
-      check_type<fp32, vec3f, 3>( !fast_float_norm );
-      check_type<fp32, vec4f, 4>( !fast_float_norm );
-      check_type<fp32, quatf, 4>( !fast_float_norm );
+      check_type<fp32, vec2f, 2>();
+      check_type<fp32, vec3f, 3>();
+      check_type<fp32, vec4f, 4>();
+      check_type<fp32, quatf, 4>();
       CHECK( check_cross<fp32, vec3f>( 20000 ) == 0 );
       CHECK( check_quat_mul<fp32, quatf>( 20000 ) == 0 );
       CHECK( check_rotate<fp32, quatf, vec3f>( 20000 ) == 0 );

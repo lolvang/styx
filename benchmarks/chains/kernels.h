@@ -267,6 +267,18 @@ template <class T> inline void k_look_at( const In<T> &in, int i, Out &o ) {
   );
 }
 
+// An orbiting camera, as third-person and editor cameras do: the yaw advances with time, the
+// orientation is built from yaw and pitch angles, and the eye sits at the end of the camera's arm
+// turned by it. The only kernel with trigonometry: each angle takes a sin_cos.
+template <class T> inline void k_orbit_camera( const In<T> &in, int i, Out &o ) {
+  KTYPES( T )
+  S yaw   = ld( in.s[0][i] ) * S( 3 ) + ld( in.s[1][i] ) * ld( in.dt[i] );
+  S pitch = ld( in.s[2][i] ) * S( 0.5 ) - S( 0.5 );
+  Q q     = rot_y( yaw ) * rot_x( pitch );
+  st( o, ld( in.v3[0][i] ) + rotate( ld( in.v3[1][i] ), q ) );
+  st( o, q );
+}
+
 // An object's model-view-projection matrix: the view as the inverse of the camera's matrix.
 template <class T> inline void k_mvp( const In<T> &in, int i, Out &o ) {
   KTYPES( T )
@@ -691,6 +703,7 @@ template <class T> inline void k_sprite_2d_v( const In<T> &in, int i, Out &o ) {
   X( k_ray_sphere, "ray-sphere" )                      \
   X( k_blinn_phong, "Blinn-Phong" )                    \
   X( k_look_at, "look-at" )                            \
+  X( k_orbit_camera, "orbit camera" )                  \
   X( k_mvp, "model-view-projection" )                  \
   X( k_project, "project to screen" )                  \
   X( k_camera_ray, "camera ray" )                      \

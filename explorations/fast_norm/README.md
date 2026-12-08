@@ -1,9 +1,10 @@
-# Exploration: fast float norm (VECMATH_FAST_NORM)
+# Exploration: fast float norm (VECMATH_FAST_NORM, dropped 2026-12-07)
 
 `norm( a ) = a / sqrt( s )`, `s = dot( a, a )`. On the sse paths a float `norm` costs a square
 root and a division, both on the divider, and the loop is bound by it: 1.26-1.43 ns per `norm` on
 the test machine (Zen 5), about the cost of a bare `sqrt` + `div` loop (1.28 ns). This looks for
-a faster way that is still accurate enough, and where it lands.
+a faster way that is still accurate enough, and where it lands. The library had it as an opt-in
+`VECMATH_FAST_NORM` from 2026-12-04 to 2026-12-07; [Dropped](#dropped-2026-12-07) says why it went.
 
 ## The divider (`divider.cpp`)
 
@@ -64,10 +65,10 @@ exact version on the same data (2.33 ns).
 `rsqrtps` is not the same instruction on Intel and AMD (only its 1.5 × 2^-12 relative error
 bound is specified), so the fast results can differ between CPU vendors.
 
-## What the library does
+## What the library did (2026-12-04 to 2026-12-07)
 
-With `VECMATH_FAST_NORM` defined, the float `norm` of the sse4 and sse2 paths (vec2f, vec3f,
-vec4f, quatf) multiplies by rsqrt with one Newton step when `s` is a positive normal float, and
+With `VECMATH_FAST_NORM` defined, the float `norm` of the sse4 and sse2 paths (later also the avx
+paths; vec2f, vec3f, vec4f, quatf) multiplied by rsqrt with one Newton step when `s` is a positive normal float, and
 divides by the square root otherwise. Without it (the default) `norm` is unchanged. `len` keeps
 the square root in both modes: `s * rsqrt( s )` with a Newton step was no faster for vec3 and
 vec4 (0.86-0.94 against 0.82 ns: the multiplies fill the FP pipes as fast as the divider runs),
@@ -77,23 +78,20 @@ macro.
 The sse4 fast `norm` sums `s` with shuffles (as `dot`) rather than `dpps`: without the divider
 in the way, the `dpps` latency shows (vec4 1.11 against 0.93 ns).
 
-`accuracy.cpp` checks the library's fast `norm` against the exact version: errors over 2 000 000
-random vectors per type, and exact equality on zero, tiny, huge, infinite and NaN inputs (those
-whose sum of squares is outside the fast code's range; combinations of them with ordinary values
-whose sum is in range are skipped). Both builds run it at v4, v3, v2 and v1 (each
-level this machine has).
+`accuracy.cpp` (removed with the feature; it is in the git history) checked the library's fast
+`norm` against the exact version: errors over 2 000 000 random vectors per type, and exact
+equality on zero, tiny, huge, infinite and NaN inputs (those whose sum of squares is outside the
+fast code's range; combinations of them with ordinary values whose sum is in range were skipped).
 
 ## Running
 
 ```sh
-zig build fast-norm-accuracy
 zig build fast-norm-variants
 zig build fast-norm-soft-sqrt
 zig build fast-norm-divider
 ```
 
 ```bat
-python build.py fast-norm-accuracy
 python build.py fast-norm-variants
 python build.py fast-norm-soft-sqrt
 python build.py fast-norm-divider
@@ -141,3 +139,27 @@ The fast `norm` is 1.15-1.6× the exact one (1.3× or more except clang sse4 vec
 1.35-1.65× the scalar code, which uses the exact
 formula. Decision: opt-in, because the default stays as accurate as the scalar code and the same
 on every CPU.
+
+## Dropped (2026-12-07)
+
+The speedups above come from `simd_paths`, whose loop runs one `norm` after another on
+independent inputs, so it is bound by the divider. In real code the divider is rarely the limit.
+The `chains` benchmark (49 kernels as they appear in graphics, animation and physics code, which
+overlap a few inputs and are limited by how many instructions get through) measured the fast
+norm 1.2-1.3x slower in every kernel that normalises, on both compilers and every level, and float
+kernels as a whole 5-7% slower:
+
+| clang v3, ns per kernel run | exact | fast |
+|---|---|---|
+| pose blend (nlerp) | 1.90 | 2.40 |
+| camera ray | 2.16 | 2.82 |
+| vertex transform | 1.86 | 2.43 |
+| re-orthonormalise | 4.82 | 5.38 |
+
+Legend: ns per kernel run on an AMD Zen 5, lower is better.
+
+The fast path is about twelve instructions (a move to an integer register and a range check, then
+rsqrt, five multiplies and adds, a broadcast and the final multiply) against three for the exact
+one (sqrt, a broadcast and a divide). No reshaping gets it under the exact one's count: the
+Newton step alone is four floating-point operations with or without FMA, and rsqrt without it is
+only 12 bits. It only wins where the divider is the bottleneck, so the option was removed.

@@ -92,7 +92,6 @@ fn addTests(
   optimize: std.builtin.OptimizeMode,
   level: Level,
   fast_trig: ?bool,
-  fast_norm: ?bool,
   fast_simd: bool,
   mem_poison: bool,
   header: ?*std.Build.Step,
@@ -105,9 +104,6 @@ fn addTests(
   module.addCMacro(levelMacro(level), "1");
   if (fast_trig) |on| {
     module.addCMacro("VECMATH_FAST_TRIG", if (on) "1" else "0");
-  }
-  if (fast_norm) |on| {
-    module.addCMacro("VECMATH_FAST_NORM", if (on) "1" else "0");
   }
   if (fast_simd) {
     module.addCMacro("VECMATH_FAST_SIMD", "1");
@@ -485,9 +481,8 @@ pub fn build(b: *std.Build) void {
     std.process.fatal("-Dlevel={t}: the target CPU ({s}) lacks it (it has up to {t})", .{ level, target.result.cpu.model.name, target_top });
   }
   const fast_trig = b.option(bool, "fast-trig", spec.option(b, "fast-trig"));
-  // fast_trig and fast_norm are null when not given: then -Dfast-simd decides. =false defines the
-  // macro as 0, which keeps quality trig / the exact norm even with -Dfast-simd.
-  const fast_norm = b.option(bool, "fast-norm", spec.option(b, "fast-norm"));
+  // fast_trig is null when not given: then -Dfast-simd decides. =false defines the macro as 0,
+  // which keeps quality trig even with -Dfast-simd.
   const single_header = b.option(bool, "single-header", spec.option(b, "single-header")) orelse true;
   const header: ?*std.Build.Step = if (single_header) addSingleHeader(b) else null;
   const fast_simd = b.option(bool, "fast-simd", spec.option(b, "fast-simd")) orelse false;
@@ -495,10 +490,10 @@ pub fn build(b: *std.Build) void {
   const run = b.option(bool, "run", spec.option(b, "run")) orelse true;
   var out = Out{ .b = b, .run = run, .placed = std.StringHashMap(*std.Build.Step).init(b.allocator) };
 
-  // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig,
-  // -Dfast-norm, -Dfast-simd, which apply to every step). zig build (install) copies the test
+  // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig and
+  // -Dfast-simd, which apply to every step). zig build (install) copies the test
   // program to build/clang/test/ without running it; zig-out is not used.
-  const cpp_binary = addTests(b, "test", target, optimize, level, fast_trig, fast_norm, fast_simd, mem_poison, header);
+  const cpp_binary = addTests(b, "test", target, optimize, level, fast_trig, fast_simd, mem_poison, header);
   b.getInstallStep().dependOn(out.place("test", cpp_binary));
 
   const test_step = spec.step(b, "test");
@@ -511,10 +506,10 @@ pub fn build(b: *std.Build) void {
   for (all_levels) |l| {
     if (cpuHasLevel(target.result.cpu, l)) {
       const name = b.fmt("test-{s}", .{@tagName(l)});
-      out.add(test_all, "test-all", addTests(b, name, target, optimize, l, fast_trig, fast_norm, fast_simd, mem_poison, header));
+      out.add(test_all, "test-all", addTests(b, name, target, optimize, l, fast_trig, fast_simd, mem_poison, header));
     }
     const min_name = b.fmt("test-min-{s}", .{@tagName(l)});
-    const min_exe = addTests(b, min_name, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_norm, fast_simd, mem_poison, header);
+    const min_exe = addTests(b, min_name, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_simd, mem_poison, header);
     out.add(test_min_cpu, "test-min-cpu", min_exe);
   }
 
@@ -559,9 +554,6 @@ pub fn build(b: *std.Build) void {
   var bench_macros = std.ArrayList([]const u8).empty;
   if (fast_trig) |on| {
     bench_macros.append(b.allocator, if (on) "VECMATH_FAST_TRIG" else "VECMATH_FAST_TRIG=0") catch @panic("OOM");
-  }
-  if (fast_norm) |on| {
-    bench_macros.append(b.allocator, if (on) "VECMATH_FAST_NORM" else "VECMATH_FAST_NORM=0") catch @panic("OOM");
   }
   if (fast_simd) {
     bench_macros.append(b.allocator, "VECMATH_FAST_SIMD") catch @panic("OOM");

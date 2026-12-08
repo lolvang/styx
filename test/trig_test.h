@@ -7,14 +7,16 @@
 namespace styx {
   namespace trig_test {
 
-#if defined( VECMATH_FAST_TRIG_ON )
-    // fast: SVML on MSVC (float up to 2 ulp, double up to 4), float polynomial on clang/gcc
-    static const double FLOAT_ULP_TOL = 4, DOUBLE_ULP_TOL = 8;
+    // Double is compared with the C library, which is itself up to ~1 ulp off, so the difference
+    // can reach 2 ulp (measured 1 with clang, 2 with MSVC); 3 leaves a margin for other C library
+    // versions. Fast trig changes only MSVC float.
+    static const double DOUBLE_ULP_TOL = 3;
+#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ )
+    // fast float on MSVC: SVML, up to 2 ulp
+    static const double FLOAT_ULP_TOL = 4;
 #else
-    // quality: float is correctly rounded (measured 0 ulp). Double is compared with the C library,
-    // which is itself up to ~1 ulp off, so the difference can reach 2 ulp (measured 1 with clang,
-    // 2 with MSVC); 3 leaves a margin for other C library versions.
-    static const double FLOAT_ULP_TOL = 1, DOUBLE_ULP_TOL = 3;
+    // float is correctly rounded (measured 0 ulp)
+    static const double FLOAT_ULP_TOL = 1;
 #endif
 
     inline double ulp_of( float r ) {

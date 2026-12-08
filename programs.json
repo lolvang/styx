@@ -14,12 +14,6 @@
       "help": "Fast trigonometry (VECMATH_FAST_TRIG) instead of quality; false defines it as 0, which keeps quality trigonometry with -Dfast-simd"
     },
     {
-      "name": "fast-norm",
-      "type": "bool",
-      "default": "on with -Dfast-simd, else off",
-      "help": "Fast float norm (VECMATH_FAST_NORM) instead of exact; false defines it as 0, which keeps the exact norm with -Dfast-simd"
-    },
-    {
       "name": "fast-simd",
       "type": "bool",
       "default": "false",
@@ -267,13 +261,6 @@
       "description": "dpps, sqrt_ps and sqrt_ss norms timed in one executable in explorations/sse_norm",
       "source": "explorations/sse_norm/speed.cpp",
       "min_level": "v3"
-    },
-    {
-      "step": "fast-norm-accuracy",
-      "description": "VECMATH_FAST_NORM norm against the exact one in explorations/fast_norm",
-      "source": "explorations/fast_norm/accuracy.cpp",
-      "levels": ["v4", "v3", "v2", "v1"],
-      "macros": ["VECMATH_FAST_NORM"]
     },
     {
       "step": "fast-norm-variants",

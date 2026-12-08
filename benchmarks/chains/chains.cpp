@@ -145,6 +145,10 @@ inline vec3f xyz( const vec4f &v ) { return vec3f( v ); }
 inline vec3  xyz( const vec4 &v ) { return vec3( v ); }
 inline quatf make_q( const vec3f &v, fp32 s ) { return quatf( v, s ); }
 inline quat  make_q( const vec3 &v, fp64 s ) { return quat( v, s ); }
+inline quatf rot_x( fp32 a ) { return quatf::rotation_x( a ); }
+inline quat  rot_x( fp64 a ) { return quat::rotation_x( a ); }
+inline quatf rot_y( fp32 a ) { return quatf::rotation_y( a ); }
+inline quat  rot_y( fp64 a ) { return quat::rotation_y( a ); }
 inline mat2f make_m2( const vec2f &a, const vec2f &b ) { return mat2f( a, b ); }
 inline mat2  make_m2( const vec2 &a, const vec2 &b ) { return mat2( a, b ); }
 inline mat3f make_m3( const vec3f &a, const vec3f &b, const vec3f &c ) { return mat3f( a, b, c ); }
@@ -604,6 +608,9 @@ static std::vector<OpCost> measure_ops( const IsoIn<T> *in, unsigned char *out )
   TP( "quat conj", Q, conj( in->qa[i] ) )
   LAT( "quat conj", Q, in->qa[0], conj( x ) * in->qb[i], "quat a*b" )
   TP( "quat build", Q, make_q( in->va3[i], in->sa[i] ) )
+  // The angle chains through a dot product, which keeps it in [-1, 1].
+  TP( "quat from angle", Q, rot_y( in->sa[i] ) )
+  LAT( "quat from angle", S, S( 0.5 ), dot( rot_y( x ), in->qa[i] ), "quat dot" )
 
 #define ISO_MAT( D, M, V, P )                                                     \
   TP( P " a+b", M, in->ma##D[i] + in->mb##D[i] )                                  \

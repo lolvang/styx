@@ -152,6 +152,9 @@ namespace cnt {
   inline Q  conj( Q a ) { return make<Q>( node( "quat conj", a.id ) ); }
   inline V3 rotate( V3 v, Q q ) { return make<V3>( node( "quat rotate", v.id, q.id ) ); }
   inline Q  make_q( V3 v, S s ) { return make<Q>( node( "quat build", v.id, s.id ) ); }
+  // A rotation about the x or y axis by an angle: one sin_cos and the build.
+  inline Q rot_x( S a ) { return make<Q>( node( "quat from angle", a.id ) ); }
+  inline Q rot_y( S a ) { return make<Q>( node( "quat from angle", a.id ) ); }
 
   // --- matrices --------------------------------------------------------------------------------
 #define CNT_MAT( M, V, P )                                                           \

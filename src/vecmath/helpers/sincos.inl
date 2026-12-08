@@ -102,64 +102,6 @@ namespace styx {
         return r;
       }
 
-#if defined( VECMATH_FAST_TRIG_ON ) && !( defined( _MSC_VER ) && !defined( __clang__ ) )
-      // Fast float (clang/gcc): reduction in double (two SSE2 halves), polynomial in float
-      // (Cephes sinf.c). Within 2 ulp. |x| < MAX_ARG.
-      inline sincos_res32 sincos_poly( fp32 angle ) {
-        __m128 x        = _mm_set1_ps( angle );
-        __m128 sign_sin = _mm_and_ps( x, _mm_set1_ps( -0.0f ) );
-        x               = _mm_andnot_ps( _mm_set1_ps( -0.0f ), x );
-
-        __m128d lo = _mm_cvtps_pd( x ), hi = _mm_cvtps_pd( _mm_movehl_ps( x, x ) );
-        __m128i jlo = _mm_cvttpd_epi32( _mm_mul_pd( lo, _mm_set1_pd( FOPI ) ) );
-        __m128i jhi = _mm_cvttpd_epi32( _mm_mul_pd( hi, _mm_set1_pd( FOPI ) ) );
-        __m128i j   = even( _mm_unpacklo_epi64( jlo, jhi ) );
-        __m128d ylo = _mm_cvtepi32_pd( j ),
-                yhi = _mm_cvtepi32_pd( _mm_shuffle_epi32( j, _MM_SHUFFLE( 3, 2, 3, 2 ) ) );
-        lo          = _mm_sub_pd( lo, _mm_mul_pd( ylo, _mm_set1_pd( PIO4_X1 ) ) );
-        lo          = _mm_sub_pd( lo, _mm_mul_pd( ylo, _mm_set1_pd( PIO4_X2 ) ) );
-        lo          = _mm_sub_pd( lo, _mm_mul_pd( ylo, _mm_set1_pd( PIO4_X3 ) ) );
-        hi          = _mm_sub_pd( hi, _mm_mul_pd( yhi, _mm_set1_pd( PIO4_X1 ) ) );
-        hi          = _mm_sub_pd( hi, _mm_mul_pd( yhi, _mm_set1_pd( PIO4_X2 ) ) );
-        hi          = _mm_sub_pd( hi, _mm_mul_pd( yhi, _mm_set1_pd( PIO4_X3 ) ) );
-        __m128 r    = _mm_movelh_ps( _mm_cvtpd_ps( lo ), _mm_cvtpd_ps( hi ) );
-
-        __m128 swap_sin =
-          _mm_castsi128_ps( _mm_slli_epi32( _mm_and_si128( j, _mm_set1_epi32( 4 ) ), 29 ) );
-        __m128 poly_mask = _mm_castsi128_ps(
-          _mm_cmpeq_epi32( _mm_and_si128( j, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() )
-        );
-        __m128 sign_cos = _mm_castsi128_ps( _mm_slli_epi32(
-          _mm_andnot_si128( _mm_sub_epi32( j, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 29
-        ) );
-        sign_sin        = _mm_xor_ps( sign_sin, swap_sin );
-
-        __m128 z  = _mm_mul_ps( r, r );
-        __m128 yc = _mm_add_ps(
-          _mm_mul_ps( _mm_set1_ps( 2.443315711809948e-5f ), z ),
-          _mm_set1_ps( -1.388731625493765e-3f )
-        );
-        yc = _mm_add_ps( _mm_mul_ps( yc, z ), _mm_set1_ps( 4.166664568298827e-2f ) );
-        yc = _mm_mul_ps( _mm_mul_ps( yc, z ), z );
-        yc =
-          _mm_add_ps( _mm_sub_ps( yc, _mm_mul_ps( z, _mm_set1_ps( 0.5f ) ) ), _mm_set1_ps( 1.0f ) );
-        __m128 ys = _mm_add_ps(
-          _mm_mul_ps( _mm_set1_ps( -1.9515295891e-4f ), z ), _mm_set1_ps( 8.3321608736e-3f )
-        );
-        ys = _mm_add_ps( _mm_mul_ps( ys, z ), _mm_set1_ps( -1.6666654611e-1f ) );
-        ys = _mm_add_ps( _mm_mul_ps( _mm_mul_ps( ys, z ), r ), r );
-
-        sincos_res32 res;
-        res.sin = _mm_cvtss_f32( _mm_xor_ps(
-          _mm_or_ps( _mm_and_ps( poly_mask, ys ), _mm_andnot_ps( poly_mask, yc ) ), sign_sin
-        ) );
-        res.cos = _mm_cvtss_f32( _mm_xor_ps(
-          _mm_or_ps( _mm_and_ps( poly_mask, yc ), _mm_andnot_ps( poly_mask, ys ) ), sign_cos
-        ) );
-        return res;
-      }
-#endif
-
     } // namespace sincos
   } // namespace helpers
 } // namespace styx

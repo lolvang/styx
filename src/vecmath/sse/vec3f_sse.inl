@@ -1,6 +1,5 @@
 #pragma once
 
-#include "helpers/fast_norm.inl"
 #include "helpers/sums.inl"
 
 namespace styx {
@@ -163,25 +162,10 @@ namespace styx {
   }
   inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
   inline vec3f norm( const vec3f &a ) {
-#if defined( VECMATH_FAST_NORM_ON )
-    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
-    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
-    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#if defined( VECMATH_FAST_NORM_ON )
-    if( sse::fast_norm_ok( s ) ) {
-      __m128 r = sse::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
-      return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
-    // sqrt_ss before the broadcast, as in vec4f's norm.
-    __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
-    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
-    return vec3f( _mm_div_ps( a.s, b ) );
-#else
-    // dpps puts the sum in every lane, so no broadcast; here it is faster than the sum above
+    // dpps puts the sum in every lane, so no broadcast; here it is faster than summing with
+    // shuffles and broadcasting
     // (simd_paths v2 and avx, clang and MSVC: 1.25 against 1.32 ns).
     return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
-#endif
   }
 #else
   inline fp32 len( const vec3f &a ) {
@@ -206,12 +190,6 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-#if defined( VECMATH_FAST_NORM_ON )
-    if( sse::fast_norm_ok( sums ) ) {
-      __m128 r = sse::fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
-      return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
     // sqrt_ss before the broadcast, as in vec4f's norm.
     __m128 l = _mm_sqrt_ss( sums );                               // sqrt(DCBA) in lane 0
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]

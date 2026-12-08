@@ -191,11 +191,6 @@ int __cdecl main( int argc, char* argv[] ) {
 #else
   const char* trig = "quality";
 #endif
-#if defined( VECMATH_FAST_NORM_ON )
-  const char* norm_mode = "fast";
-#else
-  const char* norm_mode = "exact";
-#endif
 #if defined( VECMATH_FAST_SIMD_ON )
   const char* simd_mode = "fast";
 #else
@@ -234,8 +229,8 @@ int __cdecl main( int argc, char* argv[] ) {
   const char* fma_mode = "no";
 #endif
   printf(
-    "CPU level: %s (float types: %s, double types: %s), fma=%s, trig=%s, norm=%s, simd=%s\n", level,
-    float_code, double_code, fma_mode, trig, norm_mode, simd_mode
+    "CPU level: %s (float types: %s, double types: %s), fma=%s, trig=%s, simd=%s\n", level,
+    float_code, double_code, fma_mode, trig, simd_mode
   );
   if( check_compat() ) {
     styx::xor_shift::Rng64 rng( (uint64)time( NULL ) );

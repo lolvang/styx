@@ -1,7 +1,6 @@
 #pragma once
 
 #include "helpers/dots.inl"
-#include "helpers/fast_norm.inl"
 
 namespace styx {
 
@@ -173,12 +172,6 @@ namespace styx {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-#endif
-#if defined( VECMATH_FAST_NORM_ON )
-    if( avx::fast_norm_ok( sums ) ) {
-      __m128 r = avx::fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
-      return vec2f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
 #endif
     // sqrt_ss before the broadcast, as in vec4f's norm: clang turns a broadcast of sqrt_ps into a
     // sqrt of all four lanes after the broadcast, which is slower.

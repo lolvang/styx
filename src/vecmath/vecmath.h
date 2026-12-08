@@ -106,26 +106,18 @@
 #endif
 
 // Speed options. Each is on when defined empty or non-zero and off when defined as 0, so
-// -DVECMATH_FAST_NORM=0 turns fast norm off even with VECMATH_FAST_SIMD. The code tests the
+// -DVECMATH_FAST_TRIG=0 keeps quality trigonometry even with VECMATH_FAST_SIMD. The code tests the
 // _ON forms. ( 0 - X - 1 ) is 1 for an empty X and -1 for X = 0.
 //   VECMATH_FAST_SIMD: each operation may use its fastest SIMD algorithm, as long as it is as
 //     stable and about as precise, even when that changes the order of the computation. Results
 //     then differ between levels and from the scalar code in the last bits. Without it the SIMD
 //     code follows the scalar formulas bit for bit. The README lists the operations it changes.
-//     It turns on VECMATH_FAST_NORM and VECMATH_FAST_TRIG unless they are defined as 0.
-//   VECMATH_FAST_NORM: see fast_norm_ok below.
+//     It turns on VECMATH_FAST_TRIG unless that is defined as 0.
 //   VECMATH_FAST_TRIG: see sincos.inl.
 #if defined( VECMATH_FAST_SIMD )
 #if ( 0 - VECMATH_FAST_SIMD - 1 ) != -1
 #define VECMATH_FAST_SIMD_ON
 #endif
-#endif
-#if defined( VECMATH_FAST_NORM )
-#if ( 0 - VECMATH_FAST_NORM - 1 ) != -1
-#define VECMATH_FAST_NORM_ON
-#endif
-#elif defined( VECMATH_FAST_SIMD_ON )
-#define VECMATH_FAST_NORM_ON
 #endif
 #if defined( VECMATH_FAST_TRIG )
 #if ( 0 - VECMATH_FAST_TRIG - 1 ) != -1

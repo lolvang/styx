@@ -61,8 +61,7 @@ zig build bench-simd-paths                  # fair pairs: each level and scalar 
 zig build bench-simd-paths -Dbench-cpu=native     # every level and the scalar code for this CPU
 zig build bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # every level against scalar AVX-512
 zig build bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
-zig build bench-simd-paths -Dfast-norm      # with VECMATH_FAST_NORM
-zig build bench-simd-paths -Dfast-simd      # with VECMATH_FAST_SIMD (and fast trig and norm)
+zig build bench-simd-paths -Dfast-simd      # with VECMATH_FAST_SIMD (and fast trig)
 ```
 
 `-Dbench-cpu` is the CPU for every level's build (default: each level's oldest CPU),
@@ -81,7 +80,7 @@ machine's highest):
 python build.py bench-simd-paths
 python build.py bench-simd-paths -Dfast-trig
 python build.py bench-simd-paths -Dbench-cpu=x86_64_v3 -Dbench-scalar-cpu=x86_64_v4
-python build.py bench-simd-paths -Dfast-simd -Dfast-norm=false
+python build.py bench-simd-paths -Dfast-simd -Dfast-trig=false
 ```
 
 build.py writes the programs and their raw results (`bench-v3-x86_64_v3.txt`,

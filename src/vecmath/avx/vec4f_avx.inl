@@ -1,7 +1,6 @@
 #pragma once
 
 #include "helpers/dots.inl"
-#include "helpers/fast_norm.inl"
 
 namespace styx {
 
@@ -151,12 +150,6 @@ namespace styx {
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#endif
-#if defined( VECMATH_FAST_NORM_ON )
-    if( avx::fast_norm_ok( s ) ) {
-      __m128 r = avx::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
-      return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
 #endif
     __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]

@@ -143,26 +143,18 @@ namespace styx {
 #endif
 
 // Speed options. Each is on when defined empty or non-zero and off when defined as 0, so
-// -DVECMATH_FAST_NORM=0 turns fast norm off even with VECMATH_FAST_SIMD. The code tests the
+// -DVECMATH_FAST_TRIG=0 keeps quality trigonometry even with VECMATH_FAST_SIMD. The code tests the
 // _ON forms. ( 0 - X - 1 ) is 1 for an empty X and -1 for X = 0.
 //   VECMATH_FAST_SIMD: each operation may use its fastest SIMD algorithm, as long as it is as
 //     stable and about as precise, even when that changes the order of the computation. Results
 //     then differ between levels and from the scalar code in the last bits. Without it the SIMD
 //     code follows the scalar formulas bit for bit. The README lists the operations it changes.
-//     It turns on VECMATH_FAST_NORM and VECMATH_FAST_TRIG unless they are defined as 0.
-//   VECMATH_FAST_NORM: see fast_norm_ok below.
+//     It turns on VECMATH_FAST_TRIG unless that is defined as 0.
 //   VECMATH_FAST_TRIG: see sincos.inl.
 #if defined( VECMATH_FAST_SIMD )
 #if ( 0 - VECMATH_FAST_SIMD - 1 ) != -1
 #define VECMATH_FAST_SIMD_ON
 #endif
-#endif
-#if defined( VECMATH_FAST_NORM )
-#if ( 0 - VECMATH_FAST_NORM - 1 ) != -1
-#define VECMATH_FAST_NORM_ON
-#endif
-#elif defined( VECMATH_FAST_SIMD_ON )
-#define VECMATH_FAST_NORM_ON
 #endif
 #if defined( VECMATH_FAST_TRIG )
 #if ( 0 - VECMATH_FAST_TRIG - 1 ) != -1
@@ -614,9 +606,10 @@ namespace styx {
 //                      exact range reduction, within 1-2 ulp of the C library, and within 1 ulp
 //                      near the zeros of sin/cos. Float: computed in double and rounded, so it is
 //                      correctly rounded.
-//   VECMATH_FAST_TRIG  Fastest version per compiler. MSVC: Intel SVML (_mm_sincos_ps/pd, up to
-//                      2 ulp for float, 4 ulp for double). Clang/gcc: double as above; float with a
-//                      float polynomial on a double-precision reduction (within 2 ulp). On with
+//   VECMATH_FAST_TRIG  Float on MSVC only: Intel SVML (_mm_sincos_ps, up to 2 ulp), about 1.5x
+//                      faster there. Everything else keeps the default, which was as fast or faster
+//                      in the chains benchmark (SVML double, and clang's float polynomial at the
+//                      levels with FMA, were slower; see explorations/sincos). On with
 //                      VECMATH_FAST_SIMD too, unless defined as 0 (see vecmath.h).
 //
 // Method (Cephes, Stephen L. Moshier): |x| = j*pi/4 + r with j even and |r| <= pi/4; sin(r) and
@@ -745,90 +738,13 @@ namespace styx {
         return r;
       }
 
-#if defined( VECMATH_FAST_TRIG_ON ) && !( defined( _MSC_VER ) && !defined( __clang__ ) )
-      // Fast float (clang/gcc): reduction in double (two SSE2 halves), polynomial in float
-      // (Cephes sinf.c). Within 2 ulp. |x| < MAX_ARG.
-      inline sincos_res32 sincos_poly( fp32 angle ) {
-        __m128 x        = _mm_set1_ps( angle );
-        __m128 sign_sin = _mm_and_ps( x, _mm_set1_ps( -0.0f ) );
-        x               = _mm_andnot_ps( _mm_set1_ps( -0.0f ), x );
-
-        __m128d lo = _mm_cvtps_pd( x ), hi = _mm_cvtps_pd( _mm_movehl_ps( x, x ) );
-        __m128i jlo = _mm_cvttpd_epi32( _mm_mul_pd( lo, _mm_set1_pd( FOPI ) ) );
-        __m128i jhi = _mm_cvttpd_epi32( _mm_mul_pd( hi, _mm_set1_pd( FOPI ) ) );
-        __m128i j   = even( _mm_unpacklo_epi64( jlo, jhi ) );
-        __m128d ylo = _mm_cvtepi32_pd( j ),
-                yhi = _mm_cvtepi32_pd( _mm_shuffle_epi32( j, _MM_SHUFFLE( 3, 2, 3, 2 ) ) );
-        lo          = _mm_sub_pd( lo, _mm_mul_pd( ylo, _mm_set1_pd( PIO4_X1 ) ) );
-        lo          = _mm_sub_pd( lo, _mm_mul_pd( ylo, _mm_set1_pd( PIO4_X2 ) ) );
-        lo          = _mm_sub_pd( lo, _mm_mul_pd( ylo, _mm_set1_pd( PIO4_X3 ) ) );
-        hi          = _mm_sub_pd( hi, _mm_mul_pd( yhi, _mm_set1_pd( PIO4_X1 ) ) );
-        hi          = _mm_sub_pd( hi, _mm_mul_pd( yhi, _mm_set1_pd( PIO4_X2 ) ) );
-        hi          = _mm_sub_pd( hi, _mm_mul_pd( yhi, _mm_set1_pd( PIO4_X3 ) ) );
-        __m128 r    = _mm_movelh_ps( _mm_cvtpd_ps( lo ), _mm_cvtpd_ps( hi ) );
-
-        __m128 swap_sin =
-          _mm_castsi128_ps( _mm_slli_epi32( _mm_and_si128( j, _mm_set1_epi32( 4 ) ), 29 ) );
-        __m128 poly_mask = _mm_castsi128_ps(
-          _mm_cmpeq_epi32( _mm_and_si128( j, _mm_set1_epi32( 2 ) ), _mm_setzero_si128() )
-        );
-        __m128 sign_cos = _mm_castsi128_ps( _mm_slli_epi32(
-          _mm_andnot_si128( _mm_sub_epi32( j, _mm_set1_epi32( 2 ) ), _mm_set1_epi32( 4 ) ), 29
-        ) );
-        sign_sin        = _mm_xor_ps( sign_sin, swap_sin );
-
-        __m128 z  = _mm_mul_ps( r, r );
-        __m128 yc = _mm_add_ps(
-          _mm_mul_ps( _mm_set1_ps( 2.443315711809948e-5f ), z ),
-          _mm_set1_ps( -1.388731625493765e-3f )
-        );
-        yc = _mm_add_ps( _mm_mul_ps( yc, z ), _mm_set1_ps( 4.166664568298827e-2f ) );
-        yc = _mm_mul_ps( _mm_mul_ps( yc, z ), z );
-        yc =
-          _mm_add_ps( _mm_sub_ps( yc, _mm_mul_ps( z, _mm_set1_ps( 0.5f ) ) ), _mm_set1_ps( 1.0f ) );
-        __m128 ys = _mm_add_ps(
-          _mm_mul_ps( _mm_set1_ps( -1.9515295891e-4f ), z ), _mm_set1_ps( 8.3321608736e-3f )
-        );
-        ys = _mm_add_ps( _mm_mul_ps( ys, z ), _mm_set1_ps( -1.6666654611e-1f ) );
-        ys = _mm_add_ps( _mm_mul_ps( _mm_mul_ps( ys, z ), r ), r );
-
-        sincos_res32 res;
-        res.sin = _mm_cvtss_f32( _mm_xor_ps(
-          _mm_or_ps( _mm_and_ps( poly_mask, ys ), _mm_andnot_ps( poly_mask, yc ) ), sign_sin
-        ) );
-        res.cos = _mm_cvtss_f32( _mm_xor_ps(
-          _mm_or_ps( _mm_and_ps( poly_mask, yc ), _mm_andnot_ps( poly_mask, ys ) ), sign_cos
-        ) );
-        return res;
-      }
-#endif
-
     } // namespace sincos
   } // namespace helpers
 } // namespace styx
 
 namespace styx {
 
-#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ )
-  // ---- fast, MSVC: Intel SVML ---------------------------------------------------------------
-  inline sincos_res64 sin_cos( fp64 x ) {
-    __m128d      cv;
-    sincos_res64 r;
-    r.sin = _mm_cvtsd_f64( _mm_sincos_pd( &cv, _mm_set1_pd( x ) ) );
-    r.cos = _mm_cvtsd_f64( cv );
-    return r;
-  }
-  inline sincos_res32 sin_cos( fp32 x ) {
-    __m128       cv;
-    sincos_res32 r;
-    r.sin = _mm_cvtss_f32( _mm_sincos_ps( &cv, _mm_set1_ps( x ) ) );
-    r.cos = _mm_cvtss_f32( cv );
-    return r;
-  }
-
-#else
-  // ---- default (and fast on clang/gcc): polynomial --------------------------------------------
-  // sin and cos of x.
+  // sin and cos of x: the polynomial, on every compiler and level.
   inline sincos_res64 sin_cos( fp64 x ) {
     if( !( std::fabs( x ) < helpers::sincos::MAX_ARG ) ) { // also inf and NaN
       sincos_res64 r;
@@ -839,15 +755,14 @@ namespace styx {
     return helpers::sincos::sincos_poly( x );
   }
 
-#if defined( VECMATH_FAST_TRIG_ON )
+#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ )
+  // fast float, MSVC: Intel SVML
   inline sincos_res32 sin_cos( fp32 x ) {
-    if( !( std::fabs( x ) < fp32( helpers::sincos::MAX_ARG ) ) ) {
-      sincos_res32 r;
-      r.sin = std::sin( x );
-      r.cos = std::cos( x );
-      return r;
-    }
-    return helpers::sincos::sincos_poly( x );
+    __m128       cv;
+    sincos_res32 r;
+    r.sin = _mm_cvtss_f32( _mm_sincos_ps( &cv, _mm_set1_ps( x ) ) );
+    r.cos = _mm_cvtss_f32( cv );
+    return r;
   }
 #else
   // float through the double algorithm, rounded once: correctly rounded
@@ -858,7 +773,6 @@ namespace styx {
     r.cos = fp32( d.cos );
     return r;
   }
-#endif
 #endif
 
 } // namespace styx
@@ -3368,35 +3282,6 @@ namespace styx {
   } // namespace avx
 } // namespace styx
 
-// VECMATH_FAST_NORM helpers of the float avx code (namespace styx::avx, not part of the API).
-
-namespace styx {
-#if defined( VECMATH_FAST_NORM_ON )
-  namespace avx {
-    // VECMATH_FAST_NORM: the float norm multiplies by an approximate 1 / sqrt instead of taking a
-    // square root and dividing (see explorations/fast_norm). len keeps sqrt: it was no faster.
-
-    // True when lane 0 of s is a positive, normal, finite float: the range where fast_rsqrt is
-    // accurate. Zero, denormals, inf, NaN and negatives take the exact code.
-    inline bool fast_norm_ok( const __m128 &s ) {
-      uint32 bits = uint32( _mm_cvtsi128_si32( _mm_castps_si128( s ) ) );
-      return bits - 0x00800000u < 0x7f800000u - 0x00800000u;
-    }
-
-    // 1 / sqrt( s ) per lane: rsqrt (12 bits) and one Newton step, y ( 1.5 - 0.5 s y^2 ), about
-    // 22 bits. rsqrt differs between CPU vendors, so the result can too. rsqrt14 at v4 (exactly
-    // specified, same on every CPU) was tried: max error 3.6 -> 2.8 ulp, but 0.05-0.13 ns slower
-    // on Zen 5 (latency 0.87 against 0.71 ns), so not used.
-    inline __m128 fast_rsqrt( const __m128 &s ) {
-      __m128 y   = _mm_rsqrt_ps( s );
-      __m128 hs  = _mm_mul_ps( s, _mm_set1_ps( 0.5f ) );
-      __m128 hsy = _mm_mul_ps( hs, _mm_mul_ps( y, y ) );
-      return _mm_mul_ps( y, _mm_sub_ps( _mm_set1_ps( 1.5f ), hsy ) );
-    }
-  } // namespace avx
-#endif
-} // namespace styx
-
 // Internal helpers of avx/quatf_avx.inl (namespace styx::avx, not part of the API).
 
 namespace styx {
@@ -3598,12 +3483,6 @@ namespace styx {
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#endif
-#if defined( VECMATH_FAST_NORM_ON )
-    if( avx::fast_norm_ok( s ) ) {
-      __m128 r = avx::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
-      return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
 #endif
     __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
@@ -3845,12 +3724,6 @@ namespace styx {
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
 #endif
-#if defined( VECMATH_FAST_NORM_ON )
-    if( avx::fast_norm_ok( sums ) ) {
-      __m128 r = avx::fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
-      return vec2f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
     // sqrt_ss before the broadcast, as in vec4f's norm: clang turns a broadcast of sqrt_ps into a
     // sqrt of all four lanes after the broadcast, which is slower.
     __m128 l = _mm_sqrt_ss( sums );                               // sqrt(AB) in lane 0
@@ -4047,20 +3920,8 @@ namespace styx {
   }
   inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
   inline vec3f norm( const vec3f &a ) {
-#if defined( VECMATH_FAST_NORM_ON ) || defined( VECMATH_HAS_FMA )
 #if defined( VECMATH_HAS_FMA )
     __m128 s = avx::dot3_ss( a.s, a.s ); // [ s .. .. .. ], as dot( a, a )
-#else
-    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
-    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
-    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#endif
-#if defined( VECMATH_FAST_NORM_ON )
-    if( avx::fast_norm_ok( s ) ) {
-      __m128 r = avx::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
-      return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
     // sqrt_ss before the broadcast, as in vec4f's norm.
     __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
@@ -4236,12 +4097,6 @@ namespace styx {
     __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
     __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
     s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#endif
-#if defined( VECMATH_FAST_NORM_ON )
-    if( avx::fast_norm_ok( s ) ) {
-      __m128 r = avx::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
-      return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
 #endif
     __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
@@ -5242,35 +5097,6 @@ namespace styx {
 
 } // namespace styx
 
-// VECMATH_FAST_NORM helpers of the float sse code (namespace styx::sse, not part of the API).
-
-namespace styx {
-#if defined( VECMATH_FAST_NORM_ON )
-  namespace sse {
-    // VECMATH_FAST_NORM: the float norm multiplies by an approximate 1 / sqrt instead of taking a
-    // square root and dividing (see explorations/fast_norm). len keeps sqrt: it was no faster.
-
-    // True when lane 0 of s is a positive, normal, finite float: the range where fast_rsqrt is
-    // accurate. Zero, denormals, inf, NaN and negatives take the exact code.
-    inline bool fast_norm_ok( const __m128 &s ) {
-      uint32 bits = uint32( _mm_cvtsi128_si32( _mm_castps_si128( s ) ) );
-      return bits - 0x00800000u < 0x7f800000u - 0x00800000u;
-    }
-
-    // 1 / sqrt( s ) per lane: rsqrt (12 bits) and one Newton step, y ( 1.5 - 0.5 s y^2 ), about
-    // 22 bits. rsqrt differs between CPU vendors, so the result can too. rsqrt14 at v4 (exactly
-    // specified, same on every CPU) was tried: max error 3.6 -> 2.8 ulp, but 0.05-0.13 ns slower
-    // on Zen 5 (latency 0.87 against 0.71 ns), so not used.
-    inline __m128 fast_rsqrt( const __m128 &s ) {
-      __m128 y   = _mm_rsqrt_ps( s );
-      __m128 hs  = _mm_mul_ps( s, _mm_set1_ps( 0.5f ) );
-      __m128 hsy = _mm_mul_ps( hs, _mm_mul_ps( y, y ) );
-      return _mm_mul_ps( y, _mm_sub_ps( _mm_set1_ps( 1.5f ), hsy ) );
-    }
-  } // namespace sse
-#endif
-} // namespace styx
-
 // Internal helpers of sse/quatf_sse.inl (namespace styx::sse, not part of the API).
 
 namespace styx {
@@ -5469,15 +5295,9 @@ namespace styx {
   inline quatf norm( const quatf &a ) {
     // The sum of dot( a, a ), in the order of _mm_dp_ps( .., 0xff ), whose speed varies from loop
     // to loop. sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it.
-    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
-    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
-    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#if defined( VECMATH_FAST_NORM_ON )
-    if( sse::fast_norm_ok( s ) ) {
-      __m128 r = sse::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
-      return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
+    __m128 p = _mm_mul_ps( a.s, a.s );                            // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );             // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) );            // [ s .. .. .. ], as dot( a, a )
     __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
     return quatf( _mm_div_ps( a.s, b ) );
@@ -5514,12 +5334,6 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-#if defined( VECMATH_FAST_NORM_ON )
-    if( sse::fast_norm_ok( sums ) ) {
-      __m128 r = sse::fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
-      return quatf( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
     // sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it, slower
     __m128 l = _mm_sqrt_ss( sums );                               // sqrt(DCBA) in lane 0
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
@@ -5742,12 +5556,6 @@ namespace styx {
     __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
     __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-#if defined( VECMATH_FAST_NORM_ON )
-    if( sse::fast_norm_ok( sums ) ) {
-      __m128 r = sse::fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
-      return vec2f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
     // sqrt_ss before the broadcast, as in vec4f's norm: clang turns a broadcast of sqrt_ps into a
     // sqrt of all four lanes after the broadcast, which is slower.
     __m128 l = _mm_sqrt_ss( sums );                               // sqrt(AB) in lane 0
@@ -5941,25 +5749,10 @@ namespace styx {
   }
   inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
   inline vec3f norm( const vec3f &a ) {
-#if defined( VECMATH_FAST_NORM_ON )
-    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
-    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
-    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#if defined( VECMATH_FAST_NORM_ON )
-    if( sse::fast_norm_ok( s ) ) {
-      __m128 r = sse::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
-      return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
-    // sqrt_ss before the broadcast, as in vec4f's norm.
-    __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
-    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
-    return vec3f( _mm_div_ps( a.s, b ) );
-#else
-    // dpps puts the sum in every lane, so no broadcast; here it is faster than the sum above
+    // dpps puts the sum in every lane, so no broadcast; here it is faster than summing with
+    // shuffles and broadcasting
     // (simd_paths v2 and avx, clang and MSVC: 1.25 against 1.32 ns).
     return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
-#endif
   }
 #else
   inline fp32 len( const vec3f &a ) {
@@ -5984,12 +5777,6 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-#if defined( VECMATH_FAST_NORM_ON )
-    if( sse::fast_norm_ok( sums ) ) {
-      __m128 r = sse::fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
-      return vec3f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
     // sqrt_ss before the broadcast, as in vec4f's norm.
     __m128 l = _mm_sqrt_ss( sums );                               // sqrt(DCBA) in lane 0
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
@@ -6155,15 +5942,9 @@ namespace styx {
   inline vec4f norm( const vec4f &a ) {
     // The sum of dot( a, a ), in the order of _mm_dp_ps( .., 0xff ), whose speed varies from loop
     // to loop. sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it.
-    __m128 p = _mm_mul_ps( a.s, a.s );                 // [ p0 p1 p2 p3 ]
-    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. p2+p3 .. ]
-    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) ); // [ s .. .. .. ], as dot( a, a )
-#if defined( VECMATH_FAST_NORM_ON )
-    if( sse::fast_norm_ok( s ) ) {
-      __m128 r = sse::fast_rsqrt( s ); // [ 1/sqrt(s) .. .. .. ]
-      return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
+    __m128 p = _mm_mul_ps( a.s, a.s );                            // [ p0 p1 p2 p3 ]
+    __m128 s = _mm_add_ps( p, _mm_movehdup_ps( p ) );             // [ p0+p1 .. p2+p3 .. ]
+    s        = _mm_add_ss( s, _mm_movehl_ps( s, s ) );            // [ s .. .. .. ], as dot( a, a )
     __m128 l = _mm_sqrt_ss( s );                                  // [ sqrt(s) .. .. .. ]
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
     return vec4f( _mm_div_ps( a.s, b ) );
@@ -6199,12 +5980,6 @@ namespace styx {
     __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
     shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
     sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-#if defined( VECMATH_FAST_NORM_ON )
-    if( sse::fast_norm_ok( sums ) ) {
-      __m128 r = sse::fast_rsqrt( sums ); // 1 / sqrt( s ) in lane 0
-      return vec4f( _mm_mul_ps( a.s, _mm_shuffle_ps( r, r, _MM_SHUFFLE( 0, 0, 0, 0 ) ) ) );
-    }
-#endif
     // sqrt_ss before the broadcast: clang moves a broadcast of sqrt_ps in front of it, slower
     __m128 l = _mm_sqrt_ss( sums );                               // sqrt(DCBA) in lane 0
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]

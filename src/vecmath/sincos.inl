@@ -7,9 +7,10 @@
 //                      exact range reduction, within 1-2 ulp of the C library, and within 1 ulp
 //                      near the zeros of sin/cos. Float: computed in double and rounded, so it is
 //                      correctly rounded.
-//   VECMATH_FAST_TRIG  Fastest version per compiler. MSVC: Intel SVML (_mm_sincos_ps/pd, up to
-//                      2 ulp for float, 4 ulp for double). Clang/gcc: double as above; float with a
-//                      float polynomial on a double-precision reduction (within 2 ulp). On with
+//   VECMATH_FAST_TRIG  Float on MSVC only: Intel SVML (_mm_sincos_ps, up to 2 ulp), about 1.5x
+//                      faster there. Everything else keeps the default, which was as fast or faster
+//                      in the chains benchmark (SVML double, and clang's float polynomial at the
+//                      levels with FMA, were slower; see explorations/sincos). On with
 //                      VECMATH_FAST_SIMD too, unless defined as 0 (see vecmath.h).
 //
 // Method (Cephes, Stephen L. Moshier): |x| = j*pi/4 + r with j even and |r| <= pi/4; sin(r) and
@@ -41,26 +42,7 @@ namespace styx {
 namespace styx {
 
 
-#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ )
-  // ---- fast, MSVC: Intel SVML ---------------------------------------------------------------
-  inline sincos_res64 sin_cos( fp64 x ) {
-    __m128d      cv;
-    sincos_res64 r;
-    r.sin = _mm_cvtsd_f64( _mm_sincos_pd( &cv, _mm_set1_pd( x ) ) );
-    r.cos = _mm_cvtsd_f64( cv );
-    return r;
-  }
-  inline sincos_res32 sin_cos( fp32 x ) {
-    __m128       cv;
-    sincos_res32 r;
-    r.sin = _mm_cvtss_f32( _mm_sincos_ps( &cv, _mm_set1_ps( x ) ) );
-    r.cos = _mm_cvtss_f32( cv );
-    return r;
-  }
-
-#else
-  // ---- default (and fast on clang/gcc): polynomial --------------------------------------------
-  // sin and cos of x.
+  // sin and cos of x: the polynomial, on every compiler and level.
   inline sincos_res64 sin_cos( fp64 x ) {
     if( !( std::fabs( x ) < helpers::sincos::MAX_ARG ) ) { // also inf and NaN
       sincos_res64 r;
@@ -71,15 +53,14 @@ namespace styx {
     return helpers::sincos::sincos_poly( x );
   }
 
-#if defined( VECMATH_FAST_TRIG_ON )
+#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ )
+  // fast float, MSVC: Intel SVML
   inline sincos_res32 sin_cos( fp32 x ) {
-    if( !( std::fabs( x ) < fp32( helpers::sincos::MAX_ARG ) ) ) {
-      sincos_res32 r;
-      r.sin = std::sin( x );
-      r.cos = std::cos( x );
-      return r;
-    }
-    return helpers::sincos::sincos_poly( x );
+    __m128       cv;
+    sincos_res32 r;
+    r.sin = _mm_cvtss_f32( _mm_sincos_ps( &cv, _mm_set1_ps( x ) ) );
+    r.cos = _mm_cvtss_f32( cv );
+    return r;
   }
 #else
   // float through the double algorithm, rounded once: correctly rounded
@@ -90,7 +71,6 @@ namespace styx {
     r.cos = fp32( d.cos );
     return r;
   }
-#endif
 #endif
 
 } // namespace styx

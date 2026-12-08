@@ -47,6 +47,7 @@ the same operations.
 | ray-sphere | the nearer root of the ray-sphere quadratic |
 | Blinn-Phong | Blinn's shading model (1977) at one point and light, specular power 8 by squaring |
 | look-at | a view matrix from eye, target and up, as gluLookAt builds it |
+| orbit camera | a camera orientation from yaw and pitch angles (two sin_cos) and the eye at the end of its arm |
 | model-view-projection | an object's MVP, the view as the inverse of the camera's matrix |
 | project to screen | clip space, perspective divide, viewport |
 | camera ray | a pixel's ray turned by the camera's orientation quaternion |
