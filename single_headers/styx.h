@@ -1904,8 +1904,11 @@ namespace styx {
 // mat3f from the avx level up: rows 0 and 1 in one ymm, [ r0 | r1 ], row 2 in an xmm below v4,
 // the whole matrix in one zmm at v4 (avx::mat3f_regs), w +0 in every row. Every operation that
 // writes a matrix stores it whole, as the whole-matrix loads read it
-// (avx/helpers/mat3f_avx_helpers.inl says why); determinant, m * v, v * m and the row reads of
-// transpose and inverse use 16-byte loads inside it. A row written through operator()( n ) is a
+// (avx/helpers/mat3f_avx_helpers.inl says why); determinant, m * v, v * m and, below v4, transpose
+// and inverse read rows with 16-byte loads inside it. At v4 transpose and inverse (and m * v on
+// MSVC) work on the whole matrix in its zmm: MSVC keeps a mat3f value in a zmm, and every row read
+// was a vextractf32x4 (chains, MSVC v4: polar decomposition 19.1 -> 11.1 ns, normal matrix
+// 6.3 -> 4.2; clang polar 14.7 -> 9.7). A row written through operator()( n ) is a
 // 16-byte store: correct, but the next whole-matrix load waits for it. Same bits as
 // sse/mat3f_sse.inl.
 
@@ -2306,7 +2309,27 @@ namespace styx {
     return r;
   }
 
-#if defined( VECMATH_HAS_FMA )
+#if defined( VECMATH_HAS_AVX512 ) && defined( _MSC_VER ) && !defined( __clang__ )
+  // MSVC: as the FMA version below, with the columns from one vpermps of the whole matrix: reading
+  // the rows one by one made MSVC extract them from the zmm it keeps a mat3f in (vextractf32x4),
+  // and the shuffles of the 4x4 transpose came on top. clang reads the rows well, and the vpermps
+  // made its m * v alone 1.5x slower (0.44 -> 0.65 ns), so it keeps the FMA version.
+  inline vec3f operator*( const mat3f &m, const vec3f &v ) {
+    __m512i idx = _mm512_setr_epi32( 0, 4, 8, 3, 1, 5, 9, 7, 2, 6, 10, 11, 12, 13, 14, 15 );
+    __m512  t   = _mm512_permutexvar_ps( idx, avx::m3f_load( m ).z ); // [ c0 | c1 | c2 | 0 ]
+    __m128  c0  = _mm512_castps512_ps128( t );
+    __m128  c1  = _mm512_extractf32x4_ps( t, 1 );
+    __m128  c2  = _mm512_extractf32x4_ps( t, 2 );
+    __m128  x   = _mm_broadcast_ss( &v.a[0] );
+    __m128  y   = _mm_broadcast_ss( &v.a[1] );
+    __m128  zz  = _mm_broadcast_ss( &v.a[2] );
+    __m128  sum = _mm_fmadd_ps( c0, x, _mm_mul_ps( c1, y ) );
+    sum         = _mm_fmadd_ps( c2, zz, sum );
+    vec3f r;
+    r.s = _mm_and_ps( sum, helpers::mask_xyz_ps() ); // w = +0
+    return r;
+  }
+#elif defined( VECMATH_HAS_FMA )
   // Element i of m * v is fmadd( m[i].z, v.z, fmadd( m[i].x, v.x, m[i].y v.y ) ), as in the scalar
   // version: transpose m (with a zero fourth row) and multiply-add its columns by the elements of v
   // broadcast from memory, the same shuffles as transposing the products. w is 0 * v.x .., -0 or
@@ -2372,6 +2395,13 @@ namespace styx {
     return avx::m3f_result( avx::m3f_and( r, avx::m3f_mask_xyz_regs() ) );
   }
 
+#if defined( VECMATH_HAS_AVX512 )
+  // One vpermps on the whole matrix: w and the padding come from +0 lanes.
+  inline mat3f transpose( const mat3f &m ) {
+    __m512i idx = _mm512_setr_epi32( 0, 4, 8, 3, 1, 5, 9, 7, 2, 6, 10, 11, 12, 13, 14, 15 );
+    return avx::m3f_result( avx::m3f_regs_z( _mm512_permutexvar_ps( idx, avx::m3f_load( m ).z ) ) );
+  }
+#else
   // The rows with a zero fourth row, transposed as a 4x4.
   inline mat3f transpose( const mat3f &m ) {
     __m128 zero = _mm_setzero_ps();
@@ -2384,6 +2414,7 @@ namespace styx {
     __m128 t2   = _mm_movelh_ps( m01h, m2h );              // [ m02 m12 m22 0 ]
     return avx::m3f_result( avx::m3f_from_rows( t0, t1 ), t2 );
   }
+#endif
 
   // The scalar version's chain, with rows [ a b c ] [ d e f ] [ g h i ]:
   //   ( a e ) i + ( b f ) g + ( c d ) h - ( c e ) g - ( b d ) i - ( a f ) h
@@ -2441,6 +2472,31 @@ namespace styx {
   // divider. Rows 0 and 1 are divided in one ymm, as they are stored: with three xmm divisions
   // MSVC put the insert for the store between them, 5% slower (explorations/avx_float). aij below
   // is det times element ij of the inverse.
+#if defined( VECMATH_HAS_AVX512 )
+  // The same operations on the whole matrix in one zmm, the three rows at once: the neighbour rows
+  // by block shuffles ([ r1 | r2 | r0 ] and [ r2 | r0 | r1 ]), rot2 within each block, the
+  // determinant's products added block to block, and the transpose by one masked vpermps.
+  inline mat3f inverse( const mat3f &m ) {
+    __m512 z  = avx::m3f_load( m ).z;                                    // [ r0 | r1 | r2 | 0 ]
+    __m512 a  = _mm512_shuffle_f32x4( z, z, _MM_SHUFFLE( 3, 0, 2, 1 ) ); // [ r1 | r2 | r0 | 0 ]
+    __m512 b  = _mm512_shuffle_f32x4( z, z, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ r2 | r0 | r1 | 0 ]
+    __m512 ar = _mm512_permute_ps( a, _MM_SHUFFLE( 3, 1, 0, 2 ) );       // rot2 of each row
+    __m512 br = _mm512_permute_ps( b, _MM_SHUFFLE( 3, 1, 0, 2 ) );
+    __m512 d  = _mm512_fmsub_ps( ar, b, _mm512_mul_ps( a, br ) );  // [ d0 | d1 | d2 | 0 ]
+    __m512 c  = _mm512_permute_ps( d, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ c0 | c1 | c2 | 0 ]
+
+    __m512 p   = _mm512_mul_ps( c, z ); // [ c0 r0 | c1 r1 | c2 r2 | 0 ]
+    __m512 p1  = _mm512_shuffle_f32x4( p, p, _MM_SHUFFLE( 0, 0, 0, 1 ) ); // c1 r1 in block 0
+    __m512 p2  = _mm512_shuffle_f32x4( p, p, _MM_SHUFFLE( 0, 0, 0, 2 ) ); // c2 r2 in block 0
+    __m512 q   = _mm512_add_ps( _mm512_fmadd_ps( c, z, p1 ), p2 );        // [ det .. ]
+    __m512 det = _mm512_broadcastss_ps( _mm512_castps512_ps128( q ) );
+    det        = _mm512_mask_blend_ps( 0xF888, det, _mm512_set1_ps( 1.f ) ); // 1 in w and padding
+
+    __m512i idx = _mm512_setr_epi32( 0, 4, 8, 3, 1, 5, 9, 7, 2, 6, 10, 11, 12, 13, 14, 15 );
+    __m512  t   = _mm512_maskz_permutexvar_ps( 0x0777, idx, c ); // aij, +0 in w and padding
+    return avx::m3f_result( avx::m3f_regs_z( _mm512_div_ps( t, det ) ) );
+  }
+#else
   inline mat3f inverse( const mat3f &m ) {
     __m128 r0      = m._r[0].s;                                           // [ m00 m01 m02 0 ]
     __m128 r1      = m._r[1].s;                                           // [ m10 m11 m12 0 ]
@@ -2482,6 +2538,7 @@ namespace styx {
     __m256 i01  = _mm256_div_ps( avx::m3f_from_rows( a0, a1 ), avx::m3f_from_rows( det, det ) );
     return avx::m3f_result( i01, _mm_div_ps( a2, det ) );
   }
+#endif
 
   // Whole matrix: w and the padding are +0 in both, and +0 +0 = +0.
   inline mat3f per_elem_mul( const mat3f &a, const mat3f &b ) {
