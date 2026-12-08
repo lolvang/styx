@@ -388,9 +388,11 @@ python build.py test -Drun=false
 | `--release[=mode]` | `fast`, `safe`, `small` | off | The same as `-Doptimize=<mode>`; a bare `--release` is an error (the project names no preferred mode) |
 | `-Dcpu=<cpu>` | `native`, `x86_64`, `x86_64_v2`, `sandybridge`, `x86_64_v3`, `x86_64_v4` | native, this machine | Target CPU: the instructions the compiler may use (MSVC: the -arch switch; zig takes any zig CPU name); a CPU this machine can't run is an error |
 | `-Dtarget=<target>` | a zig target, e.g. `x86_64-linux-gnu` | native, this machine | Target OS and ABI (zig build only) |
-| `-Dbench-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | each level's oldest CPU | bench-simd-paths, bench-mixed and bench-chains: CPU for every SIMD level's build; a CPU this machine can't run is an error |
-| `-Dbench-scalar-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | the CPU of the level it is compared with | bench-simd-paths, bench-mixed and bench-chains: CPU for the scalar builds; a CPU this machine can't run is an error |
-| `-Dbench-asm`, `-Dbench-asm=false` | `true`, `false` | false | bench-mixed and bench-chains: also write each program's asm listing, gzipped, with source lines, to `build/msvc/<step>/<program>.asm.gz` (`build.py` only; zig build accepts it and writes none; about 6 s more per program) |
+| `-Dbench-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | each level's oldest CPU | the bench-* steps: CPU for every SIMD level's build; a CPU this machine can't run is an error |
+| `-Dbench-scalar-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | the CPU of the level it is compared with | the bench-* steps: CPU for the scalar builds; a CPU this machine can't run is an error |
+| `-Dbench-asm`, `-Dbench-asm=false` | `true`, `false` | false | bench-mixed, bench-chains and bench-simulation: also write each program's asm listing, gzipped, with source lines, to `build/msvc/<step>/<program>.asm.gz` (`build.py` only; zig build accepts it and writes none; about 6 s more per program) |
+| `-Dsim=<sim>` | simulation names, comma-separated, e.g. local-to-world | none (required by bench-simulation) | bench-simulation: the simulations to run, by exact name (`benchmarks/simulation/README.md` lists them) |
+| `-Dsim-runs=<sim-runs>` | a whole number, at least 1 | 3 | bench-simulation: timed runs of each simulation, the fastest counting |
 <!-- /build:options -->
 
 `-Dtarget`, `-Dcpu` and `-Doptimize` are zig's standard options; `zig build -h` words them its own
@@ -418,6 +420,7 @@ on MSVC, so warnings fail them.
 | `bench-simd-paths` | Benchmark every SIMD level against scalar code (release builds) and compare them | v1 to v4 (those this machine has), each for its oldest CPU or `-Dbench-cpu`, next to scalar code for the same CPU or `-Dbench-scalar-cpu` |
 | `bench-mixed` | Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs | as bench-simd-paths |
 | `bench-chains` | Benchmark real kernels (graphics, animation, physics, geometry, filtering) per SIMD level against scalar code, with models from each operation alone and fitted per-operation costs | as bench-simd-paths |
+| `bench-simulation` | Benchmark the long-running simulations named by `-Dsim` (required) per SIMD level against scalar code, each reported alone; not part of bench | as bench-simd-paths |
 
 **Explorations**
 

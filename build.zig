@@ -254,13 +254,14 @@ const BenchPair = struct {
 };
 
 // A benchmark built per level and scalar: its program name prefix, source, extra include
-// directory and the title of its comparison.
+// directory, the title of its comparison and the arguments each program runs with.
 const BenchSpec = struct {
   prefix: []const u8,
   source: []const u8,
   include: ?std.Build.LazyPath,
   title: []const u8,
   dir: []const u8,
+  args: []const []const u8 = &.{},
 };
 
 // Runs of a benchmark for every pair, one after another, then compare. Programs are built once
@@ -332,6 +333,7 @@ const BenchChains = struct {
         const e = self.exe(spec, name, l, t);
         compare.step.dependOn(self.out.place(spec.dir, e));
         const run = b.addRunArtifact(e);
+        run.addArgs(spec.args);
         run.has_side_effects = true;
         run.step.dependOn(all_built);
         if (wait) |w| {
@@ -532,9 +534,14 @@ pub fn build(b: *std.Build) void {
   //
   // zig build bench-chains: the same pairs of builds for benchmarks/chains, real kernels timed
   // whole, next to models built from each operation timed alone and a fit of each operation's cost.
+  //
+  // zig build bench-simulation -Dsim=<names>: the same pairs of builds for benchmarks/simulation,
+  // long-running simulations named in a comma-separated list (required), each run -Dsim-runs times
+  // (default 3) and reported alone. Not part of zig build bench: it runs what it is told to.
   const simd_paths_step = spec.step(b, "bench-simd-paths");
   const mixed_step = spec.step(b, "bench-mixed");
   const chains_step = spec.step(b, "bench-chains");
+  const simulation_step = spec.step(b, "bench-simulation");
   const bench_cpu = b.option([]const u8, "bench-cpu", spec.option(b, "bench-cpu"));
   const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", spec.option(b, "bench-scalar-cpu"));
   if (bench_cpu != null) {
@@ -545,6 +552,8 @@ pub fn build(b: *std.Build) void {
   }
   // Declared so both builds take the same options; only build.py (cl -Fa) writes listings.
   _ = b.option(bool, "bench-asm", spec.option(b, "bench-asm"));
+  const sim = b.option([]const u8, "sim", spec.option(b, "sim"));
+  const sim_runs = b.option(u32, "sim-runs", spec.option(b, "sim-runs"));
   // The timed programs (per level and scalar) use the same optimize mode as the rest of the
   // build (--release=..., -Doptimize=...), but default to fast when none is given; compare and the
   // generator are always fast. -Doptimize=debug times debug builds.
@@ -599,11 +608,25 @@ pub fn build(b: *std.Build) void {
   const simd_paths_spec = BenchSpec{ .prefix = "bench", .source = "benchmarks/simd_paths/simd_paths.cpp", .include = null, .title = title, .dir = "bench-simd-paths" };
   const mixed_spec = BenchSpec{ .prefix = "mixed", .source = "benchmarks/mixed/mixed.cpp", .include = mixed_dir, .title = b.fmt("Mixed programs. {s}", .{title}), .dir = "bench-mixed" };
   const chains_spec = BenchSpec{ .prefix = "chains", .source = "benchmarks/chains/chains.cpp", .include = null, .title = b.fmt("Kernels. {s}", .{title}), .dir = "bench-chains" };
+  var sim_args = std.ArrayList([]const u8).empty;
+  if (sim) |s| {
+    sim_args.append(b.allocator, s) catch @panic("OOM");
+  }
+  if (sim_runs) |n| {
+    sim_args.appendSlice(b.allocator, &.{ "--runs", b.fmt("{d}", .{n}) }) catch @panic("OOM");
+  }
+  const simulation_spec = BenchSpec{ .prefix = "simulation", .source = "benchmarks/simulation/simulation.cpp", .include = null, .title = b.fmt("Simulations. {s}", .{title}), .dir = "bench-simulation", .args = sim_args.items };
   // Each step on its own runs only its own benchmark; zig build bench runs simd_paths, mixed and
-  // chains one after another, and simd_paths' first run waits for the others' programs to be built.
+  // chains one after another, and simd_paths' first run waits for the others' programs to be
+  // built. bench-simulation needs -Dsim (the programs say which names there are).
   simd_paths_step.dependOn(bench.chain(simd_paths_spec, null, null));
   mixed_step.dependOn(bench.chain(mixed_spec, null, null));
   chains_step.dependOn(bench.chain(chains_spec, null, null));
+  if (sim != null or !out.run) {
+    simulation_step.dependOn(bench.chain(simulation_spec, null, null));
+  } else {
+    simulation_step.dependOn(&b.addFail("bench-simulation needs -Dsim=<name>[,<name>...]; the names are in benchmarks/simulation/README.md").step);
+  }
   const later_builds = &b.addUpdateSourceFiles().step;
   later_builds.dependOn(bench.builds(mixed_spec));
   later_builds.dependOn(bench.builds(chains_spec));

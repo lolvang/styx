@@ -1,0 +1,146 @@
+# Benchmark: simulation
+
+Long-running jobs a program does, such as many frames of a scene or many timesteps of a physics
+world, timed per SIMD level against scalar code as [`chains/`](../chains/README.md) does. A chains
+kernel is a small computation, all of them weigh about the same, and they run as a suite. A
+simulation is run on its own, chosen by name, and may take seconds: it decides its own length.
+Simulations of one job done different ways report each way as a row, so the table compares them.
+
+Every row is reported alone, in ns per its own unit (a point, a body, a timestep). Nothing is
+averaged or summed across rows or simulations, since they measure different things. There are no
+per-operation costs as in chains: the point is the whole job.
+
+## Running
+
+```sh
+zig build bench-simulation -Dsim=local-to-world
+zig build bench-simulation -Dsim=local-to-world -Dsim-runs=5
+```
+
+```bat
+python build.py bench-simulation -Dsim=local-to-world
+python build.py bench-simulation -Dsim=local-to-world -Dsim-runs=5
+```
+
+`-Dsim` is required: a comma-separated list of exact names from the table below. Spaces around
+the names don't count, and a name given twice runs once.
+
+A list can be written `-Dsim=a,b`, `"-Dsim=a, b"` or `-Dsim="a, b"`. PowerShell needs one of
+the quoted forms.
+
+An unknown name makes every program print the names and fail. `-Dsim-runs` sets the timed runs
+(default 3). The programs take the same as arguments:
+`simulation-v3-x86_64_v3.exe local-to-world --runs 5`.
+
+The step is not part of `zig build bench`, which runs the suite benchmarks. Its builds and output
+are those of the other benchmarks: every level this machine has, each for its oldest CPU, next to
+scalar code for the same CPU, put side by side by `simd_paths/compare.cpp`. Ten programs run, one
+after another, so a simulation's total time is about ten times one program's.
+
+## How it is timed
+
+A run is the whole simulation, never part of it. Before each run the simulation sets up its state
+again, untimed, so it may change its data as it goes: delete objects that left the world, repack
+memory. The runs repeat (`-Dsim-runs`) and the fastest counts. With several runs the first, cold
+one (caches, branch predictors, clock speed) doesn't count; a simulation long enough to need only
+one run is long enough for the cold start not to matter much.
+
+A note per simulation and precision gives the number of runs and how long the runs took, so a
+simulation's length can be checked against what was intended.
+
+## Writing a simulation
+
+A simulation is a function per precision that calls the runner once per row with the row's name,
+the type whose code does most of the work (for the code column), its units per run, a setup
+function and the run itself. Add it to the `SIMULATIONS` table with a name and a line saying what
+it does, and to the table below.
+
+Keep the optimiser from removing work: random inputs, every result stored, a compiler barrier
+(`SIM_CLOBBER`) after every frame, the outputs checksummed. Turn vectorisation off on the loops
+(`SIM_NO_VECTORIZE`), so a scalar build times the scalar code. Check the results against a plain
+reference and print a note when they are off.
+
+Copy what the loops read out of a struct passed by reference into locals first. Otherwise the
+compiler loads each field again after every store (the store might have changed it), and each
+such load waits on the store when the CPU can't rule out an overlap. In local-to-world this made
+one row 0.41 or 0.74 ns per point depending only on where the struct lay on the stack; with
+locals it is 0.33.
+
+## Simulations
+
+| Name | Rows | Unit | What it does |
+|---|---|---|---|
+| `local-to-world` | stored mat4, rotate, rotate_fast, quat to mat4; 1, 8 and 64 points per object | ns per point | a mesh drawn as many objects, moved to world space for 8192 frames |
+
+local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
+2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
+2048 points to world space, p' = R p + t, in one of four ways:
+
+| Row | Per point |
+|---|---|
+| mat4 | `vec3( m * vec4( p, 1 ) )`, with the pose kept as a mat4 per object |
+| rotate | `rotate( p, q ) + t` |
+| rotate_fast | `rotate_fast( p, q ) + t` |
+| quat to mat4 | `mat4( q, t )` once per object, then as mat4 |
+
+At one point per object the conversion to a matrix is paid for every point; at 64 it is shared.
+A run takes 5-80 ms, so the whole step takes about 20 s with clang and 30 s with MSVC.
+
+## Results (2026-12-08, Ryzen 9 9950X3D, 3 runs)
+
+Level code, both compilers, 1 and 64 points per object (8 points lies close to 64):
+
+| compiler, precision, row | v1 | v2 | avx | v3 | v4 |
+|---|---|---|---|---|---|
+| clang float, 1 point: mat4 | 1.31 | 1.07 | 1.05 | 0.78 | 0.59 |
+| clang float, 1 point: rotate | 1.65 | 1.57 | 1.52 | 1.36 | 1.38 |
+| clang float, 1 point: rotate_fast | 1.27 | 1.16 | 1.11 | 0.99 | 1.00 |
+| clang float, 1 point: quat to mat4 | 3.57 | 3.35 | 3.33 | 3.16 | 2.50 |
+| clang float, 64 points: mat4 | 1.10 | 0.98 | 1.03 | 0.34 | 0.32 |
+| clang float, 64 points: rotate | 1.45 | 1.33 | 1.32 | 1.16 | 1.16 |
+| clang float, 64 points: rotate_fast | 1.10 | 1.01 | 1.00 | 0.85 | 0.85 |
+| clang float, 64 points: quat to mat4 | 1.14 | 1.02 | 1.08 | 0.41 | 0.37 |
+| clang double, 1 point: mat4 | 1.35 | 1.32 | 1.16 | 0.89 | 0.84 |
+| clang double, 1 point: rotate | 2.47 | 2.43 | 2.18 | 1.56 | 1.56 |
+| clang double, 1 point: rotate_fast | 1.87 | 1.82 | 1.75 | 1.09 | 1.09 |
+| clang double, 1 point: quat to mat4 | 3.24 | 3.25 | 3.20 | 2.94 | 3.16 |
+| clang double, 64 points: mat4 | 1.07 | 1.06 | 1.10 | 0.40 | 0.38 |
+| clang double, 64 points: rotate | 2.22 | 2.14 | 1.84 | 1.30 | 1.30 |
+| clang double, 64 points: rotate_fast | 1.59 | 1.58 | 1.45 | 0.92 | 0.91 |
+| clang double, 64 points: quat to mat4 | 1.12 | 1.11 | 1.14 | 0.46 | 0.46 |
+| MSVC float, 1 point: mat4 | 1.85 | 1.11 | 1.28 | 1.16 | 0.98 |
+| MSVC float, 1 point: rotate | 1.87 | 1.84 | 1.57 | 1.35 | 1.36 |
+| MSVC float, 1 point: rotate_fast | 1.21 | 1.29 | 1.14 | 0.99 | 1.01 |
+| MSVC float, 1 point: quat to mat4 | 3.52 | 3.29 | 3.30 | 5.50 | 3.72 |
+| MSVC float, 64 points: mat4 | 1.12 | 0.99 | 1.01 | 0.85 | 0.80 |
+| MSVC float, 64 points: rotate | 1.60 | 1.60 | 1.53 | 1.31 | 1.31 |
+| MSVC float, 64 points: rotate_fast | 1.15 | 1.16 | 1.09 | 0.94 | 0.94 |
+| MSVC float, 64 points: quat to mat4 | 1.12 | 1.06 | 1.06 | 0.95 | 0.75 |
+| MSVC double, 1 point: mat4 | 1.85 | 1.87 | 1.08 | 1.18 | 1.18 |
+| MSVC double, 1 point: rotate | 2.52 | 2.54 | 2.18 | 1.48 | 1.46 |
+| MSVC double, 1 point: rotate_fast | 2.23 | 2.16 | 1.95 | 1.11 | 1.10 |
+| MSVC double, 1 point: quat to mat4 | 3.56 | 3.52 | 3.18 | 4.87 | 4.10 |
+| MSVC double, 64 points: mat4 | 1.39 | 1.39 | 1.01 | 0.82 | 0.82 |
+| MSVC double, 64 points: rotate | 2.17 | 2.17 | 2.11 | 1.42 | 1.43 |
+| MSVC double, 64 points: rotate_fast | 1.94 | 1.93 | 1.90 | 1.03 | 1.04 |
+| MSVC double, 64 points: quat to mat4 | 1.42 | 1.42 | 1.07 | 0.88 | 0.88 |
+
+Legend: ns per world point, level code, lower is better. The scalar times and speedups are in the
+benchmark's own output.
+
+With many points per object, converting the quaternion to a matrix once and multiplying is the
+fastest way at v3 and v4: from 8 points the conversion is mostly paid off, and at 64 points
+`quat to mat4` costs about what a stored matrix does, about half of `rotate_fast` with clang
+(0.37-0.46 against 0.85-0.92 ns) and a little less with MSVC. Below v3 the matrix product gains
+less, and `rotate_fast` and the matrix are about level.
+
+With one point per object the conversion dominates: `mat4( q, t )` and one product cost 2.5-4.1
+ns (MSVC v3 aside) where `rotate_fast` costs 1.0-2.2. For a lone point, rotate the vector; for
+many points under one pose, convert. `rotate_fast` beats `rotate` everywhere except that MSVC
+double at v1-avx gains little (it is about level with the scalar code there, see
+`explorations/quat_rotate`).
+
+MSVC at v3 is the outlier for one point per object (4.9-5.5 ns, the scalar v3 build as well): it
+calls the conversion instead of inlining it and spills the transposed rows of `mat4f`'s m*v. The
+conversion used to write its elements to an array and was 12.4 ns there; it now returns the
+matrix by value (`src/vecmath/conversions.inl`).

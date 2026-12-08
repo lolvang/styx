@@ -433,15 +433,18 @@ def build_all(msvc: Msvc, jobs: list[Job]) -> list[Job]:
     return failed
 
 
-def run_program(exe: Path, name: str, stdout: Path | None = None, env: dict[str, str] | None = None) -> None:
+def run_program(exe: Path, name: str, stdout: Path | None = None, env: dict[str, str] | None = None,
+                args: list[str] | None = None) -> None:
     """Runs a built program in its folder; fails if it fails. stdout: a file for its output. env:
-    the environment (default this process's), e.g. MSVC's, whose PATH has the ASan runtime."""
+    the environment (default this process's), e.g. MSVC's, whose PATH has the ASan runtime. args:
+    the program's arguments."""
     print(f"{name}: running")
+    cmd = [str(exe)] + (args or [])
     if stdout is None:
-        r = subprocess.run([str(exe)], cwd=exe.parent, env=env)
+        r = subprocess.run(cmd, cwd=exe.parent, env=env)
     else:
         with stdout.open("wb") as f:
-            r = subprocess.run([str(exe)], cwd=exe.parent, stdout=f, env=env)
+            r = subprocess.run(cmd, cwd=exe.parent, stdout=f, env=env)
     if r.returncode != 0:
         fail(f"{name} failed (exit {r.returncode})")
 
@@ -538,7 +541,7 @@ BENCH_LEVELS: list[str] = ["v1", "v2", "avx", "v3", "v4"]
 
 
 class Bench:
-    """The (level, scalar) pairs of builds for bench-simd-paths, bench-mixed and bench-chains, as build.zig
+    """The (level, scalar) pairs of builds for the bench-* steps, as build.zig
     makes them: each level built for -Dbench-cpu (default: its oldest CPU), its scalar code for
     -Dbench-scalar-cpu (default: the level's CPU). A level the bench CPU or this machine lacks is
     left out. Each program is built once per run of build.py; output goes to build/msvc/<step>/."""
@@ -580,10 +583,11 @@ class Bench:
             fail(f"failed: {', '.join(j.name for j in failed)}")
         self.built.update(str(j.path("")) for j in todo)
 
-    def run(self, step: str, prefix: str, source: Path, title: str, extra: list[str], asm: bool) -> None:
+    def run(self, step: str, prefix: str, source: Path, title: str, extra: list[str], asm: bool,
+            args: list[str] | None = None) -> None:
         """Builds every pair's programs (in parallel), runs them one after another (a scalar
-        build shared by several levels runs once), then compares them. With -Drun=false it only
-        builds them."""
+        build shared by several levels runs once) with args, then compares them. With -Drun=false
+        it only builds them."""
         out = OUT / step
         compare = self.tool(out, "compare", ROOT / "benchmarks" / "simd_paths" / "compare.cpp")
         jobs: dict[str, Job] = {}
@@ -600,7 +604,7 @@ class Bench:
         if not runs(self.opts):
             return
         for name, j in jobs.items():
-            run_program(j.path(".exe"), name, stdout=out / f"{name}.txt")
+            run_program(j.path(".exe"), name, stdout=out / f"{name}.txt", args=args)
         r = subprocess.run([str(compare.path(".exe"))] + files + ["--title", title], cwd=out)
         if r.returncode != 0:
             fail(f"{step}: compare failed (exit {r.returncode})")
@@ -631,6 +635,18 @@ class Bench:
         self.run("bench-chains", "chains", ROOT / "benchmarks" / "chains" / "chains.cpp", f"Kernels. {self.title}", [],
                  asm=self.opts.get("bench-asm") is True)
 
+    def simulation(self) -> None:
+        """Needs -Dsim (unless -Drun=false); not part of bench: it runs what it is told to."""
+        sim = opt_str(self.opts, "sim")
+        sim_runs = opt_str(self.opts, "sim-runs")
+        if not sim and runs(self.opts):
+            fail("bench-simulation needs -Dsim=<name>[,<name>...]; the names are in benchmarks/simulation/README.md")
+        if sim_runs is not None and (not sim_runs.isdigit() or int(sim_runs) < 1):
+            fail(f"-Dsim-runs must be a whole number of at least 1, not {sim_runs}")
+        args = ([sim] if sim else []) + (["--runs", sim_runs] if sim_runs else [])
+        self.run("bench-simulation", "simulation", ROOT / "benchmarks" / "simulation" / "simulation.cpp",
+                 f"Simulations. {self.title}", [], asm=self.opts.get("bench-asm") is True, args=args)
+
 
 def step_bench_simd_paths(msvc: Msvc, opts: Options) -> None:
     Bench(msvc, opts).simd_paths()
@@ -642,6 +658,10 @@ def step_bench_mixed(msvc: Msvc, opts: Options) -> None:
 
 def step_bench_chains(msvc: Msvc, opts: Options) -> None:
     Bench(msvc, opts).chains()
+
+
+def step_bench_simulation(msvc: Msvc, opts: Options) -> None:
+    Bench(msvc, opts).simulation()
 
 
 def step_bench(msvc: Msvc, opts: Options) -> None:
@@ -781,6 +801,7 @@ STEP_FUNCS: dict[str, Callable[[Msvc, Options], None]] = {
     "bench-simd-paths": step_bench_simd_paths,
     "bench-mixed": step_bench_mixed,
     "bench-chains": step_bench_chains,
+    "bench-simulation": step_bench_simulation,
 }
 
 # Every step: name -> (function, description), filled by add_steps().

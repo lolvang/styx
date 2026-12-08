@@ -82,20 +82,34 @@
       "type": "string",
       "values": "native or a CPU name as for -Dcpu",
       "default": "each level's oldest CPU",
-      "help": "bench-simd-paths, bench-mixed and bench-chains: CPU for every SIMD level's build; a CPU this machine can't run is an error"
+      "help": "the bench-* steps: CPU for every SIMD level's build; a CPU this machine can't run is an error"
     },
     {
       "name": "bench-scalar-cpu",
       "type": "string",
       "values": "native or a CPU name as for -Dcpu",
       "default": "the CPU of the level it is compared with",
-      "help": "bench-simd-paths, bench-mixed and bench-chains: CPU for the scalar builds; a CPU this machine can't run is an error"
+      "help": "the bench-* steps: CPU for the scalar builds; a CPU this machine can't run is an error"
     },
     {
       "name": "bench-asm",
       "type": "bool",
       "default": "false",
-      "help": "bench-mixed and bench-chains: also write each program's asm listing, gzipped, with source lines, to build/msvc/<step>/<program>.asm.gz (build.py only; zig build accepts it and writes none; about 6 s more per program)"
+      "help": "bench-mixed, bench-chains and bench-simulation: also write each program's asm listing, gzipped, with source lines, to build/msvc/<step>/<program>.asm.gz (build.py only; zig build accepts it and writes none; about 6 s more per program)"
+    },
+    {
+      "name": "sim",
+      "type": "string",
+      "values": "simulation names, comma-separated, e.g. local-to-world",
+      "default": "none (required by bench-simulation)",
+      "help": "bench-simulation: the simulations to run, by exact name (benchmarks/simulation/README.md lists them)"
+    },
+    {
+      "name": "sim-runs",
+      "type": "string",
+      "values": "a whole number, at least 1",
+      "default": "3",
+      "help": "bench-simulation: timed runs of each simulation, the fastest counting"
     }
   ],
   "steps": [
@@ -145,6 +159,12 @@
       "step": "bench-chains",
       "group": "benchmarks",
       "description": "Benchmark real kernels (graphics, animation, physics, geometry, filtering) per SIMD level against scalar code, with models from each operation alone and fitted per-operation costs",
+      "builds": "as bench-simd-paths"
+    },
+    {
+      "step": "bench-simulation",
+      "group": "benchmarks",
+      "description": "Benchmark the long-running simulations named by -Dsim (required) per SIMD level against scalar code, each reported alone; not part of bench",
       "builds": "as bench-simd-paths"
     }
   ],
@@ -203,6 +223,11 @@
       "levels": ["v3", "avx", "v1"]
     },
     {
+      "step": "quat-rotate-accuracy",
+      "description": "Accuracy of rotate and rotate_fast for unit and drifted quaternions in explorations/quat_rotate",
+      "source": "explorations/quat_rotate/accuracy.cpp"
+    },
+    {
       "step": "mat3-inverse-exact",
       "description": "SIMD mat3 inverse against the scalar formula in explorations/mat3_inverse",
       "source": "explorations/mat3_inverse/exact.cpp",
@@ -219,11 +244,6 @@
       "description": "SIMD mat2f / mat2 a + b, a - b, += and -= against the scalar formulas in explorations/mat2_add",
       "source": "explorations/mat2_add/exact.cpp",
       "levels": ["v3", "avx", "v1"]
-    },
-    {
-      "step": "quat-rotate-accuracy",
-      "description": "Accuracy of rotate and rotate_fast for unit and drifted quaternions in explorations/quat_rotate",
-      "source": "explorations/quat_rotate/accuracy.cpp"
     },
     {
       "step": "mat2-add-l1",

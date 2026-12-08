@@ -129,14 +129,21 @@ static void print_precision( const std::string &precision, const std::vector<Pai
     "\n%s: ns per operation of the scalar code and each level's code, and the level's speedup\n",
     precision.c_str()
   );
-  printf( "%-18s", "operation" );
+  // The first column as wide as the longest operation name, at least 18.
+  const std::vector<std::string> &ops   = cols[0]->simd.times.at( precision ).ops;
+  int                             width = 18;
+  for( size_t o = 0; o < ops.size(); ++o ) {
+    if( int( ops[o].size() ) + 2 > width ) {
+      width = int( ops[o].size() ) + 2;
+    }
+  }
+  printf( "%-*s", width, "operation" );
   for( size_t c = 0; c < cols.size(); ++c ) {
     printf( "%8s%9s%10s%7s", "code", "scalar", cols[c]->simd.level.c_str(), "x" );
   }
   printf( "\n" );
-  const std::vector<std::string> &ops = cols[0]->simd.times.at( precision ).ops;
   for( size_t o = 0; o < ops.size(); ++o ) {
-    printf( "%-18s", ops[o].c_str() );
+    printf( "%-*s", width, ops[o].c_str() );
     for( size_t c = 0; c < cols.size(); ++c ) {
       const Times                                       &simd = cols[c]->simd.times.at( precision );
       std::map<std::string, double>::const_iterator      t    = simd.ns.find( ops[o] );
