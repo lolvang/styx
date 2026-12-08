@@ -136,6 +136,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./vecmath/mat4f_test.h"
 #include "./vecmath/mat_reference_test.h"
 #include "./vecmath/negation_test.h"
+#include "./vecmath/quat_matrix_test.h"
 #include "./vecmath/quat_test.h"
 #include "./vecmath/quatf_test.h"
 #include "./vecmath/vec2_test.h"

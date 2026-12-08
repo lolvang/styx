@@ -31,7 +31,9 @@ All types live in namespace `styx`.
   (both read-only, returning a copy), `m.set( row, col, v )` to change one element,
   element-wise `+` / `-`, multiplication and division by a scalar, the matrix product,
   matrix × column vector and row vector × matrix, `==` / `!=`, `close`, `transpose`,
-  `determinant`, `inverse`, `per_elem_mul`.
+  `determinant`, `inverse`, `per_elem_mul`. Rotation matrices from a unit quaternion:
+  `mat3( q )`, `mat4( q )`, and `mat4( q, t )` for a rotation then a translation (a
+  local-to-world transform).
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
   `sincos_res32` with `.sin` and `.cos`; see [Fast trigonometry](#fast-trigonometry).
 - **Geometry** (`styx::geometric`): `barycentric`, `line_triangle_test`, `maxsupport`.

@@ -25,6 +25,9 @@ namespace styx {
     explicit mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
 
     explicit mat3f( const mat3 &m ); // change of precision
+    // The rotation matrix of q: m * v turns v as rotate( v, q ) does (up to rounding). q must have
+    // length 1; for another length the matrix is the rotation scaled by |q|^2, as rotate's result.
+    explicit mat3f( const quatf &q );
 
     mat3f &operator=( const mat3f &o );
     mat3f &operator+=( const mat3f &o );

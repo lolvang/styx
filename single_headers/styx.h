@@ -904,6 +904,9 @@ namespace styx {
     explicit mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
 
     explicit mat3( const mat3f &m ); // change of precision
+    // The rotation matrix of q: m * v turns v as rotate( v, q ) does (up to rounding). q must have
+    // length 1; for another length the matrix is the rotation scaled by |q|^2, as rotate's result.
+    explicit mat3( const quat &q );
 
     mat3 &operator=( const mat3 &o );
     mat3 &operator+=( const mat3 &o );
@@ -964,6 +967,9 @@ namespace styx {
     explicit mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
 
     explicit mat3f( const mat3 &m ); // change of precision
+    // The rotation matrix of q: m * v turns v as rotate( v, q ) does (up to rounding). q must have
+    // length 1; for another length the matrix is the rotation scaled by |q|^2, as rotate's result.
+    explicit mat3f( const quatf &q );
 
     mat3f &operator=( const mat3f &o );
     mat3f &operator+=( const mat3f &o );
@@ -1025,6 +1031,14 @@ namespace styx {
     );
 
     explicit mat4( const mat4f &m ); // change of precision
+    // The rotation matrix of q in the upper 3x3, the rest of the identity: m * v turns v as rotate(
+    // v, q ) does (up to rounding). q must have length 1; for another length the matrix is the
+    // rotation scaled by |q|^2, as rotate's result.
+    explicit mat4( const quat &q );
+    // Rotation by q, then translation by t: m * vec4( p, 1 ) is rotate( p, q ) + t (up to
+    // rounding), the local-to-world transform of an object at t turned by q. q must have length 1,
+    // as above.
+    mat4( const quat &q, const vec3 &t );
 
     mat4 &operator=( const mat4 &o );
     mat4 &operator+=( const mat4 &o );
@@ -1087,6 +1101,14 @@ namespace styx {
     );
 
     explicit mat4f( const mat4 &m ); // change of precision
+    // The rotation matrix of q in the upper 3x3, the rest of the identity: m * v turns v as rotate(
+    // v, q ) does (up to rounding). q must have length 1; for another length the matrix is the
+    // rotation scaled by |q|^2, as rotate's result.
+    explicit mat4f( const quatf &q );
+    // Rotation by q, then translation by t: m * vec4( p, 1 ) is rotate( p, q ) + t (up to
+    // rounding), the local-to-world transform of an object at t turned by q. q must have length 1,
+    // as above.
+    mat4f( const quatf &q, const vec3f &t );
 
     mat4f &operator=( const mat4f &o );
     mat4f &operator+=( const mat4f &o );
@@ -14556,7 +14578,9 @@ namespace styx {
 //   (.s of vec_union_f is a plain SSE register, cvt_vec_union picks AVX or SSE itself, and copying
 //   a whole vec_union stays SSE-only on MSVC). Lanes the target type does not have are zeroed:
 //   vec2 keeps x and y, vec3 keeps x, y and z, vec4 and quat keep all four.
-// - between the precisions of each matrix size, row by row through the vector conversions.
+// - between the precisions of each matrix size, row by row through the vector conversions;
+// - from quaternions to rotation matrices (mat3, mat4) and to rotation-and-translation matrices
+//   (mat4).
 // The conversions from the double storage (vec_union) live in each path's own files.
 // There are no operators that mix precisions: convert one operand first, e.g. vec2( v2f ).
 
@@ -14622,6 +14646,72 @@ namespace styx {
   : mat4( vec4( m._r[0] ), vec4( m._r[1] ), vec4( m._r[2] ), vec4( m._r[3] ) ) {}
   inline mat4f::mat4f( const mat4 &m )
   : mat4f( vec4f( m._r[0] ), vec4f( m._r[1] ), vec4f( m._r[2] ), vec4f( m._r[3] ) ) {}
+
+  // ---- matrices from quaternions --------------------------------------------------------------
+  namespace helpers {
+    // The matrix types from a rotation's elements, row by row, and a translation (mat4 only).
+    inline mat3 quat_matrix_of(
+      const mat3 *, fp64 a, fp64 b, fp64 c, fp64 d, fp64 e, fp64 f, fp64 g, fp64 h, fp64 k, fp64,
+      fp64, fp64
+    ) {
+      return mat3( a, b, c, d, e, f, g, h, k );
+    }
+    inline mat3f quat_matrix_of(
+      const mat3f *, fp32 a, fp32 b, fp32 c, fp32 d, fp32 e, fp32 f, fp32 g, fp32 h, fp32 k, fp32,
+      fp32, fp32
+    ) {
+      return mat3f( a, b, c, d, e, f, g, h, k );
+    }
+    inline mat4 quat_matrix_of(
+      const mat4 *, fp64 a, fp64 b, fp64 c, fp64 d, fp64 e, fp64 f, fp64 g, fp64 h, fp64 k, fp64 tx,
+      fp64 ty, fp64 tz
+    ) {
+      return mat4( a, b, c, tx, d, e, f, ty, g, h, k, tz, 0, 0, 0, 1 );
+    }
+    inline mat4f quat_matrix_of(
+      const mat4f *, fp32 a, fp32 b, fp32 c, fp32 d, fp32 e, fp32 f, fp32 g, fp32 h, fp32 k,
+      fp32 tx, fp32 ty, fp32 tz
+    ) {
+      return mat4f( a, b, c, tx, d, e, f, ty, g, h, k, tz, 0, 0, 0, 1 );
+    }
+
+    // The rotation matrix of q = ( i, j, k, r ), with translation t in a mat4:
+    //   [ rr + ii - jj - kk   2 ( ij - rk )       2 ( ik + rj )     ]
+    //   [ 2 ( ij + rk )       rr - ii + jj - kk   2 ( jk - ri )     ]
+    //   [ 2 ( ik - rj )       2 ( jk + ri )       rr - ii - jj + kk ]
+    // Every element is quadratic in q, so for |q| != 1 the matrix is the rotation scaled by |q|^2,
+    // as rotate's sandwich product. Each sum of two products is fmadd / fmsub (fused with
+    // VECMATH_HAS_FMA), the doubling is exact. Shared by every level: one formula, the same bits.
+    // The matrix is returned by value, never through an array of elements: MSVC at v3 doesn't
+    // always inline this, and reading such an array back a row at a time (8 or 16 bytes from
+    // separate 4- or 8-byte stores) defeats store forwarding: 12.4 against 5.6 ns per mat4f( q, t )
+    // and its use (benchmarks/simulation, MSVC v3, 2026-12-08).
+    template <class M, class F> inline M quat_matrix( F i, F j, F k, F r, F tx, F ty, F tz ) {
+      F d0 = fmadd( r, r, i * i ), d1 = fmadd( j, j, k * k );
+      F d2 = fmadd( r, r, j * j ), d3 = fmadd( i, i, k * k );
+      F d4 = fmadd( r, r, k * k ), d5 = fmadd( i, i, j * j );
+      F ij = fmsub( i, j, r * k ), ji = fmadd( i, j, r * k );
+      F ik = fmadd( i, k, r * j ), ki = fmsub( i, k, r * j );
+      F jk = fmsub( j, k, r * i ), kj = fmadd( j, k, r * i );
+      return quat_matrix_of(
+        static_cast<const M *>( nullptr ), d0 - d1, ij + ij, ik + ik, ji + ji, d2 - d3, jk + jk,
+        ki + ki, kj + kj, d4 - d5, tx, ty, tz
+      );
+    }
+  } // namespace helpers
+
+  inline mat3::mat3( const quat &q )
+  : mat3( helpers::quat_matrix<mat3, fp64>( q.i, q.j, q.k, q.r, 0, 0, 0 ) ) {}
+  inline mat3f::mat3f( const quatf &q )
+  : mat3f( helpers::quat_matrix<mat3f, fp32>( q.i, q.j, q.k, q.r, 0, 0, 0 ) ) {}
+  inline mat4::mat4( const quat &q )
+  : mat4( helpers::quat_matrix<mat4, fp64>( q.i, q.j, q.k, q.r, 0, 0, 0 ) ) {}
+  inline mat4f::mat4f( const quatf &q )
+  : mat4f( helpers::quat_matrix<mat4f, fp32>( q.i, q.j, q.k, q.r, 0, 0, 0 ) ) {}
+  inline mat4::mat4( const quat &q, const vec3 &t )
+  : mat4( helpers::quat_matrix<mat4, fp64>( q.i, q.j, q.k, q.r, t.x, t.y, t.z ) ) {}
+  inline mat4f::mat4f( const quatf &q, const vec3f &t )
+  : mat4f( helpers::quat_matrix<mat4f, fp32>( q.i, q.j, q.k, q.r, t.x, t.y, t.z ) ) {}
 
 } // namespace styx
 

@@ -24,6 +24,14 @@ namespace styx {
     );
 
     explicit mat4f( const mat4 &m ); // change of precision
+    // The rotation matrix of q in the upper 3x3, the rest of the identity: m * v turns v as rotate(
+    // v, q ) does (up to rounding). q must have length 1; for another length the matrix is the
+    // rotation scaled by |q|^2, as rotate's result.
+    explicit mat4f( const quatf &q );
+    // Rotation by q, then translation by t: m * vec4( p, 1 ) is rotate( p, q ) + t (up to
+    // rounding), the local-to-world transform of an object at t turned by q. q must have length 1,
+    // as above.
+    mat4f( const quatf &q, const vec3f &t );
 
     mat4f &operator=( const mat4f &o );
     mat4f &operator+=( const mat4f &o );
