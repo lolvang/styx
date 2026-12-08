@@ -325,13 +325,18 @@ namespace styx {
   // column, as in the scalar version: the block formula |A||D| + |B||C| - tr( (A#B)(D#C) ) rounds
   // to exactly 0 far more often for nearly singular float matrices. Accuracy measured against the
   // scalar version: explorations/mat4_inverse. With FMA every a b - c d, a b + c d and block
-  // element fuses as in the scalar version.
+  // element fuses as in the scalar version. |M| is formed where x and z already hold x2 x3 and
+  // z2 z3, and the rows before 1 / |M| is ready, which keeps shuffles off the critical path
+  // (explorations/mat4_inverse_path).
   // Lanes below: M's elements are mRC (row R, column C); a 2x2 block X is [ x0 x1 x2 x3 ] =
   // [ x0 x1 ; x2 x3 ].
 #if defined( VECMATH_HAS_AVX512 )
   // At v4 all four blocks sit in one zmm, one per 128-bit lane, so each step below works on four
   // blocks at once: 1.6-1.7x the throughput of the version after #else with the same bits
-  // (explorations/mat4_inverse_zmm). It reads M whole, as the other operations do at v4.
+  // (explorations/mat4_inverse_zmm). It reads M whole, as the other operations do at v4. The
+  // lane-crossing permutes (about 3 cycles) are kept off the critical path where they can be: the
+  // shuffled inputs of D#C and A#B come from m, |M| takes x2 x3 and z2 z3 in the lanes they are
+  // in, and the rows are formed while 1 / |M| is computed (explorations/mat4_inverse_path).
   inline mat4f inverse( const mat4f &M ) {
     __m512 m = avx::m4_load( M ).z; // [ r0 | r1 | r2 | r3 ]
 
@@ -340,14 +345,19 @@ namespace styx {
     // clang-format off
     __m512 abcd = _mm512_permutexvar_ps(
       _mm512_setr_epi32( 0, 1, 4, 5,  2, 3, 6, 7,  8, 9, 12, 13,  10, 11, 14, 15 ), m );
-    __m512 dada = _mm512_permutexvar_ps(
-      _mm512_setr_epi32( 10, 11, 14, 15,  0, 1, 4, 5,  10, 11, 14, 15,  0, 1, 4, 5 ), m );
     __m512 cbcb = _mm512_permutexvar_ps(
       _mm512_setr_epi32( 8, 9, 12, 13,  2, 3, 6, 7,  8, 9, 12, 13,  2, 3, 6, 7 ), m );
     __m512 bdac = _mm512_permutexvar_ps(
       _mm512_setr_epi32( 2, 3, 6, 7,  10, 11, 14, 15,  0, 1, 4, 5,  8, 9, 12, 13 ), m );
     __m512 acbd = _mm512_permutexvar_ps(
       _mm512_setr_epi32( 0, 1, 4, 5,  8, 9, 12, 13,  2, 3, 6, 7,  10, 11, 14, 15 ), m );
+    // [ D | A | D | A ] shuffled by 3 3 0 0 and 1 1 2 2, and cbcb by 2 3 0 1, for D#C and A#B
+    __m512 a3300 = _mm512_permutexvar_ps(
+      _mm512_setr_epi32( 15, 15, 10, 10,  5, 5, 0, 0,  15, 15, 10, 10,  5, 5, 0, 0 ), m );
+    __m512 a1122 = _mm512_permutexvar_ps(
+      _mm512_setr_epi32( 11, 11, 14, 14,  1, 1, 4, 4,  11, 11, 14, 14,  1, 1, 4, 4 ), m );
+    __m512 b2301 = _mm512_permutexvar_ps(
+      _mm512_setr_epi32( 12, 13, 8, 9,  6, 7, 2, 3,  12, 13, 8, 9,  6, 7, 2, 3 ), m );
     // clang-format on
 
     // The blocks' determinants x0 x3 - x1 x2: [ |A| x4 | |B| x4 | |C| x4 | |D| x4 ]
@@ -358,10 +368,7 @@ namespace styx {
     dets         = _mm512_permute_ps( dets, 0x00 );
 
     // [ D#C | A#B | D#C | A#B ], adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ]
-    __m512 a3300 = _mm512_permute_ps( dada, _MM_SHUFFLE( 0, 0, 3, 3 ) );
-    __m512 a1122 = _mm512_permute_ps( dada, _MM_SHUFFLE( 2, 2, 1, 1 ) );
-    __m512 b2301 = _mm512_permute_ps( cbcb, _MM_SHUFFLE( 1, 0, 3, 2 ) );
-    __m512 adj   = _mm512_fmsub_ps( a3300, cbcb, _mm512_mul_ps( a1122, b2301 ) );
+    __m512 adj = _mm512_fmsub_ps( a3300, cbcb, _mm512_mul_ps( a1122, b2301 ) );
 
     // The four products [ B(D#C) | D(A#B)# | A(D#C)# | C(A#B) ]. With b = adj's lane,
     // a * b = [ a0b0+a1b2  a1b3+a0b1  a2b0+a3b2  a3b3+a2b1 ] and
@@ -383,32 +390,30 @@ namespace styx {
     __m512 det_dbca = _mm512_shuffle_f32x4( dets, dets, _MM_SHUFFLE( 0, 2, 1, 3 ) );
     __m512 xyzw     = _mm512_fmsub_ps( det_dbca, acbd, products );
 
-    // |M| = row 0 . column 0 of the adjugate, [ x3 -x2 z3 -z2 ], fused as in the version after
-    // #else, in every lane
+    // |M| = row 0 . column 0 of the adjugate = fmsub( m00, x3, m01 x2 ) + fmsub( m02, z3, m03 z2 ),
+    // fused as in the version after #else: the halves in lanes 3 and 11, with row 0 shuffled
+    // beforehand to [ . . -m01 m00 ] in X's lane and [ . . -m03 m02 ] in Z's
     // clang-format off
-    __m512i col_idx = _mm512_setr_epi32( 3, 2, 11, 10,  3, 2, 11, 10,  3, 2, 11, 10,  3, 2, 11, 10 );
-    __m512  signs   = _mm512_setr_ps(
-      1.f, -1.f, 1.f, -1.f,  1.f, -1.f, 1.f, -1.f,  1.f, -1.f, 1.f, -1.f,  1.f, -1.f, 1.f, -1.f );
+    __m512 r0_xz = _mm512_mul_ps(
+      _mm512_permutexvar_ps( _mm512_setr_epi32( 0, 0, 1, 0,  0, 0, 0, 0,  0, 0, 3, 2,  0, 0, 0, 0 ), m ),
+      _mm512_setr_ps( 1.f, 1.f, -1.f, 1.f,  1.f, 1.f, 1.f, 1.f,  1.f, 1.f, -1.f, 1.f,  1.f, 1.f, 1.f, 1.f ) );
     // clang-format on
-    __m512 col0    = _mm512_mul_ps( _mm512_permutexvar_ps( col_idx, xyzw ), signs );
-    __m512 r0      = _mm512_shuffle_f32x4( m, m, 0x00 );                // [ r0 | r0 | r0 | r0 ]
-    __m512 t       = _mm512_mul_ps( r0, col0 );                         // [ t0 t1 t2 t3 ]
-    __m512 t_pairs = _mm512_permute_ps( t, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ t1 t0 t3 t2 ]
-    __m512 u       = _mm512_fmadd_ps( r0, col0, t_pairs );              // [ t01 .. t23 .. ]
-    __m512 u_even  = _mm512_permute_ps( u, _MM_SHUFFLE( 2, 2, 0, 0 ) ); // [ t01 t01 t23 t23 ]
-    __m512 u_swap  = _mm512_permute_ps( u, _MM_SHUFFLE( 0, 0, 2, 2 ) ); // [ t23 t23 t01 t01 ]
-    __m512 det_m   = _mm512_add_ps( u_even, u_swap );                   // |M| everywhere
+    __m512 t = _mm512_mul_ps( r0_xz, xyzw ); // lanes 2 and 10: -m01 x2, -m03 z2
+    __m512 u = _mm512_fmadd_ps( r0_xz, xyzw, _mm512_permute_ps( t, _MM_SHUFFLE( 2, 3, 0, 1 ) ) );
+    __m512 det_m = _mm512_add_ps(
+      _mm512_permutexvar_ps( _mm512_set1_epi32( 3 ), u ),
+      _mm512_permutexvar_ps( _mm512_set1_epi32( 11 ), u )
+    ); // |M| everywhere
 
-    // The adjugate's signs and 1 / |M|, then the rows
-    // [ x3 x1 y3 y1 | x2 x0 y2 y0 | z3 z1 w3 w1 | z2 z0 w2 w0 ], which swap x0 and x3 and so on
+    // The rows [ x3 x1 y3 y1 | x2 x0 y2 y0 | z3 z1 w3 w1 | z2 z0 w2 w0 ], which swap x0 and x3 and
+    // so on, then each element times its adjugate sign / |M| (X's signs are [ 1 -1 -1 1 ])
     // clang-format off
-    __m512  adj_signs = _mm512_setr_ps(
-      1.f, -1.f, -1.f, 1.f,  1.f, -1.f, -1.f, 1.f,  1.f, -1.f, -1.f, 1.f,  1.f, -1.f, -1.f, 1.f );
     __m512i rows      = _mm512_setr_epi32( 3, 1, 7, 5,  2, 0, 6, 4,  11, 9, 15, 13,  10, 8, 14, 12 );
+    __m512  adj_signs = _mm512_setr_ps(
+      1.f, -1.f, 1.f, -1.f,  -1.f, 1.f, -1.f, 1.f,  1.f, -1.f, 1.f, -1.f,  -1.f, 1.f, -1.f, 1.f );
     // clang-format on
-    xyzw = _mm512_mul_ps( xyzw, _mm512_div_ps( adj_signs, det_m ) );
     avx::mat4f_regs r;
-    r.z = _mm512_permutexvar_ps( rows, xyzw );
+    r.z = _mm512_mul_ps( _mm512_permutexvar_ps( rows, xyzw ), _mm512_div_ps( adj_signs, det_m ) );
     return avx::m4_result( r );
   }
 #else
@@ -443,38 +448,32 @@ namespace styx {
     __m128 z   = helpers::mul_sub_ps( det_c, B, helpers::mat2_mul_adj( A, d_c ) );
     __m128 w   = helpers::mul_sub_ps( det_a, D, helpers::mat2_mul( C, a_b ) );
 
-    // |M| = row 0 . column 0 of the adjugate, which is [ x3 -x2 z3 -z2 ]
-    __m128 x3x2z3z2 = _mm_shuffle_ps( x, z, _MM_SHUFFLE( 2, 3, 2, 3 ) ); // [ x3 x2 z3 z2 ]
-    __m128 signs    = _mm_setr_ps( 1.f, -1.f, 1.f, -1.f );               // [ 1 -1 1 -1 ]
-    __m128 col0     = _mm_mul_ps( x3x2z3z2, signs );                     // [ x3 -x2 z3 -z2 ]
-    __m128 t        = _mm_mul_ps( r0, col0 );                            // [ t0 t1 t2 t3 ]
-    __m128 t_pairs  = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ t1 t0 t3 t2 ]
-#if defined( VECMATH_HAS_FMA )
-    // fmsub( m00, x3, m01 x2 ) + fmsub( m02, z3, m03 z2 ): lanes 0 and 2 fuse t0 and t2
-    __m128 u      = _mm_fmadd_ps( r0, col0, t_pairs );                 // [ t01 .. t23 .. ]
-    __m128 u_even = _mm_shuffle_ps( u, u, _MM_SHUFFLE( 2, 2, 0, 0 ) ); // [ t01 t01 t23 t23 ]
-    __m128 u_swap = _mm_shuffle_ps( u, u, _MM_SHUFFLE( 0, 0, 2, 2 ) ); // [ t23 t23 t01 t01 ]
-    __m128 det_m  = _mm_add_ps( u_even, u_swap );                      // [ |M| |M| |M| |M| ]
-#else
-    t               = _mm_add_ps( t, t_pairs );                          // [ t01 t01 t23 t23 ]
-    __m128 t_halves = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ t23 t23 t01 t01 ]
-    __m128 det_m    = _mm_add_ps( t, t_halves );                         // [ |M| |M| |M| |M| ]
-#endif
+    // |M| = row 0 . column 0 of the adjugate = fmsub( m00, x3, m01 x2 ) + fmsub( m02, z3, m03 z2 )
+    // (without FMA m00 x3 + -m01 x2 and so on), in lane 3, with row 0 shuffled beforehand to
+    // [ . . -m01 m00 ] for x and [ . . -m03 m02 ] for z, then broadcast
+    __m128 signs = _mm_setr_ps( 1.f, 1.f, -1.f, 1.f );
+    __m128 r0_x  = _mm_mul_ps( _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 0, 1, 0, 0 ) ), signs );
+    __m128 r0_z  = _mm_mul_ps( _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 2, 3, 0, 0 ) ), signs );
+    __m128 t_x   = _mm_mul_ps( r0_x, x ); // lane 2: -m01 x2
+    __m128 t_z   = _mm_mul_ps( r0_z, z ); // lane 2: -m03 z2
+    __m128 u_x =
+      helpers::mul_add_ps( r0_x, x, _mm_shuffle_ps( t_x, t_x, _MM_SHUFFLE( 2, 3, 0, 1 ) ) );
+    __m128 u_z =
+      helpers::mul_add_ps( r0_z, z, _mm_shuffle_ps( t_z, t_z, _MM_SHUFFLE( 2, 3, 0, 1 ) ) );
+    __m128 s     = _mm_add_ps( u_x, u_z );
+    __m128 det_m = _mm_shuffle_ps( s, s, 0xFF ); // [ |M| |M| |M| |M| ]
 
-    // The adjugate's signs and 1 / |M|: X becomes [ x0 -x1 -x2 x3 ] / |M| and so on; the
-    // shuffles then swap x0 and x3, completing each block's adjugate, while forming the rows.
-    __m128 adj_signs = _mm_setr_ps( 1.f, -1.f, -1.f, 1.f ); // [ 1 -1 -1 1 ]
-    __m128 rdet      = _mm_div_ps( adj_signs, det_m );      // [ 1 -1 -1 1 ] / |M|
-    x                = _mm_mul_ps( x, rdet );
-    y                = _mm_mul_ps( y, rdet );
-    z                = _mm_mul_ps( z, rdet );
-    w                = _mm_mul_ps( w, rdet );
+    // The rows [ x3 x1 y3 y1 ], [ x2 x0 y2 y0 ], [ z3 z1 w3 w1 ], [ z2 z0 w2 w0 ], which swap x0
+    // and x3 and so on, then each element times its adjugate sign / |M|: X's signs are
+    // [ 1 -1 -1 1 ], so [ 1 -1 1 -1 ] in rows 0 and 2 and [ -1 1 -1 1 ] in rows 1 and 3
+    __m128 rdet_odd = _mm_div_ps( _mm_setr_ps( 1.f, -1.f, 1.f, -1.f ), det_m );
+    __m128 rdet_evn = _mm_shuffle_ps( rdet_odd, rdet_odd, _MM_SHUFFLE( 2, 3, 0, 1 ) );
     // clang-format off
     return avx::m4_result( avx::m4_from_rows(
-      _mm_shuffle_ps( x, y, _MM_SHUFFLE( 1, 3, 1, 3 ) ), // [ x3 x1 y3 y1 ]
-      _mm_shuffle_ps( x, y, _MM_SHUFFLE( 0, 2, 0, 2 ) ), // [ x2 x0 y2 y0 ]
-      _mm_shuffle_ps( z, w, _MM_SHUFFLE( 1, 3, 1, 3 ) ), // [ z3 z1 w3 w1 ]
-      _mm_shuffle_ps( z, w, _MM_SHUFFLE( 0, 2, 0, 2 ) )  // [ z2 z0 w2 w0 ]
+      _mm_mul_ps( _mm_shuffle_ps( x, y, _MM_SHUFFLE( 1, 3, 1, 3 ) ), rdet_odd ), // [ x3 x1 y3 y1 ]
+      _mm_mul_ps( _mm_shuffle_ps( x, y, _MM_SHUFFLE( 0, 2, 0, 2 ) ), rdet_evn ), // [ x2 x0 y2 y0 ]
+      _mm_mul_ps( _mm_shuffle_ps( z, w, _MM_SHUFFLE( 1, 3, 1, 3 ) ), rdet_odd ), // [ z3 z1 w3 w1 ]
+      _mm_mul_ps( _mm_shuffle_ps( z, w, _MM_SHUFFLE( 0, 2, 0, 2 ) ), rdet_evn )  // [ z2 z0 w2 w0 ]
     ) );
     // clang-format on
   }

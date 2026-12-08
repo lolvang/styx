@@ -463,6 +463,8 @@ on MSVC, so warnings fail them.
 | `mat4-align` | mat4 (double) operations at different offsets from a 64-byte boundary in `explorations/mat4_align` | v4, v3, each for its oldest CPU |
 | `mat4-inverse-zmm-exact` | mat4 and mat4f inverse with the 2x2 block products in zmm registers, against the library's bits, in `explorations/mat4_inverse_zmm` | the target CPU (needs v4 or higher, else left out) |
 | `mat4-inverse-zmm-speed` | mat4 and mat4f inverse with the 2x2 block products in zmm registers, timed in `explorations/mat4_inverse_zmm` | the target CPU (needs v4 or higher, else left out) |
+| `mat4-inverse-path-exact` | mat4 (v3) and mat4f inverse with a shorter critical path, against the library's bits, in `explorations/mat4_inverse_path` | v4, v3, avx, v2, v1, for the target CPU |
+| `mat4-inverse-path-speed` | mat4 (v3) and mat4f inverse with a shorter critical path, timed in `explorations/mat4_inverse_path` | v4, v3, avx, v2, for the target CPU |
 | `avx-float-exact` | AVX, FMA and AVX-512 candidates for mat3f, quatf and vec3f against the library's bits, in `explorations/avx_float` | v4, v3, avx, each for its oldest CPU |
 | `avx-float-speed` | AVX, FMA and AVX-512 candidates for mat3f, quatf and vec3f timed against the library, in `explorations/avx_float` | v4, v3, avx, each for its oldest CPU |
 | `wide-aligned-exact` | wider-register matrix code ruled out before the present alignments, against the library's bits, in `explorations/wide_aligned` | v4, v3, avx, each for its oldest CPU |

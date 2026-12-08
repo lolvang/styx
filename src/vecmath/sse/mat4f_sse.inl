@@ -378,28 +378,31 @@ namespace styx {
     __m128 z   = _mm_sub_ps( _mm_mul_ps( det_c, B ), helpers::mat2_mul_adj( A, d_c ) );
     __m128 w   = _mm_sub_ps( _mm_mul_ps( det_a, D ), helpers::mat2_mul( C, a_b ) );
 
-    // |M| = row 0 . column 0 of the adjugate, which is [ x3 -x2 z3 -z2 ]
-    __m128 x3x2z3z2 = _mm_shuffle_ps( x, z, _MM_SHUFFLE( 2, 3, 2, 3 ) ); // [ x3 x2 z3 z2 ]
-    __m128 signs    = _mm_setr_ps( 1.f, -1.f, 1.f, -1.f );               // [ 1 -1 1 -1 ]
-    __m128 t        = _mm_mul_ps( r0, _mm_mul_ps( x3x2z3z2, signs ) );   // [ t0 t1 t2 t3 ]
-    __m128 t_pairs  = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // [ t1 t0 t3 t2 ]
-    t               = _mm_add_ps( t, t_pairs );                          // [ t01 t01 t23 t23 ]
-    __m128 t_halves = _mm_shuffle_ps( t, t, _MM_SHUFFLE( 1, 0, 3, 2 ) ); // [ t23 t23 t01 t01 ]
-    __m128 det_m    = _mm_add_ps( t, t_halves );                         // [ |M| |M| |M| |M| ]
+    // |M| = row 0 . column 0 of the adjugate = ( m00 x3 + -m01 x2 ) + ( m02 z3 + -m03 z2 ), in lane
+    // 3, with row 0 shuffled beforehand to [ . . -m01 m00 ] for x and [ . . -m03 m02 ] for z, then
+    // broadcast
+    __m128 signs = _mm_setr_ps( 1.f, 1.f, -1.f, 1.f );
+    __m128 r0_x  = _mm_mul_ps( _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 0, 1, 0, 0 ) ), signs );
+    __m128 r0_z  = _mm_mul_ps( _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 2, 3, 0, 0 ) ), signs );
+    __m128 t_x   = _mm_mul_ps( r0_x, x ); // lane 2: -m01 x2, lane 3: m00 x3
+    __m128 t_z   = _mm_mul_ps( r0_z, z ); // lane 2: -m03 z2, lane 3: m02 z3
+    __m128 u_x   = _mm_add_ps( t_x, _mm_shuffle_ps( t_x, t_x, _MM_SHUFFLE( 2, 3, 0, 1 ) ) );
+    __m128 u_z   = _mm_add_ps( t_z, _mm_shuffle_ps( t_z, t_z, _MM_SHUFFLE( 2, 3, 0, 1 ) ) );
+    __m128 s     = _mm_add_ps( u_x, u_z );
+    __m128 det_m = _mm_shuffle_ps( s, s, 0xFF ); // [ |M| |M| |M| |M| ]
 
-    // The adjugate's signs and 1 / |M|: X becomes [ x0 -x1 -x2 x3 ] / |M| and so on; the
-    // shuffles then swap x0 and x3, completing each block's adjugate, while forming the rows.
-    __m128 adj_signs = _mm_setr_ps( 1.f, -1.f, -1.f, 1.f ); // [ 1 -1 -1 1 ]
-    __m128 rdet      = _mm_div_ps( adj_signs, det_m );      // [ 1 -1 -1 1 ] / |M|
-    x                = _mm_mul_ps( x, rdet );
-    y                = _mm_mul_ps( y, rdet );
-    z                = _mm_mul_ps( z, rdet );
-    w                = _mm_mul_ps( w, rdet );
-    mat4f r;
-    r._r[0].s = _mm_shuffle_ps( x, y, _MM_SHUFFLE( 1, 3, 1, 3 ) ); // [ x3 x1 y3 y1 ]
-    r._r[1].s = _mm_shuffle_ps( x, y, _MM_SHUFFLE( 0, 2, 0, 2 ) ); // [ x2 x0 y2 y0 ]
-    r._r[2].s = _mm_shuffle_ps( z, w, _MM_SHUFFLE( 1, 3, 1, 3 ) ); // [ z3 z1 w3 w1 ]
-    r._r[3].s = _mm_shuffle_ps( z, w, _MM_SHUFFLE( 0, 2, 0, 2 ) ); // [ z2 z0 w2 w0 ]
+    // The rows [ x3 x1 y3 y1 ], [ x2 x0 y2 y0 ], [ z3 z1 w3 w1 ], [ z2 z0 w2 w0 ], which swap x0
+    // and x3 and so on, then each element times its adjugate sign / |M|: X's signs are
+    // [ 1 -1 -1 1 ], so [ 1 -1 1 -1 ] in rows 0 and 2 and [ -1 1 -1 1 ] in rows 1 and 3. Forming
+    // the rows while 1 / |M| is computed keeps them off the critical path
+    // (explorations/mat4_inverse_path).
+    __m128 rdet_odd = _mm_div_ps( _mm_setr_ps( 1.f, -1.f, 1.f, -1.f ), det_m );
+    __m128 rdet_evn = _mm_shuffle_ps( rdet_odd, rdet_odd, _MM_SHUFFLE( 2, 3, 0, 1 ) );
+    mat4f  r;
+    r._r[0].s = _mm_mul_ps( _mm_shuffle_ps( x, y, _MM_SHUFFLE( 1, 3, 1, 3 ) ), rdet_odd );
+    r._r[1].s = _mm_mul_ps( _mm_shuffle_ps( x, y, _MM_SHUFFLE( 0, 2, 0, 2 ) ), rdet_evn );
+    r._r[2].s = _mm_mul_ps( _mm_shuffle_ps( z, w, _MM_SHUFFLE( 1, 3, 1, 3 ) ), rdet_odd );
+    r._r[3].s = _mm_mul_ps( _mm_shuffle_ps( z, w, _MM_SHUFFLE( 0, 2, 0, 2 ) ), rdet_evn );
     return r;
   }
 
