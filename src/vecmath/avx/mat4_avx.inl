@@ -41,6 +41,13 @@ namespace styx {
     avx::m4_store( *this, avx::m4_from_rows( r0.s, r1.s, r2.s, r3.s ) );
   }
 
+  // Copies are written as every other mat4: the implicit copy constructor copies row by row
+  // (MSVC: 32-byte moves even at v4), and the next whole-matrix load waits on the pieces.
+  inline mat4::mat4( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
+    avx::m4_store( *this, avx::m4_load( o ) );
+  }
+
   inline mat4 &mat4::operator=( const mat4 &o ) {
     VECMATH_CHECK_ALIGN( mat4 );
     avx::m4_store( *this, avx::m4_load( o ) );

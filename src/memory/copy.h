@@ -18,13 +18,13 @@
 //   mem::copy<Size, MaxWidth>( dst, src )          pieces no wider than MaxWidth bytes
 //   mem::copy<Size, MaxWidth, Align>( dst, src )   dst and src aligned to Align bytes
 //
-// The pieces go from the start: as many MaxWidth-byte pieces as fit, then the rest in halving
-// widths (Size 48 at width 32: 32 + 16). MaxWidth and Align are powers of two; MaxWidth is
-// clamped to the level's widest register: 64 bytes at v4, 32 at avx and v3, 16 at v1 and v2, 8
-// at the scalar level, where pieces are plain integer moves. Align only tells clang and gcc
-// what they may assume (__builtin_assume_aligned); the loads and stores are the unaligned
-// intrinsics on every compiler, since the aligned ones stopped MSVC unrolling loops
-// (explorations/avx_float). dst and src must not overlap.
+// The pieces are laid out from the start: as many MaxWidth-byte pieces as fit, then the rest in
+// halving widths (Size 48 at width 32: 32 + 16); they are written last first (see pieces). MaxWidth
+// and Align are powers of two; MaxWidth is clamped to the level's widest register: 64 bytes at v4,
+// 32 at avx and v3, 16 at v1 and v2, 8 at the scalar level, where pieces are plain integer moves.
+// Align only tells clang and gcc what they may assume (__builtin_assume_aligned); the loads and
+// stores are the unaligned intrinsics on every compiler, since the aligned ones stopped MSVC
+// unrolling loops (explorations/avx_float). dst and src must not overlap.
 namespace styx {
   namespace mem {
 #if defined( VECMATH_HAS_AVX512 )
@@ -80,12 +80,21 @@ namespace styx {
         }
       }
 
-      // Size bytes in pieces of W, then the rest with W / 2, W / 4, ...
+      // Size bytes in pieces of W, then the rest with W / 2, W / 4, ..., written from the last
+      // piece to the first. In ascending order MSVC merges two adjacent 64-byte stores of double
+      // data into one 128-byte store and writes that as four 32-byte pieces (a mat4 built in two
+      // zmm: a vextractf64x4 per half, and no whole store); in descending order, or with a compiler
+      // barrier between them, it keeps them whole. clang and gcc write them in order.
       template <std::size_t Size, std::size_t W>
       inline void pieces( unsigned char *d, const unsigned char *s ) {
         if constexpr( Size >= W ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+          pieces<Size - W, W>( d + W, s + W );
+          piece<W>( d, s );
+#else
           piece<W>( d, s );
           pieces<Size - W, W>( d + W, s + W );
+#endif
         } else if constexpr( Size > 0 ) {
           pieces<Size, W / 2>( d, s );
         }

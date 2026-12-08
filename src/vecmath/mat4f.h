@@ -8,6 +8,7 @@ namespace styx {
     vec_union_f _r[4];
 
     mat4f() { VECMATH_CHECK_ALIGN( mat4f ); }
+    mat4f( const mat4f &o ); // the avx code copies it as its other writers store it
     explicit mat4f( fp32 s );
     // clang-format off
       mat4f(

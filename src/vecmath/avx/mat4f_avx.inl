@@ -57,6 +57,13 @@ namespace styx {
     // clang-format on
   }
 
+  // Copies are written as every other mat4f: the implicit copy constructor copies row by row
+  // (MSVC: 32-byte moves even at v4), and the next whole-matrix load waits on the pieces.
+  inline mat4f::mat4f( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
+    avx::m4_store( *this, avx::m4_load( o ) );
+  }
+
   inline mat4f &mat4f::operator=( const mat4f &o ) {
     VECMATH_CHECK_ALIGN( mat4f );
     avx::m4_store( *this, avx::m4_load( o ) );

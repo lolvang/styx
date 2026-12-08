@@ -117,20 +117,29 @@ template <class T> struct Inputs {
   M4 m4[4][NI];
 };
 
+// Results are written with styx::mem::copy rather than memcpy (see benchmarks/chains' put).
 template <class X> inline void store( unsigned char *p, const X &x ) {
-  memcpy( p, &x, sizeof( X ) );
+  styx::mem::copy<sizeof( X )>( p, &x );
 }
 
 // mat3f and mat3 whole, then their padding zeroed in the output: the operations need not write
 // it, and outputs_ok would see whatever was there before (it left out up to a third of MSVC's v4
 // programs). Copying only the rows was no fix: MSVC copied 48 bytes out of a mat3f just written
 // by one zmm store, which waits (a + b at v4: 0.23 -> 1.30 ns).
+// Copied as the level writes it, so the copy's loads each read one store: whole at v4 (one zmm
+// store), rows 0-1 and row 2 below (a 32-byte piece over row 2 and the unwritten padding made
+// MSVC v3 build those bytes on the stack and wait: 2D scene graph 1.9 -> 4.0 ns).
 inline void store( unsigned char *p, const styx::mat3f &x ) {
-  memcpy( p, &x, sizeof( x ) );
+#if defined( VECMATH_HAS_AVX512 )
+  styx::mem::copy<sizeof( x )>( p, &x );
+#else
+  styx::mem::copy<sizeof( x._r ), 32>( p, &x );
+#endif
   memset( p + sizeof( x._r ), 0, sizeof( x._pad ) );
 }
+// mat3 by rows, as every level writes it.
 inline void store( unsigned char *p, const styx::mat3 &x ) {
-  memcpy( p, &x, sizeof( x ) );
+  styx::mem::copy<sizeof( x._r ), 32>( p, &x );
   memset( p + sizeof( x._r ), 0, sizeof( x._pad ) );
 }
 

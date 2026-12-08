@@ -180,13 +180,13 @@ namespace styx {
 //   mem::copy<Size, MaxWidth>( dst, src )          pieces no wider than MaxWidth bytes
 //   mem::copy<Size, MaxWidth, Align>( dst, src )   dst and src aligned to Align bytes
 //
-// The pieces go from the start: as many MaxWidth-byte pieces as fit, then the rest in halving
-// widths (Size 48 at width 32: 32 + 16). MaxWidth and Align are powers of two; MaxWidth is
-// clamped to the level's widest register: 64 bytes at v4, 32 at avx and v3, 16 at v1 and v2, 8
-// at the scalar level, where pieces are plain integer moves. Align only tells clang and gcc
-// what they may assume (__builtin_assume_aligned); the loads and stores are the unaligned
-// intrinsics on every compiler, since the aligned ones stopped MSVC unrolling loops
-// (explorations/avx_float). dst and src must not overlap.
+// The pieces are laid out from the start: as many MaxWidth-byte pieces as fit, then the rest in
+// halving widths (Size 48 at width 32: 32 + 16); they are written last first (see pieces). MaxWidth
+// and Align are powers of two; MaxWidth is clamped to the level's widest register: 64 bytes at v4,
+// 32 at avx and v3, 16 at v1 and v2, 8 at the scalar level, where pieces are plain integer moves.
+// Align only tells clang and gcc what they may assume (__builtin_assume_aligned); the loads and
+// stores are the unaligned intrinsics on every compiler, since the aligned ones stopped MSVC
+// unrolling loops (explorations/avx_float). dst and src must not overlap.
 namespace styx {
   namespace mem {
 #if defined( VECMATH_HAS_AVX512 )
@@ -242,12 +242,21 @@ namespace styx {
         }
       }
 
-      // Size bytes in pieces of W, then the rest with W / 2, W / 4, ...
+      // Size bytes in pieces of W, then the rest with W / 2, W / 4, ..., written from the last
+      // piece to the first. In ascending order MSVC merges two adjacent 64-byte stores of double
+      // data into one 128-byte store and writes that as four 32-byte pieces (a mat4 built in two
+      // zmm: a vextractf64x4 per half, and no whole store); in descending order, or with a compiler
+      // barrier between them, it keeps them whole. clang and gcc write them in order.
       template <std::size_t Size, std::size_t W>
       inline void pieces( unsigned char *d, const unsigned char *s ) {
         if constexpr( Size >= W ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+          pieces<Size - W, W>( d + W, s + W );
+          piece<W>( d, s );
+#else
           piece<W>( d, s );
           pieces<Size - W, W>( d + W, s + W );
+#endif
         } else if constexpr( Size > 0 ) {
           pieces<Size, W / 2>( d, s );
         }
@@ -1125,6 +1134,7 @@ namespace styx {
     vec_union _r[4];
 
     mat4() { VECMATH_CHECK_ALIGN( mat4 ); }
+    mat4( const mat4 &o ); // the avx code copies it as its other writers store it
     explicit mat4( fp64 s );
     // clang-format off
     mat4(
@@ -1195,6 +1205,7 @@ namespace styx {
     vec_union_f _r[4];
 
     mat4f() { VECMATH_CHECK_ALIGN( mat4f ); }
+    mat4f( const mat4f &o ); // the avx code copies it as its other writers store it
     explicit mat4f( fp32 s );
     // clang-format off
       mat4f(
@@ -2984,6 +2995,13 @@ namespace styx {
       _mm256_cvtpd_ps( r3.s )
     ) );
     // clang-format on
+  }
+
+  // Copies are written as every other mat4f: the implicit copy constructor copies row by row
+  // (MSVC: 32-byte moves even at v4), and the next whole-matrix load waits on the pieces.
+  inline mat4f::mat4f( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
+    avx::m4_store( *this, avx::m4_load( o ) );
   }
 
   inline mat4f &mat4f::operator=( const mat4f &o ) {
@@ -4974,6 +4992,14 @@ namespace styx {
     _r[3].s = helpers::cvt_m128( r3 );
   }
 
+  inline mat4f::mat4f( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
+    _r[0] = o._r[0];
+    _r[1] = o._r[1];
+    _r[2] = o._r[2];
+    _r[3] = o._r[3];
+  }
+
   inline mat4f &mat4f::operator=( const mat4f &o ) {
     VECMATH_CHECK_ALIGN( mat4f );
     _r[0] = o._r[0];
@@ -6763,6 +6789,14 @@ namespace styx {
       _r[3].x = (fp32)r3.a[0]; _r[3].y = (fp32)r3.a[1]; _r[3].z = (fp32)r3.a[2]; _r[3].w = (fp32)r3.a[3];
     }
   // clang-format on
+
+  inline mat4f::mat4f( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
+    _r[0] = o._r[0];
+    _r[1] = o._r[1];
+    _r[2] = o._r[2];
+    _r[3] = o._r[3];
+  }
 
   inline mat4f &mat4f::operator=( const mat4f &o ) {
     VECMATH_CHECK_ALIGN( mat4f );
@@ -9393,6 +9427,13 @@ namespace styx {
     avx::m4_store( *this, avx::m4_from_rows( r0.s, r1.s, r2.s, r3.s ) );
   }
 
+  // Copies are written as every other mat4: the implicit copy constructor copies row by row
+  // (MSVC: 32-byte moves even at v4), and the next whole-matrix load waits on the pieces.
+  inline mat4::mat4( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
+    avx::m4_store( *this, avx::m4_load( o ) );
+  }
+
   inline mat4 &mat4::operator=( const mat4 &o ) {
     VECMATH_CHECK_ALIGN( mat4 );
     avx::m4_store( *this, avx::m4_load( o ) );
@@ -11452,6 +11493,14 @@ namespace styx {
     _r[3] = r3;
   }
 
+  inline mat4::mat4( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
+    _r[0] = o._r[0];
+    _r[1] = o._r[1];
+    _r[2] = o._r[2];
+    _r[3] = o._r[3];
+  }
+
   inline mat4 &mat4::operator=( const mat4 &o ) {
     VECMATH_CHECK_ALIGN( mat4 );
     _r[0] = o._r[0];
@@ -13305,6 +13354,14 @@ namespace styx {
     _r[3] = r3;
   }
   // clang-format on
+
+  inline mat4::mat4( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
+    _r[0] = o._r[0];
+    _r[1] = o._r[1];
+    _r[2] = o._r[2];
+    _r[3] = o._r[3];
+  }
 
   inline mat4 &mat4::operator=( const mat4 &o ) {
     VECMATH_CHECK_ALIGN( mat4 );
