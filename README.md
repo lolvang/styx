@@ -6,9 +6,9 @@ whole library is also available as one amalgamated header, `single_headers/styx.
 
 styx runs on x86-64 CPUs only: its vector types keep their values in SSE and AVX registers
 (`<immintrin.h>`), even in the scalar build. It is built and tested on Windows with MSVC and with
-clang (the clang that ships with zig), and on Linux with the same clang. The few OS calls it makes
-(memory pages and the clock) have a Windows and a POSIX version. gcc has its own branches in the
-code but is not tested.
+clang (the clang that ships with zig), and on Linux with the same clang and with gcc. The few OS
+calls it makes (memory pages and the clock) have a Windows and a POSIX version. With gcc, compile
+with `-ffp-contract=off` (see Speed or exact results).
 
 ## What's in it
 
@@ -147,7 +147,10 @@ levels without it (`V1`, `V2`, `AVX`, and `VECMATH_SCALAR` otherwise) another. E
 same on clang and MSVC, whatever the target CPU (a `V1` build with a target CPU that has FMA gives
 the `V1` bits): styx fuses exactly where its formulas say so (`dot`, `cross`, the matrix products,
 determinants and inverses, `sin_cos`' polynomials, ...) and turns clang's own fusion off inside
-the library. Your code after the header is compiled as before.
+the library. Your code after the header is compiled as before. gcc can't be told that inside the
+library alone (its optimize pragma stops the library's functions from inlining into your code),
+and when optimising it fuses across statements, so with gcc compile with `-ffp-contract=off` for
+these bits; without it the results are still correct but differ in the last bits.
 [explorations/fma](explorations/fma/README.md) lists every fused form, its accuracy and speed.
 
 Two defines trade some of the reproducibility for speed. Each is on when defined empty or
@@ -296,7 +299,11 @@ so keep arenas alive across frames. The program and the full results are in
 Two builds with the same steps and options: `zig build` compiles with clang (zig's own), and
 `build.py` with MSVC. Both run on x86-64 Windows. The zig build also runs on x86-64 Linux; on a
 Windows machine with Docker, `python tools/linux/linux.py <step> [options]` runs it in a Debian
-container (see the script for its options).
+container (see the script for its options). `python tools/linux/gcc.py [g++ flags]` builds and
+runs the tests with gcc at every level the same way (debug by default, `-O2` for optimised);
+gcc is tested on Linux only. The Linux builds are tested for correct results, not for speed: every
+benchmark in this repo was run on Windows. clang on Linux is the same compiler as the zig build on
+Windows, so its timings should carry over roughly; gcc's speed has not been measured.
 
 Both builds compile for the machine they run on unless told otherwise: the target CPU defaults to
 this machine's CPU (`-Dcpu`), and the CPU level of the tests to the highest that target CPU has
@@ -557,7 +564,7 @@ benchmarks/           speed measurements, one folder per benchmark
 explorations/         research code behind design decisions, one folder per topic
 tools/
   single_header.py    regenerates single_headers/styx.h (both builds run it)
-  linux/              Docker image and script that run the zig build on Linux
+  linux/              Docker images and scripts that run the zig build and the gcc tests on Linux
 build.zig             the zig (clang) build
 build.py              the MSVC build, with build.zig's steps and options
 build_msvc.bat        runs build.py

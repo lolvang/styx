@@ -131,7 +131,12 @@ namespace styx {
 
     // Every type is built from a register only explicitly, so a register can't reach another
     // type's explicit constructors through one (mat3( q ) through a quat, vec4( v3, w ) through a
-    // vec3).
+    // vec3). gcc warns that a register type as a template argument drops its attributes
+    // (-Wignored-attributes), which doesn't matter to these checks.
+#if defined( __GNUC__ ) && !defined( __clang__ )
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wignored-attributes"
+#endif
     static_assert(
       !std::is_convertible<const __m128 &, quatf>::value &&
         !std::is_convertible<const __m128 &, quat>::value &&
@@ -166,6 +171,9 @@ namespace styx {
         !std::is_constructible<mat4, const __m256d &>::value,
       "the double types from __m256d must be explicit"
     );
+#endif
+#if defined( __GNUC__ ) && !defined( __clang__ )
+#pragma GCC diagnostic pop
 #endif
 
     TEST_CASE( "matrix_precision_conversion" ) {

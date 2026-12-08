@@ -186,7 +186,14 @@ bool check_compat() {
 }
 
 
-int __cdecl main( int argc, char* argv[] ) {
+// MSVC builds use another default calling convention, and main must be __cdecl; gcc has no
+// __cdecl on x86-64.
+#if defined( _MSC_VER )
+#define TEST_MAIN_CC __cdecl
+#else
+#define TEST_MAIN_CC
+#endif
+int TEST_MAIN_CC main( int argc, char* argv[] ) {
 #if defined( VECMATH_FAST_TRIG_ON )
   const char* trig = "fast";
 #else

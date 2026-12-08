@@ -1,0 +1,15 @@
+# The gcc test build on Linux: Debian with g++ (14 on trixie). tools/linux/gcc.py builds this image
+# and runs tools/linux/gcc-tests.sh in it; see its docstring.
+FROM debian:trixie-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends g++ rsync \
+ && rm -rf /var/lib/apt/lists/*
+
+# sed strips CRs in case the scripts were checked out with CRLF line endings.
+COPY entrypoint.sh /usr/local/bin/styx-entrypoint
+COPY gcc-tests.sh /usr/local/bin/styx-gcc-tests
+RUN sed -i 's/\r$//' /usr/local/bin/styx-entrypoint /usr/local/bin/styx-gcc-tests \
+ && chmod +x /usr/local/bin/styx-entrypoint /usr/local/bin/styx-gcc-tests
+WORKDIR /work
+ENTRYPOINT ["styx-entrypoint"]
