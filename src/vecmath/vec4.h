@@ -9,11 +9,11 @@ namespace styx {
     vec4( fp64 x, fp64 y, fp64 z, fp64 w );
     vec4( const vec3 &v, fp64 w ); // ( v.x, v.y, v.z, w )
     explicit vec4( fp64 v );
-    vec4( const __m128 &d );
+    explicit vec4( const __m128 &d );
     explicit vec4( const vec_union &d );
     explicit vec4( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
-    vec4( const __m256d &d );
+    explicit vec4( const __m256d &d );
 #endif
 
     vec4 &operator=( const vec4 &o );

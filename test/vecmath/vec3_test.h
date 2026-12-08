@@ -129,6 +129,45 @@ namespace styx {
       "mat4 <-> mat4f must be explicit-only"
     );
 
+    // Every type is built from a register only explicitly, so a register can't reach another
+    // type's explicit constructors through one (mat3( q ) through a quat, vec4( v3, w ) through a
+    // vec3).
+    static_assert(
+      !std::is_convertible<const __m128 &, quatf>::value &&
+        !std::is_convertible<const __m128 &, quat>::value &&
+        !std::is_convertible<const __m128 &, vec2f>::value &&
+        !std::is_convertible<const __m128 &, vec3f>::value &&
+        !std::is_convertible<const __m128 &, vec4f>::value &&
+        !std::is_convertible<const __m128 &, vec2>::value &&
+        !std::is_convertible<const __m128 &, vec3>::value &&
+        !std::is_convertible<const __m128 &, vec4>::value,
+      "the vectors and quaternions from __m128 must be explicit"
+    );
+    // The generators take their seed only explicitly.
+    static_assert(
+      !std::is_convertible<uint32, xor_shift::Rng32>::value &&
+        !std::is_convertible<uint64, xor_shift::Rng64>::value,
+      "Rng32 and Rng64 from a seed must be explicit"
+    );
+    static_assert(
+      !std::is_constructible<mat3f, const __m128 &>::value &&
+        !std::is_constructible<mat4f, const __m128 &>::value &&
+        !std::is_constructible<mat3, const __m128 &>::value &&
+        !std::is_constructible<mat4, const __m128 &>::value,
+      "no matrix from one register"
+    );
+#if defined( VECMATH_HAS_AVX )
+    static_assert(
+      !std::is_convertible<const __m256d &, quat>::value &&
+        !std::is_convertible<const __m256d &, vec2>::value &&
+        !std::is_convertible<const __m256d &, vec3>::value &&
+        !std::is_convertible<const __m256d &, vec4>::value &&
+        !std::is_constructible<mat3, const __m256d &>::value &&
+        !std::is_constructible<mat4, const __m256d &>::value,
+      "the double types from __m256d must be explicit"
+    );
+#endif
+
     TEST_CASE( "matrix_precision_conversion" ) {
       // values exact in float, so both directions compare exactly
       // clang-format off

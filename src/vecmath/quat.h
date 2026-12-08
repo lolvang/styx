@@ -9,11 +9,11 @@ namespace styx {
     quat( fp64 x, fp64 y, fp64 z, fp64 w );
     quat( const vec3 &v, fp64 s );
     explicit quat( fp64 s );
-    quat( const __m128 &d );
+    explicit quat( const __m128 &d );
     explicit quat( const vec_union &d );
     explicit quat( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
-    quat( const __m256d &d );
+    explicit quat( const __m256d &d );
 #endif
 
     quat &operator=( const quat &o );

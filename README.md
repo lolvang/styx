@@ -51,7 +51,9 @@ All types live in namespace `styx`.
 Every vector and quaternion type can be built from any other, of any length and either precision,
 but only explicitly. Lanes the target type doesn't have are zeroed. Each matrix converts to the
 other precision of the same size the same way (`mat4f( m )`, `mat2( m2f )`). No operator mixes
-precisions: convert one operand first.
+precisions: convert one operand first. Building a type from a SIMD register (`__m128`,
+`__m256d`) is explicit too, and the library has no implicit constructors; the arenas' conversion
+to `arena_ref` is the one implicit conversion.
 
 ```cpp
 vec3 v3( 1, 2, 3 );

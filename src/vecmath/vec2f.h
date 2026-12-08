@@ -6,7 +6,7 @@ namespace styx {
     vec2f() { VECMATH_CHECK_ALIGN( vec2f ); }
     vec2f( fp32 x, fp32 y );
     explicit vec2f( fp32 s );
-    vec2f( const __m128 &d );
+    explicit vec2f( const __m128 &d );
     explicit vec2f( const vec_union &d );
     explicit vec2f( const vec_union_f &d );
 

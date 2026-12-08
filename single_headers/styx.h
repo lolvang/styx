@@ -1156,11 +1156,11 @@ namespace styx {
     quat( fp64 x, fp64 y, fp64 z, fp64 w );
     quat( const vec3 &v, fp64 s );
     explicit quat( fp64 s );
-    quat( const __m128 &d );
+    explicit quat( const __m128 &d );
     explicit quat( const vec_union &d );
     explicit quat( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
-    quat( const __m256d &d );
+    explicit quat( const __m256d &d );
 #endif
 
     quat &operator=( const quat &o );
@@ -1238,7 +1238,7 @@ namespace styx {
     quatf( fp32 x, fp32 y, fp32 z, fp32 w );
     quatf( const vec3f &v, fp32 s );
     explicit quatf( fp32 s );
-    quatf( const __m128 &d );
+    explicit quatf( const __m128 &d );
     explicit quatf( const vec_union &d );
     explicit quatf( const vec_union_f &d );
 
@@ -1311,11 +1311,11 @@ namespace styx {
     vec2() { VECMATH_CHECK_ALIGN( vec2 ); }
     vec2( fp64 x, fp64 y );
     explicit vec2( fp64 s );
-    vec2( const __m128 &d );
+    explicit vec2( const __m128 &d );
     explicit vec2( const vec_union &d );
     explicit vec2( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
-    vec2( const __m256d &d );
+    explicit vec2( const __m256d &d );
 #endif
 
     vec2 &operator=( const vec2 &o );
@@ -1380,7 +1380,7 @@ namespace styx {
     vec2f() { VECMATH_CHECK_ALIGN( vec2f ); }
     vec2f( fp32 x, fp32 y );
     explicit vec2f( fp32 s );
-    vec2f( const __m128 &d );
+    explicit vec2f( const __m128 &d );
     explicit vec2f( const vec_union &d );
     explicit vec2f( const vec_union_f &d );
 
@@ -1443,11 +1443,11 @@ namespace styx {
     vec3() { VECMATH_CHECK_ALIGN( vec3 ); }
     vec3( fp64 x, fp64 y, fp64 z );
     explicit vec3( fp64 v );
-    vec3( const __m128 &d );
+    explicit vec3( const __m128 &d );
     explicit vec3( const vec_union &d );
     explicit vec3( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
-    vec3( const __m256d &d );
+    explicit vec3( const __m256d &d );
 #endif
 
     vec3 &operator=( const vec3 &o );
@@ -1511,7 +1511,7 @@ namespace styx {
     vec3f() { VECMATH_CHECK_ALIGN( vec3f ); }
     vec3f( fp32 x, fp32 y, fp32 z );
     explicit vec3f( fp32 s );
-    vec3f( const __m128 &d );
+    explicit vec3f( const __m128 &d );
     explicit vec3f( const vec_union &d );
     explicit vec3f( const vec_union_f &d );
 
@@ -1576,11 +1576,11 @@ namespace styx {
     vec4( fp64 x, fp64 y, fp64 z, fp64 w );
     vec4( const vec3 &v, fp64 w ); // ( v.x, v.y, v.z, w )
     explicit vec4( fp64 v );
-    vec4( const __m128 &d );
+    explicit vec4( const __m128 &d );
     explicit vec4( const vec_union &d );
     explicit vec4( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
-    vec4( const __m256d &d );
+    explicit vec4( const __m256d &d );
 #endif
 
     vec4 &operator=( const vec4 &o );
@@ -1646,7 +1646,7 @@ namespace styx {
     vec4f( fp32 x, fp32 y, fp32 z, fp32 w );
     vec4f( const vec3f &v, fp32 w ); // ( v.x, v.y, v.z, w )
     explicit vec4f( fp32 s );
-    vec4f( const __m128 &d );
+    explicit vec4f( const __m128 &d );
     explicit vec4f( const vec_union &d );
     explicit vec4f( const vec_union_f &d );
 
@@ -14916,7 +14916,7 @@ namespace styx {
 
       uint32 state;
 
-      Rng32( uint32 seed );
+      explicit Rng32( uint32 seed );
       void reseed( uint32 seed );
       fp32 frand();
       fp64 drand();
@@ -14930,7 +14930,7 @@ namespace styx {
 
       uint64 state;
 
-      Rng64( uint64 seed );
+      explicit Rng64( uint64 seed );
       void reseed( uint64 seed );
       fp32 frand();
       fp64 drand();

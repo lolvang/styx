@@ -9,7 +9,7 @@ namespace styx {
     quatf( fp32 x, fp32 y, fp32 z, fp32 w );
     quatf( const vec3f &v, fp32 s );
     explicit quatf( fp32 s );
-    quatf( const __m128 &d );
+    explicit quatf( const __m128 &d );
     explicit quatf( const vec_union &d );
     explicit quatf( const vec_union_f &d );
 

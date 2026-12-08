@@ -9,7 +9,7 @@ namespace styx {
 
       uint32 state;
 
-      Rng32( uint32 seed );
+      explicit Rng32( uint32 seed );
       void reseed( uint32 seed );
       fp32 frand();
       fp64 drand();
@@ -23,7 +23,7 @@ namespace styx {
 
       uint64 state;
 
-      Rng64( uint64 seed );
+      explicit Rng64( uint64 seed );
       void reseed( uint64 seed );
       fp32 frand();
       fp64 drand();

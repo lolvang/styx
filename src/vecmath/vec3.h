@@ -6,11 +6,11 @@ namespace styx {
     vec3() { VECMATH_CHECK_ALIGN( vec3 ); }
     vec3( fp64 x, fp64 y, fp64 z );
     explicit vec3( fp64 v );
-    vec3( const __m128 &d );
+    explicit vec3( const __m128 &d );
     explicit vec3( const vec_union &d );
     explicit vec3( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
-    vec3( const __m256d &d );
+    explicit vec3( const __m256d &d );
 #endif
 
     vec3 &operator=( const vec3 &o );

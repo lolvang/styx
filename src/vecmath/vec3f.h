@@ -6,7 +6,7 @@ namespace styx {
     vec3f() { VECMATH_CHECK_ALIGN( vec3f ); }
     vec3f( fp32 x, fp32 y, fp32 z );
     explicit vec3f( fp32 s );
-    vec3f( const __m128 &d );
+    explicit vec3f( const __m128 &d );
     explicit vec3f( const vec_union &d );
     explicit vec3f( const vec_union_f &d );
 
