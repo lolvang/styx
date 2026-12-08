@@ -526,8 +526,9 @@ python tools/single_header.py --check
 src/
   styx.h              entry point: includes vecmath, os, util, memory and geometric, in that order
   vecmath/            vector, quaternion and matrix types (namespace styx)
-    vecmath.h         shared definitions, the CPU level selection, the speed options, and the
-                      includes that pick each type's code for the level
+    vecmath.h         shared definitions, the speed options, and the includes that pick each
+                      type's code for the level
+    level.h           the CPU level selection and the VECMATH_HAS_... instruction sets
     vec2.h ... mat4f.h  the types' declarations, one header per type
     scalar/           the implementation with no SIMD and no instruction set beyond x86-64's
                       base; used only with VECMATH_SCALAR. One file per type and precision
@@ -550,8 +551,9 @@ src/
                       between the matrix precisions)
     sincos.inl        sin_cos, shared by every level
   geometric/          geometric functions, namespace styx::geometric
-  memory/             the arenas and memory_tracker, namespace styx::mem (arena.h,
-                      typed_arena.h, memory_tracker.h; memory.h includes them all)
+  memory/             the arenas, memory_tracker and copy, namespace styx::mem (arena.h,
+                      typed_arena.h, memory_tracker.h, copy.h; memory.h includes them all;
+                      vecmath.h includes copy.h too, for the types' own copies)
     helpers/          the arenas' shared internals, namespace styx::mem::helpers
   os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
                       (memory.h, clock.h; os.h includes both)

@@ -6,7 +6,7 @@ it isn't. It covers vectors, quaternions and matrices, in
 both precisions. Arithmetic, `dot`, `cross`, `len`, `norm` and `clamp` are timed, plus for matrices
 `a*b`, `m*v`, `v*m`, `transpose`, `determinant` and `inverse`.
 
-One build covers one CPU level (see `src/vecmath/vecmath.h`), and each type runs the code its
+One build covers one CPU level (see `src/vecmath/level.h`), and each type runs the code its
 files have for that level: the float vectors, quaternions and mat3f the sse files, mat2f and mat4f
 the avx files from `avx` up, and the double types the sse files at `v1` and `v2` and the avx files
 from `avx` up. `code_path.h` names that code per operation. By default every SIMD level (`v1`, `v2`, `avx`, `v3`, `v4`) is built for the oldest CPU it

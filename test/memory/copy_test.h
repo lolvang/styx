@@ -1,0 +1,79 @@
+#pragma once
+#include <cstddef>
+#include <utility>
+
+namespace styx {
+  namespace copy_test {
+    // Bytes around the destination that the copy must leave alone.
+    constexpr std::size_t guard = 64;
+
+    // mem::copy<Size, Width, Align> copies exactly Size bytes from src to dst at the given offset
+    // from a 64-byte boundary, and writes nothing before or after them.
+    template <std::size_t Size, std::size_t Width, std::size_t Align>
+    bool copies_exactly( std::size_t offset ) {
+      alignas( 64 ) unsigned char src[Size + 128];
+      alignas( 64 ) unsigned char dst[Size + 128 + 2 * guard];
+      for( std::size_t i = 0; i < sizeof( src ); ++i ) {
+        src[i] = static_cast<unsigned char>( i * 37 + Size + 1 );
+      }
+      for( std::size_t i = 0; i < sizeof( dst ); ++i ) {
+        dst[i] = 0xA5;
+      }
+      unsigned char *d = dst + guard + offset;
+      mem::copy<Size, Width, Align>( d, src + offset );
+      for( std::size_t i = 0; i < sizeof( dst ); ++i ) {
+        bool          inside = &dst[i] >= d && &dst[i] < d + Size;
+        unsigned char want   = inside ? src[offset + ( &dst[i] - d )] : 0xA5;
+        if( dst[i] != want ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // Sizes 0 to 72 and the edges of 96, 128 and 192 (every piece count and tail up to 64-byte
+    // pieces, and several whole pieces): all sizes up to 200 would be too many sections for MSVC.
+    // clang-format off
+    using sizes = std::index_sequence<
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+      27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+      51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 95, 96,
+      97, 127, 128, 129, 191, 192, 200>;
+    // clang-format on
+
+    // Every size in Sizes at width Width, unaligned (offsets 0 to 63) and aligned to 64.
+    template <std::size_t Width, std::size_t... Sizes>
+    int failures( std::index_sequence<Sizes...> ) {
+      int n = 0;
+      for( std::size_t offset = 0; offset < 64; ++offset ) {
+        n += ( ( copies_exactly<Sizes, Width, 1>( offset ) ? 0 : 1 ) + ... + 0 );
+      }
+      n += ( ( copies_exactly<Sizes, Width, 64>( 0 ) ? 0 : 1 ) + ... + 0 );
+      return n;
+    }
+
+    TEST_CASE( "mem_copy_every_size_and_width" ) {
+      CHECK( failures<1>( sizes() ) == 0 );
+      CHECK( failures<2>( sizes() ) == 0 );
+      CHECK( failures<4>( sizes() ) == 0 );
+      CHECK( failures<8>( sizes() ) == 0 );
+      CHECK( failures<16>( sizes() ) == 0 );
+      CHECK( failures<32>( sizes() ) == 0 );
+      CHECK( failures<64>( sizes() ) == 0 );
+      CHECK( failures<128>( sizes() ) == 0 ); // wider than any level: clamped
+      CHECK( failures<mem::copy_max_width>( sizes() ) == 0 );
+    }
+
+    TEST_CASE( "mem_copy_max_width_per_level" ) {
+#if defined( VECMATH_HAS_AVX512 )
+      CHECK( mem::copy_max_width == 64 );
+#elif defined( VECMATH_HAS_AVX )
+      CHECK( mem::copy_max_width == 32 );
+#elif defined( VECMATH_HAS_SSE2 )
+      CHECK( mem::copy_max_width == 16 );
+#else
+      CHECK( mem::copy_max_width == 8 );
+#endif
+    }
+  } // namespace copy_test
+} // namespace styx

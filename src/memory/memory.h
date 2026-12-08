@@ -6,4 +6,5 @@
 #include "../os/os.h"
 
 #include "arena.h"
+#include "copy.h"
 #include "typed_arena.h"
