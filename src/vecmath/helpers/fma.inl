@@ -11,24 +11,31 @@ namespace styx {
     // FMA the product is its own statement, so clang doesn't fuse it either when the CPU has FMA
     // but the level doesn't (e.g. v2 built for a v3 CPU).
 #if defined( VECMATH_HAS_FMA )
-    inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) {
-      return _mm_cvtss_f32( _mm_fmadd_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
-    }
-    inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) {
-      return _mm_cvtss_f32( _mm_fmsub_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
-    }
-    inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) {
-      return _mm_cvtss_f32( _mm_fnmadd_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
-    }
-    inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) {
-      return _mm_cvtsd_f64( _mm_fmadd_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
-    }
-    inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) {
-      return _mm_cvtsd_f64( _mm_fmsub_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
-    }
-    inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) {
-      return _mm_cvtsd_f64( _mm_fnmadd_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
-    }
+    // The compiler's own fused multiply-add, one instruction with FMA enabled: __builtin_fma in
+    // clang and gcc (clang-cl too), the CRT's fma in MSVC, which MSVC compiles inline with
+    // /arch:AVX2 and up (it calls the CRT only with /fp:strict). Not _mm_fmadd_sd and friends:
+    // those need SSE registers, which the scalar build doesn't have, and MSVC keeps the move that
+    // clears the upper lanes after each one (one more cycle per step of a Horner chain: MSVC's
+    // scalar sin_cos took 5.4 ns per call, against 3.8 with this). Any other compiler stops here,
+    // so the build says what to add instead of quietly losing the fused rounding. The negations
+    // are exact, and the compilers fold them into vfmsub and vfnmadd.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define VECMATH_FMA64( a, b, c ) __builtin_fma( a, b, c )
+#define VECMATH_FMA32( a, b, c ) __builtin_fmaf( a, b, c )
+#elif defined( _MSC_VER )
+#define VECMATH_FMA64( a, b, c ) ::fma( a, b, c )
+#define VECMATH_FMA32( a, b, c ) ::fmaf( a, b, c )
+#else
+#error "vecmath: no fused multiply-add for this compiler; add its builtin in helpers/fma.inl"
+#endif
+    inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) { return VECMATH_FMA32( a, b, c ); }
+    inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) { return VECMATH_FMA32( a, b, -c ); }
+    inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) { return VECMATH_FMA32( -a, b, c ); }
+    inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) { return VECMATH_FMA64( a, b, c ); }
+    inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) { return VECMATH_FMA64( a, b, -c ); }
+    inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) { return VECMATH_FMA64( -a, b, c ); }
+#undef VECMATH_FMA64
+#undef VECMATH_FMA32
 #else
     inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) {
       fp32 p = a * b;

@@ -3,6 +3,8 @@
 // Multiply-adds on four floats, fused where the level has FMA (namespace styx::helpers, not
 // part of the API): used by the sse and the avx code.
 
+// SSE registers: from v1 up only (the scalar build has none).
+#if defined( VECMATH_HAS_SSE2 )
 namespace styx {
   namespace helpers {
 
@@ -26,3 +28,4 @@ namespace styx {
 
   } // namespace helpers
 } // namespace styx
+#endif

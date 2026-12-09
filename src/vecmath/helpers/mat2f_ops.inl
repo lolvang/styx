@@ -4,6 +4,8 @@
 // (namespace styx::helpers, not part of the API). m is a whole mat2f, [ m00 m01 m10 m11 ]. Fused
 // with FMA where the level has it, as the scalar version on an FMA build.
 
+// SSE registers: from v1 up only (the scalar build has none).
+#if defined( VECMATH_HAS_SSE2 )
 namespace styx {
   namespace helpers {
 
@@ -47,3 +49,4 @@ namespace styx {
 
   } // namespace helpers
 } // namespace styx
+#endif

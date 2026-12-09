@@ -53,8 +53,9 @@ namespace styx {
     return helpers::sincos::sincos_poly( x );
   }
 
-#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ )
-  // fast float, MSVC: Intel SVML
+#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ ) && \
+  defined( VECMATH_HAS_SSE2 )
+  // fast float, MSVC from v1 up: Intel SVML (its functions take SSE registers and need SSE2)
   inline sincos_res32 sin_cos( fp32 x ) {
     __m128       cv;
     sincos_res32 r;

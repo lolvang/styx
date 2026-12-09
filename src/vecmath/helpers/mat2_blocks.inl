@@ -6,6 +6,8 @@
 // part of the API): used by sse/mat4f_sse.inl and avx/mat4f_avx.inl. Fused with FMA, which only
 // the avx levels have.
 
+// SSE registers: from v1 up only (the scalar build has none).
+#if defined( VECMATH_HAS_SSE2 )
 namespace styx {
   namespace helpers {
 
@@ -37,3 +39,4 @@ namespace styx {
 
   } // namespace helpers
 } // namespace styx
+#endif

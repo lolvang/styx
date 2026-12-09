@@ -57,6 +57,18 @@ namespace styx {
 #define VECMATH_CONTRACT_OFF
 #endif
 
+// Inlined even where the compiler's own heuristics would call it: for the few helpers whose
+// callers sit on a dependency chain. MSVC leaves the scalar sincos_poly as a call, and its two
+// results then go back through memory (back-to-back sin_cos with FMA 16.6 against 15.2 ns
+// inlined). Any other compiler stops here, so the build says what to add.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define VECMATH_FORCE_INLINE inline __attribute__( ( always_inline ) )
+#elif defined( _MSC_VER )
+#define VECMATH_FORCE_INLINE __forceinline
+#else
+#error "vecmath: no forced inlining for this compiler; add it to VECMATH_FORCE_INLINE in vecmath.h"
+#endif
+
 // define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )
 #define DEPS ( fp64( 4 * 2.22e-16 ) )
@@ -659,6 +671,8 @@ namespace styx {
 // Multiply-adds on four floats, fused where the level has FMA (namespace styx::helpers, not
 // part of the API): used by the sse and the avx code.
 
+// SSE registers: from v1 up only (the scalar build has none).
+#if defined( VECMATH_HAS_SSE2 )
 namespace styx {
   namespace helpers {
 
@@ -682,6 +696,7 @@ namespace styx {
 
   } // namespace helpers
 } // namespace styx
+#endif
 
 // Conversions between the storage types (namespace styx::helpers, not part of the API): used by
 // conversions.inl and the code of every level. Each uses only the registers of its level: the AVX
@@ -763,24 +778,31 @@ namespace styx {
     // FMA the product is its own statement, so clang doesn't fuse it either when the CPU has FMA
     // but the level doesn't (e.g. v2 built for a v3 CPU).
 #if defined( VECMATH_HAS_FMA )
-    inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) {
-      return _mm_cvtss_f32( _mm_fmadd_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
-    }
-    inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) {
-      return _mm_cvtss_f32( _mm_fmsub_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
-    }
-    inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) {
-      return _mm_cvtss_f32( _mm_fnmadd_ss( _mm_set_ss( a ), _mm_set_ss( b ), _mm_set_ss( c ) ) );
-    }
-    inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) {
-      return _mm_cvtsd_f64( _mm_fmadd_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
-    }
-    inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) {
-      return _mm_cvtsd_f64( _mm_fmsub_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
-    }
-    inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) {
-      return _mm_cvtsd_f64( _mm_fnmadd_sd( _mm_set_sd( a ), _mm_set_sd( b ), _mm_set_sd( c ) ) );
-    }
+    // The compiler's own fused multiply-add, one instruction with FMA enabled: __builtin_fma in
+    // clang and gcc (clang-cl too), the CRT's fma in MSVC, which MSVC compiles inline with
+    // /arch:AVX2 and up (it calls the CRT only with /fp:strict). Not _mm_fmadd_sd and friends:
+    // those need SSE registers, which the scalar build doesn't have, and MSVC keeps the move that
+    // clears the upper lanes after each one (one more cycle per step of a Horner chain: MSVC's
+    // scalar sin_cos took 5.4 ns per call, against 3.8 with this). Any other compiler stops here,
+    // so the build says what to add instead of quietly losing the fused rounding. The negations
+    // are exact, and the compilers fold them into vfmsub and vfnmadd.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define VECMATH_FMA64( a, b, c ) __builtin_fma( a, b, c )
+#define VECMATH_FMA32( a, b, c ) __builtin_fmaf( a, b, c )
+#elif defined( _MSC_VER )
+#define VECMATH_FMA64( a, b, c ) ::fma( a, b, c )
+#define VECMATH_FMA32( a, b, c ) ::fmaf( a, b, c )
+#else
+#error "vecmath: no fused multiply-add for this compiler; add its builtin in helpers/fma.inl"
+#endif
+    inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) { return VECMATH_FMA32( a, b, c ); }
+    inline fp32 fmsub( fp32 a, fp32 b, fp32 c ) { return VECMATH_FMA32( a, b, -c ); }
+    inline fp32 fnmadd( fp32 a, fp32 b, fp32 c ) { return VECMATH_FMA32( -a, b, c ); }
+    inline fp64 fmadd( fp64 a, fp64 b, fp64 c ) { return VECMATH_FMA64( a, b, c ); }
+    inline fp64 fmsub( fp64 a, fp64 b, fp64 c ) { return VECMATH_FMA64( a, b, -c ); }
+    inline fp64 fnmadd( fp64 a, fp64 b, fp64 c ) { return VECMATH_FMA64( -a, b, c ); }
+#undef VECMATH_FMA64
+#undef VECMATH_FMA32
 #else
     inline fp32 fmadd( fp32 a, fp32 b, fp32 c ) {
       fp32 p = a * b;
@@ -815,6 +837,8 @@ namespace styx {
 // API), used by the sse and the avx code. _ps: four floats [ x y z w ]; _pd: two doubles (the
 // halves the sse code keeps the double types in).
 
+// SSE registers: from v1 up only (the scalar build has none).
+#if defined( VECMATH_HAS_SSE2 )
 namespace styx {
   namespace helpers {
 
@@ -851,11 +875,14 @@ namespace styx {
 
   } // namespace helpers
 } // namespace styx
+#endif
 
 // The 2x2 block products of the mat4f inverse, on four floats (namespace styx::helpers, not
 // part of the API): used by sse/mat4f_sse.inl and avx/mat4f_avx.inl. Fused with FMA, which only
 // the avx levels have.
 
+// SSE registers: from v1 up only (the scalar build has none).
+#if defined( VECMATH_HAS_SSE2 )
 namespace styx {
   namespace helpers {
 
@@ -887,11 +914,14 @@ namespace styx {
 
   } // namespace helpers
 } // namespace styx
+#endif
 
 // The operations of a whole mat2f in one register, used by sse/mat2f_sse.inl and avx/mat2f_avx.inl
 // (namespace styx::helpers, not part of the API). m is a whole mat2f, [ m00 m01 m10 m11 ]. Fused
 // with FMA where the level has it, as the scalar version on an FMA build.
 
+// SSE registers: from v1 up only (the scalar build has none).
+#if defined( VECMATH_HAS_SSE2 )
 namespace styx {
   namespace helpers {
 
@@ -935,6 +965,7 @@ namespace styx {
 
   } // namespace helpers
 } // namespace styx
+#endif
 
 // Trigonometry: sin and cos of one angle, computed together.
 //
@@ -999,6 +1030,7 @@ namespace styx {
 
       static const double MAX_ARG = 1e9; // beyond this the octant no longer fits in an int32
 
+#if defined( VECMATH_HAS_SSE2 )
       // a * b + c: one fused multiply-add with VECMATH_HAS_FMA, else a multiply and an add
       inline __m128d horner( __m128d a, __m128d b, __m128d c ) {
 #if defined( VECMATH_HAS_FMA )
@@ -1012,7 +1044,7 @@ namespace styx {
         return _mm_and_si128( _mm_add_epi32( j, _mm_set1_epi32( 1 ) ), _mm_set1_epi32( ~1 ) );
       }
 
-      // sin and cos of angle (|angle| < MAX_ARG), computed in SSE2 registers
+      // sin and cos of angle (|angle| < MAX_ARG), computed in SSE2 registers (v1 and up)
       inline sincos_res64 sincos_poly( __m128d x ) {
         __m128d sign_sin = _mm_and_pd( x, _mm_set1_pd( -0.0 ) );
         x                = _mm_andnot_pd( _mm_set1_pd( -0.0 ), x );
@@ -1075,6 +1107,84 @@ namespace styx {
       }
       inline sincos_res64 sincos_poly( fp64 angle ) { return sincos_poly( _mm_set1_pd( angle ) ); }
 
+#else
+      // The bits of a double, and back.
+      union f64_bits {
+        fp64     d;
+        uint64_t u;
+      };
+
+      // The same operations in plain doubles and integers, for the scalar build (no SSE
+      // registers): the same bits as the SSE2 code, fused where it fuses (helpers::fmadd). The
+      // octant pick and the signs are bit masks on the results, as in the SSE2 code: they compile
+      // the same way wherever the function is inlined. A ternary select was faster back to back
+      // in isolation, but became a branch in clang's v3 kernels and AVX-512 mask moves at v4,
+      // despite __builtin_unpredictable (chains' orbit camera 1-1.5 ns slower at v3 and v4, clang
+      // and MSVC). A branch follows the angle's octant, so it mispredicts on varied angles (as
+      // branches, clang's v3 scalar build took 3.5 ns per sin_cos on 16 repeating angles but 7.4
+      // on random ones, against 4.2 for the SSE2 code on both).
+      VECMATH_FORCE_INLINE sincos_res64 sincos_poly( fp64 angle ) {
+        f64_bits a;
+        a.d               = angle;
+        uint64_t sign_sin = a.u & 0x8000000000000000ull;
+        fp64     x        = std::fabs( angle );
+        uint64_t j        = ( uint64_t( int32_t( x * FOPI ) ) + 1 ) & ~uint64_t( 1 ); // even
+        // j as a double, exactly: j in the low bits of 2^52, then 2^52 subtracted. Not
+        // fp64( j ): that is cvtsi2sd, which writes only the low half of its register, and where
+        // clang picks a register the function got untouched from its caller, the conversion
+        // waits for the caller's last write there (see sin_cos( fp32 ) in sincos.inl). This is a
+        // move that writes the whole register.
+        f64_bits yb;
+        yb.u   = 0x4330000000000000ull | j;
+        fp64 y = yb.d - 4503599627370496.0;
+
+#if defined( VECMATH_HAS_FMA )
+        // x - y * A as y * -A + x: the same bits, and MSVC then needs no xor to negate y
+        x = fmadd( y, -PIO4_A, x );
+        x = fmadd( y, -PIO4_B, x );
+        x = fmadd( y, -PIO4_C, x );
+#else
+        x = x - y * PIO4_X1;
+        x = x - y * PIO4_X2;
+        x = x - y * PIO4_X3;
+        x = x - y * PIO4_X4;
+        x = x - y * PIO4_X5;
+#endif
+
+        sign_sin ^= ( j & 4 ) << 61;
+        uint64_t sign_cos = ( ~( j - 2 ) & 4 ) << 61;
+        uint64_t poly     = ( ( j & 2 ) >> 1 ) - 1; // all ones in octants 0, 1 (mod 4)
+
+        fp64 z  = x * x;
+        fp64 yc = C0;
+        yc      = fmadd( yc, z, C1 );
+        yc      = fmadd( yc, z, C2 );
+        yc      = fmadd( yc, z, C3 );
+        yc      = fmadd( yc, z, C4 );
+        yc      = fmadd( yc, z, C5 );
+        yc      = yc * z * z;
+        yc      = ( yc - z * 0.5 ) + 1.0;
+        fp64 ys = S0;
+        ys      = fmadd( ys, z, S1 );
+        ys      = fmadd( ys, z, S2 );
+        ys      = fmadd( ys, z, S3 );
+        ys      = fmadd( ys, z, S4 );
+        ys      = fmadd( ys, z, S5 );
+        ys      = fmadd( ys * z, x, x );
+
+        // octants 0, 1 (mod 4): sin = ys, cos = yc; otherwise swapped
+        f64_bits sb, cb, rs, rc;
+        sb.d = ys;
+        cb.d = yc;
+        rs.u = ( ( sb.u & poly ) | ( cb.u & ~poly ) ) ^ sign_sin;
+        rc.u = ( ( cb.u & poly ) | ( sb.u & ~poly ) ) ^ sign_cos;
+        sincos_res64 r;
+        r.sin = rs.d;
+        r.cos = rc.d;
+        return r;
+      }
+#endif
+
     } // namespace sincos
   } // namespace helpers
 } // namespace styx
@@ -1092,8 +1202,9 @@ namespace styx {
     return helpers::sincos::sincos_poly( x );
   }
 
-#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ )
-  // fast float, MSVC: Intel SVML
+#if defined( VECMATH_FAST_TRIG_ON ) && defined( _MSC_VER ) && !defined( __clang__ ) && \
+  defined( VECMATH_HAS_SSE2 )
+  // fast float, MSVC from v1 up: Intel SVML (its functions take SSE registers and need SSE2)
   inline sincos_res32 sin_cos( fp32 x ) {
     __m128       cv;
     sincos_res32 r;

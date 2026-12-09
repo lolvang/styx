@@ -20,6 +20,18 @@
 #define VECMATH_CONTRACT_OFF
 #endif
 
+// Inlined even where the compiler's own heuristics would call it: for the few helpers whose
+// callers sit on a dependency chain. MSVC leaves the scalar sincos_poly as a call, and its two
+// results then go back through memory (back-to-back sin_cos with FMA 16.6 against 15.2 ns
+// inlined). Any other compiler stops here, so the build says what to add.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define VECMATH_FORCE_INLINE inline __attribute__( ( always_inline ) )
+#elif defined( _MSC_VER )
+#define VECMATH_FORCE_INLINE __forceinline
+#else
+#error "vecmath: no forced inlining for this compiler; add it to VECMATH_FORCE_INLINE in vecmath.h"
+#endif
+
 // define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )
 #define DEPS ( fp64( 4 * 2.22e-16 ) )

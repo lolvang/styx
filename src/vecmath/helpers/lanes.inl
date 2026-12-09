@@ -4,6 +4,8 @@
 // API), used by the sse and the avx code. _ps: four floats [ x y z w ]; _pd: two doubles (the
 // halves the sse code keeps the double types in).
 
+// SSE registers: from v1 up only (the scalar build has none).
+#if defined( VECMATH_HAS_SSE2 )
 namespace styx {
   namespace helpers {
 
@@ -40,3 +42,4 @@ namespace styx {
 
   } // namespace helpers
 } // namespace styx
+#endif
