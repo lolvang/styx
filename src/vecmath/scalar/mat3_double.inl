@@ -26,20 +26,6 @@ namespace styx {
     }
   // clang-format on
 
-  inline mat3::mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
-    _r[0].x = fp64( lane( r0, 0 ) );
-    _r[0].y = fp64( lane( r0, 1 ) );
-    _r[0].z = fp64( lane( r0, 2 ) );
-    _r[0].w = 0;
-    _r[1].x = fp64( lane( r1, 0 ) );
-    _r[1].y = fp64( lane( r1, 1 ) );
-    _r[1].z = fp64( lane( r1, 2 ) );
-    _r[1].w = 0;
-    _r[2].x = fp64( lane( r2, 0 ) );
-    _r[2].y = fp64( lane( r2, 1 ) );
-    _r[2].z = fp64( lane( r2, 2 ) );
-    _r[2].w = 0;
-  }
 
   inline mat3::mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
     _r[0]   = r0;

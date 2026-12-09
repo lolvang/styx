@@ -30,12 +30,6 @@ namespace styx {
       _r[3].x = r3.x; _r[3].y = r3.y; _r[3].z = r3.z; _r[3].w = r3.w;
     }
   // clang-format on
-  inline mat4f::mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 ) {
-    _r[0].s = r0;
-    _r[1].s = r1;
-    _r[2].s = r2;
-    _r[3].s = r3;
-  }
 
   // clang-format off
     inline mat4f::mat4f(const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3) {

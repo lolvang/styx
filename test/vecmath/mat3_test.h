@@ -5,7 +5,11 @@ namespace styx {
     TEST_CASE( "mat3_create_access" ) {
       mat3 m0( 1, 2, 3, 5, 6, 7, 9, 10, 11 );
       mat3 m1( vec3( 1, 2, 3 ), vec3( 5, 6, 7 ), vec3( 9, 10, 11 ) );
-      mat3 m2( m0( 0 ).to128(), m0( 1 ).to128(), m0( 2 ).to128() );
+#if defined( VECMATH_HAS_SSE2 )
+      mat3 m2( __m128( m0( 0 ).to128() ), __m128( m0( 1 ).to128() ), __m128( m0( 2 ).to128() ) );
+#else
+      mat3 m2( vec3( m0( 0 ).to128() ), vec3( m0( 1 ).to128() ), vec3( m0( 2 ).to128() ) );
+#endif
       mat3 m3( m0( 0 ).to256d(), m0( 1 ).to256d(), m0( 2 ).to256d() );
       CHECK( m0 == m1 );
       CHECK( m1 == m2 );
@@ -183,9 +187,11 @@ namespace styx {
       CHECK( rows_w_zero( A ) );
       CHECK( rows_w_zero( mat3( 3 ) ) );
       CHECK( rows_w_zero( mat3( v, v, v ) ) );
+#if defined( VECMATH_HAS_SSE2 )
       CHECK( rows_w_zero(
         mat3( _mm_setr_ps( 1, 2, 3, 4 ), _mm_setr_ps( 5, 6, 7, 8 ), _mm_setr_ps( 9, 1, 2, 3 ) )
       ) );
+#endif
       CHECK( rows_w_zero( mat3( u, u, u ) ) );
       CHECK( rows_w_zero( mat3( mat3f( 2 ) ) ) );
       CHECK( rows_w_zero( mat3::identity() ) );

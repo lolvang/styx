@@ -88,14 +88,21 @@ namespace styx {
   typedef float  fp32;
   typedef double fp64;
 
-  // Read one lane of a SIMD register. MSVC exposes lanes as union members,
-  // clang and gcc as vector subscripts.
+  // Read one lane of a SIMD register, at the levels that have it (__m128 from v1, __m256d from
+  // avx). MSVC exposes lanes as union members, clang and gcc as vector subscripts.
+#if defined( VECMATH_HAS_SSE2 )
 #if defined( _MSC_VER ) && !defined( __clang__ )
   inline fp32 lane( const __m128 &v, int i ) { return v.m128_f32[i]; }
-  inline fp64 lane( const __m256d &v, int i ) { return v.m256d_f64[i]; }
 #else
   inline fp32 lane( const __m128 &v, int i ) { return v[i]; }
+#endif
+#endif
+#if defined( VECMATH_HAS_AVX )
+#if defined( _MSC_VER ) && !defined( __clang__ )
+  inline fp64 lane( const __m256d &v, int i ) { return v.m256d_f64[i]; }
+#else
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
+#endif
 #endif
 
   inline fp32 reps( fp32 a ) {
@@ -188,10 +195,20 @@ namespace styx {
     }
   } // namespace helpers
 
+  // The storage types hold only the registers their level may use: a level never sees a register
+  // type it doesn't support, in its code or in its types.
+  //
+  // Storage of the float types, and the type to128() returns. The SSE register .s exists from v1
+  // up, with an explicit conversion for code that takes an __m128 ( ext_fn( __m128( v ) ) ). The
+  // scalar build has only the elements: with an __m128 member, clang on x86-64 Linux returns these
+  // types as { double, double }, and scalar results built element by element then pass through the
+  // stack when copied whole (two 4-byte stores read back as one 8-byte load, which can't forward).
   struct vec_union_f {
     union alignas( 16 ) {
+#if defined( VECMATH_HAS_SSE2 )
       __m128 s;
-      fp32   a[4];
+#endif
+      fp32 a[4];
       struct {
         fp32 x, y, z, w;
       };
@@ -199,17 +216,25 @@ namespace styx {
         fp32 i, j, k, r;
       };
     };
+#if defined( VECMATH_HAS_SSE2 )
+    explicit operator __m128() const { return s; }
+#endif
   };
   // Storage of the double types, and the type the conversion API passes (to256d(), constructors
-  // and assignments from it, matN rows), so e.g. vec4( v3 ) and v3 = v4 just work. Only the AVX
-  // paths touch .s: MSVC moves a bare __m256d with AVX instructions even when not building for
-  // AVX. Everything else goes through .a or .h, which compile to SSE (or scalar) code on every
+  // and assignments from it, matN rows), so e.g. vec4( v3 ) and v3 = v4 just work. The SSE halves
+  // .h exist from v1 up, the AVX register .s (and the explicit conversion to __m256d) from avx up:
+  // MSVC moves a bare __m256d with AVX instructions even when not building for AVX, so below avx
+  // no code may hold or convert to one. .a and .h compile to SSE (or scalar) code on every
   // compiler and merge into single AVX instructions where AVX is enabled.
   struct vec_union {
     union alignas( 32 ) {
+#if defined( VECMATH_HAS_AVX )
       __m256d s;
-      fp64    a[4];
+#endif
+      fp64 a[4];
+#if defined( VECMATH_HAS_SSE2 )
       __m128d h[2]; // SSE halves: lanes 0-1 and 2-3
+#endif
       struct {
         fp64 x, y, z, w;
       };
@@ -217,6 +242,9 @@ namespace styx {
         fp64 i, j, k, r;
       };
     };
+#if defined( VECMATH_HAS_AVX )
+    explicit operator __m256d() const { return s; }
+#endif
   };
 
   inline fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {

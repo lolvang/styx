@@ -27,14 +27,6 @@ namespace styx {
     }
   // clang-format on
 
-  inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
-    _r[0].s = r0;
-    _r[0].w = 0;
-    _r[1].s = r1;
-    _r[1].w = 0;
-    _r[2].s = r2;
-    _r[2].w = 0;
-  }
 
   inline mat3f::mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
     _r[0].x = fp32( r0.a[0] );

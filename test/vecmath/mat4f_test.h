@@ -7,7 +7,17 @@ namespace styx {
       mat4f m1(
         vec4f( 1, 2, 3, 4 ), vec4f( 5, 6, 7, 8 ), vec4f( 9, 10, 11, 12 ), vec4f( 13, 14, 15, 16 )
       );
-      mat4f m2( m0( 0 ).to128(), m0( 1 ).to128(), m0( 2 ).to128(), m0( 3 ).to128() );
+#if defined( VECMATH_HAS_SSE2 )
+      mat4f m2(
+        __m128( m0( 0 ).to128() ), __m128( m0( 1 ).to128() ), __m128( m0( 2 ).to128() ),
+        __m128( m0( 3 ).to128() )
+      );
+#else
+      mat4f m2(
+        vec4f( m0( 0 ).to128() ), vec4f( m0( 1 ).to128() ), vec4f( m0( 2 ).to128() ),
+        vec4f( m0( 3 ).to128() )
+      );
+#endif
       mat4f m3( m0( 0 ).to256d(), m0( 1 ).to256d(), m0( 2 ).to256d(), m0( 3 ).to256d() );
       CHECK( m0 == m1 );
       CHECK( m1 == m2 );

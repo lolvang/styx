@@ -167,7 +167,9 @@ namespace styx {
       fp32  s = 5;
       CHECK( zw_zero( a ) );
       CHECK( zw_zero( vec2f( s ) ) );
+#if defined( VECMATH_HAS_SSE2 )
       CHECK( zw_zero( vec2f( _mm_setr_ps( 1, 2, 3, 4 ) ) ) );
+#endif
       CHECK( zw_zero( -a ) );
       CHECK( zw_zero( +a ) );
       CHECK( zw_zero( a + b ) );
@@ -199,9 +201,11 @@ namespace styx {
       CHECK( zw_zero( c ) );
       c.z = 7;
       c.w = 7;
-      c   = _mm_setr_ps( 1, 2, 3, 4 );
+#if defined( VECMATH_HAS_SSE2 )
+      c = _mm_setr_ps( 1, 2, 3, 4 );
       CHECK( c == vec2f( 1, 2 ) );
       CHECK( zw_zero( c ) );
+#endif
 
       c = a;
       c += b;

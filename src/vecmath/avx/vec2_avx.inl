@@ -61,7 +61,9 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec2::to128() const { return _mm256_cvtpd_ps( s ); }
+  inline vec_union_f vec2::to128() const {
+    return helpers::make_vec_union_f( _mm256_cvtpd_ps( s ) );
+  }
   inline vec_union vec2::to256d() const {
     vec_union ret;
     ret.s = s;

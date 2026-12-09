@@ -31,7 +31,6 @@ namespace styx {
     z = o;
     w = o;
   }
-  inline vec4f::vec4f( const __m128 &d ) { s = d; }
   inline vec4f::vec4f( const vec_union &d ) {
     x = (fp32)d.a[0];
     y = (fp32)d.a[1];
@@ -45,10 +44,6 @@ namespace styx {
     y = o.y;
     z = o.z;
     w = o.w;
-    return *this;
-  }
-  inline vec4f &vec4f::operator=( const __m128 &o ) {
-    s = o;
     return *this;
   }
   inline vec4f &vec4f::operator+=( const vec4f &o ) {
@@ -108,8 +103,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec4f::to128() const { return s; }
-  inline vec_union vec4f::to256d() const { return helpers::make_vec_union( x, y, z, w ); }
+  inline vec_union_f vec4f::to128() const { return *this; }
+  inline vec_union   vec4f::to256d() const { return helpers::make_vec_union( x, y, z, w ); }
 
   inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 

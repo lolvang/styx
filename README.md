@@ -51,8 +51,8 @@ All types live in namespace `styx`.
 Every vector and quaternion type can be built from any other, of any length and either precision,
 but only explicitly. Lanes the target type doesn't have are zeroed. Each matrix converts to the
 other precision of the same size the same way (`mat4f( m )`, `mat2( m2f )`). No operator mixes
-precisions: convert one operand first. Building a type from a SIMD register (`__m128`,
-`__m256d`) is explicit too, and the library has no implicit constructors; the arenas' conversion
+precisions: convert one operand first. Converting to and from a SIMD register is explicit too
+(next section), and the library has no implicit constructors; the arenas' conversion
 to `arena_ref` is the one implicit conversion.
 
 ```cpp
@@ -62,6 +62,62 @@ vec4 p  = vec4( v3, 1 ); // ok: ( 1, 2, 3, 1 ), a vec3 and w
 vec3 b  = vec3( v4 );    // ok: drops w
 vec4f f = vec4f( v4 );   // ok: double -> float
 // v4 = v3;              // does not compile: the conversion must be explicit
+```
+
+### SIMD registers for other code
+
+The types expose only the registers their CPU level uses: an `__m128` from v1 up and an `__m256d`
+from the AVX level up. Below those levels the types have no such member, constructor or
+conversion, so code that needs a register the level lacks doesn't compile. This keeps a level from
+ever holding a register it doesn't support (MSVC moves a bare `__m256d` with AVX instructions even
+when not building for AVX), and the scalar build is plain floats and doubles.
+
+To hand a value to other SIMD code, convert explicitly. The float types convert to `__m128`
+themselves; `to128()` gives any type's four floats (double types convert) and `to256d()` any
+type's four doubles, as the storage types `vec_union_f` and `vec_union`, which convert the same
+way. Below the level, read the elements instead (`.a[i]`, `.x`).
+
+```cpp
+vec4f f( 1, 2, 3, 4 );
+vec4  d( 1, 2, 3, 4 );
+__m128  a = __m128( f );            // v1 and up
+__m128  b = __m128( d.to128() );    // v1 and up: double -> float
+__m256d c = __m256d( d.to256d() );  // avx and up
+// __m128 e = f;                    // does not compile: the conversion must be explicit
+```
+
+Registers from other code go the other way through the explicit constructors and assignments.
+The types take their lanes from the register, zero the lanes they don't have (w of a vec3f) and
+convert precision where needed. A matrix takes one register per row (`__m128` from v1 up); a
+double matrix from `__m256d` rows is built from vectors.
+
+```cpp
+__m128  r = ext_load_ps();     // any function that returns a register
+__m256d q = ext_load_pd();
+
+vec4f v( r );                  // v1 and up: x, y, z, w
+vec3f p( r );                  // v1 and up: x, y, z; w is zeroed
+quatf o( r );                  // v1 and up: i, j, k, r
+vec4  w( r );                  // v1 and up: float -> double
+v = r;                         // assignment works the same way
+mat4f m( r, r, r, r );         // v1 and up: one register per row
+
+vec4 e( q );                   // avx and up
+quat t( q );                   // avx and up
+mat4 n( e, e, e, e );          // rows from vectors
+```
+
+Below the level there is no register type to take. Values from elsewhere come in as elements,
+either through the element constructors (`vec4f( x, y, z, w )`) or through the storage types:
+
+```cpp
+vec_union_f u;                 // every level
+u.x = f[0]; u.y = f[1]; u.z = f[2]; u.w = f[3];
+vec4f v( u );
+
+vec_union d;                   // every level
+d.x = g[0]; d.y = g[1]; d.z = g[2]; d.w = g[3];
+vec4 e( d );
 ```
 
 ## Choosing the CPU level

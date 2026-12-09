@@ -84,8 +84,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128 vec4::to128() const {
-    return _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) );
+  inline vec_union_f vec4::to128() const {
+    return helpers::make_vec_union_f( _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) ) );
   }
   inline vec_union vec4::to256d() const { return *this; }
 

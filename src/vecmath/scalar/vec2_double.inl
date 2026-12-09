@@ -25,12 +25,6 @@ namespace styx {
     z = 0;
     w = 0;
   }
-  inline vec2::vec2( const __m128 &d ) {
-    x = (fp64)lane( d, 0 );
-    y = (fp64)lane( d, 1 );
-    z = 0;
-    w = 0;
-  }
   inline vec2::vec2( const vec_union &d ) {
     vec_union::operator=( d );
     z = 0;
@@ -40,13 +34,6 @@ namespace styx {
   inline vec2 &vec2::operator=( const vec2 &o ) {
     VECMATH_CHECK_ALIGN( vec2 );
     vec_union::operator=( o ); // all four lanes: z and w are 0 in o
-    return *this;
-  }
-  inline vec2 &vec2::operator=( const __m128 &o ) {
-    x = (fp64)lane( o, 0 );
-    y = (fp64)lane( o, 1 );
-    z = 0;
-    w = 0;
     return *this;
   }
   inline vec2 &vec2::operator+=( const vec2 &o ) {
@@ -91,7 +78,9 @@ namespace styx {
   }
 
 
-  inline __m128    vec2::to128() const { return _mm_setr_ps( (float)x, (float)y, 0, 0 ); }
+  inline vec_union_f vec2::to128() const {
+    return helpers::make_vec_union_f( (float)x, (float)y, 0, 0 );
+  }
   inline vec_union vec2::to256d() const { return *this; }
 
   inline fp64 vec2::operator()( uint32 n ) const { return a[n]; }

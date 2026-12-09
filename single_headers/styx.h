@@ -485,14 +485,21 @@ namespace styx {
   typedef float  fp32;
   typedef double fp64;
 
-  // Read one lane of a SIMD register. MSVC exposes lanes as union members,
-  // clang and gcc as vector subscripts.
+  // Read one lane of a SIMD register, at the levels that have it (__m128 from v1, __m256d from
+  // avx). MSVC exposes lanes as union members, clang and gcc as vector subscripts.
+#if defined( VECMATH_HAS_SSE2 )
 #if defined( _MSC_VER ) && !defined( __clang__ )
   inline fp32 lane( const __m128 &v, int i ) { return v.m128_f32[i]; }
-  inline fp64 lane( const __m256d &v, int i ) { return v.m256d_f64[i]; }
 #else
   inline fp32 lane( const __m128 &v, int i ) { return v[i]; }
+#endif
+#endif
+#if defined( VECMATH_HAS_AVX )
+#if defined( _MSC_VER ) && !defined( __clang__ )
+  inline fp64 lane( const __m256d &v, int i ) { return v.m256d_f64[i]; }
+#else
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
+#endif
 #endif
 
   inline fp32 reps( fp32 a ) {
@@ -584,10 +591,20 @@ namespace styx {
     }
   } // namespace helpers
 
+  // The storage types hold only the registers their level may use: a level never sees a register
+  // type it doesn't support, in its code or in its types.
+  //
+  // Storage of the float types, and the type to128() returns. The SSE register .s exists from v1
+  // up, with an explicit conversion for code that takes an __m128 ( ext_fn( __m128( v ) ) ). The
+  // scalar build has only the elements: with an __m128 member, clang on x86-64 Linux returns these
+  // types as { double, double }, and scalar results built element by element then pass through the
+  // stack when copied whole (two 4-byte stores read back as one 8-byte load, which can't forward).
   struct vec_union_f {
     union alignas( 16 ) {
+#if defined( VECMATH_HAS_SSE2 )
       __m128 s;
-      fp32   a[4];
+#endif
+      fp32 a[4];
       struct {
         fp32 x, y, z, w;
       };
@@ -595,17 +612,25 @@ namespace styx {
         fp32 i, j, k, r;
       };
     };
+#if defined( VECMATH_HAS_SSE2 )
+    explicit operator __m128() const { return s; }
+#endif
   };
   // Storage of the double types, and the type the conversion API passes (to256d(), constructors
-  // and assignments from it, matN rows), so e.g. vec4( v3 ) and v3 = v4 just work. Only the AVX
-  // paths touch .s: MSVC moves a bare __m256d with AVX instructions even when not building for
-  // AVX. Everything else goes through .a or .h, which compile to SSE (or scalar) code on every
+  // and assignments from it, matN rows), so e.g. vec4( v3 ) and v3 = v4 just work. The SSE halves
+  // .h exist from v1 up, the AVX register .s (and the explicit conversion to __m256d) from avx up:
+  // MSVC moves a bare __m256d with AVX instructions even when not building for AVX, so below avx
+  // no code may hold or convert to one. .a and .h compile to SSE (or scalar) code on every
   // compiler and merge into single AVX instructions where AVX is enabled.
   struct vec_union {
     union alignas( 32 ) {
+#if defined( VECMATH_HAS_AVX )
       __m256d s;
-      fp64    a[4];
+#endif
+      fp64 a[4];
+#if defined( VECMATH_HAS_SSE2 )
       __m128d h[2]; // SSE halves: lanes 0-1 and 2-3
+#endif
       struct {
         fp64 x, y, z, w;
       };
@@ -613,6 +638,9 @@ namespace styx {
         fp64 i, j, k, r;
       };
     };
+#if defined( VECMATH_HAS_AVX )
+    explicit operator __m256d() const { return s; }
+#endif
   };
 
   inline fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
@@ -656,7 +684,8 @@ namespace styx {
 } // namespace styx
 
 // Conversions between the storage types (namespace styx::helpers, not part of the API): used by
-// conversions.inl, the scalar and the sse code.
+// conversions.inl and the code of every level. Each uses only the registers of its level: the AVX
+// register from avx, the SSE registers from v1, the elements in the scalar build.
 
 namespace styx {
   namespace helpers {
@@ -670,11 +699,29 @@ namespace styx {
       return r;
     }
 
-    // 4 floats -> 4 doubles. __AVX__ is defined by clang/gcc for AVX targets and by MSVC for
-    // /arch:AVX and up.
+    inline vec_union_f make_vec_union_f( fp32 a, fp32 b, fp32 c, fp32 d ) {
+      vec_union_f r;
+      r.a[0] = a;
+      r.a[1] = b;
+      r.a[2] = c;
+      r.a[3] = d;
+      return r;
+    }
+
+#if defined( VECMATH_HAS_SSE2 )
+    inline vec_union_f make_vec_union_f( const __m128 &v ) {
+      vec_union_f r;
+      r.s = v;
+      return r;
+    }
+#endif
+
+    // 4 floats -> 4 doubles, 4 doubles -> 4 floats: from and to an SSE register (v1 and up), and
+    // between the storage types at every level.
+#if defined( VECMATH_HAS_SSE2 )
     inline vec_union cvt_vec_union( const __m128 &v ) {
       vec_union r;
-#if defined( __AVX__ )
+#if defined( VECMATH_HAS_AVX )
       r.s = _mm256_cvtps_pd( v );
 #else
       r.h[0] = _mm_cvtps_pd( v );
@@ -682,15 +729,25 @@ namespace styx {
 #endif
       return r;
     }
-
-    // 4 doubles -> 4 floats.
     inline __m128 cvt_m128( const vec_union &v ) {
-#if defined( __AVX__ )
+#if defined( VECMATH_HAS_AVX )
       return _mm256_cvtpd_ps( v.s );
 #else
       return _mm_movelh_ps( _mm_cvtpd_ps( v.h[0] ), _mm_cvtpd_ps( v.h[1] ) );
 #endif
     }
+    inline vec_union   cvt_vec_union( const vec_union_f &v ) { return cvt_vec_union( v.s ); }
+    inline vec_union_f cvt_vec_union_f( const vec_union &v ) {
+      return make_vec_union_f( cvt_m128( v ) );
+    }
+#else
+    inline vec_union cvt_vec_union( const vec_union_f &v ) {
+      return make_vec_union( v.a[0], v.a[1], v.a[2], v.a[3] );
+    }
+    inline vec_union_f cvt_vec_union_f( const vec_union &v ) {
+      return make_vec_union_f( (fp32)v.a[0], (fp32)v.a[1], (fp32)v.a[2], (fp32)v.a[3] );
+    }
+#endif
 
   } // namespace helpers
 } // namespace styx
@@ -1071,7 +1128,9 @@ namespace styx {
     mat2( fp64 m00, fp64 m01, fp64 m10, fp64 m11 );
 
     mat2( const vec2 &r0, const vec2 &r1 );
+#if defined( VECMATH_HAS_SSE2 )
     mat2( const __m128 &r0, const __m128 &r1 );
+#endif
     explicit mat2( const vec_union &r0, const vec_union &r1 );
 
     explicit mat2( const mat2f &m ); // change of precision
@@ -1123,7 +1182,9 @@ namespace styx {
     mat2f( fp32 m00, fp32 m01, fp32 m10, fp32 m11 );
 
     mat2f( const vec2f &r0, const vec2f &r1 );
+#if defined( VECMATH_HAS_SSE2 )
     mat2f( const __m128 &r0, const __m128 &r1 );
+#endif
     explicit mat2f( const vec_union &r0, const vec_union &r1 );
 
     explicit mat2f( const mat2 &m ); // change of precision
@@ -1180,7 +1241,9 @@ namespace styx {
       );
     // clang-format on
     mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 );
+#if defined( VECMATH_HAS_SSE2 )
     mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 );
+#endif
     explicit mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
 
     explicit mat3( const mat3f &m ); // change of precision
@@ -1243,7 +1306,9 @@ namespace styx {
       );
     // clang-format on
     mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 );
+#if defined( VECMATH_HAS_SSE2 )
     mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 );
+#endif
     explicit mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
 
     explicit mat3f( const mat3 &m ); // change of precision
@@ -1306,7 +1371,9 @@ namespace styx {
     );
     // clang-format on
     mat4( const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3 );
+#if defined( VECMATH_HAS_SSE2 )
     mat4( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
+#endif
     explicit mat4(
       const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
     );
@@ -1377,7 +1444,9 @@ namespace styx {
       );
     // clang-format on
     mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
+#if defined( VECMATH_HAS_SSE2 )
     mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
+#endif
     explicit mat4f(
       const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
     );
@@ -1438,7 +1507,9 @@ namespace styx {
     quat( fp64 x, fp64 y, fp64 z, fp64 w );
     quat( const vec3 &v, fp64 s );
     explicit quat( fp64 s );
+#if defined( VECMATH_HAS_SSE2 )
     explicit quat( const __m128 &d );
+#endif
     explicit quat( const vec_union &d );
     explicit quat( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
@@ -1446,7 +1517,9 @@ namespace styx {
 #endif
 
     quat &operator=( const quat &o );
+#if defined( VECMATH_HAS_SSE2 )
     quat &operator=( const __m128 &o );
+#endif
 #if defined( VECMATH_HAS_AVX )
     quat &operator=( const __m256d &o );
 #endif
@@ -1457,8 +1530,8 @@ namespace styx {
     quat &operator/=( const quat &o );
     quat &operator/=( fp64 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp64 operator()( uint32 n ) const;
 
@@ -1520,12 +1593,16 @@ namespace styx {
     quatf( fp32 x, fp32 y, fp32 z, fp32 w );
     quatf( const vec3f &v, fp32 s );
     explicit quatf( fp32 s );
+#if defined( VECMATH_HAS_SSE2 )
     explicit quatf( const __m128 &d );
+#endif
     explicit quatf( const vec_union &d );
     explicit quatf( const vec_union_f &d );
 
     quatf &operator=( const quatf &o );
+#if defined( VECMATH_HAS_SSE2 )
     quatf &operator=( const __m128 &o );
+#endif
     quatf &operator+=( const quatf &o );
     quatf &operator-=( const quatf &o );
     quatf &operator*=( const quatf &o );
@@ -1533,8 +1610,8 @@ namespace styx {
     quatf &operator/=( const quatf &o );
     quatf &operator/=( fp32 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp32 operator()( uint32 n ) const;
 
@@ -1593,7 +1670,9 @@ namespace styx {
     vec2() { VECMATH_CHECK_ALIGN( vec2 ); }
     vec2( fp64 x, fp64 y );
     explicit vec2( fp64 s );
+#if defined( VECMATH_HAS_SSE2 )
     explicit vec2( const __m128 &d );
+#endif
     explicit vec2( const vec_union &d );
     explicit vec2( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
@@ -1601,7 +1680,9 @@ namespace styx {
 #endif
 
     vec2 &operator=( const vec2 &o );
+#if defined( VECMATH_HAS_SSE2 )
     vec2 &operator=( const __m128 &o );
+#endif
 #if defined( VECMATH_HAS_AVX )
     vec2 &operator=( const __m256d &o );
 #endif
@@ -1614,8 +1695,8 @@ namespace styx {
     vec2 &operator/=( const vec2 &o );
     vec2 &operator/=( fp64 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp64 operator()( uint32 n ) const;
   };
@@ -1662,12 +1743,16 @@ namespace styx {
     vec2f() { VECMATH_CHECK_ALIGN( vec2f ); }
     vec2f( fp32 x, fp32 y );
     explicit vec2f( fp32 s );
+#if defined( VECMATH_HAS_SSE2 )
     explicit vec2f( const __m128 &d );
+#endif
     explicit vec2f( const vec_union &d );
     explicit vec2f( const vec_union_f &d );
 
     vec2f &operator=( const vec2f &o );
+#if defined( VECMATH_HAS_SSE2 )
     vec2f &operator=( const __m128 &o );
+#endif
     vec2f &operator+=( const vec2f &o );
     vec2f &operator+=( const fp32 s );
     vec2f &operator-=( const vec2f &o );
@@ -1677,8 +1762,8 @@ namespace styx {
     vec2f &operator/=( const vec2f &o );
     vec2f &operator/=( fp32 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp32 operator()( uint32 n ) const;
   };
@@ -1725,7 +1810,9 @@ namespace styx {
     vec3() { VECMATH_CHECK_ALIGN( vec3 ); }
     vec3( fp64 x, fp64 y, fp64 z );
     explicit vec3( fp64 v );
+#if defined( VECMATH_HAS_SSE2 )
     explicit vec3( const __m128 &d );
+#endif
     explicit vec3( const vec_union &d );
     explicit vec3( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
@@ -1733,7 +1820,9 @@ namespace styx {
 #endif
 
     vec3 &operator=( const vec3 &o );
+#if defined( VECMATH_HAS_SSE2 )
     vec3 &operator=( const __m128 &o );
+#endif
 #if defined( VECMATH_HAS_AVX )
     vec3 &operator=( const __m256d &o );
 #endif
@@ -1746,8 +1835,8 @@ namespace styx {
     vec3 &operator/=( const vec3 &o );
     vec3 &operator/=( fp64 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp64 operator()( uint32 n ) const;
   };
@@ -1793,12 +1882,16 @@ namespace styx {
     vec3f() { VECMATH_CHECK_ALIGN( vec3f ); }
     vec3f( fp32 x, fp32 y, fp32 z );
     explicit vec3f( fp32 s );
+#if defined( VECMATH_HAS_SSE2 )
     explicit vec3f( const __m128 &d );
+#endif
     explicit vec3f( const vec_union &d );
     explicit vec3f( const vec_union_f &d );
 
     vec3f &operator=( const vec3f &o );
+#if defined( VECMATH_HAS_SSE2 )
     vec3f &operator=( const __m128 &o );
+#endif
     vec3f &operator+=( const vec3f &o );
     vec3f &operator+=( const fp32 s );
     vec3f &operator-=( const vec3f &o );
@@ -1808,8 +1901,8 @@ namespace styx {
     vec3f &operator/=( const vec3f &o );
     vec3f &operator/=( fp32 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp32 operator()( uint32 n ) const;
   };
@@ -1858,7 +1951,9 @@ namespace styx {
     vec4( fp64 x, fp64 y, fp64 z, fp64 w );
     vec4( const vec3 &v, fp64 w ); // ( v.x, v.y, v.z, w )
     explicit vec4( fp64 v );
+#if defined( VECMATH_HAS_SSE2 )
     explicit vec4( const __m128 &d );
+#endif
     explicit vec4( const vec_union &d );
     explicit vec4( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
@@ -1866,7 +1961,9 @@ namespace styx {
 #endif
 
     vec4 &operator=( const vec4 &o );
+#if defined( VECMATH_HAS_SSE2 )
     vec4 &operator=( const __m128 &o );
+#endif
 #if defined( VECMATH_HAS_AVX )
     vec4 &operator=( const __m256d &o );
 #endif
@@ -1879,8 +1976,8 @@ namespace styx {
     vec4 &operator/=( const vec4 &o );
     vec4 &operator/=( fp64 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp64 operator()( uint32 n ) const;
   };
@@ -1928,12 +2025,16 @@ namespace styx {
     vec4f( fp32 x, fp32 y, fp32 z, fp32 w );
     vec4f( const vec3f &v, fp32 w ); // ( v.x, v.y, v.z, w )
     explicit vec4f( fp32 s );
+#if defined( VECMATH_HAS_SSE2 )
     explicit vec4f( const __m128 &d );
+#endif
     explicit vec4f( const vec_union &d );
     explicit vec4f( const vec_union_f &d );
 
     vec4f &operator=( const vec4f &o );
+#if defined( VECMATH_HAS_SSE2 )
     vec4f &operator=( const __m128 &o );
+#endif
     vec4f &operator+=( const vec4f &o );
     vec4f &operator+=( const fp32 s );
     vec4f &operator-=( const vec4f &o );
@@ -1943,8 +2044,8 @@ namespace styx {
     vec4f &operator/=( const vec4f &o );
     vec4f &operator/=( fp32 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp32 operator()( uint32 n ) const;
   };
@@ -3764,8 +3865,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    quatf::to128() const { return s; }
-  inline vec_union quatf::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f quatf::to128() const { return *this; }
+  inline vec_union   quatf::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
 
@@ -4021,8 +4122,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec2f::to128() const { return s; }
-  inline vec_union vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f vec2f::to128() const { return *this; }
+  inline vec_union   vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
 
@@ -4222,8 +4323,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec3f::to128() const { return s; }
-  inline vec_union vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f vec3f::to128() const { return *this; }
+  inline vec_union   vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
@@ -4414,8 +4515,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec4f::to128() const { return s; }
-  inline vec_union vec4f::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f vec4f::to128() const { return *this; }
+  inline vec_union   vec4f::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 
@@ -5625,8 +5726,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    quatf::to128() const { return s; }
-  inline vec_union quatf::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f quatf::to128() const { return *this; }
+  inline vec_union   quatf::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
 
@@ -5894,8 +5995,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec2f::to128() const { return s; }
-  inline vec_union vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f vec2f::to128() const { return *this; }
+  inline vec_union   vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
 
@@ -6090,8 +6191,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec3f::to128() const { return s; }
-  inline vec_union vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f vec3f::to128() const { return *this; }
+  inline vec_union   vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
@@ -6308,8 +6409,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec4f::to128() const { return s; }
-  inline vec_union vec4f::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f vec4f::to128() const { return *this; }
+  inline vec_union   vec4f::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 
@@ -6468,11 +6569,6 @@ namespace styx {
   inline mat2f::mat2f( const vec2f &r0, const vec2f &r1 ) {
     _m.a[0] = r0.x; _m.a[1] = r0.y;
     _m.a[2] = r1.x; _m.a[3] = r1.y;
-  }
-
-  inline mat2f::mat2f( const __m128 &r0, const __m128 &r1 ) {
-    _m.a[0] = lane( r0, 0 ); _m.a[1] = lane( r0, 1 );
-    _m.a[2] = lane( r1, 0 ); _m.a[3] = lane( r1, 1 );
   }
 
   inline mat2f::mat2f( const vec_union &r0, const vec_union &r1 ) {
@@ -6640,15 +6736,6 @@ namespace styx {
       _r[2].x = r2.x; _r[2].y = r2.y; _r[2].z = r2.z; _r[2].w = 0;
     }
   // clang-format on
-
-  inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
-    _r[0].s = r0;
-    _r[0].w = 0;
-    _r[1].s = r1;
-    _r[1].w = 0;
-    _r[2].s = r2;
-    _r[2].w = 0;
-  }
 
   inline mat3f::mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
     _r[0].x = fp32( r0.a[0] );
@@ -6937,12 +7024,6 @@ namespace styx {
       _r[3].x = r3.x; _r[3].y = r3.y; _r[3].z = r3.z; _r[3].w = r3.w;
     }
   // clang-format on
-  inline mat4f::mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 ) {
-    _r[0].s = r0;
-    _r[1].s = r1;
-    _r[2].s = r2;
-    _r[3].s = r3;
-  }
 
   // clang-format off
     inline mat4f::mat4f(const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3) {
@@ -7299,7 +7380,6 @@ namespace styx {
     k = v.k;
     r = o;
   }
-  inline quatf::quatf( const __m128 &d ) { s = d; }
   inline quatf::quatf( const vec_union &d ) {
     i = (fp32)d.a[0];
     j = (fp32)d.a[1];
@@ -7313,10 +7393,6 @@ namespace styx {
     j = o.j;
     k = o.k;
     r = o.r;
-    return *this;
-  }
-  inline quatf &quatf::operator=( const __m128 &o ) {
-    s = o;
     return *this;
   }
   inline quatf &quatf::operator+=( const quatf &o ) {
@@ -7365,8 +7441,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    quatf::to128() const { return s; }
-  inline vec_union quatf::to256d() const { return helpers::make_vec_union( i, j, k, r ); }
+  inline vec_union_f quatf::to128() const { return *this; }
+  inline vec_union   quatf::to256d() const { return helpers::make_vec_union( i, j, k, r ); }
 
   inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
 
@@ -7544,11 +7620,6 @@ namespace styx {
     z = 0;
     w = 0;
   }
-  inline vec2f::vec2f( const __m128 &d ) {
-    s = d;
-    z = 0;
-    w = 0;
-  }
   inline vec2f::vec2f( const vec_union &d ) {
     x = (fp32)d.a[0];
     y = (fp32)d.a[1];
@@ -7559,12 +7630,6 @@ namespace styx {
   inline vec2f &vec2f::operator=( const vec2f &o ) {
     VECMATH_CHECK_ALIGN( vec2f );
     vec_union_f::operator=( o ); // all four lanes: z and w are 0 in o
-    return *this;
-  }
-  inline vec2f &vec2f::operator=( const __m128 &o ) {
-    s = o;
-    z = 0;
-    w = 0;
     return *this;
   }
   inline vec2f &vec2f::operator+=( const vec2f &o ) {
@@ -7612,8 +7677,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec2f::to128() const { return s; }
-  inline vec_union vec2f::to256d() const { return helpers::make_vec_union( x, y, 0, 0 ); }
+  inline vec_union_f vec2f::to128() const { return *this; }
+  inline vec_union   vec2f::to256d() const { return helpers::make_vec_union( x, y, 0, 0 ); }
 
   inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
 
@@ -7820,10 +7885,6 @@ namespace styx {
     z = s;
     w = 0;
   }
-  inline vec3f::vec3f( const __m128 &d ) {
-    s = d;
-    w = 0;
-  }
   inline vec3f::vec3f( const vec_union &d ) {
     x = (fp32)d.a[0];
     y = (fp32)d.a[1];
@@ -7836,11 +7897,6 @@ namespace styx {
     x = o.x;
     y = o.y;
     z = o.z;
-    return *this;
-  }
-  inline vec3f &vec3f::operator=( const __m128 &o ) {
-    s = o;
-    w = 0;
     return *this;
   }
   inline vec3f &vec3f::operator+=( const vec3f &o ) {
@@ -7892,8 +7948,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec3f::to128() const { return s; }
-  inline vec_union vec3f::to256d() const { return helpers::make_vec_union( x, y, z, 0 ); }
+  inline vec_union_f vec3f::to128() const { return *this; }
+  inline vec_union   vec3f::to256d() const { return helpers::make_vec_union( x, y, z, 0 ); }
 
   inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
@@ -8119,7 +8175,6 @@ namespace styx {
     z = o;
     w = o;
   }
-  inline vec4f::vec4f( const __m128 &d ) { s = d; }
   inline vec4f::vec4f( const vec_union &d ) {
     x = (fp32)d.a[0];
     y = (fp32)d.a[1];
@@ -8133,10 +8188,6 @@ namespace styx {
     y = o.y;
     z = o.z;
     w = o.w;
-    return *this;
-  }
-  inline vec4f &vec4f::operator=( const __m128 &o ) {
-    s = o;
     return *this;
   }
   inline vec4f &vec4f::operator+=( const vec4f &o ) {
@@ -8196,8 +8247,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec4f::to128() const { return s; }
-  inline vec_union vec4f::to256d() const { return helpers::make_vec_union( x, y, z, w ); }
+  inline vec_union_f vec4f::to128() const { return *this; }
+  inline vec_union   vec4f::to256d() const { return helpers::make_vec_union( x, y, z, w ); }
 
   inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 
@@ -10280,7 +10331,9 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    quat::to128() const { return _mm256_cvtpd_ps( s ); }
+  inline vec_union_f quat::to128() const {
+    return helpers::make_vec_union_f( _mm256_cvtpd_ps( s ) );
+  }
   inline vec_union quat::to256d() const {
     vec_union ret;
     ret.s = s;
@@ -10555,7 +10608,9 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec2::to128() const { return _mm256_cvtpd_ps( s ); }
+  inline vec_union_f vec2::to128() const {
+    return helpers::make_vec_union_f( _mm256_cvtpd_ps( s ) );
+  }
   inline vec_union vec2::to256d() const {
     vec_union ret;
     ret.s = s;
@@ -10749,7 +10804,9 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec3::to128() const { return _mm256_cvtpd_ps( s ); }
+  inline vec_union_f vec3::to128() const {
+    return helpers::make_vec_union_f( _mm256_cvtpd_ps( s ) );
+  }
   inline vec_union vec3::to256d() const {
     vec_union ret;
     ret.s = s;
@@ -10939,7 +10996,9 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec4::to128() const { return _mm256_cvtpd_ps( s ); }
+  inline vec_union_f vec4::to128() const {
+    return helpers::make_vec_union_f( _mm256_cvtpd_ps( s ) );
+  }
   inline vec_union vec4::to256d() const {
     vec_union ret;
     ret.s = s;
@@ -11893,7 +11952,7 @@ namespace styx {
 #if defined( VECMATH_FAST_SIMD_ON )
   // VECMATH_FAST_SIMD: the cofactor formulas (expansion along row 0 with shared 2x2 subfactors)
   // paired in registers, faster at v1 and v2 than the block method the other levels use (inverse
-  // 5.7-6.0 against 6.6-6.8 ns, determinant 1.70 against 1.78-1.93), but with other bits in the
+  // 5.7-6.0 against 6.5-6.7 ns, determinant 1.70 against 1.78-1.93), but with other bits in the
   // last places. Same accuracy (explorations/mat4_avx_paired).
 
   inline fp64 determinant( const mat4 &m ) {
@@ -12185,8 +12244,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128 quat::to128() const {
-    return _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) );
+  inline vec_union_f quat::to128() const {
+    return helpers::make_vec_union_f( _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) ) );
   }
   inline vec_union quat::to256d() const { return *this; }
 
@@ -12459,7 +12518,9 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec2::to128() const { return _mm_cvtpd_ps( h[0] ); }
+  inline vec_union_f vec2::to128() const {
+    return helpers::make_vec_union_f( _mm_cvtpd_ps( h[0] ) );
+  }
   inline vec_union vec2::to256d() const { return *this; }
 
   inline fp64 vec2::operator()( uint32 n ) const { return a[n]; }
@@ -12657,8 +12718,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128 vec3::to128() const {
-    return _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) );
+  inline vec_union_f vec3::to128() const {
+    return helpers::make_vec_union_f( _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) ) );
   }
   inline vec_union vec3::to256d() const { return *this; }
 
@@ -12884,8 +12945,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128 vec4::to128() const {
-    return _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) );
+  inline vec_union_f vec4::to128() const {
+    return helpers::make_vec_union_f( _mm_movelh_ps( _mm_cvtpd_ps( h[0] ), _mm_cvtpd_ps( h[1] ) ) );
   }
   inline vec_union vec4::to256d() const { return *this; }
 
@@ -13069,11 +13130,6 @@ namespace styx {
     _m.a[2] = r1.x; _m.a[3] = r1.y;
   }
 
-  inline mat2::mat2( const __m128 &r0, const __m128 &r1 ) {
-    _m.a[0] = fp64( lane( r0, 0 ) ); _m.a[1] = fp64( lane( r0, 1 ) );
-    _m.a[2] = fp64( lane( r1, 0 ) ); _m.a[3] = fp64( lane( r1, 1 ) );
-  }
-
   inline mat2::mat2( const vec_union &r0, const vec_union &r1 ) {
     _m.a[0] = r0.a[0]; _m.a[1] = r0.a[1];
     _m.a[2] = r1.a[0]; _m.a[3] = r1.a[1];
@@ -13239,21 +13295,6 @@ namespace styx {
       _r[2].x = r2.x; _r[2].y = r2.y; _r[2].z = r2.z; _r[2].w = 0;
     }
   // clang-format on
-
-  inline mat3::mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
-    _r[0].x = fp64( lane( r0, 0 ) );
-    _r[0].y = fp64( lane( r0, 1 ) );
-    _r[0].z = fp64( lane( r0, 2 ) );
-    _r[0].w = 0;
-    _r[1].x = fp64( lane( r1, 0 ) );
-    _r[1].y = fp64( lane( r1, 1 ) );
-    _r[1].z = fp64( lane( r1, 2 ) );
-    _r[1].w = 0;
-    _r[2].x = fp64( lane( r2, 0 ) );
-    _r[2].y = fp64( lane( r2, 1 ) );
-    _r[2].z = fp64( lane( r2, 2 ) );
-    _r[2].w = 0;
-  }
 
   inline mat3::mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
     _r[0]   = r0;
@@ -13531,24 +13572,6 @@ namespace styx {
       _r[3].x = r3.x; _r[3].y = r3.y; _r[3].z = r3.z; _r[3].w = r3.w;
     }
   // clang-format on
-  inline mat4::mat4( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 ) {
-    _r[0].x = (fp64)lane( r0, 0 );
-    _r[0].y = (fp64)lane( r0, 1 );
-    _r[0].z = (fp64)lane( r0, 2 );
-    _r[0].w = (fp64)lane( r0, 3 );
-    _r[1].x = (fp64)lane( r1, 0 );
-    _r[1].y = (fp64)lane( r1, 1 );
-    _r[1].z = (fp64)lane( r1, 2 );
-    _r[1].w = (fp64)lane( r1, 3 );
-    _r[2].x = (fp64)lane( r2, 0 );
-    _r[2].y = (fp64)lane( r2, 1 );
-    _r[2].z = (fp64)lane( r2, 2 );
-    _r[2].w = (fp64)lane( r2, 3 );
-    _r[3].x = (fp64)lane( r3, 0 );
-    _r[3].y = (fp64)lane( r3, 1 );
-    _r[3].z = (fp64)lane( r3, 2 );
-    _r[3].w = (fp64)lane( r3, 3 );
-  }
 
   // clang-format off
   inline mat4::mat4(const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3) {
@@ -13905,12 +13928,6 @@ namespace styx {
     k = v.k;
     r = o;
   }
-  inline quat::quat( const __m128 &d ) {
-    i = (fp64)lane( d, 0 );
-    j = (fp64)lane( d, 1 );
-    k = (fp64)lane( d, 2 );
-    r = (fp64)lane( d, 3 );
-  }
   inline quat::quat( const vec_union &d ) { vec_union::operator=( d ); }
 
   inline quat &quat::operator=( const quat &o ) {
@@ -13919,13 +13936,6 @@ namespace styx {
     j = o.j;
     k = o.k;
     r = o.r;
-    return *this;
-  }
-  inline quat &quat::operator=( const __m128 &o ) {
-    i = (fp64)lane( o, 0 );
-    j = (fp64)lane( o, 1 );
-    k = (fp64)lane( o, 2 );
-    r = (fp64)lane( o, 3 );
     return *this;
   }
   inline quat &quat::operator+=( const quat &o ) {
@@ -13974,8 +13984,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128 quat::to128() const {
-    return _mm_setr_ps( (float)i, (float)j, (float)k, (float)r );
+  inline vec_union_f quat::to128() const {
+    return helpers::make_vec_union_f( (float)i, (float)j, (float)k, (float)r );
   }
   inline vec_union quat::to256d() const { return *this; }
 
@@ -14158,12 +14168,6 @@ namespace styx {
     z = 0;
     w = 0;
   }
-  inline vec2::vec2( const __m128 &d ) {
-    x = (fp64)lane( d, 0 );
-    y = (fp64)lane( d, 1 );
-    z = 0;
-    w = 0;
-  }
   inline vec2::vec2( const vec_union &d ) {
     vec_union::operator=( d );
     z = 0;
@@ -14173,13 +14177,6 @@ namespace styx {
   inline vec2 &vec2::operator=( const vec2 &o ) {
     VECMATH_CHECK_ALIGN( vec2 );
     vec_union::operator=( o ); // all four lanes: z and w are 0 in o
-    return *this;
-  }
-  inline vec2 &vec2::operator=( const __m128 &o ) {
-    x = (fp64)lane( o, 0 );
-    y = (fp64)lane( o, 1 );
-    z = 0;
-    w = 0;
     return *this;
   }
   inline vec2 &vec2::operator+=( const vec2 &o ) {
@@ -14223,7 +14220,9 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec2::to128() const { return _mm_setr_ps( (float)x, (float)y, 0, 0 ); }
+  inline vec_union_f vec2::to128() const {
+    return helpers::make_vec_union_f( (float)x, (float)y, 0, 0 );
+  }
   inline vec_union vec2::to256d() const { return *this; }
 
   inline fp64 vec2::operator()( uint32 n ) const { return a[n]; }
@@ -14429,12 +14428,6 @@ namespace styx {
     z = v;
     w = 0;
   }
-  inline vec3::vec3( const __m128 &d ) {
-    x = (fp64)lane( d, 0 );
-    y = (fp64)lane( d, 1 );
-    z = (fp64)lane( d, 2 );
-    w = 0;
-  }
   inline vec3::vec3( const vec_union &d ) {
     vec_union::operator=( d );
     w = 0;
@@ -14445,12 +14438,6 @@ namespace styx {
     x = o.x;
     y = o.y;
     z = o.z;
-    return *this;
-  }
-  inline vec3 &vec3::operator=( const __m128 &o ) {
-    x = (fp64)lane( o, 0 );
-    y = (fp64)lane( o, 1 );
-    z = (fp64)lane( o, 2 );
     return *this;
   }
   inline vec3 &vec3::operator+=( const vec3 &o ) {
@@ -14503,7 +14490,9 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec3::to128() const { return _mm_setr_ps( (float)x, (float)y, (float)z, 0 ); }
+  inline vec_union_f vec3::to128() const {
+    return helpers::make_vec_union_f( (float)x, (float)y, (float)z, 0 );
+  }
   inline vec_union vec3::to256d() const { return *this; }
 
   inline fp64 vec3::operator()( uint32 n ) const { return a[n]; }
@@ -14730,12 +14719,6 @@ namespace styx {
     z = s;
     w = s;
   }
-  inline vec4::vec4( const __m128 &d ) {
-    x = (fp64)lane( d, 0 );
-    y = (fp64)lane( d, 1 );
-    z = (fp64)lane( d, 2 );
-    w = (fp64)lane( d, 3 );
-  }
   inline vec4::vec4( const vec_union &d ) { vec_union::operator=( d ); }
 
   inline vec4 &vec4::operator=( const vec4 &o ) {
@@ -14744,13 +14727,6 @@ namespace styx {
     y = o.y;
     z = o.z;
     w = o.w;
-    return *this;
-  }
-  inline vec4 &vec4::operator=( const __m128 &o ) {
-    x = (fp64)lane( o, 0 );
-    y = (fp64)lane( o, 1 );
-    z = (fp64)lane( o, 2 );
-    w = (fp64)lane( o, 3 );
     return *this;
   }
   inline vec4 &vec4::operator+=( const vec4 &o ) {
@@ -14810,8 +14786,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128 vec4::to128() const {
-    return _mm_setr_ps( (float)x, (float)y, (float)z, (float)w );
+  inline vec_union_f vec4::to128() const {
+    return helpers::make_vec_union_f( (float)x, (float)y, (float)z, (float)w );
   }
   inline vec_union vec4::to256d() const { return *this; }
 
@@ -15002,10 +14978,10 @@ namespace styx {
 #endif
 
 // Explicit conversions shared by every SIMD path:
-// - from the float storage (vec_union_f) to every vector/quat type. They only use portable code
-//   (.s of vec_union_f is a plain SSE register, cvt_vec_union picks AVX or SSE itself, and copying
-//   a whole vec_union stays SSE-only on MSVC). Lanes the target type does not have are zeroed:
-//   vec2 keeps x and y, vec3 keeps x, y and z, vec4 and quat keep all four.
+// - from the float storage (vec_union_f) to every vector/quat type. They use only the registers
+//   of the level (the elements in the scalar build; cvt_vec_union picks AVX, SSE or the elements
+//   itself, and copying a whole vec_union stays SSE-only on MSVC). Lanes the target type does not
+//   have are zeroed: vec2 keeps x and y, vec3 keeps x, y and z, vec4 and quat keep all four.
 // - between the precisions of each matrix size, row by row through the vector conversions;
 // - from quaternions to rotation matrices (mat3, mat4) and to rotation-and-translation matrices
 //   (mat4).
@@ -15019,33 +14995,41 @@ namespace styx {
   // Element by element: the scalar code reads the elements one by one, and the masked forms below
   // made MSVC's scalar build slower (benchmarks/chains, skinning, orthonormal: 13.8 -> 28 ns).
   inline vec2f::vec2f( const vec_union_f &d ) {
-    s = d.s;
+    x = d.x;
+    y = d.y;
     z = 0;
     w = 0;
   }
   inline vec3f::vec3f( const vec_union_f &d ) {
-    s = d.s;
+    x = d.x;
+    y = d.y;
+    z = d.z;
     w = 0;
   }
+  inline vec4f::vec4f( const vec_union_f &d ) { vec_union_f::operator=( d ); }
+  inline quatf::quatf( const vec_union_f &d ) { vec_union_f::operator=( d ); }
 #else
   // The unused lanes are zeroed in the register (and with a mask), never by element stores after
   // the whole-register write: the next load of the vector would wait for both stores (store
   // forwarding fails), as it did on MSVC.
   inline vec2f::vec2f( const vec_union_f &d ) { s = helpers::keep_xy_ps( d.s ); }
   inline vec3f::vec3f( const vec_union_f &d ) { s = helpers::keep_xyz_ps( d.s ); }
-#endif
   inline vec4f::vec4f( const vec_union_f &d ) { s = d.s; }
   inline quatf::quatf( const vec_union_f &d ) { s = d.s; }
+#endif
 
   // ---- float -> double ----------------------------------------------------------------------
 #if defined( VECMATH_SCALAR )
   inline vec2::vec2( const vec_union_f &d ) {
-    vec_union::operator=( helpers::cvt_vec_union( d.s ) );
+    x = d.x;
+    y = d.y;
     z = 0;
     w = 0;
   }
   inline vec3::vec3( const vec_union_f &d ) {
-    vec_union::operator=( helpers::cvt_vec_union( d.s ) );
+    x = d.x;
+    y = d.y;
+    z = d.z;
     w = 0;
   }
 #else
@@ -15057,12 +15041,8 @@ namespace styx {
     vec_union::operator=( helpers::cvt_vec_union( helpers::keep_xyz_ps( d.s ) ) );
   }
 #endif
-  inline vec4::vec4( const vec_union_f &d ) {
-    vec_union::operator=( helpers::cvt_vec_union( d.s ) );
-  }
-  inline quat::quat( const vec_union_f &d ) {
-    vec_union::operator=( helpers::cvt_vec_union( d.s ) );
-  }
+  inline vec4::vec4( const vec_union_f &d ) { vec_union::operator=( helpers::cvt_vec_union( d ) ); }
+  inline quat::quat( const vec_union_f &d ) { vec_union::operator=( helpers::cvt_vec_union( d ) ); }
 
   // ---- matrices: change of precision ----------------------------------------------------------
   inline mat2::mat2( const mat2f &m ) : mat2( vec2( m( 0 ) ), vec2( m( 1 ) ) ) {}

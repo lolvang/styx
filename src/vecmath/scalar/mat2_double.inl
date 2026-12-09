@@ -23,10 +23,6 @@ namespace styx {
     _m.a[2] = r1.x; _m.a[3] = r1.y;
   }
 
-  inline mat2::mat2( const __m128 &r0, const __m128 &r1 ) {
-    _m.a[0] = fp64( lane( r0, 0 ) ); _m.a[1] = fp64( lane( r0, 1 ) );
-    _m.a[2] = fp64( lane( r1, 0 ) ); _m.a[3] = fp64( lane( r1, 1 ) );
-  }
 
   inline mat2::mat2( const vec_union &r0, const vec_union &r1 ) {
     _m.a[0] = r0.a[0]; _m.a[1] = r0.a[1];

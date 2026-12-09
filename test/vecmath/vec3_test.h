@@ -172,6 +172,34 @@ namespace styx {
       "the double types from __m256d must be explicit"
     );
 #endif
+    // The storage holds only the registers of the level, and hands them out only explicitly:
+    // __m128 from v1 up, __m256d from avx up.
+#if defined( VECMATH_HAS_SSE2 )
+    static_assert(
+      std::is_constructible<__m128, const vec3f &>::value &&
+        std::is_constructible<__m128, const vec_union_f &>::value &&
+        !std::is_convertible<const vec3f &, __m128>::value &&
+        !std::is_convertible<const vec_union_f &, __m128>::value,
+      "vec_union_f to __m128 must be explicit"
+    );
+#else
+    static_assert(
+      !std::is_constructible<__m128, const vec_union_f &>::value,
+      "no __m128 from the storage below v1"
+    );
+#endif
+#if defined( VECMATH_HAS_AVX )
+    static_assert(
+      std::is_constructible<__m256d, const vec_union &>::value &&
+        !std::is_convertible<const vec_union &, __m256d>::value,
+      "vec_union to __m256d must be explicit"
+    );
+#else
+    static_assert(
+      !std::is_constructible<__m256d, const vec_union &>::value,
+      "no __m256d from the storage below avx"
+    );
+#endif
 #if defined( __GNUC__ ) && !defined( __clang__ )
 #pragma GCC diagnostic pop
 #endif

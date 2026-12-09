@@ -5,7 +5,11 @@ namespace styx {
     TEST_CASE( "mat2_create_access" ) {
       mat2 m0( 1, 2, 6, 7 );
       mat2 m1( vec2( 1, 2 ), vec2( 6, 7 ) );
-      mat2 m2( m0( 0 ).to128(), m0( 1 ).to128() );
+#if defined( VECMATH_HAS_SSE2 )
+      mat2 m2( __m128( m0( 0 ).to128() ), __m128( m0( 1 ).to128() ) );
+#else
+      mat2 m2( vec2( m0( 0 ).to128() ), vec2( m0( 1 ).to128() ) );
+#endif
       mat2 m3( m0( 0 ).to256d(), m0( 1 ).to256d() );
       CHECK( m0 == m1 );
       CHECK( m1 == m2 );
@@ -185,7 +189,9 @@ namespace styx {
       CHECK( rows_zw_zero( A ) );
       CHECK( rows_zw_zero( mat2( 3 ) ) );
       CHECK( rows_zw_zero( mat2( v, v ) ) );
+#if defined( VECMATH_HAS_SSE2 )
       CHECK( rows_zw_zero( mat2( _mm_setr_ps( 1, 2, 3, 4 ), _mm_setr_ps( 5, 6, 7, 8 ) ) ) );
+#endif
       CHECK( rows_zw_zero( mat2::identity() ) );
       CHECK( rows_zw_zero( A + B ) );
       CHECK( rows_zw_zero( A - B ) );

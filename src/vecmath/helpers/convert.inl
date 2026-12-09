@@ -1,7 +1,8 @@
 #pragma once
 
 // Conversions between the storage types (namespace styx::helpers, not part of the API): used by
-// conversions.inl, the scalar and the sse code.
+// conversions.inl and the code of every level. Each uses only the registers of its level: the AVX
+// register from avx, the SSE registers from v1, the elements in the scalar build.
 
 namespace styx {
   namespace helpers {
@@ -15,11 +16,29 @@ namespace styx {
       return r;
     }
 
-    // 4 floats -> 4 doubles. __AVX__ is defined by clang/gcc for AVX targets and by MSVC for
-    // /arch:AVX and up.
+    inline vec_union_f make_vec_union_f( fp32 a, fp32 b, fp32 c, fp32 d ) {
+      vec_union_f r;
+      r.a[0] = a;
+      r.a[1] = b;
+      r.a[2] = c;
+      r.a[3] = d;
+      return r;
+    }
+
+#if defined( VECMATH_HAS_SSE2 )
+    inline vec_union_f make_vec_union_f( const __m128 &v ) {
+      vec_union_f r;
+      r.s = v;
+      return r;
+    }
+#endif
+
+    // 4 floats -> 4 doubles, 4 doubles -> 4 floats: from and to an SSE register (v1 and up), and
+    // between the storage types at every level.
+#if defined( VECMATH_HAS_SSE2 )
     inline vec_union cvt_vec_union( const __m128 &v ) {
       vec_union r;
-#if defined( __AVX__ )
+#if defined( VECMATH_HAS_AVX )
       r.s = _mm256_cvtps_pd( v );
 #else
       r.h[0] = _mm_cvtps_pd( v );
@@ -27,15 +46,25 @@ namespace styx {
 #endif
       return r;
     }
-
-    // 4 doubles -> 4 floats.
     inline __m128 cvt_m128( const vec_union &v ) {
-#if defined( __AVX__ )
+#if defined( VECMATH_HAS_AVX )
       return _mm256_cvtpd_ps( v.s );
 #else
       return _mm_movelh_ps( _mm_cvtpd_ps( v.h[0] ), _mm_cvtpd_ps( v.h[1] ) );
 #endif
     }
+    inline vec_union   cvt_vec_union( const vec_union_f &v ) { return cvt_vec_union( v.s ); }
+    inline vec_union_f cvt_vec_union_f( const vec_union &v ) {
+      return make_vec_union_f( cvt_m128( v ) );
+    }
+#else
+    inline vec_union cvt_vec_union( const vec_union_f &v ) {
+      return make_vec_union( v.a[0], v.a[1], v.a[2], v.a[3] );
+    }
+    inline vec_union_f cvt_vec_union_f( const vec_union &v ) {
+      return make_vec_union_f( (fp32)v.a[0], (fp32)v.a[1], (fp32)v.a[2], (fp32)v.a[3] );
+    }
+#endif
 
   } // namespace helpers
 } // namespace styx

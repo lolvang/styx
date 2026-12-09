@@ -130,6 +130,8 @@ namespace styx {
       CHECK( sgn( f2 ) == fs2 );
     }
 
+    // Uses SSE intrinsics directly, so only built from v1 up.
+#if defined( VECMATH_HAS_SSE2 )
     TEST_CASE( "sse_bit_mask_sign" ) {
       using xor_shift::Rng32;
       Rng32  rng = Rng32( (uint32)time( NULL ) );
@@ -145,6 +147,7 @@ namespace styx {
       CHECK( sgn( lane( a, 2 ) ) == lane( c, 2 ) );
       CHECK( sgn( lane( a, 3 ) ) == lane( c, 3 ) );
     }
+#endif
 
     // Uses AVX intrinsics directly, so only built from the AVX level up (clang needs AVX enabled).
 #if defined( VECMATH_HAS_AVX )

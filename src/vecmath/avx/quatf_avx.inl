@@ -52,8 +52,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    quatf::to128() const { return s; }
-  inline vec_union quatf::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f quatf::to128() const { return *this; }
+  inline vec_union   quatf::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
 

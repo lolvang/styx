@@ -20,7 +20,9 @@ namespace styx {
     );
     // clang-format on
     mat4( const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3 );
+#if defined( VECMATH_HAS_SSE2 )
     mat4( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
+#endif
     explicit mat4(
       const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
     );

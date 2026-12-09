@@ -55,8 +55,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    vec3f::to128() const { return s; }
-  inline vec_union vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union_f vec3f::to128() const { return *this; }
+  inline vec_union   vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
 
   inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 

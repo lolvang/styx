@@ -6,7 +6,9 @@ namespace styx {
     vec2() { VECMATH_CHECK_ALIGN( vec2 ); }
     vec2( fp64 x, fp64 y );
     explicit vec2( fp64 s );
+#if defined( VECMATH_HAS_SSE2 )
     explicit vec2( const __m128 &d );
+#endif
     explicit vec2( const vec_union &d );
     explicit vec2( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
@@ -14,7 +16,9 @@ namespace styx {
 #endif
 
     vec2 &operator=( const vec2 &o );
+#if defined( VECMATH_HAS_SSE2 )
     vec2 &operator=( const __m128 &o );
+#endif
 #if defined( VECMATH_HAS_AVX )
     vec2 &operator=( const __m256d &o );
 #endif
@@ -27,8 +31,8 @@ namespace styx {
     vec2 &operator/=( const vec2 &o );
     vec2 &operator/=( fp64 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp64 operator()( uint32 n ) const;
   };

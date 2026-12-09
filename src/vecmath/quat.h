@@ -9,7 +9,9 @@ namespace styx {
     quat( fp64 x, fp64 y, fp64 z, fp64 w );
     quat( const vec3 &v, fp64 s );
     explicit quat( fp64 s );
+#if defined( VECMATH_HAS_SSE2 )
     explicit quat( const __m128 &d );
+#endif
     explicit quat( const vec_union &d );
     explicit quat( const vec_union_f &d );
 #if defined( VECMATH_HAS_AVX )
@@ -17,7 +19,9 @@ namespace styx {
 #endif
 
     quat &operator=( const quat &o );
+#if defined( VECMATH_HAS_SSE2 )
     quat &operator=( const __m128 &o );
+#endif
 #if defined( VECMATH_HAS_AVX )
     quat &operator=( const __m256d &o );
 #endif
@@ -28,8 +32,8 @@ namespace styx {
     quat &operator/=( const quat &o );
     quat &operator/=( fp64 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp64 operator()( uint32 n ) const;
 

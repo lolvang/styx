@@ -6,12 +6,16 @@ namespace styx {
     vec3f() { VECMATH_CHECK_ALIGN( vec3f ); }
     vec3f( fp32 x, fp32 y, fp32 z );
     explicit vec3f( fp32 s );
+#if defined( VECMATH_HAS_SSE2 )
     explicit vec3f( const __m128 &d );
+#endif
     explicit vec3f( const vec_union &d );
     explicit vec3f( const vec_union_f &d );
 
     vec3f &operator=( const vec3f &o );
+#if defined( VECMATH_HAS_SSE2 )
     vec3f &operator=( const __m128 &o );
+#endif
     vec3f &operator+=( const vec3f &o );
     vec3f &operator+=( const fp32 s );
     vec3f &operator-=( const vec3f &o );
@@ -21,8 +25,8 @@ namespace styx {
     vec3f &operator/=( const vec3f &o );
     vec3f &operator/=( fp32 o );
 
-    __m128    to128() const;
-    vec_union to256d() const;
+    vec_union_f to128() const;
+    vec_union   to256d() const;
 
     fp32 operator()( uint32 n ) const;
   };

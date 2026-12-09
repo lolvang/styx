@@ -25,7 +25,6 @@ namespace styx {
     k = v.k;
     r = o;
   }
-  inline quatf::quatf( const __m128 &d ) { s = d; }
   inline quatf::quatf( const vec_union &d ) {
     i = (fp32)d.a[0];
     j = (fp32)d.a[1];
@@ -39,10 +38,6 @@ namespace styx {
     j = o.j;
     k = o.k;
     r = o.r;
-    return *this;
-  }
-  inline quatf &quatf::operator=( const __m128 &o ) {
-    s = o;
     return *this;
   }
   inline quatf &quatf::operator+=( const quatf &o ) {
@@ -91,8 +86,8 @@ namespace styx {
     return *this;
   }
 
-  inline __m128    quatf::to128() const { return s; }
-  inline vec_union quatf::to256d() const { return helpers::make_vec_union( i, j, k, r ); }
+  inline vec_union_f quatf::to128() const { return *this; }
+  inline vec_union   quatf::to256d() const { return helpers::make_vec_union( i, j, k, r ); }
 
   inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
 

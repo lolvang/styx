@@ -14,7 +14,9 @@ namespace styx {
     mat2( fp64 m00, fp64 m01, fp64 m10, fp64 m11 );
 
     mat2( const vec2 &r0, const vec2 &r1 );
+#if defined( VECMATH_HAS_SSE2 )
     mat2( const __m128 &r0, const __m128 &r1 );
+#endif
     explicit mat2( const vec_union &r0, const vec_union &r1 );
 
     explicit mat2( const mat2f &m ); // change of precision
