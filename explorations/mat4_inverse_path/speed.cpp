@@ -47,6 +47,14 @@ LOOPS( f_lib, mat4f, styx::inverse )
 #if defined( VECMATH_HAS_AVX2 )
 LOOPS( d_ymm, mat4, path::inverse_ymm )
 #endif
+#if defined( VECMATH_HAS_AVX ) && !defined( VECMATH_HAS_AVX2 )
+LOOPS( d_avp, mat4, path::inverse_avx_d<false> )
+LOOPS( d_avb, mat4, path::inverse_avx_d<true> )
+#endif
+#if defined( VECMATH_HAS_SSE2 ) && !defined( VECMATH_HAS_AVX )
+LOOPS( d_sse, mat4, path::inverse_sse_d<false> )
+LOOPS( d_s2d, mat4, path::inverse_sse_d<true> )
+#endif
 #if defined( VECMATH_HAS_AVX512 )
 LOOPS( f_zmm, mat4f, path::inverse_zmm_f )
 #endif
@@ -130,10 +138,18 @@ int main() {
     "last.\n",
     path::level_name()
   );
-  variant<mat4> d[2] = { { "library", { batch_d_lib, single_d_lib, chained_d_lib } } };
+  variant<mat4> d[3] = { { "library", { batch_d_lib, single_d_lib, chained_d_lib } } };
   int           nd   = 1;
 #if defined( VECMATH_HAS_AVX2 )
   d[nd++] = { "ymm, short", { batch_d_ymm, single_d_ymm, chained_d_ymm } };
+#endif
+#if defined( VECMATH_HAS_AVX ) && !defined( VECMATH_HAS_AVX2 )
+  d[nd++] = { "avx, short", { batch_d_avp, single_d_avp, chained_d_avp } };
+  d[nd++] = { "avx, short bcast", { batch_d_avb, single_d_avb, chained_d_avb } };
+#endif
+#if defined( VECMATH_HAS_SSE2 ) && !defined( VECMATH_HAS_AVX )
+  d[nd++] = { "sse, short", { batch_d_sse, single_d_sse, chained_d_sse } };
+  d[nd++] = { "sse, short 2div", { batch_d_s2d, single_d_s2d, chained_d_s2d } };
 #endif
   variant<mat4f> f[4] = { { "library", { batch_f_lib, single_f_lib, chained_f_lib } } };
   int            nf   = 1;

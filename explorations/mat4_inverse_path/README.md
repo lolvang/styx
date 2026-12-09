@@ -20,6 +20,10 @@ gives the same bits. Only the shuffles move:
 The `packed` form of the xmm mat4f gathers [ x2 x3 z2 z3 ] into one register for |M| first, so it
 does as many operations as the library.
 
+On 2026-12-09 the two mat4 inverses left were added: mat4 at avx (ymm without FMA) and at v1
+and v2 (xmm, sse/mat4_sse.inl without VECMATH_FAST_SIMD). They are in the section "mat4 at avx,
+v2 and v1" below.
+
 ## Files
 
 - `variants.h` holds the shortened versions.
@@ -89,6 +93,50 @@ The `packed` form keeps clang's v3 throughput within 1% of the library's, but gi
 ns of the latency gain at v2 and avx and with MSVC at v3. `short` is the better trade at every
 level.
 
+## mat4 at avx, v2 and v1 (2026-12-09)
+
+### What changes
+
+At avx, with no FMA and no lane permutes but vperm2f128, the library forms D#C and A#B in one
+register each and then needs two vperm2f128 and a blend for each product that takes them. The
+`short` form makes them straight in the two shuffles the products take, [ p0 p3 p0 p3 ] and
+[ p2 p1 p2 p1 ], from the rows' halves copied into both halves of a register: twice the
+arithmetic for D#C and A#B, but no lane crossing between them and the blocks. |M| is formed in
+place as at v3, with its sum in lanes 2 and 3 so that one swap of halves broadcasts it, and the
+rows are formed while 1 / |M| is computed. `short bcast` loads the rows' halves with
+vbroadcastf128 instead of permuting them.
+
+At v1 and v2 the library's order was already short. The `short` form takes [ dc_k ab_k ] and the
+blocks' determinants straight from swapped unpacks rather than swapping them afterwards, and
+divides [ 1 -1 ] by |M| rather than flipping a sign after the division. `short 2div` divides a
+second time for [ -1 1 ] / |M| instead of swapping the first.
+
+Every version gives the library's bits on every matrix, with clang and with MSVC.
+
+---
+
+### Results
+
+Legend: ns per inverse, the library → the version, the faster of the two runs; lower is better.
+Single measures throughput, chained latency.
+
+| | clang batch | clang single | clang chained | MSVC batch | MSVC single | MSVC chained |
+|---|---:|---:|---:|---:|---:|---:|
+| mat4, avx, short | 5.49 → 5.65 | 5.61 → 5.35 | 13.67 → 11.25 | 5.98 → 5.58 | 6.23 → 5.72 | 14.38 → 11.06 |
+| mat4, avx, short bcast | 5.49 → 6.21 | 5.61 → 5.96 | 13.67 → 11.63 | 5.98 → 5.21 | 6.23 → 5.15 | 14.38 → 11.59 |
+| mat4, v2, short | 6.33 → 6.30 | 6.34 → 6.20 | 11.40 → 10.74 | 6.16 → 6.18 | 6.26 → 6.19 | 11.39 → 10.69 |
+| mat4, v2, short 2div | 6.33 → 6.41 | 6.34 → 6.37 | 11.40 → 10.78 | 6.16 → 6.39 | 6.26 → 6.39 | 11.39 → 10.78 |
+
+At avx, `short` takes 2.4-3.3 ns off the latency on both compilers, and puts it at the v3
+inverse's (11.4-11.8 ns). Its throughput is 4-8% better, except clang's batch mode, 3% worse.
+`short bcast` is the fastest with MSVC in throughput, but 6-13% slower than the library with
+clang and 0.4-0.5 ns behind `short` in latency, so `short` is the better trade.
+
+At v2, `short` takes about 0.7 ns off the latency, and its throughput is within 1% of the library's
+or better. The second division costs throughput and gains nothing.
+
+v1 was checked for bits but not timed; it runs the same code as v2.
+
 ## In the library
 
 All three `short` forms replaced the library's on 2026-12-08: mat4 at v3 in
@@ -96,5 +144,13 @@ All three `short` forms replaced the library's on 2026-12-08: mat4 at v3 in
 mat4f at v1 and v2 in `src/vecmath/sse/mat4f_sse.inl` (the same order without FMA). The tests
 pass at every level with zig and MSVC, debug and release, and with gcc. `mat4f-avx-exact` still
 finds the scalar formulas' bits at every level, and `mat4-inverse-zmm-exact` the library's.
+The two mat4 `short` forms of 2026-12-09 (not `short bcast` or `short 2div`) replaced the
+library's the same day: mat4 at avx in `src/vecmath/avx/mat4_avx.inl`, with D#C and A#B made by
+`avx::mat2_adj_mul_shuffled` in `src/vecmath/avx/helpers/mat2_blocks.inl` (its former avx block
+products went unused and were removed), and mat4 at v1 and v2 in `src/vecmath/sse/mat4_sse.inl`.
+The tests pass at every level with zig and MSVC, debug and release, and with gcc.
+
 In `speed.cpp` the library now times as the `short` forms did, so `exact.cpp` compares them
-with themselves; it stays as the record of the check made before the move.
+with themselves; it stays as the record of the check made before the move. In the single mode of
+`benchmarks/simd_paths` the default v1 and v2 mat4 inverse now takes 6.4-6.5 ns with clang
+(6.8-6.9 before) and 6.8 with MSVC.

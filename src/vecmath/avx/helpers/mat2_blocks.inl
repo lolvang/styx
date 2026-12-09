@@ -1,7 +1,9 @@
 #pragma once
 
 // The 2x2 block products of the mat4 (double) inverse, avx/mat4_avx.inl (not part of the API).
-// With AVX2 they use its lane permutes (namespace styx::avx2), else AVX only (styx::avx). At v4
+// With AVX2 they use its lane permutes (namespace styx::avx2). With AVX only (styx::avx), the
+// inverse makes adjugate( a ) * b straight in the shuffles its products take, and forms those
+// products itself. At v4
 // the inverse keeps two blocks per zmm, and namespace styx::avx512 has the same products on both
 // 256-bit halves at once; adjugate( a ) * b is made in the inverse itself, from M's rows.
 
@@ -69,39 +71,28 @@ namespace styx {
   } // namespace avx2
 #else
   namespace avx {
-    // 2x2 row-major matrices [ a0 a1 a2 a3 ] = [ a0 a1 ; a2 a3 ], one per register.
-    // adjugate( a ) = [ a3 -a1 ; -a2 a0 ].
+    // 2x2 row-major matrices [ a0 a1 a2 a3 ] = [ a0 a1 ; a2 a3 ].
 
-    // a * b = [ a0b0+a1b2  a0b1+a1b3  a2b0+a3b2  a2b1+a3b3 ]
-    inline __m256d mat2_mul( __m256d a, __m256d b ) {
-      __m256d b_lo  = _mm256_permute2f128_pd( b, b, 0x00 ); // [ b0 b1 b0 b1 ]
-      __m256d b_hi  = _mm256_permute2f128_pd( b, b, 0x11 ); // [ b2 b3 b2 b3 ]
-      __m256d b0303 = _mm256_blend_pd( b_lo, b_hi, 0xA );   // [ b0 b3 b0 b3 ]
-      __m256d a1032 = _mm256_permute_pd( a, 0x5 );          // [ a1 a0 a3 a2 ]
-      __m256d b2121 = _mm256_blend_pd( b_hi, b_lo, 0xA );   // [ b2 b1 b2 b1 ]
-      return _mm256_add_pd( _mm256_mul_pd( a, b0303 ), _mm256_mul_pd( a1032, b2121 ) );
-    }
-
-    // adjugate( a ) * b = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ]
-    inline __m256d mat2_adj_mul( __m256d a, __m256d b ) {
-      __m256d a2301 = _mm256_permute2f128_pd( a, a, 0x01 ); // [ a2 a3 a0 a1 ]
-      __m256d a3300 = _mm256_permute_pd( a2301, 0x3 );      // [ a3 a3 a0 a0 ]
-      __m256d a1122 = _mm256_permute_pd( a, 0x3 );          // [ a1 a1 a2 a2 ]
-      __m256d b2301 = _mm256_permute2f128_pd( b, b, 0x01 ); // [ b2 b3 b0 b1 ]
-      return _mm256_sub_pd( _mm256_mul_pd( a3300, b ), _mm256_mul_pd( a1122, b2301 ) );
-    }
-
-    // a * adjugate( b ) = [ a0b3-a1b2  a1b0-a0b1  a2b3-a3b2  a3b0-a2b1 ]
-    inline __m256d mat2_mul_adj( __m256d a, __m256d b ) {
-      __m256d b1032    = _mm256_permute_pd( b, 0x5 );                  // [ b1 b0 b3 b2 ]
-      __m256d b1032_lo = _mm256_permute2f128_pd( b1032, b1032, 0x00 ); // [ b1 b0 b1 b0 ]
-      __m256d b1032_hi = _mm256_permute2f128_pd( b1032, b1032, 0x11 ); // [ b3 b2 b3 b2 ]
-      __m256d b3030    = _mm256_blend_pd( b1032_hi, b1032_lo, 0xA );   // [ b3 b0 b3 b0 ]
-      __m256d a1032    = _mm256_permute_pd( a, 0x5 );                  // [ a1 a0 a3 a2 ]
-      __m256d b_lo     = _mm256_permute2f128_pd( b, b, 0x00 );         // [ b0 b1 b0 b1 ]
-      __m256d b_hi     = _mm256_permute2f128_pd( b, b, 0x11 );         // [ b2 b3 b2 b3 ]
-      __m256d b2121    = _mm256_blend_pd( b_hi, b_lo, 0xA );           // [ b2 b1 b2 b1 ]
-      return _mm256_sub_pd( _mm256_mul_pd( a, b3030 ), _mm256_mul_pd( a1032, b2121 ) );
+    // adjugate( a ) * b = [ p0 p1 p2 p3 ] = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ], made
+    // straight in the two shuffles a * p and a * adjugate( p ) take of it: p0303 =
+    // [ p0 p3 p0 p3 ] and p2121 = [ p2 p1 p2 p1 ]. at and ab hold a's rows [ a0 a1 ] and
+    // [ a2 a3 ] in both halves, bt and bb b's, so every shuffle stays in its half.
+    struct mat2_adj_mul_forms {
+      __m256d p0303, p2121;
+    };
+    inline mat2_adj_mul_forms mat2_adj_mul_shuffled(
+      __m256d at, __m256d ab, __m256d bt, __m256d bb
+    ) {
+      __m256d a3a0 = _mm256_shuffle_pd( ab, at, 0x5 ); // [ a3 a0 a3 a0 ]
+      __m256d a1a2 = _mm256_shuffle_pd( at, ab, 0x5 ); // [ a1 a2 a1 a2 ]
+      __m256d a0a3 = _mm256_shuffle_pd( at, ab, 0xA ); // [ a0 a3 a0 a3 ]
+      __m256d a2a1 = _mm256_shuffle_pd( ab, at, 0xA ); // [ a2 a1 a2 a1 ]
+      __m256d b0b3 = _mm256_shuffle_pd( bt, bb, 0xA ); // [ b0 b3 b0 b3 ]
+      __m256d b2b1 = _mm256_shuffle_pd( bb, bt, 0xA ); // [ b2 b1 b2 b1 ]
+      return {
+        _mm256_sub_pd( _mm256_mul_pd( a3a0, b0b3 ), _mm256_mul_pd( a1a2, b2b1 ) ),
+        _mm256_sub_pd( _mm256_mul_pd( a0a3, b2b1 ), _mm256_mul_pd( a2a1, b0b3 ) )
+      };
     }
   } // namespace avx
 #endif

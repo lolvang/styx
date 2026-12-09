@@ -255,7 +255,7 @@ namespace styx {
 #if defined( VECMATH_FAST_SIMD_ON )
   // VECMATH_FAST_SIMD: the cofactor formulas (expansion along row 0 with shared 2x2 subfactors)
   // paired in registers, faster at v1 and v2 than the block method the other levels use (inverse
-  // 5.7-6.0 against 6.6-6.8 ns, determinant 1.70 against 1.78-1.93), but with other bits in the
+  // 5.7-6.0 against 6.4-6.8 ns, determinant 1.70 against 1.78-1.93), but with other bits in the
   // last places. Same accuracy (explorations/mat4_avx_paired).
 
   inline fp64 determinant( const mat4 &m ) {
@@ -348,32 +348,36 @@ namespace styx {
   // Swapping A with D and B with C turns X into W, Y into Z and D#C into A#B, so each register
   // holds an element of two blocks, [ x_k w_k ] or [ z_k y_k ], computed by the same formula in
   // both lanes: no broadcasts. A block X = [ x0 x1 ; x2 x3 ].
+  // [ dc_k ab_k ] and the blocks' determinants come straight from [ d_k a_k ] and [ c_k b_k ],
+  // and the signed 1 / |M| from the division itself: the same bits as swapping them afterwards,
+  // 0.94x its latency (explorations/mat4_inverse_path).
   inline mat4 inverse( const mat4 &m ) {
     const __m128d &At = m._r[0].h[0], &Ab = m._r[1].h[0];
     const __m128d &Bt = m._r[0].h[1], &Bb = m._r[1].h[1];
     const __m128d &Ct = m._r[2].h[0], &Cb = m._r[3].h[0];
     const __m128d &Dt = m._r[2].h[1], &Db = m._r[3].h[1];
-    // [ a_k d_k ], [ b_k c_k ], [ c_k b_k ] and [ d_k a_k ]
+    // [ a_k d_k ], [ b_k c_k ], [ d_k a_k ] and [ c_k b_k ]
     __m128d ad0 = _mm_unpacklo_pd( At, Dt ), ad1 = _mm_unpackhi_pd( At, Dt );
     __m128d ad2 = _mm_unpacklo_pd( Ab, Db ), ad3 = _mm_unpackhi_pd( Ab, Db );
     __m128d bc0 = _mm_unpacklo_pd( Bt, Ct ), bc1 = _mm_unpackhi_pd( Bt, Ct );
     __m128d bc2 = _mm_unpacklo_pd( Bb, Cb ), bc3 = _mm_unpackhi_pd( Bb, Cb );
+    __m128d da0 = _mm_unpacklo_pd( Dt, At ), da1 = _mm_unpackhi_pd( Dt, At );
+    __m128d da2 = _mm_unpacklo_pd( Db, Ab ), da3 = _mm_unpackhi_pd( Db, Ab );
+    __m128d cb0 = _mm_unpacklo_pd( Ct, Bt ), cb1 = _mm_unpackhi_pd( Ct, Bt );
+    __m128d cb2 = _mm_unpacklo_pd( Cb, Bb ), cb3 = _mm_unpackhi_pd( Cb, Bb );
 
-    // [ |A| |D| ] and [ |B| |C| ]
-    __m128d det_ad = _mm_sub_pd( _mm_mul_pd( ad0, ad3 ), _mm_mul_pd( ad1, ad2 ) );
-    __m128d det_bc = _mm_sub_pd( _mm_mul_pd( bc0, bc3 ), _mm_mul_pd( bc1, bc2 ) );
+    // [ |D| |A| ] and [ |C| |B| ]
+    __m128d det_da = _mm_sub_pd( _mm_mul_pd( da0, da3 ), _mm_mul_pd( da1, da2 ) );
+    __m128d det_cb = _mm_sub_pd( _mm_mul_pd( cb0, cb3 ), _mm_mul_pd( cb1, cb2 ) );
 
-    // [ ab_k dc_k ] of A#B = [ a3b0-a1b2  a3b1-a1b3 ; a0b2-a2b0  a0b3-a2b1 ] and D#C likewise
-    __m128d e0 = _mm_sub_pd( _mm_mul_pd( ad3, bc0 ), _mm_mul_pd( ad1, bc2 ) );
-    __m128d e1 = _mm_sub_pd( _mm_mul_pd( ad3, bc1 ), _mm_mul_pd( ad1, bc3 ) );
-    __m128d e2 = _mm_sub_pd( _mm_mul_pd( ad0, bc2 ), _mm_mul_pd( ad2, bc0 ) );
-    __m128d e3 = _mm_sub_pd( _mm_mul_pd( ad0, bc3 ), _mm_mul_pd( ad2, bc1 ) );
+    // [ dc_k ab_k ] of D#C = [ d3c0-d1c2  d3c1-d1c3 ; d0c2-d2c0  d0c3-d2c1 ] and A#B likewise
+    __m128d f0 = _mm_sub_pd( _mm_mul_pd( da3, cb0 ), _mm_mul_pd( da1, cb2 ) );
+    __m128d f1 = _mm_sub_pd( _mm_mul_pd( da3, cb1 ), _mm_mul_pd( da1, cb3 ) );
+    __m128d f2 = _mm_sub_pd( _mm_mul_pd( da0, cb2 ), _mm_mul_pd( da2, cb0 ) );
+    __m128d f3 = _mm_sub_pd( _mm_mul_pd( da0, cb3 ), _mm_mul_pd( da2, cb1 ) );
 
     // [ x_k w_k ]: x0 = |D|a0 - ( b0 dc0 + b1 dc2 ), x1 = |D|a1 - ( b0 dc1 + b1 dc3 ),
     // x2 = |D|a2 - ( b2 dc0 + b3 dc2 ), x3 = |D|a3 - ( b2 dc1 + b3 dc3 )
-    __m128d det_da = helpers::swap_pd( det_ad );
-    __m128d f0 = helpers::swap_pd( e0 ), f1 = helpers::swap_pd( e1 ); // [ dc_k ab_k ]
-    __m128d f2 = helpers::swap_pd( e2 ), f3 = helpers::swap_pd( e3 );
     __m128d xw0 = _mm_sub_pd(
       _mm_mul_pd( det_da, ad0 ), _mm_add_pd( _mm_mul_pd( bc0, f0 ), _mm_mul_pd( bc1, f2 ) )
     );
@@ -390,8 +394,7 @@ namespace styx {
     // [ z_k y_k ]: z0 = |C|b0 - ( a0 dc3 - a1 dc2 ), z1 = |C|b1 - ( a1 dc0 - a0 dc1 ),
     // z2 = |C|b2 - ( a2 dc3 - a3 dc2 ), z3 = |C|b3 - ( a3 dc0 - a2 dc1 ); this lane order needs
     // only the registers X and W use
-    __m128d det_cb = helpers::swap_pd( det_bc );
-    __m128d zy0    = _mm_sub_pd(
+    __m128d zy0 = _mm_sub_pd(
       _mm_mul_pd( det_cb, bc0 ), _mm_sub_pd( _mm_mul_pd( ad0, f3 ), _mm_mul_pd( ad1, f2 ) )
     );
     __m128d zy1 = _mm_sub_pd(
@@ -411,9 +414,8 @@ namespace styx {
     det         = _mm_unpacklo_pd( det, det ); // [ |M| |M| ]
 
     // The adjugates' signs with 1 / |M| ( -1 / |M| is -( 1 / |M| ) exactly).
-    __m128d r  = _mm_div_pd( _mm_set1_pd( 1.0 ), det );
-    __m128d rt = _mm_xor_pd( r, _mm_set_pd( -0.0, 0.0 ) ); // [ 1 -1 ] / |M|
-    __m128d rb = _mm_xor_pd( r, _mm_set_pd( 0.0, -0.0 ) ); // [ -1 1 ] / |M|
+    __m128d rt = _mm_div_pd( _mm_setr_pd( 1.0, -1.0 ), det ); // [ 1 -1 ] / |M|
+    __m128d rb = helpers::swap_pd( rt );                      // [ -1 1 ] / |M|
     mat4    o;
     o._r[0].h[0] = _mm_mul_pd( _mm_unpacklo_pd( xw3, xw1 ), rt ); // [ x3 -x1 ]
     o._r[0].h[1] = _mm_mul_pd( _mm_unpackhi_pd( zy3, zy1 ), rt ); // [ y3 -y1 ]

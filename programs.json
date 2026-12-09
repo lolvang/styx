@@ -353,13 +353,13 @@
     },
     {
       "step": "mat4-inverse-path-exact",
-      "description": "mat4 (v3) and mat4f inverse with a shorter critical path, against the library's bits, in explorations/mat4_inverse_path",
+      "description": "mat4 and mat4f inverse with a shorter critical path, against the library's bits, in explorations/mat4_inverse_path",
       "source": "explorations/mat4_inverse_path/exact.cpp",
       "levels": ["v1", "v2", "avx", "v3", "v4"]
     },
     {
       "step": "mat4-inverse-path-speed",
-      "description": "mat4 (v3) and mat4f inverse with a shorter critical path, timed in explorations/mat4_inverse_path",
+      "description": "mat4 and mat4f inverse with a shorter critical path, timed in explorations/mat4_inverse_path",
       "source": "explorations/mat4_inverse_path/speed.cpp",
       "levels": ["v2", "avx", "v3", "v4"]
     },

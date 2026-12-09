@@ -95,6 +95,14 @@ int main() {
 #if defined( VECMATH_HAS_AVX2 )
   run<styx::mat4, double>( "mat4 ymm", path::inverse_ymm );
 #endif
+#if defined( VECMATH_HAS_AVX ) && !defined( VECMATH_HAS_AVX2 )
+  run<styx::mat4, double>( "mat4 avx perm", path::inverse_avx_d<false> );
+  run<styx::mat4, double>( "mat4 avx bcast", path::inverse_avx_d<true> );
+#endif
+#if defined( VECMATH_HAS_SSE2 ) && !defined( VECMATH_HAS_AVX )
+  run<styx::mat4, double>( "mat4 sse swap", path::inverse_sse_d<false> );
+  run<styx::mat4, double>( "mat4 sse 2div", path::inverse_sse_d<true> );
+#endif
 #if defined( VECMATH_HAS_AVX512 )
   run<styx::mat4f, float>( "mat4f zmm", path::inverse_zmm_f );
 #endif

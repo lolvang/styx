@@ -1,5 +1,5 @@
-// The library's mat4 (double) inverse at v3 and its mat4f inverse at every level, with the
-// shorter critical path that the v4 mat4 inverse got on 2026-12-08 (explorations/mat4_inverse_zmm,
+// The library's mat4 (double) and mat4f inverses at every level below v4 mat4, with the shorter
+// critical path that the v4 mat4 inverse got on 2026-12-08 (explorations/mat4_inverse_zmm,
 // the "short" form). Each keeps every arithmetic operation of the library's version, with the same
 // operands, so it must give the same bits; only the shuffles move:
 //   - |M| multiplies x2 x3 and z2 z3 in the lanes they are in by row 0 shuffled ahead of time
@@ -7,7 +7,10 @@
 //   - the rows are formed while 1 / |M| is computed, and multiplied by it last
 //   - mat4 (ymm) and mat4f (zmm): the shuffled inputs of D#C and A#B come from the rows, not
 //     from the blocks after they are built
-// The library's versions: src/vecmath/avx/mat4_avx.inl, avx/mat4f_avx.inl, sse/mat4f_sse.inl.
+// mat4 at avx (2026-12-09) makes D#C and A#B straight in the shuffles the products take, and
+// mat4 at v1 and v2 [ dc_k ab_k ] straight from swapped unpacks.
+// The library's versions: src/vecmath/avx/mat4_avx.inl, avx/mat4f_avx.inl, sse/mat4_sse.inl,
+// sse/mat4f_sse.inl.
 // See README.md.
 #pragma once
 
@@ -97,6 +100,212 @@ namespace path {
         _mm256_mul_pd( _mm256_shuffle_pd( zw_hi, zw_lo, 0x0 ), rdet_evn )
       )
     );
+  }
+#endif
+
+#if defined( VECMATH_HAS_AVX ) && !defined( VECMATH_HAS_AVX2 )
+  // adjugate( a ) * b = [ ab0 ab1 ab2 ab3 ] = [ a3b0-a1b2  a3b1-a1b3  a0b2-a2b0  a0b3-a2b1 ], as
+  // avx::mat2_adj_mul, made straight in the two shuffles mat2_mul and mat2_mul_adj take of it:
+  // p0303 = [ ab0 ab3 ab0 ab3 ] and p2121 = [ ab2 ab1 ab2 ab1 ]. at and ab hold the block a's rows
+  // [ a0 a1 ] and [ a2 a3 ] in both halves, bt and bb b's, so every shuffle stays in its half.
+  struct adj_forms {
+    __m256d p0303, p2121;
+  };
+  inline adj_forms adj_mul_forms( __m256d at, __m256d ab, __m256d bt, __m256d bb ) {
+    __m256d a3a0 = _mm256_shuffle_pd( ab, at, 0x5 ); // [ a3 a0 a3 a0 ]
+    __m256d a1a2 = _mm256_shuffle_pd( at, ab, 0x5 ); // [ a1 a2 a1 a2 ]
+    __m256d a0a3 = _mm256_shuffle_pd( at, ab, 0xA ); // [ a0 a3 a0 a3 ]
+    __m256d a2a1 = _mm256_shuffle_pd( ab, at, 0xA ); // [ a2 a1 a2 a1 ]
+    __m256d b0b3 = _mm256_shuffle_pd( bt, bb, 0xA ); // [ b0 b3 b0 b3 ]
+    __m256d b2b1 = _mm256_shuffle_pd( bb, bt, 0xA ); // [ b2 b1 b2 b1 ]
+    return {
+      _mm256_sub_pd( _mm256_mul_pd( a3a0, b0b3 ), _mm256_mul_pd( a1a2, b2b1 ) ),
+      _mm256_sub_pd( _mm256_mul_pd( a0a3, b2b1 ), _mm256_mul_pd( a2a1, b0b3 ) )
+    };
+  }
+
+  // The library's mat4 inverse at the avx level (no FMA; the #else of avx/mat4_avx.inl's AVX2
+  // one), shortened. D#C and A#B are made in the shuffles the products take (adj_mul_forms), from
+  // the rows' halves in both halves of a register: Bcast loads those with vbroadcastf128, else
+  // they are permuted from the rows.
+  template <bool Bcast = false> inline mat4 inverse_avx_d( const mat4 &M ) {
+    __m256d r0 = _mm256_loadu_pd( M._r[0].a );           // [ m00 m01 m02 m03 ]
+    __m256d r1 = _mm256_loadu_pd( M._r[1].a );           // [ m10 m11 m12 m13 ]
+    __m256d r2 = _mm256_loadu_pd( M._r[2].a );           // [ m20 m21 m22 m23 ]
+    __m256d r3 = _mm256_loadu_pd( M._r[3].a );           // [ m30 m31 m32 m33 ]
+    __m256d A  = _mm256_permute2f128_pd( r0, r1, 0x20 ); // [ m00 m01 m10 m11 ]
+    __m256d B  = _mm256_permute2f128_pd( r0, r1, 0x31 ); // [ m02 m03 m12 m13 ]
+    __m256d C  = _mm256_permute2f128_pd( r2, r3, 0x20 ); // [ m20 m21 m30 m31 ]
+    __m256d D  = _mm256_permute2f128_pd( r2, r3, 0x31 ); // [ m22 m23 m32 m33 ]
+
+    // Each row's halves in both halves: rk_lo = [ mk0 mk1 mk0 mk1 ], rk_hi = [ mk2 mk3 mk2 mk3 ]
+    __m256d lo[4], hi[4];
+    if constexpr( Bcast ) {
+      for( int k = 0; k < 4; ++k ) {
+        lo[k] = _mm256_broadcast_pd( reinterpret_cast<const __m128d *>( M._r[k].a ) );
+        hi[k] = _mm256_broadcast_pd( reinterpret_cast<const __m128d *>( M._r[k].a + 2 ) );
+      }
+    } else {
+      __m256d r[4] = { r0, r1, r2, r3 };
+      for( int k = 0; k < 4; ++k ) {
+        lo[k] = _mm256_permute2f128_pd( r[k], r[k], 0x00 );
+        hi[k] = _mm256_permute2f128_pd( r[k], r[k], 0x11 );
+      }
+    }
+
+    // The blocks' determinants, as the library
+    __m256d r02_even = _mm256_unpacklo_pd( r0, r2 ); // [ m00 m20 m02 m22 ]
+    __m256d r13_odd  = _mm256_unpackhi_pd( r1, r3 ); // [ m11 m31 m13 m33 ]
+    __m256d r02_odd  = _mm256_unpackhi_pd( r0, r2 ); // [ m01 m21 m03 m23 ]
+    __m256d r13_even = _mm256_unpacklo_pd( r1, r3 ); // [ m10 m30 m12 m32 ]
+    __m256d det_sub =
+      _mm256_sub_pd( _mm256_mul_pd( r02_even, r13_odd ), _mm256_mul_pd( r02_odd, r13_even ) );
+    __m256d det_lo = _mm256_permute2f128_pd( det_sub, det_sub, 0x00 );
+    __m256d det_hi = _mm256_permute2f128_pd( det_sub, det_sub, 0x11 );
+    __m256d det_a  = _mm256_permute_pd( det_lo, 0x0 );
+    __m256d det_c  = _mm256_permute_pd( det_lo, 0xF );
+    __m256d det_b  = _mm256_permute_pd( det_hi, 0x0 );
+    __m256d det_d  = _mm256_permute_pd( det_hi, 0xF );
+
+    // D#C (D's rows are the rows 2, 3 high halves, C's the low) and A#B, in the forms the
+    // products take; [ p3 p0 p3 p0 ] for mat2_mul_adj is one in-lane swap of p0303
+    adj_forms dc     = adj_mul_forms( hi[2], hi[3], lo[2], lo[3] );
+    adj_forms ab     = adj_mul_forms( lo[0], lo[1], hi[0], hi[1] );
+    __m256d   dc3030 = _mm256_permute_pd( dc.p0303, 0x5 );
+    __m256d   ab3030 = _mm256_permute_pd( ab.p0303, 0x5 );
+
+    // X = |D|A - B(D#C),  Y = |B|C - D(A#B)#,  Z = |C|B - A(D#C)#,  W = |A|D - C(A#B), with
+    // avx::mat2_mul( a, b ) = a b0303 + a1032 b2121 and mat2_mul_adj = a b3030 - a1032 b2121
+    __m256d A1032 = _mm256_permute_pd( A, 0x5 ), B1032 = _mm256_permute_pd( B, 0x5 );
+    __m256d C1032 = _mm256_permute_pd( C, 0x5 ), D1032 = _mm256_permute_pd( D, 0x5 );
+    __m256d x = _mm256_sub_pd(
+      _mm256_mul_pd( det_d, A ),
+      _mm256_add_pd( _mm256_mul_pd( B, dc.p0303 ), _mm256_mul_pd( B1032, dc.p2121 ) )
+    );
+    __m256d y = _mm256_sub_pd(
+      _mm256_mul_pd( det_b, C ),
+      _mm256_sub_pd( _mm256_mul_pd( D, ab3030 ), _mm256_mul_pd( D1032, ab.p2121 ) )
+    );
+    __m256d z = _mm256_sub_pd(
+      _mm256_mul_pd( det_c, B ),
+      _mm256_sub_pd( _mm256_mul_pd( A, dc3030 ), _mm256_mul_pd( A1032, dc.p2121 ) )
+    );
+    __m256d w = _mm256_sub_pd(
+      _mm256_mul_pd( det_a, D ),
+      _mm256_add_pd( _mm256_mul_pd( C, ab.p0303 ), _mm256_mul_pd( C1032, ab.p2121 ) )
+    );
+
+    // |M| = ( m00 x3 - m01 x2 ) + ( m02 z3 - m03 z2 ): the products in the lanes x2 x3 and z2 z3
+    // are in, with row 0 shuffled to [ . . -m01 m00 ] and [ . . -m03 m02 ]; each pair's sum lands
+    // in lanes 2 and 3, and one swap of halves broadcasts it
+    __m256d signs = _mm256_setr_pd( 1.0, 1.0, -1.0, 1.0 );
+    __m256d r0_x  = _mm256_mul_pd( _mm256_permute_pd( lo[0], 0x4 ), signs ); // [ . . -m01 m00 ]
+    __m256d r0_z  = _mm256_mul_pd( _mm256_permute_pd( r0, 0x4 ), signs );    // [ . . -m03 m02 ]
+    __m256d t_x   = _mm256_mul_pd( r0_x, x );
+    __m256d t_z   = _mm256_mul_pd( r0_z, z );
+    __m256d u_x   = _mm256_add_pd( t_x, _mm256_permute_pd( t_x, 0x5 ) );
+    __m256d u_z   = _mm256_add_pd( t_z, _mm256_permute_pd( t_z, 0x5 ) );
+    __m256d s     = _mm256_add_pd( u_x, u_z );
+    __m256d det_m = _mm256_permute2f128_pd( s, s, 0x11 );
+
+    // The rows, then each element times its adjugate sign / |M|, as inverse_ymm
+    __m256d xy_hi    = _mm256_permute2f128_pd( x, y, 0x31 ); // [ x2 x3 y2 y3 ]
+    __m256d xy_lo    = _mm256_permute2f128_pd( x, y, 0x20 ); // [ x0 x1 y0 y1 ]
+    __m256d zw_hi    = _mm256_permute2f128_pd( z, w, 0x31 ); // [ z2 z3 w2 w3 ]
+    __m256d zw_lo    = _mm256_permute2f128_pd( z, w, 0x20 ); // [ z0 z1 w0 w1 ]
+    __m256d rdet_odd = _mm256_div_pd( _mm256_setr_pd( 1.0, -1.0, 1.0, -1.0 ), det_m );
+    __m256d rdet_evn = _mm256_permute_pd( rdet_odd, 0x5 );
+    return avx::m4_result(
+      avx::m4_from_rows(
+        _mm256_mul_pd( _mm256_shuffle_pd( xy_hi, xy_lo, 0xF ), rdet_odd ),
+        _mm256_mul_pd( _mm256_shuffle_pd( xy_hi, xy_lo, 0x0 ), rdet_evn ),
+        _mm256_mul_pd( _mm256_shuffle_pd( zw_hi, zw_lo, 0xF ), rdet_odd ),
+        _mm256_mul_pd( _mm256_shuffle_pd( zw_hi, zw_lo, 0x0 ), rdet_evn )
+      )
+    );
+  }
+#endif
+
+#if defined( VECMATH_HAS_SSE2 ) && !defined( VECMATH_HAS_AVX )
+  // The library's mat4 inverse at v1 and v2 (sse/mat4_sse.inl, without VECMATH_FAST_SIMD),
+  // shortened: [ dc_k ab_k ] and the blocks' determinants come straight from [ d_k a_k ] and
+  // [ c_k b_k ] (no swaps), and the signed 1 / |M| comes from the division itself (no xor).
+  // TwoDiv divides twice for [ 1 -1 ] / |M| and [ -1 1 ] / |M|, else the second is a swap.
+  template <bool TwoDiv = false> inline mat4 inverse_sse_d( const mat4 &m ) {
+    const __m128d &At = m._r[0].h[0], &Ab = m._r[1].h[0];
+    const __m128d &Bt = m._r[0].h[1], &Bb = m._r[1].h[1];
+    const __m128d &Ct = m._r[2].h[0], &Cb = m._r[3].h[0];
+    const __m128d &Dt = m._r[2].h[1], &Db = m._r[3].h[1];
+    __m128d        ad0 = _mm_unpacklo_pd( At, Dt ), ad1 = _mm_unpackhi_pd( At, Dt );
+    __m128d        ad2 = _mm_unpacklo_pd( Ab, Db ), ad3 = _mm_unpackhi_pd( Ab, Db );
+    __m128d        bc0 = _mm_unpacklo_pd( Bt, Ct ), bc1 = _mm_unpackhi_pd( Bt, Ct );
+    __m128d        bc2 = _mm_unpacklo_pd( Bb, Cb ), bc3 = _mm_unpackhi_pd( Bb, Cb );
+    // [ d_k a_k ] and [ c_k b_k ]
+    __m128d da0 = _mm_unpacklo_pd( Dt, At ), da1 = _mm_unpackhi_pd( Dt, At );
+    __m128d da2 = _mm_unpacklo_pd( Db, Ab ), da3 = _mm_unpackhi_pd( Db, Ab );
+    __m128d cb0 = _mm_unpacklo_pd( Ct, Bt ), cb1 = _mm_unpackhi_pd( Ct, Bt );
+    __m128d cb2 = _mm_unpacklo_pd( Cb, Bb ), cb3 = _mm_unpackhi_pd( Cb, Bb );
+
+    // [ |D| |A| ] and [ |C| |B| ]
+    __m128d det_da = _mm_sub_pd( _mm_mul_pd( da0, da3 ), _mm_mul_pd( da1, da2 ) );
+    __m128d det_cb = _mm_sub_pd( _mm_mul_pd( cb0, cb3 ), _mm_mul_pd( cb1, cb2 ) );
+
+    // [ dc_k ab_k ]
+    __m128d f0 = _mm_sub_pd( _mm_mul_pd( da3, cb0 ), _mm_mul_pd( da1, cb2 ) );
+    __m128d f1 = _mm_sub_pd( _mm_mul_pd( da3, cb1 ), _mm_mul_pd( da1, cb3 ) );
+    __m128d f2 = _mm_sub_pd( _mm_mul_pd( da0, cb2 ), _mm_mul_pd( da2, cb0 ) );
+    __m128d f3 = _mm_sub_pd( _mm_mul_pd( da0, cb3 ), _mm_mul_pd( da2, cb1 ) );
+
+    // [ x_k w_k ] and [ z_k y_k ], as the library
+    __m128d xw0 = _mm_sub_pd(
+      _mm_mul_pd( det_da, ad0 ), _mm_add_pd( _mm_mul_pd( bc0, f0 ), _mm_mul_pd( bc1, f2 ) )
+    );
+    __m128d xw1 = _mm_sub_pd(
+      _mm_mul_pd( det_da, ad1 ), _mm_add_pd( _mm_mul_pd( bc0, f1 ), _mm_mul_pd( bc1, f3 ) )
+    );
+    __m128d xw2 = _mm_sub_pd(
+      _mm_mul_pd( det_da, ad2 ), _mm_add_pd( _mm_mul_pd( bc2, f0 ), _mm_mul_pd( bc3, f2 ) )
+    );
+    __m128d xw3 = _mm_sub_pd(
+      _mm_mul_pd( det_da, ad3 ), _mm_add_pd( _mm_mul_pd( bc2, f1 ), _mm_mul_pd( bc3, f3 ) )
+    );
+    __m128d zy0 = _mm_sub_pd(
+      _mm_mul_pd( det_cb, bc0 ), _mm_sub_pd( _mm_mul_pd( ad0, f3 ), _mm_mul_pd( ad1, f2 ) )
+    );
+    __m128d zy1 = _mm_sub_pd(
+      _mm_mul_pd( det_cb, bc1 ), _mm_sub_pd( _mm_mul_pd( ad1, f0 ), _mm_mul_pd( ad0, f1 ) )
+    );
+    __m128d zy2 = _mm_sub_pd(
+      _mm_mul_pd( det_cb, bc2 ), _mm_sub_pd( _mm_mul_pd( ad2, f3 ), _mm_mul_pd( ad3, f2 ) )
+    );
+    __m128d zy3 = _mm_sub_pd(
+      _mm_mul_pd( det_cb, bc3 ), _mm_sub_pd( _mm_mul_pd( ad3, f0 ), _mm_mul_pd( ad2, f1 ) )
+    );
+
+    // |M| = ( a0 x3 - a1 x2 ) + ( b0 z3 - b1 z2 )
+    __m128d ux  = _mm_sub_pd( _mm_mul_pd( ad0, xw3 ), _mm_mul_pd( ad1, xw2 ) );
+    __m128d uz  = _mm_sub_pd( _mm_mul_pd( bc0, zy3 ), _mm_mul_pd( bc1, zy2 ) );
+    __m128d det = _mm_add_sd( ux, uz );
+    det         = _mm_unpacklo_pd( det, det );
+
+    // [ 1 -1 ] / |M| and [ -1 1 ] / |M| ( -1 / |M| is -( 1 / |M| ) exactly)
+    __m128d rt = _mm_div_pd( _mm_setr_pd( 1.0, -1.0 ), det );
+    __m128d rb;
+    if constexpr( TwoDiv ) {
+      rb = _mm_div_pd( _mm_setr_pd( -1.0, 1.0 ), det );
+    } else {
+      rb = _mm_shuffle_pd( rt, rt, 0x1 );
+    }
+    mat4 o;
+    o._r[0].h[0] = _mm_mul_pd( _mm_unpacklo_pd( xw3, xw1 ), rt );
+    o._r[0].h[1] = _mm_mul_pd( _mm_unpackhi_pd( zy3, zy1 ), rt );
+    o._r[1].h[0] = _mm_mul_pd( _mm_unpacklo_pd( xw2, xw0 ), rb );
+    o._r[1].h[1] = _mm_mul_pd( _mm_unpackhi_pd( zy2, zy0 ), rb );
+    o._r[2].h[0] = _mm_mul_pd( _mm_unpacklo_pd( zy3, zy1 ), rt );
+    o._r[2].h[1] = _mm_mul_pd( _mm_unpackhi_pd( xw3, xw1 ), rt );
+    o._r[3].h[0] = _mm_mul_pd( _mm_unpacklo_pd( zy2, zy0 ), rb );
+    o._r[3].h[1] = _mm_mul_pd( _mm_unpackhi_pd( xw2, xw0 ), rb );
+    return o;
   }
 #endif
 
