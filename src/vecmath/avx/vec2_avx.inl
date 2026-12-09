@@ -105,21 +105,34 @@ namespace styx {
   inline vec2 operator+( const vec2 &a, const vec2 &b ) {
     return avx::vec2_no_mask( _mm256_add_pd( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its z and w lanes are +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec2 operator+( const vec2 &v, const fp64 s ) {
-    return vec2( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) ) );
+    return avx::vec2_no_mask(
+      _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) )
+    );
   }
   inline vec2 operator+( const fp64 s, const vec2 &v ) {
-    return vec2( _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s ) );
+    return avx::vec2_no_mask(
+      _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s )
+    );
   }
 
   inline vec2 operator-( const vec2 &a, const vec2 &b ) {
     return avx::vec2_no_mask( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec2 operator-( const vec2 &v, const fp64 s ) {
-    return vec2( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) ) );
+    return avx::vec2_no_mask(
+      _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) )
+    );
   }
   inline vec2 operator-( const fp64 s, const vec2 &v ) {
-    return vec2( _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s ) );
+    return avx::vec2_no_mask(
+      _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s )
+    );
   }
 
   inline vec2 operator*( const vec2 &a, const vec2 &b ) {
@@ -139,7 +152,7 @@ namespace styx {
     return vec2( _mm256_div_pd( v.s, _mm256_set1_pd( s ) ) );
   }
   inline vec2 operator/( const fp64 s, const vec2 &v ) {
-    return vec2( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s ) );
+    return vec2( _mm256_div_pd( _mm256_set1_pd( s ), v.s ) );
   }
 
   // The scalar formula's sum on the low halves (dot2_sd), fused with VECMATH_HAS_FMA.

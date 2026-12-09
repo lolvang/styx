@@ -119,10 +119,11 @@ namespace styx {
     __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves( _mm_add_pd( v.h[0], ss ), _mm_add_sd( v.h[1], ss ) );
   }
+  // s op v: the scalar half starts from [ s 0 ], so op_sd leaves w at +0 without zeroing it after
+  // the op, on the vector's chain.
   inline vec3 operator+( const fp64 s, const vec3 &v ) {
-    __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves(
-      _mm_add_pd( ss, v.h[0] ), helpers::zero_hi_pd( _mm_add_sd( ss, v.h[1] ) )
+      _mm_add_pd( _mm_set1_pd( s ), v.h[0] ), _mm_add_sd( _mm_set_sd( s ), v.h[1] )
     );
   }
 
@@ -134,9 +135,8 @@ namespace styx {
     return sse::vec3_halves( _mm_sub_pd( v.h[0], ss ), _mm_sub_sd( v.h[1], ss ) );
   }
   inline vec3 operator-( const fp64 s, const vec3 &v ) {
-    __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves(
-      _mm_sub_pd( ss, v.h[0] ), helpers::zero_hi_pd( _mm_sub_sd( ss, v.h[1] ) )
+      _mm_sub_pd( _mm_set1_pd( s ), v.h[0] ), _mm_sub_sd( _mm_set_sd( s ), v.h[1] )
     );
   }
 
@@ -148,9 +148,8 @@ namespace styx {
     return sse::vec3_halves( _mm_mul_pd( v.h[0], ss ), _mm_mul_sd( v.h[1], ss ) );
   }
   inline vec3 operator*( const fp64 s, const vec3 &v ) {
-    __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves(
-      _mm_mul_pd( ss, v.h[0] ), helpers::zero_hi_pd( _mm_mul_sd( ss, v.h[1] ) )
+      _mm_mul_pd( _mm_set1_pd( s ), v.h[0] ), _mm_mul_sd( _mm_set_sd( s ), v.h[1] )
     );
   }
 
@@ -162,9 +161,8 @@ namespace styx {
     return sse::vec3_halves( _mm_div_pd( v.h[0], ss ), _mm_div_sd( v.h[1], ss ) );
   }
   inline vec3 operator/( const fp64 s, const vec3 &v ) {
-    __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves(
-      _mm_div_pd( ss, v.h[0] ), helpers::zero_hi_pd( _mm_div_sd( ss, v.h[1] ) )
+      _mm_div_pd( _mm_set1_pd( s ), v.h[0] ), _mm_div_sd( _mm_set_sd( s ), v.h[1] )
     );
   }
 

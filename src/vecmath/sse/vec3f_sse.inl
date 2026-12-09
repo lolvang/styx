@@ -91,21 +91,34 @@ namespace styx {
   inline vec3f operator+( const vec3f &a, const vec3f &b ) {
     return sse::vec3f_no_mask( _mm_add_ps( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its w lane is +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec3f operator+( const vec3f &v, const fp32 o ) {
-    return vec3f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) ) );
+    return sse::vec3f_no_mask(
+      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
+    );
   }
   inline vec3f operator+( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s ) );
+    return sse::vec3f_no_mask(
+      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
+    );
   }
 
   inline vec3f operator-( const vec3f &a, const vec3f &b ) {
     return sse::vec3f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec3f operator-( const vec3f &v, const fp32 o ) {
-    return vec3f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) ) );
+    return sse::vec3f_no_mask(
+      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
+    );
   }
   inline vec3f operator-( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s ) );
+    return sse::vec3f_no_mask(
+      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
+    );
   }
 
   inline vec3f operator*( const vec3f &a, const vec3f &b ) {
@@ -125,7 +138,7 @@ namespace styx {
     return vec3f( _mm_div_ps( v.s, _mm_set_ps1( o ) ) );
   }
   inline vec3f operator/( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s ) );
+    return vec3f( _mm_div_ps( _mm_set_ps1( o ), v.s ) );
   }
 
 #if defined( VECMATH_HAS_SSE4 )

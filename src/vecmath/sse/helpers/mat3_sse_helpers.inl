@@ -23,6 +23,7 @@ namespace styx {
     inline mat3 mat3_mul_s( const mat3 &m, fp64 s ) {
       __m128d ss = _mm_set1_pd( s );
       mat3    r;
+      VECMATH_UNROLL
       for( uint32 i = 0; i < 3; ++i ) {
         r._r[i].h[0] = _mm_mul_pd( m._r[i].h[0], ss );
         r._r[i].h[1] = _mm_mul_sd( m._r[i].h[1], ss );
@@ -33,6 +34,7 @@ namespace styx {
     inline mat3 mat3_div_s( const mat3 &m, fp64 s ) {
       __m128d ss = _mm_set1_pd( s );
       mat3    r;
+      VECMATH_UNROLL
       for( uint32 i = 0; i < 3; ++i ) {
         r._r[i].h[0] = _mm_div_pd( m._r[i].h[0], ss );
         r._r[i].h[1] = _mm_div_sd( m._r[i].h[1], ss );

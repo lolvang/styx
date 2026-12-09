@@ -69,6 +69,21 @@ namespace styx {
 #error "vecmath: no forced inlining for this compiler; add it to VECMATH_FORCE_INLINE in vecmath.h"
 #endif
 
+// Unrolls the next loop completely: the level code's loops over a matrix's rows run a fixed 2 to 4
+// times. gcc -O2 keeps such a loop (it unrolls whole loops only at -O3), and then keeps the result
+// in memory: the double mat3 a + b at v1 took 5.4 ns back to back against 0.56 unrolled, and the
+// chains double skinning, 4 bones at v1 16.0 ns against 7.1. clang and MSVC unroll them anyway
+// (clang's own pragma changed none of their code). Any other compiler stops here.
+#if defined( __clang__ )
+#define VECMATH_UNROLL
+#elif defined( __GNUC__ )
+#define VECMATH_UNROLL _Pragma( "GCC unroll 4" )
+#elif defined( _MSC_VER )
+#define VECMATH_UNROLL
+#else
+#error "vecmath: no loop unrolling for this compiler; add it to VECMATH_UNROLL in vecmath.h"
+#endif
+
 // define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )
 #define DEPS ( fp64( 4 * 2.22e-16 ) )
@@ -4285,21 +4300,34 @@ namespace styx {
   inline vec2f operator+( const vec2f &a, const vec2f &b ) {
     return avx::vec2f_no_mask( _mm_add_ps( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its z and w lanes are +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec2f operator+( const vec2f &v, const fp32 o ) {
-    return vec2f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) ) );
+    return avx::vec2f_no_mask(
+      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) )
+    );
   }
   inline vec2f operator+( const fp32 o, const vec2f &v ) {
-    return vec2f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ), v.s ) );
+    return avx::vec2f_no_mask(
+      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ), v.s )
+    );
   }
 
   inline vec2f operator-( const vec2f &a, const vec2f &b ) {
     return avx::vec2f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec2f operator-( const vec2f &v, const fp32 s ) {
-    return vec2f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ) ) );
+    return avx::vec2f_no_mask(
+      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ) )
+    );
   }
   inline vec2f operator-( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s ) );
+    return avx::vec2f_no_mask(
+      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s )
+    );
   }
 
   inline vec2f operator*( const vec2f &a, const vec2f &b ) {
@@ -4319,7 +4347,7 @@ namespace styx {
     return vec2f( _mm_div_ps( v.s, _mm_set_ps1( s ) ) );
   }
   inline vec2f operator/( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s ) );
+    return vec2f( _mm_div_ps( _mm_set_ps1( s ), v.s ) );
   }
 
   // ax bx + ay by, fused with VECMATH_HAS_FMA as the scalar version is.
@@ -4486,21 +4514,34 @@ namespace styx {
   inline vec3f operator+( const vec3f &a, const vec3f &b ) {
     return avx::vec3f_no_mask( _mm_add_ps( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its w lane is +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec3f operator+( const vec3f &v, const fp32 o ) {
-    return vec3f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) ) );
+    return avx::vec3f_no_mask(
+      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
+    );
   }
   inline vec3f operator+( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s ) );
+    return avx::vec3f_no_mask(
+      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
+    );
   }
 
   inline vec3f operator-( const vec3f &a, const vec3f &b ) {
     return avx::vec3f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec3f operator-( const vec3f &v, const fp32 o ) {
-    return vec3f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) ) );
+    return avx::vec3f_no_mask(
+      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
+    );
   }
   inline vec3f operator-( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s ) );
+    return avx::vec3f_no_mask(
+      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
+    );
   }
 
   inline vec3f operator*( const vec3f &a, const vec3f &b ) {
@@ -4520,7 +4561,7 @@ namespace styx {
     return vec3f( _mm_div_ps( v.s, _mm_set_ps1( o ) ) );
   }
   inline vec3f operator/( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s ) );
+    return vec3f( _mm_div_ps( _mm_set_ps1( o ), v.s ) );
   }
 
   // ( p0 + p1 ) + p2, the scalar version's order (with VECMATH_HAS_FMA its
@@ -5513,6 +5554,7 @@ namespace styx {
   // Lanes below: row i of a is [ a0 a1 a2 a3 ], row k of b is b[k].
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     mat4f r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
       __m128 row = a._r[i].s;                                             // [ a0 a1 a2 a3 ]
       __m128 x   = _mm_shuffle_ps( row, row, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ a0 a0 a0 a0 ]
@@ -6169,21 +6211,34 @@ namespace styx {
   inline vec2f operator+( const vec2f &a, const vec2f &b ) {
     return sse::vec2f_no_mask( _mm_add_ps( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its z and w lanes are +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec2f operator+( const vec2f &v, const fp32 o ) {
-    return vec2f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) ) );
+    return sse::vec2f_no_mask(
+      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) )
+    );
   }
   inline vec2f operator+( const fp32 o, const vec2f &v ) {
-    return vec2f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ), v.s ) );
+    return sse::vec2f_no_mask(
+      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ), v.s )
+    );
   }
 
   inline vec2f operator-( const vec2f &a, const vec2f &b ) {
     return sse::vec2f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec2f operator-( const vec2f &v, const fp32 s ) {
-    return vec2f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ) ) );
+    return sse::vec2f_no_mask(
+      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ) )
+    );
   }
   inline vec2f operator-( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s ) );
+    return sse::vec2f_no_mask(
+      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s )
+    );
   }
 
   inline vec2f operator*( const vec2f &a, const vec2f &b ) {
@@ -6203,7 +6258,7 @@ namespace styx {
     return vec2f( _mm_div_ps( v.s, _mm_set_ps1( s ) ) );
   }
   inline vec2f operator/( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s ) );
+    return vec2f( _mm_div_ps( _mm_set_ps1( s ), v.s ) );
   }
 
   // ax bx + ay by, as the scalar version.
@@ -6354,21 +6409,34 @@ namespace styx {
   inline vec3f operator+( const vec3f &a, const vec3f &b ) {
     return sse::vec3f_no_mask( _mm_add_ps( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its w lane is +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec3f operator+( const vec3f &v, const fp32 o ) {
-    return vec3f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) ) );
+    return sse::vec3f_no_mask(
+      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
+    );
   }
   inline vec3f operator+( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s ) );
+    return sse::vec3f_no_mask(
+      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
+    );
   }
 
   inline vec3f operator-( const vec3f &a, const vec3f &b ) {
     return sse::vec3f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec3f operator-( const vec3f &v, const fp32 o ) {
-    return vec3f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) ) );
+    return sse::vec3f_no_mask(
+      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
+    );
   }
   inline vec3f operator-( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s ) );
+    return sse::vec3f_no_mask(
+      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
+    );
   }
 
   inline vec3f operator*( const vec3f &a, const vec3f &b ) {
@@ -6388,7 +6456,7 @@ namespace styx {
     return vec3f( _mm_div_ps( v.s, _mm_set_ps1( o ) ) );
   }
   inline vec3f operator/( const fp32 o, const vec3f &v ) {
-    return vec3f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s ) );
+    return vec3f( _mm_div_ps( _mm_set_ps1( o ), v.s ) );
   }
 
 #if defined( VECMATH_HAS_SSE4 )
@@ -9853,6 +9921,7 @@ namespace styx {
 #else
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
 #if defined( __clang__ )
       // clang: broadcast from the row in a register. From memory, in a chain of products clang
@@ -10779,21 +10848,34 @@ namespace styx {
   inline vec2 operator+( const vec2 &a, const vec2 &b ) {
     return avx::vec2_no_mask( _mm256_add_pd( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its z and w lanes are +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec2 operator+( const vec2 &v, const fp64 s ) {
-    return vec2( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) ) );
+    return avx::vec2_no_mask(
+      _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) )
+    );
   }
   inline vec2 operator+( const fp64 s, const vec2 &v ) {
-    return vec2( _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s ) );
+    return avx::vec2_no_mask(
+      _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s )
+    );
   }
 
   inline vec2 operator-( const vec2 &a, const vec2 &b ) {
     return avx::vec2_no_mask( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec2 operator-( const vec2 &v, const fp64 s ) {
-    return vec2( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) ) );
+    return avx::vec2_no_mask(
+      _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) )
+    );
   }
   inline vec2 operator-( const fp64 s, const vec2 &v ) {
-    return vec2( _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s ) );
+    return avx::vec2_no_mask(
+      _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s )
+    );
   }
 
   inline vec2 operator*( const vec2 &a, const vec2 &b ) {
@@ -10813,7 +10895,7 @@ namespace styx {
     return vec2( _mm256_div_pd( v.s, _mm256_set1_pd( s ) ) );
   }
   inline vec2 operator/( const fp64 s, const vec2 &v ) {
-    return vec2( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s ) );
+    return vec2( _mm256_div_pd( _mm256_set1_pd( s ), v.s ) );
   }
 
   // The scalar formula's sum on the low halves (dot2_sd), fused with VECMATH_HAS_FMA.
@@ -10977,21 +11059,34 @@ namespace styx {
   inline vec3 operator+( const vec3 &a, const vec3 &b ) {
     return avx::vec3_no_mask( _mm256_add_pd( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its w lane is +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec3 operator+( const vec3 &v, const fp64 o ) {
-    return vec3( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) ) );
+    return avx::vec3_no_mask(
+      _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) )
+    );
   }
   inline vec3 operator+( const fp64 o, const vec3 &v ) {
-    return vec3( _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s ) );
+    return avx::vec3_no_mask(
+      _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s )
+    );
   }
 
   inline vec3 operator-( const vec3 &a, const vec3 &b ) {
     return avx::vec3_no_mask( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec3 operator-( const vec3 &v, const fp64 o ) {
-    return vec3( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) ) );
+    return avx::vec3_no_mask(
+      _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) )
+    );
   }
   inline vec3 operator-( const fp64 o, const vec3 &v ) {
-    return vec3( _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s ) );
+    return avx::vec3_no_mask(
+      _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s )
+    );
   }
 
   inline vec3 operator*( const vec3 &a, const vec3 &b ) {
@@ -11011,7 +11106,7 @@ namespace styx {
     return vec3( _mm256_div_pd( v.s, _mm256_set1_pd( s ) ) );
   }
   inline vec3 operator/( const fp64 s, const vec3 &v ) {
-    return vec3( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xyz_pd() ), v.s ) );
+    return vec3( _mm256_div_pd( _mm256_set1_pd( s ), v.s ) );
   }
 
   // ( p0 + p1 ) + p2 on the 128-bit halves (dot3_sd), the scalar version's order and fusion. Two
@@ -11463,6 +11558,7 @@ namespace styx {
     inline mat3 mat3_mul_s( const mat3 &m, fp64 s ) {
       __m128d ss = _mm_set1_pd( s );
       mat3    r;
+      VECMATH_UNROLL
       for( uint32 i = 0; i < 3; ++i ) {
         r._r[i].h[0] = _mm_mul_pd( m._r[i].h[0], ss );
         r._r[i].h[1] = _mm_mul_sd( m._r[i].h[1], ss );
@@ -11473,6 +11569,7 @@ namespace styx {
     inline mat3 mat3_div_s( const mat3 &m, fp64 s ) {
       __m128d ss = _mm_set1_pd( s );
       mat3    r;
+      VECMATH_UNROLL
       for( uint32 i = 0; i < 3; ++i ) {
         r._r[i].h[0] = _mm_div_pd( m._r[i].h[0], ss );
         r._r[i].h[1] = _mm_div_sd( m._r[i].h[1], ss );
@@ -11488,6 +11585,7 @@ namespace styx {
   inline mat3::mat3( fp64 s ) {
     __m128d ss = _mm_set1_pd( s );
     __m128d s0 = _mm_set_sd( s ); // [ s 0 ]
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       _r[i].h[0] = ss;
       _r[i].h[1] = s0;
@@ -11540,6 +11638,7 @@ namespace styx {
 
   // Whole rows: w is +0 in both, and +0 + +0 = +0 - +0 = +0.
   inline mat3 &mat3::operator+=( const mat3 &o ) {
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       _r[i].h[0] = _mm_add_pd( _r[i].h[0], o._r[i].h[0] );
       _r[i].h[1] = _mm_add_pd( _r[i].h[1], o._r[i].h[1] );
@@ -11548,6 +11647,7 @@ namespace styx {
   }
 
   inline mat3 &mat3::operator-=( const mat3 &o ) {
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       _r[i].h[0] = _mm_sub_pd( _r[i].h[0], o._r[i].h[0] );
       _r[i].h[1] = _mm_sub_pd( _r[i].h[1], o._r[i].h[1] );
@@ -11593,6 +11693,7 @@ namespace styx {
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat3 &a, const mat3 &b ) {
     __m128d t = _mm_setzero_pd();
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       t = _mm_or_pd( t, _mm_cmpneq_pd( a._r[i].h[0], b._r[i].h[0] ) );
       t = _mm_or_pd( t, _mm_cmpneq_pd( a._r[i].h[1], b._r[i].h[1] ) );
@@ -11614,6 +11715,7 @@ namespace styx {
     __m128d sign    = helpers::signs_pd();
     __m128d sign_z0 = _mm_set_sd( -0.0 ); // [ -0 +0 ]: w stays +0
     mat3    r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       r._r[i].h[0] = _mm_xor_pd( m._r[i].h[0], sign );
       r._r[i].h[1] = _mm_xor_pd( m._r[i].h[1], sign_z0 );
@@ -11682,6 +11784,7 @@ namespace styx {
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
     mat3 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       r._r[i].h[0] = _mm_div_pd( a._r[i].h[0], b._r[i].h[0] );
       r._r[i].h[1] = _mm_div_sd( a._r[i].h[1], b._r[i].h[1] ); // 0 / 0 stays out of w
@@ -11762,6 +11865,7 @@ namespace styx {
 
   inline mat3 per_elem_mul( const mat3 &a, const mat3 &b ) {
     mat3 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       r._r[i].h[0] = _mm_mul_pd( a._r[i].h[0], b._r[i].h[0] );
       r._r[i].h[1] = _mm_mul_pd( a._r[i].h[1], b._r[i].h[1] ); // +0 * +0 = +0
@@ -11787,6 +11891,7 @@ namespace styx {
       __m128d   z = _mm_unpacklo_pd( hi, hi ); // [ r2 r2 ]
       __m128d   w = _mm_unpackhi_pd( hi, hi ); // [ r3 r3 ]
       vec_union r;
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         __m128d s = _mm_add_pd( _mm_mul_pd( x, b._r[0].h[k] ), _mm_mul_pd( y, b._r[1].h[k] ) );
         s         = _mm_add_pd( s, _mm_mul_pd( z, b._r[2].h[k] ) );
@@ -11834,6 +11939,7 @@ namespace styx {
 
   inline mat4::mat4( fp64 s ) {
     __m128d ss = _mm_set1_pd( s );
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
       _r[i].h[0] = ss;
       _r[i].h[1] = ss;
@@ -11962,6 +12068,7 @@ namespace styx {
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat4 &a, const mat4 &b ) {
     __m128d t = _mm_setzero_pd();
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
       t = _mm_or_pd( t, _mm_cmpneq_pd( a._r[i].h[0], b._r[i].h[0] ) );
       t = _mm_or_pd( t, _mm_cmpneq_pd( a._r[i].h[1], b._r[i].h[1] ) );
@@ -11986,7 +12093,9 @@ namespace styx {
 
   inline mat4 operator-( const mat4 &m ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_xor_pd( m._r[i].h[k], _mm_set1_pd( -0.0 ) );
       }
@@ -11996,7 +12105,9 @@ namespace styx {
 
   inline mat4 operator+( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_add_pd( a._r[i].h[k], b._r[i].h[k] );
       }
@@ -12006,7 +12117,9 @@ namespace styx {
 
   inline mat4 operator-( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_sub_pd( a._r[i].h[k], b._r[i].h[k] );
       }
@@ -12016,6 +12129,7 @@ namespace styx {
 
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
       r._r[i] = sse::mat4_row_mul( a._r[i].h[0], a._r[i].h[1], b );
     }
@@ -12033,6 +12147,7 @@ namespace styx {
   // scalar version.
   inline vec4 operator*( const mat4 &m, const vec4 &v ) {
     vec4 r;
+    VECMATH_UNROLL
     for( uint32 k = 0; k < 2; ++k ) {
       const vec_union &ra = m._r[2 * k], &rb = m._r[2 * k + 1];
       __m128d          pa_lo = _mm_mul_pd( ra.h[0], v.h[0] ); // [ pax pay ]
@@ -12052,7 +12167,9 @@ namespace styx {
   // every kernel (skinning, 4 bones 24 ns against 7). The same holds for +, -, -a and per_elem_mul.
   inline mat4 operator*( const mat4 &m, const fp64 v ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_mul_pd( m._r[i].h[k], _mm_set1_pd( v ) );
       }
@@ -12067,6 +12184,7 @@ namespace styx {
 
   inline mat4 transpose( const mat4 &m ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 k = 0; k < 2; ++k ) {
       r._r[2 * k].h[0]     = _mm_unpacklo_pd( m._r[0].h[k], m._r[1].h[k] );
       r._r[2 * k].h[1]     = _mm_unpacklo_pd( m._r[2].h[k], m._r[3].h[k] );
@@ -12255,7 +12373,9 @@ namespace styx {
 
   inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_mul_pd( a._r[i].h[k], b._r[i].h[k] );
       }
@@ -12882,10 +13002,11 @@ namespace styx {
     __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves( _mm_add_pd( v.h[0], ss ), _mm_add_sd( v.h[1], ss ) );
   }
+  // s op v: the scalar half starts from [ s 0 ], so op_sd leaves w at +0 without zeroing it after
+  // the op, on the vector's chain.
   inline vec3 operator+( const fp64 s, const vec3 &v ) {
-    __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves(
-      _mm_add_pd( ss, v.h[0] ), helpers::zero_hi_pd( _mm_add_sd( ss, v.h[1] ) )
+      _mm_add_pd( _mm_set1_pd( s ), v.h[0] ), _mm_add_sd( _mm_set_sd( s ), v.h[1] )
     );
   }
 
@@ -12897,9 +13018,8 @@ namespace styx {
     return sse::vec3_halves( _mm_sub_pd( v.h[0], ss ), _mm_sub_sd( v.h[1], ss ) );
   }
   inline vec3 operator-( const fp64 s, const vec3 &v ) {
-    __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves(
-      _mm_sub_pd( ss, v.h[0] ), helpers::zero_hi_pd( _mm_sub_sd( ss, v.h[1] ) )
+      _mm_sub_pd( _mm_set1_pd( s ), v.h[0] ), _mm_sub_sd( _mm_set_sd( s ), v.h[1] )
     );
   }
 
@@ -12911,9 +13031,8 @@ namespace styx {
     return sse::vec3_halves( _mm_mul_pd( v.h[0], ss ), _mm_mul_sd( v.h[1], ss ) );
   }
   inline vec3 operator*( const fp64 s, const vec3 &v ) {
-    __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves(
-      _mm_mul_pd( ss, v.h[0] ), helpers::zero_hi_pd( _mm_mul_sd( ss, v.h[1] ) )
+      _mm_mul_pd( _mm_set1_pd( s ), v.h[0] ), _mm_mul_sd( _mm_set_sd( s ), v.h[1] )
     );
   }
 
@@ -12925,9 +13044,8 @@ namespace styx {
     return sse::vec3_halves( _mm_div_pd( v.h[0], ss ), _mm_div_sd( v.h[1], ss ) );
   }
   inline vec3 operator/( const fp64 s, const vec3 &v ) {
-    __m128d ss = _mm_set1_pd( s );
     return sse::vec3_halves(
-      _mm_div_pd( ss, v.h[0] ), helpers::zero_hi_pd( _mm_div_sd( ss, v.h[1] ) )
+      _mm_div_pd( _mm_set1_pd( s ), v.h[0] ), _mm_div_sd( _mm_set_sd( s ), v.h[1] )
     );
   }
 

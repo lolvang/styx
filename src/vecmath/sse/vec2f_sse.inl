@@ -105,21 +105,34 @@ namespace styx {
   inline vec2f operator+( const vec2f &a, const vec2f &b ) {
     return sse::vec2f_no_mask( _mm_add_ps( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its z and w lanes are +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec2f operator+( const vec2f &v, const fp32 o ) {
-    return vec2f( _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) ) );
+    return sse::vec2f_no_mask(
+      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) )
+    );
   }
   inline vec2f operator+( const fp32 o, const vec2f &v ) {
-    return vec2f( _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ), v.s ) );
+    return sse::vec2f_no_mask(
+      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ), v.s )
+    );
   }
 
   inline vec2f operator-( const vec2f &a, const vec2f &b ) {
     return sse::vec2f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec2f operator-( const vec2f &v, const fp32 s ) {
-    return vec2f( _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ) ) );
+    return sse::vec2f_no_mask(
+      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ) )
+    );
   }
   inline vec2f operator-( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s ) );
+    return sse::vec2f_no_mask(
+      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s )
+    );
   }
 
   inline vec2f operator*( const vec2f &a, const vec2f &b ) {
@@ -139,7 +152,7 @@ namespace styx {
     return vec2f( _mm_div_ps( v.s, _mm_set_ps1( s ) ) );
   }
   inline vec2f operator/( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_div_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s ) );
+    return vec2f( _mm_div_ps( _mm_set_ps1( s ), v.s ) );
   }
 
   // ax bx + ay by, as the scalar version.

@@ -143,6 +143,7 @@ namespace styx {
 #else
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
 #if defined( __clang__ )
       // clang: broadcast from the row in a register. From memory, in a chain of products clang

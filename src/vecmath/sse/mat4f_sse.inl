@@ -182,6 +182,7 @@ namespace styx {
   // Lanes below: row i of a is [ a0 a1 a2 a3 ], row k of b is b[k].
   inline mat4f operator*( const mat4f &a, const mat4f &b ) {
     mat4f r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
       __m128 row = a._r[i].s;                                             // [ a0 a1 a2 a3 ]
       __m128 x   = _mm_shuffle_ps( row, row, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ a0 a0 a0 a0 ]

@@ -107,21 +107,34 @@ namespace styx {
   inline vec3 operator+( const vec3 &a, const vec3 &b ) {
     return avx::vec3_no_mask( _mm256_add_pd( a.s, b.s ) );
   }
+  // With a scalar, the scalar is masked instead of the result: its w lane is +0, so the
+  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
+  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
+  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
+  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec3 operator+( const vec3 &v, const fp64 o ) {
-    return vec3( _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) ) );
+    return avx::vec3_no_mask(
+      _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) )
+    );
   }
   inline vec3 operator+( const fp64 o, const vec3 &v ) {
-    return vec3( _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s ) );
+    return avx::vec3_no_mask(
+      _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s )
+    );
   }
 
   inline vec3 operator-( const vec3 &a, const vec3 &b ) {
     return avx::vec3_no_mask( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec3 operator-( const vec3 &v, const fp64 o ) {
-    return vec3( _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) ) );
+    return avx::vec3_no_mask(
+      _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) )
+    );
   }
   inline vec3 operator-( const fp64 o, const vec3 &v ) {
-    return vec3( _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s ) );
+    return avx::vec3_no_mask(
+      _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s )
+    );
   }
 
   inline vec3 operator*( const vec3 &a, const vec3 &b ) {
@@ -141,7 +154,7 @@ namespace styx {
     return vec3( _mm256_div_pd( v.s, _mm256_set1_pd( s ) ) );
   }
   inline vec3 operator/( const fp64 s, const vec3 &v ) {
-    return vec3( _mm256_div_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xyz_pd() ), v.s ) );
+    return vec3( _mm256_div_pd( _mm256_set1_pd( s ), v.s ) );
   }
 
   // ( p0 + p1 ) + p2 on the 128-bit halves (dot3_sd), the scalar version's order and fusion. Two

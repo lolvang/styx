@@ -32,6 +32,21 @@
 #error "vecmath: no forced inlining for this compiler; add it to VECMATH_FORCE_INLINE in vecmath.h"
 #endif
 
+// Unrolls the next loop completely: the level code's loops over a matrix's rows run a fixed 2 to 4
+// times. gcc -O2 keeps such a loop (it unrolls whole loops only at -O3), and then keeps the result
+// in memory: the double mat3 a + b at v1 took 5.4 ns back to back against 0.56 unrolled, and the
+// chains double skinning, 4 bones at v1 16.0 ns against 7.1. clang and MSVC unroll them anyway
+// (clang's own pragma changed none of their code). Any other compiler stops here.
+#if defined( __clang__ )
+#define VECMATH_UNROLL
+#elif defined( __GNUC__ )
+#define VECMATH_UNROLL _Pragma( "GCC unroll 4" )
+#elif defined( _MSC_VER )
+#define VECMATH_UNROLL
+#else
+#error "vecmath: no loop unrolling for this compiler; add it to VECMATH_UNROLL in vecmath.h"
+#endif
+
 // define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )
 #define DEPS ( fp64( 4 * 2.22e-16 ) )

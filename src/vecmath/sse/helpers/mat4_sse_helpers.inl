@@ -13,6 +13,7 @@ namespace styx {
       __m128d   z = _mm_unpacklo_pd( hi, hi ); // [ r2 r2 ]
       __m128d   w = _mm_unpackhi_pd( hi, hi ); // [ r3 r3 ]
       vec_union r;
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         __m128d s = _mm_add_pd( _mm_mul_pd( x, b._r[0].h[k] ), _mm_mul_pd( y, b._r[1].h[k] ) );
         s         = _mm_add_pd( s, _mm_mul_pd( z, b._r[2].h[k] ) );

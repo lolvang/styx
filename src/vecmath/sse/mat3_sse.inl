@@ -11,6 +11,7 @@ namespace styx {
   inline mat3::mat3( fp64 s ) {
     __m128d ss = _mm_set1_pd( s );
     __m128d s0 = _mm_set_sd( s ); // [ s 0 ]
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       _r[i].h[0] = ss;
       _r[i].h[1] = s0;
@@ -63,6 +64,7 @@ namespace styx {
 
   // Whole rows: w is +0 in both, and +0 + +0 = +0 - +0 = +0.
   inline mat3 &mat3::operator+=( const mat3 &o ) {
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       _r[i].h[0] = _mm_add_pd( _r[i].h[0], o._r[i].h[0] );
       _r[i].h[1] = _mm_add_pd( _r[i].h[1], o._r[i].h[1] );
@@ -71,6 +73,7 @@ namespace styx {
   }
 
   inline mat3 &mat3::operator-=( const mat3 &o ) {
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       _r[i].h[0] = _mm_sub_pd( _r[i].h[0], o._r[i].h[0] );
       _r[i].h[1] = _mm_sub_pd( _r[i].h[1], o._r[i].h[1] );
@@ -116,6 +119,7 @@ namespace styx {
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat3 &a, const mat3 &b ) {
     __m128d t = _mm_setzero_pd();
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       t = _mm_or_pd( t, _mm_cmpneq_pd( a._r[i].h[0], b._r[i].h[0] ) );
       t = _mm_or_pd( t, _mm_cmpneq_pd( a._r[i].h[1], b._r[i].h[1] ) );
@@ -137,6 +141,7 @@ namespace styx {
     __m128d sign    = helpers::signs_pd();
     __m128d sign_z0 = _mm_set_sd( -0.0 ); // [ -0 +0 ]: w stays +0
     mat3    r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       r._r[i].h[0] = _mm_xor_pd( m._r[i].h[0], sign );
       r._r[i].h[1] = _mm_xor_pd( m._r[i].h[1], sign_z0 );
@@ -205,6 +210,7 @@ namespace styx {
 
   inline mat3 operator/( const mat3 &a, const mat3 &b ) {
     mat3 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       r._r[i].h[0] = _mm_div_pd( a._r[i].h[0], b._r[i].h[0] );
       r._r[i].h[1] = _mm_div_sd( a._r[i].h[1], b._r[i].h[1] ); // 0 / 0 stays out of w
@@ -285,6 +291,7 @@ namespace styx {
 
   inline mat3 per_elem_mul( const mat3 &a, const mat3 &b ) {
     mat3 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 3; ++i ) {
       r._r[i].h[0] = _mm_mul_pd( a._r[i].h[0], b._r[i].h[0] );
       r._r[i].h[1] = _mm_mul_pd( a._r[i].h[1], b._r[i].h[1] ); // +0 * +0 = +0

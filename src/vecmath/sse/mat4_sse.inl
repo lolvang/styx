@@ -10,6 +10,7 @@ namespace styx {
 
   inline mat4::mat4( fp64 s ) {
     __m128d ss = _mm_set1_pd( s );
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
       _r[i].h[0] = ss;
       _r[i].h[1] = ss;
@@ -138,6 +139,7 @@ namespace styx {
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat4 &a, const mat4 &b ) {
     __m128d t = _mm_setzero_pd();
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
       t = _mm_or_pd( t, _mm_cmpneq_pd( a._r[i].h[0], b._r[i].h[0] ) );
       t = _mm_or_pd( t, _mm_cmpneq_pd( a._r[i].h[1], b._r[i].h[1] ) );
@@ -162,7 +164,9 @@ namespace styx {
 
   inline mat4 operator-( const mat4 &m ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_xor_pd( m._r[i].h[k], _mm_set1_pd( -0.0 ) );
       }
@@ -172,7 +176,9 @@ namespace styx {
 
   inline mat4 operator+( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_add_pd( a._r[i].h[k], b._r[i].h[k] );
       }
@@ -182,7 +188,9 @@ namespace styx {
 
   inline mat4 operator-( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_sub_pd( a._r[i].h[k], b._r[i].h[k] );
       }
@@ -192,6 +200,7 @@ namespace styx {
 
   inline mat4 operator*( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
       r._r[i] = sse::mat4_row_mul( a._r[i].h[0], a._r[i].h[1], b );
     }
@@ -209,6 +218,7 @@ namespace styx {
   // scalar version.
   inline vec4 operator*( const mat4 &m, const vec4 &v ) {
     vec4 r;
+    VECMATH_UNROLL
     for( uint32 k = 0; k < 2; ++k ) {
       const vec_union &ra = m._r[2 * k], &rb = m._r[2 * k + 1];
       __m128d          pa_lo = _mm_mul_pd( ra.h[0], v.h[0] ); // [ pax pay ]
@@ -228,7 +238,9 @@ namespace styx {
   // every kernel (skinning, 4 bones 24 ns against 7). The same holds for +, -, -a and per_elem_mul.
   inline mat4 operator*( const mat4 &m, const fp64 v ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_mul_pd( m._r[i].h[k], _mm_set1_pd( v ) );
       }
@@ -243,6 +255,7 @@ namespace styx {
 
   inline mat4 transpose( const mat4 &m ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 k = 0; k < 2; ++k ) {
       r._r[2 * k].h[0]     = _mm_unpacklo_pd( m._r[0].h[k], m._r[1].h[k] );
       r._r[2 * k].h[1]     = _mm_unpacklo_pd( m._r[2].h[k], m._r[3].h[k] );
@@ -431,7 +444,9 @@ namespace styx {
 
   inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
     mat4 r;
+    VECMATH_UNROLL
     for( uint32 i = 0; i < 4; ++i ) {
+      VECMATH_UNROLL
       for( uint32 k = 0; k < 2; ++k ) {
         r._r[i].h[k] = _mm_mul_pd( a._r[i].h[k], b._r[i].h[k] );
       }
