@@ -356,10 +356,13 @@ Two builds with the same steps and options: `zig build` compiles with clang (zig
 `build.py` with MSVC. Both run on x86-64 Windows. The zig build also runs on x86-64 Linux; on a
 Windows machine with Docker, `python tools/linux/linux.py <step> [options]` runs it in a Debian
 container (see the script for its options). `python tools/linux/gcc.py [g++ flags]` builds and
-runs the tests with gcc at every level the same way (debug by default, `-O2` for optimised);
-gcc is tested on Linux only. The Linux builds are tested for correct results, not for speed: every
-benchmark in this repo was run on Windows. clang on Linux is the same compiler as the zig build on
-Windows, so its timings should carry over roughly; gcc's speed has not been measured.
+runs the tests with gcc at every level the same way (debug by default, `-O2` for optimised), and
+`python tools/linux/gcc.py bench-chains` (or `bench-simd-paths`, `bench-mixed`, `bench`) runs a
+benchmark with gcc as the zig build runs it with clang; gcc is built on Linux only. The benchmark
+results in this repo were run on Windows unless they say otherwise. clang on Linux is the same
+compiler as the zig build on Windows, so its timings should carry over roughly; to compare gcc
+with clang, run both in the same container (`linux.py` and `gcc.py`), not against the Windows
+numbers.
 
 Both builds compile for the machine they run on unless told otherwise: the target CPU defaults to
 this machine's CPU (`-Dcpu`), and the CPU level of the tests to the highest that target CPU has
