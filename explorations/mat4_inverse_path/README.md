@@ -152,5 +152,23 @@ The tests pass at every level with zig and MSVC, debug and release, and with gcc
 
 In `speed.cpp` the library now times as the `short` forms did, so `exact.cpp` compares them
 with themselves; it stays as the record of the check made before the move. In the single mode of
-`benchmarks/simd_paths` the default v1 and v2 mat4 inverse now takes 6.4-6.5 ns with clang
-(6.8-6.9 before) and 6.8 with MSVC.
+`benchmarks/simd_paths` the default v1 and v2 mat4 inverse now takes 6.5 ns with clang (6.8-6.9
+before) and 6.7 with MSVC.
+
+### Against VECMATH_FAST_SIMD at v2
+
+With `VECMATH_FAST_SIMD` the v1 and v2 mat4 inverse uses cofactors from shared 2x2 subfactors
+instead of the block method (`explorations/mat4_avx_paired`), with other bits in the last places.
+The shorter default leaves it this much ahead, measured on 2026-12-09 with `speed.cpp` built with
+and without the macro, and with `benchmarks/simd_paths`.
+
+Legend: ns per inverse, the default → fast SIMD, the faster of two runs; lower is better. Single
+measures throughput, chained latency.
+
+| | clang single | clang chained | MSVC single | MSVC chained | simd_paths single, clang | simd_paths single, MSVC |
+|---|---:|---:|---:|---:|---:|---:|
+| mat4, v2 | 6.16 → 5.55 | 10.74 → 9.38 | 6.01 → 5.58 | 10.80 → 9.37 | 6.47 → 6.01 | 6.71 → 5.65 |
+
+Fast SIMD still takes 7-16% less time per independent inverse and about 1.4 ns (13%) less
+latency. Before the shorter default it took 12-17% less time in `simd_paths` (5.7-6.0 against
+6.8-6.9 ns).

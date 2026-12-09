@@ -255,7 +255,7 @@ namespace styx {
 #if defined( VECMATH_FAST_SIMD_ON )
   // VECMATH_FAST_SIMD: the cofactor formulas (expansion along row 0 with shared 2x2 subfactors)
   // paired in registers, faster at v1 and v2 than the block method the other levels use (inverse
-  // 5.7-6.0 against 6.4-6.8 ns, determinant 1.70 against 1.78-1.93), but with other bits in the
+  // 5.7-6.0 against 6.5-6.7 ns, determinant 1.70 against 1.78-1.93), but with other bits in the
   // last places. Same accuracy (explorations/mat4_avx_paired).
 
   inline fp64 determinant( const mat4 &m ) {
