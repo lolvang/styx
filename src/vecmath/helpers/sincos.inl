@@ -40,8 +40,7 @@ namespace styx {
       }
 
       // sin and cos of angle (|angle| < MAX_ARG), computed in SSE2 registers
-      inline sincos_res64 sincos_poly( fp64 angle ) {
-        __m128d x        = _mm_set1_pd( angle );
+      inline sincos_res64 sincos_poly( __m128d x ) {
         __m128d sign_sin = _mm_and_pd( x, _mm_set1_pd( -0.0 ) );
         x                = _mm_andnot_pd( _mm_set1_pd( -0.0 ), x );
 
@@ -101,6 +100,7 @@ namespace styx {
         ) );
         return r;
       }
+      inline sincos_res64 sincos_poly( fp64 angle ) { return sincos_poly( _mm_set1_pd( angle ) ); }
 
     } // namespace sincos
   } // namespace helpers

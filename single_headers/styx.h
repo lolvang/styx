@@ -1013,8 +1013,7 @@ namespace styx {
       }
 
       // sin and cos of angle (|angle| < MAX_ARG), computed in SSE2 registers
-      inline sincos_res64 sincos_poly( fp64 angle ) {
-        __m128d x        = _mm_set1_pd( angle );
+      inline sincos_res64 sincos_poly( __m128d x ) {
         __m128d sign_sin = _mm_and_pd( x, _mm_set1_pd( -0.0 ) );
         x                = _mm_andnot_pd( _mm_set1_pd( -0.0 ), x );
 
@@ -1074,6 +1073,7 @@ namespace styx {
         ) );
         return r;
       }
+      inline sincos_res64 sincos_poly( fp64 angle ) { return sincos_poly( _mm_set1_pd( angle ) ); }
 
     } // namespace sincos
   } // namespace helpers
@@ -1104,7 +1104,23 @@ namespace styx {
 #else
   // float through the double algorithm, rounded once: correctly rounded
   inline sincos_res32 sin_cos( fp32 x ) {
+#if defined( VECMATH_HAS_SSE2 )
+    // Converted with cvtps2pd, which writes the whole register. A plain fp64( x ) becomes
+    // cvtss2sd, which keeps the register's upper half: where clang picks a register the function
+    // got from its caller untouched (it skips the clearing xor for those), the conversion waits
+    // for whatever the caller last wrote there. Seen on x86-64 Linux at v2: chains' float orbit
+    // camera 24.7 against 21.6 ns, the previous call's result chained into the next.
+    __m128d      xd = _mm_cvtps_pd( _mm_set1_ps( x ) );
+    sincos_res64 d;
+    if( !( std::fabs( _mm_cvtsd_f64( xd ) ) < helpers::sincos::MAX_ARG ) ) {
+      d.sin = std::sin( _mm_cvtsd_f64( xd ) );
+      d.cos = std::cos( _mm_cvtsd_f64( xd ) );
+    } else {
+      d = helpers::sincos::sincos_poly( xd );
+    }
+#else
     sincos_res64 d = sin_cos( fp64( x ) );
+#endif
     sincos_res32 r;
     r.sin = fp32( d.sin );
     r.cos = fp32( d.cos );
