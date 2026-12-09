@@ -12937,18 +12937,20 @@ namespace styx {
     );
   }
 
-  // The scalar formula: clang builds it with two shuffles, reading [ y z ] with one unaligned load,
-  // and ran it in 0.46 ns at v1 against 0.64 for the best SSE version (MSVC: 0.64 against 0.60).
-  // The products are their own statements, so clang doesn't fuse them when the CPU has FMA (this
-  // code has none: v1 and v2).
+  // a.yzx b.zxy - a.zxy b.yzx on the halves: [ x y ] from [ ay az ] [ az ax ] and b's, z from
+  // [ ax ay ] times [ by bx ]. The same products and differences as the scalar formula, so the same
+  // bits; w is +0. The scalar formula left the loads to the compiler: gcc read [ y z ] with one
+  // 16-byte load at offset 8, which straddles the two stores that wrote the vector, so store
+  // forwarding failed (gcc v1 op throughput 2.92 ns against clang's 0.33).
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
-    fp64 yz = a.y * b.z, zx = a.z * b.x, xy = a.x * b.y;
-    fp64 zy = a.z * b.y, xz = a.x * b.z, yx = a.y * b.x;
-    vec3 r;
-    r.x = yz - zy;
-    r.y = zx - xz;
-    r.z = xy - yx;
-    r.w = 0;
+    __m128d a_yz = _mm_shuffle_pd( a.h[0], a.h[1], 0x1 );            // [ ay az ]
+    __m128d a_zx = _mm_shuffle_pd( a.h[1], a.h[0], 0x0 );            // [ az ax ]
+    __m128d b_yz = _mm_shuffle_pd( b.h[0], b.h[1], 0x1 );            // [ by bz ]
+    __m128d b_zx = _mm_shuffle_pd( b.h[1], b.h[0], 0x0 );            // [ bz bx ]
+    __m128d t    = _mm_mul_pd( a.h[0], helpers::swap_pd( b.h[0] ) ); // [ ax by, ay bx ]
+    vec3    r;
+    r.h[0] = _mm_sub_pd( _mm_mul_pd( a_yz, b_zx ), _mm_mul_pd( a_zx, b_yz ) );
+    r.h[1] = helpers::zero_hi_pd( _mm_sub_sd( t, _mm_unpackhi_pd( t, t ) ) );
     return r;
   }
 
