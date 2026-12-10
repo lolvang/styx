@@ -338,7 +338,7 @@ template <class T> static void fill( In<T> &in ) {
 template <class S> static bool outputs_ok( const unsigned char *out, size_t bytes ) {
   for( size_t k = 0; k + sizeof( S ) <= bytes; k += sizeof( S ) ) {
     S x;
-    memcpy( &x, out + k, sizeof( S ) );
+    styx::mem::copy<sizeof( S )>( &x, out + k );
     int c = std::fpclassify( x );
     if( c != FP_ZERO && c != FP_NORMAL ) {
       return false;

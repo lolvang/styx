@@ -4,7 +4,6 @@
 // vec2, the w of a vec3 and of each mat3 row, and so on) stay +0.
 #include <cmath>
 #include <cstddef>
-#include <cstring>
 
 namespace styx {
   namespace negation_test {
@@ -17,7 +16,7 @@ namespace styx {
       const std::size_t lanes = bytes / sizeof( F );
       const std::size_t width = lanes / std::size_t( rows );
       F                 x[64];
-      std::memcpy( x, &v, bytes );
+      mem::copy( x, &v, bytes );
       for( std::size_t i = 0; i < lanes; ++i ) {
         const bool used = i % width < std::size_t( cols );
         if( x[i] != F( 0 ) || std::signbit( x[i] ) != ( used && s ) ) {

@@ -194,7 +194,7 @@ template <class S> static bool outputs_ok( const unsigned char *out ) {
   const size_t count = size_t( NI ) * OUT_STRIDE / sizeof( S );
   for( size_t k = 0; k < count; ++k ) {
     S x;
-    memcpy( &x, out + k * sizeof( S ), sizeof( S ) );
+    styx::mem::copy<sizeof( S )>( &x, out + k * sizeof( S ) );
     int c = std::fpclassify( x );
     if( c != FP_ZERO && c != FP_NORMAL ) {
       return false;

@@ -26,7 +26,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <limits>
 #include <random>
 #include <utility>
@@ -302,19 +301,19 @@ static InvD fns_d[NF] =
 static void exact_cases( double cases[][16], int &n ) {
   n             = 0;
   double id[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-  std::memcpy( cases[n++], id, sizeof( id ) );
+  styx::mem::copy<sizeof( id )>( cases[n++], id );
   double dg[16] = { 2, 0, 0, 0, 0, 0.25, 0, 0, 0, 0, -4, 0, 0, 0, 0, 1 };
-  std::memcpy( cases[n++], dg, sizeof( dg ) );
+  styx::mem::copy<sizeof( dg )>( cases[n++], dg );
   double tr[16] = { 1, 0, 0, 3, 0, 1, 0, -7.5, 0, 0, 1, 12, 0, 0, 0, 1 };
-  std::memcpy( cases[n++], tr, sizeof( tr ) );
+  styx::mem::copy<sizeof( tr )>( cases[n++], tr );
   double sct[16] = { 2, 0, 0, 3, 0, 4, 0, -8, 0, 0, 0.5, 12, 0, 0, 0, 1 };
-  std::memcpy( cases[n++], sct, sizeof( sct ) );
+  styx::mem::copy<sizeof( sct )>( cases[n++], sct );
   double pm[16] = { 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0 };
-  std::memcpy( cases[n++], pm, sizeof( pm ) );
+  styx::mem::copy<sizeof( pm )>( cases[n++], pm );
   double rx[16] = { 1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1 };
-  std::memcpy( cases[n++], rx, sizeof( rx ) );
+  styx::mem::copy<sizeof( rx )>( cases[n++], rx );
   double rz[16] = { 0, -1, 0, 5, 1, 0, 0, -2, 0, 0, 1, 1, 0, 0, 0, 1 };
-  std::memcpy( cases[n++], rz, sizeof( rz ) );
+  styx::mem::copy<sizeof( rz )>( cases[n++], rz );
 }
 
 int main() {
