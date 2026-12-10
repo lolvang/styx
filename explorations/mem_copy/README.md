@@ -17,9 +17,33 @@ Non-temporal stores pay only beyond the last-level cache: at 64 MiB they are abo
 
 The large path is for MSVC: it doesn't unroll the plain piece loop, so its pieces ran at half memcpy's speed from about 1 KiB (v3 aligned 4 KiB: pieces 23.7 ns, large 14.2). clang unrolls the piece loop itself, and the large path changes little there. Below 256 bytes pieces, large path and memcpy are within noise of each other on both compilers, so `copy_large_min` is 256: every vecmath type is smaller and keeps the exact layout of the compile-time copy.
 
-memcpy still wins two cases. With an unaligned source at 1-16 KiB it is 20-30% faster than styx at v3 and v4 (clang v4 4 KiB: 19.1 against 22.3 ns), and at v2 it is about 2x faster from 512 bytes, because the C runtime picks its AVX code at run time while styx's v2 code may only use SSE.
+The unaligned case first looked like memcpy's: 20-30% faster than styx at 1-16 KiB. That came from the placement, not the alignment. Both buffers started at the same offset in their pages, so dst +13 was 6 bytes ahead of src +7 modulo 4 KiB, and every load matched, in its low 12 bits, a store made just before. The CPU then makes the load wait (4K aliasing). With src moved 2 KiB further into its page, styx is as fast as memcpy or faster at every size. The benchmark now runs both placements.
+
+## 4K aliasing (2026-12-10)
+
+A sweep over the distance from src to dst modulo 4 KiB (scratch program, 1 KiB to 64 KiB, src at 0, 7 or 32 bytes into its line) showed the slow case is dst 1 to 63 bytes ahead of src. Below that window (dst behind src, or level with it) and above it, the loads never wait. Inside it, copying forwards from dst's boundary costs 30-50% more at 8 KiB.
+
+Two remedies were measured. Starting the pieces at src's boundary (aligned loads, split stores) helps when src is line-aligned: up to 25% at 1 KiB, little when it isn't. Copying backwards helps more: each load then matches a store not made yet. From 4 to 24 KiB it is 20-40% faster on both compilers at v3 and v4 (clang v4 8 KiB: 44.7 to 30.7 ns, v3: 54.5 to 36.2). Below 4 KiB it is mixed, and from 32 KiB it is 40-50% slower for every placement, once source and destination no longer fit the 48 KiB L1 and the prefetchers, which favour ascending addresses, decide the speed.
+
+So the large path copies backwards in the window from 4 to 16 KiB (16 so that it still fits a 32 KiB L1), and aligns to src in the window outside that range. The check is one subtraction and a compare per large copy. copy_stream keeps dst aligned, as non-temporal stores need it.
+
+After the change, ns per copy, lower is better, memcpy / mem::copy:
+
+```
+                  aligned           unaligned         4K-aliased
+clang v4  4 KiB   12.3 / 12.2       22.8 / 18.4       27.0 / 19.2
+clang v4 16 KiB   47.1 / 46.3       73.2 / 53.9       74.6 / 54.6
+MSVC  v4  4 KiB   16.8 / 15.1       18.4 / 22.3       22.9 / 23.4
+MSVC  v4 16 KiB   54.9 / 47.1       57.7 / 58.1      104.6 / 53.9
+MSVC  v4  4 MiB  142,323 / 53,548  143,589 / 55,863  142,603 / 54,025
+MSVC  v4 64 MiB  2.70 / 3.31 ms    2.81 / 3.50 ms    2.88 / 3.57 ms
+```
+
+memcpy now wins two cases. Beyond the L3 on MSVC, its non-temporal stores are 20% faster (callers who know their copy is that large use copy_stream). At v2 the C runtime picks its AVX code at run time while styx's v2 code may only use SSE, about 2-3x faster up to 64 KiB. On clang at v3 a few cells (aligned 8 KiB: 23.9 against 30.8 ns) move by up to 25% between builds with identical loops; MSVC's v3 loop showed the same (28 against 36 ns for two copies of one function), so that is code placement, not the copy.
 
 ## Numbers
+
+These tables are from 2026-12-08, before the 4K-aliasing change; their unaligned placement is the 4K-aliased one.
 
 ns per copy, fastest of five samples, lower is better. pieces: the exact pieces; large: the large path at every size; copy: `mem::copy` as committed (large path from 256 bytes); stream: `mem::copy_stream`.
 

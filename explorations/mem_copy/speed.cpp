@@ -13,7 +13,9 @@
 // Each variant is an out-of-line function, so every one pays the same call. A sample copies the
 // same src to the same dst over and over, enough times to move about 256 MiB (at least 64
 // copies); the time is the fastest of five samples, so small sizes run from L1 and the largest
-// from memory. Two placements: dst and src 64-byte aligned, and dst 13 and src 7 bytes past it.
+// from memory. Three placements: dst and src 64-byte aligned; dst 13 and src 7 bytes past a
+// boundary with src 2 KiB further into its page; and the same offsets with dst 6 bytes ahead of
+// src modulo 4 KiB, where loads falsely wait on the stores just made (4K aliasing).
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -101,11 +103,12 @@ double time_copy( copy_fn fn, unsigned char *d, const unsigned char *s, std::siz
 
 int main() {
   constexpr std::size_t max_n = std::size_t( 64 ) << 20;
+  constexpr std::size_t alloc = max_n + 8192;
   unsigned char        *src =
-    static_cast<unsigned char *>( ::operator new( max_n + 128, std::align_val_t( 64 ) ) );
+    static_cast<unsigned char *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
   unsigned char *dst =
-    static_cast<unsigned char *>( ::operator new( max_n + 128, std::align_val_t( 64 ) ) );
-  for( std::size_t i = 0; i < max_n + 128; ++i ) {
+    static_cast<unsigned char *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
+  for( std::size_t i = 0; i < alloc; ++i ) {
     src[i] = (unsigned char)( i * 37 );
     dst[i] = 0;
   }
@@ -120,9 +123,11 @@ int main() {
   struct placement {
     const char *name;
     std::size_t dst_off, src_off;
-  } placements[] =
-    { { "aligned (dst and src at 64-byte boundaries)", 0, 0 },
-      { "unaligned (dst +13, src +7 bytes)", 13, 7 } };
+  } placements[] = {
+    { "aligned (dst and src at 64-byte boundaries)", 0, 0 },
+    { "unaligned (dst +13, src +7 bytes, src 2 KiB further into its page)", 13, 2048 + 7 },
+    { "unaligned and 4K-aliased (dst +13, src +7 bytes, same page offsets)", 13, 7 },
+  };
 
   std::printf(
     "mem_copy speed, level %s, copy_max_width %d, copy_large_min %d\n",

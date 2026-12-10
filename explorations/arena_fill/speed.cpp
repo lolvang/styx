@@ -1,5 +1,5 @@
 // The ways to fill an arena with data, timed in one executable: what a fill costs per element,
-// with the data actually written, for two element sizes and two array sizes.
+// with the data actually written, for two element sizes and three array sizes.
 //
 // Copy: n elements already in a source array are copied into the arena.
 //   push_array_copy    typed arena, push_array( src, n ): one push, copy-constructs each element
@@ -280,9 +280,12 @@ int main() {
     "/ the group's first method's ns (run 1), below 1 = faster.\n"
   );
   const std::size_t in_l2   = 256 * 1024;        // fits in L2
+  const std::size_t in_l3   = 8 * 1024 * 1024;   // beyond L2, in L3
   const std::size_t in_dram = 256 * 1024 * 1024; // well beyond L3: limited by memory
   run_type<particle>( "particle", in_l2, 100 );
   run_type<mat4>( "mat4", in_l2, 100 );
+  run_type<particle>( "particle", in_l3, 20 );
+  run_type<mat4>( "mat4", in_l3, 20 );
   run_type<particle>( "particle", in_dram, 5 );
   run_type<mat4>( "mat4", in_dram, 5 );
   return 0;

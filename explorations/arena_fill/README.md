@@ -9,7 +9,7 @@ and beyond it. `explorations/arena_push` times the push itself (each push writes
 
 - `speed.cpp` times each method filling n elements of `particle` (a plain 32-byte struct) and
   `mat4` (128 bytes, styx's own type), with n chosen so the array is 256 KiB (in L2) or
-  256 MiB (well beyond the L3 cache, so memory bandwidth limits it).
+  8 MiB (in L3) or 256 MiB (well beyond the L3 cache, so memory bandwidth limits it).
 
   Copy, from a source array of n elements:
   - `push_array_copy`: typed arena, `push_array( src, n )`, one push that copy-constructs each
@@ -125,6 +125,18 @@ On MSVC the arena copy now runs as fast as `memcpy` everywhere, 23-25% faster th
 beyond the cache. On clang the same code as before comes out of both forms; its beyond-L3 rows
 were slower for every method in the second run (`raw_memcpy` 1.549 → 1.667 and 6.451 → 7.610
 too), so that is the machine, not the change.
+
+### mem::copy instead of memcpy (2026-12-10)
+
+For the std-free goal, `push_array( src, n )` copies trivially copyable types with `mem::copy` since 2026-12-10, and the 8 MiB size (in L3) was added. ns per particle (32 bytes), the better of two runs, lower is better, memcpy → mem::copy:
+
+| size | clang | MSVC |
+|---|---:|---:|
+| 256 KiB (L2) | 0.190 → 0.188 | 0.188 → 0.188 |
+| 8 MiB (L3) | 0.415 → 0.389 | 1.051 → 0.389 |
+| 256 MiB (memory) | 1.739 → 1.782 | 1.345 → 1.644 |
+
+MSVC's memcpy switches to non-temporal stores already at 8 MiB, which fits this CPU's L3, so there `mem::copy` is 2.7x faster; beyond the L3 the same stores make memcpy about 20% faster. clang's results are within noise. mat4 isn't trivially copyable (its copy constructor is styx's own since 2026-12-08), so it still takes the element loop, with the same times as before.
 
 ### Computing each element
 

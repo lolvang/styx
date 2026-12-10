@@ -221,7 +221,8 @@ namespace styx {
 // write the same bytes with the same stores, in order (the last pieces by the bits of n, widest
 // first). From copy_large_min it is built for speed instead, like a C runtime memcpy: one
 // unaligned piece at the start, then pieces from dst's next W-byte boundary, four per loop, and a
-// last piece ending at the end of the copy (head and last piece overlap their neighbours). By
+// last piece ending at the end of the copy (head and last piece overlap their neighbours); when
+// dst and src would 4K-alias it aligns to src or copies backwards (copy_detail::large). By
 // the time anything reads such a copy back, its stores have long left the store buffer, so their
 // layout no longer matters. rep movsb was measured and dropped (explorations/mem_copy): slow
 // below 32 KiB, and on Zen 5 it switches to non-temporal stores at a few MiB, which made aligned
@@ -391,14 +392,67 @@ namespace styx {
         }
       }
 
+      // The large path backwards, for n >= 4 W: an unaligned piece at the end, then pieces down
+      // from dst's last W-byte boundary, four per loop, and a first piece at the start
+      // (overlapping). See large for when it is used.
+      template <std::size_t W>
+      inline void large_back( unsigned char *d, const unsigned char *s, std::size_t n ) {
+        unsigned char       *d_start = d;
+        const unsigned char *s_start = s;
+        d += n;
+        s += n;
+        piece<W>( d - W, s - W );
+        std::size_t skip = ( ( reinterpret_cast<std::size_t>( d ) - 1 ) & ( W - 1 ) ) + 1;
+        d -= skip;
+        s -= skip;
+        n -= skip;
+        for( ; n >= 4 * W; n -= 4 * W ) {
+          d -= 4 * W;
+          s -= 4 * W;
+          piece<W>( d + 3 * W, s + 3 * W );
+          piece<W>( d + 2 * W, s + 2 * W );
+          piece<W>( d + W, s + W );
+          piece<W>( d, s );
+        }
+        for( ; n >= W; n -= W ) {
+          d -= W;
+          s -= W;
+          piece<W>( d, s );
+        }
+        if( n != 0 ) {
+          piece<W>( d_start, s_start );
+        }
+      }
+
       // The large path, for n >= 4 W: an unaligned piece at the start, then pieces from dst's next
       // W-byte boundary, four per loop, and a last piece ending at the end (overlapping).
+      //
+      // The exception is dst less than a cache line ahead of src modulo 4 KiB. A load whose
+      // address matches a store still in flight in its low 12 bits waits for it (4K aliasing),
+      // and copying forwards every load then matches a store made just before. From 4 to 16 KiB
+      // the copy runs backwards instead, where each load's match is a store not made yet (Zen 5,
+      // 8 KiB: 20-40% faster). Beyond that backwards loses to the prefetchers (32 KiB: 40-50%
+      // slower, when source and destination no longer fit the L1); outside the range the pieces
+      // start at src's next boundary, as aligned loads lose less to the aliasing (up to 25% at
+      // 1 KiB when src is line-aligned). explorations/mem_copy measures both. Non-temporal stores
+      // need dst aligned, so copy_stream always copies forwards from dst's boundary.
       template <std::size_t W, bool Stream>
       inline void large( unsigned char *d, const unsigned char *s, std::size_t n ) {
+        std::size_t at = reinterpret_cast<std::size_t>( d );
+        if constexpr( !Stream ) {
+          std::size_t ahead = ( at - reinterpret_cast<std::size_t>( s ) ) & 4095;
+          if( ahead != 0 && ahead < 64 ) {
+            if( n >= 4096 && n <= 16384 ) {
+              large_back<W>( d, s, n );
+              return;
+            }
+            at = reinterpret_cast<std::size_t>( s );
+          }
+        }
         unsigned char       *d_end = d + n;
         const unsigned char *s_end = s + n;
         piece<W>( d, s );
-        std::size_t skip = W - ( reinterpret_cast<std::size_t>( d ) & ( W - 1 ) );
+        std::size_t skip = W - ( at & ( W - 1 ) );
         d += skip;
         s += skip;
         n -= skip;
@@ -16871,16 +16925,15 @@ namespace styx {
         return a;
       }
       // n elements copy-constructed from values[0..n), which must not lie in the pushed range.
-      // A type whose copy constructor is trivial (it copies the bytes) is copied with memcpy,
-      // as std::uninitialized_copy does: MSVC's memcpy writes large blocks about 25% faster
-      // than the loop (explorations/arena_fill), and the compilers make the same code of both
-      // for small ones.
+      // A type whose copy constructor is trivial (it copies the bytes) is copied with mem::copy,
+      // as std::uninitialized_copy uses memcpy: the compilers don't turn the loop into a copy as
+      // fast for large blocks (explorations/arena_fill).
       template <class T> T *place_copies( void *p, const T *values, std::size_t n ) {
         check_type<T>();
         T *a = static_cast<T *>( p );
         if constexpr( std::is_trivially_copy_constructible<T>::value ) {
           if( n != 0 ) {
-            std::memcpy( static_cast<void *>( a ), values, n * sizeof( T ) );
+            mem::copy( static_cast<void *>( a ), values, n * sizeof( T ) );
           }
         } else {
           for( std::size_t i = 0; i < n; ++i ) {

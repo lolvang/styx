@@ -6,6 +6,8 @@
 #include <new>
 #include <type_traits>
 
+#include "../copy.h"
+
 // The typed pushes' shared code (namespace styx::mem::helpers, not part of the API): element
 // sizes and the typed pushes, which construct T in what the untyped pushes return. The typed
 // classes in typed_arena.h, and the untyped arenas' push<T> members, are thin one-line calls
@@ -93,16 +95,15 @@ namespace styx {
         return a;
       }
       // n elements copy-constructed from values[0..n), which must not lie in the pushed range.
-      // A type whose copy constructor is trivial (it copies the bytes) is copied with memcpy,
-      // as std::uninitialized_copy does: MSVC's memcpy writes large blocks about 25% faster
-      // than the loop (explorations/arena_fill), and the compilers make the same code of both
-      // for small ones.
+      // A type whose copy constructor is trivial (it copies the bytes) is copied with mem::copy,
+      // as std::uninitialized_copy uses memcpy: the compilers don't turn the loop into a copy as
+      // fast for large blocks (explorations/arena_fill).
       template <class T> T *place_copies( void *p, const T *values, std::size_t n ) {
         check_type<T>();
         T *a = static_cast<T *>( p );
         if constexpr( std::is_trivially_copy_constructible<T>::value ) {
           if( n != 0 ) {
-            std::memcpy( static_cast<void *>( a ), values, n * sizeof( T ) );
+            mem::copy( static_cast<void *>( a ), values, n * sizeof( T ) );
           }
         } else {
           for( std::size_t i = 0; i < n; ++i ) {

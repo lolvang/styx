@@ -65,19 +65,27 @@ namespace styx {
     }
 
     // The run-time copy: n bytes at the offsets of dst and src from a 64-byte boundary, nothing
-    // written before or after them.
+    // written before or after them. A dst_offset of ahead_of_src + k puts dst k bytes ahead of src
+    // modulo 4 KiB instead (the large path's 4K-aliasing case, which aligns to src).
+    constexpr std::size_t ahead_of_src = 1u << 20;
+
     template <std::size_t Width, std::size_t Align, bool Stream = false>
     bool copies_n_exactly( std::size_t n, std::size_t dst_offset, std::size_t src_offset ) {
       alignas( 64 ) static unsigned char src[8192 + 128];
-      alignas( 64 ) static unsigned char dst[8192 + 128 + 2 * guard];
+      alignas( 64 ) static unsigned char dst[8192 + 4096 + 128 + 2 * guard];
       for( std::size_t i = 0; i < sizeof( src ); ++i ) {
         src[i] = static_cast<unsigned char>( i * 37 + n + 1 );
       }
       for( std::size_t i = 0; i < sizeof( dst ); ++i ) {
         dst[i] = 0xA5;
       }
-      unsigned char       *d = dst + guard + dst_offset;
       const unsigned char *s = src + src_offset;
+      if( dst_offset >= ahead_of_src ) {
+        std::size_t base = reinterpret_cast<std::size_t>( dst + guard );
+        std::size_t want = reinterpret_cast<std::size_t>( s ) + ( dst_offset - ahead_of_src );
+        dst_offset       = ( want - base ) & 4095;
+      }
+      unsigned char *d = dst + guard + dst_offset;
       if constexpr( Stream ) {
         mem::copy_stream( d, s, n );
       } else {
@@ -108,6 +116,12 @@ namespace styx {
       for( std::size_t size : big ) {
         for( auto &o : offsets ) {
           n += copies_n_exactly<Width, 1>( size, o[0], o[1] ) ? 0 : 1;
+        }
+        // dst 1 to 64 bytes ahead of src modulo 4 KiB (64 is outside the aliasing case).
+        for( std::size_t ahead : { 1, 7, 32, 33, 63, 64 } ) {
+          for( std::size_t src_offset : { 0, 5, 32 } ) {
+            n += copies_n_exactly<Width, 1>( size, ahead_of_src + ahead, src_offset ) ? 0 : 1;
+          }
         }
       }
       return n;
