@@ -418,6 +418,11 @@
       "source": "explorations/arena_array/speed.cpp"
     },
     {
+      "step": "block-reads-speed",
+      "description": "reading an array kept in fixed blocks behind a directory (in order and at random indexes) against one contiguous array, timed in explorations/block_reads",
+      "source": "explorations/block_reads/speed.cpp"
+    },
+    {
       "step": "arena-map-speed",
       "description": "open-addressing hash maps on an arena, with and without erase by marking, against std::unordered_map and std::map, timed in explorations/arena_map",
       "source": "explorations/arena_map/speed.cpp"
