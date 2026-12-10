@@ -9,4 +9,6 @@
 
 #include "memory/memory.h"
 
+#include "collections/collections.h"
+
 #include "geometric/geometric.h"

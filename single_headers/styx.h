@@ -17801,6 +17801,796 @@ namespace styx {
   } // namespace mem
 } // namespace styx
 
+// styx::col: collections on styx's arenas. They take their memory from an arena the caller
+// owns, through mem::arena_ref, and never free it: what they leave behind stays until the
+// arena's reset. Their operations are free functions, found by argument-dependent lookup;
+// code that uses many of them can pull them in with `using namespace styx::col`.
+//
+//   slice<T>          a view of elements of any type: pointer and count
+//   str_slice         a view of UTF-8 text: pointer and size in bytes, no zero byte promised
+//   str               finished text: a str_slice whose byte after the end is zero
+//   string_builder    appends text into an arena and finishes it as a str
+//
+// Bounds and lifetime checks run only under STYX_MEM_CHECK, as the arenas' own.
+
+#include <cstddef>
+
+#include <cstddef>
+#include <cstdio>
+
+// The collections' shared checks (namespace styx::col::helpers, not part of the API). They
+// report through the arenas' failure hook, STYX_MEM_FAIL, then abort, and compile to nothing
+// without STYX_MEM_CHECK.
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // An index below `count`, or a report naming the collection `kind`.
+      inline void check_index( std::size_t i, std::size_t count, const char *kind ) {
+#if defined( STYX_MEM_CHECK )
+        if( i >= count ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: index %zu out of range (count %zu)", kind, i, count
+          );
+          mem::helpers::fail( msg );
+        }
+#else
+        (void)i;
+        (void)count;
+        (void)kind;
+#endif
+      }
+
+      // A collection holding memory from `a` (data non-null) checks that the arena hasn't been
+      // reset or released since it took it, when the count was `resets`.
+      inline void check_resets(
+        mem::arena_ref a, const void *data, std::size_t resets, const char *kind
+      ) {
+#if defined( STYX_MEM_CHECK )
+        if( data != nullptr && a.reset_count() != resets ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: its arena was reset or released under it", kind
+          );
+          mem::helpers::fail( msg );
+        }
+#else
+        (void)a;
+        (void)data;
+        (void)resets;
+        (void)kind;
+#endif
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // A view of `count` elements of T at `data`: it owns nothing, never grows and has no arena.
+    // Built as an aggregate: slice<int>{ p, n }. operator[] checks the index under
+    // STYX_MEM_CHECK; begin and end make it usable in a range-for loop.
+    template <class T> struct slice {
+      T          *data;
+      std::size_t count;
+
+      T &operator[]( std::size_t i ) const {
+        helpers::check_index( i, count, "slice" );
+        return data[i];
+      }
+    };
+
+    template <class T> T *begin( slice<T> s ) { return s.data; }
+    template <class T> T *end( slice<T> s ) { return s.data + s.count; }
+  } // namespace col
+} // namespace styx
+
+#include <cstddef>
+
+namespace styx {
+  namespace col {
+    // Text is UTF-8: every Unicode character is one to four bytes, so the text types hold bytes
+    // (char) and sizes count bytes. Searching, cutting and comparing work byte by byte and stay
+    // correct, since no character's bytes appear inside another's; walking characters is
+    // decode_utf8's job. Case folding and normalisation are out of scope.
+
+    // A view of `size` bytes of text at `data`: it owns nothing, and no zero byte after the end
+    // is promised, since it may point into the middle of other text. data is never null.
+    struct str_slice {
+      const char *data;
+      std::size_t size;
+
+      str_slice();                                   // empty
+      str_slice( const char *z );                    // a zero-terminated string, such as a literal
+      str_slice( const char *p, std::size_t n );     // n bytes at p
+      explicit str_slice( slice<const char> bytes ); // bytes taken to be text
+
+      char operator[]( std::size_t i ) const; // the index is checked under STYX_MEM_CHECK
+    };
+
+    // Finished text: a str_slice whose byte data[size] is zero, so data can go straight to
+    // printf, fopen and the OS. Functions that need the zero take a str; cutting a str gives a
+    // str_slice, since the piece may not end at the zero. A string_builder or copy() makes one
+    // in an arena; a literal is one too. It is never changed.
+    struct str : str_slice {
+      str();                               // ""
+      str( const char *z );                // a zero-terminated string, such as a literal
+      str( const char *p, std::size_t n ); // p[n] must be 0 (checked under STYX_MEM_CHECK)
+    };
+
+    const char       *begin( str_slice s );
+    const char       *end( str_slice s );
+    slice<const char> bytes( str_slice s );
+
+    // Pieces. Positions past the end are clamped, so these never fail: take( s, 100 ) of a
+    // 5-byte s is s.
+    str_slice take( str_slice s, std::size_t n );                     // the first n bytes
+    str_slice drop( str_slice s, std::size_t n );                     // all but the first n bytes
+    str_slice take_last( str_slice s, std::size_t n );                // the last n bytes
+    str_slice drop_last( str_slice s, std::size_t n );                // all but the last n bytes
+    str_slice sub( str_slice s, std::size_t start, std::size_t end ); // bytes [start, end)
+    str_slice trim( str_slice s );       // without leading and trailing ASCII white space
+    str_slice trim_start( str_slice s ); // without leading ASCII white space
+    str_slice trim_end( str_slice s );   // without trailing ASCII white space
+
+    // Searching: the index of the first (or last) match, or s.size when there is none, so
+    // take( s, find( s, ',' ) ) is everything before the first comma, or all of s.
+    std::size_t find( str_slice s, char c );
+    std::size_t find( str_slice s, str_slice what ); // an empty `what` is found at 0
+    std::size_t find_last( str_slice s, char c );
+    bool        contains( str_slice s, str_slice what );
+    bool        starts_with( str_slice s, str_slice prefix );
+    bool        ends_with( str_slice s, str_slice suffix );
+
+    // s cut at the first separator: the text before it and after it, and whether there was
+    // one. Without a separator, before is all of s and after is empty. Splitting a line into
+    // fields is a loop of cuts.
+    struct cut_res {
+      str_slice before;
+      str_slice after;
+      bool      found;
+    };
+    cut_res cut( str_slice s, char sep );
+    cut_res cut( str_slice s, str_slice sep );
+
+    // Byte-wise comparison: negative, zero or positive as a sorts before, equal to or after b
+    // (a prefix sorts first). For UTF-8 this is code point order.
+    int  compare( str_slice a, str_slice b );
+    bool operator==( str_slice a, str_slice b );
+    bool operator!=( str_slice a, str_slice b );
+    bool operator<( str_slice a, str_slice b );
+
+    // A 64-bit hash of the bytes, for hash maps: 8 bytes at a time, each mixed in with a folded
+    // 128-bit multiply, then splitmix64's finalizer. Not seeded, so not for keys an attacker
+    // chooses.
+    uint64 hash( str_slice s );
+
+    // Numbers at the start of s, as std::from_chars reads them: no leading white space or '+',
+    // and doubles in fixed or scientific form, or inf or nan. ok is false when s doesn't start
+    // with a number or it doesn't fit the type; rest is the text after the number (all of s
+    // when not ok).
+    struct parsed_int64 {
+      int64     value;
+      str_slice rest;
+      bool      ok;
+    };
+    struct parsed_uint64 {
+      uint64    value;
+      str_slice rest;
+      bool      ok;
+    };
+    struct parsed_fp64 {
+      fp64      value;
+      str_slice rest;
+      bool      ok;
+    };
+    parsed_int64  parse_int64( str_slice s );
+    parsed_uint64 parse_uint64( str_slice s );
+    parsed_fp64   parse_fp64( str_slice s );
+
+    // UTF-8. decode_utf8 reads the character starting at byte i (i < s.size): its code point and
+    // its size in bytes. Bytes that aren't valid UTF-8 (a stray continuation byte, a cut-off or
+    // overlong sequence, a surrogate, a value above U+10FFFF) decode one byte at a time as
+    // U+FFFD with valid false, so a walk always moves on:
+    //   for( std::size_t i = 0; i < s.size; i += decode_utf8( s, i ).size ) { ... }
+    // encode_utf8 gives a code point's bytes (U+FFFD for one that isn't a valid character).
+    struct code_point {
+      char32_t    value;
+      std::size_t size;
+      bool        valid;
+    };
+    struct utf8_bytes {
+      char        bytes[4];
+      std::size_t size;
+    };
+    code_point  decode_utf8( str_slice s, std::size_t i );
+    utf8_bytes  encode_utf8( char32_t c );
+    bool        valid_utf8( str_slice s );
+    std::size_t count_code_points( str_slice s ); // an invalid byte counts as one
+
+    // s copied into the arena with a zero byte after it.
+    str copy( mem::arena_ref a, str_slice s );
+  } // namespace col
+} // namespace styx
+
+#include <charconv>
+#include <cstring>
+#include <system_error>
+
+#include <cstddef>
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h> // _umul128
+#endif
+
+// The text types' shared code (namespace styx::col::helpers, not part of the API): the hash's
+// finalizer, the integer formatter and the string builder's growth.
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      inline bool is_space( char c ) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+      }
+
+      // a * b as 128 bits, folded to 64 by XOR of the halves: every input bit reaches many
+      // output bits, unlike a plain 64-bit multiply, where the top bit only ever flips the top
+      // bit (wyhash's and rapidhash's mixing step).
+      inline uint64 mul_fold( uint64 a, uint64 b ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+        uint64       hi;
+        const uint64 lo = _umul128( a, b, &hi );
+        return lo ^ hi;
+#elif defined( __clang__ ) || defined( __GNUC__ )
+        const unsigned __int128 r = static_cast<unsigned __int128>( a ) * b;
+        return uint64( r ) ^ uint64( r >> 64 );
+#else
+#error "styx: mul_fold needs a 64x64->128-bit multiply for this compiler"
+#endif
+      }
+
+      // splitmix64's finalizer.
+      inline uint64 mix( uint64 x ) {
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ull;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebull;
+        x ^= x >> 31;
+        return x;
+      }
+
+      // Two digits per entry: "00" "01" ... "99".
+      constexpr char k_digit_pairs[] = "0001020304050607080910111213141516171819"
+                                       "2021222324252627282930313233343536373839"
+                                       "4041424344454647484950515253545556575859"
+                                       "6061626364656667686970717273747576777879"
+                                       "8081828384858687888990919293949596979899";
+
+      // The number of decimal digits of v (1 to 20).
+      inline std::size_t digit_count( uint64 v ) {
+        std::size_t n = 1;
+        uint64      p = 10;
+        while( n < 20 && v >= p ) {
+          ++n;
+          p *= 10;
+        }
+        return n;
+      }
+
+      // Writes v's digits at p, two at a time from the end; returns how many (at most 20).
+      inline std::size_t format_uint( char *p, uint64 v ) {
+        const std::size_t n = digit_count( v );
+        char             *e = p + n;
+        while( v >= 100 ) {
+          const std::size_t r = std::size_t( v % 100 );
+          v /= 100;
+          e -= 2;
+          e[0] = k_digit_pairs[2 * r];
+          e[1] = k_digit_pairs[2 * r + 1];
+        }
+        if( v >= 10 ) {
+          e -= 2;
+          e[0] = k_digit_pairs[2 * v];
+          e[1] = k_digit_pairs[2 * v + 1];
+        } else {
+          e[-1] = char( '0' + v );
+        }
+        return n;
+      }
+
+      // As format_uint, with a '-' for a negative v; at most 20 bytes.
+      inline std::size_t format_int( char *p, int64 v ) {
+        if( v < 0 ) {
+          p[0] = '-';
+          return 1 + format_uint( p + 1, 0 - uint64( v ) );
+        }
+        return format_uint( p, uint64( v ) );
+      }
+
+      // A string builder's buffer: its bytes and how many it can hold.
+      struct text_block {
+        char       *data;
+        std::size_t cap;
+      };
+
+      // The smallest buffer a builder starts with.
+      constexpr std::size_t k_min_text_block = 32;
+
+      // A buffer of at least `need` bytes holding the `size` bytes of `data` (null when there is
+      // none yet, cap 0): twice the capacity, or `need` if more. It grows in place when the
+      // buffer is still the arena's last push, and otherwise is a new push with the bytes copied
+      // over; the old buffer stays until the arena's reset.
+      inline text_block grow_text(
+        mem::arena_ref a, char *data, std::size_t size, std::size_t cap, std::size_t need
+      ) {
+        std::size_t new_cap = cap * 2;
+        if( new_cap < need ) {
+          new_cap = need;
+        }
+        if( new_cap < k_min_text_block ) {
+          new_cap = k_min_text_block;
+        }
+        if( data != nullptr && a.resize_last( data, cap, new_cap ) ) {
+          return text_block{ data, new_cap };
+        }
+        char *p = static_cast<char *>( a.push_bytes( new_cap, 1 ) );
+        if( size != 0 ) {
+          mem::copy( p, data, size );
+        }
+        return text_block{ p, new_cap };
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // str_slice and str
+
+    inline str_slice::str_slice() : data( "" ), size( 0 ) {}
+    inline str_slice::str_slice( const char *z ) : data( z ), size( std::strlen( z ) ) {}
+    inline str_slice::str_slice( const char *p, std::size_t n ) : data( p ), size( n ) {}
+    inline str_slice::str_slice( slice<const char> bytes )
+    : data( bytes.count != 0 ? bytes.data : "" ), size( bytes.count ) {}
+    inline char str_slice::operator[]( std::size_t i ) const {
+      helpers::check_index( i, size, "str_slice" );
+      return data[i];
+    }
+
+    inline str::str() : str_slice() {}
+    inline str::str( const char *z ) : str_slice( z ) {}
+    inline str::str( const char *p, std::size_t n ) : str_slice( p, n ) {
+#if defined( STYX_MEM_CHECK )
+      if( p[n] != 0 ) {
+        mem::helpers::fail( "styx: str: the byte after the end is not zero" );
+      }
+#endif
+    }
+
+    inline const char       *begin( str_slice s ) { return s.data; }
+    inline const char       *end( str_slice s ) { return s.data + s.size; }
+    inline slice<const char> bytes( str_slice s ) { return slice<const char>{ s.data, s.size }; }
+
+    // Pieces
+
+    inline str_slice take( str_slice s, std::size_t n ) {
+      return str_slice( s.data, n < s.size ? n : s.size );
+    }
+    inline str_slice drop( str_slice s, std::size_t n ) {
+      const std::size_t k = n < s.size ? n : s.size;
+      return str_slice( s.data + k, s.size - k );
+    }
+    inline str_slice take_last( str_slice s, std::size_t n ) {
+      return drop( s, s.size - ( n < s.size ? n : s.size ) );
+    }
+    inline str_slice drop_last( str_slice s, std::size_t n ) {
+      return take( s, s.size - ( n < s.size ? n : s.size ) );
+    }
+    inline str_slice sub( str_slice s, std::size_t start, std::size_t end ) {
+      const std::size_t e = end < s.size ? end : s.size;
+      const std::size_t b = start < e ? start : e;
+      return str_slice( s.data + b, e - b );
+    }
+    inline str_slice trim_start( str_slice s ) {
+      std::size_t i = 0;
+      while( i < s.size && helpers::is_space( s.data[i] ) ) {
+        ++i;
+      }
+      return str_slice( s.data + i, s.size - i );
+    }
+    inline str_slice trim_end( str_slice s ) {
+      std::size_t n = s.size;
+      while( n > 0 && helpers::is_space( s.data[n - 1] ) ) {
+        --n;
+      }
+      return str_slice( s.data, n );
+    }
+    inline str_slice trim( str_slice s ) { return trim_end( trim_start( s ) ); }
+
+    // Searching
+
+    inline std::size_t find( str_slice s, char c ) {
+      if( s.size == 0 ) {
+        return 0;
+      }
+      const void *p = std::memchr( s.data, c, s.size );
+      return p != nullptr ? std::size_t( static_cast<const char *>( p ) - s.data ) : s.size;
+    }
+    inline std::size_t find( str_slice s, str_slice what ) {
+      if( what.size == 0 ) {
+        return 0;
+      }
+      if( what.size > s.size ) {
+        return s.size;
+      }
+      const std::size_t last = s.size - what.size; // the last start that fits
+      std::size_t       i    = 0;
+      while( i <= last ) {
+        const void *p = std::memchr( s.data + i, what.data[0], last - i + 1 );
+        if( p == nullptr ) {
+          return s.size;
+        }
+        i = std::size_t( static_cast<const char *>( p ) - s.data );
+        if( std::memcmp( s.data + i, what.data, what.size ) == 0 ) {
+          return i;
+        }
+        ++i;
+      }
+      return s.size;
+    }
+    inline std::size_t find_last( str_slice s, char c ) {
+      for( std::size_t i = s.size; i > 0; --i ) {
+        if( s.data[i - 1] == c ) {
+          return i - 1;
+        }
+      }
+      return s.size;
+    }
+    inline bool contains( str_slice s, str_slice what ) {
+      return what.size == 0 || find( s, what ) != s.size;
+    }
+    inline bool starts_with( str_slice s, str_slice prefix ) {
+      return prefix.size <= s.size &&
+             ( prefix.size == 0 || std::memcmp( s.data, prefix.data, prefix.size ) == 0 );
+    }
+    inline bool ends_with( str_slice s, str_slice suffix ) {
+      return suffix.size <= s.size &&
+             ( suffix.size == 0 ||
+               std::memcmp( s.data + s.size - suffix.size, suffix.data, suffix.size ) == 0 );
+    }
+
+    inline cut_res cut( str_slice s, char sep ) {
+      const std::size_t i = find( s, sep );
+      if( i == s.size ) {
+        return cut_res{ s, str_slice( s.data + s.size, 0 ), false };
+      }
+      return cut_res{ take( s, i ), drop( s, i + 1 ), true };
+    }
+    inline cut_res cut( str_slice s, str_slice sep ) {
+      const std::size_t i = find( s, sep );
+      if( i == s.size && sep.size != 0 ) {
+        return cut_res{ s, str_slice( s.data + s.size, 0 ), false };
+      }
+      return cut_res{ take( s, i ), drop( s, i + sep.size ), true };
+    }
+
+    // Comparing and hashing
+
+    inline int compare( str_slice a, str_slice b ) {
+      const std::size_t n = a.size < b.size ? a.size : b.size;
+      const int         c = n != 0 ? std::memcmp( a.data, b.data, n ) : 0;
+      if( c != 0 ) {
+        return c < 0 ? -1 : 1;
+      }
+      return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
+    }
+    inline bool operator==( str_slice a, str_slice b ) {
+      return a.size == b.size && ( a.size == 0 || std::memcmp( a.data, b.data, a.size ) == 0 );
+    }
+    inline bool operator!=( str_slice a, str_slice b ) { return !( a == b ); }
+    inline bool operator<( str_slice a, str_slice b ) { return compare( a, b ) < 0; }
+
+    // The length seeds the state, each 8-byte word is mixed in with a folded 128-bit multiply,
+    // and the last 1-8 bytes are read as two overlapping 4-byte loads or three single bytes
+    // (which, given the length, tell every text apart), so nothing is read outside the text.
+    inline uint64 hash( str_slice s ) {
+      const uint64 k1 = 0x9e3779b97f4a7c15ull;
+      const uint64 k2 = 0xd6e8feb86659fd93ull;
+      const char  *p  = s.data;
+      std::size_t  n  = s.size;
+      uint64       h  = helpers::mul_fold( uint64( n ) ^ k1, k2 );
+      while( n > 8 ) {
+        uint64 w;
+        mem::copy<8>( &w, p );
+        h = helpers::mul_fold( w ^ k1, h ^ k2 );
+        p += 8;
+        n -= 8;
+      }
+      uint64 w = 0;
+      if( n >= 4 ) {
+        uint32 a;
+        uint32 b;
+        mem::copy<4>( &a, p );
+        mem::copy<4>( &b, p + n - 4 );
+        w = uint64( a ) | ( uint64( b ) << 32 );
+      } else if( n > 0 ) {
+        const unsigned char *q = reinterpret_cast<const unsigned char *>( p );
+        w = ( uint64( q[0] ) << 16 ) | ( uint64( q[n >> 1] ) << 8 ) | uint64( q[n - 1] );
+      }
+      return helpers::mix( helpers::mul_fold( w ^ k1, h ^ k2 ) );
+    }
+
+    // Numbers
+
+    inline parsed_int64 parse_int64( str_slice s ) {
+      int64                        v = 0;
+      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
+      if( r.ec != std::errc() ) {
+        return parsed_int64{ 0, s, false };
+      }
+      return parsed_int64{ v, str_slice( r.ptr, std::size_t( s.data + s.size - r.ptr ) ), true };
+    }
+    inline parsed_uint64 parse_uint64( str_slice s ) {
+      uint64                       v = 0;
+      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
+      if( r.ec != std::errc() ) {
+        return parsed_uint64{ 0, s, false };
+      }
+      return parsed_uint64{ v, str_slice( r.ptr, std::size_t( s.data + s.size - r.ptr ) ), true };
+    }
+    inline parsed_fp64 parse_fp64( str_slice s ) {
+      fp64                         v = 0;
+      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
+      if( r.ec != std::errc() ) {
+        return parsed_fp64{ 0, s, false };
+      }
+      return parsed_fp64{ v, str_slice( r.ptr, std::size_t( s.data + s.size - r.ptr ) ), true };
+    }
+
+    // UTF-8
+
+    inline code_point decode_utf8( str_slice s, std::size_t i ) {
+      helpers::check_index( i, s.size, "decode_utf8" );
+      const code_point     bad  = code_point{ 0xFFFD, 1, false };
+      const unsigned char *p    = reinterpret_cast<const unsigned char *>( s.data ) + i;
+      const std::size_t    left = s.size - i;
+      const unsigned       c0   = p[0];
+      if( c0 < 0x80 ) {
+        return code_point{ char32_t( c0 ), 1, true };
+      }
+      std::size_t n;
+      char32_t    cp;
+      char32_t    min; // the smallest code point that needs n bytes: below it is overlong
+      if( ( c0 & 0xE0 ) == 0xC0 ) {
+        n   = 2;
+        cp  = c0 & 0x1F;
+        min = 0x80;
+      } else if( ( c0 & 0xF0 ) == 0xE0 ) {
+        n   = 3;
+        cp  = c0 & 0x0F;
+        min = 0x800;
+      } else if( ( c0 & 0xF8 ) == 0xF0 ) {
+        n   = 4;
+        cp  = c0 & 0x07;
+        min = 0x10000;
+      } else {
+        return bad; // a continuation byte, or 0xF8-0xFF
+      }
+      if( left < n ) {
+        return bad;
+      }
+      for( std::size_t k = 1; k < n; ++k ) {
+        if( ( p[k] & 0xC0 ) != 0x80 ) {
+          return bad;
+        }
+        cp = ( cp << 6 ) | ( p[k] & 0x3F );
+      }
+      if( cp < min || cp > 0x10FFFF || ( cp >= 0xD800 && cp <= 0xDFFF ) ) {
+        return bad;
+      }
+      return code_point{ cp, n, true };
+    }
+
+    inline utf8_bytes encode_utf8( char32_t c ) {
+      if( c > 0x10FFFF || ( c >= 0xD800 && c <= 0xDFFF ) ) {
+        c = 0xFFFD;
+      }
+      utf8_bytes b = { { 0, 0, 0, 0 }, 0 };
+      if( c < 0x80 ) {
+        b.bytes[0] = char( c );
+        b.size     = 1;
+      } else if( c < 0x800 ) {
+        b.bytes[0] = char( 0xC0 | ( c >> 6 ) );
+        b.bytes[1] = char( 0x80 | ( c & 0x3F ) );
+        b.size     = 2;
+      } else if( c < 0x10000 ) {
+        b.bytes[0] = char( 0xE0 | ( c >> 12 ) );
+        b.bytes[1] = char( 0x80 | ( ( c >> 6 ) & 0x3F ) );
+        b.bytes[2] = char( 0x80 | ( c & 0x3F ) );
+        b.size     = 3;
+      } else {
+        b.bytes[0] = char( 0xF0 | ( c >> 18 ) );
+        b.bytes[1] = char( 0x80 | ( ( c >> 12 ) & 0x3F ) );
+        b.bytes[2] = char( 0x80 | ( ( c >> 6 ) & 0x3F ) );
+        b.bytes[3] = char( 0x80 | ( c & 0x3F ) );
+        b.size     = 4;
+      }
+      return b;
+    }
+
+    inline bool valid_utf8( str_slice s ) {
+      std::size_t i = 0;
+      while( i < s.size ) {
+        const code_point c = decode_utf8( s, i );
+        if( !c.valid ) {
+          return false;
+        }
+        i += c.size;
+      }
+      return true;
+    }
+
+    inline std::size_t count_code_points( str_slice s ) {
+      std::size_t n = 0;
+      for( std::size_t i = 0; i < s.size; i += decode_utf8( s, i ).size ) {
+        ++n;
+      }
+      return n;
+    }
+
+    inline str copy( mem::arena_ref a, str_slice s ) {
+      char *p = static_cast<char *>( a.push_bytes( s.size + 1, 1 ) );
+      if( s.size != 0 ) {
+        mem::copy( p, s.data, s.size );
+      }
+      p[s.size] = 0;
+      return str( p, s.size );
+    }
+  } // namespace col
+} // namespace styx
+
+#include <cstddef>
+
+namespace styx {
+  namespace col {
+    // Builds text in an arena by appending pieces, then finishes it as a str:
+    //
+    //   col::string_builder b( arena );
+    //   b.append( "kernel " );
+    //   b.append_int( k );
+    //   const col::str name = b.finish();
+    //
+    // Its buffer grows by doubling: in place while it is the arena's last push, otherwise by a
+    // new push with the text copied over, leaving the old buffer until the arena's reset.
+    // finish() adds the zero byte, gives the unused bytes back when the buffer is still last,
+    // and leaves the builder empty for the next text. Anything else pushed to the arena while
+    // building makes the next growth copy; it is still correct.
+    //
+    // The builder holds an arena_ref, so it must not outlive a move of its arena. Under
+    // STYX_MEM_CHECK every append and finish checks that the arena hasn't been reset since the
+    // buffer was taken. It can't be copied or moved: two builders would share one buffer.
+    class string_builder {
+      public:
+      explicit string_builder( mem::arena_ref a );
+      string_builder( const string_builder & )            = delete;
+      string_builder &operator=( const string_builder & ) = delete;
+
+      void append( str_slice s ); // also a str or a literal
+      void append( char c );
+      void append_code_point( char32_t c ); // as UTF-8; U+FFFD for one that isn't a character
+      void append_int( int64 v );
+      void append_uint( uint64 v );
+      void append_fp64( fp64 v ); // the shortest text that reads back as v (std::to_chars)
+      void append_fixed( fp64 v, int decimals ); // as printf's "%.*f" (std::to_chars)
+
+      std::size_t size() const;     // bytes appended so far
+      str_slice   contents() const; // the text so far; valid until the next append
+      str         finish();         // the finished text; the builder is then empty
+
+      private:
+      char *room( std::size_t n ); // where n more bytes go, with one more for the zero after
+
+      mem::arena_ref arena_;
+      char          *data_; // null until the first append after construction or finish()
+      std::size_t    size_;
+      std::size_t    cap_;
+      std::size_t    resets_; // the arena's reset count when data_ was taken
+    };
+  } // namespace col
+} // namespace styx
+
+#include <charconv>
+#include <system_error>
+
+namespace styx {
+  namespace col {
+    inline string_builder::string_builder( mem::arena_ref a )
+    : arena_( a ), data_( nullptr ), size_( 0 ), cap_( 0 ), resets_( a.reset_count() ) {}
+
+    inline char *string_builder::room( std::size_t n ) {
+      helpers::check_resets( arena_, data_, resets_, "string_builder" );
+      if( n >= cap_ - size_ ) {
+        if( data_ == nullptr ) {
+          resets_ = arena_.reset_count();
+        }
+        const helpers::text_block b =
+          helpers::grow_text( arena_, data_, size_, cap_, size_ + n + 1 );
+        data_ = b.data;
+        cap_  = b.cap;
+      }
+      return data_ + size_;
+    }
+
+    inline void string_builder::append( str_slice s ) {
+      if( s.size == 0 ) {
+        return;
+      }
+      char *p = room( s.size );
+      mem::copy( p, s.data, s.size );
+      size_ += s.size;
+    }
+    inline void string_builder::append( char c ) {
+      *room( 1 ) = c;
+      ++size_;
+    }
+    inline void string_builder::append_code_point( char32_t c ) {
+      const utf8_bytes b = encode_utf8( c );
+      char            *p = room( b.size );
+      for( std::size_t i = 0; i < b.size; ++i ) {
+        p[i] = b.bytes[i];
+      }
+      size_ += b.size;
+    }
+    inline void string_builder::append_int( int64 v ) {
+      size_ += helpers::format_int( room( 20 ), v );
+    }
+    inline void string_builder::append_uint( uint64 v ) {
+      size_ += helpers::format_uint( room( 20 ), v );
+    }
+    inline void string_builder::append_fp64( fp64 v ) {
+      const std::size_t          n = 32; // the longest is 24: -1.7976931348623157e+308
+      char                      *p = room( n );
+      const std::to_chars_result r = std::to_chars( p, p + n, v );
+      size_ += std::size_t( r.ptr - p );
+    }
+    inline void string_builder::append_fixed( fp64 v, int decimals ) {
+      if( decimals < 0 ) {
+        decimals = 0;
+      }
+      // Below 1e15 the integer part has at most 16 digits; a larger value can take 309.
+      std::size_t n = 24 + std::size_t( decimals );
+      for( int attempt = 0; attempt < 2; ++attempt ) {
+        char                      *p = room( n );
+        const std::to_chars_result r =
+          std::to_chars( p, p + n, v, std::chars_format::fixed, decimals );
+        if( r.ec == std::errc() ) {
+          size_ += std::size_t( r.ptr - p );
+          return;
+        }
+        n = 320 + std::size_t( decimals );
+      }
+    }
+
+    inline std::size_t string_builder::size() const { return size_; }
+    inline str_slice   string_builder::contents() const {
+      return data_ != nullptr ? str_slice( data_, size_ ) : str_slice();
+    }
+    inline str string_builder::finish() {
+      if( data_ == nullptr ) {
+        return str();
+      }
+      helpers::check_resets( arena_, data_, resets_, "string_builder" );
+      data_[size_] = 0;                             // room() always keeps a byte for it
+      arena_.resize_last( data_, cap_, size_ + 1 ); // gives the rest back if still last
+      const str s( data_, size_ );
+      data_ = nullptr;
+      size_ = 0;
+      cap_  = 0;
+      return s;
+    }
+  } // namespace col
+} // namespace styx
+
 namespace styx {
   namespace geometric {
 

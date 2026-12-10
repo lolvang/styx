@@ -39,6 +39,8 @@ All types live in namespace `styx`.
 - **Geometry** (`styx::geometric`): `barycentric`, `line_triangle_test`, `maxsupport`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
+- **Collections** (`styx::col`): views (`slice<T>`, `str_slice`), finished UTF-8 text (`str`)
+  and a `string_builder`, all on arenas; see [Collections](#collections).
 - **OS layer** (`styx::os`): the page calls (`info`, `reserve`, `commit`, `decommit`, `release`)
   and the raw clock (`ticks`, `tick_seconds`) the rest of styx is built on, one function per OS
   call.
@@ -338,7 +340,7 @@ read; their peaks are the largest seen by an update, so a peak between two updat
 
 | Macro | Build option | What it does |
 |---|---|---|
-| `STYX_MEM_CHECK` | (the tests always define it) | the typed `operator[]` checks the index against `count()` and reports through `STYX_MEM_FAIL` |
+| `STYX_MEM_CHECK` | (the tests always define it) | the typed `operator[]` checks the index against `count()` and reports through `STYX_MEM_FAIL`; the collections check theirs too (see [Collections](#collections)) |
 | `STYX_MEM_POISON` | `-Dmem-poison` | memory at and above the position is poisoned under ASan, so a stale or overrunning access is reported; without ASan a reset fills what it frees with 0xDD |
 | (ASan) | `-Dasan` (MSVC only: zig ships no ASan runtime) | builds with `-fsanitize=address` |
 
@@ -355,6 +357,63 @@ per frame, fastest of 300 frames, lower is better (AMD Zen 5):
 The last column is the cost of a cold arena (reserve, commit, first-touch page faults, release),
 so keep arenas alive across frames. The program and the full results are in
 [explorations/arena_push](explorations/arena_push/README.md).
+
+## Collections
+
+`styx::col` holds collections that take their memory from an arena the caller owns and never
+free it; what they leave behind stays until the arena's reset. Their operations are free
+functions, found by argument-dependent lookup, like `dot( a, b )`. Arrays and a hash map will
+follow; text comes first.
+
+```cpp
+template <class T> struct slice { T *data; std::size_t count; };   // a view of elements
+struct str_slice { const char *data; std::size_t size; };          // a view of text
+struct str : str_slice {};                                          // finished text, zero after
+class string_builder;                                               // appends into an arena
+```
+
+**Text is UTF-8**, so every Unicode character fits and sizes are in bytes. A `str_slice` may point
+into the middle of other text, so no zero byte follows it; a `str` promises one, so its `data`
+can go straight to printf, fopen or the OS, and a function that needs the zero takes a `str`.
+Every `str` is a `str_slice`; a literal converts to either. A `string_builder` or
+`copy( arena, s )` makes a `str` in an arena:
+
+```cpp
+styx::col::string_builder b( arena );
+b.append( "kernel " );
+b.append_int( k );
+b.append( ',' );
+b.append_fixed( ns, 3 );
+const styx::col::str line = b.finish(); // zero-terminated; b is empty again
+```
+
+The builder doubles its buffer as it grows, in place while the buffer is the arena's last push
+(`arena_ref::resize_last`), otherwise by copying to a new push; `finish` gives the unused bytes
+back. It appends text, characters, code points, integers (a hand-written formatter) and doubles
+(`append_fp64`, the shortest text that reads back the same, and `append_fixed`, as `%.*f`, both
+through `std::to_chars`).
+
+**Operations** on any `str_slice`, all free functions that never fail (positions past the end
+are clamped):
+
+- **Pieces:** `take`, `drop`, `take_last`, `drop_last`, `sub( s, start, end )`, `trim`,
+  `trim_start`, `trim_end`.
+- **Searching:** `find` (a character or text), `find_last`, `contains`, `starts_with`,
+  `ends_with`; `find` returns `s.size` when there is no match, so `take( s, find( s, ',' ) )` is
+  the text before the first comma, or all of it.
+- **Splitting:** `cut( s, sep )` returns the text before and after the first separator and
+  whether there was one; a loop of cuts splits a line into fields.
+- **Comparing:** `compare`, `==`, `!=`, `<` (byte order, which for UTF-8 is code point order), and
+  `hash`, 64 bits for hash maps (not seeded, so not for keys an attacker picks).
+- **Numbers:** `parse_int64`, `parse_uint64`, `parse_fp64` read a number at the start of the text
+  as `std::from_chars` does and return its value, the rest of the text and whether it worked.
+- **UTF-8:** `decode_utf8( s, i )` reads the character at byte `i` (an invalid byte reads as
+  U+FFFD, one byte long, so a walk always moves on), `encode_utf8`, `valid_utf8`,
+  `count_code_points`.
+
+Under `STYX_MEM_CHECK`, indexing checks its bounds, a `str` made from a pointer and a size checks
+for the zero, and a builder checks that its arena hasn't been reset under it. Besides the
+arenas, the collections need `<charconv>` (numbers) and `<cstring>` (searching and comparing).
 
 ## Building
 
@@ -595,7 +654,8 @@ python tools/single_header.py --check
 
 ```
 src/
-  styx.h              entry point: includes vecmath, os, util, memory and geometric, in that order
+  styx.h              entry point: includes vecmath, os, util, memory, collections and geometric,
+                      in that order
   vecmath/            vector, quaternion and matrix types (namespace styx)
     vecmath.h         shared definitions, the speed options, and the includes that pick each
                       type's code for the level
@@ -626,13 +686,16 @@ src/
                       typed_arena.h, memory_tracker.h, copy.h; memory.h includes them all;
                       vecmath.h includes copy.h too, for the types' own copies)
     helpers/          the arenas' shared internals, namespace styx::mem::helpers
+  collections/        views, text and the string builder on the arenas, namespace styx::col
+                      (slice.h, str.h, string_builder.h; collections.h includes them all)
+    helpers/          their shared internals, namespace styx::col::helpers
   os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
                       (memory.h, clock.h; os.h includes both)
   util/               random numbers, timer, swap, CPU feature detection (cpuinfo..h)
 single_headers/
   styx.h              generated amalgamation of src/; don't edit
 test/                 Catch2 tests: tests.cpp includes the single header and the *_test.h
-                      files, which are grouped like src/ (vecmath/, memory/, os/)
+                      files, which are grouped like src/ (vecmath/, memory/, collections/, os/)
 benchmarks/           speed measurements, one folder per benchmark
 explorations/         research code behind design decisions, one folder per topic
 tools/
