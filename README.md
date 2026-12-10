@@ -297,6 +297,12 @@ pages above `initial` back; `release` (or the destructor) gives everything back.
   `count()`, `capacity()`, `data()`, and `begin()` / `end()` for range-for loops.
 - **Refs:** `arena_ref` and `typed_arena_ref<T>` let a function push into an arena it doesn't
   own; they can't reset it. A ref must not outlive a move of its arena.
+- **Growing in place:** `arena_ref::resize_last( p, old_size, new_size )` resizes the block at
+  `p` in place when it is the arena's last push and the new size fits, and returns whether it
+  did; on `false` nothing changed, and the caller pushes a new block and copies. A collection
+  grows this way without copying while nothing has been pushed after it. `reset_count()` counts
+  the arena's resets and releases, so code that keeps memory from an arena can check that it
+  hasn't been reset since.
 
 **A full arena.** `push…` never returns null: an arena that can't give what was asked (full, or
 an OS that refuses memory) is reported through `STYX_MEM_FAIL( msg )` and the program aborts.

@@ -135,11 +135,10 @@ namespace styx {
       }
 
       // The state of an arena that owns nothing: a moved-from or released one. end == cap == 0,
-      // so every push takes the slow path and finds it full.
+      // so every push takes the slow path and finds it full. The make_ functions start from it
+      // and set the fields they need.
       inline arena_state empty_state() {
-        return arena_state{
-          nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, arena_link{ nullptr, nullptr, nullptr }
-        };
+        return arena_state{}; // every field zero or null
       }
 
       // A memory_tracker's list of arenas (memory_tracker.h), run through the arenas' own states:
@@ -369,9 +368,9 @@ namespace styx {
         return p;
       }
 
-      // Moves the position back to `pos`, ending the lifetime of everything above it. reset() is
-      // rewind_to( s, 0 ); last-in-first-out marks, if ever added, would rewind to a saved pos.
-      inline void rewind_to( arena_state &s, std::size_t pos ) {
+      // Moves the position down to `pos` (at or below it), freeing what was above, without
+      // counting a reset: rewind_to and resize_last share it.
+      inline void lower_pos( arena_state &s, std::size_t pos ) {
         if( pos < s.pos ) {
           poison_freed( s.data + pos, s.pos - pos );
         }
@@ -381,15 +380,55 @@ namespace styx {
         store_relaxed( s.pos, pos );
       }
 
+      // Moves the position back to `pos`, ending the lifetime of everything above it, and counts
+      // a reset. reset() is rewind_to( s, 0 ); last-in-first-out marks, if ever added, would
+      // rewind to a saved pos.
+      inline void rewind_to( arena_state &s, std::size_t pos ) {
+        lower_pos( s, pos );
+        ++s.resets;
+      }
+
+      // Resizes the block at p, `old_size` bytes, to `new_size` in place when it ends at the
+      // position and the new size fits below cap, committing more on a growing arena. True when
+      // it did; false leaves the arena as it was. The block's end is compared as an address,
+      // so a p from another arena is simply not the last block.
+      inline bool resize_last(
+        arena_state &s, void *p, std::size_t old_size, std::size_t new_size
+      ) {
+        const std::uintptr_t block = reinterpret_cast<std::uintptr_t>( p );
+        if(
+          s.data == nullptr || old_size > s.pos ||
+          block + old_size != reinterpret_cast<std::uintptr_t>( s.data ) + s.pos
+        ) {
+          return false;
+        }
+        const std::size_t start = s.pos - old_size;
+        if( new_size <= old_size ) {
+          lower_pos( s, start + new_size );
+          return true;
+        }
+        if( new_size > s.end - start ) {
+          if( s.end == s.cap || new_size > s.cap - start || !grow( s, start + new_size ) ) {
+            return false;
+          }
+        }
+        unpoison( s.data + s.pos, new_size - old_size );
+        store_relaxed( s.pos, start + new_size );
+        return true;
+      }
+
       // Gives an arena's OS memory back, if it owns any, and leaves the state empty. A buffer goes
-      // back to its owner unpoisoned.
+      // back to its owner unpoisoned. The reset count goes on, so a collection made before the
+      // release sees it changed.
       inline void release( arena_state &s ) {
         tracker_list::unlink( s );
         unpoison( s.data, s.end );
         if( s.reserved != 0 ) {
           os::release( s.data - s.lead, s.reserved );
         }
-        s = empty_state();
+        const std::size_t resets = s.resets + 1;
+        s                        = empty_state();
+        s.resets                 = resets;
       }
 
       [[noreturn]] inline void fail( const char *msg ) {
@@ -424,17 +463,12 @@ namespace styx {
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
       inline arena_state make_buffer( void *memory, std::size_t bytes ) {
         poison_new( static_cast<char *>( memory ), bytes );
-        return arena_state{ static_cast<char *>( memory ),
-                            0,
-                            bytes,
-                            bytes,
-                            0,
-                            0,
-                            0,
-                            0,
-                            address_align( memory ),
-                            0,
-                            arena_link{ nullptr, nullptr, nullptr } };
+        arena_state s = empty_state();
+        s.data        = static_cast<char *>( memory );
+        s.end         = bytes;
+        s.cap         = bytes;
+        s.data_align  = address_align( memory );
+        return s;
       }
 
       // Rewinds to 0 and gives the committed pages above `initial` back to the OS. `initial` is
@@ -469,19 +503,14 @@ namespace styx {
           fail( msg );
         }
         poison_new( data, bytes );
-        return arena_state{
-          data,
-          0,
-          bytes,
-          bytes,
-          0,
-          0,
-          reserved,
-          lead,
-          address_align( data ),
-          0,
-          arena_link{ nullptr, nullptr, nullptr }
-        };
+        arena_state s = empty_state();
+        s.data        = data;
+        s.end         = bytes;
+        s.cap         = bytes;
+        s.reserved    = reserved;
+        s.lead        = lead;
+        s.data_align  = address_align( data );
+        return s;
       }
 
       // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
@@ -523,19 +552,16 @@ namespace styx {
         }
         const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
         poison_new( data, first );
-        return arena_state{
-          data,
-          0,
-          first,
-          cap,
-          grow_by,
-          first,
-          reserved,
-          lead,
-          address_align( data ),
-          0,
-          arena_link{ nullptr, nullptr, nullptr }
-        };
+        arena_state s = empty_state();
+        s.data        = data;
+        s.end         = first;
+        s.cap         = cap;
+        s.step        = grow_by;
+        s.initial     = first;
+        s.reserved    = reserved;
+        s.lead        = lead;
+        s.data_align  = address_align( data );
+        return s;
       }
     } // namespace helpers
   } // namespace mem

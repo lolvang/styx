@@ -62,9 +62,13 @@ namespace styx {
     template <class T> inline T *arena_ref::try_push_array_zeroed( std::size_t n ) {
       return helpers::typed_try_push_array_zeroed<T, false>( *s_, n );
     }
+    inline bool arena_ref::resize_last( void *p, std::size_t old_size, std::size_t new_size ) {
+      return helpers::resize_last( *s_, p, old_size, new_size );
+    }
     inline std::size_t arena_ref::pos() const { return s_->pos; }
     inline std::size_t arena_ref::capacity() const { return s_->cap; }
     inline std::size_t arena_ref::high_water() const { return helpers::high_water( *s_ ); }
+    inline std::size_t arena_ref::reset_count() const { return s_->resets; }
 
     // buffer_arena
 

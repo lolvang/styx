@@ -37,7 +37,9 @@ namespace styx {
       std::size_t data_align; // the largest power of two data is a multiple of (0: no data);
                               // a push aligned to at most this aligns pos alone
       std::size_t high;       // the most pos was before any rewind; the peak is max( high, pos )
-      arena_link  link;       // its tracker's list, if tracked
+      std::size_t resets;     // rewinds and releases so far, so a collection can check under
+                              // STYX_MEM_CHECK that its memory hasn't been reset under it
+      arena_link link;        // its tracker's list, if tracked
       // pos, end and high are written with relaxed atomic stores, so a memory_tracker may read
       // them from another thread while the arena is pushed to.
     };
@@ -84,9 +86,19 @@ namespace styx {
       template <class T> T *try_push_zeroed();
       template <class T> T *try_push_array_zeroed( std::size_t n );
 
+      // Resizes the block at p, `old_size` bytes, to `new_size` bytes in place, when it is the
+      // arena's last push (it ends at the position) and the new size fits (a growing arena
+      // commits more if it must). True when it did; false changes nothing, and the caller
+      // pushes a new block and copies. Shrinking the last block always succeeds. This is how
+      // a collection grows without copying while nothing has been pushed after it.
+      bool resize_last( void *p, std::size_t old_size, std::size_t new_size );
+
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t high_water() const; // the most bytes in use at any time since creation
+      // How many times the arena has been reset or released: a collection that keeps the count
+      // from when it was made can check, under STYX_MEM_CHECK, that its memory is still valid.
+      std::size_t reset_count() const;
 
       private:
       arena_state *s_;

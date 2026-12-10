@@ -514,5 +514,83 @@ namespace styx {
       CHECK( page_state( p ) == page::free );
       e.release(); // releasing an empty arena does nothing
     }
+
+    // The last push grows and shrinks in place; any other block, or one that wouldn't fit, is
+    // left as it was.
+    TEST_CASE( "arena_resize_last" ) {
+      alignas( 16 ) unsigned char mem[256];
+      buffer_arena                b( mem, sizeof mem );
+      arena_ref                   r = b;
+      char                       *p = static_cast<char *>( r.push_bytes( 10, 1 ) );
+      std::memset( p, 7, 10 );
+      CHECK( r.resize_last( p, 10, 100 ) );
+      CHECK( r.pos() == 100 );
+      CHECK( p[9] == 7 ); // the bytes stay where they were
+      p[99] = 1;
+      CHECK( !r.resize_last( p, 100, 300 ) ); // past the buffer: nothing changes
+      CHECK( r.pos() == 100 );
+      CHECK( r.resize_last( p, 100, 256 ) ); // exactly to the end
+      CHECK( r.resize_last( p, 256, 20 ) );  // shrinking gives the rest back
+      CHECK( r.pos() == 20 );
+      char *q = static_cast<char *>( r.push_bytes( 8, 1 ) );
+      CHECK( q == p + 20 );
+      CHECK( !r.resize_last( p, 20, 40 ) ); // p is no longer last
+      CHECK( !r.resize_last( p, 10, 40 ) ); // nor with a wrong size
+      CHECK( r.pos() == 28 );
+      CHECK( r.resize_last( q, 8, 16 ) );
+      CHECK( r.pos() == 36 );
+      int other = 0;
+      CHECK( !r.resize_last( &other, sizeof other, 64 ) ); // not in the arena
+      CHECK( r.resize_last( q, 16, 0 ) );                  // down to nothing
+      CHECK( r.pos() == 20 );
+      CHECK( r.high_water() == 256 ); // the peak is kept
+    }
+
+    // On a growing arena the last push grows past the committed end, never past cap.
+    TEST_CASE( "growing_arena_resize_last" ) {
+      growing_arena a( k_page, k_page, 16 * k_page );
+      arena_ref     r = a;
+      char         *p = static_cast<char *>( r.push_bytes( 100, 16 ) );
+      p[0]            = 3;
+      CHECK( r.resize_last( p, 100, 5 * k_page + 1 ) );
+      CHECK( a.committed() == 6 * k_page );
+      p[5 * k_page] = 4;
+      CHECK( p[0] == 3 );
+      CHECK( !r.resize_last( p, 5 * k_page + 1, 16 * k_page + 1 ) );
+      CHECK( a.pos() == 5 * k_page + 1 );
+      CHECK( r.resize_last( p, 5 * k_page + 1, 16 * k_page ) );
+      CHECK( a.committed() == 16 * k_page );
+
+      fixed_arena f( k_page );
+      arena_ref   rf = f;
+      void       *pf = rf.push_bytes( 100, 1 );
+      CHECK( rf.resize_last( pf, 100, k_page ) );
+      CHECK( !rf.resize_last( pf, k_page, k_page + 1 ) );
+    }
+
+    // Every reset and release counts; pushes and resize_last don't.
+    TEST_CASE( "arena_reset_count" ) {
+      growing_arena a( k_page, k_page, 16 * k_page );
+      arena_ref     r = a;
+      CHECK( r.reset_count() == 0 );
+      void *p = r.push_bytes( 64, 1 );
+      CHECK( r.resize_last( p, 64, 32 ) );
+      CHECK( r.reset_count() == 0 );
+      a.reset();
+      CHECK( r.reset_count() == 1 );
+      a.reset_and_decommit();
+      CHECK( r.reset_count() == 2 );
+      a.release();
+      CHECK( r.reset_count() == 3 );
+
+      alignas( 16 ) unsigned char mem[64];
+      buffer_arena                b( mem, sizeof mem );
+      fixed_arena                 f( k_page );
+      b.reset();
+      f.reset();
+      f.reset();
+      CHECK( arena_ref( b ).reset_count() == 1 );
+      CHECK( arena_ref( f ).reset_count() == 2 );
+    }
   } // namespace arena_test
 } // namespace styx

@@ -151,5 +151,28 @@ namespace styx {
       CHECK( !poisoned( mem_int + 5 ) );
       mem_int[5] = 5;
     }
+
+    // What resize_last hands out is usable, and what a shrink gives back is poisoned as a reset
+    // would.
+    TEST_CASE( "mem_poison_resize_last" ) {
+      growing_arena     a( k_page, k_page, 16 * k_page );
+      arena_ref         r = a;
+      unsigned char    *p = static_cast<unsigned char *>( r.push_bytes( 64, 1 ) );
+      const std::size_t n = 3 * k_page - 100; // ends inside a committed page
+      CHECK( r.resize_last( p, 64, n ) );     // grows into new pages
+      CHECK( !poisoned( p + n - 1 ) );
+      std::memset( p, 1, n );
+#if defined( STYX_MEM_ASAN )
+      CHECK( poisoned( p + n ) );
+#endif
+      CHECK( r.resize_last( p, n, 32 ) );
+#if defined( STYX_MEM_ASAN )
+      CHECK( poisoned( p + 32 ) );
+#elif defined( STYX_MEM_POISON )
+      CHECK( p[32] == mem::helpers::poison_fill );
+#endif
+      CHECK( !poisoned( p + 31 ) );
+      CHECK( p[31] == 1 );
+    }
   } // namespace poison_test
 } // namespace styx
