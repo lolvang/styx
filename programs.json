@@ -411,6 +411,21 @@
       "description": "run-time size copies (styx pieces, rep movsb, memcpy, non-temporal stores) from 16 bytes to 64 MiB, timed in explorations/mem_copy",
       "source": "explorations/mem_copy/speed.cpp",
       "levels": ["v2", "v3", "v4"]
+    },
+    {
+      "step": "arena-array-speed",
+      "description": "ways to grow an array on an arena (in place, by copying, a dedicated arena) against std::vector, with the bytes each wastes, timed in explorations/arena_array",
+      "source": "explorations/arena_array/speed.cpp"
+    },
+    {
+      "step": "arena-map-speed",
+      "description": "open-addressing hash maps on an arena, with and without erase by marking, against std::unordered_map and std::map, timed in explorations/arena_map",
+      "source": "explorations/arena_map/speed.cpp"
+    },
+    {
+      "step": "arena-string-speed",
+      "description": "an arena string builder and string slices against std::string and std::string_view, timed in explorations/arena_string",
+      "source": "explorations/arena_string/speed.cpp"
     }
   ]
 }

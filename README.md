@@ -538,6 +538,9 @@ on MSVC, so warnings fail them.
 | `arena-stats-cost` | the cost of memory statistics counters on an arena's push fast path, timed in `explorations/arena_stats` | the target CPU |
 | `arena-fill-speed` | ways to fill a styx arena with data (copy from an array, or compute each element) against memcpy and std::vector, timed in `explorations/arena_fill` | the target CPU |
 | `mem-copy-speed` | run-time size copies (styx pieces, rep movsb, memcpy, non-temporal stores) from 16 bytes to 64 MiB, timed in `explorations/mem_copy` | v4, v3, v2, for the target CPU |
+| `arena-array-speed` | ways to grow an array on an arena (in place, by copying, a dedicated arena, fixed blocks) against std::vector, with the bytes each wastes, timed in `explorations/arena_array` | the target CPU |
+| `arena-map-speed` | open-addressing hash maps on an arena, with and without erase by marking and with block layouts, against std::unordered_map and std::map, timed in `explorations/arena_map` | the target CPU |
+| `arena-string-speed` | an arena string builder and string slices against std::string and std::string_view, timed in `explorations/arena_string` | the target CPU |
 <!-- /build:steps -->
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
