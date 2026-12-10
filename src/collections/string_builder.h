@@ -20,12 +20,15 @@ namespace styx {
     //
     // The builder holds an arena_ref, so it must not outlive a move of its arena. Under
     // STYX_MEM_CHECK every append and finish checks that the arena hasn't been reset since the
-    // buffer was taken. It can't be copied or moved: two builders would share one buffer.
+    // buffer was taken. It can be moved, which leaves the source empty, but not copied: two
+    // builders would append into one buffer.
     class string_builder {
       public:
       explicit string_builder( mem::arena_ref a );
       string_builder( const string_builder & )            = delete;
       string_builder &operator=( const string_builder & ) = delete;
+      string_builder( string_builder &&other ) noexcept;
+      string_builder &operator=( string_builder &&other ) noexcept; // drops what this held
 
       void append( str_slice s ); // also a str or a literal
       void append( char c );

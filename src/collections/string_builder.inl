@@ -7,6 +7,27 @@ namespace styx {
     inline string_builder::string_builder( mem::arena_ref a )
     : arena_( a ), data_( nullptr ), size_( 0 ), cap_( 0 ), resets_( a.reset_count() ) {}
 
+    inline string_builder::string_builder( string_builder &&other ) noexcept
+    : arena_( other.arena_ ), data_( other.data_ ), size_( other.size_ ), cap_( other.cap_ ),
+      resets_( other.resets_ ) {
+      other.data_ = nullptr;
+      other.size_ = 0;
+      other.cap_  = 0;
+    }
+    inline string_builder &string_builder::operator=( string_builder &&other ) noexcept {
+      if( this != &other ) {
+        arena_      = other.arena_;
+        data_       = other.data_;
+        size_       = other.size_;
+        cap_        = other.cap_;
+        resets_     = other.resets_;
+        other.data_ = nullptr;
+        other.size_ = 0;
+        other.cap_  = 0;
+      }
+      return *this;
+    }
+
     inline char *string_builder::room( std::size_t n ) {
       helpers::check_resets( arena_, data_, resets_, "string_builder" );
       if( n >= cap_ - size_ ) {

@@ -2,6 +2,8 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 #include "../memory/arena_test.h" // fail_message
 #include "str_test.h"             // text
@@ -129,6 +131,29 @@ namespace styx {
       CHECK( s.size == 640 );
       CHECK( text( take( s, 20 ) ) == "01234567890123456789" );
       CHECK( text( take_last( s, 10 ) ) == "0123456789" );
+    }
+
+    // A function can start a text and hand the builder back to go on with.
+    inline string_builder started( mem::arena_ref a, const char *head ) {
+      string_builder b( a );
+      b.append( head );
+      return b;
+    }
+
+    TEST_CASE( "col_string_builder_move" ) {
+      CHECK( !std::is_copy_constructible<string_builder>::value );
+      CHECK( std::is_nothrow_move_constructible<string_builder>::value );
+      CHECK( std::is_nothrow_move_assignable<string_builder>::value );
+      mem::fixed_arena a( 4096 );
+      string_builder   b = started( a, "head" );
+      b.append( ", tail" );
+      string_builder c( std::move( b ) );
+      CHECK( b.size() == 0 );
+      CHECK( c.finish() == "head, tail" );
+      b.append( "fresh" ); // the source starts a new text
+      c = std::move( b );
+      CHECK( c.finish() == "fresh" );
+      CHECK( b.finish() == "" );
     }
 
     TEST_CASE( "col_string_builder_reset_check" ) {

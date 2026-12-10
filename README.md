@@ -39,8 +39,9 @@ All types live in namespace `styx`.
 - **Geometry** (`styx::geometric`): `barycentric`, `line_triangle_test`, `maxsupport`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
-- **Collections** (`styx::col`): views (`slice<T>`, `str_slice`), finished UTF-8 text (`str`)
-  and a `string_builder`, all on arenas; see [Collections](#collections).
+- **Collections** (`styx::col`): views (`slice<T>`, `str_slice`), arrays (`fixed_array`,
+  `block_array`), finished UTF-8 text (`str`) and a `string_builder`, all on arenas; see
+  [Collections](#collections).
 - **OS layer** (`styx::os`): the page calls (`info`, `reserve`, `commit`, `decommit`, `release`)
   and the raw clock (`ticks`, `tick_seconds`) the rest of styx is built on, one function per OS
   call.
@@ -361,15 +362,45 @@ so keep arenas alive across frames. The program and the full results are in
 ## Collections
 
 `styx::col` holds collections that take their memory from an arena the caller owns and never
-free it; what they leave behind stays until the arena's reset. Their operations are free
-functions, found by argument-dependent lookup, like `dot( a, b )`. Arrays and a hash map will
-follow; text comes first.
+free it; what they leave behind stays until the arena's reset. Their operations on text are
+free functions, found by argument-dependent lookup, like `dot( a, b )`. A hash map will follow.
 
 ```cpp
 template <class T> struct slice { T *data; std::size_t count; };   // a view of elements
+template <class T> class fixed_array;                               // capacity fixed when made
+template <class T, std::size_t BlockBytes = 16384> class block_array; // grows in blocks
 struct str_slice { const char *data; std::size_t size; };          // a view of text
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
+```
+
+**Arrays** come in three kinds, by how they may grow. None ever moves an element, so pointers to
+elements stay valid until the arena's reset, and elements need only be trivially destructible.
+
+| Kind | Grows | Memory | One slice |
+|---|---|---|---|
+| `fixed_array<T>` | no: its capacity is given when it is made | taken from a shared arena at once | yes |
+| `mem::typed_growing_arena<T>` | up to its cap, in place | an arena of its own (an OS reservation) | yes, `view( a )` |
+| `block_array<T, BlockBytes>` | without limit | blocks of `BlockBytes` on a shared arena, behind a directory | no: one per block |
+
+A fixed array suits many arrays on one arena, such as one per item of a list, when a bound is
+known; pushing past it is reported through `STYX_MEM_FAIL` (`try_push` returns `nullptr`). The
+dedicated array, a typed growing arena, suits a few large arrays. A block array grows on a
+shared arena without copying, but every one takes at least one block, so it suits a few large
+arrays whose size isn't known. All three have `push` and `operator[]`. The two in `styx::col`
+keep their state in public fields, as a slice does (`data`, `count`, `cap` on a fixed array;
+`dir`, `blocks`, `count` on a block array): elements can be written into a fixed array's `data`
+and counted after, and `a.count = 0` empties it; keeping the fields sensible is the caller's
+job. A block array's `operator[]` loads its directory first, so read everything block by block,
+which is as fast as a contiguous array
+([explorations/block_reads](explorations/block_reads/README.md)):
+
+```cpp
+for( std::size_t k = 0; k < particles.blocks; ++k ) {
+  for( particle &p : particles.block( k ) ) {
+    ...
+  }
+}
 ```
 
 **Text is UTF-8**, so every Unicode character fits and sizes are in bytes. A `str_slice` may point
@@ -411,8 +442,14 @@ are clamped):
   U+FFFD, one byte long, so a walk always moves on), `encode_utf8`, `valid_utf8`,
   `count_code_points`.
 
+**Moving.** The arrays and the builder can be moved, so a function can build one and return it;
+the source is left empty, and no element moves, since they live in the arena. They can't be
+copied: two would push into one buffer. Each holds an `arena_ref`, so, like any ref, it must not
+outlive a move of its arena: make collections after their arena is where it will stay.
+
 Under `STYX_MEM_CHECK`, indexing checks its bounds, a `str` made from a pointer and a size checks
-for the zero, and a builder checks that its arena hasn't been reset under it. Besides the
+for the zero, and the arrays and the builder check that their arena hasn't been reset under
+them. Besides the
 arenas, the collections need `<charconv>` (numbers) and `<cstring>` (searching and comparing).
 
 ## Building
@@ -687,8 +724,9 @@ src/
                       typed_arena.h, memory_tracker.h, copy.h; memory.h includes them all;
                       vecmath.h includes copy.h too, for the types' own copies)
     helpers/          the arenas' shared internals, namespace styx::mem::helpers
-  collections/        views, text and the string builder on the arenas, namespace styx::col
-                      (slice.h, str.h, string_builder.h; collections.h includes them all)
+  collections/        views, arrays, text and the string builder on the arenas, namespace
+                      styx::col (slice.h, array.h, str.h, string_builder.h; collections.h
+                      includes them all)
     helpers/          their shared internals, namespace styx::col::helpers
   os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
                       (memory.h, clock.h; os.h includes both)

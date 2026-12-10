@@ -118,6 +118,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #define CATCH_CONFIG_RUNNER
 #include "catch.hpp"
 
+#include "./collections/array_test.h"
 #include "./collections/str_test.h"
 #include "./collections/string_builder_test.h"
 #include "./math_test.h"
