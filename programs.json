@@ -432,6 +432,12 @@
       "levels": ["v2", "v3", "v4"]
     },
     {
+      "step": "mem-masked-speed",
+      "description": "mem::copy, mem::equal and mem::compare at v4 with and without zmm (masked zmm or ymm below 64 bytes; the classes, loops and copy_stream up to 16 MiB), and a probe for the clock drop after one 512-bit instruction, in explorations/mem_masked",
+      "source": "explorations/mem_masked/masked.cpp",
+      "levels": ["v4"]
+    },
+    {
       "step": "arena-array-speed",
       "description": "ways to grow an array on an arena (in place, by copying, a dedicated arena) against std::vector, with the bytes each wastes, timed in explorations/arena_array",
       "source": "explorations/arena_array/speed.cpp"
