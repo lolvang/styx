@@ -2,13 +2,15 @@
 // styx::mem::copy( dst, src, n ) should switch from its exact pieces to its large path, and how
 // both compare with memcpy, rep movsb and non-temporal stores.
 //
-//   pieces    styx's exact pieces: the level's widest register, then the tail by the bits of n
+//   pieces    the run-time copy below copy_large_min until 2026-12-11, kept here: the level's
+//             widest register from the start, then the tail by the bits of n (a branch per width)
 //   large     styx's large path at every size from 4 pieces: an unaligned head, then aligned
 //             pieces four per loop, and an overlapping last piece
 //   movsb     one rep movsb (fast on CPUs with ERMS / FSRM); no longer in the library
 //   memcpy    the C runtime's memcpy, for reference
 //   stream    styx::mem::copy_stream: the large path with non-temporal stores
-//   copy      styx::mem::copy as it is (pieces below copy_large_min, the large path from there)
+//   copy      styx::mem::copy as it is (overlapping pieces, four per factor of 4 in n, below
+//             copy_large_min; the large path from there)
 //
 // Each variant is an out-of-line function, so every one pays the same call. A sample copies the
 // same src to the same dst over and over, enough times to move about 256 MiB (at least 64
@@ -16,6 +18,11 @@
 // from memory. Three placements: dst and src 64-byte aligned; dst 13 and src 7 bytes past a
 // boundary with src 2 KiB further into its page; and the same offsets with dst 6 bytes ahead of
 // src modulo 4 KiB, where loads falsely wait on the stores just made (4K aliasing).
+//
+// A last table copies short random lengths (pieces, memcpy and copy only): each copy takes the next
+// of 65536 lengths drawn evenly from a range, so the branches on the length see what a string
+// builder's appends give them. dst and src are unaligned as in the second placement. With the
+// argument "short" the program runs only this table.
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -29,14 +36,36 @@ using namespace styx;
 
 typedef void ( *copy_fn )( unsigned char *, const unsigned char *, std::size_t );
 
+// The tail of the old run-time copy: a piece of W bytes if n has that bit, then the narrower ones.
+template <std::size_t W>
+inline void old_tail( unsigned char *&d, const unsigned char *&s, std::size_t n ) {
+  if constexpr( W >= 1 ) {
+    if( n & W ) {
+      mem::copy_detail::piece<W>( d, s );
+      d += W;
+      s += W;
+    }
+    old_tail<W / 2>( d, s, n );
+  }
+}
+
+// n bytes in pieces of W from the start, then the rest by the bits of n below W.
+template <std::size_t W>
+inline void old_pieces_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
+  for( ; n >= W; n -= W, d += W, s += W ) {
+    mem::copy_detail::piece<W>( d, s );
+  }
+  old_tail<W / 2>( d, s, n );
+}
+
 NOINL void v_pieces( unsigned char *d, const unsigned char *s, std::size_t n ) {
-  mem::copy_detail::pieces_n<mem::copy_max_width>( d, s, n );
+  old_pieces_n<mem::copy_max_width>( d, s, n );
 }
 NOINL void v_large( unsigned char *d, const unsigned char *s, std::size_t n ) {
   if( n >= 4 * mem::copy_max_width ) {
     mem::copy_detail::large<mem::copy_max_width, false>( d, s, n );
   } else {
-    mem::copy_detail::pieces_n<mem::copy_max_width>( d, s, n );
+    old_pieces_n<mem::copy_max_width>( d, s, n );
   }
 }
 NOINL void v_movsb( unsigned char *d, const unsigned char *s, std::size_t n ) {
@@ -101,9 +130,38 @@ double time_copy( copy_fn fn, unsigned char *d, const unsigned char *s, std::siz
   return best;
 }
 
-int main() {
-  constexpr std::size_t max_n = std::size_t( 64 ) << 20;
-  constexpr std::size_t alloc = max_n + 8192;
+// 64 Ki lengths of one byte each (64 KiB, in L2): too many for the branch predictor to learn the
+// sequence, which it partly did with 4096 repeated lengths (times then moved by up to 2x between
+// runs and builds).
+constexpr std::size_t n_lengths = 65536;
+unsigned char         g_lengths[n_lengths];
+
+double time_lengths( copy_fn fn, unsigned char *d, const unsigned char *s ) {
+  constexpr std::size_t rounds = 16;
+  double                best   = 1e30;
+  for( int sample = 0; sample < 5; ++sample ) {
+    auto t0 = std::chrono::steady_clock::now();
+    for( std::size_t r = 0; r < rounds; ++r ) {
+      for( std::size_t i = 0; i < n_lengths; ++i ) {
+        fn( d, s, g_lengths[i] );
+        MEMORY_BARRIER();
+      }
+    }
+    auto   t1 = std::chrono::steady_clock::now();
+    double ns =
+      std::chrono::duration<double, std::nano>( t1 - t0 ).count() / double( rounds * n_lengths );
+    if( ns < best ) {
+      best = ns;
+    }
+  }
+  return best;
+}
+
+int main( int argc, char **argv ) {
+  // "short": only the random lengths.
+  bool                  only_short = argc > 1 && std::strcmp( argv[1], "short" ) == 0;
+  constexpr std::size_t max_n      = std::size_t( 64 ) << 20;
+  constexpr std::size_t alloc      = max_n + 8192;
   unsigned char        *src =
     static_cast<unsigned char *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
   unsigned char *dst =
@@ -145,6 +203,9 @@ int main() {
     int( mem::copy_max_width ), int( mem::copy_large_min )
   );
   for( auto &pl : placements ) {
+    if( only_short ) {
+      break;
+    }
     std::printf( "\n%s: ns per copy (lower is better), and GB/s of the best variant\n", pl.name );
     std::printf( "%10s", "bytes" );
     for( auto &v : variants ) {
@@ -169,6 +230,35 @@ int main() {
       }
       std::printf( "  %8.1f %s\n", double( n ) / best, best_name );
     }
+  }
+
+  const copy_fn short_fns[]   = { v_pieces, v_memcpy, v_copy };
+  const char   *short_names[] = { "pieces", "memcpy", "copy" };
+  struct range {
+    std::size_t lo, hi;
+  } ranges[] = { { 0, 8 }, { 0, 16 }, { 6, 20 }, { 16, 64 }, { 0, 128 }, { 0, 255 } };
+  std::printf(
+    "\nrandom lengths (dst +13, src +7 bytes, src 2 KiB further into its page): ns per copy, lower "
+    "is better\n"
+  );
+  std::printf( "%10s", "bytes" );
+  for( const char *name : short_names ) {
+    std::printf( " %9s", name );
+  }
+  std::printf( "\n" );
+  unsigned int rng = 12345;
+  for( auto &rg : ranges ) {
+    for( std::size_t i = 0; i < n_lengths; ++i ) {
+      rng          = rng * 1664525u + 1013904223u;
+      g_lengths[i] = static_cast<unsigned char>( rg.lo + ( rng >> 8 ) % ( rg.hi - rg.lo + 1 ) );
+    }
+    char label[32];
+    std::snprintf( label, sizeof( label ), "%zu-%zu", rg.lo, rg.hi );
+    std::printf( "%10s", label );
+    for( copy_fn fn : short_fns ) {
+      std::printf( " %9.2f", time_lengths( fn, dst + 13, src + 2048 + 7 ) );
+    }
+    std::printf( "\n" );
   }
   return 0;
 }

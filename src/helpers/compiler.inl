@@ -17,7 +17,8 @@
 #endif
 
 // STYX_NOINLINE: kept out of line, for rare paths that would otherwise crowd the fast path they
-// branch from (the arenas' slow push, and their alignment by address).
+// branch from (the arenas' slow push, and their alignment by address; mem::copy's run-time
+// copy, as a C runtime's memcpy is a call).
 #if defined( __clang__ ) || defined( __GNUC__ )
 #define STYX_NOINLINE __attribute__( ( noinline ) )
 #elif defined( _MSC_VER )

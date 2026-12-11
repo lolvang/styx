@@ -129,6 +129,8 @@ namespace styx {
 
     TEST_CASE( "mem_copy_run_time_size" ) {
       CHECK( failures_n<1>() == 0 );
+      CHECK( failures_n<2>() == 0 );
+      CHECK( failures_n<4>() == 0 );
       CHECK( failures_n<8>() == 0 );
       CHECK( failures_n<16>() == 0 );
       CHECK( failures_n<32>() == 0 );

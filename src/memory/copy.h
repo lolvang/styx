@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 
+#include "../helpers/compiler.inl"
 #include "../vecmath/level.h"
 
 // styx::mem::copy: a copy in pieces whose width the caller controls, of a size known at compile
@@ -28,16 +29,20 @@
 // stores are the unaligned intrinsics on every compiler, since the aligned ones stopped MSVC
 // unrolling loops (explorations/avx_float). dst and src must not overlap.
 //
-// The run-time version lays out its pieces the same way below copy_large_min bytes, so both
-// write the same bytes with the same stores, in order (the last pieces by the bits of n, widest
-// first). From copy_large_min it is built for speed instead, like a C runtime memcpy: one
-// unaligned piece at the start, then pieces from dst's next W-byte boundary, four per loop, and a
-// last piece ending at the end of the copy (head and last piece overlap their neighbours); when
-// dst and src would 4K-alias it aligns to src or copies backwards (copy_detail::large). By
-// the time anything reads such a copy back, its stores have long left the store buffer, so their
-// layout no longer matters. rep movsb was measured and dropped (explorations/mem_copy): slow
-// below 32 KiB, and on Zen 5 it switches to non-temporal stores at a few MiB, which made aligned
-// 4-16 MiB copies twice as slow as plain stores while the data still fit the cache.
+// The run-time version is built for speed instead, like a C runtime memcpy, and its pieces
+// overlap. Below copy_large_min bytes it picks a width V by a factor of 4 in n (4 bytes below 16,
+// 16 below 64, 64 below 256) and copies four blocks of V with no further branch, as zig's memcpy
+// does; a block wider than W (the clamped MaxWidth) is V / W pieces of W (copy_detail::short_n).
+// Like memcpy, both paths are calls, so a run-time copy keeps its callers small. A load that reads
+// such a copy back while its stores are in flight may span two of them and miss store forwarding;
+// data read back at once is better copied with the compile-time size. From copy_large_min it
+// copies one unaligned piece at the start, then pieces from dst's next W-byte boundary, four per
+// loop, and a last piece ending at the end of the copy; when dst and src would 4K-alias it aligns
+// to src or copies backwards (copy_detail::large). By the time anything reads such a copy back,
+// its stores have long left the store buffer, so their layout no longer matters.
+// rep movsb was measured and dropped (explorations/mem_copy): slow below 32 KiB, and on Zen 5 it
+// switches to non-temporal stores at a few MiB, which made aligned 4-16 MiB copies twice as slow as
+// plain stores while the data still fit the cache.
 //
 // copy_stream is the large path with non-temporal stores (they bypass the cache, then an
 // sfence): only for copies larger than the last-level cache whose destination isn't read soon
@@ -141,26 +146,45 @@ namespace styx {
         }
       }
 
-      // The tail of a run-time copy: a piece of W bytes if n has that bit, then the narrower ones.
-      template <std::size_t W>
-      inline void tail( unsigned char *&d, const unsigned char *&s, std::size_t n ) {
-        if constexpr( W >= 1 ) {
-          if( n & W ) {
-            piece<W>( d, s );
-            d += W;
-            s += W;
-          }
-          tail<W / 2>( d, s, n );
-        }
+      // n bytes, V <= n < 4 V, in four blocks of V and no branch: one at the start, one at b, one
+      // ending b before the end and one ending at the end, where b is V when n >= 2 V and 0 below;
+      // they overlap where they meet. A block is one piece, or V / W pieces of W where V is wider
+      // than W. Written from the last to the first.
+      template <std::size_t V, std::size_t W>
+      inline void quad( unsigned char *d, const unsigned char *s, std::size_t n ) {
+        constexpr std::size_t w    = V < W ? V : W;
+        std::size_t           b    = ( n & ( 2 * V ) ) / 2;
+        std::size_t           last = n - V;
+        pieces<V, w>( d + last, s + last );
+        pieces<V, w>( d + last - b, s + last - b );
+        pieces<V, w>( d + b, s + b );
+        pieces<V, w>( d, s );
       }
 
-      // n bytes in pieces of W from the start, then the rest by the bits of n below W.
+      // A copy of n < 256 bytes, below the large path, as in zig's memcpy (compiler_rt): a branch
+      // per factor of 4 in n (below 4, 16, 64 and 256 bytes) and none inside a class, so random
+      // lengths mispredict about one branch, not one per width. 0 to 3 bytes are three byte moves
+      // (the last, middle and first byte). Copying the tail by the bits of n instead, a branch per
+      // width taken or not at random, was 2-3x slower (explorations/mem_copy). Kept out of line,
+      // as a C runtime's memcpy is a call: inlined, clang stopped inlining a string builder's
+      // append around it, which cost more than the call (explorations/arena_string).
       template <std::size_t W>
-      inline void pieces_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
-        for( ; n >= W; n -= W, d += W, s += W ) {
-          piece<W>( d, s );
+      STYX_NOINLINE void short_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
+        if( n < 4 ) {
+          if( n != 0 ) {
+            piece<1>( d + n - 1, s + n - 1 );
+            piece<1>( d + n / 2, s + n / 2 );
+            piece<1>( d, s );
+          }
+          return;
         }
-        tail<W / 2>( d, s, n );
+        if( n < 16 ) {
+          quad<4, W>( d, s, n );
+        } else if( n < 64 ) {
+          quad<16, W>( d, s, n );
+        } else {
+          quad<64, W>( d, s, n );
+        }
       }
 
       // One piece of W bytes with a non-temporal store; d is W-byte aligned. Without SSE2 (the
@@ -191,7 +215,9 @@ namespace styx {
           return;
         }
 #endif
-        piece<W>( d, s );
+        if constexpr( W <= 8 ) {
+          piece<W>( d, s );
+        }
       }
 
       template <std::size_t W, bool Stream>
@@ -247,8 +273,11 @@ namespace styx {
       // start at src's next boundary, as aligned loads lose less to the aliasing (up to 25% at
       // 1 KiB when src is line-aligned). explorations/mem_copy measures both. Non-temporal stores
       // need dst aligned, so copy_stream always copies forwards from dst's boundary.
+      //
+      // Kept out of line: inlined, clang saved the registers it needs on every copy, short ones
+      // too (0.3-0.5 ns of a 1-4 ns short copy).
       template <std::size_t W, bool Stream>
-      inline void large( unsigned char *d, const unsigned char *s, std::size_t n ) {
+      STYX_NOINLINE void large( unsigned char *d, const unsigned char *s, std::size_t n ) {
         std::size_t at = reinterpret_cast<std::size_t>( d );
         if constexpr( !Stream ) {
           std::size_t ahead = ( at - reinterpret_cast<std::size_t>( s ) ) & 4095;
@@ -289,6 +318,10 @@ namespace styx {
 
     // From this many bytes the run-time copy takes the large path (explorations/mem_copy).
     constexpr std::size_t copy_large_min = 256;
+    static_assert(
+      copy_large_min >= 4 * copy_max_width && copy_large_min <= 256,
+      "mem::copy: the large path needs 4 pieces, and short_n copies below 256 bytes"
+    );
 
     template <std::size_t Size, std::size_t MaxWidth = copy_max_width, std::size_t Align = 1>
     inline void copy( void *dst, const void *src ) {
@@ -309,11 +342,11 @@ namespace styx {
       unsigned char        *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
       const unsigned char  *s =
         copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
-      if( n >= copy_large_min && n >= 4 * w ) {
+      if( n >= copy_large_min ) {
         copy_detail::large<w, false>( d, s, n );
         return;
       }
-      copy_detail::pieces_n<w>( d, s, n );
+      copy_detail::short_n<w>( d, s, n );
     }
 
     inline void copy_stream( void *dst, const void *src, std::size_t n ) {
@@ -324,7 +357,7 @@ namespace styx {
         copy_detail::large<w, true>( d, s, n );
         return;
       }
-      copy_detail::pieces_n<w>( d, s, n );
+      copy_detail::short_n<w>( d, s, n );
     }
   } // namespace mem
 } // namespace styx

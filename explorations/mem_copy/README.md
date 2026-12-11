@@ -7,7 +7,7 @@ zig build mem-copy-speed
 python build.py mem-copy-speed
 ```
 
-The variants are styx's exact pieces (the layout of the compile-time copy), its large path (an unaligned head, then aligned pieces four per loop, then an overlapping last piece), one `rep movsb`, the C runtime's memcpy, non-temporal stores (`mem::copy_stream`), and `mem::copy` as it is. Each runs with source and destination 64-byte aligned, and with the destination 13 and the source 7 bytes past a boundary.
+The variants are styx's exact pieces (the layout of the compile-time copy, which the run-time copy used below 256 bytes until 2026-12-11), its large path (an unaligned head, then aligned pieces four per loop, then an overlapping last piece), one `rep movsb`, the C runtime's memcpy, non-temporal stores (`mem::copy_stream`), and `mem::copy` as it is. Each runs with source and destination 64-byte aligned, and with the destination 13 and the source 7 bytes past a boundary.
 
 ## What came out
 
@@ -40,6 +40,37 @@ MSVC  v4 64 MiB  2.70 / 3.31 ms    2.81 / 3.50 ms    2.88 / 3.57 ms
 ```
 
 memcpy now wins two cases. Beyond the L3 on MSVC, its non-temporal stores are 20% faster (callers who know their copy is that large use copy_stream). At v2 the C runtime picks its AVX code at run time while styx's v2 code may only use SSE, about 2-3x faster up to 64 KiB. On clang at v3 a few cells (aligned 8 KiB: 23.9 against 30.8 ns) move by up to 25% between builds with identical loops; MSVC's v3 loop showed the same (28 against 36 ns for two copies of one function), so that is code placement, not the copy.
+
+## Short random lengths (2026-12-11)
+
+Below `copy_large_min` the run-time copy used to copy whole pieces of the level's width from the start and then the tail by the bits of n: a piece of 32, 16, 8, 4, 2 and 1 bytes, each behind a branch on its bit. With random lengths those branches are taken or not at random, and a string builder's appends of 6 to 20 bytes ran 1.3-3x slower with it than with memcpy (explorations/arena_string).
+
+It now copies as zig's memcpy does. One branch per factor of 4 in n picks a width V of 4, 16 or 64 bytes (below 16, 64 and 256), and four blocks of V cover any n from V to 4 V without a further branch: one at the start, one at V or 0, one ending there before the end and one at the end, overlapping where they meet. A block wider than the level's register is a fixed run of pieces, so no class has a loop. Below 4 bytes it moves the last, middle and first byte. A first version with two pieces per power of 2, a branch per width from 1 byte up, was 2-2.7x slower than memcpy for 16 to 64 bytes; one with a loop of whole pieces above 4 W lost 2-3x at 0 to 255 bytes below v4, where the loop's exit mispredicted.
+
+Both the short copy and the large path are out-of-line calls, as memcpy is. Inlined into the caller, clang saved the large path's registers on every short copy (0.3-0.5 ns) and stopped inlining the string builder's append around the copy, which made the builder slower than with the old copy.
+
+The table below runs on its own with the argument `short`: `zig build mem-copy-speed -Dpargs=short` (or `python build.py`). Each copy takes the next of 65536 lengths drawn evenly from a range; with 4096 lengths repeated, the branch predictor learned part of the sequence and times moved by up to 2x between runs and builds. dst is 13 and src 7 bytes past a boundary, 2 KiB apart in their pages.
+
+ns per copy, lower is better, pinned to CPU 16; pieces = the old copy (kept in speed.cpp), copy = `mem::copy` now, memcpy = the C runtime's (zig's compiler_rt memcpy on clang, the UCRT's on MSVC). clang / MSVC:
+
+| bytes | level | pieces | memcpy | copy |
+|---|---|---:|---:|---:|
+| 0-8 | v2 | 7.20 / 7.03 | 3.91 / 6.74 | 3.88 / 3.64 |
+| 0-8 | v3 | 7.23 / 7.80 | 3.97 / 6.67 | 3.81 / 3.70 |
+| 0-8 | v4 | 7.22 / 7.58 | 4.02 / 6.83 | 3.86 / 3.56 |
+| 6-20 | v2 | 8.76 / 8.24 | 2.84 / 6.17 | 2.87 / 2.87 |
+| 6-20 | v3 | 8.29 / 8.70 | 2.96 / 6.51 | 2.82 / 2.75 |
+| 6-20 | v4 | 8.45 / 8.49 | 2.81 / 5.91 | 2.96 / 2.91 |
+| 16-64 | v2 | 13.02 / 12.30 | 1.20 / 3.42 | 1.43 / 1.57 |
+| 16-64 | v3 | 12.82 / 12.62 | 1.22 / 3.41 | 1.75 / 1.56 |
+| 16-64 | v4 | 12.07 / 12.15 | 1.21 / 3.37 | 1.41 / 1.56 |
+| 0-255 | v2 | 16.16 / 14.54 | 2.76 / 7.72 | 3.43 / 3.13 |
+| 0-255 | v3 | 16.48 / 16.06 | 2.75 / 7.81 | 2.80 / 2.84 |
+| 0-255 | v4 | 17.47 / 16.62 | 2.73 / 7.53 | 2.72 / 2.62 |
+
+The new copy is 1.9-9x faster than the old one, within 0.7 ns of zig's memcpy on clang and 1.9-2.9x as fast as MSVC's memcpy. At fixed lengths, where every branch predicts, the old copy wrote fewer stores and stays up to about 1 ns faster on clang from 64 to 224 bytes (v2 aligned 64 bytes: 1.53 against 2.18 ns), since each class always writes four whole blocks; on MSVC the new one is up to 0.5 ns slower at v2 and mostly faster at v3 and v4.
+
+The overlapping pieces drop a promise the copy used to make: below `copy_large_min` the run-time copy wrote the same stores as the compile-time one, so a load of one of those pieces read back at once forwarded from one store. Now a load may span two stores and wait. Data read back at once should be copied with its size known at compile time.
 
 ## Numbers
 

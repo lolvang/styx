@@ -162,6 +162,17 @@ The biggest single difference in the builder came from how it copies each small 
 
 The likely cause: below 256 bytes the run-time `mem::copy` copies its tail by the bits of n, in pieces of 32, 16, 8, 4, 2 and 1 bytes, each behind a branch on n, and those branches mispredict on random short lengths; `memcpy` uses two overlapping moves per size class instead. This was not measured further.
 
+Since 2026-12-11 `mem::copy` copies short lengths as zig's memcpy does, with overlapping blocks and one branch per factor of 4, as an out-of-line call (explorations/mem_copy). The `top_double mem::copy` row then took, in ns per name or line, clang / MSVC, lower is better (before → after):
+
+| workload | clang | MSVC |
+|---|---:|---:|
+| join 10 names | 3.37 → 2.92 | 4.00 → 2.94 |
+| join 300 names | 3.05 → 2.47 | 3.55 → 2.42 |
+| join 100000 names | 11.83 → 4.61 | 12.31 → 4.78 |
+| source lines | 24.74 → 23.25 | 31.73 → 22.93 |
+
+Against `std::memcpy` (`top_double` in the same run) it is still 18-36% slower on clang and 9-47% slower on MSVC, except MSVC at 100000 names, where it is faster (4.78 against 7.82). The separator ", " is a constant 2 bytes; with `std::memcpy` the compilers can turn that copy into one 2-byte move, while `mem::copy` makes a call for it (not checked in the assembly).
+
 ---
 
 ### Growth variants
