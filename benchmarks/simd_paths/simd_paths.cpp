@@ -59,7 +59,6 @@
 #include <cstdio>
 #include <memory>
 #include <random>
-#include <string>
 
 using namespace styx;
 
@@ -206,8 +205,8 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
 
 // Times `out[i] = EXPR` in both modes; IN_BYTES: see TIME_LOOP.
 #define BENCH( OP, OUT_T, EXPR, IN_BYTES )                                 \
-  TIME_LOOP( batch.c_str(), "batch", OP, OUT_T, EXPR, IN_BYTES, , BODY_1 ) \
-  TIME_LOOP( single.c_str(), "single", OP, OUT_T, EXPR, IN_BYTES, NO_VECTORIZE, BODY_4 )
+  TIME_LOOP( batch.data, "batch", OP, OUT_T, EXPR, IN_BYTES, , BODY_1 )    \
+  TIME_LOOP( single.data, "single", OP, OUT_T, EXPR, IN_BYTES, NO_VECTORIZE, BODY_4 )
 
 // The input pointers of bench_precision, passed to every timed loop as parameters.
 #define BENCH_PARAMS                                                                            \
@@ -220,8 +219,15 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
 template <class S, class V2, class V3, class V4, class Q, class M2, class M3, class M4>
 void bench_precision( const char *precision ) {
   const bool is_float = sizeof( S ) == 4;
-  std::string batch  = std::string( precision ) + " (batch)";
-  std::string single = std::string( precision ) + " (single)";
+  // The two labels, in an arena of their own.
+  mem::growing_arena  labels( 1 << 12, 1 << 12, 1 << 16 );
+  col::string_builder b( labels );
+  b.append( precision );
+  b.append( " (batch)" );
+  const col::str batch = b.finish();
+  b.append( precision );
+  b.append( " (single)" );
+  const col::str single = b.finish();
 
   std::mt19937                     rng( 12345 );
   std::uniform_real_distribution<> any( -1.0, 1.0 );
