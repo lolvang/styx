@@ -61,10 +61,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <map>
 #include <random>
-#include <string>
-#include <vector>
 
 using namespace styx;
 typedef std::chrono::steady_clock Clock;
@@ -384,9 +381,13 @@ template <class T> struct Kernel {
   void ( *count )( const In<Count> &, int, Out & );
 };
 
-template <class T> static std::vector<Kernel<T>> kernels() {
-  std::vector<Kernel<T>> k;
-#define CHAINS_ENTRY( F, NAME ) k.push_back( Kernel<T>{ NAME, &run_##F<T>, &F<Count> } );
+#define CHAINS_ONE( F, NAME ) +1
+static const int NK = 0 CHAINS_KERNELS( CHAINS_ONE ); // the number of kernels
+#undef CHAINS_ONE
+
+template <class T> static col::fixed_array<Kernel<T>> kernels( mem::arena_ref a ) {
+  col::fixed_array<Kernel<T>> k( a, NK );
+#define CHAINS_ENTRY( F, NAME ) k.push( Kernel<T>{ NAME, &run_##F<T>, &F<Count> } );
   CHAINS_KERNELS( CHAINS_ENTRY )
 #undef CHAINS_ENTRY
   return k;
@@ -484,9 +485,9 @@ template <class T> static void fill( IsoIn<T> &in ) {
 
 // The cost of one operation class alone.
 struct OpCost {
-  std::string name;
-  double      tp;  // throughput, ns per operation, the copy loop of its result type subtracted
-  double      lat; // latency, ns
+  col::str name; // a literal
+  double   tp;   // throughput, ns per operation, the copy loop of its result type subtracted
+  double   lat;  // latency, ns
 };
 
 // The copy loop of a result type: ns per value, per precision.
@@ -496,10 +497,13 @@ template <class R> static double &copy_ns() {
 }
 
 template <class T>
-static std::vector<OpCost> measure_ops( const IsoIn<T> *in, unsigned char *out ) {
+static col::block_array<OpCost> measure_ops(
+  mem::arena_ref a, const IsoIn<T> *in, unsigned char *out
+) {
   KTYPES( T )
-  std::vector<OpCost>           ops;
-  std::map<std::string, double> lat;
+  col::block_array<OpCost>        ops( a );
+  OpCost                         *last = nullptr; // the latest pushed
+  col::hash_map<col::str, double> lat( a );
   // Throughput: R r = EXPR for every input, stored.
 #define TP( NAME, R, EXPR )                                     \
   {                                                             \
@@ -516,7 +520,7 @@ static std::vector<OpCost> measure_ops( const IsoIn<T> *in, unsigned char *out )
     c.name = NAME;                                              \
     c.tp   = ns - copy_ns<R>();                                 \
     c.lat  = c.tp;                                              \
-    ops.push_back( c );                                         \
+    last   = ops.push( c );                                     \
   }
   // Latency: X x = INIT, then x = STEP for every input, carried from pass to pass through out;
   // EXTRA names an operation in STEP besides the timed one, whose latency is subtracted.
@@ -531,9 +535,10 @@ static std::vector<OpCost> measure_ops( const IsoIn<T> *in, unsigned char *out )
       },                                                                    \
       in, out, NI_ISO                                                       \
     );                                                                      \
-    ns -= lat.count( EXTRA ) ? lat[EXTRA] : 0.0;                            \
-    ops.back().lat = ns > 0 ? ns : 0;                                       \
-    lat[NAME]      = ops.back().lat;                                        \
+    const double *extra = lat.find( EXTRA );                                \
+    ns -= extra != nullptr ? *extra : 0.0;                                  \
+    last->lat = ns > 0 ? ns : 0;                                            \
+    lat[NAME] = last->lat;                                                  \
   }
   // The copy loops first: each value stored straight from its input, as the timed loops store their
   // results. Not through a copy in between: the scalar mat3f's copy constructor stores its rows 16
@@ -658,16 +663,27 @@ static std::vector<OpCost> measure_ops( const IsoIn<T> *in, unsigned char *out )
 
 // --- the fit ---------------------------------------------------------------------------------
 
-// Solves the symmetric positive definite system A x = b (k x k, row-major) by Cholesky. False if
-// A is singular.
-static bool solve( std::vector<double> a, std::vector<double> b, int k, std::vector<double> &x ) {
+// The bookkeeping arrays below are slices into the bench's work arena, sized once.
+template <class T> static col::slice<T> zeros( mem::arena_ref a, size_t n ) {
+  return col::slice<T>{ a.push_array_zeroed<T>( n ), n };
+}
+static col::slice<double> copy_of( mem::arena_ref a, col::slice<double> v ) {
+  return col::slice<double>{ a.push_array<double>( v.data, v.count ), v.count };
+}
+
+// Solves the symmetric positive definite system A x = b (k x k, row-major) by Cholesky, on a copy
+// of A. The solution is in the arena; its data is null if A is singular.
+static col::slice<double> solve(
+  mem::arena_ref w, col::slice<double> a_in, col::slice<double> b, int k
+) {
+  col::slice<double> a = copy_of( w, a_in );
   for( int j = 0; j < k; ++j ) {
     double d = a[j * k + j];
     for( int m = 0; m < j; ++m ) {
       d -= a[j * k + m] * a[j * k + m];
     }
     if( d <= 1e-12 ) {
-      return false;
+      return col::slice<double>{ nullptr, 0 };
     }
     d            = std::sqrt( d );
     a[j * k + j] = d;
@@ -679,7 +695,7 @@ static bool solve( std::vector<double> a, std::vector<double> b, int k, std::vec
       a[r * k + j] = s / d;
     }
   }
-  x.assign( k, 0 );
+  col::slice<double> x = zeros<double>( w, size_t( k ) );
   for( int r = 0; r < k; ++r ) {
     double s = b[r];
     for( int m = 0; m < r; ++m ) {
@@ -694,15 +710,14 @@ static bool solve( std::vector<double> a, std::vector<double> b, int k, std::vec
     }
     x[r] = s / a[r * k + r];
   }
-  return true;
+  return x;
 }
 
 // Adds w * ( row . x - y )^2 to the normal equations.
 static void add_row(
-  std::vector<double> &ata, std::vector<double> &atb, const std::vector<double> &row, double y,
-  double w
+  col::slice<double> ata, col::slice<double> atb, col::slice<double> row, double y, double w
 ) {
-  const int k = int( row.size() );
+  const int k = int( row.count );
   for( int r = 0; r < k; ++r ) {
     if( row[r] == 0 ) {
       continue;
@@ -714,12 +729,15 @@ static void add_row(
   }
 }
 
-static double median( std::vector<double> v ) {
-  std::sort( v.begin(), v.end() );
-  return v.empty()    ? 0 :
-         v.size() % 2 ? v[v.size() / 2] :
-                        0.5 * ( v[v.size() / 2 - 1] + v[v.size() / 2] );
+static double median( mem::arena_ref a, col::slice<double> v_in ) {
+  col::slice<double> v = copy_of( a, v_in );
+  std::sort( begin( v ), end( v ) );
+  return v.count == 0     ? 0 :
+         v.count % 2 != 0 ? v[v.count / 2] :
+                            0.5 * ( v[v.count / 2 - 1] + v[v.count / 2] );
 }
+static double min_of( col::slice<double> v ) { return *std::min_element( begin( v ), end( v ) ); }
+static double max_of( col::slice<double> v ) { return *std::max_element( begin( v ), end( v ) ); }
 
 template <class T> static void bench_precision( const char *precision ) {
   const bool is_float = sizeof( typename T::S ) == 4;
@@ -734,28 +752,36 @@ template <class T> static void bench_precision( const char *precision ) {
   g_escape = in;
   g_escape = iso;
   g_escape = out;
+  // Everything else: the operations' costs, counts, the fit's matrices and the notes' text.
+  mem::growing_arena work( 1 << 20, 1 << 20, size_t( 1 ) << 32 );
+  mem::arena_ref     a = work;
 
   // The operations alone.
-  std::vector<OpCost>        ops = measure_ops<T>( iso, out );
-  std::map<std::string, int> op_index;
-  for( size_t j = 0; j < ops.size(); ++j ) {
+  col::block_array<OpCost>     ops = measure_ops<T>( a, iso, out );
+  col::hash_map<col::str, int> op_index( a );
+  for( size_t j = 0; j < ops.count; ++j ) {
     op_index[ops[j].name] = int( j );
   }
 
   // Each kernel: its time, its operation counts and its critical path.
-  std::vector<Kernel<T>>        ks = kernels<T>();
-  const int                     nk = int( ks.size() );
-  std::vector<double>           ns( nk ), tp_model( nk ), lat_model( nk );
-  std::vector<std::vector<int>> counts( nk ); // [kernel][cnt::op_id]
-  int                           bad = 0;
-  std::string                   bad_names, unmeasured;
-  static In<Count>              count_in;
+  col::fixed_array<Kernel<T>> ks        = kernels<T>( a );
+  const int                   nk        = int( ks.count );
+  col::slice<double>          ns        = zeros<double>( a, nk );
+  col::slice<double>          tp_model  = zeros<double>( a, nk );
+  col::slice<double>          lat_model = zeros<double>( a, nk );
+  col::slice<col::slice<int>> counts    = zeros<col::slice<int>>( a, nk ); // [kernel][cnt::op_id]
+  int                         bad       = 0;
+  col::string_builder         bad_names( a ), unmeasured( a );
+  static In<Count>            count_in;
   for( int k = 0; k < nk; ++k ) {
     memset( out, 0, size_t( NI ) * OUT_STRIDE );
     ks[k].run( in, out );
     if( !outputs_ok<S>( out, size_t( NI ) * OUT_STRIDE ) ) {
       bad++;
-      bad_names += std::string( bad_names.empty() ? "" : ", " ) + ks[k].name;
+      if( bad_names.size() != 0 ) {
+        bad_names.append( ", " );
+      }
+      bad_names.append( ks[k].name );
     }
     ns[k]       = time_it( ks[k].run, in, out, NI );
     unsigned cs = 0;
@@ -764,19 +790,18 @@ template <class T> static void bench_precision( const char *precision ) {
     }
     g_checksum = g_checksum + cs;
 
-    cnt::Graph g;
+    cnt::Graph g( a );
     cnt::graph() = &g;
     Out o        = { nullptr };
     ks[k].count( count_in, 0, o );
     cnt::graph() = nullptr;
-    std::vector<double> finish( g.nodes.size(), 0.0 );
-    double              crit = 0, sum = 0;
-    for( size_t n = 0; n < g.nodes.size(); ++n ) {
-      const cnt::Node   &node = g.nodes[n];
-      const std::string &name = cnt::op_names()[node.op];
-      if( (int)counts[k].size() <= node.op ) {
-        counts[k].resize( node.op + 1, 0 );
-      }
+    // Every operation the kernel used has its name by now.
+    counts[k]                 = zeros<int>( a, cnt::op_names().count );
+    col::slice<double> finish = zeros<double>( a, g.nodes.count );
+    double             crit = 0, sum = 0;
+    for( size_t n = 0; n < g.nodes.count; ++n ) {
+      const cnt::Node &node = g.nodes[n];
+      const col::str  &name = cnt::op_names()[node.op];
       counts[k][node.op]++;
       double start = 0;
       for( int d = 0; d < 4; ++d ) {
@@ -784,13 +809,16 @@ template <class T> static void bench_precision( const char *precision ) {
           start = (std::max)( start, finish[node.dep[d]] );
         }
       }
-      double                                     lat = 0, tp = 0;
-      std::map<std::string, int>::const_iterator it = op_index.find( name );
-      if( it != op_index.end() ) {
-        lat = ops[it->second].lat;
-        tp  = ops[it->second].tp;
-      } else if( name[0] != '(' && unmeasured.find( name ) == std::string::npos ) {
-        unmeasured += std::string( unmeasured.empty() ? "" : ", " ) + name;
+      double     lat = 0, tp = 0;
+      const int *it = op_index.find( name );
+      if( it != nullptr ) {
+        lat = ops[*it].lat;
+        tp  = ops[*it].tp;
+      } else if( name[0] != '(' && !contains( unmeasured.contents(), name ) ) {
+        if( unmeasured.size() != 0 ) {
+          unmeasured.append( ", " );
+        }
+        unmeasured.append( name );
       }
       finish[n] = start + lat;
       crit      = (std::max)( crit, finish[n] );
@@ -801,21 +829,25 @@ template <class T> static void bench_precision( const char *precision ) {
   }
 
   // The fit: unknowns are the operations the kernels use, then the load, store and per-run terms.
-  const int        nops = int( cnt::op_names().size() );
-  std::vector<int> unknown_of( nops, -1 ), op_of;
+  const int             nops       = int( cnt::op_names().count );
+  col::slice<int>       unknown_of = zeros<int>( a, nops );
+  col::fixed_array<int> op_of( a, nops );
+  std::fill( begin( unknown_of ), end( unknown_of ), -1 );
   for( int k = 0; k < nk; ++k ) {
-    for( int j = 0; j < (int)counts[k].size(); ++j ) {
+    for( int j = 0; j < (int)counts[k].count; ++j ) {
       if( counts[k][j] && unknown_of[j] < 0 ) {
-        unknown_of[j] = int( op_of.size() );
-        op_of.push_back( j );
+        unknown_of[j] = int( op_of.count );
+        op_of.push( j );
       }
     }
   }
-  const int           u = int( op_of.size() ) + 1; // + per kernel run
-  std::vector<double> ata( u * u, 0.0 ), atb( u, 0.0 ), row( u );
+  const int          u   = int( op_of.count ) + 1; // + per kernel run
+  col::slice<double> ata = zeros<double>( a, size_t( u ) * u );
+  col::slice<double> atb = zeros<double>( a, u );
+  col::slice<double> row = zeros<double>( a, u );
   for( int k = 0; k < nk; ++k ) {
-    std::fill( row.begin(), row.end(), 0.0 );
-    for( int j = 0; j < (int)counts[k].size(); ++j ) {
+    std::fill( begin( row ), end( row ), 0.0 );
+    for( int j = 0; j < (int)counts[k].count; ++j ) {
       if( counts[k][j] ) {
         row[unknown_of[j]] = counts[k][j];
       }
@@ -823,16 +855,17 @@ template <class T> static void bench_precision( const char *precision ) {
     row[u - 1] = 1;
     add_row( ata, atb, row, ns[k], 1 / ( ns[k] * ns[k] ) );
   }
-  const std::vector<double> ata_data = ata; // the kernels' part, for the data shares below
-  std::vector<double>       prior( u, 0.0 ), prior_w( u, 0.0 );
+  const col::slice<double> ata_data = copy_of( a, ata ); // the kernels' part, for the data shares
+  col::slice<double>       prior    = zeros<double>( a, u );
+  col::slice<double>       prior_w  = zeros<double>( a, u );
   for( int c = 0; c < u; ++c ) {
-    std::fill( row.begin(), row.end(), 0.0 );
+    std::fill( begin( row ), end( row ), 0.0 );
     row[c]   = 1;
     double e = 0, w = PRIOR_WEIGHT * 1e-2; // the load, store and run terms: 0, weakly
     if( c < u - 1 ) {
-      std::map<std::string, int>::const_iterator it = op_index.find( cnt::op_names()[op_of[c]] );
-      if( it != op_index.end() ) {
-        e = (std::max)( ops[it->second].tp, MIN_COST );
+      const int *it = op_index.find( cnt::op_names()[op_of[c]] );
+      if( it != nullptr ) {
+        e = (std::max)( ops[*it].tp, MIN_COST );
         w = PRIOR_WEIGHT / ( e * e );
       }
     }
@@ -840,26 +873,28 @@ template <class T> static void bench_precision( const char *precision ) {
     prior_w[c] = w;
     add_row( ata, atb, row, e, w );
   }
-  std::vector<double> fit;
-  bool                fitted = solve( ata, atb, u, fit );
+  const col::slice<double> fit    = solve( a, ata, atb, u );
+  const bool               fitted = fit.data != nullptr;
 
   // How sure the fit is of each cost. H (ata) is the data's part plus the priors' diagonal; with
   // its inverse, an unknown's data share is 1 - prior weight * H^-1[c][c]: 1 when the kernels alone
   // decide it, 0 when only its prior does (the shares sum to the fit's effective number of
   // parameters). Its standard error is sqrt( s^2 * H^-1[c][c] ), with s^2 the kernels' squared
   // relative residuals over their degrees of freedom left.
-  std::vector<double> h_inv_diag( u, 0.0 ), share( u, 0.0 ), se( u, 0.0 );
-  double              rss = 0, rss_ns = 0, edf = 0, r2 = 0;
-  std::vector<double> fitted_ns( nk, 0.0 );
+  col::slice<double> h_inv_diag = zeros<double>( a, u );
+  col::slice<double> share      = zeros<double>( a, u );
+  col::slice<double> se         = zeros<double>( a, u );
+  double             rss = 0, rss_ns = 0, edf = 0, r2 = 0;
+  col::slice<double> fitted_ns = zeros<double>( a, nk );
   if( fitted ) {
     for( int c = 0; c < u; ++c ) {
-      std::vector<double> e( u, 0.0 ), col;
-      e[c] = 1;
-      solve( ata, e, u, col );
-      h_inv_diag[c] = col[c];
-      double d      = 0; // ( H^-1 H_data )[c][c]
+      col::slice<double> e     = zeros<double>( a, u );
+      e[c]                     = 1;
+      col::slice<double> col_c = solve( a, ata, e, u );
+      h_inv_diag[c]            = col_c[c];
+      double d                 = 0; // ( H^-1 H_data )[c][c]
       for( int m = 0; m < u; ++m ) {
-        d += col[m] * ata_data[m * u + c];
+        d += col_c[m] * ata_data[m * u + c];
       }
       share[c] = d;
       edf += d;
@@ -867,7 +902,7 @@ template <class T> static void bench_precision( const char *precision ) {
     double mean = 0;
     for( int k = 0; k < nk; ++k ) {
       double f = fit[u - 1];
-      for( int j = 0; j < (int)counts[k].size(); ++j ) {
+      for( int j = 0; j < (int)counts[k].count; ++j ) {
         if( counts[k][j] ) {
           f += counts[k][j] * fit[unknown_of[j]];
         }
@@ -892,14 +927,14 @@ template <class T> static void bench_precision( const char *precision ) {
   // every kernel once) and the geometric mean (its speedup is the geometric mean of the kernels'
   // speedups), in the measured table and in both models.
   struct Table {
-    const char                *mode;
-    const std::vector<double> *ns;
+    const char        *mode;
+    col::slice<double> ns;
   };
   const Table tables[3] =
-    { { "kernels", &ns }, { "throughput model", &tp_model }, { "latency model", &lat_model } };
+    { { "kernels", ns }, { "throughput model", tp_model }, { "latency model", lat_model } };
   for( int t = 0; t < 3; ++t ) {
-    const std::vector<double> &v   = *tables[t].ns;
-    double                     sum = 0, logs = 0;
+    const col::slice<double> v   = tables[t].ns;
+    double                   sum = 0, logs = 0;
     for( int k = 0; k < nk; ++k ) {
       printf(
         "%s (%s)\t%s\t%s\t%.3f\n", precision, tables[t].mode, code_path( is_float, ks[k].name ),
@@ -918,21 +953,21 @@ template <class T> static void bench_precision( const char *precision ) {
       std::exp( logs / nk )
     );
   }
-  for( size_t j = 0; j < ops.size(); ++j ) {
+  for( size_t j = 0; j < ops.count; ++j ) {
     printf(
-      "%s (op throughput)\t%s\t%s\t%.3f\n", precision, code_path( is_float, ops[j].name.c_str() ),
-      ops[j].name.c_str(), ops[j].tp
+      "%s (op throughput)\t%s\t%s\t%.3f\n", precision, code_path( is_float, ops[j].name.data ),
+      ops[j].name.data, ops[j].tp
     );
   }
-  for( size_t j = 0; j < ops.size(); ++j ) {
+  for( size_t j = 0; j < ops.count; ++j ) {
     printf(
-      "%s (op latency)\t%s\t%s\t%.3f\n", precision, code_path( is_float, ops[j].name.c_str() ),
-      ops[j].name.c_str(), ops[j].lat
+      "%s (op latency)\t%s\t%s\t%.3f\n", precision, code_path( is_float, ops[j].name.data ),
+      ops[j].name.data, ops[j].lat
     );
   }
   if( fitted ) {
     // In the order of the operations alone, then the other terms.
-    for( size_t j = 0; j < ops.size(); ++j ) {
+    for( size_t j = 0; j < ops.count; ++j ) {
       int id = -1;
       for( int c = 0; c < u - 1; ++c ) {
         if( cnt::op_names()[op_of[c]] == ops[j].name ) {
@@ -941,17 +976,17 @@ template <class T> static void bench_precision( const char *precision ) {
       }
       if( id >= 0 ) {
         printf(
-          "%s (op in kernels)\t%s\t%s\t%.3f\n", precision,
-          code_path( is_float, ops[j].name.c_str() ), ops[j].name.c_str(), fit[id]
+          "%s (op in kernels)\t%s\t%s\t%.3f\n", precision, code_path( is_float, ops[j].name.data ),
+          ops[j].name.data, fit[id]
         );
       }
     }
     for( int c = 0; c < u - 1; ++c ) {
-      const std::string &name = cnt::op_names()[op_of[c]];
+      const col::str &name = cnt::op_names()[op_of[c]];
       if( name[0] == '(' ) {
         printf(
-          "%s (op in kernels)\t%s\t%s\t%.3f\n", precision, code_path( is_float, name.c_str() ),
-          name.c_str(), fit[c]
+          "%s (op in kernels)\t%s\t%s\t%.3f\n", precision, code_path( is_float, name.data ),
+          name.data, fit[c]
         );
       }
     }
@@ -962,12 +997,12 @@ template <class T> static void bench_precision( const char *precision ) {
   }
 
   // Notes: how well the models and the fit match the kernels.
-  std::vector<double> r_tp, r_lat, r_fit;
+  col::fixed_array<double> r_tp( a, nk ), r_lat( a, nk ), r_fit( a, nk );
   for( int k = 0; k < nk; ++k ) {
-    r_tp.push_back( ns[k] / tp_model[k] );
-    r_lat.push_back( ns[k] / lat_model[k] );
+    r_tp.push( ns[k] / tp_model[k] );
+    r_lat.push( ns[k] / lat_model[k] );
     if( fitted ) {
-      r_fit.push_back( ns[k] / fitted_ns[k] );
+      r_fit.push( ns[k] / fitted_ns[k] );
     }
   }
   printf(
@@ -975,52 +1010,50 @@ template <class T> static void bench_precision( const char *precision ) {
     "latency "
     "model: median %.2f (%.2f-%.2f); measured / fit: median %.2f (%.2f-%.2f), rms relative error "
     "%.1f%%\n",
-    precision, nk, median( r_tp ), *std::min_element( r_tp.begin(), r_tp.end() ),
-    *std::max_element( r_tp.begin(), r_tp.end() ), median( r_lat ),
-    *std::min_element( r_lat.begin(), r_lat.end() ),
-    *std::max_element( r_lat.begin(), r_lat.end() ), fitted ? median( r_fit ) : 0,
-    fitted ? *std::min_element( r_fit.begin(), r_fit.end() ) : 0,
-    fitted ? *std::max_element( r_fit.begin(), r_fit.end() ) : 0,
-    fitted ? 100 * std::sqrt( rss / nk ) : 0
+    precision, nk, median( a, view( r_tp ) ), min_of( view( r_tp ) ), max_of( view( r_tp ) ),
+    median( a, view( r_lat ) ), min_of( view( r_lat ) ), max_of( view( r_lat ) ),
+    fitted ? median( a, view( r_fit ) ) : 0, fitted ? min_of( view( r_fit ) ) : 0,
+    fitted ? max_of( view( r_fit ) ) : 0, fitted ? 100 * std::sqrt( rss / nk ) : 0
   );
   if( !fitted ) {
     printf( "note\t%s: the fit failed\n", precision );
   } else {
     // The fit's quality, as mixed prints it, and which costs the kernels hardly decide.
-    std::vector<double> op_se;
-    std::string         from_prior;
+    col::fixed_array<double> op_se( a, u );
+    col::string_builder      from_prior( a );
     for( int c = 0; c < u - 1; ++c ) {
-      const std::string &name = cnt::op_names()[op_of[c]];
+      const col::str &name = cnt::op_names()[op_of[c]];
       if( name[0] == '(' ) {
         continue;
       }
-      op_se.push_back( se[c] );
+      op_se.push( se[c] );
       if( share[c] < 0.5 ) {
         char buf[96];
         snprintf(
-          buf, sizeof buf, "%s%s %.0f%%", from_prior.empty() ? "" : ", ", name.c_str(),
+          buf, sizeof buf, "%s%s %.0f%%", from_prior.size() == 0 ? "" : ", ", name.data,
           100 * share[c]
         );
-        from_prior += buf;
+        from_prior.append( buf );
       }
     }
+    const bool     none = from_prior.size() == 0;
+    const col::str fp   = from_prior.finish();
     printf(
       "note\t%s: fit: R^2 %.4f, residual %.2f ns, %.1f effective parameters of %d, standard error "
       "per cost %.3f-%.3f ns (median %.3f)\n",
-      precision, r2, std::sqrt( rss_ns / nk ), edf, u,
-      *std::min_element( op_se.begin(), op_se.end() ),
-      *std::max_element( op_se.begin(), op_se.end() ), median( op_se )
+      precision, r2, std::sqrt( rss_ns / nk ), edf, u, min_of( view( op_se ) ),
+      max_of( view( op_se ) ), median( a, view( op_se ) )
     );
     printf(
       "note\t%s: costs the kernels hardly decide (data share below 50%%, the rest is the prior): "
       "%s\n",
-      precision, from_prior.empty() ? "none" : from_prior.c_str()
+      precision, none ? "none" : fp.data
     );
   }
   if( bad ) {
     printf(
       "note\t%s: %d kernels have inf, NaN or denormal outputs: %s\n", precision, bad,
-      bad_names.c_str()
+      bad_names.finish().data
     );
   }
   printf(
@@ -1029,10 +1062,10 @@ template <class T> static void bench_precision( const char *precision ) {
     precision, copy_ns<S>(), copy_ns<V2>(), copy_ns<V3>(), copy_ns<V4>(), copy_ns<Q>(),
     copy_ns<M2>(), copy_ns<M3>(), copy_ns<M4>()
   );
-  if( !unmeasured.empty() ) {
+  if( unmeasured.size() != 0 ) {
     printf(
       "note\t%s: operations without a cost alone (0 in the models): %s\n", precision,
-      unmeasured.c_str()
+      unmeasured.finish().data
     );
   }
 }

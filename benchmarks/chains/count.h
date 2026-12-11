@@ -9,8 +9,7 @@
 // a * s, s / a as a / b: the same work.
 #pragma once
 
-#include <string>
-#include <vector>
+#include "../../src/styx.h"
 
 // The output cursor the kernels store their results through.
 struct Out {
@@ -24,8 +23,10 @@ namespace cnt {
     int dep[4];
   };
 
+  // The nodes in a block array, as their number isn't known before.
   struct Graph {
-    std::vector<Node> nodes;
+    styx::col::block_array<Node> nodes;
+    explicit Graph( styx::mem::arena_ref a ) : nodes( a ) {}
   };
 
   // The graph being recorded (only during a counting run).
@@ -35,19 +36,28 @@ namespace cnt {
   }
 
   // The names of the cost classes, shared by both precisions; an operation's id is its index.
-  inline std::vector<std::string> &op_names() {
-    static std::vector<std::string> names;
-    return names;
+  // The names are the literals the operations below pass, kept as views, in an arena of their own
+  // for the whole run.
+  struct Names {
+    styx::mem::growing_arena                 arena;
+    styx::col::block_array<styx::col::str>   list;
+    styx::col::hash_map<styx::col::str, int> ids;
+    Names() : arena( 1 << 16, 1 << 16, 1 << 26 ), list( arena ), ids( arena ) {}
+  };
+  inline Names &names() {
+    static Names n;
+    return n;
   }
-  inline int op_id( const std::string &name ) {
-    std::vector<std::string> &names = op_names();
-    for( size_t i = 0; i < names.size(); ++i ) {
-      if( names[i] == name ) {
-        return int( i );
-      }
+  inline styx::col::block_array<styx::col::str> &op_names() { return names().list; }
+  inline int                                     op_id( styx::col::str name ) {
+    Names     &n  = names();
+    const int *id = n.ids.find( name );
+    if( id != nullptr ) {
+      return *id;
     }
-    names.push_back( name );
-    return int( names.size() - 1 );
+    n.ids.insert( name, int( n.list.count ) );
+    n.list.push( name );
+    return int( n.list.count - 1 );
   }
 
   inline int node( const char *op, int a = -1, int b = -1, int c = -1, int d = -1 ) {
@@ -57,8 +67,8 @@ namespace cnt {
     n.dep[1] = b;
     n.dep[2] = c;
     n.dep[3] = d;
-    graph()->nodes.push_back( n );
-    return int( graph()->nodes.size() - 1 );
+    graph()->nodes.push( n );
+    return int( graph()->nodes.count - 1 );
   }
 
   // Each type: the node that made the value. Scalars convert from literals as constants.
