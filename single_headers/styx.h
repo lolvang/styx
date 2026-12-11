@@ -18176,7 +18176,6 @@ namespace styx {
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #include <intrin.h>
 #endif
