@@ -2,6 +2,8 @@
 #include <cstddef>
 #include <cstdio>
 
+#include "../../helpers/compiler.inl"
+
 // The collections' shared checks (namespace styx::col::helpers, not part of the API). They
 // report through the arenas' failure hook, STYX_MEM_FAIL, then abort, and compile to nothing
 // without STYX_MEM_CHECK.

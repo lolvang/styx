@@ -10,7 +10,8 @@
 // STYX_FORCE_INLINE: inlined even where the compiler's own heuristics would call it, for the few
 // functions on a hot path that MSVC leaves as calls. vecmath: the scalar sincos_poly, whose two
 // results otherwise go back through memory (back-to-back sin_cos with FMA 16.6 against 15.2 ns
-// inlined).
+// inlined). Collections: the map iterator's step (1.3 against 0.7 ns per entry) and the string
+// hash and ==.
 #if defined( __clang__ ) || defined( __GNUC__ )
 #define STYX_FORCE_INLINE inline __attribute__( ( always_inline ) )
 #elif defined( _MSC_VER )
@@ -18414,6 +18415,36 @@ namespace styx {
       // a * b as 128 bits, folded to 64 by XOR of the halves: every input bit reaches many
       // output bits, unlike a plain 64-bit multiply, where the top bit only ever flips the top
       // bit (wyhash's and rapidhash's mixing step).
+      template <class W> inline W load( const char *p ) {
+        W w;
+        mem::copy<sizeof( W )>( &w, p );
+        return w;
+      }
+
+      // Whether the n <= 32 bytes at a and b are the same, with no loop (a loop here, clang
+      // vectorises and sets up in front of the map's probe, costing every find): two or four
+      // overlapping 8-byte words, two overlapping 4-byte words, or the bytes that also tell texts
+      // below 4 bytes apart in hash().
+      inline bool same_short( const char *a, const char *b, std::size_t n ) {
+        if( n >= 8 ) {
+          uint64 d = ( load<uint64>( a ) ^ load<uint64>( b ) ) |
+                     ( load<uint64>( a + n - 8 ) ^ load<uint64>( b + n - 8 ) );
+          if( n > 16 ) {
+            d |= ( load<uint64>( a + 8 ) ^ load<uint64>( b + 8 ) ) |
+                 ( load<uint64>( a + n - 16 ) ^ load<uint64>( b + n - 16 ) );
+          }
+          return d == 0;
+        }
+        if( n >= 4 ) {
+          return ( ( load<uint32>( a ) ^ load<uint32>( b ) ) |
+                   ( load<uint32>( a + n - 4 ) ^ load<uint32>( b + n - 4 ) ) ) == 0;
+        }
+        if( n == 0 ) {
+          return true;
+        }
+        return a[0] == b[0] && a[n >> 1] == b[n >> 1] && a[n - 1] == b[n - 1];
+      }
+
       inline uint64 mul_fold( uint64 a, uint64 b ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
         uint64       hi;
@@ -18662,8 +18693,17 @@ namespace styx {
       }
       return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
     }
-    inline bool operator==( str_slice a, str_slice b ) {
-      return a.size == b.size && ( a.size == 0 || std::memcmp( a.data, b.data, a.size ) == 0 );
+    // Texts up to 32 bytes, as map keys mostly are, are compared here a word at a time: a call to
+    // memcmp cost the hash map about 3 ns per hit with clang and MSVC.
+    STYX_FORCE_INLINE bool operator==( str_slice a, str_slice b ) {
+      const std::size_t n = a.size;
+      if( n != b.size ) {
+        return false;
+      }
+      if( n > 32 ) {
+        return std::memcmp( a.data, b.data, n ) == 0;
+      }
+      return helpers::same_short( a.data, b.data, n );
     }
     inline bool operator!=( str_slice a, str_slice b ) { return !( a == b ); }
     inline bool operator<( str_slice a, str_slice b ) { return compare( a, b ) < 0; }
@@ -18671,7 +18711,8 @@ namespace styx {
     // The length seeds the state, each 8-byte word is mixed in with a folded 128-bit multiply,
     // and the last 1-8 bytes are read as two overlapping 4-byte loads or three single bytes
     // (which, given the length, tell every text apart), so nothing is read outside the text.
-    inline uint64 hash( str_slice s ) {
+    // Forced inline: MSVC called it on every find, passing the text through memory.
+    STYX_FORCE_INLINE uint64 hash( str_slice s ) {
       const uint64 k1 = 0x9e3779b97f4a7c15ull;
       const uint64 k2 = 0xd6e8feb86659fd93ull;
       const char  *p  = s.data;
@@ -18851,10 +18892,10 @@ namespace styx {
       static uint64 of( const K *k ) { return helpers::mix( uint64( std::uintptr_t( k ) ) ); }
     };
     template <> struct key_hash<str_slice> {
-      static uint64 of( str_slice k ) { return hash( k ); }
+      STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }
     };
     template <> struct key_hash<str> {
-      static uint64 of( str_slice k ) { return hash( k ); }
+      STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }
     };
 
     // A hash map on an arena: open addressing with linear probing over a power-of-two slot
@@ -19113,8 +19154,10 @@ namespace styx {
       w_ = w;
     }
 
-    // On to the next live entry, or to the end (e_ null).
-    template <class K, class V, std::size_t E> void hash_map<K, V, E>::iterator::advance() {
+    // On to the next live entry, or to the end (e_ null). Forced inline: MSVC otherwise calls it
+    // per entry with the iterator in memory.
+    template <class K, class V, std::size_t E>
+    STYX_FORCE_INLINE void hash_map<K, V, E>::iterator::advance() {
       while( w_ == 0 ) {
         ++j_;
         if( j_ * 64 < n_ ) {

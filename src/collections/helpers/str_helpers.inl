@@ -17,6 +17,36 @@ namespace styx {
       // a * b as 128 bits, folded to 64 by XOR of the halves: every input bit reaches many
       // output bits, unlike a plain 64-bit multiply, where the top bit only ever flips the top
       // bit (wyhash's and rapidhash's mixing step).
+      template <class W> inline W load( const char *p ) {
+        W w;
+        mem::copy<sizeof( W )>( &w, p );
+        return w;
+      }
+
+      // Whether the n <= 32 bytes at a and b are the same, with no loop (a loop here, clang
+      // vectorises and sets up in front of the map's probe, costing every find): two or four
+      // overlapping 8-byte words, two overlapping 4-byte words, or the bytes that also tell texts
+      // below 4 bytes apart in hash().
+      inline bool same_short( const char *a, const char *b, std::size_t n ) {
+        if( n >= 8 ) {
+          uint64 d = ( load<uint64>( a ) ^ load<uint64>( b ) ) |
+                     ( load<uint64>( a + n - 8 ) ^ load<uint64>( b + n - 8 ) );
+          if( n > 16 ) {
+            d |= ( load<uint64>( a + 8 ) ^ load<uint64>( b + 8 ) ) |
+                 ( load<uint64>( a + n - 16 ) ^ load<uint64>( b + n - 16 ) );
+          }
+          return d == 0;
+        }
+        if( n >= 4 ) {
+          return ( ( load<uint32>( a ) ^ load<uint32>( b ) ) |
+                   ( load<uint32>( a + n - 4 ) ^ load<uint32>( b + n - 4 ) ) ) == 0;
+        }
+        if( n == 0 ) {
+          return true;
+        }
+        return a[0] == b[0] && a[n >> 1] == b[n >> 1] && a[n - 1] == b[n - 1];
+      }
+
       inline uint64 mul_fold( uint64 a, uint64 b ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
         uint64       hi;

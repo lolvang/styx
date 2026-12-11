@@ -146,8 +146,17 @@ namespace styx {
       }
       return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
     }
-    inline bool operator==( str_slice a, str_slice b ) {
-      return a.size == b.size && ( a.size == 0 || std::memcmp( a.data, b.data, a.size ) == 0 );
+    // Texts up to 32 bytes, as map keys mostly are, are compared here a word at a time: a call to
+    // memcmp cost the hash map about 3 ns per hit with clang and MSVC.
+    STYX_FORCE_INLINE bool operator==( str_slice a, str_slice b ) {
+      const std::size_t n = a.size;
+      if( n != b.size ) {
+        return false;
+      }
+      if( n > 32 ) {
+        return std::memcmp( a.data, b.data, n ) == 0;
+      }
+      return helpers::same_short( a.data, b.data, n );
     }
     inline bool operator!=( str_slice a, str_slice b ) { return !( a == b ); }
     inline bool operator<( str_slice a, str_slice b ) { return compare( a, b ) < 0; }
@@ -155,7 +164,8 @@ namespace styx {
     // The length seeds the state, each 8-byte word is mixed in with a folded 128-bit multiply,
     // and the last 1-8 bytes are read as two overlapping 4-byte loads or three single bytes
     // (which, given the length, tell every text apart), so nothing is read outside the text.
-    inline uint64 hash( str_slice s ) {
+    // Forced inline: MSVC called it on every find, passing the text through memory.
+    STYX_FORCE_INLINE uint64 hash( str_slice s ) {
       const uint64 k1 = 0x9e3779b97f4a7c15ull;
       const uint64 k2 = 0xd6e8feb86659fd93ull;
       const char  *p  = s.data;

@@ -6,7 +6,8 @@
 // STYX_FORCE_INLINE: inlined even where the compiler's own heuristics would call it, for the few
 // functions on a hot path that MSVC leaves as calls. vecmath: the scalar sincos_poly, whose two
 // results otherwise go back through memory (back-to-back sin_cos with FMA 16.6 against 15.2 ns
-// inlined).
+// inlined). Collections: the map iterator's step (1.3 against 0.7 ns per entry) and the string
+// hash and ==.
 #if defined( __clang__ ) || defined( __GNUC__ )
 #define STYX_FORCE_INLINE inline __attribute__( ( always_inline ) )
 #elif defined( _MSC_VER )

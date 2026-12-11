@@ -126,8 +126,10 @@ namespace styx {
       w_ = w;
     }
 
-    // On to the next live entry, or to the end (e_ null).
-    template <class K, class V, std::size_t E> void hash_map<K, V, E>::iterator::advance() {
+    // On to the next live entry, or to the end (e_ null). Forced inline: MSVC otherwise calls it
+    // per entry with the iterator in memory.
+    template <class K, class V, std::size_t E>
+    STYX_FORCE_INLINE void hash_map<K, V, E>::iterator::advance() {
       while( w_ == 0 ) {
         ++j_;
         if( j_ * 64 < n_ ) {

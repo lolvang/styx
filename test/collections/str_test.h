@@ -146,6 +146,27 @@ namespace styx {
       CHECK( str_slice( "abc" ) != "ab" );
       CHECK( str_slice( "ab" ) < "abc" );
 
+      // == compares texts up to 32 bytes itself and longer ones with memcmp: equal text at any
+      // length from 0 to 40 and at other addresses is equal, and a change of any one byte, to any
+      // bit, is not.
+      {
+        const char *t = "0123456789abcdefghijklmnopqrstuvwxyzABCDEF";
+        char        u[64];
+        std::memcpy( u + 5, t, 42 );
+        int wrong = 0;
+        for( std::size_t n = 0; n <= 40; ++n ) {
+          wrong += !( str_slice( t, n ) == str_slice( u + 5, n ) );
+          for( std::size_t i = 0; i < n; ++i ) {
+            for( int bit = 0; bit < 8; ++bit ) {
+              u[5 + i] = char( u[5 + i] ^ ( 1 << bit ) );
+              wrong += str_slice( t, n ) == str_slice( u + 5, n );
+              u[5 + i] = char( u[5 + i] ^ ( 1 << bit ) );
+            }
+          }
+        }
+        CHECK( wrong == 0 );
+      }
+
       // Equal text hashes equally wherever it lies; every length from 0 to 40 hashes to a
       // different value, and so does every one-bit change and every pair of top-bit changes
       // (which a hash of plain 64-bit multiplies can cancel).

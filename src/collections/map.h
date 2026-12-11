@@ -31,10 +31,10 @@ namespace styx {
       static uint64 of( const K *k ) { return helpers::mix( uint64( std::uintptr_t( k ) ) ); }
     };
     template <> struct key_hash<str_slice> {
-      static uint64 of( str_slice k ) { return hash( k ); }
+      STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }
     };
     template <> struct key_hash<str> {
-      static uint64 of( str_slice k ) { return hash( k ); }
+      STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }
     };
 
     // A hash map on an arena: open addressing with linear probing over a power-of-two slot

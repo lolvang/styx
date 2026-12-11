@@ -162,3 +162,24 @@ The step's ten programs take about 5 minutes for these two with clang (about 30 
 ```bat
 build\msvc\bench-simulation\simulation-v3-x86_64_v3.exe entity-map,name-map --runs 5
 ```
+
+### What they found (2026-12-11, Ryzen 9 9950X3D, v3 level, pinned to one core)
+
+They were written to look at two weak points the map's first timings had shown on MSVC: iteration, and finds with string keys. Both were MSVC leaving small functions on the hot path as calls.
+
+| row (float) | clang before → after | MSVC before → after | MSVC std::unordered_map |
+|---|---|---|---|
+| iterate, 4,096 entities | 0.46 → 0.45 | 1.28 → 0.71 | 2.31 |
+| iterate, 4,096 entities, 1/4 erased | 0.54 → 0.54 | 1.32 → 0.70 | 2.37 |
+| find hit, 1,024 names | 10.5 → 7.0 | 13.6 → 7.0 | 9.1 (same hash) |
+| find miss, 1,024 names | 3.4 → 3.5 | 4.4 → 3.4 | 4.0 (same hash) |
+| find hit, 65,536 names | 34 → 23 | 48 → 24 | 42 (same hash) |
+| find by id, 4,096 entities | 2.7 → 2.6 | 2.7 → 2.7 | 2.4 |
+
+Legend: ns per entity or name, lower is better; before is 3 runs, after 5, the fastest counting. The rows at 262,144 entities and 65,536 names wait on memory and vary by 10-30% from run to run.
+
+Iteration: MSVC called the iterator's step for every entry and kept the iterator in memory. The step is now forced inline (`STYX_FORCE_INLINE`), which keeps the iterator in registers. clang already inlined it, so its code is unchanged. Splitting the step into an inline fast path and a separate slow path did as well on MSVC but cost clang 0.04 ns on the dense rows, so the step stays one function. MSVC still lays out the loop with more taken branches than clang, the rest of the gap.
+
+String finds: a hit compared the key with a call to `memcmp`, which cost both compilers about 3 ns, and MSVC also called the hash out of line, passing the text through memory. Texts of up to 32 bytes are now compared by `==` itself, in two or four overlapping 8-byte words (or two 4-byte words, or three bytes), and the string hash is forced inline. The comparison has no loop: written as a loop, clang vectorised it and set it up in front of the map's probe, which made every find 0.8 ns slower, misses included. Longer texts still go to `memcmp`.
+
+Finds by integer id were already level with the std maps on a hit in cache; misses and the rows that wait on memory favour the col map, since its probe reads one 8-byte slot where std follows a list of nodes. Building is 2-7 times faster than std on both compilers (the least for 65,536 names, the most for 4,096 entities): the map grows into its arena with no allocation per entry.
