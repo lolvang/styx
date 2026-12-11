@@ -1,6 +1,7 @@
 #pragma once
 
 #include "helpers/dots.inl"
+#include "helpers/keep_ps.inl"
 
 namespace styx {
 
@@ -27,7 +28,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator+=( const fp32 o ) {
-    s = _mm_add_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) );
+    s = avx::add_keep<2>( s, avx::bcast_keep<2>( o ) );
     return *this;
   }
 
@@ -36,7 +37,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator-=( const fp32 o ) {
-    s = _mm_sub_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) );
+    s = avx::sub_keep<2>( s, avx::bcast_keep<2>( o ) );
     return *this;
   }
 
@@ -45,16 +46,16 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator*=( fp32 o ) {
-    s = _mm_and_ps( _mm_mul_ps( s, _mm_set_ps1( o ) ), helpers::mask_xy_ps() ); // z, w: 0 o = -0 or
-                                                                                // NaN
+    s = avx::mul_keep<2>( s, _mm_set_ps1( o ) ); // z, w: 0 o = -0 or
+                                                 // NaN
     return *this;
   }
   inline vec2f &vec2f::operator/=( const vec2f &o ) {
-    s = _mm_and_ps( _mm_div_ps( s, o.s ), helpers::mask_xy_ps() );
+    s = avx::div_keep<2>( s, o.s );
     return *this;
   }
   inline vec2f &vec2f::operator/=( fp32 o ) {
-    s = _mm_and_ps( _mm_div_ps( s, _mm_set_ps1( o ) ), helpers::mask_xy_ps() );
+    s = avx::div_keep<2>( s, _mm_set_ps1( o ) );
     return *this;
   }
 
@@ -94,54 +95,47 @@ namespace styx {
   inline vec2f operator+( const vec2f &a, const vec2f &b ) {
     return avx::vec2f_no_mask( _mm_add_ps( a.s, b.s ) );
   }
-  // With a scalar, the scalar is masked instead of the result: its z and w lanes are +0, so the
-  // padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A product
-  // keeps its mask after the op: masking the scalar puts the mask on the scalar's chain, and clang
-  // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
-  // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
+  // Below v4, with a scalar, the scalar is masked instead of the result: its z and w lanes are +0,
+  // so the padding stays +0 (0 + 0, 0 - 0) and no mask follows the op on the vector's chain. A
+  // product keeps its mask after the op: masking the scalar puts the mask on the scalar's chain,
+  // and clang drops a mask after the op when the padding is never read (chains damped spring,
+  // float: 7% slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
+  // At v4 each is one op under a write mask instead (avx/helpers/keep_ps.inl).
   inline vec2f operator+( const vec2f &v, const fp32 o ) {
-    return avx::vec2f_no_mask(
-      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) )
-    );
+    return avx::vec2f_no_mask( avx::add_keep<2>( v.s, avx::bcast_keep<2>( o ) ) );
   }
   inline vec2f operator+( const fp32 o, const vec2f &v ) {
-    return avx::vec2f_no_mask(
-      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ), v.s )
-    );
+    return avx::vec2f_no_mask( avx::add_keep<2>( avx::bcast_keep<2>( o ), v.s ) );
   }
 
   inline vec2f operator-( const vec2f &a, const vec2f &b ) {
     return avx::vec2f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec2f operator-( const vec2f &v, const fp32 s ) {
-    return avx::vec2f_no_mask(
-      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ) )
-    );
+    return avx::vec2f_no_mask( avx::sub_keep<2>( v.s, avx::bcast_keep<2>( s ) ) );
   }
   inline vec2f operator-( const fp32 s, const vec2f &v ) {
-    return avx::vec2f_no_mask(
-      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s )
-    );
+    return avx::vec2f_no_mask( avx::sub_keep<2>( avx::bcast_keep<2>( s ), v.s ) );
   }
 
   inline vec2f operator*( const vec2f &a, const vec2f &b ) {
     return avx::vec2f_no_mask( _mm_mul_ps( a.s, b.s ) );
   }
   inline vec2f operator*( const vec2f &v, const fp32 s ) {
-    return vec2f( _mm_mul_ps( v.s, _mm_set_ps1( s ) ) );
+    return avx::vec2f_no_mask( avx::mul_keep<2>( v.s, _mm_set_ps1( s ) ) );
   }
   inline vec2f operator*( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_mul_ps( _mm_set_ps1( s ), v.s ) );
+    return avx::vec2f_no_mask( avx::mul_keep<2>( _mm_set_ps1( s ), v.s ) );
   }
 
   inline vec2f operator/( const vec2f &a, const vec2f &b ) {
-    return vec2f( _mm_div_ps( a.s, b.s ) );
+    return avx::vec2f_no_mask( avx::div_keep<2>( a.s, b.s ) );
   }
   inline vec2f operator/( const vec2f &v, const fp32 s ) {
-    return vec2f( _mm_div_ps( v.s, _mm_set_ps1( s ) ) );
+    return avx::vec2f_no_mask( avx::div_keep<2>( v.s, _mm_set_ps1( s ) ) );
   }
   inline vec2f operator/( const fp32 s, const vec2f &v ) {
-    return vec2f( _mm_div_ps( _mm_set_ps1( s ), v.s ) );
+    return avx::vec2f_no_mask( avx::div_keep<2>( _mm_set_ps1( s ), v.s ) );
   }
 
   // ax bx + ay by, fused with VECMATH_HAS_FMA as the scalar version is.
@@ -190,7 +184,7 @@ namespace styx {
     // sqrt of all four lanes after the broadcast, which is slower.
     __m128 l = _mm_sqrt_ss( sums );                               // sqrt(AB) in lane 0
     __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
-    return vec2f( _mm_div_ps( a.s, b ) );
+    return avx::vec2f_no_mask( avx::div_keep<2>( a.s, b ) );
   }
   inline vec2f clamp( const vec2f &a, const vec2f &min, const vec2f &max ) {
     return avx::vec2f_no_mask( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
@@ -211,10 +205,6 @@ namespace styx {
     return avx::vec2f_no_mask( _mm_mul_ps( _mm_set_ps( 0.f, 0.f, -1.f, 1.f ), shuf ) ); // 0   0  -x
                                                                                         // y
   }
-  inline vec2f sgn( const vec2f &a ) {
-    return avx::vec2f_no_mask(
-      _mm_or_ps( _mm_and_ps( a.s, helpers::signs_xy_ps() ), helpers::ones_xy_ps() )
-    );
-  }
+  inline vec2f sgn( const vec2f &a ) { return avx::vec2f_no_mask( avx::sgn_keep<2>( a.s ) ); }
 
 } // namespace styx

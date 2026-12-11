@@ -313,6 +313,13 @@ namespace cand {
     v.s = _mm_castsi128_ps( r );
     return v;
   }
+
+  // v * s, then w cleared by a zero-masked move: the form one generic helper would give.
+  inline vec3f scale_keep( const vec3f &v, fp32 s ) {
+    vec3f r;
+    r.s = _mm_maskz_mov_ps( 0x7, _mm_mul_ps( v.s, _mm_set1_ps( s ) ) );
+    return r;
+  }
 #endif
 
   // The library's vec3f v *= s as a function (mul, and with the xyz mask).

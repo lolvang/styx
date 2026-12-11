@@ -37,6 +37,7 @@ inline vec3f scale_lib( const vec3f &v, const float &s ) { return cand::scale_li
 inline vec3f sgn_lib( const vec3f &v, const float & ) { return sgn( v ); }
 #if defined( VECMATH_HAS_AVX512 )
 inline vec3f scale_mask( const vec3f &v, const float &s ) { return cand::scale_mask( v, s ); }
+inline vec3f scale_keep( const vec3f &v, const float &s ) { return cand::scale_keep( v, s ); }
 inline vec3f sgn_tern( const vec3f &v, const float & ) { return cand::sgn_ternary( v ); }
 #endif
 
@@ -90,6 +91,7 @@ LOOPS( sg_lib, vec3f, float, sgn_lib )
 #if defined( VECMATH_HAS_AVX512 )
 LOOPS( inv_zmm, mat3f, mat3f, inv_zmm )
 LOOPS( sc_mask, vec3f, float, scale_mask )
+LOOPS( sc_keep, vec3f, float, scale_keep )
 LOOPS( sg_tern, vec3f, float, sgn_tern )
 #endif
 // clang-format on
@@ -214,9 +216,10 @@ int main() {
     { "broadcast from memory", { batch_q_bc, single_q_bc, chained_q_bc, fresh_q_bc } },
   };
 #if defined( VECMATH_HAS_AVX512 )
-  const variant<vec3f, float> sc[2] = {
+  const variant<vec3f, float> sc[3] = {
     { "library", { batch_sc_lib, single_sc_lib, chained_sc_lib, fresh_sc_lib } },
     { "write mask", { batch_sc_mask, single_sc_mask, chained_sc_mask, fresh_sc_mask } },
+    { "op, then masked move", { batch_sc_keep, single_sc_keep, chained_sc_keep, fresh_sc_keep } },
   };
   const variant<vec3f, float> sg[2] = {
     { "library", { batch_sg_lib, single_sg_lib, chained_sg_lib, fresh_sg_lib } },
@@ -236,7 +239,7 @@ int main() {
   run( "mat3f inverse", inv, inv_count, m_a, m_b, m_out );
   run( "quatf a * b", qm, 3, q_a, q_b, q_out );
 #if defined( VECMATH_HAS_AVX512 )
-  run( "vec3f v * s", sc, 2, v_a, s_b, v_out );
+  run( "vec3f v * s", sc, 3, v_a, s_b, v_out );
   run( "vec3f sgn", sg, 2, v_a, s_b, v_out );
 #endif
   keep_value( m_out[0]._r[0].a[0] + q_out[0].a[0] + v_out[0].a[0] );

@@ -109,6 +109,11 @@ Throughput is the same (0.19 ns for `v * s`, 0.11-0.18 for `sgn`). MSVC's chaine
 improves (`v * s` 0.65 → 0.27, `sgn` 0.80 → 0.19), because MSVC reloads the mask constant in the
 library's loop; clang's does not change.
 
+A third form, the plain product followed by a zero-masked move (`_mm_maskz_mov_ps`), is what one
+generic "clear the padding" helper would give. It gains nothing on MSVC (chained 0.64 ns, as the
+library): MSVC doesn't fold the move into the product. Only the op under the write mask itself
+helps.
+
 ## Conclusions
 
 None of the candidates is a clear win to move into the library as it stands.
@@ -297,3 +302,16 @@ move (their buffers already started on 64-byte boundaries). The AVX-512 plan's s
 (2026-12-05) had also measured mat2 in one zmm and mat3 (double) as zmm + ymm, and rejected both
 because their accesses crossed lines at 32-byte alignment; MSVC's merged `a + b` (0.23 against
 clang's two ymm at 0.41) suggests mat2 in one zmm at v4 is worth measuring again now.
+
+### vec2f and vec3f at v4: write masks (2026-12-11)
+
+The vec2f and vec3f avx code now uses the write mask and the ternary logic at v4, for every
+operation that cleared the padding with an and: sums and differences with a scalar, products and
+quotients with a scalar or a vector, `norm`'s division and `sgn` (`src/vecmath/avx/helpers/
+keep_ps.inl`). Below v4 the code is the same as before. The constructors keep their and: a masked
+move measured no better.
+
+In `benchmarks/chains`, MSVC's v4 float kernels got 5% faster (geomean of 53 kernels, 3.51 ->
+3.33 ns), the vec2 ones most (2D scene graph 1.24 -> 0.90, sprite corners 1.38 -> 1.03), and none
+more than 3% slower. Clang's did not move (0.990, against 0.986 for its unchanged v3 code).
+Pinned to one core, one run each.
