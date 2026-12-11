@@ -87,6 +87,15 @@ ns per name, lower is better; float rows; inline words → `mem::equal` for ever
 
 Each cell is two runs of the same build; a range gives both. The misses mostly differ in length or hash, so they rarely compare bytes.
 
+At v4, after `mem::equal` took one masked compare below 64 bytes, the inline words still win (2026-12-11, styx 7920fa3, one run of each build, `-Dsim-runs=5`). ns per name, lower is better; inline words → `mem::equal` for every length, float / double:
+
+| row | clang | MSVC |
+|---|---:|---:|
+| find hit, 1,024 names | 6.75 → 7.44 / 6.91 → 7.55 | 7.03 → 7.18 / 7.70 → 7.32 |
+| find hit, 65,536 names | 22.89 → 24.10 / 24.03 → 23.64 | 24.55 → 22.59 / 23.90 → 23.36 |
+
+The small map, where the compare is a visible share of a hit, is 0.15-0.7 ns slower with the call, except MSVC double, whose inline run (7.70) was slow against the same row's other builds (7.15-7.28). In the large map the cache misses dominate and the rows move both ways. Below v4 the call costs 0.7-2 ns per hit, as before. So `==` keeps its words up to 32 bytes at every level.
+
 `starts_with`, `ends_with` and the substring `find` call `mem::equal` too. `compare` and `<` need an order, not only equality; they call `mem::compare` (below).
 
 ---
