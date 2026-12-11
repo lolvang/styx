@@ -71,6 +71,8 @@ locals it is 0.33.
 | Name | Rows | Unit | What it does |
 |---|---|---|---|
 | `local-to-world` | stored mat4, rotate, rotate_fast, quat to mat4; 1, 8 and 64 points per object | ns per point | a mesh drawn as many objects, moved to world space for 8192 frames |
+| `entity-map` | build, find, iterate, iterate with a quarter erased; `col::hash_map` and `std::unordered_map`; 4,096 and 262,144 entities | ns per entity | entities by 64-bit id, moved through the map |
+| `name-map` | build, find hit, find miss; `col::hash_map` and `std::unordered_map` with styx's hash and with `std::hash`; 1,024 and 65,536 names | ns per name | entities by name |
 
 local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
 2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
@@ -144,3 +146,19 @@ MSVC at v3 is the outlier for one point per object (4.9-5.5 ns, the scalar v3 bu
 calls the conversion instead of inlining it and spills the transposed rows of `mat4f`'s m*v. The
 conversion used to write its elements to an array and was 12.4 ns there; it now returns the
 matrix by value (`src/vecmath/conversions.inl`).
+
+## The map simulations
+
+entity-map and name-map time styx's hash map the way game and simulation code uses one: entities kept in a map, looked up and moved every frame. The map is what they measure; the vector work per entity (the position moved by the velocity) is the least that uses every lookup's result. Each row has `col::hash_map` next to `std::unordered_map` in the same program, so both compilers show where the map stands against their own standard library. They live in `maps.h`.
+
+entity-map keys the entities by random 64-bit ids. A build row fills many maps of the size from empty, so it includes the map's growth. A find row looks up a quarter of the entities per frame in random order and moves each one. An iterate row moves every entity, and then again after a random quarter were erased.
+
+name-map keys them by names of 6 to 20 characters, as a scene or a configuration is looked up by name. The lookups use copies of the names elsewhere in memory, so every hit compares bytes, and the misses are other names of the same lengths. The std maps run once with styx's string hash, which leaves only the map to compare, and once with `std::hash`, which is what std code gets.
+
+The std maps use the standard allocator and each `col::hash_map` an arena of its own. Every kind of map makes the same updates in the same order, so the entities must end bitwise equal, and a note says so when they don't.
+
+The step's ten programs take about 5 minutes for these two with clang (about 30 s each at 3 runs). Map code doesn't change with the SIMD level, so one level's program is enough to compare the compilers:
+
+```bat
+build\msvc\bench-simulation\simulation-v3-x86_64_v3.exe entity-map,name-map --runs 5
+```

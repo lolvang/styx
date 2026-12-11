@@ -52,7 +52,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <random>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 
 using namespace styx;
 typedef std::chrono::steady_clock Clock;
@@ -324,6 +328,8 @@ template <class T> static void local_to_world( BenchBlock &block, Runner &r ) {
   }
 }
 
+#include "maps.h"
+
 // ---- the simulations --------------------------------------------------------------------------
 
 struct Simulation {
@@ -337,6 +343,12 @@ static const Simulation SIMULATIONS[] = {
   { "local-to-world",
     "a mesh drawn as many objects, to world space: stored mat4, rotate, rotate_fast, quat to mat4",
     local_to_world<Float>, local_to_world<Double> },
+  { "entity-map",
+    "entities by 64-bit id in col::hash_map and std::unordered_map: build, find, iterate",
+    entity_map<Float>, entity_map<Double> },
+  { "name-map",
+    "entities by name in col::hash_map and std::unordered_map: build, find hit, find miss",
+    name_map<Float>, name_map<Double> },
 };
 static const int NSIM = int( sizeof( SIMULATIONS ) / sizeof( SIMULATIONS[0] ) );
 
