@@ -50,8 +50,6 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
-#include <string>
-#include <vector>
 
 using namespace styx;
 typedef std::chrono::steady_clock Clock;
@@ -203,20 +201,30 @@ template <class S> static bool outputs_ok( const unsigned char *out ) {
   return true;
 }
 
+// The bookkeeping arrays below are slices into the bench's work arena, sized once.
+template <class T> static col::slice<T> zeros( mem::arena_ref a, size_t n ) {
+  return col::slice<T>{ a.push_array_zeroed<T>( n ), n };
+}
+
+// The solution of the normal equations and the diagonal of A's inverse (for the standard errors);
+// x.data is null if A is singular.
+struct solution {
+  col::slice<double> x;
+  col::slice<double> inv_diag;
+};
+
 // Solves the normal equations A x = b (A symmetric positive definite, k x k, row-major) by
-// Cholesky; also returns the diagonal of A's inverse (for the standard errors). False if A is
-// singular.
-static bool solve(
-  std::vector<double> a, std::vector<double> b, int k, std::vector<double> &x,
-  std::vector<double> &inv_diag
-) {
+// Cholesky, on a copy of A, with the results in the arena.
+static solution solve( mem::arena_ref w, col::slice<double> a_in, col::slice<double> b, int k ) {
+  col::slice<double> a =
+    col::slice<double>{ w.push_array<double>( a_in.data, a_in.count ), a_in.count };
   for( int j = 0; j < k; ++j ) {
     double d = a[j * k + j];
     for( int m = 0; m < j; ++m ) {
       d -= a[j * k + m] * a[j * k + m];
     }
     if( d <= 1e-12 ) {
-      return false;
+      return solution{ col::slice<double>{ nullptr, 0 }, col::slice<double>{ nullptr, 0 } };
     }
     d            = std::sqrt( d );
     a[j * k + j] = d;
@@ -229,7 +237,7 @@ static bool solve(
     }
   }
   // L y = b, L^T x = y
-  x.assign( k, 0 );
+  col::slice<double> x = zeros<double>( w, k );
   for( int r = 0; r < k; ++r ) {
     double s = b[r];
     for( int m = 0; m < r; ++m ) {
@@ -245,21 +253,21 @@ static bool solve(
     x[r] = s / a[r * k + r];
   }
   // diag( A^-1 ) = squared column norms of L^-1
-  inv_diag.assign( k, 0 );
-  std::vector<double> col( k );
+  col::slice<double> inv_diag = zeros<double>( w, k );
+  col::slice<double> column   = zeros<double>( w, k );
   for( int c = 0; c < k; ++c ) {
     for( int r = 0; r < k; ++r ) {
       double s = r == c ? 1.0 : 0.0;
       for( int m = c; m < r; ++m ) {
-        s -= a[r * k + m] * col[m];
+        s -= a[r * k + m] * column[m];
       }
-      col[r] = r < c ? 0.0 : s / a[r * k + r];
+      column[r] = r < c ? 0.0 : s / a[r * k + r];
     }
     for( int r = c; r < k; ++r ) {
-      inv_diag[r] += col[r] * col[r];
+      inv_diag[r] += column[r] * column[r];
     }
   }
-  return true;
+  return solution{ x, inv_diag };
 }
 
 template <class T> static void bench_precision( const char *precision ) {
@@ -273,10 +281,13 @@ template <class T> static void bench_precision( const char *precision ) {
   fill( *in );
   g_escape = in;
   g_escape = out;
+  // Everything else: the times, the fit's matrices and the label.
+  mem::growing_arena work( 1 << 20, 1 << 20, size_t( 1 ) << 30 );
+  mem::arena_ref     a = work;
 
-  std::vector<double> ns( MIXED_PROGRAMS );
-  std::vector<bool>   bad( MIXED_PROGRAMS );
-  int                 excluded = 0;
+  col::slice<double> ns       = zeros<double>( a, MIXED_PROGRAMS );
+  col::slice<bool>   bad      = zeros<bool>( a, MIXED_PROGRAMS );
+  int                excluded = 0;
   for( int p = 0; p < MIXED_PROGRAMS; ++p ) {
     memset( out, 0, size_t( NI ) * OUT_STRIDE );
     mixed_run<T>( p, *in, out, 1 );
@@ -301,10 +312,12 @@ template <class T> static void bench_precision( const char *precision ) {
   }
 
   // Least squares over the programs: one cost per operation, per load, per store, and per run.
-  const int           k = MIXED_OPS + 3;
-  std::vector<double> ata( k * k, 0.0 ), atb( k, 0.0 ), row( k );
-  int                 used = 0;
-  double              sum = 0, sum2 = 0;
+  const int          k    = MIXED_OPS + 3;
+  col::slice<double> ata  = zeros<double>( a, size_t( k ) * k );
+  col::slice<double> atb  = zeros<double>( a, k );
+  col::slice<double> row  = zeros<double>( a, k );
+  int                used = 0;
+  double             sum = 0, sum2 = 0;
   for( int p = 0; p < MIXED_PROGRAMS; ++p ) {
     if( bad[p] ) {
       continue;
@@ -323,8 +336,12 @@ template <class T> static void bench_precision( const char *precision ) {
     sum += ns[p];
     sum2 += ns[p] * ns[p];
   }
-  std::vector<double> x, inv_diag;
-  if( used <= k || !solve( ata, atb, k, x, inv_diag ) ) {
+  const solution sol =
+    used <= k ? solution{ col::slice<double>{ nullptr, 0 }, col::slice<double>{ nullptr, 0 } } :
+                solve( a, ata, atb, k );
+  const col::slice<double> x        = sol.x;
+  const col::slice<double> inv_diag = sol.inv_diag;
+  if( x.data == nullptr ) {
     printf( "note\t%s: the fit failed (%d usable programs)\n", precision, used );
     return;
   }
@@ -348,23 +365,26 @@ template <class T> static void bench_precision( const char *precision ) {
     se_lo     = se < se_lo ? se : se_lo;
     se_hi     = se > se_hi ? se : se_hi;
   }
-  std::string label = std::string( precision ) + " (mixed)";
+  col::string_builder lb( a );
+  lb.append( precision );
+  lb.append( " (mixed)" );
+  const col::str label = lb.finish();
   for( int j = 0; j < MIXED_OPS; ++j ) {
     printf(
-      "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, mixed_op_names[j] ),
-      mixed_op_names[j], x[j]
+      "%s\t%s\t%s\t%.3f\n", label.data, code_path( is_float, mixed_op_names[j] ), mixed_op_names[j],
+      x[j]
     );
   }
   printf(
-    "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, "(input load)" ), "(input load)",
+    "%s\t%s\t%s\t%.3f\n", label.data, code_path( is_float, "(input load)" ), "(input load)",
     x[MIXED_OPS]
   );
   printf(
-    "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, "(result store)" ), "(result store)",
+    "%s\t%s\t%s\t%.3f\n", label.data, code_path( is_float, "(result store)" ), "(result store)",
     x[MIXED_OPS + 1]
   );
   printf(
-    "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, "(per program run)" ),
+    "%s\t%s\t%s\t%.3f\n", label.data, code_path( is_float, "(per program run)" ),
     "(per program run)", x[k - 1]
   );
   // Every program's time, left-out ones included, so all builds average the same programs.
@@ -373,8 +393,8 @@ template <class T> static void bench_precision( const char *precision ) {
     all += ns[p];
   }
   printf(
-    "%s\t%s\t%s\t%.3f\n", label.c_str(), code_path( is_float, "(whole program)" ),
-    "(whole program)", all / MIXED_PROGRAMS
+    "%s\t%s\t%s\t%.3f\n", label.data, code_path( is_float, "(whole program)" ), "(whole program)",
+    all / MIXED_PROGRAMS
   );
   printf(
     "note\t%s: %d programs fitted (%d left out: inf, NaN or denormal outputs), program "

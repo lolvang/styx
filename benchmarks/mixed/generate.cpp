@@ -24,9 +24,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <set>
-#include <string>
-#include <vector>
+
+#include "../../src/styx.h"
+
+using namespace styx;
 
 // Value types, and the names of their input pools in mixed.cpp.
 enum Type { S, V2, V3, V4, Q, M2, M3, M4, TYPES };
@@ -104,91 +105,113 @@ static int  below( int n ) { return int( next() % unsigned( n ) ); }
 static bool chance( int percent ) { return below( 100 ) < percent; }
 
 struct Var {
-  std::string name;
-  Type        type;
-  bool        used;
-  bool        transposed; // the result of a transpose
+  col::str name;
+  Type     type;
+  bool     used;
+  bool     transposed; // the result of a transpose
 };
 
 struct Program {
-  std::vector<std::string> lines; // the loop body
-  int                      counts[OPS];
-  int                      loads;
-  int                      stores;
+  col::slice<col::str> lines; // the loop body, in the program arena
+  int                  counts[OPS];
+  int                  loads;
+  int                  stores;
 };
 
-// One program of `length` operations, or false if its unused results need more than OUT_BYTES.
-static bool make_program( int length, Program &p ) {
-  std::vector<Var>         vars;      // results and fresh loads, in order
-  std::set<std::string>    computed;  // expressions already computed
-  std::vector<std::string> load_key;  // "pool[slot]" loaded so far
-  std::vector<std::string> load_name; // the variable holding each
-  memset( p.counts, 0, sizeof( p.counts ) );
-  p.lines.clear();
-  p.loads  = 0;
-  p.stores = 0;
+struct made {
+  Program program;
+  bool    ok; // false if its unused results need more than OUT_BYTES
+};
+
+// A program's working state: its variables, what it computed and loaded, and its lines. All in
+// the scratch arena, which is reset for each program.
+struct Builder {
+  mem::arena_ref                    scratch;
+  col::block_array<Var>             vars;     // results and fresh loads, in order
+  col::hash_map<col::str, char>     computed; // expressions already computed
+  col::hash_map<col::str, col::str> loaded; // "pool[slot]" loaded so far -> the variable holding it
+  col::block_array<col::str>        lines;  // the loop body
+  Program                           p;
+
+  explicit Builder( mem::arena_ref s )
+  : scratch( s ), vars( s ), computed( s ), loaded( s ), lines( s ) {
+    memset( p.counts, 0, sizeof( p.counts ) );
+    p.loads  = 0;
+    p.stores = 0;
+  }
 
   // The variable holding pool[slot], loaded on first use.
-  struct Loader {
-    static std::string get(
-      Program &p, std::vector<std::string> &keys, std::vector<std::string> &names,
-      const std::string &pool, int slot, Type t
-    ) {
-      char key[32];
-      snprintf( key, sizeof( key ), "%s[%d]", pool.c_str(), slot );
-      for( size_t i = 0; i < keys.size(); ++i ) {
-        if( keys[i] == key ) {
-          return names[i];
-        }
-      }
-      char name[16];
-      snprintf( name, sizeof( name ), "l%d", int( names.size() ) );
-      keys.push_back( key );
-      names.push_back( name );
-      p.lines.push_back(
-        std::string( "const " ) + type_name[t] + " " + name + " = in." + pool + "[" +
-        std::to_string( slot ) + "][i];"
-      );
-      p.loads++;
-      return name;
+  col::str load( col::str_slice pool, int slot, Type t ) {
+    col::string_builder b( scratch );
+    b.append( pool );
+    b.append( '[' );
+    b.append_int( slot );
+    b.append( ']' );
+    const col::str  key  = b.finish();
+    const col::str *have = loaded.find( key );
+    if( have != nullptr ) {
+      return *have;
     }
-  };
+    b.append( 'l' );
+    b.append_int( int64( loaded.count ) );
+    const col::str name = b.finish();
+    loaded.insert( key, name );
+    b.append( "const " );
+    b.append( type_name[t] );
+    b.append( ' ' );
+    b.append( name );
+    b.append( " = in." );
+    b.append( pool );
+    b.append( '[' );
+    b.append_int( slot );
+    b.append( "][i];" );
+    lines.push( b.finish() );
+    p.loads++;
+    return name;
+  }
+};
+
+// One program of `length` operations; its lines are copied into `keep`, the rest stays in
+// `scratch`.
+static made make_program( mem::arena_ref keep, mem::arena_ref scratch, int length ) {
+  Builder             g( scratch );
+  col::string_builder b( scratch );
 
   int results = 0;
   for( int n = 0; n < length; ++n ) {
     for( int attempt = 0;; ++attempt ) {
       if( attempt > 1000 ) {
-        return false;
+        return made{ g.p, false };
       }
-      const Op   &op = ops[below( OPS )];
-      std::string arg[3];
-      int         arg_var[3] = { -1, -1, -1 };
-      bool        ok         = true;
+      const Op &op = ops[below( OPS )];
+      col::str  arg[3];
+      int       arg_var[3] = { -1, -1, -1 };
+      bool      ok         = true;
       for( int a = 0; a < op.args; ++a ) {
         Type t = op.type[a];
         if( op.kind[a] != 't' ) {
-          std::string pool = std::string( pool_name[t] ) + ( op.kind[a] == 'p' ? "p" :
-                                                             op.kind[a] == 'l' ? "lo" :
-                                                                                 "hi" );
-          arg[a]           = Loader::get( p, load_key, load_name, pool, below( BOUND_SLOTS ), t );
+          b.append( pool_name[t] );
+          b.append( op.kind[a] == 'p' ? "p" : op.kind[a] == 'l' ? "lo" : "hi" );
+          const col::str pool = b.finish();
+          arg[a]              = g.load( pool, below( BOUND_SLOTS ), t );
           continue;
         }
-        std::vector<int> all, unused;
-        for( size_t v = 0; v < vars.size(); ++v ) {
-          if( vars[v].type == t ) {
-            all.push_back( int( v ) );
-            if( !vars[v].used ) {
-              unused.push_back( int( v ) );
+        col::fixed_array<int> all( scratch, g.vars.count ), unused( scratch, g.vars.count );
+        for( size_t v = 0; v < g.vars.count; ++v ) {
+          if( g.vars[v].type == t ) {
+            all.push( int( v ) );
+            if( !g.vars[v].used ) {
+              unused.push( int( v ) );
             }
           }
         }
-        if( all.empty() || chance( 25 ) ) {
+        if( all.count == 0 || chance( 25 ) ) {
           // A fresh load; scalars from their pool are positive, in [0.5, 2].
-          std::string name = Loader::get( p, load_key, load_name, pool_name[t], below( SLOTS ), t );
-          arg[a]           = name;
-          bool known       = false;
-          for( size_t v = 0; v < vars.size(); ++v ) {
-            if( vars[v].name == name ) {
+          const col::str name = g.load( pool_name[t], below( SLOTS ), t );
+          arg[a]              = name;
+          bool known          = false;
+          for( size_t v = 0; v < g.vars.count; ++v ) {
+            if( g.vars[v].name == name ) {
               arg_var[a] = int( v );
               known      = true;
             }
@@ -199,77 +222,102 @@ static bool make_program( int length, Program &p ) {
             v.type       = t;
             v.used       = true; // a load needs no store
             v.transposed = false;
-            vars.push_back( v );
-            arg_var[a] = int( vars.size() ) - 1;
+            g.vars.push( v );
+            arg_var[a] = int( g.vars.count ) - 1;
           }
           continue;
         }
-        int v      = !unused.empty() && chance( 75 ) ? unused[below( int( unused.size() ) )] :
-                                                       all[below( int( all.size() ) )];
-        arg[a]     = vars[v].name;
+        int v      = unused.count != 0 && chance( 75 ) ? unused[below( int( unused.count ) )] :
+                                                         all[below( int( all.count ) )];
+        arg[a]     = g.vars[v].name;
         arg_var[a] = v;
       }
       // transpose( transpose( x ) ) folds to x.
-      if( strstr( op.name, "transpose" ) && arg_var[0] >= 0 && vars[arg_var[0]].transposed ) {
+      if( strstr( op.name, "transpose" ) && arg_var[0] >= 0 && g.vars[arg_var[0]].transposed ) {
         ok = false;
       }
       // The same expression twice would be computed once.
-      std::string key = std::string( op.name ) + "(" + arg[0] + "," + arg[1] + "," + arg[2] + ")";
-      std::string alt = std::string( op.name ) + "(" + arg[1] + "," + arg[0] + "," + arg[2] + ")";
-      if( computed.count( key ) || ( op.commutative && computed.count( alt ) ) ) {
+      const int order[2][3] = { { 0, 1, 2 }, { 1, 0, 2 } };
+      col::str  key[2];
+      for( int k = 0; k < 2; ++k ) {
+        b.append( op.name );
+        b.append( '(' );
+        b.append( arg[order[k][0]] );
+        b.append( ',' );
+        b.append( arg[order[k][1]] );
+        b.append( ',' );
+        b.append( arg[order[k][2]] );
+        b.append( ')' );
+        key[k] = b.finish();
+      }
+      if( g.computed.contains( key[0] ) || ( op.commutative && g.computed.contains( key[1] ) ) ) {
         ok = false;
       }
       if( !ok ) {
         continue;
       }
-      computed.insert( key );
-      std::string expr;
-      for( const char *c = op.expr; *c; ++c ) {
-        if( c[0] == '%' && c[1] >= '0' && c[1] <= '2' ) {
-          expr += arg[c[1] - '0'];
-          ++c;
-        } else {
-          expr += *c;
-        }
-      }
+      g.computed.insert( key[0], 1 );
       for( int a = 0; a < op.args; ++a ) {
         if( arg_var[a] >= 0 ) {
-          vars[arg_var[a]].used = true;
+          g.vars[arg_var[a]].used = true;
         }
       }
-      char name[16];
-      snprintf( name, sizeof( name ), "t%d", results++ );
-      p.lines.push_back(
-        std::string( "const " ) + type_name[op.result] + " " + name + " = " + expr + "; // " +
-        op.name
-      );
+      b.append( 't' );
+      b.append_int( results++ );
+      const col::str name = b.finish();
+      b.append( "const " );
+      b.append( type_name[op.result] );
+      b.append( ' ' );
+      b.append( name );
+      b.append( " = " );
+      for( const char *c = op.expr; *c; ++c ) {
+        if( c[0] == '%' && c[1] >= '0' && c[1] <= '2' ) {
+          b.append( arg[c[1] - '0'] );
+          ++c;
+        } else {
+          b.append( *c );
+        }
+      }
+      b.append( "; // " );
+      b.append( op.name );
+      g.lines.push( b.finish() );
       Var v;
       v.name       = name;
       v.type       = op.result;
       v.used       = false;
       v.transposed = strstr( op.name, "transpose" ) != 0;
-      vars.push_back( v );
-      p.counts[&op - ops]++;
+      g.vars.push( v );
+      g.p.counts[&op - ops]++;
       break;
     }
   }
   // Every result no operation read is stored, so nothing is dead.
   int offset = 0;
-  for( size_t v = 0; v < vars.size(); ++v ) {
-    if( vars[v].used ) {
+  for( size_t v = 0; v < g.vars.count; ++v ) {
+    if( g.vars[v].used ) {
       continue;
     }
-    int bytes = double_bytes[vars[v].type];
+    int bytes = double_bytes[g.vars[v].type];
     int align = bytes >= 64 ? 64 : bytes;
     offset    = ( offset + align - 1 ) / align * align;
     if( offset + bytes > OUT_BYTES ) {
-      return false;
+      return made{ g.p, false };
     }
-    p.lines.push_back( "store( o + " + std::to_string( offset ) + ", " + vars[v].name + " );" );
+    b.append( "store( o + " );
+    b.append_int( offset );
+    b.append( ", " );
+    b.append( g.vars[v].name );
+    b.append( " );" );
+    g.lines.push( b.finish() );
     offset += bytes;
-    p.stores++;
+    g.p.stores++;
   }
-  return true;
+  // The lines into the program arena; the scratch arena is reset for the next program.
+  g.p.lines = col::slice<col::str>{ keep.push_array<col::str>( g.lines.count ), g.lines.count };
+  for( size_t l = 0; l < g.lines.count; ++l ) {
+    g.p.lines[l] = copy( keep, g.lines[l] );
+  }
+  return made{ g.p, true };
 }
 
 int main( int argc, char **argv ) {
@@ -291,11 +339,14 @@ int main( int argc, char **argv ) {
     fprintf( stderr, "can't write %s\n", argv[1] );
     return 1;
   }
-  std::vector<Program> list;
-  while( int( list.size() ) < programs ) {
-    Program p;
-    if( make_program( min_ops + below( max_ops - min_ops + 1 ), p ) ) {
-      list.push_back( p );
+  mem::growing_arena        keep( 1 << 20, 1 << 20, size_t( 1 ) << 32 );    // the programs
+  mem::growing_arena        scratch( 1 << 20, 1 << 20, size_t( 1 ) << 30 ); // one at a time
+  col::fixed_array<Program> list( keep, size_t( programs ) );
+  while( int( list.count ) < programs ) {
+    scratch.reset();
+    const made m = make_program( keep, scratch, min_ops + below( max_ops - min_ops + 1 ) );
+    if( m.ok ) {
+      list.push( m.program );
     }
   }
   fprintf( f, "// Generated by benchmarks/mixed/generate.cpp; don't edit.\n\n" );
@@ -309,7 +360,7 @@ int main( int argc, char **argv ) {
   fprintf( f, "};\n\n" );
   fprintf( f, "// Per program: the count of each operation, then its loads and stores.\n" );
   fprintf( f, "static const unsigned char mixed_counts[MIXED_PROGRAMS][MIXED_OPS + 2] = {\n" );
-  for( size_t i = 0; i < list.size(); ++i ) {
+  for( size_t i = 0; i < list.count; ++i ) {
     fprintf( f, "  {" );
     for( int o = 0; o < OPS; ++o ) {
       fprintf( f, " %d,", list[i].counts[o] );
@@ -317,7 +368,7 @@ int main( int argc, char **argv ) {
     fprintf( f, " %d, %d },\n", list[i].loads, list[i].stores );
   }
   fprintf( f, "};\n\n" );
-  for( size_t i = 0; i < list.size(); ++i ) {
+  for( size_t i = 0; i < list.count; ++i ) {
     fprintf(
       f,
       "template <class T> MIXED_NOINLINE void mixed_program_%d( const Inputs<T> &in, unsigned char "
@@ -329,8 +380,8 @@ int main( int argc, char **argv ) {
     fprintf( f, "    MIXED_NO_VECTORIZE\n" );
     fprintf( f, "    for( int i = 0; i < NI; ++i ) {\n" );
     fprintf( f, "      unsigned char *o = out + i * OUT_STRIDE;\n" );
-    for( size_t l = 0; l < list[i].lines.size(); ++l ) {
-      fprintf( f, "      %s\n", list[i].lines[l].c_str() );
+    for( size_t l = 0; l < list[i].lines.count; ++l ) {
+      fprintf( f, "      %s\n", list[i].lines[l].data );
     }
     fprintf( f, "    }\n    MIXED_CLOBBER();\n  }\n}\n\n" );
   }
@@ -339,7 +390,7 @@ int main( int argc, char **argv ) {
        "passes ) {\n"
   );
   fprintf( f, "  switch( p ) {\n" );
-  for( size_t i = 0; i < list.size(); ++i ) {
+  for( size_t i = 0; i < list.count; ++i ) {
     fprintf(
       f, "  case %d: {\n    mixed_program_%d<T>( in, out, passes );\n    break;\n  }\n", int( i ),
       int( i )
