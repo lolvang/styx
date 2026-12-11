@@ -173,6 +173,17 @@ Since 2026-12-11 `mem::copy` copies short lengths as zig's memcpy does, with ove
 
 Against `std::memcpy` (`top_double` in the same run) it is still 18-36% slower on clang and 9-47% slower on MSVC, except MSVC at 100000 names, where it is faster (4.78 against 7.82). The separator ", " is a constant 2 bytes; with `std::memcpy` the compilers can turn that copy into one 2-byte move, while `mem::copy` makes a call for it (not checked in the assembly).
 
+The assembly confirmed it: with `std::memcpy` clang's join stores the separator as one 2-byte move, and with `mem::copy` it calls the out-of-line short copy for it. Since then (2026-12-11), on clang and gcc, `mem::copy` copies a length the compiler knows inline, as the blocks of that length (`__builtin_constant_p`); a run-time length still makes the call. ns per name or line on clang, one run of each build, lower is better; x = against `std::memcpy`'s `top_double` in the same run, below 1 = faster:
+
+| workload | `top_double mem::copy` before → after | x before → after |
+|---|---:|---:|
+| join 10 names | 2.82 → 2.28 | 1.17 → 0.94 |
+| join 300 names | 2.28 → 1.67 | 1.23 → 0.89 |
+| join 100000 names | 2.31 → 1.73 | 0.59 → 0.45 |
+| source lines | 22.87 → 19.68 | 1.16 → 0.99 |
+
+MSVC has no such builtin, so there the call stays: against `std::memcpy` it is 12% slower at 10 names, 30% at 300, 3% for source lines, and 3.9x faster at 100000 names (2.03 against 7.90 ns).
+
 ---
 
 ### Growth variants

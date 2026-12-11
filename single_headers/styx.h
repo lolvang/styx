@@ -382,9 +382,32 @@ namespace styx {
       // per factor of 4 in n (below 4, 16, 64 and 256 bytes) and none inside a class, so random
       // lengths mispredict about one branch, not one per width. 0 to 3 bytes are three byte moves
       // (the last, middle and first byte). Copying the tail by the bits of n instead, a branch per
-      // width taken or not at random, was 2-3x slower (explorations/mem_copy). Kept out of line,
-      // as a C runtime's memcpy is a call: inlined, clang stopped inlining a string builder's
-      // append around it, which cost more than the call (explorations/arena_string).
+      // width taken or not at random, was 2-3x slower (explorations/mem_copy). For a length the
+      // compiler knows (see copy) every branch folds away and only that length's blocks remain.
+      template <std::size_t W>
+      STYX_FORCE_INLINE void short_classes(
+        unsigned char *d, const unsigned char *s, std::size_t n
+      ) {
+        if( n < 4 ) {
+          if( n != 0 ) {
+            piece<1>( d + n - 1, s + n - 1 );
+            piece<1>( d + n / 2, s + n / 2 );
+            piece<1>( d, s );
+          }
+          return;
+        }
+        if( n < 16 ) {
+          quad<4, W>( d, s, n );
+        } else if( n < 64 ) {
+          quad<16, W>( d, s, n );
+        } else {
+          quad<64, W>( d, s, n );
+        }
+      }
+
+      // short_classes kept out of line, as a C runtime's memcpy is a call: inlined, clang stopped
+      // inlining a string builder's append around it, which cost more than the call
+      // (explorations/arena_string).
       template <std::size_t W>
       STYX_NOINLINE void short_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
 #if defined( VECMATH_HAS_AVX512 )
@@ -402,21 +425,7 @@ namespace styx {
         } else
 #endif
         {
-          if( n < 4 ) {
-            if( n != 0 ) {
-              piece<1>( d + n - 1, s + n - 1 );
-              piece<1>( d + n / 2, s + n / 2 );
-              piece<1>( d, s );
-            }
-            return;
-          }
-          if( n < 16 ) {
-            quad<4, W>( d, s, n );
-          } else if( n < 64 ) {
-            quad<16, W>( d, s, n );
-          } else {
-            quad<64, W>( d, s, n );
-          }
+          short_classes<W>( d, s, n );
         }
       }
 
@@ -575,6 +584,16 @@ namespace styx {
       unsigned char        *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
       const unsigned char  *s =
         copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
+#if defined( __clang__ ) || defined( __GNUC__ )
+      // A length the compiler knows after inlining (a literal's, a constant separator's) is copied
+      // inline as the blocks of that length, as memcpy of a constant is, instead of a call: a
+      // string builder joining 10 or 300 names with ", " was 17-23% slower than with memcpy, and is
+      // now 6-11% faster (clang; explorations/arena_string). MSVC has no __builtin_constant_p.
+      if( __builtin_constant_p( n ) && n < copy_large_min ) {
+        copy_detail::short_classes<w>( d, s, n );
+        return;
+      }
+#endif
       if( n >= copy_large_min ) {
         copy_detail::large<w, false>( d, s, n );
         return;

@@ -138,6 +138,45 @@ namespace styx {
       CHECK( failures_n<mem::copy_max_width>() == 0 );
     }
 
+    // The run-time copy with a length the compiler knows (copy's inline path on clang and gcc).
+    template <std::size_t N, std::size_t Width> bool copies_constant_n( std::size_t offset ) {
+      alignas( 64 ) unsigned char src[N + 128];
+      alignas( 64 ) unsigned char dst[N + 128 + 2 * guard];
+      for( std::size_t i = 0; i < sizeof( src ); ++i ) {
+        src[i] = static_cast<unsigned char>( i * 37 + N + 1 );
+      }
+      for( std::size_t i = 0; i < sizeof( dst ); ++i ) {
+        dst[i] = 0xA5;
+      }
+      unsigned char *d = dst + guard + offset;
+      mem::copy<Width, 1>( d, src + offset, N );
+      for( std::size_t i = 0; i < sizeof( dst ); ++i ) {
+        bool          inside = &dst[i] >= d && &dst[i] < d + N;
+        unsigned char want   = inside ? src[offset + ( &dst[i] - d )] : 0xA5;
+        if( dst[i] != want ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    template <std::size_t Width, std::size_t... Sizes>
+    int constant_failures( std::index_sequence<Sizes...> ) {
+      int n = 0;
+      for( std::size_t offset : { 0, 1, 13, 63 } ) {
+        n += ( ( copies_constant_n<Sizes, Width>( offset ) ? 0 : 1 ) + ... + 0 );
+      }
+      return n;
+    }
+
+    TEST_CASE( "mem_copy_constant_size" ) {
+      using more = std::index_sequence<255, 256, 300, 511, 512, 513>;
+      CHECK( constant_failures<1>( sizes() ) == 0 );
+      CHECK( constant_failures<16>( sizes() ) == 0 );
+      CHECK( constant_failures<mem::copy_max_width>( sizes() ) == 0 );
+      CHECK( constant_failures<mem::copy_max_width>( more() ) == 0 );
+    }
+
     TEST_CASE( "mem_copy_stream" ) {
       const std::size_t offsets[][2] = { { 0, 0 }, { 1, 0 }, { 0, 5 }, { 16, 48 }, { 63, 33 } };
       int               n            = 0;
