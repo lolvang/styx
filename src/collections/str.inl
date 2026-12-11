@@ -138,9 +138,9 @@ namespace styx {
 
     inline int compare( str_slice a, str_slice b ) {
       const std::size_t n = a.size < b.size ? a.size : b.size;
-      const int         c = n != 0 ? std::memcmp( a.data, b.data, n ) : 0;
+      const int         c = mem::compare( a.data, b.data, n );
       if( c != 0 ) {
-        return c < 0 ? -1 : 1;
+        return c;
       }
       return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
     }

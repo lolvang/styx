@@ -6,6 +6,7 @@
 #include "../os/os.h"
 
 #include "arena.h"
+#include "compare.h"
 #include "copy.h"
 #include "equal.h"
 #include "typed_arena.h"

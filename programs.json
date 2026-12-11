@@ -426,6 +426,12 @@
       "levels": ["v2", "v3", "v4"]
     },
     {
+      "step": "mem-compare-speed",
+      "description": "run-time size three-way compares (memcmp, big-endian words and SIMD masks per factor of 4, AVX-512 masked loads) from 0 bytes to 64 KiB, timed in explorations/mem_equal",
+      "source": "explorations/mem_equal/compare.cpp",
+      "levels": ["v2", "v3", "v4"]
+    },
+    {
       "step": "arena-array-speed",
       "description": "ways to grow an array on an arena (in place, by copying, a dedicated arena) against std::vector, with the bytes each wastes, timed in explorations/arena_array",
       "source": "explorations/arena_array/speed.cpp"
