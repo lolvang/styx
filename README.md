@@ -367,8 +367,8 @@ free functions, found by argument-dependent lookup, like `dot( a, b )`.
 
 ```cpp
 template <class T> struct slice { T *data; std::size_t count; };   // a view of elements
-template <class T> class fixed_array;                               // capacity fixed when made
-template <class T, std::size_t BlockBytes = 16384> class block_array; // grows in blocks
+template <class T> struct fixed_array;                              // capacity fixed when made
+template <class T, std::size_t BlockBytes = 16384> struct block_array; // grows in blocks
 struct str_slice { const char *data; std::size_t size; };          // a view of text
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
@@ -428,6 +428,8 @@ through `std::to_chars`).
 **Operations** on any `str_slice`, all free functions that never fail (positions past the end
 are clamped):
 
+- **Bytes:** `begin( s )` and `end( s )`, so a range-for walks the bytes, and `bytes( s )`, the
+  same as a `slice<const char>`.
 - **Pieces:** `take`, `drop`, `take_last`, `drop_last`, `sub( s, start, end )`, `trim`,
   `trim_start`, `trim_end`.
 - **Searching:** `find` (a character or text), `find_last`, `contains`, `starts_with`,
@@ -471,6 +473,12 @@ which doubles it when nothing was erased, and the old table stays in the arena. 
 arena) say what that leaves behind, so a caller can watch for waste and `copy_live( a, m )` the
 live entries into a new map on a fresh arena when it suits. The slot table itself is private, so
 its growth strategy can change.
+
+How it compares with `std::unordered_map` on both compilers, for entities kept by id and by name,
+is in [benchmarks/simulation](benchmarks/simulation/README.md#the-map-simulations): building is
+2-7 times faster, finds are faster on everything but MSVC's integer hits in cache (about level),
+and iteration is 3-5 times faster in cache and far more beyond it, where the std map follows a
+list of nodes scattered through memory.
 
 **Moving.** The arrays, the map and the builder can be moved, so a function can build one and return it;
 the source is left empty, and no element moves, since they live in the arena. They can't be
@@ -724,6 +732,9 @@ python tools/single_header.py --check
 src/
   styx.h              entry point: includes vecmath, os, util, memory, collections and geometric,
                       in that order
+  helpers/            compiler.inl: the compiler hints every part uses (STYX_FORCE_INLINE,
+                      STYX_NOINLINE, STYX_LIKELY); each part includes it itself, so it builds on
+                      its own
   vecmath/            vector, quaternion and matrix types (namespace styx)
     vecmath.h         shared definitions, the speed options, and the includes that pick each
                       type's code for the level
