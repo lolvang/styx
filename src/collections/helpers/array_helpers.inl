@@ -34,14 +34,14 @@ namespace styx {
       // Room for one more block pointer: the same directory, or a new one twice as large (4 to
       // start) with the `count` pointers copied over. The old one stays until the arena's reset.
       inline directory grow_directory(
-        mem::arena_ref a, void **blocks, std::size_t count, std::size_t cap
+        mem::arena_ref a, void **blocks, std::size_t count, std::size_t cap, const char *kind
       ) {
         if( count < cap ) {
           return directory{ blocks, cap };
         }
         const std::size_t new_cap = cap != 0 ? cap * 2 : 4;
         void            **d       = static_cast<void **>( a.push_bytes(
-          mem::helpers::element_bytes( new_cap, sizeof( void * ), "block_array" ), alignof( void * )
+          mem::helpers::element_bytes( new_cap, sizeof( void * ), kind ), alignof( void * )
         ) );
         if( count != 0 ) {
           mem::copy( d, blocks, count * sizeof( void * ) );

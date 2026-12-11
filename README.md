@@ -40,8 +40,8 @@ All types live in namespace `styx`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
 - **Collections** (`styx::col`): views (`slice<T>`, `str_slice`), arrays (`fixed_array`,
-  `block_array`), finished UTF-8 text (`str`) and a `string_builder`, all on arenas; see
-  [Collections](#collections).
+  `block_array`), a `hash_map`, finished UTF-8 text (`str`) and a `string_builder`, all on
+  arenas; see [Collections](#collections).
 - **OS layer** (`styx::os`): the page calls (`info`, `reserve`, `commit`, `decommit`, `release`)
   and the raw clock (`ticks`, `tick_seconds`) the rest of styx is built on, one function per OS
   call.
@@ -363,7 +363,7 @@ so keep arenas alive across frames. The program and the full results are in
 
 `styx::col` holds collections that take their memory from an arena the caller owns and never
 free it; what they leave behind stays until the arena's reset. Their operations on text are
-free functions, found by argument-dependent lookup, like `dot( a, b )`. A hash map will follow.
+free functions, found by argument-dependent lookup, like `dot( a, b )`.
 
 ```cpp
 template <class T> struct slice { T *data; std::size_t count; };   // a view of elements
@@ -372,6 +372,7 @@ template <class T, std::size_t BlockBytes = 16384> class block_array; // grows i
 struct str_slice { const char *data; std::size_t size; };          // a view of text
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
+template <class K, class V, std::size_t EntriesPerBlock = 256> class hash_map;
 ```
 
 **Arrays** come in three kinds, by how they may grow. None ever moves an element, so pointers to
@@ -442,14 +443,43 @@ are clamped):
   U+FFFD, one byte long, so a walk always moves on), `encode_utf8`, `valid_utf8`,
   `count_code_points`.
 
-**Moving.** The arrays and the builder can be moved, so a function can build one and return it;
+**The hash map** keeps its entries (key and value) in insertion order, in blocks behind a
+directory, and finds them through a table of slots with open addressing and linear probing, at
+most 3/4 full. Entries never move, so a pointer to a value stays valid until the arena's reset,
+and iteration visits the live entries in insertion order. Nothing is taken from the arena until
+the first insert; a reserve given to the constructor is a hint.
+
+```cpp
+col::hash_map<col::str_slice, int> counts( arena );
+counts["apple"] += 1;                        // added as 0 if it isn't there
+if( int *n = counts.find( "pear" ) ) { ... } // nullptr if it isn't there
+counts.insert( "fig", 3 );                   // {value, inserted}: an existing value is kept
+counts.erase( "apple" );
+for( const col::hash_map<col::str_slice, int>::entry &e : counts ) {
+  use( e.key, e.value );
+}
+```
+
+String keys are views: the map keeps the `str_slice`, not the characters, so they must outlive
+it. Integers, enums, pointers, `str_slice` and `str` have a hash; other key types specialise
+`col::key_hash<K>` and are compared with `==`.
+
+Erasing marks the entry and never compacts: the entry stays in its block, and inserting its key
+again appends a new one. When the slot table is full it is rebuilt from the live entries only,
+which doubles it when nothing was erased, and the old table stays in the arena. The public fields
+`count` (live entries), `appended` (entries ever appended) and `bytes` (bytes taken from the
+arena) say what that leaves behind, so a caller can watch for waste and `copy_live( a, m )` the
+live entries into a new map on a fresh arena when it suits. The slot table itself is private, so
+its growth strategy can change.
+
+**Moving.** The arrays, the map and the builder can be moved, so a function can build one and return it;
 the source is left empty, and no element moves, since they live in the arena. They can't be
 copied: two would push into one buffer. Each holds an `arena_ref`, so, like any ref, it must not
 outlive a move of its arena: make collections after their arena is where it will stay.
 
 Under `STYX_MEM_CHECK`, indexing checks its bounds, a `str` made from a pointer and a size checks
-for the zero, and the arrays and the builder check that their arena hasn't been reset under
-them. Besides the
+for the zero, and the arrays, the map and the builder check that their arena hasn't been reset
+under them. Besides the
 arenas, the collections need `<charconv>` (numbers) and `<cstring>` (searching and comparing).
 
 ## Building
@@ -724,9 +754,9 @@ src/
                       typed_arena.h, memory_tracker.h, copy.h; memory.h includes them all;
                       vecmath.h includes copy.h too, for the types' own copies)
     helpers/          the arenas' shared internals, namespace styx::mem::helpers
-  collections/        views, arrays, text and the string builder on the arenas, namespace
-                      styx::col (slice.h, array.h, str.h, string_builder.h; collections.h
-                      includes them all)
+  collections/        views, arrays, the hash map, text and the string builder on the arenas,
+                      namespace styx::col (slice.h, array.h, map.h, str.h, string_builder.h;
+                      collections.h includes them all)
     helpers/          their shared internals, namespace styx::col::helpers
   os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
                       (memory.h, clock.h; os.h includes both)

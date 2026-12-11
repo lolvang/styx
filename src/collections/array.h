@@ -193,9 +193,10 @@ namespace styx {
           if( dir == nullptr ) {
             resets = arena.reset_count();
           }
-          const helpers::directory d = helpers::grow_directory( arena, dir, blocks, dir_cap );
-          dir                        = d.blocks;
-          dir_cap                    = d.cap;
+          const helpers::directory d =
+            helpers::grow_directory( arena, dir, blocks, dir_cap, "block_array" );
+          dir     = d.blocks;
+          dir_cap = d.cap;
           dir[blocks] =
             arena.push_bytes( per_block * sizeof( T ), alignof( T ) > 64 ? alignof( T ) : 64 );
           ++blocks;

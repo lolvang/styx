@@ -12,6 +12,7 @@
 //   fixed_array<T>    an array whose capacity is given when it is made
 //   block_array<T>    an array that grows in fixed blocks behind a directory
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
+//   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
 //
 // Bounds and lifetime checks run only under STYX_MEM_CHECK, as the arenas' own.
 
@@ -19,6 +20,7 @@
 #include "../vecmath/vecmath.h"
 
 #include "array.h"
+#include "map.h"
 #include "slice.h"
 #include "str.h"
 #include "string_builder.h"
