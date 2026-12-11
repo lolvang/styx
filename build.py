@@ -53,8 +53,9 @@ DEBUG: list[str] = ["-Od", "-Oi", "-MTd"]
 # the zig and gcc builds compile without a stack protector, so the benchmarks compare like for like.
 # The debug builds keep them.
 RELEASE: list[str] = ["-O2", "-MT", "-Zo", "-DNDEBUG", "-GS-"]
-# The tests' own flags, on top of COMMON and DEBUG / RELEASE.
-TEST_COMMON: list[str] = ["-Gv", "-GR-", "-EHsc", "-wd4702", "-DFREEGLUT_LIB_PRAGMAS=0", "-D_WIN32=1"]
+# The tests' own flags, on top of COMMON and DEBUG / RELEASE. -bigobj: the one test file has more
+# sections than a plain object file allows once ASan instruments it (as the benchmarks).
+TEST_COMMON: list[str] = ["-Gv", "-GR-", "-EHsc", "-bigobj", "-wd4702", "-DFREEGLUT_LIB_PRAGMAS=0", "-D_WIN32=1"]
 TEST_DEBUG: list[str] = ["-WX"]
 TEST_RELEASE: list[str] = ["-GL"]
 LINK_COMMON: list[str] = ["-nologo", "/DEBUG", "-opt:ref", "kernel32.lib", "-ignore:4099"]
@@ -258,6 +259,38 @@ def optimize_of(opts: Options, default: str) -> str:
 def runs(opts: Options) -> bool:
     """Whether the steps run their programs (-Drun, default true)."""
     return opts.get("run") is not False
+
+
+def program_args(opts: Options) -> list[str]:
+    """-Dpargs as the arguments for each program a step runs, split as build.zig's splitArgs does:
+    spaces separate them, a '...' or "..." part keeps its spaces and loses its quotes
+    (--foo='1 2 3' is the one argument --foo=1 2 3), and there are no escapes."""
+    args: list[str] = []
+    arg = ""
+    in_arg = False
+    quote: str | None = None
+    for c in opt_str(opts, "pargs") or "":
+        if quote is not None:
+            if c == quote:
+                quote = None
+            else:
+                arg += c
+        elif c in " \t":
+            if in_arg:
+                args.append(arg)
+                arg = ""
+                in_arg = False
+        elif c in "'\"":
+            quote = c
+            in_arg = True
+        else:
+            arg += c
+            in_arg = True
+    if quote is not None:
+        fail(f"-Dpargs: unterminated {quote}")
+    if in_arg:
+        args.append(arg)
+    return args
 
 
 def opt_str(opts: Options, name: str) -> str | None:
@@ -476,7 +509,8 @@ def run_tests(msvc: Msvc, opts: Options, step: str, builds: list[tuple[str, str,
             if j.name in failed:
                 continue
             try:
-                run_program(j.path(".exe"), j.name, env=msvc.env if opts.get("asan") else None)
+                run_program(j.path(".exe"), j.name, env=msvc.env if opts.get("asan") else None,
+                            args=program_args(opts))
             except BuildError as e:
                 print(f"error: {e}", file=sys.stderr)
                 failed.append(j.name)
@@ -764,7 +798,7 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
             if j.name in failed:
                 continue
             try:
-                run_program(j.path(".exe"), j.name)
+                run_program(j.path(".exe"), j.name, args=program_args(opts))
             except BuildError as e:
                 print(f"error: {e}", file=sys.stderr)
                 failed.append(j.name)
@@ -938,6 +972,7 @@ def main(argv: list[str]) -> int:
             print_steps()
             return 0
         check_cpu_options(opts)
+        program_args(opts)  # a bad -Dpargs fails before anything builds, as in zig build
         for s in steps:
             if s not in STEPS:
                 fail(f"no such step: {s} (python build.py -l lists them)")

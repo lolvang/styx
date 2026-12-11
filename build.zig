@@ -179,12 +179,51 @@ fn benchTarget(b: *std.Build, base: std.Build.ResolvedTarget, cpu: ?[]const u8) 
   return b.resolveTargetQuery(q);
 }
 
+// -Dpargs as program arguments, split as build.py's program_args does: spaces separate them, a
+// '...' or "..." part keeps its spaces and loses its quotes (--foo='1 2 3' is the one argument
+// --foo=1 2 3), and there are no escapes.
+fn splitArgs(b: *std.Build, s: []const u8) []const []const u8 {
+  var args = std.ArrayList([]const u8).empty;
+  var arg = std.ArrayList(u8).empty;
+  var in_arg = false;
+  var quote: ?u8 = null;
+  for (s) |c| {
+    if (quote) |q| {
+      if (c == q) {
+        quote = null;
+      } else {
+        arg.append(b.allocator, c) catch @panic("OOM");
+      }
+    } else if (c == ' ' or c == '\t') {
+      if (in_arg) {
+        args.append(b.allocator, arg.toOwnedSlice(b.allocator) catch @panic("OOM")) catch @panic("OOM");
+        in_arg = false;
+      }
+    } else if (c == '\'' or c == '"') {
+      quote = c;
+      in_arg = true;
+    } else {
+      arg.append(b.allocator, c) catch @panic("OOM");
+      in_arg = true;
+    }
+  }
+  if (quote) |q| {
+    std.process.fatal("-Dpargs: unterminated {c}", .{q});
+  }
+  if (in_arg) {
+    args.append(b.allocator, arg.toOwnedSlice(b.allocator) catch @panic("OOM")) catch @panic("OOM");
+  }
+  return args.items;
+}
+
 // Where the programs go and whether they run. Every step copies its programs with their PDBs to
 // build/clang/<step>/ (build.py: build/msvc/<step>/), fixed paths for a debugger; zig's cache
 // paths change with every change to the build. -Drun=false builds and copies without running.
 const Out = struct {
   b: *std.Build,
   run: bool,
+  // -Dpargs split by splitArgs: the arguments for each program run.
+  pargs: []const []const u8,
   placed: std.StringHashMap(*std.Build.Step),
 
   // The step that copies exe (and its PDB, on Windows) to build/clang/<dir>/, made once per path.
@@ -204,11 +243,12 @@ const Out = struct {
   }
 
   // Adds exe to step: copied to build/clang/<dir>/ and, unless -Drun=false, run (always, no
-  // cached result).
+  // cached result) with the -Dpargs arguments.
   fn add(self: *Out, step: *std.Build.Step, dir: []const u8, exe: *std.Build.Step.Compile) void {
     step.dependOn(self.place(dir, exe));
     if (self.run) {
       const run = self.b.addRunArtifact(exe);
+      run.addArgs(self.pargs);
       run.has_side_effects = true;
       step.dependOn(&run.step);
     }
@@ -490,7 +530,8 @@ pub fn build(b: *std.Build) void {
   const fast_simd = b.option(bool, "fast-simd", spec.option(b, "fast-simd")) orelse false;
   const mem_poison = b.option(bool, "mem-poison", spec.option(b, "mem-poison")) orelse false;
   const run = b.option(bool, "run", spec.option(b, "run")) orelse true;
-  var out = Out{ .b = b, .run = run, .placed = std.StringHashMap(*std.Build.Step).init(b.allocator) };
+  const pargs = splitArgs(b, b.option([]const u8, "pargs", spec.option(b, "pargs")) orelse "");
+  var out = Out{ .b = b, .run = run, .pargs = pargs, .placed = std.StringHashMap(*std.Build.Step).init(b.allocator) };
 
   // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig and
   // -Dfast-simd, which apply to every step). zig build (install) copies the test

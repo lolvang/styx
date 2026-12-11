@@ -590,6 +590,7 @@ python build.py test -Drun=false
 | `-Dasan`, `-Dasan=false` | `true`, `false` | false | Build the tests with -fsanitize=address (AddressSanitizer); MSVC only: zig ships no ASan runtime |
 | `-Dsingle-header=false` | `true`, `false` | true | Regenerate `single_headers/styx.h` from `src/` with quom before building (needs Python and quom) |
 | `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<clang\|msvc>/<step>/`, to start in a debugger |
+| `-Dpargs=<pargs>` | arguments separated by spaces, e.g. short `--runs=3` | none | Program arguments: passed to each program the step runs (tests and `programs.json` steps; not the bench-* steps); split at spaces; a '...' or "..." part keeps its spaces and loses its quotes, with no escapes |
 | `-Doptimize=<mode>` | `debug`, `safe`, `fast`, `small` | debug; benchmarks and explorations: fast | Optimize mode; MSVC has no safe or small mode and builds them with its release flags |
 | `--release[=mode]` | `fast`, `safe`, `small` | off | The same as `-Doptimize=<mode>`; a bare `--release` is an error (the project names no preferred mode) |
 | `-Dcpu=<cpu>` | `native`, `x86_64`, `x86_64_v2`, `sandybridge`, `x86_64_v3`, `x86_64_v4` | native, this machine | Target CPU: the instructions the compiler may use (MSVC: the -arch switch; zig takes any zig CPU name); a CPU this machine can't run is an error |
@@ -672,10 +673,10 @@ on MSVC, so warnings fail them.
 | `arena-stats-cost` | the cost of memory statistics counters on an arena's push fast path, timed in `explorations/arena_stats` | the target CPU |
 | `arena-fill-speed` | ways to fill a styx arena with data (copy from an array, or compute each element) against memcpy and std::vector, timed in `explorations/arena_fill` | the target CPU |
 | `mem-copy-speed` | run-time size copies (styx pieces, rep movsb, memcpy, non-temporal stores) from 16 bytes to 64 MiB, timed in `explorations/mem_copy` | v4, v3, v2, for the target CPU |
-| `arena-array-speed` | ways to grow an array on an arena (in place, by copying, a dedicated arena, fixed blocks) against std::vector, with the bytes each wastes, timed in `explorations/arena_array` | the target CPU |
+| `arena-array-speed` | ways to grow an array on an arena (in place, by copying, a dedicated arena) against std::vector, with the bytes each wastes, timed in `explorations/arena_array` | the target CPU |
 | `block-reads-speed` | reading an array kept in fixed blocks behind a directory (in order and at random indexes) against one contiguous array, timed in `explorations/block_reads` | the target CPU |
-| `arena-map-speed` | open-addressing hash maps on an arena, with and without erase by marking and with block layouts, against std::unordered_map and std::map, timed in `explorations/arena_map` | the target CPU |
-| `arena-string-speed` | an arena string builder and string slices against std::string and std::string_view, timed in `explorations/arena_string` | the target CPU |
+| `arena-map-speed` | open-addressing hash maps on an arena, with and without erase by marking, against `std::unordered_map` and std::map, timed in `explorations/arena_map` | the target CPU |
+| `arena-string-speed` | an arena string builder and string slices against std::string and `std::string_view`, timed in `explorations/arena_string` | the target CPU |
 <!-- /build:steps -->
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are

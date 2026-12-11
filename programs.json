@@ -45,6 +45,13 @@
       "help": "Run the step's programs; false only builds them, each with its PDB in build/<clang|msvc>/<step>/, to start in a debugger"
     },
     {
+      "name": "pargs",
+      "type": "string",
+      "values": "arguments separated by spaces, e.g. short --runs=3",
+      "default": "none",
+      "help": "Program arguments: passed to each program the step runs (tests and programs.json steps; not the bench-* steps); split at spaces; a '...' or \"...\" part keeps its spaces and loses its quotes, with no escapes"
+    },
+    {
       "name": "optimize",
       "type": "enum",
       "values": ["debug", "safe", "fast", "small"],
