@@ -18163,7 +18163,6 @@ namespace styx {
 
 #include <cstddef>
 #include <cstdint>
-#include <new>
 #include <type_traits>
 
 #include <cstddef>
@@ -18896,83 +18895,18 @@ namespace styx {
                                 // padding the arena adds to align them)
 
       // `reserve` is a hint: that many inserts won't rebuild the slot table.
-      explicit hash_map( mem::arena_ref a, std::size_t reserve = 0 )
-      : arena_( a ), resets_( a.reset_count() ) {
-        if( reserve != 0 ) {
-          // A table at most 3/8 full for half the reserve is at most 3/4 full for all of it.
-          table_ = helpers::rebuild_slots( arena_, table_, ( reserve + 1 ) / 2, &bytes );
-        }
-      }
+      explicit hash_map( mem::arena_ref a, std::size_t reserve = 0 );
       hash_map( const hash_map & )            = delete;
       hash_map &operator=( const hash_map & ) = delete;
-      hash_map( hash_map &&other ) noexcept : arena_( other.arena_ ) { take( other ); }
-      hash_map &operator=( hash_map &&other ) noexcept { // what this held stays in its arena
-        if( this != &other ) {
-          take( other );
-        }
-        return *this;
-      }
+      hash_map( hash_map &&other ) noexcept;
+      hash_map &operator=( hash_map &&other ) noexcept; // what this held stays in its arena
 
-      // The value of `k`, or nullptr.
-      V *find( const K &k ) const {
-        check();
-        if( table_.slots == nullptr ) {
-          return nullptr;
-        }
-        // The probe written out rather than through find_slot: MSVC keeps it tighter.
-        const std::uint32_t tag = helpers::live_tag( key_hash<K>::of( k ) );
-        std::size_t         i   = helpers::home_slot( tag, table_.mask );
-        for( ;; ) {
-          const std::uint64_t s = table_.slots[i];
-          if( std::uint32_t( s ) == tag ) {
-            entry &e = at( std::size_t( s >> 32 ) );
-            if( e.key == k ) {
-              return &e.value;
-            }
-          } else if( s == 0 ) {
-            return nullptr;
-          }
-          i = ( i + 1 ) & table_.mask;
-        }
-      }
+      V   *find( const K &k ) const; // the value of `k`, or nullptr
       bool contains( const K &k ) const { return find( k ) != nullptr; }
-
       // Adds `k` with `value` unless it is there; either way returns its value.
-      insert_res insert( const K &k, const V &value ) {
-        const insert_res r = slot_for( k );
-        if( r.inserted ) {
-          new( r.value ) V( value );
-        }
-        return r;
-      }
-      // The value of `k`, added value-initialised if it isn't there.
-      V &operator[]( const K &k ) {
-        const insert_res r = slot_for( k );
-        if( r.inserted ) {
-          new( r.value ) V();
-        }
-        return *r.value;
-      }
-
-      // Marks `k`'s entry erased; false if it wasn't there.
-      bool erase( const K &k ) {
-        check();
-        if( table_.slots == nullptr ) {
-          return false;
-        }
-        const probe p = find_slot( k );
-        if( !p.found ) {
-          return false;
-        }
-        const std::uint64_t s = table_.slots[p.slot];
-        table_.slots[p.slot] =
-          ( s & ~std::uint64_t( 0xffffffffu ) ) | helpers::erased_tag( std::uint32_t( s ) );
-        const std::size_t off = p.index % EntriesPerBlock;
-        static_cast<block *>( dir_[p.index / EntriesPerBlock] )->erased[off / 64] |=
-          std::uint64_t( 1 ) << ( off % 64 );
-        --count;
-        return true;
-      }
+      insert_res insert( const K &k, const V &value );
+      V         &operator[]( const K &k ); // the value of `k`, added value-initialised if absent
+      bool       erase( const K &k );      // marks `k`'s entry erased; false if it wasn't there
 
       // Diagnostics: the slot table's size and how many of its slots are used (live and
       // erased). Not part of any promise.
@@ -18982,16 +18916,8 @@ namespace styx {
       // Iteration visits the live entries in insertion order, reading the blocks in order.
       class iterator {
         public:
-        iterator()
-        : m_( nullptr ), e_( nullptr ), erased_( nullptr ), w_( 0 ), i_( 0 ), j_( 0 ), n_( 0 ),
-          k_( 0 ) {}
-        explicit iterator( const hash_map *m )
-        : m_( m ), e_( nullptr ), erased_( nullptr ), w_( 0 ), i_( 0 ), j_( 0 ), n_( 0 ), k_( 0 ) {
-          if( m->appended != 0 ) {
-            enter( 0 );
-            advance();
-          }
-        }
+        iterator() = default; // the end
+        explicit iterator( const hash_map *m );
         entry    &operator*() const { return e_[i_]; }
         entry    *operator->() const { return e_ + i_; }
         iterator &operator++() {
@@ -19002,57 +18928,20 @@ namespace styx {
         bool operator!=( const iterator &o ) const { return !( *this == o ); }
 
         private:
-        // The live entries of a block are the clear bits of its erased words. w_ holds the live
-        // bits of word j_ not visited yet; each step takes its lowest bit, so a random pattern
-        // of erased entries costs no mispredicted branch per entry.
-        void enter( std::size_t k ) {
-          block            *b    = static_cast<block *>( m_->dir_[k] );
-          const std::size_t left = m_->appended - k * EntriesPerBlock;
-          k_                     = k;
-          e_                     = b->e;
-          erased_                = b->erased;
-          n_                     = left < EntriesPerBlock ? left : EntriesPerBlock;
-          j_                     = 0;
-          load_word();
-        }
-        void load_word() {
-          std::uint64_t     w    = ~erased_[j_];
-          const std::size_t rest = n_ - j_ * 64;
-          if( rest < 64 ) {
-            w &= ( std::uint64_t( 1 ) << rest ) - 1;
-          }
-          w_ = w;
-        }
-        // On to the next live entry, or to the end (e_ null).
-        void advance() {
-          while( w_ == 0 ) {
-            ++j_;
-            if( j_ * 64 < n_ ) {
-              load_word();
-            } else if( ( k_ + 1 ) * EntriesPerBlock < m_->appended ) {
-              enter( k_ + 1 );
-            } else {
-              e_ = nullptr;
-              i_ = 0;
-              return;
-            }
-          }
-          i_ = j_ * 64 + helpers::lowest_bit( w_ );
-          w_ &= w_ - 1;
-        }
-        const hash_map      *m_;
-        entry               *e_;
-        const std::uint64_t *erased_;
-        std::uint64_t        w_; // live bits of word j_ not visited yet
-        std::size_t          i_; // the entry in the block
-        std::size_t          j_; // the erased word
-        std::size_t          n_; // entries in the block
-        std::size_t          k_; // the block
+        void enter( std::size_t k );
+        void load_word();
+        void advance();
+
+        const hash_map      *m_      = nullptr;
+        entry               *e_      = nullptr; // the block's entries; null at the end
+        const std::uint64_t *erased_ = nullptr; // the block's erased words
+        std::uint64_t        w_      = 0;       // live bits of word j_ not visited yet
+        std::size_t          i_      = 0;       // the entry in the block
+        std::size_t          j_      = 0;       // the erased word
+        std::size_t          n_      = 0;       // entries in the block
+        std::size_t          k_      = 0;       // the block
       };
-      iterator begin() const {
-        check();
-        return iterator( this );
-      }
+      iterator begin() const;
       iterator end() const { return iterator(); }
 
       private:
@@ -19069,88 +18958,11 @@ namespace styx {
       entry &at( std::size_t i ) const {
         return static_cast<block *>( dir_[i / EntriesPerBlock] )->e[i % EntriesPerBlock];
       }
-      void check() const { helpers::check_resets( arena_, table_.slots, resets_, "hash_map" ); }
-
-      probe find_slot( const K &k ) const {
-        const std::uint32_t tag = helpers::live_tag( key_hash<K>::of( k ) );
-        std::size_t         i   = helpers::home_slot( tag, table_.mask );
-        for( ;; ) {
-          const std::uint64_t s = table_.slots[i];
-          if( s == 0 ) {
-            return probe{ i, 0, false };
-          }
-          if( std::uint32_t( s ) == tag ) {
-            const std::size_t index = std::size_t( s >> 32 );
-            if( at( index ).key == k ) {
-              return probe{ i, index, true };
-            }
-          }
-          i = ( i + 1 ) & table_.mask;
-        }
-      }
-
-      // The value slot of `k`: its own if it is there, else a new entry with the key set and
-      // the value not yet constructed.
-      insert_res slot_for( const K &k ) {
-        check();
-        if( table_.slots == nullptr ) {
-          resets_ = arena_.reset_count();
-        }
-        if( !helpers::slots_have_room( table_ ) ) {
-          table_ = helpers::rebuild_slots( arena_, table_, count, &bytes );
-        }
-        const probe p = find_slot( k );
-        if( p.found ) {
-          return insert_res{ &at( p.index ).value, false };
-        }
-        const std::size_t index = appended;
-        if( index % EntriesPerBlock == 0 ) {
-          add_block();
-        }
-        entry &e = at( index );
-        new( &e.key ) K( k );
-        table_.slots[p.slot] =
-          ( std::uint64_t( index ) << 32 ) | helpers::live_tag( key_hash<K>::of( k ) );
-        ++table_.used;
-        ++appended;
-        ++count;
-        return insert_res{ &e.value, true };
-      }
-
-      void add_block() {
-        if( appended >= 0xffffffffu ) {
-          helpers::map_too_many_entries();
-        }
-        const std::size_t        n = appended / EntriesPerBlock;
-        const helpers::directory d =
-          helpers::grow_directory( arena_, dir_, n, dir_cap_, "hash_map" );
-        if( d.blocks != dir_ ) {
-          bytes += d.cap * sizeof( void * );
-        }
-        dir_     = d.blocks;
-        dir_cap_ = d.cap;
-        dir_[n]  = arena_.push_bytes_zeroed(
-          sizeof( block ), alignof( block ) > 64 ? alignof( block ) : 64
-        );
-        bytes += sizeof( block );
-      }
-
-      void take( hash_map &o ) {
-        count      = o.count;
-        appended   = o.appended;
-        bytes      = o.bytes;
-        arena_     = o.arena_;
-        table_     = o.table_;
-        dir_       = o.dir_;
-        dir_cap_   = o.dir_cap_;
-        resets_    = o.resets_;
-        o.count    = 0;
-        o.appended = 0;
-        o.bytes    = 0;
-        o.table_   = helpers::slot_table{ nullptr, 0, 0 };
-        o.dir_     = nullptr;
-        o.dir_cap_ = 0;
-      }
+      void  check() const { helpers::check_resets( arena_, table_.slots, resets_, "hash_map" ); }
+      probe find_slot( const K &k ) const;
+      insert_res slot_for( const K &k );
+      void       add_block();
+      void       take( hash_map &o );
 
       mem::arena_ref      arena_;
       helpers::slot_table table_   = { nullptr, 0, 0 };
@@ -19161,6 +18973,239 @@ namespace styx {
 
     // A new map on `a` holding `m`'s live entries in the same order, with no erased entries
     // and a slot table sized for them: the way to drop what erases and growth left behind.
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E> copy_live( mem::arena_ref a, const hash_map<K, V, E> &m );
+  } // namespace col
+} // namespace styx
+
+#include <cstddef>
+#include <cstdint>
+#include <new>
+
+namespace styx {
+  namespace col {
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E>::hash_map( mem::arena_ref a, std::size_t reserve )
+    : arena_( a ), resets_( a.reset_count() ) {
+      if( reserve != 0 ) {
+        // A table at most 3/8 full for half the reserve is at most 3/4 full for all of it.
+        table_ = helpers::rebuild_slots( arena_, table_, ( reserve + 1 ) / 2, &bytes );
+      }
+    }
+
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E>::hash_map( hash_map &&other ) noexcept : arena_( other.arena_ ) {
+      take( other );
+    }
+
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E> &hash_map<K, V, E>::operator=( hash_map &&other ) noexcept {
+      if( this != &other ) {
+        take( other );
+      }
+      return *this;
+    }
+
+    template <class K, class V, std::size_t E> V *hash_map<K, V, E>::find( const K &k ) const {
+      check();
+      if( table_.slots == nullptr ) {
+        return nullptr;
+      }
+      // The probe written out rather than through find_slot: MSVC keeps it tighter.
+      const std::uint32_t tag = helpers::live_tag( key_hash<K>::of( k ) );
+      std::size_t         i   = helpers::home_slot( tag, table_.mask );
+      for( ;; ) {
+        const std::uint64_t s = table_.slots[i];
+        if( std::uint32_t( s ) == tag ) {
+          entry &e = at( std::size_t( s >> 32 ) );
+          if( e.key == k ) {
+            return &e.value;
+          }
+        } else if( s == 0 ) {
+          return nullptr;
+        }
+        i = ( i + 1 ) & table_.mask;
+      }
+    }
+
+    template <class K, class V, std::size_t E>
+    typename hash_map<K, V, E>::insert_res hash_map<K, V, E>::insert( const K &k, const V &value ) {
+      const insert_res r = slot_for( k );
+      if( r.inserted ) {
+        new( r.value ) V( value );
+      }
+      return r;
+    }
+
+    template <class K, class V, std::size_t E> V &hash_map<K, V, E>::operator[]( const K &k ) {
+      const insert_res r = slot_for( k );
+      if( r.inserted ) {
+        new( r.value ) V();
+      }
+      return *r.value;
+    }
+
+    template <class K, class V, std::size_t E> bool hash_map<K, V, E>::erase( const K &k ) {
+      check();
+      if( table_.slots == nullptr ) {
+        return false;
+      }
+      const probe p = find_slot( k );
+      if( !p.found ) {
+        return false;
+      }
+      const std::uint64_t s = table_.slots[p.slot];
+      table_.slots[p.slot] =
+        ( s & ~std::uint64_t( 0xffffffffu ) ) | helpers::erased_tag( std::uint32_t( s ) );
+      const std::size_t off = p.index % E;
+      static_cast<block *>( dir_[p.index / E] )->erased[off / 64] |= std::uint64_t( 1 )
+                                                                     << ( off % 64 );
+      --count;
+      return true;
+    }
+
+    template <class K, class V, std::size_t E>
+    typename hash_map<K, V, E>::iterator hash_map<K, V, E>::begin() const {
+      check();
+      return iterator( this );
+    }
+
+    // --- iteration ----------------------------------------------------------------------------
+
+    // The live entries of a block are the clear bits of its erased words. w_ holds the live bits
+    // of word j_ not visited yet; each step takes its lowest bit, so a random pattern of erased
+    // entries costs no mispredicted branch per entry.
+
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E>::iterator::iterator( const hash_map *m ) : m_( m ) {
+      if( m->appended != 0 ) {
+        enter( 0 );
+        advance();
+      }
+    }
+
+    template <class K, class V, std::size_t E>
+    void hash_map<K, V, E>::iterator::enter( std::size_t k ) {
+      block            *b    = static_cast<block *>( m_->dir_[k] );
+      const std::size_t left = m_->appended - k * E;
+      k_                     = k;
+      e_                     = b->e;
+      erased_                = b->erased;
+      n_                     = left < E ? left : E;
+      j_                     = 0;
+      load_word();
+    }
+
+    template <class K, class V, std::size_t E> void hash_map<K, V, E>::iterator::load_word() {
+      std::uint64_t     w    = ~erased_[j_];
+      const std::size_t rest = n_ - j_ * 64;
+      if( rest < 64 ) {
+        w &= ( std::uint64_t( 1 ) << rest ) - 1;
+      }
+      w_ = w;
+    }
+
+    // On to the next live entry, or to the end (e_ null).
+    template <class K, class V, std::size_t E> void hash_map<K, V, E>::iterator::advance() {
+      while( w_ == 0 ) {
+        ++j_;
+        if( j_ * 64 < n_ ) {
+          load_word();
+        } else if( ( k_ + 1 ) * E < m_->appended ) {
+          enter( k_ + 1 );
+        } else {
+          e_ = nullptr;
+          i_ = 0;
+          return;
+        }
+      }
+      i_ = j_ * 64 + helpers::lowest_bit( w_ );
+      w_ &= w_ - 1;
+    }
+
+    // --- private --------------------------------------------------------------------------------
+
+    template <class K, class V, std::size_t E>
+    typename hash_map<K, V, E>::probe hash_map<K, V, E>::find_slot( const K &k ) const {
+      const std::uint32_t tag = helpers::live_tag( key_hash<K>::of( k ) );
+      std::size_t         i   = helpers::home_slot( tag, table_.mask );
+      for( ;; ) {
+        const std::uint64_t s = table_.slots[i];
+        if( s == 0 ) {
+          return probe{ i, 0, false };
+        }
+        if( std::uint32_t( s ) == tag ) {
+          const std::size_t index = std::size_t( s >> 32 );
+          if( at( index ).key == k ) {
+            return probe{ i, index, true };
+          }
+        }
+        i = ( i + 1 ) & table_.mask;
+      }
+    }
+
+    // The value slot of `k`: its own if it is there, else a new entry with the key set and the
+    // value not yet constructed.
+    template <class K, class V, std::size_t E>
+    typename hash_map<K, V, E>::insert_res hash_map<K, V, E>::slot_for( const K &k ) {
+      check();
+      if( table_.slots == nullptr ) {
+        resets_ = arena_.reset_count();
+      }
+      if( !helpers::slots_have_room( table_ ) ) {
+        table_ = helpers::rebuild_slots( arena_, table_, count, &bytes );
+      }
+      const probe p = find_slot( k );
+      if( p.found ) {
+        return insert_res{ &at( p.index ).value, false };
+      }
+      const std::size_t index = appended;
+      if( index % E == 0 ) {
+        add_block();
+      }
+      entry &e = at( index );
+      new( &e.key ) K( k );
+      table_.slots[p.slot] =
+        ( std::uint64_t( index ) << 32 ) | helpers::live_tag( key_hash<K>::of( k ) );
+      ++table_.used;
+      ++appended;
+      ++count;
+      return insert_res{ &e.value, true };
+    }
+
+    template <class K, class V, std::size_t E> void hash_map<K, V, E>::add_block() {
+      if( appended >= 0xffffffffu ) {
+        helpers::map_too_many_entries();
+      }
+      const std::size_t        n = appended / E;
+      const helpers::directory d = helpers::grow_directory( arena_, dir_, n, dir_cap_, "hash_map" );
+      if( d.blocks != dir_ ) {
+        bytes += d.cap * sizeof( void * );
+      }
+      dir_     = d.blocks;
+      dir_cap_ = d.cap;
+      dir_[n] =
+        arena_.push_bytes_zeroed( sizeof( block ), alignof( block ) > 64 ? alignof( block ) : 64 );
+      bytes += sizeof( block );
+    }
+
+    template <class K, class V, std::size_t E> void hash_map<K, V, E>::take( hash_map &o ) {
+      count      = o.count;
+      appended   = o.appended;
+      bytes      = o.bytes;
+      arena_     = o.arena_;
+      table_     = o.table_;
+      dir_       = o.dir_;
+      dir_cap_   = o.dir_cap_;
+      resets_    = o.resets_;
+      o.count    = 0;
+      o.appended = 0;
+      o.bytes    = 0;
+      o.table_   = helpers::slot_table{ nullptr, 0, 0 };
+      o.dir_     = nullptr;
+      o.dir_cap_ = 0;
+    }
+
     template <class K, class V, std::size_t E>
     hash_map<K, V, E> copy_live( mem::arena_ref a, const hash_map<K, V, E> &m ) {
       hash_map<K, V, E> r( a, m.count );
