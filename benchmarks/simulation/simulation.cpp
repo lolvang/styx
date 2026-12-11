@@ -53,8 +53,6 @@
 #include <cstring>
 #include <limits>
 #include <random>
-#include <string>
-#include <vector>
 
 using namespace styx;
 typedef std::chrono::steady_clock Clock;
@@ -269,8 +267,10 @@ template <class T> static void local_to_world_size( BenchBlock &block, Runner &r
   s.pos  = pos;
   s.mat  = mat;
 
-  // The reference: the rotation of each point in double, without styx's SIMD code.
-  std::vector<double> ref( 3 * std::size_t( LTW_POINTS ) );
+  // The reference: the rotation of each point in double, without styx's SIMD code, in an arena
+  // of its own so the timed data in the block stays where it was.
+  mem::growing_arena check( 1 << 20, 1 << 20, std::size_t( 1 ) << 30 );
+  double            *ref = check.push_array<double>( 3 * std::size_t( LTW_POINTS ) );
   for( int o = 0; o < s.objects; ++o ) {
     double i = rot[o].i, j = rot[o].j, k = rot[o].k, w = rot[o].r;
     for( int n = 0; n < per; ++n ) {
@@ -378,11 +378,23 @@ static const char *missing_instructions() {
   return 0;
 }
 
+// s without the spaces and tabs around it.
+static col::str_slice trim_blanks( col::str_slice s ) {
+  while( s.size != 0 && ( s[0] == ' ' || s[0] == '\t' ) ) {
+    s = col::drop( s, 1 );
+  }
+  while( s.size != 0 && ( s[s.size - 1] == ' ' || s[s.size - 1] == '\t' ) ) {
+    s = col::drop_last( s, 1 );
+  }
+  return s;
+}
+
 int main( int argc, char **argv ) {
-  std::vector<const Simulation *> chosen;
-  int                             runs = RUNS;
+  mem::growing_arena                   arena( 1 << 12, 1 << 12, 1 << 20 );
+  col::fixed_array<const Simulation *> chosen( arena, NSIM ); // each at most once
+  int                                  runs = RUNS;
   for( int a = 1; a < argc; ++a ) {
-    std::string arg = argv[a];
+    const col::str_slice arg = argv[a];
     if( arg == "--runs" && a + 1 < argc ) {
       runs = std::atoi( argv[++a] );
       if( runs < 1 ) {
@@ -391,42 +403,36 @@ int main( int argc, char **argv ) {
       }
       continue;
     }
-    std::size_t at = 0;
-    while( at <= arg.size() ) {
-      std::size_t comma = arg.find( ',', at );
-      std::size_t end   = comma == std::string::npos ? arg.size() : comma;
-      std::string name  = arg.substr( at, end - at );
-      // "a, b" as well as "a,b": spaces and tabs around a name don't count
-      std::size_t first = name.find_first_not_of( " \t" );
-      name              = first == std::string::npos ?
-                            std::string() :
-                            name.substr( first, name.find_last_not_of( " \t" ) - first + 1 );
-      at                = end + 1;
-      if( name.empty() ) {
-        continue;
-      }
-      const Simulation *found = 0;
-      for( int k = 0; k < NSIM; ++k ) {
-        if( name == SIMULATIONS[k].name ) {
-          found = &SIMULATIONS[k];
+    // Comma-separated names; "a, b" as well as "a,b": spaces and tabs around a name don't count.
+    for( col::cut_res c = col::cut( arg, ',' );; c = col::cut( c.after, ',' ) ) {
+      const col::str_slice name = trim_blanks( c.before );
+      if( name.size != 0 ) {
+        const Simulation *found = 0;
+        for( int k = 0; k < NSIM; ++k ) {
+          if( name == SIMULATIONS[k].name ) {
+            found = &SIMULATIONS[k];
+          }
+        }
+        if( !found ) {
+          std::fprintf( stderr, "unknown simulation: %.*s\n", int( name.size ), name.data );
+          list_simulations( stderr );
+          return 2;
+        }
+        // a name given twice runs once
+        bool again = false;
+        for( const Simulation *k : chosen ) {
+          again = again || k == found;
+        }
+        if( !again ) {
+          chosen.push( found );
         }
       }
-      if( !found ) {
-        std::fprintf( stderr, "unknown simulation: %s\n", name.c_str() );
-        list_simulations( stderr );
-        return 2;
-      }
-      // a name given twice runs once
-      bool again = false;
-      for( const Simulation *c : chosen ) {
-        again = again || c == found;
-      }
-      if( !again ) {
-        chosen.push_back( found );
+      if( !c.found ) {
+        break;
       }
     }
   }
-  if( chosen.empty() ) {
+  if( chosen.count == 0 ) {
     std::fprintf( stderr, "usage: simulation <name>[,<name>...] [--runs <n>]\n" );
     list_simulations( stderr );
     return 2;
