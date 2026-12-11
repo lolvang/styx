@@ -21,6 +21,7 @@ The builder's growth variants:
 - `own_arena`: a `growing_arena` of its own, so it always grows in place (doubling) and never checks whether it is on top.
 - `cat_once`: the sized-once `cat` above.
 - `top_double mem::copy`: `top_double` appending with styx's `mem::copy`; every other arena variant copies with `std::memcpy`.
+- `col::string_builder`: the library's builder, appending the separator as the literal `", "`; `col::string_builder slice` appends it as a `str_slice` instead, whose length the copy sees only at run time.
 - `+zero`: the same variant finished with a closing zero.
 
 How the builder knows it is on top: it keeps no arena of its own. After each of its pushes it records the arena's `pos()`. If `pos()` still has that value at the next grow, nothing was pushed since, and a push of the extra bytes with alignment 1 returns the bytes right after its buffer; the program checks that it does and aborts otherwise. The finished strings keep their builder's unused capacity: the arena has no public call to give the tail of the last allocation back.
@@ -183,6 +184,23 @@ The assembly confirmed it: with `std::memcpy` clang's join stores the separator 
 | source lines | 22.87 → 19.68 | 1.16 → 0.99 |
 
 MSVC has no such builtin, so there the call stays: against `std::memcpy` it is 12% slower at 10 names, 30% at 300, 3% for source lines, and 3.9x faster at 100000 names (2.03 against 7.90 ns).
+
+### The library's builder on MSVC
+
+For MSVC the length has to be in the type instead: `string_builder` gained an append for char arrays, which a literal is. It is forced inline, so a literal's `strlen` folds when compiling and only `mem::copy` of the array's length minus one remains, one 2-byte store for `", "`. An array whose text ends earlier is copied up to its zero, as before.
+
+That alone was not enough. MSVC did not inline the builder's `room`, the capacity check, so every append made a call before copying anything. `room` is now forced inline, with the growth left to the compiler; forcing the growth out of line instead cost clang 0.2-0.6 ns per name.
+
+ns per name, lower is better; each cell is the two runs of one build (2026-12-11). At styx a15f103 a literal still went through `str_slice`, so its separator was a run-time copy too; "now" is with both changes. The `std::memcpy` prototype is `top_double` in the same runs:
+
+| join | compiler | memcpy prototype | a15f103 | literal now | slice now |
+|---|---|---:|---:|---:|---:|
+| 10 names | clang | 2.39-2.41 | 1.89-1.90 | 1.88-1.89 | 1.88-1.89 |
+| 300 names | clang | 1.83-1.84 | 1.50 | 1.48-1.49 | 1.48-1.49 |
+| 10 names | MSVC | 2.34 | 3.84-3.86 | 2.10-2.13 | 2.66-2.69 |
+| 300 names | MSVC | 1.64-1.66 | 3.28-3.29 | 1.65-1.67 | 2.29-2.34 |
+
+clang is unchanged: `__builtin_constant_p` already made the separator one store after inlining, and its builder beats the prototype by 19-21%. On MSVC the literal join went from 1.6-2.0x the prototype to 0.90-1.01x. A separator held in a `str_slice` is still 14-41% slower there, since that copy is a call.
 
 ---
 

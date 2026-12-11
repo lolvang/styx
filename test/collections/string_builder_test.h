@@ -14,6 +14,55 @@ namespace styx {
     using arena_test::fail_message;
     using str_test::text;
 
+    // N letters and a zero, as a literal of N letters is.
+    template <std::size_t N> struct letters {
+      char z[N + 1];
+      constexpr letters() : z{} {
+        for( std::size_t i = 0; i < N; ++i ) {
+          z[i] = char( 'a' + ( i * 7 + N ) % 26 );
+        }
+      }
+    };
+
+    // append of a char array of N letters, after a prefix of each length up to 70 bytes.
+    template <std::size_t N> bool appends_array() {
+      static constexpr letters<N> l{};
+      const std::string           want( l.z, N );
+      for( std::size_t k = 0; k < 70; ++k ) {
+        mem::growing_arena a( 4096, 4096, 1 << 20 );
+        string_builder     b( a );
+        const std::string  prefix( k, '-' );
+        b.append( str_slice( prefix.data(), k ) );
+        b.append( l.z );
+        b.append( '|' );
+        if( text( b.finish() ) != prefix + want + "|" ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    template <std::size_t... Ns> int array_failures( std::index_sequence<Ns...> ) {
+      return ( ( appends_array<Ns>() ? 0 : 1 ) + ... + 0 );
+    }
+
+    TEST_CASE( "col_string_builder_append_array" ) {
+      using sizes = std::index_sequence<
+        0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 200, 255, 256, 300>;
+      CHECK( array_failures( sizes() ) == 0 );
+
+      // An array whose text ends before its last byte appends only up to its zero.
+      mem::growing_arena a( 4096, 4096, 1 << 20 );
+      string_builder     b( a );
+      char               buf[16]  = "abc";
+      const char         fixed[8] = { 'x', 'y', 0, 'z', 0, 0, 0, 0 };
+      b.append( buf );
+      b.append( fixed );
+      b.append( "" );
+      b.append( ", " );
+      CHECK( b.finish() == "abcxy, " );
+    }
+
     TEST_CASE( "col_string_builder_append" ) {
       mem::growing_arena a( 4096, 4096, 1 << 20 );
       string_builder     b( a );

@@ -16,6 +16,8 @@
 // push of the extra bytes with alignment 1 returns the bytes right after the buffer (checked).
 // Finishing: str without a closing zero, or "+zero" with one (c_str-ready). Every arena variant
 // copies with std::memcpy; "top_double mem::copy" is top_double appending with styx's mem::copy.
+// "col::string_builder" is the library's builder (literal ", " separator, an inline copy), and
+// "col::string_builder slice" the same with the separator as a str_slice (a run-time copy).
 //
 // Against: std::string (+= / append, reserve then +=, operator+ chains, std::to_string),
 // std::ostringstream, snprintf, std::to_chars.
@@ -547,6 +549,28 @@ template <grow_kind G, bool StyxCopy = false> NOINL void join_builder( join_ctx 
   g_sink        = std::uint64_t( out.len );
 }
 
+// Literal: the separator goes through string_builder's char-array append; otherwise as a
+// str_slice, whose length the copy only sees at run time (except with clang and gcc's
+// __builtin_constant_p after inlining).
+template <bool Literal> NOINL void join_col( join_ctx &c ) {
+  c.a.reset();
+  col::string_builder  b( c.a.main );
+  const col::str_slice sep( ", ", 2 );
+  for( std::size_t i = 0; i < c.n; ++i ) {
+    if( i != 0 ) {
+      if constexpr( Literal ) {
+        b.append( ", " );
+      } else {
+        b.append( sep );
+      }
+    }
+    b.append( col::str_slice( c.names.s[i].data, c.names.s[i].len ) );
+  }
+  const col::str_slice out = b.contents();
+  c.r                      = result{ slice{ out.data, out.size }, out.size, c.a.used(), 0 };
+  g_sink                   = std::uint64_t( out.size );
+}
+
 NOINL void join_cat( join_ctx &c ) {
   c.a.reset();
   const str out = cat_join( c.a.main, c.names.s.data(), c.n, k_sep );
@@ -638,6 +662,8 @@ void run_join( arenas &a, const name_list &names, std::size_t n ) {
   const method<join_ctx> one[] = {
     { "top_double", join_builder<top_double>, true },
     { "top_double mem::copy", join_builder<top_double, true>, true },
+    { "col::string_builder", join_col<true>, true },
+    { "col::string_builder slice", join_col<false>, true },
     { "top_exact", join_builder<top_exact>, true },
     { "copy_double", join_builder<copy_double>, true },
     { "own_arena", join_builder<own_arena>, true },

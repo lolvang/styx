@@ -30,8 +30,11 @@ namespace styx {
       string_builder( string_builder &&other ) noexcept;
       string_builder &operator=( string_builder &&other ) noexcept; // drops what this held
 
-      void append( str_slice s ); // also a str or a literal
-      void append( char c );
+      void append( str_slice s ); // also a str
+      // A literal, or another char array holding a zero-terminated string. A literal's length
+      // is known when compiling, so its copy is inline moves rather than a call.
+      template <std::size_t N> void append( const char ( &z )[N] );
+      void                          append( char c );
       void append_code_point( char32_t c ); // as UTF-8; U+FFFD for one that isn't a character
       void append_int( int64 v );
       void append_uint( uint64 v );
@@ -44,6 +47,7 @@ namespace styx {
 
       private:
       char *room( std::size_t n ); // where n more bytes go, with one more for the zero after
+      void  grow( std::size_t n ); // room's growth
 
       mem::arena_ref arena_;
       char          *data_; // null until the first append after construction or finish()

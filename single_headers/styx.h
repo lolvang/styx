@@ -19907,8 +19907,11 @@ namespace styx {
       string_builder( string_builder &&other ) noexcept;
       string_builder &operator=( string_builder &&other ) noexcept; // drops what this held
 
-      void append( str_slice s ); // also a str or a literal
-      void append( char c );
+      void append( str_slice s ); // also a str
+      // A literal, or another char array holding a zero-terminated string. A literal's length
+      // is known when compiling, so its copy is inline moves rather than a call.
+      template <std::size_t N> void append( const char ( &z )[N] );
+      void                          append( char c );
       void append_code_point( char32_t c ); // as UTF-8; U+FFFD for one that isn't a character
       void append_int( int64 v );
       void append_uint( uint64 v );
@@ -19921,6 +19924,7 @@ namespace styx {
 
       private:
       char *room( std::size_t n ); // where n more bytes go, with one more for the zero after
+      void  grow( std::size_t n ); // room's growth
 
       mem::arena_ref arena_;
       char          *data_; // null until the first append after construction or finish()
@@ -19932,6 +19936,7 @@ namespace styx {
 } // namespace styx
 
 #include <charconv>
+#include <cstring>
 #include <system_error>
 
 namespace styx {
@@ -19960,18 +19965,23 @@ namespace styx {
       return *this;
     }
 
-    inline char *string_builder::room( std::size_t n ) {
+    // Forced inline: MSVC called room for every append, which made a join of names 1.4-1.6x as
+    // slow as with an inline check and std::memcpy; now it is 0.9-1.0x. grow is left to the
+    // compiler: forced out of line it cost clang 0.2-0.6 ns per name (explorations/arena_string).
+    STYX_FORCE_INLINE char *string_builder::room( std::size_t n ) {
       helpers::check_resets( arena_, data_, resets_, "string_builder" );
       if( n >= cap_ - size_ ) {
-        if( data_ == nullptr ) {
-          resets_ = arena_.reset_count();
-        }
-        const helpers::text_block b =
-          helpers::grow_text( arena_, data_, size_, cap_, size_ + n + 1 );
-        data_ = b.data;
-        cap_  = b.cap;
+        grow( n );
       }
       return data_ + size_;
+    }
+    inline void string_builder::grow( std::size_t n ) {
+      if( data_ == nullptr ) {
+        resets_ = arena_.reset_count();
+      }
+      const helpers::text_block b = helpers::grow_text( arena_, data_, size_, cap_, size_ + n + 1 );
+      data_                       = b.data;
+      cap_                        = b.cap;
     }
 
     inline void string_builder::append( str_slice s ) {
@@ -19981,6 +19991,25 @@ namespace styx {
       char *p = room( s.size );
       mem::copy( p, s.data, s.size );
       size_ += s.size;
+    }
+    // Forced inline, a literal's strlen is folded when compiling, so only the copy of N - 1
+    // bytes remains: with ", " a join of names was 12-30% slower than with std::memcpy on
+    // MSVC, which has no way to see that a run-time mem::copy's length is a constant
+    // (explorations/arena_string). Another array is copied up to its zero, as a str_slice of it
+    // would be; long ones take the run-time copy.
+    template <std::size_t N> STYX_FORCE_INLINE void string_builder::append( const char ( &z )[N] ) {
+      const std::size_t n = std::strlen( z );
+      if constexpr( N - 1 < mem::copy_large_min ) {
+        if( n == N - 1 ) {
+          if constexpr( N > 1 ) {
+            char *p = room( N - 1 );
+            mem::copy<N - 1>( p, z );
+            size_ += N - 1;
+          }
+          return;
+        }
+      }
+      append( str_slice( z, n ) );
     }
     inline void string_builder::append( char c ) {
       *room( 1 ) = c;
