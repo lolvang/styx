@@ -673,6 +673,7 @@ on MSVC, so warnings fail them.
 | `arena-stats-cost` | the cost of memory statistics counters on an arena's push fast path, timed in `explorations/arena_stats` | the target CPU |
 | `arena-fill-speed` | ways to fill a styx arena with data (copy from an array, or compute each element) against memcpy and std::vector, timed in `explorations/arena_fill` | the target CPU |
 | `mem-copy-speed` | run-time size copies (styx pieces, rep movsb, memcpy, non-temporal stores) from 16 bytes to 64 MiB, timed in `explorations/mem_copy` | v4, v3, v2, for the target CPU |
+| `mem-equal-speed` | run-time size equality compares (memcmp, `str_slice's` words, overlapping blocks per factor of 4) from 0 bytes to 64 KiB, timed in `explorations/mem_equal` | v4, v3, v2, for the target CPU |
 | `arena-array-speed` | ways to grow an array on an arena (in place, by copying, a dedicated arena) against std::vector, with the bytes each wastes, timed in `explorations/arena_array` | the target CPU |
 | `block-reads-speed` | reading an array kept in fixed blocks behind a directory (in order and at random indexes) against one contiguous array, timed in `explorations/block_reads` | the target CPU |
 | `arena-map-speed` | open-addressing hash maps on an arena, with and without erase by marking, against `std::unordered_map` and std::map, timed in `explorations/arena_map` | the target CPU |
@@ -762,9 +763,9 @@ src/
                       between the matrix precisions)
     sincos.inl        sin_cos, shared by every level
   geometric/          geometric functions, namespace styx::geometric
-  memory/             the arenas, memory_tracker and copy, namespace styx::mem (arena.h,
-                      typed_arena.h, memory_tracker.h, copy.h; memory.h includes them all;
-                      vecmath.h includes copy.h too, for the types' own copies)
+  memory/             the arenas, memory_tracker, copy and equal, namespace styx::mem (arena.h,
+                      typed_arena.h, memory_tracker.h, copy.h, equal.h; memory.h includes them
+                      all; vecmath.h includes copy.h too, for the types' own copies)
     helpers/          the arenas' shared internals, namespace styx::mem::helpers
   collections/        views, arrays, the hash map, text and the string builder on the arenas,
                       namespace styx::col (slice.h, array.h, map.h, str.h, string_builder.h;

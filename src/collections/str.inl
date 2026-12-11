@@ -93,7 +93,7 @@ namespace styx {
           return s.size;
         }
         i = std::size_t( static_cast<const char *>( p ) - s.data );
-        if( std::memcmp( s.data + i, what.data, what.size ) == 0 ) {
+        if( mem::equal( s.data + i, what.data, what.size ) ) {
           return i;
         }
         ++i;
@@ -112,13 +112,11 @@ namespace styx {
       return what.size == 0 || find( s, what ) != s.size;
     }
     inline bool starts_with( str_slice s, str_slice prefix ) {
-      return prefix.size <= s.size &&
-             ( prefix.size == 0 || std::memcmp( s.data, prefix.data, prefix.size ) == 0 );
+      return prefix.size <= s.size && mem::equal( s.data, prefix.data, prefix.size );
     }
     inline bool ends_with( str_slice s, str_slice suffix ) {
       return suffix.size <= s.size &&
-             ( suffix.size == 0 ||
-               std::memcmp( s.data + s.size - suffix.size, suffix.data, suffix.size ) == 0 );
+             mem::equal( s.data + s.size - suffix.size, suffix.data, suffix.size );
     }
 
     inline cut_res cut( str_slice s, char sep ) {
@@ -147,14 +145,15 @@ namespace styx {
       return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
     }
     // Texts up to 32 bytes, as map keys mostly are, are compared here a word at a time: a call to
-    // memcmp cost the hash map about 3 ns per hit with clang and MSVC.
+    // memcmp cost the hash map about 3 ns per hit with clang and MSVC. Longer ones go to
+    // mem::equal.
     STYX_FORCE_INLINE bool operator==( str_slice a, str_slice b ) {
       const std::size_t n = a.size;
       if( n != b.size ) {
         return false;
       }
       if( n > 32 ) {
-        return std::memcmp( a.data, b.data, n ) == 0;
+        return mem::equal( a.data, b.data, n );
       }
       return helpers::same_short( a.data, b.data, n );
     }

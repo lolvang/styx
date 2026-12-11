@@ -7,4 +7,5 @@
 
 #include "arena.h"
 #include "copy.h"
+#include "equal.h"
 #include "typed_arena.h"

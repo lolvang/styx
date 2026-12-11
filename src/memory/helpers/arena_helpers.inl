@@ -551,5 +551,3 @@ namespace styx {
     } // namespace helpers
   } // namespace mem
 } // namespace styx
-
-#undef STYX_NOINLINE
