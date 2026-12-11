@@ -4,25 +4,12 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "../../helpers/compiler.inl"
+
 // The arenas' shared code (namespace styx::mem::helpers, not part of the API): the push, grow,
 // reset and release logic over an arena_state, and the OS setup of each kind. The arena classes
 // in arena.h are thin one-line calls into these. Code outside styx::mem calls them at its own
 // risk: they may change without notice.
-
-#if defined( _MSC_VER )
-#define STYX_MEM_NOINLINE __declspec( noinline )
-#else
-#define STYX_MEM_NOINLINE __attribute__( ( noinline ) )
-#endif
-// STYX_MEM_LIKELY( c ): c, marked as the usual case so the compiler lays the push out as
-// straight-line code (clang otherwise jumps around the slow path on every push). MSVC has no
-// such hint before C++20 and lays it out well anyway. Not undefined at the end of this file:
-// typed_arena_helpers.inl uses it too.
-#if defined( __GNUC__ ) || defined( __clang__ )
-#define STYX_MEM_LIKELY( c ) __builtin_expect( !!( c ), 1 )
-#else
-#define STYX_MEM_LIKELY( c ) ( c )
-#endif
 
 // STYX_MEM_POISON (opt-in, any build): keep the memory at and above an arena's position from
 // being used by mistake. Built with AddressSanitizer, the arenas poison [pos, end): pushes
@@ -239,7 +226,7 @@ namespace styx {
       // pos is enough; only a larger alignment needs the data's address. Keeping the address
       // out of the usual case takes two operations off the chain from one push's pos to the
       // next (explorations/arena_push).
-      STYX_MEM_NOINLINE inline std::size_t aligned_pos_by_address(
+      STYX_NOINLINE inline std::size_t aligned_pos_by_address(
         const arena_state &s, std::size_t align
       ) {
         const std::uintptr_t base    = reinterpret_cast<std::uintptr_t>( s.data );
@@ -248,7 +235,7 @@ namespace styx {
         return std::size_t( aligned - base );
       }
       inline std::size_t aligned_pos( const arena_state &s, std::size_t align ) {
-        if( !STYX_MEM_LIKELY( align <= s.data_align ) ) {
+        if( !STYX_LIKELY( align <= s.data_align ) ) {
           return aligned_pos_by_address( s, align ); // rare: kept out of the push's code
         }
         const std::size_t mask = align - 1;
@@ -301,9 +288,7 @@ namespace styx {
       // The slow path: the push doesn't fit in what is usable now. An arena with end < cap
       // grows; the fixed kinds (end == cap) are full. nullptr when the push doesn't fit below
       // cap or the OS refuses the commit.
-      STYX_MEM_NOINLINE inline void *push_slow(
-        arena_state &s, std::size_t size, std::size_t align
-      ) {
+      STYX_NOINLINE inline void *push_slow( arena_state &s, std::size_t size, std::size_t align ) {
         std::size_t start;
         if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
           return nullptr;
@@ -313,7 +298,7 @@ namespace styx {
         return s.data + start;
       }
 
-      [[noreturn]] STYX_MEM_NOINLINE inline void push_fail(
+      [[noreturn]] STYX_NOINLINE inline void push_fail(
         const arena_state &s, std::size_t size, std::size_t align, const char *kind
       ) {
         char        msg[256];
@@ -338,7 +323,7 @@ namespace styx {
       // `size` bytes aligned to `align` (a power of two), or nullptr when the arena is full.
       inline void *try_push( arena_state &s, std::size_t size, std::size_t align ) {
         std::size_t start;
-        if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
+        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
@@ -349,7 +334,7 @@ namespace styx {
       // As try_push, but never null: a full arena is reported through STYX_MEM_FAIL, then abort.
       inline void *push( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
         std::size_t start;
-        if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
+        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
@@ -567,4 +552,4 @@ namespace styx {
   } // namespace mem
 } // namespace styx
 
-#undef STYX_MEM_NOINLINE
+#undef STYX_NOINLINE

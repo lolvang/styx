@@ -2,6 +2,9 @@
 #include <cmath>
 #include <cstdint>
 #include <immintrin.h>
+
+#include "../helpers/compiler.inl"
+
 #if defined( VECMATH_ALIGN_CHECK )
 #ifndef VECMATH_ALIGN_FAIL
 #define VECMATH_ALIGN_FAIL( msg ) ::styx::helpers::align_fail( msg )
@@ -18,18 +21,6 @@
 #pragma float_control( push )
 #pragma clang fp contract( off )
 #define VECMATH_CONTRACT_OFF
-#endif
-
-// Inlined even where the compiler's own heuristics would call it: for the few helpers whose
-// callers sit on a dependency chain. MSVC leaves the scalar sincos_poly as a call, and its two
-// results then go back through memory (back-to-back sin_cos with FMA 16.6 against 15.2 ns
-// inlined). Any other compiler stops here, so the build says what to add.
-#if defined( __clang__ ) || defined( __GNUC__ )
-#define VECMATH_FORCE_INLINE inline __attribute__( ( always_inline ) )
-#elif defined( _MSC_VER )
-#define VECMATH_FORCE_INLINE __forceinline
-#else
-#error "vecmath: no forced inlining for this compiler; add it to VECMATH_FORCE_INLINE in vecmath.h"
 #endif
 
 // Unrolls the next loop completely: the level code's loops over a matrix's rows run a fixed 2 to 4

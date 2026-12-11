@@ -3,6 +3,43 @@
 #include <cmath>
 #include <cstdint>
 #include <immintrin.h>
+
+// Compiler hints every styx module may use, so no module includes another for them. Each one
+// names its compilers; any other compiler stops here, so the build says what to add.
+
+// STYX_FORCE_INLINE: inlined even where the compiler's own heuristics would call it, for the few
+// functions on a hot path that MSVC leaves as calls. vecmath: the scalar sincos_poly, whose two
+// results otherwise go back through memory (back-to-back sin_cos with FMA 16.6 against 15.2 ns
+// inlined).
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define STYX_FORCE_INLINE inline __attribute__( ( always_inline ) )
+#elif defined( _MSC_VER )
+#define STYX_FORCE_INLINE __forceinline
+#else
+#error "styx: no forced inlining for this compiler; add it to STYX_FORCE_INLINE"
+#endif
+
+// STYX_NOINLINE: kept out of line, for rare paths that would otherwise crowd the fast path they
+// branch from (the arenas' slow push, and their alignment by address).
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define STYX_NOINLINE __attribute__( ( noinline ) )
+#elif defined( _MSC_VER )
+#define STYX_NOINLINE __declspec( noinline )
+#else
+#error "styx: no noinline for this compiler; add it to STYX_NOINLINE"
+#endif
+
+// STYX_LIKELY( c ): c, marked as the usual case so the compiler lays the code out as straight
+// lines (clang otherwise jumps around the arenas' slow path on every push). MSVC has no such hint
+// before C++20 and lays it out well anyway.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define STYX_LIKELY( c ) __builtin_expect( !!( c ), 1 )
+#elif defined( _MSC_VER )
+#define STYX_LIKELY( c ) ( c )
+#else
+#error "styx: no branch hint for this compiler; add it to STYX_LIKELY"
+#endif
+
 #if defined( VECMATH_ALIGN_CHECK )
 #ifndef VECMATH_ALIGN_FAIL
 #define VECMATH_ALIGN_FAIL( msg ) ::styx::helpers::align_fail( msg )
@@ -55,18 +92,6 @@ namespace styx {
 #pragma float_control( push )
 #pragma clang fp contract( off )
 #define VECMATH_CONTRACT_OFF
-#endif
-
-// Inlined even where the compiler's own heuristics would call it: for the few helpers whose
-// callers sit on a dependency chain. MSVC leaves the scalar sincos_poly as a call, and its two
-// results then go back through memory (back-to-back sin_cos with FMA 16.6 against 15.2 ns
-// inlined). Any other compiler stops here, so the build says what to add.
-#if defined( __clang__ ) || defined( __GNUC__ )
-#define VECMATH_FORCE_INLINE inline __attribute__( ( always_inline ) )
-#elif defined( _MSC_VER )
-#define VECMATH_FORCE_INLINE __forceinline
-#else
-#error "vecmath: no forced inlining for this compiler; add it to VECMATH_FORCE_INLINE in vecmath.h"
 #endif
 
 // Unrolls the next loop completely: the level code's loops over a matrix's rows run a fixed 2 to 4
@@ -1192,7 +1217,7 @@ namespace styx {
       // and MSVC). A branch follows the angle's octant, so it mispredicts on varied angles (as
       // branches, clang's v3 scalar build took 3.5 ns per sin_cos on 16 repeating angles but 7.4
       // on random ones, against 4.2 for the SSE2 code on both).
-      VECMATH_FORCE_INLINE sincos_res64 sincos_poly( fp64 angle ) {
+      STYX_FORCE_INLINE sincos_res64 sincos_poly( fp64 angle ) {
         f64_bits a;
         a.d               = angle;
         uint64_t sign_sin = a.u & 0x8000000000000000ull;
@@ -16309,21 +16334,6 @@ namespace styx {
 // in arena.h are thin one-line calls into these. Code outside styx::mem calls them at its own
 // risk: they may change without notice.
 
-#if defined( _MSC_VER )
-#define STYX_MEM_NOINLINE __declspec( noinline )
-#else
-#define STYX_MEM_NOINLINE __attribute__( ( noinline ) )
-#endif
-// STYX_MEM_LIKELY( c ): c, marked as the usual case so the compiler lays the push out as
-// straight-line code (clang otherwise jumps around the slow path on every push). MSVC has no
-// such hint before C++20 and lays it out well anyway. Not undefined at the end of this file:
-// typed_arena_helpers.inl uses it too.
-#if defined( __GNUC__ ) || defined( __clang__ )
-#define STYX_MEM_LIKELY( c ) __builtin_expect( !!( c ), 1 )
-#else
-#define STYX_MEM_LIKELY( c ) ( c )
-#endif
-
 // STYX_MEM_POISON (opt-in, any build): keep the memory at and above an arena's position from
 // being used by mistake. Built with AddressSanitizer, the arenas poison [pos, end): pushes
 // unpoison what they hand out, a reset or rewind poisons what it frees, a grow poisons the new
@@ -16539,7 +16549,7 @@ namespace styx {
       // pos is enough; only a larger alignment needs the data's address. Keeping the address
       // out of the usual case takes two operations off the chain from one push's pos to the
       // next (explorations/arena_push).
-      STYX_MEM_NOINLINE inline std::size_t aligned_pos_by_address(
+      STYX_NOINLINE inline std::size_t aligned_pos_by_address(
         const arena_state &s, std::size_t align
       ) {
         const std::uintptr_t base    = reinterpret_cast<std::uintptr_t>( s.data );
@@ -16548,7 +16558,7 @@ namespace styx {
         return std::size_t( aligned - base );
       }
       inline std::size_t aligned_pos( const arena_state &s, std::size_t align ) {
-        if( !STYX_MEM_LIKELY( align <= s.data_align ) ) {
+        if( !STYX_LIKELY( align <= s.data_align ) ) {
           return aligned_pos_by_address( s, align ); // rare: kept out of the push's code
         }
         const std::size_t mask = align - 1;
@@ -16601,9 +16611,7 @@ namespace styx {
       // The slow path: the push doesn't fit in what is usable now. An arena with end < cap
       // grows; the fixed kinds (end == cap) are full. nullptr when the push doesn't fit below
       // cap or the OS refuses the commit.
-      STYX_MEM_NOINLINE inline void *push_slow(
-        arena_state &s, std::size_t size, std::size_t align
-      ) {
+      STYX_NOINLINE inline void *push_slow( arena_state &s, std::size_t size, std::size_t align ) {
         std::size_t start;
         if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
           return nullptr;
@@ -16613,7 +16621,7 @@ namespace styx {
         return s.data + start;
       }
 
-      [[noreturn]] STYX_MEM_NOINLINE inline void push_fail(
+      [[noreturn]] STYX_NOINLINE inline void push_fail(
         const arena_state &s, std::size_t size, std::size_t align, const char *kind
       ) {
         char        msg[256];
@@ -16638,7 +16646,7 @@ namespace styx {
       // `size` bytes aligned to `align` (a power of two), or nullptr when the arena is full.
       inline void *try_push( arena_state &s, std::size_t size, std::size_t align ) {
         std::size_t start;
-        if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
+        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
@@ -16649,7 +16657,7 @@ namespace styx {
       // As try_push, but never null: a full arena is reported through STYX_MEM_FAIL, then abort.
       inline void *push( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
         std::size_t start;
-        if( STYX_MEM_LIKELY( fits( s, size, align, start ) ) ) {
+        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
@@ -16867,7 +16875,7 @@ namespace styx {
   } // namespace mem
 } // namespace styx
 
-#undef STYX_MEM_NOINLINE
+#undef STYX_NOINLINE
 
 #include <cstddef>
 #include <cstdint>
@@ -17001,7 +17009,7 @@ namespace styx {
       // alignment step. Only the fit is checked (pos <= end always). What doesn't fit takes the
       // untyped slow path, whose alignment step then changes nothing.
       inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
-        if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
+        if( STYX_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
           store_relaxed( s.pos, s.pos + size );
           unpoison( p, size );
@@ -17012,7 +17020,7 @@ namespace styx {
       inline void *push_packed(
         arena_state &s, std::size_t size, std::size_t align, const char *kind
       ) {
-        if( STYX_MEM_LIKELY( size <= s.end - s.pos ) ) {
+        if( STYX_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
           store_relaxed( s.pos, s.pos + size );
           unpoison( p, size );

@@ -119,7 +119,7 @@ namespace styx {
       // and MSVC). A branch follows the angle's octant, so it mispredicts on varied angles (as
       // branches, clang's v3 scalar build took 3.5 ns per sin_cos on 16 repeating angles but 7.4
       // on random ones, against 4.2 for the SSE2 code on both).
-      VECMATH_FORCE_INLINE sincos_res64 sincos_poly( fp64 angle ) {
+      STYX_FORCE_INLINE sincos_res64 sincos_poly( fp64 angle ) {
         f64_bits a;
         a.d               = angle;
         uint64_t sign_sin = a.u & 0x8000000000000000ull;
