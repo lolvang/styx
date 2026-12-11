@@ -91,6 +91,27 @@ ns per copy at v4, random lengths, lower is better, pinned to CPU 16; `mem::copy
 
 Below 64 bytes the copy is 1.1-4.3 times faster and now ahead of zig's memcpy at every short range but 16-32 bytes on clang (0.97 against 1.32 ns). From 0 to 255 bytes the lengths at 64 and above still take the classes, and the branch on n < 64 is new, so those ranges move by less than the noise. At fixed sizes, where every branch predicts, 16 to 48 bytes stay at 0.95 ns on clang and 0.94-1.13 on MSVC.
 
+## Fixed 64 to 255 bytes (2026-12-11)
+
+At a fixed length every branch predicts, and the classes' four blocks of 64 then cost stores: at v2 a block is four 16-byte pieces, so 64 bytes take 16 stores where 4 would do. Splitting 64-127 off into two blocks of 64 halves them and fixes the fixed rows (clang v2 aligned, 64 bytes: 2.28 → 1.33 ns, 96: 2.34 → 1.32), but the extra branch on n < 128 mispredicts on random lengths: 0 to 255 random bytes went from 3.42 to 4.51 ns on clang at v2, 3.17 to 4.47 on MSVC, and 2.91 to 3.94 on clang at v4. It was not kept: for a length known only at run time the classes stay, and a length that is the same at every call loses up to about 1 ns there.
+
+A length the compiler knows is a different case, since its branches cost nothing. On clang and gcc `mem::copy( d, s, n )` with a constant n takes the classes inline (since styx a15f103), and the compilers kept every overlapping store, so 64-255 bytes were 1.3-2x as slow as `memcpy` of the same constant. That path now copies whole pieces of the register width from the start and one overlapping piece ending at n, a loop of constant count that unrolls to the fewest stores.
+
+The program's "constant" argument times it: each length is its own function with the constant inside. ns per copy on clang, aligned placement, lower is better; `copy(n)` before → after, against `memcpy( d, s, N )` and `mem::copy<N>` in the after run:
+
+| bytes | level | copy(n) before → after | memcpy | copy<N> |
+|---:|---|---:|---:|---:|
+| 64 | v2 | 2.06 → 1.12 | 0.97 | 1.13 |
+| 96 | v2 | 2.06 → 1.07 | 1.03 | 1.13 |
+| 128 | v2 | 2.06 → 1.20 | 1.12 | 1.28 |
+| 192 | v2 | 2.07 → 1.69 | 1.12 | 1.66 |
+| 80 | v3 | 1.53 → 0.82 | 1.09 | 1.12 |
+| 255 | v3 | 1.57 → 1.25 | 1.30 | 1.75 |
+| 96 | v4 | 1.39 → 1.12 | 1.12 | 1.11 |
+| 160 | v4 | 1.44 → 1.13 | 1.14 | 1.12 |
+
+Below 64 bytes all three were already at about 1.1 ns. At v2 from 160 bytes `copy(n)` matches `mem::copy<N>` but stays behind `memcpy` (1.43-2.10 against 1.12-1.28 ns). MSVC has no `__builtin_constant_p`, so there a constant length still takes the run-time copy.
+
 ## Numbers
 
 These tables are from 2026-12-08, before the 4K-aliasing change; their unaligned placement is the 4K-aliased one.

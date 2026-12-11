@@ -25,11 +25,17 @@
 // of 65536 lengths drawn evenly from a range, so the branches on the length see what a string
 // builder's appends give them. dst and src are unaligned as in the second placement. With the
 // argument "short" the program runs only this table.
+//
+// With the argument "constant" it runs only a table of lengths the compiler knows: memcpy( d, s,
+// N ), the run-time mem::copy( d, s, N ) with that constant (its __builtin_constant_p path on clang
+// and gcc), the compile-time mem::copy<N>, and for reference the run-time copy with N read at run
+// time.
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <new>
+#include <utility>
 
 #include "../../src/styx.h"
 #include "../compiler.h"
@@ -98,6 +104,31 @@ NOINL void v_masked( unsigned char *d, const unsigned char *s, std::size_t n ) {
   mem::copy( d, s, n );
 }
 #endif
+
+// A length the compiler knows: each N is its own function.
+template <std::size_t N>
+NOINL void c_memcpy( unsigned char *d, const unsigned char *s, std::size_t ) {
+  std::memcpy( d, s, N );
+}
+template <std::size_t N>
+NOINL void c_copy( unsigned char *d, const unsigned char *s, std::size_t ) {
+  mem::copy( d, s, N );
+}
+template <std::size_t N>
+NOINL void c_fixed( unsigned char *d, const unsigned char *s, std::size_t ) {
+  mem::copy<N>( d, s );
+}
+
+struct constant_row {
+  std::size_t n;
+  copy_fn     fns[3];
+};
+template <std::size_t... Ns> constexpr auto constant_rows( std::index_sequence<Ns...> ) {
+  struct rows {
+    constant_row r[sizeof...( Ns )];
+  };
+  return rows{ { { Ns, { c_memcpy<Ns>, c_copy<Ns>, c_fixed<Ns> } }... } };
+}
 
 struct variant {
   const char *name;
@@ -172,10 +203,11 @@ double time_lengths( copy_fn fn, unsigned char *d, const unsigned char *s ) {
 }
 
 int main( int argc, char **argv ) {
-  // "short": only the random lengths.
-  bool                  only_short = argc > 1 && std::strcmp( argv[1], "short" ) == 0;
-  constexpr std::size_t max_n      = std::size_t( 64 ) << 20;
-  constexpr std::size_t alloc      = max_n + 8192;
+  // "short": only the random lengths; "constant": only the lengths the compiler knows.
+  bool                  only_short    = argc > 1 && std::strcmp( argv[1], "short" ) == 0;
+  bool                  only_constant = argc > 1 && std::strcmp( argv[1], "constant" ) == 0;
+  constexpr std::size_t max_n         = std::size_t( 64 ) << 20;
+  constexpr std::size_t alloc         = max_n + 8192;
   unsigned char        *src =
     static_cast<unsigned char *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
   unsigned char *dst =
@@ -216,6 +248,26 @@ int main( int argc, char **argv ) {
 #endif
     int( mem::copy_max_width ), int( mem::copy_large_min )
   );
+  if( only_constant ) {
+    static constexpr auto rows = constant_rows(
+      std::index_sequence<4, 8, 12, 16, 24, 32, 48, 64, 80, 96, 128, 160, 192, 224, 255>()
+    );
+    for( auto &pl : placements ) {
+      if( pl.dst_off != 0 && pl.src_off == 7 ) {
+        continue; // the 4K-aliased placement
+      }
+      std::printf( "\nconstant lengths, %s: ns per copy, lower is better\n", pl.name );
+      std::printf( "%10s %9s %9s %9s %9s\n", "bytes", "memcpy", "copy(n)", "copy<N>", "run-time" );
+      for( const constant_row &row : rows.r ) {
+        std::printf( "%10zu", row.n );
+        for( copy_fn fn : row.fns ) {
+          std::printf( " %9.2f", time_copy( fn, dst + pl.dst_off, src + pl.src_off, row.n ) );
+        }
+        std::printf( " %9.2f\n", time_copy( v_copy, dst + pl.dst_off, src + pl.src_off, row.n ) );
+      }
+    }
+    return 0;
+  }
   for( auto &pl : placements ) {
     if( only_short ) {
       break;

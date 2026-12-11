@@ -190,6 +190,28 @@ namespace styx {
         }
       }
 
+      // A length the compiler knows (copy's __builtin_constant_p path): whole pieces of W from
+      // the start and one overlapping piece ending at n, ceil( n / W ) stores once the loop of a
+      // constant count is unrolled; below W the classes, whose branches fold. The classes' four
+      // blocks of 64 at 64 to 255 bytes were 1.3-2x as slow as memcpy of the same constant, as
+      // the compilers kept every overlapping store (explorations/mem_copy).
+      template <std::size_t W>
+      STYX_FORCE_INLINE void short_constant(
+        unsigned char *d, const unsigned char *s, std::size_t n
+      ) {
+        if( n < W ) {
+          short_classes<W>( d, s, n );
+          return;
+        }
+        std::size_t i = 0;
+        for( ; i + W <= n; i += W ) {
+          piece<W>( d + i, s + i );
+        }
+        if( i != n ) {
+          piece<W>( d + n - W, s + n - W );
+        }
+      }
+
       // short_classes kept out of line, as a C runtime's memcpy is a call: inlined, clang stopped
       // inlining a string builder's append around it, which cost more than the call
       // (explorations/arena_string).
@@ -375,7 +397,7 @@ namespace styx {
       // string builder joining 10 or 300 names with ", " was 17-23% slower than with memcpy, and is
       // now 6-11% faster (clang; explorations/arena_string). MSVC has no __builtin_constant_p.
       if( __builtin_constant_p( n ) && n < copy_large_min ) {
-        copy_detail::short_classes<w>( d, s, n );
+        copy_detail::short_constant<w>( d, s, n );
         return;
       }
 #endif
