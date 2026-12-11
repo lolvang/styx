@@ -72,6 +72,25 @@ The new copy is 1.9-9x faster than the old one, within 0.7 ns of zig's memcpy on
 
 The overlapping pieces drop a promise the copy used to make: below `copy_large_min` the run-time copy wrote the same stores as the compile-time one, so a load of one of those pieces read back at once forwarded from one store. Now a load may span two stores and wait. Data read back at once should be copied with its size known at compile time.
 
+## Masked copies below 64 bytes at v4 (2026-12-11)
+
+AVX-512 can load and store a register under a mask of bytes, and a masked-off byte is neither read nor written, even when it lies on a page that isn't mapped. So at v4 any n below 64 is one masked load and one masked store under the mask of the low n bits, with no branch on the length at all. The masked variant in `speed.cpp` (short table, v4 only) does that below 64 bytes and calls `mem::copy` above; `mem::copy` now does the same in its short path.
+
+ns per copy at v4, random lengths, lower is better, pinned to CPU 16; `mem::copy` before → after, clang / MSVC:
+
+| bytes | clang | MSVC |
+|---|---:|---:|
+| 0-8 | 4.01 → 0.93 | 3.85 → 1.11 |
+| 0-16 | 3.19 → 0.93 | 2.91 → 1.09 |
+| 6-20 | 2.96 → 1.30 | 2.95 → 1.11 |
+| 16-32 | 1.51 → 1.32 | 1.48 → 1.13 |
+| 16-64 | 1.79 → 1.07 | 1.60 → 1.39 |
+| 0-63 | 1.94 → 1.32 | 2.07 → 1.11 |
+| 0-128 | 3.99 → 3.90 | 3.95 → 3.68 |
+| 0-255 | 2.81 → 2.96 | 2.71 → 2.66 |
+
+Below 64 bytes the copy is 1.1-4.3 times faster and now ahead of zig's memcpy at every short range but 16-32 bytes on clang (0.97 against 1.32 ns). From 0 to 255 bytes the lengths at 64 and above still take the classes, and the branch on n < 64 is new, so those ranges move by less than the noise. At fixed sizes, where every branch predicts, 16 to 48 bytes stay at 0.95 ns on clang and 0.94-1.13 on MSVC.
+
 ## Numbers
 
 These tables are from 2026-12-08, before the 4K-aliasing change; their unaligned placement is the 4K-aliased one.

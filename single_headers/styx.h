@@ -248,6 +248,8 @@ namespace styx {
 // overlap. Below copy_large_min bytes it picks a width V by a factor of 4 in n (4 bytes below 16,
 // 16 below 64, 64 below 256) and copies four blocks of V with no further branch, as zig's memcpy
 // does; a block wider than W (the clamped MaxWidth) is V / W pieces of W (copy_detail::short_n).
+// At v4 with W 64, everything below 64 bytes is instead one masked load and one masked store,
+// which touch nothing past n.
 // Like memcpy, both paths are calls, so a run-time copy keeps its callers small. A load that reads
 // such a copy back while its stores are in flight may span two of them and miss store forwarding;
 // data read back at once is better copied with the compile-time size. From copy_large_min it
@@ -385,20 +387,36 @@ namespace styx {
       // append around it, which cost more than the call (explorations/arena_string).
       template <std::size_t W>
       STYX_NOINLINE void short_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
-        if( n < 4 ) {
-          if( n != 0 ) {
-            piece<1>( d + n - 1, s + n - 1 );
-            piece<1>( d + n / 2, s + n / 2 );
-            piece<1>( d, s );
+#if defined( VECMATH_HAS_AVX512 )
+        // At v4 everything below 64 bytes is one masked load and one masked store, which touch
+        // nothing past n: no branch on the length below 64 (0 to 63 random bytes 0.9-1.1 ns
+        // against 1.9-2.1 for the classes; explorations/mem_copy).
+        if constexpr( W == 64 ) {
+          if( n < 64 ) {
+            const __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
+            _mm512_mask_storeu_epi8( d, k, _mm512_maskz_loadu_epi8( k, s ) );
+            return;
           }
-          return;
-        }
-        if( n < 16 ) {
-          quad<4, W>( d, s, n );
-        } else if( n < 64 ) {
-          quad<16, W>( d, s, n );
-        } else {
           quad<64, W>( d, s, n );
+          return;
+        } else
+#endif
+        {
+          if( n < 4 ) {
+            if( n != 0 ) {
+              piece<1>( d + n - 1, s + n - 1 );
+              piece<1>( d + n / 2, s + n / 2 );
+              piece<1>( d, s );
+            }
+            return;
+          }
+          if( n < 16 ) {
+            quad<4, W>( d, s, n );
+          } else if( n < 64 ) {
+            quad<16, W>( d, s, n );
+          } else {
+            quad<64, W>( d, s, n );
+          }
         }
       }
 
@@ -17598,7 +17616,9 @@ namespace styx {
 // pairwise, ORed together and tested once, with no further branch; a block wider than the
 // register is a run of registers. 0 to 3 bytes compare the first, middle and last byte. From 256
 // bytes a loop compares four registers per step and stops at the first difference, and four
-// registers ending at the end finish it. Both paths are calls, as memcmp is.
+// registers ending at the end finish it. At v4 (MaxWidth 64) everything below 64 bytes is one
+// compare of two masked loads, which read nothing past n, with no branch on the length. Both
+// paths are calls, as memcmp is.
 //
 // For random lengths up to 255 bytes the C runtimes' memcmp was 1.5-13x slower. From 255 bytes
 // clang's (zig's, about a byte per cycle) was 14-37x slower and MSVC's 1.1-2.5x
@@ -17714,19 +17734,35 @@ namespace styx {
       // copy_detail::short_n. Out of line, as memcmp is a call.
       template <std::size_t W>
       STYX_NOINLINE bool short_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
-        if( n < 4 ) {
-          if( n == 0 ) {
-            return true;
+#if defined( VECMATH_HAS_AVX512 )
+        // At v4 everything below 64 bytes is one compare with masked loads, which read nothing
+        // past n: no branch on the length below 64 (0 to 63 random bytes 1.1-1.3 ns against
+        // 1.4-2.1 for the classes; explorations/mem_equal).
+        if constexpr( W == 64 ) {
+          if( n < 64 ) {
+            const __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
+            return _mm512_cmpneq_epi8_mask(
+                     _mm512_maskz_loadu_epi8( k, a ), _mm512_maskz_loadu_epi8( k, b )
+                   ) == 0;
           }
-          return ( ( a[0] ^ b[0] ) | ( a[n / 2] ^ b[n / 2] ) | ( a[n - 1] ^ b[n - 1] ) ) == 0;
+          return quad<64, W>( a, b, n );
+        } else
+#endif
+        {
+          if( n < 4 ) {
+            if( n == 0 ) {
+              return true;
+            }
+            return ( ( a[0] ^ b[0] ) | ( a[n / 2] ^ b[n / 2] ) | ( a[n - 1] ^ b[n - 1] ) ) == 0;
+          }
+          if( n < 16 ) {
+            return quad<4, W>( a, b, n );
+          }
+          if( n < 64 ) {
+            return quad<16, W>( a, b, n );
+          }
+          return quad<64, W>( a, b, n );
         }
-        if( n < 16 ) {
-          return quad<4, W>( a, b, n );
-        }
-        if( n < 64 ) {
-          return quad<16, W>( a, b, n );
-        }
-        return quad<64, W>( a, b, n );
       }
 
       // n >= 4 W bytes: four registers per step until the first difference, then four ending at

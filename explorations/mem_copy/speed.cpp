@@ -11,6 +11,8 @@
 //   stream    styx::mem::copy_stream: the large path with non-temporal stores
 //   copy      styx::mem::copy as it is (overlapping pieces, four per factor of 4 in n, below
 //             copy_large_min; the large path from there)
+//   masked    v4 only, short table only: below 64 bytes one AVX-512 masked load and store, no
+//             branch on the length; mem::copy from there
 //
 // Each variant is an out-of-line function, so every one pays the same call. A sample copies the
 // same src to the same dst over and over, enough times to move about 256 MiB (at least 64
@@ -84,6 +86,18 @@ NOINL void v_stream( unsigned char *d, const unsigned char *s, std::size_t n ) {
 NOINL void v_copy( unsigned char *d, const unsigned char *s, std::size_t n ) {
   mem::copy( d, s, n );
 }
+#if defined( VECMATH_HAS_AVX512 )
+// v4 only: below 64 bytes one AVX-512 masked load and masked store of the n bytes (nothing past
+// n is read or written), so no branch on the length; mem::copy from there.
+NOINL void v_masked( unsigned char *d, const unsigned char *s, std::size_t n ) {
+  if( n < 64 ) {
+    __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
+    _mm512_mask_storeu_epi8( d, k, _mm512_maskz_loadu_epi8( k, s ) );
+    return;
+  }
+  mem::copy( d, s, n );
+}
+#endif
 
 struct variant {
   const char *name;
@@ -232,11 +246,22 @@ int main( int argc, char **argv ) {
     }
   }
 
-  const copy_fn short_fns[]   = { v_pieces, v_memcpy, v_copy };
-  const char   *short_names[] = { "pieces", "memcpy", "copy" };
+  // clang-format off
+  const copy_fn short_fns[]   = { v_pieces, v_memcpy, v_copy,
+#if defined( VECMATH_HAS_AVX512 )
+    v_masked,
+#endif
+  };
+  const char   *short_names[] = { "pieces", "memcpy", "copy",
+#if defined( VECMATH_HAS_AVX512 )
+    "masked",
+#endif
+  };
+  // clang-format on
   struct range {
     std::size_t lo, hi;
-  } ranges[] = { { 0, 8 }, { 0, 16 }, { 6, 20 }, { 16, 64 }, { 0, 128 }, { 0, 255 } };
+  } ranges[] = { { 0, 8 },   { 0, 16 }, { 6, 20 },  { 16, 32 },
+                 { 16, 64 }, { 0, 63 }, { 0, 128 }, { 0, 255 } };
   std::printf(
     "\nrandom lengths (dst +13, src +7 bytes, src 2 KiB further into its page): ns per copy, lower "
     "is better\n"

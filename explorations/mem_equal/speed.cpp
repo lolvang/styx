@@ -3,13 +3,17 @@
 // and where str_slice's == should stop comparing words itself.
 //
 //   memcmp    the C runtime's memcmp( a, b, n ) == 0 (clang may call bcmp for it)
-//   words     str_slice's == as it is: up to 32 bytes two or four overlapping 8-byte words,
+//   words     str_slice's == before mem::equal: up to 32 bytes two or four overlapping 8-byte
+//   words,
 //             two overlapping 4-byte words or three bytes (same_short), memcmp above
 //   quad      as mem::copy's short copy: one branch per factor of 4 in n picks blocks of 4, 16 or
 //             64 bytes, four overlapping blocks are XORed and ORed together and tested once (a
 //             block wider than the level's register is a run of pieces); below 4 bytes the
 //             last, middle and first byte. From 256 bytes a loop of four registers per step that
 //             stops at the first difference, and four registers ending at the end.
+//   masked    v4 only: below 64 bytes one AVX-512 masked compare, no branch on the length; quad
+//             from there
+//   styx      styx::mem::equal as it is
 //
 // Each variant is an out-of-line function, so every one pays the same call. Two tables of short
 // random lengths, as a hash map's keys give them: each compare takes the next of 65536 lengths
@@ -194,11 +198,36 @@ NOINL bool v_quad( const uchar *a, const uchar *b, std::size_t n ) {
 
 static_assert( 4 * eq_width <= 256, "long_equal needs n >= 4 registers" );
 
+#if defined( VECMATH_HAS_AVX512 )
+// v4 only: below 64 bytes one masked compare of the n bytes (the masked loads read nothing past
+// n), so no branch on the length; quad from there.
+NOINL bool v_masked( const uchar *a, const uchar *b, std::size_t n ) {
+  if( n < 64 ) {
+    __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
+    return _mm512_cmpneq_epi8_mask(
+             _mm512_maskz_loadu_epi8( k, a ), _mm512_maskz_loadu_epi8( k, b )
+           ) == 0;
+  }
+  return v_quad( a, b, n );
+}
+#endif
+NOINL bool v_styx( const uchar *a, const uchar *b, std::size_t n ) { return mem::equal( a, b, n ); }
+
 struct variant {
   const char *name;
   equal_fn    fn;
 };
-const variant variants[] = { { "memcmp", v_memcmp }, { "words", v_words }, { "quad", v_quad } };
+// clang-format off
+const variant variants[] = {
+  { "memcmp", v_memcmp },
+  { "words", v_words },
+  { "quad", v_quad },
+#if defined( VECMATH_HAS_AVX512 )
+  { "masked", v_masked },
+#endif
+  { "styx", v_styx },
+};
+// clang-format on
 
 // 64 Ki compares: a length of one byte and an offset of two each.
 constexpr std::size_t n_tests = 65536;
@@ -324,7 +353,8 @@ int main( int argc, char **argv ) {
   c[diff_at] ^= 0x80;
   struct range {
     std::size_t lo, hi;
-  } ranges[] = { { 0, 8 }, { 0, 16 }, { 6, 20 }, { 16, 32 }, { 16, 64 }, { 0, 128 }, { 0, 255 } };
+  } ranges[] = { { 0, 8 },   { 0, 16 }, { 6, 20 },  { 16, 32 },
+                 { 16, 64 }, { 0, 63 }, { 0, 128 }, { 0, 255 } };
   for( int differ = 0; differ < 2; ++differ ) {
     std::printf(
       "\nrandom lengths, %s: ns per compare, lower is better\n",

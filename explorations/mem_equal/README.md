@@ -89,6 +89,27 @@ Each cell is two runs of the same build; a range gives both. The misses mostly d
 
 `starts_with`, `ends_with` and the substring `find` call `mem::equal` too. `compare` and `<` need an order, not only equality; they call `mem::compare` (below).
 
+---
+
+### Masked compares below 64 bytes at v4 (2026-12-11)
+
+At v4, a masked load reads only the bytes its mask selects, so any n below 64 is one compare of two masked loads under the mask of the low n bits, with no branch on the length. The masked variant does that and takes quad from 64 bytes; `mem::equal` now does the same. styx in the tables is `mem::equal` as the library has it.
+
+ns per compare at v4, random lengths, lower is better, pinned to CPU 16; `mem::equal` before → after, clang / MSVC:
+
+| bytes | equal, clang | equal, MSVC | differ, clang | differ, MSVC |
+|---|---:|---:|---:|---:|
+| 0-8 (1-8) | 4.19 → 1.31 | 4.01 → 1.31 | 1.52 → 1.05 | 1.49 → 1.30 |
+| 0-16 (1-16) | 3.08 → 1.05 | 3.06 → 1.31 | 1.60 → 1.31 | 1.65 → 1.31 |
+| 6-20 | 3.32 → 1.31 | 3.10 → 1.13 | 3.33 → 1.18 | 3.03 → 1.31 |
+| 16-32 | 1.53 → 1.34 | 1.68 → 1.14 | 1.53 → 1.32 | 1.32 → 1.12 |
+| 16-64 | 1.50 → 1.61 | 1.44 → 1.43 | 1.81 → 1.64 | 1.44 → 1.24 |
+| 0-63 (1-63) | 2.10 → 1.33 | 1.55 → 1.31 | 2.82 → 1.11 | 2.64 → 1.30 |
+| 0-128 (1-128) | 4.61 → 3.85 | 4.22 → 3.59 | 2.88 → 3.30 | 2.29 → 1.84-2.51 |
+| 0-255 (1-255) | 3.02 → 2.97 | 2.80 → 2.75 | 3.16 → 3.04 | 3.08 → 2.90 |
+
+Below 64 bytes every range takes 1.05-1.34 ns, up to 3.2 times faster. The one loss is differing bytes of 1 to 128: clang 3.30-3.33 ns over three runs against 2.88 before, where half the lengths take the masked compare and half the classes. MSVC's time for that range moved between 1.84 and 2.51 ns from run to run. At fixed sizes up to 63 bytes `mem::equal` takes 0.94-1.34 ns, as before.
+
 ## A three-way compare (2026-12-11)
 
 `compare.cpp` asks the same question for an order: negative, zero or positive by the first differing byte, read as unsigned, as memcmp gives it. It would serve `str_slice`'s `compare` and `<`, and so sorting by name. Its variants return -1, 0 or 1, and the program checks each against memcmp's sign at every length up to 600, at every position of one difference, both ways round. It runs with `zig build mem-compare-speed` (or `python build.py`), and with `-Dpargs=short` only the random lengths.

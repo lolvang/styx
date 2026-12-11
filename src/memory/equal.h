@@ -15,7 +15,9 @@
 // pairwise, ORed together and tested once, with no further branch; a block wider than the
 // register is a run of registers. 0 to 3 bytes compare the first, middle and last byte. From 256
 // bytes a loop compares four registers per step and stops at the first difference, and four
-// registers ending at the end finish it. Both paths are calls, as memcmp is.
+// registers ending at the end finish it. At v4 (MaxWidth 64) everything below 64 bytes is one
+// compare of two masked loads, which read nothing past n, with no branch on the length. Both
+// paths are calls, as memcmp is.
 //
 // For random lengths up to 255 bytes the C runtimes' memcmp was 1.5-13x slower. From 255 bytes
 // clang's (zig's, about a byte per cycle) was 14-37x slower and MSVC's 1.1-2.5x
@@ -131,19 +133,35 @@ namespace styx {
       // copy_detail::short_n. Out of line, as memcmp is a call.
       template <std::size_t W>
       STYX_NOINLINE bool short_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
-        if( n < 4 ) {
-          if( n == 0 ) {
-            return true;
+#if defined( VECMATH_HAS_AVX512 )
+        // At v4 everything below 64 bytes is one compare with masked loads, which read nothing
+        // past n: no branch on the length below 64 (0 to 63 random bytes 1.1-1.3 ns against
+        // 1.4-2.1 for the classes; explorations/mem_equal).
+        if constexpr( W == 64 ) {
+          if( n < 64 ) {
+            const __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
+            return _mm512_cmpneq_epi8_mask(
+                     _mm512_maskz_loadu_epi8( k, a ), _mm512_maskz_loadu_epi8( k, b )
+                   ) == 0;
           }
-          return ( ( a[0] ^ b[0] ) | ( a[n / 2] ^ b[n / 2] ) | ( a[n - 1] ^ b[n - 1] ) ) == 0;
+          return quad<64, W>( a, b, n );
+        } else
+#endif
+        {
+          if( n < 4 ) {
+            if( n == 0 ) {
+              return true;
+            }
+            return ( ( a[0] ^ b[0] ) | ( a[n / 2] ^ b[n / 2] ) | ( a[n - 1] ^ b[n - 1] ) ) == 0;
+          }
+          if( n < 16 ) {
+            return quad<4, W>( a, b, n );
+          }
+          if( n < 64 ) {
+            return quad<16, W>( a, b, n );
+          }
+          return quad<64, W>( a, b, n );
         }
-        if( n < 16 ) {
-          return quad<4, W>( a, b, n );
-        }
-        if( n < 64 ) {
-          return quad<16, W>( a, b, n );
-        }
-        return quad<64, W>( a, b, n );
       }
 
       // n >= 4 W bytes: four registers per step until the first difference, then four ending at
