@@ -583,10 +583,10 @@ neighbours along the edges. Its vertices are moved onto the hull's centre of mas
 result is bit-identical across the levels of one FMA family.
 
 For n points, `out` gets at most 164 · n + 256 bytes, reached when every point ends up on the
-hull. `scratch` has no bound as tight, since it grows with the faces Quickhull makes and discards
-on the way. Measured, it needs about 100 KB at least, then about 1.2 KB per point when every
-point ends up on the hull and 150 bytes per point when most lie inside. A growing arena is the
-safe choice for it.
+hull. `scratch` has no bound as tight, since it grows with the faces Quickhull keeps alive on the
+way (dead faces' slots are reused). Measured, it needs about 25 KB at least, then about 490 bytes
+per point when every point ends up on the hull and 50 bytes per point when most lie inside. A
+growing arena is the safe choice for it.
 
 ### Debug meshes
 

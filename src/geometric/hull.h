@@ -18,11 +18,11 @@ namespace styx {
     //
     // Memory, for n points: `out` gets at most 164 * n + 256 bytes, reached when every point
     // ends up on the hull (fewer hull vertices, less). `scratch` has no bound as tight: it grows
-    // with the faces Quickhull makes and discards on the way, which depends on the points. As
-    // measured: about 100 KB at least (its lists grow in 16 KB blocks), then about 1.2 KB per
-    // point when every point ends up on the hull, 800 bytes for points on two rings and 150
-    // bytes when most points lie inside. A growing arena, or a fixed one with room to spare, is
-    // the safe choice; a fixed arena that runs out stops through STYX_MEM_FAIL.
+    // with the faces Quickhull keeps alive on the way, which depends on the points. As measured:
+    // about 25 KB at least (its lists grow in 1 and 4 KB blocks), then about 490 bytes per point
+    // when every point ends up on the hull, 430 for points on two rings and 50 when most points lie
+    // inside. A growing arena, or a fixed one with room to spare, is the safe choice; a fixed
+    // arena that runs out stops through STYX_MEM_FAIL.
     const hull_data *make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch
     );

@@ -21,7 +21,23 @@ namespace styx {
         uint32 n[3];
         uint32 conflict; // first point above the face (Quickhull), qh_none if none
         uint32 mark;     // the search that last visited the face
+        uint32 born;     // the face's creation number: its slot is reused once it dies
         bool   alive;
+      };
+
+      // A face slot and the creation number its face had: still that face while the numbers
+      // match.
+      struct fm_born {
+        uint32 face;
+        uint32 born;
+      };
+
+      // A horizon edge as add_cone needs it: its corners, the face beyond it and that face's edge.
+      struct fm_rim {
+        uint32 a;
+        uint32 b;
+        uint32 g;
+        uint32 ge;
       };
 
       // An edge of the horizon: edge e of a face that the eye sees, whose neighbour it doesn't.
@@ -38,20 +54,31 @@ namespace styx {
         uint32 count; // edges to look across: 3 for the first face, 2 after (not the way in)
       };
 
-      struct fm_mesh {
-        col::block_array<vec3>     points;
-        col::block_array<fm_face>  faces;
-        col::fixed_array<uint32>   visible; // the last search's visible faces
-        col::fixed_array<fm_edge>  horizon; // the last search's horizon, a closed loop in order
-        col::fixed_array<fm_frame> stack;
-        uint32                     search; // the current search's mark
-        fp64                       eps;    // a point further than this above a face sees it
+      // The mesh's lists grow in 4 KB blocks: EPA's polytope is a few dozen faces, and a larger
+      // block would be mostly empty. Dead faces' slots are reused, so the faces take room for
+      // the most alive at once (2n - 4 for a hull of n points, and the cone being added), not
+      // for every face ever made.
+      constexpr std::size_t fm_block_bytes = 4096;
+      // The search's lists and the free slots hold a few dozen entries at a time.
+      constexpr std::size_t fm_small_block_bytes = 1024;
 
-        // A hull of n points has at most 2n - 4 faces alive at once, so a search sees at most
-        // that many, and the horizon has fewer edges than the faces it borders have.
-        fm_mesh( mem::arena_ref a, std::size_t max_points )
-        : points( a ), faces( a ), visible( a, 2 * max_points ), horizon( a, 6 * max_points ),
-          stack( a, 2 * max_points ), search( 0 ), eps( 0 ) {}
+      struct fm_mesh {
+        col::block_array<vec3, fm_block_bytes>          points;
+        col::block_array<fm_face, fm_block_bytes>       faces;
+        col::block_array<uint32, fm_small_block_bytes>  free;    // dead faces' slots, to reuse
+        col::block_array<uint32, fm_small_block_bytes>  visible; // the last search's visible faces
+        col::block_array<fm_edge, fm_small_block_bytes> horizon; // the last search's horizon, a
+                                                                 // loop
+        col::block_array<fm_frame, fm_small_block_bytes> stack;
+        col::block_array<fm_rim, fm_small_block_bytes>   rim; // add_cone's horizon, read up front
+        col::block_array<uint32, fm_small_block_bytes> cone;  // the last add_cone's faces, in order
+        uint32                                         search; // the current search's mark
+        uint32                                         born;   // faces made so far
+        fp64 eps; // a point further than this above a face sees it
+
+        explicit fm_mesh( mem::arena_ref a )
+        : points( a ), faces( a ), free( a ), visible( a ), horizon( a ), stack( a ), rim( a ),
+          cone( a ), search( 0 ), born( 0 ), eps( 0 ) {}
 
         fp64 distance( uint32 f, const vec3 &p ) const {
           return dot( faces[f].normal, p ) - faces[f].offset;
@@ -69,7 +96,14 @@ namespace styx {
           f.n[0] = f.n[1] = f.n[2] = qh_none;
           f.conflict               = qh_none;
           f.mark                   = 0;
+          f.born                   = born++;
           f.alive                  = true;
+          if( free.count > 0 ) {
+            const uint32 slot = *free.last();
+            free.pop();
+            faces[slot] = f;
+            return slot;
+          }
           faces.push( f );
           return uint32( faces.count - 1 );
         }
@@ -86,16 +120,16 @@ namespace styx {
         // faces, crossing each edge the way the faces are wound.
         void find_horizon( uint32 start, const vec3 &eye ) {
           ++search;
-          visible.count     = 0;
-          horizon.count     = 0;
-          stack.count       = 0;
+          visible.clear();
+          horizon.clear();
+          stack.clear();
           faces[start].mark = search;
           visible.push( start );
           stack.push( fm_frame{ start, 0, 0, 3 } );
           while( stack.count > 0 ) {
-            fm_frame &top = stack[stack.count - 1];
+            fm_frame &top = *stack.last();
             if( top.done == top.count ) {
-              stack.count -= 1;
+              stack.pop();
               continue;
             }
             uint32 f = top.face;
@@ -115,29 +149,35 @@ namespace styx {
           }
         }
 
-        // Replaces the visible faces with a fan of new faces from the horizon to vertex `eye`;
-        // returns the first new face (the rest follow it, one per horizon edge, in order).
-        uint32 add_cone( uint32 eye ) {
-          uint32      first = uint32( faces.count );
-          std::size_t h     = horizon.count;
-          for( std::size_t i = 0; i < h; ++i ) {
-            const fm_edge &he                 = horizon[i];
-            uint32         a                  = faces[he.face].v[he.e];
-            uint32         b                  = faces[he.face].v[( he.e + 1 ) % 3];
-            uint32         g                  = faces[he.face].n[he.e];
-            uint32         nf                 = add_face( a, b, eye );
-            faces[nf].n[0]                    = g;
-            faces[g].n[edge_to( g, he.face )] = nf;
-          }
-          for( std::size_t i = 0; i < h; ++i ) {
-            uint32 nf      = first + uint32( i );
-            faces[nf].n[1] = first + uint32( ( i + 1 ) % h );
-            faces[nf].n[2] = first + uint32( ( i + h - 1 ) % h );
+        // Replaces the visible faces with a fan of new faces from the horizon to vertex `eye`, in
+        // horizon order, listed in `cone`. The visible faces die first and their slots are
+        // reused, so everything the fan needs from them is read before.
+        void add_cone( uint32 eye ) {
+          rim.clear();
+          for( std::size_t i = 0; i < horizon.count; ++i ) {
+            const fm_edge &he = horizon[i];
+            const fm_face &f  = faces[he.face];
+            const uint32   g  = f.n[he.e];
+            rim.push( fm_rim{ f.v[he.e], f.v[( he.e + 1 ) % 3], g, edge_to( g, he.face ) } );
           }
           for( std::size_t i = 0; i < visible.count; ++i ) {
             faces[visible[i]].alive = false;
+            free.push( visible[i] );
           }
-          return first;
+          cone.clear();
+          const std::size_t h = rim.count;
+          for( std::size_t i = 0; i < h; ++i ) {
+            const fm_rim &r    = rim[i];
+            const uint32  nf   = add_face( r.a, r.b, eye );
+            faces[nf].n[0]     = r.g;
+            faces[r.g].n[r.ge] = nf;
+            cone.push( nf );
+          }
+          for( std::size_t i = 0; i < h; ++i ) {
+            const uint32 nf = cone[i];
+            faces[nf].n[1]  = cone[( i + 1 ) % h];
+            faces[nf].n[2]  = cone[( i + h - 1 ) % h];
+          }
         }
       };
 
@@ -208,9 +248,10 @@ namespace styx {
 
       // Polygons over input point indices, in scratch memory.
       struct qh_polys {
-        col::block_array<uint32> first; // polygon k's vertices: verts[first[k] .. first[k + 1])
-        col::block_array<uint32> verts;
-        col::block_array<vec3>   normals;
+        col::block_array<uint32, fm_block_bytes> first; // polygon k: verts[first[k] .. first[k +
+                                                        // 1])
+        col::block_array<uint32, fm_block_bytes> verts;
+        col::block_array<vec3, fm_block_bytes>   normals;
 
         explicit qh_polys( mem::arena_ref a ) : first( a ), verts( a ), normals( a ) {
           first.push( 0 );
@@ -494,7 +535,7 @@ namespace styx {
         }
 
         // The tetrahedron, wound so that each face looks away from the fourth corner.
-        fm_mesh m( scratch, n );
+        fm_mesh m( scratch );
         m.eps = eps;
         for( std::size_t i = 0; i < n; ++i ) {
           m.points.push( points[i] );
@@ -508,6 +549,11 @@ namespace styx {
         uint32 f3 = m.add_face( i2, i3, i0 );
         // Each face's edge e borders the face that shares its two corners.
         uint32 tet[4] = { f0, f1, f2, f3 };
+        // Every face in creation order; an entry whose slot was reused is stale.
+        col::block_array<fm_born, fm_block_bytes> order( scratch );
+        for( int a = 0; a < 4; ++a ) {
+          order.push( fm_born{ tet[a], m.faces[tet[a]].born } );
+        }
         for( int a = 0; a < 4; ++a ) {
           for( int e = 0; e < 3; ++e ) {
             uint32 p = m.faces[tet[a]].v[e], q = m.faces[tet[a]].v[( e + 1 ) % 3];
@@ -545,12 +591,15 @@ namespace styx {
 
         // Faces in creation order: a face's points only ever move to newer faces, so one pass
         // over the growing list finishes the hull.
-        for( uint32 f = 0; f < m.faces.count; ++f ) {
-          if( !m.faces[f].alive || m.faces[f].conflict == qh_none ) {
+        for( std::size_t k = 0; k < order.count; ++k ) {
+          const fm_born  fb = order[k];
+          const fm_face &ff = m.faces[fb.face];
+          if( ff.born != fb.born || !ff.alive || ff.conflict == qh_none ) {
             continue;
           }
-          uint32 eye = qh_none;
-          fp64   d   = -1;
+          const uint32 f   = fb.face;
+          uint32       eye = qh_none;
+          fp64         d   = -1;
           for( uint32 p = m.faces[f].conflict; p != qh_none; p = next[p] ) {
             fp64 x = m.distance( f, points[p] );
             if( x > d ) {
@@ -562,8 +611,8 @@ namespace styx {
 
           // The visible faces' points, apart from the eye, need new faces.
           uint32 orphans = qh_none;
-          for( std::size_t k = 0; k < m.visible.count; ++k ) {
-            fm_face &vf = m.faces[m.visible[k]];
+          for( std::size_t v = 0; v < m.visible.count; ++v ) {
+            fm_face &vf = m.faces[m.visible[v]];
             for( uint32 p = vf.conflict; p != qh_none; ) {
               uint32 nx = next[p];
               if( p != eye ) {
@@ -575,14 +624,17 @@ namespace styx {
             vf.conflict = qh_none;
           }
 
-          uint32 first = m.add_cone( eye );
-          uint32 last  = uint32( m.faces.count );
+          m.add_cone( eye );
+          for( std::size_t c = 0; c < m.cone.count; ++c ) {
+            order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
+          }
           for( uint32 p = orphans; p != qh_none; ) {
             uint32 nx   = next[p];
             uint32 face = qh_none;
             fp64   most = eps;
-            for( uint32 g = first; g < last; ++g ) {
-              fp64 x = m.distance( g, points[p] );
+            for( std::size_t c = 0; c < m.cone.count; ++c ) {
+              const uint32 g = m.cone[c];
+              fp64         x = m.distance( g, points[p] );
               if( x > most ) {
                 most = x;
                 face = g;
@@ -596,27 +648,38 @@ namespace styx {
           }
         }
 
+        // The live faces in creation order, numbered from 0 (`live` maps a number to its slot,
+        // `number` a slot to its number).
+        uint32     *live   = scratch.push_array<uint32>( m.faces.count );
+        uint32     *number = scratch.push_array<uint32>( m.faces.count );
+        std::size_t nf     = 0;
+        for( std::size_t k = 0; k < order.count; ++k ) {
+          const fm_born fb = order[k];
+          if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
+            number[fb.face] = uint32( nf );
+            live[nf++]      = fb.face;
+          }
+        }
+
         // Merge neighbouring triangles that lie in one plane: across an edge where neither
         // triangle's far corner is more than eps below the other's plane. Union-find, each group
-        // named by its lowest face.
-        std::size_t nf    = m.faces.count;
-        uint32     *group = scratch.push_array<uint32>( nf );
+        // named by its oldest face.
+        uint32 *group = scratch.push_array<uint32>( nf );
         for( std::size_t f = 0; f < nf; ++f ) {
           group[f] = uint32( f );
         }
         for( uint32 f = 0; f < nf; ++f ) {
-          if( !m.faces[f].alive ) {
-            continue;
-          }
+          const uint32 sf = live[f];
           for( uint32 e = 0; e < 3; ++e ) {
-            uint32 g = m.faces[f].n[e];
+            const uint32 sg = m.faces[sf].n[e];
+            const uint32 g  = number[sg];
             if( g < f ) {
               continue;
             }
-            uint32 ge    = m.edge_to( g, f );
-            uint32 far_g = m.faces[g].v[( ge + 2 ) % 3];
-            uint32 far_f = m.faces[f].v[( e + 2 ) % 3];
-            if( m.distance( f, points[far_g] ) > -eps && m.distance( g, points[far_f] ) > -eps ) {
+            uint32 ge    = m.edge_to( sg, sf );
+            uint32 far_g = m.faces[sg].v[( ge + 2 ) % 3];
+            uint32 far_f = m.faces[sf].v[( e + 2 ) % 3];
+            if( m.distance( sf, points[far_g] ) > -eps && m.distance( sg, points[far_f] ) > -eps ) {
               uint32 a = f, b = g;
               while( group[a] != a ) {
                 a = group[a];
@@ -641,42 +704,48 @@ namespace styx {
         }
 
         // Each group's polygon: its boundary edges, chained end to start, from the first one
-        // found; collinear corners dropped. The normal sums the triangles' area vectors.
-        col::hash_map<uint64, uint32> step( scratch, nf );
-        vec3                         *area  = scratch.push_array<vec3>( nf );
-        uint32                       *start = scratch.push_array<uint32>( nf );
+        // found; collinear corners dropped. The normal sums the triangles' area vectors. From a
+        // boundary edge the next one starts at its end: turn around that corner through the
+        // group's faces until an edge leaves the group.
+        vec3   *area       = scratch.push_array<vec3>( nf );
+        uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
+        uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
         for( std::size_t f = 0; f < nf; ++f ) {
-          area[f]  = vec3( 0, 0, 0 );
-          start[f] = qh_none;
+          area[f]       = vec3( 0, 0, 0 );
+          start_face[f] = qh_none;
         }
         for( uint32 f = 0; f < nf; ++f ) {
-          if( !m.faces[f].alive ) {
-            continue;
-          }
-          const fm_face &x = m.faces[f];
+          const fm_face &x = m.faces[live[f]];
           uint32         r = group[f];
           area[r] += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
-          for( uint32 e = 0; e < 3; ++e ) {
-            if( group[x.n[e]] != r ) {
-              uint32 a = x.v[e], b = x.v[( e + 1 ) % 3];
-              step.insert( ( uint64( r ) << 32 ) | a, b );
-              start[r] = start[r] == qh_none ? a : start[r];
+          for( uint32 e = 0; e < 3 && start_face[r] == qh_none; ++e ) {
+            if( group[number[x.n[e]]] != r ) {
+              start_face[r] = f;
+              start_edge[r] = e;
             }
           }
         }
         qh_polys polys( scratch );
         uint32  *loop = scratch.push_array<uint32>( n + 1 );
         for( uint32 r = 0; r < nf; ++r ) {
-          if( start[r] == qh_none ) {
+          if( start_face[r] == qh_none ) {
             continue;
           }
           std::size_t k = 0;
-          uint32      v = start[r];
+          uint32      f = start_face[r], e = start_edge[r];
           do {
-            loop[k++]  = v;
-            uint32 *nx = step.find( ( uint64( r ) << 32 ) | v );
-            v          = nx ? *nx : start[r];
-          } while( v != start[r] && k <= n );
+            loop[k++] = m.faces[live[f]].v[e];
+            uint32 ee = ( e + 1 ) % 3; // the next edge, from this one's end
+            for( ;; ) {
+              const uint32 g = number[m.faces[live[f]].n[ee]];
+              if( group[g] != r ) {
+                break;
+              }
+              ee = ( m.edge_to( live[g], live[f] ) + 1 ) % 3;
+              f  = g;
+            }
+            e = ee;
+          } while( ( f != start_face[r] || e != start_edge[r] ) && k <= n );
           std::size_t kept = 0;
           for( std::size_t i = 0; i < k; ++i ) {
             uint32 prev = loop[( i + k - 1 ) % k], cur = loop[i], nxt = loop[( i + 1 ) % k];
@@ -686,7 +755,7 @@ namespace styx {
             }
           }
           if( kept < 3 ) {
-            polys.verts.count -= kept;
+            polys.verts.pop( kept );
             continue;
           }
           polys.close( norm( area[r] ) );
