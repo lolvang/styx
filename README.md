@@ -37,8 +37,9 @@ All types live in namespace `styx`.
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
   `sincos_res32` with `.sin` and `.cos`; see [Fast trigonometry](#fast-trigonometry).
 - **Geometry** (`styx::geometric`): convex shapes placed in the world, their support
-  functions, convex hulls of point sets and debug meshes for drawing them, see
-  [Shapes](#shapes); `barycentric`, `line_triangle_test`, `maxsupport`.
+  functions, convex hulls of point sets, debug meshes for drawing them, and the distance and
+  intersection of any two, see [Shapes](#shapes); `barycentric`, `line_triangle_test`,
+  `maxsupport`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
 - **Collections** (`styx::col`): views (`slice<T>`, `str_slice`), arrays (`fixed_array`,
@@ -621,6 +622,41 @@ With T the triangle budget (at least 128), `out` gets at most 84 · T + 256 byte
 bytes per triangle in practice. `scratch` needs about 100 KB at least, then up to about 200
 bytes per triangle of T when the error drives refinement to the budget.
 
+### Distance and intersection
+
+`distance` and `intersect` work on any two shapes, of any kinds, through their support functions,
+with GJK and the signed-volume method of Montanari, Petrinic and Barbieri (2017) for the point
+of the simplex closest to the origin.
+
+```cpp
+enum gjk_status : uint32 { gjk_separated, gjk_shallow, gjk_deep };
+
+struct distance_res {
+  gjk_status status;
+  bool       converged;  // false: stopped at the iteration limit
+  uint32     iterations;
+  fp64       distance;   // radii included; minus the depth when shallow
+  vec3       point_a;    // the closest points on the shapes' surfaces
+  vec3       point_b;
+  vec3       normal;     // from B towards A: point_a - point_b == normal * distance
+};
+
+distance_res distance( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
+bool         intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
+```
+
+GJK runs on the cores and adds the radii afterwards, which is exact. Rounded shapes therefore
+converge as fast as their cores, and when only the radii overlap the result is still a full
+answer: the status is shallow, the distance is minus the depth, and the points and normal hold.
+When the cores themselves touch or overlap the status is deep, and the depth needs EPA, which
+comes later. `intersect` stops as soon as it finds a direction that separates the shapes. The
+optional direction is a guess of the normal, such as last frame's.
+
+Polyhedra and capsules come out within a few ulps of the exact distance. On curved shapes the
+last support points cluster, and rounding can stop GJK before its 1e-12 relative tolerance; the
+distance is then still an upper bound, and was within 1e-8 of itself in the tests. Swapping the
+shapes gives the same bits, and every level of one FMA family gives the same result.
+
 ## Building
 
 Two builds with the same steps and options: `zig build` compiles with clang (zig's own), and
@@ -950,7 +986,7 @@ src/
     sincos.inl        sin_cos, shared by every level
   geometric/          geometric functions and shapes, namespace styx::geometric (geometric.h;
                       shape.h the shapes and their support functions; hull.h convex hulls;
-                      debug_mesh.h meshes for drawing them)
+                      debug_mesh.h meshes for drawing them; gjk.h distance and intersection)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;

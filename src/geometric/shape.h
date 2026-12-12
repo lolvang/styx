@@ -137,15 +137,15 @@ namespace styx {
       fp64 radius = 0
     );
 
-    // The point of the shape furthest in direction d (support mapping): a point p of the shape
-    // with dot( p, d ) as large as possible. d need not have length 1; for d = 0 the result is
-    // some point of the core. The core version works in the core's local space.
     // A shape of the hull made by make_hull_data, its centre of mass at position. With a radius
     // the centre of mass is still the core's (a rounded hull's true one is near it).
     shape make_hull(
       const vec3 &position, const quat &rotation, const hull_data *hull, fp64 radius = 0
     );
 
+    // The point of the shape furthest in direction d (support mapping): a point p of the shape
+    // with dot( p, d ) as large as possible. d need not have length 1; for d = 0 the result is
+    // some point of the core. The core version works in the core's local space.
     vec3 support( const shape_core &core, const vec3 &d );
     vec3 support( const shape &s, const vec3 &d );
 

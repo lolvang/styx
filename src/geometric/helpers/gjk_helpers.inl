@@ -1,0 +1,371 @@
+#pragma once
+#include "../shape.h"
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // GJK stops when the distance's relative error is below this: |v|^2 - v.w <= it * |v|^2
+      // bounds the gap between |v| (an upper bound) and v.w / |v| (a lower bound).
+      constexpr fp64 gjk_relative_tolerance = 1e-12;
+      // The cores count as touching when |v| is below this times the largest simplex vertex,
+      // where rounding keeps |v| from reaching 0 (the square of 1e-12).
+      constexpr fp64   gjk_touch_tolerance = 1e-24;
+      constexpr uint32 gjk_max_iterations  = 128;
+
+      // A shape prepared for a query: its core without the radius, and its rotation as a matrix,
+      // made once (the support function turns the direction in and the point out).
+      struct gjk_shape {
+        mat3       rotation;
+        vec3       position;
+        shape_core core;
+        fp64       _pad[6]; // unused: makes the padding to mat3's 64-byte alignment explicit
+                            // (MSVC warns about implicit padding)
+      };
+
+      inline gjk_shape gjk_prepare( const shape &s ) {
+        gjk_shape g;
+        g.core        = s.core;
+        g.core.radius = 0;
+        g.rotation    = mat3( s.rotation );
+        g.position    = s.position;
+        return g;
+      }
+
+      // The core's furthest point in world direction d: d * rotation is the direction in the
+      // core's local space (the transpose turns it back).
+      inline vec3 gjk_support( const gjk_shape &s, const vec3 &d ) {
+        return s.position + s.rotation * support( s.core, d * s.rotation );
+      }
+
+      // A simplex vertex: the point of the Minkowski difference A - B and the points of A and
+      // B it came from, for the witness points.
+      struct gjk_vertex {
+        vec3 w, a, b;
+      };
+
+      // The signed-volume step's answer: which simplex vertices span the closest point and their
+      // barycentric weights, in the order given.
+      struct gjk_sub {
+        uint32 count;
+        uint32 index[4];
+        fp64   weight[4];
+      };
+
+      inline bool gjk_same_sign( fp64 a, fp64 b ) {
+        return ( a > 0 && b > 0 ) || ( a < 0 && b < 0 );
+      }
+
+      inline gjk_sub gjk_one( uint32 i ) {
+        gjk_sub r;
+        r.count     = 1;
+        r.index[0]  = i;
+        r.weight[0] = 1;
+        return r;
+      }
+
+      inline vec3 gjk_point( const gjk_vertex *s, const gjk_sub &r ) {
+        vec3 v = s[r.index[0]].w * r.weight[0];
+        for( uint32 k = 1; k < r.count; ++k ) {
+          v += s[r.index[k]].w * r.weight[k];
+        }
+        return v;
+      }
+
+      // The axis along which |a| is largest (the first, on a tie).
+      inline uint32 gjk_largest_axis( const vec3 &a ) {
+        const fp64 x = a.x < 0 ? -a.x : a.x;
+        const fp64 y = a.y < 0 ? -a.y : a.y;
+        const fp64 z = a.z < 0 ? -a.z : a.z;
+        if( x >= y && x >= z ) {
+          return 0;
+        }
+        return y >= z ? 1 : 2;
+      }
+
+      // The closest point to the origin on segment i, j. The origin is projected onto the
+      // line, and the weights come from the coordinate along which the segment is longest,
+      // which keeps them accurate (Montanari et al.'s S1D).
+      inline gjk_sub gjk_segment( const gjk_vertex *s, uint32 i, uint32 j ) {
+        const vec3 a  = s[i].w;
+        const vec3 b  = s[j].w;
+        const vec3 t  = b - a;
+        const fp64 tt = dot( t, t );
+        if( tt == 0 ) {
+          return gjk_one( i );
+        }
+        const vec3   p  = a - t * ( dot( a, t ) / tt );
+        const uint32 k  = gjk_largest_axis( t );
+        const fp64   mu = a( k ) - b( k );
+        const fp64   ca = p( k ) - b( k ); // a's weight times mu
+        const fp64   cb = a( k ) - p( k ); // b's weight times mu
+        if( gjk_same_sign( mu, ca ) && gjk_same_sign( mu, cb ) ) {
+          gjk_sub r;
+          r.count     = 2;
+          r.index[0]  = i;
+          r.index[1]  = j;
+          r.weight[0] = ca / mu;
+          r.weight[1] = cb / mu;
+          return r;
+        }
+        return gjk_one( gjk_same_sign( mu, ca ) ? i : j );
+      }
+
+      // Twice the signed area of p, q, r projected onto the plane of axes k and l.
+      inline fp64 gjk_area( const vec3 &p, const vec3 &q, const vec3 &r, uint32 k, uint32 l ) {
+        return ( q( k ) - p( k ) ) * ( r( l ) - p( l ) ) -
+               ( q( l ) - p( l ) ) * ( r( k ) - p( k ) );
+      }
+
+      // The best of the candidates so far: the one closest to the origin, the first on a tie.
+      struct gjk_best {
+        gjk_sub sub; // count 0 until a candidate came
+        fp64    dd;  // its squared distance
+      };
+
+      inline gjk_best gjk_none() {
+        gjk_best b;
+        b.sub.count = 0;
+        b.dd        = 0;
+        return b;
+      }
+
+      inline gjk_best gjk_closer( const gjk_vertex *s, const gjk_best &best, const gjk_sub &r ) {
+        const vec3 v = gjk_point( s, r );
+        const fp64 d = dot( v, v );
+        if( best.sub.count == 0 || d < best.dd ) {
+          gjk_best b;
+          b.sub = r;
+          b.dd  = d;
+          return b;
+        }
+        return best;
+      }
+
+      // The closest point to the origin on triangle i, j, k. The origin is projected onto the
+      // plane, and its weights come from signed areas in the coordinate plane where the
+      // triangle's projection is largest (S2D). When a weight isn't positive, the origin lies
+      // beyond the opposite edge, and the answer is on one of those edges.
+      inline gjk_sub gjk_triangle( const gjk_vertex *s, uint32 i, uint32 j, uint32 k ) {
+        const vec3 a  = s[i].w;
+        const vec3 b  = s[j].w;
+        const vec3 c  = s[k].w;
+        const vec3 n  = cross( b - a, c - a );
+        const fp64 nn = dot( n, n );
+        fp64       ca = 0, cb = 0, cc = 0, mu = 0;
+        if( nn > 0 ) {
+          const vec3   p = n * ( dot( a, n ) / nn );
+          const uint32 x = gjk_largest_axis( n );
+          const uint32 u = x == 2 ? 0 : x + 1;
+          const uint32 w = u == 2 ? 0 : u + 1;
+          mu             = gjk_area( a, b, c, u, w );
+          ca             = gjk_area( p, b, c, u, w );
+          cb             = gjk_area( a, p, c, u, w );
+          cc             = gjk_area( a, b, p, u, w );
+          if( gjk_same_sign( mu, ca ) && gjk_same_sign( mu, cb ) && gjk_same_sign( mu, cc ) ) {
+            gjk_sub r;
+            r.count     = 3;
+            r.index[0]  = i;
+            r.index[1]  = j;
+            r.index[2]  = k;
+            r.weight[0] = ca / mu;
+            r.weight[1] = cb / mu;
+            r.weight[2] = cc / mu;
+            return r;
+          }
+        }
+        gjk_best best = gjk_none();
+        if( !gjk_same_sign( mu, ca ) ) {
+          best = gjk_closer( s, best, gjk_segment( s, j, k ) );
+        }
+        if( !gjk_same_sign( mu, cb ) ) {
+          best = gjk_closer( s, best, gjk_segment( s, i, k ) );
+        }
+        if( !gjk_same_sign( mu, cc ) ) {
+          best = gjk_closer( s, best, gjk_segment( s, i, j ) );
+        }
+        return best.sub;
+      }
+
+      // The closest point to the origin in tetrahedron 0..3. The weights are the cofactors of
+      // the 4x4 system [w0 w1 w2 w3; 1 1 1 1] * weights = [0 0 0 1] (Cramer's rule, S3D). All of
+      // the determinant's sign: the origin is inside. Otherwise the faces whose opposite vertex
+      // has a weight of the other sign face the origin, and the answer is on one of them.
+      inline gjk_sub gjk_tetrahedron( const gjk_vertex *s ) {
+        const vec3 w0 = s[0].w, w1 = s[1].w, w2 = s[2].w, w3 = s[3].w;
+        const fp64 c0 = -dot( w1, cross( w2, w3 ) );
+        const fp64 c1 = dot( w0, cross( w2, w3 ) );
+        const fp64 c2 = -dot( w0, cross( w1, w3 ) );
+        const fp64 c3 = dot( w0, cross( w1, w2 ) );
+        const fp64 m  = c0 + c1 + c2 + c3;
+        if(
+          gjk_same_sign( m, c0 ) && gjk_same_sign( m, c1 ) && gjk_same_sign( m, c2 ) &&
+          gjk_same_sign( m, c3 )
+        ) {
+          gjk_sub r;
+          r.count = 4;
+          for( uint32 k = 0; k < 4; ++k ) {
+            r.index[k] = k;
+          }
+          r.weight[0] = c0 / m;
+          r.weight[1] = c1 / m;
+          r.weight[2] = c2 / m;
+          r.weight[3] = c3 / m;
+          return r;
+        }
+        gjk_best best = gjk_none();
+        if( !gjk_same_sign( m, c0 ) ) {
+          best = gjk_closer( s, best, gjk_triangle( s, 1, 2, 3 ) );
+        }
+        if( !gjk_same_sign( m, c1 ) ) {
+          best = gjk_closer( s, best, gjk_triangle( s, 0, 2, 3 ) );
+        }
+        if( !gjk_same_sign( m, c2 ) ) {
+          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 3 ) );
+        }
+        if( !gjk_same_sign( m, c3 ) ) {
+          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 2 ) );
+        }
+        return best.sub;
+      }
+
+      inline gjk_sub gjk_closest( const gjk_vertex *s, uint32 count ) {
+        switch( count ) {
+          case 1: {
+            return gjk_one( 0 );
+          } break;
+          case 2: {
+            return gjk_segment( s, 0, 1 );
+          } break;
+          case 3: {
+            return gjk_triangle( s, 0, 1, 2 );
+          } break;
+        }
+        return gjk_tetrahedron( s );
+      }
+
+      // What a GJK run found. v is the point of A - B closest to the origin (A's core point
+      // minus B's), point_a and point_b the cores' closest points.
+      struct gjk_run {
+        bool   deep;      // the cores touch or overlap
+        bool   intersect; // intersect mode: the shapes, radii included, touch or overlap
+        bool   converged;
+        uint32 iterations;
+        vec3   v;
+        vec3   point_a;
+        vec3   point_b;
+      };
+
+      // GJK on two prepared cores. radius < 0 runs to convergence for the distance; radius >= 0
+      // (the sum of the shapes' radii) answers only whether the shapes intersect and stops as
+      // soon as that is known.
+      inline gjk_run gjk(
+        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
+      ) {
+        gjk_run run;
+        run.deep       = false;
+        run.intersect  = false;
+        run.converged  = true;
+        run.iterations = 1;
+
+        vec3 d = direction;
+        if( d.x == 0 && d.y == 0 && d.z == 0 ) {
+          d = a.position - b.position;
+          if( d.x == 0 && d.y == 0 && d.z == 0 ) {
+            d = vec3( 1, 0, 0 );
+          }
+        }
+        gjk_vertex s[4];
+        uint32     count = 1;
+        s[0].a           = gjk_support( a, -d );
+        s[0].b           = gjk_support( b, d );
+        s[0].w           = s[0].a - s[0].b;
+        gjk_sub sub      = gjk_one( 0 );
+        vec3    v        = s[0].w;
+        fp64    vv       = dot( v, v );
+        fp64    largest  = vv; // the largest |w|^2 in the simplex
+
+        const fp64 rr = radius >= 0 ? radius * radius : 0;
+        for( ;; ) {
+          if( vv <= gjk_touch_tolerance * largest ) {
+            run.deep      = true;
+            run.intersect = true;
+            break;
+          }
+          if( radius >= 0 && vv <= rr ) {
+            run.intersect = true; // within the radii already
+            break;
+          }
+          if( run.iterations == gjk_max_iterations ) {
+            run.converged = false;
+            run.intersect = vv <= rr;
+            break;
+          }
+          gjk_vertex n;
+          n.a = gjk_support( a, -v );
+          n.b = gjk_support( b, v );
+          n.w = n.a - n.b;
+          ++run.iterations;
+          const fp64 vw = dot( v, n.w );
+          if( radius >= 0 && vw > 0 && vw * vw > rr * vv ) {
+            break; // v separates the cores by more than the radii
+          }
+          if( vv - vw <= gjk_relative_tolerance * vv ) {
+            run.intersect = vv <= rr;
+            break; // converged
+          }
+          bool known = false;
+          for( uint32 k = 0; k < count; ++k ) {
+            known = known || ( s[k].w == n.w );
+          }
+          if( known ) {
+            run.intersect = vv <= rr;
+            break; // no progress: v is as close as rounding allows
+          }
+
+          // The new simplex: the vertices the closest point needs, with the new one.
+          gjk_vertex t[4];
+          for( uint32 k = 0; k < count; ++k ) {
+            t[k] = s[k];
+          }
+          t[count]           = n;
+          const gjk_sub next = gjk_closest( t, count + 1 );
+          const vec3    nv   = gjk_point( t, next );
+          const fp64    nvv  = dot( nv, nv );
+          if( next.count == 4 ) {
+            run.deep      = true;
+            run.intersect = true;
+            break;
+          }
+          if( nvv >= vv ) {
+            run.intersect = vv <= rr;
+            break; // rounding stopped the progress: keep the last simplex
+          }
+          for( uint32 k = 0; k < next.count; ++k ) {
+            s[k] = t[next.index[k]];
+          }
+          count   = next.count;
+          sub     = next;
+          v       = nv;
+          vv      = nvv;
+          largest = 0;
+          for( uint32 k = 0; k < count; ++k ) {
+            const fp64 ww = dot( s[k].w, s[k].w );
+            largest       = ww > largest ? ww : largest;
+          }
+          for( uint32 k = 0; k < count; ++k ) {
+            sub.index[k] = k;
+          }
+        }
+
+        run.v       = v;
+        run.point_a = s[0].a * sub.weight[0];
+        run.point_b = s[0].b * sub.weight[0];
+        for( uint32 k = 1; k < count; ++k ) {
+          run.point_a += s[k].a * sub.weight[k];
+          run.point_b += s[k].b * sub.weight[k];
+        }
+        return run;
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx

@@ -1,0 +1,54 @@
+#pragma once
+#include "shape.h"
+
+namespace styx {
+  namespace geometric {
+    // Distance and intersection of two convex shapes with GJK (Gilbert, Johnson and Keerthi),
+    // using the signed-volume method of Montanari, Petrinic and Barbieri (2017) for the point of
+    // the simplex closest to the origin. GJK runs on the cores; the radii are added afterwards,
+    // which is exact (the shape is the core plus a sphere), so rounded shapes converge as fast as
+    // their cores and an overlap within the radii is still measured.
+    //
+    // Every query works on the shapes' support functions alone, so every shape kind pairs with
+    // every other. The results are bit-identical across the CPU levels of one FMA family.
+    //
+    // Accuracy: GJK stops when the distance is known within 1e-12 of itself. On curved shapes
+    // (ellipsoids, cylinders, discs, frustums, rounding doesn't count) the last support points
+    // cluster and rounding can end the progress before that; such a distance is still an upper
+    // bound, and was within 1e-8 of itself in the tests (mostly 1e-10). Polyhedra and capsules
+    // come out within a few ulps of the exact distance.
+
+    // How a distance query ended.
+    enum gjk_status : uint32 {
+      gjk_separated = 0, // the shapes are apart: distance > 0
+      gjk_shallow   = 1, // the cores are apart but the radii overlap: distance <= 0 is minus the
+                         // depth, and the points and normal hold as when separated
+      gjk_deep = 2,      // the cores touch or overlap: only the status is known (the depth needs
+                         // EPA); distance is 0 and the points and normal are 0
+    };
+
+    // The result of distance(). point_a - point_b == normal * distance, up to rounding.
+    struct distance_res {
+      gjk_status status;
+      bool       converged;  // false: stopped at the iteration limit; distance is an upper bound
+      uint32     iterations; // support calls on each shape
+      fp64       distance;   // between the shapes, radii included; minus the depth when shallow
+      vec3       point_a;    // the closest point on A's surface (radius included), world space
+      vec3       point_b;    // the closest point on B's surface
+      vec3       normal;     // length 1, from B towards A: moving A by -distance * normal along
+                             // it makes the shapes touch
+    };
+
+    // The distance between two shapes, their closest points and the normal. `direction` is a
+    // guess of the normal (last frame's, for example); 0 starts from the shapes' positions.
+    distance_res distance(
+      const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 )
+    );
+
+    // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
+    // direction is found, so it is cheaper than distance() for shapes that are apart.
+    bool intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
+  } // namespace geometric
+} // namespace styx
+
+#include "gjk.inl"

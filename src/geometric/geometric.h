@@ -12,6 +12,7 @@
 #endif
 
 #include "debug_mesh.h"
+#include "gjk.h"
 #include "hull.h"
 #include "shape.h"
 

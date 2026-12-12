@@ -1,0 +1,393 @@
+#pragma once
+
+namespace styx {
+  namespace gjk_test {
+    using namespace geometric;
+
+    inline quat random_rotation( xor_shift::Rng32 &rng ) {
+      quat q;
+      do {
+        q = quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+      } while( dot( q, q ) > 1 || dot( q, q ) < 1e-6 );
+      return norm( q );
+    }
+
+    inline vec3 random_point( xor_shift::Rng32 &rng, fp64 r ) {
+      return vec3( rng.drand( -r, r ), rng.drand( -r, r ), rng.drand( -r, r ) );
+    }
+
+    // A shape of every kind (kind 0 to 9, as shape_type), random size and placement; rounded when
+    // `rounded`. Hulls are made from 12 random points in `a`.
+    inline shape random_shape(
+      xor_shift::Rng32 &rng, uint32 kind, bool rounded, fp64 spread, mem::arena_ref a
+    ) {
+      const vec3 p = random_point( rng, spread );
+      const quat q = random_rotation( rng );
+      const fp64 r = rounded ? rng.drand( 0.05, 0.4 ) : 0;
+      switch( kind ) {
+        case shape_point: {
+          return make_point( p, rounded ? r : 0 );
+        } break;
+        case shape_segment: {
+          return make_segment( p, q, rng.drand( 0.2, 1.5 ), r );
+        } break;
+        case shape_rectangle: {
+          return make_rectangle( p, q, rng.drand( 0.2, 1.5 ), rng.drand( 0.2, 1.5 ), r );
+        } break;
+        case shape_disc: {
+          return make_disc( p, q, rng.drand( 0.2, 1.5 ), r );
+        } break;
+        case shape_ellipse: {
+          return make_ellipse( p, q, rng.drand( 0.2, 1.5 ), rng.drand( 0.2, 1.5 ), r );
+        } break;
+        case shape_box: {
+          vec3 h( rng.drand( 0.2, 1.5 ), rng.drand( 0.2, 1.5 ), rng.drand( 0.2, 1.5 ) );
+          return make_box( p, q, h, r );
+        } break;
+        case shape_ellipsoid: {
+          vec3 h( rng.drand( 0.2, 1.5 ), rng.drand( 0.2, 1.5 ), rng.drand( 0.2, 1.5 ) );
+          return make_ellipsoid( p, q, h, r );
+        } break;
+        case shape_cylinder: {
+          return make_cylinder( p, q, rng.drand( 0.2, 1.5 ), rng.drand( 0.2, 1.5 ), r );
+        } break;
+        case shape_frustum: {
+          return make_frustum(
+            p, q, rng.drand( 0.4, 2.5 ), rng.drand( 0, 1.5 ), rng.drand( 0, 1.5 ), r
+          );
+        } break;
+      }
+      vec3 pts[12];
+      for( int i = 0; i < 12; ++i ) {
+        pts[i] = random_point( rng, 1.2 );
+      }
+      return make_hull( p, q, make_hull_data( pts, 12, a, a ), r );
+    }
+
+    // The closest point of triangle a, b, c to p (Ericson, Real-Time Collision Detection 5.1.5).
+    inline vec3 closest_on_triangle( const vec3 &p, const vec3 &a, const vec3 &b, const vec3 &c ) {
+      vec3 ab = b - a, ac = c - a, ap = p - a;
+      fp64 d1 = dot( ab, ap ), d2 = dot( ac, ap );
+      if( d1 <= 0 && d2 <= 0 ) {
+        return a;
+      }
+      vec3 bp = p - b;
+      fp64 d3 = dot( ab, bp ), d4 = dot( ac, bp );
+      if( d3 >= 0 && d4 <= d3 ) {
+        return b;
+      }
+      fp64 vc = d1 * d4 - d3 * d2;
+      if( vc <= 0 && d1 >= 0 && d3 <= 0 ) {
+        return a + ab * ( d1 / ( d1 - d3 ) );
+      }
+      vec3 cp = p - c;
+      fp64 d5 = dot( ab, cp ), d6 = dot( ac, cp );
+      if( d6 >= 0 && d5 <= d6 ) {
+        return c;
+      }
+      fp64 vb = d5 * d2 - d1 * d6;
+      if( vb <= 0 && d2 >= 0 && d6 <= 0 ) {
+        return a + ac * ( d2 / ( d2 - d6 ) );
+      }
+      fp64 va = d3 * d6 - d5 * d4;
+      if( va <= 0 && ( d4 - d3 ) >= 0 && ( d5 - d6 ) >= 0 ) {
+        return b + ( c - b ) * ( ( d4 - d3 ) / ( ( d4 - d3 ) + ( d5 - d6 ) ) );
+      }
+      fp64 denom = 1 / ( va + vb + vc );
+      return a + ab * ( vb * denom ) + ac * ( vc * denom );
+    }
+
+    // The squared distance between segments p1-q1 and p2-q2 (Ericson 5.1.9).
+    inline fp64 segment_distance_sqr(
+      const vec3 &p1, const vec3 &q1, const vec3 &p2, const vec3 &q2
+    ) {
+      vec3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+      fp64 a = dot( d1, d1 ), e = dot( d2, d2 ), f = dot( d2, r );
+      fp64 s = 0, t = 0;
+      auto clamp01 = []( fp64 x ) { return x < 0 ? 0 : ( x > 1 ? 1 : x ); };
+      if( a <= 1e-30 && e <= 1e-30 ) {
+        return dot( r, r );
+      }
+      if( a <= 1e-30 ) {
+        t = clamp01( f / e );
+      } else {
+        fp64 c = dot( d1, r );
+        if( e <= 1e-30 ) {
+          s = clamp01( -c / a );
+        } else {
+          fp64 b     = dot( d1, d2 );
+          fp64 denom = a * e - b * b;
+          s          = denom != 0 ? clamp01( ( b * f - c * e ) / denom ) : 0;
+          t          = ( b * s + f ) / e;
+          if( t < 0 ) {
+            t = 0;
+            s = clamp01( -c / a );
+          } else if( t > 1 ) {
+            t = 1;
+            s = clamp01( ( b - c ) / a );
+          }
+        }
+      }
+      vec3 x = ( p1 + d1 * s ) - ( p2 + d2 * t );
+      return dot( x, x );
+    }
+
+    inline vec3 world_vertex( const shape &s, uint32 v ) {
+      const hull_data &h = *s.core.params.hull.data;
+      return s.position + rotate( vec3( h.x[v], h.y[v], h.z[v] ), s.rotation );
+    }
+
+    // The squared distance between two disjoint solid hull shapes (radius 0) by brute force:
+    // every vertex against every face triangle of the other, every edge against every edge.
+    inline fp64 brute_distance_sqr( const shape &a, const shape &b ) {
+      fp64 best = 1e300;
+      for( int side = 0; side < 2; ++side ) {
+        const shape     &p  = side == 0 ? a : b;
+        const shape     &q  = side == 0 ? b : a;
+        const hull_data &hp = *p.core.params.hull.data;
+        const hull_data &hq = *q.core.params.hull.data;
+        for( uint32 v = 0; v < hp.vertex_count; ++v ) {
+          vec3 x = world_vertex( p, v );
+          for( uint32 f = 0; f < hq.face_count; ++f ) {
+            uint32 first = hq.face_first[f];
+            for( uint32 k = first + 1; k + 1 < hq.face_first[f + 1]; ++k ) {
+              vec3 c = closest_on_triangle(
+                x, world_vertex( q, hq.face_vertices[first] ),
+                world_vertex( q, hq.face_vertices[k] ), world_vertex( q, hq.face_vertices[k + 1] )
+              );
+              best = dot( x - c, x - c ) < best ? dot( x - c, x - c ) : best;
+            }
+          }
+        }
+      }
+      const hull_data &ha = *a.core.params.hull.data;
+      const hull_data &hb = *b.core.params.hull.data;
+      for( uint32 u = 0; u < ha.vertex_count; ++u ) {
+        for( uint32 k = ha.vertex_first[u]; k < ha.vertex_first[u + 1]; ++k ) {
+          for( uint32 w = 0; w < hb.vertex_count; ++w ) {
+            for( uint32 m = hb.vertex_first[w]; m < hb.vertex_first[w + 1]; ++m ) {
+              fp64 d = segment_distance_sqr(
+                world_vertex( a, u ), world_vertex( a, ha.vertex_neighbours[k] ),
+                world_vertex( b, w ), world_vertex( b, hb.vertex_neighbours[m] )
+              );
+              best = d < best ? d : best;
+            }
+          }
+        }
+      }
+      return best;
+    }
+
+    // What makes a distance result right whatever the shapes: point_a is A's furthest point
+    // along -normal and point_b B's along normal (so no pair of points is closer along the
+    // normal), and point_a - point_b is normal * distance. Returns the largest gap, relative to
+    // `scale`.
+    inline fp64 optimality_gap(
+      const shape &a, const shape &b, const distance_res &r, fp64 scale
+    ) {
+      fp64 ga = dot( support( a, -r.normal ) - r.point_a, -r.normal );
+      fp64 gb = dot( support( b, r.normal ) - r.point_b, r.normal );
+      fp64 gp = len( r.point_a - r.point_b - r.normal * r.distance );
+      fp64 g  = ga > gb ? ga : gb;
+      g       = gp > g ? gp : g;
+      g       = -ga > g ? -ga : g;
+      g       = -gb > g ? -gb : g;
+      return g / scale;
+    }
+
+    TEST_CASE( "gjk: spheres" ) {
+      shape a = make_sphere( vec3( 1, 2, 3 ), 0.5 );
+      shape b = make_sphere( vec3( 4, 6, 3 ), 1.5 );
+
+      distance_res r = distance( a, b );
+      CHECK( r.status == gjk_separated );
+      CHECK( r.converged );
+      CHECK( fabs( r.distance - 3 ) < 1e-14 );
+      CHECK( len( r.normal - vec3( -0.6, -0.8, 0 ) ) < 1e-14 );
+      CHECK( len( r.point_a - vec3( 1.3, 2.4, 3 ) ) < 1e-14 );
+      CHECK( len( r.point_b - vec3( 3.1, 4.8, 3 ) ) < 1e-14 );
+      CHECK( !intersect( a, b ) );
+
+      shape        c = make_sphere( vec3( 2.5, 4, 3 ), 2.5 ); // centres 2.5 apart, radii 3
+      distance_res s = distance( a, c );
+      CHECK( s.status == gjk_shallow );
+      CHECK( fabs( s.distance + 0.5 ) < 1e-14 ); // 0.5 deep
+      CHECK( intersect( a, c ) );
+
+      distance_res d = distance( a, make_sphere( vec3( 1, 2, 3 ), 1 ) ); // the same centre
+      CHECK( d.status == gjk_deep );
+      CHECK( d.distance == 0 );
+      CHECK( intersect( a, make_sphere( vec3( 1, 2, 3 ), 1 ) ) );
+
+      distance_res p = distance( make_point( vec3( 0, 0, 0 ) ), make_point( vec3( 0, 0, 0 ) ) );
+      CHECK( p.status == gjk_deep );
+      distance_res q = distance( make_point( vec3( 0, 0, 0 ) ), make_point( vec3( 0, 3, 4 ) ) );
+      CHECK( q.status == gjk_separated );
+      CHECK( q.distance == 5 );
+    }
+
+    // Capsules against the exact distance between their segments.
+    TEST_CASE( "gjk: capsules against the segment distance" ) {
+      xor_shift::Rng32 rng( 21 );
+      fp64             worst = 0;
+      int              apart = 0, shallow = 0, deep = 0;
+      for( int i = 0; i < 2000; ++i ) {
+        shape a = make_segment(
+          random_point( rng, 2 ), random_rotation( rng ), rng.drand( 0.1, 1.5 ), rng.drand( 0, 0.5 )
+        );
+        shape b = make_segment(
+          random_point( rng, 2 ), random_rotation( rng ), rng.drand( 0.1, 1.5 ), rng.drand( 0, 0.5 )
+        );
+        vec3 ea   = rotate( vec3( 0, a.core.params.segment.half_length, 0 ), a.rotation );
+        vec3 eb   = rotate( vec3( 0, b.core.params.segment.half_length, 0 ), b.rotation );
+        fp64 core = sqrt(
+          segment_distance_sqr( a.position - ea, a.position + ea, b.position - eb, b.position + eb )
+        );
+        distance_res r = distance( a, b );
+        CHECK( r.converged );
+        if( core < 1e-9 ) {
+          CHECK( r.status == gjk_deep );
+          ++deep;
+          continue;
+        }
+        REQUIRE( r.status != gjk_deep );
+        fp64 exact = core - a.core.radius - b.core.radius;
+        worst      = fabs( r.distance - exact ) > worst ? fabs( r.distance - exact ) : worst;
+        CHECK( ( r.status == gjk_separated ) == ( exact > 0 ) );
+        CHECK( intersect( a, b ) == ( exact <= 0 ) );
+        ( exact > 0 ? apart : shallow ) += 1;
+      }
+      CHECK( worst < 1e-12 );
+      CHECK( apart > 100 );
+      CHECK( shallow > 100 );
+    }
+
+    // Polyhedra against the brute-force distance over every feature pair.
+    TEST_CASE( "gjk: hulls against brute force" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 22 );
+      fp64               worst = 0;
+      int                apart = 0, deep = 0;
+      for( int i = 0; i < 400; ++i ) {
+        shape        x = random_shape( rng, shape_hull, false, 2.5, a );
+        shape        y = i % 2 == 0 ? random_shape( rng, shape_hull, false, 2.5, a ) :
+                                      random_shape( rng, shape_box, false, 2.5, a );
+        distance_res r = distance( x, y );
+        CHECK( r.converged );
+        if( r.status == gjk_deep ) {
+          ++deep;
+          CHECK( intersect( x, y ) );
+          continue;
+        }
+        if( y.core.type == shape_box ) {
+          continue; // the box has no hull data for the brute force; covered by the gaps below
+        }
+        fp64 exact = sqrt( brute_distance_sqr( x, y ) );
+        worst      = fabs( r.distance - exact ) > worst ? fabs( r.distance - exact ) : worst;
+        CHECK( !intersect( x, y ) );
+        ++apart;
+      }
+      CHECK( worst < 1e-12 );
+      CHECK( apart > 50 );
+      CHECK( deep > 50 );
+    }
+
+    // Every pair of kinds, rounded or not: the result is optimal (no closer pair along the normal),
+    // symmetric, unchanged by moving both shapes together or by the starting direction, and
+    // intersect agrees with it.
+    TEST_CASE( "gjk: every pair of kinds" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 23 );
+      fp64               worst_gap = 0, worst_sym = 0, worst_move = 0;
+      uint32             most      = 0;
+      int                counts[3] = { 0, 0, 0 };
+      bool               converged = true, agree = true, normals = true;
+      for( uint32 ka = 0; ka <= shape_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_hull; ++kb ) {
+          for( int i = 0; i < 40; ++i ) {
+            bool         rounded = i % 2 == 1;
+            shape        x       = random_shape( rng, ka, rounded, 2.5, a );
+            shape        y       = random_shape( rng, kb, rounded && i % 4 == 1, 2.5, a );
+            distance_res r       = distance( x, y );
+            converged            = converged && r.converged;
+            most                 = r.iterations > most ? r.iterations : most;
+            counts[r.status] += 1;
+            agree = agree && intersect( x, y ) == ( r.status != gjk_separated );
+            if( r.status == gjk_deep ) {
+              continue;
+            }
+            normals    = normals && fabs( len( r.normal ) - 1 ) < 1e-14;
+            fp64 scale = 1 + len( x.position ) + len( y.position );
+            fp64 gap   = optimality_gap( x, y, r, scale );
+            worst_gap  = gap > worst_gap ? gap : worst_gap;
+
+            distance_res back = distance( y, x );
+            fp64         sym  = fabs( back.distance - r.distance ) + len( back.normal + r.normal );
+            worst_sym         = sym > worst_sym ? sym : worst_sym;
+
+            vec3 t( 3.25, -1.5, 0.75 );
+            x.position += t;
+            y.position += t;
+            distance_res moved = distance( x, y, vec3( 0.3, 0.2, -1 ) ); // another start, too
+            fp64         m     = fabs( moved.distance - r.distance );
+            worst_move         = m > worst_move ? m : worst_move;
+          }
+        }
+      }
+      CHECK( converged );
+      CHECK( agree );
+      CHECK( normals );
+      // On curved shapes rounding sometimes stops GJK before the 1e-12 tolerance, within about
+      // 1e-8 of the distance (measured 1e-10 here); the order of the shapes changes nothing.
+      CHECK( worst_gap < 1e-8 );
+      CHECK( worst_sym == 0 );
+      CHECK( worst_move < 1e-8 );
+      CHECK( most < 64 );
+      CHECK( counts[gjk_separated] > 1000 );
+      CHECK( counts[gjk_shallow] > 50 );
+      CHECK( counts[gjk_deep] > 200 );
+    }
+
+    // Degenerate configurations: parallel edges and faces, touching, flat against flat.
+    TEST_CASE( "gjk: degenerate configurations" ) {
+      quat id = quat( 0, 0, 0, 1 );
+      // Boxes face to face, 0.5 apart, the faces' overlap a square: any point of it is closest.
+      shape        a = make_box( vec3( 0, 0, 0 ), id, vec3( 1, 1, 1 ) );
+      shape        b = make_box( vec3( 2.5, 0.3, -0.2 ), id, vec3( 1, 1, 1 ) );
+      distance_res r = distance( a, b );
+      CHECK( r.status == gjk_separated );
+      CHECK( fabs( r.distance - 0.5 ) < 1e-14 );
+      CHECK( len( r.normal - vec3( -1, 0, 0 ) ) < 1e-14 );
+      CHECK( fabs( r.point_a.x - 1 ) < 1e-14 );
+      CHECK( fabs( r.point_b.x - 1.5 ) < 1e-14 );
+
+      // Touching faces: the cores touch, so it is deep (EPA's work), and they intersect.
+      shape t = make_box( vec3( 2, 0.3, -0.2 ), id, vec3( 1, 1, 1 ) );
+      CHECK( distance( a, t ).status == gjk_deep );
+      CHECK( intersect( a, t ) );
+
+      // Parallel segments side by side, and in line.
+      shape        s1 = make_segment( vec3( 0, 0, 0 ), id, 1 );
+      shape        s2 = make_segment( vec3( 2, 0.5, 0 ), id, 1 );
+      distance_res p  = distance( s1, s2 );
+      CHECK( fabs( p.distance - 2 ) < 1e-14 );
+      shape        s3 = make_segment( vec3( 0, 3, 0 ), id, 1 );
+      distance_res q  = distance( s1, s3 );
+      CHECK( fabs( q.distance - 1 ) < 1e-14 );
+      CHECK( len( q.normal - vec3( 0, -1, 0 ) ) < 1e-14 );
+
+      // Coplanar discs, apart and overlapping: no volume anywhere.
+      shape d1 = make_disc( vec3( 0, 0, 0 ), id, 1 );
+      shape d2 = make_disc( vec3( 3, 0, 0 ), id, 1.5 );
+      CHECK( fabs( distance( d1, d2 ).distance - 0.5 ) < 1e-12 );
+      shape d3 = make_disc( vec3( 2, 0, 0 ), id, 1.5 );
+      CHECK( distance( d1, d3 ).status == gjk_deep );
+
+      // A point on a box's face and just off it.
+      CHECK( distance( make_point( vec3( 1, 0.2, 0.3 ) ), a ).status == gjk_deep );
+      distance_res e = distance( make_point( vec3( 1 + 1e-6, 0.2, 0.3 ) ), a );
+      CHECK( e.status == gjk_separated );
+      CHECK( fabs( e.distance - 1e-6 ) < 1e-15 );
+    }
+  } // namespace gjk_test
+} // namespace styx
