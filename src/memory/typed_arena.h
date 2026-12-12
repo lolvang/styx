@@ -9,7 +9,8 @@
 
 namespace styx {
   namespace mem {
-    // Typed arenas: an array of one type T that grows at the end and is emptied all at once.
+    // Typed arenas: an array of one type T that grows at the end, shrinks there with pop and is
+    // emptied all at once.
     // One class template per arena kind, plus typed_arena_ref<T> to pass to subfunctions. They
     // hold the same arena_state as the untyped arenas and share all their code: each member is
     // a one-line call to a function in helpers/ (namespace helpers, not part of the API) with
@@ -30,6 +31,19 @@ namespace styx {
     //   push_zeroed(), push_array_zeroed( n )   the bytes zeroed, then default-initialised
     // push… never returns null: a full arena is reported through STYX_MEM_FAIL, then abort.
     // try_push… returns nullptr instead.
+    //
+    // last() is the last element, or nullptr when there is none, and pop( n = 1 ) ends the last
+    // n elements, or returns false and changes nothing when fewer are there. Read the element
+    // through last() before popping it: a popped element is poisoned like reset memory.
+    //
+    //   while( const item *t = stack.last() ) {
+    //     use( *t );
+    //     stack.pop();
+    //   }
+    //
+    // pop is a partial reset whose memory the next pushes reuse, as the untyped arenas' pop (see
+    // arena_state): it keeps the memory, isn't counted as a reset and isn't thread safe. Every
+    // class has both, typed_arena_ref too.
 
     // A non-owning handle to any typed arena of T, for subfunctions that push into an array the
     // caller owns: push and read, but no reset (the lifetime belongs to the owner, as with
@@ -67,6 +81,11 @@ namespace styx {
         return helpers::typed_try_push_array_zeroed<T>( *s_, n );
       }
       std::size_t count() const { return ( *s_ ).pos / sizeof( T ); }
+      bool        pop( std::size_t n = 1 ) { return helpers::typed_pop( *s_, n, sizeof( T ) ); }
+      T          *last() { return static_cast<T *>( helpers::typed_last( *s_, sizeof( T ) ) ); }
+      const T    *last() const {
+        return static_cast<const T *>( helpers::typed_last( *s_, sizeof( T ) ) );
+      }
       // the most elements held at any time since creation
       std::size_t high_water() const { return helpers::high_water( *s_ ) / sizeof( T ); }
       std::size_t capacity() const { return ( *s_ ).cap / sizeof( T ); }
@@ -160,8 +179,13 @@ namespace styx {
       const T *begin() const { return data(); }
       const T *end() const { return data() + count(); }
       void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      void     release() { helpers::release( s_ ); }    // lets go of the buffer; then empty
-               operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+      bool     pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
+      const T *last() const {
+        return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
+      }
+      void release() { helpers::release( s_ ); } // lets go of the buffer; then empty
+           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
 
       private:
       arena_state s_;
@@ -238,8 +262,13 @@ namespace styx {
       const T *begin() const { return data(); }
       const T *end() const { return data() + count(); }
       void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      void     release() { helpers::release( s_ ); } // gives the memory back to the OS; then empty
-               operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+      bool     pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
+      const T *last() const {
+        return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
+      }
+      void release() { helpers::release( s_ ); } // gives the memory back to the OS; then empty
+           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
 
       private:
       arena_state s_;
@@ -324,6 +353,11 @@ namespace styx {
       const T    *end() const { return data() + count(); }
       std::size_t committed() const { return s_.end / sizeof( T ); } // fit without a commit
       void        reset() { helpers::rewind_to( s_, 0 ); } // ends every element's lifetime; O(1)
+      bool        pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      T          *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
+      const T    *last() const {
+        return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
+      }
       void reset_and_decommit() { helpers::reset_and_decommit( s_ ); } // and pages above initial
       void release() { helpers::release( s_ ); } // gives the memory back to the OS; then empty
            operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }

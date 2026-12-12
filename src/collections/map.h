@@ -53,6 +53,14 @@ namespace styx {
     // that leaves behind, so a caller can poll for waste and copy_live() into a fresh arena at
     // a time that suits it. The slot table is private: its growth strategy may change.
     //
+    // Memory per entry: the entry itself (sizeof(entry)) plus an erased bit, in blocks of
+    // EntriesPerBlock, so the last block may be mostly empty; and 8 bytes per slot, with 4/3 to
+    // 8/3 slots per live entry (11 to 21 bytes). A map that grew also leaves its old slot
+    // tables behind, at most as much again, so it takes sizeof(entry) + 11 to 43 bytes per
+    // entry; a reserve that covers every insert leaves none. The directory adds 16 bytes per
+    // block at most. The first insert takes one whole block and a 16-slot table. `bytes` says
+    // what a map has taken.
+    //
     // K and V must be trivially destructible. The map holds an arena_ref and must not outlive
     // a move of its arena; under STYX_MEM_CHECK it checks that the arena wasn't reset under
     // it. It can be moved, which leaves the source empty, but not copied.

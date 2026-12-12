@@ -69,6 +69,7 @@ namespace styx {
     inline std::size_t arena_ref::capacity() const { return s_->cap; }
     inline std::size_t arena_ref::high_water() const { return helpers::high_water( *s_ ); }
     inline std::size_t arena_ref::reset_count() const { return s_->resets; }
+    inline bool        arena_ref::pop( std::size_t bytes ) { return helpers::pop( *s_, bytes ); }
 
     // buffer_arena
 
@@ -136,6 +137,7 @@ namespace styx {
     inline std::size_t buffer_arena::capacity() const { return s_.cap; }
     inline std::size_t buffer_arena::high_water() const { return helpers::high_water( s_ ); }
     inline void        buffer_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline bool        buffer_arena::pop( std::size_t bytes ) { return helpers::pop( s_, bytes ); }
     inline void        buffer_arena::release() {
       helpers::release( s_ ); // reserved == 0: lets go of the buffer without freeing it
     }
@@ -207,6 +209,7 @@ namespace styx {
     inline std::size_t  fixed_arena::capacity() const { return s_.cap; }
     inline std::size_t  fixed_arena::high_water() const { return helpers::high_water( s_ ); }
     inline void         fixed_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline bool         fixed_arena::pop( std::size_t bytes ) { return helpers::pop( s_, bytes ); }
     inline void         fixed_arena::release() { helpers::release( s_ ); }
     inline fixed_arena::operator arena_ref() { return arena_ref( s_ ); }
 
@@ -274,13 +277,14 @@ namespace styx {
     template <class T> inline T *growing_arena::try_push_array_zeroed( std::size_t n ) {
       return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
     }
-    inline std::size_t    growing_arena::pos() const { return s_.pos; }
-    inline std::size_t    growing_arena::capacity() const { return s_.cap; }
-    inline std::size_t    growing_arena::committed() const { return s_.end; }
-    inline std::size_t    growing_arena::high_water() const { return helpers::high_water( s_ ); }
-    inline void           growing_arena::reset() { helpers::rewind_to( s_, 0 ); }
-    inline void           growing_arena::reset_and_decommit() { helpers::reset_and_decommit( s_ ); }
-    inline void           growing_arena::release() { helpers::release( s_ ); }
+    inline std::size_t growing_arena::pos() const { return s_.pos; }
+    inline std::size_t growing_arena::capacity() const { return s_.cap; }
+    inline std::size_t growing_arena::committed() const { return s_.end; }
+    inline std::size_t growing_arena::high_water() const { return helpers::high_water( s_ ); }
+    inline void        growing_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline bool        growing_arena::pop( std::size_t bytes ) { return helpers::pop( s_, bytes ); }
+    inline void        growing_arena::reset_and_decommit() { helpers::reset_and_decommit( s_ ); }
+    inline void        growing_arena::release() { helpers::release( s_ ); }
     inline growing_arena::operator arena_ref() { return arena_ref( s_ ); }
   } // namespace mem
 } // namespace styx

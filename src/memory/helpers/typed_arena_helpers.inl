@@ -60,6 +60,15 @@ namespace styx {
 
       // The arenas never run destructors, so every typed push takes only trivially destructible
       // types. The typed classes check it too, for a clearer error at the class.
+      // The typed arenas' pop: n elements of `size` bytes, or false when fewer are there.
+      inline bool typed_pop( arena_state &s, std::size_t n, std::size_t size ) {
+        return n <= s.pos / size && pop( s, n * size );
+      }
+      // The typed arenas' last(): the last element, or nullptr when there is none.
+      inline void *typed_last( const arena_state &s, std::size_t size ) {
+        return s.pos >= size ? s.data + s.pos - size : nullptr;
+      }
+
       template <class T> void check_type() {
         static_assert(
           std::is_trivially_destructible<T>::value,

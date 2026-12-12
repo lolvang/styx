@@ -82,6 +82,18 @@ namespace styx {
         return new( data + count++ ) T( value );
       }
 
+      // Ends the last n elements, whose memory the next pushes reuse; false, changing nothing,
+      // when fewer are there.
+      bool pop( std::size_t n = 1 ) {
+        if( n > count ) {
+          return false;
+        }
+        count -= n;
+        return true;
+      }
+      // The last element, or nullptr when there is none: read it here before popping it.
+      T *last() const { return count != 0 ? data + count - 1 : nullptr; }
+
       T &operator[]( std::size_t i ) const {
         helpers::check_resets( arena, data, resets, "fixed_array" );
         helpers::check_index( i, count, "fixed_array" );
@@ -120,9 +132,15 @@ namespace styx {
     //     for( particle &p : a.block( k ) ) { ... }
     //   }
     //
+    // last() is the last element (nullptr when empty), pop( n ) ends the last n elements and
+    // clear() all of them, but both keep the blocks, and
+    // later pushes fill them again before taking new ones, so an array emptied and refilled in
+    // a loop takes memory only for the largest fill. Pointers to ended elements then point at
+    // the new ones.
+    //
     // The fields are public; change them only together: block k is dir[k], every block but the
-    // last holds per_block elements, and count fills blocks of the dir_cap the directory has
-    // room for.
+    // last in use holds per_block elements, the blocks from `blocks` up to `taken` are kept for
+    // reuse, and count fills blocks of the dir_cap the directory has room for.
     template <class T, std::size_t BlockBytes = 16384> struct block_array {
       static_assert(
         std::is_trivially_destructible<T>::value,
@@ -134,18 +152,19 @@ namespace styx {
       mem::arena_ref arena;
       void         **dir;     // the blocks, each T[per_block]; null before the first push
       std::size_t    blocks;  // blocks in use
+      std::size_t    taken;   // blocks taken from the arena: in use, then kept by clear()
       std::size_t    dir_cap; // block pointers the directory has room for
       std::size_t    count;   // elements
       std::size_t    resets;  // the arena's reset count when the directory was first taken
 
       explicit block_array( mem::arena_ref a )
-      : arena( a ), dir( nullptr ), blocks( 0 ), dir_cap( 0 ), count( 0 ),
+      : arena( a ), dir( nullptr ), blocks( 0 ), taken( 0 ), dir_cap( 0 ), count( 0 ),
         resets( a.reset_count() ) {}
       block_array( const block_array & )            = delete;
       block_array &operator=( const block_array & ) = delete;
       block_array( block_array &&other ) noexcept
-      : arena( other.arena ), dir( other.dir ), blocks( other.blocks ), dir_cap( other.dir_cap ),
-        count( other.count ), resets( other.resets ) {
+      : arena( other.arena ), dir( other.dir ), blocks( other.blocks ), taken( other.taken ),
+        dir_cap( other.dir_cap ), count( other.count ), resets( other.resets ) {
         other.empty();
       }
       // The old elements stay in their arena until its reset.
@@ -154,6 +173,7 @@ namespace styx {
           arena   = other.arena;
           dir     = other.dir;
           blocks  = other.blocks;
+          taken   = other.taken;
           dir_cap = other.dir_cap;
           count   = other.count;
           resets  = other.resets;
@@ -164,6 +184,28 @@ namespace styx {
 
       T *push() { return new( slot() ) T; }
       T *push( const T &value ) { return new( slot() ) T( value ); }
+
+      // Ends the last n elements, keeping their blocks for the pushes that follow; false,
+      // changing nothing, when fewer are there.
+      bool pop( std::size_t n = 1 ) {
+        if( n > count ) {
+          return false;
+        }
+        count -= n;
+        blocks = ( count + per_block - 1 ) / per_block;
+        return true;
+      }
+      // The last element, or nullptr when there is none: read it here before popping it.
+      T *last() const {
+        return count != 0 ?
+                 static_cast<T *>( dir[( count - 1 ) / per_block] ) + ( count - 1 ) % per_block :
+                 nullptr;
+      }
+      // Empties the array and keeps its blocks for the pushes that follow.
+      void clear() {
+        count  = 0;
+        blocks = 0;
+      }
 
       T &operator[]( std::size_t i ) const {
         helpers::check_resets( arena, dir, resets, "block_array" );
@@ -183,6 +225,7 @@ namespace styx {
       void empty() {
         dir     = nullptr;
         blocks  = 0;
+        taken   = 0;
         dir_cap = 0;
         count   = 0;
       }
@@ -190,15 +233,18 @@ namespace styx {
         helpers::check_resets( arena, dir, resets, "block_array" );
         const std::size_t in_block = count % per_block;
         if( in_block == 0 ) {
-          if( dir == nullptr ) {
-            resets = arena.reset_count();
+          if( blocks == taken ) {
+            if( dir == nullptr ) {
+              resets = arena.reset_count();
+            }
+            const helpers::directory d =
+              helpers::grow_directory( arena, dir, taken, dir_cap, "block_array" );
+            dir     = d.blocks;
+            dir_cap = d.cap;
+            dir[taken] =
+              arena.push_bytes( per_block * sizeof( T ), alignof( T ) > 64 ? alignof( T ) : 64 );
+            ++taken;
           }
-          const helpers::directory d =
-            helpers::grow_directory( arena, dir, blocks, dir_cap, "block_array" );
-          dir     = d.blocks;
-          dir_cap = d.cap;
-          dir[blocks] =
-            arena.push_bytes( per_block * sizeof( T ), alignof( T ) > 64 ? alignof( T ) : 64 );
           ++blocks;
         }
         ++count;

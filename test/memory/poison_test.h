@@ -115,6 +115,29 @@ namespace styx {
       q[63] = 1;
     }
 
+    // pop poisons what it ends, as a reset does, and leaves what stays below untouched.
+    TEST_CASE( "mem_poison_pop" ) {
+      fixed_arena    a( 4096 );
+      unsigned char *keep = static_cast<unsigned char *>( a.push_bytes( 32, 1 ) );
+      unsigned char *p    = static_cast<unsigned char *>( a.push_bytes( 64, 1 ) );
+      std::memset( keep, 0x11, 32 );
+      std::memset( p, 0xab, 64 );
+      a.pop( 64 );
+      CHECK( !poisoned( keep + 31 ) );
+      CHECK( keep[31] == 0x11 );
+#if defined( STYX_MEM_ASAN )
+      CHECK( poisoned( p ) );
+      CHECK( poisoned( p + 63 ) );
+#elif defined( STYX_MEM_POISON )
+      CHECK( p[0] == mem::helpers::poison_fill );
+      CHECK( p[63] == mem::helpers::poison_fill );
+#else
+      CHECK( p[0] == 0xab ); // a pop touches no memory
+#endif
+      CHECK( static_cast<unsigned char *>( a.push_bytes( 64, 1 ) ) == p );
+      CHECK( !poisoned( p ) );
+    }
+
     // A buffer arena gives its buffer back unpoisoned: on destruction, release and move
     // assignment, so the caller's memory (here the stack) is usable again.
     TEST_CASE( "mem_poison_buffer_returned" ) {

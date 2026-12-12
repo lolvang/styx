@@ -421,6 +421,18 @@ namespace styx {
         abort_quietly();
       }
 
+      // Moves the position down by `bytes`, ending the lifetime of the last pushes, and keeps the
+      // memory for the pushes that follow; false, changing nothing, when fewer bytes are in use.
+      // Not counted as a reset: collections made earlier keep passing the STYX_MEM_CHECK reset
+      // check, so one whose memory was popped isn't caught.
+      inline bool pop( arena_state &s, std::size_t bytes ) {
+        if( bytes > s.pos ) {
+          return false;
+        }
+        lower_pos( s, s.pos - bytes );
+        return true;
+      }
+
       // Reserves address space for `bytes` (a whole number of pages) of data starting at a
       // multiple of `align`. A reservation starts on the reserve granularity (64 KiB on Windows,
       // a page elsewhere); a larger alignment reserves `align` more and starts the data inside,

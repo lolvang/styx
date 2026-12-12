@@ -278,7 +278,7 @@ FMA (6-7% faster without).
 styx never allocates behind the caller's back: code that needs memory takes it from an arena the
 caller owns. An arena hands out memory by moving a position forward (a push) and frees all of it
 at once (a reset), so everything in one arena has one lifetime: pushed during one phase (a frame,
-a step of an algorithm), dead together at the next reset. Nothing frees part of an arena.
+a step of an algorithm), dead together at the next reset. `pop` ends the last pushes early.
 
 | Kind | Memory | Grows |
 |---|---|---|
@@ -302,6 +302,21 @@ pages above `initial` back; `release` (or the destructor) gives everything back.
   `count()`, `capacity()`, `data()`, and `begin()` / `end()` for range-for loops.
 - **Refs:** `arena_ref` and `typed_arena_ref<T>` let a function push into an arena it doesn't
   own; they can't reset it. A ref must not outlive a move of its arena.
+- **Pop:** `pop( bytes )` on an arena or `arena_ref`, `pop( n = 1 )` elements on a typed arena
+  or `typed_arena_ref`, rewinds the position: a partial reset of the last pushes, whose memory
+  the next pushes reuse. It returns false and changes nothing when less is there. It keeps the
+  memory (committed pages stay committed) and isn't counted by `reset_count()`. A function can
+  rewind its own pushes on a scratch arena this way before it returns. It isn't thread safe and
+  pops whatever was pushed last, so it suits one owner with nothing pushed after its pushes. A
+  typed arena's `last()` is its last element, or nullptr when it is empty: read an element
+  through it before popping, since a popped element is poisoned like reset memory:
+
+  ```cpp
+  while( const item *t = stack.last() ) {
+    use( *t );
+    stack.pop();
+  }
+  ```
 - **Growing in place:** `arena_ref::resize_last( p, old_size, new_size )` resizes the block at
   `p` in place when it is the arena's last push and the new size fits, and returns whether it
   did; on `false` nothing changed, and the caller pushes a new block and copies. A collection
@@ -344,7 +359,7 @@ read; their peaks are the largest seen by an update, so a peak between two updat
 | Macro | Build option | What it does |
 |---|---|---|
 | `STYX_MEM_CHECK` | (the tests always define it) | the typed `operator[]` checks the index against `count()` and reports through `STYX_MEM_FAIL`; the collections check theirs too (see [Collections](#collections)) |
-| `STYX_MEM_POISON` | `-Dmem-poison` | memory at and above the position is poisoned under ASan, so a stale or overrunning access is reported; without ASan a reset fills what it frees with 0xDD |
+| `STYX_MEM_POISON` | `-Dmem-poison` | memory at and above the position is poisoned under ASan, so a stale or overrunning access is reported; without ASan a reset or pop fills what it frees with 0xDD |
 | (ASan) | `-Dasan` (MSVC only: zig ships no ASan runtime) | builds with `-fsanitize=address` |
 
 **Speed.** A push onto a warm typed arena costs 0.55-0.65 ns, as fast as a hand-written bump
@@ -394,8 +409,12 @@ arrays whose size isn't known. All three have `push` and `operator[]`. The two i
 keep their state in public fields, as a slice does (`data`, `count`, `cap` on a fixed array;
 `dir`, `blocks`, `count` on a block array): elements can be written into a fixed array's `data`
 and counted after, and `a.count = 0` empties it; keeping the fields sensible is the caller's
-job. A block array's `operator[]` loads its directory first, so read everything block by block,
-which is as fast as a contiguous array
+job. Both have `last()` and `pop( n = 1 )`, as the typed arenas do: `pop` ends the last `n`
+elements, or returns false when fewer are there; a block array also has `clear()`, which ends
+all of them. A block array keeps the blocks it no longer uses, and the
+next pushes fill them again, so an array emptied and refilled in a loop takes memory only for
+its largest fill. A block array's `operator[]` loads its directory first, so read everything
+block by block, which is as fast as a contiguous array
 ([explorations/block_reads](explorations/block_reads/README.md)):
 
 ```cpp
@@ -452,6 +471,13 @@ directory, and finds them through a table of slots with open addressing and line
 most 3/4 full. Entries never move, so a pointer to a value stays valid until the arena's reset,
 and iteration visits the live entries in insertion order. Nothing is taken from the arena until
 the first insert; a reserve given to the constructor is a hint.
+
+Each entry costs its own size plus the slot table's 8 bytes per slot, at 4/3 to 8/3 slots per
+entry. A map that grows also leaves its old slot tables in the arena, so it takes the entry's
+size plus 11 to 43 bytes per entry; a reserve that covers every insert keeps it to 11 to 21.
+Entries come in blocks of `EntriesPerBlock`, so the first insert takes a whole block (4 KB for
+16-byte entries) and the last block may be mostly empty. The `bytes` field says what a map has
+taken.
 
 ```cpp
 col::hash_map<col::str_slice, int> counts( arena );

@@ -23,7 +23,15 @@ namespace styx {
     // it; use the arena classes' members, not its fields.
     //
     // Everything in an arena has one lifetime: it is pushed during one phase and dies together
-    // at the next reset. Nothing frees part of an arena.
+    // at the next reset, unless pop() ends the last pushes early.
+    //
+    // pop( bytes ) rewinds the position by `bytes`: a partial reset of the last pushes, whose
+    // memory the next pushes reuse. It returns false, changing nothing, when fewer bytes are in
+    // use. It keeps the memory (committed pages stay committed) and
+    // isn't counted as a reset. It is not thread safe: it pops whatever was pushed last, so on
+    // an arena shared between users it suits one owner rewinding its own pushes, with nothing
+    // pushed after them. A push's alignment padding stays below the popped bytes, so popping
+    // exactly what a push asked for undoes it but for that padding.
     struct arena_state {
       char       *data;       // first usable byte
       std::size_t pos;        // bytes in use
@@ -37,9 +45,9 @@ namespace styx {
       std::size_t data_align; // the largest power of two data is a multiple of (0: no data);
                               // a push aligned to at most this aligns pos alone
       std::size_t high;       // the most pos was before any rewind; the peak is max( high, pos )
-      std::size_t resets;     // rewinds and releases so far, so a collection can check under
-                              // STYX_MEM_CHECK that its memory hasn't been reset under it
-      arena_link link;        // its tracker's list, if tracked
+      std::size_t resets; // resets and releases so far (not pops), so a collection can check under
+                          // STYX_MEM_CHECK that its memory hasn't been reset under it
+      arena_link link;    // its tracker's list, if tracked
       // pos, end and high are written with relaxed atomic stores, so a memory_tracker may read
       // them from another thread while the arena is pushed to.
     };
@@ -95,7 +103,9 @@ namespace styx {
 
       std::size_t pos() const;
       std::size_t capacity() const;
-      std::size_t high_water() const; // the most bytes in use at any time since creation
+      std::size_t high_water() const;       // the most bytes in use at any time since creation
+      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
+
       // How many times the arena has been reset or released: a collection that keeps the count
       // from when it was made can check, under STYX_MEM_CHECK, that its memory is still valid.
       std::size_t reset_count() const;
@@ -136,8 +146,9 @@ namespace styx {
 
       std::size_t pos() const;
       std::size_t capacity() const;
-      std::size_t high_water() const; // the most bytes in use at any time since creation
-      void        reset();            // ends the lifetime of everything in it; O(1)
+      std::size_t high_water() const;       // the most bytes in use at any time since creation
+      void        reset();                  // ends the lifetime of everything in it; O(1)
+      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
       void        release(); // lets go of the buffer (the caller still owns it); then empty
                   operator arena_ref();
 
@@ -180,8 +191,9 @@ namespace styx {
       std::size_t pos() const;
       std::size_t capacity() const;
       std::size_t high_water() const; // the most bytes in use at any time since creation
-      void        reset();   // ends the lifetime of everything in it; O(1), keeps the memory
-      void        release(); // gives the memory back to the OS now; then empty
+      void        reset(); // ends the lifetime of everything in it; O(1), keeps the memory
+      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
+      void        release();                // gives the memory back to the OS now; then empty
                   operator arena_ref();
 
       private:
@@ -237,6 +249,7 @@ namespace styx {
       std::size_t committed() const;  // bytes usable without another commit
       std::size_t high_water() const; // the most bytes in use at any time since creation
       void        reset();            // ends the lifetime of everything in it; O(1), keeps commits
+      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
       void        reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
       void        release();            // gives the memory back to the OS now; then empty
                   operator arena_ref();

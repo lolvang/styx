@@ -194,6 +194,100 @@ namespace styx {
       );
     }
 
+    // clear() keeps the blocks: refilling takes nothing new until it passes the largest fill.
+    TEST_CASE( "col_block_array_clear" ) {
+      mem::growing_arena               a( k_page, k_page, 64 * 1024 * k_page );
+      block_array<std::uint32_t, 4096> b( a );
+      for( std::uint32_t i = 0; i < 3000; ++i ) { // 3 blocks
+        b.push( i );
+      }
+      const std::uint32_t *first = &b[0];
+      const std::size_t    used  = a.pos();
+      CHECK( b.taken == 3 );
+
+      b.clear();
+      CHECK( b.count == 0 );
+      CHECK( b.blocks == 0 );
+      CHECK( b.taken == 3 );
+      for( std::uint32_t i = 0; i < 2500; ++i ) {
+        b.push( i * 7 );
+      }
+      CHECK( a.pos() == used ); // the same blocks, nothing new
+      CHECK( &b[0] == first );
+      CHECK( b.blocks == 3 );
+      CHECK( b.block( 2 ).count == 2500 - 2048 );
+      bool same = true;
+      for( std::size_t i = 0; i < b.count; ++i ) {
+        same = same && b[i] == std::uint32_t( i * 7 );
+      }
+      CHECK( same );
+      CHECK( fail_message( [&]() { (void)b[2500]; } ).find( "styx: block_array: index" ) == 0 );
+
+      b.clear();
+      for( std::uint32_t i = 0; i < 5000; ++i ) { // 5 blocks: two new ones
+        b.push( i );
+      }
+      CHECK( b.taken == 5 );
+      CHECK( b.blocks == 5 );
+      CHECK( &b[0] == first );
+      CHECK( b[4999] == 4999 );
+
+      block_array<std::uint32_t, 4096> c( std::move( b ) ); // the kept blocks move along
+      CHECK( c.taken == 5 );
+      CHECK( b.taken == 0 );
+      c.clear();
+      c.push( 9 );
+      CHECK( &c[0] == first );
+    }
+
+    // pop( n = 1 ) ends the last elements; a block array keeps the blocks it leaves.
+    TEST_CASE( "col_array_pop" ) {
+      mem::growing_arena a( k_page, k_page, 64 * k_page );
+      fixed_array<int>   f( a, 8 );
+      f.push( 1 );
+      f.push( 2 );
+      f.push( 3 );
+      CHECK( f.last() == f.data + 2 );
+      CHECK( f.pop() );
+      CHECK( f.count == 2 );
+      CHECK( f.push( 4 ) == f.data + 2 );
+      CHECK( !f.pop( 4 ) );
+      CHECK( f.count == 3 );
+      CHECK( f.pop( 3 ) );
+      CHECK( f.count == 0 );
+      CHECK( !f.pop() );
+      CHECK( f.last() == nullptr );
+
+      block_array<std::uint32_t, 4096> b( a ); // 1024 per block
+      for( std::uint32_t i = 0; i < 2049; ++i ) {
+        b.push( i );
+      }
+      CHECK( b.blocks == 3 );
+      const std::size_t used = a.pos();
+      CHECK( *b.last() == 2048 );
+      CHECK( b.pop() ); // the third block's only element
+      CHECK( b.last() == &b[2047] );
+      CHECK( b.count == 2048 );
+      CHECK( b.blocks == 2 );
+      CHECK( b.taken == 3 );
+      CHECK( b.pop( 1024 ) );
+      CHECK( b.blocks == 1 );
+      CHECK( b.block( 0 ).count == 1024 );
+      for( std::uint32_t i = 0; i < 1025; ++i ) {
+        b.push( 7 );
+      }
+      CHECK( a.pos() == used ); // back into the kept blocks
+      CHECK( b.blocks == 3 );
+      CHECK( b[1023] == 1023 );
+      CHECK( b[2048] == 7 );
+      CHECK( *b.last() == 7 );
+      CHECK( !b.pop( b.count + 1 ) );
+      CHECK( b.pop( b.count ) );
+      CHECK( b.blocks == 0 );
+      CHECK( !b.pop() );
+      CHECK( b.last() == nullptr );
+    }
+
     // Arrays growing in turn on one arena each keep their own blocks.
     TEST_CASE( "col_block_arrays_interleaved" ) {
       mem::fixed_arena        a( 1 << 20 );

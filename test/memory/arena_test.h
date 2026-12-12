@@ -592,5 +592,39 @@ namespace styx {
       CHECK( arena_ref( b ).reset_count() == 1 );
       CHECK( arena_ref( f ).reset_count() == 2 );
     }
+
+    // pop rewinds the position by bytes, keeps the memory and isn't counted as a reset.
+    TEST_CASE( "arena_pop" ) {
+      growing_arena a( k_page, k_page, 64 * k_page );
+      arena_ref     r    = a;
+      char         *keep = static_cast<char *>( a.push_bytes( 100, 1 ) );
+      char         *temp = static_cast<char *>( r.push_bytes( 10 * k_page, 1 ) );
+      CHECK( a.committed() == 11 * k_page );
+      CHECK( r.pop( 10 * k_page ) ); // a function rewinding its own scratch pushes through a ref
+      CHECK( a.pos() == 100 );
+      CHECK( a.committed() == 11 * k_page ); // the pages stay committed
+      CHECK( a.high_water() == 100 + 10 * k_page );
+      CHECK( r.reset_count() == 0 );
+      CHECK( static_cast<char *>( a.push_bytes( 10, 1 ) ) == temp ); // reused
+      CHECK( a.pop( 10 ) );
+      CHECK( a.pop( 0 ) );
+      CHECK( a.pos() == 100 );
+      keep[99] = 1;
+      CHECK( !a.pop( 101 ) ); // fewer bytes in use: nothing changes
+      CHECK( a.pos() == 100 );
+      CHECK( !r.pop( 200 ) );
+
+      fixed_arena f( k_page );
+      f.push_bytes( 64, 1 );
+      CHECK( f.pop( 64 ) );
+      CHECK( f.pos() == 0 );
+      CHECK( !f.pop( 1 ) );
+      alignas( 16 ) unsigned char mem[64];
+      buffer_arena                b( mem, sizeof mem );
+      b.push_bytes( 48, 1 );
+      CHECK( b.pop( 16 ) );
+      CHECK( b.pos() == 32 );
+      CHECK( b.push_bytes( 32, 1 ) == mem + 32 );
+    }
   } // namespace arena_test
 } // namespace styx

@@ -350,5 +350,54 @@ namespace styx {
       CHECK( f.capacity() == 0 );
       CHECK( f.count() == 0 );
     }
+
+    // pop( n = 1 ) ends the last elements; the next pushes reuse their memory.
+    TEST_CASE( "typed_arena_pop" ) {
+      typed_growing_arena<int> a( 16, 16, 1 << 16 );
+      for( int i = 0; i < 10; ++i ) {
+        a.push( i );
+      }
+      int *eight = &a[8];
+      CHECK( a.last() == &a[9] );
+      CHECK( *a.last() == 9 );
+      CHECK( a.pop() );
+      CHECK( a.count() == 9 );
+      CHECK( a.pop( 3 ) );
+      CHECK( a.count() == 6 );
+      CHECK( *a.last() == 5 );
+      CHECK( a.high_water() == 10 );
+      int *sixty = a.push( 60 ); // pushed first: a[6] exists only after it
+      CHECK( sixty == &a[6] );
+      a.push( 70 );
+      CHECK( a.push( 80 ) == eight );
+      CHECK( a[5] == 5 );
+      typed_arena_ref<int> r = a;
+      CHECK( *r.last() == 80 );
+      CHECK( r.pop( 2 ) );
+      CHECK( a.count() == 7 );
+      CHECK( !a.pop( 8 ) ); // only 7: nothing changes
+      CHECK( a.count() == 7 );
+      int sum = 0; // the stack idiom: read through last(), then pop
+      while( const int *t = a.last() ) {
+        sum += *t;
+        a.pop();
+      }
+      CHECK( sum == 0 + 1 + 2 + 3 + 4 + 5 + 60 );
+      CHECK( a.last() == nullptr );
+      CHECK( !a.pop() );
+
+      typed_fixed_arena<double> f( 4 );
+      f.push_array( 4 );
+      CHECK( f.pop( 4 ) );
+      CHECK( f.count() == 0 );
+      CHECK( !f.pop() );
+      CHECK( f.last() == nullptr );
+      int                     mem[4];
+      typed_buffer_arena<int> b( mem, 4 );
+      b.push_array( 3 );
+      CHECK( b.pop() );
+      CHECK( b.count() == 2 );
+      CHECK( b.last() == mem + 1 );
+    }
   } // namespace typed_arena_test
 } // namespace styx
