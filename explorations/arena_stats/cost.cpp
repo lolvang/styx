@@ -66,7 +66,7 @@ thread_local std::size_t t_in_use;
 std::atomic<std::size_t> a_in_use{ 0 };
 volatile int             g_sink;
 
-NOINL void *push_slow( state &, std::size_t ) {
+NOINL void *kit_push_slow( state &, std::size_t ) {
   std::abort(); // the frames never fill the state
 }
 
@@ -102,7 +102,7 @@ template <count C> inline void *push( state &s, std::size_t size ) {
     }
     return p;
   }
-  return push_slow( s, size );
+  return kit_push_slow( s, size );
 }
 
 // A reset: the counters lose what the arena held (the high-water mark keeps it).
@@ -117,7 +117,7 @@ template <count C> inline void reset( state &s ) {
   s.pos = 0;
 }
 
-template <count C> NOINL void frame_global() {
+template <count C> NOINL void kit_frame_global() {
   particle *last = nullptr;
   for( int i = 0; i < N; ++i ) {
     last = new( push<C>( g_state, sizeof( particle ) ) ) particle( make( i ) );
@@ -126,14 +126,14 @@ template <count C> NOINL void frame_global() {
   reset<C>( g_state );
 }
 
-template <count C> NOINL void fill( state *s ) {
+template <count C> NOINL void kit_fill( state *s ) {
   for( int i = 0; i < N; ++i ) {
     new( push<C>( *s, sizeof( particle ) ) ) particle( make( i ) );
   }
 }
 
-template <count C> NOINL void frame_ref() {
-  fill<C>( &g_state );
+template <count C> NOINL void kit_frame_ref() {
+  kit_fill<C>( &g_state );
   g_sink = reinterpret_cast<particle *>( g_state.data )[N - 1].id;
   reset<C>( g_state );
 }
@@ -159,13 +159,13 @@ struct method {
 
 int main() {
   const method methods[] = {
-    { "none", frame_global<count::none>, frame_ref<count::none> },
-    { "relaxed_pos", frame_global<count::relaxed_pos>, frame_ref<count::relaxed_pos> },
-    { "high_water", frame_global<count::high_water>, frame_ref<count::high_water> },
-    { "global_plain", frame_global<count::global_plain>, frame_ref<count::global_plain> },
-    { "thread_local", frame_global<count::thread_local_>, frame_ref<count::thread_local_> },
-    { "atomic_relaxed", frame_global<count::atomic_relaxed>, frame_ref<count::atomic_relaxed> },
-    { "atomic_store", frame_global<count::atomic_store>, frame_ref<count::atomic_store> },
+    { "none", kit_frame_global<count::none>, kit_frame_ref<count::none> },
+    { "relaxed_pos", kit_frame_global<count::relaxed_pos>, kit_frame_ref<count::relaxed_pos> },
+    { "high_water", kit_frame_global<count::high_water>, kit_frame_ref<count::high_water> },
+    { "global_plain", kit_frame_global<count::global_plain>, kit_frame_ref<count::global_plain> },
+    { "thread_local", kit_frame_global<count::thread_local_>, kit_frame_ref<count::thread_local_> },
+    { "atomic_relaxed", kit_frame_global<count::atomic_relaxed>, kit_frame_ref<count::atomic_relaxed> },
+    { "atomic_store", kit_frame_global<count::atomic_store>, kit_frame_ref<count::atomic_store> },
   };
   const int count_ = int( sizeof methods / sizeof methods[0] );
   double    ns[2][2][sizeof methods / sizeof methods[0]];

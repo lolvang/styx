@@ -43,12 +43,12 @@ static inline __m256d soft_sqrt_pd( __m256d x ) {
   return _mm256_fmadd_pd( e, h, g );
 }
 
-template <class T, class F> NOINL double thr( const T *in, T *out, F f ) {
+template <class T, class F> NOINL double kit_thr( const T *in, T *out, F f ) {
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int p = 0; p < PASSES; ++p ) {
-NO_VECTORIZE
+      NO_VECTORIZE
       for( int i = 0; i < N; ++i ) {
         out[i] = f( in[i] );
       }
@@ -60,7 +60,7 @@ NO_VECTORIZE
   }
   return best;
 }
-template <class T, class F> NOINL double lat( T start, F f ) {
+template <class T, class F> NOINL double kit_lat( T start, F f ) {
   T x = start; // a local: MSVC keeps an __m128 / __m256d parameter in memory (passed by reference)
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
@@ -98,8 +98,7 @@ int main() {
       std::memcpy( &v[k], &bb, 4 );
     }
     __m128 x = _mm_loadu_ps( v );
-    bad_f +=
-      POPCOUNT( _mm_movemask_ps( _mm_cmpneq_ps( soft_sqrt_ps( x ), _mm_sqrt_ps( x ) ) ) );
+    bad_f += POPCOUNT( _mm_movemask_ps( _mm_cmpneq_ps( soft_sqrt_ps( x ), _mm_sqrt_ps( x ) ) ) );
     n_f += 4;
   }
   // double: random doubles within float range (the rsqrt seed's range)
@@ -133,17 +132,17 @@ int main() {
   std::printf(
     "float  thr/lat ns: sqrt hw %.2f/%.2f sw %.2f/%.2f | norm hw %.2f/%.2f sw "
     "%.2f/%.2f\n",
-    thr( f4.data(), o4.data(), hw_f ), lat( _mm_set1_ps( 1.7f ), hw_f ),
-    thr( f4.data(), o4.data(), sw_f ), lat( _mm_set1_ps( 1.7f ), sw_f ),
-    thr( f4.data(), o4.data(), hwn_f ), lat( _mm_set1_ps( 1.7f ), hwn_f ),
-    thr( f4.data(), o4.data(), swn_f ), lat( _mm_set1_ps( 1.7f ), swn_f )
+    kit_thr( f4.data(), o4.data(), hw_f ), kit_lat( _mm_set1_ps( 1.7f ), hw_f ),
+    kit_thr( f4.data(), o4.data(), sw_f ), kit_lat( _mm_set1_ps( 1.7f ), sw_f ),
+    kit_thr( f4.data(), o4.data(), hwn_f ), kit_lat( _mm_set1_ps( 1.7f ), hwn_f ),
+    kit_thr( f4.data(), o4.data(), swn_f ), kit_lat( _mm_set1_ps( 1.7f ), swn_f )
   );
   std::printf(
     "double thr/lat ns: sqrt hw %.2f/%.2f sw %.2f/%.2f | norm hw %.2f/%.2f sw "
     "%.2f/%.2f\n",
-    thr( d4.data(), od.data(), hw_d ), lat( _mm256_set1_pd( 1.7 ), hw_d ),
-    thr( d4.data(), od.data(), sw_d ), lat( _mm256_set1_pd( 1.7 ), sw_d ),
-    thr( d4.data(), od.data(), hwn_d ), lat( _mm256_set1_pd( 1.7 ), hwn_d ),
-    thr( d4.data(), od.data(), swn_d ), lat( _mm256_set1_pd( 1.7 ), swn_d )
+    kit_thr( d4.data(), od.data(), hw_d ), kit_lat( _mm256_set1_pd( 1.7 ), hw_d ),
+    kit_thr( d4.data(), od.data(), sw_d ), kit_lat( _mm256_set1_pd( 1.7 ), sw_d ),
+    kit_thr( d4.data(), od.data(), hwn_d ), kit_lat( _mm256_set1_pd( 1.7 ), hwn_d ),
+    kit_thr( d4.data(), od.data(), swn_d ), kit_lat( _mm256_set1_pd( 1.7 ), swn_d )
   );
 }

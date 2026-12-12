@@ -79,12 +79,12 @@ template <class T> struct context {
 
 // --- copy -----------------------------------------------------------------------------------
 
-template <class T> NOINL void push_array_copy( context<T> &c ) {
+template <class T> NOINL void kit_push_array_copy( context<T> &c ) {
   c.typed.reset();
   sink( c.typed.push_array( c.src, c.n ) + c.n - 1 );
 }
 
-template <class T> NOINL void push_each_copy( context<T> &c ) {
+template <class T> NOINL void kit_push_each_copy( context<T> &c ) {
   c.typed.reset();
   T *last = nullptr;
   for( std::size_t i = 0; i < c.n; ++i ) {
@@ -93,7 +93,7 @@ template <class T> NOINL void push_each_copy( context<T> &c ) {
   sink( last );
 }
 
-template <class T> NOINL void array_then_assign( context<T> &c ) {
+template <class T> NOINL void kit_array_then_assign( context<T> &c ) {
   c.typed.reset();
   T *d = c.typed.push_array( c.n );
   for( std::size_t i = 0; i < c.n; ++i ) {
@@ -102,37 +102,37 @@ template <class T> NOINL void array_then_assign( context<T> &c ) {
   sink( d + c.n - 1 );
 }
 
-template <class T> NOINL void untyped_copy( context<T> &c ) {
+template <class T> NOINL void kit_untyped_copy( context<T> &c ) {
   c.untyped.reset();
   sink( c.untyped.push_array( c.src, c.n ) + c.n - 1 );
 }
 
-template <class T> NOINL void uninit_copy( context<T> &c ) {
+template <class T> NOINL void kit_uninit_copy( context<T> &c ) {
   c.untyped.reset();
   T *d = static_cast<T *>( c.untyped.push_bytes( c.n * sizeof( T ), alignof( T ) ) );
   sink( std::uninitialized_copy( c.src, c.src + c.n, d ) - 1 );
 }
 
-template <class T> NOINL void bytes_memcpy( context<T> &c ) {
+template <class T> NOINL void kit_bytes_memcpy( context<T> &c ) {
   c.untyped.reset();
   void *d = c.untyped.push_bytes( c.n * sizeof( T ), alignof( T ) );
   std::memcpy( d, c.src, c.n * sizeof( T ) );
   sink( static_cast<T *>( d ) + c.n - 1 );
 }
 
-template <class T> NOINL void vector_assign( context<T> &c ) {
+template <class T> NOINL void kit_vector_assign( context<T> &c ) {
   c.vec.assign( c.src, c.src + c.n );
   sink( c.vec.data() + c.n - 1 );
 }
 
-template <class T> NOINL void raw_memcpy( context<T> &c ) {
+template <class T> NOINL void kit_raw_memcpy( context<T> &c ) {
   std::memcpy( static_cast<void *>( c.dst ), c.src, c.n * sizeof( T ) );
   sink( c.dst + c.n - 1 );
 }
 
 // --- generate -------------------------------------------------------------------------------
 
-template <class T> NOINL void push_each_make( context<T> &c ) {
+template <class T> NOINL void kit_push_each_make( context<T> &c ) {
   c.typed.reset();
   T *last = nullptr;
   for( std::size_t i = 0; i < c.n; ++i ) {
@@ -141,7 +141,7 @@ template <class T> NOINL void push_each_make( context<T> &c ) {
   sink( last );
 }
 
-template <class T> NOINL void array_then_write( context<T> &c ) {
+template <class T> NOINL void kit_array_then_write( context<T> &c ) {
   c.typed.reset();
   T *d = c.typed.push_array( c.n );
   for( std::size_t i = 0; i < c.n; ++i ) {
@@ -150,7 +150,7 @@ template <class T> NOINL void array_then_write( context<T> &c ) {
   sink( d + c.n - 1 );
 }
 
-template <class T> NOINL void zeroed_then_write( context<T> &c ) {
+template <class T> NOINL void kit_zeroed_then_write( context<T> &c ) {
   c.typed.reset();
   T *d = c.typed.push_array_zeroed( c.n );
   for( std::size_t i = 0; i < c.n; ++i ) {
@@ -159,7 +159,7 @@ template <class T> NOINL void zeroed_then_write( context<T> &c ) {
   sink( d + c.n - 1 );
 }
 
-template <class T> NOINL void untyped_each_make( context<T> &c ) {
+template <class T> NOINL void kit_untyped_each_make( context<T> &c ) {
   c.untyped.reset();
   T *last = nullptr;
   for( std::size_t i = 0; i < c.n; ++i ) {
@@ -168,7 +168,7 @@ template <class T> NOINL void untyped_each_make( context<T> &c ) {
   sink( last );
 }
 
-template <class T> NOINL void vector_push_back( context<T> &c ) {
+template <class T> NOINL void kit_vector_push_back( context<T> &c ) {
   c.vec.clear();
   for( std::size_t i = 0; i < c.n; ++i ) {
     c.vec.push_back( make<T>( i ) );
@@ -176,7 +176,7 @@ template <class T> NOINL void vector_push_back( context<T> &c ) {
   sink( c.vec.data() + c.n - 1 );
 }
 
-template <class T> NOINL void raw_write( context<T> &c ) {
+template <class T> NOINL void kit_raw_write( context<T> &c ) {
   for( std::size_t i = 0; i < c.n; ++i ) {
     c.dst[i] = make<T>( i );
   }
@@ -242,22 +242,22 @@ template <class T> void run_type( const char *type_name, std::size_t bytes, int 
 
   // clang-format off
   const method<T> copies[] = {
-    { "push_array_copy", push_array_copy<T> },
-    { "push_each_copy", push_each_copy<T> },
-    { "array_then_assign", array_then_assign<T> },
-    { "untyped_copy", untyped_copy<T> },
-    { "uninit_copy", uninit_copy<T> },
-    { "bytes_memcpy", bytes_memcpy<T> },
-    { "vector_assign", vector_assign<T> },
-    { "raw_memcpy", raw_memcpy<T> },
+    { "push_array_copy", kit_push_array_copy<T> },
+    { "push_each_copy", kit_push_each_copy<T> },
+    { "array_then_assign", kit_array_then_assign<T> },
+    { "untyped_copy", kit_untyped_copy<T> },
+    { "uninit_copy", kit_uninit_copy<T> },
+    { "bytes_memcpy", kit_bytes_memcpy<T> },
+    { "vector_assign", kit_vector_assign<T> },
+    { "raw_memcpy", kit_raw_memcpy<T> },
   };
   const method<T> makes[] = {
-    { "push_each_make", push_each_make<T> },
-    { "array_then_write", array_then_write<T> },
-    { "zeroed_then_write", zeroed_then_write<T> },
-    { "untyped_each_make", untyped_each_make<T> },
-    { "vector_push_back", vector_push_back<T> },
-    { "raw_write", raw_write<T> },
+    { "push_each_make", kit_push_each_make<T> },
+    { "array_then_write", kit_array_then_write<T> },
+    { "zeroed_then_write", kit_zeroed_then_write<T> },
+    { "untyped_each_make", kit_untyped_each_make<T> },
+    { "vector_push_back", kit_vector_push_back<T> },
+    { "raw_write", kit_raw_write<T> },
   };
   // clang-format on
   char title[160];

@@ -54,12 +54,12 @@ static inline P      inv_4( const P &m ) { return st( inv_y( ld( m ) ) ); }
 const int N = 128;
 // clang-format off
 #define LOOPS( NAME, F, T )                                                                        \
-  NOINLINE void batch_##NAME( const P *a, T *out ) {                                               \
+  NOINLINE void kit_batch_##NAME( const P *a, T *out ) {                                               \
     for( int i = 0; i < N; ++i ) {                                                                 \
       out[i] = F( a[i] );                                                                          \
     }                                                                                              \
   }                                                                                                \
-  NOINLINE void single_##NAME( const P *a, T *out ) {                                              \
+  NOINLINE void kit_single_##NAME( const P *a, T *out ) {                                              \
     for( int i = 0; i < N; i += 4 ) {                                                              \
       out[i] = F( a[i] );                                                                          \
       SEPARATE();                                                                                  \
@@ -110,12 +110,12 @@ int main() {
   const int   count                              = 4;
   const char *names[count]                       = { "scalar", "block ", "x2    ", "y     " };
   void ( *det[2][count] )( const P *, double * ) = {
-    { batch_det_s, batch_det_b, batch_det_2, batch_det_4 },
-    { single_det_s, single_det_b, single_det_2, single_det_4 },
+    { kit_batch_det_s, kit_batch_det_b, kit_batch_det_2, kit_batch_det_4 },
+    { kit_single_det_s, kit_single_det_b, kit_single_det_2, kit_single_det_4 },
   };
   void ( *inv[2][count] )( const P *, P * ) = {
-    { batch_inv_s, batch_inv_b, batch_inv_2, batch_inv_4 },
-    { single_inv_s, single_inv_b, single_inv_2, single_inv_4 },
+    { kit_batch_inv_s, kit_batch_inv_b, kit_batch_inv_2, kit_batch_inv_4 },
+    { kit_single_inv_s, kit_single_inv_b, kit_single_inv_2, kit_single_inv_4 },
   };
   double td[2][2][count], ti[2][2][count];
   for( int run = 0; run < 2; ++run ) {

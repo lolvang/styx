@@ -66,36 +66,36 @@ inline void old_pieces_n( unsigned char *d, const unsigned char *s, std::size_t 
   old_tail<W / 2>( d, s, n );
 }
 
-NOINL void v_pieces( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_pieces( unsigned char *d, const unsigned char *s, std::size_t n ) {
   old_pieces_n<mem::copy_max_width>( d, s, n );
 }
-NOINL void v_large( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_large( unsigned char *d, const unsigned char *s, std::size_t n ) {
   if( n >= 4 * mem::copy_max_width ) {
     mem::copy_detail::large<mem::copy_max_width, false>( d, s, n );
   } else {
     old_pieces_n<mem::copy_max_width>( d, s, n );
   }
 }
-NOINL void v_movsb( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_movsb( unsigned char *d, const unsigned char *s, std::size_t n ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
   __movsb( d, s, n );
 #else
   __asm__ __volatile__( "rep movsb" : "+D"( d ), "+S"( s ), "+c"( n ) : : "memory" );
 #endif
 }
-NOINL void v_memcpy( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_memcpy( unsigned char *d, const unsigned char *s, std::size_t n ) {
   std::memcpy( d, s, n );
 }
-NOINL void v_stream( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_stream( unsigned char *d, const unsigned char *s, std::size_t n ) {
   mem::copy_stream( d, s, n );
 }
-NOINL void v_copy( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_copy( unsigned char *d, const unsigned char *s, std::size_t n ) {
   mem::copy( d, s, n );
 }
 #if defined( VECMATH_HAS_AVX512 )
 // v4 only: below 64 bytes one AVX-512 masked load and masked store of the n bytes (nothing past
 // n is read or written), so no branch on the length; mem::copy from there.
-NOINL void v_masked( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_masked( unsigned char *d, const unsigned char *s, std::size_t n ) {
   if( n < 64 ) {
     __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
     _mm512_mask_storeu_epi8( d, k, _mm512_maskz_loadu_epi8( k, s ) );
@@ -107,15 +107,15 @@ NOINL void v_masked( unsigned char *d, const unsigned char *s, std::size_t n ) {
 
 // A length the compiler knows: each N is its own function.
 template <std::size_t N>
-NOINL void c_memcpy( unsigned char *d, const unsigned char *s, std::size_t ) {
+NOINL void kit_c_memcpy( unsigned char *d, const unsigned char *s, std::size_t ) {
   std::memcpy( d, s, N );
 }
 template <std::size_t N>
-NOINL void c_copy( unsigned char *d, const unsigned char *s, std::size_t ) {
+NOINL void kit_c_copy( unsigned char *d, const unsigned char *s, std::size_t ) {
   mem::copy( d, s, N );
 }
 template <std::size_t N>
-NOINL void c_fixed( unsigned char *d, const unsigned char *s, std::size_t ) {
+NOINL void kit_c_fixed( unsigned char *d, const unsigned char *s, std::size_t ) {
   mem::copy<N>( d, s );
 }
 
@@ -127,7 +127,7 @@ template <std::size_t... Ns> constexpr auto constant_rows( std::index_sequence<N
   struct rows {
     constant_row r[sizeof...( Ns )];
   };
-  return rows{ { { Ns, { c_memcpy<Ns>, c_copy<Ns>, c_fixed<Ns> } }... } };
+  return rows{ { { Ns, { kit_c_memcpy<Ns>, kit_c_copy<Ns>, kit_c_fixed<Ns> } }... } };
 }
 
 struct variant {
@@ -137,12 +137,12 @@ struct variant {
 };
 // clang-format off
 const variant variants[] = {
-  { "pieces", v_pieces, false },
-  { "large", v_large, false },
-  { "movsb", v_movsb, false },
-  { "memcpy", v_memcpy, false },
-  { "stream", v_stream, false },
-  { "copy", v_copy, false },
+  { "pieces", kit_v_pieces, false },
+  { "large", kit_v_large, false },
+  { "movsb", kit_v_movsb, false },
+  { "memcpy", kit_v_memcpy, false },
+  { "stream", kit_v_stream, false },
+  { "copy", kit_v_copy, false },
 };
 // clang-format on
 constexpr int n_variants = sizeof( variants ) / sizeof( variants[0] );
@@ -263,7 +263,9 @@ int main( int argc, char **argv ) {
         for( copy_fn fn : row.fns ) {
           std::printf( " %9.2f", time_copy( fn, dst + pl.dst_off, src + pl.src_off, row.n ) );
         }
-        std::printf( " %9.2f\n", time_copy( v_copy, dst + pl.dst_off, src + pl.src_off, row.n ) );
+        std::printf(
+          " %9.2f\n", time_copy( kit_v_copy, dst + pl.dst_off, src + pl.src_off, row.n )
+        );
       }
     }
     return 0;
@@ -299,9 +301,9 @@ int main( int argc, char **argv ) {
   }
 
   // clang-format off
-  const copy_fn short_fns[]   = { v_pieces, v_memcpy, v_copy,
+  const copy_fn short_fns[]   = { kit_v_pieces, kit_v_memcpy, kit_v_copy,
 #if defined( VECMATH_HAS_AVX512 )
-    v_masked,
+    kit_v_masked,
 #endif
   };
   const char   *short_names[] = { "pieces", "memcpy", "copy",

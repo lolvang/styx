@@ -19,12 +19,12 @@ const int PASSES = 2000;
 
 // clang-format off
 #define LOOPS( NAME, T, F )                                                                        \
-  NOINL void batch_##NAME( const T *a, T *out ) {                                                  \
+  NOINL void kit_batch_##NAME( const T *a, T *out ) {                                                  \
     for( int i = 0; i < N; ++i ) {                                                                 \
       out[i] = F( a[i] );                                                                          \
     }                                                                                              \
   }                                                                                                \
-  NOINL void single_##NAME( const T *a, T *out ) {                                                 \
+  NOINL void kit_single_##NAME( const T *a, T *out ) {                                                 \
     for( int i = 0; i < N; i += 4 ) {                                                              \
       out[i] = F( a[i] );                                                                          \
       MEMORY_BARRIER();                                                                            \
@@ -36,7 +36,7 @@ const int PASSES = 2000;
       MEMORY_BARRIER();                                                                            \
     }                                                                                              \
   }                                                                                                \
-  NOINL void chained_##NAME( const T *a, T *out ) {                                                \
+  NOINL void kit_chained_##NAME( const T *a, T *out ) {                                                \
     T x = a[0];                                                                                    \
     for( int i = 0; i < N; ++i ) {                                                                 \
       x = F( x );                                                                                  \
@@ -126,15 +126,15 @@ int main() {
   );
   // clang-format off
   const variant<mat4> d[5] = {
-    { "library", { batch_d_lib, single_d_lib, chained_d_lib } },
-    { "zmm, permutes", { batch_d_perm, single_d_perm, chained_d_perm } },
-    { "zmm, swaps", { batch_d_swap, single_d_swap, chained_d_swap } },
-    { "zmm, short", { batch_d_short, single_d_short, chained_d_short } },
-    { "zmm, direct", { batch_d_direct, single_d_direct, chained_d_direct } },
+    { "library", { kit_batch_d_lib, kit_single_d_lib, kit_chained_d_lib } },
+    { "zmm, permutes", { kit_batch_d_perm, kit_single_d_perm, kit_chained_d_perm } },
+    { "zmm, swaps", { kit_batch_d_swap, kit_single_d_swap, kit_chained_d_swap } },
+    { "zmm, short", { kit_batch_d_short, kit_single_d_short, kit_chained_d_short } },
+    { "zmm, direct", { kit_batch_d_direct, kit_single_d_direct, kit_chained_d_direct } },
   };
   const variant<mat4f> f[2] = {
-    { "library", { batch_f_lib, single_f_lib, chained_f_lib } },
-    { "zmm", { batch_f_zmm, single_f_zmm, chained_f_zmm } },
+    { "library", { kit_batch_f_lib, kit_single_f_lib, kit_chained_f_lib } },
+    { "zmm", { kit_batch_f_zmm, kit_single_f_zmm, kit_chained_f_zmm } },
   };
   // clang-format on
   run( "mat4 (double)", d, 5, in_d, out_d );

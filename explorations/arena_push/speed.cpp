@@ -62,7 +62,7 @@ struct raw_bump {
 particle g_raw_mem[N];
 raw_bump g_raw{ g_raw_mem, 0, N };
 
-NOINL void frame_raw_bump() {
+NOINL void kit_frame_raw_bump() {
   for( int i = 0; i < N; ++i ) {
     if( g_raw.pos == g_raw.cap ) {
       std::abort();
@@ -104,7 +104,7 @@ inline void *raw_push_nobase( raw_arena &s, std::size_t size, std::size_t align 
   std::abort();
 }
 
-NOINL void frame_raw_align_base() {
+NOINL void kit_frame_raw_align_base() {
   particle *last = nullptr;
   for( int i = 0; i < N; ++i ) {
     last = new( raw_push_base( g_raw_a, sizeof( particle ), alignof( particle ) ) )
@@ -114,7 +114,7 @@ NOINL void frame_raw_align_base() {
   g_raw_a.pos = 0;
 }
 
-NOINL void frame_raw_align_nobase() {
+NOINL void kit_frame_raw_align_nobase() {
   particle *last = nullptr;
   for( int i = 0; i < N; ++i ) {
     last = new( raw_push_nobase( g_raw_a, sizeof( particle ), alignof( particle ) ) )
@@ -124,7 +124,7 @@ NOINL void frame_raw_align_nobase() {
   g_raw_a.pos = 0;
 }
 
-NOINL void frame_typed_fixed() {
+NOINL void kit_frame_typed_fixed() {
   for( int i = 0; i < N; ++i ) {
     g_fixed.push( make( i ) );
   }
@@ -132,7 +132,7 @@ NOINL void frame_typed_fixed() {
   g_fixed.reset();
 }
 
-NOINL void frame_typed_growing() {
+NOINL void kit_frame_typed_growing() {
   for( int i = 0; i < N; ++i ) {
     g_growing.push( make( i ) );
   }
@@ -140,19 +140,19 @@ NOINL void frame_typed_growing() {
   g_growing.reset();
 }
 
-NOINL void fill( typed_arena_ref<particle> out ) {
+NOINL void kit_fill( typed_arena_ref<particle> out ) {
   for( int i = 0; i < N; ++i ) {
     out.push( make( i ) );
   }
 }
 
-NOINL void frame_typed_ref() {
-  fill( g_growing );
+NOINL void kit_frame_typed_ref() {
+  kit_fill( g_growing );
   g_sink = g_growing[N - 1].id;
   g_growing.reset();
 }
 
-NOINL void frame_untyped_fixed() {
+NOINL void kit_frame_untyped_fixed() {
   particle *last = nullptr;
   for( int i = 0; i < N; ++i ) {
     last =
@@ -162,7 +162,7 @@ NOINL void frame_untyped_fixed() {
   g_untyped.reset();
 }
 
-NOINL void frame_vector_reused() {
+NOINL void kit_frame_vector_reused() {
   for( int i = 0; i < N; ++i ) {
     g_vector.push_back( make( i ) );
   }
@@ -170,7 +170,7 @@ NOINL void frame_vector_reused() {
   g_vector.clear();
 }
 
-NOINL void frame_vector_fresh() {
+NOINL void kit_frame_vector_fresh() {
   std::vector<particle> v;
   for( int i = 0; i < N; ++i ) {
     v.push_back( make( i ) );
@@ -178,7 +178,7 @@ NOINL void frame_vector_fresh() {
   g_sink = v[N - 1].id;
 }
 
-NOINL void frame_vector_reserved() {
+NOINL void kit_frame_vector_reserved() {
   std::vector<particle> v;
   v.reserve( N );
   for( int i = 0; i < N; ++i ) {
@@ -187,7 +187,7 @@ NOINL void frame_vector_reserved() {
   g_sink = v[N - 1].id;
 }
 
-NOINL void frame_new_delete() {
+NOINL void kit_frame_new_delete() {
   for( int i = 0; i < N; ++i ) {
     g_ptrs[i] = new particle( make( i ) );
   }
@@ -197,7 +197,7 @@ NOINL void frame_new_delete() {
   }
 }
 
-NOINL void frame_malloc_free() {
+NOINL void kit_frame_malloc_free() {
   for( int i = 0; i < N; ++i ) {
     g_ptrs[i] = new( std::malloc( sizeof( particle ) ) ) particle( make( i ) );
   }
@@ -207,7 +207,7 @@ NOINL void frame_malloc_free() {
   }
 }
 
-NOINL void frame_fixed_cold() {
+NOINL void kit_frame_fixed_cold() {
   typed_fixed_arena<particle> a( N );
   for( int i = 0; i < N; ++i ) {
     a.push( make( i ) );
@@ -215,7 +215,7 @@ NOINL void frame_fixed_cold() {
   g_sink = a[N - 1].id;
 }
 
-NOINL void frame_growing_cold() {
+NOINL void kit_frame_growing_cold() {
   typed_growing_arena<particle> a( 0, 2048, 1 << 20 ); // step: 2048 particles, 64 KiB
   for( int i = 0; i < N; ++i ) {
     a.push( make( i ) );
@@ -244,20 +244,20 @@ struct method {
 
 int main() {
   const method methods[] = {
-    { "typed_fixed", frame_typed_fixed },
-    { "typed_growing", frame_typed_growing },
-    { "typed_ref", frame_typed_ref },
-    { "untyped_fixed", frame_untyped_fixed },
-    { "vector_reused", frame_vector_reused },
-    { "vector_fresh", frame_vector_fresh },
-    { "vector_reserved", frame_vector_reserved },
-    { "new_delete", frame_new_delete },
-    { "malloc_free", frame_malloc_free },
-    { "raw_bump", frame_raw_bump },
-    { "raw_align_base", frame_raw_align_base },
-    { "raw_align_nobase", frame_raw_align_nobase },
-    { "fixed_cold", frame_fixed_cold },
-    { "growing_cold", frame_growing_cold },
+    { "typed_fixed", kit_frame_typed_fixed },
+    { "typed_growing", kit_frame_typed_growing },
+    { "typed_ref", kit_frame_typed_ref },
+    { "untyped_fixed", kit_frame_untyped_fixed },
+    { "vector_reused", kit_frame_vector_reused },
+    { "vector_fresh", kit_frame_vector_fresh },
+    { "vector_reserved", kit_frame_vector_reserved },
+    { "new_delete", kit_frame_new_delete },
+    { "malloc_free", kit_frame_malloc_free },
+    { "raw_bump", kit_frame_raw_bump },
+    { "raw_align_base", kit_frame_raw_align_base },
+    { "raw_align_nobase", kit_frame_raw_align_nobase },
+    { "fixed_cold", kit_frame_fixed_cold },
+    { "growing_cold", kit_frame_growing_cold },
   };
   const int count = int( sizeof methods / sizeof methods[0] );
   double    ns[2][sizeof methods / sizeof methods[0]];

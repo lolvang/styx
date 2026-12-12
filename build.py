@@ -710,9 +710,12 @@ def step_bench(msvc: Msvc, opts: Options) -> None:
 
 # --- programs.json (the explorations) -----------------------------------------------------------
 
-PROGRAM_FIELDS = {"step", "description", "source", "levels", "level_macro", "cpu", "min_level", "macros", "single_header"}
+PROGRAM_FIELDS = {"step", "description", "source", "levels", "level_macro", "cpu", "min_level", "macros", "single_header", "kit"}
 OPTION_FIELDS = {"name", "type", "values", "default", "help", "standard", "zig_only", "msvc_only"}
-STEP_FIELDS = {"step", "group", "description", "builds"}
+STEP_FIELDS = {"step", "group", "description", "builds", "kit"}
+# The benchmark kit's entry on a step or program (tools/kit reads it; the builds only check it).
+KIT_FIELDS = {"size", "seconds", "args", "asm"}
+KIT_SIZES = ("small", "medium", "large", "full")
 
 # programs.json, as load_spec() read it: "options", "steps" and "programs" lists.
 Spec = dict[str, list[dict[str, object]]]
@@ -736,6 +739,9 @@ def load_spec() -> Spec:
             unknown = set(entry) - fields
             if unknown or not all(isinstance(entry.get(k), str) for k in required):
                 fail(f"{path.name}: bad {key} entry {entry.get('name', entry.get('step', entry))} (unknown fields: {', '.join(sorted(unknown)) or 'none'})")
+    for entry in spec["steps"] + spec["programs"]:
+        if "kit" in entry:
+            check_kit(entry)
     for p in spec["programs"]:
         for l in [*str_list(p, "levels"), *([p["min_level"]] if "min_level" in p else [])]:
             if l not in LEVELS:
@@ -750,6 +756,18 @@ def load_spec() -> Spec:
         shape: str | list[str] = [str(v) for v in values] if kind == "enum" and isinstance(values, list) else str(kind)
         OPTIONS[str(o["name"])] = (shape, f"{o['help']} (default: {o['default']})")
     return spec
+
+
+def check_kit(entry: dict[str, object]) -> None:
+    """A kit entry: the smallest run size that includes the step, our measured seconds for one
+    run (clang, oldest-CPU builds), the program arguments, and the texts besides kit_ that mark a
+    function whose asm the kit keeps (tools/kit/asm.py)."""
+    kit = entry["kit"]
+    if (not isinstance(kit, dict) or set(kit) - KIT_FIELDS or kit.get("size") not in KIT_SIZES
+            or not isinstance(kit.get("seconds"), int)):
+        fail(f"programs.json: {entry['step']}: kit needs a size ({', '.join(KIT_SIZES)}) and whole seconds, and takes args and asm")
+    str_list(kit | {"step": entry["step"]}, "args")
+    str_list(kit | {"step": entry["step"]}, "asm")
 
 
 def str_list(p: dict[str, object], key: str) -> list[str]:

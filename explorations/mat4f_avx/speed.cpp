@@ -168,12 +168,12 @@ static inline M add_zmm( const M &a, const M &b ) {
 const int N = 128;
 // clang-format off
 #define LOOPS( NAME, F )                                                                           \
-  NOINLINE void batch_##NAME( const M *a, const M *b, M *out ) {                                   \
+  NOINLINE void kit_batch_##NAME( const M *a, const M *b, M *out ) {                                   \
     for( int i = 0; i < N; ++i ) {                                                                 \
       out[i] = F( a[i], b[i] );                                                                    \
     }                                                                                              \
   }                                                                                                \
-  NOINLINE void single_##NAME( const M *a, const M *b, M *out ) {                                  \
+  NOINLINE void kit_single_##NAME( const M *a, const M *b, M *out ) {                                  \
     for( int i = 0; i < N; i += 4 ) {                                                              \
       out[i] = F( a[i], b[i] );                                                                    \
       SEPARATE();                                                                                  \
@@ -185,7 +185,7 @@ const int N = 128;
       SEPARATE();                                                                                  \
     }                                                                                              \
   }                                                                                                \
-  NOINLINE void chained_##NAME( const M *a, const M *b, M *out ) {                                 \
+  NOINLINE void kit_chained_##NAME( const M *a, const M *b, M *out ) {                                 \
     for( int i = 0; i < N; ++i ) {                                                                 \
       out[i] = add_sse4( a[i], b[i] );                                                             \
       SEPARATE();                                                                                  \
@@ -193,7 +193,7 @@ const int N = 128;
       SEPARATE();                                                                                  \
     }                                                                                              \
   }                                                                                                \
-  NOINLINE void chained_zmm_add_##NAME( const M *a, const M *b, M *out ) {                         \
+  NOINLINE void kit_chained_zmm_add_##NAME( const M *a, const M *b, M *out ) {                         \
     for( int i = 0; i < N; ++i ) {                                                                 \
       out[i] = add_zmm( a[i], b[i] );                                                              \
       SEPARATE();                                                                                  \
@@ -233,11 +233,11 @@ int main() {
   // clang-format off
   const char *names[count] = { "scalar    ", "sse4      ", "zmm       ", "zmm fma   ", "zmm fma 4x", "zmm fma wb" };
   loop_fn     loops[4][count] = {
-    { batch_scalar, batch_sse4, batch_zmm, batch_zmm_fma, batch_zmm_fma_4x, batch_zmm_fma_wb },
-    { single_scalar, single_sse4, single_zmm, single_zmm_fma, single_zmm_fma_4x, single_zmm_fma_wb },
-    { chained_scalar, chained_sse4, chained_zmm, chained_zmm_fma, chained_zmm_fma_4x, chained_zmm_fma_wb },
-    { chained_zmm_add_scalar, chained_zmm_add_sse4, chained_zmm_add_zmm, chained_zmm_add_zmm_fma,
-      chained_zmm_add_zmm_fma_4x, chained_zmm_add_zmm_fma_wb },
+    { kit_batch_scalar, kit_batch_sse4, kit_batch_zmm, kit_batch_zmm_fma, kit_batch_zmm_fma_4x, kit_batch_zmm_fma_wb },
+    { kit_single_scalar, kit_single_sse4, kit_single_zmm, kit_single_zmm_fma, kit_single_zmm_fma_4x, kit_single_zmm_fma_wb },
+    { kit_chained_scalar, kit_chained_sse4, kit_chained_zmm, kit_chained_zmm_fma, kit_chained_zmm_fma_4x, kit_chained_zmm_fma_wb },
+    { kit_chained_zmm_add_scalar, kit_chained_zmm_add_sse4, kit_chained_zmm_add_zmm, kit_chained_zmm_add_zmm_fma,
+      kit_chained_zmm_add_zmm_fma_4x, kit_chained_zmm_add_zmm_fma_wb },
   };
   // clang-format on
   size_t       base = ( 64 - reinterpret_cast<size_t>( buffer ) % 64 ) % 64 + 16;

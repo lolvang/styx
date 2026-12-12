@@ -916,7 +916,7 @@ str_keys make_str_keys( std::size_t n ) {
 // Builds a map of n keys in a reset arena, value = index; for std maps, the destructor runs at
 // the end, so the time includes freeing the nodes (an arena map's free is the next reset).
 template <class M>
-NOINL u64 build( growing_arena &ar, const typename M::key *k, std::size_t n, bool reserve ) {
+NOINL u64 kit_build( growing_arena &ar, const typename M::key *k, std::size_t n, bool reserve ) {
   ar.reset();
   M m( ar, reserve ? n : 0 );
   for( std::size_t i = 0; i < n; ++i ) {
@@ -925,7 +925,7 @@ NOINL u64 build( growing_arena &ar, const typename M::key *k, std::size_t n, boo
   return m.size();
 }
 
-template <class M> NOINL u64 lookups( const M &m, const typename M::key *q, std::size_t n ) {
+template <class M> NOINL u64 kit_lookups( const M &m, const typename M::key *q, std::size_t n ) {
   u64 s = 0;
   for( std::size_t i = 0; i < n; ++i ) {
     const u32 *v = m.find( q[i] );
@@ -938,7 +938,7 @@ template <class M> NOINL u64 lookups( const M &m, const typename M::key *q, std:
   return s;
 }
 
-template <class M> NOINL u64 iterate( const M &m ) {
+template <class M> NOINL u64 kit_iterate( const M &m ) {
   u64 s = 0;
   m.each( [&s]( const typename M::key &, u32 v ) { s += v; } );
   return s;
@@ -1005,10 +1005,10 @@ void measure_main( const S &all, const char *name, int reps, double *ns, mem_inf
   const sets<R>    &s  = pick( all, static_cast<const R *>( nullptr ) );
   const std::size_t n  = s.ins.size();
   growing_arena     ar = make_arena();
-  ns[0] = time_per_op( [&] { return build<M>( ar, s.ins.data(), n, false ); }, n, reps );
+  ns[0] = time_per_op( [&] { return kit_build<M>( ar, s.ins.data(), n, false ); }, n, reps );
   ns[1] = no_value;
   if constexpr( M::can_reserve ) {
-    ns[1] = time_per_op( [&] { return build<M>( ar, s.ins.data(), n, true ); }, n, reps );
+    ns[1] = time_per_op( [&] { return kit_build<M>( ar, s.ins.data(), n, true ); }, n, reps );
   }
   if( mem && M::on_arena ) {
     ar.reset();
@@ -1032,12 +1032,12 @@ void measure_main( const S &all, const char *name, int reps, double *ns, mem_inf
   std::unique_ptr<M> m( new M( ar, 0 ) );
   fill( *m, s.ins );
   check( m->size() == n, name, "size" );
-  check( lookups( *m, s.hit.data(), n ) == all.p.tri_n, name, "hits" );
-  check( lookups( *m, s.miss.data(), n ) == n, name, "misses" );
-  check( iterate( *m ) == all.p.tri_n, name, "iteration" );
-  ns[2] = time_per_op( [&] { return lookups( *m, s.hit.data(), n ); }, n, reps );
-  ns[3] = time_per_op( [&] { return lookups( *m, s.miss.data(), n ); }, n, reps );
-  ns[4] = time_per_op( [&] { return iterate( *m ); }, n, reps );
+  check( kit_lookups( *m, s.hit.data(), n ) == all.p.tri_n, name, "hits" );
+  check( kit_lookups( *m, s.miss.data(), n ) == n, name, "misses" );
+  check( kit_iterate( *m ) == all.p.tri_n, name, "iteration" );
+  ns[2] = time_per_op( [&] { return kit_lookups( *m, s.hit.data(), n ); }, n, reps );
+  ns[3] = time_per_op( [&] { return kit_lookups( *m, s.miss.data(), n ); }, n, reps );
+  ns[4] = time_per_op( [&] { return kit_iterate( *m ); }, n, reps );
 }
 
 // With a quarter of the keys erased: find hit (live key), miss (erased key), miss (never
@@ -1055,13 +1055,13 @@ void measure_erased( const S &all, const char *name, int reps, double *ns ) {
     check( m->erase( k ), name, "erase" );
   }
   check( m->size() == nl, name, "size" );
-  check( lookups( *m, s.live_q.data(), nl ) == p.live_orig, name, "hits" );
-  check( lookups( *m, s.erased_q.data(), ne ) == ne, name, "erased misses" );
-  check( iterate( *m ) == p.live_orig, name, "iteration" );
-  ns[0] = time_per_op( [&] { return lookups( *m, s.live_q.data(), nl ); }, nl, reps );
-  ns[1] = time_per_op( [&] { return lookups( *m, s.erased_q.data(), ne ); }, ne, reps );
-  ns[2] = time_per_op( [&] { return lookups( *m, s.miss.data(), p.n ); }, p.n, reps );
-  ns[3] = time_per_op( [&] { return iterate( *m ); }, nl, reps );
+  check( kit_lookups( *m, s.live_q.data(), nl ) == p.live_orig, name, "hits" );
+  check( kit_lookups( *m, s.erased_q.data(), ne ) == ne, name, "erased misses" );
+  check( kit_iterate( *m ) == p.live_orig, name, "iteration" );
+  ns[0] = time_per_op( [&] { return kit_lookups( *m, s.live_q.data(), nl ); }, nl, reps );
+  ns[1] = time_per_op( [&] { return kit_lookups( *m, s.erased_q.data(), ne ); }, ne, reps );
+  ns[2] = time_per_op( [&] { return kit_lookups( *m, s.miss.data(), p.n ); }, p.n, reps );
+  ns[3] = time_per_op( [&] { return kit_iterate( *m ); }, nl, reps );
 }
 
 // The same queries on a map without erase built from the live keys only.
@@ -1074,12 +1074,12 @@ void measure_live_only( const S &all, const char *name, int reps, double *ns ) {
   growing_arena      ar = make_arena();
   std::unique_ptr<M> m( new M( ar, 0 ) );
   fill( *m, s.live );
-  check( lookups( *m, s.live_q.data(), nl ) == p.tri_live, name, "hits" );
-  check( lookups( *m, s.erased_q.data(), ne ) == ne, name, "erased misses" );
-  ns[0] = time_per_op( [&] { return lookups( *m, s.live_q.data(), nl ); }, nl, reps );
-  ns[1] = time_per_op( [&] { return lookups( *m, s.erased_q.data(), ne ); }, ne, reps );
-  ns[2] = time_per_op( [&] { return lookups( *m, s.miss.data(), p.n ); }, p.n, reps );
-  ns[3] = time_per_op( [&] { return iterate( *m ); }, nl, reps );
+  check( kit_lookups( *m, s.live_q.data(), nl ) == p.tri_live, name, "hits" );
+  check( kit_lookups( *m, s.erased_q.data(), ne ) == ne, name, "erased misses" );
+  ns[0] = time_per_op( [&] { return kit_lookups( *m, s.live_q.data(), nl ); }, nl, reps );
+  ns[1] = time_per_op( [&] { return kit_lookups( *m, s.erased_q.data(), ne ); }, ne, reps );
+  ns[2] = time_per_op( [&] { return kit_lookups( *m, s.miss.data(), p.n ); }, p.n, reps );
+  ns[3] = time_per_op( [&] { return kit_iterate( *m ); }, nl, reps );
 }
 
 // The same queries on a map without erase holding all keys (the erased quarter would hit, so
@@ -1093,11 +1093,11 @@ void measure_all_keys( const S &all, const char *name, int reps, double *ns ) {
   growing_arena      ar = make_arena();
   std::unique_ptr<M> m( new M( ar, 0 ) );
   fill( *m, s.ins );
-  check( lookups( *m, s.live_q.data(), nl ) == p.live_orig, name, "hits" );
-  ns[0] = time_per_op( [&] { return lookups( *m, s.live_q.data(), nl ); }, nl, reps );
+  check( kit_lookups( *m, s.live_q.data(), nl ) == p.live_orig, name, "hits" );
+  ns[0] = time_per_op( [&] { return kit_lookups( *m, s.live_q.data(), nl ); }, nl, reps );
   ns[1] = no_value;
-  ns[2] = time_per_op( [&] { return lookups( *m, s.miss.data(), p.n ); }, p.n, reps );
-  ns[3] = time_per_op( [&] { return iterate( *m ); }, p.n, reps );
+  ns[2] = time_per_op( [&] { return kit_lookups( *m, s.miss.data(), p.n ); }, p.n, reps );
+  ns[3] = time_per_op( [&] { return kit_iterate( *m ); }, p.n, reps );
 }
 
 // Insert n keys, then four rounds of: erase a quarter of the live keys, insert as many new

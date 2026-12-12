@@ -408,6 +408,7 @@ const ProgramSpec = struct {
   min_level: ?Level = null,
   macros: []const []const u8 = &.{},
   single_header: bool = false,
+  kit: ?std.json.Value = null, // the benchmark kit's entry, read by tools/kit (build.py checks it)
 };
 
 // An option of the build (both tools): its help text and default, for zig build --help, build.py
@@ -430,6 +431,7 @@ const StepSpec = struct {
   group: []const u8,
   description: []const u8,
   builds: []const u8,
+  kit: ?std.json.Value = null, // as ProgramSpec's
 };
 
 // programs.json: the options, the steps and the programs, read by build.zig and build.py.

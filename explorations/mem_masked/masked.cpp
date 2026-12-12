@@ -62,11 +62,11 @@ typedef int ( *op_fn )( uchar *, const uchar *, std::size_t );
 
 // ---- copy
 
-NOINL int copy_classes( uchar *d, const uchar *s, std::size_t n ) {
+NOINL int kit_copy_classes( uchar *d, const uchar *s, std::size_t n ) {
   mem::copy<32>( d, s, n );
   return 0;
 }
-NOINL int copy_zmm( uchar *d, const uchar *s, std::size_t n ) {
+NOINL int kit_copy_zmm( uchar *d, const uchar *s, std::size_t n ) {
   if( n < 64 ) {
     __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
     _mm512_mask_storeu_epi8( d, k, _mm512_maskz_loadu_epi8( k, s ) );
@@ -75,7 +75,7 @@ NOINL int copy_zmm( uchar *d, const uchar *s, std::size_t n ) {
   mem::copy( d, s, n );
   return 0;
 }
-NOINL int copy_ymm2( uchar *d, const uchar *s, std::size_t n ) {
+NOINL int kit_copy_ymm2( uchar *d, const uchar *s, std::size_t n ) {
   if( n < 64 ) {
     u64       k  = _bzhi_u64( ~0ull, unsigned( n ) );
     __mmask32 k0 = __mmask32( u32( k ) );
@@ -89,7 +89,7 @@ NOINL int copy_ymm2( uchar *d, const uchar *s, std::size_t n ) {
   mem::copy<32>( d, s, n );
   return 0;
 }
-NOINL int copy_ymm1( uchar *d, const uchar *s, std::size_t n ) {
+NOINL int kit_copy_ymm1( uchar *d, const uchar *s, std::size_t n ) {
   if( n < 64 ) {
     if( n <= 32 ) {
       __mmask32 k = __mmask32( _bzhi_u32( ~0u, unsigned( n ) ) );
@@ -108,10 +108,10 @@ NOINL int copy_ymm1( uchar *d, const uchar *s, std::size_t n ) {
 
 // ---- equal
 
-NOINL int equal_classes( uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_equal_classes( uchar *a, const uchar *b, std::size_t n ) {
   return int( mem::equal<32>( a, b, n ) );
 }
-NOINL int equal_zmm( uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_equal_zmm( uchar *a, const uchar *b, std::size_t n ) {
   if( n < 64 ) {
     __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
     return int(
@@ -121,7 +121,7 @@ NOINL int equal_zmm( uchar *a, const uchar *b, std::size_t n ) {
   }
   return int( mem::equal( a, b, n ) );
 }
-NOINL int equal_ymm2( uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_equal_ymm2( uchar *a, const uchar *b, std::size_t n ) {
   if( n < 64 ) {
     u64       k  = _bzhi_u64( ~0ull, unsigned( n ) );
     __mmask32 k0 = __mmask32( u32( k ) );
@@ -135,7 +135,7 @@ NOINL int equal_ymm2( uchar *a, const uchar *b, std::size_t n ) {
   }
   return int( mem::equal<32>( a, b, n ) );
 }
-NOINL int equal_ymm1( uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_equal_ymm1( uchar *a, const uchar *b, std::size_t n ) {
   if( n < 64 ) {
     if( n <= 32 ) {
       __mmask32 k = __mmask32( _bzhi_u32( ~0u, unsigned( n ) ) );
@@ -164,10 +164,10 @@ inline int order_of( u64 d, u64 less ) {
   return int( ( d & ~less & low ) != 0 ) - int( ( less & low ) != 0 );
 }
 
-NOINL int compare_classes( uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_compare_classes( uchar *a, const uchar *b, std::size_t n ) {
   return mem::compare<32>( a, b, n );
 }
-NOINL int compare_zmm( uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_compare_zmm( uchar *a, const uchar *b, std::size_t n ) {
   if( n < 64 ) {
     __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
     __m512i   x = _mm512_maskz_loadu_epi8( k, a );
@@ -176,7 +176,7 @@ NOINL int compare_zmm( uchar *a, const uchar *b, std::size_t n ) {
   }
   return mem::compare( a, b, n );
 }
-NOINL int compare_ymm2( uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_compare_ymm2( uchar *a, const uchar *b, std::size_t n ) {
   if( n < 64 ) {
     u64       k    = _bzhi_u64( ~0ull, unsigned( n ) );
     __mmask32 k0   = __mmask32( u32( k ) );
@@ -193,7 +193,7 @@ NOINL int compare_ymm2( uchar *a, const uchar *b, std::size_t n ) {
   }
   return mem::compare<32>( a, b, n );
 }
-NOINL int compare_ymm1( uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_compare_ymm1( uchar *a, const uchar *b, std::size_t n ) {
   if( n < 64 ) {
     if( n <= 32 ) {
       __mmask32 k  = __mmask32( _bzhi_u32( ~0u, unsigned( n ) ) );
@@ -231,9 +231,9 @@ struct operation {
 
 // clang-format off
 const operation operations[] = {
-  { "copy",    { { "classes", copy_classes },    { "zmm", copy_zmm },    { "ymm2", copy_ymm2 },    { "ymm1", copy_ymm1 } } },
-  { "equal",   { { "classes", equal_classes },   { "zmm", equal_zmm },   { "ymm2", equal_ymm2 },   { "ymm1", equal_ymm1 } } },
-  { "compare", { { "classes", compare_classes }, { "zmm", compare_zmm }, { "ymm2", compare_ymm2 }, { "ymm1", compare_ymm1 } } },
+  { "copy",    { { "classes", kit_copy_classes },    { "zmm", kit_copy_zmm },    { "ymm2", kit_copy_ymm2 },    { "ymm1", kit_copy_ymm1 } } },
+  { "equal",   { { "classes", kit_equal_classes },   { "zmm", kit_equal_zmm },   { "ymm2", kit_equal_ymm2 },   { "ymm1", kit_equal_ymm1 } } },
+  { "compare", { { "classes", kit_compare_classes }, { "zmm", kit_compare_zmm }, { "ymm2", kit_compare_ymm2 }, { "ymm1", kit_compare_ymm1 } } },
 };
 // clang-format on
 constexpr std::size_t n_variants = 4;
@@ -435,22 +435,22 @@ void tables( const operation &op, const buffers &buf ) {
 
 // ---- large: the library's whole v4 path (zmm) against the one without zmm (ymm2)
 
-NOINL int stream_zmm( uchar *d, const uchar *s, std::size_t n ) {
+NOINL int kit_stream_zmm( uchar *d, const uchar *s, std::size_t n ) {
   mem::copy_stream( d, s, n );
   return 0;
 }
-NOINL int stream_ymm( uchar *d, const uchar *s, std::size_t n ) {
+NOINL int kit_stream_ymm( uchar *d, const uchar *s, std::size_t n ) {
   if( n < 128 ) {
-    return copy_ymm2( d, s, n );
+    return kit_copy_ymm2( d, s, n );
   }
   mem::copy_detail::large<32, true>( d, s, n );
   return 0;
 }
-template <std::size_t Size> NOINL int fixed_zmm( uchar *d, const uchar *s, std::size_t ) {
+template <std::size_t Size> NOINL int kit_fixed_zmm( uchar *d, const uchar *s, std::size_t ) {
   mem::copy<Size>( d, s );
   return 0;
 }
-template <std::size_t Size> NOINL int fixed_ymm( uchar *d, const uchar *s, std::size_t ) {
+template <std::size_t Size> NOINL int kit_fixed_ymm( uchar *d, const uchar *s, std::size_t ) {
   mem::copy<Size, 32>( d, s );
   return 0;
 }
@@ -460,9 +460,9 @@ struct pair_op {
   op_fn       zmm, ymm;
 };
 const pair_op pairs[] = {
-  { "copy", copy_zmm, copy_ymm2 },
-  { "equal", equal_zmm, equal_ymm2 },
-  { "compare", compare_zmm, compare_ymm2 },
+  { "copy", kit_copy_zmm, kit_copy_ymm2 },
+  { "equal", kit_equal_zmm, kit_equal_ymm2 },
+  { "compare", kit_compare_zmm, kit_compare_ymm2 },
 };
 
 void print_pair_header( const char *first, bool gbs ) {
@@ -566,10 +566,10 @@ void large_fixed( uchar *a, uchar *b ) {
     const char *name;
     op_fn       zmm, ymm;
   } ops[] = {
-    { "copy", copy_zmm, copy_ymm2 },
-    { "copy_stream", stream_zmm, stream_ymm },
-    { "equal", equal_zmm, equal_ymm2 },
-    { "compare", compare_zmm, compare_ymm2 },
+    { "copy", kit_copy_zmm, kit_copy_ymm2 },
+    { "copy_stream", kit_stream_zmm, kit_stream_ymm },
+    { "equal", kit_equal_zmm, kit_equal_ymm2 },
+    { "compare", kit_compare_zmm, kit_compare_ymm2 },
   };
   for( const row &op : ops ) {
     bool copy = op.name[0] == 'c' && op.name[2] == 'p';
@@ -617,7 +617,7 @@ void large_flip( uchar *a, uchar *b ) {
       rng    = rng * 1664525u + 1013904223u;
       bit[t] = uchar( 1u << ( ( rng >> 28 ) & 7 ) );
     }
-    op_fn  fns[4] = { equal_zmm, equal_ymm2, compare_zmm, compare_ymm2 };
+    op_fn  fns[4] = { kit_equal_zmm, kit_equal_ymm2, kit_compare_zmm, kit_compare_ymm2 };
     double ns[4];
     for( int v = 0; v < 4; ++v ) {
       double best = 1e30;
@@ -656,10 +656,10 @@ void large_compile_time( const buffers &buf ) {
     std::size_t size;
     op_fn       zmm, ymm;
   } rows[] = {
-    { 64, fixed_zmm<64>, fixed_ymm<64> },
-    { 128, fixed_zmm<128>, fixed_ymm<128> },
-    { 192, fixed_zmm<192>, fixed_ymm<192> },
-    { 256, fixed_zmm<256>, fixed_ymm<256> },
+    { 64, kit_fixed_zmm<64>, kit_fixed_ymm<64> },
+    { 128, kit_fixed_zmm<128>, kit_fixed_ymm<128> },
+    { 192, kit_fixed_zmm<192>, kit_fixed_ymm<192> },
+    { 256, kit_fixed_zmm<256>, kit_fixed_ymm<256> },
   };
   std::printf(
     "\ncompile-time copies (dst +13, src +7 bytes): ns per call, lower is better; zmm/ymm = zmm ns "
@@ -694,23 +694,23 @@ void large_tables( const buffers &buf ) {
 // ---- clock
 
 // The triggers: one call each, after 5 ms of scalar code.
-NOINL void trigger_none( uchar *, const uchar * ) {}
-NOINL void trigger_ymm_copy( uchar *d, const uchar *s ) {
+NOINL void kit_trigger_none( uchar *, const uchar * ) {}
+NOINL void kit_trigger_ymm_copy( uchar *d, const uchar *s ) {
   __mmask32 k = 0x00FFFFFF;
   _mm256_mask_storeu_epi8( d, k, _mm256_maskz_loadu_epi8( k, s ) );
 }
-NOINL void trigger_zmm_copy( uchar *d, const uchar *s ) {
+NOINL void kit_trigger_zmm_copy( uchar *d, const uchar *s ) {
   __mmask64 k = 0x00FFFFFFFFFFFFFFull;
   _mm512_mask_storeu_epi8( d, k, _mm512_maskz_loadu_epi8( k, s ) );
 }
-NOINL void trigger_ymm_fma( uchar *d, const uchar *s ) {
+NOINL void kit_trigger_ymm_fma( uchar *d, const uchar *s ) {
   __m256 x = _mm256_loadu_ps( reinterpret_cast<const float *>( s ) );
   for( int i = 0; i < 8; ++i ) {
     x = _mm256_fmadd_ps( x, x, x );
   }
   _mm256_storeu_ps( reinterpret_cast<float *>( d ), x );
 }
-NOINL void trigger_zmm_fma( uchar *d, const uchar *s ) {
+NOINL void kit_trigger_zmm_fma( uchar *d, const uchar *s ) {
   __m512 x = _mm512_loadu_ps( reinterpret_cast<const float *>( s ) );
   for( int i = 0; i < 8; ++i ) {
     x = _mm512_fmadd_ps( x, x, x );
@@ -754,9 +754,9 @@ void clock_table( uchar *d, const uchar *s ) {
     const char *name;
     void ( *fn )( uchar *, const uchar * );
   } trigs[] = {
-    { "none", trigger_none },         { "ymm copy", trigger_ymm_copy },
-    { "zmm copy", trigger_zmm_copy }, { "ymm fma", trigger_ymm_fma },
-    { "zmm fma", trigger_zmm_fma },
+    { "none", kit_trigger_none },         { "ymm copy", kit_trigger_ymm_copy },
+    { "zmm copy", kit_trigger_zmm_copy }, { "ymm fma", kit_trigger_ymm_fma },
+    { "zmm fma", kit_trigger_zmm_fma },
   };
   constexpr int n_trigs = 5;
   constexpr int trials  = 15;

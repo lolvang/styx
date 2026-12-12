@@ -35,9 +35,9 @@ const int N = 64; // 8 KB per array, in L1
       }                                                                                            \
     }                                                                                              \
   }
-LOOP( add, a[i + k] + b[i + k] )
-LOOP( mul, a[i + k] * b[i + k] )
-LOOP( tra, styx::transpose( a[i + k] ) )
+LOOP( kit_add, a[i + k] + b[i + k] )
+LOOP( kit_mul, a[i + k] * b[i + k] )
+LOOP( kit_tra, styx::transpose( a[i + k] ) )
 // clang-format on
 typedef void ( *fn )( const mat4 *, const mat4 *, mat4 * );
 
@@ -92,7 +92,8 @@ int main() {
     }
     printf(
       "        %2d %2d %2d   %.2f   %.2f   %.2f\n", cases[c][0], cases[c][1], cases[c][2],
-      time( add, p[0], p[1], p[2] ), time( mul, p[0], p[1], p[2] ), time( tra, p[0], p[1], p[2] )
+      time( kit_add, p[0], p[1], p[2] ), time( kit_mul, p[0], p[1], p[2] ),
+      time( kit_tra, p[0], p[1], p[2] )
     );
   }
   return 0;

@@ -8,6 +8,9 @@
 //                       register; MSVC has no x64 inline asm: a volatile copy of its bytes)
 //   LIKELY( c )         c, with a hint that it is usually true
 //   POPCOUNT( u )       bits set in the unsigned u
+//
+// A NOINL function whose name starts with kit_ is marked for study: the benchmark kit keeps its
+// asm (tools/kit/asm.py).
 #pragma once
 
 #if defined( _MSC_VER ) && !defined( __clang__ )

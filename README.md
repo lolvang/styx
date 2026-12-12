@@ -693,6 +693,31 @@ The tables above are generated from `programs.json`, which `build.zig` and `buil
 after changing an option, a step or a program there, run `python build.py readme`
 (`python build.py readme --check` tells whether the README is up to date).
 
+A step or program in `programs.json` can have a `kit` entry for the benchmark kit, which runs the
+benchmarks and timing explorations on other computers. The builds only check its shape:
+
+```json
+"kit": { "size": "small", "seconds": 19, "asm": ["copy_detail"] }
+```
+
+The size is the smallest kit run that includes it (`small`, `medium`, `large`, `full`; each
+includes the ones before it), and the seconds are one run of it here (clang, oldest-CPU builds),
+so testers can see roughly what a size costs. The arguments go to the program.
+
+The kit keeps the asm of the functions marked for study, not whole programs: those whose names
+start with `kit_`, and those whose symbols hold one of the entry's `asm` texts, such as
+`copy_detail` for the library's out-of-line copy paths. Every timed function of the kit's
+benchmarks and explorations is marked, except bench-mixed's generated programs. To study code,
+put it in a `kit_` function that isn't inlined; what the compiler inlines into it is part of its
+asm. simd_paths times lambdas, so each loop gets a local struct named for it (`kit_single_mat4_mul`)
+as a template argument of the function that runs it.
+`tools/kit/asm.py` extracts them from a built program into a `.kit.asm` file, one header line
+per function (`;; ==== name ====`, the name read from the symbol):
+
+```sh
+python tools/kit/asm.py build/clang/mem-masked-speed/mem-masked-speed-v4.exe --match copy_detail
+```
+
 ## Benchmarks
 
 `benchmarks/` holds programs that measure styx's speed, one folder per benchmark. They help

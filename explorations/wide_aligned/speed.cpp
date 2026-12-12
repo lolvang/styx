@@ -45,12 +45,12 @@ inline fp64 det4_ext( const mat4 &a, const mat4 & ) { return cand::det4_extract(
 #define CALL_S( F, OUT, X, Y ) OUT = F( X, Y )
 #define CALL_M( F, OUT, X, Y ) F( OUT, X, Y )
 #define LOOPS_COMMON( NAME, T, R, F, NEG, CALL )                                                   \
-  NOINL void batch_##NAME( const T *a, const T *b, R *out ) {                                      \
+  NOINL void kit_batch_##NAME( const T *a, const T *b, R *out ) {                                      \
     for( int i = 0; i < N; ++i ) {                                                                 \
       CALL( F, out[i], a[i], b[i] );                                                               \
     }                                                                                              \
   }                                                                                                \
-  NOINL void single_##NAME( const T *a, const T *b, R *out ) {                                     \
+  NOINL void kit_single_##NAME( const T *a, const T *b, R *out ) {                                     \
     for( int i = 0; i < N; i += 4 ) {                                                              \
       CALL( F, out[i], a[i], b[i] );                                                               \
       MEMORY_BARRIER();                                                                            \
@@ -62,7 +62,7 @@ inline fp64 det4_ext( const mat4 &a, const mat4 & ) { return cand::det4_extract(
       MEMORY_BARRIER();                                                                            \
     }                                                                                              \
   }                                                                                                \
-  NOINL void fresh_##NAME( const T *a, const T *b, R *out ) {                                      \
+  NOINL void kit_fresh_##NAME( const T *a, const T *b, R *out ) {                                      \
     static T tmp[N];                                                                               \
     for( int i = 0; i < N; ++i ) {                                                                 \
       NEG( tmp[i], a[i] );                                                                         \
@@ -74,15 +74,15 @@ inline fp64 det4_ext( const mat4 &a, const mat4 & ) { return cand::det4_extract(
 // Operations that give a matrix, with a latency chain through x.
 #define LOOPS( NAME, T, F, NEG )                                                                   \
   LOOPS_COMMON( NAME, T, T, F, NEG, CALL_M )                                                       \
-  NOINL void chained_##NAME( const T *a, const T *b, T *out ) {                                    \
+  NOINL void kit_chained_##NAME( const T *a, const T *b, T *out ) {                                    \
     T x = a[0];                                                                                    \
     for( int i = 0; i < N; ++i ) {                                                                 \
       F( x, x, b[i] );                                                                             \
     }                                                                                              \
     out[0] = x;                                                                                    \
   }
-#define V4( NAME ) { batch_##NAME, single_##NAME, chained_##NAME, fresh_##NAME }
-#define V3( NAME ) { batch_##NAME, single_##NAME, nullptr, fresh_##NAME }
+#define V4( NAME ) { kit_batch_##NAME, kit_single_##NAME, kit_chained_##NAME, kit_fresh_##NAME }
+#define V3( NAME ) { kit_batch_##NAME, kit_single_##NAME, nullptr, kit_fresh_##NAME }
 
 LOOPS_COMMON( det4f_lib, mat4f, fp32, det4f_lib, neg4f_lib, CALL_S )
 LOOPS_COMMON( det4f_ext, mat4f, fp32, det4f_ext, neg4f_lib, CALL_S )

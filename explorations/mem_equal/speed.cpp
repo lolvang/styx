@@ -139,12 +139,12 @@ template <std::size_t V> inline bool quad_equal( const uchar *a, const uchar *b,
   return !L::any( d );
 }
 
-NOINL bool v_memcmp( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL bool kit_v_memcmp( const uchar *a, const uchar *b, std::size_t n ) {
   return std::memcmp( a, b, n ) == 0;
 }
 
 // str_slice's == (helpers::same_short, then memcmp above 32 bytes).
-NOINL bool v_words( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL bool kit_v_words( const uchar *a, const uchar *b, std::size_t n ) {
   if( n > 32 ) {
     return std::memcmp( a, b, n ) == 0;
   }
@@ -177,7 +177,7 @@ inline bool long_equal( const uchar *a, const uchar *b, std::size_t n ) {
   return !L::any( block<4 * W, W>( a + n - 4 * W, b + n - 4 * W ) );
 }
 
-NOINL bool v_quad( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL bool kit_v_quad( const uchar *a, const uchar *b, std::size_t n ) {
   if( n < 4 ) {
     if( n == 0 ) {
       return true;
@@ -201,17 +201,19 @@ static_assert( 4 * eq_width <= 256, "long_equal needs n >= 4 registers" );
 #if defined( VECMATH_HAS_AVX512 )
 // v4 only: below 64 bytes one masked compare of the n bytes (the masked loads read nothing past
 // n), so no branch on the length; quad from there.
-NOINL bool v_masked( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL bool kit_v_masked( const uchar *a, const uchar *b, std::size_t n ) {
   if( n < 64 ) {
     __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
     return _mm512_cmpneq_epi8_mask(
              _mm512_maskz_loadu_epi8( k, a ), _mm512_maskz_loadu_epi8( k, b )
            ) == 0;
   }
-  return v_quad( a, b, n );
+  return kit_v_quad( a, b, n );
 }
 #endif
-NOINL bool v_styx( const uchar *a, const uchar *b, std::size_t n ) { return mem::equal( a, b, n ); }
+NOINL bool kit_v_styx( const uchar *a, const uchar *b, std::size_t n ) {
+  return mem::equal( a, b, n );
+}
 
 struct variant {
   const char *name;
@@ -219,13 +221,13 @@ struct variant {
 };
 // clang-format off
 const variant variants[] = {
-  { "memcmp", v_memcmp },
-  { "words", v_words },
-  { "quad", v_quad },
+  { "memcmp", kit_v_memcmp },
+  { "words", kit_v_words },
+  { "quad", kit_v_quad },
 #if defined( VECMATH_HAS_AVX512 )
-  { "masked", v_masked },
+  { "masked", kit_v_masked },
 #endif
-  { "styx", v_styx },
+  { "styx", kit_v_styx },
 };
 // clang-format on
 

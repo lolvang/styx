@@ -296,7 +296,9 @@ struct Result {
 
 // Throughput: independent random angles; every result stored.
 template <class T, class F>
-NOINLINE double run_tput( F f, const std::vector<T> &in, std::vector<T> &os, std::vector<T> &oc ) {
+NOINLINE double kit_run_tput(
+  F f, const std::vector<T> &in, std::vector<T> &os, std::vector<T> &oc
+) {
   double best = 1e30;
   for( int r = 0; r < REPS; ++r ) {
     auto t0 = std::chrono::steady_clock::now();
@@ -317,7 +319,7 @@ NOINLINE double run_tput( F f, const std::vector<T> &in, std::vector<T> &os, std
 // Latency: next angles = random angles + small multiple of the sum of all 8 result lanes
 // of the previous call, so each call waits on the previous one and no lane is dead.
 template <class T, class F>
-NOINLINE double run_lat(
+NOINLINE double kit_run_lat(
   F f, const std::vector<T> &in, std::vector<T> &ang, std::vector<T> &os, std::vector<T> &oc
 ) {
   double best = 1e30;
@@ -349,9 +351,9 @@ NOINLINE double run_lat(
 template <class T, class F> Result bench( F f, const std::vector<T> &in, bool distinct ) {
   std::vector<T> os( N * 4 ), oc( N * 4 ), ang( N * 4 );
   Result         r;
-  r.tput    = run_tput<T>( f, in, os, oc );
+  r.tput    = kit_run_tput<T>( f, in, os, oc );
   double e1 = check( in, os, oc, distinct );
-  r.lat     = run_lat<T>( f, in, ang, os, oc );
+  r.lat     = kit_run_lat<T>( f, in, ang, os, oc );
   double e2 = check( ang, os, oc, distinct );
   r.err     = e1 > e2 ? e1 : e2;
   return r;

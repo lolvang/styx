@@ -128,7 +128,7 @@ template <class T> struct LocalToWorld {
   V3                    *out;  // objects * per
 };
 
-template <class T> SIM_NOINLINE void ltw_mat4( const LocalToWorld<T> &in ) {
+template <class T> SIM_NOINLINE void kit_ltw_mat4( const LocalToWorld<T> &in ) {
   const LocalToWorld<T>  s = in; // in locals: the stores to out can't change them
   typedef typename T::V3 V3;
   typedef typename T::V4 V4;
@@ -142,7 +142,7 @@ template <class T> SIM_NOINLINE void ltw_mat4( const LocalToWorld<T> &in ) {
     }
   }
 }
-template <class T> SIM_NOINLINE void ltw_rotate( const LocalToWorld<T> &in ) {
+template <class T> SIM_NOINLINE void kit_ltw_rotate( const LocalToWorld<T> &in ) {
   const LocalToWorld<T>  s = in; // in locals: the stores to out can't change them
   typedef typename T::V3 V3;
   SIM_NO_VECTORIZE
@@ -156,7 +156,7 @@ template <class T> SIM_NOINLINE void ltw_rotate( const LocalToWorld<T> &in ) {
     }
   }
 }
-template <class T> SIM_NOINLINE void ltw_rotate_fast( const LocalToWorld<T> &in ) {
+template <class T> SIM_NOINLINE void kit_ltw_rotate_fast( const LocalToWorld<T> &in ) {
   const LocalToWorld<T>  s = in; // in locals: the stores to out can't change them
   typedef typename T::V3 V3;
   SIM_NO_VECTORIZE
@@ -170,7 +170,7 @@ template <class T> SIM_NOINLINE void ltw_rotate_fast( const LocalToWorld<T> &in 
     }
   }
 }
-template <class T> SIM_NOINLINE void ltw_quat_to_mat4( const LocalToWorld<T> &in ) {
+template <class T> SIM_NOINLINE void kit_ltw_quat_to_mat4( const LocalToWorld<T> &in ) {
   const LocalToWorld<T>  s = in; // in locals: the stores to out can't change them
   typedef typename T::V3 V3;
   typedef typename T::V4 V4;
@@ -236,10 +236,10 @@ template <class T> static void local_to_world_size( BenchBlock &block, Runner &r
     void ( *run )( const LocalToWorld<T> & );
   };
   const Variant variants[] = {
-    { "mat4", "mat4", ltw_mat4<T> },
-    { "rotate", "quat", ltw_rotate<T> },
-    { "rotate_fast", "quat", ltw_rotate_fast<T> },
-    { "quat to mat4", "mat4", ltw_quat_to_mat4<T> },
+    { "mat4", "mat4", kit_ltw_mat4<T> },
+    { "rotate", "quat", kit_ltw_rotate<T> },
+    { "rotate_fast", "quat", kit_ltw_rotate_fast<T> },
+    { "quat to mat4", "mat4", kit_ltw_quat_to_mat4<T> },
   };
 
   block.arena.reset();

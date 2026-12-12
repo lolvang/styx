@@ -154,25 +154,29 @@
       "step": "bench-simd-paths",
       "group": "benchmarks",
       "description": "Benchmark every SIMD level against scalar code (release builds) and compare them",
-      "builds": "v1 to v4 (those this machine has), each for its oldest CPU or -Dbench-cpu, next to scalar code for the same CPU or -Dbench-scalar-cpu"
+      "builds": "v1 to v4 (those this machine has), each for its oldest CPU or -Dbench-cpu, next to scalar code for the same CPU or -Dbench-scalar-cpu",
+      "kit": { "size": "small", "seconds": 9 }
     },
     {
       "step": "bench-mixed",
       "group": "benchmarks",
       "description": "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs",
-      "builds": "as bench-simd-paths"
+      "builds": "as bench-simd-paths",
+      "kit": { "size": "small", "seconds": 7 }
     },
     {
       "step": "bench-chains",
       "group": "benchmarks",
       "description": "Benchmark real kernels (graphics, animation, physics, geometry, filtering) per SIMD level against scalar code, with models from each operation alone and fitted per-operation costs",
-      "builds": "as bench-simd-paths"
+      "builds": "as bench-simd-paths",
+      "kit": { "size": "small", "seconds": 15 }
     },
     {
       "step": "bench-simulation",
       "group": "benchmarks",
       "description": "Benchmark the long-running simulations named by -Dsim (required) per SIMD level against scalar code, each reported alone; not part of bench",
-      "builds": "as bench-simd-paths"
+      "builds": "as bench-simd-paths",
+      "kit": { "size": "large", "seconds": 279, "args": ["local-to-world,entity-map,name-map"] }
     }
   ],
   "programs": [
@@ -180,7 +184,8 @@
       "step": "sincos-bench",
       "description": "Speed of the sin/cos variants in explorations/sincos",
       "source": "explorations/sincos/sincos_bench.cpp",
-      "min_level": "v3"
+      "min_level": "v3",
+      "kit": { "size": "medium", "seconds": 9 }
     },
     {
       "step": "sincos-accuracy",
@@ -221,7 +226,8 @@
       "source": "explorations/mat4_avx_paired/speed.cpp",
       "levels": ["avx", "v3", "v4"],
       "level_macro": false,
-      "cpu": "oldest"
+      "cpu": "oldest",
+      "kit": { "size": "medium", "seconds": 2 }
     },
     {
       "step": "quat-rotate-exact",
@@ -256,7 +262,8 @@
       "step": "mat2-add-l1",
       "description": "mat2 a + b loop shapes in L1 and at the bench size in explorations/mat2_add",
       "source": "explorations/mat2_add/l1.cpp",
-      "min_level": "v3"
+      "min_level": "v3",
+      "kit": { "size": "medium", "seconds": 0 }
     },
     {
       "step": "mat3-mul-vec-exact",
@@ -292,25 +299,29 @@
       "step": "sse-norm-speed",
       "description": "dpps, sqrt_ps and sqrt_ss norms timed in one executable in explorations/sse_norm",
       "source": "explorations/sse_norm/speed.cpp",
-      "min_level": "v3"
+      "min_level": "v3",
+      "kit": { "size": "medium", "seconds": 1 }
     },
     {
       "step": "fast-norm-variants",
       "description": "Precision and speed of the norm variants in explorations/fast_norm",
       "source": "explorations/fast_norm/variants.cpp",
-      "min_level": "v3"
+      "min_level": "v3",
+      "kit": { "size": "medium", "seconds": 1 }
     },
     {
       "step": "fast-norm-soft-sqrt",
       "description": "Divider-free exact sqrt in explorations/fast_norm",
       "source": "explorations/fast_norm/soft_sqrt.cpp",
-      "min_level": "v3"
+      "min_level": "v3",
+      "kit": { "size": "medium", "seconds": 1 }
     },
     {
       "step": "fast-norm-divider",
       "description": "Throughput and latency of sqrt, div and rsqrt in explorations/fast_norm",
       "source": "explorations/fast_norm/divider.cpp",
-      "min_level": "v3"
+      "min_level": "v3",
+      "kit": { "size": "medium", "seconds": 0 }
     },
     {
       "step": "mat4f-avx-exact",
@@ -330,14 +341,16 @@
       "step": "mat4f-avx-speed",
       "description": "mat4f a * b on scalar, sse4 and zmm code timed in explorations/mat4f_avx",
       "source": "explorations/mat4f_avx/speed.cpp",
-      "min_level": "v4"
+      "min_level": "v4",
+      "kit": { "size": "medium", "seconds": 1 }
     },
     {
       "step": "mat4-align",
       "description": "mat4 (double) operations at different offsets from a 64-byte boundary in explorations/mat4_align",
       "source": "explorations/mat4_align/align.cpp",
       "levels": ["v4", "v3"],
-      "cpu": "oldest"
+      "cpu": "oldest",
+      "kit": { "size": "medium", "seconds": 1 }
     },
     {
       "step": "mat4-inverse-zmm-exact",
@@ -349,7 +362,8 @@
       "step": "mat4-inverse-zmm-speed",
       "description": "mat4 and mat4f inverse with the 2x2 block products in zmm registers, timed in explorations/mat4_inverse_zmm",
       "source": "explorations/mat4_inverse_zmm/speed.cpp",
-      "min_level": "v4"
+      "min_level": "v4",
+      "kit": { "size": "medium", "seconds": 1 }
     },
     {
       "step": "mat4-inverse-path-exact",
@@ -361,7 +375,8 @@
       "step": "mat4-inverse-path-speed",
       "description": "mat4 and mat4f inverse with a shorter critical path, timed in explorations/mat4_inverse_path",
       "source": "explorations/mat4_inverse_path/speed.cpp",
-      "levels": ["v2", "avx", "v3", "v4"]
+      "levels": ["v2", "avx", "v3", "v4"],
+      "kit": { "size": "medium", "seconds": 4 }
     },
     {
       "step": "avx-float-exact",
@@ -375,7 +390,8 @@
       "description": "AVX, FMA and AVX-512 candidates for mat3f, quatf and vec3f timed against the library, in explorations/avx_float",
       "source": "explorations/avx_float/speed.cpp",
       "levels": ["avx", "v3", "v4"],
-      "cpu": "oldest"
+      "cpu": "oldest",
+      "kit": { "size": "medium", "seconds": 2 }
     },
     {
       "step": "wide-aligned-exact",
@@ -389,66 +405,78 @@
       "description": "wider-register matrix code ruled out before the present alignments, timed against the library, in explorations/wide_aligned",
       "source": "explorations/wide_aligned/speed.cpp",
       "levels": ["avx", "v3", "v4"],
-      "cpu": "oldest"
+      "cpu": "oldest",
+      "kit": { "size": "medium", "seconds": 1 }
     },
     {
       "step": "arena-push-speed",
       "description": "styx arena pushes against new/delete, malloc/free and std::vector, timed in explorations/arena_push",
-      "source": "explorations/arena_push/speed.cpp"
+      "source": "explorations/arena_push/speed.cpp",
+      "kit": { "size": "medium", "seconds": 1 }
     },
     {
       "step": "arena-stats-cost",
       "description": "the cost of memory statistics counters on an arena's push fast path, timed in explorations/arena_stats",
-      "source": "explorations/arena_stats/cost.cpp"
+      "source": "explorations/arena_stats/cost.cpp",
+      "kit": { "size": "medium", "seconds": 0 }
     },
     {
       "step": "arena-fill-speed",
       "description": "ways to fill a styx arena with data (copy from an array, or compute each element) against memcpy and std::vector, timed in explorations/arena_fill",
-      "source": "explorations/arena_fill/speed.cpp"
+      "source": "explorations/arena_fill/speed.cpp",
+      "kit": { "size": "medium", "seconds": 5 }
     },
     {
       "step": "mem-copy-speed",
       "description": "run-time size copies (styx pieces, rep movsb, memcpy, non-temporal stores) from 16 bytes to 64 MiB, timed in explorations/mem_copy",
       "source": "explorations/mem_copy/speed.cpp",
-      "levels": ["v2", "v3", "v4"]
+      "levels": ["v2", "v3", "v4"],
+      "kit": { "size": "medium", "seconds": 231, "asm": ["copy_detail"] }
     },
     {
       "step": "mem-equal-speed",
       "description": "run-time size equality compares (memcmp, str_slice's words, overlapping blocks per factor of 4) from 0 bytes to 64 KiB, timed in explorations/mem_equal",
       "source": "explorations/mem_equal/speed.cpp",
-      "levels": ["v2", "v3", "v4"]
+      "levels": ["v2", "v3", "v4"],
+      "kit": { "size": "small", "seconds": 37, "asm": ["equal_detail"] }
     },
     {
       "step": "mem-compare-speed",
       "description": "run-time size three-way compares (memcmp, big-endian words and SIMD masks per factor of 4, AVX-512 masked loads) from 0 bytes to 64 KiB, timed in explorations/mem_equal",
       "source": "explorations/mem_equal/compare.cpp",
-      "levels": ["v2", "v3", "v4"]
+      "levels": ["v2", "v3", "v4"],
+      "kit": { "size": "small", "seconds": 40, "asm": ["compare_detail"] }
     },
     {
       "step": "mem-masked-speed",
       "description": "mem::copy, mem::equal and mem::compare at v4 with and without zmm (masked zmm or ymm below 64 bytes; the classes, loops and copy_stream up to 16 MiB), and a probe for the clock drop after one 512-bit instruction, in explorations/mem_masked",
       "source": "explorations/mem_masked/masked.cpp",
-      "levels": ["v4"]
+      "levels": ["v4"],
+      "kit": { "size": "small", "seconds": 19, "asm": ["copy_detail", "equal_detail", "compare_detail"] }
     },
     {
       "step": "arena-array-speed",
       "description": "ways to grow an array on an arena (in place, by copying, a dedicated arena) against std::vector, with the bytes each wastes, timed in explorations/arena_array",
-      "source": "explorations/arena_array/speed.cpp"
+      "source": "explorations/arena_array/speed.cpp",
+      "kit": { "size": "medium", "seconds": 33 }
     },
     {
       "step": "block-reads-speed",
       "description": "reading an array kept in fixed blocks behind a directory (in order and at random indexes) against one contiguous array, timed in explorations/block_reads",
-      "source": "explorations/block_reads/speed.cpp"
+      "source": "explorations/block_reads/speed.cpp",
+      "kit": { "size": "medium", "seconds": 9 }
     },
     {
       "step": "arena-map-speed",
       "description": "open-addressing hash maps on an arena, with and without erase by marking, against std::unordered_map and std::map, timed in explorations/arena_map",
-      "source": "explorations/arena_map/speed.cpp"
+      "source": "explorations/arena_map/speed.cpp",
+      "kit": { "size": "full", "seconds": 744, "args": ["kit"] }
     },
     {
       "step": "arena-string-speed",
       "description": "an arena string builder and string slices against std::string and std::string_view, timed in explorations/arena_string",
-      "source": "explorations/arena_string/speed.cpp"
+      "source": "explorations/arena_string/speed.cpp",
+      "kit": { "size": "medium", "seconds": 4 }
     }
   ]
 }

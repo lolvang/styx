@@ -100,14 +100,14 @@ template <class T> struct data {
 
 // --- the reads --------------------------------------------------------------------------------
 
-template <class T> NOINL std::uint32_t scan_ptr( const data<T> &d ) {
+template <class T> NOINL std::uint32_t kit_scan_ptr( const data<T> &d ) {
   std::uint32_t s = 0;
   for( const T *p = d.flat; p != d.flat + d.n; ++p ) {
     s += value_of( *p );
   }
   return s;
 }
-template <class T> NOINL std::uint32_t scan_index( const data<T> &d ) {
+template <class T> NOINL std::uint32_t kit_scan_index( const data<T> &d ) {
   std::uint32_t s = 0;
   for( std::size_t i = 0; i < d.n; ++i ) {
     s += value_of( d.flat[i] );
@@ -134,20 +134,20 @@ template <class T> std::uint32_t scan_blocks_blocks( const data<T> &d, const blo
   }
   return s;
 }
-template <class T> NOINL std::uint32_t scan_4k_index( const data<T> &d ) {
+template <class T> NOINL std::uint32_t kit_scan_4k_index( const data<T> &d ) {
   return scan_blocks_index( d, d.b4k );
 }
-template <class T> NOINL std::uint32_t scan_4k_blocks( const data<T> &d ) {
+template <class T> NOINL std::uint32_t kit_scan_4k_blocks( const data<T> &d ) {
   return scan_blocks_blocks( d, d.b4k );
 }
-template <class T> NOINL std::uint32_t scan_16k_index( const data<T> &d ) {
+template <class T> NOINL std::uint32_t kit_scan_16k_index( const data<T> &d ) {
   return scan_blocks_index( d, d.b16k );
 }
-template <class T> NOINL std::uint32_t scan_16k_blocks( const data<T> &d ) {
+template <class T> NOINL std::uint32_t kit_scan_16k_blocks( const data<T> &d ) {
   return scan_blocks_blocks( d, d.b16k );
 }
 
-template <class T> NOINL std::uint32_t random_flat( const data<T> &d ) {
+template <class T> NOINL std::uint32_t kit_random_flat( const data<T> &d ) {
   std::uint32_t s = 0;
   for( std::size_t k = 0; k < d.n; ++k ) {
     s += value_of( d.flat[d.idx[k]] );
@@ -163,10 +163,10 @@ template <class T> std::uint32_t random_blocks( const data<T> &d, const blocks<T
   }
   return s;
 }
-template <class T> NOINL std::uint32_t random_4k( const data<T> &d ) {
+template <class T> NOINL std::uint32_t kit_random_4k( const data<T> &d ) {
   return random_blocks( d, d.b4k );
 }
-template <class T> NOINL std::uint32_t random_16k( const data<T> &d ) {
+template <class T> NOINL std::uint32_t kit_random_16k( const data<T> &d ) {
   return random_blocks( d, d.b16k );
 }
 
@@ -223,17 +223,17 @@ template <class T> void run( const char *type_name, std::size_t bytes, int reps 
   const data<T> d( bytes / sizeof( T ) );
   // clang-format off
   const method<T> scans[] = {
-    { "contiguous ptr", scan_ptr<T> },
-    { "contiguous index", scan_index<T> },
-    { "blocks_4k index", scan_4k_index<T> },
-    { "blocks_4k blocks", scan_4k_blocks<T> },
-    { "blocks_16k index", scan_16k_index<T> },
-    { "blocks_16k blocks", scan_16k_blocks<T> },
+    { "contiguous ptr", kit_scan_ptr<T> },
+    { "contiguous index", kit_scan_index<T> },
+    { "blocks_4k index", kit_scan_4k_index<T> },
+    { "blocks_4k blocks", kit_scan_4k_blocks<T> },
+    { "blocks_16k index", kit_scan_16k_index<T> },
+    { "blocks_16k blocks", kit_scan_16k_blocks<T> },
   };
   const method<T> randoms[] = {
-    { "contiguous", random_flat<T> },
-    { "blocks_4k", random_4k<T> },
-    { "blocks_16k", random_16k<T> },
+    { "contiguous", kit_random_flat<T> },
+    { "blocks_4k", kit_random_4k<T> },
+    { "blocks_16k", kit_random_16k<T> },
   };
   // clang-format on
   char title[160];

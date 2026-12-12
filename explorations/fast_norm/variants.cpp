@@ -98,12 +98,12 @@ struct D4 {
   }
 };
 
-template <class V, class T> NOINL double thr( const T *in, T *out ) {
+template <class V, class T> NOINL double kit_thr( const T *in, T *out ) {
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
     auto t0 = std::chrono::steady_clock::now();
     for( int p = 0; p < PASSES; ++p ) {
-NO_VECTORIZE
+      NO_VECTORIZE
       for( int i = 0; i < N; ++i ) {
         out[i] = V::f( in[i] );
       }
@@ -116,7 +116,7 @@ NO_VECTORIZE
   return best;
 }
 template <class V, class T>
-NOINL double lat( T start ) { // dependent chain: the result is normalised again
+NOINL double kit_lat( T start ) { // dependent chain: the result is normalised again
   T x = start; // a local: MSVC keeps an __m128 / __m256d parameter in memory (passed by reference)
   double best = 1e300;
   for( int rep = 0; rep < 15; ++rep ) {
@@ -228,11 +228,13 @@ int main() {
     { "a / sqrt( s )        ", "a * ( 1 / sqrt( s ) )", "a * rsqrt( s )       ",
       "a * rsqrt + 1 Newton  ", "a * rsqrt + 2 Newton  " };
   double tf[5] =
-    { thr<F0>( fa.data(), fo.data() ), thr<F1>( fa.data(), fo.data() ),
-      thr<F2>( fa.data(), fo.data() ), thr<F3>( fa.data(), fo.data() ),
-      thr<F4>( fa.data(), fo.data() ) };
+    { kit_thr<F0>( fa.data(), fo.data() ), kit_thr<F1>( fa.data(), fo.data() ),
+      kit_thr<F2>( fa.data(), fo.data() ), kit_thr<F3>( fa.data(), fo.data() ),
+      kit_thr<F4>( fa.data(), fo.data() ) };
   __m128 x0    = _mm_setr_ps( 0.3f, -0.5f, 0.6f, 0.2f );
-  double lf[5] = { lat<F0>( x0 ), lat<F1>( x0 ), lat<F2>( x0 ), lat<F3>( x0 ), lat<F4>( x0 ) };
+  double lf[5] = {
+    kit_lat<F0>( x0 ), kit_lat<F1>( x0 ), kit_lat<F2>( x0 ), kit_lat<F3>( x0 ), kit_lat<F4>( x0 )
+  };
   std::printf(
     "float (sse, no FMA)    elem ulp max / mean   |len-1| eps max / mean   same as "
     "a/sqrt   thr / lat ns\n"
@@ -248,18 +250,18 @@ int main() {
     { "a / sqrt( s )        ", "a * ( 1 / sqrt( s ) )", "a * rsqrt + 3 Newton  ",
       "a * rsqrt + 4 Newton  " };
   double td[4] =
-    { thr<D0>( da.data(), dout.data() ), thr<D1>( da.data(), dout.data() ),
-      thr<D3>( da.data(), dout.data() ), thr<D4>( da.data(), dout.data() ) };
+    { kit_thr<D0>( da.data(), dout.data() ), kit_thr<D1>( da.data(), dout.data() ),
+      kit_thr<D3>( da.data(), dout.data() ), kit_thr<D4>( da.data(), dout.data() ) };
   __m256d y0    = _mm256_setr_pd( 0.3, -0.5, 0.6, 0.2 );
-  double  ld[4] = { lat<D0>( y0 ), lat<D1>( y0 ), lat<D3>( y0 ), lat<D4>( y0 ) };
+  double  ld[4] = { kit_lat<D0>( y0 ), kit_lat<D1>( y0 ), kit_lat<D3>( y0 ), kit_lat<D4>( y0 ) };
   {
-    double t = thr<F3g>( fa.data(), fo.data() ), l = lat<F3g>( x0 );
+    double t = kit_thr<F3g>( fa.data(), fo.data() ), l = kit_lat<F3g>( x0 );
     // fallback taken every time: tiny vectors (s denormal)
     std::vector<__m128> tiny( N );
     for( int i = 0; i < N; ++i ) {
       tiny[i] = _mm_mul_ps( fa[i], _mm_set1_ps( 1e-21f ) );
     }
-    double tt = thr<F3g>( tiny.data(), fo.data() );
+    double tt = kit_thr<F3g>( tiny.data(), fo.data() );
     // fallback at random for 1 in 16 vectors: the predictor's worst case at a realistic rate
     std::vector<__m128> mix( fa );
     std::mt19937        r2( 3 );
@@ -268,7 +270,7 @@ int main() {
         mix[i] = tiny[i];
       }
     }
-    double tm = thr<F3g>( mix.data(), fo.data() ), t0m = thr<F0>( mix.data(), fo.data() );
+    double tm = kit_thr<F3g>( mix.data(), fo.data() ), t0m = kit_thr<F0>( mix.data(), fo.data() );
     std::printf(
       "  guarded rsqrt + 1 Newton: thr %.2f / lat %.2f ns; all fallback %.2f; 1 in 16 "
       "at random %.2f "

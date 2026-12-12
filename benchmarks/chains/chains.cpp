@@ -366,7 +366,7 @@ static double time_it( F f, const I *in, unsigned char *out, int per_pass ) {
 
 // One pass of a kernel over the NI inputs; each input's results go to its own OUT_STRIDE bytes.
 #define CHAINS_RUNNER( F, NAME )                                                           \
-  template <class T> CHAINS_NOINLINE void run_##F( const In<T> *in, unsigned char *out ) { \
+  template <class T> CHAINS_NOINLINE void kit_##F( const In<T> *in, unsigned char *out ) { \
     CHAINS_NO_VECTORIZE for( int i = 0; i < NI; ++i ) {                                    \
       Out o = { out + i * OUT_STRIDE };                                                    \
       F<T>( *in, i, o );                                                                   \
@@ -387,7 +387,7 @@ static const int NK = 0 CHAINS_KERNELS( CHAINS_ONE ); // the number of kernels
 
 template <class T> static col::fixed_array<Kernel<T>> kernels( mem::arena_ref a ) {
   col::fixed_array<Kernel<T>> k( a, NK );
-#define CHAINS_ENTRY( F, NAME ) k.push( Kernel<T>{ NAME, &run_##F<T>, &F<Count> } );
+#define CHAINS_ENTRY( F, NAME ) k.push( Kernel<T>{ NAME, &kit_##F<T>, &F<Count> } );
   CHAINS_KERNELS( CHAINS_ENTRY )
 #undef CHAINS_ENTRY
   return k;

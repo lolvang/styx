@@ -22,7 +22,7 @@ struct alignas( 32 ) M2 {
   __m256d r[2];
 };
 
-NOINL void halves( const M2 *a, const M2 *b, M2 *o, int n ) {
+NOINL void kit_halves( const M2 *a, const M2 *b, M2 *o, int n ) {
   AS_WRITTEN
   for( int i = 0; i < n; ++i ) {
     for( int k = 0; k < 2; ++k ) {
@@ -35,7 +35,7 @@ NOINL void halves( const M2 *a, const M2 *b, M2 *o, int n ) {
   }
 }
 
-NOINL void rows( const M2 *a, const M2 *b, M2 *o, int n ) {
+NOINL void kit_rows( const M2 *a, const M2 *b, M2 *o, int n ) {
   AS_WRITTEN
   for( int i = 0; i < n; ++i ) {
     o[i].r[0] = _mm256_add_pd( a[i].r[0], b[i].r[0] ); // [ x y 0 0 ]
@@ -76,7 +76,7 @@ int main() {
   for( int n : sizes ) {
     std::printf(
       "%4d matrices: xmm add + zero stores %.3f ns, whole-row ymm add %.3f ns\n", n,
-      time( halves, a, b, o, n ), time( rows, a, b, o, n )
+      time( kit_halves, a, b, o, n ), time( kit_rows, a, b, o, n )
     );
   }
   return 0;

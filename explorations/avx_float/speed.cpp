@@ -43,12 +43,12 @@ inline vec3f sgn_tern( const vec3f &v, const float & ) { return cand::sgn_ternar
 
 // clang-format off
 #define LOOPS( NAME, T, U, F )                                                                     \
-  NOINL void batch_##NAME( const T *a, const U *b, T *out ) {                                      \
+  NOINL void kit_batch_##NAME( const T *a, const U *b, T *out ) {                                      \
     for( int i = 0; i < N; ++i ) {                                                                 \
       out[i] = F( a[i], b[i] );                                                                    \
     }                                                                                              \
   }                                                                                                \
-  NOINL void single_##NAME( const T *a, const U *b, T *out ) {                                     \
+  NOINL void kit_single_##NAME( const T *a, const U *b, T *out ) {                                     \
     for( int i = 0; i < N; i += 4 ) {                                                              \
       out[i] = F( a[i], b[i] );                                                                    \
       MEMORY_BARRIER();                                                                            \
@@ -60,14 +60,14 @@ inline vec3f sgn_tern( const vec3f &v, const float & ) { return cand::sgn_ternar
       MEMORY_BARRIER();                                                                            \
     }                                                                                              \
   }                                                                                                \
-  NOINL void chained_##NAME( const T *a, const U *b, T *out ) {                                    \
+  NOINL void kit_chained_##NAME( const T *a, const U *b, T *out ) {                                    \
     T x = a[0];                                                                                    \
     for( int i = 0; i < N; ++i ) {                                                                 \
       x = F( x, b[i] );                                                                            \
     }                                                                                              \
     out[0] = x;                                                                                    \
   }                                                                                                \
-  NOINL void fresh_##NAME( const T *a, const U *b, T *out ) {                                      \
+  NOINL void kit_fresh_##NAME( const T *a, const U *b, T *out ) {                                      \
     for( int i = 0; i < N; ++i ) {                                                                 \
       out[i] = -a[i];                                                                              \
       MEMORY_BARRIER();                                                                            \
@@ -186,44 +186,44 @@ int main() {
   );
   // clang-format off
   const variant<mat3f, mat3f> add[2] = {
-    { "library", { batch_add_lib, single_add_lib, chained_add_lib, fresh_add_lib } },
-    { "rows 0-1 in ymm", { batch_add_ymm, single_add_ymm, chained_add_ymm, fresh_add_ymm } },
+    { "library", { kit_batch_add_lib, kit_single_add_lib, kit_chained_add_lib, kit_fresh_add_lib } },
+    { "rows 0-1 in ymm", { kit_batch_add_ymm, kit_single_add_ymm, kit_chained_add_ymm, kit_fresh_add_ymm } },
   };
   const variant<mat3f, mat3f> mul[3] = {
-    { "library", { batch_mul_lib, single_mul_lib, chained_mul_lib, fresh_mul_lib } },
-    { "ymm, 32-byte load", { batch_mul_load, single_mul_load, chained_mul_load, fresh_mul_load } },
-    { "ymm, insert", { batch_mul_ins, single_mul_ins, chained_mul_ins, fresh_mul_ins } },
+    { "library", { kit_batch_mul_lib, kit_single_mul_lib, kit_chained_mul_lib, kit_fresh_mul_lib } },
+    { "ymm, 32-byte load", { kit_batch_mul_load, kit_single_mul_load, kit_chained_mul_load, kit_fresh_mul_load } },
+    { "ymm, insert", { kit_batch_mul_ins, kit_single_mul_ins, kit_chained_mul_ins, kit_fresh_mul_ins } },
   };
 #if defined( VECMATH_HAS_AVX512 )
   const variant<mat3f, mat3f> inv[4] = {
-    { "library", { batch_inv_lib, single_inv_lib, chained_inv_lib, fresh_inv_lib } },
-    { "2 divisions", { batch_inv_div2, single_inv_div2, chained_inv_div2, fresh_inv_div2 } },
-    { "paired crosses, 2 divisions", { batch_inv_pair, single_inv_pair, chained_inv_pair, fresh_inv_pair } },
-    { "zmm division", { batch_inv_zmm, single_inv_zmm, chained_inv_zmm, fresh_inv_zmm } },
+    { "library", { kit_batch_inv_lib, kit_single_inv_lib, kit_chained_inv_lib, kit_fresh_inv_lib } },
+    { "2 divisions", { kit_batch_inv_div2, kit_single_inv_div2, kit_chained_inv_div2, kit_fresh_inv_div2 } },
+    { "paired crosses, 2 divisions", { kit_batch_inv_pair, kit_single_inv_pair, kit_chained_inv_pair, kit_fresh_inv_pair } },
+    { "zmm division", { kit_batch_inv_zmm, kit_single_inv_zmm, kit_chained_inv_zmm, kit_fresh_inv_zmm } },
   };
   const int inv_count = 4;
 #else
   const variant<mat3f, mat3f> inv[3] = {
-    { "library", { batch_inv_lib, single_inv_lib, chained_inv_lib, fresh_inv_lib } },
-    { "2 divisions", { batch_inv_div2, single_inv_div2, chained_inv_div2, fresh_inv_div2 } },
-    { "paired crosses, 2 divisions", { batch_inv_pair, single_inv_pair, chained_inv_pair, fresh_inv_pair } },
+    { "library", { kit_batch_inv_lib, kit_single_inv_lib, kit_chained_inv_lib, kit_fresh_inv_lib } },
+    { "2 divisions", { kit_batch_inv_div2, kit_single_inv_div2, kit_chained_inv_div2, kit_fresh_inv_div2 } },
+    { "paired crosses, 2 divisions", { kit_batch_inv_pair, kit_single_inv_pair, kit_chained_inv_pair, kit_fresh_inv_pair } },
   };
   const int inv_count = 3;
 #endif
   const variant<quatf, quatf> qm[3] = {
-    { "library", { batch_q_lib, single_q_lib, chained_q_lib, fresh_q_lib } },
-    { "two ymm", { batch_q_ymm, single_q_ymm, chained_q_ymm, fresh_q_ymm } },
-    { "broadcast from memory", { batch_q_bc, single_q_bc, chained_q_bc, fresh_q_bc } },
+    { "library", { kit_batch_q_lib, kit_single_q_lib, kit_chained_q_lib, kit_fresh_q_lib } },
+    { "two ymm", { kit_batch_q_ymm, kit_single_q_ymm, kit_chained_q_ymm, kit_fresh_q_ymm } },
+    { "broadcast from memory", { kit_batch_q_bc, kit_single_q_bc, kit_chained_q_bc, kit_fresh_q_bc } },
   };
 #if defined( VECMATH_HAS_AVX512 )
   const variant<vec3f, float> sc[3] = {
-    { "library", { batch_sc_lib, single_sc_lib, chained_sc_lib, fresh_sc_lib } },
-    { "write mask", { batch_sc_mask, single_sc_mask, chained_sc_mask, fresh_sc_mask } },
-    { "op, then masked move", { batch_sc_keep, single_sc_keep, chained_sc_keep, fresh_sc_keep } },
+    { "library", { kit_batch_sc_lib, kit_single_sc_lib, kit_chained_sc_lib, kit_fresh_sc_lib } },
+    { "write mask", { kit_batch_sc_mask, kit_single_sc_mask, kit_chained_sc_mask, kit_fresh_sc_mask } },
+    { "op, then masked move", { kit_batch_sc_keep, kit_single_sc_keep, kit_chained_sc_keep, kit_fresh_sc_keep } },
   };
   const variant<vec3f, float> sg[2] = {
-    { "library", { batch_sg_lib, single_sg_lib, chained_sg_lib, fresh_sg_lib } },
-    { "ternary logic", { batch_sg_tern, single_sg_tern, chained_sg_tern, fresh_sg_tern } },
+    { "library", { kit_batch_sg_lib, kit_single_sg_lib, kit_chained_sg_lib, kit_fresh_sg_lib } },
+    { "ternary logic", { kit_batch_sg_tern, kit_single_sg_tern, kit_chained_sg_tern, kit_fresh_sg_tern } },
   };
 #endif
   // clang-format on

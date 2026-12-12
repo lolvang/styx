@@ -94,7 +94,7 @@ static void erase_in( std::unordered_map<K, E, H> &m, const K &k ) {
 // The timed loops, out of line so each kind of map is compiled on its own.
 
 template <class T, class M, class K>
-SIM_NOINLINE void build_maps(
+SIM_NOINLINE void kit_build_maps(
   M *maps, std::size_t count, col::slice<K> keys, col::slice<Entity<T>> start
 ) {
   for( std::size_t b = 0; b < count; ++b ) {
@@ -109,7 +109,7 @@ SIM_NOINLINE void build_maps(
 // `frames` frames of `per_frame` lookups each, in the order `order` gives (cycling), each moving
 // the entity found.
 template <class T, class M, class K>
-SIM_NOINLINE void find_frames(
+SIM_NOINLINE void kit_find_frames(
   M &m, col::slice<K> keys, col::slice<std::uint32_t> order, std::size_t frames,
   std::size_t per_frame, typename T::S dt
 ) {
@@ -127,7 +127,7 @@ SIM_NOINLINE void find_frames(
 
 // The same with keys that aren't there: the misses are counted.
 template <class T, class M, class K>
-SIM_NOINLINE std::size_t miss_frames(
+SIM_NOINLINE std::size_t kit_miss_frames(
   M &m, col::slice<K> keys, std::size_t frames, std::size_t per_frame
 ) {
   std::size_t o = 0, found = 0;
@@ -143,7 +143,7 @@ SIM_NOINLINE std::size_t miss_frames(
 }
 
 template <class T, class K>
-SIM_NOINLINE void iterate_frames(
+SIM_NOINLINE void kit_iterate_frames(
   col::hash_map<K, Entity<T>> &m, std::size_t frames, typename T::S dt
 ) {
   for( std::size_t f = 0; f < frames; ++f ) {
@@ -155,7 +155,7 @@ SIM_NOINLINE void iterate_frames(
   }
 }
 template <class T, class K, class H>
-SIM_NOINLINE void iterate_frames(
+SIM_NOINLINE void kit_iterate_frames(
   std::unordered_map<K, Entity<T>, H> &m, std::size_t frames, typename T::S dt
 ) {
   for( std::size_t f = 0; f < frames; ++f ) {
@@ -226,7 +226,7 @@ static void build_rows(
         new( cm + b ) C( arena );
       }
     },
-    [&] { build_maps<T>( cm, count, kc, start ); }
+    [&] { kit_build_maps<T>( cm, count, kc, start ); }
   );
   mem::growing_arena holder( 1 << 16, 1 << 16, std::size_t( 1 ) << 30 );
   S                 *sm = nullptr;
@@ -240,7 +240,7 @@ static void build_rows(
       holder.reset();
       sm = make_maps<S>( holder, count );
     },
-    [&] { build_maps<T>( sm, count, ks, start ); }
+    [&] { kit_build_maps<T>( sm, count, ks, start ); }
   );
   free_maps( sm, count );
 }
@@ -292,12 +292,12 @@ template <class T> static void entity_map_size( Runner &r, std::size_t n ) {
   std::snprintf( row, sizeof row, "%s: find, hash_map", what );
   r.time(
     row, "vec3", double( frames ) * per_frame, [&] { reset_entities( cm, ids, start, all ); },
-    [&] { find_frames<T>( cm, ids, order, frames, per_frame, dt ); }
+    [&] { kit_find_frames<T>( cm, ids, order, frames, per_frame, dt ); }
   );
   std::snprintf( row, sizeof row, "%s: find, std::unordered_map", what );
   r.time(
     row, "vec3", double( frames ) * per_frame, [&] { reset_entities( sm, ids, start, all ); },
-    [&] { find_frames<T>( sm, ids, order, frames, per_frame, dt ); }
+    [&] { kit_find_frames<T>( sm, ids, order, frames, per_frame, dt ); }
   );
   bool same = same_entities<T>( cm, ids, sm, ids, all );
 
@@ -305,12 +305,12 @@ template <class T> static void entity_map_size( Runner &r, std::size_t n ) {
   std::snprintf( row, sizeof row, "%s: iterate, hash_map", what );
   r.time(
     row, "vec3", double( iters ) * n, [&] { reset_entities( cm, ids, start, all ); },
-    [&] { iterate_frames<T>( cm, iters, dt ); }
+    [&] { kit_iterate_frames<T>( cm, iters, dt ); }
   );
   std::snprintf( row, sizeof row, "%s: iterate, std::unordered_map", what );
   r.time(
     row, "vec3", double( iters ) * n, [&] { reset_entities( sm, ids, start, all ); },
-    [&] { iterate_frames<T>( sm, iters, dt ); }
+    [&] { kit_iterate_frames<T>( sm, iters, dt ); }
   );
   same = same && same_entities<T>( cm, ids, sm, ids, all );
 
@@ -321,12 +321,12 @@ template <class T> static void entity_map_size( Runner &r, std::size_t n ) {
   std::snprintf( row, sizeof row, "%s: iterate, 1/4 erased, hash_map", what );
   r.time(
     row, "vec3", double( iters ) * kept.count, [&] { reset_entities( cm, ids, start, kept ); },
-    [&] { iterate_frames<T>( cm, iters, dt ); }
+    [&] { kit_iterate_frames<T>( cm, iters, dt ); }
   );
   std::snprintf( row, sizeof row, "%s: iterate, 1/4 erased, std::unordered_map", what );
   r.time(
     row, "vec3", double( iters ) * kept.count, [&] { reset_entities( sm, ids, start, kept ); },
-    [&] { iterate_frames<T>( sm, iters, dt ); }
+    [&] { kit_iterate_frames<T>( sm, iters, dt ); }
   );
   same = same && same_entities<T>( cm, ids, sm, ids, kept );
   if( !same ) {
@@ -421,7 +421,7 @@ template <class T> static void name_map_size( Runner &r, std::size_t n ) {
         holder.reset();
         hm = make_maps<HashMap>( holder, count );
       },
-      [&] { build_maps<T>( hm, count, sv_names, start ); }
+      [&] { kit_build_maps<T>( hm, count, sv_names, start ); }
     );
     free_maps( hm, count );
   }
@@ -440,17 +440,17 @@ template <class T> static void name_map_size( Runner &r, std::size_t n ) {
   std::snprintf( row, sizeof row, "%s: find hit, hash_map", what );
   r.time(
     row, "vec3", double( frames ) * n, [&] { reset_entities( cm, names, start, all ); },
-    [&] { find_frames<T>( cm, hits, order, frames, n, dt ); }
+    [&] { kit_find_frames<T>( cm, hits, order, frames, n, dt ); }
   );
   std::snprintf( row, sizeof row, "%s: find hit, std::unordered_map, same hash", what );
   r.time(
     row, "vec3", double( frames ) * n, [&] { reset_entities( sm, sv_names, start, all ); },
-    [&] { find_frames<T>( sm, sv_hits, order, frames, n, dt ); }
+    [&] { kit_find_frames<T>( sm, sv_hits, order, frames, n, dt ); }
   );
   std::snprintf( row, sizeof row, "%s: find hit, std::unordered_map, std::hash", what );
   r.time(
     row, "vec3", double( frames ) * n, [&] { reset_entities( hm, sv_names, start, all ); },
-    [&] { find_frames<T>( hm, sv_hits, order, frames, n, dt ); }
+    [&] { kit_find_frames<T>( hm, sv_hits, order, frames, n, dt ); }
   );
   const bool same = same_entities<T>( cm, names, sm, sv_names, all ) &&
                     same_entities<T>( cm, names, hm, sv_names, all );
@@ -459,17 +459,17 @@ template <class T> static void name_map_size( Runner &r, std::size_t n ) {
   std::snprintf( row, sizeof row, "%s: find miss, hash_map", what );
   r.time(
     row, "vec3", double( frames ) * n, [&] {},
-    [&] { found += miss_frames<T>( cm, misses, frames, n ); }
+    [&] { found += kit_miss_frames<T>( cm, misses, frames, n ); }
   );
   std::snprintf( row, sizeof row, "%s: find miss, std::unordered_map, same hash", what );
   r.time(
     row, "vec3", double( frames ) * n, [&] {},
-    [&] { found += miss_frames<T>( sm, sv_misses, frames, n ); }
+    [&] { found += kit_miss_frames<T>( sm, sv_misses, frames, n ); }
   );
   std::snprintf( row, sizeof row, "%s: find miss, std::unordered_map, std::hash", what );
   r.time(
     row, "vec3", double( frames ) * n, [&] {},
-    [&] { found += miss_frames<T>( hm, sv_misses, frames, n ); }
+    [&] { found += kit_miss_frames<T>( hm, sv_misses, frames, n ); }
   );
   if( !same || found != 0 ) {
     std::printf(

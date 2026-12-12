@@ -248,14 +248,14 @@ void fill_pattern( context<T> &c, pattern p, Make make_array ) {
 }
 
 template <class T, grow G, relocate M, int Num, int Den>
-NOINL void arena_fill( context<T> &c, pattern p ) {
+NOINL void kit_arena_fill( context<T> &c, pattern p ) {
   using A = arena_array<T, G, M, Num, Den>;
   c.b.pos = 0;
   fill_pattern<T, A>( c, p, [&]( std::size_t ) { return A( c.b ); } );
   c.used = c.b.pos;
 }
 
-template <class T, std::size_t BlockBytes> NOINL void block_fill( context<T> &c, pattern p ) {
+template <class T, std::size_t BlockBytes> NOINL void kit_block_fill( context<T> &c, pattern p ) {
   using A = block_array<T, BlockBytes>;
   c.b.pos = 0;
   fill_pattern<T, A>( c, p, [&]( std::size_t ) { return A( c.b ); } );
@@ -269,7 +269,7 @@ template <class T> struct vec {
   const T        *last() const { return &v->back(); }
 };
 
-template <class T> NOINL void vector_new( context<T> &c, pattern p ) {
+template <class T> NOINL void kit_vector_new( context<T> &c, pattern p ) {
   std::size_t used = 0;
   if( p == pattern::single ) {
     std::vector<T> v;
@@ -301,7 +301,7 @@ template <class T> NOINL void vector_new( context<T> &c, pattern p ) {
   c.used = used;
 }
 
-template <class T> NOINL void vector_reused( context<T> &c, pattern p ) {
+template <class T> NOINL void kit_vector_reused( context<T> &c, pattern p ) {
   // many_small reuses one vector per array slot of the interleaved set, round-robin: the
   // capacities settle at the largest sizes, as a reused vector's would.
   std::size_t k = 0, used = 0;
@@ -330,7 +330,7 @@ template <class T> NOINL void vector_reused( context<T> &c, pattern p ) {
   c.used = used;
 }
 
-template <class T> NOINL void vector_reserved( context<T> &c, pattern p ) {
+template <class T> NOINL void kit_vector_reserved( context<T> &c, pattern p ) {
   std::size_t used = 0;
   if( p == pattern::single ) {
     std::vector<T> v;
@@ -374,7 +374,7 @@ template <class T> struct dedicated_array {
   const T                *last() const { return a->data() + a->count() - 1; }
 };
 
-template <class T> NOINL void dedicated_fill( context<T> &c, pattern p ) {
+template <class T> NOINL void kit_dedicated_fill( context<T> &c, pattern p ) {
   for( typed_growing_arena<T> &a : c.dedicated ) {
     a.reset();
   }
@@ -388,7 +388,7 @@ template <class T> NOINL void dedicated_fill( context<T> &c, pattern p ) {
   c.used = used;
 }
 
-template <class T> NOINL void known_size( context<T> &c, pattern p ) {
+template <class T> NOINL void kit_known_size( context<T> &c, pattern p ) {
   c.b.pos = 0;
   if( p == pattern::many_small ) {
     std::size_t k = 0;
@@ -486,16 +486,16 @@ template <class T> void run_growth( const char *type_name, std::size_t bytes, in
   context<T> c( n, 5 * bytes + ( n / 80 + 16 ) * ( 16384 + 128 ) + ( 1u << 20 ) );
   // clang-format off
   const method<T> methods[] = {
-    { "vector", vector_new<T> },
-    { "vector_reused", vector_reused<T> },
-    { "vector_reserved", vector_reserved<T> },
-    { "copy_x2", arena_fill<T, grow::copy, relocate::bytes, 2, 1> },
-    { "in_place_x2", arena_fill<T, grow::in_place, relocate::bytes, 2, 1> },
-    { "in_place_x1.5", arena_fill<T, grow::in_place, relocate::bytes, 3, 2> },
-    { "dedicated", dedicated_fill<T> },
-    { "blocks_4k", block_fill<T, 4096> },
-    { "blocks_16k", block_fill<T, 16384> },
-    { "known_size", known_size<T> },
+    { "vector", kit_vector_new<T> },
+    { "vector_reused", kit_vector_reused<T> },
+    { "vector_reserved", kit_vector_reserved<T> },
+    { "copy_x2", kit_arena_fill<T, grow::copy, relocate::bytes, 2, 1> },
+    { "in_place_x2", kit_arena_fill<T, grow::in_place, relocate::bytes, 2, 1> },
+    { "in_place_x1.5", kit_arena_fill<T, grow::in_place, relocate::bytes, 3, 2> },
+    { "dedicated", kit_dedicated_fill<T> },
+    { "blocks_4k", kit_block_fill<T, 4096> },
+    { "blocks_16k", kit_block_fill<T, 16384> },
+    { "known_size", kit_known_size<T> },
   };
   // clang-format on
   const pattern patterns[] = { pattern::single, pattern::interleaved, pattern::many_small };
@@ -517,7 +517,7 @@ template <class T> void run_growth( const char *type_name, std::size_t bytes, in
     method<T> list[16];
     int       k = 0;
     for( int m = 0; m < count; ++m ) {
-      if( methods[m].fill == dedicated_fill<T> && c.dedicated.empty() ) {
+      if( methods[m].fill == kit_dedicated_fill<T> && c.dedicated.empty() ) {
         continue;
       }
       list[k++] = methods[m];
@@ -536,10 +536,10 @@ template <class T> void run_moves( const char *type_name, std::size_t bytes, int
   context<T>        c( n, 4 * bytes + ( 1u << 20 ) );
   // clang-format off
   const method<T> methods[] = {
-    { "copy_x2 memcpy", arena_fill<T, grow::copy, relocate::bytes, 2, 1> },
-    { "copy_x2 per_element", arena_fill<T, grow::copy, relocate::per_element, 2, 1> },
-    { "in_place_x2 memcpy", arena_fill<T, grow::in_place, relocate::bytes, 2, 1> },
-    { "in_place_x2 per_element", arena_fill<T, grow::in_place, relocate::per_element, 2, 1> },
+    { "copy_x2 memcpy", kit_arena_fill<T, grow::copy, relocate::bytes, 2, 1> },
+    { "copy_x2 per_element", kit_arena_fill<T, grow::copy, relocate::per_element, 2, 1> },
+    { "in_place_x2 memcpy", kit_arena_fill<T, grow::in_place, relocate::bytes, 2, 1> },
+    { "in_place_x2 per_element", kit_arena_fill<T, grow::in_place, relocate::per_element, 2, 1> },
   };
   // clang-format on
   const pattern patterns[] = { pattern::single, pattern::interleaved };

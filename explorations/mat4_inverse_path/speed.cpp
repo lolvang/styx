@@ -18,12 +18,12 @@ const int PASSES = 2000;
 
 // clang-format off
 #define LOOPS( NAME, T, F )                                                                        \
-  NOINL void batch_##NAME( const T *a, T *out ) {                                                  \
+  NOINL void kit_batch_##NAME( const T *a, T *out ) {                                                  \
     for( int i = 0; i < N; ++i ) {                                                                 \
       out[i] = F( a[i] );                                                                          \
     }                                                                                              \
   }                                                                                                \
-  NOINL void single_##NAME( const T *a, T *out ) {                                                 \
+  NOINL void kit_single_##NAME( const T *a, T *out ) {                                                 \
     for( int i = 0; i < N; i += 4 ) {                                                              \
       out[i] = F( a[i] );                                                                          \
       MEMORY_BARRIER();                                                                            \
@@ -35,7 +35,7 @@ const int PASSES = 2000;
       MEMORY_BARRIER();                                                                            \
     }                                                                                              \
   }                                                                                                \
-  NOINL void chained_##NAME( const T *a, T *out ) {                                                \
+  NOINL void kit_chained_##NAME( const T *a, T *out ) {                                                \
     T x = a[0];                                                                                    \
     for( int i = 0; i < N; ++i ) {                                                                 \
       x = F( x );                                                                                  \
@@ -138,27 +138,27 @@ int main() {
     "last.\n",
     path::level_name()
   );
-  variant<mat4> d[3] = { { "library", { batch_d_lib, single_d_lib, chained_d_lib } } };
+  variant<mat4> d[3] = { { "library", { kit_batch_d_lib, kit_single_d_lib, kit_chained_d_lib } } };
   int           nd   = 1;
 #if defined( VECMATH_HAS_AVX2 )
-  d[nd++] = { "ymm, short", { batch_d_ymm, single_d_ymm, chained_d_ymm } };
+  d[nd++] = { "ymm, short", { kit_batch_d_ymm, kit_single_d_ymm, kit_chained_d_ymm } };
 #endif
 #if defined( VECMATH_HAS_AVX ) && !defined( VECMATH_HAS_AVX2 )
-  d[nd++] = { "avx, short", { batch_d_avp, single_d_avp, chained_d_avp } };
-  d[nd++] = { "avx, short bcast", { batch_d_avb, single_d_avb, chained_d_avb } };
+  d[nd++] = { "avx, short", { kit_batch_d_avp, kit_single_d_avp, kit_chained_d_avp } };
+  d[nd++] = { "avx, short bcast", { kit_batch_d_avb, kit_single_d_avb, kit_chained_d_avb } };
 #endif
 #if defined( VECMATH_HAS_SSE2 ) && !defined( VECMATH_HAS_AVX )
-  d[nd++] = { "sse, short", { batch_d_sse, single_d_sse, chained_d_sse } };
-  d[nd++] = { "sse, short 2div", { batch_d_s2d, single_d_s2d, chained_d_s2d } };
+  d[nd++] = { "sse, short", { kit_batch_d_sse, kit_single_d_sse, kit_chained_d_sse } };
+  d[nd++] = { "sse, short 2div", { kit_batch_d_s2d, kit_single_d_s2d, kit_chained_d_s2d } };
 #endif
-  variant<mat4f> f[4] = { { "library", { batch_f_lib, single_f_lib, chained_f_lib } } };
+  variant<mat4f> f[4] = { { "library", { kit_batch_f_lib, kit_single_f_lib, kit_chained_f_lib } } };
   int            nf   = 1;
 #if defined( VECMATH_HAS_AVX512 )
-  f[nf++] = { "zmm, short", { batch_f_zmm, single_f_zmm, chained_f_zmm } };
+  f[nf++] = { "zmm, short", { kit_batch_f_zmm, kit_single_f_zmm, kit_chained_f_zmm } };
 #endif
 #if defined( VECMATH_HAS_SSE2 )
-  f[nf++] = { "xmm, short", { batch_f_xmm, single_f_xmm, chained_f_xmm } };
-  f[nf++] = { "xmm, packed", { batch_f_pck, single_f_pck, chained_f_pck } };
+  f[nf++] = { "xmm, short", { kit_batch_f_xmm, kit_single_f_xmm, kit_chained_f_xmm } };
+  f[nf++] = { "xmm, packed", { kit_batch_f_pck, kit_single_f_pck, kit_chained_f_pck } };
 #endif
   run( "mat4 (double)", d, nd, in_d, out_d );
   run( "mat4f", f, nf, in_f, out_f );

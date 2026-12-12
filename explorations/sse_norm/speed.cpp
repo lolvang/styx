@@ -53,12 +53,12 @@ const int N = 512;
       SEPARATE();                                                                                  \
     }                                                                                              \
   }
-LOOP( dpps_1, norm_dpps )
-LOOP( sqrt_ps_1, norm_sqrt_ps )
-LOOP( sqrt_ss_1, norm_sqrt_ss )
-LOOP( dpps_2, norm_dpps )
-LOOP( sqrt_ps_2, norm_sqrt_ps )
-LOOP( sqrt_ss_2, norm_sqrt_ss )
+LOOP( kit_dpps_1, norm_dpps )
+LOOP( kit_sqrt_ps_1, norm_sqrt_ps )
+LOOP( kit_sqrt_ss_1, norm_sqrt_ss )
+LOOP( kit_dpps_2, norm_dpps )
+LOOP( kit_sqrt_ps_2, norm_sqrt_ps )
+LOOP( kit_sqrt_ss_2, norm_sqrt_ss )
 // clang-format on
 
 typedef void ( *loop_fn )( const __m128 *, __m128 * );
@@ -86,7 +86,8 @@ int main() {
   }
   const char *names[] = { "dpps    1", "sqrt_ps 1", "sqrt_ss 1",
                           "dpps    2", "sqrt_ps 2", "sqrt_ss 2" };
-  loop_fn     loops[] = { dpps_1, sqrt_ps_1, sqrt_ss_1, dpps_2, sqrt_ps_2, sqrt_ss_2 };
+  loop_fn     loops[] = { kit_dpps_1, kit_sqrt_ps_1, kit_sqrt_ss_1,
+                          kit_dpps_2, kit_sqrt_ps_2, kit_sqrt_ss_2 };
   std::printf( "ns per norm      run 1  run 2\n" );
   double t[2][6];
   for( int run = 0; run < 2; ++run ) {

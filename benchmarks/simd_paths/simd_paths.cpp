@@ -142,16 +142,18 @@ static void report( const char *precision, const char *path, const char *op, dou
 #endif
 
 // Runs f( args... ) out of line: every timed loop is a function of its own (one instantiation per
-// lambda), with its own inlining budget.
-template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( args... ); }
+// lambda), with its own inlining budget. Tag is a local struct named for the loop (kit_single_mat4_mul),
+// so the function's symbol says which loop it is and the benchmark kit keeps its asm.
+template <class Tag, class F, class... A> NOINLINE void run( const F &f, A... args ) { f( args... ); }
 
 // Times `out[i] = EXPR` for i in [0, n), as the loop BODY( EXPR ) with LOOP_PRAGMA before it, and
 // reports ns per operation under PRECISION_MODE. IN_BYTES is the size of one element of every input
 // EXPR reads; n is inputs_in_l1( IN_BYTES + sizeof( OUT_T ) ) rounded down to a multiple of 4 (for
 // BODY_4), and the loop runs N * PASSES / n times. MODE is the mode as a string literal (asm
-// label).
-#define TIME_LOOP( PRECISION_MODE, MODE, OP, OUT_T, EXPR, IN_BYTES, LOOP_PRAGMA, BODY )           \
-  run(                                                                                            \
+// label); TAG names the loop's function (see run).
+#define TIME_LOOP( TAG, PRECISION_MODE, MODE, OP, OUT_T, EXPR, IN_BYTES, LOOP_PRAGMA, BODY )      \
+  struct TAG {};                                                                                  \
+  run<TAG>(                                                                                       \
     [=]( BENCH_PARAMS ) LOOP_NO_UBSAN {                                                           \
       constexpr int      n      = inputs_in_l1( IN_BYTES + sizeof( OUT_T ) ) / 4 * 4;             \
       constexpr int      passes = N * PASSES / n;                                                 \
@@ -203,10 +205,11 @@ template <class F, class... A> NOINLINE void run( const F &f, A... args ) { f( a
     STEP( EXPR, 3 )                    \
   }
 
-// Times `out[i] = EXPR` in both modes; IN_BYTES: see TIME_LOOP.
-#define BENCH( OP, OUT_T, EXPR, IN_BYTES )                                 \
-  TIME_LOOP( batch.data, "batch", OP, OUT_T, EXPR, IN_BYTES, , BODY_1 )    \
-  TIME_LOOP( single.data, "single", OP, OUT_T, EXPR, IN_BYTES, NO_VECTORIZE, BODY_4 )
+// Times `out[i] = EXPR` in both modes; IN_BYTES: see TIME_LOOP. ID names the loops' functions:
+// kit_batch_ID and kit_single_ID.
+#define BENCH( ID, OP, OUT_T, EXPR, IN_BYTES )                                                \
+  TIME_LOOP( kit_batch_##ID, batch.data, "batch", OP, OUT_T, EXPR, IN_BYTES, , BODY_1 )       \
+  TIME_LOOP( kit_single_##ID, single.data, "single", OP, OUT_T, EXPR, IN_BYTES, NO_VECTORIZE, BODY_4 )
 
 // The input pointers of bench_precision, passed to every timed loop as parameters.
 #define BENCH_PARAMS                                                                            \
@@ -281,63 +284,63 @@ void bench_precision( const char *precision ) {
     escape( p );
   }
 
-  BENCH( "vec2 a+b", V2, v2a[i] + v2b[i], 2 * sizeof( V2 ) );
-  BENCH( "vec2 a*s", V2, v2a[i] * s[i], sizeof( V2 ) + sizeof( S ) );
-  BENCH( "vec2 a/b", V2, v2a[i] / v2c[i], 2 * sizeof( V2 ) );
-  BENCH( "vec2 dot", S, dot( v2a[i], v2b[i] ), 2 * sizeof( V2 ) );
-  BENCH( "vec2 len", S, len( v2a[i] ), sizeof( V2 ) );
-  BENCH( "vec2 norm", V2, norm( v2c[i] ), sizeof( V2 ) );
+  BENCH( vec2_add, "vec2 a+b", V2, v2a[i] + v2b[i], 2 * sizeof( V2 ) );
+  BENCH( vec2_scale, "vec2 a*s", V2, v2a[i] * s[i], sizeof( V2 ) + sizeof( S ) );
+  BENCH( vec2_div, "vec2 a/b", V2, v2a[i] / v2c[i], 2 * sizeof( V2 ) );
+  BENCH( vec2_dot, "vec2 dot", S, dot( v2a[i], v2b[i] ), 2 * sizeof( V2 ) );
+  BENCH( vec2_len, "vec2 len", S, len( v2a[i] ), sizeof( V2 ) );
+  BENCH( vec2_norm, "vec2 norm", V2, norm( v2c[i] ), sizeof( V2 ) );
   // clamp( a, b, c ): b is in [-1, 1] and c in [1, 2], so b <= c
-  BENCH( "vec2 clamp", V2, clamp( v2a[i], v2b[i], v2c[i] ), 3 * sizeof( V2 ) );
+  BENCH( vec2_clamp, "vec2 clamp", V2, clamp( v2a[i], v2b[i], v2c[i] ), 3 * sizeof( V2 ) );
 
-  BENCH( "vec3 a+b", V3, v3a[i] + v3b[i], 2 * sizeof( V3 ) );
-  BENCH( "vec3 a*s", V3, v3a[i] * s[i], sizeof( V3 ) + sizeof( S ) );
-  BENCH( "vec3 a/b", V3, v3a[i] / v3c[i], 2 * sizeof( V3 ) );
-  BENCH( "vec3 dot", S, dot( v3a[i], v3b[i] ), 2 * sizeof( V3 ) );
-  BENCH( "vec3 cross", V3, cross( v3a[i], v3b[i] ), 2 * sizeof( V3 ) );
-  BENCH( "vec3 len", S, len( v3a[i] ), sizeof( V3 ) );
-  BENCH( "vec3 norm", V3, norm( v3c[i] ), sizeof( V3 ) );
-  BENCH( "vec3 clamp", V3, clamp( v3a[i], v3b[i], v3c[i] ), 3 * sizeof( V3 ) );
+  BENCH( vec3_add, "vec3 a+b", V3, v3a[i] + v3b[i], 2 * sizeof( V3 ) );
+  BENCH( vec3_scale, "vec3 a*s", V3, v3a[i] * s[i], sizeof( V3 ) + sizeof( S ) );
+  BENCH( vec3_div, "vec3 a/b", V3, v3a[i] / v3c[i], 2 * sizeof( V3 ) );
+  BENCH( vec3_dot, "vec3 dot", S, dot( v3a[i], v3b[i] ), 2 * sizeof( V3 ) );
+  BENCH( vec3_cross, "vec3 cross", V3, cross( v3a[i], v3b[i] ), 2 * sizeof( V3 ) );
+  BENCH( vec3_len, "vec3 len", S, len( v3a[i] ), sizeof( V3 ) );
+  BENCH( vec3_norm, "vec3 norm", V3, norm( v3c[i] ), sizeof( V3 ) );
+  BENCH( vec3_clamp, "vec3 clamp", V3, clamp( v3a[i], v3b[i], v3c[i] ), 3 * sizeof( V3 ) );
 
-  BENCH( "vec4 a+b", V4, v4a[i] + v4b[i], 2 * sizeof( V4 ) );
-  BENCH( "vec4 a*s", V4, v4a[i] * s[i], sizeof( V4 ) + sizeof( S ) );
-  BENCH( "vec4 a/b", V4, v4a[i] / v4c[i], 2 * sizeof( V4 ) );
-  BENCH( "vec4 dot", S, dot( v4a[i], v4b[i] ), 2 * sizeof( V4 ) );
-  BENCH( "vec4 len", S, len( v4a[i] ), sizeof( V4 ) );
-  BENCH( "vec4 norm", V4, norm( v4c[i] ), sizeof( V4 ) );
-  BENCH( "vec4 clamp", V4, clamp( v4a[i], v4b[i], v4c[i] ), 3 * sizeof( V4 ) );
+  BENCH( vec4_add, "vec4 a+b", V4, v4a[i] + v4b[i], 2 * sizeof( V4 ) );
+  BENCH( vec4_scale, "vec4 a*s", V4, v4a[i] * s[i], sizeof( V4 ) + sizeof( S ) );
+  BENCH( vec4_div, "vec4 a/b", V4, v4a[i] / v4c[i], 2 * sizeof( V4 ) );
+  BENCH( vec4_dot, "vec4 dot", S, dot( v4a[i], v4b[i] ), 2 * sizeof( V4 ) );
+  BENCH( vec4_len, "vec4 len", S, len( v4a[i] ), sizeof( V4 ) );
+  BENCH( vec4_norm, "vec4 norm", V4, norm( v4c[i] ), sizeof( V4 ) );
+  BENCH( vec4_clamp, "vec4 clamp", V4, clamp( v4a[i], v4b[i], v4c[i] ), 3 * sizeof( V4 ) );
 
-  BENCH( "quat a*b", Q, qa[i] * qb[i], 2 * sizeof( Q ) );
-  BENCH( "quat norm", Q, norm( qa[i] ), sizeof( Q ) );
-  BENCH( "quat rotate", V3, rotate( v3a[i], qa[i] ), sizeof( V3 ) + sizeof( Q ) );
-  BENCH( "quat rotate_fast", V3, rotate_fast( v3a[i], qa[i] ), sizeof( V3 ) + sizeof( Q ) );
+  BENCH( quat_mul, "quat a*b", Q, qa[i] * qb[i], 2 * sizeof( Q ) );
+  BENCH( quat_norm, "quat norm", Q, norm( qa[i] ), sizeof( Q ) );
+  BENCH( quat_rotate, "quat rotate", V3, rotate( v3a[i], qa[i] ), sizeof( V3 ) + sizeof( Q ) );
+  BENCH( quat_rotate_fast, "quat rotate_fast", V3, rotate_fast( v3a[i], qa[i] ), sizeof( V3 ) + sizeof( Q ) );
 
-  BENCH( "mat2 a+b", M2, m2a[i] + m2b[i], 2 * sizeof( M2 ) );
-  BENCH( "mat2 a*s", M2, m2a[i] * s[i], sizeof( M2 ) + sizeof( S ) );
-  BENCH( "mat2 a*b", M2, m2a[i] * m2b[i], 2 * sizeof( M2 ) );
-  BENCH( "mat2 m*v", V2, m2a[i] * v2b[i], sizeof( M2 ) + sizeof( V2 ) );
-  BENCH( "mat2 v*m", V2, v2b[i] * m2a[i], sizeof( V2 ) + sizeof( M2 ) );
-  BENCH( "mat2 transpose", M2, transpose( m2a[i] ), sizeof( M2 ) );
-  BENCH( "mat2 determinant", S, determinant( m2a[i] ), sizeof( M2 ) );
-  BENCH( "mat2 inverse", M2, inverse( m2a[i] ), sizeof( M2 ) );
+  BENCH( mat2_add, "mat2 a+b", M2, m2a[i] + m2b[i], 2 * sizeof( M2 ) );
+  BENCH( mat2_scale, "mat2 a*s", M2, m2a[i] * s[i], sizeof( M2 ) + sizeof( S ) );
+  BENCH( mat2_mul, "mat2 a*b", M2, m2a[i] * m2b[i], 2 * sizeof( M2 ) );
+  BENCH( mat2_mul_vec, "mat2 m*v", V2, m2a[i] * v2b[i], sizeof( M2 ) + sizeof( V2 ) );
+  BENCH( mat2_vec_mul, "mat2 v*m", V2, v2b[i] * m2a[i], sizeof( V2 ) + sizeof( M2 ) );
+  BENCH( mat2_transpose, "mat2 transpose", M2, transpose( m2a[i] ), sizeof( M2 ) );
+  BENCH( mat2_determinant, "mat2 determinant", S, determinant( m2a[i] ), sizeof( M2 ) );
+  BENCH( mat2_inverse, "mat2 inverse", M2, inverse( m2a[i] ), sizeof( M2 ) );
 
-  BENCH( "mat3 a+b", M3, m3a[i] + m3b[i], 2 * sizeof( M3 ) );
-  BENCH( "mat3 a*s", M3, m3a[i] * s[i], sizeof( M3 ) + sizeof( S ) );
-  BENCH( "mat3 a*b", M3, m3a[i] * m3b[i], 2 * sizeof( M3 ) );
-  BENCH( "mat3 m*v", V3, m3a[i] * v3b[i], sizeof( M3 ) + sizeof( V3 ) );
-  BENCH( "mat3 v*m", V3, v3b[i] * m3a[i], sizeof( V3 ) + sizeof( M3 ) );
-  BENCH( "mat3 transpose", M3, transpose( m3a[i] ), sizeof( M3 ) );
-  BENCH( "mat3 determinant", S, determinant( m3a[i] ), sizeof( M3 ) );
-  BENCH( "mat3 inverse", M3, inverse( m3a[i] ), sizeof( M3 ) );
+  BENCH( mat3_add, "mat3 a+b", M3, m3a[i] + m3b[i], 2 * sizeof( M3 ) );
+  BENCH( mat3_scale, "mat3 a*s", M3, m3a[i] * s[i], sizeof( M3 ) + sizeof( S ) );
+  BENCH( mat3_mul, "mat3 a*b", M3, m3a[i] * m3b[i], 2 * sizeof( M3 ) );
+  BENCH( mat3_mul_vec, "mat3 m*v", V3, m3a[i] * v3b[i], sizeof( M3 ) + sizeof( V3 ) );
+  BENCH( mat3_vec_mul, "mat3 v*m", V3, v3b[i] * m3a[i], sizeof( V3 ) + sizeof( M3 ) );
+  BENCH( mat3_transpose, "mat3 transpose", M3, transpose( m3a[i] ), sizeof( M3 ) );
+  BENCH( mat3_determinant, "mat3 determinant", S, determinant( m3a[i] ), sizeof( M3 ) );
+  BENCH( mat3_inverse, "mat3 inverse", M3, inverse( m3a[i] ), sizeof( M3 ) );
 
-  BENCH( "mat4 a+b", M4, m4a[i] + m4b[i], 2 * sizeof( M4 ) );
-  BENCH( "mat4 a*s", M4, m4a[i] * s[i], sizeof( M4 ) + sizeof( S ) );
-  BENCH( "mat4 a*b", M4, m4a[i] * m4b[i], 2 * sizeof( M4 ) );
-  BENCH( "mat4 m*v", V4, m4a[i] * v4b[i], sizeof( M4 ) + sizeof( V4 ) );
-  BENCH( "mat4 v*m", V4, v4b[i] * m4a[i], sizeof( V4 ) + sizeof( M4 ) );
-  BENCH( "mat4 transpose", M4, transpose( m4a[i] ), sizeof( M4 ) );
-  BENCH( "mat4 determinant", S, determinant( m4a[i] ), sizeof( M4 ) );
-  BENCH( "mat4 inverse", M4, inverse( m4a[i] ), sizeof( M4 ) );
+  BENCH( mat4_add, "mat4 a+b", M4, m4a[i] + m4b[i], 2 * sizeof( M4 ) );
+  BENCH( mat4_scale, "mat4 a*s", M4, m4a[i] * s[i], sizeof( M4 ) + sizeof( S ) );
+  BENCH( mat4_mul, "mat4 a*b", M4, m4a[i] * m4b[i], 2 * sizeof( M4 ) );
+  BENCH( mat4_mul_vec, "mat4 m*v", V4, m4a[i] * v4b[i], sizeof( M4 ) + sizeof( V4 ) );
+  BENCH( mat4_vec_mul, "mat4 v*m", V4, v4b[i] * m4a[i], sizeof( V4 ) + sizeof( M4 ) );
+  BENCH( mat4_transpose, "mat4 transpose", M4, transpose( m4a[i] ), sizeof( M4 ) );
+  BENCH( mat4_determinant, "mat4 determinant", S, determinant( m4a[i] ), sizeof( M4 ) );
+  BENCH( mat4_inverse, "mat4 inverse", M4, inverse( m4a[i] ), sizeof( M4 ) );
 }
 
 // The instruction sets the level uses that this CPU lacks, or 0 when it has them all.

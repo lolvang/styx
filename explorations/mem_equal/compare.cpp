@@ -181,12 +181,12 @@ inline int long_order( const uchar *a, const uchar *b, std::size_t n ) {
   return 0;
 }
 
-NOINL int v_memcmp( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_v_memcmp( const uchar *a, const uchar *b, std::size_t n ) {
   int c = std::memcmp( a, b, n );
   return ( c > 0 ) - ( c < 0 );
 }
 
-NOINL int v_quad( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_v_quad( const uchar *a, const uchar *b, std::size_t n ) {
   if( n < 16 ) {
     return short_order( a, b, n );
   }
@@ -201,7 +201,7 @@ NOINL int v_quad( const uchar *a, const uchar *b, std::size_t n ) {
 
 #if defined( VECMATH_HAS_AVX512 )
 // Below 64 bytes one masked compare of the n bytes; quad from there.
-NOINL int v_hybrid( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_v_hybrid( const uchar *a, const uchar *b, std::size_t n ) {
   if( n < 64 ) {
     __mmask64 k = _bzhi_u64( ~u64( 0 ), unsigned( n ) );
     u64       d = _mm512_mask_cmpneq_epi8_mask(
@@ -214,7 +214,7 @@ NOINL int v_hybrid( const uchar *a, const uchar *b, std::size_t n ) {
   }
   return long_order( a, b, n );
 }
-NOINL int v_masked( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_v_masked( const uchar *a, const uchar *b, std::size_t n ) {
   if( n >= 256 ) {
     return long_order( a, b, n );
   }
@@ -235,7 +235,7 @@ NOINL int v_masked( const uchar *a, const uchar *b, std::size_t n ) {
 }
 #endif
 
-NOINL int v_styx( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_v_styx( const uchar *a, const uchar *b, std::size_t n ) {
   return mem::compare( a, b, n );
 }
 
@@ -245,13 +245,13 @@ struct variant {
 };
 // clang-format off
 const variant variants[] = {
-  { "memcmp", v_memcmp },
-  { "quad", v_quad },
+  { "memcmp", kit_v_memcmp },
+  { "quad", kit_v_quad },
 #if defined( VECMATH_HAS_AVX512 )
-  { "masked", v_masked },
-  { "hybrid", v_hybrid },
+  { "masked", kit_v_masked },
+  { "hybrid", kit_v_hybrid },
 #endif
-  { "styx", v_styx },
+  { "styx", kit_v_styx },
 };
 // clang-format on
 constexpr std::size_t n_variants = sizeof( variants ) / sizeof( variants[0] );
@@ -333,7 +333,7 @@ bool check() {
       for( int swap = 0; swap < 2; ++swap ) {
         const uchar *x    = swap ? b + 3 : a + 3;
         const uchar *y    = swap ? a + 3 : b + 3;
-        int          want = v_memcmp( x, y, n );
+        int          want = kit_v_memcmp( x, y, n );
         for( auto &v : variants ) {
           int got = v.fn( x, y, n );
           if( got != want ) {
@@ -366,7 +366,7 @@ void flip_table() {
     rng  = rng * 1664525u + 1013904223u;
     a[i] = b[i] = uchar( rng >> 24 );
   }
-  const compare_fn fns[]   = { v_memcmp, v_styx };
+  const compare_fn fns[]   = { kit_v_memcmp, kit_v_styx };
   const char      *names[] = { "memcmp", "styx" };
   std::printf(
     "\none bit flipped at a random position in 16 MiB (a +7, b +13 bytes, b 2 KiB further into "

@@ -534,7 +534,7 @@ struct join_ctx {
 
 const slice k_sep = { ", ", 2 };
 
-template <grow_kind G, bool StyxCopy = false> NOINL void join_builder( join_ctx &c ) {
+template <grow_kind G, bool StyxCopy = false> NOINL void kit_join_builder( join_ctx &c ) {
   c.a.reset();
   arena_ref            ar = G == own_arena ? arena_ref( c.a.own1 ) : arena_ref( c.a.main );
   builder<G, StyxCopy> b( ar );
@@ -552,7 +552,7 @@ template <grow_kind G, bool StyxCopy = false> NOINL void join_builder( join_ctx 
 // Literal: the separator goes through string_builder's char-array append; otherwise as a
 // str_slice, whose length the copy only sees at run time (except with clang and gcc's
 // __builtin_constant_p after inlining).
-template <bool Literal> NOINL void join_col( join_ctx &c ) {
+template <bool Literal> NOINL void kit_join_col( join_ctx &c ) {
   c.a.reset();
   col::string_builder  b( c.a.main );
   const col::str_slice sep( ", ", 2 );
@@ -571,7 +571,7 @@ template <bool Literal> NOINL void join_col( join_ctx &c ) {
   g_sink                   = std::uint64_t( out.size );
 }
 
-NOINL void join_cat( join_ctx &c ) {
+NOINL void kit_join_cat( join_ctx &c ) {
   c.a.reset();
   const str out = cat_join( c.a.main, c.names.s.data(), c.n, k_sep );
   c.r           = result{ slice{ out.data, out.len }, out.len, c.a.used(), 0 };
@@ -579,7 +579,7 @@ NOINL void join_cat( join_ctx &c ) {
 }
 
 // chains.cpp's line.
-NOINL void join_std_plus( join_ctx &c ) {
+NOINL void kit_join_std_plus( join_ctx &c ) {
   std::string s;
   for( std::size_t i = 0; i < c.n; ++i ) {
     s += std::string( s.empty() ? "" : ", " ) + c.names.z[i];
@@ -589,7 +589,7 @@ NOINL void join_std_plus( join_ctx &c ) {
   g_sink = std::uint64_t( c.s.size() );
 }
 
-NOINL void join_std_append( join_ctx &c ) {
+NOINL void kit_join_std_append( join_ctx &c ) {
   std::string s;
   for( std::size_t i = 0; i < c.n; ++i ) {
     if( i != 0 ) {
@@ -602,7 +602,7 @@ NOINL void join_std_append( join_ctx &c ) {
   g_sink = std::uint64_t( c.s.size() );
 }
 
-NOINL void join_std_reserve( join_ctx &c ) {
+NOINL void kit_join_std_reserve( join_ctx &c ) {
   std::size_t total = c.n == 0 ? 0 : 2 * ( c.n - 1 );
   for( std::size_t i = 0; i < c.n; ++i ) {
     total += c.names.s[i].len;
@@ -622,7 +622,7 @@ NOINL void join_std_reserve( join_ctx &c ) {
 
 // Two lists in turn on one arena (even names to the first, odd to the second), as chains builds
 // bad_names and unmeasured side by side. own_arena gives each list its own arena.
-template <grow_kind G> NOINL void join2_builder( join_ctx &c ) {
+template <grow_kind G> NOINL void kit_join2_builder( join_ctx &c ) {
   c.a.reset();
   arena_ref  a1 = G == own_arena ? arena_ref( c.a.own1 ) : arena_ref( c.a.main );
   arena_ref  a2 = G == own_arena ? arena_ref( c.a.own2 ) : arena_ref( c.a.main );
@@ -641,7 +641,7 @@ template <grow_kind G> NOINL void join2_builder( join_ctx &c ) {
   g_sink       = std::uint64_t( o1.len + o2.len );
 }
 
-NOINL void join2_std_append( join_ctx &c ) {
+NOINL void kit_join2_std_append( join_ctx &c ) {
   std::string s1, s2;
   for( std::size_t i = 0; i < c.n; ++i ) {
     std::string &s = ( i & 1 ) != 0 ? s2 : s1;
@@ -660,24 +660,24 @@ void run_join( arenas &a, const name_list &names, std::size_t n ) {
   join_ctx c{ a, names, n, std::string(), std::string(), result{} };
   // clang-format off
   const method<join_ctx> one[] = {
-    { "top_double", join_builder<top_double>, true },
-    { "top_double mem::copy", join_builder<top_double, true>, true },
-    { "col::string_builder", join_col<true>, true },
-    { "col::string_builder slice", join_col<false>, true },
-    { "top_exact", join_builder<top_exact>, true },
-    { "copy_double", join_builder<copy_double>, true },
-    { "own_arena", join_builder<own_arena>, true },
-    { "cat_once", join_cat, true },
-    { "std_plus", join_std_plus, true },
-    { "std_append", join_std_append, true },
-    { "std_reserve", join_std_reserve, true },
+    { "top_double", kit_join_builder<top_double>, true },
+    { "top_double mem::copy", kit_join_builder<top_double, true>, true },
+    { "col::string_builder", kit_join_col<true>, true },
+    { "col::string_builder slice", kit_join_col<false>, true },
+    { "top_exact", kit_join_builder<top_exact>, true },
+    { "copy_double", kit_join_builder<copy_double>, true },
+    { "own_arena", kit_join_builder<own_arena>, true },
+    { "cat_once", kit_join_cat, true },
+    { "std_plus", kit_join_std_plus, true },
+    { "std_append", kit_join_std_append, true },
+    { "std_reserve", kit_join_std_reserve, true },
   };
   const method<join_ctx> two[] = {
-    { "top_double", join2_builder<top_double>, true },
-    { "top_exact", join2_builder<top_exact>, true },
-    { "copy_double", join2_builder<copy_double>, true },
-    { "own_arena", join2_builder<own_arena>, true },
-    { "std_append", join2_std_append, true },
+    { "top_double", kit_join2_builder<top_double>, true },
+    { "top_exact", kit_join2_builder<top_exact>, true },
+    { "copy_double", kit_join2_builder<copy_double>, true },
+    { "own_arena", kit_join2_builder<own_arena>, true },
+    { "std_append", kit_join2_std_append, true },
   };
   // clang-format on
   char title[160];
@@ -717,7 +717,8 @@ void std_line_done( line_ctx &c, std::size_t bytes ) {
 }
 
 // const <type> <name> = in.<pool>[<int1>][<int2>];
-template <grow_kind G, bool Zero, bool StyxCopy = false> NOINL void lines_builder( line_ctx &c ) {
+template <grow_kind G, bool Zero, bool StyxCopy = false>
+NOINL void kit_lines_builder( line_ctx &c ) {
   c.a.reset();
   arena_ref   ar    = G == own_arena ? arena_ref( c.a.own1 ) : arena_ref( c.a.main );
   std::size_t bytes = 0;
@@ -740,7 +741,7 @@ template <grow_kind G, bool Zero, bool StyxCopy = false> NOINL void lines_builde
   line_done( c, bytes );
 }
 
-template <bool Zero> NOINL void lines_cat( line_ctx &c ) {
+template <bool Zero> NOINL void kit_lines_cat( line_ctx &c ) {
   c.a.reset();
   std::size_t bytes = 0;
   for( std::size_t i = 0; i < k_lines; ++i ) {
@@ -754,7 +755,7 @@ template <bool Zero> NOINL void lines_cat( line_ctx &c ) {
 }
 
 // snprintf into a stack buffer, then copied into the arena with a closing zero.
-NOINL void lines_snprintf( line_ctx &c ) {
+NOINL void kit_lines_snprintf( line_ctx &c ) {
   c.a.reset();
   std::size_t bytes = 0;
   for( std::size_t i = 0; i < k_lines; ++i ) {
@@ -772,7 +773,7 @@ NOINL void lines_snprintf( line_ctx &c ) {
 }
 
 // generate.cpp's way: an operator+ chain with std::to_string.
-NOINL void lines_std_plus( line_ctx &c ) {
+NOINL void kit_lines_std_plus( line_ctx &c ) {
   c.std_out.clear();
   std::size_t bytes = 0;
   for( std::size_t i = 0; i < k_lines; ++i ) {
@@ -792,7 +793,7 @@ inline void append_int( std::string &s, std::int64_t v ) {
   s.append( buf, std::size_t( r.ptr - buf ) );
 }
 
-template <bool Reserve> NOINL void lines_std_append( line_ctx &c ) {
+template <bool Reserve> NOINL void kit_lines_std_append( line_ctx &c ) {
   c.std_out.clear();
   std::size_t bytes = 0;
   for( std::size_t i = 0; i < k_lines; ++i ) {
@@ -830,19 +831,19 @@ void run_lines( arenas &a, const name_list &names ) {
   c.std_out.reserve( k_lines );
   // clang-format off
   const method<line_ctx> m[] = {
-    { "top_double", lines_builder<top_double, false>, true },
-    { "top_double mem::copy", lines_builder<top_double, false, true>, true },
-    { "top_double+zero", lines_builder<top_double, true>, true },
-    { "top_exact", lines_builder<top_exact, false>, true },
-    { "top_exact+zero", lines_builder<top_exact, true>, true },
-    { "copy_double", lines_builder<copy_double, false>, true },
-    { "own_arena", lines_builder<own_arena, false>, true },
-    { "cat_once", lines_cat<false>, true },
-    { "cat_once+zero", lines_cat<true>, true },
-    { "snprintf+copy", lines_snprintf, true },
-    { "std_plus", lines_std_plus, true },
-    { "std_append", lines_std_append<false>, true },
-    { "std_reserve", lines_std_append<true>, true },
+    { "top_double", kit_lines_builder<top_double, false>, true },
+    { "top_double mem::copy", kit_lines_builder<top_double, false, true>, true },
+    { "top_double+zero", kit_lines_builder<top_double, true>, true },
+    { "top_exact", kit_lines_builder<top_exact, false>, true },
+    { "top_exact+zero", kit_lines_builder<top_exact, true>, true },
+    { "copy_double", kit_lines_builder<copy_double, false>, true },
+    { "own_arena", kit_lines_builder<own_arena, false>, true },
+    { "cat_once", kit_lines_cat<false>, true },
+    { "cat_once+zero", kit_lines_cat<true>, true },
+    { "snprintf+copy", kit_lines_snprintf, true },
+    { "std_plus", kit_lines_std_plus, true },
+    { "std_append", kit_lines_std_append<false>, true },
+    { "std_reserve", kit_lines_std_append<true>, true },
   };
   // clang-format on
   run_group(
@@ -873,7 +874,7 @@ void num_std_done( num_ctx &c ) {
   g_sink = std::uint64_t( c.s.size() );
 }
 
-NOINL void ints_hand( num_ctx &c ) {
+NOINL void kit_ints_hand( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
   for( std::size_t i = 0; i < k_numbers; ++i ) {
@@ -883,7 +884,7 @@ NOINL void ints_hand( num_ctx &c ) {
   num_done( c, b.finish<false>() );
 }
 
-NOINL void ints_to_chars( num_ctx &c ) {
+NOINL void kit_ints_to_chars( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
   for( std::size_t i = 0; i < k_numbers; ++i ) {
@@ -895,7 +896,7 @@ NOINL void ints_to_chars( num_ctx &c ) {
   num_done( c, b.finish<false>() );
 }
 
-NOINL void ints_snprintf( num_ctx &c ) {
+NOINL void kit_ints_snprintf( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
   for( std::size_t i = 0; i < k_numbers; ++i ) {
@@ -907,7 +908,7 @@ NOINL void ints_snprintf( num_ctx &c ) {
   num_done( c, b.finish<false>() );
 }
 
-NOINL void ints_std_to_string( num_ctx &c ) {
+NOINL void kit_ints_std_to_string( num_ctx &c ) {
   std::string s;
   for( std::size_t i = 0; i < k_numbers; ++i ) {
     s += std::to_string( c.ints[i] );
@@ -917,7 +918,7 @@ NOINL void ints_std_to_string( num_ctx &c ) {
   num_std_done( c );
 }
 
-NOINL void ints_std_to_chars( num_ctx &c ) {
+NOINL void kit_ints_std_to_chars( num_ctx &c ) {
   std::string s;
   for( std::size_t i = 0; i < k_numbers; ++i ) {
     append_int( s, c.ints[i] );
@@ -927,7 +928,7 @@ NOINL void ints_std_to_chars( num_ctx &c ) {
   num_std_done( c );
 }
 
-NOINL void ints_ostringstream( num_ctx &c ) {
+NOINL void kit_ints_ostringstream( num_ctx &c ) {
   std::ostringstream os;
   for( std::size_t i = 0; i < k_numbers; ++i ) {
     os << c.ints[i] << ' ';
@@ -936,7 +937,7 @@ NOINL void ints_ostringstream( num_ctx &c ) {
   num_std_done( c );
 }
 
-NOINL void doubles_hand( num_ctx &c ) {
+NOINL void kit_doubles_hand( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
   for( std::size_t i = 0; i < k_numbers; ++i ) {
@@ -946,7 +947,7 @@ NOINL void doubles_hand( num_ctx &c ) {
   num_done( c, b.finish<false>() );
 }
 
-NOINL void doubles_to_chars( num_ctx &c ) {
+NOINL void kit_doubles_to_chars( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
   for( std::size_t i = 0; i < k_numbers; ++i ) {
@@ -959,7 +960,7 @@ NOINL void doubles_to_chars( num_ctx &c ) {
   num_done( c, b.finish<false>() );
 }
 
-NOINL void doubles_snprintf( num_ctx &c ) {
+NOINL void kit_doubles_snprintf( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
   for( std::size_t i = 0; i < k_numbers; ++i ) {
@@ -972,7 +973,7 @@ NOINL void doubles_snprintf( num_ctx &c ) {
 }
 
 // std::to_string( double ) is "%f": 6 decimals, so its output is longer and not compared.
-NOINL void doubles_std_to_string( num_ctx &c ) {
+NOINL void kit_doubles_std_to_string( num_ctx &c ) {
   std::string s;
   for( std::size_t i = 0; i < k_numbers; ++i ) {
     s += std::to_string( c.doubles[i] );
@@ -982,7 +983,7 @@ NOINL void doubles_std_to_string( num_ctx &c ) {
   num_std_done( c );
 }
 
-NOINL void doubles_std_to_chars( num_ctx &c ) {
+NOINL void kit_doubles_std_to_chars( num_ctx &c ) {
   std::string s;
   for( std::size_t i = 0; i < k_numbers; ++i ) {
     char                       buf[32];
@@ -995,7 +996,7 @@ NOINL void doubles_std_to_chars( num_ctx &c ) {
   num_std_done( c );
 }
 
-NOINL void doubles_ostringstream( num_ctx &c ) {
+NOINL void kit_doubles_ostringstream( num_ctx &c ) {
   std::ostringstream os;
   os << std::fixed << std::setprecision( 3 );
   for( std::size_t i = 0; i < k_numbers; ++i ) {
@@ -1034,20 +1035,20 @@ void run_numbers( arenas &a ) {
   }
   // clang-format off
   const method<num_ctx> ints[] = {
-    { "builder_hand", ints_hand, true },
-    { "builder_to_chars", ints_to_chars, true },
-    { "builder_snprintf", ints_snprintf, true },
-    { "std_to_string", ints_std_to_string, true },
-    { "std_to_chars", ints_std_to_chars, true },
-    { "ostringstream", ints_ostringstream, true },
+    { "builder_hand", kit_ints_hand, true },
+    { "builder_to_chars", kit_ints_to_chars, true },
+    { "builder_snprintf", kit_ints_snprintf, true },
+    { "std_to_string", kit_ints_std_to_string, true },
+    { "std_to_chars", kit_ints_std_to_chars, true },
+    { "ostringstream", kit_ints_ostringstream, true },
   };
   const method<num_ctx> doubles[] = {
-    { "builder_snprintf", doubles_snprintf, true },
-    { "builder_to_chars", doubles_to_chars, true },
-    { "builder_hand", doubles_hand, true },
-    { "std_to_string %f", doubles_std_to_string, false },
-    { "std_to_chars", doubles_std_to_chars, true },
-    { "ostringstream", doubles_ostringstream, true },
+    { "builder_snprintf", kit_doubles_snprintf, true },
+    { "builder_to_chars", kit_doubles_to_chars, true },
+    { "builder_hand", kit_doubles_hand, true },
+    { "std_to_string %f", kit_doubles_std_to_string, false },
+    { "std_to_chars", kit_doubles_std_to_chars, true },
+    { "ostringstream", kit_doubles_ostringstream, true },
   };
   // clang-format on
   run_group(
@@ -1110,7 +1111,7 @@ inline std::uint64_t line_sum(
          ( vec3 ? 256 : 0 ) + 512 * std::uint64_t( len ) + 16384 * std::uint64_t( dot );
 }
 
-NOINL void fields_slice( field_ctx &c ) {
+NOINL void kit_fields_slice( field_ctx &c ) {
   const slice   vec3 = { "vec3_", 5 };
   std::uint64_t sum  = 0;
   for( std::size_t l = 0; l < c.lines.size(); ++l ) {
@@ -1143,7 +1144,7 @@ NOINL void fields_slice( field_ctx &c ) {
   g_sink = sum;
 }
 
-NOINL void fields_string_view( field_ctx &c ) {
+NOINL void kit_fields_string_view( field_ctx &c ) {
   std::uint64_t sum = 0;
   for( std::size_t l = 0; l < c.sv_lines.size(); ++l ) {
     const std::string_view line = c.sv_lines[l];
@@ -1190,7 +1191,7 @@ NOINL void fields_string_view( field_ctx &c ) {
   g_sink = sum;
 }
 
-NOINL void fields_std_string( field_ctx &c ) {
+NOINL void kit_fields_std_string( field_ctx &c ) {
   std::uint64_t sum = 0;
   for( std::size_t l = 0; l < c.std_lines.size(); ++l ) {
     const std::string &line = c.std_lines[l];
@@ -1285,9 +1286,9 @@ void run_fields() {
   c.bytes = bytes;
   // clang-format off
   const method<field_ctx> m[] = {
-    { "slice", fields_slice, true },
-    { "string_view", fields_string_view, true },
-    { "std_string", fields_std_string, true },
+    { "slice", kit_fields_slice, true },
+    { "string_view", kit_fields_string_view, true },
+    { "std_string", kit_fields_std_string, true },
   };
   // clang-format on
   char title[200];
@@ -1319,7 +1320,7 @@ struct hash_ctx {
   result                        r;
 };
 
-NOINL void hash_fnv_slice( hash_ctx &c ) {
+NOINL void kit_hash_fnv_slice( hash_ctx &c ) {
   std::uint64_t sum = 0;
   for( std::size_t i = 0; i < c.keys.size(); ++i ) {
     sum += fnv1a64( c.keys[i] );
@@ -1328,7 +1329,7 @@ NOINL void hash_fnv_slice( hash_ctx &c ) {
   g_sink  = sum;
 }
 
-NOINL void hash_std_string( hash_ctx &c ) {
+NOINL void kit_hash_std_string( hash_ctx &c ) {
   std::uint64_t sum = 0;
   for( std::size_t i = 0; i < c.std_keys.size(); ++i ) {
     sum += std::uint64_t( std::hash<std::string>()( c.std_keys[i] ) );
@@ -1337,7 +1338,7 @@ NOINL void hash_std_string( hash_ctx &c ) {
   g_sink  = sum;
 }
 
-NOINL void hash_std_string_view( hash_ctx &c ) {
+NOINL void kit_hash_std_string_view( hash_ctx &c ) {
   std::uint64_t sum = 0;
   for( std::size_t i = 0; i < c.sv_keys.size(); ++i ) {
     sum += std::uint64_t( std::hash<std::string_view>()( c.sv_keys[i] ) );
@@ -1362,9 +1363,9 @@ void run_hash( std::size_t len ) {
   c.r = result{ slice{ nullptr, 0 }, count * len, 0, 0 };
   // clang-format off
   const method<hash_ctx> m[] = {
-    { "fnv1a64_slice", hash_fnv_slice, false },
-    { "std_hash_string", hash_std_string, false },
-    { "std_hash_string_view", hash_std_string_view, false },
+    { "fnv1a64_slice", kit_hash_fnv_slice, false },
+    { "std_hash_string", kit_hash_std_string, false },
+    { "std_hash_string_view", kit_hash_std_string_view, false },
   };
   // clang-format on
   char title[160];
