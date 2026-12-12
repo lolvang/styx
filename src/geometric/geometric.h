@@ -11,6 +11,7 @@
 #define STYX_GEOMETRIC_CONTRACT_OFF
 #endif
 
+#include "contact.h"
 #include "debug_mesh.h"
 #include "gjk.h"
 #include "hull.h"

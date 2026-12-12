@@ -37,8 +37,9 @@ All types live in namespace `styx`.
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
   `sincos_res32` with `.sin` and `.cos`; see [Fast trigonometry](#fast-trigonometry).
 - **Geometry** (`styx::geometric`): convex shapes placed in the world, their support
-  functions, convex hulls of point sets, debug meshes for drawing them, and the distance and
-  intersection of any two, see [Shapes](#shapes); `barycentric`, `line_triangle_test`,
+  functions, convex hulls of point sets, debug meshes for drawing them, and the distance,
+  intersection and contact (depth, normal, points) of any two by GJK and EPA, see
+  [Shapes](#shapes); `barycentric`, `line_triangle_test`,
   `maxsupport`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
@@ -648,14 +649,60 @@ bool         intersect( const shape &a, const shape &b, const vec3 &direction = 
 GJK runs on the cores and adds the radii afterwards, which is exact. Rounded shapes therefore
 converge as fast as their cores, and when only the radii overlap the result is still a full
 answer: the status is shallow, the distance is minus the depth, and the points and normal hold.
-When the cores themselves touch or overlap the status is deep, and the depth needs EPA, which
-comes later. `intersect` stops as soon as it finds a direction that separates the shapes. The
+When the cores themselves touch or overlap the status is deep, and the depth needs EPA (see
+Contact below). `intersect` stops as soon as it finds a direction that separates the shapes. The
 optional direction is a guess of the normal, such as last frame's.
 
 Polyhedra and capsules come out within a few ulps of the exact distance. On curved shapes the
 last support points cluster, and rounding can stop GJK before its 1e-12 relative tolerance; the
 distance is then still an upper bound, and was within 1e-8 of itself in the tests. Swapping the
 shapes gives the same bits, and every level of one FMA family gives the same result.
+
+### Contact
+
+`contact` answers what a physics step needs: how far apart two shapes are or how deep they
+overlap, the normal and the points, in one query.
+
+```cpp
+enum contact_status : uint32 { contact_separated, contact_shallow, contact_deep };
+
+struct contact_res {
+  contact_status status;
+  bool           converged;      // false: GJK or EPA stopped before its tolerance
+  bool           chosen_normal;  // deep cores with no volume between them: the normal was chosen
+  uint32         gjk_iterations;
+  uint32         epa_iterations;
+  fp64           distance;       // radii and margin included; minus the depth when they overlap
+  vec3           point_a;        // A's surface point: the closest, or the deepest inside B
+  vec3           point_b;
+  vec3           normal;         // from B towards A: point_a - point_b == normal * distance
+};
+
+contact_res contact( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
+                     const vec3 &direction = vec3( 0, 0, 0 ) );
+```
+
+The distance between the cores comes from GJK and the radii are added exactly, so separated and
+shallow contacts are what `distance` returns. Only when the cores overlap does EPA (the expanding
+polytope algorithm) find the depth. It starts from GJK's last simplex, grows a polytope of support
+points in the scratch arena (20 to 32 KB, at most about 60 KB, given back before it returns) on
+the face mesh Quickhull uses, and pushes the face closest to the origin out until the support
+point in its normal is no further out.
+
+The margin keeps most contacts away from EPA. A box, cylinder or frustum whose radius is below the
+margin is seen as its core moved in by the difference, plus that much radius: the same shape with
+edges and corners rounded by the margin, so the cores only overlap once the shapes are more than
+the margin deep. The stored shapes don't change, and 0 turns it off. Shapes without volume can't
+move in, and ellipsoids and hulls are used as they are.
+
+On boxes and hulls EPA ends on a face of A - B and its depth matches the separating axis test to
+rounding. On curved cores it converges slowly, one support point per step: it stops within 1e-9
+of the depth (relative), or at 128 iterations with `converged` false, which happened to about 1 in
+400 deep pairs of curved shapes in the tests. When rounding breaks the polytope near the end, EPA
+keeps the last face that was right. Cores that overlap with no volume between them (crossing
+segments, discs in one plane, spheres with one centre) need no move at all, so the depth is the
+radii, along the direction given or a chosen one. Every level of one FMA family gives the same
+bits.
 
 ## Building
 
@@ -986,7 +1033,8 @@ src/
     sincos.inl        sin_cos, shared by every level
   geometric/          geometric functions and shapes, namespace styx::geometric (geometric.h;
                       shape.h the shapes and their support functions; hull.h convex hulls;
-                      debug_mesh.h meshes for drawing them; gjk.h distance and intersection)
+                      debug_mesh.h meshes for drawing them; gjk.h distance and intersection;
+                      contact.h contact with EPA)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;

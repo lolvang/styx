@@ -246,13 +246,15 @@ namespace styx {
       // What a GJK run found. v is the point of A - B closest to the origin (A's core point
       // minus B's), point_a and point_b the cores' closest points.
       struct gjk_run {
-        bool   deep;      // the cores touch or overlap
-        bool   intersect; // intersect mode: the shapes, radii included, touch or overlap
-        bool   converged;
-        uint32 iterations;
-        vec3   v;
-        vec3   point_a;
-        vec3   point_b;
+        bool       deep;      // the cores touch or overlap
+        bool       intersect; // intersect mode: the shapes, radii included, touch or overlap
+        bool       converged;
+        uint32     iterations;
+        vec3       v;
+        vec3       point_a;
+        vec3       point_b;
+        gjk_vertex simplex[4]; // the final simplex, for EPA to start from
+        uint32     count;
       };
 
       // GJK on two prepared cores. radius < 0 runs to convergence for the distance; radius >= 0
@@ -332,6 +334,11 @@ namespace styx {
           const vec3    nv   = gjk_point( t, next );
           const fp64    nvv  = dot( nv, nv );
           if( next.count == 4 ) {
+            for( uint32 k = 0; k < 4; ++k ) {
+              s[k] = t[k];
+            }
+            count         = 4;
+            sub           = next;
             run.deep      = true;
             run.intersect = true;
             break;
@@ -357,7 +364,11 @@ namespace styx {
           }
         }
 
-        run.v       = v;
+        run.v     = v;
+        run.count = count;
+        for( uint32 k = 0; k < count; ++k ) {
+          run.simplex[k] = s[k];
+        }
         run.point_a = s[0].a * sub.weight[0];
         run.point_b = s[0].b * sub.weight[0];
         for( uint32 k = 1; k < count; ++k ) {
