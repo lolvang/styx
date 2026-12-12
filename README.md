@@ -659,7 +659,6 @@ on MSVC, so warnings fail them.
 | `mat4f-avx-exact` | mat4f operations against the scalar formulas in `explorations/mat4f_avx` | v4, v3, avx, v2, v1, each for its oldest CPU |
 | `double-sse-exact` | double vector operations against the scalar formulas in `explorations/double_sse` | v2, v1, scalar, each for its oldest CPU |
 | `mat4f-avx-speed` | mat4f a * b on scalar, sse4 and zmm code timed in `explorations/mat4f_avx` | the target CPU (needs v4 or higher, else left out) |
-| `mat4f-avx-align` | mat4f operations at different offsets from a 64-byte boundary in `explorations/mat4f_avx` | v4, each for its oldest CPU |
 | `mat4-align` | mat4 (double) operations at different offsets from a 64-byte boundary in `explorations/mat4_align` | v4, v3, each for its oldest CPU |
 | `mat4-inverse-zmm-exact` | mat4 and mat4f inverse with the 2x2 block products in zmm registers, against the library's bits, in `explorations/mat4_inverse_zmm` | the target CPU (needs v4 or higher, else left out) |
 | `mat4-inverse-zmm-speed` | mat4 and mat4f inverse with the 2x2 block products in zmm registers, timed in `explorations/mat4_inverse_zmm` | the target CPU (needs v4 or higher, else left out) |

@@ -49,26 +49,20 @@ formulas bit for bit on every level.
   broadcast from memory, one that reads `a` as four 16-byte rows, and the library's (`zmm fma
   wb`: `b` read whole). Four modes: the bench's batch and single modes, and two chained modes
   where `a + b` is stored just before the product, as four 16-byte rows or one 64-byte store.
-- `align.cpp` times the library's `a + b`, `a * b` and `transpose` at v4 with the matrices at
-  different offsets from a 64-byte boundary (through casts, since `mat4f` is now 64-byte
-  aligned).
 
 ## Running
 
 ```sh
 zig build mat4f-avx-exact
 zig build mat4f-avx-speed
-zig build mat4f-avx-align
 ```
 
 ```bat
 python build.py mat4f-avx-exact
 python build.py mat4f-avx-speed
-python build.py mat4f-avx-align
 ```
 
-zig leaves out the levels this machine lacks, and the speed and alignment comparisons need
-AVX-512.
+zig leaves out the levels this machine lacks, and the speed comparison needs AVX-512.
 
 ## What it showed (2026-12-04)
 
@@ -179,7 +173,11 @@ cache line three times in four. The bench's buffers landed at different offsets 
 compiler (clang: inputs at 32 and 48 mod 64, output at 0; MSVC: all at 32), and that, not the
 code, made clang's v4 `a + b` slower (0.43 vs 0.28 ns): the instructions are identical.
 
-`align.cpp`, ns (clang / MSVC), offsets of a, b and out mod 64:
+Measured with `align.cpp`, ns (clang / MSVC), offsets of a, b and out mod 64. The program put
+matrices at those offsets through casts. Once `mat4f` became 64-byte aligned the compilers may
+use aligned moves on it, and the program crashed at any offset but 0, so it was removed
+(2026-12-12; it is in the history before that). Misaligned matrices are ruled out, so it has
+nothing left to measure.
 
 | offsets | a+b | a*b | transpose |
 |---|---:|---:|---:|

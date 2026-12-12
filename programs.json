@@ -333,13 +333,6 @@
       "min_level": "v4"
     },
     {
-      "step": "mat4f-avx-align",
-      "description": "mat4f operations at different offsets from a 64-byte boundary in explorations/mat4f_avx",
-      "source": "explorations/mat4f_avx/align.cpp",
-      "levels": ["v4"],
-      "cpu": "oldest"
-    },
-    {
       "step": "mat4-align",
       "description": "mat4 (double) operations at different offsets from a 64-byte boundary in explorations/mat4_align",
       "source": "explorations/mat4_align/align.cpp",
