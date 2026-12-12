@@ -123,6 +123,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./collections/str_test.h"
 #include "./collections/string_builder_test.h"
 #include "./geometric/debug_mesh_test.h"
+#include "./geometric/hull_test.h"
 #include "./geometric/shape_test.h"
 #include "./math_test.h"
 #include "./memory/arena_test.h"

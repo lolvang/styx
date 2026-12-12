@@ -107,6 +107,40 @@ namespace styx {
         return m.moment / m.volume;
       }
 
+      // The hull's vertex furthest in direction d: the dot products 4 at a time, the largest
+      // kept per lane, then the first vertex that reaches the largest (the lowest index on a tie,
+      // at every CPU level). The padding repeats vertex 0, so it never wins over it.
+      inline vec4 hull_dots(
+        const hull_data &h, std::size_t i, const vec4 &dx, const vec4 &dy, const vec4 &dz
+      ) {
+        vec4 x( h.x[i], h.x[i + 1], h.x[i + 2], h.x[i + 3] );
+        vec4 y( h.y[i], h.y[i + 1], h.y[i + 2], h.y[i + 3] );
+        vec4 z( h.z[i], h.z[i + 1], h.z[i + 2], h.z[i + 3] );
+        return x * dx + y * dy + z * dz;
+      }
+
+      inline vec3 hull_support( const hull_data &h, const vec3 &d ) {
+        vec4        dx( d.x ), dy( d.y ), dz( d.z );
+        std::size_t n    = h.padded_count;
+        vec4        best = hull_dots( h, 0, dx, dy, dz );
+        for( std::size_t i = 4; i < n; i += 4 ) {
+          best = emax( best, hull_dots( h, i, dx, dy, dz ) );
+        }
+        fp64 m = best( 0 );
+        for( uint32 k = 1; k < 4; ++k ) {
+          m = best( k ) > m ? best( k ) : m;
+        }
+        for( std::size_t i = 0; i < n; i += 4 ) {
+          vec4 v = hull_dots( h, i, dx, dy, dz );
+          for( uint32 k = 0; k < 4; ++k ) {
+            if( v( k ) == m ) {
+              return vec3( h.x[i + k], h.y[i + k], h.z[i + k] );
+            }
+          }
+        }
+        return vec3( h.x[0], h.y[0], h.z[0] ); // only with NaN in d or the vertices
+      }
+
     } // namespace helpers
   } // namespace geometric
 } // namespace styx

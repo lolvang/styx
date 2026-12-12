@@ -88,6 +88,14 @@ namespace styx {
 
     // support mappings
 
+    inline shape make_hull(
+      const vec3 &position, const quat &rotation, const hull_data *hull, fp64 radius
+    ) {
+      shape_params p = {};
+      p.hull         = { hull };
+      return shape{ position, rotation, { shape_hull, radius, p } };
+    }
+
     inline vec3 support( const shape_core &core, const vec3 &d ) {
       const shape_params &p = core.params;
       vec3                res( 0, 0, 0 );
@@ -127,6 +135,9 @@ namespace styx {
           bool use_top = top >= bottom;
           res          = u * ( use_top ? p.frustum.top_radius : p.frustum.bottom_radius );
           res.y        = use_top ? p.frustum.top_y : p.frustum.bottom_y;
+        } break;
+        case shape_hull: {
+          res = helpers::hull_support( *p.hull.data, d );
         } break;
       }
       fp64 r = core.radius;

@@ -26,8 +26,15 @@ namespace styx {
     // direction as their normal, sharp ones (edges, corners, flat faces) the face normal.
     //
     // max_error is in the shape's units and must be above 0. max_triangles caps the sphere mesh,
-    // so the mesh may stay coarser than max_error. The mesh goes to `out`; the work memory, a few
-    // times the mesh, to `scratch`, which may be the same arena.
+    // so the mesh may stay coarser than max_error. The mesh goes to `out`; the work memory to
+    // `scratch`, which may be the same arena.
+    //
+    // Memory, with T = max_triangles (or 128, the fewest it starts from, if that is more): the
+    // mesh has at most T triangles, and `out` gets at most 84 * T + 256 bytes (every corner a
+    // vertex of its own); shared vertices make it about 28 bytes per triangle. An unrounded hull's
+    // mesh is its faces: at most 36 bytes per entry of its face lists, plus 256. `scratch`, as
+    // measured: about 100 KB at least (its lists grow in 16 KB blocks), then up to about 200
+    // bytes per triangle of T when the error makes it refine to the budget.
     debug_mesh make_debug_mesh(
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,
       uint32 max_triangles = 1 << 16

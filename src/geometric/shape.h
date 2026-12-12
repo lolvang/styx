@@ -19,6 +19,34 @@ namespace styx {
       shape_ellipsoid = 6, // an ellipsoid
       shape_cylinder  = 7, // a cylinder along y
       shape_frustum   = 8, // a cone with its top cut off, along y; a cone when one radius is 0
+      shape_hull      = 9, // the convex hull of a point set (hull_data); with a radius, rounded
+    };
+
+    // The convex hull of a point set, made by make_hull_data (hull.h) in an arena. A shape points
+    // to it and never owns it, so many shapes can share one. The vertices are relative to the
+    // hull's centre of mass (its volume centroid; the centroid of its area for a flat hull, the
+    // middle for a segment): an input point p is at p - centroid.
+    //
+    // The vertices are kept as separate x, y and z arrays for the support function, padded to a
+    // multiple of 4 with copies of vertex 0. Faces are convex polygons (coplanar triangles
+    // merged), counter-clockwise seen from outside, each with its plane. A flat hull has two
+    // faces, the polygon seen from each side; a segment or a point has none.
+    struct hull_data {
+      const fp64   *x;                 // padded_count each
+      const fp64   *y;                 //
+      const fp64   *z;                 //
+      const vec3   *normals;           // face_count, outward, length 1
+      const fp64   *offsets;           // face_count: dot( normal, p ) == offset on the face
+      const uint32 *face_first;        // face_count + 1: face f's vertices are the entries
+      const uint32 *face_vertices;     // face_first[f] up to face_first[f + 1] here
+      const uint32 *vertex_first;      // vertex_count + 1: vertex v's neighbours along edges are
+      const uint32 *vertex_neighbours; // the entries vertex_first[v] up to vertex_first[v + 1]
+      uint32        vertex_count;
+      uint32        padded_count; // vertex_count rounded up to a multiple of 4
+      uint32        face_count;
+      uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64          volume;    // 0 unless dimension is 3
+      vec3          centroid;  // the centre of mass, in the input's space
     };
 
     // The core's parameters, one member per shape_type. No member assumes where the origin is
@@ -53,6 +81,9 @@ namespace styx {
         fp64 bottom_y, top_y;
         fp64 bottom_radius, top_radius; // either may be 0 (a cone)
       } frustum;
+      struct {
+        const hull_data *data; // borrowed: it must outlive the shape
+      } hull;
     };
 
     // A shape in its own local space: what kind it is, its parameters (read the member type
@@ -109,6 +140,12 @@ namespace styx {
     // The point of the shape furthest in direction d (support mapping): a point p of the shape
     // with dot( p, d ) as large as possible. d need not have length 1; for d = 0 the result is
     // some point of the core. The core version works in the core's local space.
+    // A shape of the hull made by make_hull_data, its centre of mass at position. With a radius
+    // the centre of mass is still the core's (a rounded hull's true one is near it).
+    shape make_hull(
+      const vec3 &position, const quat &rotation, const hull_data *hull, fp64 radius = 0
+    );
+
     vec3 support( const shape_core &core, const vec3 &d );
     vec3 support( const shape &s, const vec3 &d );
 

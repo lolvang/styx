@@ -37,8 +37,8 @@ All types live in namespace `styx`.
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
   `sincos_res32` with `.sin` and `.cos`; see [Fast trigonometry](#fast-trigonometry).
 - **Geometry** (`styx::geometric`): convex shapes placed in the world, their support
-  functions and debug meshes for drawing them, see [Shapes](#shapes); `barycentric`,
-  `line_triangle_test`, `maxsupport`.
+  functions, convex hulls of point sets and debug meshes for drawing them, see
+  [Shapes](#shapes); `barycentric`, `line_triangle_test`, `maxsupport`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
 - **Collections** (`styx::col`): views (`slice<T>`, `str_slice`), arrays (`fixed_array`,
@@ -501,7 +501,7 @@ a sphere of that radius, so a point with a radius is a sphere and a segment with
 
 ```cpp
 enum shape_type { shape_point, shape_segment, shape_rectangle, shape_disc, shape_ellipse,
-                  shape_box, shape_ellipsoid, shape_cylinder, shape_frustum };
+                  shape_box, shape_ellipsoid, shape_cylinder, shape_frustum, shape_hull };
 
 struct shape {
   vec3       position; // where the core's origin, its centre of mass, is
@@ -529,6 +529,37 @@ with it.
 The support function returns the point of the shape furthest in a direction, the one input that
 distance and collision algorithms such as GJK need from a shape. The direction need not have
 length 1. A shape is 128 bytes, aligned to 32.
+
+### Convex hulls
+
+`make_hull_data` builds the convex hull of a point set with Quickhull, in an arena, and
+`make_hull` places a shape of it. The shape points to the hull data and never owns it, so many
+shapes can share one hull.
+
+```cpp
+const hull_data *make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
+                                 mem::arena_ref scratch );
+
+shape make_hull( const vec3 &position, const quat &rotation, const hull_data *hull,
+                 fp64 radius = 0 );
+```
+
+The tolerance scales with the points' coordinates. Points within it of the hull are left out,
+and neighbouring triangles in one plane merge into one polygon, so a box's corners, with any
+number of points inside or on its faces, give eight vertices and six square faces. Points that
+span no volume give a flat polygon, a segment or a point instead of a failure.
+
+The hull data holds the vertices as separate x, y and z arrays for the support function, which
+compares four vertices at a time; the faces as polygons with their planes; and each vertex's
+neighbours along the edges. Its vertices are moved onto the hull's centre of mass, and its
+`centroid` says where that was among the input points: a shape placed there covers them. The
+result is bit-identical across the levels of one FMA family.
+
+For n points, `out` gets at most 164 · n + 256 bytes, reached when every point ends up on the
+hull. `scratch` has no bound as tight, since it grows with the faces Quickhull makes and discards
+on the way. Measured, it needs about 100 KB at least, then about 1.2 KB per point when every
+point ends up on the hull and 150 bytes per point when most lie inside. A growing arena is the
+safe choice for it.
 
 ### Debug meshes
 
@@ -559,6 +590,10 @@ longitude grid round their axis instead: on a sphere whose rings don't line up, 
 face lands on its curved rim and the triangles there would overlap. On the grid the rim's
 resolution is the number of azimuths, and an unrounded cap comes out as one fan. The mesh is
 bit-identical across the levels of one FMA family.
+
+With T the triangle budget (at least 128), `out` gets at most 84 · T + 256 bytes, about 28
+bytes per triangle in practice. `scratch` needs about 100 KB at least, then up to about 200
+bytes per triangle of T when the error drives refinement to the budget.
 
 ## Building
 
@@ -888,8 +923,8 @@ src/
                       between the matrix precisions)
     sincos.inl        sin_cos, shared by every level
   geometric/          geometric functions and shapes, namespace styx::geometric (geometric.h;
-                      shape.h the shapes and their support functions; debug_mesh.h meshes
-                      for drawing them)
+                      shape.h the shapes and their support functions; hull.h convex hulls;
+                      debug_mesh.h meshes for drawing them)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;

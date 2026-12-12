@@ -9,6 +9,10 @@ namespace styx {
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,
       uint32 max_triangles
     ) {
+      if( core.type == shape_hull && core.radius == 0 && core.params.hull.data->face_count > 0 ) {
+        return helpers::dm_hull_faces( *core.params.hull.data, out );
+      }
+
       const int max_levels = 12;
 
       helpers::dm_sphere                s( core, scratch );

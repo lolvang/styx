@@ -1,0 +1,301 @@
+#pragma once
+
+namespace styx {
+  namespace hull_test {
+    using namespace geometric;
+
+    struct hull_check {
+      bool euler;    // a solid's vertices - edges + faces == 2
+      bool planar;   // every face's vertices on its plane
+      bool convex;   // every face turns the same way round its normal
+      bool contains; // every input point inside or on every face's plane
+      bool support;  // the support function finds the furthest input point
+      int  edges;
+      fp64 area;
+    };
+
+    inline vec3 vertex( const hull_data &h, uint32 v ) { return vec3( h.x[v], h.y[v], h.z[v] ); }
+
+    inline hull_check check_hull( const hull_data &h, const vec3 *points, std::size_t n ) {
+      hull_check c   = { true, true, true, true, true, 0, 0 };
+      fp64       big = 1;
+      for( std::size_t i = 0; i < n; ++i ) {
+        big = len( points[i] ) > big ? len( points[i] ) : big;
+      }
+      fp64 tol       = 1e-9 * big;
+      int  halfedges = 0;
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        uint32 b = h.face_first[f], e = h.face_first[f + 1];
+        halfedges += int( e - b );
+        for( uint32 k = b; k < e; ++k ) {
+          vec3 p = vertex( h, h.face_vertices[k] );
+          // The next two corners, wrapping round. Written with %: MSVC 19 at -O2 miscompiled
+          // the form k + 2 < e ? k + 2 : b + ( k + 2 - e ) here into a read far out of bounds.
+          vec3 q = vertex( h, h.face_vertices[b + ( k - b + 1 ) % ( e - b )] );
+          vec3 r = vertex( h, h.face_vertices[b + ( k - b + 2 ) % ( e - b )] );
+          if( fabs( dot( h.normals[f], p ) - h.offsets[f] ) > tol ) {
+            c.planar = false;
+          }
+          if( dot( cross( q - p, r - q ), h.normals[f] ) <= 0 ) {
+            c.convex = false;
+          }
+        }
+        vec3 p0 = vertex( h, h.face_vertices[b] );
+        for( uint32 k = b + 1; k + 1 < e; ++k ) {
+          vec3 p1 = vertex( h, h.face_vertices[k] ), p2 = vertex( h, h.face_vertices[k + 1] );
+          c.area += len( cross( p1 - p0, p2 - p0 ) ) / 2;
+        }
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( dot( h.normals[f], points[i] - h.centroid ) - h.offsets[f] > tol ) {
+            c.contains = false;
+          }
+        }
+      }
+      c.edges = halfedges / 2;
+      if( h.dimension == 3 ) {
+        c.euler = int( h.vertex_count ) - c.edges + int( h.face_count ) == 2;
+      }
+      shape            s = make_hull( h.centroid, quat::identity(), &h );
+      xor_shift::Rng32 rng( 3 );
+      for( int i = 0; i < 300; ++i ) {
+        vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        fp64 best = -DBL_MAX;
+        for( std::size_t k = 0; k < n; ++k ) {
+          best = dot( points[k], d ) > best ? dot( points[k], d ) : best;
+        }
+        if( fabs( dot( support( s, d ), d ) - best ) > tol ) {
+          c.support = false;
+        }
+      }
+      return c;
+    }
+
+    inline void check_all( const hull_check &c ) {
+      CHECK( c.euler );
+      CHECK( c.planar );
+      CHECK( c.convex );
+      CHECK( c.contains );
+      CHECK( c.support );
+    }
+
+    TEST_CASE( "hull: box corners with points inside and on the faces" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 11 );
+      vec3               points[808];
+      std::size_t        n = 0;
+      for( int i = 0; i < 8; ++i ) {
+        points[n++] = vec3( 5 + ( i & 1 ? 1 : -1 ), i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
+      }
+      for( int i = 0; i < 800; ++i ) {
+        vec3 p( 5 + rng.drand( -1, 1 ), rng.drand( -2, 2 ), rng.drand( -3, 3 ) );
+        if( i % 2 == 0 ) {
+          // every other point on a face
+          int ax = ( i / 2 ) % 3;
+          if( ax == 0 ) {
+            p.x = 5 + ( i & 4 ? 1 : -1 );
+          } else if( ax == 1 ) {
+            p.y = i & 4 ? 2 : -2;
+          } else {
+            p.z = i & 4 ? 3 : -3;
+          }
+        }
+        points[n++] = p;
+      }
+      const hull_data *h = make_hull_data( points, n, a, a );
+      REQUIRE( h != nullptr );
+      CHECK( h->dimension == 3 );
+      CHECK( h->vertex_count == 8 );
+      CHECK( h->face_count == 6 );
+      for( uint32 f = 0; f < h->face_count; ++f ) {
+        CHECK( h->face_first[f + 1] - h->face_first[f] == 4 );
+      }
+      CHECK( fabs( h->volume - 48 ) < 1e-9 );
+      CHECK( len( h->centroid - vec3( 5, 0, 0 ) ) < 1e-12 );
+      hull_check c = check_hull( *h, points, n );
+      check_all( c );
+      CHECK( c.edges == 12 );
+      CHECK( fabs( c.area - 88 ) < 1e-9 );
+      // each corner has three neighbours
+      for( uint32 v = 0; v < h->vertex_count; ++v ) {
+        CHECK( h->vertex_first[v + 1] - h->vertex_first[v] == 3 );
+      }
+    }
+
+    TEST_CASE( "hull: a grid of points with points on its edges" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      vec3               points[125];
+      std::size_t        n = 0;
+      for( int x = 0; x < 5; ++x ) {
+        for( int y = 0; y < 5; ++y ) {
+          for( int z = 0; z < 5; ++z ) {
+            points[n++] = vec3( x, y, z );
+          }
+        }
+      }
+      const hull_data *h = make_hull_data( points, n, a, a );
+      CHECK( h->vertex_count == 8 );
+      CHECK( h->face_count == 6 );
+      CHECK( fabs( h->volume - 64 ) < 1e-9 );
+      check_all( check_hull( *h, points, n ) );
+    }
+
+    TEST_CASE( "hull: points on a sphere and two rings" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 5 );
+      vec3               sphere[1000];
+      for( int i = 0; i < 1000; ++i ) {
+        vec3 d;
+        do {
+          d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        } while( len( d ) < 0.1 );
+        sphere[i] = norm( d );
+      }
+      const hull_data *h = make_hull_data( sphere, 1000, a, a );
+      CHECK( h->vertex_count == 1000 );
+      CHECK( h->volume < 4 * M_PI / 3 );
+      CHECK( h->volume > 4 * M_PI / 3 * 0.97 );
+      check_all( check_hull( *h, sphere, 1000 ) );
+
+      // A 64-sided prism: two 64-gons and 64 rectangles.
+      vec3 rings[128];
+      for( int i = 0; i < 64; ++i ) {
+        fp64 t           = 2 * M_PI * i / 64;
+        rings[2 * i]     = vec3( cos( t ), -1, sin( t ) );
+        rings[2 * i + 1] = vec3( cos( t ), 1, sin( t ) );
+      }
+      const hull_data *p = make_hull_data( rings, 128, a, a );
+      CHECK( p->vertex_count == 128 );
+      CHECK( p->face_count == 66 );
+      CHECK( fabs( p->volume - 2 * 32 * sin( 2 * M_PI / 64 ) ) < 1e-9 );
+      check_all( check_hull( *p, rings, 128 ) );
+    }
+
+    TEST_CASE( "hull: flat, collinear and repeated points" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      CHECK( make_hull_data( nullptr, 0, a, a ) == nullptr );
+
+      // A square in a tilted plane, with points inside and on its edges.
+      quat q = norm( quat( 0.2, 0.4, -0.3, 0.8 ) );
+      vec3 flat[40];
+      for( int i = 0; i < 40; ++i ) {
+        fp64 u  = i < 4 ? ( i & 1 ? 1 : -1 ) : ( i % 7 ) / 3.5 - 1;
+        fp64 v  = i < 4 ? ( i & 2 ? 1 : -1 ) : ( i % 5 ) / 2.0 - 1;
+        flat[i] = vec3( 1, 2, 3 ) + rotate( vec3( u, 0, v ), q );
+      }
+      const hull_data *f = make_hull_data( flat, 40, a, a );
+      CHECK( f->dimension == 2 );
+      CHECK( f->vertex_count == 4 );
+      CHECK( f->face_count == 2 );
+      CHECK( dot( f->normals[0], f->normals[1] ) < -0.999999 );
+      CHECK( len( f->centroid - vec3( 1, 2, 3 ) ) < 1e-12 );
+      check_all( check_hull( *f, flat, 40 ) );
+
+      vec3 line[10];
+      for( int i = 0; i < 10; ++i ) {
+        line[i] = vec3( 1, 2, 3 ) * ( i * 0.25 - 1 );
+      }
+      const hull_data *l = make_hull_data( line, 10, a, a );
+      CHECK( l->dimension == 1 );
+      CHECK( l->vertex_count == 2 );
+      CHECK( l->face_count == 0 );
+      CHECK( len( l->centroid - vec3( 1, 2, 3 ) * 0.125 ) < 1e-12 );
+      check_all( check_hull( *l, line, 10 ) );
+
+      vec3 same[5] =
+        { vec3( 1, 1, 1 ), vec3( 1, 1, 1 ), vec3( 1, 1, 1 ), vec3( 1, 1, 1 ), vec3( 1, 1, 1 ) };
+      const hull_data *s = make_hull_data( same, 5, a, a );
+      CHECK( s->dimension == 0 );
+      CHECK( s->vertex_count == 1 );
+      CHECK( len( s->centroid - vec3( 1, 1, 1 ) ) == 0 );
+    }
+
+    TEST_CASE( "hull: a placed, rotated and rounded hull shape" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 9 );
+      vec3               points[50];
+      for( int i = 0; i < 50; ++i ) {
+        points[i] = vec3( rng.drand( -1, 2 ), rng.drand( -2, 1 ), rng.drand( 0, 3 ) );
+      }
+      const hull_data *h = make_hull_data( points, 50, a, a );
+      vec3             at( 4, -1, 2 );
+      quat             q  = norm( quat( 0.3, -0.5, 0.2, 0.8 ) );
+      fp64             r  = 0.25;
+      shape            s  = make_hull( at, q, h, r );
+      bool             ok = true;
+      for( int i = 0; i < 200; ++i ) {
+        vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        fp64 best = -DBL_MAX;
+        for( int k = 0; k < 50; ++k ) {
+          vec3 p = at + rotate( points[k] - h->centroid, q );
+          best   = dot( p, d ) > best ? dot( p, d ) : best;
+        }
+        if( fabs( dot( support( s, d ), d ) - ( best + r * len( d ) ) ) > 1e-9 ) {
+          ok = false;
+        }
+      }
+      CHECK( ok );
+    }
+
+    inline fp64 hull_area( const hull_data &h ) {
+      fp64 area = 0;
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        uint32 b = h.face_first[f], e = h.face_first[f + 1];
+        vec3   p0 = vertex( h, h.face_vertices[b] );
+        for( uint32 k = b + 1; k + 1 < e; ++k ) {
+          vec3 p1 = vertex( h, h.face_vertices[k] ), p2 = vertex( h, h.face_vertices[k + 1] );
+          area += len( cross( p1 - p0, p2 - p0 ) ) / 2;
+        }
+      }
+      return area;
+    }
+
+    TEST_CASE( "hull: debug meshes don't overlap" ) {
+      // The hull of a debug mesh's vertices has about the mesh's own area: no triangle
+      // overlaps another or folds inwards, and no hole is left. Not exactly: on a stretched
+      // ellipsoid the sphere's triangles sometimes take the other diagonal of a quad than the
+      // hull does, a slightly concave edge, which adds up to about 2e-5 of the area.
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      vec3               o( 0, 0, 0 );
+      quat               id       = quat::identity();
+      shape              shapes[] = {
+        make_box( o, id, vec3( 1, 2, 3 ) ),
+        make_sphere( o, 1 ),
+        make_segment( o, id, 1, 0.5 ),
+        make_cylinder( o, id, 1.5, 1 ),
+        make_cylinder( o, id, 1, 1, 0.2 ),
+        make_disc( o, id, 1, 0.1 ),
+        make_frustum( o, id, 2, 1, 0 ),
+        make_frustum( o, id, 2, 1, 0.5, 0.1 ),
+        make_ellipsoid( o, id, vec3( 1, 2, 3 ) ),
+        make_box( o, id, vec3( 1, 2, 3 ), 0.3 ),
+      };
+      for( const shape &s : shapes ) {
+        debug_mesh m = make_debug_mesh( s.core, 0.01, a, a );
+        vec3      *p = a.push_array<vec3>( m.positions.count );
+        for( std::size_t i = 0; i < m.positions.count; ++i ) {
+          p[i] = vec3( m.positions[i].x, m.positions[i].y, m.positions[i].z );
+        }
+        fp64 area = 0;
+        for( std::size_t i = 0; i + 2 < m.indices.count; i += 3 ) {
+          vec3 p0 = p[m.indices[i]], p1 = p[m.indices[i + 1]], p2 = p[m.indices[i + 2]];
+          area += len( cross( p1 - p0, p2 - p0 ) ) / 2;
+        }
+        const hull_data *h  = make_hull_data( p, m.positions.count, a, a );
+        fp64             ha = hull_area( *h );
+        CHECK( area > ha * ( 1 - 1e-9 ) );
+        CHECK( area < ha * ( 1 + 1e-4 ) );
+      }
+
+      // An unrounded hull's debug mesh is its faces.
+      vec3 corners[8];
+      for( int i = 0; i < 8; ++i ) {
+        corners[i] = vec3( i & 1 ? 1 : -1, i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
+      }
+      const hull_data *h = make_hull_data( corners, 8, a, a );
+      debug_mesh       m = make_debug_mesh( make_hull( o, id, h ).core, 0.01, a, a );
+      CHECK( m.indices.count == 36 );
+      CHECK( m.positions.count == 24 );
+    }
+
+  } // namespace hull_test
+} // namespace styx
