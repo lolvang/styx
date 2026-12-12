@@ -15,7 +15,7 @@ tools/linux/gcc_build.py (gcc), with -Drun=false and the
 CPU options; the bench-* steps then run through the same command, pinned, so their output is the
 one styx's own runs save. The explorations' programs run directly, one output file each.
 
-Everything goes to build/kit/<name>/, packed into build/kit/<name>.zip (on Linux .tar.gz):
+Everything goes to build/kit/<name>/, packed into build/kit/<name>.tar.xz:
 
     machine.json                      this computer: CPU, features, caches, OS, compilers, commit
     run.log                           each build and run: command, exit code, seconds
@@ -48,7 +48,6 @@ import shutil
 import subprocess
 import tarfile
 import time
-import zipfile
 from pathlib import Path
 from typing import NoReturn
 
@@ -497,16 +496,13 @@ def print_sizes(passes: int) -> None:
 
 
 def pack(out: Path) -> Path:
-    if WINDOWS:
-        archive = out.with_suffix(".zip")
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in sorted(out.rglob("*")):
-                if f.is_file():
-                    z.write(f, f.relative_to(out.parent).as_posix())
-    else:
-        archive = out.parent / f"{out.name}.tar.gz"
-        with tarfile.open(archive, "w:gz") as t:
-            t.add(out, arcname=out.name)
+    """The results as one .tar.xz: LZMA over the whole archive at once, so the many similar asm
+    listings share their patterns. A small run's 73 MB packs to 3 MB (zip's deflate: 8 MB) in about
+    15 s. Windows' own tar, 7-Zip and Linux's tar unpack it."""
+    archive = out.parent / f"{out.name}.tar.xz"
+    print(f"\nPacking {archive.name} ...", flush=True)
+    with tarfile.open(archive, "w:xz") as t:
+        t.add(out, arcname=out.name)
     return archive
 
 
