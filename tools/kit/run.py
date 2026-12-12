@@ -1,6 +1,6 @@
 """Runs styx's benchmark kit on this computer and packs the results into one archive.
 
-    python tools/kit/run.py [--size=small|medium|large|full] [--compiler=clang|msvc|gcc] [--cpu=N] [--list]
+    python tools/kit/run.py [--size=small|medium|large|full] [--compiler=clang|msvc|gcc] [--cpu=N] [--dirty] [--list]
 
 The kit is every step and program in programs.json with a kit entry, up to the chosen size (the
 sizes nest; full, the default, is everything). The compilers are clang and MSVC on Windows, clang
@@ -19,9 +19,14 @@ Everything goes to build/kit/<name>/, packed into build/kit/<name>.zip (on Linux
 
     machine.json                      this computer: CPU, features, caches, OS, compilers, commit
     run.log                           each build and run: command, exit code, seconds
+    <compiler>/<oldest|native>/build.txt          the build commands' output (compiler errors)
     <compiler>/<oldest|native>/<step>.txt         a bench-* step's whole output
     <compiler>/<oldest|native>/<program>.txt      an exploration program's output
     <compiler>/<oldest|native>/asm/<program>.kit.asm
+
+The checkout must be a git clone without local changes, so every archive matches a commit; --dirty
+runs anyway and machine.json records the changed files. A step that fails to build or a program
+that fails is logged and the run goes on; run.log ends with the list of what failed.
 
 The archive holds no user name, host name or path. Nothing is sent anywhere: the tester sends the
 archive themselves. Standard library only, like build.py.
@@ -359,19 +364,20 @@ class Run:
             opts.append(f"-Dfavor={favor}")
         return opts
 
-    def execute(self, what: str, cmd: list[str], output: Path | None) -> bool:
-        """Runs cmd from the repo root, its output to the file (or the console), and logs it."""
+    def execute(self, what: str, cmd: list[str], output: Path, append: bool = False, counts: bool = True) -> bool:
+        """Runs cmd from the repo root with its output to the file (appended to it for the
+        builds), and logs it. A failure goes on the failed list unless counts is false."""
         start = time.perf_counter()
-        if output:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            with output.open("wb") as f:
-                rc = subprocess.run(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT).returncode
-        else:
-            rc = subprocess.run(cmd, cwd=ROOT).returncode
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("ab" if append else "wb") as f:
+            if append:
+                f.write(f"\n==== {' '.join(cmd)}\n".encode())
+                f.flush()
+            rc = subprocess.run(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT).returncode
         secs = time.perf_counter() - start
         self.log.write(f"    command: {' '.join(cmd)}\n")
-        self.note(f"{what}: exit {rc}, {secs:.1f} s")
-        if rc != 0:
+        self.note(f"{what}: {exit_text(rc)}, {secs:.1f} s" + (f" (see {output.relative_to(self.out).as_posix()})" if rc and append else ""))
+        if rc != 0 and counts:
             self.failed.append(what)
         return rc == 0
 
@@ -385,27 +391,30 @@ class Run:
         """Builds the entries, runs them pinned, then extracts their asm."""
         opts = self.build_options(compiler, build)
         dest = self.out / compiler / build
+        log = dest / "build.txt"  # the build commands' output, with the compilers' errors
         steps = list(dict.fromkeys(e.step for e in entries))
         self.note(f"== {compiler}, {build} build: building {len(steps)} steps")
         built: set[str] = set()
         if compiler == "clang":
             extra = [o for e in entries for o in e.options]
-            if self.execute(f"{compiler} {build} build", ["zig", "build", *steps, "-Drun=false", *opts, *extra], None):
+            # A failure here only means a step failed: the one-by-one builds below say which.
+            if self.execute(f"{compiler} {build} build", ["zig", "build", *steps, "-Drun=false", *opts, *extra], log, True, False):
                 built = set(steps)
             else:
                 # One failing step fails the whole build: build them one by one to keep the others.
                 for s in steps:
-                    if self.execute(f"{compiler} {build} build {s}", ["zig", "build", s, "-Drun=false", *opts, *extra], None):
+                    if self.execute(f"{compiler} {build} build {s}", ["zig", "build", s, "-Drun=false", *opts, *extra], log, True):
                         built.add(s)
         else:
             for s in steps:
                 extra = [o for e in entries if e.step == s for o in e.options]
-                if self.execute(f"{compiler} {build} build {s}", [*self.command(compiler, s), "-Drun=false", *opts, *extra], None):
+                if self.execute(f"{compiler} {build} build {s}", [*self.command(compiler, s), "-Drun=false", *opts, *extra], log, True):
                     built.add(s)
         self.note(f"== {compiler}, {build} build: running, pinned to CPU {self.pin.cpu}")
         with self.pin:
             for e in entries:
                 if e.step not in built:
+                    self.note(f"{compiler} {build} {e.step}: not run, its build failed")
                     continue
                 if e.bench:
                     jobs = ["-j1"] if compiler == "clang" else []
@@ -434,6 +443,13 @@ class Run:
                     self.note(f"{compiler} {build} asm of {exe.name}: failed")
                     self.failed.append(f"asm {compiler} {build} {exe.name}")
         self.note(f"== {compiler}, {build} build: done")
+
+
+def exit_text(rc: int) -> str:
+    """An exit code as text: Windows' crash codes in hex (0xC0000005), Linux's signals by number."""
+    if rc < 0:
+        return f"killed by signal {-rc}"
+    return f"exit 0x{rc:08X}" if rc > 255 else f"exit {rc}"
 
 
 def toolchains(wanted: list[str]) -> dict[str, str]:
@@ -500,6 +516,7 @@ def main() -> None:
     ap.add_argument("--compiler", choices=["clang", "msvc", "gcc"], action="append",
                     help="only this compiler (repeatable; default: clang and MSVC on Windows, clang and gcc on Linux)")
     ap.add_argument("--cpu", type=int, help="the logical CPU to pin to (default: one of the fastest cores)")
+    ap.add_argument("--dirty", action="store_true", help="run although the checkout has local changes (or isn't a git clone)")
     ap.add_argument("--list", action="store_true", help="print the sizes with their steps and our times, and stop")
     args = ap.parse_args()
     compilers = args.compiler or (["clang", "msvc"] if WINDOWS else ["clang", "gcc"])
@@ -507,6 +524,19 @@ def main() -> None:
         print_sizes(len(compilers) * len(BUILDS))
         return
 
+    commit = out_text(["git", "rev-parse", "HEAD"])
+    # Not out_text: the status lines start with a space, which stripping would lose.
+    status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=ROOT) if commit else None
+    changes = [l for l in status.stdout.splitlines() if l.strip()] if status else []
+    if not args.dirty and (not commit or changes):
+        fail("the results must match a commit: " + ("this isn't a git clone" if not commit else
+             "the checkout has local changes:\n    " + "\n    ".join(changes[:20]))
+             + "\nCheck out a clean commit, or run with --dirty to run anyway.")
+    if WINDOWS:
+        # No error dialogs from a crashing program (they would stop the run until someone clicks):
+        # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX, inherited by the
+        # programs the run starts. A crash is logged with its exit code instead.
+        ctypes.WinDLL("kernel32").SetErrorMode(0x0001 | 0x0002 | 0x8000)
     found = toolchains(compilers)
     entries = kit_entries(args.size)
     native_name, features = zig_native()
@@ -533,8 +563,7 @@ def main() -> None:
                 "core_classes": classes if len(classes) > 1 else {},
                 "caches": cache_summary(caches), "all_features": sorted(features)},
         "os": os_info(),
-        "styx": {"commit": out_text(["git", "rev-parse", "HEAD"]),
-                 "local_changes": bool(out_text(["git", "status", "--porcelain"]))},
+        "styx": {"commit": commit, "local_changes": [c[3:] for c in changes]},
         "compilers": found,
         "python": platform.python_version(),
     }

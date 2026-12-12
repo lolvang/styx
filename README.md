@@ -730,7 +730,9 @@ through `tools/linux/gcc_build.py`) builds the kit's steps twice: every level fo
 (`-Dprogram-cpu=oldest`, the bench steps' default), and every level for this CPU
 (`-Dbench-cpu=native`, `-Dprogram-cpu=target`, and MSVC's `-Dfavor` for the CPU's vendor). After each build the programs run one after another, pinned to the best-ranked core,
 and their marked asm is extracted. Everything is packed into one archive in `build/kit/`, together
-with a `machine.json` that describes the CPU, OS and compilers (no user or host names):
+with a `machine.json` that describes the CPU, OS and compilers (no user or host names). It runs only
+on a clean git checkout, so every archive matches a commit (`--dirty` runs anyway). A step that
+fails to build or a program that fails is logged and the run goes on:
 
 ```sh
 python tools/kit/run.py --list           # the sizes, their steps and our times
