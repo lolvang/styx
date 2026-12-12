@@ -36,7 +36,8 @@ All types live in namespace `styx`.
   local-to-world transform).
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
   `sincos_res32` with `.sin` and `.cos`; see [Fast trigonometry](#fast-trigonometry).
-- **Geometry** (`styx::geometric`): `barycentric`, `line_triangle_test`, `maxsupport`.
+- **Geometry** (`styx::geometric`): convex shapes placed in the world and their support
+  functions, see [Shapes](#shapes); `barycentric`, `line_triangle_test`, `maxsupport`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
 - **Collections** (`styx::col`): views (`slice<T>`, `str_slice`), arrays (`fixed_array`,
@@ -490,6 +491,44 @@ for the zero, and the arrays, the map and the builder check that their arena has
 under them. Besides the
 arenas, the collections need `<charconv>` (numbers) and `<cstring>` (searching and comparing).
 
+## Shapes
+
+`styx::geometric::shape` is a convex shape placed in the world: a core in its own local space,
+turned by a unit quaternion and moved to a position. The core is one of a fixed set of kinds,
+each origin-centred with its axis along y, plus a rounding radius: the shape is the core grown by
+a sphere of that radius, so a point with a radius is a sphere and a segment with one a capsule.
+
+```cpp
+enum shape_type { shape_point, shape_segment, shape_rectangle, shape_disc, shape_ellipse,
+                  shape_box, shape_ellipsoid, shape_cylinder, shape_frustum };
+
+struct shape {
+  vec3       position; // where the core's origin, its centre of mass, is
+  quat       rotation; // length 1
+  shape_core core;     // type, radius and params
+};
+
+shape make_box( const vec3 &position, const quat &rotation, const vec3 &half_extents,
+                fp64 radius = 0 );
+// ... one generator function per kind (make_point, make_segment, ..., make_frustum),
+// plus make_sphere( position, radius )
+
+vec3 support( const shape &s, const vec3 &d );         // furthest point in direction d, world
+vec3 support( const shape_core &core, const vec3 &d ); // the same in the core's own space
+```
+
+Shapes are plain structs, made with the generator functions, which take the natural sizes and
+the middle of the shape along its axis as the position. Rectangles, discs and ellipses lie in
+the xz-plane; segments, cylinders and frustums run along y. Each core's origin is its centre of
+mass, so the position is where the centre of mass ends up. For the symmetric kinds that is the
+middle; a frustum (a cone when one radius is 0) has its centre of mass below the middle when it
+narrows upwards, and its generator moves the core onto it, rounding included, and the position
+with it.
+
+The support function returns the point of the shape furthest in a direction, the one input that
+distance and collision algorithms such as GJK need from a shape. The direction need not have
+length 1. A shape is 128 bytes, aligned to 32.
+
 ## Building
 
 Two builds with the same steps and options: `zig build` compiles with clang (zig's own), and
@@ -817,7 +856,9 @@ src/
     conversions.inl   the explicit conversions every level shares (from the float storage, and
                       between the matrix precisions)
     sincos.inl        sin_cos, shared by every level
-  geometric/          geometric functions, namespace styx::geometric
+  geometric/          geometric functions and shapes, namespace styx::geometric (geometric.h;
+                      shape.h the shapes and their support functions)
+    helpers/          the shapes' internals, namespace styx::geometric::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;
                       memory.h includes them all; vecmath.h includes copy.h too, for the types'

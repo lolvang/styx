@@ -20098,6 +20098,384 @@ namespace styx {
   } // namespace col
 } // namespace styx
 
+// No implicit fusion in the geometric code either, as in vecmath (see the pragma there): the
+// collision algorithms branch on floating-point results, so a level must not change them by
+// contracting a * b + c where the compiler chooses.
+#if defined( __clang__ ) && defined( __FMA__ )
+#pragma float_control( push )
+#pragma clang fp contract( off )
+#define STYX_GEOMETRIC_CONTRACT_OFF
+#endif
+
+namespace styx {
+  namespace geometric {
+
+    // The kinds of convex shape. Each is a core in its own local space, with its centre of mass
+    // at the origin and its axis along y; a shape's radius rounds the core (the shape is the core
+    // plus a sphere of that radius). The values are fixed, so a debugger's number maps to a name.
+    // The names carry a shape_ prefix since a plain enum's names live in namespace geometric.
+    enum shape_type : uint32 {
+      shape_point     = 0, // a single point; with a radius, a sphere
+      shape_segment   = 1, // a segment along y; with a radius, a capsule
+      shape_rectangle = 2, // a rectangle in the xz-plane; with a radius, a lozenge
+      shape_disc      = 3, // a disc in the xz-plane; with a radius, a wheel
+      shape_ellipse   = 4, // an ellipse in the xz-plane
+      shape_box       = 5, // a box; with a radius, a rounded box
+      shape_ellipsoid = 6, // an ellipsoid
+      shape_cylinder  = 7, // a cylinder along y
+      shape_frustum   = 8, // a cone with its top cut off, along y; a cone when one radius is 0
+    };
+
+    // The core's parameters, one member per shape_type. No member assumes where the origin is
+    // relative to the geometry beyond what its comment says, so a generator can move the origin
+    // (the frustum stores both cap heights).
+    union shape_params {
+      fp64 values[4]; // every parameter at once; shape_params p = {} zeroes them all
+      struct {
+        fp64 half_length; // the ends are at y = +-half_length
+      } segment;
+      struct {
+        fp64 half_x, half_z;
+      } rectangle;
+      struct {
+        fp64 radius;
+      } disc;
+      struct {
+        fp64 radius_x, radius_z;
+      } ellipse;
+      struct {
+        fp64 half_x, half_y, half_z;
+      } box;
+      struct {
+        fp64 radius_x, radius_y, radius_z;
+      } ellipsoid;
+      struct {
+        fp64 half_height, radius; // the caps are at y = +-half_height
+      } cylinder;
+      struct {
+        // the caps' heights, bottom_y < top_y; make_frustum sets them from one height, so
+        // that the origin is the centre of mass
+        fp64 bottom_y, top_y;
+        fp64 bottom_radius, top_radius; // either may be 0 (a cone)
+      } frustum;
+    };
+
+    // A shape in its own local space: what kind it is, its parameters (read the member type
+    // names) and its rounding radius. Fill it through the generator functions below, so the type
+    // and the parameters agree.
+    struct shape_core {
+      shape_type   type;
+      fp64         radius;
+      shape_params params;
+    };
+
+    // A shape placed in the world: its core turned by rotation and moved to position. position is
+    // where the core's origin, its centre of mass, ends up. rotation must have length 1.
+    struct shape {
+      vec3       position;
+      quat       rotation;
+      shape_core core;
+    };
+
+    // Generator functions. They take the natural parameters, with position at the middle of the
+    // shape's extent along its axis, and move the core onto its centre of mass themselves (only
+    // the frustum moves; the other shapes are symmetric). Sizes must not be negative.
+    shape make_point( const vec3 &position, fp64 radius = 0 );
+    shape make_sphere( const vec3 &position, fp64 radius );
+    shape make_segment(
+      const vec3 &position, const quat &rotation, fp64 half_length, fp64 radius = 0
+    );
+    shape make_rectangle(
+      const vec3 &position, const quat &rotation, fp64 half_x, fp64 half_z, fp64 radius = 0
+    );
+    shape make_disc(
+      const vec3 &position, const quat &rotation, fp64 disc_radius, fp64 radius = 0
+    );
+    shape make_ellipse(
+      const vec3 &position, const quat &rotation, fp64 radius_x, fp64 radius_z, fp64 radius = 0
+    );
+    shape make_box(
+      const vec3 &position, const quat &rotation, const vec3 &half_extents, fp64 radius = 0
+    );
+    shape make_ellipsoid(
+      const vec3 &position, const quat &rotation, const vec3 &radii, fp64 radius = 0
+    );
+    shape make_cylinder(
+      const vec3 &position, const quat &rotation, fp64 half_height, fp64 cylinder_radius,
+      fp64 radius = 0
+    );
+    // height must be above 0. position is the middle of the axis, half the height above the
+    // bottom cap; the core moves so that the origin is the centre of mass, rounding included.
+    shape make_frustum(
+      const vec3 &position, const quat &rotation, fp64 height, fp64 bottom_radius, fp64 top_radius,
+      fp64 radius = 0
+    );
+
+    // The point of the shape furthest in direction d (support mapping): a point p of the shape
+    // with dot( p, d ) as large as possible. d need not have length 1; for d = 0 the result is
+    // some point of the core. The core version works in the core's local space.
+    vec3 support( const shape_core &core, const vec3 &d );
+    vec3 support( const shape &s, const vec3 &d );
+
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+
+      // a scaled by 1 / |a| in the xz-plane (y dropped); 0 when a has no xz part.
+      inline vec3 xz_unit( const vec3 &a ) {
+        fp64 l = sqrt( a.x * a.x + a.z * a.z );
+        if( l == 0 ) {
+          return vec3( 0, 0, 0 );
+        }
+        return vec3( a.x / l, 0, a.z / l );
+      }
+
+      // Support point of the ellipsoid with radii r in direction d: ( r^2 * d ) / |r * d|.
+      inline vec3 ellipsoid_support( const vec3 &r, const vec3 &d ) {
+        vec3 rd = r * d;
+        fp64 l  = len( rd );
+        if( l == 0 ) {
+          return vec3( 0, 0, 0 );
+        }
+        return ( r * rd ) / l;
+      }
+
+      // Volume and first moment along y of a frustum rounded by a sphere of radius r, both
+      // without the factor pi: the integrals of R( y )^2 and y R( y )^2 over y, where R( y ) is the
+      // radius of the solid's cross-section at height y. The frustum has its caps at y0 < y1 with
+      // radii r0 and r1.
+      //
+      // The solid is the frustum's profile (a trapezoid in the half-plane of distance from the
+      // axis and height) grown by r, turned about the axis. Its outer edge has three pieces: an
+      // arc of radius r about the bottom rim, the slanted side moved out by r, and an arc about
+      // the top rim. The side piece is a straight line, so its integrands are polynomials of
+      // degree 3 at most and Simpson's rule with one interval is exact. The arcs use Simpson's
+      // rule after a change of variable that removes the square root's infinite slope at the
+      // arc's end (t = -r + u^2 below, t = r - u^2 above).
+      struct frustum_moments {
+        fp64 volume; // integral of R^2 dy
+        fp64 moment; // integral of y R^2 dy
+      };
+
+      // One arc piece: R = rim_radius + sqrt( r^2 - t^2 ), y = rim_y + t, for t from -r to t_end
+      // (lower arc) or from t_end to r (upper arc).
+      inline frustum_moments frustum_arc_moments(
+        fp64 rim_radius, fp64 rim_y, fp64 r, fp64 t_end, bool upper
+      ) {
+        const int       n    = 32; // Simpson intervals, even
+        frustum_moments res  = { 0, 0 };
+        fp64            span = upper ? r - t_end : t_end + r;
+        if( r <= 0 || span <= 0 ) {
+          return res;
+        }
+        fp64 u_end = sqrt( span );
+        fp64 h     = u_end / n;
+        for( int i = 0; i <= n; ++i ) {
+          fp64 u      = h * i;
+          fp64 t      = upper ? r - u * u : -r + u * u;
+          fp64 s      = r * r - t * t;
+          s           = s > 0 ? sqrt( s ) : 0;
+          fp64 radius = rim_radius + s;
+          fp64 w      = radius * radius * 2 * u; // R^2 dt / du
+          fp64 c      = ( i == 0 || i == n ) ? 1 : ( i % 2 == 1 ? 4 : 2 );
+          res.volume += c * w;
+          res.moment += c * ( rim_y + t ) * w;
+        }
+        res.volume *= h / 3;
+        res.moment *= h / 3;
+        return res;
+      }
+
+      inline frustum_moments frustum_rounded_moments( fp64 y0, fp64 y1, fp64 r0, fp64 r1, fp64 r ) {
+        // The side's outward normal in ( distance, height ): ( y1 - y0, -( r1 - r0 ) ) / length.
+        fp64 dy = y1 - y0;
+        fp64 dr = r1 - r0;
+        fp64 l  = sqrt( dy * dy + dr * dr );
+        fp64 nr = l > 0 ? dy / l : 1;
+        fp64 ny = l > 0 ? -dr / l : 0;
+
+        // The side moved out by r: from ( r0 + r nr, y0 + r ny ) to ( r1 + r nr, y1 + r ny ).
+        fp64 a_r = r0 + r * nr, a_y = y0 + r * ny;
+        fp64 b_r = r1 + r * nr, b_y = y1 + r * ny;
+
+        frustum_moments res = { 0, 0 };
+        if( b_y > a_y ) {
+          fp64 m_r = ( a_r + b_r ) / 2, m_y = ( a_y + b_y ) / 2;
+          fp64 c     = ( b_y - a_y ) / 6;
+          res.volume = c * ( a_r * a_r + 4 * m_r * m_r + b_r * b_r );
+          res.moment = c * ( a_y * a_r * a_r + 4 * m_y * m_r * m_r + b_y * b_r * b_r );
+        }
+        frustum_moments lower = frustum_arc_moments( r0, y0, r, r * ny, false );
+        frustum_moments upper = frustum_arc_moments( r1, y1, r, r * ny, true );
+        res.volume += lower.volume + upper.volume;
+        res.moment += lower.moment + upper.moment;
+        return res;
+      }
+
+      // Height of the centre of mass of the rounded frustum above its bottom cap, for a frustum of
+      // the given height with caps of radius r0 (bottom) and r1 (top), rounded by r. Exact for
+      // r = 0; with rounding, within about 1e-7 of the size (checked against a brute-force
+      // integration).
+      inline fp64 frustum_centroid_height( fp64 height, fp64 r0, fp64 r1, fp64 r ) {
+        frustum_moments m = frustum_rounded_moments( 0, height, r0, r1, r );
+        if( m.volume <= 0 ) {
+          return height / 2;
+        }
+        return m.moment / m.volume;
+      }
+
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+
+    // generator functions
+
+    inline shape make_point( const vec3 &position, fp64 radius ) {
+      shape_params p = {};
+      return shape{ position, quat::identity(), { shape_point, radius, p } };
+    }
+
+    inline shape make_sphere( const vec3 &position, fp64 radius ) {
+      return make_point( position, radius );
+    }
+
+    inline shape make_segment(
+      const vec3 &position, const quat &rotation, fp64 half_length, fp64 radius
+    ) {
+      shape_params p = {};
+      p.segment      = { half_length };
+      return shape{ position, rotation, { shape_segment, radius, p } };
+    }
+
+    inline shape make_rectangle(
+      const vec3 &position, const quat &rotation, fp64 half_x, fp64 half_z, fp64 radius
+    ) {
+      shape_params p = {};
+      p.rectangle    = { half_x, half_z };
+      return shape{ position, rotation, { shape_rectangle, radius, p } };
+    }
+
+    inline shape make_disc(
+      const vec3 &position, const quat &rotation, fp64 disc_radius, fp64 radius
+    ) {
+      shape_params p = {};
+      p.disc         = { disc_radius };
+      return shape{ position, rotation, { shape_disc, radius, p } };
+    }
+
+    inline shape make_ellipse(
+      const vec3 &position, const quat &rotation, fp64 radius_x, fp64 radius_z, fp64 radius
+    ) {
+      shape_params p = {};
+      p.ellipse      = { radius_x, radius_z };
+      return shape{ position, rotation, { shape_ellipse, radius, p } };
+    }
+
+    inline shape make_box(
+      const vec3 &position, const quat &rotation, const vec3 &half_extents, fp64 radius
+    ) {
+      shape_params p = {};
+      p.box          = { half_extents.x, half_extents.y, half_extents.z };
+      return shape{ position, rotation, { shape_box, radius, p } };
+    }
+
+    inline shape make_ellipsoid(
+      const vec3 &position, const quat &rotation, const vec3 &radii, fp64 radius
+    ) {
+      shape_params p = {};
+      p.ellipsoid    = { radii.x, radii.y, radii.z };
+      return shape{ position, rotation, { shape_ellipsoid, radius, p } };
+    }
+
+    inline shape make_cylinder(
+      const vec3 &position, const quat &rotation, fp64 half_height, fp64 cylinder_radius,
+      fp64 radius
+    ) {
+      shape_params p = {};
+      p.cylinder     = { half_height, cylinder_radius };
+      return shape{ position, rotation, { shape_cylinder, radius, p } };
+    }
+
+    inline shape make_frustum(
+      const vec3 &position, const quat &rotation, fp64 height, fp64 bottom_radius, fp64 top_radius,
+      fp64 radius
+    ) {
+      // c: the centre of mass's height above the bottom cap. The core's origin goes there, and
+      // the placed position moves by the same amount along the turned axis.
+      fp64 c = helpers::frustum_centroid_height( height, bottom_radius, top_radius, radius );
+      shape_params p = {};
+      p.frustum      = { -c, height - c, bottom_radius, top_radius };
+      vec3 offset    = rotate( vec3( 0, c - height / 2, 0 ), rotation );
+      return shape{ position + offset, rotation, { shape_frustum, radius, p } };
+    }
+
+    // support mappings
+
+    inline vec3 support( const shape_core &core, const vec3 &d ) {
+      const shape_params &p = core.params;
+      vec3                res( 0, 0, 0 );
+      switch( core.type ) {
+        case shape_point: {
+        } break;
+        case shape_segment: {
+          res = vec3( 0, sgn( d.y ) * p.segment.half_length, 0 );
+        } break;
+        case shape_rectangle: {
+          res = vec3( sgn( d.x ) * p.rectangle.half_x, 0, sgn( d.z ) * p.rectangle.half_z );
+        } break;
+        case shape_disc: {
+          res = helpers::xz_unit( d ) * p.disc.radius;
+        } break;
+        case shape_ellipse: {
+          vec3 r( p.ellipse.radius_x, 0, p.ellipse.radius_z );
+          res = helpers::ellipsoid_support( r, d );
+        } break;
+        case shape_box: {
+          res = sgn( d ) * vec3( p.box.half_x, p.box.half_y, p.box.half_z );
+        } break;
+        case shape_ellipsoid: {
+          vec3 r( p.ellipsoid.radius_x, p.ellipsoid.radius_y, p.ellipsoid.radius_z );
+          res = helpers::ellipsoid_support( r, d );
+        } break;
+        case shape_cylinder: {
+          res   = helpers::xz_unit( d ) * p.cylinder.radius;
+          res.y = sgn( d.y ) * p.cylinder.half_height;
+        } break;
+        case shape_frustum: {
+          // The furthest point is on one of the two rims: compare them.
+          vec3 u       = helpers::xz_unit( d );
+          fp64 ud      = u.x * d.x + u.z * d.z; // |d| in the xz-plane
+          fp64 bottom  = p.frustum.bottom_radius * ud + p.frustum.bottom_y * d.y;
+          fp64 top     = p.frustum.top_radius * ud + p.frustum.top_y * d.y;
+          bool use_top = top >= bottom;
+          res          = u * ( use_top ? p.frustum.top_radius : p.frustum.bottom_radius );
+          res.y        = use_top ? p.frustum.top_y : p.frustum.bottom_y;
+        } break;
+      }
+      fp64 r = core.radius;
+      if( r != 0 ) {
+        fp64 l = len( d );
+        if( l > 0 ) {
+          res += d * ( r / l );
+        }
+      }
+      return res;
+    }
+
+    inline vec3 support( const shape &s, const vec3 &d ) {
+      vec3 local = rotate( d, conj( s.rotation ) );
+      return s.position + rotate( support( s.core, local ), s.rotation );
+    }
+
+  } // namespace geometric
+} // namespace styx
+
 namespace styx {
   namespace geometric {
 
@@ -20159,4 +20537,9 @@ namespace styx {
     }
   } // namespace geometric
 } // namespace styx
+
+#if defined( STYX_GEOMETRIC_CONTRACT_OFF )
+#pragma float_control( pop )
+#undef STYX_GEOMETRIC_CONTRACT_OFF
+#endif
 
