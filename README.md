@@ -36,8 +36,9 @@ All types live in namespace `styx`.
   local-to-world transform).
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
   `sincos_res32` with `.sin` and `.cos`; see [Fast trigonometry](#fast-trigonometry).
-- **Geometry** (`styx::geometric`): convex shapes placed in the world and their support
-  functions, see [Shapes](#shapes); `barycentric`, `line_triangle_test`, `maxsupport`.
+- **Geometry** (`styx::geometric`): convex shapes placed in the world, their support
+  functions and debug meshes for drawing them, see [Shapes](#shapes); `barycentric`,
+  `line_triangle_test`, `maxsupport`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
 - **Collections** (`styx::col`): views (`slice<T>`, `str_slice`), arrays (`fixed_array`,
@@ -529,6 +530,36 @@ The support function returns the point of the shape furthest in a direction, the
 distance and collision algorithms such as GJK need from a shape. The direction need not have
 length 1. A shape is 128 bytes, aligned to 32.
 
+### Debug meshes
+
+`make_debug_mesh` turns a shape's core into a triangle mesh for drawing, in the core's own space
+(draw it with the placed shape's position and rotation). Positions and normals are float, the
+mesh goes to one arena and the work memory to another, which may be the same.
+
+```cpp
+struct debug_mesh {
+  col::slice<vec3f>  positions;
+  col::slice<vec3f>  normals; // length 1, one per position
+  col::slice<uint32> indices; // three per triangle, counter-clockwise seen from outside
+};
+
+debug_mesh make_debug_mesh( const shape_core &core, fp64 max_error, mem::arena_ref out,
+                            mem::arena_ref scratch, uint32 max_triangles = 1 << 16 );
+```
+
+The mesh comes from the support function alone. The vertices of a sphere mesh are directions,
+each maps to the shape's furthest point in it, and the sphere's triangles are kept. Points that
+land on the same spot are merged, which collapses a box's corner regions onto its faces, and
+triangles that collapse are dropped. Smooth parts get the sampling direction as their normal,
+sharp ones the face's normal.
+
+The sphere is refined evenly until every edge is within the error of the shape. Most kinds start
+from an octahedron. Segments, discs, ellipses, cylinders and frustums use a latitude and
+longitude grid round their axis instead: on a sphere whose rings don't line up, every direction above a flat
+face lands on its curved rim and the triangles there would overlap. On the grid the rim's
+resolution is the number of azimuths, and an unrounded cap comes out as one fan. The mesh is
+bit-identical across the levels of one FMA family.
+
 ## Building
 
 Two builds with the same steps and options: `zig build` compiles with clang (zig's own), and
@@ -857,7 +888,8 @@ src/
                       between the matrix precisions)
     sincos.inl        sin_cos, shared by every level
   geometric/          geometric functions and shapes, namespace styx::geometric (geometric.h;
-                      shape.h the shapes and their support functions)
+                      shape.h the shapes and their support functions; debug_mesh.h meshes
+                      for drawing them)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;

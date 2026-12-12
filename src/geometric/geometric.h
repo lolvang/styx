@@ -11,6 +11,7 @@
 #define STYX_GEOMETRIC_CONTRACT_OFF
 #endif
 
+#include "debug_mesh.h"
 #include "shape.h"
 
 namespace styx {
