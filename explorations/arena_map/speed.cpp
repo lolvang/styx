@@ -1171,6 +1171,7 @@ template <class M> void test_reinsert( const char *name, bool appends ) {
 template <class S> struct main_variant {
   const char *name;
   void ( *run )( const S &, const char *, int, double *, mem_info * );
+  bool tree = false; // std::map: left out at the largest size in kit mode
 };
 
 template <class S> struct erase_variant {
@@ -1209,7 +1210,7 @@ void print_row( const char *name, const double *const r[runs], int cols ) {
 template <class S>
 void run_size(
   const char *key_name, const S &keys, std::size_t key_bytes, const main_variant<S> *mv, int mc,
-  const erase_variant<S> *ev, int ec, int reps
+  const erase_variant<S> *ev, int ec, int reps, bool skip_tree
 ) {
   const std::size_t n = keys.p.n;
   double            mains[runs][16][5];
@@ -1218,6 +1219,9 @@ void run_size(
   churn_info        churn[16];
   for( int run = 0; run < runs; ++run ) {
     for( int v = 0; v < mc; ++v ) {
+      if( skip_tree && mv[v].tree ) {
+        continue;
+      }
       mv[v].run( keys, mv[v].name, reps, mains[run][v], run == 0 ? &mem[v] : nullptr );
     }
     for( int v = 0; v < ec; ++v ) {
@@ -1241,6 +1245,9 @@ void run_size(
   );
   std::printf( "|---|---:|---:|---:|---:|---:|---:|\n" );
   for( int v = 0; v < mc; ++v ) {
+    if( skip_tree && mv[v].tree ) {
+      continue;
+    }
     const double *const r[runs] = { mains[0][v], mains[1][v], mains[2][v] };
     print_row( mv[v].name, r, 5 );
   }
@@ -1312,8 +1319,15 @@ template <class K> using mark_c = index_map<K, erase_mark::in_tag, 6>;
 template <class K> using blk_e  = block_map<K, false>;
 template <class K> using blk_s  = block_map<K, true>;
 
-int main() {
+// The argument `kit` (the benchmark kit) runs 3 samples instead of 5 at 3,600,000 keys and
+// leaves std::map out there. That halves the run (std::map alone took 31% of it), and the
+// noise at that size comes from where the pages land, which three runs still show.
+int main( int argc, char **argv ) {
+  const bool kit = argc > 1 && std::strcmp( argv[1], "kit" ) == 0;
   std::printf( "Arena hash maps against std::unordered_map and std::map.\n" );
+  if( kit ) {
+    std::printf( "Kit mode: 3 samples and no std::map at 3,600,000 keys.\n" );
+  }
   std::printf(
     "sizes: index slot %zu B; index entry, u64 key %zu B, string key %zu B; inline slot, u64 key\n"
     "%zu B, string key %zu B; std::string %zu B.\n",
@@ -1337,7 +1351,7 @@ int main() {
     { "mark tag", measure_main<mark_c<u64>, u64_keys> },
     { "std::unordered_map, same hash", measure_main<umap_same<u64>, u64_keys> },
     { "std::unordered_map, std::hash", measure_main<umap_std<u64>, u64_keys> },
-    { "std::map", measure_main<tree_map<u64>, u64_keys> },
+    { "std::map", measure_main<tree_map<u64>, u64_keys>, true },
   };
   const erase_variant<u64_keys> u64_erase[] = {
     { "mark array", measure_erased<mark_a<u64>, u64_keys>, measure_churn<mark_a<u64>, u64_keys> },
@@ -1359,7 +1373,7 @@ int main() {
     { "std::unordered_map, same hash", measure_main<umap_same<std::string>, str_keys> },
     { "std::unordered_map, std::hash", measure_main<umap_std<std::string>, str_keys> },
     { "std::unordered_map, string_view, same hash", measure_main<umap_same<std::string_view>, str_keys> },
-    { "std::map", measure_main<tree_map<std::string>, str_keys> },
+    { "std::map", measure_main<tree_map<std::string>, str_keys>, true },
   };
   const erase_variant<str_keys> str_erase[] = {
     { "mark array", measure_erased<mark_a<key_slice>, str_keys>, measure_churn<mark_a<key_slice>, str_keys> },
@@ -1380,14 +1394,16 @@ int main() {
   // well over 100 MB in every map, beyond any L3; a size whose maps are about as large as the L3
   // (900,000 keys on a 32 MB L3) times wherever the pages happen to land.
   const std::size_t sizes[] = { 300, 56000, 3600000 };
-  const int         reps[]  = { 15, 9, 5 };
+  const int         reps[]  = { 15, 9, kit ? 3 : 5 };
   for( int i = 0; i < 3; ++i ) {
     const u64_keys k = make_u64_keys( sizes[i] );
-    run_size( "uint64", k, sizeof( u64 ), u64_main, umc, u64_erase, uec, reps[i] );
+    run_size( "uint64", k, sizeof( u64 ), u64_main, umc, u64_erase, uec, reps[i], kit && i == 2 );
   }
   for( int i = 0; i < 3; ++i ) {
     const str_keys k = make_str_keys( sizes[i] );
-    run_size( "string", k, sizeof( key_slice ), str_main, smc, str_erase, sec, reps[i] );
+    run_size(
+      "string", k, sizeof( key_slice ), str_main, smc, str_erase, sec, reps[i], kit && i == 2
+    );
   }
   return 0;
 }

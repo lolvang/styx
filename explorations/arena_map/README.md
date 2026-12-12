@@ -46,6 +46,8 @@ python build.py arena-map-speed
 
 Both build it in release and run it.
 
+A full run takes about 25 minutes on clang, 97% of it at 3,600,000 keys. With the argument `kit` (`-Dpargs=kit`), used by the benchmark kit, it takes 3 samples instead of 5 at that size and leaves `std::map` out there. That halves the run: `std::map` alone took 31% of it, and only confirmed that a tree is far slower beyond the cache (711-970 ns per find). Fewer samples lose little, since the noise at that size comes from where the pages land, which differs between the three runs rather than between samples.
+
 ## Results (2026-12-10)
 
 Ryzen 9 9950X3D (Zen 5, 1 MiB L2 per core), serial runs pinned to CPU 16, on the CCD with 32 MiB L3.
