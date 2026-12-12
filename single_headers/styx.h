@@ -9832,8 +9832,8 @@ namespace styx {
       mat4_regs r;
 #if defined( VECMATH_HAS_AVX512 )
       VECMATH_CHECK_ALIGN_OF( &m, mat4 );
-      r.z0 = _mm512_load_pd( m._r[0].a );
-      r.z1 = _mm512_load_pd( m._r[2].a );
+      r.z0 = _mm512_loadu_pd( helpers::assume_aligned<64>( m._r[0].a ) );
+      r.z1 = _mm512_loadu_pd( helpers::assume_aligned<64>( m._r[2].a ) );
 #else
       r.r0 = m._r[0].s;
       r.r1 = m._r[1].s;
@@ -9847,8 +9847,8 @@ namespace styx {
     inline void m4_store( mat4 &m, const mat4_regs &r ) {
 #if defined( VECMATH_HAS_AVX512 )
       VECMATH_CHECK_ALIGN_OF( &m, mat4 );
-      _mm512_store_pd( m._r[0].a, r.z0 );
-      _mm512_store_pd( m._r[2].a, r.z1 );
+      _mm512_storeu_pd( helpers::assume_aligned<64>( m._r[0].a ), r.z0 );
+      _mm512_storeu_pd( helpers::assume_aligned<64>( m._r[2].a ), r.z1 );
 #else
       m._r[0].s = r.r0;
       m._r[1].s = r.r1;
@@ -10002,8 +10002,8 @@ namespace styx {
     inline mat4_regs m4_product( const mat4 &a, const mat4 &b ) {
       mat4_regs r;
       VECMATH_CHECK_ALIGN_OF( &a, mat4 );
-      __m512d a01 = _mm512_load_pd( a._r[0].a ); // [ a0 | a1 ]
-      __m512d a23 = _mm512_load_pd( a._r[2].a ); // [ a2 | a3 ]
+      __m512d a01 = _mm512_loadu_pd( helpers::assume_aligned<64>( a._r[0].a ) ); // [ a0 | a1 ]
+      __m512d a23 = _mm512_loadu_pd( helpers::assume_aligned<64>( a._r[2].a ) ); // [ a2 | a3 ]
       __m512d b0  = _mm512_broadcast_f64x4( b._r[0].s );
       __m512d b1  = _mm512_broadcast_f64x4( b._r[1].s );
       __m512d b2  = _mm512_broadcast_f64x4( b._r[2].s );
