@@ -492,6 +492,12 @@
       "description": "an arena string builder and string slices against std::string and std::string_view, timed in explorations/arena_string",
       "source": "explorations/arena_string/speed.cpp",
       "kit": { "size": "medium", "seconds": 4 }
+    },
+    {
+      "step": "collision-bench",
+      "description": "GJK and EPA against MPR on the thesis's five shapes over a sweep of the share of intersecting pairs, timed in explorations/collision",
+      "source": "explorations/collision/bench.cpp",
+      "kit": { "size": "medium", "seconds": 2 }
     }
   ]
 }

@@ -38,7 +38,7 @@ All types live in namespace `styx`.
   `sincos_res32` with `.sin` and `.cos`; see [Fast trigonometry](#fast-trigonometry).
 - **Geometry** (`styx::geometric`): convex shapes placed in the world, their support
   functions, convex hulls of point sets, debug meshes for drawing them, and the distance,
-  intersection and contact (depth, normal, points) of any two by GJK and EPA, see
+  intersection and contact (depth, normal, points) of any two by GJK, EPA or MPR, see
   [Shapes](#shapes); `barycentric`, `line_triangle_test`,
   `maxsupport`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
@@ -704,6 +704,35 @@ segments, discs in one plane, spheres with one centre) need no move at all, so t
 radii, along the direction given or a chosen one. Every level of one FMA family gives the same
 bits.
 
+### MPR
+
+Minkowski portal refinement (Snethen's XenoCollide) is the other way to the same questions: it
+casts a ray in A - B from the difference of the shapes' positions towards the origin and refines a
+triangle of support points the ray crosses. It needs no memory and works on the whole shapes,
+radii included.
+
+```cpp
+struct penetration_res {
+  bool   intersect;
+  bool   converged;
+  uint32 iterations;
+  fp64   distance;   // minus the depth along the normal; 0 when apart
+  vec3   point_a;    // where the ray meets the boundary, on each shape
+  vec3   point_b;
+  vec3   normal;     // from B towards A
+};
+
+bool            mpr_intersect( const shape &a, const shape &b );
+penetration_res mpr_penetration( const shape &a, const shape &b );
+```
+
+`mpr_intersect` gives the same answers as `intersect` and is 1.2 to 2.6 times faster on the
+thesis's benchmark shapes (`explorations/collision`). `mpr_penetration` costs 5 to 20 times less
+than `contact` with EPA, but its depth is measured along the portal the ray meets, not the least
+one: 1 to 24% deeper on that benchmark, worst when the centres coincide. The points are on their
+shapes and agree with the normal and distance along the normal only. When A - B has no volume
+(flat cores without radius), MPR can't cast its ray and GJK answers instead.
+
 ## Building
 
 Two builds with the same steps and options: `zig build` compiles with clang (zig's own), and
@@ -1034,7 +1063,7 @@ src/
   geometric/          geometric functions and shapes, namespace styx::geometric (geometric.h;
                       shape.h the shapes and their support functions; hull.h convex hulls;
                       debug_mesh.h meshes for drawing them; gjk.h distance and intersection;
-                      contact.h contact with EPA)
+                      contact.h contact with EPA; mpr.h MPR)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;

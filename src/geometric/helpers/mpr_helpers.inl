@@ -1,0 +1,299 @@
+#pragma once
+#include <cfloat>
+
+#include "gjk_helpers.inl"
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // MPR stops refining when the support point in the portal's normal is within this of the
+      // portal, relative to the size of A - B there.
+      constexpr fp64   mpr_relative_tolerance = 1e-9;
+      constexpr uint32 mpr_max_iterations     = 128;
+
+      // The prepared shape with its radius: MPR works on the whole shape, not the core.
+      inline gjk_shape mpr_prepare( const shape &s ) {
+        gjk_shape p   = gjk_prepare( s );
+        p.core.radius = s.core.radius;
+        return p;
+      }
+
+      inline gjk_vertex mpr_support( const gjk_shape &a, const gjk_shape &b, const vec3 &d ) {
+        gjk_vertex v;
+        v.a = gjk_support( a, d );
+        v.b = gjk_support( b, -d );
+        v.w = v.a - v.b;
+        return v;
+      }
+
+      inline vec3 mpr_unit( const vec3 &v ) { return v / len( v ); }
+
+      // What portal discovery found.
+      enum mpr_found : uint32 {
+        mpr_apart  = 0, // the origin is outside A - B
+        mpr_portal = 1, // v[1], v[2], v[3] form a portal the ray from v[0] to the origin crosses
+        mpr_on_ray = 2, // the origin lies on the segment v[0] to v[1]
+        mpr_flat   = 3, // A - B has no extent across v[0], v[1]: MPR can't decide
+      };
+
+      // The state of one query: v[0] the interior point, v[1..3] the portal.
+      struct mpr_state {
+        gjk_vertex v[4];
+        fp64       eps; // rounding at the size of A - B
+        uint32     iterations;
+        vec3       flat_normal; // mpr_flat: a direction in which A - B has no extent
+      };
+
+      // The portal's normal, away from v[0] (not of length 1).
+      inline vec3 mpr_portal_normal( const mpr_state &s ) {
+        return cross( s.v[2].w - s.v[1].w, s.v[3].w - s.v[1].w );
+      }
+
+      // Replaces a portal vertex with v4 so that the ray from v[0] through the origin still
+      // crosses the portal.
+      inline void mpr_expand( mpr_state &s, const gjk_vertex &v4 ) {
+        const vec3 x = cross( v4.w, s.v[0].w );
+        if( dot( s.v[1].w, x ) > 0 ) {
+          if( dot( s.v[2].w, x ) > 0 ) {
+            s.v[1] = v4;
+          } else {
+            s.v[3] = v4;
+          }
+        } else {
+          if( dot( s.v[3].w, x ) > 0 ) {
+            s.v[2] = v4;
+          } else {
+            s.v[1] = v4;
+          }
+        }
+      }
+
+      // Whether v4 lies no further out along the unit normal n than the portal does (within the
+      // tolerance): then the portal is on the boundary of A - B.
+      inline bool mpr_reached( const mpr_state &s, const gjk_vertex &v4, const vec3 &n ) {
+        const fp64 d4  = dot( v4.w, n );
+        fp64       gap = d4 - dot( s.v[1].w, n );
+        const fp64 g2  = d4 - dot( s.v[2].w, n );
+        const fp64 g3  = d4 - dot( s.v[3].w, n );
+        gap            = g2 < gap ? g2 : gap;
+        gap            = g3 < gap ? g3 : gap;
+        const fp64 tol = mpr_relative_tolerance * ( d4 > 0 ? d4 : -d4 );
+        return gap <= ( tol > s.eps ? tol : s.eps );
+      }
+
+      // Finds a portal: three support points whose triangle the ray from the interior point v[0]
+      // towards the origin crosses (the first phase of MPR).
+      inline mpr_found mpr_discover( const gjk_shape &a, const gjk_shape &b, mpr_state &s ) {
+        s.iterations    = 0;
+        s.v[0].a        = a.position;
+        s.v[0].b        = b.position;
+        s.v[0].w        = a.position - b.position;
+        const fp64 size = len( a.position ) + len( b.position ) + 1; // the scale of the coordinates
+        s.eps           = 64 * DBL_EPSILON * size;
+        const bool centred = len( s.v[0].w ) <= s.eps;
+        if( centred ) {
+          // The centres coincide, so the origin is inside: a nearby point serves as the interior
+          // point, unless A - B has no extent towards it.
+          s.v[0].w = vec3( 16 * s.eps, 0, 0 );
+        }
+
+        vec3 n = -s.v[0].w;
+        s.v[1] = mpr_support( a, b, n );
+        if( dot( s.v[1].w, n ) <= 0 ) {
+          s.flat_normal = vec3( 1, 0, 0 );
+          return centred ? mpr_flat : mpr_apart;
+        }
+        n = cross( s.v[0].w, s.v[1].w );
+        if( len( n ) <= s.eps * len( s.v[1].w - s.v[0].w ) ) {
+          return mpr_on_ray; // v[0], the origin and v[1] are in line, v[1] beyond the origin
+        }
+        s.v[2] = mpr_support( a, b, n );
+        if( dot( s.v[2].w, n ) <= 0 ) {
+          // Nothing beyond the plane through v[0], v[1] and the origin: the origin is outside,
+          // unless A - B is flat in that plane.
+          const gjk_vertex o = mpr_support( a, b, -n );
+          s.flat_normal      = mpr_unit( n );
+          return dot( o.w, -n ) <= s.eps * len( n ) && dot( s.v[2].w, n ) >= -s.eps * len( n ) ?
+                   mpr_flat :
+                   mpr_apart;
+        }
+        n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
+        if( dot( n, s.v[0].w ) > 0 ) {
+          const gjk_vertex t = s.v[1];
+          s.v[1]             = s.v[2];
+          s.v[2]             = t;
+          n                  = -n;
+        }
+        for( ;; ) {
+          if( s.iterations == mpr_max_iterations ) {
+            s.flat_normal = mpr_unit( n );
+            return mpr_flat; // no portal found: rounding, let GJK decide
+          }
+          ++s.iterations;
+          s.v[3] = mpr_support( a, b, n );
+          if( dot( s.v[3].w, n ) <= 0 ) {
+            return mpr_apart;
+          }
+          if( dot( cross( s.v[1].w, s.v[3].w ), s.v[0].w ) < 0 ) {
+            s.v[2] = s.v[3]; // the origin is outside the face v0, v1, v3
+          } else if( dot( cross( s.v[3].w, s.v[2].w ), s.v[0].w ) < 0 ) {
+            s.v[1] = s.v[3]; // the origin is outside the face v0, v3, v2
+          } else {
+            return mpr_portal;
+          }
+          n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
+        }
+      }
+
+      // The answer when MPR can't decide (A - B without volume): GJK's.
+      inline bool mpr_fallback( const gjk_shape &a, const gjk_shape &b ) {
+        gjk_shape ca   = a;
+        gjk_shape cb   = b;
+        ca.core.radius = 0;
+        cb.core.radius = 0;
+        return gjk( ca, cb, vec3( 0, 0, 0 ), a.core.radius + b.core.radius ).intersect;
+      }
+
+      // Whether the shapes intersect: refines the portal until the origin is on its inner side
+      // (inside the tetrahedron with v[0]) or the support plane beyond it leaves the origin out.
+      inline bool mpr_intersect( const gjk_shape &a, const gjk_shape &b ) {
+        mpr_state       s;
+        const mpr_found f = mpr_discover( a, b, s );
+        if( f == mpr_apart ) {
+          return false;
+        }
+        if( f == mpr_on_ray ) {
+          return true;
+        }
+        if( f == mpr_flat ) {
+          return mpr_fallback( a, b );
+        }
+        for( ;; ) {
+          const vec3 n = mpr_portal_normal( s );
+          if( dot( s.v[1].w, n ) >= 0 ) {
+            return true; // the origin is inside the tetrahedron
+          }
+          if( s.iterations == mpr_max_iterations ) {
+            return mpr_fallback( a, b );
+          }
+          ++s.iterations;
+          const gjk_vertex v4 = mpr_support( a, b, n );
+          if( dot( v4.w, n ) < 0 ) {
+            return false; // the support plane leaves the origin outside
+          }
+          const fp64 l = len( n );
+          if( l == 0 || mpr_reached( s, v4, n / l ) ) {
+            return false; // the portal is on the boundary and the origin beyond it
+          }
+          mpr_expand( s, v4 );
+        }
+      }
+
+      // The depth estimate and its points.
+      struct mpr_run {
+        bool   intersect;
+        bool   converged;
+        uint32 iterations;
+        fp64   depth;   // along the normal, >= 0
+        vec3   normal;  // length 1, from B towards A
+        vec3   point_a; // A's and B's points: point_a - point_b == -normal * depth
+        vec3   point_b;
+      };
+
+      // The result at the portal, which lies on the boundary of A - B: its plane is a supporting
+      // plane there, so the depth is the origin's distance to it along its normal. The points
+      // come from the point of the portal closest to the origin's projection onto it, as weights
+      // of the corners, so they stay on their shapes; when the projection falls outside the
+      // portal, point_a - point_b differs from normal * distance sideways by that much.
+      inline mpr_run mpr_at_portal( const mpr_state &s, mpr_run r ) {
+        const vec3 n = mpr_unit( mpr_portal_normal( s ) );
+        r.depth      = dot( s.v[1].w, n );
+        r.depth      = r.depth > 0 ? r.depth : 0;
+        r.normal     = -n;
+        gjk_vertex t[3];
+        for( uint32 k = 0; k < 3; ++k ) {
+          t[k]   = s.v[k + 1];
+          t[k].w = s.v[k + 1].w - n * r.depth; // moved so that the projection is the origin
+        }
+        const gjk_sub w = gjk_triangle( t, 0, 1, 2 );
+        r.point_a       = t[w.index[0]].a * w.weight[0];
+        r.point_b       = t[w.index[0]].b * w.weight[0];
+        for( uint32 k = 1; k < w.count; ++k ) {
+          r.point_a += t[w.index[k]].a * w.weight[k];
+          r.point_b += t[w.index[k]].b * w.weight[k];
+        }
+        return r;
+      }
+
+      // Whether the shapes intersect and, if they do, a depth: the portal the ray from the
+      // interior point (the centres' difference) through the origin crosses is pushed out to the
+      // boundary of A - B, and the depth is along its normal. An estimate: the least depth may be
+      // along another direction.
+      inline mpr_run mpr_penetration( const gjk_shape &a, const gjk_shape &b ) {
+        mpr_run r;
+        r.intersect  = false;
+        r.converged  = true;
+        r.iterations = 0;
+        r.depth      = 0;
+        r.normal     = vec3( 0, 0, 0 );
+        r.point_a    = vec3( 0, 0, 0 );
+        r.point_b    = vec3( 0, 0, 0 );
+
+        mpr_state       s;
+        const mpr_found f = mpr_discover( a, b, s );
+        r.iterations      = s.iterations;
+        if( f == mpr_apart ) {
+          return r;
+        }
+        if( f == mpr_on_ray ) {
+          r.intersect = true;
+          r.depth     = len( s.v[1].w );
+          r.normal    = -s.v[1].w / r.depth;
+          r.point_a   = s.v[1].a;
+          r.point_b   = s.v[1].b;
+          return r;
+        }
+        if( f == mpr_flat ) {
+          r.intersect = mpr_fallback( a, b );
+          r.normal    = s.flat_normal; // no extent across it: no depth
+          r.point_a   = a.position;
+          r.point_b   = a.position;
+          return r;
+        }
+        bool inside = false;
+        for( ;; ) {
+          const vec3 n = mpr_portal_normal( s );
+          const fp64 l = len( n );
+          if( !inside && dot( s.v[1].w, n ) >= 0 ) {
+            inside = true; // from here on the portal only moves out to the boundary
+          }
+          if( s.iterations == mpr_max_iterations || l == 0 ) {
+            r.converged = false;
+            break;
+          }
+          ++s.iterations;
+          const gjk_vertex v4 = mpr_support( a, b, n );
+          if( !inside && dot( v4.w, n ) < 0 ) {
+            r.iterations = s.iterations;
+            return r; // apart
+          }
+          if( mpr_reached( s, v4, n / l ) ) {
+            if( !inside ) {
+              r.iterations = s.iterations;
+              return r; // the boundary, with the origin beyond it
+            }
+            break;
+          }
+          mpr_expand( s, v4 );
+        }
+        r.intersect  = inside;
+        r.iterations = s.iterations;
+        if( !inside ) {
+          r.intersect = mpr_fallback( a, b ); // undecided at the limit
+          return r;
+        }
+        return mpr_at_portal( s, r );
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx

@@ -15,6 +15,7 @@
 #include "debug_mesh.h"
 #include "gjk.h"
 #include "hull.h"
+#include "mpr.h"
 #include "shape.h"
 
 namespace styx {

@@ -20686,6 +20686,1855 @@ namespace styx {
 
 namespace styx {
   namespace geometric {
+    // Distance and intersection of two convex shapes with GJK (Gilbert, Johnson and Keerthi),
+    // using the signed-volume method of Montanari, Petrinic and Barbieri (2017) for the point of
+    // the simplex closest to the origin. GJK runs on the cores; the radii are added afterwards,
+    // which is exact (the shape is the core plus a sphere), so rounded shapes converge as fast as
+    // their cores and an overlap within the radii is still measured.
+    //
+    // Every query works on the shapes' support functions alone, so every shape kind pairs with
+    // every other. The results are bit-identical across the CPU levels of one FMA family.
+    //
+    // Accuracy: GJK stops when the distance is known within 1e-12 of itself. On curved shapes
+    // (ellipsoids, cylinders, discs, frustums, rounding doesn't count) the last support points
+    // cluster and rounding can end the progress before that; such a distance is still an upper
+    // bound, and was within 1e-8 of itself in the tests (mostly 1e-10). Polyhedra and capsules
+    // come out within a few ulps of the exact distance.
+
+    // How a distance query ended.
+    enum gjk_status : uint32 {
+      gjk_separated = 0, // the shapes are apart: distance > 0
+      gjk_shallow   = 1, // the cores are apart but the radii overlap: distance <= 0 is minus the
+                         // depth, and the points and normal hold as when separated
+      gjk_deep = 2,      // the cores touch or overlap: only the status is known (the depth needs
+                         // EPA); distance is 0 and the points and normal are 0
+    };
+
+    // The result of distance(). point_a - point_b == normal * distance, up to rounding.
+    struct distance_res {
+      gjk_status status;
+      bool       converged;  // false: stopped at the iteration limit; distance is an upper bound
+      uint32     iterations; // support calls on each shape
+      fp64       distance;   // between the shapes, radii included; minus the depth when shallow
+      vec3       point_a;    // the closest point on A's surface (radius included), world space
+      vec3       point_b;    // the closest point on B's surface
+      vec3       normal;     // length 1, from B towards A: moving A by -distance * normal along
+                             // it makes the shapes touch
+    };
+
+    // The distance between two shapes, their closest points and the normal. `direction` is a
+    // guess of the normal (last frame's, for example); 0 starts from the shapes' positions.
+    distance_res distance(
+      const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 )
+    );
+
+    // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
+    // direction is found, so it is cheaper than distance() for shapes that are apart.
+    bool intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // GJK stops when the distance's relative error is below this: |v|^2 - v.w <= it * |v|^2
+      // bounds the gap between |v| (an upper bound) and v.w / |v| (a lower bound).
+      constexpr fp64 gjk_relative_tolerance = 1e-12;
+      // The cores count as touching when |v| is below this times the largest simplex vertex,
+      // where rounding keeps |v| from reaching 0 (the square of 1e-12).
+      constexpr fp64   gjk_touch_tolerance = 1e-24;
+      constexpr uint32 gjk_max_iterations  = 128;
+
+      // A shape prepared for a query: its core without the radius, and its rotation as a matrix,
+      // made once (the support function turns the direction in and the point out).
+      struct gjk_shape {
+        mat3       rotation;
+        vec3       position;
+        shape_core core;
+        fp64       _pad[6]; // unused: makes the padding to mat3's 64-byte alignment explicit
+                            // (MSVC warns about implicit padding)
+      };
+
+      inline gjk_shape gjk_prepare( const shape &s ) {
+        gjk_shape g;
+        g.core        = s.core;
+        g.core.radius = 0;
+        g.rotation    = mat3( s.rotation );
+        g.position    = s.position;
+        return g;
+      }
+
+      // The core's furthest point in world direction d: d * rotation is the direction in the
+      // core's local space (the transpose turns it back).
+      inline vec3 gjk_support( const gjk_shape &s, const vec3 &d ) {
+        return s.position + s.rotation * support( s.core, d * s.rotation );
+      }
+
+      // A simplex vertex: the point of the Minkowski difference A - B and the points of A and
+      // B it came from, for the witness points.
+      struct gjk_vertex {
+        vec3 w, a, b;
+      };
+
+      // The signed-volume step's answer: which simplex vertices span the closest point and their
+      // barycentric weights, in the order given.
+      struct gjk_sub {
+        uint32 count;
+        uint32 index[4];
+        fp64   weight[4];
+      };
+
+      inline bool gjk_same_sign( fp64 a, fp64 b ) {
+        return ( a > 0 && b > 0 ) || ( a < 0 && b < 0 );
+      }
+
+      inline gjk_sub gjk_one( uint32 i ) {
+        gjk_sub r;
+        r.count     = 1;
+        r.index[0]  = i;
+        r.weight[0] = 1;
+        return r;
+      }
+
+      inline vec3 gjk_point( const gjk_vertex *s, const gjk_sub &r ) {
+        vec3 v = s[r.index[0]].w * r.weight[0];
+        for( uint32 k = 1; k < r.count; ++k ) {
+          v += s[r.index[k]].w * r.weight[k];
+        }
+        return v;
+      }
+
+      // The axis along which |a| is largest (the first, on a tie).
+      inline uint32 gjk_largest_axis( const vec3 &a ) {
+        const fp64 x = a.x < 0 ? -a.x : a.x;
+        const fp64 y = a.y < 0 ? -a.y : a.y;
+        const fp64 z = a.z < 0 ? -a.z : a.z;
+        if( x >= y && x >= z ) {
+          return 0;
+        }
+        return y >= z ? 1 : 2;
+      }
+
+      // The closest point to the origin on segment i, j. The origin is projected onto the
+      // line, and the weights come from the coordinate along which the segment is longest,
+      // which keeps them accurate (Montanari et al.'s S1D).
+      inline gjk_sub gjk_segment( const gjk_vertex *s, uint32 i, uint32 j ) {
+        const vec3 a  = s[i].w;
+        const vec3 b  = s[j].w;
+        const vec3 t  = b - a;
+        const fp64 tt = dot( t, t );
+        if( tt == 0 ) {
+          return gjk_one( i );
+        }
+        const vec3   p  = a - t * ( dot( a, t ) / tt );
+        const uint32 k  = gjk_largest_axis( t );
+        const fp64   mu = a( k ) - b( k );
+        const fp64   ca = p( k ) - b( k ); // a's weight times mu
+        const fp64   cb = a( k ) - p( k ); // b's weight times mu
+        if( gjk_same_sign( mu, ca ) && gjk_same_sign( mu, cb ) ) {
+          gjk_sub r;
+          r.count     = 2;
+          r.index[0]  = i;
+          r.index[1]  = j;
+          r.weight[0] = ca / mu;
+          r.weight[1] = cb / mu;
+          return r;
+        }
+        return gjk_one( gjk_same_sign( mu, ca ) ? i : j );
+      }
+
+      // Twice the signed area of p, q, r projected onto the plane of axes k and l.
+      inline fp64 gjk_area( const vec3 &p, const vec3 &q, const vec3 &r, uint32 k, uint32 l ) {
+        return ( q( k ) - p( k ) ) * ( r( l ) - p( l ) ) -
+               ( q( l ) - p( l ) ) * ( r( k ) - p( k ) );
+      }
+
+      // The best of the candidates so far: the one closest to the origin, the first on a tie.
+      struct gjk_best {
+        gjk_sub sub; // count 0 until a candidate came
+        fp64    dd;  // its squared distance
+      };
+
+      inline gjk_best gjk_none() {
+        gjk_best b;
+        b.sub.count = 0;
+        b.dd        = 0;
+        return b;
+      }
+
+      inline gjk_best gjk_closer( const gjk_vertex *s, const gjk_best &best, const gjk_sub &r ) {
+        const vec3 v = gjk_point( s, r );
+        const fp64 d = dot( v, v );
+        if( best.sub.count == 0 || d < best.dd ) {
+          gjk_best b;
+          b.sub = r;
+          b.dd  = d;
+          return b;
+        }
+        return best;
+      }
+
+      // The closest point to the origin on triangle i, j, k. The origin is projected onto the
+      // plane, and its weights come from signed areas in the coordinate plane where the
+      // triangle's projection is largest (S2D). When a weight isn't positive, the origin lies
+      // beyond the opposite edge, and the answer is on one of those edges.
+      inline gjk_sub gjk_triangle( const gjk_vertex *s, uint32 i, uint32 j, uint32 k ) {
+        const vec3 a  = s[i].w;
+        const vec3 b  = s[j].w;
+        const vec3 c  = s[k].w;
+        const vec3 n  = cross( b - a, c - a );
+        const fp64 nn = dot( n, n );
+        fp64       ca = 0, cb = 0, cc = 0, mu = 0;
+        if( nn > 0 ) {
+          const vec3   p = n * ( dot( a, n ) / nn );
+          const uint32 x = gjk_largest_axis( n );
+          const uint32 u = x == 2 ? 0 : x + 1;
+          const uint32 w = u == 2 ? 0 : u + 1;
+          mu             = gjk_area( a, b, c, u, w );
+          ca             = gjk_area( p, b, c, u, w );
+          cb             = gjk_area( a, p, c, u, w );
+          cc             = gjk_area( a, b, p, u, w );
+          if( gjk_same_sign( mu, ca ) && gjk_same_sign( mu, cb ) && gjk_same_sign( mu, cc ) ) {
+            gjk_sub r;
+            r.count     = 3;
+            r.index[0]  = i;
+            r.index[1]  = j;
+            r.index[2]  = k;
+            r.weight[0] = ca / mu;
+            r.weight[1] = cb / mu;
+            r.weight[2] = cc / mu;
+            return r;
+          }
+        }
+        gjk_best best = gjk_none();
+        if( !gjk_same_sign( mu, ca ) ) {
+          best = gjk_closer( s, best, gjk_segment( s, j, k ) );
+        }
+        if( !gjk_same_sign( mu, cb ) ) {
+          best = gjk_closer( s, best, gjk_segment( s, i, k ) );
+        }
+        if( !gjk_same_sign( mu, cc ) ) {
+          best = gjk_closer( s, best, gjk_segment( s, i, j ) );
+        }
+        return best.sub;
+      }
+
+      // The closest point to the origin in tetrahedron 0..3. The weights are the cofactors of
+      // the 4x4 system [w0 w1 w2 w3; 1 1 1 1] * weights = [0 0 0 1] (Cramer's rule, S3D). All of
+      // the determinant's sign: the origin is inside. Otherwise the faces whose opposite vertex
+      // has a weight of the other sign face the origin, and the answer is on one of them.
+      inline gjk_sub gjk_tetrahedron( const gjk_vertex *s ) {
+        const vec3 w0 = s[0].w, w1 = s[1].w, w2 = s[2].w, w3 = s[3].w;
+        const fp64 c0 = -dot( w1, cross( w2, w3 ) );
+        const fp64 c1 = dot( w0, cross( w2, w3 ) );
+        const fp64 c2 = -dot( w0, cross( w1, w3 ) );
+        const fp64 c3 = dot( w0, cross( w1, w2 ) );
+        const fp64 m  = c0 + c1 + c2 + c3;
+        if(
+          gjk_same_sign( m, c0 ) && gjk_same_sign( m, c1 ) && gjk_same_sign( m, c2 ) &&
+          gjk_same_sign( m, c3 )
+        ) {
+          gjk_sub r;
+          r.count = 4;
+          for( uint32 k = 0; k < 4; ++k ) {
+            r.index[k] = k;
+          }
+          r.weight[0] = c0 / m;
+          r.weight[1] = c1 / m;
+          r.weight[2] = c2 / m;
+          r.weight[3] = c3 / m;
+          return r;
+        }
+        gjk_best best = gjk_none();
+        if( !gjk_same_sign( m, c0 ) ) {
+          best = gjk_closer( s, best, gjk_triangle( s, 1, 2, 3 ) );
+        }
+        if( !gjk_same_sign( m, c1 ) ) {
+          best = gjk_closer( s, best, gjk_triangle( s, 0, 2, 3 ) );
+        }
+        if( !gjk_same_sign( m, c2 ) ) {
+          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 3 ) );
+        }
+        if( !gjk_same_sign( m, c3 ) ) {
+          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 2 ) );
+        }
+        return best.sub;
+      }
+
+      inline gjk_sub gjk_closest( const gjk_vertex *s, uint32 count ) {
+        switch( count ) {
+          case 1: {
+            return gjk_one( 0 );
+          } break;
+          case 2: {
+            return gjk_segment( s, 0, 1 );
+          } break;
+          case 3: {
+            return gjk_triangle( s, 0, 1, 2 );
+          } break;
+        }
+        return gjk_tetrahedron( s );
+      }
+
+      // What a GJK run found. v is the point of A - B closest to the origin (A's core point
+      // minus B's), point_a and point_b the cores' closest points.
+      struct gjk_run {
+        bool       deep;      // the cores touch or overlap
+        bool       intersect; // intersect mode: the shapes, radii included, touch or overlap
+        bool       converged;
+        uint32     iterations;
+        vec3       v;
+        vec3       point_a;
+        vec3       point_b;
+        gjk_vertex simplex[4]; // the final simplex, for EPA to start from
+        uint32     count;
+      };
+
+      // GJK on two prepared cores. radius < 0 runs to convergence for the distance; radius >= 0
+      // (the sum of the shapes' radii) answers only whether the shapes intersect and stops as
+      // soon as that is known.
+      inline gjk_run gjk(
+        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
+      ) {
+        gjk_run run;
+        run.deep       = false;
+        run.intersect  = false;
+        run.converged  = true;
+        run.iterations = 1;
+
+        vec3 d = direction;
+        if( d.x == 0 && d.y == 0 && d.z == 0 ) {
+          d = a.position - b.position;
+          if( d.x == 0 && d.y == 0 && d.z == 0 ) {
+            d = vec3( 1, 0, 0 );
+          }
+        }
+        gjk_vertex s[4];
+        uint32     count = 1;
+        s[0].a           = gjk_support( a, -d );
+        s[0].b           = gjk_support( b, d );
+        s[0].w           = s[0].a - s[0].b;
+        gjk_sub sub      = gjk_one( 0 );
+        vec3    v        = s[0].w;
+        fp64    vv       = dot( v, v );
+        fp64    largest  = vv; // the largest |w|^2 in the simplex
+
+        const fp64 rr = radius >= 0 ? radius * radius : 0;
+        for( ;; ) {
+          if( vv <= gjk_touch_tolerance * largest ) {
+            run.deep      = true;
+            run.intersect = true;
+            break;
+          }
+          if( radius >= 0 && vv <= rr ) {
+            run.intersect = true; // within the radii already
+            break;
+          }
+          if( run.iterations == gjk_max_iterations ) {
+            run.converged = false;
+            run.intersect = vv <= rr;
+            break;
+          }
+          gjk_vertex n;
+          n.a = gjk_support( a, -v );
+          n.b = gjk_support( b, v );
+          n.w = n.a - n.b;
+          ++run.iterations;
+          const fp64 vw = dot( v, n.w );
+          if( radius >= 0 && vw > 0 && vw * vw > rr * vv ) {
+            break; // v separates the cores by more than the radii
+          }
+          if( vv - vw <= gjk_relative_tolerance * vv ) {
+            run.intersect = vv <= rr;
+            break; // converged
+          }
+          bool known = false;
+          for( uint32 k = 0; k < count; ++k ) {
+            known = known || ( s[k].w == n.w );
+          }
+          if( known ) {
+            run.intersect = vv <= rr;
+            break; // no progress: v is as close as rounding allows
+          }
+
+          // The new simplex: the vertices the closest point needs, with the new one.
+          gjk_vertex t[4];
+          for( uint32 k = 0; k < count; ++k ) {
+            t[k] = s[k];
+          }
+          t[count]           = n;
+          const gjk_sub next = gjk_closest( t, count + 1 );
+          const vec3    nv   = gjk_point( t, next );
+          const fp64    nvv  = dot( nv, nv );
+          if( next.count == 4 ) {
+            for( uint32 k = 0; k < 4; ++k ) {
+              s[k] = t[k];
+            }
+            count         = 4;
+            sub           = next;
+            run.deep      = true;
+            run.intersect = true;
+            break;
+          }
+          if( nvv >= vv ) {
+            run.intersect = vv <= rr;
+            break; // rounding stopped the progress: keep the last simplex
+          }
+          for( uint32 k = 0; k < next.count; ++k ) {
+            s[k] = t[next.index[k]];
+          }
+          count   = next.count;
+          sub     = next;
+          v       = nv;
+          vv      = nvv;
+          largest = 0;
+          for( uint32 k = 0; k < count; ++k ) {
+            const fp64 ww = dot( s[k].w, s[k].w );
+            largest       = ww > largest ? ww : largest;
+          }
+          for( uint32 k = 0; k < count; ++k ) {
+            sub.index[k] = k;
+          }
+        }
+
+        run.v     = v;
+        run.count = count;
+        for( uint32 k = 0; k < count; ++k ) {
+          run.simplex[k] = s[k];
+        }
+        run.point_a = s[0].a * sub.weight[0];
+        run.point_b = s[0].b * sub.weight[0];
+        for( uint32 k = 1; k < count; ++k ) {
+          run.point_a += s[k].a * sub.weight[k];
+          run.point_b += s[k].b * sub.weight[k];
+        }
+        return run;
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+
+    inline distance_res distance( const shape &a, const shape &b, const vec3 &direction ) {
+      const helpers::gjk_shape sa  = helpers::gjk_prepare( a );
+      const helpers::gjk_shape sb  = helpers::gjk_prepare( b );
+      const helpers::gjk_run   run = helpers::gjk( sa, sb, direction, -1.0 );
+
+      distance_res res;
+      res.converged  = run.converged;
+      res.iterations = run.iterations;
+      res.distance   = 0;
+      res.point_a    = vec3( 0, 0, 0 );
+      res.point_b    = vec3( 0, 0, 0 );
+      res.normal     = vec3( 0, 0, 0 );
+      if( run.deep ) {
+        res.status = gjk_deep;
+        return res;
+      }
+      const fp64 d = len( run.v );
+      res.normal   = run.v / d;
+      res.point_a  = run.point_a - res.normal * a.core.radius;
+      res.point_b  = run.point_b + res.normal * b.core.radius;
+      res.distance = d - ( a.core.radius + b.core.radius );
+      res.status   = res.distance > 0 ? gjk_separated : gjk_shallow;
+      return res;
+    }
+
+    inline bool intersect( const shape &a, const shape &b, const vec3 &direction ) {
+      const helpers::gjk_shape sa = helpers::gjk_prepare( a );
+      const helpers::gjk_shape sb = helpers::gjk_prepare( b );
+      const fp64               r  = a.core.radius + b.core.radius;
+      return helpers::gjk( sa, sb, direction, r ).intersect;
+    }
+
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    // The contact between two shapes: how far apart they are or how deep they overlap, the
+    // normal and the points. GJK finds the distance between the cores; the radii are added
+    // exactly, so an overlap within the radii (shallow) comes from GJK alone. Only when the
+    // cores themselves overlap (deep) does EPA (the expanding polytope algorithm) find the
+    // depth, on a polytope it builds in the scratch arena and gives back before returning.
+    //
+    // The margin keeps most contacts out of EPA: a box, cylinder or frustum whose radius is below
+    // it is treated as its core moved in by the difference plus that much radius, so the query
+    // sees the shape with its edges and corners rounded by the margin, and the cores only overlap
+    // once the shapes are more than the margin deep. The stored shapes don't change. Shapes
+    // without volume can't move in, and ellipsoids and hulls are used as they are. 0 turns it
+    // off, and then the results are those of the exact shapes.
+
+    enum contact_status : uint32 {
+      contact_separated = 0, // the shapes are apart: distance > 0
+      contact_shallow   = 1, // they overlap, the cores don't: distance <= 0 is minus the depth
+      contact_deep      = 2, // the cores overlap too; EPA found the depth
+    };
+
+    // point_a - point_b == normal * distance, up to rounding, in every status.
+    struct contact_res {
+      contact_status status;
+      bool           converged;     // false: GJK or EPA stopped before its tolerance
+      bool           chosen_normal; // deep with cores that have no volume between them (two
+                                    // segments crossing, discs in one plane, spheres with one
+                                    // centre): the normal is the one along which the cores
+                                    // need no move, picked with the direction given
+      uint32 gjk_iterations;
+      uint32 epa_iterations;
+      fp64   distance; // radii and margin included; minus the depth when they overlap
+      vec3   point_a;  // A's surface point: the closest, or the deepest inside B
+      vec3   point_b;  // B's surface point
+      vec3   normal;   // length 1, from B towards A: moving A by -distance * normal
+                       // makes the shapes touch
+    };
+
+    // `direction` is a guess of the normal (last frame's, for example); 0 starts from the shapes'
+    // positions. Memory: only a deep contact uses `scratch`, as measured 20 to 32 KB and at
+    // most about 60 KB (at EPA's 128-iteration limit), all given back before returning.
+    //
+    // Accuracy: on boxes and hulls EPA ends on a face of A - B and the depth is exact to rounding;
+    // on curved cores it converges slowly and stops within 1e-9 of the depth, relative, or at 128
+    // iterations with converged false (about 1 in 400 deep pairs of curved shapes in the tests).
+    contact_res contact(
+      const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
+      const vec3 &direction = vec3( 0, 0, 0 )
+    );
+  } // namespace geometric
+} // namespace styx
+
+#include <cfloat>
+
+namespace styx {
+  namespace geometric {
+
+    // The convex hull of `count` points, written to `out` (the work memory goes to `scratch`,
+    // which may be the same arena). Quickhull, with a tolerance that scales with the points'
+    // coordinates: points within it of the hull are left out, and neighbouring triangles in one
+    // plane are merged into one polygon face, so a box's corners give six square faces.
+    //
+    // Points that span no volume give a flat hull (a convex polygon), a segment or a point, as
+    // hull_data::dimension says. nullptr when count is 0. The vertices are moved onto the
+    // hull's centre of mass, hull_data::centroid in the input's space; place a shape of it with
+    // make_hull at that point to cover the input points.
+    //
+    // Memory, for n points: `out` gets at most 164 * n + 256 bytes, reached when every point
+    // ends up on the hull (fewer hull vertices, less). `scratch` has no bound as tight: it grows
+    // with the faces Quickhull keeps alive on the way, which depends on the points. As measured:
+    // about 25 KB at least (its lists grow in 1 and 4 KB blocks), then about 490 bytes per point
+    // when every point ends up on the hull, 430 for points on two rings and 50 when most points lie
+    // inside. A growing arena, or a fixed one with room to spare, is the safe choice; a fixed
+    // arena that runs out stops through STYX_MEM_FAIL.
+    const hull_data *make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch
+    );
+
+  } // namespace geometric
+} // namespace styx
+
+#include <cfloat>
+#include <utility>
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+
+      // No face, vertex or point: the end of a list, nothing found.
+      constexpr uint32 qh_none = 0xFFFFFFFFu;
+
+      // ---- The face mesh, shared by Quickhull and (later) EPA ----------------------------------
+
+      // A triangle of the mesh: its corners counter-clockwise seen from outside, the face across
+      // each edge (edge e runs from v[e] to v[( e + 1 ) % 3]), its plane, and the head of its
+      // list of points that lie above it.
+      struct fm_face {
+        vec3   normal; // outward, length 1 (0 for a degenerate triangle)
+        fp64   offset; // dot( normal, p ) == offset on the plane
+        uint32 v[3];
+        uint32 n[3];
+        uint32 conflict; // first point above the face (Quickhull), qh_none if none
+        uint32 mark;     // the search that last visited the face
+        uint32 born;     // the face's creation number: its slot is reused once it dies
+        bool   alive;
+      };
+
+      // A face slot and the creation number its face had: still that face while the numbers
+      // match.
+      struct fm_born {
+        uint32 face;
+        uint32 born;
+      };
+
+      // A horizon edge as add_cone needs it: its corners, the face beyond it and that face's edge.
+      struct fm_rim {
+        uint32 a;
+        uint32 b;
+        uint32 g;
+        uint32 ge;
+      };
+
+      // An edge of the horizon: edge e of a face that the eye sees, whose neighbour it doesn't.
+      struct fm_edge {
+        uint32 face;
+        uint32 e;
+      };
+
+      // A frame of the horizon search: a visible face and which of its edges are left.
+      struct fm_frame {
+        uint32 face;
+        uint32 first; // the first edge to look across
+        uint32 done;  // edges looked across so far
+        uint32 count; // edges to look across: 3 for the first face, 2 after (not the way in)
+      };
+
+      // The mesh's lists grow in 4 KB blocks: EPA's polytope is a few dozen faces, and a larger
+      // block would be mostly empty. Dead faces' slots are reused, so the faces take room for
+      // the most alive at once (2n - 4 for a hull of n points, and the cone being added), not
+      // for every face ever made.
+      constexpr std::size_t fm_block_bytes = 4096;
+      // The search's lists and the free slots hold a few dozen entries at a time.
+      constexpr std::size_t fm_small_block_bytes = 1024;
+
+      struct fm_mesh {
+        col::block_array<vec3, fm_block_bytes>          points;
+        col::block_array<fm_face, fm_block_bytes>       faces;
+        col::block_array<uint32, fm_small_block_bytes>  free;    // dead faces' slots, to reuse
+        col::block_array<uint32, fm_small_block_bytes>  visible; // the last search's visible faces
+        col::block_array<fm_edge, fm_small_block_bytes> horizon; // the last search's horizon, a
+                                                                 // loop
+        col::block_array<fm_frame, fm_small_block_bytes> stack;
+        col::block_array<fm_rim, fm_small_block_bytes>   rim; // add_cone's horizon, read up front
+        col::block_array<uint32, fm_small_block_bytes> cone;  // the last add_cone's faces, in order
+        uint32                                         search; // the current search's mark
+        uint32                                         born;   // faces made so far
+        fp64 eps; // a point further than this above a face sees it
+
+        explicit fm_mesh( mem::arena_ref a )
+        : points( a ), faces( a ), free( a ), visible( a ), horizon( a ), stack( a ), rim( a ),
+          cone( a ), search( 0 ), born( 0 ), eps( 0 ) {}
+
+        fp64 distance( uint32 f, const vec3 &p ) const {
+          return dot( faces[f].normal, p ) - faces[f].offset;
+        }
+
+        uint32 add_face( uint32 a, uint32 b, uint32 c ) {
+          fm_face f;
+          vec3    n = cross( points[b] - points[a], points[c] - points[a] );
+          fp64    l = len( n );
+          f.normal  = l > 0 ? n / l : vec3( 0, 0, 0 );
+          f.offset  = dot( f.normal, points[a] );
+          f.v[0]    = a;
+          f.v[1]    = b;
+          f.v[2]    = c;
+          f.n[0] = f.n[1] = f.n[2] = qh_none;
+          f.conflict               = qh_none;
+          f.mark                   = 0;
+          f.born                   = born++;
+          f.alive                  = true;
+          if( free.count > 0 ) {
+            const uint32 slot = *free.last();
+            free.pop();
+            faces[slot] = f;
+            return slot;
+          }
+          faces.push( f );
+          return uint32( faces.count - 1 );
+        }
+
+        // Which edge of face f borders face g.
+        uint32 edge_to( uint32 f, uint32 g ) const {
+          const fm_face &x = faces[f];
+          return x.n[0] == g ? 0 : ( x.n[1] == g ? 1 : 2 );
+        }
+
+        // Finds the faces that the point `eye` sees, starting from `start` (which must see it),
+        // and the horizon around them: the edges between a face it sees and one it doesn't, as a
+        // closed loop, each edge's end the next one's start. A depth-first search over the
+        // faces, crossing each edge the way the faces are wound.
+        void find_horizon( uint32 start, const vec3 &eye ) {
+          ++search;
+          visible.clear();
+          horizon.clear();
+          stack.clear();
+          faces[start].mark = search;
+          visible.push( start );
+          stack.push( fm_frame{ start, 0, 0, 3 } );
+          while( stack.count > 0 ) {
+            fm_frame &top = *stack.last();
+            if( top.done == top.count ) {
+              stack.pop();
+              continue;
+            }
+            uint32 f = top.face;
+            uint32 e = ( top.first + top.done ) % 3;
+            top.done += 1;
+            uint32 g = faces[f].n[e];
+            if( faces[g].mark == search ) {
+              continue;
+            }
+            if( distance( g, eye ) > eps ) {
+              faces[g].mark = search;
+              visible.push( g );
+              stack.push( fm_frame{ g, ( edge_to( g, f ) + 1 ) % 3, 0, 2 } );
+            } else {
+              horizon.push( fm_edge{ f, e } );
+            }
+          }
+        }
+
+        // Replaces the visible faces with a fan of new faces from the horizon to vertex `eye`, in
+        // horizon order, listed in `cone`. The visible faces die first and their slots are
+        // reused, so everything the fan needs from them is read before.
+        void add_cone( uint32 eye ) {
+          rim.clear();
+          for( std::size_t i = 0; i < horizon.count; ++i ) {
+            const fm_edge &he = horizon[i];
+            const fm_face &f  = faces[he.face];
+            const uint32   g  = f.n[he.e];
+            rim.push( fm_rim{ f.v[he.e], f.v[( he.e + 1 ) % 3], g, edge_to( g, he.face ) } );
+          }
+          for( std::size_t i = 0; i < visible.count; ++i ) {
+            faces[visible[i]].alive = false;
+            free.push( visible[i] );
+          }
+          cone.clear();
+          const std::size_t h = rim.count;
+          for( std::size_t i = 0; i < h; ++i ) {
+            const fm_rim &r    = rim[i];
+            const uint32  nf   = add_face( r.a, r.b, eye );
+            faces[nf].n[0]     = r.g;
+            faces[r.g].n[r.ge] = nf;
+            cone.push( nf );
+          }
+          for( std::size_t i = 0; i < h; ++i ) {
+            const uint32 nf = cone[i];
+            faces[nf].n[1]  = cone[( i + 1 ) % h];
+            faces[nf].n[2]  = cone[( i + h - 1 ) % h];
+          }
+        }
+      };
+
+      // ---- Small helpers ----------------------------------------------------------------------
+
+      // Distance from p to the line through a with direction u (length 1).
+      inline fp64 qh_line_distance( const vec3 &p, const vec3 &a, const vec3 &u ) {
+        vec3 d = p - a;
+        return len( d - u * dot( d, u ) );
+      }
+
+      inline fp64 qh_segment_distance( const vec3 &p, const vec3 &a, const vec3 &b ) {
+        vec3 ab = b - a;
+        fp64 l2 = len_sqr( ab );
+        fp64 t  = 0;
+        if( l2 > 0 ) {
+          t = dot( p - a, ab ) / l2;
+          t = t < 0 ? 0 : ( t > 1 ? 1 : t );
+        }
+        return len( p - ( a + ab * t ) );
+      }
+
+      // Sorts idx[0..n) by ( u[i], v[i] ) ascending, then index (heapsort: no recursion, no extra
+      // memory, the same order every time).
+      inline bool qh_less( const fp64 *u, const fp64 *v, uint32 a, uint32 b ) {
+        if( u[a] != u[b] ) {
+          return u[a] < u[b];
+        }
+        if( v[a] != v[b] ) {
+          return v[a] < v[b];
+        }
+        return a < b;
+      }
+
+      inline void qh_sift(
+        uint32 *idx, std::size_t root, std::size_t end, const fp64 *u, const fp64 *v
+      ) {
+        for( ;; ) {
+          std::size_t child = 2 * root + 1;
+          if( child >= end ) {
+            return;
+          }
+          if( child + 1 < end && qh_less( u, v, idx[child], idx[child + 1] ) ) {
+            ++child;
+          }
+          if( !qh_less( u, v, idx[root], idx[child] ) ) {
+            return;
+          }
+          std::swap( idx[root], idx[child] );
+          root = child;
+        }
+      }
+
+      inline void qh_sort( uint32 *idx, std::size_t n, const fp64 *u, const fp64 *v ) {
+        if( n < 2 ) {
+          return;
+        }
+        for( std::size_t start = n / 2; start-- > 0; ) {
+          qh_sift( idx, start, n, u, v );
+        }
+        for( std::size_t end = n - 1; end > 0; --end ) {
+          std::swap( idx[0], idx[end] );
+          qh_sift( idx, 0, end, u, v );
+        }
+      }
+
+      // ---- The result, before it is written out -----------------------------------------------
+
+      // Polygons over input point indices, in scratch memory.
+      struct qh_polys {
+        col::block_array<uint32, fm_block_bytes> first; // polygon k: verts[first[k] .. first[k +
+                                                        // 1])
+        col::block_array<uint32, fm_block_bytes> verts;
+        col::block_array<vec3, fm_block_bytes>   normals;
+
+        explicit qh_polys( mem::arena_ref a ) : first( a ), verts( a ), normals( a ) {
+          first.push( 0 );
+        }
+
+        void close( const vec3 &normal ) {
+          first.push( uint32( verts.count ) );
+          normals.push( normal );
+        }
+
+        std::size_t count() const { return normals.count; }
+      };
+
+      // Writes the hull: the vertices the polygons use (in input order, moved onto the centroid),
+      // the faces with their planes, and each vertex's neighbours along the edges.
+      inline const hull_data *qh_write(
+        const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
+        std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
+        mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        // The vertices: those the faces use, or `extra` when there are no faces.
+        uint32 *remap = scratch.push_array<uint32>( n );
+        for( std::size_t i = 0; i < n; ++i ) {
+          remap[i] = qh_none;
+        }
+        for( std::size_t i = 0; i < polys.verts.count; ++i ) {
+          remap[polys.verts[i]] = 0;
+        }
+        for( std::size_t i = 0; i < extra_count; ++i ) {
+          remap[extra[i]] = 0;
+        }
+        uint32 nv = 0;
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( remap[i] != qh_none ) {
+            remap[i] = nv++;
+          }
+        }
+        uint32 padded = ( nv + 3 ) & ~uint32( 3 );
+        fp64  *x      = out.push_array<fp64>( padded );
+        fp64  *y      = out.push_array<fp64>( padded );
+        fp64  *z      = out.push_array<fp64>( padded );
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( remap[i] != qh_none ) {
+            vec3 p      = points[i] - centroid;
+            x[remap[i]] = p.x;
+            y[remap[i]] = p.y;
+            z[remap[i]] = p.z;
+          }
+        }
+        for( uint32 i = nv; i < padded; ++i ) {
+          x[i] = x[0];
+          y[i] = y[0];
+          z[i] = z[0];
+        }
+
+        // The faces, their planes through the moved vertices.
+        uint32  nf      = uint32( polys.count() );
+        vec3   *normals = out.push_array<vec3>( nf );
+        fp64   *offsets = out.push_array<fp64>( nf );
+        uint32 *ffirst  = out.push_array<uint32>( nf + 1 );
+        uint32 *fverts  = out.push_array<uint32>( polys.verts.count );
+        for( std::size_t i = 0; i < polys.verts.count; ++i ) {
+          fverts[i] = remap[polys.verts[i]];
+        }
+        for( uint32 f = 0; f <= nf; ++f ) {
+          ffirst[f] = polys.first[f];
+        }
+        for( uint32 f = 0; f < nf; ++f ) {
+          normals[f] = polys.normals[f];
+          fp64 o     = -DBL_MAX;
+          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
+            uint32 v = fverts[k];
+            fp64   d = dot( normals[f], vec3( x[v], y[v], z[v] ) );
+            o        = d > o ? d : o;
+          }
+          offsets[f] = o;
+        }
+
+        // Neighbours: each directed edge a -> b of a face gives a its neighbour b. A closed hull
+        // has every edge in two faces, once each way, so each neighbour comes once. A flat
+        // hull's two faces give each edge both ways in each; the first face alone is enough.
+        // A segment's two ends are each other's neighbours.
+        uint32 *vfirst = out.push_array_zeroed<uint32>( nv + 1 );
+        uint32  scan   = dimension == 2 ? 1 : nf;
+        for( uint32 f = 0; f < scan; ++f ) {
+          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
+            vfirst[fverts[k] + 1] += dimension == 2 ? 2 : 1;
+          }
+        }
+        if( dimension == 1 ) {
+          vfirst[1] = 1;
+          vfirst[2] = 1;
+        }
+        for( uint32 v = 0; v < nv; ++v ) {
+          vfirst[v + 1] += vfirst[v];
+        }
+        uint32 *vn   = out.push_array<uint32>( vfirst[nv] );
+        uint32 *fill = scratch.push_array<uint32>( nv + 1 );
+        for( uint32 v = 0; v <= nv; ++v ) {
+          fill[v] = vfirst[v];
+        }
+        for( uint32 f = 0; f < scan; ++f ) {
+          uint32 b = ffirst[f], e = ffirst[f + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            uint32 a      = fverts[k];
+            uint32 c      = fverts[k + 1 < e ? k + 1 : b];
+            vn[fill[a]++] = c;
+            if( dimension == 2 ) {
+              vn[fill[c]++] = a;
+            }
+          }
+        }
+        if( dimension == 1 ) {
+          vn[0] = 1;
+          vn[1] = 0;
+        }
+
+        hull_data *h         = out.push<hull_data>();
+        h->x                 = x;
+        h->y                 = y;
+        h->z                 = z;
+        h->normals           = normals;
+        h->offsets           = offsets;
+        h->face_first        = ffirst;
+        h->face_vertices     = fverts;
+        h->vertex_first      = vfirst;
+        h->vertex_neighbours = vn;
+        h->vertex_count      = nv;
+        h->padded_count      = padded;
+        h->face_count        = nf;
+        h->dimension         = dimension;
+        h->volume            = volume;
+        h->centroid          = centroid;
+        return h;
+      }
+
+      // ---- Flat input -------------------------------------------------------------------------
+
+      // The convex polygon of points that lie in one plane (normal nrm, through points[a]): a
+      // monotone chain in the plane's coordinates, dropping points on an edge.
+      inline const hull_data *qh_flat(
+        const vec3 *points, std::size_t n, uint32 a, uint32 b, const vec3 &nrm, fp64 eps,
+        mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        vec3    u   = norm( points[b] - points[a] );
+        vec3    w   = cross( nrm, u );
+        fp64   *pu  = scratch.push_array<fp64>( n );
+        fp64   *pw  = scratch.push_array<fp64>( n );
+        uint32 *idx = scratch.push_array<uint32>( n );
+        for( std::size_t i = 0; i < n; ++i ) {
+          vec3 d = points[i] - points[a];
+          pu[i]  = dot( d, u );
+          pw[i]  = dot( d, w );
+          idx[i] = uint32( i );
+        }
+        qh_sort( idx, n, pu, pw );
+
+        // Lower then upper chain, counter-clockwise seen from +nrm. A point that doesn't turn
+        // left by more than eps (from the line through the last two) is dropped.
+        uint32     *chain = scratch.push_array<uint32>( 2 * n + 1 );
+        std::size_t k     = 0;
+        for( int pass = 0; pass < 2; ++pass ) {
+          std::size_t base = k;
+          for( std::size_t j = 0; j < n; ++j ) {
+            uint32 i = pass == 0 ? idx[j] : idx[n - 1 - j];
+            while( k >= base + 2 ) {
+              uint32 p = chain[k - 2], q = chain[k - 1];
+              fp64   ex = pu[q] - pu[p], ey = pw[q] - pw[p];
+              fp64   fx = pu[i] - pu[p], fy = pw[i] - pw[p];
+              fp64   l = sqrt( ex * ex + ey * ey );
+              if( l > 0 && ( ex * fy - ey * fx ) / l > eps ) {
+                break;
+              }
+              --k;
+            }
+            chain[k++] = i;
+          }
+          --k; // the last point starts the other chain
+        }
+
+        qh_polys polys( scratch );
+        for( std::size_t i = 0; i < k; ++i ) {
+          polys.verts.push( chain[i] );
+        }
+        polys.close( nrm );
+        for( std::size_t i = k; i-- > 0; ) {
+          polys.verts.push( chain[i] );
+        }
+        polys.close( -nrm );
+
+        // The area centroid: a fan of triangles from the first vertex.
+        vec3 c( 0, 0, 0 );
+        fp64 area = 0;
+        for( std::size_t i = 1; i + 1 < k; ++i ) {
+          vec3 p0 = points[chain[0]], p1 = points[chain[i]], p2 = points[chain[i + 1]];
+          fp64 t = dot( cross( p1 - p0, p2 - p0 ), nrm ) / 2;
+          c += ( p0 + p1 + p2 ) * ( t / 3 );
+          area += t;
+        }
+        c = area > 0 ? c / area : points[chain[0]];
+        return qh_write( points, n, polys, nullptr, 0, 2, 0, c, out, scratch );
+      }
+
+      // ---- Quickhull --------------------------------------------------------------------------
+
+      inline const hull_data *quickhull(
+        const vec3 *points, std::size_t n, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        // The tolerance scales with the coordinates' size (Gregorius, "Implementing Quickhull").
+        fp64 mx = 0, my = 0, mz = 0;
+        for( std::size_t i = 0; i < n; ++i ) {
+          mx = fabs( points[i].x ) > mx ? fabs( points[i].x ) : mx;
+          my = fabs( points[i].y ) > my ? fabs( points[i].y ) : my;
+          mz = fabs( points[i].z ) > mz ? fabs( points[i].z ) : mz;
+        }
+        fp64 eps = 3 * ( mx + my + mz ) * DBL_EPSILON;
+
+        // The first simplex: the two furthest apart of the six axis extremes, the point furthest
+        // from their line, the point furthest from their plane. Each smaller than eps means the
+        // points are a point, a segment or flat.
+        uint32 ext[6] = { 0, 0, 0, 0, 0, 0 };
+        for( std::size_t i = 1; i < n; ++i ) {
+          const vec3 &p = points[i];
+          ext[0]        = p.x < points[ext[0]].x ? uint32( i ) : ext[0];
+          ext[1]        = p.x > points[ext[1]].x ? uint32( i ) : ext[1];
+          ext[2]        = p.y < points[ext[2]].y ? uint32( i ) : ext[2];
+          ext[3]        = p.y > points[ext[3]].y ? uint32( i ) : ext[3];
+          ext[4]        = p.z < points[ext[4]].z ? uint32( i ) : ext[4];
+          ext[5]        = p.z > points[ext[5]].z ? uint32( i ) : ext[5];
+        }
+        uint32 i0 = ext[0], i1 = ext[1];
+        fp64   best = -1;
+        for( int a = 0; a < 6; ++a ) {
+          for( int b = a + 1; b < 6; ++b ) {
+            fp64 d = len( points[ext[b]] - points[ext[a]] );
+            if( d > best ) {
+              best = d;
+              i0   = ext[a];
+              i1   = ext[b];
+            }
+          }
+        }
+        if( best <= eps ) {
+          uint32 one = 0;
+          return qh_write( points, n, qh_polys( scratch ), &one, 1, 0, 0, points[0], out, scratch );
+        }
+        vec3   u  = norm( points[i1] - points[i0] );
+        uint32 i2 = i0;
+        best      = -1;
+        for( std::size_t i = 0; i < n; ++i ) {
+          fp64 d = qh_line_distance( points[i], points[i0], u );
+          if( d > best ) {
+            best = d;
+            i2   = uint32( i );
+          }
+        }
+        if( best <= eps ) {
+          // A segment: its ends are the extremes along the line.
+          uint32 lo = i0, hi = i0;
+          for( std::size_t i = 0; i < n; ++i ) {
+            fp64 t = dot( points[i] - points[i0], u );
+            lo     = t < dot( points[lo] - points[i0], u ) ? uint32( i ) : lo;
+            hi     = t > dot( points[hi] - points[i0], u ) ? uint32( i ) : hi;
+          }
+          uint32 ends[2] = { lo, hi };
+          vec3   mid     = ( points[lo] + points[hi] ) * 0.5;
+          return qh_write( points, n, qh_polys( scratch ), ends, 2, 1, 0, mid, out, scratch );
+        }
+        vec3   nrm = norm( cross( points[i1] - points[i0], points[i2] - points[i0] ) );
+        uint32 i3  = i0;
+        best       = -1;
+        for( std::size_t i = 0; i < n; ++i ) {
+          fp64 d = fabs( dot( points[i] - points[i0], nrm ) );
+          if( d > best ) {
+            best = d;
+            i3   = uint32( i );
+          }
+        }
+        if( best <= eps ) {
+          return qh_flat( points, n, i0, i1, nrm, eps, out, scratch );
+        }
+
+        // The tetrahedron, wound so that each face looks away from the fourth corner.
+        fm_mesh m( scratch );
+        m.eps = eps;
+        for( std::size_t i = 0; i < n; ++i ) {
+          m.points.push( points[i] );
+        }
+        if( dot( points[i3] - points[i0], nrm ) > 0 ) {
+          std::swap( i1, i2 );
+        }
+        uint32 f0 = m.add_face( i0, i1, i2 );
+        uint32 f1 = m.add_face( i0, i3, i1 );
+        uint32 f2 = m.add_face( i1, i3, i2 );
+        uint32 f3 = m.add_face( i2, i3, i0 );
+        // Each face's edge e borders the face that shares its two corners.
+        uint32 tet[4] = { f0, f1, f2, f3 };
+        // Every face in creation order; an entry whose slot was reused is stale.
+        col::block_array<fm_born, fm_block_bytes> order( scratch );
+        for( int a = 0; a < 4; ++a ) {
+          order.push( fm_born{ tet[a], m.faces[tet[a]].born } );
+        }
+        for( int a = 0; a < 4; ++a ) {
+          for( int e = 0; e < 3; ++e ) {
+            uint32 p = m.faces[tet[a]].v[e], q = m.faces[tet[a]].v[( e + 1 ) % 3];
+            for( int b = 0; b < 4; ++b ) {
+              for( int k = 0; k < 3 && b != a; ++k ) {
+                if( m.faces[tet[b]].v[k] == q && m.faces[tet[b]].v[( k + 1 ) % 3] == p ) {
+                  m.faces[tet[a]].n[e] = tet[b];
+                }
+              }
+            }
+          }
+        }
+
+        // Each point goes on the list of the face it lies furthest above, if any.
+        uint32 *next = scratch.push_array<uint32>( n );
+        for( std::size_t i = 0; i < n; ++i ) {
+          next[i] = qh_none;
+          if( i == i0 || i == i1 || i == i2 || i == i3 ) {
+            continue;
+          }
+          uint32 face = qh_none;
+          fp64   d    = eps;
+          for( int a = 0; a < 4; ++a ) {
+            fp64 x = m.distance( tet[a], points[i] );
+            if( x > d ) {
+              d    = x;
+              face = tet[a];
+            }
+          }
+          if( face != qh_none ) {
+            next[i]                = m.faces[face].conflict;
+            m.faces[face].conflict = uint32( i );
+          }
+        }
+
+        // Faces in creation order: a face's points only ever move to newer faces, so one pass
+        // over the growing list finishes the hull.
+        for( std::size_t k = 0; k < order.count; ++k ) {
+          const fm_born  fb = order[k];
+          const fm_face &ff = m.faces[fb.face];
+          if( ff.born != fb.born || !ff.alive || ff.conflict == qh_none ) {
+            continue;
+          }
+          const uint32 f   = fb.face;
+          uint32       eye = qh_none;
+          fp64         d   = -1;
+          for( uint32 p = m.faces[f].conflict; p != qh_none; p = next[p] ) {
+            fp64 x = m.distance( f, points[p] );
+            if( x > d ) {
+              d   = x;
+              eye = p;
+            }
+          }
+          m.find_horizon( f, points[eye] );
+
+          // The visible faces' points, apart from the eye, need new faces.
+          uint32 orphans = qh_none;
+          for( std::size_t v = 0; v < m.visible.count; ++v ) {
+            fm_face &vf = m.faces[m.visible[v]];
+            for( uint32 p = vf.conflict; p != qh_none; ) {
+              uint32 nx = next[p];
+              if( p != eye ) {
+                next[p] = orphans;
+                orphans = p;
+              }
+              p = nx;
+            }
+            vf.conflict = qh_none;
+          }
+
+          m.add_cone( eye );
+          for( std::size_t c = 0; c < m.cone.count; ++c ) {
+            order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
+          }
+          for( uint32 p = orphans; p != qh_none; ) {
+            uint32 nx   = next[p];
+            uint32 face = qh_none;
+            fp64   most = eps;
+            for( std::size_t c = 0; c < m.cone.count; ++c ) {
+              const uint32 g = m.cone[c];
+              fp64         x = m.distance( g, points[p] );
+              if( x > most ) {
+                most = x;
+                face = g;
+              }
+            }
+            if( face != qh_none ) {
+              next[p]                = m.faces[face].conflict;
+              m.faces[face].conflict = p;
+            }
+            p = nx;
+          }
+        }
+
+        // The live faces in creation order, numbered from 0 (`live` maps a number to its slot,
+        // `number` a slot to its number).
+        uint32     *live   = scratch.push_array<uint32>( m.faces.count );
+        uint32     *number = scratch.push_array<uint32>( m.faces.count );
+        std::size_t nf     = 0;
+        for( std::size_t k = 0; k < order.count; ++k ) {
+          const fm_born fb = order[k];
+          if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
+            number[fb.face] = uint32( nf );
+            live[nf++]      = fb.face;
+          }
+        }
+
+        // Merge neighbouring triangles that lie in one plane: across an edge where neither
+        // triangle's far corner is more than eps below the other's plane. Union-find, each group
+        // named by its oldest face.
+        uint32 *group = scratch.push_array<uint32>( nf );
+        for( std::size_t f = 0; f < nf; ++f ) {
+          group[f] = uint32( f );
+        }
+        for( uint32 f = 0; f < nf; ++f ) {
+          const uint32 sf = live[f];
+          for( uint32 e = 0; e < 3; ++e ) {
+            const uint32 sg = m.faces[sf].n[e];
+            const uint32 g  = number[sg];
+            if( g < f ) {
+              continue;
+            }
+            uint32 ge    = m.edge_to( sg, sf );
+            uint32 far_g = m.faces[sg].v[( ge + 2 ) % 3];
+            uint32 far_f = m.faces[sf].v[( e + 2 ) % 3];
+            if( m.distance( sf, points[far_g] ) > -eps && m.distance( sg, points[far_f] ) > -eps ) {
+              uint32 a = f, b = g;
+              while( group[a] != a ) {
+                a = group[a];
+              }
+              while( group[b] != b ) {
+                b = group[b];
+              }
+              if( a < b ) {
+                group[b] = a;
+              } else {
+                group[a] = b;
+              }
+            }
+          }
+        }
+        for( std::size_t f = 0; f < nf; ++f ) {
+          uint32 r = uint32( f );
+          while( group[r] != r ) {
+            r = group[r];
+          }
+          group[f] = r;
+        }
+
+        // Each group's polygon: its boundary edges, chained end to start, from the first one
+        // found; collinear corners dropped. The normal sums the triangles' area vectors. From a
+        // boundary edge the next one starts at its end: turn around that corner through the
+        // group's faces until an edge leaves the group.
+        vec3   *area       = scratch.push_array<vec3>( nf );
+        uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
+        uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
+        for( std::size_t f = 0; f < nf; ++f ) {
+          area[f]       = vec3( 0, 0, 0 );
+          start_face[f] = qh_none;
+        }
+        for( uint32 f = 0; f < nf; ++f ) {
+          const fm_face &x = m.faces[live[f]];
+          uint32         r = group[f];
+          area[r] += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
+          for( uint32 e = 0; e < 3 && start_face[r] == qh_none; ++e ) {
+            if( group[number[x.n[e]]] != r ) {
+              start_face[r] = f;
+              start_edge[r] = e;
+            }
+          }
+        }
+        qh_polys polys( scratch );
+        uint32  *loop = scratch.push_array<uint32>( n + 1 );
+        for( uint32 r = 0; r < nf; ++r ) {
+          if( start_face[r] == qh_none ) {
+            continue;
+          }
+          std::size_t k = 0;
+          uint32      f = start_face[r], e = start_edge[r];
+          do {
+            loop[k++] = m.faces[live[f]].v[e];
+            uint32 ee = ( e + 1 ) % 3; // the next edge, from this one's end
+            for( ;; ) {
+              const uint32 g = number[m.faces[live[f]].n[ee]];
+              if( group[g] != r ) {
+                break;
+              }
+              ee = ( m.edge_to( live[g], live[f] ) + 1 ) % 3;
+              f  = g;
+            }
+            e = ee;
+          } while( ( f != start_face[r] || e != start_edge[r] ) && k <= n );
+          std::size_t kept = 0;
+          for( std::size_t i = 0; i < k; ++i ) {
+            uint32 prev = loop[( i + k - 1 ) % k], cur = loop[i], nxt = loop[( i + 1 ) % k];
+            if( qh_segment_distance( points[cur], points[prev], points[nxt] ) > eps ) {
+              polys.verts.push( cur );
+              ++kept;
+            }
+          }
+          if( kept < 3 ) {
+            polys.verts.pop( kept );
+            continue;
+          }
+          polys.close( norm( area[r] ) );
+        }
+
+        // Volume and centroid: tetrahedra from a reference corner to each face's fan.
+        vec3 o = points[polys.verts[0]];
+        vec3 c( 0, 0, 0 );
+        fp64 vol = 0;
+        for( std::size_t f = 0; f < polys.count(); ++f ) {
+          uint32 b = polys.first[f], e = polys.first[f + 1];
+          vec3   p0 = points[polys.verts[b]];
+          for( uint32 k = b + 1; k + 1 < e; ++k ) {
+            vec3 p1 = points[polys.verts[k]], p2 = points[polys.verts[k + 1]];
+            fp64 t = dot( p0 - o, cross( p1 - o, p2 - o ) ) / 6;
+            c += ( o + p0 + p1 + p2 ) * ( t / 4 );
+            vol += t;
+          }
+        }
+        c = vol > 0 ? c / vol : o;
+        return qh_write( points, n, polys, nullptr, 0, 3, vol, c, out, scratch );
+      }
+
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+
+    inline const hull_data *make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      if( count == 0 ) {
+        return nullptr;
+      }
+      return helpers::quickhull( points, count, out, scratch );
+    }
+
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // EPA stops when the support point in the closest face's normal is within this of the
+      // face, relative to the face's distance (or the size, for a distance near 0).
+      constexpr fp64   epa_relative_tolerance = 1e-9;
+      constexpr uint32 epa_max_iterations     = 128;
+
+      // What EPA found about the cores' overlap. point_a - point_b == -normal * depth.
+      struct epa_res {
+        bool   volume;    // false: A - B has no volume, and the normal was chosen
+        bool   converged; // false: stopped at the iteration limit, or the polytope broke down
+        uint32 iterations;
+        fp64   depth;   // how far A must move along normal for the cores to touch, >= 0
+        vec3   normal;  // length 1, from B towards A
+        vec3   point_a; // A's core point and B's core point at the deepest place
+        vec3   point_b;
+      };
+
+      // The point of A - B furthest in direction d, with the points of A and B it came from.
+      inline gjk_vertex epa_support( const gjk_shape &a, const gjk_shape &b, const vec3 &d ) {
+        gjk_vertex v;
+        v.a = gjk_support( a, d );
+        v.b = gjk_support( b, -d );
+        v.w = v.a - v.b;
+        return v;
+      }
+
+      // The result when A - B has no volume (two points, segments or flat cores that overlap):
+      // along `n`, a direction in which A - B has no extent, the cores need no move at all, so the
+      // depth is 0 and the radii make the whole overlap. n is turned to point from B towards A.
+      inline epa_res epa_flat( const gjk_vertex &any, vec3 n, const vec3 &hint ) {
+        if( dot( n, hint ) < 0 ) {
+          n = -n;
+        }
+        epa_res r;
+        r.volume     = false;
+        r.converged  = true;
+        r.iterations = 0;
+        r.depth      = 0;
+        r.normal     = n;
+        r.point_a    = any.a;
+        r.point_b    = any.b;
+        return r;
+      }
+
+      // A unit vector perpendicular to t (not 0): t crossed with the axis it is least along.
+      inline vec3 epa_perpendicular( const vec3 &t ) {
+        const fp64 x = t.x < 0 ? -t.x : t.x;
+        const fp64 y = t.y < 0 ? -t.y : t.y;
+        const fp64 z = t.z < 0 ? -t.z : t.z;
+        vec3       axis( 0, 0, 1 );
+        if( x <= y && x <= z ) {
+          axis = vec3( 1, 0, 0 );
+        } else if( y <= z ) {
+          axis = vec3( 0, 1, 0 );
+        }
+        const vec3 p = cross( t, axis );
+        return p / len( p );
+      }
+
+      // The part of `want` perpendicular to unit t, or another perpendicular when there is none.
+      inline vec3 epa_perpendicular_to( const vec3 &t, const vec3 &want ) {
+        const vec3 p = want - t * dot( want, t );
+        const fp64 l = len( p );
+        return l > 1e-9 * len( want ) && l > 0 ? p / l : epa_perpendicular( t );
+      }
+
+      // Adds face a, b, c turned so that it faces away from `inside`.
+      inline void epa_face( fm_mesh &m, uint32 a, uint32 b, uint32 c, const vec3 &inside ) {
+        const vec3 n = cross( m.points[b] - m.points[a], m.points[c] - m.points[a] );
+        if( dot( n, inside - m.points[a] ) > 0 ) {
+          m.add_face( a, c, b );
+        } else {
+          m.add_face( a, b, c );
+        }
+      }
+
+      // Links each face's edges to the face across them (the starting polytope is small).
+      inline void epa_link( fm_mesh &m ) {
+        const uint32 n = uint32( m.faces.count );
+        for( uint32 f = 0; f < n; ++f ) {
+          for( uint32 e = 0; e < 3; ++e ) {
+            const uint32 a = m.faces[f].v[e];
+            const uint32 b = m.faces[f].v[( e + 1 ) % 3];
+            for( uint32 g = 0; g < n; ++g ) {
+              for( uint32 k = 0; k < 3; ++k ) {
+                if( m.faces[g].v[k] == b && m.faces[g].v[( k + 1 ) % 3] == a ) {
+                  m.faces[f].n[e] = g;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // EPA's polytope: the face mesh over the points of A - B, with the points of A and B each
+      // came from.
+      struct epa_polytope {
+        fm_mesh                                mesh;
+        col::block_array<vec3, fm_block_bytes> pa;
+        col::block_array<vec3, fm_block_bytes> pb;
+
+        explicit epa_polytope( mem::arena_ref a ) : mesh( a ), pa( a ), pb( a ) {}
+
+        uint32 add_point( const gjk_vertex &v ) {
+          mesh.points.push( v.w );
+          pa.push( v.a );
+          pb.push( v.b );
+          return uint32( mesh.points.count - 1 );
+        }
+      };
+
+      // The live face closest to the origin (the first, on a tie), qh_none if none is left.
+      inline uint32 epa_closest( const fm_mesh &m ) {
+        uint32 best = qh_none;
+        for( uint32 f = 0; f < uint32( m.faces.count ); ++f ) {
+          const fm_face &x = m.faces[f];
+          if(
+            x.alive && ( x.normal.x != 0 || x.normal.y != 0 || x.normal.z != 0 ) &&
+            ( best == qh_none || x.offset < m.faces[best].offset )
+          ) {
+            best = f;
+          }
+        }
+        return best;
+      }
+
+      // The origin projected onto face f, as weights of its corners (the signed-volume triangle
+      // step).
+      inline gjk_sub epa_weights( const epa_polytope &poly, uint32 f ) {
+        gjk_vertex t[3];
+        for( uint32 k = 0; k < 3; ++k ) {
+          t[k].w = poly.mesh.points[poly.mesh.faces[f].v[k]];
+        }
+        return gjk_triangle( t, 0, 1, 2 );
+      }
+
+      // The origin projected onto the plane of face f, as the corners' weights (some negative when
+      // the projection lies outside the triangle).
+      inline gjk_sub epa_plane_weights( const epa_polytope &poly, uint32 f ) {
+        const fm_face &face = poly.mesh.faces[f];
+        const vec3    &w0   = poly.mesh.points[face.v[0]];
+        const vec3    &w1   = poly.mesh.points[face.v[1]];
+        const vec3    &w2   = poly.mesh.points[face.v[2]];
+        const vec3     q    = face.normal * face.offset;
+        const fp64     all  = dot( face.normal, cross( w1 - w0, w2 - w0 ) );
+        gjk_sub        w;
+        w.count     = 3;
+        w.index[0]  = 0;
+        w.index[1]  = 1;
+        w.index[2]  = 2;
+        w.weight[0] = dot( face.normal, cross( w1 - q, w2 - q ) ) / all;
+        w.weight[1] = dot( face.normal, cross( w2 - q, w0 - q ) ) / all;
+        w.weight[2] = 1 - w.weight[0] - w.weight[1];
+        return w;
+      }
+
+      // The result at face `best`: its depth and normal, and the points of A and B at the origin's
+      // projection. A flat part of A - B is split into coplanar triangles with the same offset,
+      // and the projection may lie in another of them than `best`: then that one gives the points.
+      // On a curved flat part (a cylinder's cap) the triangles only fill a polygon inside it, and
+      // the projection may lie in none of them: then the plane's weights give the points (exact
+      // when one side's points are the same at every corner, as against a cap).
+      inline epa_res epa_at_face( const epa_polytope &poly, uint32 best, fp64 eps ) {
+        const fm_mesh &m = poly.mesh;
+        uint32         f = best;
+        gjk_sub        w = epa_weights( poly, best );
+        if( w.count < 3 ) {
+          const fm_face &b = m.faces[best];
+          for( uint32 g = 0; g < uint32( m.faces.count ); ++g ) {
+            const fm_face &x = m.faces[g];
+            if(
+              g == best || !x.alive || x.offset > b.offset + eps ||
+              dot( x.normal, b.normal ) < 1 - 1e-12
+            ) {
+              continue;
+            }
+            const gjk_sub wg = epa_weights( poly, g );
+            if( wg.count == 3 ) {
+              f = g;
+              w = wg;
+              break;
+            }
+          }
+          if( w.count < 3 ) {
+            w = epa_plane_weights( poly, best );
+          }
+        }
+        const fm_face &face = m.faces[f];
+        epa_res        r;
+        r.volume     = true;
+        r.converged  = false;
+        r.iterations = 0;
+        r.depth      = m.faces[best].offset;
+        r.normal     = -m.faces[best].normal;
+        r.point_a    = poly.pa[face.v[w.index[0]]] * w.weight[0];
+        r.point_b    = poly.pb[face.v[w.index[0]]] * w.weight[0];
+        for( uint32 k = 1; k < w.count; ++k ) {
+          r.point_a += poly.pa[face.v[w.index[k]]] * w.weight[k];
+          r.point_b += poly.pb[face.v[w.index[k]]] * w.weight[k];
+        }
+        return r;
+      }
+
+      // EPA on two prepared cores that overlap, from GJK's final simplex. The simplex is first
+      // blown up to a polytope with volume around the origin (more support points, as thesis
+      // section 2.5 does); then the face of the polytope closest to the origin is pushed out to
+      // the support point in its normal until that point is no further out than the face. The
+      // polytope lives in `scratch`, which is rewound before returning. `hint` is the direction
+      // to use when A - B has no volume (made perpendicular to it as needed).
+      inline epa_res epa(
+        const gjk_shape &a, const gjk_shape &b, const gjk_run &run, const vec3 &hint,
+        mem::arena_ref scratch
+      ) {
+        gjk_vertex p[4];
+        uint32     count = run.count;
+        for( uint32 k = 0; k < count; ++k ) {
+          p[k] = run.simplex[k];
+        }
+
+        // The tolerance for "no extent": rounding in the world coordinates of the shapes' points.
+        fp64 size = 0;
+        for( uint32 k = 0; k < count; ++k ) {
+          const fp64 s = len( p[k].a ) + len( p[k].b );
+          size         = s > size ? s : size;
+        }
+        const fp64 eps = 64 * DBL_EPSILON * ( size > 1 ? size : 1 );
+
+        // Blow up a point to a segment.
+        if( count == 1 ) {
+          const vec3 axes[6] = { vec3( 1, 0, 0 ),  vec3( -1, 0, 0 ), vec3( 0, 1, 0 ),
+                                 vec3( 0, -1, 0 ), vec3( 0, 0, 1 ),  vec3( 0, 0, -1 ) };
+          for( uint32 k = 0; k < 6 && count == 1; ++k ) {
+            const gjk_vertex v = epa_support( a, b, axes[k] );
+            if( len( v.w - p[0].w ) > eps ) {
+              p[count++] = v;
+            }
+          }
+          if( count == 1 ) {
+            const vec3 h = len( hint ) > 0 ? hint / len( hint ) : vec3( 0, 1, 0 );
+            return epa_flat( p[0], h, h );
+          }
+        }
+        // A segment to a triangle.
+        if( count == 2 ) {
+          const vec3 t     = ( p[1].w - p[0].w ) / len( p[1].w - p[0].w );
+          const vec3 e1    = epa_perpendicular( t );
+          const vec3 e2    = cross( t, e1 );
+          const vec3 ds[4] = { e1, -e1, e2, -e2 };
+          for( uint32 k = 0; k < 4 && count == 2; ++k ) {
+            const gjk_vertex v = epa_support( a, b, ds[k] );
+            const vec3       d = v.w - p[0].w;
+            if( len( d - t * dot( d, t ) ) > eps ) {
+              p[count++] = v;
+            }
+          }
+          if( count == 2 ) {
+            const vec3 h = len( hint ) > 0 ? hint : vec3( 0, 1, 0 );
+            return epa_flat( p[0], epa_perpendicular_to( t, h ), h );
+          }
+        }
+        // A triangle to a tetrahedron, with an apex on whichever side has extent (the origin,
+        // on the triangle, is then on a face: EPA's first step pushes that face out).
+        if( count == 3 ) {
+          vec3 n              = cross( p[1].w - p[0].w, p[2].w - p[0].w );
+          n                   = n / len( n );
+          const gjk_vertex up = epa_support( a, b, n );
+          if( dot( up.w - p[0].w, n ) > eps ) {
+            p[count++] = up;
+          } else {
+            const gjk_vertex down = epa_support( a, b, -n );
+            if( dot( p[0].w - down.w, n ) <= eps ) {
+              return epa_flat( p[0], n, len( hint ) > 0 ? hint : n );
+            }
+            p[count++] = down;
+          }
+        }
+
+        const std::size_t start = scratch.pos();
+        epa_res           res;
+        {
+          epa_polytope poly( scratch );
+          poly.mesh.eps = eps;
+          vec3 inside( 0, 0, 0 );
+          for( uint32 k = 0; k < 4; ++k ) {
+            poly.add_point( p[k] );
+            inside += p[k].w;
+          }
+          inside = inside * 0.25;
+          epa_face( poly.mesh, 0, 1, 2, inside );
+          epa_face( poly.mesh, 0, 1, 3, inside );
+          epa_face( poly.mesh, 0, 2, 3, inside );
+          epa_face( poly.mesh, 1, 2, 3, inside );
+          epa_link( poly.mesh );
+
+          // The closest face's offset is a lower bound on the depth and never falls; the support
+          // value in a face's normal is an upper bound. Rounding can break the polytope when the
+          // bounds are close: then the lower bound falls or passes the upper bound, and EPA keeps
+          // the last face that was right.
+          fp64   upper      = DBL_MAX;
+          bool   have       = false;
+          uint32 iterations = 0;
+          bool   converged  = false;
+          for( ;; ) {
+            const uint32 best = epa_closest( poly.mesh );
+            if( best == qh_none ) {
+              break;
+            }
+            const fm_face &face = poly.mesh.faces[best];
+            if( have && ( face.offset < res.depth - eps || face.offset > upper + eps ) ) {
+              break;
+            }
+            res  = epa_at_face( poly, best, eps );
+            have = true;
+            if( iterations == epa_max_iterations ) {
+              break;
+            }
+            const gjk_vertex v = epa_support( a, b, face.normal );
+            ++iterations;
+            const fp64 h   = dot( face.normal, v.w );
+            upper          = h < upper ? h : upper;
+            const fp64 tol = epa_relative_tolerance * face.offset > eps ?
+                               epa_relative_tolerance * face.offset :
+                               eps;
+            if( h - face.offset <= tol ) {
+              converged = true;
+              break;
+            }
+            const uint32 eye = poly.add_point( v );
+            poly.mesh.find_horizon( best, v.w );
+            if( poly.mesh.horizon.count < 3 ) {
+              break;
+            }
+            poly.mesh.add_cone( eye );
+          }
+          if( !have ) {
+            // Every face collapsed: rounding left no volume after all.
+            res = epa_flat( p[0], vec3( 0, 1, 0 ), len( hint ) > 0 ? hint : vec3( 0, 1, 0 ) );
+          }
+          res.converged  = have && converged;
+          res.iterations = iterations;
+        }
+        scratch.pop( scratch.pos() - start );
+        return res;
+      }
+
+      // ---- The contact query's margin -----------------------------------------------------------
+
+      // A frustum's caps and radii moved in by s on every side (the inner parallel body), or
+      // false when nothing is left. Where a radius would go below 0 the cone ends at its apex.
+      struct frustum_inset {
+        bool valid;
+        fp64 bottom_y, top_y, bottom_radius, top_radius;
+      };
+
+      inline frustum_inset inset_frustum( fp64 y0, fp64 y1, fp64 r0, fp64 r1, fp64 s ) {
+        frustum_inset f;
+        f.valid      = false;
+        const fp64 h = y1 - y0;
+        const fp64 d = r1 - r0;
+        const fp64 k = s * sqrt( h * h + d * d ) / h; // how far the side moves in, across the axis
+        f.bottom_y   = y0 + s;
+        f.top_y      = y1 - s;
+        f.bottom_radius = r0 + ( f.bottom_y - y0 ) * d / h - k;
+        f.top_radius    = r0 + ( f.top_y - y0 ) * d / h - k;
+        if( f.top_y <= f.bottom_y || ( f.bottom_radius < 0 && f.top_radius < 0 ) ) {
+          return f;
+        }
+        if( f.top_radius < 0 || f.bottom_radius < 0 ) {
+          const fp64 apex = y0 + ( k - r0 ) * h / d; // where the moved side reaches the axis
+          if( f.top_radius < 0 ) {
+            f.top_y      = apex;
+            f.top_radius = 0;
+          } else {
+            f.bottom_y      = apex;
+            f.bottom_radius = 0;
+          }
+          if( f.top_y <= f.bottom_y ) {
+            return f;
+          }
+        }
+        f.valid = true;
+        return f;
+      }
+
+      // The shape the contact query works on: when its radius is below `margin`, a box,
+      // cylinder or frustum has its core moved in by the difference and gets it back as radius,
+      // so the shape is the same but for edges and corners rounded by the margin. A core too thin
+      // for the whole difference moves in as far as it can. Shapes without volume can't move in,
+      // and ellipsoids and hulls are left as they are.
+      inline shape contact_shape( const shape &s, fp64 margin ) {
+        shape      t    = s;
+        const fp64 want = margin - s.core.radius;
+        if( want <= 0 ) {
+          return t;
+        }
+        shape_params &p  = t.core.params;
+        fp64          in = 0;
+        switch( s.core.type ) {
+          case shape_box: {
+            fp64 most = p.box.half_x < p.box.half_y ? p.box.half_x : p.box.half_y;
+            most      = p.box.half_z < most ? p.box.half_z : most;
+            in        = want < most ? want : most;
+            p.box.half_x -= in;
+            p.box.half_y -= in;
+            p.box.half_z -= in;
+          } break;
+          case shape_cylinder: {
+            fp64 most = p.cylinder.half_height < p.cylinder.radius ? p.cylinder.half_height :
+                                                                     p.cylinder.radius;
+            in        = want < most ? want : most;
+            p.cylinder.half_height -= in;
+            p.cylinder.radius -= in;
+          } break;
+          case shape_frustum: {
+            // The whole difference if it fits, else the most that fits, by bisection (a sharp
+            // cone keeps little).
+            const fp64 y0 = p.frustum.bottom_y, y1 = p.frustum.top_y;
+            const fp64 r0 = p.frustum.bottom_radius, r1 = p.frustum.top_radius;
+            in = want;
+            if( !inset_frustum( y0, y1, r0, r1, in ).valid ) {
+              fp64 lo = 0, hi = want;
+              for( uint32 k = 0; k < 64; ++k ) {
+                const fp64 mid = 0.5 * ( lo + hi );
+                if( inset_frustum( y0, y1, r0, r1, mid ).valid ) {
+                  lo = mid;
+                } else {
+                  hi = mid;
+                }
+              }
+              in = lo;
+            }
+            if( in > 0 ) {
+              const frustum_inset f   = inset_frustum( y0, y1, r0, r1, in );
+              p.frustum.bottom_y      = f.bottom_y;
+              p.frustum.top_y         = f.top_y;
+              p.frustum.bottom_radius = f.bottom_radius;
+              p.frustum.top_radius    = f.top_radius;
+            }
+          } break;
+          default: {
+          } break;
+        }
+        t.core.radius += in;
+        return t;
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+
+    inline contact_res contact(
+      const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction
+    ) {
+      const shape              ma  = helpers::contact_shape( a, margin );
+      const shape              mb  = helpers::contact_shape( b, margin );
+      const helpers::gjk_shape sa  = helpers::gjk_prepare( ma );
+      const helpers::gjk_shape sb  = helpers::gjk_prepare( mb );
+      const helpers::gjk_run   run = helpers::gjk( sa, sb, direction, -1.0 );
+      const fp64               ra  = ma.core.radius;
+      const fp64               rb  = mb.core.radius;
+
+      contact_res res;
+      res.converged      = run.converged;
+      res.chosen_normal  = false;
+      res.gjk_iterations = run.iterations;
+      res.epa_iterations = 0;
+      fp64 core          = 0; // the cores' distance, minus their depth when they overlap
+      vec3 pa            = run.point_a;
+      vec3 pb            = run.point_b;
+      if( !run.deep ) {
+        core       = len( run.v );
+        res.normal = run.v / core;
+      } else {
+        vec3 hint = direction;
+        if( hint.x == 0 && hint.y == 0 && hint.z == 0 ) {
+          hint = a.position - b.position;
+        }
+        const helpers::epa_res e = helpers::epa( sa, sb, run, hint, scratch );
+        res.converged            = res.converged && e.converged;
+        res.chosen_normal        = !e.volume;
+        res.epa_iterations       = e.iterations;
+        core                     = -e.depth;
+        res.normal               = e.normal;
+        pa                       = e.point_a;
+        pb                       = e.point_b;
+      }
+      res.point_a  = pa - res.normal * ra;
+      res.point_b  = pb + res.normal * rb;
+      res.distance = core - ( ra + rb );
+      res.status =
+        !run.deep ? ( res.distance > 0 ? contact_separated : contact_shallow ) : contact_deep;
+      return res;
+    }
+
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
 
     // A triangle mesh that approximates a shape, for drawing (debug rendering). It is in the
     // core's local space: draw it with the placed shape's rotation and position. Positions and
@@ -21248,1199 +23097,328 @@ namespace styx {
 
 namespace styx {
   namespace geometric {
-    // Distance and intersection of two convex shapes with GJK (Gilbert, Johnson and Keerthi),
-    // using the signed-volume method of Montanari, Petrinic and Barbieri (2017) for the point of
-    // the simplex closest to the origin. GJK runs on the cores; the radii are added afterwards,
-    // which is exact (the shape is the core plus a sphere), so rounded shapes converge as fast as
-    // their cores and an overlap within the radii is still measured.
+    // Minkowski portal refinement (MPR, Snethen's XenoCollide), an alternative to GJK and EPA.
+    // It casts a ray in A - B from an interior point (the difference of the shapes' positions)
+    // towards the origin and refines a triangle of support points, the portal, that the ray
+    // crosses. It works on the whole shapes, radii included, needs no memory, and answers
+    // whether they intersect; the penetration query also pushes the portal out to the boundary
+    // for a depth along that ray.
     //
-    // Every query works on the shapes' support functions alone, so every shape kind pairs with
-    // every other. The results are bit-identical across the CPU levels of one FMA family.
-    //
-    // Accuracy: GJK stops when the distance is known within 1e-12 of itself. On curved shapes
-    // (ellipsoids, cylinders, discs, frustums, rounding doesn't count) the last support points
-    // cluster and rounding can end the progress before that; such a distance is still an upper
-    // bound, and was within 1e-8 of itself in the tests (mostly 1e-10). Polyhedra and capsules
-    // come out within a few ulps of the exact distance.
+    // That depth is an estimate: the least depth (what contact() finds with EPA) may be along
+    // another direction, so it is at least the true depth. It suits shapes whose positions are
+    // near their middles, where the ray points roughly the right way. When A - B has no volume
+    // (flat cores without radius) MPR can't cast its ray and GJK answers instead.
 
-    // How a distance query ended.
-    enum gjk_status : uint32 {
-      gjk_separated = 0, // the shapes are apart: distance > 0
-      gjk_shallow   = 1, // the cores are apart but the radii overlap: distance <= 0 is minus the
-                         // depth, and the points and normal hold as when separated
-      gjk_deep = 2,      // the cores touch or overlap: only the status is known (the depth needs
-                         // EPA); distance is 0 and the points and normal are 0
+    struct penetration_res {
+      bool   intersect;
+      bool   converged;  // false: stopped at the iteration limit
+      uint32 iterations; // support pairs fetched, besides the first three
+      fp64   distance;   // minus the depth along the normal; 0 when apart
+      vec3   point_a;    // A's and B's points where the ray meets the boundary, each on its
+      vec3   point_b;    // shape and its supporting plane; point_a - point_b matches normal *
+                         // distance along the normal, not sideways (the ray isn't the normal)
+      vec3 normal;       // length 1, from B towards A: moving A by -distance * normal makes them
+                         // touch along it (0 when apart)
     };
 
-    // The result of distance(). point_a - point_b == normal * distance, up to rounding.
-    struct distance_res {
-      gjk_status status;
-      bool       converged;  // false: stopped at the iteration limit; distance is an upper bound
-      uint32     iterations; // support calls on each shape
-      fp64       distance;   // between the shapes, radii included; minus the depth when shallow
-      vec3       point_a;    // the closest point on A's surface (radius included), world space
-      vec3       point_b;    // the closest point on B's surface
-      vec3       normal;     // length 1, from B towards A: moving A by -distance * normal along
-                             // it makes the shapes touch
-    };
-
-    // The distance between two shapes, their closest points and the normal. `direction` is a
-    // guess of the normal (last frame's, for example); 0 starts from the shapes' positions.
-    distance_res distance(
-      const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 )
-    );
-
-    // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
-    // direction is found, so it is cheaper than distance() for shapes that are apart.
-    bool intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
-  } // namespace geometric
-} // namespace styx
-
-namespace styx {
-  namespace geometric {
-    namespace helpers {
-      // GJK stops when the distance's relative error is below this: |v|^2 - v.w <= it * |v|^2
-      // bounds the gap between |v| (an upper bound) and v.w / |v| (a lower bound).
-      constexpr fp64 gjk_relative_tolerance = 1e-12;
-      // The cores count as touching when |v| is below this times the largest simplex vertex,
-      // where rounding keeps |v| from reaching 0 (the square of 1e-12).
-      constexpr fp64   gjk_touch_tolerance = 1e-24;
-      constexpr uint32 gjk_max_iterations  = 128;
-
-      // A shape prepared for a query: its core without the radius, and its rotation as a matrix,
-      // made once (the support function turns the direction in and the point out).
-      struct gjk_shape {
-        mat3       rotation;
-        vec3       position;
-        shape_core core;
-        fp64       _pad[6]; // unused: makes the padding to mat3's 64-byte alignment explicit
-                            // (MSVC warns about implicit padding)
-      };
-
-      inline gjk_shape gjk_prepare( const shape &s ) {
-        gjk_shape g;
-        g.core        = s.core;
-        g.core.radius = 0;
-        g.rotation    = mat3( s.rotation );
-        g.position    = s.position;
-        return g;
-      }
-
-      // The core's furthest point in world direction d: d * rotation is the direction in the
-      // core's local space (the transpose turns it back).
-      inline vec3 gjk_support( const gjk_shape &s, const vec3 &d ) {
-        return s.position + s.rotation * support( s.core, d * s.rotation );
-      }
-
-      // A simplex vertex: the point of the Minkowski difference A - B and the points of A and
-      // B it came from, for the witness points.
-      struct gjk_vertex {
-        vec3 w, a, b;
-      };
-
-      // The signed-volume step's answer: which simplex vertices span the closest point and their
-      // barycentric weights, in the order given.
-      struct gjk_sub {
-        uint32 count;
-        uint32 index[4];
-        fp64   weight[4];
-      };
-
-      inline bool gjk_same_sign( fp64 a, fp64 b ) {
-        return ( a > 0 && b > 0 ) || ( a < 0 && b < 0 );
-      }
-
-      inline gjk_sub gjk_one( uint32 i ) {
-        gjk_sub r;
-        r.count     = 1;
-        r.index[0]  = i;
-        r.weight[0] = 1;
-        return r;
-      }
-
-      inline vec3 gjk_point( const gjk_vertex *s, const gjk_sub &r ) {
-        vec3 v = s[r.index[0]].w * r.weight[0];
-        for( uint32 k = 1; k < r.count; ++k ) {
-          v += s[r.index[k]].w * r.weight[k];
-        }
-        return v;
-      }
-
-      // The axis along which |a| is largest (the first, on a tie).
-      inline uint32 gjk_largest_axis( const vec3 &a ) {
-        const fp64 x = a.x < 0 ? -a.x : a.x;
-        const fp64 y = a.y < 0 ? -a.y : a.y;
-        const fp64 z = a.z < 0 ? -a.z : a.z;
-        if( x >= y && x >= z ) {
-          return 0;
-        }
-        return y >= z ? 1 : 2;
-      }
-
-      // The closest point to the origin on segment i, j. The origin is projected onto the
-      // line, and the weights come from the coordinate along which the segment is longest,
-      // which keeps them accurate (Montanari et al.'s S1D).
-      inline gjk_sub gjk_segment( const gjk_vertex *s, uint32 i, uint32 j ) {
-        const vec3 a  = s[i].w;
-        const vec3 b  = s[j].w;
-        const vec3 t  = b - a;
-        const fp64 tt = dot( t, t );
-        if( tt == 0 ) {
-          return gjk_one( i );
-        }
-        const vec3   p  = a - t * ( dot( a, t ) / tt );
-        const uint32 k  = gjk_largest_axis( t );
-        const fp64   mu = a( k ) - b( k );
-        const fp64   ca = p( k ) - b( k ); // a's weight times mu
-        const fp64   cb = a( k ) - p( k ); // b's weight times mu
-        if( gjk_same_sign( mu, ca ) && gjk_same_sign( mu, cb ) ) {
-          gjk_sub r;
-          r.count     = 2;
-          r.index[0]  = i;
-          r.index[1]  = j;
-          r.weight[0] = ca / mu;
-          r.weight[1] = cb / mu;
-          return r;
-        }
-        return gjk_one( gjk_same_sign( mu, ca ) ? i : j );
-      }
-
-      // Twice the signed area of p, q, r projected onto the plane of axes k and l.
-      inline fp64 gjk_area( const vec3 &p, const vec3 &q, const vec3 &r, uint32 k, uint32 l ) {
-        return ( q( k ) - p( k ) ) * ( r( l ) - p( l ) ) -
-               ( q( l ) - p( l ) ) * ( r( k ) - p( k ) );
-      }
-
-      // The best of the candidates so far: the one closest to the origin, the first on a tie.
-      struct gjk_best {
-        gjk_sub sub; // count 0 until a candidate came
-        fp64    dd;  // its squared distance
-      };
-
-      inline gjk_best gjk_none() {
-        gjk_best b;
-        b.sub.count = 0;
-        b.dd        = 0;
-        return b;
-      }
-
-      inline gjk_best gjk_closer( const gjk_vertex *s, const gjk_best &best, const gjk_sub &r ) {
-        const vec3 v = gjk_point( s, r );
-        const fp64 d = dot( v, v );
-        if( best.sub.count == 0 || d < best.dd ) {
-          gjk_best b;
-          b.sub = r;
-          b.dd  = d;
-          return b;
-        }
-        return best;
-      }
-
-      // The closest point to the origin on triangle i, j, k. The origin is projected onto the
-      // plane, and its weights come from signed areas in the coordinate plane where the
-      // triangle's projection is largest (S2D). When a weight isn't positive, the origin lies
-      // beyond the opposite edge, and the answer is on one of those edges.
-      inline gjk_sub gjk_triangle( const gjk_vertex *s, uint32 i, uint32 j, uint32 k ) {
-        const vec3 a  = s[i].w;
-        const vec3 b  = s[j].w;
-        const vec3 c  = s[k].w;
-        const vec3 n  = cross( b - a, c - a );
-        const fp64 nn = dot( n, n );
-        fp64       ca = 0, cb = 0, cc = 0, mu = 0;
-        if( nn > 0 ) {
-          const vec3   p = n * ( dot( a, n ) / nn );
-          const uint32 x = gjk_largest_axis( n );
-          const uint32 u = x == 2 ? 0 : x + 1;
-          const uint32 w = u == 2 ? 0 : u + 1;
-          mu             = gjk_area( a, b, c, u, w );
-          ca             = gjk_area( p, b, c, u, w );
-          cb             = gjk_area( a, p, c, u, w );
-          cc             = gjk_area( a, b, p, u, w );
-          if( gjk_same_sign( mu, ca ) && gjk_same_sign( mu, cb ) && gjk_same_sign( mu, cc ) ) {
-            gjk_sub r;
-            r.count     = 3;
-            r.index[0]  = i;
-            r.index[1]  = j;
-            r.index[2]  = k;
-            r.weight[0] = ca / mu;
-            r.weight[1] = cb / mu;
-            r.weight[2] = cc / mu;
-            return r;
-          }
-        }
-        gjk_best best = gjk_none();
-        if( !gjk_same_sign( mu, ca ) ) {
-          best = gjk_closer( s, best, gjk_segment( s, j, k ) );
-        }
-        if( !gjk_same_sign( mu, cb ) ) {
-          best = gjk_closer( s, best, gjk_segment( s, i, k ) );
-        }
-        if( !gjk_same_sign( mu, cc ) ) {
-          best = gjk_closer( s, best, gjk_segment( s, i, j ) );
-        }
-        return best.sub;
-      }
-
-      // The closest point to the origin in tetrahedron 0..3. The weights are the cofactors of
-      // the 4x4 system [w0 w1 w2 w3; 1 1 1 1] * weights = [0 0 0 1] (Cramer's rule, S3D). All of
-      // the determinant's sign: the origin is inside. Otherwise the faces whose opposite vertex
-      // has a weight of the other sign face the origin, and the answer is on one of them.
-      inline gjk_sub gjk_tetrahedron( const gjk_vertex *s ) {
-        const vec3 w0 = s[0].w, w1 = s[1].w, w2 = s[2].w, w3 = s[3].w;
-        const fp64 c0 = -dot( w1, cross( w2, w3 ) );
-        const fp64 c1 = dot( w0, cross( w2, w3 ) );
-        const fp64 c2 = -dot( w0, cross( w1, w3 ) );
-        const fp64 c3 = dot( w0, cross( w1, w2 ) );
-        const fp64 m  = c0 + c1 + c2 + c3;
-        if(
-          gjk_same_sign( m, c0 ) && gjk_same_sign( m, c1 ) && gjk_same_sign( m, c2 ) &&
-          gjk_same_sign( m, c3 )
-        ) {
-          gjk_sub r;
-          r.count = 4;
-          for( uint32 k = 0; k < 4; ++k ) {
-            r.index[k] = k;
-          }
-          r.weight[0] = c0 / m;
-          r.weight[1] = c1 / m;
-          r.weight[2] = c2 / m;
-          r.weight[3] = c3 / m;
-          return r;
-        }
-        gjk_best best = gjk_none();
-        if( !gjk_same_sign( m, c0 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 1, 2, 3 ) );
-        }
-        if( !gjk_same_sign( m, c1 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 0, 2, 3 ) );
-        }
-        if( !gjk_same_sign( m, c2 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 3 ) );
-        }
-        if( !gjk_same_sign( m, c3 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 2 ) );
-        }
-        return best.sub;
-      }
-
-      inline gjk_sub gjk_closest( const gjk_vertex *s, uint32 count ) {
-        switch( count ) {
-          case 1: {
-            return gjk_one( 0 );
-          } break;
-          case 2: {
-            return gjk_segment( s, 0, 1 );
-          } break;
-          case 3: {
-            return gjk_triangle( s, 0, 1, 2 );
-          } break;
-        }
-        return gjk_tetrahedron( s );
-      }
-
-      // What a GJK run found. v is the point of A - B closest to the origin (A's core point
-      // minus B's), point_a and point_b the cores' closest points.
-      struct gjk_run {
-        bool   deep;      // the cores touch or overlap
-        bool   intersect; // intersect mode: the shapes, radii included, touch or overlap
-        bool   converged;
-        uint32 iterations;
-        vec3   v;
-        vec3   point_a;
-        vec3   point_b;
-      };
-
-      // GJK on two prepared cores. radius < 0 runs to convergence for the distance; radius >= 0
-      // (the sum of the shapes' radii) answers only whether the shapes intersect and stops as
-      // soon as that is known.
-      inline gjk_run gjk(
-        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
-      ) {
-        gjk_run run;
-        run.deep       = false;
-        run.intersect  = false;
-        run.converged  = true;
-        run.iterations = 1;
-
-        vec3 d = direction;
-        if( d.x == 0 && d.y == 0 && d.z == 0 ) {
-          d = a.position - b.position;
-          if( d.x == 0 && d.y == 0 && d.z == 0 ) {
-            d = vec3( 1, 0, 0 );
-          }
-        }
-        gjk_vertex s[4];
-        uint32     count = 1;
-        s[0].a           = gjk_support( a, -d );
-        s[0].b           = gjk_support( b, d );
-        s[0].w           = s[0].a - s[0].b;
-        gjk_sub sub      = gjk_one( 0 );
-        vec3    v        = s[0].w;
-        fp64    vv       = dot( v, v );
-        fp64    largest  = vv; // the largest |w|^2 in the simplex
-
-        const fp64 rr = radius >= 0 ? radius * radius : 0;
-        for( ;; ) {
-          if( vv <= gjk_touch_tolerance * largest ) {
-            run.deep      = true;
-            run.intersect = true;
-            break;
-          }
-          if( radius >= 0 && vv <= rr ) {
-            run.intersect = true; // within the radii already
-            break;
-          }
-          if( run.iterations == gjk_max_iterations ) {
-            run.converged = false;
-            run.intersect = vv <= rr;
-            break;
-          }
-          gjk_vertex n;
-          n.a = gjk_support( a, -v );
-          n.b = gjk_support( b, v );
-          n.w = n.a - n.b;
-          ++run.iterations;
-          const fp64 vw = dot( v, n.w );
-          if( radius >= 0 && vw > 0 && vw * vw > rr * vv ) {
-            break; // v separates the cores by more than the radii
-          }
-          if( vv - vw <= gjk_relative_tolerance * vv ) {
-            run.intersect = vv <= rr;
-            break; // converged
-          }
-          bool known = false;
-          for( uint32 k = 0; k < count; ++k ) {
-            known = known || ( s[k].w == n.w );
-          }
-          if( known ) {
-            run.intersect = vv <= rr;
-            break; // no progress: v is as close as rounding allows
-          }
-
-          // The new simplex: the vertices the closest point needs, with the new one.
-          gjk_vertex t[4];
-          for( uint32 k = 0; k < count; ++k ) {
-            t[k] = s[k];
-          }
-          t[count]           = n;
-          const gjk_sub next = gjk_closest( t, count + 1 );
-          const vec3    nv   = gjk_point( t, next );
-          const fp64    nvv  = dot( nv, nv );
-          if( next.count == 4 ) {
-            run.deep      = true;
-            run.intersect = true;
-            break;
-          }
-          if( nvv >= vv ) {
-            run.intersect = vv <= rr;
-            break; // rounding stopped the progress: keep the last simplex
-          }
-          for( uint32 k = 0; k < next.count; ++k ) {
-            s[k] = t[next.index[k]];
-          }
-          count   = next.count;
-          sub     = next;
-          v       = nv;
-          vv      = nvv;
-          largest = 0;
-          for( uint32 k = 0; k < count; ++k ) {
-            const fp64 ww = dot( s[k].w, s[k].w );
-            largest       = ww > largest ? ww : largest;
-          }
-          for( uint32 k = 0; k < count; ++k ) {
-            sub.index[k] = k;
-          }
-        }
-
-        run.v       = v;
-        run.point_a = s[0].a * sub.weight[0];
-        run.point_b = s[0].b * sub.weight[0];
-        for( uint32 k = 1; k < count; ++k ) {
-          run.point_a += s[k].a * sub.weight[k];
-          run.point_b += s[k].b * sub.weight[k];
-        }
-        return run;
-      }
-    } // namespace helpers
-  } // namespace geometric
-} // namespace styx
-
-namespace styx {
-  namespace geometric {
-
-    inline distance_res distance( const shape &a, const shape &b, const vec3 &direction ) {
-      const helpers::gjk_shape sa  = helpers::gjk_prepare( a );
-      const helpers::gjk_shape sb  = helpers::gjk_prepare( b );
-      const helpers::gjk_run   run = helpers::gjk( sa, sb, direction, -1.0 );
-
-      distance_res res;
-      res.converged  = run.converged;
-      res.iterations = run.iterations;
-      res.distance   = 0;
-      res.point_a    = vec3( 0, 0, 0 );
-      res.point_b    = vec3( 0, 0, 0 );
-      res.normal     = vec3( 0, 0, 0 );
-      if( run.deep ) {
-        res.status = gjk_deep;
-        return res;
-      }
-      const fp64 d = len( run.v );
-      res.normal   = run.v / d;
-      res.point_a  = run.point_a - res.normal * a.core.radius;
-      res.point_b  = run.point_b + res.normal * b.core.radius;
-      res.distance = d - ( a.core.radius + b.core.radius );
-      res.status   = res.distance > 0 ? gjk_separated : gjk_shallow;
-      return res;
-    }
-
-    inline bool intersect( const shape &a, const shape &b, const vec3 &direction ) {
-      const helpers::gjk_shape sa = helpers::gjk_prepare( a );
-      const helpers::gjk_shape sb = helpers::gjk_prepare( b );
-      const fp64               r  = a.core.radius + b.core.radius;
-      return helpers::gjk( sa, sb, direction, r ).intersect;
-    }
-
-  } // namespace geometric
-} // namespace styx
-
-namespace styx {
-  namespace geometric {
-
-    // The convex hull of `count` points, written to `out` (the work memory goes to `scratch`,
-    // which may be the same arena). Quickhull, with a tolerance that scales with the points'
-    // coordinates: points within it of the hull are left out, and neighbouring triangles in one
-    // plane are merged into one polygon face, so a box's corners give six square faces.
-    //
-    // Points that span no volume give a flat hull (a convex polygon), a segment or a point, as
-    // hull_data::dimension says. nullptr when count is 0. The vertices are moved onto the
-    // hull's centre of mass, hull_data::centroid in the input's space; place a shape of it with
-    // make_hull at that point to cover the input points.
-    //
-    // Memory, for n points: `out` gets at most 164 * n + 256 bytes, reached when every point
-    // ends up on the hull (fewer hull vertices, less). `scratch` has no bound as tight: it grows
-    // with the faces Quickhull makes and discards on the way, which depends on the points. As
-    // measured: about 100 KB at least (its lists grow in 16 KB blocks), then about 1.2 KB per
-    // point when every point ends up on the hull, 800 bytes for points on two rings and 150
-    // bytes when most points lie inside. A growing arena, or a fixed one with room to spare, is
-    // the safe choice; a fixed arena that runs out stops through STYX_MEM_FAIL.
-    const hull_data *make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch
-    );
-
+    bool            mpr_intersect( const shape &a, const shape &b );
+    penetration_res mpr_penetration( const shape &a, const shape &b );
   } // namespace geometric
 } // namespace styx
 
 #include <cfloat>
-#include <utility>
 
 namespace styx {
   namespace geometric {
     namespace helpers {
+      // MPR stops refining when the support point in the portal's normal is within this of the
+      // portal, relative to the size of A - B there.
+      constexpr fp64   mpr_relative_tolerance = 1e-9;
+      constexpr uint32 mpr_max_iterations     = 128;
 
-      // No face, vertex or point: the end of a list, nothing found.
-      constexpr uint32 qh_none = 0xFFFFFFFFu;
-
-      // ---- The face mesh, shared by Quickhull and (later) EPA ----------------------------------
-
-      // A triangle of the mesh: its corners counter-clockwise seen from outside, the face across
-      // each edge (edge e runs from v[e] to v[( e + 1 ) % 3]), its plane, and the head of its
-      // list of points that lie above it.
-      struct fm_face {
-        vec3   normal; // outward, length 1 (0 for a degenerate triangle)
-        fp64   offset; // dot( normal, p ) == offset on the plane
-        uint32 v[3];
-        uint32 n[3];
-        uint32 conflict; // first point above the face (Quickhull), qh_none if none
-        uint32 mark;     // the search that last visited the face
-        bool   alive;
-      };
-
-      // An edge of the horizon: edge e of a face that the eye sees, whose neighbour it doesn't.
-      struct fm_edge {
-        uint32 face;
-        uint32 e;
-      };
-
-      // A frame of the horizon search: a visible face and which of its edges are left.
-      struct fm_frame {
-        uint32 face;
-        uint32 first; // the first edge to look across
-        uint32 done;  // edges looked across so far
-        uint32 count; // edges to look across: 3 for the first face, 2 after (not the way in)
-      };
-
-      struct fm_mesh {
-        col::block_array<vec3>     points;
-        col::block_array<fm_face>  faces;
-        col::fixed_array<uint32>   visible; // the last search's visible faces
-        col::fixed_array<fm_edge>  horizon; // the last search's horizon, a closed loop in order
-        col::fixed_array<fm_frame> stack;
-        uint32                     search; // the current search's mark
-        fp64                       eps;    // a point further than this above a face sees it
-
-        // A hull of n points has at most 2n - 4 faces alive at once, so a search sees at most
-        // that many, and the horizon has fewer edges than the faces it borders have.
-        fm_mesh( mem::arena_ref a, std::size_t max_points )
-        : points( a ), faces( a ), visible( a, 2 * max_points ), horizon( a, 6 * max_points ),
-          stack( a, 2 * max_points ), search( 0 ), eps( 0 ) {}
-
-        fp64 distance( uint32 f, const vec3 &p ) const {
-          return dot( faces[f].normal, p ) - faces[f].offset;
-        }
-
-        uint32 add_face( uint32 a, uint32 b, uint32 c ) {
-          fm_face f;
-          vec3    n = cross( points[b] - points[a], points[c] - points[a] );
-          fp64    l = len( n );
-          f.normal  = l > 0 ? n / l : vec3( 0, 0, 0 );
-          f.offset  = dot( f.normal, points[a] );
-          f.v[0]    = a;
-          f.v[1]    = b;
-          f.v[2]    = c;
-          f.n[0] = f.n[1] = f.n[2] = qh_none;
-          f.conflict               = qh_none;
-          f.mark                   = 0;
-          f.alive                  = true;
-          faces.push( f );
-          return uint32( faces.count - 1 );
-        }
-
-        // Which edge of face f borders face g.
-        uint32 edge_to( uint32 f, uint32 g ) const {
-          const fm_face &x = faces[f];
-          return x.n[0] == g ? 0 : ( x.n[1] == g ? 1 : 2 );
-        }
-
-        // Finds the faces that the point `eye` sees, starting from `start` (which must see it),
-        // and the horizon around them: the edges between a face it sees and one it doesn't, as a
-        // closed loop, each edge's end the next one's start. A depth-first search over the
-        // faces, crossing each edge the way the faces are wound.
-        void find_horizon( uint32 start, const vec3 &eye ) {
-          ++search;
-          visible.count     = 0;
-          horizon.count     = 0;
-          stack.count       = 0;
-          faces[start].mark = search;
-          visible.push( start );
-          stack.push( fm_frame{ start, 0, 0, 3 } );
-          while( stack.count > 0 ) {
-            fm_frame &top = stack[stack.count - 1];
-            if( top.done == top.count ) {
-              stack.count -= 1;
-              continue;
-            }
-            uint32 f = top.face;
-            uint32 e = ( top.first + top.done ) % 3;
-            top.done += 1;
-            uint32 g = faces[f].n[e];
-            if( faces[g].mark == search ) {
-              continue;
-            }
-            if( distance( g, eye ) > eps ) {
-              faces[g].mark = search;
-              visible.push( g );
-              stack.push( fm_frame{ g, ( edge_to( g, f ) + 1 ) % 3, 0, 2 } );
-            } else {
-              horizon.push( fm_edge{ f, e } );
-            }
-          }
-        }
-
-        // Replaces the visible faces with a fan of new faces from the horizon to vertex `eye`;
-        // returns the first new face (the rest follow it, one per horizon edge, in order).
-        uint32 add_cone( uint32 eye ) {
-          uint32      first = uint32( faces.count );
-          std::size_t h     = horizon.count;
-          for( std::size_t i = 0; i < h; ++i ) {
-            const fm_edge &he                 = horizon[i];
-            uint32         a                  = faces[he.face].v[he.e];
-            uint32         b                  = faces[he.face].v[( he.e + 1 ) % 3];
-            uint32         g                  = faces[he.face].n[he.e];
-            uint32         nf                 = add_face( a, b, eye );
-            faces[nf].n[0]                    = g;
-            faces[g].n[edge_to( g, he.face )] = nf;
-          }
-          for( std::size_t i = 0; i < h; ++i ) {
-            uint32 nf      = first + uint32( i );
-            faces[nf].n[1] = first + uint32( ( i + 1 ) % h );
-            faces[nf].n[2] = first + uint32( ( i + h - 1 ) % h );
-          }
-          for( std::size_t i = 0; i < visible.count; ++i ) {
-            faces[visible[i]].alive = false;
-          }
-          return first;
-        }
-      };
-
-      // ---- Small helpers ----------------------------------------------------------------------
-
-      // Distance from p to the line through a with direction u (length 1).
-      inline fp64 qh_line_distance( const vec3 &p, const vec3 &a, const vec3 &u ) {
-        vec3 d = p - a;
-        return len( d - u * dot( d, u ) );
+      // The prepared shape with its radius: MPR works on the whole shape, not the core.
+      inline gjk_shape mpr_prepare( const shape &s ) {
+        gjk_shape p   = gjk_prepare( s );
+        p.core.radius = s.core.radius;
+        return p;
       }
 
-      inline fp64 qh_segment_distance( const vec3 &p, const vec3 &a, const vec3 &b ) {
-        vec3 ab = b - a;
-        fp64 l2 = len_sqr( ab );
-        fp64 t  = 0;
-        if( l2 > 0 ) {
-          t = dot( p - a, ab ) / l2;
-          t = t < 0 ? 0 : ( t > 1 ? 1 : t );
-        }
-        return len( p - ( a + ab * t ) );
+      inline gjk_vertex mpr_support( const gjk_shape &a, const gjk_shape &b, const vec3 &d ) {
+        gjk_vertex v;
+        v.a = gjk_support( a, d );
+        v.b = gjk_support( b, -d );
+        v.w = v.a - v.b;
+        return v;
       }
 
-      // Sorts idx[0..n) by ( u[i], v[i] ) ascending, then index (heapsort: no recursion, no extra
-      // memory, the same order every time).
-      inline bool qh_less( const fp64 *u, const fp64 *v, uint32 a, uint32 b ) {
-        if( u[a] != u[b] ) {
-          return u[a] < u[b];
-        }
-        if( v[a] != v[b] ) {
-          return v[a] < v[b];
-        }
-        return a < b;
+      inline vec3 mpr_unit( const vec3 &v ) { return v / len( v ); }
+
+      // What portal discovery found.
+      enum mpr_found : uint32 {
+        mpr_apart  = 0, // the origin is outside A - B
+        mpr_portal = 1, // v[1], v[2], v[3] form a portal the ray from v[0] to the origin crosses
+        mpr_on_ray = 2, // the origin lies on the segment v[0] to v[1]
+        mpr_flat   = 3, // A - B has no extent across v[0], v[1]: MPR can't decide
+      };
+
+      // The state of one query: v[0] the interior point, v[1..3] the portal.
+      struct mpr_state {
+        gjk_vertex v[4];
+        fp64       eps; // rounding at the size of A - B
+        uint32     iterations;
+        vec3       flat_normal; // mpr_flat: a direction in which A - B has no extent
+      };
+
+      // The portal's normal, away from v[0] (not of length 1).
+      inline vec3 mpr_portal_normal( const mpr_state &s ) {
+        return cross( s.v[2].w - s.v[1].w, s.v[3].w - s.v[1].w );
       }
 
-      inline void qh_sift(
-        uint32 *idx, std::size_t root, std::size_t end, const fp64 *u, const fp64 *v
-      ) {
+      // Replaces a portal vertex with v4 so that the ray from v[0] through the origin still
+      // crosses the portal.
+      inline void mpr_expand( mpr_state &s, const gjk_vertex &v4 ) {
+        const vec3 x = cross( v4.w, s.v[0].w );
+        if( dot( s.v[1].w, x ) > 0 ) {
+          if( dot( s.v[2].w, x ) > 0 ) {
+            s.v[1] = v4;
+          } else {
+            s.v[3] = v4;
+          }
+        } else {
+          if( dot( s.v[3].w, x ) > 0 ) {
+            s.v[2] = v4;
+          } else {
+            s.v[1] = v4;
+          }
+        }
+      }
+
+      // Whether v4 lies no further out along the unit normal n than the portal does (within the
+      // tolerance): then the portal is on the boundary of A - B.
+      inline bool mpr_reached( const mpr_state &s, const gjk_vertex &v4, const vec3 &n ) {
+        const fp64 d4  = dot( v4.w, n );
+        fp64       gap = d4 - dot( s.v[1].w, n );
+        const fp64 g2  = d4 - dot( s.v[2].w, n );
+        const fp64 g3  = d4 - dot( s.v[3].w, n );
+        gap            = g2 < gap ? g2 : gap;
+        gap            = g3 < gap ? g3 : gap;
+        const fp64 tol = mpr_relative_tolerance * ( d4 > 0 ? d4 : -d4 );
+        return gap <= ( tol > s.eps ? tol : s.eps );
+      }
+
+      // Finds a portal: three support points whose triangle the ray from the interior point v[0]
+      // towards the origin crosses (the first phase of MPR).
+      inline mpr_found mpr_discover( const gjk_shape &a, const gjk_shape &b, mpr_state &s ) {
+        s.iterations    = 0;
+        s.v[0].a        = a.position;
+        s.v[0].b        = b.position;
+        s.v[0].w        = a.position - b.position;
+        const fp64 size = len( a.position ) + len( b.position ) + 1; // the scale of the coordinates
+        s.eps           = 64 * DBL_EPSILON * size;
+        const bool centred = len( s.v[0].w ) <= s.eps;
+        if( centred ) {
+          // The centres coincide, so the origin is inside: a nearby point serves as the interior
+          // point, unless A - B has no extent towards it.
+          s.v[0].w = vec3( 16 * s.eps, 0, 0 );
+        }
+
+        vec3 n = -s.v[0].w;
+        s.v[1] = mpr_support( a, b, n );
+        if( dot( s.v[1].w, n ) <= 0 ) {
+          s.flat_normal = vec3( 1, 0, 0 );
+          return centred ? mpr_flat : mpr_apart;
+        }
+        n = cross( s.v[0].w, s.v[1].w );
+        if( len( n ) <= s.eps * len( s.v[1].w - s.v[0].w ) ) {
+          return mpr_on_ray; // v[0], the origin and v[1] are in line, v[1] beyond the origin
+        }
+        s.v[2] = mpr_support( a, b, n );
+        if( dot( s.v[2].w, n ) <= 0 ) {
+          // Nothing beyond the plane through v[0], v[1] and the origin: the origin is outside,
+          // unless A - B is flat in that plane.
+          const gjk_vertex o = mpr_support( a, b, -n );
+          s.flat_normal      = mpr_unit( n );
+          return dot( o.w, -n ) <= s.eps * len( n ) && dot( s.v[2].w, n ) >= -s.eps * len( n ) ?
+                   mpr_flat :
+                   mpr_apart;
+        }
+        n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
+        if( dot( n, s.v[0].w ) > 0 ) {
+          const gjk_vertex t = s.v[1];
+          s.v[1]             = s.v[2];
+          s.v[2]             = t;
+          n                  = -n;
+        }
         for( ;; ) {
-          std::size_t child = 2 * root + 1;
-          if( child >= end ) {
-            return;
+          if( s.iterations == mpr_max_iterations ) {
+            s.flat_normal = mpr_unit( n );
+            return mpr_flat; // no portal found: rounding, let GJK decide
           }
-          if( child + 1 < end && qh_less( u, v, idx[child], idx[child + 1] ) ) {
-            ++child;
+          ++s.iterations;
+          s.v[3] = mpr_support( a, b, n );
+          if( dot( s.v[3].w, n ) <= 0 ) {
+            return mpr_apart;
           }
-          if( !qh_less( u, v, idx[root], idx[child] ) ) {
-            return;
+          if( dot( cross( s.v[1].w, s.v[3].w ), s.v[0].w ) < 0 ) {
+            s.v[2] = s.v[3]; // the origin is outside the face v0, v1, v3
+          } else if( dot( cross( s.v[3].w, s.v[2].w ), s.v[0].w ) < 0 ) {
+            s.v[1] = s.v[3]; // the origin is outside the face v0, v3, v2
+          } else {
+            return mpr_portal;
           }
-          std::swap( idx[root], idx[child] );
-          root = child;
+          n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
         }
       }
 
-      inline void qh_sort( uint32 *idx, std::size_t n, const fp64 *u, const fp64 *v ) {
-        if( n < 2 ) {
-          return;
+      // The answer when MPR can't decide (A - B without volume): GJK's.
+      inline bool mpr_fallback( const gjk_shape &a, const gjk_shape &b ) {
+        gjk_shape ca   = a;
+        gjk_shape cb   = b;
+        ca.core.radius = 0;
+        cb.core.radius = 0;
+        return gjk( ca, cb, vec3( 0, 0, 0 ), a.core.radius + b.core.radius ).intersect;
+      }
+
+      // Whether the shapes intersect: refines the portal until the origin is on its inner side
+      // (inside the tetrahedron with v[0]) or the support plane beyond it leaves the origin out.
+      inline bool mpr_intersect( const gjk_shape &a, const gjk_shape &b ) {
+        mpr_state       s;
+        const mpr_found f = mpr_discover( a, b, s );
+        if( f == mpr_apart ) {
+          return false;
         }
-        for( std::size_t start = n / 2; start-- > 0; ) {
-          qh_sift( idx, start, n, u, v );
+        if( f == mpr_on_ray ) {
+          return true;
         }
-        for( std::size_t end = n - 1; end > 0; --end ) {
-          std::swap( idx[0], idx[end] );
-          qh_sift( idx, 0, end, u, v );
+        if( f == mpr_flat ) {
+          return mpr_fallback( a, b );
+        }
+        for( ;; ) {
+          const vec3 n = mpr_portal_normal( s );
+          if( dot( s.v[1].w, n ) >= 0 ) {
+            return true; // the origin is inside the tetrahedron
+          }
+          if( s.iterations == mpr_max_iterations ) {
+            return mpr_fallback( a, b );
+          }
+          ++s.iterations;
+          const gjk_vertex v4 = mpr_support( a, b, n );
+          if( dot( v4.w, n ) < 0 ) {
+            return false; // the support plane leaves the origin outside
+          }
+          const fp64 l = len( n );
+          if( l == 0 || mpr_reached( s, v4, n / l ) ) {
+            return false; // the portal is on the boundary and the origin beyond it
+          }
+          mpr_expand( s, v4 );
         }
       }
 
-      // ---- The result, before it is written out -----------------------------------------------
-
-      // Polygons over input point indices, in scratch memory.
-      struct qh_polys {
-        col::block_array<uint32> first; // polygon k's vertices: verts[first[k] .. first[k + 1])
-        col::block_array<uint32> verts;
-        col::block_array<vec3>   normals;
-
-        explicit qh_polys( mem::arena_ref a ) : first( a ), verts( a ), normals( a ) {
-          first.push( 0 );
-        }
-
-        void close( const vec3 &normal ) {
-          first.push( uint32( verts.count ) );
-          normals.push( normal );
-        }
-
-        std::size_t count() const { return normals.count; }
+      // The depth estimate and its points.
+      struct mpr_run {
+        bool   intersect;
+        bool   converged;
+        uint32 iterations;
+        fp64   depth;   // along the normal, >= 0
+        vec3   normal;  // length 1, from B towards A
+        vec3   point_a; // A's and B's points: point_a - point_b == -normal * depth
+        vec3   point_b;
       };
 
-      // Writes the hull: the vertices the polygons use (in input order, moved onto the centroid),
-      // the faces with their planes, and each vertex's neighbours along the edges.
-      inline const hull_data *qh_write(
-        const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
-        std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
-        mem::arena_ref out, mem::arena_ref scratch
-      ) {
-        // The vertices: those the faces use, or `extra` when there are no faces.
-        uint32 *remap = scratch.push_array<uint32>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
-          remap[i] = qh_none;
+      // The result at the portal, which lies on the boundary of A - B: its plane is a supporting
+      // plane there, so the depth is the origin's distance to it along its normal. The points
+      // come from the point of the portal closest to the origin's projection onto it, as weights
+      // of the corners, so they stay on their shapes; when the projection falls outside the
+      // portal, point_a - point_b differs from normal * distance sideways by that much.
+      inline mpr_run mpr_at_portal( const mpr_state &s, mpr_run r ) {
+        const vec3 n = mpr_unit( mpr_portal_normal( s ) );
+        r.depth      = dot( s.v[1].w, n );
+        r.depth      = r.depth > 0 ? r.depth : 0;
+        r.normal     = -n;
+        gjk_vertex t[3];
+        for( uint32 k = 0; k < 3; ++k ) {
+          t[k]   = s.v[k + 1];
+          t[k].w = s.v[k + 1].w - n * r.depth; // moved so that the projection is the origin
         }
-        for( std::size_t i = 0; i < polys.verts.count; ++i ) {
-          remap[polys.verts[i]] = 0;
+        const gjk_sub w = gjk_triangle( t, 0, 1, 2 );
+        r.point_a       = t[w.index[0]].a * w.weight[0];
+        r.point_b       = t[w.index[0]].b * w.weight[0];
+        for( uint32 k = 1; k < w.count; ++k ) {
+          r.point_a += t[w.index[k]].a * w.weight[k];
+          r.point_b += t[w.index[k]].b * w.weight[k];
         }
-        for( std::size_t i = 0; i < extra_count; ++i ) {
-          remap[extra[i]] = 0;
-        }
-        uint32 nv = 0;
-        for( std::size_t i = 0; i < n; ++i ) {
-          if( remap[i] != qh_none ) {
-            remap[i] = nv++;
-          }
-        }
-        uint32 padded = ( nv + 3 ) & ~uint32( 3 );
-        fp64  *x      = out.push_array<fp64>( padded );
-        fp64  *y      = out.push_array<fp64>( padded );
-        fp64  *z      = out.push_array<fp64>( padded );
-        for( std::size_t i = 0; i < n; ++i ) {
-          if( remap[i] != qh_none ) {
-            vec3 p      = points[i] - centroid;
-            x[remap[i]] = p.x;
-            y[remap[i]] = p.y;
-            z[remap[i]] = p.z;
-          }
-        }
-        for( uint32 i = nv; i < padded; ++i ) {
-          x[i] = x[0];
-          y[i] = y[0];
-          z[i] = z[0];
-        }
-
-        // The faces, their planes through the moved vertices.
-        uint32  nf      = uint32( polys.count() );
-        vec3   *normals = out.push_array<vec3>( nf );
-        fp64   *offsets = out.push_array<fp64>( nf );
-        uint32 *ffirst  = out.push_array<uint32>( nf + 1 );
-        uint32 *fverts  = out.push_array<uint32>( polys.verts.count );
-        for( std::size_t i = 0; i < polys.verts.count; ++i ) {
-          fverts[i] = remap[polys.verts[i]];
-        }
-        for( uint32 f = 0; f <= nf; ++f ) {
-          ffirst[f] = polys.first[f];
-        }
-        for( uint32 f = 0; f < nf; ++f ) {
-          normals[f] = polys.normals[f];
-          fp64 o     = -DBL_MAX;
-          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
-            uint32 v = fverts[k];
-            fp64   d = dot( normals[f], vec3( x[v], y[v], z[v] ) );
-            o        = d > o ? d : o;
-          }
-          offsets[f] = o;
-        }
-
-        // Neighbours: each directed edge a -> b of a face gives a its neighbour b. A closed hull
-        // has every edge in two faces, once each way, so each neighbour comes once. A flat
-        // hull's two faces give each edge both ways in each; the first face alone is enough.
-        // A segment's two ends are each other's neighbours.
-        uint32 *vfirst = out.push_array_zeroed<uint32>( nv + 1 );
-        uint32  scan   = dimension == 2 ? 1 : nf;
-        for( uint32 f = 0; f < scan; ++f ) {
-          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
-            vfirst[fverts[k] + 1] += dimension == 2 ? 2 : 1;
-          }
-        }
-        if( dimension == 1 ) {
-          vfirst[1] = 1;
-          vfirst[2] = 1;
-        }
-        for( uint32 v = 0; v < nv; ++v ) {
-          vfirst[v + 1] += vfirst[v];
-        }
-        uint32 *vn   = out.push_array<uint32>( vfirst[nv] );
-        uint32 *fill = scratch.push_array<uint32>( nv + 1 );
-        for( uint32 v = 0; v <= nv; ++v ) {
-          fill[v] = vfirst[v];
-        }
-        for( uint32 f = 0; f < scan; ++f ) {
-          uint32 b = ffirst[f], e = ffirst[f + 1];
-          for( uint32 k = b; k < e; ++k ) {
-            uint32 a      = fverts[k];
-            uint32 c      = fverts[k + 1 < e ? k + 1 : b];
-            vn[fill[a]++] = c;
-            if( dimension == 2 ) {
-              vn[fill[c]++] = a;
-            }
-          }
-        }
-        if( dimension == 1 ) {
-          vn[0] = 1;
-          vn[1] = 0;
-        }
-
-        hull_data *h         = out.push<hull_data>();
-        h->x                 = x;
-        h->y                 = y;
-        h->z                 = z;
-        h->normals           = normals;
-        h->offsets           = offsets;
-        h->face_first        = ffirst;
-        h->face_vertices     = fverts;
-        h->vertex_first      = vfirst;
-        h->vertex_neighbours = vn;
-        h->vertex_count      = nv;
-        h->padded_count      = padded;
-        h->face_count        = nf;
-        h->dimension         = dimension;
-        h->volume            = volume;
-        h->centroid          = centroid;
-        return h;
+        return r;
       }
 
-      // ---- Flat input -------------------------------------------------------------------------
+      // Whether the shapes intersect and, if they do, a depth: the portal the ray from the
+      // interior point (the centres' difference) through the origin crosses is pushed out to the
+      // boundary of A - B, and the depth is along its normal. An estimate: the least depth may be
+      // along another direction.
+      inline mpr_run mpr_penetration( const gjk_shape &a, const gjk_shape &b ) {
+        mpr_run r;
+        r.intersect  = false;
+        r.converged  = true;
+        r.iterations = 0;
+        r.depth      = 0;
+        r.normal     = vec3( 0, 0, 0 );
+        r.point_a    = vec3( 0, 0, 0 );
+        r.point_b    = vec3( 0, 0, 0 );
 
-      // The convex polygon of points that lie in one plane (normal nrm, through points[a]): a
-      // monotone chain in the plane's coordinates, dropping points on an edge.
-      inline const hull_data *qh_flat(
-        const vec3 *points, std::size_t n, uint32 a, uint32 b, const vec3 &nrm, fp64 eps,
-        mem::arena_ref out, mem::arena_ref scratch
-      ) {
-        vec3    u   = norm( points[b] - points[a] );
-        vec3    w   = cross( nrm, u );
-        fp64   *pu  = scratch.push_array<fp64>( n );
-        fp64   *pw  = scratch.push_array<fp64>( n );
-        uint32 *idx = scratch.push_array<uint32>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
-          vec3 d = points[i] - points[a];
-          pu[i]  = dot( d, u );
-          pw[i]  = dot( d, w );
-          idx[i] = uint32( i );
+        mpr_state       s;
+        const mpr_found f = mpr_discover( a, b, s );
+        r.iterations      = s.iterations;
+        if( f == mpr_apart ) {
+          return r;
         }
-        qh_sort( idx, n, pu, pw );
-
-        // Lower then upper chain, counter-clockwise seen from +nrm. A point that doesn't turn
-        // left by more than eps (from the line through the last two) is dropped.
-        uint32     *chain = scratch.push_array<uint32>( 2 * n + 1 );
-        std::size_t k     = 0;
-        for( int pass = 0; pass < 2; ++pass ) {
-          std::size_t base = k;
-          for( std::size_t j = 0; j < n; ++j ) {
-            uint32 i = pass == 0 ? idx[j] : idx[n - 1 - j];
-            while( k >= base + 2 ) {
-              uint32 p = chain[k - 2], q = chain[k - 1];
-              fp64   ex = pu[q] - pu[p], ey = pw[q] - pw[p];
-              fp64   fx = pu[i] - pu[p], fy = pw[i] - pw[p];
-              fp64   l = sqrt( ex * ex + ey * ey );
-              if( l > 0 && ( ex * fy - ey * fx ) / l > eps ) {
-                break;
-              }
-              --k;
-            }
-            chain[k++] = i;
+        if( f == mpr_on_ray ) {
+          r.intersect = true;
+          r.depth     = len( s.v[1].w );
+          r.normal    = -s.v[1].w / r.depth;
+          r.point_a   = s.v[1].a;
+          r.point_b   = s.v[1].b;
+          return r;
+        }
+        if( f == mpr_flat ) {
+          r.intersect = mpr_fallback( a, b );
+          r.normal    = s.flat_normal; // no extent across it: no depth
+          r.point_a   = a.position;
+          r.point_b   = a.position;
+          return r;
+        }
+        bool inside = false;
+        for( ;; ) {
+          const vec3 n = mpr_portal_normal( s );
+          const fp64 l = len( n );
+          if( !inside && dot( s.v[1].w, n ) >= 0 ) {
+            inside = true; // from here on the portal only moves out to the boundary
           }
-          --k; // the last point starts the other chain
+          if( s.iterations == mpr_max_iterations || l == 0 ) {
+            r.converged = false;
+            break;
+          }
+          ++s.iterations;
+          const gjk_vertex v4 = mpr_support( a, b, n );
+          if( !inside && dot( v4.w, n ) < 0 ) {
+            r.iterations = s.iterations;
+            return r; // apart
+          }
+          if( mpr_reached( s, v4, n / l ) ) {
+            if( !inside ) {
+              r.iterations = s.iterations;
+              return r; // the boundary, with the origin beyond it
+            }
+            break;
+          }
+          mpr_expand( s, v4 );
         }
-
-        qh_polys polys( scratch );
-        for( std::size_t i = 0; i < k; ++i ) {
-          polys.verts.push( chain[i] );
+        r.intersect  = inside;
+        r.iterations = s.iterations;
+        if( !inside ) {
+          r.intersect = mpr_fallback( a, b ); // undecided at the limit
+          return r;
         }
-        polys.close( nrm );
-        for( std::size_t i = k; i-- > 0; ) {
-          polys.verts.push( chain[i] );
-        }
-        polys.close( -nrm );
-
-        // The area centroid: a fan of triangles from the first vertex.
-        vec3 c( 0, 0, 0 );
-        fp64 area = 0;
-        for( std::size_t i = 1; i + 1 < k; ++i ) {
-          vec3 p0 = points[chain[0]], p1 = points[chain[i]], p2 = points[chain[i + 1]];
-          fp64 t = dot( cross( p1 - p0, p2 - p0 ), nrm ) / 2;
-          c += ( p0 + p1 + p2 ) * ( t / 3 );
-          area += t;
-        }
-        c = area > 0 ? c / area : points[chain[0]];
-        return qh_write( points, n, polys, nullptr, 0, 2, 0, c, out, scratch );
+        return mpr_at_portal( s, r );
       }
-
-      // ---- Quickhull --------------------------------------------------------------------------
-
-      inline const hull_data *quickhull(
-        const vec3 *points, std::size_t n, mem::arena_ref out, mem::arena_ref scratch
-      ) {
-        // The tolerance scales with the coordinates' size (Gregorius, "Implementing Quickhull").
-        fp64 mx = 0, my = 0, mz = 0;
-        for( std::size_t i = 0; i < n; ++i ) {
-          mx = fabs( points[i].x ) > mx ? fabs( points[i].x ) : mx;
-          my = fabs( points[i].y ) > my ? fabs( points[i].y ) : my;
-          mz = fabs( points[i].z ) > mz ? fabs( points[i].z ) : mz;
-        }
-        fp64 eps = 3 * ( mx + my + mz ) * DBL_EPSILON;
-
-        // The first simplex: the two furthest apart of the six axis extremes, the point furthest
-        // from their line, the point furthest from their plane. Each smaller than eps means the
-        // points are a point, a segment or flat.
-        uint32 ext[6] = { 0, 0, 0, 0, 0, 0 };
-        for( std::size_t i = 1; i < n; ++i ) {
-          const vec3 &p = points[i];
-          ext[0]        = p.x < points[ext[0]].x ? uint32( i ) : ext[0];
-          ext[1]        = p.x > points[ext[1]].x ? uint32( i ) : ext[1];
-          ext[2]        = p.y < points[ext[2]].y ? uint32( i ) : ext[2];
-          ext[3]        = p.y > points[ext[3]].y ? uint32( i ) : ext[3];
-          ext[4]        = p.z < points[ext[4]].z ? uint32( i ) : ext[4];
-          ext[5]        = p.z > points[ext[5]].z ? uint32( i ) : ext[5];
-        }
-        uint32 i0 = ext[0], i1 = ext[1];
-        fp64   best = -1;
-        for( int a = 0; a < 6; ++a ) {
-          for( int b = a + 1; b < 6; ++b ) {
-            fp64 d = len( points[ext[b]] - points[ext[a]] );
-            if( d > best ) {
-              best = d;
-              i0   = ext[a];
-              i1   = ext[b];
-            }
-          }
-        }
-        if( best <= eps ) {
-          uint32 one = 0;
-          return qh_write( points, n, qh_polys( scratch ), &one, 1, 0, 0, points[0], out, scratch );
-        }
-        vec3   u  = norm( points[i1] - points[i0] );
-        uint32 i2 = i0;
-        best      = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
-          fp64 d = qh_line_distance( points[i], points[i0], u );
-          if( d > best ) {
-            best = d;
-            i2   = uint32( i );
-          }
-        }
-        if( best <= eps ) {
-          // A segment: its ends are the extremes along the line.
-          uint32 lo = i0, hi = i0;
-          for( std::size_t i = 0; i < n; ++i ) {
-            fp64 t = dot( points[i] - points[i0], u );
-            lo     = t < dot( points[lo] - points[i0], u ) ? uint32( i ) : lo;
-            hi     = t > dot( points[hi] - points[i0], u ) ? uint32( i ) : hi;
-          }
-          uint32 ends[2] = { lo, hi };
-          vec3   mid     = ( points[lo] + points[hi] ) * 0.5;
-          return qh_write( points, n, qh_polys( scratch ), ends, 2, 1, 0, mid, out, scratch );
-        }
-        vec3   nrm = norm( cross( points[i1] - points[i0], points[i2] - points[i0] ) );
-        uint32 i3  = i0;
-        best       = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
-          fp64 d = fabs( dot( points[i] - points[i0], nrm ) );
-          if( d > best ) {
-            best = d;
-            i3   = uint32( i );
-          }
-        }
-        if( best <= eps ) {
-          return qh_flat( points, n, i0, i1, nrm, eps, out, scratch );
-        }
-
-        // The tetrahedron, wound so that each face looks away from the fourth corner.
-        fm_mesh m( scratch, n );
-        m.eps = eps;
-        for( std::size_t i = 0; i < n; ++i ) {
-          m.points.push( points[i] );
-        }
-        if( dot( points[i3] - points[i0], nrm ) > 0 ) {
-          std::swap( i1, i2 );
-        }
-        uint32 f0 = m.add_face( i0, i1, i2 );
-        uint32 f1 = m.add_face( i0, i3, i1 );
-        uint32 f2 = m.add_face( i1, i3, i2 );
-        uint32 f3 = m.add_face( i2, i3, i0 );
-        // Each face's edge e borders the face that shares its two corners.
-        uint32 tet[4] = { f0, f1, f2, f3 };
-        for( int a = 0; a < 4; ++a ) {
-          for( int e = 0; e < 3; ++e ) {
-            uint32 p = m.faces[tet[a]].v[e], q = m.faces[tet[a]].v[( e + 1 ) % 3];
-            for( int b = 0; b < 4; ++b ) {
-              for( int k = 0; k < 3 && b != a; ++k ) {
-                if( m.faces[tet[b]].v[k] == q && m.faces[tet[b]].v[( k + 1 ) % 3] == p ) {
-                  m.faces[tet[a]].n[e] = tet[b];
-                }
-              }
-            }
-          }
-        }
-
-        // Each point goes on the list of the face it lies furthest above, if any.
-        uint32 *next = scratch.push_array<uint32>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
-          next[i] = qh_none;
-          if( i == i0 || i == i1 || i == i2 || i == i3 ) {
-            continue;
-          }
-          uint32 face = qh_none;
-          fp64   d    = eps;
-          for( int a = 0; a < 4; ++a ) {
-            fp64 x = m.distance( tet[a], points[i] );
-            if( x > d ) {
-              d    = x;
-              face = tet[a];
-            }
-          }
-          if( face != qh_none ) {
-            next[i]                = m.faces[face].conflict;
-            m.faces[face].conflict = uint32( i );
-          }
-        }
-
-        // Faces in creation order: a face's points only ever move to newer faces, so one pass
-        // over the growing list finishes the hull.
-        for( uint32 f = 0; f < m.faces.count; ++f ) {
-          if( !m.faces[f].alive || m.faces[f].conflict == qh_none ) {
-            continue;
-          }
-          uint32 eye = qh_none;
-          fp64   d   = -1;
-          for( uint32 p = m.faces[f].conflict; p != qh_none; p = next[p] ) {
-            fp64 x = m.distance( f, points[p] );
-            if( x > d ) {
-              d   = x;
-              eye = p;
-            }
-          }
-          m.find_horizon( f, points[eye] );
-
-          // The visible faces' points, apart from the eye, need new faces.
-          uint32 orphans = qh_none;
-          for( std::size_t k = 0; k < m.visible.count; ++k ) {
-            fm_face &vf = m.faces[m.visible[k]];
-            for( uint32 p = vf.conflict; p != qh_none; ) {
-              uint32 nx = next[p];
-              if( p != eye ) {
-                next[p] = orphans;
-                orphans = p;
-              }
-              p = nx;
-            }
-            vf.conflict = qh_none;
-          }
-
-          uint32 first = m.add_cone( eye );
-          uint32 last  = uint32( m.faces.count );
-          for( uint32 p = orphans; p != qh_none; ) {
-            uint32 nx   = next[p];
-            uint32 face = qh_none;
-            fp64   most = eps;
-            for( uint32 g = first; g < last; ++g ) {
-              fp64 x = m.distance( g, points[p] );
-              if( x > most ) {
-                most = x;
-                face = g;
-              }
-            }
-            if( face != qh_none ) {
-              next[p]                = m.faces[face].conflict;
-              m.faces[face].conflict = p;
-            }
-            p = nx;
-          }
-        }
-
-        // Merge neighbouring triangles that lie in one plane: across an edge where neither
-        // triangle's far corner is more than eps below the other's plane. Union-find, each group
-        // named by its lowest face.
-        std::size_t nf    = m.faces.count;
-        uint32     *group = scratch.push_array<uint32>( nf );
-        for( std::size_t f = 0; f < nf; ++f ) {
-          group[f] = uint32( f );
-        }
-        for( uint32 f = 0; f < nf; ++f ) {
-          if( !m.faces[f].alive ) {
-            continue;
-          }
-          for( uint32 e = 0; e < 3; ++e ) {
-            uint32 g = m.faces[f].n[e];
-            if( g < f ) {
-              continue;
-            }
-            uint32 ge    = m.edge_to( g, f );
-            uint32 far_g = m.faces[g].v[( ge + 2 ) % 3];
-            uint32 far_f = m.faces[f].v[( e + 2 ) % 3];
-            if( m.distance( f, points[far_g] ) > -eps && m.distance( g, points[far_f] ) > -eps ) {
-              uint32 a = f, b = g;
-              while( group[a] != a ) {
-                a = group[a];
-              }
-              while( group[b] != b ) {
-                b = group[b];
-              }
-              if( a < b ) {
-                group[b] = a;
-              } else {
-                group[a] = b;
-              }
-            }
-          }
-        }
-        for( std::size_t f = 0; f < nf; ++f ) {
-          uint32 r = uint32( f );
-          while( group[r] != r ) {
-            r = group[r];
-          }
-          group[f] = r;
-        }
-
-        // Each group's polygon: its boundary edges, chained end to start, from the first one
-        // found; collinear corners dropped. The normal sums the triangles' area vectors.
-        col::hash_map<uint64, uint32> step( scratch, nf );
-        vec3                         *area  = scratch.push_array<vec3>( nf );
-        uint32                       *start = scratch.push_array<uint32>( nf );
-        for( std::size_t f = 0; f < nf; ++f ) {
-          area[f]  = vec3( 0, 0, 0 );
-          start[f] = qh_none;
-        }
-        for( uint32 f = 0; f < nf; ++f ) {
-          if( !m.faces[f].alive ) {
-            continue;
-          }
-          const fm_face &x = m.faces[f];
-          uint32         r = group[f];
-          area[r] += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
-          for( uint32 e = 0; e < 3; ++e ) {
-            if( group[x.n[e]] != r ) {
-              uint32 a = x.v[e], b = x.v[( e + 1 ) % 3];
-              step.insert( ( uint64( r ) << 32 ) | a, b );
-              start[r] = start[r] == qh_none ? a : start[r];
-            }
-          }
-        }
-        qh_polys polys( scratch );
-        uint32  *loop = scratch.push_array<uint32>( n + 1 );
-        for( uint32 r = 0; r < nf; ++r ) {
-          if( start[r] == qh_none ) {
-            continue;
-          }
-          std::size_t k = 0;
-          uint32      v = start[r];
-          do {
-            loop[k++]  = v;
-            uint32 *nx = step.find( ( uint64( r ) << 32 ) | v );
-            v          = nx ? *nx : start[r];
-          } while( v != start[r] && k <= n );
-          std::size_t kept = 0;
-          for( std::size_t i = 0; i < k; ++i ) {
-            uint32 prev = loop[( i + k - 1 ) % k], cur = loop[i], nxt = loop[( i + 1 ) % k];
-            if( qh_segment_distance( points[cur], points[prev], points[nxt] ) > eps ) {
-              polys.verts.push( cur );
-              ++kept;
-            }
-          }
-          if( kept < 3 ) {
-            polys.verts.count -= kept;
-            continue;
-          }
-          polys.close( norm( area[r] ) );
-        }
-
-        // Volume and centroid: tetrahedra from a reference corner to each face's fan.
-        vec3 o = points[polys.verts[0]];
-        vec3 c( 0, 0, 0 );
-        fp64 vol = 0;
-        for( std::size_t f = 0; f < polys.count(); ++f ) {
-          uint32 b = polys.first[f], e = polys.first[f + 1];
-          vec3   p0 = points[polys.verts[b]];
-          for( uint32 k = b + 1; k + 1 < e; ++k ) {
-            vec3 p1 = points[polys.verts[k]], p2 = points[polys.verts[k + 1]];
-            fp64 t = dot( p0 - o, cross( p1 - o, p2 - o ) ) / 6;
-            c += ( o + p0 + p1 + p2 ) * ( t / 4 );
-            vol += t;
-          }
-        }
-        c = vol > 0 ? c / vol : o;
-        return qh_write( points, n, polys, nullptr, 0, 3, vol, c, out, scratch );
-      }
-
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -22448,13 +23426,22 @@ namespace styx {
 namespace styx {
   namespace geometric {
 
-    inline const hull_data *make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch
-    ) {
-      if( count == 0 ) {
-        return nullptr;
-      }
-      return helpers::quickhull( points, count, out, scratch );
+    inline bool mpr_intersect( const shape &a, const shape &b ) {
+      return helpers::mpr_intersect( helpers::mpr_prepare( a ), helpers::mpr_prepare( b ) );
+    }
+
+    inline penetration_res mpr_penetration( const shape &a, const shape &b ) {
+      const helpers::mpr_run r =
+        helpers::mpr_penetration( helpers::mpr_prepare( a ), helpers::mpr_prepare( b ) );
+      penetration_res p;
+      p.intersect  = r.intersect;
+      p.converged  = r.converged;
+      p.iterations = r.iterations;
+      p.distance   = -r.depth;
+      p.point_a    = r.point_a;
+      p.point_b    = r.point_b;
+      p.normal     = r.normal;
+      return p;
     }
 
   } // namespace geometric
