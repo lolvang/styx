@@ -725,7 +725,8 @@ per function (`;; ==== name ====`, the name read from the symbol):
 python tools/kit/asm.py build/clang/mem-masked-speed/mem-masked-speed-v4.exe --match copy_detail
 ```
 
-`tools/kit/run.py` runs the kit. Each compiler (clang and MSVC on Windows, clang and gcc on Linux
+`tools/kit/run.py` runs the kit; [tools/kit/README.md](tools/kit/README.md) is the guide for the
+people who run it for us (what to install, what to run, what the archive holds). Each compiler (clang and MSVC on Windows, clang and gcc on Linux
 through `tools/linux/gcc_build.py`) builds the kit's steps twice: every level for its oldest CPU
 (`-Dprogram-cpu=oldest`, the bench steps' default), and every level for this CPU
 (`-Dbench-cpu=native`, `-Dprogram-cpu=target`, and MSVC's `-Dfavor` for the CPU's vendor). After each build the programs run one after another, pinned to the best-ranked core,
@@ -749,6 +750,13 @@ when none is given; `-Doptimize=debug` times debug builds. They build every leve
 has, each with that level's oldest target CPU, next to the scalar code built with the same target
 CPU.
 [benchmarks/README.md](benchmarks/README.md) lists them and explains how to add one.
+
+### Running them on another computer
+
+The benchmark kit runs the benchmarks and the timing explorations on someone else's computer with
+one command and packs the results, with the machine code of the studied functions, into one
+archive to send back. [tools/kit/README.md](tools/kit/README.md) tells them what to install and
+run.
 
 ## Explorations
 
