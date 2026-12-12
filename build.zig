@@ -476,15 +476,22 @@ const Spec = struct {
 // Each entry builds its source in release and runs it, once per level if it has levels (with
 // VECMATH_<LEVEL> unless level_macro is false, the program named <step>-<level>), else once
 // (named <step>). cpu: "target" builds for the target CPU (default: this machine), "oldest" for
-// each level's oldest CPU (levels this machine lacks are left out). min_level: the level the
-// program needs at least; the entry is left out when the target CPU lacks it. Entries with the
-// same step name add to one step.
-fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedTarget) void {
+// each level's oldest CPU (levels this machine lacks are left out). -Dprogram-cpu sets cpu for
+// every entry; with oldest, a program without levels is built for the oldest CPU of the target's
+// highest level. min_level: the level the program needs at least; the entry is left out when the
+// target CPU lacks it. Entries with the same step name add to one step.
+fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedTarget, program_cpu: ?[]const u8) void {
   const host = b.graph.host.result.cpu;
+  if (program_cpu) |c| {
+    if (!std.mem.eql(u8, c, "oldest") and !std.mem.eql(u8, c, "target")) {
+      std.process.fatal("-Dprogram-cpu must be target or oldest, not {s}", .{c});
+    }
+  }
   for (spec.programs) |p| {
     const step = if (b.top_level_steps.get(p.step)) |tls| &tls.step else b.step(p.step, p.description);
-    const oldest = std.mem.eql(u8, p.cpu, "oldest");
-    if (!oldest and !std.mem.eql(u8, p.cpu, "target")) {
+    const cpu = program_cpu orelse p.cpu;
+    const oldest = std.mem.eql(u8, cpu, "oldest");
+    if (!oldest and !std.mem.eql(u8, cpu, "target")) {
       std.process.fatal("programs.json: {s}: cpu must be target or oldest, not {s} (min_level names a level the program needs)", .{ p.step, p.cpu });
     }
     if (p.min_level) |m| {
@@ -493,7 +500,8 @@ fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedT
       }
     }
     if (p.levels.len == 0) {
-      out.add(step, p.step, addProgram(b, p.step, target, p.source, p.macros));
+      const t = if (oldest) minCpuTarget(b, target, topLevel(target.result.cpu)) else target;
+      out.add(step, p.step, addProgram(b, p.step, t, p.source, p.macros));
       continue;
     }
     for (p.levels) |l| {
@@ -678,5 +686,5 @@ pub fn build(b: *std.Build) void {
   bench_step.dependOn(bench.chain(chains_spec, all_mixed, null));
 
   // Explorations (explorations/): the steps listed in programs.json.
-  addPrograms(b, spec, &out, target);
+  addPrograms(b, spec, &out, target, b.option([]const u8, "program-cpu", spec.option(b, "program-cpu")));
 }

@@ -24,6 +24,7 @@ inlined into them; calls name their target.
 """
 
 import argparse
+import functools
 import glob
 import os
 import re
@@ -42,6 +43,7 @@ def fail(msg: str) -> None:
 
 # --- the disassembler ---------------------------------------------------------------------------
 
+@functools.cache
 def find_dumpbin() -> str:
     found = shutil.which("dumpbin")
     if found:
@@ -240,7 +242,7 @@ def natural(name: str) -> list[object]:
 
 def annotate(line: str) -> str:
     """A call or jump to a named function gets that function's readable name as a comment."""
-    m = re.search(r"\b(call|jmp)\s+(\?\S+|_Z\w+)", line)
+    m = re.search(r"\b(call|jmp)\s+(?:[0-9a-f]+ <)?(\?[^\s>]+|_Z[\w.]+)", line)
     return f"{line}  ; {readable(m.group(2))}" if m else line
 
 

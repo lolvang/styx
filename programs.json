@@ -99,6 +99,21 @@
       "help": "the bench-* steps: CPU for the scalar builds; a CPU this machine can't run is an error"
     },
     {
+      "name": "program-cpu",
+      "type": "enum",
+      "values": ["target", "oldest"],
+      "default": "each entry's cpu",
+      "help": "the programs.json steps (explorations): build every program for the target CPU, or each level for its oldest CPU (a program without levels: the oldest CPU of the target's highest level)"
+    },
+    {
+      "name": "favor",
+      "type": "enum",
+      "values": ["blend", "AMD64", "INTEL64"],
+      "default": "blend",
+      "help": "the bench-* and programs.json steps: MSVC's /favor, which tunes the code for one CPU vendor (build.py only)",
+      "msvc_only": true
+    },
+    {
       "name": "bench-asm",
       "type": "bool",
       "default": "false",
@@ -162,7 +177,7 @@
       "group": "benchmarks",
       "description": "Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs",
       "builds": "as bench-simd-paths",
-      "kit": { "size": "small", "seconds": 7 }
+      "kit": { "size": "small", "seconds": 7, "asm": false }
     },
     {
       "step": "bench-chains",
@@ -176,7 +191,7 @@
       "group": "benchmarks",
       "description": "Benchmark the long-running simulations named by -Dsim (required) per SIMD level against scalar code, each reported alone; not part of bench",
       "builds": "as bench-simd-paths",
-      "kit": { "size": "large", "seconds": 279, "args": ["local-to-world,entity-map,name-map"] }
+      "kit": { "size": "large", "seconds": 279, "options": ["-Dsim=local-to-world,entity-map,name-map"] }
     }
   ],
   "programs": [

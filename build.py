@@ -11,7 +11,6 @@ environment is read once and kept in build/msvc/vcvars.json. Output goes to buil
 Standard library only.
 """
 
-import _winapi
 import concurrent.futures
 import ctypes
 import gzip
@@ -26,6 +25,9 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
+
+if sys.platform == "win32":
+    import _winapi  # GzipPipe's named pipe; Linux imports build.py only for programs.json (tools/kit)
 
 from tools import single_header
 
@@ -237,6 +239,12 @@ def arch_flags(cpu: str | None) -> list[str]:
         fail(f"unknown CPU for MSVC: {cpu} (use native, {', '.join(CPU_ARCH)})")
     arch = CPU_ARCH[cpu]
     return [f"-arch:{arch}"] if arch else []
+
+
+def favor_flags(opts: Options) -> list[str]:
+    """-favor:<vendor> for -Dfavor (the bench-* and programs.json steps); none for blend, the default."""
+    favor = opt_str(opts, "favor")
+    return [f"-favor:{favor}"] if favor and favor != "blend" else []
 
 
 def vecmath_macros(opts: Options, level: str) -> list[str]:
@@ -635,7 +643,7 @@ class Bench:
                 files.append(str(out / f"{name}.txt"))
                 if name not in jobs:
                     flags = (COMMON + (DEBUG if self.debug else RELEASE) + ["-EHsc"] + extra
-                             + arch_flags(cpu) + vecmath_macros(self.opts, l))
+                             + arch_flags(cpu) + favor_flags(self.opts) + vecmath_macros(self.opts, l))
                     jobs[name] = Job(out, name, flags, source, self.debug, asm=asm, label=f"{step}: {name} ({self.mode})")
         self.build([compare, *jobs.values()])
         if not runs(self.opts):
@@ -714,7 +722,7 @@ PROGRAM_FIELDS = {"step", "description", "source", "levels", "level_macro", "cpu
 OPTION_FIELDS = {"name", "type", "values", "default", "help", "standard", "zig_only", "msvc_only"}
 STEP_FIELDS = {"step", "group", "description", "builds", "kit"}
 # The benchmark kit's entry on a step or program (tools/kit reads it; the builds only check it).
-KIT_FIELDS = {"size", "seconds", "args", "asm"}
+KIT_FIELDS = {"size", "seconds", "args", "options", "asm"}
 KIT_SIZES = ("small", "medium", "large", "full")
 
 # programs.json, as load_spec() read it: "options", "steps" and "programs" lists.
@@ -760,14 +768,17 @@ def load_spec() -> Spec:
 
 def check_kit(entry: dict[str, object]) -> None:
     """A kit entry: the smallest run size that includes the step, our measured seconds for one
-    run (clang, oldest-CPU builds), the program arguments, and the texts besides kit_ that mark a
-    function whose asm the kit keeps (tools/kit/asm.py)."""
+    run (clang, oldest-CPU builds), the program arguments (programs.json programs), the build
+    options (bench-* steps), and the texts besides kit_ that mark a function whose asm the kit
+    keeps (tools/kit/asm.py), or false for no asm."""
     kit = entry["kit"]
     if (not isinstance(kit, dict) or set(kit) - KIT_FIELDS or kit.get("size") not in KIT_SIZES
             or not isinstance(kit.get("seconds"), int)):
-        fail(f"programs.json: {entry['step']}: kit needs a size ({', '.join(KIT_SIZES)}) and whole seconds, and takes args and asm")
+        fail(f"programs.json: {entry['step']}: kit needs a size ({', '.join(KIT_SIZES)}) and whole seconds, and takes args, options and asm")
     str_list(kit | {"step": entry["step"]}, "args")
-    str_list(kit | {"step": entry["step"]}, "asm")
+    str_list(kit | {"step": entry["step"]}, "options")
+    if kit.get("asm") is not False:
+        str_list(kit | {"step": entry["step"]}, "asm")
 
 
 def str_list(p: dict[str, object], key: str) -> list[str]:
@@ -781,8 +792,9 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
     """Builds and runs a programs.json step's programs, as build.zig's addPrograms makes them:
     one program per level (<step>-<level>, with VECMATH_<LEVEL> unless level_macro is false) or
     one without levels (<step>). cpu: target (-Dcpu, default this machine) or oldest (each level's
-    oldest CPU; levels this machine lacks are skipped). min_level: the entry is skipped when the
-    target CPU lacks that level. Release builds (zig: ReleaseFast) with the
+    oldest CPU; levels this machine lacks are skipped); -Dprogram-cpu sets it for every entry, and
+    with oldest a program without levels is built for the oldest CPU of the target's highest level.
+    min_level: the entry is skipped when the target CPU lacks that level. -Dfavor adds /favor. Release builds (zig: ReleaseFast) with the
     entry's macros only, each with its asm listing gzipped; output in build/msvc/<step>/. Goes on
     after a failing program, as zig does, and fails at the end. The programs are built in
     parallel, then run one after another; -Drun=false only builds them."""
@@ -796,12 +808,13 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
             continue
         if p.get("single_header") is True:
             update_single_header(opts)
-        cpu = str(p.get("cpu", "target"))
-        macros = [f"-D{m}" for m in str_list(p, "macros")]
+        cpu = opt_str(opts, "program-cpu") or str(p.get("cpu", "target"))
+        macros = [f"-D{m}" for m in str_list(p, "macros")] + favor_flags(opts)
         levels = str_list(p, "levels")
         builds: list[tuple[str, list[str]]] = []  # (program name, flags)
         if not levels:
-            builds.append((step, arch_flags(target_cpu(opts)) + macros))
+            top_cpu = LEVEL_CPU[target_levels(target_cpu(opts))[-1]] if cpu == "oldest" else target_cpu(opts)
+            builds.append((step, arch_flags(top_cpu) + macros))
         for l in levels:
             if cpu == "oldest" and l not in host:
                 continue

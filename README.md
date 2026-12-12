@@ -498,7 +498,10 @@ Windows machine with Docker, `python tools/linux/linux.py <step> [options]` runs
 container (see the script for its options). `python tools/linux/gcc.py [g++ flags]` builds and
 runs the tests with gcc at every level the same way (debug by default, `-O2` for optimised), and
 `python tools/linux/gcc.py bench-chains` (or `bench-simd-paths`, `bench-mixed`, `bench`) runs a
-benchmark with gcc as the zig build runs it with clang; gcc is built on Linux only. The benchmark
+benchmark with gcc as the zig build runs it with clang; gcc is built on Linux only. On a Linux
+machine with g++, `python3 tools/linux/gcc_build.py <step> [options]` builds and runs the bench
+steps and the `programs.json` programs with gcc, with the zig build's CPU options, in
+`build/gcc/<step>/` (the benchmark kit uses it). The benchmark
 results in this repo were run on Windows unless they say otherwise. clang on Linux is the same
 compiler as the zig build on Windows, so its timings should carry over roughly; to compare gcc
 with clang, run both in the same container (`linux.py` and `gcc.py`), not against the Windows
@@ -597,6 +600,8 @@ python build.py test -Drun=false
 | `-Dtarget=<target>` | a zig target, e.g. `x86_64-linux-gnu` | native, this machine | Target OS and ABI (zig build only) |
 | `-Dbench-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | each level's oldest CPU | the bench-* steps: CPU for every SIMD level's build; a CPU this machine can't run is an error |
 | `-Dbench-scalar-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | the CPU of the level it is compared with | the bench-* steps: CPU for the scalar builds; a CPU this machine can't run is an error |
+| `-Dprogram-cpu=<program-cpu>` | `target`, `oldest` | each entry's cpu | the `programs.json` steps (explorations): build every program for the target CPU, or each level for its oldest CPU (a program without levels: the oldest CPU of the target's highest level) |
+| `-Dfavor=<favor>` | `blend`, `AMD64`, `INTEL64` | blend | the bench-* and `programs.json` steps: MSVC's `/favor`, which tunes the code for one CPU vendor (`build.py` only) |
 | `-Dbench-asm`, `-Dbench-asm=false` | `true`, `false` | false | bench-mixed, bench-chains and bench-simulation: also write each program's asm listing, gzipped, with source lines, to `build/msvc/<step>/<program>.asm.gz` (`build.py` only; zig build accepts it and writes none; about 6 s more per program) |
 | `-Dsim=<sim>` | simulation names, comma-separated, e.g. local-to-world | none (required by bench-simulation) | bench-simulation: the simulations to run, by exact name (`benchmarks/simulation/README.md` lists them) |
 | `-Dsim-runs=<sim-runs>` | a whole number, at least 1 | 3 | bench-simulation: timed runs of each simulation, the fastest counting |
@@ -702,7 +707,9 @@ benchmarks and timing explorations on other computers. The builds only check its
 
 The size is the smallest kit run that includes it (`small`, `medium`, `large`, `full`; each
 includes the ones before it), and the seconds are one run of it here (clang, oldest-CPU builds),
-so testers can see roughly what a size costs. The arguments go to the program.
+so testers can see roughly what a size costs. An entry's `args` go to a program's runs, its
+`options` to a bench step's build command (bench-simulation's `-Dsim`), and `"asm": false` skips
+the asm of a step with nothing marked (bench-mixed).
 
 The kit keeps the asm of the functions marked for study, not whole programs: those whose names
 start with `kit_`, and those whose symbols hold one of the entry's `asm` texts, such as
@@ -716,6 +723,18 @@ per function (`;; ==== name ====`, the name read from the symbol):
 
 ```sh
 python tools/kit/asm.py build/clang/mem-masked-speed/mem-masked-speed-v4.exe --match copy_detail
+```
+
+`tools/kit/run.py` runs the kit. Each compiler (clang and MSVC on Windows, clang and gcc on Linux
+through `tools/linux/gcc_build.py`) builds the kit's steps twice: every level for its oldest CPU
+(`-Dprogram-cpu=oldest`, the bench steps' default), and every level for this CPU
+(`-Dbench-cpu=native`, `-Dprogram-cpu=target`, and MSVC's `-Dfavor` for the CPU's vendor). After each build the programs run one after another, pinned to the best-ranked core,
+and their marked asm is extracted. Everything is packed into one archive in `build/kit/`, together
+with a `machine.json` that describes the CPU, OS and compilers (no user or host names):
+
+```sh
+python tools/kit/run.py --list           # the sizes, their steps and our times
+python tools/kit/run.py --size=small     # small, medium, large or full (the default)
 ```
 
 ## Benchmarks
