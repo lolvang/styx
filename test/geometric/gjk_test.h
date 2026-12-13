@@ -348,6 +348,48 @@ namespace styx {
       CHECK( counts[gjk_deep] > 200 );
     }
 
+    // GJK seeded with 1 to 4 support points (as another algorithm would hand them over) reaches
+    // the same distance as from one direction, and the same intersection answer.
+    TEST_CASE( "gjk: seeded with support points" ) {
+      namespace gh = geometric::helpers;
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 31 );
+      fp64               worst = 0;
+      bool               agree = true, deep_agree = true;
+      for( uint32 ka = 0; ka <= shape_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_hull; ++kb ) {
+          for( int i = 0; i < 20; ++i ) {
+            const shape         x  = random_shape( rng, ka, i % 2 == 1, 2.5, a );
+            const shape         y  = random_shape( rng, kb, i % 4 == 1, 2.5, a );
+            const gh::gjk_shape sx = gh::gjk_prepare( x );
+            const gh::gjk_shape sy = gh::gjk_prepare( y );
+            const fp64          rr = x.core.radius + y.core.radius;
+            gh::gjk_vertex      seed[4];
+            const uint32        seeds = 1 + uint32( i ) % 4;
+            for( uint32 k = 0; k < seeds; ++k ) {
+              const vec3 d = random_point( rng, 1 );
+              seed[k].a    = gh::gjk_support( sx, d );
+              seed[k].b    = gh::gjk_support( sy, -d );
+              seed[k].w    = seed[k].a - seed[k].b;
+            }
+            const gh::gjk_run plain  = gh::gjk( sx, sy, vec3( 0, 0, 0 ), -1 );
+            const gh::gjk_run seeded = gh::gjk_seeded( sx, sy, seed, seeds, -1, 0 );
+            deep_agree               = deep_agree && plain.deep == seeded.deep;
+            agree = agree && gh::gjk( sx, sy, vec3( 0, 0, 0 ), rr ).intersect ==
+                               gh::gjk_seeded( sx, sy, seed, seeds, rr, 0 ).intersect;
+            if( !plain.deep && !seeded.deep ) {
+              const fp64 scale = 1 + len( x.position ) + len( y.position );
+              const fp64 gap   = fabs( len( plain.v ) - len( seeded.v ) ) / scale;
+              worst            = gap > worst ? gap : worst;
+            }
+          }
+        }
+      }
+      CHECK( deep_agree );
+      CHECK( agree );
+      CHECK( worst < 1e-8 ); // both within GJK's tolerance on curved shapes
+    }
+
     // Degenerate configurations: parallel edges and faces, touching, flat against flat.
     TEST_CASE( "gjk: degenerate configurations" ) {
       quat id = quat( 0, 0, 0, 1 );

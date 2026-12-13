@@ -21048,37 +21048,51 @@ namespace styx {
         uint32     count;
       };
 
-      // GJK on two prepared cores. radius < 0 runs to convergence for the distance; radius >= 0
-      // (the sum of the shapes' radii) answers only whether the shapes intersect and stops as
-      // soon as that is known.
-      inline gjk_run gjk(
-        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
+      // GJK on two prepared cores from a starting simplex of 1 to 4 support points of A - B
+      // (each with the points of A and B it came from), such as the points another algorithm
+      // found on the way. radius < 0 runs to convergence for the distance; radius >= 0 (the sum
+      // of the shapes' radii) answers only whether the shapes intersect and stops as soon as
+      // that is known. iterations is the count to start from (gjk() counts its first support).
+      inline gjk_run gjk_seeded(
+        const gjk_shape &a, const gjk_shape &b, const gjk_vertex *seed, uint32 seeds, fp64 radius,
+        uint32 iterations
       ) {
         gjk_run run;
         run.deep       = false;
         run.intersect  = false;
         run.converged  = true;
-        run.iterations = 1;
+        run.iterations = iterations;
 
-        vec3 d = direction;
-        if( d.x == 0 && d.y == 0 && d.z == 0 ) {
-          d = a.position - b.position;
-          if( d.x == 0 && d.y == 0 && d.z == 0 ) {
-            d = vec3( 1, 0, 0 );
-          }
-        }
         gjk_vertex s[4];
-        uint32     count = 1;
-        s[0].a           = gjk_support( a, -d );
-        s[0].b           = gjk_support( b, d );
-        s[0].w           = s[0].a - s[0].b;
-        gjk_sub sub      = gjk_one( 0 );
-        vec3    v        = s[0].w;
-        fp64    vv       = dot( v, v );
-        fp64    largest  = vv; // the largest |w|^2 in the simplex
+        uint32     count      = 1;
+        gjk_sub    sub        = gjk_one( 0 );
+        vec3       v          = seed[0].w;
+        bool       deep_start = false; // the seed already holds the origin
+        s[0]                  = seed[0];
+        if( seeds > 1 ) {
+          const gjk_sub start = gjk_closest( seed, seeds );
+          v                   = gjk_point( seed, start );
+          count               = start.count;
+          sub                 = start;
+          for( uint32 k = 0; k < count; ++k ) {
+            s[k]         = seed[start.index[k]];
+            sub.index[k] = k;
+          }
+          deep_start = count == 4;
+        }
+        fp64 vv      = dot( v, v );
+        fp64 largest = 0; // the largest |w|^2 in the simplex
+        for( uint32 k = 0; k < count; ++k ) {
+          const fp64 ww = dot( s[k].w, s[k].w );
+          largest       = ww > largest ? ww : largest;
+        }
+        if( deep_start ) {
+          run.deep      = true;
+          run.intersect = true;
+        }
 
         const fp64 rr = radius >= 0 ? radius * radius : 0;
-        for( ;; ) {
+        while( !deep_start ) {
           if( vv <= gjk_touch_tolerance * largest ) {
             run.deep      = true;
             run.intersect = true;
@@ -21167,6 +21181,24 @@ namespace styx {
           run.point_b += s[k].b * sub.weight[k];
         }
         return run;
+      }
+
+      // GJK from the support point in -direction (the shapes' offset when direction is 0).
+      inline gjk_run gjk(
+        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
+      ) {
+        vec3 d = direction;
+        if( d.x == 0 && d.y == 0 && d.z == 0 ) {
+          d = a.position - b.position;
+          if( d.x == 0 && d.y == 0 && d.z == 0 ) {
+            d = vec3( 1, 0, 0 );
+          }
+        }
+        gjk_vertex first;
+        first.a = gjk_support( a, -d );
+        first.b = gjk_support( b, d );
+        first.w = first.a - first.b;
+        return gjk_seeded( a, b, &first, 1, radius, 1 );
       }
     } // namespace helpers
   } // namespace geometric
