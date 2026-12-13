@@ -508,6 +508,41 @@
       "step": "hull-memory",
       "description": "Quickhull's scratch high-water mark and build time with the face mesh's lists in blocks from 16 KB down to one element (one instantiation per size), in explorations/hull_memory",
       "source": "explorations/hull_memory/main.cpp"
+    },
+    {
+      "step": "hull-centre",
+      "description": "A hull's centre of mass from support points over a levelled table of evenly spread directions, against Quickhull's exact centre, with the cost of each, in explorations/hull_centre",
+      "source": "explorations/hull_centre/main.cpp"
+    },
+    {
+      "step": "hull-points",
+      "description": "A hull kept as its points only (no Quickhull, no faces), with and without an interior-point filter, against make_hull_data: creation, support and contact() cost, in explorations/hull_points",
+      "source": "explorations/hull_points/main.cpp"
+    },
+    {
+      "step": "hull-features",
+      "description": "Hull manifold features from the support function alone (a cone of support samples round the normal, faces checked exactly by a support call), against make_hull_data's faces, in explorations/hull_features",
+      "source": "explorations/hull_features/main.cpp"
+    },
+    {
+      "step": "hull-cells",
+      "description": "Per-cell candidate lists over the direction table for a points-only hull: support and feature queries on a short list instead of every point, against the full scan, in explorations/hull_cells",
+      "source": "explorations/hull_cells/main.cpp"
+    },
+    {
+      "step": "hull-lean",
+      "description": "A lean Quickhull on the thesis EPA's triangle structure (no face merging), giving vertex adjacency and the exact centre, against make_hull_data: build cost, memory, soundness, hill-climbing support, in explorations/hull_lean",
+      "source": "explorations/hull_lean/main.cpp"
+    },
+    {
+      "step": "hull-warm",
+      "description": "The support directions real contact() calls pass to hulls (resting, sliding, tumbling), replayed through hill climbing from vertex 0, the 26-direction table and the previous answer, in explorations/hull_warm",
+      "source": "explorations/hull_warm/main.cpp"
+    },
+    {
+      "step": "hull-climb",
+      "description": "The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on make_hull_data's hulls from 32 to 1,024 vertices, in explorations/hull_climb",
+      "source": "explorations/hull_climb/main.cpp"
     }
   ]
 }
