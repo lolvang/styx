@@ -118,10 +118,18 @@ namespace styx {
     };
 
     // An array on a shared arena that grows without limit: its elements sit in blocks of
-    // per_block elements (the largest power of two that fits in BlockBytes) behind a directory
-    // of block pointers. Growing pushes a new block, and when the directory is full a new one
-    // twice as large; no element moves. Every array takes at least one block, so it suits a few
-    // large arrays, not many small ones.
+    // per_block elements (the largest power of two that fits in the block size, at least one)
+    // behind a directory of block pointers. Growing pushes a new block, and when the directory
+    // is full a new one twice as large; no element moves. Every array takes at least one block,
+    // so it suits a few large arrays, not many small ones.
+    //
+    // The block size is BlockBytes, 4 KB (a page) by default, fixed at compile time so that
+    // indexing shifts and masks by constants. block_array<T, 0> takes it at run time instead,
+    // from the constructor, at the cost of loading it: Quickhull built 3-15% slower that way.
+    //
+    //   block_array<particle>        a( arena );          // 4 KB blocks
+    //   block_array<particle, 16384> b( arena );          // 16 KB blocks
+    //   block_array<particle, 0>     c( arena, bytes );   // chosen at run time
     //
     // There is no single slice. operator[] loads the directory first, which is fine for lookups
     // but 3-62 times slower than a pointer loop for reading everything (explorations/
@@ -133,21 +141,24 @@ namespace styx {
     //   }
     //
     // last() is the last element (nullptr when empty), pop( n ) ends the last n elements and
-    // clear() all of them, but both keep the blocks, and
-    // later pushes fill them again before taking new ones, so an array emptied and refilled in
-    // a loop takes memory only for the largest fill. Pointers to ended elements then point at
-    // the new ones.
+    // clear() all of them, but both keep the blocks, and later pushes fill them again before
+    // taking new ones, so an array emptied and refilled in a loop takes memory only for the
+    // largest fill. Pointers to ended elements then point at the new ones.
     //
     // The fields are public; change them only together: block k is dir[k], every block but the
     // last in use holds per_block elements, the blocks from `blocks` up to `taken` are kept for
-    // reuse, and count fills blocks of the dir_cap the directory has room for.
-    template <class T, std::size_t BlockBytes = 16384> struct block_array {
+    // reuse, and count fills blocks of the dir_cap the directory has room for. Blocks of 1 KB
+    // or more start on a 64-byte line; smaller ones only as T needs, so tiny blocks waste
+    // nothing on padding.
+    template <class T, std::size_t BlockBytes = 4096>
+    struct block_array : helpers::block_geometry<T, BlockBytes> {
       static_assert(
         std::is_trivially_destructible<T>::value,
         "styx arenas never run destructors: T must be trivially destructible"
       );
-      static constexpr std::size_t per_block =
-        helpers::elements_per_block( sizeof( T ), BlockBytes );
+      using geometry = helpers::block_geometry<T, BlockBytes>;
+      using geometry::per_block;
+      using geometry::shift;
 
       mem::arena_ref arena;
       void         **dir;     // the blocks, each T[per_block]; null before the first push
@@ -157,26 +168,32 @@ namespace styx {
       std::size_t    count;   // elements
       std::size_t    resets;  // the arena's reset count when the directory was first taken
 
-      explicit block_array( mem::arena_ref a )
-      : arena( a ), dir( nullptr ), blocks( 0 ), taken( 0 ), dir_cap( 0 ), count( 0 ),
-        resets( a.reset_count() ) {}
+      // block_bytes is needed only with BlockBytes 0; otherwise it must be BlockBytes, so that
+      // code can pass the size to an array of either kind.
+      explicit block_array(
+        mem::arena_ref a, std::size_t block_bytes = BlockBytes != 0 ? BlockBytes : 4096
+      )
+      : geometry( block_bytes ), arena( a ), dir( nullptr ), blocks( 0 ), taken( 0 ), dir_cap( 0 ),
+        count( 0 ), resets( a.reset_count() ) {}
       block_array( const block_array & )            = delete;
       block_array &operator=( const block_array & ) = delete;
       block_array( block_array &&other ) noexcept
-      : arena( other.arena ), dir( other.dir ), blocks( other.blocks ), taken( other.taken ),
-        dir_cap( other.dir_cap ), count( other.count ), resets( other.resets ) {
+      : geometry( other ), arena( other.arena ), dir( other.dir ), blocks( other.blocks ),
+        taken( other.taken ), dir_cap( other.dir_cap ), count( other.count ),
+        resets( other.resets ) {
         other.empty();
       }
       // The old elements stay in their arena until its reset.
       block_array &operator=( block_array &&other ) noexcept {
         if( this != &other ) {
-          arena   = other.arena;
-          dir     = other.dir;
-          blocks  = other.blocks;
-          taken   = other.taken;
-          dir_cap = other.dir_cap;
-          count   = other.count;
-          resets  = other.resets;
+          static_cast<geometry &>( *this ) = other;
+          arena                            = other.arena;
+          dir                              = other.dir;
+          blocks                           = other.blocks;
+          taken                            = other.taken;
+          dir_cap                          = other.dir_cap;
+          count                            = other.count;
+          resets                           = other.resets;
           other.empty();
         }
         return *this;
@@ -192,14 +209,14 @@ namespace styx {
           return false;
         }
         count -= n;
-        blocks = ( count + per_block - 1 ) / per_block;
+        blocks = ( count + per_block - 1 ) >> shift;
         return true;
       }
       // The last element, or nullptr when there is none: read it here before popping it.
       T *last() const {
-        return count != 0 ?
-                 static_cast<T *>( dir[( count - 1 ) / per_block] ) + ( count - 1 ) % per_block :
-                 nullptr;
+        return count != 0 ? static_cast<T *>( dir[( count - 1 ) >> shift] ) +
+                              ( ( count - 1 ) & ( per_block - 1 ) ) :
+                            nullptr;
       }
       // Empties the array and keeps its blocks for the pushes that follow.
       void clear() {
@@ -210,14 +227,14 @@ namespace styx {
       T &operator[]( std::size_t i ) const {
         helpers::check_resets( arena, dir, resets, "block_array" );
         helpers::check_index( i, count, "block_array" );
-        return static_cast<T *>( dir[i / per_block] )[i % per_block];
+        return static_cast<T *>( dir[i >> shift] )[i & ( per_block - 1 )];
       }
 
       // Block k's elements: per_block of them, fewer in the last block.
       slice<T> block( std::size_t k ) const {
         helpers::check_index( k, blocks, "block_array block" );
         return slice<T>{
-          static_cast<T *>( dir[k] ), k + 1 < blocks ? per_block : count - k * per_block
+          static_cast<T *>( dir[k] ), k + 1 < blocks ? per_block : count - ( k << shift )
         };
       }
 
@@ -231,7 +248,7 @@ namespace styx {
       }
       T *slot() {
         helpers::check_resets( arena, dir, resets, "block_array" );
-        const std::size_t in_block = count % per_block;
+        const std::size_t in_block = count & ( per_block - 1 );
         if( in_block == 0 ) {
           if( blocks == taken ) {
             if( dir == nullptr ) {
@@ -239,10 +256,11 @@ namespace styx {
             }
             const helpers::directory d =
               helpers::grow_directory( arena, dir, taken, dir_cap, "block_array" );
-            dir     = d.blocks;
-            dir_cap = d.cap;
-            dir[taken] =
-              arena.push_bytes( per_block * sizeof( T ), alignof( T ) > 64 ? alignof( T ) : 64 );
+            dir                     = d.blocks;
+            dir_cap                 = d.cap;
+            const std::size_t bytes = per_block * sizeof( T );
+            const std::size_t line  = bytes >= 1024 && alignof( T ) < 64 ? 64 : alignof( T );
+            dir[taken]              = arena.push_bytes( bytes, line );
             ++taken;
           }
           ++blocks;

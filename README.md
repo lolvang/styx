@@ -387,7 +387,7 @@ free functions, found by argument-dependent lookup, like `dot( a, b )`.
 ```cpp
 template <class T> struct slice { T *data; std::size_t count; };   // a view of elements
 template <class T> struct fixed_array;                              // capacity fixed when made
-template <class T, std::size_t BlockBytes = 16384> struct block_array; // grows in blocks
+template <class T, std::size_t BlockBytes = 4096> struct block_array; // grows in blocks
 struct str_slice { const char *data; std::size_t size; };          // a view of text
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
@@ -401,13 +401,15 @@ elements stay valid until the arena's reset, and elements need only be trivially
 |---|---|---|---|
 | `fixed_array<T>` | no: its capacity is given when it is made | taken from a shared arena at once | yes |
 | `mem::typed_growing_arena<T>` | up to its cap, in place | an arena of its own (an OS reservation) | yes, `view( a )` |
-| `block_array<T, BlockBytes>` | without limit | blocks of `BlockBytes` on a shared arena, behind a directory | no: one per block |
+| `block_array<T, BlockBytes>` | without limit | blocks of `BlockBytes` (4 KB by default; 0: a size given when it is made) on a shared arena, behind a directory | no: one per block |
 
 A fixed array suits many arrays on one arena, such as one per item of a list, when a bound is
 known; pushing past it is reported through `STYX_MEM_FAIL` (`try_push` returns `nullptr`). The
 dedicated array, a typed growing arena, suits a few large arrays. A block array grows on a
 shared arena without copying, but every one takes at least one block, so it suits a few large
-arrays whose size isn't known. All three have `push` and `operator[]`. The two in `styx::col`
+arrays whose size isn't known. Its block size is a template argument, so indexing shifts by a
+constant; `block_array<T, 0>` takes the size from its constructor instead, which made Quickhull
+3-15% slower. All three have `push` and `operator[]`. The two in `styx::col`
 keep their state in public fields, as a slice does (`data`, `count`, `cap` on a fixed array;
 `dir`, `blocks`, `count` on a block array): elements can be written into a fixed array's `data`
 and counted after, and `a.count = 0` empties it; keeping the fields sensible is the caller's
@@ -620,7 +622,7 @@ resolution is the number of azimuths, and an unrounded cap comes out as one fan.
 bit-identical across the levels of one FMA family.
 
 With T the triangle budget (at least 128), `out` gets at most 84 · T + 256 bytes, about 28
-bytes per triangle in practice. `scratch` needs about 100 KB at least, then up to about 200
+bytes per triangle in practice. `scratch` needs about 35 KB at least, then up to about 200
 bytes per triangle of T when the error drives refinement to the budget.
 
 ### Distance and intersection
