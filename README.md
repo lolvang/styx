@@ -724,6 +724,54 @@ segments, discs in one plane, spheres with one centre) need no move at all, so t
 radii, along the direction given or a chosen one. Every level of one FMA family gives the same
 bits.
 
+### Contact manifolds
+
+A resting box needs more than one point to stay flat. `manifold` grows `contact`'s one point into up
+to four that hold the shapes together, from the same normal.
+
+```cpp
+struct manifold_point {
+  vec3 point_a;  // on A's surface
+  vec3 point_b;  // on B's surface
+  fp64 distance; // along the normal; minus the depth where they overlap
+};
+
+struct manifold_res {
+  contact_res    contact; // the contact it grew from
+  vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
+  uint32         count;   // 0 when the shapes are apart, else 1 to 4
+  manifold_point points[4];
+};
+
+manifold_res manifold( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
+                       const vec3 &direction = vec3( 0, 0, 0 ), fp64 snap_angle = 0 );
+```
+
+Each core gives the feature that faces the other along the normal: a box face, a cap, a hull face, a
+rectangle, a disc or an ellipse when it lies flat, an edge for a segment, a cylinder's or a
+frustum's side or a rectangle seen edge on, and a point for the rest. Caps, discs and ellipses are
+polygons of eight vertices, the first at the deepest point. When either feature is a point the
+manifold is the contact's point. Otherwise the polygon whose normal is closest to the normal is the
+reference, A's unless B's is clearly closer, so equal faces don't swap from frame to frame; the
+other feature is clipped to the prism the reference sweeps along the normal (Sutherland-Hodgman),
+and each clipped point is paired with the reference's point along the normal. Points more than the
+margin apart are dropped, and more than four are reduced to the deepest, the one furthest from it,
+the one making the largest triangle with them, and the one furthest outside it. If the clipped
+points miss the contact's depth (a curved cap between its vertices), the contact's point takes the
+shallowest one's place.
+
+The points sit on the shapes the margin makes, so on a box with a radius below the margin they are
+the margin in from the corners. Each pair has point_a - point_b == normal * distance, except for two
+edges side by side (capsules), where the points are the edges' closest and may also differ across
+the normal, by at most the margin. With `snap_angle` above 0, a reference face within that angle of
+the normal gives its own normal, exact for a resting box. In the tests the points stay put under
+small tilts and turns of a resting box, and the deepest point matches the contact's depth within
+1e-8.
+
+It costs about 90 to 300 ns more than `contact`: 570 against 420 ns for a box resting on a box (four
+points), 1,360 against 1,060 for a cylinder on its cap, 390 against 300 for a capsule lying on a box
+(clang at v3, the fastest of five passes).
+
 ### MPR
 
 Minkowski portal refinement (Snethen's XenoCollide) is the other way to the same questions: it
@@ -759,11 +807,12 @@ than both, since it stops as soon as the cores come within the radii.
 ```cpp
 bool intersect( const shape &a, const shape &b );
 ```
- `mpr_penetration` costs 5 to 20 times less
-than `gjk_epa_contact`, but its depth is measured along the portal the ray meets, not the least
-one: 1 to 24% deeper on that benchmark, worst when the centres coincide. The points are on their
-shapes and agree with the normal and distance along the normal only. When A - B has no volume
-(flat cores without radius), MPR can't cast its ray and GJK answers instead.
+
+`mpr_penetration` costs 5 to 20 times less than `gjk_epa_contact`, but its depth is measured along
+the portal the ray meets, not the least one: 1 to 24% deeper on that benchmark, worst when the
+centres coincide. The points are on their shapes and agree with the normal and distance along the
+normal only. When A - B has no volume (flat cores without radius), MPR can't cast its ray and GJK
+answers instead.
 
 ## Building
 
@@ -1095,7 +1144,8 @@ src/
   geometric/          geometric functions and shapes, namespace styx::geometric (geometric.h;
                       shape.h the shapes and their support functions; hull.h convex hulls;
                       debug_mesh.h meshes for drawing them; gjk.h distance and intersection;
-                      contact.h contact with EPA; mpr.h MPR)
+                      contact.h contact; manifold.h contact manifolds; mpr.h MPR and
+                      intersect)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;

@@ -1,0 +1,186 @@
+#pragma once
+#include "helpers/manifold_helpers.inl"
+
+namespace styx {
+  namespace geometric {
+
+    inline manifold_res manifold(
+      const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
+      fp64 snap_angle
+    ) {
+      manifold_res res;
+      res.contact = contact( a, b, scratch, margin, direction );
+      res.normal  = res.contact.normal;
+      res.count   = 0;
+      for( uint32 k = 0; k < 4; ++k ) {
+        res.points[k].point_a  = vec3( 0, 0, 0 );
+        res.points[k].point_b  = vec3( 0, 0, 0 );
+        res.points[k].distance = 0;
+      }
+      if( res.contact.status == contact_separated ) {
+        return res;
+      }
+      // The contact's own point, used when the features give no better.
+      res.count              = 1;
+      res.points[0].point_a  = res.contact.point_a;
+      res.points[0].point_b  = res.contact.point_b;
+      res.points[0].distance = res.contact.distance;
+
+      const shape                     ma    = helpers::contact_shape( a, margin );
+      const shape                     mb    = helpers::contact_shape( b, margin );
+      const fp64                      ra    = ma.core.radius;
+      const fp64                      rb    = mb.core.radius;
+      const std::size_t               start = scratch.pos();
+      vec3                            n     = res.contact.normal;
+      const helpers::manifold_feature fa    = helpers::feature( ma, -n, scratch );
+      const helpers::manifold_feature fb    = helpers::feature( mb, n, scratch );
+
+      // The reference feature: a polygon if either is one, else A's edge when both are edges.
+      const fp64 align_a = fabs( dot( fa.normal, n ) );
+      const fp64 align_b = fabs( dot( fb.normal, n ) );
+      bool       ref_a;
+      if( fa.count >= 3 && ( fb.count < 3 || align_a + helpers::reference_hysteresis >= align_b ) ) {
+        ref_a = true;
+      } else if( fb.count >= 3 ) {
+        ref_a = false;
+      } else if( fa.count == 2 && fb.count == 2 ) {
+        ref_a = true;
+      } else {
+        scratch.pop( scratch.pos() - start );
+        return res; // a point on either side: the contact's point is the manifold
+      }
+      const helpers::manifold_feature &ref = ref_a ? fa : fb;
+      const helpers::manifold_feature &inc = ref_a ? fb : fa;
+
+      bool snapped = false;
+      if( ref.count >= 3 && snap_angle > 0 ) {
+        const vec3 face = ref_a ? -ref.normal : ref.normal; // from B towards A
+        if( dot( face, n ) >= sin_cos( snap_angle ).cos ) {
+          n       = face;
+          snapped = true;
+        }
+      }
+
+      // Clip the incident feature to the prism the reference feature sweeps along n (for an
+      // edge, the slab between the planes square to it at its ends).
+      const uint32 room = inc.count + ref.count + 2;
+      vec3        *buf0 = scratch.push_array<vec3>( room );
+      vec3        *buf1 = scratch.push_array<vec3>( room );
+      for( uint32 k = 0; k < inc.count; ++k ) {
+        buf0[k] = inc.points[k];
+      }
+      uint32 count = inc.count;
+      if( ref.count >= 3 ) {
+        vec3 centre( 0, 0, 0 );
+        for( uint32 k = 0; k < ref.count; ++k ) {
+          centre += ref.points[k];
+        }
+        centre = centre / fp64( ref.count );
+        for( uint32 k = 0; k < ref.count && count > 0; ++k ) {
+          const vec3 &p = ref.points[k];
+          const vec3 &q = ref.points[k + 1 == ref.count ? 0 : k + 1];
+          vec3        m = cross( q - p, n );
+          if( dot( m, m ) == 0 ) {
+            continue;
+          }
+          if( dot( m, centre - p ) > 0 ) {
+            m = -m;
+          }
+          count   = helpers::clip( buf0, count, m, dot( m, p ), buf1 );
+          vec3 *t = buf0;
+          buf0    = buf1;
+          buf1    = t;
+        }
+      } else {
+        const vec3 e = ref.points[1] - ref.points[0];
+        count        = helpers::clip( buf0, count, -e, -dot( e, ref.points[0] ), buf1 );
+        count        = helpers::clip( buf1, count, e, dot( e, ref.points[1] ), buf0 );
+      }
+
+      // Each clipped point q of the incident core and the point of the reference core along n
+      // from it; kept when within the margin of touching.
+      manifold_point *pts     = scratch.push_array<manifold_point>( count > 0 ? count : 1 );
+      uint32          kept    = 0;
+      const fp64      size    = 1 + len( res.contact.point_a );
+      const fp64      tol     = 1e-9 * size;
+      const fp64      keep    = ( margin > 0 ? margin : 0 ) + tol;
+      fp64            deepest = 1e300;
+      for( uint32 k = 0; k < count; ++k ) {
+        const vec3 q = buf0[k];
+        vec3       other; // the reference core's point for q
+        if( ref.count >= 3 ) {
+          // along n onto the reference face's plane
+          const fp64 nn = dot( ref.normal, n );
+          if( fabs( nn ) < 0.1 ) {
+            continue; // the face nearly along the normal: no point on it along n
+          }
+          other = q + n * ( dot( ref.normal, ref.points[0] - q ) / nn );
+        } else {
+          // the closest point of the reference edge: two edges side by side
+          const vec3 e  = ref.points[1] - ref.points[0];
+          const fp64 ee = dot( e, e );
+          fp64       t  = ee > 0 ? dot( q - ref.points[0], e ) / ee : 0;
+          t             = t < 0 ? 0 : ( t > 1 ? 1 : t );
+          other         = ref.points[0] + e * t;
+        }
+        const vec3 pa_core  = ref_a ? other : q;
+        const vec3 pb_core  = ref_a ? q : other;
+        const vec3 g        = pa_core - pb_core;
+        const fp64 d_core   = dot( g, n );
+        const fp64 lateral  = len( g - n * d_core ); // 0 on a face; edges may be off by a little
+        const fp64 distance = d_core - ra - rb;
+        if( distance > keep || lateral > keep ) {
+          continue;
+        }
+        bool same = false;
+        for( uint32 j = 0; j < kept; ++j ) {
+          same = same || len( pts[j].point_b - ( pb_core + n * rb ) ) <= tol;
+        }
+        if( same ) {
+          continue;
+        }
+        pts[kept].point_a  = pa_core - n * ra;
+        pts[kept].point_b  = pb_core + n * rb;
+        pts[kept].distance = distance;
+        deepest            = distance < deepest ? distance : deepest;
+        ++kept;
+      }
+
+      if( kept > 0 ) {
+        res.normal = n;
+        uint32 pick[4];
+        uint32 picked = 0;
+        if( kept <= 4 ) {
+          for( uint32 k = 0; k < kept; ++k ) {
+            pick[k] = k;
+          }
+          picked = kept;
+        } else {
+          picked = helpers::reduce( pts, kept, n, pick );
+        }
+        // The clipped feature missed the deepest point (a curved feature between its vertices):
+        // the contact's point goes in instead of the shallowest.
+        uint32 out = 0;
+        if( !snapped && deepest > res.contact.distance + 1e-8 * size ) {
+          out = 1; // points[0] holds the contact's point already
+          if( picked == 4 ) {
+            uint32 shallow = 0;
+            for( uint32 k = 1; k < 4; ++k ) {
+              if( pts[pick[k]].distance > pts[pick[shallow]].distance ) {
+                shallow = k;
+              }
+            }
+            pick[shallow] = pick[3];
+            picked        = 3;
+          }
+        }
+        for( uint32 k = 0; k < picked; ++k ) {
+          res.points[out++] = pts[pick[k]];
+        }
+        res.count = out;
+      }
+      scratch.pop( scratch.pos() - start );
+      return res;
+    }
+  } // namespace geometric
+} // namespace styx

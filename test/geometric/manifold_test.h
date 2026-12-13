@@ -1,0 +1,263 @@
+#pragma once
+#include <cmath>
+
+namespace styx {
+  namespace manifold_test {
+    using namespace geometric;
+    using gjk_test::random_point;
+    using gjk_test::random_rotation;
+    using gjk_test::random_shape;
+
+    inline quat turn( const vec3 &axis, fp64 angle ) {
+      return quat( axis / len( axis ) * std::sin( angle / 2 ), std::cos( angle / 2 ) );
+    }
+
+    // How far p lies outside s, by the support planes in 26 directions in the world and 26 in
+    // the shape's own frame (0 inside).
+    inline fp64 outside( const shape &s, const vec3 &p ) {
+      fp64 most = 0;
+      for( int x = -1; x <= 1; ++x ) {
+        for( int y = -1; y <= 1; ++y ) {
+          for( int z = -1; z <= 1; ++z ) {
+            if( x == 0 && y == 0 && z == 0 ) {
+              continue;
+            }
+            vec3 u( x, y, z );
+            u = u / len( u );
+            for( int f = 0; f < 2; ++f ) {
+              const vec3 d = f == 0 ? u : rotate( u, s.rotation );
+              const fp64 o = dot( p - support( s, d ), d );
+              most         = o > most ? o : most;
+            }
+          }
+        }
+      }
+      return most;
+    }
+
+    // The largest error in a manifold's points, relative to scale: point_a - point_b along the
+    // normal against distance and across it beyond the margin, a point outside its shape, a
+    // distance beyond the margin, and the deepest point against the contact's distance.
+    inline fp64 point_error(
+      const shape &a, const shape &b, const manifold_res &m, fp64 margin, fp64 scale
+    ) {
+      fp64 worst   = 0;
+      fp64 deepest = 1e300;
+      for( uint32 k = 0; k < m.count; ++k ) {
+        const manifold_point &p = m.points[k];
+        const vec3            g = p.point_a - p.point_b;
+        fp64                  e = fabs( dot( g, m.normal ) - p.distance );
+        const fp64            l = len( g - m.normal * dot( g, m.normal ) ) - margin; // across
+        e                       = l > e ? l : e;
+        e                       = outside( a, p.point_a ) > e ? outside( a, p.point_a ) : e;
+        e                       = outside( b, p.point_b ) > e ? outside( b, p.point_b ) : e;
+        e                       = p.distance - margin > e ? p.distance - margin : e;
+        worst                   = e > worst ? e : worst;
+        deepest                 = p.distance < deepest ? p.distance : deepest;
+      }
+      if( m.count > 0 ) {
+        const fp64 e = fabs( deepest - m.contact.distance );
+        worst        = e > worst ? e : worst;
+      }
+      return worst / scale;
+    }
+
+    inline fp64 most_y_off( const manifold_res &m, fp64 ya, fp64 yb ) {
+      fp64 worst = 0;
+      for( uint32 k = 0; k < m.count; ++k ) {
+        const fp64 e = fabs( m.points[k].point_a.y - ya ) + fabs( m.points[k].point_b.y - yb );
+        worst        = e > worst ? e : worst;
+      }
+      return worst;
+    }
+
+    TEST_CASE( "manifold: a box resting on a box" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         id( 0, 0, 0, 1 );
+      const shape        ground = make_box( vec3( 0, -1, 0 ), id, vec3( 2, 1, 2 ) );
+      const shape        top    = make_box( vec3( 0, 0.498, 0 ), id, vec3( 0.5, 0.5, 0.5 ) );
+
+      for( int k = 0; k < 2; ++k ) {
+        const fp64         margin = k == 0 ? 0.0 : 0.01;
+        const manifold_res m      = manifold( top, ground, scratch, margin );
+        CHECK( m.count == 4 );
+        CHECK( len( m.normal - vec3( 0, 1, 0 ) ) < 1e-9 );
+        CHECK( most_y_off( m, -0.002, 0 ) < 1e-9 );
+        for( uint32 j = 0; j < m.count; ++j ) {
+          CHECK( fabs( m.points[j].distance + 0.002 ) < 1e-9 );
+          // the corners, moved in by the margin's rounding
+          CHECK( fabs( fabs( m.points[j].point_b.x ) - ( 0.5 - margin ) ) < 1e-9 );
+          CHECK( fabs( fabs( m.points[j].point_b.z ) - ( 0.5 - margin ) ) < 1e-9 );
+        }
+        CHECK( point_error( top, ground, m, margin, 1 ) < 1e-9 );
+      }
+      // Apart: nothing.
+      shape high      = top;
+      high.position.y = 0.6;
+      CHECK( manifold( high, ground, scratch ).count == 0 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // The thesis's trouble: the normal and the points must not jump under tiny movements.
+    TEST_CASE( "manifold: small tilts and turns of a resting box" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         id( 0, 0, 0, 1 );
+      const shape        ground = make_box( vec3( 0, -1, 0 ), id, vec3( 2, 1, 2 ) );
+      manifold_res       last;
+      fp64               most_jump = 0, most_normal = 0, most_error = 0;
+      uint32             fewest = 4;
+      for( int step = 0; step <= 100; ++step ) {
+        const fp64   t   = 2e-3 * step / 100; // tilt about x, up to 2e-3
+        const quat   q   = turn( vec3( 1, 0, 0 ), t ) * turn( vec3( 0, 1, 0 ), 0.3 * step / 100 );
+        const shape  top = make_box( vec3( 0, 0.498, 0 ), q, vec3( 0.5, 0.5, 0.5 ) );
+        manifold_res m   = manifold( top, ground, scratch );
+        fewest           = m.count < fewest ? m.count : fewest;
+        fp64 ne          = len( m.normal - vec3( 0, 1, 0 ) );
+        most_normal      = ne > most_normal ? ne : most_normal;
+        fp64 pe          = point_error( top, ground, m, 0.01, 1 );
+        most_error       = pe > most_error ? pe : most_error;
+        if( step > 0 ) {
+          // every point closest one of the last step's points
+          for( uint32 k = 0; k < m.count; ++k ) {
+            fp64 closest = 1e300;
+            for( uint32 j = 0; j < last.count; ++j ) {
+              const fp64 d = len( m.points[k].point_b - last.points[j].point_b );
+              closest      = d < closest ? d : closest;
+            }
+            most_jump = closest > most_jump ? closest : most_jump;
+          }
+        }
+        last = m;
+      }
+      CHECK( fewest == 4 );
+      CHECK( most_normal < 3e-3 ); // the normal follows the tilt, no more
+      CHECK( most_jump < 5e-3 );   // 0.003 of a turn moves a corner 2e-3
+      CHECK( most_error < 1e-9 );
+
+      // Snapped, the normal is the reference face's exactly.
+      const shape top =
+        make_box( vec3( 0, 0.498, 0 ), turn( vec3( 1, 0, 0 ), 1e-3 ), vec3( 0.5, 0.5, 0.5 ) );
+      const manifold_res s = manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), 0.02 );
+      CHECK( s.count == 4 );
+      // the reference is the box's face (A's, on a near tie), so the normal is that face's
+      CHECK( len( s.normal - rotate( vec3( 0, 1, 0 ), top.rotation ) ) < 1e-12 );
+      CHECK( len( s.normal - s.contact.normal ) > 1e-4 );
+      CHECK( len( manifold( top, ground, scratch ).normal - s.contact.normal ) == 0 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    TEST_CASE( "manifold: edges, caps, capsules, spheres and hulls" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 26 );
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         id( 0, 0, 0, 1 );
+      const shape        ground = make_box( vec3( 0, -1, 0 ), id, vec3( 2, 1, 2 ) );
+      const fp64         pi     = 3.14159265358979323846;
+
+      // A box on its edge: two points, at the edge's ends.
+      {
+        const shape top = make_box(
+          vec3( 0, 0.5 * std::sqrt( 2.0 ) - 0.002, 0 ), turn( vec3( 0, 0, 1 ), pi / 4 ),
+          vec3( 0.5, 0.5, 0.5 )
+        );
+        const manifold_res m = manifold( top, ground, scratch, 0.0 );
+        CHECK( m.count == 2 );
+        for( uint32 k = 0; k < m.count; ++k ) {
+          CHECK( fabs( fabs( m.points[k].point_b.z ) - 0.5 ) < 1e-9 );
+          CHECK( fabs( m.points[k].distance + 0.002 ) < 1e-9 );
+        }
+        CHECK( point_error( top, ground, m, 0, 1 ) < 1e-9 );
+      }
+      // A cylinder on its cap: four points of the rim; on its side: the two ends of a line.
+      {
+        const shape  stand = make_cylinder( vec3( 0, 0.498, 0 ), id, 0.5, 0.3 );
+        manifold_res m     = manifold( stand, ground, scratch, 0.0 );
+        CHECK( m.count == 4 );
+        for( uint32 k = 0; k < m.count; ++k ) {
+          const vec3 p = m.points[k].point_b;
+          CHECK( fabs( std::sqrt( p.x * p.x + p.z * p.z ) - 0.3 ) < 1e-9 );
+          CHECK( fabs( m.points[k].distance + 0.002 ) < 1e-9 );
+        }
+        CHECK( point_error( stand, ground, m, 0, 1 ) < 1e-9 );
+        const shape lie =
+          make_cylinder( vec3( 0, 0.298, 0 ), turn( vec3( 0, 0, 1 ), pi / 2 ), 0.5, 0.3 );
+        m = manifold( lie, ground, scratch, 0.0 );
+        CHECK( m.count == 2 );
+        for( uint32 k = 0; k < m.count; ++k ) {
+          CHECK( fabs( fabs( m.points[k].point_b.x ) - 0.5 ) < 1e-9 );
+        }
+        CHECK( point_error( lie, ground, m, 0, 1 ) < 1e-9 );
+      }
+      // A capsule lying on the box, the same tilted by 30 degrees, and on another capsule.
+      {
+        const quat   flat = turn( vec3( 0, 0, 1 ), pi / 2 );
+        const shape  cap  = make_segment( vec3( 0, 0.198, 0 ), flat, 0.6, 0.2 );
+        manifold_res m    = manifold( cap, ground, scratch );
+        CHECK( m.count == 2 );
+        CHECK( point_error( cap, ground, m, 0.01, 1 ) < 1e-9 );
+        const shape tilt = make_segment(
+          vec3( 0, 0.198 + 0.6 * std::sin( pi / 6 ), 0 ), turn( vec3( 0, 0, 1 ), pi / 3 ), 0.6, 0.2
+        );
+        m = manifold( tilt, ground, scratch );
+        CHECK( m.count == 1 );
+        const shape below = make_segment( vec3( 0.1, -0.2, 0 ), flat, 0.6, 0.2 );
+        m                 = manifold( cap, below, scratch );
+        CHECK( m.count == 2 );
+        CHECK( point_error( cap, below, m, 0.01, 1 ) < 1e-9 );
+      }
+      // A sphere: one point, the contact's.
+      {
+        const shape        ball = make_sphere( vec3( 0, 0.298, 0 ), 0.3 );
+        const manifold_res m    = manifold( ball, ground, scratch );
+        CHECK( m.count == 1 );
+        CHECK( len( m.points[0].point_a - m.contact.point_a ) == 0 );
+      }
+      // A hull cube: four points.
+      {
+        vec3 pts[8];
+        for( int k = 0; k < 8; ++k ) {
+          pts[k] = vec3( k & 1 ? 0.4 : -0.4, k & 2 ? 0.4 : -0.4, k & 4 ? 0.4 : -0.4 );
+        }
+        const shape cube = make_hull(
+          vec3( 0, 0.398, 0 ), turn( vec3( 0, 1, 0 ), 0.4 ), make_hull_data( pts, 8, a, a )
+        );
+        const manifold_res m = manifold( cube, ground, scratch );
+        CHECK( m.count == 4 );
+        CHECK( point_error( cube, ground, m, 0.01, 1 ) < 1e-9 );
+      }
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // Every pair of kinds, overlapping at random: the points are consistent and on the shapes.
+    TEST_CASE( "manifold: every pair of kinds" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      xor_shift::Rng32   rng( 47 );
+      fp64               worst     = 0;
+      uint32             counts[5] = { 0, 0, 0, 0, 0 };
+      for( uint32 ka = 0; ka <= shape_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_hull; ++kb ) {
+          for( int i = 0; i < 24; ++i ) {
+            const std::size_t  mark   = a.pos();
+            const shape        x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
+            const shape        y      = random_shape( rng, kb, i % 8 == 3, 0.6, a );
+            const fp64         margin = i % 2 == 0 ? 0.0 : 0.05;
+            const manifold_res m      = manifold( x, y, scratch, margin );
+            CHECK( m.count <= 4 );
+            CHECK( ( m.count == 0 ) == ( m.contact.status == contact_separated ) );
+            ++counts[m.count];
+            if( m.contact.converged ) {
+              const fp64 scale = 1 + len( x.position ) + len( y.position );
+              const fp64 e     = point_error( x, y, m, margin, scale );
+              worst            = e > worst ? e : worst;
+            }
+            a.pop( a.pos() - mark );
+          }
+        }
+      }
+      CHECK( worst < 2e-8 );    // measured 8.0e-9
+      CHECK( counts[2] > 200 ); // 341 measured
+      CHECK( counts[4] > 150 ); // 238 measured
+      CHECK( scratch.pos() == 0 );
+    }
+  } // namespace manifold_test
+} // namespace styx
