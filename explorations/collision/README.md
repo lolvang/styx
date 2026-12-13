@@ -120,6 +120,8 @@ Seeding GJK with MPR's points saves fewer iterations than one might hope when it
 
 Two things still cost a little. MPR on the cores is about 6 ns slower than mpr_intersect even when every pair ends in MPR (the radius test takes a length), and up to 18% slower where the round box often comes within its radius, since those pairs go on to GJK. And an earlier version that handed the tetrahedron of the rounded shapes to EPA on the rounded shapes was 10 to 15% slower than gjk_epa_contact() with all pairs intersecting: EPA converges more slowly on rounded surfaces, which is why everything here works on the cores.
 
+The library's versions, contact() and intersect() (collision plan step 7b), are timed beside these as lib and lib_int. They agree with hyb_core on every pair, on intersection and to 1e-9 in depth, and take the same time.
+
 ### Large radii on volume cores
 
 The radius test is free when the radius is small, but a large radius on a core with volume might change the picture. MPR's last direction comes from the ray between the centres, so its far test proves "apart" only when the gap along that direction is wider than the radii, and more pairs fall into the band GJK has to settle. The other choice is to let MPR grow its supports by the radius, so that its far test is exact. Each vertex keeps the cores' points while its w grows by part of the radii along the direction, so the hand-over still gets core points:
@@ -169,3 +171,35 @@ MPR on the cores wins here too. More pairs do end in GJK with core MPR (17 again
 So the radius stays out of MPR, and a separate field for the geometric radius would buy nothing. One more finding: for intersection alone, with large radii and overlapping pairs, GJK's intersect mode (34 to 96 ns) beats both MPRs (136 to 209), because it stops as soon as the cores come within the radii, which happens quickly when the radii are large.
 
 The cost left to attack is EPA's, about 220 ns per iteration and 17 to 27 iterations on these shapes.
+
+---
+
+### MPR switching to the rounded shapes where the cores can't tell
+
+The library's intersect() runs MPR on the cores and hands the pairs it can't settle to GJK. The variant here, mpr_sw, keeps to MPR: when the cores' result can't tell (the cores apart but within the radii, flat cores, the origin on the ray), it carries on with the rounded shapes' support points. Calling those pairs collisions instead would be wrong, since MPR's support value bounds the distance only along its own direction and so gives false positives.
+
+The switch keeps the portal it has. Its core points lie inside the rounded difference, so the inside test (a tetrahedron of points inside) and the outside test (a support plane of the rounded difference) stay exact. A switch in discovery, before there is a portal, starts discovery again on the rounded shapes.
+
+Same runs as the tables above, 2026-12-13, clang at v3, two runs that agreed within about 5%. ns per query, the fastest of five passes; lower is better. "Switched" is the share of queries that switched, "after" their mean MPR iterations after the switch. The resting pairs are the thesis's shapes placed at the given gap with gjk_epa_contact().
+
+| shapes | centres apart or gap | intersect | mpr_int | lib_int | mpr_sw | switched | after |
+|---|---|---|---|---|---|---|---|
+| thesis | 0.00 | 100% | 129 | 135 | 126 | 1% | 0.0 |
+| thesis | 0.90 | 53% | 163 | 186 | 177 | 18% | 2.9 |
+| thesis | 1.20 | 3% | 61 | 62 | 56 | 4% | 4.3 |
+| thesis, resting | +0.005 | 0% | 325 | 355 | 322 | 34% | 5.9 |
+| thesis, resting | -0.002 | 100% | 365 | 407 | 369 | 36% | 6.1 |
+| thesis, resting | -0.020 | 100% | 277 | 310 | 286 | 36% | 3.7 |
+| large radii ×1 | 0.56 | 100% | 162 | 217 | 207 | 31% | 0.8 |
+| large radii ×1 | 0.84 | 87% | 213 | 124 | 235 | 92% | 2.7 |
+| large radii ×1 | 1.12 | 10% | 104 | 63 | 97 | 17% | 5.5 |
+| large radii ×2 | 0.72 | 100% | 159 | 147 | 208 | 79% | 1.2 |
+| large radii ×2 | 1.08 | 97% | 191 | 64 | 189 | 99% | 2.2 |
+
+Every pair agreed with gjk_intersect().
+
+With small radii mpr_sw is as fast as mpr_intersect (within about 5% either way) and 5 to 10% faster than intersect() on the resting pairs and in the contact band. With large radii it loses: where most pairs come within the radii it takes mpr_intersect's time, two to three times intersect()'s (235 against 124 ns, 189 against 64). Counting where the switches happen explains it. With large radii most come at MPR's first support point, before there is a portal to keep, so what follows is plain MPR on the rounded shapes, with its slow refinement over curved surfaces. GJK seeded with the cores' points settles those pairs far faster.
+
+So mpr_sw doesn't beat what we have. With small radii it is mpr_intersect's speed by another route, and with large radii it is mpr_intersect's slowness. intersect() and mpr_intersect() stay as they are, and the documentation's advice (mpr_intersect for small or no radii) still holds.
+
+This may come from the shapes tested rather than the method. The switches come at the first support point because the cores' difference doesn't reach the origin along the line between the centres, which is typical of these compact shapes with large radii. Long or flat shapes, such as capsules, thin boxes and elongated hulls, could move the switch later, where keeping the portal pays. Polyhedra with radii are the likeliest winners: on flat faces MPR on the cores finds its portal quickly, and the switch then only adds the radius over a few iterations. The set has one such shape now (the round hull, 50 points), so the next one should have more, with few and many vertices. mpr_sw stays in the exploration, to be measured again once it has more kinds of shape.

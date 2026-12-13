@@ -627,9 +627,10 @@ bytes per triangle of T when the error drives refinement to the budget.
 
 ### Distance and intersection
 
-`distance` and `gjk_intersect` work on any two shapes, of any kinds, through their support functions,
-with GJK and the signed-volume method of Montanari, Petrinic and Barbieri (2017) for the point
-of the simplex closest to the origin.
+`distance` and `gjk_intersect` work on any two shapes, of any kinds, through their support
+functions, with GJK and the signed-volume method of Montanari, Petrinic and Barbieri (2017) for the
+point of the simplex closest to the origin. The default intersection test, `intersect`, starts with
+MPR instead (see MPR below).
 
 ```cpp
 enum gjk_status : uint32 { gjk_separated, gjk_shallow, gjk_deep };
@@ -662,8 +663,9 @@ shapes gives the same bits, and every level of one FMA family gives the same res
 
 ### Contact
 
-`gjk_epa_contact` answers what a physics step needs: how far apart two shapes are or how deep they
-overlap, the normal and the points, in one query.
+The contact queries answer what a physics step needs: whether two shapes overlap, how deep, the
+normal and the points. `contact` is the default; `gjk_epa_contact` is for when the distance of
+shapes that are apart matters too (speculative contacts, time of impact).
 
 ```cpp
 enum contact_status : uint32 { contact_separated, contact_shallow, contact_deep };
@@ -672,23 +674,39 @@ struct contact_res {
   contact_status status;
   bool           converged;      // false: GJK or EPA stopped before its tolerance
   bool           chosen_normal;  // deep cores with no volume between them: the normal was chosen
+  uint32         mpr_iterations; // contact only
   uint32         gjk_iterations;
   uint32         epa_iterations;
   fp64           distance;       // radii and margin included; minus the depth when they overlap
   vec3           point_a;        // A's surface point: the closest, or the deepest inside B
   vec3           point_b;
   vec3           normal;         // from B towards A: point_a - point_b == normal * distance
+                                 // (all 0 when contact finds the shapes apart)
 };
 
+contact_res contact( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
+                     const vec3 &direction = vec3( 0, 0, 0 ) );
 contact_res gjk_epa_contact( const shape &a, const shape &b, mem::arena_ref scratch,
                              fp64 margin = 0.01, const vec3 &direction = vec3( 0, 0, 0 ) );
 ```
 
-The distance between the cores comes from GJK and the radii are added exactly, so separated and
-shallow contacts are what `distance` returns. Only when the cores overlap does EPA (the expanding
-polytope algorithm) find the depth. It starts from GJK's last simplex, grows a polytope of support
-points in the scratch arena (20 to 32 KB, at most about 60 KB, given back before it returns) on
-the face mesh Quickhull uses, and pushes the face closest to the origin out until the support
+`contact` starts with MPR on the cores. Each time MPR finds the origin outside the cores, it is
+through a support point, and when that point lies further below than the two radii the shapes are
+apart and the query ends there: such a result has status separated and nothing else (distance,
+points and normal are 0). When MPR finds the origin inside the cores, its tetrahedron is all EPA
+needs to start. When the cores are apart but maybe within the radii, or MPR can't decide (flat
+cores, coinciding centres), GJK starts from MPR's support points, first only asking whether the
+shapes intersect and then, if they do, measuring the cores' distance for the shallow depth. On the
+thesis's benchmark shapes (`explorations/collision`, hybrid.cpp) it takes about 50 ns for pairs
+that are apart against `gjk_epa_contact`'s 900, is 25% faster for resting shallow contacts, and
+within 2% for deep ones, where EPA takes nearly all the time. For shapes that overlap the results
+are `gjk_epa_contact`'s, within EPA's tolerance.
+
+`gjk_epa_contact` runs GJK for the cores' distance first: the radii are added exactly, so separated
+and shallow contacts are what `distance` returns. Only when the cores overlap does EPA (the
+expanding polytope algorithm) find the depth. It starts from GJK's last simplex, grows a polytope of
+support points in the scratch arena (20 to 32 KB, at most about 60 KB, given back before it returns)
+on the face mesh Quickhull uses, and pushes the face closest to the origin out until the support
 point in its normal is no further out.
 
 The margin keeps most contacts away from EPA. A box, cylinder or frustum whose radius is below the
@@ -729,7 +747,19 @@ penetration_res mpr_penetration( const shape &a, const shape &b );
 ```
 
 `mpr_intersect` gives the same answers as `gjk_intersect` and is 1.2 to 2.6 times faster on the
-thesis's benchmark shapes (`explorations/collision`). `mpr_penetration` costs 5 to 20 times less
+thesis's benchmark shapes (`explorations/collision`). The default test, `intersect`, is MPR on the
+cores instead, with the radii added in one comparison and GJK deciding the pairs within reach of the
+radii. Which is faster depends on the radii. With no or small radii `mpr_intersect` is about 6 ns
+faster when the shapes are apart and up to 16% faster where many pairs come within the radii (156
+against 181 ns on the thesis's shapes). With large radii (0.15 to 0.4 on cores about 0.5 across)
+`intersect` is about twice as fast for shapes mostly apart (58 against 114 ns) and up to three times
+near contact (66 against 200). For overlapping shapes with large radii `gjk_intersect` is faster
+than both, since it stops as soon as the cores come within the radii.
+
+```cpp
+bool intersect( const shape &a, const shape &b );
+```
+ `mpr_penetration` costs 5 to 20 times less
 than `gjk_epa_contact`, but its depth is measured along the portal the ray meets, not the least
 one: 1 to 24% deeper on that benchmark, worst when the centres coincide. The points are on their
 shapes and agree with the normal and distance along the normal only. When A - B has no volume

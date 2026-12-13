@@ -27,8 +27,26 @@ namespace styx {
                          // touch along it (0 when apart)
     };
 
+    // Whether two shapes touch or overlap, by MPR on the whole shapes, radii included: exact,
+    // with no other algorithm except for flat differences (GJK). Against intersect(), measured
+    // on the thesis's shapes and on volume cores with radii 0.15 to 0.4 (explorations/collision,
+    // hybrid.cpp, v3): with no or small radii it is about 6 ns faster when the shapes are apart
+    // and up to 16% faster where many pairs come within the radii (156 against 181 ns); with
+    // large radii intersect() is about twice as fast for shapes mostly apart (58 against 114
+    // ns) and up to three times near contact (66 against 200), though mpr_intersect won one
+    // row of overlapping shapes by 22%. Prefer it for shapes with small or no radii.
     bool            mpr_intersect( const shape &a, const shape &b );
     penetration_res mpr_penetration( const shape &a, const shape &b );
+
+    // Whether two shapes touch or overlap, radii included: the default intersection test. MPR
+    // runs on the cores and adds the radii in one comparison, at the support point that shows
+    // the origin outside the cores; when that doesn't prove the shapes apart (the cores within
+    // the radii, flat cores, the origin on MPR's ray), GJK's intersect mode decides, started
+    // from MPR's support points. Faster than gjk_intersect() in most cases and than
+    // mpr_intersect() for shapes with large radii (the numbers are at mpr_intersect);
+    // gjk_intersect() wins for overlapping shapes with large radii, where it stops as soon as
+    // the cores come within the radii.
+    bool intersect( const shape &a, const shape &b );
   } // namespace geometric
 } // namespace styx
 

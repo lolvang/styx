@@ -108,7 +108,9 @@ namespace styx {
           return mpr_on_ray; // v[0], the origin and v[1] are in line, v[1] beyond the origin
         }
         s.v[2] = mpr_support( a, b, n );
-        if( dot( s.v[2].w, n ) <= 0 ) {
+        // Within rounding of the plane counts as nothing beyond it, or A - B without volume (a
+        // point and a segment) could pass for a portal on rounding errors.
+        if( dot( s.v[2].w, n ) <= s.eps * len( n ) ) {
           // Nothing beyond the plane through v[0], v[1] and the origin: the origin is outside,
           // unless A - B is flat in that plane.
           const gjk_vertex o = mpr_support( a, b, -n );
@@ -131,7 +133,7 @@ namespace styx {
           }
           ++s.iterations;
           s.v[3] = mpr_support( a, b, n );
-          if( dot( s.v[3].w, n ) <= 0 ) {
+          if( dot( s.v[3].w, n ) <= s.eps * len( n ) ) {
             return mpr_apart;
           }
           if( dot( cross( s.v[1].w, s.v[3].w ), s.v[0].w ) < 0 ) {
@@ -293,6 +295,151 @@ namespace styx {
           return r;
         }
         return mpr_at_portal( s, r );
+      }
+
+      // How MPR on the cores ended (mpr_core).
+      enum mpr_core_end : uint32 {
+        mpr_core_far    = 0, // the shapes, radii included, are apart
+        mpr_core_inside = 1, // the cores overlap: s.v[0..3] holds the origin
+        mpr_core_near   = 2, // the cores are apart but maybe within the radii, or MPR couldn't
+                             // decide (flat A - B, the origin on its ray, the iteration limit)
+      };
+
+      // MPR on the cores, what the MPR-first queries start with. seed holds the support points
+      // found (never the interior point v[0], which is not one), to start GJK from when near.
+      struct mpr_core_run {
+        mpr_core_end end;
+        uint32       iterations;
+        uint32       seeds;
+        mpr_state    s;
+        gjk_vertex   seed[4];
+      };
+
+      // Whether support value h in direction n (any length) proves the shapes apart: below
+      // minus the radii, compared in squares.
+      inline bool mpr_far( fp64 h, const vec3 &n, fp64 radius ) {
+        return h < 0 && h * h > radius * radius * dot( n, n );
+      }
+
+      // Ends a core run: the support points v[1 .. last] become GJK's seeds, then *v if given.
+      inline const mpr_core_run &mpr_core_finish(
+        mpr_core_run &r, mpr_core_end end, uint32 last, const gjk_vertex *v
+      ) {
+        r.end = end;
+        for( uint32 k = 1; k <= last; ++k ) {
+          r.seed[r.seeds++] = r.s.v[k];
+        }
+        if( v != nullptr ) {
+          r.seed[r.seeds++] = *v;
+        }
+        r.iterations = r.s.iterations;
+        return r;
+      }
+
+      // Ends a core run at support point v in direction n, which shows the origin outside the
+      // cores: far if it proves the shapes apart, else near.
+      inline const mpr_core_run &mpr_core_outside(
+        mpr_core_run &r, const gjk_vertex &v, const vec3 &n, uint32 last, fp64 radius
+      ) {
+        const mpr_core_end end = mpr_far( dot( v.w, n ), n, radius ) ? mpr_core_far : mpr_core_near;
+        return mpr_core_finish( r, end, last, &v );
+      }
+
+      // MPR's portal discovery and refinement on the cores a and b (prepared with radius 0),
+      // where every time the origin turns out to lie outside the cores, the support point that
+      // shows it is tested against the radii: far when it proves the shapes apart, near when it
+      // doesn't. radius is the sum of the shapes' radii.
+      inline mpr_core_run mpr_core( const gjk_shape &a, const gjk_shape &b, fp64 radius ) {
+        mpr_core_run r;
+        r.seeds            = 0;
+        mpr_state &s       = r.s;
+        s.iterations       = 0;
+        s.v[0].a           = a.position;
+        s.v[0].b           = b.position;
+        s.v[0].w           = a.position - b.position;
+        const fp64 size    = len( a.position ) + len( b.position ) + 1;
+        s.eps              = 64 * DBL_EPSILON * size;
+        const bool centred = len( s.v[0].w ) <= s.eps;
+        if( centred ) {
+          s.v[0].w = vec3( 16 * s.eps, 0, 0 ); // a nearby interior point
+        }
+
+        // Discovery, as mpr_discover.
+        vec3 n = -s.v[0].w;
+        s.v[1] = mpr_support( a, b, n );
+        if( dot( s.v[1].w, n ) <= 0 ) {
+          if( centred ) {
+            return mpr_core_finish( r, mpr_core_near, 1, nullptr ); // no extent towards it: flat
+          }
+          return mpr_core_outside( r, s.v[1], n, 0, radius );
+        }
+        n = cross( s.v[0].w, s.v[1].w );
+        if( len( n ) <= s.eps * len( s.v[1].w - s.v[0].w ) ) {
+          return mpr_core_finish( r, mpr_core_near, 1, nullptr ); // the origin on the ray: GJK
+                                                                  // decides
+        }
+        s.v[2] = mpr_support( a, b, n );
+        // Within rounding of the plane counts as nothing beyond it: A - B without volume
+        // (two points, a point and a segment, flat cores) would otherwise send the portal search
+        // round on rounding errors until the iteration limit. A support value that small is
+        // never far, so GJK decides.
+        if( dot( s.v[2].w, n ) <= s.eps * len( n ) ) {
+          const gjk_vertex o = mpr_support( a, b, -n );
+          if( dot( o.w, -n ) <= s.eps * len( n ) && dot( s.v[2].w, n ) >= -s.eps * len( n ) ) {
+            return mpr_core_finish( r, mpr_core_near, 2, nullptr ); // flat in that plane
+          }
+          return mpr_core_outside( r, s.v[2], n, 1, radius );
+        }
+        n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
+        if( dot( n, s.v[0].w ) > 0 ) {
+          const gjk_vertex t = s.v[1];
+          s.v[1]             = s.v[2];
+          s.v[2]             = t;
+          n                  = -n;
+        }
+        for( ;; ) {
+          if( s.iterations == mpr_max_iterations ) {
+            return mpr_core_finish( r, mpr_core_near, 2, nullptr );
+          }
+          ++s.iterations;
+          s.v[3] = mpr_support( a, b, n );
+          if( dot( s.v[3].w, n ) <= s.eps * len( n ) ) {
+            return mpr_core_outside( r, s.v[3], n, 2, radius );
+          }
+          if( dot( cross( s.v[1].w, s.v[3].w ), s.v[0].w ) < 0 ) {
+            s.v[2] = s.v[3];
+          } else if( dot( cross( s.v[3].w, s.v[2].w ), s.v[0].w ) < 0 ) {
+            s.v[1] = s.v[3];
+          } else {
+            break; // a portal
+          }
+          n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
+        }
+
+        // Refinement, as mpr_intersect.
+        for( ;; ) {
+          n = mpr_portal_normal( s );
+          if( dot( s.v[1].w, n ) >= 0 ) {
+            // EPA needs a tetrahedron with volume. When A - B is flat (two crossing segments
+            // with one centre), the interior point was moved a hair off its plane and the
+            // tetrahedron is flat to rounding: GJK decides, and hands EPA its own simplex.
+            if( dot( s.v[1].w - s.v[0].w, n ) <= 64 * s.eps * len( n ) ) {
+              return mpr_core_finish( r, mpr_core_near, 3, nullptr );
+            }
+            return mpr_core_finish( r, mpr_core_inside, 0, nullptr );
+          }
+          if( s.iterations == mpr_max_iterations ) {
+            return mpr_core_finish( r, mpr_core_near, 3, nullptr );
+          }
+          ++s.iterations;
+          const gjk_vertex v4 = mpr_support( a, b, n );
+          const fp64       l  = len( n );
+          if( dot( v4.w, n ) < 0 || l == 0 || mpr_reached( s, v4, n / l ) ) {
+            return mpr_core_outside( r, v4, n, 3, radius ); // the support plane, or the boundary,
+                                                            // leaves it out
+          }
+          mpr_expand( s, v4 );
+        }
       }
     } // namespace helpers
   } // namespace geometric

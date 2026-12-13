@@ -340,5 +340,225 @@ namespace styx {
       CHECK( fabs( q.distance + 0.1 ) < 1e-15 );
       CHECK( len( q.normal - vec3( 1, 0, 0 ) ) < 1e-15 ); // the point leaves through x = 1
     }
+
+    // How contact() compared with gjk_epa_contact() and the intersection tests over many pairs.
+    struct hybrid_stats {
+      int    pairs, separated, shallow, deep;
+      int    status_disagree;    // apart against overlapping, away from touching
+      int    intersect_disagree; // intersect() against gjk_intersect() or mpr_intersect()
+      int    not_zero;           // separated results with a distance, point or normal set
+      fp64   worst_depth;        // |contact distance - gjk_epa_contact distance|, both converged
+      fp64   worst_unconverged;  // the same where either stopped at a limit
+      fp64   worst_points;       // point_gap of converged overlapping results
+      bool   normals;
+      uint32 most_mpr;
+    };
+
+    inline hybrid_stats hybrid_none() {
+      hybrid_stats h;
+      h.pairs = h.separated = h.shallow = h.deep = 0;
+      h.status_disagree = h.intersect_disagree = h.not_zero = 0;
+      h.worst_depth = h.worst_unconverged = h.worst_points = 0;
+      h.normals                                            = true;
+      h.most_mpr                                           = 0;
+      return h;
+    }
+
+    inline void hybrid_pair(
+      hybrid_stats &h, const shape &x, const shape &y, fp64 margin, mem::arena_ref scratch
+    ) {
+      const contact_res c = contact( x, y, scratch, margin );
+      const contact_res g = gjk_epa_contact( x, y, scratch, margin );
+      ++h.pairs;
+      h.most_mpr       = c.mpr_iterations > h.most_mpr ? c.mpr_iterations : h.most_mpr;
+      const fp64 scale = 1 + len( x.position ) + len( y.position );
+      if( fabs( g.distance ) > 1e-9 * scale ) {
+        h.status_disagree += ( c.status == contact_separated ) != ( g.status == contact_separated );
+      }
+      const fp64 d = distance( x, y ).distance; // without the margin, as the intersection tests
+      if( fabs( d ) > 1e-9 * scale ) {
+        const bool want = d <= 0;
+        h.intersect_disagree += ( intersect( x, y ) != want ) + ( gjk_intersect( x, y ) != want ) +
+                                ( mpr_intersect( x, y ) != want );
+      }
+      if( c.status == contact_separated ) {
+        ++h.separated;
+        h.not_zero += c.distance != 0 || c.point_a != vec3( 0, 0, 0 ) ||
+                      c.point_b != vec3( 0, 0, 0 ) || c.normal != vec3( 0, 0, 0 );
+        return;
+      }
+      c.status == contact_deep ? ++h.deep : ++h.shallow;
+      h.normals = h.normals && fabs( len( c.normal ) - 1 ) < 1e-14;
+      if( g.status == contact_separated ) {
+        return; // touching: counted above if it matters
+      }
+      const fp64 e = fabs( c.distance - g.distance ) / ( 1 - g.distance );
+      if( c.converged && g.converged ) {
+        h.worst_depth = e > h.worst_depth ? e : h.worst_depth;
+        if( !c.chosen_normal ) {
+          const shape xs = geometric::helpers::contact_shape( x, margin );
+          const shape ys = geometric::helpers::contact_shape( y, margin );
+          const fp64  pg = point_gap( xs, ys, c, 1 - c.distance );
+          h.worst_points = pg > h.worst_points ? pg : h.worst_points;
+        }
+      } else {
+        h.worst_unconverged = e > h.worst_unconverged ? e : h.worst_unconverged;
+      }
+    }
+
+    // contact() against gjk_epa_contact() on every pair of kinds, rounded and not, with and
+    // without margin, at overlapping and at separated spreads; and intersect() against
+    // gjk_intersect() and mpr_intersect().
+    TEST_CASE( "contact: every pair of kinds against gjk_epa_contact" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      xor_shift::Rng32   rng( 41 );
+      hybrid_stats       h = hybrid_none();
+      for( uint32 ka = 0; ka <= shape_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_hull; ++kb ) {
+          for( int i = 0; i < 24; ++i ) {
+            std::size_t mark   = a.pos();
+            fp64        margin = i % 2 == 0 ? 0.0 : 0.05;
+            fp64        spread = i % 3 == 0 ? 2.5 : 0.6;
+            shape       x      = random_shape( rng, ka, i % 4 == 1, spread, a );
+            shape       y      = random_shape( rng, kb, i % 8 == 3, spread, a );
+            hybrid_pair( h, x, y, margin, scratch );
+            a.pop( a.pos() - mark );
+          }
+        }
+      }
+      CHECK( h.status_disagree == 0 );
+      CHECK( h.intersect_disagree == 0 );
+      CHECK( h.not_zero == 0 );
+      CHECK( h.normals );
+      CHECK( h.worst_depth < 1e-8 );       // measured 3.5e-10: both within EPA's 1e-9
+      CHECK( h.worst_unconverged < 1e-4 ); // EPA at its limit on curved pairs (4.3e-5 seen)
+      CHECK( h.worst_points < 1e-7 );      // measured 8.3e-10
+      CHECK( h.most_mpr < 32 );            // measured 9
+      CHECK( h.separated > 300 );
+      CHECK( h.shallow > 50 );
+      CHECK( h.deep > 900 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // Resting pairs: placed along a random direction so that gjk_epa_contact() without margin
+    // gives the distance, then queried with the default margin, where most go to GJK.
+    TEST_CASE( "contact: resting pairs with the margin" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      xor_shift::Rng32   rng( 43 );
+      hybrid_stats       h       = hybrid_none();
+      const fp64         gaps[3] = { 0.005, -0.002, -0.02 };
+      for( uint32 ka = 0; ka <= shape_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_hull; ++kb ) {
+          for( int i = 0; i < 6; ++i ) {
+            std::size_t mark = a.pos();
+            shape       x    = random_shape( rng, ka, i % 3 == 1, 0.01, a );
+            shape       y    = random_shape( rng, kb, false, 0.01, a );
+            vec3        u;
+            do {
+              u = random_point( rng, 1 );
+            } while( len( u ) < 0.1 || len( u ) > 1 );
+            u /= len( u );
+            fp64 lo = 0, hi = 8;
+            for( int k = 0; k < 60; ++k ) {
+              const fp64 t = 0.5 * ( lo + hi );
+              y.position   = x.position + u * t;
+              if( gjk_epa_contact( x, y, scratch, 0.0 ).distance < gaps[i % 3] ) {
+                lo = t;
+              } else {
+                hi = t;
+              }
+            }
+            y.position = x.position + u * ( 0.5 * ( lo + hi ) );
+            hybrid_pair( h, x, y, 0.01, scratch );
+            a.pop( a.pos() - mark );
+          }
+        }
+      }
+      CHECK( h.status_disagree == 0 );
+      CHECK( h.intersect_disagree == 0 );
+      CHECK( h.not_zero == 0 );
+      CHECK( h.normals );
+      CHECK( h.worst_depth < 1e-8 ); // measured 8.8e-11
+      CHECK( h.worst_unconverged < 1e-4 );
+      CHECK( h.worst_points < 1e-7 ); // measured 1.1e-9
+      CHECK( h.most_mpr < 32 );       // measured 17; flat differences once spun to 128
+      CHECK( h.shallow > 100 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // The configurations where MPR can't cast its ray or decide: flat cores, coinciding centres,
+    // touching, parallel faces. contact() and intersect() must answer as the GJK queries do.
+    TEST_CASE( "contact: degenerate configurations" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         id = quat( 0, 0, 0, 1 );
+      const shape        a  = make_box( vec3( 0, 0, 0 ), id, vec3( 1, 1, 1 ) );
+
+      // Boxes face to face, 0.5 apart; touching; overlapping by 0.002 (shallow with the margin).
+      const shape b = make_box( vec3( 2.5, 0.3, -0.2 ), id, vec3( 1, 1, 1 ) );
+      CHECK( contact( a, b, scratch ).status == contact_separated );
+      CHECK( !intersect( a, b ) );
+      const shape t = make_box( vec3( 2, 0.3, -0.2 ), id, vec3( 1, 1, 1 ) );
+      CHECK( intersect( a, t ) );
+      contact_res ct = contact( a, t, scratch, 0.0 );
+      CHECK( ct.status != contact_separated );
+      CHECK( fabs( ct.distance ) < 1e-12 );
+      const shape o  = make_box( vec3( 1.998, 0.3, -0.2 ), id, vec3( 1, 1, 1 ) );
+      contact_res co = contact( a, o, scratch );
+      CHECK( co.status == contact_shallow );
+      CHECK( fabs( co.distance + 0.002 ) < 1e-12 );
+      CHECK( len( co.normal - vec3( -1, 0, 0 ) ) < 1e-12 );
+
+      // Coplanar discs, apart and overlapping, and with one centre: no volume anywhere.
+      const shape d1 = make_disc( vec3( 0, 0, 0 ), id, 1 );
+      const shape d2 = make_disc( vec3( 3, 0, 0 ), id, 1.5 );
+      CHECK( !intersect( d1, d2 ) );
+      CHECK( contact( d1, d2, scratch ).status == contact_separated );
+      const shape d3 = make_disc( vec3( 2, 0, 0 ), id, 1.5 );
+      CHECK( intersect( d1, d3 ) );
+      contact_res cd = contact( d1, d3, scratch );
+      CHECK( cd.status == contact_deep );
+      CHECK( cd.chosen_normal );
+      CHECK( cd.distance == gjk_epa_contact( d1, d3, scratch ).distance );
+      const shape d4 = make_disc( vec3( 0, 0, 0 ), id, 0.5 );
+      CHECK( intersect( d1, d4 ) );
+      CHECK( contact( d1, d4, scratch ).status == contact_deep );
+
+      // Flat rectangles with one centre, and crossing segments.
+      const shape r1 = make_rectangle( vec3( 1, 2, 3 ), id, 1, 0.5 );
+      const shape r2 = make_rectangle( vec3( 1, 2, 3 ), id, 0.3, 2 );
+      CHECK( intersect( r1, r2 ) );
+      CHECK( contact( r1, r2, scratch ).status == contact_deep );
+      const shape s1 = make_segment( vec3( 0, 0, 0 ), id, 1 );
+      const shape s2 =
+        make_segment( vec3( 0, 0, 0 ), quat( 0, 0, 0.7071067811865476, 0.7071067811865476 ), 1 );
+      CHECK( intersect( s1, s2 ) );
+      contact_res cs = contact( s1, s2, scratch );
+      CHECK( cs.status == contact_deep );
+      CHECK( cs.chosen_normal );
+      const shape s3 = make_segment( vec3( 0, 3, 0 ), id, 1 );
+      CHECK( !intersect( s1, s3 ) );
+      CHECK( contact( s1, s3, scratch ).status == contact_separated );
+
+      // Spheres with one centre, and touching spheres.
+      const shape p1 = make_sphere( vec3( 1, 1, 1 ), 0.5 );
+      const shape p2 = make_point( vec3( 1, 1, 1 ) );
+      contact_res cp = contact( p1, p2, scratch );
+      CHECK( cp.status == contact_deep );
+      CHECK( fabs( cp.distance + 0.5 ) < 1e-15 );
+      const shape p3 = make_sphere( vec3( 2, 1, 1 ), 0.5 );
+      CHECK( intersect( p1, p3 ) );
+      CHECK( fabs( contact( p1, p3, scratch ).distance ) < 1e-15 );
+
+      // A point on a box's face and just off it.
+      CHECK( intersect( make_point( vec3( 1, 0.2, 0.3 ) ), a ) );
+      CHECK( !intersect( make_point( vec3( 1 + 1e-6, 0.2, 0.3 ) ), a ) );
+      CHECK(
+        contact( make_point( vec3( 1 + 1e-6, 0.2, 0.3 ) ), a, scratch, 0.0 ).status ==
+        contact_separated
+      );
+      CHECK( scratch.pos() == 0 );
+    }
   } // namespace contact_test
 } // namespace styx

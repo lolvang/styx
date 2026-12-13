@@ -20,6 +20,8 @@
 //
 // Timed over the same pairs, ns per query (the fastest of `runs` passes):
 //   intersection   gjk_int   gjk_intersect( a, b )
+//                  lib_int   intersect( a, b ), the library's MPR-first test
+//                  mpr_sw    MPR on the cores, switching to the rounded shapes where it can't tell
 //                  mpr_int   mpr_intersect( a, b ): MPR on the rounded shapes
 //                  mpr_core  MPR on the cores as above, GJK in its intersect mode when near
 //   depth          contact   gjk_epa_contact( a, b, scratch, 0 ): GJK distance, EPA when the
@@ -28,6 +30,7 @@
 //                  mpr+cont  mpr_intersect, then gjk_epa_contact() from scratch when they
 //                            intersect
 //                  hybrid    the query above
+//                  lib       contact(), the library's version of it
 // Checks: dis, how often mpr_core or hybrid disagree with GJK on intersection (should be 0);
 // err, the largest difference of hybrid's depth from gjk_epa_contact's (shapes about 1 across); and
 // the share of hybrid queries that end in MPR (far), GJK (near) and EPA (inside).
@@ -253,6 +256,144 @@ static bool mpr_core_intersect( const shape &a, const shape &b ) {
   return gh::gjk_seeded( sa, sb, m.seed, m.seeds, r, 0 ).intersect;
 }
 
+// The owner's variant of mpr_intersect: MPR on the cores, and where that can't tell (the cores
+// apart but within the radii, flat cores, the origin on the ray) it carries on with the rounded
+// shapes' support points instead of handing over to GJK. The portal it has stays: core points lie
+// inside the rounded difference, so the inside test (a tetrahedron of points inside) and the
+// outside test (a support plane of the rounded difference) stay exact. Problems in discovery
+// before there is a portal start discovery again on the rounded shapes. g_switched counts the
+// queries that switched, g_after their MPR iterations after the switch.
+static long g_switched = 0, g_after = 0, g_switch_gjk = 0;
+
+static bool mpr_switch_intersect( const shape &a, const shape &b ) {
+  const gh::gjk_shape sa = gh::gjk_prepare( a );
+  const gh::gjk_shape sb = gh::gjk_prepare( b );
+  const fp64          r  = a.core.radius + b.core.radius;
+  gh::mpr_state       s;
+  s.iterations       = 0;
+  s.v[0].a           = sa.position;
+  s.v[0].b           = sb.position;
+  s.v[0].w           = sa.position - sb.position;
+  const fp64 size    = len( sa.position ) + len( sb.position ) + 1;
+  s.eps              = 64 * DBL_EPSILON * size;
+  const bool centred = len( s.v[0].w ) <= s.eps;
+  if( centred ) {
+    s.v[0].w = vec3( 16 * s.eps, 0, 0 );
+  }
+  fp64   grow   = 0;
+  uint32 at     = 0; // s.iterations when it switched
+  auto   to_gjk = [&]() {
+    ++g_switch_gjk;
+    return gjk_intersect( a, b );
+  };
+  // Switches to the rounded shapes; false when it already has (nothing more to switch to).
+  auto do_grow = [&]() {
+    if( grow > 0 || r == 0 ) {
+      return false;
+    }
+    grow = r;
+    at   = s.iterations;
+    ++g_switched;
+    return true;
+  };
+  auto done = [&]( bool res ) {
+    if( grow > 0 ) {
+      g_after += s.iterations - at;
+    }
+    return res;
+  };
+
+  // Discovery; a second pass on the rounded shapes when the first can't tell.
+  vec3 n;
+  for( ;; ) {
+    n      = -s.v[0].w;
+    s.v[1] = grown_support( sa, sb, n, grow );
+    if( dot( s.v[1].w, n ) <= 0 ) {
+      if( !far_apart( s.v[1], n, r - grow ) && !centred && do_grow() ) {
+        continue;
+      }
+      return done( centred && grow == 0 ? to_gjk() : false );
+    }
+    n = cross( s.v[0].w, s.v[1].w );
+    if( len( n ) <= s.eps * len( s.v[1].w - s.v[0].w ) ) {
+      if( do_grow() ) {
+        continue;
+      }
+      return done( to_gjk() ); // the origin on the ray (rare)
+    }
+    s.v[2] = grown_support( sa, sb, n, grow );
+    if( dot( s.v[2].w, n ) <= s.eps * len( n ) ) {
+      if( far_apart( s.v[2], n, r - grow ) ) {
+        return done( false );
+      }
+      if( do_grow() ) {
+        continue;
+      }
+      const gh::gjk_vertex o = grown_support( sa, sb, -n, grow );
+      if( dot( o.w, -n ) <= s.eps * len( n ) && dot( s.v[2].w, n ) >= -s.eps * len( n ) ) {
+        return done( to_gjk() ); // flat in that plane
+      }
+      return done( false );
+    }
+    break;
+  }
+  n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
+  if( dot( n, s.v[0].w ) > 0 ) {
+    const gh::gjk_vertex t = s.v[1];
+    s.v[1]                 = s.v[2];
+    s.v[2]                 = t;
+    n                      = -n;
+  }
+  for( ;; ) {
+    if( s.iterations == gh::mpr_max_iterations ) {
+      return done( to_gjk() );
+    }
+    ++s.iterations;
+    s.v[3] = grown_support( sa, sb, n, grow );
+    if( dot( s.v[3].w, n ) <= s.eps * len( n ) ) {
+      if( far_apart( s.v[3], n, r - grow ) || !do_grow() ) {
+        return done( false );
+      }
+      s.v[3] = grown_support( sa, sb, n, grow ); // the same direction on the rounded shapes
+      if( dot( s.v[3].w, n ) <= s.eps * len( n ) ) {
+        return done( false );
+      }
+    }
+    if( dot( cross( s.v[1].w, s.v[3].w ), s.v[0].w ) < 0 ) {
+      s.v[2] = s.v[3];
+    } else if( dot( cross( s.v[3].w, s.v[2].w ), s.v[0].w ) < 0 ) {
+      s.v[1] = s.v[3];
+    } else {
+      break;
+    }
+    n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
+  }
+
+  // Refinement.
+  for( ;; ) {
+    n = gh::mpr_portal_normal( s );
+    if( dot( s.v[1].w, n ) >= 0 ) {
+      return done( true );
+    }
+    if( s.iterations == gh::mpr_max_iterations ) {
+      return done( to_gjk() );
+    }
+    ++s.iterations;
+    gh::gjk_vertex v4 = grown_support( sa, sb, n, grow );
+    const fp64     l  = len( n );
+    if( dot( v4.w, n ) < 0 || l == 0 || gh::mpr_reached( s, v4, n / l ) ) {
+      if( l == 0 || far_apart( v4, n, r - grow ) || !do_grow() ) {
+        return done( false );
+      }
+      v4 = grown_support( sa, sb, n, grow );
+      if( dot( v4.w, n ) < 0 || gh::mpr_reached( s, v4, n / l ) ) {
+        return done( false );
+      }
+    }
+    gh::mpr_expand( s, v4 );
+  }
+}
+
 struct depth_res {
   bool    intersect;
   mpr_end end;
@@ -375,7 +516,7 @@ static shape xs[pairs_per_row], ys[pairs_per_row];
 
 // One row: checks against gjk_epa_contact() and GJK, then the times.
 static void run_row( const char *label, fp64 margin, mem::arena_ref scratch ) {
-  int    inside = 0, dis = 0, ends[3] = { 0, 0, 0 }, full_ends[3] = { 0, 0, 0 };
+  int    inside = 0, dis = 0, lib_off = 0, ends[3] = { 0, 0, 0 }, full_ends[3] = { 0, 0, 0 };
   int    near_n = 0;
   double err = 0, its_contact = 0, its_cold = 0, its_warm = 0;
   for( int i = 0; i < pairs_per_row; ++i ) {
@@ -384,7 +525,10 @@ static void run_row( const char *label, fp64 margin, mem::arena_ref scratch ) {
     const depth_res   warm = hybrid( xs[i], ys[i], scratch, margin, true );
     const depth_res   spl  = hybrid( xs[i], ys[i], scratch, margin, true, on_split );
     const depth_res   full = hybrid( xs[i], ys[i], scratch, margin, true, on_rounded );
-    const bool        g    = c.distance <= 0;
+    const contact_res lib  = contact( xs[i], ys[i], scratch, margin );
+    lib_off += ( lib.status != contact_separated ) != warm.intersect ||
+               ( warm.intersect && std::fabs( lib.distance + warm.depth ) > 1e-9 );
+    const bool g = c.distance <= 0;
     inside += g;
     dis += ( warm.intersect != g ) + ( cold.intersect != g ) + ( spl.intersect != g ) +
            ( full.intersect != g );
@@ -409,8 +553,8 @@ static void run_row( const char *label, fp64 margin, mem::arena_ref scratch ) {
     }
   }
 
-  double ns[7];
-  for( int k = 0; k < 7; ++k ) {
+  double ns[8];
+  for( int k = 0; k < 8; ++k ) {
     double best = 1e30;
     for( int run = 0; run < runs; ++run ) {
       double     acc = 0;
@@ -438,6 +582,9 @@ static void run_row( const char *label, fp64 margin, mem::arena_ref scratch ) {
           case 6: {
             acc += hybrid( xs[i], ys[i], scratch, margin, true, on_rounded ).depth;
           } break;
+          case 7: {
+            acc += contact( xs[i], ys[i], scratch, margin ).distance;
+          } break;
         }
       }
       const double t =
@@ -450,33 +597,41 @@ static void run_row( const char *label, fp64 margin, mem::arena_ref scratch ) {
   }
   const double nn = near_n > 0 ? near_n : 1;
   std::printf(
-    "%7s %6.3f | %7.0f %7.0f %8.0f %8.0f %8.0f %8.0f %8.0f | %3d %7.1e | %4.0f %4.0f %4.0f | %4.0f "
-    "%4.0f %4.0f | %5.1f %5.1f %5.1f\n",
-    label, double( inside ) / pairs_per_row, ns[0], ns[1], ns[2], ns[3], ns[4], ns[5], ns[6], dis,
-    err, 100.0 * ends[end_far] / pairs_per_row, 100.0 * ends[end_near] / pairs_per_row,
-    100.0 * ends[end_inside] / pairs_per_row, 100.0 * full_ends[end_far] / pairs_per_row,
-    100.0 * full_ends[end_near] / pairs_per_row, 100.0 * full_ends[end_inside] / pairs_per_row,
-    its_contact / nn, its_cold / nn, its_warm / nn
+    "%7s %6.3f | %7.0f %7.0f %8.0f %8.0f %8.0f %8.0f %8.0f %7.0f | %3d %4d %7.1e | %4.0f %4.0f "
+    "%4.0f | %4.0f %4.0f %4.0f | %5.1f %5.1f %5.1f\n",
+    label, double( inside ) / pairs_per_row, ns[0], ns[1], ns[2], ns[3], ns[4], ns[5], ns[6], ns[7],
+    dis, lib_off, err, 100.0 * ends[end_far] / pairs_per_row,
+    100.0 * ends[end_near] / pairs_per_row, 100.0 * ends[end_inside] / pairs_per_row,
+    100.0 * full_ends[end_far] / pairs_per_row, 100.0 * full_ends[end_near] / pairs_per_row,
+    100.0 * full_ends[end_inside] / pairs_per_row, its_contact / nn, its_cold / nn, its_warm / nn
   );
 }
 
 static void header( const char *first ) {
   std::printf(
-    "%7s %6s | %7s %7s %8s %8s %8s %8s %8s | %3s %7s | %4s %4s %4s | %4s %4s %4s | %5s %5s %5s\n",
+    "%7s %6s | %7s %7s %8s %8s %8s %8s %8s %7s | %3s %4s %7s | %4s %4s %4s | %4s %4s %4s | %5s %5s "
+    "%5s\n",
     first, "inside", "contact", "mpr_pen", "mpr+cont", "hyb_cold", "hyb_core", "hyb_spl",
-    "hyb_full", "dis", "err", "far", "near", "epa", "far", "near", "epa", "g_con", "g_cld", "g_wrm"
+    "hyb_full", "lib", "dis", "loff", "err", "far", "near", "epa", "far", "near", "epa", "g_con",
+    "g_cld", "g_wrm"
   );
 }
 
 static void intersect_row( fp64 dist ) {
-  int inside = 0, dis = 0;
+  int inside = 0, dis = 0, dis_sw = 0;
   for( int i = 0; i < pairs_per_row; ++i ) {
     const bool g = gjk_intersect( xs[i], ys[i] );
     inside += g;
-    dis += mpr_core_intersect( xs[i], ys[i] ) != g;
+    dis += ( mpr_core_intersect( xs[i], ys[i] ) != g ) + ( intersect( xs[i], ys[i] ) != g );
+    dis_sw += mpr_switch_intersect( xs[i], ys[i] ) != g;
   }
-  double ns[3];
-  for( int k = 0; k < 3; ++k ) {
+  g_switched = g_after = g_switch_gjk = 0;
+  for( int i = 0; i < pairs_per_row; ++i ) {
+    mpr_switch_intersect( xs[i], ys[i] );
+  }
+  const long switched = g_switched, after = g_after, sw_gjk = g_switch_gjk;
+  double     ns[5];
+  for( int k = 0; k < 5; ++k ) {
     double best = 1e30;
     for( int run = 0; run < runs; ++run ) {
       double     acc = 0;
@@ -484,7 +639,9 @@ static void intersect_row( fp64 dist ) {
       for( int i = 0; i < pairs_per_row; ++i ) {
         acc += k == 0 ? gjk_intersect( xs[i], ys[i] ) :
                k == 1 ? mpr_intersect( xs[i], ys[i] ) :
-                        mpr_core_intersect( xs[i], ys[i] );
+               k == 2 ? mpr_core_intersect( xs[i], ys[i] ) :
+               k == 3 ? intersect( xs[i], ys[i] ) :
+                        mpr_switch_intersect( xs[i], ys[i] );
       }
       const double t =
         std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - t0 ).count() /
@@ -495,8 +652,9 @@ static void intersect_row( fp64 dist ) {
     ns[k] = best;
   }
   std::printf(
-    "%5.2f %6.3f | %7.0f %7.0f %8.0f | %3d\n", dist, double( inside ) / pairs_per_row, ns[0], ns[1],
-    ns[2], dis
+    "%6.3f %6.3f | %7.0f %7.0f %8.0f %7.0f %7.0f | %3d %3d | %4.0f %5.1f %3ld\n", dist,
+    double( inside ) / pairs_per_row, ns[0], ns[1], ns[2], ns[3], ns[4], dis, dis_sw,
+    100.0 * switched / pairs_per_row, switched ? double( after ) / switched : 0.0, sw_gjk
   );
 }
 
@@ -528,8 +686,8 @@ int main() {
 
   std::printf( "ns per query, fastest of %d passes, lower is better.\n\n", runs );
   std::printf(
-    "Intersection only:\n%5s %6s | %7s %7s %8s | %3s\n", "dist", "inside", "gjk_int", "mpr_int",
-    "mpr_core", "dis"
+    "Intersection only:\n%6s %6s | %7s %7s %8s %7s %7s | %3s %3s | %4s %5s %3s\n", "dist", "inside",
+    "gjk_int", "mpr_int", "mpr_core", "lib_int", "mpr_sw", "dis", "dsw", "sw%", "after", "gjk"
   );
   for( int row = 0; row < rows; row += 2 ) {
     const fp64 dist = 1.5 * row / ( rows - 1 );
@@ -569,8 +727,25 @@ int main() {
     run_row( label, 0.01, scratch );
   }
   std::printf(
-    "\nIntersection only, volume cores with large radii:\n%5s %6s | %7s %7s %8s | %3s\n", "dist",
-    "inside", "gjk_int", "mpr_int", "mpr_core", "dis"
+    "\nIntersection only, resting pairs (gap as above):\n%6s %6s | %7s %7s %8s %7s %7s | %3s %3s | "
+    "%4s %5s %3s\n",
+    "gap", "inside", "gjk_int", "mpr_int", "mpr_core", "lib_int", "mpr_sw", "dis", "dsw", "sw%",
+    "after", "gjk"
+  );
+  for( int g = 0; g < 3; ++g ) {
+    for( int i = 0; i < pairs_per_row; ++i ) {
+      xs[i] = make_kind( i % 5, random_rotation( rng ), hull );
+      ys[i] = make_kind( ( i / 5 ) % 5, random_rotation( rng ), hull );
+      place( i, random_unit( rng ), gaps[g], scratch );
+    }
+    intersect_row( gaps[g] );
+  }
+  std::printf(
+    "\nIntersection only, volume cores with large radii:\n%6s %6s | %7s %7s %8s %7s %7s | %3s %3s "
+    "| "
+    "%4s %5s %3s\n",
+    "dist", "inside", "gjk_int", "mpr_int", "mpr_core", "lib_int", "mpr_sw", "dis", "dsw", "sw%",
+    "after", "gjk"
   );
   for( int sc = 0; sc < 2; ++sc ) {
     std::printf( "scale %.0f\n", 1.0 + sc );
@@ -606,7 +781,9 @@ int main() {
     }
   }
   std::printf(
-    "\ndis: any hybrid disagrees with gjk_epa_contact() on intersection; err: the largest |hybrid "
+    "\nlib: the library contact(); loff: where it differs from hyb_core on intersection or by more "
+    "than 1e-9 in depth;\ndis: any hybrid disagrees with gjk_epa_contact() on intersection; err: "
+    "the largest |hybrid "
     "depth - "
     "contact depth|;\n"
     "hyb_core, hyb_spl, hyb_full: MPR on the cores, on the cores grown by the radii beyond the "

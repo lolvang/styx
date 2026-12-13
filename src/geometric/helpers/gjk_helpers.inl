@@ -278,13 +278,27 @@ namespace styx {
         vec3       v          = seed[0].w;
         bool       deep_start = false; // the seed already holds the origin
         s[0]                  = seed[0];
-        if( seeds > 1 ) {
-          const gjk_sub start = gjk_closest( seed, seeds );
-          v                   = gjk_point( seed, start );
+        // The seeds without repeats: a point given twice (MPR's last support point is often a
+        // corner of its portal) would make a flat tetrahedron, whose signs can pass as holding
+        // the origin.
+        gjk_vertex u[4];
+        uint32     unique = 0;
+        for( uint32 k = 0; k < seeds; ++k ) {
+          bool known = false;
+          for( uint32 j = 0; j < unique; ++j ) {
+            known = known || u[j].w == seed[k].w;
+          }
+          if( !known ) {
+            u[unique++] = seed[k];
+          }
+        }
+        if( unique > 1 ) {
+          const gjk_sub start = gjk_closest( u, unique );
+          v                   = gjk_point( u, start );
           count               = start.count;
           sub                 = start;
           for( uint32 k = 0; k < count; ++k ) {
-            s[k]         = seed[start.index[k]];
+            s[k]         = u[start.index[k]];
             sub.index[k] = k;
           }
           deep_start = count == 4;

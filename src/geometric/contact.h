@@ -4,11 +4,14 @@
 
 namespace styx {
   namespace geometric {
-    // The contact between two shapes: how far apart they are or how deep they overlap, the
-    // normal and the points. GJK finds the distance between the cores; the radii are added
-    // exactly, so an overlap within the radii (shallow) comes from GJK alone. Only when the
-    // cores themselves overlap (deep) does EPA (the expanding polytope algorithm) find the
-    // depth, on a polytope it builds in the scratch arena and gives back before returning.
+    // The contact between two shapes: whether they overlap, how deep, the normal and the points.
+    // Two queries give it. contact() is the default: MPR on the cores first, which ends the query
+    // for shapes that are apart, then GJK or EPA only when the answer needs them, started from
+    // what MPR found. gjk_epa_contact() runs GJK for the distance between the cores, then EPA
+    // when the cores overlap; it is the one to use when the distance of separated shapes is
+    // needed. Both add the radii exactly, so an overlap within the radii (shallow) needs no EPA.
+    // EPA (the expanding polytope algorithm) builds its polytope in the scratch arena and gives
+    // it back before returning.
     //
     // The margin keeps most contacts out of EPA: a box, cylinder or frustum whose radius is below
     // it is treated as its core moved in by the difference plus that much radius, so the query
@@ -23,7 +26,9 @@ namespace styx {
       contact_deep      = 2, // the cores overlap too; EPA found the depth
     };
 
-    // point_a - point_b == normal * distance, up to rounding, in every status.
+    // point_a - point_b == normal * distance, up to rounding, when the shapes overlap, and from
+    // gjk_epa_contact() also when they are apart; contact() gives no distance for separated
+    // shapes, and then distance, points and normal are 0.
     struct contact_res {
       contact_status status;
       bool           converged;     // false: GJK or EPA stopped before its tolerance
@@ -31,6 +36,7 @@ namespace styx {
                                     // segments crossing, discs in one plane, spheres with one
                                     // centre): the normal is the one along which the cores
                                     // need no move, picked with the direction given
+      uint32 mpr_iterations;        // contact() only
       uint32 gjk_iterations;
       uint32 epa_iterations;
       fp64   distance; // radii and margin included; minus the depth when they overlap
@@ -48,6 +54,19 @@ namespace styx {
     // on curved cores it converges slowly and stops within 1e-9 of the depth, relative, or at 128
     // iterations with converged false (about 1 in 400 deep pairs of curved shapes in the tests).
     contact_res gjk_epa_contact(
+      const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
+      const vec3 &direction = vec3( 0, 0, 0 )
+    );
+
+    // The default contact query: the same result as gjk_epa_contact() for shapes that overlap,
+    // and status separated with nothing else for shapes that are apart. MPR runs on the cores;
+    // a support point more than the radii below the origin's side proves the shapes apart and
+    // ends the query. When MPR finds the origin inside the cores, its tetrahedron starts EPA;
+    // when the cores are apart but maybe within the radii, GJK started from MPR's support points
+    // decides, and gives the shallow depth. As measured on the thesis's shapes: about 50 against
+    // 900 ns for pairs that are apart, 25% faster for resting shallow contacts, within 2% of
+    // gjk_epa_contact() for deep ones. Memory and accuracy as gjk_epa_contact().
+    contact_res contact(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 )
     );
