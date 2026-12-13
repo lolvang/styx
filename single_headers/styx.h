@@ -18565,6 +18565,46 @@ namespace styx {
         return n;
       }
 
+      // log2 of a power of two.
+      constexpr std::size_t log2( std::size_t power_of_two ) {
+        std::size_t s = 0;
+        while( ( std::size_t( 1 ) << s ) < power_of_two ) {
+          ++s;
+        }
+        return s;
+      }
+
+      // A size given to a block array whose size is fixed at compile time, and not the same.
+      [[noreturn]] inline void block_size_mismatch( std::size_t given, std::size_t fixed ) {
+        char msg[160];
+        std::snprintf(
+          msg, sizeof msg, "styx: block_array: block size %zu given, fixed at %zu", given, fixed
+        );
+        mem::helpers::fail( msg );
+      }
+
+      // A block array's elements per block and its log2: constants when the block size is fixed
+      // at compile time (BlockBytes > 0), so indexing shifts and masks by immediates; fields set
+      // from the size given at run time when BlockBytes is 0.
+      template <class T, std::size_t BlockBytes> struct block_geometry {
+        static constexpr std::size_t per_block = elements_per_block( sizeof( T ), BlockBytes );
+        static constexpr std::size_t shift     = log2( per_block );
+
+        explicit block_geometry( std::size_t block_bytes ) {
+          if( block_bytes != BlockBytes ) {
+            block_size_mismatch( block_bytes, BlockBytes );
+          }
+        }
+      };
+
+      template <class T> struct block_geometry<T, 0> {
+        std::size_t per_block; // elements per block, a power of two
+        std::size_t shift;     // log2( per_block )
+
+        explicit block_geometry( std::size_t block_bytes )
+        : per_block( elements_per_block( sizeof( T ), block_bytes ) ), shift( log2( per_block ) ) {}
+      };
+
       // A block array's directory of block pointers.
       struct directory {
         void      **blocks;
@@ -18777,10 +18817,18 @@ namespace styx {
     };
 
     // An array on a shared arena that grows without limit: its elements sit in blocks of
-    // per_block elements (the largest power of two that fits in BlockBytes) behind a directory
-    // of block pointers. Growing pushes a new block, and when the directory is full a new one
-    // twice as large; no element moves. Every array takes at least one block, so it suits a few
-    // large arrays, not many small ones.
+    // per_block elements (the largest power of two that fits in the block size, at least one)
+    // behind a directory of block pointers. Growing pushes a new block, and when the directory
+    // is full a new one twice as large; no element moves. Every array takes at least one block,
+    // so it suits a few large arrays, not many small ones.
+    //
+    // The block size is BlockBytes, 4 KB (a page) by default, fixed at compile time so that
+    // indexing shifts and masks by constants. block_array<T, 0> takes it at run time instead,
+    // from the constructor, at the cost of loading it: Quickhull built 3-15% slower that way.
+    //
+    //   block_array<particle>        a( arena );          // 4 KB blocks
+    //   block_array<particle, 16384> b( arena );          // 16 KB blocks
+    //   block_array<particle, 0>     c( arena, bytes );   // chosen at run time
     //
     // There is no single slice. operator[] loads the directory first, which is fine for lookups
     // but 3-62 times slower than a pointer loop for reading everything (explorations/
@@ -18792,21 +18840,24 @@ namespace styx {
     //   }
     //
     // last() is the last element (nullptr when empty), pop( n ) ends the last n elements and
-    // clear() all of them, but both keep the blocks, and
-    // later pushes fill them again before taking new ones, so an array emptied and refilled in
-    // a loop takes memory only for the largest fill. Pointers to ended elements then point at
-    // the new ones.
+    // clear() all of them, but both keep the blocks, and later pushes fill them again before
+    // taking new ones, so an array emptied and refilled in a loop takes memory only for the
+    // largest fill. Pointers to ended elements then point at the new ones.
     //
     // The fields are public; change them only together: block k is dir[k], every block but the
     // last in use holds per_block elements, the blocks from `blocks` up to `taken` are kept for
-    // reuse, and count fills blocks of the dir_cap the directory has room for.
-    template <class T, std::size_t BlockBytes = 16384> struct block_array {
+    // reuse, and count fills blocks of the dir_cap the directory has room for. Blocks of 1 KB
+    // or more start on a 64-byte line; smaller ones only as T needs, so tiny blocks waste
+    // nothing on padding.
+    template <class T, std::size_t BlockBytes = 4096>
+    struct block_array : helpers::block_geometry<T, BlockBytes> {
       static_assert(
         std::is_trivially_destructible<T>::value,
         "styx arenas never run destructors: T must be trivially destructible"
       );
-      static constexpr std::size_t per_block =
-        helpers::elements_per_block( sizeof( T ), BlockBytes );
+      using geometry = helpers::block_geometry<T, BlockBytes>;
+      using geometry::per_block;
+      using geometry::shift;
 
       mem::arena_ref arena;
       void         **dir;     // the blocks, each T[per_block]; null before the first push
@@ -18816,26 +18867,32 @@ namespace styx {
       std::size_t    count;   // elements
       std::size_t    resets;  // the arena's reset count when the directory was first taken
 
-      explicit block_array( mem::arena_ref a )
-      : arena( a ), dir( nullptr ), blocks( 0 ), taken( 0 ), dir_cap( 0 ), count( 0 ),
-        resets( a.reset_count() ) {}
+      // block_bytes is needed only with BlockBytes 0; otherwise it must be BlockBytes, so that
+      // code can pass the size to an array of either kind.
+      explicit block_array(
+        mem::arena_ref a, std::size_t block_bytes = BlockBytes != 0 ? BlockBytes : 4096
+      )
+      : geometry( block_bytes ), arena( a ), dir( nullptr ), blocks( 0 ), taken( 0 ), dir_cap( 0 ),
+        count( 0 ), resets( a.reset_count() ) {}
       block_array( const block_array & )            = delete;
       block_array &operator=( const block_array & ) = delete;
       block_array( block_array &&other ) noexcept
-      : arena( other.arena ), dir( other.dir ), blocks( other.blocks ), taken( other.taken ),
-        dir_cap( other.dir_cap ), count( other.count ), resets( other.resets ) {
+      : geometry( other ), arena( other.arena ), dir( other.dir ), blocks( other.blocks ),
+        taken( other.taken ), dir_cap( other.dir_cap ), count( other.count ),
+        resets( other.resets ) {
         other.empty();
       }
       // The old elements stay in their arena until its reset.
       block_array &operator=( block_array &&other ) noexcept {
         if( this != &other ) {
-          arena   = other.arena;
-          dir     = other.dir;
-          blocks  = other.blocks;
-          taken   = other.taken;
-          dir_cap = other.dir_cap;
-          count   = other.count;
-          resets  = other.resets;
+          static_cast<geometry &>( *this ) = other;
+          arena                            = other.arena;
+          dir                              = other.dir;
+          blocks                           = other.blocks;
+          taken                            = other.taken;
+          dir_cap                          = other.dir_cap;
+          count                            = other.count;
+          resets                           = other.resets;
           other.empty();
         }
         return *this;
@@ -18851,14 +18908,14 @@ namespace styx {
           return false;
         }
         count -= n;
-        blocks = ( count + per_block - 1 ) / per_block;
+        blocks = ( count + per_block - 1 ) >> shift;
         return true;
       }
       // The last element, or nullptr when there is none: read it here before popping it.
       T *last() const {
-        return count != 0 ?
-                 static_cast<T *>( dir[( count - 1 ) / per_block] ) + ( count - 1 ) % per_block :
-                 nullptr;
+        return count != 0 ? static_cast<T *>( dir[( count - 1 ) >> shift] ) +
+                              ( ( count - 1 ) & ( per_block - 1 ) ) :
+                            nullptr;
       }
       // Empties the array and keeps its blocks for the pushes that follow.
       void clear() {
@@ -18869,14 +18926,14 @@ namespace styx {
       T &operator[]( std::size_t i ) const {
         helpers::check_resets( arena, dir, resets, "block_array" );
         helpers::check_index( i, count, "block_array" );
-        return static_cast<T *>( dir[i / per_block] )[i % per_block];
+        return static_cast<T *>( dir[i >> shift] )[i & ( per_block - 1 )];
       }
 
       // Block k's elements: per_block of them, fewer in the last block.
       slice<T> block( std::size_t k ) const {
         helpers::check_index( k, blocks, "block_array block" );
         return slice<T>{
-          static_cast<T *>( dir[k] ), k + 1 < blocks ? per_block : count - k * per_block
+          static_cast<T *>( dir[k] ), k + 1 < blocks ? per_block : count - ( k << shift )
         };
       }
 
@@ -18890,7 +18947,7 @@ namespace styx {
       }
       T *slot() {
         helpers::check_resets( arena, dir, resets, "block_array" );
-        const std::size_t in_block = count % per_block;
+        const std::size_t in_block = count & ( per_block - 1 );
         if( in_block == 0 ) {
           if( blocks == taken ) {
             if( dir == nullptr ) {
@@ -18898,10 +18955,11 @@ namespace styx {
             }
             const helpers::directory d =
               helpers::grow_directory( arena, dir, taken, dir_cap, "block_array" );
-            dir     = d.blocks;
-            dir_cap = d.cap;
-            dir[taken] =
-              arena.push_bytes( per_block * sizeof( T ), alignof( T ) > 64 ? alignof( T ) : 64 );
+            dir                     = d.blocks;
+            dir_cap                 = d.cap;
+            const std::size_t bytes = per_block * sizeof( T );
+            const std::size_t line  = bytes >= 1024 && alignof( T ) < 64 ? 64 : alignof( T );
+            dir[taken]              = arena.push_bytes( bytes, line );
             ++taken;
           }
           ++blocks;
@@ -21291,26 +21349,25 @@ namespace styx {
       // The mesh's lists grow in 4 KB blocks: EPA's polytope is a few dozen faces, and a larger
       // block would be mostly empty. Dead faces' slots are reused, so the faces take room for
       // the most alive at once (2n - 4 for a hull of n points, and the cone being added), not
-      // for every face ever made.
-      constexpr std::size_t fm_block_bytes = 4096;
-      // The search's lists and the free slots hold a few dozen entries at a time.
-      constexpr std::size_t fm_small_block_bytes = 1024;
+      // for every face ever made. The search's lists and the free slots hold a few dozen entries
+      // at a time, in 1 KB blocks.
+      //
+      // The sizes are template arguments, so that indexing shifts by constants;
+      // explorations/hull_memory builds with others to see what the blocks cost.
+      template <std::size_t Large, std::size_t Small> struct fm_mesh_sized {
+        col::block_array<vec3, Large>     points;
+        col::block_array<fm_face, Large>  faces;
+        col::block_array<uint32, Small>   free;    // dead faces' slots, to reuse
+        col::block_array<uint32, Small>   visible; // the last search's visible faces
+        col::block_array<fm_edge, Small>  horizon; // the last search's horizon, a loop
+        col::block_array<fm_frame, Small> stack;
+        col::block_array<fm_rim, Small>   rim;    // add_cone's horizon, read up front
+        col::block_array<uint32, Small>   cone;   // the last add_cone's faces, in order
+        uint32                            search; // the current search's mark
+        uint32                            born;   // faces made so far
+        fp64                              eps;    // a point further than this above a face sees it
 
-      struct fm_mesh {
-        col::block_array<vec3, fm_block_bytes>          points;
-        col::block_array<fm_face, fm_block_bytes>       faces;
-        col::block_array<uint32, fm_small_block_bytes>  free;    // dead faces' slots, to reuse
-        col::block_array<uint32, fm_small_block_bytes>  visible; // the last search's visible faces
-        col::block_array<fm_edge, fm_small_block_bytes> horizon; // the last search's horizon, a
-                                                                 // loop
-        col::block_array<fm_frame, fm_small_block_bytes> stack;
-        col::block_array<fm_rim, fm_small_block_bytes>   rim; // add_cone's horizon, read up front
-        col::block_array<uint32, fm_small_block_bytes> cone;  // the last add_cone's faces, in order
-        uint32                                         search; // the current search's mark
-        uint32                                         born;   // faces made so far
-        fp64 eps; // a point further than this above a face sees it
-
-        explicit fm_mesh( mem::arena_ref a )
+        explicit fm_mesh_sized( mem::arena_ref a )
         : points( a ), faces( a ), free( a ), visible( a ), horizon( a ), stack( a ), rim( a ),
           cone( a ), search( 0 ), born( 0 ), eps( 0 ) {}
 
@@ -21415,6 +21472,9 @@ namespace styx {
         }
       };
 
+      // The mesh with the library's block sizes.
+      using fm_mesh = fm_mesh_sized<4096, 1024>;
+
       // ---- Small helpers ----------------------------------------------------------------------
 
       // Distance from p to the line through a with direction u (length 1).
@@ -21481,13 +21541,13 @@ namespace styx {
       // ---- The result, before it is written out -----------------------------------------------
 
       // Polygons over input point indices, in scratch memory.
-      struct qh_polys {
-        col::block_array<uint32, fm_block_bytes> first; // polygon k: verts[first[k] .. first[k +
-                                                        // 1])
-        col::block_array<uint32, fm_block_bytes> verts;
-        col::block_array<vec3, fm_block_bytes>   normals;
+      template <std::size_t Block> struct qh_polys_sized {
+        col::block_array<uint32, Block> first; // polygon k: verts[first[k] .. first[k +
+                                               // 1])
+        col::block_array<uint32, Block> verts;
+        col::block_array<vec3, Block>   normals;
 
-        explicit qh_polys( mem::arena_ref a ) : first( a ), verts( a ), normals( a ) {
+        explicit qh_polys_sized( mem::arena_ref a ) : first( a ), verts( a ), normals( a ) {
           first.push( 0 );
         }
 
@@ -21499,10 +21559,13 @@ namespace styx {
         std::size_t count() const { return normals.count; }
       };
 
+      using qh_polys = qh_polys_sized<4096>;
+
       // Writes the hull: the vertices the polygons use (in input order, moved onto the centroid),
       // the faces with their planes, and each vertex's neighbours along the edges.
-      inline const hull_data *qh_write(
-        const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
+      template <std::size_t Block>
+      const hull_data *qh_write(
+        const vec3 *points, std::size_t n, const qh_polys_sized<Block> &polys, const uint32 *extra,
         std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
         mem::arena_ref out, mem::arena_ref scratch
       ) {
@@ -21691,7 +21754,10 @@ namespace styx {
 
       // ---- Quickhull --------------------------------------------------------------------------
 
-      inline const hull_data *quickhull(
+      // Quickhull with the face mesh's lists, the processing queue and the polygons in blocks of
+      // Large bytes and the search's lists in blocks of Small bytes.
+      template <std::size_t Large, std::size_t Small>
+      const hull_data *quickhull_sized(
         const vec3 *points, std::size_t n, mem::arena_ref out, mem::arena_ref scratch
       ) {
         // The tolerance scales with the coordinates' size (Gregorius, "Implementing Quickhull").
@@ -21769,7 +21835,7 @@ namespace styx {
         }
 
         // The tetrahedron, wound so that each face looks away from the fourth corner.
-        fm_mesh m( scratch );
+        fm_mesh_sized<Large, Small> m( scratch );
         m.eps = eps;
         for( std::size_t i = 0; i < n; ++i ) {
           m.points.push( points[i] );
@@ -21784,7 +21850,7 @@ namespace styx {
         // Each face's edge e borders the face that shares its two corners.
         uint32 tet[4] = { f0, f1, f2, f3 };
         // Every face in creation order; an entry whose slot was reused is stale.
-        col::block_array<fm_born, fm_block_bytes> order( scratch );
+        col::block_array<fm_born, Large> order( scratch );
         for( int a = 0; a < 4; ++a ) {
           order.push( fm_born{ tet[a], m.faces[tet[a]].born } );
         }
@@ -21959,8 +22025,8 @@ namespace styx {
             }
           }
         }
-        qh_polys polys( scratch );
-        uint32  *loop = scratch.push_array<uint32>( n + 1 );
+        qh_polys_sized<Large> polys( scratch );
+        uint32               *loop = scratch.push_array<uint32>( n + 1 );
         for( uint32 r = 0; r < nf; ++r ) {
           if( start_face[r] == qh_none ) {
             continue;
@@ -22013,6 +22079,11 @@ namespace styx {
         return qh_write( points, n, polys, nullptr, 0, 3, vol, c, out, scratch );
       }
 
+      inline const hull_data *quickhull(
+        const vec3 *points, std::size_t n, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        return quickhull_sized<4096, 1024>( points, n, out, scratch );
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -22131,9 +22202,9 @@ namespace styx {
       // EPA's polytope: the face mesh over the points of A - B, with the points of A and B each
       // came from.
       struct epa_polytope {
-        fm_mesh                                mesh;
-        col::block_array<vec3, fm_block_bytes> pa;
-        col::block_array<vec3, fm_block_bytes> pb;
+        fm_mesh                mesh;
+        col::block_array<vec3> pa;
+        col::block_array<vec3> pb;
 
         explicit epa_polytope( mem::arena_ref a ) : mesh( a ), pa( a ), pb( a ) {}
 
@@ -22563,7 +22634,7 @@ namespace styx {
     // mesh has at most T triangles, and `out` gets at most 84 * T + 256 bytes (every corner a
     // vertex of its own); shared vertices make it about 28 bytes per triangle. An unrounded hull's
     // mesh is its faces: at most 36 bytes per entry of its face lists, plus 256. `scratch`, as
-    // measured: about 100 KB at least (its lists grow in 16 KB blocks), then up to about 200
+    // measured: about 35 KB at least (its lists grow in 4 KB blocks), then up to about 200
     // bytes per triangle of T when the error makes it refine to the budget.
     debug_mesh make_debug_mesh(
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,

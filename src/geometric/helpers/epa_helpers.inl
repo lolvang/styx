@@ -103,9 +103,9 @@ namespace styx {
       // EPA's polytope: the face mesh over the points of A - B, with the points of A and B each
       // came from.
       struct epa_polytope {
-        fm_mesh                                mesh;
-        col::block_array<vec3, fm_block_bytes> pa;
-        col::block_array<vec3, fm_block_bytes> pb;
+        fm_mesh                mesh;
+        col::block_array<vec3> pa;
+        col::block_array<vec3> pb;
 
         explicit epa_polytope( mem::arena_ref a ) : mesh( a ), pa( a ), pb( a ) {}
 
