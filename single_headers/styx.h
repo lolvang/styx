@@ -22774,10 +22774,12 @@ namespace styx {
       // the far corner of one is no more than eps below the plane of the other, the
       // better-shaped one. Union-find, each group named by its oldest face (group[f], by
       // number). merged[f]: whether any merge touched the face; one that none did is a group
-      // of its own (groups are joined across edges), and its polygon is its triangle.
+      // of its own (groups are joined across edges), and its polygon is its triangle. `any`:
+      // whether any merge happened at all; without one every polygon is a triangle.
       struct qh_groups {
         uint32 *group;
         uint8  *merged;
+        bool    any;
       };
 
       template <class Mesh>
@@ -22789,6 +22791,7 @@ namespace styx {
         const uint32 *number = lf.number;
         uint32       *group  = scratch.push_array<uint32>( nf );
         uint8        *merged = scratch.push_array<uint8>( nf );
+        bool          any    = false;
         for( std::size_t f = 0; f < nf; ++f ) {
           group[f]  = uint32( f );
           merged[f] = 0;
@@ -22815,6 +22818,7 @@ namespace styx {
                                qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ? by_f :
                                                                                         by_g;
             if( merge ) {
+              any       = true;
               merged[f] = 1;
               merged[g] = 1;
               uint32 a = f, b = g;
@@ -22832,14 +22836,42 @@ namespace styx {
             }
           }
         }
-        for( std::size_t f = 0; f < nf; ++f ) {
+        for( std::size_t f = 0; f < nf && any; ++f ) {
           uint32 r = uint32( f );
           while( group[r] != r ) {
             r = group[r];
           }
           group[f] = r;
         }
-        return qh_groups{ group, merged };
+        return qh_groups{ group, merged, any };
+      }
+
+      // Whether a triangle keeps its corners: none within eps of the segment between the other
+      // two. Its nearest corner is the one across its longest edge, at the height onto that
+      // edge, whose foot lies inside it (the angles at a longest edge's ends are acute); so the
+      // polygon check's three distances, each with a division, are one comparison of the area
+      // against the longest edge, the same answer. A triangle that loses a corner is dropped.
+      STYX_FORCE_INLINE bool qh_triangle_keeps(
+        const vec3 &a, const vec3 &b, const vec3 &c, fp64 eps2
+      ) {
+        const vec3 ab = b - a, bc = c - b, ca = a - c;
+        const fp64 l0 = len_sqr( ab ), l1 = len_sqr( bc ), l2 = len_sqr( ca );
+        const fp64 longest = l0 > l1 ? ( l0 > l2 ? l0 : l2 ) : ( l1 > l2 ? l1 : l2 );
+        // height^2 = |ab x ac|^2 / longest, against eps^2.
+        return len_sqr( cross( ab, ca ) ) > eps2 * longest;
+      }
+
+      // A lone triangle's polygon: its corners from v[0], where the polygon walk would start,
+      // and its face's normal (the area sum normalised); nothing if it loses a corner.
+      STYX_FORCE_INLINE void qh_push_triangle(
+        qh_polys &polys, const fm_face &x, const vec3 *points, fp64 eps2
+      ) {
+        if( qh_triangle_keeps( points[x.v[0]], points[x.v[1]], points[x.v[2]], eps2 ) ) {
+          polys.verts.push( x.v[0] );
+          polys.verts.push( x.v[1] );
+          polys.verts.push( x.v[2] );
+          polys.close( x.normal );
+        }
       }
 
       // Each group's polygon: its boundary edges, chained end to start, from the first one
@@ -22856,9 +22888,19 @@ namespace styx {
         const uint32 *number = lf.number;
         const uint32 *group  = groups.group;
         const uint8  *merged = groups.merged;
-        vec3         *area   = scratch.push_array<vec3>( nf );
-        uint32 *start_face   = scratch.push_array<uint32>( nf ); // the first boundary edge's face
-        uint32 *start_edge   = scratch.push_array<uint32>( nf ); // and its edge
+        const fp64    eps2   = eps * eps;
+        qh_polys      polys( scratch, nf, 3 * nf );
+        if( !groups.any ) {
+          // Nothing merged: every polygon is its triangle, and the groups' areas, boundaries
+          // and walks are not needed.
+          for( uint32 r = 0; r < nf; ++r ) {
+            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
+          }
+          return polys;
+        }
+        vec3   *area       = scratch.push_array<vec3>( nf );
+        uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
+        uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
         for( std::size_t f = 0; f < nf; ++f ) {
           area[f]       = vec3( 0, 0, 0 );
           start_face[f] = qh_none;
@@ -22877,41 +22919,33 @@ namespace styx {
             }
           }
         }
-        qh_polys polys( scratch, nf, 3 * nf );
-        uint32  *loop = scratch.push_array<uint32>( n + 1 );
+        uint32 *loop = scratch.push_array<uint32>( n + 1 );
         for( uint32 r = 0; r < nf; ++r ) {
-          std::size_t k = 0;
           if( merged[r] == 0 ) {
-            // A triangle alone: its corners from v[0], where the walk would start, and its
-            // face's normal (the same sum normalised).
-            const fm_face &x = m.faces[live[r]];
-            loop[0]          = x.v[0];
-            loop[1]          = x.v[1];
-            loop[2]          = x.v[2];
-            k                = 3;
-          } else {
-            if( start_face[r] == qh_none ) {
-              continue; // not a group's oldest face
-            }
-            uint32 f = start_face[r], e = start_edge[r];
-            do {
-              loop[k++] = m.faces[live[f]].v[e];
-              uint32 ee = ( e + 1 ) % 3; // the next edge, from this one's end
-              for( ;; ) {
-                const uint32 g = number[m.faces[live[f]].n[ee]];
-                if( group[g] != r ) {
-                  break;
-                }
-                ee = ( m.edge_to( live[g], live[f] ) + 1 ) % 3;
-                f  = g;
-              }
-              e = ee;
-            } while( ( f != start_face[r] || e != start_edge[r] ) && k <= n );
+            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
+            continue;
           }
+          if( start_face[r] == qh_none ) {
+            continue; // not a group's oldest face
+          }
+          std::size_t k = 0;
+          uint32      f = start_face[r], e = start_edge[r];
+          do {
+            loop[k++] = m.faces[live[f]].v[e];
+            uint32 ee = ( e + 1 ) % 3; // the next edge, from this one's end
+            for( ;; ) {
+              const uint32 g = number[m.faces[live[f]].n[ee]];
+              if( group[g] != r ) {
+                break;
+              }
+              ee = ( m.edge_to( live[g], live[f] ) + 1 ) % 3;
+              f  = g;
+            }
+            e = ee;
+          } while( ( f != start_face[r] || e != start_edge[r] ) && k <= n );
           // Squared, against eps squared: no square root per corner; and the neighbours
           // carried along rather than found by two divisions (% k) per corner.
           std::size_t kept = 0;
-          const fp64  eps2 = eps * eps;
           uint32      prev = loop[k - 1], cur = loop[0];
           for( std::size_t i = 0; i < k; ++i ) {
             const uint32 nxt = loop[i + 1 < k ? i + 1 : 0];
@@ -22926,7 +22960,7 @@ namespace styx {
             polys.verts.pop( kept );
             continue;
           }
-          polys.close( merged[r] != 0 ? norm( area[r] ) : m.faces[live[r]].normal );
+          polys.close( norm( area[r] ) );
         }
         return polys;
       }
