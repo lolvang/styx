@@ -500,6 +500,11 @@
       "kit": { "size": "medium", "seconds": 2 }
     },
     {
+      "step": "collision-hybrid",
+      "description": "A depth query with MPR on the cores first and GJK or EPA from MPR's state only when needed, against contact() and MPR on the thesis's five shapes, timed in explorations/collision",
+      "source": "explorations/collision/hybrid.cpp"
+    },
+    {
       "step": "hull-memory",
       "description": "Quickhull's scratch high-water mark and build time with the face mesh's lists in blocks from 16 KB down to one element (one instantiation per size), in explorations/hull_memory",
       "source": "explorations/hull_memory/main.cpp"
