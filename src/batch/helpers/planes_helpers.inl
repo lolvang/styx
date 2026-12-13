@@ -7,29 +7,49 @@ namespace styx {
   namespace batch {
     namespace helpers {
 
+      // A point's distance above plane k: ( nx x + ny y ) + nz z - no, unfused.
+      STYX_FORCE_INLINE lanes::reg plane_distance(
+        const lanes::reg &x, const lanes::reg &y, const lanes::reg &z, fp64 nx, fp64 ny, fp64 nz,
+        fp64 no
+      ) {
+        return lanes::sub(
+          lanes::add(
+            lanes::add( lanes::mul( lanes::set1( nx ), x ), lanes::mul( lanes::set1( ny ), y ) ),
+            lanes::mul( lanes::set1( nz ), z )
+          ),
+          lanes::set1( no )
+        );
+      }
+
       // lanes::width points at a time against every plane in turn; each lane keeps its largest
       // distance and that plane's number (as a double) by compare and select, so the first plane
-      // wins a tie, as a scalar loop with d > most does.
+      // wins a tie, as a scalar loop with d > most does. With few_above, a first pass keeps only
+      // the largest distance (emax), and a group with no point above floor is done after it.
       STYX_FORCE_INLINE void furthest_planes(
         const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-        const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance
+        const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
+        bool few_above
       ) {
-        const lanes::reg one = lanes::set1( 1 ), none = lanes::set1( fp64( m ) );
+        const lanes::reg one = lanes::set1( 1 ), none = lanes::set1( fp64( m ) ),
+                         low = lanes::set1( floor );
         for( std::size_t i = 0; i < n; i += lanes::width ) {
           const std::size_t count = n - i < lanes::width ? n - i : lanes::width;
           lanes::reg        x, y, z;
           lanes::load_strided( xyz, stride, i, n, x, y, z );
-          lanes::reg most = lanes::set1( floor ), best = none, k_lanes = lanes::zero();
+          if( few_above ) {
+            lanes::reg top = low;
+            for( std::size_t k = 0; k < m; ++k ) {
+              top = lanes::emax( top, plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] ) );
+            }
+            if( !lanes::any( lanes::gt( top, low ) ) ) {
+              lanes::store( distance + i, count, low );
+              lanes::store_u32( plane + i, count, none );
+              continue;
+            }
+          }
+          lanes::reg most = low, best = none, k_lanes = lanes::zero();
           for( std::size_t k = 0; k < m; ++k ) {
-            const lanes::reg d = lanes::sub(
-              lanes::add(
-                lanes::add(
-                  lanes::mul( lanes::set1( nx[k] ), x ), lanes::mul( lanes::set1( ny[k] ), y )
-                ),
-                lanes::mul( lanes::set1( nz[k] ), z )
-              ),
-              lanes::set1( no[k] )
-            );
+            const lanes::reg  d      = plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] );
             const lanes::mask better = lanes::gt( d, most );
             most                     = lanes::select( better, d, most );
             best                     = lanes::select( better, k_lanes, best );

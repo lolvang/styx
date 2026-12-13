@@ -15,9 +15,15 @@ namespace styx {
     // multiplies and additions at every level. Writes the plane to plane[i] (m for none) and the
     // distance to distance[i] (floor for none); on a tie the first plane wins. Quickhull hands
     // its points to faces this way.
+    //
+    // few_above is a hint that changes the speed, not the results: with it, each group of points
+    // first takes only its largest distance and looks for the plane only when a point lies above
+    // one, which is faster when most points lie below every plane (the input against a first
+    // polytope, say) and slower when most lie above one.
     void furthest_planes(
       const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance
+      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
+      bool few_above = false
     );
   } // namespace batch
 } // namespace styx

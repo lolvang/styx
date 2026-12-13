@@ -59,7 +59,8 @@ namespace styx {
         static STYX_FORCE_INLINE mask lt( const reg &a, const reg &b ) {
           return _mm256_cmp_pd( a, b, _CMP_LT_OQ );
         }
-        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+        static STYX_FORCE_INLINE bool any( const mask &m ) { return _mm256_movemask_pd( m ) != 0; }
+        static STYX_FORCE_INLINE reg  select( const mask &m, const reg &a, const reg &b ) {
           return _mm256_blendv_pd( b, a, m );
         }
 

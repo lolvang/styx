@@ -30,12 +30,14 @@ namespace styx {
 
     inline bool matches(
       const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor
+      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, bool few_above
     ) {
       static uint32 plane[200 + 1];
       static fp64   distance[200 + 1];
       plane[n] = 77777; // nothing written past n
-      batch::furthest_planes( xyz, stride, n, nx, ny, nz, no, m, floor, plane, distance );
+      batch::furthest_planes(
+        xyz, stride, n, nx, ny, nz, no, m, floor, plane, distance, few_above
+      );
       bool ok = plane[n] == 77777;
       for( std::size_t i = 0; i < n; ++i ) {
         uint32 p;
@@ -72,9 +74,15 @@ namespace styx {
           for( std::size_t m :
                { std::size_t( 0 ), std::size_t( 1 ), std::size_t( 4 ), std::size_t( 9 ) } ) {
             INFO( "stride " << stride << ", n = " << n << ", m = " << m );
-            CHECK( matches( xyz, stride, n, nx, ny, nz, no, m, 1e-9 ) );
-            CHECK( matches( xyz, stride, n, nx, ny, nz, no, m, -10 ) ); // every point above some
-                                                                        // plane
+            for( bool few_above : { false, true } ) { // the hint must not change the results
+              CHECK( matches( xyz, stride, n, nx, ny, nz, no, m, 1e-9, few_above ) );
+              CHECK( matches( xyz, stride, n, nx, ny, nz, no, m, -10, few_above ) ); // every point
+                                                                                     // above some
+              CHECK(
+                matches( xyz, stride, n, nx, ny, nz, no, m, 0.5, few_above )
+              ); // most points below every plane
+            }
+            // plane
           }
         }
       }

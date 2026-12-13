@@ -15751,7 +15751,8 @@ namespace styx {
         static STYX_FORCE_INLINE mask lt( const reg &a, const reg &b ) {
           return _mm256_cmp_pd( a, b, _CMP_LT_OQ );
         }
-        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+        static STYX_FORCE_INLINE bool any( const mask &m ) { return _mm256_movemask_pd( m ) != 0; }
+        static STYX_FORCE_INLINE reg  select( const mask &m, const reg &a, const reg &b ) {
           return _mm256_blendv_pd( b, a, m );
         }
 
@@ -15943,7 +15944,8 @@ namespace styx {
         static STYX_FORCE_INLINE mask lt( const reg &a, const reg &b ) {
           return _mm_cmplt_pd( a, b );
         }
-        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+        static STYX_FORCE_INLINE bool any( const mask &m ) { return _mm_movemask_pd( m ) != 0; }
+        static STYX_FORCE_INLINE reg  select( const mask &m, const reg &a, const reg &b ) {
           return _mm_or_pd( _mm_and_pd( m, a ), _mm_andnot_pd( m, b ) ); // no blendv before SSE4.1
         }
         static STYX_FORCE_INLINE void store( fp64 *out, const reg &a ) { _mm_storeu_pd( out, a ); }
@@ -16056,6 +16058,7 @@ namespace styx {
         using mask = bool;
         static STYX_FORCE_INLINE mask gt( reg a, reg b ) { return a > b; }
         static STYX_FORCE_INLINE mask lt( reg a, reg b ) { return a < b; }
+        static STYX_FORCE_INLINE bool any( mask m ) { return m; }
         static STYX_FORCE_INLINE reg  select( mask m, reg a, reg b ) { return m ? a : b; }
         static STYX_FORCE_INLINE void store( fp64 *out, reg a ) { *out = a; }
         static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t ) { return fp64( i ); }
@@ -16453,9 +16456,15 @@ namespace styx {
     // multiplies and additions at every level. Writes the plane to plane[i] (m for none) and the
     // distance to distance[i] (floor for none); on a tie the first plane wins. Quickhull hands
     // its points to faces this way.
+    //
+    // few_above is a hint that changes the speed, not the results: with it, each group of points
+    // first takes only its largest distance and looks for the plane only when a point lies above
+    // one, which is faster when most points lie below every plane (the input against a first
+    // polytope, say) and slower when most lie above one.
     void furthest_planes(
       const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance
+      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
+      bool few_above = false
     );
   } // namespace batch
 } // namespace styx
@@ -16467,29 +16476,49 @@ namespace styx {
   namespace batch {
     namespace helpers {
 
+      // A point's distance above plane k: ( nx x + ny y ) + nz z - no, unfused.
+      STYX_FORCE_INLINE lanes::reg plane_distance(
+        const lanes::reg &x, const lanes::reg &y, const lanes::reg &z, fp64 nx, fp64 ny, fp64 nz,
+        fp64 no
+      ) {
+        return lanes::sub(
+          lanes::add(
+            lanes::add( lanes::mul( lanes::set1( nx ), x ), lanes::mul( lanes::set1( ny ), y ) ),
+            lanes::mul( lanes::set1( nz ), z )
+          ),
+          lanes::set1( no )
+        );
+      }
+
       // lanes::width points at a time against every plane in turn; each lane keeps its largest
       // distance and that plane's number (as a double) by compare and select, so the first plane
-      // wins a tie, as a scalar loop with d > most does.
+      // wins a tie, as a scalar loop with d > most does. With few_above, a first pass keeps only
+      // the largest distance (emax), and a group with no point above floor is done after it.
       STYX_FORCE_INLINE void furthest_planes(
         const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-        const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance
+        const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
+        bool few_above
       ) {
-        const lanes::reg one = lanes::set1( 1 ), none = lanes::set1( fp64( m ) );
+        const lanes::reg one = lanes::set1( 1 ), none = lanes::set1( fp64( m ) ),
+                         low = lanes::set1( floor );
         for( std::size_t i = 0; i < n; i += lanes::width ) {
           const std::size_t count = n - i < lanes::width ? n - i : lanes::width;
           lanes::reg        x, y, z;
           lanes::load_strided( xyz, stride, i, n, x, y, z );
-          lanes::reg most = lanes::set1( floor ), best = none, k_lanes = lanes::zero();
+          if( few_above ) {
+            lanes::reg top = low;
+            for( std::size_t k = 0; k < m; ++k ) {
+              top = lanes::emax( top, plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] ) );
+            }
+            if( !lanes::any( lanes::gt( top, low ) ) ) {
+              lanes::store( distance + i, count, low );
+              lanes::store_u32( plane + i, count, none );
+              continue;
+            }
+          }
+          lanes::reg most = low, best = none, k_lanes = lanes::zero();
           for( std::size_t k = 0; k < m; ++k ) {
-            const lanes::reg d = lanes::sub(
-              lanes::add(
-                lanes::add(
-                  lanes::mul( lanes::set1( nx[k] ), x ), lanes::mul( lanes::set1( ny[k] ), y )
-                ),
-                lanes::mul( lanes::set1( nz[k] ), z )
-              ),
-              lanes::set1( no[k] )
-            );
+            const lanes::reg  d      = plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] );
             const lanes::mask better = lanes::gt( d, most );
             most                     = lanes::select( better, d, most );
             best                     = lanes::select( better, k_lanes, best );
@@ -16508,9 +16537,12 @@ namespace styx {
 
     inline void furthest_planes(
       const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance
+      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
+      bool few_above
     ) {
-      helpers::furthest_planes( xyz, stride, n, nx, ny, nz, no, m, floor, plane, distance );
+      helpers::furthest_planes(
+        xyz, stride, n, nx, ny, nz, no, m, floor, plane, distance, few_above
+      );
     }
   } // namespace batch
 } // namespace styx
@@ -23117,8 +23149,6 @@ namespace styx {
         fp64   *best   = nullptr; // per face: its furthest point's distance
         uint32 *eyes   = nullptr; // per face: that point (the 4 lists above have room + 1:
                                   // the last row takes the points no face takes)
-        vec4   *packed = nullptr; // the planes 4 faces at a time: x, y, z and offset per group
-        vec4   *above  = nullptr; // one point's distances above them, 4 faces at a time
         uint32 *chosen = nullptr; // per point: which face takes it, nf for none
         fp64   *dist   = nullptr; // per point: how far above that face it lies
         uint32  room   = 0;       // faces the lists have room for
@@ -23133,8 +23163,6 @@ namespace styx {
           }
           w.faces  = scratch.push_array<uint32>( room );
           w.planes = scratch.push_array<fp64>( 4 * std::size_t( room ) );
-          w.packed = scratch.push_array<vec4>( std::size_t( room ) ); // room / 4 groups of 4
-          w.above  = scratch.push_array<vec4>( std::size_t( room ) / 4 );
           w.counts = scratch.push_array<uint32>( room + 1 );
           w.fill   = scratch.push_array<uint32>( room + 1 );
           w.best   = scratch.push_array<fp64>( room + 1 );
@@ -23149,50 +23177,6 @@ namespace styx {
           w.chosen = scratch.push_array<uint32>( room );
           w.dist   = scratch.push_array<fp64>( room );
           w.points = room;
-        }
-      }
-
-      // Which face each point goes to, as w.chosen (nf for none) and its distance above it, as
-      // w.dist, counted per face in w.counts. A step's points against its few new faces and the
-      // input against the tetrahedron take batch::furthest_planes; the input against the broad
-      // phase's polytope, mostly below every face, takes the loop below.
-
-      // The input against the broad phase's polytope, where most points lie below every face:
-      // the largest distance 4 faces at a time is all those need; only a point above a face
-      // looks through the stored distances for which. w.packed holds the planes.
-      inline void qh_classify_broad(
-        const vec3 *input, const uint32 *skip, uint32 count, uint32 nf, fp64 eps, qh_work &w
-      ) {
-        const uint32 groups = ( nf + 3 ) / 4;
-        const vec4  *P      = w.packed;
-        vec4        *A      = w.above;
-        for( uint32 i = 0; i < count; ++i ) {
-          const vec4 px( input[i].x ), py( input[i].y ), pz( input[i].z );
-          A[0]     = P[0] * px + P[1] * py + P[2] * pz - P[3];
-          vec4 top = A[0];
-          for( uint32 g = 1; g < groups; ++g ) {
-            A[g] = P[4 * g] * px + P[4 * g + 1] * py + P[4 * g + 2] * pz - P[4 * g + 3];
-            top  = emax( top, A[g] );
-          }
-          fp64 high = top( 0 );
-          for( uint32 k = 1; k < 4; ++k ) {
-            high = top( k ) > high ? top( k ) : high;
-          }
-          uint32 face = nf;
-          fp64   most = eps;
-          if( high > eps ) {
-            for( uint32 c = 0; c < nf; ++c ) {
-              const fp64 d      = A[c >> 2].a[c & 3];
-              const bool better = d > most;
-              most              = better ? d : most;
-              face              = better ? c : face;
-            }
-          }
-          const bool skipped = i == skip[0] || i == skip[1] || i == skip[2] || i == skip[3];
-          face               = skipped ? nf : face;
-          w.chosen[i]        = face;
-          w.dist[i]          = most;
-          w.counts[face] += face < nf ? 1 : 0;
         }
       }
 
@@ -23233,34 +23217,21 @@ namespace styx {
           w.best[c]        = -DBL_MAX;
           w.eyes[c]        = qh_none;
         }
-        // For the broad phase's pass, the planes packed 4 at a time; padding planes (normal 0,
-        // offset huge) never win.
-        const uint32 groups = ( nf + 3 ) / 4;
-        if( inside_mostly ) {
-          for( uint32 c = nf; c < 4 * groups; ++c ) {
-            nx[c] = ny[c] = nz[c] = 0;
-            no[c]                 = DBL_MAX;
-          }
-          for( uint32 g = 0; g < groups; ++g ) {
-            const uint32 c      = 4 * g;
-            w.packed[4 * g]     = vec4( nx[c], nx[c + 1], nx[c + 2], nx[c + 3] );
-            w.packed[4 * g + 1] = vec4( ny[c], ny[c + 1], ny[c + 2], ny[c + 3] );
-            w.packed[4 * g + 2] = vec4( nz[c], nz[c + 1], nz[c + 2], nz[c + 3] );
-            w.packed[4 * g + 3] = vec4( no[c], no[c + 1], no[c + 2], no[c + 3] );
-          }
-        }
-        if( inside_mostly ) {
-          qh_classify_broad( input, skip, count, nf, m.eps, w );
-        } else {
+        // Which face each point goes to, as w.chosen (nf for none), and its distance above it, as
+        // w.dist. The input against the broad phase's polytope lies mostly below every face, so
+        // that pass takes the few-above hint.
+        {
           // Points and vec3s both start with x, y and z, 4 doubles apart.
           static_assert(
             sizeof( qh_point ) == 4 * sizeof( fp64 ) && sizeof( vec3 ) == 4 * sizeof( fp64 ),
             "points 4 doubles apart"
           );
           const fp64 *xyz = from != nullptr ? &from[0].x : &input[0].x;
-          batch::furthest_planes( xyz, 4, count, nx, ny, nz, no, nf, m.eps, w.chosen, w.dist );
+          batch::furthest_planes(
+            xyz, 4, count, nx, ny, nz, no, nf, m.eps, w.chosen, w.dist, inside_mostly
+          );
           if( from == nullptr ) {
-            for( uint32 k = 0; k < 4; ++k ) { // the tetrahedron's corners go to no face
+            for( uint32 k = 0; k < 4; ++k ) { // the corners already in the hull go to no face
               if( skip[k] < count ) {
                 w.chosen[skip[k]] = nf;
               }

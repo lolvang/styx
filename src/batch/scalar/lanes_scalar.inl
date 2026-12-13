@@ -30,6 +30,7 @@ namespace styx {
         using mask = bool;
         static STYX_FORCE_INLINE mask gt( reg a, reg b ) { return a > b; }
         static STYX_FORCE_INLINE mask lt( reg a, reg b ) { return a < b; }
+        static STYX_FORCE_INLINE bool any( mask m ) { return m; }
         static STYX_FORCE_INLINE reg  select( mask m, reg a, reg b ) { return m ? a : b; }
         static STYX_FORCE_INLINE void store( fp64 *out, reg a ) { *out = a; }
         static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t ) { return fp64( i ); }

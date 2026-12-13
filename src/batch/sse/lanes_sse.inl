@@ -48,7 +48,8 @@ namespace styx {
         static STYX_FORCE_INLINE mask lt( const reg &a, const reg &b ) {
           return _mm_cmplt_pd( a, b );
         }
-        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+        static STYX_FORCE_INLINE bool any( const mask &m ) { return _mm_movemask_pd( m ) != 0; }
+        static STYX_FORCE_INLINE reg  select( const mask &m, const reg &a, const reg &b ) {
           return _mm_or_pd( _mm_and_pd( m, a ), _mm_andnot_pd( m, b ) ); // no blendv before SSE4.1
         }
         static STYX_FORCE_INLINE void store( fp64 *out, const reg &a ) { _mm_storeu_pd( out, a ); }
