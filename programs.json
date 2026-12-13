@@ -498,6 +498,11 @@
       "description": "GJK and EPA against MPR on the thesis's five shapes over a sweep of the share of intersecting pairs, timed in explorations/collision",
       "source": "explorations/collision/bench.cpp",
       "kit": { "size": "medium", "seconds": 2 }
+    },
+    {
+      "step": "hull-memory",
+      "description": "Quickhull's scratch high-water mark and build time with the face mesh's lists in blocks from 16 KB down to one element (one instantiation per size), in explorations/hull_memory",
+      "source": "explorations/hull_memory/main.cpp"
     }
   ]
 }
