@@ -168,6 +168,26 @@ namespace styx {
       CHECK( p->face_count == 66 );
       CHECK( fabs( p->volume - 2 * 32 * sin( 2 * M_PI / 64 ) ) < 1e-9 );
       check_all( check_hull( *p, rings, 128 ) );
+
+      // Rotated, scaled prisms on 16- to 256-gons: Quickhull splits a cap into thin triangles
+      // between neighbouring rim points, whose planes are poor; the merge must still join the
+      // whole cap. Before the merge judged by the better-shaped triangle's plane, about half of
+      // these kept a cap split in two.
+      vec3 big[512];
+      for( int k = 0; k < 40; ++k ) {
+        const int  sides = 16 << ( k % 5 );
+        const fp64 r = rng.drand( 0.3, 1.5 ), y = rng.drand( 0.3, 1.5 );
+        const quat q = norm( quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) );
+        for( int i = 0; i < sides; ++i ) {
+          fp64 t         = 2 * M_PI * i / sides;
+          big[2 * i]     = rotate( vec3( r * cos( t ), -y, r * sin( t ) ), q );
+          big[2 * i + 1] = rotate( vec3( r * cos( t ), y, r * sin( t ) ), q );
+        }
+        const hull_data *b = make_hull_data( big, 2 * sides, a, a );
+        CHECK( b->vertex_count == uint32( 2 * sides ) );
+        CHECK( b->face_count == uint32( sides + 2 ) );
+        check_all( check_hull( *b, big, 2 * sides ) );
+      }
     }
 
     TEST_CASE( "hull: flat, collinear and repeated points" ) {

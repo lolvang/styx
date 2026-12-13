@@ -21603,6 +21603,16 @@ namespace styx {
         }
       }
 
+      // How well a face's three corners define its plane: twice its area over its longest edge
+      // squared, the sine of its smallest angle or more (0 for a sliver).
+      template <typename Mesh> inline fp64 qh_shape( const Mesh &m, const vec3 *points, uint32 f ) {
+        const vec3 a = points[m.faces[f].v[0]], b = points[m.faces[f].v[1]],
+                   c = points[m.faces[f].v[2]];
+        const fp64 e =
+          fmax( dot( b - a, b - a ), fmax( dot( c - b, c - b ), dot( a - c, a - c ) ) );
+        return e > 0 ? len( cross( b - a, c - a ) ) / e : 0;
+      }
+
       // ---- The result, before it is written out -----------------------------------------------
 
       // Polygons over input point indices, in scratch memory.
@@ -22026,9 +22036,9 @@ namespace styx {
           }
         }
 
-        // Merge neighbouring triangles that lie in one plane: across an edge where neither
-        // triangle's far corner is more than eps below the other's plane. Union-find, each group
-        // named by its oldest face.
+        // Merge neighbouring triangles that lie in one plane: across an edge where the far corner
+        // of one is no more than eps below the plane of the other, the better-shaped one.
+        // Union-find, each group named by its oldest face.
         uint32 *group = scratch.push_array<uint32>( nf );
         for( std::size_t f = 0; f < nf; ++f ) {
           group[f] = uint32( f );
@@ -22044,7 +22054,13 @@ namespace styx {
             uint32 ge    = m.edge_to( sg, sf );
             uint32 far_g = m.faces[sg].v[( ge + 2 ) % 3];
             uint32 far_f = m.faces[sf].v[( e + 2 ) % 3];
-            if( m.distance( sf, points[far_g] ) > -eps && m.distance( sg, points[far_f] ) > -eps ) {
+            // Judged by the better-shaped triangle's plane: a thin triangle's plane is only good
+            // to about eps over its sine, which can reject a coplanar neighbour (a prism's cap,
+            // split by Quickhull into slivers between consecutive rim points).
+            const bool merge = qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ?
+                                 m.distance( sf, points[far_g] ) > -eps :
+                                 m.distance( sg, points[far_f] ) > -eps;
+            if( merge ) {
               uint32 a = f, b = g;
               while( group[a] != a ) {
                 a = group[a];
