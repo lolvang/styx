@@ -20788,7 +20788,7 @@ namespace styx {
 
     // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
     // direction is found, so it is cheaper than distance() for shapes that are apart.
-    bool intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
+    bool gjk_intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
   } // namespace geometric
 } // namespace styx
 
@@ -21232,7 +21232,7 @@ namespace styx {
       return res;
     }
 
-    inline bool intersect( const shape &a, const shape &b, const vec3 &direction ) {
+    inline bool gjk_intersect( const shape &a, const shape &b, const vec3 &direction ) {
       const helpers::gjk_shape sa = helpers::gjk_prepare( a );
       const helpers::gjk_shape sb = helpers::gjk_prepare( b );
       const fp64               r  = a.core.radius + b.core.radius;
@@ -21287,7 +21287,7 @@ namespace styx {
     // Accuracy: on boxes and hulls EPA ends on a face of A - B and the depth is exact to rounding;
     // on curved cores it converges slowly and stops within 1e-9 of the depth, relative, or at 128
     // iterations with converged false (about 1 in 400 deep pairs of curved shapes in the tests).
-    contact_res contact(
+    contact_res gjk_epa_contact(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 )
     );
@@ -22589,7 +22589,7 @@ namespace styx {
 namespace styx {
   namespace geometric {
 
-    inline contact_res contact(
+    inline contact_res gjk_epa_contact(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction
     ) {
       const shape              ma  = helpers::contact_shape( a, margin );
@@ -23207,9 +23207,9 @@ namespace styx {
     // whether they intersect; the penetration query also pushes the portal out to the boundary
     // for a depth along that ray.
     //
-    // That depth is an estimate: the least depth (what contact() finds with EPA) may be along
-    // another direction, so it is at least the true depth. It suits shapes whose positions are
-    // near their middles, where the ray points roughly the right way. When A - B has no volume
+    // That depth is an estimate: the least depth (what gjk_epa_contact() finds with EPA) may be
+    // along another direction, so it is at least the true depth. It suits shapes whose positions
+    // are near their middles, where the ray points roughly the right way. When A - B has no volume
     // (flat cores without radius) MPR can't cast its ray and GJK answers instead.
 
     struct penetration_res {

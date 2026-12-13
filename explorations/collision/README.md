@@ -9,14 +9,14 @@ The thesis behind styx's collision code ("Real-time Collision Detection with Imp
 Over the same pairs it times five queries:
 
 ```
-gjk_int    intersect( a, b )                GJK, stops as soon as the answer is known
+gjk_int    gjk_intersect( a, b )                  GJK, stops as soon as the answer is known
 mpr_int    mpr_intersect( a, b )
-contact    contact( a, b, scratch, 0 )      GJK distance, then EPA when the cores overlap
-contact_m  contact( a, b, scratch )         the same with the default margin, 0.01
+contact    gjk_epa_contact( a, b, scratch, 0 )    GJK distance, then EPA when the cores overlap
+contact_m  gjk_epa_contact( a, b, scratch )       the same with the default margin, 0.01
 mpr_pen    mpr_penetration( a, b )
 ```
 
-Each row also reports the share of pairs that intersect, the mean iterations of GJK (in contact), EPA (over the pairs that needed it) and MPR, how often MPR and GJK disagree on intersection, how many EPA or MPR runs stopped at the iteration limit, and MPR's depth over the least depth contact() finds.
+Each row also reports the share of pairs that intersect, the mean iterations of GJK (in contact), EPA (over the pairs that needed it) and MPR, how often MPR and GJK disagree on intersection, how many EPA or MPR runs stopped at the iteration limit, and MPR's depth over the least depth gjk_epa_contact() finds.
 
 `hybrid.cpp` answers a depth query with MPR first and hands MPR's state to GJK or EPA only when the answer needs them. See "A hybrid" below.
 
@@ -47,19 +47,19 @@ For the hybrid, `collision-hybrid` in place of `collision-bench`.
 | 1.20 | 3.5% | 128 | 55 | 1,388 | 78 | 17.7 | 1.1 | 1.016 |
 | 1.50 | 0% | 76 | 37 | 900 | 37 | | 0.0 | |
 
-MPR answers intersection 1.2 to 2.6 times faster than GJK and never disagreed with it. Its depth costs 5 to 20 times less than contact() with EPA, and comes out 1 to 24% above the least depth: it measures along the ray between the centres, which is close to the best direction when the shapes overlap a little and worst when their centres coincide.
+MPR answers intersection 1.2 to 2.6 times faster than GJK and never disagreed with it. Its depth costs 5 to 20 times less than gjk_epa_contact(), and comes out 1 to 24% above the least depth: it measures along the ray between the centres, which is close to the best direction when the shapes overlap a little and worst when their centres coincide.
 
-contact() is slow for two reasons. GJK's distance runs to full precision (12 iterations, about 0.9 µs) even for pairs that are far apart, where an intersection query stops after a few. And EPA costs about 220 ns per iteration against GJK's 75, and converges slowly on curved shapes: with the centres together, 149 of 4,000 EPA runs stopped at the 128-iteration limit. The margin changes nothing here, since these shapes overlap far deeper than 0.01.
+gjk_epa_contact() is slow for two reasons. GJK's distance runs to full precision (12 iterations, about 0.9 µs) even for pairs that are far apart, where an intersection query stops after a few. And EPA costs about 220 ns per iteration against GJK's 75, and converges slowly on curved shapes: with the centres together, 149 of 4,000 EPA runs stopped at the 128-iteration limit. The margin changes nothing here, since these shapes overlap far deeper than 0.01.
 
 ---
 
 ## A hybrid: MPR first, GJK or EPA only when needed
 
-MPR is fast at deciding whether shapes intersect, but its depth is only an estimate; GJK with EPA is exact but slower. The hybrid answers a depth query (do the shapes intersect, and if so how deep, along which normal, at which points) by running MPR first and calling GJK or EPA only when the answer needs them, starting them from what MPR already found. A query that needs the distance of separated shapes gains nothing from MPR, so it returns no distance: such a caller should call contact() directly.
+MPR is fast at deciding whether shapes intersect, but its depth is only an estimate; GJK with EPA is exact but slower. The hybrid answers a depth query (do the shapes intersect, and if so how deep, along which normal, at which points) by running MPR first and calling GJK or EPA only when the answer needs them, starting them from what MPR already found. A query that needs the distance of separated shapes gains nothing from MPR, so it returns no distance: such a caller should call gjk_epa_contact() directly.
 
 ### How it works
 
-MPR runs on the cores, not the rounded shapes, so that its points are points GJK and EPA can use (they work on the cores and add the radii afterwards). The margin is applied first, as contact() does. The rounded shapes are the cores widened by the sum of the radii r, so they intersect when the cores come within r. Every time MPR finds the origin outside the cores, it is through a support point of the cores' difference in some unit direction, with support value h < 0; h < -r proves the rounded shapes apart too, and that one comparison is the only place the radii enter. MPR then ends in one of three ways:
+MPR runs on the cores, not the rounded shapes, so that its points are points GJK and EPA can use (they work on the cores and add the radii afterwards). The margin is applied first, as gjk_epa_contact() does. The rounded shapes are the cores widened by the sum of the radii r, so they intersect when the cores come within r. Every time MPR finds the origin outside the cores, it is through a support point of the cores' difference in some unit direction, with support value h < 0; h < -r proves the rounded shapes apart too, and that one comparison is the only place the radii enter. MPR then ends in one of three ways:
 
 ```
 far      h < -r: the shapes are apart, no contact; the query ends in MPR
@@ -76,14 +76,14 @@ In the near case GJK starts from MPR's support points instead of a single direct
 `hybrid.cpp` (`collision-hybrid`) times, over the pairs of `bench.cpp` and over pairs resting at a set distance:
 
 ```
-contact    contact( a, b, scratch, margin )
+contact    gjk_epa_contact( a, b, scratch, margin )
 mpr_pen    mpr_penetration: MPR's depth along its portal, an estimate
-mpr+cont   mpr_intersect, then contact() from scratch when the shapes intersect
+mpr+cont   mpr_intersect, then gjk_epa_contact() from scratch when the shapes intersect
 hyb_cold   the hybrid with GJK started from MPR's last direction, in distance mode
 hyb_warm   the hybrid as above: GJK seeded with MPR's points, intersect mode first (hyb_core in the output)
 ```
 
-For intersection alone it also times the core MPR (with the seeded GJK when near) against intersect() and mpr_intersect(). The resting pairs are placed by bisection along a random direction until contact() without margin gives the distance; with the default margin, which rounds the edges of boxes, cylinders and frustums by 0.01, a share of the pairs at -0.002 no longer touch.
+For intersection alone it also times the core MPR (with the seeded GJK when near) against gjk_intersect() and mpr_intersect(). The resting pairs are placed by bisection along a random direction until gjk_epa_contact() without margin gives the distance; with the default margin, which rounds the edges of boxes, cylinders and frustums by 0.01, a share of the pairs at -0.002 no longer touch.
 
 2026-12-13, clang at v3. Times are ns per query, the fastest of five passes; lower is better. "Ends in" is the share of hybrid queries that end in MPR, GJK and EPA; the GJK iterations are mean counts over the near pairs.
 
@@ -108,17 +108,17 @@ For intersection alone it also times the core MPR (with the seeded GJK when near
 | -0.002 | 65% | 2,454 | 1,087 | 3,005 | 2,350 | 1,832 | 12 / 72 / 16% | 17.8 / 17.4 / 9.4 |
 | -0.020 | 100% | 2,939 | 1,097 | 3,673 | 2,893 | 2,856 | 0 / 52 / 48% | 14.5 / 14.1 / 11.0 |
 
-The hybrid and the core MPR never disagreed with contact() and GJK on intersection, and the hybrid's depth matched contact()'s to EPA's tolerance (within 1e-9 of the depth, apart from the pairs where both stop at the iteration limit with the centres together).
+The hybrid and the core MPR never disagreed with gjk_epa_contact() and GJK on intersection, and the hybrid's depth matched gjk_epa_contact()'s to EPA's tolerance (within 1e-9 of the depth, apart from the pairs where both stop at the iteration limit with the centres together).
 
 ### What it shows
 
 When the shapes are apart the query costs what MPR costs: 47 against 919 ns with no pair intersecting, 11 times faster with 3% intersecting, 3 times with a fifth. Pairs that are apart but within the radii, where MPR's own test can't decide, were the expensive case: a full distance in GJK only to find them apart (1,265 ns in the +0.005 row). GJK's intersect mode, started from MPR's points, settles them in 3.3 iterations, 404 ns, close to mpr_intersect on the rounded shapes.
 
-When the shapes intersect, the hybrid is never more than 2% slower than contact() and usually faster: EPA starts from MPR's tetrahedron without contact()'s GJK search for the overlap, and the shallow pairs get the distance from a seeded GJK. Shallow resting contacts, the case a physics engine sees most, run 25% faster than contact(), and the deepest rows run within 2% either way, since EPA takes nearly all the time.
+When the shapes intersect, the hybrid is never more than 2% slower than gjk_epa_contact() and usually faster: EPA starts from MPR's tetrahedron without gjk_epa_contact()'s GJK search for the overlap, and the shallow pairs get the distance from a seeded GJK. Shallow resting contacts, the case a physics engine sees most, run 25% faster than gjk_epa_contact(), and the deepest rows run within 2% either way, since EPA takes nearly all the time.
 
 Seeding GJK with MPR's points saves fewer iterations than one might hope when it has to run to the distance (17.4 to 14 in an earlier run without the intersect-mode step): on curved shapes GJK spends most of its iterations converging to its 1e-12 tolerance, not finding the right region. Most of the saving comes from stopping early when the shapes are apart.
 
-Two things still cost a little. MPR on the cores is about 6 ns slower than mpr_intersect even when every pair ends in MPR (the radius test takes a length), and up to 18% slower where the round box often comes within its radius, since those pairs go on to GJK. And an earlier version that handed the tetrahedron of the rounded shapes to EPA on the rounded shapes was 10 to 15% slower than contact() with all pairs intersecting: EPA converges more slowly on rounded surfaces, which is why everything here works on the cores.
+Two things still cost a little. MPR on the cores is about 6 ns slower than mpr_intersect even when every pair ends in MPR (the radius test takes a length), and up to 18% slower where the round box often comes within its radius, since those pairs go on to GJK. And an earlier version that handed the tetrahedron of the rounded shapes to EPA on the rounded shapes was 10 to 15% slower than gjk_epa_contact() with all pairs intersecting: EPA converges more slowly on rounded surfaces, which is why everything here works on the cores.
 
 ### Large radii on volume cores
 
@@ -162,7 +162,7 @@ The shapes are a round box (core 0.3 × 0.2 × 0.15, radius 0.2), a round cylind
 | ×2 | 1.08 | 96% | 1,046 | 976 | 1,172 | 1,175 | 1 / 99 / 0% | 4 / 96 / 0% |
 | ×2 | 1.44 | 14% | 742 | 114 | 166 | 174 | 80 / 20 / 0% | 86 / 14 / 0% |
 
-Every variant agreed with contact() on intersection, and the depths matched it within 2e-9. The 6,261 at ×1, 0.00 is probably noise: mpr+cont was 6,126 in the same run and about 5,000 in others.
+Every variant agreed with gjk_epa_contact() on intersection, and the depths matched it within 2e-9. The 6,261 at ×1, 0.00 is probably noise: mpr+cont was 6,126 in the same run and about 5,000 in others.
 
 MPR on the cores wins here too. More pairs do end in GJK with core MPR (17 against 11% at ×1, 1.12), but proving them apart costs a few cheap iterations on the cores, while MPR on the rounded shapes refines its portal over curved surfaces for longer: 61 against 99 ns for intersection, and 136 against 186 for depth, with a tenth of the pairs intersecting. When the shapes overlap, MPR on grown shapes proves only that the grown shapes overlap, and in most deep pairs its tetrahedron misses the cores' overlap (76% with the centres together), so it needs GJK as well. Splitting the radius at the margin behaves like the full rounding, since the margin is small next to these radii.
 

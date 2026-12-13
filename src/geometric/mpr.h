@@ -10,9 +10,9 @@ namespace styx {
     // whether they intersect; the penetration query also pushes the portal out to the boundary
     // for a depth along that ray.
     //
-    // That depth is an estimate: the least depth (what contact() finds with EPA) may be along
-    // another direction, so it is at least the true depth. It suits shapes whose positions are
-    // near their middles, where the ray points roughly the right way. When A - B has no volume
+    // That depth is an estimate: the least depth (what gjk_epa_contact() finds with EPA) may be
+    // along another direction, so it is at least the true depth. It suits shapes whose positions
+    // are near their middles, where the ray points roughly the right way. When A - B has no volume
     // (flat cores without radius) MPR can't cast its ray and GJK answers instead.
 
     struct penetration_res {

@@ -4,14 +4,14 @@
 // how far apart the shapes are, so the share of intersecting pairs goes from 0 to 1.
 //
 // For each distance it times, over the same pairs:
-//   gjk_int    intersect( a, b )                  GJK, stops when the answer is known
+//   gjk_int    gjk_intersect( a, b )                GJK, stops when the answer is known
 //   mpr_int    mpr_intersect( a, b )
-//   contact    contact( a, b, scratch, 0 )        GJK distance, EPA when the cores overlap
-//   contact_m  contact( a, b, scratch )           the same with the default margin, 0.01
+//   contact    gjk_epa_contact( a, b, scratch, 0 )  GJK distance, EPA when the cores overlap
+//   contact_m  gjk_epa_contact( a, b, scratch )     the same with the default margin, 0.01
 //   mpr_pen    mpr_penetration( a, b )
 // and reports the share that intersect, the mean iterations (GJK's, EPA's after them, MPR's),
 // how often MPR and GJK disagree on intersection (should be never), and MPR's depth against
-// the least depth contact() finds (1 = the same; MPR measures along the ray between the
+// the least depth gjk_epa_contact() finds (1 = the same; MPR measures along the ray between the
 // centres, so it is at least the least depth).
 //
 // Times are ns per query, the fastest of `runs` passes over the pairs.
@@ -116,9 +116,9 @@ int main( int argc, char **argv ) {
     int    inside = 0, deep = 0, ratio_n = 0;
     double ratio = 0;
     for( int i = 0; i < pairs_per_row; ++i ) {
-      const bool            g = intersect( xs[i], ys[i] );
+      const bool            g = gjk_intersect( xs[i], ys[i] );
       const bool            m = mpr_intersect( xs[i], ys[i] );
-      const contact_res     c = contact( xs[i], ys[i], scratch, 0.0 );
+      const contact_res     c = gjk_epa_contact( xs[i], ys[i], scratch, 0.0 );
       const penetration_res p = mpr_penetration( xs[i], ys[i] );
       inside += g;
       r.disagree += g != m || g != p.intersect;
@@ -149,16 +149,16 @@ int main( int argc, char **argv ) {
         for( int i = 0; i < pairs_per_row; ++i ) {
           switch( k ) {
             case 0: {
-              acc += intersect( xs[i], ys[i] );
+              acc += gjk_intersect( xs[i], ys[i] );
             } break;
             case 1: {
               acc += mpr_intersect( xs[i], ys[i] );
             } break;
             case 2: {
-              acc += contact( xs[i], ys[i], scratch, 0.0 ).distance;
+              acc += gjk_epa_contact( xs[i], ys[i], scratch, 0.0 ).distance;
             } break;
             case 3: {
-              acc += contact( xs[i], ys[i], scratch ).distance;
+              acc += gjk_epa_contact( xs[i], ys[i], scratch ).distance;
             } break;
             case 4: {
               acc += mpr_penetration( xs[i], ys[i] ).distance;

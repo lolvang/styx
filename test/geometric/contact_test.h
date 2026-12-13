@@ -80,12 +80,12 @@ namespace styx {
       return ( gp > g ? gp : g ) / scale;
     }
 
-    TEST_CASE( "contact: spheres and capsules" ) {
+    TEST_CASE( "gjk_epa_contact: spheres and capsules" ) {
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       shape              a = make_sphere( vec3( 1, 2, 3 ), 0.5 );
       shape              c = make_sphere( vec3( 2.5, 4, 3 ), 2.5 ); // centres 2.5 apart, radii 3
 
-      contact_res r = contact( a, c, scratch );
+      contact_res r = gjk_epa_contact( a, c, scratch );
       CHECK( r.status == contact_shallow );
       CHECK( fabs( r.distance + 0.5 ) < 1e-14 );
       CHECK( len( r.normal - vec3( -0.6, -0.8, 0 ) ) < 1e-14 );
@@ -93,19 +93,19 @@ namespace styx {
       CHECK( r.epa_iterations == 0 );
 
       // The same centre: no direction is better than another, and the depth is the radii.
-      contact_res s = contact( a, make_sphere( vec3( 1, 2, 3 ), 1 ), scratch );
+      contact_res s = gjk_epa_contact( a, make_sphere( vec3( 1, 2, 3 ), 1 ), scratch );
       CHECK( s.status == contact_deep );
       CHECK( s.chosen_normal );
       CHECK( fabs( s.distance + 1.5 ) < 1e-14 );
       CHECK( fabs( len( s.normal ) - 1 ) < 1e-14 );
       contact_res t =
-        contact( a, make_sphere( vec3( 1, 2, 3 ), 1 ), scratch, 0.01, vec3( 0, 0, 2 ) );
+        gjk_epa_contact( a, make_sphere( vec3( 1, 2, 3 ), 1 ), scratch, 0.01, vec3( 0, 0, 2 ) );
       CHECK( len( t.normal - vec3( 0, 0, 1 ) ) < 1e-14 ); // the direction given is used
 
       // Crossing capsules: the segments meet, and the way out is across both, by the radii.
       shape       c1 = make_segment( vec3( 0, 0, 0 ), quat( 0, 0, 0, 1 ), 1, 0.25 ); // along y
       shape       c2 = make_segment( vec3( 0, 0, 0 ), norm( quat( 1, 0, 0, 1 ) ), 1, 0.5 ); // z
-      contact_res u  = contact( c1, c2, scratch );
+      contact_res u  = gjk_epa_contact( c1, c2, scratch );
       CHECK( u.status == contact_deep );
       CHECK( u.chosen_normal );
       CHECK( fabs( u.distance + 0.75 ) < 1e-14 );
@@ -114,7 +114,7 @@ namespace styx {
     }
 
     // Boxes and hulls: EPA ends on a face of A - B, so it matches the separating axis test.
-    TEST_CASE( "contact: boxes and hulls against the separating axis test" ) {
+    TEST_CASE( "gjk_epa_contact: boxes and hulls against the separating axis test" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 31 );
@@ -127,7 +127,7 @@ namespace styx {
         uint32      kb   = i % 2 == 0 ? shape_hull : shape_box;
         shape       x    = random_shape( rng, ka, false, 0.5, a );
         shape       y    = random_shape( rng, kb, false, 0.5, a );
-        contact_res r    = contact( x, y, scratch, 0.0 );
+        contact_res r    = gjk_epa_contact( x, y, scratch, 0.0 );
         if( r.status == contact_deep ) {
           ++deep;
           converged    = converged && r.converged && !r.chosen_normal;
@@ -147,7 +147,7 @@ namespace styx {
 
     // Every pair of kinds, deep: the normal is a supporting direction of A - B at the depth,
     // no other direction gives less, and the points fit.
-    TEST_CASE( "contact: every pair of kinds" ) {
+    TEST_CASE( "gjk_epa_contact: every pair of kinds" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 37 );
@@ -170,7 +170,7 @@ namespace styx {
             fp64        margin = i % 2 == 0 ? 0.0 : 0.05;
             shape       x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
             shape       y      = random_shape( rng, kb, false, 0.6, a );
-            contact_res r      = contact( x, y, scratch, margin );
+            contact_res r      = gjk_epa_contact( x, y, scratch, margin );
             counts[r.status] += 1;
             normals = normals && fabs( len( r.normal ) - 1 ) < 1e-14;
             most    = r.epa_iterations > most ? r.epa_iterations : most;
@@ -227,7 +227,7 @@ namespace styx {
 
     // The margin: the shape the query sees is the stored one with edges and corners rounded by
     // the margin, never larger, and the same on its faces.
-    TEST_CASE( "contact: the margin's shapes" ) {
+    TEST_CASE( "gjk_epa_contact: the margin's shapes" ) {
       xor_shift::Rng32   rng( 41 );
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       fp64               worst_out = 0, worst_face = 0;
@@ -284,18 +284,18 @@ namespace styx {
 
     // Exact contacts through the margin: a box resting a little into another stays shallow (no
     // EPA) and gets the same depth as without the margin.
-    TEST_CASE( "contact: the margin keeps shallow contacts out of EPA" ) {
+    TEST_CASE( "gjk_epa_contact: the margin keeps shallow contacts out of EPA" ) {
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       quat               id = quat( 0, 0, 0, 1 );
       shape              a  = make_box( vec3( 0, 0, 0 ), id, vec3( 2, 0.5, 2 ) );
       shape              b  = make_box( vec3( 0.3, 0.995, -0.2 ), id, vec3( 0.5, 0.5, 0.5 ) );
 
-      contact_res plain = contact( a, b, scratch, 0.0 );
+      contact_res plain = gjk_epa_contact( a, b, scratch, 0.0 );
       CHECK( plain.status == contact_deep );
       CHECK( fabs( plain.distance + 0.005 ) < 1e-15 );
       CHECK( len( plain.normal - vec3( 0, -1, 0 ) ) < 1e-15 );
 
-      contact_res m = contact( a, b, scratch ); // margin 0.01
+      contact_res m = gjk_epa_contact( a, b, scratch ); // margin 0.01
       CHECK( m.status == contact_shallow );
       CHECK( m.epa_iterations == 0 );
       CHECK( fabs( m.distance + 0.005 ) < 1e-15 );
@@ -306,32 +306,33 @@ namespace styx {
 
       // Deeper than both margins: EPA again, same depth.
       shape       c = make_box( vec3( 0.3, 0.9, -0.2 ), id, vec3( 0.5, 0.5, 0.5 ) );
-      contact_res n = contact( a, c, scratch );
+      contact_res n = gjk_epa_contact( a, c, scratch );
       CHECK( n.status == contact_deep );
       CHECK( fabs( n.distance + 0.1 ) < 1e-14 );
       CHECK( len( n.normal - vec3( 0, -1, 0 ) ) < 1e-14 );
     }
 
     // Cores with no volume between them: the depth is the radii, along a chosen direction.
-    TEST_CASE( "contact: cores without volume" ) {
+    TEST_CASE( "gjk_epa_contact: cores without volume" ) {
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       quat               id = quat( 0, 0, 0, 1 );
       // Coplanar discs overlapping: out of their plane by the radii.
       shape       d1 = make_disc( vec3( 0, 0, 0 ), id, 1, 0.1 );
       shape       d2 = make_disc( vec3( 1.5, 0, 0 ), id, 1, 0.2 );
-      contact_res r  = contact( d1, d2, scratch );
+      contact_res r  = gjk_epa_contact( d1, d2, scratch );
       CHECK( r.status == contact_deep );
       CHECK( r.chosen_normal );
       CHECK( fabs( r.distance + 0.3 ) < 1e-14 );
       CHECK( fabs( fabs( r.normal.y ) - 1 ) < 1e-14 );
       // Points: two at one place, any direction.
-      contact_res p =
-        contact( make_point( vec3( 1, 1, 1 ), 0.5 ), make_point( vec3( 1, 1, 1 ) ), scratch );
+      contact_res p = gjk_epa_contact(
+        make_point( vec3( 1, 1, 1 ), 0.5 ), make_point( vec3( 1, 1, 1 ) ), scratch
+      );
       CHECK( p.status == contact_deep );
       CHECK( fabs( p.distance + 0.5 ) < 1e-15 );
       CHECK( fabs( len( p.normal ) - 1 ) < 1e-15 );
       // A point inside a solid core is not this case: EPA finds the nearest face.
-      contact_res q = contact(
+      contact_res q = gjk_epa_contact(
         make_point( vec3( 0.9, 0.2, 0 ) ), make_box( vec3( 0, 0, 0 ), id, vec3( 1, 1, 1 ) ),
         scratch, 0.0
       );

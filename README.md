@@ -627,7 +627,7 @@ bytes per triangle of T when the error drives refinement to the budget.
 
 ### Distance and intersection
 
-`distance` and `intersect` work on any two shapes, of any kinds, through their support functions,
+`distance` and `gjk_intersect` work on any two shapes, of any kinds, through their support functions,
 with GJK and the signed-volume method of Montanari, Petrinic and Barbieri (2017) for the point
 of the simplex closest to the origin.
 
@@ -645,14 +645,14 @@ struct distance_res {
 };
 
 distance_res distance( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
-bool         intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
+bool         gjk_intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
 ```
 
 GJK runs on the cores and adds the radii afterwards, which is exact. Rounded shapes therefore
 converge as fast as their cores, and when only the radii overlap the result is still a full
 answer: the status is shallow, the distance is minus the depth, and the points and normal hold.
 When the cores themselves touch or overlap the status is deep, and the depth needs EPA (see
-Contact below). `intersect` stops as soon as it finds a direction that separates the shapes. The
+Contact below). `gjk_intersect` stops as soon as it finds a direction that separates the shapes. The
 optional direction is a guess of the normal, such as last frame's.
 
 Polyhedra and capsules come out within a few ulps of the exact distance. On curved shapes the
@@ -662,7 +662,7 @@ shapes gives the same bits, and every level of one FMA family gives the same res
 
 ### Contact
 
-`contact` answers what a physics step needs: how far apart two shapes are or how deep they
+`gjk_epa_contact` answers what a physics step needs: how far apart two shapes are or how deep they
 overlap, the normal and the points, in one query.
 
 ```cpp
@@ -680,8 +680,8 @@ struct contact_res {
   vec3           normal;         // from B towards A: point_a - point_b == normal * distance
 };
 
-contact_res contact( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
-                     const vec3 &direction = vec3( 0, 0, 0 ) );
+contact_res gjk_epa_contact( const shape &a, const shape &b, mem::arena_ref scratch,
+                             fp64 margin = 0.01, const vec3 &direction = vec3( 0, 0, 0 ) );
 ```
 
 The distance between the cores comes from GJK and the radii are added exactly, so separated and
@@ -728,9 +728,9 @@ bool            mpr_intersect( const shape &a, const shape &b );
 penetration_res mpr_penetration( const shape &a, const shape &b );
 ```
 
-`mpr_intersect` gives the same answers as `intersect` and is 1.2 to 2.6 times faster on the
+`mpr_intersect` gives the same answers as `gjk_intersect` and is 1.2 to 2.6 times faster on the
 thesis's benchmark shapes (`explorations/collision`). `mpr_penetration` costs 5 to 20 times less
-than `contact` with EPA, but its depth is measured along the portal the ray meets, not the least
+than `gjk_epa_contact`, but its depth is measured along the portal the ray meets, not the least
 one: 1 to 24% deeper on that benchmark, worst when the centres coincide. The points are on their
 shapes and agree with the normal and distance along the normal only. When A - B has no volume
 (flat cores without radius), MPR can't cast its ray and GJK answers instead.

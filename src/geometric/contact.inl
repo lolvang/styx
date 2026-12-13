@@ -4,7 +4,7 @@
 namespace styx {
   namespace geometric {
 
-    inline contact_res contact(
+    inline contact_res gjk_epa_contact(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction
     ) {
       const shape              ma  = helpers::contact_shape( a, margin );

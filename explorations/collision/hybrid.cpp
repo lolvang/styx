@@ -16,18 +16,20 @@
 //
 // The query returns whether the shapes intersect and, if so, the depth, normal and points; no
 // distance when they are apart. A caller that needs the distance gains nothing from MPR and
-// should call contact().
+// should call gjk_epa_contact().
 //
 // Timed over the same pairs, ns per query (the fastest of `runs` passes):
-//   intersection   gjk_int   intersect( a, b )
+//   intersection   gjk_int   gjk_intersect( a, b )
 //                  mpr_int   mpr_intersect( a, b ): MPR on the rounded shapes
 //                  mpr_core  MPR on the cores as above, GJK in its intersect mode when near
-//   depth          contact   contact( a, b, scratch, 0 ): GJK distance, EPA when cores overlap
+//   depth          contact   gjk_epa_contact( a, b, scratch, 0 ): GJK distance, EPA when the
+//                            cores overlap
 //                  mpr_pen   mpr_penetration: MPR's depth along its portal (an estimate)
-//                  mpr+cont  mpr_intersect, then contact() from scratch when they intersect
+//                  mpr+cont  mpr_intersect, then gjk_epa_contact() from scratch when they
+//                            intersect
 //                  hybrid    the query above
 // Checks: dis, how often mpr_core or hybrid disagree with GJK on intersection (should be 0);
-// err, the largest difference of hybrid's depth from contact's (shapes about 1 across); and
+// err, the largest difference of hybrid's depth from gjk_epa_contact's (shapes about 1 across); and
 // the share of hybrid queries that end in MPR (far), GJK (near) and EPA (inside).
 #include <cfloat>
 #include <chrono>
@@ -271,8 +273,8 @@ enum mpr_on {
 
 // The depth query: MPR on the cores; far: done; inside: EPA from MPR's tetrahedron; near: GJK,
 // started from MPR's support points (warm) or from MPR's last direction alone (cold). The
-// margin as in contact(). With MPR on grown cores (on_split, on_rounded), "inside" proves only
-// the grown shapes overlap: EPA starts from MPR's tetrahedron when its core points still hold
+// margin as in gjk_epa_contact(). With MPR on grown cores (on_split, on_rounded), "inside" proves
+// only the grown shapes overlap: EPA starts from MPR's tetrahedron when its core points still hold
 // the origin, and otherwise GJK on the cores, seeded with them, decides.
 static depth_res hybrid(
   const shape &a0, const shape &b0, mem::arena_ref scratch, fp64 margin, bool warm,
@@ -357,27 +359,27 @@ static depth_res hybrid(
   return r;
 }
 
-// mpr_intersect, then contact() from scratch when they intersect.
+// mpr_intersect, then gjk_epa_contact() from scratch when they intersect.
 static fp64 mpr_then_contact(
   const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin
 ) {
   if( !mpr_intersect( a, b ) ) {
     return 0;
   }
-  return -contact( a, b, scratch, margin ).distance;
+  return -gjk_epa_contact( a, b, scratch, margin ).distance;
 }
 
 volatile double g_sink;
 
 static shape xs[pairs_per_row], ys[pairs_per_row];
 
-// One row: checks against contact() and GJK, then the times.
+// One row: checks against gjk_epa_contact() and GJK, then the times.
 static void run_row( const char *label, fp64 margin, mem::arena_ref scratch ) {
   int    inside = 0, dis = 0, ends[3] = { 0, 0, 0 }, full_ends[3] = { 0, 0, 0 };
   int    near_n = 0;
   double err = 0, its_contact = 0, its_cold = 0, its_warm = 0;
   for( int i = 0; i < pairs_per_row; ++i ) {
-    const contact_res c    = contact( xs[i], ys[i], scratch, margin );
+    const contact_res c    = gjk_epa_contact( xs[i], ys[i], scratch, margin );
     const depth_res   cold = hybrid( xs[i], ys[i], scratch, margin, false );
     const depth_res   warm = hybrid( xs[i], ys[i], scratch, margin, true );
     const depth_res   spl  = hybrid( xs[i], ys[i], scratch, margin, true, on_split );
@@ -416,7 +418,7 @@ static void run_row( const char *label, fp64 margin, mem::arena_ref scratch ) {
       for( int i = 0; i < pairs_per_row; ++i ) {
         switch( k ) {
           case 0: {
-            acc += contact( xs[i], ys[i], scratch, margin ).distance;
+            acc += gjk_epa_contact( xs[i], ys[i], scratch, margin ).distance;
           } break;
           case 1: {
             acc += mpr_penetration( xs[i], ys[i] ).distance;
@@ -469,7 +471,7 @@ static void header( const char *first ) {
 static void intersect_row( fp64 dist ) {
   int inside = 0, dis = 0;
   for( int i = 0; i < pairs_per_row; ++i ) {
-    const bool g = intersect( xs[i], ys[i] );
+    const bool g = gjk_intersect( xs[i], ys[i] );
     inside += g;
     dis += mpr_core_intersect( xs[i], ys[i] ) != g;
   }
@@ -480,7 +482,7 @@ static void intersect_row( fp64 dist ) {
       double     acc = 0;
       const auto t0  = std::chrono::steady_clock::now();
       for( int i = 0; i < pairs_per_row; ++i ) {
-        acc += k == 0 ? intersect( xs[i], ys[i] ) :
+        acc += k == 0 ? gjk_intersect( xs[i], ys[i] ) :
                k == 1 ? mpr_intersect( xs[i], ys[i] ) :
                         mpr_core_intersect( xs[i], ys[i] );
       }
@@ -498,13 +500,13 @@ static void intersect_row( fp64 dist ) {
   );
 }
 
-// Places ys[i] along u so that contact( margin 0 ) gives the signed distance `target`.
+// Places ys[i] along u so that gjk_epa_contact( margin 0 ) gives the signed distance `target`.
 static void place( int i, const vec3 &u, fp64 target, mem::arena_ref scratch ) {
   fp64 lo = 0, hi = 3;
   for( int k = 0; k < 60; ++k ) {
     const fp64 t   = 0.5 * ( lo + hi );
     ys[i].position = u * t;
-    if( contact( xs[i], ys[i], scratch, 0.0 ).distance < target ) {
+    if( gjk_epa_contact( xs[i], ys[i], scratch, 0.0 ).distance < target ) {
       lo = t;
     } else {
       hi = t;
@@ -604,12 +606,14 @@ int main() {
     }
   }
   std::printf(
-    "\ndis: any hybrid disagrees with contact() on intersection; err: the largest |hybrid depth - "
+    "\ndis: any hybrid disagrees with gjk_epa_contact() on intersection; err: the largest |hybrid "
+    "depth - "
     "contact depth|;\n"
     "hyb_core, hyb_spl, hyb_full: MPR on the cores, on the cores grown by the radii beyond the "
     "margin, on the rounded shapes;\n"
     "far, near, epa: %% of queries ending in MPR, GJK and EPA, first for hyb_core, then hyb_full;\n"
-    "g_con, g_cld, g_wrm: mean GJK iterations over hyb_core's near pairs in contact(), the cold "
+    "g_con, g_cld, g_wrm: mean GJK iterations over hyb_core's near pairs in gjk_epa_contact(), the "
+    "cold "
     "and the warm hybrid.\n"
   );
   return 0;

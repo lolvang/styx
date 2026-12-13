@@ -29,7 +29,7 @@ namespace styx {
     }
 
     // Every pair of kinds: MPR agrees with GJK on intersection, and its depth is a supporting
-    // direction of A - B, never less than the least depth contact() finds.
+    // direction of A - B, never less than the least depth gjk_epa_contact() finds.
     TEST_CASE( "mpr: every pair of kinds" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
@@ -45,13 +45,13 @@ namespace styx {
               fp64            spread = rep == 0 ? 2.5 : 1.0;
               shape           x      = random_shape( rng, ka, i % 2 == 1, spread, a );
               shape           y      = random_shape( rng, kb, i % 4 == 1, spread, a );
-              bool            g      = intersect( x, y );
+              bool            g      = gjk_intersect( x, y );
               penetration_res p      = mpr_penetration( x, y );
               disagree += g != mpr_intersect( x, y ) || g != p.intersect;
               most = p.iterations > most ? p.iterations : most;
               if( p.intersect ) {
                 ++inside;
-                contact_res c     = contact( x, y, scratch, 0.0 );
+                contact_res c     = gjk_epa_contact( x, y, scratch, 0.0 );
                 fp64        depth = -p.distance;
                 fp64        scale = 1 + depth;
                 fp64        below = ( p.distance - c.distance ) / scale; // > 0: MPR shallower

@@ -47,7 +47,7 @@ namespace styx {
     // Accuracy: on boxes and hulls EPA ends on a face of A - B and the depth is exact to rounding;
     // on curved cores it converges slowly and stops within 1e-9 of the depth, relative, or at 128
     // iterations with converged false (about 1 in 400 deep pairs of curved shapes in the tests).
-    contact_res contact(
+    contact_res gjk_epa_contact(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 )
     );

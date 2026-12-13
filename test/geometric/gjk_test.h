@@ -206,18 +206,18 @@ namespace styx {
       CHECK( len( r.normal - vec3( -0.6, -0.8, 0 ) ) < 1e-14 );
       CHECK( len( r.point_a - vec3( 1.3, 2.4, 3 ) ) < 1e-14 );
       CHECK( len( r.point_b - vec3( 3.1, 4.8, 3 ) ) < 1e-14 );
-      CHECK( !intersect( a, b ) );
+      CHECK( !gjk_intersect( a, b ) );
 
       shape        c = make_sphere( vec3( 2.5, 4, 3 ), 2.5 ); // centres 2.5 apart, radii 3
       distance_res s = distance( a, c );
       CHECK( s.status == gjk_shallow );
       CHECK( fabs( s.distance + 0.5 ) < 1e-14 ); // 0.5 deep
-      CHECK( intersect( a, c ) );
+      CHECK( gjk_intersect( a, c ) );
 
       distance_res d = distance( a, make_sphere( vec3( 1, 2, 3 ), 1 ) ); // the same centre
       CHECK( d.status == gjk_deep );
       CHECK( d.distance == 0 );
-      CHECK( intersect( a, make_sphere( vec3( 1, 2, 3 ), 1 ) ) );
+      CHECK( gjk_intersect( a, make_sphere( vec3( 1, 2, 3 ), 1 ) ) );
 
       distance_res p = distance( make_point( vec3( 0, 0, 0 ) ), make_point( vec3( 0, 0, 0 ) ) );
       CHECK( p.status == gjk_deep );
@@ -254,7 +254,7 @@ namespace styx {
         fp64 exact = core - a.core.radius - b.core.radius;
         worst      = fabs( r.distance - exact ) > worst ? fabs( r.distance - exact ) : worst;
         CHECK( ( r.status == gjk_separated ) == ( exact > 0 ) );
-        CHECK( intersect( a, b ) == ( exact <= 0 ) );
+        CHECK( gjk_intersect( a, b ) == ( exact <= 0 ) );
         ( exact > 0 ? apart : shallow ) += 1;
       }
       CHECK( worst < 1e-12 );
@@ -276,7 +276,7 @@ namespace styx {
         CHECK( r.converged );
         if( r.status == gjk_deep ) {
           ++deep;
-          CHECK( intersect( x, y ) );
+          CHECK( gjk_intersect( x, y ) );
           continue;
         }
         if( y.core.type == shape_box ) {
@@ -284,7 +284,7 @@ namespace styx {
         }
         fp64 exact = sqrt( brute_distance_sqr( x, y ) );
         worst      = fabs( r.distance - exact ) > worst ? fabs( r.distance - exact ) : worst;
-        CHECK( !intersect( x, y ) );
+        CHECK( !gjk_intersect( x, y ) );
         ++apart;
       }
       CHECK( worst < 1e-12 );
@@ -312,7 +312,7 @@ namespace styx {
             converged            = converged && r.converged;
             most                 = r.iterations > most ? r.iterations : most;
             counts[r.status] += 1;
-            agree = agree && intersect( x, y ) == ( r.status != gjk_separated );
+            agree = agree && gjk_intersect( x, y ) == ( r.status != gjk_separated );
             if( r.status == gjk_deep ) {
               continue;
             }
@@ -406,7 +406,7 @@ namespace styx {
       // Touching faces: the cores touch, so it is deep (EPA's work), and they intersect.
       shape t = make_box( vec3( 2, 0.3, -0.2 ), id, vec3( 1, 1, 1 ) );
       CHECK( distance( a, t ).status == gjk_deep );
-      CHECK( intersect( a, t ) );
+      CHECK( gjk_intersect( a, t ) );
 
       // Parallel segments side by side, and in line.
       shape        s1 = make_segment( vec3( 0, 0, 0 ), id, 1 );

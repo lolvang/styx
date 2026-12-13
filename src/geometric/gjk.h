@@ -47,7 +47,7 @@ namespace styx {
 
     // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
     // direction is found, so it is cheaper than distance() for shapes that are apart.
-    bool intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
+    bool gjk_intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
   } // namespace geometric
 } // namespace styx
 

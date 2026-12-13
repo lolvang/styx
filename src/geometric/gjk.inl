@@ -29,7 +29,7 @@ namespace styx {
       return res;
     }
 
-    inline bool intersect( const shape &a, const shape &b, const vec3 &direction ) {
+    inline bool gjk_intersect( const shape &a, const shape &b, const vec3 &direction ) {
       const helpers::gjk_shape sa = helpers::gjk_prepare( a );
       const helpers::gjk_shape sb = helpers::gjk_prepare( b );
       const fp64               r  = a.core.radius + b.core.radius;
