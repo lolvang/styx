@@ -124,14 +124,23 @@ namespace styx {
         }
 
         uint32 add_face( uint32 a, uint32 b, uint32 c ) {
-          fm_face f;
-          vec3    n = cross( points[b] - points[a], points[c] - points[a] );
-          fp64    l = len( n );
-          f.normal  = l > 0 ? n / l : vec3( 0, 0, 0 );
-          f.offset  = dot( f.normal, points[a] );
-          f.v[0]    = a;
-          f.v[1]    = b;
-          f.v[2]    = c;
+          // Written in its slot, not built aside and copied (the record is about 100 bytes).
+          uint32 slot;
+          if( free.count > 0 ) {
+            slot = *free.last();
+            free.pop();
+          } else {
+            slot = uint32( faces.count );
+            faces.push();
+          }
+          fm_face &f = faces[slot];
+          vec3     n = cross( points[b] - points[a], points[c] - points[a] );
+          fp64     l = len( n );
+          f.normal   = l > 0 ? n / l : vec3( 0, 0, 0 );
+          f.offset   = dot( f.normal, points[a] );
+          f.v[0]     = a;
+          f.v[1]     = b;
+          f.v[2]     = c;
           f.n[0] = f.n[1] = f.n[2] = qh_none;
           f.bucket                 = nullptr;
           f.bucket_count           = 0;
@@ -139,14 +148,7 @@ namespace styx {
           f.mark                   = 0;
           f.born                   = born++;
           f.alive                  = true;
-          if( free.count > 0 ) {
-            const uint32 slot = *free.last();
-            free.pop();
-            faces[slot] = f;
-            return slot;
-          }
-          faces.push( f );
-          return uint32( faces.count - 1 );
+          return slot;
         }
 
         // Which edge of face f borders face g.
@@ -214,10 +216,14 @@ namespace styx {
             faces[r.g].n[r.ge] = nf;
             cone.push( nf );
           }
+          // Each fan face's neighbours along the fan, the previous and next carried along (two
+          // divisions by h per face, as % h, cost more than the rest of this loop).
+          uint32 prev = cone[h - 1];
           for( std::size_t i = 0; i < h; ++i ) {
             const uint32 nf = cone[i];
-            faces[nf].n[1]  = cone[( i + 1 ) % h];
-            faces[nf].n[2]  = cone[( i + h - 1 ) % h];
+            faces[nf].n[1]  = cone[i + 1 < h ? i + 1 : 0];
+            faces[nf].n[2]  = prev;
+            prev            = nf;
           }
         }
       };
@@ -235,7 +241,8 @@ namespace styx {
         return len( d - u * dot( d, u ) );
       }
 
-      inline fp64 qh_segment_distance( const vec3 &p, const vec3 &a, const vec3 &b ) {
+      // Squared distance from p to the segment ab.
+      inline fp64 qh_segment_distance_sqr( const vec3 &p, const vec3 &a, const vec3 &b ) {
         vec3 ab = b - a;
         fp64 l2 = len_sqr( ab );
         fp64 t  = 0;
@@ -243,7 +250,7 @@ namespace styx {
           t = dot( p - a, ab ) / l2;
           t = t < 0 ? 0 : ( t > 1 ? 1 : t );
         }
-        return len( p - ( a + ab * t ) );
+        return len_sqr( p - ( a + ab * t ) );
       }
 
       // Sorts idx[0..n) by ( u[i], v[i] ) ascending, then index (heapsort: no recursion, no extra
@@ -303,13 +310,14 @@ namespace styx {
       // ---- The result, before it is written out -----------------------------------------------
 
       // Polygons over input point indices, in scratch memory.
-      template <std::size_t Block> struct qh_polys_sized {
-        col::block_array<uint32, Block> first; // polygon k: verts[first[k] .. first[k +
-                                               // 1])
-        col::block_array<uint32, Block> verts;
-        col::block_array<vec3, Block>   normals;
+      // Flat arrays sized up front: at most `faces` polygons and `corners` corners in all.
+      struct qh_polys {
+        col::fixed_array<uint32> first; // polygon k: verts[first[k] .. first[k + 1])
+        col::fixed_array<uint32> verts;
+        col::fixed_array<vec3>   normals;
 
-        explicit qh_polys_sized( mem::arena_ref a ) : first( a ), verts( a ), normals( a ) {
+        qh_polys( mem::arena_ref a, std::size_t faces, std::size_t corners )
+        : first( a, faces + 1 ), verts( a, corners ), normals( a, faces ) {
           first.push( 0 );
         }
 
@@ -321,13 +329,10 @@ namespace styx {
         std::size_t count() const { return normals.count; }
       };
 
-      using qh_polys = qh_polys_sized<4096>;
-
       // Writes the hull: the vertices the polygons use (in input order, moved onto the centroid),
       // the faces with their planes, and each vertex's neighbours along the edges.
-      template <std::size_t Block>
-      const hull_data *qh_write(
-        const vec3 *points, std::size_t n, const qh_polys_sized<Block> &polys, const uint32 *extra,
+      inline const hull_data *qh_write(
+        const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
         std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
         mem::arena_ref out, mem::arena_ref scratch
       ) {
@@ -495,7 +500,7 @@ namespace styx {
           --k; // the last point starts the other chain
         }
 
-        qh_polys polys( scratch );
+        qh_polys polys( scratch, 2, 2 * k );
         for( std::size_t i = 0; i < k; ++i ) {
           polys.verts.push( chain[i] );
         }
@@ -942,7 +947,9 @@ namespace styx {
         }
         if( best <= eps * eps ) {
           uint32 one = 0;
-          return qh_write( points, n, qh_polys( scratch ), &one, 1, 0, 0, points[0], out, scratch );
+          return qh_write(
+            points, n, qh_polys( scratch, 0, 0 ), &one, 1, 0, 0, points[0], out, scratch
+          );
         }
         if( broad ) {
           const vec3 eu   = norm( points[i1] - points[i0] );
@@ -993,7 +1000,7 @@ namespace styx {
           }
           uint32 ends[2] = { lo, hi };
           vec3   mid     = ( points[lo] + points[hi] ) * 0.5;
-          return qh_write( points, n, qh_polys( scratch ), ends, 2, 1, 0, mid, out, scratch );
+          return qh_write( points, n, qh_polys( scratch, 0, 0 ), ends, 2, 1, 0, mid, out, scratch );
         }
         vec3   nrm = norm( cross( points[i1] - points[i0], points[i2] - points[i0] ) );
         uint32 i3  = i0;
@@ -1195,9 +1202,13 @@ namespace styx {
         // Merge neighbouring triangles that lie in one plane: across an edge where the far corner
         // of one is no more than eps below the plane of the other, the better-shaped one.
         // Union-find, each group named by its oldest face.
-        uint32 *group = scratch.push_array<uint32>( nf );
+        // `merged`: whether any merge touched the face; one that none did is a group of its
+        // own (groups are joined across edges), and its polygon is its triangle.
+        uint32 *group  = scratch.push_array<uint32>( nf );
+        uint8  *merged = scratch.push_array<uint8>( nf );
         for( std::size_t f = 0; f < nf; ++f ) {
-          group[f] = uint32( f );
+          group[f]  = uint32( f );
+          merged[f] = 0;
         }
         for( uint32 f = 0; f < nf; ++f ) {
           const uint32 sf = live[f];
@@ -1213,10 +1224,16 @@ namespace styx {
             // Judged by the better-shaped triangle's plane: a thin triangle's plane is only good
             // to about eps over its sine, which can reject a coplanar neighbour (a prism's cap,
             // split by Quickhull into slivers between consecutive rim points).
-            const bool merge = qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ?
-                                 m.distance( sf, points[far_g] ) > -eps :
-                                 m.distance( sg, points[far_f] ) > -eps;
+            // Both planes first: where they agree (every edge of a sphere's hull) the shapes,
+            // each a square root and a division, aren't needed.
+            const bool by_f  = m.distance( sf, points[far_g] ) > -eps;
+            const bool by_g  = m.distance( sg, points[far_f] ) > -eps;
+            const bool merge = by_f == by_g                                           ? by_f :
+                               qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ? by_f :
+                                                                                        by_g;
             if( merge ) {
+              merged[f] = 1;
+              merged[g] = 1;
               uint32 a = f, b = g;
               while( group[a] != a ) {
                 a = group[a];
@@ -1252,6 +1269,9 @@ namespace styx {
           start_face[f] = qh_none;
         }
         for( uint32 f = 0; f < nf; ++f ) {
+          if( merged[f] == 0 ) {
+            continue; // its own triangle, below
+          }
           const fm_face &x = m.faces[live[f]];
           uint32         r = group[f];
           area[r] += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
@@ -1262,40 +1282,56 @@ namespace styx {
             }
           }
         }
-        qh_polys_sized<Large> polys( scratch );
-        uint32               *loop = scratch.push_array<uint32>( n + 1 );
+        qh_polys polys( scratch, nf, 3 * nf );
+        uint32  *loop = scratch.push_array<uint32>( n + 1 );
         for( uint32 r = 0; r < nf; ++r ) {
-          if( start_face[r] == qh_none ) {
-            continue;
-          }
           std::size_t k = 0;
-          uint32      f = start_face[r], e = start_edge[r];
-          do {
-            loop[k++] = m.faces[live[f]].v[e];
-            uint32 ee = ( e + 1 ) % 3; // the next edge, from this one's end
-            for( ;; ) {
-              const uint32 g = number[m.faces[live[f]].n[ee]];
-              if( group[g] != r ) {
-                break;
-              }
-              ee = ( m.edge_to( live[g], live[f] ) + 1 ) % 3;
-              f  = g;
+          if( merged[r] == 0 ) {
+            // A triangle alone: its corners from v[0], where the walk would start, and its
+            // face's normal (the same sum normalised).
+            const fm_face &x = m.faces[live[r]];
+            loop[0]          = x.v[0];
+            loop[1]          = x.v[1];
+            loop[2]          = x.v[2];
+            k                = 3;
+          } else {
+            if( start_face[r] == qh_none ) {
+              continue; // not a group's oldest face
             }
-            e = ee;
-          } while( ( f != start_face[r] || e != start_edge[r] ) && k <= n );
+            uint32 f = start_face[r], e = start_edge[r];
+            do {
+              loop[k++] = m.faces[live[f]].v[e];
+              uint32 ee = ( e + 1 ) % 3; // the next edge, from this one's end
+              for( ;; ) {
+                const uint32 g = number[m.faces[live[f]].n[ee]];
+                if( group[g] != r ) {
+                  break;
+                }
+                ee = ( m.edge_to( live[g], live[f] ) + 1 ) % 3;
+                f  = g;
+              }
+              e = ee;
+            } while( ( f != start_face[r] || e != start_edge[r] ) && k <= n );
+          }
+          // Squared, against eps squared: no square root per corner; and the neighbours
+          // carried along rather than found by two divisions (% k) per corner.
           std::size_t kept = 0;
+          const fp64  eps2 = eps * eps;
+          uint32      prev = loop[k - 1], cur = loop[0];
           for( std::size_t i = 0; i < k; ++i ) {
-            uint32 prev = loop[( i + k - 1 ) % k], cur = loop[i], nxt = loop[( i + 1 ) % k];
-            if( qh_segment_distance( points[cur], points[prev], points[nxt] ) > eps ) {
+            const uint32 nxt = loop[i + 1 < k ? i + 1 : 0];
+            if( qh_segment_distance_sqr( points[cur], points[prev], points[nxt] ) > eps2 ) {
               polys.verts.push( cur );
               ++kept;
             }
+            prev = cur;
+            cur  = nxt;
           }
           if( kept < 3 ) {
             polys.verts.pop( kept );
             continue;
           }
-          polys.close( norm( area[r] ) );
+          polys.close( merged[r] != 0 ? norm( area[r] ) : m.faces[live[r]].normal );
         }
 
         // Volume and centroid: tetrahedra from a reference corner to each face's fan.
