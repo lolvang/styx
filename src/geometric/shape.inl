@@ -137,6 +137,11 @@ namespace styx {
           res.y        = use_top ? p.frustum.top_y : p.frustum.bottom_y;
         } break;
         case shape_hull: {
+#if defined( STYX_HULL_SUPPORT_TRACE )
+          // An optional hook, called with the hull's data and the direction in its own frame
+          // before each support query: explorations/hull_warm defines it to record them.
+          STYX_HULL_SUPPORT_TRACE( p.hull.data, d );
+#endif
           res = helpers::hull_support( *p.hull.data, d );
         } break;
       }

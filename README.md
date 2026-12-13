@@ -592,7 +592,7 @@ neighbours along the edges. Its vertices are moved onto the hull's centre of mas
 `centroid` says where that was among the input points: a shape placed there covers them. The
 result is bit-identical across the levels of one FMA family.
 
-For n points, `out` gets at most 164 · n + 256 bytes, reached when every point ends up on the
+For n points, `out` gets at most 164 · n + 352 bytes, reached when every point ends up on the
 hull. `scratch` has no bound as tight, since it grows with the faces Quickhull keeps alive on the
 way (dead faces' slots are reused). Measured, it needs about 25 KB at least, then about 490 bytes
 per point when every point ends up on the hull and 50 bytes per point when most lie inside. A

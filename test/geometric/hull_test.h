@@ -190,6 +190,61 @@ namespace styx {
       }
     }
 
+    TEST_CASE( "hull: the climbing support and its start table" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 11 );
+      // Points on a sphere and a prism on a 256-gon (its caps link vertices only along the rim,
+      // the climb's longest walks), each above the limit, and a sphere below it, which scans but
+      // has its table too.
+      vec3 sphere[1000], prism[512], few[50];
+      for( int i = 0; i < 1000; ++i ) {
+        vec3 d;
+        do {
+          d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        } while( len( d ) < 0.1 || len( d ) > 1 );
+        sphere[i] = norm( d );
+        if( i < 50 ) {
+          few[i] = sphere[i];
+        }
+      }
+      for( int i = 0; i < 256; ++i ) {
+        fp64 t           = 2 * M_PI * i / 256;
+        prism[2 * i]     = vec3( cos( t ), -0.5, sin( t ) );
+        prism[2 * i + 1] = vec3( cos( t ), 0.5, sin( t ) );
+      }
+      const hull_data *under = make_hull_data( few, 50, a, a );
+      CHECK( !geometric::helpers::hull_climbs( *under ) );
+      const hull_data *hulls[3] = { make_hull_data( sphere, 1000, a, a ), make_hull_data( prism, 512, a, a ), under };
+      for( const hull_data *h : hulls ) {
+        CHECK( geometric::helpers::hull_climbs( *h ) == ( h != under ) );
+        for( int i = 0; i < 27; ++i ) {
+          vec3 d( fp64( i / 9 - 1 ), fp64( i / 3 % 3 - 1 ), fp64( i % 3 - 1 ) );
+          if( i != 13 ) {
+            CHECK( geometric::helpers::hull_dot( *h, h->starts[i], d ) == geometric::helpers::hull_dot( *h, geometric::helpers::hull_scan( *h, d ), d ) );
+          }
+        }
+        // Every climb reaches the scan's distance, cold, warm from the last answer, and warm
+        // from a random or invalid index; each answer is the vertex it names.
+        uint32 warm = geometric::helpers::hull_no_warm;
+        int    bad  = 0;
+        for( int q = 0; q < 2000; ++q ) {
+          vec3       d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          const fp64 best = geometric::helpers::hull_dot( *h, geometric::helpers::hull_scan( *h, d ), d );
+          const uint32 tries[3] = { warm, uint32( rng.drand( 0, h->vertex_count - 1e-9 ) ), h->vertex_count + 5 };
+          for( const uint32 w : tries ) {
+            geometric::helpers::hull_support_res r = geometric::helpers::hull_support_from( *h, d, w );
+            bad += geometric::helpers::hull_dot( *h, r.vertex, d ) != best;
+            bad += r.point != vec3( h->x[r.vertex], h->y[r.vertex], h->z[r.vertex] );
+          }
+          bad += geometric::helpers::hull_support( *h, d ) != geometric::helpers::hull_support_from( *h, d, geometric::helpers::hull_no_warm ).point;
+          warm = geometric::helpers::hull_support_from( *h, d, warm ).vertex;
+        }
+        CHECK( bad == 0 );
+        // d = 0 gives a vertex too
+        CHECK( geometric::helpers::hull_support_from( *h, vec3( 0, 0, 0 ), geometric::helpers::hull_no_warm ).vertex < h->vertex_count );
+      }
+    }
+
     TEST_CASE( "hull: flat, collinear and repeated points" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       CHECK( make_hull_data( nullptr, 0, a, a ) == nullptr );

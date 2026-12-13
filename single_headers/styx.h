@@ -20383,15 +20383,25 @@ namespace styx {
       shape_hull      = 9, // the convex hull of a point set (hull_data); with a radius, rounded
     };
 
+    // From this many vertices a solid hull's support climbs rather than scans: the climb is
+    // faster on average from here, though a prism-like hull only breaks even until about 200
+    // (explorations/hull_climb).
+    constexpr uint32 hull_climb_vertices = 96;
+
     // The convex hull of a point set, made by make_hull_data (hull.h) in an arena. A shape points
     // to it and never owns it, so many shapes can share one. The vertices are relative to the
     // hull's centre of mass (its volume centroid; the centroid of its area for a flat hull, the
     // middle for a segment): an input point p is at p - centroid.
     //
     // The vertices are kept as separate x, y and z arrays for the support function, padded to a
-    // multiple of 4 with copies of vertex 0. Faces are convex polygons (coplanar triangles
-    // merged), counter-clockwise seen from outside, each with its plane. A flat hull has two
-    // faces, the polygon seen from each side; a segment or a point has none.
+    // multiple of 4 with copies of vertex 0. Every hull has a start table: the support vertex for
+    // each of 26 directions. A solid hull of hull_climb_vertices or more climbs along the edges
+    // from the table's vertex for the direction instead of scanning every vertex
+    // (helpers::hull_support); smaller hulls, and a hull_data filled by hand without
+    // vertex_neighbours, scan. The climb is right from any start, so a table left zeroed only
+    // makes it slower. Faces are convex polygons (coplanar triangles merged), counter-clockwise
+    // seen from outside, each with its plane. A flat hull has two faces, the polygon seen from
+    // each side; a segment or a point has none.
     struct hull_data {
       const fp64   *x;                 // padded_count each
       const fp64   *y;                 //
@@ -20405,9 +20415,11 @@ namespace styx {
       uint32        vertex_count;
       uint32        padded_count; // vertex_count rounded up to a multiple of 4
       uint32        face_count;
-      uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      fp64          volume;    // 0 unless dimension is 3
-      vec3          centroid;  // the centre of mass, in the input's space
+      uint32        dimension;  // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      uint32        starts[27]; // the support vertex for each direction with components in
+                                // { -1, 0, 1 }, at 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 (13: d = 0)
+      fp64 volume;              // 0 unless dimension is 3
+      vec3 centroid;            // the centre of mass, in the input's space
     };
 
     // The core's parameters, one member per shape_type. No member assumes where the origin is
@@ -20620,9 +20632,9 @@ namespace styx {
         return m.moment / m.volume;
       }
 
-      // The hull's vertex furthest in direction d: the dot products 4 at a time, the largest
-      // kept per lane, then the first vertex that reaches the largest (the lowest index on a tie,
-      // at every CPU level). The padding repeats vertex 0, so it never wins over it.
+      // The scan for the hull's vertex furthest in direction d: the dot products 4 at a time, the
+      // largest kept per lane, then the first vertex that reaches the largest (the lowest index on
+      // a tie, at every CPU level). The padding repeats vertex 0, so it never wins over it.
       inline vec4 hull_dots(
         const hull_data &h, std::size_t i, const vec4 &dx, const vec4 &dy, const vec4 &dz
       ) {
@@ -20632,7 +20644,8 @@ namespace styx {
         return x * dx + y * dy + z * dz;
       }
 
-      inline vec3 hull_support( const hull_data &h, const vec3 &d ) {
+      // The scan: the index of the first vertex furthest along d.
+      inline uint32 hull_scan( const hull_data &h, const vec3 &d ) {
         vec4        dx( d.x ), dy( d.y ), dz( d.z );
         std::size_t n    = h.padded_count;
         vec4        best = hull_dots( h, 0, dx, dy, dz );
@@ -20647,11 +20660,94 @@ namespace styx {
           vec4 v = hull_dots( h, i, dx, dy, dz );
           for( uint32 k = 0; k < 4; ++k ) {
             if( v( k ) == m ) {
-              return vec3( h.x[i + k], h.y[i + k], h.z[i + k] );
+              return uint32( i + k );
             }
           }
         }
-        return vec3( h.x[0], h.y[0], h.z[0] ); // only with NaN in d or the vertices
+        return 0; // only with NaN in d or the vertices
+      }
+
+      // Vertex v along d, written as one lane of hull_dots so the climb and the scan agree.
+      inline fp64 hull_dot( const hull_data &h, uint32 v, const vec3 &d ) {
+        return h.x[v] * d.x + h.y[v] * d.y + h.z[v] * d.z;
+      }
+
+      // The start table's entry for d: each component as -1, 0 or 1 by whether it lies beyond
+      // sin( 22.5 degrees ) of |d| either way, compared squared. A non-zero d always has a
+      // component beyond it, so the middle entry (13) is used only for d = 0.
+      inline uint32 hull_start_cell( const vec3 &d ) {
+        const fp64 t2 = 0.1464466094067262 * ( d.x * d.x + d.y * d.y + d.z * d.z ); // sin^2 22.5
+        const int  x  = d.x * d.x > t2 ? ( d.x > 0 ? 1 : -1 ) : 0;
+        const int  y  = d.y * d.y > t2 ? ( d.y > 0 ? 1 : -1 ) : 0;
+        const int  z  = d.z * d.z > t2 ? ( d.z > 0 ? 1 : -1 ) : 0;
+        return uint32( 9 * ( x + 1 ) + 3 * ( y + 1 ) + z + 1 );
+      }
+
+      // Hill climbing from vertex v along the edges: move to the neighbour furthest along d
+      // while one is further than the current vertex. On a convex hull a vertex no neighbour
+      // beats is a furthest vertex.
+      inline uint32 hull_climb( const hull_data &h, uint32 v, const vec3 &d ) {
+        fp64 best = hull_dot( h, v, d );
+        for( ;; ) {
+          uint32 to = v;
+          for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+            const uint32 u = h.vertex_neighbours[k];
+            const fp64   x = hull_dot( h, u, d );
+            if( x > best ) {
+              best = x;
+              to   = u;
+            }
+          }
+          if( to == v ) {
+            return v;
+          }
+          v = to;
+        }
+      }
+
+      // A support point and the vertex it is, to pass back as the next query's warm start.
+      struct hull_support_res {
+        vec3   point;
+        uint32 vertex;
+      };
+
+      // Fills the start table: the scan's answer for each of the 26 directions (the middle
+      // entry, d = 0, is vertex 0).
+      inline void hull_fill_starts( hull_data &h ) {
+        for( int i = 0; i < 27; ++i ) {
+          const vec3 d( fp64( i / 9 - 1 ), fp64( i / 3 % 3 - 1 ), fp64( i % 3 - 1 ) );
+          h.starts[i] = i == 13 ? 0 : hull_scan( h, d );
+        }
+      }
+
+      // Whether the support climbs: a solid hull of hull_climb_vertices or more with adjacency.
+      inline bool hull_climbs( const hull_data &h ) {
+        return h.dimension == 3 && h.vertex_count >= hull_climb_vertices &&
+               h.vertex_neighbours != nullptr;
+      }
+
+      // The hull's vertex furthest along d. Below the limit, the scan. From it, a climb from the
+      // table's vertex for d, or from `warm` when it is a vertex further along d than that (one
+      // dot product: a warm start is used only where it helps). warm is optional: hull_no_warm,
+      // or any index past the vertices, is ignored.
+      constexpr uint32 hull_no_warm = 0xffffffffu;
+
+      inline hull_support_res hull_support_from( const hull_data &h, const vec3 &d, uint32 warm ) {
+        uint32 v;
+        if( !hull_climbs( h ) ) {
+          v = hull_scan( h, d );
+        } else {
+          uint32 start = h.starts[hull_start_cell( d )];
+          if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
+            start = warm;
+          }
+          v = hull_climb( h, start, d );
+        }
+        return { vec3( h.x[v], h.y[v], h.z[v] ), v };
+      }
+
+      inline vec3 hull_support( const hull_data &h, const vec3 &d ) {
+        return hull_support_from( h, d, hull_no_warm ).point;
       }
 
     } // namespace helpers
@@ -20793,6 +20889,11 @@ namespace styx {
           res.y        = use_top ? p.frustum.top_y : p.frustum.bottom_y;
         } break;
         case shape_hull: {
+#if defined( STYX_HULL_SUPPORT_TRACE )
+          // An optional hook, called with the hull's data and the direction in its own frame
+          // before each support query: explorations/hull_warm defines it to record them.
+          STYX_HULL_SUPPORT_TRACE( p.hull.data, d );
+#endif
           res = helpers::hull_support( *p.hull.data, d );
         } break;
       }
@@ -21414,7 +21515,7 @@ namespace styx {
     // hull's centre of mass, hull_data::centroid in the input's space; place a shape of it with
     // make_hull at that point to cover the input points.
     //
-    // Memory, for n points: `out` gets at most 164 * n + 256 bytes, reached when every point
+    // Memory, for n points: `out` gets at most 164 * n + 352 bytes, reached when every point
     // ends up on the hull (fewer hull vertices, less). `scratch` has no bound as tight: it grows
     // with the faces Quickhull keeps alive on the way, which depends on the points. As measured:
     // about 25 KB at least (its lists grow in 1 and 4 KB blocks), then about 490 bytes per point
@@ -21829,6 +21930,10 @@ namespace styx {
         h->dimension         = dimension;
         h->volume            = volume;
         h->centroid          = centroid;
+
+        // The start table, for every hull: 26 scans, a few percent of the build at the smallest
+        // sizes.
+        hull_fill_starts( *h );
         return h;
       }
 

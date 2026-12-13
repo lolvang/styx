@@ -16,7 +16,7 @@ namespace styx {
     // hull's centre of mass, hull_data::centroid in the input's space; place a shape of it with
     // make_hull at that point to cover the input points.
     //
-    // Memory, for n points: `out` gets at most 164 * n + 256 bytes, reached when every point
+    // Memory, for n points: `out` gets at most 164 * n + 352 bytes, reached when every point
     // ends up on the hull (fewer hull vertices, less). `scratch` has no bound as tight: it grows
     // with the faces Quickhull keeps alive on the way, which depends on the points. As measured:
     // about 25 KB at least (its lists grow in 1 and 4 KB blocks), then about 490 bytes per point

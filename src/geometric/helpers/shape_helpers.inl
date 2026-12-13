@@ -107,9 +107,9 @@ namespace styx {
         return m.moment / m.volume;
       }
 
-      // The hull's vertex furthest in direction d: the dot products 4 at a time, the largest
-      // kept per lane, then the first vertex that reaches the largest (the lowest index on a tie,
-      // at every CPU level). The padding repeats vertex 0, so it never wins over it.
+      // The scan for the hull's vertex furthest in direction d: the dot products 4 at a time, the
+      // largest kept per lane, then the first vertex that reaches the largest (the lowest index on
+      // a tie, at every CPU level). The padding repeats vertex 0, so it never wins over it.
       inline vec4 hull_dots(
         const hull_data &h, std::size_t i, const vec4 &dx, const vec4 &dy, const vec4 &dz
       ) {
@@ -119,7 +119,8 @@ namespace styx {
         return x * dx + y * dy + z * dz;
       }
 
-      inline vec3 hull_support( const hull_data &h, const vec3 &d ) {
+      // The scan: the index of the first vertex furthest along d.
+      inline uint32 hull_scan( const hull_data &h, const vec3 &d ) {
         vec4        dx( d.x ), dy( d.y ), dz( d.z );
         std::size_t n    = h.padded_count;
         vec4        best = hull_dots( h, 0, dx, dy, dz );
@@ -134,11 +135,94 @@ namespace styx {
           vec4 v = hull_dots( h, i, dx, dy, dz );
           for( uint32 k = 0; k < 4; ++k ) {
             if( v( k ) == m ) {
-              return vec3( h.x[i + k], h.y[i + k], h.z[i + k] );
+              return uint32( i + k );
             }
           }
         }
-        return vec3( h.x[0], h.y[0], h.z[0] ); // only with NaN in d or the vertices
+        return 0; // only with NaN in d or the vertices
+      }
+
+      // Vertex v along d, written as one lane of hull_dots so the climb and the scan agree.
+      inline fp64 hull_dot( const hull_data &h, uint32 v, const vec3 &d ) {
+        return h.x[v] * d.x + h.y[v] * d.y + h.z[v] * d.z;
+      }
+
+      // The start table's entry for d: each component as -1, 0 or 1 by whether it lies beyond
+      // sin( 22.5 degrees ) of |d| either way, compared squared. A non-zero d always has a
+      // component beyond it, so the middle entry (13) is used only for d = 0.
+      inline uint32 hull_start_cell( const vec3 &d ) {
+        const fp64 t2 = 0.1464466094067262 * ( d.x * d.x + d.y * d.y + d.z * d.z ); // sin^2 22.5
+        const int  x  = d.x * d.x > t2 ? ( d.x > 0 ? 1 : -1 ) : 0;
+        const int  y  = d.y * d.y > t2 ? ( d.y > 0 ? 1 : -1 ) : 0;
+        const int  z  = d.z * d.z > t2 ? ( d.z > 0 ? 1 : -1 ) : 0;
+        return uint32( 9 * ( x + 1 ) + 3 * ( y + 1 ) + z + 1 );
+      }
+
+      // Hill climbing from vertex v along the edges: move to the neighbour furthest along d
+      // while one is further than the current vertex. On a convex hull a vertex no neighbour
+      // beats is a furthest vertex.
+      inline uint32 hull_climb( const hull_data &h, uint32 v, const vec3 &d ) {
+        fp64 best = hull_dot( h, v, d );
+        for( ;; ) {
+          uint32 to = v;
+          for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+            const uint32 u = h.vertex_neighbours[k];
+            const fp64   x = hull_dot( h, u, d );
+            if( x > best ) {
+              best = x;
+              to   = u;
+            }
+          }
+          if( to == v ) {
+            return v;
+          }
+          v = to;
+        }
+      }
+
+      // A support point and the vertex it is, to pass back as the next query's warm start.
+      struct hull_support_res {
+        vec3   point;
+        uint32 vertex;
+      };
+
+      // Fills the start table: the scan's answer for each of the 26 directions (the middle
+      // entry, d = 0, is vertex 0).
+      inline void hull_fill_starts( hull_data &h ) {
+        for( int i = 0; i < 27; ++i ) {
+          const vec3 d( fp64( i / 9 - 1 ), fp64( i / 3 % 3 - 1 ), fp64( i % 3 - 1 ) );
+          h.starts[i] = i == 13 ? 0 : hull_scan( h, d );
+        }
+      }
+
+      // Whether the support climbs: a solid hull of hull_climb_vertices or more with adjacency.
+      inline bool hull_climbs( const hull_data &h ) {
+        return h.dimension == 3 && h.vertex_count >= hull_climb_vertices &&
+               h.vertex_neighbours != nullptr;
+      }
+
+      // The hull's vertex furthest along d. Below the limit, the scan. From it, a climb from the
+      // table's vertex for d, or from `warm` when it is a vertex further along d than that (one
+      // dot product: a warm start is used only where it helps). warm is optional: hull_no_warm,
+      // or any index past the vertices, is ignored.
+      constexpr uint32 hull_no_warm = 0xffffffffu;
+
+      inline hull_support_res hull_support_from( const hull_data &h, const vec3 &d, uint32 warm ) {
+        uint32 v;
+        if( !hull_climbs( h ) ) {
+          v = hull_scan( h, d );
+        } else {
+          uint32 start = h.starts[hull_start_cell( d )];
+          if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
+            start = warm;
+          }
+          v = hull_climb( h, start, d );
+        }
+        return { vec3( h.x[v], h.y[v], h.z[v] ), v };
+      }
+
+      inline vec3 hull_support( const hull_data &h, const vec3 &d ) {
+        return hull_support_from( h, d, hull_no_warm ).point;
       }
 
     } // namespace helpers

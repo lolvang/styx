@@ -400,6 +400,10 @@ namespace styx {
         h->dimension         = dimension;
         h->volume            = volume;
         h->centroid          = centroid;
+
+        // The start table, for every hull: 26 scans, a few percent of the build at the smallest
+        // sizes.
+        hull_fill_starts( *h );
         return h;
       }
 

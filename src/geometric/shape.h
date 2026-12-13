@@ -22,15 +22,25 @@ namespace styx {
       shape_hull      = 9, // the convex hull of a point set (hull_data); with a radius, rounded
     };
 
+    // From this many vertices a solid hull's support climbs rather than scans: the climb is
+    // faster on average from here, though a prism-like hull only breaks even until about 200
+    // (explorations/hull_climb).
+    constexpr uint32 hull_climb_vertices = 96;
+
     // The convex hull of a point set, made by make_hull_data (hull.h) in an arena. A shape points
     // to it and never owns it, so many shapes can share one. The vertices are relative to the
     // hull's centre of mass (its volume centroid; the centroid of its area for a flat hull, the
     // middle for a segment): an input point p is at p - centroid.
     //
     // The vertices are kept as separate x, y and z arrays for the support function, padded to a
-    // multiple of 4 with copies of vertex 0. Faces are convex polygons (coplanar triangles
-    // merged), counter-clockwise seen from outside, each with its plane. A flat hull has two
-    // faces, the polygon seen from each side; a segment or a point has none.
+    // multiple of 4 with copies of vertex 0. Every hull has a start table: the support vertex for
+    // each of 26 directions. A solid hull of hull_climb_vertices or more climbs along the edges
+    // from the table's vertex for the direction instead of scanning every vertex
+    // (helpers::hull_support); smaller hulls, and a hull_data filled by hand without
+    // vertex_neighbours, scan. The climb is right from any start, so a table left zeroed only
+    // makes it slower. Faces are convex polygons (coplanar triangles merged), counter-clockwise
+    // seen from outside, each with its plane. A flat hull has two faces, the polygon seen from
+    // each side; a segment or a point has none.
     struct hull_data {
       const fp64   *x;                 // padded_count each
       const fp64   *y;                 //
@@ -44,9 +54,11 @@ namespace styx {
       uint32        vertex_count;
       uint32        padded_count; // vertex_count rounded up to a multiple of 4
       uint32        face_count;
-      uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      fp64          volume;    // 0 unless dimension is 3
-      vec3          centroid;  // the centre of mass, in the input's space
+      uint32        dimension;  // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      uint32        starts[27]; // the support vertex for each direction with components in
+                                // { -1, 0, 1 }, at 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 (13: d = 0)
+      fp64 volume;              // 0 unless dimension is 3
+      vec3 centroid;            // the centre of mass, in the input's space
     };
 
     // The core's parameters, one member per shape_type. No member assumes where the origin is
