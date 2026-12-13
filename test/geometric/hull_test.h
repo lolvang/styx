@@ -177,7 +177,9 @@ namespace styx {
       for( int k = 0; k < 40; ++k ) {
         const int  sides = 16 << ( k % 5 );
         const fp64 r = rng.drand( 0.3, 1.5 ), y = rng.drand( 0.3, 1.5 );
-        const quat q = norm( quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) );
+        const quat q = norm(
+          quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) )
+        );
         for( int i = 0; i < sides; ++i ) {
           fp64 t         = 2 * M_PI * i / sides;
           big[2 * i]     = rotate( vec3( r * cos( t ), -y, r * sin( t ) ), q );
@@ -187,6 +189,41 @@ namespace styx {
         CHECK( b->vertex_count == uint32( 2 * sides ) );
         CHECK( b->face_count == uint32( sides + 2 ) );
         check_all( check_hull( *b, big, 2 * sides ) );
+      }
+    }
+
+    TEST_CASE( "hull: the interior hint changes nothing but the speed" ) {
+      // From a few hundred points the passes that drop inside points run (on CPUs with
+      // AVX-512 the filter too); every hint must give the same hull, even a wrong one.
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 11 );
+      static vec3        cloud[2000];
+      for( int i = 0; i < 2000; ++i ) {
+        vec3 d;
+        do {
+          d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        } while( len( d ) > 1 || len( d ) < 0.1 );
+        // The first half inside a ball, the second on its sphere.
+        cloud[i] = i < 1000 ? d : norm( d );
+      }
+      const hull_interior hints[3] =
+        { hull_interior_unknown, hull_interior_none, hull_interior_some };
+      for( int set = 0; set < 2; ++set ) {
+        // The ball with its sphere, then the sphere alone.
+        const vec3       *pts   = set == 0 ? cloud : cloud + 1000;
+        const std::size_t n     = set == 0 ? 2000 : 1000;
+        const hull_data  *first = nullptr;
+        for( hull_interior hint : hints ) {
+          const hull_data *h = make_hull_data( pts, n, a, a, hint );
+          check_all( check_hull( *h, pts, n ) );
+          if( first == nullptr ) {
+            first = h;
+            continue;
+          }
+          CHECK( h->vertex_count == first->vertex_count );
+          CHECK( h->face_count == first->face_count );
+          CHECK( fabs( h->volume - first->volume ) <= 1e-12 * first->volume );
+        }
       }
     }
 
@@ -214,13 +251,17 @@ namespace styx {
       }
       const hull_data *under = make_hull_data( few, 50, a, a );
       CHECK( !geometric::helpers::hull_climbs( *under ) );
-      const hull_data *hulls[3] = { make_hull_data( sphere, 1000, a, a ), make_hull_data( prism, 512, a, a ), under };
+      const hull_data *hulls[3] =
+        { make_hull_data( sphere, 1000, a, a ), make_hull_data( prism, 512, a, a ), under };
       for( const hull_data *h : hulls ) {
         CHECK( geometric::helpers::hull_climbs( *h ) == ( h != under ) );
         for( int i = 0; i < 27; ++i ) {
           vec3 d( fp64( i / 9 - 1 ), fp64( i / 3 % 3 - 1 ), fp64( i % 3 - 1 ) );
           if( i != 13 ) {
-            CHECK( geometric::helpers::hull_dot( *h, h->starts[i], d ) == geometric::helpers::hull_dot( *h, geometric::helpers::hull_scan( *h, d ), d ) );
+            CHECK(
+              geometric::helpers::hull_dot( *h, h->starts[i], d ) ==
+              geometric::helpers::hull_dot( *h, geometric::helpers::hull_scan( *h, d ), d )
+            );
           }
         }
         // Every climb reaches the scan's distance, cold, warm from the last answer, and warm
@@ -229,19 +270,29 @@ namespace styx {
         int    bad  = 0;
         for( int q = 0; q < 2000; ++q ) {
           vec3       d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
-          const fp64 best = geometric::helpers::hull_dot( *h, geometric::helpers::hull_scan( *h, d ), d );
-          const uint32 tries[3] = { warm, uint32( rng.drand( 0, h->vertex_count - 1e-9 ) ), h->vertex_count + 5 };
+          const fp64 best =
+            geometric::helpers::hull_dot( *h, geometric::helpers::hull_scan( *h, d ), d );
+          const uint32 tries[3] =
+            { warm, uint32( rng.drand( 0, h->vertex_count - 1e-9 ) ), h->vertex_count + 5 };
           for( const uint32 w : tries ) {
-            geometric::helpers::hull_support_res r = geometric::helpers::hull_support_from( *h, d, w );
+            geometric::helpers::hull_support_res r =
+              geometric::helpers::hull_support_from( *h, d, w );
             bad += geometric::helpers::hull_dot( *h, r.vertex, d ) != best;
             bad += r.point != vec3( h->x[r.vertex], h->y[r.vertex], h->z[r.vertex] );
           }
-          bad += geometric::helpers::hull_support( *h, d ) != geometric::helpers::hull_support_from( *h, d, geometric::helpers::hull_no_warm ).point;
+          bad +=
+            geometric::helpers::hull_support( *h, d ) !=
+            geometric::helpers::hull_support_from( *h, d, geometric::helpers::hull_no_warm ).point;
           warm = geometric::helpers::hull_support_from( *h, d, warm ).vertex;
         }
         CHECK( bad == 0 );
         // d = 0 gives a vertex too
-        CHECK( geometric::helpers::hull_support_from( *h, vec3( 0, 0, 0 ), geometric::helpers::hull_no_warm ).vertex < h->vertex_count );
+        CHECK(
+          geometric::helpers::hull_support_from(
+            *h, vec3( 0, 0, 0 ), geometric::helpers::hull_no_warm
+          )
+            .vertex < h->vertex_count
+        );
       }
     }
 

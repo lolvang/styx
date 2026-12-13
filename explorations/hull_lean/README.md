@@ -43,6 +43,12 @@ python build.py hull-lean
 
 To smoke-run it, which takes about a second, build it and pass "small". Compiling with -DPHASES prints the build's time per phase.
 
+To profile the builders alone, pass "build", then optionally qh, lean or both, and a kind's name or part of it. That mode builds each kind's point sets over and over for about half a second per builder and prints ns per build, with no checks, so a sampling profiler sees only the builders:
+
+```
+hull-lean.exe build lean 5000
+```
+
 ## Results
 
 2026-12-13, clang at v3 on the owner's Zen 5 machine, 50 point sets per kind and 1,000 directions per set.
@@ -117,6 +123,62 @@ Features: ns per call, mean, lower is better; corners is the mean per ring featu
 | 500 points on a sphere, each doubled 1e-10 apart | 4,416 | 514 | 2.9 | 2,728 | 79 |
 
 The build's phases on the 5,000-point sphere, from -DPHASES, per build step (one per vertex): about 145 ns reassigning outside points, 95 ns choosing the face and walking the horizon, 80 ns making and linking the new faces, 55 ns gathering the seen faces' points. Packing the new faces' planes into one array for the reassignment changed nothing.
+
+### Hardware counters and a branch-free reassignment
+
+2026-12-13: the lean build alone ("build lean 5000": the 5,000-point ball and sphere), sampled on hardware counters through Windows' ETW. It ran at 1.48 instructions per cycle with 7.1% of branches mispredicted, about a fifth of its cycles at 13 to 15 cycles per misprediction. About 45% of its cycles went to reassigning outside points: the plane test, its branch and the outside-list update, at about 1 instruction per cycle and 7 to 11% mispredicted. The horizon walk's plane test took 7% and normalising the new planes 6%. Cache misses couldn't be measured: Windows' cache-miss counters never fire on this Zen 5.
+
+The "simd" variant tests a point against 4 new faces at a time with AVX, takes the first face it is above from a bit mask, and updates the furthest point without a branch. It leaves one branch per point, outside or not. It builds the same hulls; the checks give the same results with and without it.
+
+Build cost, ns per build, mean of two runs of "build lean", lower is better. Speedup = branchy ns / simd ns, above 1 = the simd variant is faster.
+
+| kind | n | branchy | simd | speedup |
+|---|---|---|---|---|
+| box | 8 | 377 | 405 | 0.93 |
+| box with points on its faces and inside | 88 | 1,169 | 1,219 | 0.96 |
+| 10 x 10 x 10 lattice | 1,000 | 7,972 | 7,561 | 1.05 |
+| prism on a 64-gon | 128 | 11,818 | 11,085 | 1.07 |
+| 200 points in a cube | 200 | 9,552 | 5,881 | 1.62 |
+| 1,000 points in a ball | 1,000 | 73,348 | 61,932 | 1.18 |
+| 5,000 points in a ball | 5,000 | 309,829 | 252,399 | 1.23 |
+| 50 points on a sphere | 50 | 3,796 | 4,349 | 0.87 |
+| 200 points on a sphere | 200 | 47,610 | 43,808 | 1.09 |
+| 1,000 points on a sphere | 1,000 | 291,823 | 261,078 | 1.12 |
+| 5,000 points on a sphere | 5,000 | 1,682,186 | 1,502,961 | 1.12 |
+| 500 points on a sphere, each doubled 1e-10 apart | 1,000 | 191,021 | 182,485 | 1.05 |
+
+These builds repeat the same 20 point sets, so their data stays in cache, and the small ones come out faster than in the table above.
+
+Mispredictions were a real part of the cost: removing most of them gained 1.1 to 1.2 times on large hulls and 1.6 times on the 200-point cube, where points spread over many faces. On the smallest hulls packing the planes costs more than it saves. The rest of the time at about 1.5 instructions per cycle is outside this loop, or memory, which these counters can't show.
+
+Two more variants. "batch" tests 4 points at a time against each new face, across the step's gathered points held as x, y and z arrays (first_plane_above, vec4 arithmetic plus AVX compares and blends). "bucket" keeps each face's outside points, coordinates copied, in one contiguous bucket in an arena instead of a linked list through the input (distribute): gathering reads the seen faces' buckets in order, each point is tested against 4 new faces at a time as in "simd", and the new faces' buckets are filled in order after a counting pass.
+
+The lean hull's output is self-contained like make_hull_data's: the vertex coordinates relative to the centroid, copied into padded x, y and z arrays, and the neighbour lists by vertex number. The copy costs about 2%.
+
+"bucket" is in its final form. The first pass reads the input directly instead of copying it, and each step's buckets come from one arena push. Inputs under 128 points use the linked lists, since there the buckets' per-step setup cost more than it saved (0.77 to 0.86 times before that switch). A profile of the bucket build on the 5,000-point kinds put 48% of the cycles in sorting points into the new faces, at 2.2 instructions per cycle. Its mispredictions sat in the early exit of the face test, so each point now tests every new face and combines the masks, which took the 200-point cube from 1.16 to 1.26 to 1.37 times depending on the run.
+
+Build cost, ns per build, best of three runs of "build both", lower is better. "simd" and "bucket" speedups = branchy ns / that variant's ns; "vs make_hull_data" = make_hull_data ns / bucket ns. Above 1 = faster. Run-to-run noise is about 5%.
+
+| kind | make_hull_data | branchy | simd | bucket | simd | bucket | bucket vs make_hull_data |
+|---|---|---|---|---|---|---|---|
+| box, 8 | 1,222 | 382 | 422 | 386 | 0.91 | 0.99 | 3.17 |
+| box with points on its faces and inside, 88 | 2,314 | 1,108 | 1,187 | 1,109 | 0.93 | 1.00 | 2.09 |
+| 200 points in a cube | 14,699 | 8,435 | 5,504 | 6,693 | 1.53 | 1.26 | 2.20 |
+| 1,000 points in a ball | 94,606 | 72,158 | 61,917 | 59,636 | 1.17 | 1.21 | 1.59 |
+| 5,000 points in a ball | 351,808 | 315,152 | 250,315 | 231,873 | 1.26 | 1.36 | 1.52 |
+| 10 x 10 x 10 lattice | 11,322 | 7,707 | 7,319 | 8,237 | 1.05 | 0.94 | 1.37 |
+| prism on a 64-gon, 128 | 26,407 | 11,901 | 11,322 | 13,100 | 1.05 | 0.91 | 2.02 |
+| 50 points on a sphere | 12,361 | 3,666 | 4,237 | 3,723 | 0.87 | 0.98 | 3.32 |
+| 200 points on a sphere | 77,391 | 46,555 | 43,250 | 43,520 | 1.08 | 1.07 | 1.78 |
+| 1,000 points on a sphere | 425,978 | 286,054 | 258,231 | 256,343 | 1.11 | 1.12 | 1.66 |
+| 5,000 points on a sphere | 2,345,401 | 1,664,831 | 1,474,498 | 1,430,591 | 1.13 | 1.16 | 1.64 |
+| 500 points on a sphere, each doubled 1e-10 apart | 264,230 | 178,471 | 175,871 | 169,028 | 1.01 | 1.06 | 1.56 |
+
+"batch" (SIMD across a step's gathered points) was 0.84 to 1.17 times in the earlier runs and is left out here.
+
+The build mode's per-step counts explain "batch": a step gathers only 3 to 40 points (13.6 on the 5,000-point sphere, 41.5 on the 5,000-point ball, 164 on the lattice's 4 steps) against about 5 new faces, too few for SIMD across points. "bucket" is the fastest on large hulls, 1.10 to 1.33 times: reaching a point cost more than testing it, and contiguous buckets make the reads sequential. It still trails "simd" where many gathered points end up inside and are dropped (200 points in a cube, the lattice), since it copies each point into a bucket before knowing it is kept, and on the 128-point prism, whose steps create many faces.
+
+All variants fail the checks on one of the 50 jitter sets (near-duplicate points), at the 1e-10 tolerance. Earlier runs passed every set; this has not been looked into.
 
 ## What it shows
 

@@ -93,6 +93,8 @@ namespace styx {
       }
       // The last element, or nullptr when there is none: read it here before popping it.
       T *last() const { return count != 0 ? data + count - 1 : nullptr; }
+      // Ends every element, as block_array's clear() does.
+      void clear() { count = 0; }
 
       T &operator[]( std::size_t i ) const {
         helpers::check_resets( arena, data, resets, "fixed_array" );

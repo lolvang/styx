@@ -1,5 +1,6 @@
 #pragma once
 #include <cfloat>
+#include <cstring>
 #include <utility>
 
 namespace styx {
@@ -11,18 +12,29 @@ namespace styx {
 
       // ---- The face mesh, shared by Quickhull and (later) EPA ----------------------------------
 
+      // A point waiting above a face in Quickhull: its coordinates copied next to its index, so
+      // that taking a face's points and testing them reads one block in order instead of the
+      // input at scattered indices.
+      struct qh_point {
+        fp64   x, y, z;
+        uint32 index; // in the input
+        uint32 pad;
+      };
+
       // A triangle of the mesh: its corners counter-clockwise seen from outside, the face across
-      // each edge (edge e runs from v[e] to v[( e + 1 ) % 3]), its plane, and the head of its
-      // list of points that lie above it.
+      // each edge (edge e runs from v[e] to v[( e + 1 ) % 3]), its plane, and (Quickhull) the
+      // points that lie above it, side by side in one block.
       struct fm_face {
-        vec3   normal; // outward, length 1 (0 for a degenerate triangle)
-        fp64   offset; // dot( normal, p ) == offset on the plane
-        uint32 v[3];
-        uint32 n[3];
-        uint32 conflict; // first point above the face (Quickhull), qh_none if none
-        uint32 mark;     // the search that last visited the face
-        uint32 born;     // the face's creation number: its slot is reused once it dies
-        bool   alive;
+        vec3      normal; // outward, length 1 (0 for a degenerate triangle)
+        fp64      offset; // dot( normal, p ) == offset on the plane
+        uint32    v[3];
+        uint32    n[3];
+        qh_point *bucket;       // the points above the face (Quickhull), bucket_count of them
+        uint32    bucket_count; //
+        uint32    eye;          // the furthest of them, an input index
+        uint32    mark;         // the search that last visited the face
+        uint32    born;         // the face's creation number: its slot is reused once it dies
+        bool      alive;
       };
 
       // A face slot and the creation number its face had: still that face while the numbers
@@ -54,30 +66,58 @@ namespace styx {
         uint32 count; // edges to look across: 3 for the first face, 2 after (not the way in)
       };
 
-      // The mesh's lists grow in 4 KB blocks: EPA's polytope is a few dozen faces, and a larger
-      // block would be mostly empty. Dead faces' slots are reused, so the faces take room for
-      // the most alive at once (2n - 4 for a hull of n points, and the cone being added), not
-      // for every face ever made. The search's lists and the free slots hold a few dozen entries
-      // at a time, in 1 KB blocks.
-      //
-      // The sizes are template arguments, so that indexing shifts by constants;
-      // explorations/hull_memory builds with others to see what the blocks cost.
-      template <std::size_t Large, std::size_t Small> struct fm_mesh_sized {
-        col::block_array<vec3, Large>     points;
-        col::block_array<fm_face, Large>  faces;
-        col::block_array<uint32, Small>   free;    // dead faces' slots, to reuse
-        col::block_array<uint32, Small>   visible; // the last search's visible faces
-        col::block_array<fm_edge, Small>  horizon; // the last search's horizon, a loop
-        col::block_array<fm_frame, Small> stack;
-        col::block_array<fm_rim, Small>   rim;    // add_cone's horizon, read up front
-        col::block_array<uint32, Small>   cone;   // the last add_cone's faces, in order
-        uint32                            search; // the current search's mark
-        uint32                            born;   // faces made so far
-        fp64                              eps;    // a point further than this above a face sees it
+      // How the mesh keeps its lists. In blocks (fm_blocks), for EPA, whose polytope's size isn't
+      // known: the lists grow without limit in blocks of Large and Small bytes, as template
+      // arguments so that indexing shifts by constants (explorations/hull_memory builds with
+      // other sizes). Dead faces' slots are reused, so the faces take room for the most alive at
+      // once, not for every face ever made. Flat (fm_flat), for Quickhull: each list one array,
+      // taken at once with the room n points can need, so indexing needs no directory.
+      template <std::size_t Large, std::size_t Small> struct fm_blocks {
+        template <class T> using big    = col::block_array<T, Large>;
+        template <class T> using little = col::block_array<T, Small>;
+        template <class A> static A make( mem::arena_ref a, std::size_t ) { return A( a ); }
+      };
 
-        explicit fm_mesh_sized( mem::arena_ref a )
-        : points( a ), faces( a ), free( a ), visible( a ), horizon( a ), stack( a ), rim( a ),
-          cone( a ), search( 0 ), born( 0 ), eps( 0 ) {}
+      struct fm_flat {
+        template <class T> using big    = col::fixed_array<T>;
+        template <class T> using little = col::fixed_array<T>;
+        template <class A> static A make( mem::arena_ref a, std::size_t room ) {
+          return A( a, room );
+        }
+      };
+
+      // The room a flat mesh takes for n points: a closed mesh over V corners has 2V - 4
+      // triangles and 3V - 6 edges, so 2n faces and 3n edges cover any step, with a margin.
+      inline std::size_t fm_face_room( std::size_t n ) { return 2 * n + 8; }
+      inline std::size_t fm_edge_room( std::size_t n ) { return 3 * n + 16; }
+
+      template <class Storage> struct fm_mesh_of {
+        template <class T> using big    = typename Storage::template big<T>;
+        template <class T> using little = typename Storage::template little<T>;
+
+        big<vec3>        points;
+        big<fm_face>     faces;
+        little<uint32>   free;    // dead faces' slots, to reuse
+        little<uint32>   visible; // the last search's visible faces
+        little<fm_edge>  horizon; // the last search's horizon, a loop
+        little<fm_frame> stack;
+        little<fm_rim>   rim;    // add_cone's horizon, read up front
+        little<uint32>   cone;   // the last add_cone's faces, in order
+        uint32           search; // the current search's mark
+        uint32           born;   // faces made so far
+        fp64             eps;    // a point further than this above a face sees it
+
+        // n: the points the mesh will hold, which sizes a flat mesh's lists (blocks ignore it).
+        explicit fm_mesh_of( mem::arena_ref a, std::size_t n = 0 )
+        : points( Storage::template make<big<vec3>>( a, n ) ),
+          faces( Storage::template make<big<fm_face>>( a, fm_face_room( n ) ) ),
+          free( Storage::template make<little<uint32>>( a, fm_face_room( n ) ) ),
+          visible( Storage::template make<little<uint32>>( a, fm_face_room( n ) ) ),
+          horizon( Storage::template make<little<fm_edge>>( a, fm_edge_room( n ) ) ),
+          stack( Storage::template make<little<fm_frame>>( a, fm_face_room( n ) ) ),
+          rim( Storage::template make<little<fm_rim>>( a, fm_edge_room( n ) ) ),
+          cone( Storage::template make<little<uint32>>( a, fm_edge_room( n ) ) ), search( 0 ),
+          born( 0 ), eps( 0 ) {}
 
         fp64 distance( uint32 f, const vec3 &p ) const {
           return dot( faces[f].normal, p ) - faces[f].offset;
@@ -93,7 +133,9 @@ namespace styx {
           f.v[1]    = b;
           f.v[2]    = c;
           f.n[0] = f.n[1] = f.n[2] = qh_none;
-          f.conflict               = qh_none;
+          f.bucket                 = nullptr;
+          f.bucket_count           = 0;
+          f.eye                    = qh_none;
           f.mark                   = 0;
           f.born                   = born++;
           f.alive                  = true;
@@ -181,7 +223,9 @@ namespace styx {
       };
 
       // The mesh with the library's block sizes.
-      using fm_mesh = fm_mesh_sized<4096, 1024>;
+      template <std::size_t Large, std::size_t Small>
+      using fm_mesh_sized = fm_mesh_of<fm_blocks<Large, Small>>;
+      using fm_mesh       = fm_mesh_sized<4096, 1024>;
 
       // ---- Small helpers ----------------------------------------------------------------------
 
@@ -476,49 +520,458 @@ namespace styx {
 
       // ---- Quickhull --------------------------------------------------------------------------
 
-      // Quickhull with the face mesh's lists, the processing queue and the polygons in blocks of
-      // Large bytes and the search's lists in blocks of Small bytes.
-      template <std::size_t Large, std::size_t Small>
-      const hull_data *quickhull_sized(
-        const vec3 *points, std::size_t n, mem::arena_ref out, mem::arena_ref scratch
-      ) {
-        // The tolerance scales with the coordinates' size (Gregorius, "Implementing Quickhull").
-        fp64 mx = 0, my = 0, mz = 0;
-        for( std::size_t i = 0; i < n; ++i ) {
-          mx = fabs( points[i].x ) > mx ? fabs( points[i].x ) : mx;
-          my = fabs( points[i].y ) > my ? fabs( points[i].y ) : my;
-          mz = fabs( points[i].z ) > mz ? fabs( points[i].z ) : mz;
-        }
-        fp64 eps = 3 * ( mx + my + mz ) * DBL_EPSILON;
+      // The input size from which Quickhull starts with the broad phase (set where it is better
+      // on average, from explorations/hull_lean's "build qh").
+#if !defined( QH_BROAD_POINTS )
+#define QH_BROAD_POINTS 150
+#endif
+#if defined( QH_BROAD_TUNABLE )
+      // For explorations: the threshold as a variable, to switch the broad phase at run time.
+      inline std::size_t qh_broad_points = QH_BROAD_POINTS;
+#else
+      constexpr std::size_t qh_broad_points = QH_BROAD_POINTS;
+#endif
 
-        // The first simplex: the two furthest apart of the six axis extremes, the point furthest
-        // from their line, the point furthest from their plane. Each smaller than eps means the
-        // points are a point, a segment or flat.
-        uint32 ext[6] = { 0, 0, 0, 0, 0, 0 };
-        for( std::size_t i = 1; i < n; ++i ) {
-          const vec3 &p = points[i];
-          ext[0]        = p.x < points[ext[0]].x ? uint32( i ) : ext[0];
-          ext[1]        = p.x > points[ext[1]].x ? uint32( i ) : ext[1];
-          ext[2]        = p.y < points[ext[2]].y ? uint32( i ) : ext[2];
-          ext[3]        = p.y > points[ext[3]].y ? uint32( i ) : ext[3];
-          ext[4]        = p.z < points[ext[4]].z ? uint32( i ) : ext[4];
-          ext[5]        = p.z > points[ext[5]].z ? uint32( i ) : ext[5];
+
+      // Quickhull's work lists that are rebuilt every step. Each grows by doubling in the scratch
+      // arena, leaving the old block behind, so a build makes a few of them, not one per step.
+      struct qh_work {
+        uint32 *faces  = nullptr; // the faces to hand points to
+        fp64   *planes = nullptr; // their normal x, y, z and offset, as 4 arrays of `room`
+        uint32 *counts = nullptr; // per face: its points
+        uint32 *fill   = nullptr; // per face: where its next point goes
+        fp64   *best   = nullptr; // per face: its furthest point's distance
+        uint32 *eyes   = nullptr; // per face: that point (the 4 lists above have room + 1:
+                                  // the last row takes the points no face takes)
+        vec4   *packed = nullptr; // the planes 4 faces at a time: x, y, z and offset per group
+        vec4   *above  = nullptr; // one point's distances above them, 4 faces at a time
+        uint32 *chosen = nullptr; // per point: which face takes it, nf for none
+        fp64   *dist   = nullptr; // per point: how far above that face it lies
+        uint32  room   = 0;       // faces the lists have room for
+        uint32  points = 0;       // points `chosen` has room for
+      };
+
+      inline void qh_make_room( qh_work &w, uint32 faces, uint32 points, mem::arena_ref scratch ) {
+        if( faces > w.room ) {
+          uint32 room = w.room < 16 ? 16 : w.room;
+          while( room < faces ) {
+            room *= 2;
+          }
+          w.faces  = scratch.push_array<uint32>( room );
+          w.planes = scratch.push_array<fp64>( 4 * std::size_t( room ) );
+          w.packed = scratch.push_array<vec4>( std::size_t( room ) ); // room / 4 groups of 4
+          w.above  = scratch.push_array<vec4>( std::size_t( room ) / 4 );
+          w.counts = scratch.push_array<uint32>( room + 1 );
+          w.fill   = scratch.push_array<uint32>( room + 1 );
+          w.best   = scratch.push_array<fp64>( room + 1 );
+          w.eyes   = scratch.push_array<uint32>( room + 1 );
+          w.room   = room;
         }
-        uint32 i0 = ext[0], i1 = ext[1];
-        fp64   best = -1;
-        for( int a = 0; a < 6; ++a ) {
-          for( int b = a + 1; b < 6; ++b ) {
-            fp64 d = len( points[ext[b]] - points[ext[a]] );
-            if( d > best ) {
-              best = d;
-              i0   = ext[a];
-              i1   = ext[b];
+        if( points > w.points ) {
+          uint32 room = w.points < 256 ? 256 : w.points;
+          while( room < points ) {
+            room *= 2;
+          }
+          w.chosen = scratch.push_array<uint32>( room );
+          w.dist   = scratch.push_array<fp64>( room );
+          w.points = room;
+        }
+      }
+
+      // Which face each point goes to, as w.chosen (nf for none) and its distance above it, as
+      // w.dist, counted per face in w.counts. Three loops for the three kinds of pass, so that
+      // each stays small: a step's points against its few new faces, the input against the
+      // tetrahedron, and the input against the broad phase's polytope.
+
+      // A step's points (it makes about 5 faces, and most of its points lie above one): each
+      // face in turn, the furthest kept without branches.
+      inline void qh_classify_step(
+        const qh_point *from, uint32 count, uint32 nf, fp64 eps, qh_work &w
+      ) {
+        const fp64 *nx = w.planes, *ny = nx + w.room, *nz = ny + w.room, *no = nz + w.room;
+        for( uint32 i = 0; i < count; ++i ) {
+          const fp64 x = from[i].x, y = from[i].y, z = from[i].z;
+          uint32     face = nf;
+          fp64       most = eps;
+          for( uint32 c = 0; c < nf; ++c ) {
+            const fp64 d      = nx[c] * x + ny[c] * y + nz[c] * z - no[c];
+            const bool better = d > most;
+            most              = better ? d : most;
+            face              = better ? c : face;
+          }
+          w.chosen[i] = face;
+          w.dist[i]   = most;
+          w.counts[face] += face < nf ? 1 : 0;
+        }
+      }
+
+      // The input against the tetrahedron, its 4 corners skipped.
+      inline void qh_classify_input(
+        const vec3 *input, const uint32 *skip, uint32 count, uint32 nf, fp64 eps, qh_work &w
+      ) {
+        const fp64 *nx = w.planes, *ny = nx + w.room, *nz = ny + w.room, *no = nz + w.room;
+        for( uint32 i = 0; i < count; ++i ) {
+          const fp64 x = input[i].x, y = input[i].y, z = input[i].z;
+          uint32     face = nf;
+          fp64       most = eps;
+          for( uint32 c = 0; c < nf; ++c ) {
+            const fp64 d      = nx[c] * x + ny[c] * y + nz[c] * z - no[c];
+            const bool better = d > most;
+            most              = better ? d : most;
+            face              = better ? c : face;
+          }
+          const bool skipped = i == skip[0] || i == skip[1] || i == skip[2] || i == skip[3];
+          face               = skipped ? nf : face;
+          w.chosen[i]        = face;
+          w.dist[i]          = most;
+          w.counts[face] += face < nf ? 1 : 0;
+        }
+      }
+
+      // The input against the broad phase's polytope, where most points lie below every face:
+      // the largest distance 4 faces at a time is all those need; only a point above a face
+      // looks through the stored distances for which. w.packed holds the planes.
+      inline void qh_classify_broad(
+        const vec3 *input, const uint32 *skip, uint32 count, uint32 nf, fp64 eps, qh_work &w
+      ) {
+        const uint32 groups = ( nf + 3 ) / 4;
+        const vec4  *P      = w.packed;
+        vec4        *A      = w.above;
+        for( uint32 i = 0; i < count; ++i ) {
+          const vec4 px( input[i].x ), py( input[i].y ), pz( input[i].z );
+          A[0]     = P[0] * px + P[1] * py + P[2] * pz - P[3];
+          vec4 top = A[0];
+          for( uint32 g = 1; g < groups; ++g ) {
+            A[g] = P[4 * g] * px + P[4 * g + 1] * py + P[4 * g + 2] * pz - P[4 * g + 3];
+            top  = emax( top, A[g] );
+          }
+          fp64 high = top( 0 );
+          for( uint32 k = 1; k < 4; ++k ) {
+            high = top( k ) > high ? top( k ) : high;
+          }
+          uint32 face = nf;
+          fp64   most = eps;
+          if( high > eps ) {
+            for( uint32 c = 0; c < nf; ++c ) {
+              const fp64 d      = A[c >> 2].a[c & 3];
+              const bool better = d > most;
+              most              = better ? d : most;
+              face              = better ? c : face;
+            }
+          }
+          const bool skipped = i == skip[0] || i == skip[1] || i == skip[2] || i == skip[3];
+          face               = skipped ? nf : face;
+          w.chosen[i]        = face;
+          w.dist[i]          = most;
+          w.counts[face] += face < nf ? 1 : 0;
+        }
+      }
+
+      // Copies point q into its face's part of the block (or the slot after it, for none) and
+      // keeps each face's furthest as its eye.
+      inline void qh_place(
+        const qh_point &q, uint32 c, fp64 d, uint32 nf, qh_point *block, qh_work &w
+      ) {
+        block[w.fill[c]] = q;
+        w.fill[c] += c < nf ? 1 : 0;
+        const bool better = d > w.best[c];
+        w.eyes[c]         = better ? q.index : w.eyes[c];
+        w.best[c]         = better ? d : w.best[c];
+      }
+
+      // Hands `count` points to the faces w.faces[0 .. nf): each to the face it lies furthest
+      // above, if more than eps, or to none. The faces that get any share one new block in the
+      // scratch arena, each its points in order, and each gets its furthest point as its eye. The
+      // points are `from`, or with `from` null the input itself, skipping the indices in `skip`.
+      //
+      // The furthest face, kept without branches, rather than the first one above: the first
+      // stops early but at an unpredictable face, and leaves points on faces that die sooner.
+      template <typename Mesh>
+      void qh_distribute(
+        Mesh &m, uint32 nf, const qh_point *from, const vec3 *input, const uint32 *skip,
+        uint32 count, bool inside_mostly, qh_work &w, mem::arena_ref scratch
+      ) {
+        qh_make_room( w, nf, count, scratch );
+        const uint32 room = w.room;
+        fp64        *nx = w.planes, *ny = nx + room, *nz = ny + room, *no = nz + room;
+        for( uint32 c = 0; c < nf; ++c ) {
+          const fm_face &f = m.faces[w.faces[c]];
+          nx[c]            = f.normal.x;
+          ny[c]            = f.normal.y;
+          nz[c]            = f.normal.z;
+          no[c]            = f.offset;
+          w.counts[c]      = 0;
+          w.best[c]        = -DBL_MAX;
+          w.eyes[c]        = qh_none;
+        }
+        // For the broad phase's pass, the planes packed 4 at a time; padding planes (normal 0,
+        // offset huge) never win.
+        const uint32 groups = ( nf + 3 ) / 4;
+        if( inside_mostly ) {
+          for( uint32 c = nf; c < 4 * groups; ++c ) {
+            nx[c] = ny[c] = nz[c] = 0;
+            no[c]                 = DBL_MAX;
+          }
+          for( uint32 g = 0; g < groups; ++g ) {
+            const uint32 c      = 4 * g;
+            w.packed[4 * g]     = vec4( nx[c], nx[c + 1], nx[c + 2], nx[c + 3] );
+            w.packed[4 * g + 1] = vec4( ny[c], ny[c + 1], ny[c + 2], ny[c + 3] );
+            w.packed[4 * g + 2] = vec4( nz[c], nz[c + 1], nz[c + 2], nz[c + 3] );
+            w.packed[4 * g + 3] = vec4( no[c], no[c + 1], no[c + 2], no[c + 3] );
+          }
+        }
+        if( from != nullptr ) {
+          qh_classify_step( from, count, nf, m.eps, w );
+        } else if( !inside_mostly ) {
+          qh_classify_input( input, skip, count, nf, m.eps, w );
+        } else {
+          qh_classify_broad( input, skip, count, nf, m.eps, w );
+        }
+
+        // One block for all the faces' points, each face's part in order, and one slot after it
+        // that the points no face takes are written to, so the copy has no branch on them.
+        uint32 total = 0;
+        for( uint32 c = 0; c < nf; ++c ) {
+          w.fill[c] = total;
+          total += w.counts[c];
+        }
+        w.fill[nf]      = total;
+        w.best[nf]      = -DBL_MAX;
+        qh_point *block = scratch.push_array<qh_point>( total + 1 );
+        if( from != nullptr ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            qh_place( from[i], w.chosen[i], w.dist[i], nf, block, w );
+          }
+        } else {
+          for( uint32 i = 0; i < count; ++i ) {
+            qh_place(
+              qh_point{ input[i].x, input[i].y, input[i].z, i, 0 }, w.chosen[i], w.dist[i], nf,
+              block, w
+            );
+          }
+        }
+        for( uint32 c = 0; c < nf; ++c ) {
+          fm_face &f     = m.faces[w.faces[c]];
+          f.bucket_count = w.counts[c];
+          f.bucket       = w.counts[c] > 0 ? block + ( w.fill[c] - w.counts[c] ) : nullptr;
+          f.eye          = w.eyes[c];
+        }
+      }
+
+#if defined( QH_PHASES )
+      inline fp64  qh_phase[8] = {};
+      inline int64 qh_phase_at = 0;
+#define QH_PHASE( i )                         \
+  do {                                        \
+    const int64 now = os::ticks();            \
+    qh_phase[i] += fp64( now - qh_phase_at ); \
+    qh_phase_at = now;                        \
+  } while( 0 )
+#else
+#define QH_PHASE( i )
+#endif
+
+      // How many opposite pairs of directions the broad phase uses: 7 (the 6 axes and the 8
+      // corner diagonals) or 13 (all 26 directions with components in { -1, 0, 1 }). 7 was as
+      // fast or faster on every input measured: half the sums, and a polytope with about half
+      // the faces for the first pass to test.
+#if !defined( QH_DIRECTION_PAIRS )
+#define QH_DIRECTION_PAIRS 7
+#endif
+      constexpr int qh_pairs = QH_DIRECTION_PAIRS;
+
+      // The sums along the directions with components in { -1, 0, 1 } whose first non-zero one is
+      // positive; with their negatives they cover the 26. The axes come first (z, y, x), then the
+      // corner diagonals, then the edge diagonals, so the first qh_pairs are the ones used.
+      // Additions only, so a vec4 lane and a scalar give the same value.
+      template <typename T> inline void qh_sums( const T &x, const T &y, const T &z, T *out ) {
+        const T xp = x + y, xm = x - y;
+        out[0] = z;
+        out[1] = y;
+        out[2] = x;
+        out[3] = xm - z;
+        out[4] = xm + z;
+        out[5] = xp - z;
+        out[6] = xp + z;
+        if( qh_pairs > 7 ) {
+          out[7]  = y - z;
+          out[8]  = y + z;
+          out[9]  = xm;
+          out[10] = x - z;
+          out[11] = x + z;
+          out[12] = xp;
+        }
+      }
+
+      // The points furthest in the 2 * qh_pairs directions (see qh_sums), the first on a tie:
+      // extreme[k] along direction k, extreme[qh_pairs + k] against it. 4 points at a time in
+      // blocks of 64: the largest and smallest sum per block, and the first block that reaches
+      // each; then that block alone is searched for the point.
+      inline void qh_extremes( const vec3 *points, std::size_t n, uint32 *extreme ) {
+        const std::size_t block = 64;
+        fp64              hi[qh_pairs], lo[qh_pairs];
+        std::size_t       hi_at[qh_pairs], lo_at[qh_pairs];
+        for( int k = 0; k < qh_pairs; ++k ) {
+          hi[k]    = -DBL_MAX;
+          lo[k]    = DBL_MAX;
+          hi_at[k] = lo_at[k] = 0;
+        }
+        for( std::size_t b = 0; b < n; b += block ) {
+          const std::size_t e = b + block < n ? b + block : n;
+          vec4              bh[qh_pairs], bl[qh_pairs];
+          for( std::size_t i = b; i < e; i += 4 ) {
+            // A short last group repeats its first point.
+            const vec3 &p0 = points[i];
+            const vec3 &p1 = points[i + 1 < e ? i + 1 : i];
+            const vec3 &p2 = points[i + 2 < e ? i + 2 : i];
+            const vec3 &p3 = points[i + 3 < e ? i + 3 : i];
+            const vec4  x( p0.x, p1.x, p2.x, p3.x ), y( p0.y, p1.y, p2.y, p3.y ),
+              z( p0.z, p1.z, p2.z, p3.z );
+            vec4 v[13];
+            qh_sums( x, y, z, v );
+            for( int k = 0; k < qh_pairs; ++k ) {
+              bh[k] = i == b ? v[k] : emax( bh[k], v[k] );
+              bl[k] = i == b ? v[k] : emin( bl[k], v[k] );
+            }
+          }
+          for( int k = 0; k < qh_pairs; ++k ) {
+            fp64 h = bh[k]( 0 ), l = bl[k]( 0 );
+            for( uint32 j = 1; j < 4; ++j ) {
+              h = bh[k]( j ) > h ? bh[k]( j ) : h;
+              l = bl[k]( j ) < l ? bl[k]( j ) : l;
+            }
+            hi_at[k] = h > hi[k] ? b : hi_at[k];
+            hi[k]    = h > hi[k] ? h : hi[k];
+            lo_at[k] = l < lo[k] ? b : lo_at[k];
+            lo[k]    = l < lo[k] ? l : lo[k];
+          }
+        }
+        for( int k = 0; k < qh_pairs; ++k ) {
+          extreme[k] = extreme[qh_pairs + k] = 0;
+          for( int side = 0; side < 2; ++side ) {
+            const std::size_t b = side == 0 ? hi_at[k] : lo_at[k];
+            const std::size_t e = b + block < n ? b + block : n;
+            for( std::size_t i = b; i < e; ++i ) {
+              fp64 v[13];
+              qh_sums( points[i].x, points[i].y, points[i].z, v );
+              if( v[k] == ( side == 0 ? hi[k] : lo[k] ) ) {
+                extreme[qh_pairs * side + k] = uint32( i );
+                break;
+              }
             }
           }
         }
-        if( best <= eps ) {
+      }
+
+      // Quickhull with the face mesh's lists, the processing queue and the polygons in blocks of
+      // Large bytes and the search's lists in blocks of Small bytes.
+      template <std::size_t Large, std::size_t Small, class Storage>
+      const hull_data *quickhull_solid(
+        const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
+        const vec3 &nrm, fp64 eps, const uint32 *extreme, uint32 extremes, mem::arena_ref out,
+        mem::arena_ref scratch
+      );
+
+      template <std::size_t Large, std::size_t Small, class Storage = fm_blocks<Large, Small>>
+      const hull_data *quickhull_sized(
+        const vec3 *points, std::size_t n, mem::arena_ref out, mem::arena_ref scratch,
+        bool prune = true
+      ) {
+        QH_PHASE( 7 );
+        // From qh_broad_points points up, the broad phase: the points furthest in the
+        // 2 * qh_pairs directions of qh_sums (hull vertices) give the tolerance and the first
+        // simplex, and are added to it before the first pass drops the points inside. Below,
+        // the extremes cost more than they save.
+        uint32 extreme[26];
+        uint32 unique = 0;
+        bool   broad  = prune && n >= qh_broad_points;
+        uint32 ext[6] = { 0, 0, 0, 0, 0, 0 };
+        fp64   mx = 0, my = 0, mz = 0;
+        if( broad ) {
+          qh_extremes( points, n, extreme );
+          // z, y and x are directions 0, 1 and 2, their largest at k, smallest at qh_pairs + k.
+          mx = fmax( fabs( points[extreme[2]].x ), fabs( points[extreme[qh_pairs + 2]].x ) );
+          my = fmax( fabs( points[extreme[1]].y ), fabs( points[extreme[qh_pairs + 1]].y ) );
+          mz = fmax( fabs( points[extreme[0]].z ), fabs( points[extreme[qh_pairs]].z ) );
+          for( int a = 0; a < 2 * qh_pairs; ++a ) {
+            bool seen = false;
+            for( uint32 b = 0; b < unique; ++b ) {
+              seen = seen || extreme[b] == extreme[a];
+            }
+            if( !seen ) {
+              extreme[unique++] = extreme[a];
+            }
+          }
+          ext[0] = extreme[0]; // for a point, below
+        } else {
+          for( std::size_t i = 0; i < n; ++i ) {
+            mx = fabs( points[i].x ) > mx ? fabs( points[i].x ) : mx;
+            my = fabs( points[i].y ) > my ? fabs( points[i].y ) : my;
+            mz = fabs( points[i].z ) > mz ? fabs( points[i].z ) : mz;
+          }
+          for( std::size_t i = 1; i < n; ++i ) {
+            const vec3 &p = points[i];
+            ext[0]        = p.x < points[ext[0]].x ? uint32( i ) : ext[0];
+            ext[1]        = p.x > points[ext[1]].x ? uint32( i ) : ext[1];
+            ext[2]        = p.y < points[ext[2]].y ? uint32( i ) : ext[2];
+            ext[3]        = p.y > points[ext[3]].y ? uint32( i ) : ext[3];
+            ext[4]        = p.z < points[ext[4]].z ? uint32( i ) : ext[4];
+            ext[5]        = p.z > points[ext[5]].z ? uint32( i ) : ext[5];
+          }
+        }
+        fp64 eps = 3 * ( mx + my + mz ) * DBL_EPSILON;
+
+        // The first simplex: the two furthest apart of the candidates (the distinct extremes, or
+        // the six axis extremes), the point furthest from their line, the point furthest from
+        // their plane, among the extremes first. Each smaller than eps among all the points
+        // means they are a point, a segment or flat.
+        const uint32 *cand  = broad ? extreme : ext;
+        const uint32  ncand = broad ? unique : 6;
+        uint32        i0 = cand[0], i1 = cand[0];
+        fp64          best = -1;
+        for( uint32 a = 0; a < ncand; ++a ) {
+          for( uint32 b = a + 1; b < ncand; ++b ) {
+            const vec3 e = points[cand[b]] - points[cand[a]];
+            const fp64 d = dot( e, e );
+            if( d > best ) {
+              best = d;
+              i0   = cand[a];
+              i1   = cand[b];
+            }
+          }
+        }
+        if( best <= eps * eps ) {
           uint32 one = 0;
           return qh_write( points, n, qh_polys( scratch ), &one, 1, 0, 0, points[0], out, scratch );
+        }
+        if( broad ) {
+          const vec3 eu   = norm( points[i1] - points[i0] );
+          uint32     e2   = i0;
+          fp64       far2 = -1;
+          for( uint32 a = 0; a < unique; ++a ) {
+            const fp64 d = qh_line_distance( points[extreme[a]], points[i0], eu );
+            if( d > far2 ) {
+              far2 = d;
+              e2   = extreme[a];
+            }
+          }
+          if( far2 > eps ) {
+            const vec3 en   = norm( cross( points[i1] - points[i0], points[e2] - points[i0] ) );
+            uint32     e3   = i0;
+            fp64       far3 = -1;
+            for( uint32 a = 0; a < unique; ++a ) {
+              const fp64 d = fabs( dot( points[extreme[a]] - points[i0], en ) );
+              if( d > far3 ) {
+                far3 = d;
+                e3   = extreme[a];
+              }
+            }
+            if( far3 > eps ) {
+              return quickhull_solid<Large, Small, Storage>(
+                points, n, i0, i1, e2, e3, en, eps, extreme, unique, out, scratch
+              );
+            }
+          }
         }
         vec3   u  = norm( points[i1] - points[i0] );
         uint32 i2 = i0;
@@ -555,9 +1008,22 @@ namespace styx {
         if( best <= eps ) {
           return qh_flat( points, n, i0, i1, nrm, eps, out, scratch );
         }
+        return quickhull_solid<Large, Small, Storage>(
+          points, n, i0, i1, i2, i3, nrm, eps, extreme, broad ? unique : 0, out, scratch
+        );
+      }
+
+      // Quickhull from a tetrahedron i0, i1, i2, i3 whose first three corners span a plane with
+      // normal nrm, the fourth off it by more than eps.
+      template <std::size_t Large, std::size_t Small, class Storage>
+      const hull_data *quickhull_solid(
+        const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
+        const vec3 &nrm, fp64 eps, const uint32 *extreme, uint32 extremes, mem::arena_ref out,
+        mem::arena_ref scratch
+      ) {
 
         // The tetrahedron, wound so that each face looks away from the fourth corner.
-        fm_mesh_sized<Large, Small> m( scratch );
+        fm_mesh_of<Storage> m( scratch, n );
         m.eps = eps;
         for( std::size_t i = 0; i < n; ++i ) {
           m.points.push( points[i] );
@@ -589,87 +1055,130 @@ namespace styx {
           }
         }
 
-        // Each point goes on the list of the face it lies furthest above, if any.
-        uint32 *next = scratch.push_array<uint32>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
-          next[i] = qh_none;
-          if( i == i0 || i == i1 || i == i2 || i == i3 ) {
-            continue;
+        QH_PHASE( 0 );
+        // A broad phase: the points furthest in the directions of qh_sums are hull vertices, so
+        // they are added to the tetrahedron first, and one pass then drops every point inside the
+        // larger polytope. The rest are copied to the faces' blocks, so the steps after read only
+        // the points that may matter.
+        QH_PHASE( 1 );
+        // Added furthest first, as Quickhull picks its points: each extreme keeps the face it lies
+        // furthest above, rechecked against the new faces after each addition (or all of them
+        // when its face died). One a face doesn't see by more than eps is inside for good.
+        uint32  cand[26];
+        fm_born cand_face[26];
+        fp64    cand_dist[26];
+        uint32  candidates = 0;
+        for( uint32 a = 0; a < extremes; ++a ) {
+          const uint32 p    = extreme[a];
+          bool         seen = p == i0 || p == i1 || p == i2 || p == i3;
+          for( uint32 b = 0; b < candidates; ++b ) {
+            seen = seen || cand[b] == p;
           }
-          uint32 face = qh_none;
-          fp64   d    = eps;
-          for( int a = 0; a < 4; ++a ) {
-            fp64 x = m.distance( tet[a], points[i] );
-            if( x > d ) {
-              d    = x;
-              face = tet[a];
-            }
-          }
-          if( face != qh_none ) {
-            next[i]                = m.faces[face].conflict;
-            m.faces[face].conflict = uint32( i );
+          if( !seen ) {
+            cand[candidates++] = p;
           }
         }
+        for( uint32 a = 0; a < candidates; ++a ) {
+          cand_dist[a] = -DBL_MAX;
+          cand_face[a] = fm_born{ qh_none, 0 };
+          for( int t = 0; t < 4; ++t ) {
+            const fp64 d = m.distance( tet[t], points[cand[a]] );
+            if( d > cand_dist[a] ) {
+              cand_dist[a] = d;
+              cand_face[a] = fm_born{ tet[t], m.faces[tet[t]].born };
+            }
+          }
+        }
+        for( ;; ) {
+          uint32 pick = qh_none;
+          fp64   most = eps;
+          for( uint32 a = 0; a < candidates; ++a ) {
+            if( cand_dist[a] > most ) {
+              most = cand_dist[a];
+              pick = a;
+            }
+          }
+          if( pick == qh_none ) {
+            break;
+          }
+          const uint32 p = cand[pick];
+          m.find_horizon( cand_face[pick].face, points[p] );
+          m.add_cone( p );
+          cand[pick]      = cand[--candidates];
+          cand_face[pick] = cand_face[candidates];
+          cand_dist[pick] = cand_dist[candidates];
+          for( std::size_t c = 0; c < m.cone.count; ++c ) {
+            order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
+          }
+          for( uint32 a = 0; a < candidates; ++a ) {
+            // Only the new faces are looked at. One whose face died and that no new face sees
+            // is left out here; if it lies outside, the steps below add it like any point.
+            const fm_face &cf = m.faces[cand_face[a].face];
+            if( cf.born != cand_face[a].born || !cf.alive ) {
+              cand_dist[a] = -DBL_MAX;
+            }
+            {
+              for( std::size_t c = 0; c < m.cone.count; ++c ) {
+                const fp64 d = m.distance( m.cone[c], points[cand[a]] );
+                if( d > cand_dist[a] ) {
+                  cand_dist[a] = d;
+                  cand_face[a] = fm_born{ m.cone[c], m.faces[m.cone[c]].born };
+                }
+              }
+            }
+          }
+        }
+        QH_PHASE( 2 );
+
+        // Each point goes to the polytope's face it lies furthest above, if any.
+        qh_work      work;
+        const uint32 skip[4] = { i0, i1, i2, i3 };
+        uint32       nf0     = 0;
+        qh_make_room( work, uint32( order.count ), uint32( n ), scratch );
+        for( std::size_t k = 0; k < order.count; ++k ) {
+          const fm_born fb = order[k];
+          if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
+            work.faces[nf0++] = fb.face;
+          }
+        }
+        qh_distribute( m, nf0, nullptr, points, skip, uint32( n ), extremes > 0, work, scratch );
+        QH_PHASE( 3 );
+        qh_point *taken = scratch.push_array<qh_point>( n ); // a step's points to hand on
 
         // Faces in creation order: a face's points only ever move to newer faces, so one pass
         // over the growing list finishes the hull.
         for( std::size_t k = 0; k < order.count; ++k ) {
           const fm_born  fb = order[k];
           const fm_face &ff = m.faces[fb.face];
-          if( ff.born != fb.born || !ff.alive || ff.conflict == qh_none ) {
+          if( ff.born != fb.born || !ff.alive || ff.bucket_count == 0 ) {
             continue;
           }
-          const uint32 f   = fb.face;
-          uint32       eye = qh_none;
-          fp64         d   = -1;
-          for( uint32 p = m.faces[f].conflict; p != qh_none; p = next[p] ) {
-            fp64 x = m.distance( f, points[p] );
-            if( x > d ) {
-              d   = x;
-              eye = p;
-            }
-          }
-          m.find_horizon( f, points[eye] );
+          const uint32 eye = ff.eye;
+          m.find_horizon( fb.face, points[eye] );
 
-          // The visible faces' points, apart from the eye, need new faces.
-          uint32 orphans = qh_none;
+          // The seen faces' points, apart from the eye, need new faces.
+          uint32 nt = 0;
           for( std::size_t v = 0; v < m.visible.count; ++v ) {
             fm_face &vf = m.faces[m.visible[v]];
-            for( uint32 p = vf.conflict; p != qh_none; ) {
-              uint32 nx = next[p];
-              if( p != eye ) {
-                next[p] = orphans;
-                orphans = p;
-              }
-              p = nx;
+            for( uint32 j = 0; j < vf.bucket_count; ++j ) {
+              taken[nt] = vf.bucket[j];
+              nt += vf.bucket[j].index != eye ? 1 : 0;
             }
-            vf.conflict = qh_none;
+            vf.bucket       = nullptr;
+            vf.bucket_count = 0;
           }
 
           m.add_cone( eye );
-          for( std::size_t c = 0; c < m.cone.count; ++c ) {
+          const uint32 nc = uint32( m.cone.count );
+          qh_make_room( work, nc, nt, scratch );
+          for( uint32 c = 0; c < nc; ++c ) {
+            work.faces[c] = m.cone[c];
             order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
           }
-          for( uint32 p = orphans; p != qh_none; ) {
-            uint32 nx   = next[p];
-            uint32 face = qh_none;
-            fp64   most = eps;
-            for( std::size_t c = 0; c < m.cone.count; ++c ) {
-              const uint32 g = m.cone[c];
-              fp64         x = m.distance( g, points[p] );
-              if( x > most ) {
-                most = x;
-                face = g;
-              }
-            }
-            if( face != qh_none ) {
-              next[p]                = m.faces[face].conflict;
-              m.faces[face].conflict = p;
-            }
-            p = nx;
-          }
+          qh_distribute( m, nc, taken, points, skip, nt, false, work, scratch );
         }
 
+        QH_PHASE( 4 );
         // The live faces in creation order, numbered from 0 (`live` maps a number to its slot,
         // `number` a slot to its number).
         uint32     *live   = scratch.push_array<uint32>( m.faces.count );
@@ -804,13 +1313,464 @@ namespace styx {
           }
         }
         c = vol > 0 ? c / vol : o;
-        return qh_write( points, n, polys, nullptr, 0, 3, vol, c, out, scratch );
+        QH_PHASE( 5 );
+        const hull_data *h = qh_write( points, n, polys, nullptr, 0, 3, vol, c, out, scratch );
+        QH_PHASE( 6 );
+        return h;
       }
 
-      inline const hull_data *quickhull(
-        const vec3 *points, std::size_t n, mem::arena_ref out, mem::arena_ref scratch
+      // ---- Pruning filter ----------------------------------------------------------------------
+
+      // From qh_filter_points points up, before the build, a pass drops points that are surely
+      // inside the hull: a tetrahedron from the extremes, then for each face the region of
+      // points above it is split by its cap, the tetrahedron of the face and the region's
+      // furthest point. A point below the cap's three new planes is inside the hull (inside a
+      // tetrahedron of input points) and dropped; the rest go to the new face they are furthest
+      // above, the next level's regions. A region ends after 8 levels, under 16 points, or when
+      // a level drops under 1/8 of its points (input whose points all lie on the hull stops
+      // paying at once). The survivors keep their input order, and hull_data keeps no input
+      // indices, so building on them gives the same hull.
+#if !defined( QH_FILTER_POINTS )
+#define QH_FILTER_POINTS 500
+#endif
+#if defined( QH_BROAD_TUNABLE )
+      inline std::size_t qh_filter_points = QH_FILTER_POINTS;
+#else
+      constexpr std::size_t qh_filter_points = QH_FILTER_POINTS;
+#endif
+
+      struct qh_filter_plane {
+        vec3 normal; // unit, outward
+        fp64 offset; // dot( normal, p ) - offset is p's distance above the plane
+      };
+
+      // The plane through a, b and c whose outside is away from `inner`.
+      inline qh_filter_plane qh_filter_plane_of(
+        const vec3 &a, const vec3 &b, const vec3 &c, const vec3 &inner
       ) {
-        return quickhull_sized<4096, 1024>( points, n, out, scratch );
+        vec3 m = norm( cross( b - a, c - a ) );
+        if( dot( m, inner - a ) > 0 ) {
+          m = -m;
+        }
+        return qh_filter_plane{ m, dot( m, a ) };
+      }
+
+      // What a pass over a region found: per plane the points it sent there and the furthest of
+      // them, and how many it dropped.
+      struct qh_filter_split {
+        uint32 count[4];
+        uint32 furthest[4];
+        uint32 dropped;
+      };
+
+      // The pass, the filter's one loop: each of the points idx[0 .. count) (with idx null,
+      // the points 0 .. count) goes to the plane of f it is furthest above (the first on a tie),
+      // its index appended to out[k], or is dropped (state |= 1) when it is above none by more
+      // than eps. The out arrays have room for count + 8 entries.
+#if defined( VECMATH_HAS_AVX512 )
+      // 8 points at a time: coordinates gathered (a vec3 is 4 doubles), the distances, each
+      // index written to its plane by a register compress and a whole store (into the slack),
+      // the furthest kept per lane.
+      template <int Planes>
+      qh_filter_split qh_filter_pass(
+        const vec3 *p, const uint32 *idx, uint32 count, const qh_filter_plane *f, fp64 eps,
+        uint32 *const *out, uint8 *state
+      ) {
+        static_assert( sizeof( vec3 ) == 32, "the gather reads 4 doubles per point" );
+        qh_filter_split r    = {};
+        const double   *base = &p[0].x;
+        const __m256i   lane = _mm256_setr_epi32( 0, 1, 2, 3, 4, 5, 6, 7 );
+        const __m512d   ex   = _mm512_set1_pd( eps );
+        __m512d         fx[Planes], fy[Planes], fz[Planes], fo[Planes], best[Planes];
+        __m256i         best_at[Planes];
+        for( int k = 0; k < Planes; ++k ) {
+          fx[k]      = _mm512_set1_pd( f[k].normal.x );
+          fy[k]      = _mm512_set1_pd( f[k].normal.y );
+          fz[k]      = _mm512_set1_pd( f[k].normal.z );
+          fo[k]      = _mm512_set1_pd( f[k].offset );
+          best[k]    = ex;
+          best_at[k] = _mm256_setzero_si256();
+        }
+        for( uint32 i = 0; i < count; i += 8 ) {
+          const __mmask8 live =
+            count - i >= 8 ? __mmask8( 0xff ) : __mmask8( ( 1u << ( count - i ) ) - 1 );
+          const __m256i ids  = idx != nullptr ?
+                                 _mm256_maskz_loadu_epi32( live, idx + i ) :
+                                 _mm256_add_epi32( _mm256_set1_epi32( int( i ) ), lane );
+          const __m256i at   = _mm256_slli_epi32( ids, 2 );
+          const __m512d zero = _mm512_setzero_pd();
+          const __m512d x    = _mm512_mask_i32gather_pd( zero, live, at, base, 8 );
+          const __m512d y    = _mm512_mask_i32gather_pd( zero, live, at, base + 1, 8 );
+          const __m512d z    = _mm512_mask_i32gather_pd( zero, live, at, base + 2, 8 );
+          __m512d       d[Planes];
+          __m512d       most = _mm512_set1_pd( -DBL_MAX );
+          for( int k = 0; k < Planes; ++k ) {
+            d[k] = _mm512_fmadd_pd(
+              fx[k], x, _mm512_fmadd_pd( fy[k], y, _mm512_fmsub_pd( fz[k], z, fo[k] ) )
+            );
+            most = _mm512_max_pd( most, d[k] );
+          }
+          __mmask8 taken = 0;
+          for( int k = 0; k < Planes; ++k ) {
+            const __mmask8 is = __mmask8( ~taken & _mm512_cmp_pd_mask( d[k], most, _CMP_EQ_OQ ) );
+            taken             = __mmask8( taken | is );
+            const __mmask8 up =
+              __mmask8( is & _mm512_mask_cmp_pd_mask( live, d[k], ex, _CMP_GT_OQ ) );
+            _mm256_storeu_si256(
+              reinterpret_cast<__m256i *>( out[k] + r.count[k] ),
+              _mm256_maskz_compress_epi32( up, ids )
+            );
+            r.count[k] += uint32( _mm_popcnt_u32( up ) );
+            const __mmask8 better = _mm512_mask_cmp_pd_mask( up, d[k], best[k], _CMP_GT_OQ );
+            best[k]               = _mm512_mask_mov_pd( best[k], better, d[k] );
+            best_at[k]            = _mm256_mask_mov_epi32( best_at[k], better, ids );
+          }
+          // Every lane without branches (a loop over the set bits mispredicts its exit); dead
+          // lanes have bit 0, so they change nothing.
+          const uint32 gone = _mm512_mask_cmp_pd_mask( live, most, ex, _CMP_LE_OQ );
+          r.dropped += uint32( _mm_popcnt_u32( gone ) );
+          if( idx == nullptr ) {
+            // 8 state bytes at once (the slack takes the dead lanes).
+            uint64 bytes;
+            std::memcpy( &bytes, state + i, 8 );
+            bytes |= _pdep_u64( gone, 0x0101010101010101ull );
+            std::memcpy( state + i, &bytes, 8 );
+          } else {
+            alignas( 32 ) uint32 id[8];
+            _mm256_store_si256( reinterpret_cast<__m256i *>( id ), ids );
+            for( uint32 u = 0; u < 8; ++u ) {
+              state[id[u]] |= uint8( ( gone >> u ) & 1 );
+            }
+          }
+        }
+        for( int k = 0; k < Planes; ++k ) {
+          alignas( 64 ) fp64   value[8];
+          alignas( 32 ) uint32 index[8];
+          _mm512_store_pd( value, best[k] );
+          _mm256_store_si256( reinterpret_cast<__m256i *>( index ), best_at[k] );
+          fp64 top      = eps;
+          r.furthest[k] = r.count[k] > 0 ? out[k][0] : 0;
+          for( int u = 0; u < 8; ++u ) {
+            r.furthest[k] = value[u] > top ? index[u] : r.furthest[k];
+            top           = value[u] > top ? value[u] : top;
+          }
+        }
+        return r;
+      }
+#elif defined( VECMATH_HAS_AVX2 )
+      // 8 points at a time as two halves of 4: coordinates gathered, the distances, each index
+      // written to its plane by a compress (no compress instruction before AVX-512: pext picks
+      // the kept lanes' numbers out of 0..7, a permute moves those lanes to the front, and a
+      // whole store writes them into the slack), the furthest kept per lane.
+      template <int Planes>
+      qh_filter_split qh_filter_pass(
+        const vec3 *p, const uint32 *idx, uint32 count, const qh_filter_plane *f, fp64 eps,
+        uint32 *const *out, uint8 *state
+      ) {
+        static_assert( sizeof( vec3 ) == 32, "the gather reads 4 doubles per point" );
+        qh_filter_split r    = {};
+        const double   *base = &p[0].x;
+        const __m256i   lane = _mm256_setr_epi32( 0, 1, 2, 3, 4, 5, 6, 7 );
+        const __m256d   ex   = _mm256_set1_pd( eps );
+        __m256d         fx[Planes], fy[Planes], fz[Planes], fo[Planes];
+        __m256d         best[Planes][2], best_at[Planes][2]; // indices as doubles (exact)
+        for( int k = 0; k < Planes; ++k ) {
+          fx[k] = _mm256_set1_pd( f[k].normal.x );
+          fy[k] = _mm256_set1_pd( f[k].normal.y );
+          fz[k] = _mm256_set1_pd( f[k].normal.z );
+          fo[k] = _mm256_set1_pd( f[k].offset );
+          for( int h = 0; h < 2; ++h ) {
+            best[k][h]    = ex;
+            best_at[k][h] = _mm256_setzero_pd();
+          }
+        }
+        for( uint32 i = 0; i < count; i += 8 ) {
+          const uint32  live_n = count - i >= 8 ? 8 : count - i;
+          const __m256i live   = _mm256_cmpgt_epi32( _mm256_set1_epi32( int( live_n ) ), lane );
+          const __m256i ids =
+            idx != nullptr ?
+              _mm256_maskload_epi32( reinterpret_cast<const int *>( idx + i ), live ) :
+              _mm256_add_epi32( _mm256_set1_epi32( int( i ) ), lane );
+          const __m256i at       = _mm256_and_si256( _mm256_slli_epi32( ids, 2 ), live );
+          const uint32  live_bit = ( 1u << live_n ) - 1;
+          __m256d       d[Planes][2], most[2], idd[2];
+          for( int h = 0; h < 2; ++h ) {
+            const __m128i ah =
+              h == 0 ? _mm256_castsi256_si128( at ) : _mm256_extracti128_si256( at, 1 );
+            const __m256d x = _mm256_i32gather_pd( base, ah, 8 );
+            const __m256d y = _mm256_i32gather_pd( base + 1, ah, 8 );
+            const __m256d z = _mm256_i32gather_pd( base + 2, ah, 8 );
+            idd[h]          = _mm256_cvtepi32_pd(
+              h == 0 ? _mm256_castsi256_si128( ids ) : _mm256_extracti128_si256( ids, 1 )
+            );
+            most[h] = _mm256_set1_pd( -DBL_MAX );
+            for( int k = 0; k < Planes; ++k ) {
+              d[k][h] = _mm256_fmadd_pd(
+                fx[k], x, _mm256_fmadd_pd( fy[k], y, _mm256_fmsub_pd( fz[k], z, fo[k] ) )
+              );
+              most[h] = _mm256_max_pd( most[h], d[k][h] );
+            }
+          }
+          uint32 taken = 0;
+          for( int k = 0; k < Planes; ++k ) {
+            uint32 is = 0, above = 0;
+            for( int h = 0; h < 2; ++h ) {
+              is |= uint32( _mm256_movemask_pd( _mm256_cmp_pd( d[k][h], most[h], _CMP_EQ_OQ ) ) )
+                    << ( 4 * h );
+              above |= uint32( _mm256_movemask_pd( _mm256_cmp_pd( d[k][h], ex, _CMP_GT_OQ ) ) )
+                       << ( 4 * h );
+            }
+            is &= ~taken;
+            taken |= is;
+            const uint32 up = is & above & live_bit;
+            // The kept lanes' numbers, 3 bits each, then spread to one per 32-bit lane.
+            const uint64  lanes = _pext_u64( 0x76543210ull, _pdep_u64( up, 0x11111111ull ) * 0xF );
+            const __m256i pick =
+              _mm256_srlv_epi32( _mm256_set1_epi32( int( lanes ) ), _mm256_slli_epi32( lane, 2 ) );
+            _mm256_storeu_si256(
+              reinterpret_cast<__m256i *>( out[k] + r.count[k] ),
+              _mm256_permutevar8x32_epi32( ids, pick )
+            );
+            r.count[k] += uint32( _mm_popcnt_u32( up ) );
+            for( int h = 0; h < 2; ++h ) {
+              const __m256d mine = _mm256_castsi256_pd( _mm256_cmpgt_epi64(
+                _mm256_and_si256(
+                  _mm256_set1_epi64x( int64( up >> ( 4 * h ) ) ), _mm256_setr_epi64x( 1, 2, 4, 8 )
+                ),
+                _mm256_setzero_si256()
+              ) );
+              const __m256d better =
+                _mm256_and_pd( mine, _mm256_cmp_pd( d[k][h], best[k][h], _CMP_GT_OQ ) );
+              best[k][h]    = _mm256_blendv_pd( best[k][h], d[k][h], better );
+              best_at[k][h] = _mm256_blendv_pd( best_at[k][h], idd[h], better );
+            }
+          }
+          uint32 gone = 0;
+          for( int h = 0; h < 2; ++h ) {
+            gone |= uint32( _mm256_movemask_pd( _mm256_cmp_pd( most[h], ex, _CMP_LE_OQ ) ) )
+                    << ( 4 * h );
+          }
+          gone &= live_bit;
+          r.dropped += uint32( _mm_popcnt_u32( gone ) );
+          if( idx == nullptr ) {
+            uint64 bytes;
+            std::memcpy( &bytes, state + i, 8 );
+            bytes |= _pdep_u64( gone, 0x0101010101010101ull );
+            std::memcpy( state + i, &bytes, 8 );
+          } else {
+            alignas( 32 ) uint32 id[8];
+            _mm256_store_si256( reinterpret_cast<__m256i *>( id ), ids );
+            for( uint32 u = 0; u < 8; ++u ) {
+              state[id[u]] |= uint8( ( gone >> u ) & 1 );
+            }
+          }
+        }
+        for( int k = 0; k < Planes; ++k ) {
+          alignas( 32 ) fp64 value[8], index[8];
+          _mm256_store_pd( value, best[k][0] );
+          _mm256_store_pd( value + 4, best[k][1] );
+          _mm256_store_pd( index, best_at[k][0] );
+          _mm256_store_pd( index + 4, best_at[k][1] );
+          fp64 top      = eps;
+          r.furthest[k] = r.count[k] > 0 ? out[k][0] : 0;
+          for( int u = 0; u < 8; ++u ) {
+            r.furthest[k] = value[u] > top ? uint32( index[u] ) : r.furthest[k];
+            top           = value[u] > top ? value[u] : top;
+          }
+        }
+        return r;
+      }
+#else
+      // One point at a time, without branches on the data (whether a point is kept is close
+      // to a coin toss on a ball, and mispredicting it cost more than the work). The planes are
+      // copied to locals first: state is bytes, which may alias anything, so without the
+      // copies every point reloads them. (Keeping the counts in registers, by writing every
+      // plane's slot, was slower: the selects it needs cost more than the stores they save.)
+      template <int Planes>
+      qh_filter_split qh_filter_pass(
+        const vec3 *p, const uint32 *idx, uint32 count, const qh_filter_plane *f, fp64 eps,
+        uint32 *const *out, uint8 *state
+      ) {
+        qh_filter_split r = {};
+        fp64            fx[Planes], fy[Planes], fz[Planes], fo[Planes], best[Planes];
+        for( int k = 0; k < Planes; ++k ) {
+          fx[k]   = f[k].normal.x;
+          fy[k]   = f[k].normal.y;
+          fz[k]   = f[k].normal.z;
+          fo[k]   = f[k].offset;
+          best[k] = eps;
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32 id = idx != nullptr ? idx[i] : i;
+          const fp64   x = p[id].x, y = p[id].y, z = p[id].z;
+          fp64         most = fx[0] * x + fy[0] * y + fz[0] * z - fo[0];
+          int          at   = 0;
+          for( int k = 1; k < Planes; ++k ) {
+            const fp64 d = fx[k] * x + fy[k] * y + fz[k] * z - fo[k];
+            at           = d > most ? k : at;
+            most         = d > most ? d : most;
+          }
+          // The index goes to its plane's slot whether it stays or not; the count moves only
+          // if it does.
+          const uint32 up      = most > eps ? 1u : 0u;
+          out[at][r.count[at]] = id;
+          r.count[at] += up;
+          r.dropped += 1 - up;
+          state[id] |= uint8( 1 - up );
+          const bool better = most > best[at]; // best >= eps: kept too
+          r.furthest[at]    = better ? id : r.furthest[at];
+          best[at]          = better ? most : best[at];
+        }
+        return r;
+      }
+#endif
+
+      // One region: the points idx[0 .. count) above the face (a, b, c), whose furthest is
+      // apex. state[i] gets 1 when point i is dropped, 2 when a region keeps it.
+      inline void qh_filter_region(
+        const vec3 *p, const uint32 *idx, uint32 count, uint32 a, uint32 b, uint32 c, uint32 apex,
+        int levels, fp64 eps, uint8 *state, mem::arena_ref scratch
+      ) {
+        if( levels == 0 || count < 16 ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            state[idx[i]] |= 2;
+          }
+          state[apex] = 2;
+          return;
+        }
+        // The cap's three new planes; the apex lies on all three, so it goes nowhere.
+        const uint32    tri[3][3] = { { a, b, c }, { b, c, a }, { c, a, b } };
+        qh_filter_plane f[3];
+        uint32         *child = scratch.push_array<uint32>( 3 * std::size_t( count + 8 ) );
+        uint32         *out[3];
+        for( int j = 0; j < 3; ++j ) {
+          f[j]   = qh_filter_plane_of( p[tri[j][0]], p[tri[j][1]], p[apex], p[tri[j][2]] );
+          out[j] = child + j * std::size_t( count + 8 );
+        }
+        const qh_filter_split s = qh_filter_pass<3>( p, idx, count, f, eps, out, state );
+        state[apex]             = 2;
+        if( 8 * s.dropped < count ) {
+          for( int j = 0; j < 3; ++j ) {
+            for( uint32 i = 0; i < s.count[j]; ++i ) {
+              state[out[j][i]] |= 2;
+            }
+          }
+          return;
+        }
+        for( int j = 0; j < 3; ++j ) {
+          if( s.count[j] > 0 ) {
+            qh_filter_region(
+              p, out[j], s.count[j], tri[j][0], tri[j][1], apex, s.furthest[j], levels - 1, eps,
+              state, scratch
+            );
+          }
+        }
+      }
+
+      // The filter: the survivors, in input order, into `kept`, and their count; or n (and
+      // nothing written) when the extremes are flat, which the build handles.
+      inline uint32 qh_filter( const vec3 *p, uint32 n, vec3 *kept, mem::arena_ref scratch ) {
+        uint32 extreme[26];
+        qh_extremes( p, n, extreme );
+        const fp64 mx     = fmax( fabs( p[extreme[2]].x ), fabs( p[extreme[qh_pairs + 2]].x ) );
+        const fp64 my     = fmax( fabs( p[extreme[1]].y ), fabs( p[extreme[qh_pairs + 1]].y ) );
+        const fp64 mz     = fmax( fabs( p[extreme[0]].z ), fabs( p[extreme[qh_pairs]].z ) );
+        const fp64 eps    = 3 * ( mx + my + mz ) * DBL_EPSILON;
+        uint32     unique = 0;
+        for( int a = 0; a < 2 * qh_pairs; ++a ) {
+          bool seen = false;
+          for( uint32 b = 0; b < unique; ++b ) {
+            seen = seen || extreme[b] == extreme[a];
+          }
+          if( !seen ) {
+            extreme[unique++] = extreme[a];
+          }
+        }
+        // The tetrahedron: the extremes furthest apart, the furthest from their line, the
+        // furthest from their plane.
+        uint32 corner[4] = { 0, 0, 0, 0 };
+        fp64   most      = -1;
+        for( uint32 a = 0; a < unique; ++a ) {
+          for( uint32 b = a + 1; b < unique; ++b ) {
+            const fp64 d = len_sqr( p[extreme[a]] - p[extreme[b]] );
+            if( d > most ) {
+              most      = d;
+              corner[0] = extreme[a];
+              corner[1] = extreme[b];
+            }
+          }
+        }
+        const vec3 o = p[corner[0]], u = norm( p[corner[1]] - o );
+        most = -1;
+        for( uint32 k = 0; k < unique; ++k ) {
+          const vec3 d = p[extreme[k]] - o;
+          const fp64 l = len_sqr( d - u * dot( d, u ) );
+          if( l > most ) {
+            most      = l;
+            corner[2] = extreme[k];
+          }
+        }
+        const vec3 nrm = norm( cross( p[corner[1]] - o, p[corner[2]] - o ) );
+        most           = -1;
+        for( uint32 k = 0; k < unique; ++k ) {
+          const fp64 h = fabs( dot( p[extreme[k]] - o, nrm ) );
+          if( h > most ) {
+            most      = h;
+            corner[3] = extreme[k];
+          }
+        }
+        if( !( most > eps ) ) {
+          return n;
+        }
+        qh_filter_plane f[4];
+        for( int k = 0; k < 4; ++k ) {
+          f[k] = qh_filter_plane_of(
+            p[corner[( k + 1 ) & 3]], p[corner[( k + 2 ) & 3]], p[corner[( k + 3 ) & 3]],
+            p[corner[k]]
+          );
+        }
+        // The top pass: each point to the face it is furthest above, the points inside the
+        // tetrahedron dropped.
+        uint8 *state = scratch.push_array<uint8>( std::size_t( n ) + 8 );
+        std::memset( state, 0, std::size_t( n ) + 8 );
+        uint32 *reg[4];
+        for( int k = 0; k < 4; ++k ) {
+          reg[k] = scratch.push_array<uint32>( std::size_t( n ) + 8 );
+        }
+        const qh_filter_split s = qh_filter_pass<4>( p, nullptr, n, f, eps, reg, state );
+        for( int k = 0; k < 4; ++k ) {
+          state[corner[k]] = 2; // on the planes, so in no region
+        }
+        for( int k = 0; k < 4; ++k ) {
+          if( s.count[k] > 0 ) {
+            qh_filter_region(
+              p, reg[k], s.count[k], corner[( k + 1 ) & 3], corner[( k + 2 ) & 3],
+              corner[( k + 3 ) & 3], s.furthest[k], 8, eps, state, scratch
+            );
+          }
+        }
+        uint32 left = 0;
+        for( uint32 i = 0; i < n; ++i ) {
+          kept[left] = p[i];
+          left += state[i] == 2 ? 1 : 0;
+        }
+        return left;
+      }
+
+      // `prune`: whether to run the passes that drop inside points (the filter and the broad
+      // phase); false when the caller knows every point is on the hull.
+      inline const hull_data *quickhull(
+        const vec3 *points, std::size_t n, mem::arena_ref out, mem::arena_ref scratch,
+        bool prune = true
+      ) {
+        if( prune && n >= qh_filter_points && n < 0x7fffffff ) {
+          vec3        *kept = scratch.push_array<vec3>( n );
+          const uint32 left = qh_filter( points, uint32( n ), kept, scratch );
+          if( left < n ) {
+            return quickhull_sized<4096, 1024, fm_flat>( kept, left, out, scratch );
+          }
+        }
+        return quickhull_sized<4096, 1024, fm_flat>( points, n, out, scratch, prune );
       }
     } // namespace helpers
   } // namespace geometric
