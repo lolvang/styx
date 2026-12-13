@@ -620,54 +620,10 @@ namespace styx {
       }
 
       // Which face each point goes to, as w.chosen (nf for none) and its distance above it, as
-      // w.dist, counted per face in w.counts. Three loops for the three kinds of pass, so that
-      // each stays small: a step's points against its few new faces, the input against the
-      // tetrahedron, and the input against the broad phase's polytope.
+      // w.dist, counted per face in w.counts. A step's points against its few new faces and the
+      // input against the tetrahedron take batch::furthest_planes; the input against the broad
+      // phase's polytope, mostly below every face, takes the loop below.
 
-      // A step's points (it makes about 5 faces, and most of its points lie above one): each
-      // face in turn, the furthest kept without branches.
-      inline void qh_classify_step(
-        const qh_point *from, uint32 count, uint32 nf, fp64 eps, qh_work &w
-      ) {
-        const fp64 *nx = w.planes, *ny = nx + w.room, *nz = ny + w.room, *no = nz + w.room;
-        for( uint32 i = 0; i < count; ++i ) {
-          const fp64 x = from[i].x, y = from[i].y, z = from[i].z;
-          uint32     face = nf;
-          fp64       most = eps;
-          for( uint32 c = 0; c < nf; ++c ) {
-            const fp64 d      = nx[c] * x + ny[c] * y + nz[c] * z - no[c];
-            const bool better = d > most;
-            most              = better ? d : most;
-            face              = better ? c : face;
-          }
-          w.chosen[i] = face;
-          w.dist[i]   = most;
-          w.counts[face] += face < nf ? 1 : 0;
-        }
-      }
-
-      // The input against the tetrahedron, its 4 corners skipped.
-      inline void qh_classify_input(
-        const vec3 *input, const uint32 *skip, uint32 count, uint32 nf, fp64 eps, qh_work &w
-      ) {
-        const fp64 *nx = w.planes, *ny = nx + w.room, *nz = ny + w.room, *no = nz + w.room;
-        for( uint32 i = 0; i < count; ++i ) {
-          const fp64 x = input[i].x, y = input[i].y, z = input[i].z;
-          uint32     face = nf;
-          fp64       most = eps;
-          for( uint32 c = 0; c < nf; ++c ) {
-            const fp64 d      = nx[c] * x + ny[c] * y + nz[c] * z - no[c];
-            const bool better = d > most;
-            most              = better ? d : most;
-            face              = better ? c : face;
-          }
-          const bool skipped = i == skip[0] || i == skip[1] || i == skip[2] || i == skip[3];
-          face               = skipped ? nf : face;
-          w.chosen[i]        = face;
-          w.dist[i]          = most;
-          w.counts[face] += face < nf ? 1 : 0;
-        }
-      }
 
       // The input against the broad phase's polytope, where most points lie below every face:
       // the largest distance 4 faces at a time is all those need; only a point above a face
@@ -761,12 +717,26 @@ namespace styx {
             w.packed[4 * g + 3] = vec4( no[c], no[c + 1], no[c + 2], no[c + 3] );
           }
         }
-        if( from != nullptr ) {
-          qh_classify_step( from, count, nf, m.eps, w );
-        } else if( !inside_mostly ) {
-          qh_classify_input( input, skip, count, nf, m.eps, w );
-        } else {
+        if( inside_mostly ) {
           qh_classify_broad( input, skip, count, nf, m.eps, w );
+        } else {
+          // Points and vec3s both start with x, y and z, 4 doubles apart.
+          static_assert(
+            sizeof( qh_point ) == 4 * sizeof( fp64 ) && sizeof( vec3 ) == 4 * sizeof( fp64 ),
+            "points 4 doubles apart"
+          );
+          const fp64 *xyz = from != nullptr ? &from[0].x : &input[0].x;
+          batch::furthest_planes( xyz, 4, count, nx, ny, nz, no, nf, m.eps, w.chosen, w.dist );
+          if( from == nullptr ) {
+            for( uint32 k = 0; k < 4; ++k ) { // the tetrahedron's corners go to no face
+              if( skip[k] < count ) {
+                w.chosen[skip[k]] = nf;
+              }
+            }
+          }
+          for( uint32 i = 0; i < count; ++i ) {
+            w.counts[w.chosen[i]] += w.chosen[i] < nf ? 1 : 0;
+          }
         }
 
         // One block for all the faces' points, each face's part in order, and one slot after it

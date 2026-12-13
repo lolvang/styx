@@ -54,6 +54,17 @@ namespace styx {
         }
         static STYX_FORCE_INLINE void store( fp64 *out, std::size_t, reg a ) { out[0] = a; }
 
+        static STYX_FORCE_INLINE void load_strided(
+          const fp64 *p, std::size_t stride, std::size_t i, std::size_t, reg &x, reg &y, reg &z
+        ) {
+          x = p[i * stride];
+          y = p[i * stride + 1];
+          z = p[i * stride + 2];
+        }
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t, reg a ) {
+          out[0] = uint32( a );
+        }
+
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
           return a[i];
         }

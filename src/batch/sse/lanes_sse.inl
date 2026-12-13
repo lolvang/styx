@@ -97,6 +97,24 @@ namespace styx {
           }
         }
 
+        static STYX_FORCE_INLINE void load_strided(
+          const fp64 *p, std::size_t stride, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+        ) {
+          const fp64   *p0 = p + i * stride;
+          const fp64   *p1 = p + ( i + 1 < e ? i + 1 : i ) * stride;
+          const __m128d a = _mm_loadu_pd( p0 ), b = _mm_loadu_pd( p1 );
+          x = _mm_unpacklo_pd( a, b );
+          y = _mm_unpackhi_pd( a, b );
+          z = _mm_setr_pd( p0[2], p1[2] );
+        }
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t count, const reg &a ) {
+          const __m128i v = _mm_cvttpd_epi32( a );
+          out[0]          = uint32( _mm_cvtsi128_si32( v ) );
+          if( count > 1 ) {
+            out[1] = uint32( _mm_cvtsi128_si32( _mm_srli_si128( v, 4 ) ) );
+          }
+        }
+
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
           if( i + 2 <= e ) {
             return _mm_loadu_pd( a + i );

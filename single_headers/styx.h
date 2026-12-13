@@ -15639,6 +15639,14 @@ namespace styx {
 // level in avx/, sse/ and scalar/. A function with code of its own for a level puts it in that
 // level's folder.
 
+// No implicit fusion in the batch code either, as in vecmath (see the pragma there): its results
+// must equal the per-value code's at every level, so only the lanes' fmadd and fmsub fuse.
+#if defined( __clang__ ) && defined( __FMA__ )
+#pragma float_control( push )
+#pragma clang fp contract( off )
+#define STYX_BATCH_CONTRACT_OFF
+#endif
+
 // Extremes along the 26 directions with components in { -1, 0, 1 }: for each, the first point
 // furthest along it. Used for the first simplex of a convex hull, the start table of a hull's
 // support function, and bounding boxes along those directions.
@@ -15832,6 +15840,42 @@ namespace styx {
           }
         }
 
+        // Points i to i + 3 of records stride doubles apart, each starting with x, y and z (stride
+        // 4 for vec3s), transposed; past e, point i again.
+        static STYX_FORCE_INLINE void load_strided(
+          const fp64 *p, std::size_t stride, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+        ) {
+          const fp64   *p0 = p + i * stride;
+          const fp64   *p1 = p + ( i + 1 < e ? i + 1 : i ) * stride;
+          const fp64   *p2 = p + ( i + 2 < e ? i + 2 : i ) * stride;
+          const fp64   *p3 = p + ( i + 3 < e ? i + 3 : i ) * stride;
+          const __m256d a  = _mm256_insertf128_pd(
+            _mm256_castpd128_pd256( _mm_loadu_pd( p0 ) ), _mm_loadu_pd( p2 ), 1
+          ); // [ x0 y0 x2 y2 ]
+          const __m256d b = _mm256_insertf128_pd(
+            _mm256_castpd128_pd256( _mm_loadu_pd( p1 ) ), _mm_loadu_pd( p3 ), 1
+          ); // [ x1 y1 x3 y3 ]
+          x = _mm256_unpacklo_pd( a, b );
+          y = _mm256_unpackhi_pd( a, b );
+          z = _mm256_setr_pd( p0[2], p1[2], p2[2], p3[2] );
+        }
+
+        // The first count (1 to 4) lanes, whole numbers below 2^31, as uint32s.
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t count, const reg &a ) {
+          const __m128i v = _mm256_cvttpd_epi32( a );
+          if( count == 4 ) {
+            _mm_storeu_si128( reinterpret_cast<__m128i *>( out ), v );
+            return;
+          }
+          out[0] = uint32( _mm_cvtsi128_si32( v ) );
+          if( count > 1 ) {
+            out[1] = uint32( _mm_extract_epi32( v, 1 ) );
+          }
+          if( count > 2 ) {
+            out[2] = uint32( _mm_extract_epi32( v, 2 ) );
+          }
+        }
+
         // Values i to i + 3 of an array; past e, value i again.
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
           if( i + 4 <= e ) {
@@ -15947,6 +15991,24 @@ namespace styx {
           }
         }
 
+        static STYX_FORCE_INLINE void load_strided(
+          const fp64 *p, std::size_t stride, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+        ) {
+          const fp64   *p0 = p + i * stride;
+          const fp64   *p1 = p + ( i + 1 < e ? i + 1 : i ) * stride;
+          const __m128d a = _mm_loadu_pd( p0 ), b = _mm_loadu_pd( p1 );
+          x = _mm_unpacklo_pd( a, b );
+          y = _mm_unpackhi_pd( a, b );
+          z = _mm_setr_pd( p0[2], p1[2] );
+        }
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t count, const reg &a ) {
+          const __m128i v = _mm_cvttpd_epi32( a );
+          out[0]          = uint32( _mm_cvtsi128_si32( v ) );
+          if( count > 1 ) {
+            out[1] = uint32( _mm_cvtsi128_si32( _mm_srli_si128( v, 4 ) ) );
+          }
+        }
+
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
           if( i + 2 <= e ) {
             return _mm_loadu_pd( a + i );
@@ -16017,6 +16079,17 @@ namespace styx {
           out[0] = vec3( x, y, z );
         }
         static STYX_FORCE_INLINE void store( fp64 *out, std::size_t, reg a ) { out[0] = a; }
+
+        static STYX_FORCE_INLINE void load_strided(
+          const fp64 *p, std::size_t stride, std::size_t i, std::size_t, reg &x, reg &y, reg &z
+        ) {
+          x = p[i * stride];
+          y = p[i * stride + 1];
+          z = p[i * stride + 2];
+        }
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t, reg a ) {
+          out[0] = uint32( a );
+        }
 
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
           return a[i];
@@ -16368,6 +16441,80 @@ namespace styx {
   } // namespace batch
 } // namespace styx
 
+// Operations of points against planes.
+
+namespace styx {
+  namespace batch {
+
+    // For each of n points, the plane among m that it lies furthest above, if more than floor.
+    // Point i is xyz[i s], xyz[i s + 1] and xyz[i s + 2], where s is the stride in doubles (4
+    // for vec3s, and for records that start with x, y and z like them). Plane k is nx[k], ny[k],
+    // nz[k] and no[k]: a point's distance above it is ( nx x + ny y ) + nz z - no, with separate
+    // multiplies and additions at every level. Writes the plane to plane[i] (m for none) and the
+    // distance to distance[i] (floor for none); on a tie the first plane wins. Quickhull hands
+    // its points to faces this way.
+    void furthest_planes(
+      const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
+      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance
+    );
+  } // namespace batch
+} // namespace styx
+
+// Operations of points against planes (namespace styx::batch::helpers, not part of the API),
+// written once over the level's lanes.
+
+namespace styx {
+  namespace batch {
+    namespace helpers {
+
+      // lanes::width points at a time against every plane in turn; each lane keeps its largest
+      // distance and that plane's number (as a double) by compare and select, so the first plane
+      // wins a tie, as a scalar loop with d > most does.
+      STYX_FORCE_INLINE void furthest_planes(
+        const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
+        const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance
+      ) {
+        const lanes::reg one = lanes::set1( 1 ), none = lanes::set1( fp64( m ) );
+        for( std::size_t i = 0; i < n; i += lanes::width ) {
+          const std::size_t count = n - i < lanes::width ? n - i : lanes::width;
+          lanes::reg        x, y, z;
+          lanes::load_strided( xyz, stride, i, n, x, y, z );
+          lanes::reg most = lanes::set1( floor ), best = none, k_lanes = lanes::zero();
+          for( std::size_t k = 0; k < m; ++k ) {
+            const lanes::reg d = lanes::sub(
+              lanes::add(
+                lanes::add(
+                  lanes::mul( lanes::set1( nx[k] ), x ), lanes::mul( lanes::set1( ny[k] ), y )
+                ),
+                lanes::mul( lanes::set1( nz[k] ), z )
+              ),
+              lanes::set1( no[k] )
+            );
+            const lanes::mask better = lanes::gt( d, most );
+            most                     = lanes::select( better, d, most );
+            best                     = lanes::select( better, k_lanes, best );
+            k_lanes                  = lanes::add( k_lanes, one );
+          }
+          lanes::store( distance + i, count, most );
+          lanes::store_u32( plane + i, count, best );
+        }
+      }
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
+namespace styx {
+  namespace batch {
+
+    inline void furthest_planes(
+      const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
+      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance
+    ) {
+      helpers::furthest_planes( xyz, stride, n, nx, ny, nz, no, m, floor, plane, distance );
+    }
+  } // namespace batch
+} // namespace styx
+
 // Operations on many triangles.
 
 namespace styx {
@@ -16450,6 +16597,11 @@ namespace styx {
     }
   } // namespace batch
 } // namespace styx
+
+#if defined( STYX_BATCH_CONTRACT_OFF )
+#pragma float_control( pop )
+#undef STYX_BATCH_CONTRACT_OFF
+#endif
 
 // styx::os: the OS calls styx is built on, one plain function per call, with a branch per
 // platform (Windows, POSIX). All of styx's OS-specific code lives here; the rest of styx
@@ -23001,54 +23153,9 @@ namespace styx {
       }
 
       // Which face each point goes to, as w.chosen (nf for none) and its distance above it, as
-      // w.dist, counted per face in w.counts. Three loops for the three kinds of pass, so that
-      // each stays small: a step's points against its few new faces, the input against the
-      // tetrahedron, and the input against the broad phase's polytope.
-
-      // A step's points (it makes about 5 faces, and most of its points lie above one): each
-      // face in turn, the furthest kept without branches.
-      inline void qh_classify_step(
-        const qh_point *from, uint32 count, uint32 nf, fp64 eps, qh_work &w
-      ) {
-        const fp64 *nx = w.planes, *ny = nx + w.room, *nz = ny + w.room, *no = nz + w.room;
-        for( uint32 i = 0; i < count; ++i ) {
-          const fp64 x = from[i].x, y = from[i].y, z = from[i].z;
-          uint32     face = nf;
-          fp64       most = eps;
-          for( uint32 c = 0; c < nf; ++c ) {
-            const fp64 d      = nx[c] * x + ny[c] * y + nz[c] * z - no[c];
-            const bool better = d > most;
-            most              = better ? d : most;
-            face              = better ? c : face;
-          }
-          w.chosen[i] = face;
-          w.dist[i]   = most;
-          w.counts[face] += face < nf ? 1 : 0;
-        }
-      }
-
-      // The input against the tetrahedron, its 4 corners skipped.
-      inline void qh_classify_input(
-        const vec3 *input, const uint32 *skip, uint32 count, uint32 nf, fp64 eps, qh_work &w
-      ) {
-        const fp64 *nx = w.planes, *ny = nx + w.room, *nz = ny + w.room, *no = nz + w.room;
-        for( uint32 i = 0; i < count; ++i ) {
-          const fp64 x = input[i].x, y = input[i].y, z = input[i].z;
-          uint32     face = nf;
-          fp64       most = eps;
-          for( uint32 c = 0; c < nf; ++c ) {
-            const fp64 d      = nx[c] * x + ny[c] * y + nz[c] * z - no[c];
-            const bool better = d > most;
-            most              = better ? d : most;
-            face              = better ? c : face;
-          }
-          const bool skipped = i == skip[0] || i == skip[1] || i == skip[2] || i == skip[3];
-          face               = skipped ? nf : face;
-          w.chosen[i]        = face;
-          w.dist[i]          = most;
-          w.counts[face] += face < nf ? 1 : 0;
-        }
-      }
+      // w.dist, counted per face in w.counts. A step's points against its few new faces and the
+      // input against the tetrahedron take batch::furthest_planes; the input against the broad
+      // phase's polytope, mostly below every face, takes the loop below.
 
       // The input against the broad phase's polytope, where most points lie below every face:
       // the largest distance 4 faces at a time is all those need; only a point above a face
@@ -23142,12 +23249,26 @@ namespace styx {
             w.packed[4 * g + 3] = vec4( no[c], no[c + 1], no[c + 2], no[c + 3] );
           }
         }
-        if( from != nullptr ) {
-          qh_classify_step( from, count, nf, m.eps, w );
-        } else if( !inside_mostly ) {
-          qh_classify_input( input, skip, count, nf, m.eps, w );
-        } else {
+        if( inside_mostly ) {
           qh_classify_broad( input, skip, count, nf, m.eps, w );
+        } else {
+          // Points and vec3s both start with x, y and z, 4 doubles apart.
+          static_assert(
+            sizeof( qh_point ) == 4 * sizeof( fp64 ) && sizeof( vec3 ) == 4 * sizeof( fp64 ),
+            "points 4 doubles apart"
+          );
+          const fp64 *xyz = from != nullptr ? &from[0].x : &input[0].x;
+          batch::furthest_planes( xyz, 4, count, nx, ny, nz, no, nf, m.eps, w.chosen, w.dist );
+          if( from == nullptr ) {
+            for( uint32 k = 0; k < 4; ++k ) { // the tetrahedron's corners go to no face
+              if( skip[k] < count ) {
+                w.chosen[skip[k]] = nf;
+              }
+            }
+          }
+          for( uint32 i = 0; i < count; ++i ) {
+            w.counts[w.chosen[i]] += w.chosen[i] < nf ? 1 : 0;
+          }
         }
 
         // One block for all the faces' points, each face's part in order, and one slot after it

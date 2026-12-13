@@ -150,6 +150,42 @@ namespace styx {
           }
         }
 
+        // Points i to i + 3 of records stride doubles apart, each starting with x, y and z (stride
+        // 4 for vec3s), transposed; past e, point i again.
+        static STYX_FORCE_INLINE void load_strided(
+          const fp64 *p, std::size_t stride, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+        ) {
+          const fp64   *p0 = p + i * stride;
+          const fp64   *p1 = p + ( i + 1 < e ? i + 1 : i ) * stride;
+          const fp64   *p2 = p + ( i + 2 < e ? i + 2 : i ) * stride;
+          const fp64   *p3 = p + ( i + 3 < e ? i + 3 : i ) * stride;
+          const __m256d a  = _mm256_insertf128_pd(
+            _mm256_castpd128_pd256( _mm_loadu_pd( p0 ) ), _mm_loadu_pd( p2 ), 1
+          ); // [ x0 y0 x2 y2 ]
+          const __m256d b = _mm256_insertf128_pd(
+            _mm256_castpd128_pd256( _mm_loadu_pd( p1 ) ), _mm_loadu_pd( p3 ), 1
+          ); // [ x1 y1 x3 y3 ]
+          x = _mm256_unpacklo_pd( a, b );
+          y = _mm256_unpackhi_pd( a, b );
+          z = _mm256_setr_pd( p0[2], p1[2], p2[2], p3[2] );
+        }
+
+        // The first count (1 to 4) lanes, whole numbers below 2^31, as uint32s.
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t count, const reg &a ) {
+          const __m128i v = _mm256_cvttpd_epi32( a );
+          if( count == 4 ) {
+            _mm_storeu_si128( reinterpret_cast<__m128i *>( out ), v );
+            return;
+          }
+          out[0] = uint32( _mm_cvtsi128_si32( v ) );
+          if( count > 1 ) {
+            out[1] = uint32( _mm_extract_epi32( v, 1 ) );
+          }
+          if( count > 2 ) {
+            out[2] = uint32( _mm_extract_epi32( v, 2 ) );
+          }
+        }
+
         // Values i to i + 3 of an array; past e, value i again.
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
           if( i + 4 <= e ) {

@@ -1,0 +1,25 @@
+#pragma once
+
+#include "../helpers/compiler.inl"
+#include "../vecmath/vecmath.h"
+
+// Operations of points against planes.
+
+namespace styx {
+  namespace batch {
+
+    // For each of n points, the plane among m that it lies furthest above, if more than floor.
+    // Point i is xyz[i s], xyz[i s + 1] and xyz[i s + 2], where s is the stride in doubles (4
+    // for vec3s, and for records that start with x, y and z like them). Plane k is nx[k], ny[k],
+    // nz[k] and no[k]: a point's distance above it is ( nx x + ny y ) + nz z - no, with separate
+    // multiplies and additions at every level. Writes the plane to plane[i] (m for none) and the
+    // distance to distance[i] (floor for none); on a tie the first plane wins. Quickhull hands
+    // its points to faces this way.
+    void furthest_planes(
+      const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
+      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance
+    );
+  } // namespace batch
+} // namespace styx
+
+#include "planes.inl"

@@ -12,5 +12,19 @@
 // level in avx/, sse/ and scalar/. A function with code of its own for a level puts it in that
 // level's folder.
 
+// No implicit fusion in the batch code either, as in vecmath (see the pragma there): its results
+// must equal the per-value code's at every level, so only the lanes' fmadd and fmsub fuse.
+#if defined( __clang__ ) && defined( __FMA__ )
+#pragma float_control( push )
+#pragma clang fp contract( off )
+#define STYX_BATCH_CONTRACT_OFF
+#endif
+
 #include "extremes.h"
+#include "planes.h"
 #include "triangles.h"
+
+#if defined( STYX_BATCH_CONTRACT_OFF )
+#pragma float_control( pop )
+#undef STYX_BATCH_CONTRACT_OFF
+#endif
