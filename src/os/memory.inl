@@ -1,34 +1,37 @@
 #if defined( _WIN32 )
-#include <windows.h>
+#include "helpers/win32.h"
 
 namespace styx {
   namespace os {
     inline page_info info() {
       static const page_info cached = []() {
-        SYSTEM_INFO si;
-        GetSystemInfo( &si );
-        return page_info{ std::size_t( si.dwPageSize ), std::size_t( si.dwAllocationGranularity ) };
+        helpers::win32_system_info si = {};
+        GetSystemInfo( reinterpret_cast<struct _SYSTEM_INFO *>( &si ) );
+        return page_info{ std::size_t( si.page_size ), std::size_t( si.allocation_granularity ) };
       }();
       return cached;
     }
 
     inline void *reserve( std::size_t bytes ) {
-      return VirtualAlloc( nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS );
+      return VirtualAlloc(
+        nullptr, bytes, helpers::win32_mem_reserve, helpers::win32_page_noaccess
+      );
     }
 
     inline bool commit( void *p, std::size_t bytes ) {
-      return VirtualAlloc( p, bytes, MEM_COMMIT, PAGE_READWRITE ) != nullptr;
+      return VirtualAlloc( p, bytes, helpers::win32_mem_commit, helpers::win32_page_readwrite ) !=
+             nullptr;
     }
 
     inline void decommit( void *p, std::size_t bytes ) {
       // MEM_DECOMMIT is what this call is for; MSVC's analyzer warns about it (C6250) as if
       // MEM_RELEASE had been meant.
-      VirtualFree( p, bytes, MEM_DECOMMIT );
+      VirtualFree( p, bytes, helpers::win32_mem_decommit );
     }
 
     inline void release( void *p, std::size_t bytes ) {
       (void)bytes; // MEM_RELEASE takes size 0 and frees the whole reservation
-      VirtualFree( p, 0, MEM_RELEASE );
+      VirtualFree( p, 0, helpers::win32_mem_release );
     }
   } // namespace os
 } // namespace styx

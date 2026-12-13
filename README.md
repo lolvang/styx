@@ -10,6 +10,13 @@ clang (the clang that ships with zig), and on Linux with the same clang and with
 calls it makes (memory pages and the clock) have a Windows and a POSIX version. With gcc, compile
 with `-ffp-contract=off` (see Speed or exact results).
 
+On Windows styx doesn't include `<windows.h>`: it declares the five Win32 functions it calls
+itself (`src/os/helpers/win32.h`), with the same types windows.h gives them, so none of windows.h's
+macros (`min`, `max`, `near`, `far`, ...) reach your code through styx, and windows.h may still be
+included before or after styx. Define `STYX_INCLUDE_WINDOWS_H` to have styx include the real
+`<windows.h>` first instead; the tests do, so that styx stays free of names those macros would
+break.
+
 ## What's in it
 
 All types live in namespace `styx`.
@@ -1157,7 +1164,8 @@ src/
                       collections.h includes them all)
     helpers/          their shared internals, namespace styx::col::helpers
   os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
-                      (memory.h, clock.h; os.h includes both)
+                      (memory.h, clock.h; os.h includes both; helpers/win32.h declares
+                      the Win32 calls instead of including windows.h)
   util/               random numbers, timer, swap, CPU feature detection (cpuinfo..h)
 single_headers/
   styx.h              generated amalgamation of src/; don't edit

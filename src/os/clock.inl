@@ -1,19 +1,19 @@
 #if defined( _WIN32 )
-#include <windows.h>
+#include "helpers/win32.h"
 
 namespace styx {
   namespace os {
     inline std::int64_t ticks() {
-      LARGE_INTEGER now;
-      QueryPerformanceCounter( &now );
-      return std::int64_t( now.QuadPart );
+      long long now = 0; // a LARGE_INTEGER
+      QueryPerformanceCounter( reinterpret_cast<union _LARGE_INTEGER *>( &now ) );
+      return std::int64_t( now );
     }
 
     inline double tick_seconds() {
       static const double cached = []() {
-        LARGE_INTEGER freq;
-        QueryPerformanceFrequency( &freq );
-        return 1.0 / double( freq.QuadPart );
+        long long freq = 0; // a LARGE_INTEGER
+        QueryPerformanceFrequency( reinterpret_cast<union _LARGE_INTEGER *>( &freq ) );
+        return 1.0 / double( freq );
       }();
       return cached;
     }

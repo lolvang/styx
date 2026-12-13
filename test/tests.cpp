@@ -1,4 +1,8 @@
 #define _USE_MATH_DEFINES
+// styx includes the real <windows.h> first, so a name in styx that one of its macros would break
+// (near, far, small, min, max, ...) fails here as it would for code that includes windows.h
+// before styx.
+#define STYX_INCLUDE_WINDOWS_H
 // The tests run with styx's opt-in alignment check on, so the check is compiled and exercised.
 #define VECMATH_ALIGN_CHECK
 // ... and with the arenas' opt-in index check on (STYX_MEM_POISON comes from the build:
