@@ -22569,35 +22569,31 @@ namespace styx {
         );
       }
 
-      // Quickhull from a tetrahedron i0, i1, i2, i3 whose first three corners span a plane with
-      // normal nrm, the fourth off it by more than eps.
-      template <std::size_t Large, std::size_t Small, class Storage>
-      const hull_data *quickhull_solid(
-        const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
-        const vec3 &nrm, fp64 eps, const uint32 *extreme, uint32 extremes, mem::arena_ref out,
-        mem::arena_ref scratch
-      ) {
+      // ---- Quickhull's phases, each a helper (all inline) ---------------------------------------
 
-        // The tetrahedron, wound so that each face looks away from the fourth corner.
-        fm_mesh_of<Storage> m( scratch, n );
-        m.eps = eps;
-        for( std::size_t i = 0; i < n; ++i ) {
-          m.points.push( points[i] );
-        }
-        if( dot( points[i3] - points[i0], nrm ) > 0 ) {
+      // The tetrahedron i0, i1, i2, i3 (the first three span a plane with normal nrm, the fourth
+      // off it), wound so that each face looks away from the fourth corner, its faces linked
+      // and listed in `order`. Its four face slots.
+      struct qh_tet {
+        uint32 face[4];
+      };
+
+      template <class Mesh, class Order>
+      STYX_FORCE_INLINE qh_tet qh_tetrahedron(
+        Mesh &m, uint32 i0, uint32 i1, uint32 i2, uint32 i3, const vec3 &nrm, Order &order
+      ) {
+        if( dot( m.points[i3] - m.points[i0], nrm ) > 0 ) {
           std::swap( i1, i2 );
         }
-        uint32 f0 = m.add_face( i0, i1, i2 );
-        uint32 f1 = m.add_face( i0, i3, i1 );
-        uint32 f2 = m.add_face( i1, i3, i2 );
-        uint32 f3 = m.add_face( i2, i3, i0 );
-        // Each face's edge e borders the face that shares its two corners.
-        uint32 tet[4] = { f0, f1, f2, f3 };
-        // Every face in creation order; an entry whose slot was reused is stale.
-        col::block_array<fm_born, Large> order( scratch );
+        qh_tet t = {
+          { m.add_face( i0, i1, i2 ), m.add_face( i0, i3, i1 ), m.add_face( i1, i3, i2 ),
+            m.add_face( i2, i3, i0 ) }
+        };
+        const uint32 *tet = t.face;
         for( int a = 0; a < 4; ++a ) {
           order.push( fm_born{ tet[a], m.faces[tet[a]].born } );
         }
+        // Each face's edge e borders the face that shares its two corners.
         for( int a = 0; a < 4; ++a ) {
           for( int e = 0; e < 3; ++e ) {
             uint32 p = m.faces[tet[a]].v[e], q = m.faces[tet[a]].v[( e + 1 ) % 3];
@@ -22610,20 +22606,23 @@ namespace styx {
             }
           }
         }
+        return t;
+      }
 
-        QH_PHASE( 0 );
-        // A broad phase: the points furthest in the directions of qh_sums are hull vertices, so
-        // they are added to the tetrahedron first, and one pass then drops every point inside the
-        // larger polytope. The rest are copied to the faces' blocks, so the steps after read only
-        // the points that may matter.
-        QH_PHASE( 1 );
-        // Added furthest first, as Quickhull picks its points: each extreme keeps the face it lies
-        // furthest above, rechecked against the new faces after each addition (or all of them
-        // when its face died). One a face doesn't see by more than eps is inside for good.
-        uint32  cand[26];
-        fm_born cand_face[26];
-        fp64    cand_dist[26];
-        uint32  candidates = 0;
+      // The broad phase's insertion: the extremes (hull vertices) are added to the tetrahedron
+      // furthest first, as Quickhull picks its points; each keeps the face it lies furthest
+      // above, rechecked against the new faces after each addition (or all of them when its
+      // face died). One a face doesn't see by more than eps is inside for good.
+      template <class Mesh, class Order>
+      STYX_FORCE_INLINE void qh_insert_extremes(
+        Mesh &m, const vec3 *points, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
+        const qh_tet &tetra, const uint32 *extreme, uint32 extremes, fp64 eps, Order &order
+      ) {
+        const uint32 *tet = tetra.face;
+        uint32        cand[26];
+        fm_born       cand_face[26];
+        fp64          cand_dist[26];
+        uint32        candidates = 0;
         for( uint32 a = 0; a < extremes; ++a ) {
           const uint32 p    = extreme[a];
           bool         seen = p == i0 || p == i1 || p == i2 || p == i3;
@@ -22684,12 +22683,16 @@ namespace styx {
             }
           }
         }
-        QH_PHASE( 2 );
+      }
 
-        // Each point goes to the polytope's face it lies furthest above, if any.
-        qh_work      work;
-        const uint32 skip[4] = { i0, i1, i2, i3 };
-        uint32       nf0     = 0;
+      // The first hand-out: each point to the polytope's face it lies furthest above, if any
+      // (the four corners skipped).
+      template <class Mesh, class Order>
+      STYX_FORCE_INLINE void qh_first_handout(
+        Mesh &m, const vec3 *points, std::size_t n, const uint32 *skip, bool inside_mostly,
+        const Order &order, qh_work &work, mem::arena_ref scratch
+      ) {
+        uint32 nf0 = 0;
         qh_make_room( work, uint32( order.count ), uint32( n ), scratch );
         for( std::size_t k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
@@ -22697,10 +22700,18 @@ namespace styx {
             work.faces[nf0++] = fb.face;
           }
         }
-        qh_distribute( m, nf0, nullptr, points, skip, uint32( n ), extremes > 0, work, scratch );
-        QH_PHASE( 3 );
-        qh_point *taken = scratch.push_array<qh_point>( n ); // a step's points to hand on
+        qh_distribute( m, nf0, nullptr, points, skip, uint32( n ), inside_mostly, work, scratch );
+      }
 
+      // The expansion: each face with points, in creation order, gives a step: its furthest
+      // point (the eye), the faces the eye sees and their horizon, the fan from the horizon to
+      // the eye in their place, and their points handed to the fan.
+      template <class Mesh, class Order>
+      STYX_FORCE_INLINE void qh_expand(
+        Mesh &m, const vec3 *points, std::size_t n, const uint32 *skip, Order &order, qh_work &work,
+        mem::arena_ref scratch
+      ) {
+        qh_point *taken = scratch.push_array<qh_point>( n ); // a step's points to hand on
         // Faces in creation order: a face's points only ever move to newer faces, so one pass
         // over the growing list finishes the hull.
         for( std::size_t k = 0; k < order.count; ++k ) {
@@ -22733,28 +22744,51 @@ namespace styx {
           }
           qh_distribute( m, nc, taken, points, skip, nt, false, work, scratch );
         }
+      }
 
-        QH_PHASE( 4 );
-        // The live faces in creation order, numbered from 0 (`live` maps a number to its slot,
-        // `number` a slot to its number).
-        uint32     *live   = scratch.push_array<uint32>( m.faces.count );
-        uint32     *number = scratch.push_array<uint32>( m.faces.count );
-        std::size_t nf     = 0;
+      // The live faces in creation order, numbered from 0: `live` maps a number to its slot,
+      // `number` a slot to its number.
+      struct qh_live {
+        uint32 *live;
+        uint32 *number;
+        uint32  count;
+      };
+
+      template <class Mesh, class Order>
+      STYX_FORCE_INLINE qh_live
+        qh_live_faces( const Mesh &m, const Order &order, mem::arena_ref scratch ) {
+        qh_live r =
+          { scratch.push_array<uint32>( m.faces.count ),
+            scratch.push_array<uint32>( m.faces.count ), 0 };
         for( std::size_t k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
-            number[fb.face] = uint32( nf );
-            live[nf++]      = fb.face;
+            r.number[fb.face] = r.count;
+            r.live[r.count++] = fb.face;
           }
         }
+        return r;
+      }
 
-        // Merge neighbouring triangles that lie in one plane: across an edge where the far corner
-        // of one is no more than eps below the plane of the other, the better-shaped one.
-        // Union-find, each group named by its oldest face.
-        // `merged`: whether any merge touched the face; one that none did is a group of its
-        // own (groups are joined across edges), and its polygon is its triangle.
-        uint32 *group  = scratch.push_array<uint32>( nf );
-        uint8  *merged = scratch.push_array<uint8>( nf );
+      // The coplanar merge: neighbouring triangles that lie in one plane, across an edge where
+      // the far corner of one is no more than eps below the plane of the other, the
+      // better-shaped one. Union-find, each group named by its oldest face (group[f], by
+      // number). merged[f]: whether any merge touched the face; one that none did is a group
+      // of its own (groups are joined across edges), and its polygon is its triangle.
+      struct qh_groups {
+        uint32 *group;
+        uint8  *merged;
+      };
+
+      template <class Mesh>
+      STYX_FORCE_INLINE qh_groups qh_merge_coplanar(
+        const Mesh &m, const vec3 *points, const qh_live &lf, fp64 eps, mem::arena_ref scratch
+      ) {
+        const uint32  nf     = lf.count;
+        const uint32 *live   = lf.live;
+        const uint32 *number = lf.number;
+        uint32       *group  = scratch.push_array<uint32>( nf );
+        uint8        *merged = scratch.push_array<uint8>( nf );
         for( std::size_t f = 0; f < nf; ++f ) {
           group[f]  = uint32( f );
           merged[f] = 0;
@@ -22805,14 +22839,26 @@ namespace styx {
           }
           group[f] = r;
         }
+        return qh_groups{ group, merged };
+      }
 
-        // Each group's polygon: its boundary edges, chained end to start, from the first one
-        // found; collinear corners dropped. The normal sums the triangles' area vectors. From a
-        // boundary edge the next one starts at its end: turn around that corner through the
-        // group's faces until an edge leaves the group.
-        vec3   *area       = scratch.push_array<vec3>( nf );
-        uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
-        uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
+      // Each group's polygon: its boundary edges, chained end to start, from the first one
+      // found; collinear corners dropped. The normal sums the triangles' area vectors. From a
+      // boundary edge the next one starts at its end: turn around that corner through the
+      // group's faces until an edge leaves the group.
+      template <class Mesh>
+      STYX_FORCE_INLINE qh_polys qh_polygons(
+        const Mesh &m, const vec3 *points, std::size_t n, const qh_live &lf,
+        const qh_groups &groups, fp64 eps, mem::arena_ref scratch
+      ) {
+        const uint32  nf     = lf.count;
+        const uint32 *live   = lf.live;
+        const uint32 *number = lf.number;
+        const uint32 *group  = groups.group;
+        const uint8  *merged = groups.merged;
+        vec3         *area   = scratch.push_array<vec3>( nf );
+        uint32 *start_face   = scratch.push_array<uint32>( nf ); // the first boundary edge's face
+        uint32 *start_edge   = scratch.push_array<uint32>( nf ); // and its edge
         for( std::size_t f = 0; f < nf; ++f ) {
           area[f]       = vec3( 0, 0, 0 );
           start_face[f] = qh_none;
@@ -22882,8 +22928,16 @@ namespace styx {
           }
           polys.close( merged[r] != 0 ? norm( area[r] ) : m.faces[live[r]].normal );
         }
+        return polys;
+      }
 
-        // Volume and centroid: tetrahedra from a reference corner to each face's fan.
+      // Volume and centroid: tetrahedra from a reference corner to each face's fan.
+      struct qh_mass {
+        fp64 volume;
+        vec3 centroid;
+      };
+
+      STYX_FORCE_INLINE qh_mass qh_mass_of( const vec3 *points, const qh_polys &polys ) {
         vec3 o = points[polys.verts[0]];
         vec3 c( 0, 0, 0 );
         fp64 vol = 0;
@@ -22898,8 +22952,42 @@ namespace styx {
           }
         }
         c = vol > 0 ? c / vol : o;
+        return qh_mass{ vol, c };
+      }
+
+      // Quickhull from a tetrahedron i0, i1, i2, i3 whose first three corners span a plane with
+      // normal nrm, the fourth off it by more than eps.
+      template <std::size_t Large, std::size_t Small, class Storage>
+      const hull_data *quickhull_solid(
+        const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
+        const vec3 &nrm, fp64 eps, const uint32 *extreme, uint32 extremes, mem::arena_ref out,
+        mem::arena_ref scratch
+      ) {
+        fm_mesh_of<Storage> m( scratch, n );
+        m.eps = eps;
+        for( std::size_t i = 0; i < n; ++i ) {
+          m.points.push( points[i] );
+        }
+        // Every face in creation order; an entry whose slot was reused is stale.
+        col::block_array<fm_born, Large> order( scratch );
+        const qh_tet                     t = qh_tetrahedron( m, i0, i1, i2, i3, nrm, order );
+        QH_PHASE( 0 );
+        QH_PHASE( 1 );
+        qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, eps, order );
+        QH_PHASE( 2 );
+        qh_work      work;
+        const uint32 skip[4] = { i0, i1, i2, i3 };
+        qh_first_handout( m, points, n, skip, extremes > 0, order, work, scratch );
+        QH_PHASE( 3 );
+        qh_expand( m, points, n, skip, order, work, scratch );
+        QH_PHASE( 4 );
+        const qh_live   lf    = qh_live_faces( m, order, scratch );
+        const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
+        const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
+        const qh_mass   mass  = qh_mass_of( points, polys );
         QH_PHASE( 5 );
-        const hull_data *h = qh_write( points, n, polys, nullptr, 0, 3, vol, c, out, scratch );
+        const hull_data *h =
+          qh_write( points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
         QH_PHASE( 6 );
         return h;
       }
