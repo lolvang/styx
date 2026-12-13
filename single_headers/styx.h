@@ -15627,6 +15627,830 @@ namespace styx {
 #undef VECMATH_CONTRACT_OFF
 #endif
 
+// The batch API (namespace styx::batch): one operation over many elements, where the per-value
+// types (vec3, mat4) compute one value at a time. Each function takes arrays of its input types
+// and writes or returns its results; the arrays need not be of one length, and each function
+// documents its layout (one array of vec3, separate x, y and z arrays, triangles as consecutive
+// corners or as index triples). Results are the same as the per-value code's, bit for bit, at
+// each level.
+//
+// Layout, as in vecmath: one header per operation or group of operations (its .inl holds the
+// definitions), each algorithm written once in helpers/ over the level's lanes, and the lanes per
+// level in avx/, sse/ and scalar/. A function with code of its own for a level puts it in that
+// level's folder.
+
+// Extremes along the 26 directions with components in { -1, 0, 1 }: for each, the first point
+// furthest along it. Used for the first simplex of a convex hull, the start table of a hull's
+// support function, and bounding boxes along those directions.
+
+namespace styx {
+  namespace batch {
+
+    // The 13 pairs of opposite directions with components in { -1, 0, 1 }, pair k along d[k] and
+    // against it, in this order: the axes and the corner diagonals first, then the edge
+    // diagonals.
+    //    0 z         1 y         2 x
+    //    3 x-y-z     4 x-y+z     5 x+y-z     6 x+y+z
+    //    7 y-z       8 y+z       9 x-y      10 x-z      11 x+z      12 x+y
+    // A point's value along d[k] is the plain sum or difference of its coordinates written
+    // there, in that order, which is also its dot product with d[k] (exact for those
+    // components).
+    constexpr uint32 direction_pairs = 13;
+    vec3             direction_of_pair( uint32 k );
+
+    // For each pair, the first point furthest along its direction and the first furthest
+    // against it (the lowest index on a tie).
+    struct direction_extremes_res {
+      uint32 along[direction_pairs];
+      uint32 against[direction_pairs];
+    };
+
+    // Point i is points[i], n > 0. Only the first `pairs` pairs are computed (7: the axes and
+    // corner diagonals, or 13); the others are left 0.
+    direction_extremes_res direction_extremes(
+      const vec3 *points, std::size_t n, uint32 pairs = direction_pairs
+    );
+
+    // Point i is ( x[i], y[i], z[i] ), n > 0; otherwise as above.
+    direction_extremes_res direction_extremes(
+      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, uint32 pairs = direction_pairs
+    );
+  } // namespace batch
+} // namespace styx
+
+// The level's lanes, which the algorithms in helpers/ are written over: the avx code from the avx
+// level, the sse code at v1 and v2, else the scalar code. Each file is included once (the single
+// header keeps only the first include of a file).
+
+#if defined( VECMATH_HAS_AVX )
+
+// The batch code's lanes at the avx level and up: 4 doubles in an __m256d (namespace
+// styx::batch::avx, not part of the API).
+
+namespace styx {
+  namespace batch {
+    namespace avx {
+
+      struct lanes {
+        static constexpr std::size_t width = 4;
+        using reg                          = __m256d;
+
+        static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
+          return _mm256_add_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg sub( const reg &a, const reg &b ) {
+          return _mm256_sub_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg emax( const reg &a, const reg &b ) {
+          return _mm256_max_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg emin( const reg &a, const reg &b ) {
+          return _mm256_min_pd( a, b );
+        }
+
+        static STYX_FORCE_INLINE reg mul( const reg &a, const reg &b ) {
+          return _mm256_mul_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg div( const reg &a, const reg &b ) {
+          return _mm256_div_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg sqrt( const reg &a ) { return _mm256_sqrt_pd( a ); }
+        static STYX_FORCE_INLINE reg zero() { return _mm256_setzero_pd(); }
+        static STYX_FORCE_INLINE reg set1( fp64 a ) { return _mm256_set1_pd( a ); }
+
+        // a * b + c and a * b - c, fused with VECMATH_HAS_FMA as vecmath's scalar formulas are.
+        static STYX_FORCE_INLINE reg fmadd( const reg &a, const reg &b, const reg &c ) {
+#if defined( VECMATH_HAS_FMA )
+          return _mm256_fmadd_pd( a, b, c );
+#else
+          return _mm256_add_pd( _mm256_mul_pd( a, b ), c );
+#endif
+        }
+        static STYX_FORCE_INLINE reg fmsub( const reg &a, const reg &b, const reg &c ) {
+#if defined( VECMATH_HAS_FMA )
+          return _mm256_fmsub_pd( a, b, c );
+#else
+          return _mm256_sub_pd( _mm256_mul_pd( a, b ), c );
+#endif
+        }
+
+        // Lane masks: all bits set where a > b (a < b), compared ordered (false with NaN); and
+        // per lane, a where the mask is set, else b.
+        using mask = __m256d;
+        static STYX_FORCE_INLINE mask gt( const reg &a, const reg &b ) {
+          return _mm256_cmp_pd( a, b, _CMP_GT_OQ );
+        }
+        static STYX_FORCE_INLINE mask lt( const reg &a, const reg &b ) {
+          return _mm256_cmp_pd( a, b, _CMP_LT_OQ );
+        }
+        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+          return _mm256_blendv_pd( b, a, m );
+        }
+
+        // Lane j's value into out[j].
+        static STYX_FORCE_INLINE void store( fp64 *out, const reg &a ) {
+          _mm256_storeu_pd( out, a );
+        }
+
+        // The indices of the points load_aos and load take from i, as doubles (exact below 2^53).
+        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+          return _mm256_setr_pd(
+            fp64( i ), fp64( i + 1 < e ? i + 1 : i ), fp64( i + 2 < e ? i + 2 : i ),
+            fp64( i + 3 < e ? i + 3 : i )
+          );
+        }
+
+        // Points i to i + 3 of an array of vec3 (each [ x y z 0 ]), transposed into x, y and z;
+        // past e, point i again.
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3 *p, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+        ) {
+          const __m256d p0 = p[i].s;
+          const __m256d p1 = p[i + 1 < e ? i + 1 : i].s;
+          const __m256d p2 = p[i + 2 < e ? i + 2 : i].s;
+          const __m256d p3 = p[i + 3 < e ? i + 3 : i].s;
+          const __m256d t0 = _mm256_unpacklo_pd( p0, p1 ); // [ x0 x1 z0 z1 ]
+          const __m256d t1 = _mm256_unpackhi_pd( p0, p1 ); // [ y0 y1 0 0 ]
+          const __m256d t2 = _mm256_unpacklo_pd( p2, p3 ); // [ x2 x3 z2 z3 ]
+          const __m256d t3 = _mm256_unpackhi_pd( p2, p3 ); // [ y2 y3 0 0 ]
+          x                = _mm256_permute2f128_pd( t0, t2, 0x20 );
+          y                = _mm256_permute2f128_pd( t1, t3, 0x20 );
+          z                = _mm256_permute2f128_pd( t0, t2, 0x31 );
+        }
+
+        // Points p[idx[0]], p[idx[s]], p[idx[2 s]], p[idx[3 s]] (s = stride), all four, transposed:
+        // for padded arrays, no clamps.
+        static STYX_FORCE_INLINE void gather_aos_full(
+          const vec3 *p, const uint32 *idx, std::size_t stride, reg &x, reg &y, reg &z
+        ) {
+          const __m256d p0 = p[idx[0]].s;
+          const __m256d p1 = p[idx[stride]].s;
+          const __m256d p2 = p[idx[2 * stride]].s;
+          const __m256d p3 = p[idx[3 * stride]].s;
+          const __m256d t0 = _mm256_unpacklo_pd( p0, p1 );
+          const __m256d t1 = _mm256_unpackhi_pd( p0, p1 );
+          const __m256d t2 = _mm256_unpacklo_pd( p2, p3 );
+          const __m256d t3 = _mm256_unpackhi_pd( p2, p3 );
+          x                = _mm256_permute2f128_pd( t0, t2, 0x20 );
+          y                = _mm256_permute2f128_pd( t1, t3, 0x20 );
+          z                = _mm256_permute2f128_pd( t0, t2, 0x31 );
+        }
+
+        // The first count (1 to 4) lanes of x, y and z as vec3s (w = 0), and of a as doubles.
+        static STYX_FORCE_INLINE void store_aos(
+          vec3 *out, std::size_t count, const reg &x, const reg &y, const reg &z
+        ) {
+          const __m256d w  = _mm256_setzero_pd();
+          const __m256d t0 = _mm256_unpacklo_pd( x, y ); // [ x0 y0 x2 y2 ]
+          const __m256d t1 = _mm256_unpackhi_pd( x, y ); // [ x1 y1 x3 y3 ]
+          const __m256d t2 = _mm256_unpacklo_pd( z, w ); // [ z0 0 z2 0 ]
+          const __m256d t3 = _mm256_unpackhi_pd( z, w ); // [ z1 0 z3 0 ]
+          out[0].s         = _mm256_permute2f128_pd( t0, t2, 0x20 );
+          if( count > 1 ) {
+            out[1].s = _mm256_permute2f128_pd( t1, t3, 0x20 );
+          }
+          if( count > 2 ) {
+            out[2].s = _mm256_permute2f128_pd( t0, t2, 0x31 );
+          }
+          if( count > 3 ) {
+            out[3].s = _mm256_permute2f128_pd( t1, t3, 0x31 );
+          }
+        }
+        static STYX_FORCE_INLINE void store( fp64 *out, std::size_t count, const reg &a ) {
+          if( count == 4 ) {
+            _mm256_storeu_pd( out, a );
+            return;
+          }
+          // Lane by lane (a loop over a temporary became a call to memcpy).
+          const __m128d lo = _mm256_castpd256_pd128( a );
+          _mm_store_sd( out, lo );
+          if( count > 1 ) {
+            _mm_storeh_pd( out + 1, lo );
+          }
+          if( count > 2 ) {
+            _mm_store_sd( out + 2, _mm256_extractf128_pd( a, 1 ) );
+          }
+        }
+
+        // Values i to i + 3 of an array; past e, value i again.
+        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+          if( i + 4 <= e ) {
+            return _mm256_loadu_pd( a + i );
+          }
+          return _mm256_setr_pd( a[i], a[i + 1 < e ? i + 1 : i], a[i + 2 < e ? i + 2 : i], a[i] );
+        }
+      };
+    } // namespace avx
+
+    namespace helpers {
+      using lanes = avx::lanes;
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
+#else
+#if defined( VECMATH_HAS_SSE2 )
+
+// The batch code's lanes at v1 and v2: 2 doubles in an __m128d (namespace styx::batch::sse, not
+// part of the API).
+
+namespace styx {
+  namespace batch {
+    namespace sse {
+
+      struct lanes {
+        static constexpr std::size_t width = 2;
+        using reg                          = __m128d;
+
+        static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
+          return _mm_add_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg sub( const reg &a, const reg &b ) {
+          return _mm_sub_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg emax( const reg &a, const reg &b ) {
+          return _mm_max_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg emin( const reg &a, const reg &b ) {
+          return _mm_min_pd( a, b );
+        }
+
+        static STYX_FORCE_INLINE reg mul( const reg &a, const reg &b ) {
+          return _mm_mul_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg div( const reg &a, const reg &b ) {
+          return _mm_div_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg sqrt( const reg &a ) { return _mm_sqrt_pd( a ); }
+        static STYX_FORCE_INLINE reg zero() { return _mm_setzero_pd(); }
+        static STYX_FORCE_INLINE reg set1( fp64 a ) { return _mm_set1_pd( a ); }
+        // No FMA below v3.
+        static STYX_FORCE_INLINE reg fmadd( const reg &a, const reg &b, const reg &c ) {
+          return _mm_add_pd( _mm_mul_pd( a, b ), c );
+        }
+        static STYX_FORCE_INLINE reg fmsub( const reg &a, const reg &b, const reg &c ) {
+          return _mm_sub_pd( _mm_mul_pd( a, b ), c );
+        }
+
+        using mask = __m128d;
+        static STYX_FORCE_INLINE mask gt( const reg &a, const reg &b ) {
+          return _mm_cmpgt_pd( a, b );
+        }
+        static STYX_FORCE_INLINE mask lt( const reg &a, const reg &b ) {
+          return _mm_cmplt_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+          return _mm_or_pd( _mm_and_pd( m, a ), _mm_andnot_pd( m, b ) ); // no blendv before SSE4.1
+        }
+        static STYX_FORCE_INLINE void store( fp64 *out, const reg &a ) { _mm_storeu_pd( out, a ); }
+        static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t e ) {
+          return _mm_setr_pd( fp64( i ), fp64( i + 1 < e ? i + 1 : i ) );
+        }
+
+        // Points i and i + 1 of an array of vec3 (halves [ x y ] [ z 0 ]) as x, y and z; past e,
+        // point i again.
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3 *p, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+        ) {
+          const vec3 &p0 = p[i];
+          const vec3 &p1 = p[i + 1 < e ? i + 1 : i];
+          x              = _mm_unpacklo_pd( p0.h[0], p1.h[0] );
+          y              = _mm_unpackhi_pd( p0.h[0], p1.h[0] );
+          z              = _mm_unpacklo_pd( p0.h[1], p1.h[1] );
+        }
+
+        static STYX_FORCE_INLINE void gather_aos_full(
+          const vec3 *p, const uint32 *idx, std::size_t stride, reg &x, reg &y, reg &z
+        ) {
+          const vec3 &p0 = p[idx[0]];
+          const vec3 &p1 = p[idx[stride]];
+          x              = _mm_unpacklo_pd( p0.h[0], p1.h[0] );
+          y              = _mm_unpackhi_pd( p0.h[0], p1.h[0] );
+          z              = _mm_unpacklo_pd( p0.h[1], p1.h[1] );
+        }
+        static STYX_FORCE_INLINE void store_aos(
+          vec3 *out, std::size_t count, const reg &x, const reg &y, const reg &z
+        ) {
+          const __m128d w = _mm_setzero_pd();
+          out[0].h[0]     = _mm_unpacklo_pd( x, y );
+          out[0].h[1]     = _mm_unpacklo_pd( z, w );
+          if( count > 1 ) {
+            out[1].h[0] = _mm_unpackhi_pd( x, y );
+            out[1].h[1] = _mm_unpackhi_pd( z, w );
+          }
+        }
+        static STYX_FORCE_INLINE void store( fp64 *out, std::size_t count, const reg &a ) {
+          if( count == 2 ) {
+            _mm_storeu_pd( out, a );
+          } else {
+            _mm_store_sd( out, a );
+          }
+        }
+
+        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+          if( i + 2 <= e ) {
+            return _mm_loadu_pd( a + i );
+          }
+          return _mm_set1_pd( a[i] );
+        }
+      };
+    } // namespace sse
+
+    namespace helpers {
+      using lanes = sse::lanes;
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
+#else
+
+// The batch code's lanes in the scalar build: one double (namespace styx::batch::scalar, not
+// part of the API).
+
+namespace styx {
+  namespace batch {
+    namespace scalar {
+
+      struct lanes {
+        static constexpr std::size_t width = 1;
+        using reg                          = fp64;
+
+        static STYX_FORCE_INLINE reg add( reg a, reg b ) { return a + b; }
+        static STYX_FORCE_INLINE reg sub( reg a, reg b ) { return a - b; }
+        static STYX_FORCE_INLINE reg emax( reg a, reg b ) { return a > b ? a : b; }
+        static STYX_FORCE_INLINE reg emin( reg a, reg b ) { return a < b ? a : b; }
+        static STYX_FORCE_INLINE reg mul( reg a, reg b ) { return a * b; }
+        static STYX_FORCE_INLINE reg div( reg a, reg b ) { return a / b; }
+        static STYX_FORCE_INLINE reg sqrt( reg a ) { return ::sqrt( a ); }
+        static STYX_FORCE_INLINE reg zero() { return 0; }
+        static STYX_FORCE_INLINE reg set1( fp64 a ) { return a; }
+        static STYX_FORCE_INLINE reg fmadd( reg a, reg b, reg c ) {
+          return styx::helpers::fmadd( a, b, c );
+        }
+        static STYX_FORCE_INLINE reg fmsub( reg a, reg b, reg c ) {
+          return styx::helpers::fmsub( a, b, c );
+        }
+
+        using mask = bool;
+        static STYX_FORCE_INLINE mask gt( reg a, reg b ) { return a > b; }
+        static STYX_FORCE_INLINE mask lt( reg a, reg b ) { return a < b; }
+        static STYX_FORCE_INLINE reg  select( mask m, reg a, reg b ) { return m ? a : b; }
+        static STYX_FORCE_INLINE void store( fp64 *out, reg a ) { *out = a; }
+        static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t ) { return fp64( i ); }
+
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3 *p, std::size_t i, std::size_t, reg &x, reg &y, reg &z
+        ) {
+          x = p[i].x;
+          y = p[i].y;
+          z = p[i].z;
+        }
+
+        static STYX_FORCE_INLINE void gather_aos_full(
+          const vec3 *p, const uint32 *idx, std::size_t, reg &x, reg &y, reg &z
+        ) {
+          x = p[idx[0]].x;
+          y = p[idx[0]].y;
+          z = p[idx[0]].z;
+        }
+        static STYX_FORCE_INLINE void store_aos( vec3 *out, std::size_t, reg x, reg y, reg z ) {
+          out[0] = vec3( x, y, z );
+        }
+        static STYX_FORCE_INLINE void store( fp64 *out, std::size_t, reg a ) { out[0] = a; }
+
+        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
+          return a[i];
+        }
+      };
+    } // namespace scalar
+
+    namespace helpers {
+      using lanes = scalar::lanes;
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
+#endif
+#endif
+
+// direction_extremes' per-level choices, from the level's folder (each file included once).
+
+#if defined( VECMATH_HAS_AVX )
+
+// direction_extremes at the avx level and up (also v3 and v4, the same lanes) (namespace
+// styx::batch::avx, not part of the API): from how many points the blocks with a search beat the
+// one pass with index lanes, for 7 and for 13 pairs (measured on Zen 5, clang; std::size_t( -1 ):
+// never).
+
+namespace styx {
+  namespace batch {
+    namespace avx {
+      struct extremes_level {
+        static constexpr std::size_t blocks_from_7  = 768;
+        static constexpr std::size_t blocks_from_13 = std::size_t( -1 );
+      };
+    } // namespace avx
+
+    namespace helpers {
+      using extremes_level = avx::extremes_level;
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
+#else
+#if defined( VECMATH_HAS_SSE2 )
+
+// direction_extremes at the v1 and v2 (namespace styx::batch::sse, not part of the API): from how
+// many points the blocks with a search beat the one pass with index lanes, for 7 and for 13 pairs
+// (measured on Zen 5, clang; std::size_t( -1 ): never).
+
+namespace styx {
+  namespace batch {
+    namespace sse {
+      struct extremes_level {
+        static constexpr std::size_t blocks_from_7  = 448;
+        static constexpr std::size_t blocks_from_13 = 3072;
+      };
+    } // namespace sse
+
+    namespace helpers {
+      using extremes_level = sse::extremes_level;
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
+#else
+
+// direction_extremes at the scalar build (namespace styx::batch::scalar, not part of the API): from
+// how many points the blocks with a search beat the one pass with index lanes, for 7 and for 13
+// pairs (measured on Zen 5, clang; std::size_t( -1 ): never).
+
+namespace styx {
+  namespace batch {
+    namespace scalar {
+      struct extremes_level {
+        static constexpr std::size_t blocks_from_7  = std::size_t( -1 );
+        static constexpr std::size_t blocks_from_13 = 768;
+      };
+    } // namespace scalar
+
+    namespace helpers {
+      using extremes_level = scalar::extremes_level;
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
+#endif
+#endif
+
+// The extremes along the 26 directions (namespace styx::batch::helpers, not part of the API),
+// written once over the level's lanes.
+
+namespace styx {
+  namespace batch {
+    namespace helpers {
+
+      // The values along the first Pairs directions, in direction_of_pair's order.
+      template <int Pairs, class Ops, typename T>
+      STYX_FORCE_INLINE void pair_sums( const T &x, const T &y, const T &z, T *out ) {
+        const T xp = Ops::add( x, y ), xm = Ops::sub( x, y );
+        out[0] = z;
+        out[1] = y;
+        out[2] = x;
+        out[3] = Ops::sub( xm, z );
+        out[4] = Ops::add( xm, z );
+        out[5] = Ops::sub( xp, z );
+        out[6] = Ops::add( xp, z );
+        if( Pairs > 7 ) {
+          out[7]  = Ops::sub( y, z );
+          out[8]  = Ops::add( y, z );
+          out[9]  = xm;
+          out[10] = Ops::sub( x, z );
+          out[11] = Ops::add( x, z );
+          out[12] = xp;
+        }
+      }
+
+      // The value along direction k alone, the same operations as pair_sums.
+      STYX_FORCE_INLINE fp64 pair_value( int k, fp64 x, fp64 y, fp64 z ) {
+        fp64 v = 0;
+        switch( k ) {
+          case 0: {
+            v = z;
+          } break;
+          case 1: {
+            v = y;
+          } break;
+          case 2: {
+            v = x;
+          } break;
+          case 3: {
+            v = ( x - y ) - z;
+          } break;
+          case 4: {
+            v = ( x - y ) + z;
+          } break;
+          case 5: {
+            v = ( x + y ) - z;
+          } break;
+          case 6: {
+            v = ( x + y ) + z;
+          } break;
+          case 7: {
+            v = y - z;
+          } break;
+          case 8: {
+            v = y + z;
+          } break;
+          case 9: {
+            v = x - y;
+          } break;
+          case 10: {
+            v = x - z;
+          } break;
+          case 11: {
+            v = x + z;
+          } break;
+          case 12: {
+            v = x + y;
+          } break;
+        }
+        return v;
+      }
+
+      // The two layouts: lanes::width points from i, and point i alone.
+      struct points_aos {
+        const vec3            *p;
+        STYX_FORCE_INLINE void load(
+          std::size_t i, std::size_t e, lanes::reg &x, lanes::reg &y, lanes::reg &z
+        ) const {
+          lanes::load_aos( p, i, e, x, y, z );
+        }
+        STYX_FORCE_INLINE fp64 x( std::size_t i ) const { return p[i].x; }
+        STYX_FORCE_INLINE fp64 y( std::size_t i ) const { return p[i].y; }
+        STYX_FORCE_INLINE fp64 z( std::size_t i ) const { return p[i].z; }
+      };
+
+      struct points_soa {
+        const fp64            *px, *py, *pz;
+        STYX_FORCE_INLINE void load(
+          std::size_t i, std::size_t e, lanes::reg &x, lanes::reg &y, lanes::reg &z
+        ) const {
+          x = lanes::load( px, i, e );
+          y = lanes::load( py, i, e );
+          z = lanes::load( pz, i, e );
+        }
+        STYX_FORCE_INLINE fp64 x( std::size_t i ) const { return px[i]; }
+        STYX_FORCE_INLINE fp64 y( std::size_t i ) const { return py[i]; }
+        STYX_FORCE_INLINE fp64 z( std::size_t i ) const { return pz[i]; }
+      };
+
+      // For few points: lanes::width points at a time, each lane keeping its largest and smallest
+      // value per direction with the index of the first point that reached it (strictly greater or
+      // smaller replaces); then of the lanes that reach the overall largest (smallest), the
+      // lowest index. A short last group repeats its first point under that point's own index.
+      template <int Pairs, class Points>
+      direction_extremes_res direction_extremes_lanes( const Points &pts, std::size_t n ) {
+        lanes::reg hi[Pairs], lo[Pairs], hi_at[Pairs], lo_at[Pairs];
+        {
+          lanes::reg x, y, z;
+          pts.load( 0, n, x, y, z );
+          pair_sums<Pairs, lanes>( x, y, z, hi );
+          const lanes::reg at = lanes::indices( 0, n );
+          for( int k = 0; k < Pairs; ++k ) {
+            lo[k]    = hi[k];
+            hi_at[k] = lo_at[k] = at;
+          }
+        }
+        for( std::size_t i = lanes::width; i < n; i += lanes::width ) {
+          lanes::reg x, y, z, v[direction_pairs];
+          pts.load( i, n, x, y, z );
+          pair_sums<Pairs, lanes>( x, y, z, v );
+          const lanes::reg at = lanes::indices( i, n );
+          for( int k = 0; k < Pairs; ++k ) {
+            const lanes::mask up = lanes::gt( v[k], hi[k] ), down = lanes::lt( v[k], lo[k] );
+            hi[k]    = lanes::select( up, v[k], hi[k] );
+            hi_at[k] = lanes::select( up, at, hi_at[k] );
+            lo[k]    = lanes::select( down, v[k], lo[k] );
+            lo_at[k] = lanes::select( down, at, lo_at[k] );
+          }
+        }
+        direction_extremes_res r;
+        for( uint32 k = 0; k < direction_pairs; ++k ) {
+          r.along[k] = r.against[k] = 0;
+        }
+        for( int k = 0; k < Pairs; ++k ) {
+          fp64 h[lanes::width], ha[lanes::width], l[lanes::width], la[lanes::width];
+          lanes::store( h, hi[k] );
+          lanes::store( ha, hi_at[k] );
+          lanes::store( l, lo[k] );
+          lanes::store( la, lo_at[k] );
+          fp64 bh = h[0], bha = ha[0], bl = l[0], bla = la[0];
+          for( std::size_t j = 1; j < lanes::width; ++j ) {
+            const bool hj = h[j] > bh || ( h[j] == bh && ha[j] < bha );
+            bh            = hj ? h[j] : bh;
+            bha           = hj ? ha[j] : bha;
+            const bool lj = l[j] < bl || ( l[j] == bl && la[j] < bla );
+            bl            = lj ? l[j] : bl;
+            bla           = lj ? la[j] : bla;
+          }
+          r.along[k]   = uint32( bha );
+          r.against[k] = uint32( bla );
+        }
+        return r;
+      }
+
+      // For many points: lanes::width points at a time in blocks of 64, only the largest and
+      // smallest value per block and the first block that reaches each (a third of the index
+      // lanes' work per group); then that block alone is searched for the first point.
+      template <int Pairs, class Points>
+      direction_extremes_res direction_extremes_blocks( const Points &pts, std::size_t n ) {
+        const std::size_t block = 64;
+        fp64              hi[Pairs], lo[Pairs];
+        std::size_t       hi_at[Pairs], lo_at[Pairs];
+        for( std::size_t b = 0; b < n; b += block ) {
+          const std::size_t e = b + block < n ? b + block : n;
+          lanes::reg        bh[Pairs], bl[Pairs];
+          {
+            lanes::reg x, y, z;
+            pts.load( b, e, x, y, z );
+            pair_sums<Pairs, lanes>( x, y, z, bh );
+            for( int k = 0; k < Pairs; ++k ) {
+              bl[k] = bh[k];
+            }
+          }
+          for( std::size_t i = b + lanes::width; i < e; i += lanes::width ) {
+            lanes::reg x, y, z, v[direction_pairs];
+            pts.load( i, e, x, y, z );
+            pair_sums<Pairs, lanes>( x, y, z, v );
+            for( int k = 0; k < Pairs; ++k ) {
+              bh[k] = lanes::emax( bh[k], v[k] );
+              bl[k] = lanes::emin( bl[k], v[k] );
+            }
+          }
+          for( int k = 0; k < Pairs; ++k ) {
+            fp64 t[lanes::width], u[lanes::width];
+            lanes::store( t, bh[k] );
+            lanes::store( u, bl[k] );
+            fp64 h = t[0], l = u[0];
+            for( std::size_t j = 1; j < lanes::width; ++j ) {
+              h = t[j] > h ? t[j] : h;
+              l = u[j] < l ? u[j] : l;
+            }
+            const bool first = b == 0;
+            hi_at[k]         = first || h > hi[k] ? b : hi_at[k];
+            hi[k]            = first || h > hi[k] ? h : hi[k];
+            lo_at[k]         = first || l < lo[k] ? b : lo_at[k];
+            lo[k]            = first || l < lo[k] ? l : lo[k];
+          }
+        }
+        direction_extremes_res r;
+        for( uint32 k = 0; k < direction_pairs; ++k ) {
+          r.along[k] = r.against[k] = 0;
+        }
+        for( int k = 0; k < Pairs; ++k ) {
+          for( int side = 0; side < 2; ++side ) {
+            const std::size_t b      = side == 0 ? hi_at[k] : lo_at[k];
+            const std::size_t e      = b + block < n ? b + block : n;
+            const fp64        target = side == 0 ? hi[k] : lo[k];
+            uint32           &out    = side == 0 ? r.along[k] : r.against[k];
+            for( std::size_t i = b; i < e; ++i ) {
+              if( pair_value( k, pts.x( i ), pts.y( i ), pts.z( i ) ) == target ) {
+                out = uint32( i );
+                break;
+              }
+            }
+          }
+        }
+        return r;
+      }
+
+      // The level's choice by the number of points (extremes_level, from the level's folder).
+      template <class Points>
+      direction_extremes_res direction_extremes( const Points &pts, std::size_t n, uint32 pairs ) {
+        if( pairs <= 7 ) {
+          return n >= extremes_level::blocks_from_7 ? direction_extremes_blocks<7>( pts, n ) :
+                                                      direction_extremes_lanes<7>( pts, n );
+        }
+        return n >= extremes_level::blocks_from_13 ?
+                 direction_extremes_blocks<direction_pairs>( pts, n ) :
+                 direction_extremes_lanes<direction_pairs>( pts, n );
+      }
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
+namespace styx {
+  namespace batch {
+
+    inline vec3 direction_of_pair( uint32 k ) {
+      const vec3 d[direction_pairs] = { vec3( 0, 0, 1 ),   vec3( 0, 1, 0 ),  vec3( 1, 0, 0 ),
+                                        vec3( 1, -1, -1 ), vec3( 1, -1, 1 ), vec3( 1, 1, -1 ),
+                                        vec3( 1, 1, 1 ),   vec3( 0, 1, -1 ), vec3( 0, 1, 1 ),
+                                        vec3( 1, -1, 0 ),  vec3( 1, 0, -1 ), vec3( 1, 0, 1 ),
+                                        vec3( 1, 1, 0 ) };
+      return d[k < direction_pairs ? k : 0];
+    }
+
+    inline direction_extremes_res direction_extremes(
+      const vec3 *points, std::size_t n, uint32 pairs
+    ) {
+      const helpers::points_aos p = { points };
+      return helpers::direction_extremes( p, n, pairs );
+    }
+
+    inline direction_extremes_res direction_extremes(
+      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, uint32 pairs
+    ) {
+      const helpers::points_soa p = { x, y, z };
+      return helpers::direction_extremes( p, n, pairs );
+    }
+  } // namespace batch
+} // namespace styx
+
+// Operations on many triangles.
+
+namespace styx {
+  namespace batch {
+
+    // Arrays marked padded are read and written up to n rounded up to a multiple of pad, so
+    // every group of lanes is full: no clamps or partial stores. The caller makes the padding
+    // valid input (repeating the last element) and ignores what is written there.
+    constexpr std::size_t pad = 4;
+
+    // The planes of a fan of n triangles sharing the corner c, by index into points: triangle i
+    // is points[edges[i s]], points[edges[i s + 1]] and points[c], or A, B and C, where s is the
+    // stride in uint32s (2 for a plain list of edges; more to read the edges in place from
+    // records that start with them). Its plane is written to normals[i] and offsets[i]: the
+    // unit normal cross( B - A, C - A ) / its length (0 for a triangle without area) and the
+    // offset dot( normal, A ), the same bits as computed with vec3. The edges, normals and
+    // offsets are padded (see pad). Quickhull's new faces are such a fan, round the point it
+    // adds, with the horizon's edges.
+    void fan_planes(
+      const vec3 *points, const uint32 *edges, std::size_t stride, uint32 c, std::size_t n,
+      vec3 *normals, fp64 *offsets
+    );
+  } // namespace batch
+} // namespace styx
+
+// Operations on many triangles (namespace styx::batch::helpers, not part of the API), written
+// once over the level's lanes.
+
+namespace styx {
+  namespace batch {
+    namespace helpers {
+
+      // lanes::width triangles at a time, each step the per-value code's: the edges B - A and
+      // C - A; their cross product as fmsub( u.y, v.z, u.z v.y ) and so on; its length as the
+      // square root of fmadd( n.x, n.x, n.y n.y ) + n.z n.z; the division; the offset as
+      // fmadd( m.x, A.x, m.y A.y ) + m.z A.z. A triangle without area gets the zero normal.
+      STYX_FORCE_INLINE void fan_planes(
+        const vec3 *points, const uint32 *edges, std::size_t stride, uint32 c, std::size_t n,
+        vec3 *normals, fp64 *offsets
+      ) {
+        const lanes::reg cx = lanes::set1( points[c].x ), cy = lanes::set1( points[c].y ),
+                         cz = lanes::set1( points[c].z );
+        for( std::size_t i = 0; i < n; i += lanes::width ) {
+          const uint32 *e = edges + i * stride;
+          lanes::reg    ax, ay, az, bx, by, bz;
+          lanes::gather_aos_full( points, e, stride, ax, ay, az );
+          lanes::gather_aos_full( points, e + 1, stride, bx, by, bz );
+          const lanes::reg ux = lanes::sub( bx, ax ), uy = lanes::sub( by, ay ),
+                           uz = lanes::sub( bz, az );
+          const lanes::reg vx = lanes::sub( cx, ax ), vy = lanes::sub( cy, ay ),
+                           vz = lanes::sub( cz, az );
+          const lanes::reg nx = lanes::fmsub( uy, vz, lanes::mul( uz, vy ) );
+          const lanes::reg ny = lanes::fmsub( uz, vx, lanes::mul( ux, vz ) );
+          const lanes::reg nz = lanes::fmsub( ux, vy, lanes::mul( uy, vx ) );
+          const lanes::reg l  = lanes::sqrt(
+            lanes::add( lanes::fmadd( nx, nx, lanes::mul( ny, ny ) ), lanes::mul( nz, nz ) )
+          );
+          const lanes::mask some = lanes::gt( l, lanes::zero() );
+          const lanes::reg  mx   = lanes::select( some, lanes::div( nx, l ), lanes::zero() );
+          const lanes::reg  my   = lanes::select( some, lanes::div( ny, l ), lanes::zero() );
+          const lanes::reg  mz   = lanes::select( some, lanes::div( nz, l ), lanes::zero() );
+          const lanes::reg  o =
+            lanes::add( lanes::fmadd( mx, ax, lanes::mul( my, ay ) ), lanes::mul( mz, az ) );
+          lanes::store_aos( normals + i, lanes::width, mx, my, mz );
+          lanes::store( offsets + i, lanes::width, o );
+        }
+      }
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
+namespace styx {
+  namespace batch {
+
+    inline void fan_planes(
+      const vec3 *points, const uint32 *edges, std::size_t stride, uint32 c, std::size_t n,
+      vec3 *normals, fp64 *offsets
+    ) {
+      helpers::fan_planes( points, edges, stride, c, n, normals, offsets );
+    }
+  } // namespace batch
+} // namespace styx
+
 // styx::os: the OS calls styx is built on, one plain function per call, with a branch per
 // platform (Windows, POSIX). All of styx's OS-specific code lives here; the rest of styx
 // (the arenas in styx::mem, the Timer in styx::timer) is written against these functions.
@@ -20714,11 +21538,19 @@ namespace styx {
       };
 
       // Fills the start table: the scan's answer for each of the 26 directions (the middle
-      // entry, d = 0, is vertex 0).
+      // entry, d = 0, is vertex 0). Entry 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 is direction
+      // ( x, y, z ). One pass over the vertices for all of them: each pair of opposite
+      // directions is one sum's largest and smallest, the same values as the scan's dot
+      // products (exact for components -1, 0 and 1) and the same first vertex on a tie.
       inline void hull_fill_starts( hull_data &h ) {
-        for( int i = 0; i < 27; ++i ) {
-          const vec3 d( fp64( i / 9 - 1 ), fp64( i / 3 % 3 - 1 ), fp64( i % 3 - 1 ) );
-          h.starts[i] = i == 13 ? 0 : hull_scan( h, d );
+        const batch::direction_extremes_res r =
+          batch::direction_extremes( h.x, h.y, h.z, h.vertex_count );
+        h.starts[13] = 0;
+        for( uint32 k = 0; k < batch::direction_pairs; ++k ) {
+          const vec3 d        = batch::direction_of_pair( k );
+          const int  cell     = 9 * ( int( d.x ) + 1 ) + 3 * ( int( d.y ) + 1 ) + int( d.z ) + 1;
+          h.starts[cell]      = r.along[k];
+          h.starts[26 - cell] = r.against[k];
         }
       }
 
@@ -21626,6 +22458,7 @@ namespace styx {
         template <class T> using big    = col::block_array<T, Large>;
         template <class T> using little = col::block_array<T, Small>;
         template <class A> static A make( mem::arena_ref a, std::size_t ) { return A( a ); }
+        static constexpr bool       flat = false; // the lists are blocks, not arrays
       };
 
       struct fm_flat {
@@ -21634,6 +22467,7 @@ namespace styx {
         template <class A> static A make( mem::arena_ref a, std::size_t room ) {
           return A( a, room );
         }
+        static constexpr bool flat = true; // every list is one array
       };
 
       // The room a flat mesh takes for n points: a closed mesh over V corners has 2V - 4
@@ -21651,11 +22485,15 @@ namespace styx {
         little<uint32>   visible; // the last search's visible faces
         little<fm_edge>  horizon; // the last search's horizon, a loop
         little<fm_frame> stack;
-        little<fm_rim>   rim;    // add_cone's horizon, read up front
-        little<uint32>   cone;   // the last add_cone's faces, in order
-        uint32           search; // the current search's mark
-        uint32           born;   // faces made so far
-        fp64             eps;    // a point further than this above a face sees it
+        little<fm_rim>   rim;  // add_cone's horizon, read up front
+        little<uint32>   cone; // the last add_cone's faces, in order
+        // A flat mesh's fan planes from batch::fan_planes, padded (unused in a block mesh,
+        // whose points aren't one array).
+        little<vec3> fan_normals;
+        little<fp64> fan_offsets;
+        uint32       search; // the current search's mark
+        uint32       born;   // faces made so far
+        fp64         eps;    // a point further than this above a face sees it
 
         // n: the points the mesh will hold, which sizes a flat mesh's lists (blocks ignore it).
         explicit fm_mesh_of( mem::arena_ref a, std::size_t n = 0 )
@@ -21666,7 +22504,9 @@ namespace styx {
           horizon( Storage::template make<little<fm_edge>>( a, fm_edge_room( n ) ) ),
           stack( Storage::template make<little<fm_frame>>( a, fm_face_room( n ) ) ),
           rim( Storage::template make<little<fm_rim>>( a, fm_edge_room( n ) ) ),
-          cone( Storage::template make<little<uint32>>( a, fm_edge_room( n ) ) ), search( 0 ),
+          cone( Storage::template make<little<uint32>>( a, fm_edge_room( n ) ) ),
+          fan_normals( Storage::template make<little<vec3>>( a, fm_edge_room( n ) ) ),
+          fan_offsets( Storage::template make<little<fp64>>( a, fm_edge_room( n ) ) ), search( 0 ),
           born( 0 ), eps( 0 ) {}
 
         fp64 distance( uint32 f, const vec3 &p ) const {
@@ -21674,6 +22514,14 @@ namespace styx {
         }
 
         uint32 add_face( uint32 a, uint32 b, uint32 c ) {
+          const vec3 n      = cross( points[b] - points[a], points[c] - points[a] );
+          const fp64 l      = len( n );
+          const vec3 normal = l > 0 ? n / l : vec3( 0, 0, 0 );
+          return add_face( a, b, c, normal, dot( normal, points[a] ) );
+        }
+
+        // A face whose plane is known (batch::fan_planes gives add_face's bits).
+        uint32 add_face( uint32 a, uint32 b, uint32 c, const vec3 &normal, fp64 offset ) {
           // Written in its slot, not built aside and copied (the record is about 100 bytes).
           uint32 slot;
           if( free.count > 0 ) {
@@ -21684,10 +22532,8 @@ namespace styx {
             faces.push();
           }
           fm_face &f = faces[slot];
-          vec3     n = cross( points[b] - points[a], points[c] - points[a] );
-          fp64     l = len( n );
-          f.normal   = l > 0 ? n / l : vec3( 0, 0, 0 );
-          f.offset   = dot( f.normal, points[a] );
+          f.normal   = normal;
+          f.offset   = offset;
           f.v[0]     = a;
           f.v[1]     = b;
           f.v[2]     = c;
@@ -21759,12 +22605,34 @@ namespace styx {
           }
           cone.clear();
           const std::size_t h = rim.count;
-          for( std::size_t i = 0; i < h; ++i ) {
-            const fm_rim &r    = rim[i];
-            const uint32  nf   = add_face( r.a, r.b, eye );
-            faces[nf].n[0]     = r.g;
-            faces[r.g].n[r.ge] = nf;
-            cone.push( nf );
+          if constexpr( Storage::flat ) {
+            // The fan's planes lanes at a time, from the rim's edges and the points in place. The
+            // rim is padded by repeating its last edge (a horizon has at most 3n - 6 edges, so
+            // the room fm_edge_room gives holds the padding).
+            static_assert(
+              sizeof( fm_rim ) == 4 * sizeof( uint32 ), "each rim record starts with its edge"
+            );
+            for( std::size_t k = 0; k < batch::pad - 1; ++k ) {
+              rim.data[h + k] = rim.data[h - 1];
+            }
+            batch::fan_planes(
+              points.data, &rim.data[0].a, 4, eye, h, fan_normals.data, fan_offsets.data
+            );
+            for( std::size_t i = 0; i < h; ++i ) {
+              const fm_rim &r = rim[i];
+              const uint32 nf = add_face( r.a, r.b, eye, fan_normals.data[i], fan_offsets.data[i] );
+              faces[nf].n[0]  = r.g;
+              faces[r.g].n[r.ge] = nf;
+              cone.push( nf );
+            }
+          } else {
+            for( std::size_t i = 0; i < h; ++i ) {
+              const fm_rim &r    = rim[i];
+              const uint32  nf   = add_face( r.a, r.b, eye );
+              faces[nf].n[0]     = r.g;
+              faces[r.g].n[r.ge] = nf;
+              cone.push( nf );
+            }
           }
           // Each fan face's neighbours along the fan, the previous and next carried along (two
           // divisions by h per face, as % h, cost more than the rest of this loop).
@@ -22334,86 +23202,14 @@ namespace styx {
 #endif
       constexpr int qh_pairs = QH_DIRECTION_PAIRS;
 
-      // The sums along the directions with components in { -1, 0, 1 } whose first non-zero one is
-      // positive; with their negatives they cover the 26. The axes come first (z, y, x), then the
-      // corner diagonals, then the edge diagonals, so the first qh_pairs are the ones used.
-      // Additions only, so a vec4 lane and a scalar give the same value.
-      template <typename T> inline void qh_sums( const T &x, const T &y, const T &z, T *out ) {
-        const T xp = x + y, xm = x - y;
-        out[0] = z;
-        out[1] = y;
-        out[2] = x;
-        out[3] = xm - z;
-        out[4] = xm + z;
-        out[5] = xp - z;
-        out[6] = xp + z;
-        if( qh_pairs > 7 ) {
-          out[7]  = y - z;
-          out[8]  = y + z;
-          out[9]  = xm;
-          out[10] = x - z;
-          out[11] = x + z;
-          out[12] = xp;
-        }
-      }
-
-      // The points furthest in the 2 * qh_pairs directions (see qh_sums), the first on a tie:
-      // extreme[k] along direction k, extreme[qh_pairs + k] against it. 4 points at a time in
-      // blocks of 64: the largest and smallest sum per block, and the first block that reaches
-      // each; then that block alone is searched for the point.
+      // The points furthest in the 2 * qh_pairs directions (batch::direction_of_pair's first
+      // qh_pairs, the first on a tie): extreme[k] along direction k, extreme[qh_pairs + k]
+      // against it.
       inline void qh_extremes( const vec3 *points, std::size_t n, uint32 *extreme ) {
-        const std::size_t block = 64;
-        fp64              hi[qh_pairs], lo[qh_pairs];
-        std::size_t       hi_at[qh_pairs], lo_at[qh_pairs];
+        const batch::direction_extremes_res r = batch::direction_extremes( points, n, qh_pairs );
         for( int k = 0; k < qh_pairs; ++k ) {
-          hi[k]    = -DBL_MAX;
-          lo[k]    = DBL_MAX;
-          hi_at[k] = lo_at[k] = 0;
-        }
-        for( std::size_t b = 0; b < n; b += block ) {
-          const std::size_t e = b + block < n ? b + block : n;
-          vec4              bh[qh_pairs], bl[qh_pairs];
-          for( std::size_t i = b; i < e; i += 4 ) {
-            // A short last group repeats its first point.
-            const vec3 &p0 = points[i];
-            const vec3 &p1 = points[i + 1 < e ? i + 1 : i];
-            const vec3 &p2 = points[i + 2 < e ? i + 2 : i];
-            const vec3 &p3 = points[i + 3 < e ? i + 3 : i];
-            const vec4  x( p0.x, p1.x, p2.x, p3.x ), y( p0.y, p1.y, p2.y, p3.y ),
-              z( p0.z, p1.z, p2.z, p3.z );
-            vec4 v[13];
-            qh_sums( x, y, z, v );
-            for( int k = 0; k < qh_pairs; ++k ) {
-              bh[k] = i == b ? v[k] : emax( bh[k], v[k] );
-              bl[k] = i == b ? v[k] : emin( bl[k], v[k] );
-            }
-          }
-          for( int k = 0; k < qh_pairs; ++k ) {
-            fp64 h = bh[k]( 0 ), l = bl[k]( 0 );
-            for( uint32 j = 1; j < 4; ++j ) {
-              h = bh[k]( j ) > h ? bh[k]( j ) : h;
-              l = bl[k]( j ) < l ? bl[k]( j ) : l;
-            }
-            hi_at[k] = h > hi[k] ? b : hi_at[k];
-            hi[k]    = h > hi[k] ? h : hi[k];
-            lo_at[k] = l < lo[k] ? b : lo_at[k];
-            lo[k]    = l < lo[k] ? l : lo[k];
-          }
-        }
-        for( int k = 0; k < qh_pairs; ++k ) {
-          extreme[k] = extreme[qh_pairs + k] = 0;
-          for( int side = 0; side < 2; ++side ) {
-            const std::size_t b = side == 0 ? hi_at[k] : lo_at[k];
-            const std::size_t e = b + block < n ? b + block : n;
-            for( std::size_t i = b; i < e; ++i ) {
-              fp64 v[13];
-              qh_sums( points[i].x, points[i].y, points[i].z, v );
-              if( v[k] == ( side == 0 ? hi[k] : lo[k] ) ) {
-                extreme[qh_pairs * side + k] = uint32( i );
-                break;
-              }
-            }
-          }
+          extreme[k]            = r.along[k];
+          extreme[qh_pairs + k] = r.against[k];
         }
       }
 
@@ -22433,7 +23229,7 @@ namespace styx {
       ) {
         QH_PHASE( 7 );
         // From qh_broad_points points up, the broad phase: the points furthest in the
-        // 2 * qh_pairs directions of qh_sums (hull vertices) give the tolerance and the first
+        // 2 * qh_pairs directions of qh_extremes (hull vertices) give the tolerance and the first
         // simplex, and are added to it before the first pass drops the points inside. Below,
         // the extremes cost more than they save.
         uint32 extreme[26];

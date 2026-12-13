@@ -1,0 +1,35 @@
+#pragma once
+
+#include "helpers/lanes.inl"
+
+#include "helpers/extremes_level.inl"
+
+#include "helpers/extremes_helpers.inl"
+
+namespace styx {
+  namespace batch {
+
+    inline vec3 direction_of_pair( uint32 k ) {
+      const vec3 d[direction_pairs] = { vec3( 0, 0, 1 ),   vec3( 0, 1, 0 ),  vec3( 1, 0, 0 ),
+                                        vec3( 1, -1, -1 ), vec3( 1, -1, 1 ), vec3( 1, 1, -1 ),
+                                        vec3( 1, 1, 1 ),   vec3( 0, 1, -1 ), vec3( 0, 1, 1 ),
+                                        vec3( 1, -1, 0 ),  vec3( 1, 0, -1 ), vec3( 1, 0, 1 ),
+                                        vec3( 1, 1, 0 ) };
+      return d[k < direction_pairs ? k : 0];
+    }
+
+    inline direction_extremes_res direction_extremes(
+      const vec3 *points, std::size_t n, uint32 pairs
+    ) {
+      const helpers::points_aos p = { points };
+      return helpers::direction_extremes( p, n, pairs );
+    }
+
+    inline direction_extremes_res direction_extremes(
+      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, uint32 pairs
+    ) {
+      const helpers::points_soa p = { x, y, z };
+      return helpers::direction_extremes( p, n, pairs );
+    }
+  } // namespace batch
+} // namespace styx

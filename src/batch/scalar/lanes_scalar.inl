@@ -1,0 +1,67 @@
+#pragma once
+
+// The batch code's lanes in the scalar build: one double (namespace styx::batch::scalar, not
+// part of the API).
+
+namespace styx {
+  namespace batch {
+    namespace scalar {
+
+      struct lanes {
+        static constexpr std::size_t width = 1;
+        using reg                          = fp64;
+
+        static STYX_FORCE_INLINE reg add( reg a, reg b ) { return a + b; }
+        static STYX_FORCE_INLINE reg sub( reg a, reg b ) { return a - b; }
+        static STYX_FORCE_INLINE reg emax( reg a, reg b ) { return a > b ? a : b; }
+        static STYX_FORCE_INLINE reg emin( reg a, reg b ) { return a < b ? a : b; }
+        static STYX_FORCE_INLINE reg mul( reg a, reg b ) { return a * b; }
+        static STYX_FORCE_INLINE reg div( reg a, reg b ) { return a / b; }
+        static STYX_FORCE_INLINE reg sqrt( reg a ) { return ::sqrt( a ); }
+        static STYX_FORCE_INLINE reg zero() { return 0; }
+        static STYX_FORCE_INLINE reg set1( fp64 a ) { return a; }
+        static STYX_FORCE_INLINE reg fmadd( reg a, reg b, reg c ) {
+          return styx::helpers::fmadd( a, b, c );
+        }
+        static STYX_FORCE_INLINE reg fmsub( reg a, reg b, reg c ) {
+          return styx::helpers::fmsub( a, b, c );
+        }
+
+        using mask = bool;
+        static STYX_FORCE_INLINE mask gt( reg a, reg b ) { return a > b; }
+        static STYX_FORCE_INLINE mask lt( reg a, reg b ) { return a < b; }
+        static STYX_FORCE_INLINE reg  select( mask m, reg a, reg b ) { return m ? a : b; }
+        static STYX_FORCE_INLINE void store( fp64 *out, reg a ) { *out = a; }
+        static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t ) { return fp64( i ); }
+
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3 *p, std::size_t i, std::size_t, reg &x, reg &y, reg &z
+        ) {
+          x = p[i].x;
+          y = p[i].y;
+          z = p[i].z;
+        }
+
+        static STYX_FORCE_INLINE void gather_aos_full(
+          const vec3 *p, const uint32 *idx, std::size_t, reg &x, reg &y, reg &z
+        ) {
+          x = p[idx[0]].x;
+          y = p[idx[0]].y;
+          z = p[idx[0]].z;
+        }
+        static STYX_FORCE_INLINE void store_aos( vec3 *out, std::size_t, reg x, reg y, reg z ) {
+          out[0] = vec3( x, y, z );
+        }
+        static STYX_FORCE_INLINE void store( fp64 *out, std::size_t, reg a ) { out[0] = a; }
+
+        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
+          return a[i];
+        }
+      };
+    } // namespace scalar
+
+    namespace helpers {
+      using lanes = scalar::lanes;
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx

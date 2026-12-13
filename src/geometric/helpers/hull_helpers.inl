@@ -76,6 +76,7 @@ namespace styx {
         template <class T> using big    = col::block_array<T, Large>;
         template <class T> using little = col::block_array<T, Small>;
         template <class A> static A make( mem::arena_ref a, std::size_t ) { return A( a ); }
+        static constexpr bool       flat = false; // the lists are blocks, not arrays
       };
 
       struct fm_flat {
@@ -84,6 +85,7 @@ namespace styx {
         template <class A> static A make( mem::arena_ref a, std::size_t room ) {
           return A( a, room );
         }
+        static constexpr bool flat = true; // every list is one array
       };
 
       // The room a flat mesh takes for n points: a closed mesh over V corners has 2V - 4
@@ -101,11 +103,15 @@ namespace styx {
         little<uint32>   visible; // the last search's visible faces
         little<fm_edge>  horizon; // the last search's horizon, a loop
         little<fm_frame> stack;
-        little<fm_rim>   rim;    // add_cone's horizon, read up front
-        little<uint32>   cone;   // the last add_cone's faces, in order
-        uint32           search; // the current search's mark
-        uint32           born;   // faces made so far
-        fp64             eps;    // a point further than this above a face sees it
+        little<fm_rim>   rim;  // add_cone's horizon, read up front
+        little<uint32>   cone; // the last add_cone's faces, in order
+        // A flat mesh's fan planes from batch::fan_planes, padded (unused in a block mesh,
+        // whose points aren't one array).
+        little<vec3> fan_normals;
+        little<fp64> fan_offsets;
+        uint32       search; // the current search's mark
+        uint32       born;   // faces made so far
+        fp64         eps;    // a point further than this above a face sees it
 
         // n: the points the mesh will hold, which sizes a flat mesh's lists (blocks ignore it).
         explicit fm_mesh_of( mem::arena_ref a, std::size_t n = 0 )
@@ -116,7 +122,9 @@ namespace styx {
           horizon( Storage::template make<little<fm_edge>>( a, fm_edge_room( n ) ) ),
           stack( Storage::template make<little<fm_frame>>( a, fm_face_room( n ) ) ),
           rim( Storage::template make<little<fm_rim>>( a, fm_edge_room( n ) ) ),
-          cone( Storage::template make<little<uint32>>( a, fm_edge_room( n ) ) ), search( 0 ),
+          cone( Storage::template make<little<uint32>>( a, fm_edge_room( n ) ) ),
+          fan_normals( Storage::template make<little<vec3>>( a, fm_edge_room( n ) ) ),
+          fan_offsets( Storage::template make<little<fp64>>( a, fm_edge_room( n ) ) ), search( 0 ),
           born( 0 ), eps( 0 ) {}
 
         fp64 distance( uint32 f, const vec3 &p ) const {
@@ -124,6 +132,14 @@ namespace styx {
         }
 
         uint32 add_face( uint32 a, uint32 b, uint32 c ) {
+          const vec3 n      = cross( points[b] - points[a], points[c] - points[a] );
+          const fp64 l      = len( n );
+          const vec3 normal = l > 0 ? n / l : vec3( 0, 0, 0 );
+          return add_face( a, b, c, normal, dot( normal, points[a] ) );
+        }
+
+        // A face whose plane is known (batch::fan_planes gives add_face's bits).
+        uint32 add_face( uint32 a, uint32 b, uint32 c, const vec3 &normal, fp64 offset ) {
           // Written in its slot, not built aside and copied (the record is about 100 bytes).
           uint32 slot;
           if( free.count > 0 ) {
@@ -134,10 +150,8 @@ namespace styx {
             faces.push();
           }
           fm_face &f = faces[slot];
-          vec3     n = cross( points[b] - points[a], points[c] - points[a] );
-          fp64     l = len( n );
-          f.normal   = l > 0 ? n / l : vec3( 0, 0, 0 );
-          f.offset   = dot( f.normal, points[a] );
+          f.normal   = normal;
+          f.offset   = offset;
           f.v[0]     = a;
           f.v[1]     = b;
           f.v[2]     = c;
@@ -209,12 +223,34 @@ namespace styx {
           }
           cone.clear();
           const std::size_t h = rim.count;
-          for( std::size_t i = 0; i < h; ++i ) {
-            const fm_rim &r    = rim[i];
-            const uint32  nf   = add_face( r.a, r.b, eye );
-            faces[nf].n[0]     = r.g;
-            faces[r.g].n[r.ge] = nf;
-            cone.push( nf );
+          if constexpr( Storage::flat ) {
+            // The fan's planes lanes at a time, from the rim's edges and the points in place. The
+            // rim is padded by repeating its last edge (a horizon has at most 3n - 6 edges, so
+            // the room fm_edge_room gives holds the padding).
+            static_assert(
+              sizeof( fm_rim ) == 4 * sizeof( uint32 ), "each rim record starts with its edge"
+            );
+            for( std::size_t k = 0; k < batch::pad - 1; ++k ) {
+              rim.data[h + k] = rim.data[h - 1];
+            }
+            batch::fan_planes(
+              points.data, &rim.data[0].a, 4, eye, h, fan_normals.data, fan_offsets.data
+            );
+            for( std::size_t i = 0; i < h; ++i ) {
+              const fm_rim &r = rim[i];
+              const uint32 nf = add_face( r.a, r.b, eye, fan_normals.data[i], fan_offsets.data[i] );
+              faces[nf].n[0]  = r.g;
+              faces[r.g].n[r.ge] = nf;
+              cone.push( nf );
+            }
+          } else {
+            for( std::size_t i = 0; i < h; ++i ) {
+              const fm_rim &r    = rim[i];
+              const uint32  nf   = add_face( r.a, r.b, eye );
+              faces[nf].n[0]     = r.g;
+              faces[r.g].n[r.ge] = nf;
+              cone.push( nf );
+            }
           }
           // Each fan face's neighbours along the fan, the previous and next carried along (two
           // divisions by h per face, as % h, cost more than the rest of this loop).
@@ -785,86 +821,14 @@ namespace styx {
 #endif
       constexpr int qh_pairs = QH_DIRECTION_PAIRS;
 
-      // The sums along the directions with components in { -1, 0, 1 } whose first non-zero one is
-      // positive; with their negatives they cover the 26. The axes come first (z, y, x), then the
-      // corner diagonals, then the edge diagonals, so the first qh_pairs are the ones used.
-      // Additions only, so a vec4 lane and a scalar give the same value.
-      template <typename T> inline void qh_sums( const T &x, const T &y, const T &z, T *out ) {
-        const T xp = x + y, xm = x - y;
-        out[0] = z;
-        out[1] = y;
-        out[2] = x;
-        out[3] = xm - z;
-        out[4] = xm + z;
-        out[5] = xp - z;
-        out[6] = xp + z;
-        if( qh_pairs > 7 ) {
-          out[7]  = y - z;
-          out[8]  = y + z;
-          out[9]  = xm;
-          out[10] = x - z;
-          out[11] = x + z;
-          out[12] = xp;
-        }
-      }
-
-      // The points furthest in the 2 * qh_pairs directions (see qh_sums), the first on a tie:
-      // extreme[k] along direction k, extreme[qh_pairs + k] against it. 4 points at a time in
-      // blocks of 64: the largest and smallest sum per block, and the first block that reaches
-      // each; then that block alone is searched for the point.
+      // The points furthest in the 2 * qh_pairs directions (batch::direction_of_pair's first
+      // qh_pairs, the first on a tie): extreme[k] along direction k, extreme[qh_pairs + k]
+      // against it.
       inline void qh_extremes( const vec3 *points, std::size_t n, uint32 *extreme ) {
-        const std::size_t block = 64;
-        fp64              hi[qh_pairs], lo[qh_pairs];
-        std::size_t       hi_at[qh_pairs], lo_at[qh_pairs];
+        const batch::direction_extremes_res r = batch::direction_extremes( points, n, qh_pairs );
         for( int k = 0; k < qh_pairs; ++k ) {
-          hi[k]    = -DBL_MAX;
-          lo[k]    = DBL_MAX;
-          hi_at[k] = lo_at[k] = 0;
-        }
-        for( std::size_t b = 0; b < n; b += block ) {
-          const std::size_t e = b + block < n ? b + block : n;
-          vec4              bh[qh_pairs], bl[qh_pairs];
-          for( std::size_t i = b; i < e; i += 4 ) {
-            // A short last group repeats its first point.
-            const vec3 &p0 = points[i];
-            const vec3 &p1 = points[i + 1 < e ? i + 1 : i];
-            const vec3 &p2 = points[i + 2 < e ? i + 2 : i];
-            const vec3 &p3 = points[i + 3 < e ? i + 3 : i];
-            const vec4  x( p0.x, p1.x, p2.x, p3.x ), y( p0.y, p1.y, p2.y, p3.y ),
-              z( p0.z, p1.z, p2.z, p3.z );
-            vec4 v[13];
-            qh_sums( x, y, z, v );
-            for( int k = 0; k < qh_pairs; ++k ) {
-              bh[k] = i == b ? v[k] : emax( bh[k], v[k] );
-              bl[k] = i == b ? v[k] : emin( bl[k], v[k] );
-            }
-          }
-          for( int k = 0; k < qh_pairs; ++k ) {
-            fp64 h = bh[k]( 0 ), l = bl[k]( 0 );
-            for( uint32 j = 1; j < 4; ++j ) {
-              h = bh[k]( j ) > h ? bh[k]( j ) : h;
-              l = bl[k]( j ) < l ? bl[k]( j ) : l;
-            }
-            hi_at[k] = h > hi[k] ? b : hi_at[k];
-            hi[k]    = h > hi[k] ? h : hi[k];
-            lo_at[k] = l < lo[k] ? b : lo_at[k];
-            lo[k]    = l < lo[k] ? l : lo[k];
-          }
-        }
-        for( int k = 0; k < qh_pairs; ++k ) {
-          extreme[k] = extreme[qh_pairs + k] = 0;
-          for( int side = 0; side < 2; ++side ) {
-            const std::size_t b = side == 0 ? hi_at[k] : lo_at[k];
-            const std::size_t e = b + block < n ? b + block : n;
-            for( std::size_t i = b; i < e; ++i ) {
-              fp64 v[13];
-              qh_sums( points[i].x, points[i].y, points[i].z, v );
-              if( v[k] == ( side == 0 ? hi[k] : lo[k] ) ) {
-                extreme[qh_pairs * side + k] = uint32( i );
-                break;
-              }
-            }
-          }
+          extreme[k]            = r.along[k];
+          extreme[qh_pairs + k] = r.against[k];
         }
       }
 
@@ -884,7 +848,7 @@ namespace styx {
       ) {
         QH_PHASE( 7 );
         // From qh_broad_points points up, the broad phase: the points furthest in the
-        // 2 * qh_pairs directions of qh_sums (hull vertices) give the tolerance and the first
+        // 2 * qh_pairs directions of qh_extremes (hull vertices) give the tolerance and the first
         // simplex, and are added to it before the first pass drops the points inside. Below,
         // the extremes cost more than they save.
         uint32 extreme[26];

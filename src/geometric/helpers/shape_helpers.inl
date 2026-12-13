@@ -187,11 +187,19 @@ namespace styx {
       };
 
       // Fills the start table: the scan's answer for each of the 26 directions (the middle
-      // entry, d = 0, is vertex 0).
+      // entry, d = 0, is vertex 0). Entry 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 is direction
+      // ( x, y, z ). One pass over the vertices for all of them: each pair of opposite
+      // directions is one sum's largest and smallest, the same values as the scan's dot
+      // products (exact for components -1, 0 and 1) and the same first vertex on a tie.
       inline void hull_fill_starts( hull_data &h ) {
-        for( int i = 0; i < 27; ++i ) {
-          const vec3 d( fp64( i / 9 - 1 ), fp64( i / 3 % 3 - 1 ), fp64( i % 3 - 1 ) );
-          h.starts[i] = i == 13 ? 0 : hull_scan( h, d );
+        const batch::direction_extremes_res r =
+          batch::direction_extremes( h.x, h.y, h.z, h.vertex_count );
+        h.starts[13] = 0;
+        for( uint32 k = 0; k < batch::direction_pairs; ++k ) {
+          const vec3 d        = batch::direction_of_pair( k );
+          const int  cell     = 9 * ( int( d.x ) + 1 ) + 3 * ( int( d.y ) + 1 ) + int( d.z ) + 1;
+          h.starts[cell]      = r.along[k];
+          h.starts[26 - cell] = r.against[k];
         }
       }
 

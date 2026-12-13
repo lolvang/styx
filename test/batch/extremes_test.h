@@ -1,0 +1,74 @@
+#pragma once
+
+namespace styx {
+  namespace batch_extremes_test {
+
+    // The first point furthest along d (or against it), by dot products: the meaning
+    // direction_extremes documents.
+    inline uint32 first_furthest( const vec3 *p, std::size_t n, const vec3 &d, bool against ) {
+      uint32 best = 0;
+      for( std::size_t i = 1; i < n; ++i ) {
+        const fp64 v = dot( d, p[i] ), b = dot( d, p[best] );
+        if( against ? v < b : v > b ) {
+          best = uint32( i );
+        }
+      }
+      return best;
+    }
+
+    // Both layouts against the dot products, for 7 and 13 pairs.
+    inline bool matches( const vec3 *p, std::size_t n, fp64 *x, fp64 *y, fp64 *z ) {
+      for( std::size_t i = 0; i < n; ++i ) {
+        x[i] = p[i].x;
+        y[i] = p[i].y;
+        z[i] = p[i].z;
+      }
+      bool ok = true;
+      for( uint32 pairs : { 7u, 13u } ) {
+        const batch::direction_extremes_res a = batch::direction_extremes( p, n, pairs );
+        const batch::direction_extremes_res s = batch::direction_extremes( x, y, z, n, pairs );
+        for( uint32 k = 0; k < batch::direction_pairs; ++k ) {
+          const vec3   d     = batch::direction_of_pair( k );
+          const uint32 along = k < pairs ? first_furthest( p, n, d, false ) : 0;
+          const uint32 back  = k < pairs ? first_furthest( p, n, d, true ) : 0;
+          ok = ok && a.along[k] == along && a.against[k] == back && s.along[k] == along &&
+               s.against[k] == back;
+        }
+      }
+      return ok;
+    }
+
+    TEST_CASE( "batch: direction_extremes finds the first point furthest each way" ) {
+      static vec3      p[5000];
+      static fp64      x[5000], y[5000], z[5000];
+      xor_shift::Rng32 rng( 11 );
+      // Sizes around the lanes' widths and both methods' ranges, at every level.
+      const std::size_t sizes[] = { 1, 2, 3, 4, 5, 7, 27, 63, 64, 65, 129, 500, 1000, 5000 };
+      for( std::size_t n : sizes ) {
+        for( std::size_t i = 0; i < n; ++i ) {
+          p[i] = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        }
+        INFO( "random, n = " << n );
+        CHECK( matches( p, n, x, y, z ) );
+        // A lattice: many points tie along every direction, so the first one must be found.
+        for( std::size_t i = 0; i < n; ++i ) {
+          p[i] = vec3( fp64( i % 5 ), fp64( ( i / 5 ) % 5 ), fp64( i / 25 % 5 ) );
+        }
+        INFO( "lattice, n = " << n );
+        CHECK( matches( p, n, x, y, z ) );
+      }
+    }
+
+    TEST_CASE( "batch: direction_of_pair lists the 13 directions once each" ) {
+      for( uint32 k = 0; k < batch::direction_pairs; ++k ) {
+        const vec3 d = batch::direction_of_pair( k );
+        CHECK( len_sqr( d ) >= 1 );
+        for( uint32 j = 0; j < k; ++j ) {
+          const vec3 e = batch::direction_of_pair( j );
+          CHECK( !( d.x == e.x && d.y == e.y && d.z == e.z ) );
+          CHECK( !( d.x == -e.x && d.y == -e.y && d.z == -e.z ) );
+        }
+      }
+    }
+  } // namespace batch_extremes_test
+} // namespace styx

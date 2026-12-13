@@ -1,0 +1,45 @@
+#pragma once
+
+#include "../helpers/compiler.inl"
+#include "../vecmath/vecmath.h"
+
+// Extremes along the 26 directions with components in { -1, 0, 1 }: for each, the first point
+// furthest along it. Used for the first simplex of a convex hull, the start table of a hull's
+// support function, and bounding boxes along those directions.
+
+namespace styx {
+  namespace batch {
+
+    // The 13 pairs of opposite directions with components in { -1, 0, 1 }, pair k along d[k] and
+    // against it, in this order: the axes and the corner diagonals first, then the edge
+    // diagonals.
+    //    0 z         1 y         2 x
+    //    3 x-y-z     4 x-y+z     5 x+y-z     6 x+y+z
+    //    7 y-z       8 y+z       9 x-y      10 x-z      11 x+z      12 x+y
+    // A point's value along d[k] is the plain sum or difference of its coordinates written
+    // there, in that order, which is also its dot product with d[k] (exact for those
+    // components).
+    constexpr uint32 direction_pairs = 13;
+    vec3             direction_of_pair( uint32 k );
+
+    // For each pair, the first point furthest along its direction and the first furthest
+    // against it (the lowest index on a tie).
+    struct direction_extremes_res {
+      uint32 along[direction_pairs];
+      uint32 against[direction_pairs];
+    };
+
+    // Point i is points[i], n > 0. Only the first `pairs` pairs are computed (7: the axes and
+    // corner diagonals, or 13); the others are left 0.
+    direction_extremes_res direction_extremes(
+      const vec3 *points, std::size_t n, uint32 pairs = direction_pairs
+    );
+
+    // Point i is ( x[i], y[i], z[i] ), n > 0; otherwise as above.
+    direction_extremes_res direction_extremes(
+      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, uint32 pairs = direction_pairs
+    );
+  } // namespace batch
+} // namespace styx
+
+#include "extremes.inl"

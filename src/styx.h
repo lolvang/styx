@@ -8,6 +8,8 @@
 
 #include "vecmath/vecmath.h"
 
+#include "batch/batch.h"
+
 #include "os/os.h"
 
 #include "util/utils.h"

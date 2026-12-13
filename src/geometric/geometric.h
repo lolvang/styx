@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../batch/batch.h"
 #include "../vecmath/vecmath.h"
 
 // No implicit fusion in the geometric code either, as in vecmath (see the pragma there): the
