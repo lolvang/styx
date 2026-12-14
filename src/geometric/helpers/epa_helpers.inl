@@ -12,6 +12,12 @@ namespace styx {
       constexpr fp64   epa_relative_tolerance = 1e-9;
       constexpr uint32 epa_max_iterations     = 128;
 
+      // EPA's mesh: flat, its lists taken at once for the most points EPA can add (the 4 of the
+      // starting tetrahedron and one per iteration), so they index directly and a query touches
+      // only the part it uses, where the block mesh took a 4 KB block per list.
+      constexpr std::size_t epa_max_points = 4 + epa_max_iterations;
+      using epa_mesh                       = fm_mesh_of<fm_flat>;
+
       // What EPA found about the cores' overlap. point_a - point_b == -normal * depth.
       struct epa_res {
         bool   volume;    // false: A - B has no volume, and the normal was chosen
@@ -73,7 +79,7 @@ namespace styx {
       }
 
       // Adds face a, b, c turned so that it faces away from `inside`.
-      inline void epa_face( fm_mesh &m, uint32 a, uint32 b, uint32 c, const vec3 &inside ) {
+      inline void epa_face( epa_mesh &m, uint32 a, uint32 b, uint32 c, const vec3 &inside ) {
         const vec3 n = cross( m.points[b] - m.points[a], m.points[c] - m.points[a] );
         if( dot( n, inside - m.points[a] ) > 0 ) {
           m.add_face( a, c, b );
@@ -83,7 +89,7 @@ namespace styx {
       }
 
       // Links each face's edges to the face across them (the starting polytope is small).
-      inline void epa_link( fm_mesh &m ) {
+      inline void epa_link( epa_mesh &m ) {
         const uint32 n = uint32( m.faces.count );
         for( uint32 f = 0; f < n; ++f ) {
           for( uint32 e = 0; e < 3; ++e ) {
@@ -103,11 +109,12 @@ namespace styx {
       // EPA's polytope: the face mesh over the points of A - B, with the points of A and B each
       // came from.
       struct epa_polytope {
-        fm_mesh                mesh;
-        col::block_array<vec3> pa;
-        col::block_array<vec3> pb;
+        epa_mesh               mesh;
+        col::fixed_array<vec3> pa;
+        col::fixed_array<vec3> pb;
 
-        explicit epa_polytope( mem::arena_ref a ) : mesh( a ), pa( a ), pb( a ) {}
+        explicit epa_polytope( mem::arena_ref a )
+        : mesh( a, epa_max_points ), pa( a, epa_max_points ), pb( a, epa_max_points ) {}
 
         uint32 add_point( const gjk_vertex &v ) {
           mesh.points.push( v.w );
@@ -118,7 +125,7 @@ namespace styx {
       };
 
       // The live face closest to the origin (the first, on a tie), qh_none if none is left.
-      inline uint32 epa_closest( const fm_mesh &m ) {
+      inline uint32 epa_closest( const epa_mesh &m ) {
         uint32 best = qh_none;
         for( uint32 f = 0; f < uint32( m.faces.count ); ++f ) {
           const fm_face &x = m.faces[f];
@@ -169,9 +176,9 @@ namespace styx {
       // the projection may lie in none of them: then the plane's weights give the points (exact
       // when one side's points are the same at every corner, as against a cap).
       inline epa_res epa_at_face( const epa_polytope &poly, uint32 best, fp64 eps ) {
-        const fm_mesh &m = poly.mesh;
-        uint32         f = best;
-        gjk_sub        w = epa_weights( poly, best );
+        const epa_mesh &m = poly.mesh;
+        uint32          f = best;
+        gjk_sub         w = epa_weights( poly, best );
         if( w.count < 3 ) {
           const fm_face &b = m.faces[best];
           for( uint32 g = 0; g < uint32( m.faces.count ); ++g ) {

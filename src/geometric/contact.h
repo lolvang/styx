@@ -47,8 +47,9 @@ namespace styx {
     };
 
     // `direction` is a guess of the normal (last frame's, for example); 0 starts from the shapes'
-    // positions. Memory: only a deep contact uses `scratch`, as measured 20 to 32 KB and at
-    // most about 60 KB (at EPA's 128-iteration limit), all given back before returning.
+    // positions. Memory: only a deep contact uses `scratch`, about 72 KB (EPA's lists, sized
+    // at once for its 128-iteration limit, of which a query touches only what it uses), all
+    // given back before returning.
     //
     // Accuracy: on boxes and hulls EPA ends on a face of A - B and the depth is exact to rounding;
     // on curved cores it converges slowly and stops within 1e-9 of the depth, relative, or at 128

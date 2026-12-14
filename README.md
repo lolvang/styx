@@ -741,9 +741,9 @@ are `gjk_epa_contact`'s, within EPA's tolerance.
 `gjk_epa_contact` runs GJK for the cores' distance first: the radii are added exactly, so separated
 and shallow contacts are what `distance` returns. Only when the cores overlap does EPA (the
 expanding polytope algorithm) find the depth. It starts from GJK's last simplex, grows a polytope of
-support points in the scratch arena (20 to 32 KB, at most about 60 KB, given back before it returns)
-on the face mesh Quickhull uses, and pushes the face closest to the origin out until the support
-point in its normal is no further out.
+support points in the scratch arena (about 72 KB, sized at once for its iteration limit, given back
+before it returns) on the face mesh Quickhull uses, and pushes the face closest to the origin out
+until the support point in its normal is no further out.
 
 The margin keeps most contacts away from EPA. A box, cylinder or frustum whose radius is below the
 margin is seen as its core moved in by the difference, plus that much radius: the same shape with
