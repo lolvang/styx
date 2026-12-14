@@ -47,7 +47,7 @@ namespace styx {
     };
 
     // `direction` is a guess of the normal (last frame's, for example); 0 starts from the shapes'
-    // positions. Memory: only a deep contact uses `scratch`, about 72 KB (EPA's lists, sized
+    // positions. Memory: only a deep contact uses `scratch`, about 60 KB (EPA's lists, sized
     // at once for its 128-iteration limit, of which a query touches only what it uses), all
     // given back before returning.
     //

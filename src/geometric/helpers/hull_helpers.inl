@@ -88,10 +88,18 @@ namespace styx {
         static constexpr bool flat = true; // every list is one array
       };
 
-      // The room a flat mesh takes for n points: a closed mesh over V corners has 2V - 4
-      // triangles and 3V - 6 edges, so 2n faces and 3n edges cover any step, with a margin.
+      // The room a flat mesh takes for n points. Faces: the mesh starts as 4 faces on 4 points
+      // and each point added turns k visible faces into one per horizon edge, h of them. The
+      // search reaches the k faces across k - 1 of their edges, each one of their 3k edge slots
+      // twice, so h <= 3k - 2 ( k - 1 ) = k + 2: a point adds at most 2 faces, and V points have
+      // at most 2V - 4. The visible faces die before the cone is made, so the slots are as many
+      // as the most faces alive at once. Edges: each horizon edge is also a slot of a face the
+      // point doesn't see, so with F faces alive h <= 3 ( F - k ) too; both together give
+      // h <= ( 3F + 6 ) / 4, under 1.5n. These hold for any mesh whose links pair up, which
+      // add_cone keeps whatever rounding does to the geometry. The edge lists have batch::pad
+      // more for the fan's padded lanes, and both a margin.
       inline std::size_t fm_face_room( std::size_t n ) { return 2 * n + 8; }
-      inline std::size_t fm_edge_room( std::size_t n ) { return 3 * n + 16; }
+      inline std::size_t fm_edge_room( std::size_t n ) { return n + n / 2 + 8 + batch::pad; }
 
       template <class Storage> struct fm_mesh_of {
         template <class T> using big    = typename Storage::template big<T>;
@@ -225,8 +233,7 @@ namespace styx {
           const std::size_t h = rim.count;
           if constexpr( Storage::flat ) {
             // The fan's planes lanes at a time, from the rim's edges and the points in place. The
-            // rim is padded by repeating its last edge (a horizon has at most 3n - 6 edges, so
-            // the room fm_edge_room gives holds the padding).
+            // rim is padded by repeating its last edge (fm_edge_room has room for the padding).
             static_assert(
               sizeof( fm_rim ) == 4 * sizeof( uint32 ), "each rim record starts with its edge"
             );
