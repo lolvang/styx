@@ -10,6 +10,8 @@ namespace styx {
       struct extremes_level {
         static constexpr std::size_t blocks_from_7  = std::size_t( -1 );
         static constexpr std::size_t blocks_from_13 = 768;
+        // furthest_along: from how many points the chains beat the max-then-search.
+        static constexpr std::size_t chains_from = 8;
       };
     } // namespace scalar
 

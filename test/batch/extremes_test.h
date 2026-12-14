@@ -70,5 +70,52 @@ namespace styx {
         }
       }
     }
+
+    // The first point furthest along d by the formula furthest_along documents, unfused.
+    inline uint32 first_along(
+      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
+    ) {
+      uint32 best = 0;
+      fp64   b    = 0;
+      for( std::size_t i = 0; i < n; ++i ) {
+        const fp64 xd = x[i] * d.x, yd = y[i] * d.y,
+                   zd = z[i] * d.z; // separate statements: no fusion
+        const fp64 s  = xd + yd;
+        const fp64 v  = s + zd;
+        if( i == 0 || v > b ) {
+          b    = v;
+          best = uint32( i );
+        }
+      }
+      return best;
+    }
+
+    TEST_CASE( "batch: furthest_along finds the first point furthest along a direction" ) {
+      static fp64      x[200], y[200], z[200];
+      xor_shift::Rng32 rng( 13 );
+      // Sizes round the lanes' widths and on both sides of every level's switch to the chains.
+      const std::size_t sizes[] = { 1,  2,  3,  4,  5,  6,  7,  8,  9,  12, 13,
+                                    31, 35, 36, 37, 39, 40, 41, 64, 95, 96, 200 };
+      for( int lattice = 0; lattice < 2; ++lattice ) {
+        for( std::size_t i = 0; i < 200; ++i ) {
+          // A lattice: many points tie along the axes and diagonals, so the first must be found.
+          x[i] = lattice != 0 ? fp64( i % 3 ) : rng.drand( -1, 1 );
+          y[i] = lattice != 0 ? fp64( ( i / 3 ) % 3 ) : rng.drand( -1, 1 );
+          z[i] = lattice != 0 ? fp64( i / 9 % 3 ) : rng.drand( -1, 1 );
+        }
+        for( std::size_t n : sizes ) {
+          bool ok = batch::furthest_along( x, y, z, 0, vec3( 1, 0, 0 ) ) == 0;
+          for( int k = 0; k < 64; ++k ) {
+            const vec3 d = lattice != 0 && k < 13 ?
+                             batch::direction_of_pair( uint32( k ) ) :
+                             vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+            ok = ok && batch::furthest_along( x, y, z, n, d ) == first_along( x, y, z, n, d ) &&
+                 batch::furthest_along( x, y, z, n, -d ) == first_along( x, y, z, n, -d );
+          }
+          INFO( ( lattice != 0 ? "lattice" : "random" ) << ", n = " << n );
+          CHECK( ok );
+        }
+      }
+    }
   } // namespace batch_extremes_test
 } // namespace styx

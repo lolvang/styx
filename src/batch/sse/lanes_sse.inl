@@ -48,6 +48,19 @@ namespace styx {
         static STYX_FORCE_INLINE mask lt( const reg &a, const reg &b ) {
           return _mm_cmplt_pd( a, b );
         }
+        static STYX_FORCE_INLINE mask eq( const reg &a, const reg &b ) {
+          return _mm_cmpeq_pd( a, b );
+        }
+        static STYX_FORCE_INLINE reg hmax( const reg &a ) {
+          return _mm_max_pd( a, _mm_shuffle_pd( a, a, 1 ) );
+        }
+        static STYX_FORCE_INLINE reg hmin( const reg &a ) {
+          return _mm_min_pd( a, _mm_shuffle_pd( a, a, 1 ) );
+        }
+        static STYX_FORCE_INLINE fp64   first( const reg &a ) { return _mm_cvtsd_f64( a ); }
+        static STYX_FORCE_INLINE uint32 bits( const mask &m ) {
+          return uint32( _mm_movemask_pd( m ) );
+        }
         static STYX_FORCE_INLINE bool any( const mask &m ) { return _mm_movemask_pd( m ) != 0; }
         static STYX_FORCE_INLINE reg  select( const mask &m, const reg &a, const reg &b ) {
           return _mm_or_pd( _mm_and_pd( m, a ), _mm_andnot_pd( m, b ) ); // no blendv before SSE4.1
@@ -116,6 +129,7 @@ namespace styx {
           }
         }
 
+        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return _mm_loadu_pd( a ); }
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
           if( i + 2 <= e ) {
             return _mm_loadu_pd( a + i );

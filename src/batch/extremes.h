@@ -39,6 +39,14 @@ namespace styx {
     direction_extremes_res direction_extremes(
       const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, uint32 pairs = direction_pairs
     );
+
+    // The index i of the point ( x[i], y[i], z[i] ) furthest along d, among n points: the one
+    // with the largest ( x[i] d.x + y[i] d.y ) + z[i] d.z, computed with separate multiplies and
+    // additions at every level. If several points tie, the lowest i wins. 0 for n = 0. A support
+    // function's search over a convex shape's vertices.
+    uint32 furthest_along(
+      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
+    );
   } // namespace batch
 } // namespace styx
 

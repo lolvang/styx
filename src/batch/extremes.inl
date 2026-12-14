@@ -31,5 +31,10 @@ namespace styx {
       const helpers::points_soa p = { x, y, z };
       return helpers::direction_extremes( p, n, pairs );
     }
+
+    STYX_FORCE_INLINE uint32
+      furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d ) {
+      return helpers::furthest_along( x, y, z, n, d );
+    }
   } // namespace batch
 } // namespace styx

@@ -28,12 +28,17 @@ namespace styx {
         }
 
         using mask = bool;
-        static STYX_FORCE_INLINE mask gt( reg a, reg b ) { return a > b; }
-        static STYX_FORCE_INLINE mask lt( reg a, reg b ) { return a < b; }
-        static STYX_FORCE_INLINE bool any( mask m ) { return m; }
-        static STYX_FORCE_INLINE reg  select( mask m, reg a, reg b ) { return m ? a : b; }
-        static STYX_FORCE_INLINE void store( fp64 *out, reg a ) { *out = a; }
-        static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t ) { return fp64( i ); }
+        static STYX_FORCE_INLINE mask   gt( reg a, reg b ) { return a > b; }
+        static STYX_FORCE_INLINE mask   lt( reg a, reg b ) { return a < b; }
+        static STYX_FORCE_INLINE mask   eq( reg a, reg b ) { return a == b; }
+        static STYX_FORCE_INLINE reg    hmax( reg a ) { return a; }
+        static STYX_FORCE_INLINE reg    hmin( reg a ) { return a; }
+        static STYX_FORCE_INLINE fp64   first( reg a ) { return a; }
+        static STYX_FORCE_INLINE uint32 bits( mask m ) { return m ? 1u : 0u; }
+        static STYX_FORCE_INLINE bool   any( mask m ) { return m; }
+        static STYX_FORCE_INLINE reg    select( mask m, reg a, reg b ) { return m ? a : b; }
+        static STYX_FORCE_INLINE void   store( fp64 *out, reg a ) { *out = a; }
+        static STYX_FORCE_INLINE reg    indices( std::size_t i, std::size_t ) { return fp64( i ); }
 
         static STYX_FORCE_INLINE void load_aos(
           const vec3 *p, std::size_t i, std::size_t, reg &x, reg &y, reg &z
@@ -66,6 +71,7 @@ namespace styx {
           out[0] = uint32( a );
         }
 
+        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return a[0]; }
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
           return a[i];
         }

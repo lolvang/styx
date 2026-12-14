@@ -107,42 +107,14 @@ namespace styx {
         return m.moment / m.volume;
       }
 
-      // The scan for the hull's vertex furthest in direction d: the dot products 4 at a time, the
-      // largest kept per lane, then the first vertex that reaches the largest (the lowest index on
-      // a tie, at every CPU level). The padding repeats vertex 0, so it never wins over it.
-      inline vec4 hull_dots(
-        const hull_data &h, std::size_t i, const vec4 &dx, const vec4 &dy, const vec4 &dz
-      ) {
-        vec4 x( h.x[i], h.x[i + 1], h.x[i + 2], h.x[i + 3] );
-        vec4 y( h.y[i], h.y[i + 1], h.y[i + 2], h.y[i + 3] );
-        vec4 z( h.z[i], h.z[i + 1], h.z[i + 2], h.z[i + 3] );
-        return x * dx + y * dy + z * dz;
-      }
-
-      // The scan: the index of the first vertex furthest along d.
+      // The scan: the index of the vertex furthest along d; if several tie, the lowest index wins,
+      // at every CPU level. Over the padded arrays: the padding repeats vertex 0, so it never wins
+      // over it.
       inline uint32 hull_scan( const hull_data &h, const vec3 &d ) {
-        vec4        dx( d.x ), dy( d.y ), dz( d.z );
-        std::size_t n    = h.padded_count;
-        vec4        best = hull_dots( h, 0, dx, dy, dz );
-        for( std::size_t i = 4; i < n; i += 4 ) {
-          best = emax( best, hull_dots( h, i, dx, dy, dz ) );
-        }
-        fp64 m = best( 0 );
-        for( uint32 k = 1; k < 4; ++k ) {
-          m = best( k ) > m ? best( k ) : m;
-        }
-        for( std::size_t i = 0; i < n; i += 4 ) {
-          vec4 v = hull_dots( h, i, dx, dy, dz );
-          for( uint32 k = 0; k < 4; ++k ) {
-            if( v( k ) == m ) {
-              return uint32( i + k );
-            }
-          }
-        }
-        return 0; // only with NaN in d or the vertices
+        return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
       }
 
-      // Vertex v along d, written as one lane of hull_dots so the climb and the scan agree.
+      // Vertex v along d, the scan's formula, so the climb and the scan agree.
       inline fp64 hull_dot( const hull_data &h, uint32 v, const vec3 &d ) {
         return h.x[v] * d.x + h.y[v] * d.y + h.z[v] * d.z;
       }

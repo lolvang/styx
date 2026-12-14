@@ -50,6 +50,17 @@ namespace styx {
 #endif
         }
 
+        // The largest and smallest lane, in every lane.
+        static STYX_FORCE_INLINE reg hmax( const reg &a ) {
+          const __m256d t = _mm256_max_pd( a, _mm256_permute2f128_pd( a, a, 1 ) );
+          return _mm256_max_pd( t, _mm256_permute_pd( t, 0x5 ) );
+        }
+        static STYX_FORCE_INLINE reg hmin( const reg &a ) {
+          const __m256d t = _mm256_min_pd( a, _mm256_permute2f128_pd( a, a, 1 ) );
+          return _mm256_min_pd( t, _mm256_permute_pd( t, 0x5 ) );
+        }
+        static STYX_FORCE_INLINE fp64 first( const reg &a ) { return _mm256_cvtsd_f64( a ); }
+
         // Lane masks: all bits set where a > b (a < b), compared ordered (false with NaN); and
         // per lane, a where the mask is set, else b.
         using mask = __m256d;
@@ -58,6 +69,12 @@ namespace styx {
         }
         static STYX_FORCE_INLINE mask lt( const reg &a, const reg &b ) {
           return _mm256_cmp_pd( a, b, _CMP_LT_OQ );
+        }
+        static STYX_FORCE_INLINE mask eq( const reg &a, const reg &b ) {
+          return _mm256_cmp_pd( a, b, _CMP_EQ_OQ );
+        }
+        static STYX_FORCE_INLINE uint32 bits( const mask &m ) {
+          return uint32( _mm256_movemask_pd( m ) );
         }
         static STYX_FORCE_INLINE bool any( const mask &m ) { return _mm256_movemask_pd( m ) != 0; }
         static STYX_FORCE_INLINE reg  select( const mask &m, const reg &a, const reg &b ) {
@@ -188,6 +205,8 @@ namespace styx {
         }
 
         // Values i to i + 3 of an array; past e, value i again.
+        // Values i to i + 3, all there.
+        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return _mm256_loadu_pd( a ); }
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
           if( i + 4 <= e ) {
             return _mm256_loadu_pd( a + i );
