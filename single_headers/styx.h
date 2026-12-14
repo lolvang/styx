@@ -24820,8 +24820,11 @@ namespace styx {
         // The cap's three new planes; the apex lies on all three, so it goes nowhere.
         const uint32    tri[3][3] = { { a, b, c }, { b, c, a }, { c, a, b } };
         qh_filter_plane f[3];
-        uint32         *child = scratch.push_array<uint32>( 3 * std::size_t( count + 8 ) );
-        uint32         *out[3];
+        // The children's lists, given back when this region's subtree is done (the recursion
+        // is depth first, so they are the last pushes then).
+        const std::size_t mark  = scratch.pos();
+        uint32           *child = scratch.push_array<uint32>( 3 * std::size_t( count + 8 ) );
+        uint32           *out[3];
         for( int j = 0; j < 3; ++j ) {
           f[j]   = qh_filter_plane_of( p[tri[j][0]], p[tri[j][1]], p[apex], p[tri[j][2]] );
           out[j] = child + j * std::size_t( count + 8 );
@@ -24834,6 +24837,7 @@ namespace styx {
               state[out[j][i]] |= 2;
             }
           }
+          scratch.pop( scratch.pos() - mark );
           return;
         }
         for( int j = 0; j < 3; ++j ) {
@@ -24844,6 +24848,7 @@ namespace styx {
             );
           }
         }
+        scratch.pop( scratch.pos() - mark );
       }
 
       // The filter: the survivors, in input order, into `kept`, and their count; or n (and
@@ -24909,8 +24914,9 @@ namespace styx {
           );
         }
         // The top pass: each point to the face it is furthest above, the points inside the
-        // tetrahedron dropped.
-        uint8 *state = scratch.push_array<uint8>( std::size_t( n ) + 8 );
+        // tetrahedron dropped. Its lists are given back at the end, so the build reuses them.
+        const std::size_t mark  = scratch.pos();
+        uint8            *state = scratch.push_array<uint8>( std::size_t( n ) + 8 );
         std::memset( state, 0, std::size_t( n ) + 8 );
         uint32 *reg[4];
         for( int k = 0; k < 4; ++k ) {
@@ -24933,6 +24939,7 @@ namespace styx {
           kept[left] = p[i];
           left += state[i] == 2 ? 1 : 0;
         }
+        scratch.pop( scratch.pos() - mark );
         return left;
       }
 
@@ -24943,11 +24950,13 @@ namespace styx {
         bool prune = true
       ) {
         if( prune && n >= qh_filter_points && n < 0x7fffffff ) {
-          vec3        *kept = scratch.push_array<vec3>( n );
-          const uint32 left = qh_filter( points, uint32( n ), kept, scratch );
+          const std::size_t mark = scratch.pos();
+          vec3             *kept = scratch.push_array<vec3>( n );
+          const uint32      left = qh_filter( points, uint32( n ), kept, scratch );
           if( left < n ) {
             return quickhull_sized<4096, 1024, fm_flat>( kept, left, out, scratch );
           }
+          scratch.pop( scratch.pos() - mark ); // nothing dropped: the copy isn't needed
         }
         return quickhull_sized<4096, 1024, fm_flat>( points, n, out, scratch, prune );
       }
