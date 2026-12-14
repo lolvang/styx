@@ -110,6 +110,10 @@ namespace styx {
       // from when it was made can check, under STYX_MEM_CHECK, that its memory is still valid.
       std::size_t reset_count() const;
 
+      // Whether both refs push into the same arena: for functions that need their work memory
+      // apart from their output.
+      bool same_arena( const arena_ref &other ) const;
+
       private:
       arena_state *s_;
     };

@@ -381,6 +381,7 @@ namespace styx {
       // ellipsoid the sphere's triangles sometimes take the other diagonal of a quad than the
       // hull does, a slightly concave edge, which adds up to about 2e-5 of the area.
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena work( 1 << 20, 1 << 20, 1 << 28 ); // the debug meshes' scratch
       vec3               o( 0, 0, 0 );
       quat               id       = quat::identity();
       shape              shapes[] = {
@@ -396,7 +397,7 @@ namespace styx {
         make_box( o, id, vec3( 1, 2, 3 ), 0.3 ),
       };
       for( const shape &s : shapes ) {
-        debug_mesh m = make_debug_mesh( s.core, 0.01, a, a );
+        debug_mesh m = make_debug_mesh( s.core, 0.01, a, work );
         vec3      *p = a.push_array<vec3>( m.positions.count );
         for( std::size_t i = 0; i < m.positions.count; ++i ) {
           p[i] = vec3( m.positions[i].x, m.positions[i].y, m.positions[i].z );
@@ -418,7 +419,7 @@ namespace styx {
         corners[i] = vec3( i & 1 ? 1 : -1, i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
       }
       const hull_data *h = make_hull_data( corners, 8, a, a );
-      debug_mesh       m = make_debug_mesh( make_hull( o, id, h ).core, 0.01, a, a );
+      debug_mesh       m = make_debug_mesh( make_hull( o, id, h ).core, 0.01, a, work );
       CHECK( m.indices.count == 36 );
       CHECK( m.positions.count == 24 );
     }

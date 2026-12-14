@@ -17634,6 +17634,10 @@ namespace styx {
       // from when it was made can check, under STYX_MEM_CHECK, that its memory is still valid.
       std::size_t reset_count() const;
 
+      // Whether both refs push into the same arena: for functions that need their work memory
+      // apart from their output.
+      bool same_arena( const arena_ref &other ) const;
+
       private:
       arena_state *s_;
     };
@@ -18667,7 +18671,8 @@ namespace styx {
     inline std::size_t arena_ref::capacity() const { return s_->cap; }
     inline std::size_t arena_ref::high_water() const { return helpers::high_water( *s_ ); }
     inline std::size_t arena_ref::reset_count() const { return s_->resets; }
-    inline bool        arena_ref::pop( std::size_t bytes ) { return helpers::pop( *s_, bytes ); }
+    inline bool arena_ref::same_arena( const arena_ref &other ) const { return s_ == other.s_; }
+    inline bool arena_ref::pop( std::size_t bytes ) { return helpers::pop( *s_, bytes ); }
 
     // buffer_arena
 
@@ -26043,13 +26048,14 @@ namespace styx {
     //
     // max_error is in the shape's units and must be above 0. max_triangles caps the sphere mesh,
     // so the mesh may stay coarser than max_error. The mesh goes to `out`; the work memory to
-    // `scratch`, which may be the same arena.
+    // `scratch`, which must be another arena (the same one fails through STYX_MEM_FAIL) and
+    // gets everything back before returning.
     //
     // Memory, with T = max_triangles (or 128, the fewest it starts from, if that is more): the
     // mesh has at most T triangles, and `out` gets at most 84 * T + 256 bytes (every corner a
     // vertex of its own); shared vertices make it about 28 bytes per triangle. An unrounded hull's
     // mesh is its faces: at most 36 bytes per entry of its face lists, plus 256. `scratch`, as
-    // measured: about 35 KB at least (its lists grow in 4 KB blocks), then up to about 200
+    // measured: about 22 KB at least (its lists grow in 4 KB blocks), then up to about 110
     // bytes per triangle of T when the error makes it refine to the budget.
     debug_mesh make_debug_mesh(
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,
@@ -26173,7 +26179,7 @@ namespace styx {
       }
 
       // Whether some edge of the mesh is further than max_error from the shape.
-      inline bool dm_too_coarse(
+      inline bool dm_too_coarse_in(
         const dm_sphere &s, const col::block_array<dm_tri> &tris, fp64 max_error,
         mem::arena_ref scratch
       ) {
@@ -26200,6 +26206,17 @@ namespace styx {
           }
         }
         return false;
+      }
+
+      // dm_too_coarse_in, its edge map given back afterwards (the map is gone by then).
+      inline bool dm_too_coarse(
+        const dm_sphere &s, const col::block_array<dm_tri> &tris, fp64 max_error,
+        mem::arena_ref scratch
+      ) {
+        const std::size_t mark   = scratch.pos();
+        const bool        coarse = dm_too_coarse_in( s, tris, max_error, scratch );
+        scratch.pop( scratch.pos() - mark );
+        return coarse;
       }
 
       // Splits every triangle of `in` into 4 in `out`, at its edges' midpoints.
@@ -26306,12 +26323,13 @@ namespace styx {
       inline dm_grid_errors dm_grid_error(
         const shape_core &core, int ka, int ke, mem::arena_ref scratch
       ) {
-        const vec3    *az  = dm_azimuths( ka, scratch );
-        const vec3    *az2 = dm_azimuths( ka + 1, scratch );
-        const vec3    *el  = dm_elevations( ke, scratch );
-        const vec3    *el2 = dm_elevations( ke + 1, scratch );
-        std::size_t    na = std::size_t( 4 ) << ka, ne = ( std::size_t( 2 ) << ke ) + 1;
-        dm_grid_errors r = { 0, 0 };
+        const std::size_t mark = scratch.pos(); // the direction arrays, given back at the end
+        const vec3       *az   = dm_azimuths( ka, scratch );
+        const vec3       *az2  = dm_azimuths( ka + 1, scratch );
+        const vec3       *el   = dm_elevations( ke, scratch );
+        const vec3       *el2  = dm_elevations( ke + 1, scratch );
+        std::size_t       na = std::size_t( 4 ) << ka, ne = ( std::size_t( 2 ) << ke ) + 1;
+        dm_grid_errors    r = { 0, 0 };
         for( std::size_t j = 0; j + 1 < ne; ++j ) {
           for( std::size_t i = 0; i < na; ++i ) {
             vec3 a = support( core, dm_grid_dir( az[i], el[j] ) );
@@ -26327,6 +26345,7 @@ namespace styx {
             r.up   = x > r.up ? x : r.up;
           }
         }
+        scratch.pop( scratch.pos() - mark );
         return r;
       }
 
@@ -26522,6 +26541,51 @@ namespace styx {
         return m;
       }
 
+      // make_debug_mesh's sphere or grid mesh, its work memory left in scratch.
+      inline debug_mesh dm_make(
+        const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,
+        uint32 max_triangles
+      ) {
+        const int max_levels = 12;
+
+        dm_sphere                s( core, scratch );
+        col::block_array<dm_tri> tris( scratch );
+        if( dm_start_for( core ) == dm_start_grid ) {
+          // From 8 azimuths and 4 elevation steps, double whichever direction is too coarse while
+          // the grid fits the budget.
+          int ka = 1, ke = 1;
+          for( int level = 0; level < max_levels; ++level ) {
+            dm_grid_errors e      = dm_grid_error( core, ka, ke, scratch );
+            int            ka2    = ka + ( e.around > max_error ? 1 : 0 );
+            int            ke2    = ke + ( e.up > max_error ? 1 : 0 );
+            uint64         needed = ( uint64( 4 ) << ka2 ) * ( uint64( 4 ) << ke2 );
+            if( ( ka2 == ka && ke2 == ke ) || needed > max_triangles ) {
+              break;
+            }
+            ka = ka2;
+            ke = ke2;
+          }
+          dm_grid( s, tris, ka, ke, scratch );
+        } else {
+          // Two levels always (128 triangles), so every side of the shape is sampled; then a level
+          // at a time while some edge is further than max_error from the shape and the next level
+          // fits the budget.
+          const int forced_levels = 2;
+          dm_octahedron( s, tris );
+          for( int level = 0; level < max_levels; ++level ) {
+            if(
+              level >= forced_levels &&
+              ( 4 * tris.count > max_triangles || !dm_too_coarse( s, tris, max_error, scratch ) )
+            ) {
+              break;
+            }
+            col::block_array<dm_tri> next( scratch );
+            dm_split_all( s, tris, next );
+            tris = std::move( next );
+          }
+        }
+        return dm_build( s, tris, out, scratch );
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -26533,49 +26597,16 @@ namespace styx {
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,
       uint32 max_triangles
     ) {
+      if( out.same_arena( scratch ) ) {
+        mem::helpers::fail( "styx: make_debug_mesh needs a scratch arena apart from out" );
+      }
       if( core.type == shape_hull && core.radius == 0 && core.params.hull.data->face_count > 0 ) {
         return helpers::dm_hull_faces( *core.params.hull.data, out );
       }
-
-      const int max_levels = 12;
-
-      helpers::dm_sphere                s( core, scratch );
-      col::block_array<helpers::dm_tri> tris( scratch );
-      if( helpers::dm_start_for( core ) == helpers::dm_start_grid ) {
-        // From 8 azimuths and 4 elevation steps, double whichever direction is too coarse while
-        // the grid fits the budget.
-        int ka = 1, ke = 1;
-        for( int level = 0; level < max_levels; ++level ) {
-          helpers::dm_grid_errors e      = helpers::dm_grid_error( core, ka, ke, scratch );
-          int                     ka2    = ka + ( e.around > max_error ? 1 : 0 );
-          int                     ke2    = ke + ( e.up > max_error ? 1 : 0 );
-          uint64                  needed = ( uint64( 4 ) << ka2 ) * ( uint64( 4 ) << ke2 );
-          if( ( ka2 == ka && ke2 == ke ) || needed > max_triangles ) {
-            break;
-          }
-          ka = ka2;
-          ke = ke2;
-        }
-        helpers::dm_grid( s, tris, ka, ke, scratch );
-      } else {
-        // Two levels always (128 triangles), so every side of the shape is sampled; then a level
-        // at a time while some edge is further than max_error from the shape and the next level
-        // fits the budget.
-        const int forced_levels = 2;
-        helpers::dm_octahedron( s, tris );
-        for( int level = 0; level < max_levels; ++level ) {
-          if(
-            level >= forced_levels && ( 4 * tris.count > max_triangles ||
-                                        !helpers::dm_too_coarse( s, tris, max_error, scratch ) )
-          ) {
-            break;
-          }
-          col::block_array<helpers::dm_tri> next( scratch );
-          helpers::dm_split_all( s, tris, next );
-          tris = std::move( next );
-        }
-      }
-      return helpers::dm_build( s, tris, out, scratch );
+      const std::size_t mark = scratch.pos();
+      const debug_mesh  m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
+      scratch.pop( scratch.pos() - mark );
+      return m;
     }
 
   } // namespace geometric

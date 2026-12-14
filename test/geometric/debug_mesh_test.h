@@ -37,9 +37,10 @@ namespace styx {
 
     TEST_CASE( "debug_mesh: box" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena work( 1 << 20, 1 << 20, 1 << 28 ); // the scratch, apart from a
       vec3               h( 1, 2, 3 );
       shape              box = make_box( vec3( 0, 0, 0 ), quat::identity(), h );
-      debug_mesh         m   = make_debug_mesh( box.core, 0.01, a, a );
+      debug_mesh         m   = make_debug_mesh( box.core, 0.01, a, work );
       mesh_stats         st  = stats( m );
       // The six faces exactly: no holes and no overlaps.
       fp64 exact = 8 * ( h.x * h.y + h.y * h.z + h.z * h.x );
@@ -67,9 +68,10 @@ namespace styx {
 
     TEST_CASE( "debug_mesh: sphere" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena work( 1 << 20, 1 << 20, 1 << 28 ); // the scratch, apart from a
       fp64               err = 0.005;
-      debug_mesh         m   = make_debug_mesh( make_sphere( vec3( 0, 0, 0 ), 1 ).core, err, a, a );
-      mesh_stats         st  = stats( m );
+      debug_mesh m  = make_debug_mesh( make_sphere( vec3( 0, 0, 0 ), 1 ).core, err, a, work );
+      mesh_stats st = stats( m );
       CHECK( st.outward );
       CHECK( st.unit_normals );
       // Area a little under 4 pi; every vertex on the sphere, its normal the radius; every
@@ -101,6 +103,7 @@ namespace styx {
 
     TEST_CASE( "debug_mesh: areas of the other shapes" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena work( 1 << 20, 1 << 20, 1 << 28 ); // the scratch, apart from a
       vec3               o( 0, 0, 0 );
       quat               q   = quat::identity();
       fp64               err = 0.002;
@@ -129,7 +132,7 @@ namespace styx {
         { make_disc( o, q, 1, 0.02 ), 2 * M_PI + 2 * M_PI * ( 1 + 0.04 / M_PI ) * ( M_PI * 0.02 ) },
       };
       for( const auto &c : cases ) {
-        debug_mesh m  = make_debug_mesh( c.s.core, err, a, a );
+        debug_mesh m  = make_debug_mesh( c.s.core, err, a, work );
         mesh_stats st = stats( m );
         CHECK( st.outward );
         CHECK( st.unit_normals );
@@ -140,10 +143,30 @@ namespace styx {
 
     TEST_CASE( "debug_mesh: the triangle budget" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
-      debug_mesh m = make_debug_mesh( make_sphere( vec3( 0, 0, 0 ), 1 ).core, 1e-9, a, a, 1000 );
+      mem::growing_arena work( 1 << 20, 1 << 20, 1 << 28 ); // the scratch, apart from a
+      debug_mesh m = make_debug_mesh( make_sphere( vec3( 0, 0, 0 ), 1 ).core, 1e-9, a, work, 1000 );
       CHECK( m.indices.count / 3 <= 1000 );
       CHECK( m.indices.count / 3 >= 320 );
     }
 
+
+    // The work memory must be another arena than the mesh's, and all of it comes back.
+    TEST_CASE( "make_debug_mesh: scratch apart from out, given back" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena work( 1 << 20, 1 << 20, 1 << 28 );
+      const shape        s = make_box( vec3( 0, 0, 0 ), quat( 0, 0, 0, 1 ), vec3( 1, 2, 3 ), 0.2 );
+      std::string        msg;
+      try {
+        make_debug_mesh( s.core, 0.01, a, a );
+      } catch( const styx_test_mem_fail &e ) {
+        msg = e.msg;
+      }
+      CHECK( msg.find( "styx: make_debug_mesh needs a scratch arena apart from out" ) == 0 );
+      CHECK( a.pos() == 0 );
+      const debug_mesh m = make_debug_mesh( s.core, 1e-3, a, work );
+      CHECK( m.indices.count > 0 );
+      CHECK( work.pos() == 0 );
+      CHECK( work.high_water() > 0 );
+    }
   } // namespace debug_mesh_test
 } // namespace styx

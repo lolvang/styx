@@ -69,7 +69,8 @@ namespace styx {
     inline std::size_t arena_ref::capacity() const { return s_->cap; }
     inline std::size_t arena_ref::high_water() const { return helpers::high_water( *s_ ); }
     inline std::size_t arena_ref::reset_count() const { return s_->resets; }
-    inline bool        arena_ref::pop( std::size_t bytes ) { return helpers::pop( *s_, bytes ); }
+    inline bool arena_ref::same_arena( const arena_ref &other ) const { return s_ == other.s_; }
+    inline bool arena_ref::pop( std::size_t bytes ) { return helpers::pop( *s_, bytes ); }
 
     // buffer_arena
 

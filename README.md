@@ -331,7 +331,8 @@ pages above `initial` back; `release` (or the destructor) gives everything back.
   did; on `false` nothing changed, and the caller pushes a new block and copies. A collection
   grows this way without copying while nothing has been pushed after it. `reset_count()` counts
   the arena's resets and releases, so code that keeps memory from an arena can check that it
-  hasn't been reset since.
+  hasn't been reset since. `same_arena( other )` says whether two refs push into one arena, for
+  functions that need their work memory apart from their output.
 
 **A full arena.** `push…` never returns null: an arena that can't give what was asked (full, or
 an OS that refuses memory) is reported through `STYX_MEM_FAIL( msg )` and the program aborts.
@@ -631,7 +632,8 @@ growing arena is the safe choice for it.
 
 `make_debug_mesh` turns a shape's core into a triangle mesh for drawing, in the core's own space
 (draw it with the placed shape's position and rotation). Positions and normals are float, the
-mesh goes to one arena and the work memory to another, which may be the same.
+mesh goes to one arena and the work memory to another; passing the same arena for both fails
+through `STYX_MEM_FAIL`, and all the work memory is given back before it returns.
 
 ```cpp
 struct debug_mesh {
@@ -658,7 +660,7 @@ resolution is the number of azimuths, and an unrounded cap comes out as one fan.
 bit-identical across the levels of one FMA family.
 
 With T the triangle budget (at least 128), `out` gets at most 84 · T + 256 bytes, about 28
-bytes per triangle in practice. `scratch` needs about 35 KB at least, then up to about 200
+bytes per triangle in practice. `scratch` needs about 22 KB at least, then up to about 110
 bytes per triangle of T when the error drives refinement to the budget.
 
 ### Distance and intersection
