@@ -19821,6 +19821,9 @@ namespace styx {
 //   block_array<T>    an array that grows in fixed blocks behind a directory
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
 //   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
+//   ring_buffer<T>    slots of a power-of-two count, indexed by a position that wraps around
+//   fifo_queue<T>     first in, first out, on a ring_buffer
+//   block_ring<T>     contiguous blocks of any size on a ring, released oldest first
 //
 // Bounds and lifetime checks run only under STYX_MEM_CHECK, as the arenas' own.
 
@@ -21375,6 +21378,309 @@ namespace styx {
       }
       return r;
     }
+  } // namespace col
+} // namespace styx
+
+#include <cstddef>
+#include <new>
+#include <type_traits>
+
+#include <cstddef>
+#include <cstdio>
+
+// The rings' shared code (namespace styx::col::helpers, not part of the API): their capacity
+// and failure reports, kept out of the templates.
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // The smallest power of two at least n, 0 for 0.
+      inline std::size_t ring_capacity( std::size_t n ) {
+        if( n == 0 ) {
+          return 0;
+        }
+        std::size_t c = 1;
+        while( c < n ) {
+          c *= 2;
+        }
+        return c;
+      }
+
+      // A push onto a full ring: reported through STYX_MEM_FAIL, then abort.
+      [[noreturn]] inline void ring_full( const char *kind, std::size_t capacity ) {
+        char msg[160];
+        std::snprintf( msg, sizeof msg, "styx: %s full: capacity %zu", kind, capacity );
+        mem::helpers::fail( msg );
+      }
+
+      // STYX_MEM_CHECK: a block ring's release to a position outside first .. next.
+      inline void check_release( std::size_t p, std::size_t first, std::size_t next ) {
+#if defined( STYX_MEM_CHECK )
+        if( p < first || p > next ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: block_ring: release to %zu outside %zu .. %zu", p, first, next
+          );
+          mem::helpers::fail( msg );
+        }
+#else
+        (void)p;
+        (void)first;
+        (void)next;
+#endif
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // Collections over a ring: an array whose index wraps around, so that position i is slot
+    // i % capacity. Positions only grow, which is what makes them easy to reason about: a later
+    // element always has a higher position, and the slot it takes is found by the wrap.
+    //
+    //   ring_buffer<T>   the ring itself: slots of a power-of-two count, indexed by position
+    //   fifo_queue<T>    first in, first out, on a ring_buffer: push at the back, pop the front
+    //   block_ring<T>    contiguous blocks of any size, released oldest first: a block that
+    //                    would cross the ring's end starts the next lap instead
+    //
+    // As the arrays, they take their memory from an arena at once when made, never grow, need
+    // a trivially destructible T, keep their state in public fields, move but don't copy, and
+    // check indexes and the arena's resets under STYX_MEM_CHECK. A capacity of 0 makes an empty
+    // one that takes no memory, every push failing.
+
+    // Slots of a power-of-two count (the capacity asked for, rounded up), indexed by any
+    // position: r[i] is slot i & mask. The slots start unset; it holds no count and no
+    // positions, the code that uses it does.
+    template <class T> struct ring_buffer {
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      mem::arena_ref arena;
+      T             *data;
+      std::size_t    cap;    // slots, a power of two (0 for an empty ring)
+      std::size_t    mask;   // cap - 1
+      std::size_t    resets; // the arena's reset count when data was taken
+
+      ring_buffer( mem::arena_ref a, std::size_t capacity )
+      : arena( a ), data( nullptr ), cap( helpers::ring_capacity( capacity ) ),
+        mask( cap != 0 ? cap - 1 : 0 ), resets( a.reset_count() ) {
+        if( cap != 0 ) {
+          data = static_cast<T *>( a.push_bytes(
+            mem::helpers::element_bytes( cap, sizeof( T ), "ring_buffer" ), alignof( T )
+          ) );
+        }
+      }
+      ring_buffer( const ring_buffer & )            = delete;
+      ring_buffer &operator=( const ring_buffer & ) = delete;
+      ring_buffer( ring_buffer &&other ) noexcept
+      : arena( other.arena ), data( other.data ), cap( other.cap ), mask( other.mask ),
+        resets( other.resets ) {
+        other.empty();
+      }
+      // The old slots stay in their arena until its reset.
+      ring_buffer &operator=( ring_buffer &&other ) noexcept {
+        if( this != &other ) {
+          arena  = other.arena;
+          data   = other.data;
+          cap    = other.cap;
+          mask   = other.mask;
+          resets = other.resets;
+          other.empty();
+        }
+        return *this;
+      }
+
+      T &operator[]( std::size_t i ) const {
+        helpers::check_resets( arena, data, resets, "ring_buffer" );
+        helpers::check_index( 0, cap, "ring_buffer" ); // an empty ring has no slots
+        return data[i & mask];
+      }
+
+      private:
+      void empty() {
+        data = nullptr;
+        cap  = 0;
+        mask = 0;
+      }
+    };
+
+    // First in, first out on a ring_buffer: elements are pushed at the back and leave from the
+    // front. first is the front's position and next the position the next push takes, so the
+    // queue holds next - first elements, and both only grow. Pushing onto a full queue is
+    // reported through STYX_MEM_FAIL, then abort; try_push returns nullptr instead.
+    template <class T> struct fifo_queue {
+      ring_buffer<T> ring;
+      std::size_t    first; // the front's position
+      std::size_t    next;  // the position the next push takes
+
+      fifo_queue( mem::arena_ref a, std::size_t capacity )
+      : ring( a, capacity ), first( 0 ), next( 0 ) {}
+      fifo_queue( const fifo_queue & )            = delete;
+      fifo_queue &operator=( const fifo_queue & ) = delete;
+      fifo_queue( fifo_queue &&other ) noexcept
+      : ring( static_cast<ring_buffer<T> &&>( other.ring ) ), first( other.first ),
+        next( other.next ) {
+        other.first = other.next = 0;
+      }
+      fifo_queue &operator=( fifo_queue &&other ) noexcept {
+        if( this != &other ) {
+          ring        = static_cast<ring_buffer<T> &&>( other.ring );
+          first       = other.first;
+          next        = other.next;
+          other.first = other.next = 0;
+        }
+        return *this;
+      }
+
+      std::size_t count() const { return next - first; }
+      bool        empty() const { return next == first; }
+
+      T *push() { return new( slot() ) T; }
+      T *push( const T &value ) { return new( slot() ) T( value ); }
+      T *try_push( const T &value ) {
+        if( next - first == ring.cap ) {
+          return nullptr;
+        }
+        return new( &ring[next++] ) T( value );
+      }
+
+      // Ends the n elements at the front; false, changing nothing, when fewer are there.
+      bool pop( std::size_t n = 1 ) {
+        if( n > next - first ) {
+          return false;
+        }
+        first += n;
+        return true;
+      }
+      // The front (oldest) and back (newest) elements, or nullptr when there are none.
+      T *front() const { return next != first ? &ring[first] : nullptr; }
+      T *back() const { return next != first ? &ring[next - 1] : nullptr; }
+      // Ends every element.
+      void clear() { first = next; }
+
+      // The element k places from the front.
+      T &operator[]( std::size_t k ) const {
+        helpers::check_index( k, next - first, "fifo_queue" );
+        return ring[first + k];
+      }
+
+      private:
+      T *slot() {
+        if( next - first == ring.cap ) {
+          helpers::ring_full( "fifo_queue", ring.cap );
+        }
+        return &ring[next++];
+      }
+    };
+
+    // Contiguous blocks of elements, of any size, on a ring of cap elements, released oldest
+    // first: a buffer for data that dies in the order it was made, such as the points a step
+    // hands to the next ones. first is the position of the oldest element kept and next the
+    // position after the newest block; both only grow, and position i is element i % cap. A
+    // block that would cross the ring's end starts at the next lap instead, and the elements it
+    // skips count as used until released, so a later block always has a higher position.
+    //
+    // try_push( n ) gives a block of n elements, or nullptr when they don't fit; the block then
+    // starts at position next - n. release( p ) ends every element before position p (the start
+    // of the oldest block still needed, or next for all of them). The elements start unset.
+    template <class T> struct block_ring {
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      mem::arena_ref arena;
+      T             *data;
+      std::size_t    cap;    // elements
+      std::size_t    first;  // the position of the oldest element kept
+      std::size_t    next;   // the position after the newest block
+      std::size_t    slot;   // next % cap, kept so a push needn't divide (cap at a lap's end)
+      std::size_t    resets; // the arena's reset count when data was taken
+
+      block_ring( mem::arena_ref a, std::size_t capacity )
+      : arena( a ), data( nullptr ), cap( capacity ), first( 0 ), next( 0 ), slot( 0 ),
+        resets( a.reset_count() ) {
+        if( cap != 0 ) {
+          data = static_cast<T *>( a.push_bytes(
+            mem::helpers::element_bytes( cap, sizeof( T ), "block_ring" ), alignof( T )
+          ) );
+        }
+      }
+      block_ring( const block_ring & )            = delete;
+      block_ring &operator=( const block_ring & ) = delete;
+      block_ring( block_ring &&other ) noexcept
+      : arena( other.arena ), data( other.data ), cap( other.cap ), first( other.first ),
+        next( other.next ), slot( other.slot ), resets( other.resets ) {
+        other.empty();
+      }
+      // The old elements stay in their arena until its reset.
+      block_ring &operator=( block_ring &&other ) noexcept {
+        if( this != &other ) {
+          arena  = other.arena;
+          data   = other.data;
+          cap    = other.cap;
+          first  = other.first;
+          next   = other.next;
+          slot   = other.slot;
+          resets = other.resets;
+          other.empty();
+        }
+        return *this;
+      }
+
+      // n contiguous elements after the newest block, or nullptr when they don't fit.
+      T *try_push( std::size_t n ) {
+        helpers::check_resets( arena, data, resets, "block_ring" );
+        if( n > cap ) {
+          return nullptr;
+        }
+        std::size_t at  = next;
+        std::size_t off = slot;
+        if( off + n > cap ) { // it would cross the ring's end: the next lap
+          at += cap - off;
+          off = 0;
+        }
+        if( first == next ) { // nothing kept: the skipped elements needn't count
+          first = at;
+        }
+        if( at + n - first > cap ) {
+          return nullptr;
+        }
+        next = at + n;
+        slot = off + n;
+        return data + off;
+      }
+      // The same, reporting a block that doesn't fit through STYX_MEM_FAIL, then abort.
+      T *push( std::size_t n ) {
+        T *b = try_push( n );
+        if( b == nullptr ) {
+          helpers::ring_full( "block_ring", cap );
+        }
+        return b;
+      }
+
+      // Ends every element before position p, which must lie between first and next.
+      void release( std::size_t p ) {
+        helpers::check_release( p, first, next );
+        first = p;
+      }
+      // Ends every element.
+      void clear() { first = next; }
+      // Elements kept, counting the ones blocks skipped at a lap's end.
+      std::size_t used() const { return next - first; }
+
+      private:
+      void empty() {
+        data  = nullptr;
+        cap   = 0;
+        first = 0;
+        next  = 0;
+        slot  = 0;
+      }
+    };
   } // namespace col
 } // namespace styx
 
@@ -23361,6 +23667,62 @@ namespace styx {
         }
       }
 
+      // The expansion's point blocks, in a ring reused through the expansion instead of a new
+      // block from the arena each step. The faces are handled in creation order and a face's
+      // points only move to newer faces, so a block is dead once the expansion has passed every
+      // face it was made for: blocks die first in, first out. The queue keeps each block's start
+      // and the creation position (in the expansion's order) below which its faces lie; a block
+      // that doesn't fit goes to the scratch arena instead.
+      struct qh_block {
+        std::size_t start; // its position in the ring
+        uint32      until; // its faces lie below this position in the expansion's order
+      };
+      struct qh_ring {
+        col::block_ring<qh_point> points;
+        col::fifo_queue<qh_block> blocks;
+      };
+
+      // From how many points the expansion keeps its blocks in a ring. Below it a block per step
+      // from the arena is cheaper: the ring's queue costs a few nanoseconds a step, and a small
+      // build's blocks are few kilobytes anyway (measured on Zen 5, 2026-12-14: the ring slows
+      // 200-point builds 1-3% and speeds 1,000- to 5,000-point builds up to 1.1x in fresh
+      // memory).
+#if !defined( QH_RING_POINTS )
+#define QH_RING_POINTS 500
+#endif
+
+      // A ring for n points: room for twice them (blocks hold dead points until the expansion
+      // passes them) and a queue entry per step (each step takes one point as its eye) and the
+      // first hand-out. Below QH_RING_POINTS an empty ring, which hands every block to the
+      // arena.
+      inline qh_ring qh_make_ring( std::size_t n, mem::arena_ref scratch ) {
+        const bool on = n >= QH_RING_POINTS;
+        return qh_ring{
+          col::block_ring<qh_point>( scratch, on ? 2 * n + 64 : 0 ),
+          col::fifo_queue<qh_block>( scratch, on ? n + 2 : 0 )
+        };
+      }
+
+      // A block of size points for faces below position until, the expansion having passed
+      // every face below done.
+      inline qh_point *qh_ring_block(
+        qh_ring &r, uint32 size, std::size_t done, uint32 until, mem::arena_ref scratch
+      ) {
+        if( r.points.cap == 0 ) {
+          return scratch.push_array<qh_point>( size );
+        }
+        while( !r.blocks.empty() && r.blocks.front()->until <= done ) {
+          r.blocks.pop();
+        }
+        r.points.release( r.blocks.empty() ? r.points.next : r.blocks.front()->start );
+        qh_point *b = r.points.try_push( size );
+        if( b == nullptr ) {
+          return scratch.push_array<qh_point>( size );
+        }
+        r.blocks.push( qh_block{ r.points.next - size, until } );
+        return b;
+      }
+
       // Copies point q into its face's part of the block (or the slot after it, for none) and
       // keeps each face's furthest as its eye.
       inline void qh_place(
@@ -23374,8 +23736,9 @@ namespace styx {
       }
 
       // Hands `count` points to the faces w.faces[0 .. nf): each to the face it lies furthest
-      // above, if more than eps, or to none. The faces that get any share one new block in the
-      // scratch arena, each its points in order, and each gets its furthest point as its eye. The
+      // above, if more than eps, or to none. The faces that get any share one new block from
+      // the ring (for faces below position until, the expansion having passed those below
+      // done), each its points in order, and each gets its furthest point as its eye. The
       // points are `from`, or with `from` null the input itself, skipping the indices in `skip`.
       //
       // The furthest face, kept without branches, rather than the first one above: the first
@@ -23383,7 +23746,8 @@ namespace styx {
       template <typename Mesh>
       void qh_distribute(
         Mesh &m, uint32 nf, const qh_point *from, const vec3 *input, const uint32 *skip,
-        uint32 count, bool inside_mostly, qh_work &w, mem::arena_ref scratch
+        uint32 count, bool inside_mostly, qh_work &w, qh_ring &ring, std::size_t done, uint32 until,
+        mem::arena_ref scratch
       ) {
         qh_make_room( w, nf, count, scratch );
         const uint32 room = w.room;
@@ -23432,7 +23796,7 @@ namespace styx {
         }
         w.fill[nf]      = total;
         w.best[nf]      = -DBL_MAX;
-        qh_point *block = scratch.push_array<qh_point>( total + 1 );
+        qh_point *block = qh_ring_block( ring, total + 1, done, until, scratch );
         if( from != nullptr ) {
           for( uint32 i = 0; i < count; ++i ) {
             qh_place( from[i], w.chosen[i], w.dist[i], nf, block, w );
@@ -23759,7 +24123,7 @@ namespace styx {
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_first_handout(
         Mesh &m, const vec3 *points, std::size_t n, const uint32 *skip, bool inside_mostly,
-        const Order &order, qh_work &work, mem::arena_ref scratch
+        const Order &order, qh_work &work, qh_ring &ring, mem::arena_ref scratch
       ) {
         uint32 nf0 = 0;
         qh_make_room( work, uint32( order.count ), uint32( n ), scratch );
@@ -23769,7 +24133,10 @@ namespace styx {
             work.faces[nf0++] = fb.face;
           }
         }
-        qh_distribute( m, nf0, nullptr, points, skip, uint32( n ), inside_mostly, work, scratch );
+        qh_distribute(
+          m, nf0, nullptr, points, skip, uint32( n ), inside_mostly, work, ring, 0,
+          uint32( order.count ), scratch
+        );
       }
 
       // The expansion: each face with points, in creation order, gives a step: its furthest
@@ -23778,7 +24145,7 @@ namespace styx {
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_expand(
         Mesh &m, const vec3 *points, std::size_t n, const uint32 *skip, Order &order, qh_work &work,
-        mem::arena_ref scratch
+        qh_ring &ring, mem::arena_ref scratch
       ) {
         qh_point *taken = scratch.push_array<qh_point>( n ); // a step's points to hand on
         // Faces in creation order: a face's points only ever move to newer faces, so one pass
@@ -23811,7 +24178,10 @@ namespace styx {
             work.faces[c] = m.cone[c];
             order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
           }
-          qh_distribute( m, nc, taken, points, skip, nt, false, work, scratch );
+          // Face k's points are in taken, so the expansion has passed every face up to k.
+          qh_distribute(
+            m, nc, taken, points, skip, nt, false, work, ring, k + 1, uint32( order.count ), scratch
+          );
         }
       }
 
@@ -23823,12 +24193,11 @@ namespace styx {
         uint32  count;
       };
 
+      // live and number have room for every face slot.
       template <class Mesh, class Order>
       STYX_FORCE_INLINE qh_live
-        qh_live_faces( const Mesh &m, const Order &order, mem::arena_ref scratch ) {
-        qh_live r =
-          { scratch.push_array<uint32>( m.faces.count ),
-            scratch.push_array<uint32>( m.faces.count ), 0 };
+        qh_live_faces( const Mesh &m, const Order &order, uint32 *live, uint32 *number ) {
+        qh_live r = { live, number, 0 };
         for( std::size_t k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
@@ -23865,43 +24234,66 @@ namespace styx {
           group[f]  = uint32( f );
           merged[f] = 0;
         }
+        // Each edge once, from its lower-numbered face: written every time, kept by advancing
+        // the count only then (no branch on the order of the faces' numbers).
+        struct qh_merge_edge {
+          uint32 f, g, sf, sg, far_f, far_g;
+        };
+        qh_merge_edge *edges = scratch.push_array<qh_merge_edge>( 3 * std::size_t( nf ) / 2 + 2 );
+        std::size_t    ne    = 0;
         for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 sf = live[f];
+          const uint32   sf = live[f];
+          const fm_face &x  = m.faces[sf];
           for( uint32 e = 0; e < 3; ++e ) {
-            const uint32 sg = m.faces[sf].n[e];
-            const uint32 g  = number[sg];
-            if( g < f ) {
-              continue;
+            const uint32   sg = x.n[e];
+            const fm_face &y  = m.faces[sg];
+            qh_merge_edge &q  = edges[ne];
+            q.f               = f;
+            q.g               = number[sg];
+            q.sf              = sf;
+            q.sg              = sg;
+            q.far_f           = x.v[( e + 2 ) % 3];
+            const uint32 ge   = m.edge_to( sg, sf );
+            q.far_g           = y.v[( ge + 2 ) % 3];
+            ne += q.g > f ? 1 : 0;
+          }
+        }
+        // Each edge's far corners against the other face's plane, in a pass of their own: the
+        // loads of every edge's records overlap, with no branch between them.
+        fp64 *by_f_dist = scratch.push_array<fp64>( ne + 1 );
+        fp64 *by_g_dist = scratch.push_array<fp64>( ne + 1 );
+        for( std::size_t k = 0; k < ne; ++k ) {
+          by_f_dist[k] = m.distance( edges[k].sf, points[edges[k].far_g] );
+          by_g_dist[k] = m.distance( edges[k].sg, points[edges[k].far_f] );
+        }
+        for( std::size_t k = 0; k < ne; ++k ) {
+          const qh_merge_edge &q = edges[k];
+          const uint32         f = q.f, g = q.g, sf = q.sf, sg = q.sg;
+          // Judged by the better-shaped triangle's plane: a thin triangle's plane is only good
+          // to about eps over its sine, which can reject a coplanar neighbour (a prism's cap,
+          // split by Quickhull into slivers between consecutive rim points).
+          // Both planes first: where they agree (every edge of a sphere's hull) the shapes,
+          // each a square root and a division, aren't needed.
+          const bool by_f  = by_f_dist[k] > -eps;
+          const bool by_g  = by_g_dist[k] > -eps;
+          const bool merge = by_f == by_g                                           ? by_f :
+                             qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ? by_f :
+                                                                                      by_g;
+          if( merge ) {
+            any       = true;
+            merged[f] = 1;
+            merged[g] = 1;
+            uint32 a = f, b = g;
+            while( group[a] != a ) {
+              a = group[a];
             }
-            uint32 ge    = m.edge_to( sg, sf );
-            uint32 far_g = m.faces[sg].v[( ge + 2 ) % 3];
-            uint32 far_f = m.faces[sf].v[( e + 2 ) % 3];
-            // Judged by the better-shaped triangle's plane: a thin triangle's plane is only good
-            // to about eps over its sine, which can reject a coplanar neighbour (a prism's cap,
-            // split by Quickhull into slivers between consecutive rim points).
-            // Both planes first: where they agree (every edge of a sphere's hull) the shapes,
-            // each a square root and a division, aren't needed.
-            const bool by_f  = m.distance( sf, points[far_g] ) > -eps;
-            const bool by_g  = m.distance( sg, points[far_f] ) > -eps;
-            const bool merge = by_f == by_g                                           ? by_f :
-                               qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ? by_f :
-                                                                                        by_g;
-            if( merge ) {
-              any       = true;
-              merged[f] = 1;
-              merged[g] = 1;
-              uint32 a = f, b = g;
-              while( group[a] != a ) {
-                a = group[a];
-              }
-              while( group[b] != b ) {
-                b = group[b];
-              }
-              if( a < b ) {
-                group[b] = a;
-              } else {
-                group[a] = b;
-              }
+            while( group[b] != b ) {
+              b = group[b];
+            }
+            if( a < b ) {
+              group[b] = a;
+            } else {
+              group[a] = b;
             }
           }
         }
@@ -24078,13 +24470,23 @@ namespace styx {
         QH_PHASE( 1 );
         qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, eps, order );
         QH_PHASE( 2 );
-        qh_work      work;
-        const uint32 skip[4] = { i0, i1, i2, i3 };
-        qh_first_handout( m, points, n, skip, extremes > 0, order, work, scratch );
+        // The memory the expansion uses is dead once the live faces are listed: everything pushed
+        // after the mark (the ring, the work lists, the order's later blocks) is given back
+        // then, and the stages after reuse it while it is still in the caches. The live faces'
+        // lists come first, below the mark, sized for every face slot the flat mesh has.
+        static_assert( Storage::flat, "nothing of the mesh is pushed after the mark" );
+        uint32           *live   = scratch.push_array<uint32>( fm_face_room( n ) );
+        uint32           *number = scratch.push_array<uint32>( fm_face_room( n ) );
+        const std::size_t mark   = scratch.pos();
+        qh_work           work;
+        qh_ring           ring    = qh_make_ring( n, scratch );
+        const uint32      skip[4] = { i0, i1, i2, i3 };
+        qh_first_handout( m, points, n, skip, extremes > 0, order, work, ring, scratch );
         QH_PHASE( 3 );
-        qh_expand( m, points, n, skip, order, work, scratch );
+        qh_expand( m, points, n, skip, order, work, ring, scratch );
         QH_PHASE( 4 );
-        const qh_live   lf    = qh_live_faces( m, order, scratch );
+        const qh_live lf = qh_live_faces( m, order, live, number );
+        scratch.pop( scratch.pos() - mark );
         const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
         const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
         const qh_mass   mass  = qh_mass_of( points, polys );

@@ -615,6 +615,62 @@ namespace styx {
         }
       }
 
+      // The expansion's point blocks, in a ring reused through the expansion instead of a new
+      // block from the arena each step. The faces are handled in creation order and a face's
+      // points only move to newer faces, so a block is dead once the expansion has passed every
+      // face it was made for: blocks die first in, first out. The queue keeps each block's start
+      // and the creation position (in the expansion's order) below which its faces lie; a block
+      // that doesn't fit goes to the scratch arena instead.
+      struct qh_block {
+        std::size_t start; // its position in the ring
+        uint32      until; // its faces lie below this position in the expansion's order
+      };
+      struct qh_ring {
+        col::block_ring<qh_point> points;
+        col::fifo_queue<qh_block> blocks;
+      };
+
+      // From how many points the expansion keeps its blocks in a ring. Below it a block per step
+      // from the arena is cheaper: the ring's queue costs a few nanoseconds a step, and a small
+      // build's blocks are few kilobytes anyway (measured on Zen 5, 2026-12-14: the ring slows
+      // 200-point builds 1-3% and speeds 1,000- to 5,000-point builds up to 1.1x in fresh
+      // memory).
+#if !defined( QH_RING_POINTS )
+#define QH_RING_POINTS 500
+#endif
+
+      // A ring for n points: room for twice them (blocks hold dead points until the expansion
+      // passes them) and a queue entry per step (each step takes one point as its eye) and the
+      // first hand-out. Below QH_RING_POINTS an empty ring, which hands every block to the
+      // arena.
+      inline qh_ring qh_make_ring( std::size_t n, mem::arena_ref scratch ) {
+        const bool on = n >= QH_RING_POINTS;
+        return qh_ring{
+          col::block_ring<qh_point>( scratch, on ? 2 * n + 64 : 0 ),
+          col::fifo_queue<qh_block>( scratch, on ? n + 2 : 0 )
+        };
+      }
+
+      // A block of size points for faces below position until, the expansion having passed
+      // every face below done.
+      inline qh_point *qh_ring_block(
+        qh_ring &r, uint32 size, std::size_t done, uint32 until, mem::arena_ref scratch
+      ) {
+        if( r.points.cap == 0 ) {
+          return scratch.push_array<qh_point>( size );
+        }
+        while( !r.blocks.empty() && r.blocks.front()->until <= done ) {
+          r.blocks.pop();
+        }
+        r.points.release( r.blocks.empty() ? r.points.next : r.blocks.front()->start );
+        qh_point *b = r.points.try_push( size );
+        if( b == nullptr ) {
+          return scratch.push_array<qh_point>( size );
+        }
+        r.blocks.push( qh_block{ r.points.next - size, until } );
+        return b;
+      }
+
       // Copies point q into its face's part of the block (or the slot after it, for none) and
       // keeps each face's furthest as its eye.
       inline void qh_place(
@@ -628,8 +684,9 @@ namespace styx {
       }
 
       // Hands `count` points to the faces w.faces[0 .. nf): each to the face it lies furthest
-      // above, if more than eps, or to none. The faces that get any share one new block in the
-      // scratch arena, each its points in order, and each gets its furthest point as its eye. The
+      // above, if more than eps, or to none. The faces that get any share one new block from
+      // the ring (for faces below position until, the expansion having passed those below
+      // done), each its points in order, and each gets its furthest point as its eye. The
       // points are `from`, or with `from` null the input itself, skipping the indices in `skip`.
       //
       // The furthest face, kept without branches, rather than the first one above: the first
@@ -637,7 +694,8 @@ namespace styx {
       template <typename Mesh>
       void qh_distribute(
         Mesh &m, uint32 nf, const qh_point *from, const vec3 *input, const uint32 *skip,
-        uint32 count, bool inside_mostly, qh_work &w, mem::arena_ref scratch
+        uint32 count, bool inside_mostly, qh_work &w, qh_ring &ring, std::size_t done, uint32 until,
+        mem::arena_ref scratch
       ) {
         qh_make_room( w, nf, count, scratch );
         const uint32 room = w.room;
@@ -686,7 +744,7 @@ namespace styx {
         }
         w.fill[nf]      = total;
         w.best[nf]      = -DBL_MAX;
-        qh_point *block = scratch.push_array<qh_point>( total + 1 );
+        qh_point *block = qh_ring_block( ring, total + 1, done, until, scratch );
         if( from != nullptr ) {
           for( uint32 i = 0; i < count; ++i ) {
             qh_place( from[i], w.chosen[i], w.dist[i], nf, block, w );
@@ -1013,7 +1071,7 @@ namespace styx {
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_first_handout(
         Mesh &m, const vec3 *points, std::size_t n, const uint32 *skip, bool inside_mostly,
-        const Order &order, qh_work &work, mem::arena_ref scratch
+        const Order &order, qh_work &work, qh_ring &ring, mem::arena_ref scratch
       ) {
         uint32 nf0 = 0;
         qh_make_room( work, uint32( order.count ), uint32( n ), scratch );
@@ -1023,7 +1081,10 @@ namespace styx {
             work.faces[nf0++] = fb.face;
           }
         }
-        qh_distribute( m, nf0, nullptr, points, skip, uint32( n ), inside_mostly, work, scratch );
+        qh_distribute(
+          m, nf0, nullptr, points, skip, uint32( n ), inside_mostly, work, ring, 0,
+          uint32( order.count ), scratch
+        );
       }
 
       // The expansion: each face with points, in creation order, gives a step: its furthest
@@ -1032,7 +1093,7 @@ namespace styx {
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_expand(
         Mesh &m, const vec3 *points, std::size_t n, const uint32 *skip, Order &order, qh_work &work,
-        mem::arena_ref scratch
+        qh_ring &ring, mem::arena_ref scratch
       ) {
         qh_point *taken = scratch.push_array<qh_point>( n ); // a step's points to hand on
         // Faces in creation order: a face's points only ever move to newer faces, so one pass
@@ -1065,7 +1126,10 @@ namespace styx {
             work.faces[c] = m.cone[c];
             order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
           }
-          qh_distribute( m, nc, taken, points, skip, nt, false, work, scratch );
+          // Face k's points are in taken, so the expansion has passed every face up to k.
+          qh_distribute(
+            m, nc, taken, points, skip, nt, false, work, ring, k + 1, uint32( order.count ), scratch
+          );
         }
       }
 
@@ -1077,12 +1141,11 @@ namespace styx {
         uint32  count;
       };
 
+      // live and number have room for every face slot.
       template <class Mesh, class Order>
       STYX_FORCE_INLINE qh_live
-        qh_live_faces( const Mesh &m, const Order &order, mem::arena_ref scratch ) {
-        qh_live r =
-          { scratch.push_array<uint32>( m.faces.count ),
-            scratch.push_array<uint32>( m.faces.count ), 0 };
+        qh_live_faces( const Mesh &m, const Order &order, uint32 *live, uint32 *number ) {
+        qh_live r = { live, number, 0 };
         for( std::size_t k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
@@ -1119,43 +1182,66 @@ namespace styx {
           group[f]  = uint32( f );
           merged[f] = 0;
         }
+        // Each edge once, from its lower-numbered face: written every time, kept by advancing
+        // the count only then (no branch on the order of the faces' numbers).
+        struct qh_merge_edge {
+          uint32 f, g, sf, sg, far_f, far_g;
+        };
+        qh_merge_edge *edges = scratch.push_array<qh_merge_edge>( 3 * std::size_t( nf ) / 2 + 2 );
+        std::size_t    ne    = 0;
         for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 sf = live[f];
+          const uint32   sf = live[f];
+          const fm_face &x  = m.faces[sf];
           for( uint32 e = 0; e < 3; ++e ) {
-            const uint32 sg = m.faces[sf].n[e];
-            const uint32 g  = number[sg];
-            if( g < f ) {
-              continue;
+            const uint32   sg = x.n[e];
+            const fm_face &y  = m.faces[sg];
+            qh_merge_edge &q  = edges[ne];
+            q.f               = f;
+            q.g               = number[sg];
+            q.sf              = sf;
+            q.sg              = sg;
+            q.far_f           = x.v[( e + 2 ) % 3];
+            const uint32 ge   = m.edge_to( sg, sf );
+            q.far_g           = y.v[( ge + 2 ) % 3];
+            ne += q.g > f ? 1 : 0;
+          }
+        }
+        // Each edge's far corners against the other face's plane, in a pass of their own: the
+        // loads of every edge's records overlap, with no branch between them.
+        fp64 *by_f_dist = scratch.push_array<fp64>( ne + 1 );
+        fp64 *by_g_dist = scratch.push_array<fp64>( ne + 1 );
+        for( std::size_t k = 0; k < ne; ++k ) {
+          by_f_dist[k] = m.distance( edges[k].sf, points[edges[k].far_g] );
+          by_g_dist[k] = m.distance( edges[k].sg, points[edges[k].far_f] );
+        }
+        for( std::size_t k = 0; k < ne; ++k ) {
+          const qh_merge_edge &q = edges[k];
+          const uint32         f = q.f, g = q.g, sf = q.sf, sg = q.sg;
+          // Judged by the better-shaped triangle's plane: a thin triangle's plane is only good
+          // to about eps over its sine, which can reject a coplanar neighbour (a prism's cap,
+          // split by Quickhull into slivers between consecutive rim points).
+          // Both planes first: where they agree (every edge of a sphere's hull) the shapes,
+          // each a square root and a division, aren't needed.
+          const bool by_f  = by_f_dist[k] > -eps;
+          const bool by_g  = by_g_dist[k] > -eps;
+          const bool merge = by_f == by_g                                           ? by_f :
+                             qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ? by_f :
+                                                                                      by_g;
+          if( merge ) {
+            any       = true;
+            merged[f] = 1;
+            merged[g] = 1;
+            uint32 a = f, b = g;
+            while( group[a] != a ) {
+              a = group[a];
             }
-            uint32 ge    = m.edge_to( sg, sf );
-            uint32 far_g = m.faces[sg].v[( ge + 2 ) % 3];
-            uint32 far_f = m.faces[sf].v[( e + 2 ) % 3];
-            // Judged by the better-shaped triangle's plane: a thin triangle's plane is only good
-            // to about eps over its sine, which can reject a coplanar neighbour (a prism's cap,
-            // split by Quickhull into slivers between consecutive rim points).
-            // Both planes first: where they agree (every edge of a sphere's hull) the shapes,
-            // each a square root and a division, aren't needed.
-            const bool by_f  = m.distance( sf, points[far_g] ) > -eps;
-            const bool by_g  = m.distance( sg, points[far_f] ) > -eps;
-            const bool merge = by_f == by_g                                           ? by_f :
-                               qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ? by_f :
-                                                                                        by_g;
-            if( merge ) {
-              any       = true;
-              merged[f] = 1;
-              merged[g] = 1;
-              uint32 a = f, b = g;
-              while( group[a] != a ) {
-                a = group[a];
-              }
-              while( group[b] != b ) {
-                b = group[b];
-              }
-              if( a < b ) {
-                group[b] = a;
-              } else {
-                group[a] = b;
-              }
+            while( group[b] != b ) {
+              b = group[b];
+            }
+            if( a < b ) {
+              group[b] = a;
+            } else {
+              group[a] = b;
             }
           }
         }
@@ -1332,13 +1418,23 @@ namespace styx {
         QH_PHASE( 1 );
         qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, eps, order );
         QH_PHASE( 2 );
-        qh_work      work;
-        const uint32 skip[4] = { i0, i1, i2, i3 };
-        qh_first_handout( m, points, n, skip, extremes > 0, order, work, scratch );
+        // The memory the expansion uses is dead once the live faces are listed: everything pushed
+        // after the mark (the ring, the work lists, the order's later blocks) is given back
+        // then, and the stages after reuse it while it is still in the caches. The live faces'
+        // lists come first, below the mark, sized for every face slot the flat mesh has.
+        static_assert( Storage::flat, "nothing of the mesh is pushed after the mark" );
+        uint32           *live   = scratch.push_array<uint32>( fm_face_room( n ) );
+        uint32           *number = scratch.push_array<uint32>( fm_face_room( n ) );
+        const std::size_t mark   = scratch.pos();
+        qh_work           work;
+        qh_ring           ring    = qh_make_ring( n, scratch );
+        const uint32      skip[4] = { i0, i1, i2, i3 };
+        qh_first_handout( m, points, n, skip, extremes > 0, order, work, ring, scratch );
         QH_PHASE( 3 );
-        qh_expand( m, points, n, skip, order, work, scratch );
+        qh_expand( m, points, n, skip, order, work, ring, scratch );
         QH_PHASE( 4 );
-        const qh_live   lf    = qh_live_faces( m, order, scratch );
+        const qh_live lf = qh_live_faces( m, order, live, number );
+        scratch.pop( scratch.pos() - mark );
         const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
         const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
         const qh_mass   mass  = qh_mass_of( points, polys );

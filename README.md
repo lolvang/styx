@@ -51,7 +51,7 @@ All types live in namespace `styx`.
 - **Memory arenas** (`styx::mem`): fixed, growing and buffer arenas, untyped and typed; see
   [Memory arenas](#memory-arenas).
 - **Collections** (`styx::col`): views (`slice<T>`, `str_slice`), arrays (`fixed_array`,
-  `block_array`), a `hash_map`, finished UTF-8 text (`str`) and a `string_builder`, all on
+  `block_array`), rings (`ring_buffer`, `fifo_queue`, `block_ring`), a `hash_map`, finished UTF-8 text (`str`) and a `string_builder`, all on
   arenas; see [Collections](#collections).
 - **OS layer** (`styx::os`): the page calls (`info`, `reserve`, `commit`, `decommit`, `release`)
   and the raw clock (`ticks`, `tick_seconds`) the rest of styx is built on, one function per OS
@@ -399,6 +399,9 @@ struct str_slice { const char *data; std::size_t size; };          // a view of 
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
 template <class K, class V, std::size_t EntriesPerBlock = 256> class hash_map;
+template <class T> struct ring_buffer;                              // index wraps around
+template <class T> struct fifo_queue;                               // first in, first out
+template <class T> struct block_ring;                               // blocks, oldest released first
 ```
 
 **Arrays** come in three kinds, by how they may grow. None ever moves an element, so pointers to
@@ -435,6 +438,32 @@ for( std::size_t k = 0; k < particles.blocks; ++k ) {
   }
 }
 ```
+
+**Rings** are arrays whose index wraps around: position i is slot i % capacity, and positions
+only grow, so a later element always has a higher position. Like a fixed array, each takes its
+memory at once when made and never grows.
+
+A `ring_buffer<T>` is the ring itself: a power-of-two count of slots (the capacity asked for,
+rounded up), indexed by any position. A `fifo_queue<T>` keeps first in, first out order on one:
+`push` at the back, `pop( n = 1 )` from the front, `front()`, `back()` and `operator[]` counted
+from the front, with `first` and `next` as its public positions. A `block_ring<T>` hands out
+contiguous blocks of any size and takes them back oldest first, for data that dies in the order
+it was made: `try_push( n )` gives n elements or `nullptr`, and `release( p )` ends everything
+before position p. A block that would cross the ring's end starts at the next lap instead.
+
+```cpp
+col::block_ring<point>       pts( arena, 4096 );
+col::fifo_queue<std::size_t> starts( arena, 256 ); // each live block's start
+point *b = pts.try_push( n );                      // starts at position pts.next - n
+starts.push( pts.next - n );
+...
+starts.pop();                                      // the oldest block is done
+pts.release( starts.empty() ? pts.next : *starts.front() );
+```
+
+Quickhull keeps the points each step hands on in a block ring with a queue of the blocks. Its
+faces are handled in creation order and points only move to newer faces, so the blocks die
+oldest first and the ring's memory is reused through the build.
 
 **Text is UTF-8**, so every Unicode character fits and sizes are in bytes. A `str_slice` may point
 into the middle of other text, so no zero byte follows it; a `str` promises one, so its `data`
