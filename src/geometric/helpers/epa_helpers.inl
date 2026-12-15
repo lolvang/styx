@@ -117,7 +117,7 @@ namespace styx {
         : mesh( a, epa_max_points ), pa( a, epa_max_points ), pb( a, epa_max_points ) {}
 
         uint32 add_point( const gjk_vertex &v ) {
-          mesh.points.push( v.w );
+          mesh.add_point( v.w );
           pa.push( v.a );
           pb.push( v.b );
           return uint32( mesh.points.count - 1 );

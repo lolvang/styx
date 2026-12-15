@@ -23317,16 +23317,22 @@ namespace styx {
         little<uint32>   visible; // the last search's visible faces
         little<fm_edge>  horizon; // the last search's horizon, a loop
         little<fm_frame> stack;
-        little<fm_rim>   rim;  // add_cone's horizon, read up front
-        little<uint32>   cone; // the last add_cone's faces, in order
+        little<fm_rim>   rim;     // add_cone's horizon, read up front
+        little<uint32>   cone;    // the last add_cone's faces, in order
+        big<uint32>      seen_at; // per point: the last search whose horizon started an edge there
         // A flat mesh's fan planes from batch::fan_planes, padded (unused in a block mesh,
         // whose points aren't one array).
         little<vec3> fan_normals;
         little<fp64> fan_offsets;
-        uint32       search;  // the current search's mark
-        uint32       born;    // faces made so far
-        fp64         eps;     // a point further than this above a face sees it
-        fp64         outside; // Quickhull: a point further than this above a face is outside
+        // Faces within rounding of the eye's plane that find_horizon took in because a fan face
+        // would fold over them, for the eye being added (few; at most fm_forced_room).
+        static constexpr uint32 fm_forced_room = 16;
+        uint32                  forced[fm_forced_room];
+        uint32                  forced_count = 0;
+        uint32                  search; // the current search's mark
+        uint32                  born;   // faces made so far
+        fp64                    eps;    // a point further than this above a face sees it
+        fp64 outside; // Quickhull: a point further than this above a face is outside
 
         // n: the points the mesh will hold, which sizes a flat mesh's lists (blocks ignore it).
         explicit fm_mesh_of( mem::arena_ref a, std::size_t n = 0 )
@@ -23338,12 +23344,18 @@ namespace styx {
           stack( Storage::template make<little<fm_frame>>( a, fm_face_room( n ) ) ),
           rim( Storage::template make<little<fm_rim>>( a, fm_edge_room( n ) ) ),
           cone( Storage::template make<little<uint32>>( a, fm_edge_room( n ) ) ),
+          seen_at( Storage::template make<big<uint32>>( a, n ) ),
           fan_normals( Storage::template make<little<vec3>>( a, fm_edge_room( n ) ) ),
           fan_offsets( Storage::template make<little<fp64>>( a, fm_edge_room( n ) ) ), search( 0 ),
           born( 0 ), eps( 0 ), outside( 0 ) {}
 
         fp64 distance( uint32 f, const vec3 &p ) const {
           return dot( faces[f].normal, p ) - faces[f].offset;
+        }
+
+        void add_point( const vec3 &p ) {
+          points.push( p );
+          seen_at.push( 0 );
         }
 
         uint32 add_face( uint32 a, uint32 b, uint32 c ) {
@@ -23386,11 +23398,107 @@ namespace styx {
           return x.n[0] == g ? 0 : ( x.n[1] == g ? 1 : 2 );
         }
 
+        // Whether the fan face over edge e of face f, to the eye, would fold over the face g
+        // beyond that edge: its normal turned against g's, or g's third corner more than eps
+        // above it. Asked only when the eye is within rounding of g's plane, where the fan face
+        // lies almost in it.
+        bool folds( uint32 f, uint32 e, uint32 g, const vec3 &eye ) const {
+          const fm_face &x = faces[f];
+          const fm_face &y = faces[g];
+          const uint32   a = x.v[e];
+          const uint32   b = x.v[( e + 1 ) % 3];
+          const uint32   c =
+            y.v[0] != a && y.v[0] != b ? y.v[0] : ( y.v[1] != a && y.v[1] != b ? y.v[1] : y.v[2] );
+          const vec3 n = cross( points[b] - points[a], eye - points[a] );
+          return dot( n, y.normal ) < 0 || dot( n, points[c] - points[a] ) > eps * len( n );
+        }
+
         // Finds the faces that the point `eye` sees, starting from `start` (which must see it),
         // and the horizon around them: the edges between a face it sees and one it doesn't, as a
-        // closed loop, each edge's end the next one's start. A depth-first search over the
-        // faces, crossing each edge the way the faces are wound.
+        // closed loop, each edge's end the next one's start. A face within rounding of the eye's
+        // plane (64 eps) that a fan face would lie turned over on goes with the seen ones: that is
+        // decided per face once the horizon is known, and the search run again (rare).
         void find_horizon( uint32 start, const vec3 &eye ) {
+          forced_count = 0;
+          for( ;; ) {
+            search_from( start, eye );
+            bool more = false;
+            for( std::size_t i = 0; i < horizon.count && forced_count < fm_forced_room; ++i ) {
+              const fm_edge &he = horizon[i];
+              const uint32   g  = faces[he.face].n[he.e];
+              if(
+                faces[g].mark != search && distance( g, eye ) > -64 * eps &&
+                folds( he.face, he.e, g, eye )
+              ) {
+                faces[g].mark          = search; // listed once
+                forced[forced_count++] = g;
+                more                   = true;
+              }
+            }
+            if( !more ) {
+              more = force_islands();
+            }
+            if( !more ) {
+              return;
+            }
+          }
+        }
+
+        // The horizon is one simple loop unless rounding left faces the eye doesn't see inside
+        // the ones it sees, an island (impossible exactly: both sides of the horizon are one
+        // piece each). The search's order then splices the island's loop in where it touches,
+        // so a vertex starts two edges: the faces beyond the shorter stretch between them go
+        // with the seen ones. True if any did.
+        bool force_islands() {
+          const std::size_t h = horizon.count;
+          std::size_t       i = 0, j = h;
+          for( std::size_t k = 0; k < h; ++k ) {
+            const uint32 v = start_of( horizon[k] );
+            if( seen_at[v] == search ) {
+              j = k;
+              break;
+            }
+            seen_at[v] = search;
+          }
+          if( j == h ) {
+            return false;
+          }
+          const uint32 v = start_of( horizon[j] );
+          while( start_of( horizon[i] ) != v ) {
+            ++i;
+          }
+          // Edges i .. j - 1 are one stretch, the rest the other.
+          const bool inner = 2 * ( j - i ) <= h;
+          bool       more  = false;
+          for( std::size_t k = 0; k < h && forced_count < fm_forced_room; ++k ) {
+            const bool in_stretch = k >= i && k < j;
+            if( in_stretch != inner ) {
+              continue;
+            }
+            const uint32 g = faces[horizon[k].face].n[horizon[k].e];
+            if( faces[g].mark != search ) {
+              faces[g].mark          = search;
+              forced[forced_count++] = g;
+              more                   = true;
+            }
+          }
+          return more;
+        }
+
+        uint32 start_of( const fm_edge &x ) const { return faces[x.face].v[x.e]; }
+        uint32 end_of( const fm_edge &x ) const { return faces[x.face].v[( x.e + 1 ) % 3]; }
+
+        bool is_forced( uint32 g ) const {
+          for( uint32 i = 0; i < forced_count; ++i ) {
+            if( forced[i] == g ) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        // One depth-first search over the faces, crossing each edge the way the faces are wound.
+        void search_from( uint32 start, const vec3 &eye ) {
           ++search;
           visible.clear();
           horizon.clear();
@@ -23411,7 +23519,7 @@ namespace styx {
             if( faces[g].mark == search ) {
               continue;
             }
-            if( distance( g, eye ) > eps ) {
+            if( distance( g, eye ) > eps || ( forced_count > 0 && is_forced( g ) ) ) {
               faces[g].mark = search;
               visible.push( g );
               stack.push( fm_frame{ g, ( edge_to( g, f ) + 1 ) % 3, 0, 2 } );
@@ -23980,15 +24088,16 @@ namespace styx {
       // above, if more than m.outside, or to none. The faces that get any share one new block from
       // the ring (for faces below position until, the expansion having passed those below
       // done), each its points in order, and each gets its furthest point as its eye. The
-      // points are `from`, or with `from` null the input itself, skipping the indices in `skip`.
+      // points are `from`, or with `from` null the input itself, skipping the `skips` indices in
+      // `skip`.
       //
       // The furthest face, kept without branches, rather than the first one above: the first
       // stops early but at an unpredictable face, and leaves points on faces that die sooner.
       template <typename Mesh>
       void qh_distribute(
         Mesh &m, uint32 nf, const qh_point *from, const vec3 *input, const uint32 *skip,
-        uint32 count, bool inside_mostly, qh_work &w, qh_ring &ring, std::size_t done, uint32 until,
-        mem::arena_ref scratch
+        uint32 skips, uint32 count, bool inside_mostly, qh_work &w, qh_ring &ring, std::size_t done,
+        uint32 until, mem::arena_ref scratch
       ) {
         qh_make_room( w, nf, count, scratch );
         const uint32 room = w.room;
@@ -24017,7 +24126,7 @@ namespace styx {
             xyz, 4, count, nx, ny, nz, no, nf, m.outside, w.chosen, w.dist, inside_mostly
           );
           if( from == nullptr ) {
-            for( uint32 k = 0; k < 4; ++k ) { // the corners already in the hull go to no face
+            for( uint32 k = 0; k < skips; ++k ) { // the points already in the hull go to no face
               if( skip[k] < count ) {
                 w.chosen[skip[k]] = nf;
               }
@@ -24293,16 +24402,25 @@ namespace styx {
         return t;
       }
 
+      // The points already in the hull before the first hand-out: the tetrahedron's corners and
+      // the extremes added to it. The hand-out skips them: a vertex lies on its faces, but
+      // rounding can put it a little above a coplanar neighbour, which would add it again.
+      struct qh_added {
+        uint32 point[4 + 26];
+        uint32 count;
+      };
+
       // The broad phase's insertion: the extremes (hull vertices) are added to the tetrahedron
       // furthest first, as Quickhull picks its points; each keeps the face it lies furthest
       // above, rechecked against the new faces after each addition (or all of them when its
       // face died). One a face doesn't see by more than eps is inside for good.
       template <class Mesh, class Order>
-      STYX_FORCE_INLINE void qh_insert_extremes(
+      STYX_FORCE_INLINE qh_added qh_insert_extremes(
         Mesh &m, const vec3 *points, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
         const qh_tet &tetra, const uint32 *extreme, uint32 extremes, fp64 eps, Order &order
       ) {
-        const uint32 *tet = tetra.face;
+        const uint32 *tet   = tetra.face;
+        qh_added      added = { { i0, i1, i2, i3 }, 4 };
         uint32        cand[26];
         fm_born       cand_face[26];
         fp64          cand_dist[26];
@@ -24343,9 +24461,10 @@ namespace styx {
           const uint32 p = cand[pick];
           m.find_horizon( cand_face[pick].face, points[p] );
           m.add_cone( p );
-          cand[pick]      = cand[--candidates];
-          cand_face[pick] = cand_face[candidates];
-          cand_dist[pick] = cand_dist[candidates];
+          added.point[added.count++] = p;
+          cand[pick]                 = cand[--candidates];
+          cand_face[pick]            = cand_face[candidates];
+          cand_dist[pick]            = cand_dist[candidates];
           for( std::size_t c = 0; c < m.cone.count; ++c ) {
             order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
           }
@@ -24367,13 +24486,14 @@ namespace styx {
             }
           }
         }
+        return added;
       }
 
       // The first hand-out: each point to the polytope's face it lies furthest above, if any
-      // (the four corners skipped).
+      // (the points already in it skipped).
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_first_handout(
-        Mesh &m, const vec3 *points, std::size_t n, const uint32 *skip, bool inside_mostly,
+        Mesh &m, const vec3 *points, std::size_t n, const qh_added &added, bool inside_mostly,
         const Order &order, qh_work &work, qh_ring &ring, mem::arena_ref scratch
       ) {
         uint32 nf0 = 0;
@@ -24385,8 +24505,8 @@ namespace styx {
           }
         }
         qh_distribute(
-          m, nf0, nullptr, points, skip, uint32( n ), inside_mostly, work, ring, 0,
-          uint32( order.count ), scratch
+          m, nf0, nullptr, points, added.point, added.count, uint32( n ), inside_mostly, work, ring,
+          0, uint32( order.count ), scratch
         );
       }
 
@@ -24395,8 +24515,8 @@ namespace styx {
       // the eye in their place, and their points handed to the fan.
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_expand(
-        Mesh &m, const vec3 *points, std::size_t n, const uint32 *skip, Order &order, qh_work &work,
-        qh_ring &ring, mem::arena_ref scratch
+        Mesh &m, const vec3 *points, std::size_t n, Order &order, qh_work &work, qh_ring &ring,
+        mem::arena_ref scratch
       ) {
         qh_point *taken = scratch.push_array<qh_point>( n ); // a step's points to hand on
         // Faces in creation order: a face's points only ever move to newer faces, so one pass
@@ -24431,7 +24551,8 @@ namespace styx {
           }
           // Face k's points are in taken, so the expansion has passed every face up to k.
           qh_distribute(
-            m, nc, taken, points, skip, nt, false, work, ring, k + 1, uint32( order.count ), scratch
+            m, nc, taken, points, nullptr, 0, nt, false, work, ring, k + 1, uint32( order.count ),
+            scratch
           );
         }
       }
@@ -24471,19 +24592,54 @@ namespace styx {
         bool    any;
       };
 
+      // Whether a triangle keeps its corners: none within eps of the segment between the other
+      // two. Its nearest corner is the one across its longest edge, at the height onto that
+      // edge, whose foot lies inside it (the angles at a longest edge's ends are acute); so the
+      // polygon check's three distances, each with a division, are one comparison of the area
+      // against the longest edge, the same answer. A triangle that loses a corner is dropped.
+      STYX_FORCE_INLINE bool qh_triangle_keeps(
+        const vec3 &a, const vec3 &b, const vec3 &c, fp64 eps2
+      ) {
+        const vec3 ab = b - a, bc = c - b, ca = a - c;
+        const fp64 l0 = len_sqr( ab ), l1 = len_sqr( bc ), l2 = len_sqr( ca );
+        const fp64 longest = l0 > l1 ? ( l0 > l2 ? l0 : l2 ) : ( l1 > l2 ? l1 : l2 );
+        // height^2 = |ab x ac|^2 / longest, against eps^2.
+        return len_sqr( cross( ab, ca ) ) > eps2 * longest;
+      }
+
+      // Whether face f (slot s) is a sliver for the exact merge: under 1024 eps high over its
+      // longest edge, so that its plane is good to only about 1e-3. Worked out once per face,
+      // when an edge of it merges, and kept in `slim`.
+      template <class Mesh>
+      STYX_FORCE_INLINE bool qh_slim(
+        const Mesh &m, const vec3 *points, uint32 s, uint8 *slim, uint32 f, fp64 eps
+      ) {
+        if( slim[f] == 0 ) {
+          const fm_face &x = m.faces[s];
+          const fp64     h = 1024 * eps;
+          slim[f] =
+            qh_triangle_keeps( points[x.v[0]], points[x.v[1]], points[x.v[2]], h * h ) ? 1 : 2;
+        }
+        return slim[f] == 2;
+      }
+
       template <class Mesh>
       STYX_FORCE_INLINE qh_groups qh_merge_coplanar(
         const Mesh &m, const vec3 *points, const qh_live &lf, fp64 eps, mem::arena_ref scratch
       ) {
-        const uint32  nf     = lf.count;
-        const uint32 *live   = lf.live;
-        const uint32 *number = lf.number;
-        uint32       *group  = scratch.push_array<uint32>( nf );
-        uint8        *merged = scratch.push_array<uint8>( nf );
-        bool          any    = false;
+        const uint32  nf         = lf.count;
+        const uint32 *live       = lf.live;
+        const uint32 *number     = lf.number;
+        uint32       *group      = scratch.push_array<uint32>( nf );
+        uint8        *merged     = scratch.push_array<uint8>( nf );
+        bool          any        = false;
+        uint8        *slim       = scratch.push_array_zeroed<uint8>( nf ); // 0 unknown, 1 no, 2 yes
+        uint32       *host       = scratch.push_array<uint32>( nf ); // a sliver's group to join
+        fp64         *host_shape = scratch.push_array<fp64>( nf );
         for( std::size_t f = 0; f < nf; ++f ) {
           group[f]  = uint32( f );
           merged[f] = 0;
+          host[f]   = qh_none;
         }
         // Each edge once, from its lower-numbered face: written every time, kept by advancing
         // the count only then (no branch on the order of the faces' numbers).
@@ -24530,7 +24686,30 @@ namespace styx {
           const bool merge = by_f == by_g                                           ? by_f :
                              qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ? by_f :
                                                                                       by_g;
+          // A sliver (a face under 1024 eps high, its plane good to only about 1e-3) can lie
+          // within eps of the planes of neighbours that are not coplanar, and join them all
+          // into one bent group: it joins no group here, only its best-shaped mergeable
+          // neighbour's below.
           if( merge ) {
+            const bool slim_f = qh_slim( m, points, sf, slim, f, eps );
+            const bool slim_g = qh_slim( m, points, sg, slim, g, eps );
+            if( slim_f || slim_g ) {
+              if(
+                slim_f && !slim_g &&
+                ( host[f] == qh_none || qh_shape( m, points, sg ) > host_shape[f] )
+              ) {
+                host[f]       = g;
+                host_shape[f] = qh_shape( m, points, sg );
+              }
+              if(
+                slim_g && !slim_f &&
+                ( host[g] == qh_none || qh_shape( m, points, sf ) > host_shape[g] )
+              ) {
+                host[g]       = f;
+                host_shape[g] = qh_shape( m, points, sf );
+              }
+              continue;
+            }
             any       = true;
             merged[f] = 1;
             merged[g] = 1;
@@ -24547,6 +24726,20 @@ namespace styx {
               group[a] = b;
             }
           }
+        }
+        for( uint32 f = 0; f < nf; ++f ) {
+          const uint32 g = host[f];
+          if( g == qh_none ) {
+            continue;
+          }
+          any       = true;
+          merged[f] = 1;
+          merged[g] = 1;
+          uint32 b  = g;
+          while( group[b] != b ) {
+            b = group[b];
+          }
+          group[f] = b; // f was alone: nothing else hangs on it
         }
         for( std::size_t f = 0; f < nf && any; ++f ) {
           uint32 r = uint32( f );
@@ -24668,21 +24861,6 @@ namespace styx {
         return qh_groups{ group, merged, any };
       }
 
-      // Whether a triangle keeps its corners: none within eps of the segment between the other
-      // two. Its nearest corner is the one across its longest edge, at the height onto that
-      // edge, whose foot lies inside it (the angles at a longest edge's ends are acute); so the
-      // polygon check's three distances, each with a division, are one comparison of the area
-      // against the longest edge, the same answer. A triangle that loses a corner is dropped.
-      STYX_FORCE_INLINE bool qh_triangle_keeps(
-        const vec3 &a, const vec3 &b, const vec3 &c, fp64 eps2
-      ) {
-        const vec3 ab = b - a, bc = c - b, ca = a - c;
-        const fp64 l0 = len_sqr( ab ), l1 = len_sqr( bc ), l2 = len_sqr( ca );
-        const fp64 longest = l0 > l1 ? ( l0 > l2 ? l0 : l2 ) : ( l1 > l2 ? l1 : l2 );
-        // height^2 = |ab x ac|^2 / longest, against eps^2.
-        return len_sqr( cross( ab, ca ) ) > eps2 * longest;
-      }
-
       // A lone triangle's polygon: its corners from v[0], where the polygon walk would start,
       // and its face's normal (the area sum normalised); nothing if it loses a corner.
       STYX_FORCE_INLINE void qh_push_triangle(
@@ -24747,6 +24925,8 @@ namespace styx {
           }
         }
         uint32 *loop = scratch.push_array<uint32>( n + 1 );
+        uint8  *loop_poly =
+          scratch.push_array_zeroed<uint8>( nf ); // a group's outline, not a triangle
         for( uint32 r = 0; r < nf; ++r ) {
           if( merged[r] == 0 ) {
             qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
@@ -24780,25 +24960,68 @@ namespace styx {
             }
             continue;
           }
-          // Squared, against eps squared: no square root per corner; and the neighbours
-          // carried along rather than found by two divisions (% k) per corner.
-          std::size_t kept = 0;
-          uint32      prev = loop[k - 1], cur = loop[0];
           for( std::size_t i = 0; i < k; ++i ) {
-            const uint32 nxt = loop[i + 1 < k ? i + 1 : 0];
-            if( qh_segment_distance_sqr( points[cur], points[prev], points[nxt] ) > eps2 ) {
-              polys.verts.push( cur );
-              ++kept;
-            }
-            prev = cur;
-            cur  = nxt;
+            polys.verts.push( loop[i] );
           }
-          if( kept < 3 ) {
-            polys.verts.pop( kept );
-            continue;
-          }
+          loop_poly[polys.count()] = 1;
           polys.close( norm( area[r] ) );
         }
+
+        // The group outlines' corners where they run straight on, dropped. A vertex where more
+        // than two polygons meet is a corner of the others and stays (dropped from this outline
+        // alone it would leave a T-junction). One on exactly two outlines lies on the line where
+        // their planes meet and goes whatever rounding says: kept, its two neighbours both
+        // along that line, a climb would stop there. One on a lone triangle too is dropped only
+        // within eps of the line through its neighbours (squared, against eps squared: no square
+        // root per corner). The neighbours are carried along rather than found by two divisions
+        // (% k) per corner, and the polygons compacted in place. Each vertex counts its outline
+        // corners in the low half and its triangle corners in the high half.
+        uint32 *corners = scratch.push_array_zeroed<uint32>( n );
+        for( std::size_t q = 0; q < polys.count(); ++q ) {
+          const uint32 add = loop_poly[q] != 0 ? 1u : 0x10000u;
+          for( uint32 i = polys.first[q]; i < polys.first[q + 1]; ++i ) {
+            corners[polys.verts[i]] += add;
+          }
+        }
+        std::size_t to = 0, kept_polys = 0;
+        for( std::size_t q = 0; q < polys.count(); ++q ) {
+          const uint32      b = polys.first[q], e = polys.first[q + 1];
+          const std::size_t start = to;
+          if( loop_poly[q] == 0 ) {
+            for( uint32 i = b; i < e; ++i ) {
+              polys.verts[to++] = polys.verts[i];
+            }
+          } else {
+            const std::size_t k    = e - b;
+            uint32            prev = polys.verts[e - 1], cur = polys.verts[b];
+            uint32            first = cur; // read before the compaction can write over it
+            for( std::size_t i = 0; i < k; ++i ) {
+              const uint32 nxt   = i + 1 < k ? polys.verts[b + i + 1] : first;
+              const uint32 c     = corners[cur];
+              const uint32 total = ( c & 0xffffu ) + ( c >> 16 );
+              if(
+                total > 2 ||
+                ( c > 2 &&
+                  qh_segment_distance_sqr( points[cur], points[prev], points[nxt] ) > eps2 )
+              ) {
+                polys.verts[to++] = cur;
+              }
+              prev = cur;
+              cur  = nxt;
+            }
+            if( to - start < 3 ) {
+              to = start;
+              continue;
+            }
+          }
+          polys.first[kept_polys]   = uint32( start );
+          polys.normals[kept_polys] = polys.normals[q];
+          ++kept_polys;
+        }
+        polys.first[kept_polys] = uint32( to );
+        polys.first.count       = kept_polys + 1;
+        polys.normals.count     = kept_polys;
+        polys.verts.count       = to;
         return polys;
       }
 
@@ -24843,14 +25066,15 @@ namespace styx {
         m.eps           = eps;
         m.outside       = tol > eps ? tol : eps;
         for( std::size_t i = 0; i < n; ++i ) {
-          m.points.push( points[i] );
+          m.add_point( points[i] );
         }
         // Every face in creation order; an entry whose slot was reused is stale.
         col::block_array<fm_born, Large> order( scratch );
         const qh_tet                     t = qh_tetrahedron( m, i0, i1, i2, i3, nrm, order );
         QH_PHASE( 0 );
         QH_PHASE( 1 );
-        qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, m.outside, order );
+        const qh_added added =
+          qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, m.outside, order );
         QH_PHASE( 2 );
         // The memory the expansion uses is dead once the live faces are listed: everything pushed
         // after the mark (the ring, the work lists, the order's later blocks) is given back
@@ -24861,11 +25085,10 @@ namespace styx {
         uint32           *number = scratch.push_array<uint32>( fm_face_room( n ) );
         const std::size_t mark   = scratch.pos();
         qh_work           work;
-        qh_ring           ring    = qh_make_ring( n, scratch );
-        const uint32      skip[4] = { i0, i1, i2, i3 };
-        qh_first_handout( m, points, n, skip, extremes > 0, order, work, ring, scratch );
+        qh_ring           ring = qh_make_ring( n, scratch );
+        qh_first_handout( m, points, n, added, extremes > 0, order, work, ring, scratch );
         QH_PHASE( 3 );
-        qh_expand( m, points, n, skip, order, work, ring, scratch );
+        qh_expand( m, points, n, order, work, ring, scratch );
         QH_PHASE( 4 );
         const qh_live lf = qh_live_faces( m, order, live, number );
         scratch.pop( scratch.pos() - mark );
@@ -25494,7 +25717,7 @@ namespace styx {
         : mesh( a, epa_max_points ), pa( a, epa_max_points ), pb( a, epa_max_points ) {}
 
         uint32 add_point( const gjk_vertex &v ) {
-          mesh.points.push( v.w );
+          mesh.add_point( v.w );
           pa.push( v.a );
           pb.push( v.b );
           return uint32( mesh.points.count - 1 );
