@@ -211,16 +211,24 @@ namespace styx {
             }
           }
           if( hull_has_faces( h ) && ( h.dimension == 3 || most >= feature_cos ) ) {
-            // The face walked into room for every vertex, the rest given back.
+            // The face walked into room for every vertex, the rest given back. A lean hull's
+            // face may be a merged group, whose corners lie up to the merge tolerance off one
+            // plane: they are moved onto the plane through the outermost of them, so that none
+            // is deeper than the polygon (the contact's deepest point is such a corner).
             uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
             f.count     = hull_face( h, best, ids );
             scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-            f.points = scratch.push_array<vec3>( f.count );
+            normal     = h.normals[best];
+            f.points   = scratch.push_array<vec3>( f.count );
+            fp64 outer = -1e300;
             for( uint32 k = 0; k < f.count; ++k ) {
               const uint32 v = ids[k];
               f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+              outer          = fmax( outer, dot( normal, f.points[k] ) );
             }
-            normal = h.normals[best];
+            for( uint32 k = 0; k < f.count; ++k ) {
+              f.points[k] += normal * ( outer - dot( normal, f.points[k] ) );
+            }
           } else {
             f.count     = 1;
             f.points    = scratch.push_array<vec3>( 1 );

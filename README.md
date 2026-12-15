@@ -600,16 +600,19 @@ length 1. A shape is 128 bytes, aligned to 32.
 ### Convex hulls
 
 There are two hulls of a point set, both built with Quickhull in an arena. `make_convex_hull` gives
-the full hull, with its faces as vertex lists and planes, for general use. `make_hull_data` gives
-the lean hull a shape keeps, with only what the shape reads, and `make_hull` places a shape of it.
-The shape points to the hull data and never owns it, so many shapes can share one hull.
+the full hull, exact, with its faces as vertex lists and planes, for general use. `make_hull_data`
+gives the lean hull a shape keeps, simplified within a tolerance and with only what the shape
+reads, and `make_hull` places a shape of it. The shape points to the hull data and never owns it,
+so many shapes can share one hull.
 
 ```cpp
 const convex_hull *make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
                                      mem::arena_ref scratch );
 
 const hull_data *make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
-                                 mem::arena_ref scratch );
+                                 mem::arena_ref scratch,
+                                 hull_interior interior = hull_interior_unknown,
+                                 fp64 tolerance = hull_default_tolerance ); // 1e-3
 
 shape make_hull( const vec3 &position, const quat &rotation, const hull_data *hull,
                  fp64 radius = 0 );
@@ -624,10 +627,23 @@ Both hulls hold the vertices as separate x, y and z arrays, which the support fu
 at a time, each face's normal, and each vertex's neighbours along the edges. The full hull adds each
 face's vertex list and plane. The lean hull instead keeps each vertex's neighbours in turn round it
 and each face's first edge, so that a face is walked along the edges when the contact manifold or
-the debug mesh needs its corners, plus a start table for the support function. Both have the same
-vertices, normals and faces. The vertices are moved onto the hull's centre of mass, and `centroid`
-says where that was among the input points: a shape placed there covers them. The result is
-bit-identical across the levels of one FMA family.
+the debug mesh needs its corners, plus a start table for the support function. The vertices are
+moved onto the hull's centre of mass, and `centroid` says where that was among the input points: a
+shape placed there covers them, to within the lean hull's tolerance. The result is bit-identical
+across the levels of one FMA family.
+
+The lean hull is simplified within a tolerance: `tolerance` (1e-3 by default) times half the
+points' bounding box diagonal; 0 turns it off. While Quickhull grows the hull, a point less than
+that outside it so far counts as inside and is never added; the hull only grows, so such a point
+stays within the tolerance of the final hull. Faces that lie within it of one plane then merge into
+one polygon, whose corners lie up to it off the plane. A mesh whose flat sides are a little noisy
+(scanned, remeshed, meshed in float) would otherwise keep each side as many slivers, and a contact
+manifold would rest on one of them. The lean hull lies
+inside the full one, by at most the tolerance, and its vertices are some of the full hull's.
+explorations/manifold_face measures it: a 400-point scanned box gives 8 vertices and 6 faces
+instead of 69 and 134 (800 against 9,144 bytes), builds 4.4 times faster, and rests on its whole
+side; dense inputs build faster (a 4,000-point prism six times, a sphere 1.4 times); and small hulls
+of points on curved surfaces build up to 7% slower, for the merge.
 
 For n points, `out` gets at most 164 · n + 352 bytes for the full hull and 132 · n + 352 for the
 lean one, reached when every point ends up on the hull. `scratch` has no bound as tight, since it
@@ -808,10 +824,15 @@ shallowest one's place.
 The points sit on the shapes the margin makes, so on a box with a radius below the margin they are
 the margin in from the corners. Each pair has point_a - point_b == normal * distance, except for two
 edges side by side (capsules), where the points are the edges' closest and may also differ across
-the normal, by at most the margin. With `snap_angle` above 0, a reference face within that angle of
-the normal gives its own normal, exact for a resting box. In the tests the points stay put under
-small tilts and turns of a resting box, and the deepest point matches the contact's depth within
-1e-8.
+the normal, by at most the margin.
+
+A lean hull's merged face has its corners up to the hull's tolerance off one plane; they are moved
+onto the plane through the outermost of them, so the points may lie that far off the hull. A
+scanned box lying on a side rests on the whole side: its manifold has the side's four corners.
+
+With `snap_angle` above 0, a reference face within that angle of the normal gives its own normal,
+exact for a resting box. In the tests the points stay put under small tilts and turns of a resting
+box, and the deepest point matches the contact's depth within 1e-8.
 
 It costs about 90 to 300 ns more than `contact`: 570 against 420 ns for a box resting on a box (four
 points), 1,360 against 1,060 for a cylinder on its cap, 390 against 300 for a capsule lying on a box

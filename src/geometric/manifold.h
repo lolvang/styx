@@ -16,6 +16,10 @@ namespace styx {
     // frames. Caps, discs and ellipses are polygons of 8 vertices, the first at the deepest point.
     // The features are those of the shapes the margin makes (contact.h), so on a box with a
     // radius below the margin the points sit the margin in from the corners.
+    //
+    // A hull's face may be a group make_hull_data merged, its corners up to the merge
+    // tolerance off one plane (hull.h): they are moved onto the plane through the outermost of
+    // them, so the points may lie that far off the hull.
 
     // One point: point_a - point_b == normal * distance, except where two edges lie side by side
     // (capsules, a cylinder on its side against an edge), where the points are the edges'

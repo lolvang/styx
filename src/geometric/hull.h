@@ -70,18 +70,37 @@ namespace styx {
       hull_interior interior = hull_interior_unknown
     );
 
+    // make_hull_data's default tolerance, relative to half the points' bounding box diagonal.
+    constexpr fp64 hull_default_tolerance = 1e-3;
+
     // The lean hull a shape keeps (hull_data, shape.h) of `count` points: only the parts a
     // shape reads (no face lists and no planes), built without the steps only those need. Place
     // a shape of it with make_hull at hull_data::centroid to cover the input points.
     //
-    // It has make_convex_hull's vertices, normals and faces, in the same order.
+    // Unlike make_convex_hull's, it is simplified within a tolerance: `tolerance` (1e-3 by
+    // default) times half the points' bounding box diagonal. While Quickhull grows the hull, a
+    // point less than the tolerance outside it counts as inside and is never added (the hull only
+    // grows, so the point stays within the tolerance of the final hull); then faces within the
+    // tolerance of one plane are merged into one polygon, and vertices inside such a polygon
+    // dropped. A mesh whose flat sides are a little noisy (scanned, remeshed, meshed in float)
+    // keeps each side as one face rather than many slivers, so a contact manifold rests on the
+    // whole side, and the hull is smaller and quicker to build. Its vertices are some of the full
+    // hull's, so it lies inside the full hull, by at most the tolerance; a merged face's corners
+    // lie up to the tolerance off its plane. Measured (explorations/manifold_face): a 400-point
+    // scanned box 4.4 times faster and 11 times smaller, a 4,000-point prism six times faster,
+    // small hulls of points on a sphere up to 7% slower.
     //
     // Memory, for n points: `out` gets at most 132 * n + 352 bytes, reached when every point
-    // ends up on the hull. `scratch` as make_convex_hull's, plus the face lists (about 32 bytes
-    // per hull vertex). `interior` as make_convex_hull's.
+    // ends up on the hull. `scratch` as make_convex_hull's, plus the face lists and the merge's
+    // lists (about 80 bytes per hull vertex). `interior` as make_convex_hull's.
+    //
+    // `tolerance`: relative to half the bounding box's diagonal, as above. The default,
+    // hull_default_tolerance, joins a side with noise of 1e-4 on a unit box. 0 turns the
+    // simplification off: the hull then has make_convex_hull's vertices and faces, only coplanar
+    // triangles merged.
     const hull_data *make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      hull_interior interior = hull_interior_unknown
+      hull_interior interior = hull_interior_unknown, fp64 tolerance = hull_default_tolerance
     );
 
   } // namespace geometric

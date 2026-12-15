@@ -138,38 +138,52 @@ namespace styx {
     }
 
     // The squared distance between two disjoint solid hull shapes (radius 0) by brute force:
-    // every vertex against every face triangle of the other, every edge against every edge.
+    // every vertex against every face triangle of the other, every edge against every edge. The
+    // faces are those of the exact hull of each shape's vertices (make_convex_hull), since a lean
+    // hull's merged faces are flat only to its tolerance and their fans are not the hull's surface.
     inline fp64 brute_distance_sqr( const shape &a, const shape &b ) {
+      mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 26 );
+      const shape       *s[2] = { &a, &b };
+      const convex_hull *hull[2];
+      for( int i = 0; i < 2; ++i ) {
+        const hull_data &h = *s[i]->core.params.hull.data;
+        vec3            *v = arena.push_array<vec3>( h.vertex_count );
+        for( uint32 k = 0; k < h.vertex_count; ++k ) {
+          v[k] = world_vertex( *s[i], k );
+        }
+        hull[i] = make_convex_hull( v, h.vertex_count, arena, arena );
+      }
+      // The exact hulls' vertices, back in world space.
+      auto vertex = []( const convex_hull &h, uint32 k ) {
+        return h.centroid + vec3( h.x[k], h.y[k], h.z[k] );
+      };
       fp64 best = 1e300;
       for( int side = 0; side < 2; ++side ) {
-        const shape     &p  = side == 0 ? a : b;
-        const shape     &q  = side == 0 ? b : a;
-        const hull_data &hp = *p.core.params.hull.data;
-        const hull_data &hq = *q.core.params.hull.data;
+        const convex_hull &hp = *hull[side];
+        const convex_hull &hq = *hull[1 - side];
         for( uint32 v = 0; v < hp.vertex_count; ++v ) {
-          vec3 x = world_vertex( p, v );
+          vec3 x = vertex( hp, v );
           for( uint32 f = 0; f < hq.face_count; ++f ) {
-            uint32 ids[64];
-            uint32 count = geometric::helpers::hull_face( hq, f, ids );
+            const uint32 *ids   = hq.face_vertices + hq.face_first[f];
+            const uint32  count = hq.face_first[f + 1] - hq.face_first[f];
             for( uint32 k = 1; k + 1 < count; ++k ) {
               vec3 c = closest_on_triangle(
-                x, world_vertex( q, ids[0] ), world_vertex( q, ids[k] ),
-                world_vertex( q, ids[k + 1] )
+                x, vertex( hq, ids[0] ), vertex( hq, ids[k] ), vertex( hq, ids[k + 1] )
               );
               best = dot( x - c, x - c ) < best ? dot( x - c, x - c ) : best;
             }
           }
         }
       }
-      const hull_data &ha = *a.core.params.hull.data;
-      const hull_data &hb = *b.core.params.hull.data;
+      const convex_hull &ha = *hull[0];
+      const convex_hull &hb = *hull[1];
       for( uint32 u = 0; u < ha.vertex_count; ++u ) {
         for( uint32 k = ha.vertex_first[u]; k < ha.vertex_first[u + 1]; ++k ) {
           for( uint32 w = 0; w < hb.vertex_count; ++w ) {
             for( uint32 m = hb.vertex_first[w]; m < hb.vertex_first[w + 1]; ++m ) {
               fp64 d = segment_distance_sqr(
-                world_vertex( a, u ), world_vertex( a, ha.vertex_neighbours[k] ),
-                world_vertex( b, w ), world_vertex( b, hb.vertex_neighbours[m] )
+                vertex( ha, u ), vertex( ha, ha.vertex_neighbours[k] ), vertex( hb, w ),
+                vertex( hb, hb.vertex_neighbours[m] )
               );
               best = d < best ? d : best;
             }

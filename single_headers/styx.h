@@ -21929,9 +21929,11 @@ namespace styx {
     // from the table's vertex for the direction instead of scanning every vertex
     // (helpers::hull_support); smaller hulls, and a hull_data filled by hand without
     // vertex_neighbours, scan. The climb is right from any start, so a table left zeroed only
-    // makes it slower.
+    // makes it slower. On a hull with merged faces it also checks the corners of the faces round
+    // where it stops (helpers::hull_climb_faces).
     //
-    // Faces are convex polygons (coplanar triangles merged), counter-clockwise seen from
+    // Faces are convex polygons (triangles within make_hull_data's tolerance of one plane
+    // merged, so a merged face's corners lie up to it off the plane), counter-clockwise seen from
     // outside, each with its outward normal. They have no vertex lists: a face is walked along
     // the edges, from its first edge u -> v, each next corner being the current one's neighbour
     // after the one before (helpers::hull_face). For that, each vertex's neighbours are in turn
@@ -22248,6 +22250,45 @@ namespace styx {
         return n;
       }
 
+      // The climb on a hull with merged faces (make_hull_data's, merged where they lie within its
+      // tolerance of one plane; a hull of triangles has 2 V - 4 faces, fewer when some are
+      // polygons): a merged face is flat only to the tolerance and has no edges across it, so a
+      // vertex on its rim can beat its neighbours while a corner across the face lies far further.
+      // Where the climb stops, the corners of the faces round the vertex are checked too, and the
+      // climb goes on from the furthest of them while one is further. A triangle costs one look-up.
+      inline uint32 hull_climb_faces( const hull_data &h, uint32 v, const vec3 &d ) {
+        for( ;; ) {
+          v                 = hull_climb( h, v, d );
+          fp64         best = hull_dot( h, v, d );
+          uint32       to   = v;
+          const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            // The face with corners a, v, w, ...: walked on from the edge v -> w until back at a.
+            const uint32 a     = h.vertex_neighbours[k];
+            uint32       u     = v;
+            uint32       w     = h.vertex_neighbours[k + 1 < e ? k + 1 : b];
+            uint32       guard = 0;
+            for( ;; ) {
+              const uint32 next = hull_after( h, w, u );
+              if( next == a || ++guard > h.vertex_count ) {
+                break;
+              }
+              const fp64 x = hull_dot( h, next, d );
+              if( x > best ) {
+                best = x;
+                to   = next;
+              }
+              u = w;
+              w = next;
+            }
+          }
+          if( to == v ) {
+            return v;
+          }
+          v = to;
+        }
+      }
+
       // The corners of all the faces together: on a solid each directed edge is in one face, on
       // a flat hull each of the two faces has every vertex.
       inline uint32 hull_face_corners( const hull_data &h ) {
@@ -22298,7 +22339,8 @@ namespace styx {
           if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
             start = warm;
           }
-          v = hull_climb( h, start, d );
+          v = h.face_count + 4 < 2 * h.vertex_count ? hull_climb_faces( h, start, d ) :
+                                                      hull_climb( h, start, d );
         }
         return { vec3( h.x[v], h.y[v], h.z[v] ), v };
       }
@@ -23127,18 +23169,37 @@ namespace styx {
       hull_interior interior = hull_interior_unknown
     );
 
+    // make_hull_data's default tolerance, relative to half the points' bounding box diagonal.
+    constexpr fp64 hull_default_tolerance = 1e-3;
+
     // The lean hull a shape keeps (hull_data, shape.h) of `count` points: only the parts a
     // shape reads (no face lists and no planes), built without the steps only those need. Place
     // a shape of it with make_hull at hull_data::centroid to cover the input points.
     //
-    // It has make_convex_hull's vertices, normals and faces, in the same order.
+    // Unlike make_convex_hull's, it is simplified within a tolerance: `tolerance` (1e-3 by
+    // default) times half the points' bounding box diagonal. While Quickhull grows the hull, a
+    // point less than the tolerance outside it counts as inside and is never added (the hull only
+    // grows, so the point stays within the tolerance of the final hull); then faces within the
+    // tolerance of one plane are merged into one polygon, and vertices inside such a polygon
+    // dropped. A mesh whose flat sides are a little noisy (scanned, remeshed, meshed in float)
+    // keeps each side as one face rather than many slivers, so a contact manifold rests on the
+    // whole side, and the hull is smaller and quicker to build. Its vertices are some of the full
+    // hull's, so it lies inside the full hull, by at most the tolerance; a merged face's corners
+    // lie up to the tolerance off its plane. Measured (explorations/manifold_face): a 400-point
+    // scanned box 4.4 times faster and 11 times smaller, a 4,000-point prism six times faster,
+    // small hulls of points on a sphere up to 7% slower.
     //
     // Memory, for n points: `out` gets at most 132 * n + 352 bytes, reached when every point
-    // ends up on the hull. `scratch` as make_convex_hull's, plus the face lists (about 32 bytes
-    // per hull vertex). `interior` as make_convex_hull's.
+    // ends up on the hull. `scratch` as make_convex_hull's, plus the face lists and the merge's
+    // lists (about 80 bytes per hull vertex). `interior` as make_convex_hull's.
+    //
+    // `tolerance`: relative to half the bounding box's diagonal, as above. The default,
+    // hull_default_tolerance, joins a side with noise of 1e-4 on a unit box. 0 turns the
+    // simplification off: the hull then has make_convex_hull's vertices and faces, only coplanar
+    // triangles merged.
     const hull_data *make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      hull_interior interior = hull_interior_unknown
+      hull_interior interior = hull_interior_unknown, fp64 tolerance = hull_default_tolerance
     );
 
   } // namespace geometric
@@ -23262,9 +23323,10 @@ namespace styx {
         // whose points aren't one array).
         little<vec3> fan_normals;
         little<fp64> fan_offsets;
-        uint32       search; // the current search's mark
-        uint32       born;   // faces made so far
-        fp64         eps;    // a point further than this above a face sees it
+        uint32       search;  // the current search's mark
+        uint32       born;    // faces made so far
+        fp64         eps;     // a point further than this above a face sees it
+        fp64         outside; // Quickhull: a point further than this above a face is outside
 
         // n: the points the mesh will hold, which sizes a flat mesh's lists (blocks ignore it).
         explicit fm_mesh_of( mem::arena_ref a, std::size_t n = 0 )
@@ -23278,7 +23340,7 @@ namespace styx {
           cone( Storage::template make<little<uint32>>( a, fm_edge_room( n ) ) ),
           fan_normals( Storage::template make<little<vec3>>( a, fm_edge_room( n ) ) ),
           fan_offsets( Storage::template make<little<fp64>>( a, fm_edge_room( n ) ) ), search( 0 ),
-          born( 0 ), eps( 0 ) {}
+          born( 0 ), eps( 0 ), outside( 0 ) {}
 
         fp64 distance( uint32 f, const vec3 &p ) const {
           return dot( faces[f].normal, p ) - faces[f].offset;
@@ -23519,10 +23581,12 @@ namespace styx {
 
       // Where a build writes: the arena, and which hull it writes there. The full hull
       // (convex_hull, make_convex_hull) keeps the face lists and their planes; the lean one
-      // (hull_data, make_hull_data) keeps only what a shape reads.
+      // (hull_data, make_hull_data) keeps only what a shape reads, simplified within
+      // `tolerance` (make_hull_data's; the full hull ignores it).
       struct qh_target {
         mem::arena_ref arena;
         bool           full;
+        fp64           tolerance = 0;
       };
 
       // A build's result: the hull it was asked for, the other one null.
@@ -23913,7 +23977,7 @@ namespace styx {
       }
 
       // Hands `count` points to the faces w.faces[0 .. nf): each to the face it lies furthest
-      // above, if more than eps, or to none. The faces that get any share one new block from
+      // above, if more than m.outside, or to none. The faces that get any share one new block from
       // the ring (for faces below position until, the expansion having passed those below
       // done), each its points in order, and each gets its furthest point as its eye. The
       // points are `from`, or with `from` null the input itself, skipping the indices in `skip`.
@@ -23950,7 +24014,7 @@ namespace styx {
           );
           const fp64 *xyz = from != nullptr ? &from[0].x : &input[0].x;
           batch::furthest_planes(
-            xyz, 4, count, nx, ny, nz, no, nf, m.eps, w.chosen, w.dist, inside_mostly
+            xyz, 4, count, nx, ny, nz, no, nf, m.outside, w.chosen, w.dist, inside_mostly
           );
           if( from == nullptr ) {
             for( uint32 k = 0; k < 4; ++k ) { // the corners already in the hull go to no face
@@ -24032,7 +24096,7 @@ namespace styx {
       template <std::size_t Large, std::size_t Small, class Storage>
       qh_result quickhull_solid(
         const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
-        const vec3 &nrm, fp64 eps, const uint32 *extreme, uint32 extremes, qh_target out,
+        const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
         mem::arena_ref scratch
       );
 
@@ -24050,12 +24114,18 @@ namespace styx {
         bool   broad  = prune && n >= qh_broad_points;
         uint32 ext[6] = { 0, 0, 0, 0, 0, 0 };
         fp64   mx = 0, my = 0, mz = 0;
+        vec3   range( 0, 0, 0 ); // the bounding box's sides
         if( broad ) {
           qh_extremes( points, n, extreme );
           // z, y and x are directions 0, 1 and 2, their largest at k, smallest at qh_pairs + k.
-          mx = fmax( fabs( points[extreme[2]].x ), fabs( points[extreme[qh_pairs + 2]].x ) );
-          my = fmax( fabs( points[extreme[1]].y ), fabs( points[extreme[qh_pairs + 1]].y ) );
-          mz = fmax( fabs( points[extreme[0]].z ), fabs( points[extreme[qh_pairs]].z ) );
+          mx    = fmax( fabs( points[extreme[2]].x ), fabs( points[extreme[qh_pairs + 2]].x ) );
+          my    = fmax( fabs( points[extreme[1]].y ), fabs( points[extreme[qh_pairs + 1]].y ) );
+          mz    = fmax( fabs( points[extreme[0]].z ), fabs( points[extreme[qh_pairs]].z ) );
+          range = vec3(
+            points[extreme[2]].x - points[extreme[qh_pairs + 2]].x,
+            points[extreme[1]].y - points[extreme[qh_pairs + 1]].y,
+            points[extreme[0]].z - points[extreme[qh_pairs]].z
+          );
           for( int a = 0; a < 2 * qh_pairs; ++a ) {
             bool seen = false;
             for( uint32 b = 0; b < unique; ++b ) {
@@ -24081,8 +24151,13 @@ namespace styx {
             ext[4]        = p.z < points[ext[4]].z ? uint32( i ) : ext[4];
             ext[5]        = p.z > points[ext[5]].z ? uint32( i ) : ext[5];
           }
+          range = vec3(
+            points[ext[1]].x - points[ext[0]].x, points[ext[3]].y - points[ext[2]].y,
+            points[ext[5]].z - points[ext[4]].z
+          );
         }
-        fp64 eps = 3 * ( mx + my + mz ) * DBL_EPSILON;
+        fp64       eps  = 3 * ( mx + my + mz ) * DBL_EPSILON;
+        const fp64 size = 0.5 * len( range ); // half the bounding box's diagonal
 
         // The first simplex: the two furthest apart of the candidates (the distinct extremes, or
         // the six axis extremes), the point furthest from their line, the point furthest from
@@ -24133,7 +24208,7 @@ namespace styx {
             }
             if( far3 > eps ) {
               return quickhull_solid<Large, Small, Storage>(
-                points, n, i0, i1, e2, e3, en, eps, extreme, unique, out, scratch
+                points, n, i0, i1, e2, e3, en, eps, size, extreme, unique, out, scratch
               );
             }
           }
@@ -24174,7 +24249,7 @@ namespace styx {
           return qh_flat( points, n, i0, i1, nrm, eps, out, scratch );
         }
         return quickhull_solid<Large, Small, Storage>(
-          points, n, i0, i1, i2, i3, nrm, eps, extreme, broad ? unique : 0, out, scratch
+          points, n, i0, i1, i2, i3, nrm, eps, size, extreme, broad ? unique : 0, out, scratch
         );
       }
 
@@ -24483,6 +24558,116 @@ namespace styx {
         return qh_groups{ group, merged, any };
       }
 
+      // The lean build's merge: groups of faces that lie within tol of one plane. An edge is flat
+      // when the far corner of the face across it lies no more than tol below this face's plane;
+      // faces with a flat edge are the candidates, the larger first. Each unclaimed one grows a
+      // group across flat edges, a face joining when its far corner (the other two are the
+      // group's already) lies within tol of the group's plane. When a face was turned away, the
+      // plane is fitted again to the group (its area vector, through its outermost corner) and
+      // the group grown from it, until a round adds nothing: a sliver's own plane may tilt by
+      // more than tol across a side. The groups as qh_merge_coplanar gives them, named by their
+      // seed face.
+      template <class Mesh>
+      STYX_FORCE_INLINE qh_groups qh_merge_flat(
+        const Mesh &m, const vec3 *points, const qh_live &lf, fp64 tol, mem::arena_ref scratch
+      ) {
+        const uint32  nf     = lf.count;
+        const uint32 *live   = lf.live;
+        const uint32 *number = lf.number;
+        uint32       *group  = scratch.push_array<uint32>( nf );
+        uint8        *merged = scratch.push_array<uint8>( nf );
+        uint8        *flat   = scratch.push_array<uint8>( nf ); // bit e: edge e is flat
+        uint32       *across = scratch.push_array<uint32>( 3 * std::size_t( nf ) );
+        uint32       *cand   = scratch.push_array<uint32>( nf );
+        fp64         *area2  = scratch.push_array<fp64>( nf ); // twice the area
+        fp64          most   = 0;
+        uint32        ncand  = 0;
+        for( uint32 f = 0; f < nf; ++f ) {
+          const fm_face &x    = m.faces[live[f]];
+          uint32         bits = 0;
+          for( uint32 e = 0; e < 3; ++e ) {
+            // The across corner of the face across edge e: its corners less the edge's two.
+            const fm_face &y  = m.faces[x.n[e]];
+            const uint32   c  = y.v[0] + y.v[1] + y.v[2] - x.v[e] - x.v[( e + 1 ) % 3];
+            across[3 * f + e] = c;
+            bits |= dot( x.normal, points[c] ) - x.offset > -tol ? 1u << e : 0u;
+          }
+          group[f]     = f;
+          merged[f]    = 0;
+          flat[f]      = uint8( bits );
+          const vec3 a = points[x.v[0]], b = points[x.v[1]], c = points[x.v[2]];
+          area2[f]    = len( cross( b - a, c - a ) );
+          most        = bits != 0 && area2[f] > most ? area2[f] : most;
+          cand[ncand] = f;
+          ncand += bits != 0 ? 1 : 0;
+        }
+        if( ncand == 0 ) {
+          return qh_groups{ group, merged, false };
+        }
+        uint8  *claimed = scratch.push_array<uint8>( nf );
+        uint32 *queue   = scratch.push_array<uint32>( nf );
+        bool    any     = false;
+        std::memset( claimed, 0, nf );
+        // Seeds in three bands of area, the largest first (a sliver's plane is a poor start, and a
+        // sliver between two sides must not claim either side's faces), without a sort.
+        for( uint32 c = 0; c < 3 * ncand; ++c ) {
+          const uint32 seed  = cand[c % ncand];
+          const fp64   least = c < ncand ? most / 16 : ( c < 2 * ncand ? most / 256 : -1 );
+          if( claimed[seed] || area2[seed] < least ) {
+            continue;
+          }
+          claimed[seed] = 1;
+          queue[0]      = seed;
+          uint32 total  = 1;
+          vec3   normal = m.faces[live[seed]].normal;
+          fp64   offset = m.faces[live[seed]].offset;
+          for( uint32 round = 0; round < 4; ++round ) {
+            const uint32 before  = total;
+            bool         refused = false;
+            for( uint32 k = 0; k < total; ++k ) {
+              const uint32   f = queue[k];
+              const fm_face &x = m.faces[live[f]];
+              for( uint32 e = 0; e < 3; ++e ) {
+                const uint32 g = number[x.n[e]];
+                if( ( flat[f] >> e & 1u ) == 0 || claimed[g] ) {
+                  continue;
+                }
+                if( fabs( dot( normal, points[across[3 * f + e]] ) - offset ) <= tol ) {
+                  claimed[g]     = 1;
+                  queue[total++] = g;
+                } else {
+                  refused = true;
+                }
+              }
+            }
+            if( !refused || ( round > 0 && total == before ) ) {
+              break; // nothing a new plane could add, or the same group: the same plane
+            }
+            vec3 sum( 0, 0, 0 );
+            for( uint32 k = 0; k < total; ++k ) {
+              const fm_face &x = m.faces[live[queue[k]]];
+              sum += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
+            }
+            normal = norm( sum );
+            offset = -1e300;
+            for( uint32 k = 0; k < total; ++k ) {
+              const fm_face &x = m.faces[live[queue[k]]];
+              for( uint32 i = 0; i < 3; ++i ) {
+                offset = fmax( offset, dot( normal, points[x.v[i]] ) );
+              }
+            }
+          }
+          if( total > 1 ) {
+            any = true;
+            for( uint32 k = 0; k < total; ++k ) {
+              group[queue[k]]  = seed;
+              merged[queue[k]] = 1;
+            }
+          }
+        }
+        return qh_groups{ group, merged, any };
+      }
+
       // Whether a triangle keeps its corners: none within eps of the segment between the other
       // two. Its nearest corner is the one across its longest edge, at the height onto that
       // edge, whose foot lies inside it (the angles at a longest edge's ends are acute); so the
@@ -24538,9 +24723,11 @@ namespace styx {
         vec3   *area       = scratch.push_array<vec3>( nf );
         uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
         uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
+        uint32 *boundary   = scratch.push_array<uint32>( nf ); // its boundary edges
         for( std::size_t f = 0; f < nf; ++f ) {
           area[f]       = vec3( 0, 0, 0 );
           start_face[f] = qh_none;
+          boundary[f]   = 0;
         }
         for( uint32 f = 0; f < nf; ++f ) {
           if( merged[f] == 0 ) {
@@ -24549,10 +24736,13 @@ namespace styx {
           const fm_face &x = m.faces[live[f]];
           uint32         r = group[f];
           area[r] += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
-          for( uint32 e = 0; e < 3 && start_face[r] == qh_none; ++e ) {
+          for( uint32 e = 0; e < 3; ++e ) {
             if( group[number[x.n[e]]] != r ) {
-              start_face[r] = f;
-              start_edge[r] = e;
+              boundary[r] += 1;
+              if( start_face[r] == qh_none ) {
+                start_face[r] = f;
+                start_edge[r] = e;
+              }
             }
           }
         }
@@ -24580,6 +24770,16 @@ namespace styx {
             }
             e = ee;
           } while( ( f != start_face[r] || e != start_edge[r] ) && k <= n );
+          if( k != boundary[r] ) {
+            // More than one boundary loop (a group round a face it left out, or one meeting
+            // itself at a corner): no polygon, so its triangles each give their own.
+            for( uint32 t = 0; t < nf; ++t ) {
+              if( group[t] == r ) {
+                qh_push_triangle( polys, m.faces[live[t]], points, eps2 );
+              }
+            }
+            continue;
+          }
           // Squared, against eps squared: no square root per corner; and the neighbours
           // carried along rather than found by two divisions (% k) per corner.
           std::size_t kept = 0;
@@ -24631,11 +24831,17 @@ namespace styx {
       template <std::size_t Large, std::size_t Small, class Storage>
       qh_result quickhull_solid(
         const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
-        const vec3 &nrm, fp64 eps, const uint32 *extreme, uint32 extremes, qh_target out,
+        const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
         mem::arena_ref scratch
       ) {
         fm_mesh_of<Storage> m( scratch, n );
-        m.eps = eps;
+        // The lean hull's tolerance: a point less than it above the hull so far is inside, so
+        // most points of a noisy flat side are never added (the hull only grows, so such a point
+        // stays within the tolerance of the final hull); the faces left are merged by it below.
+        const bool lean = !out.full && out.tolerance > 0;
+        const fp64 tol  = lean ? out.tolerance * size : 0;
+        m.eps           = eps;
+        m.outside       = tol > eps ? tol : eps;
         for( std::size_t i = 0; i < n; ++i ) {
           m.points.push( points[i] );
         }
@@ -24644,7 +24850,7 @@ namespace styx {
         const qh_tet                     t = qh_tetrahedron( m, i0, i1, i2, i3, nrm, order );
         QH_PHASE( 0 );
         QH_PHASE( 1 );
-        qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, eps, order );
+        qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, m.outside, order );
         QH_PHASE( 2 );
         // The memory the expansion uses is dead once the live faces are listed: everything pushed
         // after the mark (the ring, the work lists, the order's later blocks) is given back
@@ -24663,7 +24869,10 @@ namespace styx {
         QH_PHASE( 4 );
         const qh_live lf = qh_live_faces( m, order, live, number );
         scratch.pop( scratch.pos() - mark );
-        const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
+        // The lean hull merges nearly coplanar faces (and drops the vertices inside them, which
+        // no polygon then uses); the full hull keeps the exact merge.
+        const qh_groups g     = lean ? qh_merge_flat( m, points, lf, tol, scratch ) :
+                                       qh_merge_coplanar( m, points, lf, eps, scratch );
         const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
         const qh_mass   mass  = qh_mass_of( points, polys );
         QH_PHASE( 5 );
@@ -25157,13 +25366,13 @@ namespace styx {
 
     inline const hull_data *make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      hull_interior interior
+      hull_interior interior, fp64 tolerance
     ) {
       if( count == 0 ) {
         return nullptr;
       }
       return helpers::quickhull(
-               points, count, helpers::qh_target{ out, false }, scratch,
+               points, count, helpers::qh_target{ out, false, tolerance }, scratch,
                interior != hull_interior_none
       )
         .lean;
@@ -26822,6 +27031,10 @@ namespace styx {
     // frames. Caps, discs and ellipses are polygons of 8 vertices, the first at the deepest point.
     // The features are those of the shapes the margin makes (contact.h), so on a box with a
     // radius below the margin the points sit the margin in from the corners.
+    //
+    // A hull's face may be a group make_hull_data merged, its corners up to the merge
+    // tolerance off one plane (hull.h): they are moved onto the plane through the outermost of
+    // them, so the points may lie that far off the hull.
 
     // One point: point_a - point_b == normal * distance, except where two edges lie side by side
     // (capsules, a cylinder on its side against an edge), where the points are the edges'
@@ -27061,16 +27274,24 @@ namespace styx {
             }
           }
           if( hull_has_faces( h ) && ( h.dimension == 3 || most >= feature_cos ) ) {
-            // The face walked into room for every vertex, the rest given back.
+            // The face walked into room for every vertex, the rest given back. A lean hull's
+            // face may be a merged group, whose corners lie up to the merge tolerance off one
+            // plane: they are moved onto the plane through the outermost of them, so that none
+            // is deeper than the polygon (the contact's deepest point is such a corner).
             uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
             f.count     = hull_face( h, best, ids );
             scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-            f.points = scratch.push_array<vec3>( f.count );
+            normal     = h.normals[best];
+            f.points   = scratch.push_array<vec3>( f.count );
+            fp64 outer = -1e300;
             for( uint32 k = 0; k < f.count; ++k ) {
               const uint32 v = ids[k];
               f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+              outer          = fmax( outer, dot( normal, f.points[k] ) );
             }
-            normal = h.normals[best];
+            for( uint32 k = 0; k < f.count; ++k ) {
+              f.points[k] += normal * ( outer - dot( normal, f.points[k] ) );
+            }
           } else {
             f.count     = 1;
             f.points    = scratch.push_array<vec3>( 1 );

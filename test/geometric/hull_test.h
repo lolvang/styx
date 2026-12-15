@@ -10,8 +10,9 @@ namespace styx {
       bool convex;   // every face turns the same way round its normal
       bool contains; // every input point inside or on every face's plane
       bool support;  // the support function finds the furthest input point
-      bool lean;     // make_hull_data's lean hull is the same hull (vertices, normals,
-                     // neighbours, each face's walk its corners in order)
+      bool lean;     // make_hull_data's lean hull: for a solid a sound mesh of the full hull's
+                     // vertices within the merge tolerance, for a flat hull the same hull
+                     // (vertices, normals, neighbours, each face's walk its corners in order)
       int  edges;
       fp64 area;
     };
@@ -69,6 +70,77 @@ namespace styx {
       return true;
     }
 
+    // The lean build's merge tolerance for these points: hull_default_tolerance of half their
+    // bounding box diagonal (the hull's, as the hull holds the extreme points).
+    inline fp64 merge_tolerance( const vec3 *points, std::size_t n ) {
+      vec3 lo = points[0], hi = points[0];
+      for( std::size_t i = 1; i < n; ++i ) {
+        lo =
+          vec3( fmin( lo.x, points[i].x ), fmin( lo.y, points[i].y ), fmin( lo.z, points[i].z ) );
+        hi =
+          vec3( fmax( hi.x, points[i].x ), fmax( hi.y, points[i].y ), fmax( hi.z, points[i].z ) );
+      }
+      return geometric::hull_default_tolerance * 0.5 * len( hi - lo );
+    }
+
+    // Whether a lean hull that merged faces is sound: each vertex one of the full hull's (both
+    // moved back by their centroids), each directed edge in one face walk and V - E + F == 2,
+    // each face's corners within the merge tolerance of its plane (through the outermost) and
+    // no vertex above it by more, and every face's walk counter-clockwise round its normal.
+    inline bool merged_hull(
+      const convex_hull &h, const hull_data &l, const vec3 *points, std::size_t n
+    ) {
+      const fp64 mtol = merge_tolerance( points, n );
+      const fp64 big  = 1 + len( h.centroid ) + mtol / geometric::hull_default_tolerance;
+      if( l.vertex_count > h.vertex_count || l.face_count > h.face_count ) {
+        return false;
+      }
+      for( uint32 v = 0; v < l.vertex_count; ++v ) {
+        const vec3 p     = vec3( l.x[v], l.y[v], l.z[v] ) + l.centroid;
+        bool       found = false;
+        for( uint32 w = 0; w < h.vertex_count && !found; ++w ) {
+          found = len( vertex( h, w ) + h.centroid - p ) < 1e-12 * big;
+        }
+        if( !found ) {
+          return false;
+        }
+      }
+      const uint32 directed = l.vertex_first[l.vertex_count];
+      if( int( l.vertex_count ) - int( directed / 2 ) + int( l.face_count ) != 2 ) {
+        return false;
+      }
+      uint32 ids[2048];
+      uint32 walked = 0;
+      for( uint32 f = 0; f < l.face_count; ++f ) {
+        const uint32 count = geometric::helpers::hull_face( l, f, ids );
+        if( count < 3 ) {
+          return false;
+        }
+        walked += count;
+        const vec3 nf    = l.normals[f];
+        fp64       outer = -DBL_MAX, inner = DBL_MAX;
+        vec3       area( 0, 0, 0 );
+        for( uint32 k = 0; k < count; ++k ) {
+          const vec3 p = vec3( l.x[ids[k]], l.y[ids[k]], l.z[ids[k]] );
+          const vec3 q = vec3(
+            l.x[ids[( k + 1 ) % count]], l.y[ids[( k + 1 ) % count]], l.z[ids[( k + 1 ) % count]]
+          );
+          outer = fmax( outer, dot( nf, p ) );
+          inner = fmin( inner, dot( nf, p ) );
+          area += cross( p, q );
+        }
+        if( outer - inner > 2 * mtol || dot( area, nf ) <= 0 ) {
+          return false;
+        }
+        for( uint32 v = 0; v < l.vertex_count; ++v ) {
+          if( dot( nf, vec3( l.x[v], l.y[v], l.z[v] ) ) - outer > mtol ) {
+            return false;
+          }
+        }
+      }
+      return walked == directed;
+    }
+
     // `hint`: the interior hint h was built with, for the lean hull (hints may change face order).
     inline hull_check check_hull(
       const convex_hull &h, const vec3 *points, std::size_t n,
@@ -120,8 +192,8 @@ namespace styx {
       }
       mem::growing_arena la( 1 << 16, 1 << 16, 1 << 28 );
       const hull_data   *l = make_hull_data( points, n, la, la, hint );
-      c.lean               = same_hull( h, *l );
-      shape            s   = make_hull( l->centroid, quat::identity(), l );
+      c.lean             = h.dimension == 3 ? merged_hull( h, *l, points, n ) : same_hull( h, *l );
+      shape            s = make_hull( l->centroid, quat::identity(), l );
       xor_shift::Rng32 rng( 3 );
       for( int i = 0; i < 300; ++i ) {
         vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
@@ -129,7 +201,10 @@ namespace styx {
         for( std::size_t k = 0; k < n; ++k ) {
           best = dot( points[k], d ) > best ? dot( points[k], d ) : best;
         }
-        if( fabs( dot( support( s, d ), d ) - best ) > tol ) {
+        // the lean hull's merged faces drop vertices that stood out by up to the tolerance
+        const fp64 lean_tol = h.dimension == 3 ? merge_tolerance( points, n ) : tol;
+        const fp64 found    = dot( support( s, d ), d );
+        if( found - best > tol * len( d ) || best - found > lean_tol * len( d ) + tol ) {
           c.support = false;
         }
       }
@@ -318,8 +393,10 @@ namespace styx {
       }
       const hull_data *under = make_hull_data( few, 50, a, a );
       CHECK( !geometric::helpers::hull_climbs( *under ) );
-      const hull_data *hulls[3] =
-        { make_hull_data( sphere, 1000, a, a ), make_hull_data( prism, 512, a, a ), under };
+      // The prism's rim bulges less than the lean build's tolerance between neighbours, so it is
+      // built exact (the merge off), to keep all 512 vertices.
+      const hull_data *exact_prism = make_hull_data( prism, 512, a, a, hull_interior_unknown, 0 );
+      const hull_data *hulls[3]    = { make_hull_data( sphere, 1000, a, a ), exact_prism, under };
       for( const hull_data *h : hulls ) {
         CHECK( geometric::helpers::hull_climbs( *h ) == ( h != under ) );
         for( int i = 0; i < 27; ++i ) {

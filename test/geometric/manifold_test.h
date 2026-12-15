@@ -224,6 +224,39 @@ namespace styx {
         CHECK( m.count == 4 );
         CHECK( point_error( cube, ground, m, 0.01, 1 ) < 1e-9 );
       }
+      // A scanned box, its sides sampled with noise of 1e-4 across them, so that each side is many
+      // slivers: resting on its bottom it gets the bottom's four corners, not one sliver's.
+      {
+        xor_shift::Rng32 rng( 11 );
+        vec3             pts[208];
+        uint32           n = 0;
+        for( int k = 0; k < 8; ++k ) {
+          pts[n++] = vec3( k & 1 ? 1 : -1, k & 2 ? 0.6 : -0.6, k & 4 ? 0.4 : -0.4 );
+        }
+        for( int k = 0; k < 200; ++k ) {
+          vec3       p( rng.drand( -1, 1 ), rng.drand( -0.6, 0.6 ), rng.drand( -0.4, 0.4 ) );
+          const fp64 side = ( k / 3 ) % 2 ? 1 : -1;
+          const fp64 j    = rng.drand( -1e-4, 1e-4 );
+          if( k % 3 == 0 ) {
+            p.x = side + j;
+          } else if( k % 3 == 1 ) {
+            p.y = side * 0.6 + j;
+          } else {
+            p.z = side * 0.4 + j;
+          }
+          pts[n++] = p;
+        }
+        const hull_data   *h     = make_hull_data( pts, n, a, a );
+        const shape        lying = make_hull( vec3( 0, 0.6 - 0.002, 0 ), id, h );
+        const manifold_res m     = manifold( lying, ground, scratch );
+        CHECK( m.count == 4 );
+        for( uint32 k = 0; k < m.count; ++k ) {
+          // the corners, moved onto the bottom's plane by no more than the noise
+          CHECK( fabs( fabs( m.points[k].point_a.x ) - 1 ) < 1e-3 );
+          CHECK( fabs( fabs( m.points[k].point_a.z ) - 0.4 ) < 1e-3 );
+        }
+        CHECK( point_error( lying, ground, m, 0.01, 1 ) < 1e-3 );
+      }
       CHECK( scratch.pos() == 0 );
     }
 
@@ -232,8 +265,9 @@ namespace styx {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 47 );
-      fp64               worst     = 0;
-      uint32             counts[5] = { 0, 0, 0, 0, 0 };
+      fp64               worst      = 0;
+      fp64               worst_hull = 0; // pairs with a hull, whose face may be a flat patch
+      uint32             counts[5]  = { 0, 0, 0, 0, 0 };
       for( uint32 ka = 0; ka <= shape_hull; ++ka ) {
         for( uint32 kb = 0; kb <= shape_hull; ++kb ) {
           for( int i = 0; i < 24; ++i ) {
@@ -248,15 +282,20 @@ namespace styx {
             if( m.contact.converged ) {
               const fp64 scale = 1 + len( x.position ) + len( y.position );
               const fp64 e     = point_error( x, y, m, margin, scale );
-              worst            = e > worst ? e : worst;
+              fp64      &w     = ka == shape_hull || kb == shape_hull ? worst_hull : worst;
+              w                = e > w ? e : w;
             }
             a.pop( a.pos() - mark );
           }
         }
       }
-      CHECK( worst < 2e-8 );    // measured 8.0e-9
-      CHECK( counts[2] > 200 ); // 341 measured
-      CHECK( counts[4] > 150 ); // 238 measured
+      CHECK( worst < 2e-8 ); // measured 8.0e-9
+      // A hull face merged by make_hull_data is flat only to the merge tolerance, and the
+      // points moved onto it may lie that far off the hull (relative to the scale, which is at
+      // least the shapes' sizes).
+      CHECK( worst_hull < geometric::hull_default_tolerance ); // measured 5.2e-5
+      CHECK( counts[2] > 200 );                                // 341 measured
+      CHECK( counts[4] > 150 );                                // 238 measured
       CHECK( scratch.pos() == 0 );
     }
   } // namespace manifold_test
