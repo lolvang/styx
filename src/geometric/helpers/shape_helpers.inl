@@ -187,45 +187,6 @@ namespace styx {
         return n;
       }
 
-      // The climb on a hull with merged faces (make_hull_data's, merged where they lie within its
-      // tolerance of one plane; a hull of triangles has 2 V - 4 faces, fewer when some are
-      // polygons): a merged face is flat only to the tolerance and has no edges across it, so a
-      // vertex on its rim can beat its neighbours while a corner across the face lies far further.
-      // Where the climb stops, the corners of the faces round the vertex are checked too, and the
-      // climb goes on from the furthest of them while one is further. A triangle costs one look-up.
-      inline uint32 hull_climb_faces( const hull_data &h, uint32 v, const vec3 &d ) {
-        for( ;; ) {
-          v                 = hull_climb( h, v, d );
-          fp64         best = hull_dot( h, v, d );
-          uint32       to   = v;
-          const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
-          for( uint32 k = b; k < e; ++k ) {
-            // The face with corners a, v, w, ...: walked on from the edge v -> w until back at a.
-            const uint32 a     = h.vertex_neighbours[k];
-            uint32       u     = v;
-            uint32       w     = h.vertex_neighbours[k + 1 < e ? k + 1 : b];
-            uint32       guard = 0;
-            for( ;; ) {
-              const uint32 next = hull_after( h, w, u );
-              if( next == a || ++guard > h.vertex_count ) {
-                break;
-              }
-              const fp64 x = hull_dot( h, next, d );
-              if( x > best ) {
-                best = x;
-                to   = next;
-              }
-              u = w;
-              w = next;
-            }
-          }
-          if( to == v ) {
-            return v;
-          }
-          v = to;
-        }
-      }
-
       // The corners of all the faces together: on a solid each directed edge is in one face, on
       // a flat hull each of the two faces has every vertex.
       inline uint32 hull_face_corners( const hull_data &h ) {
@@ -276,8 +237,7 @@ namespace styx {
           if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
             start = warm;
           }
-          v = h.face_count + 4 < 2 * h.vertex_count ? hull_climb_faces( h, start, d ) :
-                                                      hull_climb( h, start, d );
+          v = hull_climb( h, start, d );
         }
         return { vec3( h.x[v], h.y[v], h.z[v] ), v };
       }

@@ -83,25 +83,29 @@ namespace styx {
       return geometric::hull_default_tolerance * 0.5 * len( hi - lo );
     }
 
-    // Whether a lean hull that merged faces is sound: each vertex one of the full hull's (both
-    // moved back by their centroids), each directed edge in one face walk and V - E + F == 2,
-    // each face's corners within the merge tolerance of its plane (through the outermost) and
-    // no vertex above it by more, and every face's walk counter-clockwise round its normal.
+    // How far q lies outside a full hull, in the input's space (0 or less inside).
+    inline fp64 outside_full( const convex_hull &h, const vec3 &q ) {
+      fp64 w = -DBL_MAX;
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        const vec3 p = vertex( h, h.face_vertices[h.face_first[f]] ) + h.centroid;
+        w            = fmax( w, dot( h.normals[f], q - p ) );
+      }
+      return w;
+    }
+
+    // Whether a lean hull that merged faces is sound: within the merge tolerance of the full
+    // hull both ways (each lean vertex at most that far outside the full hull, each full hull
+    // vertex at most that far outside the lean one), each directed edge in one face walk and
+    // V - E + F == 2, each face flat up to rounding with no vertex above it, and every face's
+    // walk counter-clockwise round its normal.
     inline bool merged_hull(
       const convex_hull &h, const hull_data &l, const vec3 *points, std::size_t n
     ) {
-      const fp64 mtol = merge_tolerance( points, n );
-      const fp64 big  = 1 + len( h.centroid ) + mtol / geometric::hull_default_tolerance;
-      if( l.vertex_count > h.vertex_count || l.face_count > h.face_count ) {
-        return false;
-      }
+      const fp64 mtol  = merge_tolerance( points, n );
+      const fp64 big   = 1 + len( h.centroid ) + mtol / geometric::hull_default_tolerance;
+      const fp64 round = 1e-12 * big;
       for( uint32 v = 0; v < l.vertex_count; ++v ) {
-        const vec3 p     = vec3( l.x[v], l.y[v], l.z[v] ) + l.centroid;
-        bool       found = false;
-        for( uint32 w = 0; w < h.vertex_count && !found; ++w ) {
-          found = len( vertex( h, w ) + h.centroid - p ) < 1e-12 * big;
-        }
-        if( !found ) {
+        if( outside_full( h, vec3( l.x[v], l.y[v], l.z[v] ) + l.centroid ) > mtol + round ) {
           return false;
         }
       }
@@ -109,7 +113,7 @@ namespace styx {
       if( int( l.vertex_count ) - int( directed / 2 ) + int( l.face_count ) != 2 ) {
         return false;
       }
-      uint32 ids[2048];
+      uint32 ids[4096];
       uint32 walked = 0;
       for( uint32 f = 0; f < l.face_count; ++f ) {
         const uint32 count = geometric::helpers::hull_face( l, f, ids );
@@ -129,11 +133,19 @@ namespace styx {
           inner = fmin( inner, dot( nf, p ) );
           area += cross( p, q );
         }
-        if( outer - inner > 2 * mtol || dot( area, nf ) <= 0 ) {
+        if( outer - inner > round || dot( area, nf ) <= 0 ) {
           return false;
         }
         for( uint32 v = 0; v < l.vertex_count; ++v ) {
-          if( dot( nf, vec3( l.x[v], l.y[v], l.z[v] ) ) - outer > mtol ) {
+          if( dot( nf, vec3( l.x[v], l.y[v], l.z[v] ) ) - outer > round ) {
+            return false;
+          }
+        }
+        // every full hull vertex within the tolerance below this face's plane, with a tenth more:
+        // where a merge was refused the corners stay put, and the triangles between them and
+        // the moved corners can lie a little inside the merged planes (2% in the tests)
+        for( uint32 w = 0; w < h.vertex_count; ++w ) {
+          if( dot( nf, vertex( h, w ) + h.centroid - l.centroid ) - outer > 1.1 * mtol + round ) {
             return false;
           }
         }
@@ -201,10 +213,13 @@ namespace styx {
         for( std::size_t k = 0; k < n; ++k ) {
           best = dot( points[k], d ) > best ? dot( points[k], d ) : best;
         }
-        // the lean hull's merged faces drop vertices that stood out by up to the tolerance
-        const fp64 lean_tol = h.dimension == 3 ? merge_tolerance( points, n ) : tol;
+        // the lean hull may stand in or out of the points by up to the merge tolerance
+        const fp64 lean_tol = h.dimension == 3 ? merge_tolerance( points, n ) : 0;
         const fp64 found    = dot( support( s, d ), d );
-        if( found - best > tol * len( d ) || best - found > lean_tol * len( d ) + tol ) {
+        if(
+          found - best > ( lean_tol + tol ) * len( d ) ||
+          best - found > ( lean_tol + tol ) * len( d )
+        ) {
           c.support = false;
         }
       }
@@ -372,9 +387,11 @@ namespace styx {
     TEST_CASE( "hull: the climbing support and its start table" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 11 );
-      // Points on a sphere and a prism on a 256-gon (its caps link vertices only along the rim,
-      // the climb's longest walks), each above the limit, and a sphere below it, which scans but
-      // has its table too.
+      // Points on a sphere (merged within the tolerance, its faces moved flat) and a prism on a
+      // 256-gon (its caps link vertices only along the rim, the climb's longest walks), and a
+      // sphere below every level's limit, which scans but has its table too. Whether the bigger
+      // two climb in hull_support depends on the level's limit, so the climb is also checked
+      // directly.
       vec3 sphere[1000], prism[512], few[50];
       for( int i = 0; i < 1000; ++i ) {
         vec3 d;
@@ -398,7 +415,10 @@ namespace styx {
       const hull_data *exact_prism = make_hull_data( prism, 512, a, a, hull_interior_unknown, 0 );
       const hull_data *hulls[3]    = { make_hull_data( sphere, 1000, a, a ), exact_prism, under };
       for( const hull_data *h : hulls ) {
-        CHECK( geometric::helpers::hull_climbs( *h ) == ( h != under ) );
+        CHECK(
+          geometric::helpers::hull_climbs( *h ) ==
+          ( h != under && h->vertex_count >= geometric::hull_climb_vertices )
+        );
         for( int i = 0; i < 27; ++i ) {
           vec3 d( fp64( i / 9 - 1 ), fp64( i / 3 % 3 - 1 ), fp64( i % 3 - 1 ) );
           if( i != 13 ) {
@@ -427,6 +447,10 @@ namespace styx {
           bad +=
             geometric::helpers::hull_support( *h, d ) !=
             geometric::helpers::hull_support_from( *h, d, geometric::helpers::hull_no_warm ).point;
+          // the climb itself, whatever the limit
+          const uint32 start = uint32( rng.drand( 0, h->vertex_count - 1e-9 ) );
+          const uint32 v     = geometric::helpers::hull_climb( *h, start, d );
+          bad += geometric::helpers::hull_dot( *h, v, d ) != best;
           warm = geometric::helpers::hull_support_from( *h, d, warm ).vertex;
         }
         CHECK( bad == 0 );

@@ -38,11 +38,11 @@ namespace styx {
     // from the table's vertex for the direction instead of scanning every vertex
     // (helpers::hull_support); smaller hulls, and a hull_data filled by hand without
     // vertex_neighbours, scan. The climb is right from any start, so a table left zeroed only
-    // makes it slower. On a hull with merged faces it also checks the corners of the faces round
-    // where it stops (helpers::hull_climb_faces).
+    // makes it slower. It needs every face flat, so that the edges are the hull's own:
+    // make_hull_data moves a merged face's corners onto its plane for that.
     //
-    // Faces are convex polygons (triangles within make_hull_data's tolerance of one plane
-    // merged, so a merged face's corners lie up to it off the plane), counter-clockwise seen from
+    // Faces are convex polygons, flat up to rounding (make_hull_data merges triangles within its
+    // tolerance of one plane and moves their corners onto it), counter-clockwise seen from
     // outside, each with its outward normal. They have no vertex lists: a face is walked along
     // the edges, from its first edge u -> v, each next corner being the current one's neighbour
     // after the one before (helpers::hull_face). For that, each vertex's neighbours are in turn

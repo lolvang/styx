@@ -282,7 +282,7 @@ namespace styx {
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 47 );
       fp64               worst      = 0;
-      fp64               worst_hull = 0; // pairs with a hull, whose face may be a flat patch
+      fp64               worst_hull = 0; // pairs with a hull
       uint32             counts[5]  = { 0, 0, 0, 0, 0 };
       for( uint32 ka = 0; ka <= shape_hull; ++ka ) {
         for( uint32 kb = 0; kb <= shape_hull; ++kb ) {
@@ -306,12 +306,9 @@ namespace styx {
         }
       }
       CHECK( worst < 2e-8 ); // measured 8.0e-9
-      // A hull face merged by make_hull_data is flat only to the merge tolerance, and the
-      // points moved onto it may lie that far off the hull (relative to the scale, which is at
-      // least the shapes' sizes).
-      CHECK( worst_hull < geometric::hull_default_tolerance ); // measured 5.2e-5
-      CHECK( counts[2] > 200 );                                // 341 measured
-      CHECK( counts[4] > 150 );                                // 238 measured
+      CHECK( worst_hull < 2e-8 );
+      CHECK( counts[2] > 200 ); // 341 measured
+      CHECK( counts[4] > 150 ); // 238 measured
       CHECK( scratch.pos() == 0 );
     }
   } // namespace manifold_test

@@ -82,17 +82,24 @@ namespace styx {
     // point less than the tolerance outside it counts as inside and is never added (the hull only
     // grows, so the point stays within the tolerance of the final hull); then faces within the
     // tolerance of one plane are merged into one polygon, and vertices inside such a polygon
-    // dropped. A mesh whose flat sides are a little noisy (scanned, remeshed, meshed in float)
-    // keeps each side as one face rather than many slivers, so a contact manifold rests on the
-    // whole side, and the hull is smaller and quicker to build. Its vertices are some of the full
-    // hull's, so it lies inside the full hull, by at most the tolerance; a merged face's corners
-    // lie up to the tolerance off its plane. Measured (explorations/manifold_face): a 400-point
-    // scanned box 4.4 times faster and 11 times smaller, a 4,000-point prism six times faster,
-    // small hulls of points on a sphere up to 7% slower.
+    // dropped. Last, each merged face is made flat: its corners move outward onto the plane
+    // through its outermost corner (a corner on two or three merged faces to where their planes
+    // meet), by no more than the tolerance; a corner that can't is split into points where three
+    // of its planes meet, or stays. The hull of the moved points is the lean hull, its faces
+    // flat to rounding, so that the edges are its own and a support climb over them is exact.
+    // A mesh whose flat sides are a little noisy (scanned, remeshed, meshed in float) keeps each
+    // side as one face rather than many slivers, so a contact manifold rests on the whole side,
+    // and the hull is smaller. It lies within the tolerance of the full hull both ways (the
+    // tests allow a tenth more: where a corner stays, the faces round it can lie a little inside
+    // the merged planes). Measured against the merge alone, without the flat faces: two to three
+    // times the build time for points on a sphere, a third more for a 5,000-point scanned box,
+    // and up to 15% more vertices on curved shapes.
     //
-    // Memory, for n points: `out` gets at most 132 * n + 352 bytes, reached when every point
-    // ends up on the hull. `scratch` as make_convex_hull's, plus the face lists and the merge's
-    // lists (about 80 bytes per hull vertex). `interior` as make_convex_hull's.
+    // Memory, for n points: `out` gets at most 132 bytes per hull vertex plus 352; the vertices
+    // can number a few more than n where corners are split. `scratch` as make_convex_hull's,
+    // plus the face lists and the merge's lists (about 80 bytes per hull vertex), then the moved
+    // points (up to ten per hull vertex) and a second build of their hull. `interior` as
+    // make_convex_hull's.
     //
     // `tolerance`: relative to half the bounding box's diagonal, as above. The default,
     // hull_default_tolerance, joins a side with noise of 1e-4 on a unit box. 0 turns the
