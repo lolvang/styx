@@ -152,6 +152,47 @@ namespace styx {
         }
       }
 
+      // Whether the hull's faces can be walked: it has faces, their first edges and the
+      // neighbours to walk along.
+      inline bool hull_has_faces( const hull_data &h ) {
+        return h.face_count > 0 && h.face_edges != nullptr && h.vertex_neighbours != nullptr;
+      }
+
+      // Vertex v's neighbour after u (in turn round v).
+      inline uint32 hull_after( const hull_data &h, uint32 v, uint32 u ) {
+        const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
+        for( uint32 k = b; k < e; ++k ) {
+          if( h.vertex_neighbours[k] == u ) {
+            return h.vertex_neighbours[k + 1 < e ? k + 1 : b];
+          }
+        }
+        return u;
+      }
+
+      // Face f's corners in order (counter-clockwise seen from outside) to ids, which has room
+      // for vertex_count; returns their count. The walk from the face's first edge u -> v: after
+      // each edge comes the next corner, the neighbour after u round v.
+      inline uint32 hull_face( const hull_data &h, uint32 f, uint32 *ids ) {
+        uint32       u     = h.face_edges[2 * f];
+        uint32       v     = h.face_edges[2 * f + 1];
+        const uint32 start = u;
+        uint32       n     = 0;
+        ids[n++]           = u;
+        while( v != start && n < h.vertex_count ) {
+          ids[n++]          = v;
+          const uint32 next = hull_after( h, v, u );
+          u                 = v;
+          v                 = next;
+        }
+        return n;
+      }
+
+      // The corners of all the faces together: on a solid each directed edge is in one face, on
+      // a flat hull each of the two faces has every vertex.
+      inline uint32 hull_face_corners( const hull_data &h ) {
+        return h.dimension == 3 ? h.vertex_first[h.vertex_count] : h.face_count * h.vertex_count;
+      }
+
       // A support point and the vertex it is, to pass back as the next query's warm start.
       struct hull_support_res {
         vec3   point;

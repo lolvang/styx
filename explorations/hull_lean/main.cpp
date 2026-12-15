@@ -1916,10 +1916,12 @@ namespace {
     for( uint32 k = 0; k < count; ++k ) {
       q[k] = p[which[k]];
     }
-    const hull_data *h = make_hull_data( q, count, out, scratch );
-    vertices           = h->vertex_count;
+    const convex_hull *h = make_convex_hull( q, count, out, scratch );
+    vertices             = h->vertex_count;
     for( uint32 k = 0; k < h->face_count; ++k ) {
-      f[k] = filter_plane{ h->normals[k], h->offsets[k] + dot( h->normals[k], h->centroid ) };
+      const uint32 v = h->face_vertices[h->face_first[k]];
+      const vec3   p( h->x[v], h->y[v], h->z[v] );
+      f[k] = filter_plane{ h->normals[k], dot( h->normals[k], p + h->centroid ) };
     }
     return h->face_count;
   }
@@ -2203,10 +2205,10 @@ int main( int argc, char **argv ) {
     mem::growing_arena scratch( 1 << 20, 1 << 20, 1 << 28 ); // fresh per kind: its high-water mark
                                                              // is this kind's
     for( int s = 0; s < sets; ++s ) {
-      const uint32      n = make_points( k, rng, pts );
-      timer::Timer      clock;
-      const std::size_t mark = arena.pos();
-      const hull_data  *qh   = make_hull_data( pts, n, arena, scratch );
+      const uint32       n = make_points( k, rng, pts );
+      timer::Timer       clock;
+      const std::size_t  mark = arena.pos();
+      const convex_hull *qh   = make_convex_hull( pts, n, arena, scratch );
       t_qh += clock.tick();
       mem_qh = fp64( scratch.high_water() ) / n;
       scratch.reset();

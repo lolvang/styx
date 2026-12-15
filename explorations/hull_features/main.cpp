@@ -820,10 +820,11 @@ namespace {
         best = k;
       }
     }
-    static vec3  in[1024];
-    const uint32 first = h.face_first[best], n = h.face_first[best + 1] - first;
+    static vec3   in[1024];
+    static uint32 ids[1 << 16];
+    const uint32  n = geometric::helpers::hull_face( h, best, ids );
     for( uint32 k = 0; k < n; ++k ) {
-      const uint32 i = h.face_vertices[first + k];
+      const uint32 i = ids[k];
       in[k]          = vec3( h.x[i], h.y[i], h.z[i] );
     }
     f.normal = h.normals[best];

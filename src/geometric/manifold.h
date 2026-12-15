@@ -37,7 +37,7 @@ namespace styx {
     // is within this angle of the contact normal, the manifold uses the face normal, so a box
     // resting on a face has an exact normal; 0 turns it off. Points that are more than the margin
     // apart are dropped. Memory: scratch as contact(), plus a few hundred bytes for the features
-    // (a hull's face more), all given back before returning.
+    // (a hull's face 4 bytes per hull vertex more), all given back before returning.
     manifold_res manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 ), fp64 snap_angle = 0

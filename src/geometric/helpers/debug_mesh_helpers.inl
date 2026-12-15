@@ -446,28 +446,33 @@ namespace styx {
         return m;
       }
 
-      // An unrounded hull with faces needs no sampling: each face as a fan of triangles, with
-      // the face's normal.
+      // An unrounded hull with faces needs no sampling: each face, walked along the edges, as a
+      // fan of triangles, with the face's normal.
       inline debug_mesh dm_hull_faces( const hull_data &h, mem::arena_ref out ) {
-        uint32  nv  = h.face_first[h.face_count];
+        uint32  nv  = hull_face_corners( h );
         uint32  nt  = nv - 2 * h.face_count;
         vec3f  *pos = out.push_array<vec3f>( nv );
         vec3f  *nor = out.push_array<vec3f>( nv );
         uint32 *idx = out.push_array<uint32>( 3 * nt );
+        uint32 *ids = out.push_array<uint32>( h.vertex_count );
         uint32  t   = 0;
+        uint32  b   = 0;
         for( uint32 f = 0; f < h.face_count; ++f ) {
-          uint32 b = h.face_first[f], e = h.face_first[f + 1];
-          for( uint32 k = b; k < e; ++k ) {
-            uint32 v = h.face_vertices[k];
-            pos[k]   = dm_float( vec3( h.x[v], h.y[v], h.z[v] ) );
-            nor[k]   = dm_float( h.normals[f] );
+          uint32 count = hull_face( h, f, ids );
+          uint32 e     = b + count;
+          for( uint32 k = 0; k < count; ++k ) {
+            uint32 v   = ids[k];
+            pos[b + k] = dm_float( vec3( h.x[v], h.y[v], h.z[v] ) );
+            nor[b + k] = dm_float( h.normals[f] );
           }
           for( uint32 k = b + 1; k + 1 < e; ++k ) {
             idx[t++] = b;
             idx[t++] = k;
             idx[t++] = k + 1;
           }
+          b = e;
         }
+        out.pop( h.vertex_count * sizeof( uint32 ) );
         debug_mesh m;
         m.positions = { pos, nv };
         m.normals   = { nor, nv };

@@ -599,11 +599,15 @@ length 1. A shape is 128 bytes, aligned to 32.
 
 ### Convex hulls
 
-`make_hull_data` builds the convex hull of a point set with Quickhull, in an arena, and
-`make_hull` places a shape of it. The shape points to the hull data and never owns it, so many
-shapes can share one hull.
+There are two hulls of a point set, both built with Quickhull in an arena. `make_convex_hull` gives
+the full hull, with its faces as vertex lists and planes, for general use. `make_hull_data` gives
+the lean hull a shape keeps, with only what the shape reads, and `make_hull` places a shape of it.
+The shape points to the hull data and never owns it, so many shapes can share one hull.
 
 ```cpp
+const convex_hull *make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+                                     mem::arena_ref scratch );
+
 const hull_data *make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
                                  mem::arena_ref scratch );
 
@@ -616,17 +620,20 @@ and neighbouring triangles in one plane merge into one polygon, so a box's corne
 number of points inside or on its faces, give eight vertices and six square faces. Points that
 span no volume give a flat polygon, a segment or a point instead of a failure.
 
-The hull data holds the vertices as separate x, y and z arrays for the support function, which
-compares four vertices at a time; the faces as polygons with their planes; and each vertex's
-neighbours along the edges. Its vertices are moved onto the hull's centre of mass, and its
-`centroid` says where that was among the input points: a shape placed there covers them. The
-result is bit-identical across the levels of one FMA family.
+Both hulls hold the vertices as separate x, y and z arrays, which the support function compares four
+at a time, each face's normal, and each vertex's neighbours along the edges. The full hull adds each
+face's vertex list and plane. The lean hull instead keeps each vertex's neighbours in turn round it
+and each face's first edge, so that a face is walked along the edges when the contact manifold or
+the debug mesh needs its corners, plus a start table for the support function. Both have the same
+vertices, normals and faces. The vertices are moved onto the hull's centre of mass, and `centroid`
+says where that was among the input points: a shape placed there covers them. The result is
+bit-identical across the levels of one FMA family.
 
-For n points, `out` gets at most 164 · n + 352 bytes, reached when every point ends up on the
-hull. `scratch` has no bound as tight, since it grows with the faces Quickhull keeps alive on the
-way (dead faces' slots are reused). Measured, it needs about 25 KB at least, then about 490 bytes
-per point when every point ends up on the hull and 50 bytes per point when most lie inside. A
-growing arena is the safe choice for it.
+For n points, `out` gets at most 164 · n + 352 bytes for the full hull and 132 · n + 352 for the
+lean one, reached when every point ends up on the hull. `scratch` has no bound as tight, since it
+grows with the faces Quickhull keeps alive on the way (dead faces' slots are reused). Measured, it
+needs about 25 KB at least, then about 490 bytes per point when every point ends up on the hull and
+50 bytes per point when most lie inside. A growing arena is the safe choice for it.
 
 ### Debug meshes
 

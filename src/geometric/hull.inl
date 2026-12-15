@@ -5,6 +5,20 @@
 namespace styx {
   namespace geometric {
 
+    inline const convex_hull *make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      hull_interior interior
+    ) {
+      if( count == 0 ) {
+        return nullptr;
+      }
+      return helpers::quickhull(
+               points, count, helpers::qh_target{ out, true }, scratch,
+               interior != hull_interior_none
+      )
+        .full;
+    }
+
     inline const hull_data *make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior
@@ -12,7 +26,11 @@ namespace styx {
       if( count == 0 ) {
         return nullptr;
       }
-      return helpers::quickhull( points, count, out, scratch, interior != hull_interior_none );
+      return helpers::quickhull(
+               points, count, helpers::qh_target{ out, false }, scratch,
+               interior != hull_interior_none
+      )
+        .lean;
     }
 
   } // namespace geometric

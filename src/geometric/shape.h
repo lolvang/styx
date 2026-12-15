@@ -27,10 +27,10 @@ namespace styx {
     // (explorations/hull_climb).
     constexpr uint32 hull_climb_vertices = 96;
 
-    // The convex hull of a point set, made by make_hull_data (hull.h) in an arena. A shape points
-    // to it and never owns it, so many shapes can share one. The vertices are relative to the
-    // hull's centre of mass (its volume centroid; the centroid of its area for a flat hull, the
-    // middle for a segment): an input point p is at p - centroid.
+    // The lean convex hull a shape keeps, made by make_hull_data (hull.h) in an arena: only what
+    // the shape reads. A shape points to it and never owns it, so many shapes can share one. The
+    // vertices are relative to the hull's centre of mass (its volume centroid; the centroid of
+    // its area for a flat hull, the middle for a segment): an input point p is at p - centroid.
     //
     // The vertices are kept as separate x, y and z arrays for the support function, padded to a
     // multiple of 4 with copies of vertex 0. Every hull has a start table: the support vertex for
@@ -38,17 +38,23 @@ namespace styx {
     // from the table's vertex for the direction instead of scanning every vertex
     // (helpers::hull_support); smaller hulls, and a hull_data filled by hand without
     // vertex_neighbours, scan. The climb is right from any start, so a table left zeroed only
-    // makes it slower. Faces are convex polygons (coplanar triangles merged), counter-clockwise
-    // seen from outside, each with its plane. A flat hull has two faces, the polygon seen from
-    // each side; a segment or a point has none.
+    // makes it slower.
+    //
+    // Faces are convex polygons (coplanar triangles merged), counter-clockwise seen from
+    // outside, each with its outward normal. They have no vertex lists: a face is walked along
+    // the edges, from its first edge u -> v, each next corner being the current one's neighbour
+    // after the one before (helpers::hull_face). For that, each vertex's neighbours are in turn
+    // round it: on a solid, a face with corners a, v, c has c right after a in v's list. A flat
+    // hull has two faces, the polygon seen from each side; a segment or a point has none. A
+    // hull_data filled by hand without face_edges or vertex_neighbours has no faces to walk:
+    // the manifold then uses its support points.
     struct hull_data {
       const fp64   *x;                 // padded_count each
       const fp64   *y;                 //
       const fp64   *z;                 //
       const vec3   *normals;           // face_count, outward, length 1
-      const fp64   *offsets;           // face_count: dot( normal, p ) == offset on the face
-      const uint32 *face_first;        // face_count + 1: face f's vertices are the entries
-      const uint32 *face_vertices;     // face_first[f] up to face_first[f + 1] here
+      const uint32 *face_edges;        // 2 * face_count: face f's first edge, from vertex
+                                       // face_edges[2 f] to vertex face_edges[2 f + 1]
       const uint32 *vertex_first;      // vertex_count + 1: vertex v's neighbours along edges are
       const uint32 *vertex_neighbours; // the entries vertex_first[v] up to vertex_first[v + 1]
       uint32        vertex_count;

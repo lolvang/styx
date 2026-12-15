@@ -543,6 +543,11 @@
       "step": "hull-climb",
       "description": "The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on make_hull_data's hulls from 32 to 1,024 vertices, in explorations/hull_climb",
       "source": "explorations/hull_climb/main.cpp"
+    },
+    {
+      "step": "hull-faces",
+      "description": "How much of hull_data the contact manifold's face and the debug mesh need: faces with normals, faces alone, ordered or unordered neighbours alone, normals with ordered neighbours; time, answers against today's, build cost and memory per hull, in explorations/hull_faces",
+      "source": "explorations/hull_faces/main.cpp"
     }
   ]
 }

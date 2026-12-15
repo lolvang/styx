@@ -149,11 +149,12 @@ namespace styx {
         for( uint32 v = 0; v < hp.vertex_count; ++v ) {
           vec3 x = world_vertex( p, v );
           for( uint32 f = 0; f < hq.face_count; ++f ) {
-            uint32 first = hq.face_first[f];
-            for( uint32 k = first + 1; k + 1 < hq.face_first[f + 1]; ++k ) {
+            uint32 ids[64];
+            uint32 count = geometric::helpers::hull_face( hq, f, ids );
+            for( uint32 k = 1; k + 1 < count; ++k ) {
               vec3 c = closest_on_triangle(
-                x, world_vertex( q, hq.face_vertices[first] ),
-                world_vertex( q, hq.face_vertices[k] ), world_vertex( q, hq.face_vertices[k + 1] )
+                x, world_vertex( q, ids[0] ), world_vertex( q, ids[k] ),
+                world_vertex( q, ids[k + 1] )
               );
               best = dot( x - c, x - c ) < best ? dot( x - c, x - c ) : best;
             }

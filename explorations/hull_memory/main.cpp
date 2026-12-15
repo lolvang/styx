@@ -11,7 +11,7 @@
 //
 // For each point set and count it prints two tables: scratch bytes per input point (the
 // arena's high-water mark over the count) and the build time in microseconds (the fastest of a
-// few builds). Every hull is checked against make_hull_data's; a mismatch prints "!".
+// few builds). Every hull is checked against make_convex_hull's; a mismatch prints "!".
 // Rerun it after changing Quickhull to compare against the results in the README.
 #include <chrono>
 #include <cmath>
@@ -25,8 +25,9 @@ using namespace styx;
 using namespace styx::geometric;
 
 namespace {
-  using build_fn = const hull_data *(*)( const vec3 *, std::size_t, mem::arena_ref,
-                                         mem::arena_ref );
+  using build_fn = geometric::helpers::qh_result ( * )(
+    const vec3 *, std::size_t, geometric::helpers::qh_target, mem::arena_ref, bool
+  );
 
   struct block_case {
     const char *name;
@@ -34,12 +35,12 @@ namespace {
   };
 
   const block_case cases[] = {
-    { "16K/16K", &geometric::helpers::quickhull_sized<16384, 16384> },
-    { "4K/1K", &geometric::helpers::quickhull_sized<4096, 1024> }, // the library's
-    { "1K/256", &geometric::helpers::quickhull_sized<1024, 256> },
-    { "256/64", &geometric::helpers::quickhull_sized<256, 64> },
-    { "64/16", &geometric::helpers::quickhull_sized<64, 16> },
-    { "1 elem", &geometric::helpers::quickhull_sized<1, 1> },
+    { "16K/16K", &geometric::helpers::quickhull_sized<16384, 16384, geometric::helpers::fm_flat> },
+    { "4K/1K", &geometric::helpers::quickhull_sized<4096, 1024, geometric::helpers::fm_flat> }, // the library's
+    { "1K/256", &geometric::helpers::quickhull_sized<1024, 256, geometric::helpers::fm_flat> },
+    { "256/64", &geometric::helpers::quickhull_sized<256, 64, geometric::helpers::fm_flat> },
+    { "64/16", &geometric::helpers::quickhull_sized<64, 16, geometric::helpers::fm_flat> },
+    { "1 elem", &geometric::helpers::quickhull_sized<1, 1, geometric::helpers::fm_flat> },
   };
   const int case_count = int( sizeof( cases ) / sizeof( cases[0] ) );
 
@@ -65,7 +66,7 @@ namespace {
     return p;
   }
 
-  uint64 hash_hull( const hull_data *d ) {
+  uint64 hash_hull( const convex_hull *d ) {
     uint64 h   = 1469598103934665603ull;
     auto   mix = [&]( const void *p, std::size_t k ) {
       const unsigned char *b = static_cast<const unsigned char *>( p );
@@ -93,12 +94,12 @@ namespace {
     mem::growing_arena scr( 1 << 16, 1 << 16, 1ull << 33 );
     const int          builds = p.size() <= 10000 ? 7 : 3;
     double             best   = 1e30;
-    const hull_data   *d      = nullptr;
+    const convex_hull *d      = nullptr;
     for( int r = 0; r < builds; ++r ) {
       out.reset();
       scr.reset();
       const auto t0 = std::chrono::steady_clock::now();
-      d             = c.build( p.data(), p.size(), out, scr );
+      d = c.build( p.data(), p.size(), geometric::helpers::qh_target{ out, true }, scr, true ).full;
       const double us =
         std::chrono::duration<double, std::micro>( std::chrono::steady_clock::now() - t0 ).count();
       best = us < best ? us : best;
@@ -130,7 +131,7 @@ int main() {
       const std::vector<vec3> p = make_points( kind, counts[t], rng );
       mem::growing_arena      out( 1 << 16, 1 << 16, 1ull << 33 );
       mem::growing_arena      scr( 1 << 16, 1 << 16, 1ull << 33 );
-      const uint64 reference = hash_hull( make_hull_data( p.data(), p.size(), out, scr ) );
+      const uint64 reference = hash_hull( make_convex_hull( p.data(), p.size(), out, scr ) );
       for( int c = 0; c < case_count; ++c ) {
         results[kind][t][c] = measure( cases[c], p, reference );
       }

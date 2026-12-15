@@ -210,12 +210,14 @@ namespace styx {
               best = k;
             }
           }
-          if( h.face_count > 0 && ( h.dimension == 3 || most >= feature_cos ) ) {
-            const uint32 first = h.face_first[best];
-            f.count            = h.face_first[best + 1] - first;
-            f.points           = scratch.push_array<vec3>( f.count );
+          if( hull_has_faces( h ) && ( h.dimension == 3 || most >= feature_cos ) ) {
+            // The face walked into room for every vertex, the rest given back.
+            uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
+            f.count     = hull_face( h, best, ids );
+            scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
+            f.points = scratch.push_array<vec3>( f.count );
             for( uint32 k = 0; k < f.count; ++k ) {
-              const uint32 v = h.face_vertices[first + k];
+              const uint32 v = ids[k];
               f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
             }
             normal = h.normals[best];

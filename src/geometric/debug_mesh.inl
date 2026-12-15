@@ -12,7 +12,10 @@ namespace styx {
       if( out.same_arena( scratch ) ) {
         mem::helpers::fail( "styx: make_debug_mesh needs a scratch arena apart from out" );
       }
-      if( core.type == shape_hull && core.radius == 0 && core.params.hull.data->face_count > 0 ) {
+      if(
+        core.type == shape_hull && core.radius == 0 &&
+        helpers::hull_has_faces( *core.params.hull.data )
+      ) {
         return helpers::dm_hull_faces( *core.params.hull.data, out );
       }
       const std::size_t mark = scratch.pos();

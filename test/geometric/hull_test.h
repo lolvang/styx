@@ -10,14 +10,71 @@ namespace styx {
       bool convex;   // every face turns the same way round its normal
       bool contains; // every input point inside or on every face's plane
       bool support;  // the support function finds the furthest input point
+      bool lean;     // make_hull_data's lean hull is the same hull (vertices, normals,
+                     // neighbours, each face's walk its corners in order)
       int  edges;
       fp64 area;
     };
 
-    inline vec3 vertex( const hull_data &h, uint32 v ) { return vec3( h.x[v], h.y[v], h.z[v] ); }
+    inline vec3 vertex( const convex_hull &h, uint32 v ) { return vec3( h.x[v], h.y[v], h.z[v] ); }
 
-    inline hull_check check_hull( const hull_data &h, const vec3 *points, std::size_t n ) {
-      hull_check c   = { true, true, true, true, true, 0, 0 };
+    // Whether the lean hull is the full one less its face lists and planes, bit for bit (its
+    // neighbours may be in another order), and each
+    // face's walk gives its corners in order (from the same first corner).
+    inline bool same_hull( const convex_hull &h, const hull_data &l ) {
+      if(
+        l.vertex_count != h.vertex_count || l.padded_count != h.padded_count ||
+        l.face_count != h.face_count || l.dimension != h.dimension || l.volume != h.volume ||
+        l.centroid != h.centroid
+      ) {
+        return false;
+      }
+      for( uint32 v = 0; v < h.padded_count; ++v ) {
+        if( l.x[v] != h.x[v] || l.y[v] != h.y[v] || l.z[v] != h.z[v] ) {
+          return false;
+        }
+      }
+      for( uint32 v = 0; v <= h.vertex_count; ++v ) {
+        if( l.vertex_first[v] != h.vertex_first[v] ) {
+          return false;
+        }
+      }
+      // The same neighbours, the lean hull's in turn round each vertex (checked by the walks).
+      for( uint32 v = 0; v < h.vertex_count; ++v ) {
+        for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+          bool found = false;
+          for( uint32 j = h.vertex_first[v]; j < h.vertex_first[v + 1]; ++j ) {
+            found = found || l.vertex_neighbours[j] == h.vertex_neighbours[k];
+          }
+          if( !found ) {
+            return false;
+          }
+        }
+      }
+      uint32 ids[2048];
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        if( l.normals[f] != h.normals[f] ) {
+          return false;
+        }
+        uint32 b = h.face_first[f], e = h.face_first[f + 1];
+        if( geometric::helpers::hull_face( l, f, ids ) != e - b ) {
+          return false;
+        }
+        for( uint32 k = b; k < e; ++k ) {
+          if( ids[k - b] != h.face_vertices[k] ) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    // `hint`: the interior hint h was built with, for the lean hull (hints may change face order).
+    inline hull_check check_hull(
+      const convex_hull &h, const vec3 *points, std::size_t n,
+      hull_interior hint = hull_interior_unknown
+    ) {
+      hull_check c   = { true, true, true, true, true, true, 0, 0 };
       fp64       big = 1;
       for( std::size_t i = 0; i < n; ++i ) {
         big = len( points[i] ) > big ? len( points[i] ) : big;
@@ -27,13 +84,19 @@ namespace styx {
       for( uint32 f = 0; f < h.face_count; ++f ) {
         uint32 b = h.face_first[f], e = h.face_first[f + 1];
         halfedges += int( e - b );
+        // The face's plane offset: its corners' largest distance along the normal.
+        fp64 offset = -DBL_MAX;
+        for( uint32 k = b; k < e; ++k ) {
+          fp64 d = dot( h.normals[f], vertex( h, h.face_vertices[k] ) );
+          offset = d > offset ? d : offset;
+        }
         for( uint32 k = b; k < e; ++k ) {
           vec3 p = vertex( h, h.face_vertices[k] );
           // The next two corners, wrapping round. Written with %: MSVC 19 at -O2 miscompiled
           // the form k + 2 < e ? k + 2 : b + ( k + 2 - e ) here into a read far out of bounds.
           vec3 q = vertex( h, h.face_vertices[b + ( k - b + 1 ) % ( e - b )] );
           vec3 r = vertex( h, h.face_vertices[b + ( k - b + 2 ) % ( e - b )] );
-          if( fabs( dot( h.normals[f], p ) - h.offsets[f] ) > tol ) {
+          if( fabs( dot( h.normals[f], p ) - offset ) > tol ) {
             c.planar = false;
           }
           if( dot( cross( q - p, r - q ), h.normals[f] ) <= 0 ) {
@@ -46,7 +109,7 @@ namespace styx {
           c.area += len( cross( p1 - p0, p2 - p0 ) ) / 2;
         }
         for( std::size_t i = 0; i < n; ++i ) {
-          if( dot( h.normals[f], points[i] - h.centroid ) - h.offsets[f] > tol ) {
+          if( dot( h.normals[f], points[i] - h.centroid ) - offset > tol ) {
             c.contains = false;
           }
         }
@@ -55,7 +118,10 @@ namespace styx {
       if( h.dimension == 3 ) {
         c.euler = int( h.vertex_count ) - c.edges + int( h.face_count ) == 2;
       }
-      shape            s = make_hull( h.centroid, quat::identity(), &h );
+      mem::growing_arena la( 1 << 16, 1 << 16, 1 << 28 );
+      const hull_data   *l = make_hull_data( points, n, la, la, hint );
+      c.lean               = same_hull( h, *l );
+      shape            s   = make_hull( l->centroid, quat::identity(), l );
       xor_shift::Rng32 rng( 3 );
       for( int i = 0; i < 300; ++i ) {
         vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
@@ -76,6 +142,7 @@ namespace styx {
       CHECK( c.convex );
       CHECK( c.contains );
       CHECK( c.support );
+      CHECK( c.lean );
     }
 
     TEST_CASE( "hull: box corners with points inside and on the faces" ) {
@@ -101,7 +168,7 @@ namespace styx {
         }
         points[n++] = p;
       }
-      const hull_data *h = make_hull_data( points, n, a, a );
+      const convex_hull *h = make_convex_hull( points, n, a, a );
       REQUIRE( h != nullptr );
       CHECK( h->dimension == 3 );
       CHECK( h->vertex_count == 8 );
@@ -132,7 +199,7 @@ namespace styx {
           }
         }
       }
-      const hull_data *h = make_hull_data( points, n, a, a );
+      const convex_hull *h = make_convex_hull( points, n, a, a );
       CHECK( h->vertex_count == 8 );
       CHECK( h->face_count == 6 );
       CHECK( fabs( h->volume - 64 ) < 1e-9 );
@@ -150,7 +217,7 @@ namespace styx {
         } while( len( d ) < 0.1 );
         sphere[i] = norm( d );
       }
-      const hull_data *h = make_hull_data( sphere, 1000, a, a );
+      const convex_hull *h = make_convex_hull( sphere, 1000, a, a );
       CHECK( h->vertex_count == 1000 );
       CHECK( h->volume < 4 * M_PI / 3 );
       CHECK( h->volume > 4 * M_PI / 3 * 0.97 );
@@ -163,7 +230,7 @@ namespace styx {
         rings[2 * i]     = vec3( cos( t ), -1, sin( t ) );
         rings[2 * i + 1] = vec3( cos( t ), 1, sin( t ) );
       }
-      const hull_data *p = make_hull_data( rings, 128, a, a );
+      const convex_hull *p = make_convex_hull( rings, 128, a, a );
       CHECK( p->vertex_count == 128 );
       CHECK( p->face_count == 66 );
       CHECK( fabs( p->volume - 2 * 32 * sin( 2 * M_PI / 64 ) ) < 1e-9 );
@@ -185,7 +252,7 @@ namespace styx {
           big[2 * i]     = rotate( vec3( r * cos( t ), -y, r * sin( t ) ), q );
           big[2 * i + 1] = rotate( vec3( r * cos( t ), y, r * sin( t ) ), q );
         }
-        const hull_data *b = make_hull_data( big, 2 * sides, a, a );
+        const convex_hull *b = make_convex_hull( big, 2 * sides, a, a );
         CHECK( b->vertex_count == uint32( 2 * sides ) );
         CHECK( b->face_count == uint32( sides + 2 ) );
         check_all( check_hull( *b, big, 2 * sides ) );
@@ -210,12 +277,12 @@ namespace styx {
         { hull_interior_unknown, hull_interior_none, hull_interior_some };
       for( int set = 0; set < 2; ++set ) {
         // The ball with its sphere, then the sphere alone.
-        const vec3       *pts   = set == 0 ? cloud : cloud + 1000;
-        const std::size_t n     = set == 0 ? 2000 : 1000;
-        const hull_data  *first = nullptr;
+        const vec3        *pts   = set == 0 ? cloud : cloud + 1000;
+        const std::size_t  n     = set == 0 ? 2000 : 1000;
+        const convex_hull *first = nullptr;
         for( hull_interior hint : hints ) {
-          const hull_data *h = make_hull_data( pts, n, a, a, hint );
-          check_all( check_hull( *h, pts, n ) );
+          const convex_hull *h = make_convex_hull( pts, n, a, a, hint );
+          check_all( check_hull( *h, pts, n, hint ) );
           if( first == nullptr ) {
             first = h;
             continue;
@@ -298,6 +365,7 @@ namespace styx {
 
     TEST_CASE( "hull: flat, collinear and repeated points" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      CHECK( make_convex_hull( nullptr, 0, a, a ) == nullptr );
       CHECK( make_hull_data( nullptr, 0, a, a ) == nullptr );
 
       // A square in a tilted plane, with points inside and on its edges.
@@ -308,7 +376,7 @@ namespace styx {
         fp64 v  = i < 4 ? ( i & 2 ? 1 : -1 ) : ( i % 5 ) / 2.0 - 1;
         flat[i] = vec3( 1, 2, 3 ) + rotate( vec3( u, 0, v ), q );
       }
-      const hull_data *f = make_hull_data( flat, 40, a, a );
+      const convex_hull *f = make_convex_hull( flat, 40, a, a );
       CHECK( f->dimension == 2 );
       CHECK( f->vertex_count == 4 );
       CHECK( f->face_count == 2 );
@@ -320,7 +388,7 @@ namespace styx {
       for( int i = 0; i < 10; ++i ) {
         line[i] = vec3( 1, 2, 3 ) * ( i * 0.25 - 1 );
       }
-      const hull_data *l = make_hull_data( line, 10, a, a );
+      const convex_hull *l = make_convex_hull( line, 10, a, a );
       CHECK( l->dimension == 1 );
       CHECK( l->vertex_count == 2 );
       CHECK( l->face_count == 0 );
@@ -329,7 +397,7 @@ namespace styx {
 
       vec3 same[5] =
         { vec3( 1, 1, 1 ), vec3( 1, 1, 1 ), vec3( 1, 1, 1 ), vec3( 1, 1, 1 ), vec3( 1, 1, 1 ) };
-      const hull_data *s = make_hull_data( same, 5, a, a );
+      const convex_hull *s = make_convex_hull( same, 5, a, a );
       CHECK( s->dimension == 0 );
       CHECK( s->vertex_count == 1 );
       CHECK( len( s->centroid - vec3( 1, 1, 1 ) ) == 0 );
@@ -362,7 +430,7 @@ namespace styx {
       CHECK( ok );
     }
 
-    inline fp64 hull_area( const hull_data &h ) {
+    inline fp64 hull_area( const convex_hull &h ) {
       fp64 area = 0;
       for( uint32 f = 0; f < h.face_count; ++f ) {
         uint32 b = h.face_first[f], e = h.face_first[f + 1];
@@ -407,8 +475,8 @@ namespace styx {
           vec3 p0 = p[m.indices[i]], p1 = p[m.indices[i + 1]], p2 = p[m.indices[i + 2]];
           area += len( cross( p1 - p0, p2 - p0 ) ) / 2;
         }
-        const hull_data *h  = make_hull_data( p, m.positions.count, a, a );
-        fp64             ha = hull_area( *h );
+        const convex_hull *h  = make_convex_hull( p, m.positions.count, a, a );
+        fp64               ha = hull_area( *h );
         CHECK( area > ha * ( 1 - 1e-9 ) );
         CHECK( area < ha * ( 1 + 1e-4 ) );
       }
