@@ -141,11 +141,9 @@ namespace styx {
             return false;
           }
         }
-        // every full hull vertex within the tolerance below this face's plane, with a tenth more:
-        // where a merge was refused the corners stay put, and the triangles between them and
-        // the moved corners can lie a little inside the merged planes (2% in the tests)
+        // every full hull vertex within the tolerance below this face's plane
         for( uint32 w = 0; w < h.vertex_count; ++w ) {
-          if( dot( nf, vertex( h, w ) + h.centroid - l.centroid ) - outer > 1.1 * mtol + round ) {
+          if( dot( nf, vertex( h, w ) + h.centroid - l.centroid ) - outer > mtol + round ) {
             return false;
           }
         }
@@ -529,6 +527,53 @@ namespace styx {
         }
       }
       CHECK( ok );
+    }
+
+    TEST_CASE( "hull: random clouds, few points and thin ones" ) {
+      // Clouds of a few to a few hundred points: filling a cube, gaussian, a stretched and
+      // flattened gaussian, five tight clusters, and a long thin one (500 times longer than
+      // wide) whose four-point hulls are slivers thinner than the merge tolerance.
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 29 );
+      vec3               pts[300];
+      for( int kind = 0; kind < 5; ++kind ) {
+        for( std::size_t n : { 4, 5, 6, 8, 12, 20, 40, 100, 300 } ) {
+          for( int seed = 0; seed < 6; ++seed ) {
+            vec3 centre[5];
+            for( vec3 &c : centre ) {
+              c = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+            }
+            for( std::size_t i = 0; i < n; ++i ) {
+              const vec3 u( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+              const vec3 g(
+                u.x + rng.drand( -1, 1 ), u.y + rng.drand( -1, 1 ), u.z + rng.drand( -1, 1 )
+              );
+              switch( kind ) {
+                case 0: {
+                  pts[i] = u;
+                } break;
+                case 1: {
+                  pts[i] = g;
+                } break;
+                case 2: {
+                  pts[i] = vec3( 4 * g.x, g.y, 0.1 * g.z );
+                } break;
+                case 3: {
+                  pts[i] = centre[i % 5] + g * 0.05;
+                } break;
+                default: {
+                  pts[i] = vec3( u.x, u.y * u.y * u.y, 500 * u.z );
+                } break;
+              }
+            }
+            const convex_hull *h = make_convex_hull( pts, n, a, a );
+            CAPTURE( kind );
+            CAPTURE( n );
+            check_all( check_hull( *h, pts, n ) );
+            a.reset();
+          }
+        }
+      }
     }
 
     inline fp64 hull_area( const convex_hull &h ) {
