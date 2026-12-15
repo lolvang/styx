@@ -548,6 +548,11 @@
       "step": "hull-faces",
       "description": "How much of hull_data the contact manifold's face and the debug mesh need: faces with normals, faces alone, ordered or unordered neighbours alone, normals with ordered neighbours; time, answers against today's, build cost and memory per hull, in explorations/hull_faces",
       "source": "explorations/hull_faces/main.cpp"
+    },
+    {
+      "step": "manifold-face",
+      "description": "The contact manifold's hull face: the scan of every normal against the face round the support vertex, and the simplified lean hull with the cut at the margin against the manifold before, in resting and hull-pair scenes, with the manifold's and the build's cost, in explorations/manifold_face",
+      "source": "explorations/manifold_face/main.cpp"
     }
   ]
 }

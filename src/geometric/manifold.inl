@@ -91,6 +91,24 @@ namespace styx {
           buf0    = buf1;
           buf1    = t;
         }
+        // Then, face against face (the incident face within the hysteresis of the normal, about
+        // 11.5 degrees), the part beyond the margin goes: cut at the margin rather than losing a
+        // corner past it, so that a face resting on a larger one keeps the area of it in contact.
+        // Edges and steep faces keep only their points within the margin.
+        const fp64 nn = dot( ref.normal, n );
+        const bool flat =
+          inc.count >= 3 && fabs( dot( inc.normal, n ) ) + helpers::reference_hysteresis >= 1;
+        if( flat && fabs( nn ) >= 0.1 && count > 0 ) {
+          const fp64 s     = ref_a ? 1 : -1;
+          const fp64 reach = ( margin > 0 ? margin : 0 ) + ra + rb;
+          const vec3 m     = ref.normal * ( -s / nn );
+          count            = helpers::clip(
+            buf0, count, m, reach - s * dot( ref.normal, ref.points[0] ) / nn, buf1
+          );
+          vec3 *t = buf0;
+          buf0    = buf1;
+          buf1    = t;
+        }
       } else {
         const vec3 e = ref.points[1] - ref.points[0];
         count        = helpers::clip( buf0, count, -e, -dot( e, ref.points[0] ), buf1 );

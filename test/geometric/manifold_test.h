@@ -224,6 +224,22 @@ namespace styx {
         CHECK( m.count == 4 );
         CHECK( point_error( cube, ground, m, 0.01, 1 ) < 1e-9 );
       }
+      // A box tilted by 2 degrees: its low edge's two corners, and the two points where its face
+      // leaves the margin (1 cm up, about 29 cm in), not the low edge alone.
+      {
+        const shape tilted = make_box(
+          vec3( 0, 0.4 * std::cos( pi / 90 ) + 0.4 * std::sin( pi / 90 ) - 0.002, 0 ),
+          turn( vec3( 0, 0, 1 ), pi / 90 ), vec3( 0.4, 0.4, 0.4 )
+        );
+        const manifold_res m = manifold( tilted, ground, scratch );
+        CHECK( m.count == 4 );
+        uint32 cut = 0;
+        for( uint32 k = 0; k < m.count; ++k ) {
+          cut += fabs( m.points[k].distance - 0.01 ) < 1e-9;
+        }
+        CHECK( cut == 2 );
+        CHECK( point_error( tilted, ground, m, 0.01, 1 ) < 1e-9 );
+      }
       // A scanned box, its sides sampled with noise of 1e-4 across them, so that each side is many
       // slivers: resting on its bottom it gets the bottom's four corners, not one sliver's.
       {

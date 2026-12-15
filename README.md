@@ -815,11 +815,12 @@ polygons of eight vertices, the first at the deepest point. When either feature 
 manifold is the contact's point. Otherwise the polygon whose normal is closest to the normal is the
 reference, A's unless B's is clearly closer, so equal faces don't swap from frame to frame; the
 other feature is clipped to the prism the reference sweeps along the normal (Sutherland-Hodgman),
-and each clipped point is paired with the reference's point along the normal. Points more than the
-margin apart are dropped, and more than four are reduced to the deepest, the one furthest from it,
-the one making the largest triangle with them, and the one furthest outside it. If the clipped
-points miss the contact's depth (a curved cap between its vertices), the contact's point takes the
-shallowest one's place.
+and each clipped point is paired with the reference's point along the normal. Face against face,
+within about 11.5 degrees, the clipped polygon is also cut where it leaves the margin, so a tilted
+face keeps the part of it within the margin. Points more than the margin apart are dropped, and
+more than four are reduced to the deepest, the one furthest from it, the one making the largest
+triangle with them, and the one furthest outside it. If the clipped points miss the contact's depth
+(a curved cap between its vertices), the contact's point takes the shallowest one's place.
 
 The points sit on the shapes the margin makes, so on a box with a radius below the margin they are
 the margin in from the corners. Each pair has point_a - point_b == normal * distance, except for two
@@ -827,8 +828,10 @@ edges side by side (capsules), where the points are the edges' closest and may a
 the normal, by at most the margin.
 
 A lean hull's merged face has its corners up to the hull's tolerance off one plane; they are moved
-onto the plane through the outermost of them, so the points may lie that far off the hull. A
-scanned box lying on a side rests on the whole side: its manifold has the side's four corners.
+onto the plane through the outermost of them, so the points may lie that far off the hull.
+explorations/manifold_face measures the cut and the merged hulls together: a scanned box lying on a
+side went from 5% to all of its true contact area, and tilted prisms from 44% to 100% of the poses
+held up where they stand.
 
 With `snap_angle` above 0, a reference face within that angle of the normal gives its own normal,
 exact for a resting box. In the tests the points stay put under small tilts and turns of a resting

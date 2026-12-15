@@ -27032,6 +27032,11 @@ namespace styx {
     // The features are those of the shapes the margin makes (contact.h), so on a box with a
     // radius below the margin the points sit the margin in from the corners.
     //
+    // Face against face (the other feature a polygon within about 11.5 degrees of the normal),
+    // the clipped polygon is also cut where it leaves the margin, so a face tilted on a larger
+    // one keeps the part of it within the margin, not only the corners there. Edges and steeper
+    // faces keep only their points within the margin.
+    //
     // A hull's face may be a group make_hull_data merged, its corners up to the merge
     // tolerance off one plane (hull.h): they are moved onto the plane through the outermost of
     // them, so the points may lie that far off the hull.
@@ -27504,6 +27509,24 @@ namespace styx {
             m = -m;
           }
           count   = helpers::clip( buf0, count, m, dot( m, p ), buf1 );
+          vec3 *t = buf0;
+          buf0    = buf1;
+          buf1    = t;
+        }
+        // Then, face against face (the incident face within the hysteresis of the normal, about
+        // 11.5 degrees), the part beyond the margin goes: cut at the margin rather than losing a
+        // corner past it, so that a face resting on a larger one keeps the area of it in contact.
+        // Edges and steep faces keep only their points within the margin.
+        const fp64 nn = dot( ref.normal, n );
+        const bool flat =
+          inc.count >= 3 && fabs( dot( inc.normal, n ) ) + helpers::reference_hysteresis >= 1;
+        if( flat && fabs( nn ) >= 0.1 && count > 0 ) {
+          const fp64 s     = ref_a ? 1 : -1;
+          const fp64 reach = ( margin > 0 ? margin : 0 ) + ra + rb;
+          const vec3 m     = ref.normal * ( -s / nn );
+          count            = helpers::clip(
+            buf0, count, m, reach - s * dot( ref.normal, ref.points[0] ) / nn, buf1
+          );
           vec3 *t = buf0;
           buf0    = buf1;
           buf1    = t;

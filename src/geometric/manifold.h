@@ -17,6 +17,11 @@ namespace styx {
     // The features are those of the shapes the margin makes (contact.h), so on a box with a
     // radius below the margin the points sit the margin in from the corners.
     //
+    // Face against face (the other feature a polygon within about 11.5 degrees of the normal),
+    // the clipped polygon is also cut where it leaves the margin, so a face tilted on a larger
+    // one keeps the part of it within the margin, not only the corners there. Edges and steeper
+    // faces keep only their points within the margin.
+    //
     // A hull's face may be a group make_hull_data merged, its corners up to the merge
     // tolerance off one plane (hull.h): they are moved onto the plane through the outermost of
     // them, so the points may lie that far off the hull.
