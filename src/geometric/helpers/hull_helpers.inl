@@ -1861,10 +1861,49 @@ namespace styx {
       // point where they meet. A move is taken when it goes inward along none of the vertex's
       // faces and outward by no more than the tolerance. Otherwise the vertex is split into the
       // points where three of its bent faces' planes meet, inside the others, under the same
-      // test; and when none passes it stays where it is, the merge refused there. The points
-      // come back with every vertex's old place too, so the exact hull built on them (the
-      // caller's) contains the hull before the move: an old place that would poke out is kept
-      // as a vertex. Faces then agree with their corners and edges up to rounding.
+      // test; and when none passes it stays where it is, the merge refused there. A moved vertex
+      // comes back in its new place only (the move is outward, so the old place lies inside); a
+      // split or kept one comes back in its old place too, so the hull built on the points (the
+      // caller's) contains the hull before: an old place that would poke out stays a vertex.
+      // Faces then agree with their corners and edges up to rounding.
+      // Whether moving a vertex from p to q goes inward along none of its faces (by more than
+      // eps) and outward by no more than the tolerance.
+      inline bool qh_flat_move_ok(
+        const qh_polys &polys, const uint32 *faces, uint32 count, const vec3 &p, const vec3 &q,
+        fp64 tol, fp64 eps
+      ) {
+        const vec3 dl  = q - p;
+        fp64       top = 0;
+        for( uint32 k = 0; k < count; ++k ) {
+          const fp64 h = dot( dl, polys.normals[faces[k]] );
+          if( h < -eps ) {
+            return false;
+          }
+          top = h > top ? h : top;
+        }
+        return top <= tol;
+      }
+
+      // The point where three faces' planes meet; not found when they are near parallel.
+      struct qh_meet {
+        vec3 point;
+        bool found;
+      };
+
+      inline qh_meet qh_planes_meet(
+        const qh_polys &polys, const fp64 *offset, uint32 f0, uint32 f1, uint32 f2
+      ) {
+        const vec3 &a = polys.normals[f0], &c = polys.normals[f1], &d = polys.normals[f2];
+        const vec3  cd  = cross( c, d );
+        const fp64  det = dot( a, cd );
+        if( fabs( det ) < 1e-9 ) {
+          return qh_meet{ vec3( 0, 0, 0 ), false };
+        }
+        return qh_meet{
+          ( cd * offset[f0] + cross( d, a ) * offset[f1] + cross( a, c ) * offset[f2] ) / det, true
+        };
+      }
+
       inline qh_flat_points qh_flatten(
         const vec3 *points, std::size_t n, const qh_polys &polys, fp64 tol, fp64 eps,
         mem::arena_ref scratch
@@ -1909,7 +1948,7 @@ namespace styx {
             faces[at[polys.verts[k]]++] = f;
           }
         }
-        // Every vertex's old place, its new one, and at most 8 split points each.
+        // Every vertex's old or new place, and at most 8 split points each.
         constexpr uint32  most_bent = 8, most_split = 8;
         const std::size_t room  = std::size_t( used ) * ( 2 + most_split );
         vec3             *out   = scratch.push_array<vec3>( room );
@@ -1945,29 +1984,6 @@ namespace styx {
           if( e - b == 2 && k_bent == 2 ) {
             continue;
           }
-          // Outward along every face at v, by no more than the tolerance.
-          auto ok = [&]( const vec3 &q ) {
-            const vec3 dl  = q - p;
-            fp64       top = 0;
-            for( uint32 k = b; k < e; ++k ) {
-              const fp64 h = dot( dl, polys.normals[faces[k]] );
-              if( h < -eps ) {
-                return false;
-              }
-              top = h > top ? h : top;
-            }
-            return top <= tol;
-          };
-          auto meet = [&]( uint32 f0, uint32 f1, uint32 f2, vec3 &x ) {
-            const vec3 &a = polys.normals[f0], &c = polys.normals[f1], &d = polys.normals[f2];
-            const vec3  cd  = cross( c, d );
-            const fp64  det = dot( a, cd );
-            if( fabs( det ) < 1e-9 ) {
-              return false;
-            }
-            x = ( cd * offset[f0] + cross( d, a ) * offset[f1] + cross( a, c ) * offset[f2] ) / det;
-            return true;
-          };
           vec3 q;
           bool have = false;
           if( k_bent == 1 ) {
@@ -1983,12 +1999,16 @@ namespace styx {
               have = true;
             }
           } else if( k_bent == 3 ) {
-            have = meet( m[0], m[1], m[2], q );
+            const qh_meet x = qh_planes_meet( polys, offset, m[0], m[1], m[2] );
+            q               = x.point;
+            have            = x.found;
           }
-          if( have && ok( q ) ) {
-            // a move within rounding would only give the build a near-duplicate point
+          if( have && qh_flat_move_ok( polys, faces + b, e - b, p, q, tol, eps ) ) {
+            // The moved point takes the old place's slot: the move is outward along every face
+            // at the vertex, so the old place lies inside. A move within rounding is left out.
             if( len( q - p ) > eps ) {
-              out[count++] = q;
+              out[count - 1] = q;
+              old[count - 1] = 0;
             }
             continue;
           }
@@ -1996,18 +2016,22 @@ namespace styx {
           for( uint32 i = 0; i + 2 < k_bent && split < most_split; ++i ) {
             for( uint32 j = i + 1; j + 1 < k_bent && split < most_split; ++j ) {
               for( uint32 k = j + 1; k < k_bent && split < most_split; ++k ) {
-                vec3 x;
-                if( !meet( m[i], m[j], m[k], x ) ) {
+                const qh_meet mt = qh_planes_meet( polys, offset, m[i], m[j], m[k] );
+                if( !mt.found ) {
                   continue;
                 }
-                bool inside = true;
+                const vec3 x      = mt.point;
+                bool       inside = true;
                 for( uint32 t = 0; t < k_bent; ++t ) {
                   inside = inside && dot( polys.normals[m[t]], x ) <= offset[m[t]] + eps;
                 }
                 for( uint32 t = 1; t <= split + 1 && inside; ++t ) {
                   inside = len( x - out[count - t] ) > eps; // not the old place or a split point
                 }
-                if( inside && len( x - p ) < 20 * tol && ok( x ) ) {
+                if(
+                  inside && len( x - p ) < 20 * tol &&
+                  qh_flat_move_ok( polys, faces + b, e - b, p, x, tol, eps )
+                ) {
                   out[count++] = x;
                   ++split;
                 }

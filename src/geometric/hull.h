@@ -91,9 +91,9 @@ namespace styx {
     // side as one face rather than many slivers, so a contact manifold rests on the whole side,
     // and the hull is smaller. It lies within the tolerance of the full hull both ways (the
     // tests allow a tenth more: where a corner stays, the faces round it can lie a little inside
-    // the merged planes). Measured against the merge alone, without the flat faces: two to three
-    // times the build time for points on a sphere, a third more for a 5,000-point scanned box,
-    // and up to 15% more vertices on curved shapes.
+    // the merged planes). Measured against the merge alone, without the flat faces: two to 2.6
+    // times the build time for points on a sphere, a quarter more for a 5,000-point scanned
+    // box, and up to 4% more vertices on curved shapes.
     //
     // Memory, for n points: `out` gets at most 132 bytes per hull vertex plus 352; the vertices
     // can number a few more than n where corners are split. `scratch` as make_convex_hull's,
