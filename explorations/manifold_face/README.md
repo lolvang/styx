@@ -148,7 +148,15 @@ Area and held as in the resting table above (higher is better); before is the ex
 
 The scanned box gives back about two thirds of what the merge gained: it rests on one of the triangles its side keeps between its kept points. Every other row is within 0.01 of the merged hull's area, as the cut does their work. In pairs the area over the scan's is 1.54 (merged 1.78), with 4.7% of face contacts under half the scan's (4.0%). The build stays cheap: the scanned box builds in 7,015 ns against 15,855 exact (0.44), with 14 vertices and 24 faces where the merged hull had 8 and 6.
 
-The way back is in the manifold rather than the hull: the first design above, growing the face at query time into the patch of faces within the tolerance of its plane, run only where a face has such neighbours.
+The extra vertices turned out to come from the hull's start and from how it handed points to faces (explorations/hull_repair, "Noisy sides"). With both fixed, the scanned box builds to its 8 corners and 6 faces again, and the merged hull's numbers come back:
+
+| kind | tilt | area, before | area, pruned | area, fixed | held, before | held, pruned | held, fixed | true |
+|---|---|---|---|---|---|---|---|---|
+| scanned box | 0 | 0.046 | 0.307 | 0.997 | 5.4 | 35.3 | 99.9 | 98 |
+| scanned box | 1 | 0.024 | 0.356 | 0.986 | 0.0 | 27.2 | 96.0 | 21 |
+| scanned box | 3 | 0.024 | 0.470 | 0.987 | n/a | n/a | 100.0 | 0 |
+
+Area and held as in the resting table above (higher is better); pruned is the prune-only hull of 72eed22, fixed the same with the start and hand-out fixed, both with the cut. The scanned box builds in 5,615 ns against 16,085 exact (0.35), in 800 bytes. A box whose corners are noisy too still keeps more than its corners, since no corner point is the corner; growing the face at query time in the manifold (the first design above) remains the way for those.
 
 ## Conclusion
 

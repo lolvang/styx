@@ -387,7 +387,6 @@ namespace styx {
 
       // ---- Small helpers ----------------------------------------------------------------------
 
-      // Distance from p to the line through a with direction u (length 1).
       // The normal of the plane through a, b and c, where a to b is the longest of the three
       // sides (the first tetrahedron's furthest pair): the cross product of a to b with only
       // the part of a to c across it. Rounding then turns the normal about the line a b, along
@@ -399,6 +398,7 @@ namespace styx {
         return norm( cross( u, w - u * dot( w, u ) ) );
       }
 
+      // Distance from p to the line through a with direction u (length 1).
       inline fp64 qh_line_distance( const vec3 &p, const vec3 &a, const vec3 &u ) {
         vec3 d = p - a;
         return len( d - u * dot( d, u ) );
@@ -896,6 +896,27 @@ namespace styx {
         w.best[c]         = better ? d : w.best[c];
       }
 
+      // Whether q lies over face f's triangle and at most m.outside off its plane, so within
+      // m.outside of the hull.
+      template <typename Mesh> bool qh_over_face( const Mesh &m, uint32 f, const vec3 &q ) {
+        const fm_face &F = m.faces[f];
+        const vec3    &a = m.points[F.v[0]], &b = m.points[F.v[1]], &c = m.points[F.v[2]];
+        return fabs( dot( F.normal, q ) - F.offset ) <= m.outside &&
+               dot( cross( b - a, q - a ), F.normal ) >= 0 &&
+               dot( cross( c - b, q - b ), F.normal ) >= 0 &&
+               dot( cross( a - c, q - c ), F.normal ) >= 0;
+      }
+
+      // Whether q lies within m.outside of an edge of face f.
+      template <typename Mesh> bool qh_near_edge( const Mesh &m, uint32 f, const vec3 &q ) {
+        const fm_face &F = m.faces[f];
+        const vec3    &a = m.points[F.v[0]], &b = m.points[F.v[1]], &c = m.points[F.v[2]];
+        const fp64     reach = m.outside * m.outside;
+        return qh_segment_distance_sqr( q, a, b ) <= reach ||
+               qh_segment_distance_sqr( q, b, c ) <= reach ||
+               qh_segment_distance_sqr( q, c, a ) <= reach;
+      }
+
       // Hands `count` points to the faces w.faces[0 .. nf): each to the face it lies furthest
       // above, if more than m.outside, or to none. The faces that get any share one new block from
       // the ring (for faces below position until, the expansion having passed those below
@@ -939,25 +960,22 @@ namespace styx {
           );
           if( m.outside > m.eps ) {
             // The lean build: a point at most the tolerance above its furthest face counts as
-            // inside only when it lies within the tolerance of the face's triangle (over it, or
-            // that near an edge), and so of the hull, which only grows. Beyond a sharp edge (a
-            // sliver's) a point can lie far further from the hull than above any plane.
+            // inside only when it lies within the tolerance of the hull, which only grows: over
+            // a face's triangle that it stands at most the tolerance above, or that near an
+            // edge. Beyond a sharp edge (a sliver's) a point can lie far further from the hull
+            // than above any plane. The furthest face is the first on a tie, so a point over the
+            // other triangle of a flat side stands as far above it: the neighbours are tried too.
             for( uint32 i = 0; i < count; ++i ) {
               if( w.chosen[i] >= nf || w.dist[i] > m.outside ) {
                 continue;
               }
-              const fm_face &f = m.faces[w.faces[w.chosen[i]]];
+              const uint32   f0 = w.faces[w.chosen[i]];
+              const fm_face &F  = m.faces[f0];
               const vec3     q( xyz[4 * i], xyz[4 * i + 1], xyz[4 * i + 2] );
-              const vec3    &a = m.points[f.v[0]], &b = m.points[f.v[1]], &c = m.points[f.v[2]];
-              const bool     over  = dot( cross( b - a, q - a ), f.normal ) >= 0 &&
-                                     dot( cross( c - b, q - b ), f.normal ) >= 0 &&
-                                     dot( cross( a - c, q - c ), f.normal ) >= 0;
-              const fp64     reach = m.outside * m.outside;
-              if(
-                over || qh_segment_distance_sqr( q, a, b ) <= reach ||
-                qh_segment_distance_sqr( q, b, c ) <= reach ||
-                qh_segment_distance_sqr( q, c, a ) <= reach
-              ) {
+              const bool within = qh_over_face( m, f0, q ) || qh_over_face( m, F.n[0], q ) ||
+                                  qh_over_face( m, F.n[1], q ) || qh_over_face( m, F.n[2], q ) ||
+                                  qh_near_edge( m, f0, q );
+              if( within ) {
                 w.chosen[i] = nf;
               }
             }
@@ -1045,6 +1063,141 @@ namespace styx {
         const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
         mem::arena_ref scratch
       );
+
+      // A first tetrahedron for the lean build, its first three corners spanning a plane with
+      // normal nrm. `ok` false if none was found that stands thick enough.
+      struct qh_start {
+        uint32 i[4];
+        vec3   nrm;
+        bool   ok;
+      };
+
+      // The full scan's first triangle, and each point's distance from its first two corners'
+      // line and from its plane, for the lean build's start to reuse.
+      struct qh_scan {
+        uint32 i[3];
+        fp64  *line;
+        fp64  *plane;
+      };
+
+      // The lean build's start, for a solid input below the broad phase's size. A corner of the
+      // first tetrahedron stays a vertex, and on a noisy flat side the extreme along an axis is
+      // the noisiest point of the side, which the pruning would have left out: a box with noise
+      // of 1e-4 kept two or more such points. So a point within `snap` (the tolerance) of the
+      // best counts as a tie, and of the ties the one furthest from the bounding box's middle
+      // is taken: on a side, its corner. For the third and fourth corners, only points at least
+      // half as far out as the best tie, so that a thin input still gets a sound tetrahedron.
+      // `axis`: the six axis extremes, smallest and largest x, y, z. The scan's distances are
+      // reused while the corners they were measured from stay, and overwritten otherwise.
+      inline qh_start qh_lean_start(
+        const vec3 *points, std::size_t n, const uint32 *axis, const vec3 &range, fp64 snap,
+        fp64 eps, fp64 size, const qh_scan &scan
+      ) {
+        qh_start   r = { { 0, 0, 0, 0 }, vec3( 0, 0, 0 ), false };
+        uint32     ext[6];
+        const vec3 mid =
+          vec3(
+            points[axis[0]].x + points[axis[1]].x, points[axis[2]].y + points[axis[3]].y,
+            points[axis[4]].z + points[axis[5]].z
+          ) *
+          0.5;
+        const fp64 sx = fmin( snap, 0.25 * range.x ), sy = fmin( snap, 0.25 * range.y );
+        const fp64 sz       = fmin( snap, 0.25 * range.z );
+        const fp64 bound[6] = { points[axis[0]].x + sx, points[axis[1]].x - sx,
+                                points[axis[2]].y + sy, points[axis[3]].y - sy,
+                                points[axis[4]].z + sz, points[axis[5]].z - sz };
+        fp64       key[6];
+        for( int a = 0; a < 6; ++a ) {
+          ext[a]       = axis[a];
+          const vec3 d = points[ext[a]] - mid;
+          key[a]       = dot( d, d );
+        }
+        for( std::size_t i = 0; i < n; ++i ) {
+          const vec3 &p     = points[i];
+          const bool  in[6] = { p.x <= bound[0], p.x >= bound[1], p.y <= bound[2],
+                                p.y >= bound[3], p.z <= bound[4], p.z >= bound[5] };
+          if( in[0] || in[1] || in[2] || in[3] || in[4] || in[5] ) {
+            const vec3 d = p - mid;
+            const fp64 k = dot( d, d );
+            for( int a = 0; a < 6; ++a ) {
+              if( in[a] && k > key[a] ) {
+                key[a] = k;
+                ext[a] = uint32( i );
+              }
+            }
+          }
+        }
+        uint32 i0 = ext[0], i1 = ext[0];
+        fp64   best = -1;
+        for( uint32 a = 0; a < 6; ++a ) {
+          for( uint32 b = a + 1; b < 6; ++b ) {
+            const vec3 e = points[ext[b]] - points[ext[a]];
+            if( dot( e, e ) > best ) {
+              best = dot( e, e );
+              i0   = ext[a];
+              i1   = ext[b];
+            }
+          }
+        }
+        if( best <= eps * eps ) {
+          return r;
+        }
+        const bool same_line = i0 == scan.i[0] && i1 == scan.i[1];
+        const vec3 u         = norm( points[i1] - points[i0] );
+        best                 = -1;
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( !same_line ) {
+            scan.line[i] = qh_line_distance( points[i], points[i0], u );
+          }
+          best = fmax( best, scan.line[i] );
+        }
+        uint32 i2   = i0;
+        fp64   high = 0, most = -1;
+        for( std::size_t i = 0; i < n; ++i ) {
+          const fp64 d = scan.line[i];
+          if( d >= fmax( best - snap, 0.5 * best ) ) {
+            const vec3 e = points[i] - mid;
+            if( dot( e, e ) > most ) {
+              most = dot( e, e );
+              i2   = uint32( i );
+              high = d;
+            }
+          }
+        }
+        if( high <= eps ) {
+          return r;
+        }
+        const bool same_plane = same_line && i2 == scan.i[2];
+        const vec3 nrm        = qh_plane_normal( points[i0], points[i1], points[i2] );
+        best                  = -1;
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( !same_plane ) {
+            scan.plane[i] = fabs( dot( points[i] - points[i0], nrm ) );
+          }
+          if( i != i0 && i != i1 && i != i2 ) {
+            best = fmax( best, scan.plane[i] );
+          }
+        }
+        uint32 i3  = i0;
+        fp64   off = 0;
+        most       = -1;
+        for( std::size_t i = 0; i < n; ++i ) {
+          const fp64 d = scan.plane[i];
+          if( i != i0 && i != i1 && i != i2 && d >= fmax( best - snap, 0.5 * best ) ) {
+            const vec3 e = points[i] - mid;
+            if( dot( e, e ) > most ) {
+              most = dot( e, e );
+              i3   = uint32( i );
+              off  = d;
+            }
+          }
+        }
+        if( off <= eps * ( 1 + 2 * size / high ) ) {
+          return r;
+        }
+        r = qh_start{ { i0, i1, i2, i3 }, nrm, true };
+        return r;
+      }
 
       template <std::size_t Large, std::size_t Small, class Storage = fm_blocks<Large, Small>>
       qh_result quickhull_sized(
@@ -1167,17 +1320,29 @@ namespace styx {
             }
           }
         }
+        // The lean build's start reuses these passes' distances (qh_lean_start).
+        const bool        lean_start = !broad && !out.full && out.tolerance > 0;
+        const std::size_t mark       = scratch.pos();
+        qh_scan           scan       = { { 0, 0, 0 }, nullptr, nullptr };
+        if( lean_start ) {
+          scan.line  = scratch.push_array<fp64>( n );
+          scan.plane = scratch.push_array<fp64>( n );
+        }
         vec3   u  = norm( points[i1] - points[i0] );
         uint32 i2 = i0;
         best      = -1;
         for( std::size_t i = 0; i < n; ++i ) {
           fp64 d = qh_line_distance( points[i], points[i0], u );
+          if( lean_start ) {
+            scan.line[i] = d;
+          }
           if( d > best ) {
             best = d;
             i2   = uint32( i );
           }
         }
         if( best <= eps ) {
+          scratch.pop( scratch.pos() - mark );
           // A segment: its ends are the extremes along the line.
           uint32 lo = i0, hi = i0;
           for( std::size_t i = 0; i < n; ++i ) {
@@ -1199,13 +1364,31 @@ namespace styx {
         best            = -1;
         for( std::size_t i = 0; i < n; ++i ) {
           fp64 d = fabs( dot( points[i] - points[i0], nrm ) );
+          if( lean_start ) {
+            scan.plane[i] = d;
+          }
           if( d > best && i != i0 && i != i1 && i != i2 ) {
             best = d;
             i3   = uint32( i );
           }
         }
         if( best <= eps * ( 1 + 2 * size / high ) ) {
+          scratch.pop( scratch.pos() - mark );
           return qh_flat( points, n, i0, i1, nrm, eps, out, scratch );
+        }
+        if( lean_start ) {
+          scan.i[0] = i0;
+          scan.i[1] = i1;
+          scan.i[2] = i2;
+          const qh_start st =
+            qh_lean_start( points, n, ext, range, out.tolerance * size, eps, size, scan );
+          scratch.pop( scratch.pos() - mark );
+          if( st.ok ) {
+            return quickhull_solid<Large, Small, Storage>(
+              points, n, st.i[0], st.i[1], st.i[2], st.i[3], st.nrm, eps, size, extreme, 0, out,
+              scratch
+            );
+          }
         }
         return quickhull_solid<Large, Small, Storage>(
           points, n, i0, i1, i2, i3, nrm, eps, size, extreme, broad ? unique : 0, out, scratch
@@ -1863,11 +2046,10 @@ namespace styx {
       // out either way. Below v3 the filter's pass is a plain loop, and with each level built for
       // its oldest CPU the filter costs 2-25% at every size up to 20,000 points; at v3 it breaks
       // even at about 2,000 and at v4 at about 600 (warm builds, geometric mean over six kinds
-      // of points, Zen 5, clang, 2026-12-16). Earlier timings built for the
-      // native CPU let the compiler vectorise that loop with AVX-512 and flattered the lower
-      // levels. Without the filter the scratch grows where many points lie inside: a 1,000-point
-      // lattice pushes 407 KB instead of 45 KB. Defining QH_FILTER_POINTS sets one threshold for
-      // every level.
+      // of points, Zen 5, clang, 2026-12-16). Earlier timings built for the native CPU let the
+      // compiler vectorise that loop with AVX-512 and flattered the lower levels. Without the
+      // filter the scratch grows where many points lie inside: a 1,000-point lattice pushes 407 KB
+      // instead of 45 KB. Defining QH_FILTER_POINTS sets one threshold for every level.
 #if !defined( QH_FILTER_POINTS )
 #if defined( VECMATH_HAS_AVX512 )
 #define QH_FILTER_POINTS 1000

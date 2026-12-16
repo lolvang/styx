@@ -610,6 +610,43 @@ namespace styx {
       check_all( check_hull( *make_convex_hull( cube, 3000, a, a ), cube, 3000 ) );
     }
 
+    TEST_CASE( "hull: a scanned box with exact corners" ) {
+      // A box with its 8 corners exact and 400 side points with noise of 1e-4 across their
+      // sides: the lean hull leaves every side point out, as each lies within its tolerance of a
+      // side. A side is two triangles in one plane and a point over one stands as far above the
+      // other, which the hand-out took first: the point then counted as outside and became a
+      // vertex (14 instead of 8). Below the broad phase the start took the noisiest side point
+      // as a corner instead (manifold_test's box).
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      static vec3        pts[408];
+      int                boxes = 0;
+      for( uint32 seed = 11; seed < 19; ++seed ) {
+        xor_shift::Rng32 rng( seed );
+        uint32           n = 0;
+        for( int k = 0; k < 8; ++k ) {
+          pts[n++] = vec3( k & 1 ? 1 : -1, k & 2 ? 0.6 : -0.6, k & 4 ? 0.4 : -0.4 );
+        }
+        for( int k = 0; k < 400; ++k ) {
+          const fp64 x = rng.drand( -1, 1 ), y = rng.drand( -0.6, 0.6 ), z = rng.drand( -0.4, 0.4 );
+          vec3       p( x, y, z );
+          const fp64 side = ( k / 3 ) % 2 ? 1 : -1;
+          const fp64 j    = rng.drand( -1e-4, 1e-4 );
+          if( k % 3 == 0 ) {
+            p.x = side + j;
+          } else if( k % 3 == 1 ) {
+            p.y = side * 0.6 + j;
+          } else {
+            p.z = side * 0.4 + j;
+          }
+          pts[n++] = p;
+        }
+        const hull_data *h = make_hull_data( pts, n, a, a );
+        boxes += h->vertex_count == 8 && h->face_count == 6 ? 1 : 0;
+        a.reset();
+      }
+      CHECK( boxes == 8 );
+    }
+
     TEST_CASE( "hull: random clouds, few points and thin ones" ) {
       // Clouds of a few to a few hundred points: filling a cube, gaussian, a stretched and
       // flattened gaussian, five tight clusters, and a long thin one (500 times longer than

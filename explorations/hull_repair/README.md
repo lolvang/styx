@@ -10,6 +10,7 @@ This exploration tried four ways to avoid the full rebuild. All of them work, bu
 hull_repair.patch          local patches and plane intersection
 caps_unmerge.patch         caps, moves bounded by distance to the faces, and unmerging
 caps_unmerge_refit.patch   the same, plus refitted planes and the in-place check's failures unmerged
+back_prune.patch           backward pruning: vertices removed again after the build (rejected)
 bench.cpp                  lean and full build times and lean vertex counts over seven kinds of points
 check.cpp                  edge links, neighbour order, flat faces, and support climbs from many starts
 ```
@@ -131,6 +132,33 @@ The cost is faces on noisy sides: a scanned box of 5,000 points has 167 faces in
 check.cpp found three faults on the way, two of them in the exact path, so make_convex_hull had them too; df649b1's lean rebuild had hidden them. A thin triangle's plane is only good to about eps over its shape, so the exact merge could leave a coplanar triangle out of the group round it, leaving a vertex with two neighbours where a climb stops; the merge now allows eps over the better triangle's shape near the limit, at most 64 eps. The first tetrahedron's fourth corner, the point furthest from the plane of the first three, could be one of those three when that plane comes from a needle (two pairs of near-duplicate points), and the tetrahedron then had a vertex twice; the search now skips them and needs a point clear of the normal's own error. From 250 points the first tetrahedron is chosen among the 26 axis and diagonal extremes; when none of them falls in a corner's direction (a thin tetrahedron, rotated), the fourth corner could be a copy of another corner standing 1e-6 off the plane, and as a corner of the first tetrahedron it stayed a vertex, a needle in a thick hull. The lean build now takes a corner from the extremes only when it stands more than the tolerance off, and otherwise scans all the points. The tests found one more on the needle, which now comes out flat: the first plane's normal, the cross product of two nearly parallel sides, was tilted by about 1e-6, so the flat hull's corners spread 3e-7 off its plane. It is now the cross product of the long side with only the part of the third point across it. Each fix has a test in test/geometric/hull_test.h that fails without it. After these, check.cpp is clean on 2,796 solid hulls and 36 million climbs, apart from triangles whose normals double precision can't give more exactly.
 
 The triangles left are all from three degenerate generators. Relaxing each until nothing is flagged: near-duplicate pairs need to be 1e-2 apart instead of 1e-10 (5 or 6 points, really three places, so the solid itself is that thin); mixed scales need the small points at 1e-1 of the large ones instead of 1e-6 (4 to 6 points, again a thin solid); a noisy lattice needs noise of 1e-4 instead of 1e-9 (20 to 40 points, caps: a lattice point added before its two neighbours on a hull edge stays a vertex about the noise off the edge between them).
+
+## Noisy sides: the start and the hand-out
+
+On a box with exact corners and sides scanned with noise of 1e-4 (the contact manifold's test box), the prune-only hull kept 10 to 14 vertices instead of the 8 corners. Each extra vertex was a side point about the noise off its side, and they came from two places.
+
+The first was the start. Below the broad phase the first tetrahedron's first two corners are axis extremes, and on a side that faces an axis the extreme is the noisiest point of the side, not a corner. A corner of the first tetrahedron always stays a vertex. The lean build now chooses its start among ties: a point within the tolerance of the best counts as one, and of the ties the one furthest from the bounding box's middle is taken, which on a side is its corner. The third and fourth corners only tie with points at least half as far out as the best, so a thin input still gets a sound tetrahedron. The full scan runs first as before and still decides segments and flat inputs, so a flat lean hull is the full one; its distances are kept and reused when the start keeps its corners. If the new start isn't thick enough, the scan's tetrahedron is used.
+
+The second was the hand-out of points to faces. A point at most the tolerance above its furthest face counted as inside only if it lay over that face's triangle or within the tolerance of its edges. A side is two triangles in one plane, so a point stands equally far above both, and the first one wins the tie even when the point lies over the other. Such a point was kept as outside and later became a vertex. The test now also tries the face's three neighbours' triangles before the edge distances.
+
+With both, all eight seeds of the 208-point box and of the 408-point box build to their 8 corners, and the merge makes them 6 faces. On bench.cpp's rows the vertex counts are the same or lower and the input still lies within the tolerance:
+
+| shape, n | 72eed22 µs | now µs | ratio | 72eed22 V | now V |
+|---|---|---|---|---|---|
+| ball 40 | 3.94 | 4.32 | 1.10 | 22.9 | 22.9 |
+| slab 100 | 6.03 | 6.53 | 1.08 | 29.1 | 29.2 |
+| scanned box 100 | 10.07 | 10.70 | 1.06 | 45.3 | 44.8 |
+| sphere 1000 | 273.7 | 281.2 | 1.03 | 889.1 | 889.1 |
+| slab 1000 | 25.29 | 26.62 | 1.05 | 57.1 | 56.3 |
+| scanned box 1000 | 49.21 | 49.23 | 1.00 | 74.4 | 74.4 |
+
+Legend: µs per lean build (best of two pinned runs) and mean vertices per lean hull, lower is better for both; ratio = now µs / 72eed22 µs, above 1 = slower. Zen 5, clang at native, 2026-12-16. Over all 35 rows the geometric mean ratio is 1.06 below 250 points (the start's extra passes) and 1.02 from 250 (the neighbours' test). check.cpp stays clean.
+
+### Backward pruning (back_prune.patch)
+
+Before fixing the start, the extra vertices were attacked after the fact: once the hull was built, a vertex was removed again when the hull without it, its link ear-clipped into a convex cap, stayed within a share of the tolerance of it. The forward pruning got the rest of the tolerance, so the total was unchanged.
+
+It removed the box's extra vertices (10.8 to 8.0 at a share of 0.1) but lost everywhere else: at the same total tolerance, a 5,000-point sphere kept 2,386 vertices instead of 2,213 and an ellipsoid 1,339 instead of 1,229, since the forward pass prunes more with the whole tolerance than the two do with it split. It also cost 3 to 36% of the build. It only helps on vertices that were added early and later turned out to lie nearly flat, which is what the start fix removes at its source. The patch applies to commit 72eed22.
 
 ## What would change the picture
 

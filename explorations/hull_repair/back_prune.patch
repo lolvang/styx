@@ -1,0 +1,413 @@
+diff --git a/src/geometric/helpers/hull_helpers.inl b/src/geometric/helpers/hull_helpers.inl
+index 5cd49cd..b67c82c 100644
+--- a/src/geometric/helpers/hull_helpers.inl
++++ b/src/geometric/helpers/hull_helpers.inl
+@@ -387,7 +387,6 @@ namespace styx {
+ 
+       // ---- Small helpers ----------------------------------------------------------------------
+ 
+-      // Distance from p to the line through a with direction u (length 1).
+       // The normal of the plane through a, b and c, where a to b is the longest of the three
+       // sides (the first tetrahedron's furthest pair): the cross product of a to b with only
+       // the part of a to c across it. Rounding then turns the normal about the line a b, along
+@@ -399,6 +398,7 @@ namespace styx {
+         return norm( cross( u, w - u * dot( w, u ) ) );
+       }
+ 
++      // Distance from p to the line through a with direction u (length 1).
+       inline fp64 qh_line_distance( const vec3 &p, const vec3 &a, const vec3 &u ) {
+         vec3 d = p - a;
+         return len( d - u * dot( d, u ) );
+@@ -1407,6 +1407,355 @@ namespace styx {
+         }
+       }
+ 
++      // ---- Backward pruning ---------------------------------------------------------------------
++
++      // Distance from p to the triangle a, b, c (not degenerate): to its closest point, which
++      // may lie on an edge or a corner (Ericson, Real-Time Collision Detection, 5.1.5).
++      inline fp64 qh_triangle_distance( const vec3 &p, const vec3 &a, const vec3 &b, const vec3 &c ) {
++        const vec3 ab = b - a, ac = c - a, ap = p - a;
++        const fp64 d1 = dot( ab, ap ), d2 = dot( ac, ap );
++        if( d1 <= 0 && d2 <= 0 ) {
++          return len( ap );
++        }
++        const vec3 bp = p - b;
++        const fp64 d3 = dot( ab, bp ), d4 = dot( ac, bp );
++        if( d3 >= 0 && d4 <= d3 ) {
++          return len( bp );
++        }
++        const fp64 vc = d1 * d4 - d3 * d2;
++        if( vc <= 0 && d1 >= 0 && d3 <= 0 ) {
++          return len( p - ( a + ab * ( d1 / ( d1 - d3 ) ) ) );
++        }
++        const vec3 cp = p - c;
++        const fp64 d5 = dot( ab, cp ), d6 = dot( ac, cp );
++        if( d6 >= 0 && d5 <= d6 ) {
++          return len( cp );
++        }
++        const fp64 vb = d5 * d2 - d1 * d6;
++        if( vb <= 0 && d2 >= 0 && d6 <= 0 ) {
++          return len( p - ( a + ac * ( d2 / ( d2 - d6 ) ) ) );
++        }
++        const fp64 va = d3 * d6 - d5 * d4;
++        if( va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0 ) {
++          return len( p - ( b + ( c - b ) * ( ( d4 - d3 ) / ( ( d4 - d3 ) + ( d5 - d6 ) ) ) ) );
++        }
++        const fp64 inv = 1 / ( va + vb + vc );
++        return len( p - ( a + ab * ( vb * inv ) + ac * ( vc * inv ) ) );
++      }
++
++      // The share of the lean build's tolerance that the backward pruning may move the surface
++      // by; the forward pruning gets the rest, so the input stays within the tolerance (a
++      // variable for now, to measure).
++      inline fp64 qh_back_share = 0.5;
++      // Whether only the vertices added before the expansion (the first tetrahedron and the
++      // broad phase's extremes) are tried (to measure).
++      inline bool qh_back_early = false;
++
++#if defined( QH_BACK_STATS )
++      inline uint64 qh_bs[8] = {}; // tried, star, low, no ear, hang count, depth, removed
++#define QH_BS( i ) ( ++qh_bs[i] )
++#else
++#define QH_BS( i ) ( (void)0 )
++#endif
++      // The most neighbours a vertex may have to be removed.
++      constexpr uint32 qh_back_link = 32;
++
++      // The backward pruning's state: per point a face it is a corner of (qh_none once removed
++      // or never a vertex), and per face slot the removed vertices hanging above it, a list
++      // through `next`.
++      struct qh_back {
++        uint32 *vface;
++        uint32 *head;
++        uint32 *next;
++        fp64    budget;
++        fp64    slack;
++      };
++
++      // The star of vertex v: its faces in turn, v's corner in each, and its neighbours, face t
++      // being ( v, link[t], link[t - 1] ). False if it has more than qh_back_link.
++      template <class Mesh>
++      bool qh_star( const Mesh &m, const qh_back &b, uint32 v, uint32 *sf, uint32 *si, uint32 *link, uint32 &k ) {
++        k              = 0;
++        const uint32 f0 = b.vface[v];
++        uint32       f  = f0;
++        do {
++          if( k == qh_back_link ) {
++            return false;
++          }
++          const fm_face &F = m.faces[f];
++          const uint32   i = F.v[0] == v ? 0 : ( F.v[1] == v ? 1 : 2 );
++          sf[k]            = f;
++          si[k]            = i;
++          link[k]          = F.v[( i + 1 ) % 3];
++          ++k;
++          f = F.n[i];
++        } while( f != f0 );
++        return true;
++      }
++
++      // Whether c is a neighbour of a.
++      template <class Mesh>
++      bool qh_adjacent( const Mesh &m, const qh_back &b, uint32 a, uint32 c ) {
++        const uint32 f0 = b.vface[a];
++        uint32       f  = f0;
++        uint32       guard = 0;
++        do {
++          const fm_face &F = m.faces[f];
++          const uint32   i = F.v[0] == a ? 0 : ( F.v[1] == a ? 1 : 2 );
++          if( F.v[( i + 1 ) % 3] == c ) {
++            return true;
++          }
++          f = F.n[i];
++        } while( f != f0 && ++guard < 1024 );
++        return false;
++      }
++
++      // Removes vertex v if the hull of the others moves the surface by no more than the budget:
++      // its star is replaced by the cap the others give there, found by clipping ears off the
++      // ring of its neighbours, each ear a triangle with every other ring vertex below it (within
++      // the slack) that also stays convex with the faces outside the ring. v and the vertices
++      // removed before above the star must lie within the budget of the cap. True if it did.
++      template <class Mesh>
++      bool qh_back_remove( Mesh &m, const vec3 *points, qh_back &b, uint32 v ) {
++        uint32 sf[qh_back_link], si[qh_back_link], link[qh_back_link], k = 0;
++        QH_BS( 0 );
++        if( !qh_star( m, b, v, sf, si, link, k ) || k < 3 ) {
++          QH_BS( 1 );
++          return false;
++        }
++        const vec3 pv = points[v];
++        vec3       nv( 0, 0, 0 );
++        for( uint32 t = 0; t < k; ++t ) {
++          nv += m.faces[sf[t]].normal;
++        }
++        const fp64 nl = len( nv );
++        if( !( nl > 0 ) ) {
++          return false;
++        }
++        nv = nv / nl;
++        // The cap lies below the plane through v with normal nv, the ring with it, so v is at
++        // least this deep above it.
++        fp64 low = DBL_MAX;
++        for( uint32 t = 0; t < k; ++t ) {
++          low = fmin( low, dot( nv, pv - points[link[t]] ) );
++        }
++        if( low > b.budget ) {
++          QH_BS( 2 );
++          return false;
++        }
++        // The ring as a polygon: position i holds a vertex and the edge from it to the one
++        // before, with what lies beyond that edge: a face outside (its slot and edge, and its beyond
++        // corner) or a cap triangle made before (its number, edge 2).
++        uint32 poly[qh_back_link], own[qh_back_link], owne[qh_back_link], beyond[qh_back_link];
++        bool   outer[qh_back_link];
++        for( uint32 t = 0; t < k; ++t ) {
++          const fm_face &F = m.faces[sf[t]];
++          const uint32   g = F.n[( si[t] + 1 ) % 3];
++          const uint32   e = m.edge_to( g, sf[t] );
++          poly[t]          = link[t];
++          own[t]           = g;
++          owne[t]          = e;
++          beyond[t]           = m.faces[g].v[( e + 2 ) % 3];
++          outer[t]         = true;
++        }
++        // The cap: triangle c's corners, its plane, and what lies beyond each edge.
++        uint32 cv[qh_back_link][3], cown[qh_back_link][3], cowne[qh_back_link][3];
++        bool   couter[qh_back_link][3];
++        vec3   cn[qh_back_link];
++        fp64   co[qh_back_link];
++        uint32 caps = 0, np = k;
++        while( np >= 3 ) {
++          bool found = false;
++          for( uint32 i = 0; i < np && !found; ++i ) {
++            const uint32 ia = ( i + 1 ) % np, ic = ( i + np - 1 ) % np;
++            // With three left the last triangle closes the ring, its third edge position ic's.
++            const uint32 a = poly[ia], bb = poly[i], c = poly[ic];
++            const vec3   x  = cross( points[bb] - points[a], points[c] - points[a] );
++            const fp64   l  = len( x );
++            if( !( l > 0 ) || dot( x, nv ) <= 0 ) {
++              continue;
++            }
++            const vec3 nn = x / l;
++            const fp64 oo = dot( nn, points[a] );
++            bool       ok = true;
++            for( uint32 q = 0; q < k && ok; ++q ) {
++              ok = dot( nn, points[link[q]] ) - oo <= b.slack;
++            }
++            ok = ok && ( !outer[ia] || dot( nn, points[beyond[ia]] ) - oo <= b.slack );
++            ok = ok && ( !outer[i] || dot( nn, points[beyond[i]] ) - oo <= b.slack );
++            if( np == 3 ) {
++              ok = ok && ( !outer[ic] || dot( nn, points[beyond[ic]] ) - oo <= b.slack );
++            }
++            if( !ok ) {
++              continue;
++            }
++            // A new edge c -> a must not be an edge already.
++            if( np > 3 && qh_adjacent( m, b, c, a ) ) {
++              continue;
++            }
++            found        = true;
++            cv[caps][0]  = a;
++            cv[caps][1]  = bb;
++            cv[caps][2]  = c;
++            cn[caps]     = nn;
++            co[caps]     = oo;
++            cown[caps][0]   = own[ia];
++            cowne[caps][0]  = owne[ia];
++            couter[caps][0] = outer[ia];
++            cown[caps][1]   = own[i];
++            cowne[caps][1]  = owne[i];
++            couter[caps][1] = outer[i];
++            if( np == 3 ) {
++              cown[caps][2]   = own[ic];
++              cowne[caps][2]  = owne[ic];
++              couter[caps][2] = outer[ic];
++              np              = 0;
++            } else {
++              cown[caps][2]   = qh_none;
++              couter[caps][2] = false;
++              // a's position now holds the edge a -> c, beyond which is this triangle.
++              own[ia]   = caps;
++              owne[ia]  = 2;
++              outer[ia] = false;
++              for( uint32 q = i; q + 1 < np; ++q ) {
++                poly[q]  = poly[q + 1];
++                own[q]   = own[q + 1];
++                owne[q]  = owne[q + 1];
++                beyond[q]   = beyond[q + 1];
++                outer[q] = outer[q + 1];
++              }
++              --np;
++            }
++            ++caps;
++          }
++          if( !found ) {
++            QH_BS( 3 );
++            return false;
++          }
++        }
++        // The vertices hanging above the star, and v, within the budget of the cap.
++        uint32 hang[256];
++        uint32 hn = 0;
++        for( uint32 t = 0; t < k; ++t ) {
++          for( uint32 h = b.head[sf[t]]; h != qh_none; h = b.next[h] ) {
++            if( hn == 255 ) {
++              QH_BS( 4 );
++              return false;
++            }
++            hang[hn++] = h;
++          }
++        }
++        hang[hn++] = v;
++        uint32 at[256];
++        for( uint32 h = 0; h < hn; ++h ) {
++          fp64 d = DBL_MAX;
++          for( uint32 c = 0; c < caps; ++c ) {
++            const fp64 e = qh_triangle_distance(
++              points[hang[h]], points[cv[c][0]], points[cv[c][1]], points[cv[c][2]]
++            );
++            if( e < d ) {
++              d     = e;
++              at[h] = c;
++            }
++          }
++          if( d > b.budget ) {
++            QH_BS( 5 );
++            return false;
++          }
++        }
++        // Commit: the cap's triangles take the first k - 2 star slots, the last two die.
++        for( uint32 t = 0; t < k; ++t ) {
++          b.head[sf[t]] = qh_none;
++        }
++        for( uint32 c = 0; c < caps; ++c ) {
++          fm_face &F = m.faces[sf[c]];
++          F.normal   = cn[c];
++          F.offset   = co[c];
++          for( int e = 0; e < 3; ++e ) {
++            F.v[e]            = cv[c][e];
++            b.vface[cv[c][e]] = sf[c];
++          }
++        }
++        for( uint32 c = 0; c < caps; ++c ) {
++          for( int e = 0; e < 3; ++e ) {
++            if( couter[c][e] ) {
++              m.faces[sf[c]].n[e]                        = cown[c][e];
++              m.faces[cown[c][e]].n[cowne[c][e]]         = sf[c];
++            } else if( cown[c][e] != qh_none ) {
++              m.faces[sf[c]].n[e]                        = sf[cown[c][e]];
++              m.faces[sf[cown[c][e]]].n[cowne[c][e]]     = sf[c];
++            }
++          }
++        }
++        m.faces[sf[k - 2]].alive = false;
++        m.faces[sf[k - 1]].alive = false;
++        b.vface[v]               = qh_none;
++        for( uint32 h = 0; h < hn; ++h ) {
++          b.next[hang[h]]   = b.head[sf[at[h]]];
++          b.head[sf[at[h]]] = hang[h];
++        }
++        QH_BS( 6 );
++        return true;
++      }
++
++      // After the expansion, removes hull vertices one at a time while the surface moves by
++      // no more than `budget` from the hull the expansion built (each removed vertex stays
++      // within it of a face), in passes until one removes nothing.
++      template <class Mesh, class Order>
++      void qh_back_prune(
++        Mesh &m, const vec3 *points, std::size_t n, const Order &order, fp64 budget,
++        const qh_added &added, mem::arena_ref scratch
++      ) {
++        qh_back b;
++        b.vface  = scratch.push_array<uint32>( n );
++        b.head   = scratch.push_array<uint32>( m.faces.count );
++        b.next   = scratch.push_array<uint32>( n );
++        b.budget = budget;
++        b.slack  = m.eps;
++        for( std::size_t i = 0; i < n; ++i ) {
++          b.vface[i] = qh_none;
++        }
++        for( std::size_t f = 0; f < m.faces.count; ++f ) {
++          b.head[f] = qh_none;
++        }
++        uint32 *verts = scratch.push_array<uint32>( n );
++        uint32  count = 0;
++        for( std::size_t k = 0; k < order.count; ++k ) {
++          const fm_born  fb = order[k];
++          const fm_face &F  = m.faces[fb.face];
++          if( F.born != fb.born || !F.alive ) {
++            continue;
++          }
++          for( int c = 0; c < 3; ++c ) {
++            if( b.vface[F.v[c]] == qh_none ) {
++              b.vface[F.v[c]] = fb.face;
++              verts[count++]  = F.v[c];
++            }
++          }
++        }
++        uint32 left = count;
++        if( qh_back_early ) {
++          count = 0;
++          for( uint32 i = 0; i < added.count; ++i ) {
++            if( b.vface[added.point[i]] != qh_none ) {
++              verts[count++] = added.point[i];
++            }
++          }
++        }
++        for( int pass = 0; pass < 8; ++pass ) {
++          bool any = false;
++          for( uint32 i = 0; i < count && left > 4; ++i ) {
++            if( b.vface[verts[i]] != qh_none && qh_back_remove( m, points, b, verts[i] ) ) {
++              any = true;
++              --left;
++            }
++          }
++          if( !any ) {
++            break;
++          }
++        }
++      }
++
+       // The live faces in creation order, numbered from 0: `live` maps a number to its slot,
+       // `number` a slot to its number.
+       struct qh_live {
+@@ -1808,8 +2157,9 @@ namespace styx {
+         // round every vertex.
+         const bool lean = !out.full && out.tolerance > 0;
+         const fp64 tol  = lean ? out.tolerance * size : 0;
++        const fp64 back = tol * qh_back_share;
+         m.eps           = eps;
+-        m.outside       = tol > eps ? tol : eps;
++        m.outside       = tol - back > eps ? tol - back : eps;
+         for( std::size_t i = 0; i < n; ++i ) {
+           m.add_point( points[i] );
+         }
+@@ -1834,6 +2184,9 @@ namespace styx {
+         qh_first_handout( m, points, n, added, extremes > 0, order, work, ring, scratch );
+         QH_PHASE( 3 );
+         qh_expand( m, points, n, order, work, ring, scratch );
++        if( back > eps ) {
++          qh_back_prune( m, points, n, order, back, added, scratch );
++        }
+         QH_PHASE( 4 );
+         const qh_live lf = qh_live_faces( m, order, live, number );
+         scratch.pop( scratch.pos() - mark );
+@@ -1863,11 +2216,10 @@ namespace styx {
+       // out either way. Below v3 the filter's pass is a plain loop, and with each level built for
+       // its oldest CPU the filter costs 2-25% at every size up to 20,000 points; at v3 it breaks
+       // even at about 2,000 and at v4 at about 600 (warm builds, geometric mean over six kinds
+-      // of points, Zen 5, clang, 2026-12-16). Earlier timings built for the
+-      // native CPU let the compiler vectorise that loop with AVX-512 and flattered the lower
+-      // levels. Without the filter the scratch grows where many points lie inside: a 1,000-point
+-      // lattice pushes 407 KB instead of 45 KB. Defining QH_FILTER_POINTS sets one threshold for
+-      // every level.
++      // of points, Zen 5, clang, 2026-12-16). Earlier timings built for the native CPU let the
++      // compiler vectorise that loop with AVX-512 and flattered the lower levels. Without the
++      // filter the scratch grows where many points lie inside: a 1,000-point lattice pushes 407 KB
++      // instead of 45 KB. Defining QH_FILTER_POINTS sets one threshold for every level.
+ #if !defined( QH_FILTER_POINTS )
+ #if defined( VECMATH_HAS_AVX512 )
+ #define QH_FILTER_POINTS 1000
