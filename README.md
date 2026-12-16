@@ -635,15 +635,15 @@ across the levels of one FMA family.
 The lean hull is simplified within a tolerance: `tolerance` (1e-3 by default) times half the
 points' bounding box diagonal; 0 turns it off. While Quickhull grows the hull, a point less than
 that outside it so far counts as inside and is never added; the hull only grows, so such a point
-stays within the tolerance of the final hull. Faces that lie within it of one plane then merge into
-one polygon, whose corners lie up to it off the plane. A mesh whose flat sides are a little noisy
-(scanned, remeshed, meshed in float) would otherwise keep each side as many slivers, and a contact
-manifold would rest on one of them. The lean hull lies
-inside the full one, by at most the tolerance, and its vertices are some of the full hull's.
-explorations/manifold_face measures it: a 400-point scanned box gives 8 vertices and 6 faces
-instead of 69 and 134 (800 against 9,144 bytes), builds 4.4 times faster, and rests on its whole
-side; dense inputs build faster (a 4,000-point prism six times, a sphere 1.4 times); and small hulls
-of points on curved surfaces build up to 7% slower, for the merge.
+stays within the tolerance of the final hull. The rest is the full hull's: the exact hull of the
+points kept, coplanar triangles merged. So the lean hull lies inside the full one, by at most the
+tolerance, its vertices are input points, its faces are flat to rounding and a support climb over
+its edges is exact. Most points of a dense or noisy surface are never added, so it is smaller than
+the full hull, and builds about as fast up to 1,000 points and faster on dense input (1.8 times on
+5,000 points on a sphere, 6 times on 5,000 points on a prism). A flat side with a little noise
+(scanned, remeshed, meshed in float) keeps the triangles between its kept points rather than
+becoming one face; explorations/hull_repair keeps the attempts to merge such sides within the
+tolerance, which cost more than they saved.
 
 For n points, `out` gets at most 164 · n + 352 bytes for the full hull and 132 · n + 352 for the
 lean one, reached when every point ends up on the hull. `scratch` has no bound as tight, since it
@@ -827,11 +827,10 @@ the margin in from the corners. Each pair has point_a - point_b == normal * dist
 edges side by side (capsules), where the points are the edges' closest and may also differ across
 the normal, by at most the margin.
 
-A lean hull's merged face has its corners up to the hull's tolerance off one plane; they are moved
-onto the plane through the outermost of them, so the points may lie that far off the hull.
-explorations/manifold_face measures the cut and the merged hulls together: a scanned box lying on a
-side went from 5% to all of its true contact area, and tilted prisms from 44% to 100% of the poses
-held up where they stand.
+explorations/manifold_face measures the cut: tilted prisms went from 44% to 100% of the poses held
+up where they stand. A scanned box (a box with a little noise on its sides) lying on a side rests on
+one of the triangles its side keeps, about a third of its true contact area, and is held up about a
+third of the time where it should be nearly always.
 
 With `snap_angle` above 0, a reference face within that angle of the normal gives its own normal,
 exact for a resting box. In the tests the points stay put under small tilts and turns of a resting

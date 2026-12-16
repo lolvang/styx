@@ -132,6 +132,24 @@ On denser input the tolerance pays more, as it drops points during the expansion
 
 Where the build is slower, the merge costs it: points on a curved surface give many faces within the tolerance of a neighbour, which then take the polygon walk's slower path. The first merge, which tested every corner of every neighbour and refitted every group, cost up to twice the build on 4,000 points; testing only the far corner across edges already found flat, and refitting only when a face was turned away, brought it to the figures above.
 
+---
+
+### Since: the lean hull without the merge
+
+The merge and the flat faces were later taken out of make_hull_data (explorations/hull_repair): making merged faces flat cost more than the merge saved, so the lean hull now keeps only the tolerance's pruning and the exact merge of coplanar triangles. Its faces are flat to rounding and a support climb over them is exact, but a noisy side is no longer one face. The same run on that build (2026-12-16, clang at native, Zen 5), "merged" in the program now meaning the pruned hull:
+
+| kind | tilt | area, before | area, merged | area, pruned | held, before | held, merged | held, pruned | true |
+|---|---|---|---|---|---|---|---|---|
+| scanned box | 0 | 0.046 | 0.997 | 0.307 | 5.4 | 99.9 | 35.3 | 98 |
+| scanned box | 1 | 0.024 | 0.986 | 0.356 | 0.0 | 96.0 | 27.2 | 21 |
+| scanned box | 3 | 0.024 | 0.987 | 0.470 | n/a | n/a | n/a | 0 |
+
+Area and held as in the resting table above (higher is better); before is the exact hull with the scan, merged the merged and flattened hull with the cut, pruned the pruned hull with the cut.
+
+The scanned box gives back about two thirds of what the merge gained: it rests on one of the triangles its side keeps between its kept points. Every other row is within 0.01 of the merged hull's area, as the cut does their work. In pairs the area over the scan's is 1.54 (merged 1.78), with 4.7% of face contacts under half the scan's (4.0%). The build stays cheap: the scanned box builds in 7,015 ns against 15,855 exact (0.44), with 14 vertices and 24 faces where the merged hull had 8 and 6.
+
+The way back is in the manifold rather than the hull: the first design above, growing the face at query time into the patch of faces within the tolerance of its plane, run only where a face has such neighbours.
+
 ## Conclusion
 
 The face choice hardly matters, so the lean hull's normals and face edges can go if the memory is wanted. The face's flatness matters a great deal: a scanned or remeshed hull rested on one sliver of a side and fell over. Simplifying the lean hull when it is built fixes that and pays for itself where it matters: the scanned box builds 4.4 times faster, takes 11 times less memory, and its manifold is 13 to 16% faster, while hulls with nothing to simplify cost up to 7% more to build. Together with the cut at the margin, resting contacts get closer to the true contact on every kind measured.

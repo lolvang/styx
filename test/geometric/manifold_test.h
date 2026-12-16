@@ -240,8 +240,11 @@ namespace styx {
         CHECK( cut == 2 );
         CHECK( point_error( tilted, ground, m, 0.01, 1 ) < 1e-9 );
       }
-      // A scanned box, its sides sampled with noise of 1e-4 across them, so that each side is many
-      // slivers: resting on its bottom it gets the bottom's four corners, not one sliver's.
+      // A scanned box, its sides sampled with noise of 1e-4 across them. The lean hull leaves out
+      // the points within its tolerance, but keeps the triangles between the points it kept, so
+      // the box rests on one of its bottom's faces: the bottom's four corners where the bottom is
+      // one face, else a triangle of it (explorations/manifold_face). Either way the points lie
+      // on the bottom.
       {
         xor_shift::Rng32 rng( 11 );
         vec3             pts[208];
@@ -265,11 +268,12 @@ namespace styx {
         const hull_data   *h     = make_hull_data( pts, n, a, a );
         const shape        lying = make_hull( vec3( 0, 0.6 - 0.002, 0 ), id, h );
         const manifold_res m     = manifold( lying, ground, scratch );
-        CHECK( m.count == 4 );
+        CHECK( m.count >= 3 );
         for( uint32 k = 0; k < m.count; ++k ) {
-          // the corners, moved onto the bottom's plane by no more than the noise
-          CHECK( fabs( fabs( m.points[k].point_a.x ) - 1 ) < 1e-3 );
-          CHECK( fabs( fabs( m.points[k].point_a.z ) - 0.4 ) < 1e-3 );
+          // on the bottom, within the noise, and inside its outline
+          CHECK( fabs( m.points[k].point_a.y - ( 0.6 - 0.002 - 0.6 ) ) < 1e-3 );
+          CHECK( fabs( m.points[k].point_a.x ) < 1 + 1e-3 );
+          CHECK( fabs( m.points[k].point_a.z ) < 0.4 + 1e-3 );
         }
         CHECK( point_error( lying, ground, m, 0.01, 1 ) < 1e-3 );
       }

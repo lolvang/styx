@@ -81,33 +81,23 @@ namespace styx {
     // default) times half the points' bounding box diagonal. While Quickhull grows the hull, a
     // point within the tolerance of a face (not only of its plane: past a sharp edge a point
     // can be far from the hull and still near every plane) counts as inside and is never added;
-    // the hull only grows, so it stays within the tolerance of the final hull. Then faces within
-    // the tolerance of one plane, all facing its way, are merged into one polygon, and vertices
-    // inside such a polygon dropped. Last, each merged face is made flat: its corners move
-    // outward onto the plane through its group's highest point (a corner on two or three merged
-    // faces to where their planes meet), by no more than the tolerance; a corner that can't is
-    // split into points where three of its planes meet, or stays. When every corner moved, the
-    // merged faces with their moved corners are the lean hull; otherwise the hull of the moved
-    // points, with the vertices the merge dropped (kept where they stand above a corner that
-    // stayed). Its faces are flat to rounding, so that the edges are its own and a support climb
-    // over them is exact. A mesh whose flat sides are a little noisy (scanned, remeshed, meshed
-    // in float) keeps each side as one face rather than many slivers, so a contact manifold
-    // rests on the whole side, and the hull is smaller. It lies within the tolerance of the full
-    // hull both ways, on thin and few-point inputs too. Measured against the merge alone,
-    // without the flat faces: about twice the build time for points on a sphere (1.8 times at
-    // 40 points), half again for 1,000 to 5,000 points on a box, and up to 4% more vertices on
-    // curved shapes.
+    // the hull only grows, so it stays within the tolerance of the final hull. The rest is
+    // make_convex_hull's: the exact hull of the points kept, coplanar triangles merged. So the
+    // hull never stands outside the input, the input stands at most the tolerance outside it,
+    // its faces are flat to rounding and its edges meet in turn round every vertex, so a support
+    // climb over them is exact. Most of the points on a noisy or densely sampled surface are
+    // never added, which makes it both smaller and faster to build than make_convex_hull's; a
+    // flat side with a little noise keeps the triangles between its kept points rather than
+    // becoming one face.
     //
-    // Memory, for n points: `out` gets at most 132 bytes per hull vertex plus 352; the vertices
-    // can number a few more than n where corners are split. `scratch` as make_convex_hull's,
-    // plus the face lists and the merge's lists (about 80 bytes per hull vertex), then the moved
-    // points (up to ten per hull vertex, plus the vertices the merge dropped) and a second build
-    // of their hull. `interior` as make_convex_hull's.
+    // Memory, for n points: `out` gets at most 132 bytes per hull vertex plus 352. `scratch` as
+    // make_convex_hull's, plus the face lists, which the full hull writes to `out`. `interior` as
+    // make_convex_hull's.
     //
     // `tolerance`: relative to half the bounding box's diagonal, as above. The default,
-    // hull_default_tolerance, joins a side with noise of 1e-4 on a unit box. 0 turns the
-    // simplification off: the hull then has make_convex_hull's vertices and faces, only coplanar
-    // triangles merged.
+    // hull_default_tolerance, leaves out most points of a side with noise of 1e-4 on a unit box. 0
+    // turns the simplification off: the hull then has make_convex_hull's vertices and faces, only
+    // coplanar triangles merged.
     const hull_data *make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior = hull_interior_unknown, fp64 tolerance = hull_default_tolerance

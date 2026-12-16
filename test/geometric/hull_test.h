@@ -10,9 +10,10 @@ namespace styx {
       bool convex;   // every face turns the same way round its normal
       bool contains; // every input point inside or on every face's plane
       bool support;  // the support function finds the furthest input point
-      bool lean;     // make_hull_data's lean hull: for a solid a sound mesh of the full hull's
-                     // vertices within the merge tolerance, for a flat hull the same hull
-                     // (vertices, normals, neighbours, each face's walk its corners in order)
+      bool lean;     // make_hull_data's lean hull: for a solid an exact hull of some of the
+                     // input points, within the tolerance of the full hull (pruned_hull below),
+                     // for a flat hull the same hull (vertices, normals, neighbours, each face's
+                     // walk its corners in order)
       int  edges;
       fp64 area;
     };
@@ -70,9 +71,9 @@ namespace styx {
       return true;
     }
 
-    // The lean build's merge tolerance for these points: hull_default_tolerance of half their
-    // bounding box diagonal (the hull's, as the hull holds the extreme points).
-    inline fp64 merge_tolerance( const vec3 *points, std::size_t n ) {
+    // The lean build's tolerance for these points: hull_default_tolerance of half their bounding
+    // box diagonal (the hull's, as the hull holds the extreme points).
+    inline fp64 lean_tolerance( const vec3 *points, std::size_t n ) {
       vec3 lo = points[0], hi = points[0];
       for( std::size_t i = 1; i < n; ++i ) {
         lo =
@@ -83,29 +84,25 @@ namespace styx {
       return geometric::hull_default_tolerance * 0.5 * len( hi - lo );
     }
 
-    // How far q lies outside a full hull, in the input's space (0 or less inside).
-    inline fp64 outside_full( const convex_hull &h, const vec3 &q ) {
-      fp64 w = -DBL_MAX;
-      for( uint32 f = 0; f < h.face_count; ++f ) {
-        const vec3 p = vertex( h, h.face_vertices[h.face_first[f]] ) + h.centroid;
-        w            = fmax( w, dot( h.normals[f], q - p ) );
-      }
-      return w;
-    }
-
-    // Whether a lean hull that merged faces is sound: within the merge tolerance of the full
-    // hull both ways (each lean vertex at most that far outside the full hull, each full hull
-    // vertex at most that far outside the lean one), each directed edge in one face walk and
-    // V - E + F == 2, each face flat up to rounding with no vertex above it, and every face's
-    // walk counter-clockwise round its normal.
-    inline bool merged_hull(
+    // Whether a lean solid is sound. Its vertices are input points (to rounding), so inside the
+    // full hull; each directed edge is in one face walk and V - E + F == 2; every vertex has
+    // at least three neighbours (one with two, in the middle of a flat side, stops a climb); each
+    // face is flat to rounding, its walk counter-clockwise round its normal, with no vertex above
+    // it; every input point lies at most the tolerance above every face; and a climb from any
+    // vertex reaches the top vertex.
+    inline bool pruned_hull(
       const convex_hull &h, const hull_data &l, const vec3 *points, std::size_t n
     ) {
-      const fp64 mtol  = merge_tolerance( points, n );
-      const fp64 big   = 1 + len( h.centroid ) + mtol / geometric::hull_default_tolerance;
+      const fp64 tol   = lean_tolerance( points, n );
+      const fp64 big   = 1 + len( h.centroid ) + tol / geometric::hull_default_tolerance;
       const fp64 round = 1e-12 * big;
       for( uint32 v = 0; v < l.vertex_count; ++v ) {
-        if( outside_full( h, vec3( l.x[v], l.y[v], l.z[v] ) + l.centroid ) > mtol + round ) {
+        const vec3 p     = vec3( l.x[v], l.y[v], l.z[v] ) + l.centroid;
+        bool       input = false;
+        for( std::size_t i = 0; i < n && !input; ++i ) {
+          input = len( points[i] - p ) <= round;
+        }
+        if( !input || l.vertex_first[v + 1] - l.vertex_first[v] < 3 ) {
           return false;
         }
       }
@@ -141,14 +138,29 @@ namespace styx {
             return false;
           }
         }
-        // every full hull vertex within the tolerance below this face's plane
-        for( uint32 w = 0; w < h.vertex_count; ++w ) {
-          if( dot( nf, vertex( h, w ) + h.centroid - l.centroid ) - outer > mtol + round ) {
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( dot( nf, points[i] - l.centroid ) - outer > tol + round ) {
             return false;
           }
         }
       }
-      return walked == directed;
+      if( walked != directed ) {
+        return false;
+      }
+      xor_shift::Rng32 rng( 7 );
+      for( int q = 0; q < 64; ++q ) {
+        const vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        const fp64 best =
+          geometric::helpers::hull_dot( l, geometric::helpers::hull_scan( l, d ), d );
+        for( uint32 s = 0; s < l.vertex_count; s += 1 + l.vertex_count / 16 ) {
+          if(
+            geometric::helpers::hull_dot( l, geometric::helpers::hull_climb( l, s, d ), d ) != best
+          ) {
+            return false;
+          }
+        }
+      }
+      return true;
     }
 
     // `hint`: the interior hint h was built with, for the lean hull (hints may change face order).
@@ -202,7 +214,7 @@ namespace styx {
       }
       mem::growing_arena la( 1 << 16, 1 << 16, 1 << 28 );
       const hull_data   *l = make_hull_data( points, n, la, la, hint );
-      c.lean             = h.dimension == 3 ? merged_hull( h, *l, points, n ) : same_hull( h, *l );
+      c.lean             = h.dimension == 3 ? pruned_hull( h, *l, points, n ) : same_hull( h, *l );
       shape            s = make_hull( l->centroid, quat::identity(), l );
       xor_shift::Rng32 rng( 3 );
       for( int i = 0; i < 300; ++i ) {
@@ -211,13 +223,10 @@ namespace styx {
         for( std::size_t k = 0; k < n; ++k ) {
           best = dot( points[k], d ) > best ? dot( points[k], d ) : best;
         }
-        // the lean hull may stand in or out of the points by up to the merge tolerance
-        const fp64 lean_tol = h.dimension == 3 ? merge_tolerance( points, n ) : 0;
+        // the lean hull never stands outside the points, and inside by at most its tolerance
+        const fp64 lean_tol = h.dimension == 3 ? lean_tolerance( points, n ) : 0;
         const fp64 found    = dot( support( s, d ), d );
-        if(
-          found - best > ( lean_tol + tol ) * len( d ) ||
-          best - found > ( lean_tol + tol ) * len( d )
-        ) {
+        if( found - best > tol * len( d ) || best - found > ( lean_tol + tol ) * len( d ) ) {
           c.support = false;
         }
       }
@@ -385,7 +394,7 @@ namespace styx {
     TEST_CASE( "hull: the climbing support and its start table" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 11 );
-      // Points on a sphere (merged within the tolerance, its faces moved flat) and a prism on a
+      // Points on a sphere (some left out within the lean build's tolerance) and a prism on a
       // 256-gon (its caps link vertices only along the rim, the climb's longest walks), and a
       // sphere below every level's limit, which scans but has its table too. Whether the bigger
       // two climb in hull_support depends on the level's limit, so the climb is also checked
@@ -408,8 +417,8 @@ namespace styx {
       }
       const hull_data *under = make_hull_data( few, 50, a, a );
       CHECK( !geometric::helpers::hull_climbs( *under ) );
-      // The prism's rim bulges less than the lean build's tolerance between neighbours, so it is
-      // built exact (the merge off), to keep all 512 vertices.
+      // The prism's rim bulges less than the lean build's tolerance between neighbours, so the
+      // build would leave rim points out; it is built exact (tolerance 0), to keep all 512.
       const hull_data *exact_prism = make_hull_data( prism, 512, a, a, hull_interior_unknown, 0 );
       const hull_data *hulls[3]    = { make_hull_data( sphere, 1000, a, a ), exact_prism, under };
       for( const hull_data *h : hulls ) {
@@ -529,10 +538,82 @@ namespace styx {
       CHECK( ok );
     }
 
+    TEST_CASE( "hull: needles, slivers and a start that misses a corner" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+
+      // Two pairs of points 1e-10 apart, rotated: a needle. The plane through three of them is
+      // a sliver's, its normal good to about 1e-6, and one of those three measured furthest
+      // from it: the first tetrahedron had a vertex twice, the full hull a face with a corner
+      // twice and the lean one no vertices at all.
+      vec3 needle[4] =
+        { vec3( -0.63443506965853369, 0.76593839690530718, 0.10406975801595625 ),
+          vec3( -0.63443506961036888, 0.76593839693972854, 0.1040697580830728 ),
+          vec3( 0.0060998953758062292, -0.67547845418182439, -0.73735449358672578 ),
+          vec3( 0.0060998953379034432, -0.67547845413659824, -0.73735449350463433 ) };
+      check_all( check_hull( *make_convex_hull( needle, 4, a, a ), needle, 4 ) );
+      a.reset();
+
+      // A tetrahedron 1 long and 0.1 thick, each corner a cluster of points within 1e-6 of it,
+      // rotated. On some rotations none of the broad phase's 26 extremes is the fourth corner,
+      // and the first tetrahedron took a copy of another corner 1e-6 off its plane: a corner of
+      // the first tetrahedron stays a vertex, so the lean hull had a needle there. It has the
+      // four corners.
+      xor_shift::Rng32 rng( 23 );
+      static vec3      tet[300];
+      int              corners = 0;
+      for( int k = 0; k < 24; ++k ) {
+        const quat q = norm(
+          quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) )
+        );
+        const vec3 c[4] =
+          { vec3( 0, 0, 0 ), vec3( 1, 0, 0 ), vec3( 0.5, 0.1, 0 ), vec3( 0.5, 0, 0.1 ) };
+        for( int i = 0; i < 300; ++i ) {
+          const vec3 j = vec3( rng.drand( 0, 1 ), rng.drand( 0, 1 ), rng.drand( 0, 1 ) ) * 1e-6;
+          tet[i]       = rotate( c[i % 4] + ( i >= 4 ? j : vec3( 0, 0, 0 ) ), q );
+        }
+        corners += make_hull_data( tet, 300, a, a )->vertex_count == 4 ? 1 : 0;
+        check_all( check_hull( *make_convex_hull( tet, 300, a, a ), tet, 300 ) );
+        a.reset();
+      }
+      CHECK( corners == 24 );
+
+      // Points on a cube's surface, rotated. Thin triangles' planes are only good to about eps
+      // over their shape, and the exact merge left one such coplanar triangle out of the side
+      // round it: the side's outline then had a vertex with two neighbours, where a climb
+      // stopped (pruned_hull checks both).
+      static vec3      cube[3000];
+      xor_shift::Rng32 crng( 10 * 7919 + 3000 * 31 + 2 );
+      for( int k = 0; k < 15; ++k ) {
+        crng.drand( -1, 1 ); // the checker this input comes from drew five centres first
+      }
+      // Each draw in its own statement: the order a constructor's arguments are evaluated in is
+      // the compiler's, and the failing input is clang's (left to right).
+      for( int i = 0; i < 3000; ++i ) {
+        const fp64 x = crng.drand( -1, 1 ), y = crng.drand( -1, 1 ), z = crng.drand( -1, 1 );
+        vec3       d( x, y, z );
+        const fp64 side = crng.drand( 0, 1 ) < 0.5 ? -1 : 1;
+        if( i % 3 == 0 ) {
+          d.x = side;
+        } else if( i % 3 == 1 ) {
+          d.y = side;
+        } else {
+          d.z = side;
+        }
+        cube[i] = d;
+      }
+      const fp64 qw = crng.drand( -1, 1 ), qx = crng.drand( -1, 1 ), qy = crng.drand( -1, 1 );
+      const fp64 qz = crng.drand( -1, 1 );
+      const quat cq = norm( quat( qw, qx, qy, qz ) );
+      for( vec3 &p : cube ) {
+        p = rotate( p, cq );
+      }
+      check_all( check_hull( *make_convex_hull( cube, 3000, a, a ), cube, 3000 ) );
+    }
+
     TEST_CASE( "hull: random clouds, few points and thin ones" ) {
       // Clouds of a few to a few hundred points: filling a cube, gaussian, a stretched and
       // flattened gaussian, five tight clusters, and a long thin one (500 times longer than
-      // wide) whose four-point hulls are slivers thinner than the merge tolerance.
+      // wide) whose four-point hulls are slivers thinner than the lean build's tolerance.
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 29 );
       vec3               pts[300];

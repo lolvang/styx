@@ -1,0 +1,979 @@
+diff --git a/src/geometric/helpers/hull_helpers.inl b/src/geometric/helpers/hull_helpers.inl
+--- a/src/geometric/helpers/hull_helpers.inl
++++ b/src/geometric/helpers/hull_helpers.inl
+@@ -470,6 +470,9 @@ namespace styx {
+         // A merged polygon's highest point along its normal over all its group's triangles,
+         // the vertices it dropped included; -DBL_MAX for a polygon that is its own triangle.
+         col::fixed_array<fp64> tops;
++        // From qh_polygons: each live face's polygon (by its place in the live faces), qh_none
++        // when its polygon lost too many corners.
++        uint32 *face_poly = nullptr;
+ 
+         qh_polys( mem::arena_ref a, std::size_t faces, std::size_t corners )
+         : first( a, faces + 1 ), verts( a, corners ), normals( a, faces ), tops( a, faces ) {
+@@ -494,6 +497,9 @@ namespace styx {
+         bool           full;
+         fp64           tolerance = 0;
+         bool           flatten   = true; // the lean hull's merged faces made flat (qh_flatten)
++        // When set, a solid full hull's polygons over the input indices go here and nothing is
++        // written (qh_intersect's dual hull).
++        qh_polys *polys = nullptr;
+       };
+ 
+       // A build's result: the hull it was asked for, the other one null.
+@@ -1732,14 +1738,23 @@ namespace styx {
+         const uint8  *merged = groups.merged;
+         const fp64    eps2   = eps * eps;
+         qh_polys      polys( scratch, nf, 3 * nf );
++        uint32       *face_poly = scratch.push_array<uint32>( nf );
++        polys.face_poly         = face_poly;
+         if( !groups.any ) {
+           // Nothing merged: every polygon is its triangle, and the groups' areas, boundaries
+           // and walks are not needed.
+           for( uint32 r = 0; r < nf; ++r ) {
++            const std::size_t before = polys.count();
+             qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
++            face_poly[r] = polys.count() > before ? uint32( before ) : qh_none;
+           }
+           return polys;
+         }
++        uint32 *group_poly = scratch.push_array<uint32>( nf );
++        for( uint32 f = 0; f < nf; ++f ) {
++          face_poly[f]  = qh_none;
++          group_poly[f] = qh_none;
++        }
+         vec3   *area       = scratch.push_array<vec3>( nf );
+         uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
+         uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
+@@ -1791,7 +1806,9 @@ namespace styx {
+           scratch.push_array_zeroed<uint8>( nf ); // a group's outline, not a triangle
+         for( uint32 r = 0; r < nf; ++r ) {
+           if( merged[r] == 0 ) {
++            const std::size_t before = polys.count();
+             qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
++            face_poly[r] = polys.count() > before ? uint32( before ) : qh_none;
+             continue;
+           }
+           if( start_face[r] == qh_none ) {
+@@ -1817,7 +1834,9 @@ namespace styx {
+             // itself at a corner): no polygon, so its triangles each give their own.
+             for( uint32 t = 0; t < nf; ++t ) {
+               if( group[t] == r ) {
++                const std::size_t before = polys.count();
+                 qh_push_triangle( polys, m.faces[live[t]], points, eps2 );
++                face_poly[t] = polys.count() > before ? uint32( before ) : qh_none;
+               }
+             }
+             continue;
+@@ -1826,8 +1845,16 @@ namespace styx {
+             polys.verts.push( loop[i] );
+           }
+           loop_poly[polys.count()] = 1;
++          group_poly[r]            = uint32( polys.count() );
+           polys.close( unit[r], top[r] );
+         }
++        for( uint32 f = 0; f < nf; ++f ) {
++          if( merged[f] != 0 && face_poly[f] == qh_none ) {
++            face_poly[f] = group_poly[group[f]];
++          }
++        }
++        // where each polygon goes when the compaction below drops some
++        uint32 *remap = scratch.push_array<uint32>( polys.count() + 1 );
+ 
+         // The group outlines' corners where they run straight on, dropped. A vertex where more
+         // than two polygons meet is a corner of the others and stays (dropped from this outline
+@@ -1873,10 +1900,12 @@ namespace styx {
+               cur  = nxt;
+             }
+             if( to - start < 3 ) {
+-              to = start;
++              to       = start;
++              remap[q] = qh_none;
+               continue;
+             }
+           }
++          remap[q]                  = uint32( kept_polys );
+           polys.first[kept_polys]   = uint32( start );
+           polys.normals[kept_polys] = polys.normals[q];
+           polys.tops[kept_polys]    = polys.tops[q];
+@@ -1887,6 +1916,9 @@ namespace styx {
+         polys.normals.count     = kept_polys;
+         polys.tops.count        = kept_polys;
+         polys.verts.count       = to;
++        for( uint32 f = 0; f < nf; ++f ) {
++          face_poly[f] = face_poly[f] == qh_none ? qh_none : remap[face_poly[f]];
++        }
+         return polys;
+       }
+ 
+@@ -1981,32 +2013,146 @@ namespace styx {
+         };
+       }
+ 
+-      // When every corner moved (none split or kept), the merged faces with their moved corners
+-      // may be the flat hull as they stand: each merged face's corners lie on its plane, and a
+-      // triangle with a moved corner gets the normal of its corners. They are taken when every
+-      // face is flat to `flat`, every corner is on three faces or more, and every corner of the
+-      // faces round each face lies at most `flat` above its plane: locally convex everywhere,
+-      // the faces bound a convex solid. The normals are written to polys only then.
+-      inline bool qh_flat_in_place(
+-        const vec3 *moved, qh_polys &polys, const uint32 *first, const uint32 *faces, std::size_t n,
+-        fp64 flat, mem::arena_ref scratch
++      // The faces round each vertex of polygons over `count` points: vertex v's are
++      // faces[first[v] .. first[v + 1]).
++      struct qh_vertex_faces {
++        uint32 *first;
++        uint32 *faces;
++      };
++
++      inline qh_vertex_faces qh_faces_of_vertices(
++        const qh_polys &polys, std::size_t count, mem::arena_ref scratch
+       ) {
+-        const uint32 nf     = uint32( polys.count() );
+-        vec3        *normal = scratch.push_array<vec3>( nf );
+-        fp64        *top    = scratch.push_array<fp64>( nf );
++        uint32 *first = scratch.push_array_zeroed<uint32>( count + 1 );
++        for( std::size_t k = 0; k < polys.verts.count; ++k ) {
++          first[polys.verts[k] + 1] += 1;
++        }
++        for( std::size_t v = 0; v < count; ++v ) {
++          first[v + 1] += first[v];
++        }
++        uint32 *faces = scratch.push_array<uint32>( polys.verts.count + 1 );
++        uint32 *at    = scratch.push_array<uint32>( count + 1 );
++        for( std::size_t v = 0; v < count; ++v ) {
++          at[v] = first[v];
++        }
++        for( std::size_t f = 0; f < polys.count(); ++f ) {
++          for( uint32 k = polys.first[f]; k < polys.first[f + 1]; ++k ) {
++            faces[at[polys.verts[k]]++] = uint32( f );
++          }
++        }
++        return qh_vertex_faces{ first, faces };
++      }
++
++      // Whether polygons over `points` bound a convex solid up to `flat`: each face flat to it
++      // about its normal, no edge shorter, each vertex used on three faces or more, and every
++      // corner of the faces round each vertex at most `flat` above the planes of those faces.
++      // Locally convex everywhere, a closed surface bounds a convex solid.
++      inline bool qh_locally_convex(
++        const vec3 *points, std::size_t count, const qh_polys &polys, fp64 flat,
++        mem::arena_ref scratch
++      ) {
++        const std::size_t     nf  = polys.count();
++        fp64                 *top = scratch.push_array<fp64>( nf + 1 );
++        const qh_vertex_faces vf  = qh_faces_of_vertices( polys, count, scratch );
++        for( std::size_t f = 0; f < nf; ++f ) {
++          fp64 lo = DBL_MAX, hi = -DBL_MAX;
++          for( uint32 k = polys.first[f]; k < polys.first[f + 1]; ++k ) {
++            const fp64 h = dot( polys.normals[f], points[polys.verts[k]] );
++            lo           = h < lo ? h : lo;
++            hi           = h > hi ? h : hi;
++          }
++          if( !( hi - lo <= flat ) ) {
++            return false;
++          }
++          top[f] = hi;
++          // an edge shorter than that joins two places of one point, which pass every plane test
++          const uint32 b = polys.first[f], e = polys.first[f + 1];
++          for( uint32 k = b; k < e; ++k ) {
++            const uint32 c = polys.verts[k + 1 < e ? k + 1 : b];
++            if( !( len_sqr( points[polys.verts[k]] - points[c] ) > flat * flat ) ) {
++              return false;
++            }
++          }
++        }
++        for( std::size_t v = 0; v < count; ++v ) {
++          const uint32 b = vf.first[v], e = vf.first[v + 1];
++          if( e - b == 1 || e - b == 2 ) {
++            return false;
++          }
++          for( uint32 i = b; i < e; ++i ) {
++            const uint32 f = vf.faces[i];
++            for( uint32 j = b; j < e; ++j ) {
++              const uint32 g = vf.faces[j];
++              for( uint32 k = polys.first[g]; k < polys.first[g + 1]; ++k ) {
++                if( dot( polys.normals[f], points[polys.verts[k]] ) > top[f] + flat ) {
++                  return false;
++                }
++              }
++            }
++          }
++        }
++        return true;
++      }
++
++      // The face of a polygon list that holds the directed edge a -> b, from the faces round a;
++      // qh_none for none.
++      inline uint32 qh_face_with_edge(
++        const qh_polys &polys, const uint32 *first, const uint32 *faces, uint32 a, uint32 b
++      ) {
++        for( uint32 i = first[a]; i < first[a + 1]; ++i ) {
++          const uint32 f = faces[i];
++          const uint32 s = polys.first[f], e = polys.first[f + 1];
++          for( uint32 k = s; k < e; ++k ) {
++            if( polys.verts[k] == a && polys.verts[k + 1 < e ? k + 1 : s] == b ) {
++              return f;
++            }
++          }
++        }
++        return qh_none;
++      }
++
++      // The merged faces made flat in place, with patches where that failed. A corner is a
++      // problem when it did not move (split or kept), lies on fewer than three faces, or a face
++      // of it is not flat or not convex where it meets the faces round the corner. The faces of
++      // problem corners are cut out, in connected patches, each bounded by a loop of edges
++      // between corners that moved. A patch is replaced by part of the hull of its points: the
++      // loop's corners where they moved, the problem corners' old places and split points, and
++      // the vertices the merge dropped in its faces. The loop's corners are vertices of that
++      // hull (a vertex of the whole hull is one of any subset's hull holding it), and the loop's
++      // edges are its edges; the part kept is the faces reached from the loop's edges on the
++      // patch's side without crossing the loop. The faces are taken when the result is locally
++      // convex everywhere (qh_locally_convex); polys gets them then. Not found (count 0) when a
++      // step fails, and the caller rebuilds the whole hull.
++      template <std::size_t Large, std::size_t Small, class Storage>
++      qh_flat_points qh_flat_patch(
++        const vec3 *points, std::size_t n, qh_polys &polys, const uint32 *first,
++        const uint32 *faces, const vec3 *moved, const vec3 *out, std::size_t out_count,
++        const uint32 *seg, const uint8 *problem_in, const uint8 *on_hull, const uint32 *drop_poly,
++        fp64 flat, fp64 merge_gap, mem::arena_ref scratch
++      ) {
++        const qh_flat_points none    = { nullptr, 0, false };
++        const uint32         nf      = uint32( polys.count() );
++        uint8               *problem = scratch.push_array<uint8>( n + 1 );
++        vec3                *normal  = scratch.push_array<vec3>( nf + 1 );
++        fp64                *top     = scratch.push_array<fp64>( nf + 1 );
++        for( std::size_t v = 0; v < n; ++v ) {
++          const uint32 d = first[v + 1] - first[v];
++          problem[v]     = uint8( problem_in[v] != 0 || d == 1 || d == 2 );
++        }
++        // Each face's normal (a triangle with a moved corner its corners' own), and whether it
++        // is flat.
+         for( uint32 f = 0; f < nf; ++f ) {
+           const uint32 b = polys.first[f], e = polys.first[f + 1];
+-          normal[f] = polys.normals[f];
++          bool         good = true;
++          normal[f]         = polys.normals[f];
+           if( e - b == 3 ) {
+             // wound outward, as every polygon is; a turn by more than 60 degrees is a flip
+             const vec3 &a = moved[polys.verts[b]], &c = moved[polys.verts[b + 1]];
+             const vec3 &d = moved[polys.verts[b + 2]];
+             const vec3  t = cross( c - a, d - a );
+             const fp64  l = len( t );
+-            if( !( l > 0 ) || dot( t, polys.normals[f] ) < 0.5 * l ) {
+-              return false;
+-            }
+-            normal[f] = t / l;
++            good          = l > 0 && dot( t, polys.normals[f] ) >= 0.5 * l;
++            normal[f]     = good ? t / l : polys.normals[f];
+           }
+           fp64 lo = DBL_MAX, hi = -DBL_MAX;
+           for( uint32 k = b; k < e; ++k ) {
+@@ -2014,37 +2160,337 @@ namespace styx {
+             lo           = h < lo ? h : lo;
+             hi           = h > hi ? h : hi;
+           }
+-          if( hi - lo > flat ) {
+-            return false;
+-          }
+           top[f] = hi;
++          if( !good || !( hi - lo <= flat ) ) {
++            for( uint32 k = b; k < e; ++k ) {
++              problem[polys.verts[k]] = 1;
++            }
++          }
+         }
++        // Convex round each corner left.
+         for( std::size_t v = 0; v < n; ++v ) {
+-          // a corner on two faces lies on the edge between them: the rebuild drops it
+-          if( first[v + 1] - first[v] == 1 || first[v + 1] - first[v] == 2 ) {
+-            return false;
++          if( problem[v] ) {
++            continue;
+           }
+-          for( uint32 i = first[v]; i < first[v + 1]; ++i ) {
++          for( uint32 i = first[v]; i < first[v + 1] && !problem[v]; ++i ) {
+             const uint32 f = faces[i];
+-            for( uint32 j = first[v]; j < first[v + 1]; ++j ) {
++            for( uint32 j = first[v]; j < first[v + 1] && !problem[v]; ++j ) {
+               const uint32 g = faces[j];
+               for( uint32 k = polys.first[g]; k < polys.first[g + 1]; ++k ) {
+                 if( dot( normal[f], moved[polys.verts[k]] ) > top[f] + flat ) {
+-                  return false;
++                  problem[v] = 1;
++                  break;
+                 }
+               }
+             }
+           }
+         }
++        // The patches: the faces of problem corners, joined through them.
++        uint32 *root    = scratch.push_array<uint32>( nf + 1 );
++        uint8  *removed = scratch.push_array_zeroed<uint8>( nf + 1 );
+         for( uint32 f = 0; f < nf; ++f ) {
+-          polys.normals[f] = normal[f];
++          root[f] = f;
+         }
+-        return true;
++        for( std::size_t v = 0; v < n; ++v ) {
++          if( !problem[v] || first[v] == first[v + 1] ) {
++            continue;
++          }
++          uint32 r0 = faces[first[v]];
++          while( root[r0] != r0 ) {
++            r0 = root[r0];
++          }
++          for( uint32 i = first[v]; i < first[v + 1]; ++i ) {
++            uint32 r   = faces[i];
++            removed[r] = 1;
++            while( root[r] != r ) {
++              r = root[r];
++            }
++            root[r] = r0;
++          }
++        }
++        uint32 patches = 0;
++        for( uint32 f = 0; f < nf; ++f ) {
++          uint32 r = f;
++          while( root[r] != r ) {
++            r = root[r];
++          }
++          root[f] = r;
++          patches += removed[f] && r == f ? 1 : 0;
++        }
++        // A dropped vertex whose polygon is unknown can't be placed in a patch.
++        for( std::size_t v = 0; v < n; ++v ) {
++          if( on_hull[v] && first[v] == first[v + 1] && drop_poly[v] == qh_none && patches > 0 ) {
++            return none;
++          }
++        }
++        // Room for every patch's points and faces: a hull of k points has at most 2 k - 4
++        // triangles; each patch's points are its corners, their split points and the dropped
++        // vertices, so k summed over the patches is under 2 n + out_count.
++        const std::size_t room_points = 2 * n + out_count + 8;
++        vec3             *ext         = scratch.push_array<vec3>( n + room_points );
++        for( std::size_t v = 0; v < n; ++v ) {
++          ext[v] = moved[v];
++        }
++        std::size_t ext_count = n;
++        uint32     *pf_first  = scratch.push_array<uint32>( 2 * room_points + 1 );
++        uint32     *pf_verts  = scratch.push_array<uint32>( 6 * room_points );
++        vec3       *pf_normal = scratch.push_array<vec3>( 2 * room_points );
++        std::size_t pf_count = 0, pv_count = 0;
++        pf_first[0]         = 0;
++        uint32 *stamp       = scratch.push_array_zeroed<uint32>( n + 1 );
++        uint32 *patch_faces = scratch.push_array<uint32>( nf + 1 );
++        uint32  stamp_now   = 0;
++        for( uint32 seed = 0; seed < nf; ++seed ) {
++          if( !removed[seed] || root[seed] != seed ) {
++            continue;
++          }
++          const std::size_t mark = scratch.pos();
++          ++stamp_now;
++          uint32 pc = 0;
++          for( uint32 f = 0; f < nf; ++f ) {
++            if( removed[f] && root[f] == seed ) {
++              patch_faces[pc++] = f;
++            }
++          }
++          // The patch's points: the loop's corners first (moved), then the problem corners'
++          // old places and split points, then the dropped vertices in its faces.
++          uint32 corners = 0;
++          for( uint32 i = 0; i < pc; ++i ) {
++            const uint32 f = patch_faces[i];
++            corners += polys.first[f + 1] - polys.first[f];
++          }
++          std::size_t room = 2 * std::size_t( corners ) + 16;
++          for( uint32 i = 0; i < pc; ++i ) {
++            const uint32 f = patch_faces[i];
++            for( uint32 k = polys.first[f]; k < polys.first[f + 1]; ++k ) {
++              const uint32 c = polys.verts[k];
++              room += problem[c] ? seg[c + 1] - seg[c] : 0;
++            }
++          }
++          for( std::size_t v = 0; v < n; ++v ) {
++            room += on_hull[v] && first[v] == first[v + 1] ? 1 : 0;
++          }
++          vec3   *pts   = scratch.push_array<vec3>( room );
++          uint32 *ids   = scratch.push_array<uint32>( room ); // input index, or qh_none
++          uint32  count = 0, ring = 0;
++          for( int pass = 0; pass < 2; ++pass ) {
++            for( uint32 i = 0; i < pc; ++i ) {
++              const uint32 f = patch_faces[i];
++              for( uint32 k = polys.first[f]; k < polys.first[f + 1]; ++k ) {
++                const uint32 c = polys.verts[k];
++                if( stamp[c] == stamp_now || ( problem[c] != 0 ) != ( pass == 1 ) ) {
++                  continue;
++                }
++                stamp[c] = stamp_now;
++                if( pass == 0 ) {
++                  pts[count]   = moved[c];
++                  ids[count++] = c;
++                } else {
++                  pts[count]   = points[c];
++                  ids[count++] = qh_none;
++                  for( uint32 t = seg[c]; t < seg[c + 1]; ++t ) {
++                    pts[count]   = out[t];
++                    ids[count++] = qh_none;
++                  }
++                }
++              }
++            }
++            ring = pass == 0 ? count : ring;
++          }
++          for( std::size_t v = 0; v < n; ++v ) {
++            if(
++              on_hull[v] && first[v] == first[v + 1] && removed[drop_poly[v]] &&
++              root[drop_poly[v]] == seed
++            ) {
++              pts[count]   = points[v];
++              ids[count++] = qh_none;
++            }
++          }
++          if( ring < 3 ) {
++            return none;
++          }
++          // Points closer than `merge_gap` to one before them dropped (an old place listed twice,
++          // corners moved to one meeting point a few roundings apart), the loop's corners kept.
++          {
++            uint32 left = ring;
++            for( uint32 k = ring; k < count; ++k ) {
++              bool close = false;
++              for( uint32 t = 0; t < left && !close; ++t ) {
++                close = len_sqr( pts[k] - pts[t] ) <= merge_gap * merge_gap;
++              }
++              if( !close ) {
++                pts[left] = pts[k];
++                ids[left] = ids[k];
++                ++left;
++              }
++            }
++            count = left;
++          }
++          const qh_result built = quickhull_sized<Large, Small, Storage>(
++            pts, count, qh_target{ scratch, true, 0, false }, scratch, false
++          );
++          const convex_hull *h = built.full;
++          if( h == nullptr || h->dimension != 3 ) {
++            return none;
++          }
++          // The hull's vertices as the patch's points: the nearest, as the hull keeps its
++          // vertices about its centroid (a rounding off).
++          const uint32 hv    = h->vertex_count;
++          uint32      *which = scratch.push_array<uint32>( hv + 1 );    // patch point of a vertex
++          uint32      *vert  = scratch.push_array<uint32>( count + 1 ); // vertex of a point
++          for( uint32 k = 0; k < count; ++k ) {
++            vert[k] = qh_none;
++          }
++          for( uint32 v = 0; v < hv; ++v ) {
++            const vec3 q(
++              h->x[v] + h->centroid.x, h->y[v] + h->centroid.y, h->z[v] + h->centroid.z
++            );
++            uint32 best = 0;
++            fp64   most = DBL_MAX;
++            for( uint32 k = 0; k < count; ++k ) {
++              const fp64 d = len_sqr( pts[k] - q );
++              best         = d < most ? k : best;
++              most         = d < most ? d : most;
++            }
++            which[v] = best;
++            if( vert[best] == qh_none || best < ring ) {
++              vert[best] = v;
++            }
++          }
++          // The hull's faces round each of its vertices, and its edges on the loop.
++          qh_polys hp( scratch, h->face_count, h->face_first[h->face_count] );
++          for( uint32 f = 0; f < h->face_count; ++f ) {
++            for( uint32 k = h->face_first[f]; k < h->face_first[f + 1]; ++k ) {
++              hp.verts.push( h->face_vertices[k] );
++            }
++            hp.close( h->normals[f] );
++          }
++          const qh_vertex_faces hf      = qh_faces_of_vertices( hp, hv, scratch );
++          uint8                *barrier = scratch.push_array_zeroed<uint8>( hp.verts.count + 1 );
++          uint8                *in      = scratch.push_array_zeroed<uint8>( h->face_count + 1 );
++          uint32               *queue   = scratch.push_array<uint32>( h->face_count + 1 );
++          uint32                queued  = 0;
++          for( uint32 i = 0; i < pc; ++i ) {
++            const uint32 f = patch_faces[i];
++            const uint32 b = polys.first[f], e = polys.first[f + 1];
++            for( uint32 k = b; k < e; ++k ) {
++              const uint32 a = polys.verts[k], c = polys.verts[k + 1 < e ? k + 1 : b];
++              const uint32 twin = qh_face_with_edge( polys, first, faces, c, a );
++              if( twin == qh_none ) {
++                return none;
++              }
++              if( removed[twin] && root[twin] == seed ) {
++                continue; // inside the patch
++              }
++              // a loop edge, between corners that moved: find a -> c in the hull
++              uint32 ha = qh_none, hc = qh_none;
++              for( uint32 t = 0; t < ring; ++t ) {
++                ha = ids[t] == a ? vert[t] : ha;
++                hc = ids[t] == c ? vert[t] : hc;
++              }
++              if( ha == qh_none || hc == qh_none ) {
++                return none;
++              }
++              const uint32 g = qh_face_with_edge( hp, hf.first, hf.faces, ha, hc );
++              if( g == qh_none ) {
++                return none;
++              }
++              const uint32 gs = hp.first[g], ge = hp.first[g + 1];
++              for( uint32 t = gs; t < ge; ++t ) {
++                if( hp.verts[t] == ha && hp.verts[t + 1 < ge ? t + 1 : gs] == hc ) {
++                  barrier[t] = 1;
++                }
++              }
++              if( !in[g] ) {
++                in[g]           = 1;
++                queue[queued++] = g;
++              }
++            }
++          }
++          if( queued == 0 ) {
++            return none; // no loop: the patch is the whole hull
++          }
++          // The patch's side of the loop.
++          for( uint32 q = 0; q < queued; ++q ) {
++            const uint32 g  = queue[q];
++            const uint32 gs = hp.first[g], ge = hp.first[g + 1];
++            for( uint32 t = gs; t < ge; ++t ) {
++              if( barrier[t] ) {
++                continue;
++              }
++              const uint32 u = hp.verts[t], w = hp.verts[t + 1 < ge ? t + 1 : gs];
++              const uint32 o = qh_face_with_edge( hp, hf.first, hf.faces, w, u );
++              if( o == qh_none ) {
++                return none;
++              }
++              if( !in[o] ) {
++                in[o]           = 1;
++                queue[queued++] = o;
++              }
++            }
++          }
++          // Its faces, over the loop's corners and new points.
++          uint32 *made = scratch.push_array<uint32>( hv + 1 ); // output index of a vertex
++          for( uint32 v = 0; v < hv; ++v ) {
++            made[v] = which[v] < ring ? ids[which[v]] : qh_none;
++          }
++          for( uint32 q = 0; q < queued; ++q ) {
++            const uint32 g = queue[q];
++            if(
++              pf_count + 1 > 2 * room_points ||
++              pv_count + ( hp.first[g + 1] - hp.first[g] ) > 6 * room_points
++            ) {
++              return none;
++            }
++            for( uint32 t = hp.first[g]; t < hp.first[g + 1]; ++t ) {
++              const uint32 v = hp.verts[t];
++              if( made[v] == qh_none ) {
++                if( ext_count >= n + room_points ) {
++                  return none;
++                }
++                ext[ext_count] = pts[which[v]];
++                made[v]        = uint32( ext_count++ );
++              }
++              pf_verts[pv_count++] = made[v];
++            }
++            pf_normal[pf_count]  = hp.normals[g];
++            pf_first[++pf_count] = uint32( pv_count );
++          }
++          scratch.pop( scratch.pos() - mark );
++        }
++        // The faces left in place and the patches' faces together.
++        std::size_t kept = 0, kept_corners = 0;
++        for( uint32 f = 0; f < nf; ++f ) {
++          kept += removed[f] ? 0 : 1;
++          kept_corners += removed[f] ? 0 : polys.first[f + 1] - polys.first[f];
++        }
++        qh_polys result( scratch, kept + pf_count, kept_corners + pv_count );
++        for( uint32 f = 0; f < nf; ++f ) {
++          if( removed[f] ) {
++            continue;
++          }
++          for( uint32 k = polys.first[f]; k < polys.first[f + 1]; ++k ) {
++            result.verts.push( polys.verts[k] );
++          }
++          result.close( normal[f] );
++        }
++        for( std::size_t f = 0; f < pf_count; ++f ) {
++          for( uint32 k = pf_first[f]; k < pf_first[f + 1]; ++k ) {
++            result.verts.push( pf_verts[k] );
++          }
++          result.close( pf_normal[f] );
++        }
++        if( !qh_locally_convex( ext, ext_count, result, flat, scratch ) ) {
++          return none;
++        }
++        polys = static_cast<qh_polys &&>( result ); // moved: its arrays are not copied
++        return qh_flat_points{ ext, ext_count, true };
+       }
+ 
+-      inline qh_flat_points qh_flatten(
+-        const vec3 *points, std::size_t n, qh_polys &polys, const uint8 *on_hull, fp64 tol,
+-        fp64 eps, fp64 flat, mem::arena_ref scratch
++      template <std::size_t Large, std::size_t Small, class Storage>
++      qh_flat_points qh_flatten(
++        const vec3 *points, std::size_t n, qh_polys &polys, const uint8 *on_hull,
++        const uint32 *drop_poly, fp64 tol, fp64 eps, fp64 flat, mem::arena_ref scratch
+       ) {
+         const uint32 nf     = uint32( polys.count() );
+         fp64        *offset = scratch.push_array<fp64>( nf );
+@@ -2096,11 +2542,14 @@ namespace styx {
+         vec3             *out   = scratch.push_array<vec3>( room );
+         uint8            *old   = scratch.push_array_zeroed<uint8>( room ); // an old place
+         std::size_t       count = 0;
+-        // The input with the moves made, while every corner moves or needs none.
+-        vec3 *moved = scratch.push_array<vec3>( n );
+-        bool  clean = true;
++        // The input with the moves made; each vertex's points out[seg[v] .. seg[v + 1]), and
++        // whether it failed to move.
++        vec3   *moved   = scratch.push_array<vec3>( n );
++        uint32 *seg     = scratch.push_array<uint32>( n + 1 );
++        uint8  *problem = scratch.push_array_zeroed<uint8>( n + 1 );
+         for( std::size_t v = 0; v < n; ++v ) {
+           moved[v]       = points[v];
++          seg[v]         = uint32( count );
+           const uint32 b = first[v], e = first[v + 1];
+           if( b == e ) {
+             // A hull vertex the merge dropped goes to the rebuild too: below the planes through
+@@ -2129,14 +2578,14 @@ namespace styx {
+             }
+           }
+           if( k_bent == 0 || k_bent > most_bent ) {
+-            clean = clean && k_bent == 0;
++            problem[v] = uint8( k_bent > most_bent );
+             continue;
+           }
+           // On two faces and nothing else, the vertex lies on the edge between them and drops
+           // out (its old place is inside); moved onto the line it would leave points in a row,
+           // whose sliver triangles have no good plane.
+           if( e - b == 2 && k_bent == 2 ) {
+-            clean = false;
++            problem[v] = 1;
+             continue;
+           }
+           vec3 q;
+@@ -2168,7 +2617,7 @@ namespace styx {
+             }
+             continue;
+           }
+-          clean        = false;
++          problem[v]   = 1;
+           uint32 split = 0;
+           for( uint32 i = 0; i + 2 < k_bent && split < most_split; ++i ) {
+             for( uint32 j = i + 1; j + 1 < k_bent && split < most_split; ++j ) {
+@@ -2196,8 +2645,15 @@ namespace styx {
+             }
+           }
+         }
+-        if( clean && qh_flat_in_place( moved, polys, first, faces, n, flat, scratch ) ) {
+-          return qh_flat_points{ moved, n, true };
++        seg[n] = uint32( count );
++        {
++          const qh_flat_points patched = qh_flat_patch<Large, Small, Storage>(
++            points, n, polys, first, faces, moved, out, count, seg, problem, on_hull, drop_poly,
++            flat, 1e-3 * tol, scratch
++          );
++          if( patched.in_place ) {
++            return patched;
++          }
+         }
+         // Points closer than a thousandth of the tolerance become one: corners moved to the same
+         // meeting point land a few roundings apart, too close for Quickhull to tell apart. A
+@@ -2235,6 +2691,228 @@ namespace styx {
+         return qh_flat_points{ out, kept, false };
+       }
+ 
++      // The highest of the hull's vertices along d, climbing from v along the edges.
++      inline uint32 qh_climb_to(
++        const vec3 *points, const uint32 *first, const uint32 *next, uint32 v, const vec3 &d
++      ) {
++        fp64 best  = dot( d, points[v] );
++        bool moved = true;
++        while( moved ) {
++          moved = false;
++          for( uint32 k = first[v]; k < first[v + 1]; ++k ) {
++            const fp64 h = dot( d, points[next[k]] );
++            if( h > best ) {
++              best  = h;
++              v     = next[k];
++              moved = true;
++            }
++          }
++        }
++        return v;
++      }
++
++      // The lean hull as the intersection of the merged faces' planes, each moved out to the
++      // highest vertex of the hull along its normal: convex by construction, it holds the hull,
++      // and every face is flat. Its corners are found from the dual: about a point c inside,
++      // plane n.x = o becomes the point n / (o - n.c), and the faces of those points' hull are the
++      // corners, each face's points the planes meeting there. Where planes meet at a shallow
++      // angle the corner can stand far out; a corner more than the tolerance above a triangle of
++      // the hull's (one of the merged faces it lies on) adds that triangle's plane, and the dual
++      // is built again. Not found (both null) when that does not settle within a few rounds.
++      template <std::size_t Large, std::size_t Small, class Storage>
++      qh_result qh_intersect(
++        const vec3 *points, std::size_t n, const uint32 *tv, const vec3 *tn, const fp64 *to,
++        uint32 nt, const qh_polys &polys, fp64 tol, fp64 flat, qh_target out, mem::arena_ref scratch
++      ) {
++        const qh_result none = { nullptr, nullptr };
++        const uint32    np0  = uint32( polys.count() );
++        if( np0 < 4 || polys.face_poly == nullptr ) {
++          return none;
++        }
++        // The hull's edges round each vertex: a triangle's directed edges, one per neighbour.
++        uint32 *first = scratch.push_array_zeroed<uint32>( n + 1 );
++        for( uint32 k = 0; k < 3 * nt; ++k ) {
++          first[tv[k] + 1] += 1;
++        }
++        for( std::size_t v = 0; v < n; ++v ) {
++          first[v + 1] += first[v];
++        }
++        uint32 *next = scratch.push_array<uint32>( 3 * std::size_t( nt ) + 1 );
++        uint32 *at   = scratch.push_array<uint32>( n + 1 );
++        for( std::size_t v = 0; v < n; ++v ) {
++          at[v] = first[v];
++        }
++        for( uint32 t = 0; t < nt; ++t ) {
++          for( uint32 c = 0; c < 3; ++c ) {
++            next[at[tv[3 * t + c]]++] = tv[3 * t + ( c + 1 ) % 3];
++          }
++        }
++        // A point inside: the mean of the hull's vertices.
++        vec3   c( 0, 0, 0 );
++        uint32 used = 0;
++        for( std::size_t v = 0; v < n; ++v ) {
++          if( first[v + 1] > first[v] ) {
++            c += points[v];
++            ++used;
++          }
++        }
++        c = c / fp64( used );
++        // Each merged face's triangles.
++        uint32 *tfirst = scratch.push_array_zeroed<uint32>( np0 + 1 );
++        for( uint32 t = 0; t < nt; ++t ) {
++          if( polys.face_poly[t] != qh_none ) {
++            tfirst[polys.face_poly[t] + 1] += 1;
++          }
++        }
++        for( uint32 f = 0; f < np0; ++f ) {
++          tfirst[f + 1] += tfirst[f];
++        }
++        uint32 *tris = scratch.push_array<uint32>( nt + 1 );
++        uint32 *tat  = scratch.push_array<uint32>( np0 + 1 );
++        for( uint32 f = 0; f < np0; ++f ) {
++          tat[f] = tfirst[f];
++        }
++        for( uint32 t = 0; t < nt; ++t ) {
++          if( polys.face_poly[t] != qh_none ) {
++            tris[tat[polys.face_poly[t]]++] = t;
++          }
++        }
++        // The planes: the merged faces', then the triangles' added as caps.
++        const uint32 room   = np0 + nt;
++        vec3        *pn     = scratch.push_array<vec3>( room );
++        fp64        *po     = scratch.push_array<fp64>( room );
++        uint8       *capped = scratch.push_array_zeroed<uint8>( nt + 1 );
++        vec3        *q      = scratch.push_array<vec3>( room );
++        uint32       np     = np0;
++        for( uint32 f = 0; f < np0; ++f ) {
++          pn[f]          = polys.normals[f];
++          const uint32 v = qh_climb_to( points, first, next, polys.verts[polys.first[f]], pn[f] );
++          po[f]          = dot( pn[f], points[v] );
++        }
++        constexpr int rounds = 6;
++        qh_polys      dual( scratch, 0, 0 );
++        vec3         *x = nullptr;
++        for( int round = 0;; ++round ) {
++          for( uint32 f = 0; f < np; ++f ) {
++            const fp64 d = po[f] - dot( pn[f], c );
++            if( !( d > 0 ) ) {
++              return none;
++            }
++            q[f] = pn[f] / d;
++          }
++          dual = qh_polys( scratch, 0, 0 );
++          quickhull_sized<Large, Small, Storage>(
++            q, np, qh_target{ scratch, true, 0, false, &dual }, scratch, false
++          );
++          const uint32 nc = uint32( dual.count() );
++          if( nc < 4 ) {
++            return none;
++          }
++          // The corners: face g of the dual, m.q = e, is the point c + m / e.
++          x = scratch.push_array<vec3>( nc );
++          for( uint32 g = 0; g < nc; ++g ) {
++            const vec3 &mg = dual.normals[g];
++            fp64        e  = 0;
++            for( uint32 k = dual.first[g]; k < dual.first[g + 1]; ++k ) {
++              e += dot( mg, q[dual.verts[k]] );
++            }
++            e /= fp64( dual.first[g + 1] - dual.first[g] );
++            if( !( e > 0 ) ) {
++              return none;
++            }
++            x[g] = c + mg / e;
++          }
++          // Corners too far out: cap them with the hull's triangle they stand furthest above.
++          uint32 added = 0;
++          for( uint32 g = 0; g < nc; ++g ) {
++            fp64   worst = tol;
++            uint32 which = qh_none;
++            for( uint32 k = dual.first[g]; k < dual.first[g + 1]; ++k ) {
++              const uint32 f = dual.verts[k];
++              if( f >= np0 ) {
++                continue;
++              }
++              for( uint32 i = tfirst[f]; i < tfirst[f + 1]; ++i ) {
++                const uint32 t = tris[i];
++                const fp64   h = dot( tn[t], x[g] ) - to[t];
++                if( h > worst ) {
++                  worst = h;
++                  which = t;
++                }
++              }
++            }
++            if( which != qh_none && !capped[which] ) {
++              capped[which] = 1;
++              pn[np]        = tn[which];
++              po[np]        = to[which];
++              ++np;
++              ++added;
++            }
++          }
++          if( added == 0 ) {
++            break;
++          }
++          if( round + 1 == rounds ) {
++            return none;
++          }
++        }
++        // Each plane on the dual hull is a face: its corners are the dual faces round it, in turn.
++        const uint32          nc = uint32( dual.count() );
++        const qh_vertex_faces vf = qh_faces_of_vertices( dual, np, scratch );
++        qh_polys              result( scratch, np, dual.verts.count );
++        for( uint32 f = 0; f < np; ++f ) {
++          const uint32 deg = vf.first[f + 1] - vf.first[f];
++          if( deg == 0 ) {
++            continue; // a plane the others cut away
++          }
++          if( deg < 3 ) {
++            return none;
++          }
++          const std::size_t start = result.verts.count;
++          uint32            g     = vf.faces[vf.first[f]];
++          for( uint32 step = 0; step < deg; ++step ) {
++            result.verts.push( g );
++            const uint32 b = dual.first[g], e = dual.first[g + 1];
++            uint32       s = qh_none;
++            for( uint32 k = b; k < e; ++k ) {
++              s = dual.verts[k] == f ? dual.verts[k + 1 < e ? k + 1 : b] : s;
++            }
++            g = qh_face_with_edge( dual, vf.first, vf.faces, s, f );
++            if( g == qh_none ) {
++              return none;
++            }
++          }
++          if( g != vf.faces[vf.first[f]] ) {
++            return none;
++          }
++          // wound outward along the plane's normal
++          vec3 area( 0, 0, 0 );
++          for( std::size_t k = start; k < result.verts.count; ++k ) {
++            const std::size_t k1 = k + 1 < result.verts.count ? k + 1 : start;
++            area += cross( x[result.verts[k]] - c, x[result.verts[k1]] - c );
++          }
++          if( dot( area, pn[f] ) < 0 ) {
++            for( std::size_t i = start, j = result.verts.count - 1; i < j; ++i, --j ) {
++              const uint32 t  = result.verts[i];
++              result.verts[i] = result.verts[j];
++              result.verts[j] = t;
++            }
++          }
++          fp64 lo = DBL_MAX, hi = -DBL_MAX;
++          for( std::size_t k = start; k < result.verts.count; ++k ) {
++            const fp64 h = dot( pn[f], x[result.verts[k]] );
++            lo           = h < lo ? h : lo;
++            hi           = h > hi ? h : hi;
++          }
++          if( !( hi - lo <= flat ) ) {
++            return none;
++          }
++          result.close( pn[f] );
++        }
++        const qh_mass mass = qh_mass_of( x, result );
++        return qh_write( x, nc, result, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
++      }
++
+       // Quickhull from a tetrahedron i0, i1, i2, i3 whose first three corners span a plane with
+       // normal nrm, the fourth off it by more than eps.
+       template <std::size_t Large, std::size_t Small, class Storage>
+@@ -2290,24 +2968,56 @@ namespace styx {
+           const qh_groups ge = qh_merge_coplanar( m, points, lf, eps, scratch );
+           polys              = qh_polygons( m, points, n, lf, ge, eps, DBL_MAX, scratch );
+         }
++        if( !lean && out.polys != nullptr ) {
++          *out.polys = static_cast<qh_polys &&>( polys );
++          return qh_result{ nullptr, nullptr };
++        }
+         if( lean && out.flatten ) {
++          // The intersection of the merged faces' planes, each pushed out to the hull.
++          {
++            const uint32 nt = lf.count;
++            uint32      *tv = scratch.push_array<uint32>( 3 * std::size_t( nt ) + 1 );
++            vec3        *tn = scratch.push_array<vec3>( nt + 1 );
++            fp64        *to = scratch.push_array<fp64>( nt + 1 );
++            for( uint32 f = 0; f < nt; ++f ) {
++              const fm_face &x = m.faces[lf.live[f]];
++              tv[3 * f]        = x.v[0];
++              tv[3 * f + 1]    = x.v[1];
++              tv[3 * f + 2]    = x.v[2];
++              tn[f]            = x.normal;
++              to[f]            = x.offset;
++            }
++            const qh_result r = qh_intersect<Large, Small, Storage>(
++              points, n, tv, tn, to, nt, polys, tol, 1e-12 * size, out, scratch
++            );
++            if( r.lean != nullptr ) {
++              return r;
++            }
++          }
+           // The merged faces made flat: when every corner moved, the faces with their corners
+           // moved are the lean hull; otherwise the hull of the moved points is, merged within
+           // 1e-12 (the moves leave the points of one plane some roundings off it, more than the
+           // exact merge's eps).
+-          uint8 *on_hull = scratch.push_array_zeroed<uint8>( n );
++          uint8  *on_hull   = scratch.push_array_zeroed<uint8>( n );
++          uint32 *drop_poly = scratch.push_array<uint32>( n );
++          for( std::size_t v = 0; v < n; ++v ) {
++            drop_poly[v] = qh_none;
++          }
+           for( uint32 f = 0; f < lf.count; ++f ) {
+             const fm_face &x = m.faces[lf.live[f]];
+-            on_hull[x.v[0]]  = 1;
+-            on_hull[x.v[1]]  = 1;
+-            on_hull[x.v[2]]  = 1;
++            const uint32   q = polys.face_poly != nullptr ? polys.face_poly[f] : qh_none;
++            for( uint32 c = 0; c < 3; ++c ) {
++              on_hull[x.v[c]]   = 1;
++              drop_poly[x.v[c]] = q != qh_none ? q : drop_poly[x.v[c]];
++            }
+           }
+-          const qh_flat_points fp =
+-            qh_flatten( points, n, polys, on_hull, tol, eps, 1e-12 * size, scratch );
++          const qh_flat_points fp = qh_flatten<Large, Small, Storage>(
++            points, n, polys, on_hull, drop_poly, tol, eps, 1e-12 * size, scratch
++          );
+           if( fp.in_place ) {
+             const qh_mass mass = qh_mass_of( fp.points, polys );
+             return qh_write(
+-              fp.points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch
++              fp.points, fp.count, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch
+             );
+           }
+           if( fp.count > 0 ) {

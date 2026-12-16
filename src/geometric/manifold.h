@@ -21,10 +21,6 @@ namespace styx {
     // the clipped polygon is also cut where it leaves the margin, so a face tilted on a larger
     // one keeps the part of it within the margin, not only the corners there. Edges and steeper
     // faces keep only their points within the margin.
-    //
-    // A hull's face may be a group make_hull_data merged, its corners up to the merge
-    // tolerance off one plane (hull.h): they are moved onto the plane through the outermost of
-    // them, so the points may lie that far off the hull.
 
     // One point: point_a - point_b == normal * distance, except where two edges lie side by side
     // (capsules, a cylinder on its side against an edge), where the points are the edges'

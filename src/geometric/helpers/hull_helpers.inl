@@ -388,6 +388,17 @@ namespace styx {
       // ---- Small helpers ----------------------------------------------------------------------
 
       // Distance from p to the line through a with direction u (length 1).
+      // The normal of the plane through a, b and c, where a to b is the longest of the three
+      // sides (the first tetrahedron's furthest pair): the cross product of a to b with only
+      // the part of a to c across it. Rounding then turns the normal about the line a b, along
+      // which the points span least on a needle, rather than tilting it towards that line;
+      // cross( b - a, c - a ) of two nearly parallel sides tilts it by about eps over their sine.
+      inline vec3 qh_plane_normal( const vec3 &a, const vec3 &b, const vec3 &c ) {
+        const vec3 u = norm( b - a );
+        const vec3 w = c - a;
+        return norm( cross( u, w - u * dot( w, u ) ) );
+      }
+
       inline fp64 qh_line_distance( const vec3 &p, const vec3 &a, const vec3 &u ) {
         vec3 d = p - a;
         return len( d - u * dot( d, u ) );
@@ -467,19 +478,15 @@ namespace styx {
         col::fixed_array<uint32> first; // polygon k: verts[first[k] .. first[k + 1])
         col::fixed_array<uint32> verts;
         col::fixed_array<vec3>   normals;
-        // A merged polygon's highest point along its normal over all its group's triangles,
-        // the vertices it dropped included; -DBL_MAX for a polygon that is its own triangle.
-        col::fixed_array<fp64> tops;
 
         qh_polys( mem::arena_ref a, std::size_t faces, std::size_t corners )
-        : first( a, faces + 1 ), verts( a, corners ), normals( a, faces ), tops( a, faces ) {
+        : first( a, faces + 1 ), verts( a, corners ), normals( a, faces ) {
           first.push( 0 );
         }
 
-        void close( const vec3 &normal, fp64 top = -DBL_MAX ) {
+        void close( const vec3 &normal ) {
           first.push( uint32( verts.count ) );
           normals.push( normal );
-          tops.push( top );
         }
 
         std::size_t count() const { return normals.count; }
@@ -493,7 +500,6 @@ namespace styx {
         mem::arena_ref arena;
         bool           full;
         fp64           tolerance = 0;
-        bool           flatten   = true; // the lean hull's merged faces made flat (qh_flatten)
       };
 
       // A build's result: the hull it was asked for, the other one null.
@@ -1129,8 +1135,14 @@ namespace styx {
               e2   = extreme[a];
             }
           }
-          if( far2 > eps ) {
-            const vec3 en   = norm( cross( points[i1] - points[i0], points[e2] - points[i0] ) );
+          // The lean build's corners stand more than its tolerance off: a corner of the first
+          // tetrahedron stays a vertex, and one the pruning would have left out (a copy of
+          // another corner a little off it, when no extreme falls in the true corner's
+          // direction) makes a needle of the hull there. The scan over all the points below
+          // finds the true corner.
+          const fp64 off = out.full ? 0 : out.tolerance * size;
+          if( far2 > eps && far2 > off ) {
+            const vec3 en   = qh_plane_normal( points[i0], points[i1], points[e2] );
             uint32     e3   = i0;
             fp64       far3 = -1;
             for( uint32 a = 0; a < unique; ++a ) {
@@ -1140,7 +1152,9 @@ namespace styx {
                 e3   = extreme[a];
               }
             }
-            if( far3 > eps ) {
+            if(
+              far3 > eps * ( 1 + 2 * size / far2 ) && far3 > off && e3 != i0 && e3 != i1 && e3 != e2
+            ) {
               return quickhull_solid<Large, Small, Storage>(
                 points, n, i0, i1, e2, e3, en, eps, size, extreme, unique, out, scratch
               );
@@ -1169,17 +1183,22 @@ namespace styx {
           vec3   mid     = ( points[lo] + points[hi] ) * 0.5;
           return qh_write( points, n, qh_polys( scratch, 0, 0 ), ends, 2, 1, 0, mid, out, scratch );
         }
-        vec3   nrm = norm( cross( points[i1] - points[i0], points[i2] - points[i0] ) );
-        uint32 i3  = i0;
-        best       = -1;
+        // The plane's normal is good to about eps over i2's distance from the line, so a point
+        // must stand further off than that error over the points' extent; one of the three can
+        // measure furthest off (a needle's: two pairs of points each almost one), and is never
+        // the fourth corner.
+        const vec3 nrm  = qh_plane_normal( points[i0], points[i1], points[i2] );
+        const fp64 high = best;
+        uint32     i3   = i0;
+        best            = -1;
         for( std::size_t i = 0; i < n; ++i ) {
           fp64 d = fabs( dot( points[i] - points[i0], nrm ) );
-          if( d > best ) {
+          if( d > best && i != i0 && i != i1 && i != i2 ) {
             best = d;
             i3   = uint32( i );
           }
         }
-        if( best <= eps ) {
+        if( best <= eps * ( 1 + 2 * size / high ) ) {
           return qh_flat( points, n, i0, i1, nrm, eps, out, scratch );
         }
         return quickhull_solid<Large, Small, Storage>(
@@ -1501,16 +1520,21 @@ namespace styx {
         for( std::size_t k = 0; k < ne; ++k ) {
           const qh_merge_edge &q = edges[k];
           const uint32         f = q.f, g = q.g, sf = q.sf, sg = q.sg;
-          // Judged by the better-shaped triangle's plane: a thin triangle's plane is only good
-          // to about eps over its sine, which can reject a coplanar neighbour (a prism's cap,
-          // split by Quickhull into slivers between consecutive rim points).
-          // Both planes first: where they agree (every edge of a sphere's hull) the shapes,
-          // each a square root and a division, aren't needed.
-          const bool by_f  = by_f_dist[k] > -eps;
-          const bool by_g  = by_g_dist[k] > -eps;
-          const bool merge = by_f == by_g                                           ? by_f :
-                             qh_shape( m, points, sf ) >= qh_shape( m, points, sg ) ? by_f :
-                                                                                      by_g;
+          // Both planes first: within eps of each other's (every edge of a sphere's hull, far
+          // apart) the shapes, each a square root and a division, aren't needed. A triangle's
+          // plane is only good to about eps over its shape (the sine of its smallest angle), so
+          // near that, judged by the better-shaped triangle's plane, within eps over its shape (at
+          // most 64 eps): a thin triangle's plane can reject a coplanar neighbour (a prism's cap,
+          // split by Quickhull into slivers between consecutive rim points), and a face left out
+          // of the group round it would leave a vertex of the group's outline with only two
+          // neighbours, where a climb stops.
+          const fp64 df = by_f_dist[k], dg = by_g_dist[k];
+          bool       merge = df > -eps && dg > -eps;
+          if( !merge && ( df > -64 * eps || dg > -64 * eps ) ) {
+            const fp64 shape_f = qh_shape( m, points, sf ), shape_g = qh_shape( m, points, sg );
+            const fp64 shape = fmax( fmax( shape_f, shape_g ), 1.0 / 64 );
+            merge            = ( shape_f >= shape_g ? df : dg ) > -eps / shape;
+          }
           // A sliver (a face under 1024 eps high, its plane good to only about 1e-3) can lie
           // within eps of the planes of neighbours that are not coplanar, and join them all
           // into one bent group: it joins no group here, only its best-shaped mergeable
@@ -1576,128 +1600,6 @@ namespace styx {
         return qh_groups{ group, merged, any };
       }
 
-      // The lean build's merge: groups of faces that lie within tol of one plane. An edge is flat
-      // when the far corner of the face across it lies no more than tol below this face's plane;
-      // faces with a flat edge are the candidates, the larger first. Each unclaimed one grows a
-      // group across flat edges, a face joining when its far corner (the other two are the
-      // group's already) lies within tol of the group's plane and it faces the plane's way. When a
-      // face was turned away, the plane is fitted again to the group (its area vector, through its
-      // outermost corner) and the group grown from it, until a round adds nothing: a sliver's own
-      // plane may tilt by more than tol across a side. The groups as qh_merge_coplanar gives them,
-      // named by their seed face.
-      template <class Mesh>
-      STYX_FORCE_INLINE qh_groups qh_merge_flat(
-        const Mesh &m, const vec3 *points, const qh_live &lf, fp64 tol, mem::arena_ref scratch
-      ) {
-        const uint32  nf     = lf.count;
-        const uint32 *live   = lf.live;
-        const uint32 *number = lf.number;
-        uint32       *group  = scratch.push_array<uint32>( nf );
-        uint8        *merged = scratch.push_array<uint8>( nf );
-        uint8        *flat   = scratch.push_array<uint8>( nf ); // bit e: edge e is flat
-        uint32       *across = scratch.push_array<uint32>( 3 * std::size_t( nf ) );
-        uint32       *cand   = scratch.push_array<uint32>( nf );
-        fp64         *area2  = scratch.push_array<fp64>( nf ); // twice the area
-        fp64          most   = 0;
-        uint32        ncand  = 0;
-        for( uint32 f = 0; f < nf; ++f ) {
-          const fm_face &x    = m.faces[live[f]];
-          uint32         bits = 0;
-          for( uint32 e = 0; e < 3; ++e ) {
-            // The across corner of the face across edge e: its corners less the edge's two.
-            const fm_face &y  = m.faces[x.n[e]];
-            const uint32   c  = y.v[0] + y.v[1] + y.v[2] - x.v[e] - x.v[( e + 1 ) % 3];
-            across[3 * f + e] = c;
-            bits |= dot( x.normal, points[c] ) - x.offset > -tol ? 1u << e : 0u;
-          }
-          group[f]     = f;
-          merged[f]    = 0;
-          flat[f]      = uint8( bits );
-          const vec3 a = points[x.v[0]], b = points[x.v[1]], c = points[x.v[2]];
-          area2[f]    = len( cross( b - a, c - a ) );
-          most        = bits != 0 && area2[f] > most ? area2[f] : most;
-          cand[ncand] = f;
-          ncand += bits != 0 ? 1 : 0;
-        }
-        if( ncand == 0 ) {
-          return qh_groups{ group, merged, false };
-        }
-        uint8  *claimed = scratch.push_array<uint8>( nf );
-        uint32 *queue   = scratch.push_array<uint32>( nf );
-        bool    any     = false;
-        std::memset( claimed, 0, nf );
-        // Seeds in three bands of area, the largest first (a sliver's plane is a poor start, and a
-        // sliver between two sides must not claim either side's faces), without a sort.
-        for( uint32 c = 0; c < 3 * ncand; ++c ) {
-          const uint32 seed  = cand[c % ncand];
-          const fp64   least = c < ncand ? most / 16 : ( c < 2 * ncand ? most / 256 : -1 );
-          if( claimed[seed] || area2[seed] < least ) {
-            continue;
-          }
-          claimed[seed] = 1;
-          queue[0]      = seed;
-          uint32 total  = 1;
-          vec3   normal = m.faces[live[seed]].normal;
-          fp64   offset = m.faces[live[seed]].offset;
-          for( uint32 round = 0; round < 4; ++round ) {
-            const uint32 before  = total;
-            bool         refused = false;
-            for( uint32 k = 0; k < total; ++k ) {
-              const uint32   f = queue[k];
-              const fm_face &x = m.faces[live[f]];
-              for( uint32 e = 0; e < 3; ++e ) {
-                const uint32 g = number[x.n[e]];
-                if( ( flat[f] >> e & 1u ) == 0 || claimed[g] ) {
-                  continue;
-                }
-                if(
-                  fabs( dot( normal, points[across[3 * f + e]] ) - offset ) <= tol &&
-                  dot( normal, m.faces[live[g]].normal ) > 0
-                ) {
-                  claimed[g]     = 1;
-                  queue[total++] = g;
-                } else {
-                  refused = true;
-                }
-              }
-            }
-            if( !refused || ( round > 0 && total == before ) ) {
-              break; // nothing a new plane could add, or the same group: the same plane
-            }
-            vec3 sum( 0, 0, 0 );
-            for( uint32 k = 0; k < total; ++k ) {
-              const fm_face &x = m.faces[live[queue[k]]];
-              sum += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
-            }
-            normal = norm( sum );
-            offset = -1e300;
-            for( uint32 k = 0; k < total; ++k ) {
-              const fm_face &x = m.faces[live[queue[k]]];
-              for( uint32 i = 0; i < 3; ++i ) {
-                offset = fmax( offset, dot( normal, points[x.v[i]] ) );
-              }
-            }
-          }
-          // Every face facing the plane's way: seen along the normal the group is a height field
-          // and its outline goes round every vertex it drops, each within tol of the polygon.
-          // Faces turned away (round a sliver's tip, whose faces lie within tol of one plane
-          // while facing all ways) would fold it over a vertex far outside the outline.
-          for( uint32 k = 0; k < total; ++k ) {
-            if( !( dot( normal, m.faces[live[queue[k]]].normal ) > 0 ) ) {
-              total = 1;
-            }
-          }
-          if( total > 1 ) {
-            any = true;
-            for( uint32 k = 0; k < total; ++k ) {
-              group[queue[k]]  = seed;
-              merged[queue[k]] = 1;
-            }
-          }
-        }
-        return qh_groups{ group, merged, any };
-      }
-
       // A lone triangle's polygon: its corners from v[0], where the polygon walk would start,
       // and its face's normal (the area sum normalised); nothing if it loses a corner.
       STYX_FORCE_INLINE void qh_push_triangle(
@@ -1718,7 +1620,7 @@ namespace styx {
       template <class Mesh>
       STYX_FORCE_INLINE qh_polys qh_polygons(
         const Mesh &m, const vec3 *points, std::size_t n, const qh_live &lf,
-        const qh_groups &groups, fp64 eps, fp64 reach, mem::arena_ref scratch
+        const qh_groups &groups, fp64 eps, mem::arena_ref scratch
       ) {
         const uint32  nf     = lf.count;
         const uint32 *live   = lf.live;
@@ -1761,26 +1663,6 @@ namespace styx {
             }
           }
         }
-        // Each group's top along its normal, over all its triangles' corners.
-        vec3 *unit = scratch.push_array<vec3>( nf );
-        fp64 *top  = scratch.push_array<fp64>( nf );
-        for( uint32 r = 0; r < nf; ++r ) {
-          top[r] = -DBL_MAX;
-          if( start_face[r] != qh_none ) {
-            unit[r] = norm( area[r] );
-          }
-        }
-        for( uint32 f = 0; f < nf; ++f ) {
-          if( merged[f] == 0 || start_face[group[f]] == qh_none ) {
-            continue;
-          }
-          const fm_face &x = m.faces[live[f]];
-          const uint32   r = group[f];
-          for( uint32 c = 0; c < 3; ++c ) {
-            const fp64 h = dot( unit[r], points[x.v[c]] );
-            top[r]       = h > top[r] ? h : top[r];
-          }
-        }
         uint32 *loop = scratch.push_array<uint32>( n + 1 );
         uint8  *loop_poly =
           scratch.push_array_zeroed<uint8>( nf ); // a group's outline, not a triangle
@@ -1821,17 +1703,14 @@ namespace styx {
             polys.verts.push( loop[i] );
           }
           loop_poly[polys.count()] = 1;
-          polys.close( unit[r], top[r] );
+          polys.close( norm( area[r] ) );
         }
 
         // The group outlines' corners where they run straight on, dropped. A vertex where more
         // than two polygons meet is a corner of the others and stays (dropped from this outline
         // alone it would leave a T-junction). One on exactly two outlines lies on the line where
         // their planes meet and goes whatever rounding says: kept, its two neighbours both
-        // along that line, a climb would stop there. That holds within rounding for the exact
-        // merge, but within `reach` only (the lean merge's tolerance) for the lean one, where two
-        // groups that each fold over a sliver's tip meet there: it goes only that near the line
-        // through its neighbours. One on a lone triangle too is dropped only
+        // along that line, a climb would stop there. One on a lone triangle too is dropped only
         // within eps of the line through its neighbours (squared, against eps squared: no square
         // root per corner). The neighbours are carried along rather than found by two divisions
         // (% k) per corner, and the polygons compacted in place. Each vertex counts its outline
@@ -1861,7 +1740,7 @@ namespace styx {
               const uint32 total = ( c & 0xffffu ) + ( c >> 16 );
               const fp64   off =
                 total > 2 ? 0 : qh_segment_distance_sqr( points[cur], points[prev], points[nxt] );
-              if( total > 2 || ( c > 2 && off > eps2 ) || ( c == 2 && off > reach * reach ) ) {
+              if( total > 2 || ( c > 2 && off > eps2 ) ) {
                 polys.verts[to++] = cur;
               }
               prev = cur;
@@ -1874,13 +1753,11 @@ namespace styx {
           }
           polys.first[kept_polys]   = uint32( start );
           polys.normals[kept_polys] = polys.normals[q];
-          polys.tops[kept_polys]    = polys.tops[q];
           ++kept_polys;
         }
         polys.first[kept_polys] = uint32( to );
         polys.first.count       = kept_polys + 1;
         polys.normals.count     = kept_polys;
-        polys.tops.count        = kept_polys;
         polys.verts.count       = to;
         return polys;
       }
@@ -1909,327 +1786,6 @@ namespace styx {
         return qh_mass{ vol, c };
       }
 
-      // ---- Flat faces for the lean hull
-      // ----------------------------------------------------------
-
-      // The points of a lean hull whose merged faces are made exactly flat (qh_flatten).
-      struct qh_flat_points {
-        vec3       *points;
-        std::size_t count;    // 0 when every face was flat already
-        bool        in_place; // points are the input's, moved, and the faces stand as they are
-      };
-
-      // A merged face's corners lie up to the tolerance off one plane, and without the edges
-      // across it the climb along the edges can stop short of the support. So the corners move
-      // outward onto the planes, each plane through its group's highest point (a vertex the merge
-      // dropped can stand above the corners): a corner on one
-      // bent face onto its plane, on two onto the line where their planes meet, on three to the
-      // point where they meet. A move is taken when it goes inward along none of the vertex's
-      // faces and outward by no more than the tolerance. Otherwise the vertex is split into the
-      // points where three of its bent faces' planes meet, inside the others, under the same
-      // test; and when none passes it stays where it is, the merge refused there. A moved vertex
-      // comes back in its new place only (the move is outward, so the old place lies inside); a
-      // split or kept one comes back in its old place too, so the hull built on the points (the
-      // caller's) contains the hull before: an old place that would poke out stays a vertex.
-      // Faces then agree with their corners and edges up to rounding.
-      // Whether moving a vertex from p to q goes inward along none of its faces (by more than
-      // eps), outward by no more than the tolerance, and no further than the tolerance: between
-      // nearly parallel faces (a sliver of a hull) a move can stay within the tolerance of every
-      // face and still slide far along them. Within the tolerance of an input point, the hull
-      // can't reach more than the tolerance past the input.
-      inline bool qh_flat_move_ok(
-        const qh_polys &polys, const uint32 *faces, uint32 count, const vec3 &p, const vec3 &q,
-        fp64 tol, fp64 eps
-      ) {
-        const vec3 dl = q - p;
-        if( dot( dl, dl ) > tol * tol ) {
-          return false;
-        }
-        fp64 top = 0;
-        for( uint32 k = 0; k < count; ++k ) {
-          const fp64 h = dot( dl, polys.normals[faces[k]] );
-          if( h < -eps ) {
-            return false;
-          }
-          top = h > top ? h : top;
-        }
-        return top <= tol;
-      }
-
-      // The point where three faces' planes meet; not found when they are near parallel.
-      struct qh_meet {
-        vec3 point;
-        bool found;
-      };
-
-      inline qh_meet qh_planes_meet(
-        const qh_polys &polys, const fp64 *offset, uint32 f0, uint32 f1, uint32 f2
-      ) {
-        const vec3 &a = polys.normals[f0], &c = polys.normals[f1], &d = polys.normals[f2];
-        const vec3  cd  = cross( c, d );
-        const fp64  det = dot( a, cd );
-        if( fabs( det ) < 1e-9 ) {
-          return qh_meet{ vec3( 0, 0, 0 ), false };
-        }
-        return qh_meet{
-          ( cd * offset[f0] + cross( d, a ) * offset[f1] + cross( a, c ) * offset[f2] ) / det, true
-        };
-      }
-
-      // When every corner moved (none split or kept), the merged faces with their moved corners
-      // may be the flat hull as they stand: each merged face's corners lie on its plane, and a
-      // triangle with a moved corner gets the normal of its corners. They are taken when every
-      // face is flat to `flat`, every corner is on three faces or more, and every corner of the
-      // faces round each face lies at most `flat` above its plane: locally convex everywhere,
-      // the faces bound a convex solid. The normals are written to polys only then.
-      inline bool qh_flat_in_place(
-        const vec3 *moved, qh_polys &polys, const uint32 *first, const uint32 *faces, std::size_t n,
-        fp64 flat, mem::arena_ref scratch
-      ) {
-        const uint32 nf     = uint32( polys.count() );
-        vec3        *normal = scratch.push_array<vec3>( nf );
-        fp64        *top    = scratch.push_array<fp64>( nf );
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 b = polys.first[f], e = polys.first[f + 1];
-          normal[f] = polys.normals[f];
-          if( e - b == 3 ) {
-            // wound outward, as every polygon is; a turn by more than 60 degrees is a flip
-            const vec3 &a = moved[polys.verts[b]], &c = moved[polys.verts[b + 1]];
-            const vec3 &d = moved[polys.verts[b + 2]];
-            const vec3  t = cross( c - a, d - a );
-            const fp64  l = len( t );
-            if( !( l > 0 ) || dot( t, polys.normals[f] ) < 0.5 * l ) {
-              return false;
-            }
-            normal[f] = t / l;
-          }
-          fp64 lo = DBL_MAX, hi = -DBL_MAX;
-          for( uint32 k = b; k < e; ++k ) {
-            const fp64 h = dot( normal[f], moved[polys.verts[k]] );
-            lo           = h < lo ? h : lo;
-            hi           = h > hi ? h : hi;
-          }
-          if( hi - lo > flat ) {
-            return false;
-          }
-          top[f] = hi;
-        }
-        for( std::size_t v = 0; v < n; ++v ) {
-          // a corner on two faces lies on the edge between them: the rebuild drops it
-          if( first[v + 1] - first[v] == 1 || first[v + 1] - first[v] == 2 ) {
-            return false;
-          }
-          for( uint32 i = first[v]; i < first[v + 1]; ++i ) {
-            const uint32 f = faces[i];
-            for( uint32 j = first[v]; j < first[v + 1]; ++j ) {
-              const uint32 g = faces[j];
-              for( uint32 k = polys.first[g]; k < polys.first[g + 1]; ++k ) {
-                if( dot( normal[f], moved[polys.verts[k]] ) > top[f] + flat ) {
-                  return false;
-                }
-              }
-            }
-          }
-        }
-        for( uint32 f = 0; f < nf; ++f ) {
-          polys.normals[f] = normal[f];
-        }
-        return true;
-      }
-
-      inline qh_flat_points qh_flatten(
-        const vec3 *points, std::size_t n, qh_polys &polys, const uint8 *on_hull, fp64 tol,
-        fp64 eps, fp64 flat, mem::arena_ref scratch
-      ) {
-        const uint32 nf     = uint32( polys.count() );
-        fp64        *offset = scratch.push_array<fp64>( nf );
-        uint8       *bent   = scratch.push_array<uint8>( nf );
-        bool         any    = false;
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 b = polys.first[f], e = polys.first[f + 1];
-          fp64         lo = DBL_MAX, hi = -DBL_MAX;
-          for( uint32 k = b; k < e; ++k ) {
-            const fp64 d = dot( polys.normals[f], points[polys.verts[k]] );
-            lo           = d < lo ? d : lo;
-            hi           = d > hi ? d : hi;
-          }
-          // The plane through the group's highest point, a dropped vertex's too: through the
-          // outermost corner alone, the vertices the merge dropped could stand above it.
-          hi        = polys.tops[f] > hi ? polys.tops[f] : hi;
-          offset[f] = hi;
-          // a triangle too: a group whose outline lost corners keeps the group's normal
-          bent[f] = hi - lo > eps ? 1 : 0;
-          any     = any || bent[f];
-        }
-        if( !any ) {
-          return qh_flat_points{ nullptr, 0, false };
-        }
-        // Each vertex's faces, over the input indices.
-        uint32 *first = scratch.push_array_zeroed<uint32>( n + 1 );
-        for( std::size_t k = 0; k < polys.verts.count; ++k ) {
-          first[polys.verts[k] + 1] += 1;
-        }
-        uint32 used = 0;
-        for( std::size_t v = 0; v < n; ++v ) {
-          used += first[v + 1] > 0 ? 1 : 0;
-          first[v + 1] += first[v];
-        }
-        uint32 *faces = scratch.push_array<uint32>( polys.verts.count );
-        uint32 *at    = scratch.push_array<uint32>( n );
-        for( std::size_t v = 0; v < n; ++v ) {
-          at[v] = first[v];
-        }
-        for( uint32 f = 0; f < nf; ++f ) {
-          for( uint32 k = polys.first[f]; k < polys.first[f + 1]; ++k ) {
-            faces[at[polys.verts[k]]++] = f;
-          }
-        }
-        // Every vertex's old or new place, and at most 8 split points each; and the hull
-        // vertices the merge dropped.
-        constexpr uint32  most_bent = 8, most_split = 8;
-        const std::size_t room  = std::size_t( used ) * ( 2 + most_split ) + n - used;
-        vec3             *out   = scratch.push_array<vec3>( room );
-        uint8            *old   = scratch.push_array_zeroed<uint8>( room ); // an old place
-        std::size_t       count = 0;
-        // The input with the moves made, while every corner moves or needs none.
-        vec3 *moved = scratch.push_array<vec3>( n );
-        bool  clean = true;
-        for( std::size_t v = 0; v < n; ++v ) {
-          moved[v]       = points[v];
-          const uint32 b = first[v], e = first[v + 1];
-          if( b == e ) {
-            // A hull vertex the merge dropped goes to the rebuild too: below the planes through
-            // its group's top where the group is made flat, it is left out there, but by a
-            // corner that stayed it can stand above the faces of the corners.
-            if( on_hull[v] ) {
-              old[count]   = 1;
-              out[count++] = points[v];
-            }
-            continue;
-          }
-          const vec3 p = points[v];
-          old[count]   = 1;
-          out[count++] = p;
-          uint32 m[most_bent];
-          uint32 k_bent = 0;
-          for( uint32 k = b; k < e; ++k ) {
-            // every merged polygon, the flat ones too, so that a corner keeps to a flat face's
-            // plane, and a bent triangle (a group's outline that lost corners)
-            if( polys.first[faces[k] + 1] - polys.first[faces[k]] > 3 || bent[faces[k]] ) {
-              if( k_bent == most_bent ) {
-                k_bent = most_bent + 1;
-                break;
-              }
-              m[k_bent++] = faces[k];
-            }
-          }
-          if( k_bent == 0 || k_bent > most_bent ) {
-            clean = clean && k_bent == 0;
-            continue;
-          }
-          // On two faces and nothing else, the vertex lies on the edge between them and drops
-          // out (its old place is inside); moved onto the line it would leave points in a row,
-          // whose sliver triangles have no good plane.
-          if( e - b == 2 && k_bent == 2 ) {
-            clean = false;
-            continue;
-          }
-          vec3 q;
-          bool have = false;
-          if( k_bent == 1 ) {
-            const vec3 &a = polys.normals[m[0]];
-            q             = p + a * ( offset[m[0]] - dot( a, p ) );
-            have          = true;
-          } else if( k_bent == 2 ) {
-            const vec3 &a = polys.normals[m[0]], &c = polys.normals[m[1]];
-            const fp64  cs = dot( a, c ), s2 = 1 - cs * cs;
-            if( s2 > 1e-12 ) {
-              const fp64 r0 = offset[m[0]] - dot( a, p ), r1 = offset[m[1]] - dot( c, p );
-              q    = p + a * ( ( r0 - cs * r1 ) / s2 ) + c * ( ( r1 - cs * r0 ) / s2 );
-              have = true;
-            }
-          } else if( k_bent == 3 ) {
-            const qh_meet x = qh_planes_meet( polys, offset, m[0], m[1], m[2] );
-            q               = x.point;
-            have            = x.found;
-          }
-          if( have && qh_flat_move_ok( polys, faces + b, e - b, p, q, tol, eps ) ) {
-            // The moved point takes the old place's slot: the move is outward along every face
-            // at the vertex, so the old place lies inside. A move within rounding is left out.
-            if( len( q - p ) > eps ) {
-              out[count - 1] = q;
-              old[count - 1] = 0;
-              moved[v]       = q;
-            }
-            continue;
-          }
-          clean        = false;
-          uint32 split = 0;
-          for( uint32 i = 0; i + 2 < k_bent && split < most_split; ++i ) {
-            for( uint32 j = i + 1; j + 1 < k_bent && split < most_split; ++j ) {
-              for( uint32 k = j + 1; k < k_bent && split < most_split; ++k ) {
-                const qh_meet mt = qh_planes_meet( polys, offset, m[i], m[j], m[k] );
-                if( !mt.found ) {
-                  continue;
-                }
-                const vec3 x      = mt.point;
-                bool       inside = true;
-                for( uint32 t = 0; t < k_bent; ++t ) {
-                  inside = inside && dot( polys.normals[m[t]], x ) <= offset[m[t]] + eps;
-                }
-                for( uint32 t = 1; t <= split + 1 && inside; ++t ) {
-                  inside = len( x - out[count - t] ) > eps; // not the old place or a split point
-                }
-                if(
-                  inside && len( x - p ) < 20 * tol &&
-                  qh_flat_move_ok( polys, faces + b, e - b, p, x, tol, eps )
-                ) {
-                  out[count++] = x;
-                  ++split;
-                }
-              }
-            }
-          }
-        }
-        if( clean && qh_flat_in_place( moved, polys, first, faces, n, flat, scratch ) ) {
-          return qh_flat_points{ moved, n, true };
-        }
-        // Points closer than a thousandth of the tolerance become one: corners moved to the same
-        // meeting point land a few roundings apart, too close for Quickhull to tell apart. A
-        // moved point is kept over an old place.
-        const fp64 r    = 1e-3 * tol;
-        fp64      *ux   = scratch.push_array<fp64>( count );
-        fp64      *uy   = scratch.push_array<fp64>( count );
-        uint32    *idx  = scratch.push_array<uint32>( count );
-        uint8     *gone = scratch.push_array_zeroed<uint8>( count );
-        for( std::size_t i = 0; i < count; ++i ) {
-          ux[i]  = out[i].x;
-          uy[i]  = out[i].y;
-          idx[i] = uint32( i );
-        }
-        qh_sort( idx, count, ux, uy );
-        for( std::size_t a = 0; a < count; ++a ) {
-          const uint32 i = idx[a];
-          for( std::size_t c = a + 1; c < count && !gone[i] && ux[idx[c]] - ux[i] <= r; ++c ) {
-            const uint32 j = idx[c];
-            if( gone[j] || len( out[j] - out[i] ) > r ) {
-              continue;
-            }
-            if( old[i] && !old[j] ) {
-              gone[i] = 1;
-            } else {
-              gone[j] = 1;
-            }
-          }
-        }
-        std::size_t kept = 0;
-        for( std::size_t i = 0; i < count; ++i ) {
-          out[kept] = out[i];
-          kept += gone[i] ? 0 : 1;
-        }
-        return qh_flat_points{ out, kept, false };
-      }
-
       // Quickhull from a tetrahedron i0, i1, i2, i3 whose first three corners span a plane with
       // normal nrm, the fourth off it by more than eps.
       template <std::size_t Large, std::size_t Small, class Storage>
@@ -2241,7 +1797,9 @@ namespace styx {
         fm_mesh_of<Storage> m( scratch, n );
         // The lean hull's tolerance: a point less than it above the hull so far is inside, so
         // most points of a noisy flat side are never added (the hull only grows, so such a point
-        // stays within the tolerance of the final hull); the faces left are merged by it below.
+        // stays within the tolerance of the final hull). What is left is an exact hull of the
+        // points kept, merged like the full one: its faces are flat, its edges meet in turn
+        // round every vertex.
         const bool lean = !out.full && out.tolerance > 0;
         const fp64 tol  = lean ? out.tolerance * size : 0;
         m.eps           = eps;
@@ -2273,45 +1831,9 @@ namespace styx {
         QH_PHASE( 4 );
         const qh_live lf = qh_live_faces( m, order, live, number );
         scratch.pop( scratch.pos() - mark );
-        // The lean hull merges nearly coplanar faces (and drops the vertices inside them, which
-        // no polygon then uses); the full hull keeps the exact merge.
-        const qh_groups g = lean ? qh_merge_flat( m, points, lf, tol, scratch ) :
-                                   qh_merge_coplanar( m, points, lf, eps, scratch );
-        qh_polys polys    = qh_polygons( m, points, n, lf, g, eps, lean ? tol : DBL_MAX, scratch );
-        if( lean && polys.count() < 4 ) {
-          // A solid thinner than the tolerance (a long sliver of a tetrahedron): its faces fold
-          // into groups that share their whole outlines, and no polygon is left. It keeps its
-          // exact faces.
-          const qh_groups ge = qh_merge_coplanar( m, points, lf, eps, scratch );
-          polys              = qh_polygons( m, points, n, lf, ge, eps, DBL_MAX, scratch );
-        }
-        if( lean && out.flatten ) {
-          // The merged faces made flat: when every corner moved, the faces with their corners
-          // moved are the lean hull; otherwise the hull of the moved points is, merged within
-          // 1e-12 (the moves leave the points of one plane some roundings off it, more than the
-          // exact merge's eps).
-          uint8 *on_hull = scratch.push_array_zeroed<uint8>( n );
-          for( uint32 f = 0; f < lf.count; ++f ) {
-            const fm_face &x = m.faces[lf.live[f]];
-            on_hull[x.v[0]]  = 1;
-            on_hull[x.v[1]]  = 1;
-            on_hull[x.v[2]]  = 1;
-          }
-          const qh_flat_points fp =
-            qh_flatten( points, n, polys, on_hull, tol, eps, 1e-12 * size, scratch );
-          if( fp.in_place ) {
-            const qh_mass mass = qh_mass_of( fp.points, polys );
-            return qh_write(
-              fp.points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch
-            );
-          }
-          if( fp.count > 0 ) {
-            return quickhull_sized<Large, Small, Storage>(
-              fp.points, fp.count, qh_target{ out.arena, false, 1e-12, false }, scratch, false
-            );
-          }
-        }
-        const qh_mass mass = qh_mass_of( points, polys );
+        const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
+        const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
+        const qh_mass   mass  = qh_mass_of( points, polys );
         QH_PHASE( 5 );
         const qh_result r =
           qh_write( points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
