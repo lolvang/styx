@@ -768,10 +768,16 @@ namespace styx {
 
       // ---- Quickhull --------------------------------------------------------------------------
 
-      // The input size from which Quickhull starts with the broad phase (set where it is better
-      // on average, from explorations/hull_lean's "build qh").
+      // The input size from which Quickhull starts with the broad phase: where it is faster on
+      // average, over six kinds of input (points in a ball, on a sphere, in a cube, on an
+      // ellipsoid, a prism, a slab) and over the CPU levels, building distinct hulls in a warm
+      // arena (each level built for its oldest CPU, Zen 5, clang, 2026-12-16). On average it pays
+      // from about 200 points; with AVX from about 100, at v1 and v2 from about 250 to 400, and
+      // at the scalar level not up to 5,000. One size for every
+      // level, since the broad phase changes the hull's bits (its face order and rounding, not
+      // its shape) and every level of an FMA set must give the same bits.
 #if !defined( QH_BROAD_POINTS )
-#define QH_BROAD_POINTS 150
+#define QH_BROAD_POINTS 250
 #endif
 #if defined( QH_BROAD_TUNABLE )
       // For explorations: the threshold as a variable, to switch the broad phase at run time.
@@ -1852,8 +1858,24 @@ namespace styx {
       // a level drops under 1/8 of its points (input whose points all lie on the hull stops
       // paying at once). The survivors keep their input order, and hull_data keeps no input
       // indices, so building on them gives the same hull.
+      //
+      // The threshold is measured as the broad phase's above, but per level: the same hull comes
+      // out either way. Below v3 the filter's pass is a plain loop, and with each level built for
+      // its oldest CPU the filter costs 2-25% at every size up to 20,000 points; at v3 it breaks
+      // even at about 2,000 and at v4 at about 600 (warm builds, geometric mean over six kinds
+      // of points, Zen 5, clang, 2026-12-16). Earlier timings built for the
+      // native CPU let the compiler vectorise that loop with AVX-512 and flattered the lower
+      // levels. Without the filter the scratch grows where many points lie inside: a 1,000-point
+      // lattice pushes 407 KB instead of 45 KB. Defining QH_FILTER_POINTS sets one threshold for
+      // every level.
 #if !defined( QH_FILTER_POINTS )
-#define QH_FILTER_POINTS 500
+#if defined( VECMATH_HAS_AVX512 )
+#define QH_FILTER_POINTS 1000
+#elif defined( VECMATH_HAS_AVX2 )
+#define QH_FILTER_POINTS 2000
+#else
+#define QH_FILTER_POINTS ( ~std::size_t( 0 ) )
+#endif
 #endif
 #if defined( QH_BROAD_TUNABLE )
       inline std::size_t qh_filter_points = QH_FILTER_POINTS;

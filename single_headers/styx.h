@@ -16162,17 +16162,20 @@ namespace styx {
 
 // direction_extremes at the avx level and up (also v3 and v4, the same lanes) (namespace
 // styx::batch::avx, not part of the API): from how many points the blocks with a search beat the
-// one pass with index lanes, for 7 and for 13 pairs (measured on Zen 5, clang; std::size_t( -1 ):
-// never).
+// one pass with index lanes, for 7 pairs on vec3 points (Quickhull's extremes) and for 13 pairs on
+// separate x, y and z arrays (a hull's start table); and from how many points furthest_along's
+// chains beat its max-then-search. Measured on Zen 5, clang, 2026-12-14, over distinct point sets
+// with each call waiting on the last one's answer, as a build or a support query does. std::size_t(
+// -1 ): never.
 
 namespace styx {
   namespace batch {
     namespace avx {
       struct extremes_level {
-        static constexpr std::size_t blocks_from_7  = 768;
+        static constexpr std::size_t blocks_from_7  = 1600;
         static constexpr std::size_t blocks_from_13 = std::size_t( -1 );
         // furthest_along: from how many points the chains beat the max-then-search.
-        static constexpr std::size_t chains_from = 36;
+        static constexpr std::size_t chains_from = 8;
       };
     } // namespace avx
 
@@ -16185,18 +16188,21 @@ namespace styx {
 #else
 #if defined( VECMATH_HAS_SSE2 )
 
-// direction_extremes at the v1 and v2 (namespace styx::batch::sse, not part of the API): from how
-// many points the blocks with a search beat the one pass with index lanes, for 7 and for 13 pairs
-// (measured on Zen 5, clang; std::size_t( -1 ): never).
+// direction_extremes at v1 and v2 (namespace styx::batch::sse, not part of the API): from how many
+// points the blocks with a search beat the one pass with index lanes, for 7 pairs on vec3 points
+// (Quickhull's extremes) and for 13 pairs on separate x, y and z arrays (a hull's start table); and
+// from how many points furthest_along's chains beat its max-then-search. Measured on Zen 5, clang,
+// 2026-12-14, over distinct point sets with each call waiting on the last one's answer, as a build
+// or a support query does. std::size_t( -1 ): never.
 
 namespace styx {
   namespace batch {
     namespace sse {
       struct extremes_level {
-        static constexpr std::size_t blocks_from_7  = 448;
+        static constexpr std::size_t blocks_from_7  = 832;
         static constexpr std::size_t blocks_from_13 = 3072;
         // furthest_along: from how many points the chains beat the max-then-search.
-        static constexpr std::size_t chains_from = 40;
+        static constexpr std::size_t chains_from = 8;
       };
     } // namespace sse
 
@@ -16209,17 +16215,20 @@ namespace styx {
 #else
 
 // direction_extremes at the scalar build (namespace styx::batch::scalar, not part of the API): from
-// how many points the blocks with a search beat the one pass with index lanes, for 7 and for 13
-// pairs (measured on Zen 5, clang; std::size_t( -1 ): never).
+// how many points the blocks with a search beat the one pass with index lanes, for 7 pairs on vec3
+// points (Quickhull's extremes) and for 13 pairs on separate x, y and z arrays (a hull's start
+// table); and from how many points furthest_along's chains beat its max-then-search. Measured on
+// Zen 5, clang, 2026-12-14, over distinct point sets with each call waiting on the last one's
+// answer, as a build or a support query does. std::size_t( -1 ): never.
 
 namespace styx {
   namespace batch {
     namespace scalar {
       struct extremes_level {
-        static constexpr std::size_t blocks_from_7  = std::size_t( -1 );
+        static constexpr std::size_t blocks_from_7  = 1280;
         static constexpr std::size_t blocks_from_13 = 768;
         // furthest_along: from how many points the chains beat the max-then-search.
-        static constexpr std::size_t chains_from = 8;
+        static constexpr std::size_t chains_from = 12;
       };
     } // namespace scalar
 
@@ -21913,10 +21922,29 @@ namespace styx {
       shape_hull      = 9, // the convex hull of a point set (hull_data); with a radius, rounded
     };
 
-    // From this many vertices a solid hull's support climbs rather than scans: the climb is
-    // faster on average from here, though a prism-like hull only breaks even until about 200
-    // (explorations/hull_climb).
-    constexpr uint32 hull_climb_vertices = 96;
+    // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
+    // queries (gjk_epa_contact) between distinct hulls, each support waiting on the last, the
+    // climb pays on spheres and ellipsoids from about 32 to 64 vertices at the scalar level and
+    // v1, 64 to 96 at v2, 190 to 250 at avx and 370 to 550 at v3 and v4, where the scan is
+    // vectorised widest (each level built for its oldest CPU, Zen 5, clang, 2026-12-16). Each level
+    // gets its own limit by default. The climb and the scan may pick different vertices on a tie,
+    // so results can then differ between levels near a limit: defining STYX_HULL_CLIMB_VERTICES
+    // gives one limit at every level, its value, or 512 when it is defined without one (or 1).
+#if defined( STYX_HULL_CLIMB_VERTICES )
+#if STYX_HULL_CLIMB_VERTICES + 0 > 1
+    constexpr uint32 hull_climb_vertices = STYX_HULL_CLIMB_VERTICES;
+#else
+    constexpr uint32 hull_climb_vertices = 512;
+#endif
+#elif defined( VECMATH_HAS_AVX2 )
+    constexpr uint32 hull_climb_vertices = 512;
+#elif defined( VECMATH_HAS_AVX )
+    constexpr uint32 hull_climb_vertices = 256;
+#elif defined( VECMATH_HAS_SSE4 )
+    constexpr uint32 hull_climb_vertices = 128;
+#else
+    constexpr uint32 hull_climb_vertices = 64;
+#endif
 
     // The lean convex hull a shape keeps, made by make_hull_data (hull.h) in an arena: only what
     // the shape reads. A shape points to it and never owns it, so many shapes can share one. The
@@ -23117,10 +23145,11 @@ namespace styx {
     // with the faces Quickhull keeps alive on the way, which depends on the points. As measured:
     // about 25 KB at least (its lists grow in 1 and 4 KB blocks), then about 490 bytes per point
     // when every point ends up on the hull, 430 for points on two rings and 50 when most points lie
-    // inside. From 500 points, unless `interior` is hull_interior_none, a pass that drops
-    // points inside the hull first adds 60 to 80 bytes per point (room for the survivors and
-    // its lists), kept through the build. A growing arena, or a fixed one with room to spare,
-    // is the safe choice; a fixed arena that runs out stops through STYX_MEM_FAIL.
+    // inside. From QH_FILTER_POINTS points (1,000 at v4, 2,000 at v3, never below), unless
+    // `interior` is hull_interior_none, a pass that drops points inside the hull first adds 60 to
+    // 80 bytes per point (room for the survivors and its lists), kept through the build. A growing
+    // arena, or a fixed one with room to spare, is the safe choice; a fixed arena that runs out
+    // stops through STYX_MEM_FAIL.
     //
     // `interior`: whether some points may lie inside the hull (hull_interior above).
     const convex_hull *make_convex_hull(
@@ -23933,10 +23962,16 @@ namespace styx {
 
       // ---- Quickhull --------------------------------------------------------------------------
 
-      // The input size from which Quickhull starts with the broad phase (set where it is better
-      // on average, from explorations/hull_lean's "build qh").
+      // The input size from which Quickhull starts with the broad phase: where it is faster on
+      // average, over six kinds of input (points in a ball, on a sphere, in a cube, on an
+      // ellipsoid, a prism, a slab) and over the CPU levels, building distinct hulls in a warm
+      // arena (each level built for its oldest CPU, Zen 5, clang, 2026-12-16). On average it pays
+      // from about 200 points; with AVX from about 100, at v1 and v2 from about 250 to 400, and
+      // at the scalar level not up to 5,000. One size for every
+      // level, since the broad phase changes the hull's bits (its face order and rounding, not
+      // its shape) and every level of an FMA set must give the same bits.
 #if !defined( QH_BROAD_POINTS )
-#define QH_BROAD_POINTS 150
+#define QH_BROAD_POINTS 250
 #endif
 #if defined( QH_BROAD_TUNABLE )
       // For explorations: the threshold as a variable, to switch the broad phase at run time.
@@ -25016,8 +25051,24 @@ namespace styx {
       // a level drops under 1/8 of its points (input whose points all lie on the hull stops
       // paying at once). The survivors keep their input order, and hull_data keeps no input
       // indices, so building on them gives the same hull.
+      //
+      // The threshold is measured as the broad phase's above, but per level: the same hull comes
+      // out either way. Below v3 the filter's pass is a plain loop, and with each level built for
+      // its oldest CPU the filter costs 2-25% at every size up to 20,000 points; at v3 it breaks
+      // even at about 2,000 and at v4 at about 600 (warm builds, geometric mean over six kinds
+      // of points, Zen 5, clang, 2026-12-16). Earlier timings built for the
+      // native CPU let the compiler vectorise that loop with AVX-512 and flattered the lower
+      // levels. Without the filter the scratch grows where many points lie inside: a 1,000-point
+      // lattice pushes 407 KB instead of 45 KB. Defining QH_FILTER_POINTS sets one threshold for
+      // every level.
 #if !defined( QH_FILTER_POINTS )
-#define QH_FILTER_POINTS 500
+#if defined( VECMATH_HAS_AVX512 )
+#define QH_FILTER_POINTS 1000
+#elif defined( VECMATH_HAS_AVX2 )
+#define QH_FILTER_POINTS 2000
+#else
+#define QH_FILTER_POINTS ( ~std::size_t( 0 ) )
+#endif
 #endif
 #if defined( QH_BROAD_TUNABLE )
       inline std::size_t qh_filter_points = QH_FILTER_POINTS;

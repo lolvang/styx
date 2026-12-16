@@ -59,10 +59,11 @@ namespace styx {
     // with the faces Quickhull keeps alive on the way, which depends on the points. As measured:
     // about 25 KB at least (its lists grow in 1 and 4 KB blocks), then about 490 bytes per point
     // when every point ends up on the hull, 430 for points on two rings and 50 when most points lie
-    // inside. From 500 points, unless `interior` is hull_interior_none, a pass that drops
-    // points inside the hull first adds 60 to 80 bytes per point (room for the survivors and
-    // its lists), kept through the build. A growing arena, or a fixed one with room to spare,
-    // is the safe choice; a fixed arena that runs out stops through STYX_MEM_FAIL.
+    // inside. From QH_FILTER_POINTS points (1,000 at v4, 2,000 at v3, never below), unless
+    // `interior` is hull_interior_none, a pass that drops points inside the hull first adds 60 to
+    // 80 bytes per point (room for the survivors and its lists), kept through the build. A growing
+    // arena, or a fixed one with room to spare, is the safe choice; a fixed arena that runs out
+    // stops through STYX_MEM_FAIL.
     //
     // `interior`: whether some points may lie inside the hull (hull_interior above).
     const convex_hull *make_convex_hull(
