@@ -93,5 +93,32 @@ namespace styx {
       return r;
     }
 
+    inline bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The lean build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::qh_build b =
+        helpers::quickhull( points, count, out, false, options, scratch, true );
+      r.hull                  = helpers::hull_form_bundled( b.hull.form, out );
+      r.report.build_points   = b.build_points;
+      r.report.budget_reached = b.hull.budget_reached;
+      r.report.vertex_count   = r.hull->vertex_count;
+      r.report.face_count     = r.hull->face_count;
+      r.report.dimension      = r.hull->dimension;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_bundled( *r.hull, points, count, scratch );
+      }
+      return r;
+    }
+
   } // namespace geometric
 } // namespace styx

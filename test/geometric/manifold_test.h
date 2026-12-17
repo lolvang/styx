@@ -4,6 +4,7 @@
 namespace styx {
   namespace manifold_test {
     using namespace geometric;
+    using gjk_test::pair_seed;
     using gjk_test::random_point;
     using gjk_test::random_rotation;
     using gjk_test::random_shape;
@@ -285,8 +286,9 @@ namespace styx {
       fp64               worst      = 0;
       fp64               worst_hull = 0; // pairs with a hull
       uint32             counts[5]  = { 0, 0, 0, 0, 0 };
-      for( uint32 ka = 0; ka <= shape_polygon_hull; ++ka ) {
-        for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
+      for( uint32 ka = 0; ka <= shape_bundled_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_bundled_hull; ++kb ) {
+          rng.reseed( pair_seed( 47, ka, kb ) );
           for( int i = 0; i < 24; ++i ) {
             const std::size_t  mark   = a.pos();
             const shape        x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );

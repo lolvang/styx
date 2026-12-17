@@ -21,6 +21,7 @@ namespace styx {
       shape_frustum      = 8,  // a cone with its top cut off, along y; a cone when one radius is 0
       shape_hull         = 9,  // the convex hull of a point set (hull_data); with a radius, rounded
       shape_polygon_hull = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
+      shape_bundled_hull = 11, // the same with its normals in SIMD bundles (bundled_hull)
     };
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
@@ -112,6 +113,29 @@ namespace styx {
       vec3          centroid;  // the centre of mass, in the input's space
     };
 
+    // The polygon hull with its face normals stored as the vertices are, in separate x, y and z
+    // arrays padded to a multiple of 4 with copies of face 0 (plan 9b's SIMD bundles), so the
+    // manifold's search for the face whose normal is closest to a direction is the same SIMD
+    // scan as the support's. Made by make_bundled_hull (hull.h); otherwise as polygon_hull.
+    struct bundled_hull {
+      const fp64   *x;             // padded_count each
+      const fp64   *y;             //
+      const fp64   *z;             //
+      const fp64   *nx;            // face_padded_count each: the outward normals, length 1
+      const fp64   *ny;            //
+      const fp64   *nz;            //
+      const fp64   *offsets;       // face_count
+      const uint32 *face_first;    // face_count + 1
+      const uint32 *face_vertices; // face_first[face_count]
+      uint32        vertex_count;
+      uint32        padded_count; // vertex_count rounded up to a multiple of 4
+      uint32        face_count;
+      uint32        face_padded_count; // face_count rounded up to a multiple of 4
+      uint32        dimension;
+      fp64          volume;
+      vec3          centroid;
+    };
+
     // The core's parameters, one member per shape_type. No member assumes where the origin is
     // relative to the geometry beyond what its comment says, so a generator can move the origin
     // (the frustum stores both cap heights).
@@ -150,6 +174,9 @@ namespace styx {
       struct {
         const polygon_hull *data; // borrowed: it must outlive the shape
       } polygon_hull;
+      struct {
+        const bundled_hull *data; // borrowed: it must outlive the shape
+      } bundled_hull;
     };
 
     // A shape in its own local space: what kind it is, its parameters (read the member type
@@ -211,6 +238,9 @@ namespace styx {
     // A shape of the polygon hull made by make_polygon_hull, the same way.
     shape make_hull(
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
+    );
+    shape make_hull(
+      const vec3 &position, const quat &rotation, const bundled_hull *hull, fp64 radius = 0
     );
 
     // The point of the shape furthest in direction d (support mapping): a point p of the shape

@@ -104,6 +104,14 @@ namespace styx {
       return shape{ position, rotation, { shape_polygon_hull, radius, p } };
     }
 
+    inline shape make_hull(
+      const vec3 &position, const quat &rotation, const bundled_hull *hull, fp64 radius
+    ) {
+      shape_params p = {};
+      p.bundled_hull = { hull };
+      return shape{ position, rotation, { shape_bundled_hull, radius, p } };
+    }
+
     inline vec3 support( const shape_core &core, const vec3 &d ) {
       const shape_params &p = core.params;
       vec3                res( 0, 0, 0 );
@@ -154,6 +162,11 @@ namespace styx {
         } break;
         case shape_polygon_hull: {
           const polygon_hull &h = *p.polygon_hull.data;
+          const uint32        v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
+          res                   = vec3( h.x[v], h.y[v], h.z[v] );
+        } break;
+        case shape_bundled_hull: {
+          const bundled_hull &h = *p.bundled_hull.data;
           const uint32        v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
           res                   = vec3( h.x[v], h.y[v], h.z[v] );
         } break;

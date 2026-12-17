@@ -21921,6 +21921,7 @@ namespace styx {
       shape_frustum      = 8,  // a cone with its top cut off, along y; a cone when one radius is 0
       shape_hull         = 9,  // the convex hull of a point set (hull_data); with a radius, rounded
       shape_polygon_hull = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
+      shape_bundled_hull = 11, // the same with its normals in SIMD bundles (bundled_hull)
     };
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
@@ -22012,6 +22013,29 @@ namespace styx {
       vec3          centroid;  // the centre of mass, in the input's space
     };
 
+    // The polygon hull with its face normals stored as the vertices are, in separate x, y and z
+    // arrays padded to a multiple of 4 with copies of face 0 (plan 9b's SIMD bundles), so the
+    // manifold's search for the face whose normal is closest to a direction is the same SIMD
+    // scan as the support's. Made by make_bundled_hull (hull.h); otherwise as polygon_hull.
+    struct bundled_hull {
+      const fp64   *x;             // padded_count each
+      const fp64   *y;             //
+      const fp64   *z;             //
+      const fp64   *nx;            // face_padded_count each: the outward normals, length 1
+      const fp64   *ny;            //
+      const fp64   *nz;            //
+      const fp64   *offsets;       // face_count
+      const uint32 *face_first;    // face_count + 1
+      const uint32 *face_vertices; // face_first[face_count]
+      uint32        vertex_count;
+      uint32        padded_count; // vertex_count rounded up to a multiple of 4
+      uint32        face_count;
+      uint32        face_padded_count; // face_count rounded up to a multiple of 4
+      uint32        dimension;
+      fp64          volume;
+      vec3          centroid;
+    };
+
     // The core's parameters, one member per shape_type. No member assumes where the origin is
     // relative to the geometry beyond what its comment says, so a generator can move the origin
     // (the frustum stores both cap heights).
@@ -22050,6 +22074,9 @@ namespace styx {
       struct {
         const polygon_hull *data; // borrowed: it must outlive the shape
       } polygon_hull;
+      struct {
+        const bundled_hull *data; // borrowed: it must outlive the shape
+      } bundled_hull;
     };
 
     // A shape in its own local space: what kind it is, its parameters (read the member type
@@ -22111,6 +22138,9 @@ namespace styx {
     // A shape of the polygon hull made by make_polygon_hull, the same way.
     shape make_hull(
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
+    );
+    shape make_hull(
+      const vec3 &position, const quat &rotation, const bundled_hull *hull, fp64 radius = 0
     );
 
     // The point of the shape furthest in direction d (support mapping): a point p of the shape
@@ -22227,6 +22257,38 @@ namespace styx {
           return height / 2;
         }
         return m.moment / m.volume;
+      }
+
+      // A polygon hull or a bundled one, read the same way: the vertices, the face lists and the
+      // normals, either as vec3s or as separate x, y and z arrays.
+      struct polygon_view {
+        const fp64   *x;
+        const fp64   *y;
+        const fp64   *z;
+        const vec3   *normals; // the polygon hull's, else nullptr
+        const fp64   *nx;      // the bundled hull's
+        const fp64   *ny;
+        const fp64   *nz;
+        const uint32 *face_first;
+        const uint32 *face_vertices;
+        uint32        face_count;
+        uint32        dimension;
+      };
+
+      inline polygon_view polygon_view_of( const polygon_hull &h ) {
+        return polygon_view{ h.x,        h.y,     h.z,          h.normals,       nullptr,
+                             nullptr,    nullptr, h.face_first, h.face_vertices, h.face_count,
+                             h.dimension };
+      }
+
+      inline polygon_view polygon_view_of( const bundled_hull &h ) {
+        return polygon_view{ h.x,        h.y,  h.z,          nullptr,         h.nx,
+                             h.ny,       h.nz, h.face_first, h.face_vertices, h.face_count,
+                             h.dimension };
+      }
+
+      inline vec3 polygon_normal( const polygon_view &h, uint32 f ) {
+        return h.normals != nullptr ? h.normals[f] : vec3( h.nx[f], h.ny[f], h.nz[f] );
       }
 
       // The scan: the index of the vertex furthest along d; if several tie, the lowest index wins,
@@ -22474,6 +22536,14 @@ namespace styx {
       return shape{ position, rotation, { shape_polygon_hull, radius, p } };
     }
 
+    inline shape make_hull(
+      const vec3 &position, const quat &rotation, const bundled_hull *hull, fp64 radius
+    ) {
+      shape_params p = {};
+      p.bundled_hull = { hull };
+      return shape{ position, rotation, { shape_bundled_hull, radius, p } };
+    }
+
     inline vec3 support( const shape_core &core, const vec3 &d ) {
       const shape_params &p = core.params;
       vec3                res( 0, 0, 0 );
@@ -22524,6 +22594,11 @@ namespace styx {
         } break;
         case shape_polygon_hull: {
           const polygon_hull &h = *p.polygon_hull.data;
+          const uint32        v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
+          res                   = vec3( h.x[v], h.y[v], h.z[v] );
+        } break;
+        case shape_bundled_hull: {
+          const bundled_hull &h = *p.bundled_hull.data;
           const uint32        v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
           res                   = vec3( h.x[v], h.y[v], h.z[v] );
         } break;
@@ -22638,12 +22713,17 @@ namespace styx {
         vec3 w, a, b;
       };
 
-      // The signed-volume step's answer: which simplex vertices span the closest point and their
-      // barycentric weights, in the order given.
+      // The signed-volume step's answer: which simplex vertices span the closest point, their
+      // barycentric weights in the order given, and the closest point itself. The point is the
+      // origin's projection onto the segment or the triangle's plane, not the weighted sum of
+      // the vertices: on a long, thin simplex (a flat part of A - B, where supports jump between
+      // the ends of an edge) the weights carry rounding times the vertices' length, which tilts
+      // the sum by far more than the projection's error.
       struct gjk_sub {
         uint32 count;
         uint32 index[4];
         fp64   weight[4];
+        vec3   point;
       };
 
       inline bool gjk_same_sign( fp64 a, fp64 b ) {
@@ -22658,13 +22738,13 @@ namespace styx {
         return r;
       }
 
-      inline vec3 gjk_point( const gjk_vertex *s, const gjk_sub &r ) {
-        vec3 v = s[r.index[0]].w * r.weight[0];
-        for( uint32 k = 1; k < r.count; ++k ) {
-          v += s[r.index[k]].w * r.weight[k];
-        }
-        return v;
+      inline gjk_sub gjk_one( const gjk_vertex *s, uint32 i ) {
+        gjk_sub r = gjk_one( i );
+        r.point   = s[i].w;
+        return r;
       }
+
+      inline vec3 gjk_point( const gjk_vertex *, const gjk_sub &r ) { return r.point; }
 
       // The axis along which |a| is largest (the first, on a tie).
       inline uint32 gjk_largest_axis( const vec3 &a ) {
@@ -22686,7 +22766,7 @@ namespace styx {
         const vec3 t  = b - a;
         const fp64 tt = dot( t, t );
         if( tt == 0 ) {
-          return gjk_one( i );
+          return gjk_one( s, i );
         }
         const vec3   p  = a - t * ( dot( a, t ) / tt );
         const uint32 k  = gjk_largest_axis( t );
@@ -22700,9 +22780,10 @@ namespace styx {
           r.index[1]  = j;
           r.weight[0] = ca / mu;
           r.weight[1] = cb / mu;
+          r.point     = p;
           return r;
         }
-        return gjk_one( gjk_same_sign( mu, ca ) ? i : j );
+        return gjk_one( s, gjk_same_sign( mu, ca ) ? i : j );
       }
 
       // Twice the signed area of p, q, r projected onto the plane of axes k and l.
@@ -22739,16 +22820,33 @@ namespace styx {
       // The closest point to the origin on triangle i, j, k. The origin is projected onto the
       // plane, and its weights come from signed areas in the coordinate plane where the
       // triangle's projection is largest (S2D). When a weight isn't positive, the origin lies
-      // beyond the opposite edge, and the answer is on one of those edges.
+      // beyond the opposite edge, and the answer is on one of those edges. The plane's normal is
+      // the cross product of the two shortest edges, from the corner opposite the longest: on a
+      // sliver (two corners close, one far) the two long edges are nearly parallel, and their
+      // cross product would lose the short edge's digits to rounding of the long ones.
       inline gjk_sub gjk_triangle( const gjk_vertex *s, uint32 i, uint32 j, uint32 k ) {
-        const vec3 a  = s[i].w;
-        const vec3 b  = s[j].w;
-        const vec3 c  = s[k].w;
-        const vec3 n  = cross( b - a, c - a );
+        const vec3 a   = s[i].w;
+        const vec3 b   = s[j].w;
+        const vec3 c   = s[k].w;
+        const vec3 ab  = b - a;
+        const vec3 bc  = c - b;
+        const vec3 ca_ = a - c;
+        const fp64 lab = dot( ab, ab ), lbc = dot( bc, bc ), lca = dot( ca_, ca_ );
+        vec3       n, apex; // either way round: the projection and the axes don't depend on it
+        if( lab >= lbc && lab >= lca ) {
+          n    = cross( bc, ca_ ); // apex c
+          apex = c;
+        } else if( lbc >= lca ) {
+          n    = cross( ca_, ab ); // apex a
+          apex = a;
+        } else {
+          n    = cross( ab, bc ); // apex b
+          apex = b;
+        }
         const fp64 nn = dot( n, n );
         fp64       ca = 0, cb = 0, cc = 0, mu = 0;
         if( nn > 0 ) {
-          const vec3   p = n * ( dot( a, n ) / nn );
+          const vec3   p = n * ( dot( apex, n ) / nn );
           const uint32 x = gjk_largest_axis( n );
           const uint32 u = x == 2 ? 0 : x + 1;
           const uint32 w = u == 2 ? 0 : u + 1;
@@ -22765,6 +22863,7 @@ namespace styx {
             r.weight[0] = ca / mu;
             r.weight[1] = cb / mu;
             r.weight[2] = cc / mu;
+            r.point     = p;
             return r;
           }
         }
@@ -22805,6 +22904,7 @@ namespace styx {
           r.weight[1] = c1 / m;
           r.weight[2] = c2 / m;
           r.weight[3] = c3 / m;
+          r.point     = vec3( 0, 0, 0 ); // the origin is inside
           return r;
         }
         gjk_best best = gjk_none();
@@ -22826,7 +22926,7 @@ namespace styx {
       inline gjk_sub gjk_closest( const gjk_vertex *s, uint32 count ) {
         switch( count ) {
           case 1: {
-            return gjk_one( 0 );
+            return gjk_one( s, 0 );
           } break;
           case 2: {
             return gjk_segment( s, 0, 1 );
@@ -23339,6 +23439,11 @@ namespace styx {
       hull_build_report   report;
     };
 
+    struct bundled_hull_build {
+      const bundled_hull *hull; // nullptr when count is 0
+      hull_build_report   report;
+    };
+
     // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
     // functions without options; the filter's share only when it runs. Measuring the error
     // pushes to scratch, and gives back before returning, 16 bytes per face corner, 8 per vertex,
@@ -23359,6 +23464,15 @@ namespace styx {
     // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory
     // in out: the vertices, 36 bytes per face and 4 per face corner.
     polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
+    );
+
+    // The polygon hull with its normals in SIMD bundles (bundled_hull, shape.h): the same build
+    // and hull, the normals as separate x, y and z arrays so the manifold's face search is a
+    // SIMD scan. Memory in out: the vertices, 36 bytes per face (rounded up to 4 faces for the
+    // normals) and 4 per face corner.
+    bundled_hull_build make_bundled_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
@@ -24195,39 +24309,104 @@ namespace styx {
         return r;
       }
 
+      // The parts the polygon and bundled hulls share, in out: the vertices, the face lists and
+      // the planes' offsets (each the corners' largest distance along the normal).
+      struct hull_polygon_parts {
+        fp64   *x;
+        fp64   *y;
+        fp64   *z;
+        uint32 *face_first;
+        uint32 *face_vertices;
+        fp64   *offsets;
+      };
+
+      inline hull_polygon_parts hull_form_polygon_parts( const hull_form &h, mem::arena_ref out ) {
+        hull_polygon_parts r;
+        const uint32       nf = h.face_count;
+        r.x                   = out.push_array<fp64>( h.padded_count );
+        r.y                   = out.push_array<fp64>( h.padded_count );
+        r.z                   = out.push_array<fp64>( h.padded_count );
+        std::memcpy( r.x, h.x, sizeof( fp64 ) * h.padded_count );
+        std::memcpy( r.y, h.y, sizeof( fp64 ) * h.padded_count );
+        std::memcpy( r.z, h.z, sizeof( fp64 ) * h.padded_count );
+        r.face_first    = out.push_array<uint32>( nf + 1 );
+        r.face_vertices = out.push_array<uint32>( h.face_first[nf] );
+        std::memcpy( r.face_first, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
+        std::memcpy( r.face_vertices, h.corners, sizeof( uint32 ) * h.face_first[nf] );
+        r.offsets = out.push_array<fp64>( nf );
+        for( uint32 f = 0; f < nf; ++f ) {
+          fp64 o = -DBL_MAX;
+          for( uint32 k = r.face_first[f]; k < r.face_first[f + 1]; ++k ) {
+            const uint32 v = r.face_vertices[k];
+            const fp64   d = dot( h.normals[f], vec3( r.x[v], r.y[v], r.z[v] ) );
+            o              = d > o ? d : o;
+          }
+          r.offsets[f] = o;
+        }
+        return r;
+      }
+
       // The polygon hull (polygon_hull) from the form: its face lists and the planes through
       // the vertices (the corners' largest distance along the normal), no adjacency.
       inline const polygon_hull *hull_form_polygons( const hull_form &h, mem::arena_ref out ) {
-        const hull_copied c      = hull_form_copy( h, out );
-        const uint32      nf     = h.face_count;
-        uint32           *ffirst = out.push_array<uint32>( nf + 1 );
-        uint32           *fverts = out.push_array<uint32>( h.face_first[nf] );
-        std::memcpy( ffirst, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
-        std::memcpy( fverts, h.corners, sizeof( uint32 ) * h.face_first[nf] );
-        fp64 *offsets = out.push_array<fp64>( nf );
+        const hull_polygon_parts c       = hull_form_polygon_parts( h, out );
+        const uint32             nf      = h.face_count;
+        vec3                    *normals = out.push_array<vec3>( nf );
         for( uint32 f = 0; f < nf; ++f ) {
-          fp64 o = -DBL_MAX;
-          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
-            const uint32 v = fverts[k];
-            const fp64   d = dot( c.normals[f], vec3( c.x[v], c.y[v], c.z[v] ) );
-            o              = d > o ? d : o;
-          }
-          offsets[f] = o;
+          normals[f] = h.normals[f];
         }
-        polygon_hull *r  = out.push<polygon_hull>();
-        r->x             = c.x;
-        r->y             = c.y;
-        r->z             = c.z;
-        r->normals       = c.normals;
-        r->offsets       = offsets;
-        r->face_first    = ffirst;
-        r->face_vertices = fverts;
-        r->vertex_count  = h.vertex_count;
-        r->padded_count  = h.padded_count;
-        r->face_count    = nf;
-        r->dimension     = h.dimension;
-        r->volume        = h.volume;
-        r->centroid      = h.centroid;
+        const uint32 *ffirst  = c.face_first;
+        const uint32 *fverts  = c.face_vertices;
+        const fp64   *offsets = c.offsets;
+        polygon_hull *r       = out.push<polygon_hull>();
+        r->x                  = c.x;
+        r->y                  = c.y;
+        r->z                  = c.z;
+        r->normals            = normals;
+        r->offsets            = offsets;
+        r->face_first         = ffirst;
+        r->face_vertices      = fverts;
+        r->vertex_count       = h.vertex_count;
+        r->padded_count       = h.padded_count;
+        r->face_count         = nf;
+        r->dimension          = h.dimension;
+        r->volume             = h.volume;
+        r->centroid           = h.centroid;
+        return r;
+      }
+
+      // The bundled hull from the form: the polygon hull's parts, and the normals in separate x,
+      // y and z arrays padded with face 0.
+      inline const bundled_hull *hull_form_bundled( const hull_form &h, mem::arena_ref out ) {
+        const hull_polygon_parts c   = hull_form_polygon_parts( h, out );
+        const uint32             nf  = h.face_count;
+        const uint32             nfp = ( nf + 3 ) & ~3u;
+        fp64                    *nx  = out.push_array<fp64>( nfp );
+        fp64                    *ny  = out.push_array<fp64>( nfp );
+        fp64                    *nz  = out.push_array<fp64>( nfp );
+        for( uint32 f = 0; f < nfp; ++f ) {
+          const vec3 n = h.normals[f < nf ? f : 0];
+          nx[f]        = n.x;
+          ny[f]        = n.y;
+          nz[f]        = n.z;
+        }
+        bundled_hull *r      = out.push<bundled_hull>();
+        r->x                 = c.x;
+        r->y                 = c.y;
+        r->z                 = c.z;
+        r->nx                = nx;
+        r->ny                = ny;
+        r->nz                = nz;
+        r->offsets           = c.offsets;
+        r->face_first        = c.face_first;
+        r->face_vertices     = c.face_vertices;
+        r->vertex_count      = h.vertex_count;
+        r->padded_count      = h.padded_count;
+        r->face_count        = nf;
+        r->face_padded_count = nfp;
+        r->dimension         = h.dimension;
+        r->volume            = h.volume;
+        r->centroid          = h.centroid;
         return r;
       }
 
@@ -26375,6 +26554,30 @@ namespace styx {
         return hull_error( v, points, n, scratch );
       }
 
+      inline fp64 hull_error_bundled(
+        const bundled_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        // The error view reads vec3 normals: gathered in scratch, given back after.
+        const std::size_t mark    = scratch.pos();
+        vec3             *normals = scratch.push_array<vec3>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          normals[f] = vec3( h.nx[f], h.ny[f], h.nz[f] );
+        }
+        const hull_error_view v = { h.x,
+                                    h.y,
+                                    h.z,
+                                    normals,
+                                    h.face_first,
+                                    h.face_vertices,
+                                    h.vertex_count,
+                                    h.face_count,
+                                    h.dimension,
+                                    h.centroid };
+        const fp64            e = hull_error( v, points, n, scratch );
+        scratch.pop( scratch.pos() - mark );
+        return e;
+      }
+
       inline fp64 hull_error_polygons(
         const polygon_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
       ) {
@@ -26566,6 +26769,33 @@ namespace styx {
       return r;
     }
 
+    inline bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The lean build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::qh_build b =
+        helpers::quickhull( points, count, out, false, options, scratch, true );
+      r.hull                  = helpers::hull_form_bundled( b.hull.form, out );
+      r.report.build_points   = b.build_points;
+      r.report.budget_reached = b.hull.budget_reached;
+      r.report.vertex_count   = r.hull->vertex_count;
+      r.report.face_count     = r.hull->face_count;
+      r.report.dimension      = r.hull->dimension;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_bundled( *r.hull, points, count, scratch );
+      }
+      return r;
+    }
+
   } // namespace geometric
 } // namespace styx
 
@@ -26704,26 +26934,25 @@ namespace styx {
         return best;
       }
 
-      // The origin projected onto face f, as weights of its corners (the signed-volume triangle
+      // The origin projected onto a face, as weights of its corners (the signed-volume triangle
       // step).
-      inline gjk_sub epa_weights( const epa_polytope &poly, uint32 f ) {
+      inline gjk_sub epa_weights( const epa_polytope &poly, const fm_face &face ) {
         gjk_vertex t[3];
         for( uint32 k = 0; k < 3; ++k ) {
-          t[k].w = poly.mesh.points[poly.mesh.faces[f].v[k]];
+          t[k].w = poly.mesh.points[face.v[k]];
         }
         return gjk_triangle( t, 0, 1, 2 );
       }
 
-      // The origin projected onto the plane of face f, as the corners' weights (some negative when
+      // The origin projected onto the plane of a face, as the corners' weights (some negative when
       // the projection lies outside the triangle).
-      inline gjk_sub epa_plane_weights( const epa_polytope &poly, uint32 f ) {
-        const fm_face &face = poly.mesh.faces[f];
-        const vec3    &w0   = poly.mesh.points[face.v[0]];
-        const vec3    &w1   = poly.mesh.points[face.v[1]];
-        const vec3    &w2   = poly.mesh.points[face.v[2]];
-        const vec3     q    = face.normal * face.offset;
-        const fp64     all  = dot( face.normal, cross( w1 - w0, w2 - w0 ) );
-        gjk_sub        w;
+      inline gjk_sub epa_plane_weights( const epa_polytope &poly, const fm_face &face ) {
+        const vec3 &w0  = poly.mesh.points[face.v[0]];
+        const vec3 &w1  = poly.mesh.points[face.v[1]];
+        const vec3 &w2  = poly.mesh.points[face.v[2]];
+        const vec3  q   = face.normal * face.offset;
+        const fp64  all = dot( face.normal, cross( w1 - w0, w2 - w0 ) );
+        gjk_sub     w;
         w.count     = 3;
         w.index[0]  = 0;
         w.index[1]  = 1;
@@ -26734,49 +26963,51 @@ namespace styx {
         return w;
       }
 
-      // The result at face `best`: its depth and normal, and the points of A and B at the origin's
-      // projection. A flat part of A - B is split into coplanar triangles with the same offset,
-      // and the projection may lie in another of them than `best`: then that one gives the points.
-      // On a curved flat part (a cylinder's cap) the triangles only fill a polygon inside it, and
-      // the projection may lie in none of them: then the plane's weights give the points (exact
-      // when one side's points are the same at every corner, as against a cap).
-      inline epa_res epa_at_face( const epa_polytope &poly, uint32 best, fp64 eps ) {
-        const epa_mesh &m = poly.mesh;
-        uint32          f = best;
-        gjk_sub         w = epa_weights( poly, best );
+      // The result at face b, a copy of the face that was closest: its depth and normal, and the
+      // points of A and B at the origin's projection. A flat part of A - B is split into coplanar
+      // triangles with the same offset, and the projection may lie in another of them than b:
+      // then that one gives the points. On a curved flat part (a cylinder's cap) the triangles
+      // only fill a polygon inside it, and the projection may lie in none of them: then the
+      // plane's weights give the points (exact when one side's points are the same at every
+      // corner, as against a cap). `slot` is b's slot when the mesh is as it was then, else
+      // qh_none: after EPA went on, the coplanar faces are those alive now.
+      inline epa_res epa_at_face(
+        const epa_polytope &poly, const fm_face &b, uint32 slot, fp64 eps
+      ) {
+        const epa_mesh &m    = poly.mesh;
+        const fm_face  *face = &b;
+        gjk_sub         w    = epa_weights( poly, b );
         if( w.count < 3 ) {
-          const fm_face &b = m.faces[best];
           for( uint32 g = 0; g < uint32( m.faces.count ); ++g ) {
             const fm_face &x = m.faces[g];
             if(
-              g == best || !x.alive || x.offset > b.offset + eps ||
+              g == slot || !x.alive || x.offset > b.offset + eps ||
               dot( x.normal, b.normal ) < 1 - 1e-12
             ) {
               continue;
             }
-            const gjk_sub wg = epa_weights( poly, g );
+            const gjk_sub wg = epa_weights( poly, x );
             if( wg.count == 3 ) {
-              f = g;
-              w = wg;
+              face = &x;
+              w    = wg;
               break;
             }
           }
           if( w.count < 3 ) {
-            w = epa_plane_weights( poly, best );
+            w = epa_plane_weights( poly, b );
           }
         }
-        const fm_face &face = m.faces[f];
-        epa_res        r;
+        epa_res r;
         r.volume     = true;
         r.converged  = false;
         r.iterations = 0;
-        r.depth      = m.faces[best].offset;
-        r.normal     = -m.faces[best].normal;
-        r.point_a    = poly.pa[face.v[w.index[0]]] * w.weight[0];
-        r.point_b    = poly.pb[face.v[w.index[0]]] * w.weight[0];
+        r.depth      = b.offset;
+        r.normal     = -b.normal;
+        r.point_a    = poly.pa[face->v[w.index[0]]] * w.weight[0];
+        r.point_b    = poly.pb[face->v[w.index[0]]] * w.weight[0];
         for( uint32 k = 1; k < w.count; ++k ) {
-          r.point_a += poly.pa[face.v[w.index[k]]] * w.weight[k];
-          r.point_b += poly.pb[face.v[w.index[k]]] * w.weight[k];
+          r.point_a += poly.pa[face->v[w.index[k]]] * w.weight[k];
+          r.point_b += poly.pb[face->v[w.index[k]]] * w.weight[k];
         }
         return r;
       }
@@ -26875,22 +27106,28 @@ namespace styx {
           // The closest face's offset is a lower bound on the depth and never falls; the support
           // value in a face's normal is an upper bound. Rounding can break the polytope when the
           // bounds are close: then the lower bound falls or passes the upper bound, and EPA keeps
-          // the last face that was right.
-          fp64   upper      = DBL_MAX;
-          bool   have       = false;
-          uint32 iterations = 0;
-          bool   converged  = false;
+          // the last face that was right. Its result (the weights, a triangle step) is made once,
+          // after the loop, from a copy of the face: most runs end at the face they last chose,
+          // with the polytope as it was, so the copy and the polytope give the same result as
+          // making it each iteration did (27 times a deep query in explorations/collision).
+          fp64    upper      = DBL_MAX;
+          bool    have       = false;
+          uint32  iterations = 0;
+          bool    converged  = false;
+          fm_face kept;          // the last face that was right
+          uint32  kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
           for( ;; ) {
             const uint32 best = epa_closest( poly.mesh );
             if( best == qh_none ) {
               break;
             }
             const fm_face &face = poly.mesh.faces[best];
-            if( have && ( face.offset < res.depth - eps || face.offset > upper + eps ) ) {
+            if( have && ( face.offset < kept.offset - eps || face.offset > upper + eps ) ) {
               break;
             }
-            res  = epa_at_face( poly, best, eps );
-            have = true;
+            kept      = face;
+            kept_slot = best;
+            have      = true;
             if( iterations == epa_max_iterations ) {
               break;
             }
@@ -26910,9 +27147,12 @@ namespace styx {
             if( poly.mesh.horizon.count < 3 ) {
               break;
             }
+            kept_slot = qh_none; // the cone kills kept's face, and its slot may be reused
             poly.mesh.add_cone( eye );
           }
-          if( !have ) {
+          if( have ) {
+            res = epa_at_face( poly, kept, kept_slot, eps );
+          } else {
             // Every face collapsed: rounding left no volume after all.
             res = epa_flat( p[0], vec3( 0, 1, 0 ), len( hint ) > 0 ? hint : vec3( 0, 1, 0 ) );
           }
@@ -28130,8 +28370,9 @@ namespace styx {
         return m;
       }
 
-      // An unrounded polygon hull: each face from its list, as a fan, with the face's normal.
-      inline debug_mesh dm_polygon_faces( const polygon_hull &h, mem::arena_ref out ) {
+      // An unrounded polygon or bundled hull: each face from its list, as a fan, with the face's
+      // normal.
+      inline debug_mesh dm_polygon_faces( const polygon_view &h, mem::arena_ref out ) {
         const uint32 nv  = h.face_first[h.face_count];
         const uint32 nt  = nv - 2 * h.face_count;
         vec3f       *pos = out.push_array<vec3f>( nv );
@@ -28143,7 +28384,7 @@ namespace styx {
           for( uint32 k = b; k < e; ++k ) {
             const uint32 v = h.face_vertices[k];
             pos[k]         = dm_float( vec3( h.x[v], h.y[v], h.z[v] ) );
-            nor[k]         = dm_float( h.normals[f] );
+            nor[k]         = dm_float( polygon_normal( h, f ) );
           }
           for( uint32 k = b + 1; k + 1 < e; ++k ) {
             idx[t++] = b;
@@ -28227,7 +28468,17 @@ namespace styx {
         core.type == shape_polygon_hull && core.radius == 0 &&
         core.params.polygon_hull.data->face_count > 0
       ) {
-        return helpers::dm_polygon_faces( *core.params.polygon_hull.data, out );
+        return helpers::dm_polygon_faces(
+          helpers::polygon_view_of( *core.params.polygon_hull.data ), out
+        );
+      }
+      if(
+        core.type == shape_bundled_hull && core.radius == 0 &&
+        core.params.bundled_hull.data->face_count > 0
+      ) {
+        return helpers::dm_polygon_faces(
+          helpers::polygon_view_of( *core.params.bundled_hull.data ), out
+        );
       }
       const std::size_t mark = scratch.pos();
       const debug_mesh  m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
@@ -28358,7 +28609,8 @@ namespace styx {
           case shape_point:
           case shape_ellipsoid:
           case shape_hull:
-          case shape_polygon_hull: {
+          case shape_polygon_hull:
+          case shape_bundled_hull: {
           } break;
           case shape_segment: {
             if( fabs( d.y ) <= feature_sin ) {
@@ -28513,22 +28765,37 @@ namespace styx {
             f.points    = scratch.push_array<vec3>( 1 );
             f.points[0] = core_support( s.core, l );
           }
-        } else if( s.core.type == shape_polygon_hull ) {
-          // As a hull's, the face read from its list.
-          const polygon_hull &h    = *s.core.params.polygon_hull.data;
-          uint32              best = 0;
-          fp64                most = -2;
-          for( uint32 k = 0; k < h.face_count; ++k ) {
-            const fp64 a = dot( h.normals[k], l );
-            if( a > most ) {
-              most = a;
-              best = k;
+        } else if( s.core.type == shape_polygon_hull || s.core.type == shape_bundled_hull ) {
+          // As a hull's, the face read from its list; the bundled hull finds it with the SIMD
+          // scan (the lowest index among equals, as the loop).
+          polygon_view h    = s.core.type == shape_polygon_hull ?
+                                polygon_view_of( *s.core.params.polygon_hull.data ) :
+                                polygon_view_of( *s.core.params.bundled_hull.data );
+          uint32       best = 0;
+          if( s.core.type == shape_bundled_hull ) {
+            const bundled_hull &b = *s.core.params.bundled_hull.data;
+            best = b.face_count > 0 ?
+                     batch::furthest_along( b.nx, b.ny, b.nz, b.face_padded_count, l ) :
+                     0;
+          } else {
+            // The scan's formula (as hull_dot), so both hulls choose the same face.
+            fp64 most = -DBL_MAX;
+            for( uint32 k = 0; k < h.face_count; ++k ) {
+              const vec3 n = h.normals[k];
+              const fp64 a = n.x * l.x + n.y * l.y + n.z * l.z;
+              if( a > most ) {
+                most = a;
+                best = k;
+              }
             }
           }
-          if( h.face_count > 0 && ( h.dimension == 3 || most >= feature_cos ) ) {
+          if(
+            h.face_count > 0 &&
+            ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
+          ) {
             const uint32 b = h.face_first[best];
             f.count        = h.face_first[best + 1] - b;
-            normal         = h.normals[best];
+            normal         = polygon_normal( h, best );
             f.points       = scratch.push_array<vec3>( f.count );
             for( uint32 k = 0; k < f.count; ++k ) {
               const uint32 v = h.face_vertices[b + k];

@@ -649,7 +649,14 @@ manifold face is read straight from its list. `make_hull` places a shape of it t
 polygon_hull_build make_polygon_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
                                       mem::arena_ref scratch,
                                       const quickhull_options &options = quickhull_options() );
+bundled_hull_build make_bundled_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+                                      mem::arena_ref scratch,
+                                      const quickhull_options &options = quickhull_options() );
 ```
+
+The bundled hull (`shape_bundled_hull`) is the same hull with its face normals stored as the
+vertices are, in separate x, y and z arrays, so the manifold finds the face facing a direction
+with the same SIMD scan the support uses.
 
 The tolerance scales with the points' coordinates. Points within it of the hull are left out,
 and neighbouring triangles in one plane merge into one polygon, so a box's corners, with any

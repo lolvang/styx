@@ -43,12 +43,17 @@ namespace styx {
         vec3 w, a, b;
       };
 
-      // The signed-volume step's answer: which simplex vertices span the closest point and their
-      // barycentric weights, in the order given.
+      // The signed-volume step's answer: which simplex vertices span the closest point, their
+      // barycentric weights in the order given, and the closest point itself. The point is the
+      // origin's projection onto the segment or the triangle's plane, not the weighted sum of
+      // the vertices: on a long, thin simplex (a flat part of A - B, where supports jump between
+      // the ends of an edge) the weights carry rounding times the vertices' length, which tilts
+      // the sum by far more than the projection's error.
       struct gjk_sub {
         uint32 count;
         uint32 index[4];
         fp64   weight[4];
+        vec3   point;
       };
 
       inline bool gjk_same_sign( fp64 a, fp64 b ) {
@@ -63,13 +68,13 @@ namespace styx {
         return r;
       }
 
-      inline vec3 gjk_point( const gjk_vertex *s, const gjk_sub &r ) {
-        vec3 v = s[r.index[0]].w * r.weight[0];
-        for( uint32 k = 1; k < r.count; ++k ) {
-          v += s[r.index[k]].w * r.weight[k];
-        }
-        return v;
+      inline gjk_sub gjk_one( const gjk_vertex *s, uint32 i ) {
+        gjk_sub r = gjk_one( i );
+        r.point   = s[i].w;
+        return r;
       }
+
+      inline vec3 gjk_point( const gjk_vertex *, const gjk_sub &r ) { return r.point; }
 
       // The axis along which |a| is largest (the first, on a tie).
       inline uint32 gjk_largest_axis( const vec3 &a ) {
@@ -91,7 +96,7 @@ namespace styx {
         const vec3 t  = b - a;
         const fp64 tt = dot( t, t );
         if( tt == 0 ) {
-          return gjk_one( i );
+          return gjk_one( s, i );
         }
         const vec3   p  = a - t * ( dot( a, t ) / tt );
         const uint32 k  = gjk_largest_axis( t );
@@ -105,9 +110,10 @@ namespace styx {
           r.index[1]  = j;
           r.weight[0] = ca / mu;
           r.weight[1] = cb / mu;
+          r.point     = p;
           return r;
         }
-        return gjk_one( gjk_same_sign( mu, ca ) ? i : j );
+        return gjk_one( s, gjk_same_sign( mu, ca ) ? i : j );
       }
 
       // Twice the signed area of p, q, r projected onto the plane of axes k and l.
@@ -144,16 +150,33 @@ namespace styx {
       // The closest point to the origin on triangle i, j, k. The origin is projected onto the
       // plane, and its weights come from signed areas in the coordinate plane where the
       // triangle's projection is largest (S2D). When a weight isn't positive, the origin lies
-      // beyond the opposite edge, and the answer is on one of those edges.
+      // beyond the opposite edge, and the answer is on one of those edges. The plane's normal is
+      // the cross product of the two shortest edges, from the corner opposite the longest: on a
+      // sliver (two corners close, one far) the two long edges are nearly parallel, and their
+      // cross product would lose the short edge's digits to rounding of the long ones.
       inline gjk_sub gjk_triangle( const gjk_vertex *s, uint32 i, uint32 j, uint32 k ) {
-        const vec3 a  = s[i].w;
-        const vec3 b  = s[j].w;
-        const vec3 c  = s[k].w;
-        const vec3 n  = cross( b - a, c - a );
+        const vec3 a   = s[i].w;
+        const vec3 b   = s[j].w;
+        const vec3 c   = s[k].w;
+        const vec3 ab  = b - a;
+        const vec3 bc  = c - b;
+        const vec3 ca_ = a - c;
+        const fp64 lab = dot( ab, ab ), lbc = dot( bc, bc ), lca = dot( ca_, ca_ );
+        vec3       n, apex; // either way round: the projection and the axes don't depend on it
+        if( lab >= lbc && lab >= lca ) {
+          n    = cross( bc, ca_ ); // apex c
+          apex = c;
+        } else if( lbc >= lca ) {
+          n    = cross( ca_, ab ); // apex a
+          apex = a;
+        } else {
+          n    = cross( ab, bc ); // apex b
+          apex = b;
+        }
         const fp64 nn = dot( n, n );
         fp64       ca = 0, cb = 0, cc = 0, mu = 0;
         if( nn > 0 ) {
-          const vec3   p = n * ( dot( a, n ) / nn );
+          const vec3   p = n * ( dot( apex, n ) / nn );
           const uint32 x = gjk_largest_axis( n );
           const uint32 u = x == 2 ? 0 : x + 1;
           const uint32 w = u == 2 ? 0 : u + 1;
@@ -170,6 +193,7 @@ namespace styx {
             r.weight[0] = ca / mu;
             r.weight[1] = cb / mu;
             r.weight[2] = cc / mu;
+            r.point     = p;
             return r;
           }
         }
@@ -210,6 +234,7 @@ namespace styx {
           r.weight[1] = c1 / m;
           r.weight[2] = c2 / m;
           r.weight[3] = c3 / m;
+          r.point     = vec3( 0, 0, 0 ); // the origin is inside
           return r;
         }
         gjk_best best = gjk_none();
@@ -231,7 +256,7 @@ namespace styx {
       inline gjk_sub gjk_closest( const gjk_vertex *s, uint32 count ) {
         switch( count ) {
           case 1: {
-            return gjk_one( 0 );
+            return gjk_one( s, 0 );
           } break;
           case 2: {
             return gjk_segment( s, 0, 1 );

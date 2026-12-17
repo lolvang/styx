@@ -72,7 +72,8 @@ namespace styx {
           case shape_point:
           case shape_ellipsoid:
           case shape_hull:
-          case shape_polygon_hull: {
+          case shape_polygon_hull:
+          case shape_bundled_hull: {
           } break;
           case shape_segment: {
             if( fabs( d.y ) <= feature_sin ) {
@@ -227,22 +228,37 @@ namespace styx {
             f.points    = scratch.push_array<vec3>( 1 );
             f.points[0] = core_support( s.core, l );
           }
-        } else if( s.core.type == shape_polygon_hull ) {
-          // As a hull's, the face read from its list.
-          const polygon_hull &h    = *s.core.params.polygon_hull.data;
-          uint32              best = 0;
-          fp64                most = -2;
-          for( uint32 k = 0; k < h.face_count; ++k ) {
-            const fp64 a = dot( h.normals[k], l );
-            if( a > most ) {
-              most = a;
-              best = k;
+        } else if( s.core.type == shape_polygon_hull || s.core.type == shape_bundled_hull ) {
+          // As a hull's, the face read from its list; the bundled hull finds it with the SIMD
+          // scan (the lowest index among equals, as the loop).
+          polygon_view h    = s.core.type == shape_polygon_hull ?
+                                polygon_view_of( *s.core.params.polygon_hull.data ) :
+                                polygon_view_of( *s.core.params.bundled_hull.data );
+          uint32       best = 0;
+          if( s.core.type == shape_bundled_hull ) {
+            const bundled_hull &b = *s.core.params.bundled_hull.data;
+            best = b.face_count > 0 ?
+                     batch::furthest_along( b.nx, b.ny, b.nz, b.face_padded_count, l ) :
+                     0;
+          } else {
+            // The scan's formula (as hull_dot), so both hulls choose the same face.
+            fp64 most = -DBL_MAX;
+            for( uint32 k = 0; k < h.face_count; ++k ) {
+              const vec3 n = h.normals[k];
+              const fp64 a = n.x * l.x + n.y * l.y + n.z * l.z;
+              if( a > most ) {
+                most = a;
+                best = k;
+              }
             }
           }
-          if( h.face_count > 0 && ( h.dimension == 3 || most >= feature_cos ) ) {
+          if(
+            h.face_count > 0 &&
+            ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
+          ) {
             const uint32 b = h.face_first[best];
             f.count        = h.face_first[best + 1] - b;
-            normal         = h.normals[best];
+            normal         = polygon_normal( h, best );
             f.points       = scratch.push_array<vec3>( f.count );
             for( uint32 k = 0; k < f.count; ++k ) {
               const uint32 v = h.face_vertices[b + k];

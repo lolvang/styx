@@ -1167,6 +1167,46 @@ namespace styx {
           }
           CHECK( same_mesh );
         }
+        // The bundled hull: the polygon hull's parts and its normals' bits, and the same face
+        // chosen by the SIMD scan as by the loop, in every direction.
+        const bundled_hull_build b = make_bundled_hull( points, n, a, s, o );
+        REQUIRE( b.hull != nullptr );
+        const bundled_hull &w = *b.hull;
+        CHECK( w.face_count == h.face_count );
+        CHECK( w.face_padded_count % 4 == 0 );
+        CHECK( std::memcmp( w.x, h.x, 8 * h.padded_count ) == 0 );
+        CHECK( std::memcmp( w.offsets, h.offsets, 8 * h.face_count ) == 0 );
+        CHECK( std::memcmp( w.face_first, h.face_first, 4 * ( h.face_count + 1 ) ) == 0 );
+        CHECK(
+          std::memcmp( w.face_vertices, h.face_vertices, 4 * h.face_first[h.face_count] ) == 0
+        );
+        CHECK( b.report.error == g.report.error );
+        bool normals_same = true;
+        for( uint32 f = 0; f < w.face_padded_count; ++f ) {
+          const vec3 m = h.normals[f < h.face_count ? f : 0];
+          normals_same = normals_same && w.nx[f] == m.x && w.ny[f] == m.y && w.nz[f] == m.z;
+        }
+        CHECK( normals_same );
+        const shape sb            = make_hull( vec3( 0.5, 1, 0 ), q, b.hull );
+        bool        features_same = true;
+        for( int i = 0; i < 400; ++i ) {
+          vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          d                                               = d / len( d );
+          const std::size_t                          mark = s.pos();
+          const geometric::helpers::manifold_feature fg   = geometric::helpers::feature( sg, d, s );
+          const geometric::helpers::manifold_feature fb   = geometric::helpers::feature( sb, d, s );
+          features_same                                   = features_same && fg.count == fb.count;
+          for( uint32 k = 0; features_same && k < fg.count; ++k ) {
+            // component by component: a vec3 may have padding nobody writes
+            features_same = fg.points[k].x == fb.points[k].x && fg.points[k].y == fb.points[k].y &&
+                            fg.points[k].z == fb.points[k].z;
+          }
+          s.pop( s.pos() - mark );
+          features_same = features_same && dot( support( sb, d ), d ) == dot( support( sg, d ), d );
+        }
+        CHECK( features_same );
+        const manifold_res mb = manifold( sb, ground, s );
+        CHECK( mb.count == mg.count );
         a.reset();
         s.reset();
       }

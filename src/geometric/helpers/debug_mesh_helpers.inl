@@ -481,8 +481,9 @@ namespace styx {
       }
 
 
-      // An unrounded polygon hull: each face from its list, as a fan, with the face's normal.
-      inline debug_mesh dm_polygon_faces( const polygon_hull &h, mem::arena_ref out ) {
+      // An unrounded polygon or bundled hull: each face from its list, as a fan, with the face's
+      // normal.
+      inline debug_mesh dm_polygon_faces( const polygon_view &h, mem::arena_ref out ) {
         const uint32 nv  = h.face_first[h.face_count];
         const uint32 nt  = nv - 2 * h.face_count;
         vec3f       *pos = out.push_array<vec3f>( nv );
@@ -494,7 +495,7 @@ namespace styx {
           for( uint32 k = b; k < e; ++k ) {
             const uint32 v = h.face_vertices[k];
             pos[k]         = dm_float( vec3( h.x[v], h.y[v], h.z[v] ) );
-            nor[k]         = dm_float( h.normals[f] );
+            nor[k]         = dm_float( polygon_normal( h, f ) );
           }
           for( uint32 k = b + 1; k + 1 < e; ++k ) {
             idx[t++] = b;

@@ -139,26 +139,25 @@ namespace styx {
         return best;
       }
 
-      // The origin projected onto face f, as weights of its corners (the signed-volume triangle
+      // The origin projected onto a face, as weights of its corners (the signed-volume triangle
       // step).
-      inline gjk_sub epa_weights( const epa_polytope &poly, uint32 f ) {
+      inline gjk_sub epa_weights( const epa_polytope &poly, const fm_face &face ) {
         gjk_vertex t[3];
         for( uint32 k = 0; k < 3; ++k ) {
-          t[k].w = poly.mesh.points[poly.mesh.faces[f].v[k]];
+          t[k].w = poly.mesh.points[face.v[k]];
         }
         return gjk_triangle( t, 0, 1, 2 );
       }
 
-      // The origin projected onto the plane of face f, as the corners' weights (some negative when
+      // The origin projected onto the plane of a face, as the corners' weights (some negative when
       // the projection lies outside the triangle).
-      inline gjk_sub epa_plane_weights( const epa_polytope &poly, uint32 f ) {
-        const fm_face &face = poly.mesh.faces[f];
-        const vec3    &w0   = poly.mesh.points[face.v[0]];
-        const vec3    &w1   = poly.mesh.points[face.v[1]];
-        const vec3    &w2   = poly.mesh.points[face.v[2]];
-        const vec3     q    = face.normal * face.offset;
-        const fp64     all  = dot( face.normal, cross( w1 - w0, w2 - w0 ) );
-        gjk_sub        w;
+      inline gjk_sub epa_plane_weights( const epa_polytope &poly, const fm_face &face ) {
+        const vec3 &w0  = poly.mesh.points[face.v[0]];
+        const vec3 &w1  = poly.mesh.points[face.v[1]];
+        const vec3 &w2  = poly.mesh.points[face.v[2]];
+        const vec3  q   = face.normal * face.offset;
+        const fp64  all = dot( face.normal, cross( w1 - w0, w2 - w0 ) );
+        gjk_sub     w;
         w.count     = 3;
         w.index[0]  = 0;
         w.index[1]  = 1;
@@ -169,49 +168,51 @@ namespace styx {
         return w;
       }
 
-      // The result at face `best`: its depth and normal, and the points of A and B at the origin's
-      // projection. A flat part of A - B is split into coplanar triangles with the same offset,
-      // and the projection may lie in another of them than `best`: then that one gives the points.
-      // On a curved flat part (a cylinder's cap) the triangles only fill a polygon inside it, and
-      // the projection may lie in none of them: then the plane's weights give the points (exact
-      // when one side's points are the same at every corner, as against a cap).
-      inline epa_res epa_at_face( const epa_polytope &poly, uint32 best, fp64 eps ) {
-        const epa_mesh &m = poly.mesh;
-        uint32          f = best;
-        gjk_sub         w = epa_weights( poly, best );
+      // The result at face b, a copy of the face that was closest: its depth and normal, and the
+      // points of A and B at the origin's projection. A flat part of A - B is split into coplanar
+      // triangles with the same offset, and the projection may lie in another of them than b:
+      // then that one gives the points. On a curved flat part (a cylinder's cap) the triangles
+      // only fill a polygon inside it, and the projection may lie in none of them: then the
+      // plane's weights give the points (exact when one side's points are the same at every
+      // corner, as against a cap). `slot` is b's slot when the mesh is as it was then, else
+      // qh_none: after EPA went on, the coplanar faces are those alive now.
+      inline epa_res epa_at_face(
+        const epa_polytope &poly, const fm_face &b, uint32 slot, fp64 eps
+      ) {
+        const epa_mesh &m    = poly.mesh;
+        const fm_face  *face = &b;
+        gjk_sub         w    = epa_weights( poly, b );
         if( w.count < 3 ) {
-          const fm_face &b = m.faces[best];
           for( uint32 g = 0; g < uint32( m.faces.count ); ++g ) {
             const fm_face &x = m.faces[g];
             if(
-              g == best || !x.alive || x.offset > b.offset + eps ||
+              g == slot || !x.alive || x.offset > b.offset + eps ||
               dot( x.normal, b.normal ) < 1 - 1e-12
             ) {
               continue;
             }
-            const gjk_sub wg = epa_weights( poly, g );
+            const gjk_sub wg = epa_weights( poly, x );
             if( wg.count == 3 ) {
-              f = g;
-              w = wg;
+              face = &x;
+              w    = wg;
               break;
             }
           }
           if( w.count < 3 ) {
-            w = epa_plane_weights( poly, best );
+            w = epa_plane_weights( poly, b );
           }
         }
-        const fm_face &face = m.faces[f];
-        epa_res        r;
+        epa_res r;
         r.volume     = true;
         r.converged  = false;
         r.iterations = 0;
-        r.depth      = m.faces[best].offset;
-        r.normal     = -m.faces[best].normal;
-        r.point_a    = poly.pa[face.v[w.index[0]]] * w.weight[0];
-        r.point_b    = poly.pb[face.v[w.index[0]]] * w.weight[0];
+        r.depth      = b.offset;
+        r.normal     = -b.normal;
+        r.point_a    = poly.pa[face->v[w.index[0]]] * w.weight[0];
+        r.point_b    = poly.pb[face->v[w.index[0]]] * w.weight[0];
         for( uint32 k = 1; k < w.count; ++k ) {
-          r.point_a += poly.pa[face.v[w.index[k]]] * w.weight[k];
-          r.point_b += poly.pb[face.v[w.index[k]]] * w.weight[k];
+          r.point_a += poly.pa[face->v[w.index[k]]] * w.weight[k];
+          r.point_b += poly.pb[face->v[w.index[k]]] * w.weight[k];
         }
         return r;
       }
@@ -310,22 +311,28 @@ namespace styx {
           // The closest face's offset is a lower bound on the depth and never falls; the support
           // value in a face's normal is an upper bound. Rounding can break the polytope when the
           // bounds are close: then the lower bound falls or passes the upper bound, and EPA keeps
-          // the last face that was right.
-          fp64   upper      = DBL_MAX;
-          bool   have       = false;
-          uint32 iterations = 0;
-          bool   converged  = false;
+          // the last face that was right. Its result (the weights, a triangle step) is made once,
+          // after the loop, from a copy of the face: most runs end at the face they last chose,
+          // with the polytope as it was, so the copy and the polytope give the same result as
+          // making it each iteration did (27 times a deep query in explorations/collision).
+          fp64    upper      = DBL_MAX;
+          bool    have       = false;
+          uint32  iterations = 0;
+          bool    converged  = false;
+          fm_face kept;          // the last face that was right
+          uint32  kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
           for( ;; ) {
             const uint32 best = epa_closest( poly.mesh );
             if( best == qh_none ) {
               break;
             }
             const fm_face &face = poly.mesh.faces[best];
-            if( have && ( face.offset < res.depth - eps || face.offset > upper + eps ) ) {
+            if( have && ( face.offset < kept.offset - eps || face.offset > upper + eps ) ) {
               break;
             }
-            res  = epa_at_face( poly, best, eps );
-            have = true;
+            kept      = face;
+            kept_slot = best;
+            have      = true;
             if( iterations == epa_max_iterations ) {
               break;
             }
@@ -345,9 +352,12 @@ namespace styx {
             if( poly.mesh.horizon.count < 3 ) {
               break;
             }
+            kept_slot = qh_none; // the cone kills kept's face, and its slot may be reused
             poly.mesh.add_cone( eye );
           }
-          if( !have ) {
+          if( have ) {
+            res = epa_at_face( poly, kept, kept_slot, eps );
+          } else {
             // Every face collapsed: rounding left no volume after all.
             res = epa_flat( p[0], vec3( 0, 1, 0 ), len( hint ) > 0 ? hint : vec3( 0, 1, 0 ) );
           }

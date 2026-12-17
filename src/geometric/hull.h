@@ -208,6 +208,11 @@ namespace styx {
       hull_build_report   report;
     };
 
+    struct bundled_hull_build {
+      const bundled_hull *hull; // nullptr when count is 0
+      hull_build_report   report;
+    };
+
     // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
     // functions without options; the filter's share only when it runs. Measuring the error
     // pushes to scratch, and gives back before returning, 16 bytes per face corner, 8 per vertex,
@@ -228,6 +233,15 @@ namespace styx {
     // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory
     // in out: the vertices, 36 bytes per face and 4 per face corner.
     polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
+    );
+
+    // The polygon hull with its normals in SIMD bundles (bundled_hull, shape.h): the same build
+    // and hull, the normals as separate x, y and z arrays so the manifold's face search is a
+    // SIMD scan. Memory in out: the vertices, 36 bytes per face (rounded up to 4 faces for the
+    // normals) and 4 per face corner.
+    bundled_hull_build make_bundled_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );

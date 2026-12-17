@@ -828,39 +828,104 @@ namespace styx {
         return r;
       }
 
+      // The parts the polygon and bundled hulls share, in out: the vertices, the face lists and
+      // the planes' offsets (each the corners' largest distance along the normal).
+      struct hull_polygon_parts {
+        fp64   *x;
+        fp64   *y;
+        fp64   *z;
+        uint32 *face_first;
+        uint32 *face_vertices;
+        fp64   *offsets;
+      };
+
+      inline hull_polygon_parts hull_form_polygon_parts( const hull_form &h, mem::arena_ref out ) {
+        hull_polygon_parts r;
+        const uint32       nf = h.face_count;
+        r.x                   = out.push_array<fp64>( h.padded_count );
+        r.y                   = out.push_array<fp64>( h.padded_count );
+        r.z                   = out.push_array<fp64>( h.padded_count );
+        std::memcpy( r.x, h.x, sizeof( fp64 ) * h.padded_count );
+        std::memcpy( r.y, h.y, sizeof( fp64 ) * h.padded_count );
+        std::memcpy( r.z, h.z, sizeof( fp64 ) * h.padded_count );
+        r.face_first    = out.push_array<uint32>( nf + 1 );
+        r.face_vertices = out.push_array<uint32>( h.face_first[nf] );
+        std::memcpy( r.face_first, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
+        std::memcpy( r.face_vertices, h.corners, sizeof( uint32 ) * h.face_first[nf] );
+        r.offsets = out.push_array<fp64>( nf );
+        for( uint32 f = 0; f < nf; ++f ) {
+          fp64 o = -DBL_MAX;
+          for( uint32 k = r.face_first[f]; k < r.face_first[f + 1]; ++k ) {
+            const uint32 v = r.face_vertices[k];
+            const fp64   d = dot( h.normals[f], vec3( r.x[v], r.y[v], r.z[v] ) );
+            o              = d > o ? d : o;
+          }
+          r.offsets[f] = o;
+        }
+        return r;
+      }
+
       // The polygon hull (polygon_hull) from the form: its face lists and the planes through
       // the vertices (the corners' largest distance along the normal), no adjacency.
       inline const polygon_hull *hull_form_polygons( const hull_form &h, mem::arena_ref out ) {
-        const hull_copied c      = hull_form_copy( h, out );
-        const uint32      nf     = h.face_count;
-        uint32           *ffirst = out.push_array<uint32>( nf + 1 );
-        uint32           *fverts = out.push_array<uint32>( h.face_first[nf] );
-        std::memcpy( ffirst, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
-        std::memcpy( fverts, h.corners, sizeof( uint32 ) * h.face_first[nf] );
-        fp64 *offsets = out.push_array<fp64>( nf );
+        const hull_polygon_parts c       = hull_form_polygon_parts( h, out );
+        const uint32             nf      = h.face_count;
+        vec3                    *normals = out.push_array<vec3>( nf );
         for( uint32 f = 0; f < nf; ++f ) {
-          fp64 o = -DBL_MAX;
-          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
-            const uint32 v = fverts[k];
-            const fp64   d = dot( c.normals[f], vec3( c.x[v], c.y[v], c.z[v] ) );
-            o              = d > o ? d : o;
-          }
-          offsets[f] = o;
+          normals[f] = h.normals[f];
         }
-        polygon_hull *r  = out.push<polygon_hull>();
-        r->x             = c.x;
-        r->y             = c.y;
-        r->z             = c.z;
-        r->normals       = c.normals;
-        r->offsets       = offsets;
-        r->face_first    = ffirst;
-        r->face_vertices = fverts;
-        r->vertex_count  = h.vertex_count;
-        r->padded_count  = h.padded_count;
-        r->face_count    = nf;
-        r->dimension     = h.dimension;
-        r->volume        = h.volume;
-        r->centroid      = h.centroid;
+        const uint32 *ffirst  = c.face_first;
+        const uint32 *fverts  = c.face_vertices;
+        const fp64   *offsets = c.offsets;
+        polygon_hull *r       = out.push<polygon_hull>();
+        r->x                  = c.x;
+        r->y                  = c.y;
+        r->z                  = c.z;
+        r->normals            = normals;
+        r->offsets            = offsets;
+        r->face_first         = ffirst;
+        r->face_vertices      = fverts;
+        r->vertex_count       = h.vertex_count;
+        r->padded_count       = h.padded_count;
+        r->face_count         = nf;
+        r->dimension          = h.dimension;
+        r->volume             = h.volume;
+        r->centroid           = h.centroid;
+        return r;
+      }
+
+      // The bundled hull from the form: the polygon hull's parts, and the normals in separate x,
+      // y and z arrays padded with face 0.
+      inline const bundled_hull *hull_form_bundled( const hull_form &h, mem::arena_ref out ) {
+        const hull_polygon_parts c   = hull_form_polygon_parts( h, out );
+        const uint32             nf  = h.face_count;
+        const uint32             nfp = ( nf + 3 ) & ~3u;
+        fp64                    *nx  = out.push_array<fp64>( nfp );
+        fp64                    *ny  = out.push_array<fp64>( nfp );
+        fp64                    *nz  = out.push_array<fp64>( nfp );
+        for( uint32 f = 0; f < nfp; ++f ) {
+          const vec3 n = h.normals[f < nf ? f : 0];
+          nx[f]        = n.x;
+          ny[f]        = n.y;
+          nz[f]        = n.z;
+        }
+        bundled_hull *r      = out.push<bundled_hull>();
+        r->x                 = c.x;
+        r->y                 = c.y;
+        r->z                 = c.z;
+        r->nx                = nx;
+        r->ny                = ny;
+        r->nz                = nz;
+        r->offsets           = c.offsets;
+        r->face_first        = c.face_first;
+        r->face_vertices     = c.face_vertices;
+        r->vertex_count      = h.vertex_count;
+        r->padded_count      = h.padded_count;
+        r->face_count        = nf;
+        r->face_padded_count = nfp;
+        r->dimension         = h.dimension;
+        r->volume            = h.volume;
+        r->centroid          = h.centroid;
         return r;
       }
 
@@ -3007,6 +3072,30 @@ namespace styx {
                                     h.dimension,
                                     h.centroid };
         return hull_error( v, points, n, scratch );
+      }
+
+      inline fp64 hull_error_bundled(
+        const bundled_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        // The error view reads vec3 normals: gathered in scratch, given back after.
+        const std::size_t mark    = scratch.pos();
+        vec3             *normals = scratch.push_array<vec3>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          normals[f] = vec3( h.nx[f], h.ny[f], h.nz[f] );
+        }
+        const hull_error_view v = { h.x,
+                                    h.y,
+                                    h.z,
+                                    normals,
+                                    h.face_first,
+                                    h.face_vertices,
+                                    h.vertex_count,
+                                    h.face_count,
+                                    h.dimension,
+                                    h.centroid };
+        const fp64            e = hull_error( v, points, n, scratch );
+        scratch.pop( scratch.pos() - mark );
+        return e;
       }
 
       inline fp64 hull_error_polygons(

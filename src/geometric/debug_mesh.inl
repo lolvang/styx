@@ -22,7 +22,17 @@ namespace styx {
         core.type == shape_polygon_hull && core.radius == 0 &&
         core.params.polygon_hull.data->face_count > 0
       ) {
-        return helpers::dm_polygon_faces( *core.params.polygon_hull.data, out );
+        return helpers::dm_polygon_faces(
+          helpers::polygon_view_of( *core.params.polygon_hull.data ), out
+        );
+      }
+      if(
+        core.type == shape_bundled_hull && core.radius == 0 &&
+        core.params.bundled_hull.data->face_count > 0
+      ) {
+        return helpers::dm_polygon_faces(
+          helpers::polygon_view_of( *core.params.bundled_hull.data ), out
+        );
       }
       const std::size_t mark = scratch.pos();
       const debug_mesh  m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
