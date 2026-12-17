@@ -510,6 +510,41 @@ namespace styx {
         return m;
       }
 
+      // The half-edge hull's faces, as dm_polygon_faces: each face's loop from its first corner.
+      inline debug_mesh dm_half_edge_faces( const half_edge_hull &h, mem::arena_ref out ) {
+        const uint32 nv  = h.edge_count;
+        const uint32 nt  = nv - 2 * h.face_count;
+        vec3f       *pos = out.push_array<vec3f>( nv );
+        vec3f       *nor = out.push_array<vec3f>( nv );
+        uint32      *idx = out.push_array<uint32>( 3 * nt );
+        uint32       t   = 0;
+        uint32       b   = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const vec3f  n  = dm_float( vec3( h.nx[f], h.ny[f], h.nz[f] ) );
+          const uint32 e0 = h.face_edge[f];
+          uint32       e  = e0;
+          uint32       k  = b;
+          do {
+            const uint32 v = h.edge_origin[e];
+            pos[k]         = dm_float( vec3( h.x[v], h.y[v], h.z[v] ) );
+            nor[k]         = n;
+            ++k;
+            e = h.edge_next[e];
+          } while( e != e0 );
+          for( uint32 j = b + 1; j + 1 < k; ++j ) {
+            idx[t++] = b;
+            idx[t++] = j;
+            idx[t++] = j + 1;
+          }
+          b = k;
+        }
+        debug_mesh m;
+        m.positions = { pos, nv };
+        m.normals   = { nor, nv };
+        m.indices   = { idx, std::size_t( t ) };
+        return m;
+      }
+
       // make_debug_mesh's sphere or grid mesh, its work memory left in scratch.
       inline debug_mesh dm_make(
         const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,

@@ -120,5 +120,33 @@ namespace styx {
       return r;
     }
 
+    inline half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      half_edge_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The lean build up to the shared form, in scratch, then the layout into out; the error
+      // is measured on the form, which has the same faces.
+      const std::size_t       mark = scratch.pos();
+      const helpers::qh_build b =
+        helpers::quickhull( points, count, out, false, options, scratch, true );
+      r.hull                  = helpers::hull_form_half_edges( b.hull.form, out, scratch );
+      r.report.build_points   = b.build_points;
+      r.report.budget_reached = b.hull.budget_reached;
+      r.report.vertex_count   = r.hull->vertex_count;
+      r.report.face_count     = r.hull->face_count;
+      r.report.dimension      = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_form( b.hull.form, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
   } // namespace geometric
 } // namespace styx

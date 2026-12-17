@@ -73,7 +73,8 @@ namespace styx {
           case shape_ellipsoid:
           case shape_hull:
           case shape_polygon_hull:
-          case shape_bundled_hull: {
+          case shape_bundled_hull:
+          case shape_half_edge_hull: {
           } break;
           case shape_segment: {
             if( fabs( d.y ) <= feature_sin ) {
@@ -263,6 +264,36 @@ namespace styx {
             for( uint32 k = 0; k < f.count; ++k ) {
               const uint32 v = h.face_vertices[b + k];
               f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+            }
+          } else {
+            f.count     = 1;
+            f.points    = scratch.push_array<vec3>( 1 );
+            f.points[0] = core_support( s.core, l );
+          }
+        } else if( s.core.type == shape_half_edge_hull ) {
+          // The face as the bundled hull finds it, its corners walked round its half-edges.
+          const half_edge_hull &h = *s.core.params.half_edge_hull.data;
+          const uint32 best = h.face_count > 0 ?
+                                batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) :
+                                0;
+          if(
+            h.face_count > 0 &&
+            ( h.dimension == 3 ||
+              dot( vec3( h.nx[best], h.ny[best], h.nz[best] ), l ) >= feature_cos )
+          ) {
+            const uint32 e0 = h.face_edge[best];
+            uint32       e  = e0;
+            f.count         = 0;
+            do {
+              ++f.count;
+              e = h.edge_next[e];
+            } while( e != e0 );
+            normal   = vec3( h.nx[best], h.ny[best], h.nz[best] );
+            f.points = scratch.push_array<vec3>( f.count );
+            for( uint32 k = 0; k < f.count; ++k ) {
+              const uint32 v = h.edge_origin[e];
+              f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+              e              = h.edge_next[e];
             }
           } else {
             f.count     = 1;

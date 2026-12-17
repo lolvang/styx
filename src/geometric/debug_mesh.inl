@@ -34,6 +34,12 @@ namespace styx {
           helpers::polygon_view_of( *core.params.bundled_hull.data ), out
         );
       }
+      if(
+        core.type == shape_half_edge_hull && core.radius == 0 &&
+        core.params.half_edge_hull.data->face_count > 0
+      ) {
+        return helpers::dm_half_edge_faces( *core.params.half_edge_hull.data, out );
+      }
       const std::size_t mark = scratch.pos();
       const debug_mesh  m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
       scratch.pop( scratch.pos() - mark );

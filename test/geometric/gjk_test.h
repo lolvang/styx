@@ -81,6 +81,9 @@ namespace styx {
       if( kind == shape_bundled_hull ) {
         return make_hull( p, q, make_bundled_hull( pts, 12, a, a ).hull, r );
       }
+      if( kind == shape_half_edge_hull ) {
+        return make_hull( p, q, make_half_edge_hull( pts, 12, a, a ).hull, r );
+      }
       return make_hull( p, q, make_hull_data( pts, 12, a, a ), r );
     }
 
@@ -337,8 +340,8 @@ namespace styx {
       uint32             most      = 0;
       int                counts[3] = { 0, 0, 0 };
       bool               converged = true, agree = true, normals = true;
-      for( uint32 ka = 0; ka <= shape_bundled_hull; ++ka ) {
-        for( uint32 kb = 0; kb <= shape_bundled_hull; ++kb ) {
+      for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 23, ka, kb ) );
           for( int i = 0; i < 40; ++i ) {
             bool         rounded = i % 2 == 1;
@@ -392,8 +395,8 @@ namespace styx {
       xor_shift::Rng32   rng( 31 );
       fp64               worst = 0;
       bool               agree = true, deep_agree = true;
-      for( uint32 ka = 0; ka <= shape_bundled_hull; ++ka ) {
-        for( uint32 kb = 0; kb <= shape_bundled_hull; ++kb ) {
+      for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 31, ka, kb ) );
           for( int i = 0; i < 20; ++i ) {
             const shape         x  = random_shape( rng, ka, i % 2 == 1, 2.5, a );

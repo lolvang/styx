@@ -213,6 +213,11 @@ namespace styx {
       hull_build_report   report;
     };
 
+    struct half_edge_hull_build {
+      const half_edge_hull *hull; // nullptr when count is 0
+      hull_build_report     report;
+    };
+
     // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
     // functions without options; the filter's share only when it runs. Measuring the error
     // pushes to scratch, and gives back before returning, 16 bytes per face corner, 8 per vertex,
@@ -242,6 +247,17 @@ namespace styx {
     // SIMD scan. Memory in out: the vertices, 36 bytes per face (rounded up to 4 faces for the
     // normals) and 4 per face corner.
     bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
+    );
+
+    // The hull as half-edges and planes (half_edge_hull, shape.h; plan 9b's half-edge layout):
+    // the same build and hull as make_polygon_hull's, its faces as loops of half-edges, so the
+    // support climbs (as the lean hull's) and the manifold's face is walked; the normals bundled
+    // as the bundled hull's. Memory in out: the vertices plus 4 bytes each, 36 bytes per face
+    // (rounded up to 4 faces for the normals) and 12 per face corner (a half-edge each); in
+    // scratch, given back, 20 bytes per face corner and 8 per vertex for the pairing.
+    half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );

@@ -236,16 +236,21 @@ namespace styx {
       // ( x, y, z ). One pass over the vertices for all of them: each pair of opposite
       // directions is one sum's largest and smallest, the same values as the scan's dot
       // products (exact for components -1, 0 and 1) and the same first vertex on a tie.
-      inline void hull_fill_starts( hull_data &h ) {
-        const batch::direction_extremes_res r =
-          batch::direction_extremes( h.x, h.y, h.z, h.vertex_count );
-        h.starts[13] = 0;
+      inline void hull_fill_starts(
+        const fp64 *x, const fp64 *y, const fp64 *z, uint32 count, uint32 starts[27]
+      ) {
+        const batch::direction_extremes_res r = batch::direction_extremes( x, y, z, count );
+        starts[13]                            = 0;
         for( uint32 k = 0; k < batch::direction_pairs; ++k ) {
-          const vec3 d        = batch::direction_of_pair( k );
-          const int  cell     = 9 * ( int( d.x ) + 1 ) + 3 * ( int( d.y ) + 1 ) + int( d.z ) + 1;
-          h.starts[cell]      = r.along[k];
-          h.starts[26 - cell] = r.against[k];
+          const vec3 d      = batch::direction_of_pair( k );
+          const int  cell   = 9 * ( int( d.x ) + 1 ) + 3 * ( int( d.y ) + 1 ) + int( d.z ) + 1;
+          starts[cell]      = r.along[k];
+          starts[26 - cell] = r.against[k];
         }
+      }
+
+      inline void hull_fill_starts( hull_data &h ) {
+        hull_fill_starts( h.x, h.y, h.z, h.vertex_count, h.starts );
       }
 
       // Whether the support climbs: a solid hull of hull_climb_vertices or more with adjacency.
@@ -276,6 +281,47 @@ namespace styx {
 
       inline vec3 hull_support( const hull_data &h, const vec3 &d ) {
         return hull_support_from( h, d, hull_no_warm ).point;
+      }
+
+      // ---- The half-edge hull ------------------------------------------------------------------
+
+      inline fp64 half_edge_dot( const half_edge_hull &h, uint32 v, const vec3 &d ) {
+        return h.x[v] * d.x + h.y[v] * d.y + h.z[v] * d.z;
+      }
+
+      // The climb over the half-edges: round vertex v the half-edges leaving it are e, then the
+      // one after e's twin (which arrives at v) round its face, until e comes back; each one's
+      // twin leaves the neighbour.
+      inline uint32 half_edge_climb( const half_edge_hull &h, uint32 v, const vec3 &d ) {
+        fp64 best = half_edge_dot( h, v, d );
+        for( ;; ) {
+          uint32       to = v;
+          const uint32 e0 = h.vertex_edge[v];
+          uint32       e  = e0;
+          do {
+            const uint32 t = e ^ 1u;
+            const uint32 u = h.edge_origin[t];
+            const fp64   x = half_edge_dot( h, u, d );
+            if( x > best ) {
+              best = x;
+              to   = u;
+            }
+            e = h.edge_next[t];
+          } while( e != e0 );
+          if( to == v ) {
+            return v;
+          }
+          v = to;
+        }
+      }
+
+      // The vertex furthest along d: the scan below hull_climb_vertices and on hulls that are
+      // not solid, else the climb from the start table's vertex for d.
+      inline uint32 half_edge_support( const half_edge_hull &h, const vec3 &d ) {
+        if( h.dimension != 3 || h.vertex_count < hull_climb_vertices ) {
+          return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
+        }
+        return half_edge_climb( h, h.starts[hull_start_cell( d )], d );
       }
 
     } // namespace helpers

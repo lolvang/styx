@@ -164,8 +164,8 @@ namespace styx {
       int    deep = 0, converged = 0, counts[3] = { 0, 0, 0 };
       uint32 most  = 0;
       bool   agree = true, normals = true;
-      for( uint32 ka = 0; ka <= shape_bundled_hull; ++ka ) {
-        for( uint32 kb = 0; kb <= shape_bundled_hull; ++kb ) {
+      for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 37, ka, kb ) );
           for( int i = 0; i < 16; ++i ) {
             std::size_t mark   = a.pos();
@@ -416,8 +416,8 @@ namespace styx {
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 41 );
       hybrid_stats       h = hybrid_none();
-      for( uint32 ka = 0; ka <= shape_bundled_hull; ++ka ) {
-        for( uint32 kb = 0; kb <= shape_bundled_hull; ++kb ) {
+      for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 41, ka, kb ) );
           for( int i = 0; i < 24; ++i ) {
             std::size_t mark   = a.pos();
@@ -452,8 +452,8 @@ namespace styx {
       xor_shift::Rng32   rng( 43 );
       hybrid_stats       h       = hybrid_none();
       const fp64         gaps[3] = { 0.005, -0.002, -0.02 };
-      for( uint32 ka = 0; ka <= shape_bundled_hull; ++ka ) {
-        for( uint32 kb = 0; kb <= shape_bundled_hull; ++kb ) {
+      for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 43, ka, kb ) );
           for( int i = 0; i < 6; ++i ) {
             std::size_t mark = a.pos();
