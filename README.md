@@ -633,6 +633,11 @@ furthest point of all, as Jolt and Box3D do, so the hull is the closest of that 
 order gives; it lies inside the input, and the measured error says by how much the input stands
 out. With a tolerance as well, whichever is reached first ends the build.
 
+`coplanar_list`, off by default, is Jolt's coplanar list: a point near a face's plane but beyond
+its edges waits until the rest are added, and is then dropped if the hull has come within the
+tolerance of it. The lean build's own test already covers that case, so the hull hardly changes;
+the option is kept for comparison.
+
 ```cpp
 convex_hull_build make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
                                     mem::arena_ref scratch, const quickhull_options &options );

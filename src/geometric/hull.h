@@ -178,6 +178,14 @@ namespace styx {
       // count as 4; flat input ignores them.
       uint32 vertex_limit = 0;
       uint32 face_limit   = 0;
+
+      // Jolt's coplanar list, for the lean build with a tolerance: a point that stands at most
+      // the tolerance above its face but not within the tolerance of the hull (beyond the face's
+      // edges) waits on a list instead of being added at once. Once every face's points are
+      // added, the list is handed to the hull as it then is: the points it has come within the
+      // tolerance of are dropped, the rest added. Fewer such points become vertices; the error
+      // bound is the same. Off by default; ignored with a count budget.
+      bool coplanar_list = false;
     };
 
     // What a build made and did.

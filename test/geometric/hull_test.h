@@ -926,6 +926,69 @@ namespace styx {
       CHECK( make_convex_hull( line, 1, a, a, o ).report.error == 0 );
     }
 
+    TEST_CASE( "hull: the coplanar list keeps the error and the vertices input points" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 31 );
+      const std::size_t  n      = 4000;
+      vec3              *points = a.push_array<vec3>( n );
+      for( int kind = 0; kind < 3; ++kind ) {
+        // a thin slab and a thin disc, where points stand beyond sharp edges, and a sphere
+        for( std::size_t i = 0; i < n; ++i ) {
+          vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          if( kind == 0 ) {
+            p.z *= 2e-3;
+          } else if( kind == 1 ) {
+            const fp64 r = sqrt( rng.drand( 0, 1 ) ), t = rng.drand( 0, 6.283185307179586 );
+            p = vec3( r * cos( t ), p.y * 1e-3, r * sin( t ) );
+          } else {
+            p = p / len( p );
+          }
+          points[i] = p + vec3( 1, -2, 3 );
+        }
+        const std::size_t base = a.pos();
+        quickhull_options o;
+        o.measure_error         = true;
+        const hull_data_build l = make_hull_data( points, n, a, s, o );
+        o.coplanar_list         = true;
+        const hull_data_build c = make_hull_data( points, n, a, s, o );
+        // Its vertices are input points, its error within the tolerance.
+        vec3 lo = points[0], hi = points[0];
+        for( std::size_t i = 1; i < n; ++i ) {
+          const vec3 &q = points[i];
+          lo = vec3( q.x < lo.x ? q.x : lo.x, q.y < lo.y ? q.y : lo.y, q.z < lo.z ? q.z : lo.z );
+          hi = vec3( q.x > hi.x ? q.x : hi.x, q.y > hi.y ? q.y : hi.y, q.z > hi.z ? q.z : hi.z );
+        }
+        const fp64 half = 0.5 * len( hi - lo );
+        CHECK( c.report.error >= 0 );
+        CHECK( c.report.error <= hull_default_tolerance * half * ( 1 + 1e-9 ) );
+        bool named = true;
+        for( uint32 v = 0; v < c.hull->vertex_count; ++v ) {
+          const vec3 p     = vec3( c.hull->x[v], c.hull->y[v], c.hull->z[v] ) + c.hull->centroid;
+          bool       found = false;
+          for( std::size_t i = 0; i < n && !found; ++i ) {
+            found = len( p - points[i] ) < 1e-12;
+          }
+          named = named && found;
+        }
+        CHECK( named );
+        if( kind == 2 ) {
+          // On a sphere no point waits: the same hull.
+          CHECK( c.hull->vertex_count == l.hull->vertex_count );
+          CHECK( std::memcmp( c.hull->x, l.hull->x, 8 * l.hull->padded_count ) == 0 );
+        }
+        // Ignored under a count budget.
+        o.vertex_limit           = 16;
+        const hull_data_build cb = make_hull_data( points, n, a, s, o );
+        o.coplanar_list          = false;
+        const hull_data_build lb = make_hull_data( points, n, a, s, o );
+        CHECK( cb.hull->vertex_count == lb.hull->vertex_count );
+        CHECK( std::memcmp( cb.hull->x, lb.hull->x, 8 * lb.hull->padded_count ) == 0 );
+        a.pop( a.pos() - base );
+        s.reset();
+      }
+    }
+
     TEST_CASE( "hull: a count budget stops the build" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 17 );

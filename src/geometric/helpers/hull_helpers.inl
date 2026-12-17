@@ -521,10 +521,11 @@ namespace styx {
       struct qh_target {
         mem::arena_ref arena;
         bool           full;
-        fp64           tolerance    = 0;
-        uint32         vertex_limit = 0; // the count budget of a solid (quickhull_options), 0 none
-        uint32         face_limit   = 0; // in triangles of the build
-        bool           form_only    = false; // stop at the shared form, in scratch (hull_form)
+        fp64           tolerance     = 0;
+        uint32         vertex_limit  = 0; // the count budget of a solid (quickhull_options), 0 none
+        uint32         face_limit    = 0; // in triangles of the build
+        bool           form_only     = false; // stop at the shared form, in scratch (hull_form)
+        bool           coplanar_list = false; // quickhull_options::coplanar_list
       };
 
       // A build's result: the hull it was asked for, the other one null.
@@ -1148,6 +1149,12 @@ namespace styx {
         fp64   *dist   = nullptr; // per point: how far above that face it lies
         uint32  room   = 0;       // faces the lists have room for
         uint32  points = 0;       // points `chosen` has room for
+        // The coplanar list (quickhull_options::coplanar_list): while `defer`, a point at most
+        // m.outside above its face but not within it of the hull goes here instead of to the
+        // face. Room for every point, since each waits at most once.
+        bool      defer          = false;
+        qh_point *deferred       = nullptr;
+        uint32    deferred_count = 0;
       };
 
       inline void qh_make_room( qh_work &w, uint32 faces, uint32 points, mem::arena_ref scratch ) {
@@ -1305,6 +1312,13 @@ namespace styx {
           batch::furthest_planes(
             xyz, 4, count, nx, ny, nz, no, nf, m.eps, w.chosen, w.dist, inside_mostly
           );
+          if( from == nullptr ) {
+            for( uint32 k = 0; k < skips; ++k ) { // the points already in the hull go to no face
+              if( skip[k] < count ) {
+                w.chosen[skip[k]] = nf;
+              }
+            }
+          }
           if( m.outside > m.eps ) {
             // The lean build: a point at most the tolerance above its furthest face counts as
             // inside only when it lies within the tolerance of the hull, which only grows: over
@@ -1324,13 +1338,10 @@ namespace styx {
                                   qh_near_edge( m, f0, q );
               if( within ) {
                 w.chosen[i] = nf;
-              }
-            }
-          }
-          if( from == nullptr ) {
-            for( uint32 k = 0; k < skips; ++k ) { // the points already in the hull go to no face
-              if( skip[k] < count ) {
-                w.chosen[skip[k]] = nf;
+              } else if( w.defer ) {
+                w.deferred[w.deferred_count++] =
+                  from != nullptr ? from[i] : qh_point{ q.x, q.y, q.z, i, 0 };
+                w.chosen[i] = nf;
               }
             }
           }
@@ -2478,6 +2489,10 @@ namespace styx {
         const std::size_t mark   = scratch.pos();
         qh_work           work;
         qh_ring           ring = qh_make_ring( n, scratch );
+        if( lean && out.coplanar_list && out.vertex_limit == 0 && out.face_limit == 0 ) {
+          work.defer    = true;
+          work.deferred = scratch.push_array<qh_point>( n );
+        }
         qh_first_handout( m, points, n, added, extremes > 0, order, work, ring, scratch );
         QH_PHASE( 3 );
         bool budget_reached = false;
@@ -2485,6 +2500,27 @@ namespace styx {
           budget_reached = qh_expand_budget( m, points, n, order, work, ring, out, scratch );
         } else {
           qh_expand( m, points, n, order, work, ring, scratch );
+          if( work.defer && work.deferred_count > 0 ) {
+            // The coplanar list, handed to every live face of the hull as it is now, without
+            // the list, and a second pass over the faces that took any. Its blocks come from the
+            // arena (an empty ring): these faces are old, below where the ring frees blocks.
+            work.defer         = false;
+            const uint32 count = work.deferred_count;
+            qh_make_room( work, uint32( order.count ), count, scratch );
+            uint32 nf = 0;
+            for( std::size_t k = 0; k < order.count; ++k ) {
+              const fm_born fb = order[k];
+              if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
+                work.faces[nf++] = fb.face;
+              }
+            }
+            qh_ring arena_blocks = qh_make_ring( 0, scratch );
+            qh_distribute(
+              m, nf, work.deferred, points, nullptr, 0, count, false, work, arena_blocks,
+              order.count, uint32( order.count ), scratch
+            );
+            qh_expand( m, points, n, order, work, arena_blocks, scratch );
+          }
         }
         QH_PHASE( 4 );
         const qh_live lf = qh_live_faces( m, order, live, number );
@@ -3275,12 +3311,14 @@ namespace styx {
         const vec3 *points, std::size_t n, mem::arena_ref out, bool full,
         const quickhull_options &options, mem::arena_ref scratch, bool form_only = false
       ) {
-        const qh_target  target = { out,
-                                    full,
-                                    full ? 0 : options.tolerance,
-                                    options.vertex_limit,
-                                    options.face_limit,
-                                    form_only };
+        const qh_target target =
+          { out,
+            full,
+            full ? 0 : options.tolerance,
+            options.vertex_limit,
+            options.face_limit,
+            form_only,
+            options.coplanar_list };
         const bool       prune  = options.interior != hull_interior_none;
         qh_filter_limits limits = { options.filter_region_points, options.filter_stop };
         if( prune && n >= options.filter_points && n < 0x7fffffff ) {
