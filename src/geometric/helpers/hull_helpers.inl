@@ -1365,6 +1365,80 @@ namespace styx {
       }
 
       // Writes the hull asked for: the shared form, then its layout.
+      // The thin-face check (hull_thin_faces): a solid's faces narrower than `width`, and the
+      // narrowest face's width, both relative to half the bounding box diagonal of its vertices.
+      // A face's width is, over its edges, the furthest corner from the edge's line, at the edge
+      // where that is least (a triangle's: its least height). Over corner lists.
+      struct hull_face_lists {
+        const fp64   *x;
+        const fp64   *y;
+        const fp64   *z;
+        const uint32 *face_first;
+        const uint32 *corners;
+        uint32        vertex_count;
+        uint32        face_count;
+        uint32        dimension;
+      };
+
+      inline hull_thin_report hull_thin( const hull_face_lists &h, fp64 width ) {
+        hull_thin_report r = { 0, -1 };
+        if( h.dimension != 3 || h.vertex_count == 0 ) {
+          return r;
+        }
+        vec3 lo( h.x[0], h.y[0], h.z[0] ), hi = lo;
+        for( uint32 v = 1; v < h.vertex_count; ++v ) {
+          const vec3 p( h.x[v], h.y[v], h.z[v] );
+          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
+          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
+        }
+        const fp64 unit = 0.5 * len( hi - lo );
+        if( unit == 0 ) {
+          return r;
+        }
+        // In squares, one root at the end: a triangle's least height is twice its area over its
+        // longest side; a polygon's width per edge is its furthest corner's cross product with
+        // the edge over the edge's length.
+        const fp64 limit    = width * unit;
+        const fp64 limit2   = limit * limit;
+        fp64       thinnest = DBL_MAX;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+          fp64         w2;
+          if( e - b == 3 ) {
+            const uint32 i = h.corners[b], j = h.corners[b + 1], k = h.corners[b + 2];
+            const vec3   p( h.x[i], h.y[i], h.z[i] );
+            const vec3   q( h.x[j], h.y[j], h.z[j] );
+            const vec3   c( h.x[k], h.y[k], h.z[k] );
+            const fp64   a2 = dot( cross( q - p, c - p ), cross( q - p, c - p ) );
+            fp64         l2 = dot( q - p, q - p );
+            l2              = dot( c - q, c - q ) > l2 ? dot( c - q, c - q ) : l2;
+            l2              = dot( p - c, p - c ) > l2 ? dot( p - c, p - c ) : l2;
+            w2              = l2 > 0 ? a2 / l2 : 0;
+          } else {
+            w2 = DBL_MAX;
+            for( uint32 k = b; k < e; ++k ) {
+              const uint32 i = h.corners[k], j = h.corners[k + 1 == e ? b : k + 1];
+              const vec3   p( h.x[i], h.y[i], h.z[i] );
+              const vec3   d  = vec3( h.x[j], h.y[j], h.z[j] ) - p;
+              const fp64   l2 = dot( d, d );
+              fp64         m2 = 0;
+              for( uint32 c = b; c < e; ++c ) {
+                const uint32 v = h.corners[c];
+                const vec3   x = cross( vec3( h.x[v], h.y[v], h.z[v] ) - p, d );
+                m2             = dot( x, x ) > m2 ? dot( x, x ) : m2;
+              }
+              const fp64 t2 = l2 > 0 ? m2 / l2 : 0;
+              w2            = t2 < w2 ? t2 : w2;
+            }
+          }
+          r.thin_faces += w2 < limit2 ? 1 : 0;
+          thinnest = w2 < thinnest ? w2 : thinnest;
+        }
+        thinnest        = sqrt( thinnest ) / unit;
+        r.thinnest_face = h.face_count > 0 ? thinnest : -1;
+        return r;
+      }
+
       inline qh_result qh_write(
         const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
         std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,

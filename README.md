@@ -643,6 +643,12 @@ normals are within that angle, as PhysX does after its build, while the merged f
 `merge_distance` of flat and convex. The vertices and the error are unchanged; round hulls get
 about half the faces for 1.4 to 2.6 times the build, noisy boxes far fewer for a few percent.
 
+`hull_thin_faces` is Box3D's thin-face check, run on a finished hull rather than in the build:
+it counts the faces narrower than a width (relative to half the diagonal) and gives the
+narrowest, for 1 to 5% of a build's time. Box3D fails the build at 0.001 of the extent; styx's
+tolerance pruning keeps faces wide, so a thin face points at thin or degenerate input, which is
+worth checking on assets before they are used.
+
 ```cpp
 convex_hull_build make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
                                     mem::arena_ref scratch, const quickhull_options &options );

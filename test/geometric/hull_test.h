@@ -1041,6 +1041,100 @@ namespace styx {
       }
     }
 
+    TEST_CASE( "hull: the thin-face check counts the narrow faces" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 53 );
+      const std::size_t  n      = 3000;
+      vec3              *points = a.push_array<vec3>( n );
+      for( int kind = 0; kind < 3; ++kind ) {
+        // a slab 1e-3 thick, whose sides are thin, a sphere and a flat disc
+        for( std::size_t i = 0; i < n; ++i ) {
+          vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          if( kind == 0 ) {
+            p.y *= 1e-3;
+          } else if( kind == 1 ) {
+            p = p / len( p );
+          } else {
+            p.y = 0;
+          }
+          points[i] = p + vec3( 0.5, 1, -2 );
+        }
+        const std::size_t          base = a.pos();
+        const quickhull_options    o;
+        const convex_hull_build    full  = make_convex_hull( points, n, a, s, o );
+        const hull_data_build      lean  = make_hull_data( points, n, a, s, o );
+        const polygon_hull_build   poly  = make_polygon_hull( points, n, a, s, o );
+        const bundled_hull_build   bund  = make_bundled_hull( points, n, a, s, o );
+        const half_edge_hull_build half  = make_half_edge_hull( points, n, a, s, o );
+        const fp64                 width = 1e-2;
+        const std::size_t          mark  = s.pos();
+        const hull_thin_report     tf    = hull_thin_faces( *full.hull, width );
+        const hull_thin_report     tl    = hull_thin_faces( *lean.hull, width, s );
+        const hull_thin_report     tp    = hull_thin_faces( *poly.hull, width );
+        const hull_thin_report     tb    = hull_thin_faces( *bund.hull, width );
+        const hull_thin_report     th    = hull_thin_faces( *half.hull, width, s );
+        CHECK( s.pos() == mark ); // the walks' scratch given back
+        // The lean layouts have the same faces, so the same report.
+        CHECK( tp.thin_faces == tl.thin_faces );
+        CHECK( tp.thinnest_face == tl.thinnest_face );
+        CHECK( tb.thin_faces == tl.thin_faces );
+        CHECK( tb.thinnest_face == tl.thinnest_face );
+        CHECK( th.thin_faces == tl.thin_faces );
+        CHECK( th.thinnest_face == tl.thinnest_face );
+        if( kind == 2 ) {
+          // a flat hull has no solid's faces to check
+          CHECK( tl.thinnest_face == -1 );
+          CHECK( tf.thinnest_face == -1 );
+        } else {
+          CHECK( tf.thinnest_face > 0 );
+          CHECK( tl.thinnest_face > 0 );
+          if( kind == 0 ) {
+            CHECK( tl.thin_faces > 0 );
+            CHECK( tf.thin_faces > 0 );
+            CHECK( tl.thinnest_face < 1e-2 );
+          } else {
+            CHECK( tl.thin_faces * 100 < lean.hull->face_count ); // a few at most
+          }
+          // The count is the faces whose least height, by a triangle fan of the face, is below
+          // the width: counted here on the polygon hull, whose faces are convex.
+          const polygon_hull &h = *poly.hull;
+          vec3                lo( h.x[0], h.y[0], h.z[0] ), hi = lo;
+          for( uint32 v = 1; v < h.vertex_count; ++v ) {
+            lo = vec3(
+              h.x[v] < lo.x ? h.x[v] : lo.x, h.y[v] < lo.y ? h.y[v] : lo.y,
+              h.z[v] < lo.z ? h.z[v] : lo.z
+            );
+            hi = vec3(
+              h.x[v] > hi.x ? h.x[v] : hi.x, h.y[v] > hi.y ? h.y[v] : hi.y,
+              h.z[v] > hi.z ? h.z[v] : hi.z
+            );
+          }
+          const fp64 unit    = 0.5 * len( hi - lo );
+          uint32     counted = 0;
+          for( uint32 f = 0; f < h.face_count; ++f ) {
+            const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+            fp64         w = 1e300;
+            for( uint32 k = b; k < e; ++k ) {
+              const uint32 i = h.face_vertices[k], j = h.face_vertices[k + 1 == e ? b : k + 1];
+              const vec3   p( h.x[i], h.y[i], h.z[i] );
+              const vec3   d = vec3( h.x[j], h.y[j], h.z[j] ) - p;
+              fp64         m = 0;
+              for( uint32 c = b; c < e; ++c ) {
+                const uint32 v = h.face_vertices[c];
+                const fp64   t = len( cross( vec3( h.x[v], h.y[v], h.z[v] ) - p, d ) ) / len( d );
+                m              = t > m ? t : m;
+              }
+              w = m < w ? m : w;
+            }
+            counted += w / unit < width ? 1 : 0;
+          }
+          CHECK( counted == tp.thin_faces );
+        }
+        a.pop( a.pos() - base );
+      }
+    }
+
     TEST_CASE( "hull: the coplanar list keeps the error and the vertices input points" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );

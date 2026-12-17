@@ -281,6 +281,28 @@ namespace styx {
       const quickhull_options &options = quickhull_options()
     );
 
+    // The thin-face check, Box3D's, on a finished hull: Box3D fails a build with a face
+    // narrower than 0.001 of its extent; here it is a separate check, for testing assets before
+    // they are used. A face's width is, over its edges, the furthest corner from the edge's
+    // line, at the edge where that is least (a triangle's least height). Widths are relative to
+    // half the hull's bounding box diagonal. The tolerance pruning of make_hull_data and the
+    // layouts built like it keeps faces wide, so a thin face points at thin or degenerate
+    // input. About 1 to 5% of a build's time.
+    struct hull_thin_report {
+      uint32 thin_faces;    // the faces narrower than the width asked for
+      fp64   thinnest_face; // the narrowest face's width; -1 when the hull isn't a solid
+    };
+
+    hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width );
+    hull_thin_report hull_thin_faces( const polygon_hull &hull, fp64 width );
+    hull_thin_report hull_thin_faces( const bundled_hull &hull, fp64 width );
+    // These walk the faces into lists in scratch first, given back after: 4 bytes per face
+    // corner and per face.
+    hull_thin_report hull_thin_faces( const hull_data &hull, fp64 width, mem::arena_ref scratch );
+    hull_thin_report hull_thin_faces(
+      const half_edge_hull &hull, fp64 width, mem::arena_ref scratch
+    );
+
   } // namespace geometric
 } // namespace styx
 

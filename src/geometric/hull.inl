@@ -166,5 +166,87 @@ namespace styx {
       return r;
     }
 
+    inline hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width ) {
+      const helpers::hull_face_lists l = { hull.x,
+                                           hull.y,
+                                           hull.z,
+                                           hull.face_first,
+                                           hull.face_vertices,
+                                           hull.vertex_count,
+                                           hull.face_count,
+                                           hull.dimension };
+      return helpers::hull_thin( l, width );
+    }
+
+    inline hull_thin_report hull_thin_faces( const polygon_hull &hull, fp64 width ) {
+      const helpers::hull_face_lists l = { hull.x,
+                                           hull.y,
+                                           hull.z,
+                                           hull.face_first,
+                                           hull.face_vertices,
+                                           hull.vertex_count,
+                                           hull.face_count,
+                                           hull.dimension };
+      return helpers::hull_thin( l, width );
+    }
+
+    inline hull_thin_report hull_thin_faces( const bundled_hull &hull, fp64 width ) {
+      const helpers::hull_face_lists l = { hull.x,
+                                           hull.y,
+                                           hull.z,
+                                           hull.face_first,
+                                           hull.face_vertices,
+                                           hull.vertex_count,
+                                           hull.face_count,
+                                           hull.dimension };
+      return helpers::hull_thin( l, width );
+    }
+
+    inline hull_thin_report hull_thin_faces(
+      const hull_data &hull, fp64 width, mem::arena_ref scratch
+    ) {
+      const std::size_t mark    = scratch.pos();
+      uint32           *first   = scratch.push_array<uint32>( std::size_t( hull.face_count ) + 1 );
+      uint32           *corners = scratch.push_array<uint32>(
+        std::size_t( helpers::hull_face_corners( hull ) ) + std::size_t( hull.vertex_count )
+      );
+      first[0] = 0;
+      for( uint32 f = 0; f < hull.face_count; ++f ) {
+        first[f + 1] = first[f] + helpers::hull_face( hull, f, corners + first[f] );
+      }
+      const helpers::hull_face_lists l = { hull.x,          hull.y,        hull.z,
+                                           first,           corners,       hull.vertex_count,
+                                           hull.face_count, hull.dimension };
+      const hull_thin_report         r = helpers::hull_thin( l, width );
+      scratch.pop( scratch.pos() - mark );
+      return r;
+    }
+
+    inline hull_thin_report hull_thin_faces(
+      const half_edge_hull &hull, fp64 width, mem::arena_ref scratch
+    ) {
+      const std::size_t mark    = scratch.pos();
+      uint32           *first   = scratch.push_array<uint32>( std::size_t( hull.face_count ) + 1 );
+      uint32           *corners = scratch.push_array<uint32>( hull.edge_count );
+      uint32            at      = 0;
+      for( uint32 f = 0; f < hull.face_count; ++f ) {
+        // the face's loop, from its first corner's half-edge
+        first[f]           = at;
+        const uint32 start = hull.face_edge[f];
+        uint32       e     = start;
+        do {
+          corners[at++] = hull.edge_origin[e];
+          e             = hull.edge_next[e];
+        } while( e != start && at < hull.edge_count );
+      }
+      first[hull.face_count]           = at;
+      const helpers::hull_face_lists l = { hull.x,          hull.y,        hull.z,
+                                           first,           corners,       hull.vertex_count,
+                                           hull.face_count, hull.dimension };
+      const hull_thin_report         r = helpers::hull_thin( l, width );
+      scratch.pop( scratch.pos() - mark );
+      return r;
+    }
+
   } // namespace geometric
 } // namespace styx
