@@ -1003,5 +1003,82 @@ namespace styx {
       CHECK( box.report.face_count == 6 );
     }
 
+    TEST_CASE( "hull: the shared form converts to the same hulls, and its half-edges pair" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena o( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 23 );
+      const std::size_t  n      = 1500;
+      vec3              *points = a.push_array<vec3>( n );
+      for( std::size_t i = 0; i < n; ++i ) {
+        // a box with noisy faces and points inside: merged faces, pruned points
+        vec3 p( rng.drand( -1, 1 ), rng.drand( -2, 2 ), rng.drand( -3, 3 ) );
+        if( i % 3 == 0 ) {
+          p.x = ( i % 2 ? 1 : -1 ) + 1e-5 * rng.drand( -1, 1 );
+        }
+        points[i] = p;
+      }
+      vec3 corners[8];
+      for( int i = 0; i < 8; ++i ) {
+        corners[i] = vec3( i & 1 ? 1 : -1, i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
+      }
+      const vec3       *sets[2]   = { points, corners };
+      const std::size_t counts[2] = { n, 8 };
+      for( int c = 0; c < 2; ++c ) {
+        for( int full = 0; full < 2; ++full ) {
+          const quickhull_options             opt;
+          const geometric::helpers::hull_form f =
+            geometric::helpers::quickhull( sets[c], counts[c], o, full == 1, opt, s, true )
+              .hull.form;
+          CHECK( o.pos() == 0 ); // the form writes nothing to out
+          REQUIRE( f.dimension == 3 );
+          // Every half-edge has a twin running the other way, and twins pair.
+          const uint32 *twin  = geometric::helpers::hull_form_twins( f, s );
+          bool          pairs = true;
+          for( uint32 g = 0; g < f.face_count; ++g ) {
+            const uint32 b = f.face_first[g], e = f.face_first[g + 1];
+            for( uint32 k = b; k < e; ++k ) {
+              const uint32 t = twin[k];
+              pairs          = pairs && t != geometric::helpers::qh_none && twin[t] == k &&
+                               f.corners[t] == f.corners[k + 1 < e ? k + 1 : b];
+            }
+          }
+          CHECK( pairs );
+          // The converters give the hulls the public functions give, bit for bit.
+          if( full ) {
+            const convex_hull *h = geometric::helpers::hull_form_full( f, o, s );
+            const convex_hull *g = make_convex_hull( sets[c], counts[c], a, a );
+            CHECK( h->vertex_count == g->vertex_count );
+            CHECK( std::memcmp( h->x, g->x, 8 * g->padded_count ) == 0 );
+            CHECK( std::memcmp( h->offsets, g->offsets, 8 * g->face_count ) == 0 );
+            CHECK(
+              std::memcmp(
+                h->vertex_neighbours, g->vertex_neighbours,
+                4 * std::size_t( g->vertex_first[g->vertex_count] )
+              ) == 0
+            );
+          } else {
+            const hull_data *h = geometric::helpers::hull_form_lean( f, o, s );
+            const hull_data *g = make_hull_data( sets[c], counts[c], a, a );
+            CHECK( h->vertex_count == g->vertex_count );
+            CHECK( std::memcmp( h->z, g->z, 8 * g->padded_count ) == 0 );
+            CHECK(
+              std::memcmp( h->face_edges, g->face_edges, 8 * std::size_t( g->face_count ) ) == 0
+            );
+            CHECK( std::memcmp( h->starts, g->starts, sizeof( g->starts ) ) == 0 );
+          }
+          // Each vertex is the input point it names, the filter's or not.
+          bool named = true;
+          for( uint32 v = 0; v < f.vertex_count; ++v ) {
+            const vec3 p = vec3( f.x[v], f.y[v], f.z[v] ) + f.centroid;
+            named        = named && len( p - sets[c][f.input[v]] ) < 1e-12 * ( 1 + len( p ) );
+          }
+          CHECK( named );
+          o.reset();
+          s.reset();
+        }
+      }
+    }
+
   } // namespace hull_test
 } // namespace styx

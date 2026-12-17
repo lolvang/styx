@@ -23799,6 +23799,28 @@ namespace styx {
         std::size_t count() const { return normals.count; }
       };
 
+      // A built hull before it is stored: the form every builder family hands on and every
+      // storage layout is converted from (plan: one family's structure, many layouts). Its
+      // vertices are the input points the faces use, in input order, moved onto the centroid;
+      // its faces are polygons, corners counter-clockwise round their outward normals. A flat
+      // hull has its polygon twice (both sides), a segment and a point no faces. All of it lies
+      // in the scratch arena it was made in.
+      struct hull_form {
+        const fp64   *x; // padded_count each, the padding repeating vertex 0
+        const fp64   *y;
+        const fp64   *z;
+        const uint32 *input;      // vertex_count: each vertex's index in the input
+        const vec3   *normals;    // face_count, outward, length 1
+        const uint32 *face_first; // face_count + 1: face f's corners are
+        const uint32 *corners;    // corners[face_first[f] .. face_first[f + 1]), vertex indices
+        uint32        vertex_count;
+        uint32        padded_count;
+        uint32        face_count;
+        uint32        dimension; // 3 a solid, 2 flat, 1 a segment, 0 a point
+        fp64          volume;
+        vec3          centroid;
+      };
+
       // Where a build writes: the arena, and which hull it writes there. The full hull
       // (convex_hull, make_convex_hull) keeps the face lists and their planes; the lean one
       // (hull_data, make_hull_data) keeps only what a shape reads, simplified within
@@ -23809,6 +23831,7 @@ namespace styx {
         fp64           tolerance    = 0;
         uint32         vertex_limit = 0; // the count budget of a solid (quickhull_options), 0 none
         uint32         face_limit   = 0; // in triangles of the build
+        bool           form_only    = false; // stop at the shared form, in scratch (hull_form)
       };
 
       // A build's result: the hull it was asked for, the other one null.
@@ -23816,18 +23839,18 @@ namespace styx {
         const convex_hull *full;
         const hull_data   *lean;
         bool               budget_reached = false; // the count budget ended the build
+        hull_form          form           = {};    // the shared form, in scratch
       };
 
-      // Writes the hull: the vertices the polygons use (in input order, moved onto the centroid),
-      // the faces' normals, each vertex's neighbours along the edges, and then for the full hull
-      // the face lists and planes, for the lean one each face's first edge and the start table.
-      inline qh_result qh_write(
+      // ---- The shared form and its converters -------------------------------------------------
+
+      // Quickhull's polygons (corners as input indices) as the shared form: the vertices the
+      // polygons use, or `extra` when there are none (a segment's ends, a point).
+      inline hull_form qh_form(
         const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
         std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
-        qh_target target, mem::arena_ref scratch
+        mem::arena_ref scratch
       ) {
-        mem::arena_ref out = target.arena;
-        // The vertices: those the faces use, or `extra` when there are no faces.
         uint32 *remap = scratch.push_array<uint32>( n );
         for( std::size_t i = 0; i < n; ++i ) {
           remap[i] = qh_none;
@@ -23844,16 +23867,18 @@ namespace styx {
             remap[i] = nv++;
           }
         }
-        uint32 padded = ( nv + 3 ) & ~uint32( 3 );
-        fp64  *x      = out.push_array<fp64>( padded );
-        fp64  *y      = out.push_array<fp64>( padded );
-        fp64  *z      = out.push_array<fp64>( padded );
+        const uint32 padded = ( nv + 3 ) & ~uint32( 3 );
+        fp64        *x      = scratch.push_array<fp64>( padded );
+        fp64        *y      = scratch.push_array<fp64>( padded );
+        fp64        *z      = scratch.push_array<fp64>( padded );
+        uint32      *input  = scratch.push_array<uint32>( nv );
         for( std::size_t i = 0; i < n; ++i ) {
           if( remap[i] != qh_none ) {
-            vec3 p      = points[i] - centroid;
-            x[remap[i]] = p.x;
-            y[remap[i]] = p.y;
-            z[remap[i]] = p.z;
+            const vec3 p    = points[i] - centroid;
+            x[remap[i]]     = p.x;
+            y[remap[i]]     = p.y;
+            z[remap[i]]     = p.z;
+            input[remap[i]] = uint32( i );
           }
         }
         for( uint32 i = nv; i < padded; ++i ) {
@@ -23861,15 +23886,12 @@ namespace styx {
           y[i] = y[0];
           z[i] = z[0];
         }
-
-        // The faces and their normals; the lean hull keeps the face lists only in scratch.
-        uint32         nf      = uint32( polys.count() );
-        mem::arena_ref lists   = target.full ? out : scratch;
-        vec3          *normals = out.push_array<vec3>( nf );
-        uint32        *ffirst  = lists.push_array<uint32>( nf + 1 );
-        uint32        *fverts  = lists.push_array<uint32>( polys.verts.count );
+        const uint32 nf      = uint32( polys.count() );
+        uint32      *ffirst  = scratch.push_array<uint32>( nf + 1 );
+        uint32      *corners = scratch.push_array<uint32>( polys.verts.count );
+        vec3        *normals = scratch.push_array<vec3>( nf );
         for( std::size_t i = 0; i < polys.verts.count; ++i ) {
-          fverts[i] = remap[polys.verts[i]];
+          corners[i] = remap[polys.verts[i]];
         }
         for( uint32 f = 0; f <= nf; ++f ) {
           ffirst[f] = polys.first[f];
@@ -23877,17 +23899,75 @@ namespace styx {
         for( uint32 f = 0; f < nf; ++f ) {
           normals[f] = polys.normals[f];
         }
+        return hull_form{ x,  y,      z,  input,     normals, ffirst,  corners,
+                          nv, padded, nf, dimension, volume,  centroid };
+      }
 
-        // Neighbours. The full hull's in face order: each directed edge a -> b of a face gives a
-        // its neighbour b (a closed hull has every edge in two faces, once each way). The lean
-        // hull's in turn round each vertex, since its faces are walked: a face with corners a,
-        // v, c (in its order) gives v the pair a -> c, and v's pairs chain into one cycle, so
-        // that c comes right after a; after the edge u -> v comes v's neighbour after u. A flat
-        // hull's vertices have their two polygon neighbours (either order walks: after one comes
-        // the other), from its first face, and a segment's two ends are each other's
-        // neighbours.
-        uint32 *vfirst = out.push_array_zeroed<uint32>( nv + 1 );
-        uint32  scan   = dimension == 2 ? 1 : nf;
+      // The form's half-edges, for layouts that keep them: twin[k] is the corner whose edge runs
+      // the other way from corner k's (corner k's edge runs from corners[k] to the next corner of
+      // its face). A solid only; in scratch.
+      inline uint32 *hull_form_twins( const hull_form &h, mem::arena_ref scratch ) {
+        const uint32 nv    = h.vertex_count;
+        const uint32 total = h.face_first[h.face_count];
+        uint32      *after = scratch.push_array<uint32>( total ); // each corner's next in its face
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            after[k] = h.corners[k + 1 < e ? k + 1 : b];
+          }
+        }
+        // Each vertex's corners (its outgoing edges), bucketed by vertex.
+        uint32 *first = scratch.push_array_zeroed<uint32>( std::size_t( nv ) + 1 );
+        uint32 *from  = scratch.push_array<uint32>( total );
+        uint32 *fill  = scratch.push_array<uint32>( nv );
+        for( uint32 k = 0; k < total; ++k ) {
+          ++first[h.corners[k] + 1];
+        }
+        for( uint32 v = 0; v < nv; ++v ) {
+          first[v + 1] += first[v];
+          fill[v] = first[v];
+        }
+        for( uint32 k = 0; k < total; ++k ) {
+          from[fill[h.corners[k]]++] = k;
+        }
+        // Corner k's edge u -> v: its twin is v's corner whose edge goes to u.
+        uint32 *twin = scratch.push_array<uint32>( total );
+        for( uint32 k = 0; k < total; ++k ) {
+          const uint32 u = h.corners[k], v = after[k];
+          twin[k] = qh_none;
+          for( uint32 j = first[v]; j < first[v + 1]; ++j ) {
+            if( after[from[j]] == u ) {
+              twin[k] = from[j];
+              break;
+            }
+          }
+        }
+        return twin;
+      }
+
+      // Each vertex's neighbours along the edges, into out. Full (face order): each directed edge
+      // a -> b of a face gives a its neighbour b (a closed hull has every edge in two faces, once
+      // each way). Walked (the lean hull's, in turn round each vertex, since its faces are
+      // walked): a face with corners a, v, c (in its order) gives v the pair a -> c, and v's pairs
+      // chain into one cycle, so that c comes right after a; after the edge u -> v comes v's
+      // neighbour after u. A flat hull's vertices have their two polygon neighbours (either order
+      // walks: after one comes the other), from its first face, and a segment's two ends are
+      // each other's neighbours.
+      struct hull_neighbours {
+        uint32 *first;
+        uint32 *neighbours;
+      };
+
+      inline hull_neighbours hull_form_neighbours(
+        const hull_form &h, bool walked, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        const uint32  nv        = h.vertex_count;
+        const uint32  nf        = h.face_count;
+        const uint32  dimension = h.dimension;
+        const uint32 *ffirst    = h.face_first;
+        const uint32 *fverts    = h.corners;
+        uint32       *vfirst    = out.push_array_zeroed<uint32>( nv + 1 );
+        uint32        scan      = dimension == 2 ? 1 : nf;
         for( uint32 f = 0; f < scan; ++f ) {
           for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
             vfirst[fverts[k] + 1] += dimension == 2 ? 2 : 1;
@@ -23905,7 +23985,7 @@ namespace styx {
         for( uint32 v = 0; v <= nv; ++v ) {
           fill[v] = vfirst[v];
         }
-        if( dimension == 3 && !target.full ) {
+        if( dimension == 3 && walked ) {
           // Each slot gets a corner's pair (in vn, out in `after`); then each vertex's pairs
           // chain through `next`, indexed by neighbour (only this vertex's entries are read), so
           // a vertex of high degree (a cone's apex) costs no more than its pairs. (A search among
@@ -23949,62 +24029,122 @@ namespace styx {
           vn[0] = 1;
           vn[1] = 0;
         }
+        return hull_neighbours{ vfirst, vn };
+      }
 
+      // The form's vertices and normals, copied to out.
+      struct hull_copied {
+        fp64 *x;
+        fp64 *y;
+        fp64 *z;
+        vec3 *normals;
+      };
+
+      inline hull_copied hull_form_copy( const hull_form &h, mem::arena_ref out ) {
+        hull_copied c;
+        c.x = out.push_array<fp64>( h.padded_count );
+        c.y = out.push_array<fp64>( h.padded_count );
+        c.z = out.push_array<fp64>( h.padded_count );
+        std::memcpy( c.x, h.x, sizeof( fp64 ) * h.padded_count );
+        std::memcpy( c.y, h.y, sizeof( fp64 ) * h.padded_count );
+        std::memcpy( c.z, h.z, sizeof( fp64 ) * h.padded_count );
+        c.normals = out.push_array<vec3>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          c.normals[f] = h.normals[f];
+        }
+        return c;
+      }
+
+      // The full hull (convex_hull) from the form: its face lists, the planes through the
+      // vertices (the corners' largest distance along the normal), the neighbours in face order.
+      inline const convex_hull *hull_form_full(
+        const hull_form &h, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        const hull_copied c      = hull_form_copy( h, out );
+        const uint32      nf     = h.face_count;
+        uint32           *ffirst = out.push_array<uint32>( nf + 1 );
+        uint32           *fverts = out.push_array<uint32>( h.face_first[nf] );
+        std::memcpy( ffirst, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
+        std::memcpy( fverts, h.corners, sizeof( uint32 ) * h.face_first[nf] );
+        const hull_neighbours nb      = hull_form_neighbours( h, false, out, scratch );
+        fp64                 *offsets = out.push_array<fp64>( nf );
+        for( uint32 f = 0; f < nf; ++f ) {
+          fp64 o = -DBL_MAX;
+          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
+            uint32 v = fverts[k];
+            fp64   d = dot( c.normals[f], vec3( c.x[v], c.y[v], c.z[v] ) );
+            o        = d > o ? d : o;
+          }
+          offsets[f] = o;
+        }
+        convex_hull *r       = out.push<convex_hull>();
+        r->x                 = c.x;
+        r->y                 = c.y;
+        r->z                 = c.z;
+        r->normals           = c.normals;
+        r->offsets           = offsets;
+        r->face_first        = ffirst;
+        r->face_vertices     = fverts;
+        r->vertex_first      = nb.first;
+        r->vertex_neighbours = nb.neighbours;
+        r->vertex_count      = h.vertex_count;
+        r->padded_count      = h.padded_count;
+        r->face_count        = nf;
+        r->dimension         = h.dimension;
+        r->volume            = h.volume;
+        r->centroid          = h.centroid;
+        return r;
+      }
+
+      // The lean hull (hull_data) from the form: the neighbours in turn round each vertex, each
+      // face's first edge, and the start table (26 scans, a few percent of the build at the
+      // smallest sizes).
+      inline const hull_data *hull_form_lean(
+        const hull_form &h, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        const hull_copied     c     = hull_form_copy( h, out );
+        const uint32          nf    = h.face_count;
+        const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
+        uint32               *edges = out.push_array<uint32>( 2 * std::size_t( nf ) );
+        for( uint32 f = 0; f < nf; ++f ) {
+          edges[2 * f]     = h.corners[h.face_first[f]];
+          edges[2 * f + 1] = h.corners[h.face_first[f] + 1];
+        }
+        hull_data *r         = out.push<hull_data>();
+        r->x                 = c.x;
+        r->y                 = c.y;
+        r->z                 = c.z;
+        r->normals           = c.normals;
+        r->face_edges        = edges;
+        r->vertex_first      = nb.first;
+        r->vertex_neighbours = nb.neighbours;
+        r->vertex_count      = h.vertex_count;
+        r->padded_count      = h.padded_count;
+        r->face_count        = nf;
+        r->dimension         = h.dimension;
+        r->volume            = h.volume;
+        r->centroid          = h.centroid;
+        hull_fill_starts( *r );
+        return r;
+      }
+
+      // Writes the hull asked for: the shared form, then its layout.
+      inline qh_result qh_write(
+        const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
+        std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
+        qh_target target, mem::arena_ref scratch
+      ) {
+        const hull_form h =
+          qh_form( points, n, polys, extra, extra_count, dimension, volume, centroid, scratch );
         qh_result r = { nullptr, nullptr };
+        r.form      = h;
+        if( target.form_only ) {
+          return r;
+        }
         if( target.full ) {
-          // The planes, through the moved vertices: the corners' largest distance along the
-          // normal.
-          fp64 *offsets = out.push_array<fp64>( nf );
-          for( uint32 f = 0; f < nf; ++f ) {
-            fp64 o = -DBL_MAX;
-            for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
-              uint32 v = fverts[k];
-              fp64   d = dot( normals[f], vec3( x[v], y[v], z[v] ) );
-              o        = d > o ? d : o;
-            }
-            offsets[f] = o;
-          }
-          convex_hull *h       = out.push<convex_hull>();
-          h->x                 = x;
-          h->y                 = y;
-          h->z                 = z;
-          h->normals           = normals;
-          h->offsets           = offsets;
-          h->face_first        = ffirst;
-          h->face_vertices     = fverts;
-          h->vertex_first      = vfirst;
-          h->vertex_neighbours = vn;
-          h->vertex_count      = nv;
-          h->padded_count      = padded;
-          h->face_count        = nf;
-          h->dimension         = dimension;
-          h->volume            = volume;
-          h->centroid          = centroid;
-          r.full               = h;
+          r.full = hull_form_full( h, target.arena, scratch );
         } else {
-          uint32 *edges = out.push_array<uint32>( 2 * std::size_t( nf ) );
-          for( uint32 f = 0; f < nf; ++f ) {
-            edges[2 * f]     = fverts[ffirst[f]];
-            edges[2 * f + 1] = fverts[ffirst[f] + 1];
-          }
-          hull_data *h         = out.push<hull_data>();
-          h->x                 = x;
-          h->y                 = y;
-          h->z                 = z;
-          h->normals           = normals;
-          h->face_edges        = edges;
-          h->vertex_first      = vfirst;
-          h->vertex_neighbours = vn;
-          h->vertex_count      = nv;
-          h->padded_count      = padded;
-          h->face_count        = nf;
-          h->dimension         = dimension;
-          h->volume            = volume;
-          h->centroid          = centroid;
-          // The start table, for every hull: 26 scans, a few percent of the build at the
-          // smallest sizes.
-          hull_fill_starts( *h );
-          r.lean = h;
+          r.lean = hull_form_lean( h, target.arena, scratch );
         }
         return r;
       }
@@ -26191,12 +26331,19 @@ namespace styx {
       };
 
       // The build with the given options. `full`: the full hull (convex_hull), else the lean one.
+      // `form_only`: stop at the shared form (qh_result::form, in scratch) and write nothing to
+      // out. Its vertices' input indices are the caller's: after the filter, whose survivors keep
+      // their input order, one pass over both maps them back.
       inline qh_build quickhull(
         const vec3 *points, std::size_t n, mem::arena_ref out, bool full,
-        const quickhull_options &options, mem::arena_ref scratch
+        const quickhull_options &options, mem::arena_ref scratch, bool form_only = false
       ) {
-        const qh_target target =
-          { out, full, full ? 0 : options.tolerance, options.vertex_limit, options.face_limit };
+        const qh_target  target = { out,
+                                    full,
+                                    full ? 0 : options.tolerance,
+                                    options.vertex_limit,
+                                    options.face_limit,
+                                    form_only };
         const bool       prune  = options.interior != hull_interior_none;
         qh_filter_limits limits = { options.filter_region_points, options.filter_stop };
         if( prune && n >= options.filter_points && n < 0x7fffffff ) {
@@ -26205,9 +26352,28 @@ namespace styx {
           const uint32      left =
             qh_filter( points, uint32( n ), kept, options.filter_levels, limits, scratch );
           if( left < n ) {
-            const qh_result r = quickhull_sized<4096, 1024, fm_flat>(
+            qh_result r = quickhull_sized<4096, 1024, fm_flat>(
               kept, left, target, scratch, true, options.broad_points
             );
+            if( form_only ) {
+              uint32     *input = const_cast<uint32 *>( r.form.input ); // the form's, in scratch
+              std::size_t i     = 0;                                    // in points
+              uint32      j     = 0;                                    // in kept
+              for( uint32 v = 0; v < r.form.vertex_count; ++v ) {
+                // the vertices are in kept's order; kept[j] is the next survivor at or after i
+                for( ;; ) {
+                  const bool same = std::memcmp( &points[i], &kept[j], sizeof( vec3 ) ) == 0;
+                  if( same && j == input[v] ) {
+                    break;
+                  }
+                  j += same ? 1 : 0;
+                  ++i;
+                }
+                input[v] = uint32( i );
+                ++i;
+                ++j;
+              }
+            }
             return qh_build{ r, left };
           }
           scratch.pop( scratch.pos() - mark ); // nothing dropped: the copy isn't needed
