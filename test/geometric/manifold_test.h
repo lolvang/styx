@@ -285,8 +285,8 @@ namespace styx {
       fp64               worst      = 0;
       fp64               worst_hull = 0; // pairs with a hull
       uint32             counts[5]  = { 0, 0, 0, 0, 0 };
-      for( uint32 ka = 0; ka <= shape_hull; ++ka ) {
-        for( uint32 kb = 0; kb <= shape_hull; ++kb ) {
+      for( uint32 ka = 0; ka <= shape_polygon_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
           for( int i = 0; i < 24; ++i ) {
             const std::size_t  mark   = a.pos();
             const shape        x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
@@ -299,7 +299,7 @@ namespace styx {
             if( m.contact.converged ) {
               const fp64 scale = 1 + len( x.position ) + len( y.position );
               const fp64 e     = point_error( x, y, m, margin, scale );
-              fp64      &w     = ka == shape_hull || kb == shape_hull ? worst_hull : worst;
+              fp64      &w     = ka >= shape_hull || kb >= shape_hull ? worst_hull : worst;
               w                = e > w ? e : w;
             }
             a.pop( a.pos() - mark );

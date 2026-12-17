@@ -71,7 +71,8 @@ namespace styx {
         switch( c.type ) {
           case shape_point:
           case shape_ellipsoid:
-          case shape_hull: {
+          case shape_hull:
+          case shape_polygon_hull: {
           } break;
           case shape_segment: {
             if( fabs( d.y ) <= feature_sin ) {
@@ -219,6 +220,32 @@ namespace styx {
             f.points = scratch.push_array<vec3>( f.count );
             for( uint32 k = 0; k < f.count; ++k ) {
               const uint32 v = ids[k];
+              f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+            }
+          } else {
+            f.count     = 1;
+            f.points    = scratch.push_array<vec3>( 1 );
+            f.points[0] = core_support( s.core, l );
+          }
+        } else if( s.core.type == shape_polygon_hull ) {
+          // As a hull's, the face read from its list.
+          const polygon_hull &h    = *s.core.params.polygon_hull.data;
+          uint32              best = 0;
+          fp64                most = -2;
+          for( uint32 k = 0; k < h.face_count; ++k ) {
+            const fp64 a = dot( h.normals[k], l );
+            if( a > most ) {
+              most = a;
+              best = k;
+            }
+          }
+          if( h.face_count > 0 && ( h.dimension == 3 || most >= feature_cos ) ) {
+            const uint32 b = h.face_first[best];
+            f.count        = h.face_first[best + 1] - b;
+            normal         = h.normals[best];
+            f.points       = scratch.push_array<vec3>( f.count );
+            for( uint32 k = 0; k < f.count; ++k ) {
+              const uint32 v = h.face_vertices[b + k];
               f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
             }
           } else {

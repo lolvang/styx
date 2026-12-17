@@ -481,6 +481,34 @@ namespace styx {
       }
 
 
+      // An unrounded polygon hull: each face from its list, as a fan, with the face's normal.
+      inline debug_mesh dm_polygon_faces( const polygon_hull &h, mem::arena_ref out ) {
+        const uint32 nv  = h.face_first[h.face_count];
+        const uint32 nt  = nv - 2 * h.face_count;
+        vec3f       *pos = out.push_array<vec3f>( nv );
+        vec3f       *nor = out.push_array<vec3f>( nv );
+        uint32      *idx = out.push_array<uint32>( 3 * nt );
+        uint32       t   = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            const uint32 v = h.face_vertices[k];
+            pos[k]         = dm_float( vec3( h.x[v], h.y[v], h.z[v] ) );
+            nor[k]         = dm_float( h.normals[f] );
+          }
+          for( uint32 k = b + 1; k + 1 < e; ++k ) {
+            idx[t++] = b;
+            idx[t++] = k;
+            idx[t++] = k + 1;
+          }
+        }
+        debug_mesh m;
+        m.positions = { pos, nv };
+        m.normals   = { nor, nv };
+        m.indices   = { idx, std::size_t( t ) };
+        return m;
+      }
+
       // make_debug_mesh's sphere or grid mesh, its work memory left in scratch.
       inline debug_mesh dm_make(
         const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,

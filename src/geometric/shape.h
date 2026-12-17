@@ -10,16 +10,17 @@ namespace styx {
     // plus a sphere of that radius). The values are fixed, so a debugger's number maps to a name.
     // The names carry a shape_ prefix since a plain enum's names live in namespace geometric.
     enum shape_type : uint32 {
-      shape_point     = 0, // a single point; with a radius, a sphere
-      shape_segment   = 1, // a segment along y; with a radius, a capsule
-      shape_rectangle = 2, // a rectangle in the xz-plane; with a radius, a lozenge
-      shape_disc      = 3, // a disc in the xz-plane; with a radius, a wheel
-      shape_ellipse   = 4, // an ellipse in the xz-plane
-      shape_box       = 5, // a box; with a radius, a rounded box
-      shape_ellipsoid = 6, // an ellipsoid
-      shape_cylinder  = 7, // a cylinder along y
-      shape_frustum   = 8, // a cone with its top cut off, along y; a cone when one radius is 0
-      shape_hull      = 9, // the convex hull of a point set (hull_data); with a radius, rounded
+      shape_point        = 0,  // a single point; with a radius, a sphere
+      shape_segment      = 1,  // a segment along y; with a radius, a capsule
+      shape_rectangle    = 2,  // a rectangle in the xz-plane; with a radius, a lozenge
+      shape_disc         = 3,  // a disc in the xz-plane; with a radius, a wheel
+      shape_ellipse      = 4,  // an ellipse in the xz-plane
+      shape_box          = 5,  // a box; with a radius, a rounded box
+      shape_ellipsoid    = 6,  // an ellipsoid
+      shape_cylinder     = 7,  // a cylinder along y
+      shape_frustum      = 8,  // a cone with its top cut off, along y; a cone when one radius is 0
+      shape_hull         = 9,  // the convex hull of a point set (hull_data); with a radius, rounded
+      shape_polygon_hull = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
     };
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
@@ -87,6 +88,30 @@ namespace styx {
       vec3 centroid;            // the centre of mass, in the input's space
     };
 
+    // A convex hull stored as polygons and planes (plan 9b's second layout), made by
+    // make_polygon_hull (hull.h) in an arena; a shape points to it and never owns it. Its
+    // vertices are as hull_data's: relative to the centre of mass, separate x, y and z arrays
+    // padded to a multiple of 4 with copies of vertex 0. Its faces are convex polygons with their
+    // corners listed, counter-clockwise seen from outside, and each has its outward normal and
+    // its plane's offset (dot( normal, p ) == offset on the face). There is no adjacency, so the
+    // support always scans the vertices and the manifold's face is read from its list. A flat
+    // hull has two faces, the polygon seen from each side; a segment or a point has none.
+    struct polygon_hull {
+      const fp64   *x;             // padded_count each
+      const fp64   *y;             //
+      const fp64   *z;             //
+      const vec3   *normals;       // face_count, outward, length 1
+      const fp64   *offsets;       // face_count
+      const uint32 *face_first;    // face_count + 1: face f's corners are
+      const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
+      uint32        vertex_count;
+      uint32        padded_count; // vertex_count rounded up to a multiple of 4
+      uint32        face_count;
+      uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64          volume;    // 0 unless dimension is 3
+      vec3          centroid;  // the centre of mass, in the input's space
+    };
+
     // The core's parameters, one member per shape_type. No member assumes where the origin is
     // relative to the geometry beyond what its comment says, so a generator can move the origin
     // (the frustum stores both cap heights).
@@ -122,6 +147,9 @@ namespace styx {
       struct {
         const hull_data *data; // borrowed: it must outlive the shape
       } hull;
+      struct {
+        const polygon_hull *data; // borrowed: it must outlive the shape
+      } polygon_hull;
     };
 
     // A shape in its own local space: what kind it is, its parameters (read the member type
@@ -179,6 +207,10 @@ namespace styx {
     // the centre of mass is still the core's (a rounded hull's true one is near it).
     shape make_hull(
       const vec3 &position, const quat &rotation, const hull_data *hull, fp64 radius = 0
+    );
+    // A shape of the polygon hull made by make_polygon_hull, the same way.
+    shape make_hull(
+      const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
     );
 
     // The point of the shape furthest in direction d (support mapping): a point p of the shape

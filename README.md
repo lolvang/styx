@@ -640,6 +640,17 @@ hull_data_build   make_hull_data( const vec3 *points, std::size_t count, mem::ar
                                   mem::arena_ref scratch, const quickhull_options &options );
 ```
 
+A third layout, the polygon hull, is being evaluated against the lean one (its own shape type,
+`shape_polygon_hull`). It is the lean hull's build, the same vertices and faces, stored as each
+face's corner list and plane with no adjacency, so its support always scans the vertices and its
+manifold face is read straight from its list. `make_hull` places a shape of it too.
+
+```cpp
+polygon_hull_build make_polygon_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+                                      mem::arena_ref scratch,
+                                      const quickhull_options &options = quickhull_options() );
+```
+
 The tolerance scales with the points' coordinates. Points within it of the hull are left out,
 and neighbouring triangles in one plane merge into one polygon, so a box's corners, with any
 number of points inside or on its faces, give eight vertices and six square faces. Points that

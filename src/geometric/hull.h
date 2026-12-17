@@ -203,11 +203,16 @@ namespace styx {
       hull_build_report report;
     };
 
+    struct polygon_hull_build {
+      const polygon_hull *hull; // nullptr when count is 0
+      hull_build_report   report;
+    };
+
     // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
     // functions without options; the filter's share only when it runs. Measuring the error
-    // pushes to scratch, and gives back before returning, 4 bytes per directed edge and face
-    // corner, 16 per face and 1.5 KB of start faces; for make_hull_data 4 more per face corner,
-    // vertex and face.
+    // pushes to scratch, and gives back before returning, 16 bytes per face corner, 8 per vertex,
+    // 16 per face and 1.5 KB of start faces; for make_hull_data 4 more per face corner, vertex
+    // and face.
     convex_hull_build make_convex_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
@@ -215,6 +220,16 @@ namespace styx {
     hull_data_build make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
+    );
+
+    // The hull as polygons and planes (polygon_hull, shape.h; plan 9b's second layout): the
+    // vertices, each face's corner list, normal and plane, no adjacency. Built as make_hull_data
+    // builds the lean hull, so the options and the tolerance mean the same and it has the same
+    // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory
+    // in out: the vertices, 36 bytes per face and 4 per face corner.
+    polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
     );
 
   } // namespace geometric

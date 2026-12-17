@@ -38,8 +38,8 @@ namespace styx {
       fp64               worst_below = 0, worst_support = 0, worst_points = 0;
       uint32             most = 0;
       for( int rep = 0; rep < 2; ++rep ) {
-        for( uint32 ka = 0; ka <= shape_hull; ++ka ) {
-          for( uint32 kb = 0; kb <= shape_hull; ++kb ) {
+        for( uint32 ka = 0; ka <= shape_polygon_hull; ++ka ) {
+          for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
             for( int i = 0; i < 20; ++i ) {
               std::size_t     mark   = a.pos();
               fp64            spread = rep == 0 ? 2.5 : 1.0;

@@ -599,14 +599,17 @@ namespace styx {
       // The form's half-edges, for layouts that keep them: twin[k] is the corner whose edge runs
       // the other way from corner k's (corner k's edge runs from corners[k] to the next corner of
       // its face). A solid only; in scratch.
-      inline uint32 *hull_form_twins( const hull_form &h, mem::arena_ref scratch ) {
-        const uint32 nv    = h.vertex_count;
-        const uint32 total = h.face_first[h.face_count];
+      inline uint32 *hull_corner_twins(
+        const uint32 *face_first, const uint32 *corners, uint32 faces, uint32 vertices,
+        mem::arena_ref scratch
+      ) {
+        const uint32 nv    = vertices;
+        const uint32 total = face_first[faces];
         uint32      *after = scratch.push_array<uint32>( total ); // each corner's next in its face
-        for( uint32 f = 0; f < h.face_count; ++f ) {
-          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+        for( uint32 f = 0; f < faces; ++f ) {
+          const uint32 b = face_first[f], e = face_first[f + 1];
           for( uint32 k = b; k < e; ++k ) {
-            after[k] = h.corners[k + 1 < e ? k + 1 : b];
+            after[k] = corners[k + 1 < e ? k + 1 : b];
           }
         }
         // Each vertex's corners (its outgoing edges), bucketed by vertex.
@@ -614,19 +617,19 @@ namespace styx {
         uint32 *from  = scratch.push_array<uint32>( total );
         uint32 *fill  = scratch.push_array<uint32>( nv );
         for( uint32 k = 0; k < total; ++k ) {
-          ++first[h.corners[k] + 1];
+          ++first[corners[k] + 1];
         }
         for( uint32 v = 0; v < nv; ++v ) {
           first[v + 1] += first[v];
           fill[v] = first[v];
         }
         for( uint32 k = 0; k < total; ++k ) {
-          from[fill[h.corners[k]]++] = k;
+          from[fill[corners[k]]++] = k;
         }
         // Corner k's edge u -> v: its twin is v's corner whose edge goes to u.
         uint32 *twin = scratch.push_array<uint32>( total );
         for( uint32 k = 0; k < total; ++k ) {
-          const uint32 u = h.corners[k], v = after[k];
+          const uint32 u = corners[k], v = after[k];
           twin[k] = qh_none;
           for( uint32 j = first[v]; j < first[v + 1]; ++j ) {
             if( after[from[j]] == u ) {
@@ -636,6 +639,10 @@ namespace styx {
           }
         }
         return twin;
+      }
+
+      inline uint32 *hull_form_twins( const hull_form &h, mem::arena_ref scratch ) {
+        return hull_corner_twins( h.face_first, h.corners, h.face_count, h.vertex_count, scratch );
       }
 
       // Each vertex's neighbours along the edges, into out. Full (face order): each directed edge
@@ -818,6 +825,42 @@ namespace styx {
         r->volume            = h.volume;
         r->centroid          = h.centroid;
         hull_fill_starts( *r );
+        return r;
+      }
+
+      // The polygon hull (polygon_hull) from the form: its face lists and the planes through
+      // the vertices (the corners' largest distance along the normal), no adjacency.
+      inline const polygon_hull *hull_form_polygons( const hull_form &h, mem::arena_ref out ) {
+        const hull_copied c      = hull_form_copy( h, out );
+        const uint32      nf     = h.face_count;
+        uint32           *ffirst = out.push_array<uint32>( nf + 1 );
+        uint32           *fverts = out.push_array<uint32>( h.face_first[nf] );
+        std::memcpy( ffirst, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
+        std::memcpy( fverts, h.corners, sizeof( uint32 ) * h.face_first[nf] );
+        fp64 *offsets = out.push_array<fp64>( nf );
+        for( uint32 f = 0; f < nf; ++f ) {
+          fp64 o = -DBL_MAX;
+          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
+            const uint32 v = fverts[k];
+            const fp64   d = dot( c.normals[f], vec3( c.x[v], c.y[v], c.z[v] ) );
+            o              = d > o ? d : o;
+          }
+          offsets[f] = o;
+        }
+        polygon_hull *r  = out.push<polygon_hull>();
+        r->x             = c.x;
+        r->y             = c.y;
+        r->z             = c.z;
+        r->normals       = c.normals;
+        r->offsets       = offsets;
+        r->face_first    = ffirst;
+        r->face_vertices = fverts;
+        r->vertex_count  = h.vertex_count;
+        r->padded_count  = h.padded_count;
+        r->face_count    = nf;
+        r->dimension     = h.dimension;
+        r->volume        = h.volume;
+        r->centroid      = h.centroid;
         return r;
       }
 
@@ -2730,7 +2773,7 @@ namespace styx {
 
       // A hull's faces as corner lists, for hull_error: corners[first[f] .. first[f + 1]) are face
       // f's, counter-clockwise round normals[f], indices into x, y and z (the hull's vertices,
-      // moved onto `centroid`). vertex_first and vertex_neighbours as in the hulls.
+      // moved onto `centroid`).
       struct hull_error_view {
         const fp64   *x;
         const fp64   *y;
@@ -2738,8 +2781,6 @@ namespace styx {
         const vec3   *normals;
         const uint32 *first;
         const uint32 *corners;
-        const uint32 *vertex_first;
-        const uint32 *vertex_neighbours;
         uint32        vertex_count;
         uint32        face_count;
         uint32        dimension;
@@ -2780,17 +2821,6 @@ namespace styx {
           return fabs( dot( nf, q - hull_error_vertex( h, h.corners[b] ) ) );
         }
         return edge;
-      }
-
-      // The index of v in u's neighbours: the directed edge u -> v.
-      inline uint32 hull_error_edge( const hull_error_view &h, uint32 u, uint32 v ) {
-        const uint32 e = h.vertex_first[u + 1];
-        for( uint32 k = h.vertex_first[u]; k < e; ++k ) {
-          if( h.vertex_neighbours[k] == v ) {
-            return k;
-          }
-        }
-        return e - 1; // not reached on a sound hull
       }
 
       // The cell of a cube map round the centre that direction q falls in: 6 sides of
@@ -2902,30 +2932,25 @@ namespace styx {
         const uint32      faces   = h.face_count;
         const uint32      corners = h.first[faces];
         const uint32      cells   = 6 * hull_error_cells * hull_error_cells;
-        uint32 *edge_f = scratch.push_array<uint32>( h.vertex_first[h.vertex_count] ); // face left
-        uint32 *across =
-          scratch.push_array<uint32>( corners ); // the face across each corner's edge
-        fp64   *offset = scratch.push_array<fp64>( faces );
-        uint32 *seen   = scratch.push_array<uint32>( faces ); // the point that saw it
-        uint32 *stack  = scratch.push_array<uint32>( faces );
-        uint32 *start  = scratch.push_array<uint32>( cells );
-        fp64    inner  = DBL_MAX;
+        uint32           *face_of = scratch.push_array<uint32>( corners ); // each corner's face
+        fp64             *offset  = scratch.push_array<fp64>( faces );
+        uint32           *seen    = scratch.push_array<uint32>( faces ); // the point that saw it
+        uint32           *stack   = scratch.push_array<uint32>( faces );
+        uint32           *start   = scratch.push_array<uint32>( cells );
+        fp64              inner   = DBL_MAX;
         for( uint32 f = 0; f < faces; ++f ) {
           const uint32 b = h.first[f], e = h.first[f + 1];
           for( uint32 k = b; k < e; ++k ) {
-            const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
-            edge_f[hull_error_edge( h, u, v )] = f;
+            face_of[k] = f;
           }
           offset[f] = dot( h.normals[f], hull_error_vertex( h, h.corners[b] ) );
           inner     = offset[f] < inner ? offset[f] : inner;
           seen[f]   = 0;
         }
-        for( uint32 f = 0; f < faces; ++f ) {
-          const uint32 b = h.first[f], e = h.first[f + 1];
-          for( uint32 k = b; k < e; ++k ) {
-            const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
-            across[k] = edge_f[hull_error_edge( h, v, u )];
-          }
+        // the face across each corner's edge: its twin's
+        uint32 *across = hull_corner_twins( h.first, h.corners, faces, h.vertex_count, scratch );
+        for( uint32 k = 0; k < corners; ++k ) {
+          across[k] = across[k] == qh_none ? face_of[k] : face_of[across[k]];
         }
         uint32 at = 0;
         for( uint32 c = 0; c < cells; ++c ) {
@@ -2971,19 +2996,32 @@ namespace styx {
       inline fp64 hull_error_full(
         const convex_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
       ) {
-        const hull_error_view v =
-          { h.x,
-            h.y,
-            h.z,
-            h.normals,
-            h.face_first,
-            h.face_vertices,
-            h.vertex_first,
-            h.vertex_neighbours,
-            h.vertex_count,
-            h.face_count,
-            h.dimension,
-            h.centroid };
+        const hull_error_view v = { h.x,
+                                    h.y,
+                                    h.z,
+                                    h.normals,
+                                    h.face_first,
+                                    h.face_vertices,
+                                    h.vertex_count,
+                                    h.face_count,
+                                    h.dimension,
+                                    h.centroid };
+        return hull_error( v, points, n, scratch );
+      }
+
+      inline fp64 hull_error_polygons(
+        const polygon_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        const hull_error_view v = { h.x,
+                                    h.y,
+                                    h.z,
+                                    h.normals,
+                                    h.face_first,
+                                    h.face_vertices,
+                                    h.vertex_count,
+                                    h.face_count,
+                                    h.dimension,
+                                    h.centroid };
         return hull_error( v, points, n, scratch );
       }
 
@@ -3001,18 +3039,8 @@ namespace styx {
           first[f + 1] = first[f] + hull_face( h, f, corners + first[f] );
         }
         const hull_error_view v =
-          { h.x,
-            h.y,
-            h.z,
-            h.normals,
-            first,
-            corners,
-            h.vertex_first,
-            h.vertex_neighbours,
-            h.vertex_count,
-            h.face_count,
-            h.dimension,
-            h.centroid };
+          { h.x,          h.y,         h.z,       h.normals, first, corners, h.vertex_count,
+            h.face_count, h.dimension, h.centroid };
         const fp64 r = hull_error( v, points, n, scratch );
         scratch.pop( scratch.pos() - mark );
         return r;

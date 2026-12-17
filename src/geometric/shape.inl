@@ -96,6 +96,14 @@ namespace styx {
       return shape{ position, rotation, { shape_hull, radius, p } };
     }
 
+    inline shape make_hull(
+      const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius
+    ) {
+      shape_params p = {};
+      p.polygon_hull = { hull };
+      return shape{ position, rotation, { shape_polygon_hull, radius, p } };
+    }
+
     inline vec3 support( const shape_core &core, const vec3 &d ) {
       const shape_params &p = core.params;
       vec3                res( 0, 0, 0 );
@@ -143,6 +151,11 @@ namespace styx {
           STYX_HULL_SUPPORT_TRACE( p.hull.data, d );
 #endif
           res = helpers::hull_support( *p.hull.data, d );
+        } break;
+        case shape_polygon_hull: {
+          const polygon_hull &h = *p.polygon_hull.data;
+          const uint32        v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
+          res                   = vec3( h.x[v], h.y[v], h.z[v] );
         } break;
       }
       fp64 r = core.radius;

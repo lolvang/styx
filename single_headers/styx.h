@@ -21910,16 +21910,17 @@ namespace styx {
     // plus a sphere of that radius). The values are fixed, so a debugger's number maps to a name.
     // The names carry a shape_ prefix since a plain enum's names live in namespace geometric.
     enum shape_type : uint32 {
-      shape_point     = 0, // a single point; with a radius, a sphere
-      shape_segment   = 1, // a segment along y; with a radius, a capsule
-      shape_rectangle = 2, // a rectangle in the xz-plane; with a radius, a lozenge
-      shape_disc      = 3, // a disc in the xz-plane; with a radius, a wheel
-      shape_ellipse   = 4, // an ellipse in the xz-plane
-      shape_box       = 5, // a box; with a radius, a rounded box
-      shape_ellipsoid = 6, // an ellipsoid
-      shape_cylinder  = 7, // a cylinder along y
-      shape_frustum   = 8, // a cone with its top cut off, along y; a cone when one radius is 0
-      shape_hull      = 9, // the convex hull of a point set (hull_data); with a radius, rounded
+      shape_point        = 0,  // a single point; with a radius, a sphere
+      shape_segment      = 1,  // a segment along y; with a radius, a capsule
+      shape_rectangle    = 2,  // a rectangle in the xz-plane; with a radius, a lozenge
+      shape_disc         = 3,  // a disc in the xz-plane; with a radius, a wheel
+      shape_ellipse      = 4,  // an ellipse in the xz-plane
+      shape_box          = 5,  // a box; with a radius, a rounded box
+      shape_ellipsoid    = 6,  // an ellipsoid
+      shape_cylinder     = 7,  // a cylinder along y
+      shape_frustum      = 8,  // a cone with its top cut off, along y; a cone when one radius is 0
+      shape_hull         = 9,  // the convex hull of a point set (hull_data); with a radius, rounded
+      shape_polygon_hull = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
     };
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
@@ -21987,6 +21988,30 @@ namespace styx {
       vec3 centroid;            // the centre of mass, in the input's space
     };
 
+    // A convex hull stored as polygons and planes (plan 9b's second layout), made by
+    // make_polygon_hull (hull.h) in an arena; a shape points to it and never owns it. Its
+    // vertices are as hull_data's: relative to the centre of mass, separate x, y and z arrays
+    // padded to a multiple of 4 with copies of vertex 0. Its faces are convex polygons with their
+    // corners listed, counter-clockwise seen from outside, and each has its outward normal and
+    // its plane's offset (dot( normal, p ) == offset on the face). There is no adjacency, so the
+    // support always scans the vertices and the manifold's face is read from its list. A flat
+    // hull has two faces, the polygon seen from each side; a segment or a point has none.
+    struct polygon_hull {
+      const fp64   *x;             // padded_count each
+      const fp64   *y;             //
+      const fp64   *z;             //
+      const vec3   *normals;       // face_count, outward, length 1
+      const fp64   *offsets;       // face_count
+      const uint32 *face_first;    // face_count + 1: face f's corners are
+      const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
+      uint32        vertex_count;
+      uint32        padded_count; // vertex_count rounded up to a multiple of 4
+      uint32        face_count;
+      uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64          volume;    // 0 unless dimension is 3
+      vec3          centroid;  // the centre of mass, in the input's space
+    };
+
     // The core's parameters, one member per shape_type. No member assumes where the origin is
     // relative to the geometry beyond what its comment says, so a generator can move the origin
     // (the frustum stores both cap heights).
@@ -22022,6 +22047,9 @@ namespace styx {
       struct {
         const hull_data *data; // borrowed: it must outlive the shape
       } hull;
+      struct {
+        const polygon_hull *data; // borrowed: it must outlive the shape
+      } polygon_hull;
     };
 
     // A shape in its own local space: what kind it is, its parameters (read the member type
@@ -22079,6 +22107,10 @@ namespace styx {
     // the centre of mass is still the core's (a rounded hull's true one is near it).
     shape make_hull(
       const vec3 &position, const quat &rotation, const hull_data *hull, fp64 radius = 0
+    );
+    // A shape of the polygon hull made by make_polygon_hull, the same way.
+    shape make_hull(
+      const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
     );
 
     // The point of the shape furthest in direction d (support mapping): a point p of the shape
@@ -22434,6 +22466,14 @@ namespace styx {
       return shape{ position, rotation, { shape_hull, radius, p } };
     }
 
+    inline shape make_hull(
+      const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius
+    ) {
+      shape_params p = {};
+      p.polygon_hull = { hull };
+      return shape{ position, rotation, { shape_polygon_hull, radius, p } };
+    }
+
     inline vec3 support( const shape_core &core, const vec3 &d ) {
       const shape_params &p = core.params;
       vec3                res( 0, 0, 0 );
@@ -22481,6 +22521,11 @@ namespace styx {
           STYX_HULL_SUPPORT_TRACE( p.hull.data, d );
 #endif
           res = helpers::hull_support( *p.hull.data, d );
+        } break;
+        case shape_polygon_hull: {
+          const polygon_hull &h = *p.polygon_hull.data;
+          const uint32        v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
+          res                   = vec3( h.x[v], h.y[v], h.z[v] );
         } break;
       }
       fp64 r = core.radius;
@@ -23289,11 +23334,16 @@ namespace styx {
       hull_build_report report;
     };
 
+    struct polygon_hull_build {
+      const polygon_hull *hull; // nullptr when count is 0
+      hull_build_report   report;
+    };
+
     // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
     // functions without options; the filter's share only when it runs. Measuring the error
-    // pushes to scratch, and gives back before returning, 4 bytes per directed edge and face
-    // corner, 16 per face and 1.5 KB of start faces; for make_hull_data 4 more per face corner,
-    // vertex and face.
+    // pushes to scratch, and gives back before returning, 16 bytes per face corner, 8 per vertex,
+    // 16 per face and 1.5 KB of start faces; for make_hull_data 4 more per face corner, vertex
+    // and face.
     convex_hull_build make_convex_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
@@ -23301,6 +23351,16 @@ namespace styx {
     hull_data_build make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
+    );
+
+    // The hull as polygons and planes (polygon_hull, shape.h; plan 9b's second layout): the
+    // vertices, each face's corner list, normal and plane, no adjacency. Built as make_hull_data
+    // builds the lean hull, so the options and the tolerance mean the same and it has the same
+    // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory
+    // in out: the vertices, 36 bytes per face and 4 per face corner.
+    polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
     );
 
   } // namespace geometric
@@ -23906,14 +23966,17 @@ namespace styx {
       // The form's half-edges, for layouts that keep them: twin[k] is the corner whose edge runs
       // the other way from corner k's (corner k's edge runs from corners[k] to the next corner of
       // its face). A solid only; in scratch.
-      inline uint32 *hull_form_twins( const hull_form &h, mem::arena_ref scratch ) {
-        const uint32 nv    = h.vertex_count;
-        const uint32 total = h.face_first[h.face_count];
+      inline uint32 *hull_corner_twins(
+        const uint32 *face_first, const uint32 *corners, uint32 faces, uint32 vertices,
+        mem::arena_ref scratch
+      ) {
+        const uint32 nv    = vertices;
+        const uint32 total = face_first[faces];
         uint32      *after = scratch.push_array<uint32>( total ); // each corner's next in its face
-        for( uint32 f = 0; f < h.face_count; ++f ) {
-          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+        for( uint32 f = 0; f < faces; ++f ) {
+          const uint32 b = face_first[f], e = face_first[f + 1];
           for( uint32 k = b; k < e; ++k ) {
-            after[k] = h.corners[k + 1 < e ? k + 1 : b];
+            after[k] = corners[k + 1 < e ? k + 1 : b];
           }
         }
         // Each vertex's corners (its outgoing edges), bucketed by vertex.
@@ -23921,19 +23984,19 @@ namespace styx {
         uint32 *from  = scratch.push_array<uint32>( total );
         uint32 *fill  = scratch.push_array<uint32>( nv );
         for( uint32 k = 0; k < total; ++k ) {
-          ++first[h.corners[k] + 1];
+          ++first[corners[k] + 1];
         }
         for( uint32 v = 0; v < nv; ++v ) {
           first[v + 1] += first[v];
           fill[v] = first[v];
         }
         for( uint32 k = 0; k < total; ++k ) {
-          from[fill[h.corners[k]]++] = k;
+          from[fill[corners[k]]++] = k;
         }
         // Corner k's edge u -> v: its twin is v's corner whose edge goes to u.
         uint32 *twin = scratch.push_array<uint32>( total );
         for( uint32 k = 0; k < total; ++k ) {
-          const uint32 u = h.corners[k], v = after[k];
+          const uint32 u = corners[k], v = after[k];
           twin[k] = qh_none;
           for( uint32 j = first[v]; j < first[v + 1]; ++j ) {
             if( after[from[j]] == u ) {
@@ -23943,6 +24006,10 @@ namespace styx {
           }
         }
         return twin;
+      }
+
+      inline uint32 *hull_form_twins( const hull_form &h, mem::arena_ref scratch ) {
+        return hull_corner_twins( h.face_first, h.corners, h.face_count, h.vertex_count, scratch );
       }
 
       // Each vertex's neighbours along the edges, into out. Full (face order): each directed edge
@@ -24125,6 +24192,42 @@ namespace styx {
         r->volume            = h.volume;
         r->centroid          = h.centroid;
         hull_fill_starts( *r );
+        return r;
+      }
+
+      // The polygon hull (polygon_hull) from the form: its face lists and the planes through
+      // the vertices (the corners' largest distance along the normal), no adjacency.
+      inline const polygon_hull *hull_form_polygons( const hull_form &h, mem::arena_ref out ) {
+        const hull_copied c      = hull_form_copy( h, out );
+        const uint32      nf     = h.face_count;
+        uint32           *ffirst = out.push_array<uint32>( nf + 1 );
+        uint32           *fverts = out.push_array<uint32>( h.face_first[nf] );
+        std::memcpy( ffirst, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
+        std::memcpy( fverts, h.corners, sizeof( uint32 ) * h.face_first[nf] );
+        fp64 *offsets = out.push_array<fp64>( nf );
+        for( uint32 f = 0; f < nf; ++f ) {
+          fp64 o = -DBL_MAX;
+          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
+            const uint32 v = fverts[k];
+            const fp64   d = dot( c.normals[f], vec3( c.x[v], c.y[v], c.z[v] ) );
+            o              = d > o ? d : o;
+          }
+          offsets[f] = o;
+        }
+        polygon_hull *r  = out.push<polygon_hull>();
+        r->x             = c.x;
+        r->y             = c.y;
+        r->z             = c.z;
+        r->normals       = c.normals;
+        r->offsets       = offsets;
+        r->face_first    = ffirst;
+        r->face_vertices = fverts;
+        r->vertex_count  = h.vertex_count;
+        r->padded_count  = h.padded_count;
+        r->face_count    = nf;
+        r->dimension     = h.dimension;
+        r->volume        = h.volume;
+        r->centroid      = h.centroid;
         return r;
       }
 
@@ -26036,7 +26139,7 @@ namespace styx {
 
       // A hull's faces as corner lists, for hull_error: corners[first[f] .. first[f + 1]) are face
       // f's, counter-clockwise round normals[f], indices into x, y and z (the hull's vertices,
-      // moved onto `centroid`). vertex_first and vertex_neighbours as in the hulls.
+      // moved onto `centroid`).
       struct hull_error_view {
         const fp64   *x;
         const fp64   *y;
@@ -26044,8 +26147,6 @@ namespace styx {
         const vec3   *normals;
         const uint32 *first;
         const uint32 *corners;
-        const uint32 *vertex_first;
-        const uint32 *vertex_neighbours;
         uint32        vertex_count;
         uint32        face_count;
         uint32        dimension;
@@ -26086,17 +26187,6 @@ namespace styx {
           return fabs( dot( nf, q - hull_error_vertex( h, h.corners[b] ) ) );
         }
         return edge;
-      }
-
-      // The index of v in u's neighbours: the directed edge u -> v.
-      inline uint32 hull_error_edge( const hull_error_view &h, uint32 u, uint32 v ) {
-        const uint32 e = h.vertex_first[u + 1];
-        for( uint32 k = h.vertex_first[u]; k < e; ++k ) {
-          if( h.vertex_neighbours[k] == v ) {
-            return k;
-          }
-        }
-        return e - 1; // not reached on a sound hull
       }
 
       // The cell of a cube map round the centre that direction q falls in: 6 sides of
@@ -26208,30 +26298,25 @@ namespace styx {
         const uint32      faces   = h.face_count;
         const uint32      corners = h.first[faces];
         const uint32      cells   = 6 * hull_error_cells * hull_error_cells;
-        uint32 *edge_f = scratch.push_array<uint32>( h.vertex_first[h.vertex_count] ); // face left
-        uint32 *across =
-          scratch.push_array<uint32>( corners ); // the face across each corner's edge
-        fp64   *offset = scratch.push_array<fp64>( faces );
-        uint32 *seen   = scratch.push_array<uint32>( faces ); // the point that saw it
-        uint32 *stack  = scratch.push_array<uint32>( faces );
-        uint32 *start  = scratch.push_array<uint32>( cells );
-        fp64    inner  = DBL_MAX;
+        uint32           *face_of = scratch.push_array<uint32>( corners ); // each corner's face
+        fp64             *offset  = scratch.push_array<fp64>( faces );
+        uint32           *seen    = scratch.push_array<uint32>( faces ); // the point that saw it
+        uint32           *stack   = scratch.push_array<uint32>( faces );
+        uint32           *start   = scratch.push_array<uint32>( cells );
+        fp64              inner   = DBL_MAX;
         for( uint32 f = 0; f < faces; ++f ) {
           const uint32 b = h.first[f], e = h.first[f + 1];
           for( uint32 k = b; k < e; ++k ) {
-            const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
-            edge_f[hull_error_edge( h, u, v )] = f;
+            face_of[k] = f;
           }
           offset[f] = dot( h.normals[f], hull_error_vertex( h, h.corners[b] ) );
           inner     = offset[f] < inner ? offset[f] : inner;
           seen[f]   = 0;
         }
-        for( uint32 f = 0; f < faces; ++f ) {
-          const uint32 b = h.first[f], e = h.first[f + 1];
-          for( uint32 k = b; k < e; ++k ) {
-            const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
-            across[k] = edge_f[hull_error_edge( h, v, u )];
-          }
+        // the face across each corner's edge: its twin's
+        uint32 *across = hull_corner_twins( h.first, h.corners, faces, h.vertex_count, scratch );
+        for( uint32 k = 0; k < corners; ++k ) {
+          across[k] = across[k] == qh_none ? face_of[k] : face_of[across[k]];
         }
         uint32 at = 0;
         for( uint32 c = 0; c < cells; ++c ) {
@@ -26277,19 +26362,32 @@ namespace styx {
       inline fp64 hull_error_full(
         const convex_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
       ) {
-        const hull_error_view v =
-          { h.x,
-            h.y,
-            h.z,
-            h.normals,
-            h.face_first,
-            h.face_vertices,
-            h.vertex_first,
-            h.vertex_neighbours,
-            h.vertex_count,
-            h.face_count,
-            h.dimension,
-            h.centroid };
+        const hull_error_view v = { h.x,
+                                    h.y,
+                                    h.z,
+                                    h.normals,
+                                    h.face_first,
+                                    h.face_vertices,
+                                    h.vertex_count,
+                                    h.face_count,
+                                    h.dimension,
+                                    h.centroid };
+        return hull_error( v, points, n, scratch );
+      }
+
+      inline fp64 hull_error_polygons(
+        const polygon_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        const hull_error_view v = { h.x,
+                                    h.y,
+                                    h.z,
+                                    h.normals,
+                                    h.face_first,
+                                    h.face_vertices,
+                                    h.vertex_count,
+                                    h.face_count,
+                                    h.dimension,
+                                    h.centroid };
         return hull_error( v, points, n, scratch );
       }
 
@@ -26307,18 +26405,8 @@ namespace styx {
           first[f + 1] = first[f] + hull_face( h, f, corners + first[f] );
         }
         const hull_error_view v =
-          { h.x,
-            h.y,
-            h.z,
-            h.normals,
-            first,
-            corners,
-            h.vertex_first,
-            h.vertex_neighbours,
-            h.vertex_count,
-            h.face_count,
-            h.dimension,
-            h.centroid };
+          { h.x,          h.y,         h.z,       h.normals, first, corners, h.vertex_count,
+            h.face_count, h.dimension, h.centroid };
         const fp64 r = hull_error( v, points, n, scratch );
         scratch.pop( scratch.pos() - mark );
         return r;
@@ -26447,6 +26535,33 @@ namespace styx {
       r.report.dimension        = r.hull->dimension;
       if( options.measure_error ) {
         r.report.error = helpers::hull_error_lean( *r.hull, points, count, scratch );
+      }
+      return r;
+    }
+
+    inline polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The lean build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::qh_build b =
+        helpers::quickhull( points, count, out, false, options, scratch, true );
+      r.hull                  = helpers::hull_form_polygons( b.hull.form, out );
+      r.report.build_points   = b.build_points;
+      r.report.budget_reached = b.hull.budget_reached;
+      r.report.vertex_count   = r.hull->vertex_count;
+      r.report.face_count     = r.hull->face_count;
+      r.report.dimension      = r.hull->dimension;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_polygons( *r.hull, points, count, scratch );
       }
       return r;
     }
@@ -28015,6 +28130,34 @@ namespace styx {
         return m;
       }
 
+      // An unrounded polygon hull: each face from its list, as a fan, with the face's normal.
+      inline debug_mesh dm_polygon_faces( const polygon_hull &h, mem::arena_ref out ) {
+        const uint32 nv  = h.face_first[h.face_count];
+        const uint32 nt  = nv - 2 * h.face_count;
+        vec3f       *pos = out.push_array<vec3f>( nv );
+        vec3f       *nor = out.push_array<vec3f>( nv );
+        uint32      *idx = out.push_array<uint32>( 3 * nt );
+        uint32       t   = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            const uint32 v = h.face_vertices[k];
+            pos[k]         = dm_float( vec3( h.x[v], h.y[v], h.z[v] ) );
+            nor[k]         = dm_float( h.normals[f] );
+          }
+          for( uint32 k = b + 1; k + 1 < e; ++k ) {
+            idx[t++] = b;
+            idx[t++] = k;
+            idx[t++] = k + 1;
+          }
+        }
+        debug_mesh m;
+        m.positions = { pos, nv };
+        m.normals   = { nor, nv };
+        m.indices   = { idx, std::size_t( t ) };
+        return m;
+      }
+
       // make_debug_mesh's sphere or grid mesh, its work memory left in scratch.
       inline debug_mesh dm_make(
         const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,
@@ -28079,6 +28222,12 @@ namespace styx {
         helpers::hull_has_faces( *core.params.hull.data )
       ) {
         return helpers::dm_hull_faces( *core.params.hull.data, out );
+      }
+      if(
+        core.type == shape_polygon_hull && core.radius == 0 &&
+        core.params.polygon_hull.data->face_count > 0
+      ) {
+        return helpers::dm_polygon_faces( *core.params.polygon_hull.data, out );
       }
       const std::size_t mark = scratch.pos();
       const debug_mesh  m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
@@ -28208,7 +28357,8 @@ namespace styx {
         switch( c.type ) {
           case shape_point:
           case shape_ellipsoid:
-          case shape_hull: {
+          case shape_hull:
+          case shape_polygon_hull: {
           } break;
           case shape_segment: {
             if( fabs( d.y ) <= feature_sin ) {
@@ -28356,6 +28506,32 @@ namespace styx {
             f.points = scratch.push_array<vec3>( f.count );
             for( uint32 k = 0; k < f.count; ++k ) {
               const uint32 v = ids[k];
+              f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+            }
+          } else {
+            f.count     = 1;
+            f.points    = scratch.push_array<vec3>( 1 );
+            f.points[0] = core_support( s.core, l );
+          }
+        } else if( s.core.type == shape_polygon_hull ) {
+          // As a hull's, the face read from its list.
+          const polygon_hull &h    = *s.core.params.polygon_hull.data;
+          uint32              best = 0;
+          fp64                most = -2;
+          for( uint32 k = 0; k < h.face_count; ++k ) {
+            const fp64 a = dot( h.normals[k], l );
+            if( a > most ) {
+              most = a;
+              best = k;
+            }
+          }
+          if( h.face_count > 0 && ( h.dimension == 3 || most >= feature_cos ) ) {
+            const uint32 b = h.face_first[best];
+            f.count        = h.face_first[best + 1] - b;
+            normal         = h.normals[best];
+            f.points       = scratch.push_array<vec3>( f.count );
+            for( uint32 k = 0; k < f.count; ++k ) {
+              const uint32 v = h.face_vertices[b + k];
               f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
             }
           } else {

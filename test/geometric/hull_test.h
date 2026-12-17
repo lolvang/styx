@@ -1080,5 +1080,97 @@ namespace styx {
       }
     }
 
+    TEST_CASE( "hull: the polygon hull answers as the lean hull" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 29 );
+      vec3               points[600];
+      for( int kind = 0; kind < 4; ++kind ) {
+        // a sphere, a noisy box, a flat disc and a segment
+        const std::size_t n = kind == 3 ? 20 : 600;
+        for( std::size_t i = 0; i < n; ++i ) {
+          vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          if( kind == 0 ) {
+            p = p / len( p );
+          } else if( kind == 1 ) {
+            p = vec3( i % 2 ? 1 : -1, p.y, p.z ) + p * 1e-5;
+            if( i % 4 >= 2 ) {
+              p = vec3( p.z, p.x, p.y );
+            }
+          } else if( kind == 2 ) {
+            p.y = 0;
+          } else {
+            p = vec3( p.x, 2 * p.x, -p.x );
+          }
+          points[i] = p + vec3( 2, -1, 0.5 );
+        }
+        quickhull_options o;
+        o.measure_error            = true;
+        const hull_data_build    l = make_hull_data( points, n, a, s, o );
+        const polygon_hull_build g = make_polygon_hull( points, n, a, s, o );
+        REQUIRE( g.hull != nullptr );
+        const polygon_hull &h = *g.hull;
+        CHECK( h.vertex_count == l.hull->vertex_count );
+        CHECK( h.face_count == l.hull->face_count );
+        CHECK( h.dimension == l.hull->dimension );
+        CHECK( h.volume == l.hull->volume );
+        CHECK( len( h.centroid - l.hull->centroid ) == 0 );
+        CHECK( std::memcmp( h.x, l.hull->x, 8 * h.padded_count ) == 0 );
+        CHECK( g.report.error == l.report.error );
+        CHECK( g.report.vertex_count == l.report.vertex_count );
+        // Each face's corners are the lean hull's walk, and its plane holds them.
+        uint32 ids[600];
+        bool   faces = true, planes = true;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 count = geometric::helpers::hull_face( *l.hull, f, ids );
+          faces = faces && count == h.face_first[f + 1] - h.face_first[f] &&
+                  std::memcmp( ids, h.face_vertices + h.face_first[f], 4 * count ) == 0;
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            const uint32 v = h.face_vertices[k];
+            planes =
+              planes &&
+              fabs( dot( h.normals[f], vec3( h.x[v], h.y[v], h.z[v] ) ) - h.offsets[f] ) < 1e-12;
+          }
+        }
+        CHECK( faces );
+        CHECK( planes );
+        // Support, manifold and debug mesh: the same answers.
+        const quat q =
+          quat( vec3( 0.2, 0.5, -0.3 ) / len( vec3( 0.2, 0.5, -0.3 ) ) * 0.3, 0.9539392014169457 );
+        const shape sl   = make_hull( vec3( 0.5, 1, 0 ), q, l.hull );
+        const shape sg   = make_hull( vec3( 0.5, 1, 0 ), q, g.hull );
+        bool        same = true;
+        for( int i = 0; i < 200; ++i ) {
+          const vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          same = same && dot( support( sl, d ), d ) == dot( support( sg, d ), d );
+        }
+        CHECK( same );
+        const shape ground = make_box( vec3( 0.5, -0.6, 0 ), quat( 0, 0, 0, 1 ), vec3( 3, 1, 3 ) );
+        const manifold_res ml = manifold( sl, ground, s );
+        const manifold_res mg = manifold( sg, ground, s );
+        CHECK( ml.count == mg.count );
+        bool points_same = true;
+        for( uint32 k = 0; k < ml.count && k < mg.count; ++k ) {
+          points_same = points_same && len( ml.points[k].point_a - mg.points[k].point_a ) == 0;
+        }
+        CHECK( points_same );
+        if( h.face_count > 0 ) {
+          const debug_mesh dl = make_debug_mesh( sl.core, 0.01, a, s );
+          const debug_mesh dg = make_debug_mesh( sg.core, 0.01, a, s );
+          CHECK( dl.indices.count == dg.indices.count );
+          bool same_mesh = dl.positions.count == dg.positions.count;
+          for( std::size_t k = 0; same_mesh && k < dl.positions.count; ++k ) {
+            // component by component: a vec3f may have padding the mesh never writes
+            same_mesh = dl.positions[k].x == dg.positions[k].x &&
+                        dl.positions[k].y == dg.positions[k].y &&
+                        dl.positions[k].z == dg.positions[k].z;
+          }
+          CHECK( same_mesh );
+        }
+        a.reset();
+        s.reset();
+      }
+    }
+
   } // namespace hull_test
 } // namespace styx
