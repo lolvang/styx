@@ -627,6 +627,12 @@ thresholds the build used to choose by itself: from how many points the broad ph
 and when the filter's regions stop splitting. The defaults give the same hulls, bit for bit, as
 the functions without options.
 
+A count budget, `vertex_limit` or `face_limit`, stops a solid's build before the step that
+would pass it, and the report's `budget_reached` says it did. With a budget each step adds the
+furthest point of all, as Jolt and Box3D do, so the hull is the closest of that size this greedy
+order gives; it lies inside the input, and the measured error says by how much the input stands
+out. With a tolerance as well, whichever is reached first ends the build.
+
 ```cpp
 convex_hull_build make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
                                     mem::arena_ref scratch, const quickhull_options &options );

@@ -926,5 +926,82 @@ namespace styx {
       CHECK( make_convex_hull( line, 1, a, a, o ).report.error == 0 );
     }
 
+    TEST_CASE( "hull: a count budget stops the build" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 17 );
+      const std::size_t  n      = 2000;
+      vec3              *points = a.push_array<vec3>( n );
+      for( std::size_t i = 0; i < n; ++i ) {
+        vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        while( len_sqr( p ) > 1 || len_sqr( p ) < 1e-6 ) {
+          p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        }
+        points[i] = p / len( p ) + vec3( 3, 1, -2 );
+      }
+      const std::size_t base = a.pos();
+
+      fp64 last = DBL_MAX;
+      for( uint32 limit : { 8u, 32u, 128u } ) {
+        for( int full = 0; full < 2; ++full ) {
+          quickhull_options o;
+          o.vertex_limit            = limit;
+          o.measure_error           = true;
+          const hull_build_report r = full ? make_convex_hull( points, n, a, a, o ).report :
+                                             make_hull_data( points, n, a, a, o ).report;
+          CHECK( r.budget_reached );
+          CHECK( r.vertex_count <= limit );
+          CHECK( r.vertex_count + 2 > limit ); // all but a step's worth used
+          CHECK( r.dimension == 3 );
+          CHECK( r.error > 0 );
+          if( full ) {
+            CHECK( r.error < last ); // more vertices, closer to the input
+            last = r.error;
+          }
+          a.pop( a.pos() - base );
+        }
+      }
+
+      // The vertices are input points, so the hull lies inside the input.
+      quickhull_options o;
+      o.vertex_limit         = 24;
+      const convex_hull *h   = make_convex_hull( points, n, a, a, o ).hull;
+      bool               all = true;
+      for( uint32 v = 0; v < h->vertex_count; ++v ) {
+        const vec3 p     = vec3( h->x[v], h->y[v], h->z[v] ) + h->centroid;
+        bool       input = false;
+        for( std::size_t i = 0; i < n && !input; ++i ) {
+          input = len( points[i] - p ) < 1e-12;
+        }
+        all = all && input;
+      }
+      CHECK( all );
+      a.pop( a.pos() - base );
+
+      // Faces count the triangles of the build; with both budgets the first reached stops it.
+      o.vertex_limit             = 0;
+      o.face_limit               = 100;
+      const hull_build_report rf = make_convex_hull( points, n, a, a, o ).report;
+      CHECK( rf.budget_reached );
+      CHECK( rf.face_count <= 100 );
+      a.pop( a.pos() - base );
+      o.vertex_limit             = 20;
+      const hull_build_report rb = make_convex_hull( points, n, a, a, o ).report;
+      CHECK( rb.vertex_count <= 20 );
+      CHECK( rb.face_count < 100 );
+      a.pop( a.pos() - base );
+
+      // A budget never reached gives the whole hull, and says so.
+      vec3 corners[8];
+      for( int i = 0; i < 8; ++i ) {
+        corners[i] = vec3( i & 1 ? 1 : -1, i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
+      }
+      o.vertex_limit            = 100;
+      o.face_limit              = 0;
+      const hull_data_build box = make_hull_data( corners, 8, a, a, o );
+      CHECK( !box.report.budget_reached );
+      CHECK( box.report.vertex_count == 8 );
+      CHECK( box.report.face_count == 6 );
+    }
+
   } // namespace hull_test
 } // namespace styx

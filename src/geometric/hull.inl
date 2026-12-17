@@ -28,12 +28,13 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1 } };
+      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
       const helpers::qh_build b = helpers::quickhull( points, count, out, true, options, scratch );
       r.hull                    = b.hull.full;
+      r.report.budget_reached   = b.hull.budget_reached;
       r.report.build_points     = b.build_points;
       r.report.vertex_count     = r.hull->vertex_count;
       r.report.face_count       = r.hull->face_count;
@@ -48,12 +49,13 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1 } };
+      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
       const helpers::qh_build b = helpers::quickhull( points, count, out, false, options, scratch );
       r.hull                    = b.hull.lean;
+      r.report.budget_reached   = b.hull.budget_reached;
       r.report.build_points     = b.build_points;
       r.report.vertex_count     = r.hull->vertex_count;
       r.report.face_count       = r.hull->face_count;

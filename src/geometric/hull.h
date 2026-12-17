@@ -167,6 +167,17 @@ namespace styx {
       // searches the faces it lies above. It adds 0.3 to 1.5 times the build's own time (balls
       // and spheres of 100 to 20,000 points, Zen 5, v4, 2026-12-17).
       bool measure_error = false;
+
+      // A count budget for a solid, 0 for none: the build stops before the step that would take
+      // the hull over vertex_limit vertices or face_limit faces (counted as the triangles of the
+      // build, so the merged faces may be fewer), and reports budget_reached. With a budget each
+      // step adds the furthest point of all, rather than going face by face, and the broad phase
+      // is off, so even a budget never reached gives other bits than none. The hull's vertices
+      // are input points, so it lies inside them, and measure_error says how far the input
+      // stands outside. With a tolerance too, the first reached ends the build. Limits under 4
+      // count as 4; flat input ignores them.
+      uint32 vertex_limit = 0;
+      uint32 face_limit   = 0;
     };
 
     // What a build made and did.
@@ -179,6 +190,7 @@ namespace styx {
       fp64        error;        // with measure_error, the largest distance of an input point
                                 // outside the hull, in the points' units (0 for the exact
                                 // hull, to rounding); -1 when not measured
+      bool budget_reached;      // the count budget, not the tolerance, ended the build
     };
 
     struct convex_hull_build {

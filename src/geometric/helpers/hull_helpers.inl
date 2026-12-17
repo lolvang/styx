@@ -499,13 +499,16 @@ namespace styx {
       struct qh_target {
         mem::arena_ref arena;
         bool           full;
-        fp64           tolerance = 0;
+        fp64           tolerance    = 0;
+        uint32         vertex_limit = 0; // the count budget of a solid (quickhull_options), 0 none
+        uint32         face_limit   = 0; // in triangles of the build
       };
 
       // A build's result: the hull it was asked for, the other one null.
       struct qh_result {
         const convex_hull *full;
         const hull_data   *lean;
+        bool               budget_reached = false; // the count budget ended the build
       };
 
       // Writes the hull: the vertices the polygons use (in input order, moved onto the centroid),
@@ -1193,7 +1196,8 @@ namespace styx {
         // Below, the extremes cost more than they save.
         uint32 extreme[26];
         uint32 unique = 0;
-        bool   broad  = prune && n >= broad_points;
+        // The extremes would go in ahead of a count budget, so it builds without them.
+        bool   broad  = prune && n >= broad_points && out.vertex_limit == 0 && out.face_limit == 0;
         uint32 ext[6] = { 0, 0, 0, 0, 0, 0 };
         fp64   mx = 0, my = 0, mz = 0;
         vec3   range( 0, 0, 0 ); // the bounding box's sides
@@ -1571,6 +1575,121 @@ namespace styx {
             scratch
           );
         }
+      }
+
+      // A face waiting in the budgeted expansion, keyed by its eye's distance above it.
+      struct qh_waiting {
+        fp64   dist;
+        uint32 face;
+        uint32 born;
+      };
+
+      template <class Heap> void qh_heap_push( Heap &heap, const qh_waiting &w ) {
+        std::size_t i = heap.count;
+        heap.push( w );
+        while( i > 0 ) {
+          const std::size_t up = ( i - 1 ) / 2;
+          if( !( heap[up].dist < heap[i].dist ) ) {
+            break;
+          }
+          std::swap( heap[up], heap[i] );
+          i = up;
+        }
+      }
+
+      template <class Heap> qh_waiting qh_heap_pop( Heap &heap ) {
+        const qh_waiting top = heap[0];
+        heap[0]              = heap[heap.count - 1];
+        heap.pop();
+        const std::size_t n = heap.count;
+        std::size_t       i = 0;
+        for( ;; ) {
+          const std::size_t l = 2 * i + 1, r = l + 1;
+          std::size_t       b = i;
+          b                   = l < n && heap[b].dist < heap[l].dist ? l : b;
+          b                   = r < n && heap[b].dist < heap[r].dist ? r : b;
+          if( b == i ) {
+            break;
+          }
+          std::swap( heap[b], heap[i] );
+          i = b;
+        }
+        return top;
+      }
+
+      template <class Mesh, class Heap> void qh_wait( const Mesh &m, uint32 f, Heap &heap ) {
+        const fm_face &ff = m.faces[f];
+        if( ff.bucket_count > 0 ) {
+          const fp64 d = dot( ff.normal, m.points[ff.eye] ) - ff.offset;
+          qh_heap_push( heap, qh_waiting{ d, f, ff.born } );
+        }
+      }
+
+      // The expansion with a count budget: the furthest point of all is added each step, as
+      // Jolt and Box3D do, so that stopping early leaves the closest hull of that size this
+      // greedy order gives. A step that would take the triangulated hull over vertex_limit
+      // vertices (V = F / 2 + 2 on a closed triangle mesh) or face_limit triangles is not taken,
+      // and the build ends there; returns whether it did. The faces are not handled in creation
+      // order, so the ring's blocks are never given back (until 0): a block that doesn't fit goes
+      // to the arena.
+      template <class Mesh, class Order>
+      bool qh_expand_budget(
+        Mesh &m, const vec3 *points, std::size_t n, Order &order, qh_work &work, qh_ring &ring,
+        const qh_target &out, mem::arena_ref scratch
+      ) {
+        qh_point                          *taken = scratch.push_array<qh_point>( n );
+        col::block_array<qh_waiting, 1024> heap( scratch );
+        uint32                             faces = 0;
+        for( std::size_t k = 0; k < order.count; ++k ) {
+          const fm_born fb = order[k];
+          if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
+            ++faces;
+            qh_wait( m, fb.face, heap );
+          }
+        }
+        const uint32 vertex_limit =
+          out.vertex_limit == 0 ? 0 : ( out.vertex_limit < 4 ? 4 : out.vertex_limit );
+        const uint32 face_limit =
+          out.face_limit == 0 ? 0 : ( out.face_limit < 4 ? 4 : out.face_limit );
+        while( heap.count > 0 ) {
+          const qh_waiting w  = qh_heap_pop( heap );
+          const fm_face   &ff = m.faces[w.face];
+          if( ff.born != w.born || !ff.alive || ff.bucket_count == 0 ) {
+            continue;
+          }
+          const uint32 eye = ff.eye;
+          m.find_horizon( w.face, points[eye] );
+          const uint32 next = faces - uint32( m.visible.count ) + uint32( m.horizon.count );
+          if(
+            ( vertex_limit > 0 && next / 2 + 2 > vertex_limit ) ||
+            ( face_limit > 0 && next > face_limit )
+          ) {
+            return true;
+          }
+          faces     = next;
+          uint32 nt = 0;
+          for( std::size_t v = 0; v < m.visible.count; ++v ) {
+            fm_face &vf = m.faces[m.visible[v]];
+            for( uint32 j = 0; j < vf.bucket_count; ++j ) {
+              taken[nt] = vf.bucket[j];
+              nt += vf.bucket[j].index != eye ? 1 : 0;
+            }
+            vf.bucket       = nullptr;
+            vf.bucket_count = 0;
+          }
+          m.add_cone( eye );
+          const uint32 nc = uint32( m.cone.count );
+          qh_make_room( work, nc, nt, scratch );
+          for( uint32 c = 0; c < nc; ++c ) {
+            work.faces[c] = m.cone[c];
+            order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
+          }
+          qh_distribute( m, nc, taken, points, nullptr, 0, nt, false, work, ring, 0, 0, scratch );
+          for( uint32 c = 0; c < nc; ++c ) {
+            qh_wait( m, m.cone[c], heap );
+          }
+        }
+        return false;
       }
 
       // The live faces in creation order, numbered from 0: `live` maps a number to its slot,
@@ -1999,7 +2118,12 @@ namespace styx {
         qh_ring           ring = qh_make_ring( n, scratch );
         qh_first_handout( m, points, n, added, extremes > 0, order, work, ring, scratch );
         QH_PHASE( 3 );
-        qh_expand( m, points, n, order, work, ring, scratch );
+        bool budget_reached = false;
+        if( out.vertex_limit > 0 || out.face_limit > 0 ) {
+          budget_reached = qh_expand_budget( m, points, n, order, work, ring, out, scratch );
+        } else {
+          qh_expand( m, points, n, order, work, ring, scratch );
+        }
         QH_PHASE( 4 );
         const qh_live lf = qh_live_faces( m, order, live, number );
         scratch.pop( scratch.pos() - mark );
@@ -2007,8 +2131,9 @@ namespace styx {
         const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
         const qh_mass   mass  = qh_mass_of( points, polys );
         QH_PHASE( 5 );
-        const qh_result r =
+        qh_result r =
           qh_write( points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
+        r.budget_reached = budget_reached;
         QH_PHASE( 6 );
         return r;
       }
@@ -2764,7 +2889,8 @@ namespace styx {
         const vec3 *points, std::size_t n, mem::arena_ref out, bool full,
         const quickhull_options &options, mem::arena_ref scratch
       ) {
-        const qh_target  target = { out, full, full ? 0 : options.tolerance };
+        const qh_target target =
+          { out, full, full ? 0 : options.tolerance, options.vertex_limit, options.face_limit };
         const bool       prune  = options.interior != hull_interior_none;
         qh_filter_limits limits = { options.filter_region_points, options.filter_stop };
         if( prune && n >= options.filter_points && n < 0x7fffffff ) {

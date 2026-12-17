@@ -26,7 +26,7 @@ using namespace styx::geometric;
 
 namespace {
   using build_fn = geometric::helpers::qh_result ( * )(
-    const vec3 *, std::size_t, geometric::helpers::qh_target, mem::arena_ref, bool
+    const vec3 *, std::size_t, geometric::helpers::qh_target, mem::arena_ref, bool, std::size_t
   );
 
   struct block_case {
@@ -36,7 +36,9 @@ namespace {
 
   const block_case cases[] = {
     { "16K/16K", &geometric::helpers::quickhull_sized<16384, 16384, geometric::helpers::fm_flat> },
-    { "4K/1K", &geometric::helpers::quickhull_sized<4096, 1024, geometric::helpers::fm_flat> }, // the library's
+    { "4K/1K",
+      &geometric::helpers::quickhull_sized<4096, 1024, geometric::helpers::fm_flat> }, // the
+                                                                                       // library's
     { "1K/256", &geometric::helpers::quickhull_sized<1024, 256, geometric::helpers::fm_flat> },
     { "256/64", &geometric::helpers::quickhull_sized<256, 64, geometric::helpers::fm_flat> },
     { "64/16", &geometric::helpers::quickhull_sized<64, 16, geometric::helpers::fm_flat> },
@@ -99,7 +101,11 @@ namespace {
       out.reset();
       scr.reset();
       const auto t0 = std::chrono::steady_clock::now();
-      d = c.build( p.data(), p.size(), geometric::helpers::qh_target{ out, true }, scr, true ).full;
+      d             = c.build(
+                         p.data(), p.size(), geometric::helpers::qh_target{ out, true }, scr, true,
+                         geometric::hull_broad_points
+      )
+                        .full;
       const double us =
         std::chrono::duration<double, std::micro>( std::chrono::steady_clock::now() - t0 ).count();
       best = us < best ? us : best;
