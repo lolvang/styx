@@ -78,7 +78,19 @@ namespace styx {
       const std::size_t       mark = scratch.pos();
       const helpers::qh_build b =
         helpers::quickhull( points, count, out, false, options, scratch, true );
-      r.hull                  = helpers::hull_form_polygons( b.hull.form, out );
+      // The angle merge, if asked, on the form; the error is measured on the form before it,
+      // since the merge changes only the faces, not the hull.
+      const helpers::hull_form merged =
+        options.merge_angle > 0 ?
+          helpers::hull_form_merge(
+            b.hull.form, options.merge_angle,
+            options.merge_distance * helpers::hull_form_half_diagonal( b.hull.form ), scratch
+          ) :
+          b.hull.form;
+      r.hull = helpers::hull_form_polygons( merged, out );
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_form( b.hull.form, points, count, scratch );
+      }
       r.report.build_points   = b.build_points;
       r.report.budget_reached = b.hull.budget_reached;
       r.report.vertex_count   = r.hull->vertex_count;
@@ -86,9 +98,6 @@ namespace styx {
       r.report.dimension      = r.hull->dimension;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
-      }
-      if( options.measure_error ) {
-        r.report.error = helpers::hull_error_polygons( *r.hull, points, count, scratch );
       }
       return r;
     }
@@ -105,7 +114,19 @@ namespace styx {
       const std::size_t       mark = scratch.pos();
       const helpers::qh_build b =
         helpers::quickhull( points, count, out, false, options, scratch, true );
-      r.hull                  = helpers::hull_form_bundled( b.hull.form, out );
+      // The angle merge, if asked, on the form; the error is measured on the form before it,
+      // since the merge changes only the faces, not the hull.
+      const helpers::hull_form merged =
+        options.merge_angle > 0 ?
+          helpers::hull_form_merge(
+            b.hull.form, options.merge_angle,
+            options.merge_distance * helpers::hull_form_half_diagonal( b.hull.form ), scratch
+          ) :
+          b.hull.form;
+      r.hull = helpers::hull_form_bundled( merged, out );
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_form( b.hull.form, points, count, scratch );
+      }
       r.report.build_points   = b.build_points;
       r.report.budget_reached = b.hull.budget_reached;
       r.report.vertex_count   = r.hull->vertex_count;
@@ -113,9 +134,6 @@ namespace styx {
       r.report.dimension      = r.hull->dimension;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
-      }
-      if( options.measure_error ) {
-        r.report.error = helpers::hull_error_bundled( *r.hull, points, count, scratch );
       }
       return r;
     }

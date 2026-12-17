@@ -638,6 +638,11 @@ its edges waits until the rest are added, and is then dropped if the hull has co
 tolerance of it. The lean build's own test already covers that case, so the hull hardly changes;
 the option is kept for comparison.
 
+`merge_angle`, off by default, merges neighbouring faces of the polygon and bundled hulls whose
+normals are within that angle, as PhysX does after its build, while the merged face stays within
+`merge_distance` of flat and convex. The vertices and the error are unchanged; round hulls get
+about half the faces for 1.4 to 2.6 times the build, noisy boxes far fewer for a few percent.
+
 ```cpp
 convex_hull_build make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
                                     mem::arena_ref scratch, const quickhull_options &options );

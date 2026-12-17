@@ -926,6 +926,121 @@ namespace styx {
       CHECK( make_convex_hull( line, 1, a, a, o ).report.error == 0 );
     }
 
+    TEST_CASE( "hull: the angle merge joins polygons and keeps the hull" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 47 );
+      const std::size_t  n      = 3000;
+      vec3              *points = a.push_array<vec3>( n );
+      for( int kind = 0; kind < 3; ++kind ) {
+        // a box with noisy sides, a ball and a thin slab
+        for( std::size_t i = 0; i < n; ++i ) {
+          vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          if( kind == 0 ) {
+            const int  axis = int( i % 3 );
+            const fp64 side = ( i / 3 ) % 2 != 0 ? 1.0 : -1.0;
+            if( axis == 0 ) {
+              p.x = side;
+            } else if( axis == 1 ) {
+              p.y = side;
+            } else {
+              p.z = side;
+            }
+            p = p + vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) * 2e-4;
+          } else if( kind == 1 ) {
+            while( len( p ) > 1 ) {
+              p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+            }
+          } else {
+            p.y *= 2e-3;
+          }
+          points[i] = p + vec3( -1, 2, 0.5 );
+        }
+        const std::size_t base = a.pos();
+        quickhull_options o;
+        o.measure_error             = true;
+        const polygon_hull_build pl = make_polygon_hull( points, n, a, s, o );
+        o.merge_angle               = 3 * 3.141592653589793 / 180;
+        const polygon_hull_build pm = make_polygon_hull( points, n, a, s, o );
+        const bundled_hull_build bm = make_bundled_hull( points, n, a, s, o );
+        const hull_data_build    lm = make_hull_data( points, n, a, s, o );
+        REQUIRE( pl.hull != nullptr );
+        REQUIRE( pm.hull != nullptr );
+        REQUIRE( bm.hull != nullptr );
+        const polygon_hull &l = *pl.hull;
+        const polygon_hull &m = *pm.hull;
+        // The vertices, volume and error are the hull's, unchanged; the faces fewer.
+        CHECK( m.vertex_count == l.vertex_count );
+        CHECK( m.volume == l.volume );
+        CHECK( pm.report.error == pl.report.error );
+        CHECK( m.face_count <= l.face_count );
+        if( kind == 0 ) {
+          CHECK( m.face_count * 4 < l.face_count * 3 );
+        }
+        bool same_vertices = true;
+        for( uint32 v = 0; v < m.vertex_count; ++v ) {
+          same_vertices = same_vertices && m.x[v] == l.x[v] && m.y[v] == l.y[v] && m.z[v] == l.z[v];
+        }
+        CHECK( same_vertices );
+        // The lean hull ignores the option.
+        CHECK( lm.hull->vertex_count == l.vertex_count );
+        // Each face is convex along its normal, its corners within the merge distance of its
+        // plane, and every vertex at most that above every plane.
+        vec3 lo( m.x[0], m.y[0], m.z[0] ), hi = lo;
+        for( uint32 v = 1; v < m.vertex_count; ++v ) {
+          lo = vec3(
+            m.x[v] < lo.x ? m.x[v] : lo.x, m.y[v] < lo.y ? m.y[v] : lo.y,
+            m.z[v] < lo.z ? m.z[v] : lo.z
+          );
+          hi = vec3(
+            m.x[v] > hi.x ? m.x[v] : hi.x, m.y[v] > hi.y ? m.y[v] : hi.y,
+            m.z[v] > hi.z ? m.z[v] : hi.z
+          );
+        }
+        const fp64 d       = o.merge_distance * 0.5 * len( hi - lo ) * ( 1 + 1e-9 );
+        bool       convex  = true;
+        bool       on      = true;
+        bool       under   = true;
+        uint32     largest = 0;
+        for( uint32 f = 0; f < m.face_count; ++f ) {
+          const uint32 b = m.face_first[f], e = m.face_first[f + 1];
+          largest       = e - b > largest ? e - b : largest;
+          const vec3 nf = m.normals[f];
+          for( uint32 k = b; k < e; ++k ) {
+            const uint32 i0 = m.face_vertices[k == b ? e - 1 : k - 1];
+            const uint32 i1 = m.face_vertices[k];
+            const uint32 i2 = m.face_vertices[k + 1 == e ? b : k + 1];
+            const vec3   p0( m.x[i0], m.y[i0], m.z[i0] );
+            const vec3   p1( m.x[i1], m.y[i1], m.z[i1] );
+            const vec3   p2( m.x[i2], m.y[i2], m.z[i2] );
+            convex = convex && dot( cross( p1 - p0, p2 - p1 ), nf ) >= 0;
+            on     = on && m.offsets[f] - dot( nf, p1 ) <= d;
+          }
+          for( uint32 v = 0; v < m.vertex_count; ++v ) {
+            under = under && dot( nf, vec3( m.x[v], m.y[v], m.z[v] ) ) - m.offsets[f] <= d;
+          }
+        }
+        CHECK( convex );
+        CHECK( on );
+        CHECK( under );
+        if( kind == 0 ) {
+          CHECK( largest > 6 );
+        }
+        // The bundled hull has the same faces.
+        CHECK( bm.hull->face_count == m.face_count );
+        bool same_faces = true;
+        for( uint32 k = 0; k < m.face_first[m.face_count]; ++k ) {
+          same_faces = same_faces && bm.hull->face_vertices[k] == m.face_vertices[k];
+        }
+        CHECK( same_faces );
+        // Off, the faces are the default build's.
+        o.merge_angle               = 0;
+        const polygon_hull_build p0 = make_polygon_hull( points, n, a, s, o );
+        CHECK( p0.hull->face_count == l.face_count );
+        a.pop( a.pos() - base );
+      }
+    }
+
     TEST_CASE( "hull: the coplanar list keeps the error and the vertices input points" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );

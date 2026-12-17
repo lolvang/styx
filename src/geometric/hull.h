@@ -186,6 +186,17 @@ namespace styx {
       // tolerance of are dropped, the rest added. Fewer such points become vertices; the error
       // bound is the same. Off by default; ignored with a count budget.
       bool coplanar_list = false;
+
+      // The angle merge, PhysX's after its build, for make_polygon_hull and make_bundled_hull
+      // only (the layouts that never climb, so their faces need not be flat): neighbouring faces
+      // whose normals are within merge_angle (radians) of their group's become one polygon, as
+      // long as the group's corners stay within merge_distance of one plane (relative to half
+      // the hull's bounding box diagonal) and its outline convex. Corners that make the outline
+      // concave by less than merge_distance are left out of the polygon; they stay vertices, as
+      // do those inside a merged face, and stand at most merge_distance above its plane. The
+      // vertices, and so support, volume and the error, are unchanged. 0 turns it off.
+      fp64 merge_angle    = 0;
+      fp64 merge_distance = hull_default_tolerance;
     };
 
     // What a build made and did.

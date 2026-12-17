@@ -23517,6 +23517,17 @@ namespace styx {
       // tolerance of are dropped, the rest added. Fewer such points become vertices; the error
       // bound is the same. Off by default; ignored with a count budget.
       bool coplanar_list = false;
+
+      // The angle merge, PhysX's after its build, for make_polygon_hull and make_bundled_hull
+      // only (the layouts that never climb, so their faces need not be flat): neighbouring faces
+      // whose normals are within merge_angle (radians) of their group's become one polygon, as
+      // long as the group's corners stay within merge_distance of one plane (relative to half
+      // the hull's bounding box diagonal) and its outline convex. Corners that make the outline
+      // concave by less than merge_distance are left out of the polygon; they stay vertices, as
+      // do those inside a merged face, and stand at most merge_distance above its plane. The
+      // vertices, and so support, volume and the error, are unchanged. 0 turns it off.
+      fp64 merge_angle    = 0;
+      fp64 merge_distance = hull_default_tolerance;
     };
 
     // What a build made and did.
@@ -24432,6 +24443,326 @@ namespace styx {
         r->centroid          = h.centroid;
         hull_fill_starts( *r );
         return r;
+      }
+
+      // ---- The angle merge (quickhull_options::merge_angle) -------------------------------------
+
+      // idx[0 .. n) ordered by key (> 0), largest first to within a factor of 2: a counting sort
+      // on the key's binary exponent, 64 below the largest in the last bucket, equal exponents
+      // in index order. `count` has room for 65.
+      inline void hull_order_down( uint32 *idx, const fp64 *key, uint32 n, uint32 *count ) {
+        int top = -( 1 << 30 );
+        for( uint32 i = 0; i < n; ++i ) {
+          int e = 0;
+          std::frexp( key[i], &e );
+          top = e > top ? e : top;
+        }
+        for( uint32 b = 0; b <= 64; ++b ) {
+          count[b] = 0;
+        }
+        for( uint32 i = 0; i < n; ++i ) {
+          int e = 0;
+          std::frexp( key[i], &e );
+          const int d = key[i] > 0 ? top - e : 63;
+          ++count[( d < 63 ? d : 63 ) + 1];
+        }
+        for( uint32 b = 1; b <= 64; ++b ) {
+          count[b] += count[b - 1];
+        }
+        for( uint32 i = 0; i < n; ++i ) {
+          int e = 0;
+          std::frexp( key[i], &e );
+          const int d                   = key[i] > 0 ? top - e : 63;
+          idx[count[d < 63 ? d : 63]++] = i;
+        }
+      }
+
+      // The merge's work: the form, each corner's face and twin, and per face its group and
+      // area; `loop` and `edges` have room for every corner.
+      struct hull_merge_work {
+        const hull_form *h;
+        const uint32    *face_of;
+        const uint32    *twin;
+        const fp64      *area;
+        uint32          *group;
+        uint32          *loop;  // the outline being checked, as vertex indices
+        uint32          *edges; // the outline's corners (their edges), unordered
+        fp64             distance;
+      };
+
+      inline vec3 hull_form_vertex( const hull_form &h, uint32 v ) {
+        return vec3( h.x[v], h.y[v], h.z[v] );
+      }
+
+      // The outline of the group g's faces (members[0 .. count), marked in w.group) and face extra
+      // (qh_none for none), seen along n: the boundary edges chained into one loop
+      // (counter-clockwise from outside, as the faces), then corners that make it concave by at
+      // most w.distance left out, so the loop is convex. Returns the loop's length in w.loop, or 0
+      // if the faces don't make one convex polygon: more than one loop, a vertex twice, or a corner
+      // concave by more.
+      inline uint32 hull_merge_outline(
+        hull_merge_work &w, const uint32 *members, uint32 count, uint32 g, uint32 extra,
+        const vec3 &n
+      ) {
+        const hull_form &h  = *w.h;
+        uint32           ne = 0;
+        for( uint32 i = 0; i <= count; ++i ) {
+          const uint32 f = i < count ? members[i] : extra;
+          if( f == qh_none ) {
+            continue;
+          }
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            const uint32 o = w.face_of[w.twin[k]];
+            if( w.group[o] != g && o != extra ) {
+              w.edges[ne++] = k;
+            }
+          }
+        }
+        if( ne < 3 ) {
+          return 0;
+        }
+        // Chain: after the edge from corner k comes the boundary edge leaving its end vertex.
+        uint32 at = w.edges[0];
+        uint32 nl = 0;
+        for( ;; ) {
+          w.loop[nl++]     = h.corners[at];
+          const uint32 f   = w.face_of[at];
+          const uint32 nx  = at + 1 < h.face_first[f + 1] ? at + 1 : h.face_first[f];
+          const uint32 end = h.corners[nx];
+          uint32       to  = qh_none;
+          for( uint32 i = 0; i < ne; ++i ) {
+            if( h.corners[w.edges[i]] == end ) {
+              if( to != qh_none ) {
+                return 0; // a vertex the outline passes twice
+              }
+              to = w.edges[i];
+            }
+          }
+          if( to == qh_none || nl > ne ) {
+            return 0;
+          }
+          if( to == w.edges[0] ) {
+            break;
+          }
+          at = to;
+        }
+        if( nl != ne ) {
+          return 0; // more than one loop
+        }
+        // Leave out the corners that turn the outline inward, while they lie within the distance
+        // of the line past them.
+        bool changed = true;
+        while( changed && nl > 3 ) {
+          changed = false;
+          for( uint32 i = 0; i < nl && nl > 3; ++i ) {
+            const vec3 a    = hull_form_vertex( h, w.loop[i == 0 ? nl - 1 : i - 1] );
+            const vec3 b    = hull_form_vertex( h, w.loop[i] );
+            const vec3 c    = hull_form_vertex( h, w.loop[i + 1 == nl ? 0 : i + 1] );
+            const fp64 turn = dot( cross( b - a, c - b ), n );
+            if( turn >= 0 ) {
+              continue;
+            }
+            const vec3 ac   = c - a;
+            const vec3 side = cross( n, ac ); // inward of a -> c, in the plane
+            const fp64 l    = len( side );
+            if( l == 0 || dot( b - a, side ) / l > w.distance ) {
+              return 0;
+            }
+            for( uint32 j = i; j + 1 < nl; ++j ) {
+              w.loop[j] = w.loop[j + 1];
+            }
+            --nl;
+            changed = true;
+          }
+        }
+        for( uint32 i = 0; i < nl; ++i ) {
+          const vec3 a = hull_form_vertex( h, w.loop[i == 0 ? nl - 1 : i - 1] );
+          const vec3 b = hull_form_vertex( h, w.loop[i] );
+          const vec3 c = hull_form_vertex( h, w.loop[i + 1 == nl ? 0 : i + 1] );
+          if( dot( cross( b - a, c - b ), n ) < 0 ) {
+            return 0;
+          }
+        }
+        return nl;
+      }
+
+      // Whether the corners of the group's faces (members[0 .. count)) and face extra lie within
+      // w.distance of one plane with normal n: their spread along n.
+      inline bool hull_merge_flat(
+        const hull_merge_work &w, const uint32 *members, uint32 count, uint32 extra, const vec3 &n
+      ) {
+        const hull_form &h  = *w.h;
+        fp64             lo = DBL_MAX, hi = -DBL_MAX;
+        for( uint32 i = 0; i <= count; ++i ) {
+          const uint32 f = i < count ? members[i] : extra;
+          if( f == qh_none ) {
+            continue;
+          }
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            const fp64 d = dot( n, hull_form_vertex( h, h.corners[k] ) );
+            lo           = d < lo ? d : lo;
+            hi           = d > hi ? d : hi;
+          }
+        }
+        return hi - lo <= w.distance;
+      }
+
+      // The form with its faces merged by angle (quickhull_options::merge_angle): from the
+      // largest face down, each face not yet taken starts a group, which grows over its edges
+      // to each neighbour whose normal is within the angle of the group's (the area-weighted
+      // mean of its faces'), while the group stays within `distance` of flat and its outline
+      // one convex polygon (hull_merge_outline). A group of one face keeps its corners; a
+      // larger one becomes its outline, with the group's normal. The vertices are the form's.
+      // A solid only; the rest is returned as it is. In scratch.
+      inline hull_form hull_form_merge(
+        const hull_form &h, fp64 angle, fp64 distance, mem::arena_ref scratch
+      ) {
+        if( h.dimension != 3 || h.face_count < 2 || angle <= 0 ) {
+          return h;
+        }
+        const uint32 nf      = h.face_count;
+        const uint32 total   = h.face_first[nf];
+        const fp64   cos_a   = sin_cos( angle ).cos;
+        uint32      *face_of = scratch.push_array<uint32>( total );
+        fp64        *area    = scratch.push_array<fp64>( nf );
+        for( uint32 f = 0; f < nf; ++f ) {
+          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+          vec3         s( 0, 0, 0 );
+          const vec3   p0 = hull_form_vertex( h, h.corners[b] );
+          for( uint32 k = b; k < e; ++k ) {
+            face_of[k] = f;
+          }
+          for( uint32 k = b + 1; k + 1 < e; ++k ) {
+            s += cross(
+              hull_form_vertex( h, h.corners[k] ) - p0, hull_form_vertex( h, h.corners[k + 1] ) - p0
+            );
+          }
+          area[f] = 0.5 * dot( s, h.normals[f] );
+        }
+        hull_merge_work w;
+        w.h        = &h;
+        w.face_of  = face_of;
+        w.twin     = hull_form_twins( h, scratch );
+        w.area     = area;
+        w.group    = scratch.push_array<uint32>( nf );
+        w.loop     = scratch.push_array<uint32>( total );
+        w.edges    = scratch.push_array<uint32>( total );
+        w.distance = distance;
+        for( uint32 k = 0; k < total; ++k ) {
+          if( w.twin[k] == qh_none ) {
+            return h; // not closed: left as it is
+          }
+        }
+        uint32 *order   = scratch.push_array<uint32>( nf );
+        uint32 *members = scratch.push_array<uint32>( nf );
+        uint32 *tried   = scratch.push_array<uint32>( nf );
+        vec3   *sum     = scratch.push_array<vec3>( nf ); // per group: its area-weighted normal
+        uint32 *size    = scratch.push_array<uint32>( nf );
+        for( uint32 f = 0; f < nf; ++f ) {
+          w.group[f] = qh_none;
+          tried[f]   = qh_none;
+        }
+        uint32 buckets[65];
+        hull_order_down( order, area, nf, buckets );
+        uint32 groups = 0;
+        for( uint32 o = 0; o < nf; ++o ) {
+          const uint32 seed = order[o];
+          if( w.group[seed] != qh_none ) {
+            continue;
+          }
+          const uint32 g   = groups++;
+          w.group[seed]    = g;
+          sum[g]           = h.normals[seed] * area[seed];
+          vec3   now       = h.normals[seed]; // the group's unit normal
+          uint32 count     = 0;
+          members[count++] = seed;
+          for( uint32 i = 0; i < count; ++i ) {
+            const uint32 m = members[i];
+            for( uint32 k = h.face_first[m]; k < h.face_first[m + 1]; ++k ) {
+              const uint32 f = face_of[w.twin[k]];
+              if( w.group[f] != qh_none || tried[f] == g ) {
+                continue;
+              }
+              tried[f] = g;
+              if( dot( h.normals[f], now ) < cos_a ) {
+                continue;
+              }
+              const vec3 joined = norm( sum[g] + h.normals[f] * area[f] );
+              if(
+                hull_merge_flat( w, members, count, f, joined ) &&
+                hull_merge_outline( w, members, count, g, f, joined ) > 0
+              ) {
+                w.group[f]       = g;
+                sum[g]           = sum[g] + h.normals[f] * area[f];
+                now              = joined;
+                members[count++] = f;
+              }
+            }
+          }
+          size[g] = count;
+        }
+        // The merged faces, in the order of each group's first face.
+        uint32 *first_of = scratch.push_array<uint32>( groups );
+        for( uint32 g = 0; g < groups; ++g ) {
+          first_of[g] = qh_none;
+        }
+        uint32 *out_order = scratch.push_array<uint32>( groups );
+        uint32  no        = 0;
+        for( uint32 f = 0; f < nf; ++f ) {
+          if( first_of[w.group[f]] == qh_none ) {
+            first_of[w.group[f]] = f;
+            out_order[no++]      = w.group[f];
+          }
+        }
+        uint32 *ffirst  = scratch.push_array<uint32>( std::size_t( groups ) + 1 );
+        uint32 *corners = scratch.push_array<uint32>( total );
+        vec3   *normals = scratch.push_array<vec3>( groups );
+        uint32  at      = 0;
+        for( uint32 i = 0; i < groups; ++i ) {
+          const uint32 g = out_order[i];
+          ffirst[i]      = at;
+          if( size[g] == 1 ) {
+            const uint32 f = first_of[g];
+            for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+              corners[at++] = h.corners[k];
+            }
+            normals[i] = h.normals[f];
+          } else {
+            const vec3 n = norm( sum[g] );
+            uint32     c = 0;
+            for( uint32 f = first_of[g]; f < nf; ++f ) {
+              if( w.group[f] == g ) {
+                members[c++] = f;
+              }
+            }
+            const uint32 nl = hull_merge_outline( w, members, c, g, qh_none, n );
+            for( uint32 k = 0; k < nl; ++k ) {
+              corners[at++] = w.loop[k];
+            }
+            normals[i] = n;
+          }
+        }
+        ffirst[groups] = at;
+        hull_form r    = h;
+        r.normals      = normals;
+        r.face_first   = ffirst;
+        r.corners      = corners;
+        r.face_count   = groups;
+        return r;
+      }
+
+      // half the bounding box diagonal of the form's vertices, the merge distance's unit
+      inline fp64 hull_form_half_diagonal( const hull_form &h ) {
+        if( h.vertex_count == 0 ) {
+          return 0;
+        }
+        vec3 lo = hull_form_vertex( h, 0 ), hi = lo;
+        for( uint32 v = 1; v < h.vertex_count; ++v ) {
+          const vec3 p = hull_form_vertex( h, v );
+          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
+          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
+        }
+        return 0.5 * len( hi - lo );
       }
 
       // The parts the polygon and bundled hulls share, in out: the vertices, the face lists and
@@ -27042,7 +27373,19 @@ namespace styx {
       const std::size_t       mark = scratch.pos();
       const helpers::qh_build b =
         helpers::quickhull( points, count, out, false, options, scratch, true );
-      r.hull                  = helpers::hull_form_polygons( b.hull.form, out );
+      // The angle merge, if asked, on the form; the error is measured on the form before it,
+      // since the merge changes only the faces, not the hull.
+      const helpers::hull_form merged =
+        options.merge_angle > 0 ?
+          helpers::hull_form_merge(
+            b.hull.form, options.merge_angle,
+            options.merge_distance * helpers::hull_form_half_diagonal( b.hull.form ), scratch
+          ) :
+          b.hull.form;
+      r.hull = helpers::hull_form_polygons( merged, out );
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_form( b.hull.form, points, count, scratch );
+      }
       r.report.build_points   = b.build_points;
       r.report.budget_reached = b.hull.budget_reached;
       r.report.vertex_count   = r.hull->vertex_count;
@@ -27050,9 +27393,6 @@ namespace styx {
       r.report.dimension      = r.hull->dimension;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
-      }
-      if( options.measure_error ) {
-        r.report.error = helpers::hull_error_polygons( *r.hull, points, count, scratch );
       }
       return r;
     }
@@ -27069,7 +27409,19 @@ namespace styx {
       const std::size_t       mark = scratch.pos();
       const helpers::qh_build b =
         helpers::quickhull( points, count, out, false, options, scratch, true );
-      r.hull                  = helpers::hull_form_bundled( b.hull.form, out );
+      // The angle merge, if asked, on the form; the error is measured on the form before it,
+      // since the merge changes only the faces, not the hull.
+      const helpers::hull_form merged =
+        options.merge_angle > 0 ?
+          helpers::hull_form_merge(
+            b.hull.form, options.merge_angle,
+            options.merge_distance * helpers::hull_form_half_diagonal( b.hull.form ), scratch
+          ) :
+          b.hull.form;
+      r.hull = helpers::hull_form_bundled( merged, out );
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_form( b.hull.form, points, count, scratch );
+      }
       r.report.build_points   = b.build_points;
       r.report.budget_reached = b.hull.budget_reached;
       r.report.vertex_count   = r.hull->vertex_count;
@@ -27077,9 +27429,6 @@ namespace styx {
       r.report.dimension      = r.hull->dimension;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
-      }
-      if( options.measure_error ) {
-        r.report.error = helpers::hull_error_bundled( *r.hull, points, count, scratch );
       }
       return r;
     }
