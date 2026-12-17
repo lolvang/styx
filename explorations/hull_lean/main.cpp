@@ -38,7 +38,6 @@
 #include <cstring>
 #include <vector>
 
-#define QH_BROAD_TUNABLE
 #include "../../src/styx.h"
 #include "../compiler.h"
 #include <immintrin.h>
@@ -2098,12 +2097,11 @@ namespace {
               out.reset();
               scratch.reset();
               if( pass == 1 ) {
-                const std::size_t broad = geometric::helpers::qh_broad_points;
+                geometric::quickhull_options options;
                 if( md.unbroad ) {
-                  geometric::helpers::qh_broad_points = ~std::size_t( 0 );
+                  options.broad_points = ~std::size_t( 0 );
                 }
-                r = make_hull_data( kept, r, out, scratch )->vertex_count;
-                geometric::helpers::qh_broad_points = broad;
+                r = make_hull_data( kept, r, out, scratch, options ).hull->vertex_count;
                 out.reset();
                 scratch.reset();
               }

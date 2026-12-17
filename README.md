@@ -618,6 +618,21 @@ shape make_hull( const vec3 &position, const quat &rotation, const hull_data *hu
                  fp64 radius = 0 );
 ```
 
+Both also come with an options struct, `quickhull_options`, and then return the hull with a
+report of the build (the points it ran on after the filter of inside points, the hull's vertex
+and face counts and its dimension). The options hold the interior hint, the tolerance and the
+thresholds the build used to choose by itself: from how many points the broad phase runs
+(`hull_broad_points`, 250) and the filter of inside points (`hull_filter_points`, by SIMD level)
+and when the filter's regions stop splitting. The defaults give the same hulls, bit for bit, as
+the functions without options.
+
+```cpp
+convex_hull_build make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+                                    mem::arena_ref scratch, const quickhull_options &options );
+hull_data_build   make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
+                                  mem::arena_ref scratch, const quickhull_options &options );
+```
+
 The tolerance scales with the points' coordinates. Points within it of the hull are left out,
 and neighbouring triangles in one plane merge into one polygon, so a box's corners, with any
 number of points inside or on its faces, give eight vertices and six square faces. Points that

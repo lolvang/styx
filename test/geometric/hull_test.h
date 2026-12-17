@@ -756,5 +756,76 @@ namespace styx {
       CHECK( m.positions.count == 24 );
     }
 
+    TEST_CASE( "hull: options give the same hulls as the functions without them" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena b( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 11 );
+      // A ball of 3,000 points runs the broad phase and, at v3 and v4, the filter.
+      const std::size_t n      = 3000;
+      vec3             *points = a.push_array<vec3>( n );
+      for( std::size_t i = 0; i < n; ++i ) {
+        vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        while( len_sqr( p ) > 1 ) {
+          p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        }
+        points[i] = p;
+      }
+      const std::size_t base    = a.pos();
+      const fp64        tols[3] = { hull_default_tolerance, 0, 1e-2 };
+      for( int t = 0; t < 3; ++t ) {
+        const hull_data  *old = make_hull_data( points, n, a, a, hull_interior_unknown, tols[t] );
+        quickhull_options o;
+        o.tolerance             = tols[t];
+        const hull_data_build r = make_hull_data( points, n, b, b, o );
+        REQUIRE( r.hull != nullptr );
+        CHECK( r.hull->vertex_count == old->vertex_count );
+        CHECK( r.hull->face_count == old->face_count );
+        CHECK( std::memcmp( r.hull->x, old->x, 8 * old->padded_count ) == 0 );
+        CHECK(
+          std::memcmp(
+            r.hull->vertex_neighbours, old->vertex_neighbours,
+            4 * std::size_t( old->vertex_first[old->vertex_count] )
+          ) == 0
+        );
+        CHECK( r.report.input_points == n );
+        CHECK( r.report.build_points <= n );
+        CHECK( r.report.vertex_count == old->vertex_count );
+        CHECK( r.report.face_count == old->face_count );
+        CHECK( r.report.dimension == 3 );
+        a.pop( a.pos() - base );
+        b.reset();
+      }
+
+      const convex_hull      *old = make_convex_hull( points, n, a, a );
+      const convex_hull_build r   = make_convex_hull( points, n, b, b, quickhull_options() );
+      REQUIRE( r.hull != nullptr );
+      CHECK( r.hull->vertex_count == old->vertex_count );
+      CHECK( std::memcmp( r.hull->x, old->x, 8 * old->padded_count ) == 0 );
+      CHECK(
+        std::memcmp(
+          r.hull->face_vertices, old->face_vertices,
+          4 * std::size_t( old->face_first[old->face_count] )
+        ) == 0
+      );
+      a.pop( a.pos() - base );
+      b.reset();
+
+      // Without the filter and the broad phase the hull has the same shape, and the build ran on
+      // every point.
+      quickhull_options off;
+      off.filter_points         = ~std::size_t( 0 );
+      off.broad_points          = ~std::size_t( 0 );
+      const convex_hull_build u = make_convex_hull( points, n, b, b, off );
+      CHECK( u.report.build_points == n );
+      CHECK( u.hull->vertex_count == r.report.vertex_count );
+      CHECK( std::fabs( u.hull->volume - old->volume ) < 1e-12 );
+
+      // No points: no hull, and a report that says so.
+      const hull_data_build e = make_hull_data( points, 0, b, b, quickhull_options() );
+      CHECK( e.hull == nullptr );
+      CHECK( e.report.input_points == 0 );
+      CHECK( e.report.vertex_count == 0 );
+    }
+
   } // namespace hull_test
 } // namespace styx

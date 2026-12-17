@@ -23145,7 +23145,7 @@ namespace styx {
     // with the faces Quickhull keeps alive on the way, which depends on the points. As measured:
     // about 25 KB at least (its lists grow in 1 and 4 KB blocks), then about 490 bytes per point
     // when every point ends up on the hull, 430 for points on two rings and 50 when most points lie
-    // inside. From QH_FILTER_POINTS points (1,000 at v4, 2,000 at v3, never below), unless
+    // inside. From hull_filter_points points (1,000 at v4, 2,000 at v3, never below), unless
     // `interior` is hull_interior_none, a pass that drops points inside the hull first adds 60 to
     // 80 bytes per point (room for the survivors and its lists), kept through the build. A growing
     // arena, or a fixed one with room to spare, is the safe choice; a fixed arena that runs out
@@ -23188,6 +23188,95 @@ namespace styx {
     const hull_data *make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior = hull_interior_unknown, fp64 tolerance = hull_default_tolerance
+    );
+
+    // From this many points Quickhull starts with the broad phase (quickhull_options): the points
+    // furthest in 14 directions give the tolerance and the first simplex and are added first, so
+    // the first pass drops the points inside. Where it is faster on average, over six kinds of
+    // input (points in a ball, on a sphere, in a cube, on an ellipsoid, a prism, a slab) and over
+    // the CPU levels, building distinct hulls in a warm arena (each level built for its oldest
+    // CPU, Zen 5, clang, 2026-12-16): on average it pays from about 200 points; with AVX from
+    // about 100, at v1 and v2 from about 250 to 400, and at the scalar level not up to 5,000. One
+    // size for every level, since the broad phase changes the hull's bits (its face order and
+    // rounding, not its shape) and every level of an FMA set must give the same bits. Defining
+    // QH_BROAD_POINTS sets another default.
+#if !defined( QH_BROAD_POINTS )
+#define QH_BROAD_POINTS 250
+#endif
+    constexpr std::size_t hull_broad_points = QH_BROAD_POINTS;
+
+    // From this many points a filter drops points that are surely inside the hull before the
+    // build (quickhull_options). It gives the same hull either way. Below v3 its pass is a plain
+    // loop, and with each level built for its oldest CPU it costs 2-25% at every size up to
+    // 20,000 points, so it is off there; at v3 it breaks even at about 2,000 and at v4 at about
+    // 600 (warm builds, geometric mean over six kinds of points, Zen 5, clang, 2026-12-16).
+    // Without it the scratch grows where many points lie inside: a 1,000-point lattice pushes
+    // 407 KB instead of 45 KB. Defining QH_FILTER_POINTS sets one default for every level.
+#if !defined( QH_FILTER_POINTS )
+#if defined( VECMATH_HAS_AVX512 )
+#define QH_FILTER_POINTS 1000
+#elif defined( VECMATH_HAS_AVX2 )
+#define QH_FILTER_POINTS 2000
+#else
+#define QH_FILTER_POINTS ( ~std::size_t( 0 ) )
+#endif
+#endif
+    constexpr std::size_t hull_filter_points = QH_FILTER_POINTS;
+
+    // How a Quickhull build runs, for the make_convex_hull and make_hull_data that take options.
+    // The defaults build the same hulls, bit for bit, as the functions without options. Fields
+    // that change only the speed are marked so; the others can change the hull's bits.
+    struct quickhull_options {
+      // Whether some points may lie inside (hull_interior). hull_interior_none skips the filter
+      // and the broad phase. Speed only.
+      hull_interior interior = hull_interior_unknown;
+
+      // make_hull_data's simplification, relative to half the points' bounding box diagonal:
+      // points within it of the hull are never added (make_hull_data). 0 turns it off.
+      // make_convex_hull builds the exact hull and ignores it.
+      fp64 tolerance = hull_default_tolerance;
+
+      // The broad phase runs from this many points (hull_broad_points). Changes the hull's bits,
+      // not its shape.
+      std::size_t broad_points = hull_broad_points;
+
+      // The filter of inside points runs from this many points (hull_filter_points). A region of
+      // it splits at most filter_levels times, and stops under filter_region_points points or
+      // when a level drops under 1 / filter_stop of its points. Speed only.
+      std::size_t filter_points        = hull_filter_points;
+      uint32      filter_levels        = 8;
+      uint32      filter_region_points = 16;
+      uint32      filter_stop          = 8;
+    };
+
+    // What a build made and did.
+    struct hull_build_report {
+      std::size_t input_points; // the points given
+      std::size_t build_points; // the points the build ran on, after the filter of inside points
+      uint32      vertex_count; // the hull's
+      uint32      face_count;   // the hull's
+      uint32      dimension;    // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+    };
+
+    struct convex_hull_build {
+      const convex_hull *hull; // nullptr when count is 0
+      hull_build_report  report;
+    };
+
+    struct hull_data_build {
+      const hull_data  *hull; // nullptr when count is 0
+      hull_build_report report;
+    };
+
+    // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
+    // functions without options; the filter's share only when it runs.
+    convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    );
+    hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
     );
 
   } // namespace geometric
@@ -23962,24 +24051,6 @@ namespace styx {
 
       // ---- Quickhull --------------------------------------------------------------------------
 
-      // The input size from which Quickhull starts with the broad phase: where it is faster on
-      // average, over six kinds of input (points in a ball, on a sphere, in a cube, on an
-      // ellipsoid, a prism, a slab) and over the CPU levels, building distinct hulls in a warm
-      // arena (each level built for its oldest CPU, Zen 5, clang, 2026-12-16). On average it pays
-      // from about 200 points; with AVX from about 100, at v1 and v2 from about 250 to 400, and
-      // at the scalar level not up to 5,000. One size for every
-      // level, since the broad phase changes the hull's bits (its face order and rounding, not
-      // its shape) and every level of an FMA set must give the same bits.
-#if !defined( QH_BROAD_POINTS )
-#define QH_BROAD_POINTS 250
-#endif
-#if defined( QH_BROAD_TUNABLE )
-      // For explorations: the threshold as a variable, to switch the broad phase at run time.
-      inline std::size_t qh_broad_points = QH_BROAD_POINTS;
-#else
-      constexpr std::size_t qh_broad_points = QH_BROAD_POINTS;
-#endif
-
       // Quickhull's work lists that are rebuilt every step. Each grows by doubling in the scratch
       // arena, leaving the old block behind, so a build makes a few of them, not one per step.
       struct qh_work {
@@ -24394,16 +24465,17 @@ namespace styx {
 
       template <std::size_t Large, std::size_t Small, class Storage = fm_blocks<Large, Small>>
       qh_result quickhull_sized(
-        const vec3 *points, std::size_t n, qh_target out, mem::arena_ref scratch, bool prune = true
+        const vec3 *points, std::size_t n, qh_target out, mem::arena_ref scratch, bool prune,
+        std::size_t broad_points
       ) {
         QH_PHASE( 7 );
-        // From qh_broad_points points up, the broad phase: the points furthest in the
-        // 2 * qh_pairs directions of qh_extremes (hull vertices) give the tolerance and the first
-        // simplex, and are added to it before the first pass drops the points inside. Below,
-        // the extremes cost more than they save.
+        // From broad_points points up (quickhull_options, hull.h), the broad phase: the points
+        // furthest in the 2 * qh_pairs directions of qh_extremes (hull vertices) give the tolerance
+        // and the first simplex, and are added to it before the first pass drops the points inside.
+        // Below, the extremes cost more than they save.
         uint32 extreme[26];
         uint32 unique = 0;
-        bool   broad  = prune && n >= qh_broad_points;
+        bool   broad  = prune && n >= broad_points;
         uint32 ext[6] = { 0, 0, 0, 0, 0, 0 };
         fp64   mx = 0, my = 0, mz = 0;
         vec3   range( 0, 0, 0 ); // the bounding box's sides
@@ -25225,38 +25297,16 @@ namespace styx {
 
       // ---- Pruning filter ----------------------------------------------------------------------
 
-      // From qh_filter_points points up, before the build, a pass drops points that are surely
-      // inside the hull: a tetrahedron from the extremes, then for each face the region of
-      // points above it is split by its cap, the tetrahedron of the face and the region's
-      // furthest point. A point below the cap's three new planes is inside the hull (inside a
-      // tetrahedron of input points) and dropped; the rest go to the new face they are furthest
-      // above, the next level's regions. A region ends after 8 levels, under 16 points, or when
-      // a level drops under 1/8 of its points (input whose points all lie on the hull stops
-      // paying at once). The survivors keep their input order, and hull_data keeps no input
-      // indices, so building on them gives the same hull.
-      //
-      // The threshold is measured as the broad phase's above, but per level: the same hull comes
-      // out either way. Below v3 the filter's pass is a plain loop, and with each level built for
-      // its oldest CPU the filter costs 2-25% at every size up to 20,000 points; at v3 it breaks
-      // even at about 2,000 and at v4 at about 600 (warm builds, geometric mean over six kinds
-      // of points, Zen 5, clang, 2026-12-16). Earlier timings built for the native CPU let the
-      // compiler vectorise that loop with AVX-512 and flattered the lower levels. Without the
-      // filter the scratch grows where many points lie inside: a 1,000-point lattice pushes 407 KB
-      // instead of 45 KB. Defining QH_FILTER_POINTS sets one threshold for every level.
-#if !defined( QH_FILTER_POINTS )
-#if defined( VECMATH_HAS_AVX512 )
-#define QH_FILTER_POINTS 1000
-#elif defined( VECMATH_HAS_AVX2 )
-#define QH_FILTER_POINTS 2000
-#else
-#define QH_FILTER_POINTS ( ~std::size_t( 0 ) )
-#endif
-#endif
-#if defined( QH_BROAD_TUNABLE )
-      inline std::size_t qh_filter_points = QH_FILTER_POINTS;
-#else
-      constexpr std::size_t qh_filter_points = QH_FILTER_POINTS;
-#endif
+      // From quickhull_options::filter_points points up (hull.h), before the build, a pass drops
+      // points that are surely inside the hull: a tetrahedron from the extremes, then for each face
+      // the region of points above it is split by its cap, the tetrahedron of the face and the
+      // region's furthest point. A point below the cap's three new planes is inside the hull
+      // (inside a tetrahedron of input points) and dropped; the rest go to the new face they are
+      // furthest above, the next level's regions. A region ends after filter_levels levels, under
+      // filter_region_points points, or when a level drops under 1 / filter_stop of its points
+      // (input whose points all lie on the hull stops paying at once). The survivors keep their
+      // input order, and hull_data keeps no input indices, so building on them gives the same
+      // hull. The default threshold and its timing: hull_filter_points (hull.h).
 
       struct qh_filter_plane {
         vec3 normal; // unit, outward
@@ -25544,13 +25594,20 @@ namespace styx {
       }
 #endif
 
+      // When a region of the filter stops splitting (quickhull_options' filter fields).
+      struct qh_filter_limits {
+        uint32 region_points; // a region with fewer points stops
+        uint32 stop;          // a level that drops under 1 / stop of its points stops
+      };
+
       // One region: the points idx[0 .. count) above the face (a, b, c), whose furthest is
       // apex. state[i] gets 1 when point i is dropped, 2 when a region keeps it.
       inline void qh_filter_region(
         const vec3 *p, const uint32 *idx, uint32 count, uint32 a, uint32 b, uint32 c, uint32 apex,
-        int levels, fp64 eps, uint8 *state, mem::arena_ref scratch
+        uint32 levels, const qh_filter_limits &limits, fp64 eps, uint8 *state,
+        mem::arena_ref scratch
       ) {
-        if( levels == 0 || count < 16 ) {
+        if( levels == 0 || count < limits.region_points ) {
           for( uint32 i = 0; i < count; ++i ) {
             state[idx[i]] |= 2;
           }
@@ -25571,7 +25628,7 @@ namespace styx {
         }
         const qh_filter_split s = qh_filter_pass<3>( p, idx, count, f, eps, out, state );
         state[apex]             = 2;
-        if( 8 * s.dropped < count ) {
+        if( uint64( limits.stop ) * s.dropped < count ) {
           for( int j = 0; j < 3; ++j ) {
             for( uint32 i = 0; i < s.count[j]; ++i ) {
               state[out[j][i]] |= 2;
@@ -25583,8 +25640,8 @@ namespace styx {
         for( int j = 0; j < 3; ++j ) {
           if( s.count[j] > 0 ) {
             qh_filter_region(
-              p, out[j], s.count[j], tri[j][0], tri[j][1], apex, s.furthest[j], levels - 1, eps,
-              state, scratch
+              p, out[j], s.count[j], tri[j][0], tri[j][1], apex, s.furthest[j], levels - 1, limits,
+              eps, state, scratch
             );
           }
         }
@@ -25593,7 +25650,10 @@ namespace styx {
 
       // The filter: the survivors, in input order, into `kept`, and their count; or n (and
       // nothing written) when the extremes are flat, which the build handles.
-      inline uint32 qh_filter( const vec3 *p, uint32 n, vec3 *kept, mem::arena_ref scratch ) {
+      inline uint32 qh_filter(
+        const vec3 *p, uint32 n, vec3 *kept, uint32 levels, const qh_filter_limits &limits,
+        mem::arena_ref scratch
+      ) {
         uint32 extreme[26];
         qh_extremes( p, n, extreme );
         const fp64 mx     = fmax( fabs( p[extreme[2]].x ), fabs( p[extreme[qh_pairs + 2]].x ) );
@@ -25670,7 +25730,7 @@ namespace styx {
           if( s.count[k] > 0 ) {
             qh_filter_region(
               p, reg[k], s.count[k], corner[( k + 1 ) & 3], corner[( k + 2 ) & 3],
-              corner[( k + 3 ) & 3], s.furthest[k], 8, eps, state, scratch
+              corner[( k + 3 ) & 3], s.furthest[k], levels, limits, eps, state, scratch
             );
           }
         }
@@ -25683,21 +25743,37 @@ namespace styx {
         return left;
       }
 
-      // `prune`: whether to run the passes that drop inside points (the filter and the broad
-      // phase); false when the caller knows every point is on the hull.
-      inline qh_result quickhull(
-        const vec3 *points, std::size_t n, qh_target out, mem::arena_ref scratch, bool prune = true
+      // A build's result and what it did, for make_convex_hull's and make_hull_data's reports.
+      struct qh_build {
+        qh_result   hull;
+        std::size_t build_points; // the points the build ran on, after the filter
+      };
+
+      // The build with the given options. `full`: the full hull (convex_hull), else the lean one.
+      inline qh_build quickhull(
+        const vec3 *points, std::size_t n, mem::arena_ref out, bool full,
+        const quickhull_options &options, mem::arena_ref scratch
       ) {
-        if( prune && n >= qh_filter_points && n < 0x7fffffff ) {
+        const qh_target  target = { out, full, full ? 0 : options.tolerance };
+        const bool       prune  = options.interior != hull_interior_none;
+        qh_filter_limits limits = { options.filter_region_points, options.filter_stop };
+        if( prune && n >= options.filter_points && n < 0x7fffffff ) {
           const std::size_t mark = scratch.pos();
           vec3             *kept = scratch.push_array<vec3>( n );
-          const uint32      left = qh_filter( points, uint32( n ), kept, scratch );
+          const uint32      left =
+            qh_filter( points, uint32( n ), kept, options.filter_levels, limits, scratch );
           if( left < n ) {
-            return quickhull_sized<4096, 1024, fm_flat>( kept, left, out, scratch );
+            const qh_result r = quickhull_sized<4096, 1024, fm_flat>(
+              kept, left, target, scratch, true, options.broad_points
+            );
+            return qh_build{ r, left };
           }
           scratch.pop( scratch.pos() - mark ); // nothing dropped: the copy isn't needed
         }
-        return quickhull_sized<4096, 1024, fm_flat>( points, n, out, scratch, prune );
+        const qh_result r = quickhull_sized<4096, 1024, fm_flat>(
+          points, n, target, scratch, prune, options.broad_points
+        );
+        return qh_build{ r, n };
       }
     } // namespace helpers
   } // namespace geometric
@@ -25710,28 +25786,53 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior
     ) {
-      if( count == 0 ) {
-        return nullptr;
-      }
-      return helpers::quickhull(
-               points, count, helpers::qh_target{ out, true }, scratch,
-               interior != hull_interior_none
-      )
-        .full;
+      quickhull_options options;
+      options.interior = interior;
+      return make_convex_hull( points, count, out, scratch, options ).hull;
     }
 
     inline const hull_data *make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior, fp64 tolerance
     ) {
+      quickhull_options options;
+      options.interior  = interior;
+      options.tolerance = tolerance;
+      return make_hull_data( points, count, out, scratch, options ).hull;
+    }
+
+    inline convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0 } };
       if( count == 0 ) {
-        return nullptr;
+        return r;
       }
-      return helpers::quickhull(
-               points, count, helpers::qh_target{ out, false, tolerance }, scratch,
-               interior != hull_interior_none
-      )
-        .lean;
+      const helpers::qh_build b = helpers::quickhull( points, count, out, true, options, scratch );
+      r.hull                    = b.hull.full;
+      r.report.build_points     = b.build_points;
+      r.report.vertex_count     = r.hull->vertex_count;
+      r.report.face_count       = r.hull->face_count;
+      r.report.dimension        = r.hull->dimension;
+      return r;
+    }
+
+    inline hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      hull_data_build r = { nullptr, { count, 0, 0, 0, 0 } };
+      if( count == 0 ) {
+        return r;
+      }
+      const helpers::qh_build b = helpers::quickhull( points, count, out, false, options, scratch );
+      r.hull                    = b.hull.lean;
+      r.report.build_points     = b.build_points;
+      r.report.vertex_count     = r.hull->vertex_count;
+      r.report.face_count       = r.hull->face_count;
+      r.report.dimension        = r.hull->dimension;
+      return r;
     }
 
   } // namespace geometric

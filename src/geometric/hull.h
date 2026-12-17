@@ -59,7 +59,7 @@ namespace styx {
     // with the faces Quickhull keeps alive on the way, which depends on the points. As measured:
     // about 25 KB at least (its lists grow in 1 and 4 KB blocks), then about 490 bytes per point
     // when every point ends up on the hull, 430 for points on two rings and 50 when most points lie
-    // inside. From QH_FILTER_POINTS points (1,000 at v4, 2,000 at v3, never below), unless
+    // inside. From hull_filter_points points (1,000 at v4, 2,000 at v3, never below), unless
     // `interior` is hull_interior_none, a pass that drops points inside the hull first adds 60 to
     // 80 bytes per point (room for the survivors and its lists), kept through the build. A growing
     // arena, or a fixed one with room to spare, is the safe choice; a fixed arena that runs out
@@ -102,6 +102,95 @@ namespace styx {
     const hull_data *make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior = hull_interior_unknown, fp64 tolerance = hull_default_tolerance
+    );
+
+    // From this many points Quickhull starts with the broad phase (quickhull_options): the points
+    // furthest in 14 directions give the tolerance and the first simplex and are added first, so
+    // the first pass drops the points inside. Where it is faster on average, over six kinds of
+    // input (points in a ball, on a sphere, in a cube, on an ellipsoid, a prism, a slab) and over
+    // the CPU levels, building distinct hulls in a warm arena (each level built for its oldest
+    // CPU, Zen 5, clang, 2026-12-16): on average it pays from about 200 points; with AVX from
+    // about 100, at v1 and v2 from about 250 to 400, and at the scalar level not up to 5,000. One
+    // size for every level, since the broad phase changes the hull's bits (its face order and
+    // rounding, not its shape) and every level of an FMA set must give the same bits. Defining
+    // QH_BROAD_POINTS sets another default.
+#if !defined( QH_BROAD_POINTS )
+#define QH_BROAD_POINTS 250
+#endif
+    constexpr std::size_t hull_broad_points = QH_BROAD_POINTS;
+
+    // From this many points a filter drops points that are surely inside the hull before the
+    // build (quickhull_options). It gives the same hull either way. Below v3 its pass is a plain
+    // loop, and with each level built for its oldest CPU it costs 2-25% at every size up to
+    // 20,000 points, so it is off there; at v3 it breaks even at about 2,000 and at v4 at about
+    // 600 (warm builds, geometric mean over six kinds of points, Zen 5, clang, 2026-12-16).
+    // Without it the scratch grows where many points lie inside: a 1,000-point lattice pushes
+    // 407 KB instead of 45 KB. Defining QH_FILTER_POINTS sets one default for every level.
+#if !defined( QH_FILTER_POINTS )
+#if defined( VECMATH_HAS_AVX512 )
+#define QH_FILTER_POINTS 1000
+#elif defined( VECMATH_HAS_AVX2 )
+#define QH_FILTER_POINTS 2000
+#else
+#define QH_FILTER_POINTS ( ~std::size_t( 0 ) )
+#endif
+#endif
+    constexpr std::size_t hull_filter_points = QH_FILTER_POINTS;
+
+    // How a Quickhull build runs, for the make_convex_hull and make_hull_data that take options.
+    // The defaults build the same hulls, bit for bit, as the functions without options. Fields
+    // that change only the speed are marked so; the others can change the hull's bits.
+    struct quickhull_options {
+      // Whether some points may lie inside (hull_interior). hull_interior_none skips the filter
+      // and the broad phase. Speed only.
+      hull_interior interior = hull_interior_unknown;
+
+      // make_hull_data's simplification, relative to half the points' bounding box diagonal:
+      // points within it of the hull are never added (make_hull_data). 0 turns it off.
+      // make_convex_hull builds the exact hull and ignores it.
+      fp64 tolerance = hull_default_tolerance;
+
+      // The broad phase runs from this many points (hull_broad_points). Changes the hull's bits,
+      // not its shape.
+      std::size_t broad_points = hull_broad_points;
+
+      // The filter of inside points runs from this many points (hull_filter_points). A region of
+      // it splits at most filter_levels times, and stops under filter_region_points points or
+      // when a level drops under 1 / filter_stop of its points. Speed only.
+      std::size_t filter_points        = hull_filter_points;
+      uint32      filter_levels        = 8;
+      uint32      filter_region_points = 16;
+      uint32      filter_stop          = 8;
+    };
+
+    // What a build made and did.
+    struct hull_build_report {
+      std::size_t input_points; // the points given
+      std::size_t build_points; // the points the build ran on, after the filter of inside points
+      uint32      vertex_count; // the hull's
+      uint32      face_count;   // the hull's
+      uint32      dimension;    // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+    };
+
+    struct convex_hull_build {
+      const convex_hull *hull; // nullptr when count is 0
+      hull_build_report  report;
+    };
+
+    struct hull_data_build {
+      const hull_data  *hull; // nullptr when count is 0
+      hull_build_report report;
+    };
+
+    // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
+    // functions without options; the filter's share only when it runs.
+    convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    );
+    hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
     );
 
   } // namespace geometric
