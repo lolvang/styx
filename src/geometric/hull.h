@@ -153,6 +153,12 @@ namespace styx {
                                      // Keeps the vertex count, holds the input only about as
                                      // well as the budget hull, and on thin input a vertex whose
                                      // planes nearly meet in a line can go far out
+      hull_cover_crop = 3, // PhysX's default: a box round the input on its principal axes, cut
+                           // each time by the exact hull's plane it stands furthest beyond,
+                           // until the next cut would pass the budget or none stands out by
+                           // more than the tolerance. Holds the input; needs
+                           // a vertex budget of at least a box's 8 (smaller ones count as 8);
+                           // a face budget counts the box's planes and the cuts
     };
 
     // How a Quickhull build runs, for the make_convex_hull and make_hull_data that take options.

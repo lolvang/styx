@@ -638,7 +638,9 @@ hull's faces pushed out to the furthest input point, then either the region thei
 enclose (`hull_cover_shift`: holds the input to rounding, within the budget by building a
 smaller budget hull) or each vertex moved to where three of its planes meet
 (`hull_cover_shift_vertices`, PhysX's plane shifting: keeps the count, holds the input only
-about as well). With `measure_error` the report's overshoot says how far the hull stands out.
+about as well), or (`hull_cover_crop`, PhysX's default) a box round the input cut by the exact
+hull's planes, furthest-standing first, until the next cut would pass the budget. With
+`measure_error` the report's overshoot says how far the hull stands out.
 
 `coplanar_list`, off by default, is Jolt's coplanar list: a point near a face's plane but beyond
 its edges waits until the rest are added, and is then dropped if the hull has come within the

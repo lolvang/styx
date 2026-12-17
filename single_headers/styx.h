@@ -23484,6 +23484,12 @@ namespace styx {
                                      // Keeps the vertex count, holds the input only about as
                                      // well as the budget hull, and on thin input a vertex whose
                                      // planes nearly meet in a line can go far out
+      hull_cover_crop = 3, // PhysX's default: a box round the input on its principal axes, cut
+                           // each time by the exact hull's plane it stands furthest beyond,
+                           // until the next cut would pass the budget or none stands out by
+                           // more than the tolerance. Holds the input; needs
+                           // a vertex budget of at least a box's 8 (smaller ones count as 8);
+                           // a face budget counts the box's planes and the cuts
     };
 
     // How a Quickhull build runs, for the make_convex_hull and make_hull_data that take options.
@@ -27462,37 +27468,48 @@ namespace styx {
         return offsets;
       }
 
-      // The corners of the region the pushed planes enclose (hull_cover_shift), into out (room
-      // for `room`): through the polar dual about h's centroid, where plane n.x = o is the point
-      // n / o, the planes' hull's faces are the corners. Returns the count, or a count above
-      // room when they don't fit (out then holds nothing useful).
-      inline uint32 hull_cover_corners(
-        const hull_form &h, const fp64 *offsets, vec3 *out, uint32 room, mem::arena_ref scratch
+      // The corners of the region planes n.(x - centre) <= o enclose (each o > 0: the centre
+      // inside), into out (room for `room`): through the polar dual about the centre, where a
+      // plane is the point n / o, the planes' hull's faces are the corners. Returns the count,
+      // or a count above room when they don't fit or bound no solid (out then holds nothing
+      // useful).
+      inline uint32 hull_plane_corners(
+        const vec3 *normals, const fp64 *offsets, uint32 count, const vec3 &centre, vec3 *out,
+        uint32 room, mem::arena_ref scratch
       ) {
         const std::size_t mark = scratch.pos();
-        vec3             *dual = scratch.push_array<vec3>( h.face_count );
-        for( uint32 f = 0; f < h.face_count; ++f ) {
-          dual[f] = h.normals[f] / offsets[f]; // offsets are positive: the centroid is inside
+        vec3             *dual = scratch.push_array<vec3>( count );
+        for( uint32 f = 0; f < count; ++f ) {
+          dual[f] = normals[f] / offsets[f];
         }
         quickhull_options exact;
         exact.tolerance    = 0;
         exact.interior     = hull_interior_none;
-        const qh_build   d = quickhull( dual, h.face_count, scratch, false, exact, scratch, true );
+        const qh_build   d = quickhull( dual, count, scratch, false, exact, scratch, true );
         const hull_form &g = d.hull.form;
-        uint32           count = g.face_count;
-        if( g.dimension == 3 && count <= room ) {
-          for( uint32 f = 0; f < count; ++f ) {
+        uint32           r = g.face_count;
+        if( g.dimension == 3 && r <= room ) {
+          for( uint32 f = 0; f < r; ++f ) {
             // the dual face's plane m.y = q, about the origin of the dual points
             const vec3   m = g.normals[f];
             const uint32 c = g.corners[g.face_first[f]];
             const fp64   q = dot( m, vec3( g.x[c], g.y[c], g.z[c] ) ) + dot( m, g.centroid );
-            out[f]         = h.centroid + m / q;
+            out[f]         = centre + m / q;
           }
         } else if( g.dimension != 3 ) {
-          count = room + 1;
+          r = room + 1;
         }
         scratch.pop( scratch.pos() - mark );
-        return count;
+        return r;
+      }
+
+      // The corners of the region the budget hull h's pushed planes enclose (hull_cover_shift).
+      inline uint32 hull_cover_corners(
+        const hull_form &h, const fp64 *offsets, vec3 *out, uint32 room, mem::arena_ref scratch
+      ) {
+        return hull_plane_corners(
+          h.normals, offsets, h.face_count, h.centroid, out, room, scratch
+        );
       }
 
       // The budget build to `limit` vertices (and options' face_limit), up to the shared form.
@@ -27574,6 +27591,227 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
       }
 
+      // How far the corners stand beyond the plane n.(x - centre) <= offset.
+      inline fp64 hull_crop_depth(
+        const vec3 &n, fp64 offset, const vec3 *corners, uint32 count, const vec3 &centre
+      ) {
+        fp64 d = -DBL_MAX;
+        for( uint32 k = 0; k < count; ++k ) {
+          const fp64 t = dot( n, corners[k] - centre );
+          d            = t > d ? t : d;
+        }
+        return d - offset;
+      }
+
+      // A max-heap of indices into key: entry i moved down to its place.
+      inline void hull_heap_down( uint32 *heap, const fp64 *key, uint32 size, uint32 i ) {
+        for( ;; ) {
+          const uint32 l = 2 * i + 1, r = l + 1;
+          uint32       b = i;
+          b              = l < size && key[heap[l]] > key[heap[b]] ? l : b;
+          b              = r < size && key[heap[r]] > key[heap[b]] ? r : b;
+          if( b == i ) {
+            return;
+          }
+          const uint32 t = heap[i];
+          heap[i]        = heap[b];
+          heap[b]        = t;
+          i              = b;
+        }
+      }
+
+      // The principal axes of the form's vertices (about its centroid): the eigenvectors of
+      // their covariance, by cyclic Jacobi rotations. Columns of the returned basis; any
+      // orthonormal basis when the vertices give none.
+      struct hull_axes {
+        vec3 axis[3];
+      };
+
+      inline hull_axes hull_principal_axes( const hull_form &h ) {
+        fp64 c[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          const fp64 p[3] = { h.x[v], h.y[v], h.z[v] };
+          for( int i = 0; i < 3; ++i ) {
+            for( int j = 0; j < 3; ++j ) {
+              c[i][j] += p[i] * p[j];
+            }
+          }
+        }
+        fp64 e[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }; // rows: the axes so far
+        for( int sweep = 0; sweep < 16; ++sweep ) {
+          const fp64 off = c[0][1] * c[0][1] + c[0][2] * c[0][2] + c[1][2] * c[1][2];
+          const fp64 on  = c[0][0] * c[0][0] + c[1][1] * c[1][1] + c[2][2] * c[2][2];
+          if( off <= 1e-30 * on ) {
+            break;
+          }
+          for( int p = 0; p < 2; ++p ) {
+            for( int q = p + 1; q < 3; ++q ) {
+              if( c[p][q] == 0 ) {
+                continue;
+              }
+              // the rotation in the p, q plane that zeroes c[p][q]
+              const fp64 theta = ( c[q][q] - c[p][p] ) / ( 2 * c[p][q] );
+              const fp64 t     = ( theta >= 0 ? 1.0 : -1.0 ) /
+                                 ( ( theta >= 0 ? theta : -theta ) + sqrt( theta * theta + 1 ) );
+              const fp64 cs = 1 / sqrt( t * t + 1 ), sn = t * cs;
+              for( int k = 0; k < 3; ++k ) {
+                const fp64 a = c[k][p], b = c[k][q];
+                c[k][p] = cs * a - sn * b;
+                c[k][q] = sn * a + cs * b;
+              }
+              for( int k = 0; k < 3; ++k ) {
+                const fp64 a = c[p][k], b = c[q][k];
+                c[p][k] = cs * a - sn * b;
+                c[q][k] = sn * a + cs * b;
+              }
+              for( int k = 0; k < 3; ++k ) {
+                const fp64 a = e[p][k], b = e[q][k];
+                e[p][k] = cs * a - sn * b;
+                e[q][k] = sn * a + cs * b;
+              }
+            }
+          }
+        }
+        hull_axes r;
+        for( int i = 0; i < 3; ++i ) {
+          r.axis[i] = vec3( e[i][0], e[i][1], e[i][2] );
+        }
+        return r;
+      }
+
+      // Crop (hull_cover_crop, PhysX's default): the box round the input on the exact hull's
+      // principal axes, cut each time by the exact hull's plane it stands furthest beyond,
+      // until the next cut would take it over the budget or none stands out. In scratch.
+      inline hull_cover_points hull_crop(
+        const vec3 *points, std::size_t n, const quickhull_options &options, mem::arena_ref scratch
+      ) {
+        hull_cover_points r     = { nullptr, 0, 0, false };
+        quickhull_options exact = options;
+        exact.tolerance         = 0;
+        exact.vertex_limit      = 0;
+        exact.face_limit        = 0;
+        exact.cover             = hull_cover_none;
+        exact.measure_error     = false;
+        const qh_build   b      = quickhull( points, n, scratch, false, exact, scratch, true );
+        const hull_form &h      = b.hull.form;
+        if( h.dimension != 3 ) {
+          return r;
+        }
+        const uint32 nf      = h.face_count;
+        fp64        *offsets = scratch.push_array<fp64>( nf ); // about h's centroid
+        for( uint32 f = 0; f < nf; ++f ) {
+          fp64 o = -DBL_MAX;
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            const uint32 v = h.corners[k];
+            const fp64   d = dot( h.normals[f], vec3( h.x[v], h.y[v], h.z[v] ) );
+            o              = d > o ? d : o;
+          }
+          offsets[f] = o;
+        }
+        // The vertex budget, at least a box's 8; a face budget counts the cut planes.
+        uint32 room = options.vertex_limit != 0 ? options.vertex_limit : 0xffffffffu;
+        room        = room < 8 ? 8 : room;
+        const uint32 plane_room =
+          options.face_limit != 0 ? ( options.face_limit < 6 ? 6 : options.face_limit ) : nf + 6;
+        // The planes so far: the box's six, then the cuts.
+        vec3           *normals = scratch.push_array<vec3>( std::size_t( nf ) + 6 );
+        fp64           *planes  = scratch.push_array<fp64>( std::size_t( nf ) + 6 );
+        const hull_axes axes    = hull_principal_axes( h );
+        fp64            scale   = 0;
+        for( int i = 0; i < 3; ++i ) {
+          fp64 hi = -DBL_MAX, lo = DBL_MAX;
+          for( uint32 v = 0; v < h.vertex_count; ++v ) {
+            const fp64 d = dot( axes.axis[i], vec3( h.x[v], h.y[v], h.z[v] ) );
+            hi           = d > hi ? d : hi;
+            lo           = d < lo ? d : lo;
+          }
+          normals[2 * i]     = axes.axis[i];
+          planes[2 * i]      = hi;
+          normals[2 * i + 1] = -axes.axis[i];
+          planes[2 * i + 1]  = -lo;
+          scale              = hi - lo > scale ? hi - lo : scale;
+        }
+        uint32 count    = 6;
+        uint32 room_out = room < 0x7fffffffu ? room : 2 * nf + 16;
+        vec3  *corners  = scratch.push_array<vec3>( room_out );
+        vec3  *next     = scratch.push_array<vec3>( room_out );
+        uint32 ncorners =
+          hull_plane_corners( normals, planes, count, h.centroid, corners, room_out, scratch );
+        if( ncorners > room_out ) {
+          return r;
+        }
+        // A max-heap of the planes by how far the corners stood beyond each when last
+        // measured. Cuts only shrink the shape, so a measure is an upper bound: the top is
+        // measured again, and taken when it still stands out at least as far as the next.
+        // Below this a plane no longer cuts: the tolerance, as for the lean build (relative to
+        // half the vertices' bounding box diagonal), and rounding.
+        vec3 lo( h.x[0], h.y[0], h.z[0] ), hi = lo;
+        for( uint32 v = 1; v < h.vertex_count; ++v ) {
+          const vec3 p( h.x[v], h.y[v], h.z[v] );
+          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
+          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
+        }
+        const fp64 within = options.tolerance * 0.5 * len( hi - lo );
+        const fp64 flat   = within > 1e-12 * scale ? within : 1e-12 * scale;
+        bool       full   = false; // a cut was refused for the budget
+        uint32    *heap   = scratch.push_array<uint32>( nf );
+        fp64      *depth  = scratch.push_array<fp64>( nf );
+        uint32     size   = 0;
+        for( uint32 f = 0; f < nf; ++f ) {
+          const fp64 d = hull_crop_depth( h.normals[f], offsets[f], corners, ncorners, h.centroid );
+          if( d > flat ) {
+            depth[f]     = d;
+            heap[size++] = f;
+          }
+        }
+        for( uint32 i = size / 2; i-- > 0; ) {
+          hull_heap_down( heap, depth, size, i );
+        }
+        while( count < plane_room && size > 0 ) {
+          const uint32 top = heap[0];
+          const fp64   d =
+            hull_crop_depth( h.normals[top], offsets[top], corners, ncorners, h.centroid );
+          if( d <= flat ) {
+            heap[0] = heap[--size];
+            hull_heap_down( heap, depth, size, 0 );
+            continue;
+          }
+          // the next largest bound: the larger of the top's children
+          fp64 next_bound = -DBL_MAX;
+          if( size > 1 ) {
+            next_bound = depth[heap[1]];
+          }
+          if( size > 2 && depth[heap[2]] > next_bound ) {
+            next_bound = depth[heap[2]];
+          }
+          if( d < next_bound ) {
+            depth[top] = d;
+            hull_heap_down( heap, depth, size, 0 );
+            continue;
+          }
+          normals[count] = h.normals[top];
+          planes[count]  = offsets[top];
+          const uint32 c =
+            hull_plane_corners( normals, planes, count + 1, h.centroid, next, room_out, scratch );
+          if( c > room ) {
+            full = true;
+            break;
+          }
+          heap[0] = heap[--size];
+          hull_heap_down( heap, depth, size, 0 );
+          ++count;
+          ncorners = c;
+          vec3 *t  = corners;
+          corners  = next;
+          next     = t;
+        }
+        r.points         = corners;
+        r.count          = ncorners;
+        r.build_points   = b.build_points;
+        r.budget_reached = full || ( options.face_limit != 0 && count >= plane_room );
+        return r;
+      }
+
       // The covering hull's points (hull_cover), in scratch.
       inline hull_cover_points hull_cover(
         const vec3 *points, std::size_t n, const quickhull_options &options, mem::arena_ref scratch
@@ -27584,6 +27822,9 @@ namespace styx {
         }
         uint32 limit = options.vertex_limit != 0 ? options.vertex_limit : 0xffffffffu;
         limit        = limit < 4 ? 4 : limit;
+        if( options.cover == hull_cover_crop ) {
+          return hull_crop( points, n, options, scratch );
+        }
         if( options.cover == hull_cover_shift_vertices ) {
           const qh_build b = hull_cover_budget( points, n, options, options.vertex_limit, scratch );
           const hull_form &h = b.hull.form;

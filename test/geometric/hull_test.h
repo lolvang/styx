@@ -1135,7 +1135,7 @@ namespace styx {
       }
     }
 
-    TEST_CASE( "hull: a covering budget holds the input" ) {
+    TEST_CASE( "hull: the covering budgets hold the input" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 59 );
@@ -1205,6 +1205,20 @@ namespace styx {
           CHECK( moved.hull->vertex_count <= part.hull->vertex_count );
           CHECK( moved.report.error < part.report.error );
           CHECK( moved.report.overshoot >= 0 );
+          // Crop keeps to the budget (at least a box's 8) and holds the input to rounding.
+          o.cover                           = hull_cover_crop;
+          const polygon_hull_build   crop   = make_polygon_hull( points, n, a, s, o );
+          const half_edge_hull_build crop_h = make_half_edge_hull( points, n, a, s, o );
+          REQUIRE( crop.hull != nullptr );
+          CHECK( crop.hull->vertex_count <= ( limit < 8 ? 8 : limit ) );
+          CHECK( crop.hull->vertex_count >= 4 );
+          CHECK( crop.report.error < 1e-12 );
+          CHECK( crop.report.overshoot >= 0 );
+          CHECK( crop.report.overshoot < 10 );
+          if( limit >= 32 ) {
+            CHECK( crop.report.overshoot < 1 );
+          }
+          CHECK( crop_h.hull->vertex_count == crop.hull->vertex_count );
           a.pop( a.pos() - base );
         }
         // Without a budget the cover is ignored: the default build.
