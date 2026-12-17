@@ -620,7 +620,8 @@ shape make_hull( const vec3 &position, const quat &rotation, const hull_data *hu
 
 Both also come with an options struct, `quickhull_options`, and then return the hull with a
 report of the build (the points it ran on after the filter of inside points, the hull's vertex
-and face counts and its dimension). The options hold the interior hint, the tolerance and the
+and face counts and its dimension, and on request its error: the largest distance of an input
+point outside the hull, which costs about one more build). The options hold the interior hint, the tolerance and the
 thresholds the build used to choose by itself: from how many points the broad phase runs
 (`hull_broad_points`, 250) and the filter of inside points (`hull_filter_points`, by SIMD level)
 and when the filter's regions stop splitting. The defaults give the same hulls, bit for bit, as

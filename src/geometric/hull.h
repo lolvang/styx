@@ -161,6 +161,12 @@ namespace styx {
       uint32      filter_levels        = 8;
       uint32      filter_region_points = 16;
       uint32      filter_stop          = 8;
+
+      // Measure the build's error into the report (hull_build_report::error): each input point
+      // climbs the faces to the one a ray from the centre leaves through, and a point outside
+      // searches the faces it lies above. It adds 0.3 to 1.5 times the build's own time (balls
+      // and spheres of 100 to 20,000 points, Zen 5, v4, 2026-12-17).
+      bool measure_error = false;
     };
 
     // What a build made and did.
@@ -170,6 +176,9 @@ namespace styx {
       uint32      vertex_count; // the hull's
       uint32      face_count;   // the hull's
       uint32      dimension;    // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64        error;        // with measure_error, the largest distance of an input point
+                                // outside the hull, in the points' units (0 for the exact
+                                // hull, to rounding); -1 when not measured
     };
 
     struct convex_hull_build {
@@ -183,7 +192,10 @@ namespace styx {
     };
 
     // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
-    // functions without options; the filter's share only when it runs.
+    // functions without options; the filter's share only when it runs. Measuring the error
+    // pushes to scratch, and gives back before returning, 4 bytes per directed edge and face
+    // corner, 16 per face and 1.5 KB of start faces; for make_hull_data 4 more per face corner,
+    // vertex and face.
     convex_hull_build make_convex_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options

@@ -23247,6 +23247,12 @@ namespace styx {
       uint32      filter_levels        = 8;
       uint32      filter_region_points = 16;
       uint32      filter_stop          = 8;
+
+      // Measure the build's error into the report (hull_build_report::error): each input point
+      // climbs the faces to the one a ray from the centre leaves through, and a point outside
+      // searches the faces it lies above. It adds 0.3 to 1.5 times the build's own time (balls
+      // and spheres of 100 to 20,000 points, Zen 5, v4, 2026-12-17).
+      bool measure_error = false;
     };
 
     // What a build made and did.
@@ -23256,6 +23262,9 @@ namespace styx {
       uint32      vertex_count; // the hull's
       uint32      face_count;   // the hull's
       uint32      dimension;    // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64        error;        // with measure_error, the largest distance of an input point
+                                // outside the hull, in the points' units (0 for the exact
+                                // hull, to rounding); -1 when not measured
     };
 
     struct convex_hull_build {
@@ -23269,7 +23278,10 @@ namespace styx {
     };
 
     // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
-    // functions without options; the filter's share only when it runs.
+    // functions without options; the filter's share only when it runs. Measuring the error
+    // pushes to scratch, and gives back before returning, 4 bytes per directed edge and face
+    // corner, 16 per face and 1.5 KB of start faces; for make_hull_data 4 more per face corner,
+    // vertex and face.
     convex_hull_build make_convex_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
@@ -25743,6 +25755,298 @@ namespace styx {
         return left;
       }
 
+      // ---- The build's error -------------------------------------------------------------------
+
+      // A hull's faces as corner lists, for hull_error: corners[first[f] .. first[f + 1]) are face
+      // f's, counter-clockwise round normals[f], indices into x, y and z (the hull's vertices,
+      // moved onto `centroid`). vertex_first and vertex_neighbours as in the hulls.
+      struct hull_error_view {
+        const fp64   *x;
+        const fp64   *y;
+        const fp64   *z;
+        const vec3   *normals;
+        const uint32 *first;
+        const uint32 *corners;
+        const uint32 *vertex_first;
+        const uint32 *vertex_neighbours;
+        uint32        vertex_count;
+        uint32        face_count;
+        uint32        dimension;
+        vec3          centroid;
+      };
+
+      inline vec3 hull_error_vertex( const hull_error_view &h, uint32 v ) {
+        return vec3( h.x[v], h.y[v], h.z[v] );
+      }
+
+      // The distance from q to the segment a, b.
+      inline fp64 hull_error_segment( const vec3 &q, const vec3 &a, const vec3 &b ) {
+        const vec3 e  = b - a;
+        const fp64 ee = dot( e, e );
+        fp64       t  = ee > 0 ? dot( q - a, e ) / ee : 0;
+        t             = t < 0 ? 0 : ( t > 1 ? 1 : t );
+        return len( q - ( a + e * t ) );
+      }
+
+      // The distance from q to face f, a convex polygon: to its plane where q lies over it, else to
+      // its nearest edge.
+      inline fp64 hull_error_face( const hull_error_view &h, uint32 f, const vec3 &q ) {
+        const uint32 b      = h.first[f];
+        const uint32 e      = h.first[f + 1];
+        const vec3  &nf     = h.normals[f];
+        bool         inside = true;
+        fp64         edge   = DBL_MAX;
+        for( uint32 k = b; k < e; ++k ) {
+          const vec3 p0 = hull_error_vertex( h, h.corners[k] );
+          const vec3 p1 = hull_error_vertex( h, h.corners[k + 1 < e ? k + 1 : b] );
+          if( dot( cross( p1 - p0, q - p0 ), nf ) < 0 ) {
+            inside = false;
+          }
+          const fp64 d = hull_error_segment( q, p0, p1 );
+          edge         = d < edge ? d : edge;
+        }
+        if( inside ) {
+          return fabs( dot( nf, q - hull_error_vertex( h, h.corners[b] ) ) );
+        }
+        return edge;
+      }
+
+      // The index of v in u's neighbours: the directed edge u -> v.
+      inline uint32 hull_error_edge( const hull_error_view &h, uint32 u, uint32 v ) {
+        const uint32 e = h.vertex_first[u + 1];
+        for( uint32 k = h.vertex_first[u]; k < e; ++k ) {
+          if( h.vertex_neighbours[k] == v ) {
+            return k;
+          }
+        }
+        return e - 1; // not reached on a sound hull
+      }
+
+      // The cell of a cube map round the centre that direction q falls in: 6 sides of
+      // hull_error_cells by hull_error_cells.
+      constexpr uint32 hull_error_cells = 8;
+
+      inline uint32 hull_error_cell( const vec3 &q ) {
+        const fp64 ax = fabs( q.x ), ay = fabs( q.y ), az = fabs( q.z );
+        uint32     side;
+        fp64       s, t, m;
+        if( ax >= ay && ax >= az ) {
+          side = q.x < 0 ? 1 : 0, m = ax, s = q.y, t = q.z;
+        } else if( ay >= az ) {
+          side = q.y < 0 ? 3 : 2, m = ay, s = q.z, t = q.x;
+        } else {
+          side = q.z < 0 ? 5 : 4, m = az, s = q.x, t = q.y;
+        }
+        if( !( m > 0 ) ) {
+          return 0;
+        }
+        const fp64 c  = fp64( hull_error_cells );
+        fp64       cs = ( s / m + 1 ) * 0.5 * c, ct = ( t / m + 1 ) * 0.5 * c;
+        cs = cs < 0 ? 0 : ( cs > c - 1 ? c - 1 : cs );
+        ct = ct < 0 ? 0 : ( ct > c - 1 ? c - 1 : ct );
+        return ( side * hull_error_cells + uint32( cs ) ) * hull_error_cells + uint32( ct );
+      }
+
+      // The direction through the middle of a cube map cell.
+      inline vec3 hull_error_cell_middle( uint32 cell ) {
+        const uint32 side = cell / ( hull_error_cells * hull_error_cells );
+        const fp64   c    = fp64( hull_error_cells );
+        const fp64 s = ( fp64( ( cell / hull_error_cells ) % hull_error_cells ) + 0.5 ) / c * 2 - 1;
+        const fp64 t = ( fp64( cell % hull_error_cells ) + 0.5 ) / c * 2 - 1;
+        const fp64 m = side & 1 ? -1 : 1;
+        switch( side >> 1 ) {
+          case 0: {
+            return vec3( m, s, t );
+          } break;
+          case 1: {
+            return vec3( t, m, s );
+          } break;
+          default: {
+            return vec3( s, t, m );
+          } break;
+        }
+      }
+
+      // From face `at`, climb over neighbouring faces to the largest dot( normal, q ) / offset;
+      // returns that face, its ratio in *ratio.
+      struct hull_error_exit {
+        uint32 face;
+        fp64   ratio;
+      };
+
+      inline hull_error_exit hull_error_climb(
+        const hull_error_view &h, const uint32 *across, const fp64 *offset, uint32 at, const vec3 &q
+      ) {
+        fp64 best = dot( h.normals[at], q ) / offset[at];
+        for( ;; ) {
+          uint32       next = at;
+          const uint32 e    = h.first[at + 1];
+          for( uint32 k = h.first[at]; k < e; ++k ) {
+            const uint32 g = across[k];
+            const fp64   r = dot( h.normals[g], q ) / offset[g];
+            if( r > best ) {
+              best = r;
+              next = g;
+            }
+          }
+          if( next == at ) {
+            break;
+          }
+          at = next;
+        }
+        return hull_error_exit{ at, best };
+      }
+
+      // The largest distance of the n points outside the hull, in their units.
+      //
+      // On a solid, the ray from the centre (inside, so every face's offset is positive) to a point
+      // q leaves through the face with the largest dot( normal, q ) / offset, and q is outside if
+      // and only if it lies above that face's plane. That face is the support in q's direction of
+      // the polar hull (vertices normal / offset, neighbours across the hull's edges), so a climb
+      // over neighbouring faces finds it. It starts from the face found for the middle of q's cell
+      // in a cube map of directions, and points within the smallest offset of the centre skip it.
+      // A point outside is nearest to a face whose plane it lies above, and those faces are
+      // connected and hold the exit face, so a search from it over faces above gives the distance.
+      // A flat hull, a segment and a point are measured to themselves.
+      inline fp64 hull_error(
+        const hull_error_view &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        fp64 most = 0;
+        if( h.dimension != 3 ) {
+          for( std::size_t i = 0; i < n; ++i ) {
+            const vec3 q = points[i] - h.centroid;
+            fp64       d = 0;
+            if( h.dimension == 2 ) {
+              d = hull_error_face( h, 0, q );
+            } else if( h.dimension == 1 ) {
+              d = hull_error_segment( q, hull_error_vertex( h, 0 ), hull_error_vertex( h, 1 ) );
+            } else {
+              d = len( q - hull_error_vertex( h, 0 ) );
+            }
+            most = d > most ? d : most;
+          }
+          return most;
+        }
+        const std::size_t mark    = scratch.pos();
+        const uint32      faces   = h.face_count;
+        const uint32      corners = h.first[faces];
+        const uint32      cells   = 6 * hull_error_cells * hull_error_cells;
+        uint32 *edge_f = scratch.push_array<uint32>( h.vertex_first[h.vertex_count] ); // face left
+        uint32 *across =
+          scratch.push_array<uint32>( corners ); // the face across each corner's edge
+        fp64   *offset = scratch.push_array<fp64>( faces );
+        uint32 *seen   = scratch.push_array<uint32>( faces ); // the point that saw it
+        uint32 *stack  = scratch.push_array<uint32>( faces );
+        uint32 *start  = scratch.push_array<uint32>( cells );
+        fp64    inner  = DBL_MAX;
+        for( uint32 f = 0; f < faces; ++f ) {
+          const uint32 b = h.first[f], e = h.first[f + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
+            edge_f[hull_error_edge( h, u, v )] = f;
+          }
+          offset[f] = dot( h.normals[f], hull_error_vertex( h, h.corners[b] ) );
+          inner     = offset[f] < inner ? offset[f] : inner;
+          seen[f]   = 0;
+        }
+        for( uint32 f = 0; f < faces; ++f ) {
+          const uint32 b = h.first[f], e = h.first[f + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
+            across[k] = edge_f[hull_error_edge( h, v, u )];
+          }
+        }
+        uint32 at = 0;
+        for( uint32 c = 0; c < cells; ++c ) {
+          at       = hull_error_climb( h, across, offset, at, hull_error_cell_middle( c ) ).face;
+          start[c] = at;
+        }
+        const fp64 inner_sqr = inner * inner;
+        for( std::size_t i = 0; i < n; ++i ) {
+          const vec3 q = points[i] - h.centroid;
+          if( dot( q, q ) < inner_sqr ) {
+            continue; // within every face's plane
+          }
+          const hull_error_exit x =
+            hull_error_climb( h, across, offset, start[hull_error_cell( q )], q );
+          if( x.ratio <= 1 ) {
+            continue; // inside: not beyond the exit face's plane
+          }
+          // outside: the nearest of the faces q lies above, searched from the exit face
+          const uint32 stamp = uint32( i ) + 1;
+          fp64         d     = DBL_MAX;
+          uint32       top   = 0;
+          stack[top++]       = x.face;
+          seen[x.face]       = stamp;
+          while( top > 0 ) {
+            const uint32 f  = stack[--top];
+            const fp64   df = hull_error_face( h, f, q );
+            d               = df < d ? df : d;
+            const uint32 e  = h.first[f + 1];
+            for( uint32 k = h.first[f]; k < e; ++k ) {
+              const uint32 g = across[k];
+              if( seen[g] != stamp && dot( h.normals[g], q ) > offset[g] ) {
+                seen[g]      = stamp;
+                stack[top++] = g;
+              }
+            }
+          }
+          most = d > most ? d : most;
+        }
+        scratch.pop( scratch.pos() - mark );
+        return most;
+      }
+
+      inline fp64 hull_error_full(
+        const convex_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        const hull_error_view v =
+          { h.x,
+            h.y,
+            h.z,
+            h.normals,
+            h.face_first,
+            h.face_vertices,
+            h.vertex_first,
+            h.vertex_neighbours,
+            h.vertex_count,
+            h.face_count,
+            h.dimension,
+            h.centroid };
+        return hull_error( v, points, n, scratch );
+      }
+
+      // The lean hull's faces are walked into corner lists in scratch first, given back after.
+      inline fp64 hull_error_lean(
+        const hull_data &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        const std::size_t mark    = scratch.pos();
+        uint32           *first   = scratch.push_array<uint32>( std::size_t( h.face_count ) + 1 );
+        uint32           *corners = scratch.push_array<uint32>(
+          std::size_t( hull_face_corners( h ) ) + std::size_t( h.vertex_count )
+        );
+        first[0] = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          first[f + 1] = first[f] + hull_face( h, f, corners + first[f] );
+        }
+        const hull_error_view v =
+          { h.x,
+            h.y,
+            h.z,
+            h.normals,
+            first,
+            corners,
+            h.vertex_first,
+            h.vertex_neighbours,
+            h.vertex_count,
+            h.face_count,
+            h.dimension,
+            h.centroid };
+        const fp64 r = hull_error( v, points, n, scratch );
+        scratch.pop( scratch.pos() - mark );
+        return r;
+      }
+
       // A build's result and what it did, for make_convex_hull's and make_hull_data's reports.
       struct qh_build {
         qh_result   hull;
@@ -25805,7 +26109,7 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0 } };
+      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1 } };
       if( count == 0 ) {
         return r;
       }
@@ -25815,6 +26119,9 @@ namespace styx {
       r.report.vertex_count     = r.hull->vertex_count;
       r.report.face_count       = r.hull->face_count;
       r.report.dimension        = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_full( *r.hull, points, count, scratch );
+      }
       return r;
     }
 
@@ -25822,7 +26129,7 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      hull_data_build r = { nullptr, { count, 0, 0, 0, 0 } };
+      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1 } };
       if( count == 0 ) {
         return r;
       }
@@ -25832,6 +26139,9 @@ namespace styx {
       r.report.vertex_count     = r.hull->vertex_count;
       r.report.face_count       = r.hull->face_count;
       r.report.dimension        = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_lean( *r.hull, points, count, scratch );
+      }
       return r;
     }
 

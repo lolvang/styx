@@ -28,7 +28,7 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0 } };
+      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1 } };
       if( count == 0 ) {
         return r;
       }
@@ -38,6 +38,9 @@ namespace styx {
       r.report.vertex_count     = r.hull->vertex_count;
       r.report.face_count       = r.hull->face_count;
       r.report.dimension        = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_full( *r.hull, points, count, scratch );
+      }
       return r;
     }
 
@@ -45,7 +48,7 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      hull_data_build r = { nullptr, { count, 0, 0, 0, 0 } };
+      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1 } };
       if( count == 0 ) {
         return r;
       }
@@ -55,6 +58,9 @@ namespace styx {
       r.report.vertex_count     = r.hull->vertex_count;
       r.report.face_count       = r.hull->face_count;
       r.report.dimension        = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error = helpers::hull_error_lean( *r.hull, points, count, scratch );
+      }
       return r;
     }
 

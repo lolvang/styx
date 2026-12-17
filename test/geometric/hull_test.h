@@ -827,5 +827,104 @@ namespace styx {
       CHECK( e.report.vertex_count == 0 );
     }
 
+    // The distance from q to a convex hull by brute force: 0 inside, else the nearest of every
+    // face (plane where q is over it), edge and vertex.
+    inline fp64 brute_outside( const convex_hull &h, const vec3 &q ) {
+      const vec3 p     = q - h.centroid;
+      bool       above = false;
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        if( dot( h.normals[f], p ) - h.offsets[f] > 0 ) {
+          above = true;
+        }
+      }
+      if( !above ) {
+        return 0;
+      }
+      fp64 best = DBL_MAX;
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+        bool         over = true;
+        for( uint32 k = b; k < e; ++k ) {
+          const uint32 i = h.face_vertices[k], j = h.face_vertices[k + 1 < e ? k + 1 : b];
+          const vec3   a( h.x[i], h.y[i], h.z[i] ), c( h.x[j], h.y[j], h.z[j] );
+          if( dot( cross( c - a, p - a ), h.normals[f] ) < 0 ) {
+            over = false;
+          }
+          const vec3 d  = c - a;
+          fp64       t  = dot( p - a, d ) / dot( d, d );
+          t             = t < 0 ? 0 : ( t > 1 ? 1 : t );
+          const fp64 de = len( p - ( a + d * t ) );
+          best          = de < best ? de : best;
+        }
+        if( over ) {
+          const fp64 dp = fabs( dot( h.normals[f], p ) - h.offsets[f] );
+          best          = dp < best ? dp : best;
+        }
+      }
+      return best;
+    }
+
+    TEST_CASE( "hull: the build's error, measured on request" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 5 );
+      const std::size_t  n      = 2000;
+      vec3              *points = a.push_array<vec3>( n );
+      for( std::size_t i = 0; i < n; ++i ) {
+        // a sphere of radius 2 with a bumpy surface, so the lean hull leaves points out
+        vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        while( len_sqr( p ) > 1 || len_sqr( p ) < 1e-6 ) {
+          p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        }
+        points[i] = p * ( 2 * ( 1 + 0.002 * rng.drand( -1, 1 ) ) / len( p ) ) + vec3( 5, -3, 1 );
+      }
+      const std::size_t base = a.pos();
+
+      // Not measured unless asked.
+      quickhull_options o;
+      CHECK( make_hull_data( points, n, a, a, o ).report.error == -1 );
+      a.pop( a.pos() - base );
+
+      o.measure_error = true;
+      // The exact hull leaves no point out.
+      const convex_hull_build full = make_convex_hull( points, n, a, a, o );
+      CHECK( full.report.error >= 0 );
+      CHECK( full.report.error < 1e-12 );
+
+      // The lean hull's error is the largest brute-force distance outside it, and within its
+      // tolerance.
+      const fp64 tols[3] = { hull_default_tolerance, 1e-2, 0 };
+      for( int t = 0; t < 3; ++t ) {
+        o.tolerance             = tols[t];
+        const hull_data_build l = make_hull_data( points, n, a, a, o );
+        // the lean hull as an exact hull of its own vertices, for the brute force
+        vec3 *corners = a.push_array<vec3>( l.hull->vertex_count );
+        for( uint32 v = 0; v < l.hull->vertex_count; ++v ) {
+          corners[v] = vec3( l.hull->x[v], l.hull->y[v], l.hull->z[v] ) + l.hull->centroid;
+        }
+        const convex_hull *exact = make_convex_hull( corners, l.hull->vertex_count, a, a );
+        fp64               most  = 0;
+        for( std::size_t i = 0; i < n; ++i ) {
+          const fp64 d = brute_outside( *exact, points[i] );
+          most         = d > most ? d : most;
+        }
+        CHECK( std::fabs( l.report.error - most ) < 1e-12 );
+        CHECK(
+          l.report.error <= tols[t] * lean_tolerance( points, n ) / hull_default_tolerance + 1e-12
+        );
+        if( t == 1 ) {
+          CHECK( l.report.error > 0 );
+        }
+        a.pop( a.pos() - base );
+      }
+
+      // Flat points, a segment and a point measure to themselves.
+      vec3 flat[5] =
+        { vec3( 0, 0, 0 ), vec3( 1, 0, 0 ), vec3( 1, 1, 0 ), vec3( 0, 1, 0 ), vec3( 0.5, 0.5, 0 ) };
+      CHECK( make_hull_data( flat, 5, a, a, o ).report.error < 1e-12 );
+      vec3 line[3] = { vec3( 0, 0, 0 ), vec3( 1, 2, 3 ), vec3( 0.5, 1, 1.5 ) };
+      CHECK( make_hull_data( line, 3, a, a, o ).report.error < 1e-12 );
+      CHECK( make_convex_hull( line, 1, a, a, o ).report.error == 0 );
+    }
+
   } // namespace hull_test
 } // namespace styx
