@@ -137,6 +137,24 @@ namespace styx {
 #endif
     constexpr std::size_t hull_filter_points = QH_FILTER_POINTS;
 
+    // How a count budget meets the input (quickhull_options::cover). Without a cover the build
+    // stops adding points: the hull's vertices are input points and it lies inside them. The
+    // covering hulls are PhysX's: their vertices are new points and they hold the input, standing
+    // out of it by the report's overshoot.
+    enum hull_cover : uint32 {
+      hull_cover_none  = 0, // stop adding at the budget (Jolt, Box3D)
+      hull_cover_shift = 1, // the budget hull's faces pushed out to the furthest input point, the
+                            // hull their planes enclose: it holds the input to rounding. A plane
+                            // intersection has about two corners per face, so the budget build
+                            // runs to the largest budget whose pushed hull still fits (a few
+                            // budget builds, searched by halves)
+      hull_cover_shift_vertices = 2, // PhysX's plane shifting: the faces pushed out as above, each
+                                     // vertex moved to where three of its faces' planes meet.
+                                     // Keeps the vertex count, holds the input only about as
+                                     // well as the budget hull, and on thin input a vertex whose
+                                     // planes nearly meet in a line can go far out
+    };
+
     // How a Quickhull build runs, for the make_convex_hull and make_hull_data that take options.
     // The defaults build the same hulls, bit for bit, as the functions without options. Fields
     // that change only the speed are marked so; the others can change the hull's bits.
@@ -179,6 +197,11 @@ namespace styx {
       uint32 vertex_limit = 0;
       uint32 face_limit   = 0;
 
+      // How the count budget meets the input (hull_cover). A covering hull is built as the
+      // exact hull (tolerance 0) of its new vertices, so the tolerance only shapes the budget
+      // hull it starts from. Off without a budget, and for flat input.
+      hull_cover cover = hull_cover_none;
+
       // Jolt's coplanar list, for the lean build with a tolerance: a point that stands at most
       // the tolerance above its face but not within the tolerance of the hull (beyond the face's
       // edges) waits on a list instead of being added at once. Once every face's points are
@@ -210,6 +233,9 @@ namespace styx {
                                 // outside the hull, in the points' units (0 for the exact
                                 // hull, to rounding); -1 when not measured
       bool budget_reached;      // the count budget, not the tolerance, ended the build
+      fp64 overshoot = -1;      // with measure_error, the largest distance of the hull outside
+                                // the input: 0 unless it covers (hull_cover); -1 when not
+                                // measured
     };
 
     struct convex_hull_build {

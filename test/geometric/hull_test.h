@@ -1135,6 +1135,89 @@ namespace styx {
       }
     }
 
+    TEST_CASE( "hull: a covering budget holds the input" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 59 );
+      const std::size_t  n      = 2000;
+      vec3              *points = a.push_array<vec3>( n );
+      for( int kind = 0; kind < 3; ++kind ) {
+        // a sphere, a ball and a box with noisy sides
+        for( std::size_t i = 0; i < n; ++i ) {
+          vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          if( kind == 0 ) {
+            p = p / len( p );
+          } else if( kind == 1 ) {
+            while( len( p ) > 1 ) {
+              p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+            }
+          } else {
+            const int  axis = int( i % 3 );
+            const fp64 side = ( i / 3 ) % 2 != 0 ? 1.0 : -1.0;
+            if( axis == 0 ) {
+              p.x = side;
+            } else if( axis == 1 ) {
+              p.y = side;
+            } else {
+              p.z = side;
+            }
+            p = p + vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) * 2e-4;
+          }
+          points[i] = p + vec3( 3, -1, 2 );
+        }
+        const std::size_t base = a.pos();
+        for( uint32 limit = 8; limit <= 64; limit *= 2 ) {
+          quickhull_options o;
+          o.vertex_limit                = limit;
+          o.measure_error               = true;
+          const polygon_hull_build part = make_polygon_hull( points, n, a, s, o );
+          CHECK( part.report.overshoot == 0 ); // its vertices are input points
+          // The exact shift: within the budget and the input inside to rounding. It stands out
+          // of the input by what its smaller budget hull's planes give: under 16 vertices that
+          // is about a tetrahedron's, a few radii.
+          o.cover                        = hull_cover_shift;
+          const polygon_hull_build shift = make_polygon_hull( points, n, a, s, o );
+          REQUIRE( shift.hull != nullptr );
+          CHECK( shift.hull->vertex_count <= limit );
+          CHECK( shift.hull->vertex_count >= 4 );
+          CHECK( shift.report.error >= 0 );
+          CHECK( shift.report.error < 1e-12 );
+          CHECK( shift.report.overshoot >= 0 );
+          CHECK( shift.report.overshoot < 10 );
+          if( limit >= 32 ) {
+            CHECK( shift.report.overshoot < 1 );
+          }
+          // Every layout builds the same covering hull.
+          const convex_hull_build    full = make_convex_hull( points, n, a, s, o );
+          const hull_data_build      lean = make_hull_data( points, n, a, s, o );
+          const bundled_hull_build   bund = make_bundled_hull( points, n, a, s, o );
+          const half_edge_hull_build half = make_half_edge_hull( points, n, a, s, o );
+          CHECK( full.hull->vertex_count == shift.hull->vertex_count );
+          CHECK( lean.hull->vertex_count == shift.hull->vertex_count );
+          CHECK( bund.hull->vertex_count == shift.hull->vertex_count );
+          CHECK( half.hull->vertex_count == shift.hull->vertex_count );
+          CHECK( lean.report.error < 1e-12 );
+          CHECK( half.report.overshoot == shift.report.overshoot );
+          // PhysX's shift keeps the count and holds the input better than the budget hull.
+          o.cover                        = hull_cover_shift_vertices;
+          const polygon_hull_build moved = make_polygon_hull( points, n, a, s, o );
+          REQUIRE( moved.hull != nullptr );
+          CHECK( moved.hull->vertex_count <= part.hull->vertex_count );
+          CHECK( moved.report.error < part.report.error );
+          CHECK( moved.report.overshoot >= 0 );
+          a.pop( a.pos() - base );
+        }
+        // Without a budget the cover is ignored: the default build.
+        quickhull_options        o;
+        const polygon_hull_build plain = make_polygon_hull( points, n, a, s, o );
+        o.cover                        = hull_cover_shift;
+        const polygon_hull_build same  = make_polygon_hull( points, n, a, s, o );
+        CHECK( same.hull->vertex_count == plain.hull->vertex_count );
+        CHECK( same.hull->face_count == plain.hull->face_count );
+        a.pop( a.pos() - base );
+      }
+    }
+
     TEST_CASE( "hull: the coplanar list keeps the error and the vertices input points" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );

@@ -633,6 +633,13 @@ furthest point of all, as Jolt and Box3D do, so the hull is the closest of that 
 order gives; it lies inside the input, and the measured error says by how much the input stands
 out. With a tolerance as well, whichever is reached first ends the build.
 
+`cover` makes a count budget hold the input instead, as PhysX's covering hulls do: the budget
+hull's faces pushed out to the furthest input point, then either the region their planes
+enclose (`hull_cover_shift`: holds the input to rounding, within the budget by building a
+smaller budget hull) or each vertex moved to where three of its planes meet
+(`hull_cover_shift_vertices`, PhysX's plane shifting: keeps the count, holds the input only
+about as well). With `measure_error` the report's overshoot says how far the hull stands out.
+
 `coplanar_list`, off by default, is Jolt's coplanar list: a point near a face's plane but beyond
 its edges waits until the rest are added, and is then dropped if the hull has come within the
 tolerance of it. The lean build's own test already covers that case, so the hull hardly changes;

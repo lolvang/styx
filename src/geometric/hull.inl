@@ -32,6 +32,30 @@ namespace styx {
       if( count == 0 ) {
         return r;
       }
+      if( helpers::hull_covers( options ) ) {
+        // a covering hull: the exact hull of its points, built as this layout
+        const std::size_t                mark = scratch.pos();
+        const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
+        if( c.count > 0 ) {
+          r = make_convex_hull(
+            c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
+          );
+          r.report.input_points   = count;
+          r.report.build_points   = c.build_points;
+          r.report.budget_reached = c.budget_reached;
+          if( options.measure_error ) {
+            const helpers::hull_cover_measures m =
+              helpers::hull_cover_measure( c, points, count, scratch );
+            r.report.error     = m.error;
+            r.report.overshoot = m.overshoot;
+          }
+          if( !out.same_arena( scratch ) ) {
+            scratch.pop( scratch.pos() - mark );
+          }
+          return r;
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
       const helpers::qh_build b = helpers::quickhull( points, count, out, true, options, scratch );
       r.hull                    = b.hull.full;
       r.report.budget_reached   = b.hull.budget_reached;
@@ -40,7 +64,8 @@ namespace styx {
       r.report.face_count       = r.hull->face_count;
       r.report.dimension        = r.hull->dimension;
       if( options.measure_error ) {
-        r.report.error = helpers::hull_error_full( *r.hull, points, count, scratch );
+        r.report.error     = helpers::hull_error_full( *r.hull, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
       }
       return r;
     }
@@ -53,6 +78,30 @@ namespace styx {
       if( count == 0 ) {
         return r;
       }
+      if( helpers::hull_covers( options ) ) {
+        // a covering hull: the exact hull of its points, built as this layout
+        const std::size_t                mark = scratch.pos();
+        const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
+        if( c.count > 0 ) {
+          r = make_hull_data(
+            c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
+          );
+          r.report.input_points   = count;
+          r.report.build_points   = c.build_points;
+          r.report.budget_reached = c.budget_reached;
+          if( options.measure_error ) {
+            const helpers::hull_cover_measures m =
+              helpers::hull_cover_measure( c, points, count, scratch );
+            r.report.error     = m.error;
+            r.report.overshoot = m.overshoot;
+          }
+          if( !out.same_arena( scratch ) ) {
+            scratch.pop( scratch.pos() - mark );
+          }
+          return r;
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
       const helpers::qh_build b = helpers::quickhull( points, count, out, false, options, scratch );
       r.hull                    = b.hull.lean;
       r.report.budget_reached   = b.hull.budget_reached;
@@ -61,7 +110,8 @@ namespace styx {
       r.report.face_count       = r.hull->face_count;
       r.report.dimension        = r.hull->dimension;
       if( options.measure_error ) {
-        r.report.error = helpers::hull_error_lean( *r.hull, points, count, scratch );
+        r.report.error     = helpers::hull_error_lean( *r.hull, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
       }
       return r;
     }
@@ -73,6 +123,30 @@ namespace styx {
       polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
+      }
+      if( helpers::hull_covers( options ) ) {
+        // a covering hull: the exact hull of its points, built as this layout
+        const std::size_t                mark = scratch.pos();
+        const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
+        if( c.count > 0 ) {
+          r = make_polygon_hull(
+            c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
+          );
+          r.report.input_points   = count;
+          r.report.build_points   = c.build_points;
+          r.report.budget_reached = c.budget_reached;
+          if( options.measure_error ) {
+            const helpers::hull_cover_measures m =
+              helpers::hull_cover_measure( c, points, count, scratch );
+            r.report.error     = m.error;
+            r.report.overshoot = m.overshoot;
+          }
+          if( !out.same_arena( scratch ) ) {
+            scratch.pop( scratch.pos() - mark );
+          }
+          return r;
+        }
+        scratch.pop( scratch.pos() - mark );
       }
       // The lean build up to the shared form, in scratch, then the layout into out.
       const std::size_t       mark = scratch.pos();
@@ -89,7 +163,8 @@ namespace styx {
           b.hull.form;
       r.hull = helpers::hull_form_polygons( merged, out );
       if( options.measure_error ) {
-        r.report.error = helpers::hull_error_form( b.hull.form, points, count, scratch );
+        r.report.error     = helpers::hull_error_form( b.hull.form, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
       }
       r.report.build_points   = b.build_points;
       r.report.budget_reached = b.hull.budget_reached;
@@ -110,6 +185,30 @@ namespace styx {
       if( count == 0 ) {
         return r;
       }
+      if( helpers::hull_covers( options ) ) {
+        // a covering hull: the exact hull of its points, built as this layout
+        const std::size_t                mark = scratch.pos();
+        const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
+        if( c.count > 0 ) {
+          r = make_bundled_hull(
+            c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
+          );
+          r.report.input_points   = count;
+          r.report.build_points   = c.build_points;
+          r.report.budget_reached = c.budget_reached;
+          if( options.measure_error ) {
+            const helpers::hull_cover_measures m =
+              helpers::hull_cover_measure( c, points, count, scratch );
+            r.report.error     = m.error;
+            r.report.overshoot = m.overshoot;
+          }
+          if( !out.same_arena( scratch ) ) {
+            scratch.pop( scratch.pos() - mark );
+          }
+          return r;
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
       // The lean build up to the shared form, in scratch, then the layout into out.
       const std::size_t       mark = scratch.pos();
       const helpers::qh_build b =
@@ -125,7 +224,8 @@ namespace styx {
           b.hull.form;
       r.hull = helpers::hull_form_bundled( merged, out );
       if( options.measure_error ) {
-        r.report.error = helpers::hull_error_form( b.hull.form, points, count, scratch );
+        r.report.error     = helpers::hull_error_form( b.hull.form, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
       }
       r.report.build_points   = b.build_points;
       r.report.budget_reached = b.hull.budget_reached;
@@ -146,6 +246,30 @@ namespace styx {
       if( count == 0 ) {
         return r;
       }
+      if( helpers::hull_covers( options ) ) {
+        // a covering hull: the exact hull of its points, built as this layout
+        const std::size_t                mark = scratch.pos();
+        const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
+        if( c.count > 0 ) {
+          r = make_half_edge_hull(
+            c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
+          );
+          r.report.input_points   = count;
+          r.report.build_points   = c.build_points;
+          r.report.budget_reached = c.budget_reached;
+          if( options.measure_error ) {
+            const helpers::hull_cover_measures m =
+              helpers::hull_cover_measure( c, points, count, scratch );
+            r.report.error     = m.error;
+            r.report.overshoot = m.overshoot;
+          }
+          if( !out.same_arena( scratch ) ) {
+            scratch.pop( scratch.pos() - mark );
+          }
+          return r;
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
       // The lean build up to the shared form, in scratch, then the layout into out; the error
       // is measured on the form, which has the same faces.
       const std::size_t       mark = scratch.pos();
@@ -158,7 +282,8 @@ namespace styx {
       r.report.face_count     = r.hull->face_count;
       r.report.dimension      = r.hull->dimension;
       if( options.measure_error ) {
-        r.report.error = helpers::hull_error_form( b.hull.form, points, count, scratch );
+        r.report.error     = helpers::hull_error_form( b.hull.form, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
       }
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it

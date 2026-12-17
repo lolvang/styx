@@ -3752,6 +3752,285 @@ namespace styx {
         );
         return qh_build{ r, n };
       }
+
+      // ---- Covering hulls (quickhull_options::cover) ------------------------------------------
+
+      // The points whose hull is the covering hull, in scratch; count 0 when there is none (no
+      // cover or budget, or the budget hull isn't a solid), and the build goes on as usual.
+      struct hull_cover_points {
+        const vec3 *points;
+        uint32      count;
+        std::size_t build_points;   // the budget build's
+        bool        budget_reached; // the budget build's
+      };
+
+      inline bool hull_covers( const quickhull_options &options ) {
+        return options.cover != hull_cover_none &&
+               ( options.vertex_limit != 0 || options.face_limit != 0 );
+      }
+
+      // The options for the covering hull's own build: the exact hull of its points.
+      inline quickhull_options hull_cover_build_options( const quickhull_options &options ) {
+        quickhull_options o = options;
+        o.tolerance         = 0;
+        o.vertex_limit      = 0;
+        o.face_limit        = 0;
+        o.cover             = hull_cover_none;
+        o.coplanar_list     = false;
+        o.measure_error     = false;
+        return o;
+      }
+
+      // Each face of the budget hull h pushed out to the furthest input point: its offset from
+      // h's centroid.
+      inline fp64 *hull_cover_push(
+        const hull_form &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        fp64 *offsets = scratch.push_array<fp64>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const vec3 nf = h.normals[f];
+          fp64       o  = -DBL_MAX;
+          for( std::size_t i = 0; i < n; ++i ) {
+            const fp64 d = dot( nf, points[i] - h.centroid );
+            o            = d > o ? d : o;
+          }
+          offsets[f] = o;
+        }
+        return offsets;
+      }
+
+      // The corners of the region the pushed planes enclose (hull_cover_shift), into out (room
+      // for `room`): through the polar dual about h's centroid, where plane n.x = o is the point
+      // n / o, the planes' hull's faces are the corners. Returns the count, or a count above
+      // room when they don't fit (out then holds nothing useful).
+      inline uint32 hull_cover_corners(
+        const hull_form &h, const fp64 *offsets, vec3 *out, uint32 room, mem::arena_ref scratch
+      ) {
+        const std::size_t mark = scratch.pos();
+        vec3             *dual = scratch.push_array<vec3>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          dual[f] = h.normals[f] / offsets[f]; // offsets are positive: the centroid is inside
+        }
+        quickhull_options exact;
+        exact.tolerance    = 0;
+        exact.interior     = hull_interior_none;
+        const qh_build   d = quickhull( dual, h.face_count, scratch, false, exact, scratch, true );
+        const hull_form &g = d.hull.form;
+        uint32           count = g.face_count;
+        if( g.dimension == 3 && count <= room ) {
+          for( uint32 f = 0; f < count; ++f ) {
+            // the dual face's plane m.y = q, about the origin of the dual points
+            const vec3   m = g.normals[f];
+            const uint32 c = g.corners[g.face_first[f]];
+            const fp64   q = dot( m, vec3( g.x[c], g.y[c], g.z[c] ) ) + dot( m, g.centroid );
+            out[f]         = h.centroid + m / q;
+          }
+        } else if( g.dimension != 3 ) {
+          count = room + 1;
+        }
+        scratch.pop( scratch.pos() - mark );
+        return count;
+      }
+
+      // The budget build to `limit` vertices (and options' face_limit), up to the shared form.
+      inline qh_build hull_cover_budget(
+        const vec3 *points, std::size_t n, const quickhull_options &options, uint32 limit,
+        mem::arena_ref scratch
+      ) {
+        quickhull_options o = options;
+        o.vertex_limit      = limit;
+        o.cover             = hull_cover_none;
+        o.measure_error     = false;
+        return quickhull( points, n, scratch, false, o, scratch, true );
+      }
+
+      // PhysX's plane shifting (hull_cover_shift_vertices): each vertex of h where three of its
+      // faces' pushed planes meet, the three as far from parallel as its faces give (the first,
+      // the least aligned with it, then the largest triple product); a vertex on fewer than
+      // three faces, or whose three nearly meet in a line, stays.
+      inline void hull_cover_vertices(
+        const hull_form &h, const fp64 *offsets, vec3 *out, mem::arena_ref scratch
+      ) {
+        const std::size_t mark  = scratch.pos();
+        const uint32      total = h.face_first[h.face_count];
+        uint32 *first = scratch.push_array_zeroed<uint32>( std::size_t( h.vertex_count ) + 1 );
+        uint32 *faces = scratch.push_array<uint32>( total );
+        for( uint32 k = 0; k < total; ++k ) {
+          ++first[h.corners[k] + 1];
+        }
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          first[v + 1] += first[v];
+        }
+        uint32 *fill = scratch.push_array<uint32>( h.vertex_count );
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          fill[v] = first[v];
+        }
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            faces[fill[h.corners[k]]++] = f;
+          }
+        }
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          const vec3   p( h.x[v], h.y[v], h.z[v] );
+          const uint32 b = first[v], e = first[v + 1];
+          out[v] = h.centroid + p;
+          if( e - b < 3 ) {
+            continue;
+          }
+          const uint32 f0    = faces[b];
+          uint32       f1    = faces[b + 1];
+          fp64         least = 2;
+          for( uint32 k = b + 1; k < e; ++k ) {
+            const fp64 a  = dot( h.normals[f0], h.normals[faces[k]] );
+            const fp64 al = a < 0 ? -a : a;
+            if( al < least ) {
+              least = al;
+              f1    = faces[k];
+            }
+          }
+          const vec3 n01  = cross( h.normals[f0], h.normals[f1] );
+          uint32     f2   = faces[b];
+          fp64       most = -1;
+          for( uint32 k = b; k < e; ++k ) {
+            const fp64 t  = dot( n01, h.normals[faces[k]] );
+            const fp64 ta = t < 0 ? -t : t;
+            if( ta > most ) {
+              most = ta;
+              f2   = faces[k];
+            }
+          }
+          const vec3 n0 = h.normals[f0], n1 = h.normals[f1], n2 = h.normals[f2];
+          const fp64 det = dot( n0, cross( n1, n2 ) );
+          if( det > -1e-9 && det < 1e-9 ) {
+            continue;
+          }
+          out[v] = h.centroid + ( cross( n1, n2 ) * offsets[f0] + cross( n2, n0 ) * offsets[f1] +
+                                  cross( n0, n1 ) * offsets[f2] ) /
+                                  det;
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // The covering hull's points (hull_cover), in scratch.
+      inline hull_cover_points hull_cover(
+        const vec3 *points, std::size_t n, const quickhull_options &options, mem::arena_ref scratch
+      ) {
+        hull_cover_points r = { nullptr, 0, 0, false };
+        if( !hull_covers( options ) || n == 0 || n > 0xffffffffu ) {
+          return r;
+        }
+        uint32 limit = options.vertex_limit != 0 ? options.vertex_limit : 0xffffffffu;
+        limit        = limit < 4 ? 4 : limit;
+        if( options.cover == hull_cover_shift_vertices ) {
+          const qh_build b = hull_cover_budget( points, n, options, options.vertex_limit, scratch );
+          const hull_form &h = b.hull.form;
+          if( h.dimension != 3 ) {
+            return r;
+          }
+          vec3       *out     = scratch.push_array<vec3>( h.vertex_count );
+          const fp64 *offsets = hull_cover_push( h, points, n, scratch );
+          hull_cover_vertices( h, offsets, out, scratch );
+          r.points         = out;
+          r.count          = h.vertex_count;
+          r.build_points   = b.build_points;
+          r.budget_reached = b.hull.budget_reached;
+          return r;
+        }
+        // hull_cover_shift: the largest budget whose region fits, searched by halves from about
+        // a quarter of the limit (a plane intersection has about 3.5 corners per budget
+        // vertex); 4, a tetrahedron's 4 planes, always fits. With only a face limit, the budget
+        // hull is the face limit's and its region is taken as it comes.
+        const uint32 room = options.vertex_limit != 0 ? limit : 0xffffffffu;
+        if( options.vertex_limit == 0 ) {
+          const qh_build   b = hull_cover_budget( points, n, options, 0, scratch );
+          const hull_form &h = b.hull.form;
+          if( h.dimension != 3 ) {
+            return r;
+          }
+          const fp64  *offsets = hull_cover_push( h, points, n, scratch );
+          vec3        *out     = scratch.push_array<vec3>( std::size_t( 2 ) * h.face_count + 4 );
+          const uint32 c = hull_cover_corners( h, offsets, out, 2 * h.face_count + 4, scratch );
+          if( c > 2 * h.face_count + 4 ) {
+            return r;
+          }
+          r.points         = out;
+          r.count          = c;
+          r.build_points   = b.build_points;
+          r.budget_reached = b.hull.budget_reached;
+          return r;
+        }
+        vec3  *best       = scratch.push_array<vec3>( room );
+        uint32 best_count = 0;
+        uint32 lo         = 0;        // the largest budget known to fit, 0 for none yet
+        uint32 hi         = room + 1; // the least known not to
+        uint32 probe      = room / 4 > 4 ? room / 4 : 4;
+        for( ;; ) {
+          const std::size_t mark = scratch.pos();
+          const qh_build    b    = hull_cover_budget( points, n, options, probe, scratch );
+          const hull_form  &h    = b.hull.form;
+          if( h.dimension != 3 ) {
+            scratch.pop( scratch.pos() - mark );
+            return r;
+          }
+          vec3        *out     = scratch.push_array<vec3>( room );
+          const fp64  *offsets = hull_cover_push( h, points, n, scratch );
+          const uint32 c       = hull_cover_corners( h, offsets, out, room, scratch );
+          if( c <= room ) {
+            for( uint32 i = 0; i < c; ++i ) {
+              best[i] = out[i];
+            }
+            best_count       = c;
+            r.build_points   = b.build_points;
+            r.budget_reached = b.hull.budget_reached;
+            lo               = probe;
+            if( h.vertex_count < probe ) {
+              hi = probe + 1; // the budget wasn't used up: a larger one gives the same hull
+            }
+          } else {
+            hi = probe;
+          }
+          scratch.pop( scratch.pos() - mark );
+          if( lo == 0 ) {
+            probe = hi / 2 > 4 ? hi / 2 : 4;
+            if( probe >= hi ) {
+              break; // not even a tetrahedron's region fits
+            }
+          } else if( hi - lo <= 1 ) {
+            break;
+          } else {
+            probe = lo + ( hi - lo ) / 2;
+          }
+        }
+        if( best_count == 0 ) {
+          return r;
+        }
+        r.points = best;
+        r.count  = best_count;
+        return r;
+      }
+
+      // A covering hull's error (the input outside it) and overshoot (it outside the input):
+      // the error pass of the input against the exact hull of the covering points, and of the
+      // covering points against the input's exact hull (about one more build).
+      struct hull_cover_measures {
+        fp64 error;
+        fp64 overshoot;
+      };
+
+      inline hull_cover_measures hull_cover_measure(
+        const hull_cover_points &c, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        const std::size_t mark = scratch.pos();
+        quickhull_options exact;
+        exact.tolerance       = 0;
+        hull_cover_measures r = { 0, 0 };
+        const qh_build own   = quickhull( c.points, c.count, scratch, false, exact, scratch, true );
+        r.error              = hull_error_form( own.hull.form, points, n, scratch );
+        const qh_build input = quickhull( points, n, scratch, false, exact, scratch, true );
+        r.overshoot          = hull_error_form( input.hull.form, c.points, c.count, scratch );
+        scratch.pop( scratch.pos() - mark );
+        return r;
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
