@@ -8,6 +8,15 @@ alternatives rather than shipping one.
 Each exploration has its own folder with its sources and a README. The README
 says what was tried, how to run it and what it showed.
 
+To check that every exploration still builds, with either compiler, build them all (about a
+minute each); `explore all run` also runs them, which takes long. Explorations must build with
+MSVC too: compiler builtins go through `compiler.h`.
+
+```
+python zig.py explore all
+python msvc.py explore all
+```
+
 | Folder | Explores | Zig (clang) | MSVC |
 |---|---|---|---|
 | [`sincos/`](sincos/README.md) | sin/cos variants for `sin_cos`: speed and accuracy | `python zig.py explore sincos-bench`, `python zig.py explore sincos-accuracy` | `python msvc.py explore sincos-bench`, `python msvc.py explore sincos-accuracy` |

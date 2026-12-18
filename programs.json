@@ -161,7 +161,7 @@
     {
       "step": "validate",
       "group": "validations",
-      "description": "Run the validations named (python zig.py validate hull-grid,mem-copy; a group such as hull, or all): the tests' checks on large inputs, run only when named; validate -l lists them",
+      "description": "Run the validations named (python zig.py validate hull-grid,mem-copy; a group such as hull; all builds the program, all run runs every validation): the tests' checks on large inputs, run only when named; validate -l lists them",
       "builds": "-Dlevel, for the target CPU, release unless an optimize mode is given"
     },
     {
@@ -194,14 +194,14 @@
     {
       "step": "simulate",
       "group": "benchmarks",
-      "description": "Benchmark the long-running simulations named (python zig.py simulate local-to-world --runs 5) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench",
+      "description": "Benchmark the long-running simulations named (python zig.py simulate local-to-world --runs 5; all builds every one, all run runs them) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench",
       "builds": "as bench-simd-paths",
       "kit": { "size": "large", "seconds": 279, "options": ["-Dnames=local-to-world,entity-map,name-map"] }
     },
     {
       "step": "explore",
       "group": "explorations",
-      "description": "Run the explorations named (python zig.py explore hull-lean small: the names, then the programs' arguments); explore -l lists them",
+      "description": "Run the explorations named (python zig.py explore hull-lean small: the names, then the programs' arguments; all builds every one, all run builds and runs them); explore -l lists them",
       "builds": "each named exploration's programs (programs.json), in release"
     }
   ],

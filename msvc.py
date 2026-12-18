@@ -76,7 +76,8 @@ def fail(msg: str) -> NoReturn:
 # --- command line -------------------------------------------------------------------------------
 
 # The steps that run things by name: the words after one (zig build: after --) are its arguments,
-# -l to list, or the names separated by commas and then the programs' arguments.
+# -l to list, or the names separated by commas and then the programs' arguments. all builds every
+# one, all run builds and runs every one.
 NAMED_STEPS: tuple[str, ...] = ("explore", "validate", "simulate")
 
 
@@ -132,7 +133,26 @@ def parse_args(argv: list[str]) -> tuple[list[str], Options]:
         if "optimize" in opts:
             fail("--release and -Doptimize both given")
         opts["optimize"] = release
+    all_builds_only(opts)
     return steps, opts
+
+
+def all_builds_only(opts: Options) -> None:
+    """The name all builds every one without running them, as -Drun=false; all run (or run all)
+    builds and runs them (the word run is dropped, the words after it are the programs' arguments)."""
+    named = opts.get("args")
+    if not isinstance(named, list) or not named:
+        return
+    if named[:2] == ["run", "all"]:
+        named[:2] = ["all", "run"]  # run all is all run
+    if named[0] != "all":
+        return
+    if len(named) > 1 and named[1] == "run":
+        del named[1]
+    elif "run" in opts:
+        fail("all builds only, all run builds and runs: no -Drun with it")
+    else:
+        opts["run"] = False
 
 
 def print_help() -> None:
@@ -916,12 +936,14 @@ def step_explore(msvc: Msvc, opts: Options) -> None:
     the rest of the words as their arguments; -l lists them."""
     listing, names, rest = named_args(opts)
     if listing:
-        print("Explorations (python msvc.py explore <name>[,<name>...] [program arguments]):")
+        print("Explorations (python msvc.py explore <name>[,<name>...] [program arguments]; all runs every one):")
         for name, entries in EXPLORATIONS.items():
             print(f"  {name:<28} {entries[0]['description']}")
         return
     if not names:
         fail("explore needs a name: python msvc.py explore <name>[,<name>...] [program arguments]; python msvc.py explore -l lists them")
+    if "all" in names:
+        names = list(EXPLORATIONS)  # every one (with -Drun=false, a check that they all build)
     for n in names:
         if n not in EXPLORATIONS:
             fail(f"no exploration named {n}; python msvc.py explore -l lists them")

@@ -8,6 +8,7 @@
 //                       register; MSVC has no x64 inline asm: a volatile copy of its bytes)
 //   LIKELY( c )         c, with a hint that it is usually true
 //   POPCOUNT( u )       bits set in the unsigned u
+//   CTZ( u )            the index of the lowest set bit of the 64-bit u (u != 0)
 //
 // A NOINL function whose name starts with kit_ is marked for study: the benchmark kit keeps its
 // asm (tools/kit/asm.py).
@@ -21,6 +22,12 @@
 #define MEMORY_BARRIER() _ReadWriteBarrier()
 #define LIKELY( c )      ( c )
 #define POPCOUNT( u )    ( (int)__popcnt( (unsigned)( u ) ) )
+#define CTZ( u )         ctz_msvc( (unsigned long long)( u ) )
+inline int ctz_msvc( unsigned long long u ) {
+  unsigned long i;
+  _BitScanForward64( &i, u );
+  return (int)i;
+}
 // A latency loop's own variable must be a local: MSVC passes an __m128 / __m256d parameter by
 // reference and keeps it in memory, which puts a store and a load on the dependency chain.
 template <class T> NOINL void keep_value( T x ) {
@@ -36,6 +43,7 @@ template <class T> NOINL void keep_value( T x ) {
 #define MEMORY_BARRIER() __asm__ __volatile__( "" ::: "memory" )
 #define LIKELY( c )      __builtin_expect( !!( c ), 1 )
 #define POPCOUNT( u )    __builtin_popcount( (unsigned)( u ) )
+#define CTZ( u )         __builtin_ctzll( (unsigned long long)( u ) )
 template <class T> inline void keep_value( T x ) {
   __asm__ __volatile__( "" ::"x"( x ) );
 }

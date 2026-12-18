@@ -716,7 +716,7 @@ namespace {
       );
       int bits = _mm256_movemask_pd( keep );
       while( bits ) {
-        const int    b = __builtin_ctz( bits );
+        const int    b = CTZ( bits );
         const uint32 j = i + uint32( b );
         if( j < n ) {
           kept[k++] = j;

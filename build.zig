@@ -511,7 +511,7 @@ const Spec = struct {
 // each level's oldest CPU (levels this machine lacks are left out). -Dprogram-cpu sets cpu for
 // every entry; with oldest, a program without levels is built for the oldest CPU of the target's
 // highest level. min_level: the level the program needs at least; the entry is left out when the
-// target CPU lacks it. Entries with the same name run together.
+// target CPU lacks it. Entries with the same name run together. The name all chooses every entry.
 fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedTarget, program_cpu: ?[]const u8, named: Named) void {
   const host = b.graph.host.result.cpu;
   const explore = spec.step(b, "explore");
@@ -523,7 +523,7 @@ fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedT
   if (named.list) {
     // The list, by a small host program: zig 0.17's steps can't print on their own.
     const list = b.addRunArtifact(addProgram(b, "list", b.graph.host, "tools/list.cpp", &.{}));
-    list.addArg("Explorations (python zig.py explore <name>[,<name>...] [program arguments]):");
+    list.addArg("Explorations (python zig.py explore <name>[,<name>...] [program arguments]; all runs every one):");
     var seen = std.StringHashMap(void).init(b.allocator);
     for (spec.programs) |p| {
       if (seen.contains(p.step)) {
@@ -540,8 +540,13 @@ fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedT
     explore.dependOn(&b.addFail("explore needs a name: python zig.py explore <name>[,<name>...] [program arguments] (zig build explore -Dnames=...); python zig.py explore -l lists them").step);
     return;
   }
+  // all: every exploration (with -Drun=false, a check that they all still build).
+  var every = false;
   for (named.names) |name| {
-    var found = false;
+    every = every or std.mem.eql(u8, name, "all");
+  }
+  for (named.names) |name| {
+    var found = std.mem.eql(u8, name, "all");
     for (spec.programs) |p| {
       found = found or std.mem.eql(u8, p.step, name);
     }
@@ -550,7 +555,7 @@ fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedT
     }
   }
   for (spec.programs) |p| {
-    var chosen = false;
+    var chosen = every;
     for (named.names) |name| {
       chosen = chosen or std.mem.eql(u8, p.step, name);
     }

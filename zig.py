@@ -4,11 +4,15 @@
     python zig.py test -Dlevel=v3
     python zig.py explore -l                           the explorations
     python zig.py explore hull-lean small              hull-lean, run with the argument small
+    python zig.py explore all                          build every exploration, run none
+    python zig.py explore all run                      build and run every exploration
     python zig.py validate hull-grid,mem-copy          two validations
     python zig.py simulate local-to-world --runs 5     a simulation, five runs
+    python zig.py simulate all run --runs 1            every simulation, one run each
 
 explore, validate and simulate run things by name. The words after one of them are its own: -l
-to list, or the names (separated by commas) and then the programs' arguments. zig 0.17's
+to list, or the names (separated by commas) and then the programs' arguments. all builds every
+one without running it, all run (or run all) builds and runs every one (the arguments follow). zig 0.17's
 build.zig can't see the words after `zig build <step> --` when it decides what to build, so this
 script hands them over as options instead: -Dlist=true, or -Dnames=<names> and -Dpargs=<the rest>
 (zig build explore -Dnames=hull-lean -Dpargs=small does the same as the second explore line).
@@ -47,12 +51,22 @@ def zig_args(argv: list[str]) -> list[str]:
             if named is not None:
                 sys.exit("zig.py: one of explore, validate and simulate at a time")
             named = []
+    if named and named[:2] == ["run", "all"]:
+        named[:2] = ["all", "run"]  # run all is all run
     if named:
         if named[0] in ("-l", "--list"):
             out.append("-Dlist=true")
             named = named[1:]
         else:
             out.append(f"-Dnames={named[0]}")
+            if named[0] == "all":
+                # all builds every one; all run builds and runs them
+                if len(named) > 1 and named[1] == "run":
+                    named = named[1:]
+                elif any(a.startswith("-Drun") for a in out):
+                    sys.exit("zig.py: all builds only, all run builds and runs: no -Drun with it")
+                else:
+                    out.append("-Drun=false")
             named = named[1:]
         if named:
             if any(a.startswith("-Dpargs") for a in out):

@@ -1134,7 +1134,7 @@ on MSVC, so warnings fail them.
 
 | Step | What it does | Builds |
 |---|---|---|
-| `validate` | Run the validations named (python `zig.py` validate hull-grid,mem-copy; a group such as hull, or all): the tests' checks on large inputs, run only when named; validate -l lists them | `-Dlevel`, for the target CPU, release unless an optimize mode is given |
+| `validate` | Run the validations named (python `zig.py` validate hull-grid,mem-copy; a group such as hull; all builds the program, all run runs every validation): the tests' checks on large inputs, run only when named; validate -l lists them | `-Dlevel`, for the target CPU, release unless an optimize mode is given |
 
 **Benchmarks**
 
@@ -1144,13 +1144,13 @@ on MSVC, so warnings fail them.
 | `bench-simd-paths` | Benchmark every SIMD level against scalar code (release builds) and compare them | v1 to v4 (those this machine has), each for its oldest CPU or `-Dbench-cpu`, next to scalar code for the same CPU or `-Dbench-scalar-cpu` |
 | `bench-mixed` | Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs | as bench-simd-paths |
 | `bench-chains` | Benchmark real kernels (graphics, animation, physics, geometry, filtering) per SIMD level against scalar code, with models from each operation alone and fitted per-operation costs | as bench-simd-paths |
-| `simulate` | Benchmark the long-running simulations named (python `zig.py` simulate local-to-world `--runs` 5) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench | as bench-simd-paths |
+| `simulate` | Benchmark the long-running simulations named (python `zig.py` simulate local-to-world `--runs` 5; all builds every one, all run runs them) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench | as bench-simd-paths |
 
 **Explorations**
 
 | Step | What it does | Builds |
 |---|---|---|
-| `explore` | Run the explorations named (python `zig.py` explore hull-lean small: the names, then the programs' arguments); explore -l lists them | each named exploration's programs (`programs.json`), in release |
+| `explore` | Run the explorations named (python `zig.py` explore hull-lean small: the names, then the programs' arguments; all builds every one, all run builds and runs them); explore -l lists them | each named exploration's programs (`programs.json`), in release |
 
 **The explorations, by name** (`zig build explore -- <name>`, `python msvc.py explore <name>`)
 

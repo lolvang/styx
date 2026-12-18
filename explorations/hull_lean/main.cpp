@@ -227,7 +227,7 @@ namespace {
           d         = _mm256_sub_pd( d, _mm256_load_pd( po + 4 * g ) );
           bits |= uint64( _mm256_movemask_pd( _mm256_cmp_pd( d, e, _CMP_GT_OQ ) ) ) << ( 4 * g );
         }
-        c = bits != 0 ? int32( __builtin_ctzll( bits ) ) : -1;
+        c = bits != 0 ? int32( CTZ( bits ) ) : -1;
       } else {
         for( uint32 g = 0; g < ng; ++g ) {
           __m256d d   = _mm256_mul_pd( _mm256_load_pd( px + 4 * g ), qx );
@@ -236,7 +236,7 @@ namespace {
           d           = _mm256_sub_pd( d, _mm256_load_pd( po + 4 * g ) );
           const int m = _mm256_movemask_pd( _mm256_cmp_pd( d, e, _CMP_GT_OQ ) );
           if( m != 0 ) {
-            c = int32( 4 * g + uint32( __builtin_ctz( unsigned( m ) ) ) );
+            c = int32( 4 * g + uint32( CTZ( unsigned( m ) ) ) );
             break;
           }
         }
@@ -597,7 +597,7 @@ namespace {
             bits |= uint64( _mm256_movemask_pd( _mm256_cmp_pd( d, e, _CMP_GT_OQ ) ) ) << ( 4 * g );
           }
           if( bits != 0 ) {
-            const uint32 c = uint32( __builtin_ctzll( bits ) );
+            const uint32 c = uint32( CTZ( bits ) );
             const fp64   d = px[c] * q.x + py[c] * q.y + pz[c] * q.z - po[c];
             add_outside_select( h, created[c], p, d );
           }

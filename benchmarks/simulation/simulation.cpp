@@ -4,6 +4,7 @@
 // on its own and may take seconds: it is chosen by name, and it decides its own length.
 //
 //   simulation <name>[,<name>...] [--runs <n>]
+//   simulation all         every simulation
 //   simulation -l          lists the simulations
 //
 // Each named simulation runs; an unknown name, or none, prints the names and fails. Names are
@@ -354,7 +355,7 @@ static const Simulation SIMULATIONS[] = {
 static const int NSIM = int( sizeof( SIMULATIONS ) / sizeof( SIMULATIONS[0] ) );
 
 static void list_simulations( FILE *f ) {
-  std::fprintf( f, "simulations:\n" );
+  std::fprintf( f, "simulations (all runs every one):\n" );
   for( int k = 0; k < NSIM; ++k ) {
     std::fprintf( f, "  %-20s %s\n", SIMULATIONS[k].name, SIMULATIONS[k].what );
   }
@@ -429,6 +430,22 @@ int main( int argc, char **argv ) {
           if( name == SIMULATIONS[k].name ) {
             found = &SIMULATIONS[k];
           }
+        }
+        if( name == "all" ) {
+          // every simulation, each once
+          for( int k = 0; k < NSIM; ++k ) {
+            bool again = false;
+            for( const Simulation *c : chosen ) {
+              again = again || c == &SIMULATIONS[k];
+            }
+            if( !again ) {
+              chosen.push( &SIMULATIONS[k] );
+            }
+          }
+          if( !c.found ) {
+            break;
+          }
+          continue;
         }
         if( !found ) {
           std::fprintf( stderr, "unknown simulation: %.*s\n", int( name.size ), name.data );
