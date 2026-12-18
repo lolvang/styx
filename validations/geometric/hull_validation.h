@@ -18,9 +18,6 @@ namespace styx {
     TEST_CASE( "validation: hull, covering budgets", "[validation][hull][hull-cover]" ) {
       hull_test::covering_budgets( 2000 );
     }
-    TEST_CASE( "validation: hull, gift wrapping", "[validation][hull][hull-gift-wrap]" ) {
-      hull_test::gift_wrap_matches( 3000 );
-    }
     TEST_CASE( "validation: hull, grid hull", "[validation][hull][hull-grid]" ) {
       hull_test::grid_hull_matches( 3000 );
     }

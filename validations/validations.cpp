@@ -35,7 +35,6 @@ namespace {
     { "hull-random-clouds", "hull", "5 kinds of cloud from 4 to 300 points, 6 seeds each" },
     { "hull-error", "hull", "the measured error against brute force on 2,000 points" },
     { "hull-cover", "hull", "the covering budgets on 2,000 points" },
-    { "hull-gift-wrap", "hull", "gift wrapping against Quickhull on up to 3,000 points" },
     { "hull-grid", "hull", "the grid hull against Quickhull on 3,000 snapped points" },
     { "hull-sample", "hull", "support sampling on 3,000 points" },
     { "hull-coplanar", "hull", "the coplanar list on 4,000 points" },

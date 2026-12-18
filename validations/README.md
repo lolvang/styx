@@ -1,12 +1,12 @@
 # Validations
 
 Exhaustive checks of an algorithm's output: the tests' own checks run on much larger inputs, such
-as gift wrapping against Quickhull on 3,000 points or every pair of collision shapes in many poses.
+as the grid hull against Quickhull on 3,000 points or every pair of collision shapes in many poses.
 The tests (`test/`) stay quick checks of everything; a validation runs only when named.
 
 ```sh
 python zig.py validate -l
-python zig.py validate hull-gift-wrap
+python zig.py validate hull-grid
 python zig.py validate hull-grid,mem-copy
 python zig.py validate collision
 python msvc.py validate all
@@ -25,7 +25,7 @@ Catch test case tagged `[validation][<group>][<name>]` that calls a check functi
 at a large size:
 
 ```cpp
-TEST_CASE( "validation: hull, gift wrapping", "[validation][hull][hull-gift-wrap]" ) { hull_test::gift_wrap_matches( 3000 ); }
+TEST_CASE( "validation: hull, grid hull", "[validation][hull][hull-grid]" ) { hull_test::grid_hull_matches( 3000 ); }
 ```
 
 The test calls the same function at a small size, so both run the same checks. `main` turns the

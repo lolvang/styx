@@ -645,21 +645,15 @@ about as well), or (`hull_cover_crop`, PhysX's default) a box round the input cu
 hull's planes, furthest-standing first, until the next cut would pass the budget. With
 `measure_error` the report's overshoot says how far the hull stands out.
 
-Each layout also has an overload taking `gift_wrap_options`, which builds with Bepu's gift
-wrapping instead of Quickhull. It gives the exact hull, the same as Quickhull at tolerance 0, at a
-cost of the points times the faces: quicker on shapes of few faces with many points on each,
-many times slower on round ones beyond a hundred points. Where the wrap doesn't close (points a
-rounding apart), Quickhull builds the exact hull and the report's `fallback` says so.
-
-A third overload takes `grid_hull_options`, the exact grid hull (Bullet's idea): the input is
-snapped to a uniform grid of `resolution` cells (10,216 by default, at most 65,536) across its
-bounding box's longest side, points in one cell becoming one, and the exact hull of the grid
-points is built with every sign test exact in fp64. Points nearly on a plane end up exactly on
+Each layout also has an overload taking `grid_hull_options`, the exact grid hull (Bullet's
+idea): the input is snapped to a uniform grid of `resolution` cells (10,216 by default, at most
+65,536) across its bounding box's longest side, points in one cell becoming one, and the exact
+hull of the grid points is built with every sign test exact in fp64. Points nearly on a plane end up exactly on
 it, so noisy input gives flat faces and no slivers. Its vertices are grid points: the hull and
 the input stand within half a cell's diagonal of each other (the report's error and overshoot
 with `measure_error`), and `build_points` counts the distinct grid points.
 
-A fourth overload takes `support_sample_options`, support sampling (Bullet's btShapeHull): the
+A third overload takes `support_sample_options`, support sampling (Bullet's btShapeHull): the
 hull of the input's support points along a fixed set of directions, built by Quickhull with the
 nested `quickhull` options. The directions are the integer vectors on the surface of a cube of
 half side `steps`, 24 steps² + 2 of them (98 at the default of 2), the axes and diagonals among
@@ -1064,7 +1058,7 @@ python msvc.py bench-simd-paths -Doptimize=debug
 A validation, and every validation of a group (`all` runs them all):
 
 ```sh
-python zig.py validate hull-gift-wrap
+python zig.py validate hull-grid
 ```
 
 ```sh
@@ -1219,7 +1213,7 @@ accuracy sweeps (10× the angles of the quick ones) are hidden; run them with `t
 The tests are quick checks of everything, a few seconds in a debug build.
 
 The validations (`validations/`) are the exhaustive checks: the tests' own checks on much larger
-inputs, such as gift wrapping against Quickhull on 3,000 points or every collision pair in many
+inputs, such as the grid hull against Quickhull on 3,000 points or every collision pair in many
 poses. They run only by name, in release unless an optimize mode is given, so the tests stay
 quick. `python zig.py validate -l` lists them; a group name (`hull`, `collision`, `memory`,
 `vecmath`) or `all` runs several. [validations/README.md](validations/README.md) explains how to
