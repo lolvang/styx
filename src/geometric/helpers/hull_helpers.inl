@@ -597,7 +597,7 @@ namespace styx {
                           nv, padded, nf, dimension, volume,  centroid };
       }
 
-      // The form's half-edges, for layouts that keep them: twin[k] is the corner whose edge runs
+      // The form's half-edges, for the face merge: twin[k] is the corner whose edge runs
       // the other way from corner k's (corner k's edge runs from corners[k] to the next corner of
       // its face). A solid only; in scratch.
       inline uint32 *hull_corner_twins(
@@ -1242,95 +1242,6 @@ namespace styx {
         r->dimension                 = h.dimension;
         r->volume                    = h.volume;
         r->centroid                  = h.centroid;
-        return r;
-      }
-
-      // The half-edge hull from the form. The corners' twins pair the half-edges: corner k and its
-      // twin become half-edges 2 p and 2 p + 1, numbered in corner order, so a face's loop and
-      // its first corner are the form's. Its scratch work (the twins and the numbering) is made
-      // before anything is written to out and given back after, unless out is scratch.
-      inline const half_edge_hull *hull_form_half_edges(
-        const hull_form &h, mem::arena_ref out, mem::arena_ref scratch
-      ) {
-        const std::size_t mark = scratch.pos();
-        const uint32      nf   = h.face_count;
-        const uint32      nv   = h.vertex_count;
-        const uint32      ne   = h.face_first[nf];
-        uint32           *id   = scratch.push_array<uint32>( ne );
-        if( ne > 0 ) {
-          const uint32 *twin = hull_form_twins( h, scratch );
-          for( uint32 k = 0; k < ne; ++k ) {
-            id[k] = qh_none;
-          }
-          uint32 pairs = 0;
-          for( uint32 k = 0; k < ne; ++k ) {
-            if( id[k] != qh_none ) {
-              continue;
-            }
-            const uint32 t = twin[k];
-            if( t == qh_none || id[t] != qh_none ) {
-              mem::helpers::fail( "styx: a hull's half-edges don't pair (an open or broken form)" );
-            }
-            id[k] = 2 * pairs;
-            id[t] = 2 * pairs + 1;
-            ++pairs;
-          }
-        }
-        half_edge_hull *r = out.push<half_edge_hull>();
-        fp64           *x = out.push_array<fp64>( h.padded_count );
-        fp64           *y = out.push_array<fp64>( h.padded_count );
-        fp64           *z = out.push_array<fp64>( h.padded_count );
-        std::memcpy( x, h.x, sizeof( fp64 ) * h.padded_count );
-        std::memcpy( y, h.y, sizeof( fp64 ) * h.padded_count );
-        std::memcpy( z, h.z, sizeof( fp64 ) * h.padded_count );
-        const hull_normal_arrays n       = hull_form_normal_arrays( h, out );
-        fp64                    *offsets = hull_form_offsets( h, out );
-        uint32                  *next    = out.push_array<uint32>( ne );
-        uint32                  *origin  = out.push_array<uint32>( ne );
-        uint32                  *face    = out.push_array<uint32>( ne );
-        uint32                  *vedge   = out.push_array<uint32>( nv );
-        uint32                  *fedge   = out.push_array<uint32>( nf );
-        for( uint32 v = 0; v < nv; ++v ) {
-          vedge[v] = qh_none;
-        }
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
-          fedge[f] = id[b];
-          for( uint32 k = b; k < e; ++k ) {
-            const uint32 i = id[k];
-            const uint32 v = h.corners[k];
-            next[i]        = id[k + 1 < e ? k + 1 : b];
-            origin[i]      = v;
-            face[i]        = f;
-            if( vedge[v] == qh_none ) {
-              vedge[v] = i;
-            }
-          }
-        }
-        r->x                 = x;
-        r->y                 = y;
-        r->z                 = z;
-        r->nx                = n.nx;
-        r->ny                = n.ny;
-        r->nz                = n.nz;
-        r->offsets           = offsets;
-        r->edge_next         = next;
-        r->edge_origin       = origin;
-        r->edge_face         = face;
-        r->vertex_edge       = vedge;
-        r->face_edge         = fedge;
-        r->vertex_count      = nv;
-        r->padded_count      = h.padded_count;
-        r->face_count        = nf;
-        r->face_padded_count = n.padded_count;
-        r->edge_count        = ne;
-        r->dimension         = h.dimension;
-        r->volume            = h.volume;
-        r->centroid          = h.centroid;
-        hull_fill_starts( x, y, z, nv, r->starts );
-        if( !out.same_arena( scratch ) ) {
-          scratch.pop( scratch.pos() - mark );
-        }
         return r;
       }
 
@@ -3639,36 +3550,6 @@ namespace styx {
         }
         const hull_error_view v =
           { h.x,          h.y,         h.z,       h.normals, first, corners, h.vertex_count,
-            h.face_count, h.dimension, h.centroid };
-        const fp64 r = hull_error( v, points, n, scratch );
-        scratch.pop( scratch.pos() - mark );
-        return r;
-      }
-
-      inline fp64 hull_error_half_edges(
-        const half_edge_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
-      ) {
-        // The error view reads vec3 normals and corner lists: gathered in scratch, given back.
-        const std::size_t mark    = scratch.pos();
-        vec3             *normals = scratch.push_array<vec3>( std::size_t( h.face_count ) + 1 );
-        uint32           *first   = scratch.push_array<uint32>( std::size_t( h.face_count ) + 1 );
-        uint32           *corners = scratch.push_array<uint32>(
-          std::size_t( h.edge_count ) + std::size_t( h.vertex_count ) + 1
-        );
-        first[0] = 0;
-        for( uint32 f = 0; f < h.face_count; ++f ) {
-          normals[f]      = vec3( h.nx[f], h.ny[f], h.nz[f] );
-          uint32       at = first[f];
-          const uint32 e0 = h.face_edge[f];
-          uint32       e  = e0;
-          do {
-            corners[at++] = h.edge_origin[e];
-            e             = h.edge_next[e];
-          } while( e != e0 );
-          first[f + 1] = at;
-        }
-        const hull_error_view v =
-          { h.x,          h.y,         h.z,       normals, first, corners, h.vertex_count,
             h.face_count, h.dimension, h.centroid };
         const fp64 r = hull_error( v, points, n, scratch );
         scratch.pop( scratch.pos() - mark );

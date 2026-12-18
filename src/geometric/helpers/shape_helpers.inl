@@ -256,47 +256,6 @@ namespace styx {
         return hull_support_from( h, d, hull_no_warm ).point;
       }
 
-      // ---- The half-edge hull ------------------------------------------------------------------
-
-      inline fp64 half_edge_dot( const half_edge_hull &h, uint32 v, const vec3 &d ) {
-        return h.x[v] * d.x + h.y[v] * d.y + h.z[v] * d.z;
-      }
-
-      // The climb over the half-edges: round vertex v the half-edges leaving it are e, then the
-      // one after e's twin (which arrives at v) round its face, until e comes back; each one's
-      // twin leaves the neighbour.
-      inline uint32 half_edge_climb( const half_edge_hull &h, uint32 v, const vec3 &d ) {
-        fp64 best = half_edge_dot( h, v, d );
-        for( ;; ) {
-          uint32       to = v;
-          const uint32 e0 = h.vertex_edge[v];
-          uint32       e  = e0;
-          do {
-            const uint32 t = e ^ 1u;
-            const uint32 u = h.edge_origin[t];
-            const fp64   x = half_edge_dot( h, u, d );
-            if( x > best ) {
-              best = x;
-              to   = u;
-            }
-            e = h.edge_next[t];
-          } while( e != e0 );
-          if( to == v ) {
-            return v;
-          }
-          v = to;
-        }
-      }
-
-      // The vertex furthest along d: the scan below hull_climb_vertices and on hulls that are
-      // not solid, else the climb from the start table's vertex for d.
-      inline uint32 half_edge_support( const half_edge_hull &h, const vec3 &d ) {
-        if( h.dimension != 3 || h.vertex_count < hull_climb_vertices ) {
-          return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
-        }
-        return half_edge_climb( h, h.starts[hull_start_cell( d )], d );
-      }
-
     } // namespace helpers
   } // namespace geometric
 } // namespace styx

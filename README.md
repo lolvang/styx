@@ -698,14 +698,7 @@ scan the support uses. `make_hull` places a shape of it too.
 polygon_hull_build make_polygon_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
                                       mem::arena_ref scratch,
                                       const quickhull_options &options = quickhull_options() );
-half_edge_hull_build make_half_edge_hull( const vec3 *points, std::size_t count,
-                                          mem::arena_ref out, mem::arena_ref scratch,
-                                          const quickhull_options &options = quickhull_options() );
 ```
-
-The half-edge hull (`shape_half_edge_hull`) keeps the polygon hull's vertices and normals and
-stores each face as a loop of half-edges, each paired with its twin, so the support climbs round
-a vertex's edges and the manifold walks its face's loop.
 
 The tolerance scales with the points' coordinates. Points within it of the hull are left out,
 and neighbouring triangles in one plane merge into one polygon, so a box's corners, with any

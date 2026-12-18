@@ -21,7 +21,6 @@ namespace styx {
       shape_frustum      = 8,  // a cone with its top cut off, along y; a cone when one radius is 0
       shape_hull         = 9,  // the convex hull of a point set (hull_data); with a radius, rounded
       shape_polygon_hull = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
-      shape_half_edge_hull = 11, // a convex hull as half-edges and planes (half_edge_hull)
     };
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
@@ -119,40 +118,6 @@ namespace styx {
       vec3          centroid;          // the centre of mass, in the input's space
     };
 
-    // A convex hull stored as half-edges and planes (plan 9b's half-edge layout), made by
-    // make_half_edge_hull (hull.h). Its vertices and its normals are stored as the polygon
-    // hull's. Each face is a loop of half-edges, counter-clockwise seen from outside: a
-    // half-edge leaves its origin vertex, bounds one face and is followed by the next round that
-    // face, and its twin, the same edge the other way in the face beside it, is the half-edge
-    // with its index's lowest bit flipped (e ^ 1). Every vertex names a half-edge leaving it, so
-    // the support climbs over the edges round a vertex from the start table's vertex, and the
-    // manifold walks its face's loop. A flat hull has two faces, the polygon seen from each
-    // side, whose half-edges are each other's twins; a segment or a point has none.
-    struct half_edge_hull {
-      const fp64   *x;           // padded_count each
-      const fp64   *y;           //
-      const fp64   *z;           //
-      const fp64   *nx;          // face_padded_count each: the outward normals, length 1
-      const fp64   *ny;          //
-      const fp64   *nz;          //
-      const fp64   *offsets;     // face_count
-      const uint32 *edge_next;   // edge_count: the next half-edge round the same face
-      const uint32 *edge_origin; // edge_count: the vertex the half-edge leaves
-      const uint32 *edge_face;   // edge_count: the face it bounds
-      const uint32 *vertex_edge; // vertex_count: a half-edge leaving the vertex (none: ~0)
-      const uint32 *face_edge;   // face_count: the half-edge at the face's first corner
-      uint32        vertex_count;
-      uint32        padded_count; // vertex_count rounded up to a multiple of 4
-      uint32        face_count;
-      uint32        face_padded_count; // face_count rounded up to a multiple of 4
-      uint32        edge_count;        // the half-edges, twice the edges
-      uint32        dimension;
-      uint32        starts[27]; // as hull_data's: the support vertex for each direction with
-                                // components in { -1, 0, 1 }
-      fp64 volume;
-      vec3 centroid;
-    };
-
     // The core's parameters, one member per shape_type. No member assumes where the origin is
     // relative to the geometry beyond what its comment says, so a generator can move the origin
     // (the frustum stores both cap heights).
@@ -191,9 +156,6 @@ namespace styx {
       struct {
         const polygon_hull *data; // borrowed: it must outlive the shape
       } polygon_hull;
-      struct {
-        const half_edge_hull *data; // borrowed: it must outlive the shape
-      } half_edge_hull;
     };
 
     // A shape in its own local space: what kind it is, its parameters (read the member type
@@ -255,9 +217,6 @@ namespace styx {
     // A shape of the polygon hull made by make_polygon_hull, the same way.
     shape make_hull(
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
-    );
-    shape make_hull(
-      const vec3 &position, const quat &rotation, const half_edge_hull *hull, fp64 radius = 0
     );
 
     // The point of the shape furthest in direction d (support mapping): a point p of the shape

@@ -286,8 +286,8 @@ namespace styx {
       fp64               worst      = 0;
       fp64               worst_hull = 0; // pairs with a hull
       uint32             counts[5]  = { 0, 0, 0, 0, 0 };
-      for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
-        for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
+      for( uint32 ka = 0; ka <= shape_polygon_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
           rng.reseed( pair_seed( 47, ka, kb ) );
           for( int i = 0; i < per; ++i ) {
             const std::size_t  mark   = a.pos();

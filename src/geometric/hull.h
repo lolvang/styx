@@ -261,11 +261,6 @@ namespace styx {
       hull_build_report   report;
     };
 
-    struct half_edge_hull_build {
-      const half_edge_hull *hull; // nullptr when count is 0
-      hull_build_report     report;
-    };
-
     // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
     // functions without options; the filter's share only when it runs. Measuring the error
     // pushes to scratch, and gives back before returning, 16 bytes per face corner, 8 per vertex,
@@ -292,17 +287,6 @@ namespace styx {
       const quickhull_options &options = quickhull_options()
     );
 
-    // The hull as half-edges and planes (half_edge_hull, shape.h; plan 9b's half-edge layout):
-    // the same build and hull as make_polygon_hull's, its faces as loops of half-edges, so the
-    // support climbs (as the lean hull's) and the manifold's face is walked; the normals stored
-    // as the polygon hull's. Memory in out: the vertices plus 4 bytes each, 36 bytes per face
-    // (rounded up to 4 faces for the normals) and 12 per face corner (a half-edge each); in
-    // scratch, given back, 20 bytes per face corner and 8 per vertex for the pairing.
-    half_edge_hull_build make_half_edge_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const quickhull_options &options = quickhull_options()
-    );
-
     // Gift wrapping, Bepu's (plan 9b's second builder family): from a first face, a plane turns
     // round each open edge to the first point it meets, which gives the next face; the points on
     // that plane are gathered into one convex polygon, and those inside it are left out of later
@@ -311,8 +295,8 @@ namespace styx {
     // prism), and many times slower on round ones beyond a hundred points. For flat input, or a
     // wrap that doesn't close (points a rounding apart give faces whose normals are poorly
     // known; the report's fallback), Quickhull builds the exact hull instead. The layouts and
-    // memory are as the Quickhull overloads'; the lean, full and half-edge hulls take their
-    // adjacency from the shared form.
+    // memory are as the Quickhull overloads'; the lean and full hulls take their adjacency
+    // from the shared form.
     struct gift_wrap_options {
       bool measure_error = false; // the report's error, as quickhull_options::measure_error
     };
@@ -326,10 +310,6 @@ namespace styx {
       const gift_wrap_options &options
     );
     polygon_hull_build make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const gift_wrap_options &options
-    );
-    half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const gift_wrap_options &options
     );
@@ -361,10 +341,6 @@ namespace styx {
       const grid_hull_options &options
     );
     polygon_hull_build make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const grid_hull_options &options
-    );
-    half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
@@ -401,10 +377,6 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
-    half_edge_hull_build make_half_edge_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const support_sample_options &sample
-    );
 
     // The thin-face check, Box3D's, on a finished hull: Box3D fails a build with a face
     // narrower than 0.001 of its extent; here it is a separate check, for testing assets before
@@ -420,12 +392,9 @@ namespace styx {
 
     hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width );
     hull_thin_report hull_thin_faces( const polygon_hull &hull, fp64 width );
-    // These walk the faces into lists in scratch first, given back after: 4 bytes per face
+    // This walks the faces into lists in scratch first, given back after: 4 bytes per face
     // corner and per face.
     hull_thin_report hull_thin_faces( const hull_data &hull, fp64 width, mem::arena_ref scratch );
-    hull_thin_report hull_thin_faces(
-      const half_edge_hull &hull, fp64 width, mem::arena_ref scratch
-    );
 
   } // namespace geometric
 } // namespace styx

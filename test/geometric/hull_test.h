@@ -1068,24 +1068,20 @@ namespace styx {
           }
           points[i] = p + vec3( 0.5, 1, -2 );
         }
-        const std::size_t          base = a.pos();
-        const quickhull_options    o;
-        const convex_hull_build    full  = make_convex_hull( points, n, a, s, o );
-        const hull_data_build      lean  = make_hull_data( points, n, a, s, o );
-        const polygon_hull_build   poly  = make_polygon_hull( points, n, a, s, o );
-        const half_edge_hull_build half  = make_half_edge_hull( points, n, a, s, o );
-        const fp64                 width = 1e-2;
-        const std::size_t          mark  = s.pos();
-        const hull_thin_report     tf    = hull_thin_faces( *full.hull, width );
-        const hull_thin_report     tl    = hull_thin_faces( *lean.hull, width, s );
-        const hull_thin_report     tp    = hull_thin_faces( *poly.hull, width );
-        const hull_thin_report     th    = hull_thin_faces( *half.hull, width, s );
+        const std::size_t        base = a.pos();
+        const quickhull_options  o;
+        const convex_hull_build  full  = make_convex_hull( points, n, a, s, o );
+        const hull_data_build    lean  = make_hull_data( points, n, a, s, o );
+        const polygon_hull_build poly  = make_polygon_hull( points, n, a, s, o );
+        const fp64               width = 1e-2;
+        const std::size_t        mark  = s.pos();
+        const hull_thin_report   tf    = hull_thin_faces( *full.hull, width );
+        const hull_thin_report   tl    = hull_thin_faces( *lean.hull, width, s );
+        const hull_thin_report   tp    = hull_thin_faces( *poly.hull, width );
         CHECK( s.pos() == mark ); // the walks' scratch given back
         // The lean layouts have the same faces, so the same report.
         CHECK( tp.thin_faces == tl.thin_faces );
         CHECK( tp.thinnest_face == tl.thinnest_face );
-        CHECK( th.thin_faces == tl.thin_faces );
-        CHECK( th.thinnest_face == tl.thinnest_face );
         if( kind == 2 ) {
           // a flat hull has no solid's faces to check
           CHECK( tl.thinnest_face == -1 );
@@ -1191,14 +1187,11 @@ namespace styx {
             CHECK( shift.report.overshoot < 1 );
           }
           // Every layout builds the same covering hull.
-          const convex_hull_build    full = make_convex_hull( points, n, a, s, qh );
-          const hull_data_build      lean = make_hull_data( points, n, a, s, qh );
-          const half_edge_hull_build half = make_half_edge_hull( points, n, a, s, qh );
+          const convex_hull_build full = make_convex_hull( points, n, a, s, qh );
+          const hull_data_build   lean = make_hull_data( points, n, a, s, qh );
           CHECK( full.hull->vertex_count == shift.hull->vertex_count );
           CHECK( lean.hull->vertex_count == shift.hull->vertex_count );
-          CHECK( half.hull->vertex_count == shift.hull->vertex_count );
           CHECK( lean.report.error < 1e-12 );
-          CHECK( half.report.overshoot == shift.report.overshoot );
           // PhysX's shift keeps the count and holds the input better than the budget hull.
           qh.cover                       = hull_cover_shift_vertices;
           const polygon_hull_build moved = make_polygon_hull( points, n, a, s, qh );
@@ -1207,9 +1200,8 @@ namespace styx {
           CHECK( moved.report.error < part.report.error );
           CHECK( moved.report.overshoot >= 0 );
           // Crop keeps to the budget (at least a box's 8) and holds the input to rounding.
-          qh.cover                          = hull_cover_crop;
-          const polygon_hull_build   crop   = make_polygon_hull( points, n, a, s, qh );
-          const half_edge_hull_build crop_h = make_half_edge_hull( points, n, a, s, qh );
+          qh.cover                      = hull_cover_crop;
+          const polygon_hull_build crop = make_polygon_hull( points, n, a, s, qh );
           REQUIRE( crop.hull != nullptr );
           CHECK( crop.hull->vertex_count <= ( limit < 8 ? 8 : limit ) );
           CHECK( crop.hull->vertex_count >= 4 );
@@ -1219,7 +1211,6 @@ namespace styx {
           if( limit >= 32 ) {
             CHECK( crop.report.overshoot < 1 );
           }
-          CHECK( crop_h.hull->vertex_count == crop.hull->vertex_count );
           a.pop( a.pos() - base );
         }
         // Without a budget the cover is ignored: the default build.
@@ -1488,13 +1479,10 @@ namespace styx {
           CHECK( g.report.error <= half );
           CHECK( g.report.overshoot >= 0 );
           CHECK( g.report.overshoot <= half );
-          // The polygon and half-edge hulls from it, the same faces.
-          const polygon_hull_build   gp = make_polygon_hull( points, n, a, s, grid );
-          const half_edge_hull_build gh = make_half_edge_hull( points, n, a, s, grid );
+          // The polygon hull from it, the same faces.
+          const polygon_hull_build gp = make_polygon_hull( points, n, a, s, grid );
           REQUIRE( gp.hull != nullptr );
-          REQUIRE( gh.hull != nullptr );
           CHECK( gp.hull->face_count == q.hull->face_count );
-          CHECK( gh.hull->face_count == q.hull->face_count );
           a.pop( a.pos() - base );
           s.reset();
         }
@@ -1643,17 +1631,13 @@ namespace styx {
           }
           last = h.report.error;
           // The other layouts from the same points.
-          const convex_hull_build    hf = make_convex_hull( points, n, a, s, sample );
-          const polygon_hull_build   hp = make_polygon_hull( points, n, a, s, sample );
-          const half_edge_hull_build hh = make_half_edge_hull( points, n, a, s, sample );
+          const convex_hull_build  hf = make_convex_hull( points, n, a, s, sample );
+          const polygon_hull_build hp = make_polygon_hull( points, n, a, s, sample );
           REQUIRE( hf.hull != nullptr );
           REQUIRE( hp.hull != nullptr );
-          REQUIRE( hh.hull != nullptr );
           CHECK( hp.hull->vertex_count == h.hull->vertex_count );
-          CHECK( hh.hull->vertex_count == h.hull->vertex_count );
           CHECK( fabs( hf.report.error - h.report.error ) <= 1e-12 );
           CHECK( fabs( hp.report.error - h.report.error ) <= 1e-12 );
-          CHECK( fabs( hh.report.error - h.report.error ) <= 1e-12 );
           a.pop( a.pos() - base );
           s.reset();
         }
@@ -1888,7 +1872,7 @@ namespace styx {
       }
     }
 
-    TEST_CASE( "hull: the polygon and half-edge hulls answer as the lean hull" ) {
+    TEST_CASE( "hull: the polygon hull answers as the lean hull" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 29 );
@@ -2002,79 +1986,6 @@ namespace styx {
           s.pop( s.pos() - mark );
         }
         CHECK( features_same );
-        // The half-edge hull: the polygon hull's parts, its twins paired, each face's loop the
-        // polygon hull's list, each vertex's half-edge leaving it; the same support (the climb
-        // on the sphere), features, error and debug mesh.
-        const half_edge_hull_build e = make_half_edge_hull( points, n, a, s, qh );
-        REQUIRE( e.hull != nullptr );
-        const half_edge_hull &t = *e.hull;
-        CHECK( t.vertex_count == h.vertex_count );
-        CHECK( t.face_count == h.face_count );
-        CHECK( t.edge_count == h.face_first[h.face_count] );
-        CHECK( t.edge_count % 2 == 0 );
-        CHECK( std::memcmp( t.x, h.x, 8 * h.padded_count ) == 0 );
-        CHECK( std::memcmp( t.z, h.z, 8 * h.padded_count ) == 0 );
-        CHECK( std::memcmp( t.offsets, h.offsets, 8 * h.face_count ) == 0 );
-        CHECK( std::memcmp( t.nx, h.nx, 8 * h.face_padded_count ) == 0 );
-        CHECK( std::memcmp( t.nz, h.nz, 8 * h.face_padded_count ) == 0 );
-        CHECK( std::memcmp( t.starts, l.hull->starts, sizeof( t.starts ) ) == 0 );
-        CHECK( e.report.error == g.report.error );
-        bool loops = true, twins = true, leaves = true;
-        for( uint32 f = 0; f < t.face_count; ++f ) {
-          uint32 k = h.face_first[f];
-          uint32 x = t.face_edge[f];
-          do {
-            loops = loops && k < h.face_first[f + 1] && t.edge_origin[x] == h.face_vertices[k] &&
-                    t.edge_face[x] == f;
-            ++k;
-            x = t.edge_next[x];
-          } while( x != t.face_edge[f] && k <= h.face_first[f + 1] );
-          loops = loops && k == h.face_first[f + 1];
-        }
-        for( uint32 x = 0; x < t.edge_count; ++x ) {
-          // the twin runs the other way: it leaves where x's next starts
-          twins = twins && t.edge_origin[x ^ 1u] == t.edge_origin[t.edge_next[x]] &&
-                  t.edge_origin[t.edge_next[x ^ 1u]] == t.edge_origin[x];
-        }
-        for( uint32 v = 0; v < t.vertex_count && t.edge_count > 0; ++v ) {
-          leaves = leaves && t.edge_origin[t.vertex_edge[v]] == v;
-        }
-        CHECK( loops );
-        CHECK( twins );
-        CHECK( leaves );
-        const shape st        = make_hull( vec3( 0.5, 1, 0 ), q, e.hull );
-        bool        half_same = true;
-        for( int i = 0; i < 400; ++i ) {
-          vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
-          d                                               = d / len( d );
-          const std::size_t                          mark = s.pos();
-          const geometric::helpers::manifold_feature fb   = geometric::helpers::feature( sg, d, s );
-          const geometric::helpers::manifold_feature ft   = geometric::helpers::feature( st, d, s );
-          half_same                                       = half_same && fb.count == ft.count;
-          for( uint32 k = 0; half_same && k < fb.count; ++k ) {
-            half_same = fb.points[k].x == ft.points[k].x && fb.points[k].y == ft.points[k].y &&
-                        fb.points[k].z == ft.points[k].z;
-          }
-          s.pop( s.pos() - mark );
-          half_same = half_same && dot( support( st, d ), d ) == dot( support( sl, d ), d );
-        }
-        CHECK( half_same );
-        CHECK( manifold( st, ground, s ).count == mg.count );
-        if( h.face_count > 0 ) {
-          const debug_mesh dg = make_debug_mesh( sg.core, 0.01, a, s );
-          const debug_mesh dt = make_debug_mesh( st.core, 0.01, a, s );
-          bool             same_mesh =
-            dg.positions.count == dt.positions.count && dg.indices.count == dt.indices.count;
-          for( std::size_t k = 0; same_mesh && k < dg.positions.count; ++k ) {
-            same_mesh = dg.positions[k].x == dt.positions[k].x &&
-                        dg.positions[k].y == dt.positions[k].y &&
-                        dg.positions[k].z == dt.positions[k].z;
-          }
-          for( std::size_t k = 0; same_mesh && k < dg.indices.count; ++k ) {
-            same_mesh = dg.indices[k] == dt.indices[k];
-          }
-          CHECK( same_mesh );
-        }
         a.reset();
         s.reset();
       }
