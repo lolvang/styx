@@ -642,6 +642,12 @@ about as well), or (`hull_cover_crop`, PhysX's default) a box round the input cu
 hull's planes, furthest-standing first, until the next cut would pass the budget. With
 `measure_error` the report's overshoot says how far the hull stands out.
 
+Each layout also has an overload taking `gift_wrap_options`, which builds with Bepu's gift
+wrapping instead of Quickhull. It gives the exact hull, the same as Quickhull at tolerance 0, at a
+cost of the points times the faces: quicker on shapes of few faces with many points on each,
+many times slower on round ones beyond a hundred points. Where the wrap doesn't close (points a
+rounding apart), Quickhull builds the exact hull and the report's `fallback` says so.
+
 `coplanar_list`, off by default, is Jolt's coplanar list: a point near a face's plane but beyond
 its edges waits until the rest are added, and is then dropped if the hull has come within the
 tolerance of it. The lean build's own test already covers that case, so the hull hardly changes;

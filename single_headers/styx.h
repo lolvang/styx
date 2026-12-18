@@ -23573,6 +23573,8 @@ namespace styx {
       fp64 overshoot = -1;      // with measure_error, the largest distance of the hull outside
                                 // the input: 0 unless it covers (hull_cover); -1 when not
                                 // measured
+      bool fallback = false;    // gift wrapping: the wrap didn't close (points a rounding
+                                // apart), and Quickhull built the exact hull
     };
 
     struct convex_hull_build {
@@ -23642,6 +23644,41 @@ namespace styx {
     half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
+    );
+
+    // Gift wrapping, Bepu's (plan 9b's second builder family): from a first face, a plane turns
+    // round each open edge to the first point it meets, which gives the next face; the points on
+    // that plane are gathered into one convex polygon, and those inside it are left out of later
+    // searches. It builds the exact hull, as Quickhull at tolerance 0, at a cost of the points
+    // times the faces: it is quicker on shapes of few faces with many points on each (a 64-point
+    // prism), and many times slower on round ones beyond a hundred points. For flat input, or a
+    // wrap that doesn't close (points a rounding apart give faces whose normals are poorly
+    // known; the report's fallback), Quickhull builds the exact hull instead. The layouts and
+    // memory are as the Quickhull overloads'; the lean, full and half-edge hulls take their
+    // adjacency from the shared form.
+    struct gift_wrap_options {
+      bool measure_error = false; // the report's error, as quickhull_options::measure_error
+    };
+
+    convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    );
+    hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    );
+    polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    );
+    bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    );
+    half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
     );
 
     // The thin-face check, Box3D's, on a finished hull: Box3D fails a build with a face
@@ -27370,6 +27407,343 @@ namespace styx {
       // `form_only`: stop at the shared form (qh_result::form, in scratch) and write nothing to
       // out. Its vertices' input indices are the caller's: after the filter, whose survivors keep
       // their input order, one pass over both maps them back.
+      // ---- Gift wrapping (gift_wrap_options, hull.h) ------------------------------------------
+
+      // A set of directed edges u -> v, open addressing in scratch, sized for `count` edges.
+      struct gw_edges {
+        uint64 *keys;
+        uint32  mask;
+      };
+
+      inline gw_edges gw_make_edges( std::size_t count, mem::arena_ref scratch ) {
+        uint32 size = 64;
+        while( size < 2 * count ) {
+          size *= 2;
+        }
+        gw_edges e;
+        e.keys = scratch.push_array<uint64>( size );
+        e.mask = size - 1;
+        for( uint32 i = 0; i < size; ++i ) {
+          e.keys[i] = ~uint64( 0 );
+        }
+        return e;
+      }
+
+      inline uint32 gw_slot( const gw_edges &e, uint64 key ) {
+        uint32 i = uint32( ( key * 0x9E3779B97F4A7C15ull ) >> 32 ) & e.mask;
+        while( e.keys[i] != ~uint64( 0 ) && e.keys[i] != key ) {
+          i = ( i + 1 ) & e.mask;
+        }
+        return i;
+      }
+
+      inline bool gw_has( const gw_edges &e, uint32 u, uint32 v ) {
+        const uint64 key = ( uint64( u ) << 32 ) | v;
+        return e.keys[gw_slot( e, key )] == key;
+      }
+
+      inline void gw_add( gw_edges &e, uint32 u, uint32 v ) {
+        const uint64 key          = ( uint64( u ) << 32 ) | v;
+        e.keys[gw_slot( e, key )] = key;
+      }
+
+      // An open edge: face normal u, edge a -> b counter-clockwise in that face.
+      struct gw_open {
+        uint32 a;
+        uint32 b;
+        vec3   normal;
+      };
+
+      // The point the plane through a, along e, with outward normal u, meets first as it turns
+      // over the edge away from its face: in the frame x = e x u (away from the face), y = u, the
+      // points lie at angles 0 to 180 degrees below the x axis, and the first met has the least,
+      // the largest cosine. The signed square of the cosine orders them without a root, and
+      // tells 0 from 180 degrees, which a cross product can't. Of equal angles, the furthest.
+      // qh_none when every point lies on the line.
+      inline uint32 gw_pivot(
+        const vec3 *points, std::size_t n, const bool *allowed, uint32 a, const vec3 &e,
+        const vec3 &u, fp64 slab
+      ) {
+        const vec3 x    = cross( e, u );
+        uint32     best = qh_none;
+        fp64       bkey = -2, br2 = 0;
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( !allowed[i] ) {
+            continue;
+          }
+          const vec3 q  = points[i] - points[a];
+          const fp64 px = dot( q, x ), py = dot( q, u );
+          const fp64 r2 = px * px + py * py;
+          if( r2 <= slab * slab ) {
+            continue; // on the edge's line
+          }
+          const fp64 key = px * fabs( px ) / r2;
+          if( key > bkey || ( key == bkey && r2 > br2 ) ) {
+            best = uint32( i );
+            bkey = key;
+            br2  = r2;
+          }
+        }
+        return best;
+      }
+
+      // The face in the plane through a with outward normal nrm: the allowed points on it, their
+      // convex outline (counter-clockwise about nrm) into out; the points inside it are no longer
+      // allowed. Returns the outline's length (0 if under three corners). A point is on it within
+      // slab, the rounding, plus turn times its distance from a (at most reach), where turn is how
+      // far the normal may be off: from a short edge or a third point near the edge's line it is
+      // poorly known, but that only blurs the plane near a, not across the hull.
+      inline uint32 gw_face(
+        const vec3 *points, std::size_t n, bool *allowed, uint32 a, const vec3 &nrm, fp64 slab,
+        fp64 turn, fp64 reach, uint32 *out, mem::arena_ref scratch
+      ) {
+        const std::size_t mark  = scratch.pos();
+        uint32           *on    = scratch.push_array<uint32>( n );
+        uint32            k     = 0;
+        const fp64        d0    = dot( nrm, points[a] );
+        const fp64        turn2 = turn * turn;
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( !allowed[i] ) {
+            continue;
+          }
+          const fp64 d = fabs( dot( nrm, points[i] ) - d0 ) - slab;
+          // reach bounds the distance from a: most points are cut without measuring it
+          if(
+            d <= 0 || ( d <= turn * reach && d * d <= turn2 * len_sqr( points[i] - points[a] ) )
+          ) {
+            on[k++] = uint32( i );
+          }
+        }
+        // the plane's own frame, s along t1 and t along t2, counter-clockwise about nrm
+        const vec3 any = fabs( nrm.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
+        const vec3 t1  = norm( cross( any, nrm ) );
+        const vec3 t2  = cross( nrm, t1 );
+        fp64      *s   = scratch.push_array<fp64>( n );
+        fp64      *t   = scratch.push_array<fp64>( n );
+        for( uint32 i = 0; i < k; ++i ) {
+          s[on[i]] = dot( points[on[i]], t1 );
+          t[on[i]] = dot( points[on[i]], t2 );
+        }
+        // sorted by s, then t: a shell sort
+        for( uint32 gap = k / 2; gap > 0; gap /= 2 ) {
+          for( uint32 i = gap; i < k; ++i ) {
+            const uint32 v = on[i];
+            uint32       j = i;
+            while( j >= gap && ( s[on[j - gap]] > s[v] ||
+                                 ( s[on[j - gap]] == s[v] && t[on[j - gap]] > t[v] ) ) ) {
+              on[j] = on[j - gap];
+              j -= gap;
+            }
+            on[j] = v;
+          }
+        }
+        // Andrew's monotone chain, a corner kept only when it turns by more than slab
+        uint32 *hull = scratch.push_array<uint32>( 2 * std::size_t( k ) + 2 );
+        uint32  m    = 0;
+        for( int pass = 0; pass < 2; ++pass ) {
+          const uint32 start = m;
+          for( uint32 r = 0; r < k; ++r ) {
+            const uint32 i = on[pass == 0 ? r : k - 1 - r];
+            while( m >= start + 2 ) {
+              const uint32 o = hull[m - 2], p = hull[m - 1];
+              const fp64   ax = s[p] - s[o], ay = t[p] - t[o];
+              const fp64   bx = s[i] - s[o], by = t[i] - t[o];
+              const fp64   c = ax * by - ay * bx;
+              if( c > slab * sqrt( bx * bx + by * by ) ) {
+                break;
+              }
+              --m;
+            }
+            hull[m++] = i;
+          }
+          --m; // the last of each chain starts the other
+        }
+        for( uint32 i = 0; i < k; ++i ) {
+          allowed[on[i]] = false;
+        }
+        for( uint32 i = 0; i < m; ++i ) {
+          allowed[hull[i]] = true;
+          out[i]           = hull[i];
+        }
+        scratch.pop( scratch.pos() - mark );
+        return m >= 3 ? m : 0;
+      }
+
+      // The exact hull by gift wrapping, written as Quickhull's; the status says when the input
+      // gives no solid (flat, a line, a point) or the wrap doesn't close, for Quickhull to build.
+      enum gw_status : uint32 {
+        gw_status_wrapped   = 0,
+        gw_status_not_solid = 1, // flat, a line or a point: Quickhull's lower dimensions
+        gw_status_open      = 2, // the wrap didn't close
+      };
+
+      struct gw_result {
+        qh_result hull;
+        gw_status status;
+      };
+
+      inline gw_result gift_wrap(
+        const vec3 *points, std::size_t n, qh_target out, mem::arena_ref scratch
+      ) {
+        gw_result g;
+        g.status = gw_status_not_solid;
+        if( n < 4 || n > 0x7fffffff ) {
+          return g; // not a solid
+        }
+        const std::size_t mark = scratch.pos();
+        fp64              mx = 0, my = 0, mz = 0;
+        vec3              lo = points[0], hi = points[0], centre( 0, 0, 0 );
+        uint32            i0 = 0;
+        for( std::size_t i = 0; i < n; ++i ) {
+          const vec3 &p = points[i];
+          mx            = fabs( p.x ) > mx ? fabs( p.x ) : mx;
+          my            = fabs( p.y ) > my ? fabs( p.y ) : my;
+          mz            = fabs( p.z ) > mz ? fabs( p.z ) : mz;
+          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
+          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
+          centre += p;
+          const vec3 &b = points[i0];
+          if( p.x < b.x || ( p.x == b.x && ( p.y < b.y || ( p.y == b.y && p.z < b.z ) ) ) ) {
+            i0 = uint32( i );
+          }
+        }
+        centre          = centre / fp64( n );
+        const fp64 eps  = 3 * ( mx + my + mz ) * DBL_EPSILON;
+        const fp64 slab = 4 * eps;
+        const fp64 size = len( hi - lo );
+        if( size == 0 ) {
+          return g; // not a solid
+        }
+        bool *allowed = scratch.push_array<bool>( n );
+        for( std::size_t i = 0; i < n; ++i ) {
+          allowed[i] = true;
+        }
+        // The first face: the plane x = lowest turned round the line through i0 along z to the
+        // first point it meets, then round the segment i0 - i1 to the first face.
+        const uint32 i1 =
+          gw_pivot( points, n, allowed, i0, vec3( 0, 0, 1 ), vec3( -1, 0, 0 ), slab );
+        if( i1 == qh_none ) {
+          return g; // not a solid
+        }
+        vec3 e = points[i1] - points[i0];
+        vec3 u = cross( vec3( 0, 0, 1 ), e ); // the plane holding the line and i1
+        u      = dot( u, points[i0] - centre ) < 0 ? -u : u;
+        if( len( u ) == 0 ) {
+          u = vec3( -1, 0, 0 );
+        }
+        u               = norm( u );
+        const fp64 el   = len( e );
+        e               = norm( e );
+        u               = norm( u - e * dot( u, e ) );
+        const uint32 i2 = gw_pivot( points, n, allowed, i0, e, u, slab );
+        if( i2 == qh_none ) {
+          return g; // not a solid
+        }
+        // Faces are found until no edge is open; a convex polyhedron on V vertices has at most
+        // 2V - 4 triangles, so 2n faces and 6n edges bound a closed wrap.
+        const std::size_t limit = 2 * n + 8;
+        gw_edges          edges = gw_make_edges( 3 * limit, scratch );
+        gw_open          *stack = scratch.push_array<gw_open>( 3 * limit );
+        std::size_t       top   = 0;
+        qh_polys          polys( scratch, limit, 3 * limit );
+        uint32           *outline = scratch.push_array<uint32>( n + 2 );
+        // a face through i0 along e with a third point: its plane and outline
+        uint32 fa = i0;
+        vec3   fe = e;
+        fp64   fl = el;
+        uint32 fp = i2;
+        bool   ok = true;
+        for( ;; ) {
+          vec3 nrm = cross( fe, points[fp] - points[fa] );
+          nrm      = dot( nrm, centre - points[fa] ) > 0 ? -nrm : nrm;
+          if( len( nrm ) == 0 ) {
+            ok = false;
+            break;
+          }
+          nrm = norm( nrm );
+          // The normal is off by about the rounding over the edge's length and over the third
+          // point's distance from the edge's line.
+          const fp64   h    = len( cross( fe, points[fp] - points[fa] ) );
+          const fp64   turn = slab * ( 1 / fl + 1 / h );
+          const uint32 m =
+            gw_face( points, n, allowed, fa, nrm, slab, turn, size, outline, scratch );
+          bool fresh = m > 0;
+          for( uint32 k = 0; fresh && k < m; ++k ) {
+            fresh = !gw_has( edges, outline[k], outline[k + 1 == m ? 0 : k + 1] );
+          }
+          if( fresh ) {
+            if( polys.count() >= limit ) {
+              ok = false;
+              break;
+            }
+            // Newell's normal of the outline
+            vec3 nw( 0, 0, 0 );
+            for( uint32 k = 0; k < m; ++k ) {
+              const vec3 &p = points[outline[k]], &q = points[outline[k + 1 == m ? 0 : k + 1]];
+              nw += vec3(
+                ( p.y - q.y ) * ( p.z + q.z ), ( p.z - q.z ) * ( p.x + q.x ),
+                ( p.x - q.x ) * ( p.y + q.y )
+              );
+            }
+            nw = norm( nw );
+            for( uint32 k = 0; k < m; ++k ) {
+              const uint32 a = outline[k], b = outline[k + 1 == m ? 0 : k + 1];
+              polys.verts.push( a );
+              gw_add( edges, a, b );
+            }
+            polys.close( nw );
+            for( uint32 k = 0; k < m; ++k ) {
+              const uint32 a = outline[k], b = outline[k + 1 == m ? 0 : k + 1];
+              if( !gw_has( edges, b, a ) ) {
+                stack[top++] = gw_open{ a, b, nw };
+              }
+            }
+          }
+          // the next open edge
+          bool found = false;
+          while( top > 0 ) {
+            const gw_open o = stack[--top];
+            if( gw_has( edges, o.b, o.a ) ) {
+              continue;
+            }
+            const fp64   ol = len( points[o.b] - points[o.a] );
+            const vec3   oe = ( points[o.b] - points[o.a] ) / ol;
+            const uint32 p  = gw_pivot( points, n, allowed, o.a, oe, o.normal, slab );
+            if( p == qh_none ) {
+              ok = false;
+              break;
+            }
+            fa    = o.a;
+            fe    = oe;
+            fl    = ol;
+            fp    = p;
+            found = true;
+            break;
+          }
+          if( !ok || !found ) {
+            break;
+          }
+        }
+        // closed: every edge has its twin
+        for( std::size_t f = 0; ok && f < polys.count(); ++f ) {
+          const uint32 b = polys.first[f], e2 = polys.first[f + 1];
+          for( uint32 k = b; ok && k < e2; ++k ) {
+            const uint32 u0 = polys.verts[k], v0 = polys.verts[k + 1 == e2 ? b : k + 1];
+            ok = gw_has( edges, v0, u0 );
+          }
+        }
+        if( !ok || polys.count() < 4 ) {
+          g.status = ok ? gw_status_not_solid : gw_status_open;
+          scratch.pop( scratch.pos() - mark );
+          return g;
+        }
+        const qh_mass mass = qh_mass_of( points, polys );
+        g.hull =
+          qh_write( points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
+        g.status = gw_status_wrapped;
+        return g;
+      }
+
       inline qh_build quickhull(
         const vec3 *points, std::size_t n, mem::arena_ref out, bool full,
         const quickhull_options &options, mem::arena_ref scratch, bool form_only = false
@@ -27420,6 +27794,31 @@ namespace styx {
           points, n, target, scratch, prune, options.broad_points
         );
         return qh_build{ r, n };
+      }
+
+      // Gift wrapping's build (gift_wrap_options, hull.h): the exact hull by gift wrapping, or by
+      // Quickhull at tolerance 0 where the wrap can't (flat input, or a wrap that doesn't close).
+      struct gw_build {
+        qh_build build;
+        bool     fallback; // the wrap was tried and didn't close
+      };
+
+      inline gw_build gift_wrap_build(
+        const vec3 *points, std::size_t n, mem::arena_ref out, bool full, mem::arena_ref scratch,
+        bool form_only = false
+      ) {
+        const qh_target exact = { out, full, 0, 0, 0, form_only, false };
+        const gw_result w     = gift_wrap( points, n, exact, scratch );
+        gw_build        g;
+        g.fallback = w.status == gw_status_open;
+        if( w.status == gw_status_wrapped ) {
+          g.build = qh_build{ w.hull, n };
+          return g;
+        }
+        quickhull_options o;
+        o.tolerance = 0;
+        g.build     = quickhull( points, n, out, full, o, scratch, form_only );
+        return g;
       }
 
       // ---- Covering hulls (quickhull_options::cover) ------------------------------------------
@@ -28220,6 +28619,136 @@ namespace styx {
       r.report.dimension      = r.hull->dimension;
       if( options.measure_error ) {
         r.report.error     = helpers::hull_error_form( b.hull.form, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    // ---- Gift wrapping ---------------------------------------------------------------------
+
+    inline convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    ) {
+      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      const helpers::gw_build g = helpers::gift_wrap_build( points, count, out, true, scratch );
+      r.hull                    = g.build.hull.full;
+      r.report.build_points     = g.build.build_points;
+      r.report.fallback         = g.fallback;
+      r.report.vertex_count     = r.hull->vertex_count;
+      r.report.face_count       = r.hull->face_count;
+      r.report.dimension        = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error     = helpers::hull_error_full( *r.hull, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
+      }
+      return r;
+    }
+
+    inline hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    ) {
+      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      const helpers::gw_build g = helpers::gift_wrap_build( points, count, out, false, scratch );
+      r.hull                    = g.build.hull.lean;
+      r.report.build_points     = g.build.build_points;
+      r.report.fallback         = g.fallback;
+      r.report.vertex_count     = r.hull->vertex_count;
+      r.report.face_count       = r.hull->face_count;
+      r.report.dimension        = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error     = helpers::hull_error_lean( *r.hull, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
+      }
+      return r;
+    }
+
+    inline polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    ) {
+      polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gw_build g =
+        helpers::gift_wrap_build( points, count, out, false, scratch, true );
+      r.hull                = helpers::hull_form_polygons( g.build.hull.form, out );
+      r.report.build_points = g.build.build_points;
+      r.report.fallback     = g.fallback;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error     = helpers::hull_error_form( g.build.hull.form, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    ) {
+      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gw_build g =
+        helpers::gift_wrap_build( points, count, out, false, scratch, true );
+      r.hull                = helpers::hull_form_bundled( g.build.hull.form, out );
+      r.report.build_points = g.build.build_points;
+      r.report.fallback     = g.fallback;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error     = helpers::hull_error_form( g.build.hull.form, points, count, scratch );
+        r.report.overshoot = 0; // its vertices are input points
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    ) {
+      half_edge_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gw_build g =
+        helpers::gift_wrap_build( points, count, out, false, scratch, true );
+      r.hull                = helpers::hull_form_half_edges( g.build.hull.form, out, scratch );
+      r.report.build_points = g.build.build_points;
+      r.report.fallback     = g.fallback;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      if( options.measure_error ) {
+        r.report.error     = helpers::hull_error_form( g.build.hull.form, points, count, scratch );
         r.report.overshoot = 0; // its vertices are input points
       }
       if( !out.same_arena( scratch ) ) {

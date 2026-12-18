@@ -242,6 +242,8 @@ namespace styx {
       fp64 overshoot = -1;      // with measure_error, the largest distance of the hull outside
                                 // the input: 0 unless it covers (hull_cover); -1 when not
                                 // measured
+      bool fallback = false;    // gift wrapping: the wrap didn't close (points a rounding
+                                // apart), and Quickhull built the exact hull
     };
 
     struct convex_hull_build {
@@ -311,6 +313,41 @@ namespace styx {
     half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
+    );
+
+    // Gift wrapping, Bepu's (plan 9b's second builder family): from a first face, a plane turns
+    // round each open edge to the first point it meets, which gives the next face; the points on
+    // that plane are gathered into one convex polygon, and those inside it are left out of later
+    // searches. It builds the exact hull, as Quickhull at tolerance 0, at a cost of the points
+    // times the faces: it is quicker on shapes of few faces with many points on each (a 64-point
+    // prism), and many times slower on round ones beyond a hundred points. For flat input, or a
+    // wrap that doesn't close (points a rounding apart give faces whose normals are poorly
+    // known; the report's fallback), Quickhull builds the exact hull instead. The layouts and
+    // memory are as the Quickhull overloads'; the lean, full and half-edge hulls take their
+    // adjacency from the shared form.
+    struct gift_wrap_options {
+      bool measure_error = false; // the report's error, as quickhull_options::measure_error
+    };
+
+    convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    );
+    hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    );
+    polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    );
+    bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
+    );
+    half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const gift_wrap_options &options
     );
 
     // The thin-face check, Box3D's, on a finished hull: Box3D fails a build with a face

@@ -774,9 +774,9 @@ namespace styx {
       const fp64        tols[3] = { hull_default_tolerance, 0, 1e-2 };
       for( int t = 0; t < 3; ++t ) {
         const hull_data  *old = make_hull_data( points, n, a, a, hull_interior_unknown, tols[t] );
-        quickhull_options o;
-        o.tolerance             = tols[t];
-        const hull_data_build r = make_hull_data( points, n, b, b, o );
+        quickhull_options qh;
+        qh.tolerance            = tols[t];
+        const hull_data_build r = make_hull_data( points, n, b, b, qh );
         REQUIRE( r.hull != nullptr );
         CHECK( r.hull->vertex_count == old->vertex_count );
         CHECK( r.hull->face_count == old->face_count );
@@ -812,10 +812,10 @@ namespace styx {
 
       // Without the filter and the broad phase the hull has the same shape, and the build ran on
       // every point.
-      quickhull_options off;
-      off.filter_points         = ~std::size_t( 0 );
-      off.broad_points          = ~std::size_t( 0 );
-      const convex_hull_build u = make_convex_hull( points, n, b, b, off );
+      quickhull_options qh_off;
+      qh_off.filter_points      = ~std::size_t( 0 );
+      qh_off.broad_points       = ~std::size_t( 0 );
+      const convex_hull_build u = make_convex_hull( points, n, b, b, qh_off );
       CHECK( u.report.build_points == n );
       CHECK( u.hull->vertex_count == r.report.vertex_count );
       CHECK( std::fabs( u.hull->volume - old->volume ) < 1e-12 );
@@ -880,13 +880,13 @@ namespace styx {
       const std::size_t base = a.pos();
 
       // Not measured unless asked.
-      quickhull_options o;
-      CHECK( make_hull_data( points, n, a, a, o ).report.error == -1 );
+      quickhull_options qh;
+      CHECK( make_hull_data( points, n, a, a, qh ).report.error == -1 );
       a.pop( a.pos() - base );
 
-      o.measure_error = true;
+      qh.measure_error = true;
       // The exact hull leaves no point out.
-      const convex_hull_build full = make_convex_hull( points, n, a, a, o );
+      const convex_hull_build full = make_convex_hull( points, n, a, a, qh );
       CHECK( full.report.error >= 0 );
       CHECK( full.report.error < 1e-12 );
 
@@ -894,8 +894,8 @@ namespace styx {
       // tolerance.
       const fp64 tols[3] = { hull_default_tolerance, 1e-2, 0 };
       for( int t = 0; t < 3; ++t ) {
-        o.tolerance             = tols[t];
-        const hull_data_build l = make_hull_data( points, n, a, a, o );
+        qh.tolerance            = tols[t];
+        const hull_data_build l = make_hull_data( points, n, a, a, qh );
         // the lean hull as an exact hull of its own vertices, for the brute force
         vec3 *corners = a.push_array<vec3>( l.hull->vertex_count );
         for( uint32 v = 0; v < l.hull->vertex_count; ++v ) {
@@ -920,10 +920,10 @@ namespace styx {
       // Flat points, a segment and a point measure to themselves.
       vec3 flat[5] =
         { vec3( 0, 0, 0 ), vec3( 1, 0, 0 ), vec3( 1, 1, 0 ), vec3( 0, 1, 0 ), vec3( 0.5, 0.5, 0 ) };
-      CHECK( make_hull_data( flat, 5, a, a, o ).report.error < 1e-12 );
+      CHECK( make_hull_data( flat, 5, a, a, qh ).report.error < 1e-12 );
       vec3 line[3] = { vec3( 0, 0, 0 ), vec3( 1, 2, 3 ), vec3( 0.5, 1, 1.5 ) };
-      CHECK( make_hull_data( line, 3, a, a, o ).report.error < 1e-12 );
-      CHECK( make_convex_hull( line, 1, a, a, o ).report.error == 0 );
+      CHECK( make_hull_data( line, 3, a, a, qh ).report.error < 1e-12 );
+      CHECK( make_convex_hull( line, 1, a, a, qh ).report.error == 0 );
     }
 
     TEST_CASE( "hull: the angle merge joins polygons and keeps the hull" ) {
@@ -957,13 +957,13 @@ namespace styx {
           points[i] = p + vec3( -1, 2, 0.5 );
         }
         const std::size_t base = a.pos();
-        quickhull_options o;
-        o.measure_error             = true;
-        const polygon_hull_build pl = make_polygon_hull( points, n, a, s, o );
-        o.merge_angle               = 3 * 3.141592653589793 / 180;
-        const polygon_hull_build pm = make_polygon_hull( points, n, a, s, o );
-        const bundled_hull_build bm = make_bundled_hull( points, n, a, s, o );
-        const hull_data_build    lm = make_hull_data( points, n, a, s, o );
+        quickhull_options qh;
+        qh.measure_error            = true;
+        const polygon_hull_build pl = make_polygon_hull( points, n, a, s, qh );
+        qh.merge_angle              = 3 * 3.141592653589793 / 180;
+        const polygon_hull_build pm = make_polygon_hull( points, n, a, s, qh );
+        const bundled_hull_build bm = make_bundled_hull( points, n, a, s, qh );
+        const hull_data_build    lm = make_hull_data( points, n, a, s, qh );
         REQUIRE( pl.hull != nullptr );
         REQUIRE( pm.hull != nullptr );
         REQUIRE( bm.hull != nullptr );
@@ -997,7 +997,7 @@ namespace styx {
             m.z[v] > hi.z ? m.z[v] : hi.z
           );
         }
-        const fp64 d       = o.merge_distance * 0.5 * len( hi - lo ) * ( 1 + 1e-9 );
+        const fp64 d       = qh.merge_distance * 0.5 * len( hi - lo ) * ( 1 + 1e-9 );
         bool       convex  = true;
         bool       on      = true;
         bool       under   = true;
@@ -1034,8 +1034,8 @@ namespace styx {
         }
         CHECK( same_faces );
         // Off, the faces are the default build's.
-        o.merge_angle               = 0;
-        const polygon_hull_build p0 = make_polygon_hull( points, n, a, s, o );
+        qh.merge_angle              = 0;
+        const polygon_hull_build p0 = make_polygon_hull( points, n, a, s, qh );
         CHECK( p0.hull->face_count == l.face_count );
         a.pop( a.pos() - base );
       }
@@ -1167,16 +1167,16 @@ namespace styx {
         }
         const std::size_t base = a.pos();
         for( uint32 limit = 8; limit <= 64; limit *= 2 ) {
-          quickhull_options o;
-          o.vertex_limit                = limit;
-          o.measure_error               = true;
-          const polygon_hull_build part = make_polygon_hull( points, n, a, s, o );
+          quickhull_options qh;
+          qh.vertex_limit               = limit;
+          qh.measure_error              = true;
+          const polygon_hull_build part = make_polygon_hull( points, n, a, s, qh );
           CHECK( part.report.overshoot == 0 ); // its vertices are input points
           // The exact shift: within the budget and the input inside to rounding. It stands out
           // of the input by what its smaller budget hull's planes give: under 16 vertices that
           // is about a tetrahedron's, a few radii.
-          o.cover                        = hull_cover_shift;
-          const polygon_hull_build shift = make_polygon_hull( points, n, a, s, o );
+          qh.cover                       = hull_cover_shift;
+          const polygon_hull_build shift = make_polygon_hull( points, n, a, s, qh );
           REQUIRE( shift.hull != nullptr );
           CHECK( shift.hull->vertex_count <= limit );
           CHECK( shift.hull->vertex_count >= 4 );
@@ -1188,10 +1188,10 @@ namespace styx {
             CHECK( shift.report.overshoot < 1 );
           }
           // Every layout builds the same covering hull.
-          const convex_hull_build    full = make_convex_hull( points, n, a, s, o );
-          const hull_data_build      lean = make_hull_data( points, n, a, s, o );
-          const bundled_hull_build   bund = make_bundled_hull( points, n, a, s, o );
-          const half_edge_hull_build half = make_half_edge_hull( points, n, a, s, o );
+          const convex_hull_build    full = make_convex_hull( points, n, a, s, qh );
+          const hull_data_build      lean = make_hull_data( points, n, a, s, qh );
+          const bundled_hull_build   bund = make_bundled_hull( points, n, a, s, qh );
+          const half_edge_hull_build half = make_half_edge_hull( points, n, a, s, qh );
           CHECK( full.hull->vertex_count == shift.hull->vertex_count );
           CHECK( lean.hull->vertex_count == shift.hull->vertex_count );
           CHECK( bund.hull->vertex_count == shift.hull->vertex_count );
@@ -1199,16 +1199,16 @@ namespace styx {
           CHECK( lean.report.error < 1e-12 );
           CHECK( half.report.overshoot == shift.report.overshoot );
           // PhysX's shift keeps the count and holds the input better than the budget hull.
-          o.cover                        = hull_cover_shift_vertices;
-          const polygon_hull_build moved = make_polygon_hull( points, n, a, s, o );
+          qh.cover                       = hull_cover_shift_vertices;
+          const polygon_hull_build moved = make_polygon_hull( points, n, a, s, qh );
           REQUIRE( moved.hull != nullptr );
           CHECK( moved.hull->vertex_count <= part.hull->vertex_count );
           CHECK( moved.report.error < part.report.error );
           CHECK( moved.report.overshoot >= 0 );
           // Crop keeps to the budget (at least a box's 8) and holds the input to rounding.
-          o.cover                           = hull_cover_crop;
-          const polygon_hull_build   crop   = make_polygon_hull( points, n, a, s, o );
-          const half_edge_hull_build crop_h = make_half_edge_hull( points, n, a, s, o );
+          qh.cover                          = hull_cover_crop;
+          const polygon_hull_build   crop   = make_polygon_hull( points, n, a, s, qh );
+          const half_edge_hull_build crop_h = make_half_edge_hull( points, n, a, s, qh );
           REQUIRE( crop.hull != nullptr );
           CHECK( crop.hull->vertex_count <= ( limit < 8 ? 8 : limit ) );
           CHECK( crop.hull->vertex_count >= 4 );
@@ -1222,13 +1222,122 @@ namespace styx {
           a.pop( a.pos() - base );
         }
         // Without a budget the cover is ignored: the default build.
-        quickhull_options        o;
-        const polygon_hull_build plain = make_polygon_hull( points, n, a, s, o );
-        o.cover                        = hull_cover_shift;
-        const polygon_hull_build same  = make_polygon_hull( points, n, a, s, o );
+        quickhull_options        qh;
+        const polygon_hull_build plain = make_polygon_hull( points, n, a, s, qh );
+        qh.cover                       = hull_cover_shift;
+        const polygon_hull_build same  = make_polygon_hull( points, n, a, s, qh );
         CHECK( same.hull->vertex_count == plain.hull->vertex_count );
         CHECK( same.hull->face_count == plain.hull->face_count );
         a.pop( a.pos() - base );
+      }
+    }
+
+    TEST_CASE( "hull: gift wrapping gives Quickhull's exact hull" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 67 );
+      const std::size_t  most   = 3000;
+      vec3              *points = a.push_array<vec3>( most );
+      for( int kind = 0; kind < 9; ++kind ) {
+        // a sphere, a ball, a noisy box, a lattice (coplanar and collinear points), a cube's
+        // surface grid, a cylinder, a cone from few points, a tetrahedron's corners and a sphere's
+        // points each twice 1e-10 apart (a face from a short edge has a poorly known normal)
+        std::size_t n = most;
+        for( std::size_t i = 0; i < n; ++i ) {
+          vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          switch( kind ) {
+            case 0: {
+              p = p / len( p );
+            } break;
+            case 1: {
+              while( len( p ) > 1 ) {
+                p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+              }
+            } break;
+            case 2: {
+              const int  axis = int( i % 3 );
+              const fp64 side = ( i / 3 ) % 2 != 0 ? 1.0 : -1.0;
+              if( axis == 0 ) {
+                p.x = side;
+              } else if( axis == 1 ) {
+                p.y = side;
+              } else {
+                p.z = side;
+              }
+              p = p + vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) * 2e-4;
+            } break;
+            case 3: {
+              n = 1000;
+              p = vec3( fp64( i % 10 ), fp64( ( i / 10 ) % 10 ), fp64( i / 100 ) );
+            } break;
+            case 4: {
+              n            = 600;
+              const fp64 u = fp64( i % 10 ) / 9 * 2 - 1, v = fp64( ( i / 10 ) % 10 ) / 9 * 2 - 1;
+              const int  side = int( i / 100 );
+              p               = side == 0 ? vec3( -1, u, v ) :
+                                side == 1 ? vec3( 1, u, v ) :
+                                side == 2 ? vec3( u, -1, v ) :
+                                side == 3 ? vec3( u, 1, v ) :
+                                side == 4 ? vec3( u, v, -1 ) :
+                                            vec3( u, v, 1 );
+            } break;
+            case 5: {
+              const fp64 t = rng.drand( 0, 6.283185307179586 );
+              p            = vec3( cos( t ), p.y, sin( t ) );
+            } break;
+            case 6: {
+              n            = 13;
+              const fp64 t = 6.283185307179586 * fp64( i ) / 12;
+              p            = i == 12 ? vec3( 0, 2, 0 ) : vec3( cos( t ), 0, sin( t ) );
+            } break;
+            case 8: {
+              n = 1000;
+              p =
+                i % 2 == 1 ? points[i - 1] - vec3( 2, -3, 1 ) + vec3( 1e-10, 0, 0 ) : p / len( p );
+            } break;
+            default: {
+              n = 4;
+              p = i == 0 ? vec3( 0, 0, 0 ) :
+                  i == 1 ? vec3( 1, 0, 0 ) :
+                  i == 2 ? vec3( 0, 1, 0 ) :
+                           vec3( 0, 0, 1 );
+            } break;
+          }
+          points[i] = p + vec3( 2, -3, 1 );
+        }
+        const std::size_t base = a.pos();
+        quickhull_options qh;
+        qh.tolerance            = 0;
+        const hull_data_build q = make_hull_data( points, n, a, s, qh );
+        gift_wrap_options     wrap;
+        const hull_data_build g = make_hull_data( points, n, a, s, wrap );
+        REQUIRE( q.hull != nullptr );
+        REQUIRE( g.hull != nullptr );
+        CHECK( g.hull->dimension == 3 );
+        // The wrap closes, except perhaps on points a rounding apart, where Quickhull builds.
+        CHECK( ( !g.report.fallback || kind == 8 ) );
+        CHECK( g.hull->vertex_count == q.hull->vertex_count );
+        CHECK( g.hull->face_count == q.hull->face_count );
+        CHECK( fabs( g.hull->volume - q.hull->volume ) <= 1e-12 * q.hull->volume );
+        INFO( "kind " << kind );
+        // The same points; with repeated input either copy of a corner may be kept, so as a set.
+        bool same = g.hull->vertex_count == q.hull->vertex_count;
+        for( uint32 v = 0; same && v < g.hull->vertex_count; ++v ) {
+          const vec3 pg    = vec3( g.hull->x[v], g.hull->y[v], g.hull->z[v] ) + g.hull->centroid;
+          bool       found = false;
+          for( uint32 u = 0; u < q.hull->vertex_count && !found; ++u ) {
+            const vec3 pq = vec3( q.hull->x[u], q.hull->y[u], q.hull->z[u] ) + q.hull->centroid;
+            found         = len( pg - pq ) < 1e-12;
+          }
+          same = found;
+        }
+        CHECK( same );
+        // A polygon hull from it, the same faces.
+        const polygon_hull_build gp = make_polygon_hull( points, n, a, s, wrap );
+        REQUIRE( gp.hull != nullptr );
+        CHECK( gp.hull->face_count == q.hull->face_count );
+        a.pop( a.pos() - base );
+        s.reset();
       }
     }
 
@@ -1253,11 +1362,11 @@ namespace styx {
           points[i] = p + vec3( 1, -2, 3 );
         }
         const std::size_t base = a.pos();
-        quickhull_options o;
-        o.measure_error         = true;
-        const hull_data_build l = make_hull_data( points, n, a, s, o );
-        o.coplanar_list         = true;
-        const hull_data_build c = make_hull_data( points, n, a, s, o );
+        quickhull_options qh;
+        qh.measure_error        = true;
+        const hull_data_build l = make_hull_data( points, n, a, s, qh );
+        qh.coplanar_list        = true;
+        const hull_data_build c = make_hull_data( points, n, a, s, qh );
         // Its vertices are input points, its error within the tolerance.
         vec3 lo = points[0], hi = points[0];
         for( std::size_t i = 1; i < n; ++i ) {
@@ -1284,10 +1393,10 @@ namespace styx {
           CHECK( std::memcmp( c.hull->x, l.hull->x, 8 * l.hull->padded_count ) == 0 );
         }
         // Ignored under a count budget.
-        o.vertex_limit           = 16;
-        const hull_data_build cb = make_hull_data( points, n, a, s, o );
-        o.coplanar_list          = false;
-        const hull_data_build lb = make_hull_data( points, n, a, s, o );
+        qh.vertex_limit          = 16;
+        const hull_data_build cb = make_hull_data( points, n, a, s, qh );
+        qh.coplanar_list         = false;
+        const hull_data_build lb = make_hull_data( points, n, a, s, qh );
         CHECK( cb.hull->vertex_count == lb.hull->vertex_count );
         CHECK( std::memcmp( cb.hull->x, lb.hull->x, 8 * lb.hull->padded_count ) == 0 );
         a.pop( a.pos() - base );
@@ -1312,11 +1421,11 @@ namespace styx {
       fp64 last = DBL_MAX;
       for( uint32 limit : { 8u, 32u, 128u } ) {
         for( int full = 0; full < 2; ++full ) {
-          quickhull_options o;
-          o.vertex_limit            = limit;
-          o.measure_error           = true;
-          const hull_build_report r = full ? make_convex_hull( points, n, a, a, o ).report :
-                                             make_hull_data( points, n, a, a, o ).report;
+          quickhull_options qh;
+          qh.vertex_limit           = limit;
+          qh.measure_error          = true;
+          const hull_build_report r = full ? make_convex_hull( points, n, a, a, qh ).report :
+                                             make_hull_data( points, n, a, a, qh ).report;
           CHECK( r.budget_reached );
           CHECK( r.vertex_count <= limit );
           CHECK( r.vertex_count + 2 > limit ); // all but a step's worth used
@@ -1331,9 +1440,9 @@ namespace styx {
       }
 
       // The vertices are input points, so the hull lies inside the input.
-      quickhull_options o;
-      o.vertex_limit         = 24;
-      const convex_hull *h   = make_convex_hull( points, n, a, a, o ).hull;
+      quickhull_options qh;
+      qh.vertex_limit        = 24;
+      const convex_hull *h   = make_convex_hull( points, n, a, a, qh ).hull;
       bool               all = true;
       for( uint32 v = 0; v < h->vertex_count; ++v ) {
         const vec3 p     = vec3( h->x[v], h->y[v], h->z[v] ) + h->centroid;
@@ -1347,14 +1456,14 @@ namespace styx {
       a.pop( a.pos() - base );
 
       // Faces count the triangles of the build; with both budgets the first reached stops it.
-      o.vertex_limit             = 0;
-      o.face_limit               = 100;
-      const hull_build_report rf = make_convex_hull( points, n, a, a, o ).report;
+      qh.vertex_limit            = 0;
+      qh.face_limit              = 100;
+      const hull_build_report rf = make_convex_hull( points, n, a, a, qh ).report;
       CHECK( rf.budget_reached );
       CHECK( rf.face_count <= 100 );
       a.pop( a.pos() - base );
-      o.vertex_limit             = 20;
-      const hull_build_report rb = make_convex_hull( points, n, a, a, o ).report;
+      qh.vertex_limit            = 20;
+      const hull_build_report rb = make_convex_hull( points, n, a, a, qh ).report;
       CHECK( rb.vertex_count <= 20 );
       CHECK( rb.face_count < 100 );
       a.pop( a.pos() - base );
@@ -1364,9 +1473,9 @@ namespace styx {
       for( int i = 0; i < 8; ++i ) {
         corners[i] = vec3( i & 1 ? 1 : -1, i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
       }
-      o.vertex_limit            = 100;
-      o.face_limit              = 0;
-      const hull_data_build box = make_hull_data( corners, 8, a, a, o );
+      qh.vertex_limit           = 100;
+      qh.face_limit             = 0;
+      const hull_data_build box = make_hull_data( corners, 8, a, a, qh );
       CHECK( !box.report.budget_reached );
       CHECK( box.report.vertex_count == 8 );
       CHECK( box.report.face_count == 6 );
@@ -1473,10 +1582,10 @@ namespace styx {
           }
           points[i] = p + vec3( 2, -1, 0.5 );
         }
-        quickhull_options o;
-        o.measure_error            = true;
-        const hull_data_build    l = make_hull_data( points, n, a, s, o );
-        const polygon_hull_build g = make_polygon_hull( points, n, a, s, o );
+        quickhull_options qh;
+        qh.measure_error           = true;
+        const hull_data_build    l = make_hull_data( points, n, a, s, qh );
+        const polygon_hull_build g = make_polygon_hull( points, n, a, s, qh );
         REQUIRE( g.hull != nullptr );
         const polygon_hull &h = *g.hull;
         CHECK( h.vertex_count == l.hull->vertex_count );
@@ -1538,7 +1647,7 @@ namespace styx {
         }
         // The bundled hull: the polygon hull's parts and its normals' bits, and the same face
         // chosen by the SIMD scan as by the loop, in every direction.
-        const bundled_hull_build b = make_bundled_hull( points, n, a, s, o );
+        const bundled_hull_build b = make_bundled_hull( points, n, a, s, qh );
         REQUIRE( b.hull != nullptr );
         const bundled_hull &w = *b.hull;
         CHECK( w.face_count == h.face_count );
@@ -1579,7 +1688,7 @@ namespace styx {
         // The half-edge hull: the polygon hull's parts, its twins paired, each face's loop the
         // polygon hull's list, each vertex's half-edge leaving it; the same support (the climb
         // on the sphere), features, error and debug mesh.
-        const half_edge_hull_build e = make_half_edge_hull( points, n, a, s, o );
+        const half_edge_hull_build e = make_half_edge_hull( points, n, a, s, qh );
         REQUIRE( e.hull != nullptr );
         const half_edge_hull &t = *e.hull;
         CHECK( t.vertex_count == h.vertex_count );
