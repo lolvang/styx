@@ -61,15 +61,16 @@ namespace styx {
     // a denormal and a large value mixed in, and every 13th vector all -0 (a dot of -0 products is
     // -0, unless a +0 from an unused lane slips into the sum).
     template <typename T> void random_elements( std::mt19937_64 &rng, int k, T *x ) {
-      std::uniform_real_distribution<T> u( -100, 100 );
+      std::uniform_real_distribution<T>  u( -100, 100 );
       std::uniform_int_distribution<int> e( -15, 15 );
-      const T special[] = { T( 0 ),
-                            -T( 0 ),
-                            T( INFINITY ),
-                            -T( INFINITY ),
-                            T( NAN ),
-                            sizeof( T ) == 4 ? T( 1e-40f ) : T( 1e-310 ),
-                            sizeof( T ) == 4 ? T( 3e38f ) : T( 1e308 ) };
+      const T                            special[] =
+        { T( 0 ),
+          -T( 0 ),
+          T( INFINITY ),
+          -T( INFINITY ),
+          T( NAN ),
+          sizeof( T ) == 4 ? T( 1e-40f ) : T( 1e-310 ),
+          sizeof( T ) == 4 ? T( 3e38f ) : T( 1e308 ) };
       for( int i = 0; i < 4; ++i ) {
         x[i] = std::ldexp( u( rng ), e( rng ) );
       }
@@ -143,12 +144,11 @@ namespace styx {
         T a[4], b[4];
         random_elements( rng, k, a );
         random_elements( rng, k + 5, b );
-        V    r     = cross( make( a, (const V *)nullptr ), make( b, (const V *)nullptr ) );
-        T    ref[] = { mul_sub( a[1], b[2], a[2] * b[1] ),
-                       mul_sub( a[2], b[0], a[0] * b[2] ),
-                       mul_sub( a[0], b[1], a[1] * b[0] ),
-                       T( 0 ) };
-        bool ok    = true;
+        V r = cross( make( a, (const V *)nullptr ), make( b, (const V *)nullptr ) );
+        T ref[] =
+          { mul_sub( a[1], b[2], a[2] * b[1] ), mul_sub( a[2], b[0], a[0] * b[2] ),
+            mul_sub( a[0], b[1], a[1] * b[0] ), T( 0 ) };
+        bool ok = true;
         for( int i = 0; i < 4; ++i ) {
           if( !same_bits( r.a[i], ref[i] ) ) {
             ok = false;
@@ -175,13 +175,14 @@ namespace styx {
         random_elements( rng, k + 5, b );
         const T ai = a[0], aj = a[1], ak = a[2], ar = a[3];
         const T bi = b[0], bj = b[1], bk = b[2], br = b[3];
-        T       ref[] = { mul_add( ar, bi, ai * br ) + mul_add( aj, bk, -ak * bj ),
-                          mul_add( ar, bj, -ai * bk ) + mul_add( aj, br, ak * bi ),
-                          mul_add( ar, bk, ai * bj ) + mul_add( -aj, bi, ak * br ),
-                          mul_add( ar, br, -ai * bi ) + mul_add( -aj, bj, -ak * bk ) };
-        Q       qa = make( a, (const Q *)nullptr ), qb = make( b, (const Q *)nullptr );
-        Q       r  = qa * qb;
-        Q       t  = qa;
+        T       ref[] =
+          { mul_add( ar, bi, ai * br ) + mul_add( aj, bk, -ak * bj ),
+            mul_add( ar, bj, -ai * bk ) + mul_add( aj, br, ak * bi ),
+            mul_add( ar, bk, ai * bj ) + mul_add( -aj, bi, ak * br ),
+            mul_add( ar, br, -ai * bi ) + mul_add( -aj, bj, -ak * bk ) };
+        Q qa = make( a, (const Q *)nullptr ), qb = make( b, (const Q *)nullptr );
+        Q r = qa * qb;
+        Q t = qa;
         t *= qb;
         bool ok = true;
         for( int i = 0; i < 4; ++i ) {
@@ -208,18 +209,18 @@ namespace styx {
         T q[4], v[4];
         random_elements( rng, k, q );
         random_elements( rng, k + 5, v );
-        v[3]          = 0;
+        v[3]       = 0;
         const T ri = q[0], rj = q[1], rk = q[2], rr = q[3];
-        T       ti    = mul_add( -rk, v[1], mul_add( rr, v[0], rj * v[2] ) );
-        T       tj    = mul_add( -ri, v[2], mul_add( rr, v[1], rk * v[0] ) );
-        T       tk    = mul_add( -rj, v[0], mul_add( rr, v[2], ri * v[1] ) );
-        T       tr    = -( mul_add( ri, v[0], rj * v[1] ) + rk * v[2] );
-        T       ref[] = { mul_add( tk, rj, mul_add( -tj, rk, mul_sub( ti, rr, tr * ri ) ) ),
-                          mul_add( ti, rk, mul_add( -tk, ri, mul_sub( tj, rr, tr * rj ) ) ),
-                          mul_add( tj, ri, mul_add( -ti, rj, mul_sub( tk, rr, tr * rk ) ) ),
-                          T( 0 ) };
-        V       r     = rotate( make( v, (const V *)nullptr ), make( q, (const Q *)nullptr ) );
-        bool    ok    = true;
+        T       ti = mul_add( -rk, v[1], mul_add( rr, v[0], rj * v[2] ) );
+        T       tj = mul_add( -ri, v[2], mul_add( rr, v[1], rk * v[0] ) );
+        T       tk = mul_add( -rj, v[0], mul_add( rr, v[2], ri * v[1] ) );
+        T       tr = -( mul_add( ri, v[0], rj * v[1] ) + rk * v[2] );
+        T       ref[] =
+          { mul_add( tk, rj, mul_add( -tj, rk, mul_sub( ti, rr, tr * ri ) ) ),
+            mul_add( ti, rk, mul_add( -tk, ri, mul_sub( tj, rr, tr * rj ) ) ),
+            mul_add( tj, ri, mul_add( -ti, rj, mul_sub( tk, rr, tr * rk ) ) ), T( 0 ) };
+        V    r  = rotate( make( v, (const V *)nullptr ), make( q, (const Q *)nullptr ) );
+        bool ok = true;
         for( int i = 0; i < 4; ++i ) {
           if( !same_bits( r.a[i], ref[i] ) ) {
             ok = false;
@@ -272,34 +273,38 @@ namespace styx {
       return bad;
     }
 
-    template <typename T, typename V, int N> void check_type() {
-      Bad bad = check<T, V, N>( 20000 );
+    template <typename T, typename V, int N> void check_type( int n ) {
+      Bad bad = check<T, V, N>( n );
       CHECK( bad.dot == 0 );
       CHECK( bad.len_sqr == 0 );
       CHECK( bad.len == 0 );
       CHECK( bad.norm == 0 );
     }
 
-    TEST_CASE( "double vectors and quat match the scalar formulas" ) {
-      check_type<fp64, vec2, 2>();
-      check_type<fp64, vec3, 3>();
-      check_type<fp64, vec4, 4>();
-      check_type<fp64, quat, 4>();
-      CHECK( check_cross<fp64, vec3>( 20000 ) == 0 );
-      CHECK( check_quat_mul<fp64, quat>( 20000 ) == 0 );
-      CHECK( check_rotate<fp64, quat, vec3>( 20000 ) == 0 );
-      CHECK( check_rotate_fast<fp64, quat, vec3>( 20000 ) == 0 );
+    inline void vec_match( int n ) {
+      check_type<fp64, vec2, 2>( n );
+      check_type<fp64, vec3, 3>( n );
+      check_type<fp64, vec4, 4>( n );
+      check_type<fp64, quat, 4>( n );
+      CHECK( check_cross<fp64, vec3>( n ) == 0 );
+      CHECK( check_quat_mul<fp64, quat>( n ) == 0 );
+      CHECK( check_rotate<fp64, quat, vec3>( n ) == 0 );
+      CHECK( check_rotate_fast<fp64, quat, vec3>( n ) == 0 );
     }
 
-    TEST_CASE( "float vectors and quatf match the scalar formulas" ) {
-      check_type<fp32, vec2f, 2>();
-      check_type<fp32, vec3f, 3>();
-      check_type<fp32, vec4f, 4>();
-      check_type<fp32, quatf, 4>();
-      CHECK( check_cross<fp32, vec3f>( 20000 ) == 0 );
-      CHECK( check_quat_mul<fp32, quatf>( 20000 ) == 0 );
-      CHECK( check_rotate<fp32, quatf, vec3f>( 20000 ) == 0 );
-      CHECK( check_rotate_fast<fp32, quatf, vec3f>( 20000 ) == 0 );
+    TEST_CASE( "double vectors and quat match the scalar formulas" ) { vec_match( 2000 ); }
+
+    inline void vecf_match( int n ) {
+      check_type<fp32, vec2f, 2>( n );
+      check_type<fp32, vec3f, 3>( n );
+      check_type<fp32, vec4f, 4>( n );
+      check_type<fp32, quatf, 4>( n );
+      CHECK( check_cross<fp32, vec3f>( n ) == 0 );
+      CHECK( check_quat_mul<fp32, quatf>( n ) == 0 );
+      CHECK( check_rotate<fp32, quatf, vec3f>( n ) == 0 );
+      CHECK( check_rotate_fast<fp32, quatf, vec3f>( n ) == 0 );
     }
+
+    TEST_CASE( "float vectors and quatf match the scalar formulas" ) { vecf_match( 2000 ); }
   } // namespace vec_reference_test
 } // namespace styx

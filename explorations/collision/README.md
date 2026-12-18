@@ -23,11 +23,11 @@ Each row also reports the share of pairs that intersect, the mean iterations of 
 ## Running
 
 ```
-zig build collision-bench
+python zig.py explore collision-bench
 ```
 
 ```
-python msvc.py collision-bench
+python msvc.py explore collision-bench
 ```
 
 For the hybrid, `collision-hybrid` in place of `collision-bench`.

@@ -19,11 +19,11 @@ On 20,000 random unit directions per hull, it runs the library's scan (helpers::
 ## Running
 
 ```
-zig build hull-climb
+python zig.py explore hull-climb
 ```
 
 ```
-python msvc.py hull-climb
+python msvc.py explore hull-climb
 ```
 
 To smoke-run it, which takes a few seconds, build it and pass "small".

@@ -49,7 +49,20 @@
       "type": "string",
       "values": "arguments separated by spaces, e.g. short --runs=3",
       "default": "none",
-      "help": "Program arguments: passed to each program the step runs (tests and programs.json steps; not the bench-* steps); split at spaces; a '...' or \"...\" part keeps its spaces and loses its quotes, with no escapes"
+      "help": "Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu); split at spaces; a '...' or \"...\" part keeps its spaces and loses its quotes, with no escapes. explore, validate and simulate: the programs' arguments after the names (python zig.py explore <name> <arguments> writes them here)"
+    },
+    {
+      "name": "names",
+      "type": "string",
+      "values": "names separated by commas, e.g. hull-grid,mem-copy",
+      "default": "none",
+      "help": "explore, validate and simulate: what to run, by name (python zig.py explore <names> writes it)"
+    },
+    {
+      "name": "list",
+      "type": "bool",
+      "default": "false",
+      "help": "explore, validate and simulate: list the names instead of running (python zig.py explore -l writes it)"
     },
     {
       "name": "optimize",
@@ -117,21 +130,7 @@
       "name": "bench-asm",
       "type": "bool",
       "default": "false",
-      "help": "bench-mixed, bench-chains and bench-simulation: also write each program's asm listing, gzipped, with source lines, to build/msvc/<step>/<program>.asm.gz (msvc.py only; zig build accepts it and writes none; about 6 s more per program)"
-    },
-    {
-      "name": "sim",
-      "type": "string",
-      "values": "simulation names, comma-separated, e.g. local-to-world",
-      "default": "none (required by bench-simulation)",
-      "help": "bench-simulation: the simulations to run, by exact name (benchmarks/simulation/README.md lists them)"
-    },
-    {
-      "name": "sim-runs",
-      "type": "string",
-      "values": "a whole number, at least 1",
-      "default": "3",
-      "help": "bench-simulation: timed runs of each simulation, the fastest counting"
+      "help": "bench-mixed, bench-chains and simulate: also write each program's asm listing, gzipped, with source lines, to build/msvc/<step>/<program>.asm.gz (msvc.py only; zig build accepts it and writes none; about 6 s more per program)"
     }
   ],
   "steps": [
@@ -158,6 +157,12 @@
       "group": "tests",
       "description": "Build and run the tests for every CPU level, each built for the oldest CPU it runs on",
       "builds": "every level, each for its oldest CPU"
+    },
+    {
+      "step": "validate",
+      "group": "validations",
+      "description": "Run the validations named (python zig.py validate hull-grid,mem-copy; a group such as hull, or all): the tests' checks on large inputs, run only when named; validate -l lists them",
+      "builds": "-Dlevel, for the target CPU, release unless an optimize mode is given"
     },
     {
       "step": "bench",
@@ -187,11 +192,17 @@
       "kit": { "size": "small", "seconds": 15 }
     },
     {
-      "step": "bench-simulation",
+      "step": "simulate",
       "group": "benchmarks",
-      "description": "Benchmark the long-running simulations named by -Dsim (required) per SIMD level against scalar code, each reported alone; not part of bench",
+      "description": "Benchmark the long-running simulations named (python zig.py simulate local-to-world --runs 5) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench",
       "builds": "as bench-simd-paths",
-      "kit": { "size": "large", "seconds": 279, "options": ["-Dsim=local-to-world,entity-map,name-map"] }
+      "kit": { "size": "large", "seconds": 279, "options": ["-Dnames=local-to-world,entity-map,name-map"] }
+    },
+    {
+      "step": "explore",
+      "group": "explorations",
+      "description": "Run the explorations named (python zig.py explore hull-lean small: the names, then the programs' arguments); explore -l lists them",
+      "builds": "each named exploration's programs (programs.json), in release"
     }
   ],
   "programs": [

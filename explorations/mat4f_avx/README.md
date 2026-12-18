@@ -53,13 +53,13 @@ formulas bit for bit on every level.
 ## Running
 
 ```sh
-zig build mat4f-avx-exact
-zig build mat4f-avx-speed
+python zig.py explore mat4f-avx-exact
+python zig.py explore mat4f-avx-speed
 ```
 
 ```bat
-python msvc.py mat4f-avx-exact
-python msvc.py mat4f-avx-speed
+python msvc.py explore mat4f-avx-exact
+python msvc.py explore mat4f-avx-speed
 ```
 
 zig leaves out the levels this machine lacks, and the speed comparison needs AVX-512.

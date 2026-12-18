@@ -3,9 +3,9 @@
 At v4, `mem::copy`, `mem::equal` and `mem::compare` handle every length below 64 bytes with one AVX-512 masked operation on a zmm register (since 2026-12-11; explorations/mem_copy and mem_equal). On Intel's Skylake-SP and Cascade Lake, even light 512-bit instructions can lower the core's clock for a while, and a short copy now and then inside scalar code could slow everything around it. AVX512VL has the same byte masks on 256-bit ymm registers, which don't trigger that drop. `masked.cpp` asks whether the ymm form is as fast, and carries a probe for the clock drop to run on Intel. The CPU here is an AMD Ryzen 9 9950X3D (Zen 5), 2026-12-11.
 
 ```sh
-zig build mem-masked-speed
-python msvc.py mem-masked-speed
-zig build mem-masked-speed -Dpargs=clock    # one part: copy, equal, compare, large or clock
+python zig.py explore mem-masked-speed
+python msvc.py explore mem-masked-speed
+python zig.py explore mem-masked-speed clock    # one part: copy, equal, compare, large or clock
 ```
 
 The program builds at v4 only.

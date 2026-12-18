@@ -32,11 +32,11 @@ invert exactly, and that a singular matrix gives only non-finite elements.
 ## Running
 
 ```sh
-zig build mat4-inverse-accuracy
+python zig.py explore mat4-inverse-accuracy
 ```
 
 ```bat
-python msvc.py mat4-inverse-accuracy
+python msvc.py explore mat4-inverse-accuracy
 ```
 
 The program always uses the sse2 and avx paths (the old versions need their `vec3f` / `vec3`). A

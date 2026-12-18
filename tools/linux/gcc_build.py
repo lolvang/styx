@@ -1,13 +1,14 @@
 """gcc build of styx's benchmarks and explorations on Linux, with build.zig's steps and options.
 
     python3 tools/linux/gcc_build.py <step> [options...]       e.g. bench-chains -Dbench-cpu=native
+    python3 tools/linux/gcc_build.py explore hull-lean small
 
-The steps are the bench-* steps (bench-simd-paths, bench-mixed, bench-chains, bench-simulation)
-and every programs.json program step. The options are build.zig's, in zig's syntax, as far as
-they apply to those steps: -Drun, -Dpargs, -Dbench-cpu, -Dbench-scalar-cpu, -Dprogram-cpu,
--Dsim, -Dsim-runs; a CPU is native or a level's oldest CPU by zig's name (x86_64_v3). Programs
-and their output go to build/gcc/<step>/, named as build.zig names them, so they line up with
-build/clang/.
+The steps are the bench-* steps (bench-simd-paths, bench-mixed, bench-chains), simulate and
+explore, which take names as msvc.py does (or -Dnames). The options are build.zig's, in zig's
+syntax, as far as they apply to those steps: -Drun, -Dpargs, -Dnames, -Dbench-cpu,
+-Dbench-scalar-cpu, -Dprogram-cpu; a CPU is native or a level's oldest CPU by zig's name
+(x86_64_v3). Programs and their output go to build/gcc/<step>/ (an exploration's to
+build/gcc/<name>/), named as build.zig names them, so they line up with build/clang/.
 
 It runs on a Linux machine with g++ (the benchmark kit, tools/kit/run.py, uses it there). The
 flags are those of gcc-bench.sh: zig's ReleaseFast C++ flags (-O2, NDEBUG, frame pointers kept, no
@@ -39,7 +40,7 @@ BENCH = {  # step: (program prefix, source, title)
     "bench-simd-paths": ("bench", "benchmarks/simd_paths/simd_paths.cpp", ""),
     "bench-mixed": ("mixed", "benchmarks/mixed/mixed.cpp", "Mixed programs. "),
     "bench-chains": ("chains", "benchmarks/chains/chains.cpp", "Kernels. "),
-    "bench-simulation": ("simulation", "benchmarks/simulation/simulation.cpp", "Simulations. "),
+    "simulate": ("simulation", "benchmarks/simulation/simulation.cpp", "Simulations. "),
 }
 
 
@@ -174,11 +175,10 @@ def bench(step: str, opts: B.Options) -> None:
     if not B.runs(opts):
         return
     args: list[str] = []
-    if step == "bench-simulation":
-        sim, sim_runs = B.opt_str(opts, "sim"), B.opt_str(opts, "sim-runs")
-        if not sim:
-            fail("bench-simulation needs -Dsim=<name>[,<name>...]; the names are in benchmarks/simulation/README.md")
-        args = [sim] + (["--runs", sim_runs] if sim_runs else [])
+    if step == "simulate":
+        args = B.opts_args(opts)
+        if not args and B.runs(opts):
+            fail("simulate needs a name: tools/linux/gcc_build.py simulate <name>[,<name>...] [--runs <n>]")
     done: set[str] = set()
     for name in order:
         if name not in done:
@@ -193,7 +193,7 @@ def gcc_version() -> str:
     return subprocess.run(["g++", "-dumpfullversion"], capture_output=True, text=True).stdout.strip()
 
 
-def programs(step: str, entries: list[dict[str, object]], opts: B.Options) -> None:
+def programs(step: str, entries: list[dict[str, object]], opts: B.Options, args: list[str]) -> None:
     """A programs.json step, as build.zig's addPrograms makes it (see msvc.py's run_programs)."""
     host = host_levels()
     jobs: list[Job] = []
@@ -217,7 +217,7 @@ def programs(step: str, entries: list[dict[str, object]], opts: B.Options) -> No
         for j in jobs:
             if j not in failed:
                 print(f"{j.name}: running", flush=True)
-                run(j.exe, B.program_args(opts))
+                run(j.exe, args)
     if failed:
         fail(f"failed: {', '.join(j.name for j in failed)}")
 
@@ -228,15 +228,25 @@ def main(argv: list[str]) -> int:
     spec = B.load_spec()
     steps, opts = B.parse_args(argv)
     if not steps:
-        fail(f"name a step: {', '.join([*BENCH, *dict.fromkeys(str(p['step']) for p in spec['programs'])])}")
+        fail(f"name a step: {', '.join([*BENCH, 'explore'])}")
     for step in steps:
         if step in BENCH:
             bench(step, opts)
             continue
-        entries = [p for p in spec["programs"] if p["step"] == step]
-        if not entries:
-            fail(f"no step {step} for gcc (the bench-* steps and the programs.json programs)")
-        programs(step, entries, opts)
+        if step != "explore":
+            fail(f"no step {step} for gcc (the bench-* steps, simulate and explore)")
+        listing, names, rest = B.named_args(opts)
+        explorations = dict.fromkeys(str(p["step"]) for p in spec["programs"])
+        if listing:
+            for n in explorations:
+                print(n)
+            continue
+        if not names:
+            fail("explore needs a name: tools/linux/gcc_build.py explore <name>[,<name>...] [program arguments]")
+        for n in dict.fromkeys(names):
+            if n not in explorations:
+                fail(f"no exploration named {n}")
+            programs(n, [p for p in spec["programs"] if p["step"] == n], opts, rest)
     return 0
 
 

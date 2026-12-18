@@ -31,7 +31,8 @@ if sys.platform == "win32":
 
 from tools import single_header
 
-# The parsed options: -Dname values (str, or bool for bool options), plus "help" and "list".
+# The parsed options: -Dname values (str, or bool for bool options), plus "help", "list-steps"
+# (-l) and "args" (the words after a named step).
 Options = dict[str, str | bool]
 
 ROOT = Path(__file__).resolve().parent
@@ -74,16 +75,29 @@ def fail(msg: str) -> NoReturn:
 
 # --- command line -------------------------------------------------------------------------------
 
+# The steps that run things by name: the words after one (zig build: after --) are its arguments,
+# -l to list, or the names separated by commas and then the programs' arguments.
+NAMED_STEPS: tuple[str, ...] = ("explore", "validate", "simulate")
+
+
 def parse_args(argv: list[str]) -> tuple[list[str], Options]:
-    """Steps and options from the command line, in zig build's syntax."""
+    """Steps and options from the command line, in zig build's syntax. After a named step
+    (NAMED_STEPS), every word but -D options and --release is that step's argument, in
+    opts["args"] (zig build takes them after --)."""
     steps: list[str] = []
     opts: Options = {}
     release: str | None = None
+    named: list[str] | None = None
     for a in argv:
-        if a in ("-h", "--help"):
+        if named is not None and not a.startswith("-D") and not a.startswith("--release") and a != "--":
+            named.append(a)
+        elif a == "--":
+            if named is None:
+                fail("-- comes after explore, validate or simulate: their names and arguments follow it")
+        elif a in ("-h", "--help"):
             opts["help"] = True
         elif a in ("-l", "--list-steps"):
-            opts["list"] = True
+            opts["list-steps"] = True
         elif a == "--release" or a.startswith("--release="):
             release = a.partition("=")[2] or "any"
         elif a.startswith("-D"):
@@ -107,6 +121,9 @@ def parse_args(argv: list[str]) -> tuple[list[str], Options]:
             fail(f"unrecognized argument: {a}")
         else:
             steps.append(a)
+            if a in NAMED_STEPS:
+                named = []
+                opts["args"] = named
     if release is not None:
         if release == "any":
             fail("the project does not declare a preferred optimization mode. choose: --release=fast, --release=safe, or --release=small")
@@ -493,16 +510,17 @@ def run_program(exe: Path, name: str, stdout: Path | None = None, env: dict[str,
         fail(f"{name} failed (exit {r.returncode})")
 
 
-def test_job(opts: Options, step: str, name: str, level: str, cpu: str | None = None) -> Job:
-    """test/tests.cpp for the level, as build/msvc/<step>/<name>.exe. cpu: the CPU to build for
-    (default -Dcpu)."""
-    debug = optimize_of(opts, "debug") == "debug"
+def test_job(opts: Options, step: str, name: str, level: str, cpu: str | None = None,
+             source: str = "test/tests.cpp", default_mode: str = "debug") -> Job:
+    """The test program (or the validations') for the level, as build/msvc/<step>/<name>.exe.
+    cpu: the CPU to build for (default -Dcpu)."""
+    debug = optimize_of(opts, default_mode) == "debug"
     flags = (COMMON + (DEBUG if debug else RELEASE) + TEST_COMMON + (TEST_DEBUG if debug else TEST_RELEASE)
              + arch_flags(cpu or target_cpu(opts)) + vecmath_macros(opts, level)
              + (["-DSTYX_MEM_POISON"] if opts.get("mem-poison") else [])
              + (["-fsanitize=address"] if opts.get("asan") else []))
     label = f"{name} ({'debug' if debug else 'release'}, level {level}{f', {cpu}' if cpu else ''})"
-    return Job(OUT / step, name, flags, ROOT / "test" / "tests.cpp", debug, ltcg=True, label=label)
+    return Job(OUT / step, name, flags, ROOT / source, debug, ltcg=True, label=label)
 
 
 def run_tests(msvc: Msvc, opts: Options, step: str, builds: list[tuple[str, str, str | None]], run: bool = True) -> None:
@@ -532,6 +550,38 @@ def step_install(msvc: Msvc, opts: Options) -> None:
 
 def step_test(msvc: Msvc, opts: Options) -> None:
     run_tests(msvc, opts, "test", [("test", target_level(opts), None)])
+
+
+def named_args(opts: Options) -> tuple[bool, list[str], list[str]]:
+    """A named step's arguments: whether to list (-l first), the names (the first word, split at
+    commas), and the rest for the programs."""
+    args = opts.get("args")
+    words = [str(a) for a in args] if isinstance(args, list) else []
+    if not words:
+        # zig build's form: -Dlist, or -Dnames and -Dpargs
+        names = opt_str(opts, "names") or ""
+        return opts.get("list") is True, [n.strip() for n in names.split(",") if n.strip()], program_args(opts)
+    if opt_str(opts, "names") or opts.get("list") is True:
+        fail("names after the step and -Dnames or -Dlist as well: give one")
+    if words[0] in ("-l", "--list"):
+        return True, [], words[1:]
+    return False, [n.strip() for n in words[0].split(",") if n.strip()], words[1:]
+
+
+def step_validate(msvc: Msvc, opts: Options) -> None:
+    """The validations (validations/validations.cpp) for -Dlevel, release unless an optimize mode
+    is given, run with the words after validate: -l, or names (a group, or all), then Catch's."""
+    listing, names, rest = named_args(opts)
+    if not listing and not names and runs(opts):
+        fail("validate needs a name: python msvc.py validate <name>[,<name>...]; python msvc.py validate -l lists them")
+    update_single_header(opts)
+    job = test_job(opts, "validate", "validations", target_level(opts), source="validations/validations.cpp",
+                   default_mode="fast")
+    if build_all(msvc, [job]):
+        fail("validations: the build failed")
+    if runs(opts):
+        args = ["-l"] if listing else [",".join(names), *rest]
+        run_program(job.path(".exe"), "validations", env=msvc.env if opts.get("asan") else None, args=args)
 
 
 def target_levels(cpu: str | None) -> list[str]:
@@ -681,16 +731,27 @@ class Bench:
                  asm=self.opts.get("bench-asm") is True)
 
     def simulation(self) -> None:
-        """Needs -Dsim (unless -Drun=false); not part of bench: it runs what it is told to."""
-        sim = opt_str(self.opts, "sim")
-        sim_runs = opt_str(self.opts, "sim-runs")
-        if not sim and runs(self.opts):
-            fail("bench-simulation needs -Dsim=<name>[,<name>...]; the names are in benchmarks/simulation/README.md")
-        if sim_runs is not None and (not sim_runs.isdigit() or int(sim_runs) < 1):
-            fail(f"-Dsim-runs must be a whole number of at least 1, not {sim_runs}")
-        args = ([sim] if sim else []) + (["--runs", sim_runs] if sim_runs else [])
-        self.run("bench-simulation", "simulation", ROOT / "benchmarks" / "simulation" / "simulation.cpp",
-                 f"Simulations. {self.title}", [], asm=self.opts.get("bench-asm") is True, args=args)
+        """The words after simulate: -l lists (one program, the highest level's), or the names
+        then --runs <n>; not part of bench: it runs what it is told to."""
+        source = ROOT / "benchmarks" / "simulation" / "simulation.cpp"
+        listing, names, _ = named_args(self.opts)
+        args = opts_args(self.opts)
+        if listing:
+            if not self.pairs:
+                fail("simulate: no level this machine can run")
+            level, cpu, _ = self.pairs[-1]
+            out = OUT / "simulate"
+            name = f"simulation-{level}-{cpu}"
+            flags = (COMMON + (DEBUG if self.debug else RELEASE) + ["-EHsc"] + arch_flags(cpu)
+                     + favor_flags(self.opts) + vecmath_macros(self.opts, level))
+            job = Job(out, name, flags, source, self.debug, label=f"simulate: {name} ({self.mode})")
+            self.build([job])
+            run_program(job.path(".exe"), name, args=["-l"])
+            return
+        if not names and runs(self.opts):
+            fail("simulate needs a name: python msvc.py simulate <name>[,<name>...] [--runs <n>]; python msvc.py simulate -l lists them")
+        self.run("simulate", "simulation", source, f"Simulations. {self.title}", [],
+                 asm=self.opts.get("bench-asm") is True, args=args)
 
 
 def step_bench_simd_paths(msvc: Msvc, opts: Options) -> None:
@@ -705,7 +766,16 @@ def step_bench_chains(msvc: Msvc, opts: Options) -> None:
     Bench(msvc, opts).chains()
 
 
-def step_bench_simulation(msvc: Msvc, opts: Options) -> None:
+def opts_args(opts: Options) -> list[str]:
+    """The words after a named step, as given (or -Dnames and -Dpargs)."""
+    args = opts.get("args")
+    if isinstance(args, list) and args:
+        return [str(a) for a in args]
+    names = opt_str(opts, "names")
+    return ([names] if names else []) + program_args(opts)
+
+
+def step_simulate(msvc: Msvc, opts: Options) -> None:
     Bench(msvc, opts).simulation()
 
 
@@ -788,7 +858,7 @@ def str_list(p: dict[str, object], key: str) -> list[str]:
     return [str(v) for v in value]
 
 
-def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) -> None:
+def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]], args: list[str]) -> None:
     """Builds and runs a programs.json step's programs, as build.zig's addPrograms makes them:
     one program per level (<step>-<level>, with VECMATH_<LEVEL> unless level_macro is false) or
     one without levels (<step>). cpu: target (-Dcpu, default this machine) or oldest (each level's
@@ -829,7 +899,7 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
             if j.name in failed:
                 continue
             try:
-                run_program(j.path(".exe"), j.name, args=program_args(opts))
+                run_program(j.path(".exe"), j.name, args=args)
             except BuildError as e:
                 print(f"error: {e}", file=sys.stderr)
                 failed.append(j.name)
@@ -837,9 +907,30 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
         fail(f"failed: {', '.join(failed)}")
 
 
+# The explorations: programs.json's programs by name, filled by add_steps().
+EXPLORATIONS: dict[str, list[dict[str, object]]] = {}
+
+
+def step_explore(msvc: Msvc, opts: Options) -> None:
+    """The explorations named after explore (their programs.json entries, in file order), with
+    the rest of the words as their arguments; -l lists them."""
+    listing, names, rest = named_args(opts)
+    if listing:
+        print("Explorations (python msvc.py explore <name>[,<name>...] [program arguments]):")
+        for name, entries in EXPLORATIONS.items():
+            print(f"  {name:<28} {entries[0]['description']}")
+        return
+    if not names:
+        fail("explore needs a name: python msvc.py explore <name>[,<name>...] [program arguments]; python msvc.py explore -l lists them")
+    for n in names:
+        if n not in EXPLORATIONS:
+            fail(f"no exploration named {n}; python msvc.py explore -l lists them")
+    run_programs(msvc, opts, [e for n in dict.fromkeys(names) for e in EXPLORATIONS[n]], rest)
+
+
 def add_steps(spec: Spec) -> None:
-    """STEPS: msvc.py's own steps with their descriptions from programs.json, then a step per
-    programs.json program step name (entries sharing a name run in file order)."""
+    """STEPS: msvc.py's own steps with their descriptions from programs.json; EXPLORATIONS:
+    programs.json's programs by name (entries sharing a name run in file order)."""
     for e in spec["steps"]:
         name = str(e["step"])
         if name not in STEP_FUNCS:
@@ -847,17 +938,11 @@ def add_steps(spec: Spec) -> None:
         STEPS[name] = (STEP_FUNCS[name], str(e["description"]))
     if set(STEPS) != set(STEP_FUNCS):
         fail(f"programs.json: steps missing: {', '.join(sorted(set(STEP_FUNCS) - set(STEPS)))}")
-    groups: dict[str, list[dict[str, object]]] = {}
     for p in spec["programs"]:
-        groups.setdefault(str(p["step"]), []).append(p)
-    for step, entries in groups.items():
-        if step in STEPS:
-            fail(f"programs.json: step {step} is one of msvc.py's own")
-
-        def run(msvc: Msvc, opts: Options, entries: list[dict[str, object]] = entries) -> None:
-            run_programs(msvc, opts, entries)
-
-        STEPS[step] = (run, str(entries[0]["description"]))
+        name = str(p["step"])
+        if name in STEPS:
+            fail(f"programs.json: exploration {name} has a step's name")
+        EXPLORATIONS.setdefault(name, []).append(p)
 
 
 STEP_FUNCS: dict[str, Callable[[Msvc, Options], None]] = {
@@ -869,7 +954,9 @@ STEP_FUNCS: dict[str, Callable[[Msvc, Options], None]] = {
     "bench-simd-paths": step_bench_simd_paths,
     "bench-mixed": step_bench_mixed,
     "bench-chains": step_bench_chains,
-    "bench-simulation": step_bench_simulation,
+    "simulate": step_simulate,
+    "validate": step_validate,
+    "explore": step_explore,
 }
 
 # Every step: name -> (function, description), filled by add_steps().
@@ -950,11 +1037,15 @@ def readme_part(spec: Spec, part: str) -> str:
     programs: dict[str, list[dict[str, object]]] = {}
     for p in spec["programs"]:
         programs.setdefault(str(p["step"]), []).append(p)
-    groups["explorations"] = [(step, str(entries[0]["description"]), program_builds(entries)) for step, entries in programs.items()]
     for group, rows in groups.items():
         lines += [f"**{group.capitalize()}**", "", "| Step | What it does | Builds |", "|---|---|---|"]
         lines += [f"| `{step}` | {cell(text)} | {cell(builds)} |" for step, text, builds in rows]
         lines.append("")
+    lines += ["**The explorations, by name** (`zig build explore -- <name>`, `python msvc.py explore <name>`)", "",
+              "| Name | What it does | Builds |", "|---|---|---|"]
+    lines += [f"| `{step}` | {cell(str(entries[0]['description']))} | {cell(program_builds(entries))} |"
+              for step, entries in programs.items()]
+    lines.append("")
     return "\n".join(lines).rstrip()
 
 
@@ -999,7 +1090,7 @@ def main(argv: list[str]) -> int:
         if opts.pop("help", False):
             print_help()
             return 0
-        if opts.pop("list", False):
+        if opts.pop("list-steps", False):
             print_steps()
             return 0
         check_cpu_options(opts)

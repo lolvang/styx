@@ -31,7 +31,7 @@ namespace styx {
 
     // Every pair of kinds: MPR agrees with GJK on intersection, and its depth is a supporting
     // direction of A - B, never less than the least depth gjk_epa_contact() finds.
-    TEST_CASE( "mpr: every pair of kinds" ) {
+    inline void mpr_every_pair( int per ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 47 );
@@ -42,7 +42,7 @@ namespace styx {
         for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
           for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
             rng.reseed( pair_seed( 47, ka, kb, uint32( rep ) ) );
-            for( int i = 0; i < 20; ++i ) {
+            for( int i = 0; i < per; ++i ) {
               std::size_t     mark   = a.pos();
               fp64            spread = rep == 0 ? 2.5 : 1.0;
               shape           x      = random_shape( rng, ka, i % 2 == 1, spread, a );
@@ -74,13 +74,15 @@ namespace styx {
         }
       }
       CHECK( disagree == 0 );
-      CHECK( inside > 1000 );
+      CHECK( inside > 1000 * per / 20 );
       CHECK( converged == inside );
       CHECK( worst_below < 1e-8 );   // EPA's own tolerance is 1e-9 relative
       CHECK( worst_support < 1e-8 ); // measured below 1e-9
       CHECK( worst_points < 1e-8 );
       CHECK( most < 128 );
     }
+
+    TEST_CASE( "mpr: every pair of kinds" ) { mpr_every_pair( 4 ); }
 
     // A - B without volume: GJK answers instead.
     TEST_CASE( "mpr: flat pairs" ) {

@@ -1,7 +1,7 @@
 // norm( a ) = a / sqrt( s ), s = dot( a, a ): precision and speed of reciprocal variants.
 // Error of each result element in ulps of that element against a / sqrt( s ) with the same s
 // (the dot's rounding is common to all variants), from a reference with extra precision.
-// For an AVX2 + FMA CPU: zig build fast-norm-variants, or msvc.py fast-norm-variants (MSVC).
+// For an AVX2 + FMA CPU: python zig.py explore fast-norm-variants, or msvc.py explore fast-norm-variants (MSVC).
 #if defined( __clang__ )
 #pragma clang fp contract( off ) // the variants are written out op by op; keep them that way
 #endif

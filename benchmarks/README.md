@@ -7,10 +7,10 @@ benchmark measures and how to read its results.
 
 | Folder | Measures | Zig (clang) | MSVC |
 |---|---|---|---|
-| [`chains/`](chains/README.md) | real kernels (graphics, animation, physics, geometry, filtering) per level against scalar code, next to models from each operation alone and a fit of each operation's cost in them | `zig build bench-chains` | `python msvc.py bench-chains` |
-| [`simd_paths/`](simd_paths/README.md) | every operation on every CPU level against scalar code for the same CPU | `zig build bench-simd-paths` | `python msvc.py bench-simd-paths` |
-| [`mixed/`](mixed/README.md) | operations in random straight-line programs of mixed operations (per-value code), per level against scalar code | `zig build bench-mixed` | `python msvc.py bench-mixed` |
-| [`simulation/`](simulation/README.md) | long-running simulations (many frames or timesteps) per level against scalar code, one at a time, each row reported alone; not part of `bench` | `zig build bench-simulation -Dsim=<names>` | `python msvc.py bench-simulation -Dsim=<names>` |
+| [`chains/`](chains/README.md) | real kernels (graphics, animation, physics, geometry, filtering) per level against scalar code, next to models from each operation alone and a fit of each operation's cost in them | `python zig.py bench-chains` | `python msvc.py bench-chains` |
+| [`simd_paths/`](simd_paths/README.md) | every operation on every CPU level against scalar code for the same CPU | `python zig.py bench-simd-paths` | `python msvc.py bench-simd-paths` |
+| [`mixed/`](mixed/README.md) | operations in random straight-line programs of mixed operations (per-value code), per level against scalar code | `python zig.py bench-mixed` | `python msvc.py bench-mixed` |
+| [`simulation/`](simulation/README.md) | long-running simulations (many frames or timesteps) per level against scalar code, one at a time, each row reported alone; not part of `bench` | `python zig.py simulate <names>` | `python msvc.py simulate <names>` |
 
 `chains` is the main benchmark. Its kernels are real problems, so an outlier comes with a concrete
 piece of code to reason about, and it builds and runs in about half the time of `mixed`. Run
@@ -19,8 +19,8 @@ around it, and `mixed` for an even mix of every operation in random orders. `sim
 long jobs run one at a time, such as many timesteps of a physics world, and for comparing ways to
 do one job.
 
-`zig build bench` and `python msvc.py bench` run the suite benchmarks (all but `simulation`,
-which runs only the simulations named with `-Dsim`); both builds take the same steps
+`python zig.py bench` and `python msvc.py bench` run the suite benchmarks (all but `simulation`,
+which runs only the simulations named after `simulate`); both builds take the same steps
 and options. msvc.py finds Visual Studio itself and writes to `build\msvc\<step>`.
 
 ## Writing a benchmark

@@ -303,22 +303,22 @@ namespace styx {
       check_all( check_hull( *h, points, n ) );
     }
 
-    TEST_CASE( "hull: points on a sphere and two rings" ) {
+    inline void sphere_and_rings( int points, int prisms ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 5 );
       vec3               sphere[1000];
-      for( int i = 0; i < 1000; ++i ) {
+      for( int i = 0; i < points; ++i ) {
         vec3 d;
         do {
           d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         } while( len( d ) < 0.1 );
         sphere[i] = norm( d );
       }
-      const convex_hull *h = make_convex_hull( sphere, 1000, a, a );
-      CHECK( h->vertex_count == 1000 );
+      const convex_hull *h = make_convex_hull( sphere, std::size_t( points ), a, a );
+      CHECK( h->vertex_count == uint32( points ) );
       CHECK( h->volume < 4 * M_PI / 3 );
-      CHECK( h->volume > 4 * M_PI / 3 * 0.97 );
-      check_all( check_hull( *h, sphere, 1000 ) );
+      CHECK( h->volume > 4 * M_PI / 3 * ( points >= 1000 ? 0.97 : 0.9 ) );
+      check_all( check_hull( *h, sphere, std::size_t( points ) ) );
 
       // A 64-sided prism: two 64-gons and 64 rectangles.
       vec3 rings[128];
@@ -338,7 +338,7 @@ namespace styx {
       // whole cap. Before the merge judged by the better-shaped triangle's plane, about half of
       // these kept a cap split in two.
       vec3 big[512];
-      for( int k = 0; k < 40; ++k ) {
+      for( int k = 0; k < prisms; ++k ) {
         const int  sides = 16 << ( k % 5 );
         const fp64 r = rng.drand( 0.3, 1.5 ), y = rng.drand( 0.3, 1.5 );
         const quat q = norm(
@@ -356,29 +356,39 @@ namespace styx {
       }
     }
 
-    TEST_CASE( "hull: the interior hint changes nothing but the speed" ) {
+    TEST_CASE( "hull: points on a sphere and two rings" ) { sphere_and_rings( 300, 10 ); }
+
+    inline void interior_hints( int count, std::size_t from ) {
       // From a few hundred points the passes that drop inside points run (on CPUs with
-      // AVX-512 the filter too); every hint must give the same hull, even a wrong one.
+      // AVX-512 the filter too); every hint must give the same hull, even a wrong one. `from`,
+      // if not 0, starts the broad phase and the filter at that many points, so a small cloud
+      // runs them too.
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 11 );
       static vec3        cloud[2000];
-      for( int i = 0; i < 2000; ++i ) {
+      for( int i = 0; i < count; ++i ) {
         vec3 d;
         do {
           d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         } while( len( d ) > 1 || len( d ) < 0.1 );
         // The first half inside a ball, the second on its sphere.
-        cloud[i] = i < 1000 ? d : norm( d );
+        cloud[i] = i < count / 2 ? d : norm( d );
       }
       const hull_interior hints[3] =
         { hull_interior_unknown, hull_interior_none, hull_interior_some };
       for( int set = 0; set < 2; ++set ) {
         // The ball with its sphere, then the sphere alone.
-        const vec3        *pts   = set == 0 ? cloud : cloud + 1000;
-        const std::size_t  n     = set == 0 ? 2000 : 1000;
+        const vec3        *pts   = set == 0 ? cloud : cloud + count / 2;
+        const std::size_t  n     = std::size_t( set == 0 ? count : count / 2 );
         const convex_hull *first = nullptr;
         for( hull_interior hint : hints ) {
-          const convex_hull *h = make_convex_hull( pts, n, a, a, hint );
+          quickhull_options qh;
+          qh.interior = hint;
+          if( from > 0 ) {
+            qh.broad_points  = from;
+            qh.filter_points = from;
+          }
+          const convex_hull *h = make_convex_hull( pts, n, a, a, qh ).hull;
           check_all( check_hull( *h, pts, n, hint ) );
           if( first == nullptr ) {
             first = h;
@@ -389,6 +399,10 @@ namespace styx {
           CHECK( fabs( h->volume - first->volume ) <= 1e-12 * first->volume );
         }
       }
+    }
+
+    TEST_CASE( "hull: the interior hint changes nothing but the speed" ) {
+      interior_hints( 400, 64 );
     }
 
     TEST_CASE( "hull: the climbing support and its start table" ) {
@@ -647,7 +661,7 @@ namespace styx {
       CHECK( boxes == 8 );
     }
 
-    TEST_CASE( "hull: random clouds, few points and thin ones" ) {
+    inline void random_clouds( int seeds ) {
       // Clouds of a few to a few hundred points: filling a cube, gaussian, a stretched and
       // flattened gaussian, five tight clusters, and a long thin one (500 times longer than
       // wide) whose four-point hulls are slivers thinner than the lean build's tolerance.
@@ -656,7 +670,7 @@ namespace styx {
       vec3               pts[300];
       for( int kind = 0; kind < 5; ++kind ) {
         for( std::size_t n : { 4, 5, 6, 8, 12, 20, 40, 100, 300 } ) {
-          for( int seed = 0; seed < 6; ++seed ) {
+          for( int seed = 0; seed < seeds; ++seed ) {
             vec3 centre[5];
             for( vec3 &c : centre ) {
               c = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
@@ -693,6 +707,8 @@ namespace styx {
         }
       }
     }
+
+    TEST_CASE( "hull: random clouds, few points and thin ones" ) { random_clouds( 1 ); }
 
     inline fp64 hull_area( const convex_hull &h ) {
       fp64 area = 0;
@@ -864,10 +880,9 @@ namespace styx {
       return best;
     }
 
-    TEST_CASE( "hull: the build's error, measured on request" ) {
+    inline void measured_error( std::size_t n ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 5 );
-      const std::size_t  n      = 2000;
       vec3              *points = a.push_array<vec3>( n );
       for( std::size_t i = 0; i < n; ++i ) {
         // a sphere of radius 2 with a bumpy surface, so the lean hull leaves points out
@@ -925,6 +940,8 @@ namespace styx {
       CHECK( make_hull_data( line, 3, a, a, qh ).report.error < 1e-12 );
       CHECK( make_convex_hull( line, 1, a, a, qh ).report.error == 0 );
     }
+
+    TEST_CASE( "hull: the build's error, measured on request" ) { measured_error( 300 ); }
 
     TEST_CASE( "hull: the angle merge joins polygons and keeps the hull" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
@@ -1135,11 +1152,10 @@ namespace styx {
       }
     }
 
-    TEST_CASE( "hull: the covering budgets hold the input" ) {
+    inline void covering_budgets( std::size_t n ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 59 );
-      const std::size_t  n      = 2000;
       vec3              *points = a.push_array<vec3>( n );
       for( int kind = 0; kind < 3; ++kind ) {
         // a sphere, a ball and a box with noisy sides
@@ -1232,12 +1248,14 @@ namespace styx {
       }
     }
 
-    TEST_CASE( "hull: gift wrapping gives Quickhull's exact hull" ) {
+    TEST_CASE( "hull: the covering budgets hold the input" ) { covering_budgets( 200 ); }
+
+    inline void gift_wrap_matches( std::size_t most ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 67 );
-      const std::size_t  most   = 3000;
-      vec3              *points = a.push_array<vec3>( most );
+      // room for the kinds of a fixed size, up to 1,000 points
+      vec3 *points = a.push_array<vec3>( most > 1000 ? most : 1000 );
       for( int kind = 0; kind < 9; ++kind ) {
         // a sphere, a ball, a noisy box, a lattice (coplanar and collinear points), a cube's
         // surface grid, a cylinder, a cone from few points, a tetrahedron's corners and a sphere's
@@ -1267,7 +1285,7 @@ namespace styx {
               p = p + vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) * 2e-4;
             } break;
             case 3: {
-              n = 1000;
+              n = most < 1000 ? most : 1000;
               p = vec3( fp64( i % 10 ), fp64( ( i / 10 ) % 10 ), fp64( i / 100 ) );
             } break;
             case 4: {
@@ -1291,7 +1309,7 @@ namespace styx {
               p            = i == 12 ? vec3( 0, 2, 0 ) : vec3( cos( t ), 0, sin( t ) );
             } break;
             case 8: {
-              n = 1000;
+              n = most < 1000 ? most : 1000;
               p =
                 i % 2 == 1 ? points[i - 1] - vec3( 2, -3, 1 ) + vec3( 1e-10, 0, 0 ) : p / len( p );
             } break;
@@ -1305,6 +1323,7 @@ namespace styx {
           }
           points[i] = p + vec3( 2, -3, 1 );
         }
+        INFO( "kind " << kind );
         const std::size_t base = a.pos();
         quickhull_options qh;
         qh.tolerance            = 0;
@@ -1316,39 +1335,54 @@ namespace styx {
         CHECK( g.hull->dimension == 3 );
         // The wrap closes, except perhaps on points a rounding apart, where Quickhull builds.
         CHECK( ( !g.report.fallback || kind == 8 ) );
-        CHECK( g.hull->vertex_count == q.hull->vertex_count );
-        CHECK( g.hull->face_count == q.hull->face_count );
         CHECK( fabs( g.hull->volume - q.hull->volume ) <= 1e-12 * q.hull->volume );
-        INFO( "kind " << kind );
-        // The same points; with repeated input either copy of a corner may be kept, so as a set.
-        bool same = g.hull->vertex_count == q.hull->vertex_count;
-        for( uint32 v = 0; same && v < g.hull->vertex_count; ++v ) {
-          const vec3 pg    = vec3( g.hull->x[v], g.hull->y[v], g.hull->z[v] ) + g.hull->centroid;
-          bool       found = false;
-          for( uint32 u = 0; u < q.hull->vertex_count && !found; ++u ) {
-            const vec3 pq = vec3( q.hull->x[u], q.hull->y[u], q.hull->z[u] ) + q.hull->centroid;
-            found         = len( pg - pq ) < 1e-12;
+        // The same corners. Twins 1e-10 apart (kind 8) leave the hull undecided in fp64: either
+        // or both of a pair may be vertices (about 4% of such inputs differ by one vertex), so
+        // there the corners are compared to 1e-9 both ways and the counts may differ; elsewhere
+        // the vertices and faces are the same.
+        const bool twins  = kind == 8;
+        const fp64 within = twins ? 1e-9 : 1e-12;
+        if( !twins ) {
+          CHECK( g.hull->vertex_count == q.hull->vertex_count );
+          CHECK( g.hull->face_count == q.hull->face_count );
+        }
+        bool same = true;
+        for( int way = 0; way < 2; ++way ) {
+          const hull_data &from = way == 0 ? *g.hull : *q.hull;
+          const hull_data &to   = way == 0 ? *q.hull : *g.hull;
+          for( uint32 v = 0; same && v < from.vertex_count; ++v ) {
+            const vec3 pf    = vec3( from.x[v], from.y[v], from.z[v] ) + from.centroid;
+            bool       found = false;
+            for( uint32 u = 0; u < to.vertex_count && !found; ++u ) {
+              found = len( pf - ( vec3( to.x[u], to.y[u], to.z[u] ) + to.centroid ) ) < within;
+            }
+            same = found;
           }
-          same = found;
         }
         CHECK( same );
         // A polygon hull from it, the same faces.
         const polygon_hull_build gp = make_polygon_hull( points, n, a, s, wrap );
         REQUIRE( gp.hull != nullptr );
-        CHECK( gp.hull->face_count == q.hull->face_count );
+        if( !twins ) {
+          CHECK( gp.hull->face_count == q.hull->face_count );
+        } else {
+          CHECK( gp.hull->face_count == g.hull->face_count );
+        }
         a.pop( a.pos() - base );
         s.reset();
       }
     }
 
-    TEST_CASE( "hull: the grid hull is Quickhull's exact hull of the snapped points" ) {
+    TEST_CASE( "hull: gift wrapping gives Quickhull's exact hull" ) { gift_wrap_matches( 200 ); }
+
+    inline void grid_hull_matches( std::size_t most ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 71 );
-      const std::size_t  most           = 3000;
-      vec3              *points         = a.push_array<vec3>( most );
-      vec3              *snapped        = a.push_array<vec3>( most );
-      const fp64         resolutions[2] = { 10216, 50 };
+      // room for the kinds of a fixed size, up to 1,000 points
+      vec3      *points         = a.push_array<vec3>( most > 1000 ? most : 1000 );
+      vec3      *snapped        = a.push_array<vec3>( most );
+      const fp64 resolutions[2] = { 10216, 50 };
       for( int kind = 0; kind < 9; ++kind ) {
         // a sphere, a ball, a noisy box, a lattice, a cube's surface grid, a cylinder, a cone
         // from few points, a flat disc and a tetrahedron's corners
@@ -1377,7 +1411,7 @@ namespace styx {
               p = p + vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) * 2e-4;
             } break;
             case 3: {
-              n = 1000;
+              n = most < 1000 ? most : 1000;
               p = vec3( fp64( i % 10 ), fp64( ( i / 10 ) % 10 ), fp64( i / 100 ) );
             } break;
             case 4: {
@@ -1482,6 +1516,10 @@ namespace styx {
       }
     }
 
+    TEST_CASE( "hull: the grid hull is Quickhull's exact hull of the snapped points" ) {
+      grid_hull_matches( 300 );
+    }
+
     TEST_CASE( "hull: the grid hull turns noise below a cell into flat faces" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 73 );
@@ -1518,11 +1556,141 @@ namespace styx {
       CHECK( q.hull->face_count > 6 );
     }
 
-    TEST_CASE( "hull: the coplanar list keeps the error and the vertices input points" ) {
+    inline void support_sampling( std::size_t most ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 73 );
+      // room for the kinds of a fixed size, up to 1,000 points
+      vec3 *points = a.push_array<vec3>( most > 1000 ? most : 1000 );
+      for( int kind = 0; kind < 5; ++kind ) {
+        // a sphere, a ball, a box's corners among inside points, a flat disc and one point
+        // repeated
+        std::size_t n = most;
+        for( std::size_t i = 0; i < n; ++i ) {
+          vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          switch( kind ) {
+            case 0: {
+              p = p / len( p );
+            } break;
+            case 1: {
+              while( len( p ) > 1 ) {
+                p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+              }
+            } break;
+            case 2: {
+              n = 500;
+              if( i < 8 ) {
+                p = vec3( i & 1 ? 1 : -1, i & 2 ? 2 : -2, i & 4 ? 0.5 : -0.5 );
+              } else {
+                p = vec3( p.x * 0.99, p.y * 1.98, p.z * 0.49 );
+              }
+            } break;
+            case 3: {
+              p = vec3( p.x, 0.25, p.z );
+            } break;
+            default: {
+              n = 10;
+              p = vec3( 0.5, 0.5, 0.5 );
+            } break;
+          }
+          points[i] = p + vec3( 2, -3, 1 );
+        }
+        fp64 last = -1;
+        for( uint32 steps = 1; steps <= 4; steps *= 2 ) {
+          INFO( "kind " << kind << ", steps " << steps );
+          const std::size_t      base = a.pos();
+          support_sample_options sample;
+          sample.steps         = steps;
+          sample.measure_error = true;
+          // exact, so the hull reaches as far as the input in every direction sampled
+          sample.quickhull.tolerance = 0;
+          const hull_data_build h    = make_hull_data( points, n, a, s, sample );
+          REQUIRE( h.hull != nullptr );
+          CHECK( h.report.input_points == n );
+          CHECK( h.report.build_points <= std::size_t( 24 * steps * steps + 2 ) );
+          CHECK( h.hull->vertex_count <= h.report.build_points );
+          CHECK( h.hull->dimension == ( kind == 3 ? 2u : kind == 4 ? 0u : 3u ) );
+          CHECK( h.report.overshoot == 0 );
+          CHECK( h.report.error >= 0 );
+          // In every direction sampled, the hull reaches as far as the input.
+          const int32 side = int32( steps );
+          for( int32 i = -side; i <= side; ++i ) {
+            for( int32 j = -side; j <= side; ++j ) {
+              for( int32 k = -side; k <= side; ++k ) {
+                if( i != -side && i != side && j != -side && j != side && k != -side && k != side ) {
+                  continue;
+                }
+                const vec3 d     = vec3( fp64( i ), fp64( j ), fp64( k ) );
+                fp64       input = dot( points[0], d );
+                for( std::size_t q = 1; q < n; ++q ) {
+                  input = dot( points[q], d ) > input ? dot( points[q], d ) : input;
+                }
+                fp64 hull = -1e300;
+                for( uint32 v = 0; v < h.hull->vertex_count; ++v ) {
+                  const vec3 p =
+                    vec3( h.hull->x[v], h.hull->y[v], h.hull->z[v] ) + h.hull->centroid;
+                  hull = dot( p, d ) > hull ? dot( p, d ) : hull;
+                }
+                CHECK( fabs( hull - input ) <= 1e-12 * len( d ) * 8 );
+              }
+            }
+          }
+          // Its vertices are input points.
+          bool inputs = true;
+          for( uint32 v = 0; v < h.hull->vertex_count && inputs; ++v ) {
+            const vec3 p     = vec3( h.hull->x[v], h.hull->y[v], h.hull->z[v] ) + h.hull->centroid;
+            bool       found = false;
+            for( std::size_t q = 0; q < n && !found; ++q ) {
+              found = len( p - points[q] ) < 1e-12 * 8;
+            }
+            inputs = found;
+          }
+          CHECK( inputs );
+          // A box's corners are found at once: the exact hull.
+          if( kind == 2 ) {
+            CHECK( h.hull->vertex_count == 8u );
+            CHECK( h.hull->face_count == 6u );
+            CHECK( h.report.error <= 1e-12 );
+          }
+          // The directions of 1 step are among those of 2 and 4, so the hull only grows.
+          if( last >= 0 ) {
+            CHECK( h.report.error <= last * ( 1 + 1e-9 ) + 1e-15 );
+          }
+          last = h.report.error;
+          // The other layouts from the same points.
+          const convex_hull_build    hf = make_convex_hull( points, n, a, s, sample );
+          const polygon_hull_build   hp = make_polygon_hull( points, n, a, s, sample );
+          const bundled_hull_build   hb = make_bundled_hull( points, n, a, s, sample );
+          const half_edge_hull_build hh = make_half_edge_hull( points, n, a, s, sample );
+          REQUIRE( hf.hull != nullptr );
+          REQUIRE( hp.hull != nullptr );
+          REQUIRE( hb.hull != nullptr );
+          REQUIRE( hh.hull != nullptr );
+          CHECK( hp.hull->vertex_count == h.hull->vertex_count );
+          CHECK( hb.hull->vertex_count == h.hull->vertex_count );
+          CHECK( hh.hull->vertex_count == h.hull->vertex_count );
+          CHECK( fabs( hf.report.error - h.report.error ) <= 1e-12 );
+          CHECK( fabs( hp.report.error - h.report.error ) <= 1e-12 );
+          CHECK( fabs( hb.report.error - h.report.error ) <= 1e-12 );
+          CHECK( fabs( hh.report.error - h.report.error ) <= 1e-12 );
+          a.pop( a.pos() - base );
+          s.reset();
+        }
+        // A sphere's samples miss most of its points; the error says by how much.
+        if( kind == 0 ) {
+          CHECK( last > 0 );
+        }
+      }
+    }
+
+    TEST_CASE( "hull: support sampling keeps the support points of its directions" ) {
+      support_sampling( 300 );
+    }
+
+    inline void coplanar_list( std::size_t n ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 31 );
-      const std::size_t  n      = 4000;
       vec3              *points = a.push_array<vec3>( n );
       for( int kind = 0; kind < 3; ++kind ) {
         // a thin slab and a thin disc, where points stand beyond sharp edges, and a sphere
@@ -1579,6 +1747,10 @@ namespace styx {
         a.pop( a.pos() - base );
         s.reset();
       }
+    }
+
+    TEST_CASE( "hull: the coplanar list keeps the error and the vertices input points" ) {
+      coplanar_list( 500 );
     }
 
     TEST_CASE( "hull: a count budget stops the build" ) {

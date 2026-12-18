@@ -39,11 +39,11 @@ and beyond it. `explorations/arena_push` times the push itself (each push writes
 ## Running
 
 ```sh
-zig build arena-fill-speed
+python zig.py explore arena-fill-speed
 ```
 
 ```bat
-python msvc.py arena-fill-speed
+python msvc.py explore arena-fill-speed
 ```
 
 Both build it in release. The large arrays need about 800 MB of memory.

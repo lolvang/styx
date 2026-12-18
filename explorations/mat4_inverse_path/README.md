@@ -43,13 +43,13 @@ v2 and v1" below.
 ## Running
 
 ```sh
-zig build mat4-inverse-path-exact
-zig build mat4-inverse-path-speed
+python zig.py explore mat4-inverse-path-exact
+python zig.py explore mat4-inverse-path-speed
 ```
 
 ```bat
-python msvc.py mat4-inverse-path-exact
-python msvc.py mat4-inverse-path-speed
+python msvc.py explore mat4-inverse-path-exact
+python msvc.py explore mat4-inverse-path-speed
 ```
 
 ## What it showed (2026-12-08, Ryzen 9 9950X3D, Zen 5)

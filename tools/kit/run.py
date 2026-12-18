@@ -349,10 +349,16 @@ class Run:
 
     def command(self, compiler: str, step: str) -> list[str]:
         """The build command of a step: zig build, msvc.py or gcc_build.py."""
+        return self.command_of(compiler, [step], set())
+
+    def command_of(self, compiler: str, steps: list[str], explorations: set[str]) -> list[str]:
+        """The build command of steps, the explorations among them as explore -Dnames=..."""
+        names = [s for s in steps if s in explorations]
+        args = [s for s in steps if s not in explorations] + (["explore", "-Dnames=" + ",".join(names)] if names else [])
         if compiler == "clang":
-            return ["zig", "build", step]
+            return ["zig", "build", *args]
         script = "msvc.py" if compiler == "msvc" else "tools/linux/gcc_build.py"
-        return [sys.executable, script, step]
+        return [sys.executable, script, *args]
 
     def build_options(self, compiler: str, build: str) -> list[str]:
         if build == "oldest":
@@ -392,22 +398,23 @@ class Run:
         dest = self.out / compiler / build
         log = dest / "build.txt"  # the build commands' output, with the compilers' errors
         steps = list(dict.fromkeys(e.step for e in entries))
+        explorations = {e.step for e in entries if not e.bench}
         self.note(f"== {compiler}, {build} build: building {len(steps)} steps")
         built: set[str] = set()
         if compiler == "clang":
             extra = [o for e in entries for o in e.options]
             # A failure here only means a step failed: the one-by-one builds below say which.
-            if self.execute(f"{compiler} {build} build", ["zig", "build", *steps, "-Drun=false", *opts, *extra], log, True, False):
+            if self.execute(f"{compiler} {build} build", [*self.command_of(compiler, steps, explorations), "-Drun=false", *opts, *extra], log, True, False):
                 built = set(steps)
             else:
                 # One failing step fails the whole build: build them one by one to keep the others.
                 for s in steps:
-                    if self.execute(f"{compiler} {build} build {s}", ["zig", "build", s, "-Drun=false", *opts, *extra], log, True):
+                    if self.execute(f"{compiler} {build} build {s}", [*self.command_of(compiler, [s], explorations), "-Drun=false", *opts, *extra], log, True):
                         built.add(s)
         else:
             for s in steps:
                 extra = [o for e in entries if e.step == s for o in e.options]
-                if self.execute(f"{compiler} {build} build {s}", [*self.command(compiler, s), "-Drun=false", *opts, *extra], log, True):
+                if self.execute(f"{compiler} {build} build {s}", [*self.command_of(compiler, [s], explorations), "-Drun=false", *opts, *extra], log, True):
                     built.add(s)
         self.note(f"== {compiler}, {build} build: running, pinned to CPU {self.pin.cpu}")
         with self.pin:

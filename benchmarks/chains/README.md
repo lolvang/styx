@@ -133,7 +133,7 @@ the throughputs.
 
 ## Running
 
-- zig: `zig build bench-chains` (also part of `zig build bench`, after `bench-mixed`).
+- zig: `python zig.py bench-chains` (also part of `python zig.py bench`, after `bench-mixed`).
 - MSVC: `python msvc.py bench-chains`, with the same options. Output goes to
   `build\msvc\bench-chains`.
 

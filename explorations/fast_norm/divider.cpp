@@ -1,6 +1,6 @@
 // Throughput (independent iterations over 1024 inputs) and latency (dependent chain) of the
 // divider instructions, in ns.
-// For an AVX2 + FMA CPU: zig build fast-norm-divider, or msvc.py fast-norm-divider (MSVC).
+// For an AVX2 + FMA CPU: python zig.py explore fast-norm-divider, or msvc.py explore fast-norm-divider (MSVC).
 #if defined( __clang__ )
 #pragma clang fp contract( off ) // the variants are written out op by op; keep them that way
 #endif

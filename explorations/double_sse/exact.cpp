@@ -3,7 +3,7 @@
 // not use must stay +0. Any NaN counts as equal to any NaN. Comparisons (==, !=) must give the
 // scalar result.
 //
-// Build it once per CPU level (zig build double-sse-exact runs v2, v1 and the scalar level; the
+// Build it once per CPU level (python zig.py explore double-sse-exact runs v2, v1 and the scalar level; the
 // SSE code is the one at v1 and v2, the scalar level checks the check).
 //
 // Inputs: 1 000 000 random triples (elements in [-10, 10]); every 5th has a zero or -0 element,

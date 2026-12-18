@@ -86,15 +86,15 @@ fast code's range; combinations of them with ordinary values whose sum is in ran
 ## Running
 
 ```sh
-zig build fast-norm-variants
-zig build fast-norm-soft-sqrt
-zig build fast-norm-divider
+python zig.py explore fast-norm-variants
+python zig.py explore fast-norm-soft-sqrt
+python zig.py explore fast-norm-divider
 ```
 
 ```bat
-python msvc.py fast-norm-variants
-python msvc.py fast-norm-soft-sqrt
-python msvc.py fast-norm-divider
+python msvc.py explore fast-norm-variants
+python msvc.py explore fast-norm-soft-sqrt
+python msvc.py explore fast-norm-divider
 ```
 
 `variants.cpp`, `soft_sqrt.cpp` and `divider.cpp` need AVX2 + FMA (`min_level` v3); their compiler

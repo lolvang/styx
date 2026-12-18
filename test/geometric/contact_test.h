@@ -115,14 +115,14 @@ namespace styx {
     }
 
     // Boxes and hulls: EPA ends on a face of A - B, so it matches the separating axis test.
-    TEST_CASE( "gjk_epa_contact: boxes and hulls against the separating axis test" ) {
+    inline void sat_pairs( int count ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 31 );
       fp64               worst = 0, worst_points = 0;
       int                deep      = 0;
       bool               converged = true;
-      for( int i = 0; i < 600; ++i ) {
+      for( int i = 0; i < count; ++i ) {
         std::size_t mark = a.pos();
         uint32      ka   = i % 3 == 0 ? shape_hull : shape_box;
         uint32      kb   = i % 2 == 0 ? shape_hull : shape_box;
@@ -140,15 +140,19 @@ namespace styx {
         }
         a.pop( a.pos() - mark );
       }
-      CHECK( deep > 400 );
+      CHECK( deep > count * 2 / 3 );
       CHECK( converged );
       CHECK( worst < 1e-13 ); // measured 4.6e-16
       CHECK( worst_points < 1e-12 );
     }
 
+    TEST_CASE( "gjk_epa_contact: boxes and hulls against the separating axis test" ) {
+      sat_pairs( 100 );
+    }
+
     // Every pair of kinds, deep: the normal is a supporting direction of A - B at the depth,
     // no other direction gives less, and the points fit.
-    TEST_CASE( "gjk_epa_contact: every pair of kinds" ) {
+    inline void epa_every_pair( int per ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 37 );
@@ -167,7 +171,7 @@ namespace styx {
       for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
         for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 37, ka, kb ) );
-          for( int i = 0; i < 16; ++i ) {
+          for( int i = 0; i < per; ++i ) {
             std::size_t mark   = a.pos();
             fp64        margin = i % 2 == 0 ? 0.0 : 0.05;
             shape       x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
@@ -217,15 +221,17 @@ namespace styx {
       }
       CHECK( agree );
       CHECK( normals );
-      CHECK( deep > 900 );
+      CHECK( deep > 900 * per / 16 );
       CHECK( converged > deep - deep / 100 ); // EPA converges slowly on some curved pairs
       CHECK( worst_below <= 0 );              // no direction is shallower than EPA's
       CHECK( worst_support < 1e-8 );          // measured 6.3e-10 (tolerance 1e-9)
       CHECK( worst_points < 1e-7 );           // measured 1.9e-8
       CHECK( most <= 128 );
-      CHECK( counts[contact_separated] > 300 );
+      CHECK( counts[contact_separated] > 300 * per / 16 );
       CHECK( scratch.pos() == 0 );
     }
+
+    TEST_CASE( "gjk_epa_contact: every pair of kinds" ) { epa_every_pair( 2 ); }
 
     // The margin: the shape the query sees is the stored one with edges and corners rounded by
     // the margin, never larger, and the same on its faces.
@@ -411,7 +417,7 @@ namespace styx {
     // contact() against gjk_epa_contact() on every pair of kinds, rounded and not, with and
     // without margin, at overlapping and at separated spreads; and intersect() against
     // gjk_intersect() and mpr_intersect().
-    TEST_CASE( "contact: every pair of kinds against gjk_epa_contact" ) {
+    inline void contact_every_pair( int per ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 41 );
@@ -419,7 +425,7 @@ namespace styx {
       for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
         for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 41, ka, kb ) );
-          for( int i = 0; i < 24; ++i ) {
+          for( int i = 0; i < per; ++i ) {
             std::size_t mark   = a.pos();
             fp64        margin = i % 2 == 0 ? 0.0 : 0.05;
             fp64        spread = i % 3 == 0 ? 2.5 : 0.6;
@@ -438,15 +444,17 @@ namespace styx {
       CHECK( h.worst_unconverged < 1e-4 ); // EPA at its limit on curved pairs (4.3e-5 seen)
       CHECK( h.worst_points < 1e-7 );      // measured 8.3e-10
       CHECK( h.most_mpr < 32 );            // measured 9
-      CHECK( h.separated > 300 );
-      CHECK( h.shallow > 50 );
-      CHECK( h.deep > 900 );
+      CHECK( h.separated > 300 * per / 24 );
+      CHECK( h.shallow > 50 * per / 24 );
+      CHECK( h.deep > 900 * per / 24 );
       CHECK( scratch.pos() == 0 );
     }
 
+    TEST_CASE( "contact: every pair of kinds against gjk_epa_contact" ) { contact_every_pair( 4 ); }
+
     // Resting pairs: placed along a random direction so that gjk_epa_contact() without margin
     // gives the distance, then queried with the default margin, where most go to GJK.
-    TEST_CASE( "contact: resting pairs with the margin" ) {
+    inline void resting_pairs( int poses ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 43 );
@@ -455,7 +463,9 @@ namespace styx {
       for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
         for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 43, ka, kb ) );
-          for( int i = 0; i < 6; ++i ) {
+          for( int j = 0; j < poses; ++j ) {
+            // fewer poses than 6: each pair takes the next ones round, so the gaps all come up
+            const int   i    = poses >= 6 ? j : int( ( uint32( j ) + ka + kb ) % 6 );
             std::size_t mark = a.pos();
             shape       x    = random_shape( rng, ka, i % 3 == 1, 0.01, a );
             shape       y    = random_shape( rng, kb, false, 0.01, a );
@@ -488,9 +498,11 @@ namespace styx {
       CHECK( h.worst_unconverged < 1e-4 );
       CHECK( h.worst_points < 1e-7 ); // measured 1.1e-9
       CHECK( h.most_mpr < 32 );       // measured 17; flat differences once spun to 128
-      CHECK( h.shallow > 100 );
+      CHECK( h.shallow > 100 * poses / 6 );
       CHECK( scratch.pos() == 0 );
     }
+
+    TEST_CASE( "contact: resting pairs with the margin" ) { resting_pairs( 1 ); }
 
     // The configurations where MPR can't cast its ray or decide: flat cores, coinciding centres,
     // touching, parallel faces. contact() and intersect() must answer as the GJK queries do.

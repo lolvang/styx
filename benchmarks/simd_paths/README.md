@@ -57,11 +57,11 @@ How the work is kept from being optimised away is described at the top of `simd_
 Zig (clang), from the repo root:
 
 ```sh
-zig build bench-simd-paths                  # fair pairs: each level and scalar for its oldest CPU
-zig build bench-simd-paths -Dbench-cpu=native     # every level and the scalar code for this CPU
-zig build bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # every level against scalar AVX-512
-zig build bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
-zig build bench-simd-paths -Dfast-simd      # with VECMATH_FAST_SIMD (and fast trig)
+python zig.py bench-simd-paths                  # fair pairs: each level and scalar for its oldest CPU
+python zig.py bench-simd-paths -Dbench-cpu=native     # every level and the scalar code for this CPU
+python zig.py bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # every level against scalar AVX-512
+python zig.py bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
+python zig.py bench-simd-paths -Dfast-simd      # with VECMATH_FAST_SIMD (and fast trig)
 ```
 
 `-Dbench-cpu` is the CPU for every level's build (default: each level's oldest CPU),

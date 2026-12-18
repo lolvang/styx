@@ -101,11 +101,11 @@ namespace styx {
       return true;
     }
 
-    template <std::size_t Width> int failures_n() {
+    template <std::size_t Width> int failures_n( std::size_t dense ) {
       int n = 0;
-      // Every size up to 300 bytes at a few offsets, then larger ones.
+      // Every size up to `dense` bytes at a few offsets, every 7th up to 300, then larger ones.
       const std::size_t offsets[][2] = { { 0, 0 }, { 1, 0 }, { 0, 5 }, { 16, 48 }, { 63, 33 } };
-      for( std::size_t size = 0; size <= 300; ++size ) {
+      for( std::size_t size = 0; size <= 300; size += size < dense ? 1 : 7 ) {
         for( auto &o : offsets ) {
           n += copies_n_exactly<Width, 1>( size, o[0], o[1] ) ? 0 : 1;
         }
@@ -127,16 +127,18 @@ namespace styx {
       return n;
     }
 
-    TEST_CASE( "mem_copy_run_time_size" ) {
-      CHECK( failures_n<1>() == 0 );
-      CHECK( failures_n<2>() == 0 );
-      CHECK( failures_n<4>() == 0 );
-      CHECK( failures_n<8>() == 0 );
-      CHECK( failures_n<16>() == 0 );
-      CHECK( failures_n<32>() == 0 );
-      CHECK( failures_n<64>() == 0 );
-      CHECK( failures_n<mem::copy_max_width>() == 0 );
+    inline void copy_run_time_sizes( std::size_t dense ) {
+      CHECK( failures_n<1>( dense ) == 0 );
+      CHECK( failures_n<2>( dense ) == 0 );
+      CHECK( failures_n<4>( dense ) == 0 );
+      CHECK( failures_n<8>( dense ) == 0 );
+      CHECK( failures_n<16>( dense ) == 0 );
+      CHECK( failures_n<32>( dense ) == 0 );
+      CHECK( failures_n<64>( dense ) == 0 );
+      CHECK( failures_n<mem::copy_max_width>( dense ) == 0 );
     }
+
+    TEST_CASE( "mem_copy_run_time_size" ) { copy_run_time_sizes( 80 ); }
 
     // The run-time copy with a length the compiler knows (copy's inline path on clang and gcc).
     template <std::size_t N, std::size_t Width> bool copies_constant_n( std::size_t offset ) {
@@ -177,16 +179,21 @@ namespace styx {
       CHECK( constant_failures<mem::copy_max_width>( more() ) == 0 );
     }
 
-    TEST_CASE( "mem_copy_stream" ) {
+    inline void copy_stream( std::size_t dense ) {
       const std::size_t offsets[][2] = { { 0, 0 }, { 1, 0 }, { 0, 5 }, { 16, 48 }, { 63, 33 } };
       int               n            = 0;
-      for( std::size_t size = 0; size <= 8191; size += ( size < 300 ? 1 : 97 ) ) {
+      for( std::size_t size = 0; size <= 8191; size +=
+                                               ( size < dense ? 1 :
+                                                 size < 300   ? 7 :
+                                                                97 ) ) {
         for( auto &o : offsets ) {
           n += copies_n_exactly<mem::copy_max_width, 1, true>( size, o[0], o[1] ) ? 0 : 1;
         }
       }
       CHECK( n == 0 );
     }
+
+    TEST_CASE( "mem_copy_stream" ) { copy_stream( 80 ); }
 
     TEST_CASE( "mem_copy_max_width_per_level" ) {
 #if defined( VECMATH_HAS_AVX512 )

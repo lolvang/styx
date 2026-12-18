@@ -43,11 +43,11 @@ so as little as possible depends on them.
 ## Running
 
 ```sh
-zig build mat3-inverse-exact
+python zig.py explore mat3-inverse-exact
 ```
 
 ```bat
-python msvc.py mat3-inverse-exact
+python msvc.py explore mat3-inverse-exact
 ```
 
 FMA contraction is off in `exact.cpp` (`#pragma clang fp contract`; MSVC doesn't contract by

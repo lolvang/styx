@@ -3,7 +3,7 @@
 // and subtract whole rows; z and w are +0 in both inputs, and +0 + +0 = +0 - +0 = +0.
 //
 // Build it once per CPU level that has its own code: -DVECMATH_V3 (sse4 + avx2), -DVECMATH_AVX
-// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (zig build mat2-add-exact does all
+// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (python zig.py explore mat2-add-exact does all
 // three). Inputs: 2 000 000 random pairs per type (elements in [-10, 10]); every 5th has one zero
 // or -0 element in each, every 7th equal elements in a and b (x - x = +0), every 13th an infinity
 // in one of them.

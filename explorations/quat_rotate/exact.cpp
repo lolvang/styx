@@ -4,7 +4,7 @@
 // be +0.
 //
 // Build it once per CPU level that has its own code: -DVECMATH_V3 (sse4 + avx2), -DVECMATH_AVX
-// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (zig build quat-rotate-exact does all
+// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (python zig.py explore quat-rotate-exact does all
 // three).
 //
 // Inputs: 2 000 000 random vectors (elements in [-10, 10]) and quaternions, half of them

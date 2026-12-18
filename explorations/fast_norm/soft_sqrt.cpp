@@ -2,7 +2,7 @@
 // best case: FMA available, positive normal inputs only (no zero / inf / NaN / denormal /
 // out-of-float-range handling). Checks it against sqrt and times it against sqrt alone and in
 // the norm shape a / sqrt( s ).
-// For an AVX2 + FMA CPU: zig build fast-norm-soft-sqrt, or msvc.py fast-norm-soft-sqrt (MSVC).
+// For an AVX2 + FMA CPU: python zig.py explore fast-norm-soft-sqrt, or msvc.py explore fast-norm-soft-sqrt (MSVC).
 #if defined( __clang__ )
 #pragma clang fp contract( off ) // the variants are written out op by op; keep them that way
 #endif

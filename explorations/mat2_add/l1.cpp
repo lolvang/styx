@@ -3,7 +3,7 @@
 // With 64 matrices the data stays in L1; with 1024 (the size benchmarks/simd_paths uses) the three
 // buffers are 192 KB and both shapes wait on L2 bandwidth.
 //
-// Needs AVX2: zig build mat2-add-l1, or msvc.py mat2-add-l1 (MSVC). clang keeps the loops as
+// Needs AVX2: python zig.py explore mat2-add-l1, or msvc.py explore mat2-add-l1 (MSVC). clang keeps the loops as
 // written (no vectorising, interleaving or unrolling); MSVC can only be kept from vectorising.
 #include <chrono>
 #include <cstdio>

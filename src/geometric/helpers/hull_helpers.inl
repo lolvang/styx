@@ -3691,6 +3691,36 @@ namespace styx {
         return r;
       }
 
+      inline fp64 hull_error_half_edges(
+        const half_edge_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        // The error view reads vec3 normals and corner lists: gathered in scratch, given back.
+        const std::size_t mark    = scratch.pos();
+        vec3             *normals = scratch.push_array<vec3>( std::size_t( h.face_count ) + 1 );
+        uint32           *first   = scratch.push_array<uint32>( std::size_t( h.face_count ) + 1 );
+        uint32           *corners = scratch.push_array<uint32>(
+          std::size_t( h.edge_count ) + std::size_t( h.vertex_count ) + 1
+        );
+        first[0] = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          normals[f]      = vec3( h.nx[f], h.ny[f], h.nz[f] );
+          uint32       at = first[f];
+          const uint32 e0 = h.face_edge[f];
+          uint32       e  = e0;
+          do {
+            corners[at++] = h.edge_origin[e];
+            e             = h.edge_next[e];
+          } while( e != e0 );
+          first[f + 1] = at;
+        }
+        const hull_error_view v =
+          { h.x,          h.y,         h.z,       normals, first, corners, h.vertex_count,
+            h.face_count, h.dimension, h.centroid };
+        const fp64 r = hull_error( v, points, n, scratch );
+        scratch.pop( scratch.pos() - mark );
+        return r;
+      }
+
       // A build's result and what it did, for make_convex_hull's and make_hull_data's reports.
       struct qh_build {
         qh_result   hull;
@@ -5129,6 +5159,99 @@ namespace styx {
         r.overshoot          = hull_error_form( input.hull.form, c.points, c.count, scratch );
         scratch.pop( scratch.pos() - mark );
         return r;
+      }
+
+      // ---- Support sampling (support_sample_options, hull.h) ----------------------------------
+
+      constexpr uint32 ss_steps_limit = 64;
+
+      // The input's support points in the sampled directions, each point once, in input order.
+      struct ss_points {
+        vec3  *points;
+        uint32 count;
+      };
+
+      // The directions are the integer vectors (i, j, k) with the largest of |i|, |j|, |k| equal
+      // to `steps`: the surface of a cube, 24 steps^2 + 2 of them. They are not normalised: a
+      // direction's length doesn't change which point is furthest along it. One pass over the
+      // points keeps, for every direction, the furthest point so far (the first on a tie).
+      inline ss_points ss_sample(
+        const vec3 *points, std::size_t n, uint32 steps, mem::arena_ref scratch
+      ) {
+        const uint32 s     = steps < 1 ? 1 : ( steps > ss_steps_limit ? ss_steps_limit : steps );
+        const uint32 count = 24 * s * s + 2;
+        fp64        *dx    = scratch.push_array<fp64>( count );
+        fp64        *dy    = scratch.push_array<fp64>( count );
+        fp64        *dz    = scratch.push_array<fp64>( count );
+        fp64        *best  = scratch.push_array<fp64>( count );
+        uint32      *pick  = scratch.push_array<uint32>( count );
+        const int32  side  = int32( s );
+        uint32       d     = 0;
+        for( int32 i = -side; i <= side; ++i ) {
+          for( int32 j = -side; j <= side; ++j ) {
+            for( int32 k = -side; k <= side; ++k ) {
+              if( i == -side || i == side || j == -side || j == side || k == -side || k == side ) {
+                dx[d] = fp64( i );
+                dy[d] = fp64( j );
+                dz[d] = fp64( k );
+                ++d;
+              }
+            }
+          }
+        }
+        for( uint32 k = 0; k < count; ++k ) {
+          best[k] = dx[k] * points[0].x + dy[k] * points[0].y + dz[k] * points[0].z;
+          pick[k] = 0;
+        }
+        for( std::size_t i = 1; i < n; ++i ) {
+          const fp64   px = points[i].x, py = points[i].y, pz = points[i].z;
+          const uint32 at = uint32( i );
+          for( uint32 k = 0; k < count; ++k ) {
+            const fp64 h = dx[k] * px + dy[k] * py + dz[k] * pz;
+            if( h > best[k] ) {
+              best[k] = h;
+              pick[k] = at;
+            }
+          }
+        }
+        // Each picked point once, in input order.
+        uint8 *taken = scratch.push_array<uint8>( n );
+        for( std::size_t i = 0; i < n; ++i ) {
+          taken[i] = 0;
+        }
+        uint32 found = 0;
+        for( uint32 k = 0; k < count; ++k ) {
+          found += taken[pick[k]] == 0 ? 1 : 0;
+          taken[pick[k]] = 1;
+        }
+        ss_points r = { scratch.push_array<vec3>( found ), 0 };
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( taken[i] != 0 ) {
+            r.points[r.count++] = points[i];
+          }
+        }
+        return r;
+      }
+
+      // The Quickhull options for the support points' hull: the caller's, measuring only when
+      // they cover, for the overshoot (the error is measured against the whole input instead).
+      inline quickhull_options ss_build_options( const support_sample_options &sample ) {
+        quickhull_options qh = sample.quickhull;
+        qh.measure_error     = sample.measure_error && hull_covers( sample.quickhull );
+        return qh;
+      }
+
+      // The report of a build on the support points, made the input's: the error, measured by
+      // the caller, is against the whole input; the overshoot is 0 unless the hull covers.
+      inline void ss_report(
+        hull_build_report &r, std::size_t input, const ss_points &s,
+        const support_sample_options &sample
+      ) {
+        r.input_points = input;
+        r.build_points = s.count;
+        if( sample.measure_error && !hull_covers( sample.quickhull ) ) {
+          r.overshoot = 0; // its vertices are input points
+        }
       }
     } // namespace helpers
   } // namespace geometric

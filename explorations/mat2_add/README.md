@@ -25,13 +25,13 @@ whole-row ymm add) with 64 matrices, which stay in L1, and with 1024, the bench'
 ## Running
 
 ```sh
-zig build mat2-add-exact
-zig build mat2-add-l1
+python zig.py explore mat2-add-exact
+python zig.py explore mat2-add-l1
 ```
 
 ```bat
-python msvc.py mat2-add-exact
-python msvc.py mat2-add-l1
+python msvc.py explore mat2-add-exact
+python msvc.py explore mat2-add-l1
 ```
 
 ## What it showed (2026-12-04)

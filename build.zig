@@ -88,6 +88,7 @@ fn minCpuTarget(b: *std.Build, base: std.Build.ResolvedTarget, l: Level) std.Bui
 fn addTests(
   b: *std.Build,
   name: []const u8,
+  source: []const u8,
   target: std.Build.ResolvedTarget,
   optimize: std.builtin.OptimizeMode,
   level: Level,
@@ -112,7 +113,7 @@ fn addTests(
     module.addCMacro("STYX_MEM_POISON", "1");
   }
   module.addCSourceFile(.{
-    .file = b.path("test/tests.cpp"),
+    .file = b.path(source),
     .flags = &cflags
   });
   const exe = b.addExecutable(.{
@@ -216,6 +217,31 @@ fn splitArgs(b: *std.Build, s: []const u8) []const []const u8 {
   return args.items;
 }
 
+// What the steps that run things by name (explore, validate, simulate) are asked for: -Dlist
+// lists what there is, -Dnames names what to run (separated by commas), and -Dpargs holds the
+// programs' arguments. zig.py writes them from python zig.py explore <names> <arguments>: zig
+// 0.17's build.zig can't see the words after --, and the names decide what is built.
+const Named = struct {
+  list: bool,
+  text: ?[]const u8, // -Dnames as given
+  names: []const []const u8,
+  rest: []const []const u8,
+};
+
+fn namedArgs(b: *std.Build, text: ?[]const u8, list: bool, rest: []const []const u8) Named {
+  var names = std.ArrayList([]const u8).empty;
+  if (text) |t| {
+    var it = std.mem.splitScalar(u8, t, ',');
+    while (it.next()) |n| {
+      const name = std.mem.trim(u8, n, " \t");
+      if (name.len > 0) {
+        names.append(b.allocator, name) catch @panic("OOM");
+      }
+    }
+  }
+  return .{ .list = list, .text = text, .names = names.items, .rest = rest };
+}
+
 // Where the programs go and whether they run. Every step copies its programs with their PDBs to
 // build/clang/<step>/ (msvc.py: build/msvc/<step>/), fixed paths for a debugger; zig's cache
 // paths change with every change to the build. -Drun=false builds and copies without running.
@@ -245,10 +271,15 @@ const Out = struct {
   // Adds exe to step: copied to build/clang/<dir>/ and, unless -Drun=false, run (always, no
   // cached result) with the -Dpargs arguments.
   fn add(self: *Out, step: *std.Build.Step, dir: []const u8, exe: *std.Build.Step.Compile) void {
+    self.addWith(step, dir, exe, self.pargs);
+  }
+
+  // As add, with the given arguments instead of -Dpargs.
+  fn addWith(self: *Out, step: *std.Build.Step, dir: []const u8, exe: *std.Build.Step.Compile, args: []const []const u8) void {
     step.dependOn(self.place(dir, exe));
     if (self.run) {
       const run = self.b.addRunArtifact(exe);
-      run.addArgs(self.pargs);
+      run.addArgs(args);
       run.has_side_effects = true;
       step.dependOn(&run.step);
     }
@@ -472,23 +503,60 @@ const Spec = struct {
   }
 };
 
-// The steps listed in programs.json (the explorations; msvc.py reads the same file for MSVC).
-// Each entry builds its source in release and runs it, once per level if it has levels (with
-// VECMATH_<LEVEL> unless level_macro is false, the program named <step>-<level>), else once
-// (named <step>). cpu: "target" builds for the target CPU (default: this machine), "oldest" for
+// The explorations listed in programs.json (msvc.py reads the same file for MSVC), run by name:
+// zig build explore -Dnames=<name>[,<name>...] [-Dpargs=<arguments>], and -Dlist lists them
+// (python zig.py explore <names> <arguments> and python zig.py explore -l write those). Each entry builds its source in release and runs it, once per level if it has levels
+// (with VECMATH_<LEVEL> unless level_macro is false, the program named <name>-<level>), else once
+// (named <name>). cpu: "target" builds for the target CPU (default: this machine), "oldest" for
 // each level's oldest CPU (levels this machine lacks are left out). -Dprogram-cpu sets cpu for
 // every entry; with oldest, a program without levels is built for the oldest CPU of the target's
 // highest level. min_level: the level the program needs at least; the entry is left out when the
-// target CPU lacks it. Entries with the same step name add to one step.
-fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedTarget, program_cpu: ?[]const u8) void {
+// target CPU lacks it. Entries with the same name run together.
+fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedTarget, program_cpu: ?[]const u8, named: Named) void {
   const host = b.graph.host.result.cpu;
+  const explore = spec.step(b, "explore");
   if (program_cpu) |c| {
     if (!std.mem.eql(u8, c, "oldest") and !std.mem.eql(u8, c, "target")) {
       std.process.fatal("-Dprogram-cpu must be target or oldest, not {s}", .{c});
     }
   }
+  if (named.list) {
+    // The list, by a small host program: zig 0.17's steps can't print on their own.
+    const list = b.addRunArtifact(addProgram(b, "list", b.graph.host, "tools/list.cpp", &.{}));
+    list.addArg("Explorations (python zig.py explore <name>[,<name>...] [program arguments]):");
+    var seen = std.StringHashMap(void).init(b.allocator);
+    for (spec.programs) |p| {
+      if (seen.contains(p.step)) {
+        continue;
+      }
+      seen.put(p.step, {}) catch @panic("OOM");
+      list.addArgs(&.{ p.step, p.description });
+    }
+    list.has_side_effects = true;
+    explore.dependOn(&list.step);
+    return;
+  }
+  if (named.names.len == 0) {
+    explore.dependOn(&b.addFail("explore needs a name: python zig.py explore <name>[,<name>...] [program arguments] (zig build explore -Dnames=...); python zig.py explore -l lists them").step);
+    return;
+  }
+  for (named.names) |name| {
+    var found = false;
+    for (spec.programs) |p| {
+      found = found or std.mem.eql(u8, p.step, name);
+    }
+    if (!found) {
+      explore.dependOn(&b.addFail(b.fmt("no exploration named {s}; python zig.py explore -l lists them", .{name})).step);
+    }
+  }
   for (spec.programs) |p| {
-    const step = if (b.top_level_steps.get(p.step)) |tls| &tls.step else b.step(p.step, p.description);
+    var chosen = false;
+    for (named.names) |name| {
+      chosen = chosen or std.mem.eql(u8, p.step, name);
+    }
+    if (!chosen) {
+      continue;
+    }
     const cpu = program_cpu orelse p.cpu;
     const oldest = std.mem.eql(u8, cpu, "oldest");
     if (!oldest and !std.mem.eql(u8, cpu, "target")) {
@@ -501,7 +569,7 @@ fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedT
     }
     if (p.levels.len == 0) {
       const t = if (oldest) minCpuTarget(b, target, topLevel(target.result.cpu)) else target;
-      out.add(step, p.step, addProgram(b, p.step, t, p.source, p.macros));
+      out.addWith(explore, p.step, addProgram(b, p.step, t, p.source, p.macros), named.rest);
       continue;
     }
     for (p.levels) |l| {
@@ -514,7 +582,7 @@ fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedT
         macros.append(b.allocator, levelMacro(l)) catch @panic("OOM");
       }
       macros.appendSlice(b.allocator, p.macros) catch @panic("OOM");
-      out.add(step, p.step, addProgram(b, b.fmt("{s}-{s}", .{ p.step, @tagName(l) }), t, p.source, macros.items));
+      out.addWith(explore, p.step, addProgram(b, b.fmt("{s}-{s}", .{ p.step, @tagName(l) }), t, p.source, macros.items), named.rest);
     }
   }
 }
@@ -542,11 +610,17 @@ pub fn build(b: *std.Build) void {
   const run = b.option(bool, "run", spec.option(b, "run")) orelse true;
   const pargs = splitArgs(b, b.option([]const u8, "pargs", spec.option(b, "pargs")) orelse "");
   var out = Out{ .b = b, .run = run, .pargs = pargs, .placed = std.StringHashMap(*std.Build.Step).init(b.allocator) };
+  const named = namedArgs(
+    b,
+    b.option([]const u8, "names", spec.option(b, "names")),
+    b.option(bool, "list", spec.option(b, "list")) orelse false,
+    pargs,
+  );
 
   // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig and
   // -Dfast-simd, which apply to every step). zig build (install) copies the test
   // program to build/clang/test/ without running it; zig-out is not used.
-  const cpp_binary = addTests(b, "test", target, optimize, level, fast_trig, fast_simd, mem_poison, header);
+  const cpp_binary = addTests(b, "test", "test/tests.cpp", target, optimize, level, fast_trig, fast_simd, mem_poison, header);
   b.getInstallStep().dependOn(out.place("test", cpp_binary));
 
   const test_step = spec.step(b, "test");
@@ -559,11 +633,31 @@ pub fn build(b: *std.Build) void {
   for (all_levels) |l| {
     if (cpuHasLevel(target.result.cpu, l)) {
       const name = b.fmt("test-{s}", .{@tagName(l)});
-      out.add(test_all, "test-all", addTests(b, name, target, optimize, l, fast_trig, fast_simd, mem_poison, header));
+      out.add(test_all, "test-all", addTests(b, name, "test/tests.cpp", target, optimize, l, fast_trig, fast_simd, mem_poison, header));
     }
     const min_name = b.fmt("test-min-{s}", .{@tagName(l)});
-    const min_exe = addTests(b, min_name, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_simd, mem_poison, header);
+    const min_exe = addTests(b, min_name, "test/tests.cpp", minCpuTarget(b, target, l), optimize, l, fast_trig, fast_simd, mem_poison, header);
     out.add(test_min_cpu, "test-min-cpu", min_exe);
+  }
+
+  // zig build validate -Dnames=<name>[,<name>...]: the validations (validations/), exhaustive
+  // checks run only by name; -Dlist lists them (python zig.py validate <names> / -l). One program
+  // for -Dlevel, built for the target CPU, in release unless an optimize mode is given (the checks
+  // are the tests' own, on large inputs). It runs with the names, then -Dpargs (Catch's).
+  const validate_step = spec.step(b, "validate");
+  {
+    const optimize_given = b.graph.release_mode != .off or b.user_input_options.get("optimize") != null;
+    const validations = addTests(b, "validations", "validations/validations.cpp", target, if (optimize_given) optimize else .ReleaseFast, level, fast_trig, fast_simd, mem_poison, header);
+    if (named.list) {
+      out.addWith(validate_step, "validate", validations, &.{"-l"});
+    } else if (named.names.len == 0 and out.run) {
+      validate_step.dependOn(&b.addFail("validate needs a name: python zig.py validate <name>[,<name>...] (zig build validate -Dnames=...); python zig.py validate -l lists them").step);
+    } else {
+      var args = std.ArrayList([]const u8).empty;
+      args.append(b.allocator, named.text orelse "") catch @panic("OOM");
+      args.appendSlice(b.allocator, named.rest) catch @panic("OOM");
+      out.addWith(validate_step, "validate", validations, args.items);
+    }
   }
 
   // zig build bench: every benchmark in benchmarks/, one after another. Each also has its own step.
@@ -586,13 +680,14 @@ pub fn build(b: *std.Build) void {
   // zig build bench-chains: the same pairs of builds for benchmarks/chains, real kernels timed
   // whole, next to models built from each operation timed alone and a fit of each operation's cost.
   //
-  // zig build bench-simulation -Dsim=<names>: the same pairs of builds for benchmarks/simulation,
-  // long-running simulations named in a comma-separated list (required), each run -Dsim-runs times
-  // (default 3) and reported alone. Not part of zig build bench: it runs what it is told to.
+  // zig build simulate -Dnames=<name>[,<name>...] [-Dpargs="--runs <n>"]: the same pairs of
+  // builds for benchmarks/simulation, long-running simulations named (required), each run --runs
+  // times (default 3) and reported alone; -Dlist lists them (python zig.py simulate <names>
+  // --runs <n> / -l). Not part of zig build bench: it runs what it is told to.
   const simd_paths_step = spec.step(b, "bench-simd-paths");
   const mixed_step = spec.step(b, "bench-mixed");
   const chains_step = spec.step(b, "bench-chains");
-  const simulation_step = spec.step(b, "bench-simulation");
+  const simulation_step = spec.step(b, "simulate");
   const bench_cpu = b.option([]const u8, "bench-cpu", spec.option(b, "bench-cpu"));
   const bench_scalar_cpu = b.option([]const u8, "bench-scalar-cpu", spec.option(b, "bench-scalar-cpu"));
   if (bench_cpu != null) {
@@ -603,8 +698,12 @@ pub fn build(b: *std.Build) void {
   }
   // Declared so both builds take the same options; only msvc.py (cl -Fa) writes listings.
   _ = b.option(bool, "bench-asm", spec.option(b, "bench-asm"));
-  const sim = b.option([]const u8, "sim", spec.option(b, "sim"));
-  const sim_runs = b.option(u32, "sim-runs", spec.option(b, "sim-runs"));
+  const sim = named;
+  var sim_args = std.ArrayList([]const u8).empty;
+  if (named.text) |t| {
+    sim_args.append(b.allocator, t) catch @panic("OOM");
+  }
+  sim_args.appendSlice(b.allocator, named.rest) catch @panic("OOM");
   // The timed programs (per level and scalar) use the same optimize mode as the rest of the
   // build (--release=..., -Doptimize=...), but default to fast when none is given; compare and the
   // generator are always fast. -Doptimize=debug times debug builds.
@@ -659,24 +758,24 @@ pub fn build(b: *std.Build) void {
   const simd_paths_spec = BenchSpec{ .prefix = "bench", .source = "benchmarks/simd_paths/simd_paths.cpp", .include = null, .title = title, .dir = "bench-simd-paths" };
   const mixed_spec = BenchSpec{ .prefix = "mixed", .source = "benchmarks/mixed/mixed.cpp", .include = mixed_dir, .title = b.fmt("Mixed programs. {s}", .{title}), .dir = "bench-mixed" };
   const chains_spec = BenchSpec{ .prefix = "chains", .source = "benchmarks/chains/chains.cpp", .include = null, .title = b.fmt("Kernels. {s}", .{title}), .dir = "bench-chains" };
-  var sim_args = std.ArrayList([]const u8).empty;
-  if (sim) |s| {
-    sim_args.append(b.allocator, s) catch @panic("OOM");
-  }
-  if (sim_runs) |n| {
-    sim_args.appendSlice(b.allocator, &.{ "--runs", b.fmt("{d}", .{n}) }) catch @panic("OOM");
-  }
-  const simulation_spec = BenchSpec{ .prefix = "simulation", .source = "benchmarks/simulation/simulation.cpp", .include = null, .title = b.fmt("Simulations. {s}", .{title}), .dir = "bench-simulation", .args = sim_args.items };
+  const simulation_spec = BenchSpec{ .prefix = "simulation", .source = "benchmarks/simulation/simulation.cpp", .include = null, .title = b.fmt("Simulations. {s}", .{title}), .dir = "simulate", .args = sim_args.items };
   // Each step on its own runs only its own benchmark; zig build bench runs simd_paths, mixed and
   // chains one after another, and simd_paths' first run waits for the others' programs to be
-  // built. bench-simulation needs -Dsim (the programs say which names there are).
+  // built. simulate needs names (the programs list them with -l).
   simd_paths_step.dependOn(bench.chain(simd_paths_spec, null, null));
   mixed_step.dependOn(bench.chain(mixed_spec, null, null));
   chains_step.dependOn(bench.chain(chains_spec, null, null));
-  if (sim != null or !out.run) {
+  if (sim.list) {
+    // One program lists them: the highest level's, for its CPU.
+    if (pairs.items.len > 0) {
+      const p = pairs.items[pairs.items.len - 1];
+      const name = b.fmt("simulation-{s}-{s}", .{ @tagName(p.level), p.level_target.result.cpu.model.name });
+      out.addWith(simulation_step, "simulate", bench.exe(simulation_spec, name, p.level, p.level_target), &.{"-l"});
+    }
+  } else if (sim.names.len > 0 or !out.run) {
     simulation_step.dependOn(bench.chain(simulation_spec, null, null));
   } else {
-    simulation_step.dependOn(&b.addFail("bench-simulation needs -Dsim=<name>[,<name>...]; the names are in benchmarks/simulation/README.md").step);
+    simulation_step.dependOn(&b.addFail("simulate needs a name: python zig.py simulate <name>[,<name>...] [--runs <n>] (zig build simulate -Dnames=...); python zig.py simulate -l lists them").step);
   }
   const later_builds = &b.addUpdateSourceFiles().step;
   later_builds.dependOn(bench.builds(mixed_spec));
@@ -685,6 +784,6 @@ pub fn build(b: *std.Build) void {
   const all_mixed = bench.chain(mixed_spec, all_simd_paths, null);
   bench_step.dependOn(bench.chain(chains_spec, all_mixed, null));
 
-  // Explorations (explorations/): the steps listed in programs.json.
-  addPrograms(b, spec, &out, target, b.option([]const u8, "program-cpu", spec.option(b, "program-cpu")));
+  // Explorations (explorations/): zig build explore -Dnames=<name>, the programs listed in programs.json.
+  addPrograms(b, spec, &out, target, b.option([]const u8, "program-cpu", spec.option(b, "program-cpu")), named);
 }

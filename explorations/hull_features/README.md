@@ -43,11 +43,11 @@ Because the 2D hull runs counter-clockwise, cross(w_a, w_b) already points out o
 ## Running
 
 ```
-zig build hull-features
+python zig.py explore hull-features
 ```
 
 ```
-python msvc.py hull-features
+python msvc.py explore hull-features
 ```
 
 To smoke-run it, which takes well under a second, build it and pass "small".

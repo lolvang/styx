@@ -131,9 +131,12 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./collections/str_test.h"
 #include "./collections/string_builder_test.h"
 #include "./geometric/debug_mesh_test.h"
-#include "./geometric/hull_test.h"
 #include "./geometric/gjk_test.h"
+#include "./geometric/hull_test.h"
+
+// After gjk_test.h, whose helpers it uses (a blank line keeps clang-format from sorting it first).
 #include "./geometric/contact_test.h"
+
 #include "./geometric/manifold_test.h"
 #include "./geometric/mpr_test.h"
 #include "./geometric/shape_test.h"
@@ -215,7 +218,10 @@ bool check_compat() {
 #else
 #define TEST_MAIN_CC
 #endif
-int TEST_MAIN_CC main( int argc, char* argv[] ) {
+// Prints the build's configuration, checks the CPU has its instructions, and runs Catch with
+// the arguments. The tests' main, and the validations' (validations/validations.cpp) after it
+// has turned their names into Catch's.
+int run_catch( int argc, char* argv[] ) {
 #if defined( VECMATH_FAST_TRIG_ON )
   const char* trig = "fast";
 #else
@@ -269,10 +275,16 @@ int TEST_MAIN_CC main( int argc, char* argv[] ) {
     fp64  tick   = t.tick();
     int   result = Catch::Session().run( argc, argv );
     tick         = t.tick();
-    printf( "Tests completed in %fs \n", tick );
+    printf( "Completed in %fs \n", tick );
     return result;
   } else {
     printf( "Failed compatability test, exiting\n" );
     return 1;
   }
 }
+
+// validations/validations.cpp includes this file for its setup and the test helpers, with its
+// own main.
+#if !defined( STYX_VALIDATIONS )
+int TEST_MAIN_CC main( int argc, char* argv[] ) { return run_catch( argc, argv ); }
+#endif

@@ -3,7 +3,7 @@
 // element must have the same bits (any NaN counts as equal to any NaN), and w must be +0.
 //
 // Build it once per CPU level that has its own code: -DVECMATH_V3 (sse4 + avx2), -DVECMATH_AVX
-// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (zig build mat3-mul-vec-exact does all
+// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (python zig.py explore mat3-mul-vec-exact does all
 // three).
 //
 // Inputs: 2 000 000 random matrices and vectors (elements in [-10, 10]); every 5th has one zero

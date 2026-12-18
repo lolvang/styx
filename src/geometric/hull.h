@@ -389,6 +389,47 @@ namespace styx {
       const grid_hull_options &options
     );
 
+    // Support sampling, Bullet's btShapeHull (plan 9b's fourth builder family): the hull of the
+    // input's support points in a fixed set of directions, built by Quickhull with the options
+    // given. The directions are the integer vectors on the surface of a cube of half side
+    // `steps`, 24 steps^2 + 2 of them (26, 98, 218, 386 for steps 1 to 4), the axes and the
+    // diagonals always among them, so the hull keeps the input's bounding box. Directions of a
+    // step count divide into those of its multiples, so doubling the steps never loses a point.
+    // The hull has at most as many vertices as directions, all input points, so it lies inside
+    // the input; the report's error says how far the input stands outside. Finding the support
+    // points takes one dot product per point and direction; Quickhull then runs on the few found,
+    // whose number is the report's build_points. With measure_error the error is against the
+    // whole input; the overshoot is 0, or with a covering Quickhull (hull_cover) the cover's own
+    // overshoot against the support points' hull, which is at least the true one. The layouts
+    // and memory are as the Quickhull overloads'; scratch also takes about 36 bytes per
+    // direction and 1 byte per input point, given back.
+    struct support_sample_options {
+      uint32            steps = 2; // the cube's half side, 1 to 64: 98 directions
+      quickhull_options quickhull; // the support points' hull; its measure_error is unused
+      bool              measure_error = false; // the report's error and overshoot
+    };
+
+    convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+
     // The thin-face check, Box3D's, on a finished hull: Box3D fails a build with a face
     // narrower than 0.001 of its extent; here it is a separate check, for testing assets before
     // they are used. A face's width is, over its edges, the furthest corner from the edge's

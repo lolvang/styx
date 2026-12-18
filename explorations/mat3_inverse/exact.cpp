@@ -4,7 +4,7 @@
 // be +0 in every row.
 //
 // Build it once per CPU level that has its own code: -DVECMATH_V3 (sse4 + avx2), -DVECMATH_AVX
-// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (zig build mat3-inverse-exact does all
+// (sse4 + avx) and -DVECMATH_V1 (sse2; double types scalar) (python zig.py explore mat3-inverse-exact does all
 // three).
 //
 // Inputs: 2 000 000 random matrices (elements in [-10, 10]), every 5th with a zero element, every

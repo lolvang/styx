@@ -17,7 +17,7 @@
 // result itself would blow up wherever the products cancel. Built with clang for an FMA CPU it
 // also checks that clang's own fusion of the scalar formula gives the fused formula's bits.
 //
-// Build it once per CPU level (zig build mat4f-avx-exact runs v4, v3, avx, v2 and v1, each for
+// Build it once per CPU level (python zig.py explore mat4f-avx-exact runs v4, v3, avx, v2 and v1, each for
 // its oldest CPU, and leaves out a level this machine lacks).
 //
 // Inputs: 1 000 000 random pairs (elements in [-10, 10]); every 5th has a zero or -0 element in

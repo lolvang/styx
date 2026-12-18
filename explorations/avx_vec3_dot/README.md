@@ -32,11 +32,11 @@ formula there (`std::fma`); the old version is still compared with the plain one
 ## Running
 
 ```sh
-zig build avx-vec3-dot-exact
+python zig.py explore avx-vec3-dot-exact
 ```
 
 ```bat
-python msvc.py avx-vec3-dot-exact
+python msvc.py explore avx-vec3-dot-exact
 ```
 
 ## What it showed (2026-12-04)

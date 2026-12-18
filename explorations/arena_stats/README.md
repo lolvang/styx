@@ -26,11 +26,11 @@ measures what counting would cost on the one path that must stay cheap: the push
 ## Running
 
 ```sh
-zig build arena-stats-cost
+python zig.py explore arena-stats-cost
 ```
 
 ```bat
-python msvc.py arena-stats-cost
+python msvc.py explore arena-stats-cost
 ```
 
 ## What it showed (2026-12-06)

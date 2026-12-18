@@ -656,6 +656,14 @@ it, so noisy input gives flat faces and no slivers. Its vertices are grid points
 the input stand within half a cell's diagonal of each other (the report's error and overshoot
 with `measure_error`), and `build_points` counts the distinct grid points.
 
+A fourth overload takes `support_sample_options`, support sampling (Bullet's btShapeHull): the
+hull of the input's support points along a fixed set of directions, built by Quickhull with the
+nested `quickhull` options. The directions are the integer vectors on the surface of a cube of
+half side `steps`, 24 steps² + 2 of them (98 at the default of 2), the axes and diagonals among
+them. The hull has at most that many vertices, all input points, so it lies inside the input;
+the report's error, with `measure_error`, is against the whole input, and `build_points` counts
+the distinct support points.
+
 `coplanar_list`, off by default, is Jolt's coplanar list: a point near a face's plane but beyond
 its edges waits until the rest are added, and is then dropped if the hull has come within the
 tolerance of it. The lean build's own test already covers that case, so the hull hardly changes;
@@ -970,8 +978,8 @@ answers instead.
 
 ## Building
 
-Two builds with the same steps and options: `zig build` compiles with clang (zig's own), and
-`msvc.py` with MSVC. Both run on x86-64 Windows. The zig build also runs on x86-64 Linux; on a
+Two builds with the same steps and options: `zig.py` compiles with clang (zig's own) through
+`zig build`, and `msvc.py` with MSVC. Both run on x86-64 Windows. The zig build also runs on x86-64 Linux; on a
 Windows machine with Docker, `python tools/linux/linux.py <step> [options]` runs it in a Debian
 container (see the script for its options). `python tools/linux/gcc.py [g++ flags]` builds and
 runs the tests with gcc at every level the same way (debug by default, `-O2` for optimised), and
@@ -1001,11 +1009,26 @@ the programs.
 ### Running a step
 
 ```sh
-zig build <step> [options]
+python zig.py <step> [options]
 python msvc.py <step> [options]
 ```
 
-`build_msvc.bat <step> [options]` runs `msvc.py` too. The options are the same for both, apart
+Three steps run things by name: `explore` the explorations, `validate` the validations and
+`simulate` the simulations. The words after one of them are its own: `-l` lists the names, or
+the names (separated by commas) come first and the programs' arguments after them.
+
+```sh
+python zig.py explore -l
+python zig.py explore hull-lean small
+python zig.py validate hull-grid,mem-copy
+python zig.py simulate local-to-world --runs 5
+```
+
+`zig.py` is a thin layer over `zig build`: zig 0.17's `build.zig` can't see the words after
+`zig build <step> --` when it decides what to build, so the script hands them over as options.
+`zig build explore -Dnames=hull-lean -Dpargs=small` is the same as the second line above, and
+`-Dlist` lists; every other word goes to `zig build` unchanged. `msvc.py` reads the words itself
+and takes the `-D` form too. `build_msvc.bat <step> [options]` runs `msvc.py`. The options are the same for both, apart
 from the few the table marks as one build's only (`-Dasan` exists only in `msvc.py`), in zig's
 syntax: `-Dname=value`, a bare `-Dname` for a true bool. `-l` lists the steps, `-h` the options.
 With no step, both build the test program without running it. Both rebuild only what changed
@@ -1022,7 +1045,7 @@ from a fixed path. `-Drun=false` builds a step without running it.
 Debug build of the tests, run:
 
 ```sh
-zig build test
+python zig.py test
 ```
 
 Release build of the tests at every CPU level this machine has:
@@ -1034,23 +1057,33 @@ python msvc.py test-all --release=fast
 Tests at one level, with the oldest target CPU of that level:
 
 ```sh
-zig build test -Dlevel=avx -Dcpu=sandybridge
+python zig.py test -Dlevel=avx -Dcpu=sandybridge
 ```
 
 A benchmark, and the same benchmark with debug builds:
 
 ```sh
-zig build bench-simd-paths
+python zig.py bench-simd-paths
 ```
 
 ```sh
 python msvc.py bench-simd-paths -Doptimize=debug
 ```
 
+A validation, and every validation of a group (`all` runs them all):
+
+```sh
+python zig.py validate hull-gift-wrap
+```
+
+```sh
+python msvc.py validate collision
+```
+
 An exploration:
 
 ```sh
-zig build sincos-accuracy
+python zig.py explore sincos-accuracy
 ```
 
 A build to debug, not run:
@@ -1071,7 +1104,9 @@ python msvc.py test -Drun=false
 | `-Dasan`, `-Dasan=false` | `true`, `false` | false | Build the tests with -fsanitize=address (AddressSanitizer); MSVC only: zig ships no ASan runtime |
 | `-Dsingle-header=false` | `true`, `false` | true | Regenerate `single_headers/styx.h` from `src/` with quom before building (needs Python and quom) |
 | `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<clang\|msvc>/<step>/`, to start in a debugger |
-| `-Dpargs=<pargs>` | arguments separated by spaces, e.g. short `--runs=3` | none | Program arguments: passed to each program the step runs (tests and `programs.json` steps; not the bench-* steps); split at spaces; a '...' or "..." part keeps its spaces and loses its quotes, with no escapes |
+| `-Dpargs=<pargs>` | arguments separated by spaces, e.g. short `--runs=3` | none | Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu); split at spaces; a '...' or "..." part keeps its spaces and loses its quotes, with no escapes. explore, validate and simulate: the programs' arguments after the names (python `zig.py` explore `<name>` `<arguments>` writes them here) |
+| `-Dnames=<names>` | names separated by commas, e.g. hull-grid,mem-copy | none | explore, validate and simulate: what to run, by name (python `zig.py` explore `<names>` writes it) |
+| `-Dlist`, `-Dlist=false` | `true`, `false` | false | explore, validate and simulate: list the names instead of running (python `zig.py` explore -l writes it) |
 | `-Doptimize=<mode>` | `debug`, `safe`, `fast`, `small` | debug; benchmarks and explorations: fast | Optimize mode; MSVC has no safe or small mode and builds them with its release flags |
 | `--release[=mode]` | `fast`, `safe`, `small` | off | The same as `-Doptimize=<mode>`; a bare `--release` is an error (the project names no preferred mode) |
 | `-Dcpu=<cpu>` | `native`, `x86_64`, `x86_64_v2`, `sandybridge`, `x86_64_v3`, `x86_64_v4` | native, this machine | Target CPU: the instructions the compiler may use (MSVC: the -arch switch; zig takes any zig CPU name); a CPU this machine can't run is an error |
@@ -1080,12 +1115,10 @@ python msvc.py test -Drun=false
 | `-Dbench-scalar-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | the CPU of the level it is compared with | the bench-* steps: CPU for the scalar builds; a CPU this machine can't run is an error |
 | `-Dprogram-cpu=<program-cpu>` | `target`, `oldest` | each entry's cpu | the `programs.json` steps (explorations): build every program for the target CPU, or each level for its oldest CPU (a program without levels: the oldest CPU of the target's highest level) |
 | `-Dfavor=<favor>` | `blend`, `AMD64`, `INTEL64` | blend | the bench-* and `programs.json` steps: MSVC's `/favor`, which tunes the code for one CPU vendor (`msvc.py` only) |
-| `-Dbench-asm`, `-Dbench-asm=false` | `true`, `false` | false | bench-mixed, bench-chains and bench-simulation: also write each program's asm listing, gzipped, with source lines, to `build/msvc/<step>/<program>.asm.gz` (`msvc.py` only; zig build accepts it and writes none; about 6 s more per program) |
-| `-Dsim=<sim>` | simulation names, comma-separated, e.g. local-to-world | none (required by bench-simulation) | bench-simulation: the simulations to run, by exact name (`benchmarks/simulation/README.md` lists them) |
-| `-Dsim-runs=<sim-runs>` | a whole number, at least 1 | 3 | bench-simulation: timed runs of each simulation, the fastest counting |
+| `-Dbench-asm`, `-Dbench-asm=false` | `true`, `false` | false | bench-mixed, bench-chains and simulate: also write each program's asm listing, gzipped, with source lines, to `build/msvc/<step>/<program>.asm.gz` (`msvc.py` only; zig build accepts it and writes none; about 6 s more per program) |
 <!-- /build:options -->
 
-`-Dtarget`, `-Dcpu` and `-Doptimize` are zig's standard options; `zig build -h` words them its own
+`-Dtarget`, `-Dcpu` and `-Doptimize` are zig's standard options; `python zig.py -h` words them its own
 way. With MSVC, `-Dcpu` picks the `-arch` switch: `x86_64_v3` → `-arch:AVX2`, `x86_64_v4` →
 `-arch:AVX512`, `sandybridge` → `-arch:AVX`, none for older CPUs. Debug test builds use `-W4 -WX`
 on MSVC, so warnings fail them.
@@ -1102,6 +1135,12 @@ on MSVC, so warnings fail them.
 | `test-all` | Build and run the tests for every CPU level the target CPU has | every level the target CPU has, for the target CPU |
 | `test-min-cpu` | Build and run the tests for every CPU level, each built for the oldest CPU it runs on | every level, each for its oldest CPU |
 
+**Validations**
+
+| Step | What it does | Builds |
+|---|---|---|
+| `validate` | Run the validations named (python `zig.py` validate hull-grid,mem-copy; a group such as hull, or all): the tests' checks on large inputs, run only when named; validate -l lists them | `-Dlevel`, for the target CPU, release unless an optimize mode is given |
+
 **Benchmarks**
 
 | Step | What it does | Builds |
@@ -1110,11 +1149,17 @@ on MSVC, so warnings fail them.
 | `bench-simd-paths` | Benchmark every SIMD level against scalar code (release builds) and compare them | v1 to v4 (those this machine has), each for its oldest CPU or `-Dbench-cpu`, next to scalar code for the same CPU or `-Dbench-scalar-cpu` |
 | `bench-mixed` | Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs | as bench-simd-paths |
 | `bench-chains` | Benchmark real kernels (graphics, animation, physics, geometry, filtering) per SIMD level against scalar code, with models from each operation alone and fitted per-operation costs | as bench-simd-paths |
-| `bench-simulation` | Benchmark the long-running simulations named by `-Dsim` (required) per SIMD level against scalar code, each reported alone; not part of bench | as bench-simd-paths |
+| `simulate` | Benchmark the long-running simulations named (python `zig.py` simulate local-to-world `--runs` 5) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench | as bench-simd-paths |
 
 **Explorations**
 
 | Step | What it does | Builds |
+|---|---|---|
+| `explore` | Run the explorations named (python `zig.py` explore hull-lean small: the names, then the programs' arguments); explore -l lists them | each named exploration's programs (`programs.json`), in release |
+
+**The explorations, by name** (`zig build explore -- <name>`, `python msvc.py explore <name>`)
+
+| Name | What it does | Builds |
 |---|---|---|
 | `sincos-bench` | Speed of the `sin/cos` variants in `explorations/sincos` | the target CPU (needs v3 or higher, else left out) |
 | `sincos-accuracy` | Accuracy of the `sin/cos` variants in `explorations/sincos` | the target CPU |
@@ -1162,12 +1207,32 @@ on MSVC, so warnings fail them.
 | `block-reads-speed` | reading an array kept in fixed blocks behind a directory (in order and at random indexes) against one contiguous array, timed in `explorations/block_reads` | the target CPU |
 | `arena-map-speed` | open-addressing hash maps on an arena, with and without erase by marking, against `std::unordered_map` and std::map, timed in `explorations/arena_map` | the target CPU |
 | `arena-string-speed` | an arena string builder and string slices against std::string and `std::string_view`, timed in `explorations/arena_string` | the target CPU |
+| `collision-bench` | GJK and EPA against MPR on the thesis's five shapes over a sweep of the share of intersecting pairs, timed in `explorations/collision` | the target CPU |
+| `collision-hybrid` | A depth query with MPR on the cores first and GJK or EPA from MPR's state only when needed, against `gjk_epa_contact(`) and MPR on the thesis's five shapes, timed in `explorations/collision` | the target CPU |
+| `hull-memory` | Quickhull's scratch high-water mark and build time with the face mesh's lists in blocks from 16 KB down to one element (one instantiation per size), in `explorations/hull_memory` | the target CPU |
+| `hull-centre` | A hull's centre of mass from support points over a levelled table of evenly spread directions, against Quickhull's exact centre, with the cost of each, in `explorations/hull_centre` | the target CPU |
+| `hull-points` | A hull kept as its points only (no Quickhull, no faces), with and without an interior-point filter, against `make_hull_data`: creation, support and contact() cost, in `explorations/hull_points` | the target CPU |
+| `hull-features` | Hull manifold features from the support function alone (a cone of support samples round the normal, faces checked exactly by a support call), against `make_hull_data's` faces, in `explorations/hull_features` | the target CPU |
+| `hull-cells` | Per-cell candidate lists over the direction table for a points-only hull: support and feature queries on a short list instead of every point, against the full scan, in `explorations/hull_cells` | the target CPU |
+| `hull-lean` | A lean Quickhull on the thesis EPA's triangle structure (no face merging), giving vertex adjacency and the exact centre, against `make_hull_data`: build cost, memory, soundness, hill-climbing support, in `explorations/hull_lean` | the target CPU |
+| `hull-warm` | The support directions real contact() calls pass to hulls (resting, sliding, tumbling), replayed through hill climbing from vertex 0, the 26-direction table and the previous answer, in `explorations/hull_warm` | the target CPU |
+| `hull-climb` | The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on `make_hull_data's` hulls from 32 to 1,024 vertices, in `explorations/hull_climb` | the target CPU |
+| `hull-faces` | How much of `hull_data` the contact manifold's face and the debug mesh need: faces with normals, faces alone, ordered or unordered neighbours alone, normals with ordered neighbours; time, answers against today's, build cost and memory per hull, in `explorations/hull_faces` | the target CPU |
+| `manifold-face` | The contact manifold's hull face: the scan of every normal against the face round the support vertex, and the simplified lean hull with the cut at the margin against the manifold before, in resting and hull-pair scenes, with the manifold's and the build's cost, in `explorations/manifold_face` | the target CPU |
 <!-- /build:steps -->
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
 built from `test/tests.cpp`, which includes `single_headers/styx.h`. The test program prints which
 CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig
 accuracy sweeps (10× the angles of the quick ones) are hidden; run them with `test.exe "[trig]"`.
+The tests are quick checks of everything, a few seconds in a debug build.
+
+The validations (`validations/`) are the exhaustive checks: the tests' own checks on much larger
+inputs, such as gift wrapping against Quickhull on 3,000 points or every collision pair in many
+poses. They run only by name, in release unless an optimize mode is given, so the tests stay
+quick. `python zig.py validate -l` lists them; a group name (`hull`, `collision`, `memory`,
+`vecmath`) or `all` runs several. [validations/README.md](validations/README.md) explains how to
+add one.
 `test-min-cpu` builds each level with the oldest target CPU it runs on (see
 [Choosing the CPU level](#choosing-the-cpu-level)), which checks that no level uses instructions
 it shouldn't. Both builds compile as C++17.
@@ -1186,7 +1251,7 @@ benchmarks and timing explorations on other computers. The builds only check its
 The size is the smallest kit run that includes it (`small`, `medium`, `large`, `full`; each
 includes the ones before it), and the seconds are one run of it here (clang, oldest-CPU builds),
 so testers can see roughly what a size costs. An entry's `args` go to a program's runs, its
-`options` to a bench step's build command (bench-simulation's `-Dsim`), and `"asm": false` skips
+`options` to a bench step's build command (simulate's `-Dnames`), and `"asm": false` skips
 the asm of a step with nothing marked (bench-mixed).
 
 The kit keeps the asm of the functions marked for study, not whole programs: those whose names
@@ -1221,8 +1286,9 @@ python tools/kit/run.py --size=small     # small, medium, large or full (the def
 ## Benchmarks
 
 `benchmarks/` holds programs that measure styx's speed, one folder per benchmark. They help
-decide, for example, where a hand-written SIMD version pays off. `zig build bench` runs them all
-with clang, `python msvc.py bench` with MSVC; each benchmark also has its own step. The benchmark
+decide, for example, where a hand-written SIMD version pays off. `python zig.py bench` runs them all
+with clang, `python msvc.py bench` with MSVC; each benchmark also has its own step, and the
+long-running simulations run by name (`python zig.py simulate -l` lists them). The benchmark
 steps take the same optimize options as the rest of the build but default to `--release=fast`
 when none is given; `-Doptimize=debug` times debug builds. They build every level this machine
 has, each with that level's oldest target CPU, next to the scalar code built with the same target
@@ -1240,14 +1306,15 @@ run.
 
 `explorations/` holds research code, one folder per topic: experiments that compare alternatives
 before styx commits to one, and keep the evidence behind the decision. An example is the sin/cos
-variants measured for `sin_cos`. [explorations/README.md](explorations/README.md) lists them and
-explains how to add one.
+variants measured for `sin_cos`. Each runs by name, `python zig.py explore <name>`, and
+`python zig.py explore -l` lists them. [explorations/README.md](explorations/README.md) lists them
+and explains how to add one.
 
 ## Regenerating the single header
 
 `single_headers/styx.h` is generated from `src/` with [quom](https://github.com/Viatorus/quom), so
 make changes in `src/`, never in the single header. Both builds regenerate it before building the
-tests (`zig build` only when a file under `src/` changed), which needs Python and quom:
+tests (the zig build only when a file under `src/` changed), which needs Python and quom:
 
 ```sh
 python -m pip install --user quom
@@ -1318,13 +1385,15 @@ single_headers/
   styx.h              generated amalgamation of src/; don't edit
 test/                 Catch2 tests: tests.cpp includes the single header and the *_test.h
                       files, which are grouped like src/ (vecmath/, memory/, collections/, os/)
+validations/          exhaustive checks: the tests' checks on large inputs, run by name
 benchmarks/           speed measurements, one folder per benchmark
 explorations/         research code behind design decisions, one folder per topic
 tools/
   single_header.py    regenerates single_headers/styx.h (both builds run it)
   linux/              Docker images and scripts that run the zig build and the gcc tests on Linux
 build.zig             the zig (clang) build
-msvc.py              the MSVC build, with build.zig's steps and options
+zig.py                runs zig build, with the named steps' words as options
+msvc.py               the MSVC build, with build.zig's steps and options
 build_msvc.bat        runs msvc.py
 programs.json         the build's options, steps and programs, read by build.zig and msvc.py
                       (and by `msvc.py readme` for the tables above)

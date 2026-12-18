@@ -34,11 +34,11 @@ could turn the sign of a zero (the check then counted +0 and -0 as equal).
 ## Running
 
 ```sh
-zig build quat-rotate-exact
+python zig.py explore quat-rotate-exact
 ```
 
 ```bat
-python msvc.py quat-rotate-exact
+python msvc.py explore quat-rotate-exact
 ```
 
 FMA contraction is off in `exact.cpp` (`#pragma clang fp contract`; MSVC doesn't contract by

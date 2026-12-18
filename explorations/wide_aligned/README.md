@@ -5,9 +5,9 @@ Several wider-register versions of the matrix operations were ruled out before t
 Every candidate gives the library's bits (exact.cpp, 1,000,000 random inputs per candidate with zeros of both signs, denormals, infinities and NaNs, 0 differences on clang and MSVC at avx, v3 and v4).
 
 ```
-zig build wide-aligned-exact -Doptimize=ReleaseFast
-zig build wide-aligned-speed -Doptimize=ReleaseFast
-python msvc.py wide-aligned-speed --release=fast
+python zig.py explore wide-aligned-exact -Doptimize=ReleaseFast
+python zig.py explore wide-aligned-speed -Doptimize=ReleaseFast
+python msvc.py explore wide-aligned-speed --release=fast
 ```
 
 Measured on 2026-12-07 on Zen 5, clang (zig) and MSVC, each level built for its oldest CPU.

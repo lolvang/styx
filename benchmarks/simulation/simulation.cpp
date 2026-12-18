@@ -4,6 +4,7 @@
 // on its own and may take seconds: it is chosen by name, and it decides its own length.
 //
 //   simulation <name>[,<name>...] [--runs <n>]
+//   simulation -l          lists the simulations
 //
 // Each named simulation runs; an unknown name, or none, prints the names and fails. Names are
 // exact; spaces around them don't count ("a, b" is "a,b").
@@ -407,6 +408,10 @@ int main( int argc, char **argv ) {
   int                                  runs = RUNS;
   for( int a = 1; a < argc; ++a ) {
     const col::str_slice arg = argv[a];
+    if( arg == "-l" || arg == "--list" ) {
+      list_simulations( stdout );
+      return 0;
+    }
     if( arg == "--runs" && a + 1 < argc ) {
       runs = std::atoi( argv[++a] );
       if( runs < 1 ) {

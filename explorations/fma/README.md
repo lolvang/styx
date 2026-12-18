@@ -39,7 +39,7 @@ targets with FMA (`#pragma clang fp contract( off )` in `vecmath.h`), so only th
   The test now has all -0 vectors.
 - **clang must not fuse on its own.** It fuses `x + a * b` within one statement when the target
   has FMA, also at levels without `VECMATH_HAS_FMA` (v1, v2 and avx built for a v3 CPU, as
-  `zig build test-all` does). So the scalar code's plain products after the first pair are their
+  `python zig.py test-all` does). So the scalar code's plain products after the first pair are their
   own statements, the plain `fmadd` fallbacks compute the product as their own statement, and the
   SSE2 vec3 `cross` (plain C at v1 and v2) names its products. MSVC never fuses at `-fp:precise`.
 
@@ -196,7 +196,7 @@ x and y are a row of the left factor and a column of the right one. The mat3 det
   level. They were scalar loops (the double ones at the avx levels, the float ones everywhere);
   written with the helpers they got slower (clang mat3f at v1 2.32 → 3.34 ns, MSVC double mat3 at
   avx 2.74 → 3.74 ns), and the old loop can't stay at the levels without FMA: clang contracts it
-  when built for a CPU with FMA (`zig build test-all`). The SIMD rows are 7-60% faster than the
+  when built for a CPU with FMA (`python zig.py test-all`). The SIMD rows are 7-60% faster than the
   old loops, with FMA or without (table).
 - **`m * v` needs the factors in the transposed layout**, not the products: column 0 (and for
   mat3 column 2) of m is multiply-added with the broadcast v.x (v.z) into the products m[i].y v.y,
@@ -216,7 +216,7 @@ x and y are a row of the left factor and a column of the right one. The mat3 det
   (MSVC `/arch:AVX2`: `double_sse` reported 1 636 104 differences), now none. The AVX2 branch of
   the double inverse is FMA only (AVX2 always comes with FMA).
 - The double sse code (v1, v2) is unchanged; its scalar determinants call the helpers, so clang
-  can't fuse them when built for a CPU with FMA (`zig build test-all`).
+  can't fuse them when built for a CPU with FMA (`python zig.py test-all`).
 - The cofactor determinant `a ( ei - fh ) + b ( fg - di ) + c ( dh - eg )` with fused crosses and
   dot (the inverse's det) is more accurate still, and has 9 multiplies instead of 12, but it
   would change the results of the levels without FMA too, so it is left as an option (table).
@@ -389,7 +389,7 @@ lower is better. HEAD is the code before this change (commit a5081f7). The level
 
 Legend: double error against the C library over 5 angle ranges (|x| < pi to 1e9), the range of
 the per-range values; ns per call of 4 sin + 4 cos lanes, SSE2 with FMA, clang at x86-64-v3, the
-fastest of two runs of `zig build sincos-bench`; lower is better. Float through double stays
+fastest of two runs of `python zig.py explore sincos-bench`; lower is better. Float through double stays
 correctly rounded (0 ulp) with both. `explorations/sincos` has the variant
 (`sincos_pd_fma_fpoly`).
 
@@ -407,11 +407,11 @@ correctly rounded (0 ulp) with both. `explorations/sincos` has the variant
 ## Running
 
 ```sh
-zig build fma-accuracy
+python zig.py explore fma-accuracy
 ```
 
 ```bat
-python msvc.py fma-accuracy
+python msvc.py explore fma-accuracy
 ```
 
 The bit-for-bit checks are in the tests (`test/vecmath/vec_reference_test.h` for the vectors and

@@ -30,7 +30,7 @@ Since 2026-12-04 the vector operations' `dot`, `len_sqr`, `len`, `norm` and `cro
 with FMA, and since 2026-12-05 quat `a * b`, `*=` and `rotate` and the mat2 and mat3 `a * b`,
 `*=`, `m * v`, `v * m`, `determinant` and `inverse`, and the same mat4 operations, so
 `exact.cpp`'s references for them fuse with `VECMATH_HAS_FMA` (`std::fma`). Built at
-avx, v3 and v4 (outside `zig build double-sse-exact`) it reported only `-a` and quat `conj`: the
+avx, v3 and v4 (outside `python zig.py explore double-sse-exact`) it reported only `-a` and quat `conj`: the
 avx code negated as `0 - a`, which gives +0 for a +0 element where the scalar `-a` gives -0. Since
 2026-12-06 the avx code flips the sign bit too.
 
@@ -43,11 +43,11 @@ avx code negated as `0 - a`, which gives +0 for a +0 element where the scalar `-
 ## Running
 
 ```sh
-zig build double-sse-exact
+python zig.py explore double-sse-exact
 ```
 
 ```bat
-python msvc.py double-sse-exact
+python msvc.py explore double-sse-exact
 ```
 
 Both run v2, v1 and the scalar level (where the check checks itself).

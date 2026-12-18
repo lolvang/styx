@@ -13,26 +13,23 @@ per-operation costs as in chains: the point is the whole job.
 ## Running
 
 ```sh
-zig build bench-simulation -Dsim=local-to-world
-zig build bench-simulation -Dsim=local-to-world -Dsim-runs=5
+python zig.py simulate -l
+python zig.py simulate local-to-world
+python zig.py simulate local-to-world,name-map --runs 5
 ```
 
 ```bat
-python msvc.py bench-simulation -Dsim=local-to-world
-python msvc.py bench-simulation -Dsim=local-to-world -Dsim-runs=5
+python msvc.py simulate local-to-world --runs 5
 ```
 
-`-Dsim` is required: a comma-separated list of exact names from the table below. Spaces around
-the names don't count, and a name given twice runs once.
+A name is required: a comma-separated list of exact names from the table below (`-l` lists
+them). Spaces around the names don't count, and a name given twice runs once. An unknown name
+makes every program print the names and fail. `--runs` sets the timed runs (default 3). The
+programs take the same arguments: `simulation-v3-x86_64_v3.exe local-to-world --runs 5`, and
+`-l` lists. Plain zig takes them as options: `zig build simulate -Dnames=local-to-world
+-Dpargs="--runs 5"`.
 
-A list can be written `-Dsim=a,b`, `"-Dsim=a, b"` or `-Dsim="a, b"`. PowerShell needs one of
-the quoted forms.
-
-An unknown name makes every program print the names and fail. `-Dsim-runs` sets the timed runs
-(default 3). The programs take the same as arguments:
-`simulation-v3-x86_64_v3.exe local-to-world --runs 5`.
-
-The step is not part of `zig build bench`, which runs the suite benchmarks. Its builds and output
+The step is not part of `python zig.py bench`, which runs the suite benchmarks. Its builds and output
 are those of the other benchmarks: every level this machine has, each for its oldest CPU, next to
 scalar code for the same CPU, put side by side by `simd_paths/compare.cpp`. Ten programs run, one
 after another, so a simulation's total time is about ten times one program's.
@@ -41,7 +38,7 @@ after another, so a simulation's total time is about ten times one program's.
 
 A run is the whole simulation, never part of it. Before each run the simulation sets up its state
 again, untimed, so it may change its data as it goes: delete objects that left the world, repack
-memory. The runs repeat (`-Dsim-runs`) and the fastest counts. With several runs the first, cold
+memory. The runs repeat (`--runs`) and the fastest counts. With several runs the first, cold
 one (caches, branch predictors, clock speed) doesn't count; a simulation long enough to need only
 one run is long enough for the cold start not to matter much.
 
@@ -160,7 +157,7 @@ The std maps use the standard allocator and each `col::hash_map` an arena of its
 The step's ten programs take about 5 minutes for these two with clang (about 30 s each at 3 runs). Map code doesn't change with the SIMD level, so one level's program is enough to compare the compilers:
 
 ```bat
-build\msvc\bench-simulation\simulation-v3-x86_64_v3.exe entity-map,name-map --runs 5
+build\msvc\simulate\simulation-v3-x86_64_v3.exe entity-map,name-map --runs 5
 ```
 
 ### What they found (2026-12-11, Ryzen 9 9950X3D, v3 level, pinned to one core)

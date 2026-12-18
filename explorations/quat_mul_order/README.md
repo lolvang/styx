@@ -41,11 +41,11 @@ subtracting `x * y`. With all four lanes of the same shape clang vectorises the 
 double-double reference, over 2 000 000 products per set.
 
 ```sh
-zig build quat-mul-order-accuracy
+python zig.py explore quat-mul-order-accuracy
 ```
 
 ```bat
-python msvc.py quat-mul-order-accuracy
+python msvc.py explore quat-mul-order-accuracy
 ```
 
 The speeds come from `benchmarks/simd_paths` with a `quat *=` line added and every other

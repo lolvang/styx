@@ -23720,6 +23720,47 @@ namespace styx {
       const grid_hull_options &options
     );
 
+    // Support sampling, Bullet's btShapeHull (plan 9b's fourth builder family): the hull of the
+    // input's support points in a fixed set of directions, built by Quickhull with the options
+    // given. The directions are the integer vectors on the surface of a cube of half side
+    // `steps`, 24 steps^2 + 2 of them (26, 98, 218, 386 for steps 1 to 4), the axes and the
+    // diagonals always among them, so the hull keeps the input's bounding box. Directions of a
+    // step count divide into those of its multiples, so doubling the steps never loses a point.
+    // The hull has at most as many vertices as directions, all input points, so it lies inside
+    // the input; the report's error says how far the input stands outside. Finding the support
+    // points takes one dot product per point and direction; Quickhull then runs on the few found,
+    // whose number is the report's build_points. With measure_error the error is against the
+    // whole input; the overshoot is 0, or with a covering Quickhull (hull_cover) the cover's own
+    // overshoot against the support points' hull, which is at least the true one. The layouts
+    // and memory are as the Quickhull overloads'; scratch also takes about 36 bytes per
+    // direction and 1 byte per input point, given back.
+    struct support_sample_options {
+      uint32            steps = 2; // the cube's half side, 1 to 64: 98 directions
+      quickhull_options quickhull; // the support points' hull; its measure_error is unused
+      bool              measure_error = false; // the report's error and overshoot
+    };
+
+    convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+
     // The thin-face check, Box3D's, on a finished hull: Box3D fails a build with a face
     // narrower than 0.001 of its extent; here it is a separate check, for testing assets before
     // they are used. A face's width is, over its edges, the furthest corner from the edge's
@@ -27436,6 +27477,36 @@ namespace styx {
         return r;
       }
 
+      inline fp64 hull_error_half_edges(
+        const half_edge_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      ) {
+        // The error view reads vec3 normals and corner lists: gathered in scratch, given back.
+        const std::size_t mark    = scratch.pos();
+        vec3             *normals = scratch.push_array<vec3>( std::size_t( h.face_count ) + 1 );
+        uint32           *first   = scratch.push_array<uint32>( std::size_t( h.face_count ) + 1 );
+        uint32           *corners = scratch.push_array<uint32>(
+          std::size_t( h.edge_count ) + std::size_t( h.vertex_count ) + 1
+        );
+        first[0] = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          normals[f]      = vec3( h.nx[f], h.ny[f], h.nz[f] );
+          uint32       at = first[f];
+          const uint32 e0 = h.face_edge[f];
+          uint32       e  = e0;
+          do {
+            corners[at++] = h.edge_origin[e];
+            e             = h.edge_next[e];
+          } while( e != e0 );
+          first[f + 1] = at;
+        }
+        const hull_error_view v =
+          { h.x,          h.y,         h.z,       normals, first, corners, h.vertex_count,
+            h.face_count, h.dimension, h.centroid };
+        const fp64 r = hull_error( v, points, n, scratch );
+        scratch.pop( scratch.pos() - mark );
+        return r;
+      }
+
       // A build's result and what it did, for make_convex_hull's and make_hull_data's reports.
       struct qh_build {
         qh_result   hull;
@@ -28875,6 +28946,99 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
         return r;
       }
+
+      // ---- Support sampling (support_sample_options, hull.h) ----------------------------------
+
+      constexpr uint32 ss_steps_limit = 64;
+
+      // The input's support points in the sampled directions, each point once, in input order.
+      struct ss_points {
+        vec3  *points;
+        uint32 count;
+      };
+
+      // The directions are the integer vectors (i, j, k) with the largest of |i|, |j|, |k| equal
+      // to `steps`: the surface of a cube, 24 steps^2 + 2 of them. They are not normalised: a
+      // direction's length doesn't change which point is furthest along it. One pass over the
+      // points keeps, for every direction, the furthest point so far (the first on a tie).
+      inline ss_points ss_sample(
+        const vec3 *points, std::size_t n, uint32 steps, mem::arena_ref scratch
+      ) {
+        const uint32 s     = steps < 1 ? 1 : ( steps > ss_steps_limit ? ss_steps_limit : steps );
+        const uint32 count = 24 * s * s + 2;
+        fp64        *dx    = scratch.push_array<fp64>( count );
+        fp64        *dy    = scratch.push_array<fp64>( count );
+        fp64        *dz    = scratch.push_array<fp64>( count );
+        fp64        *best  = scratch.push_array<fp64>( count );
+        uint32      *pick  = scratch.push_array<uint32>( count );
+        const int32  side  = int32( s );
+        uint32       d     = 0;
+        for( int32 i = -side; i <= side; ++i ) {
+          for( int32 j = -side; j <= side; ++j ) {
+            for( int32 k = -side; k <= side; ++k ) {
+              if( i == -side || i == side || j == -side || j == side || k == -side || k == side ) {
+                dx[d] = fp64( i );
+                dy[d] = fp64( j );
+                dz[d] = fp64( k );
+                ++d;
+              }
+            }
+          }
+        }
+        for( uint32 k = 0; k < count; ++k ) {
+          best[k] = dx[k] * points[0].x + dy[k] * points[0].y + dz[k] * points[0].z;
+          pick[k] = 0;
+        }
+        for( std::size_t i = 1; i < n; ++i ) {
+          const fp64   px = points[i].x, py = points[i].y, pz = points[i].z;
+          const uint32 at = uint32( i );
+          for( uint32 k = 0; k < count; ++k ) {
+            const fp64 h = dx[k] * px + dy[k] * py + dz[k] * pz;
+            if( h > best[k] ) {
+              best[k] = h;
+              pick[k] = at;
+            }
+          }
+        }
+        // Each picked point once, in input order.
+        uint8 *taken = scratch.push_array<uint8>( n );
+        for( std::size_t i = 0; i < n; ++i ) {
+          taken[i] = 0;
+        }
+        uint32 found = 0;
+        for( uint32 k = 0; k < count; ++k ) {
+          found += taken[pick[k]] == 0 ? 1 : 0;
+          taken[pick[k]] = 1;
+        }
+        ss_points r = { scratch.push_array<vec3>( found ), 0 };
+        for( std::size_t i = 0; i < n; ++i ) {
+          if( taken[i] != 0 ) {
+            r.points[r.count++] = points[i];
+          }
+        }
+        return r;
+      }
+
+      // The Quickhull options for the support points' hull: the caller's, measuring only when
+      // they cover, for the overshoot (the error is measured against the whole input instead).
+      inline quickhull_options ss_build_options( const support_sample_options &sample ) {
+        quickhull_options qh = sample.quickhull;
+        qh.measure_error     = sample.measure_error && hull_covers( sample.quickhull );
+        return qh;
+      }
+
+      // The report of a build on the support points, made the input's: the error, measured by
+      // the caller, is against the whole input; the overshoot is 0 unless the hull covers.
+      inline void ss_report(
+        hull_build_report &r, std::size_t input, const ss_points &s,
+        const support_sample_options &sample
+      ) {
+        r.input_points = input;
+        r.build_points = s.count;
+        if( sample.measure_error && !hull_covers( sample.quickhull ) ) {
+          r.overshoot = 0; // its vertices are input points
+        }
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -29509,6 +29673,119 @@ namespace styx {
                                            hull.face_count, hull.dimension };
       const hull_thin_report         r = helpers::hull_thin( l, width );
       scratch.pop( scratch.pos() - mark );
+      return r;
+    }
+
+    // ---- Support sampling -------------------------------------------------------------------
+
+    inline convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r = make_convex_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_full( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
+      return r;
+    }
+
+    inline hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r = make_hull_data( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_lean( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
+      return r;
+    }
+
+    inline polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r = make_polygon_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_polygons( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
+      return r;
+    }
+
+    inline bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r = make_bundled_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_bundled( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
+      return r;
+    }
+
+    inline half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      half_edge_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r =
+        make_half_edge_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_half_edges( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
       return r;
     }
 

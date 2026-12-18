@@ -260,9 +260,9 @@ namespace styx {
       return bad;
     }
 
-    template <typename T, typename M, typename V, int N> void check_type() {
-      CHECK( check_elementwise<T, M, N>( 20000 ) == 0 );
-      Bad bad = check<T, M, V, N>( 20000 );
+    template <typename T, typename M, typename V, int N> void check_type( int n ) {
+      CHECK( check_elementwise<T, M, N>( n ) == 0 );
+      Bad bad = check<T, M, V, N>( n );
       CHECK( bad.mul == 0 );
       CHECK( bad.mul_assign == 0 );
       CHECK( bad.vm == 0 );
@@ -271,14 +271,18 @@ namespace styx {
       CHECK( bad.inverse == 0 );
     }
 
-    TEST_CASE( "mat2 and mat3 match the scalar formulas" ) {
-      check_type<fp64, mat2, vec2, 2>();
-      check_type<fp64, mat3, vec3, 3>();
+    inline void mat_match( int n ) {
+      check_type<fp64, mat2, vec2, 2>( n );
+      check_type<fp64, mat3, vec3, 3>( n );
     }
 
-    TEST_CASE( "mat2f and mat3f match the scalar formulas" ) {
-      check_type<fp32, mat2f, vec2f, 2>();
-      check_type<fp32, mat3f, vec3f, 3>();
+    TEST_CASE( "mat2 and mat3 match the scalar formulas" ) { mat_match( 2000 ); }
+
+    inline void matf_match( int n ) {
+      check_type<fp32, mat2f, vec2f, 2>( n );
+      check_type<fp32, mat3f, vec3f, 3>( n );
     }
+
+    TEST_CASE( "mat2f and mat3f match the scalar formulas" ) { matf_match( 2000 ); }
   } // namespace mat_reference_test
 } // namespace styx

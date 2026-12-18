@@ -7,12 +7,15 @@ namespace styx {
     // from a 64-byte boundary: true for the same bytes, false with one bit changed at each
     // position (every position up to 300 bytes, above that the first and last 64). The count of
     // wrong answers.
-    template <std::size_t Width> int failures_n() {
+    template <std::size_t Width> int failures_n( std::size_t dense ) {
       alignas( 64 ) static unsigned char a[5000 + 128];
       alignas( 64 ) static unsigned char b[5000 + 128];
       const std::size_t                  offsets[][2] = { { 0, 0 }, { 1, 0 }, { 0, 5 }, { 13, 7 } };
       int                                failures     = 0;
-      for( std::size_t size = 0; size <= 5000; size += ( size < 300 ? 1 : 97 ) ) {
+      for( std::size_t size = 0; size <= 5000; size +=
+                                               ( size < dense ? 1 :
+                                                 size < 300   ? 7 :
+                                                                97 ) ) {
         for( auto &o : offsets ) {
           unsigned char *pa = a + o[0];
           unsigned char *pb = b + o[1];
@@ -33,13 +36,15 @@ namespace styx {
       return failures;
     }
 
-    TEST_CASE( "mem_equal_run_time_size" ) {
-      CHECK( failures_n<4>() == 0 );
-      CHECK( failures_n<8>() == 0 );
-      CHECK( failures_n<16>() == 0 );
-      CHECK( failures_n<32>() == 0 );
-      CHECK( failures_n<64>() == 0 );
+    inline void equal_run_time_sizes( std::size_t dense ) {
+      CHECK( failures_n<4>( dense ) == 0 );
+      CHECK( failures_n<8>( dense ) == 0 );
+      CHECK( failures_n<16>( dense ) == 0 );
+      CHECK( failures_n<32>( dense ) == 0 );
+      CHECK( failures_n<64>( dense ) == 0 );
     }
+
+    TEST_CASE( "mem_equal_run_time_size" ) { equal_run_time_sizes( 80 ); }
 
     TEST_CASE( "mem_equal_max_width_per_level" ) {
 #if defined( VECMATH_HAS_AVX512 )

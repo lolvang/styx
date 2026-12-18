@@ -279,7 +279,7 @@ namespace styx {
     }
 
     // Every pair of kinds, overlapping at random: the points are consistent and on the shapes.
-    TEST_CASE( "manifold: every pair of kinds" ) {
+    inline void manifold_every_pair( int per ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 47 );
@@ -289,7 +289,7 @@ namespace styx {
       for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
         for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 47, ka, kb ) );
-          for( int i = 0; i < 24; ++i ) {
+          for( int i = 0; i < per; ++i ) {
             const std::size_t  mark   = a.pos();
             const shape        x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
             const shape        y      = random_shape( rng, kb, i % 8 == 3, 0.6, a );
@@ -310,9 +310,11 @@ namespace styx {
       }
       CHECK( worst < 2e-8 ); // measured 8.0e-9
       CHECK( worst_hull < 2e-8 );
-      CHECK( counts[2] > 200 ); // 341 measured
-      CHECK( counts[4] > 150 ); // 238 measured
+      CHECK( counts[2] > uint32( 200 * per / 24 ) ); // 341 measured at 24
+      CHECK( counts[4] > uint32( 150 * per / 24 ) ); // 238 measured at 24
       CHECK( scratch.pos() == 0 );
     }
+
+    TEST_CASE( "manifold: every pair of kinds" ) { manifold_every_pair( 4 ); }
   } // namespace manifold_test
 } // namespace styx

@@ -28,11 +28,11 @@ The hull kinds are points on a sphere (64 and 256), on an ellipsoid (1, 0.6, 0.3
 ## Running
 
 ```
-zig build manifold-face
+python zig.py explore manifold-face
 ```
 
 ```
-python msvc.py manifold-face
+python msvc.py explore manifold-face
 ```
 
 To smoke-run it, build it and pass "small".

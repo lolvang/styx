@@ -4,7 +4,7 @@
 // With VECMATH_HAS_FMA (v3) the first pair is fused as the library writes it since 2026-12-04,
 // fmadd( ax, bx, ay by ) + az bz; the old version is still compared with the plain formula.
 //
-// Build it with -DVECMATH_V3 or -DVECMATH_AVX (zig build avx-vec3-dot-exact does both).
+// Build it with -DVECMATH_V3 or -DVECMATH_AVX (python zig.py explore avx-vec3-dot-exact does both).
 // Inputs: 4 000 000 random pairs, elements in [-100, 100] scaled by 2^-500 .. 2^500, with zeros
 // of both signs, infinities, NaN, a denormal and a large value mixed in.
 // Contraction to FMA is off: clang would fuse a * b + c in the scalar formula on an FMA CPU and

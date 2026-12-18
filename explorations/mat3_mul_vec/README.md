@@ -26,11 +26,11 @@ and that w is +0.
 ## Running
 
 ```sh
-zig build mat3-mul-vec-exact
+python zig.py explore mat3-mul-vec-exact
 ```
 
 ```bat
-python msvc.py mat3-mul-vec-exact
+python msvc.py explore mat3-mul-vec-exact
 ```
 
 FMA contraction is off in `exact.cpp` (`#pragma clang fp contract`; MSVC doesn't contract by

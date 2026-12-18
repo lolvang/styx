@@ -301,12 +301,12 @@ namespace styx {
     }
 
     // Polyhedra against the brute-force distance over every feature pair.
-    TEST_CASE( "gjk: hulls against brute force" ) {
+    inline void hulls_brute( int count ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 22 );
       fp64               worst = 0;
       int                apart = 0, deep = 0;
-      for( int i = 0; i < 400; ++i ) {
+      for( int i = 0; i < count; ++i ) {
         shape        x = random_shape( rng, shape_hull, false, 2.5, a );
         shape        y = i % 2 == 0 ? random_shape( rng, shape_hull, false, 2.5, a ) :
                                       random_shape( rng, shape_box, false, 2.5, a );
@@ -326,14 +326,16 @@ namespace styx {
         ++apart;
       }
       CHECK( worst < 1e-12 );
-      CHECK( apart > 50 );
-      CHECK( deep > 50 );
+      CHECK( apart > count / 8 );
+      CHECK( deep > count / 8 );
     }
+
+    TEST_CASE( "gjk: hulls against brute force" ) { hulls_brute( 100 ); }
 
     // Every pair of kinds, rounded or not: the result is optimal (no closer pair along the normal),
     // symmetric, unchanged by moving both shapes together or by the starting direction, and
     // intersect agrees with it.
-    TEST_CASE( "gjk: every pair of kinds" ) {
+    inline void gjk_every_pair( int per ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 23 );
       fp64               worst_gap = 0, worst_sym = 0, worst_move = 0;
@@ -343,7 +345,7 @@ namespace styx {
       for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
         for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 23, ka, kb ) );
-          for( int i = 0; i < 40; ++i ) {
+          for( int i = 0; i < per; ++i ) {
             bool         rounded = i % 2 == 1;
             shape        x       = random_shape( rng, ka, rounded, 2.5, a );
             shape        y       = random_shape( rng, kb, rounded && i % 4 == 1, 2.5, a );
@@ -382,14 +384,16 @@ namespace styx {
       CHECK( worst_sym == 0 );
       CHECK( worst_move < 1e-8 );
       CHECK( most < 64 );
-      CHECK( counts[gjk_separated] > 1000 );
-      CHECK( counts[gjk_shallow] > 50 );
-      CHECK( counts[gjk_deep] > 200 );
+      CHECK( counts[gjk_separated] > 1000 * per / 40 );
+      CHECK( counts[gjk_shallow] > 50 * per / 40 );
+      CHECK( counts[gjk_deep] > 200 * per / 40 );
     }
+
+    TEST_CASE( "gjk: every pair of kinds" ) { gjk_every_pair( 4 ); }
 
     // GJK seeded with 1 to 4 support points (as another algorithm would hand them over) reaches
     // the same distance as from one direction, and the same intersection answer.
-    TEST_CASE( "gjk: seeded with support points" ) {
+    inline void gjk_seeded_pairs( int per ) {
       namespace gh = geometric::helpers;
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 31 );
@@ -398,7 +402,7 @@ namespace styx {
       for( uint32 ka = 0; ka <= shape_half_edge_hull; ++ka ) {
         for( uint32 kb = 0; kb <= shape_half_edge_hull; ++kb ) {
           rng.reseed( pair_seed( 31, ka, kb ) );
-          for( int i = 0; i < 20; ++i ) {
+          for( int i = 0; i < per; ++i ) {
             const shape         x  = random_shape( rng, ka, i % 2 == 1, 2.5, a );
             const shape         y  = random_shape( rng, kb, i % 4 == 1, 2.5, a );
             const gh::gjk_shape sx = gh::gjk_prepare( x );
@@ -429,6 +433,8 @@ namespace styx {
       CHECK( agree );
       CHECK( worst < 1e-8 ); // both within GJK's tolerance on curved shapes
     }
+
+    TEST_CASE( "gjk: seeded with support points" ) { gjk_seeded_pairs( 4 ); }
 
     // Degenerate configurations: parallel edges and faces, touching, flat against flat.
     TEST_CASE( "gjk: degenerate configurations" ) {

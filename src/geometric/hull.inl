@@ -635,5 +635,118 @@ namespace styx {
       return r;
     }
 
+    // ---- Support sampling -------------------------------------------------------------------
+
+    inline convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r = make_convex_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_full( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
+      return r;
+    }
+
+    inline hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r = make_hull_data( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_lean( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
+      return r;
+    }
+
+    inline polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r = make_polygon_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_polygons( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
+      return r;
+    }
+
+    inline bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r = make_bundled_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_bundled( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
+      return r;
+    }
+
+    inline half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    ) {
+      half_edge_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The support points in scratch, then Quickhull's build of them into out.
+      const std::size_t        mark = scratch.pos();
+      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
+      r =
+        make_half_edge_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      helpers::ss_report( r.report, count, s, sample );
+      if( sample.measure_error ) {
+        r.report.error = helpers::hull_error_half_edges( *r.hull, points, count, scratch );
+      }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
+      }
+      return r;
+    }
+
   } // namespace geometric
 } // namespace styx

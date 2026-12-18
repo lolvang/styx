@@ -3,9 +3,9 @@
 `speed.cpp` times ways to tell whether n bytes are the same, to decide whether styx should compare bytes itself rather than call the C runtime's memcmp. It led to `styx::mem::equal( a, b, n )` in `src/memory/equal.h`, and `compare.cpp`, which asks the same for an order, to `styx::mem::compare( a, b, n )` in `src/memory/compare.h`. The CPU is an AMD Ryzen 9 9950X3D (Zen 5), pinned to one core, 2026-12-11.
 
 ```sh
-zig build mem-equal-speed
-python msvc.py mem-equal-speed
-zig build mem-equal-speed -Dpargs=short
+python zig.py explore mem-equal-speed
+python msvc.py explore mem-equal-speed
+python zig.py explore mem-equal-speed short
 ```
 
 The last command runs only the random lengths.
@@ -121,7 +121,7 @@ Below 64 bytes every range takes 1.05-1.34 ns, up to 3.2 times faster. The one l
 
 ## A three-way compare (2026-12-11)
 
-`compare.cpp` asks the same question for an order: negative, zero or positive by the first differing byte, read as unsigned, as memcmp gives it. It would serve `str_slice`'s `compare` and `<`, and so sorting by name. Its variants return -1, 0 or 1, and the program checks each against memcmp's sign at every length up to 600, at every position of one difference, both ways round. It runs with `zig build mem-compare-speed` (or `python msvc.py`), and with `-Dpargs=short` only the random lengths.
+`compare.cpp` asks the same question for an order: negative, zero or positive by the first differing byte, read as unsigned, as memcmp gives it. It would serve `str_slice`'s `compare` and `<`, and so sorting by name. Its variants return -1, 0 or 1, and the program checks each against memcmp's sign at every length up to 600, at every position of one difference, both ways round. It runs with `python zig.py explore mem-compare-speed` (or `python msvc.py`), and with `-Dpargs=short` only the random lengths.
 
 The random tables are those of the equality program, except that a differing test compares with a smaller or a greater byte at random, so the sign can't be predicted.
 
