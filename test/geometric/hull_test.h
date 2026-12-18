@@ -710,6 +710,63 @@ namespace styx {
 
     TEST_CASE( "hull: random clouds, few points and thin ones" ) { random_clouds( 1 ); }
 
+    TEST_CASE( "hull: the plain build gives a box's hull" ) {
+      // Below plain_points the lean build runs on plain arrays (qh_plain). On simple shapes,
+      // exact and noisy, it gives the box's corners, one face per side when exact, no more faces
+      // than the lean build, and a sound lean hull.
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 5 );
+      vec3               pts[64];
+      for( int kind = 0; kind < 6; ++kind ) {
+        std::size_t n = 0;
+        // a box's corners, then its edge and side middles
+        for( int x = -1; x <= 1; ++x ) {
+          for( int y = -1; y <= 1; ++y ) {
+            for( int z = -1; z <= 1; ++z ) {
+              const bool corner = x != 0 && y != 0 && z != 0;
+              if( ( corner || kind >= 2 ) && ( x != 0 || y != 0 || z != 0 ) ) {
+                pts[n++] = vec3( x, 0.5 * y, 0.25 * z );
+              }
+            }
+          }
+        }
+        // 0, 2: exact; 1, 3: jittered by 1e-5; 4: every point twice, 1e-9 apart; 5: turned
+        const fp64 jitter = kind == 1 || kind == 3 ? 1e-5 : 0;
+        for( std::size_t i = 0; i < n; ++i ) {
+          pts[i] += vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) * jitter;
+        }
+        if( kind == 4 ) {
+          for( std::size_t i = 0, m = n; i < m; ++i ) {
+            pts[n++] = pts[i] + vec3( 1e-9, -1e-9, 1e-9 );
+          }
+        }
+        if( kind == 5 ) {
+          const quat q = norm( quat( 1, 2, 3, 4 ) );
+          for( std::size_t i = 0; i < n; ++i ) {
+            pts[i] = rotate( pts[i], q );
+          }
+        }
+        geometric::quickhull_options lean;
+        lean.plain_points = 0;
+        const hull_data_build plain =
+          make_hull_data( pts, n, a, a, geometric::quickhull_options() );
+        const hull_data_build own  = make_hull_data( pts, n, a, a, lean );
+        const convex_hull    *full = make_convex_hull( pts, n, a, a );
+        CAPTURE( kind );
+        // the corners only: the side points lie within the tolerance (the lean build keeps one
+        // of the jittered ones with MSVC's rounding)
+        CHECK( plain.hull->vertex_count == 8 );
+        if( jitter == 0 ) {
+          // exact sides are one face each; with doubled corners the lean build splits two
+          CHECK( plain.hull->face_count == 6 );
+        } else {
+          CHECK( plain.hull->face_count <= own.hull->face_count );
+        }
+        CHECK( pruned_hull( *full, *plain.hull, pts, n ) );
+        a.reset();
+      }
+    }
+
     inline fp64 hull_area( const convex_hull &h ) {
       fp64 area = 0;
       for( uint32 f = 0; f < h.face_count; ++f ) {
@@ -1896,6 +1953,7 @@ namespace styx {
           }
           points[i] = p + vec3( 2, -1, 0.5 );
         }
+        CAPTURE( kind );
         quickhull_options qh;
         qh.measure_error           = true;
         const hull_data_build    l = make_hull_data( points, n, a, s, qh );

@@ -119,6 +119,20 @@ namespace styx {
 #endif
     constexpr std::size_t hull_broad_points = QH_BROAD_POINTS;
 
+    // Below this many points the lean build (make_hull_data, make_polygon_hull, the lean
+    // convex_hull) runs on plain arrays (quickhull_options::plain_points): the same algorithm
+    // and tolerance without the bucketed mesh and the triangle merge, in 0.41 to 0.61 of the
+    // time on simple shapes of 6 to 64 points (boxes, prisms, polyhedra, noisy ones) and about
+    // 0.55 on spheres up to 128 (make_polygon_hull, warm). Where many points lie inside, the
+    // broad phase and the filter beat it from about 500 points, so it stops where the broad
+    // phase starts (Zen 5, clang, native, 2026-12-18, explorations/hull_plain). Input thinner
+    // than 32 tolerances goes to the lean build. Defining QH_PLAIN_POINTS sets another default;
+    // 0 turns it off.
+#if !defined( QH_PLAIN_POINTS )
+#define QH_PLAIN_POINTS QH_BROAD_POINTS
+#endif
+    constexpr std::size_t hull_plain_points = QH_PLAIN_POINTS;
+
     // From this many points a filter drops points that are surely inside the hull before the
     // build (quickhull_options). It gives the same hull either way. Below v3 its pass is a plain
     // loop, and with each level built for its oldest CPU it costs 2-25% at every size up to
@@ -173,6 +187,11 @@ namespace styx {
       // points within it of the hull are never added (make_hull_data). 0 turns it off.
       // make_convex_hull builds the exact hull and ignores it.
       fp64 tolerance = hull_default_tolerance;
+
+      // Below this many points the lean build runs on plain arrays (hull_plain_points), unless a
+      // budget or coplanar_list is set. Changes the hull's bits and may keep or drop another
+      // point within the tolerance; 0 turns it off.
+      std::size_t plain_points = hull_plain_points;
 
       // The broad phase runs from this many points (hull_broad_points). Changes the hull's bits,
       // not its shape.

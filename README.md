@@ -622,9 +622,12 @@ Both also come with an options struct, `quickhull_options`, and then return the 
 report of the build (the points it ran on after the filter of inside points, the hull's vertex
 and face counts and its dimension, and on request its error: the largest distance of an input
 point outside the hull, which costs about one more build). The options hold the interior hint, the tolerance and the
-thresholds the build used to choose by itself: from how many points the broad phase runs
-(`hull_broad_points`, 250) and the filter of inside points (`hull_filter_points`, by SIMD level)
-and when the filter's regions stop splitting. The defaults give the same hulls, bit for bit, as
+thresholds the build used to choose by itself: below how many points the lean build runs on
+plain arrays (`hull_plain_points`, 250), from how many the broad phase runs (`hull_broad_points`,
+250) and the filter of inside points (`hull_filter_points`, by SIMD level), and when the filter's
+regions stop splitting. The plain build is Quickhull without the bucketed face mesh and the
+triangle merge, for the few points of shapes built at run time: it takes 0.41 to 0.61 of the
+time on boxes, prisms, polyhedra and noisy ones of 6 to 64 points. The defaults give the same hulls, bit for bit, as
 the functions without options.
 
 A count budget, `vertex_limit` or `face_limit`, stops a solid's build before the step that

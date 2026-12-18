@@ -3556,6 +3556,433 @@ namespace styx {
         return r;
       }
 
+      // ---- The plain build (quickhull_options::plain_points, hull.h) ---------------------------
+
+      // Below some hundreds of points the lean build's machinery (the bucketed face mesh, the
+      // point blocks, the work arrays, the triangle merge) costs most of a build: on an 8-corner
+      // box about 21,000 instructions, with no hotspot. The plain build is the same algorithm on
+      // plain arrays: triangles with their neighbours across each edge, each face's outside
+      // points as a list, and the faces in one plane joined into polygons as it writes out. It
+      // takes 0.41 to 0.61 of the lean build's time on simple shapes of 6 to 64 points and on
+      // noisy ones, and the same hull (explorations/hull_plain).
+
+      // A triangle: corners counter-clockwise seen from outside, the face across each edge (edge
+      // e runs from v[e] to v[( e + 1 ) % 3]), its unit normal and offset, and the points above
+      // it as a list through the build's next.
+      struct qh_plain_face {
+        vec3   n;
+        fp64   d; // dot( n, p ) == d on the plane
+        uint32 v[3];
+        uint32 adj[3];
+        uint32 head;
+        uint32 mark; // the search that last visited it: 2s seen, 2s + 1 tested and not seen
+        bool   alive;
+        bool   queued; // in the work stack (once at most, so the stack fits)
+      };
+
+      // A horizon edge a -> b, and the face g beyond it with its edge ge.
+      struct qh_plain_rim {
+        uint32 a, b, g, ge;
+      };
+
+      // The build's state, in scratch.
+      struct qh_plain_state {
+        const vec3    *p;
+        fp64           eps; // the rounding: an eye this far above a face sees it
+        fp64           tol; // a point this far above every face is inside
+        qh_plain_face *faces;
+        qh_plain_rim  *rim;
+        uint32        *spare, *next, *work, *stack, *seen, *opened, *loose, *fresh;
+        uint32         spares, used, works, search;
+      };
+
+      STYX_FORCE_INLINE fp64 qh_plain_height( const qh_plain_face &f, const vec3 &p ) {
+        return dot( f.n, p ) - f.d;
+      }
+
+      STYX_FORCE_INLINE void qh_plain_plane( qh_plain_face &f, const vec3 *p ) {
+        const vec3 a = p[f.v[0]];
+        const vec3 c = cross( p[f.v[1]] - a, p[f.v[2]] - a );
+        f.n          = c / len( c );
+        f.d          = dot( f.n, a );
+      }
+
+      // Puts point q on the list of the first of faces[ list[0 .. count) ] it stands more than
+      // the tolerance above, queueing that face; inside otherwise.
+      inline void qh_plain_assign( qh_plain_state &b, uint32 q, const uint32 *list, uint32 count ) {
+        for( uint32 j = 0; j < count; ++j ) {
+          qh_plain_face &f = b.faces[list[j]];
+          if( qh_plain_height( f, b.p[q] ) > b.tol ) {
+            if( !f.queued ) {
+              f.queued          = true;
+              b.work[b.works++] = list[j];
+            }
+            b.next[q] = f.head;
+            f.head    = q;
+            return;
+          }
+        }
+      }
+
+      // Adds each queued face's highest point until no face has points above it.
+      inline void qh_plain_expand( qh_plain_state &b ) {
+        while( b.works > 0 ) {
+          const uint32 f0    = b.work[--b.works];
+          b.faces[f0].queued = false;
+          if( !b.faces[f0].alive || b.faces[f0].head == qh_none ) {
+            continue;
+          }
+          uint32 eye = b.faces[f0].head;
+          fp64   top = qh_plain_height( b.faces[f0], b.p[eye] );
+          for( uint32 q = b.next[eye]; q != qh_none; q = b.next[q] ) {
+            const fp64 h = qh_plain_height( b.faces[f0], b.p[q] );
+            if( h > top ) {
+              top = h;
+              eye = q;
+            }
+          }
+          // The faces the eye sees, from f0 across edges; the horizon where it doesn't. It sees
+          // a face it stands more than the rounding above, so a neighbour in one plane stays.
+          const uint32 s    = ++b.search;
+          uint32       tops = 0, seens = 0, rims = 0;
+          b.faces[f0].mark = 2 * s;
+          b.stack[tops++]  = f0;
+          while( tops > 0 ) {
+            const uint32 f  = b.stack[--tops];
+            b.seen[seens++] = f;
+            for( uint32 x = 0; x < 3; ++x ) {
+              const uint32 g = b.faces[f].adj[x];
+              if( b.faces[g].mark == 2 * s ) {
+                continue;
+              }
+              if( b.faces[g].mark != 2 * s + 1 && qh_plain_height( b.faces[g], b.p[eye] ) > b.eps ) {
+                b.faces[g].mark = 2 * s;
+                b.stack[tops++] = g;
+                continue;
+              }
+              b.faces[g].mark = 2 * s + 1;
+              const uint32 u = b.faces[f].v[x], w = b.faces[f].v[( x + 1 ) % 3];
+              uint32       ge = 0;
+              while( !( b.faces[g].v[ge] == w && b.faces[g].v[( ge + 1 ) % 3] == u ) ) {
+                ++ge;
+              }
+              b.rim[rims++] = qh_plain_rim{ u, w, g, ge };
+            }
+          }
+          // The seen faces' points, but the eye, wait to be placed again; the faces die.
+          uint32 looses = 0;
+          for( uint32 k = 0; k < seens; ++k ) {
+            qh_plain_face &f = b.faces[b.seen[k]];
+            for( uint32 q = f.head; q != qh_none; q = b.next[q] ) {
+              if( q != eye ) {
+                b.loose[looses++] = q;
+              }
+            }
+            f.alive             = false;
+            f.head              = qh_none;
+            b.spare[b.spares++] = b.seen[k];
+          }
+          // A cone of new faces from the horizon to the eye.
+          for( uint32 k = 0; k < rims; ++k ) {
+            const bool     brand = b.spares == 0;
+            const uint32   slot  = brand ? b.used++ : b.spare[--b.spares];
+            qh_plain_face &f     = b.faces[slot];
+            if( brand ) {
+              f.queued = false; // a reused slot keeps its place in the work stack, if it has one
+            }
+            f.v[0]   = b.rim[k].a;
+            f.v[1]   = b.rim[k].b;
+            f.v[2]   = eye;
+            f.adj[0] = b.rim[k].g;
+            f.head   = qh_none;
+            f.mark   = 0;
+            f.alive  = true;
+            qh_plain_plane( f, b.p );
+            b.faces[b.rim[k].g].adj[b.rim[k].ge] = slot;
+            b.opened[b.rim[k].a]                 = slot;
+            b.fresh[k]                           = slot;
+          }
+          for( uint32 k = 0; k < rims; ++k ) {
+            const uint32 f    = b.fresh[k];
+            const uint32 g    = b.opened[b.rim[k].b];
+            b.faces[f].adj[1] = g; // b -> eye, against g's eye -> b
+            b.faces[g].adj[2] = f;
+          }
+          for( uint32 k = 0; k < looses; ++k ) {
+            qh_plain_assign( b, b.loose[k], b.fresh, rims );
+          }
+        }
+      }
+
+      // The first tetrahedron's corners, and whether the third stands more than 32 tolerances off
+      // the first two's line and the fourth off the three's plane. Nearer, the plane can be
+      // rounding (points on a line give any plane through it). Thinner input goes to the lean
+      // build: there a point at most the tolerance above every face can lie far further from the
+      // hull beyond a sharp edge, which only the lean build's check against the face's triangle
+      // catches (a cloud 500 times longer than thick, whose tolerance is a quarter of its
+      // thickness, kept points outside).
+      struct qh_plain_start {
+        uint32 v[4];
+        bool   ok;
+      };
+
+      // As the lean build's start (qh_lean_start): on a noisy side the axis extreme is the
+      // noisiest point, which would stay a vertex, so a point within the tolerance of an extreme
+      // ties, and of the ties the one furthest from the bounding box's middle (the side's corner)
+      // is taken. The first two corners are the two of the six furthest apart, then the point
+      // furthest from their line and the one furthest from their plane.
+      inline qh_plain_start qh_plain_first(
+        const vec3 *p, uint32 n, const vec3 &low, const vec3 &high, fp64 tol
+      ) {
+        qh_plain_start r       = { { 0, 0, 0, 0 }, false };
+        uint32         axis[6] = { 0, 0, 0, 0, 0, 0 };
+        for( uint32 i = 1; i < n; ++i ) {
+          axis[0] = p[i].x < p[axis[0]].x ? i : axis[0];
+          axis[1] = p[i].x > p[axis[1]].x ? i : axis[1];
+          axis[2] = p[i].y < p[axis[2]].y ? i : axis[2];
+          axis[3] = p[i].y > p[axis[3]].y ? i : axis[3];
+          axis[4] = p[i].z < p[axis[4]].z ? i : axis[4];
+          axis[5] = p[i].z > p[axis[5]].z ? i : axis[5];
+        }
+        const vec3 mid      = ( low + high ) * 0.5;
+        const fp64 bound[6] = { p[axis[0]].x + tol, p[axis[1]].x - tol, p[axis[2]].y + tol,
+                                p[axis[3]].y - tol, p[axis[4]].z + tol, p[axis[5]].z - tol };
+        fp64       key[6];
+        for( int x = 0; x < 6; ++x ) {
+          key[x] = len_sqr( p[axis[x]] - mid );
+        }
+        for( uint32 i = 0; i < n; ++i ) {
+          const bool in[6] = { p[i].x <= bound[0], p[i].x >= bound[1], p[i].y <= bound[2],
+                               p[i].y >= bound[3], p[i].z <= bound[4], p[i].z >= bound[5] };
+          const fp64 k     = len_sqr( p[i] - mid );
+          for( int x = 0; x < 6; ++x ) {
+            if( in[x] && k > key[x] ) {
+              key[x]  = k;
+              axis[x] = i;
+            }
+          }
+        }
+        uint32 a = axis[0], b = axis[0];
+        fp64   best = 0;
+        for( int x = 0; x < 6; ++x ) {
+          for( int y = x + 1; y < 6; ++y ) {
+            const fp64 d = len_sqr( p[axis[y]] - p[axis[x]] );
+            if( d > best ) {
+              best = d;
+              a    = axis[x];
+              b    = axis[y];
+            }
+          }
+        }
+        if( best <= 0 ) {
+          return r;
+        }
+        uint32 c = a;
+        best     = 0;
+        for( uint32 i = 0; i < n; ++i ) {
+          const fp64 d = len_sqr( cross( p[b] - p[a], p[i] - p[a] ) );
+          if( d > best ) {
+            best = d;
+            c    = i;
+          }
+        }
+        // |ab x ac|^2: the third corner's distance from the line ab, squared, times |ab|^2
+        if( best <= 32 * tol * 32 * tol * len_sqr( p[b] - p[a] ) ) {
+          return r;
+        }
+        qh_plain_face base;
+        base.v[0] = a;
+        base.v[1] = b;
+        base.v[2] = c;
+        qh_plain_plane( base, p );
+        uint32 e = a;
+        best     = 0;
+        for( uint32 i = 0; i < n; ++i ) {
+          const fp64 h = fabs( qh_plain_height( base, p[i] ) );
+          if( h > best ) {
+            best = h;
+            e    = i;
+          }
+        }
+        r.v[0] = a;
+        r.v[1] = b;
+        r.v[2] = c;
+        r.v[3] = e;
+        r.ok   = best > 32 * tol;
+        return r;
+      }
+
+      // The plain build's result: `built` false when the points are thin for the tolerance
+      // (qh_plain_first; the lean build then runs), the scratch given back.
+      struct qh_plain_result {
+        qh_result hull;
+        bool      built;
+      };
+
+      // The lean hull of n points (4 or more) at the target's tolerance, written as the lean
+      // build writes it.
+      inline qh_plain_result qh_plain(
+        const vec3 *p, uint32 n, qh_target out, mem::arena_ref scratch
+      ) {
+        qh_plain_result r;
+        r.built = false;
+        // The rounding and the tolerance as the lean build's.
+        vec3 low = p[0], high = p[0];
+        fp64 mx = 0, my = 0, mz = 0;
+        for( uint32 i = 0; i < n; ++i ) {
+          low  = vec3( fmin( low.x, p[i].x ), fmin( low.y, p[i].y ), fmin( low.z, p[i].z ) );
+          high = vec3( fmax( high.x, p[i].x ), fmax( high.y, p[i].y ), fmax( high.z, p[i].z ) );
+          mx   = fmax( mx, fabs( p[i].x ) );
+          my   = fmax( my, fabs( p[i].y ) );
+          mz   = fmax( mz, fabs( p[i].z ) );
+        }
+        qh_plain_state b;
+        b.p                    = p;
+        b.eps                  = 3 * ( mx + my + mz ) * DBL_EPSILON;
+        b.tol                  = fmax( out.tolerance * 0.5 * len( high - low ), b.eps );
+        const qh_plain_start t = qh_plain_first( p, n, low, high, b.tol );
+        if( !t.ok ) {
+          return r;
+        }
+        const fp64        flat = 64 * b.eps; // faces this close to one plane are one polygon
+        const std::size_t mark = scratch.pos();
+        const uint32      room = 2 * n + 8;
+        b.faces                = scratch.push_array<qh_plain_face>( room );
+        b.rim                  = scratch.push_array<qh_plain_rim>( room );
+        b.spare                = scratch.push_array<uint32>( room );
+        b.work                 = scratch.push_array<uint32>( room );
+        b.stack                = scratch.push_array<uint32>( room );
+        b.seen                 = scratch.push_array<uint32>( room );
+        b.fresh                = scratch.push_array<uint32>( room );
+        b.next                 = scratch.push_array<uint32>( n );
+        b.opened               = scratch.push_array<uint32>( n );
+        b.loose                = scratch.push_array<uint32>( n );
+        b.spares               = 0;
+        b.used                 = 0;
+        b.works                = 0;
+        b.search               = 1;
+
+        // The tetrahedron, its faces turned outward against the fourth corner.
+        const uint32 tv[4][3] =
+          { { t.v[0], t.v[1], t.v[2] },
+            { t.v[0], t.v[3], t.v[1] },
+            { t.v[1], t.v[3], t.v[2] },
+            { t.v[2], t.v[3], t.v[0] } };
+        qh_plain_face base;
+        base.v[0] = t.v[0];
+        base.v[1] = t.v[1];
+        base.v[2] = t.v[2];
+        qh_plain_plane( base, p );
+        const bool flip = qh_plain_height( base, p[t.v[3]] ) > 0;
+        for( uint32 k = 0; k < 4; ++k ) {
+          qh_plain_face &f = b.faces[b.used++];
+          f.v[0]           = tv[k][0];
+          f.v[1]           = flip ? tv[k][2] : tv[k][1];
+          f.v[2]           = flip ? tv[k][1] : tv[k][2];
+          f.head           = qh_none;
+          f.mark           = 0;
+          f.alive          = true;
+          f.queued         = false;
+          qh_plain_plane( f, p );
+        }
+        for( uint32 k = 0; k < 4; ++k ) {
+          for( uint32 x = 0; x < 3; ++x ) {
+            const uint32 u = b.faces[k].v[x], w = b.faces[k].v[( x + 1 ) % 3];
+            for( uint32 j = 0; j < 4; ++j ) {
+              for( uint32 g = 0; g < 3; ++g ) {
+                if( b.faces[j].v[g] == w && b.faces[j].v[( g + 1 ) % 3] == u ) {
+                  b.faces[k].adj[x] = j;
+                }
+              }
+            }
+          }
+        }
+        const uint32 tet[4] = { 0, 1, 2, 3 };
+        for( uint32 i = 0; i < n; ++i ) {
+          if( i != t.v[0] && i != t.v[1] && i != t.v[2] && i != t.v[3] ) {
+            qh_plain_assign( b, i, tet, 4 );
+          }
+        }
+        qh_plain_expand( b );
+
+        // The polygons: faces within `flat` of one plane joined by a search across edges, each
+        // group's outline walked from the edges whose neighbour isn't in it, corners on a
+        // straight edge dropped. A group's normal is its triangles' area-weighted sum.
+        uint32 alive = 0;
+        for( uint32 f = 0; f < b.used; ++f ) {
+          alive += b.faces[f].alive ? 1 : 0;
+        }
+        uint32  *group = scratch.push_array<uint32>( b.used );
+        uint32  *after = scratch.push_array<uint32>( n ); // outline: the corner after a
+        uint32  *loop  = scratch.push_array<uint32>( n + 1 );
+        qh_polys polys( scratch, alive, 3 * alive );
+        for( uint32 f = 0; f < b.used; ++f ) {
+          group[f] = qh_none;
+        }
+        for( uint32 f0 = 0; f0 < b.used; ++f0 ) {
+          if( !b.faces[f0].alive || group[f0] != qh_none ) {
+            continue;
+          }
+          const qh_plain_face &p0      = b.faces[f0];
+          uint32               tops    = 0;
+          uint32               members = 0;
+          vec3                 sum( 0, 0, 0 );
+          group[f0]       = f0;
+          b.stack[tops++] = f0;
+          while( tops > 0 ) {
+            const uint32         f = b.stack[--tops];
+            const qh_plain_face &x = b.faces[f];
+            b.seen[members++]      = f;
+            sum += cross( p[x.v[1]] - p[x.v[0]], p[x.v[2]] - p[x.v[0]] );
+            for( uint32 e = 0; e < 3; ++e ) {
+              const uint32 g = x.adj[e];
+              if( group[g] != qh_none ) {
+                continue;
+              }
+              bool same = true;
+              for( uint32 k = 0; k < 3 && same; ++k ) {
+                same = fabs( qh_plain_height( p0, p[b.faces[g].v[k]] ) ) <= flat;
+              }
+              if( same ) {
+                group[g]        = f0;
+                b.stack[tops++] = g;
+              }
+            }
+          }
+          uint32 start = qh_none;
+          for( uint32 k = 0; k < members; ++k ) {
+            const qh_plain_face &f = b.faces[b.seen[k]];
+            for( uint32 e = 0; e < 3; ++e ) {
+              if( group[f.adj[e]] != f0 ) {
+                after[f.v[e]] = f.v[( e + 1 ) % 3];
+                start         = f.v[e];
+              }
+            }
+          }
+          uint32 corners = 0;
+          uint32 c       = start;
+          do {
+            loop[corners++] = c;
+            c               = after[c];
+          } while( c != start && corners <= n );
+          for( uint32 k = 0; k < corners; ++k ) {
+            const vec3 u = p[loop[k]] - p[loop[k == 0 ? corners - 1 : k - 1]];
+            const vec3 w = p[loop[k + 1 == corners ? 0 : k + 1]] - p[loop[k]];
+            if( len_sqr( cross( u, w ) ) > flat * flat * len_sqr( u ) ) {
+              polys.verts.push( loop[k] );
+            }
+          }
+          polys.close( sum / len( sum ) );
+        }
+        const qh_mass mass = qh_mass_of( p, polys );
+        r.hull  = qh_write( p, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
+        r.built = true;
+        if( !out.form_only && !out.arena.same_arena( scratch ) ) {
+          scratch.pop( scratch.pos() - mark );
+        }
+        return r;
+      }
+
       // A build's result and what it did, for make_convex_hull's and make_hull_data's reports.
       struct qh_build {
         qh_result   hull;
@@ -3915,6 +4342,17 @@ namespace styx {
             options.face_limit,
             form_only,
             options.coplanar_list };
+        // Below plain_points, the lean build on plain arrays (qh_plain), unless a budget or the
+        // coplanar list asks for the lean build's own machinery.
+        if(
+          !full && options.tolerance > 0 && n >= 4 && n < options.plain_points &&
+          options.vertex_limit == 0 && options.face_limit == 0 && !options.coplanar_list
+        ) {
+          const qh_plain_result plain = qh_plain( points, uint32( n ), target, scratch );
+          if( plain.built ) {
+            return qh_build{ plain.hull, n };
+          }
+        }
         const bool       prune  = options.interior != hull_interior_none;
         qh_filter_limits limits = { options.filter_region_points, options.filter_stop };
         if( prune && n >= options.filter_points && n < 0x7fffffff ) {
