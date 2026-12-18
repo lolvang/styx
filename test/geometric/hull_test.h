@@ -1228,34 +1228,6 @@ namespace styx {
           qh.measure_error              = true;
           const polygon_hull_build part = make_polygon_hull( points, n, a, s, qh );
           CHECK( part.report.overshoot == 0 ); // its vertices are input points
-          // The exact shift: within the budget and the input inside to rounding. It stands out
-          // of the input by what its smaller budget hull's planes give: under 16 vertices that
-          // is about a tetrahedron's, a few radii.
-          qh.cover                       = hull_cover_shift;
-          const polygon_hull_build shift = make_polygon_hull( points, n, a, s, qh );
-          REQUIRE( shift.hull != nullptr );
-          CHECK( shift.hull->vertex_count <= limit );
-          CHECK( shift.hull->vertex_count >= 4 );
-          CHECK( shift.report.error >= 0 );
-          CHECK( shift.report.error < 1e-12 );
-          CHECK( shift.report.overshoot >= 0 );
-          CHECK( shift.report.overshoot < 10 );
-          if( limit >= 32 ) {
-            CHECK( shift.report.overshoot < 1 );
-          }
-          // Every layout builds the same covering hull.
-          const convex_hull_build full = make_convex_hull( points, n, a, s, qh );
-          const hull_data_build   lean = make_hull_data( points, n, a, s, qh );
-          CHECK( full.hull->vertex_count == shift.hull->vertex_count );
-          CHECK( lean.hull->vertex_count == shift.hull->vertex_count );
-          CHECK( lean.report.error < 1e-12 );
-          // PhysX's shift keeps the count and holds the input better than the budget hull.
-          qh.cover                       = hull_cover_shift_vertices;
-          const polygon_hull_build moved = make_polygon_hull( points, n, a, s, qh );
-          REQUIRE( moved.hull != nullptr );
-          CHECK( moved.hull->vertex_count <= part.hull->vertex_count );
-          CHECK( moved.report.error < part.report.error );
-          CHECK( moved.report.overshoot >= 0 );
           // Crop keeps to the budget (at least a box's 8) and holds the input to rounding.
           qh.cover                      = hull_cover_crop;
           const polygon_hull_build crop = make_polygon_hull( points, n, a, s, qh );
@@ -1268,12 +1240,18 @@ namespace styx {
           if( limit >= 32 ) {
             CHECK( crop.report.overshoot < 1 );
           }
+          // Every layout builds the same covering hull.
+          const convex_hull_build full = make_convex_hull( points, n, a, s, qh );
+          const hull_data_build   lean = make_hull_data( points, n, a, s, qh );
+          CHECK( full.hull->vertex_count == crop.hull->vertex_count );
+          CHECK( lean.hull->vertex_count == crop.hull->vertex_count );
+          CHECK( lean.report.error < 1e-12 );
           a.pop( a.pos() - base );
         }
         // Without a budget the cover is ignored: the default build.
         quickhull_options        qh;
         const polygon_hull_build plain = make_polygon_hull( points, n, a, s, qh );
-        qh.cover                       = hull_cover_shift;
+        qh.cover                       = hull_cover_crop;
         const polygon_hull_build same  = make_polygon_hull( points, n, a, s, qh );
         CHECK( same.hull->vertex_count == plain.hull->vertex_count );
         CHECK( same.hull->face_count == plain.hull->face_count );

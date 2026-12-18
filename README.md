@@ -636,13 +636,9 @@ furthest point of all, as Jolt and Box3D do, so the hull is the closest of that 
 order gives; it lies inside the input, and the measured error says by how much the input stands
 out. With a tolerance as well, whichever is reached first ends the build.
 
-`cover` makes a count budget hold the input instead, as PhysX's covering hulls do: the budget
-hull's faces pushed out to the furthest input point, then either the region their planes
-enclose (`hull_cover_shift`: holds the input to rounding, within the budget by building a
-smaller budget hull) or each vertex moved to where three of its planes meet
-(`hull_cover_shift_vertices`, PhysX's plane shifting: keeps the count, holds the input only
-about as well), or (`hull_cover_crop`, PhysX's default) a box round the input cut by the exact
-hull's planes, furthest-standing first, until the next cut would pass the budget. With
+`cover` makes a count budget hold the input instead, as PhysX's default covering hull does
+(`hull_cover_crop`): a box round the input on its principal axes, cut by the exact hull's planes,
+furthest-standing first, until the next cut would pass the budget. With
 `measure_error` the report's overshoot says how far the hull stands out.
 
 Each layout also has an overload taking `grid_hull_options`, the exact grid hull (Bullet's

@@ -153,21 +153,13 @@ namespace styx {
 
     // How a count budget meets the input (quickhull_options::cover). Without a cover the build
     // stops adding points: the hull's vertices are input points and it lies inside them. The
-    // covering hulls are PhysX's: their vertices are new points and they hold the input, standing
-    // out of it by the report's overshoot.
+    // covering hull is PhysX's: its vertices are new points and it holds the input, standing out
+    // of it by the report's overshoot. (Plane shifting, PhysX's other cover, was dropped on
+    // 2026-12-19: it held the input no better than the budget hull, and a version that did took
+    // several budget builds for what the crop gives in one.)
     enum hull_cover : uint32 {
-      hull_cover_none  = 0, // stop adding at the budget (Jolt, Box3D)
-      hull_cover_shift = 1, // the budget hull's faces pushed out to the furthest input point, the
-                            // hull their planes enclose: it holds the input to rounding. A plane
-                            // intersection has about two corners per face, so the budget build
-                            // runs to the largest budget whose pushed hull still fits (a few
-                            // budget builds, searched by halves)
-      hull_cover_shift_vertices = 2, // PhysX's plane shifting: the faces pushed out as above, each
-                                     // vertex moved to where three of its faces' planes meet.
-                                     // Keeps the vertex count, holds the input only about as
-                                     // well as the budget hull, and on thin input a vertex whose
-                                     // planes nearly meet in a line can go far out
-      hull_cover_crop = 3, // PhysX's default: a box round the input on its principal axes, cut
+      hull_cover_none = 0, // stop adding at the budget (Jolt, Box3D)
+      hull_cover_crop = 1, // PhysX's default: a box round the input on its principal axes, cut
                            // each time by the exact hull's plane it stands furthest beyond,
                            // until the next cut would pass the budget or none stands out by
                            // more than the tolerance. Holds the input; needs
@@ -223,8 +215,8 @@ namespace styx {
       uint32 face_limit   = 0;
 
       // How the count budget meets the input (hull_cover). A covering hull is built as the
-      // exact hull (tolerance 0) of its new vertices, so the tolerance only shapes the budget
-      // hull it starts from. Off without a budget, and for flat input.
+      // exact hull (tolerance 0) of its new vertices, so the tolerance only says when a cut
+      // no longer counts. Off without a budget, and for flat input.
       hull_cover cover = hull_cover_none;
 
       // Jolt's coplanar list, for the lean build with a tolerance: a point that stands at most
