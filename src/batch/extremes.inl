@@ -36,5 +36,9 @@ namespace styx {
       furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d ) {
       return helpers::furthest_along( x, y, z, n, d );
     }
+
+    STYX_FORCE_INLINE uint32 furthest_along( const vec3 *points, std::size_t n, const vec3 &d ) {
+      return helpers::furthest_along( points, n, d );
+    }
   } // namespace batch
 } // namespace styx

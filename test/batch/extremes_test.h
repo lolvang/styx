@@ -90,8 +90,10 @@ namespace styx {
       return best;
     }
 
+    // Both overloads: on x, y and z arrays and on vec3s.
     TEST_CASE( "batch: furthest_along finds the first point furthest along a direction" ) {
       static fp64      x[200], y[200], z[200];
+      static vec3      p[200];
       xor_shift::Rng32 rng( 13 );
       // Sizes round the lanes' widths and on both sides of every level's switch to the chains.
       const std::size_t sizes[] = { 1,  2,  3,  4,  5,  6,  7,  8,  9,  12, 13,
@@ -102,15 +104,19 @@ namespace styx {
           x[i] = lattice != 0 ? fp64( i % 3 ) : rng.drand( -1, 1 );
           y[i] = lattice != 0 ? fp64( ( i / 3 ) % 3 ) : rng.drand( -1, 1 );
           z[i] = lattice != 0 ? fp64( i / 9 % 3 ) : rng.drand( -1, 1 );
+          p[i] = vec3( x[i], y[i], z[i] );
         }
         for( std::size_t n : sizes ) {
-          bool ok = batch::furthest_along( x, y, z, 0, vec3( 1, 0, 0 ) ) == 0;
+          bool ok = batch::furthest_along( x, y, z, 0, vec3( 1, 0, 0 ) ) == 0 &&
+                    batch::furthest_along( p, 0, vec3( 1, 0, 0 ) ) == 0;
           for( int k = 0; k < 64; ++k ) {
             const vec3 d = lattice != 0 && k < 13 ?
                              batch::direction_of_pair( uint32( k ) ) :
                              vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
             ok = ok && batch::furthest_along( x, y, z, n, d ) == first_along( x, y, z, n, d ) &&
-                 batch::furthest_along( x, y, z, n, -d ) == first_along( x, y, z, n, -d );
+                 batch::furthest_along( x, y, z, n, -d ) == first_along( x, y, z, n, -d ) &&
+                 batch::furthest_along( p, n, d ) == first_along( x, y, z, n, d ) &&
+                 batch::furthest_along( p, n, -d ) == first_along( x, y, z, n, -d );
           }
           INFO( ( lattice != 0 ? "lattice" : "random" ) << ", n = " << n );
           CHECK( ok );

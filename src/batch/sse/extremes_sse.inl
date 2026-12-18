@@ -15,6 +15,9 @@ namespace styx {
         static constexpr std::size_t blocks_from_13 = 3072;
         // furthest_along: from how many points the chains beat the max-then-search.
         static constexpr std::size_t chains_from = 8;
+        // furthest_along on vec3s: never at v1 and v2: the search was faster up to 16,384 points
+        // (2026-12-18, the support_scan exploration).
+        static constexpr std::size_t chains_aos_from = std::size_t( -1 );
       };
     } // namespace sse
 

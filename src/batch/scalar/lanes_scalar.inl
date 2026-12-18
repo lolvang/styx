@@ -48,6 +48,14 @@ namespace styx {
           z = p[i].z;
         }
 
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+        ) {
+          x = p[i].x;
+          y = p[i].y;
+          z = p[i].z;
+        }
+
         static STYX_FORCE_INLINE void gather_aos_full(
           const vec3 *p, const uint32 *idx, std::size_t, reg &x, reg &y, reg &z
         ) {

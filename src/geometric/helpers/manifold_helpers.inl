@@ -204,16 +204,11 @@ namespace styx {
           // A solid hull's face whose normal is closest to d; a flat hull's side when within 25
           // degrees, else the support point.
           const hull_data &h    = *s.core.params.hull.data;
-          uint32           best = 0;
-          fp64             most = -2;
-          for( uint32 k = 0; k < h.face_count; ++k ) {
-            const fp64 a = dot( h.normals[k], l );
-            if( a > most ) {
-              most = a;
-              best = k;
-            }
-          }
-          if( hull_has_faces( h ) && ( h.dimension == 3 || most >= feature_cos ) ) {
+          const uint32     best = batch::furthest_along( h.normals, h.face_count, l );
+          if(
+            hull_has_faces( h ) &&
+            ( h.dimension == 3 || ( h.face_count > 0 && dot( h.normals[best], l ) >= feature_cos ) )
+          ) {
             // The face walked into room for every vertex, the rest given back.
             uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
             f.count     = hull_face( h, best, ids );
@@ -230,8 +225,8 @@ namespace styx {
             f.points[0] = core_support( s.core, l );
           }
         } else if( s.core.type == shape_polygon_hull || s.core.type == shape_bundled_hull ) {
-          // As a hull's, the face read from its list; the bundled hull finds it with the SIMD
-          // scan (the lowest index among equals, as the loop).
+          // As a hull's, the face read from its list, found with the SIMD scan on the normals (the
+          // lowest index among equals): the bundled hull's arrays, the polygon hull's vec3s.
           polygon_view h    = s.core.type == shape_polygon_hull ?
                                 polygon_view_of( *s.core.params.polygon_hull.data ) :
                                 polygon_view_of( *s.core.params.bundled_hull.data );
@@ -242,16 +237,7 @@ namespace styx {
                      batch::furthest_along( b.nx, b.ny, b.nz, b.face_padded_count, l ) :
                      0;
           } else {
-            // The scan's formula (as hull_dot), so both hulls choose the same face.
-            fp64 most = -DBL_MAX;
-            for( uint32 k = 0; k < h.face_count; ++k ) {
-              const vec3 n = h.normals[k];
-              const fp64 a = n.x * l.x + n.y * l.y + n.z * l.z;
-              if( a > most ) {
-                most = a;
-                best = k;
-              }
-            }
+            best = batch::furthest_along( h.normals, h.face_count, l );
           }
           if(
             h.face_count > 0 &&

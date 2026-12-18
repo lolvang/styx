@@ -47,6 +47,11 @@ namespace styx {
     uint32 furthest_along(
       const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
     );
+
+    // The same over points[0] to points[n - 1], with the same formula and answer. Slower than the
+    // arrays above (about 1.75 times at avx, the transpose's shuffles), but for data that comes as
+    // vec3s it saves building them; at AVX-512 it takes 8 points a register.
+    uint32 furthest_along( const vec3 *points, std::size_t n, const vec3 &d );
   } // namespace batch
 } // namespace styx
 

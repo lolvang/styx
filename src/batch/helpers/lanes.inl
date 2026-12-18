@@ -13,3 +13,8 @@
 #include "../scalar/lanes_scalar.inl"
 #endif
 #endif
+
+// At AVX-512 also the wide lanes, for the scans that use them.
+#if defined( VECMATH_HAS_AVX512 )
+#include "../avx512/lanes_avx512.inl"
+#endif

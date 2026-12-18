@@ -83,6 +83,17 @@ namespace styx {
           z              = _mm_unpacklo_pd( p0.h[1], p1.h[1] );
         }
 
+        // Points i and i + 1, both there (no clamp).
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+        ) {
+          const vec3 &p0 = p[i];
+          const vec3 &p1 = p[i + 1];
+          x              = _mm_unpacklo_pd( p0.h[0], p1.h[0] );
+          y              = _mm_unpackhi_pd( p0.h[0], p1.h[0] );
+          z              = _mm_unpacklo_pd( p0.h[1], p1.h[1] );
+        }
+
         static STYX_FORCE_INLINE void gather_aos_full(
           const vec3 *p, const uint32 *idx, std::size_t stride, reg &x, reg &y, reg &z
         ) {

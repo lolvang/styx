@@ -114,6 +114,19 @@ namespace styx {
         }
 
 
+        // Points i to i + 3, all there (no clamps), transposed as load_aos does.
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+        ) {
+          const __m256d t0 = _mm256_unpacklo_pd( p[i].s, p[i + 1].s );
+          const __m256d t1 = _mm256_unpackhi_pd( p[i].s, p[i + 1].s );
+          const __m256d t2 = _mm256_unpacklo_pd( p[i + 2].s, p[i + 3].s );
+          const __m256d t3 = _mm256_unpackhi_pd( p[i + 2].s, p[i + 3].s );
+          x                = _mm256_permute2f128_pd( t0, t2, 0x20 );
+          y                = _mm256_permute2f128_pd( t1, t3, 0x20 );
+          z                = _mm256_permute2f128_pd( t0, t2, 0x31 );
+        }
+
         // Points p[idx[0]], p[idx[s]], p[idx[2 s]], p[idx[3 s]] (s = stride), all four, transposed:
         // for padded arrays, no clamps.
         static STYX_FORCE_INLINE void gather_aos_full(
