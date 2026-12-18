@@ -23,7 +23,7 @@ A sample is enough passes to read at least 16 MiB, the time is the fastest of th
 
 ```sh
 zig build block-reads-speed
-python build.py block-reads-speed
+python msvc.py block-reads-speed
 ```
 
 The numbers below were taken pinned to one core of the CCD with the 32 MiB L3 (AMD Ryzen 9 9950X3D), with `-Drun=false` and the exe started through `start /affinity`.

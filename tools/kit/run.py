@@ -10,7 +10,7 @@ runs are built, and every level for this CPU (clang's native target, gcc's -marc
 build the programs run one after another, pinned to one of the fastest cores, and the asm of
 their marked functions is extracted (tools/kit/asm.py).
 
-The building is done by zig build (clang), python build.py (MSVC) and
+The building is done by zig build (clang), python msvc.py (MSVC) and
 tools/linux/gcc_build.py (gcc), with -Drun=false and the
 CPU options; the bench-* steps then run through the same command, pinned, so their output is the
 one styx's own runs save. The explorations' programs run directly, one output file each.
@@ -29,7 +29,7 @@ runs anyway and machine.json records the changed files. A step that fails to bui
 that fails is logged and the run goes on; run.log ends with the list of what failed.
 
 The archive holds no user name, host name or path. Nothing is sent anywhere: the tester sends the
-archive themselves. Standard library only, like build.py.
+archive themselves. Standard library only, like msvc.py.
 """
 
 import sys
@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import asm  # noqa: E402  tools/kit/asm.py
-import build as styx_build  # noqa: E402  build.py: programs.json, levels, Visual Studio
+import msvc as styx_build  # noqa: E402  msvc.py: programs.json, levels, Visual Studio
 
 WINDOWS = sys.platform == "win32"
 EXE = ".exe" if WINDOWS else ""
@@ -100,7 +100,7 @@ class Entry:
         self.asm = None if asm_texts is False else asm.DEFAULT_MATCH + [str(t) for t in asm_texts]
 
     def programs(self, levels: list[str]) -> list[str]:
-        """An exploration's program names, as build.zig and build.py name them, for the levels
+        """An exploration's program names, as build.zig and msvc.py name them, for the levels
         this computer has; none when it lacks the entry's min_level."""
         min_level = self.spec.get("min_level")
         if isinstance(min_level, str) and min_level not in levels:
@@ -348,10 +348,10 @@ class Run:
         self.log.flush()
 
     def command(self, compiler: str, step: str) -> list[str]:
-        """The build command of a step: zig build, build.py or gcc_build.py."""
+        """The build command of a step: zig build, msvc.py or gcc_build.py."""
         if compiler == "clang":
             return ["zig", "build", step]
-        script = "build.py" if compiler == "msvc" else "tools/linux/gcc_build.py"
+        script = "msvc.py" if compiler == "msvc" else "tools/linux/gcc_build.py"
         return [sys.executable, script, step]
 
     def build_options(self, compiler: str, build: str) -> list[str]:

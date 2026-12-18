@@ -36,7 +36,7 @@ zig build avx-vec3-dot-exact
 ```
 
 ```bat
-python build.py avx-vec3-dot-exact
+python msvc.py avx-vec3-dot-exact
 ```
 
 ## What it showed (2026-12-04)

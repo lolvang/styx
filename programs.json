@@ -110,14 +110,14 @@
       "type": "enum",
       "values": ["blend", "AMD64", "INTEL64"],
       "default": "blend",
-      "help": "the bench-* and programs.json steps: MSVC's /favor, which tunes the code for one CPU vendor (build.py only)",
+      "help": "the bench-* and programs.json steps: MSVC's /favor, which tunes the code for one CPU vendor (msvc.py only)",
       "msvc_only": true
     },
     {
       "name": "bench-asm",
       "type": "bool",
       "default": "false",
-      "help": "bench-mixed, bench-chains and bench-simulation: also write each program's asm listing, gzipped, with source lines, to build/msvc/<step>/<program>.asm.gz (build.py only; zig build accepts it and writes none; about 6 s more per program)"
+      "help": "bench-mixed, bench-chains and bench-simulation: also write each program's asm listing, gzipped, with source lines, to build/msvc/<step>/<program>.asm.gz (msvc.py only; zig build accepts it and writes none; about 6 s more per program)"
     },
     {
       "name": "sim",

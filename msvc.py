@@ -1,10 +1,10 @@
 """MSVC build for styx, with the same steps and options as build.zig (zig build).
 
-    python build.py [steps...] [options...]      (or build_msvc.bat [steps...] [options...])
+    python msvc.py [steps...] [options...]      (or build_msvc.bat [steps...] [options...])
 
-Steps: `python build.py -l` lists them. With no step, the test program is built but not run.
+Steps: `python msvc.py -l` lists them. With no step, the test program is built but not run.
 Options are build.zig's, in zig's syntax: -Dname=value, a bare -Dname for a true bool, and
---release[=mode]. `python build.py -h` lists them.
+--release[=mode]. `python msvc.py -h` lists them.
 
 MSVC is found with vswhere (or the VCVARSALL environment variable naming vcvarsall.bat); its
 environment is read once and kept in build/msvc/vcvars.json. Output goes to build/msvc/<step>/.
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import NoReturn
 
 if sys.platform == "win32":
-    import _winapi  # GzipPipe's named pipe; Linux imports build.py only for programs.json (tools/kit)
+    import _winapi  # GzipPipe's named pipe; Linux imports msvc.py only for programs.json (tools/kit)
 
 from tools import single_header
 
@@ -119,7 +119,7 @@ def parse_args(argv: list[str]) -> tuple[list[str], Options]:
 
 
 def print_help() -> None:
-    print("usage: python build.py [steps...] [options...]\n")
+    print("usage: python msvc.py [steps...] [options...]\n")
     print("Steps:")
     print_steps()
     print("\nOptions (the same as zig build's):")
@@ -210,7 +210,7 @@ class Msvc:
 def host_levels() -> list[str]:
     """The levels this machine runs, from Windows' processor feature flags."""
     if sys.platform != "win32":
-        fail("build.py runs on Windows only")
+        fail("msvc.py runs on Windows only")
     k32 = ctypes.windll.kernel32
 
     def has(feature: int) -> bool:
@@ -316,7 +316,7 @@ _single_header_done = False
 
 def update_single_header(opts: Options) -> None:
     """Regenerates single_headers/styx.h from src/ (tools/single_header.py) unless
-    -Dsingle-header=false; once per run of build.py."""
+    -Dsingle-header=false; once per run of msvc.py."""
     global _single_header_done
     if _single_header_done or opts.get("single-header", True) is False:
         return
@@ -589,7 +589,7 @@ class Bench:
     """The (level, scalar) pairs of builds for the bench-* steps, as build.zig
     makes them: each level built for -Dbench-cpu (default: its oldest CPU), its scalar code for
     -Dbench-scalar-cpu (default: the level's CPU). A level the bench CPU or this machine lacks is
-    left out. Each program is built once per run of build.py; output goes to build/msvc/<step>/."""
+    left out. Each program is built once per run of msvc.py; output goes to build/msvc/<step>/."""
 
     def __init__(self, msvc: Msvc, opts: Options) -> None:
         self.msvc = msvc
@@ -621,7 +621,7 @@ class Bench:
         return Job(out, name, COMMON + RELEASE + ["-EHsc"], source, debug=False)
 
     def build(self, jobs: list[Job]) -> None:
-        """Builds the jobs not built yet in this run of build.py, in parallel; fails if any fails."""
+        """Builds the jobs not built yet in this run of msvc.py, in parallel; fails if any fails."""
         todo = [j for j in jobs if str(j.path("")) not in self.built]
         failed = build_all(self.msvc, todo)
         if failed:
@@ -838,12 +838,12 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]]) ->
 
 
 def add_steps(spec: Spec) -> None:
-    """STEPS: build.py's own steps with their descriptions from programs.json, then a step per
+    """STEPS: msvc.py's own steps with their descriptions from programs.json, then a step per
     programs.json program step name (entries sharing a name run in file order)."""
     for e in spec["steps"]:
         name = str(e["step"])
         if name not in STEP_FUNCS:
-            fail(f"programs.json: step {name} has no function in build.py")
+            fail(f"programs.json: step {name} has no function in msvc.py")
         STEPS[name] = (STEP_FUNCS[name], str(e["description"]))
     if set(STEPS) != set(STEP_FUNCS):
         fail(f"programs.json: steps missing: {', '.join(sorted(set(STEP_FUNCS) - set(STEPS)))}")
@@ -852,7 +852,7 @@ def add_steps(spec: Spec) -> None:
         groups.setdefault(str(p["step"]), []).append(p)
     for step, entries in groups.items():
         if step in STEPS:
-            fail(f"programs.json: step {step} is one of build.py's own")
+            fail(f"programs.json: step {step} is one of msvc.py's own")
 
         def run(msvc: Msvc, opts: Options, entries: list[dict[str, object]] = entries) -> None:
             run_programs(msvc, opts, entries)
@@ -876,7 +876,7 @@ STEP_FUNCS: dict[str, Callable[[Msvc, Options], None]] = {
 STEPS: dict[str, tuple[Callable[[Msvc, Options], None], str]] = {}
 
 
-# --- the README's build reference (python build.py readme [--check]) ---------------------------
+# --- the README's build reference (python msvc.py readme [--check]) ---------------------------
 
 README_PARTS = ("options", "steps")
 CODE_WORD = re.compile(r"[/<>_]|^-D|^--|^\w+\.\w+$")
@@ -972,7 +972,7 @@ def readme(spec: Spec, check: bool) -> int:
         new = f"{head}{begin}\n{readme_part(spec, part)}\n{end}{rest.split(end, 1)[1]}"
     if check:
         if new != text:
-            print("README.md: the build reference is out of date; run python build.py readme")
+            print("README.md: the build reference is out of date; run python msvc.py readme")
             return 1
         print("README.md: the build reference is up to date")
         return 0
@@ -993,7 +993,7 @@ def main(argv: list[str]) -> int:
         add_steps(spec)
         if argv[:1] == ["readme"]:
             if argv[1:] not in ([], ["--check"]):
-                fail("usage: python build.py readme [--check]")
+                fail("usage: python msvc.py readme [--check]")
             return readme(spec, check=argv[1:] == ["--check"])
         steps, opts = parse_args(argv)
         if opts.pop("help", False):
@@ -1006,7 +1006,7 @@ def main(argv: list[str]) -> int:
         program_args(opts)  # a bad -Dpargs fails before anything builds, as in zig build
         for s in steps:
             if s not in STEPS:
-                fail(f"no such step: {s} (python build.py -l lists them)")
+                fail(f"no such step: {s} (python msvc.py -l lists them)")
         msvc = Msvc()
         for s in steps or ["install"]:
             STEPS[s][0](msvc, opts)

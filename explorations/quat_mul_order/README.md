@@ -45,7 +45,7 @@ zig build quat-mul-order-accuracy
 ```
 
 ```bat
-python build.py quat-mul-order-accuracy
+python msvc.py quat-mul-order-accuracy
 ```
 
 The speeds come from `benchmarks/simd_paths` with a `quat *=` line added and every other

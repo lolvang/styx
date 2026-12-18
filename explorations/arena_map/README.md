@@ -41,7 +41,7 @@ zig build arena-map-speed
 ```
 
 ```bat
-python build.py arena-map-speed
+python msvc.py arena-map-speed
 ```
 
 Both build it in release and run it.

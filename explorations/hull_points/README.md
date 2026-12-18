@@ -25,7 +25,7 @@ zig build hull-points
 ```
 
 ```
-python build.py hull-points
+python msvc.py hull-points
 ```
 
 To smoke-run it, which takes well under a second, build it and pass "small".

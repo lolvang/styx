@@ -7,7 +7,7 @@ Every candidate gives the library's bits (exact.cpp, 1,000,000 random inputs per
 ```
 zig build wide-aligned-exact -Doptimize=ReleaseFast
 zig build wide-aligned-speed -Doptimize=ReleaseFast
-python build.py wide-aligned-speed --release=fast
+python msvc.py wide-aligned-speed --release=fast
 ```
 
 Measured on 2026-12-07 on Zen 5, clang (zig) and MSVC, each level built for its oldest CPU.

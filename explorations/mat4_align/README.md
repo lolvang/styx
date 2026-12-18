@@ -21,7 +21,7 @@ zig build mat4-align
 ```
 
 ```bat
-python build.py mat4-align
+python msvc.py mat4-align
 ```
 
 zig runs v4 and v3, leaving out the levels this machine lacks.

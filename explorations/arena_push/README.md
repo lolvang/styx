@@ -33,7 +33,7 @@ zig build arena-push-speed
 ```
 
 ```bat
-python build.py arena-push-speed
+python msvc.py arena-push-speed
 ```
 
 Both build it in release, like every program.

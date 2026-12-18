@@ -37,7 +37,7 @@ zig build hull-warm
 ```
 
 ```
-python build.py hull-warm
+python msvc.py hull-warm
 ```
 
 To smoke-run it, which takes about a second, build it and pass "small".

@@ -38,7 +38,7 @@ zig build hull-lean
 ```
 
 ```
-python build.py hull-lean
+python msvc.py hull-lean
 ```
 
 To smoke-run it, which takes about a second, build it and pass "small". Compiling with -DPHASES prints the build's time per phase.

@@ -18,8 +18,8 @@ zig build bench-simulation -Dsim=local-to-world -Dsim-runs=5
 ```
 
 ```bat
-python build.py bench-simulation -Dsim=local-to-world
-python build.py bench-simulation -Dsim=local-to-world -Dsim-runs=5
+python msvc.py bench-simulation -Dsim=local-to-world
+python msvc.py bench-simulation -Dsim=local-to-world -Dsim-runs=5
 ```
 
 `-Dsim` is required: a comma-separated list of exact names from the table below. Spaces around

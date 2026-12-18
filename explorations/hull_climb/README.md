@@ -23,7 +23,7 @@ zig build hull-climb
 ```
 
 ```
-python build.py hull-climb
+python msvc.py hull-climb
 ```
 
 To smoke-run it, which takes a few seconds, build it and pass "small".

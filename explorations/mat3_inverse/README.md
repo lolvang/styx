@@ -47,7 +47,7 @@ zig build mat3-inverse-exact
 ```
 
 ```bat
-python build.py mat3-inverse-exact
+python msvc.py mat3-inverse-exact
 ```
 
 FMA contraction is off in `exact.cpp` (`#pragma clang fp contract`; MSVC doesn't contract by

@@ -42,7 +42,7 @@ zig build arena-array-speed
 ```
 
 ```bat
-python build.py arena-array-speed
+python msvc.py arena-array-speed
 ```
 
 Both build it in release and run it. The largest size needs about 1.5 GB of memory.

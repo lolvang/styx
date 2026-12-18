@@ -179,7 +179,7 @@ fn benchTarget(b: *std.Build, base: std.Build.ResolvedTarget, cpu: ?[]const u8) 
   return b.resolveTargetQuery(q);
 }
 
-// -Dpargs as program arguments, split as build.py's program_args does: spaces separate them, a
+// -Dpargs as program arguments, split as msvc.py's program_args does: spaces separate them, a
 // '...' or "..." part keeps its spaces and loses its quotes (--foo='1 2 3' is the one argument
 // --foo=1 2 3), and there are no escapes.
 fn splitArgs(b: *std.Build, s: []const u8) []const []const u8 {
@@ -217,7 +217,7 @@ fn splitArgs(b: *std.Build, s: []const u8) []const []const u8 {
 }
 
 // Where the programs go and whether they run. Every step copies its programs with their PDBs to
-// build/clang/<step>/ (build.py: build/msvc/<step>/), fixed paths for a debugger; zig's cache
+// build/clang/<step>/ (msvc.py: build/msvc/<step>/), fixed paths for a debugger; zig's cache
 // paths change with every change to the build. -Drun=false builds and copies without running.
 const Out = struct {
   b: *std.Build,
@@ -408,10 +408,10 @@ const ProgramSpec = struct {
   min_level: ?Level = null,
   macros: []const []const u8 = &.{},
   single_header: bool = false,
-  kit: ?std.json.Value = null, // the benchmark kit's entry, read by tools/kit (build.py checks it)
+  kit: ?std.json.Value = null, // the benchmark kit's entry, read by tools/kit (msvc.py checks it)
 };
 
-// An option of the build (both tools): its help text and default, for zig build --help, build.py
+// An option of the build (both tools): its help text and default, for zig build --help, msvc.py
 // -h and the README. Options marked standard are declared by zig itself (its own help text).
 const OptionSpec = struct {
   name: []const u8,
@@ -434,7 +434,7 @@ const StepSpec = struct {
   kit: ?std.json.Value = null, // as ProgramSpec's
 };
 
-// programs.json: the options, the steps and the programs, read by build.zig and build.py.
+// programs.json: the options, the steps and the programs, read by build.zig and msvc.py.
 const Spec = struct {
   options: []const OptionSpec,
   steps: []const StepSpec,
@@ -451,7 +451,7 @@ const Spec = struct {
     };
   }
 
-  // The option's help text with its default, as zig build --help and build.py -h show it.
+  // The option's help text with its default, as zig build --help and msvc.py -h show it.
   fn option(self: Spec, b: *std.Build, name: []const u8) []const u8 {
     for (self.options) |o| {
       if (std.mem.eql(u8, o.name, name)) {
@@ -472,7 +472,7 @@ const Spec = struct {
   }
 };
 
-// The steps listed in programs.json (the explorations; build.py reads the same file for MSVC).
+// The steps listed in programs.json (the explorations; msvc.py reads the same file for MSVC).
 // Each entry builds its source in release and runs it, once per level if it has levels (with
 // VECMATH_<LEVEL> unless level_macro is false, the program named <step>-<level>), else once
 // (named <step>). cpu: "target" builds for the target CPU (default: this machine), "oldest" for
@@ -601,7 +601,7 @@ pub fn build(b: *std.Build) void {
   if (bench_scalar_cpu != null) {
     checkRunsHere(b, "bench-scalar-cpu", benchTarget(b, target, bench_scalar_cpu).result.cpu);
   }
-  // Declared so both builds take the same options; only build.py (cl -Fa) writes listings.
+  // Declared so both builds take the same options; only msvc.py (cl -Fa) writes listings.
   _ = b.option(bool, "bench-asm", spec.option(b, "bench-asm"));
   const sim = b.option([]const u8, "sim", spec.option(b, "sim"));
   const sim_runs = b.option(u32, "sim-runs", spec.option(b, "sim-runs"));

@@ -58,8 +58,8 @@ zig build mat4f-avx-speed
 ```
 
 ```bat
-python build.py mat4f-avx-exact
-python build.py mat4f-avx-speed
+python msvc.py mat4f-avx-exact
+python msvc.py mat4f-avx-speed
 ```
 
 zig leaves out the levels this machine lacks, and the speed comparison needs AVX-512.

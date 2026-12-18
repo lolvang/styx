@@ -4,7 +4,7 @@
 
 ```sh
 zig build mem-equal-speed
-python build.py mem-equal-speed
+python msvc.py mem-equal-speed
 zig build mem-equal-speed -Dpargs=short
 ```
 
@@ -121,7 +121,7 @@ Below 64 bytes every range takes 1.05-1.34 ns, up to 3.2 times faster. The one l
 
 ## A three-way compare (2026-12-11)
 
-`compare.cpp` asks the same question for an order: negative, zero or positive by the first differing byte, read as unsigned, as memcmp gives it. It would serve `str_slice`'s `compare` and `<`, and so sorting by name. Its variants return -1, 0 or 1, and the program checks each against memcmp's sign at every length up to 600, at every position of one difference, both ways round. It runs with `zig build mem-compare-speed` (or `python build.py`), and with `-Dpargs=short` only the random lengths.
+`compare.cpp` asks the same question for an order: negative, zero or positive by the first differing byte, read as unsigned, as memcmp gives it. It would serve `str_slice`'s `compare` and `<`, and so sorting by name. Its variants return -1, 0 or 1, and the program checks each against memcmp's sign at every length up to 600, at every position of one difference, both ways round. It runs with `zig build mem-compare-speed` (or `python msvc.py`), and with `-Dpargs=short` only the random lengths.
 
 The random tables are those of the equality program, except that a differing test compares with a smaller or a greater byte at random, so the sign can't be predicted.
 

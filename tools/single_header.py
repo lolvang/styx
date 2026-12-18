@@ -8,7 +8,7 @@ quom is run as `python -m quom` with this script's Python, or as the QUOM enviro
 names it. Install it with: python -m pip install --user quom
 
 build.zig runs this script (zig build regenerates the header before building the tests) and
-build.py imports it.
+msvc.py imports it.
 """
 
 import os

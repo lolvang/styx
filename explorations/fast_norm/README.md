@@ -92,9 +92,9 @@ zig build fast-norm-divider
 ```
 
 ```bat
-python build.py fast-norm-variants
-python build.py fast-norm-soft-sqrt
-python build.py fast-norm-divider
+python msvc.py fast-norm-variants
+python msvc.py fast-norm-soft-sqrt
+python msvc.py fast-norm-divider
 ```
 
 `variants.cpp`, `soft_sqrt.cpp` and `divider.cpp` need AVX2 + FMA (`min_level` v3); their compiler

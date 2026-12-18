@@ -28,8 +28,8 @@ zig build sincos-accuracy -Dcpu=x86_64   # SSE2 only: the branches without FMA/A
 MSVC (the same steps and options; `sincos-bench` needs AVX2, its `min_level` is v3):
 
 ```bat
-python build.py sincos-bench
-python build.py sincos-accuracy
+python msvc.py sincos-bench
+python msvc.py sincos-accuracy
 ```
 
 ## What it showed

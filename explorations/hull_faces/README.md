@@ -29,7 +29,7 @@ zig build hull-faces
 ```
 
 ```
-python build.py hull-faces
+python msvc.py hull-faces
 ```
 
 To smoke-run it, which takes about a second, build it and pass "small".

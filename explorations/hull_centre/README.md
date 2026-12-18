@@ -39,7 +39,7 @@ zig build hull-centre
 ```
 
 ```
-python build.py hull-centre
+python msvc.py hull-centre
 ```
 
 ## Results

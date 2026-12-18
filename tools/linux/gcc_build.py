@@ -26,7 +26,7 @@ from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-import build as B  # noqa: E402  build.py: programs.json, the option parser, levels
+import msvc as B  # noqa: E402  msvc.py: programs.json, the option parser, levels
 
 OUT = ROOT / "build" / "gcc"
 GXX = ["g++", "-std=c++17", "-O2", "-DNDEBUG", "-fno-omit-frame-pointer", "-fno-stack-protector",
@@ -194,7 +194,7 @@ def gcc_version() -> str:
 
 
 def programs(step: str, entries: list[dict[str, object]], opts: B.Options) -> None:
-    """A programs.json step, as build.zig's addPrograms makes it (see build.py's run_programs)."""
+    """A programs.json step, as build.zig's addPrograms makes it (see msvc.py's run_programs)."""
     host = host_levels()
     jobs: list[Job] = []
     for p in entries:

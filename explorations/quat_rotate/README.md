@@ -38,7 +38,7 @@ zig build quat-rotate-exact
 ```
 
 ```bat
-python build.py quat-rotate-exact
+python msvc.py quat-rotate-exact
 ```
 
 FMA contraction is off in `exact.cpp` (`#pragma clang fp contract`; MSVC doesn't contract by

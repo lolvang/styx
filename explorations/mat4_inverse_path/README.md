@@ -48,8 +48,8 @@ zig build mat4-inverse-path-speed
 ```
 
 ```bat
-python build.py mat4-inverse-path-exact
-python build.py mat4-inverse-path-speed
+python msvc.py mat4-inverse-path-exact
+python msvc.py mat4-inverse-path-speed
 ```
 
 ## What it showed (2026-12-08, Ryzen 9 9950X3D, Zen 5)

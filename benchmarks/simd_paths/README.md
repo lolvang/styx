@@ -77,18 +77,18 @@ MSVC takes the same step and options; a CPU maps to the `-arch` switch of its le
 machine's highest):
 
 ```bat
-python build.py bench-simd-paths
-python build.py bench-simd-paths -Dfast-trig
-python build.py bench-simd-paths -Dbench-cpu=x86_64_v3 -Dbench-scalar-cpu=x86_64_v4
-python build.py bench-simd-paths -Dfast-simd -Dfast-trig=false
+python msvc.py bench-simd-paths
+python msvc.py bench-simd-paths -Dfast-trig
+python msvc.py bench-simd-paths -Dbench-cpu=x86_64_v3 -Dbench-scalar-cpu=x86_64_v4
+python msvc.py bench-simd-paths -Dfast-simd -Dfast-trig=false
 ```
 
-build.py writes the programs and their raw results (`bench-v3-x86_64_v3.txt`,
+msvc.py writes the programs and their raw results (`bench-v3-x86_64_v3.txt`,
 `bench-scalar-x86_64_v3.txt` and so on) to `build\msvc\bench-simd-paths`.
 
 ## Reading the asm
 
-build.py also writes an asm listing per MSVC build, gzipped (`bench-v3-x86_64_v3.asm.gz` and so
+msvc.py also writes an asm listing per MSVC build, gzipped (`bench-v3-x86_64_v3.asm.gz` and so
 on), with the source lines as comments. To find an operation, search it for its `BENCH(` line,
 e.g. `rg -z -n "BENCH\( \"mat4 inverse\"" build\msvc\bench-simd-paths\bench-v3-x86_64_v3.asm.gz`, or
 open it with `zless`.

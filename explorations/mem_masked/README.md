@@ -4,7 +4,7 @@ At v4, `mem::copy`, `mem::equal` and `mem::compare` handle every length below 64
 
 ```sh
 zig build mem-masked-speed
-python build.py mem-masked-speed
+python msvc.py mem-masked-speed
 zig build mem-masked-speed -Dpargs=clock    # one part: copy, equal, compare, large or clock
 ```
 

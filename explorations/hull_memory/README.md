@@ -15,7 +15,7 @@ zig build hull-memory
 ```
 
 ```
-python build.py hull-memory
+python msvc.py hull-memory
 ```
 
 ## Results

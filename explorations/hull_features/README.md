@@ -47,7 +47,7 @@ zig build hull-features
 ```
 
 ```
-python build.py hull-features
+python msvc.py hull-features
 ```
 
 To smoke-run it, which takes well under a second, build it and pass "small".

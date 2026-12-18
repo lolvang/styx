@@ -53,7 +53,7 @@ zig build arena-string-speed
 ```
 
 ```bat
-python build.py arena-string-speed
+python msvc.py arena-string-speed
 ```
 
 Both build it in release. It runs in about 4 seconds.

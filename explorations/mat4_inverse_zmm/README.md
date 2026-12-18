@@ -49,8 +49,8 @@ zig build mat4-inverse-zmm-speed
 ```
 
 ```bat
-python build.py mat4-inverse-zmm-exact
-python build.py mat4-inverse-zmm-speed
+python msvc.py mat4-inverse-zmm-exact
+python msvc.py mat4-inverse-zmm-speed
 ```
 
 ## What it showed (2026-12-06, Ryzen 9 9950X3D, Zen 5)

@@ -27,7 +27,7 @@ zig build collision-bench
 ```
 
 ```
-python build.py collision-bench
+python msvc.py collision-bench
 ```
 
 For the hybrid, `collision-hybrid` in place of `collision-bench`.

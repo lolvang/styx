@@ -28,7 +28,7 @@ zig build hull-cells
 ```
 
 ```
-python build.py hull-cells
+python msvc.py hull-cells
 ```
 
 To smoke-run it, which takes well under a second, build it and pass "small".

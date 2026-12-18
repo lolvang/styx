@@ -32,7 +32,7 @@ zig build manifold-face
 ```
 
 ```
-python build.py manifold-face
+python msvc.py manifold-face
 ```
 
 To smoke-run it, build it and pass "small".

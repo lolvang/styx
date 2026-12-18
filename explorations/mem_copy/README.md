@@ -4,7 +4,7 @@
 
 ```sh
 zig build mem-copy-speed
-python build.py mem-copy-speed
+python msvc.py mem-copy-speed
 ```
 
 The variants are styx's exact pieces (the layout of the compile-time copy, which the run-time copy used below 256 bytes until 2026-12-11), its large path (an unaligned head, then aligned pieces four per loop, then an overlapping last piece), one `rep movsb`, the C runtime's memcpy, non-temporal stores (`mem::copy_stream`), and `mem::copy` as it is. Each runs with source and destination 64-byte aligned, and with the destination 13 and the source 7 bytes past a boundary.
@@ -49,7 +49,7 @@ It now copies as zig's memcpy does. One branch per factor of 4 in n picks a widt
 
 Both the short copy and the large path are out-of-line calls, as memcpy is. Inlined into the caller, clang saved the large path's registers on every short copy (0.3-0.5 ns) and stopped inlining the string builder's append around the copy, which made the builder slower than with the old copy.
 
-The table below runs on its own with the argument `short`: `zig build mem-copy-speed -Dpargs=short` (or `python build.py`). Each copy takes the next of 65536 lengths drawn evenly from a range; with 4096 lengths repeated, the branch predictor learned part of the sequence and times moved by up to 2x between runs and builds. dst is 13 and src 7 bytes past a boundary, 2 KiB apart in their pages.
+The table below runs on its own with the argument `short`: `zig build mem-copy-speed -Dpargs=short` (or `python msvc.py`). Each copy takes the next of 65536 lengths drawn evenly from a range; with 4096 lengths repeated, the branch predictor learned part of the sequence and times moved by up to 2x between runs and builds. dst is 13 and src 7 bytes past a boundary, 2 KiB apart in their pages.
 
 ns per copy, lower is better, pinned to CPU 16; pieces = the old copy (kept in speed.cpp), copy = `mem::copy` now, memcpy = the C runtime's (zig's compiler_rt memcpy on clang, the UCRT's on MSVC). clang / MSVC:
 

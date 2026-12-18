@@ -30,7 +30,7 @@ zig build arena-stats-cost
 ```
 
 ```bat
-python build.py arena-stats-cost
+python msvc.py arena-stats-cost
 ```
 
 ## What it showed (2026-12-06)

@@ -43,7 +43,7 @@ zig build arena-fill-speed
 ```
 
 ```bat
-python build.py arena-fill-speed
+python msvc.py arena-fill-speed
 ```
 
 Both build it in release. The large arrays need about 800 MB of memory.
