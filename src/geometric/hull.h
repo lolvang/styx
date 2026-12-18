@@ -350,6 +350,45 @@ namespace styx {
       const gift_wrap_options &options
     );
 
+    // The exact grid hull, Bullet's idea (plan 9b's third builder family): the input is snapped
+    // to a uniform grid of `resolution` cells across its bounding box's longest side, points in
+    // one cell becoming one point, and the exact hull of those grid points is built with no
+    // tolerance at all: every sign test is exact, so points nearly on a plane become exactly on
+    // it and nearly coplanar faces exactly one polygon. Noisy input thus gives flat faces and no
+    // slivers. The vertices are grid points, not input points: each lies within half a cell's
+    // diagonal of the input point it came from, so the hull may stand outside the input and the
+    // input outside it by up to that (the report's overshoot and error, with measure_error).
+    // Bullet builds by divide and conquer in 128-bit arithmetic; this builds by Quickhull in
+    // fp64, exact up to a resolution of 65,536 (larger values are clamped to it). Flat input, a
+    // line or one point after snapping go to Quickhull at tolerance 0. The report's
+    // build_points is the number of distinct grid points. The layouts and memory are as the
+    // Quickhull overloads'; scratch also takes about 70 bytes per input point, given back.
+    struct grid_hull_options {
+      fp64 resolution    = 10216; // cells across the longest side (Bullet's), 1 to 65,536
+      bool measure_error = false; // the report's error and overshoot
+    };
+
+    convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+
     // The thin-face check, Box3D's, on a finished hull: Box3D fails a build with a face
     // narrower than 0.001 of its extent; here it is a separate check, for testing assets before
     // they are used. A face's width is, over its edges, the furthest corner from the edge's

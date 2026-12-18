@@ -23681,6 +23681,45 @@ namespace styx {
       const gift_wrap_options &options
     );
 
+    // The exact grid hull, Bullet's idea (plan 9b's third builder family): the input is snapped
+    // to a uniform grid of `resolution` cells across its bounding box's longest side, points in
+    // one cell becoming one point, and the exact hull of those grid points is built with no
+    // tolerance at all: every sign test is exact, so points nearly on a plane become exactly on
+    // it and nearly coplanar faces exactly one polygon. Noisy input thus gives flat faces and no
+    // slivers. The vertices are grid points, not input points: each lies within half a cell's
+    // diagonal of the input point it came from, so the hull may stand outside the input and the
+    // input outside it by up to that (the report's overshoot and error, with measure_error).
+    // Bullet builds by divide and conquer in 128-bit arithmetic; this builds by Quickhull in
+    // fp64, exact up to a resolution of 65,536 (larger values are clamped to it). Flat input, a
+    // line or one point after snapping go to Quickhull at tolerance 0. The report's
+    // build_points is the number of distinct grid points. The layouts and memory are as the
+    // Quickhull overloads'; scratch also takes about 70 bytes per input point, given back.
+    struct grid_hull_options {
+      fp64 resolution    = 10216; // cells across the longest side (Bullet's), 1 to 65,536
+      bool measure_error = false; // the report's error and overshoot
+    };
+
+    convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+
     // The thin-face check, Box3D's, on a finished hull: Box3D fails a build with a face
     // narrower than 0.001 of its extent; here it is a separate check, for testing assets before
     // they are used. A face's width is, over its edges, the furthest corner from the edge's
@@ -27821,6 +27860,508 @@ namespace styx {
         return g;
       }
 
+      // ---- The exact grid hull (grid_hull_options, hull.h) ------------------------------------
+
+      // The largest grid resolution whose predicates stay exact in fp64. A snapped point's
+      // coordinates are integers in [0, R]; a face normal, the cross product of two edge
+      // differences, has integer parts below 2 R^2, and a point's height above a face, the
+      // normal dotted with the point less the normal dotted with a corner, is an integer below
+      // 6 R^3 (its products below 2 R^3). For R = 2^16 that is below 2^51, inside fp64's 2^53.
+      constexpr fp64 gh_resolution_limit = 65536;
+
+      // The input snapped to a uniform grid, as a set: points that snap to the same cell are one
+      // point. A point's cell is its offset from the bounding box's low corner over the step,
+      // rounded to the nearest integer; the key packs the three cells, 20 bits each, into one
+      // 64-bit integer for an open-addressing table in scratch. The distinct points are kept in
+      // the order they were first met: their cells as fp64 (exact integers) for the predicates
+      // and their snapped positions in the input's space for the hull.
+      struct gh_points {
+        fp64   *gx; // count each: the cells
+        fp64   *gy;
+        fp64   *gz;
+        vec3   *at;    // the snapped positions, low + cell * step
+        uint64 *keys;  // the table: a key, or ~0 for an empty slot
+        uint32 *index; // the table: the point a key stands for
+        uint32  mask;
+        uint32  count;
+        vec3    low;
+        fp64    step;
+        fp64    inv; // 1 / step
+      };
+
+      inline gh_points gh_make_points(
+        const vec3 *points, std::size_t n, fp64 resolution, mem::arena_ref scratch
+      ) {
+        gh_points s;
+        vec3      lo = points[0], hi = points[0];
+        for( std::size_t i = 1; i < n; ++i ) {
+          const vec3 &p = points[i];
+          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
+          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
+        }
+        const vec3 ext  = hi - lo;
+        fp64       wide = ext.x > ext.y ? ext.x : ext.y;
+        wide            = ext.z > wide ? ext.z : wide;
+        const fp64 r    = std::floor( resolution );
+        s.low           = lo;
+        s.step          = wide > 0 ? wide / r : 1;
+        s.inv           = 1 / s.step;
+        s.count         = 0;
+        uint32 size     = 64;
+        while( size < 2 * n ) {
+          size *= 2;
+        }
+        s.mask  = size - 1;
+        s.keys  = scratch.push_array<uint64>( size );
+        s.index = scratch.push_array<uint32>( size );
+        for( uint32 i = 0; i < size; ++i ) {
+          s.keys[i] = ~uint64( 0 );
+        }
+        s.gx = scratch.push_array<fp64>( n );
+        s.gy = scratch.push_array<fp64>( n );
+        s.gz = scratch.push_array<fp64>( n );
+        s.at = scratch.push_array<vec3>( n );
+        return s;
+      }
+
+      // Adds p's cell to the set; returns its point, new or the one already there. Cells are
+      // clamped to [0, R], as rounding the far side's offset over the step may give R + 1 ulp.
+      inline uint32 gh_add( gh_points &s, const vec3 &p, fp64 r ) {
+        fp64 cx          = std::floor( ( p.x - s.low.x ) * s.inv + 0.5 );
+        fp64 cy          = std::floor( ( p.y - s.low.y ) * s.inv + 0.5 );
+        fp64 cz          = std::floor( ( p.z - s.low.z ) * s.inv + 0.5 );
+        cx               = cx < 0 ? 0 : ( cx > r ? r : cx );
+        cy               = cy < 0 ? 0 : ( cy > r ? r : cy );
+        cz               = cz < 0 ? 0 : ( cz > r ? r : cz );
+        const uint64 key = uint64( cx ) | ( uint64( cy ) << 20 ) | ( uint64( cz ) << 40 );
+        uint32       i   = uint32( ( key * 0x9E3779B97F4A7C15ull ) >> 32 ) & s.mask;
+        while( s.keys[i] != ~uint64( 0 ) ) {
+          if( s.keys[i] == key ) {
+            return s.index[i];
+          }
+          i = ( i + 1 ) & s.mask;
+        }
+        const uint32 k = s.count++;
+        s.keys[i]      = key;
+        s.index[i]     = k;
+        s.gx[k]        = cx;
+        s.gy[k]        = cy;
+        s.gz[k]        = cz;
+        s.at[k]        = s.low + vec3( cx, cy, cz ) * s.step;
+        return k;
+      }
+
+      // A triangle of the exact hull: its corners counter-clockwise seen from outside, the face
+      // across each edge (edge e runs from v[e] to v[( e + 1 ) % 3]), its plane in cells with an
+      // integer normal (never normalised, so every height is exact), and the points above it as
+      // a list through gh_build's next.
+      struct gh_face {
+        fp64   nx, ny, nz;
+        fp64   d;   // n . p == d on the plane
+        fp64   len; // |n|, to rank heights over different faces
+        uint32 v[3];
+        uint32 n[3];
+        uint32 head; // the first point above it, qh_none for none
+        uint32 mark; // the search that last visited it: 2s seen, 2s + 1 tested and not seen
+        bool   alive;
+        bool   queued; // its slot is in the work stack (once at most, so the stack fits)
+      };
+
+      // A horizon edge a -> b of the visible region, and the face g beyond it with its edge ge.
+      struct gh_rim {
+        uint32 a;
+        uint32 b;
+        uint32 g;
+        uint32 ge;
+      };
+
+      inline fp64 gh_height( const gh_face &f, const gh_points &s, uint32 p ) {
+        return f.nx * s.gx[p] + f.ny * s.gy[p] + f.nz * s.gz[p] - f.d;
+      }
+
+      inline void gh_plane( gh_face &f, const gh_points &s ) {
+        const uint32 a = f.v[0], b = f.v[1], c = f.v[2];
+        const fp64   ux = s.gx[b] - s.gx[a], uy = s.gy[b] - s.gy[a], uz = s.gz[b] - s.gz[a];
+        const fp64   wx = s.gx[c] - s.gx[a], wy = s.gy[c] - s.gy[a], wz = s.gz[c] - s.gz[a];
+        f.nx  = uy * wz - uz * wy;
+        f.ny  = uz * wx - ux * wz;
+        f.nz  = ux * wy - uy * wx;
+        f.d   = f.nx * s.gx[a] + f.ny * s.gy[a] + f.nz * s.gz[a];
+        f.len = sqrt( f.nx * f.nx + f.ny * f.ny + f.nz * f.nz );
+      }
+
+      // The first tetrahedron's corners, or fewer than 4 when the points are flat, on a line or
+      // one point. Extremes: the lowest x, the point furthest from it, the one furthest from
+      // their line, the one furthest from their plane. Zero tests are exact; the ranking of
+      // distances from the line may round, which only changes which point is picked.
+      struct gh_start {
+        uint32 v[4];
+        uint32 count;
+      };
+
+      inline gh_start gh_first( const gh_points &s ) {
+        gh_start t;
+        t.count = 0;
+        if( s.count == 0 ) {
+          return t;
+        }
+        uint32 a = 0;
+        for( uint32 i = 1; i < s.count; ++i ) {
+          a = s.gx[i] < s.gx[a] ? i : a;
+        }
+        t.v[t.count++] = a;
+        uint32 b       = a;
+        fp64   best    = 0;
+        for( uint32 i = 0; i < s.count; ++i ) {
+          const fp64 dx = s.gx[i] - s.gx[a], dy = s.gy[i] - s.gy[a], dz = s.gz[i] - s.gz[a];
+          const fp64 d2 = dx * dx + dy * dy + dz * dz;
+          if( d2 > best ) {
+            best = d2;
+            b    = i;
+          }
+        }
+        if( best == 0 ) {
+          return t;
+        }
+        t.v[t.count++] = b;
+        const fp64 ux = s.gx[b] - s.gx[a], uy = s.gy[b] - s.gy[a], uz = s.gz[b] - s.gz[a];
+        uint32     c = a;
+        best         = 0;
+        for( uint32 i = 0; i < s.count; ++i ) {
+          const fp64 wx = s.gx[i] - s.gx[a], wy = s.gy[i] - s.gy[a], wz = s.gz[i] - s.gz[a];
+          const fp64 cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx;
+          const fp64 c2 = cx * cx + cy * cy + cz * cz; // 0 exactly when every part is
+          if( c2 > best ) {
+            best = c2;
+            c    = i;
+          }
+        }
+        if( best == 0 ) {
+          return t;
+        }
+        t.v[t.count++] = c;
+        gh_face f;
+        f.v[0] = a;
+        f.v[1] = b;
+        f.v[2] = c;
+        gh_plane( f, s );
+        uint32 e = a;
+        best     = 0;
+        for( uint32 i = 0; i < s.count; ++i ) {
+          const fp64 h = fabs( gh_height( f, s, i ) );
+          if( h > best ) {
+            best = h;
+            e    = i;
+          }
+        }
+        if( best == 0 ) {
+          return t;
+        }
+        t.v[t.count++] = e;
+        return t;
+      }
+
+      // The exact hull of the grid points, as polygons over their indices: Quickhull with every
+      // sign test exact, so a point exactly on a face's plane is never above it. Faces that lie
+      // in one plane are joined into one polygon, and polygon corners that lie on a straight
+      // edge (a point added beyond the end of an edge leaves the old end inside it) are dropped.
+      struct gh_polys {
+        qh_polys polys;
+        bool     solid;
+      };
+
+      inline gh_polys gh_build( const gh_points &s, const gh_start &t, mem::arena_ref scratch ) {
+        const uint32 m      = s.count;
+        const uint32 room   = 2 * m + 8;
+        gh_face     *faces  = scratch.push_array<gh_face>( room );
+        uint32      *spare  = scratch.push_array<uint32>( room ); // dead faces' slots
+        uint32       spares = 0, used = 0;
+        uint32      *next   = scratch.push_array<uint32>( m );    // point lists
+        uint32      *work   = scratch.push_array<uint32>( room ); // slots with points
+        uint32      *stack  = scratch.push_array<uint32>( room ); // the visible search
+        uint32      *seen   = scratch.push_array<uint32>( room ); // the visible faces
+        gh_rim      *rim    = scratch.push_array<gh_rim>( room ); // the horizon
+        uint32      *opened = scratch.push_array<uint32>( m );    // new face starting at a
+        uint32      *loose  = scratch.push_array<uint32>( m );    // points to reassign
+        uint32       works = 0, search = 1;
+
+        // The tetrahedron, its faces turned outward against the fourth corner.
+        const uint32 tv[4][3] =
+          { { t.v[0], t.v[1], t.v[2] },
+            { t.v[0], t.v[3], t.v[1] },
+            { t.v[1], t.v[3], t.v[2] },
+            { t.v[2], t.v[3], t.v[0] } };
+        gh_face probe;
+        probe.v[0] = tv[0][0];
+        probe.v[1] = tv[0][1];
+        probe.v[2] = tv[0][2];
+        gh_plane( probe, s );
+        const bool flip = gh_height( probe, s, t.v[3] ) > 0;
+        for( uint32 k = 0; k < 4; ++k ) {
+          gh_face &f = faces[used++];
+          f.v[0]     = tv[k][0];
+          f.v[1]     = flip ? tv[k][2] : tv[k][1];
+          f.v[2]     = flip ? tv[k][1] : tv[k][2];
+          f.head     = qh_none;
+          f.mark     = 0;
+          f.alive    = true;
+          f.queued   = false;
+          gh_plane( f, s );
+        }
+        for( uint32 k = 0; k < 4; ++k ) {
+          for( uint32 e = 0; e < 3; ++e ) {
+            const uint32 a = faces[k].v[e], b = faces[k].v[( e + 1 ) % 3];
+            for( uint32 j = 0; j < 4; ++j ) {
+              for( uint32 g = 0; g < 3; ++g ) {
+                if( faces[j].v[g] == b && faces[j].v[( g + 1 ) % 3] == a ) {
+                  faces[k].n[e] = j;
+                }
+              }
+            }
+          }
+        }
+        // Each other point onto the list of the first face it is above; the rest lie inside.
+        for( uint32 i = 0; i < m; ++i ) {
+          if( i == t.v[0] || i == t.v[1] || i == t.v[2] || i == t.v[3] ) {
+            continue;
+          }
+          for( uint32 k = 0; k < 4; ++k ) {
+            if( gh_height( faces[k], s, i ) > 0 ) {
+              next[i]       = faces[k].head;
+              faces[k].head = i;
+              break;
+            }
+          }
+        }
+        for( uint32 k = 0; k < 4; ++k ) {
+          if( faces[k].head != qh_none ) {
+            faces[k].queued = true;
+            work[works++]   = k;
+          }
+        }
+
+        while( works > 0 ) {
+          const uint32 f0  = work[--works];
+          faces[f0].queued = false;
+          if( !faces[f0].alive || faces[f0].head == qh_none ) {
+            continue;
+          }
+          // The eye: the face's highest point.
+          uint32 eye = faces[f0].head;
+          fp64   top = gh_height( faces[f0], s, eye );
+          for( uint32 p = next[eye]; p != qh_none; p = next[p] ) {
+            const fp64 h = gh_height( faces[f0], s, p );
+            if( h > top ) {
+              top = h;
+              eye = p;
+            }
+          }
+          // The faces the eye is above, from f0 across edges; the horizon where it isn't.
+          ++search;
+          uint32 tops = 0, seens = 0, rims = 0;
+          faces[f0].mark = 2 * search;
+          stack[tops++]  = f0;
+          while( tops > 0 ) {
+            const uint32 f = stack[--tops];
+            seen[seens++]  = f;
+            for( uint32 e = 0; e < 3; ++e ) {
+              const uint32 g = faces[f].n[e];
+              if( faces[g].mark == 2 * search ) {
+                continue;
+              }
+              if( faces[g].mark != 2 * search + 1 && gh_height( faces[g], s, eye ) > 0 ) {
+                faces[g].mark = 2 * search;
+                stack[tops++] = g;
+                continue;
+              }
+              faces[g].mark  = 2 * search + 1;
+              const uint32 a = faces[f].v[e], b = faces[f].v[( e + 1 ) % 3];
+              uint32       ge = 0;
+              while( !( faces[g].v[ge] == b && faces[g].v[( ge + 1 ) % 3] == a ) ) {
+                ++ge;
+              }
+              rim[rims++] = gh_rim{ a, b, g, ge };
+            }
+          }
+          // The visible faces' points, but the eye, wait to be placed again; the faces die.
+          uint32 looses = 0;
+          for( uint32 k = 0; k < seens; ++k ) {
+            gh_face &f = faces[seen[k]];
+            for( uint32 p = f.head; p != qh_none; p = next[p] ) {
+              if( p != eye ) {
+                loose[looses++] = p;
+              }
+            }
+            f.alive         = false;
+            f.head          = qh_none;
+            spare[spares++] = seen[k];
+          }
+          // A cone of new faces from the horizon to the eye.
+          for( uint32 k = 0; k < rims; ++k ) {
+            const bool   fresh = spares == 0;
+            const uint32 slot  = fresh ? used++ : spare[--spares];
+            gh_face     &f     = faces[slot];
+            if( fresh ) {
+              f.queued = false; // a reused slot keeps its place in the work stack, if it has one
+            }
+            f.v[0]  = rim[k].a;
+            f.v[1]  = rim[k].b;
+            f.v[2]  = eye;
+            f.n[0]  = rim[k].g;
+            f.head  = qh_none;
+            f.mark  = 0;
+            f.alive = true;
+            gh_plane( f, s );
+            faces[rim[k].g].n[rim[k].ge] = slot;
+            opened[rim[k].a]             = slot;
+            rim[k].g                     = slot; // from here, the new face
+          }
+          for( uint32 k = 0; k < rims; ++k ) {
+            const uint32 f = rim[k].g;
+            const uint32 g = opened[rim[k].b];
+            faces[f].n[1]  = g; // b -> eye, against g's eye -> b
+            faces[g].n[2]  = f;
+          }
+          // Each waiting point onto the first new face it is above; the rest are inside.
+          for( uint32 k = 0; k < looses; ++k ) {
+            const uint32 p = loose[k];
+            for( uint32 j = 0; j < rims; ++j ) {
+              gh_face &f = faces[rim[j].g];
+              if( gh_height( f, s, p ) > 0 ) {
+                if( !f.queued ) {
+                  f.queued      = true;
+                  work[works++] = rim[j].g;
+                }
+                next[p] = f.head;
+                f.head  = p;
+                break;
+              }
+            }
+          }
+        }
+
+        // The polygons: faces in one plane joined by a search across edges, each group's
+        // outline walked from the edges whose neighbour isn't in it.
+        uint32 alive = 0;
+        for( uint32 f = 0; f < used; ++f ) {
+          alive += faces[f].alive ? 1 : 0;
+        }
+        uint32  *group = scratch.push_array<uint32>( used );
+        uint32  *after = scratch.push_array<uint32>( m ); // outline: the corner after a
+        uint32  *loop  = scratch.push_array<uint32>( m + 1 );
+        gh_polys r     = { qh_polys( scratch, alive, 3 * alive ), true };
+        for( uint32 f = 0; f < used; ++f ) {
+          group[f] = qh_none;
+        }
+        for( uint32 f0 = 0; f0 < used; ++f0 ) {
+          if( !faces[f0].alive || group[f0] != qh_none ) {
+            continue;
+          }
+          const gh_face &p0   = faces[f0];
+          uint32         tops = 0, members = 0;
+          group[f0]     = f0;
+          stack[tops++] = f0;
+          while( tops > 0 ) {
+            const uint32 f  = stack[--tops];
+            seen[members++] = f;
+            for( uint32 e = 0; e < 3; ++e ) {
+              const uint32 g = faces[f].n[e];
+              if( group[g] != qh_none ) {
+                continue;
+              }
+              bool flat = true;
+              for( uint32 c = 0; c < 3 && flat; ++c ) {
+                flat = gh_height( p0, s, faces[g].v[c] ) == 0;
+              }
+              if( flat ) {
+                group[g]      = f0;
+                stack[tops++] = g;
+              }
+            }
+          }
+          uint32 start = qh_none;
+          for( uint32 k = 0; k < members; ++k ) {
+            const gh_face &f = faces[seen[k]];
+            for( uint32 e = 0; e < 3; ++e ) {
+              if( group[f.n[e]] != f0 ) {
+                after[f.v[e]] = f.v[( e + 1 ) % 3];
+                start         = f.v[e];
+              }
+            }
+          }
+          uint32 corners = 0;
+          uint32 c       = start;
+          do {
+            loop[corners++] = c;
+            c               = after[c];
+          } while( c != start );
+          // keep the corners where the outline turns (exact: cells are integers below 2^17)
+          for( uint32 k = 0; k < corners; ++k ) {
+            const uint32 a = loop[k == 0 ? corners - 1 : k - 1], b = loop[k];
+            const uint32 d  = loop[k + 1 == corners ? 0 : k + 1];
+            const fp64   ux = s.gx[b] - s.gx[a], uy = s.gy[b] - s.gy[a], uz = s.gz[b] - s.gz[a];
+            const fp64   wx = s.gx[d] - s.gx[b], wy = s.gy[d] - s.gy[b], wz = s.gz[d] - s.gz[b];
+            const bool   turns =
+              uy * wz - uz * wy != 0 || uz * wx - ux * wz != 0 || ux * wy - uy * wx != 0;
+            if( turns ) {
+              r.polys.verts.push( b );
+            }
+          }
+          // the cells' normal is the input's: the grid is uniform
+          r.polys.close( vec3( p0.nx, p0.ny, p0.nz ) / p0.len );
+        }
+        return r;
+      }
+
+      // The grid hull's build up to the shared form, in scratch: the snapped set, the exact hull
+      // of its points, or Quickhull at tolerance 0 on them when they are flat, on a line or one
+      // point. With measure, the error (the input outside the hull) and the overshoot (the hull
+      // outside the input: its vertices against the input's exact hull).
+      struct gh_built {
+        hull_form   form;
+        std::size_t build_points; // the distinct grid points
+        fp64        error     = -1;
+        fp64        overshoot = -1;
+      };
+
+      inline gh_built grid_hull_form(
+        const vec3 *points, std::size_t n, fp64 resolution, bool measure, mem::arena_ref scratch
+      ) {
+        fp64 r      = std::floor( resolution );
+        r           = r < 1 ? 1 : ( r > gh_resolution_limit ? gh_resolution_limit : r );
+        gh_points s = gh_make_points( points, n, r, scratch );
+        for( std::size_t i = 0; i < n; ++i ) {
+          gh_add( s, points[i], r );
+        }
+        gh_built g;
+        g.build_points         = s.count;
+        const gh_start  t      = gh_first( s );
+        const qh_target target = { scratch, false, 0, 0, 0, true, false };
+        if( t.count == 4 ) {
+          const gh_polys p    = gh_build( s, t, scratch );
+          const qh_mass  mass = qh_mass_of( s.at, p.polys );
+          g.form =
+            qh_write(
+              s.at, s.count, p.polys, nullptr, 0, 3, mass.volume, mass.centroid, target, scratch
+            )
+              .form;
+        } else {
+          quickhull_options o;
+          o.tolerance = 0;
+          g.form      = quickhull( s.at, s.count, scratch, false, o, scratch, true ).hull.form;
+        }
+        if( measure ) {
+          g.error                = hull_error_form( g.form, points, n, scratch );
+          const std::size_t mark = scratch.pos();
+          quickhull_options exact;
+          exact.tolerance      = 0;
+          const qh_build input = quickhull( points, n, scratch, false, exact, scratch, true );
+          g.overshoot          = hull_error_form( input.hull.form, s.at, s.count, scratch );
+          scratch.pop( scratch.pos() - mark );
+        }
+        return g;
+      }
+
       // ---- Covering hulls (quickhull_options::cover) ------------------------------------------
 
       // The points whose hull is the covering hull, in scratch; count 0 when there is none (no
@@ -28751,6 +29292,138 @@ namespace styx {
         r.report.error     = helpers::hull_error_form( g.build.hull.form, points, count, scratch );
         r.report.overshoot = 0; // its vertices are input points
       }
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    // ---- The exact grid hull ----------------------------------------------------------------
+
+    inline convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_full( g.form, out, scratch );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_lean( g.form, out, scratch );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_polygons( g.form, out );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_bundled( g.form, out );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      half_edge_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_half_edges( g.form, out, scratch );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
       }

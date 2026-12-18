@@ -648,6 +648,14 @@ cost of the points times the faces: quicker on shapes of few faces with many poi
 many times slower on round ones beyond a hundred points. Where the wrap doesn't close (points a
 rounding apart), Quickhull builds the exact hull and the report's `fallback` says so.
 
+A third overload takes `grid_hull_options`, the exact grid hull (Bullet's idea): the input is
+snapped to a uniform grid of `resolution` cells (10,216 by default, at most 65,536) across its
+bounding box's longest side, points in one cell becoming one, and the exact hull of the grid
+points is built with every sign test exact in fp64. Points nearly on a plane end up exactly on
+it, so noisy input gives flat faces and no slivers. Its vertices are grid points: the hull and
+the input stand within half a cell's diagonal of each other (the report's error and overshoot
+with `measure_error`), and `build_points` counts the distinct grid points.
+
 `coplanar_list`, off by default, is Jolt's coplanar list: a point near a face's plane but beyond
 its edges waits until the rest are added, and is then dropped if the hull has come within the
 tolerance of it. The lean build's own test already covers that case, so the hull hardly changes;

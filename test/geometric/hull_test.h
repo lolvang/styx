@@ -1341,6 +1341,183 @@ namespace styx {
       }
     }
 
+    TEST_CASE( "hull: the grid hull is Quickhull's exact hull of the snapped points" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 71 );
+      const std::size_t  most           = 3000;
+      vec3              *points         = a.push_array<vec3>( most );
+      vec3              *snapped        = a.push_array<vec3>( most );
+      const fp64         resolutions[2] = { 10216, 50 };
+      for( int kind = 0; kind < 9; ++kind ) {
+        // a sphere, a ball, a noisy box, a lattice, a cube's surface grid, a cylinder, a cone
+        // from few points, a flat disc and a tetrahedron's corners
+        std::size_t n = most;
+        for( std::size_t i = 0; i < n; ++i ) {
+          vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          switch( kind ) {
+            case 0: {
+              p = p / len( p );
+            } break;
+            case 1: {
+              while( len( p ) > 1 ) {
+                p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+              }
+            } break;
+            case 2: {
+              const int  axis = int( i % 3 );
+              const fp64 side = ( i / 3 ) % 2 != 0 ? 1.0 : -1.0;
+              if( axis == 0 ) {
+                p.x = side;
+              } else if( axis == 1 ) {
+                p.y = side;
+              } else {
+                p.z = side;
+              }
+              p = p + vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) * 2e-4;
+            } break;
+            case 3: {
+              n = 1000;
+              p = vec3( fp64( i % 10 ), fp64( ( i / 10 ) % 10 ), fp64( i / 100 ) );
+            } break;
+            case 4: {
+              n            = 600;
+              const fp64 u = fp64( i % 10 ) / 9 * 2 - 1, v = fp64( ( i / 10 ) % 10 ) / 9 * 2 - 1;
+              const int  side = int( i / 100 );
+              p               = side == 0 ? vec3( -1, u, v ) :
+                                side == 1 ? vec3( 1, u, v ) :
+                                side == 2 ? vec3( u, -1, v ) :
+                                side == 3 ? vec3( u, 1, v ) :
+                                side == 4 ? vec3( u, v, -1 ) :
+                                            vec3( u, v, 1 );
+            } break;
+            case 5: {
+              const fp64 t = rng.drand( 0, 6.283185307179586 );
+              p            = vec3( cos( t ), p.y, sin( t ) );
+            } break;
+            case 6: {
+              n            = 13;
+              const fp64 t = 6.283185307179586 * fp64( i ) / 12;
+              p            = i == 12 ? vec3( 0, 2, 0 ) : vec3( cos( t ), 0, sin( t ) );
+            } break;
+            case 7: {
+              p = vec3( p.x, 0.25, p.z );
+            } break;
+            default: {
+              n = 4;
+              p = i == 0 ? vec3( 0, 0, 0 ) :
+                  i == 1 ? vec3( 1, 0, 0 ) :
+                  i == 2 ? vec3( 0, 1, 0 ) :
+                           vec3( 0, 0, 1 );
+            } break;
+          }
+          points[i] = p + vec3( 2, -3, 1 );
+        }
+        for( int k = 0; k < 2; ++k ) {
+          INFO( "kind " << kind << ", resolution " << resolutions[k] );
+          // The snapping, as the build does it: the nearest of a uniform grid of `resolution`
+          // cells across the bounding box's longest side.
+          vec3 lo = points[0], hi = points[0];
+          for( std::size_t i = 1; i < n; ++i ) {
+            const vec3 &p = points[i];
+            lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
+            hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
+          }
+          const vec3 ext  = hi - lo;
+          fp64       wide = ext.x > ext.y ? ext.x : ext.y;
+          wide            = ext.z > wide ? ext.z : wide;
+          const fp64 step = wide / resolutions[k];
+          const fp64 inv  = 1 / step;
+          for( std::size_t i = 0; i < n; ++i ) {
+            const vec3 c(
+              std::floor( ( points[i].x - lo.x ) * inv + 0.5 ),
+              std::floor( ( points[i].y - lo.y ) * inv + 0.5 ),
+              std::floor( ( points[i].z - lo.z ) * inv + 0.5 )
+            );
+            snapped[i] = lo + c * step;
+          }
+          const std::size_t base = a.pos();
+          quickhull_options qh;
+          qh.tolerance            = 0;
+          const hull_data_build q = make_hull_data( snapped, n, a, s, qh );
+          grid_hull_options     grid;
+          grid.resolution         = resolutions[k];
+          grid.measure_error      = true;
+          const hull_data_build g = make_hull_data( points, n, a, s, grid );
+          REQUIRE( q.hull != nullptr );
+          REQUIRE( g.hull != nullptr );
+          CHECK( g.hull->dimension == ( kind == 7 ? 2u : 3u ) );
+          CHECK( g.report.build_points <= n );
+          CHECK( g.hull->vertex_count == q.hull->vertex_count );
+          CHECK( g.hull->face_count == q.hull->face_count );
+          CHECK( fabs( g.hull->volume - q.hull->volume ) <= 1e-9 * q.hull->volume );
+          // The same points, as a set.
+          bool same = g.hull->vertex_count == q.hull->vertex_count;
+          for( uint32 v = 0; same && v < g.hull->vertex_count; ++v ) {
+            const vec3 pg    = vec3( g.hull->x[v], g.hull->y[v], g.hull->z[v] ) + g.hull->centroid;
+            bool       found = false;
+            for( uint32 u = 0; u < q.hull->vertex_count && !found; ++u ) {
+              const vec3 pq = vec3( q.hull->x[u], q.hull->y[u], q.hull->z[u] ) + q.hull->centroid;
+              found         = len( pg - pq ) < 1e-12 * wide;
+            }
+            same = found;
+          }
+          CHECK( same );
+          // The input and the hull each within half a cell's diagonal of the other.
+          const fp64 half = 0.5 * sqrt( 3.0 ) * step * ( 1 + 1e-9 );
+          CHECK( g.report.error >= 0 );
+          CHECK( g.report.error <= half );
+          CHECK( g.report.overshoot >= 0 );
+          CHECK( g.report.overshoot <= half );
+          // The polygon and half-edge hulls from it, the same faces.
+          const polygon_hull_build   gp = make_polygon_hull( points, n, a, s, grid );
+          const half_edge_hull_build gh = make_half_edge_hull( points, n, a, s, grid );
+          REQUIRE( gp.hull != nullptr );
+          REQUIRE( gh.hull != nullptr );
+          CHECK( gp.hull->face_count == q.hull->face_count );
+          CHECK( gh.hull->face_count == q.hull->face_count );
+          a.pop( a.pos() - base );
+          s.reset();
+        }
+      }
+    }
+
+    TEST_CASE( "hull: the grid hull turns noise below a cell into flat faces" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 73 );
+      const std::size_t  n      = 2000;
+      vec3              *points = a.push_array<vec3>( n );
+      for( std::size_t i = 0; i < n; ++i ) {
+        // a box's faces with noise far below a cell (2 / 100), its corners exact
+        vec3       p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        const int  axis = int( i % 3 );
+        const fp64 side = ( i / 3 ) % 2 != 0 ? 1.0 : -1.0;
+        if( axis == 0 ) {
+          p.x = side;
+        } else if( axis == 1 ) {
+          p.y = side;
+        } else {
+          p.z = side;
+        }
+        p = p + vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) * 1e-4;
+        if( i < 8 ) {
+          p = vec3( i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1 );
+        }
+        points[i] = p;
+      }
+      grid_hull_options grid;
+      grid.resolution            = 100;
+      const polygon_hull_build g = make_polygon_hull( points, n, a, a, grid );
+      REQUIRE( g.hull != nullptr );
+      CHECK( g.hull->vertex_count == 8 );
+      CHECK( g.hull->face_count == 6 );
+      // Quickhull at tolerance 0 keeps the noise.
+      quickhull_options qh;
+      qh.tolerance               = 0;
+      const polygon_hull_build q = make_polygon_hull( points, n, a, a, qh );
+      CHECK( q.hull->face_count > 6 );
+    }
+
     TEST_CASE( "hull: the coplanar list keeps the error and the vertices input points" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );

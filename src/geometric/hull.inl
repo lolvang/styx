@@ -421,6 +421,138 @@ namespace styx {
       return r;
     }
 
+    // ---- The exact grid hull ----------------------------------------------------------------
+
+    inline convex_hull_build make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_full( g.form, out, scratch );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline hull_data_build make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_lean( g.form, out, scratch );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline polygon_hull_build make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_polygons( g.form, out );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline bundled_hull_build make_bundled_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_bundled( g.form, out );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
+    inline half_edge_hull_build make_half_edge_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      half_edge_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      // The build up to the shared form, in scratch, then the layout into out.
+      const std::size_t       mark = scratch.pos();
+      const helpers::gh_built g    = helpers::grid_hull_form(
+        points, count, options.resolution, options.measure_error, scratch
+      );
+      r.hull                = helpers::hull_form_half_edges( g.form, out, scratch );
+      r.report.build_points = g.build_points;
+      r.report.vertex_count = r.hull->vertex_count;
+      r.report.face_count   = r.hull->face_count;
+      r.report.dimension    = r.hull->dimension;
+      r.report.error        = g.error;
+      r.report.overshoot    = g.overshoot;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
+      }
+      return r;
+    }
+
     inline hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width ) {
       const helpers::hull_face_lists l = { hull.x,
                                            hull.y,
