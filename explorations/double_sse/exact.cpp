@@ -284,15 +284,17 @@ static void check_quat( const double *pa, const double *pb, const double *pc, do
   check_b( "quat ==", a == a, self );
   check_b( "quat !=", a != b, ne );
   // Conversions from and to float.
-  __m128 f = _mm_setr_ps( (float)pa[0], (float)pa[1], (float)pa[2], (float)pa[3] );
+  vec_union_f f;
+  for( int i = 0; i < 4; ++i ) {
+    f.a[i] = (float)pa[i];
+  }
   for( int i = 0; i < 4; ++i ) {
     e[i] = (double)(float)pa[i];
   }
   check( "quat from float", quat( f ).to256d(), e, 4 );
-  float back[4];
-  _mm_storeu_ps( back, a.to128() );
+  const vec_union_f back = a.to128();
   for( int i = 0; i < 4; ++i ) {
-    check_s( "quat to128", (double)back[i], (double)(float)pa[i] );
+    check_s( "quat to128", (double)back.a[i], (double)(float)pa[i] );
   }
 }
 
@@ -505,13 +507,18 @@ static void check_mat(
   check_b( op, a == a, self );
   snprintf( op, sizeof( op ), "%s !=", name );
   check_b( op, a != b, ne );
-  // Conversions from float rows and from vec_union rows whose unused lanes hold other values.
-  __m128    f[4];
+  // Conversions from float rows (only with SSE2, where the matrices take __m128 rows) and from
+  // vec_union rows whose unused lanes hold other values.
+#if defined( VECMATH_HAS_SSE2 )
+  __m128 f[4];
+#endif
   vec_union u[4];
   for( int i = 0; i < N; ++i ) {
     float fl[4] =
       { (float)ea[i * N], (float)ea[i * N + 1], (float)ea[( i * N + 2 ) % ( N * N )], 7.0f };
+#if defined( VECMATH_HAS_SSE2 )
     f[i] = _mm_loadu_ps( fl );
+#endif
     for( int j = 0; j < N; ++j ) {
       e[i * N + j] = (double)fl[j];
     }
@@ -520,13 +527,19 @@ static void check_mat(
              helpers::make_vec_union( ea[i * N], ea[i * N + 1], N == 3 ? ea[i * N + 2] : -0.0, s );
   }
   if( N == 2 ) {
+#if defined( VECMATH_HAS_SSE2 )
     check_m<N>( name, "from float", mat2( f[0], f[1] ), e );
+#endif
     check_m<N>( name, "from vec_union", mat2( u[0], u[1] ), ea );
   } else if( N == 3 ) {
+#if defined( VECMATH_HAS_SSE2 )
     check_m<N>( name, "from float", mat3( f[0], f[1], f[2] ), e );
+#endif
     check_m<N>( name, "from vec_union", mat3( u[0], u[1], u[2] ), ea );
   } else {
+#if defined( VECMATH_HAS_SSE2 )
     check_m<N>( name, "from float", mat4( f[0], f[1], f[2], f[3] ), e );
+#endif
     check_m<N>( name, "from vec_union", mat4( u[0], u[1], u[2], u[3] ), ea );
   }
   for( int k = 0; k < N * N; ++k ) {
@@ -550,7 +563,10 @@ static void check_extra( const double *pa, const double *pb ) {
   e[2] = mul_sub( pa[0], pb[1], pa[1] * pb[0] );
   check( "vec3 cross", cross( a3, b3 ).to256d(), e, 3 );
   // Conversions from and to float and vec_union.
-  __m128 f = _mm_setr_ps( (float)pa[0], (float)pa[1], (float)pa[2], (float)pa[3] );
+  vec_union_f f;
+  for( int i = 0; i < 4; ++i ) {
+    f.a[i] = (float)pa[i];
+  }
   double ef[4];
   for( int i = 0; i < 4; ++i ) {
     ef[i] = (double)(float)pa[i];
@@ -562,10 +578,9 @@ static void check_extra( const double *pa, const double *pb ) {
   check( "vec2 from vec_union", vec2( u ).to256d(), pa, 2 );
   check( "vec3 from vec_union", vec3( u ).to256d(), pa, 3 );
   check( "vec4 from vec_union", vec4( u ).to256d(), pa, 4 );
-  float back[4];
-  _mm_storeu_ps( back, vec4( pa[0], pa[1], pa[2], pa[3] ).to128() );
+  const vec_union_f back = vec4( pa[0], pa[1], pa[2], pa[3] ).to128();
   for( int i = 0; i < 4; ++i ) {
-    check_s( "vec4 to128", (double)back[i], (double)(float)pa[i] );
+    check_s( "vec4 to128", (double)back.a[i], (double)(float)pa[i] );
   }
 }
 
