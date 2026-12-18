@@ -979,11 +979,9 @@ namespace styx {
         const polygon_hull_build pl = make_polygon_hull( points, n, a, s, qh );
         qh.merge_angle              = 3 * 3.141592653589793 / 180;
         const polygon_hull_build pm = make_polygon_hull( points, n, a, s, qh );
-        const bundled_hull_build bm = make_bundled_hull( points, n, a, s, qh );
         const hull_data_build    lm = make_hull_data( points, n, a, s, qh );
         REQUIRE( pl.hull != nullptr );
         REQUIRE( pm.hull != nullptr );
-        REQUIRE( bm.hull != nullptr );
         const polygon_hull &l = *pl.hull;
         const polygon_hull &m = *pm.hull;
         // The vertices, volume and error are the hull's, unchanged; the faces fewer.
@@ -1021,8 +1019,8 @@ namespace styx {
         uint32     largest = 0;
         for( uint32 f = 0; f < m.face_count; ++f ) {
           const uint32 b = m.face_first[f], e = m.face_first[f + 1];
-          largest       = e - b > largest ? e - b : largest;
-          const vec3 nf = m.normals[f];
+          largest = e - b > largest ? e - b : largest;
+          const vec3 nf( m.nx[f], m.ny[f], m.nz[f] );
           for( uint32 k = b; k < e; ++k ) {
             const uint32 i0 = m.face_vertices[k == b ? e - 1 : k - 1];
             const uint32 i1 = m.face_vertices[k];
@@ -1043,13 +1041,6 @@ namespace styx {
         if( kind == 0 ) {
           CHECK( largest > 6 );
         }
-        // The bundled hull has the same faces.
-        CHECK( bm.hull->face_count == m.face_count );
-        bool same_faces = true;
-        for( uint32 k = 0; k < m.face_first[m.face_count]; ++k ) {
-          same_faces = same_faces && bm.hull->face_vertices[k] == m.face_vertices[k];
-        }
-        CHECK( same_faces );
         // Off, the faces are the default build's.
         qh.merge_angle              = 0;
         const polygon_hull_build p0 = make_polygon_hull( points, n, a, s, qh );
@@ -1082,21 +1073,17 @@ namespace styx {
         const convex_hull_build    full  = make_convex_hull( points, n, a, s, o );
         const hull_data_build      lean  = make_hull_data( points, n, a, s, o );
         const polygon_hull_build   poly  = make_polygon_hull( points, n, a, s, o );
-        const bundled_hull_build   bund  = make_bundled_hull( points, n, a, s, o );
         const half_edge_hull_build half  = make_half_edge_hull( points, n, a, s, o );
         const fp64                 width = 1e-2;
         const std::size_t          mark  = s.pos();
         const hull_thin_report     tf    = hull_thin_faces( *full.hull, width );
         const hull_thin_report     tl    = hull_thin_faces( *lean.hull, width, s );
         const hull_thin_report     tp    = hull_thin_faces( *poly.hull, width );
-        const hull_thin_report     tb    = hull_thin_faces( *bund.hull, width );
         const hull_thin_report     th    = hull_thin_faces( *half.hull, width, s );
         CHECK( s.pos() == mark ); // the walks' scratch given back
         // The lean layouts have the same faces, so the same report.
         CHECK( tp.thin_faces == tl.thin_faces );
         CHECK( tp.thinnest_face == tl.thinnest_face );
-        CHECK( tb.thin_faces == tl.thin_faces );
-        CHECK( tb.thinnest_face == tl.thinnest_face );
         CHECK( th.thin_faces == tl.thin_faces );
         CHECK( th.thinnest_face == tl.thinnest_face );
         if( kind == 2 ) {
@@ -1206,11 +1193,9 @@ namespace styx {
           // Every layout builds the same covering hull.
           const convex_hull_build    full = make_convex_hull( points, n, a, s, qh );
           const hull_data_build      lean = make_hull_data( points, n, a, s, qh );
-          const bundled_hull_build   bund = make_bundled_hull( points, n, a, s, qh );
           const half_edge_hull_build half = make_half_edge_hull( points, n, a, s, qh );
           CHECK( full.hull->vertex_count == shift.hull->vertex_count );
           CHECK( lean.hull->vertex_count == shift.hull->vertex_count );
-          CHECK( bund.hull->vertex_count == shift.hull->vertex_count );
           CHECK( half.hull->vertex_count == shift.hull->vertex_count );
           CHECK( lean.report.error < 1e-12 );
           CHECK( half.report.overshoot == shift.report.overshoot );
@@ -1660,18 +1645,14 @@ namespace styx {
           // The other layouts from the same points.
           const convex_hull_build    hf = make_convex_hull( points, n, a, s, sample );
           const polygon_hull_build   hp = make_polygon_hull( points, n, a, s, sample );
-          const bundled_hull_build   hb = make_bundled_hull( points, n, a, s, sample );
           const half_edge_hull_build hh = make_half_edge_hull( points, n, a, s, sample );
           REQUIRE( hf.hull != nullptr );
           REQUIRE( hp.hull != nullptr );
-          REQUIRE( hb.hull != nullptr );
           REQUIRE( hh.hull != nullptr );
           CHECK( hp.hull->vertex_count == h.hull->vertex_count );
-          CHECK( hb.hull->vertex_count == h.hull->vertex_count );
           CHECK( hh.hull->vertex_count == h.hull->vertex_count );
           CHECK( fabs( hf.report.error - h.report.error ) <= 1e-12 );
           CHECK( fabs( hp.report.error - h.report.error ) <= 1e-12 );
-          CHECK( fabs( hb.report.error - h.report.error ) <= 1e-12 );
           CHECK( fabs( hh.report.error - h.report.error ) <= 1e-12 );
           a.pop( a.pos() - base );
           s.reset();
@@ -1907,7 +1888,7 @@ namespace styx {
       }
     }
 
-    TEST_CASE( "hull: the polygon, bundled and half-edge hulls answer as the lean hull" ) {
+    TEST_CASE( "hull: the polygon and half-edge hulls answer as the lean hull" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 29 );
@@ -1955,8 +1936,10 @@ namespace styx {
           for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
             const uint32 v = h.face_vertices[k];
             planes =
-              planes &&
-              fabs( dot( h.normals[f], vec3( h.x[v], h.y[v], h.z[v] ) ) - h.offsets[f] ) < 1e-12;
+              planes && fabs(
+                          dot( vec3( h.nx[f], h.ny[f], h.nz[f] ), vec3( h.x[v], h.y[v], h.z[v] ) ) -
+                          h.offsets[f]
+                        ) < 1e-12;
           }
         }
         CHECK( faces );
@@ -1994,34 +1977,22 @@ namespace styx {
           }
           CHECK( same_mesh );
         }
-        // The bundled hull: the polygon hull's parts and its normals' bits, and the same face
-        // chosen by the SIMD scan as by the loop, in every direction.
-        const bundled_hull_build b = make_bundled_hull( points, n, a, s, qh );
-        REQUIRE( b.hull != nullptr );
-        const bundled_hull &w = *b.hull;
-        CHECK( w.face_count == h.face_count );
-        CHECK( w.face_padded_count % 4 == 0 );
-        CHECK( std::memcmp( w.x, h.x, 8 * h.padded_count ) == 0 );
-        CHECK( std::memcmp( w.offsets, h.offsets, 8 * h.face_count ) == 0 );
-        CHECK( std::memcmp( w.face_first, h.face_first, 4 * ( h.face_count + 1 ) ) == 0 );
-        CHECK(
-          std::memcmp( w.face_vertices, h.face_vertices, 4 * h.face_first[h.face_count] ) == 0
-        );
-        CHECK( b.report.error == g.report.error );
-        bool normals_same = true;
-        for( uint32 f = 0; f < w.face_padded_count; ++f ) {
-          const vec3 m = h.normals[f < h.face_count ? f : 0];
-          normals_same = normals_same && w.nx[f] == m.x && w.ny[f] == m.y && w.nz[f] == m.z;
+        // The normals padded to a multiple of 4 with face 0's.
+        CHECK( h.face_padded_count % 4 == 0 );
+        bool padded = true;
+        for( uint32 f = h.face_count; f < h.face_padded_count; ++f ) {
+          padded = padded && h.nx[f] == h.nx[0] && h.ny[f] == h.ny[0] && h.nz[f] == h.nz[0];
         }
-        CHECK( normals_same );
-        const shape sb            = make_hull( vec3( 0.5, 1, 0 ), q, b.hull );
-        bool        features_same = true;
+        CHECK( padded );
+        // The same face chosen by the polygon hull's scan on the normal arrays as by the lean
+        // hull's on its vec3 normals, in every direction.
+        bool features_same = true;
         for( int i = 0; i < 400; ++i ) {
           vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           d                                               = d / len( d );
           const std::size_t                          mark = s.pos();
-          const geometric::helpers::manifold_feature fg   = geometric::helpers::feature( sg, d, s );
-          const geometric::helpers::manifold_feature fb   = geometric::helpers::feature( sb, d, s );
+          const geometric::helpers::manifold_feature fg   = geometric::helpers::feature( sl, d, s );
+          const geometric::helpers::manifold_feature fb   = geometric::helpers::feature( sg, d, s );
           features_same                                   = features_same && fg.count == fb.count;
           for( uint32 k = 0; features_same && k < fg.count; ++k ) {
             // component by component: a vec3 may have padding nobody writes
@@ -2029,11 +2000,8 @@ namespace styx {
                             fg.points[k].z == fb.points[k].z;
           }
           s.pop( s.pos() - mark );
-          features_same = features_same && dot( support( sb, d ), d ) == dot( support( sg, d ), d );
         }
         CHECK( features_same );
-        const manifold_res mb = manifold( sb, ground, s );
-        CHECK( mb.count == mg.count );
         // The half-edge hull: the polygon hull's parts, its twins paired, each face's loop the
         // polygon hull's list, each vertex's half-edge leaving it; the same support (the climb
         // on the sphere), features, error and debug mesh.
@@ -2047,8 +2015,8 @@ namespace styx {
         CHECK( std::memcmp( t.x, h.x, 8 * h.padded_count ) == 0 );
         CHECK( std::memcmp( t.z, h.z, 8 * h.padded_count ) == 0 );
         CHECK( std::memcmp( t.offsets, h.offsets, 8 * h.face_count ) == 0 );
-        CHECK( std::memcmp( t.nx, w.nx, 8 * w.face_padded_count ) == 0 );
-        CHECK( std::memcmp( t.nz, w.nz, 8 * w.face_padded_count ) == 0 );
+        CHECK( std::memcmp( t.nx, h.nx, 8 * h.face_padded_count ) == 0 );
+        CHECK( std::memcmp( t.nz, h.nz, 8 * h.face_padded_count ) == 0 );
         CHECK( std::memcmp( t.starts, l.hull->starts, sizeof( t.starts ) ) == 0 );
         CHECK( e.report.error == g.report.error );
         bool loops = true, twins = true, leaves = true;
@@ -2080,7 +2048,7 @@ namespace styx {
           vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           d                                               = d / len( d );
           const std::size_t                          mark = s.pos();
-          const geometric::helpers::manifold_feature fb   = geometric::helpers::feature( sb, d, s );
+          const geometric::helpers::manifold_feature fb   = geometric::helpers::feature( sg, d, s );
           const geometric::helpers::manifold_feature ft   = geometric::helpers::feature( st, d, s );
           half_same                                       = half_same && fb.count == ft.count;
           for( uint32 k = 0; half_same && k < fb.count; ++k ) {

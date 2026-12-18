@@ -22,17 +22,7 @@ namespace styx {
         core.type == shape_polygon_hull && core.radius == 0 &&
         core.params.polygon_hull.data->face_count > 0
       ) {
-        return helpers::dm_polygon_faces(
-          helpers::polygon_view_of( *core.params.polygon_hull.data ), out
-        );
-      }
-      if(
-        core.type == shape_bundled_hull && core.radius == 0 &&
-        core.params.bundled_hull.data->face_count > 0
-      ) {
-        return helpers::dm_polygon_faces(
-          helpers::polygon_view_of( *core.params.bundled_hull.data ), out
-        );
+        return helpers::dm_polygon_faces( *core.params.polygon_hull.data, out );
       }
       if(
         core.type == shape_half_edge_hull && core.radius == 0 &&

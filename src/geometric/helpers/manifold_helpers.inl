@@ -73,7 +73,6 @@ namespace styx {
           case shape_ellipsoid:
           case shape_hull:
           case shape_polygon_hull:
-          case shape_bundled_hull:
           case shape_half_edge_hull: {
           } break;
           case shape_segment: {
@@ -224,21 +223,13 @@ namespace styx {
             f.points    = scratch.push_array<vec3>( 1 );
             f.points[0] = core_support( s.core, l );
           }
-        } else if( s.core.type == shape_polygon_hull || s.core.type == shape_bundled_hull ) {
+        } else if( s.core.type == shape_polygon_hull ) {
           // As a hull's, the face read from its list, found with the SIMD scan on the normals (the
-          // lowest index among equals): the bundled hull's arrays, the polygon hull's vec3s.
-          polygon_view h    = s.core.type == shape_polygon_hull ?
-                                polygon_view_of( *s.core.params.polygon_hull.data ) :
-                                polygon_view_of( *s.core.params.bundled_hull.data );
-          uint32       best = 0;
-          if( s.core.type == shape_bundled_hull ) {
-            const bundled_hull &b = *s.core.params.bundled_hull.data;
-            best = b.face_count > 0 ?
-                     batch::furthest_along( b.nx, b.ny, b.nz, b.face_padded_count, l ) :
-                     0;
-          } else {
-            best = batch::furthest_along( h.normals, h.face_count, l );
-          }
+          // lowest index among equals).
+          const polygon_hull &h = *s.core.params.polygon_hull.data;
+          const uint32 best = h.face_count > 0 ?
+                                batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) :
+                                0;
           if(
             h.face_count > 0 &&
             ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
@@ -257,7 +248,7 @@ namespace styx {
             f.points[0] = core_support( s.core, l );
           }
         } else if( s.core.type == shape_half_edge_hull ) {
-          // The face as the bundled hull finds it, its corners walked round its half-edges.
+          // The face as the polygon hull finds it, its corners walked round its half-edges.
           const half_edge_hull &h = *s.core.params.half_edge_hull.data;
           const uint32 best = h.face_count > 0 ?
                                 batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) :

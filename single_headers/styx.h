@@ -22131,8 +22131,7 @@ namespace styx {
       shape_frustum      = 8,  // a cone with its top cut off, along y; a cone when one radius is 0
       shape_hull         = 9,  // the convex hull of a point set (hull_data); with a radius, rounded
       shape_polygon_hull = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
-      shape_bundled_hull = 11, // the same with its normals in SIMD bundles (bundled_hull)
-      shape_half_edge_hull = 12, // a convex hull as half-edges and planes (half_edge_hull)
+      shape_half_edge_hull = 11, // a convex hull as half-edges and planes (half_edge_hull)
     };
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
@@ -22205,30 +22204,13 @@ namespace styx {
     // vertices are as hull_data's: relative to the centre of mass, separate x, y and z arrays
     // padded to a multiple of 4 with copies of vertex 0. Its faces are convex polygons with their
     // corners listed, counter-clockwise seen from outside, and each has its outward normal and
-    // its plane's offset (dot( normal, p ) == offset on the face). There is no adjacency, so the
-    // support always scans the vertices and the manifold's face is read from its list. A flat
-    // hull has two faces, the polygon seen from each side; a segment or a point has none.
+    // its plane's offset (dot( normal, p ) == offset on the face). The normals are stored as the
+    // vertices are, in separate x, y and z arrays padded to a multiple of 4 with copies of face 0,
+    // so the manifold's search for the face whose normal is closest to a direction is the same
+    // SIMD scan as the support's. There is no adjacency, so the support always scans the vertices
+    // and the manifold's face is read from its list. A flat hull has two faces, the polygon seen
+    // from each side; a segment or a point has none.
     struct polygon_hull {
-      const fp64   *x;             // padded_count each
-      const fp64   *y;             //
-      const fp64   *z;             //
-      const vec3   *normals;       // face_count, outward, length 1
-      const fp64   *offsets;       // face_count
-      const uint32 *face_first;    // face_count + 1: face f's corners are
-      const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
-      uint32        vertex_count;
-      uint32        padded_count; // vertex_count rounded up to a multiple of 4
-      uint32        face_count;
-      uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      fp64          volume;    // 0 unless dimension is 3
-      vec3          centroid;  // the centre of mass, in the input's space
-    };
-
-    // The polygon hull with its face normals stored as the vertices are, in separate x, y and z
-    // arrays padded to a multiple of 4 with copies of face 0 (plan 9b's SIMD bundles), so the
-    // manifold's search for the face whose normal is closest to a direction is the same SIMD
-    // scan as the support's. Made by make_bundled_hull (hull.h); otherwise as polygon_hull.
-    struct bundled_hull {
       const fp64   *x;             // padded_count each
       const fp64   *y;             //
       const fp64   *z;             //
@@ -22236,19 +22218,19 @@ namespace styx {
       const fp64   *ny;            //
       const fp64   *nz;            //
       const fp64   *offsets;       // face_count
-      const uint32 *face_first;    // face_count + 1
-      const uint32 *face_vertices; // face_first[face_count]
+      const uint32 *face_first;    // face_count + 1: face f's corners are
+      const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
       uint32        vertex_count;
       uint32        padded_count; // vertex_count rounded up to a multiple of 4
       uint32        face_count;
       uint32        face_padded_count; // face_count rounded up to a multiple of 4
-      uint32        dimension;
-      fp64          volume;
-      vec3          centroid;
+      uint32        dimension;         // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64          volume;            // 0 unless dimension is 3
+      vec3          centroid;          // the centre of mass, in the input's space
     };
 
     // A convex hull stored as half-edges and planes (plan 9b's half-edge layout), made by
-    // make_half_edge_hull (hull.h). Its vertices and its normals are stored as the bundled
+    // make_half_edge_hull (hull.h). Its vertices and its normals are stored as the polygon
     // hull's. Each face is a loop of half-edges, counter-clockwise seen from outside: a
     // half-edge leaves its origin vertex, bounds one face and is followed by the next round that
     // face, and its twin, the same edge the other way in the face beside it, is the half-edge
@@ -22320,9 +22302,6 @@ namespace styx {
         const polygon_hull *data; // borrowed: it must outlive the shape
       } polygon_hull;
       struct {
-        const bundled_hull *data; // borrowed: it must outlive the shape
-      } bundled_hull;
-      struct {
         const half_edge_hull *data; // borrowed: it must outlive the shape
       } half_edge_hull;
     };
@@ -22386,9 +22365,6 @@ namespace styx {
     // A shape of the polygon hull made by make_polygon_hull, the same way.
     shape make_hull(
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
-    );
-    shape make_hull(
-      const vec3 &position, const quat &rotation, const bundled_hull *hull, fp64 radius = 0
     );
     shape make_hull(
       const vec3 &position, const quat &rotation, const half_edge_hull *hull, fp64 radius = 0
@@ -22510,36 +22486,9 @@ namespace styx {
         return m.moment / m.volume;
       }
 
-      // A polygon hull or a bundled one, read the same way: the vertices, the face lists and the
-      // normals, either as vec3s or as separate x, y and z arrays.
-      struct polygon_view {
-        const fp64   *x;
-        const fp64   *y;
-        const fp64   *z;
-        const vec3   *normals; // the polygon hull's, else nullptr
-        const fp64   *nx;      // the bundled hull's
-        const fp64   *ny;
-        const fp64   *nz;
-        const uint32 *face_first;
-        const uint32 *face_vertices;
-        uint32        face_count;
-        uint32        dimension;
-      };
-
-      inline polygon_view polygon_view_of( const polygon_hull &h ) {
-        return polygon_view{ h.x,        h.y,     h.z,          h.normals,       nullptr,
-                             nullptr,    nullptr, h.face_first, h.face_vertices, h.face_count,
-                             h.dimension };
-      }
-
-      inline polygon_view polygon_view_of( const bundled_hull &h ) {
-        return polygon_view{ h.x,        h.y,  h.z,          nullptr,         h.nx,
-                             h.ny,       h.nz, h.face_first, h.face_vertices, h.face_count,
-                             h.dimension };
-      }
-
-      inline vec3 polygon_normal( const polygon_view &h, uint32 f ) {
-        return h.normals != nullptr ? h.normals[f] : vec3( h.nx[f], h.ny[f], h.nz[f] );
+      // A polygon hull's face f's outward normal.
+      inline vec3 polygon_normal( const polygon_hull &h, uint32 f ) {
+        return vec3( h.nx[f], h.ny[f], h.nz[f] );
       }
 
       // The scan: the index of the vertex furthest along d; if several tie, the lowest index wins,
@@ -22834,14 +22783,6 @@ namespace styx {
     }
 
     inline shape make_hull(
-      const vec3 &position, const quat &rotation, const bundled_hull *hull, fp64 radius
-    ) {
-      shape_params p = {};
-      p.bundled_hull = { hull };
-      return shape{ position, rotation, { shape_bundled_hull, radius, p } };
-    }
-
-    inline shape make_hull(
       const vec3 &position, const quat &rotation, const half_edge_hull *hull, fp64 radius
     ) {
       shape_params p   = {};
@@ -22899,11 +22840,6 @@ namespace styx {
         } break;
         case shape_polygon_hull: {
           const polygon_hull &h = *p.polygon_hull.data;
-          const uint32        v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
-          res                   = vec3( h.x[v], h.y[v], h.z[v] );
-        } break;
-        case shape_bundled_hull: {
-          const bundled_hull &h = *p.bundled_hull.data;
           const uint32        v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
           res                   = vec3( h.x[v], h.y[v], h.z[v] );
         } break;
@@ -23757,14 +23693,14 @@ namespace styx {
       // bound is the same. Off by default; ignored with a count budget.
       bool coplanar_list = false;
 
-      // The angle merge, PhysX's after its build, for make_polygon_hull and make_bundled_hull
-      // only (the layouts that never climb, so their faces need not be flat): neighbouring faces
-      // whose normals are within merge_angle (radians) of their group's become one polygon, as
-      // long as the group's corners stay within merge_distance of one plane (relative to half
-      // the hull's bounding box diagonal) and its outline convex. Corners that make the outline
-      // concave by less than merge_distance are left out of the polygon; they stay vertices, as
-      // do those inside a merged face, and stand at most merge_distance above its plane. The
-      // vertices, and so support, volume and the error, are unchanged. 0 turns it off.
+      // The angle merge, PhysX's after its build, for make_polygon_hull only (the layout that never
+      // climb, so their faces need not be flat): neighbouring faces whose normals are within
+      // merge_angle (radians) of their group's become one polygon, as long as the group's corners
+      // stay within merge_distance of one plane (relative to half the hull's bounding box diagonal)
+      // and its outline convex. Corners that make the outline concave by less than merge_distance
+      // are left out of the polygon; they stay vertices, as do those inside a merged face, and
+      // stand at most merge_distance above its plane. The vertices, and so support, volume and the
+      // error, are unchanged. 0 turns it off.
       fp64 merge_angle    = 0;
       fp64 merge_distance = hull_default_tolerance;
     };
@@ -23802,11 +23738,6 @@ namespace styx {
       hull_build_report   report;
     };
 
-    struct bundled_hull_build {
-      const bundled_hull *hull; // nullptr when count is 0
-      hull_build_report   report;
-    };
-
     struct half_edge_hull_build {
       const half_edge_hull *hull; // nullptr when count is 0
       hull_build_report     report;
@@ -23827,28 +23758,21 @@ namespace styx {
     );
 
     // The hull as polygons and planes (polygon_hull, shape.h; plan 9b's second layout): the
-    // vertices, each face's corner list, normal and plane, no adjacency. Built as make_hull_data
+    // vertices, each face's corner list, normal and plane, no adjacency; the normals as separate
+    // x, y and z arrays, so the manifold's face search is a SIMD scan. Built as make_hull_data
     // builds the lean hull, so the options and the tolerance mean the same and it has the same
-    // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory
-    // in out: the vertices, 36 bytes per face and 4 per face corner.
+    // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory in
+    // out: the vertices, 36 bytes per face (the normals rounded up to 4 faces) and 4 per face
+    // corner.
     polygon_hull_build make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const quickhull_options &options = quickhull_options()
-    );
-
-    // The polygon hull with its normals in SIMD bundles (bundled_hull, shape.h): the same build
-    // and hull, the normals as separate x, y and z arrays so the manifold's face search is a
-    // SIMD scan. Memory in out: the vertices, 36 bytes per face (rounded up to 4 faces for the
-    // normals) and 4 per face corner.
-    bundled_hull_build make_bundled_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
 
     // The hull as half-edges and planes (half_edge_hull, shape.h; plan 9b's half-edge layout):
     // the same build and hull as make_polygon_hull's, its faces as loops of half-edges, so the
-    // support climbs (as the lean hull's) and the manifold's face is walked; the normals bundled
-    // as the bundled hull's. Memory in out: the vertices plus 4 bytes each, 36 bytes per face
+    // support climbs (as the lean hull's) and the manifold's face is walked; the normals stored
+    // as the polygon hull's. Memory in out: the vertices plus 4 bytes each, 36 bytes per face
     // (rounded up to 4 faces for the normals) and 12 per face corner (a half-edge each); in
     // scratch, given back, 20 bytes per face corner and 8 per vertex for the pairing.
     half_edge_hull_build make_half_edge_hull(
@@ -23879,10 +23803,6 @@ namespace styx {
       const gift_wrap_options &options
     );
     polygon_hull_build make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const gift_wrap_options &options
-    );
-    bundled_hull_build make_bundled_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const gift_wrap_options &options
     );
@@ -23918,10 +23838,6 @@ namespace styx {
       const grid_hull_options &options
     );
     polygon_hull_build make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const grid_hull_options &options
-    );
-    bundled_hull_build make_bundled_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
@@ -23962,10 +23878,6 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
-    bundled_hull_build make_bundled_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const support_sample_options &sample
-    );
     half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
@@ -23985,7 +23897,6 @@ namespace styx {
 
     hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width );
     hull_thin_report hull_thin_faces( const polygon_hull &hull, fp64 width );
-    hull_thin_report hull_thin_faces( const bundled_hull &hull, fp64 width );
     // These walk the faces into lists in scratch first, given back after: 4 bytes per face
     // corner and per face.
     hull_thin_report hull_thin_faces( const hull_data &hull, fp64 width, mem::arena_ref scratch );
@@ -25146,7 +25057,7 @@ namespace styx {
         return 0.5 * len( hi - lo );
       }
 
-      // The parts the polygon and bundled hulls share, in out: the vertices, the face lists and
+      // The polygon hull's parts in out: the vertices, the face lists and
       // the planes' offsets (each the corners' largest distance along the normal).
       struct hull_polygon_parts {
         fp64   *x;
@@ -25174,18 +25085,16 @@ namespace styx {
       }
 
       // The normals in separate x, y and z arrays, padded to a multiple of 4 with face 0.
-      struct hull_bundled_normals {
+      struct hull_normal_arrays {
         fp64  *nx;
         fp64  *ny;
         fp64  *nz;
         uint32 padded_count;
       };
 
-      inline hull_bundled_normals hull_form_bundled_normals(
-        const hull_form &h, mem::arena_ref out
-      ) {
-        const uint32         nf = h.face_count;
-        hull_bundled_normals r;
+      inline hull_normal_arrays hull_form_normal_arrays( const hull_form &h, mem::arena_ref out ) {
+        const uint32       nf = h.face_count;
+        hull_normal_arrays r;
         r.padded_count = ( nf + 3 ) & ~3u;
         r.nx           = out.push_array<fp64>( r.padded_count );
         r.ny           = out.push_array<fp64>( r.padded_count );
@@ -25216,59 +25125,31 @@ namespace styx {
         return r;
       }
 
-      // The polygon hull (polygon_hull) from the form: its face lists and the planes through
-      // the vertices (the corners' largest distance along the normal), no adjacency.
+      // The polygon hull (polygon_hull) from the form: its face lists and the planes through the
+      // vertices (the corners' largest distance along the normal), the normals in separate x, y
+      // and z arrays padded with face 0, no adjacency.
       inline const polygon_hull *hull_form_polygons( const hull_form &h, mem::arena_ref out ) {
-        const hull_polygon_parts c       = hull_form_polygon_parts( h, out );
-        const uint32             nf      = h.face_count;
-        vec3                    *normals = out.push_array<vec3>( nf );
-        for( uint32 f = 0; f < nf; ++f ) {
-          normals[f] = h.normals[f];
-        }
-        const uint32 *ffirst  = c.face_first;
-        const uint32 *fverts  = c.face_vertices;
-        const fp64   *offsets = c.offsets;
-        polygon_hull *r       = out.push<polygon_hull>();
-        r->x                  = c.x;
-        r->y                  = c.y;
-        r->z                  = c.z;
-        r->normals            = normals;
-        r->offsets            = offsets;
-        r->face_first         = ffirst;
-        r->face_vertices      = fverts;
-        r->vertex_count       = h.vertex_count;
-        r->padded_count       = h.padded_count;
-        r->face_count         = nf;
-        r->dimension          = h.dimension;
-        r->volume             = h.volume;
-        r->centroid           = h.centroid;
-        return r;
-      }
-
-      // The bundled hull from the form: the polygon hull's parts, and the normals in separate x,
-      // y and z arrays padded with face 0.
-      inline const bundled_hull *hull_form_bundled( const hull_form &h, mem::arena_ref out ) {
-        const hull_polygon_parts   c   = hull_form_polygon_parts( h, out );
-        const uint32               nf  = h.face_count;
-        const hull_bundled_normals n   = hull_form_bundled_normals( h, out );
-        const uint32               nfp = n.padded_count;
-        bundled_hull              *r   = out.push<bundled_hull>();
-        r->x                           = c.x;
-        r->y                           = c.y;
-        r->z                           = c.z;
-        r->nx                          = n.nx;
-        r->ny                          = n.ny;
-        r->nz                          = n.nz;
-        r->offsets                     = c.offsets;
-        r->face_first                  = c.face_first;
-        r->face_vertices               = c.face_vertices;
-        r->vertex_count                = h.vertex_count;
-        r->padded_count                = h.padded_count;
-        r->face_count                  = nf;
-        r->face_padded_count           = nfp;
-        r->dimension                   = h.dimension;
-        r->volume                      = h.volume;
-        r->centroid                    = h.centroid;
+        const hull_polygon_parts c   = hull_form_polygon_parts( h, out );
+        const uint32             nf  = h.face_count;
+        const hull_normal_arrays n   = hull_form_normal_arrays( h, out );
+        const uint32             nfp = n.padded_count;
+        polygon_hull            *r   = out.push<polygon_hull>();
+        r->x                         = c.x;
+        r->y                         = c.y;
+        r->z                         = c.z;
+        r->nx                        = n.nx;
+        r->ny                        = n.ny;
+        r->nz                        = n.nz;
+        r->offsets                   = c.offsets;
+        r->face_first                = c.face_first;
+        r->face_vertices             = c.face_vertices;
+        r->vertex_count              = h.vertex_count;
+        r->padded_count              = h.padded_count;
+        r->face_count                = nf;
+        r->face_padded_count         = nfp;
+        r->dimension                 = h.dimension;
+        r->volume                    = h.volume;
+        r->centroid                  = h.centroid;
         return r;
       }
 
@@ -25310,13 +25191,13 @@ namespace styx {
         std::memcpy( x, h.x, sizeof( fp64 ) * h.padded_count );
         std::memcpy( y, h.y, sizeof( fp64 ) * h.padded_count );
         std::memcpy( z, h.z, sizeof( fp64 ) * h.padded_count );
-        const hull_bundled_normals n       = hull_form_bundled_normals( h, out );
-        fp64                      *offsets = hull_form_offsets( h, out );
-        uint32                    *next    = out.push_array<uint32>( ne );
-        uint32                    *origin  = out.push_array<uint32>( ne );
-        uint32                    *face    = out.push_array<uint32>( ne );
-        uint32                    *vedge   = out.push_array<uint32>( nv );
-        uint32                    *fedge   = out.push_array<uint32>( nf );
+        const hull_normal_arrays n       = hull_form_normal_arrays( h, out );
+        fp64                    *offsets = hull_form_offsets( h, out );
+        uint32                  *next    = out.push_array<uint32>( ne );
+        uint32                  *origin  = out.push_array<uint32>( ne );
+        uint32                  *face    = out.push_array<uint32>( ne );
+        uint32                  *vedge   = out.push_array<uint32>( nv );
+        uint32                  *fedge   = out.push_array<uint32>( nf );
         for( uint32 v = 0; v < nv; ++v ) {
           vedge[v] = qh_none;
         }
@@ -27626,8 +27507,8 @@ namespace styx {
         return hull_error( v, points, n, scratch );
       }
 
-      inline fp64 hull_error_bundled(
-        const bundled_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+      inline fp64 hull_error_polygons(
+        const polygon_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
       ) {
         // The error view reads vec3 normals: gathered in scratch, given back after.
         const std::size_t mark    = scratch.pos();
@@ -27648,22 +27529,6 @@ namespace styx {
         const fp64            e = hull_error( v, points, n, scratch );
         scratch.pop( scratch.pos() - mark );
         return e;
-      }
-
-      inline fp64 hull_error_polygons(
-        const polygon_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
-      ) {
-        const hull_error_view v = { h.x,
-                                    h.y,
-                                    h.z,
-                                    h.normals,
-                                    h.face_first,
-                                    h.face_vertices,
-                                    h.vertex_count,
-                                    h.face_count,
-                                    h.dimension,
-                                    h.centroid };
-        return hull_error( v, points, n, scratch );
       }
 
       // The lean hull's faces are walked into corner lists in scratch first, given back after.
@@ -29428,67 +29293,6 @@ namespace styx {
       return r;
     }
 
-    inline bundled_hull_build make_bundled_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const quickhull_options &options
-    ) {
-      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
-      if( count == 0 ) {
-        return r;
-      }
-      if( helpers::hull_covers( options ) ) {
-        // a covering hull: the exact hull of its points, built as this layout
-        const std::size_t                mark = scratch.pos();
-        const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
-        if( c.count > 0 ) {
-          r = make_bundled_hull(
-            c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
-          );
-          r.report.input_points   = count;
-          r.report.build_points   = c.build_points;
-          r.report.budget_reached = c.budget_reached;
-          if( options.measure_error ) {
-            const helpers::hull_cover_measures m =
-              helpers::hull_cover_measure( c, points, count, scratch );
-            r.report.error     = m.error;
-            r.report.overshoot = m.overshoot;
-          }
-          if( !out.same_arena( scratch ) ) {
-            scratch.pop( scratch.pos() - mark );
-          }
-          return r;
-        }
-        scratch.pop( scratch.pos() - mark );
-      }
-      // The lean build up to the shared form, in scratch, then the layout into out.
-      const std::size_t       mark = scratch.pos();
-      const helpers::qh_build b =
-        helpers::quickhull( points, count, out, false, options, scratch, true );
-      // The angle merge, if asked, on the form; the error is measured on the form before it,
-      // since the merge changes only the faces, not the hull.
-      const helpers::hull_form merged =
-        options.merge_angle > 0 ?
-          helpers::hull_form_merge(
-            b.hull.form, options.merge_angle,
-            options.merge_distance * helpers::hull_form_half_diagonal( b.hull.form ), scratch
-          ) :
-          b.hull.form;
-      r.hull = helpers::hull_form_bundled( merged, out );
-      if( options.measure_error ) {
-        r.report.error     = helpers::hull_error_form( b.hull.form, points, count, scratch );
-        r.report.overshoot = 0; // its vertices are input points
-      }
-      r.report.build_points   = b.build_points;
-      r.report.budget_reached = b.hull.budget_reached;
-      r.report.vertex_count   = r.hull->vertex_count;
-      r.report.face_count     = r.hull->face_count;
-      r.report.dimension      = r.hull->dimension;
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
-      }
-      return r;
-    }
-
     inline half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
@@ -29616,34 +29420,6 @@ namespace styx {
       return r;
     }
 
-    inline bundled_hull_build make_bundled_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const gift_wrap_options &options
-    ) {
-      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
-      if( count == 0 ) {
-        return r;
-      }
-      // The build up to the shared form, in scratch, then the layout into out.
-      const std::size_t       mark = scratch.pos();
-      const helpers::gw_build g =
-        helpers::gift_wrap_build( points, count, out, false, scratch, true );
-      r.hull                = helpers::hull_form_bundled( g.build.hull.form, out );
-      r.report.build_points = g.build.build_points;
-      r.report.fallback     = g.fallback;
-      r.report.vertex_count = r.hull->vertex_count;
-      r.report.face_count   = r.hull->face_count;
-      r.report.dimension    = r.hull->dimension;
-      if( options.measure_error ) {
-        r.report.error     = helpers::hull_error_form( g.build.hull.form, points, count, scratch );
-        r.report.overshoot = 0; // its vertices are input points
-      }
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
-      }
-      return r;
-    }
-
     inline half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const gift_wrap_options &options
@@ -29752,32 +29528,6 @@ namespace styx {
       return r;
     }
 
-    inline bundled_hull_build make_bundled_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const grid_hull_options &options
-    ) {
-      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
-      if( count == 0 ) {
-        return r;
-      }
-      // The build up to the shared form, in scratch, then the layout into out.
-      const std::size_t       mark = scratch.pos();
-      const helpers::gh_built g    = helpers::grid_hull_form(
-        points, count, options.resolution, options.measure_error, scratch
-      );
-      r.hull                = helpers::hull_form_bundled( g.form, out );
-      r.report.build_points = g.build_points;
-      r.report.vertex_count = r.hull->vertex_count;
-      r.report.face_count   = r.hull->face_count;
-      r.report.dimension    = r.hull->dimension;
-      r.report.error        = g.error;
-      r.report.overshoot    = g.overshoot;
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
-      }
-      return r;
-    }
-
     inline half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
@@ -29817,18 +29567,6 @@ namespace styx {
     }
 
     inline hull_thin_report hull_thin_faces( const polygon_hull &hull, fp64 width ) {
-      const helpers::hull_face_lists l = { hull.x,
-                                           hull.y,
-                                           hull.z,
-                                           hull.face_first,
-                                           hull.face_vertices,
-                                           hull.vertex_count,
-                                           hull.face_count,
-                                           hull.dimension };
-      return helpers::hull_thin( l, width );
-    }
-
-    inline hull_thin_report hull_thin_faces( const bundled_hull &hull, fp64 width ) {
       const helpers::hull_face_lists l = { hull.x,
                                            hull.y,
                                            hull.z,
@@ -29947,28 +29685,6 @@ namespace styx {
       helpers::ss_report( r.report, count, s, sample );
       if( sample.measure_error ) {
         r.report.error = helpers::hull_error_polygons( *r.hull, points, count, scratch );
-      }
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
-      }
-      return r;
-    }
-
-    inline bundled_hull_build make_bundled_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const support_sample_options &sample
-    ) {
-      bundled_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
-      if( count == 0 ) {
-        return r;
-      }
-      // The support points in scratch, then Quickhull's build of them into out.
-      const std::size_t        mark = scratch.pos();
-      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
-      r = make_bundled_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
-      helpers::ss_report( r.report, count, s, sample );
-      if( sample.measure_error ) {
-        r.report.error = helpers::hull_error_bundled( *r.hull, points, count, scratch );
       }
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
@@ -31573,9 +31289,8 @@ namespace styx {
         return m;
       }
 
-      // An unrounded polygon or bundled hull: each face from its list, as a fan, with the face's
-      // normal.
-      inline debug_mesh dm_polygon_faces( const polygon_view &h, mem::arena_ref out ) {
+      // An unrounded polygon hull: each face from its list, as a fan, with the face's normal.
+      inline debug_mesh dm_polygon_faces( const polygon_hull &h, mem::arena_ref out ) {
         const uint32 nv  = h.face_first[h.face_count];
         const uint32 nt  = nv - 2 * h.face_count;
         vec3f       *pos = out.push_array<vec3f>( nv );
@@ -31706,17 +31421,7 @@ namespace styx {
         core.type == shape_polygon_hull && core.radius == 0 &&
         core.params.polygon_hull.data->face_count > 0
       ) {
-        return helpers::dm_polygon_faces(
-          helpers::polygon_view_of( *core.params.polygon_hull.data ), out
-        );
-      }
-      if(
-        core.type == shape_bundled_hull && core.radius == 0 &&
-        core.params.bundled_hull.data->face_count > 0
-      ) {
-        return helpers::dm_polygon_faces(
-          helpers::polygon_view_of( *core.params.bundled_hull.data ), out
-        );
+        return helpers::dm_polygon_faces( *core.params.polygon_hull.data, out );
       }
       if(
         core.type == shape_half_edge_hull && core.radius == 0 &&
@@ -31854,7 +31559,6 @@ namespace styx {
           case shape_ellipsoid:
           case shape_hull:
           case shape_polygon_hull:
-          case shape_bundled_hull:
           case shape_half_edge_hull: {
           } break;
           case shape_segment: {
@@ -32005,21 +31709,13 @@ namespace styx {
             f.points    = scratch.push_array<vec3>( 1 );
             f.points[0] = core_support( s.core, l );
           }
-        } else if( s.core.type == shape_polygon_hull || s.core.type == shape_bundled_hull ) {
+        } else if( s.core.type == shape_polygon_hull ) {
           // As a hull's, the face read from its list, found with the SIMD scan on the normals (the
-          // lowest index among equals): the bundled hull's arrays, the polygon hull's vec3s.
-          polygon_view h    = s.core.type == shape_polygon_hull ?
-                                polygon_view_of( *s.core.params.polygon_hull.data ) :
-                                polygon_view_of( *s.core.params.bundled_hull.data );
-          uint32       best = 0;
-          if( s.core.type == shape_bundled_hull ) {
-            const bundled_hull &b = *s.core.params.bundled_hull.data;
-            best = b.face_count > 0 ?
-                     batch::furthest_along( b.nx, b.ny, b.nz, b.face_padded_count, l ) :
-                     0;
-          } else {
-            best = batch::furthest_along( h.normals, h.face_count, l );
-          }
+          // lowest index among equals).
+          const polygon_hull &h = *s.core.params.polygon_hull.data;
+          const uint32 best = h.face_count > 0 ?
+                                batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) :
+                                0;
           if(
             h.face_count > 0 &&
             ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
@@ -32038,7 +31734,7 @@ namespace styx {
             f.points[0] = core_support( s.core, l );
           }
         } else if( s.core.type == shape_half_edge_hull ) {
-          // The face as the bundled hull finds it, its corners walked round its half-edges.
+          // The face as the polygon hull finds it, its corners walked round its half-edges.
           const half_edge_hull &h = *s.core.params.half_edge_hull.data;
           const uint32 best = h.face_count > 0 ?
                                 batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) :

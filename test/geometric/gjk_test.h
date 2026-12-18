@@ -78,9 +78,6 @@ namespace styx {
       if( kind == shape_polygon_hull ) {
         return make_hull( p, q, make_polygon_hull( pts, 12, a, a ).hull, r );
       }
-      if( kind == shape_bundled_hull ) {
-        return make_hull( p, q, make_bundled_hull( pts, 12, a, a ).hull, r );
-      }
       if( kind == shape_half_edge_hull ) {
         return make_hull( p, q, make_half_edge_hull( pts, 12, a, a ).hull, r );
       }

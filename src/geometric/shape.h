@@ -21,8 +21,7 @@ namespace styx {
       shape_frustum      = 8,  // a cone with its top cut off, along y; a cone when one radius is 0
       shape_hull         = 9,  // the convex hull of a point set (hull_data); with a radius, rounded
       shape_polygon_hull = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
-      shape_bundled_hull = 11, // the same with its normals in SIMD bundles (bundled_hull)
-      shape_half_edge_hull = 12, // a convex hull as half-edges and planes (half_edge_hull)
+      shape_half_edge_hull = 11, // a convex hull as half-edges and planes (half_edge_hull)
     };
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
@@ -95,30 +94,13 @@ namespace styx {
     // vertices are as hull_data's: relative to the centre of mass, separate x, y and z arrays
     // padded to a multiple of 4 with copies of vertex 0. Its faces are convex polygons with their
     // corners listed, counter-clockwise seen from outside, and each has its outward normal and
-    // its plane's offset (dot( normal, p ) == offset on the face). There is no adjacency, so the
-    // support always scans the vertices and the manifold's face is read from its list. A flat
-    // hull has two faces, the polygon seen from each side; a segment or a point has none.
+    // its plane's offset (dot( normal, p ) == offset on the face). The normals are stored as the
+    // vertices are, in separate x, y and z arrays padded to a multiple of 4 with copies of face 0,
+    // so the manifold's search for the face whose normal is closest to a direction is the same
+    // SIMD scan as the support's. There is no adjacency, so the support always scans the vertices
+    // and the manifold's face is read from its list. A flat hull has two faces, the polygon seen
+    // from each side; a segment or a point has none.
     struct polygon_hull {
-      const fp64   *x;             // padded_count each
-      const fp64   *y;             //
-      const fp64   *z;             //
-      const vec3   *normals;       // face_count, outward, length 1
-      const fp64   *offsets;       // face_count
-      const uint32 *face_first;    // face_count + 1: face f's corners are
-      const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
-      uint32        vertex_count;
-      uint32        padded_count; // vertex_count rounded up to a multiple of 4
-      uint32        face_count;
-      uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      fp64          volume;    // 0 unless dimension is 3
-      vec3          centroid;  // the centre of mass, in the input's space
-    };
-
-    // The polygon hull with its face normals stored as the vertices are, in separate x, y and z
-    // arrays padded to a multiple of 4 with copies of face 0 (plan 9b's SIMD bundles), so the
-    // manifold's search for the face whose normal is closest to a direction is the same SIMD
-    // scan as the support's. Made by make_bundled_hull (hull.h); otherwise as polygon_hull.
-    struct bundled_hull {
       const fp64   *x;             // padded_count each
       const fp64   *y;             //
       const fp64   *z;             //
@@ -126,19 +108,19 @@ namespace styx {
       const fp64   *ny;            //
       const fp64   *nz;            //
       const fp64   *offsets;       // face_count
-      const uint32 *face_first;    // face_count + 1
-      const uint32 *face_vertices; // face_first[face_count]
+      const uint32 *face_first;    // face_count + 1: face f's corners are
+      const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
       uint32        vertex_count;
       uint32        padded_count; // vertex_count rounded up to a multiple of 4
       uint32        face_count;
       uint32        face_padded_count; // face_count rounded up to a multiple of 4
-      uint32        dimension;
-      fp64          volume;
-      vec3          centroid;
+      uint32        dimension;         // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64          volume;            // 0 unless dimension is 3
+      vec3          centroid;          // the centre of mass, in the input's space
     };
 
     // A convex hull stored as half-edges and planes (plan 9b's half-edge layout), made by
-    // make_half_edge_hull (hull.h). Its vertices and its normals are stored as the bundled
+    // make_half_edge_hull (hull.h). Its vertices and its normals are stored as the polygon
     // hull's. Each face is a loop of half-edges, counter-clockwise seen from outside: a
     // half-edge leaves its origin vertex, bounds one face and is followed by the next round that
     // face, and its twin, the same edge the other way in the face beside it, is the half-edge
@@ -210,9 +192,6 @@ namespace styx {
         const polygon_hull *data; // borrowed: it must outlive the shape
       } polygon_hull;
       struct {
-        const bundled_hull *data; // borrowed: it must outlive the shape
-      } bundled_hull;
-      struct {
         const half_edge_hull *data; // borrowed: it must outlive the shape
       } half_edge_hull;
     };
@@ -276,9 +255,6 @@ namespace styx {
     // A shape of the polygon hull made by make_polygon_hull, the same way.
     shape make_hull(
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
-    );
-    shape make_hull(
-      const vec3 &position, const quat &rotation, const bundled_hull *hull, fp64 radius = 0
     );
     shape make_hull(
       const vec3 &position, const quat &rotation, const half_edge_hull *hull, fp64 radius = 0

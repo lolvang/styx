@@ -669,7 +669,7 @@ its edges waits until the rest are added, and is then dropped if the hull has co
 tolerance of it. The lean build's own test already covers that case, so the hull hardly changes;
 the option is kept for comparison.
 
-`merge_angle`, off by default, merges neighbouring faces of the polygon and bundled hulls whose
+`merge_angle`, off by default, merges neighbouring faces of the polygon hull whose
 normals are within that angle, as PhysX does after its build, while the merged face stays within
 `merge_distance` of flat and convex. The vertices and the error are unchanged; round hulls get
 about half the faces for 1.4 to 2.6 times the build, noisy boxes far fewer for a few percent.
@@ -690,13 +690,12 @@ hull_data_build   make_hull_data( const vec3 *points, std::size_t count, mem::ar
 A third layout, the polygon hull, is being evaluated against the lean one (its own shape type,
 `shape_polygon_hull`). It is the lean hull's build, the same vertices and faces, stored as each
 face's corner list and plane with no adjacency, so its support always scans the vertices and its
-manifold face is read straight from its list. `make_hull` places a shape of it too.
+manifold face is read straight from its list. Its face normals are stored as the vertices are, in
+separate x, y and z arrays, so the manifold finds the face facing a direction with the same SIMD
+scan the support uses. `make_hull` places a shape of it too.
 
 ```cpp
 polygon_hull_build make_polygon_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
-                                      mem::arena_ref scratch,
-                                      const quickhull_options &options = quickhull_options() );
-bundled_hull_build make_bundled_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
                                       mem::arena_ref scratch,
                                       const quickhull_options &options = quickhull_options() );
 half_edge_hull_build make_half_edge_hull( const vec3 *points, std::size_t count,
@@ -704,11 +703,7 @@ half_edge_hull_build make_half_edge_hull( const vec3 *points, std::size_t count,
                                           const quickhull_options &options = quickhull_options() );
 ```
 
-The bundled hull (`shape_bundled_hull`) is the same hull with its face normals stored as the
-vertices are, in separate x, y and z arrays, so the manifold finds the face facing a direction
-with the same SIMD scan the support uses.
-
-The half-edge hull (`shape_half_edge_hull`) keeps the bundled hull's vertices and normals and
+The half-edge hull (`shape_half_edge_hull`) keeps the polygon hull's vertices and normals and
 stores each face as a loop of half-edges, each paired with its twin, so the support climbs round
 a vertex's edges and the manifold walks its face's loop.
 

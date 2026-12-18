@@ -107,36 +107,9 @@ namespace styx {
         return m.moment / m.volume;
       }
 
-      // A polygon hull or a bundled one, read the same way: the vertices, the face lists and the
-      // normals, either as vec3s or as separate x, y and z arrays.
-      struct polygon_view {
-        const fp64   *x;
-        const fp64   *y;
-        const fp64   *z;
-        const vec3   *normals; // the polygon hull's, else nullptr
-        const fp64   *nx;      // the bundled hull's
-        const fp64   *ny;
-        const fp64   *nz;
-        const uint32 *face_first;
-        const uint32 *face_vertices;
-        uint32        face_count;
-        uint32        dimension;
-      };
-
-      inline polygon_view polygon_view_of( const polygon_hull &h ) {
-        return polygon_view{ h.x,        h.y,     h.z,          h.normals,       nullptr,
-                             nullptr,    nullptr, h.face_first, h.face_vertices, h.face_count,
-                             h.dimension };
-      }
-
-      inline polygon_view polygon_view_of( const bundled_hull &h ) {
-        return polygon_view{ h.x,        h.y,  h.z,          nullptr,         h.nx,
-                             h.ny,       h.nz, h.face_first, h.face_vertices, h.face_count,
-                             h.dimension };
-      }
-
-      inline vec3 polygon_normal( const polygon_view &h, uint32 f ) {
-        return h.normals != nullptr ? h.normals[f] : vec3( h.nx[f], h.ny[f], h.nz[f] );
+      // A polygon hull's face f's outward normal.
+      inline vec3 polygon_normal( const polygon_hull &h, uint32 f ) {
+        return vec3( h.nx[f], h.ny[f], h.nz[f] );
       }
 
       // The scan: the index of the vertex furthest along d; if several tie, the lowest index wins,

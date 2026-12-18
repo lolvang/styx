@@ -216,14 +216,14 @@ namespace styx {
       // bound is the same. Off by default; ignored with a count budget.
       bool coplanar_list = false;
 
-      // The angle merge, PhysX's after its build, for make_polygon_hull and make_bundled_hull
-      // only (the layouts that never climb, so their faces need not be flat): neighbouring faces
-      // whose normals are within merge_angle (radians) of their group's become one polygon, as
-      // long as the group's corners stay within merge_distance of one plane (relative to half
-      // the hull's bounding box diagonal) and its outline convex. Corners that make the outline
-      // concave by less than merge_distance are left out of the polygon; they stay vertices, as
-      // do those inside a merged face, and stand at most merge_distance above its plane. The
-      // vertices, and so support, volume and the error, are unchanged. 0 turns it off.
+      // The angle merge, PhysX's after its build, for make_polygon_hull only (the layout that never
+      // climb, so their faces need not be flat): neighbouring faces whose normals are within
+      // merge_angle (radians) of their group's become one polygon, as long as the group's corners
+      // stay within merge_distance of one plane (relative to half the hull's bounding box diagonal)
+      // and its outline convex. Corners that make the outline concave by less than merge_distance
+      // are left out of the polygon; they stay vertices, as do those inside a merged face, and
+      // stand at most merge_distance above its plane. The vertices, and so support, volume and the
+      // error, are unchanged. 0 turns it off.
       fp64 merge_angle    = 0;
       fp64 merge_distance = hull_default_tolerance;
     };
@@ -261,11 +261,6 @@ namespace styx {
       hull_build_report   report;
     };
 
-    struct bundled_hull_build {
-      const bundled_hull *hull; // nullptr when count is 0
-      hull_build_report   report;
-    };
-
     struct half_edge_hull_build {
       const half_edge_hull *hull; // nullptr when count is 0
       hull_build_report     report;
@@ -286,28 +281,21 @@ namespace styx {
     );
 
     // The hull as polygons and planes (polygon_hull, shape.h; plan 9b's second layout): the
-    // vertices, each face's corner list, normal and plane, no adjacency. Built as make_hull_data
+    // vertices, each face's corner list, normal and plane, no adjacency; the normals as separate
+    // x, y and z arrays, so the manifold's face search is a SIMD scan. Built as make_hull_data
     // builds the lean hull, so the options and the tolerance mean the same and it has the same
-    // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory
-    // in out: the vertices, 36 bytes per face and 4 per face corner.
+    // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory in
+    // out: the vertices, 36 bytes per face (the normals rounded up to 4 faces) and 4 per face
+    // corner.
     polygon_hull_build make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const quickhull_options &options = quickhull_options()
-    );
-
-    // The polygon hull with its normals in SIMD bundles (bundled_hull, shape.h): the same build
-    // and hull, the normals as separate x, y and z arrays so the manifold's face search is a
-    // SIMD scan. Memory in out: the vertices, 36 bytes per face (rounded up to 4 faces for the
-    // normals) and 4 per face corner.
-    bundled_hull_build make_bundled_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
 
     // The hull as half-edges and planes (half_edge_hull, shape.h; plan 9b's half-edge layout):
     // the same build and hull as make_polygon_hull's, its faces as loops of half-edges, so the
-    // support climbs (as the lean hull's) and the manifold's face is walked; the normals bundled
-    // as the bundled hull's. Memory in out: the vertices plus 4 bytes each, 36 bytes per face
+    // support climbs (as the lean hull's) and the manifold's face is walked; the normals stored
+    // as the polygon hull's. Memory in out: the vertices plus 4 bytes each, 36 bytes per face
     // (rounded up to 4 faces for the normals) and 12 per face corner (a half-edge each); in
     // scratch, given back, 20 bytes per face corner and 8 per vertex for the pairing.
     half_edge_hull_build make_half_edge_hull(
@@ -338,10 +326,6 @@ namespace styx {
       const gift_wrap_options &options
     );
     polygon_hull_build make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const gift_wrap_options &options
-    );
-    bundled_hull_build make_bundled_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const gift_wrap_options &options
     );
@@ -377,10 +361,6 @@ namespace styx {
       const grid_hull_options &options
     );
     polygon_hull_build make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const grid_hull_options &options
-    );
-    bundled_hull_build make_bundled_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
@@ -421,10 +401,6 @@ namespace styx {
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
-    bundled_hull_build make_bundled_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
-      const support_sample_options &sample
-    );
     half_edge_hull_build make_half_edge_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
@@ -444,7 +420,6 @@ namespace styx {
 
     hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width );
     hull_thin_report hull_thin_faces( const polygon_hull &hull, fp64 width );
-    hull_thin_report hull_thin_faces( const bundled_hull &hull, fp64 width );
     // These walk the faces into lists in scratch first, given back after: 4 bytes per face
     // corner and per face.
     hull_thin_report hull_thin_faces( const hull_data &hull, fp64 width, mem::arena_ref scratch );
