@@ -37,15 +37,3 @@
 #else
 #error "styx: no branch hint for this compiler; add it to STYX_LIKELY"
 #endif
-
-// STYX_UNLIKELY( c ): c, marked as the rare case. Besides the layout, it keeps clang from
-// turning a rarely taken update into conditional moves: in the hull climb those chain every
-// neighbour's comparison to the one before, and the branch made the climb 1.5 times as fast
-// (explorations/mixed_precision, 2026-12-19). MSVC keeps such branches anyway.
-#if defined( __clang__ ) || defined( __GNUC__ )
-#define STYX_UNLIKELY( c ) __builtin_expect( !!( c ), 0 )
-#elif defined( _MSC_VER )
-#define STYX_UNLIKELY( c ) ( c )
-#else
-#error "styx: no branch hint for this compiler; add it to STYX_UNLIKELY"
-#endif

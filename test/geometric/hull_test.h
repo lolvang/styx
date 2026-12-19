@@ -413,14 +413,14 @@ namespace styx {
       // sphere below every level's limit, which scans but has its table too. Whether the bigger
       // two climb in hull_support depends on the level's limit, so the climb is also checked
       // directly.
-      vec3 sphere[1000], prism[512], few[50];
+      vec3 sphere[1000], prism[512], few[24];
       for( int i = 0; i < 1000; ++i ) {
         vec3 d;
         do {
           d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         } while( len( d ) < 0.1 || len( d ) > 1 );
         sphere[i] = norm( d );
-        if( i < 50 ) {
+        if( i < 24 ) {
           few[i] = sphere[i];
         }
       }
@@ -429,7 +429,7 @@ namespace styx {
         prism[2 * i]     = vec3( cos( t ), -0.5, sin( t ) );
         prism[2 * i + 1] = vec3( cos( t ), 0.5, sin( t ) );
       }
-      const hull_data *under = make_hull_data( few, 50, a, a );
+      const hull_data *under = make_hull_data( few, 24, a, a );
       CHECK( !geometric::helpers::hull_climbs( *under ) );
       // The prism's rim bulges less than the lean build's tolerance between neighbours, so the
       // build would leave rim points out; it is built exact (tolerance 0), to keep all 512.

@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <cstring>
 
+// Every solid hull climbs; the contact table makes a hull scan by leaving out its adjacency.
+#define STYX_HULL_CLIMB_VERTICES 2
 #include "../../src/styx.h"
 #include "../compiler.h"
 
@@ -61,6 +63,136 @@ namespace {
       } break;
     }
     return n;
+  }
+
+  // Contact queries (gjk_epa_contact) between distinct hulls, each support waiting on the last
+  // as GJK and EPA need it. The program is built with STYX_HULL_CLIMB_VERTICES 2, so every solid
+  // hull climbs; a copy of the hull without its adjacency (vertex_neighbours null) scans. Both
+  // run the same queries, on double hulls and on their float copies.
+  struct query {
+    uint32 a, b;
+    quat   ra, rb;
+    vec3   offset;
+  };
+
+  NOINL fp64 run_queries(
+    const shape_core *cores, const query *qs, uint32 nq, mem::growing_arena &scratch
+  ) {
+    fp64 acc = 0;
+    for( uint32 i = 0; i < nq; ++i ) {
+      const query      &q = qs[i];
+      const contact_res c = gjk_epa_contact(
+        shape{ vec3( 0, 0, 0 ), q.ra, cores[q.a] }, shape{ q.offset, q.rb, cores[q.b] }, scratch
+      );
+      acc += c.distance;
+      scratch.reset();
+    }
+    return acc;
+  }
+
+  fp64 ns_since( int64 start, fp64 calls ) {
+    return fp64( os::ticks() - start ) * os::tick_seconds() * 1e9 / calls;
+  }
+
+  quat random_rotation( xor_shift::Rng32 &rng ) {
+    for( ;; ) {
+      const quat q(
+        rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 )
+      );
+      const fp64 l = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+      if( l > 1e-3 && l <= 1 ) {
+        return norm( q );
+      }
+    }
+  }
+
+  // Per kind (sphere, ellipsoid, prism) and point count: the mean lean-hull vertex count and ns
+  // per contact query, scanning and climbing, the best of 5.
+  void contacts( bool small, mem::growing_arena &arena, mem::growing_arena &scratch, vec3 *pts ) {
+#if defined( VECMATH_V4 )
+    const char *level = "v4";
+#elif defined( VECMATH_V3 )
+    const char *level = "v3";
+#elif defined( VECMATH_AVX )
+    const char *level = "avx";
+#elif defined( VECMATH_V2 )
+    const char *level = "v2";
+#elif defined( VECMATH_V1 )
+    const char *level = "v1";
+#else
+    const char *level = "scalar";
+#endif
+    const uint32     nh = 32, nq = small ? 256 : 2048;
+    xor_shift::Rng32 rng( 2027 );
+    query           *qs = arena.push_array<query>( nq );
+    for( uint32 i = 0; i < nq; ++i ) {
+      qs[i].a      = i % nh;
+      qs[i].b      = ( i + 1 + i / nh ) % nh;
+      qs[i].b      = qs[i].b == qs[i].a ? ( qs[i].a + 1 ) % nh : qs[i].b;
+      qs[i].ra     = random_rotation( rng );
+      qs[i].rb     = random_rotation( rng );
+      qs[i].offset = random_unit( rng ) * rng.drand( 1.0, 2.4 );
+    }
+    std::printf(
+      "\n## Contact queries (level %s)\n\n"
+      "gjk_epa_contact between distinct hulls (%u of each kind and size, %u queries, offsets 1 "
+      "to\n2.4, some apart and some overlapping). ns per query, the best of 5, lower is better; "
+      "ratio =\nscan ns / climb ns, above 1 = the climb is faster. Vertices: the lean hull's, "
+      "mean.\n\n"
+      "| kind | points | vertices | double scan | double climb | ratio | float scan | float climb "
+      "| "
+      "ratio |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+      level, nh, nq
+    );
+    const char  *names[3] = { "sphere", "ellipsoid", "prism" };
+    const uint32 sizes[]  = { 32, 48, 64, 96, 128, 192, 256, 320, 384, 512, 768, 1024, 1536 };
+    for( int kind = 0; kind < 3; ++kind ) {
+      for( const uint32 target : sizes ) {
+        if( kind == 2 && target > 256 ) {
+          continue; // the lean prism stays at about 140 vertices from here
+        }
+        const std::size_t mark  = arena.pos();
+        shape_core       *cores = arena.push_array<shape_core>( 4 * nh );
+        fp64              verts = 0;
+        for( uint32 k = 0; k < nh; ++k ) {
+          const uint32 n = make_points( kind == 2 ? 1 : 0, target, rng, pts );
+          if( kind == 1 ) {
+            for( uint32 i = 0; i < n; ++i ) {
+              pts[i] = vec3( pts[i].x, 0.6 * pts[i].y, 0.35 * pts[i].z );
+            }
+          }
+          const hull_data *hd = make_hull_data( pts, n, arena, scratch );
+          scratch.reset();
+          const hull_dataf *hf  = make_hull_dataf( *hd, arena );
+          hull_data        *ds  = arena.push_array<hull_data>( 1 );
+          hull_dataf       *fs  = arena.push_array<hull_dataf>( 1 );
+          *ds                   = *hd;
+          *fs                   = *hf;
+          ds->vertex_neighbours = nullptr;
+          fs->vertex_neighbours = nullptr;
+          const quat one( 0, 0, 0, 1 );
+          cores[k]          = make_hull( vec3( 0, 0, 0 ), one, ds ).core;
+          cores[nh + k]     = make_hull( vec3( 0, 0, 0 ), one, hd ).core;
+          cores[2 * nh + k] = make_hull( vec3( 0, 0, 0 ), one, fs ).core;
+          cores[3 * nh + k] = make_hull( vec3( 0, 0, 0 ), one, hf ).core;
+          verts += hd->vertex_count;
+        }
+        fp64 t[4] = { 1e300, 1e300, 1e300, 1e300 };
+        for( int run = 0; run < 5; ++run ) {
+          for( int v = 0; v < 4; ++v ) {
+            const int64 start = os::ticks();
+            keep_value( run_queries( cores + v * nh, qs, nq, scratch ) );
+            const fp64 x = ns_since( start, fp64( nq ) );
+            t[v]         = x < t[v] ? x : t[v];
+          }
+        }
+        std::printf(
+          "| %s | %u | %.0f | %.0f | %.0f | %.2f | %.0f | %.0f | %.2f |\n", names[kind], target,
+          verts / nh, t[0], t[1], t[0] / t[1], t[2], t[3], t[2] / t[3]
+        );
+        arena.pop( arena.pos() - mark );
+      }
+    }
   }
 } // namespace
 
@@ -161,5 +293,6 @@ int main( int argc, char **argv ) {
       std::fprintf( stderr, "%s %u done\n", names[shape], target );
     }
   }
+  contacts( small, arena, scratch, pts );
   return 0;
 }

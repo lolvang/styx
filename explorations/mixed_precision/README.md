@@ -115,32 +115,32 @@ filtered64, the scan of double arrays rounded as they load, is slower than the f
 
 ### The climb
 
-A lean hull from 512 vertices on climbs instead of scanning: from the start table's vertex it moves to the neighbour furthest along d while one beats the current vertex, about 6 neighbours a step. The exploration tries the climb two more ways. "filtered" computes the fp32 values of the vertex and its neighbours, then decides in fp64 (with the library's own hull_dot) only the neighbours within twice the error bound of their fp32 largest, in order: a neighbour left out can't be the one the library's climb picks, so the path and the answer are the same. "fp32" climbs in fp32 alone and finishes with the library's fp64 climb from where it stops, which can end at another vertex of the same value where vertices tie.
+A lean hull from 320 vertices on (at avx and up) climbs instead of scanning: from the start table's vertex it moves to the neighbour furthest along d while one beats the current vertex, about 6 neighbours a step. The exploration tries the climb two more ways. "filtered" computes the fp32 values of the vertex and its neighbours, then decides in fp64 (with the library's own hull_dot) only the neighbours within twice the error bound of their fp32 largest, in order: a neighbour left out can't be the one the library's climb picks, so the path and the answer are the same. "fp32" climbs in fp32 alone and finishes with the library's fp64 climb from where it stops, which can end at another vertex of the same value where vertices tie.
 
 Lean hulls of 2,000 to 200,000 points on an ellipsoid (the lean hull's tolerance keeps them at 1,300 to 2,000 vertices), 1,024 directions. Neither variant's answer ever differed from the library's, and the filter computed fp64 values for 16% of the neighbours.
 
-The first run had the filtered climb 2 to 9% slower than the library's with clang and 20 to 30% faster with MSVC. clang's assembly showed why the library's climb was slow there: it turned the update "if x > best, take u" into a compare, a conditional move and a running maximum (vucomisd, cmova, vmaxsd), so every neighbour's comparison waited on the one before, a chain of several cycles per neighbour; the double climb compiled the same way. Marked as a branch expected false (STYX_UNLIKELY, 2026-12-19), the update stays a branch, which the processor predicts past: clang's climbs went from about 46 to 31 ns on 2,000 vertices, double and float alike (47 to 31 for float, 58 to 33 for float at v4). MSVC already kept a branch, so nothing changed there. Both library climbs now carry the hint; the filtered climb has it too.
+The first run had the filtered climb 2 to 9% slower than the library's with clang and 20 to 30% faster with MSVC. The assembly showed why the library's climb was slow in this benchmark: both compilers turned the update "if x > best, take u" into branch-free code, clang as a compare, a conditional move and a running maximum (vucomisd, cmova, vmaxsd), MSVC unrolled four times with a compare, a blend and a conditional move (vcmpltsd, vblendvpd, cmovbe). Either way every neighbour's comparison waited on the one before, a chain of several cycles per neighbour, for double and float hulls alike.
 
-ns per climb with the hint, the best of 7, lower is better. Ratio = filtered / widened (the library's float climb), below 1 = faster.
+Two branching forms were tried: a branch hint (__builtin_expect, expected false), which kept clang's update a branch but has no MSVC equivalent before C++20, and the comparison as the inner loop's exit (walk the neighbours while none beats the best so far, take the one that does, walk on), which both compilers keep a branch. In this benchmark either took the climb from about 50 to about 30 ns. Taking the neighbours' maximum first, in four independent chains, gained nothing (48 to 52 ns with MSVC, slower with clang).
 
-| compiler | level | vertices | double | widened | filtered | ratio | fp32 |
-|---|---|---:|---:|---:|---:|---:|---:|
-| clang | v3 | 1,300 | 22.6 | 24.3 | 28.3 | 1.16 | 38.1 |
-| clang | v3 | 1,998 | 29.7 | 30.7 | 35.4 | 1.15 | 50.2 |
-| clang | v4 | 1,979 | 31.4 | 37.0 | 37.6 | 1.02 | 54.2 |
-| clang | v2 | 1,998 | 30.2 | 30.5 | 37.6 | 1.23 | 50.2 |
-| clang | scalar | 1,998 | 30.2 | 30.7 | 41.4 | 1.35 | 50.5 |
-| MSVC | v3 | 1,275 | 39.8 | 45.1 | 35.0 | 0.78 | 47.1 |
-| MSVC | v3 | 1,977 | 53.2 | 55.3 | 40.9 | 0.74 | 58.9 |
-| MSVC | v4 | 1,977 | 53.4 | 55.4 | 41.0 | 0.74 | 59.0 |
-| MSVC | v2 | 1,977 | 53.0 | 50.7 | 42.0 | 0.83 | 54.9 |
-| MSVC | scalar | 1,977 | 53.3 | 50.7 | 41.6 | 0.82 | 54.8 |
+ns per climb, the best of 7, lower is better. Before = the branch-free update, after = the comparison as the loop's exit; the 2,000-point hull at 20,000 and 200,000 points behaves the same.
 
-With clang the filtered climb now loses 2 to 35%. With MSVC it saves 17 to 26%, yet stays slower than clang's library climb. The plain fp32 climb loses everywhere: its fp64 finish costs more than its comparisons save. So the fp32 filter isn't worth it for the climb (tried and dropped); the branch was the gain, for double and float hulls alike. Why MSVC's climb takes about 50 ns against clang's 30 is left open.
+| compiler | level | double, before → after | float (widened), before → after |
+|---|---|---:|---:|
+| clang | v3 | 46.3 → 30.8 | 49.1 → 30.4 |
+| clang | v4 | 46.2 → 31.7 | 58.1 → 33.8 |
+| clang | scalar | 47.2 → 30.7 | 47.7 → 30.3 |
+| MSVC | v3 | 53.2 → 30.0 | 55.9 → 30.7 |
+| MSVC | v4 | 52.9 → 30.7 | 55.2 → 31.0 |
+| MSVC | scalar | 51.2 → 31.4 | 52.5 → 30.6 |
+
+That gain did not hold where the climb is used. This benchmark repeats the same 1,024 directions, so the processor learns the branches. In gjk_epa_contact between distinct hulls, each support waiting on the last (explorations/hull_climb, 2026-12-19), the branching climb was 3 to 19% slower than the branch-free one on spheres and ellipsoids with clang at every level and with MSVC from avx, and faster only on prisms, which at those levels stay below the climb's limit. So the library's climbs keep the branch-free update (tried and dropped: the hint, committed for a day, and the loop exit).
+
+The filtered climb lost to the branching climbs here: 2 to 35% slower with clang even with its own update kept a branch, and about 1.35 times the time with MSVC. Written with the update inside the loop, as the exploration prints it today, it is chained like the library's and slower still (ratio about 1.3 to 1.7). The plain fp32 climb loses everywhere too: its fp64 finish costs more than its comparisons save. So the fp32 filter isn't worth it for the climb (tried and dropped). The filtered climb was not timed in contact queries.
 
 ## Conclusion
 
-The exact filter works: fp32 finds the candidates, fp64 decides between them, and the answer is the widened scan's at every level, with both compilers, on every input tried, near-ties included. It makes the float hull's scan two to three times faster from a few hundred points on, faster even than the double hull's scan, so a large polygon hull or face search would gain most. At the 8-wide levels it loses below about 100 to 200 points, which is most of the lean hull's scan range (the support climbs from 512 vertices on), so the library keeps the widening scan for few points at those levels. Double hulls gain nothing from it at avx and up, and the climb gains nothing from it either (see the climb above).
+The exact filter works: fp32 finds the candidates, fp64 decides between them, and the answer is the widened scan's at every level, with both compilers, on every input tried, near-ties included. It makes the float hull's scan two to three times faster from a few hundred points on, faster even than the double hull's scan, so a large polygon hull or face search would gain most. At the 8-wide levels it loses below about 100 to 200 points, which is most of the lean hull's scan range (the support climbs from 320 vertices on at those levels), so the library keeps the widening scan for few points at those levels. Double hulls gain nothing from it at avx and up, and the climb gains nothing from it either (see the climb above).
 
 The owner chose a threshold per level (2026-12-19), at the crossover where the filter gains on average rather than where it always gains, since above it the gain is large. The exploration now also times 24 to 384 points. The filter loses at 80 points and gains from 96 at the 8-wide levels (with both compilers), loses at 32 and gains from 48 at v1 and v2, and in the scalar build gains from 16 averaged over clang and MSVC. The library's batch::furthest_along on fp32 arrays with a bound uses it from 88 points at avx and up, 40 at v1 and v2 and 16 in the scalar build (each level's extremes_level::filtered_from), the widened scan below; float hulls store the bound (their largest coordinate) and use it for the support's scan and the face search.
 

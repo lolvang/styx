@@ -585,7 +585,7 @@ namespace {
           const uint32 u = h.vertex_neighbours[k];
           const fp64   x = styx::geometric::helpers::hull_dot( h, u, d );
           ++r.decided;
-          if( STYX_UNLIKELY( x > best ) ) {
+          if( x > best ) {
             best = x;
             to   = u;
           }

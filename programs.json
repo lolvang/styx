@@ -585,7 +585,9 @@
     {
       "step": "hull-climb",
       "description": "The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on make_hull_data's hulls from 32 to 1,024 vertices, in explorations/hull_climb",
-      "source": "explorations/hull_climb/main.cpp"
+      "source": "explorations/hull_climb/main.cpp",
+      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar"],
+      "cpu": "oldest"
     },
     {
       "step": "support-scan",

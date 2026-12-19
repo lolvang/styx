@@ -27,26 +27,27 @@ namespace styx {
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
     // queries (gjk_epa_contact) between distinct hulls, each support waiting on the last, the
-    // climb pays on spheres and ellipsoids from about 32 to 64 vertices at the scalar level and
-    // v1, 64 to 96 at v2, 190 to 250 at avx and 370 to 550 at v3 and v4, where the scan is
-    // vectorised widest (each level built for its oldest CPU, Zen 5, clang, 2026-12-16). Each level
-    // gets its own limit by default. The climb and the scan may pick different vertices on a tie,
-    // so results can then differ between levels near a limit: defining STYX_HULL_CLIMB_VERTICES
-    // gives one limit at every level, its value, or 512 when it is defined without one (or 1).
+    // climb pays on average over spheres, ellipsoids and prisms from about 32 vertices at the
+    // scalar level, 64 at v1, 96 at v2 and 310 at avx, v3 and v4, where the scan is vectorised
+    // widest (each level built for its oldest CPU, Zen 5, clang and MSVC, explorations/hull_climb,
+    // 2026-12-19). Each level gets its own limit by default. The climb and the scan may pick
+    // different vertices on a tie, so results can then differ between levels near a limit:
+    // defining STYX_HULL_CLIMB_VERTICES gives one limit at every level, its value, or 512 when it
+    // is defined without one (or 1).
 #if defined( STYX_HULL_CLIMB_VERTICES )
 #if STYX_HULL_CLIMB_VERTICES + 0 > 1
     constexpr uint32 hull_climb_vertices = STYX_HULL_CLIMB_VERTICES;
 #else
     constexpr uint32 hull_climb_vertices = 512;
 #endif
-#elif defined( VECMATH_HAS_AVX2 )
-    constexpr uint32 hull_climb_vertices = 512;
 #elif defined( VECMATH_HAS_AVX )
-    constexpr uint32 hull_climb_vertices = 256;
+    constexpr uint32 hull_climb_vertices = 320;
 #elif defined( VECMATH_HAS_SSE4 )
-    constexpr uint32 hull_climb_vertices = 128;
-#else
+    constexpr uint32 hull_climb_vertices = 96;
+#elif defined( VECMATH_HAS_SSE2 )
     constexpr uint32 hull_climb_vertices = 64;
+#else
+    constexpr uint32 hull_climb_vertices = 32;
 #endif
 
     // The lean convex hull a shape keeps, made by make_hull_data (hull.h) in an arena: only what

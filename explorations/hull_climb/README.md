@@ -16,6 +16,10 @@ cube    a cube filled with points, the count chosen for about the target number 
 
 On 20,000 random unit directions per hull, it runs the library's scan (helpers::hull_scan) and its climb (helpers::hull_climb) from the table entry (helpers::hull_start_cell). The table is the one make_hull_data fills, for every hull. Every climb is checked against the scan. All storage is arenas.
 
+After that it times what sets the limit: gjk_epa_contact between distinct hulls, where each support waits on the last. For spheres, ellipsoids (y scaled by 0.6, z by 0.35) and prisms from 32 to 1,536 points it builds 32 hulls of each, double and float, and runs 2,048 queries between random pairs at random rotations and offsets of 1 to 2.4, some apart and some overlapping, the best of 5. Every query runs twice, on the hulls as built, which climb, and on copies without their neighbour lists, which scan. The exploration defines STYX_HULL_CLIMB_VERTICES as 2, so every solid hull climbs whatever the level's limit.
+
+programs.json runs it at every level, each built for its oldest CPU.
+
 ## Running
 
 ```
@@ -123,3 +127,31 @@ On 2026-12-16 make_hull_data stopped merging faces within its tolerance (explora
 | prism, 128 | 1.07 | 1.01 | 0.96 | 0.79 | 0.71 | 0.70 |
 
 The prism stays at about 128 vertices however many points its rims have: the lean build leaves out rim points within its tolerance of their neighbours. The limits move down to match: 64 at the scalar level and v1, 128 at v2, 256 at avx and 512 at v3 and v4.
+
+---
+
+### Per level, both compilers, after the climb's update was settled
+
+On 2026-12-19 the contact queries moved into this exploration (above), at every level and with both compilers. They also settled how the climb compares a neighbour. Both compilers build the update "if x beats the best, take u" without a branch: a compare, a conditional move and a running maximum, so each neighbour waits on the one before. explorations/mixed_precision timed a branching form 1.5 times faster, but it repeats the same directions, and the processor learns the branches. Here a branching climb (the comparison as the inner loop's exit) was 3 to 19% slower than the branch-free one on spheres and ellipsoids with clang at every level and with MSVC from avx, and faster only on prisms, which at those levels stay below the limit. The library keeps the branch-free update.
+
+Scan ns divided by climb ns in gjk_epa_contact on double hulls, clang / MSVC; above 1 means the climb wins. The vertex counts are those of the lean hulls.
+
+| hull, vertices | scalar | v1 | v2 | avx | v3 | v4 |
+|---|---:|---:|---:|---:|---:|---:|
+| sphere, 32 | 1.09 / 1.67 | 0.98 / 0.81 | 0.87 / 0.84 | 0.76 / 0.74 | 0.78 / 0.72 | 0.77 / 0.71 |
+| sphere, 64 | 1.20 / 2.05 | 1.10 / 0.95 | 0.99 / 0.91 | 0.79 / 0.76 | 0.86 / 0.83 | 0.79 / 0.72 |
+| sphere, 96 | 1.31 / 2.39 | 1.22 / 1.05 | 1.12 / 1.01 | 0.84 / 0.79 | 0.84 / 0.81 | 0.83 / 0.80 |
+| sphere, 253 | 1.80 / 3.19 | 1.70 / 1.44 | 1.72 / 1.43 | 1.00 / 1.00 | 0.99 / 1.01 | 1.00 / 1.01 |
+| sphere, 314 | 1.98 / 3.39 | 1.87 / 1.59 | 1.84 / 1.61 | 1.04 / 1.07 | 1.10 / 1.05 | 1.04 / 1.05 |
+| sphere, 373 | 2.13 / 3.61 | 2.03 / 1.72 | 2.04 / 1.76 | 1.08 / 1.12 | 1.04 / 1.14 | 1.08 / 1.14 |
+| sphere, 492 | 2.45 / 3.89 | 2.33 / 1.98 | 2.29 / 2.03 | 1.18 / 1.25 | 1.10 / 1.24 | 1.17 / 1.22 |
+| ellipsoid, 64 | 1.20 / 2.15 | 1.10 / 0.94 | 1.04 / 0.87 | 0.75 / 0.77 | 0.79 / 0.79 | 0.76 / 0.74 |
+| ellipsoid, 96 | 1.30 / 2.44 | 1.21 / 1.01 | 1.11 / 1.00 | 0.78 / 0.79 | 0.77 / 0.80 | 0.77 / 0.79 |
+| ellipsoid, 250 | 1.80 / 3.13 | 1.69 / 1.44 | 1.56 / 1.38 | 0.93 / 1.00 | 0.93 / 0.94 | 0.94 / 0.92 |
+| ellipsoid, 311 | 1.96 / 3.35 | 1.89 / 1.63 | 1.85 / 1.57 | 0.97 / 1.05 | 0.96 / 0.93 | 0.99 / 0.99 |
+| ellipsoid, 368 | 2.12 / 3.42 | 2.06 / 1.75 | 2.08 / 1.76 | 1.02 / 1.11 | 1.02 / 1.07 | 1.02 / 1.07 |
+| prism, 96 | 1.11 / 1.28 | 1.02 / 0.92 | 0.98 / 0.93 | 0.73 / 0.71 | 0.72 / 0.73 | 0.71 / 0.73 |
+| prism, 128 | 1.13 / 1.31 | 1.04 / 0.98 | 1.04 / 0.98 | 0.71 / 0.69 | 0.72 / 0.71 | 0.70 / 0.70 |
+| prism, 148 | 1.11 / 1.45 | 1.03 / 0.97 | 0.98 / 0.95 | 0.66 / 0.66 | 0.68 / 0.67 | 0.66 / 0.67 |
+
+Averaged over the kinds and both compilers, the climb breaks even at about 310 vertices at avx, v3 and v4, between 64 and 96 at v2, about 64 at v1, and wins from the smallest size at the scalar level. The limits are now 320 at avx and up, 96 at v2, 64 at v1 and 32 at the scalar level, which is told from v1 by its lack of SSE2. Float hulls share the limits. Their scan columns are not a fair baseline yet: from its threshold up (88 points at avx and up, 40 at v1 and v2) a float hull's scan is the fp32 filtered one, which in these queries costs more than the widening scan below about 600 points at avx and up, so the climb seems to win on float hulls from 96 vertices there (ratio 1.13 to 1.19).

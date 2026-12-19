@@ -27,11 +27,14 @@ namespace styx {
         fp64 best = hull_dot( h, v, d );
         for( ;; ) {
           uint32 to = v;
+          // clang and MSVC compile the update as a conditional move and a running maximum. In
+          // contact queries, where each support waits on the last, that beats a branch on curved
+          // hulls by 5 to 15 percent; a branch only won where the same directions repeat
+          // (explorations/hull_climb, 2026-12-19).
           for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
             const uint32 u = h.vertex_neighbours[k];
             const fp64   x = hull_dot( h, u, d );
-            // A branch, not a conditional move: see STYX_UNLIKELY.
-            if( STYX_UNLIKELY( x > best ) ) {
+            if( x > best ) {
               best = x;
               to   = u;
             }
