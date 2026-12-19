@@ -581,6 +581,11 @@
       "step": "manifold-face",
       "description": "The contact manifold's hull face: the scan of every normal against the face round the support vertex, and the simplified lean hull with the cut at the margin against the manifold before, in resting and hull-pair scenes, with the manifold's and the build's cost, in explorations/manifold_face",
       "source": "explorations/manifold_face/main.cpp"
+    },
+    {
+      "step": "manifold-cap",
+      "description": "The cap manifold: each core's part within the slab under its support plane (a hull's by walking its neighbours), the two caps intersected on the contact plane and cut at the margin, against the library's manifold, in resting, stability, hull-pair and cost scenes, in explorations/manifold_cap",
+      "source": "explorations/manifold_cap/main.cpp"
     }
   ]
 }

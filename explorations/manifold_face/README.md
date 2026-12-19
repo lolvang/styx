@@ -156,7 +156,7 @@ The extra vertices turned out to come from the hull's start and from how it hand
 | scanned box | 1 | 0.024 | 0.356 | 0.986 | 0.0 | 27.2 | 96.0 | 21 |
 | scanned box | 3 | 0.024 | 0.470 | 0.987 | n/a | n/a | 100.0 | 0 |
 
-Area and held as in the resting table above (higher is better); pruned is the prune-only hull of 72eed22, fixed the same with the start and hand-out fixed, both with the cut. The scanned box builds in 5,615 ns against 16,085 exact (0.35), in 800 bytes. A box whose corners are noisy too still keeps more than its corners, since no corner point is the corner; growing the face at query time in the manifold (the first design above) remains the way for those.
+Area and held as in the resting table above (higher is better); pruned is the prune-only hull of 72eed22, fixed the same with the start and hand-out fixed, both with the cut. The scanned box builds in 5,615 ns against 16,085 exact (0.35), in 800 bytes. A box whose corners are noisy too still keeps more than its corners, since no corner point is the corner. Rather than growing the face at query time (the first design above), explorations/manifold_cap takes the manifold from each shape's cap, its part within the margin, which rests such a box on its whole side.
 
 ## Conclusion
 
