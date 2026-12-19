@@ -1346,6 +1346,7 @@ on MSVC, so warnings fail them.
 | `sincos-bench` | Speed of the `sin/cos` variants in `explorations/sincos` | the target CPU (needs v3 or higher, else left out) |
 | `sincos-accuracy` | Accuracy of the `sin/cos` variants in `explorations/sincos` | the target CPU |
 | `atan2-bench` | Speed of `styx::atan2` against `std::atan2` in `explorations/atan2` | the target CPU |
+| `packed-float3` | Packed 12-byte `float3` arrays against `vec3f`'s 16 bytes in `explorations/packed_float3` | the target CPU |
 | `mat4-inverse-accuracy` | Accuracy of the mat4 inverse variants in `explorations/mat4_inverse` | the target CPU |
 | `mat4-determinant-accuracy` | Accuracy of the mat4 determinant variants in `explorations/mat4_determinant` | the target CPU |
 | `quat-mul-order-accuracy` | Accuracy of the quat product's summation orders in `explorations/quat_mul_order` | the target CPU |

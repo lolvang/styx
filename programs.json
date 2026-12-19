@@ -219,6 +219,11 @@
       "source": "explorations/atan2/atan2_bench.cpp"
     },
     {
+      "step": "packed-float3",
+      "description": "Packed 12-byte float3 arrays against vec3f's 16 bytes in explorations/packed_float3",
+      "source": "explorations/packed_float3/main.cpp"
+    },
+    {
       "step": "sincos-accuracy",
       "description": "Accuracy of the sin/cos variants in explorations/sincos",
       "source": "explorations/sincos/accuracy.cpp"
