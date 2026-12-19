@@ -785,7 +785,7 @@ void set_camera( scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_de
 void set_sun( scene_file &f, fp64 azimuth, fp64 elevation ); // degrees, 0 behind the camera
 void next_frame( scene_file &f );
 
-col::str write_scene_file( const scene_file &f, mem::arena_ref a );
+col::str write_scene_file( const scene_file &f, mem::arena_ref a, mem::arena_ref scratch );
 scene_file_read_res read_scene_file( col::str_slice text, mem::arena_ref scratch );
                                     // { file, error (null when it read), line }
 scene_frame_items frame_items( const scene_file &f, uint32 frame ); // the frame's slices
@@ -804,6 +804,8 @@ sun -70 40
 frame
 box 0 -0.25 -1  0 0 0 1  0  7 0.25 4  colour 0.3 0.28 0.25 noshadow
 point -3.2 0.5 0.6  0 0 0 1  0.5  colour 0.8 0.18 0.12
+hull_data 0  4  0 0 0  1 0 0  0 1 0  0 0 1
+hull 2 0.5 0  0 0 0 1  0  0  colour 0.6 0.25 0.7
 dot -3.2 0 0.6 colour 1 0.85 0.05 radius 5
 arrow -3.2 0 0.6 -3.2 0.35 0.6 colour 0.95 0.95 0.95 width 2 head 12
 contact 1 0
@@ -811,9 +813,14 @@ contact 1 0
 
 A shape's line is its kind, then its position, rotation (a quaternion, x y z w), radius and the
 core's sizes (`shape_params`), so the sizes are the core's and not the `make_*` call's: a sphere
-is a `point` with a radius, and a frustum's sizes are its core's bottom and top. A hull's sizes
-are its vertex count and vertices; the reader rebuilds it from them with no simplification,
-which gives the same hull. `scene_file.h` lists every kind's sizes.
+is a `point` with a radius, and a frustum's sizes are its core's bottom and top. `scene_file.h`
+lists every kind's sizes.
+
+A hull's vertices take about 60 bytes each as text, so a hull is written once however many
+objects and frames use it: a `hull_data` (or `polygon_hull_data`) line gives its vertices under
+an id, and a `hull` shape's only size is that id. The writer numbers the hulls in the order the
+objects first use them and writes them all before the first frame; the reader rebuilds each
+once, with no simplification, which gives the same hull, and the shapes naming it share it.
 
 A `frame` line starts a frame; items before the first one are in frame 0. A renderer may draw a
 sequence as separate pictures or tile them. Binary versions can come later if text proves too

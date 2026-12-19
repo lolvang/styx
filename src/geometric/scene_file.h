@@ -18,7 +18,7 @@ namespace styx {
     //   add_object( f, ground, vec3( 0.3, 0.28, 0.25 ), false );
     //   add_object( f, box, vec3( 0.9, 0.55, 0.1 ) );
     //   add_manifold( f, manifold( box, ground, scratch ) );
-    //   const col::str text = write_scene_file( f, arena ); // then fwrite it
+    //   const col::str text = write_scene_file( f, arena, scratch ); // then fwrite it
     //
     //   const scene_file_read_res r = read_scene_file( text, scratch );
     //
@@ -50,9 +50,13 @@ namespace styx {
     //     ellipsoid     radius_x radius_y radius_z
     //     cylinder      half_height disc_radius
     //     frustum       bottom_y top_y bottom_radius top_radius
-    //     hull          COUNT X Y Z ...                the hull's vertices, in its own space
-    //     polygon_hull  COUNT X Y Z ...
+    //     hull          ID                             a hull_data line's id
+    //     polygon_hull  ID                             a polygon_hull_data line's id
     //   The colour is linear, 0 to 1; noshadow: it casts no shadow (a ground).
+    //
+    //   hull_data ID COUNT X Y Z ...                 a hull's vertices, in its own space, under
+    //   polygon_hull_data ID COUNT X Y Z ...         an id (a whole number) that shapes name;
+    //                                                above the shapes that use it
     //
     //   dot X Y Z [colour R G B] [radius PIXELS]     a point
     //   line X Y Z X Y Z [colour R G B] [width PIXELS]
@@ -61,8 +65,11 @@ namespace styx {
     //                                                (counted from 0), for the reader to find
     //
     // The sizes are the core's (shape_params), so a shape reads back exactly as written; a
-    // frustum's are its core's bottom and top, not make_frustum's height. A hull is rebuilt from
-    // its vertices with no simplification (tolerance 0), which gives the same hull.
+    // frustum's are its core's bottom and top, not make_frustum's height. A hull is written once,
+    // however many objects and frames use it: the writer gives each hull's data an id, in the
+    // order the objects first use them, and writes them all before the first frame. The reader
+    // rebuilds each from its vertices with no simplification (tolerance 0), which gives the same
+    // hull, and the shapes naming it share it.
 
     struct scene_object {
       shape body;
@@ -176,13 +183,16 @@ namespace styx {
     // The scene as text, in the arena. Hull vertices are written from the hulls' data. Memory:
     // the text, at most 25 bytes and a space per number; it is built by doubling, so up to twice
     // that while building, the unused part given back when the text is the arena's last push.
-    col::str write_scene_file( const scene_file &f, mem::arena_ref a );
+    // scratch holds the hulls' ids (a hash map, about 40 bytes per hull), given back before
+    // returning; it must not be a.
+    col::str write_scene_file( const scene_file &f, mem::arena_ref a, mem::arena_ref scratch );
 
     // The scene read from text. On an error, line is the line it is on (counted from 1) and
     // error says what is wrong; the scene then holds what was read before it. Memory: the scene's
     // own arenas grow with its items; a hull's data goes to the scene's hulls arena, as
-    // make_hull_data's to its out (make_polygon_hull's for a polygon_hull). scratch gets a vec3
-    // per hull vertex and make_hull_data's scratch, all given back before returning.
+    // make_hull_data's to its out (make_polygon_hull's for a polygon_hull). scratch gets the
+    // hulls' ids (about 40 bytes per hull), a vec3 per hull vertex and make_hull_data's scratch,
+    // all given back before returning.
     struct scene_file_read_res {
       scene_file  file;
       const char *error = nullptr;

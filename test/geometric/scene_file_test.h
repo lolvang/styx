@@ -57,10 +57,23 @@ namespace styx {
       next_frame( f );
       const uint32 index = add_object( f, shapes[6] );
       CHECK( index == 0 );
+      add_object( f, shapes[10] ); // the hulls again: written once all the same
+      add_object( f, make_hull( vec3( 2, 0, 0 ), quat( 0, 0, 0, 1 ), hull ) );
+      add_object( f, shapes[11] );
       add_arrow( f, vec3( 0, 0, 0 ), vec3( 0, 1, 0 ), scene_line_colour, 2, 20 );
 
-      const col::str            text = write_scene_file( f, a );
-      const scene_file_read_res r    = read_scene_file( text, scratch );
+      const col::str text = write_scene_file( f, a, scratch );
+      // Each hull once, before the frames: hull_data and polygon_hull_data both contain
+      // "hull_data", so the text has it exactly twice.
+      const std::size_t first_hull = col::find( text, "hull_data" );
+      const std::size_t second_hull =
+        first_hull + 1 + col::find( col::drop( text, first_hull + 1 ), "hull_data" );
+      CHECK( col::find( text, "hull_data 0 8 " ) != text.size );
+      CHECK( col::find( text, "polygon_hull_data 1 8 " ) != text.size );
+      CHECK(
+        col::find( col::drop( text, second_hull + 1 ), "hull_data" ) == text.size - second_hull - 1
+      );
+      const scene_file_read_res r = read_scene_file( text, scratch );
       INFO( text.data );
       REQUIRE( r.error == nullptr );
       const scene_file &g = r.file;
@@ -97,7 +110,16 @@ namespace styx {
       CHECK( first.contacts[0].b == 1 );
 
       const scene_frame_items second = frame_items( g, 1 );
-      CHECK( second.objects.count == 1 );
+      REQUIRE( second.objects.count == 4 );
+      const geometric::hull_data    *read_hull = first.objects[10].body.core.params.hull.data;
+      const geometric::polygon_hull *read_polygon =
+        first.objects[11].body.core.params.polygon_hull.data;
+      CHECK( second.objects[1].body.core.params.hull.data == read_hull );
+      CHECK( second.objects[2].body.core.params.hull.data == read_hull );
+      CHECK( second.objects[3].body.core.params.polygon_hull.data == read_polygon );
+      CHECK( same_support(
+        second.objects[2].body, make_hull( vec3( 2, 0, 0 ), quat( 0, 0, 0, 1 ), hull )
+      ) );
       CHECK( second.contacts.count == 0 );
       REQUIRE( second.marks.count == 1 );
       CHECK( second.marks[0].kind == scene_arrow );
@@ -141,9 +163,12 @@ namespace styx {
       CHECK( read_scene_file( "styx-scene 1\nbox 0 0 0 0 0 0 1 0 1 1\n", scratch ).line == 2 );
       CHECK( read_scene_file( "styx-scene 1\nbox 0 0 0 0 0 0 1 0 1 1 1 2\n", scratch ).line == 2 );
       CHECK( read_scene_file( "styx-scene 1\ndot 0 0 0 width 2\n", scratch ).error != nullptr );
-      CHECK(
-        read_scene_file( "styx-scene 1\nhull 0 0 0 0 0 0 1 0 0\n", scratch ).error != nullptr
-      );
+      CHECK( read_scene_file( "styx-scene 1\nhull 0 0 0 0 0 0 1 0 0\n", scratch ).line == 2 );
+      CHECK( read_scene_file( "styx-scene 1\nhull_data 0 0\n", scratch ).line == 2 );
+      const char *twice = "styx-scene 1\nhull_data 3 1 0 0 0\nhull_data 3 1 0 0 0\n";
+      CHECK( read_scene_file( twice, scratch ).line == 3 );
+      const char *wrong = "styx-scene 1\npolygon_hull_data 0 1 0 0 0\nhull 0 0 0 0 0 0 1 0 0\n";
+      CHECK( read_scene_file( wrong, scratch ).line == 3 );
     }
   } // namespace scene_file_test
 } // namespace styx

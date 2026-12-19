@@ -30,7 +30,8 @@ namespace styx {
         append_vec3( b, c );
       }
 
-      // A hull's vertices: the count, then x y z of each.
+      // A hull's data, written once and named by its id: the kind of line, the id, the vertex
+      // count, then x y z of each vertex.
       inline void append_points(
         col::string_builder &b, const fp64 *x, const fp64 *y, const fp64 *z, uint32 count
       ) {
@@ -43,7 +44,34 @@ namespace styx {
         }
       }
 
-      inline void append_object( col::string_builder &b, const scene_object &o ) {
+      // The hull data a shape points to, or null for the other kinds.
+      inline const void *hull_of( const shape_core &core ) {
+        if( core.type == shape_hull ) {
+          return core.params.hull.data;
+        }
+        if( core.type == shape_polygon_hull ) {
+          return core.params.polygon_hull.data;
+        }
+        return nullptr;
+      }
+
+      inline void append_hull_data( col::string_builder &b, const shape_core &core, uint32 id ) {
+        if( core.type == shape_hull ) {
+          const hull_data *h = core.params.hull.data;
+          b.append( "hull_data " );
+          b.append_uint( id );
+          append_points( b, h->x, h->y, h->z, h->vertex_count );
+        } else {
+          const polygon_hull *h = core.params.polygon_hull.data;
+          b.append( "polygon_hull_data " );
+          b.append_uint( id );
+          append_points( b, h->x, h->y, h->z, h->vertex_count );
+        }
+        b.append( '\n' );
+      }
+
+      // An object's line; hull_id is its hull's id (for the hull kinds).
+      inline void append_object( col::string_builder &b, const scene_object &o, uint32 hull_id ) {
         const shape_core &core = o.body.core;
         b.append( col::str_slice( kind_names[core.type] ) );
         append_vec3( b, o.body.position );
@@ -52,12 +80,9 @@ namespace styx {
         append_number( b, o.body.rotation.z );
         append_number( b, o.body.rotation.w );
         append_number( b, core.radius );
-        if( core.type == shape_hull ) {
-          const hull_data *h = core.params.hull.data;
-          append_points( b, h->x, h->y, h->z, h->vertex_count );
-        } else if( core.type == shape_polygon_hull ) {
-          const polygon_hull *h = core.params.polygon_hull.data;
-          append_points( b, h->x, h->y, h->z, h->vertex_count );
+        if( core.type == shape_hull || core.type == shape_polygon_hull ) {
+          b.append( ' ' );
+          b.append_uint( hull_id );
         } else {
           for( uint32 i = 0; i < kind_sizes[core.type]; ++i ) {
             append_number( b, core.params.values[i] );
@@ -180,11 +205,14 @@ namespace styx {
         return 11;
       }
 
-      // A hull line's vertices, rebuilt as the hull they span, its data in the scene's hulls.
+      // A hull read from its data line: what a shape line's id names.
       struct read_hull_res {
         const hull_data    *hull;
         const polygon_hull *polygon;
       };
+
+      // A hull data line's vertices, rebuilt as the hull they span, its data in the scene's
+      // hulls.
       inline read_hull_res read_hull(
         line_reader &r, bool polygon, mem::arena_ref out, mem::arena_ref scratch
       ) {
@@ -319,9 +347,13 @@ namespace styx {
       );
     }
 
-    inline col::str write_scene_file( const scene_file &f, mem::arena_ref a ) {
+    inline col::str write_scene_file(
+      const scene_file &f, mem::arena_ref a, mem::arena_ref scratch
+    ) {
       using namespace scene_file_helpers;
-      col::string_builder b( a );
+      const std::size_t                   before = scratch.pos();
+      col::hash_map<const void *, uint32> ids( scratch );
+      col::string_builder                 b( a );
       b.append( "styx-scene 1\n" );
       if( f.camera.set ) {
         b.append( "camera eye" );
@@ -338,6 +370,13 @@ namespace styx {
         append_number( b, f.sun.elevation );
         b.append( '\n' );
       }
+      // Each hull once, numbered in the order the objects first use them.
+      for( std::size_t i = 0; i < f.objects.count(); ++i ) {
+        const void *hull = hull_of( f.objects[i].body.core );
+        if( hull != nullptr && ids.insert( hull, uint32( ids.count ) ).inserted ) {
+          append_hull_data( b, f.objects[i].body.core, uint32( ids.count ) - 1 );
+        }
+      }
       const uint32 frames = frame_count( f );
       for( uint32 i = 0; i < frames; ++i ) {
         const scene_frame_items items = frame_items( f, i );
@@ -345,7 +384,9 @@ namespace styx {
           b.append( "frame\n" );
         }
         for( std::size_t j = 0; j < items.objects.count; ++j ) {
-          append_object( b, items.objects[j] );
+          const void  *hull = hull_of( items.objects[j].body.core );
+          const uint32 id   = hull != nullptr ? *ids.find( hull ) : 0;
+          append_object( b, items.objects[j], id );
         }
         for( std::size_t j = 0; j < items.marks.count; ++j ) {
           append_mark( b, items.marks[j] );
@@ -358,17 +399,21 @@ namespace styx {
           b.append( '\n' );
         }
       }
-      return b.finish();
+      const col::str text = b.finish();
+      scratch.pop( scratch.pos() - before );
+      return text;
     }
 
     inline scene_file_read_res read_scene_file( col::str_slice text, mem::arena_ref scratch ) {
       using namespace scene_file_helpers;
-      scene_file_read_res res;
-      scene_file         &f         = res.file;
-      bool                versioned = false;
-      bool                in_frames = false; // a frame line has been read
-      uint32              line      = 0;
-      col::str_slice      rest      = text;
+      scene_file_read_res                  res;
+      scene_file                          &f      = res.file;
+      const std::size_t                    before = scratch.pos();
+      col::hash_map<uint32, read_hull_res> hulls( scratch ); // by id
+      bool                                 versioned = false;
+      bool                                 in_frames = false; // a frame line has been read
+      uint32                               line      = 0;
+      col::str_slice                       rest      = text;
       while( rest.size != 0 && res.error == nullptr ) {
         const col::cut_res next = col::cut( rest, '\n' );
         rest                    = next.after;
@@ -438,6 +483,15 @@ namespace styx {
             }
           }
           f.marks.push( m );
+        } else if(
+          key == col::str_slice( "hull_data" ) || key == col::str_slice( "polygon_hull_data" )
+        ) {
+          const uint32        id = r.count();
+          const read_hull_res h =
+            read_hull( r, key == col::str_slice( "polygon_hull_data" ), f.hulls, scratch );
+          if( r.failed == nullptr && !hulls.insert( id, h ).inserted ) {
+            r.failed = "a hull id defined twice";
+          }
         } else if( key == col::str_slice( "contact" ) ) {
           const uint32 a = r.count();
           const uint32 b = r.count();
@@ -458,11 +512,20 @@ namespace styx {
             o.body.core.radius = r.number();
             o.body.core.params = shape_params{};
             if( kind == shape_hull || kind == shape_polygon_hull ) {
-              const read_hull_res h = read_hull( r, kind == shape_polygon_hull, f.hulls, scratch );
-              if( kind == shape_hull ) {
-                o.body.core.params.hull.data = h.hull;
-              } else {
-                o.body.core.params.polygon_hull.data = h.polygon;
+              const uint32         id = r.count();
+              const read_hull_res *h  = r.failed == nullptr ? hulls.find( id ) : nullptr;
+              if( r.failed == nullptr && h == nullptr ) {
+                r.failed = "no hull_data or polygon_hull_data line above with this id";
+              } else if( h != nullptr && kind == shape_hull && h->hull == nullptr ) {
+                r.failed = "a hull's id names a polygon_hull_data";
+              } else if( h != nullptr && kind == shape_polygon_hull && h->polygon == nullptr ) {
+                r.failed = "a polygon_hull's id names a hull_data";
+              } else if( h != nullptr ) {
+                if( kind == shape_hull ) {
+                  o.body.core.params.hull.data = h->hull;
+                } else {
+                  o.body.core.params.polygon_hull.data = h->polygon;
+                }
               }
             } else {
               for( uint32 i = 0; i < kind_sizes[kind]; ++i ) {
@@ -496,6 +559,7 @@ namespace styx {
         res.error = "empty: a styx scene starts with styx-scene 1";
         res.line  = 1;
       }
+      scratch.pop( scratch.pos() - before );
       return res;
     }
   } // namespace geometric
