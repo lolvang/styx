@@ -879,16 +879,33 @@ struct manifold_res {
   vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
   uint32         count;   // 0 when the shapes are apart, else 1 to 4
   manifold_point points[4];
+  vec3           found_offset; // A's position and rotation in B's space when the points were
+  quat           found_turn;   // found, for the history
+  uint32         still_frames; // frames in a row the pose shortcut reused them; 0: found now
 };
+
+struct manifold_history { // last frame's points, each in its own shape's space
+  uint32 count = 0;
+  vec3   point_a[4], point_b[4];
+  vec3   normal_b;                 // the normal in B's space
+  vec3   found_offset;             // the pose the points were found at
+  quat   found_turn;
+  uint32 still_frames = 0;
+};
+manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
 
 struct manifold_options {
   fp64 snap_angle           = 0;    // radians; 0: the contact's normal
   fp64 reference_hysteresis = 0.02; // B's face is the reference only when closer by this (cosines)
   bool face_cut             = true; // face against face: cut at the margin
+  fp64   still_move         = 0.02;   // the pose shortcut: times the margin; 0 turns it off
+  fp64   still_angle        = 0.0017; // radians (0.1 degrees)
+  uint32 still_limit        = 0;      // reused frames in a row before a new query; 0: no limit
 };
 
 manifold_res manifold( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
                        const vec3 &direction = vec3( 0, 0, 0 ),
+                       const manifold_history &history = manifold_history(),
                        const manifold_options &options = manifold_options() );
 ```
 
@@ -939,18 +956,15 @@ or a box side with noise on it, keeps all of it. Points and spheres have no cap;
 the result is `manifold`'s.
 
 ```cpp
-struct manifold_history { // last frame's points, each in its own shape's space
-  uint32 count = 0;
-  vec3   point_a[4], point_b[4];
-};
-manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
-
 struct cap_manifold_options {
   bool                 prune_planes  = true; // clip only by the plane pairs that can cut
   bool                 ring_outlines = true; // outlines from the caps' rings where they are in order
   cap_candidates       candidates    = cap_candidates_region;
   fp64                 warm_reach    = 0.5;  // old points match candidates within this of the margin
   fp64                 warm_keep     = 0.9;  // the seeded choice kept at this share of the area
+  fp64                 still_move    = 0.02; // the pose shortcut, as manifold_options'
+  fp64                 still_angle   = 0.0017;
+  uint32               still_limit   = 0;
   cap_manifold_counts *counts        = nullptr; // sums of the caps' sizes, for measuring
 };
 
@@ -970,6 +984,27 @@ Its points lie within the margin up to 1e-7 of the size, its depths are exact fr
 planes, and it costs 1.1 to 1.9 times `manifold` on the cores and 2 to 4 times on hulls
 (explorations/manifold_cap). With a history the seeded choice can leave out the deepest point.
 The options are measured against each other in the manifold matrix and will be pruned.
+
+### The pose shortcut
+
+Both manifolds take last frame's result as a history, made by `manifold_history_of` from it and
+the shapes as they were. While A has moved less than that times the
+margin and turned less than the still angle in B's space since the points were found, no query
+runs: the old points are put back in world space, each A point moved onto the old normal through
+its B point, so the depths follow the shapes. The pose is compared with where the points were
+found, not with the frame before, so a slow creep still ends in a new query. A point is dropped
+only when more than the margin plus that move apart, since the cap keeps points at the margin's
+edge.
+
+At 0.2 mm and 0.1 degrees the cap at rest costs a 25th of a full one (explorations/manifold_cap,
+"The pose shortcut"), with the points still within 2e-5 of the surfaces; while wobbling they are
+up to 0.5 mm off, the price of not looking, and when a query does run they jump further. It is
+on by default at those values; still move 0 turns it off.
+
+The result and the history count the frames in a row the points have been reused (0 when found
+anew). With the still limit above 0, the frame after that many reuses is found anew whatever the
+pose; a caller can also read the count and decide, say to refresh every n-th frame or when
+something else about the pair changed.
 
 ### MPR
 

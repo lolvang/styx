@@ -140,8 +140,9 @@ namespace styx {
       const shape top =
         make_box( vec3( 0, 0.498, 0 ), turn( vec3( 1, 0, 0 ), 1e-3 ), vec3( 0.5, 0.5, 0.5 ) );
       manifold_options snap;
-      snap.snap_angle      = 0.02;
-      const manifold_res s = manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), snap );
+      snap.snap_angle = 0.02;
+      const manifold_res s =
+        manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), snap );
       CHECK( s.count == 4 );
       // the reference is the box's face (A's, on a near tie), so the normal is that face's
       CHECK( len( s.normal - rotate( vec3( 0, 1, 0 ), top.rotation ) ) < 1e-12 );
@@ -375,7 +376,10 @@ namespace styx {
         // Given its own points as last frame's, the same points.
         const manifold_history h = manifold_history_of( m, top, ground );
         CHECK( h.count == 4 );
-        const manifold_res w = cap_manifold( top, ground, scratch, margin, vec3( 0, 0, 0 ), h );
+        cap_manifold_options seeded; // the warm seeding, without the pose shortcut
+        seeded.still_move = 0;
+        const manifold_res w =
+          cap_manifold( top, ground, scratch, margin, vec3( 0, 0, 0 ), h, seeded );
         CHECK( w.count == 4 );
         for( uint32 j = 0; j < w.count; ++j ) {
           bool found = false;
@@ -389,6 +393,85 @@ namespace styx {
       shape high      = top;
       high.position.y = 0.6;
       CHECK( cap_manifold( high, ground, scratch ).count == 0 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // The pose shortcut, on both manifolds: a box resting on a box, nudged by less than the
+    // threshold, gets last frame's points back without a query; nudged further, a new query.
+    TEST_CASE( "manifold: the pose shortcut" ) {
+      mem::growing_arena   scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const quat           id( 0, 0, 0, 1 );
+      const shape          ground = make_box( vec3( 0, -1, 0 ), id, vec3( 2, 1, 2 ) );
+      const shape          top    = make_box( vec3( 0, 0.498, 0 ), id, vec3( 0.5, 0.5, 0.5 ) );
+      const fp64           margin = 0.01;
+      manifold_options     face;
+      cap_manifold_options cap;
+      face.still_move  = 0.1;
+      face.still_angle = 0.01;
+      cap.still_move   = 0.1;
+      cap.still_angle  = 0.01;
+      for( int which = 0; which < 2; ++which ) {
+        const vec3   at = vec3( 0, 0, 0 );
+        manifold_res m =
+          which == 0 ? manifold( top, ground, scratch, margin, at, manifold_history(), face ) :
+                       cap_manifold( top, ground, scratch, margin, at, manifold_history(), cap );
+        CHECK( m.count == 4 );
+        CHECK( m.contact.mpr_iterations + m.contact.gjk_iterations > 0 );
+        const manifold_history h = manifold_history_of( m, top, ground );
+
+        // Nudged by 0.5 mm and 0.1 degrees (the threshold is 1 mm and 0.57 degrees): the same
+        // points on B, A's points down by the nudge, no query.
+        shape nudged    = top;
+        nudged.position = top.position + vec3( 0.0003, -0.0004, 0 );
+        nudged.rotation = quat::rotation( vec3( 0, 0, 1 ), 0.0017 ) * top.rotation;
+        manifold_res r  = which == 0 ? manifold( nudged, ground, scratch, margin, at, h, face ) :
+                                       cap_manifold( nudged, ground, scratch, margin, at, h, cap );
+        CHECK( r.count == m.count );
+        CHECK(
+          r.contact.mpr_iterations + r.contact.gjk_iterations + r.contact.epa_iterations == 0
+        );
+        for( uint32 j = 0; j < r.count; ++j ) {
+          CHECK( len( r.points[j].point_b - m.points[j].point_b ) < 1e-12 );
+          CHECK(
+            len( r.points[j].point_a - r.points[j].point_b - r.normal * r.points[j].distance ) <
+            1e-12
+          );
+          CHECK( r.points[j].distance < m.points[j].distance + 0.0017 * 0.5 + 1e-9 );
+        }
+        // Still within the threshold of where the points were found, though the frame before
+        // was the nudged one: still reused.
+        CHECK( r.still_frames == 1 );
+        const manifold_history h2 = manifold_history_of( r, nudged, ground );
+        CHECK( h2.still_frames == 1 );
+        r = which == 0 ? manifold( top, ground, scratch, margin, at, h2, face ) :
+                         cap_manifold( top, ground, scratch, margin, at, h2, cap );
+        CHECK( r.still_frames == 2 );
+
+        // With a limit of 2 frames in a row, the third is found anew.
+        {
+          manifold_options     lf   = face;
+          cap_manifold_options lc   = cap;
+          lf.still_limit            = 2;
+          lc.still_limit            = 2;
+          const manifold_history h3 = manifold_history_of( r, top, ground );
+          const manifold_res     n  = which == 0 ?
+                                        manifold( top, ground, scratch, margin, at, h3, lf ) :
+                                        cap_manifold( top, ground, scratch, margin, at, h3, lc );
+          CHECK( n.still_frames == 0 );
+          CHECK( n.contact.mpr_iterations + n.contact.gjk_iterations > 0 );
+        }
+        CHECK(
+          r.contact.mpr_iterations + r.contact.gjk_iterations + r.contact.epa_iterations == 0
+        );
+
+        // Moved by 2 mm: a new query.
+        shape moved    = top;
+        moved.position = top.position + vec3( 0.002, 0, 0 );
+        r              = which == 0 ? manifold( moved, ground, scratch, margin, at, h2, face ) :
+                                      cap_manifold( moved, ground, scratch, margin, at, h2, cap );
+        CHECK( r.contact.mpr_iterations + r.contact.gjk_iterations > 0 );
+        CHECK( r.count == 4 );
+      }
       CHECK( scratch.pos() == 0 );
     }
 
@@ -433,16 +516,18 @@ namespace styx {
         for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
           rng.reseed( pair_seed( 53, ka, kb ) );
           for( int i = 0; i < per; ++i ) {
-            const std::size_t  mark   = a.pos();
-            const shape        x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
-            const shape        y      = random_shape( rng, kb, i % 8 == 3, 0.6, a );
-            const fp64         margin = i % 2 == 0 ? 0.0 : 0.05;
-            const manifold_res m      = cap_manifold( x, y, scratch, margin );
+            const std::size_t    mark   = a.pos();
+            const shape          x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
+            const shape          y      = random_shape( rng, kb, i % 8 == 3, 0.6, a );
+            const fp64           margin = i % 2 == 0 ? 0.0 : 0.05;
+            cap_manifold_options seeded; // the warm seeding, without the pose shortcut
+            seeded.still_move    = 0;
+            const manifold_res m = cap_manifold( x, y, scratch, margin );
             CHECK( m.count <= 4 );
             CHECK( ( m.count == 0 ) == ( m.contact.status == contact_separated ) );
             ++counts[m.count];
             const manifold_res w = cap_manifold(
-              x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history_of( m, x, y )
+              x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history_of( m, x, y ), seeded
             );
             CHECK( ( w.count == 0 ) == ( m.count == 0 ) );
             if( m.contact.converged ) {

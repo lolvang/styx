@@ -36,7 +36,31 @@ namespace styx {
       vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
       uint32         count;   // 0 when the shapes are apart, else 1 to 4
       manifold_point points[4];
+      // A's position and rotation in B's space when the points were found: now, or, when the
+      // pose shortcut reused last frame's points, then. For manifold_history_of().
+      vec3 found_offset;
+      quat found_turn;
+      // How many frames in a row the pose shortcut has reused these points: 0 when they were
+      // found now.
+      uint32 still_frames;
     };
+
+    // Last frame's points, each in its own shape's space, with the normal in B's space and the
+    // pose they were found at: made by manifold_history_of() from last frame's result and the
+    // shapes as they were then. A point fixed on A stays put in A's space while it slides over
+    // B, and the other way round. The cap manifold's reduction is seeded from the points, and
+    // both manifolds' pose shortcut reuses them.
+    struct manifold_history {
+      uint32 count = 0;
+      vec3   point_a[4]; // in A's own space
+      vec3   point_b[4]; // in B's
+      vec3   normal_b;   // in B's space
+      vec3   found_offset;
+      quat   found_turn;
+      uint32 still_frames = 0; // frames in a row the points were reused
+    };
+
+    manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
 
     // The face manifold's options. Measured against each other in the manifold matrix; the ones
     // that don't pay will be removed.
@@ -50,14 +74,25 @@ namespace styx {
       // within it (about 11.5 degrees) the clipped polygon is also cut at the margin.
       fp64 reference_hysteresis = 0.02;
       bool face_cut = true; // false: never cut at the margin, keep only points within it
+      // The pose shortcut, with a history: while A has moved less than still_move times the
+      // margin and turned less than still_angle (radians) in B's space since its points were
+      // found, they are put back in world space, their depths measured along the old normal,
+      // and no query runs; a point is dropped only when more than the margin plus that move
+      // apart. still_move 0 turns it off. After still_limit reused frames in a row (0: no
+      // limit) the next one is found anew; a caller can also look at the history's still_frames.
+      fp64   still_move  = 0.02;
+      fp64   still_angle = 0.0017453292519943296; // 0.1 degrees
+      uint32 still_limit = 0;
     };
 
-    // margin and direction as contact(). Points that are more than the margin apart are dropped.
-    // Memory: scratch as contact(), plus a few hundred bytes for the features (a hull's face 4
-    // bytes per hull vertex more), all given back before returning.
+    // margin and direction as contact(); history from last frame, or none, for the pose
+    // shortcut. Points that are more than the margin apart are dropped. Memory: scratch as
+    // contact(), plus a few hundred bytes for the features (a hull's face 4 bytes per hull vertex
+    // more), all given back before returning.
     manifold_res manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
-      const vec3 &direction = vec3( 0, 0, 0 ), const manifold_options &options = manifold_options()
+      const vec3 &direction = vec3( 0, 0, 0 ), const manifold_history &history = manifold_history(),
+      const manifold_options &options = manifold_options()
     );
 
     // ---- The cap manifold ----
@@ -70,17 +105,6 @@ namespace styx {
     // face is picked and no shape is the reference, so a contact over several faces of a hull
     // (a curved hull lying flat, a noisy box side) keeps all of it. Round cores (a point, an
     // ellipsoid) have no cap; with one, the result is manifold()'s.
-
-    // Last frame's points, each in its own shape's space, for the cap manifold's reduction: made
-    // by manifold_history_of() from last frame's result and the shapes as they were then. A
-    // point fixed on A stays put in A's space while it slides over B, and the other way round.
-    struct manifold_history {
-      uint32 count = 0;
-      vec3   point_a[4]; // in A's own space
-      vec3   point_b[4]; // in B's
-    };
-
-    manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
 
     // Which candidates the cap manifold reduces.
     enum cap_candidates {
@@ -115,6 +139,10 @@ namespace styx {
       // its area is at least warm_keep of the choice without it.
       fp64 warm_reach = 0.5;
       fp64 warm_keep  = 0.9;
+      // The pose shortcut, as manifold_options'.
+      fp64   still_move  = 0.02;
+      fp64   still_angle = 0.0017453292519943296;
+      uint32 still_limit = 0;
       // Where to add the counts; none when null.
       cap_manifold_counts *counts = nullptr;
     };
