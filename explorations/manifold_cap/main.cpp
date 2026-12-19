@@ -1825,11 +1825,10 @@ int main( int argc, char **argv ) {
   }
 
   if( argc > 1 && std::strcmp( argv[1], "scene" ) == 0 ) {
-    // A scene file of four hull kinds resting on the ground, tilted 1 degree, 1 mm deep, side by
-    // side: frame 0 with the library's manifold, frame 1 with the cap manifold, for a renderer
-    // (charon) to draw. The file goes to argv[2], or manifold_cap.scene. The contacts are under
-    // the hulls, so the ground is left out and drawn as a square of lines round each hull, and
-    // the camera looks up at the hulls from below it.
+    // A scene file of four hull kinds resting on the ground, tilted 1 degree, 1 mm deep, for a
+    // renderer (charon) to draw: a frame per manifold and hull, the face manifold's four first,
+    // each a close-up from above with its own camera and titled. The hull is see-through, so its
+    // contacts with the ground show under it. The file goes to argv[2], or manifold_cap.scene.
     const char *path          = argc > 2 ? argv[2] : "manifold_cap.scene";
     const int   scene_kinds[] = { 1, 2, 5, 6 };
     const vec3  colours[] =
@@ -1846,25 +1845,25 @@ int main( int argc, char **argv ) {
       hulls[i] = rest( h, q, -4.5 + 3 * i, 0, 0.001 );
     }
     scene_file f;
-    set_sun( f, -40, 35 );
-    set_camera( f, vec3( 0, -5, 4.5 ), vec3( 0, 0, 0 ), 40 );
+    set_sun( f, -40, 50 );
     for( int method = 0; method < 2; ++method ) {
-      if( method == 1 ) {
-        next_frame( f );
-      }
-      set_title( f, method == 0 ? "face manifold" : "cap manifold" );
       for( int i = 0; i < 4; ++i ) {
-        add_object( f, hulls[i], colours[i] );
-        const fp64 x = -4.5 + 3 * i, e = 1.3;
-        const vec3 grey( 0.5, 0.5, 0.5 );
-        add_line( f, vec3( x - e, 0, -e ), vec3( x + e, 0, -e ), grey, 1 );
-        add_line( f, vec3( x + e, 0, -e ), vec3( x + e, 0, e ), grey, 1 );
-        add_line( f, vec3( x + e, 0, e ), vec3( x - e, 0, e ), grey, 1 );
-        add_line( f, vec3( x - e, 0, e ), vec3( x - e, 0, -e ), grey, 1 );
+        if( method != 0 || i != 0 ) {
+          next_frame( f );
+        }
+        char title[64];
+        std::snprintf(
+          title, sizeof( title ), "%s: %s", method == 0 ? "face" : "cap", kind_names[scene_kinds[i]]
+        );
+        set_title( f, title );
+        const fp64 x = -4.5 + 3 * i;
+        set_frame_camera( f, vec3( x, 3.8, 4.4 ), vec3( x, 0.6, 0 ), 34 );
+        add_object( f, ground, vec3( 0.55, 0.55, 0.55 ), false );
+        add_object( f, hulls[i], colours[i], true, scene_see_through );
         const manifold_res m = manifold_by( method, hulls[i], ground, scratch, margin );
         add_manifold( f, m, 0.4 );
         std::printf(
-          "%-14s %-8s %u points\n", kind_names[scene_kinds[i]], method == 0 ? "library" : "cap",
+          "%-14s %-8s %u points\n", kind_names[scene_kinds[i]], method == 0 ? "face" : "cap",
           m.count
         );
         scratch.reset();

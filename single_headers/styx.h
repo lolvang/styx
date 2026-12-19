@@ -33880,7 +33880,9 @@ namespace styx {
     // as the shortest text that reads back exactly. Optional fields follow the required ones,
     // each a word and its numbers, in any order.
     //
-    //   camera eye X Y Z target X Y Z fov DEGREES    where the picture is seen from (once)
+    //   camera eye X Y Z target X Y Z fov DEGREES    where the picture is seen from: before the
+    //                                                first frame line for every frame, after a
+    //                                                frame line for that frame alone
     //   sun AZIMUTH ELEVATION                        degrees: azimuth round the vertical, 0
     //                                                behind the camera, 90 the picture's right;
     //                                                elevation above the horizon (once)
@@ -33890,6 +33892,7 @@ namespace styx {
     //                                                (for a renderer to label it with)
     //
     //   KIND  PX PY PZ  QX QY QZ QW  RADIUS  SIZES...  [colour R G B] [noshadow]
+    //                                                  [see_through | outline_only]
     //                                                a shape: its position, rotation (a quat),
     //                                                radius and the core's sizes, by kind:
     //     point                                        (none)
@@ -33903,7 +33906,8 @@ namespace styx {
     //     frustum       bottom_y top_y bottom_radius top_radius
     //     hull          ID                             a hull_data line's id
     //     polygon_hull  ID                             a polygon_hull_data line's id
-    //   The colour is linear, 0 to 1; noshadow: it casts no shadow (a ground).
+    //   The colour is linear, 0 to 1; noshadow: it casts no shadow (a ground); see_through and
+    //   outline_only: how a renderer draws it (scene_style).
     //
     //   hull_data ID COUNT X Y Z ...                 a hull's vertices, in its own space, under
     //   polygon_hull_data ID COUNT X Y Z ...         an id (a whole number) that shapes name;
@@ -33922,10 +33926,20 @@ namespace styx {
     // rebuilds each from its vertices with no simplification (tolerance 0), which gives the same
     // hull, and the shapes naming it share it.
 
+    // How a renderer is to draw an object: solid, see-through (faint, so what is behind or
+    // under it shows, such as the contacts under a shape seen through the ground), or only its
+    // outline.
+    enum scene_style : uint32 {
+      scene_solid        = 0,
+      scene_see_through  = 1,
+      scene_outline_only = 2,
+    };
+
     struct scene_object {
-      shape body;
-      vec3  colour       = vec3( 0.7, 0.7, 0.7 ); // linear
-      bool  casts_shadow = true;
+      shape       body;
+      vec3        colour       = vec3( 0.7, 0.7, 0.7 ); // linear
+      bool        casts_shadow = true;
+      scene_style style        = scene_solid;
     };
 
     enum scene_mark_kind : uint32 {
@@ -33950,20 +33964,22 @@ namespace styx {
       uint32 b;
     };
 
-    // Where a frame's items start in the file's arrays; they run to the next frame's start.
-    // The title is in the file's texts arena; empty when it has none.
-    struct scene_frame {
-      uint32   first_object;
-      uint32   first_mark;
-      uint32   first_contact;
-      col::str title = col::str();
-    };
-
     struct scene_camera {
       bool set = false;
       vec3 eye;
       vec3 target;
       fp64 fov_degrees = 40; // vertical
+    };
+
+    // Where a frame's items start in the file's arrays; they run to the next frame's start.
+    // The title is in the file's texts arena; empty when it has none. The camera is the frame's
+    // own, when set, in place of the file's.
+    struct scene_frame {
+      uint32       first_object;
+      uint32       first_mark;
+      uint32       first_contact;
+      col::str     title = col::str();
+      scene_camera camera;
     };
 
     struct scene_sun {
@@ -34000,7 +34016,8 @@ namespace styx {
       col::slice<const scene_object>  objects;
       col::slice<const scene_mark>    marks;
       col::slice<const scene_contact> contacts;
-      col::str                        title; // empty when the frame has none
+      col::str                        title;  // empty when the frame has none
+      scene_camera                    camera; // the frame's own, when set
     };
     uint32            frame_count( const scene_file &f );
     scene_frame_items frame_items( const scene_file &f, uint32 frame );
@@ -34010,7 +34027,7 @@ namespace styx {
     // it must outlive the writing.
     uint32 add_object(
       scene_file &f, const shape &body, const vec3 &colour = vec3( 0.7, 0.7, 0.7 ),
-      bool casts_shadow = true
+      bool casts_shadow = true, scene_style style = scene_solid
     );
     void add_dot(
       scene_file &f, const vec3 &at, const vec3 &colour = scene_dot_colour,
@@ -34032,6 +34049,10 @@ namespace styx {
       const vec3 &dot_colour = scene_dot_colour, const vec3 &normal_colour = scene_line_colour
     );
     void set_camera( scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees = 40 );
+    // The last frame's own camera, for it alone (a close-up in a sheet of frames).
+    void set_frame_camera(
+      scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees = 40
+    );
     void set_sun( scene_file &f, fp64 azimuth, fp64 elevation );
     void next_frame( scene_file &f );
     // The last frame's title, copied into the file; a line break in it becomes a space, so it
@@ -34153,6 +34174,21 @@ namespace styx {
         if( !o.casts_shadow ) {
           b.append( " noshadow" );
         }
+        if( o.style == scene_see_through ) {
+          b.append( " see_through" );
+        } else if( o.style == scene_outline_only ) {
+          b.append( " outline_only" );
+        }
+        b.append( '\n' );
+      }
+
+      inline void append_camera( col::string_builder &b, const scene_camera &c ) {
+        b.append( "camera eye" );
+        append_vec3( b, c.eye );
+        b.append( " target" );
+        append_vec3( b, c.target );
+        b.append( " fov" );
+        append_number( b, c.fov_degrees );
         b.append( '\n' );
       }
 
@@ -34343,17 +34379,19 @@ namespace styx {
       items.contacts = col::slice<const scene_contact>{
         f.contacts.data() + start.first_contact, end.first_contact - start.first_contact
       };
-      items.title = start.title;
+      items.title  = start.title;
+      items.camera = start.camera;
       return items;
     }
 
     inline uint32 add_object(
-      scene_file &f, const shape &body, const vec3 &colour, bool casts_shadow
+      scene_file &f, const shape &body, const vec3 &colour, bool casts_shadow, scene_style style
     ) {
       scene_object o;
       o.body         = body;
       o.colour       = colour;
       o.casts_shadow = casts_shadow;
+      o.style        = style;
       f.objects.push( o );
       return uint32( f.objects.count() ) - 1 - f.frames.last()->first_object;
     }
@@ -34396,6 +34434,16 @@ namespace styx {
       f.camera.fov_degrees = fov_degrees;
     }
 
+    inline void set_frame_camera(
+      scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees
+    ) {
+      scene_camera &c = f.frames.last()->camera;
+      c.set           = true;
+      c.eye           = eye;
+      c.target        = target;
+      c.fov_degrees   = fov_degrees;
+    }
+
     inline void set_sun( scene_file &f, fp64 azimuth, fp64 elevation ) {
       f.sun.set       = true;
       f.sun.azimuth   = azimuth;
@@ -34429,13 +34477,7 @@ namespace styx {
       col::string_builder                 b( a );
       b.append( "styx-scene 1\n" );
       if( f.camera.set ) {
-        b.append( "camera eye" );
-        append_vec3( b, f.camera.eye );
-        b.append( " target" );
-        append_vec3( b, f.camera.target );
-        b.append( " fov" );
-        append_number( b, f.camera.fov_degrees );
-        b.append( '\n' );
+        append_camera( b, f.camera );
       }
       if( f.sun.set ) {
         b.append( "sun" );
@@ -34450,11 +34492,17 @@ namespace styx {
           append_hull_data( b, f.objects[i].body.core, uint32( ids.count ) - 1 );
         }
       }
-      const uint32 frames = frame_count( f );
+      // Frame lines when there are several frames, or one with its own camera, which must
+      // follow a frame line to be the frame's.
+      const uint32 frames      = frame_count( f );
+      const bool   frame_lines = frames > 1 || f.frames[0].camera.set;
       for( uint32 i = 0; i < frames; ++i ) {
         const scene_frame_items items = frame_items( f, i );
-        if( frames > 1 ) {
+        if( frame_lines ) {
           b.append( "frame\n" );
+        }
+        if( items.camera.set ) {
+          append_camera( b, items.camera );
         }
         if( items.title.size != 0 ) {
           b.append( "title " );
@@ -34508,19 +34556,21 @@ namespace styx {
           }
           versioned = true;
         } else if( key == col::str_slice( "camera" ) ) {
+          // Before the first frame line, every frame's; after one, that frame's alone.
+          scene_camera &c = in_frames ? f.frames.last()->camera : f.camera;
           while( !r.done() && r.failed == nullptr ) {
             const col::str_slice w = r.word();
             if( w == col::str_slice( "eye" ) ) {
-              f.camera.eye = r.vector();
+              c.eye = r.vector();
             } else if( w == col::str_slice( "target" ) ) {
-              f.camera.target = r.vector();
+              c.target = r.vector();
             } else if( w == col::str_slice( "fov" ) ) {
-              f.camera.fov_degrees = r.number();
+              c.fov_degrees = r.number();
             } else {
               r.failed = "a camera takes eye, target and fov";
             }
           }
-          f.camera.set = true;
+          c.set = true;
         } else if( key == col::str_slice( "sun" ) ) {
           f.sun.azimuth   = r.number();
           f.sun.elevation = r.number();
@@ -34619,6 +34669,10 @@ namespace styx {
                 o.colour = r.vector();
               } else if( w == col::str_slice( "noshadow" ) ) {
                 o.casts_shadow = false;
+              } else if( w == col::str_slice( "see_through" ) ) {
+                o.style = scene_see_through;
+              } else if( w == col::str_slice( "outline_only" ) ) {
+                o.style = scene_outline_only;
               } else {
                 r.failed = "unknown field on a shape";
               }

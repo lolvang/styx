@@ -775,13 +775,16 @@ one place. The library does no file I/O: the text is built in an arena and read 
 ```cpp
 scene_file f; // frame 0 exists from the start
 uint32 add_object( scene_file &f, const shape &body, const vec3 &colour = vec3( 0.7, 0.7, 0.7 ),
-                   bool casts_shadow = true ); // the object's index in its frame
+                   bool casts_shadow = true, scene_style style = scene_solid );
+                   // the object's index in its frame; style: scene_solid, scene_see_through,
+                   // scene_outline_only
 void add_dot( scene_file &f, const vec3 &at, ... );           // colour, radius in pixels
 void add_line( scene_file &f, const vec3 &from, const vec3 &to, ... );   // colour, width
 void add_arrow( scene_file &f, const vec3 &from, const vec3 &to, ... );  // colour, width, head
 void add_contact( scene_file &f, uint32 a, uint32 b ); // objects of the frame, for the reader
 void add_manifold( scene_file &f, const manifold_res &m, fp64 normal_length = 0.35, ... );
 void set_camera( scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees = 40 );
+void set_frame_camera( scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees = 40 );
 void set_sun( scene_file &f, fp64 azimuth, fp64 elevation ); // degrees, 0 behind the camera
 void next_frame( scene_file &f );
 void set_title( scene_file &f, col::str_slice title ); // the last frame's, for a label
@@ -825,7 +828,11 @@ objects first use them and writes them all before the first frame; the reader re
 once, with no simplification, which gives the same hull, and the shapes naming it share it.
 
 A `frame` line starts a frame; items before the first one are in frame 0. A `title` line gives
-the frame a title, the rest of the line, for a renderer to label the frame with. A renderer may draw a
+the frame a title, the rest of the line, for a renderer to label the frame with. A `camera`
+line before the first frame line is every frame's; after a frame line it is that frame's alone,
+for a close-up in a sheet of frames. A shape's `see_through` or `outline_only` asks the renderer
+to draw it faint or as its outline only, so a ground can stay in a picture of the contacts
+under the shapes on it. A renderer may draw a
 sequence as separate pictures or tile them. Binary versions can come later if text proves too
 slow or large.
 

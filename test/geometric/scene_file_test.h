@@ -49,13 +49,14 @@ namespace styx {
       set_camera( f, vec3( 0, 3.4, 7 ), vec3( 0, 0.2, -0.4 ), 35 );
       set_sun( f, -70, 40 );
       for( int i = 0; i < 12; ++i ) {
-        add_object( f, shapes[i], vec3( 0.1 * i, 0.5, 1 ), i != 3 );
+        add_object( f, shapes[i], vec3( 0.1 * i, 0.5, 1 ), i != 3, scene_style( i % 3 ) );
       }
       add_dot( f, vec3( 1, 2, 3 ) );
       add_line( f, vec3( 0, 0, 0 ), vec3( 1, 1, 1 ), vec3( 1, 0, 0 ), 3 );
       add_contact( f, 0, 1 );
       set_title( f, "the library's manifold\nsecond line" );
       next_frame( f );
+      set_frame_camera( f, vec3( 1, 2, 3 ), vec3( 0, 0.5, 0 ), 25 );
       const uint32 index = add_object( f, shapes[6] );
       CHECK( index == 0 );
       add_object( f, shapes[10] ); // the hulls again: written once all the same
@@ -99,6 +100,7 @@ namespace styx {
         CHECK( same_support( s, shapes[i] ) );
         CHECK( same( first.objects[i].colour, vec3( 0.1 * i, 0.5, 1 ) ) );
         CHECK( first.objects[i].casts_shadow == ( i != 3 ) );
+        CHECK( first.objects[i].style == scene_style( i % 3 ) );
       }
       REQUIRE( first.marks.count == 2 );
       CHECK( first.marks[0].kind == scene_dot );
@@ -113,6 +115,20 @@ namespace styx {
       CHECK( first.title == col::str_slice( "the library's manifold second line" ) );
       const scene_frame_items second = frame_items( g, 1 );
       CHECK( second.title.size == 0 );
+      CHECK( !first.camera.set );
+      CHECK( second.camera.set );
+      CHECK( same( second.camera.eye, vec3( 1, 2, 3 ) ) );
+      CHECK( second.camera.fov_degrees == 25 );
+      CHECK( same( g.camera.eye, f.camera.eye ) ); // the file's camera stays the file's
+
+      // One frame with its own camera reads back as the frame's, not the file's.
+      scene_file one;
+      set_frame_camera( one, vec3( 4, 5, 6 ), vec3( 0, 0, 0 ) );
+      const scene_file_read_res r1 =
+        read_scene_file( write_scene_file( one, a, scratch ), scratch );
+      REQUIRE( r1.error == nullptr );
+      CHECK( !r1.file.camera.set );
+      CHECK( frame_items( r1.file, 0 ).camera.set );
       REQUIRE( second.objects.count == 4 );
       const geometric::hull_data    *read_hull = first.objects[10].body.core.params.hull.data;
       const geometric::polygon_hull *read_polygon =

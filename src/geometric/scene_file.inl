@@ -92,6 +92,21 @@ namespace styx {
         if( !o.casts_shadow ) {
           b.append( " noshadow" );
         }
+        if( o.style == scene_see_through ) {
+          b.append( " see_through" );
+        } else if( o.style == scene_outline_only ) {
+          b.append( " outline_only" );
+        }
+        b.append( '\n' );
+      }
+
+      inline void append_camera( col::string_builder &b, const scene_camera &c ) {
+        b.append( "camera eye" );
+        append_vec3( b, c.eye );
+        b.append( " target" );
+        append_vec3( b, c.target );
+        b.append( " fov" );
+        append_number( b, c.fov_degrees );
         b.append( '\n' );
       }
 
@@ -282,17 +297,19 @@ namespace styx {
       items.contacts = col::slice<const scene_contact>{
         f.contacts.data() + start.first_contact, end.first_contact - start.first_contact
       };
-      items.title = start.title;
+      items.title  = start.title;
+      items.camera = start.camera;
       return items;
     }
 
     inline uint32 add_object(
-      scene_file &f, const shape &body, const vec3 &colour, bool casts_shadow
+      scene_file &f, const shape &body, const vec3 &colour, bool casts_shadow, scene_style style
     ) {
       scene_object o;
       o.body         = body;
       o.colour       = colour;
       o.casts_shadow = casts_shadow;
+      o.style        = style;
       f.objects.push( o );
       return uint32( f.objects.count() ) - 1 - f.frames.last()->first_object;
     }
@@ -335,6 +352,16 @@ namespace styx {
       f.camera.fov_degrees = fov_degrees;
     }
 
+    inline void set_frame_camera(
+      scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees
+    ) {
+      scene_camera &c = f.frames.last()->camera;
+      c.set           = true;
+      c.eye           = eye;
+      c.target        = target;
+      c.fov_degrees   = fov_degrees;
+    }
+
     inline void set_sun( scene_file &f, fp64 azimuth, fp64 elevation ) {
       f.sun.set       = true;
       f.sun.azimuth   = azimuth;
@@ -368,13 +395,7 @@ namespace styx {
       col::string_builder                 b( a );
       b.append( "styx-scene 1\n" );
       if( f.camera.set ) {
-        b.append( "camera eye" );
-        append_vec3( b, f.camera.eye );
-        b.append( " target" );
-        append_vec3( b, f.camera.target );
-        b.append( " fov" );
-        append_number( b, f.camera.fov_degrees );
-        b.append( '\n' );
+        append_camera( b, f.camera );
       }
       if( f.sun.set ) {
         b.append( "sun" );
@@ -389,11 +410,17 @@ namespace styx {
           append_hull_data( b, f.objects[i].body.core, uint32( ids.count ) - 1 );
         }
       }
-      const uint32 frames = frame_count( f );
+      // Frame lines when there are several frames, or one with its own camera, which must
+      // follow a frame line to be the frame's.
+      const uint32 frames      = frame_count( f );
+      const bool   frame_lines = frames > 1 || f.frames[0].camera.set;
       for( uint32 i = 0; i < frames; ++i ) {
         const scene_frame_items items = frame_items( f, i );
-        if( frames > 1 ) {
+        if( frame_lines ) {
           b.append( "frame\n" );
+        }
+        if( items.camera.set ) {
+          append_camera( b, items.camera );
         }
         if( items.title.size != 0 ) {
           b.append( "title " );
@@ -447,19 +474,21 @@ namespace styx {
           }
           versioned = true;
         } else if( key == col::str_slice( "camera" ) ) {
+          // Before the first frame line, every frame's; after one, that frame's alone.
+          scene_camera &c = in_frames ? f.frames.last()->camera : f.camera;
           while( !r.done() && r.failed == nullptr ) {
             const col::str_slice w = r.word();
             if( w == col::str_slice( "eye" ) ) {
-              f.camera.eye = r.vector();
+              c.eye = r.vector();
             } else if( w == col::str_slice( "target" ) ) {
-              f.camera.target = r.vector();
+              c.target = r.vector();
             } else if( w == col::str_slice( "fov" ) ) {
-              f.camera.fov_degrees = r.number();
+              c.fov_degrees = r.number();
             } else {
               r.failed = "a camera takes eye, target and fov";
             }
           }
-          f.camera.set = true;
+          c.set = true;
         } else if( key == col::str_slice( "sun" ) ) {
           f.sun.azimuth   = r.number();
           f.sun.elevation = r.number();
@@ -558,6 +587,10 @@ namespace styx {
                 o.colour = r.vector();
               } else if( w == col::str_slice( "noshadow" ) ) {
                 o.casts_shadow = false;
+              } else if( w == col::str_slice( "see_through" ) ) {
+                o.style = scene_see_through;
+              } else if( w == col::str_slice( "outline_only" ) ) {
+                o.style = scene_outline_only;
               } else {
                 r.failed = "unknown field on a shape";
               }
