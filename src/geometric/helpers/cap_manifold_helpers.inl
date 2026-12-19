@@ -939,6 +939,210 @@ namespace styx {
         return true;
       }
 
+      // Appends to r c's corners met going counter-clockwise round c from x on its edge e to y on
+      // its edge f: none when e == f and y lies ahead of x along that edge. r's new count.
+      inline uint32 corners_between(
+        const fp64 *cu, const fp64 *cv, uint32 nc, uint32 e, const vec3 &x, uint32 f, const vec3 &y,
+        cap_region &r
+      ) {
+        uint32 count = r.count;
+        if( e == f ) {
+          const uint32 l  = e + 1 < nc ? e + 1 : 0;
+          const fp64   du = cu[l] - cu[e], dv = cv[l] - cv[e];
+          if( ( y.x - x.x ) * du + ( y.y - x.y ) * dv >= 0 ) {
+            return count;
+          }
+        }
+        for( uint32 k = e + 1 < nc ? e + 1 : 0;; k = k + 1 < nc ? k + 1 : 0 ) {
+          r.point[count] = vec3( cu[k], cv[k], 0 );
+          r.own[count++] = false;
+          if( k == f ) {
+            break;
+          }
+        }
+        return count;
+      }
+
+      // The intersection of two counter-clockwise convex outlines s and c (at least 3 corners
+      // each) into r, by Bepu's interval clipping: each of s's edges is clipped against all of
+      // c's edge lines at once as an interval of its length, giving its start when inside, the
+      // point where it enters c and the point where it leaves; between a leaving and the next
+      // entry, c's corners in between follow. s's corners are marked as the cap's own, the rest
+      // not, as clip_region marks them. r needs room for ns + nc points; its count.
+      inline uint32 interval_region(
+        const fp64 *su, const fp64 *sv, uint32 ns, const fp64 *cu, const fp64 *cv, uint32 nc,
+        cap_region &r, mem::arena_ref scratch
+      ) {
+        const std::size_t mark  = scratch.pos();
+        fp64             *t0    = scratch.push_array<fp64>( ns );
+        fp64             *t1    = scratch.push_array<fp64>( ns );
+        uint32           *in_e  = scratch.push_array<uint32>( ns );
+        uint32           *out_e = scratch.push_array<uint32>( ns );
+        uint32            start = ns, first = ns;
+        for( uint32 i = 0; i < ns; ++i ) {
+          const uint32 j  = i + 1 < ns ? i + 1 : 0;
+          fp64         lo = 0, hi = 1;
+          uint32       le = nc, he = nc;
+          for( uint32 k = 0; k < nc && lo <= hi; ++k ) {
+            const uint32 l  = k + 1 < nc ? k + 1 : 0;
+            const fp64   mx = cv[l] - cv[k], my = cu[k] - cu[l];
+            const fp64   dp = mx * ( su[i] - cu[k] ) + my * ( sv[i] - cv[k] );
+            const fp64   dq = mx * ( su[j] - cu[k] ) + my * ( sv[j] - cv[k] );
+            if( dp > 0 && dq > 0 ) {
+              lo = 1;
+              hi = 0;
+            } else if( dp > 0 ) {
+              const fp64 t = dp / ( dp - dq );
+              if( t > lo ) {
+                lo = t;
+                le = k;
+              }
+            } else if( dq > 0 ) {
+              const fp64 t = dp / ( dp - dq );
+              if( t < hi ) {
+                hi = t;
+                he = k;
+              }
+            }
+          }
+          t0[i]    = lo;
+          t1[i]    = hi;
+          in_e[i]  = le;
+          out_e[i] = he;
+          if( lo <= hi ) {
+            if( first == ns ) {
+              first = i;
+            }
+            if( lo == 0 && start == ns ) {
+              start = i;
+            }
+          }
+        }
+        r.count = 0;
+        if( first == ns ) {
+          // No edge of s within c: c lies inside s, or they are apart.
+          bool in = true;
+          for( uint32 i = 0; i < ns && in; ++i ) {
+            const uint32 j = i + 1 < ns ? i + 1 : 0;
+            in = ( su[j] - su[i] ) * ( cv[0] - sv[i] ) - ( sv[j] - sv[i] ) * ( cu[0] - su[i] ) >= 0;
+          }
+          if( in ) {
+            for( uint32 k = 0; k < nc; ++k ) {
+              r.point[r.count] = vec3( cu[k], cv[k], 0 );
+              r.own[r.count++] = false;
+            }
+          }
+          scratch.pop( scratch.pos() - mark );
+          return r.count;
+        }
+        if( start == ns ) {
+          start = first;
+        }
+        // c's corners after the leaving point x (on c's edge e) up to the entering point y (on
+        // c's edge f): none when both lie on one edge with y after x along it, else c[e + 1] to
+        // c[f].
+        uint32 pending = nc, first_in = nc;
+        vec3   left( 0, 0, 0 ), first_at( 0, 0, 0 );
+        for( uint32 n = 0; n < ns; ++n ) {
+          const uint32 i = start + n < ns ? start + n : start + n - ns;
+          if( t0[i] > t1[i] ) {
+            continue;
+          }
+          const uint32 j  = i + 1 < ns ? i + 1 : 0;
+          const fp64   du = su[j] - su[i], dv = sv[j] - sv[i];
+          if( t0[i] == 0 ) {
+            r.point[r.count] = vec3( su[i], sv[i], 0 );
+            r.own[r.count++] = true;
+          } else {
+            const vec3 at( su[i] + du * t0[i], sv[i] + dv * t0[i], 0 );
+            if( pending < nc ) {
+              r.count = corners_between( cu, cv, nc, pending, left, in_e[i], at, r );
+              pending = nc;
+            } else if( first_in == nc ) {
+              first_in = in_e[i];
+              first_at = at;
+            }
+            r.point[r.count] = at;
+            r.own[r.count++] = false;
+          }
+          if( t1[i] < 1 ) {
+            left             = vec3( su[i] + du * t1[i], sv[i] + dv * t1[i], 0 );
+            r.point[r.count] = left;
+            r.own[r.count++] = false;
+            pending          = out_e[i];
+          }
+        }
+        if( pending < nc && first_in < nc ) {
+          r.count = corners_between( cu, cv, nc, pending, left, first_in, first_at, r );
+        }
+        scratch.pop( scratch.pos() - mark );
+        return r.count;
+      }
+
+      // The face manifold's clip by interval_region: the incident face inc cut to the prism the
+      // reference face ref sweeps along n, into out (room for inc.count + ref.count). Both are
+      // seen along n on the contact plane, intersected there, and the corners put back on inc's
+      // plane along n. ~0 when inc is too steep to see (within about 6 degrees of n) or either
+      // outline has no area: then the caller clips plane by plane.
+      inline uint32 interval_face(
+        const manifold_feature &inc, const manifold_feature &ref, const vec3 &n, vec3 *out,
+        mem::arena_ref scratch
+      ) {
+        const fp64 along = dot( inc.normal, n );
+        if( std::fabs( along ) < 0.1 ) {
+          return ~uint32( 0 );
+        }
+        const std::size_t mark = scratch.pos();
+        const uint32      ns = inc.count, nc = ref.count;
+        const cap_frame   f  = make_frame( inc.points[0], n );
+        fp64             *su = scratch.push_array<fp64>( ns );
+        fp64             *sv = scratch.push_array<fp64>( ns );
+        fp64             *cu = scratch.push_array<fp64>( nc );
+        fp64             *cv = scratch.push_array<fp64>( nc );
+        for( uint32 k = 0; k < ns; ++k ) {
+          su[k] = dot( inc.points[k] - f.o, f.e1 );
+          sv[k] = dot( inc.points[k] - f.o, f.e2 );
+        }
+        for( uint32 k = 0; k < nc; ++k ) {
+          cu[k] = dot( ref.points[k] - f.o, f.e1 );
+          cv[k] = dot( ref.points[k] - f.o, f.e2 );
+        }
+        // Both counter-clockwise on the plane, keeping corner 0 first: the reduction breaks ties
+        // in depth by order, and a ring starts at its deepest point.
+        const fp64 as = area_2d( su, sv, ns ), ac = area_2d( cu, cv, nc );
+        if( as == 0 || ac == 0 ) {
+          scratch.pop( scratch.pos() - mark );
+          return ~uint32( 0 );
+        }
+        for( uint32 side = 0; side < 2; ++side ) {
+          fp64        *u = side == 0 ? su : cu;
+          fp64        *v = side == 0 ? sv : cv;
+          const uint32 m = side == 0 ? ns : nc;
+          if( ( side == 0 ? as : ac ) < 0 ) {
+            for( uint32 i = 1, j = m - 1; i < j; ++i, --j ) {
+              const fp64 tu = u[i], tv = v[i];
+              u[i] = u[j];
+              v[i] = v[j];
+              u[j] = tu;
+              v[j] = tv;
+            }
+          }
+        }
+        cap_region r;
+        r.count = 0;
+        r.point = scratch.push_array<vec3>( ns + nc );
+        r.own   = scratch.push_array<bool>( ns + nc );
+        interval_region( su, sv, ns, cu, cv, nc, r, scratch );
+        // Back on inc's plane (through f.o) along n.
+        for( uint32 k = 0; k < r.count; ++k ) {
+          const vec3 q = f.e1 * r.point[k].x + f.e2 * r.point[k].y;
+          out[k]       = f.o + q - n * ( dot( inc.normal, q ) / along );
+        }
+        const uint32 count = r.count;
+        scratch.pop( scratch.pos() - mark );
+        return count;
+      }
+
       // r clipped to every pair's difference of heights being at most limit; r and spare swap as it
       // goes.
       // Which planes can cut r at limit, into keep_a / keep_b; their counts. The gap less a plane
@@ -990,11 +1194,13 @@ namespace styx {
       // can cut it; r and spare swap as it goes.
       inline void clip_pairs(
         cap_region &r, cap_region &spare, const cap &ca, const cap &cb, fp64 limit, bool prune,
-        cap_manifold_counts *counts, mem::arena_ref scratch
+        bool stop, cap_manifold_counts *counts, mem::arena_ref scratch
       ) {
         if( r.count == 0 ) {
           return;
         }
+        // Box3D's early stop: once a polygon is down to fewer than 3 corners, no more clips.
+        const uint32      least  = stop && r.count >= 3 ? 3 : 1;
         const std::size_t mark   = scratch.pos();
         uint32           *keep_a = scratch.push_array<uint32>( ca.planes + 1 );
         uint32           *keep_b = scratch.push_array<uint32>( cb.planes + 1 );
@@ -1015,8 +1221,8 @@ namespace styx {
         if( counts != nullptr ) {
           counts->planes_kept += n.a + n.b;
         }
-        for( uint32 ii = 0; ii < n.a && r.count > 0; ++ii ) {
-          for( uint32 kk = 0; kk < n.b && r.count > 0; ++kk ) {
+        for( uint32 ii = 0; ii < n.a && r.count >= least; ++ii ) {
+          for( uint32 kk = 0; kk < n.b && r.count >= least; ++kk ) {
             const uint32     i = keep_a[ii], k = keep_b[kk];
             const cap_plane &pa = ca.plane[i], &pb = cb.plane[k];
             const vec3       m( pa.zu - pb.zu, pa.zv - pb.zv, 0 );
@@ -1121,6 +1327,38 @@ namespace styx {
         }
         const uint32 h = hull_2d( u, v, s, hu, hv, nullptr );
         return h < 3 ? 0 : std::fabs( area_2d( hu, hv, h ) );
+      }
+
+      // Per candidate, whether it is the nearest to one of last frame's points within reach, in
+      // either shape's space, as the warm choice matches them. In scratch, left there for the
+      // stage to give back.
+      inline const bool *old_candidates(
+        const manifold_point *pts, uint32 np, const shape &a, const shape &b,
+        const manifold_history &history, fp64 reach, mem::arena_ref scratch
+      ) {
+        bool *old = scratch.push_array<bool>( np );
+        for( uint32 k = 0; k < np; ++k ) {
+          old[k] = false;
+        }
+        for( uint32 j = 0; j < history.count; ++j ) {
+          const vec3 wa   = a.position + rotate( history.point_a[j], a.rotation );
+          const vec3 wb   = b.position + rotate( history.point_b[j], b.rotation );
+          fp64       best = reach * reach;
+          uint32     at   = np;
+          for( uint32 k = 0; k < np; ++k ) {
+            const vec3 da = pts[k].point_a - wa;
+            const vec3 db = pts[k].point_b - wb;
+            const fp64 d  = std::fmin( dot( da, da ), dot( db, db ) );
+            if( d <= best ) {
+              best = d;
+              at   = k;
+            }
+          }
+          if( at < np ) {
+            old[at] = true;
+          }
+        }
+        return old;
       }
 
       // The warm choice: per old point the nearest candidate within warm_tol, filled up to four by
@@ -1347,8 +1585,11 @@ namespace styx {
           r0.point[k] = vec3( su[k], sv[k], 0 );
           r0.own[k]   = true;
         }
-        if( nc >= 3 ) {
-          for( uint32 k = 0; k < nc && r0.count > 0; ++k ) {
+        if( nc >= 3 && ns >= 3 && wk.options->interval_outlines ) {
+          interval_region( su, sv, ns, cu, cv, nc, r0, scratch );
+        } else if( nc >= 3 ) {
+          const uint32 least = wk.options->clip_stop && r0.count >= 3 ? 3 : 1;
+          for( uint32 k = 0; k < nc && r0.count >= least; ++k ) {
             const uint32 j  = k + 1 < nc ? k + 1 : 0;
             const fp64   dx = cu[j] - cu[k], dy = cv[j] - cv[k];
             const vec3   m( dy, -dx, 0 );
@@ -1408,7 +1649,9 @@ namespace styx {
         if( wk.counts != nullptr ) {
           wk.counts->region_outlines += count;
         }
-        clip_pairs( r0, r1, ca, cb, reach, wk.options->prune_planes, wk.counts, scratch );
+        clip_pairs(
+          r0, r1, ca, cb, reach, wk.options->prune_planes, wk.options->clip_stop, wk.counts, scratch
+        );
         count = r0.count;
         if( wk.counts != nullptr ) {
           wk.counts->region_clips += count;
@@ -1562,7 +1805,10 @@ namespace styx {
             }
           }
           kept = stay;
-          clip_pairs( r0, r1, ca, cb, level, wk.options->prune_planes, wk.counts, scratch );
+          clip_pairs(
+            r0, r1, ca, cb, level, wk.options->prune_planes, wk.options->clip_stop, wk.counts,
+            scratch
+          );
           for( uint32 k = 0; k < r0.count; ++k ) {
             const vec3 &q  = r0.point[k];
             const fp64  za = cap_lower( ca, q.x, q.y );
@@ -1628,8 +1874,14 @@ namespace styx {
             }
             picked = np;
           } else {
-            picked = reduce( pts, np, n, pick );
-            if( wk.history->count > 0 ) {
+            const bool *old = nullptr;
+            if( wk.options->pick_keep > 0 && wk.history->count > 0 ) {
+              old = old_candidates(
+                pts, np, *wk.sa, *wk.sb, *wk.history, wk.options->warm_reach * wk.margin, scratch
+              );
+            }
+            picked = reduce( pts, np, n, pick, wk.options->far_pick, old, wk.options->pick_keep );
+            if( wk.history->count > 0 && old == nullptr ) {
               picked = warm_pick(
                 pts, np, n, f, pick, picked, *wk.sa, *wk.sb, *wk.history,
                 wk.options->warm_reach * wk.margin, wk.options->warm_keep, wk.counts

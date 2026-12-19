@@ -902,6 +902,12 @@ struct manifold_options {
   fp64   still_angle        = 0.0017; // radians (0.1 degrees)
   uint32 still_limit        = 0;      // reused frames in a row before a new query; 0: no limit
   bool   warm_query         = true;   // with a history: GJK from last frame's normal, not MPR
+  manifold_far_pick far_pick = far_pick_distance; // the reduction's second pick, or weighted by
+                                                  // depth as Jolt or Box3D do
+  bool   interval_clip      = false;  // Bepu's interval clipping instead of plane by plane
+  bool   clip_stop          = false;  // Box3D: no more clips below 3 corners
+  fp64   pick_keep          = 0.95;   // with a history: Box3D's hysteresis on each pick; 0: off
+  fp64   warm_reach         = 0.5;    // old points match points within this of the margin
 };
 
 manifold_res manifold( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
@@ -960,6 +966,7 @@ the result is `manifold`'s.
 struct cap_manifold_options {
   bool                 prune_planes  = true; // clip only by the plane pairs that can cut
   bool                 ring_outlines = true; // outlines from the caps' rings where they are in order
+  bool                 interval_outlines = false; // outlines intersected by Bepu's intervals
   cap_candidates       candidates    = cap_candidates_region;
   fp64                 warm_reach    = 0.5;  // old points match candidates within this of the margin
   fp64                 warm_keep     = 0.9;  // the seeded choice kept at this share of the area
@@ -967,6 +974,10 @@ struct cap_manifold_options {
   fp64                 still_angle   = 0.0017;
   uint32               still_limit   = 0;
   bool                 warm_query    = true; // as manifold_options'
+  manifold_far_pick    far_pick      = far_pick_distance; // as manifold_options'
+  bool                 clip_stop     = false; // Box3D: no more clips below 3 corners
+  fp64                 pick_keep     = 0;     // above 0: Box3D's hysteresis on each pick instead
+                                              // of the warm choice
   cap_manifold_counts *counts        = nullptr; // sums of the caps' sizes, for measuring
 };
 

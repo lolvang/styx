@@ -73,6 +73,37 @@ namespace styx {
       return worst;
     }
 
+    // The face manifold's interval clipping against plane by plane, for a turned box resting on
+    // a larger one, wholly on it and hanging over its edge and corner.
+    TEST_CASE( "manifold: interval clipping of the faces" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         id( 0, 0, 0, 1 );
+      const shape        ground = make_box( vec3( 0, -1, 0 ), id, vec3( 2, 1, 2 ) );
+      manifold_options   iv;
+      iv.interval_clip = true;
+      const vec3 at[3] =
+        { vec3( 0.3, 0.498, 0.2 ), vec3( 1.9, 0.498, 0.3 ), vec3( 1.85, 0.498, -1.9 ) };
+      for( int k = 0; k < 3; ++k ) {
+        for( int t = 0; t < 8; ++t ) {
+          const quat         turn = quat::rotation( vec3( 0, 1, 0 ), 0.2 * t );
+          const quat         tilt = quat::rotation( vec3( 1, 0, 0 ), 0.003 * t );
+          const shape        top  = make_box( at[k], tilt * turn, vec3( 0.5, 0.5, 0.5 ) );
+          const manifold_res m    = manifold( top, ground, scratch, 0.01 );
+          const manifold_res w =
+            manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), iv );
+          CHECK( w.count == m.count );
+          for( uint32 j = 0; j < m.count; ++j ) {
+            fp64 nearest = 1e300;
+            for( uint32 q = 0; q < w.count; ++q ) {
+              nearest = std::fmin( nearest, len( w.points[q].point_a - m.points[j].point_a ) );
+            }
+            CHECK( nearest < 1e-9 );
+          }
+        }
+      }
+      CHECK( scratch.pos() == 0 );
+    }
+
     TEST_CASE( "manifold: a box resting on a box" ) {
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       const quat         id( 0, 0, 0, 1 );
@@ -532,8 +563,10 @@ namespace styx {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 53 );
-      fp64               worst     = 0;
-      uint32             counts[5] = { 0, 0, 0, 0, 0 };
+      fp64               worst         = 0;
+      uint32             counts[5]     = { 0, 0, 0, 0, 0 };
+      uint32             interval_same = 0, interval_tried = 0;
+      uint32             face_same = 0, face_tried = 0;
       for( uint32 ka = 0; ka <= shape_polygon_hull; ++ka ) {
         for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
           rng.reseed( pair_seed( 53, ka, kb ) );
@@ -552,6 +585,75 @@ namespace styx {
               x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history_of( m, x, y ), seeded
             );
             CHECK( ( w.count == 0 ) == ( m.count == 0 ) );
+            // The outlines intersected by interval clipping: the same points but for rounding,
+            // which may tip a reduction now and then.
+            cap_manifold_options interval;
+            interval.interval_outlines = true;
+            const manifold_res iv =
+              cap_manifold( x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history(), interval );
+            CHECK( iv.count == m.count );
+            bool same = iv.count == m.count;
+            for( uint32 j = 0; same && j < m.count; ++j ) {
+              bool found = false;
+              for( uint32 q = 0; q < iv.count; ++q ) {
+                found = found || len( iv.points[q].point_a - m.points[j].point_a ) < 1e-9;
+              }
+              same = found;
+            }
+            interval_same += same;
+            ++interval_tried;
+            // The survey's reduction and clip options: a result whenever the default has one, and
+            // the points on the shapes within the margin (Box3D's early stop may leave a segment
+            // unclipped, so its points are only counted).
+            {
+              const manifold_history h = manifold_history_of( m, x, y );
+              cap_manifold_options   variants[4];
+              variants[0].clip_stop  = true;
+              variants[1].far_pick   = far_pick_jolt;
+              variants[2].far_pick   = far_pick_box3d;
+              variants[3].pick_keep  = 0.95;
+              variants[3].still_move = 0;
+              for( uint32 v = 0; v < 4; ++v ) {
+                const manifold_res o =
+                  cap_manifold( x, y, scratch, margin, vec3( 0, 0, 0 ), h, variants[v] );
+                CHECK( ( o.count == 0 ) == ( m.count == 0 ) );
+                CHECK( o.count <= 4 );
+                if( v > 0 && m.contact.converged ) {
+                  const fp64 scale = 1 + len( x.position ) + len( y.position );
+                  const fp64 eo    = point_error( x, y, o, margin, scale, false );
+                  worst            = eo > worst ? eo : worst;
+                }
+              }
+              // The same options on the face manifold, interval clipping against plane by plane.
+              const manifold_res f0 = manifold( x, y, scratch, margin );
+              manifold_options   fv[5];
+              fv[0].far_pick            = far_pick_box3d;
+              fv[1].far_pick            = far_pick_jolt;
+              fv[2].clip_stop           = true;
+              fv[3].interval_clip       = true;
+              fv[4].pick_keep           = 0; // per pick off (on by default)
+              fv[4].still_move          = 0;
+              const manifold_history hf = manifold_history_of( f0, x, y );
+              for( uint32 v = 0; v < 5; ++v ) {
+                const manifold_res f = manifold(
+                  x, y, scratch, margin, vec3( 0, 0, 0 ), v == 4 ? hf : manifold_history(), fv[v]
+                );
+                CHECK( ( f.count == 0 ) == ( f0.count == 0 ) );
+                CHECK( f.count <= 4 );
+                if( v == 3 ) {
+                  bool fsame = f.count == f0.count;
+                  for( uint32 q = 0; fsame && q < f0.count; ++q ) {
+                    bool found = false;
+                    for( uint32 o = 0; o < f.count; ++o ) {
+                      found = found || len( f.points[o].point_a - f0.points[q].point_a ) < 1e-9;
+                    }
+                    fsame = found;
+                  }
+                  face_same += fsame;
+                  ++face_tried;
+                }
+              }
+            }
             if( m.contact.converged ) {
               const fp64 scale = 1 + len( x.position ) + len( y.position );
               const fp64 e     = point_error( x, y, m, margin, scale );
@@ -565,9 +667,100 @@ namespace styx {
       }
       CHECK( worst < 1e-6 );
       CHECK( counts[4] > uint32( 150 * per / 24 ) );
+      CHECK( interval_same >= interval_tried * 97 / 100 );
+      CHECK( face_same >= face_tried * 97 / 100 );
       CHECK( scratch.pos() == 0 );
     }
 
     TEST_CASE( "cap manifold: every pair of kinds" ) { cap_manifold_every_pair( 4 ); }
+
+    // Bepu's interval clipping of one convex outline by another against clipping by each edge in
+    // turn (Sutherland-Hodgman): the same region, over random pairs of convex polygons, with one
+    // inside the other, apart, and sharing corners.
+    TEST_CASE( "cap manifold: interval clipping of the outlines" ) {
+      namespace gh = geometric::helpers;
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      xor_shift::Rng32   rng( 71 );
+      fp64               su[64], sv[64], cu[64], cv[64], tu[64], tv[64];
+      uint32             ti[64];
+      vec3               p0[256], p1[256], p2[256];
+      bool               o0[256], o1[256], o2[256];
+      int                empty = 0, inside = 0;
+      for( int t = 0; t < 2000; ++t ) {
+        // Two random convex polygons: the hulls of random points round two centres.
+        uint32 ns = 0, nc = 0;
+        for( int side = 0; side < 2; ++side ) {
+          const uint32 n  = 3 + uint32( rng.drand( 0, 12 ) );
+          const fp64   r  = side == 0 ? 1 : rng.drand( 0.1, 2 );
+          const fp64   ox = side == 0 ? 0 : rng.drand( -2.5, 2.5 );
+          const fp64   oy = side == 0 ? 0 : rng.drand( -2.5, 2.5 );
+          for( uint32 k = 0; k < n; ++k ) {
+            const fp64 ang = rng.drand( 0, 6.283185307179586 ), d = r * rng.drand( 0.3, 1 );
+            tu[k] = ox + d * std::cos( ang );
+            tv[k] = oy + d * std::sin( ang );
+          }
+          if( side == 1 && t % 10 == 3 ) {
+            for( uint32 k = 0; k < 3; ++k ) { // corners shared with the first
+              tu[k] = su[k];
+              tv[k] = sv[k];
+            }
+          }
+          const uint32 h = gh::hull_2d( tu, tv, n, side == 0 ? su : cu, side == 0 ? sv : cv, ti );
+          ( side == 0 ? ns : nc ) = h;
+        }
+        if( ns < 3 || nc < 3 ) {
+          continue;
+        }
+        gh::cap_region a = { ns, p0, o0 }, b = { 0, p1, o1 }, iv = { 0, p2, o2 };
+        for( uint32 k = 0; k < ns; ++k ) {
+          p0[k] = vec3( su[k], sv[k], 0 );
+          o0[k] = true;
+        }
+        for( uint32 k = 0; k < nc && a.count > 0; ++k ) {
+          const uint32 j = k + 1 < nc ? k + 1 : 0;
+          const vec3   m( cv[j] - cv[k], cu[k] - cu[j], 0 );
+          if( gh::clip_region( a, m, dot( m, vec3( cu[k], cv[k], 0 ) ), b ) ) {
+            const gh::cap_region x = a;
+            a                      = b;
+            b                      = x;
+          }
+        }
+        gh::interval_region( su, sv, ns, cu, cv, nc, iv, scratch );
+        fp64 au[256], av[256], bu[256], bv[256];
+        for( uint32 k = 0; k < a.count; ++k ) {
+          au[k] = a.point[k].x;
+          av[k] = a.point[k].y;
+        }
+        for( uint32 k = 0; k < iv.count; ++k ) {
+          bu[k] = iv.point[k].x;
+          bv[k] = iv.point[k].y;
+        }
+        const fp64 area_sh = a.count >= 3 ? gh::area_2d( au, av, a.count ) : 0;
+        const fp64 area_iv = iv.count >= 3 ? gh::area_2d( bu, bv, iv.count ) : 0;
+        CHECK( std::fabs( area_sh - area_iv ) < 1e-12 );
+        empty += area_sh == 0;
+        inside += a.count == nc || a.count == ns;
+        // Every corner of one lies on the other's boundary (where corners are shared, clipping
+        // by edges may keep one on a straight stretch that the intervals leave out).
+        for( int way = 0; way < 2; ++way ) {
+          const gh::cap_region &x = way == 0 ? a : iv, &y = way == 0 ? iv : a;
+          for( uint32 k = 0; k < x.count; ++k ) {
+            fp64 nearest = 1e300;
+            for( uint32 q = 0; q < y.count; ++q ) {
+              const vec3 &e0 = y.point[q], &e1 = y.point[q + 1 < y.count ? q + 1 : 0];
+              const vec3  d  = e1 - e0;
+              const fp64  dd = dot( d, d );
+              fp64        f  = dd > 0 ? dot( x.point[k] - e0, d ) / dd : 0;
+              f              = f < 0 ? 0 : ( f > 1 ? 1 : f );
+              nearest        = std::fmin( nearest, len( x.point[k] - ( e0 + d * f ) ) );
+            }
+            CHECK( nearest < 1e-12 );
+          }
+        }
+      }
+      CHECK( empty > 100 );
+      CHECK( inside > 100 );
+      CHECK( scratch.pos() == 0 );
+    }
   } // namespace manifold_test
 } // namespace styx

@@ -7,7 +7,7 @@ namespace styx {
     namespace helpers {
       inline manifold_res face_manifold(
         const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
-        const vec3 &warm_normal, const manifold_options &options
+        const vec3 &warm_normal, const manifold_history &history, const manifold_options &options
       );
       inline manifold_res cap_manifold_found(
         const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
@@ -124,7 +124,7 @@ namespace styx {
       }
       res = helpers::face_manifold(
         a, b, scratch, margin, direction, helpers::warm_normal_of( b, history, options.warm_query ),
-        options
+        history, options
       );
       helpers::set_found_pose( res, a, b );
       return res;
@@ -133,7 +133,7 @@ namespace styx {
     namespace helpers {
       inline manifold_res face_manifold(
         const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
-        const vec3 &warm_normal, const manifold_options &options
+        const vec3 &warm_normal, const manifold_history &history, const manifold_options &options
       ) {
         manifold_res res;
         res.contact = manifold_query( a, b, scratch, margin, direction, warm_normal );
@@ -204,8 +204,16 @@ namespace styx {
           for( uint32 k = 0; k < ref.count; ++k ) {
             centre += ref.points[k];
           }
-          centre = centre / fp64( ref.count );
-          for( uint32 k = 0; k < ref.count && count > 0; ++k ) {
+          centre       = centre / fp64( ref.count );
+          bool clipped = false;
+          if( options.interval_clip && inc.count >= 3 ) {
+            count   = helpers::interval_face( inc, ref, n, buf0, scratch );
+            clipped = count != ~uint32( 0 );
+            count   = clipped ? count : inc.count;
+          }
+          // Box3D's early stop: no more clips once the polygon has fewer than 3 corners.
+          const uint32 least = options.clip_stop && count >= 3 ? 3 : 1;
+          for( uint32 k = 0; k < ref.count && count >= least && !clipped; ++k ) {
             const vec3 &p = ref.points[k];
             const vec3 &q = ref.points[k + 1 == ref.count ? 0 : k + 1];
             vec3        m = cross( q - p, n );
@@ -303,7 +311,14 @@ namespace styx {
             }
             picked = kept;
           } else {
-            picked = helpers::reduce( pts, kept, n, pick );
+            const bool *old = nullptr;
+            if( options.pick_keep > 0 && history.count > 0 ) {
+              old = helpers::old_candidates(
+                pts, kept, a, b, history, options.warm_reach * margin, scratch
+              );
+            }
+            picked =
+              helpers::reduce( pts, kept, n, pick, options.far_pick, old, options.pick_keep );
           }
           // The clipped feature missed the deepest point (a curved feature between its vertices):
           // the contact's point goes in instead of the shallowest.
@@ -363,7 +378,7 @@ namespace styx {
       if( !helpers::has_cap( a ) || !helpers::has_cap( b ) ) {
         res = helpers::face_manifold(
           a, b, scratch, margin, direction,
-          helpers::warm_normal_of( b, history, options.warm_query ), manifold_options()
+          helpers::warm_normal_of( b, history, options.warm_query ), history, manifold_options()
         );
       } else {
         res = helpers::cap_manifold_found(

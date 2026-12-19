@@ -297,25 +297,61 @@ namespace styx {
       // largest area seen along n: the deepest, the one furthest from it, the one making the
       // largest triangle with those, and the one furthest outside that triangle. Writes their
       // indices to pick and returns how many.
+      //
+      // far_pick weights the second pick by depth (the depth below zero distance): Jolt's
+      // distance squared times depth squared, or Box3D's distance squared plus 4 depth squared.
+      // With old (per point: last frame's point is here) and keep below 1, each pick is
+      // Box3D's pecking order: an old point's score counts as divided by keep, so it is only
+      // displaced by a point better by more than that.
       inline uint32 reduce(
-        const manifold_point *pts, uint32 count, const vec3 &n, uint32 pick[4]
+        const manifold_point *pts, uint32 count, const vec3 &n, uint32 pick[4],
+        manifold_far_pick far_pick = far_pick_distance, const bool *old = nullptr, fp64 keep = 1
       ) {
-        uint32 i0 = 0;
-        for( uint32 k = 1; k < count; ++k ) {
-          if( pts[k].distance < pts[i0].distance ) {
-            i0 = k;
+        const bool favour = old != nullptr && keep < 1;
+        uint32     i0     = 0;
+        if( !favour ) {
+          for( uint32 k = 1; k < count; ++k ) {
+            if( pts[k].distance < pts[i0].distance ) {
+              i0 = k;
+            }
+          }
+        } else {
+          fp64 top = pts[0].distance;
+          for( uint32 k = 1; k < count; ++k ) {
+            top = pts[k].distance > top ? pts[k].distance : top;
+          }
+          fp64 best = -1;
+          for( uint32 k = 0; k < count; ++k ) {
+            const fp64 sc = ( top - pts[k].distance ) / ( old[k] ? keep : 1 );
+            if( sc > best ) {
+              best = sc;
+              i0   = k;
+            }
           }
         }
         const vec3 p0       = pts[i0].point_b;
         uint32     i1       = i0;
         fp64       furthest = 0;
-        for( uint32 k = 0; k < count; ++k ) {
-          const vec3 e  = pts[k].point_b - p0;
-          const vec3 t  = e - n * dot( e, n );
-          const fp64 ll = dot( t, t );
-          if( ll > furthest ) {
-            furthest = ll;
-            i1       = k;
+        for( uint32 pass = 0; pass < 2 && i1 == i0; ++pass ) {
+          // Jolt's weighting gives nothing when no point is below zero distance: then distance.
+          const manifold_far_pick fp = pass == 0 ? far_pick : far_pick_distance;
+          for( uint32 k = 0; k < count; ++k ) {
+            const vec3 e  = pts[k].point_b - p0;
+            const vec3 t  = e - n * dot( e, n );
+            fp64       sc = dot( t, t );
+            const fp64 d  = pts[k].distance < 0 ? -pts[k].distance : 0;
+            if( fp == far_pick_jolt ) {
+              sc *= d * d;
+            } else if( fp == far_pick_box3d && sc > 0 ) {
+              sc += 4 * d * d;
+            }
+            if( favour && old[k] ) {
+              sc /= keep;
+            }
+            if( sc > furthest ) {
+              furthest = sc;
+              i1       = k;
+            }
           }
         }
         pick[0] = i0;
@@ -327,9 +363,12 @@ namespace styx {
         uint32     i2   = i0;
         fp64       area = 0;
         for( uint32 k = 0; k < count; ++k ) {
-          const fp64 a = dot( cross( p1 - p0, pts[k].point_b - p0 ), n );
-          if( fabs( a ) > area ) {
-            area = fabs( a );
+          fp64 a = fabs( dot( cross( p1 - p0, pts[k].point_b - p0 ), n ) );
+          if( favour && old[k] ) {
+            a /= keep;
+          }
+          if( a > area ) {
+            area = a;
             i2   = k;
           }
         }
@@ -348,8 +387,12 @@ namespace styx {
           const fp64 c = o * dot( cross( p0 - p2, q - p2 ), n );
           a            = b < a ? b : a;
           a            = c < a ? c : a;
-          if( -a > out ) {
-            out = -a;
+          a            = -a;
+          if( favour && old[k] ) {
+            a /= keep;
+          }
+          if( a > out ) {
+            out = a;
             i3  = k;
           }
         }

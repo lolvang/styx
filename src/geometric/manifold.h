@@ -62,6 +62,11 @@ namespace styx {
 
     manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
 
+    // How the reduction to four points makes its second pick, the point furthest from the
+    // deepest: by distance alone, or weighted by depth below zero distance as Jolt does (distance
+    // squared times depth squared) or Box3D (distance squared plus 4 depth squared).
+    enum manifold_far_pick { far_pick_distance, far_pick_jolt, far_pick_box3d };
+
     // The face manifold's options. Measured against each other in the manifold matrix; the ones
     // that don't pay will be removed.
     struct manifold_options {
@@ -87,6 +92,22 @@ namespace styx {
       // from last frame's normal (gjk_epa_contact()) instead of contact()'s MPR from the
       // shapes' centres. The old normal then also replaces the direction argument.
       bool warm_query = true;
+      // The reduction's second pick.
+      manifold_far_pick far_pick = far_pick_distance;
+      // Clip the incident face to the reference face by Bepu's interval clipping (each incident
+      // edge against all the reference's side planes at once) instead of plane by plane
+      // (Sutherland-Hodgman). Face against face only, the incident face within about 84 degrees
+      // of the contact plane.
+      bool interval_clip = false;
+      // Box3D's early stop: the side-plane clips end once the incident polygon has fewer than 3
+      // corners (when it started with 3 or more).
+      bool clip_stop = false;
+      // Above 0: Box3D's pecking order with a history. Each pick of the reduction favours the
+      // points nearest last frame's points (within warm_reach of the margin), which a new point
+      // displaces only when better by more than 1 / pick_keep. On by default: it halves the
+      // points' jumps on round shapes rocking on their flat side. 0 turns it off.
+      fp64 pick_keep  = 0.95;
+      fp64 warm_reach = 0.5;
     };
 
     // margin and direction as contact(); history from last frame, or none, for the pose
@@ -136,8 +157,12 @@ namespace styx {
       bool prune_planes = true;
       // Take a cap's outline from its points round the slab's floor where they are in order,
       // instead of a 2D hull of all its points.
-      bool           ring_outlines = true;
-      cap_candidates candidates    = cap_candidates_region;
+      bool ring_outlines = true;
+      // Intersect the two outlines by Bepu's interval clipping (each edge of one against all of
+      // the other's edge lines at once) instead of clipping one by each of the other's edges in
+      // turn (Sutherland-Hodgman).
+      bool           interval_outlines = false;
+      cap_candidates candidates        = cap_candidates_region;
       // With a history: each old point seeds the reduction with the nearest candidate within
       // warm_reach times the margin of it, in either shape's space; the seeded choice is kept if
       // its area is at least warm_keep of the choice without it.
@@ -149,6 +174,15 @@ namespace styx {
       uint32 still_limit = 0;
       // The warm contact query, as manifold_options'.
       bool warm_query = true;
+      // The reduction's second pick, as manifold_options'.
+      manifold_far_pick far_pick = far_pick_distance;
+      // Box3D's early stop: the region's clips end once it has fewer than 3 corners (when it
+      // started with 3 or more).
+      bool clip_stop = false;
+      // Above 0: Box3D's pecking order instead of the warm choice's one check of the whole set.
+      // Each pick of the reduction favours the candidates nearest last frame's points (within
+      // warm_reach), which a new point displaces only when better by more than 1 / pick_keep.
+      fp64 pick_keep = 0;
       // Where to add the counts; none when null.
       cap_manifold_counts *counts = nullptr;
     };
