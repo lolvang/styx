@@ -1,0 +1,20 @@
+# clangd's settings; the compile commands come from build/compile_commands.json, written by
+# tools/compile_commands.py.
+#
+# src/'s headers are checked with styx.h forced in first (and the test headers with tests.cpp), so
+# that they are seen in context; that includes each twice, so the redefinitions are not errors.
+If:
+  PathMatch: (src|test|validations)/.*\.(h|inl)
+Diagnostics:
+  Suppress:
+    - redefinition
+    - redefinition_different_typedef
+    - param_default_argument_redefinition
+    - pp_pragma_once_in_main_file
+---
+# styx's headers are included once each by the header above them (styx.h, vecmath.h), for the
+# files after them as much as for the file itself, so clangd's include cleaner would call most of
+# them unused.
+Diagnostics:
+  UnusedIncludes: None
+  MissingIncludes: None

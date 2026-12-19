@@ -18,8 +18,13 @@ struct styx_test_mem_fail {
   throw styx_test_mem_fail { msg }
 // CPU level under test: the build may define one (VECMATH_SCALAR, VECMATH_V1, VECMATH_V2,
 // VECMATH_AVX, VECMATH_V3, VECMATH_V4); otherwise vecmath.h uses the level the compiler targets.
-// #include "../src/styx.h"
+// STYX_TESTS_FROM_SRC is for editors (tools/compile_commands.py): clangd then sees src/, so a
+// jump to a definition lands in the source rather than the generated single header.
+#if defined( STYX_TESTS_FROM_SRC )
+#include "../src/styx.h"
+#else
 #include "../single_headers/styx.h"
+#endif
 
 #include <iostream>
 

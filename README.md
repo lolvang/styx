@@ -1134,6 +1134,15 @@ Every step puts its programs in `build/clang/<step>/` or `build/msvc/<step>/`, o
 with its PDB and absolute source paths, so a debugger (RemedyBG, RAD Debugger, WinDbg or cdb) can start them
 from a fixed path. `-Drun=false` builds a step without running it.
 
+### Editors
+
+`python tools/compile_commands.py` writes `build/compile_commands.json`, which clangd (in Zed, VS
+Code and others) reads to jump to definitions, find references and show errors as you type. The
+commands are the clang build's, for this machine's CPU. The library's headers aren't
+self-contained, so each is checked with `src/styx.h` included first, and the tests are seen with
+`src/` rather than the generated single header, so jumps land in the source; `.clangd` hides the
+redefinitions that the first causes. Run it once, and again after upgrading zig.
+
 ### Common commands
 
 Debug build of the tests, run:
