@@ -20,6 +20,8 @@ namespace styx {
 
     explicit mat2f( const mat2 &m ); // change of precision
 
+    mat2f( const mat2f &o ) = default; // declared, as the assignment below is (it checks the
+                                       // alignment), so the copy isn't deprecated
     mat2f &operator=( const mat2f &o );
     mat2f &operator+=( const mat2f &o );
     mat2f &operator-=( const mat2f &o );

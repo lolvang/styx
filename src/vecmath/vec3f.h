@@ -12,6 +12,8 @@ namespace styx {
     explicit vec3f( const vec_union &d );
     explicit vec3f( const vec_union_f &d );
 
+    vec3f( const vec3f &o ) = default; // declared, as the assignment below is (it checks the
+                                       // alignment), so the copy isn't deprecated
     vec3f &operator=( const vec3f &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec3f &operator=( const __m128 &o );

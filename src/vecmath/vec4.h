@@ -18,6 +18,8 @@ namespace styx {
     explicit vec4( const __m256d &d );
 #endif
 
+    vec4( const vec4 &o ) = default; // declared, as the assignment below is (it checks the
+                                     // alignment), so the copy isn't deprecated
     vec4 &operator=( const vec4 &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec4 &operator=( const __m128 &o );

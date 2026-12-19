@@ -18,6 +18,8 @@ namespace styx {
     explicit quat( const __m256d &d );
 #endif
 
+    quat( const quat &o ) = default; // declared, as the assignment below is (it checks the
+                                     // alignment), so the copy isn't deprecated
     quat &operator=( const quat &o );
 #if defined( VECMATH_HAS_SSE2 )
     quat &operator=( const __m128 &o );

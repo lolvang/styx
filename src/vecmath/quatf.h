@@ -15,6 +15,8 @@ namespace styx {
     explicit quatf( const vec_union &d );
     explicit quatf( const vec_union_f &d );
 
+    quatf( const quatf &o ) = default; // declared, as the assignment below is (it checks the
+                                       // alignment), so the copy isn't deprecated
     quatf &operator=( const quatf &o );
 #if defined( VECMATH_HAS_SSE2 )
     quatf &operator=( const __m128 &o );

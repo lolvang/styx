@@ -28,6 +28,8 @@ namespace styx {
     // length 1; for another length the matrix is the rotation scaled by |q|^2, as rotate's result.
     explicit mat3( const quat &q );
 
+    mat3( const mat3 &o ) = default; // declared, as the assignment below is (it checks the
+                                     // alignment), so the copy isn't deprecated
     mat3 &operator=( const mat3 &o );
     mat3 &operator+=( const mat3 &o );
     mat3 &operator-=( const mat3 &o );

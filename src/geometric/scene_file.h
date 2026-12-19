@@ -129,8 +129,8 @@ namespace styx {
       uint32       first_object;
       uint32       first_mark;
       uint32       first_contact;
-      col::str     title = col::str();
-      scene_camera camera;
+      col::str     title  = col::str();
+      scene_camera camera = scene_camera();
     };
 
     struct scene_sun {

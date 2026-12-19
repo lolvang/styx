@@ -1521,6 +1521,8 @@ namespace styx {
 
     explicit mat2( const mat2f &m ); // change of precision
 
+    mat2( const mat2 &o ) = default; // declared, as the assignment below is (it checks the
+                                     // alignment), so the copy isn't deprecated
     mat2 &operator=( const mat2 &o );
     mat2 &operator+=( const mat2 &o );
     mat2 &operator-=( const mat2 &o );
@@ -1575,6 +1577,8 @@ namespace styx {
 
     explicit mat2f( const mat2 &m ); // change of precision
 
+    mat2f( const mat2f &o ) = default; // declared, as the assignment below is (it checks the
+                                       // alignment), so the copy isn't deprecated
     mat2f &operator=( const mat2f &o );
     mat2f &operator+=( const mat2f &o );
     mat2f &operator-=( const mat2f &o );
@@ -1637,6 +1641,8 @@ namespace styx {
     // length 1; for another length the matrix is the rotation scaled by |q|^2, as rotate's result.
     explicit mat3( const quat &q );
 
+    mat3( const mat3 &o ) = default; // declared, as the assignment below is (it checks the
+                                     // alignment), so the copy isn't deprecated
     mat3 &operator=( const mat3 &o );
     mat3 &operator+=( const mat3 &o );
     mat3 &operator-=( const mat3 &o );
@@ -1902,6 +1908,8 @@ namespace styx {
     explicit quat( const __m256d &d );
 #endif
 
+    quat( const quat &o ) = default; // declared, as the assignment below is (it checks the
+                                     // alignment), so the copy isn't deprecated
     quat &operator=( const quat &o );
 #if defined( VECMATH_HAS_SSE2 )
     quat &operator=( const __m128 &o );
@@ -1985,6 +1993,8 @@ namespace styx {
     explicit quatf( const vec_union &d );
     explicit quatf( const vec_union_f &d );
 
+    quatf( const quatf &o ) = default; // declared, as the assignment below is (it checks the
+                                       // alignment), so the copy isn't deprecated
     quatf &operator=( const quatf &o );
 #if defined( VECMATH_HAS_SSE2 )
     quatf &operator=( const __m128 &o );
@@ -2065,6 +2075,8 @@ namespace styx {
     explicit vec2( const __m256d &d );
 #endif
 
+    vec2( const vec2 &o ) = default; // declared, as the assignment below is (it checks the
+                                     // alignment), so the copy isn't deprecated
     vec2 &operator=( const vec2 &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec2 &operator=( const __m128 &o );
@@ -2135,6 +2147,8 @@ namespace styx {
     explicit vec2f( const vec_union &d );
     explicit vec2f( const vec_union_f &d );
 
+    vec2f( const vec2f &o ) = default; // declared, as the assignment below is (it checks the
+                                       // alignment), so the copy isn't deprecated
     vec2f &operator=( const vec2f &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec2f &operator=( const __m128 &o );
@@ -2205,6 +2219,8 @@ namespace styx {
     explicit vec3( const __m256d &d );
 #endif
 
+    vec3( const vec3 &o ) = default; // declared, as the assignment below is (it checks the
+                                     // alignment), so the copy isn't deprecated
     vec3 &operator=( const vec3 &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec3 &operator=( const __m128 &o );
@@ -2274,6 +2290,8 @@ namespace styx {
     explicit vec3f( const vec_union &d );
     explicit vec3f( const vec_union_f &d );
 
+    vec3f( const vec3f &o ) = default; // declared, as the assignment below is (it checks the
+                                       // alignment), so the copy isn't deprecated
     vec3f &operator=( const vec3f &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec3f &operator=( const __m128 &o );
@@ -2346,6 +2364,8 @@ namespace styx {
     explicit vec4( const __m256d &d );
 #endif
 
+    vec4( const vec4 &o ) = default; // declared, as the assignment below is (it checks the
+                                     // alignment), so the copy isn't deprecated
     vec4 &operator=( const vec4 &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec4 &operator=( const __m128 &o );
@@ -2417,6 +2437,8 @@ namespace styx {
     explicit vec4f( const vec_union &d );
     explicit vec4f( const vec_union_f &d );
 
+    vec4f( const vec4f &o ) = default; // declared, as the assignment below is (it checks the
+                                       // alignment), so the copy isn't deprecated
     vec4f &operator=( const vec4f &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec4f &operator=( const __m128 &o );
@@ -34116,8 +34138,8 @@ namespace styx {
       uint32       first_object;
       uint32       first_mark;
       uint32       first_contact;
-      col::str     title = col::str();
-      scene_camera camera;
+      col::str     title  = col::str();
+      scene_camera camera = scene_camera();
     };
 
     struct scene_sun {
