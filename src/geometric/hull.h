@@ -385,6 +385,16 @@ namespace styx {
       fp64   thinnest_face; // the narrowest face's width; -1 when the hull isn't a solid
     };
 
+    // The float hulls (hull_dataf and polygon_hullf, shape.h) of a finished hull, built by any
+    // of the functions above: the vertices, normals and offsets rounded to fp32, the rest
+    // copied. Build the double hull in scratch and convert it into out, so only the float one
+    // stays. Memory in out, besides the struct itself and alignment: for hull_dataf 12 bytes per
+    // padded vertex, 20 per face (normals and face edges), 4 per vertex plus 4 (vertex_first)
+    // and 4 per vertex neighbour (two per edge); for polygon_hullf 12 per padded vertex, 12 per
+    // padded face, 8 per face (offsets and face_first) plus 4, and 4 per face corner.
+    const hull_dataf    *make_hull_dataf( const hull_data &hull, mem::arena_ref out );
+    const polygon_hullf *make_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
+
     hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width );
     hull_thin_report hull_thin_faces( const polygon_hull &hull, fp64 width );
     // This walks the faces into lists in scratch first, given back after: 4 bytes per face

@@ -1903,5 +1903,109 @@ namespace styx {
       }
     }
 
+    TEST_CASE( "hull: float hulls are the double hulls rounded" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena f( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 5 );
+      // A sphere, a noisy box, a flat polygon, a segment and a point, moved off the origin.
+      vec3 sphere[500], box[300], flat[40], seg[2], one[1];
+      for( int i = 0; i < 500; ++i ) {
+        vec3 d;
+        do {
+          d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        } while( len( d ) < 0.1 || len( d ) > 1 );
+        sphere[i] = vec3( 3, -2, 7 ) + norm( d ) * 1.7;
+      }
+      for( int i = 0; i < 300; ++i ) {
+        // Each point on one of the six sides, with noise of 1e-6 across it.
+        vec3 p( rng.drand( -1, 1 ), rng.drand( -2, 2 ), rng.drand( -0.5, 0.5 ) );
+        fp64 side = ( i & 8 ? 1 : -1 ) + 1e-6 * rng.drand( -1, 1 );
+        if( i % 3 == 0 ) {
+          p.x = side;
+        } else if( i % 3 == 1 ) {
+          p.y = 2 * side;
+        } else {
+          p.z = 0.5 * side;
+        }
+        box[i] = p;
+      }
+      for( int i = 0; i < 40; ++i ) {
+        fp64 t  = 2 * M_PI * i / 40;
+        flat[i] = vec3( cos( t ), 0.25, 2 * sin( t ) );
+      }
+      seg[0]                      = vec3( 1, 2, 3 );
+      seg[1]                      = vec3( -1, 0.5, 2 );
+      one[0]                      = vec3( 0.1, 0.2, 0.3 );
+      const vec3       *inputs[5] = { sphere, box, flat, seg, one };
+      const std::size_t counts[5] = { 500, 300, 40, 2, 1 };
+      for( int k = 0; k < 5; ++k ) {
+        const hull_data  *h  = make_hull_data( inputs[k], counts[k], a, a );
+        const hull_dataf *hf = make_hull_dataf( *h, f );
+        REQUIRE( hf != nullptr );
+        CHECK( hf->vertex_count == h->vertex_count );
+        CHECK( hf->padded_count == h->padded_count );
+        CHECK( hf->face_count == h->face_count );
+        CHECK( hf->dimension == h->dimension );
+        CHECK( hf->volume == h->volume );
+        CHECK( hf->centroid == h->centroid );
+        bool same = true;
+        for( uint32 v = 0; v < h->padded_count; ++v ) {
+          same = same && hf->x[v] == fp32( h->x[v] ) && hf->y[v] == fp32( h->y[v] ) &&
+                 hf->z[v] == fp32( h->z[v] );
+        }
+        for( uint32 q = 0; q < h->face_count; ++q ) {
+          same = same && hf->nx[q] == fp32( h->normals[q].x ) &&
+                 hf->ny[q] == fp32( h->normals[q].y ) && hf->nz[q] == fp32( h->normals[q].z ) &&
+                 hf->face_edges[2 * q] == h->face_edges[2 * q] &&
+                 hf->face_edges[2 * q + 1] == h->face_edges[2 * q + 1];
+        }
+        for( uint32 v = 0; v <= h->vertex_count; ++v ) {
+          same = same && hf->vertex_first[v] == h->vertex_first[v];
+        }
+        for( uint32 e = 0; e < h->vertex_first[h->vertex_count]; ++e ) {
+          same = same && hf->vertex_neighbours[e] == h->vertex_neighbours[e];
+        }
+        for( int i = 0; i < 27; ++i ) {
+          same = same && hf->starts[i] == h->starts[i];
+        }
+        CHECK( same );
+
+        const polygon_hull  *p  = make_polygon_hull( inputs[k], counts[k], a, a ).hull;
+        const polygon_hullf *pf = make_polygon_hullf( *p, f );
+        REQUIRE( pf != nullptr );
+        CHECK( pf->vertex_count == p->vertex_count );
+        CHECK( pf->face_count == p->face_count );
+        CHECK( pf->face_padded_count == p->face_padded_count );
+        CHECK( pf->dimension == p->dimension );
+        CHECK( pf->centroid == p->centroid );
+        same = true;
+        for( uint32 v = 0; v < p->padded_count; ++v ) {
+          same = same && pf->x[v] == fp32( p->x[v] ) && pf->y[v] == fp32( p->y[v] ) &&
+                 pf->z[v] == fp32( p->z[v] );
+        }
+        for( uint32 q = 0; q < p->face_padded_count; ++q ) {
+          same = same && pf->nx[q] == fp32( p->nx[q] ) && pf->ny[q] == fp32( p->ny[q] ) &&
+                 pf->nz[q] == fp32( p->nz[q] );
+        }
+        for( uint32 q = 0; q <= p->face_count; ++q ) {
+          same = same && pf->face_first[q] == p->face_first[q];
+        }
+        CHECK( same );
+        // Every stored corner of a face lies on its stored plane, to float's rounding of the
+        // hull's size (about 4 here, the sphere's centre 8 from the origin).
+        fp64 worst = 0;
+        for( uint32 q = 0; q < p->face_count; ++q ) {
+          for( uint32 c = pf->face_first[q]; c < pf->face_first[q + 1]; ++c ) {
+            uint32 v = pf->face_vertices[c];
+            CHECK( v == p->face_vertices[c] );
+            fp64 d = fp64( pf->nx[q] ) * pf->x[v] + fp64( pf->ny[q] ) * pf->y[v] +
+                     fp64( pf->nz[q] ) * pf->z[v] - pf->offsets[q];
+            worst  = d < 0 ? ( -d > worst ? -d : worst ) : ( d > worst ? d : worst );
+          }
+        }
+        CHECK( worst < 4e-6 );
+      }
+    }
+
   } // namespace hull_test
 } // namespace styx

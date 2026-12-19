@@ -251,6 +251,93 @@ namespace styx {
       return r;
     }
 
+    inline const hull_dataf *make_hull_dataf( const hull_data &h, mem::arena_ref out ) {
+      hull_dataf *r   = out.push<hull_dataf>();
+      fp32       *x   = out.push_array<fp32>( h.padded_count );
+      fp32       *y   = out.push_array<fp32>( h.padded_count );
+      fp32       *z   = out.push_array<fp32>( h.padded_count );
+      fp32       *nx  = out.push_array<fp32>( h.face_count );
+      fp32       *ny  = out.push_array<fp32>( h.face_count );
+      fp32       *nz  = out.push_array<fp32>( h.face_count );
+      uint32      nbs = h.vertex_count > 0 ? h.vertex_first[h.vertex_count] : 0;
+      for( uint32 v = 0; v < h.padded_count; ++v ) {
+        x[v] = fp32( h.x[v] );
+        y[v] = fp32( h.y[v] );
+        z[v] = fp32( h.z[v] );
+      }
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        nx[f] = fp32( h.normals[f].x );
+        ny[f] = fp32( h.normals[f].y );
+        nz[f] = fp32( h.normals[f].z );
+      }
+      r->x            = x;
+      r->y            = y;
+      r->z            = z;
+      r->nx           = nx;
+      r->ny           = ny;
+      r->nz           = nz;
+      r->face_edges   = out.push_array<uint32>( h.face_edges, 2 * std::size_t( h.face_count ) );
+      r->vertex_first = out.push_array<uint32>( h.vertex_first, h.vertex_count + 1 );
+      r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
+      r->vertex_count      = h.vertex_count;
+      r->padded_count      = h.padded_count;
+      r->face_count        = h.face_count;
+      r->dimension         = h.dimension;
+      for( int k = 0; k < 27; ++k ) {
+        r->starts[k] = h.starts[k];
+      }
+      r->volume   = h.volume;
+      r->centroid = h.centroid;
+      return r;
+    }
+
+    inline const polygon_hullf *make_polygon_hullf( const polygon_hull &h, mem::arena_ref out ) {
+      polygon_hullf *r       = out.push<polygon_hullf>();
+      fp32          *x       = out.push_array<fp32>( h.padded_count );
+      fp32          *y       = out.push_array<fp32>( h.padded_count );
+      fp32          *z       = out.push_array<fp32>( h.padded_count );
+      fp32          *nx      = out.push_array<fp32>( h.face_padded_count );
+      fp32          *ny      = out.push_array<fp32>( h.face_padded_count );
+      fp32          *nz      = out.push_array<fp32>( h.face_padded_count );
+      fp32          *offsets = out.push_array<fp32>( h.face_count );
+      for( uint32 v = 0; v < h.padded_count; ++v ) {
+        x[v] = fp32( h.x[v] );
+        y[v] = fp32( h.y[v] );
+        z[v] = fp32( h.z[v] );
+      }
+      for( uint32 f = 0; f < h.face_padded_count; ++f ) {
+        nx[f] = fp32( h.nx[f] );
+        ny[f] = fp32( h.ny[f] );
+        nz[f] = fp32( h.nz[f] );
+      }
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        // The plane through the rounded first corner along the rounded normal, so the stored
+        // plane goes through the stored corners rather than the double ones.
+        uint32 v   = h.face_vertices[h.face_first[f]];
+        offsets[f] = fp32(
+          fp64( nx[f] ) * fp64( x[v] ) + fp64( ny[f] ) * fp64( y[v] ) + fp64( nz[f] ) * fp64( z[v] )
+        );
+      }
+      uint32 corners       = h.face_first[h.face_count];
+      r->x                 = x;
+      r->y                 = y;
+      r->z                 = z;
+      r->nx                = nx;
+      r->ny                = ny;
+      r->nz                = nz;
+      r->offsets           = offsets;
+      r->face_first        = out.push_array<uint32>( h.face_first, h.face_count + 1 );
+      r->face_vertices     = out.push_array<uint32>( h.face_vertices, corners );
+      r->vertex_count      = h.vertex_count;
+      r->padded_count      = h.padded_count;
+      r->face_count        = h.face_count;
+      r->face_padded_count = h.face_padded_count;
+      r->dimension         = h.dimension;
+      r->volume            = h.volume;
+      r->centroid          = h.centroid;
+      return r;
+    }
+
     inline hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width ) {
       const helpers::hull_face_lists l = { hull.x,
                                            hull.y,

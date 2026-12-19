@@ -118,6 +118,56 @@ namespace styx {
       vec3          centroid;          // the centre of mass, in the input's space
     };
 
+    // A hull_data with its vertices and normals stored in fp32, made from a finished hull_data
+    // by make_hull_dataf (hull.h): about half the memory of a hull's coordinates and normals
+    // (explorations/float_shapes). Every query still computes in fp64, widening each value as it
+    // reads it, so a shape of it behaves exactly as a shape of a hull_data holding the rounded
+    // values would. The normals are separate x, y and z arrays rather than vectors, 12 bytes a
+    // face. The adjacency, the face edges and the start table are the hull_data's, unchanged:
+    // rounding moves no vertex past another along an edge, so the climb stays exact. The volume
+    // and the centroid stay fp64, since they cost nothing and the centroid places the shape.
+    struct hull_dataf {
+      const fp32   *x;                 // padded_count each
+      const fp32   *y;                 //
+      const fp32   *z;                 //
+      const fp32   *nx;                // face_count each: the outward normals, length 1 to
+      const fp32   *ny;                // float's rounding
+      const fp32   *nz;                //
+      const uint32 *face_edges;        // as hull_data's
+      const uint32 *vertex_first;      //
+      const uint32 *vertex_neighbours; //
+      uint32        vertex_count;
+      uint32        padded_count;
+      uint32        face_count;
+      uint32        dimension;
+      uint32        starts[27];
+      fp64          volume;
+      vec3          centroid;
+    };
+
+    // A polygon_hull with its vertices, normals and plane offsets stored in fp32, made by
+    // make_polygon_hullf (hull.h), as hull_dataf is made from a hull_data. The offsets are
+    // recomputed in fp64 from the rounded normal and a rounded corner before they are rounded
+    // themselves, so each face's plane goes through its own stored corners to fp32's rounding.
+    struct polygon_hullf {
+      const fp32   *x;             // padded_count each
+      const fp32   *y;             //
+      const fp32   *z;             //
+      const fp32   *nx;            // face_padded_count each
+      const fp32   *ny;            //
+      const fp32   *nz;            //
+      const fp32   *offsets;       // face_count
+      const uint32 *face_first;    // as polygon_hull's
+      const uint32 *face_vertices; //
+      uint32        vertex_count;
+      uint32        padded_count;
+      uint32        face_count;
+      uint32        face_padded_count;
+      uint32        dimension;
+      fp64          volume;
+      vec3          centroid;
+    };
+
     // The core's parameters, one member per shape_type. No member assumes where the origin is
     // relative to the geometry beyond what its comment says, so a generator can move the origin
     // (the frustum stores both cap heights).
