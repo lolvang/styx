@@ -30,7 +30,8 @@
 // "small" for a quick run) runs the other core types: capsules, plates, discs, ellipses,
 // cylinders, frustums, cones and polygon hulls, with spheres and ellipsoids, which have no cap.
 // "matrix" (then "small" for a quick run) runs every option set of the two manifolds on every
-// row and scene, one table per measure, with a summary (plan 8b section 6).
+// row and scene, one table per measure, with a summary (plan 8b section 6); "matrix separate"
+// (then "small") the warm query's cost on the frame a pair comes apart, and on a hovering pair.
 // "noprune" (also after another argument) clips by every pair of planes, without first dropping
 // the planes that can't cut.
 #include <cmath>
@@ -87,10 +88,11 @@ namespace {
 
   // The settings the scenes change, and the counts the library adds to; warm holds the frame
   // before's points where a scene gives them (count 0: none).
-  // The scenes before the matrix ran without the pose shortcut, and still do.
+  // The scenes before the matrix ran without the pose shortcut and the warm query, and still do.
   cap_manifold_options no_shortcut() {
     cap_manifold_options o;
     o.still_move = 0;
+    o.warm_query = false;
     return o;
   }
   cap_manifold_options cap_options = no_shortcut();
@@ -898,14 +900,14 @@ namespace {
     cap_manifold_options capo;
   };
 
-  const int  set_count = 12;
+  const int  set_count = 14;
   option_set sets[set_count];
 
   // The default is the cap with last frame's points and the pose shortcut at the library's
   // defaults (0.2 mm and 0.1 degrees).
   void make_sets() {
     for( int k = 0; k < set_count; ++k ) {
-      sets[k].cap  = k >= 2 && k != 11;
+      sets[k].cap  = k >= 2 && k != 11 && k != 13;
       sets[k].warm = k >= 3;
     }
     const fp64 deg             = 3.141592653589793 / 180;
@@ -930,6 +932,11 @@ namespace {
     sets[10].capo.still_move   = 0.1;
     sets[10].capo.still_angle  = 0.5 * deg;
     sets[11].name              = "face still";
+    // From the physics engines survey: the contact query started from last frame's normal.
+    sets[12].name            = "no wq";
+    sets[12].capo.warm_query = false;
+    sets[13].name            = "face no wq";
+    sets[13].face.warm_query = false;
   }
 
   manifold_res run_set(
@@ -1366,15 +1373,14 @@ namespace {
     }
   }
 
-  void run_matrix(
-    bool small, fp64 margin, const shape &ground, mem::growing_arena &arena,
-    mem::growing_arena &scratch, xor_shift::Rng32 &rng, vec3 *pts
+  // The ground scenes' rows: each core kind from capsules on in each of its poses, then each hull
+  // kind with row_hulls hulls; their names into names. The row count.
+  uint32 make_rows(
+    matrix_row *rows, char ( *names )[24], mem::growing_arena &arena, mem::growing_arena &scratch,
+    xor_shift::Rng32 &rng, vec3 *pts
   ) {
-    make_sets();
     make_core_hulls( arena, scratch, rng, pts );
-    static matrix_row rows[row_room];
-    static char       names[row_room][24];
-    uint32            nr = 0;
+    uint32 nr = 0;
     for( int k = 2; k < core_kind_count; ++k ) {
       vec3         downs[2];
       const uint32 nd = core_downs( k, downs );
@@ -1399,17 +1405,137 @@ namespace {
     for( uint32 r = 0; r < nr; ++r ) {
       std::snprintf( names[r], sizeof( names[r] ), "%s", rows[r].name );
     }
-    const int reps = small ? 2 : 10;
+    return nr;
+  }
+
+  // ---- Separation (argument "matrix separate") ----
+  //
+  // The warm query's cost when a pair comes apart: each row rests 1 mm into the ground, its cap
+  // manifold's history is taken, and it is lifted to a gap of 2 mm, 2 cm, 20 cm and 2 m. The
+  // lifted query runs with that history, once with the warm query (GJK from the old normal, a
+  // full distance) and once without (contact(), whose MPR proves the shapes apart early). Then a
+  // hovering sequence: the row bobs between 1 mm deep and 2 mm above the ground, 20 frames a
+  // cycle, so it separates and touches again every cycle, history carried through.
+  void run_separation(
+    bool small, fp64 margin, const shape &ground, mem::growing_arena &arena,
+    mem::growing_arena &scratch, xor_shift::Rng32 &rng, vec3 *pts
+  ) {
+    make_sets();
+    static matrix_row    rows[row_room];
+    static char          names[row_room][24];
+    const uint32         nr        = make_rows( rows, names, arena, scratch, rng, pts );
+    const uint32         poses     = small ? 10 : 100;
+    const int            reps      = small ? 2 : 10;
+    const fp64           gaps[]    = { 0.002, 0.02, 0.2, 2 };
+    const int            gap_count = 4;
+    cap_manifold_options warm, cold;
+    cold.warm_query = false;
+    static shape            lifted[gap_count][128];
+    static manifold_history hist[128];
+    static scene_frames     f;
+    std::printf(
+      "Separation: ns per cap manifold on the frame a resting pair comes apart, given the\n"
+      "history of its resting frame, the best of %d passes over %u poses per row (lower is\n"
+      "better). mpr = contact(), as without the warm query; warm = GJK from last frame's normal\n"
+      "to the full distance. Gaps are above the ground's surface. hover = the mean ns per frame\n"
+      "over a pair bobbing between 1 mm deep and 2 mm above, 20 frames a cycle, 200 frames, with\n"
+      "the default (warm query) and no wq; apart = percent of its frames that are apart. The\n"
+      "bob is scripted, not a solver's bounce: a rough guide until there is a solver.\n\n",
+      reps, poses
+    );
+    std::printf( "%-16s", "" );
+    for( int g = 0; g < gap_count; ++g ) {
+      char head[32];
+      std::snprintf( head, sizeof( head ), "%g m gap", gaps[g] );
+      std::printf( " | %-15s", head );
+    }
+    std::printf( " | %-22s\n%-14s", "hover", "" );
+    for( int g = 0; g < gap_count; ++g ) {
+      std::printf( " | %7s %7s", "mpr", "warm" );
+    }
+    std::printf( " | %7s %7s %6s\n", "mpr", "warm", "apart" );
+    for( uint32 r = 0; r < nr; ++r ) {
+      // Rest poses, their histories and their lifted copies.
+      for( uint32 p = 0; p < poses; ++p ) {
+        const quat  q = row_rest( rows[r], p, rng );
+        const shape s = rest_on_ground(
+          row_shape( rows[r], p, q ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), 0.001
+        );
+        const manifold_res m = cap_manifold( s, ground, scratch, margin );
+        scratch.reset();
+        hist[p] = manifold_history_of( m, s, ground );
+        for( int g = 0; g < gap_count; ++g ) {
+          lifted[g][p] = s;
+          lifted[g][p].position.y += 0.001 + gaps[g];
+        }
+      }
+      std::printf( "%-16s", names[r] );
+      uint32 sink = 0;
+      for( int g = 0; g < gap_count; ++g ) {
+        for( int w = 0; w < 2; ++w ) {
+          const cap_manifold_options &o    = w == 0 ? cold : warm;
+          fp64                        best = 1e300;
+          for( int rep = 0; rep < reps; ++rep ) {
+            const int64 t0 = os::ticks();
+            for( uint32 p = 0; p < poses; ++p ) {
+              sink +=
+                cap_manifold( lifted[g][p], ground, scratch, margin, vec3( 0, 0, 0 ), hist[p], o )
+                  .count;
+              scratch.reset();
+            }
+            best = std::fmin( best, seconds_since( t0 ) * 1e9 / poses );
+          }
+          std::printf( w == 0 ? " | %7.0f" : " %7.0f", best );
+        }
+      }
+      // Hovering.
+      f.seq     = small ? 40 : 200;
+      f.n       = small ? 40 : 2 * 200;
+      quat   q0 = quat::identity();
+      fp64   x0 = 0, z0 = 0;
+      uint32 apart = 0;
+      for( uint32 k = 0; k < f.n; ++k ) {
+        const uint32 t = k % f.seq;
+        if( t == 0 ) {
+          q0 = row_rest( rows[r], k / f.seq, rng );
+          x0 = rng.drand( -1, 1 );
+          z0 = rng.drand( -1, 1 );
+        }
+        const fp64 depth = 0.0005 - 0.0015 * std::sin( 6.283185307179586 * t / 20 );
+        f.a[k]           = rest_on_ground( row_shape( rows[r], k / f.seq, q0 ), x0, z0, depth );
+        f.b[k]           = ground;
+        apart += depth < 0;
+      }
+      const fp64 hover_mpr  = time_frames( sets[12], f, margin, scratch, reps );
+      const fp64 hover_warm = time_frames( sets[3], f, margin, scratch, reps );
+      std::printf( " | %7.0f %7.0f %5.1f%%\n", hover_mpr, hover_warm, 100.0 * apart / f.n );
+      if( sink == 0xFFFFFFFF ) {
+        std::printf( " " );
+      }
+    }
+  }
+
+  void run_matrix(
+    bool small, fp64 margin, const shape &ground, mem::growing_arena &arena,
+    mem::growing_arena &scratch, xor_shift::Rng32 &rng, vec3 *pts
+  ) {
+    make_sets();
+    static matrix_row rows[row_room];
+    static char       names[row_room][24];
+    const uint32      nr   = make_rows( rows, names, arena, scratch, rng, pts );
+    const int         reps = small ? 2 : 10;
     std::printf(
       "Matrix: every option set on every row and scene (plan 8b section 6). Each set is the\n"
       "default with one change: face = the face manifold, face nocut = without its cut at the\n"
       "margin; cold = the cap without last frame's points; default = with them (seeding the\n"
       "reduction within 5 mm, kept at 0.9 of the area) and the pose shortcut (last frame's\n"
-      "points kept while the pose is within 0.2 mm and 0.1 degrees of where they were found);\n"
+      "points kept while the pose is within 0.2 mm and 0.1 degrees of where they were found)\n"
+      "and the warm query (otherwise the contact query starts from last frame's normal);\n"
       "no still = without the shortcut; no prune = every plane pair clipped; no ring = outlines\n"
       "by the 2D hull; vertices, corners, deep = the candidate modes; still 1 = the shortcut at\n"
       "1 mm and 0.5 degrees; face still = the face manifold with last frame's result and its\n"
-      "default shortcut. Ground scenes:\n"
+      "default shortcut and warm query; no wq, face no wq = the cap and the face manifold with\n"
+      "the contact query from the shapes' centres (MPR) instead. Ground scenes:\n"
       "each row (a core kind in a pose, or a hull kind, 8 hulls in turn) 1 mm into a ground box,\n"
       "margin 1 cm; rest = single\n"
       "poses, flat or tilted 3 degrees; wobble = 0.5 or 2 degrees wobble and a 0.05 degree turn\n"
@@ -1496,6 +1622,14 @@ int main( int argc, char **argv ) {
     cap_options.prune_planes = cap_options.prune_planes && std::strcmp( argv[k], "noprune" ) != 0;
   }
 
+  if(
+    argc > 2 && std::strcmp( argv[1], "matrix" ) == 0 && std::strcmp( argv[2], "separate" ) == 0
+  ) {
+    run_separation(
+      argc > 3 && std::strcmp( argv[3], "small" ) == 0, margin, ground, arena, scratch, rng, pts
+    );
+    return 0;
+  }
   if( argc > 1 && std::strcmp( argv[1], "matrix" ) == 0 ) {
     run_matrix(
       argc > 2 && std::strcmp( argv[2], "small" ) == 0, margin, ground, arena, scratch, rng, pts

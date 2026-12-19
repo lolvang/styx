@@ -534,6 +534,45 @@ The matrix's sets now follow that default: default is the warm cap with the shor
 
 ---
 
+### The warm contact query
+
+2026-12-19, the second set from the physics engines survey (PhysX and Parry start their queries from last frame's state). contact() walks MPR in from the shapes' centres every call; with a history and the warm query option, both manifolds instead run GJK started from last frame's normal, then EPA when deep (gjk_epa_contact()). It only runs when the pose shortcut doesn't hold, so it matters in the moving scenes.
+
+The full run, means over the rows, ns as the geometric mean over the cold cap's (below 1 = faster); the other measures as above.
+
+```
+                 face   cold   default  warm query  face still  face wq
+ns wobble 0.5    0.53   1.00   0.76     0.68        0.35        0.32
+ns wobble 2      0.56   1.00   1.01     0.91        0.52        0.44
+ns slide         0.56   1.00   1.11     0.91        0.56        0.44
+ns pairs         0.50   1.00   1.09     1.01        0.50        0.50
+area pairs       1.000  4.548  4.533    4.699       1.000       0.998
+jump wobble 2    22.45  24.18  14.56    14.66       21.85       26.83
+```
+
+Per row it saves 60 to 300 ns a manifold while sliding: a capsule 505 to 351 ns, a box 614 to 441, a 64-point hull 1,664 to 1,558 (the cap), and a fifth to a third of the face manifold's time. Area, held, the errors and the stability measures are the same as without it, apart from the turning pairs, where EPA from the old normal sometimes settles on another face and the area and jumps move a little. The few rows where it is slower (a cylinder on its side and a cone while wobbling 2 degrees) are within the run's noise.
+
+It pays and costs nothing measurable, and is now on by default (owner 2026-12-19). The matrix's sets follow: default has it, no wq and face no wq are the cap and the face manifold without it. The rerun agrees: sliding the default takes 0.91 of the cold cap's time against 1.10 without the warm query, the face manifold 0.42 against 0.54.
+
+The owner asked what it costs when a pair comes apart, where contact()'s MPR proves the shapes apart early and the warm query instead finds the full distance. `matrix separate` lifts each row from rest to a gap of 2 mm, 2 cm, 20 cm and 2 m and times that one query with the resting frame's history, with and without the warm query (ns per manifold, the best of 10 passes over 100 poses, lower is better):
+
+```
+                 2 mm gap     2 cm gap     20 cm gap    2 m gap      hover (scripted)
+                 mpr   warm   mpr   warm   mpr   warm   mpr   warm   mpr   warm
+capsule 0        128   131    126   131    125   129     85   129    324   258
+box              130   124    130   124    127   125     82   124    412   306
+wheel 1          281   442    215   443    185   445    105   418    478   428
+cylinder 1       281   462    216   458    191   447    107   424    566   543
+frustum 1        309   518    249   501    228   486    124   476    782   714
+hull 64          305   315    280   316    248   313    164   307   1176  1086
+h sphere 256     483   447    445   449    366   453    267   445   1330  1272
+h noisy box      181   232    181   232    179   231    128   231    775   714
+```
+
+For most shapes the separating frame costs about the same either way; curved sides lying down (wheel, ellipse, cylinder, frustum and cone on their side) pay up to 200 ns more, since GJK converges slowly on a curved surface, and a pair that jumped 2 m apart pays 40 to 300 ns more than MPR's early exit. It is one frame: its result has no points, so the next frame's history is empty and the query is contact() again. The hover column, a pair bobbing between 1 mm deep and 2 mm above (apart 35% of its frames), still favours the warm query on every row, by 3 to 25%. The bob is scripted, though, and a bouncing or lifting pair is to be measured again once there is a solver (owner 2026-12-19).
+
+---
+
 ### Open
 
 The still scene showed the cap's real weakness, which the pose shortcut above fixes. On curved sides lying down (wheel, ellipse, cylinder and plate on their side) its points move 130 to 270 times as far as the shape does under 1e-5 noise, last frame's points don't help (they find no candidate within reach), and corners, which follows the shape, does. The face manifold's points stay put there but jump 1,500 times on the polygon box.
