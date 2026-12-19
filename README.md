@@ -698,6 +698,19 @@ polygon_hull_build make_polygon_hull( const vec3 *points, std::size_t count, mem
                                       const quickhull_options &options = quickhull_options() );
 ```
 
+Either layout can be stored in float: `make_hull_dataf` and `make_polygon_hullf` convert a
+finished hull, rounding its vertices, normals and plane offsets to fp32 and copying the rest, so
+the hull's arrays take about half the memory. `make_hull` places a shape of a float hull too (its
+own shape types, `shape_hullf` and `shape_polygon_hullf`), and it mixes freely with every other
+kind. Every query still computes in fp64, widening each value as it reads it, so a float hull
+answers exactly as a double hull holding the widened values would; the support pays for the
+widening, up to about 50% more for a scan of many vertices in cache (explorations/float_shapes).
+
+```cpp
+const hull_dataf    *make_hull_dataf( const hull_data &hull, mem::arena_ref out );
+const polygon_hullf *make_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
+```
+
 The tolerance scales with the points' coordinates. Points within it of the hull are left out,
 and neighbouring triangles in one plane merge into one polygon, so a box's corners, with any
 number of points inside or on its faces, give eight vertices and six square faces. Points that

@@ -2,7 +2,9 @@
 
 Whether styx should store its shapes in fp32 and convert them to fp64 where a query reads them, with every computation still in double. A shape is all fp64 today: its position, rotation, radius and parameters, and its hull's vertices and normals. Storing them in float halves that memory, but every stored number is rounded once.
 
-A float converts to a double exactly, so a float-stored shape read back is the double shape with each number rounded to float. `main.cpp` runs the library's own double code on shapes rounded that way and compares the results with the unrounded shapes. That covers what the rounding does to contact queries, both manifolds and hull generation, and whether they stay robust. It also times what the conversion costs.
+A float converts to a double exactly, so a float-stored shape read back is the double shape with each number rounded to float. `main.cpp` runs the library's queries on shapes stored that way and compares the results with the unrounded shapes. That covers what the rounding does to contact queries, both manifolds and hull generation, and whether they stay robust. It also times what the conversion costs.
+
+Since this exploration, the library has float hulls (hull_dataf and polygon_hullf, made by make_hull_dataf and make_polygon_hullf, used through shape_hullf and shape_polygon_hullf), and the exploration stores its hulls with them. The rest of a shape (its pose and its core's numbers) is rounded by the exploration itself for the accuracy tables; the library keeps shapes all fp64 (see the conclusion).
 
 Three ways of storing are compared:
 
@@ -38,7 +40,7 @@ python msvc.py explore float-shapes
 
 ## What it showed
 
-2026-12-19, on the owner's Zen 5 machine, both compilers, the exploration built for the native CPU. The accuracy numbers below are clang's. MSVC's random draws differ in the last digits (its libm), but its tables tell the same story: the same sizes of error, the same rows at zero, and the same capsule count changes.
+2026-12-19, on the owner's Zen 5 machine, both compilers, the exploration built for the native CPU; rerun the same day on the library's float hulls, which gave the same accuracy numbers to the last digit. The accuracy numbers below are clang's. MSVC's random draws differ in the last digits (its libm), but its tables tell the same story: the same sizes of error, the same rows at zero, and the same capsule count changes.
 
 ### Sizes
 
@@ -46,11 +48,10 @@ Bytes as stored; lower is better.
 
 | what | double | float |
 |---|---:|---:|
-| a shape (position, rotation, core) | 128 | 64 |
 | a hull of 1,421 vertices and 2,838 faces: coordinates and normals | 124,992 | 51,144 |
 | the same hull with its adjacency and face edges (uint32, unchanged) | 187,440 | 113,592 |
 
-A "local" shape keeps its 24-byte position in double, about 80 bytes with padding; a "core" shape keeps its rotation in double too, about 96 bytes. Either way the hull's arrays, shared by every shape of that hull and growing with its vertex count, are where most of the bytes are.
+A shape itself is 128 bytes in double; all in float it would be 64, with a double pose about 96. The hull's arrays, shared by every shape of that hull and growing with its vertex count, are where most of the bytes are.
 
 ---
 
@@ -137,31 +138,31 @@ The climbing support walks a hull's adjacency, so it needs the hull to stay conv
 
 ### Speed
 
-contact() over 4,000 of the pairs above, in ns per query; lower is better. "float, converted" means both shapes are stored as float and converted to double shapes at the start of each query, with the rotation renormalised. Ratio = float / double, above 1 = float slower.
+contact() over 4,000 of the pairs above, in ns per query, the best of 7; lower is better. "core" is shapes with the library's float hulls and their other core numbers rounded, the pose double, read as they are. Ratio = core / double, above 1 = slower.
 
-| compiler | double | float, converted | ratio |
+| compiler | double | core | ratio |
 |---|---:|---:|---:|
-| clang | 1,992 | 2,054 | 1.03 |
-| MSVC | 2,261 | 2,355 | 1.04 |
+| clang | 1,926 | 1,900 | 0.99 |
+| MSVC | 2,273 | 2,277 | 1.00 |
 
-The support's vertex scan over n vertices (x, y and z arrays), with float vertices converted on the load and the same loop either way. ns per scan, the best of 7, lower is better; ratio = float / double. The AVX loop is one chain, four lanes; the library's batch::furthest_along on doubles (two chains) is shown for scale.
+support() on a placed hull shape, the double hull against the library's float hull, in ns per call, the best of 7; lower is better; ratio = float / double. The small hull scans its vertices, the large one climbs. Each compiler's own draws, so the vertex counts differ.
 
-| n | clang avx double | clang avx float | ratio | MSVC avx double | MSVC avx float | ratio | furthest_along, clang |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 16 | 2.7 | 3.3 | 1.22 | 3.1 | 3.7 | 1.17 | 3.3 |
-| 64 | 8.1 | 11.0 | 1.35 | 10.1 | 11.9 | 1.18 | 8.6 |
-| 512 | 75.6 | 90.2 | 1.19 | 127.9 | 132.1 | 1.03 | 56.5 |
-| 4,096 | 581 | 675 | 1.16 | 1,012 | 999 | 0.99 | 503 |
-| 1,048,576 | 188,618 | 187,665 | 0.99 | 276,282 | 251,312 | 0.91 | 252,024 |
+| hull | vertices (clang, MSVC) | clang double | clang float | ratio | MSVC double | MSVC float | ratio |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 50 points in a ball | 27, 24 | 15.3 | 15.2 | 0.99 | 13.8 | 15.5 | 1.13 |
+| 2,000 on an ellipsoid | 1,421, 1,402 | 34.2 | 40.1 | 1.18 | 47.7 | 51.8 | 1.09 |
 
-Updating world bounding boxes of n boxes, as a broad phase does every step, in ns per shape; ratio = float / double. Each shape reads 128 bytes in double and 64 in float.
+The library's vertex scan, batch::furthest_along, over n vertices in x, y and z arrays of fp64 and of fp32 (widened as they load), in ns per scan, the best of 7; lower is better; ratio = float / double.
 
 | n | clang double | clang float | ratio | MSVC double | MSVC float | ratio |
 |---:|---:|---:|---:|---:|---:|---:|
-| 1,024 | 2.52 | 2.56 | 1.02 | 8.82 | 9.62 | 1.09 |
-| 1,048,576 | 14.2 | 10.0 | 0.71 | 9.06 | 9.76 | 1.08 |
+| 16 | 3.2 | 4.0 | 1.25 | 3.3 | 4.2 | 1.29 |
+| 64 | 8.5 | 11.9 | 1.41 | 8.9 | 11.7 | 1.32 |
+| 512 | 57.3 | 88.8 | 1.55 | 73.3 | 84.3 | 1.15 |
+| 4,096 | 479 | 699 | 1.46 | 617 | 667 | 1.08 |
+| 1,048,576 | 218,318 | 183,253 | 0.84 | 224,906 | 182,406 | 0.81 |
 
-Float storage doesn't make anything faster in cache. Converting per query costs 3-4%. The scan pays 16-35% for its conversions with clang below about 4,000 vertices. MSVC's slower double loop hides them. Float wins only where memory sets the pace. That happens over a million shapes in a loop that does little per shape (clang's bounds at 0.71), as in the packed float3 exploration. With MSVC the bounds loop does more work per shape, so even then it is no faster.
+Float storage doesn't make queries faster in cache, and doesn't make them measurably slower: contact() on float cores takes the same time as on double ones. The support pays for the widening where it reads many vertices: the climb on the large hull by 9-18%, and the library's scan by 25-55% with clang and 8-32% with MSVC while the vertices are in cache. The scan wins only where memory sets the pace, at a million vertices (0.81 to 0.84), as in the packed float3 exploration. Making the float scan itself cheaper (fp32 dot products, say) is mixed precision's question, below.
 
 ---
 
@@ -169,9 +170,9 @@ Float storage doesn't make anything faster in cache. Converting per query costs 
 
 Storing shapes in float and computing in double costs no robustness, as long as the position stays in double (or in float relative to a nearby double origin), and a float rotation is renormalised when it is read. The simplest form keeps the whole pose in double and stores only the core in float: it needs no renormalising, keeps a solver's state exact, and moves results least. Under those rules, contact queries, both manifolds, the climbing support and Quickhull all move only by what a 1e-7 turn in double does: errors of about 1e-8 relative to the shapes' size, no status flips, no extra unconverged queries, and no failed or invalid hulls. A position in float fails where it always does: 6e-6 off at 100 units from the origin, 5e-4 at 10,000, with normals flipping in near-touching pairs.
 
-What it buys is memory. A shape takes 96 bytes instead of 128 (80 with a float rotation), and a hull's coordinates and normals take 41% of the bytes, 61% with its adjacency. It doesn't buy speed: conversion costs 3-4% per query, and the vertex scan is up to 35% slower in cache. Only streams over very many shapes, with little work per shape, get faster.
+What it buys is memory: a hull's coordinates and normals take 41% of the bytes, 61% with its adjacency. It doesn't buy speed: contact() takes the same time, the climbing support on a large hull is 9-18% slower and the vertex scan up to about 55% slower in cache. Only scans over very many vertices get faster.
 
-So float storage pays where memory is the constraint: many hulls, large scenes, or a compact file format (the binary scene format the packed float3 exploration pointed to). It doesn't pay for speed. Whether styx should offer it, as stored types beside the double ones or as the default, is the owner's decision.
+So float storage pays where memory is the constraint: many hulls, large scenes, or a compact file format (the binary scene format the packed float3 exploration pointed to). It doesn't pay for speed. The owner decided to offer it beside the double types (2026-12-19): the library now has float hulls, as the pose-in-double, core-in-float form, and the hulls are most of a shape's memory. A float header for the rest of a shape (its pose and core numbers in fp32) was tried and dropped: it would save 32 to 64 bytes of a shape's 128 at no measurable cost per query (contact() converting such a header per query took the same time), and only beat double in a stream over a million shapes doing little per shape. But a shape is small, so it stays all fp64 for consistency, and float storage is for hull data only (owner 2026-12-19). The exploration no longer measures it.
 
 ## Left open
 

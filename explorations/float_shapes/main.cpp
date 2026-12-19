@@ -1,25 +1,26 @@
 // Shapes stored in float, computed in double: what it costs and what it changes.
 //
-// A styx shape is all fp64: position, rotation, radius, parameters, and its hull's vertices and
-// normals. Storing them as fp32 and converting to fp64 where a query reads them halves the
-// memory, but every stored number is rounded once. The algorithms still run in double, so the
-// question is what the rounding of the input does to their results and their robustness, and
-// what the conversion costs. Converting an fp32 to fp64 is exact, so a float-stored shape read
-// back is the double shape with every number rounded to float: the accuracy parts run the
-// library's double code on such rounded shapes and compare with the unrounded ones.
+// A styx shape is all fp64 by default: position, rotation, radius, parameters, and its hull's
+// vertices and normals. Storing them as fp32 and converting to fp64 where a query reads them
+// halves the memory, but every stored number is rounded once. The algorithms still run in
+// double, so the question is what the rounding of the input does to their results and their
+// robustness, and what the conversion costs. Converting an fp32 to fp64 is exact, so a
+// float-stored shape read back is the double shape with every number rounded to float. Hulls
+// are stored as the library's float hulls (hull_dataf, shape_hullf); the rest of a shape is
+// rounded here, as the library has no float header.
 //
-//   sizes       bytes of a shape and of a hull, as stored now and in float
+//   sizes       bytes of a hull, as stored in double and in float
 //   contact     contact() on random pairs of eight kinds, centres 0 to 1.5 apart, placed at
-//               0, 100 and 10,000 from the origin, two ways of storing:
+//               0, 100 and 10,000 from the origin, three ways of storing:
 //                 float   everything in float
 //                 local   the position stays double, the rest (rotation, radius, parameters,
 //                         hull data, all relative to the shape) in float
+//                 core    the pose (position, rotation) double, the core in float
 //   manifold    the face manifold and the cap manifold on shapes resting on a ground box
 //   hulls       make_hull_data from float-rounded input against double input; and the climbing
-//               support walking a float-rounded hull's vertices against a scan of them
-//   speed       converting a float shape to a double one per query against the query's time;
-//               the vertex scan reading float against double vertices; and a stream over many
-//               shapes (bounding boxes), in cache and in memory
+//               support on a float hull against a scan of its vertices
+//   speed       contact() on shapes with float cores; support() on float hulls; and the
+//               library's vertex scan on float against double arrays
 //
 // Times are the best of 7 runs.
 #include "../../src/styx.h"
@@ -65,32 +66,8 @@ static vec3 random_unit( xor_shift::Rng32 &rng ) {
 
 // ---- float storage ----
 
-// A hull_data whose vertices, normals, volume and centroid are rounded to float; the adjacency
-// and the start table are the double hull's. What a hull built in double and stored in float
-// reads back as.
-static const hull_data *round_hull( const hull_data &h, mem::arena_ref out ) {
-  hull_data *r = out.push<hull_data>();
-  *r           = h;
-  fp64 *x      = out.push_array<fp64>( h.padded_count );
-  fp64 *y      = out.push_array<fp64>( h.padded_count );
-  fp64 *z      = out.push_array<fp64>( h.padded_count );
-  for( uint32 i = 0; i < h.padded_count; ++i ) {
-    x[i] = r32( h.x[i] );
-    y[i] = r32( h.y[i] );
-    z[i] = r32( h.z[i] );
-  }
-  vec3 *n = out.push_array<vec3>( h.face_count > 0 ? h.face_count : 1 );
-  for( uint32 f = 0; f < h.face_count; ++f ) {
-    n[f] = r32( h.normals[f] );
-  }
-  r->x        = x;
-  r->y        = y;
-  r->z        = z;
-  r->normals  = n;
-  r->volume   = r32( h.volume );
-  r->centroid = r32( h.centroid );
-  return r;
-}
+// A hull stored in float is the library's hull_dataf (make_hull_dataf): its vertices and normals
+// rounded, its adjacency and start table the double hull's. Shapes of it read it widened.
 
 enum storage {
   store_double = 0,
@@ -127,8 +104,8 @@ static quat turned( const quat &q ) {
   return norm( quat( 0.6 * h, 0.0, 0.8 * h, 1.0 ) * q );
 }
 
-// The shape as it reads back from the storage. `rounded_hull` is the hull's rounded copy.
-static shape stored( const shape &s, storage how, const hull_data *rounded_hull ) {
+// The shape as it reads back from the storage. `float_hull` is the hull's float copy.
+static shape stored( const shape &s, storage how, const hull_dataf *float_hull ) {
   if( how == store_double || how == store_nudge || how == store_turn ) {
     return s;
   }
@@ -143,7 +120,7 @@ static shape stored( const shape &s, storage how, const hull_data *rounded_hull 
   }
   r.core.radius = r32( s.core.radius );
   if( s.core.type == shape_hull ) {
-    r.core.params.hull.data = rounded_hull;
+    r.core = make_hull( vec3( 0, 0, 0 ), quat::identity(), float_hull, r.core.radius ).core;
   } else {
     for( int k = 0; k < 4; ++k ) {
       r.core.params.values[k] = r32( s.core.params.values[k] );
@@ -160,8 +137,8 @@ static const char *kind_name[kinds] = { "box",  "ellipsoid", "round box", "hull 
                                         "cone", "cylinder",  "capsule",   "hull 2000" };
 
 struct hulls {
-  const hull_data *small, *small_r; // 50 points in a ball, and rounded
-  const hull_data *big, *big_r;     // 2000 points on an ellipsoid, and rounded
+  const hull_data  *small, *big;     // 50 points in a ball, 2000 on an ellipsoid
+  const hull_dataf *small_f, *big_f; // the same stored in float
 };
 
 static shape make_kind( int kind, const vec3 &p, const quat &q, const hulls &h ) {
@@ -191,36 +168,25 @@ static shape make_kind( int kind, const vec3 &p, const quat &q, const hulls &h )
   return make_hull( p, q, h.big );
 }
 
-static const hull_data *rounded_of( const shape &s, const hulls &h ) {
+static const hull_dataf *float_of( const shape &s, const hulls &h ) {
   if( s.core.type != shape_hull ) {
     return nullptr;
   }
-  return s.core.params.hull.data == h.small ? h.small_r : h.big_r;
+  return s.core.params.hull.data == h.small ? h.small_f : h.big_f;
 }
 
 // ---- sizes ----
-
-struct float_shape {
-  fp32             position[3];
-  fp32             rotation[4];
-  shape_type       type;
-  fp32             radius;
-  fp32             params[4];
-  const hull_data *hull;
-};
 
 static void sizes( const hull_data &h ) {
   std::printf( "\n## Sizes\n\n" );
   std::printf( "Bytes as stored (lower is better).\n\n" );
   std::printf( "| what | double | float |\n|---|---:|---:|\n" );
-  std::printf(
-    "| a shape (position, rotation, core) | %zu | %zu |\n", sizeof( shape ), sizeof( float_shape )
-  );
   const fp64 v = fp64( h.vertex_count ), f = fp64( h.face_count );
   const fp64 links = fp64( h.vertex_first[h.vertex_count] );
   const fp64 topo  = links * 4 + ( v + 1 ) * 4 + f * 8; // neighbours, firsts, face edges
   const fp64 d_geo = fp64( h.padded_count ) * 24 + f * sizeof( vec3 );
   const fp64 f_geo = fp64( h.padded_count ) * 12 + f * 12;
+  // The arrays as hull_data and hull_dataf (shape.h) hold them.
   std::printf(
     "| hull 2000 (%u vertices, %u faces): coordinates and normals | %.0f | %.0f |\n",
     h.vertex_count, h.face_count, d_geo, f_geo
@@ -275,14 +241,14 @@ static void contact_part( const hulls &h, mem::arena_ref scratch ) {
         const shape b    = make_kind(
           ( i / kinds ) % kinds, o + random_unit( rng ) * dist, random_rotation( rng ), h
         );
-        shape fa = stored( a, storage( how ), rounded_of( a, h ) );
+        shape fa = stored( a, storage( how ), float_of( a, h ) );
         if( how == store_nudge ) {
           fa.position = fa.position + nudge;
         }
         if( how == store_turn ) {
           fa.rotation = turned( fa.rotation );
         }
-        const shape       fb = stored( b, storage( how ), rounded_of( b, h ) );
+        const shape       fb = stored( b, storage( how ), float_of( b, h ) );
         const contact_res r  = contact( a, b, scratch );
         const contact_res f  = contact( fa, fb, scratch );
         ++e.n;
@@ -380,7 +346,7 @@ static void manifold_part( const hulls &h, mem::arena_ref scratch ) {
           // Lower it onto the ground: its lowest point 1e-3 under the top.
           const vec3 low = support( a, vec3( 0, -1, 0 ) );
           a.position     = a.position - vec3( 0, low.y - o.y + 1e-3, 0 );
-          shape fa       = stored( a, storage( how ), rounded_of( a, h ) );
+          shape fa       = stored( a, storage( how ), float_of( a, h ) );
           if( how == store_nudge ) {
             fa.position = fa.position + nudge;
           }
@@ -548,10 +514,10 @@ static void hull_part( mem::arena_ref arena, mem::arena_ref scratch ) {
           vec3( rng.drand( -0.5, 0.5 ), rng.drand( -0.4, 0.4 ), rng.drand( -0.3, 0.3 ) ) * 1e-3 +
             random_unit( rng ) * 1.0;
     }
-    const hull_data *hd      = make_hull_data( pts, m, arena, scratch, hull_interior_unknown, 0.0 );
-    const hull_data *hr      = round_hull( *hd, arena );
-    int              misses  = 0;
-    fp64             deficit = 0;
+    const hull_data  *hd     = make_hull_data( pts, m, arena, scratch, hull_interior_unknown, 0.0 );
+    const hull_dataf *hr     = make_hull_dataf( *hd, arena );
+    int               misses = 0;
+    fp64              deficit = 0;
     for( int k = 0; k < 200000; ++k ) {
       const vec3   d     = random_unit( rng );
       const uint32 scan  = geometric::helpers::hull_scan( *hr, d );
@@ -576,43 +542,6 @@ static void hull_part( mem::arena_ref arena, mem::arena_ref scratch ) {
 
 // ---- speed ----
 
-static shape to_shape( const float_shape &f ) {
-  shape s;
-  s.position    = vec3( f.position[0], f.position[1], f.position[2] );
-  s.rotation    = norm( quat( f.rotation[0], f.rotation[1], f.rotation[2], f.rotation[3] ) );
-  s.core.type   = f.type;
-  s.core.radius = f.radius;
-  if( f.type == shape_hull ) {
-    s.core.params.values[1] = 0;
-    s.core.params.values[2] = 0;
-    s.core.params.values[3] = 0;
-    s.core.params.hull.data = f.hull;
-  } else {
-    for( int k = 0; k < 4; ++k ) {
-      s.core.params.values[k] = f.params[k];
-    }
-  }
-  return s;
-}
-
-static float_shape to_float( const shape &s ) {
-  float_shape f;
-  f.position[0] = fp32( s.position.x );
-  f.position[1] = fp32( s.position.y );
-  f.position[2] = fp32( s.position.z );
-  f.rotation[0] = fp32( s.rotation.i );
-  f.rotation[1] = fp32( s.rotation.j );
-  f.rotation[2] = fp32( s.rotation.k );
-  f.rotation[3] = fp32( s.rotation.r );
-  f.type        = s.core.type;
-  f.radius      = fp32( s.core.radius );
-  f.hull        = s.core.type == shape_hull ? s.core.params.hull.data : nullptr;
-  for( int k = 0; k < 4; ++k ) {
-    f.params[k] = s.core.type == shape_hull ? 0.0f : fp32( s.core.params.values[k] );
-  }
-  return f;
-}
-
 NOINL fp64 contacts_double( const shape *a, const shape *b, int n, mem::arena_ref scratch ) {
   fp64 acc = 0;
   for( int i = 0; i < n; ++i ) {
@@ -621,199 +550,94 @@ NOINL fp64 contacts_double( const shape *a, const shape *b, int n, mem::arena_re
   return acc;
 }
 
-NOINL fp64
-  contacts_float( const float_shape *a, const float_shape *b, int n, mem::arena_ref scratch ) {
+NOINL fp64 supports( const shape &s, const vec3 *d, int n ) {
   fp64 acc = 0;
   for( int i = 0; i < n; ++i ) {
-    acc += contact( to_shape( a[i] ), to_shape( b[i] ), scratch ).distance;
+    acc += support( s, d[i & 15] ).x;
   }
   return acc;
-}
-
-// The vertex scan both ways, the same loop: four lanes, two chains.
-NOINL uint32 scan_double( const fp64 *x, const fp64 *y, const fp64 *z, uint32 n, const vec3 &d ) {
-  fp64   best = -1e300;
-  uint32 at   = 0;
-  NO_VECTORIZE
-  for( uint32 i = 0; i < n; ++i ) {
-    const fp64 t = ( x[i] * d.x + y[i] * d.y ) + z[i] * d.z;
-    if( t > best ) {
-      best = t;
-      at   = i;
-    }
-  }
-  return at;
-}
-
-NOINL uint32 scan_float( const fp32 *x, const fp32 *y, const fp32 *z, uint32 n, const vec3 &d ) {
-  fp64   best = -1e300;
-  uint32 at   = 0;
-  NO_VECTORIZE
-  for( uint32 i = 0; i < n; ++i ) {
-    const fp64 t = ( fp64( x[i] ) * d.x + fp64( y[i] ) * d.y ) + fp64( z[i] ) * d.z;
-    if( t > best ) {
-      best = t;
-      at   = i;
-    }
-  }
-  return at;
-}
-
-#if defined( VECMATH_HAS_AVX2 )
-// The same scan four lanes wide (one chain): each lane keeps its best value and index, the lanes
-// are reduced at the end. The float version converts four floats to doubles on the load.
-static uint32 reduce_lanes( __m256d best, __m256i at ) {
-  alignas( 32 ) fp64  b[4];
-  alignas( 32 ) int64 i[4];
-  _mm256_store_pd( b, best );
-  _mm256_store_si256( reinterpret_cast<__m256i *>( i ), at );
-  int k = 0;
-  for( int l = 1; l < 4; ++l ) {
-    if( b[l] > b[k] || ( b[l] == b[k] && i[l] < i[k] ) ) {
-      k = l;
-    }
-  }
-  return uint32( i[k] );
-}
-
-NOINL uint32
-  scan_double_avx( const fp64 *x, const fp64 *y, const fp64 *z, uint32 n, const vec3 &d ) {
-  const __m256d dx = _mm256_set1_pd( d.x ), dy = _mm256_set1_pd( d.y ), dz = _mm256_set1_pd( d.z );
-  __m256d       best = _mm256_set1_pd( -1e300 );
-  __m256i       at = _mm256_setzero_si256(), idx = _mm256_setr_epi64x( 0, 1, 2, 3 );
-  const __m256i four = _mm256_set1_epi64x( 4 );
-  for( uint32 i = 0; i < n; i += 4 ) {
-    const __m256d t = _mm256_add_pd(
-      _mm256_add_pd(
-        _mm256_mul_pd( _mm256_loadu_pd( x + i ), dx ), _mm256_mul_pd( _mm256_loadu_pd( y + i ), dy )
-      ),
-      _mm256_mul_pd( _mm256_loadu_pd( z + i ), dz )
-    );
-    const __m256d gt = _mm256_cmp_pd( t, best, _CMP_GT_OQ );
-    best             = _mm256_blendv_pd( best, t, gt );
-    at               = _mm256_castpd_si256(
-      _mm256_blendv_pd( _mm256_castsi256_pd( at ), _mm256_castsi256_pd( idx ), gt )
-    );
-    idx = _mm256_add_epi64( idx, four );
-  }
-  return reduce_lanes( best, at );
-}
-
-NOINL uint32
-  scan_float_avx( const fp32 *x, const fp32 *y, const fp32 *z, uint32 n, const vec3 &d ) {
-  const __m256d dx = _mm256_set1_pd( d.x ), dy = _mm256_set1_pd( d.y ), dz = _mm256_set1_pd( d.z );
-  __m256d       best = _mm256_set1_pd( -1e300 );
-  __m256i       at = _mm256_setzero_si256(), idx = _mm256_setr_epi64x( 0, 1, 2, 3 );
-  const __m256i four = _mm256_set1_epi64x( 4 );
-  for( uint32 i = 0; i < n; i += 4 ) {
-    const __m256d t = _mm256_add_pd(
-      _mm256_add_pd(
-        _mm256_mul_pd( _mm256_cvtps_pd( _mm_loadu_ps( x + i ) ), dx ),
-        _mm256_mul_pd( _mm256_cvtps_pd( _mm_loadu_ps( y + i ) ), dy )
-      ),
-      _mm256_mul_pd( _mm256_cvtps_pd( _mm_loadu_ps( z + i ) ), dz )
-    );
-    const __m256d gt = _mm256_cmp_pd( t, best, _CMP_GT_OQ );
-    best             = _mm256_blendv_pd( best, t, gt );
-    at               = _mm256_castpd_si256(
-      _mm256_blendv_pd( _mm256_castsi256_pd( at ), _mm256_castsi256_pd( idx ), gt )
-    );
-    idx = _mm256_add_epi64( idx, four );
-  }
-  return reduce_lanes( best, at );
-}
-#endif
-
-// World bounding boxes of boxes, as a broad phase refreshes them: |R| half + position.
-struct bounds {
-  fp64 lo[3], hi[3];
-};
-
-static bounds box_bounds( const vec3 &p, const quat &q, const vec3 &half ) {
-  const mat3 m = mat3( q );
-  bounds     b;
-  for( int k = 0; k < 3; ++k ) {
-    const vec3 row = m( uint32( k ) );
-    const fp64 e =
-      std::fabs( row.x ) * half.x + std::fabs( row.y ) * half.y + std::fabs( row.z ) * half.z;
-    const fp64 c = k == 0 ? p.x : ( k == 1 ? p.y : p.z );
-    b.lo[k]      = c - e;
-    b.hi[k]      = c + e;
-  }
-  return b;
-}
-
-NOINL fp64 bounds_double( const shape *s, std::size_t n, bounds *out ) {
-  for( std::size_t i = 0; i < n; ++i ) {
-    const shape_params &pr = s[i].core.params;
-    out[i]                 = box_bounds(
-      s[i].position, s[i].rotation, vec3( pr.box.half_x, pr.box.half_y, pr.box.half_z )
-    );
-  }
-  return out[n - 1].hi[0];
-}
-
-NOINL fp64 bounds_float( const float_shape *s, std::size_t n, bounds *out ) {
-  for( std::size_t i = 0; i < n; ++i ) {
-    const float_shape &f = s[i];
-    out[i]               = box_bounds(
-      vec3( f.position[0], f.position[1], f.position[2] ),
-      quat( f.rotation[0], f.rotation[1], f.rotation[2], f.rotation[3] ),
-      vec3( f.params[0], f.params[1], f.params[2] )
-    );
-  }
-  return out[n - 1].hi[0];
 }
 
 static void speed_part( const hulls &h, mem::arena_ref arena, mem::arena_ref scratch ) {
   std::printf( "\n## Speed\n\n" );
 
-  // Converting per query.
+  // contact() on double and on float cores.
   const int        n  = 4000;
   shape           *a  = arena.push_array<shape>( n );
   shape           *b  = arena.push_array<shape>( n );
-  float_shape     *fa = arena.push_array<float_shape>( n );
-  float_shape     *fb = arena.push_array<float_shape>( n );
+  shape           *ca = arena.push_array<shape>( n );
+  shape           *cb = arena.push_array<shape>( n );
   xor_shift::Rng32 rng( 5 );
   for( int i = 0; i < n; ++i ) {
     a[i] = make_kind( i % kinds, vec3( 0, 0, 0 ), random_rotation( rng ), h );
     b[i] = make_kind(
       ( i / kinds ) % kinds, random_unit( rng ) * rng.drand( 0, 1.5 ), random_rotation( rng ), h
     );
-    fa[i] = to_float( a[i] );
-    fb[i] = to_float( b[i] );
+    ca[i] = stored( a[i], store_core, float_of( a[i], h ) );
+    cb[i] = stored( b[i], store_core, float_of( b[i], h ) );
   }
-  fp64 td = 1e300, tf = 1e300;
+  fp64 td = 1e300, tc = 1e300;
   for( int run = 0; run < 7; ++run ) {
     int64 start = os::ticks();
     keep_value( contacts_double( a, b, n, scratch ) );
-    const fp64 x = ns_since( start, n );
-    td           = x < td ? x : td;
-    start        = os::ticks();
-    keep_value( contacts_float( fa, fb, n, scratch ) );
-    const fp64 y = ns_since( start, n );
-    tf           = y < tf ? y : tf;
+    fp64 x = ns_since( start, n );
+    td     = x < td ? x : td;
+    start  = os::ticks();
+    keep_value( contacts_double( ca, cb, n, scratch ) );
+    x  = ns_since( start, n );
+    tc = x < tc ? x : tc;
   }
   std::printf(
-    "contact() over %d of the pairs above, ns per query (lower is better); float = both shapes\n"
-    "stored as float and converted to double shapes at the start of each query (the hull's\n"
-    "vertices stay double here; see the scan below for them).\n\n",
+    "contact() over %d of the pairs above, ns per query, the best of 7 (lower is better).\n"
+    "core: the library's float hulls (shape_hullf) and the core's numbers rounded, the pose\n"
+    "double, read as they are. ratio = core / double.\n\n",
     n
   );
-  std::printf( "| double | float, converted | ratio |\n|---:|---:|---:|\n" );
-  std::printf( "| %.1f | %.1f | %.3f |\n\n", td, tf, tf / td );
+  std::printf( "| double | core | ratio |\n|---:|---:|---:|\n" );
+  std::printf( "| %.1f | %.1f | %.3f |\n\n", td, tc, tc / td );
+
+  // support() on the hulls.
+  vec3 dirs[16];
+  for( int k = 0; k < 16; ++k ) {
+    dirs[k] = random_unit( rng );
+  }
+  std::printf(
+    "support() on a placed hull shape, double hull against the library's float hull: the 50-point\n"
+    "hull scans, the 2000-point one climbs. ns per call, the best of 7 (lower is better); ratio =\n"
+    "float / double.\n\n"
+  );
+  std::printf( "| hull | vertices | double | float | ratio |\n|---|---:|---:|---:|---:|\n" );
+  for( int k = 0; k < 2; ++k ) {
+    const hull_data  *hd = k == 0 ? h.small : h.big;
+    const hull_dataf *hf = k == 0 ? h.small_f : h.big_f;
+    const quat        q  = random_rotation( rng );
+    const shape       sd = make_hull( vec3( 1, 2, 3 ), q, hd );
+    const shape       sf = make_hull( vec3( 1, 2, 3 ), q, hf );
+    const int         m  = 1 << 18;
+    fp64              bd = 1e300, bf = 1e300;
+    for( int run = 0; run < 7; ++run ) {
+      int64 start = os::ticks();
+      keep_value( supports( sd, dirs, m ) );
+      fp64 t = ns_since( start, m );
+      bd     = t < bd ? t : bd;
+      start  = os::ticks();
+      keep_value( supports( sf, dirs, m ) );
+      t  = ns_since( start, m );
+      bf = t < bf ? t : bf;
+    }
+    std::printf(
+      "| %s | %u | %.1f | %.1f | %.3f |\n", k == 0 ? "hull 50" : "hull 2000", hd->vertex_count, bd,
+      bf, bf / bd
+    );
+  }
 
   // The vertex scan.
   std::printf(
-    "The support's vertex scan over n vertices (x, y and z arrays), double against float\n"
-    "converted on the load, the same scalar loop either way (the library's own scan,\n"
-    "batch::furthest_along on the doubles, for scale). ns per scan, the best of 7, lower is\n"
-    "better; ratio = float / double.\n\n"
+    "\nThe library's vertex scan, batch::furthest_along, over n vertices in x, y and z arrays of\n"
+    "fp64 and of fp32 (widened as they load). ns per scan, the best of 7, lower is better; ratio\n"
+    "= float / double.\n\n"
   );
-  std::printf(
-    "| n | scalar double | scalar float | ratio | avx double | avx float | ratio | furthest_along "
-    "(double) |\n|---:|---:|---:|---:|---:|---:|---:|---:|\n"
-  );
+  std::printf( "| n | double | float | ratio |\n|---:|---:|---:|---:|\n" );
   const uint32 counts[5] = { 16, 64, 512, 4096, 1u << 20 };
   for( uint32 count : counts ) {
     fp64 *x = arena.push_array<fp64>( count ), *y = arena.push_array<fp64>( count ),
@@ -830,90 +654,24 @@ static void speed_part( const hulls &h, mem::arena_ref arena, mem::arena_ref scr
       zf[i]        = fp32( v.z );
     }
     const int reps = int( ( 1u << 24 ) / count ) + 1;
-    vec3      dirs[16];
-    for( int k = 0; k < 16; ++k ) {
-      dirs[k] = random_unit( rng );
-    }
-    fp64 s_d = 1e300, s_f = 1e300, s_l = 1e300, v_d = 1e300, v_f = 1e300;
+    fp64      s_d = 1e300, s_f = 1e300;
     for( int run = 0; run < 7; ++run ) {
       uint32 acc   = 0;
       int64  start = os::ticks();
       for( int r = 0; r < reps; ++r ) {
-        acc += scan_double( x, y, z, count, dirs[r & 15] );
+        acc += batch::furthest_along( x, y, z, count, dirs[r & 15] );
       }
       fp64 t = ns_since( start, reps );
       s_d    = t < s_d ? t : s_d;
       start  = os::ticks();
       for( int r = 0; r < reps; ++r ) {
-        acc += scan_float( xf, yf, zf, count, dirs[r & 15] );
-      }
-      t     = ns_since( start, reps );
-      s_f   = t < s_f ? t : s_f;
-      start = os::ticks();
-      for( int r = 0; r < reps; ++r ) {
-        acc += batch::furthest_along( x, y, z, count, dirs[r & 15] );
+        acc += batch::furthest_along( xf, yf, zf, count, dirs[r & 15] );
       }
       t   = ns_since( start, reps );
-      s_l = t < s_l ? t : s_l;
-#if defined( VECMATH_HAS_AVX2 )
-      start = os::ticks();
-      for( int r = 0; r < reps; ++r ) {
-        acc += scan_double_avx( x, y, z, count, dirs[r & 15] );
-      }
-      t     = ns_since( start, reps );
-      v_d   = t < v_d ? t : v_d;
-      start = os::ticks();
-      for( int r = 0; r < reps; ++r ) {
-        acc += scan_float_avx( xf, yf, zf, count, dirs[r & 15] );
-      }
-      t   = ns_since( start, reps );
-      v_f = t < v_f ? t : v_f;
-#endif
+      s_f = t < s_f ? t : s_f;
       keep_value( acc );
     }
-    if( scan_double( x, y, z, count, dirs[0] ) != scan_float( xf, yf, zf, count, dirs[0] ) ) {
-      std::printf( "(the float scan picked another vertex)\n" );
-    }
-    std::printf(
-      "| %u | %.1f | %.1f | %.3f | %.1f | %.1f | %.3f | %.1f |\n", count, s_d, s_f, s_f / s_d, v_d,
-      v_f, v_f / v_d, s_l
-    );
-  }
-
-  // Streaming over many shapes.
-  std::printf(
-    "\nWorld bounding boxes of n boxes, as a broad phase refreshes them every step: read each\n"
-    "shape, write its box (48 bytes either way). ns per shape, the best of 7, lower is better;\n"
-    "ratio = float / double. Bytes read per shape: double %zu, float %zu.\n\n",
-    sizeof( shape ), sizeof( float_shape )
-  );
-  std::printf( "| n | double | float | ratio |\n|---:|---:|---:|---:|\n" );
-  const std::size_t ns[2] = { 1024, std::size_t( 1 ) << 20 };
-  for( std::size_t count : ns ) {
-    shape       *sd  = arena.push_array<shape>( count );
-    float_shape *sf  = arena.push_array<float_shape>( count );
-    bounds      *out = arena.push_array<bounds>( count );
-    for( std::size_t i = 0; i < count; ++i ) {
-      sd[i] = make_box( random_unit( rng ) * 100.0, random_rotation( rng ), vec3( 0.5, 0.4, 0.3 ) );
-      sf[i] = to_float( sd[i] );
-    }
-    const int reps = int( ( std::size_t( 1 ) << 22 ) / count ) + 1;
-    fp64      bd = 1e300, bf = 1e300;
-    for( int run = 0; run < 7; ++run ) {
-      int64 start = os::ticks();
-      for( int r = 0; r < reps; ++r ) {
-        keep_value( bounds_double( sd, count, out ) );
-      }
-      fp64 t = ns_since( start, fp64( count ) * reps );
-      bd     = t < bd ? t : bd;
-      start  = os::ticks();
-      for( int r = 0; r < reps; ++r ) {
-        keep_value( bounds_float( sf, count, out ) );
-      }
-      t  = ns_since( start, fp64( count ) * reps );
-      bf = t < bf ? t : bf;
-    }
-    std::printf( "| %zu | %.2f | %.2f | %.3f |\n", count, bd, bf, bf / bd );
+    std::printf( "| %u | %.1f | %.1f | %.3f |\n", count, s_d, s_f, s_f / s_d );
   }
 }
 
@@ -932,8 +690,8 @@ int main() {
     pts[i] = random_unit( rng ) * vec3( 0.6, 0.45, 0.35 );
   }
   h.big     = make_hull_data( pts, 2000, arena, scratch );
-  h.small_r = round_hull( *h.small, arena );
-  h.big_r   = round_hull( *h.big, arena );
+  h.small_f = make_hull_dataf( *h.small, arena );
+  h.big_f   = make_hull_dataf( *h.big, arena );
 
   std::printf( "# Shapes stored in float, computed in double\n" );
   sizes( *h.big );
