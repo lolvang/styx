@@ -219,6 +219,11 @@
       "source": "explorations/atan2/atan2_bench.cpp"
     },
     {
+      "step": "float-shapes",
+      "description": "Shapes, contact queries, manifolds and hulls stored in float and computed in double, in explorations/float_shapes",
+      "source": "explorations/float_shapes/main.cpp"
+    },
+    {
       "step": "packed-float3",
       "description": "Packed 12-byte float3 arrays against vec3f's 16 bytes in explorations/packed_float3",
       "source": "explorations/packed_float3/main.cpp"
