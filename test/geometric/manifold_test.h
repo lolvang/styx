@@ -40,7 +40,8 @@ namespace styx {
     // normal against distance and across it beyond the margin, a point outside its shape, a
     // distance beyond the margin, and the deepest point against the contact's distance.
     inline fp64 point_error(
-      const shape &a, const shape &b, const manifold_res &m, fp64 margin, fp64 scale
+      const shape &a, const shape &b, const manifold_res &m, fp64 margin, fp64 scale,
+      bool deepest_too = true
     ) {
       fp64 worst   = 0;
       fp64 deepest = 1e300;
@@ -56,7 +57,7 @@ namespace styx {
         worst                   = e > worst ? e : worst;
         deepest                 = p.distance < deepest ? p.distance : deepest;
       }
-      if( m.count > 0 ) {
+      if( m.count > 0 && deepest_too ) {
         const fp64 e = fabs( deepest - m.contact.distance );
         worst        = e > worst ? e : worst;
       }
@@ -138,7 +139,9 @@ namespace styx {
       // Snapped, the normal is the reference face's exactly.
       const shape top =
         make_box( vec3( 0, 0.498, 0 ), turn( vec3( 1, 0, 0 ), 1e-3 ), vec3( 0.5, 0.5, 0.5 ) );
-      const manifold_res s = manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), 0.02 );
+      manifold_options snap;
+      snap.snap_angle      = 0.02;
+      const manifold_res s = manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), snap );
       CHECK( s.count == 4 );
       // the reference is the box's face (A's, on a near tie), so the normal is that face's
       CHECK( len( s.normal - rotate( vec3( 0, 1, 0 ), top.rotation ) ) < 1e-12 );
@@ -316,5 +319,148 @@ namespace styx {
     }
 
     TEST_CASE( "manifold: every pair of kinds" ) { manifold_every_pair( 4 ); }
+
+    // ---- The cap manifold ----
+
+    // The area of the points seen from above (y), as a fan round their centre sorted by angle.
+    inline fp64 area_from_above( const manifold_res &m ) {
+      if( m.count < 3 ) {
+        return 0;
+      }
+      vec3 c( 0, 0, 0 );
+      for( uint32 k = 0; k < m.count; ++k ) {
+        c += m.points[k].point_b;
+      }
+      c = c / fp64( m.count );
+      fp64   ang[4];
+      uint32 order[4];
+      for( uint32 k = 0; k < m.count; ++k ) {
+        ang[k]   = std::atan2( m.points[k].point_b.z - c.z, m.points[k].point_b.x - c.x );
+        order[k] = k;
+      }
+      for( uint32 i = 1; i < m.count; ++i ) {
+        for( uint32 j = i; j > 0 && ang[order[j]] < ang[order[j - 1]]; --j ) {
+          const uint32 t = order[j];
+          order[j]       = order[j - 1];
+          order[j - 1]   = t;
+        }
+      }
+      fp64 area = 0;
+      for( uint32 k = 0; k < m.count; ++k ) {
+        const vec3 &p = m.points[order[k]].point_b;
+        const vec3 &q = m.points[order[( k + 1 ) % m.count]].point_b;
+        area += p.x * q.z - q.x * p.z;
+      }
+      return fabs( area ) / 2;
+    }
+
+    TEST_CASE( "cap manifold: a box resting on a box" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         id( 0, 0, 0, 1 );
+      const shape        ground = make_box( vec3( 0, -1, 0 ), id, vec3( 2, 1, 2 ) );
+      const shape        top    = make_box( vec3( 0, 0.498, 0 ), id, vec3( 0.5, 0.5, 0.5 ) );
+
+      for( int k = 0; k < 2; ++k ) {
+        const fp64         margin = k == 0 ? 0.0 : 0.01;
+        const manifold_res m      = cap_manifold( top, ground, scratch, margin );
+        CHECK( m.count == 4 );
+        CHECK( len( m.normal - vec3( 0, 1, 0 ) ) < 1e-9 );
+        CHECK( most_y_off( m, -0.002, 0 ) < 1e-9 );
+        for( uint32 j = 0; j < m.count; ++j ) {
+          CHECK( fabs( m.points[j].distance + 0.002 ) < 1e-9 );
+        }
+        CHECK( fabs( area_from_above( m ) - ( 1 - 2 * margin ) * ( 1 - 2 * margin ) ) < 1e-9 );
+        CHECK( point_error( top, ground, m, margin, 1 ) < 1e-9 );
+
+        // Given its own points as last frame's, the same points.
+        const manifold_history h = manifold_history_of( m, top, ground );
+        CHECK( h.count == 4 );
+        const manifold_res w = cap_manifold( top, ground, scratch, margin, vec3( 0, 0, 0 ), h );
+        CHECK( w.count == 4 );
+        for( uint32 j = 0; j < w.count; ++j ) {
+          bool found = false;
+          for( uint32 i = 0; i < m.count; ++i ) {
+            found = found || len( w.points[j].point_b - m.points[i].point_b ) < 1e-12;
+          }
+          CHECK( found );
+        }
+      }
+      // Apart: nothing.
+      shape high      = top;
+      high.position.y = 0.6;
+      CHECK( cap_manifold( high, ground, scratch ).count == 0 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // A round hull lying on the ground: the face manifold keeps one small face, the cap all the
+    // hull within the margin of the ground, over many faces.
+    TEST_CASE( "cap manifold: a round hull lying flat" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 26 );
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         id( 0, 0, 0, 1 );
+      const shape        ground = make_box( vec3( 0, -1, 0 ), id, vec3( 2, 1, 2 ) );
+      const uint32       n      = 1024;
+      vec3              *pts    = a.push_array<vec3>( n );
+      fp64               lowest = 0;
+      for( uint32 k = 0; k < n; ++k ) {
+        const fp64 y = 1 - 2 * ( k + 0.5 ) / n, r = std::sqrt( 1 - y * y );
+        const fp64 t = 2.399963229728653 * k; // the golden angle
+        pts[k]       = vec3( r * std::cos( t ), y, r * std::sin( t ) );
+        lowest       = y < lowest ? y : lowest;
+      }
+      const hull_data   *h    = make_hull_data( pts, n, a, a );
+      const shape        ball = make_hull( vec3( 0, -lowest - 0.001, 0 ), id, h );
+      const manifold_res face = manifold( ball, ground, scratch );
+      const manifold_res cap  = cap_manifold( ball, ground, scratch );
+      CHECK( cap.count == 4 );
+      CHECK( point_error( ball, ground, cap, 0.01, 1 ) < 1e-8 );
+      CHECK( area_from_above( cap ) > 2 * area_from_above( face ) ); // 0.0277 against 0.0059
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // Every pair of kinds, overlapping at random: the cap's points are consistent and on the
+    // shapes, with last frame's points or without. Points may lie up to 100 times the cap's
+    // tolerance (1e-9 of the size) beyond the margin. With last frame's points the deepest point
+    // isn't checked: the seeded choice can leave it out (measured up to 0.32 shallower in deep
+    // overlaps at margin 0).
+    inline void cap_manifold_every_pair( int per ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      xor_shift::Rng32   rng( 53 );
+      fp64               worst     = 0;
+      uint32             counts[5] = { 0, 0, 0, 0, 0 };
+      for( uint32 ka = 0; ka <= shape_polygon_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
+          rng.reseed( pair_seed( 53, ka, kb ) );
+          for( int i = 0; i < per; ++i ) {
+            const std::size_t  mark   = a.pos();
+            const shape        x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
+            const shape        y      = random_shape( rng, kb, i % 8 == 3, 0.6, a );
+            const fp64         margin = i % 2 == 0 ? 0.0 : 0.05;
+            const manifold_res m      = cap_manifold( x, y, scratch, margin );
+            CHECK( m.count <= 4 );
+            CHECK( ( m.count == 0 ) == ( m.contact.status == contact_separated ) );
+            ++counts[m.count];
+            const manifold_res w = cap_manifold(
+              x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history_of( m, x, y )
+            );
+            CHECK( ( w.count == 0 ) == ( m.count == 0 ) );
+            if( m.contact.converged ) {
+              const fp64 scale = 1 + len( x.position ) + len( y.position );
+              const fp64 e     = point_error( x, y, m, margin, scale );
+              const fp64 ew    = point_error( x, y, w, margin, scale, false );
+              worst            = e > worst ? e : worst;
+              worst            = ew > worst ? ew : worst;
+            }
+            a.pop( a.pos() - mark );
+          }
+        }
+      }
+      CHECK( worst < 1e-6 );
+      CHECK( counts[4] > uint32( 150 * per / 24 ) );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    TEST_CASE( "cap manifold: every pair of kinds" ) { cap_manifold_every_pair( 4 ); }
   } // namespace manifold_test
 } // namespace styx

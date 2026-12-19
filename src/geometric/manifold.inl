@@ -1,4 +1,5 @@
 #pragma once
+#include "helpers/cap_manifold_helpers.inl"
 #include "helpers/manifold_helpers.inl"
 
 namespace styx {
@@ -6,7 +7,7 @@ namespace styx {
 
     inline manifold_res manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
-      fp64 snap_angle
+      const manifold_options &options
     ) {
       manifold_res res;
       res.contact = contact( a, b, scratch, margin, direction );
@@ -39,7 +40,7 @@ namespace styx {
       const fp64 align_a = fabs( dot( fa.normal, n ) );
       const fp64 align_b = fabs( dot( fb.normal, n ) );
       bool       ref_a;
-      if( fa.count >= 3 && ( fb.count < 3 || align_a + helpers::reference_hysteresis >= align_b ) ) {
+      if( fa.count >= 3 && ( fb.count < 3 || align_a + options.reference_hysteresis >= align_b ) ) {
         ref_a = true;
       } else if( fb.count >= 3 ) {
         ref_a = false;
@@ -53,9 +54,9 @@ namespace styx {
       const helpers::manifold_feature &inc = ref_a ? fb : fa;
 
       bool snapped = false;
-      if( ref.count >= 3 && snap_angle > 0 ) {
+      if( ref.count >= 3 && options.snap_angle > 0 ) {
         const vec3 face = ref_a ? -ref.normal : ref.normal; // from B towards A
-        if( dot( face, n ) >= sin_cos( snap_angle ).cos ) {
+        if( dot( face, n ) >= sin_cos( options.snap_angle ).cos ) {
           n       = face;
           snapped = true;
         }
@@ -95,9 +96,9 @@ namespace styx {
         // 11.5 degrees), the part beyond the margin goes: cut at the margin rather than losing a
         // corner past it, so that a face resting on a larger one keeps the area of it in contact.
         // Edges and steep faces keep only their points within the margin.
-        const fp64 nn = dot( ref.normal, n );
-        const bool flat =
-          inc.count >= 3 && fabs( dot( inc.normal, n ) ) + helpers::reference_hysteresis >= 1;
+        const fp64 nn   = dot( ref.normal, n );
+        const bool flat = options.face_cut && inc.count >= 3 &&
+                          fabs( dot( inc.normal, n ) ) + options.reference_hysteresis >= 1;
         if( flat && fabs( nn ) >= 0.1 && count > 0 ) {
           const fp64 s     = ref_a ? 1 : -1;
           const fp64 reach = ( margin > 0 ? margin : 0 ) + ra + rb;
@@ -198,6 +199,65 @@ namespace styx {
         res.count = out;
       }
       scratch.pop( scratch.pos() - start );
+      return res;
+    }
+
+    inline manifold_history manifold_history_of(
+      const manifold_res &m, const shape &a, const shape &b
+    ) {
+      manifold_history h;
+      h.count = m.count;
+      for( uint32 k = 0; k < m.count; ++k ) {
+        h.point_a[k] = rotate( m.points[k].point_a - a.position, conj( a.rotation ) );
+        h.point_b[k] = rotate( m.points[k].point_b - b.position, conj( b.rotation ) );
+      }
+      return h;
+    }
+
+    inline manifold_res cap_manifold(
+      const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
+      const manifold_history &history, const cap_manifold_options &options
+    ) {
+      if( !helpers::has_cap( a ) || !helpers::has_cap( b ) ) {
+        return manifold( a, b, scratch, margin, direction );
+      }
+      helpers::cap_work wk;
+      manifold_res     &res = wk.res;
+      wk.sa                 = &a;
+      wk.sb                 = &b;
+      wk.margin             = margin;
+      wk.history            = &history;
+      wk.options            = &options;
+      wk.counts             = options.counts;
+      res.contact           = contact( a, b, scratch, margin, direction );
+      for( uint32 k = 0; k < 4; ++k ) {
+        res.points[k].point_a  = vec3( 0, 0, 0 );
+        res.points[k].point_b  = vec3( 0, 0, 0 );
+        res.points[k].distance = 0;
+      }
+      res.normal = res.contact.normal;
+      res.count  = 0;
+      if( res.contact.status == contact_separated ) {
+        return res;
+      }
+      res.count              = 1;
+      res.points[0].point_a  = res.contact.point_a;
+      res.points[0].point_b  = res.contact.point_b;
+      res.points[0].distance = res.contact.distance;
+      helpers::cap_stage_caps( wk, a, b, margin, scratch );
+      if( wk.ca.planes == 0 || wk.cb.planes == 0 ) {
+        scratch.pop( scratch.pos() - wk.start );
+        return res;
+      }
+      helpers::cap_stage_outlines( wk, scratch );
+      if( !helpers::cap_stage_intersect( wk, margin, scratch ) ) {
+        scratch.pop( scratch.pos() - wk.start );
+        return res;
+      }
+      helpers::cap_stage_clips( wk, scratch );
+      helpers::cap_stage_candidates( wk, scratch );
+      helpers::cap_stage_points( wk, scratch );
+      scratch.pop( scratch.pos() - wk.start );
       return res;
     }
   } // namespace geometric

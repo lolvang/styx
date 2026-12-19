@@ -50,5 +50,11 @@ namespace styx {
     ) {
       manifold_test::manifold_every_pair( 24 );
     }
+    TEST_CASE(
+      "validation: collision, cap manifold pairs",
+      "[validation][collision][collision-cap-manifold-pairs]"
+    ) {
+      manifold_test::cap_manifold_every_pair( 24 );
+    }
   } // namespace collision_validation
 } // namespace styx

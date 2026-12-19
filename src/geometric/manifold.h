@@ -38,14 +38,93 @@ namespace styx {
       manifold_point points[4];
     };
 
-    // margin and direction as contact(). snap_angle (radians): when the reference face's normal
-    // is within this angle of the contact normal, the manifold uses the face normal, so a box
-    // resting on a face has an exact normal; 0 turns it off. Points that are more than the margin
-    // apart are dropped. Memory: scratch as contact(), plus a few hundred bytes for the features
-    // (a hull's face 4 bytes per hull vertex more), all given back before returning.
+    // The face manifold's options. Measured against each other in the manifold matrix; the ones
+    // that don't pay will be removed.
+    struct manifold_options {
+      // When the reference face's normal is within this angle (radians) of the contact normal,
+      // the manifold uses the face normal, so a box resting on a face has an exact normal; 0
+      // turns it off.
+      fp64 snap_angle = 0;
+      // A's face stays the reference unless B's is closer to the normal by more than this (as
+      // the cosines' difference), so equal faces don't swap between frames. Face against face
+      // within it (about 11.5 degrees) the clipped polygon is also cut at the margin.
+      fp64 reference_hysteresis = 0.02;
+      bool face_cut = true; // false: never cut at the margin, keep only points within it
+    };
+
+    // margin and direction as contact(). Points that are more than the margin apart are dropped.
+    // Memory: scratch as contact(), plus a few hundred bytes for the features (a hull's face 4
+    // bytes per hull vertex more), all given back before returning.
     manifold_res manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
-      const vec3 &direction = vec3( 0, 0, 0 ), fp64 snap_angle = 0
+      const vec3 &direction = vec3( 0, 0, 0 ), const manifold_options &options = manifold_options()
+    );
+
+    // ---- The cap manifold ----
+    //
+    // The same result type from the shapes' caps instead of one feature each: a core's cap is its
+    // part within a slab under its support plane, as deep as the margin less the cores' distance.
+    // The two caps' outlines are intersected on the contact plane, the region is cut where the
+    // gap between the caps' surfaces exceeds the margin, and the candidates (the region's
+    // corners, the caps' points in it and the crossings of their edges) are reduced to four. No
+    // face is picked and no shape is the reference, so a contact over several faces of a hull
+    // (a curved hull lying flat, a noisy box side) keeps all of it. Round cores (a point, an
+    // ellipsoid) have no cap; with one, the result is manifold()'s.
+
+    // Last frame's points, each in its own shape's space, for the cap manifold's reduction: made
+    // by manifold_history_of() from last frame's result and the shapes as they were then. A
+    // point fixed on A stays put in A's space while it slides over B, and the other way round.
+    struct manifold_history {
+      uint32 count = 0;
+      vec3   point_a[4]; // in A's own space
+      vec3   point_b[4]; // in B's
+    };
+
+    manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
+
+    // Which candidates the cap manifold reduces.
+    enum cap_candidates {
+      cap_candidates_region,   // the region's corners, the caps' points in it, edge crossings
+      cap_candidates_points,   // the caps' points and crossings, the corners only when none
+      cap_candidates_vertices, // as points, without the points where edges leave the slab
+      cap_candidates_deep      // as region, then again a quarter of the way to the margin
+    };
+
+    // Sums over calls, for measuring: the caps' points, planes and edges, their outlines'
+    // corners, the region's corners after the outlines and after the pair clips, the planes the
+    // clips kept, the candidates and the points, the calls whose outlines came from the caps'
+    // rings, and how often last frame's points were tried and kept.
+    struct cap_manifold_counts {
+      fp64   points_a = 0, points_b = 0, planes_a = 0, planes_b = 0, edges_a = 0, edges_b = 0;
+      fp64   outline_a = 0, outline_b = 0, region_outlines = 0, region_clips = 0, planes_kept = 0;
+      fp64   candidates = 0, points = 0, ring_outlines = 0;
+      uint64 warm_tried = 0, warm_used = 0;
+    };
+
+    // The cap manifold's options. Measured against each other in the manifold matrix; the ones
+    // that don't pay will be removed.
+    struct cap_manifold_options {
+      // Clip only by the plane pairs that can cut the region, found first.
+      bool prune_planes = true;
+      // Take a cap's outline from its points round the slab's floor where they are in order,
+      // instead of a 2D hull of all its points.
+      bool           ring_outlines = true;
+      cap_candidates candidates    = cap_candidates_region;
+      // With a history: each old point seeds the reduction with the nearest candidate within
+      // warm_reach times the margin of it, in either shape's space; the seeded choice is kept if
+      // its area is at least warm_keep of the choice without it.
+      fp64 warm_reach = 0.5;
+      fp64 warm_keep  = 0.9;
+      // Where to add the counts; none when null.
+      cap_manifold_counts *counts = nullptr;
+    };
+
+    // margin and direction as contact(); history from last frame, or none. Memory: scratch as
+    // contact(), plus the caps: about 100 bytes per hull vertex, all given back before returning.
+    manifold_res cap_manifold(
+      const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
+      const vec3 &direction = vec3( 0, 0, 0 ), const manifold_history &history = manifold_history(),
+      const cap_manifold_options &options = cap_manifold_options()
     );
   } // namespace geometric
 } // namespace styx

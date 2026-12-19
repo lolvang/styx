@@ -881,8 +881,15 @@ struct manifold_res {
   manifold_point points[4];
 };
 
+struct manifold_options {
+  fp64 snap_angle           = 0;    // radians; 0: the contact's normal
+  fp64 reference_hysteresis = 0.02; // B's face is the reference only when closer by this (cosines)
+  bool face_cut             = true; // face against face: cut at the margin
+};
+
 manifold_res manifold( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
-                       const vec3 &direction = vec3( 0, 0, 0 ), fp64 snap_angle = 0 );
+                       const vec3 &direction = vec3( 0, 0, 0 ),
+                       const manifold_options &options = manifold_options() );
 ```
 
 Each core gives the feature that faces the other along the normal: a box face, a cap, a hull face, a
@@ -909,13 +916,60 @@ up where they stand. A scanned box (a box with a little noise on its sides) lyin
 one of the triangles its side keeps, about a third of its true contact area, and is held up about a
 third of the time where it should be nearly always.
 
-With `snap_angle` above 0, a reference face within that angle of the normal gives its own normal,
+With the snap angle above 0, a reference face within that angle of the normal gives its own normal,
 exact for a resting box. In the tests the points stay put under small tilts and turns of a resting
 box, and the deepest point matches the contact's depth within 1e-8.
 
 It costs about 90 to 300 ns more than `contact`: 570 against 420 ns for a box resting on a box (four
 points), 1,360 against 1,060 for a cylinder on its cap, 390 against 300 for a capsule lying on a box
 (clang at v3, the fastest of five passes).
+
+The options are there to be measured against each other, with the cap manifold's below; the ones
+that don't pay will be removed.
+
+### The cap manifold
+
+`cap_manifold` gives the same result from each core's cap instead of one feature each: the core's
+part within a slab under its support plane, as deep as the margin less the cores' distance. The two
+caps' outlines are intersected on the contact plane, the region is cut where the gap between the
+caps' surfaces exceeds the margin, and the candidates (the region's corners, the caps' points in it
+and the crossings of their edges) are reduced to four as above. No face is picked and neither shape
+is the reference, so a contact spread over several faces of a hull, such as a round hull lying flat
+or a box side with noise on it, keeps all of it. Points and spheres have no cap; with one of them
+the result is `manifold`'s.
+
+```cpp
+struct manifold_history { // last frame's points, each in its own shape's space
+  uint32 count = 0;
+  vec3   point_a[4], point_b[4];
+};
+manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
+
+struct cap_manifold_options {
+  bool                 prune_planes  = true; // clip only by the plane pairs that can cut
+  bool                 ring_outlines = true; // outlines from the caps' rings where they are in order
+  cap_candidates       candidates    = cap_candidates_region;
+  fp64                 warm_reach    = 0.5;  // old points match candidates within this of the margin
+  fp64                 warm_keep     = 0.9;  // the seeded choice kept at this share of the area
+  cap_manifold_counts *counts        = nullptr; // sums of the caps' sizes, for measuring
+};
+
+manifold_res cap_manifold( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
+                           const vec3 &direction = vec3( 0, 0, 0 ),
+                           const manifold_history &history = manifold_history(),
+                           const cap_manifold_options &options = cap_manifold_options() );
+```
+
+The history makes the points stable from frame to frame: the caller keeps last frame's result as a
+history, and each old point seeds the reduction with the nearest candidate within half the margin
+of it in either shape's space, kept when the seeded choice has at least 0.9 of the area of the
+choice without it. A point fixed on A stays put in A's space while it slides over B, and the other
+way round.
+
+Its points lie within the margin up to 1e-7 of the size, its depths are exact from the caps'
+planes, and it costs 1.1 to 1.9 times `manifold` on the cores and 2 to 4 times on hulls
+(explorations/manifold_cap). With a history the seeded choice can leave out the deepest point.
+The options are measured against each other in the manifold matrix and will be pruned.
 
 ### MPR
 

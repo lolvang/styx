@@ -213,7 +213,10 @@ namespace {
     const fp64 align_a = std::fabs( dot( fa.normal, n ) );
     const fp64 align_b = std::fabs( dot( fb.normal, n ) );
     bool       ref_a;
-    if( fa.count >= 3 && ( fb.count < 3 || align_a + gh::reference_hysteresis >= align_b ) ) {
+    if(
+      fa.count >= 3 &&
+      ( fb.count < 3 || align_a + manifold_options().reference_hysteresis >= align_b )
+    ) {
       ref_a = true;
     } else if( fb.count >= 3 ) {
       ref_a = false;
@@ -260,7 +263,8 @@ namespace {
       // Edges and steep faces keep only their points within the margin.
       const fp64 nn = dot( ref.normal, n );
       const bool flat =
-        inc.count >= 3 && std::fabs( dot( inc.normal, n ) ) + gh::reference_hysteresis >= 1;
+        inc.count >= 3 &&
+        std::fabs( dot( inc.normal, n ) ) + manifold_options().reference_hysteresis >= 1;
       if( mode >= face_scan_cut && flat && std::fabs( nn ) >= 0.1 && count > 0 ) {
         const fp64 s     = ref_a ? 1 : -1;
         const fp64 reach = ( margin > 0 ? margin : 0 ) + ra + rb;

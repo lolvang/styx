@@ -11,10 +11,6 @@ namespace styx {
       const fp64 feature_cos = 0.90630778703664994; // cos( 25 degrees )
       const fp64 feature_sin = 0.42261826174069944; // sin( 25 degrees )
 
-      // B's face is the reference only when its normal is closer to the contact normal than A's by
-      // this much (as cosines), so that two equal faces don't swap from one frame to the next.
-      const fp64 reference_hysteresis = 0.02;
-
       // Caps, discs and ellipses are polygons of this many vertices, the first at the support
       // point, so the deepest point of a tilted cap is a vertex.
       const uint32 ring_vertices = 8;
