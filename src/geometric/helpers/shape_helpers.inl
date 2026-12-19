@@ -145,7 +145,8 @@ namespace styx {
           for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
             const uint32 u = h.vertex_neighbours[k];
             const fp64   x = hull_dot( h, u, d );
-            if( x > best ) {
+            // A branch, not a conditional move: see STYX_UNLIKELY.
+            if( STYX_UNLIKELY( x > best ) ) {
               best = x;
               to   = u;
             }

@@ -48,6 +48,18 @@
 #error "styx: no branch hint for this compiler; add it to STYX_LIKELY"
 #endif
 
+// STYX_UNLIKELY( c ): c, marked as the rare case. Besides the layout, it keeps clang from
+// turning a rarely taken update into conditional moves: in the hull climb those chain every
+// neighbour's comparison to the one before, and the branch made the climb 1.5 times as fast
+// (explorations/mixed_precision, 2026-12-19). MSVC keeps such branches anyway.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define STYX_UNLIKELY( c ) __builtin_expect( !!( c ), 0 )
+#elif defined( _MSC_VER )
+#define STYX_UNLIKELY( c ) ( c )
+#else
+#error "styx: no branch hint for this compiler; add it to STYX_UNLIKELY"
+#endif
+
 #if defined( VECMATH_ALIGN_CHECK )
 #ifndef VECMATH_ALIGN_FAIL
 #define VECMATH_ALIGN_FAIL( msg ) ::styx::helpers::align_fail( msg )
@@ -23037,7 +23049,8 @@ namespace styx {
           for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
             const uint32 u = h.vertex_neighbours[k];
             const fp64   x = hull_dot( h, u, d );
-            if( x > best ) {
+            // A branch, not a conditional move: see STYX_UNLIKELY.
+            if( STYX_UNLIKELY( x > best ) ) {
               best = x;
               to   = u;
             }
@@ -23180,7 +23193,8 @@ namespace styx {
           for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
             const uint32 u = h.vertex_neighbours[k];
             const fp64   x = hull_dot( h, u, d );
-            if( x > best ) {
+            // A branch, not a conditional move: see STYX_UNLIKELY.
+            if( STYX_UNLIKELY( x > best ) ) {
               best = x;
               to   = u;
             }

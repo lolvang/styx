@@ -538,6 +538,187 @@ namespace {
       t32, t32 / tw, tf, tf / tw, tf6, tf6 / t64
     );
   }
+  // ---- the climb ----
+
+  // A float hull's climb with fp32 comparisons, filtered and decided in fp64: at each vertex the
+  // fp32 values of it and its neighbours, then only the neighbours within twice the error bound
+  // of their fp32 largest decided with the library's fp64 hull_dot, in order, as the library's
+  // hull_climb does. A neighbour left out is below the fp64 largest of the vertex and its
+  // neighbours, so it is never the one hull_climb picks: the same path and answer exactly.
+  struct climb_res {
+    uint32 at;
+    uint32 decided; // fp64 values computed
+    uint32 seen;    // neighbours looked at
+  };
+
+  climb_res climb_filtered( const hull_dataf &h, uint32 v, const vec3 &d ) {
+    climb_res  r  = { v, 0, 0 };
+    const fp64 ax = std::fabs( d.x ), ay = std::fabs( d.y ), az = std::fabs( d.z );
+    const fp64 t  = ax > ay ? ( ax > az ? ax : az ) : ( ay > az ? ay : az );
+    const fp64 s  = 1.0 / t;
+    const fp32 dx = fp32( d.x * s ), dy = fp32( d.y * s ), dz = fp32( d.z * s );
+    const fp32 m    = fp32( 16.0 * unit32 * fp64( h.bound ) * ( ax + ay + az ) * s );
+    fp64       best = styx::geometric::helpers::hull_dot( h, v, d );
+    ++r.decided;
+    for( ;; ) {
+      const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
+      fp32         g[64];
+      const fp32   pv  = h.x[v] * dx;
+      const fp32   qv  = h.y[v] * dy;
+      const fp32   rv  = h.z[v] * dz;
+      const fp32   pqv = pv + qv;
+      fp32         top = pqv + rv;
+      for( uint32 k = b; k < e && k - b < 64; ++k ) {
+        const uint32 u  = h.vertex_neighbours[k];
+        const fp32   p  = h.x[u] * dx;
+        const fp32   q  = h.y[u] * dy;
+        const fp32   w  = h.z[u] * dz;
+        const fp32   pq = p + q;
+        g[k - b]        = pq + w;
+        top             = g[k - b] > top ? g[k - b] : top;
+      }
+      const fp32 thr = top - m;
+      uint32     to  = v;
+      for( uint32 k = b; k < e; ++k ) {
+        ++r.seen;
+        if( k - b >= 64 || g[k - b] >= thr ) {
+          const uint32 u = h.vertex_neighbours[k];
+          const fp64   x = styx::geometric::helpers::hull_dot( h, u, d );
+          ++r.decided;
+          if( STYX_UNLIKELY( x > best ) ) {
+            best = x;
+            to   = u;
+          }
+        }
+      }
+      if( to == v ) {
+        r.at = v;
+        return r;
+      }
+      v = to;
+    }
+  }
+
+  // The climb in fp32 alone, then the library's fp64 climb from where it stops: the same value
+  // as the library's on a convex hull, but where several vertices tie it may end at another.
+  uint32 climb_fp32( const hull_dataf &h, uint32 v, const vec3 &d ) {
+    const fp32 dx = fp32( d.x ), dy = fp32( d.y ), dz = fp32( d.z );
+    fp32       best = h.x[v] * dx + h.y[v] * dy + h.z[v] * dz;
+    for( ;; ) {
+      uint32 to = v;
+      for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+        const uint32 u = h.vertex_neighbours[k];
+        const fp32   x = h.x[u] * dx + h.y[u] * dy + h.z[u] * dz;
+        if( x > best ) {
+          best = x;
+          to   = u;
+        }
+      }
+      if( to == v ) {
+        return styx::geometric::helpers::hull_climb( h, v, d );
+      }
+      v = to;
+    }
+  }
+
+  struct climb_hulls {
+    const hull_data  *d;
+    const hull_dataf *f;
+  };
+
+  climb_hulls ellipsoid_hull(
+    int count, xor_shift::Rng32 &rng, mem::arena_ref arena, mem::arena_ref scratch
+  ) {
+    vec3 *pts = arena.push_array<vec3>( std::size_t( count ) );
+    for( int i = 0; i < count; ++i ) {
+      const vec3 u = random_unit( rng );
+      pts[i]       = vec3( u.x * 3.0, u.y * 2.0, u.z * 1.0 );
+    }
+    climb_hulls c;
+    c.d = make_hull_data( pts, std::size_t( count ), arena, scratch );
+    c.f = make_hull_dataf( *c.d, arena );
+    return c;
+  }
+
+  NOINL uint64 run_climb_double( const hull_data &h, const vec3 *dirs, int m ) {
+    uint64 acc = 0;
+    for( int k = 0; k < m; ++k ) {
+      acc += styx::geometric::helpers::hull_climb(
+        h, h.starts[styx::geometric::helpers::hull_start_cell( dirs[k] )], dirs[k]
+      );
+    }
+    return acc;
+  }
+  NOINL uint64 run_climb_widened( const hull_dataf &h, const vec3 *dirs, int m ) {
+    uint64 acc = 0;
+    for( int k = 0; k < m; ++k ) {
+      acc += styx::geometric::helpers::hull_climb(
+        h, h.starts[styx::geometric::helpers::hull_start_cell( dirs[k] )], dirs[k]
+      );
+    }
+    return acc;
+  }
+  NOINL uint64 run_climb_filtered( const hull_dataf &h, const vec3 *dirs, int m ) {
+    uint64 acc = 0;
+    for( int k = 0; k < m; ++k ) {
+      acc +=
+        climb_filtered( h, h.starts[styx::geometric::helpers::hull_start_cell( dirs[k] )], dirs[k] )
+          .at;
+    }
+    return acc;
+  }
+  NOINL uint64 run_climb_fp32( const hull_dataf &h, const vec3 *dirs, int m ) {
+    uint64 acc = 0;
+    for( int k = 0; k < m; ++k ) {
+      acc +=
+        climb_fp32( h, h.starts[styx::geometric::helpers::hull_start_cell( dirs[k] )], dirs[k] );
+    }
+    return acc;
+  }
+
+  void climb_row( const char *name, const climb_hulls &c, const vec3 *dirs, int m ) {
+    const hull_dataf &h       = *c.f;
+    int               differs = 0, fp32_differs = 0;
+    uint64            decided = 0, seen = 0;
+    for( int k = 0; k < m; ++k ) {
+      const uint32    start = h.starts[styx::geometric::helpers::hull_start_cell( dirs[k] )];
+      const uint32    w     = styx::geometric::helpers::hull_climb( h, start, dirs[k] );
+      const climb_res f     = climb_filtered( h, start, dirs[k] );
+      differs += f.at != w ? 1 : 0;
+      fp32_differs += climb_fp32( h, start, dirs[k] ) != w ? 1 : 0;
+      decided += f.decided;
+      seen += f.seen;
+    }
+    fp64 t[4] = { 1e300, 1e300, 1e300, 1e300 };
+    for( int run = 0; run < 7; ++run ) {
+      for( int v = 0; v < 4; ++v ) {
+        const int64 start = os::ticks();
+        for( int r = 0; r < 64; ++r ) {
+          switch( v ) {
+            case 0: {
+              keep_value( run_climb_double( *c.d, dirs, m ) );
+            } break;
+            case 1: {
+              keep_value( run_climb_widened( h, dirs, m ) );
+            } break;
+            case 2: {
+              keep_value( run_climb_filtered( h, dirs, m ) );
+            } break;
+            default: {
+              keep_value( run_climb_fp32( h, dirs, m ) );
+            } break;
+          }
+        }
+        const fp64 x = ns_since( start, 64.0 * m );
+        t[v]         = x < t[v] ? x : t[v];
+      }
+    }
+    std::printf(
+      "| %s | %u | %d | %.2f | %d | %.1f | %.1f | %.1f | %.2f | %.1f |\n", name, h.vertex_count,
+      differs, fp64( decided ) / fp64( seen ), fp32_differs, t[0], t[1], t[2], t[2] / t[1], t[3]
+    );
+  }
+
 } // namespace
 
 int main() {
@@ -643,5 +824,27 @@ int main() {
   speed_row( "hull vertices", hull, dirs, m );
   speed_row( "cube lattice", lat, ties, 26 );
   speed_row( "flat face", face, cone, m );
+
+  std::printf( "\n## The climb\n\n" );
+  std::printf(
+    "A float hull's support climb from its start table's vertex over %d directions. differs:\n"
+    "the filtered climb's answers that differ from the library's float climb (must be 0);\n"
+    "decided: the share of neighbours whose fp64 value it computed; fp32 differs: answers of\n"
+    "the fp32 climb finished in fp64 that differ (another vertex of the same value, where\n"
+    "vertices tie). ns per climb, the best of 7, lower is better: the library's double and\n"
+    "float (widened) climbs, the filtered climb and the fp32 one; ratio = filtered / widened,\n"
+    "below 1 = faster.\n\n",
+    m
+  );
+  std::printf(
+    "| hull | vertices | differs | decided | fp32 differs | double | widened | filtered | ratio | "
+    "fp32 |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+  );
+  const int counts[3] = { 2000, 20000, 200000 };
+  for( int c : counts ) {
+    char name[32];
+    std::snprintf( name, sizeof( name ), "ellipsoid %d", c );
+    climb_row( name, ellipsoid_hull( c, rng, arena, scratch ), dirs, m );
+  }
   return 0;
 }
