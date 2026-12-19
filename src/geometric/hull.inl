@@ -189,16 +189,14 @@ namespace styx {
       }
       // The build up to the shared form, in scratch, then the layout into out.
       const std::size_t       mark = scratch.pos();
-      const helpers::gh_built g    = helpers::grid_hull_form(
-        points, count, options.resolution, options.measure_error, scratch
-      );
-      r.hull                = helpers::hull_form_full( g.form, out, scratch );
-      r.report.build_points = g.build_points;
-      r.report.vertex_count = r.hull->vertex_count;
-      r.report.face_count   = r.hull->face_count;
-      r.report.dimension    = r.hull->dimension;
-      r.report.error        = g.error;
-      r.report.overshoot    = g.overshoot;
+      const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
+      r.hull                       = helpers::hull_form_full( g.form, out, scratch );
+      r.report.build_points        = g.build_points;
+      r.report.vertex_count        = r.hull->vertex_count;
+      r.report.face_count          = r.hull->face_count;
+      r.report.dimension           = r.hull->dimension;
+      r.report.error               = g.error;
+      r.report.overshoot           = g.overshoot;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
       }
@@ -215,16 +213,14 @@ namespace styx {
       }
       // The build up to the shared form, in scratch, then the layout into out.
       const std::size_t       mark = scratch.pos();
-      const helpers::gh_built g    = helpers::grid_hull_form(
-        points, count, options.resolution, options.measure_error, scratch
-      );
-      r.hull                = helpers::hull_form_lean( g.form, out, scratch );
-      r.report.build_points = g.build_points;
-      r.report.vertex_count = r.hull->vertex_count;
-      r.report.face_count   = r.hull->face_count;
-      r.report.dimension    = r.hull->dimension;
-      r.report.error        = g.error;
-      r.report.overshoot    = g.overshoot;
+      const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
+      r.hull                       = helpers::hull_form_lean( g.form, out, scratch );
+      r.report.build_points        = g.build_points;
+      r.report.vertex_count        = r.hull->vertex_count;
+      r.report.face_count          = r.hull->face_count;
+      r.report.dimension           = r.hull->dimension;
+      r.report.error               = g.error;
+      r.report.overshoot           = g.overshoot;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
       }
@@ -241,16 +237,14 @@ namespace styx {
       }
       // The build up to the shared form, in scratch, then the layout into out.
       const std::size_t       mark = scratch.pos();
-      const helpers::gh_built g    = helpers::grid_hull_form(
-        points, count, options.resolution, options.measure_error, scratch
-      );
-      r.hull                = helpers::hull_form_polygons( g.form, out );
-      r.report.build_points = g.build_points;
-      r.report.vertex_count = r.hull->vertex_count;
-      r.report.face_count   = r.hull->face_count;
-      r.report.dimension    = r.hull->dimension;
-      r.report.error        = g.error;
-      r.report.overshoot    = g.overshoot;
+      const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
+      r.hull                       = helpers::hull_form_polygons( g.form, out );
+      r.report.build_points        = g.build_points;
+      r.report.vertex_count        = r.hull->vertex_count;
+      r.report.face_count          = r.hull->face_count;
+      r.report.dimension           = r.hull->dimension;
+      r.report.error               = g.error;
+      r.report.overshoot           = g.overshoot;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
       }

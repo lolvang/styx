@@ -647,7 +647,9 @@ idea): the input is snapped to a uniform grid of `resolution` cells (10,216 by d
 hull of the grid points is built with every sign test exact in fp64. Points nearly on a plane end up exactly on
 it, so noisy input gives flat faces and no slivers. Its vertices are grid points: the hull and
 the input stand within half a cell's diagonal of each other (the report's error and overshoot
-with `measure_error`), and `build_points` counts the distinct grid points.
+with `measure_error`), and `build_points` counts the distinct grid points. From
+`filter_points` grid points (2,000 by default, `QH_GRID_FILTER_POINTS`) Quickhull's filter of
+inside points runs on them first; the hull is the same.
 
 A third overload takes `support_sample_options`, support sampling (Bullet's btShapeHull): the
 hull of the input's support points along a fixed set of directions, built by Quickhull with the

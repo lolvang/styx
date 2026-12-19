@@ -2830,10 +2830,13 @@ namespace styx {
       };
 
       // The plane through a, b and c whose outside is away from `inner`.
+      // With `exact` the normal is left as the cross product: on integer points below 2^17
+      // apart its components, and every height the filter takes with it, are exact in fp64.
       inline qh_filter_plane qh_filter_plane_of(
-        const vec3 &a, const vec3 &b, const vec3 &c, const vec3 &inner
+        const vec3 &a, const vec3 &b, const vec3 &c, const vec3 &inner, bool exact
       ) {
-        vec3 m = norm( cross( b - a, c - a ) );
+        vec3 m = cross( b - a, c - a );
+        m      = exact ? m : norm( m );
         if( dot( m, inner - a ) > 0 ) {
           m = -m;
         }
@@ -3114,6 +3117,7 @@ namespace styx {
       struct qh_filter_limits {
         uint32 region_points; // a region with fewer points stops
         uint32 stop;          // a level that drops under 1 / stop of its points stops
+        bool   exact;         // integer points under 2^17 (the grid hull's cells): exact tests
       };
 
       // One region: the points idx[0 .. count) above the face (a, b, c), whose furthest is
@@ -3139,7 +3143,8 @@ namespace styx {
         uint32           *child = scratch.push_array<uint32>( 3 * std::size_t( count + 8 ) );
         uint32           *out[3];
         for( int j = 0; j < 3; ++j ) {
-          f[j]   = qh_filter_plane_of( p[tri[j][0]], p[tri[j][1]], p[apex], p[tri[j][2]] );
+          f[j] =
+            qh_filter_plane_of( p[tri[j][0]], p[tri[j][1]], p[apex], p[tri[j][2]], limits.exact );
           out[j] = child + j * std::size_t( count + 8 );
         }
         const qh_filter_split s = qh_filter_pass<3>( p, idx, count, f, eps, out, state );
@@ -3222,11 +3227,13 @@ namespace styx {
         if( !( most > eps ) ) {
           return n;
         }
+        // Exact tests drop only the points on or under the planes: those are never vertices.
+        const fp64      drop = limits.exact ? 0 : eps;
         qh_filter_plane f[4];
         for( int k = 0; k < 4; ++k ) {
           f[k] = qh_filter_plane_of(
             p[corner[( k + 1 ) & 3]], p[corner[( k + 2 ) & 3]], p[corner[( k + 3 ) & 3]],
-            p[corner[k]]
+            p[corner[k]], limits.exact
           );
         }
         // The top pass: each point to the face it is furthest above, the points inside the
@@ -3238,7 +3245,7 @@ namespace styx {
         for( int k = 0; k < 4; ++k ) {
           reg[k] = scratch.push_array<uint32>( std::size_t( n ) + 8 );
         }
-        const qh_filter_split s = qh_filter_pass<4>( p, nullptr, n, f, eps, reg, state );
+        const qh_filter_split s = qh_filter_pass<4>( p, nullptr, n, f, drop, reg, state );
         for( int k = 0; k < 4; ++k ) {
           state[corner[k]] = 2; // on the planes, so in no region
         }
@@ -3246,7 +3253,7 @@ namespace styx {
           if( s.count[k] > 0 ) {
             qh_filter_region(
               p, reg[k], s.count[k], corner[( k + 1 ) & 3], corner[( k + 2 ) & 3],
-              corner[( k + 3 ) & 3], s.furthest[k], levels, limits, eps, state, scratch
+              corner[( k + 3 ) & 3], s.furthest[k], levels, limits, drop, state, scratch
             );
           }
         }
@@ -4017,7 +4024,7 @@ namespace styx {
           }
         }
         const bool       prune  = options.interior != hull_interior_none;
-        qh_filter_limits limits = { options.filter_region_points, options.filter_stop };
+        qh_filter_limits limits = { options.filter_region_points, options.filter_stop, false };
         if( prune && n >= options.filter_points && n < 0x7fffffff ) {
           const std::size_t mark = scratch.pos();
           vec3             *kept = scratch.push_array<vec3>( n );
@@ -4520,14 +4527,41 @@ namespace styx {
         fp64        overshoot = -1;
       };
 
+      // Quickhull's filter on the grid points' cells, in exact tests: the points inside or on
+      // the hull of the ones it keeps go, and they are never vertices, so the hull is the same.
+      // Cells are integers to 65,536, so the cross products stay under 2^34 and the heights
+      // under 2^52, exact in fp64 (fused or not). The survivors keep their order.
+      inline void gh_filter( gh_points &s, mem::arena_ref scratch ) {
+        vec3 *cells = scratch.push_array<vec3>( s.count );
+        vec3 *kept  = scratch.push_array<vec3>( s.count );
+        for( uint32 k = 0; k < s.count; ++k ) {
+          cells[k] = vec3( s.gx[k], s.gy[k], s.gz[k] );
+        }
+        const uint32 left =
+          qh_filter( cells, s.count, kept, 8, qh_filter_limits{ 16, 8, true }, scratch );
+        if( left < s.count ) {
+          for( uint32 k = 0; k < left; ++k ) {
+            s.gx[k] = kept[k].x;
+            s.gy[k] = kept[k].y;
+            s.gz[k] = kept[k].z;
+            s.at[k] = s.low + kept[k] * s.step;
+          }
+          s.count = left;
+        }
+      }
+
       inline gh_built grid_hull_form(
-        const vec3 *points, std::size_t n, fp64 resolution, bool measure, mem::arena_ref scratch
+        const vec3 *points, std::size_t n, const grid_hull_options &options, mem::arena_ref scratch
       ) {
-        fp64 r      = std::floor( resolution );
-        r           = r < 1 ? 1 : ( r > gh_resolution_limit ? gh_resolution_limit : r );
-        gh_points s = gh_make_points( points, n, r, scratch );
+        const bool measure = options.measure_error;
+        fp64       r       = std::floor( options.resolution );
+        r                  = r < 1 ? 1 : ( r > gh_resolution_limit ? gh_resolution_limit : r );
+        gh_points s        = gh_make_points( points, n, r, scratch );
         for( std::size_t i = 0; i < n; ++i ) {
           gh_add( s, points[i], r );
+        }
+        if( s.count >= options.filter_points ) {
+          gh_filter( s, scratch );
         }
         gh_built g;
         g.build_points         = s.count;

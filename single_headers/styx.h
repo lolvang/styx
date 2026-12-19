@@ -23678,6 +23678,16 @@ namespace styx {
       const quickhull_options &options = quickhull_options()
     );
 
+    // From this many distinct grid points the grid hull runs Quickhull's filter of inside points
+    // on them before its exact build (grid_hull_options::filter_points); the hull is the same.
+    // On inputs with inside points it takes 0.44-0.80 of the time from 2,000 points; on surface
+    // points it drops nothing and costs 2-20% more. Defining QH_GRID_FILTER_POINTS sets another
+    // default.
+#if !defined( QH_GRID_FILTER_POINTS )
+#define QH_GRID_FILTER_POINTS 2000
+#endif
+    constexpr std::size_t hull_grid_filter_points = QH_GRID_FILTER_POINTS;
+
     // The exact grid hull, Bullet's idea (plan 9b's third builder family): the input is snapped
     // to a uniform grid of `resolution` cells across its bounding box's longest side, points in
     // one cell becoming one point, and the exact hull of those grid points is built with no
@@ -23694,6 +23704,9 @@ namespace styx {
     struct grid_hull_options {
       fp64 resolution    = 10216; // cells across the longest side (Bullet's), 1 to 65,536
       bool measure_error = false; // the report's error and overshoot
+      // The filter of inside points runs on the grid points from this many; 0 always, SIZE_MAX
+      // never. Same hull; speed only.
+      std::size_t filter_points = hull_grid_filter_points;
     };
 
     convex_hull_build make_convex_hull(
@@ -26593,10 +26606,13 @@ namespace styx {
       };
 
       // The plane through a, b and c whose outside is away from `inner`.
+      // With `exact` the normal is left as the cross product: on integer points below 2^17
+      // apart its components, and every height the filter takes with it, are exact in fp64.
       inline qh_filter_plane qh_filter_plane_of(
-        const vec3 &a, const vec3 &b, const vec3 &c, const vec3 &inner
+        const vec3 &a, const vec3 &b, const vec3 &c, const vec3 &inner, bool exact
       ) {
-        vec3 m = norm( cross( b - a, c - a ) );
+        vec3 m = cross( b - a, c - a );
+        m      = exact ? m : norm( m );
         if( dot( m, inner - a ) > 0 ) {
           m = -m;
         }
@@ -26877,6 +26893,7 @@ namespace styx {
       struct qh_filter_limits {
         uint32 region_points; // a region with fewer points stops
         uint32 stop;          // a level that drops under 1 / stop of its points stops
+        bool   exact;         // integer points under 2^17 (the grid hull's cells): exact tests
       };
 
       // One region: the points idx[0 .. count) above the face (a, b, c), whose furthest is
@@ -26902,7 +26919,8 @@ namespace styx {
         uint32           *child = scratch.push_array<uint32>( 3 * std::size_t( count + 8 ) );
         uint32           *out[3];
         for( int j = 0; j < 3; ++j ) {
-          f[j]   = qh_filter_plane_of( p[tri[j][0]], p[tri[j][1]], p[apex], p[tri[j][2]] );
+          f[j] =
+            qh_filter_plane_of( p[tri[j][0]], p[tri[j][1]], p[apex], p[tri[j][2]], limits.exact );
           out[j] = child + j * std::size_t( count + 8 );
         }
         const qh_filter_split s = qh_filter_pass<3>( p, idx, count, f, eps, out, state );
@@ -26985,11 +27003,13 @@ namespace styx {
         if( !( most > eps ) ) {
           return n;
         }
+        // Exact tests drop only the points on or under the planes: those are never vertices.
+        const fp64      drop = limits.exact ? 0 : eps;
         qh_filter_plane f[4];
         for( int k = 0; k < 4; ++k ) {
           f[k] = qh_filter_plane_of(
             p[corner[( k + 1 ) & 3]], p[corner[( k + 2 ) & 3]], p[corner[( k + 3 ) & 3]],
-            p[corner[k]]
+            p[corner[k]], limits.exact
           );
         }
         // The top pass: each point to the face it is furthest above, the points inside the
@@ -27001,7 +27021,7 @@ namespace styx {
         for( int k = 0; k < 4; ++k ) {
           reg[k] = scratch.push_array<uint32>( std::size_t( n ) + 8 );
         }
-        const qh_filter_split s = qh_filter_pass<4>( p, nullptr, n, f, eps, reg, state );
+        const qh_filter_split s = qh_filter_pass<4>( p, nullptr, n, f, drop, reg, state );
         for( int k = 0; k < 4; ++k ) {
           state[corner[k]] = 2; // on the planes, so in no region
         }
@@ -27009,7 +27029,7 @@ namespace styx {
           if( s.count[k] > 0 ) {
             qh_filter_region(
               p, reg[k], s.count[k], corner[( k + 1 ) & 3], corner[( k + 2 ) & 3],
-              corner[( k + 3 ) & 3], s.furthest[k], levels, limits, eps, state, scratch
+              corner[( k + 3 ) & 3], s.furthest[k], levels, limits, drop, state, scratch
             );
           }
         }
@@ -27780,7 +27800,7 @@ namespace styx {
           }
         }
         const bool       prune  = options.interior != hull_interior_none;
-        qh_filter_limits limits = { options.filter_region_points, options.filter_stop };
+        qh_filter_limits limits = { options.filter_region_points, options.filter_stop, false };
         if( prune && n >= options.filter_points && n < 0x7fffffff ) {
           const std::size_t mark = scratch.pos();
           vec3             *kept = scratch.push_array<vec3>( n );
@@ -28283,14 +28303,41 @@ namespace styx {
         fp64        overshoot = -1;
       };
 
+      // Quickhull's filter on the grid points' cells, in exact tests: the points inside or on
+      // the hull of the ones it keeps go, and they are never vertices, so the hull is the same.
+      // Cells are integers to 65,536, so the cross products stay under 2^34 and the heights
+      // under 2^52, exact in fp64 (fused or not). The survivors keep their order.
+      inline void gh_filter( gh_points &s, mem::arena_ref scratch ) {
+        vec3 *cells = scratch.push_array<vec3>( s.count );
+        vec3 *kept  = scratch.push_array<vec3>( s.count );
+        for( uint32 k = 0; k < s.count; ++k ) {
+          cells[k] = vec3( s.gx[k], s.gy[k], s.gz[k] );
+        }
+        const uint32 left =
+          qh_filter( cells, s.count, kept, 8, qh_filter_limits{ 16, 8, true }, scratch );
+        if( left < s.count ) {
+          for( uint32 k = 0; k < left; ++k ) {
+            s.gx[k] = kept[k].x;
+            s.gy[k] = kept[k].y;
+            s.gz[k] = kept[k].z;
+            s.at[k] = s.low + kept[k] * s.step;
+          }
+          s.count = left;
+        }
+      }
+
       inline gh_built grid_hull_form(
-        const vec3 *points, std::size_t n, fp64 resolution, bool measure, mem::arena_ref scratch
+        const vec3 *points, std::size_t n, const grid_hull_options &options, mem::arena_ref scratch
       ) {
-        fp64 r      = std::floor( resolution );
-        r           = r < 1 ? 1 : ( r > gh_resolution_limit ? gh_resolution_limit : r );
-        gh_points s = gh_make_points( points, n, r, scratch );
+        const bool measure = options.measure_error;
+        fp64       r       = std::floor( options.resolution );
+        r                  = r < 1 ? 1 : ( r > gh_resolution_limit ? gh_resolution_limit : r );
+        gh_points s        = gh_make_points( points, n, r, scratch );
         for( std::size_t i = 0; i < n; ++i ) {
           gh_add( s, points[i], r );
+        }
+        if( s.count >= options.filter_points ) {
+          gh_filter( s, scratch );
         }
         gh_built g;
         g.build_points         = s.count;
@@ -28922,16 +28969,14 @@ namespace styx {
       }
       // The build up to the shared form, in scratch, then the layout into out.
       const std::size_t       mark = scratch.pos();
-      const helpers::gh_built g    = helpers::grid_hull_form(
-        points, count, options.resolution, options.measure_error, scratch
-      );
-      r.hull                = helpers::hull_form_full( g.form, out, scratch );
-      r.report.build_points = g.build_points;
-      r.report.vertex_count = r.hull->vertex_count;
-      r.report.face_count   = r.hull->face_count;
-      r.report.dimension    = r.hull->dimension;
-      r.report.error        = g.error;
-      r.report.overshoot    = g.overshoot;
+      const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
+      r.hull                       = helpers::hull_form_full( g.form, out, scratch );
+      r.report.build_points        = g.build_points;
+      r.report.vertex_count        = r.hull->vertex_count;
+      r.report.face_count          = r.hull->face_count;
+      r.report.dimension           = r.hull->dimension;
+      r.report.error               = g.error;
+      r.report.overshoot           = g.overshoot;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
       }
@@ -28948,16 +28993,14 @@ namespace styx {
       }
       // The build up to the shared form, in scratch, then the layout into out.
       const std::size_t       mark = scratch.pos();
-      const helpers::gh_built g    = helpers::grid_hull_form(
-        points, count, options.resolution, options.measure_error, scratch
-      );
-      r.hull                = helpers::hull_form_lean( g.form, out, scratch );
-      r.report.build_points = g.build_points;
-      r.report.vertex_count = r.hull->vertex_count;
-      r.report.face_count   = r.hull->face_count;
-      r.report.dimension    = r.hull->dimension;
-      r.report.error        = g.error;
-      r.report.overshoot    = g.overshoot;
+      const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
+      r.hull                       = helpers::hull_form_lean( g.form, out, scratch );
+      r.report.build_points        = g.build_points;
+      r.report.vertex_count        = r.hull->vertex_count;
+      r.report.face_count          = r.hull->face_count;
+      r.report.dimension           = r.hull->dimension;
+      r.report.error               = g.error;
+      r.report.overshoot           = g.overshoot;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
       }
@@ -28974,16 +29017,14 @@ namespace styx {
       }
       // The build up to the shared form, in scratch, then the layout into out.
       const std::size_t       mark = scratch.pos();
-      const helpers::gh_built g    = helpers::grid_hull_form(
-        points, count, options.resolution, options.measure_error, scratch
-      );
-      r.hull                = helpers::hull_form_polygons( g.form, out );
-      r.report.build_points = g.build_points;
-      r.report.vertex_count = r.hull->vertex_count;
-      r.report.face_count   = r.hull->face_count;
-      r.report.dimension    = r.hull->dimension;
-      r.report.error        = g.error;
-      r.report.overshoot    = g.overshoot;
+      const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
+      r.hull                       = helpers::hull_form_polygons( g.form, out );
+      r.report.build_points        = g.build_points;
+      r.report.vertex_count        = r.hull->vertex_count;
+      r.report.face_count          = r.hull->face_count;
+      r.report.dimension           = r.hull->dimension;
+      r.report.error               = g.error;
+      r.report.overshoot           = g.overshoot;
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
       }

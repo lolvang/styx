@@ -1268,7 +1268,7 @@ namespace styx {
       // room for the kinds of a fixed size, up to 1,000 points
       vec3      *points         = a.push_array<vec3>( most > 1000 ? most : 1000 );
       vec3      *snapped        = a.push_array<vec3>( most );
-      const fp64 resolutions[2] = { 10216, 50 };
+      const fp64 resolutions[3] = { 10216, 50, 65536 };
       for( int kind = 0; kind < 9; ++kind ) {
         // a sphere, a ball, a noisy box, a lattice, a cube's surface grid, a cylinder, a cone
         // from few points, a flat disc and a tetrahedron's corners
@@ -1333,7 +1333,7 @@ namespace styx {
           }
           points[i] = p + vec3( 2, -3, 1 );
         }
-        for( int k = 0; k < 2; ++k ) {
+        for( int k = 0; k < 3; ++k ) {
           INFO( "kind " << kind << ", resolution " << resolutions[k] );
           // The snapping, as the build does it: the nearest of a uniform grid of `resolution`
           // cells across the bounding box's longest side.
@@ -1363,6 +1363,7 @@ namespace styx {
           grid_hull_options     grid;
           grid.resolution         = resolutions[k];
           grid.measure_error      = true;
+          grid.filter_points      = kind % 2 == 0 ? 0 : grid.filter_points; // the filter on half
           const hull_data_build g = make_hull_data( points, n, a, s, grid );
           REQUIRE( q.hull != nullptr );
           REQUIRE( g.hull != nullptr );

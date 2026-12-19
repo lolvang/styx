@@ -296,6 +296,16 @@ namespace styx {
       const quickhull_options &options = quickhull_options()
     );
 
+    // From this many distinct grid points the grid hull runs Quickhull's filter of inside points
+    // on them before its exact build (grid_hull_options::filter_points); the hull is the same.
+    // On inputs with inside points it takes 0.44-0.80 of the time from 2,000 points; on surface
+    // points it drops nothing and costs 2-20% more. Defining QH_GRID_FILTER_POINTS sets another
+    // default.
+#if !defined( QH_GRID_FILTER_POINTS )
+#define QH_GRID_FILTER_POINTS 2000
+#endif
+    constexpr std::size_t hull_grid_filter_points = QH_GRID_FILTER_POINTS;
+
     // The exact grid hull, Bullet's idea (plan 9b's third builder family): the input is snapped
     // to a uniform grid of `resolution` cells across its bounding box's longest side, points in
     // one cell becoming one point, and the exact hull of those grid points is built with no
@@ -312,6 +322,9 @@ namespace styx {
     struct grid_hull_options {
       fp64 resolution    = 10216; // cells across the longest side (Bullet's), 1 to 65,536
       bool measure_error = false; // the report's error and overshoot
+      // The filter of inside points runs on the grid points from this many; 0 always, SIZE_MAX
+      // never. Same hull; speed only.
+      std::size_t filter_points = hull_grid_filter_points;
     };
 
     convex_hull_build make_convex_hull(
