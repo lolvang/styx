@@ -14,9 +14,9 @@ namespace styx {
       ) {
         manifold_feature f;
         f.normal = vec3( 0, 0, 0 );
-        // The face normals' scan on the float arrays: the same answer as the double hull's scan
-        // on its vec3 normals.
-        const uint32 best = batch::furthest_along( h.nx, h.ny, h.nz, h.face_count, l );
+        // The face normals' scan on the float arrays (unit normals: bound 1): the same answer as
+        // the double hull's scan on its vec3 normals.
+        const uint32 best = batch::furthest_along( h.nx, h.ny, h.nz, h.face_count, l, 1.0f );
         if(
           hull_has_faces( h ) &&
           ( h.dimension == 3 ||
@@ -46,7 +46,9 @@ namespace styx {
         manifold_feature f;
         f.normal = vec3( 0, 0, 0 );
         const uint32 best =
-          h.face_count > 0 ? batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) : 0;
+          h.face_count > 0 ?
+            batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l, 1.0f ) :
+            0;
         if(
           h.face_count > 0 &&
           ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )

@@ -89,10 +89,32 @@ namespace styx {
           return fp64( a[i] );
         }
       };
+      // fp32 lanes: one float, for scans that compute in fp32 (the float-shapes plan's mixed
+      // precision). Only what those scans use.
+      struct lanes_f {
+        static constexpr std::size_t width = 1;
+        using reg                          = fp32;
+
+        static STYX_FORCE_INLINE reg    set1( fp32 a ) { return a; }
+        static STYX_FORCE_INLINE reg    add( reg a, reg b ) { return a + b; }
+        static STYX_FORCE_INLINE reg    mul( reg a, reg b ) { return a * b; }
+        static STYX_FORCE_INLINE reg    emax( reg a, reg b ) { return a > b ? a : b; }
+        static STYX_FORCE_INLINE uint32 ge_bits( reg a, reg b ) { return a >= b ? 1u : 0u; }
+        static STYX_FORCE_INLINE fp32   hmax( reg a ) { return a; }
+        static STYX_FORCE_INLINE reg    loadu( const fp32 *a ) { return a[0]; }
+        static STYX_FORCE_INLINE reg    load( const fp32 *a, std::size_t i, std::size_t ) {
+          return a[i];
+        }
+        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return fp32( a[0] ); }
+        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
+          return fp32( a[i] );
+        }
+      };
     } // namespace scalar
 
     namespace helpers {
-      using lanes = scalar::lanes;
+      using lanes   = scalar::lanes;
+      using lanes_f = scalar::lanes_f;
     } // namespace helpers
   } // namespace batch
 } // namespace styx

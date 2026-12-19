@@ -123,11 +123,12 @@ namespace styx {
     // A hull_data with its vertices and normals stored in fp32, made from a finished hull_data
     // by make_hull_dataf (hull.h): about half the memory of a hull's coordinates and normals
     // (explorations/float_shapes). Every query still computes in fp64, widening each value as it
-    // reads it, so a shape of it behaves exactly as a shape of a hull_data holding the rounded
-    // values would. The normals are separate x, y and z arrays rather than vectors, 12 bytes a
-    // face. The adjacency, the face edges and the start table are the hull_data's, unchanged:
-    // rounding moves no vertex past another along an edge, so the climb stays exact. The volume
-    // and the centroid stay fp64, since they cost nothing and the centroid places the shape.
+    // reads it or deciding in fp64 (the support's scan finds its candidates in fp32, with bound
+    // as its margin), so a shape of it behaves exactly as a shape of a hull_data holding the
+    // rounded values would. The normals are separate x, y and z arrays rather than vectors, 12
+    // bytes a face. The adjacency, the face edges and the start table are the hull_data's,
+    // unchanged: rounding moves no vertex past another along an edge, so the climb stays exact. The
+    // volume and the centroid stay fp64, since they cost nothing and the centroid places the shape.
     struct hull_dataf {
       const fp32   *x;                 // padded_count each
       const fp32   *y;                 //
@@ -143,6 +144,7 @@ namespace styx {
       uint32        face_count;
       uint32        dimension;
       uint32        starts[27];
+      fp32          bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
       fp64          volume;
       vec3          centroid;
     };
@@ -166,6 +168,7 @@ namespace styx {
       uint32        face_count;
       uint32        face_padded_count;
       uint32        dimension;
+      fp32          bound; // as hull_dataf's
       fp64          volume;
       vec3          centroid;
     };

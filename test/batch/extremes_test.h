@@ -135,5 +135,78 @@ namespace styx {
         }
       }
     }
+
+    // The fp32 arrays with a bound (the fp32 filter decided in fp64 from the level's
+    // filtered_from on) give the widened scan's answer exactly: on random points, on a lattice
+    // along its axes and diagonals (exact ties), on a flat face seen along its normal (ties
+    // below fp32's resolution), on a plane whose fp32 products cancel, at sizes round the lanes'
+    // widths, the blocks and every level's switch, and with a zero, tiny or huge direction.
+    TEST_CASE( "batch: furthest_along with a bound is the widened scan's answer" ) {
+      static fp32       x[5000], y[5000], z[5000];
+      xor_shift::Rng32  rng( 17 );
+      const std::size_t sizes[] = { 1,   7,   8,   9,   15,  16,  17,  39,   40,  41,  47,
+                                    48,  49,  63,  64,  65,  87,  88,  89,   127, 128, 129,
+                                    130, 135, 191, 255, 256, 257, 300, 1000, 5000 };
+      const char       *names[] = { "random", "lattice", "flat face", "cancelling plane" };
+      for( int kind = 0; kind < 4; ++kind ) {
+        fp32 bound = 0;
+        for( std::size_t i = 0; i < 5000; ++i ) {
+          if( kind == 0 ) {
+            x[i] = fp32( rng.drand( -5, 5 ) );
+            y[i] = fp32( rng.drand( -5, 5 ) );
+            z[i] = fp32( rng.drand( -5, 5 ) );
+          } else if( kind == 1 ) {
+            x[i] = fp32( i % 7 ) - 3;
+            y[i] = fp32( ( i / 7 ) % 7 ) - 3;
+            z[i] = fp32( i / 49 % 7 ) - 3;
+          } else if( kind == 2 ) {
+            x[i] = fp32( rng.drand( -1, 1 ) );
+            y[i] = fp32( rng.drand( -1, 1 ) );
+            z[i] = fp32( 1 + 1e-7 * rng.drand( -1, 1 ) );
+          } else {
+            // Large coordinates on a plane across the direction: the fp32 products nearly cancel,
+            // and the furthest point's fp32 value is often below the fp32 largest (about one
+            // in five directions), so the margin is needed.
+            const fp64 a = rng.drand( -1000, 1000 ), b = rng.drand( -1000, 1000 );
+            x[i] = fp32( a );
+            y[i] = fp32( b );
+            z[i] = fp32( ( 1 - 0.6 * a - 0.7 * b ) / 0.9 + 1e-4 * rng.drand( -1, 1 ) );
+          }
+          const fp32 c[3] = { std::fabs( x[i] ), std::fabs( y[i] ), std::fabs( z[i] ) };
+          for( int k = 0; k < 3; ++k ) {
+            bound = c[k] > bound ? c[k] : bound;
+          }
+        }
+        for( std::size_t n : sizes ) {
+          bool ok = batch::furthest_along( x, y, z, 0, vec3( 1, 0, 0 ), bound ) == 0 &&
+                    batch::furthest_along( x, y, z, n, vec3( 0, 0, 0 ), bound ) ==
+                      batch::furthest_along( x, y, z, n, vec3( 0, 0, 0 ) );
+          for( int k = 0; k < 64; ++k ) {
+            vec3 d;
+            if( kind == 1 && k < 13 ) {
+              d = batch::direction_of_pair( uint32( k ) );
+            } else if( kind == 2 ) {
+              d = vec3( rng.drand( -1e-7, 1e-7 ), rng.drand( -1e-7, 1e-7 ), 1 );
+            } else if( kind == 3 ) {
+              d = vec3(
+                0.6 + rng.drand( -1e-7, 1e-7 ), 0.7 + rng.drand( -1e-7, 1e-7 ),
+                0.9 + rng.drand( -1e-7, 1e-7 )
+              );
+            } else {
+              d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+            }
+            const fp64 scale = k % 3 == 0 ? 1 : k % 3 == 1 ? 1e-200 : 1e200;
+            d                = d * scale;
+            ok               = ok &&
+                               batch::furthest_along( x, y, z, n, d, bound ) ==
+                                 batch::furthest_along( x, y, z, n, d ) &&
+                               batch::furthest_along( x, y, z, n, -d, bound ) ==
+                                 batch::furthest_along( x, y, z, n, -d );
+          }
+          INFO( names[kind] << ", n = " << n );
+          CHECK( ok );
+        }
+      }
+    }
   } // namespace batch_extremes_test
 } // namespace styx

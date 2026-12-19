@@ -237,10 +237,67 @@ namespace styx {
           return _mm256_setr_pd( a[i], a[i + 1 < e ? i + 1 : i], a[i + 2 < e ? i + 2 : i], a[i] );
         }
       };
+      // fp32 lanes: 8 floats in an __m256, for scans that compute in fp32 (the float-shapes
+      // plan's mixed precision). Only what those scans use.
+      struct lanes_f {
+        static constexpr std::size_t width = 8;
+        using reg                          = __m256;
+
+        static STYX_FORCE_INLINE reg set1( fp32 a ) { return _mm256_set1_ps( a ); }
+        static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
+          return _mm256_add_ps( a, b );
+        }
+        static STYX_FORCE_INLINE reg mul( const reg &a, const reg &b ) {
+          return _mm256_mul_ps( a, b );
+        }
+        static STYX_FORCE_INLINE reg emax( const reg &a, const reg &b ) {
+          return _mm256_max_ps( a, b );
+        }
+        // Lane k of a >= b as bit k.
+        static STYX_FORCE_INLINE uint32 ge_bits( const reg &a, const reg &b ) {
+          return uint32( _mm256_movemask_ps( _mm256_cmp_ps( a, b, _CMP_GE_OQ ) ) );
+        }
+        static STYX_FORCE_INLINE fp32 hmax( const reg &a ) {
+          __m128 m = _mm_max_ps( _mm256_castps256_ps128( a ), _mm256_extractf128_ps( a, 1 ) );
+          m        = _mm_max_ps( m, _mm_movehl_ps( m, m ) );
+          m        = _mm_max_ss( m, _mm_shuffle_ps( m, m, 1 ) );
+          return _mm_cvtss_f32( m );
+        }
+        // Values i to i + 7, all there.
+        static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return _mm256_loadu_ps( a ); }
+        // Values i to i + 7; past e, value i again.
+        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+          if( i + 8 <= e ) {
+            return _mm256_loadu_ps( a + i );
+          }
+          alignas( 32 ) fp32 v[8];
+          for( std::size_t k = 0; k < 8; ++k ) {
+            v[k] = a[i + k < e ? i + k : i];
+          }
+          return _mm256_load_ps( v );
+        }
+        // The same from doubles, rounded to floats as they load.
+        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) {
+          return _mm256_set_m128(
+            _mm256_cvtpd_ps( _mm256_loadu_pd( a + 4 ) ), _mm256_cvtpd_ps( _mm256_loadu_pd( a ) )
+          );
+        }
+        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+          if( i + 8 <= e ) {
+            return loadu( a + i );
+          }
+          alignas( 32 ) fp32 v[8];
+          for( std::size_t k = 0; k < 8; ++k ) {
+            v[k] = fp32( a[i + k < e ? i + k : i] );
+          }
+          return _mm256_load_ps( v );
+        }
+      };
     } // namespace avx
 
     namespace helpers {
-      using lanes = avx::lanes;
+      using lanes   = avx::lanes;
+      using lanes_f = avx::lanes_f;
     } // namespace helpers
   } // namespace batch
 } // namespace styx

@@ -179,8 +179,8 @@ namespace styx {
         } break;
         case shape_polygon_hullf: {
           const polygon_hullf &h = *p.polygon_hullf.data;
-          const uint32         v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
-          res                    = vec3( h.x[v], h.y[v], h.z[v] );
+          const uint32 v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d, h.bound );
+          res            = vec3( h.x[v], h.y[v], h.z[v] );
         } break;
       }
       fp64 r = core.radius;

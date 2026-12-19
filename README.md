@@ -702,9 +702,13 @@ Either layout can be stored in float: `make_hull_dataf` and `make_polygon_hullf`
 finished hull, rounding its vertices, normals and plane offsets to fp32 and copying the rest, so
 the hull's arrays take about half the memory. `make_hull` places a shape of a float hull too (its
 own shape types, `shape_hullf` and `shape_polygon_hullf`), and it mixes freely with every other
-kind. Every query still computes in fp64, widening each value as it reads it, so a float hull
-answers exactly as a double hull holding the widened values would; the support pays for the
-widening, up to about 50% more for a scan of many vertices in cache (explorations/float_shapes).
+kind. A float hull answers exactly as a double hull holding the widened values would: every
+query computes in fp64, widening each value as it reads it, except the scans of its vertices and
+face normals, which find their candidates in fp32 and decide them in fp64 (a margin from the
+hull's largest coordinate makes the answer the same). From 88 vertices at avx and up (40 at v1
+and v2, 16 in the scalar build), where it gains on average, such a scan takes down to a third of
+the widening scan's time, less than a double hull's; below that the scan widens, and the climb on a large hull always
+does, at up to 20% more than a double hull (explorations/float_shapes, explorations/mixed_precision).
 
 ```cpp
 const hull_dataf    *make_hull_dataf( const hull_data &hull, mem::arena_ref out );
@@ -1360,6 +1364,7 @@ on MSVC, so warnings fail them.
 | `sincos-accuracy` | Accuracy of the `sin/cos` variants in `explorations/sincos` | the target CPU |
 | `atan2-bench` | Speed of `styx::atan2` against `std::atan2` in `explorations/atan2` | the target CPU |
 | `float-shapes` | Shapes, contact queries, manifolds and hulls stored in float and computed in double in `explorations/float_shapes` | the target CPU |
+| `mixed-precision` | A float hull's support scan computed in fp32: the widened fp64 scan against an fp32 scan and an exact fp32 filter decided in fp64, accuracy and speed per level, in `explorations/mixed_precision` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
 | `packed-float3` | Packed 12-byte `float3` arrays against `vec3f`'s 16 bytes in `explorations/packed_float3` | the target CPU |
 | `mat4-inverse-accuracy` | Accuracy of the mat4 inverse variants in `explorations/mat4_inverse` | the target CPU |
 | `mat4-determinant-accuracy` | Accuracy of the mat4 determinant variants in `explorations/mat4_determinant` | the target CPU |

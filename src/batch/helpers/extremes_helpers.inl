@@ -456,6 +456,166 @@ namespace styx {
                                                   furthest_along_search( a, n, d );
       }
 
+      // ---- furthest_along on fp32 arrays computed in fp32, decided in fp64 ----
+      //
+      // For coordinates at most bound in size and d rounded to fp32, the fp32 value
+      // ( x dx + y dy ) + z dz is within about 4 u bound |d|_1 of the exact one (u = 2^-24: one
+      // rounding of d, the products and the two sums), the fp64 value within far less. So the
+      // point with the largest fp64 value has an fp32 value within twice their sum of the fp32
+      // largest: the scan takes the fp32 largest of each block, then revisits the blocks that
+      // reach that threshold and decides the points in it in fp64, with the formula of the fp64
+      // scan, the lowest index on a tie. 8 u covers the threshold's own rounding. d is scaled to
+      // a largest component of 1 for the fp32 part (the fp64 values keep d), so neither a tiny
+      // nor a huge d loses fp32's range. (explorations/mixed_precision)
+
+      // The index of the lowest set bit of b != 0.
+      STYX_FORCE_INLINE uint32 lowest_bit( uint32 b ) {
+#if defined( __clang__ ) || defined( __GNUC__ )
+        return uint32( __builtin_ctz( b ) );
+#else
+        unsigned long i;
+        _BitScanForward( &i, b );
+        return uint32( i );
+#endif
+      }
+
+      struct along_f {
+        lanes_f::reg dx, dy, dz;
+        const fp32  *x, *y, *z;
+        std::size_t  n;
+        // Values i to i + width - 1, all there.
+        STYX_FORCE_INLINE lanes_f::reg full( std::size_t i ) const {
+          return lanes_f::add(
+            lanes_f::add(
+              lanes_f::mul( lanes_f::loadu( x + i ), dx ),
+              lanes_f::mul( lanes_f::loadu( y + i ), dy )
+            ),
+            lanes_f::mul( lanes_f::loadu( z + i ), dz )
+          );
+        }
+        // Values i to i + width - 1 of n < width points, past n value i again.
+        STYX_FORCE_INLINE lanes_f::reg few( std::size_t i ) const {
+          return lanes_f::add(
+            lanes_f::add(
+              lanes_f::mul( lanes_f::load( x, i, n ), dx ),
+              lanes_f::mul( lanes_f::load( y, i, n ), dy )
+            ),
+            lanes_f::mul( lanes_f::load( z, i, n ), dz )
+          );
+        }
+        // Of points i to i + width - 1, those before e (<= n) whose value is at least t, as
+        // bits (bit k for point i + k). A register past the end is the last one ending at n.
+        STYX_FORCE_INLINE uint32
+          at_least( std::size_t i, std::size_t e, const lanes_f::reg &t ) const {
+          constexpr std::size_t W = lanes_f::width;
+          if( i + W <= e ) {
+            return lanes_f::ge_bits( full( i ), t );
+          }
+          if( n >= W ) {
+            return lanes_f::ge_bits( full( n - W ), t ) >> ( i - ( n - W ) );
+          }
+          return lanes_f::ge_bits( few( i ), t ) & ( ( 1u << ( n - i ) ) - 1 );
+        }
+      };
+
+      // The largest fp32 value of points s to e - 1 (e <= n), in four independent chains.
+      STYX_FORCE_INLINE fp32 block_top( const along_f &a, std::size_t s, std::size_t e ) {
+        constexpr std::size_t W = lanes_f::width;
+        lanes_f::reg          t[4];
+        for( std::size_t r = 0; r < 4; ++r ) {
+          t[r] = lanes_f::set1( -HUGE_VALF );
+        }
+        std::size_t i = s;
+        for( ; i + 4 * W <= e; i += 4 * W ) {
+          for( std::size_t r = 0; r < 4; ++r ) {
+            t[r] = lanes_f::emax( t[r], a.full( i + r * W ) );
+          }
+        }
+        for( ; i + W <= e; i += W ) {
+          t[0] = lanes_f::emax( t[0], a.full( i ) );
+        }
+        if( i < e ) {
+          // The register ending at n repeats points before i, harmless for a maximum.
+          t[1] = lanes_f::emax( t[1], a.n >= W ? a.full( a.n - W ) : a.few( i ) );
+        }
+        return lanes_f::hmax(
+          lanes_f::emax( lanes_f::emax( t[0], t[1] ), lanes_f::emax( t[2], t[3] ) )
+        );
+      }
+
+      STYX_FORCE_INLINE uint32 furthest_along_filtered(
+        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      ) {
+        const fp64 ax = d.x < 0 ? -d.x : d.x, ay = d.y < 0 ? -d.y : d.y, az = d.z < 0 ? -d.z : d.z;
+        const fp64 top_d = ax > ay ? ( ax > az ? ax : az ) : ( ay > az ? ay : az );
+        // A zero or non-finite d, or a bound too large or too small for fp32's arithmetic:
+        // the widened scan (a zero d ties every point).
+        if( !( top_d > 0 && top_d < 1e300 && bound > 1e-30f && bound < 1e30f ) ) {
+          return furthest_along( x, y, z, n, d );
+        }
+        const fp64 s = 1.0 / top_d;
+        along_f    a;
+        a.dx = lanes_f::set1( fp32( d.x * s ) );
+        a.dy = lanes_f::set1( fp32( d.y * s ) );
+        a.dz = lanes_f::set1( fp32( d.z * s ) );
+        a.x  = x;
+        a.y  = y;
+        a.z  = z;
+        a.n  = n;
+        // At most 256 blocks of a multiple of 4 registers, at least 2 of them.
+        constexpr std::size_t R     = 4 * lanes_f::width;
+        std::size_t           k     = ( n + R * 256 - 1 ) / ( R * 256 );
+        const std::size_t     size  = R * ( k < 2 ? 2 : k );
+        const std::size_t     count = n <= size ? 1 : ( n + size - 1 ) / size;
+        fp32                  tops[256];
+        fp32                  top = -HUGE_VALF;
+        for( std::size_t b = 0; b < count; ++b ) {
+          const std::size_t s0 = b * size, e = s0 + size < n ? s0 + size : n;
+          tops[b] = block_top( a, s0, e );
+          top     = tops[b] > top ? tops[b] : top;
+        }
+        const fp64         err  = 8.0 / 16777216.0 * fp64( bound ) * ( ax + ay + az ) * s;
+        const fp32         thr  = fp32( fp64( top ) - 2.0 * err );
+        const lanes_f::reg t    = lanes_f::set1( thr );
+        fp64               best = 0;
+        uint32             at   = 0;
+        bool               any  = false;
+        for( std::size_t b = 0; b < count; ++b ) {
+          if( tops[b] >= thr ) {
+            const std::size_t s0 = b * size, e = s0 + size < n ? s0 + size : n;
+            for( std::size_t i = s0; i < e; i += lanes_f::width ) {
+              uint32 bits = a.at_least( i, e, t );
+              while( bits != 0 ) {
+                const std::size_t j = i + lowest_bit( bits );
+                bits &= bits - 1;
+                // The fp64 scan's formula, each product and sum rounded on its own.
+                const fp64 px  = fp64( x[j] ) * d.x;
+                const fp64 py  = fp64( y[j] ) * d.y;
+                const fp64 pz  = fp64( z[j] ) * d.z;
+                const fp64 pxy = px + py;
+                const fp64 v   = pxy + pz;
+                if( !any || v > best ) {
+                  best = v;
+                  at   = uint32( j );
+                  any  = true;
+                }
+              }
+            }
+          }
+        }
+        return at; // 0 with no candidate: only with NaN in the points
+      }
+
+      // fp32 arrays with a bound: the filtered scan from extremes_level::filtered_from points, the
+      // widened one below.
+      STYX_FORCE_INLINE uint32 furthest_along(
+        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      ) {
+        return n >= extremes_level::filtered_from ?
+                 furthest_along_filtered( x, y, z, n, d, bound ) :
+                 furthest_along( x, y, z, n, d );
+      }
+
       // On vec3s: the same, with the chains 8 points a register at AVX-512 (wide_lanes).
       STYX_FORCE_INLINE uint32 furthest_along( const vec3 *p, std::size_t n, const vec3 &d ) {
         if( n < extremes_level::chains_aos_from ) {

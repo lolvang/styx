@@ -158,10 +158,63 @@ namespace styx {
           return _mm_set1_pd( a[i] );
         }
       };
+      // fp32 lanes: 4 floats in an __m128, for scans that compute in fp32 (the float-shapes
+      // plan's mixed precision). Only what those scans use.
+      struct lanes_f {
+        static constexpr std::size_t width = 4;
+        using reg                          = __m128;
+
+        static STYX_FORCE_INLINE reg set1( fp32 a ) { return _mm_set1_ps( a ); }
+        static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
+          return _mm_add_ps( a, b );
+        }
+        static STYX_FORCE_INLINE reg mul( const reg &a, const reg &b ) {
+          return _mm_mul_ps( a, b );
+        }
+        static STYX_FORCE_INLINE reg emax( const reg &a, const reg &b ) {
+          return _mm_max_ps( a, b );
+        }
+        // Lane k of a >= b as bit k.
+        static STYX_FORCE_INLINE uint32 ge_bits( const reg &a, const reg &b ) {
+          return uint32( _mm_movemask_ps( _mm_cmpge_ps( a, b ) ) );
+        }
+        static STYX_FORCE_INLINE fp32 hmax( const reg &a ) {
+          __m128 m = _mm_max_ps( a, _mm_movehl_ps( a, a ) );
+          m        = _mm_max_ss( m, _mm_shuffle_ps( m, m, 1 ) );
+          return _mm_cvtss_f32( m );
+        }
+        // Values i to i + 3, all there.
+        static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return _mm_loadu_ps( a ); }
+        // Values i to i + 3; past e, value i again.
+        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+          if( i + 4 <= e ) {
+            return _mm_loadu_ps( a + i );
+          }
+          return _mm_setr_ps(
+            a[i], a[i + 1 < e ? i + 1 : i], a[i + 2 < e ? i + 2 : i], a[i + 3 < e ? i + 3 : i]
+          );
+        }
+        // The same from doubles, rounded to floats as they load.
+        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) {
+          return _mm_movelh_ps(
+            _mm_cvtpd_ps( _mm_loadu_pd( a ) ), _mm_cvtpd_ps( _mm_loadu_pd( a + 2 ) )
+          );
+        }
+        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+          if( i + 4 <= e ) {
+            return loadu( a + i );
+          }
+          return _mm_setr_ps(
+            fp32( a[i] ), fp32( a[i + 1 < e ? i + 1 : i] ), fp32( a[i + 2 < e ? i + 2 : i] ),
+            fp32( a[i + 3 < e ? i + 3 : i] )
+          );
+        }
+      };
     } // namespace sse
 
     namespace helpers {
-      using lanes = sse::lanes;
+      using lanes   = sse::lanes;
+      using lanes_f = sse::lanes_f;
     } // namespace helpers
   } // namespace batch
 } // namespace styx

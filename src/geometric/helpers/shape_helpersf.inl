@@ -1,9 +1,10 @@
 #pragma once
 
 // The hull readers of shape_helpers.inl on a float hull (hull_dataf): overloads in a file of
-// their own rather than templates, so that each storage can compute its own way (mixed
-// precision may compute some steps in fp32). For now each widens the values it reads to fp64
-// and computes as the double one, so every answer is the double hull's on the widened values.
+// their own rather than templates, so that each storage can compute its own way. Each widens
+// the values it reads to fp64 and computes as the double one, or finds candidates in fp32 and
+// decides them in fp64 (the scans: batch::furthest_along with a bound), so every answer is the
+// double hull's on the widened values.
 
 #include "shape_helpers.inl"
 
@@ -15,7 +16,7 @@ namespace styx {
       }
 
       inline uint32 hull_scan( const hull_dataf &h, const vec3 &d ) {
-        return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
+        return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d, h.bound );
       }
 
       inline fp64 hull_dot( const hull_dataf &h, uint32 v, const vec3 &d ) {

@@ -252,18 +252,23 @@ namespace styx {
     }
 
     inline const hull_dataf *make_hull_dataf( const hull_data &h, mem::arena_ref out ) {
-      hull_dataf *r   = out.push<hull_dataf>();
-      fp32       *x   = out.push_array<fp32>( h.padded_count );
-      fp32       *y   = out.push_array<fp32>( h.padded_count );
-      fp32       *z   = out.push_array<fp32>( h.padded_count );
-      fp32       *nx  = out.push_array<fp32>( h.face_count );
-      fp32       *ny  = out.push_array<fp32>( h.face_count );
-      fp32       *nz  = out.push_array<fp32>( h.face_count );
-      uint32      nbs = h.vertex_count > 0 ? h.vertex_first[h.vertex_count] : 0;
+      hull_dataf *r     = out.push<hull_dataf>();
+      fp32       *x     = out.push_array<fp32>( h.padded_count );
+      fp32       *y     = out.push_array<fp32>( h.padded_count );
+      fp32       *z     = out.push_array<fp32>( h.padded_count );
+      fp32       *nx    = out.push_array<fp32>( h.face_count );
+      fp32       *ny    = out.push_array<fp32>( h.face_count );
+      fp32       *nz    = out.push_array<fp32>( h.face_count );
+      uint32      nbs   = h.vertex_count > 0 ? h.vertex_first[h.vertex_count] : 0;
+      fp32        bound = 0;
       for( uint32 v = 0; v < h.padded_count; ++v ) {
-        x[v] = fp32( h.x[v] );
-        y[v] = fp32( h.y[v] );
-        z[v] = fp32( h.z[v] );
+        x[v]            = fp32( h.x[v] );
+        y[v]            = fp32( h.y[v] );
+        z[v]            = fp32( h.z[v] );
+        const fp32 c[3] = { std::fabs( x[v] ), std::fabs( y[v] ), std::fabs( z[v] ) };
+        for( int k = 0; k < 3; ++k ) {
+          bound = c[k] > bound ? c[k] : bound;
+        }
       }
       for( uint32 f = 0; f < h.face_count; ++f ) {
         nx[f] = fp32( h.normals[f].x );
@@ -286,6 +291,7 @@ namespace styx {
       for( int k = 0; k < 27; ++k ) {
         r->starts[k] = h.starts[k];
       }
+      r->bound    = bound;
       r->volume   = h.volume;
       r->centroid = h.centroid;
       return r;
@@ -300,10 +306,15 @@ namespace styx {
       fp32          *ny      = out.push_array<fp32>( h.face_padded_count );
       fp32          *nz      = out.push_array<fp32>( h.face_padded_count );
       fp32          *offsets = out.push_array<fp32>( h.face_count );
+      fp32           bound   = 0;
       for( uint32 v = 0; v < h.padded_count; ++v ) {
-        x[v] = fp32( h.x[v] );
-        y[v] = fp32( h.y[v] );
-        z[v] = fp32( h.z[v] );
+        x[v]            = fp32( h.x[v] );
+        y[v]            = fp32( h.y[v] );
+        z[v]            = fp32( h.z[v] );
+        const fp32 c[3] = { std::fabs( x[v] ), std::fabs( y[v] ), std::fabs( z[v] ) };
+        for( int k = 0; k < 3; ++k ) {
+          bound = c[k] > bound ? c[k] : bound;
+        }
       }
       for( uint32 f = 0; f < h.face_padded_count; ++f ) {
         nx[f] = fp32( h.nx[f] );
@@ -333,6 +344,7 @@ namespace styx {
       r->face_count        = h.face_count;
       r->face_padded_count = h.face_padded_count;
       r->dimension         = h.dimension;
+      r->bound             = bound;
       r->volume            = h.volume;
       r->centroid          = h.centroid;
       return r;

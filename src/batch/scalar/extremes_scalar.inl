@@ -15,6 +15,11 @@ namespace styx {
         static constexpr std::size_t blocks_from_13 = 768;
         // furthest_along: from how many points the chains beat the max-then-search.
         static constexpr std::size_t chains_from = 12;
+        // furthest_along on fp32 arrays with a bound: from how many points the fp32 filter decided
+        // in fp64 beats the widened scan on average. One float: it gains from 16 points with clang
+        // and, averaged over clang and MSVC, from 16 too (2026-12-19,
+        // explorations/mixed_precision).
+        static constexpr std::size_t filtered_from = 16;
         // furthest_along on vec3s: not measured, as the arrays.
         static constexpr std::size_t chains_aos_from = 12;
       };

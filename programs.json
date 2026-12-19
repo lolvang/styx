@@ -224,6 +224,13 @@
       "source": "explorations/float_shapes/main.cpp"
     },
     {
+      "step": "mixed-precision",
+      "description": "A float hull's support scan computed in fp32: the widened fp64 scan against an fp32 scan and an exact fp32 filter decided in fp64, accuracy and speed per level, in explorations/mixed_precision",
+      "source": "explorations/mixed_precision/main.cpp",
+      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar"],
+      "cpu": "oldest"
+    },
+    {
       "step": "packed-float3",
       "description": "Packed 12-byte float3 arrays against vec3f's 16 bytes in explorations/packed_float3",
       "source": "explorations/packed_float3/main.cpp"
