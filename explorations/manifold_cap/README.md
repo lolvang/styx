@@ -573,6 +573,79 @@ For most shapes the separating frame costs about the same either way; curved sid
 
 ---
 
+### Interval clipping of the outlines
+
+2026-12-19, the third set from the physics engines survey. Bepu clips each of one face's edges against all of the other's edge planes at once, as an interval of the edge's length, keeping its start when inside, where it enters and where it leaves. The plan had it for the cap's edge crossings, but those pair every edge of one cap with every edge of the other, interior edges included, and those aren't half-planes; where the idea fits is the outlines' intersection, which the cap otherwise clips edge by edge (Sutherland-Hodgman), rebuilding the polygon each time. The option `interval_outlines` does it Bepu's way, with the other outline's corners put in between a leaving point and the next entry (none when both lie on one edge in order).
+
+A library test checks it against edge-by-edge clipping on 2,000 random pairs of convex polygons, one inside the other, apart and sharing corners: the same area to 1e-12, and every corner of one on the other's boundary (where corners are shared, edge-by-edge clipping keeps one on a straight stretch that the intervals leave out). Through the cap, the points match on at least 97% of the random pairs of kinds; the rest differ by rounding that tips a reduction.
+
+It doesn't pay. The matrix gives the same points, areas and stability, and a little more time (ns over the cold cap's, geometric mean over the rows, lower is better):
+
+```
+                 cold   default  interval
+ns rest flat     1.00   1.02     1.06
+ns wobble 2      1.00   0.90     0.94
+ns slide         1.00   0.92     0.93
+```
+
+Per row it is slower on most shapes, by up to a quarter on a wheel or frustum lying flat (833 against 1,046 ns), whose outlines have more corners. Edge-by-edge clipping skips an edge that cuts nothing without copying, and stops as soon as the region is empty; the intervals test every pair of edge and line. Left in as an option until a solver can say more (owner 2026-12-19), but it is a candidate for removal.
+
+---
+
+### The rest of the survey: stop 3, depth weighting, per pick
+
+2026-12-19, the last three sets from the physics engines survey, each an option (off by default) with a library test that it gives a result whenever the default does and points on the shapes.
+
+Stop 3 is Box3D's early stop: the clips end once the region has fewer than 3 corners. Depth weighting is the reduction's second pick, the point furthest from the deepest, weighted by depth as Jolt (distance squared times depth squared) or Box3D (distance squared plus 4 depth squared) do; on the face manifold too. Per pick is Box3D's pecking order: each pick of the reduction favours the candidates nearest last frame's points, displaced only by one better by more than 1 / 0.95, in place of the warm choice's one check of the whole set against 0.9 of the cold area.
+
+The matrix's means (ns over the cold cap's, lower is better; area of the points' hull in square units, higher is better; held = share of the poses held up, higher is better; jump = a point's largest move over the shape's, lower is better; flicker = share of frames whose point count changes, lower is better):
+
+```
+                       default  stop 3  depth jolt  depth b3d  per pick
+ns rest flat           1.03     1.02    1.01        1.01       1.01
+ns wobble 0.5          0.71     0.69    0.68        0.70       0.65
+ns pairs               1.08     0.98    0.98        1.00       1.00
+area rest flat         0.530    0.530   0.513       0.530      0.530
+area pairs             4.699    4.699   4.456       4.699      4.682
+held rest tilted 3     39.5%    39.5%   38.0%       39.5%      39.5%
+held wobble 0.5        77.2%    77.2%   76.9%       77.2%      75.5%
+jump wobble 0.5        10.78    10.78   8.74        10.78      14.32
+flicker wobble 0.5     3.9%     3.9%    3.4%        3.9%       5.1%
+```
+
+Stop 3 changes no point and saves at most a few percent, within the noise between runs; on the cap the region rarely drops below 3 corners before the last clips. Box3D's weighting changes nothing on either manifold, since the depth within the margin is small next to the distances across a face. Jolt's weighting keeps deep points, which steadies a wobble a little but gives up 3 to 5% of the area and some held poses, the wrong trade for resting contact. Per pick is cheaper than the warm choice, which runs the reduction twice, but jumps and flickers more, since a single pick can still swap where the whole-set check keeps last frame's set.
+
+None of them pays. They stay as options until a solver can say more (owner 2026-12-19), on the list of candidates to cut.
+
+---
+
+### The survey on the face manifold
+
+The same ideas where they fit the face manifold, which clips its incident face to the prism the reference face sweeps along the normal: interval clipping (both faces seen along the normal, intersected by the cap's interval routine and put back on the incident face), stop 3 on the side-plane clips, Jolt's weighting, and per pick, which uses the history the face manifold is given for the pose shortcut and the warm query. Each set has a history, so they compare with face still (the face manifold given one). Box3D's weighting was in the earlier run and changed nothing.
+
+```
+                       face still  face jolt  face stop 3  face interval  face per pick
+ns rest flat           0.57        0.58       0.58         0.59           0.57
+ns wobble 2            0.45        0.45       0.44         0.45           0.46
+area wobble 0.5        0.403       0.390      0.403        0.403          0.403
+held wobble 2          65.9%       65.9%      65.9%        65.9%          65.7%
+jump wobble 0.5        5.80        59.75      5.80         5.80           5.83
+jump wobble 2          26.83       29.94      26.83        27.45          13.19
+big wobble 2           31.0%       33.0%      31.0%        31.1%          29.7%
+```
+
+The legend is the one above (ns over the cold cap's; jump = a point's largest move over the shape's, lower is better; big = share of frames with a jump over a tenth of the shape's size, lower is better).
+
+Stop 3 changes nothing again, interval clipping gives the same points a little slower, and Jolt's weighting makes the wobble far worse (a jump of 60 against 6 at half a degree), since a small change in depth moves the second pick across the face.
+
+Per pick is the one that pays here. The face manifold had no warm seeding at all, and on the round shapes lying flat (wheel, ellipse, cylinder, frustum, cone) a 2 degree wobble made its points jump about 90 times the shape's move; per pick brings that to about 25, halving the mean, at no cost. On the cap it lost to the warm choice, which the face manifold doesn't have.
+
+Per pick is the face manifold's default since (owner 2026-12-19, pick_keep 0.95), and the matrix's face sets with a history include it; the set "face no pick" turns it off. Run again with the default: face still 13.19 against face no pick 26.83 on the 2 degree wobble's jump, the rest within noise.
+
+Interval clipping first lost area on an ellipse lying flat: its eight corners tie on depth, the reduction breaks ties by order, and turning the outline counter-clockwise had moved its first corner (the ring's deepest) to the end. It now keeps corner 0 first; what differences remain are exact ties in the last pick between symmetric points.
+
+---
+
 ### Open
 
 The still scene showed the cap's real weakness, which the pose shortcut above fixes. On curved sides lying down (wheel, ellipse, cylinder and plate on their side) its points move 130 to 270 times as far as the shape does under 1e-5 noise, last frame's points don't help (they find no candidate within reach), and corners, which follows the shape, does. The face manifold's points stay put there but jump 1,500 times on the polygon box.

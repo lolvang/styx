@@ -900,14 +900,14 @@ namespace {
     cap_manifold_options capo;
   };
 
-  const int  set_count = 14;
+  const int  set_count = 24;
   option_set sets[set_count];
 
   // The default is the cap with last frame's points and the pose shortcut at the library's
   // defaults (0.2 mm and 0.1 degrees).
   void make_sets() {
     for( int k = 0; k < set_count; ++k ) {
-      sets[k].cap  = k >= 2 && k != 11 && k != 13;
+      sets[k].cap  = k >= 2 && k != 11 && k != 13 && k != 18 && k < 20;
       sets[k].warm = k >= 3;
     }
     const fp64 deg             = 3.141592653589793 / 180;
@@ -937,6 +937,31 @@ namespace {
     sets[12].capo.warm_query = false;
     sets[13].name            = "face no wq";
     sets[13].face.warm_query = false;
+    // From the physics engines survey: the outlines intersected by Bepu's interval clipping.
+    sets[14].name                   = "interval";
+    sets[14].capo.interval_outlines = true;
+    // The rest of the survey: Box3D's early stop of the clips below 3 corners; the reduction's
+    // second pick weighted by depth as Jolt and Box3D do (also on the face manifold); Box3D's
+    // per-pick hysteresis instead of the warm choice's whole-set check.
+    sets[15].name           = "stop 3";
+    sets[15].capo.clip_stop = true;
+    sets[16].name           = "depth jolt";
+    sets[16].capo.far_pick  = far_pick_jolt;
+    sets[17].name           = "depth b3d";
+    sets[17].capo.far_pick  = far_pick_box3d;
+    sets[18].name           = "face b3d";
+    sets[18].face.far_pick  = far_pick_box3d;
+    sets[19].name           = "per pick";
+    sets[19].capo.pick_keep = 0.95;
+    // The same on the face manifold (with a history, as face still).
+    sets[20].name               = "face jolt";
+    sets[20].face.far_pick      = far_pick_jolt;
+    sets[21].name               = "face stop 3";
+    sets[21].face.clip_stop     = true;
+    sets[22].name               = "face interval";
+    sets[22].face.interval_clip = true;
+    sets[23].name               = "face no pick";
+    sets[23].face.pick_keep     = 0;
   }
 
   manifold_res run_set(
@@ -1428,8 +1453,8 @@ namespace {
     const int            reps      = small ? 2 : 10;
     const fp64           gaps[]    = { 0.002, 0.02, 0.2, 2 };
     const int            gap_count = 4;
-    cap_manifold_options warm, cold;
-    cold.warm_query = false;
+    cap_manifold_options warm_o, cold_o;
+    cold_o.warm_query = false;
     static shape            lifted[gap_count][128];
     static manifold_history hist[128];
     static scene_frames     f;
@@ -1473,7 +1498,7 @@ namespace {
       uint32 sink = 0;
       for( int g = 0; g < gap_count; ++g ) {
         for( int w = 0; w < 2; ++w ) {
-          const cap_manifold_options &o    = w == 0 ? cold : warm;
+          const cap_manifold_options &o    = w == 0 ? cold_o : warm_o;
           fp64                        best = 1e300;
           for( int rep = 0; rep < reps; ++rep ) {
             const int64 t0 = os::ticks();
@@ -1535,7 +1560,14 @@ namespace {
       "by the 2D hull; vertices, corners, deep = the candidate modes; still 1 = the shortcut at\n"
       "1 mm and 0.5 degrees; face still = the face manifold with last frame's result and its\n"
       "default shortcut and warm query; no wq, face no wq = the cap and the face manifold with\n"
-      "the contact query from the shapes' centres (MPR) instead. Ground scenes:\n"
+      "the contact query from the shapes' centres (MPR) instead; interval = the outlines\n"
+      "intersected by Bepu's interval clipping instead of edge by edge; stop 3 = the clips end\n"
+      "below 3 corners (Box3D); depth jolt, depth b3d, face b3d = the reduction's second pick\n"
+      "weighted by depth (Jolt: distance^2 depth^2, Box3D: distance^2 + 4 depth^2), face b3d on\n"
+      "the face manifold; per pick = Box3D's 0.95 hysteresis on each pick instead of the warm\n"
+      "choice's check of the whole set; face jolt, face stop 3, face interval, face no pick =\n"
+      "the same on the face manifold (no pick: per pick off, the default since), given a\n"
+      "history as face still. Ground scenes:\n"
       "each row (a core kind in a pose, or a hull kind, 8 hulls in turn) 1 mm into a ground box,\n"
       "margin 1 cm; rest = single\n"
       "poses, flat or tilted 3 degrees; wobble = 0.5 or 2 degrees wobble and a 0.05 degree turn\n"
