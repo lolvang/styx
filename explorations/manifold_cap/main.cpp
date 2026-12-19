@@ -1824,6 +1824,63 @@ int main( int argc, char **argv ) {
     return 0;
   }
 
+  if( argc > 1 && std::strcmp( argv[1], "scene" ) == 0 ) {
+    // A scene file of four hull kinds resting on the ground, tilted 1 degree, 1 mm deep, side by
+    // side: frame 0 with the library's manifold, frame 1 with the cap manifold, for a renderer
+    // (charon) to draw. The file goes to argv[2], or manifold_cap.scene. The contacts are under
+    // the hulls, so the ground is left out and drawn as a square of lines round each hull, and
+    // the camera looks up at the hulls from below it.
+    const char *path          = argc > 2 ? argv[2] : "manifold_cap.scene";
+    const int   scene_kinds[] = { 1, 2, 5, 6 };
+    const vec3  colours[] =
+      { vec3( 0.8, 0.18, 0.12 ), vec3( 0.25, 0.3, 0.8 ), vec3( 0.9, 0.55, 0.1 ),
+        vec3( 0.2, 0.65, 0.25 ) };
+    shape hulls[4];
+    for( int i = 0; i < 4; ++i ) {
+      const uint32     n = make_points( scene_kinds[i], rng, pts );
+      const hull_data *h = make_hull_data( pts, n, arena, scratch );
+      const uint32     face =
+        uint32( rng.drand( 0, h->face_count - 1e-9 ) ); // a face turned down, as the resting scene
+      quat q   = rotation_onto( h->normals[face], vec3( 0, -1, 0 ) );
+      q        = turn( vec3( 1, 0, 0.3 ), 1 * 3.141592653589793 / 180 ) * q;
+      hulls[i] = rest( h, q, -4.5 + 3 * i, 0, 0.001 );
+    }
+    scene_file f;
+    set_sun( f, -40, 35 );
+    set_camera( f, vec3( 0, -5, 4.5 ), vec3( 0, 0, 0 ), 40 );
+    for( int method = 0; method < 2; ++method ) {
+      if( method == 1 ) {
+        next_frame( f );
+      }
+      for( int i = 0; i < 4; ++i ) {
+        add_object( f, hulls[i], colours[i] );
+        const fp64 x = -4.5 + 3 * i, e = 1.3;
+        const vec3 grey( 0.5, 0.5, 0.5 );
+        add_line( f, vec3( x - e, 0, -e ), vec3( x + e, 0, -e ), grey, 1 );
+        add_line( f, vec3( x + e, 0, -e ), vec3( x + e, 0, e ), grey, 1 );
+        add_line( f, vec3( x + e, 0, e ), vec3( x - e, 0, e ), grey, 1 );
+        add_line( f, vec3( x - e, 0, e ), vec3( x - e, 0, -e ), grey, 1 );
+        const manifold_res m = manifold_by( method, hulls[i], ground, scratch, margin );
+        add_manifold( f, m, 0.4 );
+        std::printf(
+          "%-14s %-8s %u points\n", kind_names[scene_kinds[i]], method == 0 ? "library" : "cap",
+          m.count
+        );
+        scratch.reset();
+      }
+    }
+    const col::str text = write_scene_file( f, scratch, arena );
+    FILE          *out  = std::fopen( path, "wb" );
+    if( out == nullptr ) {
+      std::printf( "can't write %s\n", path );
+      return 1;
+    }
+    std::fwrite( text.data, 1, text.size, out );
+    std::fclose( out );
+    std::printf( "wrote %s, %zu bytes\n", path, text.size );
+    return 0;
+  }
+
   if( argc > 1 && std::strcmp( argv[1], "debug" ) == 0 ) {
     const uint32     n   = make_points( 4, rng, pts );
     const hull_data *h   = make_hull_data( pts, n, arena, scratch );
