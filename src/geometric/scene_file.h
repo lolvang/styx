@@ -37,6 +37,8 @@ namespace styx {
     //                                                elevation above the horizon (once)
     //   frame                                        starts a frame; items before the first
     //                                                frame line are in frame 0
+    //   title TEXT                                   the frame's title, the rest of the line
+    //                                                (for a renderer to label it with)
     //
     //   KIND  PX PY PZ  QX QY QZ QW  RADIUS  SIZES...  [colour R G B] [noshadow]
     //                                                a shape: its position, rotation (a quat),
@@ -100,10 +102,12 @@ namespace styx {
     };
 
     // Where a frame's items start in the file's arrays; they run to the next frame's start.
+    // The title is in the file's texts arena; empty when it has none.
     struct scene_frame {
-      uint32 first_object;
-      uint32 first_mark;
-      uint32 first_contact;
+      uint32   first_object;
+      uint32   first_mark;
+      uint32   first_contact;
+      col::str title = col::str();
     };
 
     struct scene_camera {
@@ -135,6 +139,7 @@ namespace styx {
       mem::typed_growing_arena<scene_contact> contacts;
       mem::typed_growing_arena<scene_frame>   frames;
       mem::growing_arena                      hulls;
+      mem::growing_arena                      texts; // the frames' titles
       scene_camera                            camera;
       scene_sun                               sun;
 
@@ -146,6 +151,7 @@ namespace styx {
       col::slice<const scene_object>  objects;
       col::slice<const scene_mark>    marks;
       col::slice<const scene_contact> contacts;
+      col::str                        title; // empty when the frame has none
     };
     uint32            frame_count( const scene_file &f );
     scene_frame_items frame_items( const scene_file &f, uint32 frame );
@@ -179,6 +185,9 @@ namespace styx {
     void set_camera( scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees = 40 );
     void set_sun( scene_file &f, fp64 azimuth, fp64 elevation );
     void next_frame( scene_file &f );
+    // The last frame's title, copied into the file; a line break in it becomes a space, so it
+    // stays one line of the text.
+    void set_title( scene_file &f, col::str_slice title );
 
     // The scene as text, in the arena. Hull vertices are written from the hulls' data. Memory:
     // the text, at most 25 bytes and a space per number; it is built by doubling, so up to twice

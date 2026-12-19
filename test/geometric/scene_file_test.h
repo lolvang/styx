@@ -54,6 +54,7 @@ namespace styx {
       add_dot( f, vec3( 1, 2, 3 ) );
       add_line( f, vec3( 0, 0, 0 ), vec3( 1, 1, 1 ), vec3( 1, 0, 0 ), 3 );
       add_contact( f, 0, 1 );
+      set_title( f, "the library's manifold\nsecond line" );
       next_frame( f );
       const uint32 index = add_object( f, shapes[6] );
       CHECK( index == 0 );
@@ -109,7 +110,9 @@ namespace styx {
       REQUIRE( first.contacts.count == 1 );
       CHECK( first.contacts[0].b == 1 );
 
+      CHECK( first.title == col::str_slice( "the library's manifold second line" ) );
       const scene_frame_items second = frame_items( g, 1 );
+      CHECK( second.title.size == 0 );
       REQUIRE( second.objects.count == 4 );
       const geometric::hull_data    *read_hull = first.objects[10].body.core.params.hull.data;
       const geometric::polygon_hull *read_polygon =

@@ -258,7 +258,8 @@ namespace styx {
         scene_file_helpers::initial_items, scene_file_helpers::step_items,
         scene_file_helpers::item_cap
       ),
-      hulls( 1 << 16, 1 << 20, std::size_t( 1 ) << 32 ) {
+      hulls( 1 << 16, 1 << 20, std::size_t( 1 ) << 32 ),
+      texts( 1 << 12, 1 << 16, std::size_t( 1 ) << 30 ) {
       frames.push( scene_frame{ 0, 0, 0 } );
     }
 
@@ -281,6 +282,7 @@ namespace styx {
       items.contacts = col::slice<const scene_contact>{
         f.contacts.data() + start.first_contact, end.first_contact - start.first_contact
       };
+      items.title = start.title;
       return items;
     }
 
@@ -339,6 +341,16 @@ namespace styx {
       f.sun.elevation = elevation;
     }
 
+    inline void set_title( scene_file &f, col::str_slice title ) {
+      char *text = f.texts.push_array<char>( title.size + 1 );
+      for( std::size_t i = 0; i < title.size; ++i ) {
+        const char c = title.data[i];
+        text[i]      = c == '\n' || c == '\r' ? ' ' : c;
+      }
+      text[title.size]       = 0;
+      f.frames.last()->title = col::str( text, title.size );
+    }
+
     inline void next_frame( scene_file &f ) {
       f.frames.push(
         scene_frame{
@@ -382,6 +394,11 @@ namespace styx {
         const scene_frame_items items = frame_items( f, i );
         if( frames > 1 ) {
           b.append( "frame\n" );
+        }
+        if( items.title.size != 0 ) {
+          b.append( "title " );
+          b.append( items.title );
+          b.append( '\n' );
         }
         for( std::size_t j = 0; j < items.objects.count; ++j ) {
           const void  *hull = hull_of( items.objects[j].body.core );
@@ -447,6 +464,9 @@ namespace styx {
           f.sun.azimuth   = r.number();
           f.sun.elevation = r.number();
           f.sun.set       = true;
+        } else if( key == col::str_slice( "title" ) ) {
+          set_title( f, col::trim( r.rest ) );
+          r.rest = col::str_slice();
         } else if( key == col::str_slice( "frame" ) ) {
           // The first frame line starts frame 0 when nothing came before it.
           const bool empty =

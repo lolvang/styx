@@ -33886,6 +33886,8 @@ namespace styx {
     //                                                elevation above the horizon (once)
     //   frame                                        starts a frame; items before the first
     //                                                frame line are in frame 0
+    //   title TEXT                                   the frame's title, the rest of the line
+    //                                                (for a renderer to label it with)
     //
     //   KIND  PX PY PZ  QX QY QZ QW  RADIUS  SIZES...  [colour R G B] [noshadow]
     //                                                a shape: its position, rotation (a quat),
@@ -33949,10 +33951,12 @@ namespace styx {
     };
 
     // Where a frame's items start in the file's arrays; they run to the next frame's start.
+    // The title is in the file's texts arena; empty when it has none.
     struct scene_frame {
-      uint32 first_object;
-      uint32 first_mark;
-      uint32 first_contact;
+      uint32   first_object;
+      uint32   first_mark;
+      uint32   first_contact;
+      col::str title = col::str();
     };
 
     struct scene_camera {
@@ -33984,6 +33988,7 @@ namespace styx {
       mem::typed_growing_arena<scene_contact> contacts;
       mem::typed_growing_arena<scene_frame>   frames;
       mem::growing_arena                      hulls;
+      mem::growing_arena                      texts; // the frames' titles
       scene_camera                            camera;
       scene_sun                               sun;
 
@@ -33995,6 +34000,7 @@ namespace styx {
       col::slice<const scene_object>  objects;
       col::slice<const scene_mark>    marks;
       col::slice<const scene_contact> contacts;
+      col::str                        title; // empty when the frame has none
     };
     uint32            frame_count( const scene_file &f );
     scene_frame_items frame_items( const scene_file &f, uint32 frame );
@@ -34028,6 +34034,9 @@ namespace styx {
     void set_camera( scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees = 40 );
     void set_sun( scene_file &f, fp64 azimuth, fp64 elevation );
     void next_frame( scene_file &f );
+    // The last frame's title, copied into the file; a line break in it becomes a space, so it
+    // stays one line of the text.
+    void set_title( scene_file &f, col::str_slice title );
 
     // The scene as text, in the arena. Hull vertices are written from the hulls' data. Memory:
     // the text, at most 25 bytes and a space per number; it is built by doubling, so up to twice
@@ -34310,7 +34319,8 @@ namespace styx {
         scene_file_helpers::initial_items, scene_file_helpers::step_items,
         scene_file_helpers::item_cap
       ),
-      hulls( 1 << 16, 1 << 20, std::size_t( 1 ) << 32 ) {
+      hulls( 1 << 16, 1 << 20, std::size_t( 1 ) << 32 ),
+      texts( 1 << 12, 1 << 16, std::size_t( 1 ) << 30 ) {
       frames.push( scene_frame{ 0, 0, 0 } );
     }
 
@@ -34333,6 +34343,7 @@ namespace styx {
       items.contacts = col::slice<const scene_contact>{
         f.contacts.data() + start.first_contact, end.first_contact - start.first_contact
       };
+      items.title = start.title;
       return items;
     }
 
@@ -34391,6 +34402,16 @@ namespace styx {
       f.sun.elevation = elevation;
     }
 
+    inline void set_title( scene_file &f, col::str_slice title ) {
+      char *text = f.texts.push_array<char>( title.size + 1 );
+      for( std::size_t i = 0; i < title.size; ++i ) {
+        const char c = title.data[i];
+        text[i]      = c == '\n' || c == '\r' ? ' ' : c;
+      }
+      text[title.size]       = 0;
+      f.frames.last()->title = col::str( text, title.size );
+    }
+
     inline void next_frame( scene_file &f ) {
       f.frames.push(
         scene_frame{
@@ -34434,6 +34455,11 @@ namespace styx {
         const scene_frame_items items = frame_items( f, i );
         if( frames > 1 ) {
           b.append( "frame\n" );
+        }
+        if( items.title.size != 0 ) {
+          b.append( "title " );
+          b.append( items.title );
+          b.append( '\n' );
         }
         for( std::size_t j = 0; j < items.objects.count; ++j ) {
           const void  *hull = hull_of( items.objects[j].body.core );
@@ -34499,6 +34525,9 @@ namespace styx {
           f.sun.azimuth   = r.number();
           f.sun.elevation = r.number();
           f.sun.set       = true;
+        } else if( key == col::str_slice( "title" ) ) {
+          set_title( f, col::trim( r.rest ) );
+          r.rest = col::str_slice();
         } else if( key == col::str_slice( "frame" ) ) {
           // The first frame line starts frame 0 when nothing came before it.
           const bool empty =

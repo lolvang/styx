@@ -1852,6 +1852,7 @@ int main( int argc, char **argv ) {
       if( method == 1 ) {
         next_frame( f );
       }
+      set_title( f, method == 0 ? "face manifold" : "cap manifold" );
       for( int i = 0; i < 4; ++i ) {
         add_object( f, hulls[i], colours[i] );
         const fp64 x = -4.5 + 3 * i, e = 1.3;
