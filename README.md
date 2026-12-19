@@ -901,6 +901,7 @@ struct manifold_options {
   fp64   still_move         = 0.02;   // the pose shortcut: times the margin; 0 turns it off
   fp64   still_angle        = 0.0017; // radians (0.1 degrees)
   uint32 still_limit        = 0;      // reused frames in a row before a new query; 0: no limit
+  bool   warm_query         = true;   // with a history: GJK from last frame's normal, not MPR
 };
 
 manifold_res manifold( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
@@ -965,6 +966,7 @@ struct cap_manifold_options {
   fp64                 still_move    = 0.02; // the pose shortcut, as manifold_options'
   fp64                 still_angle   = 0.0017;
   uint32               still_limit   = 0;
+  bool                 warm_query    = true; // as manifold_options'
   cap_manifold_counts *counts        = nullptr; // sums of the caps' sizes, for measuring
 };
 
@@ -1005,6 +1007,15 @@ The result and the history count the frames in a row the points have been reused
 anew). With the still limit above 0, the frame after that many reuses is found anew whatever the
 pose; a caller can also read the count and decide, say to refresh every n-th frame or when
 something else about the pair changed.
+
+When the shortcut doesn't hold, the warm query starts the contact query from last frame's normal:
+GJK, then EPA when deep, as `gjk_epa_contact`, instead of `contact`'s MPR from the shapes'
+centres; the old normal then also replaces the direction argument. Sliding and wobbling it saves
+60 to 300 ns a manifold with the same points. On the frame a pair comes apart it loses MPR's early
+exit and finds the full distance instead: about the same cost for most shapes, up to 200 ns more
+for a curved side lying down, and 40 to 300 ns more when the pair jumped far apart. That result
+has no points, so the next frame's history is empty and the query is `contact` again. It is on by
+default; without a history nothing changes.
 
 ### MPR
 

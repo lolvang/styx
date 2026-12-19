@@ -410,6 +410,8 @@ namespace styx {
       face.still_angle = 0.01;
       cap.still_move   = 0.1;
       cap.still_angle  = 0.01;
+      face.warm_query  = false; // the query from the centres, against which the warm one is checked
+      cap.warm_query   = false;
       for( int which = 0; which < 2; ++which ) {
         const vec3   at = vec3( 0, 0, 0 );
         manifold_res m =
@@ -471,6 +473,26 @@ namespace styx {
                                       cap_manifold( moved, ground, scratch, margin, at, h2, cap );
         CHECK( r.contact.mpr_iterations + r.contact.gjk_iterations > 0 );
         CHECK( r.count == 4 );
+
+        // The same with the warm query: GJK from last frame's normal, no MPR, the same points.
+        manifold_options     wf = face;
+        cap_manifold_options wc = cap;
+        wf.warm_query           = true;
+        wc.warm_query           = true;
+        const manifold_res w    = which == 0 ?
+                                    manifold( moved, ground, scratch, margin, at, h2, wf ) :
+                                    cap_manifold( moved, ground, scratch, margin, at, h2, wc );
+        CHECK( w.contact.mpr_iterations == 0 );
+        CHECK( w.contact.gjk_iterations > 0 );
+        CHECK( w.count == r.count );
+        CHECK( std::fabs( w.contact.distance - r.contact.distance ) < 1e-12 );
+        for( uint32 j = 0; j < w.count; ++j ) {
+          bool found = false;
+          for( uint32 i = 0; i < r.count; ++i ) {
+            found = found || len( w.points[j].point_b - r.points[i].point_b ) < 1e-9;
+          }
+          CHECK( found );
+        }
       }
       CHECK( scratch.pos() == 0 );
     }

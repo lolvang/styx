@@ -83,6 +83,10 @@ namespace styx {
       fp64   still_move  = 0.02;
       fp64   still_angle = 0.0017453292519943296; // 0.1 degrees
       uint32 still_limit = 0;
+      // With a history, when the pose shortcut doesn't hold: the contact query is GJK started
+      // from last frame's normal (gjk_epa_contact()) instead of contact()'s MPR from the
+      // shapes' centres. The old normal then also replaces the direction argument.
+      bool warm_query = true;
     };
 
     // margin and direction as contact(); history from last frame, or none, for the pose
@@ -143,6 +147,8 @@ namespace styx {
       fp64   still_move  = 0.02;
       fp64   still_angle = 0.0017453292519943296;
       uint32 still_limit = 0;
+      // The warm contact query, as manifold_options'.
+      bool warm_query = true;
       // Where to add the counts; none when null.
       cap_manifold_counts *counts = nullptr;
     };

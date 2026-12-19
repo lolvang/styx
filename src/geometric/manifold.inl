@@ -7,12 +7,35 @@ namespace styx {
     namespace helpers {
       inline manifold_res face_manifold(
         const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
-        const manifold_options &options
+        const vec3 &warm_normal, const manifold_options &options
       );
       inline manifold_res cap_manifold_found(
         const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
-        const manifold_history &history, const cap_manifold_options &options
+        const vec3 &warm_normal, const manifold_history &history,
+        const cap_manifold_options &options
       );
+
+      // The contact query: contact(), or, given last frame's normal (not zero), GJK started from
+      // it and EPA when deep (gjk_epa_contact()), so a resting pair skips MPR's walk in from the
+      // shapes' centres.
+      inline contact_res manifold_query(
+        const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
+        const vec3 &warm_normal
+      ) {
+        if( warm_normal.x == 0 && warm_normal.y == 0 && warm_normal.z == 0 ) {
+          return contact( a, b, scratch, margin, direction );
+        }
+        return gjk_epa_contact( a, b, scratch, margin, warm_normal );
+      }
+
+      // Last frame's normal in world space when the warm query is on and there is a history,
+      // else zero.
+      inline vec3 warm_normal_of( const shape &b, const manifold_history &history, bool on ) {
+        if( !on || history.count == 0 ) {
+          return vec3( 0, 0, 0 );
+        }
+        return rotate( history.normal_b, b.rotation );
+      }
 
       // A's position and rotation in B's space, as the result keeps them.
       inline void set_found_pose( manifold_res &res, const shape &a, const shape &b ) {
@@ -99,7 +122,10 @@ namespace styx {
       ) {
         return res;
       }
-      res = helpers::face_manifold( a, b, scratch, margin, direction, options );
+      res = helpers::face_manifold(
+        a, b, scratch, margin, direction, helpers::warm_normal_of( b, history, options.warm_query ),
+        options
+      );
       helpers::set_found_pose( res, a, b );
       return res;
     }
@@ -107,10 +133,10 @@ namespace styx {
     namespace helpers {
       inline manifold_res face_manifold(
         const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
-        const manifold_options &options
+        const vec3 &warm_normal, const manifold_options &options
       ) {
         manifold_res res;
-        res.contact = contact( a, b, scratch, margin, direction );
+        res.contact = manifold_query( a, b, scratch, margin, direction, warm_normal );
         res.normal  = res.contact.normal;
         res.count   = 0;
         for( uint32 k = 0; k < 4; ++k ) {
@@ -335,9 +361,15 @@ namespace styx {
         return res;
       }
       if( !helpers::has_cap( a ) || !helpers::has_cap( b ) ) {
-        res = helpers::face_manifold( a, b, scratch, margin, direction, manifold_options() );
+        res = helpers::face_manifold(
+          a, b, scratch, margin, direction,
+          helpers::warm_normal_of( b, history, options.warm_query ), manifold_options()
+        );
       } else {
-        res = helpers::cap_manifold_found( a, b, scratch, margin, direction, history, options );
+        res = helpers::cap_manifold_found(
+          a, b, scratch, margin, direction,
+          helpers::warm_normal_of( b, history, options.warm_query ), history, options
+        );
       }
       helpers::set_found_pose( res, a, b );
       return res;
@@ -346,7 +378,8 @@ namespace styx {
     namespace helpers {
       inline manifold_res cap_manifold_found(
         const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
-        const manifold_history &history, const cap_manifold_options &options
+        const vec3 &warm_normal, const manifold_history &history,
+        const cap_manifold_options &options
       ) {
         helpers::cap_work wk;
         manifold_res     &res = wk.res;
@@ -356,7 +389,7 @@ namespace styx {
         wk.history            = &history;
         wk.options            = &options;
         wk.counts             = options.counts;
-        res.contact           = contact( a, b, scratch, margin, direction );
+        res.contact           = manifold_query( a, b, scratch, margin, direction, warm_normal );
         for( uint32 k = 0; k < 4; ++k ) {
           res.points[k].point_a  = vec3( 0, 0, 0 );
           res.points[k].point_b  = vec3( 0, 0, 0 );
