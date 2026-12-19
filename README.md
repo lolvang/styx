@@ -763,6 +763,62 @@ With T the triangle budget (at least 128), `out` gets at most 84 · T + 256 byte
 bytes per triangle in practice. `scratch` needs about 22 KB at least, then up to about 110
 bytes per triangle of T when the error drives refinement to the budget.
 
+### Scene files
+
+A scene file is a scene as text, for looking at a simulation's setup in a renderer: its shapes
+with a colour each, marks drawn over them (dots, lines and arrows, such as a manifold's points
+and normal), contacts for the renderer to find, and optionally a camera and a sun, in frames.
+The simulation builds a `scene_file` and writes it, the renderer reads it at run time, so a new
+setup needs no rebuild of the renderer. Both directions are in styx so the format is defined in
+one place. The library does no file I/O: the text is built in an arena and read from a slice.
+
+```cpp
+scene_file f; // frame 0 exists from the start
+uint32 add_object( scene_file &f, const shape &body, const vec3 &colour = vec3( 0.7, 0.7, 0.7 ),
+                   bool casts_shadow = true ); // the object's index in its frame
+void add_dot( scene_file &f, const vec3 &at, ... );           // colour, radius in pixels
+void add_line( scene_file &f, const vec3 &from, const vec3 &to, ... );   // colour, width
+void add_arrow( scene_file &f, const vec3 &from, const vec3 &to, ... );  // colour, width, head
+void add_contact( scene_file &f, uint32 a, uint32 b ); // objects of the frame, for the reader
+void add_manifold( scene_file &f, const manifold_res &m, fp64 normal_length = 0.35, ... );
+void set_camera( scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees = 40 );
+void set_sun( scene_file &f, fp64 azimuth, fp64 elevation ); // degrees, 0 behind the camera
+void next_frame( scene_file &f );
+
+col::str write_scene_file( const scene_file &f, mem::arena_ref a );
+scene_file_read_res read_scene_file( col::str_slice text, mem::arena_ref scratch );
+                                    // { file, error (null when it read), line }
+scene_frame_items frame_items( const scene_file &f, uint32 frame ); // the frame's slices
+```
+
+The format is a line per item, its fields separated by spaces; blank lines and lines starting
+with `#` are skipped, and the first line is `styx-scene 1`, the format's version. Numbers are
+written as the shortest text that reads back exactly, so a scene reads back as it was written.
+Optional fields follow the required ones, a word and its numbers each, in any order; left out,
+they take their defaults.
+
+```
+styx-scene 1
+camera eye 0 3.4 7 target 0 0.2 -0.4 fov 40
+sun -70 40
+frame
+box 0 -0.25 -1  0 0 0 1  0  7 0.25 4  colour 0.3 0.28 0.25 noshadow
+point -3.2 0.5 0.6  0 0 0 1  0.5  colour 0.8 0.18 0.12
+dot -3.2 0 0.6 colour 1 0.85 0.05 radius 5
+arrow -3.2 0 0.6 -3.2 0.35 0.6 colour 0.95 0.95 0.95 width 2 head 12
+contact 1 0
+```
+
+A shape's line is its kind, then its position, rotation (a quaternion, x y z w), radius and the
+core's sizes (`shape_params`), so the sizes are the core's and not the `make_*` call's: a sphere
+is a `point` with a radius, and a frustum's sizes are its core's bottom and top. A hull's sizes
+are its vertex count and vertices; the reader rebuilds it from them with no simplification,
+which gives the same hull. `scene_file.h` lists every kind's sizes.
+
+A `frame` line starts a frame; items before the first one are in frame 0. A renderer may draw a
+sequence as separate pictures or tile them. Binary versions can come later if text proves too
+slow or large.
+
 ### Distance and intersection
 
 `distance` and `gjk_intersect` work on any two shapes, of any kinds, through their support
@@ -1473,7 +1529,7 @@ src/
                       shape.h the shapes and their support functions; hull.h convex hulls;
                       debug_mesh.h meshes for drawing them; gjk.h distance and intersection;
                       contact.h contact; manifold.h contact manifolds; mpr.h MPR and
-                      intersect)
+                      intersect; scene_file.h scenes as text, for a renderer)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;

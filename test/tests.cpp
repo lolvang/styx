@@ -144,6 +144,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 
 #include "./geometric/manifold_test.h"
 #include "./geometric/mpr_test.h"
+#include "./geometric/scene_file_test.h"
 #include "./geometric/shape_test.h"
 #include "./math_test.h"
 #include "./memory/arena_test.h"

@@ -1,0 +1,502 @@
+#pragma once
+
+namespace styx {
+  namespace geometric {
+    namespace scene_file_helpers {
+      // The kinds' names in the file, by shape_type, and how many of the core's sizes each has
+      // (hulls: their vertices instead).
+      constexpr const char *kind_names[11] = { "point",   "segment", "rectangle",   "disc",
+                                               "ellipse", "box",     "ellipsoid",   "cylinder",
+                                               "frustum", "hull",    "polygon_hull" };
+      constexpr uint32      kind_sizes[11] = { 0, 1, 2, 1, 2, 3, 3, 2, 4, 0, 0 };
+
+      constexpr std::size_t initial_items = 64;
+      constexpr std::size_t step_items    = 4096;
+      constexpr std::size_t item_cap      = std::size_t( 1 ) << 24;
+
+      inline void append_number( col::string_builder &b, fp64 v ) {
+        b.append( ' ' );
+        b.append_fp64( v );
+      }
+
+      inline void append_vec3( col::string_builder &b, const vec3 &v ) {
+        append_number( b, v.x );
+        append_number( b, v.y );
+        append_number( b, v.z );
+      }
+
+      inline void append_colour( col::string_builder &b, const vec3 &c ) {
+        b.append( " colour" );
+        append_vec3( b, c );
+      }
+
+      // A hull's vertices: the count, then x y z of each.
+      inline void append_points(
+        col::string_builder &b, const fp64 *x, const fp64 *y, const fp64 *z, uint32 count
+      ) {
+        b.append( ' ' );
+        b.append_uint( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          append_number( b, x[i] );
+          append_number( b, y[i] );
+          append_number( b, z[i] );
+        }
+      }
+
+      inline void append_object( col::string_builder &b, const scene_object &o ) {
+        const shape_core &core = o.body.core;
+        b.append( col::str_slice( kind_names[core.type] ) );
+        append_vec3( b, o.body.position );
+        append_number( b, o.body.rotation.x );
+        append_number( b, o.body.rotation.y );
+        append_number( b, o.body.rotation.z );
+        append_number( b, o.body.rotation.w );
+        append_number( b, core.radius );
+        if( core.type == shape_hull ) {
+          const hull_data *h = core.params.hull.data;
+          append_points( b, h->x, h->y, h->z, h->vertex_count );
+        } else if( core.type == shape_polygon_hull ) {
+          const polygon_hull *h = core.params.polygon_hull.data;
+          append_points( b, h->x, h->y, h->z, h->vertex_count );
+        } else {
+          for( uint32 i = 0; i < kind_sizes[core.type]; ++i ) {
+            append_number( b, core.params.values[i] );
+          }
+        }
+        append_colour( b, o.colour );
+        if( !o.casts_shadow ) {
+          b.append( " noshadow" );
+        }
+        b.append( '\n' );
+      }
+
+      inline void append_mark( col::string_builder &b, const scene_mark &m ) {
+        switch( m.kind ) {
+          case scene_dot: {
+            b.append( "dot" );
+            append_vec3( b, m.from );
+            append_colour( b, m.colour );
+            b.append( " radius" );
+            append_number( b, m.size );
+          } break;
+          case scene_line: {
+            b.append( "line" );
+            append_vec3( b, m.from );
+            append_vec3( b, m.to );
+            append_colour( b, m.colour );
+            b.append( " width" );
+            append_number( b, m.size );
+          } break;
+          case scene_arrow: {
+            b.append( "arrow" );
+            append_vec3( b, m.from );
+            append_vec3( b, m.to );
+            append_colour( b, m.colour );
+            b.append( " width" );
+            append_number( b, m.size );
+            b.append( " head" );
+            append_number( b, m.head );
+          } break;
+        }
+        b.append( '\n' );
+      }
+
+      inline bool is_space( char c ) { return c == ' ' || c == '\t' || c == '\r'; }
+
+      // One line's fields, read in order. A field that is missing or isn't what was asked for
+      // sets failed (with what was expected), and the reads after it give zeros.
+      struct line_reader {
+        col::str_slice rest;
+        const char    *failed = nullptr;
+
+        explicit line_reader( col::str_slice line ) : rest( line ) {}
+
+        // The next field, or empty at the end of the line.
+        col::str_slice word() {
+          std::size_t i = 0;
+          while( i < rest.size && is_space( rest.data[i] ) ) {
+            ++i;
+          }
+          std::size_t end = i;
+          while( end < rest.size && !is_space( rest.data[end] ) ) {
+            ++end;
+          }
+          const col::str_slice field = col::sub( rest, i, end );
+          rest                       = col::drop( rest, end );
+          return field;
+        }
+
+        bool done() { return col::trim( rest ).size == 0; }
+
+        fp64 number() {
+          const col::str_slice field = word();
+          if( failed != nullptr ) {
+            return 0;
+          }
+          if( field.size == 0 ) {
+            failed = "the line ends before the item's fields do";
+            return 0;
+          }
+          const col::parsed_fp64 p = col::parse_fp64( field );
+          if( !p.ok || p.rest.size != 0 ) {
+            failed = "expected a number";
+            return 0;
+          }
+          return p.value;
+        }
+
+        uint32 count() {
+          const col::str_slice field = word();
+          if( failed != nullptr ) {
+            return 0;
+          }
+          if( field.size == 0 ) {
+            failed = "the line ends before the item's fields do";
+            return 0;
+          }
+          const col::parsed_uint64 p = col::parse_uint64( field );
+          if( !p.ok || p.rest.size != 0 || p.value > 0xffffffffu ) {
+            failed = "expected a whole number";
+            return 0;
+          }
+          return uint32( p.value );
+        }
+
+        vec3 vector() {
+          const fp64 x = number();
+          const fp64 y = number();
+          const fp64 z = number();
+          return vec3( x, y, z );
+        }
+      };
+
+      // The shape kind with this name; 11 when there is none.
+      inline uint32 shape_kind( col::str_slice name ) {
+        for( uint32 i = 0; i < 11; ++i ) {
+          if( name == col::str_slice( kind_names[i] ) ) {
+            return i;
+          }
+        }
+        return 11;
+      }
+
+      // A hull line's vertices, rebuilt as the hull they span, its data in the scene's hulls.
+      struct read_hull_res {
+        const hull_data    *hull;
+        const polygon_hull *polygon;
+      };
+      inline read_hull_res read_hull(
+        line_reader &r, bool polygon, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        read_hull_res     res    = { nullptr, nullptr };
+        const uint32      count  = r.count();
+        const std::size_t before = scratch.pos();
+        vec3             *points = scratch.push_array<vec3>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          points[i] = r.vector();
+        }
+        if( r.failed == nullptr && count == 0 ) {
+          r.failed = "a hull needs vertices";
+        }
+        if( r.failed == nullptr ) {
+          quickhull_options options;
+          options.tolerance = 0;
+          if( polygon ) {
+            res.polygon = make_polygon_hull( points, count, out, scratch, options ).hull;
+          } else {
+            res.hull = make_hull_data( points, count, out, scratch, options ).hull;
+          }
+        }
+        scratch.pop( scratch.pos() - before );
+        return res;
+      }
+
+    } // namespace scene_file_helpers
+
+    inline scene_file::scene_file()
+    : objects(
+        scene_file_helpers::initial_items, scene_file_helpers::step_items,
+        scene_file_helpers::item_cap
+      ),
+      marks(
+        scene_file_helpers::initial_items, scene_file_helpers::step_items,
+        scene_file_helpers::item_cap
+      ),
+      contacts(
+        scene_file_helpers::initial_items, scene_file_helpers::step_items,
+        scene_file_helpers::item_cap
+      ),
+      frames(
+        scene_file_helpers::initial_items, scene_file_helpers::step_items,
+        scene_file_helpers::item_cap
+      ),
+      hulls( 1 << 16, 1 << 20, std::size_t( 1 ) << 32 ) {
+      frames.push( scene_frame{ 0, 0, 0 } );
+    }
+
+    inline uint32 frame_count( const scene_file &f ) { return uint32( f.frames.count() ); }
+
+    inline scene_frame_items frame_items( const scene_file &f, uint32 frame ) {
+      const scene_frame &start = f.frames[frame];
+      scene_frame        end =
+        { uint32( f.objects.count() ), uint32( f.marks.count() ), uint32( f.contacts.count() ) };
+      if( frame + 1 < frame_count( f ) ) {
+        end = f.frames[frame + 1];
+      }
+      scene_frame_items items;
+      items.objects = col::slice<const scene_object>{
+        f.objects.data() + start.first_object, end.first_object - start.first_object
+      };
+      items.marks = col::slice<const scene_mark>{
+        f.marks.data() + start.first_mark, end.first_mark - start.first_mark
+      };
+      items.contacts = col::slice<const scene_contact>{
+        f.contacts.data() + start.first_contact, end.first_contact - start.first_contact
+      };
+      return items;
+    }
+
+    inline uint32 add_object(
+      scene_file &f, const shape &body, const vec3 &colour, bool casts_shadow
+    ) {
+      scene_object o;
+      o.body         = body;
+      o.colour       = colour;
+      o.casts_shadow = casts_shadow;
+      f.objects.push( o );
+      return uint32( f.objects.count() ) - 1 - f.frames.last()->first_object;
+    }
+
+    inline void add_dot( scene_file &f, const vec3 &at, const vec3 &colour, fp64 radius ) {
+      f.marks.push( scene_mark{ scene_dot, at, at, colour, radius, 0 } );
+    }
+
+    inline void add_line(
+      scene_file &f, const vec3 &from, const vec3 &to, const vec3 &colour, fp64 width
+    ) {
+      f.marks.push( scene_mark{ scene_line, from, to, colour, width, 0 } );
+    }
+
+    inline void add_arrow(
+      scene_file &f, const vec3 &from, const vec3 &to, const vec3 &colour, fp64 width, fp64 head
+    ) {
+      f.marks.push( scene_mark{ scene_arrow, from, to, colour, width, head } );
+    }
+
+    inline void add_contact( scene_file &f, uint32 a, uint32 b ) {
+      f.contacts.push( scene_contact{ a, b } );
+    }
+
+    inline void add_manifold(
+      scene_file &f, const manifold_res &m, fp64 normal_length, const vec3 &dot_colour,
+      const vec3 &normal_colour
+    ) {
+      for( uint32 i = 0; i < m.count; ++i ) {
+        const vec3 at = ( m.points[i].point_a + m.points[i].point_b ) * 0.5;
+        add_arrow( f, at, at + m.normal * normal_length, normal_colour );
+        add_dot( f, at, dot_colour );
+      }
+    }
+
+    inline void set_camera( scene_file &f, const vec3 &eye, const vec3 &target, fp64 fov_degrees ) {
+      f.camera.set         = true;
+      f.camera.eye         = eye;
+      f.camera.target      = target;
+      f.camera.fov_degrees = fov_degrees;
+    }
+
+    inline void set_sun( scene_file &f, fp64 azimuth, fp64 elevation ) {
+      f.sun.set       = true;
+      f.sun.azimuth   = azimuth;
+      f.sun.elevation = elevation;
+    }
+
+    inline void next_frame( scene_file &f ) {
+      f.frames.push(
+        scene_frame{
+          uint32( f.objects.count() ), uint32( f.marks.count() ), uint32( f.contacts.count() )
+        }
+      );
+    }
+
+    inline col::str write_scene_file( const scene_file &f, mem::arena_ref a ) {
+      using namespace scene_file_helpers;
+      col::string_builder b( a );
+      b.append( "styx-scene 1\n" );
+      if( f.camera.set ) {
+        b.append( "camera eye" );
+        append_vec3( b, f.camera.eye );
+        b.append( " target" );
+        append_vec3( b, f.camera.target );
+        b.append( " fov" );
+        append_number( b, f.camera.fov_degrees );
+        b.append( '\n' );
+      }
+      if( f.sun.set ) {
+        b.append( "sun" );
+        append_number( b, f.sun.azimuth );
+        append_number( b, f.sun.elevation );
+        b.append( '\n' );
+      }
+      const uint32 frames = frame_count( f );
+      for( uint32 i = 0; i < frames; ++i ) {
+        const scene_frame_items items = frame_items( f, i );
+        if( frames > 1 ) {
+          b.append( "frame\n" );
+        }
+        for( std::size_t j = 0; j < items.objects.count; ++j ) {
+          append_object( b, items.objects[j] );
+        }
+        for( std::size_t j = 0; j < items.marks.count; ++j ) {
+          append_mark( b, items.marks[j] );
+        }
+        for( std::size_t j = 0; j < items.contacts.count; ++j ) {
+          b.append( "contact " );
+          b.append_uint( items.contacts[j].a );
+          b.append( ' ' );
+          b.append_uint( items.contacts[j].b );
+          b.append( '\n' );
+        }
+      }
+      return b.finish();
+    }
+
+    inline scene_file_read_res read_scene_file( col::str_slice text, mem::arena_ref scratch ) {
+      using namespace scene_file_helpers;
+      scene_file_read_res res;
+      scene_file         &f         = res.file;
+      bool                versioned = false;
+      bool                in_frames = false; // a frame line has been read
+      uint32              line      = 0;
+      col::str_slice      rest      = text;
+      while( rest.size != 0 && res.error == nullptr ) {
+        const col::cut_res next = col::cut( rest, '\n' );
+        rest                    = next.after;
+        ++line;
+        const col::str_slice content = col::trim( next.before );
+        if( content.size == 0 || content.data[0] == '#' ) {
+          continue;
+        }
+        line_reader          r( content );
+        const col::str_slice key = r.word();
+        if( !versioned ) {
+          if( key != col::str_slice( "styx-scene" ) || r.count() != 1 || r.failed != nullptr ) {
+            r.failed = "not a styx scene, version 1 (its first line is styx-scene 1)";
+          }
+          versioned = true;
+        } else if( key == col::str_slice( "camera" ) ) {
+          while( !r.done() && r.failed == nullptr ) {
+            const col::str_slice w = r.word();
+            if( w == col::str_slice( "eye" ) ) {
+              f.camera.eye = r.vector();
+            } else if( w == col::str_slice( "target" ) ) {
+              f.camera.target = r.vector();
+            } else if( w == col::str_slice( "fov" ) ) {
+              f.camera.fov_degrees = r.number();
+            } else {
+              r.failed = "a camera takes eye, target and fov";
+            }
+          }
+          f.camera.set = true;
+        } else if( key == col::str_slice( "sun" ) ) {
+          f.sun.azimuth   = r.number();
+          f.sun.elevation = r.number();
+          f.sun.set       = true;
+        } else if( key == col::str_slice( "frame" ) ) {
+          // The first frame line starts frame 0 when nothing came before it.
+          const bool empty =
+            f.objects.count() == 0 && f.marks.count() == 0 && f.contacts.count() == 0;
+          if( in_frames || !empty ) {
+            next_frame( f );
+          }
+          in_frames = true;
+        } else if(
+          key == col::str_slice( "dot" ) || key == col::str_slice( "line" ) ||
+          key == col::str_slice( "arrow" )
+        ) {
+          scene_mark m;
+          m.kind   = key == col::str_slice( "dot" )  ? scene_dot :
+                     key == col::str_slice( "line" ) ? scene_line :
+                                                       scene_arrow;
+          m.from   = r.vector();
+          m.to     = m.kind == scene_dot ? m.from : r.vector();
+          m.colour = m.kind == scene_dot ? scene_dot_colour : scene_line_colour;
+          m.size   = m.kind == scene_dot ? scene_dot_radius : scene_line_width;
+          m.head   = m.kind == scene_arrow ? scene_arrow_head : 0;
+          while( !r.done() && r.failed == nullptr ) {
+            const col::str_slice w = r.word();
+            if( w == col::str_slice( "colour" ) ) {
+              m.colour = r.vector();
+            } else if( m.kind == scene_dot && w == col::str_slice( "radius" ) ) {
+              m.size = r.number();
+            } else if( m.kind != scene_dot && w == col::str_slice( "width" ) ) {
+              m.size = r.number();
+            } else if( m.kind == scene_arrow && w == col::str_slice( "head" ) ) {
+              m.head = r.number();
+            } else {
+              r.failed = "unknown field on a mark";
+            }
+          }
+          f.marks.push( m );
+        } else if( key == col::str_slice( "contact" ) ) {
+          const uint32 a = r.count();
+          const uint32 b = r.count();
+          add_contact( f, a, b );
+        } else {
+          const uint32 kind = shape_kind( key );
+          if( kind == 11 ) {
+            r.failed = "unknown item";
+          } else {
+            scene_object o;
+            o.body.position    = r.vector();
+            const fp64 qx      = r.number();
+            const fp64 qy      = r.number();
+            const fp64 qz      = r.number();
+            const fp64 qw      = r.number();
+            o.body.rotation    = quat( qx, qy, qz, qw );
+            o.body.core.type   = shape_type( kind );
+            o.body.core.radius = r.number();
+            o.body.core.params = shape_params{};
+            if( kind == shape_hull || kind == shape_polygon_hull ) {
+              const read_hull_res h = read_hull( r, kind == shape_polygon_hull, f.hulls, scratch );
+              if( kind == shape_hull ) {
+                o.body.core.params.hull.data = h.hull;
+              } else {
+                o.body.core.params.polygon_hull.data = h.polygon;
+              }
+            } else {
+              for( uint32 i = 0; i < kind_sizes[kind]; ++i ) {
+                o.body.core.params.values[i] = r.number();
+              }
+            }
+            while( !r.done() && r.failed == nullptr ) {
+              const col::str_slice w = r.word();
+              if( w == col::str_slice( "colour" ) ) {
+                o.colour = r.vector();
+              } else if( w == col::str_slice( "noshadow" ) ) {
+                o.casts_shadow = false;
+              } else {
+                r.failed = "unknown field on a shape";
+              }
+            }
+            if( r.failed == nullptr ) {
+              f.objects.push( o );
+            }
+          }
+        }
+        if( r.failed == nullptr && !r.done() ) {
+          r.failed = "more fields than the item takes";
+        }
+        if( r.failed != nullptr ) {
+          res.error = r.failed;
+          res.line  = line;
+        }
+      }
+      if( res.error == nullptr && !versioned ) {
+        res.error = "empty: a styx scene starts with styx-scene 1";
+        res.line  = 1;
+      }
+      return res;
+    }
+  } // namespace geometric
+} // namespace styx

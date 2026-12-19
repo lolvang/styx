@@ -18,6 +18,7 @@
 #include "hull.h"
 #include "manifold.h"
 #include "mpr.h"
+#include "scene_file.h"
 #include "shape.h"
 
 namespace styx {
