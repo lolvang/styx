@@ -546,6 +546,16 @@
       "source": "explorations/hull_lean/main.cpp"
     },
     {
+      "step": "hull-matrix",
+      "description": "Every implemented hull builder, option set and storage layout pair on the standard point sets: build time, memory, counts, error, support scan and climb, and manifold() against every implicit shape type, one table per measure, in explorations/hull_matrix",
+      "source": "explorations/hull_matrix/main.cpp"
+    },
+    {
+      "step": "hull-plain",
+      "description": "The plain hull build (Quickhull on plain arrays, quickhull_options::plain_points) for few points, with Quickhull's furthest-face, extremes-first and filter tricks switchable, against Quickhull and the grid hull on simple, noisy and larger point sets: the same hulls, and ns per build (check: checks only), in explorations/hull_plain",
+      "source": "explorations/hull_plain/main.cpp"
+    },
+    {
       "step": "hull-warm",
       "description": "The support directions real contact() calls pass to hulls (resting, sliding, tumbling), replayed through hill climbing from vertex 0, the 26-direction table and the previous answer, in explorations/hull_warm",
       "source": "explorations/hull_warm/main.cpp"
@@ -554,6 +564,13 @@
       "step": "hull-climb",
       "description": "The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on make_hull_data's hulls from 32 to 1,024 vertices, in explorations/hull_climb",
       "source": "explorations/hull_climb/main.cpp"
+    },
+    {
+      "step": "support-scan",
+      "description": "The support scan on one array of vec3 against the library's on x, y and z arrays and the polygon hull's scalar loop, 8 to 16,384 points: avx strategies (transpose, hadd, blends, halves), AVX-512 ones (permutex2var, blend, gather, 8-wide arrays) and blocks without index lanes, in explorations/support_scan",
+      "source": "explorations/support_scan/main.cpp",
+      "levels": ["v1", "v2", "avx", "v3", "v4"],
+      "cpu": "oldest"
     },
     {
       "step": "hull-faces",
