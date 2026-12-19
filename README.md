@@ -43,6 +43,9 @@ All types live in namespace `styx`.
   local-to-world transform).
 - **Trigonometry:** `sin_cos( x )` for `fp64` and `fp32`, returning `sincos_res64` /
   `sincos_res32` with `.sin` and `.cos`; see [Fast trigonometry](#fast-trigonometry).
+  `atan2( y, x )` for `fp64`, within 1-2 ulp of the C library and the same bits on every
+  machine of an FMA family, as the C library's isn't (MSVC's runtime switches to its own FMA
+  code on CPUs that have it).
 - **Geometry** (`styx::geometric`): convex shapes placed in the world, their support
   functions, convex hulls of point sets, debug meshes for drawing them, and the distance,
   intersection and contact (depth, normal, points) of any two by GJK, EPA or MPR, see
@@ -749,8 +752,11 @@ debug_mesh make_debug_mesh( const shape_core &core, fp64 max_error, mem::arena_r
 The mesh comes from the support function alone. The vertices of a sphere mesh are directions,
 each maps to the shape's furthest point in it, and the sphere's triangles are kept. Points that
 land on the same spot are merged, which collapses a box's corner regions onto its faces, and
-triangles that collapse are dropped. Smooth parts get the sampling direction as their normal,
-sharp ones the face's normal.
+triangles that collapse are dropped. Smooth parts get the sampling direction as their normal.
+At sharp points (edges, corners, flat faces, rims) a triangle's corner gets the mean of the
+normals of the triangles there within 30 degrees of its own, weighted by their angles: a box's
+faces keep their own normals, and the side of a cylinder or cone, whose points all lie on its
+two sharp rims, is shaded smooth round the axis.
 
 The sphere is refined evenly until every edge is within the error of the shape. Most kinds start
 from an octahedron. Segments, discs, ellipses, cylinders and frustums use a latitude and
@@ -760,7 +766,7 @@ resolution is the number of azimuths, and an unrounded cap comes out as one fan.
 bit-identical across the levels of one FMA family.
 
 With T the triangle budget (at least 128), `out` gets at most 84 · T + 256 bytes, about 28
-bytes per triangle in practice. `scratch` needs about 22 KB at least, then up to about 110
+bytes per triangle in practice. `scratch` needs about 22 KB at least, then up to about 165
 bytes per triangle of T when the error drives refinement to the budget.
 
 ### Scene files
@@ -1339,6 +1345,7 @@ on MSVC, so warnings fail them.
 |---|---|---|
 | `sincos-bench` | Speed of the `sin/cos` variants in `explorations/sincos` | the target CPU (needs v3 or higher, else left out) |
 | `sincos-accuracy` | Accuracy of the `sin/cos` variants in `explorations/sincos` | the target CPU |
+| `atan2-bench` | Speed of `styx::atan2` against `std::atan2` in `explorations/atan2` | the target CPU |
 | `mat4-inverse-accuracy` | Accuracy of the mat4 inverse variants in `explorations/mat4_inverse` | the target CPU |
 | `mat4-determinant-accuracy` | Accuracy of the mat4 determinant variants in `explorations/mat4_determinant` | the target CPU |
 | `quat-mul-order-accuracy` | Accuracy of the quat product's summation orders in `explorations/quat_mul_order` | the target CPU |
@@ -1542,6 +1549,7 @@ src/
     conversions.inl   the explicit conversions every level shares (from the float storage, and
                       between the matrix precisions)
     sincos.inl        sin_cos, shared by every level
+    atan2.inl         atan2, shared by every level
   geometric/          geometric functions and shapes, namespace styx::geometric (geometric.h;
                       shape.h the shapes and their support functions; hull.h convex hulls;
                       debug_mesh.h meshes for drawing them; gjk.h distance and intersection;

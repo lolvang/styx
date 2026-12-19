@@ -214,6 +214,11 @@
       "kit": { "size": "medium", "seconds": 9 }
     },
     {
+      "step": "atan2-bench",
+      "description": "Speed of styx::atan2 against std::atan2 in explorations/atan2",
+      "source": "explorations/atan2/atan2_bench.cpp"
+    },
+    {
       "step": "sincos-accuracy",
       "description": "Accuracy of the sin/cos variants in explorations/sincos",
       "source": "explorations/sincos/accuracy.cpp"

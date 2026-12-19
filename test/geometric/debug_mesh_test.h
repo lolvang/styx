@@ -141,6 +141,56 @@ namespace styx {
       }
     }
 
+    // The sides of an unrounded cylinder and cone are smooth round the axis though every vertex
+    // lies on a sharp rim: each side corner gets the surface's normal there, not its triangle's,
+    // and the caps keep theirs.
+    TEST_CASE( "debug_mesh: smooth sides between sharp rims" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena work( 1 << 20, 1 << 20, 1 << 28 ); // the scratch, apart from a
+      const vec3         o( 0, 0, 0 );
+      const quat         q = quat::identity();
+      // slope: the side normal's y over its part away from the axis (0 for a cylinder; a cone of
+      // radius 1 and height 2 leans by 1/2).
+      struct {
+        shape s;
+        fp64  slope;
+      } cases[] = {
+        { make_cylinder( o, q, 1.5, 1 ), 0 },
+        { make_frustum( o, q, 2, 1, 0 ), 0.5 },
+      };
+      for( const auto &c : cases ) {
+        const debug_mesh m       = make_debug_mesh( c.s.core, 0.002, a, work );
+        fp64             worst   = 1; // the smallest cosine between a side normal and the true one
+        bool             caps    = true;
+        int              corners = 0;
+        for( std::size_t i = 0; i + 2 < m.indices.count; i += 3 ) {
+          const vec3 p0 = to_d( m.positions[m.indices[i]] );
+          const vec3 p1 = to_d( m.positions[m.indices[i + 1]] );
+          const vec3 p2 = to_d( m.positions[m.indices[i + 2]] );
+          const vec3 fn = norm( cross( p1 - p0, p2 - p0 ) );
+          for( std::size_t k = 0; k < 3; ++k ) {
+            const vec3 p = to_d( m.positions[m.indices[i + k]] );
+            const vec3 n = to_d( m.normals[m.indices[i + k]] );
+            if( fabs( fn.y ) > 0.99 ) {
+              caps = caps && dot( n, fn ) > 1 - 1e-9; // a cap: its own normal
+              continue;
+            }
+            const fp64 r = sqrt( p.x * p.x + p.z * p.z );
+            if( r < 1e-6 ) {
+              continue; // a cone's tip has no one normal
+            }
+            const vec3 truth  = norm( vec3( p.x / r, c.slope, p.z / r ) );
+            const fp64 cosine = dot( n, truth );
+            worst             = cosine < worst ? cosine : worst;
+            ++corners;
+          }
+        }
+        CHECK( corners > 0 );
+        CHECK( caps );
+        CHECK( worst > 0.9999 );
+      }
+    }
+
     TEST_CASE( "debug_mesh: the triangle budget" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena work( 1 << 20, 1 << 20, 1 << 28 ); // the scratch, apart from a

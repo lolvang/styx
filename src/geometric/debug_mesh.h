@@ -23,7 +23,10 @@ namespace styx {
     // are merged, so a box's corners collapse their triangles onto its faces. Flat faces with a
     // curved rim (discs, ellipses, the caps of cylinders and frustums without rounding) are
     // rebuilt as a fan from their centre over their rim points. Smooth parts get the sampling
-    // direction as their normal, sharp ones (edges, corners, flat faces) the face normal.
+    // direction as their normal. At sharp points (edges, corners, flat faces, rims) each
+    // triangle's corner gets the mean of the normals of the triangles there within 30 degrees
+    // of its own, weighted by their angles: a box's faces keep their own normals, and the side
+    // of a cylinder or cone, between two sharp rims, is smooth round the axis.
     //
     // max_error is in the shape's units and must be above 0. max_triangles caps the sphere mesh,
     // so the mesh may stay coarser than max_error. The mesh goes to `out`; the work memory to
@@ -34,7 +37,7 @@ namespace styx {
     // mesh has at most T triangles, and `out` gets at most 84 * T + 256 bytes (every corner a
     // vertex of its own); shared vertices make it about 28 bytes per triangle. An unrounded hull's
     // mesh is its faces: at most 36 bytes per entry of its face lists, plus 256. `scratch`, as
-    // measured: about 22 KB at least (its lists grow in 4 KB blocks), then up to about 110
+    // measured: about 22 KB at least (its lists grow in 4 KB blocks), then up to about 165
     // bytes per triangle of T when the error makes it refine to the budget.
     debug_mesh make_debug_mesh(
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,

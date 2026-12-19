@@ -284,6 +284,7 @@ namespace styx {
 #include "helpers/mat2_blocks.inl"
 #include "helpers/mat2f_ops.inl"
 
+#include "atan2.inl"
 #include "sincos.inl"
 
 #include "mat2.h"

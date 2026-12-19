@@ -135,6 +135,46 @@ namespace styx {
     TEST_CASE( "sin_cos_float_accuracy_full", "[.trig]" ) { check_float_accuracy( 20000 ); }
     TEST_CASE( "sin_cos_double_accuracy_full", "[.trig]" ) { check_double_accuracy( 20000 ); }
 
+    // atan2 against the C library over every quadrant, at angles spread round the circle and
+    // radii from tiny to huge, and near the axes and diagonals where its reductions switch.
+    TEST_CASE( "atan2_accuracy" ) {
+      std::mt19937_64                        rng( 7 );
+      std::uniform_real_distribution<double> angle( -3.141592653589793, 3.141592653589793 );
+      std::uniform_real_distribution<double> exponent( -300, 300 );
+      double                                 worst = 0;
+      for( int i = 0; i < 200000; ++i ) {
+        double th = angle( rng );
+        if( i % 4 == 1 ) {
+          // near an axis or diagonal: a multiple of pi/8 and a tiny step
+          th = 3.141592653589793 / 8 * double( int( th * 8 / 3.141592653589793 ) ) +
+               ( th - std::trunc( th ) ) * 1e-9;
+        }
+        const double r = std::pow( 10.0, i % 2 == 0 ? 0.0 : exponent( rng ) );
+        const double x = r * std::cos( th ), y = r * std::sin( th );
+        if( x == 0 || y == 0 || !std::isfinite( x ) || !std::isfinite( y ) ) {
+          continue;
+        }
+        const double want = std::atan2( y, x );
+        const double e    = std::fabs( styx::atan2( y, x ) - want ) / ulp_of( want );
+        worst             = e > worst ? e : worst;
+      }
+      INFO( "worst ulp " << worst );
+      CHECK( worst <= DOUBLE_ULP_TOL );
+    }
+
+    TEST_CASE( "atan2_special_values" ) {
+      const double inf = std::numeric_limits<double>::infinity();
+      CHECK( styx::atan2( 1, 1 ) == std::atan2( 1.0, 1.0 ) );
+      CHECK( styx::atan2( 0.0, -1.0 ) == std::atan2( 0.0, -1.0 ) );   // pi
+      CHECK( styx::atan2( -0.0, -1.0 ) == std::atan2( -0.0, -1.0 ) ); // -pi
+      CHECK( styx::atan2( 1.0, 0.0 ) == std::atan2( 1.0, 0.0 ) );
+      CHECK( styx::atan2( inf, -inf ) == std::atan2( inf, -inf ) );
+      CHECK( std::isnan( styx::atan2( std::nan( "" ), 1.0 ) ) );
+      // A result that rounds to pi at the edge stays within [-pi, pi].
+      CHECK( std::fabs( styx::atan2( 1e-300, -1.0 ) ) <= 3.141592653589793 );
+      CHECK( styx::atan2( 1e300, 1e-300 ) == std::atan2( 1e300, 1e-300 ) );
+    }
+
     TEST_CASE( "sin_cos_special_values" ) {
       const double inf = std::numeric_limits<double>::infinity();
       sincos_res64 d   = sin_cos( 0.0 );

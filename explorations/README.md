@@ -20,6 +20,7 @@ python msvc.py explore all
 | Folder | Explores | Zig (clang) | MSVC |
 |---|---|---|---|
 | [`sincos/`](sincos/README.md) | sin/cos variants for `sin_cos`: speed and accuracy | `python zig.py explore sincos-bench`, `python zig.py explore sincos-accuracy` | `python msvc.py explore sincos-bench`, `python msvc.py explore sincos-accuracy` |
+| [`atan2/`](atan2/README.md) | `styx::atan2` against `std::atan2`: speed | `python zig.py explore atan2-bench` | `python msvc.py explore atan2-bench` |
 | [`mat4_inverse/`](mat4_inverse/README.md) | mat4 `inverse` methods: accuracy of the old SIMD version, the scalar formula and the 2x2 block method | `python zig.py explore mat4-inverse-accuracy` | `python msvc.py explore mat4-inverse-accuracy` |
 | [`mat4_determinant/`](mat4_determinant/README.md) | mat4 `determinant` methods: accuracy of the old SIMD version, the scalar formula and the two-row Laplace expansion | `python zig.py explore mat4-determinant-accuracy` | `python msvc.py explore mat4-determinant-accuracy` |
 | [`quat_rotate/`](quat_rotate/README.md) | quat `rotate` with lane rotations instead of broadcasts: bit for bit the scalar formula on every SIMD path; `rotate_fast` (two cross products): 1.25-1.45× faster, about 1.35× the error (up to 2×) | `python zig.py explore quat-rotate-exact`, `python zig.py explore quat-rotate-accuracy` | `python msvc.py explore quat-rotate-exact`, `python msvc.py explore quat-rotate-accuracy` |

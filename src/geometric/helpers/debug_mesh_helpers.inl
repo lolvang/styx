@@ -398,18 +398,12 @@ namespace styx {
           ++mult[rep[i]];
         }
 
-        std::size_t nt = tris.count;
-        dm_out      o( scratch, 3 * nt );
-        uint32     *shared = scratch.push_array<uint32>( nv );
-        for( std::size_t i = 0; i < nv; ++i ) {
-          shared[i] = dm_none;
-        }
-
-        // A corner whose point came from one direction only, and whose direction is close to the
-        // face's normal, lies on a smooth part: it shares a vertex with its direction as normal.
-        // Other corners (merged points: edges and corners of the shape, points on flat faces) get
-        // a vertex of their own with the face's normal.
-        const fp64 smooth_cos = 0.866; // within 30 degrees
+        // The triangles kept: those that stay triangles and face outwards, with their merged
+        // corners and normals.
+        std::size_t nt   = tris.count;
+        uint32     *kept = scratch.push_array<uint32>( 3 * nt ); // merged corners, 3 per triangle
+        vec3       *fns  = scratch.push_array<vec3>( nt );       // their normals
+        std::size_t nk   = 0;
         for( std::size_t i = 0; i < nt; ++i ) {
           const dm_tri &t    = tris[i];
           uint32        r[3] = { rep[t.v[0]], rep[t.v[1]], rep[t.v[2]] };
@@ -425,17 +419,92 @@ namespace styx {
           if( dot( n, s.dirs[t.v[0]] + s.dirs[t.v[1]] + s.dirs[t.v[2]] ) <= 0 ) {
             continue; // facing inwards: the support function had a tie here
           }
-          vec3 fn = n / nl;
           for( int c = 0; c < 3; ++c ) {
-            uint32 v = r[c];
+            kept[3 * nk + c] = r[c];
+          }
+          fns[nk++] = n / nl;
+        }
+
+        // Each merged point's triangles, as lists in one array: first[v] to first[v + 1].
+        uint32 *first  = scratch.push_array_zeroed<uint32>( nv + 1 );
+        uint32 *around = scratch.push_array<uint32>( 3 * nk );
+        for( std::size_t i = 0; i < 3 * nk; ++i ) {
+          ++first[kept[i] + 1];
+        }
+        for( std::size_t v = 0; v < nv; ++v ) {
+          first[v + 1] += first[v];
+        }
+        uint32 *fill = scratch.push_array<uint32>( nv );
+        for( std::size_t v = 0; v < nv; ++v ) {
+          fill[v] = first[v];
+        }
+        for( std::size_t i = 0; i < 3 * nk; ++i ) {
+          around[fill[kept[i]]++] = uint32( i / 3 );
+        }
+
+        dm_out  o( scratch, 3 * nk );
+        uint32 *shared = scratch.push_array<uint32>( nv );
+        for( std::size_t i = 0; i < nv; ++i ) {
+          shared[i] = dm_none;
+        }
+        // The vertices made for a merged point's sharp corners, by normal: a list per point.
+        uint32 *sharp_head = scratch.push_array<uint32>( nv );
+        uint32 *sharp_next = scratch.push_array<uint32>( 3 * nk );
+        for( std::size_t i = 0; i < nv; ++i ) {
+          sharp_head[i] = dm_none;
+        }
+
+        // A corner whose point came from one direction only, and whose direction is close to the
+        // face's normal, lies on a smooth part: it shares a vertex with its direction as normal.
+        // Other corners (merged points: edges and corners of the shape, points on flat faces) are
+        // sharp. A sharp corner's normal is the mean of the normals of the triangles round its
+        // point that lie within 30 degrees of its own, each weighted by its angle there: a box's
+        // faces, 90 degrees apart, keep their own normals, and the side of a cylinder or cone,
+        // whose points all lie on the rims, is smooth round the axis. Sharp corners of a point
+        // with the same normal share a vertex.
+        const fp64 smooth_cos = 0.866; // within 30 degrees
+        for( std::size_t i = 0; i < nk; ++i ) {
+          const vec3 &fn = fns[i];
+          for( int c = 0; c < 3; ++c ) {
+            const uint32 v = kept[3 * i + c];
             if( mult[v] == 1 && dot( s.dirs[v], fn ) > smooth_cos ) {
               if( shared[v] == dm_none ) {
                 shared[v] = o.vertex( s.pts[v], s.dirs[v] );
               }
               o.idx.push( shared[v] );
-            } else {
-              o.idx.push( o.vertex( s.pts[v], fn ) );
+              continue;
             }
+            vec3 sum( 0, 0, 0 );
+            for( uint32 k = first[v]; k < first[v + 1]; ++k ) {
+              const uint32 t = around[k];
+              if( dot( fns[t], fn ) <= smooth_cos ) {
+                continue;
+              }
+              // The triangle's angle at v (styx's atan2: the same bits on every machine).
+              uint32 at = 0;
+              while( kept[3 * t + at] != v ) {
+                ++at;
+              }
+              const vec3 p  = s.pts[v];
+              const vec3 e1 = s.pts[kept[3 * t + ( at + 1 ) % 3]] - p;
+              const vec3 e2 = s.pts[kept[3 * t + ( at + 2 ) % 3]] - p;
+              sum = sum + fns[t] * styx::atan2( len( cross( e1, e2 ) ), dot( e1, e2 ) );
+            }
+            const fp64  sl = len( sum );
+            const vec3f n  = dm_float( sl > 0 ? sum / sl : fn );
+            uint32      w  = sharp_head[v];
+            while( w != dm_none && !( o.nor.data[w].x == n.x && o.nor.data[w].y == n.y &&
+                                      o.nor.data[w].z == n.z ) ) {
+              w = sharp_next[w];
+            }
+            if( w == dm_none ) {
+              w = uint32( o.pos.count );
+              o.pos.push( dm_float( s.pts[v] ) );
+              o.nor.push( n );
+              sharp_next[w] = sharp_head[v];
+              sharp_head[v] = w;
+            }
+            o.idx.push( w );
           }
         }
 
