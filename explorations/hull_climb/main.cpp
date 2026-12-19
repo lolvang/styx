@@ -68,7 +68,10 @@ namespace {
   // Contact queries (gjk_epa_contact) between distinct hulls, each support waiting on the last
   // as GJK and EPA need it. The program is built with STYX_HULL_CLIMB_VERTICES 2, so every solid
   // hull climbs; a copy of the hull without its adjacency (vertex_neighbours null) scans. Both
-  // run the same queries, on double hulls and on their float copies.
+  // run the same queries, on double hulls and on their float copies. A float copy that scans is
+  // timed twice: as built, whose scan is the fp32 filtered one from the level's
+  // extremes_level::filtered_from points, and with its bound set to 0, which makes the scan fall
+  // back to the widened one at every size.
   struct query {
     uint32 a, b;
     quat   ra, rb;
@@ -137,12 +140,13 @@ namespace {
       "\n## Contact queries (level %s)\n\n"
       "gjk_epa_contact between distinct hulls (%u of each kind and size, %u queries, offsets 1 "
       "to\n2.4, some apart and some overlapping). ns per query, the best of 5, lower is better; "
-      "ratio =\nscan ns / climb ns, above 1 = the climb is faster. Vertices: the lean hull's, "
-      "mean.\n\n"
-      "| kind | points | vertices | double scan | double climb | ratio | float scan | float climb "
-      "| "
-      "ratio |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
-      level, nh, nq
+      "ratio =\nscan ns / climb ns, above 1 = the climb is faster. Float scan: widened; float "
+      "filtered: the\nfp32 filtered scan from the level's threshold (%u points); filter = "
+      "filtered ns / widened ns,\nbelow 1 = the filter pays. Vertices: the lean hull's, mean.\n\n"
+      "| kind | points | vertices | double scan | double climb | ratio | float scan | float "
+      "filtered | float climb | ratio | filter |\n"
+      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+      level, nh, nq, uint32( batch::helpers::extremes_level::filtered_from )
     );
     const char  *names[3] = { "sphere", "ellipsoid", "prism" };
     const uint32 sizes[]  = { 32, 48, 64, 96, 128, 192, 256, 320, 384, 512, 768, 1024, 1536 };
@@ -152,7 +156,7 @@ namespace {
           continue; // the lean prism stays at about 140 vertices from here
         }
         const std::size_t mark  = arena.pos();
-        shape_core       *cores = arena.push_array<shape_core>( 4 * nh );
+        shape_core       *cores = arena.push_array<shape_core>( 5 * nh );
         fp64              verts = 0;
         for( uint32 k = 0; k < nh; ++k ) {
           const uint32 n = make_points( kind == 2 ? 1 : 0, target, rng, pts );
@@ -166,20 +170,24 @@ namespace {
           const hull_dataf *hf  = make_hull_dataf( *hd, arena );
           hull_data        *ds  = arena.push_array<hull_data>( 1 );
           hull_dataf       *fs  = arena.push_array<hull_dataf>( 1 );
+          hull_dataf       *fw  = arena.push_array<hull_dataf>( 1 );
           *ds                   = *hd;
           *fs                   = *hf;
           ds->vertex_neighbours = nullptr;
           fs->vertex_neighbours = nullptr;
+          *fw                   = *fs;
+          fw->bound             = 0; // out of the filter's range: the widened scan
           const quat one( 0, 0, 0, 1 );
           cores[k]          = make_hull( vec3( 0, 0, 0 ), one, ds ).core;
           cores[nh + k]     = make_hull( vec3( 0, 0, 0 ), one, hd ).core;
           cores[2 * nh + k] = make_hull( vec3( 0, 0, 0 ), one, fs ).core;
           cores[3 * nh + k] = make_hull( vec3( 0, 0, 0 ), one, hf ).core;
+          cores[4 * nh + k] = make_hull( vec3( 0, 0, 0 ), one, fw ).core;
           verts += hd->vertex_count;
         }
-        fp64 t[4] = { 1e300, 1e300, 1e300, 1e300 };
+        fp64 t[5] = { 1e300, 1e300, 1e300, 1e300, 1e300 };
         for( int run = 0; run < 5; ++run ) {
-          for( int v = 0; v < 4; ++v ) {
+          for( int v = 0; v < 5; ++v ) {
             const int64 start = os::ticks();
             keep_value( run_queries( cores + v * nh, qs, nq, scratch ) );
             const fp64 x = ns_since( start, fp64( nq ) );
@@ -187,8 +195,9 @@ namespace {
           }
         }
         std::printf(
-          "| %s | %u | %.0f | %.0f | %.0f | %.2f | %.0f | %.0f | %.2f |\n", names[kind], target,
-          verts / nh, t[0], t[1], t[0] / t[1], t[2], t[3], t[2] / t[3]
+          "| %s | %u | %.0f | %.0f | %.0f | %.2f | %.0f | %.0f | %.0f | %.2f | %.2f |\n",
+          names[kind], target, verts / nh, t[0], t[1], t[0] / t[1], t[4], t[2], t[3], t[4] / t[3],
+          t[2] / t[4]
         );
         arena.pop( arena.pos() - mark );
       }

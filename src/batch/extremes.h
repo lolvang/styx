@@ -55,13 +55,13 @@ namespace styx {
     );
 
     // The same answer computed mostly in fp32: bound is at least every |x[i]|, |y[i]| and |z[i]|
-    // (a hull's largest coordinate). From a few dozen points (by level: 88 at avx and up, 40 at v1
-    // and v2, 16 in the scalar build) it finds in fp32 every point that could be the furthest, with
-    // a margin from bound, and decides those in fp64; below, the widened scan. Either way the
-    // answer is the overload above's, exactly; from a few hundred points it takes a third to a half
-    // of the time (explorations/mixed_precision). Many points within fp32's resolution of the
-    // furthest, as on a large flat face seen along its normal, are each decided in fp64 and slow it
-    // down.
+    // (a hull's largest coordinate). From the level's threshold on (320 points at avx and up, 112
+    // at v1 and v2, 40 in the scalar build) it finds in fp32 every point that could be the
+    // furthest, with a margin from bound, and decides those in fp64; below, the widened scan.
+    // Either way the answer is the overload above's, exactly; from a few hundred points it takes a
+    // third to a half of the time (explorations/mixed_precision). Many points within fp32's
+    // resolution of the furthest, as on a large flat face seen along its normal, are each decided
+    // in fp64 and slow it down.
     uint32 furthest_along(
       const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
     );

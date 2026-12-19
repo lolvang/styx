@@ -16,7 +16,7 @@ cube    a cube filled with points, the count chosen for about the target number 
 
 On 20,000 random unit directions per hull, it runs the library's scan (helpers::hull_scan) and its climb (helpers::hull_climb) from the table entry (helpers::hull_start_cell). The table is the one make_hull_data fills, for every hull. Every climb is checked against the scan. All storage is arenas.
 
-After that it times what sets the limit: gjk_epa_contact between distinct hulls, where each support waits on the last. For spheres, ellipsoids (y scaled by 0.6, z by 0.35) and prisms from 32 to 1,536 points it builds 32 hulls of each, double and float, and runs 2,048 queries between random pairs at random rotations and offsets of 1 to 2.4, some apart and some overlapping, the best of 5. Every query runs twice, on the hulls as built, which climb, and on copies without their neighbour lists, which scan. The exploration defines STYX_HULL_CLIMB_VERTICES as 2, so every solid hull climbs whatever the level's limit.
+After that it times what sets the limit: gjk_epa_contact between distinct hulls, where each support waits on the last. For spheres, ellipsoids (y scaled by 0.6, z by 0.35) and prisms from 32 to 1,536 points it builds 32 hulls of each, double and float, and runs 2,048 queries between random pairs at random rotations and offsets of 1 to 2.4, some apart and some overlapping, the best of 5. Every query runs on the hulls as built, which climb, and on copies without their neighbour lists, which scan. A float copy that scans runs twice more: as built, whose scan is the fp32 filtered one from the level's threshold (extremes_level::filtered_from), and with its bound set to 0, which makes it fall back to the widened scan at every size. The exploration defines STYX_HULL_CLIMB_VERTICES as 2, so every solid hull climbs whatever the level's limit.
 
 programs.json runs it at every level, each built for its oldest CPU.
 
@@ -154,4 +154,32 @@ Scan ns divided by climb ns in gjk_epa_contact on double hulls, clang / MSVC; ab
 | prism, 128 | 1.13 / 1.31 | 1.04 / 0.98 | 1.04 / 0.98 | 0.71 / 0.69 | 0.72 / 0.71 | 0.70 / 0.70 |
 | prism, 148 | 1.11 / 1.45 | 1.03 / 0.97 | 0.98 / 0.95 | 0.66 / 0.66 | 0.68 / 0.67 | 0.66 / 0.67 |
 
-Averaged over the kinds and both compilers, the climb breaks even at about 310 vertices at avx, v3 and v4, between 64 and 96 at v2, about 64 at v1, and wins from the smallest size at the scalar level. The limits are now 320 at avx and up, 96 at v2, 64 at v1 and 32 at the scalar level, which is told from v1 by its lack of SSE2. Float hulls share the limits. Their scan columns are not a fair baseline yet: from its threshold up (88 points at avx and up, 40 at v1 and v2) a float hull's scan is the fp32 filtered one, which in these queries costs more than the widening scan below about 600 points at avx and up, so the climb seems to win on float hulls from 96 vertices there (ratio 1.13 to 1.19).
+Averaged over the kinds and both compilers, the climb breaks even at about 310 vertices at avx, v3 and v4, between 64 and 96 at v2, about 64 at v1, and wins from the smallest size at the scalar level. The limits are now 320 at avx and up, 96 at v2, 64 at v1 and 32 at the scalar level, which is told from v1 by its lack of SSE2. Float hulls share the limits for now (see the filtered scan below).
+
+---
+
+### The fp32 filtered scan, in the same queries
+
+A float hull's scan finds its candidates in fp32 and decides them in fp64 from each level's threshold up (explorations/mixed_precision). Those thresholds, 88 points at avx and up, 40 at v1 and v2 and 16 in the scalar build, came from a benchmark that repeats its directions. In contact queries the filter pays much later, so on 2026-12-19 they were timed again here, against the same float hull scanning widened.
+
+Filtered scan ns divided by widened scan ns per gjk_epa_contact on float hulls, mean of sphere and ellipsoid, clang / MSVC; below 1 means the filter pays. Below the old thresholds both columns ran the widened scan, so those rows read about 1.
+
+| points | scalar | v1 | v2 | avx | v3 | v4 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 1.22 / 0.69 | 1.03 / 0.98 | 1.01 / 1.02 | 0.97 / 0.99 | 1.00 / 1.01 | 0.99 / 1.01 |
+| 48 | 1.15 / 0.59 | 1.15 / 1.10 | 1.19 / 1.11 | 1.01 / 0.99 | 1.00 / 0.97 | 0.98 / 1.02 |
+| 64 | 1.09 / 0.55 | 1.14 / 1.06 | 1.14 / 1.06 | 1.02 / 1.06 | 1.00 / 0.97 | 1.00 / 1.06 |
+| 96 | 1.06 / 0.51 | 1.02 / 0.98 | 1.04 / 0.98 | 1.29 / 1.19 | 1.24 / 1.23 | 1.27 / 1.16 |
+| 128 | 0.97 / 0.48 | 0.93 / 0.90 | 0.94 / 0.89 | 1.25 / 1.17 | 1.25 / 1.19 | 1.24 / 1.14 |
+| 192 | 0.91 / 0.46 | 0.81 / 0.78 | 0.77 / 0.79 | 1.11 / 1.13 | 1.15 / 1.14 | 1.14 / 1.11 |
+| 256 | 0.86 / 0.46 | 0.71 / 0.70 | 0.70 / 0.69 | 1.06 / 1.10 | 1.04 / 1.02 | 1.06 / 1.08 |
+| 320 | 0.83 / 0.46 | 0.67 / 0.64 | 0.62 / 0.67 | 0.96 / 1.02 | 0.99 / 1.00 | 1.00 / 1.02 |
+| 384 | 0.81 / 0.47 | 0.62 / 0.59 | 0.57 / 0.60 | 0.91 / 0.99 | 0.92 / 0.95 | 0.93 / 0.96 |
+| 512 | 0.77 / 0.46 | 0.57 / 0.54 | 0.52 / 0.53 | 0.80 / 0.89 | 0.82 / 0.91 | 0.88 / 0.89 |
+| 768 | 0.73 / 0.49 | 0.49 / 0.46 | 0.46 / 0.46 | 0.72 / 0.80 | 0.71 / 0.80 | 0.74 / 0.78 |
+| 1536 | 0.69 / 0.51 | 0.42 / 0.39 | 0.37 / 0.39 | 0.58 / 0.67 | 0.59 / 0.65 | 0.61 / 0.66 |
+
+At avx and up the filter breaks even at about 320 points and pays from 384; at v1 and v2 it breaks even at 96 and pays from 128, prisms included. In the scalar build the compilers part: with clang it pays from 128, with MSVC at every size (about half the time), so averaged over both it breaks even at 32 and pays from 48. The thresholds are now 320 at avx and up, 112 at v1 and v2 and 40 in the scalar build. At avx and up a solid float hull climbs from 320 vertices too, so there its support never filters; polygon hulls, flat hulls and face searches still do.
+
+Against that widened scan the float climb pays earlier than the double climb, since widening makes the float scan slower than the double one: on spheres and ellipsoids from about 160 to 192 points at avx and up, 48 to 64 at v1 and v2 and below 32 in the scalar build (scan ns / climb ns 1.04 to 1.09 at 192 points at avx and up, against 0.87 to 0.93 for double hulls). A separate climb limit for float hulls would gain 5 to 25% per query between those sizes and 320 at avx and up; not built.
+

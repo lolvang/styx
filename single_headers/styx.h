@@ -15787,13 +15787,13 @@ namespace styx {
     );
 
     // The same answer computed mostly in fp32: bound is at least every |x[i]|, |y[i]| and |z[i]|
-    // (a hull's largest coordinate). From a few dozen points (by level: 88 at avx and up, 40 at v1
-    // and v2, 16 in the scalar build) it finds in fp32 every point that could be the furthest, with
-    // a margin from bound, and decides those in fp64; below, the widened scan. Either way the
-    // answer is the overload above's, exactly; from a few hundred points it takes a third to a half
-    // of the time (explorations/mixed_precision). Many points within fp32's resolution of the
-    // furthest, as on a large flat face seen along its normal, are each decided in fp64 and slow it
-    // down.
+    // (a hull's largest coordinate). From the level's threshold on (320 points at avx and up, 112
+    // at v1 and v2, 40 in the scalar build) it finds in fp32 every point that could be the
+    // furthest, with a margin from bound, and decides those in fp64; below, the widened scan.
+    // Either way the answer is the overload above's, exactly; from a few hundred points it takes a
+    // third to a half of the time (explorations/mixed_precision). Many points within fp32's
+    // resolution of the furthest, as on a large flat face seen along its normal, are each decided
+    // in fp64 and slow it down.
     uint32 furthest_along(
       const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
     );
@@ -16588,10 +16588,11 @@ namespace styx {
         // furthest_along: from how many points the chains beat the max-then-search.
         static constexpr std::size_t chains_from = 8;
         // furthest_along on fp32 arrays with a bound: from how many points the fp32 filter decided
-        // in fp64 beats the widened scan on average. 8 floats a register: it loses at 80 points and
-        // gains from 96, so the crossover between (clang and MSVC, 2026-12-19,
-        // explorations/mixed_precision).
-        static constexpr std::size_t filtered_from = 88;
+        // in fp64 beats the widened scan on average. Timed as a float hull's support in contact
+        // queries, each support waiting on the last, 8 floats a register: it loses at 256 points,
+        // breaks even at 320 and gains from 384 (clang and MSVC, 2026-12-19,
+        // explorations/hull_climb). A benchmark repeating its directions had it gain from 96.
+        static constexpr std::size_t filtered_from = 320;
         // furthest_along on vec3s: from 64 points at avx and v3 and at v4 with 8 points a register
         // (2026-12-18, the support_scan exploration).
         static constexpr std::size_t chains_aos_from = 64;
@@ -16623,10 +16624,11 @@ namespace styx {
         // furthest_along: from how many points the chains beat the max-then-search.
         static constexpr std::size_t chains_from = 8;
         // furthest_along on fp32 arrays with a bound: from how many points the fp32 filter decided
-        // in fp64 beats the widened scan on average. 4 floats a register: it loses at 32 points and
-        // gains from 48, so the crossover between (clang and MSVC, 2026-12-19,
-        // explorations/mixed_precision).
-        static constexpr std::size_t filtered_from = 40;
+        // in fp64 beats the widened scan on average. Timed as a float hull's support in contact
+        // queries, each support waiting on the last, 4 floats a register: it breaks even at 96
+        // points and gains from 128, so the crossover between (clang and MSVC, 2026-12-19,
+        // explorations/hull_climb). A benchmark repeating its directions had it gain from 48.
+        static constexpr std::size_t filtered_from = 112;
         // furthest_along on vec3s: never at v1 and v2: the search was faster up to 16,384 points
         // (2026-12-18, the support_scan exploration).
         static constexpr std::size_t chains_aos_from = std::size_t( -1 );
@@ -16657,10 +16659,11 @@ namespace styx {
         // furthest_along: from how many points the chains beat the max-then-search.
         static constexpr std::size_t chains_from = 12;
         // furthest_along on fp32 arrays with a bound: from how many points the fp32 filter decided
-        // in fp64 beats the widened scan on average. One float: it gains from 16 points with clang
-        // and, averaged over clang and MSVC, from 16 too (2026-12-19,
-        // explorations/mixed_precision).
-        static constexpr std::size_t filtered_from = 16;
+        // in fp64 beats the widened scan on average. Timed as a float hull's support in contact
+        // queries, each support waiting on the last, one float: it gains from 128 points with
+        // clang and at every size with MSVC (0.5 to 0.75 of the time), so averaged over both it
+        // breaks even at 32 and gains from 48 (2026-12-19, explorations/hull_climb).
+        static constexpr std::size_t filtered_from = 40;
         // furthest_along on vec3s: not measured, as the arrays.
         static constexpr std::size_t chains_aos_from = 12;
       };

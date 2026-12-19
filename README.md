@@ -705,10 +705,12 @@ own shape types, `shape_hullf` and `shape_polygon_hullf`), and it mixes freely w
 kind. A float hull answers exactly as a double hull holding the widened values would: every
 query computes in fp64, widening each value as it reads it, except the scans of its vertices and
 face normals, which find their candidates in fp32 and decide them in fp64 (a margin from the
-hull's largest coordinate makes the answer the same). From 88 vertices at avx and up (40 at v1
-and v2, 16 in the scalar build), where it gains on average, such a scan takes down to a third of
-the widening scan's time, less than a double hull's; below that the scan widens, and the climb on a large hull always
-does, at up to 20% more than a double hull (explorations/float_shapes, explorations/mixed_precision).
+hull's largest coordinate makes the answer the same). From 320 vertices at avx and up (112 at v1
+and v2, 40 in the scalar build), where it gains on average in contact queries, such a scan takes
+down to a third of the widening scan's time, less than a double hull's; below that the scan
+widens. At avx and up a solid hull climbs from that size on, so there the filter serves polygon
+hulls, flat hulls and face searches. The climb always widens, at up to 20% more than a double
+hull (explorations/float_shapes, explorations/mixed_precision, explorations/hull_climb).
 
 ```cpp
 const hull_dataf    *make_hull_dataf( const hull_data &hull, mem::arena_ref out );
