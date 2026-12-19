@@ -271,6 +271,31 @@ namespace styx {
         }
       };
 
+      // The same on fp32 arrays, each value widened to fp64 as it loads (the lanes' fp32 loads),
+      // so the arithmetic is the fp64 layout's on the widened values. A layout of its own rather
+      // than a template, so that it can compute its own way later.
+      struct along_soa_f {
+        using lanes_t = lanes;
+        typedef along_dir<lanes> dir;
+        const fp32              *x, *y, *z;
+        STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+          return lanes::add(
+            lanes::add(
+              lanes::mul( lanes::load( x, i, e ), d.dx ), lanes::mul( lanes::load( y, i, e ), d.dy )
+            ),
+            lanes::mul( lanes::load( z, i, e ), d.dz )
+          );
+        }
+        STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+          return lanes::add(
+            lanes::add(
+              lanes::mul( lanes::loadu( x + i ), d.dx ), lanes::mul( lanes::loadu( y + i ), d.dy )
+            ),
+            lanes::mul( lanes::loadu( z + i ), d.dz )
+          );
+        }
+      };
+
       // vec3 points transposed into x, y and z by L's load_aos: the level's lanes, or at AVX-512
       // wide_lanes, 8 points a register.
       template <class L> struct along_aos_in {
@@ -417,6 +442,16 @@ namespace styx {
         const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
       ) {
         const along_soa a = { x, y, z };
+        return n >= extremes_level::chains_from ? furthest_along_chains( a, n, d ) :
+                                                  furthest_along_search( a, n, d );
+      }
+
+      // On fp32 arrays: the same, each value widened to fp64 as it loads, so the answer is the
+      // fp64 scan's on the widened values.
+      STYX_FORCE_INLINE uint32 furthest_along(
+        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d
+      ) {
+        const along_soa_f a = { x, y, z };
         return n >= extremes_level::chains_from ? furthest_along_chains( a, n, d ) :
                                                   furthest_along_search( a, n, d );
       }

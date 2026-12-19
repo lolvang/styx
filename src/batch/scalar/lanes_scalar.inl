@@ -83,6 +83,11 @@ namespace styx {
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
           return a[i];
         }
+        // The same from floats, widened to doubles (exact).
+        static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return fp64( a[0] ); }
+        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t ) {
+          return fp64( a[i] );
+        }
       };
     } // namespace scalar
 

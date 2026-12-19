@@ -2007,5 +2007,137 @@ namespace styx {
       }
     }
 
+    // A double hull holding a float hull's values widened: what every query on the float hull
+    // must answer exactly as.
+    inline const hull_data *widened( const hull_dataf &h, mem::arena_ref a ) {
+      hull_data *r = a.push<hull_data>();
+      fp64      *x = a.push_array<fp64>( h.padded_count );
+      fp64      *y = a.push_array<fp64>( h.padded_count );
+      fp64      *z = a.push_array<fp64>( h.padded_count );
+      vec3      *n = a.push_array<vec3>( h.face_count );
+      for( uint32 v = 0; v < h.padded_count; ++v ) {
+        x[v] = h.x[v];
+        y[v] = h.y[v];
+        z[v] = h.z[v];
+      }
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        n[f] = vec3( h.nx[f], h.ny[f], h.nz[f] );
+      }
+      r->x                 = x;
+      r->y                 = y;
+      r->z                 = z;
+      r->normals           = n;
+      r->face_edges        = h.face_edges;
+      r->vertex_first      = h.vertex_first;
+      r->vertex_neighbours = h.vertex_neighbours;
+      r->vertex_count      = h.vertex_count;
+      r->padded_count      = h.padded_count;
+      r->face_count        = h.face_count;
+      r->dimension         = h.dimension;
+      for( int k = 0; k < 27; ++k ) {
+        r->starts[k] = h.starts[k];
+      }
+      r->volume   = h.volume;
+      r->centroid = h.centroid;
+      return r;
+    }
+
+    inline const polygon_hull *widened( const polygon_hullf &h, mem::arena_ref a ) {
+      polygon_hull *r  = a.push<polygon_hull>();
+      fp64         *x  = a.push_array<fp64>( h.padded_count );
+      fp64         *y  = a.push_array<fp64>( h.padded_count );
+      fp64         *z  = a.push_array<fp64>( h.padded_count );
+      fp64         *nx = a.push_array<fp64>( h.face_padded_count );
+      fp64         *ny = a.push_array<fp64>( h.face_padded_count );
+      fp64         *nz = a.push_array<fp64>( h.face_padded_count );
+      fp64         *o  = a.push_array<fp64>( h.face_count );
+      for( uint32 v = 0; v < h.padded_count; ++v ) {
+        x[v] = h.x[v];
+        y[v] = h.y[v];
+        z[v] = h.z[v];
+      }
+      for( uint32 f = 0; f < h.face_padded_count; ++f ) {
+        nx[f] = h.nx[f];
+        ny[f] = h.ny[f];
+        nz[f] = h.nz[f];
+      }
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        o[f] = h.offsets[f];
+      }
+      r->x                 = x;
+      r->y                 = y;
+      r->z                 = z;
+      r->nx                = nx;
+      r->ny                = ny;
+      r->nz                = nz;
+      r->offsets           = o;
+      r->face_first        = h.face_first;
+      r->face_vertices     = h.face_vertices;
+      r->vertex_count      = h.vertex_count;
+      r->padded_count      = h.padded_count;
+      r->face_count        = h.face_count;
+      r->face_padded_count = h.face_padded_count;
+      r->dimension         = h.dimension;
+      r->volume            = h.volume;
+      r->centroid          = h.centroid;
+      return r;
+    }
+
+    TEST_CASE( "hull: support on a float hull is the widened double hull's" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 17 );
+      // A sphere big enough to climb at every level, a small one that scans, and a prism on a
+      // 128-gon (long climbs along its rim), each with and without a radius.
+      vec3 sphere[2000], few[30], prism[256];
+      for( int i = 0; i < 2000; ++i ) {
+        vec3 d;
+        do {
+          d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        } while( len( d ) < 0.1 || len( d ) > 1 );
+        sphere[i] = norm( d ) * 1.3;
+        if( i < 30 ) {
+          few[i] = sphere[i];
+        }
+      }
+      for( int i = 0; i < 128; ++i ) {
+        fp64 t           = 2 * M_PI * i / 128;
+        prism[2 * i]     = vec3( cos( t ), -0.5, sin( t ) );
+        prism[2 * i + 1] = vec3( cos( t ), 0.5, sin( t ) );
+      }
+      const vec3       *inputs[3] = { sphere, few, prism };
+      const std::size_t counts[3] = { 2000, 30, 256 };
+      const fp64        tol[3]    = { hull_default_tolerance, hull_default_tolerance, 0 };
+      const quat        q         = norm( quat( 0.3, -0.2, 0.5, 0.8 ) );
+      for( int k = 0; k < 3; ++k ) {
+        quickhull_options o;
+        o.tolerance = tol[k];
+        const hull_dataf *hf =
+          make_hull_dataf( *make_hull_data( inputs[k], counts[k], a, a, o ).hull, a );
+        const polygon_hullf *pf =
+          make_polygon_hullf( *make_polygon_hull( inputs[k], counts[k], a, a, o ).hull, a );
+        const hull_data    *hw = widened( *hf, a );
+        const polygon_hull *pw = widened( *pf, a );
+        bool                ok = true;
+        for( int r = 0; r < 2; ++r ) {
+          const fp64  radius = r * 0.05;
+          const shape sf     = make_hull( vec3( 1, 2, 3 ), q, hf, radius );
+          const shape sw     = make_hull( vec3( 1, 2, 3 ), q, hw, radius );
+          const shape tf     = make_hull( vec3( 1, 2, 3 ), q, pf, radius );
+          const shape tw     = make_hull( vec3( 1, 2, 3 ), q, pw, radius );
+          for( int i = 0; i < 3000; ++i ) {
+            // Random directions, and the axes and diagonals, where vertices tie.
+            const vec3 d = i < 27 ?
+                             vec3( fp64( i / 9 - 1 ), fp64( i / 3 % 3 - 1 ), fp64( i % 3 - 1 ) ) :
+                             vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+            ok = ok && support( sf.core, d ) == support( sw.core, d ) &&
+                 support( tf.core, d ) == support( tw.core, d ) &&
+                 support( sf, d ) == support( sw, d ) && support( tf, d ) == support( tw, d );
+          }
+        }
+        INFO( "input " << k << ", " << hf->vertex_count << " vertices" );
+        CHECK( ok );
+      }
+    }
+
   } // namespace hull_test
 } // namespace styx

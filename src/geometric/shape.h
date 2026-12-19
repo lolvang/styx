@@ -10,17 +10,19 @@ namespace styx {
     // plus a sphere of that radius). The values are fixed, so a debugger's number maps to a name.
     // The names carry a shape_ prefix since a plain enum's names live in namespace geometric.
     enum shape_type : uint32 {
-      shape_point        = 0,  // a single point; with a radius, a sphere
-      shape_segment      = 1,  // a segment along y; with a radius, a capsule
-      shape_rectangle    = 2,  // a rectangle in the xz-plane; with a radius, a lozenge
-      shape_disc         = 3,  // a disc in the xz-plane; with a radius, a wheel
-      shape_ellipse      = 4,  // an ellipse in the xz-plane
-      shape_box          = 5,  // a box; with a radius, a rounded box
-      shape_ellipsoid    = 6,  // an ellipsoid
-      shape_cylinder     = 7,  // a cylinder along y
-      shape_frustum      = 8,  // a cone with its top cut off, along y; a cone when one radius is 0
-      shape_hull         = 9,  // the convex hull of a point set (hull_data); with a radius, rounded
-      shape_polygon_hull = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
+      shape_point         = 0, // a single point; with a radius, a sphere
+      shape_segment       = 1, // a segment along y; with a radius, a capsule
+      shape_rectangle     = 2, // a rectangle in the xz-plane; with a radius, a lozenge
+      shape_disc          = 3, // a disc in the xz-plane; with a radius, a wheel
+      shape_ellipse       = 4, // an ellipse in the xz-plane
+      shape_box           = 5, // a box; with a radius, a rounded box
+      shape_ellipsoid     = 6, // an ellipsoid
+      shape_cylinder      = 7, // a cylinder along y
+      shape_frustum       = 8, // a cone with its top cut off, along y; a cone when one radius is 0
+      shape_hull          = 9, // the convex hull of a point set (hull_data); with a radius, rounded
+      shape_polygon_hull  = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
+      shape_hullf         = 11, // shape_hull with its hull stored in fp32 (hull_dataf)
+      shape_polygon_hullf = 12, // shape_polygon_hull stored in fp32 (polygon_hullf)
     };
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
@@ -206,6 +208,12 @@ namespace styx {
       struct {
         const polygon_hull *data; // borrowed: it must outlive the shape
       } polygon_hull;
+      struct {
+        const hull_dataf *data; // borrowed: it must outlive the shape
+      } hullf;
+      struct {
+        const polygon_hullf *data; // borrowed: it must outlive the shape
+      } polygon_hullf;
     };
 
     // A shape in its own local space: what kind it is, its parameters (read the member type
@@ -267,6 +275,15 @@ namespace styx {
     // A shape of the polygon hull made by make_polygon_hull, the same way.
     shape make_hull(
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
+    );
+    // Shapes of the float hulls (make_hull_dataf, make_polygon_hullf), the same way. They behave
+    // exactly as shapes of double hulls holding the widened values, and mix freely with every
+    // other kind: each query reads each shape through its own kind.
+    shape make_hull(
+      const vec3 &position, const quat &rotation, const hull_dataf *hull, fp64 radius = 0
+    );
+    shape make_hull(
+      const vec3 &position, const quat &rotation, const polygon_hullf *hull, fp64 radius = 0
     );
 
     // The point of the shape furthest in direction d (support mapping): a point p of the shape

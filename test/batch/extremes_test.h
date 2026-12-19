@@ -90,9 +90,12 @@ namespace styx {
       return best;
     }
 
-    // Both overloads: on x, y and z arrays and on vec3s.
+    // All three overloads: on x, y and z arrays of fp64 and of fp32 (against the fp64 answer on
+    // the widened values) and on vec3s.
     TEST_CASE( "batch: furthest_along finds the first point furthest along a direction" ) {
       static fp64      x[200], y[200], z[200];
+      static fp32      xf[200], yf[200], zf[200];
+      static fp64      xw[200], yw[200], zw[200];
       static vec3      p[200];
       xor_shift::Rng32 rng( 13 );
       // Sizes round the lanes' widths and on both sides of every level's switch to the chains.
@@ -105,6 +108,13 @@ namespace styx {
           y[i] = lattice != 0 ? fp64( ( i / 3 ) % 3 ) : rng.drand( -1, 1 );
           z[i] = lattice != 0 ? fp64( i / 9 % 3 ) : rng.drand( -1, 1 );
           p[i] = vec3( x[i], y[i], z[i] );
+          // Rounded to float; on the lattice exact, so the ties stay ties.
+          xf[i] = fp32( x[i] );
+          yf[i] = fp32( y[i] );
+          zf[i] = fp32( z[i] );
+          xw[i] = xf[i];
+          yw[i] = yf[i];
+          zw[i] = zf[i];
         }
         for( std::size_t n : sizes ) {
           bool ok = batch::furthest_along( x, y, z, 0, vec3( 1, 0, 0 ) ) == 0 &&
@@ -116,7 +126,9 @@ namespace styx {
             ok = ok && batch::furthest_along( x, y, z, n, d ) == first_along( x, y, z, n, d ) &&
                  batch::furthest_along( x, y, z, n, -d ) == first_along( x, y, z, n, -d ) &&
                  batch::furthest_along( p, n, d ) == first_along( x, y, z, n, d ) &&
-                 batch::furthest_along( p, n, -d ) == first_along( x, y, z, n, -d );
+                 batch::furthest_along( p, n, -d ) == first_along( x, y, z, n, -d ) &&
+                 batch::furthest_along( xf, yf, zf, n, d ) == first_along( xw, yw, zw, n, d ) &&
+                 batch::furthest_along( xf, yf, zf, n, -d ) == first_along( xw, yw, zw, n, -d );
           }
           INFO( ( lattice != 0 ? "lattice" : "random" ) << ", n = " << n );
           CHECK( ok );

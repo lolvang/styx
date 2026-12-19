@@ -15780,6 +15780,12 @@ namespace styx {
       const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
     );
 
+    // The same over fp32 arrays, each value widened to fp64 as it loads: the answer is exactly
+    // the fp64 arrays' answer on the widened values, at every level. A float hull's support.
+    uint32 furthest_along(
+      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d
+    );
+
     // The same over points[0] to points[n - 1], with the same formula and answer. Slower than the
     // arrays above (about 1.75 times at avx, the transpose's shuffles), but for data that comes as
     // vec3s it saves building them; at AVX-512 it takes 8 points a register.
@@ -16017,6 +16023,16 @@ namespace styx {
           }
           return _mm256_setr_pd( a[i], a[i + 1 < e ? i + 1 : i], a[i + 2 < e ? i + 2 : i], a[i] );
         }
+        // The same from floats, widened to doubles (exact).
+        static STYX_FORCE_INLINE reg loadu( const fp32 *a ) {
+          return _mm256_cvtps_pd( _mm_loadu_ps( a ) );
+        }
+        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+          if( i + 4 <= e ) {
+            return loadu( a + i );
+          }
+          return _mm256_setr_pd( a[i], a[i + 1 < e ? i + 1 : i], a[i + 2 < e ? i + 2 : i], a[i] );
+        }
       };
     } // namespace avx
 
@@ -16175,6 +16191,16 @@ namespace styx {
           }
           return _mm_set1_pd( a[i] );
         }
+        // The same from floats, widened to doubles (exact).
+        static STYX_FORCE_INLINE reg loadu( const fp32 *a ) {
+          return _mm_cvtps_pd( _mm_castsi128_ps( _mm_loadl_epi64( (const __m128i *)a ) ) );
+        }
+        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+          if( i + 2 <= e ) {
+            return loadu( a + i );
+          }
+          return _mm_set1_pd( a[i] );
+        }
       };
     } // namespace sse
 
@@ -16268,6 +16294,11 @@ namespace styx {
         static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return a[0]; }
         static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
           return a[i];
+        }
+        // The same from floats, widened to doubles (exact).
+        static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return fp64( a[0] ); }
+        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t ) {
+          return fp64( a[i] );
         }
       };
     } // namespace scalar
@@ -16756,6 +16787,31 @@ namespace styx {
         }
       };
 
+      // The same on fp32 arrays, each value widened to fp64 as it loads (the lanes' fp32 loads),
+      // so the arithmetic is the fp64 layout's on the widened values. A layout of its own rather
+      // than a template, so that it can compute its own way later.
+      struct along_soa_f {
+        using lanes_t = lanes;
+        typedef along_dir<lanes> dir;
+        const fp32              *x, *y, *z;
+        STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+          return lanes::add(
+            lanes::add(
+              lanes::mul( lanes::load( x, i, e ), d.dx ), lanes::mul( lanes::load( y, i, e ), d.dy )
+            ),
+            lanes::mul( lanes::load( z, i, e ), d.dz )
+          );
+        }
+        STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+          return lanes::add(
+            lanes::add(
+              lanes::mul( lanes::loadu( x + i ), d.dx ), lanes::mul( lanes::loadu( y + i ), d.dy )
+            ),
+            lanes::mul( lanes::loadu( z + i ), d.dz )
+          );
+        }
+      };
+
       // vec3 points transposed into x, y and z by L's load_aos: the level's lanes, or at AVX-512
       // wide_lanes, 8 points a register.
       template <class L> struct along_aos_in {
@@ -16906,6 +16962,16 @@ namespace styx {
                                                   furthest_along_search( a, n, d );
       }
 
+      // On fp32 arrays: the same, each value widened to fp64 as it loads, so the answer is the
+      // fp64 scan's on the widened values.
+      STYX_FORCE_INLINE uint32 furthest_along(
+        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d
+      ) {
+        const along_soa_f a = { x, y, z };
+        return n >= extremes_level::chains_from ? furthest_along_chains( a, n, d ) :
+                                                  furthest_along_search( a, n, d );
+      }
+
       // On vec3s: the same, with the chains 8 points a register at AVX-512 (wide_lanes).
       STYX_FORCE_INLINE uint32 furthest_along( const vec3 *p, std::size_t n, const vec3 &d ) {
         if( n < extremes_level::chains_aos_from ) {
@@ -16951,6 +17017,11 @@ namespace styx {
 
     STYX_FORCE_INLINE uint32
       furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d ) {
+      return helpers::furthest_along( x, y, z, n, d );
+    }
+
+    STYX_FORCE_INLINE uint32
+      furthest_along( const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d ) {
       return helpers::furthest_along( x, y, z, n, d );
     }
 
@@ -22208,17 +22279,19 @@ namespace styx {
     // plus a sphere of that radius). The values are fixed, so a debugger's number maps to a name.
     // The names carry a shape_ prefix since a plain enum's names live in namespace geometric.
     enum shape_type : uint32 {
-      shape_point        = 0,  // a single point; with a radius, a sphere
-      shape_segment      = 1,  // a segment along y; with a radius, a capsule
-      shape_rectangle    = 2,  // a rectangle in the xz-plane; with a radius, a lozenge
-      shape_disc         = 3,  // a disc in the xz-plane; with a radius, a wheel
-      shape_ellipse      = 4,  // an ellipse in the xz-plane
-      shape_box          = 5,  // a box; with a radius, a rounded box
-      shape_ellipsoid    = 6,  // an ellipsoid
-      shape_cylinder     = 7,  // a cylinder along y
-      shape_frustum      = 8,  // a cone with its top cut off, along y; a cone when one radius is 0
-      shape_hull         = 9,  // the convex hull of a point set (hull_data); with a radius, rounded
-      shape_polygon_hull = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
+      shape_point         = 0, // a single point; with a radius, a sphere
+      shape_segment       = 1, // a segment along y; with a radius, a capsule
+      shape_rectangle     = 2, // a rectangle in the xz-plane; with a radius, a lozenge
+      shape_disc          = 3, // a disc in the xz-plane; with a radius, a wheel
+      shape_ellipse       = 4, // an ellipse in the xz-plane
+      shape_box           = 5, // a box; with a radius, a rounded box
+      shape_ellipsoid     = 6, // an ellipsoid
+      shape_cylinder      = 7, // a cylinder along y
+      shape_frustum       = 8, // a cone with its top cut off, along y; a cone when one radius is 0
+      shape_hull          = 9, // the convex hull of a point set (hull_data); with a radius, rounded
+      shape_polygon_hull  = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
+      shape_hullf         = 11, // shape_hull with its hull stored in fp32 (hull_dataf)
+      shape_polygon_hullf = 12, // shape_polygon_hull stored in fp32 (polygon_hullf)
     };
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
@@ -22404,6 +22477,12 @@ namespace styx {
       struct {
         const polygon_hull *data; // borrowed: it must outlive the shape
       } polygon_hull;
+      struct {
+        const hull_dataf *data; // borrowed: it must outlive the shape
+      } hullf;
+      struct {
+        const polygon_hullf *data; // borrowed: it must outlive the shape
+      } polygon_hullf;
     };
 
     // A shape in its own local space: what kind it is, its parameters (read the member type
@@ -22465,6 +22544,15 @@ namespace styx {
     // A shape of the polygon hull made by make_polygon_hull, the same way.
     shape make_hull(
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
+    );
+    // Shapes of the float hulls (make_hull_dataf, make_polygon_hullf), the same way. They behave
+    // exactly as shapes of double hulls holding the widened values, and mix freely with every
+    // other kind: each query reads each shape through its own kind.
+    shape make_hull(
+      const vec3 &position, const quat &rotation, const hull_dataf *hull, fp64 radius = 0
+    );
+    shape make_hull(
+      const vec3 &position, const quat &rotation, const polygon_hullf *hull, fp64 radius = 0
     );
 
     // The point of the shape furthest in direction d (support mapping): a point p of the shape
@@ -22736,6 +22824,100 @@ namespace styx {
   } // namespace geometric
 } // namespace styx
 
+// The hull readers of shape_helpers.inl on a float hull (hull_dataf): overloads in a file of
+// their own rather than templates, so that each storage can compute its own way (mixed
+// precision may compute some steps in fp32). For now each widens the values it reads to fp64
+// and computes as the double one, so every answer is the double hull's on the widened values.
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      inline uint32 hull_scan( const hull_dataf &h, const vec3 &d ) {
+        return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
+      }
+
+      inline fp64 hull_dot( const hull_dataf &h, uint32 v, const vec3 &d ) {
+        return fp64( h.x[v] ) * d.x + fp64( h.y[v] ) * d.y + fp64( h.z[v] ) * d.z;
+      }
+
+      inline uint32 hull_climb( const hull_dataf &h, uint32 v, const vec3 &d ) {
+        fp64 best = hull_dot( h, v, d );
+        for( ;; ) {
+          uint32 to = v;
+          for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+            const uint32 u = h.vertex_neighbours[k];
+            const fp64   x = hull_dot( h, u, d );
+            if( x > best ) {
+              best = x;
+              to   = u;
+            }
+          }
+          if( to == v ) {
+            return v;
+          }
+          v = to;
+        }
+      }
+
+      inline bool hull_has_faces( const hull_dataf &h ) {
+        return h.face_count > 0 && h.face_edges != nullptr && h.vertex_neighbours != nullptr;
+      }
+
+      inline uint32 hull_after( const hull_dataf &h, uint32 v, uint32 u ) {
+        const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
+        for( uint32 k = b; k < e; ++k ) {
+          if( h.vertex_neighbours[k] == u ) {
+            return h.vertex_neighbours[k + 1 < e ? k + 1 : b];
+          }
+        }
+        return u;
+      }
+
+      inline uint32 hull_face( const hull_dataf &h, uint32 f, uint32 *ids ) {
+        uint32       u     = h.face_edges[2 * f];
+        uint32       v     = h.face_edges[2 * f + 1];
+        const uint32 start = u;
+        uint32       n     = 0;
+        ids[n++]           = u;
+        while( v != start && n < h.vertex_count ) {
+          ids[n++]          = v;
+          const uint32 next = hull_after( h, v, u );
+          u                 = v;
+          v                 = next;
+        }
+        return n;
+      }
+
+      inline uint32 hull_face_corners( const hull_dataf &h ) {
+        return h.dimension == 3 ? h.vertex_first[h.vertex_count] : h.face_count * h.vertex_count;
+      }
+
+      inline bool hull_climbs( const hull_dataf &h ) {
+        return h.dimension == 3 && h.vertex_count >= hull_climb_vertices &&
+               h.vertex_neighbours != nullptr;
+      }
+
+      inline hull_support_res hull_support_from( const hull_dataf &h, const vec3 &d, uint32 warm ) {
+        uint32 v;
+        if( !hull_climbs( h ) ) {
+          v = hull_scan( h, d );
+        } else {
+          uint32 start = h.starts[hull_start_cell( d )];
+          if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
+            start = warm;
+          }
+          v = hull_climb( h, start, d );
+        }
+        return { vec3( h.x[v], h.y[v], h.z[v] ), v };
+      }
+
+      inline vec3 hull_support( const hull_dataf &h, const vec3 &d ) {
+        return hull_support_from( h, d, hull_no_warm ).point;
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
 namespace styx {
   namespace geometric {
 
@@ -22838,6 +23020,22 @@ namespace styx {
       return shape{ position, rotation, { shape_polygon_hull, radius, p } };
     }
 
+    inline shape make_hull(
+      const vec3 &position, const quat &rotation, const hull_dataf *hull, fp64 radius
+    ) {
+      shape_params p = {};
+      p.hullf        = { hull };
+      return shape{ position, rotation, { shape_hullf, radius, p } };
+    }
+
+    inline shape make_hull(
+      const vec3 &position, const quat &rotation, const polygon_hullf *hull, fp64 radius
+    ) {
+      shape_params p  = {};
+      p.polygon_hullf = { hull };
+      return shape{ position, rotation, { shape_polygon_hullf, radius, p } };
+    }
+
     inline vec3 support( const shape_core &core, const vec3 &d ) {
       const shape_params &p = core.params;
       vec3                res( 0, 0, 0 );
@@ -22890,6 +23088,14 @@ namespace styx {
           const polygon_hull &h = *p.polygon_hull.data;
           const uint32        v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
           res                   = vec3( h.x[v], h.y[v], h.z[v] );
+        } break;
+        case shape_hullf: {
+          res = helpers::hull_support( *p.hullf.data, d );
+        } break;
+        case shape_polygon_hullf: {
+          const polygon_hullf &h = *p.polygon_hullf.data;
+          const uint32         v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
+          res                    = vec3( h.x[v], h.y[v], h.z[v] );
         } break;
       }
       fp64 r = core.radius;

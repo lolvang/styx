@@ -226,6 +226,16 @@ namespace styx {
           }
           return _mm256_setr_pd( a[i], a[i + 1 < e ? i + 1 : i], a[i + 2 < e ? i + 2 : i], a[i] );
         }
+        // The same from floats, widened to doubles (exact).
+        static STYX_FORCE_INLINE reg loadu( const fp32 *a ) {
+          return _mm256_cvtps_pd( _mm_loadu_ps( a ) );
+        }
+        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+          if( i + 4 <= e ) {
+            return loadu( a + i );
+          }
+          return _mm256_setr_pd( a[i], a[i + 1 < e ? i + 1 : i], a[i + 2 < e ? i + 2 : i], a[i] );
+        }
       };
     } // namespace avx
 
