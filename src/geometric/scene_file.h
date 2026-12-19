@@ -76,6 +76,9 @@ namespace styx {
     // order the objects first use them, and writes them all before the first frame. The reader
     // rebuilds each from its vertices with no simplification (tolerance 0), which gives the same
     // hull, and the shapes naming it share it.
+    //
+    // A float hull (hull_dataf, polygon_hullf) is written as the double kind of its layout, its
+    // points widened (exactly), so it reads back as a double hull rebuilt from those values.
 
     // How a renderer is to draw an object: solid, see-through (faint, so what is behind or
     // under it shows, such as the contacts under a shape seen through the ground), or only its

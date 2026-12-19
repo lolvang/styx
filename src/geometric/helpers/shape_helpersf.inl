@@ -10,6 +10,10 @@
 namespace styx {
   namespace geometric {
     namespace helpers {
+      inline vec3 polygon_normal( const polygon_hullf &h, uint32 f ) {
+        return vec3( h.nx[f], h.ny[f], h.nz[f] );
+      }
+
       inline uint32 hull_scan( const hull_dataf &h, const vec3 &d ) {
         return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
       }

@@ -22832,6 +22832,10 @@ namespace styx {
 namespace styx {
   namespace geometric {
     namespace helpers {
+      inline vec3 polygon_normal( const polygon_hullf &h, uint32 f ) {
+        return vec3( h.nx[f], h.ny[f], h.nz[f] );
+      }
+
       inline uint32 hull_scan( const hull_dataf &h, const vec3 &d ) {
         return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d );
       }
@@ -31307,6 +31311,76 @@ namespace styx {
   } // namespace geometric
 } // namespace styx
 
+// The debug meshes of unrounded float hulls (hull_dataf, polygon_hullf): overloads of
+// debug_mesh_helpers.inl's, in a file of their own so that each storage can compute its own way.
+// The vertices and normals are widened and then rounded to the mesh's floats, so the mesh is the
+// double hull's on the widened values.
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      inline debug_mesh dm_hull_faces( const hull_dataf &h, mem::arena_ref out ) {
+        uint32  nv  = hull_face_corners( h );
+        uint32  nt  = nv - 2 * h.face_count;
+        vec3f  *pos = out.push_array<vec3f>( nv );
+        vec3f  *nor = out.push_array<vec3f>( nv );
+        uint32 *idx = out.push_array<uint32>( 3 * nt );
+        uint32 *ids = out.push_array<uint32>( h.vertex_count );
+        uint32  t   = 0;
+        uint32  b   = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          uint32 count = hull_face( h, f, ids );
+          uint32 e     = b + count;
+          for( uint32 k = 0; k < count; ++k ) {
+            uint32 v   = ids[k];
+            pos[b + k] = dm_float( vec3( h.x[v], h.y[v], h.z[v] ) );
+            nor[b + k] = dm_float( vec3( h.nx[f], h.ny[f], h.nz[f] ) );
+          }
+          for( uint32 k = b + 1; k + 1 < e; ++k ) {
+            idx[t++] = b;
+            idx[t++] = k;
+            idx[t++] = k + 1;
+          }
+          b = e;
+        }
+        out.pop( h.vertex_count * sizeof( uint32 ) );
+        debug_mesh m;
+        m.positions = { pos, nv };
+        m.normals   = { nor, nv };
+        m.indices   = { idx, std::size_t( t ) };
+        return m;
+      }
+
+      inline debug_mesh dm_polygon_faces( const polygon_hullf &h, mem::arena_ref out ) {
+        const uint32 nv  = h.face_first[h.face_count];
+        const uint32 nt  = nv - 2 * h.face_count;
+        vec3f       *pos = out.push_array<vec3f>( nv );
+        vec3f       *nor = out.push_array<vec3f>( nv );
+        uint32      *idx = out.push_array<uint32>( 3 * nt );
+        uint32       t   = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            const uint32 v = h.face_vertices[k];
+            pos[k]         = dm_float( vec3( h.x[v], h.y[v], h.z[v] ) );
+            nor[k]         = dm_float( polygon_normal( h, f ) );
+          }
+          for( uint32 k = b + 1; k + 1 < e; ++k ) {
+            idx[t++] = b;
+            idx[t++] = k;
+            idx[t++] = k + 1;
+          }
+        }
+        debug_mesh m;
+        m.positions = { pos, nv };
+        m.normals   = { nor, nv };
+        m.indices   = { idx, std::size_t( t ) };
+        return m;
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
 namespace styx {
   namespace geometric {
 
@@ -31328,6 +31402,18 @@ namespace styx {
         core.params.polygon_hull.data->face_count > 0
       ) {
         return helpers::dm_polygon_faces( *core.params.polygon_hull.data, out );
+      }
+      if(
+        core.type == shape_hullf && core.radius == 0 &&
+        helpers::hull_has_faces( *core.params.hullf.data )
+      ) {
+        return helpers::dm_hull_faces( *core.params.hullf.data, out );
+      }
+      if(
+        core.type == shape_polygon_hullf && core.radius == 0 &&
+        core.params.polygon_hullf.data->face_count > 0
+      ) {
+        return helpers::dm_polygon_faces( *core.params.polygon_hullf.data, out );
       }
       const std::size_t mark = scratch.pos();
       const debug_mesh  m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
@@ -31601,7 +31687,9 @@ namespace styx {
           case shape_point:
           case shape_ellipsoid:
           case shape_hull:
-          case shape_polygon_hull: {
+          case shape_polygon_hull:
+          case shape_hullf:
+          case shape_polygon_hullf: {
           } break;
           case shape_segment: {
             if( fabs( d.y ) <= feature_sin ) {
@@ -31721,60 +31809,103 @@ namespace styx {
         return r;
       }
 
+      // A hull core's feature facing l (local, length 1), in local space, its points pushed to
+      // scratch. The float hulls' overloads are in manifold_helpersf.inl.
+      inline manifold_feature hull_feature(
+        const hull_data &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      ) {
+        manifold_feature f;
+        f.normal = vec3( 0, 0, 0 );
+        // A solid hull's face whose normal is closest to l; a flat hull's side when within 25
+        // degrees, else the support point.
+        const uint32 best = batch::furthest_along( h.normals, h.face_count, l );
+        if(
+          hull_has_faces( h ) &&
+          ( h.dimension == 3 || ( h.face_count > 0 && dot( h.normals[best], l ) >= feature_cos ) )
+        ) {
+          // The face walked into room for every vertex, the rest given back.
+          uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
+          f.count     = hull_face( h, best, ids );
+          scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
+          f.normal = h.normals[best];
+          f.points = scratch.push_array<vec3>( f.count );
+          for( uint32 k = 0; k < f.count; ++k ) {
+            const uint32 v = ids[k];
+            f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+          }
+        } else {
+          f.count     = 1;
+          f.points    = scratch.push_array<vec3>( 1 );
+          f.points[0] = core_support( core, l );
+        }
+        return f;
+      }
+
+      inline manifold_feature hull_feature(
+        const polygon_hull &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      ) {
+        manifold_feature f;
+        f.normal = vec3( 0, 0, 0 );
+        // As a hull's, the face read from its list, found with the SIMD scan on the normals (the
+        // lowest index among equals).
+        const uint32 best =
+          h.face_count > 0 ? batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) : 0;
+        if(
+          h.face_count > 0 &&
+          ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
+        ) {
+          const uint32 b = h.face_first[best];
+          f.count        = h.face_first[best + 1] - b;
+          f.normal       = polygon_normal( h, best );
+          f.points       = scratch.push_array<vec3>( f.count );
+          for( uint32 k = 0; k < f.count; ++k ) {
+            const uint32 v = h.face_vertices[b + k];
+            f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+          }
+        } else {
+          f.count     = 1;
+          f.points    = scratch.push_array<vec3>( 1 );
+          f.points[0] = core_support( core, l );
+        }
+        return f;
+      }
+
+      // The float hulls' (manifold_helpersf.inl).
+      inline manifold_feature hull_feature(
+        const hull_dataf &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      );
+      inline manifold_feature hull_feature(
+        const polygon_hullf &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      );
+
       // The feature of shape s (its core) facing d (world, length 1), its points pushed to
       // scratch.
       inline manifold_feature feature( const shape &s, const vec3 &d, mem::arena_ref scratch ) {
         const vec3       l = rotate( d, conj( s.rotation ) );
         manifold_feature f;
         vec3             normal( 0, 0, 0 );
-        if( s.core.type == shape_hull ) {
-          // A solid hull's face whose normal is closest to d; a flat hull's side when within 25
-          // degrees, else the support point.
-          const hull_data &h    = *s.core.params.hull.data;
-          const uint32     best = batch::furthest_along( h.normals, h.face_count, l );
-          if(
-            hull_has_faces( h ) &&
-            ( h.dimension == 3 || ( h.face_count > 0 && dot( h.normals[best], l ) >= feature_cos ) )
-          ) {
-            // The face walked into room for every vertex, the rest given back.
-            uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
-            f.count     = hull_face( h, best, ids );
-            scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-            normal   = h.normals[best];
-            f.points = scratch.push_array<vec3>( f.count );
-            for( uint32 k = 0; k < f.count; ++k ) {
-              const uint32 v = ids[k];
-              f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
-            }
-          } else {
-            f.count     = 1;
-            f.points    = scratch.push_array<vec3>( 1 );
-            f.points[0] = core_support( s.core, l );
-          }
-        } else if( s.core.type == shape_polygon_hull ) {
-          // As a hull's, the face read from its list, found with the SIMD scan on the normals (the
-          // lowest index among equals).
-          const polygon_hull &h = *s.core.params.polygon_hull.data;
-          const uint32 best = h.face_count > 0 ?
-                                batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) :
-                                0;
-          if(
-            h.face_count > 0 &&
-            ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
-          ) {
-            const uint32 b = h.face_first[best];
-            f.count        = h.face_first[best + 1] - b;
-            normal         = polygon_normal( h, best );
-            f.points       = scratch.push_array<vec3>( f.count );
-            for( uint32 k = 0; k < f.count; ++k ) {
-              const uint32 v = h.face_vertices[b + k];
-              f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
-            }
-          } else {
-            f.count     = 1;
-            f.points    = scratch.push_array<vec3>( 1 );
-            f.points[0] = core_support( s.core, l );
-          }
+        manifold_feature hf;
+        hf.count = 0;
+        switch( s.core.type ) {
+          case shape_hull: {
+            hf = hull_feature( *s.core.params.hull.data, s.core, l, scratch );
+          } break;
+          case shape_polygon_hull: {
+            hf = hull_feature( *s.core.params.polygon_hull.data, s.core, l, scratch );
+          } break;
+          case shape_hullf: {
+            hf = hull_feature( *s.core.params.hullf.data, s.core, l, scratch );
+          } break;
+          case shape_polygon_hullf: {
+            hf = hull_feature( *s.core.params.polygon_hullf.data, s.core, l, scratch );
+          } break;
+          default: {
+          } break;
+        }
+        if( hf.count > 0 ) {
+          f.count  = hf.count;
+          f.points = hf.points;
+          normal   = hf.normal;
         } else {
           f.points                  = scratch.push_array<vec3>( ring_vertices );
           const local_feature_res r = local_feature( s.core, l, f.points );
@@ -31934,6 +32065,76 @@ namespace styx {
         }
         pick[3] = i3;
         return 4;
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+// The manifold's readers of a float hull (hull_dataf, polygon_hullf): overloads of
+// manifold_helpers.inl's, in a file of their own so that each storage can compute its own way.
+// For now each widens what it reads to fp64 and computes as the double one, so every feature is
+// the double hull's on the widened values. Included at the end of manifold_helpers.inl, which
+// declares them.
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      inline manifold_feature hull_feature(
+        const hull_dataf &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      ) {
+        manifold_feature f;
+        f.normal = vec3( 0, 0, 0 );
+        // The face normals' scan on the float arrays: the same answer as the double hull's scan
+        // on its vec3 normals.
+        const uint32 best = batch::furthest_along( h.nx, h.ny, h.nz, h.face_count, l );
+        if(
+          hull_has_faces( h ) &&
+          ( h.dimension == 3 ||
+            ( h.face_count > 0 &&
+              dot( vec3( h.nx[best], h.ny[best], h.nz[best] ), l ) >= feature_cos ) )
+        ) {
+          uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
+          f.count     = hull_face( h, best, ids );
+          scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
+          f.normal = vec3( h.nx[best], h.ny[best], h.nz[best] );
+          f.points = scratch.push_array<vec3>( f.count );
+          for( uint32 k = 0; k < f.count; ++k ) {
+            const uint32 v = ids[k];
+            f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+          }
+        } else {
+          f.count     = 1;
+          f.points    = scratch.push_array<vec3>( 1 );
+          f.points[0] = core_support( core, l );
+        }
+        return f;
+      }
+
+      inline manifold_feature hull_feature(
+        const polygon_hullf &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      ) {
+        manifold_feature f;
+        f.normal = vec3( 0, 0, 0 );
+        const uint32 best =
+          h.face_count > 0 ? batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) : 0;
+        if(
+          h.face_count > 0 &&
+          ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
+        ) {
+          const uint32 b = h.face_first[best];
+          f.count        = h.face_first[best + 1] - b;
+          f.normal       = polygon_normal( h, best );
+          f.points       = scratch.push_array<vec3>( f.count );
+          for( uint32 k = 0; k < f.count; ++k ) {
+            const uint32 v = h.face_vertices[b + k];
+            f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+          }
+        } else {
+          f.count     = 1;
+          f.points    = scratch.push_array<vec3>( 1 );
+          f.points[0] = core_support( core, l );
+        }
+        return f;
       }
     } // namespace helpers
   } // namespace geometric
@@ -32289,12 +32490,12 @@ namespace styx {
       // over the neighbours that lie in the slab, the edges that leave it cut at its floor, and the
       // planes of the triangles round each vertex in the slab that face e.
       inline cap hull_cap(
-        const shape &s, const vec3 &e, fp64 w, const cap_frame &f, mem::arena_ref scratch
+        const hull_data &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
       ) {
-        const hull_data &h  = *s.core.params.hull.data;
-        const vec3       l  = rotate( e, conj( s.rotation ) );
-        const cap_frame  fl = local_frame( s, f );
-        cap              c;
+        const vec3      l  = rotate( e, conj( s.rotation ) );
+        const cap_frame fl = local_frame( s, f );
+        cap             c;
         c.room                 = 4 * h.vertex_count + 16;
         c.count                = 0;
         c.planes               = 0;
@@ -32718,15 +32919,15 @@ namespace styx {
       // A polygon hull core's cap: it has no adjacency, so its faces are scanned. Each edge is
       // taken once, from the face that runs it from its lower vertex number; each face that faces
       // e and has a corner in the slab gives its plane.
-      inline cap polygon_hull_cap(
-        const shape &s, const vec3 &e, fp64 w, const cap_frame &f, mem::arena_ref scratch
+      inline cap hull_cap(
+        const polygon_hull &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
       ) {
-        const polygon_hull &h   = *s.core.params.polygon_hull.data;
-        const vec3          l   = rotate( e, conj( s.rotation ) );
-        const cap_frame     fl  = local_frame( s, f );
-        fp64               *d   = scratch.push_array<fp64>( h.vertex_count );
-        bool               *in  = scratch.push_array<bool>( h.vertex_count );
-        fp64                top = -1e300;
+        const vec3      l   = rotate( e, conj( s.rotation ) );
+        const cap_frame fl  = local_frame( s, f );
+        fp64           *d   = scratch.push_array<fp64>( h.vertex_count );
+        bool           *in  = scratch.push_array<bool>( h.vertex_count );
+        fp64            top = -1e300;
         for( uint32 v = 0; v < h.vertex_count; ++v ) {
           d[v] = h.x[v] * l.x + h.y[v] * l.y + h.z[v] * l.z;
           top  = d[v] > top ? d[v] : top;
@@ -32783,6 +32984,16 @@ namespace styx {
         return s.position +
                rotate( core_support( s.core, rotate( d, conj( s.rotation ) ) ), s.rotation );
       }
+      // The float hulls' caps (cap_manifold_helpersf.inl).
+      inline cap hull_cap(
+        const hull_dataf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
+      );
+      inline cap hull_cap(
+        const polygon_hullf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
+      );
+
       // Round cores (a point, an ellipsoid) have no cap: their contact is the support point.
       inline bool has_cap( const shape &s ) {
         switch( s.core.type ) {
@@ -32791,6 +33002,12 @@ namespace styx {
           }
           case shape_polygon_hull: {
             return s.core.params.polygon_hull.data->dimension == 3;
+          }
+          case shape_hullf: {
+            return s.core.params.hullf.data->dimension == 3;
+          }
+          case shape_polygon_hullf: {
+            return s.core.params.polygon_hullf.data->dimension == 3;
           }
           case shape_point:
           case shape_ellipsoid: {
@@ -32810,10 +33027,16 @@ namespace styx {
             return box_cap( s, e, w, f, scratch );
           }
           case shape_hull: {
-            return hull_cap( s, e, w, f, scratch );
+            return hull_cap( *s.core.params.hull.data, s, e, w, f, scratch );
           }
           case shape_polygon_hull: {
-            return polygon_hull_cap( s, e, w, f, scratch );
+            return hull_cap( *s.core.params.polygon_hull.data, s, e, w, f, scratch );
+          }
+          case shape_hullf: {
+            return hull_cap( *s.core.params.hullf.data, s, e, w, f, scratch );
+          }
+          case shape_polygon_hullf: {
+            return hull_cap( *s.core.params.polygon_hullf.data, s, e, w, f, scratch );
           }
           default: {
             return shape_cap( s, e, w, f, scratch );
@@ -33847,6 +34070,204 @@ namespace styx {
   } // namespace geometric
 } // namespace styx
 
+// The cap manifold's caps of a float hull (hull_dataf, polygon_hullf): overloads of
+// cap_manifold_helpers.inl's, in a file of their own so that each storage can compute its own
+// way. For now each widens what it reads to fp64 and computes as the double one, so every cap is
+// the double hull's on the widened values. Included at the end of cap_manifold_helpers.inl, which
+// declares them.
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      inline vec3 hull_point( const hull_dataf &h, uint32 v ) {
+        return vec3( h.x[v], h.y[v], h.z[v] );
+      }
+
+      inline cap hull_cap(
+        const hull_dataf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
+      ) {
+        const vec3      l  = rotate( e, conj( s.rotation ) );
+        const cap_frame fl = local_frame( s, f );
+        cap             c;
+        c.room                 = 4 * h.vertex_count + 16;
+        c.count                = 0;
+        c.planes               = 0;
+        c.points               = scratch.push_array<vec3>( c.room );
+        c.plane                = scratch.push_array<cap_plane>( c.room );
+        c.edges                = 0;
+        c.edge                 = scratch.push_array<vec3>( 2 * c.room );
+        c.vertex               = scratch.push_array<bool>( c.room );
+        uint32      *in        = scratch.push_array<uint32>( c.room );
+        const uint32 v0        = hull_support_from( h, l, hull_no_warm ).vertex;
+        const fp64   floor     = dot( hull_point( h, v0 ), l ) - w;
+        uint32       n_in      = 1;
+        in[0]                  = v0;
+        const uint32 seen_bits = 8, seen_slots = 1u << seen_bits;
+        uint32      *seen_set = scratch.push_array<uint32>( seen_slots );
+        for( uint32 k = 0; k < seen_slots; ++k ) {
+          seen_set[k] = ~0u;
+        }
+        seen_set[( v0 * 2654435761u ) >> ( 32 - seen_bits )] = v0;
+
+        bool   has_exit = false;
+        uint32 exit_in = 0, exit_out = 0;
+        for( uint32 i = 0; i < n_in; ++i ) {
+          const uint32 v     = in[i];
+          const vec3   pv    = hull_point( h, v );
+          const uint32 first = h.vertex_first[v], last = h.vertex_first[v + 1];
+          const vec3   qv = on_plane( fl, pv );
+          add_point( c, qv, true );
+
+          for( uint32 k = first; k < last; ++k ) {
+            const uint32 u  = h.vertex_neighbours[k];
+            const vec3   pu = hull_point( h, u );
+            const fp64   du = dot( pu, l );
+            if( du >= floor ) {
+              // Seen before: a small hash set of the walked vertices, a scan once it is half full.
+              bool seen = false;
+              if( n_in < seen_slots / 2 ) {
+                uint32 hs = ( u * 2654435761u ) >> ( 32 - seen_bits );
+                while( seen_set[hs] != ~0u && !seen ) {
+                  seen = seen_set[hs] == u;
+                  hs   = ( hs + 1 ) & ( seen_slots - 1 );
+                }
+                if( !seen ) {
+                  seen_set[hs] = u;
+                }
+              } else {
+                for( uint32 j = 0; j < n_in && !seen; ++j ) {
+                  seen = in[j] == u;
+                }
+              }
+              if( !seen && n_in < c.room ) {
+                in[n_in++] = u;
+              }
+              if( v < u ) {
+                add_edge( c, qv, on_plane( fl, pu ) );
+              }
+            } else if( !has_exit ) {
+              has_exit = true; // where the boundary walk below starts
+              exit_in  = v;
+              exit_out = u;
+            }
+            // The triangle v, u, next neighbour lies in one of v's faces. Each triangle is taken
+            // once, from its lowest-numbered corner in the slab.
+            const uint32 u2 = h.vertex_neighbours[k + 1 < last ? k + 1 : first];
+            if( ( u < v && du >= floor ) || ( u2 < v && dot( hull_point( h, u2 ), l ) >= floor ) ) {
+              continue;
+            }
+            vec3       m  = cross( pu - pv, hull_point( h, u2 ) - pv );
+            const fp64 ml = len( m );
+            if( ml <= 0 ) {
+              continue;
+            }
+            m = m / ml;
+            if( dot( m, pv ) < 0 ) {
+              m = -m;
+            }
+            if( dot( m, l ) <= 1e-9 ) {
+              continue; // not facing the other shape
+            }
+            if( c.planes < c.room ) {
+              c.plane[c.planes++] = height_plane( fl, m, pv );
+            }
+          }
+        }
+        // The boundary: from an edge x -> y leaving the slab, go round the face after y round x
+        // (corners x, then the neighbour after the one before, ...) to its first corner below the
+        // floor; the edge into it is the next crossing. The slab's part of a convex hull is a disc,
+        // so this goes once round the cap, in turn.
+        c.ring_first = c.count;
+        c.ring_count = 0;
+        if( has_exit ) {
+          uint32 x = exit_in, y = exit_out;
+          for( uint32 steps = 0; steps < c.room; ++steps ) {
+            const vec3 px = hull_point( h, x ), py = hull_point( h, y );
+            const fp64 dx = dot( px, l ), dy = dot( py, l );
+            const vec3 wx = on_plane( fl, px + ( py - px ) * ( ( dx - floor ) / ( dx - dy ) ) );
+            add_point( c, wx, false );
+            add_edge( c, on_plane( fl, px ), wx );
+            ++c.ring_count;
+            uint32 a = x, b = hull_after( h, x, y );
+            for( uint32 t = 0; t < h.vertex_count && dot( hull_point( h, b ), l ) >= floor; ++t ) {
+              const uint32 next = hull_after( h, b, a );
+              a                 = b;
+              b                 = next;
+            }
+            x = a;
+            y = b;
+            if( x == exit_in && y == exit_out ) {
+              break;
+            }
+          }
+        }
+        return c;
+      }
+
+      inline cap hull_cap(
+        const polygon_hullf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
+      ) {
+        const vec3      l   = rotate( e, conj( s.rotation ) );
+        const cap_frame fl  = local_frame( s, f );
+        fp64           *d   = scratch.push_array<fp64>( h.vertex_count );
+        bool           *in  = scratch.push_array<bool>( h.vertex_count );
+        fp64            top = -1e300;
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          d[v] = fp64( h.x[v] ) * l.x + fp64( h.y[v] ) * l.y + fp64( h.z[v] ) * l.z;
+          top  = d[v] > top ? d[v] : top;
+        }
+        const fp64 floor = top - w;
+        cap        c;
+        c.room       = 4 * h.vertex_count + 16;
+        c.count      = 0;
+        c.planes     = 0;
+        c.edges      = 0;
+        c.points     = scratch.push_array<vec3>( c.room );
+        c.plane      = scratch.push_array<cap_plane>( c.room );
+        c.edge       = scratch.push_array<vec3>( 2 * c.room );
+        c.vertex     = scratch.push_array<bool>( c.room );
+        c.ring_first = 0;
+        c.ring_count = 0;
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          in[v] = d[v] >= floor;
+          if( in[v] ) {
+            add_point( c, on_plane( fl, vec3( h.x[v], h.y[v], h.z[v] ) ), true );
+          }
+        }
+        for( uint32 fc = 0; fc < h.face_count; ++fc ) {
+          const uint32 first = h.face_first[fc], last = h.face_first[fc + 1];
+          bool         touch = false;
+          for( uint32 k = first; k < last; ++k ) {
+            const uint32 a = h.face_vertices[k];
+            const uint32 b = h.face_vertices[k + 1 < last ? k + 1 : first];
+            touch          = touch || in[a];
+            if( a > b || !( in[a] || in[b] ) ) {
+              continue;
+            }
+            const vec3 pa( h.x[a], h.y[a], h.z[a] ), pb( h.x[b], h.y[b], h.z[b] );
+            if( in[a] && in[b] ) {
+              add_edge( c, on_plane( fl, pa ), on_plane( fl, pb ) );
+            } else {
+              const vec3 x  = pa + ( pb - pa ) * ( ( d[a] - floor ) / ( d[a] - d[b] ) );
+              const vec3 wx = on_plane( fl, x );
+              add_point( c, wx, false );
+              add_edge( c, on_plane( fl, in[a] ? pa : pb ), wx );
+            }
+          }
+          const vec3 m( h.nx[fc], h.ny[fc], h.nz[fc] );
+          if( touch && dot( m, l ) > 1e-9 && std::fabs( dot( m, fl.n ) ) > 1e-12 ) {
+            const uint32 a = h.face_vertices[first];
+            add_plane( c, height_plane( fl, m, vec3( h.x[a], h.y[a], h.z[a] ) ) );
+          }
+        }
+        return c;
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
 namespace styx {
   namespace geometric {
     namespace helpers {
@@ -34438,6 +34859,9 @@ namespace styx {
     // order the objects first use them, and writes them all before the first frame. The reader
     // rebuilds each from its vertices with no simplification (tolerance 0), which gives the same
     // hull, and the shapes naming it share it.
+    //
+    // A float hull (hull_dataf, polygon_hullf) is written as the double kind of its layout, its
+    // points widened (exactly), so it reads back as a double hull rebuilt from those values.
 
     // How a renderer is to draw an object: solid, see-through (faint, so what is behind or
     // under it shows, such as the contacts under a shape seen through the ground), or only its
@@ -34639,6 +35063,20 @@ namespace styx {
         }
       }
 
+      // A float hull's points, widened: the file has one hull kind of each layout, so a float
+      // hull reads back as the double hull holding its values.
+      inline void append_points(
+        col::string_builder &b, const fp32 *x, const fp32 *y, const fp32 *z, uint32 count
+      ) {
+        b.append( ' ' );
+        b.append_uint( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          append_number( b, fp64( x[i] ) );
+          append_number( b, fp64( y[i] ) );
+          append_number( b, fp64( z[i] ) );
+        }
+      }
+
       // The hull data a shape points to, or null for the other kinds.
       inline const void *hull_of( const shape_core &core ) {
         if( core.type == shape_hull ) {
@@ -34646,6 +35084,12 @@ namespace styx {
         }
         if( core.type == shape_polygon_hull ) {
           return core.params.polygon_hull.data;
+        }
+        if( core.type == shape_hullf ) {
+          return core.params.hullf.data;
+        }
+        if( core.type == shape_polygon_hullf ) {
+          return core.params.polygon_hullf.data;
         }
         return nullptr;
       }
@@ -34656,8 +35100,18 @@ namespace styx {
           b.append( "hull_data " );
           b.append_uint( id );
           append_points( b, h->x, h->y, h->z, h->vertex_count );
-        } else {
+        } else if( core.type == shape_polygon_hull ) {
           const polygon_hull *h = core.params.polygon_hull.data;
+          b.append( "polygon_hull_data " );
+          b.append_uint( id );
+          append_points( b, h->x, h->y, h->z, h->vertex_count );
+        } else if( core.type == shape_hullf ) {
+          const hull_dataf *h = core.params.hullf.data;
+          b.append( "hull_data " );
+          b.append_uint( id );
+          append_points( b, h->x, h->y, h->z, h->vertex_count );
+        } else {
+          const polygon_hullf *h = core.params.polygon_hullf.data;
           b.append( "polygon_hull_data " );
           b.append_uint( id );
           append_points( b, h->x, h->y, h->z, h->vertex_count );
@@ -34668,18 +35122,22 @@ namespace styx {
       // An object's line; hull_id is its hull's id (for the hull kinds).
       inline void append_object( col::string_builder &b, const scene_object &o, uint32 hull_id ) {
         const shape_core &core = o.body.core;
-        b.append( col::str_slice( kind_names[core.type] ) );
+        // A float hull is written as the double kind of its layout (its points widened).
+        const uint32 kind = core.type == shape_hullf         ? uint32( shape_hull ) :
+                            core.type == shape_polygon_hullf ? uint32( shape_polygon_hull ) :
+                                                               uint32( core.type );
+        b.append( col::str_slice( kind_names[kind] ) );
         append_vec3( b, o.body.position );
         append_number( b, o.body.rotation.x );
         append_number( b, o.body.rotation.y );
         append_number( b, o.body.rotation.z );
         append_number( b, o.body.rotation.w );
         append_number( b, core.radius );
-        if( core.type == shape_hull || core.type == shape_polygon_hull ) {
+        if( kind == shape_hull || kind == shape_polygon_hull ) {
           b.append( ' ' );
           b.append_uint( hull_id );
         } else {
-          for( uint32 i = 0; i < kind_sizes[core.type]; ++i ) {
+          for( uint32 i = 0; i < kind_sizes[kind]; ++i ) {
             append_number( b, core.params.values[i] );
           }
         }

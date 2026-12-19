@@ -1,6 +1,7 @@
 #pragma once
 
 #include "helpers/debug_mesh_helpers.inl"
+#include "helpers/debug_mesh_helpersf.inl"
 
 namespace styx {
   namespace geometric {
@@ -23,6 +24,18 @@ namespace styx {
         core.params.polygon_hull.data->face_count > 0
       ) {
         return helpers::dm_polygon_faces( *core.params.polygon_hull.data, out );
+      }
+      if(
+        core.type == shape_hullf && core.radius == 0 &&
+        helpers::hull_has_faces( *core.params.hullf.data )
+      ) {
+        return helpers::dm_hull_faces( *core.params.hullf.data, out );
+      }
+      if(
+        core.type == shape_polygon_hullf && core.radius == 0 &&
+        core.params.polygon_hullf.data->face_count > 0
+      ) {
+        return helpers::dm_polygon_faces( *core.params.polygon_hullf.data, out );
       }
       const std::size_t mark = scratch.pos();
       const debug_mesh  m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );

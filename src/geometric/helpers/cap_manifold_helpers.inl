@@ -352,12 +352,12 @@ namespace styx {
       // over the neighbours that lie in the slab, the edges that leave it cut at its floor, and the
       // planes of the triangles round each vertex in the slab that face e.
       inline cap hull_cap(
-        const shape &s, const vec3 &e, fp64 w, const cap_frame &f, mem::arena_ref scratch
+        const hull_data &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
       ) {
-        const hull_data &h  = *s.core.params.hull.data;
-        const vec3       l  = rotate( e, conj( s.rotation ) );
-        const cap_frame  fl = local_frame( s, f );
-        cap              c;
+        const vec3      l  = rotate( e, conj( s.rotation ) );
+        const cap_frame fl = local_frame( s, f );
+        cap             c;
         c.room                 = 4 * h.vertex_count + 16;
         c.count                = 0;
         c.planes               = 0;
@@ -782,15 +782,15 @@ namespace styx {
       // A polygon hull core's cap: it has no adjacency, so its faces are scanned. Each edge is
       // taken once, from the face that runs it from its lower vertex number; each face that faces
       // e and has a corner in the slab gives its plane.
-      inline cap polygon_hull_cap(
-        const shape &s, const vec3 &e, fp64 w, const cap_frame &f, mem::arena_ref scratch
+      inline cap hull_cap(
+        const polygon_hull &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
       ) {
-        const polygon_hull &h   = *s.core.params.polygon_hull.data;
-        const vec3          l   = rotate( e, conj( s.rotation ) );
-        const cap_frame     fl  = local_frame( s, f );
-        fp64               *d   = scratch.push_array<fp64>( h.vertex_count );
-        bool               *in  = scratch.push_array<bool>( h.vertex_count );
-        fp64                top = -1e300;
+        const vec3      l   = rotate( e, conj( s.rotation ) );
+        const cap_frame fl  = local_frame( s, f );
+        fp64           *d   = scratch.push_array<fp64>( h.vertex_count );
+        bool           *in  = scratch.push_array<bool>( h.vertex_count );
+        fp64            top = -1e300;
         for( uint32 v = 0; v < h.vertex_count; ++v ) {
           d[v] = h.x[v] * l.x + h.y[v] * l.y + h.z[v] * l.z;
           top  = d[v] > top ? d[v] : top;
@@ -847,6 +847,16 @@ namespace styx {
         return s.position +
                rotate( core_support( s.core, rotate( d, conj( s.rotation ) ) ), s.rotation );
       }
+      // The float hulls' caps (cap_manifold_helpersf.inl).
+      inline cap hull_cap(
+        const hull_dataf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
+      );
+      inline cap hull_cap(
+        const polygon_hullf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        mem::arena_ref scratch
+      );
+
       // Round cores (a point, an ellipsoid) have no cap: their contact is the support point.
       inline bool has_cap( const shape &s ) {
         switch( s.core.type ) {
@@ -855,6 +865,12 @@ namespace styx {
           }
           case shape_polygon_hull: {
             return s.core.params.polygon_hull.data->dimension == 3;
+          }
+          case shape_hullf: {
+            return s.core.params.hullf.data->dimension == 3;
+          }
+          case shape_polygon_hullf: {
+            return s.core.params.polygon_hullf.data->dimension == 3;
           }
           case shape_point:
           case shape_ellipsoid: {
@@ -874,10 +890,16 @@ namespace styx {
             return box_cap( s, e, w, f, scratch );
           }
           case shape_hull: {
-            return hull_cap( s, e, w, f, scratch );
+            return hull_cap( *s.core.params.hull.data, s, e, w, f, scratch );
           }
           case shape_polygon_hull: {
-            return polygon_hull_cap( s, e, w, f, scratch );
+            return hull_cap( *s.core.params.polygon_hull.data, s, e, w, f, scratch );
+          }
+          case shape_hullf: {
+            return hull_cap( *s.core.params.hullf.data, s, e, w, f, scratch );
+          }
+          case shape_polygon_hullf: {
+            return hull_cap( *s.core.params.polygon_hullf.data, s, e, w, f, scratch );
           }
           default: {
             return shape_cap( s, e, w, f, scratch );
@@ -1911,3 +1933,5 @@ namespace styx {
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
+
+#include "cap_manifold_helpersf.inl"

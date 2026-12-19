@@ -44,6 +44,20 @@ namespace styx {
         }
       }
 
+      // A float hull's points, widened: the file has one hull kind of each layout, so a float
+      // hull reads back as the double hull holding its values.
+      inline void append_points(
+        col::string_builder &b, const fp32 *x, const fp32 *y, const fp32 *z, uint32 count
+      ) {
+        b.append( ' ' );
+        b.append_uint( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          append_number( b, fp64( x[i] ) );
+          append_number( b, fp64( y[i] ) );
+          append_number( b, fp64( z[i] ) );
+        }
+      }
+
       // The hull data a shape points to, or null for the other kinds.
       inline const void *hull_of( const shape_core &core ) {
         if( core.type == shape_hull ) {
@@ -51,6 +65,12 @@ namespace styx {
         }
         if( core.type == shape_polygon_hull ) {
           return core.params.polygon_hull.data;
+        }
+        if( core.type == shape_hullf ) {
+          return core.params.hullf.data;
+        }
+        if( core.type == shape_polygon_hullf ) {
+          return core.params.polygon_hullf.data;
         }
         return nullptr;
       }
@@ -61,8 +81,18 @@ namespace styx {
           b.append( "hull_data " );
           b.append_uint( id );
           append_points( b, h->x, h->y, h->z, h->vertex_count );
-        } else {
+        } else if( core.type == shape_polygon_hull ) {
           const polygon_hull *h = core.params.polygon_hull.data;
+          b.append( "polygon_hull_data " );
+          b.append_uint( id );
+          append_points( b, h->x, h->y, h->z, h->vertex_count );
+        } else if( core.type == shape_hullf ) {
+          const hull_dataf *h = core.params.hullf.data;
+          b.append( "hull_data " );
+          b.append_uint( id );
+          append_points( b, h->x, h->y, h->z, h->vertex_count );
+        } else {
+          const polygon_hullf *h = core.params.polygon_hullf.data;
           b.append( "polygon_hull_data " );
           b.append_uint( id );
           append_points( b, h->x, h->y, h->z, h->vertex_count );
@@ -73,18 +103,22 @@ namespace styx {
       // An object's line; hull_id is its hull's id (for the hull kinds).
       inline void append_object( col::string_builder &b, const scene_object &o, uint32 hull_id ) {
         const shape_core &core = o.body.core;
-        b.append( col::str_slice( kind_names[core.type] ) );
+        // A float hull is written as the double kind of its layout (its points widened).
+        const uint32 kind = core.type == shape_hullf         ? uint32( shape_hull ) :
+                            core.type == shape_polygon_hullf ? uint32( shape_polygon_hull ) :
+                                                               uint32( core.type );
+        b.append( col::str_slice( kind_names[kind] ) );
         append_vec3( b, o.body.position );
         append_number( b, o.body.rotation.x );
         append_number( b, o.body.rotation.y );
         append_number( b, o.body.rotation.z );
         append_number( b, o.body.rotation.w );
         append_number( b, core.radius );
-        if( core.type == shape_hull || core.type == shape_polygon_hull ) {
+        if( kind == shape_hull || kind == shape_polygon_hull ) {
           b.append( ' ' );
           b.append_uint( hull_id );
         } else {
-          for( uint32 i = 0; i < kind_sizes[core.type]; ++i ) {
+          for( uint32 i = 0; i < kind_sizes[kind]; ++i ) {
             append_number( b, core.params.values[i] );
           }
         }

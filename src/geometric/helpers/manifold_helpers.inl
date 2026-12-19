@@ -68,7 +68,9 @@ namespace styx {
           case shape_point:
           case shape_ellipsoid:
           case shape_hull:
-          case shape_polygon_hull: {
+          case shape_polygon_hull:
+          case shape_hullf:
+          case shape_polygon_hullf: {
           } break;
           case shape_segment: {
             if( fabs( d.y ) <= feature_sin ) {
@@ -188,60 +190,103 @@ namespace styx {
         return r;
       }
 
+      // A hull core's feature facing l (local, length 1), in local space, its points pushed to
+      // scratch. The float hulls' overloads are in manifold_helpersf.inl.
+      inline manifold_feature hull_feature(
+        const hull_data &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      ) {
+        manifold_feature f;
+        f.normal = vec3( 0, 0, 0 );
+        // A solid hull's face whose normal is closest to l; a flat hull's side when within 25
+        // degrees, else the support point.
+        const uint32 best = batch::furthest_along( h.normals, h.face_count, l );
+        if(
+          hull_has_faces( h ) &&
+          ( h.dimension == 3 || ( h.face_count > 0 && dot( h.normals[best], l ) >= feature_cos ) )
+        ) {
+          // The face walked into room for every vertex, the rest given back.
+          uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
+          f.count     = hull_face( h, best, ids );
+          scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
+          f.normal = h.normals[best];
+          f.points = scratch.push_array<vec3>( f.count );
+          for( uint32 k = 0; k < f.count; ++k ) {
+            const uint32 v = ids[k];
+            f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+          }
+        } else {
+          f.count     = 1;
+          f.points    = scratch.push_array<vec3>( 1 );
+          f.points[0] = core_support( core, l );
+        }
+        return f;
+      }
+
+      inline manifold_feature hull_feature(
+        const polygon_hull &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      ) {
+        manifold_feature f;
+        f.normal = vec3( 0, 0, 0 );
+        // As a hull's, the face read from its list, found with the SIMD scan on the normals (the
+        // lowest index among equals).
+        const uint32 best =
+          h.face_count > 0 ? batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) : 0;
+        if(
+          h.face_count > 0 &&
+          ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
+        ) {
+          const uint32 b = h.face_first[best];
+          f.count        = h.face_first[best + 1] - b;
+          f.normal       = polygon_normal( h, best );
+          f.points       = scratch.push_array<vec3>( f.count );
+          for( uint32 k = 0; k < f.count; ++k ) {
+            const uint32 v = h.face_vertices[b + k];
+            f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
+          }
+        } else {
+          f.count     = 1;
+          f.points    = scratch.push_array<vec3>( 1 );
+          f.points[0] = core_support( core, l );
+        }
+        return f;
+      }
+
+      // The float hulls' (manifold_helpersf.inl).
+      inline manifold_feature hull_feature(
+        const hull_dataf &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      );
+      inline manifold_feature hull_feature(
+        const polygon_hullf &h, const shape_core &core, const vec3 &l, mem::arena_ref scratch
+      );
+
       // The feature of shape s (its core) facing d (world, length 1), its points pushed to
       // scratch.
       inline manifold_feature feature( const shape &s, const vec3 &d, mem::arena_ref scratch ) {
         const vec3       l = rotate( d, conj( s.rotation ) );
         manifold_feature f;
         vec3             normal( 0, 0, 0 );
-        if( s.core.type == shape_hull ) {
-          // A solid hull's face whose normal is closest to d; a flat hull's side when within 25
-          // degrees, else the support point.
-          const hull_data &h    = *s.core.params.hull.data;
-          const uint32     best = batch::furthest_along( h.normals, h.face_count, l );
-          if(
-            hull_has_faces( h ) &&
-            ( h.dimension == 3 || ( h.face_count > 0 && dot( h.normals[best], l ) >= feature_cos ) )
-          ) {
-            // The face walked into room for every vertex, the rest given back.
-            uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
-            f.count     = hull_face( h, best, ids );
-            scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-            normal   = h.normals[best];
-            f.points = scratch.push_array<vec3>( f.count );
-            for( uint32 k = 0; k < f.count; ++k ) {
-              const uint32 v = ids[k];
-              f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
-            }
-          } else {
-            f.count     = 1;
-            f.points    = scratch.push_array<vec3>( 1 );
-            f.points[0] = core_support( s.core, l );
-          }
-        } else if( s.core.type == shape_polygon_hull ) {
-          // As a hull's, the face read from its list, found with the SIMD scan on the normals (the
-          // lowest index among equals).
-          const polygon_hull &h = *s.core.params.polygon_hull.data;
-          const uint32 best = h.face_count > 0 ?
-                                batch::furthest_along( h.nx, h.ny, h.nz, h.face_padded_count, l ) :
-                                0;
-          if(
-            h.face_count > 0 &&
-            ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
-          ) {
-            const uint32 b = h.face_first[best];
-            f.count        = h.face_first[best + 1] - b;
-            normal         = polygon_normal( h, best );
-            f.points       = scratch.push_array<vec3>( f.count );
-            for( uint32 k = 0; k < f.count; ++k ) {
-              const uint32 v = h.face_vertices[b + k];
-              f.points[k]    = vec3( h.x[v], h.y[v], h.z[v] );
-            }
-          } else {
-            f.count     = 1;
-            f.points    = scratch.push_array<vec3>( 1 );
-            f.points[0] = core_support( s.core, l );
-          }
+        manifold_feature hf;
+        hf.count = 0;
+        switch( s.core.type ) {
+          case shape_hull: {
+            hf = hull_feature( *s.core.params.hull.data, s.core, l, scratch );
+          } break;
+          case shape_polygon_hull: {
+            hf = hull_feature( *s.core.params.polygon_hull.data, s.core, l, scratch );
+          } break;
+          case shape_hullf: {
+            hf = hull_feature( *s.core.params.hullf.data, s.core, l, scratch );
+          } break;
+          case shape_polygon_hullf: {
+            hf = hull_feature( *s.core.params.polygon_hullf.data, s.core, l, scratch );
+          } break;
+          default: {
+          } break;
+        }
+        if( hf.count > 0 ) {
+          f.count  = hf.count;
+          f.points = hf.points;
+          normal   = hf.normal;
         } else {
           f.points                  = scratch.push_array<vec3>( ring_vertices );
           const local_feature_res r = local_feature( s.core, l, f.points );
@@ -405,3 +450,5 @@ namespace styx {
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
+
+#include "manifold_helpersf.inl"

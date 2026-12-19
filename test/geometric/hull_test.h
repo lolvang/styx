@@ -2139,5 +2139,184 @@ namespace styx {
       }
     }
 
+    inline bool same( const contact_res &a, const contact_res &b ) {
+      return a.status == b.status && a.converged == b.converged &&
+             a.chosen_normal == b.chosen_normal && a.mpr_iterations == b.mpr_iterations &&
+             a.gjk_iterations == b.gjk_iterations && a.epa_iterations == b.epa_iterations &&
+             a.distance == b.distance && a.point_a == b.point_a && a.point_b == b.point_b &&
+             a.normal == b.normal;
+    }
+
+    inline bool same( const manifold_res &a, const manifold_res &b ) {
+      bool ok = same( a.contact, b.contact ) && a.normal == b.normal && a.count == b.count;
+      for( uint32 k = 0; ok && k < a.count; ++k ) {
+        ok = a.points[k].point_a == b.points[k].point_a &&
+             a.points[k].point_b == b.points[k].point_b &&
+             a.points[k].distance == b.points[k].distance;
+      }
+      return ok;
+    }
+
+    inline bool same( const debug_mesh &a, const debug_mesh &b ) {
+      bool ok = a.positions.count == b.positions.count && a.normals.count == b.normals.count &&
+                a.indices.count == b.indices.count;
+      for( std::size_t k = 0; ok && k < a.positions.count; ++k ) {
+        ok = a.positions[k].x == b.positions[k].x && a.positions[k].y == b.positions[k].y &&
+             a.positions[k].z == b.positions[k].z && a.normals[k].x == b.normals[k].x &&
+             a.normals[k].y == b.normals[k].y && a.normals[k].z == b.normals[k].z;
+      }
+      for( std::size_t k = 0; ok && k < a.indices.count; ++k ) {
+        ok = a.indices[k] == b.indices[k];
+      }
+      return ok;
+    }
+
+    // Every query on shapes with float hulls answers exactly as on shapes with the double hulls
+    // holding the widened values: float against float, against a box and against a double hull
+    // (the kinds mix freely), apart, touching and deep, for both layouts.
+    TEST_CASE( "hull: queries on float hulls are the widened double hulls'" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena m( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 23 );
+      // 400 points on the ellipsoid: enough to climb, while the cap manifold of two deep polygon
+      // hulls stays within the arena (its memory grows with the square of their vertices).
+      vec3 sphere[400], few[24], prism[128];
+      for( int i = 0; i < 400; ++i ) {
+        vec3 d;
+        do {
+          d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        } while( len( d ) < 0.1 || len( d ) > 1 );
+        sphere[i] = norm( d ) * vec3( 0.6, 0.4, 0.5 );
+        if( i < 24 ) {
+          few[i] = sphere[i];
+        }
+      }
+      for( int i = 0; i < 64; ++i ) {
+        fp64 t           = 2 * M_PI * i / 64;
+        prism[2 * i]     = vec3( 0.5 * cos( t ), -0.3, 0.5 * sin( t ) );
+        prism[2 * i + 1] = vec3( 0.5 * cos( t ), 0.3, 0.5 * sin( t ) );
+      }
+      const vec3       *inputs[3] = { sphere, few, prism };
+      const std::size_t counts[3] = { 400, 24, 128 };
+      const fp64        tol[3]    = { hull_default_tolerance, hull_default_tolerance, 0 };
+      // Per input: the lean and polygon hulls in float, and the double hulls of their widened
+      // values; plain is a double hull to mix with.
+      const hull_dataf    *hf[3];
+      const hull_data     *hw[3];
+      const polygon_hullf *pf[3];
+      const polygon_hull  *pw[3];
+      for( int k = 0; k < 3; ++k ) {
+        quickhull_options o;
+        o.tolerance = tol[k];
+        hf[k]       = make_hull_dataf( *make_hull_data( inputs[k], counts[k], a, a, o ).hull, a );
+        pf[k] = make_polygon_hullf( *make_polygon_hull( inputs[k], counts[k], a, a, o ).hull, a );
+        hw[k] = widened( *hf[k], a );
+        pw[k] = widened( *pf[k], a );
+      }
+      const hull_data *plain = make_hull_data( prism, 128, a, a );
+      bool             ok[8] = { true, true, true, true, true, true, true, true };
+      for( int i = 0; i < 600; ++i ) {
+        const int  k = i % 3, j = ( i / 3 ) % 3, other = i % 4;
+        const fp64 radius = ( i / 9 ) % 2 == 0 ? 0 : 0.02;
+        const bool lean   = ( i / 18 ) % 2 == 0;
+        const quat qa     = norm(
+          quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) )
+        );
+        const quat qb = norm(
+          quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) )
+        );
+        const vec3 at( rng.drand( -1.1, 1.1 ), rng.drand( -1.1, 1.1 ), rng.drand( -1.1, 1.1 ) );
+        // A: the float hull and its widened twin. B: a float hull (twins again), a box, a double
+        // hull, or A's other layout.
+        const shape af = lean ? make_hull( vec3( 0, 0, 0 ), qa, hf[k], radius ) :
+                                make_hull( vec3( 0, 0, 0 ), qa, pf[k], radius );
+        const shape aw = lean ? make_hull( vec3( 0, 0, 0 ), qa, hw[k], radius ) :
+                                make_hull( vec3( 0, 0, 0 ), qa, pw[k], radius );
+        shape       bf, bw;
+        if( other == 0 ) {
+          bf = make_hull( at, qb, hf[j], 0 );
+          bw = make_hull( at, qb, hw[j], 0 );
+        } else if( other == 1 ) {
+          bf = make_box( at, qb, vec3( 0.4, 0.2, 0.3 ), 0.01 );
+          bw = bf;
+        } else if( other == 2 ) {
+          bf = make_hull( at, qb, plain, 0 );
+          bw = bf;
+        } else {
+          bf = make_hull( at, qb, pf[j], 0.01 );
+          bw = make_hull( at, qb, pw[j], 0.01 );
+        }
+        ok[0] = ok[0] && same( contact( af, bf, m ), contact( aw, bw, m ) );
+        ok[1] = ok[1] && same( gjk_epa_contact( af, bf, m ), gjk_epa_contact( aw, bw, m ) );
+        const distance_res df = distance( af, bf ), dw = distance( aw, bw );
+        ok[2] = ok[2] && df.status == dw.status && df.iterations == dw.iterations &&
+                df.distance == dw.distance && df.point_a == dw.point_a && df.point_b == dw.point_b;
+        ok[3] = ok[3] && gjk_intersect( af, bf ) == gjk_intersect( aw, bw );
+        const penetration_res mf = mpr_penetration( af, bf ), mw = mpr_penetration( aw, bw );
+        ok[4] = ok[4] && mf.intersect == mw.intersect && mf.iterations == mw.iterations &&
+                mf.distance == mw.distance && mf.normal == mw.normal;
+        ok[5] = ok[5] && same( manifold( af, bf, m ), manifold( aw, bw, m ) );
+        ok[6] = ok[6] && same( cap_manifold( af, bf, m ), cap_manifold( aw, bw, m ) );
+      }
+      for( int k = 0; k < 3; ++k ) {
+        mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+        ok[7] = ok[7] &&
+                same(
+                  make_debug_mesh(
+                    make_hull( vec3( 0, 0, 0 ), quat( 0, 0, 0, 1 ), hf[k] ).core, 1e-3, m, s
+                  ),
+                  make_debug_mesh(
+                    make_hull( vec3( 0, 0, 0 ), quat( 0, 0, 0, 1 ), hw[k] ).core, 1e-3, m, s
+                  )
+                ) &&
+                same(
+                  make_debug_mesh(
+                    make_hull( vec3( 0, 0, 0 ), quat( 0, 0, 0, 1 ), pf[k] ).core, 1e-3, m, s
+                  ),
+                  make_debug_mesh(
+                    make_hull( vec3( 0, 0, 0 ), quat( 0, 0, 0, 1 ), pw[k] ).core, 1e-3, m, s
+                  )
+                );
+      }
+      const char *names[8] = { "contact",       "gjk_epa_contact", "distance",
+                               "gjk_intersect", "mpr_penetration", "manifold",
+                               "cap_manifold",  "debug mesh" };
+      for( int q = 0; q < 8; ++q ) {
+        INFO( names[q] );
+        CHECK( ok[q] );
+      }
+    }
+
+    // A float hull is written as its layout's double kind with its points widened: the same text
+    // as the double hull of the widened values gives, and it reads back as that kind.
+    TEST_CASE( "hull: a scene file writes float hulls widened" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 29 );
+      vec3               points[200];
+      for( int i = 0; i < 200; ++i ) {
+        points[i] = vec3( rng.drand( -1, 1 ), rng.drand( -0.5, 0.5 ), rng.drand( -0.7, 0.7 ) );
+      }
+      const hull_dataf    *hf = make_hull_dataf( *make_hull_data( points, 200, a, a ), a );
+      const polygon_hullf *pf =
+        make_polygon_hullf( *make_polygon_hull( points, 200, a, a ).hull, a );
+      const quat q = norm( quat( 0.1, 0.2, -0.3, 0.9 ) );
+      scene_file ff, fw;
+      add_object( ff, make_hull( vec3( 1, 2, 3 ), q, hf ) );
+      add_object( ff, make_hull( vec3( -1, 0, 0 ), q, pf, 0.05 ) );
+      add_object( fw, make_hull( vec3( 1, 2, 3 ), q, widened( *hf, a ) ) );
+      add_object( fw, make_hull( vec3( -1, 0, 0 ), q, widened( *pf, a ), 0.05 ) );
+      const col::str tf = write_scene_file( ff, a, s );
+      const col::str tw = write_scene_file( fw, a, s );
+      CHECK( col::str_slice( tf ) == col::str_slice( tw ) );
+      const scene_file_read_res r = read_scene_file( col::str_slice( tf ), s );
+      REQUIRE( r.error == nullptr );
+      REQUIRE( r.file.objects.count() == 2 );
+      CHECK( r.file.objects[0].body.core.type == shape_hull );
+      CHECK( r.file.objects[1].body.core.type == shape_polygon_hull );
+      CHECK( r.file.objects[1].body.core.radius == 0.05 );
+      CHECK( r.file.objects[0].body.core.params.hull.data->vertex_count == hf->vertex_count );
+    }
+
   } // namespace hull_test
 } // namespace styx
