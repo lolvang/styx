@@ -646,14 +646,37 @@ Interval clipping first lost area on an ellipse lying flat: its eight corners ti
 
 ---
 
+### What pays, all sets
+
+The matrix is done with every set from the survey (2026-12-19). What is on by default now, and why:
+
+```
+both manifolds   pose shortcut (0.2 mm, 0.1 degrees)   at rest a 25th of the time, no jitter
+both manifolds   warm contact query                     60 to 300 ns saved a frame while moving
+cap              plane pruning, ring outlines           same points, 4 to 14% faster
+cap              last frame's points, whole-set check   jumps halved while wobbling and sliding
+face             cut at the margin                      held share on tilted rests doubled
+face             per pick (0.95)                        jumps halved on round shapes rocking
+```
+
+What is off and a candidate to cut, kept as options until a solver can test them in a natural setting (owner 2026-12-19): the cap's other candidate modes (vertices, corners, deep), interval clipping on either manifold (same points, slower), stop 3 on either (changes nothing), depth weighting (Box3D's changes nothing, Jolt's loses area or makes the wobble far worse) and per pick on the cap (more jumps than the whole-set check). The switches for plane pruning, ring outlines and the face cut can go as well; what they turn on stays.
+
+With the defaults the face manifold costs about 0.57 of the cold cap's time at rest and the cap about 1.0, both falling to a 25th once still; while wobbling the face manifold takes 0.32 to 0.46 and the cap 0.70 to 0.96. The cap keeps its lead in area (0.53 against 0.39 of the true contact at rest) and held share (86% against 67% flat, 40% against 23% tilted).
+
+---
+
 ### Open
 
 The still scene showed the cap's real weakness, which the pose shortcut above fixes. On curved sides lying down (wheel, ellipse, cylinder and plate on their side) its points move 130 to 270 times as far as the shape does under 1e-5 noise, last frame's points don't help (they find no candidate within reach), and corners, which follows the shape, does. The face manifold's points stay put there but jump 1,500 times on the polygon box.
 
 The cold cap also puts 2.8% of a still box's points beyond the margin or on the wrong side (by less than 1e-9; the warm one 0.08%), which the resting scenes never showed.
 
+Left for a solver: bouncing and lifting pairs (the warm query's separating frames), the cut list above, and whether the pose shortcut's points, up to half a millimetre off the surfaces while wobbling, matter to a solver. With a history the warm choice can still leave out the deepest point (the library's tests found it in deep overlaps at margin 0).
+
 ## Conclusion
 
-The cap finds the contact the library misses: more area on every kind, whole sides on noisy boxes, exact depths, no points out of contact, and symmetry in the two shapes. It is not ready for the library. Its points sit at the margin and slide with small tilts, 4 to 6 times as far as the hull moves on curved hulls unless the frame before's keys are given, and tuned it still costs 1.7 to 3.2 times as much.
+The cap finds the contact the library misses: more area on every kind, whole sides on noisy boxes, exact depths, no points out of contact, and symmetry in the two shapes. In the first exploration it was not ready for the library: its points sat at the margin and slid with small tilts, 4 to 6 times as far as the hull moved on curved hulls, and tuned it still cost 1.7 to 3.2 times as much.
 
 Choosing the points from the deep part does not help (the section above): the sliding points are the ones that carry the contact's extent. Feature keys (the section above) make 97 to 98% of the points on curved hulls the same contact from frame to frame, moving with the hull; the rest is the reduction picking other candidates. Stored ids (the section above) take back part of the keys' cost for a fifth more memory per hull. Given the frame before's keys, the reduction keeps 99.8% of the points on curved hulls and they move with the hull, for 5% more time (the section above); the frame before's points, matched within half the margin in either shape's space, do the same without keys (the section above). The keys are now dropped (the section above): the points are unchanged and the cap is 8 to 17% faster. Every core type now has a cap (the section above): exact on all of them, the line where the library gives one point on capsules, cylinders, frustums and cones lying tilted, and three quarters of a hull face's contact against half. The cost, measured again without the stage clocks and profiled by stage (the section above), was 1.0 to 2.2 times the library's on the cores and 2.2 to 4.0 times on hulls, spread over every stage with no hot spot; without keys it is 1.0 to 1.9 times on the cores and 2.0 to 3.9 times on hulls.
+
+The cap is now in the library beside the face manifold, both with an options struct and a history (section "In the library"), and the matrix has measured every idea from the physics engines survey on both (section "What pays, all sets"). With last frame's points, the pose shortcut and the warm contact query, the cap's points hold still at rest and move with the shape, and once a pair is still it costs a 25th of a full manifold. What is left needs a solver: the losing options to cut, and the scenes this exploration can only script.
