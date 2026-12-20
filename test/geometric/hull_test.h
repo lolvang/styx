@@ -29,7 +29,7 @@ namespace styx {
       if(
         l.vertex_count != h.vertex_count || l.padded_count != h.padded_count ||
         l.face_count != h.face_count || l.dimension != h.dimension || l.volume != h.volume ||
-        lean.centroid != full.centroid
+        l.area != h.area || l.mean_width != h.mean_width || lean.centroid != full.centroid
       ) {
         return false;
       }
@@ -292,6 +292,109 @@ namespace styx {
       for( uint32 v = 0; v < h->vertex_count; ++v ) {
         CHECK( h->vertex_first[v + 1] - h->vertex_first[v] == 3 );
       }
+    }
+
+    // A hull's area and mean width from every layout and precision: the build's (the mean width
+    // estimated for a solid) and refine_mean_width's exact one. The double layouts must agree
+    // exactly on the build's values, the float ones to their rounding.
+    struct hull_measures {
+      fp64 area, estimate, exact;
+      bool same;
+    };
+
+    inline bool within( fp64 a, fp64 b, fp64 tolerance ) {
+      return std::fabs( a - b ) <= tolerance * ( 1 + std::fabs( b ) );
+    }
+
+    inline hull_measures measures_of( const vec3 *points, std::size_t n ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      vec3f             *pf = a.push_array<vec3f>( n );
+      for( std::size_t i = 0; i < n; ++i ) {
+        pf[i] = vec3f( fp32( points[i].x ), fp32( points[i].y ), fp32( points[i].z ) );
+      }
+      quickhull_options o;
+      o.tolerance        = 0;
+      convex_hull  *full = const_cast<convex_hull *>( make_convex_hull( points, n, a, a ).hull );
+      hull_data    *lean = const_cast<hull_data *>( make_hull_data( points, n, a, a, o ).hull );
+      polygon_hull *polys =
+        const_cast<polygon_hull *>( make_polygon_hull( points, n, a, a, o ).hull );
+      hull_dataf    *leanf = const_cast<hull_dataf *>( make_hull_dataf( pf, n, a, a, o ).hull );
+      polygon_hullf *polysf =
+        const_cast<polygon_hullf *>( make_polygon_hullf( pf, n, a, a, o ).hull );
+      const hull_dataf   *conv    = convert_hull_dataf( *lean, a );
+      const polygon_hull *widened = convert_polygon_hull( *polysf, a );
+      hull_measures       m       = { full->area, full->mean_width, 0, true };
+      m.same = lean->area == m.area && lean->mean_width == m.estimate && polys->area == m.area &&
+               polys->mean_width == m.estimate && conv->area == m.area &&
+               conv->mean_width == m.estimate && leanf->area == polysf->area &&
+               leanf->mean_width == polysf->mean_width && widened->area == polysf->area &&
+               widened->mean_width == polysf->mean_width && within( leanf->area, m.area, 1e-6 ) &&
+               within( leanf->mean_width, m.estimate, 1e-6 );
+      refine_mean_width( *full, a );
+      refine_mean_width( *lean, a );
+      refine_mean_width( *polys, a );
+      refine_mean_width( *leanf, a );
+      refine_mean_width( *polysf, a );
+      m.exact = full->mean_width;
+      m.same  = m.same && within( lean->mean_width, m.exact, 1e-12 ) &&
+                within( polys->mean_width, m.exact, 1e-12 ) &&
+                within( leanf->mean_width, m.exact, 1e-6 ) &&
+                within( polysf->mean_width, m.exact, 1e-6 );
+      // through a shape: the hull it points to, in place
+      lean->mean_width = m.estimate;
+      refine_mean_width( make_hull( vec3( 1, 2, 3 ), quat(), lean, 0.5 ), a );
+      m.same = m.same && lean->mean_width == polys->mean_width;
+      return m;
+    }
+
+    TEST_CASE( "hull: area and mean width" ) {
+      // A box of 2 by 4 by 6, off the origin: A = 2 ( 8 + 24 + 12 ), w = ( 2 + 4 + 6 ) / 2.
+      vec3 box[8];
+      for( int i = 0; i < 8; ++i ) {
+        box[i] = vec3( 5 + ( i & 1 ? 1 : -1 ), i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
+      }
+      hull_measures m = measures_of( box, 8 );
+      CHECK( m.same );
+      CHECK( std::fabs( m.area - 88 ) < 1e-12 );
+      CHECK( std::fabs( m.exact - 6 ) < 1e-12 );
+      CHECK( std::fabs( m.estimate - 6 ) < 6 * 0.025 );
+      // A flat square of side 2: A = 2 * 4 (both sides), w = a quarter of the perimeter, exact.
+      vec3 square[4] = { vec3( 1, 7, 1 ), vec3( -1, 7, 1 ), vec3( -1, 7, -1 ), vec3( 1, 7, -1 ) };
+      m              = measures_of( square, 4 );
+      CHECK( m.same );
+      CHECK( std::fabs( m.area - 8 ) < 1e-12 );
+      CHECK( std::fabs( m.estimate - 2 ) < 1e-12 );
+      CHECK( m.exact == m.estimate );
+      // A segment of length 3: A = 0, w = 1.5; a point has neither.
+      vec3 segment[3] = { vec3( 0, 0, 0 ), vec3( 1, 2, 2 ), vec3( 0.5, 1, 1 ) };
+      m               = measures_of( segment, 3 );
+      CHECK( m.same );
+      CHECK( m.area == 0 );
+      CHECK( std::fabs( m.estimate - 1.5 ) < 1e-12 );
+      CHECK( m.exact == m.estimate );
+      vec3 point[2] = { vec3( 1, 2, 3 ), vec3( 1, 2, 3 ) };
+      m             = measures_of( point, 2 );
+      CHECK( m.same );
+      CHECK( m.area == 0 );
+      CHECK( m.estimate == 0 );
+      // Points on a unit sphere: an inscribed hull's A and w stay below the sphere's 4 pi and 2,
+      // and approach them; the estimate is within 0.2% of the exact value on a round hull.
+      xor_shift::Rng32 rng( 3 );
+      vec3             sphere[2000];
+      for( int i = 0; i < 2000; ++i ) {
+        vec3 d;
+        do {
+          d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        } while( len( d ) < 0.1 || len( d ) > 1 );
+        sphere[i] = norm( d ) + vec3( 0, 0, 2 );
+      }
+      m = measures_of( sphere, 2000 );
+      CHECK( m.same );
+      CHECK( m.area < 4 * M_PI );
+      CHECK( m.area > 4 * M_PI * 0.995 );
+      CHECK( m.exact < 2 );
+      CHECK( m.exact > 2 * 0.995 );
+      CHECK( std::fabs( m.estimate - m.exact ) < 0.002 * m.exact );
     }
 
     TEST_CASE( "hull: a grid of points with points on its edges" ) {
@@ -2572,7 +2675,9 @@ namespace styx {
         same =
           same && hd->vertex_count == hf->vertex_count && hd->padded_count == hf->padded_count &&
           hd->face_count == hf->face_count && hd->dimension == hf->dimension &&
-          hd->volume == hf->volume && hd->piece_first == hf->piece_first &&
+          hd->volume == hf->volume && hd->area == hf->area && hd->mean_width == hf->mean_width &&
+          hd->piece_first == hf->piece_first && pd->area == pf->area &&
+          pd->mean_width == pf->mean_width &&
           ( hd->vertex_across == nullptr ) == ( hf->vertex_across == nullptr ) &&
           std::memcmp( hd->starts, hf->starts, sizeof( hd->starts ) ) == 0 &&
           std::memcmp( hd->face_edges, hf->face_edges, 8 * std::size_t( hf->face_count ) ) == 0 &&

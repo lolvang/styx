@@ -22852,6 +22852,12 @@ namespace styx {
       uint32 starts[27]; // the support vertex for each direction with components in
                          // { -1, 0, 1 }, at 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 (13: d = 0)
       fp64 volume;       // 0 unless dimension is 3
+      fp64 area;         // surface area: both sides of a flat hull, 0 for a segment or point
+      fp64 mean_width;   // the average width over all directions, which with the volume and
+                         // area gives the rounded volume, V + A r + 2 pi w r^2 + 4/3 pi r^3: the
+                         // build estimates a solid's within about 2% (refine_mean_width, hull.h,
+                         // makes it exact); a flat hull's, a quarter of its perimeter, and a
+                         // segment's, half its length, are exact
       // 0, or the first face split off a face of 5 or more corners (helpers::hull_split_form):
       // from it on, each face's last and first corners are the chord it shares with the piece
       // it was split from. Every piece of a split face, the first one in the face's place
@@ -22886,6 +22892,8 @@ namespace styx {
       uint32        face_padded_count; // face_count rounded up to a multiple of 4
       uint32        dimension;         // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
       fp64          volume;            // 0 unless dimension is 3
+      fp64          area;              // as hull_data's
+      fp64          mean_width;        //
     };
 
     // A hull_data with its vertices and normals stored in fp32, made from a finished hull_data
@@ -22917,6 +22925,8 @@ namespace styx {
       uint32        starts[27];
       fp32          bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
       fp64          volume;
+      fp64          area;        // as hull_data's, fp64
+      fp64          mean_width;  //
       uint32        piece_first; // as hull_data's
     };
 
@@ -22941,6 +22951,8 @@ namespace styx {
       uint32        dimension;
       fp32          bound; // as hull_dataf's
       fp64          volume;
+      fp64          area;       // as hull_data's, fp64
+      fp64          mean_width; //
     };
 
     // The core's parameters, one member per shape_type. No member assumes where the origin is
@@ -24360,8 +24372,11 @@ namespace styx {
       uint32        vertex_count;
       uint32        padded_count; // vertex_count rounded up to a multiple of 4
       uint32        face_count;
-      uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      fp64          volume;    // 0 unless dimension is 3
+      uint32        dimension;  // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64          volume;     // 0 unless dimension is 3
+      fp64          area;       // surface area: both sides of a flat hull, 0 for a segment or point
+      fp64          mean_width; // the average width over all directions: estimated for a solid
+                                // (refine_mean_width makes it exact), exact otherwise
     };
 
     // What every build returns: the hull and where it stands. A hull's vertices are relative to
@@ -24880,6 +24895,24 @@ namespace styx {
     // This walks the faces into lists in scratch first, given back after: 4 bytes per face
     // corner and per face.
     hull_thin_report hull_thin_faces( const hull_data &hull, fp64 width, mem::arena_ref scratch );
+
+    // Replaces a solid hull's mean width, which its build estimates from 32 directions (within
+    // about 2%; within 0.1% on rounded hulls), with the exact value: half the sum over its edges
+    // of length times the angle between the two faces, over 2 pi. It walks every edge and takes
+    // an arctangent at each, about 40 us on a hull of 900 vertices, which is why the builds don't.
+    // A flat hull's, a segment's and a point's are exact already and stay as they are. The mean
+    // width matters only to a rounded hull's volume (V + A r + 2 pi w r^2 + 4/3 pi r^3). A float
+    // hull's is computed in fp64 from its widened values. Scratch: the face lists, the corners'
+    // twins and the normals in fp64, given back after.
+    void refine_mean_width( convex_hull &hull, mem::arena_ref scratch );
+    void refine_mean_width( hull_data &hull, mem::arena_ref scratch );
+    void refine_mean_width( polygon_hull &hull, mem::arena_ref scratch );
+    void refine_mean_width( hull_dataf &hull, mem::arena_ref scratch );
+    void refine_mean_width( polygon_hullf &hull, mem::arena_ref scratch );
+    // The hull a hull shape points to, changed in place for every shape that shares it (the
+    // shape holds it const; it was made non-const in an arena). Nothing for the other shapes,
+    // whose measures are exact.
+    void refine_mean_width( const shape &s, mem::arena_ref scratch );
 
   } // namespace geometric
 } // namespace styx
@@ -25531,6 +25564,162 @@ namespace styx {
         return hull_corner_twins( h.face_first, h.corners, h.face_count, h.vertex_count, scratch );
       }
 
+      // ---- Area and mean width ------------------------------------------------------------------
+
+      // A hull rounded by r has the volume V + A r + 2 pi w r^2 + 4/3 pi r^3 (Steiner's formula):
+      // V its volume, A its surface area and w its mean width, the average over all directions of
+      // its width between two support planes. For a polytope 2 pi w is the volume coefficient of
+      // the wedges the rounding puts along its edges, half the sum over the edges of length times
+      // the angle between the two faces' normals.
+
+      // 32 directions spread evenly over the upper half of the sphere (Fibonacci points), which
+      // with their opposites spread evenly over the whole of it, none on an axis or a diagonal:
+      // equal weights then estimate the mean width within 2.2% on boxes and plates and 1.1% on
+      // cubes at any rotation, within 0.1% on rounded hulls (2026-12-20, numerically).
+      constexpr uint32 hull_width_directions                           = 32;
+      constexpr fp64   hull_width_direction[3 * hull_width_directions] = {
+        0.063808712703682074,  -0.16411674977923171,  0.984375,
+        -0.27134569813949994,  0.1338814642741383,    0.953125,
+        0.37204393259659108,   0.1083041854826636,    0.921875,
+        -0.23609053141103661,  -0.38864941831045413,  0.890625,
+        -0.099452793214542798, 0.5015812509422829,    0.859375,
+        0.45180010151727718,   -0.33179158012821552,  0.828125,
+        -0.60061108626961512,  -0.065242297821528156, 0.796875,
+        0.4246400102205648,    0.48321757117770309,   0.765625,
+        0.014025106917771066,  -0.67859903901416274,  0.734375,
+        -0.49104996467250578,  0.51428121351078993,   0.703125,
+        0.73900906341003292,   -0.049493318466496468, 0.671875,
+        -0.5995855814426192,   -0.47968400004702705,  0.640625,
+        0.12194313936463708,   0.78344877314148409,   0.609375,
+        0.45207467558817471,   -0.67926428734833888,  0.578125,
+        -0.81282887535652726,  0.2005915096948101,    0.546875,
+        0.75205602617697731,   0.41053939258723227,   0.515625,
+        -0.28306625928882001,  -0.82780091340082163,  0.484375,
+        -0.35709137337312902,  0.81680076238792321,   0.453125,
+        0.82895281127103682,   -0.36723115480694823,  0.421875,
+        -0.87247527934787528,  -0.29359665580835004,  0.390625,
+        0.45112649883473616,   0.8169054360353547,    0.359375,
+        0.22185204734195418,   -0.91821329410174812,  0.328125,
+        -0.79236270828233601,  0.53294143477354217,   0.296875,
+        0.95331822861485838,   0.14362351606066689,   0.265625,
+        -0.61100286783512969,  -0.756137457657169,    0.234375,
+        -0.060663103221904893, 0.97727182619908182,   0.203125,
+        0.70916346413694209,   -0.68377347528863097,  0.171875,
+        -0.98973996652746477,  0.025286518803760413,  0.140625,
+        0.74985471531835701,   0.65249905386124951,   0.109375,
+        -0.11249484107422018,  -0.99057629444010309,  0.078125,
+        -0.58732525095615395,  0.8079924405365998,    0.046875,
+        0.97982397370022167,   -0.19925069620281746,  0.015625,
+      };
+
+      // A solid's mean width estimated from its vertices: the mean of its widths along the 32
+      // directions, in one pass over the vertices that keeps each direction's highest and lowest
+      // value (the inner loop over the directions vectorises). The builds store it;
+      // refine_mean_width (hull.h) replaces it with the exact value.
+      inline fp64 hull_mean_width_estimate(
+        const fp64 *x, const fp64 *y, const fp64 *z, uint32 n
+      ) {
+        constexpr uint32 m = hull_width_directions;
+        fp64             dx[m], dy[m], dz[m], high[m], low[m];
+        for( uint32 k = 0; k < m; ++k ) {
+          dx[k]   = hull_width_direction[3 * k];
+          dy[k]   = hull_width_direction[3 * k + 1];
+          dz[k]   = hull_width_direction[3 * k + 2];
+          high[k] = ( x[0] * dx[k] + y[0] * dy[k] ) + z[0] * dz[k];
+          low[k]  = high[k];
+        }
+        for( uint32 i = 1; i < n; ++i ) {
+          const fp64 px = x[i], py = y[i], pz = z[i];
+          for( uint32 k = 0; k < m; ++k ) {
+            const fp64 h = ( px * dx[k] + py * dy[k] ) + pz * dz[k];
+            high[k]      = h > high[k] ? h : high[k];
+            low[k]       = h < low[k] ? h : low[k];
+          }
+        }
+        fp64 sum = 0;
+        for( uint32 k = 0; k < m; ++k ) {
+          sum += high[k] - low[k];
+        }
+        return sum / m;
+      }
+
+      // A solid's exact mean width from its faces: face f's corners are
+      // corners[face_first[f] .. face_first[f + 1]), counter-clockwise round its outward normal (
+      // nx[f], ny[f], nz[f] ). Each edge is two corners, one in each face (hull_corner_twins), and
+      // is counted at the lower one; faces in one plane (a split face's pieces) meet at an angle of
+      // 0. Its scratch is popped before it returns.
+      inline fp64 hull_faces_mean_width(
+        const fp64 *x, const fp64 *y, const fp64 *z, uint32 vertices, const uint32 *face_first,
+        const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
+        mem::arena_ref scratch
+      ) {
+        const std::size_t mark = scratch.pos();
+        const uint32     *twin = hull_corner_twins( face_first, corners, faces, vertices, scratch );
+        uint32           *face = scratch.push_array<uint32>( face_first[faces] );
+        for( uint32 f = 0; f < faces; ++f ) {
+          for( uint32 k = face_first[f]; k < face_first[f + 1]; ++k ) {
+            face[k] = f;
+          }
+        }
+        fp64 sum = 0;
+        for( uint32 f = 0; f < faces; ++f ) {
+          const uint32 b = face_first[f], e = face_first[f + 1];
+          const vec3   n( nx[f], ny[f], nz[f] );
+          for( uint32 k = b; k < e; ++k ) {
+            if( twin[k] == qh_none || twin[k] < k ) {
+              continue;
+            }
+            const uint32 u = corners[k], v = corners[k + 1 < e ? k + 1 : b], g = face[twin[k]];
+            const vec3   m( nx[g], ny[g], nz[g] );
+            const vec3   l( x[v] - x[u], y[v] - y[u], z[v] - z[u] );
+            sum += len( l ) * styx::atan2( len( cross( n, m ) ), dot( n, m ) );
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+        return sum / ( 4 * 3.14159265358979323846 ); // ( sum / 2 ) / ( 2 pi )
+      }
+
+      // The form's surface area (both sides of a flat hull) and mean width, which every writer
+      // stores. A solid's area is its polygons' areas summed and its mean width the estimate
+      // above; a flat hull's mean width is a quarter of its perimeter and a segment's half its
+      // length, both exact. Computed in fp64 from the form before any face is split, so every
+      // layout and precision stores the same values.
+      struct hull_measured {
+        fp64 area, mean_width;
+      };
+
+      inline hull_measured hull_form_measure( const hull_form &h ) {
+        if( h.dimension == 1 ) {
+          const vec3 d( h.x[1] - h.x[0], h.y[1] - h.y[0], h.z[1] - h.z[0] );
+          return { 0, len( d ) / 2 };
+        }
+        if( h.face_count == 0 ) {
+          return { 0, 0 };
+        }
+        fp64 area = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+          const vec3   n = h.normals[f];
+          const vec3   p0( h.x[h.corners[b]], h.y[h.corners[b]], h.z[h.corners[b]] );
+          for( uint32 k = b + 1; k + 1 < e; ++k ) {
+            const uint32 u = h.corners[k], v = h.corners[k + 1];
+            area += dot(
+              cross( vec3( h.x[u], h.y[u], h.z[u] ) - p0, vec3( h.x[v], h.y[v], h.z[v] ) - p0 ), n
+            );
+          }
+        }
+        if( h.dimension == 2 ) {
+          fp64         perimeter = 0;
+          const uint32 b = h.face_first[0], e = h.face_first[1];
+          for( uint32 k = b; k < e; ++k ) {
+            const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
+            perimeter += len( vec3( h.x[v] - h.x[u], h.y[v] - h.y[u], h.z[v] - h.z[u] ) );
+          }
+          return { area / 2, perimeter / 4 };
+        }
+        return { area / 2, hull_mean_width_estimate( h.x, h.y, h.z, h.vertex_count ) };
+      }
+
       // Each vertex's neighbours along the edges, into out. Full (face order): each directed edge
       // a -> b of a face gives a its neighbour b (a closed hull has every edge in two faces, once
       // each way). Walked (the lean hull's, in turn round each vertex, since its faces are
@@ -25646,10 +25835,11 @@ namespace styx {
       inline const convex_hull *hull_form_full(
         const hull_form &h, mem::arena_ref out, mem::arena_ref scratch
       ) {
-        const hull_copied c      = hull_form_copy( h, out );
-        const uint32      nf     = h.face_count;
-        uint32           *ffirst = out.push_array<uint32>( nf + 1 );
-        uint32           *fverts = out.push_array<uint32>( h.face_first[nf] );
+        const hull_measured mz     = hull_form_measure( h );
+        const hull_copied   c      = hull_form_copy( h, out );
+        const uint32        nf     = h.face_count;
+        uint32             *ffirst = out.push_array<uint32>( nf + 1 );
+        uint32             *fverts = out.push_array<uint32>( h.face_first[nf] );
         mem::copy( ffirst, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
         mem::copy( fverts, h.corners, sizeof( uint32 ) * h.face_first[nf] );
         const hull_neighbours nb      = hull_form_neighbours( h, false, out, scratch );
@@ -25678,6 +25868,8 @@ namespace styx {
         r->face_count        = nf;
         r->dimension         = h.dimension;
         r->volume            = h.volume;
+        r->area              = mz.area;
+        r->mean_width        = mz.mean_width;
         return r;
       }
 
@@ -25990,10 +26182,11 @@ namespace styx {
       inline const hull_data *hull_form_lean(
         const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
       ) {
-        int64            t0 = os::ticks();
-        const hull_split s  = temp_split_faces ? hull_split_form( form, scratch ) :
-                                                 hull_split{ form, nullptr, nullptr, 0 };
-        int64            t1 = os::ticks();
+        const hull_measured mz = hull_form_measure( form );
+        int64               t0 = os::ticks();
+        const hull_split    s  = temp_split_faces ? hull_split_form( form, scratch ) :
+                                                    hull_split{ form, nullptr, nullptr, 0 };
+        int64               t1 = os::ticks();
         temp_split_ticks[0] += t1 - t0;
         const hull_form &h = s.form;
         hull_copied      c = hull_form_copy( h, out );
@@ -26027,6 +26220,8 @@ namespace styx {
         r->face_count    = nf;
         r->dimension     = h.dimension;
         r->volume        = h.volume;
+        r->area          = mz.area;
+        r->mean_width    = mz.mean_width;
         r->piece_first   = s.piece_first;
         t0               = os::ticks();
         temp_split_ticks[3] += t0 - t1;
@@ -26146,6 +26341,8 @@ namespace styx {
         }
         r->bound       = bound;
         r->volume      = h.volume;
+        r->area        = h.area;
+        r->mean_width  = h.mean_width;
         r->piece_first = h.piece_first;
         return r;
       }
@@ -26164,10 +26361,11 @@ namespace styx {
       inline hull_leanf_written hull_form_leanf(
         const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
       ) {
-        const hull_split s = temp_split_faces ? hull_split_form( form, scratch ) :
-                                                hull_split{ form, nullptr, nullptr, 0 };
-        const hull_form &h = s.form;
-        hull_copied      c = hull_form_copy( h, scratch );
+        const hull_measured mz = hull_form_measure( form );
+        const hull_split    s  = temp_split_faces ? hull_split_form( form, scratch ) :
+                                                    hull_split{ form, nullptr, nullptr, 0 };
+        const hull_form    &h  = s.form;
+        hull_copied         c  = hull_form_copy( h, scratch );
         if( s.piece_first != 0 ) {
           hull_lower_pieces( s, c );
         }
@@ -26194,6 +26392,8 @@ namespace styx {
         w->face_count    = nf;
         w->dimension     = h.dimension;
         w->volume        = h.volume;
+        w->area          = mz.area;
+        w->mean_width    = mz.mean_width;
         w->piece_first   = s.piece_first;
         hull_fill_starts( *w );
         return { hull_round_lean( *w, out, false ), w };
@@ -26591,6 +26791,7 @@ namespace styx {
       // vertices (the corners' largest distance along the normal), the normals in separate x, y
       // and z arrays padded with face 0, no adjacency.
       inline const polygon_hull *hull_form_polygons( const hull_form &h, mem::arena_ref out ) {
+        const hull_measured      mz  = hull_form_measure( h );
         const hull_polygon_parts c   = hull_form_polygon_parts( h, out );
         const uint32             nf  = h.face_count;
         const hull_normal_arrays n   = hull_form_normal_arrays( h, out );
@@ -26611,6 +26812,8 @@ namespace styx {
         r->face_padded_count         = nfp;
         r->dimension                 = h.dimension;
         r->volume                    = h.volume;
+        r->area                      = mz.area;
+        r->mean_width                = mz.mean_width;
         return r;
       }
 
@@ -26666,6 +26869,8 @@ namespace styx {
         r->dimension         = h.dimension;
         r->bound             = bound;
         r->volume            = h.volume;
+        r->area              = h.area;
+        r->mean_width        = h.mean_width;
         return r;
       }
 
@@ -26682,23 +26887,26 @@ namespace styx {
       inline hull_polygonsf_written hull_form_polygonsf(
         const hull_form &h, mem::arena_ref out, mem::arena_ref scratch
       ) {
-        const hull_normal_arrays n = hull_form_normal_arrays( h, scratch );
-        polygon_hull            *w = scratch.push<polygon_hull>();
-        w->x                       = h.x;
-        w->y                       = h.y;
-        w->z                       = h.z;
-        w->nx                      = n.nx;
-        w->ny                      = n.ny;
-        w->nz                      = n.nz;
-        w->offsets                 = hull_form_offsets( h, scratch );
-        w->face_first              = h.face_first;
-        w->face_vertices           = h.corners;
-        w->vertex_count            = h.vertex_count;
-        w->padded_count            = h.padded_count;
-        w->face_count              = h.face_count;
-        w->face_padded_count       = n.padded_count;
-        w->dimension               = h.dimension;
-        w->volume                  = h.volume;
+        const hull_measured      mz = hull_form_measure( h );
+        const hull_normal_arrays n  = hull_form_normal_arrays( h, scratch );
+        polygon_hull            *w  = scratch.push<polygon_hull>();
+        w->x                        = h.x;
+        w->y                        = h.y;
+        w->z                        = h.z;
+        w->nx                       = n.nx;
+        w->ny                       = n.ny;
+        w->nz                       = n.nz;
+        w->offsets                  = hull_form_offsets( h, scratch );
+        w->face_first               = h.face_first;
+        w->face_vertices            = h.corners;
+        w->vertex_count             = h.vertex_count;
+        w->padded_count             = h.padded_count;
+        w->face_count               = h.face_count;
+        w->face_padded_count        = n.padded_count;
+        w->dimension                = h.dimension;
+        w->volume                   = h.volume;
+        w->area                     = mz.area;
+        w->mean_width               = mz.mean_width;
         return { hull_round_polygons( *w, out ), w };
       }
 
@@ -30900,6 +31108,8 @@ namespace styx {
         r->starts[k] = h.starts[k];
       }
       r->volume      = h.volume;
+      r->area        = h.area;
+      r->mean_width  = h.mean_width;
       r->piece_first = h.piece_first;
       return r;
     }
@@ -30951,6 +31161,8 @@ namespace styx {
       r->face_padded_count = h.face_padded_count;
       r->dimension         = h.dimension;
       r->volume            = h.volume;
+      r->area              = h.area;
+      r->mean_width        = h.mean_width;
       return r;
     }
 
@@ -30996,6 +31208,139 @@ namespace styx {
       const hull_thin_report         r = helpers::hull_thin( l, width );
       scratch.pop( scratch.pos() - mark );
       return r;
+    }
+
+    // ---- Mean width ---------------------------------------------------------------------------
+
+    inline void refine_mean_width( convex_hull &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      const std::size_t mark = scratch.pos();
+      const uint32      nf   = hull.face_count;
+      fp64             *n    = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      for( uint32 f = 0; f < nf; ++f ) {
+        n[f]          = hull.normals[f].x;
+        n[nf + f]     = hull.normals[f].y;
+        n[2 * nf + f] = hull.normals[f].z;
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        hull.x, hull.y, hull.z, hull.vertex_count, hull.face_first, hull.face_vertices, nf, n,
+        n + nf, n + 2 * nf, scratch
+      );
+      scratch.pop( scratch.pos() - mark );
+    }
+
+    inline void refine_mean_width( polygon_hull &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        hull.x, hull.y, hull.z, hull.vertex_count, hull.face_first, hull.face_vertices,
+        hull.face_count, hull.nx, hull.ny, hull.nz, scratch
+      );
+    }
+
+    inline void refine_mean_width( hull_data &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      const std::size_t mark    = scratch.pos();
+      const uint32      nf      = hull.face_count;
+      uint32           *first   = scratch.push_array<uint32>( std::size_t( nf ) + 1 );
+      uint32           *corners = scratch.push_array<uint32>(
+        std::size_t( helpers::hull_face_corners( hull ) ) + std::size_t( hull.vertex_count )
+      );
+      fp64 *n  = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      first[0] = 0;
+      for( uint32 f = 0; f < nf; ++f ) {
+        first[f + 1]  = first[f] + helpers::hull_face( hull, f, corners + first[f] );
+        n[f]          = hull.normals[f].x;
+        n[nf + f]     = hull.normals[f].y;
+        n[2 * nf + f] = hull.normals[f].z;
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        hull.x, hull.y, hull.z, hull.vertex_count, first, corners, nf, n, n + nf, n + 2 * nf,
+        scratch
+      );
+      scratch.pop( scratch.pos() - mark );
+    }
+
+    inline void refine_mean_width( hull_dataf &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      const std::size_t mark    = scratch.pos();
+      const uint32      nv      = hull.vertex_count;
+      const uint32      nf      = hull.face_count;
+      uint32           *first   = scratch.push_array<uint32>( std::size_t( nf ) + 1 );
+      uint32           *corners = scratch.push_array<uint32>(
+        std::size_t( helpers::hull_face_corners( hull ) ) + std::size_t( nv )
+      );
+      fp64 *v  = scratch.push_array<fp64>( 3 * std::size_t( nv ) );
+      fp64 *n  = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      first[0] = 0;
+      for( uint32 i = 0; i < nv; ++i ) {
+        v[i]          = hull.x[i];
+        v[nv + i]     = hull.y[i];
+        v[2 * nv + i] = hull.z[i];
+      }
+      for( uint32 f = 0; f < nf; ++f ) {
+        first[f + 1]  = first[f] + helpers::hull_face( hull, f, corners + first[f] );
+        n[f]          = hull.nx[f];
+        n[nf + f]     = hull.ny[f];
+        n[2 * nf + f] = hull.nz[f];
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        v, v + nv, v + 2 * nv, nv, first, corners, nf, n, n + nf, n + 2 * nf, scratch
+      );
+      scratch.pop( scratch.pos() - mark );
+    }
+
+    inline void refine_mean_width( polygon_hullf &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      const std::size_t mark = scratch.pos();
+      const uint32      nv   = hull.vertex_count;
+      const uint32      nf   = hull.face_count;
+      fp64             *v    = scratch.push_array<fp64>( 3 * std::size_t( nv ) );
+      fp64             *n    = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      for( uint32 i = 0; i < nv; ++i ) {
+        v[i]          = hull.x[i];
+        v[nv + i]     = hull.y[i];
+        v[2 * nv + i] = hull.z[i];
+      }
+      for( uint32 f = 0; f < nf; ++f ) {
+        n[f]          = hull.nx[f];
+        n[nf + f]     = hull.ny[f];
+        n[2 * nf + f] = hull.nz[f];
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        v, v + nv, v + 2 * nv, nv, hull.face_first, hull.face_vertices, nf, n, n + nf, n + 2 * nf,
+        scratch
+      );
+      scratch.pop( scratch.pos() - mark );
+    }
+
+    inline void refine_mean_width( const shape &s, mem::arena_ref scratch ) {
+      const shape_params &p = s.core.params;
+      switch( s.core.type ) {
+        case shape_hull: {
+          refine_mean_width( *const_cast<hull_data *>( p.hull.data ), scratch );
+        } break;
+        case shape_polygon_hull: {
+          refine_mean_width( *const_cast<polygon_hull *>( p.polygon_hull.data ), scratch );
+        } break;
+        case shape_hullf: {
+          refine_mean_width( *const_cast<hull_dataf *>( p.hullf.data ), scratch );
+        } break;
+        case shape_polygon_hullf: {
+          refine_mean_width( *const_cast<polygon_hullf *>( p.polygon_hullf.data ), scratch );
+        } break;
+        default: {
+        } break;
+      }
     }
 
     // ---- Support sampling -------------------------------------------------------------------

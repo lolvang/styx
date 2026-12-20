@@ -437,6 +437,8 @@ namespace styx {
         r->starts[k] = h.starts[k];
       }
       r->volume      = h.volume;
+      r->area        = h.area;
+      r->mean_width  = h.mean_width;
       r->piece_first = h.piece_first;
       return r;
     }
@@ -488,6 +490,8 @@ namespace styx {
       r->face_padded_count = h.face_padded_count;
       r->dimension         = h.dimension;
       r->volume            = h.volume;
+      r->area              = h.area;
+      r->mean_width        = h.mean_width;
       return r;
     }
 
@@ -533,6 +537,139 @@ namespace styx {
       const hull_thin_report         r = helpers::hull_thin( l, width );
       scratch.pop( scratch.pos() - mark );
       return r;
+    }
+
+    // ---- Mean width ---------------------------------------------------------------------------
+
+    inline void refine_mean_width( convex_hull &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      const std::size_t mark = scratch.pos();
+      const uint32      nf   = hull.face_count;
+      fp64             *n    = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      for( uint32 f = 0; f < nf; ++f ) {
+        n[f]          = hull.normals[f].x;
+        n[nf + f]     = hull.normals[f].y;
+        n[2 * nf + f] = hull.normals[f].z;
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        hull.x, hull.y, hull.z, hull.vertex_count, hull.face_first, hull.face_vertices, nf, n,
+        n + nf, n + 2 * nf, scratch
+      );
+      scratch.pop( scratch.pos() - mark );
+    }
+
+    inline void refine_mean_width( polygon_hull &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        hull.x, hull.y, hull.z, hull.vertex_count, hull.face_first, hull.face_vertices,
+        hull.face_count, hull.nx, hull.ny, hull.nz, scratch
+      );
+    }
+
+    inline void refine_mean_width( hull_data &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      const std::size_t mark    = scratch.pos();
+      const uint32      nf      = hull.face_count;
+      uint32           *first   = scratch.push_array<uint32>( std::size_t( nf ) + 1 );
+      uint32           *corners = scratch.push_array<uint32>(
+        std::size_t( helpers::hull_face_corners( hull ) ) + std::size_t( hull.vertex_count )
+      );
+      fp64 *n  = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      first[0] = 0;
+      for( uint32 f = 0; f < nf; ++f ) {
+        first[f + 1]  = first[f] + helpers::hull_face( hull, f, corners + first[f] );
+        n[f]          = hull.normals[f].x;
+        n[nf + f]     = hull.normals[f].y;
+        n[2 * nf + f] = hull.normals[f].z;
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        hull.x, hull.y, hull.z, hull.vertex_count, first, corners, nf, n, n + nf, n + 2 * nf,
+        scratch
+      );
+      scratch.pop( scratch.pos() - mark );
+    }
+
+    inline void refine_mean_width( hull_dataf &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      const std::size_t mark    = scratch.pos();
+      const uint32      nv      = hull.vertex_count;
+      const uint32      nf      = hull.face_count;
+      uint32           *first   = scratch.push_array<uint32>( std::size_t( nf ) + 1 );
+      uint32           *corners = scratch.push_array<uint32>(
+        std::size_t( helpers::hull_face_corners( hull ) ) + std::size_t( nv )
+      );
+      fp64 *v  = scratch.push_array<fp64>( 3 * std::size_t( nv ) );
+      fp64 *n  = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      first[0] = 0;
+      for( uint32 i = 0; i < nv; ++i ) {
+        v[i]          = hull.x[i];
+        v[nv + i]     = hull.y[i];
+        v[2 * nv + i] = hull.z[i];
+      }
+      for( uint32 f = 0; f < nf; ++f ) {
+        first[f + 1]  = first[f] + helpers::hull_face( hull, f, corners + first[f] );
+        n[f]          = hull.nx[f];
+        n[nf + f]     = hull.ny[f];
+        n[2 * nf + f] = hull.nz[f];
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        v, v + nv, v + 2 * nv, nv, first, corners, nf, n, n + nf, n + 2 * nf, scratch
+      );
+      scratch.pop( scratch.pos() - mark );
+    }
+
+    inline void refine_mean_width( polygon_hullf &hull, mem::arena_ref scratch ) {
+      if( hull.dimension != 3 ) {
+        return;
+      }
+      const std::size_t mark = scratch.pos();
+      const uint32      nv   = hull.vertex_count;
+      const uint32      nf   = hull.face_count;
+      fp64             *v    = scratch.push_array<fp64>( 3 * std::size_t( nv ) );
+      fp64             *n    = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      for( uint32 i = 0; i < nv; ++i ) {
+        v[i]          = hull.x[i];
+        v[nv + i]     = hull.y[i];
+        v[2 * nv + i] = hull.z[i];
+      }
+      for( uint32 f = 0; f < nf; ++f ) {
+        n[f]          = hull.nx[f];
+        n[nf + f]     = hull.ny[f];
+        n[2 * nf + f] = hull.nz[f];
+      }
+      hull.mean_width = helpers::hull_faces_mean_width(
+        v, v + nv, v + 2 * nv, nv, hull.face_first, hull.face_vertices, nf, n, n + nf, n + 2 * nf,
+        scratch
+      );
+      scratch.pop( scratch.pos() - mark );
+    }
+
+    inline void refine_mean_width( const shape &s, mem::arena_ref scratch ) {
+      const shape_params &p = s.core.params;
+      switch( s.core.type ) {
+        case shape_hull: {
+          refine_mean_width( *const_cast<hull_data *>( p.hull.data ), scratch );
+        } break;
+        case shape_polygon_hull: {
+          refine_mean_width( *const_cast<polygon_hull *>( p.polygon_hull.data ), scratch );
+        } break;
+        case shape_hullf: {
+          refine_mean_width( *const_cast<hull_dataf *>( p.hullf.data ), scratch );
+        } break;
+        case shape_polygon_hullf: {
+          refine_mean_width( *const_cast<polygon_hullf *>( p.polygon_hullf.data ), scratch );
+        } break;
+        default: {
+        } break;
+      }
     }
 
     // ---- Support sampling -------------------------------------------------------------------

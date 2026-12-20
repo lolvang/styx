@@ -42,8 +42,11 @@ namespace styx {
       uint32        vertex_count;
       uint32        padded_count; // vertex_count rounded up to a multiple of 4
       uint32        face_count;
-      uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      fp64          volume;    // 0 unless dimension is 3
+      uint32        dimension;  // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64          volume;     // 0 unless dimension is 3
+      fp64          area;       // surface area: both sides of a flat hull, 0 for a segment or point
+      fp64          mean_width; // the average width over all directions: estimated for a solid
+                                // (refine_mean_width makes it exact), exact otherwise
     };
 
     // What every build returns: the hull and where it stands. A hull's vertices are relative to
@@ -562,6 +565,24 @@ namespace styx {
     // This walks the faces into lists in scratch first, given back after: 4 bytes per face
     // corner and per face.
     hull_thin_report hull_thin_faces( const hull_data &hull, fp64 width, mem::arena_ref scratch );
+
+    // Replaces a solid hull's mean width, which its build estimates from 32 directions (within
+    // about 2%; within 0.1% on rounded hulls), with the exact value: half the sum over its edges
+    // of length times the angle between the two faces, over 2 pi. It walks every edge and takes
+    // an arctangent at each, about 40 us on a hull of 900 vertices, which is why the builds don't.
+    // A flat hull's, a segment's and a point's are exact already and stay as they are. The mean
+    // width matters only to a rounded hull's volume (V + A r + 2 pi w r^2 + 4/3 pi r^3). A float
+    // hull's is computed in fp64 from its widened values. Scratch: the face lists, the corners'
+    // twins and the normals in fp64, given back after.
+    void refine_mean_width( convex_hull &hull, mem::arena_ref scratch );
+    void refine_mean_width( hull_data &hull, mem::arena_ref scratch );
+    void refine_mean_width( polygon_hull &hull, mem::arena_ref scratch );
+    void refine_mean_width( hull_dataf &hull, mem::arena_ref scratch );
+    void refine_mean_width( polygon_hullf &hull, mem::arena_ref scratch );
+    // The hull a hull shape points to, changed in place for every shape that shares it (the
+    // shape holds it const; it was made non-const in an arena). Nothing for the other shapes,
+    // whose measures are exact.
+    void refine_mean_width( const shape &s, mem::arena_ref scratch );
 
   } // namespace geometric
 } // namespace styx

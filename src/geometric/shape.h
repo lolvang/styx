@@ -111,6 +111,12 @@ namespace styx {
       uint32 starts[27]; // the support vertex for each direction with components in
                          // { -1, 0, 1 }, at 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 (13: d = 0)
       fp64 volume;       // 0 unless dimension is 3
+      fp64 area;         // surface area: both sides of a flat hull, 0 for a segment or point
+      fp64 mean_width;   // the average width over all directions, which with the volume and
+                         // area gives the rounded volume, V + A r + 2 pi w r^2 + 4/3 pi r^3: the
+                         // build estimates a solid's within about 2% (refine_mean_width, hull.h,
+                         // makes it exact); a flat hull's, a quarter of its perimeter, and a
+                         // segment's, half its length, are exact
       // 0, or the first face split off a face of 5 or more corners (helpers::hull_split_form):
       // from it on, each face's last and first corners are the chord it shares with the piece
       // it was split from. Every piece of a split face, the first one in the face's place
@@ -145,6 +151,8 @@ namespace styx {
       uint32        face_padded_count; // face_count rounded up to a multiple of 4
       uint32        dimension;         // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
       fp64          volume;            // 0 unless dimension is 3
+      fp64          area;              // as hull_data's
+      fp64          mean_width;        //
     };
 
     // A hull_data with its vertices and normals stored in fp32, made from a finished hull_data
@@ -176,6 +184,8 @@ namespace styx {
       uint32        starts[27];
       fp32          bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
       fp64          volume;
+      fp64          area;        // as hull_data's, fp64
+      fp64          mean_width;  //
       uint32        piece_first; // as hull_data's
     };
 
@@ -200,6 +210,8 @@ namespace styx {
       uint32        dimension;
       fp32          bound; // as hull_dataf's
       fp64          volume;
+      fp64          area;       // as hull_data's, fp64
+      fp64          mean_width; //
     };
 
     // The core's parameters, one member per shape_type. No member assumes where the origin is
