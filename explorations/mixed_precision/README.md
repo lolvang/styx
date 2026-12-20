@@ -138,6 +138,28 @@ That gain did not hold where the climb is used. This benchmark repeats the same 
 
 The filtered climb lost to the branching climbs here: 2 to 35% slower with clang even with its own update kept a branch, and about 1.35 times the time with MSVC. Written with the update inside the loop, as the exploration prints it today, it is chained like the library's and slower still (ratio about 1.3 to 1.7). The plain fp32 climb loses everywhere too: its fp64 finish costs more than its comparisons save. So the fp32 filter isn't worth it for the climb (tried and dropped). The filtered climb was not timed in contact queries.
 
+---
+
+### The fp32 scan in contact queries (dropped here, fixed in fp32_support)
+
+After the owner allowed float hulls to differ from double hulls within rounding (2026-12-19), the plain fp32 scan was timed as a float hull's support in gjk_epa_contact, with a temporary switch in the library, against the widened scan on the same hulls and queries (explorations/hull_climb's setup: 32 hulls a kind and size, 2,048 queries, every level, both compilers). A fourth set stacked prisms cap on cap, nearly aligned, where the cap's vertices tie within fp32's rounding.
+
+Query time with the fp32 scan divided by with the widened scan, mean of spheres and ellipsoids over clang and MSVC; below 1 means fp32 is faster.
+
+| level | 16 points | 64 | 128 | 256 | 512 |
+|---|---:|---:|---:|---:|---:|
+| scalar | 0.94 | 0.73 | 0.65 | 0.61 | 0.56 |
+| v1, v2 | 1.23-1.26 | 0.99-1.02 | 0.81 | 0.62-0.64 | 0.49-0.51 |
+| avx, v3, v4 | 1.28-1.34 | 1.26-1.28 | 1.17-1.20 | 1.02-1.04 | 0.78-0.79 |
+
+On spheres and ellipsoids the answers moved by at most about 4e-16, with the same iterations. On prisms they did not stay within rounding. Between random pairs, up to about 40% of the queries changed; distances moved by up to 2e-3 and normals by up to 0.16 (the length of their difference), and up to 39 of 2,048 queries a size stopped before their tolerance, against none with the widened scan. Stacked prisms changed in nearly every query from 16 points on, normals by up to 1.3e-5, and up to 147 of 2,048 stopped early. GJK and EPA stop on the support's value to 1e-12 and 1e-9 of the distance; an fp32 support that falls up to about 1e-7 short among tied vertices, which a prism's faces always have, keeps them from meeting it.
+
+It is slower at avx and up below about 256 points because a contact query waits on each support's answer before the next, so what counts is a scan's latency, not its throughput, which is what the speed table above measured. The fp32 scan's chain is longer: a divide to scale d, the first pass, a horizontal maximum, then a second pass up to the point that reaches it, whose exit at a random point mispredicts. The widened scan is one pass that carries the index along. Timed alone with each direction waiting on the last answer (clang, ns per call): 13.5 widened against 22 fp32 at 16 vertices and 21 against 26.5 at 64 at avx and up, but 55 against 45 at 253; at the scalar level, v1 and v2 they are level at 64.
+
+Where the instability comes from was traced with EPA's exits counted (a temporary build, prisms at every level). GJK is not the problem: in separated queries every answer stayed within 1e-7. Every query that stopped early was EPA stopping because the closest face's offset passed its upper bound. EPA keeps that bound as the smallest support value it has seen along a face's normal and treats a face beyond it, by more than 64 roundings of the shapes' size (about 1e-14), as a polytope broken by rounding. On prisms 5 to 30% of the fp32 supports were short of the furthest vertex, by up to 1.2e-7 of a unit direction; a short one lowers the upper bound below the true depth, the next faces pass it, and EPA stops at the last face it trusted, at most iterations from where it would have converged. That is where the 2e-3 distances and 0.16 normals came from.
+
+So the fp32 scan was dropped here: EPA assumes every support is the furthest point. explorations/fp32_support then tried both fixes. A one-pass fp32 scan without the divide fixes the latency. EPA allowing for each shape's shortfall in its upper-bound check, but not in its tolerance, keeps the answers within what storing the hull in fp32 costs.
+
 ## Conclusion
 
 The exact filter works: fp32 finds the candidates, fp64 decides between them, and the answer is the widened scan's at every level, with both compilers, on every input tried, near-ties included. It makes the float hull's scan two to three times faster from a few hundred points on, faster even than the double hull's scan, so a large polygon hull or face search would gain most. At the 8-wide levels it loses below about 100 to 200 points, which is most of the lean hull's scan range (the support climbs from 320 vertices on at those levels), so the library keeps the widening scan for few points at those levels. Double hulls gain nothing from it at avx and up, and the climb gains nothing from it either (see the climb above).

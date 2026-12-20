@@ -183,6 +183,32 @@ namespace styx {
           m        = _mm_max_ss( m, _mm_shuffle_ps( m, m, 1 ) );
           return _mm_cvtss_f32( m );
         }
+        // For the one-pass fp32 scan: masks, select (SSE2 only), the smallest, lane indices.
+        using mask = __m128;
+        static STYX_FORCE_INLINE mask gt( const reg &a, const reg &b ) {
+          return _mm_cmpgt_ps( a, b );
+        }
+        static STYX_FORCE_INLINE mask eq( const reg &a, const reg &b ) {
+          return _mm_cmpeq_ps( a, b );
+        }
+        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+          return _mm_or_ps( _mm_and_ps( m, a ), _mm_andnot_ps( m, b ) );
+        }
+        static STYX_FORCE_INLINE reg emin( const reg &a, const reg &b ) {
+          return _mm_min_ps( a, b );
+        }
+        static STYX_FORCE_INLINE fp32 hmin( const reg &a ) {
+          __m128 m = _mm_min_ps( a, _mm_movehl_ps( a, a ) );
+          m        = _mm_min_ss( m, _mm_shuffle_ps( m, m, 1 ) );
+          return _mm_cvtss_f32( m );
+        }
+        static STYX_FORCE_INLINE reg iota() { return _mm_setr_ps( 0, 1, 2, 3 ); }
+        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+          return _mm_setr_ps(
+            fp32( i ), fp32( i + 1 < e ? i + 1 : i ), fp32( i + 2 < e ? i + 2 : i ),
+            fp32( i + 3 < e ? i + 3 : i )
+          );
+        }
         // Values i to i + 3, all there.
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return _mm_loadu_ps( a ); }
         // Values i to i + 3; past e, value i again.

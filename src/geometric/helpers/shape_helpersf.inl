@@ -16,7 +16,13 @@ namespace styx {
         return vec3( h.nx[f], h.ny[f], h.nz[f] );
       }
 
+      // EXPERIMENT (explorations/fp32_support): the float hull's scan in fp32 only.
+      inline bool temp_fp32_scan = false;
+
       inline uint32 hull_scan( const hull_dataf &h, const vec3 &d ) {
+        if( temp_fp32_scan ) {
+          return batch::furthest_along_in_fp32( h.x, h.y, h.z, h.padded_count, d, h.bound );
+        }
         return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d, h.bound );
       }
 

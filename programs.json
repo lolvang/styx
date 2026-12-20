@@ -590,6 +590,13 @@
       "cpu": "oldest"
     },
     {
+      "step": "fp32-support",
+      "description": "EXPERIMENT: a float hull's support in fp32 only, with and without EPA allowing for its shortfall, in gjk_epa_contact, contact and manifold: time, support calls, and errors against a double hull of the same values, in explorations/fp32_support",
+      "source": "explorations/fp32_support/main.cpp",
+      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar"],
+      "cpu": "oldest"
+    },
+    {
       "step": "support-scan",
       "description": "The support scan on one array of vec3 against the library's on x, y and z arrays and the polygon hull's scalar loop, 8 to 16,384 points: avx strategies (transpose, hadd, blends, halves), AVX-512 ones (permutex2var, blend, gather, 8-wide arrays) and blocks without index lanes, in explorations/support_scan",
       "source": "explorations/support_scan/main.cpp",

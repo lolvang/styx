@@ -48,6 +48,12 @@ namespace styx {
       return helpers::furthest_along( x, y, z, n, d, bound );
     }
 
+    STYX_FORCE_INLINE uint32 furthest_along_in_fp32(
+      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+    ) {
+      return helpers::furthest_along_in_fp32( x, y, z, n, d, bound );
+    }
+
     STYX_FORCE_INLINE uint32 furthest_along( const vec3 *points, std::size_t n, const vec3 &d ) {
       return helpers::furthest_along( points, n, d );
     }

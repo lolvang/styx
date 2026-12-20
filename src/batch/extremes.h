@@ -66,6 +66,12 @@ namespace styx {
       const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
     );
 
+    // EXPERIMENT (explorations/fp32_support): the same computed in fp32 only, in one pass; where
+    // values tie to within fp32's rounding it may pick a point a little short of the furthest.
+    uint32 furthest_along_in_fp32(
+      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+    );
+
     // The same over points[0] to points[n - 1], with the same formula and answer. Slower than the
     // arrays above (about 1.75 times at avx, the transpose's shuffles), but for data that comes as
     // vec3s it saves building them; at AVX-512 it takes 8 points a register.

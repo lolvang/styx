@@ -15798,6 +15798,12 @@ namespace styx {
       const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
     );
 
+    // EXPERIMENT (explorations/fp32_support): the same computed in fp32 only, in one pass; where
+    // values tie to within fp32's rounding it may pick a point a little short of the furthest.
+    uint32 furthest_along_in_fp32(
+      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+    );
+
     // The same over points[0] to points[n - 1], with the same formula and answer. Slower than the
     // arrays above (about 1.75 times at avx, the transpose's shuffles), but for data that comes as
     // vec3s it saves building them; at AVX-512 it takes 8 points a register.
@@ -16072,6 +16078,35 @@ namespace styx {
           m        = _mm_max_ss( m, _mm_shuffle_ps( m, m, 1 ) );
           return _mm_cvtss_f32( m );
         }
+        // For the one-pass fp32 scan: masks, select, the smallest, lane indices as floats.
+        using mask = __m256;
+        static STYX_FORCE_INLINE mask gt( const reg &a, const reg &b ) {
+          return _mm256_cmp_ps( a, b, _CMP_GT_OQ );
+        }
+        static STYX_FORCE_INLINE mask eq( const reg &a, const reg &b ) {
+          return _mm256_cmp_ps( a, b, _CMP_EQ_OQ );
+        }
+        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+          return _mm256_blendv_ps( b, a, m );
+        }
+        static STYX_FORCE_INLINE reg emin( const reg &a, const reg &b ) {
+          return _mm256_min_ps( a, b );
+        }
+        static STYX_FORCE_INLINE fp32 hmin( const reg &a ) {
+          __m128 m = _mm_min_ps( _mm256_castps256_ps128( a ), _mm256_extractf128_ps( a, 1 ) );
+          m        = _mm_min_ps( m, _mm_movehl_ps( m, m ) );
+          m        = _mm_min_ss( m, _mm_shuffle_ps( m, m, 1 ) );
+          return _mm_cvtss_f32( m );
+        }
+        static STYX_FORCE_INLINE reg iota() { return _mm256_setr_ps( 0, 1, 2, 3, 4, 5, 6, 7 ); }
+        // Lanes i to i + 7 as floats; past e, i.
+        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+          alignas( 32 ) fp32 v[8];
+          for( std::size_t k = 0; k < 8; ++k ) {
+            v[k] = fp32( i + k < e ? i + k : i );
+          }
+          return _mm256_load_ps( v );
+        }
         // Values i to i + 7, all there.
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return _mm256_loadu_ps( a ); }
         // Values i to i + 7; past e, value i again.
@@ -16296,6 +16331,32 @@ namespace styx {
           m        = _mm_max_ss( m, _mm_shuffle_ps( m, m, 1 ) );
           return _mm_cvtss_f32( m );
         }
+        // For the one-pass fp32 scan: masks, select (SSE2 only), the smallest, lane indices.
+        using mask = __m128;
+        static STYX_FORCE_INLINE mask gt( const reg &a, const reg &b ) {
+          return _mm_cmpgt_ps( a, b );
+        }
+        static STYX_FORCE_INLINE mask eq( const reg &a, const reg &b ) {
+          return _mm_cmpeq_ps( a, b );
+        }
+        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+          return _mm_or_ps( _mm_and_ps( m, a ), _mm_andnot_ps( m, b ) );
+        }
+        static STYX_FORCE_INLINE reg emin( const reg &a, const reg &b ) {
+          return _mm_min_ps( a, b );
+        }
+        static STYX_FORCE_INLINE fp32 hmin( const reg &a ) {
+          __m128 m = _mm_min_ps( a, _mm_movehl_ps( a, a ) );
+          m        = _mm_min_ss( m, _mm_shuffle_ps( m, m, 1 ) );
+          return _mm_cvtss_f32( m );
+        }
+        static STYX_FORCE_INLINE reg iota() { return _mm_setr_ps( 0, 1, 2, 3 ); }
+        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+          return _mm_setr_ps(
+            fp32( i ), fp32( i + 1 < e ? i + 1 : i ), fp32( i + 2 < e ? i + 2 : i ),
+            fp32( i + 3 < e ? i + 3 : i )
+          );
+        }
         // Values i to i + 3, all there.
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return _mm_loadu_ps( a ); }
         // Values i to i + 3; past e, value i again.
@@ -16435,8 +16496,16 @@ namespace styx {
         static STYX_FORCE_INLINE reg    emax( reg a, reg b ) { return a > b ? a : b; }
         static STYX_FORCE_INLINE uint32 ge_bits( reg a, reg b ) { return a >= b ? 1u : 0u; }
         static STYX_FORCE_INLINE fp32   hmax( reg a ) { return a; }
-        static STYX_FORCE_INLINE reg    loadu( const fp32 *a ) { return a[0]; }
-        static STYX_FORCE_INLINE reg    load( const fp32 *a, std::size_t i, std::size_t ) {
+        using mask = bool;
+        static STYX_FORCE_INLINE mask gt( reg a, reg b ) { return a > b; }
+        static STYX_FORCE_INLINE mask eq( reg a, reg b ) { return a == b; }
+        static STYX_FORCE_INLINE reg  select( mask m, reg a, reg b ) { return m ? a : b; }
+        static STYX_FORCE_INLINE reg  emin( reg a, reg b ) { return a < b ? a : b; }
+        static STYX_FORCE_INLINE fp32 hmin( reg a ) { return a; }
+        static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t ) { return fp32( i ); }
+        static STYX_FORCE_INLINE reg  iota() { return 0; }
+        static STYX_FORCE_INLINE reg  loadu( const fp32 *a ) { return a[0]; }
+        static STYX_FORCE_INLINE reg  load( const fp32 *a, std::size_t i, std::size_t ) {
           return a[i];
         }
         static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return fp32( a[0] ); }
@@ -17284,6 +17353,75 @@ namespace styx {
         return at; // 0 with no candidate: only with NaN in the points
       }
 
+      // EXPERIMENT (explorations/fp32_support): fp32 arrays computed in fp32 only, in one pass as
+      // furthest_along_chains: each lane keeps its largest fp32 value and the index of the first
+      // point that reached it, then the lowest index among the lanes that reach the largest. No
+      // divide: d is rounded to fp32 as it is, and the widened scan takes over where d or the
+      // products could leave fp32's normal range. Where values tie to within fp32's rounding it
+      // may pick a point up to about 8 u bound |d|_1 short of the furthest.
+      STYX_FORCE_INLINE uint32 furthest_along_in_fp32(
+        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      ) {
+        typedef lanes_f L;
+        typedef L::reg  reg;
+        typedef L::mask mask;
+        // |d|_1 (between the largest component and 3 times it), without branches: MSVC compiles
+        // a ?: on doubles as a branch, which mispredicts as directions change.
+        const fp64 sum_d = std::fabs( d.x ) + std::fabs( d.y ) + std::fabs( d.z );
+        const fp64 reach = sum_d * fp64( bound );
+        if( n == 0 || !( sum_d > 1e-30 && sum_d < 1e30 && reach > 1e-30 && reach < 1e30 ) ) {
+          return furthest_along( x, y, z, n, d );
+        }
+        along_f a;
+        a.dx                    = L::set1( fp32( d.x ) );
+        a.dy                    = L::set1( fp32( d.y ) );
+        a.dz                    = L::set1( fp32( d.z ) );
+        a.x                     = x;
+        a.y                     = y;
+        a.z                     = z;
+        a.n                     = n;
+        constexpr std::size_t W = L::width, C = W >= 4 ? 2 : 8 / W;
+        const reg             iota     = L::iota();
+        const reg             first    = n >= W ? a.full( 0 ) : a.few( 0 );
+        const reg             first_at = n >= W ? iota : L::indices( 0, n );
+        const reg             step     = L::set1( fp32( C * W ) );
+        reg                   best[C], best_at[C], at[C];
+        for( std::size_t c = 0; c < C; ++c ) {
+          best[c]    = first;
+          best_at[c] = first_at;
+          at[c]      = L::add( L::set1( fp32( ( c + 1 ) * W ) ), iota );
+        }
+        std::size_t i = W;
+        for( ; i + C * W <= n; i += C * W ) {
+          for( std::size_t c = 0; c < C; ++c ) {
+            const reg  v  = a.full( i + c * W );
+            const mask up = L::gt( v, best[c] );
+            best[c]       = L::select( up, v, best[c] );
+            best_at[c]    = L::select( up, at[c], best_at[c] );
+            at[c]         = L::add( at[c], step );
+          }
+        }
+        for( ; i < n; i += W ) {
+          const reg  v   = i + W <= n ? a.full( i ) : a.few( i );
+          const reg  idx = i + W <= n ? L::add( L::set1( fp32( i ) ), iota ) : L::indices( i, n );
+          const mask up  = L::gt( v, best[0] );
+          best[0]        = L::select( up, v, best[0] );
+          best_at[0]     = L::select( up, idx, best_at[0] );
+        }
+        reg top = best[0];
+        for( std::size_t c = 1; c < C; ++c ) {
+          top = L::emax( top, best[c] );
+        }
+        const reg t   = L::set1( L::hmax( top ) );
+        const reg big = L::set1( 16777216.0f );
+        reg       low = L::select( L::eq( best[0], t ), best_at[0], big );
+        for( std::size_t c = 1; c < C; ++c ) {
+          low = L::emin( low, L::select( L::eq( best[c], t ), best_at[c], big ) );
+        }
+        const fp32 index = L::hmin( low );
+        return index < 16777216.0f ? uint32( index ) : 0; // none equal only with NaN
+      }
+
       // fp32 arrays with a bound: the filtered scan from extremes_level::filtered_from points, the
       // widened one below.
       STYX_FORCE_INLINE uint32 furthest_along(
@@ -17351,6 +17489,12 @@ namespace styx {
       const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
     ) {
       return helpers::furthest_along( x, y, z, n, d, bound );
+    }
+
+    STYX_FORCE_INLINE uint32 furthest_along_in_fp32(
+      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+    ) {
+      return helpers::furthest_along_in_fp32( x, y, z, n, d, bound );
     }
 
     STYX_FORCE_INLINE uint32 furthest_along( const vec3 *points, std::size_t n, const vec3 &d ) {
@@ -23189,7 +23333,13 @@ namespace styx {
         return vec3( h.nx[f], h.ny[f], h.nz[f] );
       }
 
+      // EXPERIMENT (explorations/fp32_support): the float hull's scan in fp32 only.
+      inline bool temp_fp32_scan = false;
+
       inline uint32 hull_scan( const hull_dataf &h, const vec3 &d ) {
+        if( temp_fp32_scan ) {
+          return batch::furthest_along_in_fp32( h.x, h.y, h.z, h.padded_count, d, h.bound );
+        }
         return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d, h.bound );
       }
 
@@ -23559,7 +23709,11 @@ namespace styx {
 
       // The core's furthest point in world direction d: d * rotation is the direction in the
       // core's local space (the transpose turns it back).
+      // EXPERIMENT (explorations/fp32_support): support calls, counted.
+      inline uint64 temp_support_calls = 0;
+
       inline vec3 gjk_support( const gjk_shape &s, const vec3 &d ) {
+        ++temp_support_calls;
         return s.position + s.rotation * support( s.core, d * s.rotation );
       }
 
@@ -29968,6 +30122,26 @@ namespace styx {
       constexpr fp64   epa_relative_tolerance = 1e-9;
       constexpr uint32 epa_max_iterations     = 128;
 
+      // EXPERIMENT (explorations/fp32_support): with temp_epa_allow, EPA's upper-bound check and
+      // tolerance allow for how far the shapes' supports may fall short (temp_support_shortfall:
+      // a float hull that scans in fp32, 8 u sqrt(3) bound; else 0). temp_epa_exit: why the last
+      // EPA run stopped: 1 no face, 2 lower bound fell, 3 passed the upper bound, 4 iteration
+      // cap, 5 converged, 6 horizon below 3 edges.
+      inline bool   temp_epa_allow      = false;
+      inline bool   temp_epa_conv_allow = false; // the allowance in the convergence test too
+      inline uint32 temp_epa_exit       = 0;
+
+      inline fp64 temp_support_shortfall( const shape_core &c ) {
+        if( !temp_fp32_scan || c.type != shape_hullf ) {
+          return 0;
+        }
+        const hull_dataf &h = *c.params.hullf.data;
+        if( hull_climbs( h ) ) {
+          return 0;
+        }
+        return 8.0 / 16777216.0 * 1.7320508075688772 * fp64( h.bound );
+      }
+
       // EPA's mesh: flat, its lists taken at once for the most points EPA can add (the 4 of the
       // starting tetrahedron and one per iteration), so they index directly and a query touches
       // only the part it uses, where the block mesh took a 4 KB block per list.
@@ -30271,41 +30445,53 @@ namespace styx {
           // after the loop, from a copy of the face: most runs end at the face they last chose,
           // with the polytope as it was, so the copy and the polytope give the same result as
           // making it each iteration did (27 times a deep query in explorations/collision).
-          fp64    upper      = DBL_MAX;
-          bool    have       = false;
-          uint32  iterations = 0;
-          bool    converged  = false;
+          fp64       upper      = DBL_MAX;
+          bool       have       = false;
+          uint32     iterations = 0;
+          bool       converged  = false;
+          const fp64 serr = temp_epa_allow ?
+                              temp_support_shortfall( a.core ) + temp_support_shortfall( b.core ) :
+                              0.0;
+          temp_epa_exit   = 0;
           fm_face kept;          // the last face that was right
           uint32  kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
           for( ;; ) {
             const uint32 best = epa_closest( poly.mesh );
             if( best == qh_none ) {
+              temp_epa_exit = 1;
               break;
             }
             const fm_face &face = poly.mesh.faces[best];
-            if( have && ( face.offset < kept.offset - eps || face.offset > upper + eps ) ) {
+            if(
+              have && ( face.offset < kept.offset - eps - serr || face.offset > upper + eps + serr )
+            ) {
+              temp_epa_exit = face.offset < kept.offset - eps - serr ? 2 : 3;
               break;
             }
             kept      = face;
             kept_slot = best;
             have      = true;
             if( iterations == epa_max_iterations ) {
+              temp_epa_exit = 4;
               break;
             }
             const gjk_vertex v = epa_support( a, b, face.normal );
             ++iterations;
-            const fp64 h   = dot( face.normal, v.w );
-            upper          = h < upper ? h : upper;
-            const fp64 tol = epa_relative_tolerance * face.offset > eps ?
-                               epa_relative_tolerance * face.offset :
-                               eps;
+            const fp64 h = dot( face.normal, v.w );
+            upper        = h < upper ? h : upper;
+            fp64 tol     = epa_relative_tolerance * face.offset > eps ?
+                             epa_relative_tolerance * face.offset :
+                             eps;
+            tol          = temp_epa_conv_allow && serr > tol ? serr : tol;
             if( h - face.offset <= tol ) {
-              converged = true;
+              converged     = true;
+              temp_epa_exit = 5;
               break;
             }
             const uint32 eye = poly.add_point( v );
             poly.mesh.find_horizon( best, v.w );
             if( poly.mesh.horizon.count < 3 ) {
+              temp_epa_exit = 6;
               break;
             }
             kept_slot = qh_none; // the cone kills kept's face, and its slot may be reused

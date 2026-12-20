@@ -101,8 +101,16 @@ namespace styx {
         static STYX_FORCE_INLINE reg    emax( reg a, reg b ) { return a > b ? a : b; }
         static STYX_FORCE_INLINE uint32 ge_bits( reg a, reg b ) { return a >= b ? 1u : 0u; }
         static STYX_FORCE_INLINE fp32   hmax( reg a ) { return a; }
-        static STYX_FORCE_INLINE reg    loadu( const fp32 *a ) { return a[0]; }
-        static STYX_FORCE_INLINE reg    load( const fp32 *a, std::size_t i, std::size_t ) {
+        using mask = bool;
+        static STYX_FORCE_INLINE mask gt( reg a, reg b ) { return a > b; }
+        static STYX_FORCE_INLINE mask eq( reg a, reg b ) { return a == b; }
+        static STYX_FORCE_INLINE reg  select( mask m, reg a, reg b ) { return m ? a : b; }
+        static STYX_FORCE_INLINE reg  emin( reg a, reg b ) { return a < b ? a : b; }
+        static STYX_FORCE_INLINE fp32 hmin( reg a ) { return a; }
+        static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t ) { return fp32( i ); }
+        static STYX_FORCE_INLINE reg  iota() { return 0; }
+        static STYX_FORCE_INLINE reg  loadu( const fp32 *a ) { return a[0]; }
+        static STYX_FORCE_INLINE reg  load( const fp32 *a, std::size_t i, std::size_t ) {
           return a[i];
         }
         static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return fp32( a[0] ); }

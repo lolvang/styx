@@ -263,6 +263,35 @@ namespace styx {
           m        = _mm_max_ss( m, _mm_shuffle_ps( m, m, 1 ) );
           return _mm_cvtss_f32( m );
         }
+        // For the one-pass fp32 scan: masks, select, the smallest, lane indices as floats.
+        using mask = __m256;
+        static STYX_FORCE_INLINE mask gt( const reg &a, const reg &b ) {
+          return _mm256_cmp_ps( a, b, _CMP_GT_OQ );
+        }
+        static STYX_FORCE_INLINE mask eq( const reg &a, const reg &b ) {
+          return _mm256_cmp_ps( a, b, _CMP_EQ_OQ );
+        }
+        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+          return _mm256_blendv_ps( b, a, m );
+        }
+        static STYX_FORCE_INLINE reg emin( const reg &a, const reg &b ) {
+          return _mm256_min_ps( a, b );
+        }
+        static STYX_FORCE_INLINE fp32 hmin( const reg &a ) {
+          __m128 m = _mm_min_ps( _mm256_castps256_ps128( a ), _mm256_extractf128_ps( a, 1 ) );
+          m        = _mm_min_ps( m, _mm_movehl_ps( m, m ) );
+          m        = _mm_min_ss( m, _mm_shuffle_ps( m, m, 1 ) );
+          return _mm_cvtss_f32( m );
+        }
+        static STYX_FORCE_INLINE reg iota() { return _mm256_setr_ps( 0, 1, 2, 3, 4, 5, 6, 7 ); }
+        // Lanes i to i + 7 as floats; past e, i.
+        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+          alignas( 32 ) fp32 v[8];
+          for( std::size_t k = 0; k < 8; ++k ) {
+            v[k] = fp32( i + k < e ? i + k : i );
+          }
+          return _mm256_load_ps( v );
+        }
         // Values i to i + 7, all there.
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return _mm256_loadu_ps( a ); }
         // Values i to i + 7; past e, value i again.

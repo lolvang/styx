@@ -606,6 +606,75 @@ namespace styx {
         return at; // 0 with no candidate: only with NaN in the points
       }
 
+      // EXPERIMENT (explorations/fp32_support): fp32 arrays computed in fp32 only, in one pass as
+      // furthest_along_chains: each lane keeps its largest fp32 value and the index of the first
+      // point that reached it, then the lowest index among the lanes that reach the largest. No
+      // divide: d is rounded to fp32 as it is, and the widened scan takes over where d or the
+      // products could leave fp32's normal range. Where values tie to within fp32's rounding it
+      // may pick a point up to about 8 u bound |d|_1 short of the furthest.
+      STYX_FORCE_INLINE uint32 furthest_along_in_fp32(
+        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      ) {
+        typedef lanes_f L;
+        typedef L::reg  reg;
+        typedef L::mask mask;
+        // |d|_1 (between the largest component and 3 times it), without branches: MSVC compiles
+        // a ?: on doubles as a branch, which mispredicts as directions change.
+        const fp64 sum_d = std::fabs( d.x ) + std::fabs( d.y ) + std::fabs( d.z );
+        const fp64 reach = sum_d * fp64( bound );
+        if( n == 0 || !( sum_d > 1e-30 && sum_d < 1e30 && reach > 1e-30 && reach < 1e30 ) ) {
+          return furthest_along( x, y, z, n, d );
+        }
+        along_f a;
+        a.dx                    = L::set1( fp32( d.x ) );
+        a.dy                    = L::set1( fp32( d.y ) );
+        a.dz                    = L::set1( fp32( d.z ) );
+        a.x                     = x;
+        a.y                     = y;
+        a.z                     = z;
+        a.n                     = n;
+        constexpr std::size_t W = L::width, C = W >= 4 ? 2 : 8 / W;
+        const reg             iota     = L::iota();
+        const reg             first    = n >= W ? a.full( 0 ) : a.few( 0 );
+        const reg             first_at = n >= W ? iota : L::indices( 0, n );
+        const reg             step     = L::set1( fp32( C * W ) );
+        reg                   best[C], best_at[C], at[C];
+        for( std::size_t c = 0; c < C; ++c ) {
+          best[c]    = first;
+          best_at[c] = first_at;
+          at[c]      = L::add( L::set1( fp32( ( c + 1 ) * W ) ), iota );
+        }
+        std::size_t i = W;
+        for( ; i + C * W <= n; i += C * W ) {
+          for( std::size_t c = 0; c < C; ++c ) {
+            const reg  v  = a.full( i + c * W );
+            const mask up = L::gt( v, best[c] );
+            best[c]       = L::select( up, v, best[c] );
+            best_at[c]    = L::select( up, at[c], best_at[c] );
+            at[c]         = L::add( at[c], step );
+          }
+        }
+        for( ; i < n; i += W ) {
+          const reg  v   = i + W <= n ? a.full( i ) : a.few( i );
+          const reg  idx = i + W <= n ? L::add( L::set1( fp32( i ) ), iota ) : L::indices( i, n );
+          const mask up  = L::gt( v, best[0] );
+          best[0]        = L::select( up, v, best[0] );
+          best_at[0]     = L::select( up, idx, best_at[0] );
+        }
+        reg top = best[0];
+        for( std::size_t c = 1; c < C; ++c ) {
+          top = L::emax( top, best[c] );
+        }
+        const reg t   = L::set1( L::hmax( top ) );
+        const reg big = L::set1( 16777216.0f );
+        reg       low = L::select( L::eq( best[0], t ), best_at[0], big );
+        for( std::size_t c = 1; c < C; ++c ) {
+          low = L::emin( low, L::select( L::eq( best[c], t ), best_at[c], big ) );
+        }
+        const fp32 index = L::hmin( low );
+        return index < 16777216.0f ? uint32( index ) : 0; // none equal only with NaN
+      }
+
       // fp32 arrays with a bound: the filtered scan from extremes_level::filtered_from points, the
       // widened one below.
       STYX_FORCE_INLINE uint32 furthest_along(

@@ -12,6 +12,26 @@ namespace styx {
       constexpr fp64   epa_relative_tolerance = 1e-9;
       constexpr uint32 epa_max_iterations     = 128;
 
+      // EXPERIMENT (explorations/fp32_support): with temp_epa_allow, EPA's upper-bound check and
+      // tolerance allow for how far the shapes' supports may fall short (temp_support_shortfall:
+      // a float hull that scans in fp32, 8 u sqrt(3) bound; else 0). temp_epa_exit: why the last
+      // EPA run stopped: 1 no face, 2 lower bound fell, 3 passed the upper bound, 4 iteration
+      // cap, 5 converged, 6 horizon below 3 edges.
+      inline bool   temp_epa_allow      = false;
+      inline bool   temp_epa_conv_allow = false; // the allowance in the convergence test too
+      inline uint32 temp_epa_exit       = 0;
+
+      inline fp64 temp_support_shortfall( const shape_core &c ) {
+        if( !temp_fp32_scan || c.type != shape_hullf ) {
+          return 0;
+        }
+        const hull_dataf &h = *c.params.hullf.data;
+        if( hull_climbs( h ) ) {
+          return 0;
+        }
+        return 8.0 / 16777216.0 * 1.7320508075688772 * fp64( h.bound );
+      }
+
       // EPA's mesh: flat, its lists taken at once for the most points EPA can add (the 4 of the
       // starting tetrahedron and one per iteration), so they index directly and a query touches
       // only the part it uses, where the block mesh took a 4 KB block per list.
@@ -315,41 +335,53 @@ namespace styx {
           // after the loop, from a copy of the face: most runs end at the face they last chose,
           // with the polytope as it was, so the copy and the polytope give the same result as
           // making it each iteration did (27 times a deep query in explorations/collision).
-          fp64    upper      = DBL_MAX;
-          bool    have       = false;
-          uint32  iterations = 0;
-          bool    converged  = false;
+          fp64       upper      = DBL_MAX;
+          bool       have       = false;
+          uint32     iterations = 0;
+          bool       converged  = false;
+          const fp64 serr = temp_epa_allow ?
+                              temp_support_shortfall( a.core ) + temp_support_shortfall( b.core ) :
+                              0.0;
+          temp_epa_exit   = 0;
           fm_face kept;          // the last face that was right
           uint32  kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
           for( ;; ) {
             const uint32 best = epa_closest( poly.mesh );
             if( best == qh_none ) {
+              temp_epa_exit = 1;
               break;
             }
             const fm_face &face = poly.mesh.faces[best];
-            if( have && ( face.offset < kept.offset - eps || face.offset > upper + eps ) ) {
+            if(
+              have && ( face.offset < kept.offset - eps - serr || face.offset > upper + eps + serr )
+            ) {
+              temp_epa_exit = face.offset < kept.offset - eps - serr ? 2 : 3;
               break;
             }
             kept      = face;
             kept_slot = best;
             have      = true;
             if( iterations == epa_max_iterations ) {
+              temp_epa_exit = 4;
               break;
             }
             const gjk_vertex v = epa_support( a, b, face.normal );
             ++iterations;
-            const fp64 h   = dot( face.normal, v.w );
-            upper          = h < upper ? h : upper;
-            const fp64 tol = epa_relative_tolerance * face.offset > eps ?
-                               epa_relative_tolerance * face.offset :
-                               eps;
+            const fp64 h = dot( face.normal, v.w );
+            upper        = h < upper ? h : upper;
+            fp64 tol     = epa_relative_tolerance * face.offset > eps ?
+                             epa_relative_tolerance * face.offset :
+                             eps;
+            tol          = temp_epa_conv_allow && serr > tol ? serr : tol;
             if( h - face.offset <= tol ) {
-              converged = true;
+              converged     = true;
+              temp_epa_exit = 5;
               break;
             }
             const uint32 eye = poly.add_point( v );
             poly.mesh.find_horizon( best, v.w );
             if( poly.mesh.horizon.count < 3 ) {
+              temp_epa_exit = 6;
               break;
             }
             kept_slot = qh_none; // the cone kills kept's face, and its slot may be reused
