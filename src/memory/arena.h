@@ -160,6 +160,17 @@ namespace styx {
       arena_state s_;
     };
 
+    // Where an arena's memory goes when it must sit at a known address: exactly `address`, which
+    // must be a multiple of os::info().reserve_granularity (64 KiB on Windows, a page elsewhere)
+    // and of the arena's alignment. The arena's first byte is then `address`. For memory that a
+    // later run restores at the same address; os::reserve_at says which range is likely free.
+    struct place_at {
+      void *address;
+    };
+
+    struct placed_fixed_arena;
+    struct placed_growing_arena;
+
     // An arena of `bytes` taken from the OS at creation (reserved and committed at once) and
     // given back by the destructor or release(). It never grows. The OS hands out whole pages,
     // so it takes `bytes` rounded up to the page size; capacity() is `bytes`. If the OS refuses
@@ -167,6 +178,13 @@ namespace styx {
     class fixed_arena {
       public:
       explicit fixed_arena( std::size_t bytes, memory_tracker *tracker = nullptr );
+      // At `at.address`; an address in use or misaligned is reported through STYX_MEM_FAIL, then
+      // abort, as any refusal. try_place reports it instead.
+      fixed_arena( place_at at, std::size_t bytes, memory_tracker *tracker = nullptr );
+      // As the constructor at an address, but a refusal returns an empty arena and placed false.
+      static placed_fixed_arena try_place(
+        place_at at, std::size_t bytes, memory_tracker *tracker = nullptr
+      );
       ~fixed_arena();
       fixed_arena( const fixed_arena & )            = delete;
       fixed_arena &operator=( const fixed_arena & ) = delete;
@@ -201,7 +219,15 @@ namespace styx {
                   operator arena_ref();
 
       private:
+      explicit fixed_arena( const arena_state &s, memory_tracker *tracker );
       arena_state s_;
+    };
+
+    // fixed_arena::try_place's result: the arena, and whether it got its address (when not,
+    // the arena is empty and holds no memory).
+    struct placed_fixed_arena {
+      fixed_arena arena;
+      bool        placed;
     };
 
     // An arena over `cap` bytes of address space reserved from the OS at creation, committed as
@@ -222,6 +248,17 @@ namespace styx {
       public:
       growing_arena(
         std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
+      );
+      // At `at.address` (see fixed_arena's); `cap` bytes from there are reserved.
+      growing_arena(
+        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
+        memory_tracker *tracker = nullptr
+      );
+      // As the constructor at an address, but a refusal by the OS returns an empty arena and
+      // placed false (bad sizes still abort).
+      static placed_growing_arena try_place(
+        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
+        memory_tracker *tracker = nullptr
       );
       ~growing_arena();
       growing_arena( const growing_arena & )            = delete;
@@ -259,7 +296,14 @@ namespace styx {
                   operator arena_ref();
 
       private:
+      explicit growing_arena( const arena_state &s, memory_tracker *tracker );
       arena_state s_;
+    };
+
+    // growing_arena::try_place's result, as placed_fixed_arena.
+    struct placed_growing_arena {
+      growing_arena arena;
+      bool          placed;
     };
   } // namespace mem
 } // namespace styx

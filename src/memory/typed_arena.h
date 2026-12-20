@@ -210,6 +210,17 @@ namespace styx {
         ) {
         helpers::tracker_list::link( s_, tracker );
       }
+      // At `at.address` (see place_at); an address in use is reported through STYX_MEM_FAIL,
+      // then abort.
+      typed_fixed_arena( place_at at, std::size_t count, memory_tracker *tracker = nullptr )
+      : s_(
+          helpers::make_fixed(
+            helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
+            "typed_fixed_arena", at.address
+          )
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
       ~typed_fixed_arena() { helpers::release( s_ ); }
       typed_fixed_arena( const typed_fixed_arena & )            = delete;
       typed_fixed_arena &operator=( const typed_fixed_arena & ) = delete;
@@ -294,6 +305,22 @@ namespace styx {
             helpers::element_bytes( step, sizeof( T ), "typed_growing_arena" ),
             helpers::element_bytes( cap, sizeof( T ), "typed_growing_arena" ), alignof( T ),
             "typed_growing_arena"
+          )
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
+      // At `at.address` (see place_at); an address in use is reported through STYX_MEM_FAIL,
+      // then abort.
+      typed_growing_arena(
+        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
+        memory_tracker *tracker = nullptr
+      )
+      : s_(
+          helpers::make_growing(
+            helpers::element_bytes( initial, sizeof( T ), "typed_growing_arena" ),
+            helpers::element_bytes( step, sizeof( T ), "typed_growing_arena" ),
+            helpers::element_bytes( cap, sizeof( T ), "typed_growing_arena" ), alignof( T ),
+            "typed_growing_arena", at.address
           )
         ) {
         helpers::tracker_list::link( s_, tracker );

@@ -150,6 +150,20 @@ namespace styx {
     : s_( helpers::make_fixed( bytes, 1, "fixed_arena" ) ) {
       helpers::tracker_list::link( s_, tracker );
     }
+    inline fixed_arena::fixed_arena( place_at at, std::size_t bytes, memory_tracker *tracker )
+    : s_( helpers::make_fixed( bytes, 1, "fixed_arena", at.address ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline fixed_arena::fixed_arena( const arena_state &s, memory_tracker *tracker ) : s_( s ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline placed_fixed_arena fixed_arena::try_place(
+      place_at at, std::size_t bytes, memory_tracker *tracker
+    ) {
+      const arena_state s      = helpers::make_fixed( bytes, 1, "fixed_arena", at.address, false );
+      const bool        placed = s.data != nullptr || bytes == 0;
+      return placed_fixed_arena{ fixed_arena( s, tracker ), placed };
+    }
     inline fixed_arena::~fixed_arena() { helpers::release( s_ ); }
     inline fixed_arena::fixed_arena( fixed_arena &&other ) noexcept : s_( other.s_ ) {
       helpers::moved( s_, other.s_ );
@@ -221,6 +235,23 @@ namespace styx {
     )
     : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena" ) ) {
       helpers::tracker_list::link( s_, tracker );
+    }
+    inline growing_arena::growing_arena(
+      place_at at, std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+    )
+    : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena", at.address ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline growing_arena::growing_arena( const arena_state &s, memory_tracker *tracker ) : s_( s ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline placed_growing_arena growing_arena::try_place(
+      place_at at, std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+    ) {
+      const arena_state s =
+        helpers::make_growing( initial, step, cap, 1, "growing_arena", at.address, false );
+      const bool placed = s.data != nullptr || cap == 0;
+      return placed_growing_arena{ growing_arena( s, tracker ), placed };
     }
     inline growing_arena::~growing_arena() { helpers::release( s_ ); }
     inline growing_arena::growing_arena( growing_arena &&other ) noexcept : s_( other.s_ ) {

@@ -626,5 +626,84 @@ namespace styx {
       CHECK( b.pos() == 32 );
       CHECK( b.push_bytes( 32, 1 ) == mem + 32 );
     }
+
+    // An address the OS just handed out and took back, so free for a placed arena.
+    inline char *free_address( std::size_t bytes ) {
+      void *p = os::reserve( bytes );
+      REQUIRE( p != nullptr );
+      os::release( p, bytes );
+      return static_cast<char *>( p );
+    }
+
+    // A fixed arena at an address starts there; a second one at the same address is refused,
+    // by try_place as placed false and by the constructor as a failure, and the first arena's
+    // memory is untouched.
+    TEST_CASE( "fixed_arena_place_at" ) {
+      const std::size_t bytes   = 1 << 20;
+      char *const       address = free_address( bytes );
+      fixed_arena       a( place_at{ address }, bytes );
+      CHECK( a.capacity() == bytes );
+      char *first = static_cast<char *>( a.push_bytes( 16, 1 ) );
+      CHECK( first == address );
+      std::memset( first, 0x5a, 16 );
+
+      placed_fixed_arena second = fixed_arena::try_place( place_at{ address }, bytes );
+      CHECK( !second.placed );
+      CHECK( second.arena.capacity() == 0 );
+      CHECK( second.arena.try_push_bytes( 1, 1 ) == nullptr );
+      CHECK(
+        fail_message(
+          [address]() { fixed_arena b( place_at{ address }, 4096 ); }
+        ).find( "styx: fixed_arena: the OS refused" ) == 0
+      );
+      CHECK( first[15] == 0x5a );
+
+      a.release();
+      CHECK( page_state( address ) == page::free );
+      placed_fixed_arena again = fixed_arena::try_place( place_at{ address }, bytes );
+      CHECK( again.placed );
+      CHECK( again.arena.push_bytes( 1, 1 ) == address );
+    }
+
+    // A growing arena at an address grows in place from there; a misaligned address or one in
+    // use is refused.
+    TEST_CASE( "growing_arena_place_at" ) {
+      const std::size_t cap     = 16 * k_page;
+      char *const       address = free_address( cap );
+      growing_arena     a( place_at{ address }, k_page, k_page, cap );
+      CHECK( a.committed() == k_page );
+      char *p = static_cast<char *>( a.push_bytes( 3 * k_page, 1 ) );
+      CHECK( p == address );
+      CHECK( a.committed() >= 3 * k_page );
+      p[3 * k_page - 1] = 7;
+
+      CHECK( !growing_arena::try_place( place_at{ address }, k_page, k_page, cap ).placed );
+      CHECK(
+        !growing_arena::try_place( place_at{ address + cap + 1 }, k_page, k_page, k_page ).placed
+      );
+      CHECK( p[3 * k_page - 1] == 7 );
+
+      placed_growing_arena empty = growing_arena::try_place( place_at{ address }, 0, 0, 0 );
+      CHECK( empty.placed ); // nothing to place
+      CHECK( empty.arena.capacity() == 0 );
+    }
+
+    // The typed arenas at an address start there too.
+    TEST_CASE( "typed_arenas_place_at" ) {
+      const std::size_t bytes   = 1 << 20;
+      char *const       address = free_address( bytes );
+      {
+        typed_fixed_arena<vec3> a( place_at{ address }, 100 );
+        CHECK( reinterpret_cast<char *>( a.data() ) == address );
+        CHECK( a.capacity() == 100 );
+        a.push( vec3( 1, 2, 3 ) );
+        CHECK( a[0].z == 3 );
+      }
+      {
+        typed_growing_arena<uint64> g( place_at{ address }, 16, 512, 4096 );
+        CHECK( reinterpret_cast<char *>( g.push_array( 1000 ) ) == address );
+      }
+      CHECK( page_state( address ) == page::free );
+    }
   } // namespace arena_test
 } // namespace styx

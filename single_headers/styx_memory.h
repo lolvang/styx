@@ -1156,6 +1156,17 @@ namespace styx {
       arena_state s_;
     };
 
+    // Where an arena's memory goes when it must sit at a known address: exactly `address`, which
+    // must be a multiple of os::info().reserve_granularity (64 KiB on Windows, a page elsewhere)
+    // and of the arena's alignment. The arena's first byte is then `address`. For memory that a
+    // later run restores at the same address; os::reserve_at says which range is likely free.
+    struct place_at {
+      void *address;
+    };
+
+    struct placed_fixed_arena;
+    struct placed_growing_arena;
+
     // An arena of `bytes` taken from the OS at creation (reserved and committed at once) and
     // given back by the destructor or release(). It never grows. The OS hands out whole pages,
     // so it takes `bytes` rounded up to the page size; capacity() is `bytes`. If the OS refuses
@@ -1163,6 +1174,13 @@ namespace styx {
     class fixed_arena {
       public:
       explicit fixed_arena( std::size_t bytes, memory_tracker *tracker = nullptr );
+      // At `at.address`; an address in use or misaligned is reported through STYX_MEM_FAIL, then
+      // abort, as any refusal. try_place reports it instead.
+      fixed_arena( place_at at, std::size_t bytes, memory_tracker *tracker = nullptr );
+      // As the constructor at an address, but a refusal returns an empty arena and placed false.
+      static placed_fixed_arena try_place(
+        place_at at, std::size_t bytes, memory_tracker *tracker = nullptr
+      );
       ~fixed_arena();
       fixed_arena( const fixed_arena & )            = delete;
       fixed_arena &operator=( const fixed_arena & ) = delete;
@@ -1197,7 +1215,15 @@ namespace styx {
                   operator arena_ref();
 
       private:
+      explicit fixed_arena( const arena_state &s, memory_tracker *tracker );
       arena_state s_;
+    };
+
+    // fixed_arena::try_place's result: the arena, and whether it got its address (when not,
+    // the arena is empty and holds no memory).
+    struct placed_fixed_arena {
+      fixed_arena arena;
+      bool        placed;
     };
 
     // An arena over `cap` bytes of address space reserved from the OS at creation, committed as
@@ -1218,6 +1244,17 @@ namespace styx {
       public:
       growing_arena(
         std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
+      );
+      // At `at.address` (see fixed_arena's); `cap` bytes from there are reserved.
+      growing_arena(
+        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
+        memory_tracker *tracker = nullptr
+      );
+      // As the constructor at an address, but a refusal by the OS returns an empty arena and
+      // placed false (bad sizes still abort).
+      static placed_growing_arena try_place(
+        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
+        memory_tracker *tracker = nullptr
       );
       ~growing_arena();
       growing_arena( const growing_arena & )            = delete;
@@ -1255,7 +1292,14 @@ namespace styx {
                   operator arena_ref();
 
       private:
+      explicit growing_arena( const arena_state &s, memory_tracker *tracker );
       arena_state s_;
+    };
+
+    // growing_arena::try_place's result, as placed_fixed_arena.
+    struct placed_growing_arena {
+      growing_arena arena;
+      bool          placed;
     };
   } // namespace mem
 } // namespace styx
@@ -1707,8 +1751,19 @@ namespace styx {
       // a page elsewhere); a larger alignment reserves `align` more and starts the data inside,
       // `lead` bytes in. Returns the data, or nullptr if the OS refuses.
       inline char *reserve_aligned(
-        std::size_t bytes, std::size_t align, std::size_t &reserved, std::size_t &lead
+        std::size_t bytes, std::size_t align, std::size_t &reserved, std::size_t &lead,
+        void *address
       ) {
+        if( address != nullptr ) {
+          // Exactly there, data at the reservation's start, or nothing (os::reserve_at refuses
+          // an address that isn't a multiple of the reserve granularity).
+          if( reinterpret_cast<std::uintptr_t>( address ) % align != 0 ) {
+            return nullptr;
+          }
+          reserved = bytes;
+          lead     = 0;
+          return static_cast<char *>( os::reserve_at( address, bytes ) );
+        }
         const std::size_t granularity = os::info().reserve_granularity;
         const std::size_t extra       = align > granularity ? align : 0;
         if( bytes > SIZE_MAX / 2 - extra ) {
@@ -1750,22 +1805,36 @@ namespace styx {
       }
 
       // The state of a fixed arena of `bytes`, its data aligned to `align`: reserved and
-      // committed at once. An OS refusal goes through STYX_MEM_FAIL, then abort.
-      inline arena_state make_fixed( std::size_t bytes, std::size_t align, const char *kind ) {
+      // committed at once, at `address` if it isn't null (see place_at). An OS refusal goes
+      // through STYX_MEM_FAIL, then abort; unless `must` is false, which returns an empty state
+      // instead (data null), for try_place.
+      inline arena_state make_fixed(
+        std::size_t bytes, std::size_t align, const char *kind, void *address = nullptr,
+        bool must = true
+      ) {
         if( bytes == 0 ) {
           return empty_state();
         }
         const std::size_t page     = os::info().page_size;
         const std::size_t body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
         std::size_t       reserved = 0, lead = 0;
-        char             *data = reserve_aligned( body, align, reserved, lead );
+        char             *data = reserve_aligned( body, align, reserved, lead, address );
         if( data != nullptr && !os::commit( data, body ) ) {
           os::release( data - lead, reserved );
           data = nullptr;
         }
         if( data == nullptr ) {
-          char msg[160];
-          std::snprintf( msg, sizeof msg, "styx: %s: the OS refused %zu bytes", kind, body );
+          if( !must ) {
+            return empty_state();
+          }
+          char msg[192];
+          if( address != nullptr ) {
+            std::snprintf(
+              msg, sizeof msg, "styx: %s: the OS refused %zu bytes at %p", kind, body, address
+            );
+          } else {
+            std::snprintf( msg, sizeof msg, "styx: %s: the OS refused %zu bytes", kind, body );
+          }
           fail( msg );
         }
         poison_new( data, bytes );
@@ -1780,9 +1849,12 @@ namespace styx {
       }
 
       // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
-      // `initial` committed. Bad sizes or an OS refusal go through STYX_MEM_FAIL, then abort.
+      // `initial` committed, at `address` if it isn't null (see place_at). Bad sizes or an OS
+      // refusal go through STYX_MEM_FAIL, then abort; unless `must` is false, when an OS
+      // refusal returns an empty state instead (data null), for try_place.
       inline arena_state make_growing(
-        std::size_t initial, std::size_t step, std::size_t cap, std::size_t align, const char *kind
+        std::size_t initial, std::size_t step, std::size_t cap, std::size_t align, const char *kind,
+        void *address = nullptr, bool must = true
       ) {
         char msg[192];
         if( initial > cap || ( step == 0 && initial < cap ) ) {
@@ -1804,16 +1876,26 @@ namespace styx {
           first = cap; // the whole reserve: commit it all, end == cap
         }
         std::size_t reserved = 0, lead = 0;
-        char       *data = reserve_aligned( body, align, reserved, lead );
+        char       *data = reserve_aligned( body, align, reserved, lead, address );
         if( data != nullptr && first != 0 && !os::commit( data, round_up( first, page ) ) ) {
           os::release( data - lead, reserved );
           data = nullptr;
         }
         if( data == nullptr ) {
-          std::snprintf(
-            msg, sizeof msg, "styx: %s: the OS refused %zu bytes (%zu reserved)", kind,
-            round_up( first, page ), body
-          );
+          if( !must ) {
+            return empty_state();
+          }
+          if( address != nullptr ) {
+            std::snprintf(
+              msg, sizeof msg, "styx: %s: the OS refused %zu bytes (%zu reserved) at %p", kind,
+              round_up( first, page ), body, address
+            );
+          } else {
+            std::snprintf(
+              msg, sizeof msg, "styx: %s: the OS refused %zu bytes (%zu reserved)", kind,
+              round_up( first, page ), body
+            );
+          }
           fail( msg );
         }
         const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
@@ -2225,6 +2307,20 @@ namespace styx {
     : s_( helpers::make_fixed( bytes, 1, "fixed_arena" ) ) {
       helpers::tracker_list::link( s_, tracker );
     }
+    inline fixed_arena::fixed_arena( place_at at, std::size_t bytes, memory_tracker *tracker )
+    : s_( helpers::make_fixed( bytes, 1, "fixed_arena", at.address ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline fixed_arena::fixed_arena( const arena_state &s, memory_tracker *tracker ) : s_( s ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline placed_fixed_arena fixed_arena::try_place(
+      place_at at, std::size_t bytes, memory_tracker *tracker
+    ) {
+      const arena_state s      = helpers::make_fixed( bytes, 1, "fixed_arena", at.address, false );
+      const bool        placed = s.data != nullptr || bytes == 0;
+      return placed_fixed_arena{ fixed_arena( s, tracker ), placed };
+    }
     inline fixed_arena::~fixed_arena() { helpers::release( s_ ); }
     inline fixed_arena::fixed_arena( fixed_arena &&other ) noexcept : s_( other.s_ ) {
       helpers::moved( s_, other.s_ );
@@ -2296,6 +2392,23 @@ namespace styx {
     )
     : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena" ) ) {
       helpers::tracker_list::link( s_, tracker );
+    }
+    inline growing_arena::growing_arena(
+      place_at at, std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+    )
+    : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena", at.address ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline growing_arena::growing_arena( const arena_state &s, memory_tracker *tracker ) : s_( s ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline placed_growing_arena growing_arena::try_place(
+      place_at at, std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+    ) {
+      const arena_state s =
+        helpers::make_growing( initial, step, cap, 1, "growing_arena", at.address, false );
+      const bool placed = s.data != nullptr || cap == 0;
+      return placed_growing_arena{ growing_arena( s, tracker ), placed };
     }
     inline growing_arena::~growing_arena() { helpers::release( s_ ); }
     inline growing_arena::growing_arena( growing_arena &&other ) noexcept : s_( other.s_ ) {
@@ -3128,6 +3241,17 @@ namespace styx {
         ) {
         helpers::tracker_list::link( s_, tracker );
       }
+      // At `at.address` (see place_at); an address in use is reported through STYX_MEM_FAIL,
+      // then abort.
+      typed_fixed_arena( place_at at, std::size_t count, memory_tracker *tracker = nullptr )
+      : s_(
+          helpers::make_fixed(
+            helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
+            "typed_fixed_arena", at.address
+          )
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
       ~typed_fixed_arena() { helpers::release( s_ ); }
       typed_fixed_arena( const typed_fixed_arena & )            = delete;
       typed_fixed_arena &operator=( const typed_fixed_arena & ) = delete;
@@ -3212,6 +3336,22 @@ namespace styx {
             helpers::element_bytes( step, sizeof( T ), "typed_growing_arena" ),
             helpers::element_bytes( cap, sizeof( T ), "typed_growing_arena" ), alignof( T ),
             "typed_growing_arena"
+          )
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
+      // At `at.address` (see place_at); an address in use is reported through STYX_MEM_FAIL,
+      // then abort.
+      typed_growing_arena(
+        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
+        memory_tracker *tracker = nullptr
+      )
+      : s_(
+          helpers::make_growing(
+            helpers::element_bytes( initial, sizeof( T ), "typed_growing_arena" ),
+            helpers::element_bytes( step, sizeof( T ), "typed_growing_arena" ),
+            helpers::element_bytes( cap, sizeof( T ), "typed_growing_arena" ), alignof( T ),
+            "typed_growing_arena", at.address
           )
         ) {
         helpers::tracker_list::link( s_, tracker );

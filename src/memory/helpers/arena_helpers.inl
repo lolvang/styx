@@ -438,8 +438,19 @@ namespace styx {
       // a page elsewhere); a larger alignment reserves `align` more and starts the data inside,
       // `lead` bytes in. Returns the data, or nullptr if the OS refuses.
       inline char *reserve_aligned(
-        std::size_t bytes, std::size_t align, std::size_t &reserved, std::size_t &lead
+        std::size_t bytes, std::size_t align, std::size_t &reserved, std::size_t &lead,
+        void *address
       ) {
+        if( address != nullptr ) {
+          // Exactly there, data at the reservation's start, or nothing (os::reserve_at refuses
+          // an address that isn't a multiple of the reserve granularity).
+          if( reinterpret_cast<std::uintptr_t>( address ) % align != 0 ) {
+            return nullptr;
+          }
+          reserved = bytes;
+          lead     = 0;
+          return static_cast<char *>( os::reserve_at( address, bytes ) );
+        }
         const std::size_t granularity = os::info().reserve_granularity;
         const std::size_t extra       = align > granularity ? align : 0;
         if( bytes > SIZE_MAX / 2 - extra ) {
@@ -481,22 +492,36 @@ namespace styx {
       }
 
       // The state of a fixed arena of `bytes`, its data aligned to `align`: reserved and
-      // committed at once. An OS refusal goes through STYX_MEM_FAIL, then abort.
-      inline arena_state make_fixed( std::size_t bytes, std::size_t align, const char *kind ) {
+      // committed at once, at `address` if it isn't null (see place_at). An OS refusal goes
+      // through STYX_MEM_FAIL, then abort; unless `must` is false, which returns an empty state
+      // instead (data null), for try_place.
+      inline arena_state make_fixed(
+        std::size_t bytes, std::size_t align, const char *kind, void *address = nullptr,
+        bool must = true
+      ) {
         if( bytes == 0 ) {
           return empty_state();
         }
         const std::size_t page     = os::info().page_size;
         const std::size_t body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
         std::size_t       reserved = 0, lead = 0;
-        char             *data = reserve_aligned( body, align, reserved, lead );
+        char             *data = reserve_aligned( body, align, reserved, lead, address );
         if( data != nullptr && !os::commit( data, body ) ) {
           os::release( data - lead, reserved );
           data = nullptr;
         }
         if( data == nullptr ) {
-          char msg[160];
-          std::snprintf( msg, sizeof msg, "styx: %s: the OS refused %zu bytes", kind, body );
+          if( !must ) {
+            return empty_state();
+          }
+          char msg[192];
+          if( address != nullptr ) {
+            std::snprintf(
+              msg, sizeof msg, "styx: %s: the OS refused %zu bytes at %p", kind, body, address
+            );
+          } else {
+            std::snprintf( msg, sizeof msg, "styx: %s: the OS refused %zu bytes", kind, body );
+          }
           fail( msg );
         }
         poison_new( data, bytes );
@@ -511,9 +536,12 @@ namespace styx {
       }
 
       // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
-      // `initial` committed. Bad sizes or an OS refusal go through STYX_MEM_FAIL, then abort.
+      // `initial` committed, at `address` if it isn't null (see place_at). Bad sizes or an OS
+      // refusal go through STYX_MEM_FAIL, then abort; unless `must` is false, when an OS
+      // refusal returns an empty state instead (data null), for try_place.
       inline arena_state make_growing(
-        std::size_t initial, std::size_t step, std::size_t cap, std::size_t align, const char *kind
+        std::size_t initial, std::size_t step, std::size_t cap, std::size_t align, const char *kind,
+        void *address = nullptr, bool must = true
       ) {
         char msg[192];
         if( initial > cap || ( step == 0 && initial < cap ) ) {
@@ -535,16 +563,26 @@ namespace styx {
           first = cap; // the whole reserve: commit it all, end == cap
         }
         std::size_t reserved = 0, lead = 0;
-        char       *data = reserve_aligned( body, align, reserved, lead );
+        char       *data = reserve_aligned( body, align, reserved, lead, address );
         if( data != nullptr && first != 0 && !os::commit( data, round_up( first, page ) ) ) {
           os::release( data - lead, reserved );
           data = nullptr;
         }
         if( data == nullptr ) {
-          std::snprintf(
-            msg, sizeof msg, "styx: %s: the OS refused %zu bytes (%zu reserved)", kind,
-            round_up( first, page ), body
-          );
+          if( !must ) {
+            return empty_state();
+          }
+          if( address != nullptr ) {
+            std::snprintf(
+              msg, sizeof msg, "styx: %s: the OS refused %zu bytes (%zu reserved) at %p", kind,
+              round_up( first, page ), body, address
+            );
+          } else {
+            std::snprintf(
+              msg, sizeof msg, "styx: %s: the OS refused %zu bytes (%zu reserved)", kind,
+              round_up( first, page ), body
+            );
+          }
           fail( msg );
         }
         const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );

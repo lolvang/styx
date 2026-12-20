@@ -329,6 +329,14 @@ All sizes are in bytes. A growing arena's memory never moves, so pointers into i
 it grows. `reset` is O(1) and keeps the memory; `growing_arena::reset_and_decommit` also gives the
 pages above `initial` back; `release` (or the destructor) gives everything back.
 
+The fixed and growing arenas, typed or not, can also be placed at a chosen address, so that a
+later run can rebuild them at the same place: pass `place_at{ address }` first, as in
+`fixed_arena a( place_at{ base }, bytes )`. The address must be a multiple of the reserve
+granularity (64 KiB on Windows, a page elsewhere), and 8 TiB to 64 TiB is the range found free
+at start-up on Windows and Linux (`os::reserve_at`, `explorations/address_space`). The
+constructor reports an address in use like any OS refusal; `fixed_arena::try_place` and
+`growing_arena::try_place` return the arena with `placed` false instead, holding no memory.
+
 - **Untyped:** `push_bytes( size, align )`, `push_bytes_zeroed`, and the `try_` forms, for raw
   bytes. For objects of any trivially destructible type, `push<T>()`, `push( value )`,
   `push_array<T>( n )`, `push_array( values, n )` (copies `n` elements from `values`) and their
