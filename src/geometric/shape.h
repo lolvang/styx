@@ -84,6 +84,13 @@ namespace styx {
     // in v's list. A flat hull has two faces, the polygon seen from each side; a segment or a point
     // has none. A hull_data filled by hand without face_edges or vertex_neighbours has no faces to
     // walk: the manifold then uses its support points.
+    //
+    // A solid hull with faces of 4 corners also keeps, for each neighbour slot, the corner across
+    // the face that starts at that edge: for the neighbour w at entry k of v's list, the
+    // neighbour after v round w. On a quad v -> w -> c -> z that is c, the corner opposite v, to
+    // which v has no edge; on a triangle it is a neighbour of v. Where the climb stops it reads
+    // these too, since a quad bent by rounding can hide a higher corner across it
+    // (helpers::hull_climb). A hull of triangles, or one filled by hand, leaves it null.
     struct hull_data {
       const fp64   *x;                 // padded_count each
       const fp64   *y;                 //
@@ -93,14 +100,16 @@ namespace styx {
                                        // face_edges[2 f] to vertex face_edges[2 f + 1]
       const uint32 *vertex_first;      // vertex_count + 1: vertex v's neighbours along edges are
       const uint32 *vertex_neighbours; // the entries vertex_first[v] up to vertex_first[v + 1]
-      uint32        vertex_count;
-      uint32        padded_count; // vertex_count rounded up to a multiple of 4
-      uint32        face_count;
-      uint32        dimension;  // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      uint32        starts[27]; // the support vertex for each direction with components in
-                                // { -1, 0, 1 }, at 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 (13: d = 0)
-      fp64 volume;              // 0 unless dimension is 3
-      vec3 centroid;            // the centre of mass, in the input's space
+      const uint32 *vertex_across;     // null, or as vertex_neighbours: the corner across the
+                                       // face from v through that neighbour
+      uint32 vertex_count;
+      uint32 padded_count; // vertex_count rounded up to a multiple of 4
+      uint32 face_count;
+      uint32 dimension;  // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      uint32 starts[27]; // the support vertex for each direction with components in
+                         // { -1, 0, 1 }, at 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 (13: d = 0)
+      fp64 volume;       // 0 unless dimension is 3
+      vec3 centroid;     // the centre of mass, in the input's space
       // 0, or the first face split off a face of 5 or more corners (helpers::hull_split_form):
       // from it on, each face's last and first corners are the chord it shares with the piece
       // it was split from. Every piece of a split face, the first one in the face's place
@@ -160,6 +169,7 @@ namespace styx {
       const uint32 *face_edges;        // as hull_data's
       const uint32 *vertex_first;      //
       const uint32 *vertex_neighbours; //
+      const uint32 *vertex_across;     //
       uint32        vertex_count;
       uint32        padded_count;
       uint32        face_count;

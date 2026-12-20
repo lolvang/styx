@@ -340,6 +340,7 @@ namespace {
     h->face_edges        = fe;
     h->vertex_first      = vf;
     h->vertex_neighbours = vn;
+    h->vertex_across     = nullptr; // the apexes change the faces
     h->vertex_count      = v2;
     h->padded_count      = p2;
     h->face_count        = f2;
@@ -982,8 +983,8 @@ namespace {
           "%.0e, %.0e | %u, %u, %u | %.0e, %.0e, %.0e |\n",
           kinds[kind], target, e1.status, e2.status, e3.status, e1.distance, e2.distance,
           e3.distance, e1.normal, e2.normal, e3.normal, e1.counts, e2.counts, e3.counts, e1.area,
-          e2.area, e3.area, e1.cap_counts, e2.cap_counts, e3.cap_counts, e1.cap_area,
-          e2.cap_area, e3.cap_area
+          e2.area, e3.area, e1.cap_counts, e2.cap_counts, e3.cap_counts, e1.cap_area, e2.cap_area,
+          e3.cap_area
         );
         ++rows;
         std::fprintf( stderr, "%s %u done\n", kinds[kind], target );
@@ -1071,7 +1072,7 @@ namespace {
 
 int main( int argc, char **argv ) {
   gh::temp_split_faces = false; // measured on the hulls as built before the face split
-  const bool quick = argc > 1 && std::strcmp( argv[1], "quick" ) == 0;
+  const bool quick     = argc > 1 && std::strcmp( argv[1], "quick" ) == 0;
   std::printf( "\n# Apexes lifted until the fan is convex\n" );
   apex_convex = true;
   run( quick );

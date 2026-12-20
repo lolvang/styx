@@ -35,6 +35,16 @@ python zig.py explore hull-split quick
 python zig.py explore hull-split phases
 ```
 
+```
+python zig.py explore hull-split trace
+python zig.py explore hull-split supports
+python zig.py explore hull-split stored
+python zig.py explore hull-split counts
+python zig.py explore hull-split profile across
+```
+
+trace runs the quick tables on copies of the hulls without their corners across (the plain climb, as before the check) and describes each split float hull's worst short direction above 2e-7: where the climb stopped, the furthest vertex, and the faces round the stop. supports times one support, plain against the library's climb, for random directions and directions near the cap. stored adds the check with each corner across looked up in the neighbour's list instead of stored. counts reports the climb's steps and reads per support. profile spends 4 seconds on supports near the cap of a split float 1024-prism, for a hardware-counter recording; `plain` instead of `across` drops the check.
+
 The second times the build's phases only (the table in "Build time" below), through the library's timing hook `helpers::temp_split_ticks`.
 
 ## Results in the library
@@ -91,6 +101,43 @@ No other piece is picked on any hull, at v1 or v3. On the resting stacks the man
 The manifold is smaller, as expected from a quad in place of the whole cap: the top quad covers 2/pi, about 64%, of a round cap, and when both shapes' faces are quads their overlap is smaller still. Where both manifolds have 3 or more points, the split hull's area over the unsplit one's is at least 0.2 to 0.46 on the resting stacks, and below 0.9 in 46 to 64 of the 64 compared. On random pairs, 7 to 19 of 128 manifolds differ in point count and about half of those compared lose more than 10% of their area.
 
 manifold() is much faster on large caps: 0.01 to 0.05 of the unsplit hull's time on resting exact prisms of 512 and 1024 points (3 µs against 200 to 240 µs), 0.14 to 0.17 on random pairs of 1024-prisms. The shortfalls, memory and contact times are unchanged by the normals.
+
+---
+
+### Why the split float hull still falls short by up to 1e-6
+
+The lowering makes the stored cap convex: no vertex lies above the true plane of any piece. But a quad's four corners round to fp32 independently, so it bends by up to about 6e-8, and the climb has no edge to a quad's opposite corner. In every traced case (512-corner exact prisms, directions within 1e-7 to 6e-7 of the cap's normal) the climb stops at a corner of the top quad whose neighbours are all lower, while the opposite corner of one quad round it is about 1e-8 higher. That miss is the size of the bend, as expected. But the missed corner is a gateway: past it the cap keeps rising toward the furthest vertex 112 rim steps away, and the shortfall is the direction's tilt times that distance, 2e-7 to 1e-6.
+
+A climb can stick wherever a quad's bend outweighs the gain along one rim edge, so the remaining shortfall is again bend × diameter / edge, at far fewer places than on the unsplit cap. The recursion makes three or four rings of quads before its last triangles, so these places are everywhere on the cap. Triangles have no hidden corner, which is why the triangle version of the split left no shortfall.
+
+### The fix: the climb reads the corners across its faces
+
+Since every face has at most 4 corners, the only corner of a face round v that v has no edge to is the one across a quad. Each solid hull with faces of 4 corners now stores it per neighbour slot: for the neighbour w at entry k of v's list, the neighbour after v round w (hull_data's and hull_dataf's vertex_across, filled by helpers::hull_form_across at build and copied by the converter). On a triangle that entry is a neighbour of v, which does no harm. Where the climb stops it reads these corners too, and climbs on from a higher one (helpers::hull_climb, both types). A hull of triangles stores nothing and climbs as before.
+
+Testing only the face at the best neighbour, the two faces on that edge, was tried and dropped: it left shortfalls of 1e-8 to 8e-8 and one or two early EPA stops in a few rows. The quad that hides the higher corner is the top quad, which spans the cap, so its fold (about 3e-8) outweighs the slope along it. Its near corners were 1.6e-8 below the stop while the best neighbours were 1.2e-8 below, so it was not the face at the best neighbour.
+
+With every face checked, the split float hull's shortfall is 0 on every hull at v1 and v3, and EPA never stops early:
+
+| hull | contact ns, plain → library (v3) | plain → library (v1) | early EPA stops of 128, plain → library (v3, v1) |
+|---|---:|---:|---|
+| prism, resting 128 | 1834 → 1901 | 2211 → 2541 | 0 → 0, 4 → 0 |
+| exact prism 512 | 3686 → 3867 | 3687 → 4053 | 2 → 0, 1 → 0 |
+| exact prism 1024 | 5004 → 4917 | 4746 → 5045 | 0 → 0, 0 → 0 |
+| exact prism, resting 256 | 2657 → 2916 | 2688 → 2964 | 5 → 0, 6 → 0 |
+| exact prism, resting 1024 | 3656 → 4149 | 3688 → 4103 | 3 → 0, 2 → 0 |
+
+ns per gjk_epa_contact on the split float hull, best of 5, lower is better; plain is the climb without the corners across. Contact takes 1.0 to 1.15 times as long on big-capped prisms, part of it EPA running longer on exact supports. The first version of the check looked each corner up in the neighbour's list and took 1.2 to 1.45 times as long.
+
+One support, the cost of the lookup against the stored corner:
+
+| exact prism 1024, v3 | plain | across, looked up | across, stored (library) |
+|---|---:|---:|---:|
+| near the cap | 69 to 81 | 93 to 111 | 77 to 93 |
+| random | 58 to 59 | 78 | 63 to 64 |
+
+ns per support, best of 5, two runs, lower is better. A recording of supports near the cap (pmc, Zen 5) ran at 3.4 instructions per cycle with 0.7% of branches mispredicted, so the check costs instructions rather than stalls: the stop has 4 to 11 neighbours near a split cap, and each has a corner across to read. Storing the corner removes the search; a SIMD search (one compare of 8 entries) only took 92.5 to 88.9 ns.
+
+The price is memory: one uint32 per neighbour slot, about +30% of a split hull's bytes (18 KB on a 58 KB float 1024-prism).
 
 ---
 

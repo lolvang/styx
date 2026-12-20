@@ -18,9 +18,9 @@ A last run keeps the converter's hulls and lets EPA allow for each hull's own bo
 main.cpp    the builds, the checks and the tables
 
 src/geometric/helpers/epa_helpers.inl    helpers::temp_shortfall_of, a temporary hook for each shape's allowance
-src/geometric/helpers/shape_helpers.inl  helpers::temp_climb_faces and hull_climb_checked (also in shape_helpersf.inl), the climb that checks its faces
-src/geometric/helpers/shape_helpersf.inl helpers::temp_climb_fallback, the hook for the exception faces
 ```
+
+The checked climb and the exception faces, measured below, were removed from main.cpp and the library once the climb read the corners across its faces (explorations/hull_split); their code is in git before that change. Since then every climb in this program, the plain one included, reads those corners, so a rerun no longer reproduces the tables' plain-climb shortfalls.
 
 ## Running
 
@@ -151,7 +151,7 @@ The price is accuracy where the climb's shortfall is real. Resting stacks of 128
 
 ### The climb that checks its faces
 
-The climb's error has one cause: on a face bent by rounding it stops at a corner while a corner across the same face is higher. So a climb can check the corners of the faces round the vertex where it stops, and climb on from a higher one (helpers::hull_climb_checked, switched on by the temporary helpers::temp_climb_faces). On a hull of triangles every such corner is already a neighbour, so the check is skipped when the hull has 2 V - 4 faces, and per neighbour when its face is a triangle. This run adds prisms built at tolerance 0 (128, 256 and 512 vertices), so flat caps climb at avx and up too.
+The climb's error has one cause: on a face bent by rounding it stops at a corner while a corner across the same face is higher. So a climb can check the corners of the faces round the vertex where it stops, and climb on from a higher one (hull_climb_checked, switched on by a temporary temp_climb_faces; both since removed). On a hull of triangles every such corner is already a neighbour, so the check is skipped when the hull has 2 V - 4 faces, and per neighbour when its face is a triangle. This run adds prisms built at tolerance 0 (128, 256 and 512 vertices), so flat caps climb at avx and up too.
 
 With the check, the climb never fell short on any hull, double or float, at any level with either compiler. EPA never stopped early without any allowance, and every answer stayed within 9e-8 in distance of the double hull's, as storage alone costs.
 
@@ -173,7 +173,7 @@ The scan is exact too. It wins at avx and up on random pairs of large prisms, by
 
 ### The climb with exception faces
 
-The climb can only stop short on a bent face, at one of its corners, and only when the direction lies in a narrow cone round the face's normal: within 2 bent / rise, rise being the smallest rise along an edge as in the climb bound, about 1e-5 radians on a 64-gon cap. Inside that cone the support is one of the face's corners. So each hull gets an exception list, built from the converter's hull: bent faces with their normal, cone and corner ids, plus each vertex's list of such faces. When the climb stops at a vertex, each of its exception faces whose cone holds d is searched. Faces of 9 or more corners are scanned through fp32 copies with batch::furthest_along; smaller faces are searched one corner at a time through the hull's own arrays. The exploration hands this to the float support through a temporary hook, helpers::temp_climb_fallback.
+The climb can only stop short on a bent face, at one of its corners, and only when the direction lies in a narrow cone round the face's normal: within 2 bent / rise, rise being the smallest rise along an edge as in the climb bound, about 1e-5 radians on a 64-gon cap. Inside that cone the support is one of the face's corners. So each hull gets an exception list, built from the converter's hull: bent faces with their normal, cone and corner ids, plus each vertex's list of such faces. When the climb stops at a vertex, each of its exception faces whose cone holds d is searched. Faces of 9 or more corners are scanned through fp32 copies with batch::furthest_along; smaller faces are searched one corner at a time through the hull's own arrays. The exploration handed this to the float support through a temporary hook, temp_climb_fallback (since removed).
 
 The cone test needs the face's normal to about 1e-10, so the stored fp32 normal is normalised again in fp64. With the fp32 normal as stored, its length error of about 1e-7 hid the cone, and the climb fell short again.
 
@@ -214,3 +214,5 @@ The checked climb gives exact answers and whole faces, and costs nothing on hull
 The exception faces are the cheapest exact way: storage-scale answers for 7 to 14% on random prism pairs and nothing on curved hulls. On resting stacks of large flat hulls the queries take 1.4 to 2.2 times the plain climb, but only a tenth to a third of that is the fallback; the rest is EPA doing the work the plain climb's short supports cut off.
 
 The allowance keeps that speed and pays in accuracy instead, at errors that grow with how finely a flat face is divided.
+
+Later (explorations/hull_split): big faces are split into pieces of at most 4 corners, and each hull stores the corner across each face from every neighbour slot, which the climb reads where it stops. That is exact at 6 to 15% per support on large prisms, and replaced both the checked climb and the exception faces.

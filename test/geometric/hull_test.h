@@ -2032,6 +2032,7 @@ namespace styx {
       r->face_edges        = h.face_edges;
       r->vertex_first      = h.vertex_first;
       r->vertex_neighbours = h.vertex_neighbours;
+      r->vertex_across     = h.vertex_across;
       r->vertex_count      = h.vertex_count;
       r->padded_count      = h.padded_count;
       r->face_count        = h.face_count;

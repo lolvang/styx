@@ -340,10 +340,12 @@ namespace styx {
       r->face_edges   = out.push_array<uint32>( h.face_edges, 2 * std::size_t( h.face_count ) );
       r->vertex_first = out.push_array<uint32>( h.vertex_first, h.vertex_count + 1 );
       r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
-      r->vertex_count      = h.vertex_count;
-      r->padded_count      = h.padded_count;
-      r->face_count        = h.face_count;
-      r->dimension         = h.dimension;
+      r->vertex_across =
+        h.vertex_across != nullptr ? out.push_array<uint32>( h.vertex_across, nbs ) : nullptr;
+      r->vertex_count = h.vertex_count;
+      r->padded_count = h.padded_count;
+      r->face_count   = h.face_count;
+      r->dimension    = h.dimension;
       for( int k = 0; k < 27; ++k ) {
         r->starts[k] = h.starts[k];
       }

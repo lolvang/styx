@@ -232,8 +232,7 @@ namespace {
   };
 
   void check_climb(
-    const hull_dataf &h, const hull_data &d, xor_shift::Rng32 &rng, climb_check &c,
-    bool checked = false, bool fallback = false
+    const hull_dataf &h, const hull_data &d, xor_shift::Rng32 &rng, climb_check &c
   ) {
     for( uint32 i = 0; i < 3 * d.face_count + 256; ++i ) {
       vec3 dir;
@@ -245,11 +244,8 @@ namespace {
         dir = random_unit( rng );
       }
       const uint32 from = h.starts[gh::hull_start_cell( dir )];
-      uint32 a = checked ? gh::hull_climb_checked( h, from, dir ) : gh::hull_climb( h, from, dir );
-      if( fallback ) {
-        a = gh::temp_climb_fallback( h, a, dir );
-      }
-      const uint32 s  = gh::hull_scan( h, dir );
+      const uint32 a    = gh::hull_climb( h, from, dir );
+      const uint32 s    = gh::hull_scan( h, dir );
       const fp64   da = gh::hull_dot( h, a, dir ), ds = gh::hull_dot( h, s, dir );
       ++c.dirs;
       if( da < ds ) {
@@ -259,9 +255,7 @@ namespace {
     }
   }
 
-  void check_climb(
-    const hull_data &h, xor_shift::Rng32 &rng, climb_check &c, bool checked = false
-  ) {
+  void check_climb( const hull_data &h, xor_shift::Rng32 &rng, climb_check &c ) {
     for( uint32 i = 0; i < 3 * h.face_count + 256; ++i ) {
       vec3 dir;
       if( i < 3 * h.face_count ) {
@@ -272,9 +266,8 @@ namespace {
         dir = random_unit( rng );
       }
       const uint32 from = h.starts[gh::hull_start_cell( dir )];
-      const uint32 a =
-        checked ? gh::hull_climb_checked( h, from, dir ) : gh::hull_climb( h, from, dir );
-      const uint32 s  = gh::hull_scan( h, dir );
+      const uint32 a    = gh::hull_climb( h, from, dir );
+      const uint32 s    = gh::hull_scan( h, dir );
       const fp64   da = gh::hull_dot( h, a, dir ), ds = gh::hull_dot( h, s, dir );
       ++c.dirs;
       if( da < ds ) {
@@ -351,188 +344,6 @@ namespace {
       }
     }
     return 0;
-  }
-
-  // A face whose bent corners can stop the climb short, with the cone of directions in which
-  // that can happen: within it the support is one of the face's corners, which a scan of them
-  // finds exactly.
-  struct exception_face {
-    vec3 normal;  // the hull's stored normal of the face, normalised in fp64: the cone test
-                  // needs it to about 1e-10, finer than fp32's rounding
-    fp64   tilt2; // the cone's half angle, squared: 2 bent / rise, rise as in climb_bound
-    uint32 first; // its corners: ids[first .. first + count)
-    uint32 count;
-    uint32 copy; // faces of 9 or more corners: their coordinates in x, y, z from here
-  };
-
-  // A float hull with its exception faces, the hull first so a hull_dataf reference to it can be
-  // cast back. With no exception face every pointer is null.
-  struct hull_ex {
-    hull_dataf            h;
-    const exception_face *faces;
-    uint32                face_count;
-    const uint32         *vertex_first; // vertex v's exception faces are vertex_faces[i] for i
-    const uint32         *vertex_faces; // in [vertex_first[v], vertex_first[v + 1])
-    const uint32         *ids;          // the faces' corners, face by face
-    const fp32           *x, *y, *z;    // the corners of faces of 9 or more, face by face
-    std::size_t           bytes;        // the exception data's size
-  };
-
-  // Faces from 9 corners are scanned through fp32 copies with batch::furthest_along, smaller ones
-  // one by one through the hull's own arrays.
-  const uint32 ex_copy_from = 9;
-
-  // When set, the fallback does its work but returns the climb's vertex, so EPA's path is the
-  // plain climb's and the time difference is the fallback's own cost.
-  bool ex_discard = false;
-
-  // EPA's allowance for fp32 storage alone: storage_halves halves of fp32's spacing at a float
-  // hull's largest coordinate, along a unit direction (sqrt 3).
-  fp64 storage_halves = 8;
-
-  fp64 storage_shortfall( const shape_core &c ) {
-    if( c.type != shape_hullf ) {
-      return 0;
-    }
-    return storage_halves * 0x1p-24 * 1.7320508075688772 * fp64( c.params.hullf.data->bound );
-  }
-
-  // The exception data of a float hull: every bent face of at least least_corners corners.
-  const hull_ex *make_hull_ex(
-    const hull_dataf &c, mem::growing_arena &out, uint32 least_corners
-  ) {
-    hull_ex        *r      = out.push_array<hull_ex>( 1 );
-    const uint32    total  = c.vertex_first[c.vertex_count];
-    exception_face *faces  = out.push_array<exception_face>( c.face_count );
-    uint32         *ids    = out.push_array<uint32>( total );
-    uint32         *vfirst = out.push_array<uint32>( c.vertex_count + 1 );
-    for( uint32 v = 0; v <= c.vertex_count; ++v ) {
-      vfirst[v] = 0;
-    }
-    uint32 kept = 0, at = 0, copied = 0;
-    for( uint32 f = 0; f < c.face_count; ++f ) {
-      uint32      *id = ids + at;
-      const uint32 n  = gh::hull_face( c, f, id );
-      if( n < least_corners || n < 4 ) {
-        continue;
-      }
-      const vec3 u   = norm( vec3( c.nx[f], c.ny[f], c.nz[f] ) );
-      fp64       top = -1e300, low = 1e300, rise = 1e300;
-      vec3       prev( c.x[id[n - 1]], c.y[id[n - 1]], c.z[id[n - 1]] );
-      vec3       p( c.x[id[0]], c.y[id[0]], c.z[id[0]] );
-      for( uint32 i = 0; i < n; ++i ) {
-        const uint32 j = i + 1 < n ? i + 1 : 0;
-        const vec3   next( c.x[id[j]], c.y[id[j]], c.z[id[j]] );
-        const fp64   dd = dot( u, p );
-        top             = dd > top ? dd : top;
-        low             = dd < low ? dd : low;
-        const vec3 a = p - prev, b = next - p;
-        const fp64 la = len( a ), lb = len( b );
-        const fp64 ct   = dot( a, b ) / ( la * lb );
-        const fp64 half = std::sqrt( 0.5 * ( 1 - ( ct < 1 ? ct : 1 ) ) );
-        const fp64 e    = ( la < lb ? la : lb ) * half;
-        rise            = e < rise ? e : rise;
-        prev            = p;
-        p               = next;
-      }
-      const fp64 bent = top - low;
-      if( bent == 0 || rise <= 0 ) {
-        continue;
-      }
-      const fp64 tilt    = 2 * bent / rise;
-      faces[kept].normal = u;
-      faces[kept].tilt2  = tilt * tilt;
-      faces[kept].first  = at;
-      faces[kept].count  = n;
-      faces[kept].copy   = copied;
-      copied += n >= ex_copy_from ? n : 0;
-      for( uint32 i = 0; i < n; ++i ) {
-        ++vfirst[id[i] + 1];
-      }
-      at += n;
-      ++kept;
-    }
-    if( kept == 0 ) {
-      *r = { c, nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0 };
-      return r;
-    }
-    fp32 *x = out.push_array<fp32>( copied > 0 ? copied : 1 );
-    fp32 *y = out.push_array<fp32>( copied > 0 ? copied : 1 );
-    fp32 *z = out.push_array<fp32>( copied > 0 ? copied : 1 );
-    for( uint32 v = 0; v < c.vertex_count; ++v ) {
-      vfirst[v + 1] += vfirst[v];
-    }
-    uint32 *vfaces = out.push_array<uint32>( at );
-    for( uint32 k = 0; k < kept; ++k ) {
-      for( uint32 i = 0; i < faces[k].count; ++i ) {
-        const uint32 v = ids[faces[k].first + i];
-        if( faces[k].count >= ex_copy_from ) {
-          x[faces[k].copy + i] = c.x[v];
-          y[faces[k].copy + i] = c.y[v];
-          z[faces[k].copy + i] = c.z[v];
-        }
-        vfaces[vfirst[v]++] = k;
-      }
-    }
-    for( uint32 v = c.vertex_count; v > 0; --v ) {
-      vfirst[v] = vfirst[v - 1];
-    }
-    vfirst[0] = 0;
-    *r =
-      { c,
-        faces,
-        kept,
-        vfirst,
-        vfaces,
-        ids,
-        x,
-        y,
-        z,
-        sizeof( exception_face ) * kept + 4 * std::size_t( c.vertex_count + 1 ) +
-          8 * std::size_t( at ) + 12 * std::size_t( copied ) };
-    return r;
-  }
-
-  // After the climb stops at v: for each of v's exception faces whose cone holds d, the face's
-  // furthest corner, if it beats v.
-  uint32 climb_fallback( const hull_dataf &h, uint32 v, const vec3 &d ) {
-    const hull_ex &e = reinterpret_cast<const hull_ex &>( h );
-    if( e.face_count == 0 ) {
-      return v;
-    }
-    const fp64 d2   = dot( d, d );
-    fp64       best = gh::hull_dot( h, v, d );
-    uint32     to   = v;
-    for( uint32 k = e.vertex_first[v]; k < e.vertex_first[v + 1]; ++k ) {
-      const exception_face &f  = e.faces[e.vertex_faces[k]];
-      const fp64            dn = dot( d, f.normal );
-      if( dn <= 0 || d2 - dn * dn > f.tilt2 * d2 ) {
-        continue;
-      }
-      const uint32 *id = e.ids + f.first;
-      if( f.count >= ex_copy_from ) {
-        const uint32 i =
-          batch::furthest_along( e.x + f.copy, e.y + f.copy, e.z + f.copy, f.count, d );
-        const fp64 x = gh::hull_dot( h, id[i], d );
-        if( x > best ) {
-          best = x;
-          to   = id[i];
-        }
-      } else {
-        for( uint32 j = 0; j < f.count; ++j ) {
-          const fp64 x = gh::hull_dot( h, id[j], d );
-          if( x > best ) {
-            best = x;
-            to   = id[j];
-          }
-        }
-      }
-    }
-    if( ex_discard ) {
-      keep_value( to );
-      return v;
-    }
-    return to;
   }
 
   std::size_t hull_bytes( const hull_dataf &h ) {
@@ -712,8 +523,7 @@ namespace {
       level, nh
     );
     // The rows of the later tables, kept until every kind is built.
-    char climb_rows[64][256], query_rows[64][320], manifold_rows[64][320], allow_rows[64][256],
-      face_rows[64][256], ex_rows[320][256];
+    char   climb_rows[64][256], query_rows[64][320], manifold_rows[64][320], allow_rows[64][256];
     uint32 rows = 0;
     for( int kind = 0; kind < 7; ++kind ) {
       const uint32            sizes_round[] = { 16, 64, 128, 256, 512 };
@@ -902,148 +712,8 @@ namespace {
         gh::temp_shortfall_of = nullptr;
         gh::temp_epa_allow    = false;
         const errors ma       = compare( true, ans[0], ans[1], nq );
-        // The climb that checks the faces round where it stops (temp_climb_faces): its shortfall
-        // on the double and the converter's hulls, EPA on the converter's hulls without an
-        // allowance, and the query time with and without it.
-        climb_check      fc[2] = {};
-        xor_shift::Rng32 frng( 5 + target );
-        for( uint32 k = 0; k < nh; ++k ) {
-          check_climb( *dh[k], frng, fc[0], true );
-          check_climb( *ch[k], *dh[k], frng, fc[1], true );
-        }
-        collect( false, cores, q, nq, scratch, ans[0] );
-        gh::temp_climb_faces = true;
-        collect( false, cores + nh, q, nq, scratch, ans[1] );
-        gh::temp_climb_faces = false;
-        const errors ef      = compare( false, ans[0], ans[1], nq );
-        const uint32 early_f = ans[1].early;
-        // The converter's hulls without neighbour lists, so they scan.
-        shape_core *scans = arena.push_array<shape_core>( nh );
-        for( uint32 k = 0; k < nh; ++k ) {
-          hull_dataf *copy        = arena.push_array<hull_dataf>( 1 );
-          *copy                   = *ch[k];
-          copy->vertex_neighbours = nullptr;
-          scans[k]                = make_hull( vec3( 0, 0, 0 ), one, copy ).core;
-        }
-        fp64 tq[5] = { 1e300, 1e300, 1e300, 1e300, 1e300 };
-        for( int r = 0; r < 5; ++r ) {
-          for( int v = 0; v < 5; ++v ) {
-            gh::temp_climb_faces = v % 2 == 1;
-            const int64 start    = os::ticks();
-            keep_value( time_queries( v == 4 ? scans : cores + ( v / 2 ) * nh, q, nq, scratch ) );
-            const fp64 x = fp64( os::ticks() - start ) * os::tick_seconds() * 1e9 / nq;
-            tq[v]        = x < tq[v] ? x : tq[v];
-          }
-        }
-        gh::temp_climb_faces = false;
-        uint32 climbing      = 0;
-        for( uint32 k = 0; k < nh; ++k ) {
-          climbing += gh::hull_climbs( *ch[k] ) ? 1 : 0;
-        }
-        std::snprintf(
-          face_rows[rows], 256,
-          "| %s | %u | %.0f | %u | %u, %u | %.0e, %.0e | %u | %u | %.0e | %.0e | %.1f | %.1f | "
-          "%.2f | %.1f | %.1f | %.2f | %.1f | %.2f |\n",
-          kinds[kind], target, vd / nh, climbing, fc[0].shorts, fc[1].shorts, fc[0].worst,
-          fc[1].worst, early_f, ef.status, ef.distance, ef.normal, tq[0], tq[1], tq[1] / tq[0],
-          tq[2], tq[3], tq[3] / tq[2], tq[4], tq[4] / tq[2]
-        );
-        // The converter's hulls with exception faces: every bent face of 4 or more corners, of 5 or
-        // more, and of 5 or more doing its work but returning the climb's vertex. For each: build
-        // time and size, the climb with the fallback against the scan, EPA without an allowance,
-        // and the query time against the plain climb's.
-        const hull_ex **ex       = arena.push_array<const hull_ex *>( nh );
-        shape_core     *excores  = arena.push_array<shape_core>( nh );
-        const uint32    least[5] = { 4, 5, 5, 5, 5 };
-
-        const bool discard[5] = { false, false, true, false, false };
-        fp64       t_plain    = 1e300;
-        fp64       calls[3]   = { 0, 0, 0 };
-        for( uint32 m = 0; m < 5; ++m ) {
-          // the last way converges EPA at fp32 storage's error
-          storage_halves          = m == 3 ? 8 : 1;
-          gh::temp_shortfall_of   = m >= 3 ? storage_shortfall : nullptr;
-          gh::temp_epa_allow      = m >= 3;
-          gh::temp_epa_conv_allow = m >= 3;
-          ex_discard              = false;
-          fp64        t_ex        = 1e300;
-          std::size_t ex_bytes = 0, h_bytes = 0;
-          fp64        ex_faces = 0;
-          for( int r = 0; r < 5; ++r ) {
-            const std::size_t m0    = arena.pos();
-            const int64       start = os::ticks();
-            for( uint32 k = 0; k < nh; ++k ) {
-              keep_value( make_hull_ex( *ch[k], arena, least[m] )->face_count );
-            }
-            const fp64 x = us_since( start, nh );
-            t_ex         = x < t_ex ? x : t_ex;
-            arena.pop( arena.pos() - m0 );
-          }
-          for( uint32 k = 0; k < nh; ++k ) {
-            ex[k]      = make_hull_ex( *ch[k], arena, least[m] );
-            excores[k] = make_hull( vec3( 0, 0, 0 ), one, &ex[k]->h ).core;
-            ex_bytes += ex[k]->bytes;
-            h_bytes += hull_bytes( *ch[k] );
-            ex_faces += ex[k]->face_count;
-          }
-          climb_check      xc = {};
-          xor_shift::Rng32 xrng( 5 + target );
-          gh::temp_climb_fallback = climb_fallback;
-          for( uint32 k = 0; k < nh; ++k ) {
-            check_climb( ex[k]->h, *dh[k], xrng, xc, false, true );
-          }
-          collect( false, cores, q, nq, scratch, ans[0] );
-          collect( false, excores, q, nq, scratch, ans[1] );
-          gh::temp_climb_fallback = nullptr;
-          const errors ex_err     = compare( false, ans[0], ans[1], nq );
-          const uint32 ex_early   = ans[1].early;
-          fp64         t_fall     = 1e300;
-          for( int r = 0; r < 5; ++r ) {
-            for( int v = 0; v < 2; ++v ) {
-              if( v == 0 && m > 0 ) {
-                continue;
-              }
-              gh::temp_climb_fallback = v == 1 ? climb_fallback : nullptr;
-              ex_discard              = discard[m];
-              const int64 start       = os::ticks();
-              keep_value( time_queries( excores, q, nq, scratch ) );
-              const fp64 x = fp64( os::ticks() - start ) * os::tick_seconds() * 1e9 / nq;
-              if( v == 0 ) {
-                t_plain = x < t_plain ? x : t_plain;
-              } else {
-                t_fall = x < t_fall ? x : t_fall;
-              }
-            }
-          }
-          gh::temp_climb_fallback = nullptr;
-          ex_discard              = false;
-          // EPA's support calls per query: the plain climb and the double hulls once, then with
-          // the fallback
-          for( int v = m == 0 ? 0 : 1; v < 3; ++v ) {
-            if( v == 2 && m > 0 ) {
-              continue;
-            }
-            gh::temp_climb_fallback = v == 1 ? climb_fallback : nullptr;
-            gh::temp_support_calls  = 0;
-            keep_value( time_queries( v == 2 ? cores : excores, q, nq, scratch ) );
-            calls[v] = fp64( gh::temp_support_calls ) / nq;
-          }
-          gh::temp_climb_fallback = nullptr;
-          static const char *ways[5] =
-            { "4+", "5+", "5+, cost only", "5+, converge 8", "5+, converge 1" };
-          std::snprintf(
-            ex_rows[5 * rows + m], 256,
-            "| %s | %u | %u | %s | %.1f | %.2f | %.2f | %u, %.0e | %u | %u | %.0e | %.0e | %.1f | "
-            "%.1f | %.2f | %.1f | %.1f | %.1f |\n",
-            kinds[kind], target, climbing, ways[m], ex_faces / nh,
-            h_bytes > 0 ? fp64( ex_bytes ) / fp64( h_bytes ) : 0.0, t_ex / t_build, xc.shorts,
-            xc.worst, ex_early, ex_err.status, ex_err.distance, ex_err.normal, t_plain, t_fall,
-            t_fall / t_plain, calls[0], calls[1], calls[2]
-          );
-        }
-        gh::temp_shortfall_of   = nullptr;
-        gh::temp_epa_allow      = false;
-        gh::temp_epa_conv_allow = false;
+        gh::temp_shortfall_of = nullptr;
+        gh::temp_epa_allow    = false;
         std::snprintf(
           allow_rows[rows], 256, "| %s | %u | %.0f | %.0e | %.2f | %u | %u | %.0e | %.0e | %u |\n",
           kinds[kind], target, vd / nh, bound_top, ratio_top, early_a, ea.status, ea.distance,
@@ -1115,60 +785,12 @@ namespace {
     for( uint32 r = 0; r < rows; ++r ) {
       std::printf( "%s", allow_rows[r] );
     }
-    std::printf(
-      "\n## The climb that checks its faces (level %s)\n\n"
-      "When the climb stops, it also checks the corners of the faces round its vertex and climbs "
-      "on from a higher one. Climbing: of the %u converter hulls, how many climb at this level "
-      "(the rest scan, so the check changes nothing for them). Short and worst: the climb table's "
-      "check with the checked climb, on the double hull (D) and the converter's (C). Then "
-      "gjk_epa_contact on the converter's hulls with the checked climb and no allowance: early "
-      "EPA stops, status changed, the largest distance and normal differences against the double "
-      "hull. Time: ns per gjk_epa_contact, best of 5, without and with the check, and their "
-      "ratio (above 1 = the check costs); C scan: the converter's hulls without neighbour "
-      "lists, so they scan, and scan / climb (above 1 = the climb wins). Lower is better.\n\n"
-      "| kind | points | vertices | climbing | short D, C | worst D, C | early | status | max "
-      "distance | max normal | D ns | D checked | ratio | C ns | C checked | ratio | C scan | scan "
-      "/ "
-      "climb |\n"
-      "|---|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
-      level, nh
-    );
-    for( uint32 r = 0; r < rows; ++r ) {
-      std::printf( "%s", face_rows[r] );
-    }
-    std::printf(
-      "\n## The climb with exception faces (level %s)\n\n"
-      "Each converter hull gets an exception list of bent faces, each with the cone of "
-      "directions, 2 bent / rise around its normal, in which the climb can stop short on it; "
-      "when the climb stops at a corner of such a face and d lies in its cone, the face is "
-      "searched: from 9 corners through fp32 copies with batch::furthest_along, below one by "
-      "one. Lists: 4+ = every bent face of 4 or more corners, 5+ = of 5 or more; cost only = "
-      "5+ doing its work but returning the climb's vertex, so EPA follows the plain climb and "
-      "the time is the fallback's own; converge 8 and converge 1 = 5+ with EPA's convergence test "
-      "(and its "
-      "upper-bound check) allowing 8 or 1 halves of fp32's spacing at each float hull's largest "
-      "coordinate, times sqrt 3. Faces: kept per hull; size: the "
-      "exception data over the hull's "
-      "own bytes; build: its time over the double build's. Short, worst: the climb table's check "
-      "with the fallback. Early, status, distance, normal: gjk_epa_contact against the double "
-      "hull with no allowance. Time: ns per gjk_epa_contact, best of 5, for the plain climb and "
-      "with the fallback, and their ratio (above 1 = slower); EPA's support calls per query for "
-      "the plain climb, with the fallback and on the double hulls. Lower is better.\n\n"
-      "| kind | points | climbing | lists | faces | size | build | short, worst | early | status "
-      "| max distance | max normal | climb ns | fallback ns | ratio | supports: climb | fallback | "
-      "double |\n"
-      "|---|---:|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
-      level
-    );
-    for( uint32 r = 0; r < 5 * rows; ++r ) {
-      std::printf( "%s", ex_rows[r] );
-    }
   }
 } // namespace
 
 int main( int argc, char **argv ) {
   gh::temp_split_faces = false; // measured on the hulls as built before the face split
-  const bool quick = argc > 1 && std::strcmp( argv[1], "quick" ) == 0;
+  const bool quick     = argc > 1 && std::strcmp( argv[1], "quick" ) == 0;
   run( quick );
   return 0;
 }

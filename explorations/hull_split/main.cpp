@@ -159,14 +159,31 @@ namespace {
   std::size_t hull_bytes( const hull_data &h ) {
     return sizeof( hull_data ) + 24 * std::size_t( h.padded_count ) +
            32 * std::size_t( h.face_count ) + 4 * std::size_t( h.vertex_count + 1 ) +
-           4 * std::size_t( h.vertex_first[h.vertex_count] );
+           ( h.vertex_across != nullptr ? 8 : 4 ) * std::size_t( h.vertex_first[h.vertex_count] );
   }
 
   std::size_t hull_bytes( const hull_dataf &h ) {
     return sizeof( hull_dataf ) + 12 * std::size_t( h.padded_count ) +
            20 * std::size_t( h.face_count ) + 4 * std::size_t( h.vertex_count + 1 ) +
-           4 * std::size_t( h.vertex_first[h.vertex_count] );
+           ( h.vertex_across != nullptr ? 8 : 4 ) * std::size_t( h.vertex_first[h.vertex_count] );
   }
+
+  // A copy of the hull without the corners across its faces: its climb is the plain one, which
+  // stops where no neighbour is higher (the library's before the check).
+  const hull_data *plain( const hull_data *h, mem::arena_ref a ) {
+    hull_data *r     = a.push<hull_data>( *h );
+    r->vertex_across = nullptr;
+    return r;
+  }
+
+  const hull_dataf *plain( const hull_dataf *h, mem::arena_ref a ) {
+    hull_dataf *r    = a.push<hull_dataf>( *h );
+    r->vertex_across = nullptr;
+    return r;
+  }
+
+  // Whether run() measures the plain climb (trace, checked) instead of the library's.
+  bool plain_climb = false;
 
   // How far the hull's surface is from convex: the largest height of any vertex over a face's
   // plane through the face's highest corner, along its normal recomputed from its corners,
@@ -244,19 +261,92 @@ namespace {
     return r;
   }
 
+  // TRACE: with "trace", each float hull's worst short direction above trace_above is described:
+  // where the climb stopped and where the furthest vertex is, on the rim and in height, and the
+  // faces round the stop.
+  bool trace_on    = false;
+  fp64 trace_above = 2e-7;
+
+  // A vertex in the prism's frame: its angle round the axis (in rim steps of 2 pi / rim) and its
+  // height along the axis.
+  struct rim_pos {
+    fp64 step;
+    fp64 height;
+  };
+
+  rim_pos rim_of( const vec3 &p, uint32 rim ) {
+    const vec3 q = rotate( p, conj( prism_turn ) );
+    fp64       a = std::atan2( q.z, q.x );
+    a            = a < 0 ? a + 6.283185307179586 : a;
+    return { a / 6.283185307179586 * rim, q.y };
+  }
+
+  void trace_case( const hull_dataf &h, const vec3 &d, uint32 v, uint32 w, fp64 s ) {
+    const uint32  rim = h.vertex_count / 2;
+    const vec3    dl  = rotate( d, conj( prism_turn ) );
+    const rim_pos pv = rim_of( hp( h, v ), rim ), pw = rim_of( hp( h, w ), rim );
+    std::printf(
+      "trace: %u vertices, piece_first %u, faces %u; short %.1e; d in the prism's frame (%.3e, "
+      "%.12f, %.3e)\n",
+      h.vertex_count, h.piece_first, h.face_count, s, dl.x, dl.y, dl.z
+    );
+    std::printf(
+      "  stop %u at rim step %.3f height %.9e; best %u at rim step %.3f height %.9e\n", v, pv.step,
+      pv.height, w, pw.step, pw.height
+    );
+    // The faces round v: each from the edge v -> u, closed by walking.
+    const fp64 dv = dot( hp( h, v ), d );
+    uint32     ids[64];
+    for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+      uint32 n = 0, a = v, b = h.vertex_neighbours[k];
+      ids[n++] = a;
+      while( b != v && n < 64 ) {
+        ids[n++]       = b;
+        const uint32 c = gh::hull_after( h, b, a );
+        a              = b;
+        b              = c;
+      }
+      std::printf( "  face of %u corners:", n );
+      for( uint32 i = 0; i < n && i < 8; ++i ) {
+        const rim_pos pc = rim_of( hp( h, ids[i] ), rim );
+        std::printf(
+          " [%u step %.2f h %+.2e above %+.2e]%s", ids[i], pc.step, pc.height - pv.height,
+          ( dot( hp( h, ids[i] ), d ) - dv ) / largest_coordinate( h ), ids[i] == w ? "*" : ""
+        );
+      }
+      std::printf( "\n" );
+    }
+  }
+
   support_check check_support( const hull_dataf &h, const vec3 *dirs, uint32 nd ) {
     const fp64    bound = largest_coordinate( h );
     support_check r     = { 0, 0 };
+    fp64          worst = 0;
+    uint32        wi = 0, wv = 0, ww = 0;
     for( uint32 i = 0; i < nd; ++i ) {
       const uint32 v     = gh::hull_support_from( h, dirs[i], gh::hull_no_warm ).vertex;
       const fp64   got   = dot( hp( h, v ), dirs[i] );
       fp64         truth = -1e300;
+      uint32       best  = v;
       for( uint32 w = 0; w < h.vertex_count; ++w ) {
-        truth = std::fmax( truth, dot( hp( h, w ), dirs[i] ) );
+        const fp64 x = dot( hp( h, w ), dirs[i] );
+        if( x > truth ) {
+          truth = x;
+          best  = w;
+        }
       }
       const fp64 s = ( truth - got ) / bound;
       r.short_by   = std::fmax( r.short_by, s );
       r.short_count += s > 1e-9 ? 1 : 0;
+      if( s > worst ) {
+        worst = s;
+        wi    = i;
+        wv    = v;
+        ww    = best;
+      }
+    }
+    if( trace_on && h.piece_first != 0 && worst > trace_above ) {
+      trace_case( h, dirs[wi], wv, ww, worst );
     }
     return r;
   }
@@ -580,8 +670,14 @@ namespace {
           gh::temp_split_faces = true;
           d1[k]                = make_hull_data( pts, ns[k], arena, scratch, qb ).hull;
           scratch.reset();
-          f0[k]             = make_hull_dataf( *d0[k], arena );
-          f1[k]             = make_hull_dataf( *d1[k], arena );
+          f0[k] = make_hull_dataf( *d0[k], arena );
+          f1[k] = make_hull_dataf( *d1[k], arena );
+          if( plain_climb ) {
+            d0[k] = plain( d0[k], arena );
+            d1[k] = plain( d1[k], arena );
+            f0[k] = plain( f0[k], arena );
+            f1[k] = plain( f1[k], arena );
+          }
           cores[k]          = make_hull( vec3( 0, 0, 0 ), one, d0[k] ).core;
           cores[nh + k]     = make_hull( vec3( 0, 0, 0 ), one, d1[k] ).core;
           cores[2 * nh + k] = make_hull( vec3( 0, 0, 0 ), one, f0[k] ).core;
@@ -869,9 +965,287 @@ namespace {
     }
   }
 
+  // TRACE: ns per support on split float hulls, plain climb against the quad check, for random
+  // directions and directions within 1e-9 to 1e-4 of the upper cap's normal; best of 5.
+  void supports() {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1u << 30 );
+    mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
+    xor_shift::Rng32   rng( 31 );
+    const uint32       nd = 4096;
+    vec3              *dr = arena.push_array<vec3>( nd );
+    vec3              *dc = arena.push_array<vec3>( nd );
+    const vec3         up = rotate( vec3( 0, 1, 0 ), prism_turn );
+    for( uint32 i = 0; i < nd; ++i ) {
+      dr[i] = random_unit( rng );
+      dc[i] = norm( up + random_unit( rng ) * std::pow( 10.0, rng.drand( -9, -4 ) ) );
+    }
+    std::printf(
+      "\n## Supports (ns per support, best of 5; lower is better)\n\n| hull | random plain | "
+      "random across | near the cap plain | near the cap across |\n|---|---:|---:|---:|---:|\n"
+    );
+    const uint32 sizes[] = { 128, 256, 512, 1024 };
+    for( int c = 0; c < 4; ++c ) {
+      vec3            *pts = arena.push_array<vec3>( sizes[c] + 8 );
+      const uint32     n   = make_points( kind_prism, sizes[c], rng, pts );
+      const hull_data *d =
+        make_hull_data( pts, n, arena, scratch, build_options( kind_exact_prism ) ).hull;
+      const hull_dataf *f  = make_hull_dataf( *d, arena );
+      const hull_dataf *fp = plain( f, arena );
+      scratch.reset();
+      fp64 t[4];
+      for( int k = 0; k < 4; ++k ) {
+        const hull_dataf *h    = k % 2 == 1 ? f : fp;
+        const vec3       *ds   = k < 2 ? dr : dc;
+        fp64              best = 1e300;
+        for( int r = 0; r < 5; ++r ) {
+          uint32      sum = 0;
+          const int64 s0  = os::ticks();
+          for( uint32 i = 0; i < nd; ++i ) {
+            sum += gh::hull_support_from( *h, ds[i], gh::hull_no_warm ).vertex;
+          }
+          best = std::fmin( best, us_since( s0, nd ) * 1000 );
+          keep_value( sum );
+        }
+        t[k] = best;
+      }
+      std::printf(
+        "| exact prism %u | %.1f | %.1f | %.1f | %.1f |\n", sizes[c], t[0], t[1], t[2], t[3]
+      );
+    }
+  }
+
+  // PROFILE: only supports on a split float 1024-prism, directions within 1e-9 to 1e-4 of the
+  // upper cap's normal, for about 4 seconds; plain drops the check from the climb. For
+  // pmc.mjs record, so the samples land in the climb and the check.
+  void profile( bool across ) {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1u << 30 );
+    mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
+    xor_shift::Rng32   rng( 31 );
+    const uint32       nd = 4096;
+    vec3              *dc = arena.push_array<vec3>( nd );
+    const vec3         up = rotate( vec3( 0, 1, 0 ), prism_turn );
+    for( uint32 i = 0; i < nd; ++i ) {
+      dc[i] = norm( up + random_unit( rng ) * std::pow( 10.0, rng.drand( -9, -4 ) ) );
+    }
+    vec3            *pts = arena.push_array<vec3>( 1024 + 8 );
+    const uint32     n   = make_points( kind_prism, 1024, rng, pts );
+    const hull_data *d =
+      make_hull_data( pts, n, arena, scratch, build_options( kind_exact_prism ) ).hull;
+    const hull_dataf *f =
+      across ? make_hull_dataf( *d, arena ) : plain( make_hull_dataf( *d, arena ), arena );
+    uint64      sum = 0, calls = 0;
+    const int64 s0 = os::ticks();
+    while( fp64( os::ticks() - s0 ) * os::tick_seconds() < 4.0 ) {
+      for( uint32 i = 0; i < nd; ++i ) {
+        sum += gh::hull_support_from( *f, dc[i], gh::hull_no_warm ).vertex;
+      }
+      calls += nd;
+    }
+    keep_value( sum );
+    std::printf(
+      "%s: %.1f ns per support\n", across ? "across" : "plain",
+      fp64( os::ticks() - s0 ) * os::tick_seconds() * 1e9 / fp64( calls )
+    );
+  }
+
+  // PROFILE: the quad climb copied with counters: climb steps, neighbours read by the climb,
+  // check passes, corners across read, and check passes that found a higher corner.
+  struct climb_counts {
+    uint64 steps, reads, passes, across_reads, found;
+  };
+
+  uint32 counted_climb( const hull_dataf &h, uint32 v, const vec3 &d, climb_counts &c ) {
+    fp64 best = gh::hull_dot( h, v, d );
+    for( ;; ) {
+      uint32 to = v;
+      ++c.steps;
+      for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+        const fp64 x = gh::hull_dot( h, h.vertex_neighbours[k], d );
+        ++c.reads;
+        if( x > best ) {
+          best = x;
+          to   = h.vertex_neighbours[k];
+        }
+      }
+      if( to == v ) {
+        return v;
+      }
+      v = to;
+    }
+  }
+
+  uint32 counted_across( const hull_dataf &h, uint32 v, const vec3 &d, climb_counts &c ) {
+    for( ;; ) {
+      v           = counted_climb( h, v, d, c );
+      fp64   best = gh::hull_dot( h, v, d );
+      uint32 to   = v;
+      ++c.passes;
+      for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+        const uint32 w = gh::hull_after( h, h.vertex_neighbours[k], v );
+        const fp64   x = gh::hull_dot( h, w, d );
+        ++c.across_reads;
+        if( x > best ) {
+          best = x;
+          to   = w;
+        }
+      }
+      if( to == v ) {
+        return v;
+      }
+      ++c.found;
+      v = to;
+    }
+  }
+
+  // PROFILE: every face round the stop, its 4th corner looked up (the first quad check).
+  uint32 counted_all( const hull_dataf &h, uint32 v, const vec3 &d ) {
+    for( ;; ) {
+      v           = gh::hull_climb( h, v, d );
+      fp64   best = gh::hull_dot( h, v, d );
+      uint32 to   = v;
+      for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+        const uint32 c = gh::hull_after( h, h.vertex_neighbours[k], v );
+        const fp64   x = gh::hull_dot( h, c, d );
+        if( x > best ) {
+          best = x;
+          to   = c;
+        }
+      }
+      if( to == v ) {
+        return v;
+      }
+      v = to;
+    }
+  }
+
+  void stored() {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1u << 30 );
+    mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
+    xor_shift::Rng32   rng( 31 );
+    const uint32       nd = 4096;
+    vec3              *dc = arena.push_array<vec3>( nd );
+    vec3              *dr = arena.push_array<vec3>( nd );
+    const vec3         up = rotate( vec3( 0, 1, 0 ), prism_turn );
+    for( uint32 i = 0; i < nd; ++i ) {
+      dc[i] = norm( up + random_unit( rng ) * std::pow( 10.0, rng.drand( -9, -4 ) ) );
+      dr[i] = random_unit( rng );
+    }
+    std::printf(
+      "\n## A stored 4th corner (ns per support, best of 5; lower is better)\n\n| hull, "
+      "directions | plain | across, looked up | across, stored (library) | short, library |\n"
+      "|---|---:|---:|---:|---:|\n"
+    );
+    const uint32 sizes[] = { 256, 1024 };
+    for( int si = 0; si < 2; ++si ) {
+      vec3            *pts = arena.push_array<vec3>( sizes[si] + 8 );
+      const uint32     n   = make_points( kind_prism, sizes[si], rng, pts );
+      const hull_data *d =
+        make_hull_data( pts, n, arena, scratch, build_options( kind_exact_prism ) ).hull;
+      const hull_dataf *lib = make_hull_dataf( *d, arena );
+      const hull_dataf *f   = plain( lib, arena );
+      for( int dk = 0; dk < 2; ++dk ) {
+        const vec3 *ds = dk == 0 ? dc : dr;
+        fp64        t[3];
+        for( int m = 0; m < 3; ++m ) {
+          fp64 best = 1e300;
+          for( int r = 0; r < 5; ++r ) {
+            uint64      sum = 0;
+            const int64 s0  = os::ticks();
+            for( uint32 i = 0; i < nd; ++i ) {
+              const uint32 st = f->starts[gh::hull_start_cell( ds[i] )];
+              sum += m == 0 ? gh::hull_climb( *f, st, ds[i] ) :
+                     m == 1 ? counted_all( *f, st, ds[i] ) :
+                              gh::hull_climb( *lib, st, ds[i] );
+            }
+            best = std::fmin( best, us_since( s0, nd ) * 1000 );
+            keep_value( sum );
+          }
+          t[m] = best;
+        }
+        fp64 worst = 0;
+        for( uint32 i = 0; i < nd; ++i ) {
+          const uint32 v = gh::hull_climb( *lib, f->starts[gh::hull_start_cell( ds[i] )], ds[i] );
+          fp64         truth = -1e300;
+          for( uint32 w = 0; w < f->vertex_count; ++w ) {
+            truth = std::fmax( truth, dot( hp( *f, w ), ds[i] ) );
+          }
+          worst =
+            std::fmax( worst, ( truth - dot( hp( *f, v ), ds[i] ) ) / largest_coordinate( *f ) );
+        }
+        std::printf(
+          "| exact prism %u, %s | %.1f | %.1f | %.1f | %.0e |\n", sizes[si],
+          dk == 0 ? "near the cap" : "random", t[0], t[1], t[2], worst
+        );
+      }
+    }
+  }
+
+  void counts() {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1u << 30 );
+    mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
+    xor_shift::Rng32   rng( 31 );
+    const uint32       nd = 4096;
+    vec3              *dc = arena.push_array<vec3>( nd );
+    vec3              *dr = arena.push_array<vec3>( nd );
+    const vec3         up = rotate( vec3( 0, 1, 0 ), prism_turn );
+    for( uint32 i = 0; i < nd; ++i ) {
+      dc[i] = norm( up + random_unit( rng ) * std::pow( 10.0, rng.drand( -9, -4 ) ) );
+      dr[i] = random_unit( rng );
+    }
+    std::printf(
+      "\n## Climb counts per support (split float exact prisms)\n\n| hull, directions | steps | "
+      "neighbours read | check passes | corners across read | passes that found one | degree of "
+      "the stop |\n|---|---:|---:|---:|---:|---:|---:|\n"
+    );
+    const uint32 sizes[] = { 256, 1024 };
+    for( int si = 0; si < 2; ++si ) {
+      vec3            *pts = arena.push_array<vec3>( sizes[si] + 8 );
+      const uint32     n   = make_points( kind_prism, sizes[si], rng, pts );
+      const hull_data *d =
+        make_hull_data( pts, n, arena, scratch, build_options( kind_exact_prism ) ).hull;
+      const hull_dataf *f = make_hull_dataf( *d, arena );
+      for( int dk = 0; dk < 2; ++dk ) {
+        climb_counts c   = { 0, 0, 0, 0, 0 };
+        uint64       deg = 0;
+        for( uint32 i = 0; i < nd; ++i ) {
+          const vec3   dir = dk == 0 ? dc[i] : dr[i];
+          const uint32 v   = counted_across( *f, f->starts[gh::hull_start_cell( dir )], dir, c );
+          deg += f->vertex_first[v + 1] - f->vertex_first[v];
+        }
+        std::printf(
+          "| exact prism %u, %s | %.2f | %.1f | %.2f | %.1f | %.2f | %.1f |\n", sizes[si],
+          dk == 0 ? "near the cap" : "random", fp64( c.steps ) / nd, fp64( c.reads ) / nd,
+          fp64( c.passes ) / nd, fp64( c.across_reads ) / nd, fp64( c.found ) / nd, fp64( deg ) / nd
+        );
+      }
+    }
+  }
+
 } // namespace
 
 int main( int argc, char **argv ) {
+  if( argc > 1 && std::strcmp( argv[1], "stored" ) == 0 ) {
+    stored();
+    return 0;
+  }
+  if( argc > 1 && std::strcmp( argv[1], "counts" ) == 0 ) {
+    counts();
+    return 0;
+  }
+  if( argc > 1 && std::strcmp( argv[1], "profile" ) == 0 ) {
+    profile( !( argc > 2 && std::strcmp( argv[2], "plain" ) == 0 ) );
+    return 0;
+  }
+  if( argc > 1 && std::strcmp( argv[1], "supports" ) == 0 ) {
+    supports();
+    return 0;
+  }
+  if( argc > 1 && std::strcmp( argv[1], "trace" ) == 0 ) {
+    trace_on    = true;
+    plain_climb = true;
+    run( true );
+    return 0;
+  }
   if( argc > 1 && std::strcmp( argv[1], "phases" ) == 0 ) {
     phases();
     return 0;

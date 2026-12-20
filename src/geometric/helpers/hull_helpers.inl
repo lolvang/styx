@@ -1138,14 +1138,17 @@ namespace styx {
         r->face_edges        = edges;
         r->vertex_first      = nb.first;
         r->vertex_neighbours = nb.neighbours;
-        r->vertex_count      = h.vertex_count;
-        r->padded_count      = h.padded_count;
-        r->face_count        = nf;
-        r->dimension         = h.dimension;
-        r->volume            = h.volume;
-        r->centroid          = h.centroid;
-        r->piece_first       = s.piece_first;
-        t0                   = os::ticks();
+        r->vertex_across = h.dimension == 3 ?
+                             hull_form_across( nb.first, nb.neighbours, h.vertex_count, nf, out ) :
+                             nullptr;
+        r->vertex_count  = h.vertex_count;
+        r->padded_count  = h.padded_count;
+        r->face_count    = nf;
+        r->dimension     = h.dimension;
+        r->volume        = h.volume;
+        r->centroid      = h.centroid;
+        r->piece_first   = s.piece_first;
+        t0               = os::ticks();
         temp_split_ticks[3] += t0 - t1;
         hull_fill_starts( *r );
         temp_split_ticks[4] += os::ticks() - t0;

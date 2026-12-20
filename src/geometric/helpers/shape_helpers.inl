@@ -137,7 +137,11 @@ namespace styx {
 
       // Hill climbing from vertex v along the edges: move to the neighbour furthest along d
       // while one is further than the current vertex. On a convex hull a vertex no neighbour
-      // beats is a furthest vertex.
+      // beats is a furthest vertex. Rounding bends a quad face (by up to about 6e-8 in fp32), and
+      // then the climb can stop at a corner whose neighbours are all lower while the corner across
+      // the quad, to which it has no edge, is higher, and miss the whole rise past it. So where it
+      // stops it also reads the corners across its faces (vertex_across), and climbs on from a
+      // higher one (explorations/hull_split, "Why the split float hull still falls short").
       inline uint32 hull_climb( const hull_data &h, uint32 v, const vec3 &d ) {
         fp64 best = hull_dot( h, v, d );
         for( ;; ) {
@@ -152,6 +156,16 @@ namespace styx {
             if( x > best ) {
               best = x;
               to   = u;
+            }
+          }
+          if( to == v && h.vertex_across != nullptr ) {
+            for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+              const uint32 c = h.vertex_across[k];
+              const fp64   x = hull_dot( h, c, d );
+              if( x > best ) {
+                best = x;
+                to   = c;
+              }
             }
           }
           if( to == v ) {
@@ -176,6 +190,32 @@ namespace styx {
           }
         }
         return u;
+      }
+
+      // The corners across the faces (hull_data's vertex_across) of a solid whose faces are not all
+      // triangles, in out; null for a hull of triangles (a closed one has 2 V - 4 faces), which
+      // has none to read. One entry per neighbour slot.
+      inline const uint32 *hull_form_across(
+        const uint32 *first, const uint32 *neighbours, uint32 vertex_count, uint32 face_count,
+        mem::arena_ref out
+      ) {
+        if( vertex_count < 4 || face_count == 2 * vertex_count - 4 ) {
+          return nullptr;
+        }
+        uint32 *across = out.push_array<uint32>( first[vertex_count] );
+        for( uint32 v = 0; v < vertex_count; ++v ) {
+          for( uint32 k = first[v]; k < first[v + 1]; ++k ) {
+            const uint32 w = neighbours[k], b = first[w], e = first[w + 1];
+            across[k] = v;
+            for( uint32 j = b; j < e; ++j ) {
+              if( neighbours[j] == v ) {
+                across[k] = neighbours[j + 1 < e ? j + 1 : b];
+                break;
+              }
+            }
+          }
+        }
+        return across;
       }
 
       // Vertex v's neighbour before u (in turn round v): with v -> u a face's edge, that face's
@@ -254,50 +294,6 @@ namespace styx {
       // or any index past the vertices, is ignored.
       constexpr uint32 hull_no_warm = 0xffffffffu;
 
-      // EXPERIMENT (explorations/float_builds): with temp_climb_faces, the support's climb also
-      // checks the corners of the faces round the vertex it stops at, and climbs on from a higher
-      // one: on a face bent by rounding the climb can stop at a corner while one across the face
-      // is higher.
-      inline bool temp_climb_faces = false;
-
-      inline uint32 hull_climb_checked( const hull_data &h, uint32 v, const vec3 &d ) {
-        // On a hull of triangles every corner of a face round v is a neighbour of v, which the
-        // climb has checked; a closed hull of triangles has 2 V - 4 faces.
-        if( h.face_count == 2 * h.vertex_count - 4 ) {
-          return hull_climb( h, v, d );
-        }
-        for( ;; ) {
-          v                 = hull_climb( h, v, d );
-          fp64         best = hull_dot( h, v, d );
-          uint32       to   = v;
-          const uint32 b0 = h.vertex_first[v], e0 = h.vertex_first[v + 1];
-          for( uint32 k = b0; k < e0; ++k ) {
-            // The face with the edge v -> w closes at v through z, the neighbour before w in
-            // v's list; it is a triangle when the corner after w is z.
-            const uint32 w = h.vertex_neighbours[k];
-            const uint32 z = h.vertex_neighbours[k > b0 ? k - 1 : e0 - 1];
-            uint32       a = v, b = w;
-            for( uint32 steps = 0; steps < h.vertex_count; ++steps ) {
-              const uint32 c = hull_after( h, b, a );
-              if( c == v || c == z ) {
-                break;
-              }
-              const fp64 x = hull_dot( h, c, d );
-              if( x > best ) {
-                best = x;
-                to   = c;
-              }
-              a = b;
-              b = c;
-            }
-          }
-          if( to == v ) {
-            return v;
-          }
-          v = to;
-        }
-      }
-
       inline hull_support_res hull_support_from( const hull_data &h, const vec3 &d, uint32 warm ) {
         uint32 v;
         if( !hull_climbs( h ) ) {
@@ -307,7 +303,7 @@ namespace styx {
           if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
             start = warm;
           }
-          v = temp_climb_faces ? hull_climb_checked( h, start, d ) : hull_climb( h, start, d );
+          v = hull_climb( h, start, d );
         }
         return { vec3( h.x[v], h.y[v], h.z[v] ), v };
       }
