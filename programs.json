@@ -36,7 +36,7 @@
       "name": "single-header",
       "type": "bool",
       "default": "true",
-      "help": "Regenerate single_headers/styx.h from src/ with quom before building (needs Python and quom)"
+      "help": "Regenerate the single headers in single_headers/ from src/ before building (zig.py and msvc.py do it; zig build alone uses them as they are)"
     },
     {
       "name": "run",

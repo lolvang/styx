@@ -16,13 +16,18 @@ one without running it, all run (or run all) builds and runs every one (the argu
 build.zig can't see the words after `zig build <step> --` when it decides what to build, so this
 script hands them over as options instead: -Dlist=true, or -Dnames=<names> and -Dpargs=<the rest>
 (zig build explore -Dnames=hull-lean -Dpargs=small does the same as the second explore line).
-Every other word, -D options and zig's own flags included, goes to zig build unchanged. Standard
-library only.
+Every other word, -D options and zig's own flags included, goes to zig build unchanged.
+
+Before zig build runs, the single headers in single_headers/ are regenerated from src/
+(tools/single_header.py), as msvc.py does; -Dsingle-header=false leaves them as they are.
+Standard library only.
 """
 
 import subprocess
 import sys
 from pathlib import Path
+
+from tools import single_header
 
 ROOT = Path(__file__).resolve().parent
 NAMED_STEPS = ("explore", "validate", "simulate")
@@ -75,7 +80,19 @@ def zig_args(argv: list[str]) -> list[str]:
     return out
 
 
+def update_single_headers(argv: list[str]) -> None:
+    """Regenerates the single headers unless -Dsingle-header=false."""
+    if "-Dsingle-header=false" in argv:
+        return
+    try:
+        for name in single_header.write_all():
+            print(f"single_headers/{name}: regenerated from src/", flush=True)
+    except single_header.SingleHeaderError as e:
+        sys.exit(f"zig.py: {e} (or build with -Dsingle-header=false)")
+
+
 def main(argv: list[str]) -> int:
+    update_single_headers(argv)
     return subprocess.run(["zig", "build", *zig_args(argv)], cwd=ROOT).returncode
 
 

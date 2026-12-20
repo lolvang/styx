@@ -1,0 +1,5304 @@
+#pragma once
+// styx_collections.h: generated from src/ by tools/single_header.py; edit src/, not this file.
+// Any mix of styx's single headers can be included together.
+// Layers: types, base, os, memory, collections.
+
+// STYX_INCLUDE_WINDOWS_H: include the real <windows.h> before any of styx, as code that includes
+// it first would (see os/helpers/win32.h). styx's tests define it.
+#if defined( _WIN32 ) && defined( STYX_INCLUDE_WINDOWS_H )
+#include <windows.h>
+#endif
+
+#ifndef STYX_LAYER_TYPES
+#define STYX_LAYER_TYPES
+#include <cstdint>
+
+// The number types every part of styx uses, in a layer of their own below all the others, so
+// each part can include them without vecmath. USE_FAST_INTS makes the integers the fast types
+// of at least their width instead of the exact ones.
+namespace styx {
+#if defined( USE_FAST_INTS )
+  typedef int_fast8_t  int8;
+  typedef int_fast16_t int16;
+  typedef int_fast32_t int32;
+  typedef int_fast64_t int64;
+
+  typedef uint_fast8_t  uint8;
+  typedef uint_fast16_t uint16;
+  typedef uint_fast32_t uint32;
+  typedef uint_fast64_t uint64;
+#else
+  typedef int8_t  int8;
+  typedef int16_t int16;
+  typedef int32_t int32;
+  typedef int64_t int64;
+
+  typedef uint8_t  uint8;
+  typedef uint16_t uint16;
+  typedef uint32_t uint32;
+  typedef uint64_t uint64;
+#endif
+
+  typedef float  fp32;
+  typedef double fp64;
+} // namespace styx
+
+#endif // STYX_LAYER_TYPES
+
+#ifndef STYX_LAYER_BASE
+#define STYX_LAYER_BASE
+
+// Compiler hints every styx module may use, so no module includes another for them. Each one
+// names its compilers; any other compiler stops here, so the build says what to add.
+
+// STYX_FORCE_INLINE: inlined even where the compiler's own heuristics would call it, for the few
+// functions on a hot path that MSVC leaves as calls. vecmath: the scalar sincos_poly, whose two
+// results otherwise go back through memory (back-to-back sin_cos with FMA 16.6 against 15.2 ns
+// inlined). Collections: the map iterator's step (1.3 against 0.7 ns per entry) and the string
+// hash and ==.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define STYX_FORCE_INLINE inline __attribute__( ( always_inline ) )
+#elif defined( _MSC_VER )
+#define STYX_FORCE_INLINE __forceinline
+#else
+#error "styx: no forced inlining for this compiler; add it to STYX_FORCE_INLINE"
+#endif
+
+// STYX_NOINLINE: kept out of line, for rare paths that would otherwise crowd the fast path they
+// branch from (the arenas' slow push, and their alignment by address; mem::copy's run-time
+// copy, as a C runtime's memcpy is a call).
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define STYX_NOINLINE __attribute__( ( noinline ) )
+#elif defined( _MSC_VER )
+#define STYX_NOINLINE __declspec( noinline )
+#else
+#error "styx: no noinline for this compiler; add it to STYX_NOINLINE"
+#endif
+
+// STYX_LIKELY( c ): c, marked as the usual case so the compiler lays the code out as straight
+// lines (clang otherwise jumps around the arenas' slow path on every push). MSVC has no such hint
+// before C++20 and lays it out well anyway.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#define STYX_LIKELY( c ) __builtin_expect( !!( c ), 1 )
+#elif defined( _MSC_VER )
+#define STYX_LIKELY( c ) ( c )
+#else
+#error "styx: no branch hint for this compiler; add it to STYX_LIKELY"
+#endif
+
+#include <immintrin.h>
+
+// The CPU level and the instruction sets it allows, for every part of styx that has level code
+// (vecmath, mem::copy). Included by vecmath.h; include it alone where only the level is needed.
+
+// CPU level. The build may define one of
+//   VECMATH_SCALAR  no SIMD: the scalar code (reference build)
+//   VECMATH_V1      x86-64 baseline: SSE2
+//   VECMATH_V2      x86-64-v2: + SSE3, SSSE3, SSE4.1, SSE4.2
+//   VECMATH_AVX     Sandy Bridge / Ivy Bridge: + AVX
+//   VECMATH_V3      x86-64-v3: + AVX2, FMA
+//   VECMATH_V4      x86-64-v4: + AVX-512 F, BW, CD, DQ, VL
+// otherwise the level the compiler targets is used. Each level includes the ones above it.
+#if defined( VECMATH_SSE4 ) || defined( VECMATH_SSE2 ) || defined( VECMATH_FLOAT ) || \
+  defined( VECMATH_AVX2 ) || defined( VECMATH_DOUBLE )
+#error \
+  "the per-type SIMD paths are replaced by CPU levels: define one of VECMATH_SCALAR, VECMATH_V1, VECMATH_V2, VECMATH_AVX, VECMATH_V3, VECMATH_V4"
+#endif
+#if defined( VECMATH_SCALAR ) + defined( VECMATH_V1 ) + defined( VECMATH_V2 ) + \
+    defined( VECMATH_AVX ) + defined( VECMATH_V3 ) + defined( VECMATH_V4 ) >    \
+  1
+#error "define at most one CPU level"
+#endif
+#if !defined( VECMATH_SCALAR ) && !defined( VECMATH_V1 ) && !defined( VECMATH_V2 ) && \
+  !defined( VECMATH_AVX ) && !defined( VECMATH_V3 ) && !defined( VECMATH_V4 )
+#if defined( __AVX512F__ ) && defined( __AVX512VL__ ) && defined( __AVX512BW__ ) && \
+  defined( __AVX512DQ__ ) && defined( __AVX512CD__ )
+#define VECMATH_V4
+#elif defined( __AVX2__ )
+#define VECMATH_V3
+#elif defined( __AVX__ )
+#define VECMATH_AVX
+#elif defined( __SSE4_1__ )
+#define VECMATH_V2
+#elif defined( __SSE2__ ) || defined( _M_X64 ) || ( defined( _M_IX86_FP ) && _M_IX86_FP >= 2 )
+#define VECMATH_V1
+#else
+#define VECMATH_SCALAR
+#endif
+#endif
+
+// Instruction sets the code may use, derived from the level. The code tests these, never the
+// level, so a branch for one instruction set serves every level that includes it.
+#if defined( VECMATH_V4 )
+#define VECMATH_HAS_AVX512 // AVX-512 F, BW, CD, DQ, VL
+#endif
+#if defined( VECMATH_HAS_AVX512 ) || defined( VECMATH_V3 )
+#define VECMATH_HAS_AVX2 // and FMA
+#endif
+#if defined( VECMATH_HAS_AVX2 ) || defined( VECMATH_AVX )
+// The double types use the AVX code, so they may use bare __m256d values and _mm256_*
+// intrinsics. Without it no code may hold a bare __m256d value: MSVC moves those with AVX
+// instructions even when not building for AVX. Cross-type conversions use vec_union instead (see
+// below).
+#define VECMATH_HAS_AVX
+#endif
+#if defined( VECMATH_HAS_AVX ) || defined( VECMATH_V2 )
+#define VECMATH_HAS_SSE4 // and SSE3, SSSE3
+#endif
+#if defined( VECMATH_HAS_SSE4 ) || defined( VECMATH_V1 )
+#define VECMATH_HAS_SSE2
+#endif
+// VECMATH_HAS_FMA: the code fuses multiply-adds (v3 and v4, and the scalar level when its target
+// has FMA: __FMA__ on clang and gcc, /arch:AVX2 on MSVC, which defines __AVX2__ but not __FMA__).
+// Levels with it give one set of results, levels without it another; within each set every level
+// gives the same bits. The library fuses only where it says so (fmadd and the FMA intrinsics);
+// clang's own contraction is off for the library's code (pragma at the top of this file).
+#if defined( VECMATH_HAS_AVX2 ) || \
+  ( defined( VECMATH_SCALAR ) &&   \
+    ( defined( __FMA__ ) ||        \
+      ( defined( _MSC_VER ) && !defined( __clang__ ) && defined( __AVX2__ ) ) ) )
+#define VECMATH_HAS_FMA
+#endif
+
+// clang and gcc compile an intrinsic only when the target CPU has its instructions. MSVC compiles
+// any intrinsic for any target, so a level above the /arch switch builds there.
+#if defined( __clang__ ) || defined( __GNUC__ )
+#if defined( VECMATH_HAS_AVX512 ) &&                                                 \
+  !( defined( __AVX512F__ ) && defined( __AVX512VL__ ) && defined( __AVX512BW__ ) && \
+     defined( __AVX512DQ__ ) && defined( __AVX512CD__ ) )
+#error "VECMATH_V4 needs a target with AVX-512 F, BW, CD, DQ and VL (e.g. -march=x86-64-v4)"
+#elif defined( VECMATH_HAS_AVX2 ) && !( defined( __AVX2__ ) && defined( __FMA__ ) )
+#error "VECMATH_V3 needs a target with AVX2 and FMA (e.g. -march=x86-64-v3)"
+#elif defined( VECMATH_HAS_AVX ) && !defined( __AVX__ )
+#error "VECMATH_AVX needs a target with AVX (e.g. -march=sandybridge)"
+#elif defined( VECMATH_HAS_SSE4 ) && !( defined( __SSE4_2__ ) && defined( __SSSE3__ ) )
+#error "VECMATH_V2 needs a target with SSE4.2 (e.g. -march=x86-64-v2)"
+#endif
+#endif
+
+#include <cstddef>
+
+
+// styx::mem::copy: a copy in pieces whose width the caller controls, of a size known at compile
+// time or at run time, without the standard library. It needs only the CPU level
+// (vecmath/level.h), so vecmath.h includes it for the vecmath types' own copies.
+//
+// The width matters for store forwarding: a load waits when the bytes it reads were written by
+// more than one store still in flight (explorations/mat4f_avx: a 64-byte load after four 16-byte
+// stores, about 7 ns). So data that will be read back with W-byte loads should be written with
+// W-byte stores at the same offsets. memcpy gives no such promise: MSVC copies in 32-byte pieces
+// even at v4, which splits a matrix the code had whole in a zmm (an extract per piece).
+//
+//   mem::copy<Size>( dst, src )                    pieces as wide as the level allows
+//   mem::copy<Size, MaxWidth>( dst, src )          pieces no wider than MaxWidth bytes
+//   mem::copy<Size, MaxWidth, Align>( dst, src )   dst and src aligned to Align bytes
+//   mem::copy( dst, src, n )                       n bytes, n known at run time
+//   mem::copy<MaxWidth, Align>( dst, src, n )      the same with the width and alignment
+//   mem::copy_stream( dst, src, n )                n bytes with non-temporal stores
+//
+// The pieces are laid out from the start: as many MaxWidth-byte pieces as fit, then the rest in
+// halving widths (Size 48 at width 32: 32 + 16); they are written last first (see pieces). MaxWidth
+// and Align are powers of two; MaxWidth is clamped to the level's widest register: 64 bytes at v4,
+// 32 at avx and v3, 16 at v1 and v2, 8 at the scalar level, where pieces are plain integer moves.
+// Align only tells clang and gcc what they may assume (__builtin_assume_aligned); the loads and
+// stores are the unaligned intrinsics on every compiler, since the aligned ones stopped MSVC
+// unrolling loops (explorations/avx_float). dst and src must not overlap.
+//
+// The run-time version is built for speed instead, like a C runtime memcpy, and its pieces
+// overlap. Below copy_large_min bytes it picks a width V by a factor of 4 in n (4 bytes below 16,
+// 16 below 64, 64 below 256) and copies four blocks of V with no further branch, as zig's memcpy
+// does; a block wider than W (the clamped MaxWidth) is V / W pieces of W (copy_detail::short_n).
+// At v4 with W 64, everything below 64 bytes is instead one masked load and one masked store,
+// which touch nothing past n.
+// Like memcpy, both paths are calls, so a run-time copy keeps its callers small. A load that reads
+// such a copy back while its stores are in flight may span two of them and miss store forwarding;
+// data read back at once is better copied with the compile-time size. From copy_large_min it
+// copies one unaligned piece at the start, then pieces from dst's next W-byte boundary, four per
+// loop, and a last piece ending at the end of the copy; when dst and src would 4K-alias it aligns
+// to src or copies backwards (copy_detail::large). By the time anything reads such a copy back,
+// its stores have long left the store buffer, so their layout no longer matters.
+// rep movsb was measured and dropped (explorations/mem_copy): slow below 32 KiB, and on Zen 5 it
+// switches to non-temporal stores at a few MiB, which made aligned 4-16 MiB copies twice as slow as
+// plain stores while the data still fit the cache.
+//
+// copy_stream is the large path with non-temporal stores (they bypass the cache, then an
+// sfence): only for copies larger than the last-level cache whose destination isn't read soon
+// (64 MiB: about 15% faster than plain stores; anything that fits the cache: up to 4x slower).
+// Which sizes those are depends on the machine, so copy never picks it itself.
+namespace styx {
+  namespace mem {
+#if defined( VECMATH_HAS_AVX512 )
+    constexpr std::size_t copy_max_width = 64;
+#elif defined( VECMATH_HAS_AVX )
+    constexpr std::size_t copy_max_width = 32;
+#elif defined( VECMATH_HAS_SSE2 )
+    constexpr std::size_t copy_max_width = 16;
+#else
+    constexpr std::size_t copy_max_width = 8;
+#endif
+
+    namespace copy_detail {
+      constexpr bool pow2( std::size_t n ) { return n != 0 && ( n & ( n - 1 ) ) == 0; }
+
+      template <std::size_t N, typename T> inline T *aligned( T *p ) {
+#if defined( __clang__ ) || defined( __GNUC__ )
+        return static_cast<T *>( __builtin_assume_aligned( p, N ) );
+#else
+        return p;
+#endif
+      }
+
+#if !defined( __clang__ ) && !defined( __GNUC__ )
+      template <std::size_t W> struct int_of;
+      template <> struct int_of<1> {
+        using type = unsigned char;
+      };
+      template <> struct int_of<2> {
+        using type = unsigned short;
+      };
+      template <> struct int_of<4> {
+        using type = unsigned int;
+      };
+      template <> struct int_of<8> {
+        using type = unsigned long long;
+      };
+#endif
+
+      // One piece of W bytes at d from s.
+      template <std::size_t W> inline void piece( unsigned char *d, const unsigned char *s ) {
+#if defined( VECMATH_HAS_AVX512 )
+        if constexpr( W == 64 ) {
+          _mm512_storeu_si512( d, _mm512_loadu_si512( s ) );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_AVX )
+        if constexpr( W == 32 ) {
+          _mm256_storeu_si256(
+            reinterpret_cast<__m256i *>( d ),
+            _mm256_loadu_si256( reinterpret_cast<const __m256i *>( s ) )
+          );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_SSE2 )
+        if constexpr( W == 16 ) {
+          _mm_storeu_si128(
+            reinterpret_cast<__m128i *>( d ),
+            _mm_loadu_si128( reinterpret_cast<const __m128i *>( s ) )
+          );
+          return;
+        }
+#endif
+        if constexpr( W <= 8 ) {
+          // One integer move. clang and gcc: the builtin (no library call for a fixed size, and
+          // no aliasing assumptions); MSVC doesn't assume strict aliasing, so a plain integer
+          // access through the pointer is safe there.
+#if defined( __clang__ ) || defined( __GNUC__ )
+          __builtin_memcpy( d, s, W );
+#else
+          using word                     = typename int_of<W>::type;
+          *reinterpret_cast<word *>( d ) = *reinterpret_cast<const word *>( s );
+#endif
+        }
+      }
+
+      // Size bytes in pieces of W, then the rest with W / 2, W / 4, ..., written from the last
+      // piece to the first. In ascending order MSVC merges two adjacent 64-byte stores of double
+      // data into one 128-byte store and writes that as four 32-byte pieces (a mat4 built in two
+      // zmm: a vextractf64x4 per half, and no whole store); in descending order, or with a compiler
+      // barrier between them, it keeps them whole. clang and gcc write them in order.
+      template <std::size_t Size, std::size_t W>
+      inline void pieces( unsigned char *d, const unsigned char *s ) {
+        if constexpr( Size >= W ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+          pieces<Size - W, W>( d + W, s + W );
+          piece<W>( d, s );
+#else
+          piece<W>( d, s );
+          pieces<Size - W, W>( d + W, s + W );
+#endif
+        } else if constexpr( Size > 0 ) {
+          pieces<Size, W / 2>( d, s );
+        }
+      }
+
+      // n bytes, V <= n < 4 V, in four blocks of V and no branch: one at the start, one at b, one
+      // ending b before the end and one ending at the end, where b is V when n >= 2 V and 0 below;
+      // they overlap where they meet. A block is one piece, or V / W pieces of W where V is wider
+      // than W. Written from the last to the first.
+      template <std::size_t V, std::size_t W>
+      inline void quad( unsigned char *d, const unsigned char *s, std::size_t n ) {
+        constexpr std::size_t w    = V < W ? V : W;
+        std::size_t           b    = ( n & ( 2 * V ) ) / 2;
+        std::size_t           last = n - V;
+        pieces<V, w>( d + last, s + last );
+        pieces<V, w>( d + last - b, s + last - b );
+        pieces<V, w>( d + b, s + b );
+        pieces<V, w>( d, s );
+      }
+
+      // A copy of n < 256 bytes, below the large path, as in zig's memcpy (compiler_rt): a branch
+      // per factor of 4 in n (below 4, 16, 64 and 256 bytes) and none inside a class, so random
+      // lengths mispredict about one branch, not one per width. 0 to 3 bytes are three byte moves
+      // (the last, middle and first byte). Copying the tail by the bits of n instead, a branch per
+      // width taken or not at random, was 2-3x slower (explorations/mem_copy). For a length the
+      // compiler knows (see copy) every branch folds away and only that length's blocks remain.
+      template <std::size_t W>
+      STYX_FORCE_INLINE void short_classes(
+        unsigned char *d, const unsigned char *s, std::size_t n
+      ) {
+        if( n < 4 ) {
+          if( n != 0 ) {
+            piece<1>( d + n - 1, s + n - 1 );
+            piece<1>( d + n / 2, s + n / 2 );
+            piece<1>( d, s );
+          }
+          return;
+        }
+        if( n < 16 ) {
+          quad<4, W>( d, s, n );
+        } else if( n < 64 ) {
+          quad<16, W>( d, s, n );
+        } else {
+          quad<64, W>( d, s, n );
+        }
+      }
+
+      // A length the compiler knows (copy's __builtin_constant_p path): whole pieces of W from
+      // the start and one overlapping piece ending at n, ceil( n / W ) stores once the loop of a
+      // constant count is unrolled; below W the classes, whose branches fold. The classes' four
+      // blocks of 64 at 64 to 255 bytes were 1.3-2x as slow as memcpy of the same constant, as
+      // the compilers kept every overlapping store (explorations/mem_copy).
+      template <std::size_t W>
+      STYX_FORCE_INLINE void short_constant(
+        unsigned char *d, const unsigned char *s, std::size_t n
+      ) {
+        if( n < W ) {
+          short_classes<W>( d, s, n );
+          return;
+        }
+        std::size_t i = 0;
+        for( ; i + W <= n; i += W ) {
+          piece<W>( d + i, s + i );
+        }
+        if( i != n ) {
+          piece<W>( d + n - W, s + n - W );
+        }
+      }
+
+      // short_classes kept out of line, as a C runtime's memcpy is a call: inlined, clang stopped
+      // inlining a string builder's append around it, which cost more than the call
+      // (explorations/arena_string).
+      template <std::size_t W>
+      STYX_NOINLINE void short_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
+#if defined( VECMATH_HAS_AVX512 )
+        // At v4 everything below 64 bytes is one masked load and one masked store, which touch
+        // nothing past n: no branch on the length below 64 (0 to 63 random bytes 0.9-1.1 ns
+        // against 1.9-2.1 for the classes; explorations/mem_copy).
+        if constexpr( W == 64 ) {
+          if( n < 64 ) {
+            const __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
+            _mm512_mask_storeu_epi8( d, k, _mm512_maskz_loadu_epi8( k, s ) );
+            return;
+          }
+          quad<64, W>( d, s, n );
+          return;
+        } else
+#endif
+        {
+          short_classes<W>( d, s, n );
+        }
+      }
+
+      // One piece of W bytes with a non-temporal store; d is W-byte aligned. Without SSE2 (the
+      // scalar level) a plain piece.
+      template <std::size_t W>
+      inline void stream_piece( unsigned char *d, const unsigned char *s ) {
+#if defined( VECMATH_HAS_AVX512 )
+        if constexpr( W == 64 ) {
+          _mm512_stream_si512( reinterpret_cast<__m512i *>( d ), _mm512_loadu_si512( s ) );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_AVX )
+        if constexpr( W == 32 ) {
+          _mm256_stream_si256(
+            reinterpret_cast<__m256i *>( d ),
+            _mm256_loadu_si256( reinterpret_cast<const __m256i *>( s ) )
+          );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_SSE2 )
+        if constexpr( W == 16 ) {
+          _mm_stream_si128(
+            reinterpret_cast<__m128i *>( d ),
+            _mm_loadu_si128( reinterpret_cast<const __m128i *>( s ) )
+          );
+          return;
+        }
+#endif
+        if constexpr( W <= 8 ) {
+          piece<W>( d, s );
+        }
+      }
+
+      template <std::size_t W, bool Stream>
+      inline void body_piece( unsigned char *d, const unsigned char *s ) {
+        if constexpr( Stream ) {
+          stream_piece<W>( d, s );
+        } else {
+          piece<W>( d, s );
+        }
+      }
+
+      // The large path backwards, for n >= 4 W: an unaligned piece at the end, then pieces down
+      // from dst's last W-byte boundary, four per loop, and a first piece at the start
+      // (overlapping). See large for when it is used.
+      template <std::size_t W>
+      inline void large_back( unsigned char *d, const unsigned char *s, std::size_t n ) {
+        unsigned char       *d_start = d;
+        const unsigned char *s_start = s;
+        d += n;
+        s += n;
+        piece<W>( d - W, s - W );
+        std::size_t skip = ( ( reinterpret_cast<std::size_t>( d ) - 1 ) & ( W - 1 ) ) + 1;
+        d -= skip;
+        s -= skip;
+        n -= skip;
+        for( ; n >= 4 * W; n -= 4 * W ) {
+          d -= 4 * W;
+          s -= 4 * W;
+          piece<W>( d + 3 * W, s + 3 * W );
+          piece<W>( d + 2 * W, s + 2 * W );
+          piece<W>( d + W, s + W );
+          piece<W>( d, s );
+        }
+        for( ; n >= W; n -= W ) {
+          d -= W;
+          s -= W;
+          piece<W>( d, s );
+        }
+        if( n != 0 ) {
+          piece<W>( d_start, s_start );
+        }
+      }
+
+      // The large path, for n >= 4 W: an unaligned piece at the start, then pieces from dst's next
+      // W-byte boundary, four per loop, and a last piece ending at the end (overlapping).
+      //
+      // The exception is dst less than a cache line ahead of src modulo 4 KiB. A load whose
+      // address matches a store still in flight in its low 12 bits waits for it (4K aliasing),
+      // and copying forwards every load then matches a store made just before. From 4 to 16 KiB
+      // the copy runs backwards instead, where each load's match is a store not made yet (Zen 5,
+      // 8 KiB: 20-40% faster). Beyond that backwards loses to the prefetchers (32 KiB: 40-50%
+      // slower, when source and destination no longer fit the L1); outside the range the pieces
+      // start at src's next boundary, as aligned loads lose less to the aliasing (up to 25% at
+      // 1 KiB when src is line-aligned). explorations/mem_copy measures both. Non-temporal stores
+      // need dst aligned, so copy_stream always copies forwards from dst's boundary.
+      //
+      // Kept out of line: inlined, clang saved the registers it needs on every copy, short ones
+      // too (0.3-0.5 ns of a 1-4 ns short copy).
+      template <std::size_t W, bool Stream>
+      STYX_NOINLINE void large( unsigned char *d, const unsigned char *s, std::size_t n ) {
+        std::size_t at = reinterpret_cast<std::size_t>( d );
+        if constexpr( !Stream ) {
+          std::size_t ahead = ( at - reinterpret_cast<std::size_t>( s ) ) & 4095;
+          if( ahead != 0 && ahead < 64 ) {
+            if( n >= 4096 && n <= 16384 ) {
+              large_back<W>( d, s, n );
+              return;
+            }
+            at = reinterpret_cast<std::size_t>( s );
+          }
+        }
+        unsigned char       *d_end = d + n;
+        const unsigned char *s_end = s + n;
+        piece<W>( d, s );
+        std::size_t skip = W - ( at & ( W - 1 ) );
+        d += skip;
+        s += skip;
+        n -= skip;
+        for( ; n >= 4 * W; n -= 4 * W, d += 4 * W, s += 4 * W ) {
+          body_piece<W, Stream>( d, s );
+          body_piece<W, Stream>( d + W, s + W );
+          body_piece<W, Stream>( d + 2 * W, s + 2 * W );
+          body_piece<W, Stream>( d + 3 * W, s + 3 * W );
+        }
+        for( ; n >= W; n -= W, d += W, s += W ) {
+          body_piece<W, Stream>( d, s );
+        }
+        if constexpr( Stream ) {
+#if defined( VECMATH_HAS_SSE2 )
+          _mm_sfence();
+#endif
+        }
+        if( n != 0 ) {
+          piece<W>( d_end - W, s_end - W );
+        }
+      }
+    } // namespace copy_detail
+
+    // From this many bytes the run-time copy takes the large path (explorations/mem_copy).
+    constexpr std::size_t copy_large_min = 256;
+    static_assert(
+      copy_large_min >= 4 * copy_max_width && copy_large_min <= 256,
+      "mem::copy: the large path needs 4 pieces, and short_n copies below 256 bytes"
+    );
+
+    template <std::size_t Size, std::size_t MaxWidth = copy_max_width, std::size_t Align = 1>
+    inline void copy( void *dst, const void *src ) {
+      static_assert( copy_detail::pow2( MaxWidth ), "mem::copy: MaxWidth must be a power of two" );
+      static_assert( copy_detail::pow2( Align ), "mem::copy: Align must be a power of two" );
+      constexpr std::size_t w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
+      unsigned char        *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
+      const unsigned char  *s =
+        copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
+      copy_detail::pieces<Size, w>( d, s );
+    }
+
+    template <std::size_t MaxWidth = copy_max_width, std::size_t Align = 1>
+    inline void copy( void *dst, const void *src, std::size_t n ) {
+      static_assert( copy_detail::pow2( MaxWidth ), "mem::copy: MaxWidth must be a power of two" );
+      static_assert( copy_detail::pow2( Align ), "mem::copy: Align must be a power of two" );
+      constexpr std::size_t w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
+      unsigned char        *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
+      const unsigned char  *s =
+        copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
+#if defined( __clang__ ) || defined( __GNUC__ )
+      // A length the compiler knows after inlining (a literal's, a constant separator's) is copied
+      // inline as the blocks of that length, as memcpy of a constant is, instead of a call: a
+      // string builder joining 10 or 300 names with ", " was 17-23% slower than with memcpy, and is
+      // now 6-11% faster (clang; explorations/arena_string). MSVC has no __builtin_constant_p.
+      if( __builtin_constant_p( n ) && n < copy_large_min ) {
+        copy_detail::short_constant<w>( d, s, n );
+        return;
+      }
+#endif
+      if( n >= copy_large_min ) {
+        copy_detail::large<w, false>( d, s, n );
+        return;
+      }
+      copy_detail::short_n<w>( d, s, n );
+    }
+
+    inline void copy_stream( void *dst, const void *src, std::size_t n ) {
+      constexpr std::size_t w = copy_max_width;
+      unsigned char        *d = static_cast<unsigned char *>( dst );
+      const unsigned char  *s = static_cast<const unsigned char *>( src );
+      if( n >= 4 * w ) {
+        copy_detail::large<w, true>( d, s, n );
+        return;
+      }
+      copy_detail::short_n<w>( d, s, n );
+    }
+  } // namespace mem
+} // namespace styx
+
+#endif // STYX_LAYER_BASE
+
+#ifndef STYX_LAYER_OS
+#define STYX_LAYER_OS
+
+// styx::os: the OS calls styx is built on, one plain function per call, with a branch per
+// platform (Windows, POSIX). All of styx's OS-specific code lives here; the rest of styx
+// (the arenas in styx::mem, the Timer in styx::timer) is written against these functions.
+// They are public: code outside styx may call them too.
+
+#include <cstdint>
+
+namespace styx {
+  namespace os {
+    // The OS's high-resolution monotonic clock, raw: a tick count and the length of one tick.
+    // The count only goes forward and is meant for measuring intervals (its zero point is
+    // arbitrary). styx::timer::Timer wraps it for elapsed seconds.
+
+    // The current tick count: QueryPerformanceCounter on Windows, std::chrono::steady_clock
+    // elsewhere.
+    std::int64_t ticks();
+
+    // Seconds per tick, read from the OS once.
+    double tick_seconds();
+  } // namespace os
+} // namespace styx
+
+#if defined( _WIN32 )
+
+// The few Win32 calls styx makes, declared here instead of including <windows.h>, so that styx
+// doesn't bring windows.h's macros (min, max, near, far, small and thousands more) into the
+// code that includes it.
+//
+// Each declaration has exactly the type windows.h gives the function, and the structs they take
+// are only named (union _LARGE_INTEGER, struct _SYSTEM_INFO), never defined. So windows.h may
+// be included before or after styx: the declarations agree and nothing is defined twice. styx
+// passes its own layouts of those structs through a cast.
+//
+// Define STYX_INCLUDE_WINDOWS_H to have styx include the real <windows.h> first, before any of
+// its own code (styx.h). styx's tests do, so a name that one of windows.h's macros would break,
+// in code that includes windows.h before styx, breaks the tests too.
+
+#if defined( _WIN32 )
+
+#if defined( _WIN64 )
+typedef unsigned long long styx_win32_size; // SIZE_T
+#else
+typedef unsigned long styx_win32_size;
+#endif
+
+extern "C" {
+union _LARGE_INTEGER;
+struct _SYSTEM_INFO;
+__declspec( dllimport ) int __stdcall  QueryPerformanceCounter( union _LARGE_INTEGER *count );
+__declspec( dllimport ) int __stdcall  QueryPerformanceFrequency( union _LARGE_INTEGER *frequency );
+__declspec( dllimport ) void __stdcall GetSystemInfo( struct _SYSTEM_INFO *info );
+__declspec( dllimport ) void *__stdcall VirtualAlloc(
+  void *address, styx_win32_size size, unsigned long type, unsigned long protect
+);
+__declspec( dllimport ) int __stdcall VirtualFree(
+  void *address, styx_win32_size size, unsigned long type
+);
+}
+
+namespace styx {
+  namespace os {
+    namespace helpers {
+      // windows.h's values, under styx's own names.
+      constexpr unsigned long win32_mem_commit     = 0x1000;
+      constexpr unsigned long win32_mem_reserve    = 0x2000;
+      constexpr unsigned long win32_mem_decommit   = 0x4000;
+      constexpr unsigned long win32_mem_release    = 0x8000;
+      constexpr unsigned long win32_page_noaccess  = 0x01;
+      constexpr unsigned long win32_page_readwrite = 0x04;
+
+      // SYSTEM_INFO's layout, for GetSystemInfo.
+      struct win32_system_info {
+        unsigned long   oem_id;
+        unsigned long   page_size;
+        void           *minimum_address;
+        void           *maximum_address;
+        styx_win32_size active_processor_mask;
+        unsigned long   processor_count;
+        unsigned long   processor_type;
+        unsigned long   allocation_granularity;
+        unsigned short  processor_level;
+        unsigned short  processor_revision;
+      };
+    } // namespace helpers
+  } // namespace os
+} // namespace styx
+
+#endif
+
+namespace styx {
+  namespace os {
+    inline std::int64_t ticks() {
+      long long now = 0; // a LARGE_INTEGER
+      QueryPerformanceCounter( reinterpret_cast<union _LARGE_INTEGER *>( &now ) );
+      return std::int64_t( now );
+    }
+
+    inline double tick_seconds() {
+      static const double cached = []() {
+        long long freq = 0; // a LARGE_INTEGER
+        QueryPerformanceFrequency( reinterpret_cast<union _LARGE_INTEGER *>( &freq ) );
+        return 1.0 / double( freq );
+      }();
+      return cached;
+    }
+  } // namespace os
+} // namespace styx
+
+#else
+#include <chrono>
+
+namespace styx {
+  namespace os {
+    inline std::int64_t ticks() {
+      return std::int64_t( std::chrono::steady_clock::now().time_since_epoch().count() );
+    }
+
+    inline double tick_seconds() {
+      using period = std::chrono::steady_clock::period;
+      return double( period::num ) / double( period::den );
+    }
+  } // namespace os
+} // namespace styx
+#endif
+#include <cstddef>
+
+namespace styx {
+  // The OS page calls styx::mem's arenas are built on: reserve address space, then commit
+  // pages of it as they are needed. A new platform gets its own branch of these five functions
+  // in memory.inl.
+  //
+  // Reserved memory costs address space but no RAM; committed memory can be read and written
+  // and reads as zero until it is first written. Addresses passed to commit, decommit and
+  // release must lie inside one reservation, start on a page boundary and cover whole pages
+  // (multiples of info().page_size).
+  namespace os {
+    struct page_info {
+      std::size_t page_size;           // commit granularity: 4 KiB on x86-64
+      std::size_t reserve_granularity; // reservations start on multiples of this (64 KiB on
+                                       // Windows, the page size elsewhere)
+    };
+
+    // The page size and reserve granularity, read from the OS once.
+    page_info info();
+
+    // Reserves `bytes` of address space, not yet usable. Returns nullptr on failure.
+    void *reserve( std::size_t bytes );
+
+    // Makes [p, p + bytes) readable and writable. Committing pages that are already committed is
+    // allowed and keeps their contents. Returns false on failure (on Windows when the commit
+    // limit, RAM plus page file, is reached).
+    bool commit( void *p, std::size_t bytes );
+
+    // Gives the RAM of [p, p + bytes) back to the OS and makes the range inaccessible again; it
+    // stays reserved, and a later commit gives zeroed pages.
+    void decommit( void *p, std::size_t bytes );
+
+    // Releases a whole reservation: `p` and `bytes` as returned by and passed to reserve().
+    void release( void *p, std::size_t bytes );
+  } // namespace os
+} // namespace styx
+
+#if defined( _WIN32 )
+
+namespace styx {
+  namespace os {
+    inline page_info info() {
+      static const page_info cached = []() {
+        helpers::win32_system_info si = {};
+        GetSystemInfo( reinterpret_cast<struct _SYSTEM_INFO *>( &si ) );
+        return page_info{ std::size_t( si.page_size ), std::size_t( si.allocation_granularity ) };
+      }();
+      return cached;
+    }
+
+    inline void *reserve( std::size_t bytes ) {
+      return VirtualAlloc(
+        nullptr, bytes, helpers::win32_mem_reserve, helpers::win32_page_noaccess
+      );
+    }
+
+    inline bool commit( void *p, std::size_t bytes ) {
+      return VirtualAlloc( p, bytes, helpers::win32_mem_commit, helpers::win32_page_readwrite ) !=
+             nullptr;
+    }
+
+    inline void decommit( void *p, std::size_t bytes ) {
+      // MEM_DECOMMIT is what this call is for; MSVC's analyzer warns about it (C6250) as if
+      // MEM_RELEASE had been meant.
+      VirtualFree( p, bytes, helpers::win32_mem_decommit );
+    }
+
+    inline void release( void *p, std::size_t bytes ) {
+      (void)bytes; // MEM_RELEASE takes size 0 and frees the whole reservation
+      VirtualFree( p, 0, helpers::win32_mem_release );
+    }
+  } // namespace os
+} // namespace styx
+
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+
+// MAP_NORESERVE: don't reserve swap for the range (matters where overcommit is off). macOS has
+// no such flag and needs none.
+#if defined( MAP_NORESERVE )
+#define STYX_MEM_MAP_NORESERVE MAP_NORESERVE
+#else
+#define STYX_MEM_MAP_NORESERVE 0
+#endif
+
+namespace styx {
+  namespace os {
+    inline page_info info() {
+      static const page_info cached = []() {
+        const std::size_t page = std::size_t( sysconf( _SC_PAGESIZE ) );
+        return page_info{ page, page };
+      }();
+      return cached;
+    }
+
+    inline void *reserve( std::size_t bytes ) {
+      void *p = mmap(
+        nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
+      );
+      if( p == MAP_FAILED ) {
+        return nullptr;
+      }
+      return p;
+    }
+
+    inline bool commit( void *p, std::size_t bytes ) {
+      return mprotect( p, bytes, PROT_READ | PROT_WRITE ) == 0;
+    }
+
+    inline void decommit( void *p, std::size_t bytes ) {
+      // Map fresh inaccessible pages over the range: drops the old pages and their RAM at once,
+      // on Linux and macOS alike (mprotect alone would keep the contents, and macOS's
+      // MADV_DONTNEED doesn't free right away).
+      mmap(
+        p, bytes, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
+      );
+    }
+
+    inline void release( void *p, std::size_t bytes ) { munmap( p, bytes ); }
+  } // namespace os
+} // namespace styx
+
+#undef STYX_MEM_MAP_NORESERVE
+#endif
+
+#endif // STYX_LAYER_OS
+
+#ifndef STYX_LAYER_MEMORY
+#define STYX_LAYER_MEMORY
+
+// styx::mem: memory for styx's higher-level code. styx never allocates behind the caller's back;
+// code that needs memory takes it from an arena the caller owns.
+
+
+#include <cstddef>
+#include <cstdint>
+
+namespace styx {
+  namespace mem {
+    class memory_tracker;
+    struct arena_state;
+
+    // An arena's place in its memory_tracker's list of arenas: the list runs through the
+    // arenas' own states (an intrusive doubly linked list), so a tracker allocates nothing.
+    // All null when the arena isn't tracked.
+    struct arena_link {
+      memory_tracker *tracker;
+      arena_state    *prev;
+      arena_state    *next;
+    };
+
+    // The state every arena kind has, and all that a push and a reset need: a plain struct held
+    // as a member by each arena class. The shared code is the free functions in
+    // helpers/arena_helpers.inl (namespace helpers, not part of the API), so the arena classes
+    // are thin and share no base class. The struct is visible only because the refs point at
+    // it; use the arena classes' members, not its fields.
+    //
+    // Everything in an arena has one lifetime: it is pushed during one phase and dies together
+    // at the next reset, unless pop() ends the last pushes early.
+    //
+    // pop( bytes ) rewinds the position by `bytes`: a partial reset of the last pushes, whose
+    // memory the next pushes reuse. It returns false, changing nothing, when fewer bytes are in
+    // use. It keeps the memory (committed pages stay committed) and
+    // isn't counted as a reset. It is not thread safe: it pops whatever was pushed last, so on
+    // an arena shared between users it suits one owner rewinding its own pushes, with nothing
+    // pushed after them. A push's alignment padding stays below the popped bytes, so popping
+    // exactly what a push asked for undoes it but for that padding.
+    struct arena_state {
+      char       *data;       // first usable byte
+      std::size_t pos;        // bytes in use
+      std::size_t end;        // bytes usable now (committed); a push past it takes the slow path
+      std::size_t cap;        // bytes it can ever hold; end < cap means it can grow
+      std::size_t step;       // bytes committed per grow (unused while end == cap)
+      std::size_t initial;    // bytes kept committed by reset_and_decommit (growing only)
+      std::size_t reserved;   // bytes reserved from the OS, for release (0: not the arena's own)
+      std::size_t lead;       // bytes from the reservation's start to data (an alignment above
+                              // the reserve granularity); release frees from data - lead
+      std::size_t data_align; // the largest power of two data is a multiple of (0: no data);
+                              // a push aligned to at most this aligns pos alone
+      std::size_t high;       // the most pos was before any rewind; the peak is max( high, pos )
+      std::size_t resets; // resets and releases so far (not pops), so a collection can check under
+                          // STYX_MEM_CHECK that its memory hasn't been reset under it
+      arena_link link;    // its tracker's list, if tracked
+      // pos, end and high are written with relaxed atomic stores, so a memory_tracker may read
+      // them from another thread while the arena is pushed to.
+    };
+  } // namespace mem
+} // namespace styx
+
+#include <cstddef>
+
+// Included by arena.h after arena_state: memory_tracker needs only a pointer to it.
+
+namespace styx {
+  namespace mem {
+    struct arena_state;
+    namespace helpers {
+      struct tracker_list;
+    }
+
+    // One arena's numbers, in bytes, read when asked.
+    struct arena_stats {
+      std::size_t in_use;    // bytes pushed since the last reset (pos)
+      std::size_t peak;      // the most in use at any time since creation (exact)
+      std::size_t committed; // bytes committed from the OS and usable (0 for a buffer arena)
+      std::size_t reserved;  // bytes of address space reserved from the OS (0 for a buffer arena)
+    };
+
+    // The sums over a tracker's arenas, from its last update(). The sums are exact at the moment
+    // of the update; their _peak fields are the largest sums seen by any update so far, so a
+    // peak that rises and falls between two updates is missed. `peaks` is the sum of the arenas'
+    // own exact peaks: at least the true peak of `in_use`, more if the arenas peaked at
+    // different times.
+    struct memory_report {
+      std::size_t arenas;
+      std::size_t in_use, in_use_peak;
+      std::size_t peaks;
+      std::size_t committed, committed_peak;
+      std::size_t reserved, reserved_peak;
+    };
+
+    // Memory statistics for a set of arenas, by polling: the arenas count nothing, and update()
+    // reads each tracked arena's position, committed and reserved bytes and its peak. Give a
+    // tracker to an arena's constructor (the optional last parameter) to track it; several
+    // trackers give usage per subsystem. An arena is in at most one tracker, keeps its place
+    // through moves (a moved-to arena takes the moved-from one's place; move assignment drops
+    // the target's old arena from its tracker), and leaves on destruction or release().
+    //
+    // The tracked arenas form a list through their own states (an intrusive doubly linked list,
+    // arena_link), so a tracker allocates nothing and can live anywhere, the stack included. It
+    // can't be copied. A move hands its arenas and last report to the new tracker (it walks the
+    // list to point each arena at it) and leaves the old one empty; move assignment first lets go
+    // of the target's own arenas. So a struct holding a tracker and its arenas can be moved
+    // (declare the tracker before the arenas: their constructors use it). Destroying a tracker
+    // first leaves its arenas untracked and usable.
+    //
+    // Threads: update(), and every construction, move, release and destruction of the tracked
+    // arenas, happen on one thread. Pushes, resets and grows may happen on any thread (one at a
+    // time per arena, as always) while update() runs: the arenas write what it reads with
+    // relaxed atomic stores, and it reads with relaxed atomic loads, so a push costs the same
+    // as without tracking.
+    class memory_tracker {
+      public:
+      memory_tracker() = default;
+      ~memory_tracker();
+      memory_tracker( const memory_tracker & )            = delete;
+      memory_tracker &operator=( const memory_tracker & ) = delete;
+      memory_tracker( memory_tracker &&other ) noexcept;
+      memory_tracker &operator=( memory_tracker &&other ) noexcept;
+
+      // Reads every tracked arena, updates the report and returns it.
+      memory_report update();
+      // The report of the last update() (all zeros before the first).
+      memory_report report() const { return last_; }
+      // Calls f( const arena_stats & ) for each tracked arena, read now.
+      template <class F> void for_each( F f ) const;
+
+      private:
+      friend struct helpers::tracker_list;
+      arena_state  *head_ = nullptr;
+      memory_report last_ = {};
+    };
+  } // namespace mem
+} // namespace styx
+
+namespace styx {
+  namespace mem {
+
+    // A non-owning handle to any arena, for functions that push into memory the caller owns.
+    // It can push but not reset: the lifetime belongs to the arena's owner. It points at the
+    // state inside its arena object, so it is valid while that object lives, and must not be
+    // kept across a move of the arena (the moved-from arena is empty, so a push through such a
+    // ref fails as on a full arena while the source exists).
+    class arena_ref {
+      public:
+      explicit arena_ref( arena_state &s ) : s_( &s ) {}
+
+      // `size` bytes aligned to `align` (a power of two). push_bytes never returns null: on a
+      // full arena it reports through STYX_MEM_FAIL and aborts. try_push_bytes returns nullptr
+      // instead. The _zeroed forms zero the bytes; the others leave them as they were.
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Objects of a trivially destructible T, aligned to alignof( T ) and constructed in place
+      // (the same as the typed arenas' pushes): push<T>() default-initialises one, push( value )
+      // copies value, push_array<T>( n ) makes n in a row, push_array( values, n ) copies n from
+      // values. The _zeroed forms zero the bytes first; the try_ forms return nullptr when the
+      // arena is full.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
+      // Resizes the block at p, `old_size` bytes, to `new_size` bytes in place, when it is the
+      // arena's last push (it ends at the position) and the new size fits (a growing arena
+      // commits more if it must). True when it did; false changes nothing, and the caller
+      // pushes a new block and copies. Shrinking the last block always succeeds. This is how
+      // a collection grows without copying while nothing has been pushed after it.
+      bool resize_last( void *p, std::size_t old_size, std::size_t new_size );
+
+      std::size_t pos() const;
+      std::size_t capacity() const;
+      std::size_t high_water() const;       // the most bytes in use at any time since creation
+      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
+
+      // How many times the arena has been reset or released: a collection that keeps the count
+      // from when it was made can check, under STYX_MEM_CHECK, that its memory is still valid.
+      std::size_t reset_count() const;
+
+      // Whether both refs push into the same arena: for functions that need their work memory
+      // apart from their output.
+      bool same_arena( const arena_ref &other ) const;
+
+      private:
+      arena_state *s_;
+    };
+
+    // An arena over memory the caller owns (a static buffer, the stack, memory from another
+    // allocator). It never frees that memory and never grows; the whole buffer is usable.
+    class buffer_arena {
+      public:
+      buffer_arena( void *memory, std::size_t bytes, memory_tracker *tracker = nullptr );
+      ~buffer_arena(); // lets go of the buffer (and unpoisons it under STYX_MEM_POISON)
+      buffer_arena( const buffer_arena & )            = delete;
+      buffer_arena &operator=( const buffer_arena & ) = delete;
+      buffer_arena( buffer_arena &&other ) noexcept;
+      buffer_arena &operator=( buffer_arena &&other ) noexcept;
+
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Typed pushes, as on arena_ref.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
+      std::size_t pos() const;
+      std::size_t capacity() const;
+      std::size_t high_water() const;       // the most bytes in use at any time since creation
+      void        reset();                  // ends the lifetime of everything in it; O(1)
+      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
+      void        release(); // lets go of the buffer (the caller still owns it); then empty
+                  operator arena_ref();
+
+      private:
+      arena_state s_;
+    };
+
+    // An arena of `bytes` taken from the OS at creation (reserved and committed at once) and
+    // given back by the destructor or release(). It never grows. The OS hands out whole pages,
+    // so it takes `bytes` rounded up to the page size; capacity() is `bytes`. If the OS refuses
+    // the memory, construction reports through STYX_MEM_FAIL and aborts.
+    class fixed_arena {
+      public:
+      explicit fixed_arena( std::size_t bytes, memory_tracker *tracker = nullptr );
+      ~fixed_arena();
+      fixed_arena( const fixed_arena & )            = delete;
+      fixed_arena &operator=( const fixed_arena & ) = delete;
+      fixed_arena( fixed_arena &&other ) noexcept;
+      fixed_arena &operator=( fixed_arena &&other ) noexcept;
+
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Typed pushes, as on arena_ref.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
+      std::size_t pos() const;
+      std::size_t capacity() const;
+      std::size_t high_water() const; // the most bytes in use at any time since creation
+      void        reset(); // ends the lifetime of everything in it; O(1), keeps the memory
+      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
+      void        release();                // gives the memory back to the OS now; then empty
+                  operator arena_ref();
+
+      private:
+      arena_state s_;
+    };
+
+    // An arena over `cap` bytes of address space reserved from the OS at creation, committed as
+    // it fills: `initial` bytes at creation, then at least `step` bytes at a time as pushes pass
+    // the committed end. All three are the caller's choice, with no defaults: `initial` is what
+    // the arena is expected to hold (so a known fill doesn't grow step by step), `cap` the most
+    // it may ever hold. initial <= cap, and step > 0 when initial < cap.
+    //
+    // All sizes are in bytes, so they mean the same on every platform (pages are 4 KiB on x64,
+    // 16 KiB on Apple Silicon, 64 KiB on some ARM Linux). The OS commits whole pages, so
+    // `initial` and `step` are rounded up to the page size; that wastes nothing, since every
+    // committed byte below `cap` can be pushed. A small step only costs more OS calls (one per
+    // grow); committed pages take RAM only when first written. Bad sizes, or an OS that refuses the
+    // reserve or the initial commit, are reported through STYX_MEM_FAIL, then abort. The memory
+    // never moves, so pointers into it stay valid as it grows. Given back by the destructor or
+    // release().
+    class growing_arena {
+      public:
+      growing_arena(
+        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
+      );
+      ~growing_arena();
+      growing_arena( const growing_arena & )            = delete;
+      growing_arena &operator=( const growing_arena & ) = delete;
+      growing_arena( growing_arena &&other ) noexcept;
+      growing_arena &operator=( growing_arena &&other ) noexcept;
+
+      void *push_bytes( std::size_t size, std::size_t align );
+      void *try_push_bytes( std::size_t size, std::size_t align );
+      void *push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+
+      // Typed pushes, as on arena_ref.
+      template <class T> T *push();
+      template <class T> T *push( const T &value );
+      template <class T> T *push_array( std::size_t n );
+      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *try_push();
+      template <class T> T *try_push( const T &value );
+      template <class T> T *try_push_array( std::size_t n );
+      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *push_zeroed();
+      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_zeroed();
+      template <class T> T *try_push_array_zeroed( std::size_t n );
+
+      std::size_t pos() const;
+      std::size_t capacity() const;
+      std::size_t committed() const;  // bytes usable without another commit
+      std::size_t high_water() const; // the most bytes in use at any time since creation
+      void        reset();            // ends the lifetime of everything in it; O(1), keeps commits
+      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
+      void        reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
+      void        release();            // gives the memory back to the OS now; then empty
+                  operator arena_ref();
+
+      private:
+      arena_state s_;
+    };
+  } // namespace mem
+} // namespace styx
+
+// STYX_MEM_FAIL( msg ) reports an arena that can't give what was asked (a push on a full arena,
+// an OS that refuses memory). By default it prints the message to stderr. Define it before
+// including styx to report another way (a log, a breakpoint); it may return: the arena code
+// aborts right after it, since it has no memory to hand out. A hook that throws or longjmps
+// never comes back, so that works too.
+#ifndef STYX_MEM_FAIL
+#define STYX_MEM_FAIL( msg ) ::styx::mem::helpers::report( msg )
+#endif
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+
+// The arenas' shared code (namespace styx::mem::helpers, not part of the API): the push, grow,
+// reset and release logic over an arena_state, and the OS setup of each kind. The arena classes
+// in arena.h are thin one-line calls into these. Code outside styx::mem calls them at its own
+// risk: they may change without notice.
+
+// STYX_MEM_POISON (opt-in, any build): keep the memory at and above an arena's position from
+// being used by mistake. Built with AddressSanitizer, the arenas poison [pos, end): pushes
+// unpoison what they hand out, a reset or rewind poisons what it frees, a grow poisons the new
+// pages, and any access above the position is reported with its stack. Without ASan, a reset or
+// rewind fills what it frees with 0xDD, so a stale read shows obvious garbage. Without
+// STYX_MEM_POISON the hooks below are empty and a reset is one store.
+// STYX_MEM_ASAN is set here (not by the user) when both are on.
+#if defined( STYX_MEM_POISON ) && !defined( STYX_MEM_ASAN )
+#if defined( __SANITIZE_ADDRESS__ )
+#define STYX_MEM_ASAN 1
+#elif defined( __has_feature )
+#if __has_feature( address_sanitizer )
+#define STYX_MEM_ASAN 1
+#endif
+#endif
+#endif
+#if defined( STYX_MEM_ASAN )
+#include <sanitizer/asan_interface.h>
+#endif
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h> // __iso_volatile_load64 / store64
+#endif
+
+namespace styx {
+  namespace mem {
+    namespace helpers {
+      inline void report( const char *msg ) {
+        std::fputs( msg, stderr );
+        std::fputc( '\n', stderr );
+        std::fflush( stderr );
+      }
+
+      // abort() without MSVC's debug-runtime dialog and crash report, as the alignment check's
+      // align_fail does; the program ends with exit code 3 as on a plain abort().
+      [[noreturn]] inline void abort_quietly() {
+#if defined( _MSC_VER )
+        _set_abort_behavior( 0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT );
+#endif
+        std::abort();
+      }
+
+      // The fields a memory_tracker polls (pos, end, high) are written with a relaxed atomic
+      // store and read by the tracker with a relaxed atomic load, through compiler intrinsics
+      // (no <atomic>: the state stays a plain copyable struct). On x86-64 and ARM64 both are
+      // plain moves; they only make a read from another thread well-defined.
+      static_assert( sizeof( std::size_t ) == 8, "the relaxed stores are 64-bit" );
+      inline void store_relaxed( std::size_t &field, std::size_t value ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+        __iso_volatile_store64(
+          reinterpret_cast<volatile long long *>( &field ), static_cast<long long>( value )
+        );
+#else
+        __atomic_store_n( &field, value, __ATOMIC_RELAXED );
+#endif
+      }
+      inline std::size_t load_relaxed( const std::size_t &field ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+        return static_cast<std::size_t>(
+          __iso_volatile_load64( reinterpret_cast<const volatile long long *>( &field ) )
+        );
+#else
+        return __atomic_load_n( &field, __ATOMIC_RELAXED );
+#endif
+      }
+
+      // The most bytes the arena has held: high keeps the peaks of earlier fills (rewind_to
+      // records them), pos is the current one.
+      inline std::size_t high_water( const arena_state &s ) {
+        return s.pos > s.high ? s.pos : s.high;
+      }
+
+      // The byte a reset fills freed memory with under STYX_MEM_POISON without ASan.
+      constexpr unsigned char poison_fill = 0xDD;
+
+      // The poison hooks (see STYX_MEM_POISON above); empty without it.
+
+      // [p, p + n) is no longer in use: poisoned under ASan, filled with poison_fill without.
+      inline void poison_freed( char *p, std::size_t n ) {
+#if defined( STYX_MEM_ASAN )
+        ASAN_POISON_MEMORY_REGION( p, n );
+#elif defined( STYX_MEM_POISON )
+        std::memset( p, poison_fill, n );
+#else
+        (void)p;
+        (void)n;
+#endif
+      }
+
+      // [p, p + n) is new, not yet pushed memory: poisoned under ASan (it is fresh, so nothing
+      // to fill without).
+      inline void poison_new( char *p, std::size_t n ) {
+#if defined( STYX_MEM_ASAN )
+        ASAN_POISON_MEMORY_REGION( p, n );
+#else
+        (void)p;
+        (void)n;
+#endif
+      }
+
+      // [p, p + n) is handed out by a push, or given back to its owner (a released buffer, OS
+      // memory about to be released): unpoisoned under ASan.
+      inline void unpoison( char *p, std::size_t n ) {
+#if defined( STYX_MEM_ASAN )
+        ASAN_UNPOISON_MEMORY_REGION( p, n );
+#else
+        (void)p;
+        (void)n;
+#endif
+      }
+
+      // The state of an arena that owns nothing: a moved-from or released one. end == cap == 0,
+      // so every push takes the slow path and finds it full. The make_ functions start from it
+      // and set the fields they need.
+      inline arena_state empty_state() {
+        return arena_state{}; // every field zero or null
+      }
+
+      // A memory_tracker's list of arenas (memory_tracker.h), run through the arenas' own states:
+      // the arena classes call these from their constructors, moves, release and destructor,
+      // the tracker from its destructor. All on the tracker's thread.
+      struct tracker_list {
+        // Puts s at the head of t's list; nothing when t is null.
+        static void link( arena_state &s, memory_tracker *t ) {
+          if( t == nullptr ) {
+            return;
+          }
+          s.link = arena_link{ t, nullptr, t->head_ };
+          if( t->head_ != nullptr ) {
+            t->head_->link.prev = &s;
+          }
+          t->head_ = &s;
+        }
+        // Takes s out of its tracker's list, if it is in one.
+        static void unlink( arena_state &s ) {
+          memory_tracker *t = s.link.tracker;
+          if( t == nullptr ) {
+            return;
+          }
+          if( s.link.prev != nullptr ) {
+            s.link.prev->link.next = s.link.next;
+          } else {
+            t->head_ = s.link.next;
+          }
+          if( s.link.next != nullptr ) {
+            s.link.next->link.prev = s.link.prev;
+          }
+          s.link = arena_link{ nullptr, nullptr, nullptr };
+        }
+        // s is a copy of a tracked state at a new address (a move): its neighbours, or the
+        // tracker's head, now point at s instead of the old address.
+        static void moved_to( arena_state &s ) {
+          memory_tracker *t = s.link.tracker;
+          if( t == nullptr ) {
+            return;
+          }
+          if( s.link.prev != nullptr ) {
+            s.link.prev->link.next = &s;
+          } else {
+            t->head_ = &s;
+          }
+          if( s.link.next != nullptr ) {
+            s.link.next->link.prev = &s;
+          }
+        }
+        // t has taken over another tracker's list (a move): every arena in it now points at t.
+        static void adopt( memory_tracker &t ) {
+          for( arena_state *s = t.head_; s != nullptr; s = s->link.next ) {
+            s->link.tracker = &t;
+          }
+        }
+        // Every arena in t's list leaves it (t is being destroyed, or move-assigned to).
+        static void clear( memory_tracker &t ) {
+          arena_state *s = t.head_;
+          while( s != nullptr ) {
+            arena_state *next = s->link.next;
+            s->link           = arena_link{ nullptr, nullptr, nullptr };
+            s                 = next;
+          }
+          t.head_ = nullptr;
+        }
+      };
+
+      // A move constructor's body: `to` was copied from `from`; it takes from's place in its
+      // tracker's list, and from is left empty.
+      inline void moved( arena_state &to, arena_state &from ) {
+        tracker_list::moved_to( to );
+        from = empty_state();
+      }
+
+      inline void release( arena_state &s );
+
+      // A move assignment: the old state of `to` ends (released, and out of its tracker), then
+      // `to` takes `from`'s state and its place in its tracker's list.
+      inline void move_assign( arena_state &to, arena_state &from ) {
+        if( &to == &from ) {
+          return;
+        }
+        release( to );
+        to = from;
+        moved( to, from );
+      }
+
+      // The position the next push aligned to `align` starts at. Aligns the real address, so
+      // memory that doesn't start aligned (a buffer_arena's) still gives aligned pushes.
+      // The largest power of two p is a multiple of (0 for nullptr): an arena's data_align.
+      inline std::size_t address_align( const void *p ) {
+        const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( p );
+        return std::size_t( a & ( ~a + 1 ) );
+      }
+
+      // The first position at or after pos whose address is a multiple of `align`. When the
+      // data is aligned at least as much (the usual case: OS arenas start on a page), aligning
+      // pos is enough; only a larger alignment needs the data's address. Keeping the address
+      // out of the usual case takes two operations off the chain from one push's pos to the
+      // next (explorations/arena_push).
+      STYX_NOINLINE inline std::size_t aligned_pos_by_address(
+        const arena_state &s, std::size_t align
+      ) {
+        const std::uintptr_t base    = reinterpret_cast<std::uintptr_t>( s.data );
+        const std::uintptr_t mask    = std::uintptr_t( align - 1 );
+        const std::uintptr_t aligned = ( base + s.pos + mask ) & ~mask;
+        return std::size_t( aligned - base );
+      }
+      inline std::size_t aligned_pos( const arena_state &s, std::size_t align ) {
+        if( !STYX_LIKELY( align <= s.data_align ) ) {
+          return aligned_pos_by_address( s, align ); // rare: kept out of the push's code
+        }
+        const std::size_t mask = align - 1;
+        return ( s.pos + mask ) & ~mask;
+      }
+
+      // Where a push of `size` bytes aligned to `align` would start, if it fits in what is usable
+      // now: true and `start` set, or false.
+      inline bool fits(
+        const arena_state &s, std::size_t size, std::size_t align, std::size_t &start
+      ) {
+        start = aligned_pos( s, align );
+        return start <= s.end && size <= s.end - start;
+      }
+
+      inline std::size_t round_up( std::size_t n, std::size_t to ) {
+        return ( n + to - 1 ) / to * to;
+      }
+
+      // Whether a push of `size` bytes aligned to `align` would fit below `cap` if the arena
+      // grew all the way: true and `start` set, or false.
+      inline bool fits_cap(
+        const arena_state &s, std::size_t size, std::size_t align, std::size_t &start
+      ) {
+        start = aligned_pos( s, align );
+        return start <= s.cap && size <= s.cap - start;
+      }
+
+      // Commits more of the reserve so that `end` reaches at least `needed`: a whole `step` at
+      // least, or what the push needs if that is more, never past `cap`. `end` is a whole number
+      // of pages until it reaches `cap`, so the commit starts on a page. False if the OS refuses.
+      inline bool grow( arena_state &s, std::size_t needed ) {
+        const std::size_t page = os::info().page_size;
+        std::size_t       to   = s.end + s.step;
+        if( to < needed ) {
+          to = round_up( needed, page );
+        }
+        if( to > s.reserved ) {
+          to = s.reserved;
+        }
+        if( !os::commit( s.data + s.end, to - s.end ) ) {
+          return false;
+        }
+        const std::size_t old_end = s.end;
+        store_relaxed( s.end, to < s.cap ? to : s.cap );
+        poison_new( s.data + old_end, s.end - old_end );
+        return true;
+      }
+
+      // The slow path: the push doesn't fit in what is usable now. An arena with end < cap
+      // grows; the fixed kinds (end == cap) are full. nullptr when the push doesn't fit below
+      // cap or the OS refuses the commit.
+      STYX_NOINLINE inline void *push_slow( arena_state &s, std::size_t size, std::size_t align ) {
+        std::size_t start;
+        if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
+          return nullptr;
+        }
+        store_relaxed( s.pos, start + size );
+        unpoison( s.data + start, size );
+        return s.data + start;
+      }
+
+      [[noreturn]] STYX_NOINLINE inline void push_fail(
+        const arena_state &s, std::size_t size, std::size_t align, const char *kind
+      ) {
+        char        msg[256];
+        std::size_t start;
+        if( s.end < s.cap && fits_cap( s, size, align, start ) ) {
+          std::snprintf(
+            msg, sizeof msg,
+            "styx: %s: the OS refused to commit memory for a push of %zu bytes (align %zu) at "
+            "position %zu",
+            kind, size, align, s.pos
+          );
+        } else {
+          std::snprintf(
+            msg, sizeof msg, "styx: %s full: push of %zu bytes (align %zu) at position %zu of %zu",
+            kind, size, align, s.pos, s.cap
+          );
+        }
+        STYX_MEM_FAIL( msg );
+        abort_quietly();
+      }
+
+      // `size` bytes aligned to `align` (a power of two), or nullptr when the arena is full.
+      inline void *try_push( arena_state &s, std::size_t size, std::size_t align ) {
+        std::size_t start;
+        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
+          store_relaxed( s.pos, start + size );
+          unpoison( s.data + start, size );
+          return s.data + start;
+        }
+        return push_slow( s, size, align );
+      }
+
+      // As try_push, but never null: a full arena is reported through STYX_MEM_FAIL, then abort.
+      inline void *push( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
+        std::size_t start;
+        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
+          store_relaxed( s.pos, start + size );
+          unpoison( s.data + start, size );
+          return s.data + start;
+        }
+        void *p = push_slow( s, size, align );
+        if( p == nullptr ) {
+          push_fail( s, size, align, kind );
+        }
+        return p;
+      }
+
+      inline void *zeroed( void *p, std::size_t size ) {
+        if( p != nullptr ) {
+          std::memset( p, 0, size );
+        }
+        return p;
+      }
+
+      // Moves the position down to `pos` (at or below it), freeing what was above, without
+      // counting a reset: rewind_to and resize_last share it.
+      inline void lower_pos( arena_state &s, std::size_t pos ) {
+        if( pos < s.pos ) {
+          poison_freed( s.data + pos, s.pos - pos );
+        }
+        if( s.pos > s.high ) {
+          store_relaxed( s.high, s.pos ); // the fill being rewound may be the peak
+        }
+        store_relaxed( s.pos, pos );
+      }
+
+      // Moves the position back to `pos`, ending the lifetime of everything above it, and counts
+      // a reset. reset() is rewind_to( s, 0 ); last-in-first-out marks, if ever added, would
+      // rewind to a saved pos.
+      inline void rewind_to( arena_state &s, std::size_t pos ) {
+        lower_pos( s, pos );
+        ++s.resets;
+      }
+
+      // Resizes the block at p, `old_size` bytes, to `new_size` in place when it ends at the
+      // position and the new size fits below cap, committing more on a growing arena. True when
+      // it did; false leaves the arena as it was. The block's end is compared as an address,
+      // so a p from another arena is simply not the last block.
+      inline bool resize_last(
+        arena_state &s, void *p, std::size_t old_size, std::size_t new_size
+      ) {
+        const std::uintptr_t block = reinterpret_cast<std::uintptr_t>( p );
+        if(
+          s.data == nullptr || old_size > s.pos ||
+          block + old_size != reinterpret_cast<std::uintptr_t>( s.data ) + s.pos
+        ) {
+          return false;
+        }
+        const std::size_t start = s.pos - old_size;
+        if( new_size <= old_size ) {
+          lower_pos( s, start + new_size );
+          return true;
+        }
+        if( new_size > s.end - start ) {
+          if( s.end == s.cap || new_size > s.cap - start || !grow( s, start + new_size ) ) {
+            return false;
+          }
+        }
+        unpoison( s.data + s.pos, new_size - old_size );
+        store_relaxed( s.pos, start + new_size );
+        return true;
+      }
+
+      // Gives an arena's OS memory back, if it owns any, and leaves the state empty. A buffer goes
+      // back to its owner unpoisoned. The reset count goes on, so a collection made before the
+      // release sees it changed.
+      inline void release( arena_state &s ) {
+        tracker_list::unlink( s );
+        unpoison( s.data, s.end );
+        if( s.reserved != 0 ) {
+          os::release( s.data - s.lead, s.reserved );
+        }
+        const std::size_t resets = s.resets + 1;
+        s                        = empty_state();
+        s.resets                 = resets;
+      }
+
+      [[noreturn]] inline void fail( const char *msg ) {
+        STYX_MEM_FAIL( msg );
+        abort_quietly();
+      }
+
+      // Moves the position down by `bytes`, ending the lifetime of the last pushes, and keeps the
+      // memory for the pushes that follow; false, changing nothing, when fewer bytes are in use.
+      // Not counted as a reset: collections made earlier keep passing the STYX_MEM_CHECK reset
+      // check, so one whose memory was popped isn't caught.
+      inline bool pop( arena_state &s, std::size_t bytes ) {
+        if( bytes > s.pos ) {
+          return false;
+        }
+        lower_pos( s, s.pos - bytes );
+        return true;
+      }
+
+      // Reserves address space for `bytes` (a whole number of pages) of data starting at a
+      // multiple of `align`. A reservation starts on the reserve granularity (64 KiB on Windows,
+      // a page elsewhere); a larger alignment reserves `align` more and starts the data inside,
+      // `lead` bytes in. Returns the data, or nullptr if the OS refuses.
+      inline char *reserve_aligned(
+        std::size_t bytes, std::size_t align, std::size_t &reserved, std::size_t &lead
+      ) {
+        const std::size_t granularity = os::info().reserve_granularity;
+        const std::size_t extra       = align > granularity ? align : 0;
+        if( bytes > SIZE_MAX / 2 - extra ) {
+          return nullptr; // no address space is that large
+        }
+        reserved   = bytes + extra;
+        char *base = static_cast<char *>( os::reserve( reserved ) );
+        if( base == nullptr ) {
+          return nullptr;
+        }
+        const std::uintptr_t mask = std::uintptr_t( align - 1 );
+        char                *data =
+          reinterpret_cast<char *>( ( reinterpret_cast<std::uintptr_t>( base ) + mask ) & ~mask );
+        lead = std::size_t( data - base );
+        return data;
+      }
+
+      // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
+      inline arena_state make_buffer( void *memory, std::size_t bytes ) {
+        poison_new( static_cast<char *>( memory ), bytes );
+        arena_state s = empty_state();
+        s.data        = static_cast<char *>( memory );
+        s.end         = bytes;
+        s.cap         = bytes;
+        s.data_align  = address_align( memory );
+        return s;
+      }
+
+      // Rewinds to 0 and gives the committed pages above `initial` back to the OS. `initial` is
+      // a whole number of pages here (it is below end, so below cap), and the committed pages
+      // run to end rounded up to a page.
+      inline void reset_and_decommit( arena_state &s ) {
+        rewind_to( s, 0 );
+        if( s.end > s.initial ) {
+          const std::size_t top = round_up( s.end, os::info().page_size );
+          os::decommit( s.data + s.initial, top - s.initial );
+          store_relaxed( s.end, s.initial );
+        }
+      }
+
+      // The state of a fixed arena of `bytes`, its data aligned to `align`: reserved and
+      // committed at once. An OS refusal goes through STYX_MEM_FAIL, then abort.
+      inline arena_state make_fixed( std::size_t bytes, std::size_t align, const char *kind ) {
+        if( bytes == 0 ) {
+          return empty_state();
+        }
+        const std::size_t page     = os::info().page_size;
+        const std::size_t body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
+        std::size_t       reserved = 0, lead = 0;
+        char             *data = reserve_aligned( body, align, reserved, lead );
+        if( data != nullptr && !os::commit( data, body ) ) {
+          os::release( data - lead, reserved );
+          data = nullptr;
+        }
+        if( data == nullptr ) {
+          char msg[160];
+          std::snprintf( msg, sizeof msg, "styx: %s: the OS refused %zu bytes", kind, body );
+          fail( msg );
+        }
+        poison_new( data, bytes );
+        arena_state s = empty_state();
+        s.data        = data;
+        s.end         = bytes;
+        s.cap         = bytes;
+        s.reserved    = reserved;
+        s.lead        = lead;
+        s.data_align  = address_align( data );
+        return s;
+      }
+
+      // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
+      // `initial` committed. Bad sizes or an OS refusal go through STYX_MEM_FAIL, then abort.
+      inline arena_state make_growing(
+        std::size_t initial, std::size_t step, std::size_t cap, std::size_t align, const char *kind
+      ) {
+        char msg[192];
+        if( initial > cap || ( step == 0 && initial < cap ) ) {
+          std::snprintf(
+            msg, sizeof msg,
+            "styx: %s: bad sizes: initial %zu, step %zu, cap %zu (need initial <= cap, and step "
+            "> 0 when initial < cap)",
+            kind, initial, step, cap
+          );
+          fail( msg );
+        }
+        if( cap == 0 ) {
+          return empty_state();
+        }
+        const std::size_t page  = os::info().page_size;
+        const std::size_t body  = cap > SIZE_MAX / 2 ? cap : round_up( cap, page );
+        std::size_t       first = round_up( initial, page );
+        if( first > cap ) {
+          first = cap; // the whole reserve: commit it all, end == cap
+        }
+        std::size_t reserved = 0, lead = 0;
+        char       *data = reserve_aligned( body, align, reserved, lead );
+        if( data != nullptr && first != 0 && !os::commit( data, round_up( first, page ) ) ) {
+          os::release( data - lead, reserved );
+          data = nullptr;
+        }
+        if( data == nullptr ) {
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: the OS refused %zu bytes (%zu reserved)", kind,
+            round_up( first, page ), body
+          );
+          fail( msg );
+        }
+        const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
+        poison_new( data, first );
+        arena_state s = empty_state();
+        s.data        = data;
+        s.end         = first;
+        s.cap         = cap;
+        s.step        = grow_by;
+        s.initial     = first;
+        s.reserved    = reserved;
+        s.lead        = lead;
+        s.data_align  = address_align( data );
+        return s;
+      }
+    } // namespace helpers
+  } // namespace mem
+} // namespace styx
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <new>
+#include <type_traits>
+
+
+// The typed pushes' shared code (namespace styx::mem::helpers, not part of the API): element
+// sizes and the typed pushes, which construct T in what the untyped pushes return. The typed
+// classes in typed_arena.h, and the untyped arenas' push<T> members, are thin one-line calls
+// into these. Code outside styx::mem calls them at its own risk: they may change without
+// notice.
+
+namespace styx {
+  namespace mem {
+    namespace helpers {
+      // n elements of `size` bytes, or SIZE_MAX (which never fits) if that overflows.
+      inline std::size_t array_bytes( std::size_t n, std::size_t size ) {
+        return n > SIZE_MAX / size ? SIZE_MAX : n * size;
+      }
+
+      // n elements of `size` bytes, for a typed arena's sizes; an overflow goes through
+      // STYX_MEM_FAIL, then abort.
+      inline std::size_t element_bytes( std::size_t n, std::size_t size, const char *kind ) {
+        if( n > SIZE_MAX / size ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: %zu elements of %zu bytes is more than memory can hold",
+            kind, n, size
+          );
+          fail( msg );
+        }
+        return n * size;
+      }
+
+      // STYX_MEM_CHECK (opt-in, any build): the typed arenas' operator[] checks that the index is
+      // below count(), i.e. that the element lies below the position, and reports through
+      // STYX_MEM_FAIL, then aborts, if not. Without it, operator[] is a plain index.
+      inline void check_index(
+        const arena_state &s, std::size_t i, std::size_t size, const char *kind
+      ) {
+#if defined( STYX_MEM_CHECK )
+        if( i >= s.pos / size ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: index %zu out of range (count %zu)", kind, i, s.pos / size
+          );
+          fail( msg );
+        }
+#else
+        (void)s;
+        (void)i;
+        (void)size;
+        (void)kind;
+#endif
+      }
+
+      // The arenas never run destructors, so every typed push takes only trivially destructible
+      // types. The typed classes check it too, for a clearer error at the class.
+      // The typed arenas' pop: n elements of `size` bytes, or false when fewer are there.
+      inline bool typed_pop( arena_state &s, std::size_t n, std::size_t size ) {
+        return n <= s.pos / size && pop( s, n * size );
+      }
+      // The typed arenas' last(): the last element, or nullptr when there is none.
+      inline void *typed_last( const arena_state &s, std::size_t size ) {
+        return s.pos >= size ? s.data + s.pos - size : nullptr;
+      }
+
+      template <class T> void check_type() {
+        static_assert(
+          std::is_trivially_destructible<T>::value,
+          "styx arenas never run destructors: T must be trivially destructible"
+        );
+      }
+
+      template <class T> T *construct( void *p ) {
+        check_type<T>();
+        return p == nullptr ? nullptr : new( p ) T;
+      }
+      template <class T> T *construct( void *p, const T &value ) {
+        check_type<T>();
+        return p == nullptr ? nullptr : new( p ) T( value );
+      }
+      // As construct, for the pushes that never return null (push_array( 0 ) on an empty arena
+      // returns null, but constructs nothing): no null check, so the compiler doesn't test the
+      // arena's data on every push.
+      template <class T> T *place( void *p ) {
+        check_type<T>();
+        return new( p ) T;
+      }
+      template <class T> T *place( void *p, const T &value ) {
+        check_type<T>();
+        return new( p ) T( value );
+      }
+      template <class T> T *place_array( void *p, std::size_t n ) {
+        check_type<T>();
+        T *a = static_cast<T *>( p );
+        for( std::size_t i = 0; i < n; ++i ) {
+          new( a + i ) T;
+        }
+        return a;
+      }
+      // n elements copy-constructed from values[0..n), which must not lie in the pushed range.
+      // A type whose copy constructor is trivial (it copies the bytes) is copied with mem::copy,
+      // as std::uninitialized_copy uses memcpy: the compilers don't turn the loop into a copy as
+      // fast for large blocks (explorations/arena_fill).
+      template <class T> T *place_copies( void *p, const T *values, std::size_t n ) {
+        check_type<T>();
+        T *a = static_cast<T *>( p );
+        if constexpr( std::is_trivially_copy_constructible<T>::value ) {
+          if( n != 0 ) {
+            mem::copy( static_cast<void *>( a ), values, n * sizeof( T ) );
+          }
+        } else {
+          for( std::size_t i = 0; i < n; ++i ) {
+            new( a + i ) T( values[i] );
+          }
+        }
+        return a;
+      }
+      template <class T> T *construct_copies( void *p, const T *values, std::size_t n ) {
+        return p == nullptr ? nullptr : place_copies<T>( p, values, n );
+      }
+      template <class T> T *construct_array( void *p, std::size_t n ) {
+        check_type<T>();
+        if( p == nullptr ) {
+          return nullptr;
+        }
+        T *a = static_cast<T *>( p );
+        for( std::size_t i = 0; i < n; ++i ) {
+          new( a + i ) T;
+        }
+        return a;
+      }
+
+      // The typed arenas' fast path. A typed arena's data starts at a multiple of alignof( T )
+      // and every push is a whole number of elements, so pos is always a multiple of
+      // sizeof( T ), itself a multiple of alignof( T ): the next push starts at pos, with no
+      // alignment step. Only the fit is checked (pos <= end always). What doesn't fit takes the
+      // untyped slow path, whose alignment step then changes nothing.
+      inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
+        if( STYX_LIKELY( size <= s.end - s.pos ) ) {
+          char *p = s.data + s.pos;
+          store_relaxed( s.pos, s.pos + size );
+          unpoison( p, size );
+          return p;
+        }
+        return push_slow( s, size, align );
+      }
+      inline void *push_packed(
+        arena_state &s, std::size_t size, std::size_t align, const char *kind
+      ) {
+        if( STYX_LIKELY( size <= s.end - s.pos ) ) {
+          char *p = s.data + s.pos;
+          store_relaxed( s.pos, s.pos + size );
+          unpoison( p, size );
+          return p;
+        }
+        void *p = push_slow( s, size, align );
+        if( p == nullptr ) {
+          push_fail( s, size, align, kind );
+        }
+        return p;
+      }
+
+      // The raw push for a typed push: packed for a typed arena (pos is always a whole number of
+      // elements), aligned for an untyped arena, whose pos may be anywhere.
+      template <bool packed>
+      void *push_for( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
+        if constexpr( packed ) {
+          return push_packed( s, size, align, kind );
+        } else {
+          return push( s, size, align, kind );
+        }
+      }
+      template <bool packed>
+      void *try_push_for( arena_state &s, std::size_t size, std::size_t align ) {
+        if constexpr( packed ) {
+          return try_push_packed( s, size, align );
+        } else {
+          return try_push( s, size, align );
+        }
+      }
+
+      // The typed pushes, over an arena's state; `kind` names the arena in failure messages.
+      // `packed` is true for the typed arenas, false for the untyped arenas' push<T>.
+      template <class T, bool packed = true> T *typed_push( arena_state &s, const char *kind ) {
+        return place<T>( push_for<packed>( s, sizeof( T ), alignof( T ), kind ) );
+      }
+      template <class T, bool packed = true>
+      T *typed_push( arena_state &s, const T &value, const char *kind ) {
+        return place<T>( push_for<packed>( s, sizeof( T ), alignof( T ), kind ), value );
+      }
+      template <class T, bool packed = true>
+      T *typed_push_array( arena_state &s, std::size_t n, const char *kind ) {
+        return place_array<T>(
+          push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_push_copies( arena_state &s, const T *values, std::size_t n, const char *kind ) {
+        return place_copies<T>(
+          push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), values, n
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_try_push_copies( arena_state &s, const T *values, std::size_t n ) {
+        return construct_copies<T>(
+          try_push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), values, n
+        );
+      }
+      template <class T, bool packed = true> T *typed_try_push( arena_state &s ) {
+        return construct<T>( try_push_for<packed>( s, sizeof( T ), alignof( T ) ) );
+      }
+      template <class T, bool packed = true> T *typed_try_push( arena_state &s, const T &value ) {
+        return construct<T>( try_push_for<packed>( s, sizeof( T ), alignof( T ) ), value );
+      }
+      template <class T, bool packed = true>
+      T *typed_try_push_array( arena_state &s, std::size_t n ) {
+        return construct_array<T>(
+          try_push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), n
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_push_zeroed( arena_state &s, const char *kind ) {
+        return place<T>(
+          std::memset( push_for<packed>( s, sizeof( T ), alignof( T ), kind ), 0, sizeof( T ) )
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_push_array_zeroed( arena_state &s, std::size_t n, const char *kind ) {
+        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+        return construct_array<T>(
+          zeroed( push_for<packed>( s, bytes, alignof( T ), kind ), bytes ), n
+        );
+      }
+      template <class T, bool packed = true> T *typed_try_push_zeroed( arena_state &s ) {
+        return construct<T>(
+          zeroed( try_push_for<packed>( s, sizeof( T ), alignof( T ) ), sizeof( T ) )
+        );
+      }
+      template <class T, bool packed = true>
+      T *typed_try_push_array_zeroed( arena_state &s, std::size_t n ) {
+        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+        return construct_array<T>(
+          zeroed( try_push_for<packed>( s, bytes, alignof( T ) ), bytes ), n
+        );
+      }
+    } // namespace helpers
+  } // namespace mem
+} // namespace styx
+
+namespace styx {
+  namespace mem {
+    // arena_ref
+
+    inline void *arena_ref::push_bytes( std::size_t size, std::size_t align ) {
+      return helpers::push( *s_, size, align, "arena" );
+    }
+    inline void *arena_ref::try_push_bytes( std::size_t size, std::size_t align ) {
+      return helpers::try_push( *s_, size, align );
+    }
+    inline void *arena_ref::push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return helpers::zeroed( helpers::push( *s_, size, align, "arena" ), size );
+    }
+    inline void *arena_ref::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return helpers::zeroed( helpers::try_push( *s_, size, align ), size );
+    }
+    template <class T> inline T *arena_ref::push() {
+      return helpers::typed_push<T, false>( *s_, "arena" );
+    }
+    template <class T> inline T *arena_ref::push( const T &value ) {
+      return helpers::typed_push<T, false>( *s_, value, "arena" );
+    }
+    template <class T> inline T *arena_ref::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( *s_, n, "arena" );
+    }
+    template <class T> inline T *arena_ref::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( *s_, values, n, "arena" );
+    }
+    template <class T> inline T *arena_ref::try_push() {
+      return helpers::typed_try_push<T, false>( *s_ );
+    }
+    template <class T> inline T *arena_ref::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( *s_, value );
+    }
+    template <class T> inline T *arena_ref::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( *s_, n );
+    }
+    template <class T> inline T *arena_ref::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( *s_, values, n );
+    }
+    template <class T> inline T *arena_ref::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( *s_, "arena" );
+    }
+    template <class T> inline T *arena_ref::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( *s_, n, "arena" );
+    }
+    template <class T> inline T *arena_ref::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( *s_ );
+    }
+    template <class T> inline T *arena_ref::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( *s_, n );
+    }
+    inline bool arena_ref::resize_last( void *p, std::size_t old_size, std::size_t new_size ) {
+      return helpers::resize_last( *s_, p, old_size, new_size );
+    }
+    inline std::size_t arena_ref::pos() const { return s_->pos; }
+    inline std::size_t arena_ref::capacity() const { return s_->cap; }
+    inline std::size_t arena_ref::high_water() const { return helpers::high_water( *s_ ); }
+    inline std::size_t arena_ref::reset_count() const { return s_->resets; }
+    inline bool arena_ref::same_arena( const arena_ref &other ) const { return s_ == other.s_; }
+    inline bool arena_ref::pop( std::size_t bytes ) { return helpers::pop( *s_, bytes ); }
+
+    // buffer_arena
+
+    inline buffer_arena::buffer_arena( void *memory, std::size_t bytes, memory_tracker *tracker )
+    : s_( helpers::make_buffer( memory, bytes ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline buffer_arena::~buffer_arena() { helpers::release( s_ ); }
+    inline buffer_arena::buffer_arena( buffer_arena &&other ) noexcept : s_( other.s_ ) {
+      helpers::moved( s_, other.s_ );
+    }
+    inline buffer_arena &buffer_arena::operator=( buffer_arena &&other ) noexcept {
+      helpers::move_assign( s_, other.s_ ); // lets go of the old buffer
+      return *this;
+    }
+    inline void *buffer_arena::push_bytes( std::size_t size, std::size_t align ) {
+      return helpers::push( s_, size, align, "buffer_arena" );
+    }
+    inline void *buffer_arena::try_push_bytes( std::size_t size, std::size_t align ) {
+      return helpers::try_push( s_, size, align );
+    }
+    inline void *buffer_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return helpers::zeroed( helpers::push( s_, size, align, "buffer_arena" ), size );
+    }
+    inline void *buffer_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return helpers::zeroed( helpers::try_push( s_, size, align ), size );
+    }
+    template <class T> inline T *buffer_arena::push() {
+      return helpers::typed_push<T, false>( s_, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push( const T &value ) {
+      return helpers::typed_push<T, false>( s_, value, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( s_, n, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( s_, values, n, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::try_push() {
+      return helpers::typed_try_push<T, false>( s_ );
+    }
+    template <class T> inline T *buffer_arena::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( s_, value );
+    }
+    template <class T> inline T *buffer_arena::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( s_, n );
+    }
+    template <class T> inline T *buffer_arena::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( s_, values, n );
+    }
+    template <class T> inline T *buffer_arena::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( s_, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( s_, n, "buffer_arena" );
+    }
+    template <class T> inline T *buffer_arena::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( s_ );
+    }
+    template <class T> inline T *buffer_arena::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
+    }
+    inline std::size_t buffer_arena::pos() const { return s_.pos; }
+    inline std::size_t buffer_arena::capacity() const { return s_.cap; }
+    inline std::size_t buffer_arena::high_water() const { return helpers::high_water( s_ ); }
+    inline void        buffer_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline bool        buffer_arena::pop( std::size_t bytes ) { return helpers::pop( s_, bytes ); }
+    inline void        buffer_arena::release() {
+      helpers::release( s_ ); // reserved == 0: lets go of the buffer without freeing it
+    }
+    inline buffer_arena::operator arena_ref() { return arena_ref( s_ ); }
+
+    // fixed_arena
+
+    inline fixed_arena::fixed_arena( std::size_t bytes, memory_tracker *tracker )
+    : s_( helpers::make_fixed( bytes, 1, "fixed_arena" ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline fixed_arena::~fixed_arena() { helpers::release( s_ ); }
+    inline fixed_arena::fixed_arena( fixed_arena &&other ) noexcept : s_( other.s_ ) {
+      helpers::moved( s_, other.s_ );
+    }
+    inline fixed_arena &fixed_arena::operator=( fixed_arena &&other ) noexcept {
+      helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
+      return *this;
+    }
+    inline void *fixed_arena::push_bytes( std::size_t size, std::size_t align ) {
+      return helpers::push( s_, size, align, "fixed_arena" );
+    }
+    inline void *fixed_arena::try_push_bytes( std::size_t size, std::size_t align ) {
+      return helpers::try_push( s_, size, align );
+    }
+    inline void *fixed_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return helpers::zeroed( helpers::push( s_, size, align, "fixed_arena" ), size );
+    }
+    inline void *fixed_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return helpers::zeroed( helpers::try_push( s_, size, align ), size );
+    }
+    template <class T> inline T *fixed_arena::push() {
+      return helpers::typed_push<T, false>( s_, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push( const T &value ) {
+      return helpers::typed_push<T, false>( s_, value, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( s_, n, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( s_, values, n, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::try_push() {
+      return helpers::typed_try_push<T, false>( s_ );
+    }
+    template <class T> inline T *fixed_arena::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( s_, value );
+    }
+    template <class T> inline T *fixed_arena::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( s_, n );
+    }
+    template <class T> inline T *fixed_arena::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( s_, values, n );
+    }
+    template <class T> inline T *fixed_arena::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( s_, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( s_, n, "fixed_arena" );
+    }
+    template <class T> inline T *fixed_arena::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( s_ );
+    }
+    template <class T> inline T *fixed_arena::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
+    }
+    inline std::size_t  fixed_arena::pos() const { return s_.pos; }
+    inline std::size_t  fixed_arena::capacity() const { return s_.cap; }
+    inline std::size_t  fixed_arena::high_water() const { return helpers::high_water( s_ ); }
+    inline void         fixed_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline bool         fixed_arena::pop( std::size_t bytes ) { return helpers::pop( s_, bytes ); }
+    inline void         fixed_arena::release() { helpers::release( s_ ); }
+    inline fixed_arena::operator arena_ref() { return arena_ref( s_ ); }
+
+    // growing_arena
+
+    inline growing_arena::growing_arena(
+      std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+    )
+    : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena" ) ) {
+      helpers::tracker_list::link( s_, tracker );
+    }
+    inline growing_arena::~growing_arena() { helpers::release( s_ ); }
+    inline growing_arena::growing_arena( growing_arena &&other ) noexcept : s_( other.s_ ) {
+      helpers::moved( s_, other.s_ );
+    }
+    inline growing_arena &growing_arena::operator=( growing_arena &&other ) noexcept {
+      helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
+      return *this;
+    }
+    inline void *growing_arena::push_bytes( std::size_t size, std::size_t align ) {
+      return helpers::push( s_, size, align, "growing_arena" );
+    }
+    inline void *growing_arena::try_push_bytes( std::size_t size, std::size_t align ) {
+      return helpers::try_push( s_, size, align );
+    }
+    inline void *growing_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return helpers::zeroed( helpers::push( s_, size, align, "growing_arena" ), size );
+    }
+    inline void *growing_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
+      return helpers::zeroed( helpers::try_push( s_, size, align ), size );
+    }
+    template <class T> inline T *growing_arena::push() {
+      return helpers::typed_push<T, false>( s_, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push( const T &value ) {
+      return helpers::typed_push<T, false>( s_, value, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push_array( std::size_t n ) {
+      return helpers::typed_push_array<T, false>( s_, n, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push_array( const T *values, std::size_t n ) {
+      return helpers::typed_push_copies<T, false>( s_, values, n, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::try_push() {
+      return helpers::typed_try_push<T, false>( s_ );
+    }
+    template <class T> inline T *growing_arena::try_push( const T &value ) {
+      return helpers::typed_try_push<T, false>( s_, value );
+    }
+    template <class T> inline T *growing_arena::try_push_array( std::size_t n ) {
+      return helpers::typed_try_push_array<T, false>( s_, n );
+    }
+    template <class T> inline T *growing_arena::try_push_array( const T *values, std::size_t n ) {
+      return helpers::typed_try_push_copies<T, false>( s_, values, n );
+    }
+    template <class T> inline T *growing_arena::push_zeroed() {
+      return helpers::typed_push_zeroed<T, false>( s_, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::push_array_zeroed( std::size_t n ) {
+      return helpers::typed_push_array_zeroed<T, false>( s_, n, "growing_arena" );
+    }
+    template <class T> inline T *growing_arena::try_push_zeroed() {
+      return helpers::typed_try_push_zeroed<T, false>( s_ );
+    }
+    template <class T> inline T *growing_arena::try_push_array_zeroed( std::size_t n ) {
+      return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
+    }
+    inline std::size_t growing_arena::pos() const { return s_.pos; }
+    inline std::size_t growing_arena::capacity() const { return s_.cap; }
+    inline std::size_t growing_arena::committed() const { return s_.end; }
+    inline std::size_t growing_arena::high_water() const { return helpers::high_water( s_ ); }
+    inline void        growing_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline bool        growing_arena::pop( std::size_t bytes ) { return helpers::pop( s_, bytes ); }
+    inline void        growing_arena::reset_and_decommit() { helpers::reset_and_decommit( s_ ); }
+    inline void        growing_arena::release() { helpers::release( s_ ); }
+    inline growing_arena::operator arena_ref() { return arena_ref( s_ ); }
+  } // namespace mem
+} // namespace styx
+
+// memory_tracker's members (memory_tracker.h), after the helpers they read the arenas with.
+
+// memory_tracker's shared code (namespace styx::mem::helpers, not part of the API): reading one
+// arena's numbers for update() and for_each. The list the tracked arenas form
+// (helpers::tracker_list) is in arena_helpers.inl, since every arena's release uses it. Code
+// outside styx::mem calls these at its own risk: they may change without notice.
+
+namespace styx {
+  namespace mem {
+    namespace helpers {
+      // One arena's numbers, read with relaxed loads: the arena may be pushed to on another
+      // thread meanwhile. Committed and reserved are the arena's own OS memory (0 for a buffer).
+      inline arena_stats read_stats( const arena_state &s ) {
+        const std::size_t pos  = load_relaxed( s.pos );
+        const std::size_t high = load_relaxed( s.high );
+        const std::size_t end  = load_relaxed( s.end );
+        const bool        os   = s.reserved != 0;
+        return arena_stats{ pos, pos > high ? pos : high, os ? end : 0, s.reserved };
+      }
+
+      inline void raise( std::size_t &peak, std::size_t value ) {
+        if( value > peak ) {
+          peak = value;
+        }
+      }
+    } // namespace helpers
+  } // namespace mem
+} // namespace styx
+
+namespace styx {
+  namespace mem {
+    inline memory_tracker::~memory_tracker() { helpers::tracker_list::clear( *this ); }
+
+    inline memory_tracker::memory_tracker( memory_tracker &&other ) noexcept
+    : head_( other.head_ ), last_( other.last_ ) {
+      helpers::tracker_list::adopt( *this );
+      other.head_ = nullptr;
+      other.last_ = memory_report{};
+    }
+
+    inline memory_tracker &memory_tracker::operator=( memory_tracker &&other ) noexcept {
+      if( this != &other ) {
+        helpers::tracker_list::clear( *this ); // its own arenas become untracked
+        head_ = other.head_;
+        last_ = other.last_;
+        helpers::tracker_list::adopt( *this );
+        other.head_ = nullptr;
+        other.last_ = memory_report{};
+      }
+      return *this;
+    }
+
+    inline memory_report memory_tracker::update() {
+      memory_report r = last_;
+      r.arenas        = 0;
+      r.in_use        = 0;
+      r.peaks         = 0;
+      r.committed     = 0;
+      r.reserved      = 0;
+      for( const arena_state *s = head_; s != nullptr; s = s->link.next ) {
+        const arena_stats a = helpers::read_stats( *s );
+        ++r.arenas;
+        r.in_use += a.in_use;
+        r.peaks += a.peak;
+        r.committed += a.committed;
+        r.reserved += a.reserved;
+      }
+      helpers::raise( r.in_use_peak, r.in_use );
+      helpers::raise( r.committed_peak, r.committed );
+      helpers::raise( r.reserved_peak, r.reserved );
+      last_ = r;
+      return last_;
+    }
+
+    template <class F> void memory_tracker::for_each( F f ) const {
+      for( const arena_state *s = head_; s != nullptr; s = s->link.next ) {
+        f( helpers::read_stats( *s ) );
+      }
+    }
+  } // namespace mem
+} // namespace styx
+#include <cstddef>
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h> // _BitScanForward64
+#include <stdlib.h> // _byteswap_ulong, _byteswap_uint64
+#endif
+
+#include <cstddef>
+
+
+// styx::mem::equal: whether n bytes known at run time are the same, without the standard library.
+//
+//   mem::equal( a, b, n )              true when the n bytes at a and b are the same
+//   mem::equal<MaxWidth>( a, b, n )    the same with registers no wider than MaxWidth bytes
+//
+// It is built as the run-time mem::copy is (copy.h). Below 256 bytes one branch per factor of 4
+// in n picks blocks of 4, 16 or 64 bytes; four blocks, overlapping where they meet, are XORed
+// pairwise, ORed together and tested once, with no further branch; a block wider than the
+// register is a run of registers. 0 to 3 bytes compare the first, middle and last byte. From 256
+// bytes a loop compares four registers per step and stops at the first difference, and four
+// registers ending at the end finish it. At v4 (MaxWidth 64) everything below 64 bytes is one
+// compare of two masked loads, which read nothing past n, with no branch on the length. Both
+// paths are calls, as memcmp is.
+//
+// For random lengths up to 255 bytes the C runtimes' memcmp was 1.5-13x slower. From 255 bytes
+// clang's (zig's, about a byte per cycle) was 14-37x slower and MSVC's 1.1-2.5x
+// (explorations/mem_equal). equal tells only whether the bytes are the same; for an order, use
+// memcmp.
+//
+// MaxWidth is a power of two of at least 4, clamped to the level's widest register for integer
+// XOR: 64 bytes at v4, 32 at v3, 16 at v1, v2 and avx (256-bit integer XOR needs AVX2), 8 at the
+// scalar level.
+namespace styx {
+  namespace mem {
+#if defined( VECMATH_HAS_AVX512 )
+    constexpr std::size_t equal_max_width = 64;
+#elif defined( VECMATH_HAS_AVX2 )
+    constexpr std::size_t equal_max_width = 32;
+#elif defined( VECMATH_HAS_SSE2 )
+    constexpr std::size_t equal_max_width = 16;
+#else
+    constexpr std::size_t equal_max_width = 8;
+#endif
+    // From this many bytes equal loops with an early exit (equal_detail::long_n).
+    constexpr std::size_t equal_long_min = 256;
+
+    namespace equal_detail {
+      // One register of W bytes: diff( a, b ) is zero where the bytes at a and b agree, either
+      // ORs two, any tells whether one has a bit set.
+      template <std::size_t W> struct lane;
+      template <class Int> struct int_lane {
+        using reg = Int;
+        static reg diff( const unsigned char *a, const unsigned char *b ) {
+          Int x, y;
+          copy<sizeof( Int )>( &x, a );
+          copy<sizeof( Int )>( &y, b );
+          return Int( x ^ y );
+        }
+        static reg  either( reg x, reg y ) { return Int( x | y ); }
+        static bool any( reg x ) { return x != 0; }
+      };
+      template <> struct lane<4> : int_lane<unsigned int> {};
+      template <> struct lane<8> : int_lane<unsigned long long> {};
+#if defined( VECMATH_HAS_SSE2 )
+      template <> struct lane<16> {
+        using reg = __m128i;
+        static reg diff( const unsigned char *a, const unsigned char *b ) {
+          return _mm_xor_si128(
+            _mm_loadu_si128( reinterpret_cast<const __m128i *>( a ) ),
+            _mm_loadu_si128( reinterpret_cast<const __m128i *>( b ) )
+          );
+        }
+        static reg  either( reg x, reg y ) { return _mm_or_si128( x, y ); }
+        static bool any( reg x ) {
+#if defined( VECMATH_HAS_SSE4 )
+          return _mm_testz_si128( x, x ) == 0;
+#else
+          return _mm_movemask_epi8( _mm_cmpeq_epi8( x, _mm_setzero_si128() ) ) != 0xFFFF;
+#endif
+        }
+      };
+#endif
+#if defined( VECMATH_HAS_AVX2 )
+      template <> struct lane<32> {
+        using reg = __m256i;
+        static reg diff( const unsigned char *a, const unsigned char *b ) {
+          return _mm256_xor_si256(
+            _mm256_loadu_si256( reinterpret_cast<const __m256i *>( a ) ),
+            _mm256_loadu_si256( reinterpret_cast<const __m256i *>( b ) )
+          );
+        }
+        static reg  either( reg x, reg y ) { return _mm256_or_si256( x, y ); }
+        static bool any( reg x ) { return _mm256_testz_si256( x, x ) == 0; }
+      };
+#endif
+#if defined( VECMATH_HAS_AVX512 )
+      template <> struct lane<64> {
+        using reg = __m512i;
+        static reg diff( const unsigned char *a, const unsigned char *b ) {
+          return _mm512_xor_si512( _mm512_loadu_si512( a ), _mm512_loadu_si512( b ) );
+        }
+        static reg  either( reg x, reg y ) { return _mm512_or_si512( x, y ); }
+        static bool any( reg x ) { return _mm512_test_epi64_mask( x, x ) != 0; }
+      };
+#endif
+
+      // The difference of the V bytes at a and b, in registers of W (V a multiple of W).
+      template <std::size_t V, std::size_t W>
+      inline typename lane<W>::reg block( const unsigned char *a, const unsigned char *b ) {
+        if constexpr( V == W ) {
+          return lane<W>::diff( a, b );
+        } else {
+          return lane<W>::either(
+            block<V / 2, W>( a, b ), block<V / 2, W>( a + V / 2, b + V / 2 )
+          );
+        }
+      }
+
+      // n bytes, V <= n < 4 V, in four blocks of V as copy_detail::quad lays them out: at the
+      // start, at m, ending m before the end and ending at the end, where m is V when n >= 2 V
+      // and 0 below. One test of all four.
+      template <std::size_t V, std::size_t W>
+      inline bool quad( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+        constexpr std::size_t w = V < W ? V : W;
+        using L                 = lane<w>;
+        std::size_t     m       = ( n & ( 2 * V ) ) / 2;
+        std::size_t     last    = n - V;
+        typename L::reg d       = L::either(
+          L::either( block<V, w>( a, b ), block<V, w>( a + m, b + m ) ),
+          L::either( block<V, w>( a + last - m, b + last - m ), block<V, w>( a + last, b + last ) )
+        );
+        return !L::any( d );
+      }
+
+      // n < 256 bytes: a branch per factor of 4 in n and none inside a class, as
+      // copy_detail::short_n. Out of line, as memcmp is a call.
+      template <std::size_t W>
+      STYX_NOINLINE bool short_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+#if defined( VECMATH_HAS_AVX512 )
+        // At v4 everything below 64 bytes is one compare with masked loads, which read nothing
+        // past n: no branch on the length below 64 (0 to 63 random bytes 1.1-1.3 ns against
+        // 1.4-2.1 for the classes; explorations/mem_equal).
+        if constexpr( W == 64 ) {
+          if( n < 64 ) {
+            const __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
+            return _mm512_cmpneq_epi8_mask(
+                     _mm512_maskz_loadu_epi8( k, a ), _mm512_maskz_loadu_epi8( k, b )
+                   ) == 0;
+          }
+          return quad<64, W>( a, b, n );
+        } else
+#endif
+        {
+          if( n < 4 ) {
+            if( n == 0 ) {
+              return true;
+            }
+            return ( ( a[0] ^ b[0] ) | ( a[n / 2] ^ b[n / 2] ) | ( a[n - 1] ^ b[n - 1] ) ) == 0;
+          }
+          if( n < 16 ) {
+            return quad<4, W>( a, b, n );
+          }
+          if( n < 64 ) {
+            return quad<16, W>( a, b, n );
+          }
+          return quad<64, W>( a, b, n );
+        }
+      }
+
+      // n >= 4 W bytes: four registers per step until the first difference, then four ending at
+      // the end (overlapping the last step).
+      template <std::size_t W>
+      STYX_NOINLINE bool long_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+        using L = lane<W>;
+        for( std::size_t i = 0; i + 4 * W <= n; i += 4 * W ) {
+          if( L::any( block<4 * W, W>( a + i, b + i ) ) ) {
+            return false;
+          }
+        }
+        return !L::any( block<4 * W, W>( a + n - 4 * W, b + n - 4 * W ) );
+      }
+    } // namespace equal_detail
+
+    static_assert(
+      equal_long_min >= 4 * equal_max_width && equal_long_min <= 256,
+      "mem::equal: the long path needs 4 registers, and short_n compares below 256 bytes"
+    );
+
+    template <std::size_t MaxWidth = equal_max_width>
+    inline bool equal( const void *a, const void *b, std::size_t n ) {
+      static_assert(
+        copy_detail::pow2( MaxWidth ) && MaxWidth >= 4,
+        "mem::equal: MaxWidth must be a power of two of at least 4"
+      );
+      constexpr std::size_t w  = MaxWidth < equal_max_width ? MaxWidth : equal_max_width;
+      const unsigned char  *pa = static_cast<const unsigned char *>( a );
+      const unsigned char  *pb = static_cast<const unsigned char *>( b );
+      if( n >= equal_long_min ) {
+        return equal_detail::long_n<w>( pa, pb, n );
+      }
+      return equal_detail::short_n<w>( pa, pb, n );
+    }
+  } // namespace mem
+} // namespace styx
+
+// styx::mem::compare: the order of n bytes known at run time, as memcmp gives it, without the
+// standard library.
+//
+//   mem::compare( a, b, n )              -1, 0 or 1 by the first byte that differs, read as
+//                                        unsigned (-1 when a's is smaller); 0 when none does
+//   mem::compare<MaxWidth>( a, b, n )    the same with registers no wider than MaxWidth bytes
+//
+// It keeps mem::equal's classes (equal.h). Below 4 bytes the first, middle and last byte make one
+// big-endian number, and 4 to 15 bytes two overlapping words read big-endian (byte-swapped), so
+// comparing them as numbers orders the bytes by the first that differs. From 16 to 255 bytes four
+// blocks of 16 or 64 bytes, in ascending order and overlapping where they meet, each give a mask
+// of the bytes that differ; the first block with a difference holds the first differing byte,
+// which a chain of conditional moves picks with no branch. At v4 everything below 64 bytes is one
+// compare with masked loads, which don't read past n, so there is no branch on the length at
+// all. From 256 bytes a loop compares four registers per step and stops at the first difference.
+// Both paths are calls, as memcmp is.
+//
+// For random lengths up to 255 bytes the C runtimes' memcmp was 1.4-10x slower, clang's (zig's,
+// about a byte per cycle) far slower at every size. MSVC's memcmp is faster at fixed sizes of 16
+// to 63 bytes (up to 1.1 ns), where every branch predicts, and at v2 from 64 to 255 bytes, where
+// the UCRT picks its AVX2 code at run time; from 256 bytes mem::compare is faster at every
+// level, except a long compare whose first difference lies 512 bytes to 1 KiB in at v4 (0.8x)
+// and 128 bytes to 1 KiB in at v2 (0.87-0.93x) (explorations/mem_equal, compare.cpp).
+//
+// MaxWidth is a power of two of at least 8, clamped to the level's widest register for integer
+// compares: 64 bytes at v4, 32 at v3, 16 at v1, v2 and avx, 8 at the scalar level, where blocks
+// from 16 bytes are a loop of big-endian 8-byte words.
+namespace styx {
+  namespace mem {
+#if defined( VECMATH_HAS_AVX512 )
+    constexpr std::size_t compare_max_width = 64;
+#elif defined( VECMATH_HAS_AVX2 )
+    constexpr std::size_t compare_max_width = 32;
+#elif defined( VECMATH_HAS_SSE2 )
+    constexpr std::size_t compare_max_width = 16;
+#else
+    constexpr std::size_t compare_max_width = 8;
+#endif
+    // From this many bytes compare loops with an early exit (compare_detail::long_n).
+    constexpr std::size_t compare_long_min = 256;
+
+    namespace compare_detail {
+      using u32 = unsigned int;
+      using u64 = unsigned long long;
+
+      inline u32 load_be32( const unsigned char *p ) {
+        u32 x;
+        copy<4>( &x, p );
+#if defined( __clang__ ) || defined( __GNUC__ )
+        return __builtin_bswap32( x );
+#elif defined( _MSC_VER )
+        return _byteswap_ulong( x );
+#else
+#error "styx: mem::compare needs a byte swap for this compiler"
+#endif
+      }
+      inline u64 load_be64( const unsigned char *p ) {
+        u64 x;
+        copy<8>( &x, p );
+#if defined( __clang__ ) || defined( __GNUC__ )
+        return __builtin_bswap64( x );
+#elif defined( _MSC_VER )
+        return _byteswap_uint64( x );
+#else
+#error "styx: mem::compare needs a byte swap for this compiler"
+#endif
+      }
+      // The index of the lowest set bit; x != 0.
+      inline unsigned ctz64( u64 x ) {
+#if defined( __clang__ ) || defined( __GNUC__ )
+        return unsigned( __builtin_ctzll( x ) );
+#elif defined( _MSC_VER )
+        unsigned long i;
+        _BitScanForward64( &i, x );
+        return unsigned( i );
+#else
+#error "styx: mem::compare needs a bit scan for this compiler"
+#endif
+      }
+      template <class T> inline int order( T x, T y ) { return ( x > y ) - ( x < y ); }
+
+      // The order of a[i] and b[i], with no branch; i == n (no difference) reads byte 0, which
+      // then agrees (n > 0).
+      inline int order_at(
+        const unsigned char *a, const unsigned char *b, std::size_t i, std::size_t n
+      ) {
+        std::size_t j = i == n ? 0 : i;
+        return order( a[j], b[j] );
+      }
+
+      // Below 16 bytes, with no branch inside each class: the bytes as big-endian numbers.
+      inline int short_order( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+        if( n < 4 ) {
+          if( n == 0 ) {
+            return 0;
+          }
+          u32 x = ( u32( a[0] ) << 16 ) | ( u32( a[n / 2] ) << 8 ) | a[n - 1];
+          u32 y = ( u32( b[0] ) << 16 ) | ( u32( b[n / 2] ) << 8 ) | b[n - 1];
+          return order( x, y );
+        }
+        if( n < 8 ) {
+          u64 x = ( u64( load_be32( a ) ) << 32 ) | load_be32( a + n - 4 );
+          u64 y = ( u64( load_be32( b ) ) << 32 ) | load_be32( b + n - 4 );
+          return order( x, y );
+        }
+        u64 x0 = load_be64( a ), y0 = load_be64( b );
+        u64 x1 = load_be64( a + n - 8 ), y1 = load_be64( b + n - 8 );
+        return x0 != y0 ? order( x0, y0 ) : order( x1, y1 );
+      }
+
+      // n >= 8 bytes as big-endian 8-byte words, the last one ending at n (the scalar level).
+      inline int words( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+        for( std::size_t i = 0; i + 8 < n; i += 8 ) {
+          u64 x = load_be64( a + i ), y = load_be64( b + i );
+          if( x != y ) {
+            return order( x, y );
+          }
+        }
+        return order( load_be64( a + n - 8 ), load_be64( b + n - 8 ) );
+      }
+
+      // The mask of the bytes that differ in the W bytes at a and b, bit i for byte i.
+      template <std::size_t W> inline u64 neq( const unsigned char *a, const unsigned char *b );
+#if defined( VECMATH_HAS_SSE2 )
+      template <> inline u64 neq<16>( const unsigned char *a, const unsigned char *b ) {
+        __m128i x = _mm_loadu_si128( reinterpret_cast<const __m128i *>( a ) );
+        __m128i y = _mm_loadu_si128( reinterpret_cast<const __m128i *>( b ) );
+        return u64( unsigned( _mm_movemask_epi8( _mm_cmpeq_epi8( x, y ) ) ) ^ 0xFFFFu );
+      }
+#endif
+#if defined( VECMATH_HAS_AVX2 )
+      template <> inline u64 neq<32>( const unsigned char *a, const unsigned char *b ) {
+        __m256i x = _mm256_loadu_si256( reinterpret_cast<const __m256i *>( a ) );
+        __m256i y = _mm256_loadu_si256( reinterpret_cast<const __m256i *>( b ) );
+        return u64( unsigned( _mm256_movemask_epi8( _mm256_cmpeq_epi8( x, y ) ) ) ^ 0xFFFFFFFFu );
+      }
+#endif
+#if defined( VECMATH_HAS_AVX512 )
+      template <> inline u64 neq<64>( const unsigned char *a, const unsigned char *b ) {
+        return _mm512_cmpneq_epi8_mask( _mm512_loadu_si512( a ), _mm512_loadu_si512( b ) );
+      }
+#endif
+
+      // The mask of the V <= 64 bytes that differ, in registers of W.
+      template <std::size_t V, std::size_t W>
+      inline u64 block_neq( const unsigned char *a, const unsigned char *b ) {
+        if constexpr( V == W ) {
+          return neq<W>( a, b );
+        } else {
+          return block_neq<V / 2, W>( a, b ) |
+                 ( block_neq<V / 2, W>( a + V / 2, b + V / 2 ) << ( V / 2 ) );
+        }
+      }
+
+      // at plus the first differing byte of the V bytes there, or first when they agree: a
+      // conditional move, not a branch (the top bit keeps the bit scan defined for no difference).
+      template <std::size_t V, std::size_t W>
+      inline std::size_t first_at(
+        const unsigned char *a, const unsigned char *b, std::size_t at, std::size_t first
+      ) {
+        u64         d = block_neq<V, W>( a + at, b + at );
+        std::size_t i = at + ctz64( d | ( u64( 1 ) << 63 ) );
+        return d != 0 ? i : first;
+      }
+
+      // n from V to 4 V: four blocks of V at 0, q, q2 and n - V, with q = ( n - V ) / 3 rounded
+      // up and q2 = 2 q no further than n - V, so they are in ascending order and no gap is wider
+      // than V. The first block in that order with a difference holds the first differing byte
+      // (every byte before it lies in an earlier block, or earlier in this one), so a chain from
+      // the last block to the first finds it. Taking the least index over blocks in mem::equal's
+      // layout instead, MSVC branched on which block differed, which mispredicts (7-13 against
+      // 3.5 ns for differing bytes of 16 to 64).
+      template <std::size_t V, std::size_t W>
+      inline int quad( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+        constexpr std::size_t w     = V < W ? V : W;
+        std::size_t           last  = n - V;
+        std::size_t           q     = ( last + 2 ) / 3;
+        std::size_t           q2    = 2 * q < last ? 2 * q : last;
+        std::size_t           first = n;
+        first                       = first_at<V, w>( a, b, last, first );
+        first                       = first_at<V, w>( a, b, q2, first );
+        first                       = first_at<V, w>( a, b, q, first );
+        first                       = first_at<V, w>( a, b, 0, first );
+        return order_at( a, b, first, n );
+      }
+
+      // n < 256 bytes: a branch per factor of 4 in n, as mem::equal. Out of line, as memcmp is.
+      template <std::size_t W>
+      STYX_NOINLINE int short_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+#if defined( VECMATH_HAS_AVX512 )
+        if constexpr( W == 64 ) {
+          if( n < 64 ) {
+            // The sign from the bytes' own compares at the lowest differing bit, so nothing past
+            // n is read even for n == 0.
+            __mmask64 k    = _bzhi_u64( ~u64( 0 ), unsigned( n ) );
+            __m512i   x    = _mm512_maskz_loadu_epi8( k, a );
+            __m512i   y    = _mm512_maskz_loadu_epi8( k, b );
+            u64       d    = _mm512_cmpneq_epi8_mask( x, y );
+            u64       low  = d & ( u64( 0 ) - d );
+            u64       less = _mm512_cmplt_epu8_mask( x, y );
+            return int( ( d & ~less & low ) != 0 ) - int( ( less & low ) != 0 );
+          }
+        }
+#endif
+        if( n < 16 ) {
+          return short_order( a, b, n );
+        }
+        if constexpr( W == 8 ) {
+          return words( a, b, n );
+        } else {
+          if( n < 64 ) {
+            return quad<16, W>( a, b, n );
+          }
+          return quad<64, W>( a, b, n );
+        }
+      }
+
+      // n >= 256 bytes: four registers per step until the first difference, then four ending at
+      // the end (overlapping the last step). Each step is tested once, as mem::equal's loop does
+      // (four XORs ORed together); in the step that differs, a chain of conditional moves picks the
+      // first differing byte, as in quad. Testing each register with a branch instead cost the
+      // middle sizes, where the branch on which register differs is random, and the loop itself
+      // ran slower (explorations/mem_equal, the flip table).
+      template <std::size_t W>
+      STYX_NOINLINE int long_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+        if constexpr( W == 8 ) {
+          return words( a, b, n );
+        } else {
+          using L = equal_detail::lane<W>;
+          for( std::size_t i = 0;; i += 4 * W ) {
+            std::size_t at = i + 4 * W <= n ? i : n - 4 * W;
+            if( !L::any( equal_detail::block<4 * W, W>( a + at, b + at ) ) ) {
+              if( at + 4 * W >= n ) {
+                return 0;
+              }
+              continue;
+            }
+            std::size_t first = n;
+            first             = first_at<W, W>( a, b, at + 3 * W, first );
+            first             = first_at<W, W>( a, b, at + 2 * W, first );
+            first             = first_at<W, W>( a, b, at + W, first );
+            first             = first_at<W, W>( a, b, at, first );
+            return order_at( a, b, first, n );
+          }
+        }
+      }
+    } // namespace compare_detail
+
+    static_assert(
+      compare_long_min >= 4 * compare_max_width && compare_long_min <= 256,
+      "mem::compare: the long path needs 4 registers, and short_n compares below 256 bytes"
+    );
+
+    template <std::size_t MaxWidth = compare_max_width>
+    inline int compare( const void *a, const void *b, std::size_t n ) {
+      static_assert(
+        copy_detail::pow2( MaxWidth ) && MaxWidth >= 8,
+        "mem::compare: MaxWidth must be a power of two of at least 8"
+      );
+      constexpr std::size_t w  = MaxWidth < compare_max_width ? MaxWidth : compare_max_width;
+      const unsigned char  *pa = static_cast<const unsigned char *>( a );
+      const unsigned char  *pb = static_cast<const unsigned char *>( b );
+      if( n >= compare_long_min ) {
+        return compare_detail::long_n<w>( pa, pb, n );
+      }
+      return compare_detail::short_n<w>( pa, pb, n );
+    }
+  } // namespace mem
+} // namespace styx
+#include <cstddef>
+#include <cstdint>
+#include <new>
+#include <type_traits>
+
+
+namespace styx {
+  namespace mem {
+    // Typed arenas: an array of one type T that grows at the end, shrinks there with pop and is
+    // emptied all at once.
+    // One class template per arena kind, plus typed_arena_ref<T> to pass to subfunctions. They
+    // hold the same arena_state as the untyped arenas and share all their code: each member is
+    // a one-line call to a function in helpers/ (namespace helpers, not part of the API) with
+    // T's size and alignment.
+    //
+    // The data starts at a multiple of alignof( T ) and every push is a whole number of
+    // elements, so element i is at data() + i with no padding, count() is pos / sizeof( T ), and
+    // the elements form one array: data()[0 .. count()).
+    //
+    // Pushes construct the elements with placement new, so the objects formally exist. Nothing
+    // ever runs a destructor: T must be trivially destructible, which every styx type is.
+    //
+    // Sizes and counts are in elements. The pushes are the same in every typed class:
+    //   push()                 one element, default-initialised
+    //   push( value )          one element, copied from value
+    //   push_array( n )        n contiguous elements, default-initialised
+    //   push_array( values, n )  n contiguous elements, copied from values[0 .. n)
+    //   push_zeroed(), push_array_zeroed( n )   the bytes zeroed, then default-initialised
+    // push… never returns null: a full arena is reported through STYX_MEM_FAIL, then abort.
+    // try_push… returns nullptr instead.
+    //
+    // last() is the last element, or nullptr when there is none, and pop( n = 1 ) ends the last
+    // n elements, or returns false and changes nothing when fewer are there. Read the element
+    // through last() before popping it: a popped element is poisoned like reset memory.
+    //
+    //   while( const item *t = stack.last() ) {
+    //     use( *t );
+    //     stack.pop();
+    //   }
+    //
+    // pop is a partial reset whose memory the next pushes reuse, as the untyped arenas' pop (see
+    // arena_state): it keeps the memory, isn't counted as a reset and isn't thread safe. Every
+    // class has both, typed_arena_ref too.
+
+    // A non-owning handle to any typed arena of T, for subfunctions that push into an array the
+    // caller owns: push and read, but no reset (the lifetime belongs to the owner, as with
+    // arena_ref). It points at the state inside its arena object, so it must not be kept
+    // across a move of the arena.
+    template <class T> class typed_arena_ref {
+      public:
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      explicit typed_arena_ref( arena_state &s ) : s_( &s ) {}
+
+      T *push() { return helpers::typed_push<T>( *s_, "typed arena" ); }
+      T *push( const T &value ) { return helpers::typed_push<T>( *s_, value, "typed arena" ); }
+      T *push_array( std::size_t n ) {
+        return helpers::typed_push_array<T>( *s_, n, "typed arena" );
+      }
+      T *try_push() { return helpers::typed_try_push<T>( *s_ ); }
+      T *try_push( const T &value ) { return helpers::typed_try_push<T>( *s_, value ); }
+      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( *s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( *s_, values, n, "typed arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( *s_, values, n );
+      }
+      T *push_zeroed() { return helpers::typed_push_zeroed<T>( *s_, "typed arena" ); }
+      T *push_array_zeroed( std::size_t n ) {
+        return helpers::typed_push_array_zeroed<T>( *s_, n, "typed arena" );
+      }
+      T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( *s_ ); }
+      T *try_push_array_zeroed( std::size_t n ) {
+        return helpers::typed_try_push_array_zeroed<T>( *s_, n );
+      }
+      std::size_t count() const { return ( *s_ ).pos / sizeof( T ); }
+      bool        pop( std::size_t n = 1 ) { return helpers::typed_pop( *s_, n, sizeof( T ) ); }
+      T          *last() { return static_cast<T *>( helpers::typed_last( *s_, sizeof( T ) ) ); }
+      const T    *last() const {
+        return static_cast<const T *>( helpers::typed_last( *s_, sizeof( T ) ) );
+      }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( *s_ ) / sizeof( T ); }
+      std::size_t capacity() const { return ( *s_ ).cap / sizeof( T ); }
+      T          *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
+      const T    *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
+        return data()[i];
+      }
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
+
+      private:
+      arena_state *s_;
+    };
+
+    // An array of T over memory the caller owns: `count` elements at `memory`. It never frees
+    // that memory and never grows.
+    template <class T> class typed_buffer_arena {
+      public:
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      typed_buffer_arena( T *memory, std::size_t count, memory_tracker *tracker = nullptr )
+      : s_(
+          helpers::make_buffer(
+            memory, helpers::element_bytes( count, sizeof( T ), "typed_buffer_arena" )
+          )
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
+      ~typed_buffer_arena() { helpers::release( s_ ); } // lets go of the buffer
+      typed_buffer_arena( const typed_buffer_arena & )            = delete;
+      typed_buffer_arena &operator=( const typed_buffer_arena & ) = delete;
+      typed_buffer_arena( typed_buffer_arena &&other ) noexcept : s_( other.s_ ) {
+        helpers::moved( s_, other.s_ );
+      }
+      typed_buffer_arena &operator=( typed_buffer_arena &&other ) noexcept {
+        helpers::move_assign( s_, other.s_ ); // lets go of the old buffer
+        return *this;
+      }
+
+      T *push() { return helpers::typed_push<T>( s_, "typed_buffer_arena" ); }
+      T *push( const T &value ) {
+        return helpers::typed_push<T>( s_, value, "typed_buffer_arena" );
+      }
+      T *push_array( std::size_t n ) {
+        return helpers::typed_push_array<T>( s_, n, "typed_buffer_arena" );
+      }
+      T *try_push() { return helpers::typed_try_push<T>( s_ ); }
+      T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
+      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( s_, values, n, "typed_buffer_arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( s_, values, n );
+      }
+      T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_buffer_arena" ); }
+      T *push_array_zeroed( std::size_t n ) {
+        return helpers::typed_push_array_zeroed<T>( s_, n, "typed_buffer_arena" );
+      }
+      T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
+      T *try_push_array_zeroed( std::size_t n ) {
+        return helpers::typed_try_push_array_zeroed<T>( s_, n );
+      }
+      std::size_t count() const { return s_.pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
+      std::size_t capacity() const { return s_.cap / sizeof( T ); }
+      T          *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
+        return data()[i];
+      }
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
+      void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
+      bool     pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
+      const T *last() const {
+        return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
+      }
+      void release() { helpers::release( s_ ); } // lets go of the buffer; then empty
+           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+
+      private:
+      arena_state s_;
+    };
+
+    // An array of up to `count` T taken from the OS at creation (reserved and committed at
+    // once) and given back by the destructor or release(). It never grows; capacity() is
+    // exactly `count`. If the OS refuses, construction reports through STYX_MEM_FAIL and aborts.
+    template <class T> class typed_fixed_arena {
+      public:
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      explicit typed_fixed_arena( std::size_t count, memory_tracker *tracker = nullptr )
+      : s_(
+          helpers::make_fixed(
+            helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
+            "typed_fixed_arena"
+          )
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
+      ~typed_fixed_arena() { helpers::release( s_ ); }
+      typed_fixed_arena( const typed_fixed_arena & )            = delete;
+      typed_fixed_arena &operator=( const typed_fixed_arena & ) = delete;
+      typed_fixed_arena( typed_fixed_arena &&other ) noexcept : s_( other.s_ ) {
+        helpers::moved( s_, other.s_ );
+      }
+      typed_fixed_arena &operator=( typed_fixed_arena &&other ) noexcept {
+        helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
+        return *this;
+      }
+
+      T *push() { return helpers::typed_push<T>( s_, "typed_fixed_arena" ); }
+      T *push( const T &value ) { return helpers::typed_push<T>( s_, value, "typed_fixed_arena" ); }
+      T *push_array( std::size_t n ) {
+        return helpers::typed_push_array<T>( s_, n, "typed_fixed_arena" );
+      }
+      T *try_push() { return helpers::typed_try_push<T>( s_ ); }
+      T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
+      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( s_, values, n, "typed_fixed_arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( s_, values, n );
+      }
+      T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_fixed_arena" ); }
+      T *push_array_zeroed( std::size_t n ) {
+        return helpers::typed_push_array_zeroed<T>( s_, n, "typed_fixed_arena" );
+      }
+      T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
+      T *try_push_array_zeroed( std::size_t n ) {
+        return helpers::typed_try_push_array_zeroed<T>( s_, n );
+      }
+      std::size_t count() const { return s_.pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
+      std::size_t capacity() const { return s_.cap / sizeof( T ); }
+      T          *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
+        return data()[i];
+      }
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
+      void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
+      bool     pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
+      const T *last() const {
+        return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
+      }
+      void release() { helpers::release( s_ ); } // gives the memory back to the OS; then empty
+           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+
+      private:
+      arena_state s_;
+    };
+
+    // An array of T over `cap` elements of reserved address space, committed as it fills:
+    // `initial` elements at creation, then at least `step` elements at a time. As growing_arena,
+    // with sizes in elements (in bytes they are rounded up to whole pages). The array never
+    // moves, so pointers into it stay valid as it grows.
+    template <class T> class typed_growing_arena {
+      public:
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      typed_growing_arena(
+        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
+      )
+      : s_(
+          helpers::make_growing(
+            helpers::element_bytes( initial, sizeof( T ), "typed_growing_arena" ),
+            helpers::element_bytes( step, sizeof( T ), "typed_growing_arena" ),
+            helpers::element_bytes( cap, sizeof( T ), "typed_growing_arena" ), alignof( T ),
+            "typed_growing_arena"
+          )
+        ) {
+        helpers::tracker_list::link( s_, tracker );
+      }
+      ~typed_growing_arena() { helpers::release( s_ ); }
+      typed_growing_arena( const typed_growing_arena & )            = delete;
+      typed_growing_arena &operator=( const typed_growing_arena & ) = delete;
+      typed_growing_arena( typed_growing_arena &&other ) noexcept : s_( other.s_ ) {
+        helpers::moved( s_, other.s_ );
+      }
+      typed_growing_arena &operator=( typed_growing_arena &&other ) noexcept {
+        helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
+        return *this;
+      }
+
+      T *push() { return helpers::typed_push<T>( s_, "typed_growing_arena" ); }
+      T *push( const T &value ) {
+        return helpers::typed_push<T>( s_, value, "typed_growing_arena" );
+      }
+      T *push_array( std::size_t n ) {
+        return helpers::typed_push_array<T>( s_, n, "typed_growing_arena" );
+      }
+      T *try_push() { return helpers::typed_try_push<T>( s_ ); }
+      T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
+      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, std::size_t n ) {
+        return helpers::typed_push_copies<T>( s_, values, n, "typed_growing_arena" );
+      }
+      T *try_push_array( const T *values, std::size_t n ) {
+        return helpers::typed_try_push_copies<T>( s_, values, n );
+      }
+      T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_growing_arena" ); }
+      T *push_array_zeroed( std::size_t n ) {
+        return helpers::typed_push_array_zeroed<T>( s_, n, "typed_growing_arena" );
+      }
+      T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
+      T *try_push_array_zeroed( std::size_t n ) {
+        return helpers::typed_try_push_array_zeroed<T>( s_, n );
+      }
+      std::size_t count() const { return s_.pos / sizeof( T ); }
+      // the most elements held at any time since creation
+      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
+      std::size_t capacity() const { return s_.cap / sizeof( T ); }
+      T          *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T          &operator[]( std::size_t i ) {
+        helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
+        return data()[i];
+      }
+      const T &operator[]( std::size_t i ) const {
+        helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
+        return data()[i];
+      }
+      T          *begin() { return data(); }
+      T          *end() { return data() + count(); }
+      const T    *begin() const { return data(); }
+      const T    *end() const { return data() + count(); }
+      std::size_t committed() const { return s_.end / sizeof( T ); } // fit without a commit
+      void        reset() { helpers::rewind_to( s_, 0 ); } // ends every element's lifetime; O(1)
+      bool        pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      T          *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
+      const T    *last() const {
+        return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
+      }
+      void reset_and_decommit() { helpers::reset_and_decommit( s_ ); } // and pages above initial
+      void release() { helpers::release( s_ ); } // gives the memory back to the OS; then empty
+           operator typed_arena_ref<T>() { return typed_arena_ref<T>( s_ ); }
+
+      private:
+      arena_state s_;
+    };
+  } // namespace mem
+} // namespace styx
+
+#endif // STYX_LAYER_MEMORY
+
+#ifndef STYX_LAYER_COLLECTIONS
+#define STYX_LAYER_COLLECTIONS
+
+// styx::col: collections on styx's arenas. They take their memory from an arena the caller
+// owns, through mem::arena_ref, and never free it: what they leave behind stays until the
+// arena's reset. Their operations are free functions, found by argument-dependent lookup;
+// code that uses many of them can pull them in with `using namespace styx::col`.
+//
+//   slice<T>          a view of elements of any type: pointer and count
+//   str_slice         a view of UTF-8 text: pointer and size in bytes, no zero byte promised
+//   str               finished text: a str_slice whose byte after the end is zero
+//   string_builder    appends text into an arena and finishes it as a str
+//   fixed_array<T>    an array whose capacity is given when it is made
+//   block_array<T>    an array that grows in fixed blocks behind a directory
+//   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
+//   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
+//   ring_buffer<T>    slots of a power-of-two count, indexed by a position that wraps around
+//   fifo_queue<T>     first in, first out, on a ring_buffer
+//   block_ring<T>     contiguous blocks of any size on a ring, released oldest first
+//
+// Bounds and lifetime checks run only under STYX_MEM_CHECK, as the arenas' own.
+
+
+#include <cstddef>
+#include <new>
+#include <type_traits>
+
+#include <cstddef>
+#include <cstdio>
+
+// The arrays' shared code (namespace styx::col::helpers, not part of the API): their failure
+// reports and the block array's directory, kept out of the templates.
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // A push past a fixed array's capacity: reported through STYX_MEM_FAIL, then abort.
+      [[noreturn]] inline void array_full( std::size_t capacity ) {
+        char msg[160];
+        std::snprintf( msg, sizeof msg, "styx: fixed_array full: capacity %zu", capacity );
+        mem::helpers::fail( msg );
+      }
+
+      // The largest power of two of elements of `size` bytes that fits in `block_bytes`, at
+      // least 1.
+      constexpr std::size_t elements_per_block( std::size_t size, std::size_t block_bytes ) {
+        std::size_t n = 1;
+        while( n * 2 * size <= block_bytes ) {
+          n *= 2;
+        }
+        return n;
+      }
+
+      // log2 of a power of two.
+      constexpr std::size_t log2( std::size_t power_of_two ) {
+        std::size_t s = 0;
+        while( ( std::size_t( 1 ) << s ) < power_of_two ) {
+          ++s;
+        }
+        return s;
+      }
+
+      // A size given to a block array whose size is fixed at compile time, and not the same.
+      [[noreturn]] inline void block_size_mismatch( std::size_t given, std::size_t fixed ) {
+        char msg[160];
+        std::snprintf(
+          msg, sizeof msg, "styx: block_array: block size %zu given, fixed at %zu", given, fixed
+        );
+        mem::helpers::fail( msg );
+      }
+
+      // A block array's elements per block and its log2: constants when the block size is fixed
+      // at compile time (BlockBytes > 0), so indexing shifts and masks by immediates; fields set
+      // from the size given at run time when BlockBytes is 0.
+      template <class T, std::size_t BlockBytes> struct block_geometry {
+        static constexpr std::size_t per_block = elements_per_block( sizeof( T ), BlockBytes );
+        static constexpr std::size_t shift     = log2( per_block );
+
+        explicit block_geometry( std::size_t block_bytes ) {
+          if( block_bytes != BlockBytes ) {
+            block_size_mismatch( block_bytes, BlockBytes );
+          }
+        }
+      };
+
+      template <class T> struct block_geometry<T, 0> {
+        std::size_t per_block; // elements per block, a power of two
+        std::size_t shift;     // log2( per_block )
+
+        explicit block_geometry( std::size_t block_bytes )
+        : per_block( elements_per_block( sizeof( T ), block_bytes ) ), shift( log2( per_block ) ) {}
+      };
+
+      // A block array's directory of block pointers.
+      struct directory {
+        void      **blocks;
+        std::size_t cap;
+      };
+
+      // Room for one more block pointer: the same directory, or a new one twice as large (4 to
+      // start) with the `count` pointers copied over. The old one stays until the arena's reset.
+      inline directory grow_directory(
+        mem::arena_ref a, void **blocks, std::size_t count, std::size_t cap, const char *kind
+      ) {
+        if( count < cap ) {
+          return directory{ blocks, cap };
+        }
+        const std::size_t new_cap = cap != 0 ? cap * 2 : 4;
+        void            **d       = static_cast<void **>( a.push_bytes(
+          mem::helpers::element_bytes( new_cap, sizeof( void * ), kind ), alignof( void * )
+        ) );
+        if( count != 0 ) {
+          mem::copy( d, blocks, count * sizeof( void * ) );
+        }
+        return directory{ d, new_cap };
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+#include <cstddef>
+
+#include <cstddef>
+#include <cstdio>
+
+
+// The collections' shared checks (namespace styx::col::helpers, not part of the API). They
+// report through the arenas' failure hook, STYX_MEM_FAIL, then abort, and compile to nothing
+// without STYX_MEM_CHECK.
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // An index below `count`, or a report naming the collection `kind`.
+      inline void check_index( std::size_t i, std::size_t count, const char *kind ) {
+#if defined( STYX_MEM_CHECK )
+        if( i >= count ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: index %zu out of range (count %zu)", kind, i, count
+          );
+          mem::helpers::fail( msg );
+        }
+#else
+        (void)i;
+        (void)count;
+        (void)kind;
+#endif
+      }
+
+      // A collection holding memory from `a` (data non-null) checks that the arena hasn't been
+      // reset or released since it took it, when the count was `resets`.
+      inline void check_resets(
+        mem::arena_ref a, const void *data, std::size_t resets, const char *kind
+      ) {
+#if defined( STYX_MEM_CHECK )
+        if( data != nullptr && a.reset_count() != resets ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: %s: its arena was reset or released under it", kind
+          );
+          mem::helpers::fail( msg );
+        }
+#else
+        (void)a;
+        (void)data;
+        (void)resets;
+        (void)kind;
+#endif
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // A view of `count` elements of T at `data`: it owns nothing, never grows and has no arena.
+    // Built as an aggregate: slice<int>{ p, n }. operator[] checks the index under
+    // STYX_MEM_CHECK; begin and end make it usable in a range-for loop.
+    template <class T> struct slice {
+      T          *data;
+      std::size_t count;
+
+      T &operator[]( std::size_t i ) const {
+        helpers::check_index( i, count, "slice" );
+        return data[i];
+      }
+    };
+
+    template <class T> T *begin( slice<T> s ) { return s.data; }
+    template <class T> T *end( slice<T> s ) { return s.data + s.count; }
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // Arrays come in three kinds, by how they may grow (none ever moves an element, so pointers
+    // to elements stay valid until the arena's reset):
+    //
+    //   fixed_array<T>               its capacity is given when it is made and never grows, so
+    //                                many can share one arena; its data is one slice
+    //   mem::typed_growing_arena<T>  the dedicated array: an arena of its own that grows in
+    //                                place up to its cap, one slice at any time (view())
+    //   block_array<T, BlockBytes>   grows without limit on a shared arena, in fixed blocks
+    //                                behind a directory; no single slice, read block by block
+    //
+    // T must be trivially destructible: the arenas never run destructors. Pushes construct the
+    // elements in place, as the typed arenas' do. The arrays hold an arena_ref and must not
+    // outlive a move of their arena; under STYX_MEM_CHECK they check indexes and that the arena
+    // hasn't been reset under them. They can be moved, which leaves the source empty, but not
+    // copied: two arrays would push into one buffer.
+    // Their fields are public, as a slice's are: nothing hides, the caller keeps them sensible.
+
+    // An array of at most `cap` elements, taken from the arena at once when it is made. Pushing
+    // past the capacity is reported through STYX_MEM_FAIL, then abort; try_push returns nullptr
+    // instead.
+    //
+    // The fields are public: elements can be written into data directly and count set after, and
+    // a.count = 0 empties it. Keep count <= cap. arena and resets exist for the STYX_MEM_CHECK
+    // check that the arena wasn't reset under the array.
+    template <class T> struct fixed_array {
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      mem::arena_ref arena;
+      T             *data;
+      std::size_t    count;
+      std::size_t    cap;
+      std::size_t    resets; // the arena's reset count when data was taken
+
+      fixed_array( mem::arena_ref a, std::size_t capacity )
+      : arena( a ),
+        data(
+          static_cast<T *>( a.push_bytes(
+            mem::helpers::element_bytes( capacity, sizeof( T ), "fixed_array" ), alignof( T )
+          ) )
+        ),
+        count( 0 ), cap( capacity ), resets( a.reset_count() ) {}
+      fixed_array( const fixed_array & )            = delete;
+      fixed_array &operator=( const fixed_array & ) = delete;
+      fixed_array( fixed_array &&other ) noexcept
+      : arena( other.arena ), data( other.data ), count( other.count ), cap( other.cap ),
+        resets( other.resets ) {
+        other.empty();
+      }
+      // The old elements stay in their arena until its reset.
+      fixed_array &operator=( fixed_array &&other ) noexcept {
+        if( this != &other ) {
+          arena  = other.arena;
+          data   = other.data;
+          count  = other.count;
+          cap    = other.cap;
+          resets = other.resets;
+          other.empty();
+        }
+        return *this;
+      }
+
+      T *push() { return new( slot() ) T; }
+      T *push( const T &value ) { return new( slot() ) T( value ); }
+      T *try_push( const T &value ) {
+        helpers::check_resets( arena, data, resets, "fixed_array" );
+        if( count == cap ) {
+          return nullptr;
+        }
+        return new( data + count++ ) T( value );
+      }
+
+      // Ends the last n elements, whose memory the next pushes reuse; false, changing nothing,
+      // when fewer are there.
+      bool pop( std::size_t n = 1 ) {
+        if( n > count ) {
+          return false;
+        }
+        count -= n;
+        return true;
+      }
+      // The last element, or nullptr when there is none: read it here before popping it.
+      T *last() const { return count != 0 ? data + count - 1 : nullptr; }
+      // Ends every element, as block_array's clear() does.
+      void clear() { count = 0; }
+
+      T &operator[]( std::size_t i ) const {
+        helpers::check_resets( arena, data, resets, "fixed_array" );
+        helpers::check_index( i, count, "fixed_array" );
+        return data[i];
+      }
+      T *begin() const { return data; }
+      T *end() const { return data + count; }
+
+      private:
+      void empty() {
+        data  = nullptr;
+        count = 0;
+        cap   = 0;
+      }
+      T *slot() {
+        helpers::check_resets( arena, data, resets, "fixed_array" );
+        if( count == cap ) {
+          helpers::array_full( cap );
+        }
+        return data + count++;
+      }
+    };
+
+    // An array on a shared arena that grows without limit: its elements sit in blocks of
+    // per_block elements (the largest power of two that fits in the block size, at least one)
+    // behind a directory of block pointers. Growing pushes a new block, and when the directory
+    // is full a new one twice as large; no element moves. Every array takes at least one block,
+    // so it suits a few large arrays, not many small ones.
+    //
+    // The block size is BlockBytes, 4 KB (a page) by default, fixed at compile time so that
+    // indexing shifts and masks by constants. block_array<T, 0> takes it at run time instead,
+    // from the constructor, at the cost of loading it: Quickhull built 3-15% slower that way.
+    //
+    //   block_array<particle>        a( arena );          // 4 KB blocks
+    //   block_array<particle, 16384> b( arena );          // 16 KB blocks
+    //   block_array<particle, 0>     c( arena, bytes );   // chosen at run time
+    //
+    // There is no single slice. operator[] loads the directory first, which is fine for lookups
+    // but 3-62 times slower than a pointer loop for reading everything (explorations/
+    // block_reads); read everything block by block instead, which is as fast as a contiguous
+    // array:
+    //
+    //   for( std::size_t k = 0; k < a.blocks; ++k ) {
+    //     for( particle &p : a.block( k ) ) { ... }
+    //   }
+    //
+    // last() is the last element (nullptr when empty), pop( n ) ends the last n elements and
+    // clear() all of them, but both keep the blocks, and later pushes fill them again before
+    // taking new ones, so an array emptied and refilled in a loop takes memory only for the
+    // largest fill. Pointers to ended elements then point at the new ones.
+    //
+    // The fields are public; change them only together: block k is dir[k], every block but the
+    // last in use holds per_block elements, the blocks from `blocks` up to `taken` are kept for
+    // reuse, and count fills blocks of the dir_cap the directory has room for. Blocks of 1 KB
+    // or more start on a 64-byte line; smaller ones only as T needs, so tiny blocks waste
+    // nothing on padding.
+    template <class T, std::size_t BlockBytes = 4096>
+    struct block_array : helpers::block_geometry<T, BlockBytes> {
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+      using geometry = helpers::block_geometry<T, BlockBytes>;
+      using geometry::per_block;
+      using geometry::shift;
+
+      mem::arena_ref arena;
+      void         **dir;     // the blocks, each T[per_block]; null before the first push
+      std::size_t    blocks;  // blocks in use
+      std::size_t    taken;   // blocks taken from the arena: in use, then kept by clear()
+      std::size_t    dir_cap; // block pointers the directory has room for
+      std::size_t    count;   // elements
+      std::size_t    resets;  // the arena's reset count when the directory was first taken
+
+      // block_bytes is needed only with BlockBytes 0; otherwise it must be BlockBytes, so that
+      // code can pass the size to an array of either kind.
+      explicit block_array(
+        mem::arena_ref a, std::size_t block_bytes = BlockBytes != 0 ? BlockBytes : 4096
+      )
+      : geometry( block_bytes ), arena( a ), dir( nullptr ), blocks( 0 ), taken( 0 ), dir_cap( 0 ),
+        count( 0 ), resets( a.reset_count() ) {}
+      block_array( const block_array & )            = delete;
+      block_array &operator=( const block_array & ) = delete;
+      block_array( block_array &&other ) noexcept
+      : geometry( other ), arena( other.arena ), dir( other.dir ), blocks( other.blocks ),
+        taken( other.taken ), dir_cap( other.dir_cap ), count( other.count ),
+        resets( other.resets ) {
+        other.empty();
+      }
+      // The old elements stay in their arena until its reset.
+      block_array &operator=( block_array &&other ) noexcept {
+        if( this != &other ) {
+          static_cast<geometry &>( *this ) = other;
+          arena                            = other.arena;
+          dir                              = other.dir;
+          blocks                           = other.blocks;
+          taken                            = other.taken;
+          dir_cap                          = other.dir_cap;
+          count                            = other.count;
+          resets                           = other.resets;
+          other.empty();
+        }
+        return *this;
+      }
+
+      T *push() { return new( slot() ) T; }
+      T *push( const T &value ) { return new( slot() ) T( value ); }
+
+      // Ends the last n elements, keeping their blocks for the pushes that follow; false,
+      // changing nothing, when fewer are there.
+      bool pop( std::size_t n = 1 ) {
+        if( n > count ) {
+          return false;
+        }
+        count -= n;
+        blocks = ( count + per_block - 1 ) >> shift;
+        return true;
+      }
+      // The last element, or nullptr when there is none: read it here before popping it.
+      T *last() const {
+        return count != 0 ? static_cast<T *>( dir[( count - 1 ) >> shift] ) +
+                              ( ( count - 1 ) & ( per_block - 1 ) ) :
+                            nullptr;
+      }
+      // Empties the array and keeps its blocks for the pushes that follow.
+      void clear() {
+        count  = 0;
+        blocks = 0;
+      }
+
+      T &operator[]( std::size_t i ) const {
+        helpers::check_resets( arena, dir, resets, "block_array" );
+        helpers::check_index( i, count, "block_array" );
+        return static_cast<T *>( dir[i >> shift] )[i & ( per_block - 1 )];
+      }
+
+      // Block k's elements: per_block of them, fewer in the last block.
+      slice<T> block( std::size_t k ) const {
+        helpers::check_index( k, blocks, "block_array block" );
+        return slice<T>{
+          static_cast<T *>( dir[k] ), k + 1 < blocks ? per_block : count - ( k << shift )
+        };
+      }
+
+      private:
+      void empty() {
+        dir     = nullptr;
+        blocks  = 0;
+        taken   = 0;
+        dir_cap = 0;
+        count   = 0;
+      }
+      T *slot() {
+        helpers::check_resets( arena, dir, resets, "block_array" );
+        const std::size_t in_block = count & ( per_block - 1 );
+        if( in_block == 0 ) {
+          if( blocks == taken ) {
+            if( dir == nullptr ) {
+              resets = arena.reset_count();
+            }
+            const helpers::directory d =
+              helpers::grow_directory( arena, dir, taken, dir_cap, "block_array" );
+            dir                     = d.blocks;
+            dir_cap                 = d.cap;
+            const std::size_t bytes = per_block * sizeof( T );
+            const std::size_t line  = bytes >= 1024 && alignof( T ) < 64 ? 64 : alignof( T );
+            dir[taken]              = arena.push_bytes( bytes, line );
+            ++taken;
+          }
+          ++blocks;
+        }
+        ++count;
+        return static_cast<T *>( dir[blocks - 1] ) + in_block;
+      }
+    };
+
+    // The elements as one slice: a fixed array's, or a typed growing arena's (the dedicated
+    // array).
+    template <class T> slice<T> view( const fixed_array<T> &a ) {
+      return slice<T>{ a.data, a.count };
+    }
+    template <class T> slice<T> view( mem::typed_growing_arena<T> &a ) {
+      return slice<T>{ a.data(), a.count() };
+    }
+    template <class T> slice<const T> view( const mem::typed_growing_arena<T> &a ) {
+      return slice<const T>{ a.data(), a.count() };
+    }
+  } // namespace col
+} // namespace styx
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+#include <cstddef>
+#include <cstdint>
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h>
+#endif
+
+// The hash map's slot table, kept apart from the map's template so the growth strategy can be
+// swapped without touching it. A slot is 64 bits: the entry's index in the high half, its hash
+// tag in the low half. Tag 0 is an empty slot. A live tag has bit 0 set; erasing clears it, so
+// an erased slot never matches a lookup's tag but still continues a probe. A tag's home slot
+// comes from its own bits, so rebuilding the table needs no key and no hash.
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      struct slot_table {
+        std::uint64_t *slots; // null before the first insert
+        std::size_t    mask;  // slot count - 1; the slot count is a power of two
+        std::size_t    used;  // slots not empty: live and erased
+      };
+
+      inline std::uint32_t live_tag( std::uint64_t hash ) {
+        return std::uint32_t( hash >> 32 ) | 1u;
+      }
+      inline std::uint32_t erased_tag( std::uint32_t tag ) {
+        const std::uint32_t t = tag & ~1u;
+        return t != 0 ? t : 2u; // never 0, which would end probes early
+      }
+      inline std::size_t home_slot( std::uint32_t tag, std::size_t mask ) {
+        return std::size_t( tag >> 1 ) & mask;
+      }
+
+      // Whether one more slot can be used without passing 3/4 full.
+      inline bool slots_have_room( const slot_table &t ) {
+        return t.slots != nullptr && ( t.used + 1 ) * 4 <= ( t.mask + 1 ) * 3;
+      }
+
+      // A table with room for `live` entries at most 3/8 full (so a full table doubles), at
+      // least 16 slots; the old table's live slots are placed into it and the old one is left
+      // in the arena. Adds the bytes taken to `bytes`.
+      inline slot_table rebuild_slots(
+        mem::arena_ref a, const slot_table &old, std::size_t live, std::size_t *bytes
+      ) {
+        std::size_t n = 16;
+        while( live * 8 > n * 3 ) {
+          n *= 2;
+        }
+        if( n > ( std::size_t( 1 ) << 32 ) ) {
+          mem::helpers::fail( "styx: hash_map: more than 2^32 slots" );
+        }
+        const std::size_t size =
+          mem::helpers::element_bytes( n, sizeof( std::uint64_t ), "hash_map" );
+        slot_table t{ static_cast<std::uint64_t *>( a.push_bytes_zeroed( size, 64 ) ), n - 1, 0 };
+        *bytes += size;
+        if( old.slots != nullptr ) {
+          for( std::size_t i = 0; i <= old.mask; ++i ) {
+            const std::uint64_t s = old.slots[i];
+            if( ( s & 1u ) != 0 ) {
+              std::size_t j = home_slot( std::uint32_t( s ), t.mask );
+              while( t.slots[j] != 0 ) {
+                j = ( j + 1 ) & t.mask;
+              }
+              t.slots[j] = s;
+              ++t.used;
+            }
+          }
+        }
+        return t;
+      }
+
+      // The index of the lowest set bit of w, which isn't 0.
+      inline std::size_t lowest_bit( std::uint64_t w ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+        unsigned long bit;
+        _BitScanForward64( &bit, w );
+        return std::size_t( bit );
+#elif defined( __GNUC__ ) || defined( __clang__ )
+        return std::size_t( __builtin_ctzll( w ) );
+#else
+#error "styx: lowest_bit needs a count of trailing zero bits for this compiler"
+#endif
+      }
+
+      [[noreturn]] inline void map_too_many_entries() {
+        mem::helpers::fail( "styx: hash_map: more than 2^32 - 1 entries" );
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+#include <cstddef>
+
+
+namespace styx {
+  namespace col {
+    // Text is UTF-8: every Unicode character is one to four bytes, so the text types hold bytes
+    // (char) and sizes count bytes. Searching, cutting and comparing work byte by byte and stay
+    // correct, since no character's bytes appear inside another's; walking characters is
+    // decode_utf8's job. Case folding and normalisation are out of scope.
+
+    // A view of `size` bytes of text at `data`: it owns nothing, and no zero byte after the end
+    // is promised, since it may point into the middle of other text. data is never null.
+    struct str_slice {
+      const char *data;
+      std::size_t size;
+
+      str_slice();                                   // empty
+      str_slice( const char *z );                    // a zero-terminated string, such as a literal
+      str_slice( const char *p, std::size_t n );     // n bytes at p
+      explicit str_slice( slice<const char> bytes ); // bytes taken to be text
+
+      char operator[]( std::size_t i ) const; // the index is checked under STYX_MEM_CHECK
+    };
+
+    // Finished text: a str_slice whose byte data[size] is zero, so data can go straight to
+    // printf, fopen and the OS. Functions that need the zero take a str; cutting a str gives a
+    // str_slice, since the piece may not end at the zero. A string_builder or copy() makes one
+    // in an arena; a literal is one too. It is never changed.
+    struct str : str_slice {
+      str();                               // ""
+      str( const char *z );                // a zero-terminated string, such as a literal
+      str( const char *p, std::size_t n ); // p[n] must be 0 (checked under STYX_MEM_CHECK)
+    };
+
+    const char       *begin( str_slice s );
+    const char       *end( str_slice s );
+    slice<const char> bytes( str_slice s );
+
+    // Pieces. Positions past the end are clamped, so these never fail: take( s, 100 ) of a
+    // 5-byte s is s.
+    str_slice take( str_slice s, std::size_t n );                     // the first n bytes
+    str_slice drop( str_slice s, std::size_t n );                     // all but the first n bytes
+    str_slice take_last( str_slice s, std::size_t n );                // the last n bytes
+    str_slice drop_last( str_slice s, std::size_t n );                // all but the last n bytes
+    str_slice sub( str_slice s, std::size_t start, std::size_t end ); // bytes [start, end)
+    str_slice trim( str_slice s );       // without leading and trailing ASCII white space
+    str_slice trim_start( str_slice s ); // without leading ASCII white space
+    str_slice trim_end( str_slice s );   // without trailing ASCII white space
+
+    // Searching: the index of the first (or last) match, or s.size when there is none, so
+    // take( s, find( s, ',' ) ) is everything before the first comma, or all of s.
+    std::size_t find( str_slice s, char c );
+    std::size_t find( str_slice s, str_slice what ); // an empty `what` is found at 0
+    std::size_t find_last( str_slice s, char c );
+    bool        contains( str_slice s, str_slice what );
+    bool        starts_with( str_slice s, str_slice prefix );
+    bool        ends_with( str_slice s, str_slice suffix );
+
+    // s cut at the first separator: the text before it and after it, and whether there was
+    // one. Without a separator, before is all of s and after is empty. Splitting a line into
+    // fields is a loop of cuts.
+    struct cut_res {
+      str_slice before;
+      str_slice after;
+      bool      found;
+    };
+    cut_res cut( str_slice s, char sep );
+    cut_res cut( str_slice s, str_slice sep );
+
+    // Byte-wise comparison: negative, zero or positive as a sorts before, equal to or after b
+    // (a prefix sorts first). For UTF-8 this is code point order.
+    int  compare( str_slice a, str_slice b );
+    bool operator==( str_slice a, str_slice b );
+    bool operator!=( str_slice a, str_slice b );
+    bool operator<( str_slice a, str_slice b );
+
+    // A 64-bit hash of the bytes, for hash maps: 8 bytes at a time, each mixed in with a folded
+    // 128-bit multiply, then splitmix64's finalizer. Not seeded, so not for keys an attacker
+    // chooses.
+    uint64 hash( str_slice s );
+
+    // Numbers at the start of s, as std::from_chars reads them: no leading white space or '+',
+    // and doubles in fixed or scientific form, or inf or nan. ok is false when s doesn't start
+    // with a number or it doesn't fit the type; rest is the text after the number (all of s
+    // when not ok).
+    struct parsed_int64 {
+      int64     value;
+      str_slice rest;
+      bool      ok;
+    };
+    struct parsed_uint64 {
+      uint64    value;
+      str_slice rest;
+      bool      ok;
+    };
+    struct parsed_fp64 {
+      fp64      value;
+      str_slice rest;
+      bool      ok;
+    };
+    parsed_int64  parse_int64( str_slice s );
+    parsed_uint64 parse_uint64( str_slice s );
+    parsed_fp64   parse_fp64( str_slice s );
+
+    // UTF-8. decode_utf8 reads the character starting at byte i (i < s.size): its code point and
+    // its size in bytes. Bytes that aren't valid UTF-8 (a stray continuation byte, a cut-off or
+    // overlong sequence, a surrogate, a value above U+10FFFF) decode one byte at a time as
+    // U+FFFD with valid false, so a walk always moves on:
+    //   for( std::size_t i = 0; i < s.size; i += decode_utf8( s, i ).size ) { ... }
+    // encode_utf8 gives a code point's bytes (U+FFFD for one that isn't a valid character).
+    struct code_point {
+      char32_t    value;
+      std::size_t size;
+      bool        valid;
+    };
+    struct utf8_bytes {
+      char        bytes[4];
+      std::size_t size;
+    };
+    code_point  decode_utf8( str_slice s, std::size_t i );
+    utf8_bytes  encode_utf8( char32_t c );
+    bool        valid_utf8( str_slice s );
+    std::size_t count_code_points( str_slice s ); // an invalid byte counts as one
+
+    // s copied into the arena with a zero byte after it.
+    str copy( mem::arena_ref a, str_slice s );
+  } // namespace col
+} // namespace styx
+
+#include <charconv>
+#include <cstring>
+#include <system_error>
+
+#include <cstddef>
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h> // _umul128
+#endif
+
+// The text types' shared code (namespace styx::col::helpers, not part of the API): the hash's
+// finalizer, the integer formatter and the string builder's growth.
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      inline bool is_space( char c ) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+      }
+
+      // a * b as 128 bits, folded to 64 by XOR of the halves: every input bit reaches many
+      // output bits, unlike a plain 64-bit multiply, where the top bit only ever flips the top
+      // bit (wyhash's and rapidhash's mixing step).
+      template <class W> inline W load( const char *p ) {
+        W w;
+        mem::copy<sizeof( W )>( &w, p );
+        return w;
+      }
+
+      // Whether the n <= 32 bytes at a and b are the same, with no loop (a loop here, clang
+      // vectorises and sets up in front of the map's probe, costing every find): two or four
+      // overlapping 8-byte words, two overlapping 4-byte words, or the bytes that also tell texts
+      // below 4 bytes apart in hash().
+      inline bool same_short( const char *a, const char *b, std::size_t n ) {
+        if( n >= 8 ) {
+          uint64 d = ( load<uint64>( a ) ^ load<uint64>( b ) ) |
+                     ( load<uint64>( a + n - 8 ) ^ load<uint64>( b + n - 8 ) );
+          if( n > 16 ) {
+            d |= ( load<uint64>( a + 8 ) ^ load<uint64>( b + 8 ) ) |
+                 ( load<uint64>( a + n - 16 ) ^ load<uint64>( b + n - 16 ) );
+          }
+          return d == 0;
+        }
+        if( n >= 4 ) {
+          return ( ( load<uint32>( a ) ^ load<uint32>( b ) ) |
+                   ( load<uint32>( a + n - 4 ) ^ load<uint32>( b + n - 4 ) ) ) == 0;
+        }
+        if( n == 0 ) {
+          return true;
+        }
+        return a[0] == b[0] && a[n >> 1] == b[n >> 1] && a[n - 1] == b[n - 1];
+      }
+
+      inline uint64 mul_fold( uint64 a, uint64 b ) {
+#if defined( _MSC_VER ) && !defined( __clang__ )
+        uint64       hi;
+        const uint64 lo = _umul128( a, b, &hi );
+        return lo ^ hi;
+#elif defined( __clang__ ) || defined( __GNUC__ )
+        const unsigned __int128 r = static_cast<unsigned __int128>( a ) * b;
+        return uint64( r ) ^ uint64( r >> 64 );
+#else
+#error "styx: mul_fold needs a 64x64->128-bit multiply for this compiler"
+#endif
+      }
+
+      // splitmix64's finalizer.
+      inline uint64 mix( uint64 x ) {
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ull;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebull;
+        x ^= x >> 31;
+        return x;
+      }
+
+      // Two digits per entry: "00" "01" ... "99".
+      constexpr char k_digit_pairs[] = "0001020304050607080910111213141516171819"
+                                       "2021222324252627282930313233343536373839"
+                                       "4041424344454647484950515253545556575859"
+                                       "6061626364656667686970717273747576777879"
+                                       "8081828384858687888990919293949596979899";
+
+      // The number of decimal digits of v (1 to 20).
+      inline std::size_t digit_count( uint64 v ) {
+        std::size_t n = 1;
+        uint64      p = 10;
+        while( n < 20 && v >= p ) {
+          ++n;
+          p *= 10;
+        }
+        return n;
+      }
+
+      // Writes v's digits at p, two at a time from the end; returns how many (at most 20).
+      inline std::size_t format_uint( char *p, uint64 v ) {
+        const std::size_t n = digit_count( v );
+        char             *e = p + n;
+        while( v >= 100 ) {
+          const std::size_t r = std::size_t( v % 100 );
+          v /= 100;
+          e -= 2;
+          e[0] = k_digit_pairs[2 * r];
+          e[1] = k_digit_pairs[2 * r + 1];
+        }
+        if( v >= 10 ) {
+          e -= 2;
+          e[0] = k_digit_pairs[2 * v];
+          e[1] = k_digit_pairs[2 * v + 1];
+        } else {
+          e[-1] = char( '0' + v );
+        }
+        return n;
+      }
+
+      // As format_uint, with a '-' for a negative v; at most 20 bytes.
+      inline std::size_t format_int( char *p, int64 v ) {
+        if( v < 0 ) {
+          p[0] = '-';
+          return 1 + format_uint( p + 1, 0 - uint64( v ) );
+        }
+        return format_uint( p, uint64( v ) );
+      }
+
+      // A string builder's buffer: its bytes and how many it can hold.
+      struct text_block {
+        char       *data;
+        std::size_t cap;
+      };
+
+      // The smallest buffer a builder starts with.
+      constexpr std::size_t k_min_text_block = 32;
+
+      // A buffer of at least `need` bytes holding the `size` bytes of `data` (null when there is
+      // none yet, cap 0): twice the capacity, or `need` if more. It grows in place when the
+      // buffer is still the arena's last push, and otherwise is a new push with the bytes copied
+      // over; the old buffer stays until the arena's reset.
+      inline text_block grow_text(
+        mem::arena_ref a, char *data, std::size_t size, std::size_t cap, std::size_t need
+      ) {
+        std::size_t new_cap = cap * 2;
+        if( new_cap < need ) {
+          new_cap = need;
+        }
+        if( new_cap < k_min_text_block ) {
+          new_cap = k_min_text_block;
+        }
+        if( data != nullptr && a.resize_last( data, cap, new_cap ) ) {
+          return text_block{ data, new_cap };
+        }
+        char *p = static_cast<char *>( a.push_bytes( new_cap, 1 ) );
+        if( size != 0 ) {
+          mem::copy( p, data, size );
+        }
+        return text_block{ p, new_cap };
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // str_slice and str
+
+    inline str_slice::str_slice() : data( "" ), size( 0 ) {}
+    inline str_slice::str_slice( const char *z ) : data( z ), size( std::strlen( z ) ) {}
+    inline str_slice::str_slice( const char *p, std::size_t n ) : data( p ), size( n ) {}
+    inline str_slice::str_slice( slice<const char> bytes )
+    : data( bytes.count != 0 ? bytes.data : "" ), size( bytes.count ) {}
+    inline char str_slice::operator[]( std::size_t i ) const {
+      helpers::check_index( i, size, "str_slice" );
+      return data[i];
+    }
+
+    inline str::str() : str_slice() {}
+    inline str::str( const char *z ) : str_slice( z ) {}
+    inline str::str( const char *p, std::size_t n ) : str_slice( p, n ) {
+#if defined( STYX_MEM_CHECK )
+      if( p[n] != 0 ) {
+        mem::helpers::fail( "styx: str: the byte after the end is not zero" );
+      }
+#endif
+    }
+
+    inline const char       *begin( str_slice s ) { return s.data; }
+    inline const char       *end( str_slice s ) { return s.data + s.size; }
+    inline slice<const char> bytes( str_slice s ) { return slice<const char>{ s.data, s.size }; }
+
+    // Pieces
+
+    inline str_slice take( str_slice s, std::size_t n ) {
+      return str_slice( s.data, n < s.size ? n : s.size );
+    }
+    inline str_slice drop( str_slice s, std::size_t n ) {
+      const std::size_t k = n < s.size ? n : s.size;
+      return str_slice( s.data + k, s.size - k );
+    }
+    inline str_slice take_last( str_slice s, std::size_t n ) {
+      return drop( s, s.size - ( n < s.size ? n : s.size ) );
+    }
+    inline str_slice drop_last( str_slice s, std::size_t n ) {
+      return take( s, s.size - ( n < s.size ? n : s.size ) );
+    }
+    inline str_slice sub( str_slice s, std::size_t start, std::size_t end ) {
+      const std::size_t e = end < s.size ? end : s.size;
+      const std::size_t b = start < e ? start : e;
+      return str_slice( s.data + b, e - b );
+    }
+    inline str_slice trim_start( str_slice s ) {
+      std::size_t i = 0;
+      while( i < s.size && helpers::is_space( s.data[i] ) ) {
+        ++i;
+      }
+      return str_slice( s.data + i, s.size - i );
+    }
+    inline str_slice trim_end( str_slice s ) {
+      std::size_t n = s.size;
+      while( n > 0 && helpers::is_space( s.data[n - 1] ) ) {
+        --n;
+      }
+      return str_slice( s.data, n );
+    }
+    inline str_slice trim( str_slice s ) { return trim_end( trim_start( s ) ); }
+
+    // Searching
+
+    inline std::size_t find( str_slice s, char c ) {
+      if( s.size == 0 ) {
+        return 0;
+      }
+      const void *p = std::memchr( s.data, c, s.size );
+      return p != nullptr ? std::size_t( static_cast<const char *>( p ) - s.data ) : s.size;
+    }
+    inline std::size_t find( str_slice s, str_slice what ) {
+      if( what.size == 0 ) {
+        return 0;
+      }
+      if( what.size > s.size ) {
+        return s.size;
+      }
+      const std::size_t last = s.size - what.size; // the last start that fits
+      std::size_t       i    = 0;
+      while( i <= last ) {
+        const void *p = std::memchr( s.data + i, what.data[0], last - i + 1 );
+        if( p == nullptr ) {
+          return s.size;
+        }
+        i = std::size_t( static_cast<const char *>( p ) - s.data );
+        if( mem::equal( s.data + i, what.data, what.size ) ) {
+          return i;
+        }
+        ++i;
+      }
+      return s.size;
+    }
+    inline std::size_t find_last( str_slice s, char c ) {
+      for( std::size_t i = s.size; i > 0; --i ) {
+        if( s.data[i - 1] == c ) {
+          return i - 1;
+        }
+      }
+      return s.size;
+    }
+    inline bool contains( str_slice s, str_slice what ) {
+      return what.size == 0 || find( s, what ) != s.size;
+    }
+    inline bool starts_with( str_slice s, str_slice prefix ) {
+      return prefix.size <= s.size && mem::equal( s.data, prefix.data, prefix.size );
+    }
+    inline bool ends_with( str_slice s, str_slice suffix ) {
+      return suffix.size <= s.size &&
+             mem::equal( s.data + s.size - suffix.size, suffix.data, suffix.size );
+    }
+
+    inline cut_res cut( str_slice s, char sep ) {
+      const std::size_t i = find( s, sep );
+      if( i == s.size ) {
+        return cut_res{ s, str_slice( s.data + s.size, 0 ), false };
+      }
+      return cut_res{ take( s, i ), drop( s, i + 1 ), true };
+    }
+    inline cut_res cut( str_slice s, str_slice sep ) {
+      const std::size_t i = find( s, sep );
+      if( i == s.size && sep.size != 0 ) {
+        return cut_res{ s, str_slice( s.data + s.size, 0 ), false };
+      }
+      return cut_res{ take( s, i ), drop( s, i + sep.size ), true };
+    }
+
+    // Comparing and hashing
+
+    inline int compare( str_slice a, str_slice b ) {
+      const std::size_t n = a.size < b.size ? a.size : b.size;
+      const int         c = mem::compare( a.data, b.data, n );
+      if( c != 0 ) {
+        return c;
+      }
+      return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
+    }
+    // Texts up to 32 bytes, as map keys mostly are, are compared here a word at a time: a call to
+    // memcmp cost the hash map about 3 ns per hit with clang and MSVC. Longer ones go to
+    // mem::equal.
+    STYX_FORCE_INLINE bool operator==( str_slice a, str_slice b ) {
+      const std::size_t n = a.size;
+      if( n != b.size ) {
+        return false;
+      }
+      if( n > 32 ) {
+        return mem::equal( a.data, b.data, n );
+      }
+      return helpers::same_short( a.data, b.data, n );
+    }
+    inline bool operator!=( str_slice a, str_slice b ) { return !( a == b ); }
+    inline bool operator<( str_slice a, str_slice b ) { return compare( a, b ) < 0; }
+
+    // The length seeds the state, each 8-byte word is mixed in with a folded 128-bit multiply,
+    // and the last 1-8 bytes are read as two overlapping 4-byte loads or three single bytes
+    // (which, given the length, tell every text apart), so nothing is read outside the text.
+    // Forced inline: MSVC called it on every find, passing the text through memory.
+    STYX_FORCE_INLINE uint64 hash( str_slice s ) {
+      const uint64 k1 = 0x9e3779b97f4a7c15ull;
+      const uint64 k2 = 0xd6e8feb86659fd93ull;
+      const char  *p  = s.data;
+      std::size_t  n  = s.size;
+      uint64       h  = helpers::mul_fold( uint64( n ) ^ k1, k2 );
+      while( n > 8 ) {
+        uint64 w;
+        mem::copy<8>( &w, p );
+        h = helpers::mul_fold( w ^ k1, h ^ k2 );
+        p += 8;
+        n -= 8;
+      }
+      uint64 w = 0;
+      if( n >= 4 ) {
+        uint32 a;
+        uint32 b;
+        mem::copy<4>( &a, p );
+        mem::copy<4>( &b, p + n - 4 );
+        w = uint64( a ) | ( uint64( b ) << 32 );
+      } else if( n > 0 ) {
+        const unsigned char *q = reinterpret_cast<const unsigned char *>( p );
+        w = ( uint64( q[0] ) << 16 ) | ( uint64( q[n >> 1] ) << 8 ) | uint64( q[n - 1] );
+      }
+      return helpers::mix( helpers::mul_fold( w ^ k1, h ^ k2 ) );
+    }
+
+    // Numbers
+
+    inline parsed_int64 parse_int64( str_slice s ) {
+      int64                        v = 0;
+      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
+      if( r.ec != std::errc() ) {
+        return parsed_int64{ 0, s, false };
+      }
+      return parsed_int64{ v, str_slice( r.ptr, std::size_t( s.data + s.size - r.ptr ) ), true };
+    }
+    inline parsed_uint64 parse_uint64( str_slice s ) {
+      uint64                       v = 0;
+      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
+      if( r.ec != std::errc() ) {
+        return parsed_uint64{ 0, s, false };
+      }
+      return parsed_uint64{ v, str_slice( r.ptr, std::size_t( s.data + s.size - r.ptr ) ), true };
+    }
+    inline parsed_fp64 parse_fp64( str_slice s ) {
+      fp64                         v = 0;
+      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
+      if( r.ec != std::errc() ) {
+        return parsed_fp64{ 0, s, false };
+      }
+      return parsed_fp64{ v, str_slice( r.ptr, std::size_t( s.data + s.size - r.ptr ) ), true };
+    }
+
+    // UTF-8
+
+    inline code_point decode_utf8( str_slice s, std::size_t i ) {
+      helpers::check_index( i, s.size, "decode_utf8" );
+      const code_point     bad  = code_point{ 0xFFFD, 1, false };
+      const unsigned char *p    = reinterpret_cast<const unsigned char *>( s.data ) + i;
+      const std::size_t    left = s.size - i;
+      const unsigned       c0   = p[0];
+      if( c0 < 0x80 ) {
+        return code_point{ char32_t( c0 ), 1, true };
+      }
+      std::size_t n;
+      char32_t    cp;
+      char32_t    min; // the smallest code point that needs n bytes: below it is overlong
+      if( ( c0 & 0xE0 ) == 0xC0 ) {
+        n   = 2;
+        cp  = c0 & 0x1F;
+        min = 0x80;
+      } else if( ( c0 & 0xF0 ) == 0xE0 ) {
+        n   = 3;
+        cp  = c0 & 0x0F;
+        min = 0x800;
+      } else if( ( c0 & 0xF8 ) == 0xF0 ) {
+        n   = 4;
+        cp  = c0 & 0x07;
+        min = 0x10000;
+      } else {
+        return bad; // a continuation byte, or 0xF8-0xFF
+      }
+      if( left < n ) {
+        return bad;
+      }
+      for( std::size_t k = 1; k < n; ++k ) {
+        if( ( p[k] & 0xC0 ) != 0x80 ) {
+          return bad;
+        }
+        cp = ( cp << 6 ) | ( p[k] & 0x3F );
+      }
+      if( cp < min || cp > 0x10FFFF || ( cp >= 0xD800 && cp <= 0xDFFF ) ) {
+        return bad;
+      }
+      return code_point{ cp, n, true };
+    }
+
+    inline utf8_bytes encode_utf8( char32_t c ) {
+      if( c > 0x10FFFF || ( c >= 0xD800 && c <= 0xDFFF ) ) {
+        c = 0xFFFD;
+      }
+      utf8_bytes b = { { 0, 0, 0, 0 }, 0 };
+      if( c < 0x80 ) {
+        b.bytes[0] = char( c );
+        b.size     = 1;
+      } else if( c < 0x800 ) {
+        b.bytes[0] = char( 0xC0 | ( c >> 6 ) );
+        b.bytes[1] = char( 0x80 | ( c & 0x3F ) );
+        b.size     = 2;
+      } else if( c < 0x10000 ) {
+        b.bytes[0] = char( 0xE0 | ( c >> 12 ) );
+        b.bytes[1] = char( 0x80 | ( ( c >> 6 ) & 0x3F ) );
+        b.bytes[2] = char( 0x80 | ( c & 0x3F ) );
+        b.size     = 3;
+      } else {
+        b.bytes[0] = char( 0xF0 | ( c >> 18 ) );
+        b.bytes[1] = char( 0x80 | ( ( c >> 12 ) & 0x3F ) );
+        b.bytes[2] = char( 0x80 | ( ( c >> 6 ) & 0x3F ) );
+        b.bytes[3] = char( 0x80 | ( c & 0x3F ) );
+        b.size     = 4;
+      }
+      return b;
+    }
+
+    inline bool valid_utf8( str_slice s ) {
+      std::size_t i = 0;
+      while( i < s.size ) {
+        const code_point c = decode_utf8( s, i );
+        if( !c.valid ) {
+          return false;
+        }
+        i += c.size;
+      }
+      return true;
+    }
+
+    inline std::size_t count_code_points( str_slice s ) {
+      std::size_t n = 0;
+      for( std::size_t i = 0; i < s.size; i += decode_utf8( s, i ).size ) {
+        ++n;
+      }
+      return n;
+    }
+
+    inline str copy( mem::arena_ref a, str_slice s ) {
+      char *p = static_cast<char *>( a.push_bytes( s.size + 1, 1 ) );
+      if( s.size != 0 ) {
+        mem::copy( p, s.data, s.size );
+      }
+      p[s.size] = 0;
+      return str( p, s.size );
+    }
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // The hash of a map key. Integers, enums and pointers are mixed with splitmix64's
+    // finalizer, str_slice and str with hash(). Specialise it for other key types:
+    //
+    //   template <> struct key_hash<my_key> {
+    //     static uint64 of( const my_key &k ) { ... }
+    //   };
+    //
+    // Keys are compared with ==.
+    template <class K, class Enable = void> struct key_hash;
+    template <class K>
+    struct key_hash<K, typename std::enable_if<std::is_integral<K>::value>::type> {
+      static uint64 of( K k ) { return helpers::mix( uint64( k ) ); }
+    };
+    template <class K> struct key_hash<K, typename std::enable_if<std::is_enum<K>::value>::type> {
+      static uint64 of( K k ) {
+        return helpers::mix( uint64( static_cast<typename std::underlying_type<K>::type>( k ) ) );
+      }
+    };
+    template <class K> struct key_hash<K *> {
+      static uint64 of( const K *k ) { return helpers::mix( uint64( std::uintptr_t( k ) ) ); }
+    };
+    template <> struct key_hash<str_slice> {
+      STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }
+    };
+    template <> struct key_hash<str> {
+      STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }
+    };
+
+    // A hash map on an arena: open addressing with linear probing over a power-of-two slot
+    // table at most 3/4 full, and the entries (key, value) appended in insertion order into
+    // blocks of EntriesPerBlock behind a directory. Entries never move, so a pointer to a value
+    // stays valid until the arena's reset. Nothing is taken until the first insert, unless a
+    // reserve is given.
+    //
+    // String keys are views: the map keeps the str_slice, not the characters, so they must
+    // outlive it (copy them into an arena first if they don't).
+    //
+    // Erase marks the entry and never compacts: an erased entry stays in its block until the
+    // arena's reset, and inserting its key again appends a new entry. When the slot table is
+    // full, it is rebuilt from the live entries only, at most 3/8 full, which doubles it when
+    // nothing was erased; the old table stays in the arena. The public fields report what
+    // that leaves behind, so a caller can poll for waste and copy_live() into a fresh arena at
+    // a time that suits it. The slot table is private: its growth strategy may change.
+    //
+    // Memory per entry: the entry itself (sizeof(entry)) plus an erased bit, in blocks of
+    // EntriesPerBlock, so the last block may be mostly empty; and 8 bytes per slot, with 4/3 to
+    // 8/3 slots per live entry (11 to 21 bytes). A map that grew also leaves its old slot
+    // tables behind, at most as much again, so it takes sizeof(entry) + 11 to 43 bytes per
+    // entry; a reserve that covers every insert leaves none. The directory adds 16 bytes per
+    // block at most. The first insert takes one whole block and a 16-slot table. `bytes` says
+    // what a map has taken.
+    //
+    // K and V must be trivially destructible. The map holds an arena_ref and must not outlive
+    // a move of its arena; under STYX_MEM_CHECK it checks that the arena wasn't reset under
+    // it. It can be moved, which leaves the source empty, but not copied.
+    template <class K, class V, std::size_t EntriesPerBlock = 256> class hash_map {
+      static_assert(
+        std::is_trivially_destructible<K>::value && std::is_trivially_destructible<V>::value,
+        "styx arenas never run destructors: K and V must be trivially destructible"
+      );
+      static_assert(
+        EntriesPerBlock != 0 && ( EntriesPerBlock & ( EntriesPerBlock - 1 ) ) == 0,
+        "hash_map: EntriesPerBlock must be a power of two"
+      );
+
+      public:
+      struct entry {
+        K key;
+        V value;
+      };
+      struct insert_res {
+        V   *value;
+        bool inserted; // false: the key was there, and its value is unchanged
+      };
+
+      // Reports, all kept current in constant time.
+      std::size_t count    = 0; // live entries
+      std::size_t appended = 0; // entries ever appended, erased ones included
+      std::size_t bytes    = 0; // bytes taken from the arena, old slot tables included (not the
+                                // padding the arena adds to align them)
+
+      // `reserve` is a hint: that many inserts won't rebuild the slot table.
+      explicit hash_map( mem::arena_ref a, std::size_t reserve = 0 );
+      hash_map( const hash_map & )            = delete;
+      hash_map &operator=( const hash_map & ) = delete;
+      hash_map( hash_map &&other ) noexcept;
+      hash_map &operator=( hash_map &&other ) noexcept; // what this held stays in its arena
+
+      V   *find( const K &k ) const; // the value of `k`, or nullptr
+      bool contains( const K &k ) const { return find( k ) != nullptr; }
+      // Adds `k` with `value` unless it is there; either way returns its value.
+      insert_res insert( const K &k, const V &value );
+      V         &operator[]( const K &k ); // the value of `k`, added value-initialised if absent
+      bool       erase( const K &k );      // marks `k`'s entry erased; false if it wasn't there
+
+      // Diagnostics: the slot table's size and how many of its slots are used (live and
+      // erased). Not part of any promise.
+      std::size_t slot_count() const { return table_.slots != nullptr ? table_.mask + 1 : 0; }
+      std::size_t slots_used() const { return table_.used; }
+
+      // Iteration visits the live entries in insertion order, reading the blocks in order.
+      class iterator {
+        public:
+        iterator() = default; // the end
+        explicit iterator( const hash_map *m );
+        entry    &operator*() const { return e_[i_]; }
+        entry    *operator->() const { return e_ + i_; }
+        iterator &operator++() {
+          advance();
+          return *this;
+        }
+        bool operator==( const iterator &o ) const { return e_ == o.e_ && i_ == o.i_; }
+        bool operator!=( const iterator &o ) const { return !( *this == o ); }
+
+        private:
+        void enter( std::size_t k );
+        void load_word();
+        void advance();
+
+        const hash_map      *m_      = nullptr;
+        entry               *e_      = nullptr; // the block's entries; null at the end
+        const std::uint64_t *erased_ = nullptr; // the block's erased words
+        std::uint64_t        w_      = 0;       // live bits of word j_ not visited yet
+        std::size_t          i_      = 0;       // the entry in the block
+        std::size_t          j_      = 0;       // the erased word
+        std::size_t          n_      = 0;       // entries in the block
+        std::size_t          k_      = 0;       // the block
+      };
+      iterator begin() const;
+      iterator end() const { return iterator(); }
+
+      private:
+      struct block {
+        entry         e[EntriesPerBlock];
+        std::uint64_t erased[( EntriesPerBlock + 63 ) / 64]; // a set bit per erased entry
+      };
+      struct probe {
+        std::size_t slot;  // where the key is, or the empty slot that ends its probe
+        std::size_t index; // the entry's index, when found
+        bool        found;
+      };
+
+      entry &at( std::size_t i ) const {
+        return static_cast<block *>( dir_[i / EntriesPerBlock] )->e[i % EntriesPerBlock];
+      }
+      void  check() const { helpers::check_resets( arena_, table_.slots, resets_, "hash_map" ); }
+      probe find_slot( const K &k ) const;
+      insert_res slot_for( const K &k );
+      void       add_block();
+      void       take( hash_map &o );
+
+      mem::arena_ref      arena_;
+      helpers::slot_table table_   = { nullptr, 0, 0 };
+      void              **dir_     = nullptr; // the entry blocks
+      std::size_t         dir_cap_ = 0;
+      std::size_t         resets_  = 0;
+    };
+
+    // A new map on `a` holding `m`'s live entries in the same order, with no erased entries
+    // and a slot table sized for them: the way to drop what erases and growth left behind.
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E> copy_live( mem::arena_ref a, const hash_map<K, V, E> &m );
+  } // namespace col
+} // namespace styx
+
+#include <cstddef>
+#include <cstdint>
+#include <new>
+
+namespace styx {
+  namespace col {
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E>::hash_map( mem::arena_ref a, std::size_t reserve )
+    : arena_( a ), resets_( a.reset_count() ) {
+      if( reserve != 0 ) {
+        // A table at most 3/8 full for half the reserve is at most 3/4 full for all of it.
+        table_ = helpers::rebuild_slots( arena_, table_, ( reserve + 1 ) / 2, &bytes );
+      }
+    }
+
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E>::hash_map( hash_map &&other ) noexcept : arena_( other.arena_ ) {
+      take( other );
+    }
+
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E> &hash_map<K, V, E>::operator=( hash_map &&other ) noexcept {
+      if( this != &other ) {
+        take( other );
+      }
+      return *this;
+    }
+
+    template <class K, class V, std::size_t E> V *hash_map<K, V, E>::find( const K &k ) const {
+      check();
+      if( table_.slots == nullptr ) {
+        return nullptr;
+      }
+      // The probe written out rather than through find_slot: MSVC keeps it tighter.
+      const std::uint32_t tag = helpers::live_tag( key_hash<K>::of( k ) );
+      std::size_t         i   = helpers::home_slot( tag, table_.mask );
+      for( ;; ) {
+        const std::uint64_t s = table_.slots[i];
+        if( std::uint32_t( s ) == tag ) {
+          entry &e = at( std::size_t( s >> 32 ) );
+          if( e.key == k ) {
+            return &e.value;
+          }
+        } else if( s == 0 ) {
+          return nullptr;
+        }
+        i = ( i + 1 ) & table_.mask;
+      }
+    }
+
+    template <class K, class V, std::size_t E>
+    typename hash_map<K, V, E>::insert_res hash_map<K, V, E>::insert( const K &k, const V &value ) {
+      const insert_res r = slot_for( k );
+      if( r.inserted ) {
+        new( r.value ) V( value );
+      }
+      return r;
+    }
+
+    template <class K, class V, std::size_t E> V &hash_map<K, V, E>::operator[]( const K &k ) {
+      const insert_res r = slot_for( k );
+      if( r.inserted ) {
+        new( r.value ) V();
+      }
+      return *r.value;
+    }
+
+    template <class K, class V, std::size_t E> bool hash_map<K, V, E>::erase( const K &k ) {
+      check();
+      if( table_.slots == nullptr ) {
+        return false;
+      }
+      const probe p = find_slot( k );
+      if( !p.found ) {
+        return false;
+      }
+      const std::uint64_t s = table_.slots[p.slot];
+      table_.slots[p.slot] =
+        ( s & ~std::uint64_t( 0xffffffffu ) ) | helpers::erased_tag( std::uint32_t( s ) );
+      const std::size_t off = p.index % E;
+      static_cast<block *>( dir_[p.index / E] )->erased[off / 64] |= std::uint64_t( 1 )
+                                                                     << ( off % 64 );
+      --count;
+      return true;
+    }
+
+    template <class K, class V, std::size_t E>
+    typename hash_map<K, V, E>::iterator hash_map<K, V, E>::begin() const {
+      check();
+      return iterator( this );
+    }
+
+    // --- iteration ----------------------------------------------------------------------------
+
+    // The live entries of a block are the clear bits of its erased words. w_ holds the live bits
+    // of word j_ not visited yet; each step takes its lowest bit, so a random pattern of erased
+    // entries costs no mispredicted branch per entry.
+
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E>::iterator::iterator( const hash_map *m ) : m_( m ) {
+      if( m->appended != 0 ) {
+        enter( 0 );
+        advance();
+      }
+    }
+
+    template <class K, class V, std::size_t E>
+    void hash_map<K, V, E>::iterator::enter( std::size_t k ) {
+      block            *b    = static_cast<block *>( m_->dir_[k] );
+      const std::size_t left = m_->appended - k * E;
+      k_                     = k;
+      e_                     = b->e;
+      erased_                = b->erased;
+      n_                     = left < E ? left : E;
+      j_                     = 0;
+      load_word();
+    }
+
+    template <class K, class V, std::size_t E> void hash_map<K, V, E>::iterator::load_word() {
+      std::uint64_t     w    = ~erased_[j_];
+      const std::size_t rest = n_ - j_ * 64;
+      if( rest < 64 ) {
+        w &= ( std::uint64_t( 1 ) << rest ) - 1;
+      }
+      w_ = w;
+    }
+
+    // On to the next live entry, or to the end (e_ null). Forced inline: MSVC otherwise calls it
+    // per entry with the iterator in memory.
+    template <class K, class V, std::size_t E>
+    STYX_FORCE_INLINE void hash_map<K, V, E>::iterator::advance() {
+      while( w_ == 0 ) {
+        ++j_;
+        if( j_ * 64 < n_ ) {
+          load_word();
+        } else if( ( k_ + 1 ) * E < m_->appended ) {
+          enter( k_ + 1 );
+        } else {
+          e_ = nullptr;
+          i_ = 0;
+          return;
+        }
+      }
+      i_ = j_ * 64 + helpers::lowest_bit( w_ );
+      w_ &= w_ - 1;
+    }
+
+    // --- private --------------------------------------------------------------------------------
+
+    template <class K, class V, std::size_t E>
+    typename hash_map<K, V, E>::probe hash_map<K, V, E>::find_slot( const K &k ) const {
+      const std::uint32_t tag = helpers::live_tag( key_hash<K>::of( k ) );
+      std::size_t         i   = helpers::home_slot( tag, table_.mask );
+      for( ;; ) {
+        const std::uint64_t s = table_.slots[i];
+        if( s == 0 ) {
+          return probe{ i, 0, false };
+        }
+        if( std::uint32_t( s ) == tag ) {
+          const std::size_t index = std::size_t( s >> 32 );
+          if( at( index ).key == k ) {
+            return probe{ i, index, true };
+          }
+        }
+        i = ( i + 1 ) & table_.mask;
+      }
+    }
+
+    // The value slot of `k`: its own if it is there, else a new entry with the key set and the
+    // value not yet constructed.
+    template <class K, class V, std::size_t E>
+    typename hash_map<K, V, E>::insert_res hash_map<K, V, E>::slot_for( const K &k ) {
+      check();
+      if( table_.slots == nullptr ) {
+        resets_ = arena_.reset_count();
+      }
+      if( !helpers::slots_have_room( table_ ) ) {
+        table_ = helpers::rebuild_slots( arena_, table_, count, &bytes );
+      }
+      const probe p = find_slot( k );
+      if( p.found ) {
+        return insert_res{ &at( p.index ).value, false };
+      }
+      const std::size_t index = appended;
+      if( index % E == 0 ) {
+        add_block();
+      }
+      entry &e = at( index );
+      new( &e.key ) K( k );
+      table_.slots[p.slot] =
+        ( std::uint64_t( index ) << 32 ) | helpers::live_tag( key_hash<K>::of( k ) );
+      ++table_.used;
+      ++appended;
+      ++count;
+      return insert_res{ &e.value, true };
+    }
+
+    template <class K, class V, std::size_t E> void hash_map<K, V, E>::add_block() {
+      if( appended >= 0xffffffffu ) {
+        helpers::map_too_many_entries();
+      }
+      const std::size_t        n = appended / E;
+      const helpers::directory d = helpers::grow_directory( arena_, dir_, n, dir_cap_, "hash_map" );
+      if( d.blocks != dir_ ) {
+        bytes += d.cap * sizeof( void * );
+      }
+      dir_     = d.blocks;
+      dir_cap_ = d.cap;
+      dir_[n] =
+        arena_.push_bytes_zeroed( sizeof( block ), alignof( block ) > 64 ? alignof( block ) : 64 );
+      bytes += sizeof( block );
+    }
+
+    template <class K, class V, std::size_t E> void hash_map<K, V, E>::take( hash_map &o ) {
+      count      = o.count;
+      appended   = o.appended;
+      bytes      = o.bytes;
+      arena_     = o.arena_;
+      table_     = o.table_;
+      dir_       = o.dir_;
+      dir_cap_   = o.dir_cap_;
+      resets_    = o.resets_;
+      o.count    = 0;
+      o.appended = 0;
+      o.bytes    = 0;
+      o.table_   = helpers::slot_table{ nullptr, 0, 0 };
+      o.dir_     = nullptr;
+      o.dir_cap_ = 0;
+    }
+
+    template <class K, class V, std::size_t E>
+    hash_map<K, V, E> copy_live( mem::arena_ref a, const hash_map<K, V, E> &m ) {
+      hash_map<K, V, E> r( a, m.count );
+      for( const typename hash_map<K, V, E>::entry &e : m ) {
+        r.insert( e.key, e.value );
+      }
+      return r;
+    }
+  } // namespace col
+} // namespace styx
+#include <cstddef>
+#include <new>
+#include <type_traits>
+
+#include <cstddef>
+#include <cstdio>
+
+// The rings' shared code (namespace styx::col::helpers, not part of the API): their capacity
+// and failure reports, kept out of the templates.
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // The smallest power of two at least n, 0 for 0.
+      inline std::size_t ring_capacity( std::size_t n ) {
+        if( n == 0 ) {
+          return 0;
+        }
+        std::size_t c = 1;
+        while( c < n ) {
+          c *= 2;
+        }
+        return c;
+      }
+
+      // A push onto a full ring: reported through STYX_MEM_FAIL, then abort.
+      [[noreturn]] inline void ring_full( const char *kind, std::size_t capacity ) {
+        char msg[160];
+        std::snprintf( msg, sizeof msg, "styx: %s full: capacity %zu", kind, capacity );
+        mem::helpers::fail( msg );
+      }
+
+      // STYX_MEM_CHECK: a block ring's release to a position outside first .. next.
+      inline void check_release( std::size_t p, std::size_t first, std::size_t next ) {
+#if defined( STYX_MEM_CHECK )
+        if( p < first || p > next ) {
+          char msg[160];
+          std::snprintf(
+            msg, sizeof msg, "styx: block_ring: release to %zu outside %zu .. %zu", p, first, next
+          );
+          mem::helpers::fail( msg );
+        }
+#else
+        (void)p;
+        (void)first;
+        (void)next;
+#endif
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // Collections over a ring: an array whose index wraps around, so that position i is slot
+    // i % capacity. Positions only grow, which is what makes them easy to reason about: a later
+    // element always has a higher position, and the slot it takes is found by the wrap.
+    //
+    //   ring_buffer<T>   the ring itself: slots of a power-of-two count, indexed by position
+    //   fifo_queue<T>    first in, first out, on a ring_buffer: push at the back, pop the front
+    //   block_ring<T>    contiguous blocks of any size, released oldest first: a block that
+    //                    would cross the ring's end starts the next lap instead
+    //
+    // As the arrays, they take their memory from an arena at once when made, never grow, need
+    // a trivially destructible T, keep their state in public fields, move but don't copy, and
+    // check indexes and the arena's resets under STYX_MEM_CHECK. A capacity of 0 makes an empty
+    // one that takes no memory, every push failing.
+
+    // Slots of a power-of-two count (the capacity asked for, rounded up), indexed by any
+    // position: r[i] is slot i & mask. The slots start unset; it holds no count and no
+    // positions, the code that uses it does.
+    template <class T> struct ring_buffer {
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      mem::arena_ref arena;
+      T             *data;
+      std::size_t    cap;    // slots, a power of two (0 for an empty ring)
+      std::size_t    mask;   // cap - 1
+      std::size_t    resets; // the arena's reset count when data was taken
+
+      ring_buffer( mem::arena_ref a, std::size_t capacity )
+      : arena( a ), data( nullptr ), cap( helpers::ring_capacity( capacity ) ),
+        mask( cap != 0 ? cap - 1 : 0 ), resets( a.reset_count() ) {
+        if( cap != 0 ) {
+          data = static_cast<T *>( a.push_bytes(
+            mem::helpers::element_bytes( cap, sizeof( T ), "ring_buffer" ), alignof( T )
+          ) );
+        }
+      }
+      ring_buffer( const ring_buffer & )            = delete;
+      ring_buffer &operator=( const ring_buffer & ) = delete;
+      ring_buffer( ring_buffer &&other ) noexcept
+      : arena( other.arena ), data( other.data ), cap( other.cap ), mask( other.mask ),
+        resets( other.resets ) {
+        other.empty();
+      }
+      // The old slots stay in their arena until its reset.
+      ring_buffer &operator=( ring_buffer &&other ) noexcept {
+        if( this != &other ) {
+          arena  = other.arena;
+          data   = other.data;
+          cap    = other.cap;
+          mask   = other.mask;
+          resets = other.resets;
+          other.empty();
+        }
+        return *this;
+      }
+
+      T &operator[]( std::size_t i ) const {
+        helpers::check_resets( arena, data, resets, "ring_buffer" );
+        helpers::check_index( 0, cap, "ring_buffer" ); // an empty ring has no slots
+        return data[i & mask];
+      }
+
+      private:
+      void empty() {
+        data = nullptr;
+        cap  = 0;
+        mask = 0;
+      }
+    };
+
+    // First in, first out on a ring_buffer: elements are pushed at the back and leave from the
+    // front. first is the front's position and next the position the next push takes, so the
+    // queue holds next - first elements, and both only grow. Pushing onto a full queue is
+    // reported through STYX_MEM_FAIL, then abort; try_push returns nullptr instead.
+    template <class T> struct fifo_queue {
+      ring_buffer<T> ring;
+      std::size_t    first; // the front's position
+      std::size_t    next;  // the position the next push takes
+
+      fifo_queue( mem::arena_ref a, std::size_t capacity )
+      : ring( a, capacity ), first( 0 ), next( 0 ) {}
+      fifo_queue( const fifo_queue & )            = delete;
+      fifo_queue &operator=( const fifo_queue & ) = delete;
+      fifo_queue( fifo_queue &&other ) noexcept
+      : ring( static_cast<ring_buffer<T> &&>( other.ring ) ), first( other.first ),
+        next( other.next ) {
+        other.first = other.next = 0;
+      }
+      fifo_queue &operator=( fifo_queue &&other ) noexcept {
+        if( this != &other ) {
+          ring        = static_cast<ring_buffer<T> &&>( other.ring );
+          first       = other.first;
+          next        = other.next;
+          other.first = other.next = 0;
+        }
+        return *this;
+      }
+
+      std::size_t count() const { return next - first; }
+      bool        empty() const { return next == first; }
+
+      T *push() { return new( slot() ) T; }
+      T *push( const T &value ) { return new( slot() ) T( value ); }
+      T *try_push( const T &value ) {
+        if( next - first == ring.cap ) {
+          return nullptr;
+        }
+        return new( &ring[next++] ) T( value );
+      }
+
+      // Ends the n elements at the front; false, changing nothing, when fewer are there.
+      bool pop( std::size_t n = 1 ) {
+        if( n > next - first ) {
+          return false;
+        }
+        first += n;
+        return true;
+      }
+      // The front (oldest) and back (newest) elements, or nullptr when there are none.
+      T *front() const { return next != first ? &ring[first] : nullptr; }
+      T *back() const { return next != first ? &ring[next - 1] : nullptr; }
+      // Ends every element.
+      void clear() { first = next; }
+
+      // The element k places from the front.
+      T &operator[]( std::size_t k ) const {
+        helpers::check_index( k, next - first, "fifo_queue" );
+        return ring[first + k];
+      }
+
+      private:
+      T *slot() {
+        if( next - first == ring.cap ) {
+          helpers::ring_full( "fifo_queue", ring.cap );
+        }
+        return &ring[next++];
+      }
+    };
+
+    // Contiguous blocks of elements, of any size, on a ring of cap elements, released oldest
+    // first: a buffer for data that dies in the order it was made, such as the points a step
+    // hands to the next ones. first is the position of the oldest element kept and next the
+    // position after the newest block; both only grow, and position i is element i % cap. A
+    // block that would cross the ring's end starts at the next lap instead, and the elements it
+    // skips count as used until released, so a later block always has a higher position.
+    //
+    // try_push( n ) gives a block of n elements, or nullptr when they don't fit; the block then
+    // starts at position next - n. release( p ) ends every element before position p (the start
+    // of the oldest block still needed, or next for all of them). The elements start unset.
+    template <class T> struct block_ring {
+      static_assert(
+        std::is_trivially_destructible<T>::value,
+        "styx arenas never run destructors: T must be trivially destructible"
+      );
+
+      mem::arena_ref arena;
+      T             *data;
+      std::size_t    cap;    // elements
+      std::size_t    first;  // the position of the oldest element kept
+      std::size_t    next;   // the position after the newest block
+      std::size_t    slot;   // next % cap, kept so a push needn't divide (cap at a lap's end)
+      std::size_t    resets; // the arena's reset count when data was taken
+
+      block_ring( mem::arena_ref a, std::size_t capacity )
+      : arena( a ), data( nullptr ), cap( capacity ), first( 0 ), next( 0 ), slot( 0 ),
+        resets( a.reset_count() ) {
+        if( cap != 0 ) {
+          data = static_cast<T *>( a.push_bytes(
+            mem::helpers::element_bytes( cap, sizeof( T ), "block_ring" ), alignof( T )
+          ) );
+        }
+      }
+      block_ring( const block_ring & )            = delete;
+      block_ring &operator=( const block_ring & ) = delete;
+      block_ring( block_ring &&other ) noexcept
+      : arena( other.arena ), data( other.data ), cap( other.cap ), first( other.first ),
+        next( other.next ), slot( other.slot ), resets( other.resets ) {
+        other.empty();
+      }
+      // The old elements stay in their arena until its reset.
+      block_ring &operator=( block_ring &&other ) noexcept {
+        if( this != &other ) {
+          arena  = other.arena;
+          data   = other.data;
+          cap    = other.cap;
+          first  = other.first;
+          next   = other.next;
+          slot   = other.slot;
+          resets = other.resets;
+          other.empty();
+        }
+        return *this;
+      }
+
+      // n contiguous elements after the newest block, or nullptr when they don't fit.
+      T *try_push( std::size_t n ) {
+        helpers::check_resets( arena, data, resets, "block_ring" );
+        if( n > cap ) {
+          return nullptr;
+        }
+        std::size_t at  = next;
+        std::size_t off = slot;
+        if( off + n > cap ) { // it would cross the ring's end: the next lap
+          at += cap - off;
+          off = 0;
+        }
+        if( first == next ) { // nothing kept: the skipped elements needn't count
+          first = at;
+        }
+        if( at + n - first > cap ) {
+          return nullptr;
+        }
+        next = at + n;
+        slot = off + n;
+        return data + off;
+      }
+      // The same, reporting a block that doesn't fit through STYX_MEM_FAIL, then abort.
+      T *push( std::size_t n ) {
+        T *b = try_push( n );
+        if( b == nullptr ) {
+          helpers::ring_full( "block_ring", cap );
+        }
+        return b;
+      }
+
+      // Ends every element before position p, which must lie between first and next.
+      void release( std::size_t p ) {
+        helpers::check_release( p, first, next );
+        first = p;
+      }
+      // Ends every element.
+      void clear() { first = next; }
+      // Elements kept, counting the ones blocks skipped at a lap's end.
+      std::size_t used() const { return next - first; }
+
+      private:
+      void empty() {
+        data  = nullptr;
+        cap   = 0;
+        first = 0;
+        next  = 0;
+        slot  = 0;
+      }
+    };
+  } // namespace col
+} // namespace styx
+#include <cstddef>
+
+
+namespace styx {
+  namespace col {
+    // Builds text in an arena by appending pieces, then finishes it as a str:
+    //
+    //   col::string_builder b( arena );
+    //   b.append( "kernel " );
+    //   b.append_int( k );
+    //   const col::str name = b.finish();
+    //
+    // Its buffer grows by doubling: in place while it is the arena's last push, otherwise by a
+    // new push with the text copied over, leaving the old buffer until the arena's reset.
+    // finish() adds the zero byte, gives the unused bytes back when the buffer is still last,
+    // and leaves the builder empty for the next text. Anything else pushed to the arena while
+    // building makes the next growth copy; it is still correct.
+    //
+    // The builder holds an arena_ref, so it must not outlive a move of its arena. Under
+    // STYX_MEM_CHECK every append and finish checks that the arena hasn't been reset since the
+    // buffer was taken. It can be moved, which leaves the source empty, but not copied: two
+    // builders would append into one buffer.
+    class string_builder {
+      public:
+      explicit string_builder( mem::arena_ref a );
+      string_builder( const string_builder & )            = delete;
+      string_builder &operator=( const string_builder & ) = delete;
+      string_builder( string_builder &&other ) noexcept;
+      string_builder &operator=( string_builder &&other ) noexcept; // drops what this held
+
+      void append( str_slice s ); // also a str
+      // A literal, or another char array holding a zero-terminated string. A literal's length
+      // is known when compiling, so its copy is inline moves rather than a call.
+      template <std::size_t N> void append( const char ( &z )[N] );
+      void                          append( char c );
+      void append_code_point( char32_t c ); // as UTF-8; U+FFFD for one that isn't a character
+      void append_int( int64 v );
+      void append_uint( uint64 v );
+      void append_fp64( fp64 v ); // the shortest text that reads back as v (std::to_chars)
+      void append_fixed( fp64 v, int decimals ); // as printf's "%.*f" (std::to_chars)
+
+      std::size_t size() const;     // bytes appended so far
+      str_slice   contents() const; // the text so far; valid until the next append
+      str         finish();         // the finished text; the builder is then empty
+
+      private:
+      char *room( std::size_t n ); // where n more bytes go, with one more for the zero after
+      void  grow( std::size_t n ); // room's growth
+
+      mem::arena_ref arena_;
+      char          *data_; // null until the first append after construction or finish()
+      std::size_t    size_;
+      std::size_t    cap_;
+      std::size_t    resets_; // the arena's reset count when data_ was taken
+    };
+  } // namespace col
+} // namespace styx
+
+#include <charconv>
+#include <cstring>
+#include <system_error>
+
+namespace styx {
+  namespace col {
+    inline string_builder::string_builder( mem::arena_ref a )
+    : arena_( a ), data_( nullptr ), size_( 0 ), cap_( 0 ), resets_( a.reset_count() ) {}
+
+    inline string_builder::string_builder( string_builder &&other ) noexcept
+    : arena_( other.arena_ ), data_( other.data_ ), size_( other.size_ ), cap_( other.cap_ ),
+      resets_( other.resets_ ) {
+      other.data_ = nullptr;
+      other.size_ = 0;
+      other.cap_  = 0;
+    }
+    inline string_builder &string_builder::operator=( string_builder &&other ) noexcept {
+      if( this != &other ) {
+        arena_      = other.arena_;
+        data_       = other.data_;
+        size_       = other.size_;
+        cap_        = other.cap_;
+        resets_     = other.resets_;
+        other.data_ = nullptr;
+        other.size_ = 0;
+        other.cap_  = 0;
+      }
+      return *this;
+    }
+
+    // Forced inline: MSVC called room for every append, which made a join of names 1.4-1.6x as
+    // slow as with an inline check and std::memcpy; now it is 0.9-1.0x. grow is left to the
+    // compiler: forced out of line it cost clang 0.2-0.6 ns per name (explorations/arena_string).
+    STYX_FORCE_INLINE char *string_builder::room( std::size_t n ) {
+      helpers::check_resets( arena_, data_, resets_, "string_builder" );
+      if( n >= cap_ - size_ ) {
+        grow( n );
+      }
+      return data_ + size_;
+    }
+    inline void string_builder::grow( std::size_t n ) {
+      if( data_ == nullptr ) {
+        resets_ = arena_.reset_count();
+      }
+      const helpers::text_block b = helpers::grow_text( arena_, data_, size_, cap_, size_ + n + 1 );
+      data_                       = b.data;
+      cap_                        = b.cap;
+    }
+
+    inline void string_builder::append( str_slice s ) {
+      if( s.size == 0 ) {
+        return;
+      }
+      char *p = room( s.size );
+      mem::copy( p, s.data, s.size );
+      size_ += s.size;
+    }
+    // Forced inline, a literal's strlen is folded when compiling, so only the copy of N - 1
+    // bytes remains: with ", " a join of names was 12-30% slower than with std::memcpy on
+    // MSVC, which has no way to see that a run-time mem::copy's length is a constant
+    // (explorations/arena_string). Another array is copied up to its zero, as a str_slice of it
+    // would be; long ones take the run-time copy.
+    template <std::size_t N> STYX_FORCE_INLINE void string_builder::append( const char ( &z )[N] ) {
+      const std::size_t n = std::strlen( z );
+      if constexpr( N - 1 < mem::copy_large_min ) {
+        if( n == N - 1 ) {
+          if constexpr( N > 1 ) {
+            char *p = room( N - 1 );
+            mem::copy<N - 1>( p, z );
+            size_ += N - 1;
+          }
+          return;
+        }
+      }
+      append( str_slice( z, n ) );
+    }
+    inline void string_builder::append( char c ) {
+      *room( 1 ) = c;
+      ++size_;
+    }
+    inline void string_builder::append_code_point( char32_t c ) {
+      const utf8_bytes b = encode_utf8( c );
+      char            *p = room( b.size );
+      for( std::size_t i = 0; i < b.size; ++i ) {
+        p[i] = b.bytes[i];
+      }
+      size_ += b.size;
+    }
+    inline void string_builder::append_int( int64 v ) {
+      size_ += helpers::format_int( room( 20 ), v );
+    }
+    inline void string_builder::append_uint( uint64 v ) {
+      size_ += helpers::format_uint( room( 20 ), v );
+    }
+    inline void string_builder::append_fp64( fp64 v ) {
+      const std::size_t          n = 32; // the longest is 24: -1.7976931348623157e+308
+      char                      *p = room( n );
+      const std::to_chars_result r = std::to_chars( p, p + n, v );
+      size_ += std::size_t( r.ptr - p );
+    }
+    inline void string_builder::append_fixed( fp64 v, int decimals ) {
+      if( decimals < 0 ) {
+        decimals = 0;
+      }
+      // Below 1e15 the integer part has at most 16 digits; a larger value can take 309.
+      std::size_t n = 24 + std::size_t( decimals );
+      for( int attempt = 0; attempt < 2; ++attempt ) {
+        char                      *p = room( n );
+        const std::to_chars_result r =
+          std::to_chars( p, p + n, v, std::chars_format::fixed, decimals );
+        if( r.ec == std::errc() ) {
+          size_ += std::size_t( r.ptr - p );
+          return;
+        }
+        n = 320 + std::size_t( decimals );
+      }
+    }
+
+    inline std::size_t string_builder::size() const { return size_; }
+    inline str_slice   string_builder::contents() const {
+      return data_ != nullptr ? str_slice( data_, size_ ) : str_slice();
+    }
+    inline str string_builder::finish() {
+      if( data_ == nullptr ) {
+        return str();
+      }
+      helpers::check_resets( arena_, data_, resets_, "string_builder" );
+      data_[size_] = 0;                             // room() always keeps a byte for it
+      arena_.resize_last( data_, cap_, size_ + 1 ); // gives the rest back if still last
+      const str s( data_, size_ );
+      data_ = nullptr;
+      size_ = 0;
+      cap_  = 0;
+      return s;
+    }
+  } // namespace col
+} // namespace styx
+
+#endif // STYX_LAYER_COLLECTIONS

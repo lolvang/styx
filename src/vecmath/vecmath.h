@@ -289,7 +289,8 @@ namespace styx {
 #include "avx/vec3f_avx.inl"
 #include "avx/vec4f_avx.inl"
 #else
-// Each file is included once: the single header keeps only the first include of a file.
+// Each file is included once: the single header generator refuses a second include of a file
+// outside the #if it was first inlined in, since that include would get nothing.
 #if defined( VECMATH_HAS_SSE2 )
 #include "sse/mat2f_sse.inl"
 #include "sse/mat3f_sse.inl"
@@ -320,7 +321,7 @@ namespace styx {
 #include "avx/vec3_avx.inl"
 #include "avx/vec4_avx.inl"
 #else
-// Each file is included once: the single header keeps only the first include of a file.
+// Each file is included once, as above.
 #if defined( VECMATH_HAS_SSE2 )
 #include "sse/mat2_sse.inl"
 #include "sse/mat3_sse.inl"

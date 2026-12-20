@@ -1,4 +1,4 @@
-"""Runs the zig build on Linux in a Docker container (Debian, zig 0.17.1, Python 3 and quom).
+"""Runs the zig build on Linux in a Docker container (Debian and zig 0.17.1).
 
     python tools/linux/linux.py <zig build arguments>   e.g. test-all --release=fast
     python tools/linux/linux.py --shell                 a shell in the container instead
@@ -29,6 +29,16 @@ def docker(*args: str) -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--clean"]:
         return docker("volume", "rm", "-f", *VOLUMES)
+    if "-Dsingle-header=false" not in argv:
+        # here, as zig.py does: the container's checkout is read-only
+        sys.path.insert(0, str(ROOT))
+        from tools import single_header
+
+        try:
+            for name in single_header.write_all():
+                print(f"single_headers/{name}: regenerated from src/", flush=True)
+        except single_header.SingleHeaderError as e:
+            sys.exit(f"linux.py: {e} (or build with -Dsingle-header=false)")
     code = docker("build", "--quiet", "-t", IMAGE, str(HERE))
     if code != 0:
         return code

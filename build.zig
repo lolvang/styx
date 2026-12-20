@@ -95,7 +95,6 @@ fn addTests(
   fast_trig: ?bool,
   fast_simd: bool,
   mem_poison: bool,
-  header: ?*std.Build.Step,
 ) *std.Build.Step.Compile {
   const module = b.createModule(.{
     .target = target,
@@ -120,44 +119,7 @@ fn addTests(
     .name = name,
     .root_module = module
   });
-  if (header) |h| {
-    exe.step.dependOn(h);
-  }
   return exe;
-}
-
-// The single header (single_headers/styx.h), which the tests include: tools/single_header.py
-// makes it from src/ with quom, rerun only when a file under src/ (or the script) changed, and
-// the result is copied into the repo (written only if it differs). Needs Python 3 and quom on the
-// PATH; -Dsingle-header=false leaves the header as it is.
-fn addSingleHeader(b: *std.Build) *std.Build.Step {
-  // Python 3 is "python" on Windows (where "python3" may be the Microsoft Store stub) and
-  // "python3" elsewhere (PEP 394; Debian and Ubuntu have no "python" by default).
-  const python = if (b.graph.host.result.os.tag == .windows) "python" else "python3";
-  const run = b.addSystemCommand(&.{ python });
-  run.addFileArg(b.path("tools/single_header.py"));
-  const out = run.addOutputFileArg("styx.h");
-  const io = b.graph.io;
-  const src = b.root.joinString(b.allocator, "src") catch @panic("OOM");
-  var dir = std.Io.Dir.cwd().openDir(io, src, .{ .iterate = true }) catch |err| {
-    std.debug.panic("cannot open {s}: {t}", .{ src, err });
-  };
-  defer dir.close(io);
-  b.dependOnDirectoryContents(b.path("src"));
-  var walker = dir.walk(b.allocator) catch @panic("OOM");
-  defer walker.deinit();
-  while (walker.next(io) catch |err| std.debug.panic("cannot list {s}: {t}", .{ src, err })) |entry| {
-    const rel = b.fmt("src/{s}", .{entry.path});
-    std.mem.replaceScalar(u8, rel, '\\', '/');
-    switch (entry.kind) {
-      .directory => b.dependOnDirectoryContents(b.path(rel)),
-      .file => run.addFileInput(b.path(rel)),
-      else => {},
-    }
-  }
-  const copy = b.addUpdateSourceFiles();
-  copy.addCopyFileToSource(out, "single_headers/styx.h");
-  return &copy.step;
 }
 
 // The given target with its CPU replaced by the named one ("native", "baseline" or a zig CPU
@@ -608,8 +570,9 @@ pub fn build(b: *std.Build) void {
   const fast_trig = b.option(bool, "fast-trig", spec.option(b, "fast-trig"));
   // fast_trig is null when not given: then -Dfast-simd decides. =false defines the macro as 0,
   // which keeps quality trig even with -Dfast-simd.
-  const single_header = b.option(bool, "single-header", spec.option(b, "single-header")) orelse true;
-  const header: ?*std.Build.Step = if (single_header) addSingleHeader(b) else null;
+  // zig.py regenerates the single headers before it runs zig build, as msvc.py does; the option
+  // is taken here too, so both have the same command line.
+  _ = b.option(bool, "single-header", spec.option(b, "single-header"));
   const fast_simd = b.option(bool, "fast-simd", spec.option(b, "fast-simd")) orelse false;
   const mem_poison = b.option(bool, "mem-poison", spec.option(b, "mem-poison")) orelse false;
   const run = b.option(bool, "run", spec.option(b, "run")) orelse true;
@@ -625,7 +588,7 @@ pub fn build(b: *std.Build) void {
   // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig and
   // -Dfast-simd, which apply to every step). zig build (install) copies the test
   // program to build/clang/test/ without running it; zig-out is not used.
-  const cpp_binary = addTests(b, "test", "test/tests.cpp", target, optimize, level, fast_trig, fast_simd, mem_poison, header);
+  const cpp_binary = addTests(b, "test", "test/tests.cpp", target, optimize, level, fast_trig, fast_simd, mem_poison);
   b.getInstallStep().dependOn(out.place("test", cpp_binary));
 
   const test_step = spec.step(b, "test");
@@ -638,10 +601,10 @@ pub fn build(b: *std.Build) void {
   for (all_levels) |l| {
     if (cpuHasLevel(target.result.cpu, l)) {
       const name = b.fmt("test-{s}", .{@tagName(l)});
-      out.add(test_all, "test-all", addTests(b, name, "test/tests.cpp", target, optimize, l, fast_trig, fast_simd, mem_poison, header));
+      out.add(test_all, "test-all", addTests(b, name, "test/tests.cpp", target, optimize, l, fast_trig, fast_simd, mem_poison));
     }
     const min_name = b.fmt("test-min-{s}", .{@tagName(l)});
-    const min_exe = addTests(b, min_name, "test/tests.cpp", minCpuTarget(b, target, l), optimize, l, fast_trig, fast_simd, mem_poison, header);
+    const min_exe = addTests(b, min_name, "test/tests.cpp", minCpuTarget(b, target, l), optimize, l, fast_trig, fast_simd, mem_poison);
     out.add(test_min_cpu, "test-min-cpu", min_exe);
   }
 
@@ -652,7 +615,7 @@ pub fn build(b: *std.Build) void {
   const validate_step = spec.step(b, "validate");
   {
     const optimize_given = b.graph.release_mode != .off or b.user_input_options.get("optimize") != null;
-    const validations = addTests(b, "validations", "validations/validations.cpp", target, if (optimize_given) optimize else .ReleaseFast, level, fast_trig, fast_simd, mem_poison, header);
+    const validations = addTests(b, "validations", "validations/validations.cpp", target, if (optimize_given) optimize else .ReleaseFast, level, fast_trig, fast_simd, mem_poison);
     if (named.list) {
       out.addWith(validate_step, "validate", validations, &.{"-l"});
     } else if (named.names.len == 0 and out.run) {

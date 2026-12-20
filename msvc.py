@@ -352,15 +352,15 @@ _single_header_done = False
 
 
 def update_single_header(opts: Options) -> None:
-    """Regenerates single_headers/styx.h from src/ (tools/single_header.py) unless
-    -Dsingle-header=false; once per run of msvc.py."""
+    """Regenerates the single headers in single_headers/ from src/ (tools/single_header.py)
+    unless -Dsingle-header=false; once per run of msvc.py."""
     global _single_header_done
     if _single_header_done or opts.get("single-header", True) is False:
         return
     _single_header_done = True
     try:
-        if single_header.write(single_header.OUTPUT):
-            print("single_headers/styx.h: regenerated from src/")
+        for name in single_header.write_all():
+            print(f"single_headers/{name}: regenerated from src/")
     except single_header.SingleHeaderError as e:
         fail(f"{e} (or build with -Dsingle-header=false)")
 

@@ -1269,7 +1269,7 @@ the programs.
 - **MSVC:** Python 3 and Visual Studio (or its Build Tools) with the C++ workload. `msvc.py` finds
   Visual Studio with vswhere (or the `VCVARSALL` environment variable naming `vcvarsall.bat`), so
   any prompt works, and needs only Python's standard library.
-- **Both:** [quom](https://github.com/Viatorus/quom) to regenerate the single header (see
+- **Both:** Python 3 regenerates the single headers with its standard library alone (see
   [below](#regenerating-the-single-header)).
 
 ### Running a step
@@ -1377,7 +1377,7 @@ python msvc.py test -Drun=false
 | `-Dfast-simd`, `-Dfast-simd=false` | `true`, `false` | false | Fastest SIMD algorithm per operation, not bit-identical between levels (`VECMATH_FAST_SIMD`) |
 | `-Dmem-poison`, `-Dmem-poison=false` | `true`, `false` | false | Build the tests with `STYX_MEM_POISON`: the arenas poison (under ASan) or fill with 0xDD the memory at and above their position |
 | `-Dasan`, `-Dasan=false` | `true`, `false` | false | Build the tests with -fsanitize=address (AddressSanitizer); MSVC only: zig ships no ASan runtime |
-| `-Dsingle-header=false` | `true`, `false` | true | Regenerate `single_headers/styx.h` from `src/` with quom before building (needs Python and quom) |
+| `-Dsingle-header=false` | `true`, `false` | true | Regenerate the single headers in `single_headers/` from `src/` before building (zig.py and msvc.py do it; zig build alone uses them as they are) |
 | `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<clang\|msvc>/<step>/`, to start in a debugger |
 | `-Dpargs=<pargs>` | arguments separated by spaces, e.g. short `--runs=3` | none | Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu); split at spaces; a '...' or "..." part keeps its spaces and loses its quotes, with no escapes. explore, validate and simulate: the programs' arguments after the names (python `zig.py` explore `<name>` `<arguments>` writes them here) |
 | `-Dnames=<names>` | names separated by commas, e.g. hull-grid,mem-copy | none | explore, validate and simulate: what to run, by name (python `zig.py` explore `<names>` writes it) |
@@ -1595,16 +1595,20 @@ and explains how to add one.
 
 ## Regenerating the single header
 
-`single_headers/styx.h` is generated from `src/` with [quom](https://github.com/Viatorus/quom), so
-make changes in `src/`, never in the single header. Both builds regenerate it before building the
-tests (the zig build only when a file under `src/` changed), which needs Python and quom:
+The single headers in `single_headers/` are generated from `src/` by `tools/single_header.py`, so
+make changes in `src/`, never in a single header. `zig.py` and `msvc.py` regenerate them before
+every run, which takes about 50 ms, and so does `tools/linux/linux.py` before it starts its
+container; `zig build` on its own uses them as they are. The script needs only Python's standard
+library.
 
-```sh
-python -m pip install --user quom
-```
+It writes each layer of styx (types, base, os, memory, collections, util, vecmath, batch,
+geometric) as a chunk inside its own `#ifndef STYX_LAYER_<NAME>` guard, with each file's quoted
+includes inlined where they stand, and refuses an include it can't place: a file of a layer the
+including one doesn't build on, or a second include of a file outside the `#if` it was first
+inlined in, which would get nothing.
 
-`-Dsingle-header=false` (either build) skips it. By hand, `tools/single_header.py` writes it with
-the LF line endings the repo keeps, and `--check` tells whether it is up to date:
+`-Dsingle-header=false` (either tool) skips it. By hand, `tools/single_header.py` writes them
+with the LF line endings the repo keeps, and `--check` tells whether they are up to date:
 
 ```sh
 python tools/single_header.py

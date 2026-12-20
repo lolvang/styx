@@ -1,0 +1,667 @@
+#pragma once
+// styx_util.h: generated from src/ by tools/single_header.py; edit src/, not this file.
+// Any mix of styx's single headers can be included together.
+// Layers: types, os, util.
+
+// STYX_INCLUDE_WINDOWS_H: include the real <windows.h> before any of styx, as code that includes
+// it first would (see os/helpers/win32.h). styx's tests define it.
+#if defined( _WIN32 ) && defined( STYX_INCLUDE_WINDOWS_H )
+#include <windows.h>
+#endif
+
+#ifndef STYX_LAYER_TYPES
+#define STYX_LAYER_TYPES
+#include <cstdint>
+
+// The number types every part of styx uses, in a layer of their own below all the others, so
+// each part can include them without vecmath. USE_FAST_INTS makes the integers the fast types
+// of at least their width instead of the exact ones.
+namespace styx {
+#if defined( USE_FAST_INTS )
+  typedef int_fast8_t  int8;
+  typedef int_fast16_t int16;
+  typedef int_fast32_t int32;
+  typedef int_fast64_t int64;
+
+  typedef uint_fast8_t  uint8;
+  typedef uint_fast16_t uint16;
+  typedef uint_fast32_t uint32;
+  typedef uint_fast64_t uint64;
+#else
+  typedef int8_t  int8;
+  typedef int16_t int16;
+  typedef int32_t int32;
+  typedef int64_t int64;
+
+  typedef uint8_t  uint8;
+  typedef uint16_t uint16;
+  typedef uint32_t uint32;
+  typedef uint64_t uint64;
+#endif
+
+  typedef float  fp32;
+  typedef double fp64;
+} // namespace styx
+
+#endif // STYX_LAYER_TYPES
+
+#ifndef STYX_LAYER_OS
+#define STYX_LAYER_OS
+
+// styx::os: the OS calls styx is built on, one plain function per call, with a branch per
+// platform (Windows, POSIX). All of styx's OS-specific code lives here; the rest of styx
+// (the arenas in styx::mem, the Timer in styx::timer) is written against these functions.
+// They are public: code outside styx may call them too.
+
+#include <cstdint>
+
+namespace styx {
+  namespace os {
+    // The OS's high-resolution monotonic clock, raw: a tick count and the length of one tick.
+    // The count only goes forward and is meant for measuring intervals (its zero point is
+    // arbitrary). styx::timer::Timer wraps it for elapsed seconds.
+
+    // The current tick count: QueryPerformanceCounter on Windows, std::chrono::steady_clock
+    // elsewhere.
+    std::int64_t ticks();
+
+    // Seconds per tick, read from the OS once.
+    double tick_seconds();
+  } // namespace os
+} // namespace styx
+
+#if defined( _WIN32 )
+
+// The few Win32 calls styx makes, declared here instead of including <windows.h>, so that styx
+// doesn't bring windows.h's macros (min, max, near, far, small and thousands more) into the
+// code that includes it.
+//
+// Each declaration has exactly the type windows.h gives the function, and the structs they take
+// are only named (union _LARGE_INTEGER, struct _SYSTEM_INFO), never defined. So windows.h may
+// be included before or after styx: the declarations agree and nothing is defined twice. styx
+// passes its own layouts of those structs through a cast.
+//
+// Define STYX_INCLUDE_WINDOWS_H to have styx include the real <windows.h> first, before any of
+// its own code (styx.h). styx's tests do, so a name that one of windows.h's macros would break,
+// in code that includes windows.h before styx, breaks the tests too.
+
+#if defined( _WIN32 )
+
+#if defined( _WIN64 )
+typedef unsigned long long styx_win32_size; // SIZE_T
+#else
+typedef unsigned long styx_win32_size;
+#endif
+
+extern "C" {
+union _LARGE_INTEGER;
+struct _SYSTEM_INFO;
+__declspec( dllimport ) int __stdcall  QueryPerformanceCounter( union _LARGE_INTEGER *count );
+__declspec( dllimport ) int __stdcall  QueryPerformanceFrequency( union _LARGE_INTEGER *frequency );
+__declspec( dllimport ) void __stdcall GetSystemInfo( struct _SYSTEM_INFO *info );
+__declspec( dllimport ) void *__stdcall VirtualAlloc(
+  void *address, styx_win32_size size, unsigned long type, unsigned long protect
+);
+__declspec( dllimport ) int __stdcall VirtualFree(
+  void *address, styx_win32_size size, unsigned long type
+);
+}
+
+namespace styx {
+  namespace os {
+    namespace helpers {
+      // windows.h's values, under styx's own names.
+      constexpr unsigned long win32_mem_commit     = 0x1000;
+      constexpr unsigned long win32_mem_reserve    = 0x2000;
+      constexpr unsigned long win32_mem_decommit   = 0x4000;
+      constexpr unsigned long win32_mem_release    = 0x8000;
+      constexpr unsigned long win32_page_noaccess  = 0x01;
+      constexpr unsigned long win32_page_readwrite = 0x04;
+
+      // SYSTEM_INFO's layout, for GetSystemInfo.
+      struct win32_system_info {
+        unsigned long   oem_id;
+        unsigned long   page_size;
+        void           *minimum_address;
+        void           *maximum_address;
+        styx_win32_size active_processor_mask;
+        unsigned long   processor_count;
+        unsigned long   processor_type;
+        unsigned long   allocation_granularity;
+        unsigned short  processor_level;
+        unsigned short  processor_revision;
+      };
+    } // namespace helpers
+  } // namespace os
+} // namespace styx
+
+#endif
+
+namespace styx {
+  namespace os {
+    inline std::int64_t ticks() {
+      long long now = 0; // a LARGE_INTEGER
+      QueryPerformanceCounter( reinterpret_cast<union _LARGE_INTEGER *>( &now ) );
+      return std::int64_t( now );
+    }
+
+    inline double tick_seconds() {
+      static const double cached = []() {
+        long long freq = 0; // a LARGE_INTEGER
+        QueryPerformanceFrequency( reinterpret_cast<union _LARGE_INTEGER *>( &freq ) );
+        return 1.0 / double( freq );
+      }();
+      return cached;
+    }
+  } // namespace os
+} // namespace styx
+
+#else
+#include <chrono>
+
+namespace styx {
+  namespace os {
+    inline std::int64_t ticks() {
+      return std::int64_t( std::chrono::steady_clock::now().time_since_epoch().count() );
+    }
+
+    inline double tick_seconds() {
+      using period = std::chrono::steady_clock::period;
+      return double( period::num ) / double( period::den );
+    }
+  } // namespace os
+} // namespace styx
+#endif
+#include <cstddef>
+
+namespace styx {
+  // The OS page calls styx::mem's arenas are built on: reserve address space, then commit
+  // pages of it as they are needed. A new platform gets its own branch of these five functions
+  // in memory.inl.
+  //
+  // Reserved memory costs address space but no RAM; committed memory can be read and written
+  // and reads as zero until it is first written. Addresses passed to commit, decommit and
+  // release must lie inside one reservation, start on a page boundary and cover whole pages
+  // (multiples of info().page_size).
+  namespace os {
+    struct page_info {
+      std::size_t page_size;           // commit granularity: 4 KiB on x86-64
+      std::size_t reserve_granularity; // reservations start on multiples of this (64 KiB on
+                                       // Windows, the page size elsewhere)
+    };
+
+    // The page size and reserve granularity, read from the OS once.
+    page_info info();
+
+    // Reserves `bytes` of address space, not yet usable. Returns nullptr on failure.
+    void *reserve( std::size_t bytes );
+
+    // Makes [p, p + bytes) readable and writable. Committing pages that are already committed is
+    // allowed and keeps their contents. Returns false on failure (on Windows when the commit
+    // limit, RAM plus page file, is reached).
+    bool commit( void *p, std::size_t bytes );
+
+    // Gives the RAM of [p, p + bytes) back to the OS and makes the range inaccessible again; it
+    // stays reserved, and a later commit gives zeroed pages.
+    void decommit( void *p, std::size_t bytes );
+
+    // Releases a whole reservation: `p` and `bytes` as returned by and passed to reserve().
+    void release( void *p, std::size_t bytes );
+  } // namespace os
+} // namespace styx
+
+#if defined( _WIN32 )
+
+namespace styx {
+  namespace os {
+    inline page_info info() {
+      static const page_info cached = []() {
+        helpers::win32_system_info si = {};
+        GetSystemInfo( reinterpret_cast<struct _SYSTEM_INFO *>( &si ) );
+        return page_info{ std::size_t( si.page_size ), std::size_t( si.allocation_granularity ) };
+      }();
+      return cached;
+    }
+
+    inline void *reserve( std::size_t bytes ) {
+      return VirtualAlloc(
+        nullptr, bytes, helpers::win32_mem_reserve, helpers::win32_page_noaccess
+      );
+    }
+
+    inline bool commit( void *p, std::size_t bytes ) {
+      return VirtualAlloc( p, bytes, helpers::win32_mem_commit, helpers::win32_page_readwrite ) !=
+             nullptr;
+    }
+
+    inline void decommit( void *p, std::size_t bytes ) {
+      // MEM_DECOMMIT is what this call is for; MSVC's analyzer warns about it (C6250) as if
+      // MEM_RELEASE had been meant.
+      VirtualFree( p, bytes, helpers::win32_mem_decommit );
+    }
+
+    inline void release( void *p, std::size_t bytes ) {
+      (void)bytes; // MEM_RELEASE takes size 0 and frees the whole reservation
+      VirtualFree( p, 0, helpers::win32_mem_release );
+    }
+  } // namespace os
+} // namespace styx
+
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+
+// MAP_NORESERVE: don't reserve swap for the range (matters where overcommit is off). macOS has
+// no such flag and needs none.
+#if defined( MAP_NORESERVE )
+#define STYX_MEM_MAP_NORESERVE MAP_NORESERVE
+#else
+#define STYX_MEM_MAP_NORESERVE 0
+#endif
+
+namespace styx {
+  namespace os {
+    inline page_info info() {
+      static const page_info cached = []() {
+        const std::size_t page = std::size_t( sysconf( _SC_PAGESIZE ) );
+        return page_info{ page, page };
+      }();
+      return cached;
+    }
+
+    inline void *reserve( std::size_t bytes ) {
+      void *p = mmap(
+        nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
+      );
+      if( p == MAP_FAILED ) {
+        return nullptr;
+      }
+      return p;
+    }
+
+    inline bool commit( void *p, std::size_t bytes ) {
+      return mprotect( p, bytes, PROT_READ | PROT_WRITE ) == 0;
+    }
+
+    inline void decommit( void *p, std::size_t bytes ) {
+      // Map fresh inaccessible pages over the range: drops the old pages and their RAM at once,
+      // on Linux and macOS alike (mprotect alone would keep the contents, and macOS's
+      // MADV_DONTNEED doesn't free right away).
+      mmap(
+        p, bytes, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
+      );
+    }
+
+    inline void release( void *p, std::size_t bytes ) { munmap( p, bytes ); }
+  } // namespace os
+} // namespace styx
+
+#undef STYX_MEM_MAP_NORESERVE
+#endif
+
+#endif // STYX_LAYER_OS
+
+#ifndef STYX_LAYER_UTIL
+#define STYX_LAYER_UTIL
+#include <utility>
+
+
+
+namespace styx {
+  namespace xor_shift {
+    struct Rng32 {
+      static constexpr uint32 MAX_XRAND = 0xFFFFFFFF;
+      static constexpr fp64   FACTOR    = fp64( 1 ) / fp64( MAX_XRAND );
+
+      uint32 state;
+
+      explicit Rng32( uint32 seed );
+      void reseed( uint32 seed );
+      fp32 frand();
+      fp64 drand();
+      fp32 frand( fp32 lower, fp32 upper );
+      fp64 drand( fp64 lower, fp64 upper );
+    };
+
+    struct Rng64 {
+      static constexpr uint64 MAX_XRAND = 0xFFFFFFFFFFFFFFFF;
+      static constexpr fp64   FACTOR    = fp64( 1 ) / fp64( MAX_XRAND );
+
+      uint64 state;
+
+      explicit Rng64( uint64 seed );
+      void reseed( uint64 seed );
+      fp32 frand();
+      fp64 drand();
+      fp32 frand( fp32 lower, fp32 upper );
+      fp64 drand( fp64 lower, fp64 upper );
+    };
+
+  } // namespace xor_shift
+} // namespace styx
+
+
+namespace styx {
+  namespace xor_shift {
+    inline uint32 xor_shift_rand_32( uint32 state ) {
+      state ^= ( state << 3 );
+      state ^= ( state >> 13 );
+      state ^= ( state << 7 );
+      return state * uint32( 0x69069 );
+    }
+
+    inline uint64 xor_shift_rand_64( uint64 state ) {
+      state ^= state << 12;
+      state ^= state << 25;
+      state ^= state >> 27;
+      return state * uint64( 0x2545F4914F6CDD1D );
+    }
+
+    Rng32::Rng32( uint32 seed ) { state = seed; }
+
+    void Rng32::reseed( uint32 seed ) { state = seed; }
+
+    fp32 Rng32::frand() {
+      state = xor_shift_rand_32( state );
+      return fp32( FACTOR * ( state - 1 ) );
+    }
+    fp64 Rng32::drand() {
+      state = xor_shift_rand_32( state );
+      return FACTOR * ( state - 1 );
+    }
+
+    fp32 Rng32::frand( fp32 lower, fp32 upper ) {
+      fp32 range  = upper - lower;
+      fp32 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+    fp64 Rng32::drand( fp64 lower, fp64 upper ) {
+      fp64 range  = upper - lower;
+      fp64 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+
+    Rng64::Rng64( uint64 seed ) { state = seed; }
+
+    void Rng64::reseed( uint64 seed ) { state = seed; }
+
+    fp32 Rng64::frand() {
+      state = xor_shift_rand_64( state );
+      return fp32( FACTOR * ( state - 1 ) );
+    }
+
+    fp64 Rng64::drand() {
+      state = xor_shift_rand_64( state );
+      return FACTOR * ( state - 1 );
+    }
+
+    fp32 Rng64::frand( fp32 lower, fp32 upper ) {
+      fp32 range  = upper - lower;
+      fp32 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+
+    fp64 Rng64::drand( fp64 lower, fp64 upper ) {
+      fp64 range  = upper - lower;
+      fp64 scaled = drand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+
+  } // namespace xor_shift
+} // namespace styx
+
+
+namespace styx {
+  namespace timer {
+    // Elapsed time in seconds, over the OS's monotonic clock (styx::os::ticks). tick() returns
+    // the seconds since construction or since the previous tick().
+    struct Timer {
+      Timer();
+      fp64  tick();
+      fp64  s_freq;
+      int64 last;
+    };
+  } // namespace timer
+} // namespace styx
+
+
+namespace styx {
+  namespace timer {
+    inline Timer::Timer() : s_freq( os::tick_seconds() ), last( os::ticks() ) {}
+
+    inline fp64 Timer::tick() {
+      const int64 now     = os::ticks();
+      const int64 elapsed = now - last;
+      last                = now;
+      return elapsed * s_freq;
+    }
+  } // namespace timer
+} // namespace styx
+
+#include <cstdio>
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
+
+
+#ifndef _XCR_XFEATURE_ENABLED_MASK
+#define _XCR_XFEATURE_ENABLED_MASK 0
+#endif
+
+// CPUID and XGETBV for runtime feature detection. MSVC has intrinsics for both. clang and gcc
+// use <cpuid.h> and inline asm instead, because their _xgetbv intrinsic only compiles when the
+// target already enables xsave (e.g. -march=native), which a generic x86-64 build does not.
+// The four registers CPUID returns.
+struct cpuid_res {
+  int eax, ebx, ecx, edx;
+};
+
+#if defined( _MSC_VER ) && !defined( __clang__ )
+inline cpuid_res styx_cpuid( int leaf ) {
+  int r[4]; // the intrinsic itself writes into an array
+  __cpuidex( r, leaf, 0 );
+  cpuid_res res = { r[0], r[1], r[2], r[3] };
+  return res;
+}
+inline unsigned long long styx_xgetbv( unsigned int xcr ) { return _xgetbv( xcr ); }
+#else
+inline cpuid_res styx_cpuid( int leaf ) {
+  unsigned int a, b, c, d; // __cpuid_count is a macro that assigns to its last 4 arguments
+  __cpuid_count( (unsigned int)leaf, 0, a, b, c, d );
+  cpuid_res res = { (int)a, (int)b, (int)c, (int)d };
+  return res;
+}
+inline unsigned long long styx_xgetbv( unsigned int xcr ) {
+  unsigned int lo, hi;
+  __asm__ volatile( "xgetbv" : "=a"( lo ), "=d"( hi ) : "c"( xcr ) );
+  return ( (unsigned long long)hi << 32 ) | lo;
+}
+#endif
+
+
+struct cpuinfo {
+  //  Misc.
+  bool MMX;
+  bool x64;
+  bool ABM; // Advanced Bit Manipulation
+  bool RDRAND;
+  bool BMI1;
+  bool BMI2;
+  bool ADX;
+  bool PREFETCHWT1;
+
+
+  //  SIMD: 128-bit
+  bool SSE;
+  bool SSE2;
+  bool SSE3;
+  bool SSSE3;
+  bool SSE41;
+  bool SSE42;
+  bool SSE4a;
+  bool AES;
+  bool SHA;
+
+
+  //  SIMD: 256-bit
+  bool AVX;
+  bool XOP;
+  bool FMA3;
+  bool FMA4;
+  bool AVX2;
+
+
+  //  SIMD: 512-bit
+  bool AVX512F;    //  AVX512 Foundation
+  bool AVX512CD;   //  AVX512 Conflict Detection
+  bool AVX512PF;   //  AVX512 Prefetch
+  bool AVX512ER;   //  AVX512 Exponential + Reciprocal
+  bool AVX512VL;   //  AVX512 Vector Length Extensions
+  bool AVX512BW;   //  AVX512 Byte + Word
+  bool AVX512DQ;   //  AVX512 Doubleword + Quadword
+  bool AVX512IFMA; //  AVX512 Integer 52-bit Fused Multiply-Add
+  bool AVX512VBMI; //  AVX512 Vector Byte Manipulation Instructions
+
+
+  cpuinfo() {
+    cpuid_res info = styx_cpuid( 0 );
+    int       nIds = info.eax;
+
+    info            = styx_cpuid( 0x80000000 );
+    unsigned nExIds = info.eax;
+
+    //  Detect Features
+    if( nIds >= 0x00000001 ) {
+      info = styx_cpuid( 0x00000001 );
+      MMX  = ( info.edx & ( (int)1 << 23 ) ) != 0;
+      SSE  = ( info.edx & ( (int)1 << 25 ) ) != 0;
+      SSE2 = ( info.edx & ( (int)1 << 26 ) ) != 0;
+      SSE3 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
+
+      SSSE3 = ( info.ecx & ( (int)1 << 9 ) ) != 0;
+      SSE41 = ( info.ecx & ( (int)1 << 19 ) ) != 0;
+      SSE42 = ( info.ecx & ( (int)1 << 20 ) ) != 0;
+      AES   = ( info.ecx & ( (int)1 << 25 ) ) != 0;
+
+      AVX  = ( info.ecx & ( (int)1 << 28 ) ) != 0;
+      FMA3 = ( info.ecx & ( (int)1 << 12 ) ) != 0;
+
+      RDRAND = ( info.ecx & ( (int)1 << 30 ) ) != 0;
+    }
+    if( nIds >= 0x00000007 ) {
+      info = styx_cpuid( 0x00000007 );
+      AVX2 = ( info.ebx & ( (int)1 << 5 ) ) != 0;
+
+      BMI1        = ( info.ebx & ( (int)1 << 3 ) ) != 0;
+      BMI2        = ( info.ebx & ( (int)1 << 8 ) ) != 0;
+      ADX         = ( info.ebx & ( (int)1 << 19 ) ) != 0;
+      SHA         = ( info.ebx & ( (int)1 << 29 ) ) != 0;
+      PREFETCHWT1 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
+
+      AVX512F    = ( info.ebx & ( (int)1 << 16 ) ) != 0;
+      AVX512CD   = ( info.ebx & ( (int)1 << 28 ) ) != 0;
+      AVX512PF   = ( info.ebx & ( (int)1 << 26 ) ) != 0;
+      AVX512ER   = ( info.ebx & ( (int)1 << 27 ) ) != 0;
+      AVX512VL   = ( info.ebx & ( (int)1 << 31 ) ) != 0;
+      AVX512BW   = ( info.ebx & ( (int)1 << 30 ) ) != 0;
+      AVX512DQ   = ( info.ebx & ( (int)1 << 17 ) ) != 0;
+      AVX512IFMA = ( info.ebx & ( (int)1 << 21 ) ) != 0;
+      AVX512VBMI = ( info.ecx & ( (int)1 << 1 ) ) != 0;
+    }
+    if( nExIds >= 0x80000001 ) {
+      info  = styx_cpuid( 0x80000001 );
+      x64   = ( info.edx & ( (int)1 << 29 ) ) != 0;
+      ABM   = ( info.ecx & ( (int)1 << 5 ) ) != 0;
+      SSE4a = ( info.ecx & ( (int)1 << 6 ) ) != 0;
+      FMA4  = ( info.ecx & ( (int)1 << 16 ) ) != 0;
+      XOP   = ( info.ecx & ( (int)1 << 11 ) ) != 0;
+    }
+    bool avx_256_sup = false;
+    bool avx_512_sup = false;
+
+    // Checking for AVX requires 3 things:
+    // 1) CPUID indicates that the OS uses XSAVE and XRSTORE
+    //     instructions (allowing saving YMM registers on context
+    //     switch)
+    // 2) CPUID indicates support for AVX
+    // 3) XGETBV indicates the AVX registers will be saved and
+    //     restored on context switch
+    //
+    // Note that XGETBV is only available on 686 or later CPUs, so
+    // the instruction needs to be conditionally run.
+    cpuid_res cpuInfo             = styx_cpuid( 1 );
+    bool      osUsesXSAVE_XRSTORE = cpuInfo.ecx & ( 1 << 27 ) || false;
+    if( osUsesXSAVE_XRSTORE ) {
+      // Check if the OS will save the YMM registers
+      unsigned long long xcrFeatureMask = styx_xgetbv( _XCR_XFEATURE_ENABLED_MASK );
+      avx_256_sup                       = ( xcrFeatureMask & 0x6 ) || false;
+      avx_512_sup                       = ( xcrFeatureMask & 0xe6 ) || false;
+    }
+    AVX  = AVX && avx_256_sup;
+    AVX2 = AVX2 && avx_256_sup;
+
+    AVX512F    = AVX512F && avx_512_sup;
+    AVX512CD   = AVX512CD && avx_512_sup;
+    AVX512PF   = AVX512PF && avx_512_sup;
+    AVX512ER   = AVX512ER && avx_512_sup;
+    AVX512VL   = AVX512VL && avx_512_sup;
+    AVX512BW   = AVX512BW && avx_512_sup;
+    AVX512DQ   = AVX512DQ && avx_512_sup;
+    AVX512IFMA = AVX512IFMA && avx_512_sup;
+    AVX512VBMI = AVX512VBMI && avx_512_sup;
+  }
+
+  void print_support() const {
+    printf( "MMX          = %s\n", MMX ? "true" : "false" );
+    printf( "x64          = %s\n", x64 ? "true" : "false" );
+    printf( "ABM          = %s\n", ABM ? "true" : "false" );
+    printf( "RDRAND       = %s\n", RDRAND ? "true" : "false" );
+    printf( "BMI1         = %s\n", BMI1 ? "true" : "false" );
+    printf( "BMI2         = %s\n", BMI2 ? "true" : "false" );
+    printf( "ADX          = %s\n", ADX ? "true" : "false" );
+    printf( "PREFETCHWT1  = %s\n", PREFETCHWT1 ? "true" : "false" );
+
+    printf( "\nSIMD: 128-bit operations:\n" );
+    printf( "SSE          = %s\n", SSE ? "true" : "false" );
+    printf( "SSE2         = %s\n", SSE2 ? "true" : "false" );
+    printf( "SSE3         = %s\n", SSE3 ? "true" : "false" );
+    printf( "SSSE3        = %s\n", SSSE3 ? "true" : "false" );
+    printf( "SSE41        = %s\n", SSE41 ? "true" : "false" );
+    printf( "SSE42        = %s\n", SSE42 ? "true" : "false" );
+    printf( "SSE4a        = %s\n", SSE4a ? "true" : "false" );
+    printf( "AES          = %s\n", AES ? "true" : "false" );
+    printf( "SHA          = %s\n", SHA ? "true" : "false" );
+
+    printf( "\nSIMD: 256-bit operations:\n" );
+    printf( "AVX          = %s\n", AVX ? "true" : "false" );
+    printf( "XOP          = %s\n", XOP ? "true" : "false" );
+    printf( "FMA3         = %s\n", FMA3 ? "true" : "false" );
+    printf( "FMA4         = %s\n", FMA4 ? "true" : "false" );
+    printf( "AVX2         = %s\n", AVX2 ? "true" : "false" );
+
+    printf( "\nSIMD: 512-bit operations:\n" );
+    printf( "AVX512F      = %s\n", AVX512F ? "true" : "false" );
+    printf( "AVX512CD     = %s\n", AVX512CD ? "true" : "false" );
+    printf( "AVX512PF     = %s\n", AVX512PF ? "true" : "false" );
+    printf( "AVX512ER     = %s\n", AVX512ER ? "true" : "false" );
+    printf( "AVX512VL     = %s\n", AVX512VL ? "true" : "false" );
+    printf( "AVX512BW     = %s\n", AVX512BW ? "true" : "false" );
+    printf( "AVX512DQ     = %s\n", AVX512DQ ? "true" : "false" );
+    printf( "AVX512IFMA   = %s\n", AVX512IFMA ? "true" : "false" );
+    printf( "AVX512VBMI   = %s\n", AVX512VBMI ? "true" : "false" );
+  }
+};
+
+namespace styx {
+  namespace util {
+    template <class T> void swap( T &a, T &b ) {
+      T tmp( std::move( a ) );
+      a = std::move( b );
+      b = std::move( tmp );
+    }
+  } // namespace util
+} // namespace styx
+
+#endif // STYX_LAYER_UTIL
