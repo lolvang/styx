@@ -2,7 +2,8 @@
 
 A header-only C++17 collection of linear algebra types and geometric functions for x86-64, with
 hand-written SIMD code (SSE2 and SSE4, AVX and AVX2, FMA, AVX-512) next to plain scalar code. The
-whole library is also available as one amalgamated header, `single_headers/styx.h`.
+whole library is also available as one amalgamated header, `single_headers/styx.h`, and each part
+of it as a smaller single header of its own (see Single headers below).
 
 styx runs on x86-64 CPUs only: its vector types keep their values in SSE and AVX registers
 (`<immintrin.h>`), even in the scalar build. It is built and tested on Windows with MSVC and with
@@ -16,6 +17,32 @@ macros (`min`, `max`, `near`, `far`, ...) reach your code through styx, and wind
 included before or after styx. Define `STYX_INCLUDE_WINDOWS_H` to have styx include the real
 `<windows.h>` first instead; the tests do, so that styx stays free of names those macros would
 break.
+
+### Single headers
+
+`single_headers/` holds the whole library in one file and each part of it with only what that
+part needs, so code that wants the arenas or the vectors alone doesn't compile the rest:
+
+| header | for | holds |
+|---|---|---|
+| `styx.h` | everything | every layer below |
+| `styx_os.h` | the clock and memory pages | types, os |
+| `styx_memory.h` | the arenas, copy, equal, compare | types, base, os, memory |
+| `styx_collections.h` | slices, arrays, the hash map, text | types, base, os, memory, collections |
+| `styx_util.h` | random numbers, the timer, CPU detection | types, os, util |
+| `styx_vecmath.h` | vectors, quaternions, matrices, trigonometry | types, base, vecmath |
+| `styx_batch.h` | the SIMD scans over arrays | types, base, vecmath, batch |
+| `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, vecmath, batch, geometric |
+
+The layers are styx's parts in the order they build on each other. types are the number types
+(int8 to uint64, fp32, fp64) and base the compiler hints, the CPU level and mem::copy, which every
+other part uses.
+
+Any mix of the headers can be included, in one file or in several: each layer sits inside its own
+guard (`STYX_LAYER_<NAME>`) and comes in once, so `styx_vecmath.h` and `styx_collections.h`
+together share their types and base layers, and either with `styx.h` adds nothing twice. Options
+such as the CPU level and the speed options must be the same for every styx header in a program,
+as they are for `src/`.
 
 ## What's in it
 
@@ -1625,8 +1652,10 @@ python tools/single_header.py --check
 
 ```
 src/
-  styx.h              entry point: includes vecmath, os, util, memory, collections and geometric,
-                      in that order
+  styx.h              entry point: includes every part (each part's own header includes what it
+                      needs)
+  types/              types.h: the number types (int8 to uint64, fp32, fp64), which every part
+                      includes
   helpers/            compiler.inl: the compiler hints every part uses (STYX_FORCE_INLINE,
                       STYX_NOINLINE, STYX_LIKELY); each part includes it itself, so it builds on
                       its own
@@ -1675,15 +1704,17 @@ src/
                       (memory.h, clock.h; os.h includes both; helpers/win32.h declares
                       the Win32 calls instead of including windows.h)
   util/               random numbers, timer, swap, CPU feature detection (cpuinfo..h)
-single_headers/
-  styx.h              generated amalgamation of src/; don't edit
+single_headers/       generated from src/; don't edit
+  styx.h              the whole library
+  styx_<part>.h       one part and the layers it needs (see Single headers)
 test/                 Catch2 tests: tests.cpp includes the single header and the *_test.h
                       files, which are grouped like src/ (vecmath/, memory/, collections/, os/)
+  single_headers/     one program per single header and a few mixes (python zig.py test-headers)
 validations/          exhaustive checks: the tests' checks on large inputs, run by name
 benchmarks/           speed measurements, one folder per benchmark
 explorations/         research code behind design decisions, one folder per topic
 tools/
-  single_header.py    regenerates single_headers/styx.h (both builds run it)
+  single_header.py    regenerates single_headers/ (zig.py and msvc.py run it)
   linux/              Docker images and scripts that run the zig build and the gcc tests on Linux
 build.zig             the zig (clang) build
 zig.py                runs zig build, with the named steps' words as options
