@@ -20,7 +20,7 @@
 // Bounds and lifetime checks run only under STYX_MEM_CHECK, as the arenas' own.
 
 #include "../memory/memory.h"
-#include "../vecmath/vecmath.h"
+#include "../types/types.h"
 
 #include "array.h"
 #include "map.h"

@@ -1,5 +1,6 @@
 
 #pragma once
+#include "../types/types.h"
 
 namespace styx {
   namespace xor_shift {

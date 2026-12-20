@@ -1,5 +1,6 @@
 #pragma once
 #include "../os/clock.h"
+#include "../types/types.h"
 
 namespace styx {
   namespace timer {
