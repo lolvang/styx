@@ -254,7 +254,7 @@ namespace styx {
           pts[k] = vec3( k & 1 ? 0.4 : -0.4, k & 2 ? 0.4 : -0.4, k & 4 ? 0.4 : -0.4 );
         }
         const shape cube = make_hull(
-          vec3( 0, 0.398, 0 ), turn( vec3( 0, 1, 0 ), 0.4 ), make_hull_data( pts, 8, a, a )
+          vec3( 0, 0.398, 0 ), turn( vec3( 0, 1, 0 ), 0.4 ), make_hull_data( pts, 8, a, a ).hull
         );
         const manifold_res m = manifold( cube, ground, scratch );
         CHECK( m.count == 4 );
@@ -299,7 +299,7 @@ namespace styx {
           }
           pts[n++] = p;
         }
-        const hull_data   *h     = make_hull_data( pts, n, a, a );
+        const hull_data   *h     = make_hull_data( pts, n, a, a ).hull;
         const shape        lying = make_hull( vec3( 0, 0.6 - 0.002, 0 ), id, h );
         const manifold_res m     = manifold( lying, ground, scratch );
         CHECK( h->vertex_count == 8 );
@@ -544,7 +544,7 @@ namespace styx {
         pts[k]       = vec3( r * std::cos( t ), y, r * std::sin( t ) );
         lowest       = y < lowest ? y : lowest;
       }
-      const hull_data   *h    = make_hull_data( pts, n, a, a );
+      const hull_data   *h    = make_hull_data( pts, n, a, a ).hull;
       const shape        ball = make_hull( vec3( 0, -lowest - 0.001, 0 ), id, h );
       const manifold_res face = manifold( ball, ground, scratch );
       const manifold_res cap  = cap_manifold( ball, ground, scratch );

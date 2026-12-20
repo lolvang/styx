@@ -32,14 +32,14 @@ int main() {
     int reps = std::max( 3, 400000 / n ); std::vector<double> tl, tf; uint32 V = 0;
     for( int round = 0; round < 7; ++round ) {
       auto t0 = std::chrono::steady_clock::now();
-      for( int k = 0; k < reps; ++k ) { const hull_data *h = make_hull_data( pts[k & 15], n, a, s ); V += h->vertex_count; a.reset(); s.reset(); }
+      for( int k = 0; k < reps; ++k ) { const hull_data *h = make_hull_data( pts[k & 15], n, a, s ).hull; V += h->vertex_count; a.reset(); s.reset(); }
       auto t1 = std::chrono::steady_clock::now();
-      for( int k = 0; k < reps; ++k ) { const convex_hull *h = make_convex_hull( pts[k & 15], n, a, s ); V += h->vertex_count & 0; a.reset(); s.reset(); }
+      for( int k = 0; k < reps; ++k ) { const convex_hull *h = make_convex_hull( pts[k & 15], n, a, s ).hull; V += h->vertex_count & 0; a.reset(); s.reset(); }
       auto t2 = std::chrono::steady_clock::now();
       tl.push_back( std::chrono::duration<double, std::micro>( t1 - t0 ).count() / reps ); tf.push_back( std::chrono::duration<double, std::micro>( t2 - t1 ).count() / reps );
     }
     std::sort( tl.begin(), tl.end() ); std::sort( tf.begin(), tf.end() );
-    uint32 v0 = 0; for( int c = 0; c < 16; ++c ) { v0 += make_hull_data( pts[c], n, a, s )->vertex_count; a.reset(); s.reset(); }
+    uint32 v0 = 0; for( int c = 0; c < 16; ++c ) { v0 += make_hull_data( pts[c], n, a, s ).hull->vertex_count; a.reset(); s.reset(); }
     std::printf( "%s %d %.2f %.1f %.2f\n", names[kind], n, tl[3], v0 / 16.0, tf[3] );
   }
 }

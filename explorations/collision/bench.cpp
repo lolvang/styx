@@ -89,7 +89,7 @@ int main( int argc, char **argv ) {
   for( int i = 0; i < 50; ++i ) {
     pts[i] = random_unit( rng ) * rng.drand( 0.2, 0.5 );
   }
-  const hull_data *hull = make_hull_data( pts, 50, arena, arena );
+  const hull_data *hull = make_hull_data( pts, 50, arena, arena ).hull;
 
   static shape xs[pairs_per_row], ys[pairs_per_row];
   std::printf(

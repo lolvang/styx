@@ -635,18 +635,18 @@ int main( int argc, char **argv ) {
       uint32            ring_bad = 0;
       for( uint32 i = 0; i < H; ++i ) {
         const uint32       n = make_points( kind, target, rng, pts );
-        const convex_hull *h = make_convex_hull( pts, n, arena, scratch );
+        const convex_hull *h = make_convex_hull( pts, n, arena, scratch ).hull;
         scratch.reset();
-        const hull_data *lean = make_hull_data( pts, n, arena, scratch );
+        const hull_data *lean = make_hull_data( pts, n, arena, scratch ).hull;
         scratch.reset();
         {
           // Build cost: each builder again into scratch, then the two orderings.
           timer::Timer clock;
-          make_convex_hull( pts, n, scratch, scratch );
+          make_convex_hull( pts, n, scratch, scratch ).hull;
           t_build += clock.tick();
           scratch.reset();
           clock.tick();
-          make_hull_data( pts, n, scratch, scratch );
+          make_hull_data( pts, n, scratch, scratch ).hull;
           t_lean += clock.tick();
           scratch.reset();
         }

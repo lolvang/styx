@@ -355,7 +355,7 @@ namespace {
   apex_buildf apexes_f(
     const apex_build &a, mem::growing_arena &out, mem::growing_arena &scratch
   ) {
-    const hull_dataf *c = make_hull_dataf( *a.h, out );
+    const hull_dataf *c = convert_hull_dataf( *a.h, out );
     apex_buildf       r = { c, a.real, 0, 0 };
     if( a.apexes == 0 ) {
       return r;
@@ -844,7 +844,7 @@ namespace {
           scratch.reset();
           da[k] = add_apexes( *dh[k], arena, scratch );
           scratch.reset();
-          fh[k] = make_hull_dataf( *dh[k], arena );
+          fh[k] = convert_hull_dataf( *dh[k], arena );
           fa[k] = apexes_f( da[k], arena, scratch );
           scratch.reset();
           known_hulls[known_count]  = da[k].h;
@@ -924,7 +924,7 @@ namespace {
           t[1] = std::fmin( t[1], us_since( s0, nh ) );
           s0   = os::ticks();
           for( uint32 k = 0; k < nh; ++k ) {
-            keep_value( make_hull_dataf( *dh[k], arena )->vertex_count );
+            keep_value( convert_hull_dataf( *dh[k], arena )->vertex_count );
           }
           t[2] = std::fmin( t[2], us_since( s0, nh ) );
           s0   = os::ticks();

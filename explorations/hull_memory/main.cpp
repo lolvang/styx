@@ -137,7 +137,7 @@ int main() {
       const std::vector<vec3> p = make_points( kind, counts[t], rng );
       mem::growing_arena      out( 1 << 16, 1 << 16, 1ull << 33 );
       mem::growing_arena      scr( 1 << 16, 1 << 16, 1ull << 33 );
-      const uint64 reference = hash_hull( make_convex_hull( p.data(), p.size(), out, scr ) );
+      const uint64 reference = hash_hull( make_convex_hull( p.data(), p.size(), out, scr ).hull );
       for( int c = 0; c < case_count; ++c ) {
         results[kind][t][c] = measure( cases[c], p, reference );
       }

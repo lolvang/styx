@@ -1304,7 +1304,7 @@ namespace {
         while( spent < 0.5 ) {
           for( int s = 0; s < sets; ++s ) {
             if( b == 0 ) {
-              const hull_data *qh = make_hull_data( set[s], count[s], out, scratch, hint );
+              const hull_data *qh = make_hull_data( set[s], count[s], out, scratch, hint ).hull;
               keep_value( fp64( qh->vertex_count ) );
               out.reset();
               scratch.reset();
@@ -1915,12 +1915,13 @@ namespace {
     for( uint32 k = 0; k < count; ++k ) {
       q[k] = p[which[k]];
     }
-    const convex_hull *h = make_convex_hull( q, count, out, scratch );
-    vertices             = h->vertex_count;
+    const convex_hull_placed hb = make_convex_hull( q, count, out, scratch );
+    const convex_hull       *h  = hb.hull;
+    vertices                    = h->vertex_count;
     for( uint32 k = 0; k < h->face_count; ++k ) {
       const uint32 v = h->face_vertices[h->face_first[k]];
       const vec3   p( h->x[v], h->y[v], h->z[v] );
-      f[k] = filter_plane{ h->normals[k], dot( h->normals[k], p + h->centroid ) };
+      f[k] = filter_plane{ h->normals[k], dot( h->normals[k], p + hb.centroid ) };
     }
     return h->face_count;
   }
@@ -2032,7 +2033,7 @@ namespace {
       }
       fp64 verts = 0;
       for( int s = 0; s < sets; ++s ) {
-        verts += make_hull_data( set[s], count[s], out, scratch )->vertex_count;
+        verts += make_hull_data( set[s], count[s], out, scratch ).hull->vertex_count;
         out.reset();
         scratch.reset();
       }
@@ -2043,7 +2044,9 @@ namespace {
         long         done  = 0;
         while( spent < 0.2 ) {
           for( int s = 0; s < sets; ++s ) {
-            keep_value( fp64( make_hull_data( set[s], count[s], out, scratch )->vertex_count ) );
+            keep_value(
+              fp64( make_hull_data( set[s], count[s], out, scratch ).hull->vertex_count )
+            );
             out.reset();
             scratch.reset();
           }
@@ -2203,10 +2206,11 @@ int main( int argc, char **argv ) {
     mem::growing_arena scratch( 1 << 20, 1 << 20, 1 << 28 ); // fresh per kind: its high-water mark
                                                              // is this kind's
     for( int s = 0; s < sets; ++s ) {
-      const uint32       n = make_points( k, rng, pts );
-      timer::Timer       clock;
-      const std::size_t  mark = arena.pos();
-      const convex_hull *qh   = make_convex_hull( pts, n, arena, scratch );
+      const uint32             n = make_points( k, rng, pts );
+      timer::Timer             clock;
+      const std::size_t        mark = arena.pos();
+      const convex_hull_placed qb   = make_convex_hull( pts, n, arena, scratch );
+      const convex_hull       *qh   = qb.hull;
       t_qh += clock.tick();
       mem_qh = fp64( scratch.high_water() ) / n;
       scratch.reset();
@@ -2225,10 +2229,10 @@ int main( int argc, char **argv ) {
       mem_l += fp64( h.bytes ) / n;
       fp64 size = 0;
       for( uint32 i = 0; i < n; ++i ) {
-        size = fmax( size, len( pts[i] - qh->centroid ) );
+        size = fmax( size, len( pts[i] - qb.centroid ) );
       }
       unsound += check( h, pts, n, 1e-10 * size ) > 0;
-      worst_c = fmax( worst_c, len( h.centroid - qh->centroid ) / size );
+      worst_c = fmax( worst_c, len( h.centroid - qb.centroid ) / size );
       // How far outside the kept vertices' hull an input point lies, by support over random
       // directions: the most any direction's furthest input point beats its furthest vertex.
       for( int i = 0; i < 2000; ++i ) {
@@ -2241,7 +2245,7 @@ int main( int argc, char **argv ) {
           ml = fmax( ml, dot( pts[v], d ) );
         }
         for( uint32 j = 0; j < qh->vertex_count; ++j ) {
-          mq = fmax( mq, dot( vec3( qh->x[j], qh->y[j], qh->z[j] ) + qh->centroid, d ) );
+          mq = fmax( mq, dot( vec3( qh->x[j], qh->y[j], qh->z[j] ) + qb.centroid, d ) );
         }
         miss_l = fmax( miss_l, ( ma - ml ) / size );
         miss_q = fmax( miss_q, ( ma - mq ) / size );
@@ -2368,7 +2372,7 @@ int main( int argc, char **argv ) {
         uint32 qv = 0;
         fp64   qd = 1e300;
         for( uint32 u = 0; u < qh->vertex_count; ++u ) {
-          const fp64 x = len( vec3( qh->x[u], qh->y[u], qh->z[u] ) + qh->centroid - pts[v0] );
+          const fp64 x = len( vec3( qh->x[u], qh->y[u], qh->z[u] ) + qb.centroid - pts[v0] );
           if( x < qd ) {
             qd = x;
             qv = u;
@@ -2388,7 +2392,7 @@ int main( int argc, char **argv ) {
         uint32      c = 0;
         for( uint32 j = qh->face_first[bf]; j < qh->face_first[bf + 1]; ++j ) {
           const uint32 u = qh->face_vertices[j];
-          fp_[c++]       = vec3( qh->x[u], qh->y[u], qh->z[u] ) + qh->centroid;
+          fp_[c++]       = vec3( qh->x[u], qh->y[u], qh->z[u] ) + qb.centroid;
         }
         feature ref;
         ref.normal = qh->normals[bf];

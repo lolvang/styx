@@ -980,17 +980,18 @@ int main( int argc, char **argv ) {
       for( int s = 0; s < sets; ++s ) {
         const uint32           n    = make_points( k.shape, rng, pts );
         const std::size_t      mark = arena.pos();
-        const hull_data *const qh   = make_hull_data( pts, n, arena, scratch );
+        const hull_data_placed qb   = make_hull_data( pts, n, arena, scratch );
+        const hull_data *const qh   = qb.hull;
         scratch.reset();
         for( uint32 i = 0; i < n; ++i ) {
-          local[i] = pts[i] - qh->centroid;
+          local[i] = pts[i] - qb.centroid;
         }
         fp64 size = 0;
         for( uint32 i = 0; i < n; ++i ) {
           size = fmax( size, len( local[i] ) );
         }
         points_hull ph;
-        fill( ph, pts, n, qh->centroid );
+        fill( ph, pts, n, qb.centroid );
         std::vector<vec3> ds( dirs );
         for( vec3 &d : ds ) {
           if( mode == 0 ) {
@@ -1118,15 +1119,16 @@ int main( int argc, char **argv ) {
     for( int s = 0; s < psets; ++s ) {
       const uint32           n    = make_points( k.shape, rng, pts );
       const std::size_t      mark = arena.pos();
-      const hull_data *const qh   = make_hull_data( pts, n, arena, scratch );
+      const hull_data_placed qb   = make_hull_data( pts, n, arena, scratch );
+      const hull_data *const qh   = qb.hull;
       scratch.reset();
       fp64 size = 0;
       for( uint32 i = 0; i < n; ++i ) {
-        local[i] = pts[i] - qh->centroid;
+        local[i] = pts[i] - qb.centroid;
         size     = fmax( size, len( local[i] ) );
       }
       points_hull ph;
-      fill( ph, pts, n, qh->centroid );
+      fill( ph, pts, n, qb.centroid );
       std::vector<vec3> ds( dirs );
       for( vec3 &d : ds ) {
         const vec3 m    = qh->normals[uint32( rng.drand( 0, qh->face_count - 1e-9 ) )];

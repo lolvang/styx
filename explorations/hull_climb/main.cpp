@@ -165,9 +165,9 @@ namespace {
               pts[i] = vec3( pts[i].x, 0.6 * pts[i].y, 0.35 * pts[i].z );
             }
           }
-          const hull_data *hd = make_hull_data( pts, n, arena, scratch );
+          const hull_data *hd = make_hull_data( pts, n, arena, scratch ).hull;
           scratch.reset();
-          const hull_dataf *hf  = make_hull_dataf( *hd, arena );
+          const hull_dataf *hf  = convert_hull_dataf( *hd, arena );
           hull_data        *ds  = arena.push_array<hull_data>( 1 );
           hull_dataf       *fs  = arena.push_array<hull_dataf>( 1 );
           hull_dataf       *fw  = arena.push_array<hull_dataf>( 1 );
@@ -236,7 +236,7 @@ int main( int argc, char **argv ) {
       for( int s = 0; s < sets; ++s ) {
         const std::size_t mark = arena.pos();
         const uint32      n    = make_points( shape, target, rng, pts );
-        const hull_data  *h    = make_hull_data( pts, n, arena, scratch );
+        const hull_data  *h    = make_hull_data( pts, n, arena, scratch ).hull;
         scratch.reset();
         verts += h->vertex_count;
         uint32 starts[27];

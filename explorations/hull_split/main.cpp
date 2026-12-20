@@ -670,8 +670,8 @@ namespace {
           gh::temp_split_faces = true;
           d1[k]                = make_hull_data( pts, ns[k], arena, scratch, qb ).hull;
           scratch.reset();
-          f0[k] = make_hull_dataf( *d0[k], arena );
-          f1[k] = make_hull_dataf( *d1[k], arena );
+          f0[k] = convert_hull_dataf( *d0[k], arena );
+          f1[k] = convert_hull_dataf( *d1[k], arena );
           if( plain_climb ) {
             d0[k] = plain( d0[k], arena );
             d1[k] = plain( d1[k], arena );
@@ -745,7 +745,7 @@ namespace {
           for( int split = 0; split < 2; ++split ) {
             const int64 s0 = os::ticks();
             for( uint32 k = 0; k < nh; ++k ) {
-              keep_value( make_hull_dataf( split == 1 ? *d1[k] : *d0[k], arena )->vertex_count );
+              keep_value( convert_hull_dataf( split == 1 ? *d1[k] : *d0[k], arena )->vertex_count );
             }
             t[2 + split] = std::fmin( t[2 + split], us_since( s0, nh ) );
           }
@@ -944,7 +944,7 @@ namespace {
           gh::temp_split_ticks[5] = 0;
           const int64 s0          = os::ticks();
           for( uint32 k = 0; k < nh; ++k ) {
-            keep_value( make_hull_dataf( split == 1 ? *d1[k] : *d0[k], arena )->vertex_count );
+            keep_value( convert_hull_dataf( split == 1 ? *d1[k] : *d0[k], arena )->vertex_count );
           }
           t[7 + split] = us_since( s0, nh );
         }
@@ -989,7 +989,7 @@ namespace {
       const uint32     n   = make_points( kind_prism, sizes[c], rng, pts );
       const hull_data *d =
         make_hull_data( pts, n, arena, scratch, build_options( kind_exact_prism ) ).hull;
-      const hull_dataf *f  = make_hull_dataf( *d, arena );
+      const hull_dataf *f  = convert_hull_dataf( *d, arena );
       const hull_dataf *fp = plain( f, arena );
       scratch.reset();
       fp64 t[4];
@@ -1032,7 +1032,7 @@ namespace {
     const hull_data *d =
       make_hull_data( pts, n, arena, scratch, build_options( kind_exact_prism ) ).hull;
     const hull_dataf *f =
-      across ? make_hull_dataf( *d, arena ) : plain( make_hull_dataf( *d, arena ), arena );
+      across ? convert_hull_dataf( *d, arena ) : plain( convert_hull_dataf( *d, arena ), arena );
     uint64      sum = 0, calls = 0;
     const int64 s0 = os::ticks();
     while( fp64( os::ticks() - s0 ) * os::tick_seconds() < 4.0 ) {
@@ -1141,7 +1141,7 @@ namespace {
       const uint32     n   = make_points( kind_prism, sizes[si], rng, pts );
       const hull_data *d =
         make_hull_data( pts, n, arena, scratch, build_options( kind_exact_prism ) ).hull;
-      const hull_dataf *lib = make_hull_dataf( *d, arena );
+      const hull_dataf *lib = convert_hull_dataf( *d, arena );
       const hull_dataf *f   = plain( lib, arena );
       for( int dk = 0; dk < 2; ++dk ) {
         const vec3 *ds = dk == 0 ? dc : dr;
@@ -1203,7 +1203,7 @@ namespace {
       const uint32     n   = make_points( kind_prism, sizes[si], rng, pts );
       const hull_data *d =
         make_hull_data( pts, n, arena, scratch, build_options( kind_exact_prism ) ).hull;
-      const hull_dataf *f = make_hull_dataf( *d, arena );
+      const hull_dataf *f = convert_hull_dataf( *d, arena );
       for( int dk = 0; dk < 2; ++dk ) {
         climb_counts c   = { 0, 0, 0, 0, 0 };
         uint64       deg = 0;

@@ -608,23 +608,38 @@ gives the lean hull a shape keeps, simplified within a tolerance and with only w
 reads, and `make_hull` places a shape of it. The shape points to the hull data and never owns it,
 so many shapes can share one hull.
 
+Every build returns the hull with its centroid: the hull's vertices are moved onto its centre of
+mass, so in its own frame the centroid is 0, and the returned centroid says where that centre was
+among the input points. A shape placed there covers them. The hull itself holds no placement.
+
 ```cpp
-const convex_hull *make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+struct hull_data_placed {
+  const hull_data *hull;     // nullptr when count is 0
+  vec3             centroid; // the centre of mass, in the input's space
+};
+
+convex_hull_placed make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
                                      mem::arena_ref scratch );
 
-const hull_data *make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
+hull_data_placed make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
                                  mem::arena_ref scratch,
                                  hull_interior interior = hull_interior_unknown,
                                  fp64 tolerance = hull_default_tolerance ); // 1e-3
 
 shape make_hull( const vec3 &position, const quat &rotation, const hull_data *hull,
                  fp64 radius = 0 );
+
+const hull_data_placed b = make_hull_data( points, count, arena, scratch );
+shape s = make_hull( b.centroid, quat::identity(), b.hull );
 ```
 
-Both also come with an options struct, `quickhull_options`, and then return the hull with a
-report of the build (the points it ran on after the filter of inside points, the hull's vertex
-and face counts and its dimension, and on request its error: the largest distance of an input
-point outside the hull, which costs about one more build). The options hold the interior hint, the tolerance and the
+Both also come with an options struct, `quickhull_options`. The same names return the hull and
+its centroid; the names ending in `_reported` (`make_convex_hull_reported`,
+`make_hull_data_reported`, returning `convex_hull_reported` and `hull_data_reported`) also
+return a report of the build (the points it ran on after the filter of inside points, the hull's
+vertex and face counts and its dimension, and on request its error: the largest distance of an
+input point outside the hull, which costs about one more build; only the `_reported` names
+measure it). The options hold the interior hint, the tolerance and the
 thresholds the build used to choose by itself: below how many points the lean build runs on
 plain arrays (`hull_plain_points`, 250), from how many the broad phase runs (`hull_broad_points`,
 250) and the filter of inside points (`hull_filter_points`, by SIMD level), and when the filter's
@@ -679,11 +694,20 @@ tolerance pruning keeps faces wide, so a thin face points at thin or degenerate 
 worth checking on assets before they are used.
 
 ```cpp
-convex_hull_build make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
-                                    mem::arena_ref scratch, const quickhull_options &options );
-hull_data_build   make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
-                                  mem::arena_ref scratch, const quickhull_options &options );
+convex_hull_placed   make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+                                       mem::arena_ref scratch, const quickhull_options &options );
+hull_data_placed     make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
+                                     mem::arena_ref scratch, const quickhull_options &options );
+
+convex_hull_reported make_convex_hull_reported( const vec3 *points, std::size_t count,
+                                                mem::arena_ref out, mem::arena_ref scratch,
+                                                const quickhull_options &options = quickhull_options() );
+hull_data_reported   make_hull_data_reported( const vec3 *points, std::size_t count,
+                                              mem::arena_ref out, mem::arena_ref scratch,
+                                              const quickhull_options &options = quickhull_options() );
 ```
+
+The grid and sampling overloads below come in both names too.
 
 A third layout, the polygon hull, is being evaluated against the lean one (its own shape type,
 `shape_polygon_hull`). It is the lean hull's build, the same vertices and faces, stored as each
@@ -693,12 +717,13 @@ separate x, y and z arrays, so the manifold finds the face facing a direction wi
 scan the support uses. `make_hull` places a shape of it too.
 
 ```cpp
-polygon_hull_build make_polygon_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
-                                      mem::arena_ref scratch,
-                                      const quickhull_options &options = quickhull_options() );
+polygon_hull_placed   make_polygon_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+                                         mem::arena_ref scratch,
+                                         const quickhull_options &options = quickhull_options() );
+polygon_hull_reported make_polygon_hull_reported( ... );
 ```
 
-Either layout can be stored in float: `make_hull_dataf` and `make_polygon_hullf` convert a
+Either layout can be stored in float: `convert_hull_dataf` and `convert_polygon_hullf` convert a
 finished hull, rounding its vertices, normals and plane offsets to fp32 and copying the rest, so
 the hull's arrays take about half the memory. `make_hull` places a shape of a float hull too (its
 own shape types, `shape_hullf` and `shape_polygon_hullf`), and it mixes freely with every other
@@ -715,9 +740,11 @@ hulls, flat hulls and face searches. The climb always widens, at up to 20% more 
 hull (explorations/float_shapes, explorations/mixed_precision, explorations/hull_climb).
 
 ```cpp
-const hull_dataf    *make_hull_dataf( const hull_data &hull, mem::arena_ref out );
-const polygon_hullf *make_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
+const hull_dataf    *convert_hull_dataf( const hull_data &hull, mem::arena_ref out );
+const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
 ```
+
+The float hull is placed at the double build's centroid; the conversion keeps it.
 
 The tolerance scales with the points' coordinates. Points within it of the hull are left out,
 and neighbouring triangles in one plane merge into one polygon, so a box's corners, with any
@@ -729,8 +756,8 @@ at a time, each face's normal, and each vertex's neighbours along the edges. The
 face's vertex list and plane. The lean hull instead keeps each vertex's neighbours in turn round it
 and each face's first edge, so that a face is walked along the edges when the contact manifold or
 the debug mesh needs its corners, plus a start table for the support function. The vertices are
-moved onto the hull's centre of mass, and `centroid` says where that was among the input points: a
-shape placed there covers them, to within the lean hull's tolerance. The result is bit-identical
+moved onto the hull's centre of mass, and the centroid the build returns says where that was among
+the input points: a shape placed there covers them, to within the lean hull's tolerance. The result is bit-identical
 across the levels of one FMA family.
 
 The lean hull is simplified within a tolerance: `tolerance` (1e-3 by default) times half the

@@ -78,7 +78,7 @@ namespace styx {
       if( kind == shape_polygon_hull ) {
         return make_hull( p, q, make_polygon_hull( pts, 12, a, a ).hull, r );
       }
-      return make_hull( p, q, make_hull_data( pts, 12, a, a ), r );
+      return make_hull( p, q, make_hull_data( pts, 12, a, a ).hull, r );
     }
 
     // The closest point of triangle a, b, c to p (Ericson, Real-Time Collision Detection 5.1.5).
@@ -162,30 +162,35 @@ namespace styx {
       mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 26 );
       const shape       *s[2] = { &a, &b };
       const convex_hull *hull[2];
+      vec3               at[2]; // each exact hull's centroid in world space
       for( int i = 0; i < 2; ++i ) {
         const hull_data &h = *s[i]->core.params.hull.data;
         vec3            *v = arena.push_array<vec3>( h.vertex_count );
         for( uint32 k = 0; k < h.vertex_count; ++k ) {
           v[k] = world_vertex( *s[i], k );
         }
-        hull[i] = make_convex_hull( v, h.vertex_count, arena, arena );
+        const convex_hull_placed exact = make_convex_hull( v, h.vertex_count, arena, arena );
+        hull[i]                        = exact.hull;
+        at[i]                          = exact.centroid;
       }
       // The exact hulls' vertices, back in world space.
-      auto vertex = []( const convex_hull &h, uint32 k ) {
-        return h.centroid + vec3( h.x[k], h.y[k], h.z[k] );
+      auto vertex = []( const convex_hull &h, const vec3 &c, uint32 k ) {
+        return c + vec3( h.x[k], h.y[k], h.z[k] );
       };
       fp64 best = 1e300;
       for( int side = 0; side < 2; ++side ) {
         const convex_hull &hp = *hull[side];
         const convex_hull &hq = *hull[1 - side];
+        const vec3        &cp = at[side];
+        const vec3        &cq = at[1 - side];
         for( uint32 v = 0; v < hp.vertex_count; ++v ) {
-          vec3 x = vertex( hp, v );
+          vec3 x = vertex( hp, cp, v );
           for( uint32 f = 0; f < hq.face_count; ++f ) {
             const uint32 *ids   = hq.face_vertices + hq.face_first[f];
             const uint32  count = hq.face_first[f + 1] - hq.face_first[f];
             for( uint32 k = 1; k + 1 < count; ++k ) {
               vec3 c = closest_on_triangle(
-                x, vertex( hq, ids[0] ), vertex( hq, ids[k] ), vertex( hq, ids[k + 1] )
+                x, vertex( hq, cq, ids[0] ), vertex( hq, cq, ids[k] ), vertex( hq, cq, ids[k + 1] )
               );
               best = dot( x - c, x - c ) < best ? dot( x - c, x - c ) : best;
             }
@@ -199,8 +204,8 @@ namespace styx {
           for( uint32 w = 0; w < hb.vertex_count; ++w ) {
             for( uint32 m = hb.vertex_first[w]; m < hb.vertex_first[w + 1]; ++m ) {
               fp64 d = segment_distance_sqr(
-                vertex( ha, u ), vertex( ha, ha.vertex_neighbours[k] ), vertex( hb, w ),
-                vertex( hb, hb.vertex_neighbours[m] )
+                vertex( ha, at[0], u ), vertex( ha, at[0], ha.vertex_neighbours[k] ),
+                vertex( hb, at[1], w ), vertex( hb, at[1], hb.vertex_neighbours[m] )
               );
               best = d < best ? d : best;
             }

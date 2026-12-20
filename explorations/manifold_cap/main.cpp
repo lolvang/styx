@@ -248,9 +248,9 @@ namespace {
     const int        ka  = int( rng.drand( 0, kind_count - 1e-9 ) );
     const int        kb  = int( rng.drand( 0, kind_count - 1e-9 ) );
     uint32           n   = make_points( ka, rng, pts );
-    const hull_data *ha  = make_hull_data( pts, n, arena, scratch );
+    const hull_data *ha  = make_hull_data( pts, n, arena, scratch ).hull;
     n                    = make_points( kb, rng, pts );
-    const hull_data  *hb = make_hull_data( pts, n, arena, scratch );
+    const hull_data  *hb = make_hull_data( pts, n, arena, scratch ).hull;
     const std::size_t sm = scratch.pos();
     hull_pair         r;
     r.a            = make_hull( vec3( 0, 0, 0 ), random_rotation( rng ), ha );
@@ -430,19 +430,20 @@ namespace {
     }
     const std::size_t mark = scratch.pos();
     quickhull_options exact;
-    exact.tolerance    = 0;
-    const hull_data *h = make_hull_data( sp, 4096, scratch, scratch, exact ).hull;
-    static fp64      u[16000], v[16000];
-    uint32           tn = 0;
+    exact.tolerance           = 0;
+    const hull_data_placed hb = make_hull_data( sp, 4096, scratch, scratch, exact );
+    const hull_data       *h  = hb.hull;
+    static fp64            u[16000], v[16000];
+    uint32                 tn = 0;
     for( uint32 i = 0; i < h->vertex_count; ++i ) {
-      const vec3 wv = hp( *h, i ) + h->centroid;
+      const vec3 wv = hp( *h, i ) + hb.centroid;
       if( wv.y > margin ) {
         continue;
       }
       u[tn]   = wv.x;
       v[tn++] = wv.z;
       for( uint32 k = h->vertex_first[i]; k < h->vertex_first[i + 1] && tn < 15990; ++k ) {
-        const vec3 xx = hp( *h, h->vertex_neighbours[k] ) + h->centroid;
+        const vec3 xx = hp( *h, h->vertex_neighbours[k] ) + hb.centroid;
         if( xx.y > margin ) {
           const fp64 fr = ( margin - wv.y ) / ( xx.y - wv.y );
           u[tn]         = wv.x + ( xx.x - wv.x ) * fr;
@@ -475,7 +476,7 @@ namespace {
     mem::growing_arena &arena, mem::growing_arena &scratch, xor_shift::Rng32 &rng, vec3 *pts
   ) {
     uint32 n      = make_points( 0, rng, pts );
-    core_hull     = make_hull_data( pts, n, arena, scratch );
+    core_hull     = make_hull_data( pts, n, arena, scratch ).hull;
     core_poly     = make_polygon_hull( pts, n, arena, scratch ).hull;
     n             = make_points( 5, rng, pts );
     core_poly_box = make_polygon_hull( pts, n, arena, scratch ).hull;
@@ -1423,7 +1424,7 @@ namespace {
       r.down = vec3( 0, -1, 0 );
       for( uint32 i = 0; i < row_hulls; ++i ) {
         const uint32 n = make_points( k, rng, pts );
-        r.hulls[i]     = make_hull_data( pts, n, arena, scratch );
+        r.hulls[i]     = make_hull_data( pts, n, arena, scratch ).hull;
         scratch.reset();
       }
     }
@@ -1722,7 +1723,7 @@ int main( int argc, char **argv ) {
         const int         hulls = small ? 3 : 20;
         for( int hi = 0; hi < hulls; ++hi ) {
           const uint32     n = make_points( kind, rng, pts );
-          const hull_data *h = make_hull_data( pts, n, arena, scratch );
+          const hull_data *h = make_hull_data( pts, n, arena, scratch ).hull;
           scratch.reset();
           const uint32 fc = uint32( rng.drand( 0, h->face_count - 1e-9 ) );
           const quat   q0 = rotation_onto( h->normals[fc], vec3( 0, -1, 0 ) );
@@ -1837,7 +1838,7 @@ int main( int argc, char **argv ) {
     shape hulls[4];
     for( int i = 0; i < 4; ++i ) {
       const uint32     n = make_points( scene_kinds[i], rng, pts );
-      const hull_data *h = make_hull_data( pts, n, arena, scratch );
+      const hull_data *h = make_hull_data( pts, n, arena, scratch ).hull;
       const uint32     face =
         uint32( rng.drand( 0, h->face_count - 1e-9 ) ); // a face turned down, as the resting scene
       quat q   = rotation_onto( h->normals[face], vec3( 0, -1, 0 ) );
@@ -1883,7 +1884,7 @@ int main( int argc, char **argv ) {
 
   if( argc > 1 && std::strcmp( argv[1], "debug" ) == 0 ) {
     const uint32     n   = make_points( 4, rng, pts );
-    const hull_data *h   = make_hull_data( pts, n, arena, scratch );
+    const hull_data *h   = make_hull_data( pts, n, arena, scratch ).hull;
     quat             q   = rotation_onto( vec3( 0, 0, -1 ), vec3( 0, -1, 0 ) );
     q                    = turn( vec3( 1, 0, 0.3 ), 1 * 3.141592653589793 / 180 ) * q;
     const shape        s = rest( h, q, 0, 0, 0.001 );
@@ -1909,7 +1910,7 @@ int main( int argc, char **argv ) {
       int calls  = 0;
       for( int hi = 0; hi < 20; ++hi ) {
         const uint32     n = make_points( kind, rng, pts );
-        const hull_data *h = make_hull_data( pts, n, arena, scratch );
+        const hull_data *h = make_hull_data( pts, n, arena, scratch ).hull;
         scratch.reset();
         for( int t = 0; t < 200; ++t ) {
           const uint32 fc = uint32( rng.drand( 0, h->face_count - 1e-9 ) );
@@ -1984,7 +1985,7 @@ int main( int argc, char **argv ) {
         if( t % 20 == 0 ) {
           arena.pop( arena.pos() - mark );
           const uint32 n = make_points( kind, rng, pts );
-          h              = make_hull_data( pts, n, arena, scratch );
+          h              = make_hull_data( pts, n, arena, scratch ).hull;
           scratch.reset();
         }
         const uint32 fc  = uint32( rng.drand( 0, h->face_count - 1e-9 ) );
@@ -2072,7 +2073,7 @@ int main( int argc, char **argv ) {
     const int         hulls = small ? 3 : 20;
     for( int hi = 0; hi < hulls; ++hi ) {
       const uint32     n = make_points( kind, rng, pts );
-      const hull_data *h = make_hull_data( pts, n, arena, scratch );
+      const hull_data *h = make_hull_data( pts, n, arena, scratch ).hull;
       scratch.reset();
       const uint32 fc = uint32( rng.drand( 0, h->face_count - 1e-9 ) );
       const quat   q0 = rotation_onto( h->normals[fc], vec3( 0, -1, 0 ) );
@@ -2149,9 +2150,9 @@ int main( int argc, char **argv ) {
       const int         ka   = int( rng.drand( 0, kind_count - 1e-9 ) );
       const int         kb   = int( rng.drand( 0, kind_count - 1e-9 ) );
       uint32            n    = make_points( ka, rng, pts );
-      const hull_data  *ha   = make_hull_data( pts, n, arena, scratch );
+      const hull_data  *ha   = make_hull_data( pts, n, arena, scratch ).hull;
       n                      = make_points( kb, rng, pts );
-      const hull_data *hb    = make_hull_data( pts, n, arena, scratch );
+      const hull_data *hb    = make_hull_data( pts, n, arena, scratch ).hull;
       scratch.reset();
       const shape a   = make_hull( vec3( 0, 0, 0 ), random_rotation( rng ), ha );
       const vec3  dir = random_unit( rng );
@@ -2264,7 +2265,7 @@ int main( int argc, char **argv ) {
       for( int t = 0; t < 400; ++t ) {
         if( t % 20 == 0 ) {
           const uint32 n = make_points( kind, rng, pts );
-          h              = make_hull_data( pts, n, arena, scratch );
+          h              = make_hull_data( pts, n, arena, scratch ).hull;
           scratch.reset();
         }
         const uint32 fc  = uint32( rng.drand( 0, h->face_count - 1e-9 ) );

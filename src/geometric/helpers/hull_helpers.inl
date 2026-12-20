@@ -796,7 +796,6 @@ namespace styx {
         r->face_count        = nf;
         r->dimension         = h.dimension;
         r->volume            = h.volume;
-        r->centroid          = h.centroid;
         return r;
       }
 
@@ -1146,7 +1145,6 @@ namespace styx {
         r->face_count    = nf;
         r->dimension     = h.dimension;
         r->volume        = h.volume;
-        r->centroid      = h.centroid;
         r->piece_first   = s.piece_first;
         t0               = os::ticks();
         temp_split_ticks[3] += t0 - t1;
@@ -1567,7 +1565,6 @@ namespace styx {
         r->face_padded_count         = nfp;
         r->dimension                 = h.dimension;
         r->volume                    = h.volume;
-        r->centroid                  = h.centroid;
         return r;
       }
 
@@ -3817,7 +3814,8 @@ namespace styx {
       }
 
       inline fp64 hull_error_full(
-        const convex_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const convex_hull &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        mem::arena_ref scratch
       ) {
         const hull_error_view v = { h.x,
                                     h.y,
@@ -3828,7 +3826,7 @@ namespace styx {
                                     h.vertex_count,
                                     h.face_count,
                                     h.dimension,
-                                    h.centroid };
+                                    centroid };
         return hull_error( v, points, n, scratch );
       }
 
@@ -3845,7 +3843,8 @@ namespace styx {
       }
 
       inline fp64 hull_error_polygons(
-        const polygon_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const polygon_hull &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        mem::arena_ref scratch
       ) {
         // The error view reads vec3 normals: gathered in scratch, given back after.
         const std::size_t mark    = scratch.pos();
@@ -3862,7 +3861,7 @@ namespace styx {
                                     h.vertex_count,
                                     h.face_count,
                                     h.dimension,
-                                    h.centroid };
+                                    centroid };
         const fp64            e = hull_error( v, points, n, scratch );
         scratch.pop( scratch.pos() - mark );
         return e;
@@ -3870,7 +3869,8 @@ namespace styx {
 
       // The lean hull's faces are walked into corner lists in scratch first, given back after.
       inline fp64 hull_error_lean(
-        const hull_data &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const hull_data &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        mem::arena_ref scratch
       ) {
         const std::size_t mark    = scratch.pos();
         uint32           *first   = scratch.push_array<uint32>( std::size_t( h.face_count ) + 1 );
@@ -3882,8 +3882,8 @@ namespace styx {
           first[f + 1] = first[f] + hull_face( h, f, corners + first[f] );
         }
         const hull_error_view v =
-          { h.x,          h.y,         h.z,       h.normals, first, corners, h.vertex_count,
-            h.face_count, h.dimension, h.centroid };
+          { h.x,          h.y,         h.z,     h.normals, first, corners, h.vertex_count,
+            h.face_count, h.dimension, centroid };
         const fp64 r = hull_error( v, points, n, scratch );
         scratch.pop( scratch.pos() - mark );
         return r;

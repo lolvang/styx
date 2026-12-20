@@ -457,11 +457,10 @@ int main() {
     fp64 sum_p[levels] = {}, sum_w[levels] = {}, worst_p[levels] = {}, worst_w[levels] = {};
     fp64 sum_mean = 0, worst_mean = 0, sum_box = 0, worst_box = 0;
     for( int h = 0; h < hulls; ++h ) {
-      const uint32           n    = make_points( kind, rng, pts );
-      const std::size_t      mark = arena.pos();
-      const hull_data *const hd   = make_hull_data( pts, n, arena, scratch );
-      const vec3             c    = hd->centroid;
-      fp64                   size = 0;
+      const uint32      n    = make_points( kind, rng, pts );
+      const std::size_t mark = arena.pos();
+      const vec3        c    = make_hull_data( pts, n, arena, scratch ).centroid;
+      fp64              size = 0;
       for( uint32 i = 0; i < n; ++i ) {
         const fp64 d = len( pts[i] - c );
         size         = d > size ? d : size;
@@ -579,7 +578,7 @@ int main() {
         for( int s = 0; s < 200; ++s ) {
           if( k == 0 ) {
             const std::size_t mark = arena.pos();
-            acc += make_hull_data( sets[s], count, arena, scratch )->centroid.x;
+            acc += make_hull_data( sets[s], count, arena, scratch ).centroid.x;
             arena.pop( arena.pos() - mark );
             scratch.reset();
           } else {

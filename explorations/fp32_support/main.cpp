@@ -102,8 +102,7 @@ namespace {
     for( int k = 0; k < 27; ++k ) {
       r->starts[k] = h.starts[k];
     }
-    r->volume   = h.volume;
-    r->centroid = h.centroid;
+    r->volume = h.volume;
     return r;
   }
 
@@ -358,9 +357,9 @@ namespace {
           const quat        one( 0, 0, 0, 1 );
           for( uint32 k = 0; k < nh; ++k ) {
             const uint32     n  = make_points( kind >= 2 ? 2 : kind, target, rng, pts );
-            const hull_data *hd = make_hull_data( pts, n, arena, scratch );
+            const hull_data *hd = make_hull_data( pts, n, arena, scratch ).hull;
             scratch.reset();
-            const hull_dataf *hf = make_hull_dataf( *hd, arena );
+            const hull_dataf *hf = convert_hull_dataf( *hd, arena );
             const hull_data  *hw = widened( *hf, arena );
             cores[k]             = make_hull( vec3( 0, 0, 0 ), one, hd ).core;
             cores[nh + k]        = make_hull( vec3( 0, 0, 0 ), one, hw ).core;
@@ -426,9 +425,9 @@ namespace {
     );
     for( const uint32 target : { 16u, 32u, 64u, 128u, 256u } ) {
       const uint32     n  = make_points( 0, target, rng, pts );
-      const hull_data *hd = make_hull_data( pts, n, arena, scratch );
+      const hull_data *hd = make_hull_data( pts, n, arena, scratch ).hull;
       scratch.reset();
-      const hull_dataf *h     = make_hull_dataf( *hd, arena );
+      const hull_dataf *h     = convert_hull_dataf( *hd, arena );
       const uint32      calls = 200000;
       fp64              t[3]  = { 1e300, 1e300, 1e300 };
       uint32            acc   = 0;
@@ -482,7 +481,7 @@ namespace {
         fp64   worst = 0, verts = 0;
         for( uint32 k = 0; k < 32; ++k ) {
           const uint32     n  = make_points( kind, target, rng, pts );
-          const hull_data *hd = make_hull_data( pts, n, arena, scratch );
+          const hull_data *hd = make_hull_data( pts, n, arena, scratch ).hull;
           scratch.reset();
           verts += hd->vertex_count;
           for( uint32 i = 0; i < 4096; ++i ) {

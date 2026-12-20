@@ -583,16 +583,17 @@ int main( int argc, char **argv ) {
     fp64 t_sall = 0, t_scell = 0, t_fall = 0, t_fcell = 0;
     int  wrong_s = 0, wrong_f = 0;
     for( int s = 0; s < sets; ++s ) {
-      const uint32      n = make_points( k, rng, pts );
-      timer::Timer      clock;
-      const std::size_t mark = arena.pos();
-      const hull_data  *qh   = make_hull_data( pts, n, arena, scratch );
+      const uint32           n = make_points( k, rng, pts );
+      timer::Timer           clock;
+      const std::size_t      mark = arena.pos();
+      const hull_data_placed qb   = make_hull_data( pts, n, arena, scratch );
+      const hull_data       *qh   = qb.hull;
       t_qh += clock.tick();
       scratch.reset();
       static vec3 local[8192];
       fp64        size = 0;
       for( uint32 i = 0; i < n; ++i ) {
-        local[i] = pts[i] - qh->centroid;
+        local[i] = pts[i] - qb.centroid;
         size     = fmax( size, len( local[i] ) );
       }
       points_hull all;

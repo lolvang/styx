@@ -298,10 +298,11 @@ int main( int argc, char **argv ) {
       make_points( k, rng, pts );
       timer::Timer           clock;
       const std::size_t      mark = arena.pos();
-      const hull_data *const qh   = make_hull_data( pts, k.n, arena, scratch );
+      const hull_data_placed qb   = make_hull_data( pts, k.n, arena, scratch );
+      const hull_data *const qh   = qb.hull;
       t_qh += clock.tick();
       scratch.reset();
-      const vec3  centre = qh->centroid;
+      const vec3  centre = qb.centroid;
       points_hull all, f14, f26;
       clock.tick();
       fill( all, pts, k.n, centre );

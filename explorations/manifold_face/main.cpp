@@ -513,20 +513,21 @@ namespace {
 struct hull_pair {
   const hull_data *exact;
   const hull_data *merged;
+  vec3             shift; // the merged hull's centroid minus the exact one's
 };
 
 hull_pair make_pair( const vec3 *pts, uint32 n, mem::arena_ref arena, mem::arena_ref scratch ) {
-  const std::size_t mark   = scratch.pos();
-  const hull_data  *exact  = make_hull_data( pts, n, arena, scratch, hull_interior_unknown, 0 );
-  const hull_data  *merged = make_hull_data( pts, n, arena, scratch );
+  const std::size_t      mark  = scratch.pos();
+  const hull_data_placed exact = make_hull_data( pts, n, arena, scratch, hull_interior_unknown, 0 );
+  const hull_data_placed merged = make_hull_data( pts, n, arena, scratch );
   scratch.pop( scratch.pos() - mark );
-  return { exact, merged };
+  return { exact.hull, merged.hull, merged.centroid - exact.centroid };
 }
 
 // The merged hull placed where the exact one is at position at and rotation q (their centroids
 // differ a little).
 shape place_merged( const hull_pair &h, const vec3 &at, const quat &q ) {
-  return make_hull( at + rotate( h.merged->centroid - h.exact->centroid, q ), q, h.merged );
+  return make_hull( at + rotate( h.shift, q ), q, h.merged );
 }
 
 int main( int argc, char **argv ) {
@@ -832,7 +833,8 @@ int main( int argc, char **argv ) {
         for( int k = 0; k < 20; ++k ) {
           const std::size_t at = arena.pos();
           const hull_data  *h =
-            make_hull_data( sets[k], counts[k], arena, scratch, hull_interior_unknown, tolerance );
+            make_hull_data( sets[k], counts[k], arena, scratch, hull_interior_unknown, tolerance )
+              .hull;
           scratch.reset();
           if( rep == 0 ) {
             verts[m] += h->vertex_count / 20.0;

@@ -597,12 +597,12 @@ int main() {
       if( s.kind == kind_exact_prism ) {
         qh.tolerance = 0;
       }
-      const hull_data_build b = make_hull_data( pts, n, arena, scratch, qh );
+      const hull_data_reported b = make_hull_data_reported( pts, n, arena, scratch, qh );
       if( b.hull == nullptr || b.hull->dimension != 3 ) {
         std::printf( "| %s | %s | (not a solid hull) |\n", s.name, turn ? "turned" : "built" );
         continue;
       }
-      const hull_dataf *h     = make_hull_dataf( *b.hull, arena );
+      const hull_dataf *h     = convert_hull_dataf( *b.hull, arena );
       const ex_stats    five  = exception_stats( *h, 5, id );
       const ex_stats    four  = exception_stats( *h, 4, id );
       const fp64        base  = fp64( hull_bytes( *h ) );

@@ -158,14 +158,15 @@ namespace {
     return p;
   }
 
-  // A real hull's vertices: make_hull_data on 2000 points of an ellipsoid, then make_hull_dataf.
+  // A real hull's vertices: make_hull_data on 2000 points of an ellipsoid, then
+  // convert_hull_dataf.
   points hull_vertices( xor_shift::Rng32 &rng, mem::arena_ref arena, mem::arena_ref scratch ) {
     vec3 *pts = arena.push_array<vec3>( 2000 );
     for( int i = 0; i < 2000; ++i ) {
       const vec3 u = random_unit( rng );
       pts[i]       = vec3( u.x * 3.0, u.y * 2.0, u.z * 1.0 );
     }
-    const hull_data *h = make_hull_data( pts, 2000, arena, scratch );
+    const hull_data *h = make_hull_data( pts, 2000, arena, scratch ).hull;
     points           p = make_points( h->vertex_count, arena );
     for( uint32 i = 0; i < h->vertex_count; ++i ) {
       set_point( p, i, vec3( h->x[i], h->y[i], h->z[i] ) );
@@ -635,8 +636,8 @@ namespace {
       pts[i]       = vec3( u.x * 3.0, u.y * 2.0, u.z * 1.0 );
     }
     climb_hulls c;
-    c.d = make_hull_data( pts, std::size_t( count ), arena, scratch );
-    c.f = make_hull_dataf( *c.d, arena );
+    c.d = make_hull_data( pts, std::size_t( count ), arena, scratch ).hull;
+    c.f = convert_hull_dataf( *c.d, arena );
     return c;
   }
 

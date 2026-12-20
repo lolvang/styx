@@ -504,14 +504,14 @@ namespace {
 
   // The hull of n points as the library's polygon hull: Quickhull on plain arrays, a point
   // counting as outside a face above Quickhull's default tolerance, the faces within 64
-  // roundings of one plane joined into a polygon. Returns nullptr when the points are flat or
-  // fewer than a tetrahedron; the caller builds those with Quickhull.
-  const polygon_hull *plain_hull(
+  // roundings of one plane joined into a polygon, and its centroid. The hull is nullptr when the
+  // points are flat or fewer than a tetrahedron; the caller builds those with Quickhull.
+  polygon_hull_placed plain_hull(
     const vec3 *input, uint32 n_input, mem::arena_ref out, mem::arena_ref scratch,
     const plain_options &o
   ) {
     if( n_input < 4 ) {
-      return nullptr;
+      return { nullptr, vec3( 0, 0, 0 ) };
     }
     const std::size_t mark = scratch.pos();
     const vec3       *p    = input;
@@ -603,7 +603,7 @@ namespace {
       }
       if( !sh_tetrahedron( p, axis, 6, cand, cands, b.tol, v ) ) {
         scratch.pop( scratch.pos() - mark );
-        return nullptr; // flat within the tolerance
+        return { nullptr, vec3( 0, 0, 0 ) }; // flat within the tolerance
       }
     }
 
@@ -758,7 +758,7 @@ namespace {
     if( !out.same_arena( scratch ) ) {
       scratch.pop( scratch.pos() - mark );
     }
-    return r;
+    return { r, form.centroid };
   }
 
   // ---- Builders ----------------------------------------------------------------------------
@@ -776,42 +776,45 @@ namespace {
   const char *const builder_names[] = { "plain",   "furthest",  "extremes", "filter",
                                         "library", "quickhull", "grid" };
 
-  NOINL const polygon_hull *kit_build(
-    builder b, const vec3 *p, uint32 n, mem::arena_ref out, mem::arena_ref scratch
-  ) {
+  NOINL polygon_hull_placed
+    kit_build( builder b, const vec3 *p, uint32 n, mem::arena_ref out, mem::arena_ref scratch ) {
     switch( b ) {
       case build_plain:
       case build_furthest:
       case build_extremes:
       case build_filter: {
         plain_options o;
-        o.furthest            = b == build_furthest;
-        o.extremes            = b == build_extremes;
-        o.filter              = b == build_filter;
-        const polygon_hull *h = plain_hull( p, n, out, scratch, o );
-        return h != nullptr ? h : make_polygon_hull( p, n, out, scratch ).hull;
+        o.furthest                  = b == build_furthest;
+        o.extremes                  = b == build_extremes;
+        o.filter                    = b == build_filter;
+        const polygon_hull_placed h = plain_hull( p, n, out, scratch, o );
+        if( h.hull != nullptr ) {
+          return h;
+        }
+        return make_polygon_hull( p, n, out, scratch );
       } break;
       case build_library: {
-        return make_polygon_hull( p, n, out, scratch ).hull;
+        return make_polygon_hull( p, n, out, scratch );
       } break;
       case build_quickhull: {
         quickhull_options o;
         o.plain_points = 0; // the lean build's own machinery
-        return make_polygon_hull( p, n, out, scratch, o ).hull;
+        return make_polygon_hull( p, n, out, scratch, o );
       } break;
       default: {
-        return make_polygon_hull( p, n, out, scratch, grid_hull_options() ).hull;
+        return make_polygon_hull( p, n, out, scratch, grid_hull_options() );
       } break;
     }
   }
 
-  // The largest distance of a point outside the hull's face planes.
-  fp64 outside( const polygon_hull &h, const vec3 *p, uint32 n ) {
+  // The largest distance of a point outside the hull's face planes, the hull placed at its
+  // centroid c.
+  fp64 outside( const polygon_hull &h, const vec3 &c, const vec3 *p, uint32 n ) {
     fp64 worst = 0;
     for( uint32 i = 0; i < n; ++i ) {
       for( uint32 f = 0; f < h.face_count; ++f ) {
-        const fp64 d = h.nx[f] * ( p[i].x - h.centroid.x ) + h.ny[f] * ( p[i].y - h.centroid.y ) +
-                       h.nz[f] * ( p[i].z - h.centroid.z ) - h.offsets[f];
+        const fp64 d = h.nx[f] * ( p[i].x - c.x ) + h.ny[f] * ( p[i].y - c.y ) +
+                       h.nz[f] * ( p[i].z - c.z ) - h.offsets[f];
         worst        = d > worst ? d : worst;
       }
     }
@@ -836,7 +839,7 @@ int main( int argc, char **argv ) {
     long         built = 0;
     while( ns_since( t0 ) * 1e-9 < limit ) {
       for( int r = 0; r < 1000; ++r ) {
-        keep_value( kit_build( b, p, n, out, scratch )->face_count );
+        keep_value( kit_build( b, p, n, out, scratch ).hull->face_count );
         out.reset();
         scratch.reset();
       }
@@ -875,12 +878,13 @@ int main( int argc, char **argv ) {
     fp64   volume[builder_count];
     fp64   worst = 0;
     for( int b = 0; b < builder_count; ++b ) {
-      const polygon_hull *h = kit_build( builder( b ), p, n, out, scratch );
-      counts[b][0]          = h->vertex_count;
-      counts[b][1]          = h->face_count;
-      volume[b]             = h->volume;
+      const polygon_hull_placed hb = kit_build( builder( b ), p, n, out, scratch );
+      const polygon_hull       *h  = hb.hull;
+      counts[b][0]                 = h->vertex_count;
+      counts[b][1]                 = h->face_count;
+      volume[b]                    = h->volume;
       if( b <= build_library ) {
-        const fp64 o = outside( *h, p, n ) / size;
+        const fp64 o = outside( *h, hb.centroid, p, n ) / size;
         worst        = o > worst ? o : worst;
       }
       std::printf( " | %u / %u", h->vertex_count, h->face_count );
@@ -919,7 +923,7 @@ int main( int argc, char **argv ) {
       for( int rep = 0; rep < 15; ++rep ) {
         const int64 t0 = os::ticks();
         for( int r = 0; r < batch; ++r ) {
-          keep_value( kit_build( builder( b ), p, n, out, scratch )->face_count );
+          keep_value( kit_build( builder( b ), p, n, out, scratch ).hull->face_count );
           out.reset();
           scratch.reset();
         }

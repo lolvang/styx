@@ -27,7 +27,7 @@ namespace styx {
       const vec3          corners[8] = { vec3( -1, -1, -1 ), vec3( 1, -1, -1 ), vec3( -1, 1, -1 ),
                                          vec3( 1, 1, -1 ),   vec3( -1, -1, 1 ), vec3( 1, -1, 1 ),
                                          vec3( -1, 1, 1 ),   vec3( 1, 1, 1.3 ) };
-      const hull_data    *hull       = make_hull_data( corners, 8, a, scratch );
+      const hull_data    *hull       = make_hull_data( corners, 8, a, scratch ).hull;
       const polygon_hull *polygon    = make_polygon_hull( corners, 8, a, scratch ).hull;
 
       const shape shapes[12] = {

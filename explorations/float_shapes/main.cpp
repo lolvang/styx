@@ -66,7 +66,7 @@ static vec3 random_unit( xor_shift::Rng32 &rng ) {
 
 // ---- float storage ----
 
-// A hull stored in float is the library's hull_dataf (make_hull_dataf): its vertices and normals
+// A hull stored in float is the library's hull_dataf (convert_hull_dataf): its vertices and normals
 // rounded, its adjacency and start table the double hull's. Shapes of it read it widened.
 
 enum storage {
@@ -389,13 +389,15 @@ static void manifold_part( const hulls &h, mem::arena_ref scratch ) {
 // ---- hull generation ----
 
 // The largest gap between two hulls' supports over many directions, relative to the size.
-static fp64 support_gap( const hull_data &a, const hull_data &b, xor_shift::Rng32 &rng ) {
+static fp64 support_gap(
+  const hull_data_placed &a, const hull_data_placed &b, xor_shift::Rng32 &rng
+) {
   fp64 worst = 0;
   for( int k = 0; k < 2000; ++k ) {
     const vec3 d = random_unit( rng );
     const vec3 pa =
-      vec3( a.x[0], 0, 0 ) * 0 + geometric::helpers::hull_support( a, d ) + a.centroid;
-    const vec3 pb = geometric::helpers::hull_support( b, d ) + b.centroid;
+      vec3( a.hull->x[0], 0, 0 ) * 0 + geometric::helpers::hull_support( *a.hull, d ) + a.centroid;
+    const vec3 pb = geometric::helpers::hull_support( *b.hull, d ) + b.centroid;
     const fp64 g  = std::fabs( dot( pa - pb, d ) );
     worst         = g > worst ? g : worst;
   }
@@ -404,7 +406,7 @@ static fp64 support_gap( const hull_data &a, const hull_data &b, xor_shift::Rng3
 
 // How far outside the hull the furthest input point is, over many directions (0 when every point
 // is inside).
-static fp64 outside( const hull_data &h, const vec3 *p, uint32 n, xor_shift::Rng32 &rng ) {
+static fp64 outside( const hull_data_placed &h, const vec3 *p, uint32 n, xor_shift::Rng32 &rng ) {
   fp64 worst = 0;
   for( int k = 0; k < 2000; ++k ) {
     const vec3 d   = random_unit( rng );
@@ -413,7 +415,7 @@ static fp64 outside( const hull_data &h, const vec3 *p, uint32 n, xor_shift::Rng
       const fp64 t = dot( p[i], d );
       top          = t > top ? t : top;
     }
-    const fp64 g = top - dot( geometric::helpers::hull_support( h, d ) + h.centroid, d );
+    const fp64 g = top - dot( geometric::helpers::hull_support( *h.hull, d ) + h.centroid, d );
     worst        = g > worst ? g : worst;
   }
   return worst;
@@ -472,7 +474,7 @@ static void hull_part( mem::arena_ref arena, mem::arena_ref scratch ) {
         s[3 * i + 2] = fp32( p[i].z );
       }
       fp64             t_d = 1e300, t_f = 1e300;
-      const hull_data *hd = nullptr, *hf = nullptr;
+      hull_data_placed hd = {}, hf = {};
       for( int run = 0; run < 7; ++run ) {
         mem::arena_ref out   = arena;
         int64          start = os::ticks();
@@ -488,9 +490,9 @@ static void hull_part( mem::arena_ref arena, mem::arena_ref scratch ) {
         t_f          = b < t_f ? b : t_f;
       }
       std::printf(
-        "| %s | %.0f | %u | %u | %.2e | %.2e | %.2e | %.3f | %.3f |\n", name, off, hd->vertex_count,
-        hf->vertex_count, support_gap( *hd, *hf, rng ), outside( *hd, p, n, rng ),
-        outside( *hf, p, n, rng ), t_d, t_f
+        "| %s | %.0f | %u | %u | %.2e | %.2e | %.2e | %.3f | %.3f |\n", name, off,
+        hd.hull->vertex_count, hf.hull->vertex_count, support_gap( hd, hf, rng ),
+        outside( hd, p, n, rng ), outside( hf, p, n, rng ), t_d, t_f
       );
     }
   }
@@ -514,9 +516,9 @@ static void hull_part( mem::arena_ref arena, mem::arena_ref scratch ) {
           vec3( rng.drand( -0.5, 0.5 ), rng.drand( -0.4, 0.4 ), rng.drand( -0.3, 0.3 ) ) * 1e-3 +
             random_unit( rng ) * 1.0;
     }
-    const hull_data  *hd     = make_hull_data( pts, m, arena, scratch, hull_interior_unknown, 0.0 );
-    const hull_dataf *hr     = make_hull_dataf( *hd, arena );
-    int               misses = 0;
+    const hull_data *hd = make_hull_data( pts, m, arena, scratch, hull_interior_unknown, 0.0 ).hull;
+    const hull_dataf *hr      = convert_hull_dataf( *hd, arena );
+    int               misses  = 0;
     fp64              deficit = 0;
     for( int k = 0; k < 200000; ++k ) {
       const vec3   d     = random_unit( rng );
@@ -685,13 +687,13 @@ int main() {
   for( int i = 0; i < 50; ++i ) {
     pts[i] = random_unit( rng ) * rng.drand( 0.2, 0.5 );
   }
-  h.small = make_hull_data( pts, 50, arena, scratch );
+  h.small = make_hull_data( pts, 50, arena, scratch ).hull;
   for( int i = 0; i < 2000; ++i ) {
     pts[i] = random_unit( rng ) * vec3( 0.6, 0.45, 0.35 );
   }
-  h.big     = make_hull_data( pts, 2000, arena, scratch );
-  h.small_f = make_hull_dataf( *h.small, arena );
-  h.big_f   = make_hull_dataf( *h.big, arena );
+  h.big     = make_hull_data( pts, 2000, arena, scratch ).hull;
+  h.small_f = convert_hull_dataf( *h.small, arena );
+  h.big_f   = convert_hull_dataf( *h.big, arena );
 
   std::printf( "# Shapes stored in float, computed in double\n" );
   sizes( *h.big );

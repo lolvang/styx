@@ -1,8 +1,8 @@
 // Float hulls from rounded vertices: today's converter against an exact rebuild.
 //
 // Every hull stores its vertices moved onto its centroid in fp64, so a float hull's vertices are
-// those values rounded to fp32. Today's converter (make_hull_dataf, make_polygon_hullf) rounds
-// them and keeps the double hull's faces and adjacency; on nearly flat faces the rounded
+// those values rounded to fp32. Today's converter (convert_hull_dataf, convert_polygon_hullf)
+// rounds them and keeps the double hull's faces and adjacency; on nearly flat faces the rounded
 // vertices are then slightly non-convex and the climb can stop short. The plan's fix
 // (plans: float builds, 0.4) rounds the vertices and builds again on them at tolerance 0, so the
 // stored hull is the exact hull of what it stores. Rounding splits flat faces into triangles,
@@ -139,39 +139,36 @@ namespace {
     return r;
   }
 
-  // The float hull of the rounded vertices rv, built again at tolerance 0 and stored with the
-  // double hull's centroid.
+  // The float hull of the rounded vertices rv, built again at tolerance 0.
   const hull_dataf *rebuilt_hull(
-    const vec3 *rv, uint32 n, const vec3 &centroid, mem::growing_arena &out,
-    mem::growing_arena &scratch, uint32 &mismatches
+    const vec3 *rv, uint32 n, mem::growing_arena &out, mem::growing_arena &scratch,
+    uint32 &mismatches
   ) {
     quickhull_options qh;
-    qh.tolerance            = 0;
-    const hull_data_build b = make_hull_data( rv, n, scratch, scratch, qh );
-    hull_data             t = *b.hull;
-    t.x        = moved_back( b.hull->x, b.hull->centroid.x, t.padded_count, scratch, mismatches );
-    t.y        = moved_back( b.hull->y, b.hull->centroid.y, t.padded_count, scratch, mismatches );
-    t.z        = moved_back( b.hull->z, b.hull->centroid.z, t.padded_count, scratch, mismatches );
-    t.centroid = centroid;
-    const hull_dataf *r = make_hull_dataf( t, out );
+    qh.tolerance               = 0;
+    const hull_data_reported b = make_hull_data_reported( rv, n, scratch, scratch, qh );
+    hull_data                t = *b.hull;
+    t.x = moved_back( b.hull->x, b.centroid.x, t.padded_count, scratch, mismatches );
+    t.y = moved_back( b.hull->y, b.centroid.y, t.padded_count, scratch, mismatches );
+    t.z = moved_back( b.hull->z, b.centroid.z, t.padded_count, scratch, mismatches );
+    const hull_dataf *r = convert_hull_dataf( t, out );
     return r;
   }
 
   const polygon_hullf *rebuilt_polygons(
-    const vec3 *rv, uint32 n, const vec3 &centroid, fp64 merge_angle, mem::growing_arena &out,
+    const vec3 *rv, uint32 n, fp64 merge_angle, mem::growing_arena &out,
     mem::growing_arena &scratch, uint32 &mismatches
   ) {
     quickhull_options qh;
-    qh.tolerance               = 0;
-    qh.merge_angle             = merge_angle;
-    qh.merge_distance          = 1e-6;
-    const polygon_hull_build b = make_polygon_hull( rv, n, scratch, scratch, qh );
-    polygon_hull             t = *b.hull;
-    t.x        = moved_back( b.hull->x, b.hull->centroid.x, t.padded_count, scratch, mismatches );
-    t.y        = moved_back( b.hull->y, b.hull->centroid.y, t.padded_count, scratch, mismatches );
-    t.z        = moved_back( b.hull->z, b.hull->centroid.z, t.padded_count, scratch, mismatches );
-    t.centroid = centroid;
-    return make_polygon_hullf( t, out );
+    qh.tolerance                  = 0;
+    qh.merge_angle                = merge_angle;
+    qh.merge_distance             = 1e-6;
+    const polygon_hull_reported b = make_polygon_hull_reported( rv, n, scratch, scratch, qh );
+    polygon_hull                t = *b.hull;
+    t.x = moved_back( b.hull->x, b.centroid.x, t.padded_count, scratch, mismatches );
+    t.y = moved_back( b.hull->y, b.centroid.y, t.padded_count, scratch, mismatches );
+    t.z = moved_back( b.hull->z, b.centroid.z, t.padded_count, scratch, mismatches );
+    return convert_polygon_hullf( t, out );
   }
 
   // A float polygon hull's faces, in fp64 on its stored values: each face's normal is the
@@ -566,16 +563,14 @@ namespace {
           scratch.reset();
           const uint32 nv = rounded_vertices( hd->x, hd->y, hd->z, hd->vertex_count, rv );
           dh[k]           = hd;
-          ch[k]           = make_hull_dataf( *hd, arena );
-          rh[k]           = rebuilt_hull( rv, nv, hd->centroid, arena, scratch, mismatches );
+          ch[k]           = convert_hull_dataf( *hd, arena );
+          rh[k]           = rebuilt_hull( rv, nv, arena, scratch, mismatches );
           scratch.reset();
-          const polygon_hullf *pc = make_polygon_hullf( *hp, arena );
-          const uint32         np = rounded_vertices( hp->x, hp->y, hp->z, hp->vertex_count, pts );
-          const polygon_hullf *prb =
-            rebuilt_polygons( pts, np, hp->centroid, 0, arena, scratch, mismatches );
+          const polygon_hullf *pc  = convert_polygon_hullf( *hp, arena );
+          const uint32         np  = rounded_vertices( hp->x, hp->y, hp->z, hp->vertex_count, pts );
+          const polygon_hullf *prb = rebuilt_polygons( pts, np, 0, arena, scratch, mismatches );
           scratch.reset();
-          const polygon_hullf *pmb =
-            rebuilt_polygons( pts, np, hp->centroid, 1e-5, arena, scratch, mismatches );
+          const polygon_hullf *pmb = rebuilt_polygons( pts, np, 1e-5, arena, scratch, mismatches );
           scratch.reset();
           cores[k]          = make_hull( vec3( 0, 0, 0 ), one, hd ).core;
           cores[nh + k]     = make_hull( vec3( 0, 0, 0 ), one, ch[k] ).core;
@@ -620,7 +615,7 @@ namespace {
           for( uint32 k = 0; k < nh; ++k ) {
             const uint32 nv =
               rounded_vertices( dh[k]->x, dh[k]->y, dh[k]->z, dh[k]->vertex_count, rv );
-            keep_value( rebuilt_hull( rv, nv, dh[k]->centroid, arena, scratch, mm )->vertex_count );
+            keep_value( rebuilt_hull( rv, nv, arena, scratch, mm )->vertex_count );
             scratch.reset();
           }
           const fp64 b = us_since( start, nh );

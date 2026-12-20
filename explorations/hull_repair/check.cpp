@@ -92,7 +92,8 @@ int main( int argc, char **argv ) {
             p[i] = rotate( p[i], q );
           }
         }
-        const hull_data *h = make_hull_data( p, n, a, a );
+        const hull_data_placed hb = make_hull_data( p, n, a, a );
+        const hull_data       *h  = hb.hull;
         ++r.hulls;
         if( h == nullptr || h->dimension != 3 ) {
           a.reset();
@@ -110,7 +111,7 @@ int main( int argc, char **argv ) {
         for( uint32 v = 0; v < h->vertex_count; ++v ) {
           size = fmax( size, len( V( *h, v ) ) );
         }
-        const fp64 tol = 1e-12 * fmax( size, len( h->centroid ) );
+        const fp64 tol = 1e-12 * fmax( size, len( hb.centroid ) );
         // faces: directed edges, each once, each with its twin
         std::map<std::pair<uint32, uint32>, uint32> left; // directed edge -> face
         bool links = true, bent = false, above = false; fp64 worst = 0; uint32 worst_c = 0;
@@ -191,7 +192,7 @@ int main( int argc, char **argv ) {
         }
         const uint32 starts = std::min<uint32>( h->vertex_count, small ? 16 : 64 );
         bool         climb  = true, sup = true;
-        shape        s      = make_hull( h->centroid, quat::identity(), h );
+        shape        s      = make_hull( hb.centroid, quat::identity(), h );
         for( const vec3 &d : dirs ) {
           const uint32 best = gh::hull_scan( *h, d );
           const fp64   top  = dot( V( *h, best ), d );
@@ -202,7 +203,7 @@ int main( int argc, char **argv ) {
             ++r.climbs;
             climb = climb && top - dot( V( *h, v ), d ) <= slack;
           }
-          sup = sup && top + dot( h->centroid, d ) - dot( support( s, d ), d ) <= slack;
+          sup = sup && top + dot( hb.centroid, d ) - dot( support( s, d ), d ) <= slack;
         }
         r.links += !links;
         r.order += !order;

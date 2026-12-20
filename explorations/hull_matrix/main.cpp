@@ -512,13 +512,13 @@ namespace {
       sample.measure_error = measure;
       switch( l ) {
         case layout_full: {
-          return make_convex_hull( p, n, out, scratch, sample ).report;
+          return make_convex_hull_reported( p, n, out, scratch, sample ).report;
         } break;
         case layout_polygons: {
-          return make_polygon_hull( p, n, out, scratch, sample ).report;
+          return make_polygon_hull_reported( p, n, out, scratch, sample ).report;
         } break;
         default: {
-          return make_hull_data( p, n, out, scratch, sample ).report;
+          return make_hull_data_reported( p, n, out, scratch, sample ).report;
         } break;
       }
     }
@@ -527,25 +527,25 @@ namespace {
       grid.measure_error = measure;
       switch( l ) {
         case layout_full: {
-          return make_convex_hull( p, n, out, scratch, grid ).report;
+          return make_convex_hull_reported( p, n, out, scratch, grid ).report;
         } break;
         case layout_polygons: {
-          return make_polygon_hull( p, n, out, scratch, grid ).report;
+          return make_polygon_hull_reported( p, n, out, scratch, grid ).report;
         } break;
         default: {
-          return make_hull_data( p, n, out, scratch, grid ).report;
+          return make_hull_data_reported( p, n, out, scratch, grid ).report;
         } break;
       }
     }
     quickhull_options qh = set.options;
     qh.measure_error     = measure;
     if( l == layout_full ) {
-      return make_convex_hull( p, n, out, scratch, qh ).report;
+      return make_convex_hull_reported( p, n, out, scratch, qh ).report;
     }
     if( l == layout_polygons ) {
-      return make_polygon_hull( p, n, out, scratch, qh ).report;
+      return make_polygon_hull_reported( p, n, out, scratch, qh ).report;
     }
-    return make_hull_data( p, n, out, scratch, qh ).report;
+    return make_hull_data_reported( p, n, out, scratch, qh ).report;
   }
 
   struct build_cell {
@@ -981,14 +981,16 @@ int main( int argc, char **argv ) {
     mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 28 );
     const quat         id = quat( 0, 0, 0, 1 );
     const shape_core   lean =
-      make_hull( vec3( 0, 0, 0 ), id, make_hull_data( points[s], sets[s].count, out, scratch ) )
+      make_hull(
+        vec3( 0, 0, 0 ), id, make_hull_data( points[s], sets[s].count, out, scratch ).hull
+      )
         .core;
     const shape_core poly =
       make_hull(
         vec3( 0, 0, 0 ), id, make_polygon_hull( points[s], sets[s].count, out, scratch ).hull
       )
         .core;
-    const hull_data *other    = make_hull_data( points[0], sets[0].count, out, scratch );
+    const hull_data *other    = make_hull_data( points[0], sets[0].count, out, scratch ).hull;
     const char      *poses[3] = { "resting", "tilted 5 degrees", "sliding" };
     const shape_core cores[2] = { lean, poly };
     for( int p = 0; p < 3; ++p ) {

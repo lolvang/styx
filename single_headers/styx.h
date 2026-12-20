@@ -22806,7 +22806,9 @@ namespace styx {
     // The lean convex hull a shape keeps, made by make_hull_data (hull.h) in an arena: only what
     // the shape reads. A shape points to it and never owns it, so many shapes can share one. The
     // vertices are relative to the hull's centre of mass (its volume centroid; the centroid of
-    // its area for a flat hull, the middle for a segment): an input point p is at p - centroid.
+    // its area for a flat hull, the middle for a segment), so in its own frame the centroid is 0:
+    // an input point p is at p - centroid, the centroid the build returns beside the hull
+    // (hull_data_placed, hull.h), where a shape of it is placed.
     //
     // The vertices are kept as separate x, y and z arrays for the support function, padded to a
     // multiple of 4 with copies of vertex 0. Every hull has a start table: the support vertex for
@@ -22850,7 +22852,6 @@ namespace styx {
       uint32 starts[27]; // the support vertex for each direction with components in
                          // { -1, 0, 1 }, at 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 (13: d = 0)
       fp64 volume;       // 0 unless dimension is 3
-      vec3 centroid;     // the centre of mass, in the input's space
       // 0, or the first face split off a face of 5 or more corners (helpers::hull_split_form):
       // from it on, each face's last and first corners are the chord it shares with the piece
       // it was split from. Every piece of a split face, the first one in the face's place
@@ -22885,7 +22886,6 @@ namespace styx {
       uint32        face_padded_count; // face_count rounded up to a multiple of 4
       uint32        dimension;         // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
       fp64          volume;            // 0 unless dimension is 3
-      vec3          centroid;          // the centre of mass, in the input's space
     };
 
     // A hull_data with its vertices and normals stored in fp32, made from a finished hull_data
@@ -22898,8 +22898,7 @@ namespace styx {
     // different representation may change results within rounding. The normals are separate x, y
     // and z arrays rather than vectors, 12 bytes a face. The adjacency, the face edges and the
     // start table are the hull_data's, unchanged: rounding moves no vertex past another along an
-    // edge, so the climb stays exact. The volume and the centroid stay fp64, since they cost
-    // nothing and the centroid places the shape.
+    // edge, so the climb stays exact. The volume stays fp64, since it costs nothing.
     struct hull_dataf {
       const fp32   *x;                 // padded_count each
       const fp32   *y;                 //
@@ -22918,7 +22917,6 @@ namespace styx {
       uint32        starts[27];
       fp32          bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
       fp64          volume;
-      vec3          centroid;
       uint32        piece_first; // as hull_data's
     };
 
@@ -22943,7 +22941,6 @@ namespace styx {
       uint32        dimension;
       fp32          bound; // as hull_dataf's
       fp64          volume;
-      vec3          centroid;
     };
 
     // The core's parameters, one member per shape_type. No member assumes where the origin is
@@ -24342,7 +24339,8 @@ namespace styx {
     // A convex hull with its faces, made by make_convex_hull in an arena. The vertices are kept
     // as separate x, y and z arrays, padded to a multiple of 4 with copies of vertex 0, and moved
     // onto the hull's centre of mass (its volume centroid; the centroid of its area for a flat
-    // hull, the middle for a segment): an input point p is at p - centroid.
+    // hull, the middle for a segment): an input point p is at p - centroid, the centroid the
+    // build returns beside the hull.
     //
     // Faces are convex polygons (coplanar triangles merged), counter-clockwise seen from
     // outside, each with its outward normal and its plane. A flat hull has two faces, the
@@ -24363,7 +24361,26 @@ namespace styx {
       uint32        face_count;
       uint32        dimension; // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
       fp64          volume;    // 0 unless dimension is 3
-      vec3          centroid;  // the centre of mass, in the input's space
+    };
+
+    // What every build returns: the hull and where it stands. A hull's vertices are relative to
+    // its centre of mass, so its own centroid is 0; `centroid` is that centre in the input's
+    // space, where a shape of the hull is placed (make_hull, shape.h) to cover the input points.
+    // The hull itself holds no placement, so many shapes can share it. The builds named
+    // ..._reported also return a report of the build (hull_build_report below).
+    struct convex_hull_placed {
+      const convex_hull *hull;     // nullptr when count is 0
+      vec3               centroid; // the centre of mass, in the input's space
+    };
+
+    struct hull_data_placed {
+      const hull_data *hull;     // nullptr when count is 0
+      vec3             centroid; //
+    };
+
+    struct polygon_hull_placed {
+      const polygon_hull *hull;     // nullptr when count is 0
+      vec3                centroid; //
     };
 
     // The convex hull of `count` points, written to `out` (the work memory goes to `scratch`,
@@ -24386,7 +24403,7 @@ namespace styx {
     // stops through STYX_MEM_FAIL.
     //
     // `interior`: whether some points may lie inside the hull (hull_interior above).
-    const convex_hull *make_convex_hull(
+    convex_hull_placed make_convex_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior = hull_interior_unknown
     );
@@ -24396,7 +24413,7 @@ namespace styx {
 
     // The lean hull a shape keeps (hull_data, shape.h) of `count` points: only the parts a
     // shape reads (no face lists and no planes), built without the steps only those need. Place
-    // a shape of it with make_hull at hull_data::centroid to cover the input points.
+    // a shape of it with make_hull at the returned centroid to cover the input points.
     //
     // Unlike make_convex_hull's, it is simplified within a tolerance: `tolerance` (1e-3 by
     // default) times half the points' bounding box diagonal. While Quickhull grows the hull, a
@@ -24419,7 +24436,7 @@ namespace styx {
     // hull_default_tolerance, leaves out most points of a side with noise of 1e-4 on a unit box. 0
     // turns the simplification off: the hull then has make_convex_hull's vertices and faces, only
     // coplanar triangles merged.
-    const hull_data *make_hull_data(
+    hull_data_placed make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior = hull_interior_unknown, fp64 tolerance = hull_default_tolerance
     );
@@ -24575,33 +24592,48 @@ namespace styx {
                                 // measured
     };
 
-    struct convex_hull_build {
+    // A build's result with its report: the ..._placed result's hull and centroid, and the
+    // report.
+    struct convex_hull_reported {
       const convex_hull *hull; // nullptr when count is 0
+      vec3               centroid;
       hull_build_report  report;
     };
 
-    struct hull_data_build {
+    struct hull_data_reported {
       const hull_data  *hull; // nullptr when count is 0
+      vec3              centroid;
       hull_build_report report;
     };
 
-    struct polygon_hull_build {
+    struct polygon_hull_reported {
       const polygon_hull *hull; // nullptr when count is 0
+      vec3                centroid;
       hull_build_report   report;
     };
 
-    // make_convex_hull and make_hull_data with options, and a report of the build. Memory as the
-    // functions without options; the filter's share only when it runs. Measuring the error
+    // make_convex_hull and make_hull_data with options. The plain names return the hull and its
+    // centroid; the names ending in _reported also return the report, and only they measure the
+    // error (measure_error is ignored by the plain names, whose result has no report). Memory as
+    // the functions without options; the filter's share only when it runs. Measuring the error
     // pushes to scratch, and gives back before returning, 16 bytes per face corner, 8 per vertex,
     // 16 per face and 1.5 KB of start faces; for make_hull_data 4 more per face corner, vertex
     // and face.
-    convex_hull_build make_convex_hull(
+    convex_hull_placed make_convex_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     );
-    hull_data_build make_hull_data(
+    hull_data_placed make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
+    );
+    convex_hull_reported make_convex_hull_reported(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
+    );
+    hull_data_reported make_hull_data_reported(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
     );
 
     // The hull as polygons and planes (polygon_hull, shape.h; plan 9b's second layout): the
@@ -24611,7 +24643,11 @@ namespace styx {
     // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory in
     // out: the vertices, 36 bytes per face (the normals rounded up to 4 faces) and 4 per face
     // corner.
-    polygon_hull_build make_polygon_hull(
+    polygon_hull_placed make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
+    );
+    polygon_hull_reported make_polygon_hull_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
@@ -24647,15 +24683,27 @@ namespace styx {
       std::size_t filter_points = hull_grid_filter_points;
     };
 
-    convex_hull_build make_convex_hull(
+    convex_hull_placed make_convex_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
-    hull_data_build make_hull_data(
+    hull_data_placed make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
-    polygon_hull_build make_polygon_hull(
+    polygon_hull_placed make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    convex_hull_reported make_convex_hull_reported(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    hull_data_reported make_hull_data_reported(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    polygon_hull_reported make_polygon_hull_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
@@ -24680,15 +24728,27 @@ namespace styx {
       bool              measure_error = false; // the report's error and overshoot
     };
 
-    convex_hull_build make_convex_hull(
+    convex_hull_placed make_convex_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
-    hull_data_build make_hull_data(
+    hull_data_placed make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
-    polygon_hull_build make_polygon_hull(
+    polygon_hull_placed make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    convex_hull_reported make_convex_hull_reported(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    hull_data_reported make_hull_data_reported(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &sample
+    );
+    polygon_hull_reported make_polygon_hull_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
@@ -24706,14 +24766,16 @@ namespace styx {
     };
 
     // The float hulls (hull_dataf and polygon_hullf, shape.h) of a finished hull, built by any
-    // of the functions above: the vertices, normals and offsets rounded to fp32, the rest
-    // copied. Build the double hull in scratch and convert it into out, so only the float one
-    // stays. Memory in out, besides the struct itself and alignment: for hull_dataf 12 bytes per
-    // padded vertex, 20 per face (normals and face edges), 4 per vertex plus 4 (vertex_first)
-    // and 4 per vertex neighbour (two per edge); for polygon_hullf 12 per padded vertex, 12 per
-    // padded face, 8 per face (offsets and face_first) plus 4, and 4 per face corner.
-    const hull_dataf    *make_hull_dataf( const hull_data &hull, mem::arena_ref out );
-    const polygon_hullf *make_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
+    // of the functions above: the vertices, normals and offsets rounded to fp32, the split
+    // pieces' corners lowered again in fp32, the rest copied. The centroid the build returned
+    // places the float hull too. Build the double hull in scratch and convert it into out, so
+    // only the float one stays. Memory in out, besides the struct itself and alignment: for
+    // hull_dataf 12 bytes per padded vertex, 20 per face (normals and face edges), 4 per vertex
+    // plus 4 (vertex_first) and 4 per vertex neighbour (two per edge); for polygon_hullf 12 per
+    // padded vertex, 12 per padded face, 8 per face (offsets and face_first) plus 4, and 4 per face
+    // corner.
+    const hull_dataf    *convert_hull_dataf( const hull_data &hull, mem::arena_ref out );
+    const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
 
     hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width );
     hull_thin_report hull_thin_faces( const polygon_hull &hull, fp64 width );
@@ -25518,7 +25580,6 @@ namespace styx {
         r->face_count        = nf;
         r->dimension         = h.dimension;
         r->volume            = h.volume;
-        r->centroid          = h.centroid;
         return r;
       }
 
@@ -25868,7 +25929,6 @@ namespace styx {
         r->face_count    = nf;
         r->dimension     = h.dimension;
         r->volume        = h.volume;
-        r->centroid      = h.centroid;
         r->piece_first   = s.piece_first;
         t0               = os::ticks();
         temp_split_ticks[3] += t0 - t1;
@@ -26289,7 +26349,6 @@ namespace styx {
         r->face_padded_count         = nfp;
         r->dimension                 = h.dimension;
         r->volume                    = h.volume;
-        r->centroid                  = h.centroid;
         return r;
       }
 
@@ -28538,7 +28597,8 @@ namespace styx {
       }
 
       inline fp64 hull_error_full(
-        const convex_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const convex_hull &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        mem::arena_ref scratch
       ) {
         const hull_error_view v = { h.x,
                                     h.y,
@@ -28549,7 +28609,7 @@ namespace styx {
                                     h.vertex_count,
                                     h.face_count,
                                     h.dimension,
-                                    h.centroid };
+                                    centroid };
         return hull_error( v, points, n, scratch );
       }
 
@@ -28566,7 +28626,8 @@ namespace styx {
       }
 
       inline fp64 hull_error_polygons(
-        const polygon_hull &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const polygon_hull &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        mem::arena_ref scratch
       ) {
         // The error view reads vec3 normals: gathered in scratch, given back after.
         const std::size_t mark    = scratch.pos();
@@ -28583,7 +28644,7 @@ namespace styx {
                                     h.vertex_count,
                                     h.face_count,
                                     h.dimension,
-                                    h.centroid };
+                                    centroid };
         const fp64            e = hull_error( v, points, n, scratch );
         scratch.pop( scratch.pos() - mark );
         return e;
@@ -28591,7 +28652,8 @@ namespace styx {
 
       // The lean hull's faces are walked into corner lists in scratch first, given back after.
       inline fp64 hull_error_lean(
-        const hull_data &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const hull_data &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        mem::arena_ref scratch
       ) {
         const std::size_t mark    = scratch.pos();
         uint32           *first   = scratch.push_array<uint32>( std::size_t( h.face_count ) + 1 );
@@ -28603,8 +28665,8 @@ namespace styx {
           first[f + 1] = first[f] + hull_face( h, f, corners + first[f] );
         }
         const hull_error_view v =
-          { h.x,          h.y,         h.z,       h.normals, first, corners, h.vertex_count,
-            h.face_count, h.dimension, h.centroid };
+          { h.x,          h.y,         h.z,     h.normals, first, corners, h.vertex_count,
+            h.face_count, h.dimension, centroid };
         const fp64 r = hull_error( v, points, n, scratch );
         scratch.pop( scratch.pos() - mark );
         return r;
@@ -30056,30 +30118,47 @@ namespace styx {
 namespace styx {
   namespace geometric {
 
-    inline const convex_hull *make_convex_hull(
+    inline convex_hull_placed make_convex_hull(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior
     ) {
       quickhull_options options;
       options.interior = interior;
-      return make_convex_hull( points, count, out, scratch, options ).hull;
+      return make_convex_hull( points, count, out, scratch, options );
     }
 
-    inline const hull_data *make_hull_data(
+    inline hull_data_placed make_hull_data(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior, fp64 tolerance
     ) {
       quickhull_options options;
       options.interior  = interior;
       options.tolerance = tolerance;
-      return make_hull_data( points, count, out, scratch, options ).hull;
+      return make_hull_data( points, count, out, scratch, options );
     }
 
-    inline convex_hull_build make_convex_hull(
+    // The plain names: the reported build without measuring, its hull and centroid.
+    inline quickhull_options hull_unmeasured( const quickhull_options &options ) {
+      quickhull_options o = options;
+      o.measure_error     = false;
+      return o;
+    }
+    inline grid_hull_options hull_unmeasured( const grid_hull_options &options ) {
+      grid_hull_options o = options;
+      o.measure_error     = false;
+      return o;
+    }
+    inline support_sample_options hull_unmeasured( const support_sample_options &options ) {
+      support_sample_options o = options;
+      o.measure_error          = false;
+      return o;
+    }
+
+    inline convex_hull_reported make_convex_hull_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      convex_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
@@ -30088,7 +30167,7 @@ namespace styx {
         const std::size_t                mark = scratch.pos();
         const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
         if( c.count > 0 ) {
-          r = make_convex_hull(
+          r = make_convex_hull_reported(
             c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
           );
           r.report.input_points   = count;
@@ -30109,23 +30188,24 @@ namespace styx {
       }
       const helpers::qh_build b = helpers::quickhull( points, count, out, true, options, scratch );
       r.hull                    = b.hull.full;
+      r.centroid                = b.hull.form.centroid;
       r.report.budget_reached   = b.hull.budget_reached;
       r.report.build_points     = b.build_points;
       r.report.vertex_count     = r.hull->vertex_count;
       r.report.face_count       = r.hull->face_count;
       r.report.dimension        = r.hull->dimension;
       if( options.measure_error ) {
-        r.report.error     = helpers::hull_error_full( *r.hull, points, count, scratch );
+        r.report.error = helpers::hull_error_full( *r.hull, r.centroid, points, count, scratch );
         r.report.overshoot = 0; // its vertices are input points
       }
       return r;
     }
 
-    inline hull_data_build make_hull_data(
+    inline hull_data_reported make_hull_data_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      hull_data_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
@@ -30134,7 +30214,7 @@ namespace styx {
         const std::size_t                mark = scratch.pos();
         const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
         if( c.count > 0 ) {
-          r = make_hull_data(
+          r = make_hull_data_reported(
             c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
           );
           r.report.input_points   = count;
@@ -30155,23 +30235,24 @@ namespace styx {
       }
       const helpers::qh_build b = helpers::quickhull( points, count, out, false, options, scratch );
       r.hull                    = b.hull.lean;
+      r.centroid                = b.hull.form.centroid;
       r.report.budget_reached   = b.hull.budget_reached;
       r.report.build_points     = b.build_points;
       r.report.vertex_count     = r.hull->vertex_count;
       r.report.face_count       = r.hull->face_count;
       r.report.dimension        = r.hull->dimension;
       if( options.measure_error ) {
-        r.report.error     = helpers::hull_error_lean( *r.hull, points, count, scratch );
+        r.report.error = helpers::hull_error_lean( *r.hull, r.centroid, points, count, scratch );
         r.report.overshoot = 0; // its vertices are input points
       }
       return r;
     }
 
-    inline polygon_hull_build make_polygon_hull(
+    inline polygon_hull_reported make_polygon_hull_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      polygon_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
@@ -30180,7 +30261,7 @@ namespace styx {
         const std::size_t                mark = scratch.pos();
         const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
         if( c.count > 0 ) {
-          r = make_polygon_hull(
+          r = make_polygon_hull_reported(
             c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
           );
           r.report.input_points   = count;
@@ -30212,7 +30293,8 @@ namespace styx {
             options.merge_distance * helpers::hull_form_half_diagonal( b.hull.form ), scratch
           ) :
           b.hull.form;
-      r.hull = helpers::hull_form_polygons( merged, out );
+      r.hull     = helpers::hull_form_polygons( merged, out );
+      r.centroid = merged.centroid;
       if( options.measure_error ) {
         r.report.error     = helpers::hull_error_form( b.hull.form, points, count, scratch );
         r.report.overshoot = 0; // its vertices are input points
@@ -30230,11 +30312,11 @@ namespace styx {
 
     // ---- The exact grid hull ----------------------------------------------------------------
 
-    inline convex_hull_build make_convex_hull(
+    inline convex_hull_reported make_convex_hull_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      convex_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
@@ -30242,6 +30324,7 @@ namespace styx {
       const std::size_t       mark = scratch.pos();
       const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
       r.hull                       = helpers::hull_form_full( g.form, out, scratch );
+      r.centroid                   = g.form.centroid;
       r.report.build_points        = g.build_points;
       r.report.vertex_count        = r.hull->vertex_count;
       r.report.face_count          = r.hull->face_count;
@@ -30254,11 +30337,11 @@ namespace styx {
       return r;
     }
 
-    inline hull_data_build make_hull_data(
+    inline hull_data_reported make_hull_data_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      hull_data_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
@@ -30266,6 +30349,7 @@ namespace styx {
       const std::size_t       mark = scratch.pos();
       const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
       r.hull                       = helpers::hull_form_lean( g.form, out, scratch );
+      r.centroid                   = g.form.centroid;
       r.report.build_points        = g.build_points;
       r.report.vertex_count        = r.hull->vertex_count;
       r.report.face_count          = r.hull->face_count;
@@ -30278,11 +30362,11 @@ namespace styx {
       return r;
     }
 
-    inline polygon_hull_build make_polygon_hull(
+    inline polygon_hull_reported make_polygon_hull_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      polygon_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
@@ -30290,6 +30374,7 @@ namespace styx {
       const std::size_t       mark = scratch.pos();
       const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
       r.hull                       = helpers::hull_form_polygons( g.form, out );
+      r.centroid                   = g.form.centroid;
       r.report.build_points        = g.build_points;
       r.report.vertex_count        = r.hull->vertex_count;
       r.report.face_count          = r.hull->face_count;
@@ -30302,7 +30387,7 @@ namespace styx {
       return r;
     }
 
-    inline const hull_dataf *make_hull_dataf( const hull_data &h, mem::arena_ref out ) {
+    inline const hull_dataf *convert_hull_dataf( const hull_data &h, mem::arena_ref out ) {
       hull_dataf *r     = out.push<hull_dataf>();
       fp32       *x     = out.push_array<fp32>( h.padded_count );
       fp32       *y     = out.push_array<fp32>( h.padded_count );
@@ -30402,12 +30487,11 @@ namespace styx {
       }
       r->bound       = bound;
       r->volume      = h.volume;
-      r->centroid    = h.centroid;
       r->piece_first = h.piece_first;
       return r;
     }
 
-    inline const polygon_hullf *make_polygon_hullf( const polygon_hull &h, mem::arena_ref out ) {
+    inline const polygon_hullf *convert_polygon_hullf( const polygon_hull &h, mem::arena_ref out ) {
       polygon_hullf *r       = out.push<polygon_hullf>();
       fp32          *x       = out.push_array<fp32>( h.padded_count );
       fp32          *y       = out.push_array<fp32>( h.padded_count );
@@ -30456,7 +30540,6 @@ namespace styx {
       r->dimension         = h.dimension;
       r->bound             = bound;
       r->volume            = h.volume;
-      r->centroid          = h.centroid;
       return r;
     }
 
@@ -30506,21 +30589,23 @@ namespace styx {
 
     // ---- Support sampling -------------------------------------------------------------------
 
-    inline convex_hull_build make_convex_hull(
+    inline convex_hull_reported make_convex_hull_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     ) {
-      convex_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      convex_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
       // The support points in scratch, then Quickhull's build of them into out.
       const std::size_t        mark = scratch.pos();
       const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
-      r = make_convex_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      r                             = make_convex_hull_reported(
+        s.points, s.count, out, scratch, helpers::ss_build_options( sample )
+      );
       helpers::ss_report( r.report, count, s, sample );
       if( sample.measure_error ) {
-        r.report.error = helpers::hull_error_full( *r.hull, points, count, scratch );
+        r.report.error = helpers::hull_error_full( *r.hull, r.centroid, points, count, scratch );
       }
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
@@ -30528,21 +30613,23 @@ namespace styx {
       return r;
     }
 
-    inline hull_data_build make_hull_data(
+    inline hull_data_reported make_hull_data_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     ) {
-      hull_data_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      hull_data_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
       // The support points in scratch, then Quickhull's build of them into out.
       const std::size_t        mark = scratch.pos();
       const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
-      r = make_hull_data( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      r                             = make_hull_data_reported(
+        s.points, s.count, out, scratch, helpers::ss_build_options( sample )
+      );
       helpers::ss_report( r.report, count, s, sample );
       if( sample.measure_error ) {
-        r.report.error = helpers::hull_error_lean( *r.hull, points, count, scratch );
+        r.report.error = helpers::hull_error_lean( *r.hull, r.centroid, points, count, scratch );
       }
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
@@ -30550,26 +30637,112 @@ namespace styx {
       return r;
     }
 
-    inline polygon_hull_build make_polygon_hull(
+    inline polygon_hull_reported make_polygon_hull_reported(
       const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     ) {
-      polygon_hull_build r = { nullptr, { count, 0, 0, 0, 0, -1, false } };
+      polygon_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
       if( count == 0 ) {
         return r;
       }
       // The support points in scratch, then Quickhull's build of them into out.
       const std::size_t        mark = scratch.pos();
       const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
-      r = make_polygon_hull( s.points, s.count, out, scratch, helpers::ss_build_options( sample ) );
+      r                             = make_polygon_hull_reported(
+        s.points, s.count, out, scratch, helpers::ss_build_options( sample )
+      );
       helpers::ss_report( r.report, count, s, sample );
       if( sample.measure_error ) {
-        r.report.error = helpers::hull_error_polygons( *r.hull, points, count, scratch );
+        r.report.error =
+          helpers::hull_error_polygons( *r.hull, r.centroid, points, count, scratch );
       }
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
       }
       return r;
+    }
+
+    // ---- The plain names ---------------------------------------------------------------------
+
+    inline convex_hull_placed make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      const convex_hull_reported r =
+        make_convex_hull_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline hull_data_placed make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      const hull_data_reported r =
+        make_hull_data_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline polygon_hull_placed make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      const polygon_hull_reported r =
+        make_polygon_hull_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline convex_hull_placed make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      const convex_hull_reported r =
+        make_convex_hull_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline hull_data_placed make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      const hull_data_reported r =
+        make_hull_data_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline polygon_hull_placed make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      const polygon_hull_reported r =
+        make_polygon_hull_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline convex_hull_placed make_convex_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      const convex_hull_reported r =
+        make_convex_hull_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline hull_data_placed make_hull_data(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      const hull_data_reported r =
+        make_hull_data_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline polygon_hull_placed make_polygon_hull(
+      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      const polygon_hull_reported r =
+        make_polygon_hull_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
     }
 
   } // namespace geometric

@@ -362,10 +362,10 @@ int main( int argc, char **argv ) {
       const auto mark     = hulls.pos();
       for( int s = 0; s < sets; ++s ) {
         const uint32     na = make_points( k, rng, pts_a );
-        const hull_data *ha = make_hull_data( pts_a, na, hulls, scratch );
+        const hull_data *ha = make_hull_data( pts_a, na, hulls, scratch ).hull;
         scratch.reset();
         const uint32     nb = make_points( k, rng, pts_b );
-        const hull_data *hb = make_hull_data( pts_b, nb, hulls, scratch );
+        const hull_data *hb = make_hull_data( pts_b, nb, hulls, scratch ).hull;
         scratch.reset();
         const vec3 axis = random_unit( rng );
         quat       rot  = norm(
