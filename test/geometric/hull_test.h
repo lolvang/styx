@@ -2336,6 +2336,195 @@ namespace styx {
       }
     }
 
+    // Whether two float hulls of the lean layout are the same, bit for bit.
+    inline bool same_hullf( const hull_dataf &a, const hull_dataf &b ) {
+      if(
+        a.vertex_count != b.vertex_count || a.padded_count != b.padded_count ||
+        a.face_count != b.face_count || a.dimension != b.dimension || a.bound != b.bound ||
+        a.volume != b.volume || a.piece_first != b.piece_first ||
+        ( a.vertex_across == nullptr ) != ( b.vertex_across == nullptr )
+      ) {
+        return false;
+      }
+      const std::size_t nbs  = a.dimension == 3 ? a.vertex_first[a.vertex_count] : 0;
+      bool              same = std::memcmp( a.x, b.x, 4 * a.padded_count ) == 0 &&
+                               std::memcmp( a.y, b.y, 4 * a.padded_count ) == 0 &&
+                               std::memcmp( a.z, b.z, 4 * a.padded_count ) == 0 &&
+                               std::memcmp( a.nx, b.nx, 4 * a.face_count ) == 0 &&
+                               std::memcmp( a.ny, b.ny, 4 * a.face_count ) == 0 &&
+                               std::memcmp( a.nz, b.nz, 4 * a.face_count ) == 0;
+      if( a.dimension == 3 ) {
+        same = same && std::memcmp( a.vertex_neighbours, b.vertex_neighbours, 4 * nbs ) == 0;
+        if( a.vertex_across != nullptr ) {
+          same = same && std::memcmp( a.vertex_across, b.vertex_across, 4 * nbs ) == 0;
+        }
+      }
+      return same;
+    }
+
+    inline bool same_polygon_hullf( const polygon_hullf &a, const polygon_hullf &b ) {
+      if(
+        a.vertex_count != b.vertex_count || a.padded_count != b.padded_count ||
+        a.face_count != b.face_count || a.face_padded_count != b.face_padded_count ||
+        a.dimension != b.dimension || a.volume != b.volume
+      ) {
+        return false;
+      }
+      return std::memcmp( a.x, b.x, 4 * a.padded_count ) == 0 &&
+             std::memcmp( a.y, b.y, 4 * a.padded_count ) == 0 &&
+             std::memcmp( a.z, b.z, 4 * a.padded_count ) == 0 &&
+             std::memcmp( a.nx, b.nx, 4 * a.face_padded_count ) == 0 &&
+             std::memcmp( a.offsets, b.offsets, 4 * a.face_count ) == 0 &&
+             std::memcmp( a.face_first, b.face_first, 4 * ( a.face_count + 1 ) ) == 0 &&
+             std::memcmp( a.face_vertices, b.face_vertices, 4 * a.face_first[a.face_count] ) == 0;
+    }
+
+    // Directions where the float hull's support falls short of its scan: along each face's
+    // normal, turned by 1e-9 to 1e-3, and random ones.
+    inline uint32 float_support_shorts( const hull_dataf &h, xor_shift::Rng32 &rng ) {
+      uint32 shorts = 0;
+      for( uint32 i = 0; i < 3 * h.face_count + 128; ++i ) {
+        vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        if( i < 3 * h.face_count ) {
+          const uint32 f = i / 3;
+          const vec3   n( h.nx[f], h.ny[f], h.nz[f] );
+          d = i % 3 == 0 ? n : n + d * std::pow( 10.0, rng.drand( -9, -3 ) );
+        }
+        const uint32 v =
+          geometric::helpers::hull_support_from( h, d, geometric::helpers::hull_no_warm ).vertex;
+        const uint32 w = geometric::helpers::hull_scan( h, d );
+        if( geometric::helpers::hull_dot( h, v, d ) < geometric::helpers::hull_dot( h, w, d ) ) {
+          ++shorts;
+        }
+      }
+      return shorts;
+    }
+
+    // The float builds of fp32 points: the double build of the widened points, converted. Each
+    // family on a sphere, a noisy box, a prism on a 256-gon built at tolerance 0 (its caps split
+    // into quads, and it climbs at every level), a flat polygon, a segment and a point.
+    TEST_CASE( "hull: float hulls build from fp32 points in one call" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena f( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 41 );
+      vec3f             *sphere = a.push_array<vec3f>( 400 );
+      vec3f             *box    = a.push_array<vec3f>( 300 );
+      vec3f             *prism  = a.push_array<vec3f>( 512 );
+      vec3f             *flat   = a.push_array<vec3f>( 40 );
+      vec3f             *seg    = a.push_array<vec3f>( 2 );
+      vec3f             *one    = a.push_array<vec3f>( 1 );
+      for( int i = 0; i < 400; ++i ) {
+        vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        d         = vec3( 3, -2, 7 ) + norm( d ) * 1.7;
+        sphere[i] = vec3f( fp32( d.x ), fp32( d.y ), fp32( d.z ) );
+      }
+      for( int i = 0; i < 300; ++i ) {
+        vec3 p( rng.drand( -1, 1 ), rng.drand( -2, 2 ), rng.drand( -0.5, 0.5 ) );
+        fp64 side = ( i & 8 ? 1 : -1 ) + 1e-5 * rng.drand( -1, 1 );
+        if( i % 3 == 0 ) {
+          p.x = side;
+        } else if( i % 3 == 1 ) {
+          p.y = 2 * side;
+        } else {
+          p.z = 0.5 * side;
+        }
+        box[i] = vec3f( fp32( p.x ), fp32( p.y ), fp32( p.z ) );
+      }
+      for( int i = 0; i < 256; ++i ) {
+        const fp64 t     = 2 * M_PI * i / 256;
+        prism[2 * i]     = vec3f( fp32( 1 + cos( t ) ), fp32( 0.5 ), fp32( sin( t ) ) );
+        prism[2 * i + 1] = vec3f( fp32( 1 + cos( t ) ), fp32( -0.5 ), fp32( sin( t ) ) );
+      }
+      for( int i = 0; i < 40; ++i ) {
+        const fp64 t = 2 * M_PI * i / 40;
+        flat[i]      = vec3f( fp32( cos( t ) ), fp32( 0.25 ), fp32( 2 * sin( t ) ) );
+      }
+      seg[0]                      = vec3f( 1, 2, 3 );
+      seg[1]                      = vec3f( -1, 0.5f, 2 );
+      one[0]                      = vec3f( 0.1f, 0.2f, 0.3f );
+      const vec3f      *inputs[6] = { sphere, box, prism, flat, seg, one };
+      const std::size_t counts[6] = { 400, 300, 512, 40, 2, 1 };
+      bool              same      = true;
+      bool              placed    = true;
+      uint32            shorts    = 0;
+      uint32            splits    = 0;
+      for( int k = 0; k < 6; ++k ) {
+        vec3 *w = a.push_array<vec3>( counts[k] );
+        for( std::size_t i = 0; i < counts[k]; ++i ) {
+          w[i] = vec3( inputs[k][i].x, inputs[k][i].y, inputs[k][i].z );
+        }
+        for( int family = 0; family < 3; ++family ) {
+          CAPTURE( k );
+          CAPTURE( family );
+          quickhull_options qh;
+          qh.measure_error = true;
+          qh.tolerance     = k == 2 ? 0 : hull_default_tolerance;
+          grid_hull_options grid;
+          grid.measure_error = true;
+          support_sample_options sample;
+          sample.steps         = 4;
+          sample.measure_error = true;
+          hull_data_reported     d;
+          hull_dataf_reported    fr;
+          hull_dataf_placed      fp;
+          polygon_hull_reported  pd;
+          polygon_hullf_reported pr;
+          switch( family ) {
+            case 0: {
+              d  = make_hull_data_reported( w, counts[k], a, s, qh );
+              fr = make_hull_dataf_reported( inputs[k], counts[k], f, s, qh );
+              fp = make_hull_dataf( inputs[k], counts[k], f, s, qh );
+              pd = make_polygon_hull_reported( w, counts[k], a, s, qh );
+              pr = make_polygon_hullf_reported( inputs[k], counts[k], f, s, qh );
+            } break;
+            case 1: {
+              d  = make_hull_data_reported( w, counts[k], a, s, grid );
+              fr = make_hull_dataf_reported( inputs[k], counts[k], f, s, grid );
+              fp = make_hull_dataf( inputs[k], counts[k], f, s, grid );
+              pd = make_polygon_hull_reported( w, counts[k], a, s, grid );
+              pr = make_polygon_hullf_reported( inputs[k], counts[k], f, s, grid );
+            } break;
+            default: {
+              d  = make_hull_data_reported( w, counts[k], a, s, sample );
+              fr = make_hull_dataf_reported( inputs[k], counts[k], f, s, sample );
+              fp = make_hull_dataf( inputs[k], counts[k], f, s, sample );
+              pd = make_polygon_hull_reported( w, counts[k], a, s, sample );
+              pr = make_polygon_hullf_reported( inputs[k], counts[k], f, s, sample );
+            } break;
+          }
+          REQUIRE( fr.hull != nullptr );
+          REQUIRE( pr.hull != nullptr );
+          // the converter on the double build of the widened points, bit for bit
+          same = same && same_hullf( *fr.hull, *convert_hull_dataf( *d.hull, a ) );
+          same = same && same_polygon_hullf( *pr.hull, *convert_polygon_hullf( *pd.hull, a ) );
+          same = same && fr.centroid.x == d.centroid.x && fr.centroid.y == d.centroid.y &&
+                 fr.centroid.z == d.centroid.z && pr.centroid.x == pd.centroid.x &&
+                 pr.centroid.y == pd.centroid.y && pr.centroid.z == pd.centroid.z;
+          same = same && fr.report.error == d.report.error &&
+                 fr.report.vertex_count == d.report.vertex_count &&
+                 fr.report.build_points == d.report.build_points &&
+                 pr.report.error == pd.report.error;
+          // the plain name: the same hull and centroid
+          placed = placed && same_hullf( *fp.hull, *fr.hull ) && fp.centroid.x == fr.centroid.x &&
+                   fp.centroid.y == fr.centroid.y && fp.centroid.z == fr.centroid.z;
+          splits += fr.hull->piece_first != 0 ? 1 : 0;
+          if( fr.hull->dimension == 3 ) {
+            shorts += float_support_shorts( *fr.hull, rng );
+          }
+          f.reset();
+          s.reset();
+        }
+      }
+      CHECK( same );
+      CHECK( placed );
+      CHECK( splits > 0 ); // the prism's caps were split, so the lowering ran
+      CHECK( shorts == 0 );
+      // No points: no hull.
+      CHECK( make_hull_dataf( sphere, 0, f, s ).hull == nullptr );
+      CHECK( make_polygon_hullf( sphere, 0, f, s ).hull == nullptr );
+    }
+
     // A float hull is written as its layout's double kind with its points widened: the same text
     // as the double hull of the widened values gives, and it reads back as that kind.
     TEST_CASE( "hull: a scene file writes float hulls widened" ) {

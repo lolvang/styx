@@ -41,9 +41,10 @@ python zig.py explore hull-split supports
 python zig.py explore hull-split stored
 python zig.py explore hull-split counts
 python zig.py explore hull-split profile across
+python zig.py explore hull-split float-build
 ```
 
-trace runs the quick tables on copies of the hulls without their corners across (the plain climb, as before the check) and describes each split float hull's worst short direction above 2e-7: where the climb stopped, the furthest vertex, and the faces round the stop. supports times one support, plain against the library's climb, for random directions and directions near the cap. stored adds the check with each corner across looked up in the neighbour's list instead of stored. counts reports the climb's steps and reads per support. profile spends 4 seconds on supports near the cap of a split float 1024-prism, for a hardware-counter recording; `plain` instead of `across` drops the check.
+trace runs the quick tables on copies of the hulls without their corners across (the plain climb, as before the check) and describes each split float hull's worst short direction above 2e-7: where the climb stopped, the furthest vertex, and the faces round the stop. supports times one support, plain against the library's climb, for random directions and directions near the cap. stored adds the check with each corner across looked up in the neighbour's list instead of stored. counts reports the climb's steps and reads per support. profile spends 4 seconds on supports near the cap of a split float 1024-prism, for a hardware-counter recording; `plain` instead of `across` drops the check. float-build times make_hull_dataf on vec3f points against the double build alone, with each one's scratch peak.
 
 The second times the build's phases only (the table in "Build time" below), through the library's timing hook `helpers::temp_split_ticks`.
 
@@ -138,6 +139,24 @@ One support, the cost of the lookup against the stored corner:
 ns per support, best of 5, two runs, lower is better. A recording of supports near the cap (pmc, Zen 5) ran at 3.4 instructions per cycle with 0.7% of branches mispredicted, so the check costs instructions rather than stalls: the stop has 4 to 11 neighbours near a split cap, and each has a corner across to read. Storing the corner removes the search; a SIMD search (one compare of 8 entries) only took 92.5 to 88.9 ns.
 
 The price is memory: one uint32 per neighbour slot, about +30% of a split hull's bytes (18 KB on a 58 KB float 1024-prism).
+
+---
+
+### The float build from vec3f points
+
+make_hull_dataf on vec3f points widens them into scratch, runs the double build there and converts the hull into out. Against make_hull_data on the same values as fp64 points (v3, Zen 5, 2026-12-20):
+
+| kind | points | vertices | double µs | float µs | float / double | convert µs | scratch peak double KB | scratch peak float KB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| sphere | 1024 | 910 | 276–308 | 274–306 | 0.99 | 11 | 766 | 915 |
+| sphere | 4096 | 2085 | 848–931 | 809–918 | 0.95–0.99 | 27–29 | 2428 | 2825 |
+| noisy box | 4104 | 8 | 58–78 | 61–82 | 1.04–1.05 | 0.2 | 1005–2198 | 1133–2326 |
+| exact prism | 1024 | 1024 | 311–326 | 301–324 | 0.97–0.99 | 14–15 | 909 | 1096 |
+| exact prism | 4096 | 4096 | 1605–1750 | 1601–1748 | 1.00 | 68–71 | 4963 | 5712 |
+
+µs per hull, best of 5 over 32 hulls, two runs, lower is better; float / double below 1 = the float build faster. Scratch peak: the scratch arena's high water for one build, KB, lower is better.
+
+The time is the double build's: the conversion is 2 to 4% of a build, inside the noise. The cost is scratch: 15 to 20% more at its peak on hulls with many vertices, from the widened points (24 bytes each) and, mostly, the double hull held in scratch until it is converted.
 
 ---
 

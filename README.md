@@ -746,6 +746,23 @@ const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena
 
 The float hull is placed at the double build's centroid; the conversion keeps it.
 
+Float hulls of fp32 points are one call. The points are widened to fp64 in scratch, the double
+build runs there with the options given, and the hull is converted into `out`, so only the float
+hull stays. Every choice is the double build's on the same values; the centroid stays fp64, since
+it places the shape. Each layout has both names and every options family:
+
+```cpp
+hull_dataf_placed      make_hull_dataf( const vec3f *points, std::size_t count, mem::arena_ref out,
+                                        mem::arena_ref scratch,
+                                        hull_interior interior = hull_interior_unknown,
+                                        fp64 tolerance = hull_default_tolerance );
+hull_dataf_reported    make_hull_dataf_reported( const vec3f *points, std::size_t count,
+                                                 mem::arena_ref out, mem::arena_ref scratch,
+                                                 const quickhull_options &options = quickhull_options() );
+polygon_hullf_placed   make_polygon_hullf( const vec3f *points, ... );
+polygon_hullf_reported make_polygon_hullf_reported( const vec3f *points, ... );
+```
+
 The tolerance scales with the points' coordinates. Points within it of the hull are left out,
 and neighbouring triangles in one plane merge into one polygon, so a box's corners, with any
 number of points inside or on its faces, give eight vertices and six square faces. Points that

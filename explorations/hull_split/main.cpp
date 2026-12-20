@@ -1221,9 +1221,92 @@ namespace {
     }
   }
 
+  // PROFILE: the float build from vec3f points against the double build alone: time per hull
+  // (32 hulls, best of 5) and the scratch arena's peak, each in a fresh arena.
+  void float_build() {
+    xor_shift::Rng32 rng( 77 );
+    std::printf(
+      "\n## The float build against the double build\n\nus per hull, best of 5 over 32 hulls, "
+      "lower is better. double: make_hull_data on fp64 points; float: make_hull_dataf on the same "
+      "points in fp32 (widen, double build in scratch, convert); convert: convert_hull_dataf "
+      "alone. Scratch peak: KB, the scratch arena's high water for one build, lower is better.\n\n"
+      "| kind | points | vertices | double | float | float / double | convert | scratch peak "
+      "double | scratch peak float |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+    );
+    const int    kinds[3] = { kind_sphere, kind_noisy_box, kind_exact_prism };
+    const char  *names[3] = { "sphere", "noisy box", "exact prism" };
+    const uint32 sizes[3] = { 256, 1024, 4096 };
+    for( int ki = 0; ki < 3; ++ki ) {
+      for( int si = 0; si < 3; ++si ) {
+        mem::growing_arena data( 1 << 20, 1 << 20, 1u << 30 );
+        vec3             **pd = data.push_array<vec3 *>( 32 );
+        vec3f            **pf = data.push_array<vec3f *>( 32 );
+        uint32            *ns = data.push_array<uint32>( 32 );
+        for( int k = 0; k < 32; ++k ) {
+          pd[k] = data.push_array<vec3>( sizes[si] + 8 );
+          ns[k] = make_points(
+            kinds[ki] == kind_exact_prism ? kind_prism : kinds[ki], sizes[si], rng, pd[k]
+          );
+          pf[k] = data.push_array<vec3f>( ns[k] );
+          for( uint32 i = 0; i < ns[k]; ++i ) {
+            pf[k][i] = vec3f( fp32( pd[k][i].x ), fp32( pd[k][i].y ), fp32( pd[k][i].z ) );
+            pd[k][i] = vec3( pf[k][i].x, pf[k][i].y, pf[k][i].z ); // the same values
+          }
+        }
+        const quickhull_options qh    = build_options( kinds[ki] );
+        fp64                    t[3]  = { 1e300, 1e300, 1e300 };
+        fp64                    verts = 0;
+        for( int r = 0; r < 5; ++r ) {
+          for( int m = 0; m < 3; ++m ) {
+            mem::growing_arena out( 1 << 20, 1 << 20, 1u << 30 );
+            mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
+            const hull_data  **dh = out.push_array<const hull_data *>( 32 );
+            if( m == 2 ) {
+              for( int k = 0; k < 32; ++k ) {
+                dh[k] = make_hull_data( pd[k], ns[k], out, scratch, qh ).hull;
+                scratch.reset();
+              }
+            }
+            const int64 s0 = os::ticks();
+            for( int k = 0; k < 32; ++k ) {
+              if( m == 0 ) {
+                keep_value( make_hull_data( pd[k], ns[k], out, scratch, qh ).hull->vertex_count );
+              } else if( m == 1 ) {
+                keep_value( make_hull_dataf( pf[k], ns[k], out, scratch, qh ).hull->vertex_count );
+              } else {
+                keep_value( convert_hull_dataf( *dh[k], out )->vertex_count );
+              }
+              scratch.reset();
+            }
+            t[m] = std::fmin( t[m], us_since( s0, 32 ) );
+          }
+        }
+        std::size_t peak[2];
+        for( int m = 0; m < 2; ++m ) {
+          mem::growing_arena out( 1 << 20, 1 << 20, 1u << 30 );
+          mem::growing_arena scratch( 1 << 16, 1 << 16, 1u << 30 );
+          if( m == 0 ) {
+            verts = make_hull_data( pd[0], ns[0], out, scratch, qh ).hull->vertex_count;
+          } else {
+            keep_value( make_hull_dataf( pf[0], ns[0], out, scratch, qh ).hull->vertex_count );
+          }
+          peak[m] = scratch.high_water();
+        }
+        std::printf(
+          "| %s | %u | %.0f | %.1f | %.1f | %.2f | %.1f | %.1f | %.1f |\n", names[ki], ns[0], verts,
+          t[0], t[1], t[1] / t[0], t[2], fp64( peak[0] ) / 1024, fp64( peak[1] ) / 1024
+        );
+      }
+    }
+  }
+
 } // namespace
 
 int main( int argc, char **argv ) {
+  if( argc > 1 && std::strcmp( argv[1], "float-build" ) == 0 ) {
+    float_build();
+    return 0;
+  }
   if( argc > 1 && std::strcmp( argv[1], "stored" ) == 0 ) {
     stored();
     return 0;

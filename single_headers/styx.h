@@ -24771,11 +24771,95 @@ namespace styx {
     // places the float hull too. Build the double hull in scratch and convert it into out, so
     // only the float one stays. Memory in out, besides the struct itself and alignment: for
     // hull_dataf 12 bytes per padded vertex, 20 per face (normals and face edges), 4 per vertex
-    // plus 4 (vertex_first) and 4 per vertex neighbour (two per edge); for polygon_hullf 12 per
-    // padded vertex, 12 per padded face, 8 per face (offsets and face_first) plus 4, and 4 per face
-    // corner.
+    // plus 4 (vertex_first) and 4 per vertex neighbour (two per edge), 4 more per neighbour when
+    // the hull has faces of 4 corners (vertex_across); for polygon_hullf 12 per padded vertex,
+    // 12 per padded face, 8 per face (offsets and face_first) plus 4, and 4 per face corner.
     const hull_dataf    *convert_hull_dataf( const hull_data &hull, mem::arena_ref out );
     const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
+
+    // The float hulls of fp32 points, in one call: the points widened to fp64 in scratch, the
+    // double build there with the options given, and the hull converted into out as
+    // convert_hull_dataf and convert_polygon_hullf convert it. Every choice is the double
+    // build's on the same values, and the vertices are the widened points less the centroid,
+    // rounded to fp32 (the split pieces' corners lowered as the converter lowers them); the
+    // centroid stays fp64, since it places the shape. The report is the double build's. Memory:
+    // out gets the float hull as the converter's; scratch the widened points (24 bytes per point)
+    // and the double build's out and scratch, all given back unless out and scratch are one
+    // arena, where the double hull stays below the float one.
+    struct hull_dataf_placed {
+      const hull_dataf *hull;     // nullptr when count is 0
+      vec3              centroid; // the centre of mass, in the input's space
+    };
+
+    struct polygon_hullf_placed {
+      const polygon_hullf *hull;     // nullptr when count is 0
+      vec3                 centroid; //
+    };
+
+    struct hull_dataf_reported {
+      const hull_dataf *hull; // nullptr when count is 0
+      vec3              centroid;
+      hull_build_report report;
+    };
+
+    struct polygon_hullf_reported {
+      const polygon_hullf *hull; // nullptr when count is 0
+      vec3                 centroid;
+      hull_build_report    report;
+    };
+
+    hull_dataf_placed make_hull_dataf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      hull_interior interior = hull_interior_unknown, fp64 tolerance = hull_default_tolerance
+    );
+    hull_dataf_placed make_hull_dataf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    );
+    polygon_hullf_placed make_polygon_hullf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
+    );
+    hull_dataf_reported make_hull_dataf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
+    );
+    polygon_hullf_reported make_polygon_hullf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options = quickhull_options()
+    );
+    hull_dataf_placed make_hull_dataf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    polygon_hullf_placed make_polygon_hullf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    hull_dataf_reported make_hull_dataf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    polygon_hullf_reported make_polygon_hullf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    );
+    hull_dataf_placed make_hull_dataf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    );
+    polygon_hullf_placed make_polygon_hullf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    );
+    hull_dataf_reported make_hull_dataf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    );
+    polygon_hullf_reported make_polygon_hullf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    );
 
     hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width );
     hull_thin_report hull_thin_faces( const polygon_hull &hull, fp64 width );
@@ -30742,6 +30826,207 @@ namespace styx {
     ) {
       const polygon_hull_reported r =
         make_polygon_hull_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    // ---- Float hulls of fp32 points ----------------------------------------------------------
+
+    namespace helpers {
+      inline const vec3 *hull_widened(
+        const vec3f *points, std::size_t count, mem::arena_ref scratch
+      ) {
+        vec3 *w = scratch.push_array<vec3>( count );
+        for( std::size_t i = 0; i < count; ++i ) {
+          w[i] = vec3( points[i].x, points[i].y, points[i].z );
+        }
+        return w;
+      }
+    } // namespace helpers
+
+    inline hull_dataf_placed make_hull_dataf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      hull_interior interior, fp64 tolerance
+    ) {
+      quickhull_options options;
+      options.interior  = interior;
+      options.tolerance = tolerance;
+      return make_hull_dataf( points, count, out, scratch, options );
+    }
+
+    inline hull_dataf_reported make_hull_dataf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      hull_dataf_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      const std::size_t        mark = scratch.pos();
+      const vec3              *w    = helpers::hull_widened( points, count, scratch );
+      const hull_data_reported d = make_hull_data_reported( w, count, scratch, scratch, options );
+      r.hull                     = convert_hull_dataf( *d.hull, out );
+      r.centroid                 = d.centroid;
+      r.report                   = d.report;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark );
+      }
+      return r;
+    }
+
+    inline polygon_hullf_reported make_polygon_hullf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      polygon_hullf_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      const std::size_t           mark = scratch.pos();
+      const vec3                 *w    = helpers::hull_widened( points, count, scratch );
+      const polygon_hull_reported d =
+        make_polygon_hull_reported( w, count, scratch, scratch, options );
+      r.hull     = convert_polygon_hullf( *d.hull, out );
+      r.centroid = d.centroid;
+      r.report   = d.report;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark );
+      }
+      return r;
+    }
+
+    inline hull_dataf_placed make_hull_dataf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      const hull_dataf_reported r =
+        make_hull_dataf_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline polygon_hullf_placed make_polygon_hullf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      const polygon_hullf_reported r =
+        make_polygon_hullf_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline hull_dataf_reported make_hull_dataf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      hull_dataf_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      const std::size_t        mark = scratch.pos();
+      const vec3              *w    = helpers::hull_widened( points, count, scratch );
+      const hull_data_reported d = make_hull_data_reported( w, count, scratch, scratch, options );
+      r.hull                     = convert_hull_dataf( *d.hull, out );
+      r.centroid                 = d.centroid;
+      r.report                   = d.report;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark );
+      }
+      return r;
+    }
+
+    inline polygon_hullf_reported make_polygon_hullf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      polygon_hullf_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      const std::size_t           mark = scratch.pos();
+      const vec3                 *w    = helpers::hull_widened( points, count, scratch );
+      const polygon_hull_reported d =
+        make_polygon_hull_reported( w, count, scratch, scratch, options );
+      r.hull     = convert_polygon_hullf( *d.hull, out );
+      r.centroid = d.centroid;
+      r.report   = d.report;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark );
+      }
+      return r;
+    }
+
+    inline hull_dataf_placed make_hull_dataf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      const hull_dataf_reported r =
+        make_hull_dataf_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline polygon_hullf_placed make_polygon_hullf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const grid_hull_options &options
+    ) {
+      const polygon_hullf_reported r =
+        make_polygon_hullf_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline hull_dataf_reported make_hull_dataf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      hull_dataf_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      const std::size_t        mark = scratch.pos();
+      const vec3              *w    = helpers::hull_widened( points, count, scratch );
+      const hull_data_reported d = make_hull_data_reported( w, count, scratch, scratch, options );
+      r.hull                     = convert_hull_dataf( *d.hull, out );
+      r.centroid                 = d.centroid;
+      r.report                   = d.report;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark );
+      }
+      return r;
+    }
+
+    inline polygon_hullf_reported make_polygon_hullf_reported(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      polygon_hullf_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+      if( count == 0 ) {
+        return r;
+      }
+      const std::size_t           mark = scratch.pos();
+      const vec3                 *w    = helpers::hull_widened( points, count, scratch );
+      const polygon_hull_reported d =
+        make_polygon_hull_reported( w, count, scratch, scratch, options );
+      r.hull     = convert_polygon_hullf( *d.hull, out );
+      r.centroid = d.centroid;
+      r.report   = d.report;
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark );
+      }
+      return r;
+    }
+
+    inline hull_dataf_placed make_hull_dataf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      const hull_dataf_reported r =
+        make_hull_dataf_reported( points, count, out, scratch, hull_unmeasured( options ) );
+      return { r.hull, r.centroid };
+    }
+
+    inline polygon_hullf_placed make_polygon_hullf(
+      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      const polygon_hullf_reported r =
+        make_polygon_hullf_reported( points, count, out, scratch, hull_unmeasured( options ) );
       return { r.hull, r.centroid };
     }
 
