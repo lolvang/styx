@@ -15,6 +15,7 @@
 
 #include "./geometric/collision_validation.h"
 #include "./geometric/hull_validation.h"
+#include "./geometric/shape_validation.h"
 #include "./memory/memory_validation.h"
 #include "./vecmath/vecmath_validation.h"
 
@@ -38,6 +39,8 @@ namespace {
     { "hull-grid", "hull", "the grid hull against Quickhull on 3,000 snapped points" },
     { "hull-sample", "hull", "support sampling on 3,000 points" },
     { "hull-coplanar", "hull", "the coplanar list on 4,000 points" },
+    { "shape-volume", "shape",
+      "every core type's volume at 3 sizes and 3 radii against 100,000 samples each" },
     { "collision-sat", "collision", "gjk_epa_contact on 600 box and hull pairs against the SAT" },
     { "collision-epa-pairs", "collision", "gjk_epa_contact, 16 poses of every pair of kinds" },
     { "collision-contact-pairs", "collision", "contact(), 24 poses of every pair of kinds" },

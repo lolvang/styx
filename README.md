@@ -600,6 +600,27 @@ The support function returns the point of the shape furthest in a direction, the
 distance and collision algorithms such as GJK need from a shape. The direction need not have
 length 1. A shape is 128 bytes, aligned to 32.
 
+The volume comes from functions, not a stored field, so the shape doesn't grow for it:
+
+```cpp
+fp64 shape_volume( const shape &s );            // the volume the queries see, rounding included
+fp64 shape_volume_unrounded( const shape &s );  // the core alone; 0 for a point, segment or flat core
+// ... and the same for a shape_core
+```
+
+The rounded volume follows from Steiner's formula: a convex core with volume V, surface area A
+and mean width w (its average width over all directions), grown by a radius r, has the volume
+V + A r + 2π w r² + 4/3 π r³. The three measures don't depend on the radius, so the volume stays
+right when the radius changes. They are closed forms for most kinds. The ellipse's perimeter and
+the ellipsoid's surface area are elliptic integrals (Carlson's RG), computed when those shapes are
+made and kept in their parameters. Hulls store their volume, area and mean width when they are
+built.
+
+A solid hull's mean width is an estimate from 32 directions, within about 2%, which moves a
+rounded hull's volume by at most about 0.9% when the radius is as large as the hull. Making it
+exact walks every edge, which would add 20 to 45% to a large hull's build, so it is a separate
+call: `refine_mean_width( hull, scratch )`, or the same on a hull shape.
+
 ### Convex hulls
 
 There are two hulls of a point set, both built with Quickhull in an arena. `make_convex_hull` gives

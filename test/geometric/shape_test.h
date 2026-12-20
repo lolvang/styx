@@ -138,6 +138,157 @@ namespace styx {
       );
     }
 
+    // A shape's volume by sampling: points drawn evenly in its bounding box (from the support
+    // along the axes) and counted inside by GJK against a point. The estimate and its standard
+    // error.
+    struct sampled_volume {
+      fp64 volume, error;
+    };
+
+    inline sampled_volume sample_volume( const shape &s, uint32 samples, uint32 seed ) {
+      const vec3 hi(
+        support( s, vec3( 1, 0, 0 ) ).x, support( s, vec3( 0, 1, 0 ) ).y,
+        support( s, vec3( 0, 0, 1 ) ).z
+      );
+      const vec3 lo(
+        support( s, vec3( -1, 0, 0 ) ).x, support( s, vec3( 0, -1, 0 ) ).y,
+        support( s, vec3( 0, 0, -1 ) ).z
+      );
+      const fp64       box = ( hi.x - lo.x ) * ( hi.y - lo.y ) * ( hi.z - lo.z );
+      xor_shift::Rng32 rng( seed );
+      uint32           inside = 0;
+      for( uint32 i = 0; i < samples; ++i ) {
+        const vec3 q( rng.drand( lo.x, hi.x ), rng.drand( lo.y, hi.y ), rng.drand( lo.z, hi.z ) );
+        if( gjk_intersect( make_point( q ), s ) ) {
+          ++inside;
+        }
+      }
+      const fp64 f = fp64( inside ) / samples;
+      return { box * f, box * sqrt( f * ( 1 - f ) / samples ) };
+    }
+
+    // Every core type at a few sizes and radii, turned and moved, against its sampled volume
+    // (within 5 standard errors and 1e-3 of the volume, for the boundary's few points GJK may
+    // put either side). The hulls' mean widths are refined first: the check is on the formula,
+    // not on the build's estimate. Returns the number of shapes checked.
+    inline int sampled_volumes( uint32 samples, int sizes ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      vec3               pts[40];
+      xor_shift::Rng32   rng( 9 );
+      for( int i = 0; i < 40; ++i ) {
+        pts[i] = vec3( rng.drand( -1, 1 ), rng.drand( -0.6, 0.6 ), rng.drand( -0.8, 0.8 ) );
+      }
+      vec3f ptsf[40];
+      for( int i = 0; i < 40; ++i ) {
+        ptsf[i] = vec3f( fp32( pts[i].x ), fp32( pts[i].y ), fp32( pts[i].z ) );
+      }
+      hull_data     *h   = const_cast<hull_data *>( make_hull_data( pts, 40, a, a ).hull );
+      polygon_hull  *ph  = const_cast<polygon_hull *>( make_polygon_hull( pts, 40, a, a ).hull );
+      hull_dataf    *hf  = const_cast<hull_dataf *>( make_hull_dataf( ptsf, 40, a, a ).hull );
+      polygon_hullf *phf = const_cast<polygon_hullf *>( make_polygon_hullf( ptsf, 40, a, a ).hull );
+      refine_mean_width( *h, a );
+      refine_mean_width( *ph, a );
+      refine_mean_width( *hf, a );
+      refine_mean_width( *phf, a );
+      const quat q       = norm( quat( 0.3, -0.5, 0.2, 0.8 ) );
+      const vec3 p       = vec3( 3, -1, 2 );
+      const fp64 radii[] = { 0, 0.15, 0.6 };
+      int        checked = 0;
+      bool       good    = true;
+      for( int k = 0; k < sizes; ++k ) {
+        const fp64 u = 0.5 + 0.4 * k; // the size
+        for( const fp64 rr : radii ) {
+          const fp64  r        = rr * u;
+          const shape shapes[] = {
+            make_point( p, r ),
+            make_segment( p, q, 0.9 * u, r ),
+            make_rectangle( p, q, 0.9 * u, 0.4 * u, r ),
+            make_disc( p, q, 0.7 * u, r ),
+            make_ellipse( p, q, 0.9 * u, 0.3 * u, r ),
+            make_box( p, q, vec3( 0.9, 0.5, 0.3 ) * u, r ),
+            make_ellipsoid( p, q, vec3( 0.9, 0.5, 0.3 ) * u, r ),
+            make_cylinder( p, q, 0.6 * u, 0.4 * u, r ),
+            make_frustum( p, q, 1.2 * u, 0.7 * u, 0.2 * u, r ),
+            make_frustum( p, q, 1.2 * u, 0.6 * u, 0, r ),
+            make_hull( p, q, h, r ),
+            make_hull( p, q, ph, r ),
+            make_hull( p, q, hf, r ),
+            make_hull( p, q, phf, r ),
+          };
+          for( const shape &s : shapes ) {
+            const fp64 v = shape_volume( s );
+            if( shape_volume_unrounded( s ) == 0 && r == 0 ) {
+              good = good && v == 0;
+              continue;
+            }
+            const sampled_volume m = sample_volume( s, samples, 77 + checked );
+            if( std::fabs( m.volume - v ) > 5 * m.error + 1e-3 * v ) {
+              good = false;
+              INFO(
+                "type " << s.core.type << " size " << u << " radius " << r << ": " << v
+                        << " sampled " << m.volume << " +- " << m.error
+              );
+              CHECK( false );
+            }
+            ++checked;
+          }
+        }
+      }
+      CHECK( good );
+      return checked;
+    }
+
+    TEST_CASE( "shape: volumes" ) {
+      const fp64 pi = 3.14159265358979323846;
+      const quat q  = norm( quat( 0.1, 0.7, -0.2, 0.6 ) );
+      const vec3 p( 5, 6, 7 );
+      const fp64 r = 0.3;
+      // a sphere, a capsule
+      CHECK( std::fabs( shape_volume( make_sphere( p, 2 ) ) - 32 * pi / 3 ) < 1e-13 );
+      CHECK(
+        std::fabs(
+          shape_volume( make_segment( p, q, 1.5, r ) ) - ( pi * r * r * 3 + 4 * pi / 3 * r * r * r )
+        ) < 1e-14
+      );
+      // a rounded box: the box, a slab on each face, a quarter cylinder on each edge, an eighth
+      // sphere at each corner
+      const fp64 x = 1, y = 2, z = 3;
+      const fp64 box = 8 * x * y * z + 2 * r * ( 4 * x * y + 4 * y * z + 4 * z * x ) +
+                       pi * r * r / 4 * 4 * ( 2 * x + 2 * y + 2 * z ) + 4 * pi / 3 * r * r * r;
+      CHECK( std::fabs( shape_volume( make_box( p, q, vec3( x, y, z ), r ) ) - box ) < 1e-12 );
+      // a wheel (a disc rounded): the slab, and the half torus by Pappus, its half disc's
+      // centroid 4 r / ( 3 pi ) out from the rim
+      const fp64 R     = 1.7;
+      const fp64 wheel = pi * R * R * 2 * r + 2 * pi * ( R + 4 * r / ( 3 * pi ) ) * pi * r * r / 2;
+      CHECK( std::fabs( shape_volume( make_disc( p, q, R, r ) ) - wheel ) < 1e-13 );
+      // the frustum with equal radii is the cylinder, a disc of zero height the wheel
+      CHECK(
+        std::fabs(
+          shape_volume( make_frustum( p, q, 2, 0.8, 0.8, r ) ) -
+          shape_volume( make_cylinder( p, q, 1, 0.8, r ) )
+        ) < 1e-13
+      );
+      // placement changes nothing; the unrounded volume drops the radius
+      const shape c = make_cylinder( p, q, 1, 0.8, r );
+      CHECK( shape_volume( c ) == shape_volume( c.core ) );
+      CHECK( std::fabs( shape_volume_unrounded( c ) - pi * 0.64 * 2 ) < 1e-14 );
+      CHECK( shape_volume_unrounded( make_disc( p, q, 2, r ) ) == 0 );
+      CHECK( shape_volume_unrounded( make_segment( p, q, 2, r ) ) == 0 );
+      CHECK( shape_volume( make_rectangle( p, q, 1, 2 ) ) == 0 );
+      // a hull's unrounded volume is its stored volume
+      mem::growing_arena a( 1 << 16, 1 << 16, 1 << 24 );
+      vec3               corners[8];
+      for( int i = 0; i < 8; ++i ) {
+        corners[i] = vec3( i & 1 ? x : -x, i & 2 ? y : -y, i & 4 ? z : -z );
+      }
+      hull_data *h = const_cast<hull_data *>( make_hull_data( corners, 8, a, a ).hull );
+      CHECK( shape_volume_unrounded( make_hull( p, q, h, r ) ) == h->volume );
+      refine_mean_width( *h, a );
+      CHECK( std::fabs( shape_volume( make_hull( p, q, h, r ) ) - box ) < 1e-12 );
+      // every type against its sampled volume, small
+      CHECK( sampled_volumes( 1000, 1 ) > 30 );
+    }
+
     TEST_CASE( "shape: support points of the cores" ) {
       vec3 o( 0, 0, 0 );
       quat q = quat::identity();

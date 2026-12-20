@@ -23084,6 +23084,20 @@ namespace styx {
     vec3 support( const shape_core &core, const vec3 &d );
     vec3 support( const shape &s, const vec3 &d );
 
+    // The volume the queries see, rounding included: by Steiner's formula, the core's volume V,
+    // surface area A and mean width w (its average width over all directions) give the volume
+    // rounded by r as V + A r + 2 pi w r^2 + 4/3 pi r^3, exact for every convex core. The
+    // measures come from closed forms, from the ellipse's and ellipsoid's parameters (computed
+    // when they are made) or from the hull. A solid hull's mean width is the build's estimate,
+    // within about 2%, which moves the rounded volume by at most about 0.9% when the radius is
+    // as large as the hull; refine_mean_width (hull.h) makes it exact. Placement changes nothing.
+    fp64 shape_volume( const shape_core &core );
+    fp64 shape_volume( const shape &s );
+    // The core's own volume, without rounding: 0 for a point, a segment and the flat shapes;
+    // the hull's stored volume for a hull.
+    fp64 shape_volume_unrounded( const shape_core &core );
+    fp64 shape_volume_unrounded( const shape &s );
+
   } // namespace geometric
 } // namespace styx
 
@@ -23292,6 +23306,75 @@ namespace styx {
       // An ellipsoid's mean width: 2 RG( a^2, b^2, c^2 ); 2 r for a sphere.
       inline fp64 ellipsoid_mean_width( fp64 a, fp64 b, fp64 c ) {
         return 2 * carlson_rg( a * a, b * b, c * c );
+      }
+
+      // A core's volume, surface area and mean width, without its radius: the three measures in
+      // Steiner's formula. A flat core's area counts both sides.
+      struct core_measures {
+        fp64 volume, area, mean_width;
+      };
+
+      inline core_measures measures_of( const shape_core &core ) {
+        const fp64          pi = 3.14159265358979323846;
+        const shape_params &p  = core.params;
+        core_measures       m  = { 0, 0, 0 };
+        switch( core.type ) {
+          case shape_point: {
+          } break;
+          case shape_segment: {
+            m.mean_width = p.segment.half_length;
+          } break;
+          case shape_rectangle: {
+            m.area       = 8 * p.rectangle.half_x * p.rectangle.half_z;
+            m.mean_width = p.rectangle.half_x + p.rectangle.half_z;
+          } break;
+          case shape_disc: {
+            m.area       = 2 * pi * p.disc.radius * p.disc.radius;
+            m.mean_width = pi * p.disc.radius / 2;
+          } break;
+          case shape_ellipse: {
+            m.area       = 2 * pi * p.ellipse.radius_x * p.ellipse.radius_z;
+            m.mean_width = p.ellipse.mean_width;
+          } break;
+          case shape_box: {
+            const fp64 x = p.box.half_x, y = p.box.half_y, z = p.box.half_z;
+            m = { 8 * x * y * z, 8 * ( x * y + y * z + z * x ), x + y + z };
+          } break;
+          case shape_ellipsoid: {
+            m =
+              { 4 * pi / 3 * p.ellipsoid.radius_x * p.ellipsoid.radius_y * p.ellipsoid.radius_z,
+                p.ellipsoid.area, p.ellipsoid.mean_width };
+          } break;
+          case shape_cylinder: {
+            const fp64 h = p.cylinder.half_height, r = p.cylinder.radius;
+            m = { 2 * pi * r * r * h, 2 * pi * r * r + 4 * pi * r * h, h + pi * r / 2 };
+          } break;
+          case shape_frustum: {
+            // the curved side adds H / 2 to the mean width whatever its slope, each rim its
+            // radius times its exterior angle over 2 (a quarter turn plus or minus the slope t)
+            const fp64 h = p.frustum.top_y - p.frustum.bottom_y;
+            const fp64 a = p.frustum.bottom_radius, b = p.frustum.top_radius;
+            const fp64 s = sqrt( h * h + ( a - b ) * ( a - b ) ), t = styx::atan2( a - b, h );
+            m.volume     = pi * h * ( a * a + a * b + b * b ) / 3;
+            m.area       = pi * ( a * a + b * b ) + pi * ( a + b ) * s;
+            m.mean_width = h / 2 + ( a * ( pi / 2 + t ) + b * ( pi / 2 - t ) ) / 2;
+          } break;
+          case shape_hull: {
+            m = { p.hull.data->volume, p.hull.data->area, p.hull.data->mean_width };
+          } break;
+          case shape_polygon_hull: {
+            const polygon_hull &h = *p.polygon_hull.data;
+            m                     = { h.volume, h.area, h.mean_width };
+          } break;
+          case shape_hullf: {
+            m = { p.hullf.data->volume, p.hullf.data->area, p.hullf.data->mean_width };
+          } break;
+          case shape_polygon_hullf: {
+            const polygon_hullf &h = *p.polygon_hullf.data;
+            m                      = { h.volume, h.area, h.mean_width };
+          } break;
+        }
+        return m;
       }
 
       // A polygon hull's face f's outward normal.
@@ -23819,6 +23902,23 @@ namespace styx {
     inline vec3 support( const shape &s, const vec3 &d ) {
       vec3 local = rotate( d, conj( s.rotation ) );
       return s.position + rotate( support( s.core, local ), s.rotation );
+    }
+
+    inline fp64 shape_volume( const shape_core &core ) {
+      const fp64                   pi = 3.14159265358979323846;
+      const helpers::core_measures m  = helpers::measures_of( core );
+      const fp64                   r  = core.radius;
+      return m.volume + r * ( m.area + r * ( 2 * pi * m.mean_width + 4 * pi / 3 * r ) );
+    }
+
+    inline fp64 shape_volume( const shape &s ) { return shape_volume( s.core ); }
+
+    inline fp64 shape_volume_unrounded( const shape_core &core ) {
+      return helpers::measures_of( core ).volume;
+    }
+
+    inline fp64 shape_volume_unrounded( const shape &s ) {
+      return shape_volume_unrounded( s.core );
     }
 
   } // namespace geometric

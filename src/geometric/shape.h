@@ -343,6 +343,20 @@ namespace styx {
     vec3 support( const shape_core &core, const vec3 &d );
     vec3 support( const shape &s, const vec3 &d );
 
+    // The volume the queries see, rounding included: by Steiner's formula, the core's volume V,
+    // surface area A and mean width w (its average width over all directions) give the volume
+    // rounded by r as V + A r + 2 pi w r^2 + 4/3 pi r^3, exact for every convex core. The
+    // measures come from closed forms, from the ellipse's and ellipsoid's parameters (computed
+    // when they are made) or from the hull. A solid hull's mean width is the build's estimate,
+    // within about 2%, which moves the rounded volume by at most about 0.9% when the radius is
+    // as large as the hull; refine_mean_width (hull.h) makes it exact. Placement changes nothing.
+    fp64 shape_volume( const shape_core &core );
+    fp64 shape_volume( const shape &s );
+    // The core's own volume, without rounding: 0 for a point, a segment and the flat shapes;
+    // the hull's stored volume for a hull.
+    fp64 shape_volume_unrounded( const shape_core &core );
+    fp64 shape_volume_unrounded( const shape &s );
+
   } // namespace geometric
 } // namespace styx
 

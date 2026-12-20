@@ -200,5 +200,22 @@ namespace styx {
       return s.position + rotate( support( s.core, local ), s.rotation );
     }
 
+    inline fp64 shape_volume( const shape_core &core ) {
+      const fp64                   pi = 3.14159265358979323846;
+      const helpers::core_measures m  = helpers::measures_of( core );
+      const fp64                   r  = core.radius;
+      return m.volume + r * ( m.area + r * ( 2 * pi * m.mean_width + 4 * pi / 3 * r ) );
+    }
+
+    inline fp64 shape_volume( const shape &s ) { return shape_volume( s.core ); }
+
+    inline fp64 shape_volume_unrounded( const shape_core &core ) {
+      return helpers::measures_of( core ).volume;
+    }
+
+    inline fp64 shape_volume_unrounded( const shape &s ) {
+      return shape_volume_unrounded( s.core );
+    }
+
   } // namespace geometric
 } // namespace styx
