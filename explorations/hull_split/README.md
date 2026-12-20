@@ -158,6 +158,20 @@ make_hull_dataf on vec3f points widens them into scratch, runs the double build 
 
 The time is the double build's: the conversion is 2 to 4% of a build, inside the noise. The cost is scratch: 15 to 20% more at its peak on hulls with many vertices, from the widened points (24 bytes each) and, mostly, the double hull held in scratch until it is converted.
 
+The float build then wrote its layout straight from the shared form (helpers::hull_form_leanf and hull_form_polygonsf), with no double hull: the same hull bit for bit, the same time, less scratch.
+
+| kind | points | vertices | scratch peak double KB | float, converted KB | float, direct KB |
+|---|---:|---:|---:|---:|---:|
+| sphere | 1024 | 910 | 766 | 915 (+19%) | 876 (+14%) |
+| sphere | 4096 | 2085 | 2428 | 2825 (+16%) | 2735 (+13%) |
+| noisy box | 4104 | 8 | 1005–2198 | 1133–2326 | 1133–2326 |
+| exact prism | 1024 | 1024 | 909 | 1096 (+21%) | 1028 (+13%) |
+| exact prism | 4096 | 4096 | 4963 | 5712 (+15%) | 5441 (+10%) |
+
+KB, the scratch arena's high water for one build, lower is better; in brackets the increase over the double build. The time stays 0.92 to 1.09 of the double build's over four runs, inside the noise.
+
+What is left of the gap is the widened points (24 bytes per point; all of it on the noisy box, whose hull has 8 vertices) and the fp64 copy of the vertices and normals, which the fp64 lowering of the split pieces and the error measures need.
+
 ---
 
 ### Build time

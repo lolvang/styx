@@ -461,14 +461,16 @@ namespace styx {
     const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
 
     // The float hulls of fp32 points, in one call: the points widened to fp64 in scratch, the
-    // double build there with the options given, and the hull converted into out as
-    // convert_hull_dataf and convert_polygon_hullf convert it. Every choice is the double
-    // build's on the same values, and the vertices are the widened points less the centroid,
-    // rounded to fp32 (the split pieces' corners lowered as the converter lowers them); the
+    // double build up to its shared form there with the options given, and the float layout
+    // written from the form into out; no double hull is written. The hull is the one
+    // convert_hull_dataf or convert_polygon_hullf makes of the double build's, bit for bit:
+    // every choice is the double build's on the same values, the vertices the widened points
+    // less the centroid rounded to fp32 (the split pieces' corners lowered again in fp32); the
     // centroid stays fp64, since it places the shape. The report is the double build's. Memory:
-    // out gets the float hull as the converter's; scratch the widened points (24 bytes per point)
-    // and the double build's out and scratch, all given back unless out and scratch are one
-    // arena, where the double hull stays below the float one.
+    // out gets the float hull as the converter's; scratch, besides the double build's own, the
+    // widened points (24 bytes per point) and an fp64 copy of the vertices and normals (24
+    // bytes per padded vertex and per face), all given back unless out and scratch are one
+    // arena, where they stay below the float hull.
     struct hull_dataf_placed {
       const hull_dataf *hull;     // nullptr when count is 0
       vec3              centroid; // the centre of mass, in the input's space

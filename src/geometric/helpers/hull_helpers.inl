@@ -1153,6 +1153,170 @@ namespace styx {
         return r;
       }
 
+      // The fp32 lean hull of an fp64 one, into out: the vertices and normals rounded, the split
+      // pieces' corners lowered again in fp32, the start table and counts copied. The adjacency
+      // (face edges, neighbours, corners across) is copied, or shared when it is already in out.
+      inline const hull_dataf *hull_round_lean(
+        const hull_data &h, mem::arena_ref out, bool copy_adjacency
+      ) {
+        hull_dataf *r     = out.push<hull_dataf>();
+        fp32       *x     = out.push_array<fp32>( h.padded_count );
+        fp32       *y     = out.push_array<fp32>( h.padded_count );
+        fp32       *z     = out.push_array<fp32>( h.padded_count );
+        fp32       *nx    = out.push_array<fp32>( h.face_count );
+        fp32       *ny    = out.push_array<fp32>( h.face_count );
+        fp32       *nz    = out.push_array<fp32>( h.face_count );
+        uint32      nbs   = h.vertex_count > 0 ? h.vertex_first[h.vertex_count] : 0;
+        fp32        bound = 0;
+        for( uint32 v = 0; v < h.padded_count; ++v ) {
+          x[v]            = fp32( h.x[v] );
+          y[v]            = fp32( h.y[v] );
+          z[v]            = fp32( h.z[v] );
+          const fp32 c[3] = { std::fabs( x[v] ), std::fabs( y[v] ), std::fabs( z[v] ) };
+          for( int k = 0; k < 3; ++k ) {
+            bound = c[k] > bound ? c[k] : bound;
+          }
+        }
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          nx[f] = fp32( h.normals[f].x );
+          ny[f] = fp32( h.normals[f].y );
+          nz[f] = fp32( h.normals[f].z );
+        }
+        const int64 tl = os::ticks();
+        if( h.piece_first != 0 ) {
+          // The pieces' own corners lowered again in fp32's rounding, parents first, as the
+          // double build did (hull_split_form); the pieces keep their face's normal.
+          // A piece has 3 or 4 corners (hull_piece_most). From its first edge u -> v: the
+          // third corner is the neighbour after u round v, and the last the neighbour before v
+          // round u, which is the third on a triangle. Its parent lies across the chord u -> last,
+          // so its corners run u, last, the neighbour after u round last, ..., the neighbour before
+          // last round u: on a triangle parent the same corner twice. Each pair of scans is
+          // independent.
+          static_assert( hull_piece_most == 4, "a piece's corners are found directly" );
+          uint32 ring[4], par[4];
+          vec3   others[2];
+          for( uint32 q = h.piece_first; q < h.face_count; ++q ) {
+            ring[0]         = h.face_edges[2 * q];
+            ring[1]         = h.face_edges[2 * q + 1];
+            ring[2]         = hull_after( h, ring[1], ring[0] );
+            const uint32 l  = hull_before( h, ring[0], ring[1] );
+            const uint32 n  = l == ring[2] ? 3 : 4;
+            ring[3]         = l;
+            par[0]          = ring[0];
+            par[1]          = l;
+            par[2]          = hull_after( h, l, ring[0] );
+            par[3]          = hull_before( h, ring[0], l );
+            const uint32 pn = par[3] == par[2] ? 3 : 4;
+            const uint32 ia = ring[0], ib = ring[n - 1];
+            const vec3   a( x[ia], y[ia], z[ia] ), b( x[ib], y[ib], z[ib] );
+            uint32       no = 0;
+            for( uint32 i = 0; i < pn; ++i ) {
+              if( par[i] != ia && par[i] != ib ) {
+                others[no++] = vec3( x[par[i]], y[par[i]], z[par[i]] );
+              }
+            }
+            const hull_chord_planes cp = hull_chord_planes_of( a, b, others, no, h.normals[q] );
+            for( uint32 i = 1; i + 1 < n; ++i ) {
+              const uint32 c = ring[i];
+              const vec3   p = hull_lower_point( vec3( x[c], y[c], z[c] ), cp, h.normals[q], true );
+              x[c]           = fp32( p.x );
+              y[c]           = fp32( p.y );
+              z[c]           = fp32( p.z );
+            }
+          }
+          bound = 0;
+          for( uint32 k = 0; k < h.padded_count; ++k ) {
+            const uint32 w  = k < h.vertex_count ? k : 0;
+            x[k]            = x[w];
+            y[k]            = y[w];
+            z[k]            = z[w];
+            const fp32 c[3] = { std::fabs( x[k] ), std::fabs( y[k] ), std::fabs( z[k] ) };
+            for( int j = 0; j < 3; ++j ) {
+              bound = c[j] > bound ? c[j] : bound;
+            }
+          }
+        }
+        temp_split_ticks[5] += os::ticks() - tl;
+        r->x  = x;
+        r->y  = y;
+        r->z  = z;
+        r->nx = nx;
+        r->ny = ny;
+        r->nz = nz;
+        if( copy_adjacency ) {
+          r->face_edges   = out.push_array<uint32>( h.face_edges, 2 * std::size_t( h.face_count ) );
+          r->vertex_first = out.push_array<uint32>( h.vertex_first, h.vertex_count + 1 );
+          r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
+          r->vertex_across =
+            h.vertex_across != nullptr ? out.push_array<uint32>( h.vertex_across, nbs ) : nullptr;
+        } else {
+          r->face_edges        = h.face_edges;
+          r->vertex_first      = h.vertex_first;
+          r->vertex_neighbours = h.vertex_neighbours;
+          r->vertex_across     = h.vertex_across;
+        }
+        r->vertex_count = h.vertex_count;
+        r->padded_count = h.padded_count;
+        r->face_count   = h.face_count;
+        r->dimension    = h.dimension;
+        for( int k = 0; k < 27; ++k ) {
+          r->starts[k] = h.starts[k];
+        }
+        r->bound       = bound;
+        r->volume      = h.volume;
+        r->piece_first = h.piece_first;
+        return r;
+      }
+
+      // The fp32 lean hull (hull_dataf) from the form, into out, without the fp64 hull's
+      // adjacency: the split and the fp64 lowering as hull_form_lean, on a copy of the vertices
+      // and normals in scratch; the neighbours, face edges and corners across straight into out;
+      // then the rounding as hull_round_lean, sharing them. The same hull as converting
+      // hull_form_lean's, bit for bit. wide is the fp64 hull (in scratch, the adjacency the fp32
+      // hull's), for the error measures until the caller gives the scratch back.
+      struct hull_leanf_written {
+        const hull_dataf *hull;
+        const hull_data  *wide;
+      };
+
+      inline hull_leanf_written hull_form_leanf(
+        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        const hull_split s = temp_split_faces ? hull_split_form( form, scratch ) :
+                                                hull_split{ form, nullptr, nullptr, 0 };
+        const hull_form &h = s.form;
+        hull_copied      c = hull_form_copy( h, scratch );
+        if( s.piece_first != 0 ) {
+          hull_lower_pieces( s, c );
+        }
+        const uint32          nf    = h.face_count;
+        const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
+        uint32               *edges = out.push_array<uint32>( 2 * std::size_t( nf ) );
+        for( uint32 f = 0; f < nf; ++f ) {
+          edges[2 * f]     = h.corners[h.face_first[f]];
+          edges[2 * f + 1] = h.corners[h.face_first[f] + 1];
+        }
+        hull_data *w         = scratch.push<hull_data>();
+        w->x                 = c.x;
+        w->y                 = c.y;
+        w->z                 = c.z;
+        w->normals           = c.normals;
+        w->face_edges        = edges;
+        w->vertex_first      = nb.first;
+        w->vertex_neighbours = nb.neighbours;
+        w->vertex_across = h.dimension == 3 ?
+                             hull_form_across( nb.first, nb.neighbours, h.vertex_count, nf, out ) :
+                             nullptr;
+        w->vertex_count  = h.vertex_count;
+        w->padded_count  = h.padded_count;
+        w->face_count    = nf;
+        w->dimension     = h.dimension;
+        w->volume        = h.volume;
+        w->piece_first   = s.piece_first;
+        hull_fill_starts( *w );
+        return { hull_round_lean( *w, out, false ), w };
+      }
+
       // ---- The angle merge (quickhull_options::merge_angle) -------------------------------------
 
       // idx[0 .. n) ordered by key (> 0), largest first to within a factor of 2: a counting sort
@@ -1566,6 +1730,94 @@ namespace styx {
         r->dimension                 = h.dimension;
         r->volume                    = h.volume;
         return r;
+      }
+
+      // The fp32 polygon hull of an fp64 one, into out: the vertices and normals rounded, each
+      // plane through its rounded first corner, the face lists copied.
+      inline const polygon_hullf *hull_round_polygons( const polygon_hull &h, mem::arena_ref out ) {
+        polygon_hullf *r       = out.push<polygon_hullf>();
+        fp32          *x       = out.push_array<fp32>( h.padded_count );
+        fp32          *y       = out.push_array<fp32>( h.padded_count );
+        fp32          *z       = out.push_array<fp32>( h.padded_count );
+        fp32          *nx      = out.push_array<fp32>( h.face_padded_count );
+        fp32          *ny      = out.push_array<fp32>( h.face_padded_count );
+        fp32          *nz      = out.push_array<fp32>( h.face_padded_count );
+        fp32          *offsets = out.push_array<fp32>( h.face_count );
+        fp32           bound   = 0;
+        for( uint32 v = 0; v < h.padded_count; ++v ) {
+          x[v]            = fp32( h.x[v] );
+          y[v]            = fp32( h.y[v] );
+          z[v]            = fp32( h.z[v] );
+          const fp32 c[3] = { std::fabs( x[v] ), std::fabs( y[v] ), std::fabs( z[v] ) };
+          for( int k = 0; k < 3; ++k ) {
+            bound = c[k] > bound ? c[k] : bound;
+          }
+        }
+        for( uint32 f = 0; f < h.face_padded_count; ++f ) {
+          nx[f] = fp32( h.nx[f] );
+          ny[f] = fp32( h.ny[f] );
+          nz[f] = fp32( h.nz[f] );
+        }
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          // The plane through the rounded first corner along the rounded normal, so the stored
+          // plane goes through the stored corners rather than the double ones.
+          uint32 v   = h.face_vertices[h.face_first[f]];
+          offsets[f] = fp32(
+            fp64( nx[f] ) * fp64( x[v] ) + fp64( ny[f] ) * fp64( y[v] ) +
+            fp64( nz[f] ) * fp64( z[v] )
+          );
+        }
+        uint32 corners       = h.face_first[h.face_count];
+        r->x                 = x;
+        r->y                 = y;
+        r->z                 = z;
+        r->nx                = nx;
+        r->ny                = ny;
+        r->nz                = nz;
+        r->offsets           = offsets;
+        r->face_first        = out.push_array<uint32>( h.face_first, h.face_count + 1 );
+        r->face_vertices     = out.push_array<uint32>( h.face_vertices, corners );
+        r->vertex_count      = h.vertex_count;
+        r->padded_count      = h.padded_count;
+        r->face_count        = h.face_count;
+        r->face_padded_count = h.face_padded_count;
+        r->dimension         = h.dimension;
+        r->bound             = bound;
+        r->volume            = h.volume;
+        return r;
+      }
+
+      // The fp32 polygon hull (polygon_hullf) from the form, into out: hull_round_polygons on an
+      // fp64 view of the form (its vertices and face lists, the normal arrays and plane offsets
+      // in scratch), so no fp64 polygon hull is written. The same hull as converting
+      // hull_form_polygons', bit for bit. wide is that view, for the error measures until the
+      // caller gives the scratch back.
+      struct hull_polygonsf_written {
+        const polygon_hullf *hull;
+        const polygon_hull  *wide;
+      };
+
+      inline hull_polygonsf_written hull_form_polygonsf(
+        const hull_form &h, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        const hull_normal_arrays n = hull_form_normal_arrays( h, scratch );
+        polygon_hull            *w = scratch.push<polygon_hull>();
+        w->x                       = h.x;
+        w->y                       = h.y;
+        w->z                       = h.z;
+        w->nx                      = n.nx;
+        w->ny                      = n.ny;
+        w->nz                      = n.nz;
+        w->offsets                 = hull_form_offsets( h, scratch );
+        w->face_first              = h.face_first;
+        w->face_vertices           = h.corners;
+        w->vertex_count            = h.vertex_count;
+        w->padded_count            = h.padded_count;
+        w->face_count              = h.face_count;
+        w->face_padded_count       = n.padded_count;
+        w->dimension               = h.dimension;
+        w->volume                  = h.volume;
+        return { hull_round_polygons( *w, out ), w };
       }
 
       // Writes the hull asked for: the shared form, then its layout.

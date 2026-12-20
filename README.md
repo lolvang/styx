@@ -747,9 +747,9 @@ const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena
 The float hull is placed at the double build's centroid; the conversion keeps it.
 
 Float hulls of fp32 points are one call. The points are widened to fp64 in scratch, the double
-build runs there with the options given, and the hull is converted into `out`, so only the float
-hull stays. Every choice is the double build's on the same values; the centroid stays fp64, since
-it places the shape. Each layout has both names and every options family:
+build runs there up to its shared form with the options given, and the float layout is written
+from the form into `out`; no double hull is written. The hull is the one the converter makes of
+the double build's, bit for bit, and the centroid stays fp64, since it places the shape. Each layout has both names and every options family:
 
 ```cpp
 hull_dataf_placed      make_hull_dataf( const vec3f *points, std::size_t count, mem::arena_ref out,
