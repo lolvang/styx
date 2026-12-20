@@ -226,7 +226,25 @@ Mean EPA iterations per query, lower is better.
 
 Time: ns per query as a ratio to the double hull's, best of 5, lower is better (below 1 = faster than the double hull). Distance and normal: the largest |distance difference| and the largest length of the normals' difference against the double hull, over both compilers and every level, lower is better. No EPA run stopped early in any variant.
 
-With exact supports, EPA at fp64's scale works 15 to 30% longer on resting stacks of float hulls than on the double hull, iterating on the fp32 rounding of the faces. Converging at 1 half of fp32's spacing brings the iterations below the double hull's and the time to 1.0 to 1.5 times its, and costs almost nothing in accuracy: the float hull at fp64's scale is already 2e-5 to 6e-5 off in normal on resting stacks, from its storage, and F1 is within 1.0 to 1.5 times of that, with distances 3e-7 against 2e-7. At 8 halves the time falls further, below the double hull's on some rows, but distances grow to 1e-6 and normals to 1e-4. The library converges at 1 half since (owner 2026-12-20, helpers::epa_storage_scale).
+With exact supports, EPA at fp64's scale works 15 to 30% longer on resting stacks of float hulls than on the double hull, iterating on the fp32 rounding of the faces. Converging at 1 half of fp32's spacing brings the iterations below the double hull's and the time to 1.0 to 1.5 times its, and costs almost nothing in accuracy: the float hull at fp64's scale is already 2e-5 to 6e-5 off in normal on resting stacks, from its storage, and F1 is within 1.0 to 1.5 times of that, with distances 3e-7 against 2e-7. At 8 halves the time falls further, below the double hull's on some rows, but distances grow to 1e-6 and normals to 1e-4.
+
+The library converged at 1 half for a commit (4e8a7e6), until explorations/float_shapes showed what these hull pairs could not. Against curved shapes (ellipsoids, capsules, cones, cylinders) and fine hulls EPA never lands on an exact face, and a looser depth lets the normal turn: contact() on float shapes turned normals of deep contacts by up to 0.039°, against 0.0042° for a 1e-7 turn in double and for the same shapes before. So the convergence scale was halved step by step, with the bound checks kept at 1 half.
+
+| convergence scale | normal angle max | resting EPA iterations F | time F / D, range | time F / D, median |
+|---|---:|---|---:|---:|
+| 1 | 0.039° | 3.37 / 3.77 / 4.15 | 1.0–1.5 | |
+| ½ | 0.019° | 3.63 / 4.15 / 4.33 | 1.04–1.50 | 1.13 |
+| ¼ | 0.016° | 3.90 / 4.41 / 4.58 | 1.06–1.54 | 1.17 |
+| ⅛ | 0.0081° | 4.10 / 4.60 / 4.80 | 1.10–1.56 | 1.20 |
+| 1/16 | 0.0088° | 4.33 / 4.83 / 5.11 | 1.11–1.62 | 1.23 |
+| 1/24 | 0.0046° | 4.37 / 5.00 / 5.18 | 1.13–1.63 | 1.23 |
+| 1/32 | 0.0047° | 4.38 / 5.01 / 5.23 | 1.13–1.63 | 1.23 |
+| 1/64 | 0.0042° | 4.44 / 5.05 / 5.28 | 1.14–1.63 | 1.25 |
+| 0 (bound checks only) | 0.0042° | 4.48 / 5.09 / 5.36 | 1.13–1.69 | 1.24 |
+
+Angle: the largest angle between float and double normals in float_shapes' contact queries at offset 0, in degrees, lower is better; it is the largest of one set of pairs, so it is noisy (⅛ below 1/16). Iterations: mean EPA iterations per query on the resting prisms of 148, 256 and 512 vertices (the double hull takes 3.50 / 4.14 / 4.59), lower is cheaper. Time: EPA time on the float hull over the double hull's, over those rows at every level with clang, above 1 = slower. The last three rows ran together.
+
+The speed comes from the first few halvings, and the normals return to the control's only from about 1/32 down, where the median time no longer moves. The library keeps the allowance in its bound checks only and converges at fp64's tolerance (owner 2026-12-20, helpers::epa_storage_scale). The epa mode compares the double hull with the library's float hull as it is; rerun so, it gives the F64 column again, both compilers, every level (the same iterations and errors, no early stops, resting time 1.11 to 1.73 of the double hull's).
 
 ## Conclusion
 

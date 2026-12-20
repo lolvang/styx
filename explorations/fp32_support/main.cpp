@@ -267,8 +267,8 @@ namespace {
   void set_variant( int v ) {
     // 0 original double, 1 widened double, 2 float as the library has it, 3 fp32 scan,
     // 4 fp32 scan with EPA's allowance in its upper-bound check: since that hook left the
-    // library (EPA now always allows half of fp32's spacing for float hulls), 4 runs as 3, and
-    // the README keeps its earlier results.
+    // library (EPA now always allows half of fp32's spacing for float hulls in its bound checks), 4
+    // runs as 3, and the README keeps its earlier results.
     gh::temp_fp32_scan = v >= 3;
   }
 

@@ -40,7 +40,7 @@ python msvc.py explore float-shapes
 
 ## What it showed
 
-2026-12-19, on the owner's Zen 5 machine, both compilers, the exploration built for the native CPU; rerun the same day on the library's float hulls, which gave the same accuracy numbers to the last digit. The accuracy numbers below are clang's. MSVC's random draws differ in the last digits (its libm), but its tables tell the same story: the same sizes of error, the same rows at zero, and the same capsule count changes.
+2026-12-19, on the owner's Zen 5 machine, both compilers, the exploration built for the native CPU; rerun the same day on the library's float hulls, which gave the same accuracy numbers to the last digit, and again on 2026-12-20 after the float builds (float hulls written from fp32 points, EPA allowing fp32's scale in its bound checks): the accuracy numbers again to the last digit, the timings below from that run. The accuracy numbers below are clang's. MSVC's random draws differ in the last digits (its libm), but its tables tell the same story: the same sizes of error, the same rows at zero, and the same capsule count changes.
 
 ### Sizes
 
@@ -123,14 +123,14 @@ make_hull_data (default tolerance 1e-3) on 2,000 points, given in double and giv
 
 | input | offset | vertices double | vertices float | gap | outside double | outside float | ms double | ms float |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| on an ellipsoid | 0 | 1,392 | 1,392 | 3.5e-8 | 1.1e-3 | 1.2e-3 | 0.58 | 0.58 |
-| on an ellipsoid | 1000 | 1,382 | 1,381 | 1.2e-3 | 1.1e-3 | 1.2e-3 | 0.55 | 0.55 |
-| in a ball | 0 | 114 | 114 | 3.9e-8 | 0 | 3.1e-8 | 0.063 | 0.060 |
-| in a ball | 1000 | 107 | 107 | 4.1e-5 | 0 | 3.9e-5 | 0.054 | 0.055 |
-| box sides, 1e-9 noise | 0 | 78 | 70 | 3.3e-4 | 2.9e-4 | 1.9e-4 | 0.105 | 0.094 |
-| box sides, 1e-9 noise | 1000 | 79 | 72 | 1.7e-4 | 4.2e-4 | 5.0e-4 | 0.099 | 0.098 |
+| on an ellipsoid | 0 | 1,392 | 1,392 | 3.5e-8 | 1.1e-3 | 1.2e-3 | 0.42 | 0.42 |
+| on an ellipsoid | 1000 | 1,382 | 1,381 | 1.2e-3 | 1.1e-3 | 1.2e-3 | 0.43 | 0.43 |
+| in a ball | 0 | 114 | 114 | 3.9e-8 | 0 | 3.1e-8 | 0.033 | 0.033 |
+| in a ball | 1000 | 107 | 107 | 4.1e-5 | 0 | 3.9e-5 | 0.031 | 0.032 |
+| box sides, 1e-9 noise | 0 | 78 | 70 | 3.3e-4 | 2.9e-4 | 1.9e-4 | 0.059 | 0.060 |
+| box sides, 1e-9 noise | 1000 | 79 | 72 | 1.7e-4 | 4.2e-4 | 5.0e-4 | 0.056 | 0.057 |
 
-Every build succeeded and each stayed within its tolerance of the input, so Quickhull is as robust on float-rounded input as on double. The hulls differ by the rounding where the simplification has a clear choice, and by up to its tolerance where it has many near-equal ones (the noisy box sides, where float's rounding puts the noise on exact planes). The conversion costs nothing measurable.
+Every build succeeded and each stayed within its tolerance of the input, so Quickhull is as robust on float-rounded input as on double. The hulls differ by the rounding where the simplification has a clear choice, and by up to its tolerance where it has many near-equal ones (the noisy box sides, where float's rounding puts the noise on exact planes). The conversion costs nothing measurable. The builds take 0.5 to 0.75 of their time in the first run (2026-12-19); the cause was not traced.
 
 The climbing support walks a hull's adjacency, so it needs the hull to stay convex along its edges. On hulls built in double with tolerance 0 and stored in float (4,000 vertices on an ellipsoid; 1,978 on a sphere with 1e-3 noise), it found the same vertex as a scan of the rounded vertices in all 200,000 random directions, on both compilers.
 
@@ -142,27 +142,27 @@ contact() over 4,000 of the pairs above, in ns per query, the best of 7; lower i
 
 | compiler | double | core | ratio |
 |---|---:|---:|---:|
-| clang | 1,926 | 1,900 | 0.99 |
-| MSVC | 2,273 | 2,277 | 1.00 |
+| clang | 2,089 | 1,986 | 0.95 |
+| MSVC | 2,292 | 2,356 | 1.03 |
 
 support() on a placed hull shape, the double hull against the library's float hull, in ns per call, the best of 7; lower is better; ratio = float / double. The small hull scans its vertices, the large one climbs. Each compiler's own draws, so the vertex counts differ.
 
 | hull | vertices (clang, MSVC) | clang double | clang float | ratio | MSVC double | MSVC float | ratio |
 |---|---|---:|---:|---:|---:|---:|---:|
-| 50 points in a ball | 27, 24 | 15.3 | 15.2 | 0.99 | 13.8 | 15.5 | 1.13 |
-| 2,000 on an ellipsoid | 1,421, 1,402 | 34.2 | 40.1 | 1.18 | 47.7 | 51.8 | 1.09 |
+| 50 points in a ball | 27, 24 | 15.7 | 16.0 | 1.02 | 13.9 | 15.8 | 1.14 |
+| 2,000 on an ellipsoid | 1,421, 1,402 | 36.1 | 40.7 | 1.13 | 49.2 | 52.2 | 1.06 |
 
 The library's vertex scan, batch::furthest_along, over n vertices in x, y and z arrays of fp64 and of fp32 (widened as they load), in ns per scan, the best of 7; lower is better; ratio = float / double.
 
 | n | clang double | clang float | ratio | MSVC double | MSVC float | ratio |
 |---:|---:|---:|---:|---:|---:|---:|
-| 16 | 3.2 | 4.0 | 1.25 | 3.3 | 4.2 | 1.29 |
-| 64 | 8.5 | 11.9 | 1.41 | 8.9 | 11.7 | 1.32 |
-| 512 | 57.3 | 88.8 | 1.55 | 73.3 | 84.3 | 1.15 |
-| 4,096 | 479 | 699 | 1.46 | 617 | 667 | 1.08 |
-| 1,048,576 | 218,318 | 183,253 | 0.84 | 224,906 | 182,406 | 0.81 |
+| 16 | 3.3 | 4.1 | 1.22 | 3.4 | 4.2 | 1.26 |
+| 64 | 8.5 | 12.0 | 1.41 | 8.9 | 11.8 | 1.32 |
+| 512 | 57.9 | 89.5 | 1.55 | 74.4 | 85.0 | 1.14 |
+| 4,096 | 489 | 704 | 1.44 | 625 | 671 | 1.07 |
+| 1,048,576 | 227,206 | 191,029 | 0.84 | 201,218 | 176,794 | 0.88 |
 
-Float storage doesn't make queries faster in cache, and doesn't make them measurably slower: contact() on float cores takes the same time as on double ones. The support pays for the widening where it reads many vertices: the climb on the large hull by 9-18%, and the library's scan by 25-55% with clang and 8-32% with MSVC while the vertices are in cache. The scan wins only where memory sets the pace, at a million vertices (0.81 to 0.84), as in the packed float3 exploration. Making the float scan itself cheaper (fp32 dot products, say) is mixed precision's question, below.
+Float storage doesn't make queries faster in cache, and doesn't make them measurably slower: contact() on float cores takes the same time as on double ones (0.95 to 1.03). The support pays for the widening where it reads many vertices: the climb on the large hull by 6-13%, and the library's scan by 22-55% with clang and 7-32% with MSVC while the vertices are in cache. The scan wins only where memory sets the pace, at a million vertices (0.84 to 0.88), as in the packed float3 exploration. Making the float scan itself cheaper (fp32 dot products, say) is mixed precision's question, below.
 
 ---
 
@@ -170,7 +170,7 @@ Float storage doesn't make queries faster in cache, and doesn't make them measur
 
 Storing shapes in float and computing in double costs no robustness, as long as the position stays in double (or in float relative to a nearby double origin), and a float rotation is renormalised when it is read. The simplest form keeps the whole pose in double and stores only the core in float: it needs no renormalising, keeps a solver's state exact, and moves results least. Under those rules, contact queries, both manifolds, the climbing support and Quickhull all move only by what a 1e-7 turn in double does: errors of about 1e-8 relative to the shapes' size, no status flips, no extra unconverged queries, and no failed or invalid hulls. A position in float fails where it always does: 6e-6 off at 100 units from the origin, 5e-4 at 10,000, with normals flipping in near-touching pairs.
 
-What it buys is memory: a hull's coordinates and normals take 41% of the bytes, 61% with its adjacency. It doesn't buy speed: contact() takes the same time, the climbing support on a large hull is 9-18% slower and the vertex scan up to about 55% slower in cache. Only scans over very many vertices get faster.
+What it buys is memory: a hull's coordinates and normals take 41% of the bytes, 61% with its adjacency. It doesn't buy speed: contact() takes the same time, the climbing support on a large hull is 6-13% slower and the vertex scan up to about 55% slower in cache. Only scans over very many vertices get faster.
 
 So float storage pays where memory is the constraint: many hulls, large scenes, or a compact file format (the binary scene format the packed float3 exploration pointed to). It doesn't pay for speed. The owner decided to offer it beside the double types (2026-12-19): the library now has float hulls, as the pose-in-double, core-in-float form, and the hulls are most of a shape's memory. A float header for the rest of a shape (its pose and core numbers in fp32) was tried and dropped: it would save 32 to 64 bytes of a shape's 128 at no measurable cost per query (contact() converting such a header per query took the same time), and only beat double in a stream over a million shapes doing little per shape. But a shape is small, so it stays all fp64 for consistency, and float storage is for hull data only (owner 2026-12-19). The exploration no longer measures it.
 

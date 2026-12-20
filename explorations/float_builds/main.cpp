@@ -741,8 +741,8 @@ namespace {
     }
   }
   // EPA on today's float hulls (split faces, the climb reading the corners across them), as
-  // the library runs it: converging at half of fp32's spacing at a float hull's largest
-  // coordinate (helpers::epa_storage_scale), against the double hull.
+  // the library runs it: allowing half of fp32's spacing at a float hull's largest coordinate
+  // in its bound checks (helpers::epa_storage_scale), against the double hull.
   void epa_scale( bool quick ) {
 #if defined( VECMATH_V4 )
     const char *level = "v4";
@@ -791,7 +791,8 @@ namespace {
     std::printf(
       "\n## EPA's scale on float hulls (level %s)\n\n"
       "%u gjk_epa_contact queries per row between %u hulls; F is the library's float hull "
-      "(convert_hull_dataf, EPA converging at half of fp32's spacing), D the double hull. EPA: "
+      "(convert_hull_dataf, EPA allowing half of fp32's spacing in its bound checks), D the double "
+      "hull. EPA: "
       "mean iterations per query; early: F's runs that stopped other than converged; time: ns "
       "per query, best of 5, and F's as a ratio to D's (lower is better); distance and normal: "
       "the largest |distance difference| and normals' difference against D (lower is "

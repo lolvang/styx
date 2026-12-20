@@ -23050,10 +23050,9 @@ namespace styx {
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
     );
     // Shapes of the float hulls (make_hull_dataf, make_polygon_hullf), the same way. They behave
-    // as shapes of double hulls holding the widened values (up to ties, see hull_dataf), except
-    // that EPA converges at half of fp32's spacing at the hull's largest coordinate rather than
-    // fp64's, and mix freely with every other kind: each query reads each shape through its own
-    // kind.
+    // as shapes of double hulls holding the widened values (up to ties, see hull_dataf, and
+    // EPA's bound checks, which allow half of fp32's spacing at the hull's largest coordinate),
+    // and mix freely with every other kind: each query reads each shape through its own kind.
     shape make_hull(
       const vec3 &position, const quat &rotation, const hull_dataf *hull, fp64 radius = 0
     );
@@ -31311,12 +31310,14 @@ namespace styx {
       // 3 passed the upper bound, 4 iteration cap, 5 converged, 6 horizon below 3 edges.
       inline uint32 temp_epa_exit = 0;
 
-      // The scale of a shape's stored values, which EPA converges to and allows in its bounds:
-      // half of fp32's spacing at a float hull's largest coordinate, 0 for every other shape.
-      // Below it a float hull's faces are bent by its rounding, so EPA converging further only
-      // iterates on that rounding (explorations/float_builds, "EPA's scale on today's float
-      // hulls": 15 to 30% more iterations on resting stacks at fp64's scale, for normals within
-      // 1.5 times of the same error).
+      // The scale of a shape's stored values, which EPA allows in its bound checks: half of
+      // fp32's spacing at a float hull's largest coordinate, 0 for every other shape. A float
+      // hull's faces are bent by its rounding up to about that, so a support or a face may miss
+      // the true one by it. EPA still converges at fp64's tolerance: converging at this scale
+      // saved resting stacks of float hulls their 15 to 30% extra iterations but turned normals
+      // against curved shapes by up to 0.04 degrees, ten times a 1e-7 turn's, and the fractions
+      // that kept the normals (1/32 and below) saved nothing in median time
+      // (explorations/float_builds, "EPA's scale on today's float hulls").
       inline fp64 epa_storage_scale( const shape_core &c ) {
         switch( c.type ) {
           case shape_hullf: {
@@ -31664,12 +31665,11 @@ namespace styx {
             }
             const gjk_vertex v = epa_support( a, b, face.normal );
             ++iterations;
-            const fp64 h = dot( face.normal, v.w );
-            upper        = h < upper ? h : upper;
-            fp64 tol     = epa_relative_tolerance * face.offset > eps ?
-                             epa_relative_tolerance * face.offset :
-                             eps;
-            tol          = serr > tol ? serr : tol;
+            const fp64 h   = dot( face.normal, v.w );
+            upper          = h < upper ? h : upper;
+            const fp64 tol = epa_relative_tolerance * face.offset > eps ?
+                               epa_relative_tolerance * face.offset :
+                               eps;
             if( h - face.offset <= tol ) {
               converged     = true;
               temp_epa_exit = 5;

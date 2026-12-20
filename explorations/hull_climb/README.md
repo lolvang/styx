@@ -192,3 +192,16 @@ Float hull query time with the widened scan divided by with the climb, the range
 
 Float hulls have their own limit since (hull_climb_verticesf): 256 at avx and up and 64 at v2, the double hulls' elsewhere; it gains about 5 to 10% per query from 256 to 320 vertices at avx and up and about 5% from 64 to 96 at v2. A float hull between the two limits climbs where its widened double hull scans, so on tied vertices the two may answer differently; the owner allowed that (2026-12-19): a different representation may change results within rounding.
 
+Rerun on 2026-12-20 after the float builds (float hulls built from fp32 points with split, lowered faces; the climb reading the corners across them; EPA allowing fp32's scale in its bound checks), every level, both compilers. Float hull query time with the widened scan divided by with the climb, mean of sphere, ellipsoid and prism at each point count (the 256-point prisms have 148 vertices), clang / MSVC; above 1 means the climb wins.
+
+| points | scalar | v1 | v2 | avx | v3 | v4 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 1.10 / 1.53 | 0.98 / 0.82 | 0.89 / 0.82 | 0.82 / 0.70 | 0.77 / 0.70 | 0.75 / 0.70 |
+| 64 | 1.19 / 2.01 | 1.10 / 0.92 | 1.06 / 0.92 | 0.87 / 0.76 | 0.82 / 0.75 | 0.81 / 0.76 |
+| 96 | 1.30 / 2.23 | 1.23 / 0.99 | 1.13 / 1.01 | 0.90 / 0.80 | 0.89 / 0.79 | 0.85 / 0.79 |
+| 128 | 1.37 / 2.43 | 1.35 / 1.20 | 1.31 / 1.20 | 0.97 / 0.84 | 0.93 / 0.84 | 0.92 / 0.83 |
+| 192 | 1.62 / 2.78 | 1.61 / 1.38 | 1.59 / 1.38 | 1.05 / 0.88 | 1.03 / 0.89 | 1.02 / 0.89 |
+| 256 | 1.71 / 2.93 | 1.71 / 1.44 | 1.73 / 1.42 | 1.12 / 0.92 | 1.07 / 0.93 | 1.03 / 0.92 |
+| 320 | 2.10 / 3.79 | 2.11 / 1.75 | 2.22 / 1.76 | 1.33 / 1.05 | 1.29 / 1.06 | 1.25 / 1.08 |
+
+Averaged over both compilers the float climb still breaks even at about 256 points at avx and up and between 64 and 96 at v2, so hull_climb_verticesf stays. The compilers part more than before: clang's float climb pays from about 176 points at avx and up, MSVC's from about 290. Prisms lose less climbing than in the first float run (with clang about 10% against 22% at 148 to 190 vertices at avx and up).

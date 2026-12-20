@@ -1005,10 +1005,9 @@ move in, and ellipsoids and hulls are used as they are.
 On boxes and hulls EPA ends on a face of A - B and its depth matches the separating axis test to
 rounding. On curved cores it converges slowly, one support point per step: it stops within 1e-9
 of the depth (relative), or at 128 iterations with `converged` false, which happened to about 1 in
-400 deep pairs of curved shapes in the tests. With a float hull in the pair it stops instead within
-half of fp32's spacing at each float hull's largest coordinate, the scale its stored faces are bent
-to: converging further only iterates on their rounding (15 to 30% more iterations on resting
-stacks, for normals no closer; explorations/float_builds). When rounding breaks the polytope near the end, EPA
+400 deep pairs of curved shapes in the tests. With a float hull in the pair its bound checks allow
+half of fp32's spacing at each float hull's largest coordinate, by which the stored faces may be
+bent, while it still converges at fp64's tolerance. When rounding breaks the polytope near the end, EPA
 keeps the last face that was right. Cores that overlap with no volume between them (crossing
 segments, discs in one plane, spheres with one centre) need no move at all, so the depth is the
 radii, along the direction given or a chosen one. Every level of one FMA family gives the same

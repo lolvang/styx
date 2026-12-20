@@ -141,10 +141,33 @@ The library's filtered scan (furthest_along_filtered) has the same check, so it 
 
 At scalar, where hulls of 32 vertices or more climb, W and F stop EPA early on prisms just as S does (3–37 per 2,048 queries). The fp32 scan does not run there. Counting on the queries' own support calls, the climb on the widened float values stopped short in 170–5,900 support calls per 2,048 queries, by up to 6.7e-6 along a unit d. On the original double hulls it stopped short by at most 2e-14, which is below EPA's tolerance.
 
-Rounding the vertices to fp32 leaves the nearly flat caps slightly non-convex, so the climb can stop on a local maximum. Random directions don't show it (the `climb` check found no shortfall): EPA asks along face normals, where the cap's vertices nearly tie. This affects the library's float hulls today, at every level, from their climb limit up. The shortfall is about 50 times the fp32 scan's.
+Rounding the vertices to fp32 leaves the nearly flat caps slightly non-convex, so the climb can stop on a local maximum. Random directions don't show it (the `climb` check found no shortfall): EPA asks along face normals, where the cap's vertices nearly tie. This affected the library's float hulls at every level, from their climb limit up. The shortfall was about 50 times the fp32 scan's. The rerun below shows it gone.
+
+---
+
+### Rerun on today's float hulls
+
+Rerun on 2026-12-20, both compilers, every level, after the float builds: the float hulls are now built from fp32 points with their faces split and lowered, the climb reads the corners across its faces, and EPA allows half of fp32's spacing at a float hull's largest coordinate in its bound checks for every float hull (explorations/float_builds). The per-shape allowance of variant E left the library with that, so E now runs as S, an fp32 scan with the library's allowance.
+
+The library's float hull F no longer stops EPA early or leaves a query unconverged at any level, the climbing ones included: the climb's shortfall is gone. Its errors against W are those of storage, as before (largest distance 3e-7, normal 3e-5 on resting stacks).
+
+The fp32 scan S, with the library's smaller allowance (half of fp32's spacing rather than the scan's own bound of 8 u √3 times the hull's largest coordinate), stopped EPA early in one query of 2,048 on resting prisms of 64 and 128 points at v3 and v4, in contact() and manifold, with errors within storage (distance 2e-7, normal 5e-6). Elsewhere it matches the earlier E: distances within 2e-7, normals within 2e-5 on resting stacks and 7e-6 on random pairs, no status changed.
+
+S / F for contact(), ns per query as before (below 1 = S faster; first number clang, second MSVC):
+
+| level | sphere 16 | sphere 64 | sphere 256 | prism 64 | prism 256 | resting 64 | resting 256 |
+|---|---|---|---|---|---|---|---|
+| scalar | 0.97, 0.96 | 1.00, 1.00 | 0.98, 1.02 | 0.99, 1.00 | 1.02, 0.99 | 0.99, 0.98 | 0.98, 0.97 |
+| v1 | 0.97, 0.92 | 0.97, 1.05 | 0.99, 0.97 | 1.00, 0.99 | 1.02, 0.98 | 0.99, 0.98 | 0.97, 0.97 |
+| v2 | 0.93, 0.93 | 0.96, 0.93 | 0.99, 1.00 | 0.98, 0.99 | 0.99, 0.96 | 0.99, 0.98 | 0.99, 1.02 |
+| avx | 1.01, 1.02 | 0.92, 0.93 | 0.78, 0.90 | 0.87, 0.92 | 0.85, 1.06 | 0.83, 0.81 | 0.76, 1.01 |
+| v3 | 0.99, 1.02 | 0.92, 0.93 | 0.77, 0.89 | 0.91, 0.90 | 0.84, 1.08 | 0.82, 0.83 | 0.78, 1.08 |
+| v4 | 1.03, 1.02 | 0.97, 0.94 | 0.81, 0.89 | 0.93, 0.92 | 0.88, 1.07 | 0.84, 0.86 | 0.82, 1.06 |
+
+The picture is the earlier one: from avx up the fp32 scan saves 5 to 25% from 64 vertices on with clang, and with MSVC on spheres and up to 128-point prisms, while 256-point prisms (148 vertices) under MSVC lose 6 to 8%.
 
 ## Conclusion
 
 Not decided. The fp32 scan with EPA's allowance in its upper-bound check is as accurate as the fp32 storage itself, and 5–30% faster at avx and up from 64 vertices on, with both compilers. Taking it means adding the per-shape allowance to EPA in the library.
 
-The float hulls' climb needs a fix either way: an allowance large enough for it, or float hulls built so that they stay convex after rounding.
+The float hulls' climb needed a fix either way. It got one in the float builds: the climb reads the corners across its faces, and the rerun shows no early stops on float hulls at any level. Whether to take the fp32 scan is left to mixed precision; with the library's allowance it would need its own bound in EPA's checks to lose its rare early stop.
