@@ -218,7 +218,7 @@ namespace styx {
     // relative to the geometry beyond what its comment says, so a generator can move the origin
     // (the frustum stores both cap heights).
     union shape_params {
-      fp64 values[4]; // every parameter at once; shape_params p = {} zeroes them all
+      fp64 values[5]; // every parameter at once; shape_params p = {} zeroes them all
       struct {
         fp64 half_length; // the ends are at y = +-half_length
       } segment;
@@ -230,12 +230,18 @@ namespace styx {
       } disc;
       struct {
         fp64 radius_x, radius_z;
+        // derived, computed by make_ellipse: its average width over all directions, a quarter
+        // of its perimeter (an elliptic integral); change the radii only through make_ellipse
+        fp64 mean_width;
       } ellipse;
       struct {
         fp64 half_x, half_y, half_z;
       } box;
       struct {
         fp64 radius_x, radius_y, radius_z;
+        // derived, computed by make_ellipsoid: its surface area and its average width over all
+        // directions (elliptic integrals); change the radii only through make_ellipsoid
+        fp64 area, mean_width;
       } ellipsoid;
       struct {
         fp64 half_height, radius; // the caps are at y = +-half_height

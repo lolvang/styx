@@ -4,7 +4,8 @@ namespace styx {
   namespace geometric {
     namespace scene_file_helpers {
       // The kinds' names in the file, by shape_type, and how many of the core's sizes each has
-      // (hulls: their vertices instead).
+      // (hulls: their vertices instead). The ellipse's and ellipsoid's derived measures follow
+      // their radii in the parameters and are not written; the reader computes them.
       constexpr const char *kind_names[11] = { "point",   "segment", "rectangle",   "disc",
                                                "ellipse", "box",     "ellipsoid",   "cylinder",
                                                "frustum", "hull",    "polygon_hull" };
@@ -613,6 +614,17 @@ namespace styx {
             } else {
               for( uint32 i = 0; i < kind_sizes[kind]; ++i ) {
                 o.body.core.params.values[i] = r.number();
+              }
+              // the derived measures, which the file doesn't hold
+              shape_params &p = o.body.core.params;
+              if( kind == shape_ellipse ) {
+                p.ellipse.mean_width =
+                  helpers::ellipse_mean_width( p.ellipse.radius_x, p.ellipse.radius_z );
+              } else if( kind == shape_ellipsoid ) {
+                const fp64 a = p.ellipsoid.radius_x, b = p.ellipsoid.radius_y;
+                const fp64 c           = p.ellipsoid.radius_z;
+                p.ellipsoid.area       = helpers::ellipsoid_area( a, b, c );
+                p.ellipsoid.mean_width = helpers::ellipsoid_mean_width( a, b, c );
               }
             }
             while( !r.done() && r.failed == nullptr ) {

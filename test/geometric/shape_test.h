@@ -87,6 +87,57 @@ namespace styx {
       CHECK( alignof( shape ) == 32 );
     }
 
+    // Carlson's RG at closed forms, and the measures made from it against independent values
+    // (numpy, 2026-12-20: direct integrals of the perimeter and of the ellipsoid's area).
+    TEST_CASE( "shape: Carlson's integrals and the stored measures" ) {
+      const fp64 pi = 3.14159265358979323846;
+      CHECK( std::fabs( geometric::helpers::carlson_rg( 4, 4, 4 ) - 2 ) < 1e-15 );
+      CHECK( std::fabs( geometric::helpers::carlson_rg( 0, 9, 9 ) - pi * 3 / 4 ) < 1e-15 );
+      CHECK( std::fabs( geometric::helpers::carlson_rg( 0, 0, 9 ) - 1.5 ) < 1e-15 );
+      CHECK( geometric::helpers::carlson_rg( 0, 0, 0 ) == 0 );
+      // RF( 0, 1, 2 ) = Gamma( 1/4 )^2 / ( 4 sqrt( 2 pi ) ), and Carlson's (1995) test values
+      // RD( 0, 2, 1 ) and RG( 2, 3, 4 ), given to 14 digits
+      CHECK( std::fabs( geometric::helpers::carlson_rf( 0, 1, 2 ) - 1.3110287771460599 ) < 1e-15 );
+      CHECK( std::fabs( geometric::helpers::carlson_rd( 0, 2, 1 ) - 1.7972103521034 ) < 1e-12 );
+      CHECK( std::fabs( geometric::helpers::carlson_rg( 2, 3, 4 ) - 1.7255030280692 ) < 1e-12 );
+      // RG is symmetric: every order gives the same value
+      const fp64 g = geometric::helpers::carlson_rg( 0.3, 2, 5 );
+      CHECK( std::fabs( geometric::helpers::carlson_rg( 5, 0.3, 2 ) - g ) < 1e-15 );
+      CHECK( std::fabs( geometric::helpers::carlson_rg( 2, 5, 0.3 ) - g ) < 1e-15 );
+
+      // An ellipse of radii 3 and 1: perimeter 13.364893220555256 (a periodic trapezoid
+      // integral), a quarter of it as mean width.
+      const shape e = make_ellipse( vec3( 0, 0, 0 ), quat::identity(), 3, 1 );
+      CHECK( std::fabs( e.core.params.ellipse.mean_width - 13.364893220555256 / 4 ) < 1e-13 );
+      // A circle's is pi r / 2, a segment's (a zero radius) half its length.
+      CHECK(
+        std::fabs(
+          make_ellipse( vec3(), quat::identity(), 2, 2 ).core.params.ellipse.mean_width - pi
+        ) < 1e-14
+      );
+      CHECK(
+        std::fabs(
+          make_ellipse( vec3(), quat::identity(), 0, 2 ).core.params.ellipse.mean_width - 2
+        ) < 1e-14
+      );
+
+      // An ellipsoid of radii 1, 2 and 3: area 48.882146302583 (a Gauss-Legendre integral of
+      // the parametric surface) and mean width 4.2024635749351 (its mean width over directions).
+      const shape s = make_ellipsoid( vec3( 0, 0, 0 ), quat::identity(), vec3( 1, 2, 3 ) );
+      CHECK( std::fabs( s.core.params.ellipsoid.area - 48.882146302583 ) < 1e-10 );
+      CHECK( std::fabs( s.core.params.ellipsoid.mean_width - 4.2024635749351 ) < 1e-11 );
+      // A sphere: area 4 pi r^2, mean width 2 r.
+      const shape b = make_ellipsoid( vec3(), quat::identity(), vec3( 2, 2, 2 ) );
+      CHECK( std::fabs( b.core.params.ellipsoid.area - 16 * pi ) < 1e-13 );
+      CHECK( std::fabs( b.core.params.ellipsoid.mean_width - 4 ) < 1e-14 );
+      // A zero radius is the flat ellipse: twice its area, and its mean width.
+      const shape f = make_ellipsoid( vec3(), quat::identity(), vec3( 3, 0, 1 ) );
+      CHECK( std::fabs( f.core.params.ellipsoid.area - 2 * pi * 3 ) < 1e-13 );
+      CHECK(
+        std::fabs( f.core.params.ellipsoid.mean_width - e.core.params.ellipse.mean_width ) < 1e-14
+      );
+    }
+
     TEST_CASE( "shape: support points of the cores" ) {
       vec3 o( 0, 0, 0 );
       quat q = quat::identity();

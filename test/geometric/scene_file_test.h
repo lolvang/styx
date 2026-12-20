@@ -98,6 +98,13 @@ namespace styx {
         CHECK( s.rotation.w == shapes[i].rotation.w );
         CHECK( s.core.radius == shapes[i].core.radius );
         CHECK( same_support( s, shapes[i] ) );
+        // every parameter, the ellipse's and ellipsoid's derived measures included (a hull's
+        // is a pointer to the hull read back)
+        if( s.core.type != shape_hull && s.core.type != shape_polygon_hull ) {
+          for( int k = 0; k < 5; ++k ) {
+            CHECK( s.core.params.values[k] == shapes[i].core.params.values[k] );
+          }
+        }
         CHECK( same( first.objects[i].colour, vec3( 0.1 * i, 0.5, 1 ) ) );
         CHECK( first.objects[i].casts_shadow == ( i != 3 ) );
         CHECK( first.objects[i].style == scene_style( i % 3 ) );

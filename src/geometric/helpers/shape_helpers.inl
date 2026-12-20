@@ -107,6 +107,106 @@ namespace styx {
         return m.moment / m.volume;
       }
 
+      // ---- Carlson's symmetric elliptic integrals ----------------------------------------------
+
+      // RF( x, y, z ), for x, y, z >= 0 with at most one of them 0, by Carlson's duplication
+      // (Carlson 1995, as in Numerical Recipes): each step moves the three values a quarter of the
+      // way together, until they are within 8e-4 of their mean, and the series' truncation error,
+      // about that to the sixth power, is below fp64's rounding. About ten steps.
+      inline fp64 carlson_rf( fp64 x, fp64 y, fp64 z ) {
+        fp64 mean = ( x + y + z ) / 3, dx = 0, dy = 0, dz = 0;
+        for( int step = 0; step < 64; ++step ) {
+          mean = ( x + y + z ) / 3;
+          dx   = 1 - x / mean;
+          dy   = 1 - y / mean;
+          dz   = 1 - z / mean;
+          if( std::fabs( dx ) < 8e-4 && std::fabs( dy ) < 8e-4 && std::fabs( dz ) < 8e-4 ) {
+            break;
+          }
+          const fp64 sx = sqrt( x ), sy = sqrt( y ), sz = sqrt( z );
+          const fp64 l = sx * ( sy + sz ) + sy * sz;
+          x            = ( x + l ) / 4;
+          y            = ( y + l ) / 4;
+          z            = ( z + l ) / 4;
+        }
+        const fp64 e2 = dx * dy - dz * dz, e3 = dx * dy * dz;
+        return ( 1 + ( e2 / 24 - 0.1 - 3 * e3 / 44 ) * e2 + e3 / 14 ) / sqrt( mean );
+      }
+
+      // RD( x, y, z ), for x, y >= 0 with at most one of them 0 and z > 0, the same way.
+      inline fp64 carlson_rd( fp64 x, fp64 y, fp64 z ) {
+        fp64 sum = 0, scale = 1, mean = ( x + y + 3 * z ) / 5, dx = 0, dy = 0, dz = 0;
+        for( int step = 0; step < 64; ++step ) {
+          mean = ( x + y + 3 * z ) / 5;
+          dx   = 1 - x / mean;
+          dy   = 1 - y / mean;
+          dz   = 1 - z / mean;
+          if( std::fabs( dx ) < 8e-4 && std::fabs( dy ) < 8e-4 && std::fabs( dz ) < 8e-4 ) {
+            break;
+          }
+          const fp64 sx = sqrt( x ), sy = sqrt( y ), sz = sqrt( z );
+          const fp64 l = sx * ( sy + sz ) + sy * sz;
+          sum += scale / ( sz * ( z + l ) );
+          scale /= 4;
+          x = ( x + l ) / 4;
+          y = ( y + l ) / 4;
+          z = ( z + l ) / 4;
+        }
+        const fp64 ea = dx * dy, eb = dz * dz, ec = ea - eb, ed = ea - 6 * eb, ee = ed + 2 * ec;
+        const fp64 c1 = 3.0 / 14, c2 = 1.0 / 6, c3 = 9.0 / 22, c4 = 3.0 / 26;
+        const fp64 series = 1 + ed * ( -c1 + c3 / 4 * ed - 1.5 * c4 * dz * ee ) +
+                            dz * ( c2 * ee + dz * ( -c3 * ec + dz * c4 * ea ) );
+        return 3 * sum + scale * series / ( mean * sqrt( mean ) );
+      }
+
+      // RG( x, y, z ), for x, y, z >= 0: the mean of sqrt( x u.x^2 + y u.y^2 + z u.z^2 ) over the
+      // unit vectors u. From RF and RD (DLMF 19.21.10) with the middle value as z, so its
+      // product term adds rather than cancels; with two of them 0 it is half the root of the
+      // third.
+      inline fp64 carlson_rg( fp64 x, fp64 y, fp64 z ) {
+        // sort so that a <= b <= c
+        fp64 a = x, b = y, c = z, t = 0;
+        if( a > b ) {
+          t = a;
+          a = b;
+          b = t;
+        }
+        if( b > c ) {
+          t = b;
+          b = c;
+          c = t;
+        }
+        if( a > b ) {
+          t = a;
+          a = b;
+          b = t;
+        }
+        if( b <= 0 ) {
+          return sqrt( c ) / 2;
+        }
+        // z = b, the middle value: ( a - b ) ( c - b ) <= 0
+        return ( b * carlson_rf( a, c, b ) - ( a - b ) * ( c - b ) * carlson_rd( a, c, b ) / 3 +
+                 sqrt( a * c / b ) ) /
+               2;
+      }
+
+      // An ellipse's mean width, for radii a and b: 2 RG( 0, a^2, b^2 ), a quarter of its
+      // perimeter, which is 8 RG( 0, a^2, b^2 ).
+      inline fp64 ellipse_mean_width( fp64 a, fp64 b ) { return 2 * carlson_rg( 0, a * a, b * b ); }
+
+      // An ellipsoid's surface area, for radii a, b and c: 4 pi a b c RG( 1/a^2, 1/b^2, 1/c^2 ),
+      // written as 4 pi RG( b^2 c^2, a^2 c^2, a^2 b^2 ) (RG is homogeneous of degree 1/2), which
+      // holds for a zero radius too: twice the flat ellipse's area.
+      inline fp64 ellipsoid_area( fp64 a, fp64 b, fp64 c ) {
+        return 4 * 3.14159265358979323846 *
+               carlson_rg( b * b * c * c, a * a * c * c, a * a * b * b );
+      }
+
+      // An ellipsoid's mean width: 2 RG( a^2, b^2, c^2 ); 2 r for a sphere.
+      inline fp64 ellipsoid_mean_width( fp64 a, fp64 b, fp64 c ) {
+        return 2 * carlson_rg( a * a, b * b, c * c );
+      }
+
       // A polygon hull's face f's outward normal.
       inline vec3 polygon_normal( const polygon_hull &h, uint32 f ) {
         return vec3( h.nx[f], h.ny[f], h.nz[f] );

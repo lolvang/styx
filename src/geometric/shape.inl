@@ -45,7 +45,7 @@ namespace styx {
       const vec3 &position, const quat &rotation, fp64 radius_x, fp64 radius_z, fp64 radius
     ) {
       shape_params p = {};
-      p.ellipse      = { radius_x, radius_z };
+      p.ellipse      = { radius_x, radius_z, helpers::ellipse_mean_width( radius_x, radius_z ) };
       return shape{ position, rotation, { shape_ellipse, radius, p } };
     }
 
@@ -61,7 +61,9 @@ namespace styx {
       const vec3 &position, const quat &rotation, const vec3 &radii, fp64 radius
     ) {
       shape_params p = {};
-      p.ellipsoid    = { radii.x, radii.y, radii.z };
+      p.ellipsoid =
+        { radii.x, radii.y, radii.z, helpers::ellipsoid_area( radii.x, radii.y, radii.z ),
+          helpers::ellipsoid_mean_width( radii.x, radii.y, radii.z ) };
       return shape{ position, rotation, { shape_ellipsoid, radius, p } };
     }
 
