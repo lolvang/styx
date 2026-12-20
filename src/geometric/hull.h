@@ -460,6 +460,17 @@ namespace styx {
     const hull_dataf    *convert_hull_dataf( const hull_data &hull, mem::arena_ref out );
     const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
 
+    // The double hulls of float hulls, the other way: the vertices widened exactly, the normals
+    // widened and normalized again in fp64 (a split face's pieces keep sharing their face's
+    // normal), the polygon hull's plane offsets recomputed in fp64 as the corners' largest
+    // distance along the normal, the adjacency, face lists, start table and counts copied. The
+    // supports are the float hull's (the same vertices and start table); queries that read the
+    // normals may differ from the float hull's by the normals' fp32 rounding. The float hull's
+    // centroid places the double one too. Memory in out: as the double builds' hulls of the same
+    // counts.
+    const hull_data    *convert_hull_data( const hull_dataf &hull, mem::arena_ref out );
+    const polygon_hull *convert_polygon_hull( const polygon_hullf &hull, mem::arena_ref out );
+
     // The float hulls of fp32 points, in one call: the points widened to fp64 in scratch, the
     // double build up to its shared form there with the options given, and the float layout
     // written from the form into out; no double hull is written. The hull is the one

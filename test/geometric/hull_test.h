@@ -2045,8 +2045,9 @@ namespace styx {
       }
     }
 
-    // A double hull holding a float hull's values widened: what every query on the float hull
-    // must answer exactly as.
+    // A double hull holding a float hull's values widened, its normals and offsets as they are:
+    // what every query on the float hull must answer exactly as. convert_hull_data normalizes
+    // the normals again, so only its supports are the float hull's.
     inline const hull_data *widened( const hull_dataf &h, mem::arena_ref a ) {
       hull_data *r = a.push<hull_data>();
       fp64      *x = a.push_array<fp64>( h.padded_count );
@@ -2120,7 +2121,7 @@ namespace styx {
       return r;
     }
 
-    TEST_CASE( "hull: support on a float hull is the widened double hull's" ) {
+    TEST_CASE( "hull: support on a float hull is its double hull's" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 17 );
       // A sphere big enough to climb at every level, a small one that scans, and a prism on a
@@ -2155,8 +2156,8 @@ namespace styx {
           convert_hull_dataf( *make_hull_data( inputs[k], counts[k], a, a, o ).hull, a );
         const polygon_hullf *pf =
           convert_polygon_hullf( *make_polygon_hull( inputs[k], counts[k], a, a, o ).hull, a );
-        const hull_data    *hw = widened( *hf, a );
-        const polygon_hull *pw = widened( *pf, a );
+        const hull_data    *hw = convert_hull_data( *hf, a );
+        const polygon_hull *pw = convert_polygon_hull( *pf, a );
         const bool          same_path =
           geometric::helpers::hull_climbs( *hf ) == geometric::helpers::hull_climbs( *hw );
         bool ok = true;
@@ -2523,6 +2524,106 @@ namespace styx {
       // No points: no hull.
       CHECK( make_hull_dataf( sphere, 0, f, s ).hull == nullptr );
       CHECK( make_polygon_hullf( sphere, 0, f, s ).hull == nullptr );
+    }
+
+    // The double hulls of the float builds' hulls: the vertices and every integer array as the
+    // float hull's, the normals unit in fp64 and within 1e-7 of the float ones, each polygon
+    // plane through its face's furthest corner with every corner within fp32's bend of it.
+    TEST_CASE( "hull: float hulls widen to double hulls" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 43 );
+      vec3f             *sphere = a.push_array<vec3f>( 400 );
+      vec3f             *prism  = a.push_array<vec3f>( 512 );
+      vec3f             *flat   = a.push_array<vec3f>( 40 );
+      vec3f             *seg    = a.push_array<vec3f>( 2 );
+      vec3f             *one    = a.push_array<vec3f>( 1 );
+      for( int i = 0; i < 400; ++i ) {
+        vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        d         = vec3( 3, -2, 7 ) + norm( d ) * 1.7;
+        sphere[i] = vec3f( fp32( d.x ), fp32( d.y ), fp32( d.z ) );
+      }
+      for( int i = 0; i < 256; ++i ) {
+        const fp64 t     = 2 * M_PI * i / 256;
+        prism[2 * i]     = vec3f( fp32( 1 + cos( t ) ), fp32( 0.5 ), fp32( sin( t ) ) );
+        prism[2 * i + 1] = vec3f( fp32( 1 + cos( t ) ), fp32( -0.5 ), fp32( sin( t ) ) );
+      }
+      for( int i = 0; i < 40; ++i ) {
+        const fp64 t = 2 * M_PI * i / 40;
+        flat[i]      = vec3f( fp32( cos( t ) ), fp32( 0.25 ), fp32( 2 * sin( t ) ) );
+      }
+      seg[0]                      = vec3f( 1, 2, 3 );
+      seg[1]                      = vec3f( -1, 0.5f, 2 );
+      one[0]                      = vec3f( 0.1f, 0.2f, 0.3f );
+      const vec3f      *inputs[5] = { sphere, prism, flat, seg, one };
+      const std::size_t counts[5] = { 400, 512, 40, 2, 1 };
+      bool              same      = true;
+      fp64              unit      = 0; // the normals' largest |length - 1|
+      fp64              turn      = 0; // their largest distance from the float normals
+      fp64              bend      = 0; // the corners' largest distance below their plane
+      bool              above     = false;
+      for( int k = 0; k < 5; ++k ) {
+        quickhull_options qh;
+        qh.tolerance             = k == 1 ? 0 : hull_default_tolerance;
+        const hull_dataf    *hf  = make_hull_dataf( inputs[k], counts[k], a, a, qh ).hull;
+        const polygon_hullf *pf  = make_polygon_hullf( inputs[k], counts[k], a, a, qh ).hull;
+        const hull_data     *hd  = convert_hull_data( *hf, a );
+        const polygon_hull  *pd  = convert_polygon_hull( *pf, a );
+        const uint32         nbs = hf->vertex_first[hf->vertex_count];
+        same =
+          same && hd->vertex_count == hf->vertex_count && hd->padded_count == hf->padded_count &&
+          hd->face_count == hf->face_count && hd->dimension == hf->dimension &&
+          hd->volume == hf->volume && hd->piece_first == hf->piece_first &&
+          ( hd->vertex_across == nullptr ) == ( hf->vertex_across == nullptr ) &&
+          std::memcmp( hd->starts, hf->starts, sizeof( hd->starts ) ) == 0 &&
+          std::memcmp( hd->face_edges, hf->face_edges, 8 * std::size_t( hf->face_count ) ) == 0 &&
+          std::memcmp( hd->vertex_first, hf->vertex_first, 4 * ( hf->vertex_count + 1 ) ) == 0 &&
+          std::memcmp( hd->vertex_neighbours, hf->vertex_neighbours, 4 * nbs ) == 0;
+        if( hf->vertex_across != nullptr ) {
+          same = same && std::memcmp( hd->vertex_across, hf->vertex_across, 4 * nbs ) == 0;
+        }
+        for( uint32 v = 0; v < hf->padded_count; ++v ) {
+          same = same && hd->x[v] == fp64( hf->x[v] ) && hd->y[v] == fp64( hf->y[v] ) &&
+                 hd->z[v] == fp64( hf->z[v] );
+        }
+        for( uint32 f = 0; f < hf->face_count; ++f ) {
+          const vec3 m = hd->normals[f];
+          unit         = std::fmax( unit, std::fabs( len( m ) - 1 ) );
+          turn         = std::fmax( turn, len( m - vec3( hf->nx[f], hf->ny[f], hf->nz[f] ) ) );
+        }
+        same =
+          same && pd->vertex_count == pf->vertex_count && pd->padded_count == pf->padded_count &&
+          pd->face_count == pf->face_count && pd->face_padded_count == pf->face_padded_count &&
+          pd->dimension == pf->dimension && pd->volume == pf->volume &&
+          std::memcmp( pd->face_first, pf->face_first, 4 * ( pf->face_count + 1 ) ) == 0 &&
+          std::memcmp( pd->face_vertices, pf->face_vertices, 4 * pf->face_first[pf->face_count] ) ==
+            0;
+        for( uint32 v = 0; v < pf->padded_count; ++v ) {
+          same = same && pd->x[v] == fp64( pf->x[v] ) && pd->y[v] == fp64( pf->y[v] ) &&
+                 pd->z[v] == fp64( pf->z[v] );
+        }
+        for( uint32 f = 0; f < pf->face_padded_count; ++f ) {
+          const vec3 m( pd->nx[f], pd->ny[f], pd->nz[f] );
+          unit = std::fmax( unit, std::fabs( len( m ) - 1 ) );
+          turn = std::fmax( turn, len( m - vec3( pf->nx[f], pf->ny[f], pf->nz[f] ) ) );
+        }
+        for( uint32 f = 0; f < pf->face_count; ++f ) {
+          const vec3 m( pd->nx[f], pd->ny[f], pd->nz[f] );
+          fp64       top = -DBL_MAX;
+          for( uint32 c = pf->face_first[f]; c < pf->face_first[f + 1]; ++c ) {
+            const uint32 v = pf->face_vertices[c];
+            const fp64   d = dot( m, vec3( pd->x[v], pd->y[v], pd->z[v] ) );
+            above          = above || d > pd->offsets[f];
+            bend           = std::fmax( bend, pd->offsets[f] - d );
+            top            = std::fmax( top, d );
+          }
+          same = same && top == pd->offsets[f];
+        }
+      }
+      CHECK( same );
+      CHECK( unit < 4e-16 );
+      CHECK( turn < 1e-7 );
+      CHECK( !above );
+      CHECK( bend < 4e-6 );
     }
 
     // A float hull is written as its layout's double kind with its points widened: the same text

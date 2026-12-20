@@ -742,9 +742,14 @@ hull (explorations/float_shapes, explorations/mixed_precision, explorations/hull
 ```cpp
 const hull_dataf    *convert_hull_dataf( const hull_data &hull, mem::arena_ref out );
 const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
+const hull_data     *convert_hull_data( const hull_dataf &hull, mem::arena_ref out );
+const polygon_hull  *convert_polygon_hull( const polygon_hullf &hull, mem::arena_ref out );
 ```
 
-The float hull is placed at the double build's centroid; the conversion keeps it.
+The float hull is placed at the double build's centroid; the conversion keeps it. The last two
+go the other way: the vertices widen exactly, the normals are normalized again in fp64 and the
+polygon hull's planes recomputed through its corners, the rest copied. The double hull's supports
+are the float hull's; queries that read the normals can differ by their fp32 rounding.
 
 Float hulls of fp32 points are one call. The points are widened to fp64 in scratch, the double
 build runs there up to its shared form with the options given, and the float layout is written

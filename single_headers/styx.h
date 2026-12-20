@@ -24777,6 +24777,17 @@ namespace styx {
     const hull_dataf    *convert_hull_dataf( const hull_data &hull, mem::arena_ref out );
     const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
 
+    // The double hulls of float hulls, the other way: the vertices widened exactly, the normals
+    // widened and normalized again in fp64 (a split face's pieces keep sharing their face's
+    // normal), the polygon hull's plane offsets recomputed in fp64 as the corners' largest
+    // distance along the normal, the adjacency, face lists, start table and counts copied. The
+    // supports are the float hull's (the same vertices and start table); queries that read the
+    // normals may differ from the float hull's by the normals' fp32 rounding. The float hull's
+    // centroid places the double one too. Memory in out: as the double builds' hulls of the same
+    // counts.
+    const hull_data    *convert_hull_data( const hull_dataf &hull, mem::arena_ref out );
+    const polygon_hull *convert_polygon_hull( const polygon_hullf &hull, mem::arena_ref out );
+
     // The float hulls of fp32 points, in one call: the points widened to fp64 in scratch, the
     // double build up to its shared form there with the options given, and the float layout
     // written from the form into out; no double hull is written. The hull is the one
@@ -30854,6 +30865,92 @@ namespace styx {
 
     inline const polygon_hullf *convert_polygon_hullf( const polygon_hull &h, mem::arena_ref out ) {
       return helpers::hull_round_polygons( h, out );
+    }
+
+    inline const hull_data *convert_hull_data( const hull_dataf &h, mem::arena_ref out ) {
+      hull_data   *r   = out.push<hull_data>();
+      fp64        *x   = out.push_array<fp64>( h.padded_count );
+      fp64        *y   = out.push_array<fp64>( h.padded_count );
+      fp64        *z   = out.push_array<fp64>( h.padded_count );
+      vec3        *n   = out.push_array<vec3>( h.face_count );
+      const uint32 nbs = h.vertex_count > 0 ? h.vertex_first[h.vertex_count] : 0;
+      for( uint32 v = 0; v < h.padded_count; ++v ) {
+        x[v] = h.x[v];
+        y[v] = h.y[v];
+        z[v] = h.z[v];
+      }
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        n[f] = norm( vec3( h.nx[f], h.ny[f], h.nz[f] ) );
+      }
+      r->x            = x;
+      r->y            = y;
+      r->z            = z;
+      r->normals      = n;
+      r->face_edges   = out.push_array<uint32>( h.face_edges, 2 * std::size_t( h.face_count ) );
+      r->vertex_first = out.push_array<uint32>( h.vertex_first, h.vertex_count + 1 );
+      r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
+      r->vertex_across =
+        h.vertex_across != nullptr ? out.push_array<uint32>( h.vertex_across, nbs ) : nullptr;
+      r->vertex_count = h.vertex_count;
+      r->padded_count = h.padded_count;
+      r->face_count   = h.face_count;
+      r->dimension    = h.dimension;
+      for( int k = 0; k < 27; ++k ) {
+        r->starts[k] = h.starts[k];
+      }
+      r->volume      = h.volume;
+      r->piece_first = h.piece_first;
+      return r;
+    }
+
+    inline const polygon_hull *convert_polygon_hull( const polygon_hullf &h, mem::arena_ref out ) {
+      polygon_hull *r       = out.push<polygon_hull>();
+      fp64         *x       = out.push_array<fp64>( h.padded_count );
+      fp64         *y       = out.push_array<fp64>( h.padded_count );
+      fp64         *z       = out.push_array<fp64>( h.padded_count );
+      fp64         *nx      = out.push_array<fp64>( h.face_padded_count );
+      fp64         *ny      = out.push_array<fp64>( h.face_padded_count );
+      fp64         *nz      = out.push_array<fp64>( h.face_padded_count );
+      fp64         *offsets = out.push_array<fp64>( h.face_count );
+      for( uint32 v = 0; v < h.padded_count; ++v ) {
+        x[v] = h.x[v];
+        y[v] = h.y[v];
+        z[v] = h.z[v];
+      }
+      for( uint32 f = 0; f < h.face_padded_count; ++f ) {
+        const vec3 m = norm( vec3( h.nx[f], h.ny[f], h.nz[f] ) );
+        nx[f]        = m.x;
+        ny[f]        = m.y;
+        nz[f]        = m.z;
+      }
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        // the corners' largest distance along the normal, as the double builds' planes
+        const vec3 m( nx[f], ny[f], nz[f] );
+        fp64       o = -DBL_MAX;
+        for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+          const uint32 v = h.face_vertices[k];
+          const fp64   d = dot( m, vec3( x[v], y[v], z[v] ) );
+          o              = d > o ? d : o;
+        }
+        offsets[f] = o;
+      }
+      const uint32 corners = h.face_first[h.face_count];
+      r->x                 = x;
+      r->y                 = y;
+      r->z                 = z;
+      r->nx                = nx;
+      r->ny                = ny;
+      r->nz                = nz;
+      r->offsets           = offsets;
+      r->face_first        = out.push_array<uint32>( h.face_first, h.face_count + 1 );
+      r->face_vertices     = out.push_array<uint32>( h.face_vertices, corners );
+      r->vertex_count      = h.vertex_count;
+      r->padded_count      = h.padded_count;
+      r->face_count        = h.face_count;
+      r->face_padded_count = h.face_padded_count;
+      r->dimension         = h.dimension;
+      r->volume            = h.volume;
+      return r;
     }
 
     inline hull_thin_report hull_thin_faces( const convex_hull &hull, fp64 width ) {
