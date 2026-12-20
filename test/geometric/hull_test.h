@@ -1013,6 +1013,7 @@ namespace styx {
           4 * std::size_t( old->face_first[old->face_count] )
         ) == 0
       );
+      const fp64 old_volume = old->volume; // the pop below ends old's memory
       a.pop( a.pos() - base );
       b.reset();
 
@@ -1024,7 +1025,7 @@ namespace styx {
       const convex_hull_reported u = make_convex_hull_reported( points, n, b, b, qh_off );
       CHECK( u.report.build_points == n );
       CHECK( u.hull->vertex_count == r.report.vertex_count );
-      CHECK( std::fabs( u.hull->volume - old->volume ) < 1e-12 );
+      CHECK( std::fabs( u.hull->volume - old_volume ) < 1e-12 );
 
       // No points: no hull, and a report that says so.
       const hull_data_reported e = make_hull_data_reported( points, 0, b, b, quickhull_options() );
