@@ -101,6 +101,11 @@ namespace styx {
                                 // { -1, 0, 1 }, at 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 (13: d = 0)
       fp64 volume;              // 0 unless dimension is 3
       vec3 centroid;            // the centre of mass, in the input's space
+      // 0, or the first face split off a face of 5 or more corners (helpers::hull_split_form):
+      // from it on, each face's last and first corners are the chord it shares with the piece
+      // it was split from. Every piece of a split face, the first one in the face's place
+      // included, has the whole face's normal.
+      uint32 piece_first;
     };
 
     // A convex hull stored as polygons and planes (plan 9b's second layout), made by
@@ -163,6 +168,7 @@ namespace styx {
       fp32          bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
       fp64          volume;
       vec3          centroid;
+      uint32        piece_first; // as hull_data's
     };
 
     // A polygon_hull with its vertices, normals and plane offsets stored in fp32, made by

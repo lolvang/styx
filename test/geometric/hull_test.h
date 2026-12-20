@@ -1390,10 +1390,12 @@ namespace styx {
           CHECK( g.report.error <= half );
           CHECK( g.report.overshoot >= 0 );
           CHECK( g.report.overshoot <= half );
-          // The polygon hull from it, the same faces.
+          // The polygon hull from it, the same faces (the lean hull's before its split: each
+          // split face's first piece keeps the face's place, the rest come from piece_first on).
           const polygon_hull_build gp = make_polygon_hull( points, n, a, s, grid );
+          const uint32 whole = q.hull->piece_first != 0 ? q.hull->piece_first : q.hull->face_count;
           REQUIRE( gp.hull != nullptr );
-          CHECK( gp.hull->face_count == q.hull->face_count );
+          CHECK( gp.hull->face_count == whole );
           a.pop( a.pos() - base );
           s.reset();
         }

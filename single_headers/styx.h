@@ -22842,6 +22842,11 @@ namespace styx {
                                 // { -1, 0, 1 }, at 9 ( x + 1 ) + 3 ( y + 1 ) + z + 1 (13: d = 0)
       fp64 volume;              // 0 unless dimension is 3
       vec3 centroid;            // the centre of mass, in the input's space
+      // 0, or the first face split off a face of 5 or more corners (helpers::hull_split_form):
+      // from it on, each face's last and first corners are the chord it shares with the piece
+      // it was split from. Every piece of a split face, the first one in the face's place
+      // included, has the whole face's normal.
+      uint32 piece_first;
     };
 
     // A convex hull stored as polygons and planes (plan 9b's second layout), made by
@@ -22904,6 +22909,7 @@ namespace styx {
       fp32          bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
       fp64          volume;
       vec3          centroid;
+      uint32        piece_first; // as hull_data's
     };
 
     // A polygon_hull with its vertices, normals and plane offsets stored in fp32, made by
@@ -23233,6 +23239,18 @@ namespace styx {
         return u;
       }
 
+      // Vertex v's neighbour before u (in turn round v): with v -> u a face's edge, that face's
+      // corner before v.
+      inline uint32 hull_before( const hull_data &h, uint32 v, uint32 u ) {
+        const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
+        for( uint32 k = b; k < e; ++k ) {
+          if( h.vertex_neighbours[k] == u ) {
+            return h.vertex_neighbours[k > b ? k - 1 : e - 1];
+          }
+        }
+        return u;
+      }
+
       // Face f's corners in order (counter-clockwise seen from outside) to ids, which has room
       // for vertex_count; returns their count. The walk from the face's first edge u -> v: after
       // each edge comes the next corner, the neighbour after u round v.
@@ -23297,6 +23315,50 @@ namespace styx {
       // or any index past the vertices, is ignored.
       constexpr uint32 hull_no_warm = 0xffffffffu;
 
+      // EXPERIMENT (explorations/float_builds): with temp_climb_faces, the support's climb also
+      // checks the corners of the faces round the vertex it stops at, and climbs on from a higher
+      // one: on a face bent by rounding the climb can stop at a corner while one across the face
+      // is higher.
+      inline bool temp_climb_faces = false;
+
+      inline uint32 hull_climb_checked( const hull_data &h, uint32 v, const vec3 &d ) {
+        // On a hull of triangles every corner of a face round v is a neighbour of v, which the
+        // climb has checked; a closed hull of triangles has 2 V - 4 faces.
+        if( h.face_count == 2 * h.vertex_count - 4 ) {
+          return hull_climb( h, v, d );
+        }
+        for( ;; ) {
+          v                 = hull_climb( h, v, d );
+          fp64         best = hull_dot( h, v, d );
+          uint32       to   = v;
+          const uint32 b0 = h.vertex_first[v], e0 = h.vertex_first[v + 1];
+          for( uint32 k = b0; k < e0; ++k ) {
+            // The face with the edge v -> w closes at v through z, the neighbour before w in
+            // v's list; it is a triangle when the corner after w is z.
+            const uint32 w = h.vertex_neighbours[k];
+            const uint32 z = h.vertex_neighbours[k > b0 ? k - 1 : e0 - 1];
+            uint32       a = v, b = w;
+            for( uint32 steps = 0; steps < h.vertex_count; ++steps ) {
+              const uint32 c = hull_after( h, b, a );
+              if( c == v || c == z ) {
+                break;
+              }
+              const fp64 x = hull_dot( h, c, d );
+              if( x > best ) {
+                best = x;
+                to   = c;
+              }
+              a = b;
+              b = c;
+            }
+          }
+          if( to == v ) {
+            return v;
+          }
+          v = to;
+        }
+      }
+
       inline hull_support_res hull_support_from( const hull_data &h, const vec3 &d, uint32 warm ) {
         uint32 v;
         if( !hull_climbs( h ) ) {
@@ -23306,7 +23368,7 @@ namespace styx {
           if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
             start = warm;
           }
-          v = hull_climb( h, start, d );
+          v = temp_climb_faces ? hull_climb_checked( h, start, d ) : hull_climb( h, start, d );
         }
         return { vec3( h.x[v], h.y[v], h.z[v] ), v };
       }
@@ -23408,6 +23470,49 @@ namespace styx {
                h.vertex_neighbours != nullptr;
       }
 
+      inline uint32 hull_climb_checked( const hull_dataf &h, uint32 v, const vec3 &d ) {
+        // On a hull of triangles every corner of a face round v is a neighbour of v, which the
+        // climb has checked; a closed hull of triangles has 2 V - 4 faces.
+        if( h.face_count == 2 * h.vertex_count - 4 ) {
+          return hull_climb( h, v, d );
+        }
+        for( ;; ) {
+          v                 = hull_climb( h, v, d );
+          fp64         best = hull_dot( h, v, d );
+          uint32       to   = v;
+          const uint32 b0 = h.vertex_first[v], e0 = h.vertex_first[v + 1];
+          for( uint32 k = b0; k < e0; ++k ) {
+            // The face with the edge v -> w closes at v through z, the neighbour before w in
+            // v's list; it is a triangle when the corner after w is z.
+            const uint32 w = h.vertex_neighbours[k];
+            const uint32 z = h.vertex_neighbours[k > b0 ? k - 1 : e0 - 1];
+            uint32       a = v, b = w;
+            for( uint32 steps = 0; steps < h.vertex_count; ++steps ) {
+              const uint32 c = hull_after( h, b, a );
+              if( c == v || c == z ) {
+                break;
+              }
+              const fp64 x = hull_dot( h, c, d );
+              if( x > best ) {
+                best = x;
+                to   = c;
+              }
+              a = b;
+              b = c;
+            }
+          }
+          if( to == v ) {
+            return v;
+          }
+          v = to;
+        }
+      }
+
+      // EXPERIMENT (explorations/float_builds): when set, called with the vertex the climb stopped
+      // at, to scan the corners of a face whose cone holds d.
+      inline uint32 ( *temp_climb_fallback )( const hull_dataf &h, uint32 v, const vec3 &d ) =
+        nullptr;
+
       inline hull_support_res hull_support_from( const hull_dataf &h, const vec3 &d, uint32 warm ) {
         uint32 v;
         if( !hull_climbs( h ) ) {
@@ -23417,7 +23522,10 @@ namespace styx {
           if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
             start = warm;
           }
-          v = hull_climb( h, start, d );
+          v = temp_climb_faces ? hull_climb_checked( h, start, d ) : hull_climb( h, start, d );
+          if( temp_climb_fallback != nullptr ) {
+            v = temp_climb_fallback( h, v, d );
+          }
         }
         return { vec3( h.x[v], h.y[v], h.z[v] ), v };
       }
@@ -25392,9 +25500,9 @@ namespace styx {
         c.x = out.push_array<fp64>( h.padded_count );
         c.y = out.push_array<fp64>( h.padded_count );
         c.z = out.push_array<fp64>( h.padded_count );
-        std::memcpy( c.x, h.x, sizeof( fp64 ) * h.padded_count );
-        std::memcpy( c.y, h.y, sizeof( fp64 ) * h.padded_count );
-        std::memcpy( c.z, h.z, sizeof( fp64 ) * h.padded_count );
+        mem::copy( c.x, h.x, sizeof( fp64 ) * h.padded_count );
+        mem::copy( c.y, h.y, sizeof( fp64 ) * h.padded_count );
+        mem::copy( c.z, h.z, sizeof( fp64 ) * h.padded_count );
         c.normals = out.push_array<vec3>( h.face_count );
         for( uint32 f = 0; f < h.face_count; ++f ) {
           c.normals[f] = h.normals[f];
@@ -25411,8 +25519,8 @@ namespace styx {
         const uint32      nf     = h.face_count;
         uint32           *ffirst = out.push_array<uint32>( nf + 1 );
         uint32           *fverts = out.push_array<uint32>( h.face_first[nf] );
-        std::memcpy( ffirst, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
-        std::memcpy( fverts, h.corners, sizeof( uint32 ) * h.face_first[nf] );
+        mem::copy( ffirst, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
+        mem::copy( fverts, h.corners, sizeof( uint32 ) * h.face_first[nf] );
         const hull_neighbours nb      = hull_form_neighbours( h, false, out, scratch );
         fp64                 *offsets = out.push_array<fp64>( nf );
         for( uint32 f = 0; f < nf; ++f ) {
@@ -25443,13 +25551,329 @@ namespace styx {
         return r;
       }
 
+      // ---- Split faces ------------------------------------------------------------------------
+
+      // EXPERIMENT (explorations/hull_split): whether the lean hull splits its faces of
+      // hull_split_from or more corners. On while it is measured.
+      inline bool temp_split_faces = true;
+      // TEMP timing of the lean hull's build (explorations/hull_split phases): split form, copy,
+      // lowering, neighbours and edges, start table; then the converter's lowering.
+      inline int64 temp_split_ticks[6] = {};
+
+      // A face of many corners bends by the storage's rounding, and the climb can stop on it
+      // short of the true support, by up to about the bend times the face's radius over its edge.
+      // The lean hull splits each face of hull_split_from or more corners into pieces of up to
+      // hull_piece_most corners, adding no vertex: one piece of corners spread evenly round the
+      // face, then each arc of the rim between two of them, closed by their chord, the same way.
+      // Each piece's own corners (all but its chord's ends) are then lowered, parents first,
+      // along the face's -normal until they lie on or under the planes of the piece across the
+      // chord, in steps of the storage's rounding (hull_lower_point); the float conversion lowers
+      // them again in fp32. The surface is then convex at every chord, and the climb's chords
+      // cross the face at every scale.
+      //
+      // Every piece keeps its whole face's normal, not its own plane's: the pieces of a face then
+      // tie exactly in hull_feature's search, which takes the lowest index on a tie, so the
+      // manifold gets the face's first piece, in the face's own place. Nothing else reads a
+      // lean hull's normals but the debug mesh's shading.
+      constexpr uint32 hull_split_from = 5;
+      constexpr uint32 hull_piece_most = 4;
+
+      // Pieces as corner rings, in the order made (parents first), each with the piece across its
+      // chord (qh_none for a face's first piece).
+      struct hull_pieces {
+        uint32 *first; // count + 1
+        uint32 *corners;
+        uint32 *parent;
+        uint32  count;
+        uint32  used;
+      };
+
+      inline void hull_add_piece( hull_pieces &p, const uint32 *c, uint32 n, uint32 parent ) {
+        p.first[p.count] = p.used;
+        for( uint32 i = 0; i < n; ++i ) {
+          p.corners[p.used++] = c[i];
+        }
+        p.parent[p.count] = parent;
+        ++p.count;
+        p.first[p.count] = p.used;
+      }
+
+      // The pieces of the polygon c[0 .. n). A whole face (closed) gets one piece of corners
+      // spread evenly round it; an arc (open: c[0] to c[n - 1] along the rim, closed by their
+      // chord) gets one with both chord ends first and last, so the chord is its last edge. Then
+      // each arc between two of the piece's corners, the same way. A whole face comes as its ring
+      // twice over, so its last arc is read in place like the others.
+      inline void hull_split_polygon(
+        const uint32 *c, uint32 n, bool closed, uint32 parent, hull_pieces &p
+      ) {
+        if( n <= hull_piece_most ) {
+          hull_add_piece( p, c, n, parent );
+          return;
+        }
+        const uint32 k = hull_piece_most;
+        uint32       at[hull_piece_most + 1], top[hull_piece_most];
+        for( uint32 i = 0; i < k; ++i ) {
+          at[i]  = closed ? i * n / k : i * ( n - 1 ) / ( k - 1 );
+          top[i] = c[at[i]];
+        }
+        at[k]             = n; // a closed ring comes doubled, so c[n] is c[0]
+        const uint32 arcs = closed ? k : k - 1;
+        const uint32 me   = p.count;
+        hull_add_piece( p, top, k, parent );
+        for( uint32 i = 0; i < arcs; ++i ) {
+          const uint32 m = at[i + 1] - at[i] + 1; // the arc's corners with both ends
+          if( m >= 3 ) {
+            hull_split_polygon( c + at[i], m, false, me, p );
+          }
+        }
+      }
+
+      // A form with its big faces split: each kept face and each big face's first piece where the
+      // face was, the other pieces from piece_first on, parents first. parent: for faces from
+      // piece_first on, the face across its chord. Every piece has its whole face's normal.
+      struct hull_split {
+        hull_form     form;
+        const uint32 *parent;
+        const bool   *piece;       // face_count: split off a bigger face (a first piece too)
+        uint32        piece_first; // 0 when nothing was split
+      };
+
+      inline hull_split hull_split_form( const hull_form &h, mem::arena_ref scratch ) {
+        hull_split r = { h, nullptr, nullptr, 0 };
+        if( h.dimension != 3 ) {
+          return r;
+        }
+        const uint32 nf = h.face_count, nc = h.face_first[nf];
+        uint32       nbig = 0;
+        for( uint32 f = 0; f < nf; ++f ) {
+          nbig += h.face_first[f + 1] - h.face_first[f] >= hull_split_from ? 1 : 0;
+        }
+        if( nbig == 0 ) {
+          return r;
+        }
+        hull_pieces p =
+          { scratch.push_array<uint32>( nc + 1 ), scratch.push_array<uint32>( 4 * nc ),
+            scratch.push_array<uint32>( nc ), 0, 0 };
+        uint32 *whole = scratch.push_array<uint32>( nc );     // each piece's face
+        uint32 *ring2 = scratch.push_array<uint32>( 2 * nc ); // a face's ring, twice
+        for( uint32 f = 0; f < nf; ++f ) {
+          const uint32 b = h.face_first[f], n = h.face_first[f + 1] - b;
+          if( n < hull_split_from ) {
+            continue;
+          }
+          for( uint32 i = 0; i < n; ++i ) {
+            ring2[i]     = h.corners[b + i];
+            ring2[n + i] = h.corners[b + i];
+          }
+          const uint32 before = p.count;
+          hull_split_polygon( ring2, n, true, qh_none, p );
+          for( uint32 q = before; q < p.count; ++q ) {
+            whole[q] = f;
+          }
+        }
+        // Where each piece goes: a face's first piece in the face's place, the others in turn
+        // from nf on.
+        const uint32 f2   = nf - nbig + p.count;
+        uint32      *at   = scratch.push_array<uint32>( p.count );
+        uint32       next = nf;
+        for( uint32 q = 0; q < p.count; ++q ) {
+          at[q] = p.parent[q] == qh_none ? whole[q] : next++;
+        }
+        uint32 *count = scratch.push_array_zeroed<uint32>( f2 );
+        uint32 *src   = scratch.push_array<uint32>( f2 ); // a kept face's own index, or a piece's
+        bool   *piece = scratch.push_array<bool>( f2 );
+        for( uint32 f = 0; f < nf; ++f ) {
+          count[f] = h.face_first[f + 1] - h.face_first[f];
+          src[f]   = f;
+          piece[f] = false;
+        }
+        for( uint32 q = 0; q < p.count; ++q ) {
+          count[at[q]] = p.first[q + 1] - p.first[q];
+          src[at[q]]   = q;
+          piece[at[q]] = true;
+        }
+        uint32 *ff     = scratch.push_array<uint32>( f2 + 1 );
+        uint32 *parent = scratch.push_array<uint32>( f2 );
+        vec3   *nm     = scratch.push_array<vec3>( f2 );
+        ff[0]          = 0;
+        for( uint32 f = 0; f < f2; ++f ) {
+          ff[f + 1] = ff[f] + count[f];
+        }
+        uint32 *cor = scratch.push_array<uint32>( ff[f2] );
+        for( uint32 f = 0; f < f2; ++f ) {
+          const uint32 *c = piece[f] ? p.corners + p.first[src[f]] : h.corners + h.face_first[f];
+          for( uint32 i = 0; i < count[f]; ++i ) {
+            cor[ff[f] + i] = c[i];
+          }
+          parent[f] = piece[f] && p.parent[src[f]] != qh_none ? at[p.parent[src[f]]] : qh_none;
+          nm[f]     = h.normals[piece[f] ? whole[src[f]] : f];
+        }
+        r.form.normals    = nm;
+        r.form.face_first = ff;
+        r.form.corners    = cor;
+        r.form.face_count = f2;
+        r.parent          = parent;
+        r.piece           = piece;
+        r.piece_first     = nf;
+        return r;
+      }
+
+      // One step of the storage's rounding from v, down (towards -inf) or up.
+      // (std::nextafter on the bits: a finite value's neighbour is one unit away in its bits,
+      // up in magnitude away from 0; 0's are the smallest subnormals.)
+      inline fp64 hull_round_step( fp64 v, bool down, bool to_fp32 ) {
+        if( to_fp32 ) {
+          const fp32 f = fp32( v );
+          uint32     b = 1;
+          if( f != 0 ) {
+            mem::copy<4>( &b, &f );
+            b = ( f > 0 ) != down ? b + 1 : b - 1;
+          } else {
+            b |= down ? 0x80000000u : 0u;
+          }
+          fp32 r;
+          mem::copy<4>( &r, &b );
+          return fp64( r );
+        }
+        uint64 b = 1;
+        if( v != 0 ) {
+          mem::copy<8>( &b, &v );
+          b = ( v > 0 ) != down ? b + 1 : b - 1;
+        } else {
+          b |= down ? 0x8000000000000000ull : 0ull;
+        }
+        fp64 r;
+        mem::copy<8>( &r, &b );
+        return r;
+      }
+
+      // v rounded to the storage, down or up.
+      inline fp64 hull_round_towards( fp64 v, bool down, bool to_fp32 ) {
+        if( !to_fp32 ) {
+          return v;
+        }
+        const fp64 r = fp64( fp32( v ) );
+        return ( down ? r > v : r < v ) ? hull_round_step( r, down, true ) : r;
+      }
+
+      // The planes through a piece's chord a, b and each of its parent's other corners, not
+      // normalised, turned to the face normal u's side: a corner is on or under them all when no
+      // dot( n, p - a ) is positive.
+      struct hull_chord_planes {
+        vec3   a;
+        vec3   n[hull_piece_most - 2];
+        fp64   along[hull_piece_most - 2]; // dot( n, u ), at least 0
+        uint32 count;
+      };
+
+      inline hull_chord_planes hull_chord_planes_of(
+        const vec3 &a, const vec3 &b, const vec3 *others, uint32 count, const vec3 &u
+      ) {
+        hull_chord_planes r;
+        r.a     = a;
+        r.count = count;
+        for( uint32 i = 0; i < count; ++i ) {
+          const vec3 n = cross( b - a, others[i] - a );
+          r.n[i]       = dot( n, u ) < 0 ? -n : n;
+          r.along[i]   = std::fabs( dot( n, u ) );
+        }
+        return r;
+      }
+
+      inline bool hull_over_chord( const vec3 &p, const hull_chord_planes &c ) {
+        const vec3 d    = p - c.a;
+        bool       over = false;
+        for( uint32 i = 0; i < c.count; ++i ) {
+          over = over || dot( c.n[i], d ) > 0;
+        }
+        return over;
+      }
+
+      // p lowered along -u until on or under every plane: by the largest distance along u to a
+      // plane it is over, rounded to the storage away from them, then stepped one rounding at a
+      // time while still over.
+      inline vec3 hull_lower_point(
+        const vec3 &p, const hull_chord_planes &c, const vec3 &u, bool to_fp32
+      ) {
+        const vec3 d = p - c.a;
+        fp64       t = 0;
+        for( uint32 i = 0; i < c.count; ++i ) {
+          const fp64 h = dot( c.n[i], d );
+          t            = std::fmax( t, h > 0 && c.along[i] > 0 ? h / c.along[i] : 0.0 );
+        }
+        if( t <= 0 ) {
+          return p;
+        }
+        const bool dx = u.x > 0, dy = u.y > 0, dz = u.z > 0;
+        vec3       q = p - u * t;
+        q            = vec3(
+          hull_round_towards( q.x, dx, to_fp32 ), hull_round_towards( q.y, dy, to_fp32 ),
+          hull_round_towards( q.z, dz, to_fp32 )
+        );
+        for( int i = 0; i < 64 && hull_over_chord( q, c ); ++i ) {
+          q = vec3(
+            hull_round_step( q.x, dx, to_fp32 ), hull_round_step( q.y, dy, to_fp32 ),
+            hull_round_step( q.z, dz, to_fp32 )
+          );
+        }
+        return q;
+      }
+
+      // Lowers the split form's pieces' own corners in c (fp64's rounding), parents first, then
+      // refreshes the padding.
+      inline void hull_lower_pieces( const hull_split &s, hull_copied &c ) {
+        const hull_form &h = s.form;
+        vec3             others[hull_piece_most];
+        for( uint32 q = s.piece_first; q < h.face_count; ++q ) {
+          const uint32  b = h.face_first[q], n = h.face_first[q + 1] - b, par = s.parent[q];
+          const uint32 *ring = h.corners + b;
+          const uint32  ia = ring[0], ib = ring[n - 1];
+          uint32        no = 0;
+          for( uint32 k = h.face_first[par]; k < h.face_first[par + 1]; ++k ) {
+            const uint32 v = h.corners[k];
+            if( v != ia && v != ib ) {
+              others[no++] = vec3( c.x[v], c.y[v], c.z[v] );
+            }
+          }
+          const vec3              u  = c.normals[q];
+          const hull_chord_planes cp = hull_chord_planes_of(
+            vec3( c.x[ia], c.y[ia], c.z[ia] ), vec3( c.x[ib], c.y[ib], c.z[ib] ), others, no, u
+          );
+          for( uint32 i = 1; i + 1 < n; ++i ) {
+            const uint32 v = ring[i];
+            const vec3   p = hull_lower_point( vec3( c.x[v], c.y[v], c.z[v] ), cp, u, false );
+            c.x[v]         = p.x;
+            c.y[v]         = p.y;
+            c.z[v]         = p.z;
+          }
+        }
+        for( uint32 v = h.vertex_count; v < h.padded_count; ++v ) {
+          c.x[v] = c.x[0];
+          c.y[v] = c.y[0];
+          c.z[v] = c.z[0];
+        }
+      }
+
       // The lean hull (hull_data) from the form: the neighbours in turn round each vertex, each
       // face's first edge, and the start table (26 scans, a few percent of the build at the
       // smallest sizes).
       inline const hull_data *hull_form_lean(
-        const hull_form &h, mem::arena_ref out, mem::arena_ref scratch
+        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
       ) {
-        const hull_copied     c     = hull_form_copy( h, out );
+        int64            t0 = os::ticks();
+        const hull_split s  = temp_split_faces ? hull_split_form( form, scratch ) :
+                                                 hull_split{ form, nullptr, nullptr, 0 };
+        int64            t1 = os::ticks();
+        temp_split_ticks[0] += t1 - t0;
+        const hull_form &h = s.form;
+        hull_copied      c = hull_form_copy( h, out );
+        t0                 = os::ticks();
+        temp_split_ticks[1] += t0 - t1;
+        if( s.piece_first != 0 ) {
+          hull_lower_pieces( s, c );
+        }
+        t1 = os::ticks();
+        temp_split_ticks[2] += t1 - t0;
         const uint32          nf    = h.face_count;
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
         uint32               *edges = out.push_array<uint32>( 2 * std::size_t( nf ) );
@@ -25471,7 +25895,11 @@ namespace styx {
         r->dimension         = h.dimension;
         r->volume            = h.volume;
         r->centroid          = h.centroid;
+        r->piece_first       = s.piece_first;
+        t0                   = os::ticks();
+        temp_split_ticks[3] += t0 - t1;
         hull_fill_starts( *r );
+        temp_split_ticks[4] += os::ticks() - t0;
         return r;
       }
 
@@ -25852,13 +26280,13 @@ namespace styx {
         r.x                   = out.push_array<fp64>( h.padded_count );
         r.y                   = out.push_array<fp64>( h.padded_count );
         r.z                   = out.push_array<fp64>( h.padded_count );
-        std::memcpy( r.x, h.x, sizeof( fp64 ) * h.padded_count );
-        std::memcpy( r.y, h.y, sizeof( fp64 ) * h.padded_count );
-        std::memcpy( r.z, h.z, sizeof( fp64 ) * h.padded_count );
+        mem::copy( r.x, h.x, sizeof( fp64 ) * h.padded_count );
+        mem::copy( r.y, h.y, sizeof( fp64 ) * h.padded_count );
+        mem::copy( r.z, h.z, sizeof( fp64 ) * h.padded_count );
         r.face_first    = out.push_array<uint32>( nf + 1 );
         r.face_vertices = out.push_array<uint32>( h.face_first[nf] );
-        std::memcpy( r.face_first, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
-        std::memcpy( r.face_vertices, h.corners, sizeof( uint32 ) * h.face_first[nf] );
+        mem::copy( r.face_first, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
+        mem::copy( r.face_vertices, h.corners, sizeof( uint32 ) * h.face_first[nf] );
         r.offsets = hull_form_offsets( h, out );
         return r;
       }
@@ -27565,9 +27993,9 @@ namespace styx {
           if( idx == nullptr ) {
             // 8 state bytes at once (the slack takes the dead lanes).
             uint64 bytes;
-            std::memcpy( &bytes, state + i, 8 );
+            mem::copy<8>( &bytes, state + i );
             bytes |= _pdep_u64( gone, 0x0101010101010101ull );
-            std::memcpy( state + i, &bytes, 8 );
+            mem::copy<8>( state + i, &bytes );
           } else {
             alignas( 32 ) uint32 id[8];
             _mm256_store_si256( reinterpret_cast<__m256i *>( id ), ids );
@@ -27687,9 +28115,9 @@ namespace styx {
           r.dropped += uint32( _mm_popcnt_u32( gone ) );
           if( idx == nullptr ) {
             uint64 bytes;
-            std::memcpy( &bytes, state + i, 8 );
+            mem::copy<8>( &bytes, state + i );
             bytes |= _pdep_u64( gone, 0x0101010101010101ull );
-            std::memcpy( state + i, &bytes, 8 );
+            mem::copy<8>( state + i, &bytes );
           } else {
             alignas( 32 ) uint32 id[8];
             _mm256_store_si256( reinterpret_cast<__m256i *>( id ), ids );
@@ -28686,7 +29114,7 @@ namespace styx {
               for( uint32 v = 0; v < r.form.vertex_count; ++v ) {
                 // the vertices are in kept's order; kept[j] is the next survivor at or after i
                 for( ;; ) {
-                  const bool same = std::memcmp( &points[i], &kept[j], sizeof( vec3 ) ) == 0;
+                  const bool same = mem::equal( &points[i], &kept[j], sizeof( vec3 ) );
                   if( same && j == input[v] ) {
                     break;
                   }
@@ -29924,6 +30352,62 @@ namespace styx {
         ny[f] = fp32( h.normals[f].y );
         nz[f] = fp32( h.normals[f].z );
       }
+      const int64 tl = os::ticks();
+      if( h.piece_first != 0 ) {
+        // The pieces' own corners lowered again in fp32's rounding, parents first, as the
+        // double build did (helpers::hull_split_form); the pieces keep their face's normal.
+        // A piece has 3 or 4 corners (helpers::hull_piece_most). From its first edge u -> v: the
+        // third corner is the neighbour after u round v, and the last the neighbour before v round
+        // u, which is the third on a triangle. Its parent lies across the chord u -> last, so its
+        // corners run u, last, the neighbour after u round last, ..., the neighbour before last
+        // round u: on a triangle parent the same corner twice. Each pair of scans is independent.
+        static_assert( helpers::hull_piece_most == 4, "a piece's corners are found directly" );
+        uint32 ring[4], par[4];
+        vec3   others[2];
+        for( uint32 q = h.piece_first; q < h.face_count; ++q ) {
+          ring[0]         = h.face_edges[2 * q];
+          ring[1]         = h.face_edges[2 * q + 1];
+          ring[2]         = helpers::hull_after( h, ring[1], ring[0] );
+          const uint32 l  = helpers::hull_before( h, ring[0], ring[1] );
+          const uint32 n  = l == ring[2] ? 3 : 4;
+          ring[3]         = l;
+          par[0]          = ring[0];
+          par[1]          = l;
+          par[2]          = helpers::hull_after( h, l, ring[0] );
+          par[3]          = helpers::hull_before( h, ring[0], l );
+          const uint32 pn = par[3] == par[2] ? 3 : 4;
+          const uint32 ia = ring[0], ib = ring[n - 1];
+          const vec3   a( x[ia], y[ia], z[ia] ), b( x[ib], y[ib], z[ib] );
+          uint32       no = 0;
+          for( uint32 i = 0; i < pn; ++i ) {
+            if( par[i] != ia && par[i] != ib ) {
+              others[no++] = vec3( x[par[i]], y[par[i]], z[par[i]] );
+            }
+          }
+          const helpers::hull_chord_planes cp =
+            helpers::hull_chord_planes_of( a, b, others, no, h.normals[q] );
+          for( uint32 i = 1; i + 1 < n; ++i ) {
+            const uint32 c = ring[i];
+            const vec3   p =
+              helpers::hull_lower_point( vec3( x[c], y[c], z[c] ), cp, h.normals[q], true );
+            x[c] = fp32( p.x );
+            y[c] = fp32( p.y );
+            z[c] = fp32( p.z );
+          }
+        }
+        bound = 0;
+        for( uint32 k = 0; k < h.padded_count; ++k ) {
+          const uint32 w  = k < h.vertex_count ? k : 0;
+          x[k]            = x[w];
+          y[k]            = y[w];
+          z[k]            = z[w];
+          const fp32 c[3] = { std::fabs( x[k] ), std::fabs( y[k] ), std::fabs( z[k] ) };
+          for( int j = 0; j < 3; ++j ) {
+            bound = c[j] > bound ? c[j] : bound;
+          }
+        }
+      }
+      helpers::temp_split_ticks[5] += os::ticks() - tl;
       r->x            = x;
       r->y            = y;
       r->z            = z;
@@ -29940,9 +30424,10 @@ namespace styx {
       for( int k = 0; k < 27; ++k ) {
         r->starts[k] = h.starts[k];
       }
-      r->bound    = bound;
-      r->volume   = h.volume;
-      r->centroid = h.centroid;
+      r->bound       = bound;
+      r->volume      = h.volume;
+      r->centroid    = h.centroid;
+      r->piece_first = h.piece_first;
       return r;
     }
 
@@ -30131,7 +30616,14 @@ namespace styx {
       inline bool   temp_epa_conv_allow = false; // the allowance in the convergence test too
       inline uint32 temp_epa_exit       = 0;
 
+      // EXPERIMENT (explorations/float_builds): when set, a shape's shortfall comes from here
+      // instead, so an exploration can give each float hull its own climb bound.
+      inline fp64 ( *temp_shortfall_of )( const shape_core &c ) = nullptr;
+
       inline fp64 temp_support_shortfall( const shape_core &c ) {
+        if( temp_shortfall_of != nullptr ) {
+          return temp_shortfall_of( c );
+        }
         if( !temp_fp32_scan || c.type != shape_hullf ) {
           return 0;
         }
@@ -32364,6 +32856,20 @@ namespace styx {
         return r;
       }
 
+      // EXPERIMENT (explorations/hull_apex): when set, gives the face the manifold uses for hull
+      // face f in place of the walk, with its normal: the apex's ring when f is a triangle of an
+      // apex's fan. ids has room for vertex_count.
+      struct temp_feature_face_res {
+        uint32 count;
+        vec3   normal;
+      };
+      inline temp_feature_face_res ( *temp_feature_face )(
+        const hull_data &h, uint32 f, uint32 *ids
+      ) = nullptr;
+      inline temp_feature_face_res ( *temp_feature_facef )(
+        const hull_dataf &h, uint32 f, uint32 *ids
+      ) = nullptr;
+
       // A hull core's feature facing l (local, length 1), in local space, its points pushed to
       // scratch. The float hulls' overloads are in manifold_helpersf.inl.
       inline manifold_feature hull_feature(
@@ -32372,7 +32878,8 @@ namespace styx {
         manifold_feature f;
         f.normal = vec3( 0, 0, 0 );
         // A solid hull's face whose normal is closest to l; a flat hull's side when within 25
-        // degrees, else the support point.
+        // degrees, else the support point. The pieces of a split face share its normal and tie,
+        // and the lowest index wins a tie: the face's first piece (helpers::hull_split_form).
         const uint32 best = batch::furthest_along( h.normals, h.face_count, l );
         if(
           hull_has_faces( h ) &&
@@ -32380,9 +32887,15 @@ namespace styx {
         ) {
           // The face walked into room for every vertex, the rest given back.
           uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
-          f.count     = hull_face( h, best, ids );
+          if( temp_feature_face != nullptr ) {
+            const temp_feature_face_res r = temp_feature_face( h, best, ids );
+            f.count                       = r.count;
+            f.normal                      = r.normal;
+          } else {
+            f.count  = hull_face( h, best, ids );
+            f.normal = h.normals[best];
+          }
           scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-          f.normal = h.normals[best];
           f.points = scratch.push_array<vec3>( f.count );
           for( uint32 k = 0; k < f.count; ++k ) {
             const uint32 v = ids[k];
@@ -32640,7 +33153,8 @@ namespace styx {
         manifold_feature f;
         f.normal = vec3( 0, 0, 0 );
         // The face normals' scan on the float arrays (unit normals: bound 1): the same answer as
-        // the double hull's scan on its vec3 normals.
+        // the double hull's scan on its vec3 normals. The pieces of a split face tie, and the
+        // lowest index wins: the face's first piece.
         const uint32 best = batch::furthest_along( h.nx, h.ny, h.nz, h.face_count, l, 1.0f );
         if(
           hull_has_faces( h ) &&
@@ -32649,9 +33163,15 @@ namespace styx {
               dot( vec3( h.nx[best], h.ny[best], h.nz[best] ), l ) >= feature_cos ) )
         ) {
           uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
-          f.count     = hull_face( h, best, ids );
+          if( temp_feature_facef != nullptr ) {
+            const temp_feature_face_res r = temp_feature_facef( h, best, ids );
+            f.count                       = r.count;
+            f.normal                      = r.normal;
+          } else {
+            f.count  = hull_face( h, best, ids );
+            f.normal = vec3( h.nx[best], h.ny[best], h.nz[best] );
+          }
           scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-          f.normal = vec3( h.nx[best], h.ny[best], h.nz[best] );
           f.points = scratch.push_array<vec3>( f.count );
           for( uint32 k = 0; k < f.count; ++k ) {
             const uint32 v = ids[k];

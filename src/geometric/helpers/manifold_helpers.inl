@@ -190,6 +190,20 @@ namespace styx {
         return r;
       }
 
+      // EXPERIMENT (explorations/hull_apex): when set, gives the face the manifold uses for hull
+      // face f in place of the walk, with its normal: the apex's ring when f is a triangle of an
+      // apex's fan. ids has room for vertex_count.
+      struct temp_feature_face_res {
+        uint32 count;
+        vec3   normal;
+      };
+      inline temp_feature_face_res ( *temp_feature_face )(
+        const hull_data &h, uint32 f, uint32 *ids
+      ) = nullptr;
+      inline temp_feature_face_res ( *temp_feature_facef )(
+        const hull_dataf &h, uint32 f, uint32 *ids
+      ) = nullptr;
+
       // A hull core's feature facing l (local, length 1), in local space, its points pushed to
       // scratch. The float hulls' overloads are in manifold_helpersf.inl.
       inline manifold_feature hull_feature(
@@ -198,7 +212,8 @@ namespace styx {
         manifold_feature f;
         f.normal = vec3( 0, 0, 0 );
         // A solid hull's face whose normal is closest to l; a flat hull's side when within 25
-        // degrees, else the support point.
+        // degrees, else the support point. The pieces of a split face share its normal and tie,
+        // and the lowest index wins a tie: the face's first piece (helpers::hull_split_form).
         const uint32 best = batch::furthest_along( h.normals, h.face_count, l );
         if(
           hull_has_faces( h ) &&
@@ -206,9 +221,15 @@ namespace styx {
         ) {
           // The face walked into room for every vertex, the rest given back.
           uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
-          f.count     = hull_face( h, best, ids );
+          if( temp_feature_face != nullptr ) {
+            const temp_feature_face_res r = temp_feature_face( h, best, ids );
+            f.count                       = r.count;
+            f.normal                      = r.normal;
+          } else {
+            f.count  = hull_face( h, best, ids );
+            f.normal = h.normals[best];
+          }
           scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-          f.normal = h.normals[best];
           f.points = scratch.push_array<vec3>( f.count );
           for( uint32 k = 0; k < f.count; ++k ) {
             const uint32 v = ids[k];

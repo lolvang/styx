@@ -1,0 +1,190 @@
+# Exploration: split hulls, big faces split recursively, with lowered corners
+
+A face of many corners bends by the storage's rounding: up to about 6e-8 in fp32, about 1e-16 in fp64. The climb can then stop on such a face short of the true support, by up to about the bend times the face's radius over its edge length. This exploration fixes that in the hull's topology, without adding a point.
+
+Every face of 5 or more corners gets one piece of 4 corners (or 3) spread evenly round it. Each arc of the rim between two of those corners, closed by their chord, is split the same way, until the pieces have at most 4 (or 3) corners. The climb then has chords across the face at every scale, about log N levels deep.
+
+The split alone still leaves the surface folded inward at some chords: a piece's own corners can sit above the plane of the piece across its chord. The lowered variant moves each piece's own corners (all but its chord's ends), parents first, along the face's -normal until each lies on or under the parent's planes across that chord, in steps of the storage's rounding. The cap's edge is then shaved by a few roundings, and the surface is convex at every chord.
+
+The double hull and the float hull get the same structure. The float hulls are the converter's on the split double hulls, and the lowered float hull is lowered again in fp32 after the conversion. The manifold must see the whole face, not one piece of it, so the experiment hook `helpers::temp_feature_face` (from [`hull_apex`](../hull_apex/README.md)) returns the whole face for any piece, with the face's normal.
+
+Everything here is temporary. The hooks are globals in the library, marked EXPERIMENT, and are off by default.
+
+## Files
+
+`main.cpp` measures the library's split (helpers::hull_split_form, quads, with lowering), against the same hulls built with the experiment switch `helpers::temp_split_faces` off. It builds 32 hulls of each kind and size, the kinds and queries of [`float_builds`](../float_builds/README.md), in four variants:
+
+```
+D0   the double hull unsplit
+D    the double hull as the library builds it: split and lowered
+F0   D0 converted
+F    D converted, its pieces' corners lowered again in fp32
+```
+
+The manifold has no hook: hull_feature picks the piece whose normal is closest to the direction, and its manifold is compared with the unsplit hull's, which uses the whole face. The tables: structure and build cost, convexity and the support's shortfall, the time of gjk_epa_contact and manifold, and the answers against D0, with which face the manifold's normal picks.
+
+The first version of `main.cpp` had its own split, compared pieces of up to 4 and up to 3 corners, and gave the manifold the whole face through the hook `helpers::temp_feature_face`. Its results are kept under "First version" below; they are not reproduced by the current `main.cpp`.
+
+## Running
+
+```
+python zig.py explore hull-split quick
+```
+
+```
+python zig.py explore hull-split phases
+```
+
+The second times the build's phases only (the table in "Build time" below), through the library's timing hook `helpers::temp_split_ticks`.
+
+## Results in the library
+
+Quick runs (128 queries) at v1 and v3, prisms only (spheres, ellipsoids and the noisy box have no face of 5 or more corners). All tests pass with the split on, at every level and on MSVC; one test changed, the comparison of the lean hull's face count with the polygon hull's, which now counts the faces before the split.
+
+### The shortfall, as in the first version
+
+The support's largest shortfall below the furthest vertex, relative to the largest coordinate, level v1. Lower is better.
+
+| hull | F0 | F |
+|---|---:|---:|
+| exact prism 256 | 5e-6 | 2e-7 |
+| exact prism 1024 | 2e-4 | 5e-8 |
+| exact prism, resting 512 | 3e-5 | 3e-8 |
+| exact prism, resting 1024 | 7e-5 | 8e-8 |
+
+The same as the first version's quads. Memory, the moves (3e-7 in fp32, 8e-16 in fp64) and the contact times match it too: contact time 0.2 to 0.6 of the unsplit hull on resting exact prisms of 512 and 1024 points. make_hull_data takes 1.2 to 1.6 times as long with the split; the converter 7 to 25 times (it is cheap; the lowering normalises a plane per corner).
+
+---
+
+### Without the hook, the manifold gets small pieces
+
+hull_feature picks the face whose normal is closest to the direction, not the face under the contact. On a split cap every piece's normal is the face's plus noise, and a thin piece's is the noisiest, so the pick among them is close to random and leans to the thin pieces at the rim. Which face the manifold's normal picks on D, of 128 queries at v1:
+
+| hull | top piece | other pieces of the face | side faces |
+|---|---:|---:|---:|
+| prism, resting 128 | 4 | 60 | 0 |
+| prism, resting 256 | 24 | 40 | 0 |
+| prism, resting 64 | 42 | 22 | 0 |
+| exact prism 256 (random pairs) | 1 | 26 | 37 |
+
+The resting stacks rest within 0.3 of the centre of a cap of radius 0.8, so these contacts are close to centred. The manifold then differs from the unsplit hull's in point count in 26 to 63 of 128 resting queries (F against D0: at most 5), and where both have 3 or more points its area drops to almost 0 at worst: a sliver's points lie nearly on a line. On random pairs 10 to 50% of the compared manifolds lose more than 10% of their area.
+
+manifold() gets much faster, 0.01 to 0.2 of the time on resting stacks, but mostly because it clips a few points of a sliver instead of a whole cap of up to 1024.
+
+So the split needs the face choice decided another way: the hook's whole face, or every piece given the whole face's normal so that the pieces tie and the first piece, in the face's place, wins.
+
+---
+
+### Every piece with its face's normal: the first piece every time
+
+The library now gives every piece of a split face the whole face's normal. hull_feature's search takes the lowest index on a tie, at every level and on the float arrays too (batch::furthest_along), and the face's first piece keeps the face's index, below every other piece. The table above's runs again, which face the manifold's normal picks on D, of 128 queries:
+
+| hull, level v1 | top piece | other pieces of the face | side faces |
+|---|---:|---:|---:|
+| prism, resting 64 | 64 | 0 | 0 |
+| prism, resting 128 | 64 | 0 | 0 |
+| exact prism, resting 1024 | 64 | 0 | 0 |
+| exact prism 256 (random pairs) | 27 | 0 | 37 |
+
+No other piece is picked on any hull, at v1 or v3. On the resting stacks the manifold's point count now matches the unsplit hull's in every query.
+
+The manifold is smaller, as expected from a quad in place of the whole cap: the top quad covers 2/pi, about 64%, of a round cap, and when both shapes' faces are quads their overlap is smaller still. Where both manifolds have 3 or more points, the split hull's area over the unsplit one's is at least 0.2 to 0.46 on the resting stacks, and below 0.9 in 46 to 64 of the 64 compared. On random pairs, 7 to 19 of 128 manifolds differ in point count and about half of those compared lose more than 10% of their area.
+
+manifold() is much faster on large caps: 0.01 to 0.05 of the unsplit hull's time on resting exact prisms of 512 and 1024 points (3 µs against 200 to 240 µs), 0.14 to 0.17 on random pairs of 1024-prisms. The shortfalls, memory and contact times are unchanged by the normals.
+
+---
+
+### Build time
+
+The phases of one build, in µs per hull, best of 20 rounds of 32 hulls, at v1 (AVX2) after the changes below; lower is better. "Unsplit" and "split" are make_hull_data with the split off and on; the next five columns are the split build's phases; the last three are make_hull_dataf on the unsplit hull, on the split hull, and its lowering alone.
+
+| hull | unsplit | split | split form | copy | lowering | neighbours, edges | starts | convert unsplit | convert split | its lowering |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sphere 512 | 153 | 155 | 0.11 | 0.97 | 0.01 | 7.9 | 3.0 | 3.3 | 3.3 | 0.04 |
+| prism 16 | 1.49 | 1.81 | 0.12 | 0.02 | 0.11 | 0.14 | 0.14 | 0.07 | 0.26 | 0.20 |
+| prism 64 | 5.6 | 6.7 | 0.35 | 0.05 | 0.58 | 0.46 | 0.43 | 0.15 | 1.05 | 0.90 |
+| exact prism 256 | 51.7 | 56.6 | 1.35 | 0.22 | 2.8 | 1.9 | 1.5 | 0.56 | 5.9 | 5.1 |
+| exact prism 1024 | 239 | 259 | 6.1 | 1.5 | 16.3 | 9.5 | 6.0 | 3.6 | 32.0 | 27.7 |
+
+The split adds 8 to 11% to make_hull_data on large prisms and 20 to 25% on small ones, where it is a fraction of a microsecond; a hull with no face of 5 or more corners pays nothing. The lowering is most of it. The conversion takes 3 to 9 times as long as on the unsplit hull, but stays an eighth of the build.
+
+Before the changes, the split added 20 to 25% on a 1024-prism (lowering 35 to 38 µs) and the converter's lowering took 38 to 47 µs. What changed:
+
+- The planes through a chord are built once per piece and left unnormalised; a corner's move along the normal is its height over a plane divided by the plane normal's part along the face normal, with no square root.
+- One rounding step is done on the bits rather than with std::nextafter.
+- A piece split from an arc is found in a doubled copy of the face's ring, not a copied arc.
+- The converter finds a piece's last corner as the neighbour before its second round its first, and its parent's corners the same way, so each piece takes 4 neighbour scans in two independent pairs instead of up to 6 in a chain. This saved little: the walks cost about 8 µs on a 1024-prism, the planes 3 and the fp32 lowering itself the rest, about 15 ns per corner.
+
+Tried and dropped: moving each corner half or one rounding further than the planes need, so the rounding after the move never leaves it above and the stepping loop never runs (about half the corners take one step). It saved about 4 µs per pass on a 1024-prism, but the corners moved twice as far (3e-7 to 6e-7 in fp32) and the float hull's shortfall rose from 2e-8 to 1e-7, since a further lowered corner bends the cap more.
+
+## First version
+
+
+Quick runs (128 queries) at v1 and v3. Spheres, ellipsoids and the noisy box have no face of 5 or more corners and are unchanged; the tables below are prisms.
+
+### Triangles with lowered corners leave no shortfall in fp32
+
+The support's largest shortfall below the furthest vertex, relative to the largest coordinate, level v1. Lower is better; 0 means the climb found the true support for every direction.
+
+| hull | F | FS quads | FL quads | FS triangles | FL triangles |
+|---|---:|---:|---:|---:|---:|
+| exact prism 128 | 9e-7 | 2e-7 | 5e-8 | 2e-7 | 0 |
+| exact prism 256 | 5e-6 | 4e-6 | 2e-7 | 4e-6 | 0 |
+| exact prism 512 | 6e-6 | 1e-6 | 2e-8 | 6e-6 | 0 |
+| exact prism 1024 | 2e-4 | 3e-5 | 5e-8 | 6e-6 | 0 |
+| exact prism, resting 1024 | 7e-5 | 3e-5 | 8e-8 | 6e-6 | 0 |
+| prism 256 (148 vertices) | 5e-6 | 1e-6 | 2e-7 | 5e-6 | 0 |
+
+FL with triangles is 0 on every row at both levels, and so is its convexity check: no vertex stands above any piece's plane. With quads the lowering takes the shortfall to the quads' own bend, a few times 1e-8. The plain split helps less than expected: its slivers' planes, taken from rounded corners, are tilted enough that vertices stand up to 1e-3 above them (FS above, exact prism 1024).
+
+The double hulls are within a few roundings either way: D up to 3e-15, DL up to 3e-15 at v1 and 1e-16 at v3. That residue was not traced; it is at fp64's noise and under any threshold the climb's callers use.
+
+---
+
+### The lowering is a few roundings
+
+Each lowered corner moved by at most 3e-7 of the largest coordinate in fp32 (FL) and 9e-16 in fp64 (DL), with quads or triangles. Almost every rim corner moves: 1006 of 1024 on the exact 1024-prism in FL. Against D, FL's distances differ by at most 5e-7 and its normals by 3e-5, with no status flips. F, whose climb stops short, differs by up to 4e-5 in distance on resting exact prisms.
+
+---
+
+### Memory
+
+Bytes of the split hull over the hull it was split from, FS over F (DS over D is within 0.02). Lower is better; the lowered hulls are the same size as the split ones.
+
+| hull | quads | triangles |
+|---|---:|---:|
+| prism 16 | 1.25 | 1.31 |
+| exact prism 128 | 1.48 | 1.66 |
+| exact prism 256 | 1.40 | 1.70 |
+| exact prism 512 | 1.45 | 1.72 |
+| exact prism 1024 | 1.50 | 1.73 |
+
+That is the exception lists' 1.5 to 1.6 on turned prisms ([`exception_lists`](../exception_lists/README.md)) for quads, a little more for triangles. The vertices stay as they are; the extra bytes are the pieces' normals and edges and the chords in the neighbour lists. The largest neighbour count grows from about 4 to 12 (quads) or 18 (triangles) on a 1024-prism.
+
+---
+
+### Faster on large caps
+
+ns per gjk_epa_contact on resting exact prisms, best of 5, as a ratio to the unsplit hull (DL/D, FL/F). Below 1 is faster. Quick runs are noisy by 20 to 30% on small hulls.
+
+| hull | DL/D v1 triangles | FL/F v1 quads | FL/F v1 triangles | FL/F v3 triangles |
+|---|---:|---:|---:|---:|
+| exact prism, resting 256 | 0.51 | 0.77 | 0.73 | 0.68 |
+| exact prism, resting 512 | 0.29 | 0.59 | 0.54 | 0.63 |
+| exact prism, resting 1024 | 0.22 | 0.50 | 0.40 | 0.49 |
+
+The chords let the climb cross a big cap in a few steps instead of walking its rim. On random prism pairs and small prisms the ratios stay within the noise. FL makes more support calls than F on resting stacks (27 against 17 per query on the 1024-prism) and is still faster.
+
+---
+
+### Smaller checks
+
+The manifold() hook works: DS and DL give the same manifold counts as D on every query, and FS and FL within one or two of F's. cap_manifold walks vertices, so it sees the lowered corners: FL's cap counts differ from D's in up to 10 of 128 resting queries on the 256-prism with triangles at v1 (F: 1), and in at most 2 elsewhere. EPA stopped early in at most 6 of 128 queries for any variant, as for F.
+
+The split step costs 0.15 to 0.5 of make_hull_data. The lowering, unoptimised, costs 15 to 20 times the converter; it normalises a plane per corner and parent corner.
+
+### Conclusion of the first version
+
+Splitting big faces into triangles and lowering each piece's own corners under its parent's planes makes the float hull convex across the face: the climb's shortfall is 0 on every hull measured, at a shape change of a few roundings. It needs no extra point and no list beside the hull, gives the double and float hull the same topology, costs about 1.7 times the hull's memory (quads: 1.5, with shortfalls of a few times 1e-8), and halves contact time on large resting caps.
+
+Open: cap_manifold's counts move with the lowered corners on resting stacks; the residue of 3e-15 on double hulls; the lowering's cost; and rounded boxes and capsules, which this run does not build.

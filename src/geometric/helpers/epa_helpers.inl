@@ -21,7 +21,14 @@ namespace styx {
       inline bool   temp_epa_conv_allow = false; // the allowance in the convergence test too
       inline uint32 temp_epa_exit       = 0;
 
+      // EXPERIMENT (explorations/float_builds): when set, a shape's shortfall comes from here
+      // instead, so an exploration can give each float hull its own climb bound.
+      inline fp64 ( *temp_shortfall_of )( const shape_core &c ) = nullptr;
+
       inline fp64 temp_support_shortfall( const shape_core &c ) {
+        if( temp_shortfall_of != nullptr ) {
+          return temp_shortfall_of( c );
+        }
         if( !temp_fp32_scan || c.type != shape_hullf ) {
           return 0;
         }

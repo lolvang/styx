@@ -275,6 +275,62 @@ namespace styx {
         ny[f] = fp32( h.normals[f].y );
         nz[f] = fp32( h.normals[f].z );
       }
+      const int64 tl = os::ticks();
+      if( h.piece_first != 0 ) {
+        // The pieces' own corners lowered again in fp32's rounding, parents first, as the
+        // double build did (helpers::hull_split_form); the pieces keep their face's normal.
+        // A piece has 3 or 4 corners (helpers::hull_piece_most). From its first edge u -> v: the
+        // third corner is the neighbour after u round v, and the last the neighbour before v round
+        // u, which is the third on a triangle. Its parent lies across the chord u -> last, so its
+        // corners run u, last, the neighbour after u round last, ..., the neighbour before last
+        // round u: on a triangle parent the same corner twice. Each pair of scans is independent.
+        static_assert( helpers::hull_piece_most == 4, "a piece's corners are found directly" );
+        uint32 ring[4], par[4];
+        vec3   others[2];
+        for( uint32 q = h.piece_first; q < h.face_count; ++q ) {
+          ring[0]         = h.face_edges[2 * q];
+          ring[1]         = h.face_edges[2 * q + 1];
+          ring[2]         = helpers::hull_after( h, ring[1], ring[0] );
+          const uint32 l  = helpers::hull_before( h, ring[0], ring[1] );
+          const uint32 n  = l == ring[2] ? 3 : 4;
+          ring[3]         = l;
+          par[0]          = ring[0];
+          par[1]          = l;
+          par[2]          = helpers::hull_after( h, l, ring[0] );
+          par[3]          = helpers::hull_before( h, ring[0], l );
+          const uint32 pn = par[3] == par[2] ? 3 : 4;
+          const uint32 ia = ring[0], ib = ring[n - 1];
+          const vec3   a( x[ia], y[ia], z[ia] ), b( x[ib], y[ib], z[ib] );
+          uint32       no = 0;
+          for( uint32 i = 0; i < pn; ++i ) {
+            if( par[i] != ia && par[i] != ib ) {
+              others[no++] = vec3( x[par[i]], y[par[i]], z[par[i]] );
+            }
+          }
+          const helpers::hull_chord_planes cp =
+            helpers::hull_chord_planes_of( a, b, others, no, h.normals[q] );
+          for( uint32 i = 1; i + 1 < n; ++i ) {
+            const uint32 c = ring[i];
+            const vec3   p =
+              helpers::hull_lower_point( vec3( x[c], y[c], z[c] ), cp, h.normals[q], true );
+            x[c] = fp32( p.x );
+            y[c] = fp32( p.y );
+            z[c] = fp32( p.z );
+          }
+        }
+        bound = 0;
+        for( uint32 k = 0; k < h.padded_count; ++k ) {
+          const uint32 w  = k < h.vertex_count ? k : 0;
+          x[k]            = x[w];
+          y[k]            = y[w];
+          z[k]            = z[w];
+          const fp32 c[3] = { std::fabs( x[k] ), std::fabs( y[k] ), std::fabs( z[k] ) };
+          for( int j = 0; j < 3; ++j ) {
+            bound = c[j] > bound ? c[j] : bound;
+          }
+        }
+      }
+      helpers::temp_split_ticks[5] += os::ticks() - tl;
       r->x            = x;
       r->y            = y;
       r->z            = z;
@@ -291,9 +347,10 @@ namespace styx {
       for( int k = 0; k < 27; ++k ) {
         r->starts[k] = h.starts[k];
       }
-      r->bound    = bound;
-      r->volume   = h.volume;
-      r->centroid = h.centroid;
+      r->bound       = bound;
+      r->volume      = h.volume;
+      r->centroid    = h.centroid;
+      r->piece_first = h.piece_first;
       return r;
     }
 

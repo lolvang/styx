@@ -91,6 +91,49 @@ namespace styx {
                h.vertex_neighbours != nullptr;
       }
 
+      inline uint32 hull_climb_checked( const hull_dataf &h, uint32 v, const vec3 &d ) {
+        // On a hull of triangles every corner of a face round v is a neighbour of v, which the
+        // climb has checked; a closed hull of triangles has 2 V - 4 faces.
+        if( h.face_count == 2 * h.vertex_count - 4 ) {
+          return hull_climb( h, v, d );
+        }
+        for( ;; ) {
+          v                 = hull_climb( h, v, d );
+          fp64         best = hull_dot( h, v, d );
+          uint32       to   = v;
+          const uint32 b0 = h.vertex_first[v], e0 = h.vertex_first[v + 1];
+          for( uint32 k = b0; k < e0; ++k ) {
+            // The face with the edge v -> w closes at v through z, the neighbour before w in
+            // v's list; it is a triangle when the corner after w is z.
+            const uint32 w = h.vertex_neighbours[k];
+            const uint32 z = h.vertex_neighbours[k > b0 ? k - 1 : e0 - 1];
+            uint32       a = v, b = w;
+            for( uint32 steps = 0; steps < h.vertex_count; ++steps ) {
+              const uint32 c = hull_after( h, b, a );
+              if( c == v || c == z ) {
+                break;
+              }
+              const fp64 x = hull_dot( h, c, d );
+              if( x > best ) {
+                best = x;
+                to   = c;
+              }
+              a = b;
+              b = c;
+            }
+          }
+          if( to == v ) {
+            return v;
+          }
+          v = to;
+        }
+      }
+
+      // EXPERIMENT (explorations/float_builds): when set, called with the vertex the climb stopped
+      // at, to scan the corners of a face whose cone holds d.
+      inline uint32 ( *temp_climb_fallback )( const hull_dataf &h, uint32 v, const vec3 &d ) =
+        nullptr;
+
       inline hull_support_res hull_support_from( const hull_dataf &h, const vec3 &d, uint32 warm ) {
         uint32 v;
         if( !hull_climbs( h ) ) {
@@ -100,7 +143,10 @@ namespace styx {
           if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
             start = warm;
           }
-          v = hull_climb( h, start, d );
+          v = temp_climb_faces ? hull_climb_checked( h, start, d ) : hull_climb( h, start, d );
+          if( temp_climb_fallback != nullptr ) {
+            v = temp_climb_fallback( h, v, d );
+          }
         }
         return { vec3( h.x[v], h.y[v], h.z[v] ), v };
       }

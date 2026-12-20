@@ -590,6 +590,32 @@
       "cpu": "oldest"
     },
     {
+      "step": "hull-split",
+      "description": "EXPERIMENT: the library's split of hull faces of 5 or more corners into pieces of up to 4 corners with lowered corners, against the same hulls unsplit (helpers::temp_split_faces off): structure, build cost, convexity, the support's shortfall, the time of gjk_epa_contact and manifold, and their answers against the unsplit double hull with the face the manifold picks, in explorations/hull_split",
+      "source": "explorations/hull_split/main.cpp",
+      "levels": ["v3", "v1"],
+      "cpu": "oldest"
+    },
+    {
+      "step": "hull-apex",
+      "description": "EXPERIMENT: an apex on every hull face of 5 or more corners (a fan of triangles, lifted until convex), the same on the double hull and the float hull: structure, build cost, convexity, the support against the furthest real vertex, query time, and gjk_epa_contact, manifold and cap_manifold against the double hull, in explorations/hull_apex",
+      "source": "explorations/hull_apex/main.cpp",
+      "levels": ["v3", "v1"],
+      "cpu": "oldest"
+    },
+    {
+      "step": "float-builds",
+      "description": "Float hulls from rounded vertices: today's converter against an exact rebuild (and the polygon layout's angle merge on it): structure, convexity, the climb against the scan, EPA's exits and the manifold, in explorations/float_builds",
+      "source": "explorations/float_builds/main.cpp",
+      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar"],
+      "cpu": "oldest"
+    },
+    {
+      "step": "exception-lists",
+      "description": "EXPERIMENT: the exception faces' memory on the shapes the other explorations build, as built and turned: float hull vertices and faces, faces listed, their corners, fp32 copies, the largest face, the cones' share of directions and the size with the lists over without, in explorations/exception_lists",
+      "source": "explorations/exception_lists/main.cpp"
+    },
+    {
       "step": "fp32-support",
       "description": "EXPERIMENT: a float hull's support in fp32 only, with and without EPA allowing for its shortfall, in gjk_epa_contact, contact and manifold: time, support calls, and errors against a double hull of the same values, in explorations/fp32_support",
       "source": "explorations/fp32_support/main.cpp",

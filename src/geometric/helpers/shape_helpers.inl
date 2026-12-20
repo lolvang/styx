@@ -178,6 +178,18 @@ namespace styx {
         return u;
       }
 
+      // Vertex v's neighbour before u (in turn round v): with v -> u a face's edge, that face's
+      // corner before v.
+      inline uint32 hull_before( const hull_data &h, uint32 v, uint32 u ) {
+        const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
+        for( uint32 k = b; k < e; ++k ) {
+          if( h.vertex_neighbours[k] == u ) {
+            return h.vertex_neighbours[k > b ? k - 1 : e - 1];
+          }
+        }
+        return u;
+      }
+
       // Face f's corners in order (counter-clockwise seen from outside) to ids, which has room
       // for vertex_count; returns their count. The walk from the face's first edge u -> v: after
       // each edge comes the next corner, the neighbour after u round v.
@@ -242,6 +254,50 @@ namespace styx {
       // or any index past the vertices, is ignored.
       constexpr uint32 hull_no_warm = 0xffffffffu;
 
+      // EXPERIMENT (explorations/float_builds): with temp_climb_faces, the support's climb also
+      // checks the corners of the faces round the vertex it stops at, and climbs on from a higher
+      // one: on a face bent by rounding the climb can stop at a corner while one across the face
+      // is higher.
+      inline bool temp_climb_faces = false;
+
+      inline uint32 hull_climb_checked( const hull_data &h, uint32 v, const vec3 &d ) {
+        // On a hull of triangles every corner of a face round v is a neighbour of v, which the
+        // climb has checked; a closed hull of triangles has 2 V - 4 faces.
+        if( h.face_count == 2 * h.vertex_count - 4 ) {
+          return hull_climb( h, v, d );
+        }
+        for( ;; ) {
+          v                 = hull_climb( h, v, d );
+          fp64         best = hull_dot( h, v, d );
+          uint32       to   = v;
+          const uint32 b0 = h.vertex_first[v], e0 = h.vertex_first[v + 1];
+          for( uint32 k = b0; k < e0; ++k ) {
+            // The face with the edge v -> w closes at v through z, the neighbour before w in
+            // v's list; it is a triangle when the corner after w is z.
+            const uint32 w = h.vertex_neighbours[k];
+            const uint32 z = h.vertex_neighbours[k > b0 ? k - 1 : e0 - 1];
+            uint32       a = v, b = w;
+            for( uint32 steps = 0; steps < h.vertex_count; ++steps ) {
+              const uint32 c = hull_after( h, b, a );
+              if( c == v || c == z ) {
+                break;
+              }
+              const fp64 x = hull_dot( h, c, d );
+              if( x > best ) {
+                best = x;
+                to   = c;
+              }
+              a = b;
+              b = c;
+            }
+          }
+          if( to == v ) {
+            return v;
+          }
+          v = to;
+        }
+      }
+
       inline hull_support_res hull_support_from( const hull_data &h, const vec3 &d, uint32 warm ) {
         uint32 v;
         if( !hull_climbs( h ) ) {
@@ -251,7 +307,7 @@ namespace styx {
           if( warm < h.vertex_count && hull_dot( h, warm, d ) > hull_dot( h, start, d ) ) {
             start = warm;
           }
-          v = hull_climb( h, start, d );
+          v = temp_climb_faces ? hull_climb_checked( h, start, d ) : hull_climb( h, start, d );
         }
         return { vec3( h.x[v], h.y[v], h.z[v] ), v };
       }

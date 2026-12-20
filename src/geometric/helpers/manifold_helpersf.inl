@@ -15,7 +15,8 @@ namespace styx {
         manifold_feature f;
         f.normal = vec3( 0, 0, 0 );
         // The face normals' scan on the float arrays (unit normals: bound 1): the same answer as
-        // the double hull's scan on its vec3 normals.
+        // the double hull's scan on its vec3 normals. The pieces of a split face tie, and the
+        // lowest index wins: the face's first piece.
         const uint32 best = batch::furthest_along( h.nx, h.ny, h.nz, h.face_count, l, 1.0f );
         if(
           hull_has_faces( h ) &&
@@ -24,9 +25,15 @@ namespace styx {
               dot( vec3( h.nx[best], h.ny[best], h.nz[best] ), l ) >= feature_cos ) )
         ) {
           uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
-          f.count     = hull_face( h, best, ids );
+          if( temp_feature_facef != nullptr ) {
+            const temp_feature_face_res r = temp_feature_facef( h, best, ids );
+            f.count                       = r.count;
+            f.normal                      = r.normal;
+          } else {
+            f.count  = hull_face( h, best, ids );
+            f.normal = vec3( h.nx[best], h.ny[best], h.nz[best] );
+          }
           scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-          f.normal = vec3( h.nx[best], h.ny[best], h.nz[best] );
           f.points = scratch.push_array<vec3>( f.count );
           for( uint32 k = 0; k < f.count; ++k ) {
             const uint32 v = ids[k];
