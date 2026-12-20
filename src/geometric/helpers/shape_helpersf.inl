@@ -4,7 +4,8 @@
 // their own rather than templates, so that each storage can compute its own way. Each widens
 // the values it reads to fp64 and computes as the double one, or finds candidates in fp32 and
 // decides them in fp64 (the scans: batch::furthest_along with a bound), so every answer is the
-// double hull's on the widened values.
+// double hull's on the widened values, except that the support climbs from its own size
+// (hull_climb_verticesf) and may then pick another of tied vertices.
 
 #include "shape_helpers.inl"
 
@@ -80,7 +81,7 @@ namespace styx {
       }
 
       inline bool hull_climbs( const hull_dataf &h ) {
-        return h.dimension == 3 && h.vertex_count >= hull_climb_vertices &&
+        return h.dimension == 3 && h.vertex_count >= hull_climb_verticesf &&
                h.vertex_neighbours != nullptr;
       }
 

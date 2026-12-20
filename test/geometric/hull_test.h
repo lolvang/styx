@@ -2087,7 +2087,10 @@ namespace styx {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 17 );
       // A sphere big enough to climb at every level, a small one that scans, and a prism on a
-      // 128-gon (long climbs along its rim), each with and without a radius.
+      // 128-gon (long climbs along its rim), each with and without a radius. Where the float hull
+      // climbs and its widened double hull scans (between hull_climb_verticesf and
+      // hull_climb_vertices, the prism at avx and up), the two may pick different tied vertices:
+      // there the supports are checked for the same distance along d, exactly.
       vec3 sphere[2000], few[30], prism[256];
       for( int i = 0; i < 2000; ++i ) {
         vec3 d;
@@ -2117,7 +2120,9 @@ namespace styx {
           make_polygon_hullf( *make_polygon_hull( inputs[k], counts[k], a, a, o ).hull, a );
         const hull_data    *hw = widened( *hf, a );
         const polygon_hull *pw = widened( *pf, a );
-        bool                ok = true;
+        const bool          same_path =
+          geometric::helpers::hull_climbs( *hf ) == geometric::helpers::hull_climbs( *hw );
+        bool ok = true;
         for( int r = 0; r < 2; ++r ) {
           const fp64  radius = r * 0.05;
           const shape sf     = make_hull( vec3( 1, 2, 3 ), q, hf, radius );
@@ -2129,9 +2134,14 @@ namespace styx {
             const vec3 d = i < 27 ?
                              vec3( fp64( i / 9 - 1 ), fp64( i / 3 % 3 - 1 ), fp64( i % 3 - 1 ) ) :
                              vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
-            ok = ok && support( sf.core, d ) == support( sw.core, d ) &&
-                 support( tf.core, d ) == support( tw.core, d ) &&
-                 support( sf, d ) == support( sw, d ) && support( tf, d ) == support( tw, d );
+            ok           = ok && support( tf.core, d ) == support( tw.core, d ) &&
+                           support( tf, d ) == support( tw, d );
+            if( same_path ) {
+              ok = ok && support( sf.core, d ) == support( sw.core, d ) &&
+                   support( sf, d ) == support( sw, d );
+            } else {
+              ok = ok && dot( support( sf.core, d ), d ) == dot( support( sw.core, d ), d );
+            }
           }
         }
         INFO( "input " << k << ", " << hf->vertex_count << " vertices" );

@@ -181,5 +181,14 @@ Filtered scan ns divided by widened scan ns per gjk_epa_contact on float hulls, 
 
 At avx and up the filter breaks even at about 320 points and pays from 384; at v1 and v2 it breaks even at 96 and pays from 128, prisms included. In the scalar build the compilers part: with clang it pays from 128, with MSVC at every size (about half the time), so averaged over both it breaks even at 32 and pays from 48. The thresholds are now 320 at avx and up, 112 at v1 and v2 and 40 in the scalar build. At avx and up a solid float hull climbs from 320 vertices too, so there its support never filters; polygon hulls, flat hulls and face searches still do.
 
-Against that widened scan the float climb pays earlier than the double climb, since widening makes the float scan slower than the double one: on spheres and ellipsoids from about 160 to 192 points at avx and up, 48 to 64 at v1 and v2 and below 32 in the scalar build (scan ns / climb ns 1.04 to 1.09 at 192 points at avx and up, against 0.87 to 0.93 for double hulls). A separate climb limit for float hulls would gain 5 to 25% per query between those sizes and 320 at avx and up; not built.
+Against that widened scan the float climb pays earlier than the double climb, since widening makes the float scan slower than the double one: on spheres and ellipsoids from about 160 to 192 points at avx and up, 48 to 64 at v1 and v2 and below 32 in the scalar build (scan ns / climb ns 1.04 to 1.09 at 192 points at avx and up, against 0.87 to 0.93 for double hulls). Counted over prisms too, it pays later: timed again with 160 and 224 points added, prisms of 130 to 190 vertices lose about 22% climbing at avx and up, so averaged over the three kinds the float climb breaks even at about 256 vertices there, and at about 64 at v2 (the same as double hulls at v1 and the scalar level).
+
+Float hull query time with the widened scan divided by with the climb, the range over clang and MSVC; above 1 means the climb wins.
+
+| level | hull | 159 vertices | 191 | 223 | 253 | 313 |
+|---|---|---:|---:|---:|---:|---:|
+| avx, v3, v4 | sphere, ellipsoid | 0.88-1.03 | 0.90-1.10 | 0.94-1.16 | 0.98-1.20 | 1.02-1.33 |
+| avx, v3, v4 | prism | 0.76-0.82 | 0.74-0.80 | | | |
+
+Float hulls have their own limit since (hull_climb_verticesf): 256 at avx and up and 64 at v2, the double hulls' elsewhere; it gains about 5 to 10% per query from 256 to 320 vertices at avx and up and about 5% from 64 to 96 at v2. A float hull between the two limits climbs where its widened double hull scans, so on tied vertices the two may answer differently; the owner allowed that (2026-12-19): a different representation may change results within rounding.
 

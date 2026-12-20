@@ -702,10 +702,12 @@ Either layout can be stored in float: `make_hull_dataf` and `make_polygon_hullf`
 finished hull, rounding its vertices, normals and plane offsets to fp32 and copying the rest, so
 the hull's arrays take about half the memory. `make_hull` places a shape of a float hull too (its
 own shape types, `shape_hullf` and `shape_polygon_hullf`), and it mixes freely with every other
-kind. A float hull answers exactly as a double hull holding the widened values would: every
+kind. A float hull answers as a double hull holding the widened values would, within rounding: every
 query computes in fp64, widening each value as it reads it, except the scans of its vertices and
 face normals, which find their candidates in fp32 and decide them in fp64 (a margin from the
-hull's largest coordinate makes the answer the same). From 320 vertices at avx and up (112 at v1
+hull's largest coordinate makes the answer the same). It is not bit for bit the same: its support
+climbs from fewer vertices than a double hull's at some levels (256 at avx and up, 64 at v2,
+where its widening scan costs more), and the climb may then pick another of tied vertices. From 320 vertices at avx and up (112 at v1
 and v2, 40 in the scalar build), where it gains on average in contact queries, such a scan takes
 down to a third of the widening scan's time, less than a double hull's; below that the scan
 widens. At avx and up a solid hull climbs from that size on, so there the filter serves polygon

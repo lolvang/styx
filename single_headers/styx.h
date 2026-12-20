@@ -22630,21 +22630,33 @@ namespace styx {
     // 2026-12-19). Each level gets its own limit by default. The climb and the scan may pick
     // different vertices on a tie, so results can then differ between levels near a limit:
     // defining STYX_HULL_CLIMB_VERTICES gives one limit at every level, its value, or 512 when it
-    // is defined without one (or 1).
+    // is defined without one (or 1), for double and float hulls alike.
+    //
+    // hull_climb_verticesf is the same for float hulls (hull_dataf). Their scan widens each value
+    // below the fp32 filter's threshold, so it costs more than a double hull's, and the climb pays
+    // sooner: from about 256 vertices at avx and up and 64 at v2, the same as double hulls at v1
+    // and the scalar level (same queries). So a float hull may climb where its widened double hull
+    // scans, and pick another of tied vertices.
 #if defined( STYX_HULL_CLIMB_VERTICES )
 #if STYX_HULL_CLIMB_VERTICES + 0 > 1
-    constexpr uint32 hull_climb_vertices = STYX_HULL_CLIMB_VERTICES;
+    constexpr uint32 hull_climb_vertices  = STYX_HULL_CLIMB_VERTICES;
+    constexpr uint32 hull_climb_verticesf = STYX_HULL_CLIMB_VERTICES;
 #else
-    constexpr uint32 hull_climb_vertices = 512;
+    constexpr uint32 hull_climb_vertices  = 512;
+    constexpr uint32 hull_climb_verticesf = 512;
 #endif
 #elif defined( VECMATH_HAS_AVX )
-    constexpr uint32 hull_climb_vertices = 320;
+    constexpr uint32 hull_climb_vertices  = 320;
+    constexpr uint32 hull_climb_verticesf = 256;
 #elif defined( VECMATH_HAS_SSE4 )
-    constexpr uint32 hull_climb_vertices = 96;
+    constexpr uint32 hull_climb_vertices  = 96;
+    constexpr uint32 hull_climb_verticesf = 64;
 #elif defined( VECMATH_HAS_SSE2 )
-    constexpr uint32 hull_climb_vertices = 64;
+    constexpr uint32 hull_climb_vertices  = 64;
+    constexpr uint32 hull_climb_verticesf = 64;
 #else
-    constexpr uint32 hull_climb_vertices = 32;
+    constexpr uint32 hull_climb_vertices  = 32;
+    constexpr uint32 hull_climb_verticesf = 32;
 #endif
 
     // The lean convex hull a shape keeps, made by make_hull_data (hull.h) in an arena: only what
@@ -22722,11 +22734,14 @@ namespace styx {
     // by make_hull_dataf (hull.h): about half the memory of a hull's coordinates and normals
     // (explorations/float_shapes). Every query still computes in fp64, widening each value as it
     // reads it or deciding in fp64 (the support's scan finds its candidates in fp32, with bound
-    // as its margin), so a shape of it behaves exactly as a shape of a hull_data holding the
-    // rounded values would. The normals are separate x, y and z arrays rather than vectors, 12
-    // bytes a face. The adjacency, the face edges and the start table are the hull_data's,
-    // unchanged: rounding moves no vertex past another along an edge, so the climb stays exact. The
-    // volume and the centroid stay fp64, since they cost nothing and the centroid places the shape.
+    // as its margin), so a shape of it behaves as a shape of a hull_data holding the rounded
+    // values would. Not bit for bit: the support climbs from fewer vertices than a double hull's
+    // at some levels (hull_climb_verticesf), and may then pick another of tied vertices; a
+    // different representation may change results within rounding. The normals are separate x, y
+    // and z arrays rather than vectors, 12 bytes a face. The adjacency, the face edges and the
+    // start table are the hull_data's, unchanged: rounding moves no vertex past another along an
+    // edge, so the climb stays exact. The volume and the centroid stay fp64, since they cost
+    // nothing and the centroid places the shape.
     struct hull_dataf {
       const fp32   *x;                 // padded_count each
       const fp32   *y;                 //
@@ -22878,8 +22893,8 @@ namespace styx {
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
     );
     // Shapes of the float hulls (make_hull_dataf, make_polygon_hullf), the same way. They behave
-    // exactly as shapes of double hulls holding the widened values, and mix freely with every
-    // other kind: each query reads each shape through its own kind.
+    // as shapes of double hulls holding the widened values (up to ties, see hull_dataf), and mix
+    // freely with every other kind: each query reads each shape through its own kind.
     shape make_hull(
       const vec3 &position, const quat &rotation, const hull_dataf *hull, fp64 radius = 0
     );
@@ -23164,7 +23179,8 @@ namespace styx {
 // their own rather than templates, so that each storage can compute its own way. Each widens
 // the values it reads to fp64 and computes as the double one, or finds candidates in fp32 and
 // decides them in fp64 (the scans: batch::furthest_along with a bound), so every answer is the
-// double hull's on the widened values.
+// double hull's on the widened values, except that the support climbs from its own size
+// (hull_climb_verticesf) and may then pick another of tied vertices.
 
 namespace styx {
   namespace geometric {
@@ -23238,7 +23254,7 @@ namespace styx {
       }
 
       inline bool hull_climbs( const hull_dataf &h ) {
-        return h.dimension == 3 && h.vertex_count >= hull_climb_vertices &&
+        return h.dimension == 3 && h.vertex_count >= hull_climb_verticesf &&
                h.vertex_neighbours != nullptr;
       }
 
