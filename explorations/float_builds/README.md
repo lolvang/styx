@@ -28,7 +28,10 @@ The checked climb and the exception faces, measured below, were removed from mai
 python zig.py explore float-builds          every level, clang
 python msvc.py explore float-builds         every level, MSVC
 python zig.py explore float-builds quick    128 queries instead of 2,048
+python zig.py explore float-builds epa      EPA's scale on today's float hulls (add quick for 128)
 ```
+
+The main run measures the hulls as built before the face split (it turns helpers::temp_split_faces off). The epa run uses the hulls as the library builds them today. EPA's allowance hooks (temp_shortfall_of, temp_epa_allow, temp_epa_conv_allow) have left the library, so the main run's last table now shows only the climb bound against the measured shortfall, and the epa run compares the double hull with the library's float hull; the tables below with EPA's allowance or other scales are the record of the runs made while the hooks existed.
 
 Each kind and size has 32 hulls: spheres and ellipsoids of 16 to 512 points, prisms on 4- to 128-gons (8 to 256 points; the lean build keeps at most about 148 vertices), and boxes with 200 or 1,000 points on their sides, off them by up to 1e-4. There are 2,048 queries between random pairs, and the prisms are also stacked cap on cap, aligned to within 1e-3. The rebuild here is assembled by hand from make_hull_data and make_polygon_hull on the rounded vertices, since the library has no such builder yet.
 
@@ -196,6 +199,34 @@ A prism's side quads need no list. The climb at a corner of a near parallelogram
 Converging EPA at fp32's scale for float hulls (EPA's temporary temp_epa_conv_allow, with the allowance in its upper-bound check too) brings the support count back to the double hull's. Resting stacks drop to 1.06 to 1.87 times the plain climb, but faces resting on faces then lose accuracy in their normal: up to 7e-5 at 1 half and 2e-4 at 8. That is a separate choice for every float hull, not part of the fallback.
 
 Tried and dropped for the resting stacks' scans. Sorting a cap's corners by height and scanning only those high enough never pruned anything: EPA's directions there tilt about 1e-6 off the normal, so the in-plane term outweighs the bend. Walking the rim from the climb's vertex while the corners stay high enough across the normal scanned about half the cap and was no faster than the SIMD scan.
+
+### EPA's scale on today's float hulls
+
+Rerun on 2026-12-20 with the hulls as the library builds them today (split faces, the climb reading the corners across them, so every support is exact). F is the library's float hull (convert_hull_dataf): F64 with EPA converging at fp64's scale as the library does, F1 and F8 converging at 1 or 8 halves of fp32's spacing at the hull's largest coordinate (the temporary hooks, in the upper-bound check too). D is the double hull. 2,048 gjk_epa_contact queries per row between 32 hulls; Zen 5, every level, clang and MSVC. Ranges are over the levels and both compilers.
+
+| kind | points | EPA iterations D | F64 | F1 | F8 |
+|---|---:|---:|---:|---:|---:|
+| sphere | 512 | 14.6–15.2 | same | same | same |
+| prism | 256 | 6.1–6.6 | 6.5–7.0 | 6.1–6.7 | 6.1–6.6 |
+| prism, resting | 256 | 3.5–3.9 | 4.5–4.9 | 3.2–3.6 | 2.2–2.6 |
+| exact prism | 256 | 6.7–7.3 | 7.3–7.8 | 6.8–7.4 | 6.7–7.3 |
+| exact prism, resting | 256 | 4.1–4.5 | 5.1–5.6 | 3.7–4.2 | 2.7–3.1 |
+| exact prism, resting | 512 | 4.6–4.9 | 5.3–5.9 | 3.9–4.4 | 2.9–3.3 |
+
+Mean EPA iterations per query, lower is better.
+
+| kind | points | time F64 / D | F1 / D | F8 / D | distance F64, F1, F8 | normal F64, F1, F8 |
+|---|---:|---|---|---|---|---|
+| sphere | 512 | 0.93–1.13 | 0.92–1.04 | 0.93–1.03 | 6e-8, 6e-8, 6e-8 | 3e-6, 3e-6, 3e-6 |
+| prism | 256 | 1.02–1.21 | 0.97–1.17 | 0.98–1.12 | 2e-7, 2e-7, 7e-7 | 1e-5, 1e-5, 1e-5 |
+| prism, resting | 256 | 1.06–1.68 | 1.06–1.40 | 0.80–1.29 | 2e-7, 3e-7, 1e-6 | 3e-5, 4e-5, 1e-4 |
+| exact prism | 256 | 0.98–1.36 | 0.95–1.32 | 0.92–1.29 | 3e-7, 3e-7, 4e-7 | 2e-5, 2e-5, 2e-5 |
+| exact prism, resting | 256 | 1.22–1.70 | 1.03–1.49 | 0.91–1.36 | 2e-7, 3e-7, 1e-6 | 6e-5, 8e-5, 1e-4 |
+| exact prism, resting | 512 | 1.13–1.22 | 1.00–1.19 | 0.89–1.05 | 3e-7, 3e-7, 1e-6 | 5e-5, 5e-5, 7e-5 |
+
+Time: ns per query as a ratio to the double hull's, best of 5, lower is better (below 1 = faster than the double hull). Distance and normal: the largest |distance difference| and the largest length of the normals' difference against the double hull, over both compilers and every level, lower is better. No EPA run stopped early in any variant.
+
+With exact supports, EPA at fp64's scale works 15 to 30% longer on resting stacks of float hulls than on the double hull, iterating on the fp32 rounding of the faces. Converging at 1 half of fp32's spacing brings the iterations below the double hull's and the time to 1.0 to 1.5 times its, and costs almost nothing in accuracy: the float hull at fp64's scale is already 2e-5 to 6e-5 off in normal on resting stacks, from its storage, and F1 is within 1.0 to 1.5 times of that, with distances 3e-7 against 2e-7. At 8 halves the time falls further, below the double hull's on some rows, but distances grow to 1e-6 and normals to 1e-4. The library converges at 1 half since (owner 2026-12-20, helpers::epa_storage_scale).
 
 ## Conclusion
 

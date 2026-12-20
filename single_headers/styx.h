@@ -23050,8 +23050,10 @@ namespace styx {
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
     );
     // Shapes of the float hulls (make_hull_dataf, make_polygon_hullf), the same way. They behave
-    // as shapes of double hulls holding the widened values (up to ties, see hull_dataf), and mix
-    // freely with every other kind: each query reads each shape through its own kind.
+    // as shapes of double hulls holding the widened values (up to ties, see hull_dataf), except
+    // that EPA converges at half of fp32's spacing at the hull's largest coordinate rather than
+    // fp64's, and mix freely with every other kind: each query reads each shape through its own
+    // kind.
     shape make_hull(
       const vec3 &position, const quat &rotation, const hull_dataf *hull, fp64 radius = 0
     );
@@ -31305,31 +31307,28 @@ namespace styx {
       constexpr fp64   epa_relative_tolerance = 1e-9;
       constexpr uint32 epa_max_iterations     = 128;
 
-      // EXPERIMENT (explorations/fp32_support): with temp_epa_allow, EPA's upper-bound check and
-      // tolerance allow for how far the shapes' supports may fall short (temp_support_shortfall:
-      // a float hull that scans in fp32, 8 u sqrt(3) bound; else 0). temp_epa_exit: why the last
-      // EPA run stopped: 1 no face, 2 lower bound fell, 3 passed the upper bound, 4 iteration
-      // cap, 5 converged, 6 horizon below 3 edges.
-      inline bool   temp_epa_allow      = false;
-      inline bool   temp_epa_conv_allow = false; // the allowance in the convergence test too
-      inline uint32 temp_epa_exit       = 0;
+      // EXPERIMENT (explorations): why the last EPA run stopped: 1 no face, 2 lower bound fell,
+      // 3 passed the upper bound, 4 iteration cap, 5 converged, 6 horizon below 3 edges.
+      inline uint32 temp_epa_exit = 0;
 
-      // EXPERIMENT (explorations/float_builds): when set, a shape's shortfall comes from here
-      // instead, so an exploration can give each float hull its own climb bound.
-      inline fp64 ( *temp_shortfall_of )( const shape_core &c ) = nullptr;
-
-      inline fp64 temp_support_shortfall( const shape_core &c ) {
-        if( temp_shortfall_of != nullptr ) {
-          return temp_shortfall_of( c );
+      // The scale of a shape's stored values, which EPA converges to and allows in its bounds:
+      // half of fp32's spacing at a float hull's largest coordinate, 0 for every other shape.
+      // Below it a float hull's faces are bent by its rounding, so EPA converging further only
+      // iterates on that rounding (explorations/float_builds, "EPA's scale on today's float
+      // hulls": 15 to 30% more iterations on resting stacks at fp64's scale, for normals within
+      // 1.5 times of the same error).
+      inline fp64 epa_storage_scale( const shape_core &c ) {
+        switch( c.type ) {
+          case shape_hullf: {
+            return fp64( c.params.hullf.data->bound ) * ( 1.0 / 16777216.0 );
+          } break;
+          case shape_polygon_hullf: {
+            return fp64( c.params.polygon_hullf.data->bound ) * ( 1.0 / 16777216.0 );
+          } break;
+          default: {
+            return 0;
+          } break;
         }
-        if( !temp_fp32_scan || c.type != shape_hullf ) {
-          return 0;
-        }
-        const hull_dataf &h = *c.params.hullf.data;
-        if( hull_climbs( h ) ) {
-          return 0;
-        }
-        return 8.0 / 16777216.0 * 1.7320508075688772 * fp64( h.bound );
       }
 
       // EPA's mesh: flat, its lists taken at once for the most points EPA can add (the 4 of the
@@ -31639,10 +31638,8 @@ namespace styx {
           bool       have       = false;
           uint32     iterations = 0;
           bool       converged  = false;
-          const fp64 serr = temp_epa_allow ?
-                              temp_support_shortfall( a.core ) + temp_support_shortfall( b.core ) :
-                              0.0;
-          temp_epa_exit   = 0;
+          const fp64 serr       = epa_storage_scale( a.core ) + epa_storage_scale( b.core );
+          temp_epa_exit         = 0;
           fm_face kept;          // the last face that was right
           uint32  kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
           for( ;; ) {
@@ -31672,7 +31669,7 @@ namespace styx {
             fp64 tol     = epa_relative_tolerance * face.offset > eps ?
                              epa_relative_tolerance * face.offset :
                              eps;
-            tol          = temp_epa_conv_allow && serr > tol ? serr : tol;
+            tol          = serr > tol ? serr : tol;
             if( h - face.offset <= tol ) {
               converged     = true;
               temp_epa_exit = 5;

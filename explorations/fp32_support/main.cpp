@@ -10,8 +10,8 @@
 // every answer with a double hull holding the same (widened) values. The original double hull
 // against that widened one is the yardstick: the error storing the hull in fp32 costs already.
 //
-// The switches are temporary globals in the library (helpers::temp_fp32_scan,
-// temp_epa_allow); support calls are counted in gjk_support and EPA's exits in epa.
+// The switch is a temporary global in the library (helpers::temp_fp32_scan; EPA's
+// temp_epa_allow has left it); support calls are counted in gjk_support and EPA's exits in epa.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -266,9 +266,10 @@ namespace {
 
   void set_variant( int v ) {
     // 0 original double, 1 widened double, 2 float as the library has it, 3 fp32 scan,
-    // 4 fp32 scan with EPA's allowance in its upper-bound check
+    // 4 fp32 scan with EPA's allowance in its upper-bound check: since that hook left the
+    // library (EPA now always allows half of fp32's spacing for float hulls), 4 runs as 3, and
+    // the README keeps its earlier results.
     gh::temp_fp32_scan = v >= 3;
-    gh::temp_epa_allow = v == 4;
   }
 
   void run( bool small ) {

@@ -327,22 +327,6 @@ namespace {
   }
 
   // The hulls EPA's allowance looks up: each float hull's climb bound, for hulls that climb.
-  const hull_dataf **allow_hulls  = nullptr;
-  const fp64        *allow_bounds = nullptr;
-  uint32             allow_count  = 0;
-
-  fp64 hull_shortfall( const shape_core &c ) {
-    if( c.type != shape_hullf || !gh::hull_climbs( *c.params.hullf.data ) ) {
-      return 0;
-    }
-    for( uint32 k = 0; k < allow_count; ++k ) {
-      if( allow_hulls[k] == c.params.hullf.data ) {
-        return allow_bounds[k];
-      }
-    }
-    return 0;
-  }
-
   std::size_t hull_bytes( const hull_dataf &h ) {
     return sizeof( hull_dataf ) + 12 * std::size_t( h.padded_count ) +
            12 * std::size_t( h.face_count ) + 8 * std::size_t( h.face_count ) +
@@ -676,8 +660,9 @@ namespace {
           m4.status, m5.status, m6.status, m4.normal, m5.normal, m6.normal, m4.point, m5.point,
           m6.point
         );
-        // The converter's hulls with EPA allowing for each one's climb bound in its upper-bound
-        // check, against the double hull; and each bound against the climb's measured shortfall.
+        // Each converter hull's climb bound against the climb's measured shortfall. (EPA's
+        // allowance for it, measured here before, left the library with its hooks; the README
+        // keeps those results.)
         fp64            *bounds    = arena.push_array<fp64>( nh );
         fp64             bound_top = 0, ratio_top = 0;
         xor_shift::Rng32 brng( 9 + target );
@@ -689,30 +674,9 @@ namespace {
           const fp64 ratio = one.worst == 0 ? 0 : bounds[k] > 0 ? one.worst / bounds[k] : 1e300;
           ratio_top        = ratio > ratio_top ? ratio : ratio_top;
         }
-        allow_hulls  = ch;
-        allow_bounds = bounds;
-        allow_count  = nh;
-        collect( false, cores, q, nq, scratch, ans[0] );
-        gh::temp_shortfall_of = hull_shortfall;
-        gh::temp_epa_allow    = true;
-        collect( false, cores + nh, q, nq, scratch, ans[1] );
-        gh::temp_shortfall_of = nullptr;
-        gh::temp_epa_allow    = false;
-        const errors ea       = compare( false, ans[0], ans[1], nq );
-        const uint32 early_a  = ans[1].early;
-        collect( true, cores, q, nq, scratch, ans[0] );
-        gh::temp_shortfall_of = hull_shortfall;
-        gh::temp_epa_allow    = true;
-        collect( true, cores + nh, q, nq, scratch, ans[1] );
-        gh::temp_shortfall_of = nullptr;
-        gh::temp_epa_allow    = false;
-        const errors ma       = compare( true, ans[0], ans[1], nq );
-        gh::temp_shortfall_of = nullptr;
-        gh::temp_epa_allow    = false;
         std::snprintf(
-          allow_rows[rows], 256, "| %s | %u | %.0f | %.0e | %.2f | %u | %u | %.0e | %.0e | %u |\n",
-          kinds[kind], target, vd / nh, bound_top, ratio_top, early_a, ea.status, ea.distance,
-          ea.normal, ma.status
+          allow_rows[rows], 256, "| %s | %u | %.0f | %.0e | %.2f |\n", kinds[kind], target, vd / nh,
+          bound_top, ratio_top
         );
         ++rows;
         arena.pop( arena.pos() - mark );
@@ -763,29 +727,145 @@ namespace {
       std::printf( "%s", manifold_rows[r] );
     }
     std::printf(
-      "\n## The converter's hulls with EPA's allowance (level %s)\n\n"
+      "\n## The converter's climb bound (level %s)\n\n"
       "Each float hull made by the converter gets a climb bound, bent ( 1 + diameter / ( edge sin( "
-      "turn / 2 ) ) ) over its faces and corners, and EPA allows for it in its upper-bound check "
-      "when the hull "
-      "climbs. Bound: the largest over the hulls (hulls about 1 across). Measured / bound: the "
-      "largest ratio of a hull's measured climb shortfall (the climb table's directions) to its "
-      "bound; at most 1 if the bound holds. Then gjk_epa_contact against the double hull: early "
-      "EPA stops, status changed, the largest |distance difference| and normals' difference; "
-      "and the manifold's status or point count changed. Lower is better.\n\n"
-      "| kind | points | vertices | bound | measured / bound | early | status | max distance | "
-      "max normal | manifold status |\n"
-      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+      "turn / 2 ) ) ) over its faces and corners. Bound: the largest over the hulls (hulls about 1 "
+      "across). Measured / bound: the largest ratio of a hull's measured climb shortfall (the "
+      "climb table's directions) to its bound; at most 1 if the bound holds.\n\n"
+      "| kind | points | vertices | bound | measured / bound |\n"
+      "|---|---:|---:|---:|---:|\n",
       level
     );
     for( uint32 r = 0; r < rows; ++r ) {
       std::printf( "%s", allow_rows[r] );
     }
   }
+  // EPA on today's float hulls (split faces, the climb reading the corners across them), as
+  // the library runs it: converging at half of fp32's spacing at a float hull's largest
+  // coordinate (helpers::epa_storage_scale), against the double hull.
+  void epa_scale( bool quick ) {
+#if defined( VECMATH_V4 )
+    const char *level = "v4";
+#elif defined( VECMATH_V3 )
+    const char *level = "v3";
+#elif defined( VECMATH_AVX )
+    const char *level = "avx";
+#elif defined( VECMATH_V2 )
+    const char *level = "v2";
+#elif defined( VECMATH_V1 )
+    const char *level = "v1";
+#else
+    const char *level = "scalar";
+#endif
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1u << 30 );
+    mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
+    const uint32       nh = 32, nq = quick ? 128 : 2048;
+    xor_shift::Rng32   rng( 2029 );
+    query             *qs = arena.push_array<query>( nq ); // random pairs
+    query             *qr = arena.push_array<query>( nq ); // resting, cap on cap
+    for( uint32 i = 0; i < nq; ++i ) {
+      qs[i].a          = i % nh;
+      qs[i].b          = ( i + 1 + i / nh ) % nh;
+      qs[i].b          = qs[i].b == qs[i].a ? ( qs[i].a + 1 ) % nh : qs[i].b;
+      qs[i].ra         = random_rotation( rng );
+      qs[i].rb         = random_rotation( rng );
+      qs[i].offset     = random_unit( rng ) * rng.drand( 1.0, 2.4 );
+      qr[i].a          = qs[i].a;
+      qr[i].b          = qs[i].b;
+      qr[i].ra         = quat( 0, 0, 0, 1 );
+      const fp64 angle = i % 4 == 0 ? 0.0 : std::pow( 10.0, rng.drand( -6, -3 ) );
+      const vec3 axis  = random_unit( rng );
+      const fp64 s     = std::sin( angle / 2 );
+      qr[i].rb         = norm( quat( axis.x * s, axis.y * s, axis.z * s, std::cos( angle / 2 ) ) );
+      qr[i].offset     = rotate(
+        vec3( rng.drand( -0.3, 0.3 ), 1.0 + rng.drand( -0.01, 0.01 ), rng.drand( -0.3, 0.3 ) ),
+        prism_turn
+      );
+    }
+    // Variants: 0 the double hull, 1 the float hull.
+    answers ans[2];
+    for( int v = 0; v < 2; ++v ) {
+      ans[v].c = arena.push_array<contact_res>( nq );
+      ans[v].m = nullptr;
+    }
+    std::printf(
+      "\n## EPA's scale on float hulls (level %s)\n\n"
+      "%u gjk_epa_contact queries per row between %u hulls; F is the library's float hull "
+      "(convert_hull_dataf, EPA converging at half of fp32's spacing), D the double hull. EPA: "
+      "mean iterations per query; early: F's runs that stopped other than converged; time: ns "
+      "per query, best of 5, and F's as a ratio to D's (lower is better); distance and normal: "
+      "the largest |distance difference| and normals' difference against D (lower is "
+      "better).\n\n"
+      "| kind | points | vertices | EPA D, F | early F | D ns | time F / D | distance | normal |\n"
+      "|---|---:|---:|---|---:|---:|---:|---:|---:|\n",
+      level, nq, nh
+    );
+    const int    kinds[6] = { kind_sphere,      kind_prism,         kind_resting,
+                              kind_exact_prism, kind_exact_resting, kind_exact_resting };
+    const uint32 sizes[6] = { 512, 256, 256, 256, 256, 512 };
+    const char  *names[6] =
+      { "sphere",
+        "prism",
+        "prism, resting",
+        "exact prism",
+        "exact prism, resting",
+        "exact prism, resting" };
+    for( int ki = 0; ki < 6; ++ki ) {
+      const int               kind    = kinds[ki];
+      const bool              resting = kind == kind_resting || kind == kind_exact_resting;
+      const quickhull_options qb      = build_options( kind );
+      const std::size_t       mark    = arena.pos();
+      shape_core             *cores   = arena.push_array<shape_core>( 2 * nh );
+      vec3                   *p       = arena.push_array<vec3>( sizes[ki] + 8 );
+      xor_shift::Rng32        prng( 77 + sizes[ki] + 1000 * kind );
+      fp64                    verts = 0;
+      for( uint32 k = 0; k < nh; ++k ) {
+        const uint32 n = make_points(
+          kind == kind_resting || kind >= kind_exact_prism ? kind_prism : kind, sizes[ki], prng, p
+        );
+        const hull_data  *hd = make_hull_data( p, n, arena, scratch, qb ).hull;
+        const hull_dataf *hf = convert_hull_dataf( *hd, arena );
+        scratch.reset();
+        cores[k]      = make_hull( vec3( 0, 0, 0 ), quat( 0, 0, 0, 1 ), hd ).core;
+        cores[nh + k] = make_hull( vec3( 0, 0, 0 ), quat( 0, 0, 0, 1 ), hf ).core;
+        verts += hd->vertex_count;
+      }
+      const query *q = resting ? qr : qs;
+      fp64         iters[2], ns[2];
+      for( int v = 0; v < 2; ++v ) {
+        const shape_core *use = v == 0 ? cores : cores + nh;
+        collect( false, use, q, nq, scratch, ans[v] );
+        fp64 sum = 0;
+        for( uint32 i = 0; i < nq; ++i ) {
+          sum += ans[v].c[i].epa_iterations;
+        }
+        iters[v] = sum / nq;
+        ns[v]    = 1e300;
+        for( int r = 0; r < 5; ++r ) {
+          const int64 start = os::ticks();
+          keep_value( time_queries( use, q, nq, scratch ) );
+          const fp64 t = us_since( start, nq ) * 1000;
+          ns[v]        = t < ns[v] ? t : ns[v];
+        }
+      }
+      const errors e = compare( false, ans[0], ans[1], nq );
+      std::printf(
+        "| %s | %u | %.0f | %.2f, %.2f | %u | %.0f | %.2f | %.0e | %.0e |\n", names[ki], sizes[ki],
+        verts / nh, iters[0], iters[1], ans[1].early, ns[0], ns[1] / ns[0], e.distance, e.normal
+      );
+      std::fflush( stdout );
+      arena.pop( arena.pos() - mark );
+    }
+  }
 } // namespace
 
 int main( int argc, char **argv ) {
+  const bool quick = argc > 2 && std::strcmp( argv[2], "quick" ) == 0;
+  if( argc > 1 && std::strcmp( argv[1], "epa" ) == 0 ) {
+    epa_scale( quick ); // on the hulls as the library builds them today
+    return 0;
+  }
   gh::temp_split_faces = false; // measured on the hulls as built before the face split
-  const bool quick     = argc > 1 && std::strcmp( argv[1], "quick" ) == 0;
-  run( quick );
+  run( argc > 1 && std::strcmp( argv[1], "quick" ) == 0 );
   return 0;
 }

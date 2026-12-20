@@ -309,8 +309,10 @@ namespace styx {
       const vec3 &position, const quat &rotation, const polygon_hull *hull, fp64 radius = 0
     );
     // Shapes of the float hulls (make_hull_dataf, make_polygon_hullf), the same way. They behave
-    // as shapes of double hulls holding the widened values (up to ties, see hull_dataf), and mix
-    // freely with every other kind: each query reads each shape through its own kind.
+    // as shapes of double hulls holding the widened values (up to ties, see hull_dataf), except
+    // that EPA converges at half of fp32's spacing at the hull's largest coordinate rather than
+    // fp64's, and mix freely with every other kind: each query reads each shape through its own
+    // kind.
     shape make_hull(
       const vec3 &position, const quat &rotation, const hull_dataf *hull, fp64 radius = 0
     );
