@@ -220,6 +220,11 @@
       "kit": { "size": "medium", "seconds": 9 }
     },
     {
+      "step": "address-space",
+      "description": "Which 1 TiB slots of the address space are in use at start-up, and where os::reserve_at is refused, in explorations/address_space",
+      "source": "explorations/address_space/main.cpp"
+    },
+    {
       "step": "atan2-bench",
       "description": "Speed of styx::atan2 against std::atan2 in explorations/atan2",
       "source": "explorations/atan2/atan2_bench.cpp"

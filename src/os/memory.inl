@@ -18,6 +18,21 @@ namespace styx {
       );
     }
 
+    inline void *reserve_at( void *address, std::size_t bytes ) {
+      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+      if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
+        return nullptr; // VirtualAlloc would round a misaligned address down
+      }
+      // A range that is in use, even in part, fails with nothing changed.
+      void *p =
+        VirtualAlloc( address, bytes, helpers::win32_mem_reserve, helpers::win32_page_noaccess );
+      if( p != nullptr && p != address ) {
+        VirtualFree( p, 0, helpers::win32_mem_release );
+        return nullptr;
+      }
+      return p;
+    }
+
     inline bool commit( void *p, std::size_t bytes ) {
       return VirtualAlloc( p, bytes, helpers::win32_mem_commit, helpers::win32_page_readwrite ) !=
              nullptr;
@@ -48,6 +63,18 @@ namespace styx {
 #define STYX_MEM_MAP_NORESERVE 0
 #endif
 
+// MAP_FIXED_NOREPLACE (Linux 4.17): map at the address or fail with EEXIST, never over a mapping
+// in use. C libraries older than the kernel lack the name, so Linux gets its value; kernels
+// before 4.17 ignore the flag and treat the address as a hint, as macOS and the BSDs do without
+// it, which reserve_at catches by checking the address it got.
+#if defined( MAP_FIXED_NOREPLACE )
+#define STYX_MEM_MAP_FIXED_NOREPLACE MAP_FIXED_NOREPLACE
+#elif defined( __linux__ )
+#define STYX_MEM_MAP_FIXED_NOREPLACE 0x100000
+#else
+#define STYX_MEM_MAP_FIXED_NOREPLACE 0
+#endif
+
 namespace styx {
   namespace os {
     inline page_info info() {
@@ -63,6 +90,25 @@ namespace styx {
         nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
       );
       if( p == MAP_FAILED ) {
+        return nullptr;
+      }
+      return p;
+    }
+
+    inline void *reserve_at( void *address, std::size_t bytes ) {
+      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+      if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
+        return nullptr;
+      }
+      void *p = mmap(
+        address, bytes, PROT_NONE,
+        MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE | STYX_MEM_MAP_FIXED_NOREPLACE, -1, 0
+      );
+      if( p == MAP_FAILED ) {
+        return nullptr;
+      }
+      if( p != address ) { // the address was taken as a hint and is in use
+        munmap( p, bytes );
         return nullptr;
       }
       return p;
@@ -86,4 +132,5 @@ namespace styx {
 } // namespace styx
 
 #undef STYX_MEM_MAP_NORESERVE
+#undef STYX_MEM_MAP_FIXED_NOREPLACE
 #endif

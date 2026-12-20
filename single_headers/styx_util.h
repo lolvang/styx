@@ -173,6 +173,7 @@ namespace styx {
 } // namespace styx
 #endif
 #include <cstddef>
+#include <cstdint>
 
 namespace styx {
   // The OS page calls styx::mem's arenas are built on: reserve address space, then commit
@@ -195,6 +196,18 @@ namespace styx {
 
     // Reserves `bytes` of address space, not yet usable. Returns nullptr on failure.
     void *reserve( std::size_t bytes );
+
+    // Reserves `bytes` of address space at exactly `address`, for memory that must sit at the
+    // same address in every run (a region restored from a dump). Returns `address`, or nullptr,
+    // changing nothing, when any of the range is in use, `address` is null or not a multiple of
+    // info().reserve_granularity, or `bytes` is 0. It never moves the reservation elsewhere and
+    // never maps over memory in use. Released by release() like any reservation.
+    //
+    // Where to put it: 0x0800'0000'0000 to 0x4000'0000'0000 (8 TiB to 64 TiB) held nothing at
+    // start-up in any run on Windows 11 and Linux 6.6 with address randomisation on; Windows
+    // keeps its heaps below 3 TiB and its images in the top TiB, Linux its executables near
+    // 85-100 TiB and its libraries and stacks above 112 TiB (explorations/address_space).
+    void *reserve_at( void *address, std::size_t bytes );
 
     // Makes [p, p + bytes) readable and writable. Committing pages that are already committed is
     // allowed and keeps their contents. Returns false on failure (on Windows when the commit
@@ -229,6 +242,21 @@ namespace styx {
       );
     }
 
+    inline void *reserve_at( void *address, std::size_t bytes ) {
+      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+      if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
+        return nullptr; // VirtualAlloc would round a misaligned address down
+      }
+      // A range that is in use, even in part, fails with nothing changed.
+      void *p =
+        VirtualAlloc( address, bytes, helpers::win32_mem_reserve, helpers::win32_page_noaccess );
+      if( p != nullptr && p != address ) {
+        VirtualFree( p, 0, helpers::win32_mem_release );
+        return nullptr;
+      }
+      return p;
+    }
+
     inline bool commit( void *p, std::size_t bytes ) {
       return VirtualAlloc( p, bytes, helpers::win32_mem_commit, helpers::win32_page_readwrite ) !=
              nullptr;
@@ -259,6 +287,18 @@ namespace styx {
 #define STYX_MEM_MAP_NORESERVE 0
 #endif
 
+// MAP_FIXED_NOREPLACE (Linux 4.17): map at the address or fail with EEXIST, never over a mapping
+// in use. C libraries older than the kernel lack the name, so Linux gets its value; kernels
+// before 4.17 ignore the flag and treat the address as a hint, as macOS and the BSDs do without
+// it, which reserve_at catches by checking the address it got.
+#if defined( MAP_FIXED_NOREPLACE )
+#define STYX_MEM_MAP_FIXED_NOREPLACE MAP_FIXED_NOREPLACE
+#elif defined( __linux__ )
+#define STYX_MEM_MAP_FIXED_NOREPLACE 0x100000
+#else
+#define STYX_MEM_MAP_FIXED_NOREPLACE 0
+#endif
+
 namespace styx {
   namespace os {
     inline page_info info() {
@@ -274,6 +314,25 @@ namespace styx {
         nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
       );
       if( p == MAP_FAILED ) {
+        return nullptr;
+      }
+      return p;
+    }
+
+    inline void *reserve_at( void *address, std::size_t bytes ) {
+      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+      if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
+        return nullptr;
+      }
+      void *p = mmap(
+        address, bytes, PROT_NONE,
+        MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE | STYX_MEM_MAP_FIXED_NOREPLACE, -1, 0
+      );
+      if( p == MAP_FAILED ) {
+        return nullptr;
+      }
+      if( p != address ) { // the address was taken as a hint and is in use
+        munmap( p, bytes );
         return nullptr;
       }
       return p;
@@ -297,6 +356,7 @@ namespace styx {
 } // namespace styx
 
 #undef STYX_MEM_MAP_NORESERVE
+#undef STYX_MEM_MAP_FIXED_NOREPLACE
 #endif
 
 #endif // STYX_LAYER_OS
