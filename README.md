@@ -1377,7 +1377,7 @@ python msvc.py test -Drun=false
 | `-Dfast-simd`, `-Dfast-simd=false` | `true`, `false` | false | Fastest SIMD algorithm per operation, not bit-identical between levels (`VECMATH_FAST_SIMD`) |
 | `-Dmem-poison`, `-Dmem-poison=false` | `true`, `false` | false | Build the tests with `STYX_MEM_POISON`: the arenas poison (under ASan) or fill with 0xDD the memory at and above their position |
 | `-Dasan`, `-Dasan=false` | `true`, `false` | false | Build the tests with -fsanitize=address (AddressSanitizer); MSVC only: zig ships no ASan runtime |
-| `-Dsingle-header=false` | `true`, `false` | true | Regenerate the single headers in `single_headers/` from `src/` before building (zig.py and msvc.py do it; zig build alone uses them as they are) |
+| `-Dsingle-header=false` | `true`, `false` | true | Regenerate the single headers in `single_headers/` from `src/` before building (`zig.py` and `msvc.py` do it; zig build alone uses them as they are) |
 | `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<clang\|msvc>/<step>/`, to start in a debugger |
 | `-Dpargs=<pargs>` | arguments separated by spaces, e.g. short `--runs=3` | none | Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu); split at spaces; a '...' or "..." part keeps its spaces and loses its quotes, with no escapes. explore, validate and simulate: the programs' arguments after the names (python `zig.py` explore `<name>` `<arguments>` writes them here) |
 | `-Dnames=<names>` | names separated by commas, e.g. hull-grid,mem-copy | none | explore, validate and simulate: what to run, by name (python `zig.py` explore `<names>` writes it) |
@@ -1409,6 +1409,7 @@ on MSVC, so warnings fail them.
 | `test` | Build and run the Catch tests | `-Dlevel`, for the target CPU |
 | `test-all` | Build and run the tests for every CPU level the target CPU has | every level the target CPU has, for the target CPU |
 | `test-min-cpu` | Build and run the tests for every CPU level, each built for the oldest CPU it runs on | every level, each for its oldest CPU |
+| `test-headers` | Build and run `test/single_headers/`: each single header compiled alone and in mixes, each layer it holds used once, so a missing layer fails to compile | `-Dlevel` and scalar, for the target CPU |
 
 **Validations**
 
@@ -1437,11 +1438,11 @@ on MSVC, so warnings fail them.
 | Name | What it does | Builds |
 |---|---|---|
 | `sincos-bench` | Speed of the `sin/cos` variants in `explorations/sincos` | the target CPU (needs v3 or higher, else left out) |
-| `sincos-accuracy` | Accuracy of the `sin/cos` variants in `explorations/sincos` | the target CPU |
-| `atan2-bench` | Speed of `styx::atan2` against `std::atan2` in `explorations/atan2` | the target CPU |
-| `float-shapes` | Shapes, contact queries, manifolds and hulls stored in float and computed in double in `explorations/float_shapes` | the target CPU |
+| `atan2-bench` | Speed of styx::atan2 against std::atan2 in `explorations/atan2` | the target CPU |
+| `float-shapes` | Shapes, contact queries, manifolds and hulls stored in float and computed in double, in `explorations/float_shapes` | the target CPU |
 | `mixed-precision` | A float hull's support scan computed in fp32: the widened fp64 scan against an fp32 scan and an exact fp32 filter decided in fp64, accuracy and speed per level, in `explorations/mixed_precision` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
-| `packed-float3` | Packed 12-byte `float3` arrays against `vec3f`'s 16 bytes in `explorations/packed_float3` | the target CPU |
+| `packed-float3` | Packed 12-byte float3 arrays against vec3f's 16 bytes in `explorations/packed_float3` | the target CPU |
+| `sincos-accuracy` | Accuracy of the `sin/cos` variants in `explorations/sincos` | the target CPU |
 | `mat4-inverse-accuracy` | Accuracy of the mat4 inverse variants in `explorations/mat4_inverse` | the target CPU |
 | `mat4-determinant-accuracy` | Accuracy of the mat4 determinant variants in `explorations/mat4_determinant` | the target CPU |
 | `quat-mul-order-accuracy` | Accuracy of the quat product's summation orders in `explorations/quat_mul_order` | the target CPU |
@@ -1497,7 +1498,12 @@ on MSVC, so warnings fail them.
 | `hull-matrix` | Every implemented hull builder, option set and storage layout pair on the standard point sets: build time, memory, counts, error, support scan and climb, and manifold() against every implicit shape type, one table per measure, in `explorations/hull_matrix` | the target CPU |
 | `hull-plain` | The plain hull build (Quickhull on plain arrays, `quickhull_options::plain_points`) for few points, with Quickhull's furthest-face, extremes-first and filter tricks switchable, against Quickhull and the grid hull on simple, noisy and larger point sets: the same hulls, and ns per build (check: checks only), in `explorations/hull_plain` | the target CPU |
 | `hull-warm` | The support directions real contact() calls pass to hulls (resting, sliding, tumbling), replayed through hill climbing from vertex 0, the 26-direction table and the previous answer, in `explorations/hull_warm` | the target CPU |
-| `hull-climb` | The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on `make_hull_data's` hulls from 32 to 1,024 vertices, in `explorations/hull_climb` | the target CPU |
+| `hull-climb` | The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on `make_hull_data's` hulls from 32 to 1,024 vertices, in `explorations/hull_climb` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
+| `hull-split` | EXPERIMENT: the library's split of hull faces of 5 or more corners into pieces of up to 4 corners with lowered corners, against the same hulls unsplit (`helpers::temp_split_faces` off): structure, build cost, convexity, the support's shortfall, the time of `gjk_epa_contact` and manifold, and their answers against the unsplit double hull with the face the manifold picks, in `explorations/hull_split` | v3, v1, each for its oldest CPU |
+| `hull-apex` | EXPERIMENT: an apex on every hull face of 5 or more corners (a fan of triangles, lifted until convex), the same on the double hull and the float hull: structure, build cost, convexity, the support against the furthest real vertex, query time, and `gjk_epa_contact`, manifold and `cap_manifold` against the double hull, in `explorations/hull_apex` | v3, v1, each for its oldest CPU |
+| `float-builds` | Float hulls from rounded vertices: today's converter against an exact rebuild (and the polygon layout's angle merge on it): structure, convexity, the climb against the scan, EPA's exits and the manifold, in `explorations/float_builds` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
+| `exception-lists` | EXPERIMENT: the exception faces' memory on the shapes the other explorations build, as built and turned: float hull vertices and faces, faces listed, their corners, fp32 copies, the largest face, the cones' share of directions and the size with the lists over without, in `explorations/exception_lists` | the target CPU |
+| `fp32-support` | EXPERIMENT: a float hull's support in fp32 only, with and without EPA allowing for its shortfall, in `gjk_epa_contact`, contact and manifold: time, support calls, and errors against a double hull of the same values, in `explorations/fp32_support` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
 | `support-scan` | The support scan on one array of vec3 against the library's on x, y and z arrays and the polygon hull's scalar loop, 8 to 16,384 points: avx strategies (transpose, hadd, blends, halves), AVX-512 ones (permutex2var, blend, gather, 8-wide arrays) and blocks without index lanes, in `explorations/support_scan` | v4, v3, avx, v2, v1, each for its oldest CPU |
 | `hull-faces` | How much of `hull_data` the contact manifold's face and the debug mesh need: faces with normals, faces alone, ordered or unordered neighbours alone, normals with ordered neighbours; time, answers against today's, build cost and memory per hull, in `explorations/hull_faces` | the target CPU |
 | `manifold-face` | The contact manifold's hull face: the scan of every normal against the face round the support vertex, and the simplified lean hull with the cut at the margin against the manifold before, in resting and hull-pair scenes, with the manifold's and the build's cost, in `explorations/manifold_face` | the target CPU |

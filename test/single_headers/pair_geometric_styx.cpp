@@ -1,0 +1,53 @@
+// Includes styx_geometric.h then styx.h, and uses one function of each layer it holds, so a layer
+// left out fails to compile (python zig.py test-headers / python msvc.py test-headers).
+#include "../../single_headers/styx.h"
+#include "../../single_headers/styx_geometric.h"
+
+#include <cstdio>
+
+using namespace styx;
+
+// MSVC builds the tests with another default calling convention (-Gv); main must be __cdecl.
+#if defined( _MSC_VER )
+int __cdecl main() {
+#else
+int main() {
+#endif
+  bool ok = true;
+  // types
+  uint32 u = 7;
+  fp64   f = 0.5;
+  ok       = ok && u == 7 && f == 0.5;
+
+  // base
+  char from[4] = { 1, 2, 3, 4 }, to[4] = {};
+  mem::copy( to, from, 4 );
+  ok = ok && to[3] == 4;
+
+  // os
+  ok = ok && os::ticks() != 0;
+
+  // memory
+  const char a[3] = { 1, 2, 3 }, b[3] = { 1, 2, 3 };
+  ok = ok && mem::equal( a, b, 3 );
+
+  // collections
+  ok = ok && col::str_slice( "abc" ).size == 3;
+
+  // util
+  xor_shift::Rng32 rng( 1 );
+  const fp64       r = rng.drand();
+  ok                 = ok && r >= 0 && r <= 1;
+
+  // vecmath
+  ok = ok && len( vec3( 1, 2, 2 ) ) == 3;
+
+  // batch
+  const fp64 x[3] = { 0, 5, 2 }, y[3] = {}, z[3] = {};
+  ok = ok && batch::furthest_along( x, y, z, 3, vec3( 1, 0, 0 ) ) == 1;
+
+  // geometric
+  ok = ok && support( geometric::make_sphere( vec3( 0, 0, 0 ), 2 ), vec3( 0, 1, 0 ) ).y == 2;
+  std::printf( "pair_geometric_styx: %s\n", ok ? "ok" : "wrong value" );
+  return ok ? 0 : 1;
+}

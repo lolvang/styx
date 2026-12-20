@@ -608,6 +608,36 @@ pub fn build(b: *std.Build) void {
     out.add(test_min_cpu, "test-min-cpu", min_exe);
   }
 
+  // zig build test-headers: every source in test/single_headers/, each including one single
+  // header or a mix, built at -Dlevel and at scalar for the target CPU and run. A source checks
+  // that its headers compile alone and hold every layer they should.
+  const test_headers = spec.step(b, "test-headers");
+  {
+    const io = b.graph.io;
+    const dir_path = b.root.joinString(b.allocator, "test/single_headers") catch @panic("OOM");
+    var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| {
+      std.debug.panic("cannot open {s}: {t}", .{ dir_path, err });
+    };
+    defer dir.close(io);
+    b.dependOnDirectoryContents(b.path("test/single_headers"));
+    var it = dir.iterate();
+    while (it.next(io) catch |err| std.debug.panic("cannot list {s}: {t}", .{ dir_path, err })) |entry| {
+      if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".cpp")) {
+        continue;
+      }
+      const stem = entry.name[0 .. entry.name.len - 4];
+      const source = b.fmt("test/single_headers/{s}", .{entry.name});
+      const levels = [_]Level{ level, .scalar };
+      for (levels, 0..) |l, i| {
+        if (i == 1 and l == level) {
+          continue;
+        }
+        const name = b.fmt("{s}-{s}", .{ stem, @tagName(l) });
+        out.add(test_headers, "test-headers", addTests(b, name, source, target, optimize, l, fast_trig, fast_simd, mem_poison));
+      }
+    }
+  }
+
   // zig build validate -Dnames=<name>[,<name>...]: the validations (validations/), exhaustive
   // checks run only by name; -Dlist lists them (python zig.py validate <names> / -l). One program
   // for -Dlevel, built for the target CPU, in release unless an optimize mode is given (the checks

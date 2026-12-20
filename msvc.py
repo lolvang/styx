@@ -572,6 +572,30 @@ def step_test(msvc: Msvc, opts: Options) -> None:
     run_tests(msvc, opts, "test", [("test", target_level(opts), None)])
 
 
+def step_test_headers(msvc: Msvc, opts: Options) -> None:
+    """Every source in test/single_headers/ (one single header or a mix each), at -Dlevel and at
+    scalar, built and run as zig build test-headers does."""
+    update_single_header(opts)
+    levels = [target_level(opts)] + ([] if target_level(opts) == "scalar" else ["scalar"])
+    jobs = [
+        test_job(opts, "test-headers", f"{src.stem}-{level}", level, source=f"test/single_headers/{src.name}")
+        for src in sorted((ROOT / "test" / "single_headers").glob("*.cpp"))
+        for level in levels
+    ]
+    failed = [j.name for j in build_all(msvc, jobs)]
+    if runs(opts):
+        for j in jobs:
+            if j.name in failed:
+                continue
+            try:
+                run_program(j.path(".exe"), j.name)
+            except BuildError as e:
+                print(f"error: {e}", file=sys.stderr)
+                failed.append(j.name)
+    if failed:
+        fail(f"failed: {', '.join(failed)}")
+
+
 def named_args(opts: Options) -> tuple[bool, list[str], list[str]]:
     """A named step's arguments: whether to list (-l first), the names (the first word, split at
     commas), and the rest for the programs."""
@@ -972,6 +996,7 @@ STEP_FUNCS: dict[str, Callable[[Msvc, Options], None]] = {
     "test": step_test,
     "test-all": step_test_all,
     "test-min-cpu": step_test_min_cpu,
+    "test-headers": step_test_headers,
     "bench": step_bench,
     "bench-simd-paths": step_bench_simd_paths,
     "bench-mixed": step_bench_mixed,

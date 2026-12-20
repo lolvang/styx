@@ -159,6 +159,12 @@
       "builds": "every level, each for its oldest CPU"
     },
     {
+      "step": "test-headers",
+      "group": "tests",
+      "description": "Build and run test/single_headers/: each single header compiled alone and in mixes, each layer it holds used once, so a missing layer fails to compile",
+      "builds": "-Dlevel and scalar, for the target CPU"
+    },
+    {
       "step": "validate",
       "group": "validations",
       "description": "Run the validations named (python zig.py validate hull-grid,mem-copy; a group such as hull; all builds the program, all run runs every validation): the tests' checks on large inputs, run only when named; validate -l lists them",
