@@ -10,9 +10,6 @@ namespace styx {
   namespace geometric {
     namespace helpers {
 
-      // No face, vertex or point: the end of a list, nothing found.
-      constexpr uint32 qh_none = 0xFFFFFFFFu;
-
       // ---- The face mesh, shared by Quickhull and (later) EPA ----------------------------------
 
       // A point waiting above a face in Quickhull: its coordinates copied next to its index, so
@@ -598,51 +595,6 @@ namespace styx {
         }
         return hull_form{ x,  y,      z,  input,     normals, ffirst,  corners,
                           nv, padded, nf, dimension, volume,  centroid };
-      }
-
-      // The form's half-edges, for the face merge: twin[k] is the corner whose edge runs
-      // the other way from corner k's (corner k's edge runs from corners[k] to the next corner of
-      // its face). A solid only; in scratch.
-      inline uint32 *hull_corner_twins(
-        const uint32 *face_first, const uint32 *corners, uint32 faces, uint32 vertices,
-        mem::arena_ref scratch
-      ) {
-        const uint32 nv    = vertices;
-        const uint32 total = face_first[faces];
-        uint32      *after = scratch.push_array<uint32>( total ); // each corner's next in its face
-        for( uint32 f = 0; f < faces; ++f ) {
-          const uint32 b = face_first[f], e = face_first[f + 1];
-          for( uint32 k = b; k < e; ++k ) {
-            after[k] = corners[k + 1 < e ? k + 1 : b];
-          }
-        }
-        // Each vertex's corners (its outgoing edges), bucketed by vertex.
-        uint32 *first = scratch.push_array_zeroed<uint32>( usize( nv ) + 1 );
-        uint32 *from  = scratch.push_array<uint32>( total );
-        uint32 *fill  = scratch.push_array<uint32>( nv );
-        for( uint32 k = 0; k < total; ++k ) {
-          ++first[corners[k] + 1];
-        }
-        for( uint32 v = 0; v < nv; ++v ) {
-          first[v + 1] += first[v];
-          fill[v] = first[v];
-        }
-        for( uint32 k = 0; k < total; ++k ) {
-          from[fill[corners[k]]++] = k;
-        }
-        // Corner k's edge u -> v: its twin is v's corner whose edge goes to u.
-        uint32 *twin = scratch.push_array<uint32>( total );
-        for( uint32 k = 0; k < total; ++k ) {
-          const uint32 u = corners[k], v = after[k];
-          twin[k] = qh_none;
-          for( uint32 j = first[v]; j < first[v + 1]; ++j ) {
-            if( after[from[j]] == u ) {
-              twin[k] = from[j];
-              break;
-            }
-          }
-        }
-        return twin;
       }
 
       inline uint32 *hull_form_twins( const hull_form &h, mem::arena_ref scratch ) {

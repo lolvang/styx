@@ -42,9 +42,10 @@ python zig.py explore hull-split stored
 python zig.py explore hull-split counts
 python zig.py explore hull-split profile across
 python zig.py explore hull-split float-build
+python zig.py explore hull-split rounded-copy
 ```
 
-trace runs the quick tables on copies of the hulls without their corners across (the plain climb, as before the check) and describes each split float hull's worst short direction above 2e-7: where the climb stopped, the furthest vertex, and the faces round the stop. supports times one support, plain against the library's climb, for random directions and directions near the cap. stored adds the check with each corner across looked up in the neighbour's list instead of stored. counts reports the climb's steps and reads per support. profile spends 4 seconds on supports near the cap of a split float 1024-prism, for a hardware-counter recording; `plain` instead of `across` drops the check. float-build times make_hull_dataf on vec3f points against the double build alone, with each one's scratch peak.
+trace runs the quick tables on copies of the hulls without their corners across (the plain climb, as before the check) and describes each split float hull's worst short direction above 2e-7: where the climb stopped, the furthest vertex, and the faces round the stop. supports times one support, plain against the library's climb, for random directions and directions near the cap. stored adds the check with each corner across looked up in the neighbour's list instead of stored. counts reports the climb's steps and reads per support. profile spends 4 seconds on supports near the cap of a split float 1024-prism, for a hardware-counter recording; `plain` instead of `across` drops the check. float-build times make_hull_dataf on vec3f points against the double build alone, with each one's scratch peak. rounded-copy times hull_rounded_copy against the build it copies (the table in "A rounded copy" below).
 
 The second times the build's phases only (the table in "Build time" below), through the library's timing hook `helpers::temp_split_ticks`.
 
@@ -173,6 +174,28 @@ KB, the scratch arena's high water for one build, lower is better; in brackets t
 What is left of the gap is the widened points (24 bytes per point; all of it on the noisy box, whose hull has 8 vertices) and the fp64 copy of the vertices and normals, which the fp64 lowering of the split pieces and the error measures need.
 
 ---
+
+### A rounded copy
+
+hull_rounded_copy moves a built hull so that the hull rounded by a radius has its centre of mass at the origin. It walks the faces, edges and corners for the rounded hull's volume and first moment, then writes the shifted vertices. Its cost against the build it copies, from `rounded-copy`:
+
+| kind | points | vertices | build | copy | copy / build | refine |
+|---|---:|---:|---:|---:|---:|---:|
+| sphere | 256 | 254 | 85.1 | 67.7 | 0.79 | 34.5 |
+| sphere | 1024 | 910 | 329.5 | 242.9 | 0.74 | 110.2 |
+| sphere | 4096 | 2085 | 951.4 | 561.2 | 0.59 | 266.7 |
+| noisy box | 264 | 8 | 8.4 | 1.1 | 0.13 | 0.3 |
+| noisy box | 1032 | 8 | 28.4 | 1.1 | 0.04 | 0.3 |
+| noisy box | 4104 | 8 | 107.1 | 0.9 | 0.01 | 0.4 |
+| exact prism | 256 | 256 | 78.9 | 32.3 | 0.41 | 8.8 |
+| exact prism | 1024 | 1024 | 311.6 | 124.9 | 0.40 | 41.3 |
+| exact prism | 4096 | 4096 | 1631.1 | 584.0 | 0.36 | 226.3 |
+
+Legend: µs per hull, best of 5 over 32 hulls (clang, native level, pinned to one CCD), lower is better. copy / build is the copy's cost in builds, below 1 = cheaper than the build. refine is refine_mean_width alone, which walks the same edges with one arctangent each.
+
+A copy costs 0.6 to 0.8 of a build on a hull of many small faces and about 0.4 on the prism, whose build is the slower part. On hulls with few vertices it costs almost nothing. It is two to three times refine_mean_width's walk: the corners need each face's angle at them, two more arctangents per edge, and every face, edge and corner adds to the first moment. A copy is made once per hull and radius, not per build or query.
+
+Where the time went, measured part by part on the 910-vertex sphere before the walk dropped the second moments (µs per hull, lower is better): 310 in all, of which the face lists 24, the corner twins 47, the arctangents 57 (8172 calls, about 7 ns each), the second moments 73 and the rest of the walk's arithmetic about 110. The copy needs only the volume and first moment, so its walk now skips the second moments, 24 to 30% of it; shape_mass_properties keeps them. Each edge's sine and cosine come from the normals' dot products rather than from the angle; computing them from the angle cost another 5 to 10%.
 
 ### Build time
 

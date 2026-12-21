@@ -584,6 +584,35 @@ namespace styx {
     // whose measures are exact.
     void refine_mean_width( const shape &s, mem::arena_ref scratch );
 
+    // A copy of a built hull for one rounding radius, moved so that the hull rounded by that
+    // radius has its centre of mass at the copy's origin. The builds centre a hull on its own
+    // centre of mass, but rounding a lopsided hull moves it (the added layer is centred on the
+    // surface, not the volume), so a shape of the base hull with a radius turns about a point
+    // a little off its centre of mass. The copy's vertices are the base's less s, the rounded
+    // hull's centre of mass in the base's frame, and its planes are moved to match; its centroid
+    // is the base's plus s, where make_hull places a shape of it with that radius to cover the
+    // same body as the base placed at its own centroid. Its mean width is exact (as
+    // refine_mean_width's), and its volume and area are the base's. One base can have a copy per
+    // radius in use, each shared by any number of shapes; radius 0 gives an exact copy.
+    //
+    // The copy has new vertices (and, for the polygon layouts, plane offsets) in `out` and shares
+    // everything else with the base: its normals, faces and adjacency, so the base's memory must
+    // outlive it. The work walks the faces and edges as shape_mass_properties does, for the volume
+    // and first moment only, with lists in scratch given back after. A null base hull gives a null
+    // copy.
+    hull_data_placed hull_rounded_copy(
+      const hull_data_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    );
+    polygon_hull_placed hull_rounded_copy(
+      const polygon_hull_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    );
+    hull_dataf_placed hull_rounded_copy(
+      const hull_dataf_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    );
+    polygon_hullf_placed hull_rounded_copy(
+      const polygon_hullf_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    );
+
   } // namespace geometric
 } // namespace styx
 

@@ -966,5 +966,156 @@ namespace styx {
       return { r.hull, r.centroid };
     }
 
+    // ---- Rounded copies ---------------------------------------------------------------------
+
+    namespace helpers {
+      // The shift a rounded copy applies: the hull rounded by r's centre of mass, 0 without
+      // volume; and the exact mean width from the same walk.
+      struct rounded_shift {
+        vec3 s;
+        fp64 mean_width;
+      };
+
+      inline rounded_shift shift_from( const hull_moments_res &m ) {
+        const fp64 v = m.moments.volume;
+        return { v > 0 ? m.moments.first / v : vec3( 0, 0, 0 ), m.mean_width };
+      }
+      inline rounded_shift rounded_shift_of( const hull_data &h, fp64 r, mem::arena_ref scratch ) {
+        return shift_from( hull_data_moments( h, r, false, scratch ) );
+      }
+      inline rounded_shift rounded_shift_of(
+        const polygon_hull &h, fp64 r, mem::arena_ref scratch
+      ) {
+        return shift_from( hull_data_moments( h, r, false, scratch ) );
+      }
+      inline rounded_shift rounded_shift_of( const hull_dataf &h, fp64 r, mem::arena_ref scratch ) {
+        return shift_from( hull_data_moments( h, r, false, scratch ) );
+      }
+      inline rounded_shift rounded_shift_of(
+        const polygon_hullf &h, fp64 r, mem::arena_ref scratch
+      ) {
+        return shift_from( hull_data_moments( h, r, false, scratch ) );
+      }
+
+      // The vertices less s, padding included, in out.
+      inline fp64 *shifted_coords( const fp64 *c, uint32 count, fp64 s, mem::arena_ref out ) {
+        fp64 *res = out.push_array<fp64>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          res[i] = c[i] - s;
+        }
+        return res;
+      }
+
+      inline fp32 *shifted_coords( const fp32 *c, uint32 count, fp64 s, mem::arena_ref out ) {
+        fp32 *res = out.push_array<fp32>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          res[i] = fp32( fp64( c[i] ) - s );
+        }
+        return res;
+      }
+
+      // A float hull's bound: the largest |x|, |y| or |z|.
+      inline fp32 coords_bound( const fp32 *x, const fp32 *y, const fp32 *z, uint32 count ) {
+        fp32 b = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          b = std::fmax(
+            b, std::fmax( std::fabs( x[i] ), std::fmax( std::fabs( y[i] ), std::fabs( z[i] ) ) )
+          );
+        }
+        return b;
+      }
+    } // namespace helpers
+
+    inline hull_data_placed hull_rounded_copy(
+      const hull_data_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      if( !base.hull ) {
+        return base;
+      }
+      const hull_data             &h = *base.hull;
+      const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
+      hull_data                   *c = out.push<hull_data>();
+      *c                             = h;
+      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      if( h.dimension == 3 ) {
+        c->mean_width = t.mean_width;
+      }
+      return { c, base.centroid + t.s };
+    }
+
+    inline polygon_hull_placed hull_rounded_copy(
+      const polygon_hull_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      if( !base.hull ) {
+        return base;
+      }
+      const polygon_hull          &h = *base.hull;
+      const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
+      polygon_hull                *c = out.push<polygon_hull>();
+      *c                             = h;
+      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      fp64 *offsets                  = out.push_array<fp64>( h.face_count );
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        offsets[f] = h.offsets[f] - ( h.nx[f] * t.s.x + h.ny[f] * t.s.y + h.nz[f] * t.s.z );
+      }
+      c->offsets = offsets;
+      if( h.dimension == 3 ) {
+        c->mean_width = t.mean_width;
+      }
+      return { c, base.centroid + t.s };
+    }
+
+    inline hull_dataf_placed hull_rounded_copy(
+      const hull_dataf_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      if( !base.hull ) {
+        return base;
+      }
+      const hull_dataf            &h = *base.hull;
+      const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
+      hull_dataf                  *c = out.push<hull_dataf>();
+      *c                             = h;
+      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
+      if( h.dimension == 3 ) {
+        c->mean_width = t.mean_width;
+      }
+      return { c, base.centroid + t.s };
+    }
+
+    inline polygon_hullf_placed hull_rounded_copy(
+      const polygon_hullf_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      if( !base.hull ) {
+        return base;
+      }
+      const polygon_hullf         &h = *base.hull;
+      const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
+      polygon_hullf               *c = out.push<polygon_hullf>();
+      *c                             = h;
+      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
+      fp32 *offsets                  = out.push_array<fp32>( h.face_count );
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        offsets[f] = fp32(
+          fp64( h.offsets[f] ) -
+          ( fp64( h.nx[f] ) * t.s.x + fp64( h.ny[f] ) * t.s.y + fp64( h.nz[f] ) * t.s.z )
+        );
+      }
+      c->offsets = offsets;
+      if( h.dimension == 3 ) {
+        c->mean_width = t.mean_width;
+      }
+      return { c, base.centroid + t.s };
+    }
+
   } // namespace geometric
 } // namespace styx

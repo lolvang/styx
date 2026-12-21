@@ -24036,18 +24036,25 @@ namespace styx {
     // A shape's mass properties per unit density: its volume, its centre of mass and its
     // inertia tensor about that centre, both in the core's frame (multiply the volume and the
     // tensor by the density; R I R^T with the shape's rotation gives the world frame). The
-    // generators put a core's centre of mass at its origin, but a rounded hull's moves off its
-    // core's, so the centre is given rather than assumed. A shape without volume has a zero
-    // centre and tensor. Computed when asked, in closed form; ask once per body.
+    // generators put a core's centre of mass at its origin, and the builds a hull's, but
+    // rounding a lopsided hull moves it (hull_rounded_copy, hull.h, moves it back), so the centre
+    // is given rather than assumed. A shape without volume has a zero centre and tensor.
+    // Computed when asked, in closed form; ask once per body. A hull's walks its faces and edges,
+    // with lists in scratch given back after (about 50 bytes per face corner); other shapes
+    // don't touch it.
     struct mass_properties {
       fp64 volume;  // shape_volume( core ), or the unrounded volume
       vec3 centre;  // the centre of mass in the core's frame
       mat3 inertia; // about centre, in the core's frame, per unit density
     };
-    mass_properties shape_mass_properties( const shape_core &core );
-    mass_properties shape_mass_properties( const shape &s ); // placement changes nothing
-    mass_properties shape_mass_properties_unrounded( const shape_core &core );
-    mass_properties shape_mass_properties_unrounded( const shape &s );
+    mass_properties shape_mass_properties( const shape_core &core, mem::arena_ref scratch );
+    mass_properties shape_mass_properties( const shape &s, mem::arena_ref scratch ); // placement
+                                                                                     // changes
+                                                                                     // nothing
+    mass_properties shape_mass_properties_unrounded(
+      const shape_core &core, mem::arena_ref scratch
+    );
+    mass_properties shape_mass_properties_unrounded( const shape &s, mem::arena_ref scratch );
 
   } // namespace geometric
 } // namespace styx
@@ -24536,6 +24543,54 @@ namespace styx {
       }
 
 
+      // No face, vertex or point: the end of a list, nothing found.
+      constexpr uint32 qh_none = 0xFFFFFFFFu;
+
+      // The half-edges of a hull given as face lists, for the face merge and the mass properties:
+      // twin[k] is the corner whose edge runs the other way from corner k's (corner k's edge runs
+      // from corners[k] to the next corner of its face), qh_none if there is none. In scratch.
+      inline uint32 *hull_corner_twins(
+        const uint32 *face_first, const uint32 *corners, uint32 faces, uint32 vertices,
+        mem::arena_ref scratch
+      ) {
+        const uint32 nv    = vertices;
+        const uint32 total = face_first[faces];
+        uint32      *after = scratch.push_array<uint32>( total ); // each corner's next in its face
+        for( uint32 f = 0; f < faces; ++f ) {
+          const uint32 b = face_first[f], e = face_first[f + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            after[k] = corners[k + 1 < e ? k + 1 : b];
+          }
+        }
+        // Each vertex's corners (its outgoing edges), bucketed by vertex.
+        uint32 *first = scratch.push_array_zeroed<uint32>( usize( nv ) + 1 );
+        uint32 *from  = scratch.push_array<uint32>( total );
+        uint32 *fill  = scratch.push_array<uint32>( nv );
+        for( uint32 k = 0; k < total; ++k ) {
+          ++first[corners[k] + 1];
+        }
+        for( uint32 v = 0; v < nv; ++v ) {
+          first[v + 1] += first[v];
+          fill[v] = first[v];
+        }
+        for( uint32 k = 0; k < total; ++k ) {
+          from[fill[corners[k]]++] = k;
+        }
+        // Corner k's edge u -> v: its twin is v's corner whose edge goes to u.
+        uint32 *twin = scratch.push_array<uint32>( total );
+        for( uint32 k = 0; k < total; ++k ) {
+          const uint32 u = corners[k], v = after[k];
+          twin[k] = qh_none;
+          for( uint32 j = first[v]; j < first[v + 1]; ++j ) {
+            if( after[from[j]] == u ) {
+              twin[k] = from[j];
+              break;
+            }
+          }
+        }
+        return twin;
+      }
+
       // ---- Mass properties -----------------------------------------------------------------
 
       // A body's volume, first moment and second moments about its frame's origin: the integrals
@@ -24557,6 +24612,16 @@ namespace styx {
         to.xy += m.xy;
         to.yz += m.yz;
         to.zx += m.zx;
+      }
+
+      // Adds w ( a b^T + b a^T ) / 2 to the second moments: w a a^T when a and b are the same.
+      inline void add_outer( body_moments &m, const vec3 &a, const vec3 &b, fp64 w ) {
+        m.xx += w * a.x * b.x;
+        m.yy += w * a.y * b.y;
+        m.zz += w * a.z * b.z;
+        m.xy += w * ( a.x * b.y + a.y * b.x ) / 2;
+        m.yz += w * ( a.y * b.z + a.z * b.y ) / 2;
+        m.zx += w * ( a.z * b.x + a.x * b.z ) / 2;
       }
 
       // The centre of mass, and the inertia tensor about it per unit density: the second moments
@@ -24791,10 +24856,297 @@ namespace styx {
         return m;
       }
 
+      // A hull's moments, rounded by r, and its exact mean width, from its faces as lists in fp64:
+      // face f's corners are corners[face_first[f] .. face_first[f + 1]), counter-clockwise round
+      // its outward normal ( nx[f], ny[f], nz[f] ). The rounded hull is split into parts that
+      // don't overlap, each in closed form:
+      //
+      //   the core, a fan of tetrahedra from the origin (a solid's centre of mass, inside it);
+      //   a prism of height r on each face;
+      //   a wedge of a cylinder of radius r on each edge, its angle the angle between the two
+      //   faces' normals (pi on a flat hull's rim, a whole turn round a segment);
+      //   a sector of a ball of radius r at each corner, over its normal cone.
+      //
+      // A corner's cone has the solid angle 2 pi less its faces' angles at it (4 pi for a point),
+      // and its integral of u is half the sum over its edges of the edge's angle times the unit
+      // vector along the edge towards the corner. The cones cover the sphere once, so their
+      // integrals of u u^T add up to 4 pi / 3 I, the r^5 term. Each edge is two corners, one in each
+      // face (hull_corner_twins), counted at the lower one; a split face's pieces meet at an angle
+      // of 0. The mean width is the edges' lengths times their angles, summed, over 4 pi.
+      // One edge's wedge from a to b, of length l, of angle phi from normal n towards c (unit, at
+      // right angles to the edge and n), sn and cs its sine and cosine, for hull_moments, and its
+      // share of the corners' cones: each end's integral of u gains phi / 2 times the unit vector
+      // along the edge towards it. The second moments only with inertia.
+      inline void hull_add_wedge(
+        body_moments &m, fp64 *cone, uint32 ia, uint32 ib, const vec3 &a, const vec3 &b, fp64 l,
+        const vec3 &n, const vec3 &c, fp64 phi, fp64 sn, fp64 cs, fp64 r, bool inertia
+      ) {
+        if( l <= 0 || phi <= 0 ) {
+          return;
+        }
+        const vec3 e  = ( b - a ) / l;
+        const fp64 w0 = r * r * phi / 2;
+        const vec3 w1 = ( n * sn + c * ( 1 - cs ) ) * ( r * r * r / 3 );
+        const vec3 a1 = a * l + e * ( l * l / 2 );
+        m.volume += l * w0;
+        m.first = m.first + a1 * w0 + w1 * l;
+        if( inertia ) {
+          add_outer( m, a, a, w0 * l );
+          add_outer( m, a, e, w0 * l * l );
+          add_outer( m, e, e, w0 * l * l * l / 3 );
+          add_outer( m, a1, w1, 2 );
+          const fp64 q = l * r * r * r * r / 4;
+          add_outer( m, n, n, q * ( phi / 2 + sn * cs / 2 ) );
+          add_outer( m, c, c, q * ( phi / 2 - sn * cs / 2 ) );
+          add_outer( m, n, c, q * sn * sn );
+        }
+        cone[4 * ia + 1] -= phi / 2 * e.x, cone[4 * ia + 2] -= phi / 2 * e.y;
+        cone[4 * ia + 3] -= phi / 2 * e.z;
+        cone[4 * ib + 1] += phi / 2 * e.x, cone[4 * ib + 2] += phi / 2 * e.y;
+        cone[4 * ib + 3] += phi / 2 * e.z;
+      }
+
+      struct hull_moments_res {
+        body_moments moments;
+        fp64         mean_width;
+      };
+
+      inline hull_moments_res hull_moments(
+        const fp64 *x, const fp64 *y, const fp64 *z, uint32 vertices, const uint32 *face_first,
+        const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
+        uint32 dimension, fp64 r, bool inertia, mem::arena_ref scratch
+      ) {
+        const fp64       pi  = 3.14159265358979323846;
+        hull_moments_res res = { no_moments(), 0 };
+        body_moments    &m   = res.moments;
+        if( vertices == 0 ) {
+          return res;
+        }
+        const fp64 r3 = r * r * r, r4 = r3 * r, r5 = r4 * r;
+        if( dimension == 0 ) { // a ball round the point
+          const vec3 p( x[0], y[0], z[0] );
+          m.volume = 4 * pi / 3 * r3;
+          m.first  = p * m.volume;
+          add_outer( m, p, p, m.volume );
+          add_outer( m, vec3( 1, 0, 0 ), vec3( 1, 0, 0 ), 4 * pi / 15 * r5 );
+          add_outer( m, vec3( 0, 1, 0 ), vec3( 0, 1, 0 ), 4 * pi / 15 * r5 );
+          add_outer( m, vec3( 0, 0, 1 ), vec3( 0, 0, 1 ), 4 * pi / 15 * r5 );
+          return res;
+        }
+        const usize mark = scratch.pos();
+        fp64       *cone = scratch.push_array_zeroed<fp64>( 4 * usize( vertices ) ); // angle, u
+        for( uint32 v = 0; v < vertices; ++v ) {
+          cone[4 * v] = 2 * pi;
+        }
+        if( dimension == 1 ) { // a segment: a whole cylinder, written as two half turns
+          const vec3 a( x[0], y[0], z[0] ), b( x[1], y[1], z[1] );
+          const vec3 e = b - a;
+          vec3       n = cross( e, std::fabs( e.x ) < std::fabs( e.y ) ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 ) );
+          n            = norm( n );
+          const vec3 c = norm( cross( e, n ) );
+          const fp64 l = len( e );
+          hull_add_wedge( m, cone, 0, 1, a, b, l, n, c, pi, 0, -1, r, inertia );
+          hull_add_wedge( m, cone, 0, 1, a, b, l, -n, -c, pi, 0, -1, r, inertia );
+          res.mean_width = len( e ) / 2;
+        } else {
+          const uint32 *twin = hull_corner_twins( face_first, corners, faces, vertices, scratch );
+          uint32       *face = scratch.push_array<uint32>( face_first[faces] );
+          for( uint32 f = 0; f < faces; ++f ) {
+            for( uint32 k = face_first[f]; k < face_first[f + 1]; ++k ) {
+              face[k] = f;
+            }
+          }
+          fp64 edge_sum = 0;
+          for( uint32 f = 0; f < faces; ++f ) {
+            const uint32 b = face_first[f], e = face_first[f + 1];
+            const vec3   n( nx[f], ny[f], nz[f] );
+            const vec3   p0( x[corners[b]], y[corners[b]], z[corners[b]] );
+            // the face's polygon: area, first and second moments, by a fan of triangles
+            fp64         area = 0;
+            body_moments poly = no_moments();
+            for( uint32 k = b + 1; k + 1 < e; ++k ) {
+              const vec3 p1( x[corners[k]], y[corners[k]], z[corners[k]] );
+              const vec3 p2( x[corners[k + 1]], y[corners[k + 1]], z[corners[k + 1]] );
+              const fp64 t = dot( cross( p1 - p0, p2 - p0 ), n ) / 2;
+              const vec3 s = p0 + p1 + p2;
+              area += t;
+              poly.first = poly.first + s * ( t / 3 );
+              if( inertia ) {
+                add_outer( poly, p0, p0, t / 12 );
+                add_outer( poly, p1, p1, t / 12 );
+                add_outer( poly, p2, p2, t / 12 );
+                add_outer( poly, s, s, t / 12 );
+              }
+              if( dimension == 3 ) { // the core's tetrahedron from the origin
+                const fp64 v = dot( p0, cross( p1, p2 ) ) / 6;
+                m.volume += v;
+                m.first = m.first + s * ( v / 4 );
+                if( inertia ) {
+                  add_outer( m, p0, p0, v / 20 );
+                  add_outer( m, p1, p1, v / 20 );
+                  add_outer( m, p2, p2, v / 20 );
+                  add_outer( m, s, s, v / 20 );
+                }
+              }
+            }
+            // the prism on the face
+            m.volume += r * area;
+            m.first = m.first + poly.first * r + n * ( r * r / 2 * area );
+            if( inertia ) {
+              m.xx += r * poly.xx, m.yy += r * poly.yy, m.zz += r * poly.zz;
+              m.xy += r * poly.xy, m.yz += r * poly.yz, m.zx += r * poly.zx;
+              add_outer( m, poly.first, n, r * r );
+              add_outer( m, n, n, r3 / 3 * area );
+            }
+            for( uint32 k = b; k < e; ++k ) {
+              const uint32 u = corners[k], v = corners[k + 1 < e ? k + 1 : b];
+              const uint32 w = corners[k > b ? k - 1 : e - 1];
+              const vec3   pu( x[u], y[u], z[u] ), pv( x[v], y[v], z[v] ), pw( x[w], y[w], z[w] );
+              // the face's angle at u, taken from u's cone
+              const vec3 s1 = pv - pu, s0 = pw - pu;
+              cone[4 * u] -= styx::atan2( len( cross( s0, s1 ) ), dot( s0, s1 ) );
+              if( twin[k] == qh_none || twin[k] < k ) {
+                continue;
+              }
+              const uint32 g = face[twin[k]];
+              const vec3   ng( nx[g], ny[g], nz[g] );
+              const fp64   l = len( s1 );
+              if( l <= 0 ) {
+                continue;
+              }
+              const vec3 c   = cross( s1 / l, n ); // out of face f across the edge
+              // the normals have length 1, so their dot products are the angle's sine and cosine
+              const fp64 sn = std::fabs( dot( ng, c ) ), cs = dot( ng, n );
+              const fp64 phi = styx::atan2( sn, cs ); // 0 to pi
+              edge_sum += l * phi;
+              hull_add_wedge( m, cone, u, v, pu, pv, l, n, c, phi, sn, cs, r, inertia );
+            }
+          }
+          res.mean_width = edge_sum / ( 4 * pi );
+        }
+        // the corners' ball sectors
+        for( uint32 v = 0; v < vertices; ++v ) {
+          const vec3 p( x[v], y[v], z[v] );
+          const fp64 omega = cone[4 * v];
+          const vec3 u( cone[4 * v + 1], cone[4 * v + 2], cone[4 * v + 3] );
+          m.volume += omega * r3 / 3;
+          m.first = m.first + p * ( omega * r3 / 3 ) + u * ( r4 / 4 );
+          if( inertia ) {
+            add_outer( m, p, p, omega * r3 / 3 );
+            add_outer( m, p, u, r4 / 2 );
+          }
+        }
+        if( inertia ) {
+          add_outer( m, vec3( 1, 0, 0 ), vec3( 1, 0, 0 ), 4 * pi / 15 * r5 );
+          add_outer( m, vec3( 0, 1, 0 ), vec3( 0, 1, 0 ), 4 * pi / 15 * r5 );
+          add_outer( m, vec3( 0, 0, 1 ), vec3( 0, 0, 1 ), 4 * pi / 15 * r5 );
+        }
+        scratch.pop( scratch.pos() - mark );
+        return res;
+      }
+
+      uint32 hull_face( const hull_dataf &h, uint32 f, uint32 *ids ); // shape_helpersf.inl
+      uint32 hull_face_corners( const hull_dataf &h );                // shape_helpersf.inl
+
+      // A hull shape's moments, rounded by r, and its exact mean width: its faces as lists and
+      // its vertices and normals in fp64, in scratch, given back after. Without inertia only the
+      // volume and first moment, all a rounded copy needs.
+      inline hull_moments_res hull_data_moments(
+        const hull_data &h, fp64 r, bool inertia, mem::arena_ref scratch
+      ) {
+        const usize  mark    = scratch.pos();
+        const uint32 nf      = h.face_count;
+        uint32      *first   = scratch.push_array<uint32>( usize( nf ) + 1 );
+        uint32      *corners = scratch.push_array<uint32>(
+          h.dimension >= 2 ? usize( hull_face_corners( h ) ) + usize( h.vertex_count ) : 1
+        );
+        fp64 *n  = scratch.push_array<fp64>( 3 * usize( nf ) + 1 );
+        first[0] = 0;
+        for( uint32 f = 0; f < nf; ++f ) {
+          first[f + 1]  = first[f] + hull_face( h, f, corners + first[f] );
+          n[f]          = h.normals[f].x;
+          n[nf + f]     = h.normals[f].y;
+          n[2 * nf + f] = h.normals[f].z;
+        }
+        const hull_moments_res res = hull_moments(
+          h.x, h.y, h.z, h.vertex_count, first, corners, nf, n, n + nf, n + 2 * nf, h.dimension, r,
+          inertia, scratch
+        );
+        scratch.pop( scratch.pos() - mark );
+        return res;
+      }
+
+      inline hull_moments_res hull_data_moments(
+        const polygon_hull &h, fp64 r, bool inertia, mem::arena_ref scratch
+      ) {
+        return hull_moments(
+          h.x, h.y, h.z, h.vertex_count, h.face_first, h.face_vertices, h.face_count, h.nx, h.ny,
+          h.nz, h.dimension, r, inertia, scratch
+        );
+      }
+
+      inline hull_moments_res hull_data_moments(
+        const hull_dataf &h, fp64 r, bool inertia, mem::arena_ref scratch
+      ) {
+        const usize  mark    = scratch.pos();
+        const uint32 nv      = h.vertex_count;
+        const uint32 nf      = h.face_count;
+        uint32      *first   = scratch.push_array<uint32>( usize( nf ) + 1 );
+        uint32      *corners = scratch.push_array<uint32>(
+          h.dimension >= 2 ? usize( hull_face_corners( h ) ) + usize( nv ) : 1
+        );
+        fp64 *v  = scratch.push_array<fp64>( 3 * usize( nv ) + 1 );
+        fp64 *n  = scratch.push_array<fp64>( 3 * usize( nf ) + 1 );
+        first[0] = 0;
+        for( uint32 i = 0; i < nv; ++i ) {
+          v[i]          = h.x[i];
+          v[nv + i]     = h.y[i];
+          v[2 * nv + i] = h.z[i];
+        }
+        for( uint32 f = 0; f < nf; ++f ) {
+          first[f + 1]  = first[f] + hull_face( h, f, corners + first[f] );
+          n[f]          = h.nx[f];
+          n[nf + f]     = h.ny[f];
+          n[2 * nf + f] = h.nz[f];
+        }
+        const hull_moments_res res = hull_moments(
+          v, v + nv, v + 2 * nv, nv, first, corners, nf, n, n + nf, n + 2 * nf, h.dimension, r,
+          inertia, scratch
+        );
+        scratch.pop( scratch.pos() - mark );
+        return res;
+      }
+
+      inline hull_moments_res hull_data_moments(
+        const polygon_hullf &h, fp64 r, bool inertia, mem::arena_ref scratch
+      ) {
+        const usize  mark = scratch.pos();
+        const uint32 nv   = h.vertex_count;
+        const uint32 nf   = h.face_count;
+        fp64        *v    = scratch.push_array<fp64>( 3 * usize( nv ) + 1 );
+        fp64        *n    = scratch.push_array<fp64>( 3 * usize( nf ) + 1 );
+        for( uint32 i = 0; i < nv; ++i ) {
+          v[i]          = h.x[i];
+          v[nv + i]     = h.y[i];
+          v[2 * nv + i] = h.z[i];
+        }
+        for( uint32 f = 0; f < nf; ++f ) {
+          n[f]          = h.nx[f];
+          n[nf + f]     = h.ny[f];
+          n[2 * nf + f] = h.nz[f];
+        }
+        const hull_moments_res res = hull_moments(
+          v, v + nv, v + 2 * nv, nv, h.face_first, h.face_vertices, nf, n, n + nf, n + 2 * nf,
+          h.dimension, r, inertia, scratch
+        );
+        scratch.pop( scratch.pos() - mark );
+        return res;
+      }
+
       // A core's moments with rounding radius r (the core's own, or 0 for the unrounded ones).
-      // Hulls come in a later step; the rounded ellipse and ellipsoid too, and until then give
-      // their unrounded moments.
-      inline body_moments core_moments( const shape_core &core, fp64 r ) {
+      // The rounded ellipse and ellipsoid come in a later step, and until then give their
+      // unrounded moments. Only hulls use the scratch.
+      inline body_moments core_moments( const shape_core &core, fp64 r, mem::arena_ref scratch ) {
         const shape_params &p = core.params;
         switch( core.type ) {
           case shape_point: {
@@ -24831,7 +25183,19 @@ namespace styx {
             };
             return revolved_moments( pts, 4, r );
           } break;
-          default: { // the ellipse (flat, no volume unrounded) and the hulls: later steps
+          case shape_hull: {
+            return hull_data_moments( *p.hull.data, r, true, scratch ).moments;
+          } break;
+          case shape_polygon_hull: {
+            return hull_data_moments( *p.polygon_hull.data, r, true, scratch ).moments;
+          } break;
+          case shape_hullf: {
+            return hull_data_moments( *p.hullf.data, r, true, scratch ).moments;
+          } break;
+          case shape_polygon_hullf: {
+            return hull_data_moments( *p.polygon_hullf.data, r, true, scratch ).moments;
+          } break;
+          default: { // the ellipse: flat, no volume unrounded; rounded in a later step
             return no_moments();
           } break;
         }
@@ -25177,17 +25541,21 @@ namespace styx {
       return shape_volume_unrounded( s.core );
     }
 
-    inline mass_properties shape_mass_properties( const shape_core &core ) {
-      return helpers::mass_of( helpers::core_moments( core, core.radius ) );
+    inline mass_properties shape_mass_properties( const shape_core &core, mem::arena_ref scratch ) {
+      return helpers::mass_of( helpers::core_moments( core, core.radius, scratch ) );
     }
-    inline mass_properties shape_mass_properties( const shape &s ) {
-      return shape_mass_properties( s.core );
+    inline mass_properties shape_mass_properties( const shape &s, mem::arena_ref scratch ) {
+      return shape_mass_properties( s.core, scratch );
     }
-    inline mass_properties shape_mass_properties_unrounded( const shape_core &core ) {
-      return helpers::mass_of( helpers::core_moments( core, 0 ) );
+    inline mass_properties shape_mass_properties_unrounded(
+      const shape_core &core, mem::arena_ref scratch
+    ) {
+      return helpers::mass_of( helpers::core_moments( core, 0, scratch ) );
     }
-    inline mass_properties shape_mass_properties_unrounded( const shape &s ) {
-      return shape_mass_properties_unrounded( s.core );
+    inline mass_properties shape_mass_properties_unrounded(
+      const shape &s, mem::arena_ref scratch
+    ) {
+      return shape_mass_properties_unrounded( s.core, scratch );
     }
 
   } // namespace geometric
@@ -26394,6 +26762,35 @@ namespace styx {
     // whose measures are exact.
     void refine_mean_width( const shape &s, mem::arena_ref scratch );
 
+    // A copy of a built hull for one rounding radius, moved so that the hull rounded by that
+    // radius has its centre of mass at the copy's origin. The builds centre a hull on its own
+    // centre of mass, but rounding a lopsided hull moves it (the added layer is centred on the
+    // surface, not the volume), so a shape of the base hull with a radius turns about a point
+    // a little off its centre of mass. The copy's vertices are the base's less s, the rounded
+    // hull's centre of mass in the base's frame, and its planes are moved to match; its centroid
+    // is the base's plus s, where make_hull places a shape of it with that radius to cover the
+    // same body as the base placed at its own centroid. Its mean width is exact (as
+    // refine_mean_width's), and its volume and area are the base's. One base can have a copy per
+    // radius in use, each shared by any number of shapes; radius 0 gives an exact copy.
+    //
+    // The copy has new vertices (and, for the polygon layouts, plane offsets) in `out` and shares
+    // everything else with the base: its normals, faces and adjacency, so the base's memory must
+    // outlive it. The work walks the faces and edges as shape_mass_properties does, for the volume
+    // and first moment only, with lists in scratch given back after. A null base hull gives a null
+    // copy.
+    hull_data_placed hull_rounded_copy(
+      const hull_data_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    );
+    polygon_hull_placed hull_rounded_copy(
+      const polygon_hull_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    );
+    hull_dataf_placed hull_rounded_copy(
+      const hull_dataf_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    );
+    polygon_hullf_placed hull_rounded_copy(
+      const polygon_hullf_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    );
+
   } // namespace geometric
 } // namespace styx
 
@@ -26406,9 +26803,6 @@ namespace styx {
 namespace styx {
   namespace geometric {
     namespace helpers {
-
-      // No face, vertex or point: the end of a list, nothing found.
-      constexpr uint32 qh_none = 0xFFFFFFFFu;
 
       // ---- The face mesh, shared by Quickhull and (later) EPA ----------------------------------
 
@@ -26995,51 +27389,6 @@ namespace styx {
         }
         return hull_form{ x,  y,      z,  input,     normals, ffirst,  corners,
                           nv, padded, nf, dimension, volume,  centroid };
-      }
-
-      // The form's half-edges, for the face merge: twin[k] is the corner whose edge runs
-      // the other way from corner k's (corner k's edge runs from corners[k] to the next corner of
-      // its face). A solid only; in scratch.
-      inline uint32 *hull_corner_twins(
-        const uint32 *face_first, const uint32 *corners, uint32 faces, uint32 vertices,
-        mem::arena_ref scratch
-      ) {
-        const uint32 nv    = vertices;
-        const uint32 total = face_first[faces];
-        uint32      *after = scratch.push_array<uint32>( total ); // each corner's next in its face
-        for( uint32 f = 0; f < faces; ++f ) {
-          const uint32 b = face_first[f], e = face_first[f + 1];
-          for( uint32 k = b; k < e; ++k ) {
-            after[k] = corners[k + 1 < e ? k + 1 : b];
-          }
-        }
-        // Each vertex's corners (its outgoing edges), bucketed by vertex.
-        uint32 *first = scratch.push_array_zeroed<uint32>( usize( nv ) + 1 );
-        uint32 *from  = scratch.push_array<uint32>( total );
-        uint32 *fill  = scratch.push_array<uint32>( nv );
-        for( uint32 k = 0; k < total; ++k ) {
-          ++first[corners[k] + 1];
-        }
-        for( uint32 v = 0; v < nv; ++v ) {
-          first[v + 1] += first[v];
-          fill[v] = first[v];
-        }
-        for( uint32 k = 0; k < total; ++k ) {
-          from[fill[corners[k]]++] = k;
-        }
-        // Corner k's edge u -> v: its twin is v's corner whose edge goes to u.
-        uint32 *twin = scratch.push_array<uint32>( total );
-        for( uint32 k = 0; k < total; ++k ) {
-          const uint32 u = corners[k], v = after[k];
-          twin[k] = qh_none;
-          for( uint32 j = first[v]; j < first[v + 1]; ++j ) {
-            if( after[from[j]] == u ) {
-              twin[k] = from[j];
-              break;
-            }
-          }
-        }
-        return twin;
       }
 
       inline uint32 *hull_form_twins( const hull_form &h, mem::arena_ref scratch ) {
@@ -33118,6 +33467,157 @@ namespace styx {
       const polygon_hullf_reported r =
         make_polygon_hullf_reported( points, count, out, scratch, hull_unmeasured( options ) );
       return { r.hull, r.centroid };
+    }
+
+    // ---- Rounded copies ---------------------------------------------------------------------
+
+    namespace helpers {
+      // The shift a rounded copy applies: the hull rounded by r's centre of mass, 0 without
+      // volume; and the exact mean width from the same walk.
+      struct rounded_shift {
+        vec3 s;
+        fp64 mean_width;
+      };
+
+      inline rounded_shift shift_from( const hull_moments_res &m ) {
+        const fp64 v = m.moments.volume;
+        return { v > 0 ? m.moments.first / v : vec3( 0, 0, 0 ), m.mean_width };
+      }
+      inline rounded_shift rounded_shift_of( const hull_data &h, fp64 r, mem::arena_ref scratch ) {
+        return shift_from( hull_data_moments( h, r, false, scratch ) );
+      }
+      inline rounded_shift rounded_shift_of(
+        const polygon_hull &h, fp64 r, mem::arena_ref scratch
+      ) {
+        return shift_from( hull_data_moments( h, r, false, scratch ) );
+      }
+      inline rounded_shift rounded_shift_of( const hull_dataf &h, fp64 r, mem::arena_ref scratch ) {
+        return shift_from( hull_data_moments( h, r, false, scratch ) );
+      }
+      inline rounded_shift rounded_shift_of(
+        const polygon_hullf &h, fp64 r, mem::arena_ref scratch
+      ) {
+        return shift_from( hull_data_moments( h, r, false, scratch ) );
+      }
+
+      // The vertices less s, padding included, in out.
+      inline fp64 *shifted_coords( const fp64 *c, uint32 count, fp64 s, mem::arena_ref out ) {
+        fp64 *res = out.push_array<fp64>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          res[i] = c[i] - s;
+        }
+        return res;
+      }
+
+      inline fp32 *shifted_coords( const fp32 *c, uint32 count, fp64 s, mem::arena_ref out ) {
+        fp32 *res = out.push_array<fp32>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          res[i] = fp32( fp64( c[i] ) - s );
+        }
+        return res;
+      }
+
+      // A float hull's bound: the largest |x|, |y| or |z|.
+      inline fp32 coords_bound( const fp32 *x, const fp32 *y, const fp32 *z, uint32 count ) {
+        fp32 b = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          b = std::fmax(
+            b, std::fmax( std::fabs( x[i] ), std::fmax( std::fabs( y[i] ), std::fabs( z[i] ) ) )
+          );
+        }
+        return b;
+      }
+    } // namespace helpers
+
+    inline hull_data_placed hull_rounded_copy(
+      const hull_data_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      if( !base.hull ) {
+        return base;
+      }
+      const hull_data             &h = *base.hull;
+      const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
+      hull_data                   *c = out.push<hull_data>();
+      *c                             = h;
+      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      if( h.dimension == 3 ) {
+        c->mean_width = t.mean_width;
+      }
+      return { c, base.centroid + t.s };
+    }
+
+    inline polygon_hull_placed hull_rounded_copy(
+      const polygon_hull_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      if( !base.hull ) {
+        return base;
+      }
+      const polygon_hull          &h = *base.hull;
+      const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
+      polygon_hull                *c = out.push<polygon_hull>();
+      *c                             = h;
+      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      fp64 *offsets                  = out.push_array<fp64>( h.face_count );
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        offsets[f] = h.offsets[f] - ( h.nx[f] * t.s.x + h.ny[f] * t.s.y + h.nz[f] * t.s.z );
+      }
+      c->offsets = offsets;
+      if( h.dimension == 3 ) {
+        c->mean_width = t.mean_width;
+      }
+      return { c, base.centroid + t.s };
+    }
+
+    inline hull_dataf_placed hull_rounded_copy(
+      const hull_dataf_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      if( !base.hull ) {
+        return base;
+      }
+      const hull_dataf            &h = *base.hull;
+      const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
+      hull_dataf                  *c = out.push<hull_dataf>();
+      *c                             = h;
+      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
+      if( h.dimension == 3 ) {
+        c->mean_width = t.mean_width;
+      }
+      return { c, base.centroid + t.s };
+    }
+
+    inline polygon_hullf_placed hull_rounded_copy(
+      const polygon_hullf_placed &base, fp64 radius, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      if( !base.hull ) {
+        return base;
+      }
+      const polygon_hullf         &h = *base.hull;
+      const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
+      polygon_hullf               *c = out.push<polygon_hullf>();
+      *c                             = h;
+      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
+      fp32 *offsets                  = out.push_array<fp32>( h.face_count );
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        offsets[f] = fp32(
+          fp64( h.offsets[f] ) -
+          ( fp64( h.nx[f] ) * t.s.x + fp64( h.ny[f] ) * t.s.y + fp64( h.nz[f] ) * t.s.z )
+        );
+      }
+      c->offsets = offsets;
+      if( h.dimension == 3 ) {
+        c->mean_width = t.mean_width;
+      }
+      return { c, base.centroid + t.s };
     }
 
   } // namespace geometric

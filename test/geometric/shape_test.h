@@ -354,20 +354,20 @@ namespace styx {
     // True when every element of m's tensor about the origin is within 5 standard errors of the
     // sampled one, plus 2e-3 of the largest diagonal element for the boundary points GJK may put
     // either side.
-    inline bool matches_sampled( const shape &s, uint32 samples, uint32 seed ) {
-      const mass_properties m     = shape_mass_properties( s );
+    inline bool matches_sampled( const shape &s, uint32 samples, uint32 seed, mem::arena_ref a ) {
+      const mass_properties m     = shape_mass_properties( s, a );
       const mat3            t     = inertia_about_origin( m );
       const sampled_inertia e     = sample_inertia( s, samples, seed );
       const fp64            scale = std::fmax(
         std::fabs( t( 0, 0 ) ), std::fmax( std::fabs( t( 1, 1 ) ), std::fabs( t( 2, 2 ) ) )
       );
       bool good = true;
-      for( uint32 a = 0; a < 3; ++a ) {
-        for( uint32 b = 0; b < 3; ++b ) {
-          if( std::fabs( t( a, b ) - e.value[a][b] ) > 5 * e.error[a][b] + 2e-3 * scale ) {
+      for( uint32 i = 0; i < 3; ++i ) {
+        for( uint32 j = 0; j < 3; ++j ) {
+          if( std::fabs( t( i, j ) - e.value[i][j] ) > 5 * e.error[i][j] + 2e-3 * scale ) {
             INFO(
-              "type " << s.core.type << " radius " << s.core.radius << " element " << a << b << ": "
-                      << t( a, b ) << " sampled " << e.value[a][b] << " +- " << e.error[a][b]
+              "type " << s.core.type << " radius " << s.core.radius << " element " << i << j << ": "
+                      << t( i, j ) << " sampled " << e.value[i][j] << " +- " << e.error[i][j]
             );
             CHECK( false );
             good = false;
@@ -393,13 +393,14 @@ namespace styx {
     }
 
     TEST_CASE( "shape: mass properties" ) {
-      const fp64 pi = 3.14159265358979323846;
-      const quat q  = norm( quat( 0.1, 0.7, -0.2, 0.6 ) );
-      const vec3 p( 5, 6, 7 );
+      mem::growing_arena a( 1 << 16, 1 << 16, 1 << 24 );
+      const fp64         pi = 3.14159265358979323846;
+      const quat         q  = norm( quat( 0.1, 0.7, -0.2, 0.6 ) );
+      const vec3         p( 5, 6, 7 );
 
       // a sphere (a rounded point): 2/5 V R^2
       {
-        const mass_properties m = shape_mass_properties( make_sphere( p, 2 ) );
+        const mass_properties m = shape_mass_properties( make_sphere( p, 2 ), a );
         const fp64            v = 32 * pi / 3;
         CHECK( std::fabs( m.volume - v ) < 1e-12 );
         CHECK( len( m.centre ) < 1e-14 );
@@ -407,26 +408,26 @@ namespace styx {
       }
       // a box: V / 3 ( y^2 + z^2 ) with half sizes
       {
-        const mass_properties m = shape_mass_properties( make_box( p, q, vec3( 1, 2, 3 ) ) );
+        const mass_properties m = shape_mass_properties( make_box( p, q, vec3( 1, 2, 3 ) ), a );
         CHECK( std::fabs( m.volume - 48 ) < 1e-12 );
         CHECK( diagonal_is( m.inertia, 16 * 13, 16 * 10, 16 * 5, 1e-14 ) );
       }
       // a cylinder of radius 1.5 and height 4: V R^2 / 2 along its axis, V ( 3 R^2 + H^2 ) / 12
       // across
       {
-        const mass_properties m = shape_mass_properties( make_cylinder( p, q, 2, 1.5 ) );
+        const mass_properties m = shape_mass_properties( make_cylinder( p, q, 2, 1.5 ), a );
         const fp64            v = pi * 2.25 * 4;
         CHECK( std::fabs( m.volume - v ) < 1e-12 );
         const fp64 across = v * ( 3 * 2.25 + 16 ) / 12;
         CHECK( diagonal_is( m.inertia, across, v * 2.25 / 2, across, 1e-14 ) );
         // the frustum with equal radii is the cylinder
-        const mass_properties f = shape_mass_properties( make_frustum( p, q, 4, 1.5, 1.5 ) );
+        const mass_properties f = shape_mass_properties( make_frustum( p, q, 4, 1.5, 1.5 ), a );
         CHECK( diagonal_is( f.inertia, across, v * 2.25 / 2, across, 1e-13 ) );
       }
       // a cone of radius 1 and height 3 about its centroid: 3/10 V R^2 along, 3/20 V R^2 +
       // 3/80 V H^2 across
       {
-        const mass_properties m = shape_mass_properties( make_frustum( p, q, 3, 1, 0 ) );
+        const mass_properties m = shape_mass_properties( make_frustum( p, q, 3, 1, 0 ), a );
         const fp64            v = pi * 3 / 3;
         CHECK( std::fabs( m.volume - v ) < 1e-12 );
         CHECK( len( m.centre ) < 1e-12 );
@@ -435,15 +436,16 @@ namespace styx {
       }
       // an ellipsoid: V / 5 ( b^2 + c^2 )
       {
-        const mass_properties m = shape_mass_properties( make_ellipsoid( p, q, vec3( 1, 2, 3 ) ) );
-        const fp64            v = 8 * pi;
+        const mass_properties m =
+          shape_mass_properties( make_ellipsoid( p, q, vec3( 1, 2, 3 ) ), a );
+        const fp64 v = 8 * pi;
         CHECK( diagonal_is( m.inertia, v * 13 / 5, v * 10 / 5, v * 5 / 5, 1e-14 ) );
       }
       // a capsule of half length 1.5 and radius 0.5: the cylinder plus two half balls moved
       // out along the axis
       {
         const fp64            l = 1.5, r = 0.5, h = 2 * l;
-        const mass_properties m  = shape_mass_properties( make_segment( p, q, l, r ) );
+        const mass_properties m  = shape_mass_properties( make_segment( p, q, l, r ), a );
         const fp64            vc = pi * r * r * h, vs = 4 * pi / 3 * r * r * r;
         CHECK( std::fabs( m.volume - ( vc + vs ) ) < 1e-12 );
         const fp64 along = vc * r * r / 2 + vs * 0.4 * r * r;
@@ -454,14 +456,15 @@ namespace styx {
       // a rounded box: its volume is shape_volume's, and the lozenge is the box with no height
       {
         const shape           s = make_box( p, q, vec3( 1, 0.5, 0.3 ), 0.2 );
-        const mass_properties m = shape_mass_properties( s );
+        const mass_properties m = shape_mass_properties( s, a );
         CHECK( std::fabs( m.volume - shape_volume( s ) ) < 1e-12 );
         CHECK( len( m.centre ) < 1e-14 );
-        const mass_properties a = shape_mass_properties( make_rectangle( p, q, 1, 0.3, 0.2 ) );
-        const mass_properties b = shape_mass_properties( make_box( p, q, vec3( 1, 0, 0.3 ), 0.2 ) );
-        CHECK( std::fabs( a.volume - b.volume ) < 1e-14 );
+        const mass_properties lo = shape_mass_properties( make_rectangle( p, q, 1, 0.3, 0.2 ), a );
+        const mass_properties b =
+          shape_mass_properties( make_box( p, q, vec3( 1, 0, 0.3 ), 0.2 ), a );
+        CHECK( std::fabs( lo.volume - b.volume ) < 1e-14 );
         CHECK(
-          diagonal_is( a.inertia, b.inertia( 0, 0 ), b.inertia( 1, 1 ), b.inertia( 2, 2 ), 1e-14 )
+          diagonal_is( lo.inertia, b.inertia( 0, 0 ), b.inertia( 1, 1 ), b.inertia( 2, 2 ), 1e-14 )
         );
       }
       // the rounded shapes of revolution and boxes: volumes as shape_volume, centres at the
@@ -484,28 +487,232 @@ namespace styx {
         };
         uint32 seed = 5;
         for( const shape &s : shapes ) {
-          const mass_properties m = shape_mass_properties( s );
+          const mass_properties m = shape_mass_properties( s, a );
           CHECK( std::fabs( m.volume - shape_volume( s ) ) < 1e-12 * m.volume );
           CHECK( len( m.centre ) < 1e-6 );
           shape moved             = s;
           moved.position          = vec3( -3, 1, 0 );
           moved.rotation          = quat::identity();
-          const mass_properties n = shape_mass_properties( moved );
+          const mass_properties n = shape_mass_properties( moved, a );
           CHECK( n.volume == m.volume );
           CHECK( n.inertia == m.inertia );
-          CHECK( matches_sampled( s, 20000, seed++ ) );
+          CHECK( matches_sampled( s, 20000, seed++, a ) );
         }
       }
       // shapes without volume, and the unrounded forms of rounded ones
       {
-        const mass_properties seg = shape_mass_properties( make_segment( p, q, 1 ) );
+        const mass_properties seg = shape_mass_properties( make_segment( p, q, 1 ), a );
         CHECK( seg.volume == 0 );
         CHECK( seg.inertia == mat3( 0.0 ) );
         const shape           rb = make_box( p, q, vec3( 1, 2, 3 ), 0.5 );
-        const mass_properties u  = shape_mass_properties_unrounded( rb );
+        const mass_properties u  = shape_mass_properties_unrounded( rb, a );
         CHECK( std::fabs( u.volume - 48 ) < 1e-12 );
         CHECK( diagonal_is( u.inertia, 16 * 13, 16 * 10, 16 * 5, 1e-14 ) );
-        CHECK( shape_mass_properties_unrounded( make_sphere( p, 1 ) ).volume == 0 );
+        CHECK( shape_mass_properties_unrounded( make_sphere( p, 1 ), a ).volume == 0 );
+      }
+    }
+
+    // True when two tensors agree element by element, to tol relative to a's largest element.
+    inline bool tensors_close( const mat3 &a, const mat3 &b, fp64 tol ) {
+      fp64 scale = 0;
+      for( uint32 i = 0; i < 3; ++i ) {
+        for( uint32 j = 0; j < 3; ++j ) {
+          scale = std::fmax( scale, std::fabs( a( i, j ) ) );
+        }
+      }
+      for( uint32 i = 0; i < 3; ++i ) {
+        for( uint32 j = 0; j < 3; ++j ) {
+          if( std::fabs( a( i, j ) - b( i, j ) ) > tol * scale ) {
+            INFO( "element " << i << j << ": " << a( i, j ) << " against " << b( i, j ) );
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    TEST_CASE( "shape: mass properties of hulls" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      const quat         q = norm( quat( 0.3, -0.5, 0.2, 0.8 ) );
+      const vec3         p( 3, -1, 2 );
+      const fp64         r = 0.3;
+
+      // a box hull is the box, rounded and not, in every layout and precision
+      {
+        vec3  pts[8];
+        vec3f ptsf[8];
+        for( int i = 0; i < 8; ++i ) {
+          pts[i]  = vec3( i & 1 ? 1 : -1, i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
+          ptsf[i] = vec3f( fp32( pts[i].x ), fp32( pts[i].y ), fp32( pts[i].z ) );
+        }
+        const shape hulls[] = {
+          make_hull( p, q, make_hull_data( pts, 8, a, a ).hull, r ),
+          make_hull( p, q, make_polygon_hull( pts, 8, a, a ).hull, r ),
+          make_hull( p, q, make_hull_dataf( ptsf, 8, a, a ).hull, r ),
+          make_hull( p, q, make_polygon_hullf( ptsf, 8, a, a ).hull, r ),
+        };
+        const mass_properties box =
+          shape_mass_properties( make_box( p, q, vec3( 1, 2, 3 ), r ), a );
+        const mass_properties core = shape_mass_properties( make_box( p, q, vec3( 1, 2, 3 ) ), a );
+        for( const shape &h : hulls ) {
+          const mass_properties m = shape_mass_properties( h, a );
+          const mass_properties u = shape_mass_properties_unrounded( h, a );
+          CHECK( std::fabs( m.volume - box.volume ) < 1e-12 * box.volume );
+          CHECK( len( m.centre ) < 1e-12 );
+          CHECK( tensors_close( box.inertia, m.inertia, 1e-12 ) );
+          CHECK( std::fabs( u.volume - 48 ) < 1e-12 );
+          CHECK( tensors_close( core.inertia, u.inertia, 1e-12 ) );
+        }
+      }
+      // a flat rectangle hull is the rounded rectangle, a segment hull the capsule, a point hull
+      // the sphere
+      {
+        const vec3 rect[4] =
+          { vec3( -1, 0, -0.5 ), vec3( 1, 0, -0.5 ), vec3( 1, 0, 0.5 ), vec3( -1, 0, 0.5 ) };
+        const vec3            seg[2]   = { vec3( 0, -1.5, 0 ), vec3( 0, 1.5, 0 ) };
+        const vec3            point[1] = { vec3( 4, 5, 6 ) };
+        const mass_properties hr =
+          shape_mass_properties( make_hull( p, q, make_hull_data( rect, 4, a, a ).hull, r ), a );
+        const mass_properties pr =
+          shape_mass_properties( make_hull( p, q, make_polygon_hull( rect, 4, a, a ).hull, r ), a );
+        const mass_properties er = shape_mass_properties( make_rectangle( p, q, 1, 0.5, r ), a );
+        CHECK( std::fabs( hr.volume - er.volume ) < 1e-12 * er.volume );
+        CHECK( tensors_close( er.inertia, hr.inertia, 1e-12 ) );
+        CHECK( tensors_close( er.inertia, pr.inertia, 1e-12 ) );
+        const mass_properties hs =
+          shape_mass_properties( make_hull( p, q, make_hull_data( seg, 2, a, a ).hull, r ), a );
+        const mass_properties es = shape_mass_properties( make_segment( p, q, 1.5, r ), a );
+        CHECK( std::fabs( hs.volume - es.volume ) < 1e-12 * es.volume );
+        CHECK( tensors_close( es.inertia, hs.inertia, 1e-12 ) );
+        const mass_properties hp =
+          shape_mass_properties( make_hull( p, q, make_hull_data( point, 1, a, a ).hull, r ), a );
+        const mass_properties ep = shape_mass_properties( make_sphere( p, r ), a );
+        CHECK( std::fabs( hp.volume - ep.volume ) < 1e-12 * ep.volume );
+        CHECK( len( hp.centre ) < 1e-12 );
+        CHECK( tensors_close( ep.inertia, hp.inertia, 1e-12 ) );
+      }
+      // a lopsided tetrahedron, a flat triangle and a random hull, rounded, against sampled
+      // tensors; the rounded tetrahedron's centre is off its core's origin
+      {
+        const vec3 tet[4] =
+          { vec3( 0, 0, 0 ), vec3( 2, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 0.5 ) };
+        const vec3       tri[3] = { vec3( 0, 0, 0 ), vec3( 1.5, 0, 0 ), vec3( 0, 0, 0.6 ) };
+        vec3             cloud[40];
+        xor_shift::Rng32 rng( 9 );
+        for( int i = 0; i < 40; ++i ) {
+          cloud[i] = vec3( rng.drand( -1, 1 ), rng.drand( -0.6, 0.6 ), rng.drand( -0.8, 0.8 ) );
+        }
+        const hull_data *t        = make_hull_data( tet, 4, a, a ).hull;
+        const shape      shapes[] = {
+          make_hull( p, q, t, r ),
+          make_hull( p, q, make_polygon_hull( tet, 4, a, a ).hull, 0.6 ),
+          make_hull( p, q, make_hull_data( tri, 3, a, a ).hull, 0.25 ),
+          make_hull( p, q, make_hull_data( cloud, 40, a, a ).hull, 0.2 ),
+          make_hull( p, q, make_polygon_hull( cloud, 40, a, a ).hull ),
+        };
+        uint32 seed = 31;
+        for( const shape &s : shapes ) {
+          CHECK( matches_sampled( s, 20000, seed++, a ) );
+        }
+        CHECK( len( shape_mass_properties( shapes[0], a ).centre ) > 1e-3 );
+      }
+      // a hull of points on a sphere approaches the ball: 2/5 V R^2
+      {
+        vec3             pts[2000];
+        xor_shift::Rng32 rng( 4 );
+        for( int i = 0; i < 2000; ++i ) {
+          pts[i] = norm(
+            vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) + vec3( 1e-9, 0, 0 )
+          );
+        }
+        const mass_properties m =
+          shape_mass_properties( make_hull( p, q, make_hull_data( pts, 2000, a, a ).hull ), a );
+        CHECK( m.volume > 4.1 );
+        CHECK( diagonal_is( m.inertia, 0.4 * m.volume, 0.4 * m.volume, 0.4 * m.volume, 0.01 ) );
+      }
+    }
+
+    TEST_CASE( "hull: rounded copies" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      const quat         q = norm( quat( 0.3, -0.5, 0.2, 0.8 ) );
+      const vec3         p( 3, -1, 2 );
+      const fp64         r = 0.4;
+      const vec3 tet[4] = { vec3( 1, 1, 1 ), vec3( 3, 1, 1 ), vec3( 1, 2, 1 ), vec3( 1, 1, 1.5 ) };
+      vec3f      tetf[4];
+      for( int i = 0; i < 4; ++i ) {
+        tetf[i] = vec3f( fp32( tet[i].x ), fp32( tet[i].y ), fp32( tet[i].z ) );
+      }
+      const vec3 dirs[4] =
+        { vec3( 1, 0.2, 0 ), vec3( -0.3, 1, 0.5 ), vec3( 0.1, -0.4, -1 ), vec3( -1, -1, 1 ) };
+      // A base and its copy: the copy's shape turns about the rounded hull's centre of mass and
+      // covers the same body as the base's placed at the build's centroid; radius 0 copies.
+      struct check_copy {
+        static void run(
+          const shape &base, const shape &copy, fp64 tol, mem::arena_ref a, const vec3 *dirs
+        ) {
+          CHECK( len( shape_mass_properties( copy, a ).centre ) < tol );
+          CHECK( len( shape_mass_properties( base, a ).centre ) > 1e-3 );
+          // the copy's mean width is exact, so its volume is the rounded hull's exact one, which
+          // the mass properties walk computes for the base too
+          CHECK(
+            std::fabs( shape_volume( copy ) - shape_mass_properties( base, a ).volume ) <
+            tol * shape_volume( copy )
+          );
+          for( int i = 0; i < 4; ++i ) {
+            CHECK( len( support( copy, dirs[i] ) - support( base, dirs[i] ) ) < tol );
+          }
+        }
+      };
+      {
+        const hull_data_placed b = make_hull_data( tet, 4, a, a );
+        const hull_data_placed c = hull_rounded_copy( b, r, a, a );
+        check_copy::run(
+          make_hull( p + rotate( b.centroid, q ), q, b.hull, r ),
+          make_hull( p + rotate( c.centroid, q ), q, c.hull, r ), 1e-12, a, dirs
+        );
+        hull_data *exact = const_cast<hull_data *>( b.hull );
+        refine_mean_width( *exact, a );
+        CHECK( std::fabs( c.hull->mean_width - b.hull->mean_width ) < 1e-14 );
+        const hull_data_placed z = hull_rounded_copy( b, 0, a, a );
+        CHECK( within( z.centroid, b.centroid ) );
+        for( uint32 i = 0; i < b.hull->padded_count; ++i ) {
+          CHECK( std::fabs( z.hull->x[i] - b.hull->x[i] ) < 1e-15 );
+        }
+      }
+      {
+        const polygon_hull_placed b = make_polygon_hull( tet, 4, a, a );
+        const polygon_hull_placed c = hull_rounded_copy( b, r, a, a );
+        check_copy::run(
+          make_hull( p + rotate( b.centroid, q ), q, b.hull, r ),
+          make_hull( p + rotate( c.centroid, q ), q, c.hull, r ), 1e-12, a, dirs
+        );
+        for( uint32 f = 0; f < c.hull->face_count; ++f ) { // every vertex of a face on its plane
+          for( uint32 k = c.hull->face_first[f]; k < c.hull->face_first[f + 1]; ++k ) {
+            const uint32 v = c.hull->face_vertices[k];
+            CHECK(
+              std::fabs(
+                c.hull->nx[f] * c.hull->x[v] + c.hull->ny[f] * c.hull->y[v] +
+                c.hull->nz[f] * c.hull->z[v] - c.hull->offsets[f]
+              ) < 1e-12
+            );
+          }
+        }
+      }
+      {
+        const hull_dataf_placed b = make_hull_dataf( tetf, 4, a, a );
+        const hull_dataf_placed c = hull_rounded_copy( b, r, a, a );
+        check_copy::run(
+          make_hull( p + rotate( b.centroid, q ), q, b.hull, r ),
+          make_hull( p + rotate( c.centroid, q ), q, c.hull, r ), 1e-6, a, dirs
+        );
+      }
+      {
+        const polygon_hullf_placed b = make_polygon_hullf( tetf, 4, a, a );
+        const polygon_hullf_placed c = hull_rounded_copy( b, r, a, a );
+        check_copy::run(
+          make_hull( p + rotate( b.centroid, q ), q, b.hull, r ),
+          make_hull( p + rotate( c.centroid, q ), q, c.hull, r ), 1e-6, a, dirs
+        );
       }
     }
 

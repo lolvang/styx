@@ -1298,9 +1298,79 @@ namespace {
     }
   }
 
+  // PROFILE: a rounded copy (hull_rounded_copy) against the build it copies: time per hull (32
+  // hulls, best of 5), with refine_mean_width beside it, the walk's part without the copy.
+  void rounded_copy() {
+    xor_shift::Rng32 rng( 77 );
+    std::printf(
+      "\n## A rounded copy against the build\n\nus per hull, best of 5 over 32 hulls, lower is "
+      "better. build: make_hull_data; copy: hull_rounded_copy of the built hull for a radius of "
+      "0.1 (the walk over faces, edges and corners, then the shifted vertices); refine: "
+      "refine_mean_width alone, for scale. copy / build is the copy's cost in builds.\n\n"
+      "| kind | points | vertices | build | copy | copy / build | refine |\n"
+      "|---|---:|---:|---:|---:|---:|---:|\n"
+    );
+    const int    kinds[3] = { kind_sphere, kind_noisy_box, kind_exact_prism };
+    const char  *names[3] = { "sphere", "noisy box", "exact prism" };
+    const uint32 sizes[3] = { 256, 1024, 4096 };
+    for( int ki = 0; ki < 3; ++ki ) {
+      for( int si = 0; si < 3; ++si ) {
+        mem::growing_arena data( 1 << 20, 1 << 20, 1u << 30 );
+        vec3             **pd = data.push_array<vec3 *>( 32 );
+        uint32            *ns = data.push_array<uint32>( 32 );
+        for( int k = 0; k < 32; ++k ) {
+          pd[k] = data.push_array<vec3>( sizes[si] + 8 );
+          ns[k] = make_points(
+            kinds[ki] == kind_exact_prism ? kind_prism : kinds[ki], sizes[si], rng, pd[k]
+          );
+        }
+        const quickhull_options qh    = build_options( kinds[ki] );
+        fp64                    t[3]  = { 1e300, 1e300, 1e300 };
+        fp64                    verts = 0;
+        for( int r = 0; r < 5; ++r ) {
+          for( int m = 0; m < 3; ++m ) {
+            mem::growing_arena out( 1 << 20, 1 << 20, 1u << 30 );
+            mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
+            hull_data_placed  *built = out.push_array<hull_data_placed>( 32 );
+            if( m > 0 ) {
+              for( int k = 0; k < 32; ++k ) {
+                built[k] = make_hull_data( pd[k], ns[k], out, scratch, qh );
+                scratch.reset();
+              }
+            }
+            const int64 s0 = os::ticks();
+            for( int k = 0; k < 32; ++k ) {
+              if( m == 0 ) {
+                keep_value( make_hull_data( pd[k], ns[k], out, scratch, qh ).hull->vertex_count );
+              } else if( m == 1 ) {
+                keep_value( hull_rounded_copy( built[k], 0.1, out, scratch ).hull->vertex_count );
+              } else {
+                refine_mean_width( *const_cast<hull_data *>( built[k].hull ), scratch );
+                keep_value( built[k].hull->vertex_count );
+              }
+              scratch.reset();
+            }
+            t[m] = std::fmin( t[m], us_since( s0, 32 ) );
+            if( m == 1 ) {
+              verts = built[0].hull->vertex_count;
+            }
+          }
+        }
+        std::printf(
+          "| %s | %u | %.0f | %.1f | %.1f | %.2f | %.1f |\n", names[ki], ns[0], verts, t[0], t[1],
+          t[1] / t[0], t[2]
+        );
+      }
+    }
+  }
+
 } // namespace
 
 int main( int argc, char **argv ) {
+  if( argc > 1 && std::strcmp( argv[1], "rounded-copy" ) == 0 ) {
+    rounded_copy();
+    return 0;
+  }
   if( argc > 1 && std::strcmp( argv[1], "float-build" ) == 0 ) {
     float_build();
     return 0;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../memory/memory.h"
 #include "../vecmath/vecmath.h"
 
 namespace styx {
@@ -360,18 +361,25 @@ namespace styx {
     // A shape's mass properties per unit density: its volume, its centre of mass and its
     // inertia tensor about that centre, both in the core's frame (multiply the volume and the
     // tensor by the density; R I R^T with the shape's rotation gives the world frame). The
-    // generators put a core's centre of mass at its origin, but a rounded hull's moves off its
-    // core's, so the centre is given rather than assumed. A shape without volume has a zero
-    // centre and tensor. Computed when asked, in closed form; ask once per body.
+    // generators put a core's centre of mass at its origin, and the builds a hull's, but
+    // rounding a lopsided hull moves it (hull_rounded_copy, hull.h, moves it back), so the centre
+    // is given rather than assumed. A shape without volume has a zero centre and tensor.
+    // Computed when asked, in closed form; ask once per body. A hull's walks its faces and edges,
+    // with lists in scratch given back after (about 50 bytes per face corner); other shapes
+    // don't touch it.
     struct mass_properties {
       fp64 volume;  // shape_volume( core ), or the unrounded volume
       vec3 centre;  // the centre of mass in the core's frame
       mat3 inertia; // about centre, in the core's frame, per unit density
     };
-    mass_properties shape_mass_properties( const shape_core &core );
-    mass_properties shape_mass_properties( const shape &s ); // placement changes nothing
-    mass_properties shape_mass_properties_unrounded( const shape_core &core );
-    mass_properties shape_mass_properties_unrounded( const shape &s );
+    mass_properties shape_mass_properties( const shape_core &core, mem::arena_ref scratch );
+    mass_properties shape_mass_properties( const shape &s, mem::arena_ref scratch ); // placement
+                                                                                     // changes
+                                                                                     // nothing
+    mass_properties shape_mass_properties_unrounded(
+      const shape_core &core, mem::arena_ref scratch
+    );
+    mass_properties shape_mass_properties_unrounded( const shape &s, mem::arena_ref scratch );
 
   } // namespace geometric
 } // namespace styx

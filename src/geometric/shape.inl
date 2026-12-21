@@ -217,17 +217,21 @@ namespace styx {
       return shape_volume_unrounded( s.core );
     }
 
-    inline mass_properties shape_mass_properties( const shape_core &core ) {
-      return helpers::mass_of( helpers::core_moments( core, core.radius ) );
+    inline mass_properties shape_mass_properties( const shape_core &core, mem::arena_ref scratch ) {
+      return helpers::mass_of( helpers::core_moments( core, core.radius, scratch ) );
     }
-    inline mass_properties shape_mass_properties( const shape &s ) {
-      return shape_mass_properties( s.core );
+    inline mass_properties shape_mass_properties( const shape &s, mem::arena_ref scratch ) {
+      return shape_mass_properties( s.core, scratch );
     }
-    inline mass_properties shape_mass_properties_unrounded( const shape_core &core ) {
-      return helpers::mass_of( helpers::core_moments( core, 0 ) );
+    inline mass_properties shape_mass_properties_unrounded(
+      const shape_core &core, mem::arena_ref scratch
+    ) {
+      return helpers::mass_of( helpers::core_moments( core, 0, scratch ) );
     }
-    inline mass_properties shape_mass_properties_unrounded( const shape &s ) {
-      return shape_mass_properties_unrounded( s.core );
+    inline mass_properties shape_mass_properties_unrounded(
+      const shape &s, mem::arena_ref scratch
+    ) {
+      return shape_mass_properties_unrounded( s.core, scratch );
     }
 
   } // namespace geometric
