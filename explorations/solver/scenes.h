@@ -1,11 +1,20 @@
 #pragma once
+#include "avbd.h"
 #include "soft_step.h"
 // The scenes of the solver plan's step 2 (decision 0.8), each a function that fills a
 // simulation: the world, its joints and the bodies the measures watch.
 
 namespace solver {
+  // The solver core a simulation runs (solver plan, step 3, decision 0.1).
+  enum solver_kind : uint32 {
+    solver_soft = 0, // the soft step (soft_step.h)
+    solver_avbd = 1, // AVBD (avbd.h)
+  };
+
+  inline const char *solver_name( solver_kind k ) { return k == solver_avbd ? "avbd" : "soft"; }
+
   // A world being stepped: its contacts double-buffered (last frame's and this one's), its
-  // joints, the manifold kind and the solver's options, and the time spent.
+  // joints, the manifold kind, the solver core and its options and state, and the time spent.
   struct sim {
     world         w;
     contact_set   c[2];
@@ -13,6 +22,9 @@ namespace solver {
     joint_set     j;
     manifold_kind kind;
     soft_options  options;
+    solver_kind   solver;
+    avbd_options  avbd;
+    avbd_state    avbd_carried;
     fp64          dt;
     uint32        steps;
     fp64          contact_seconds, solver_seconds;
@@ -32,6 +44,8 @@ namespace solver {
     s.current         = 0;
     s.j               = make_joint_set( bodies, arena );
     s.kind            = kind;
+    s.solver          = solver_soft;
+    s.avbd_carried    = make_avbd_state( bodies, bodies, arena );
     s.dt              = 1.0 / 60;
     s.steps           = 0;
     s.contact_seconds = 0;
@@ -56,7 +70,14 @@ namespace solver {
       s.current          = 1 - s.current;
     }
     const int64 t1 = os::ticks();
-    soft_step( s.w, s.c[s.current], s.j, s.dt, s.options, scratch );
+    switch( s.solver ) {
+      case solver_soft: {
+        soft_step( s.w, s.c[s.current], s.j, s.dt, s.options, scratch );
+      } break;
+      case solver_avbd: {
+        avbd_step( s.w, s.c[s.current], s.j, s.dt, s.avbd, s.avbd_carried, scratch );
+      } break;
+    }
     const int64 t2 = os::ticks();
     s.contact_seconds += fp64( t1 - t0 ) * os::tick_seconds();
     s.solver_seconds += fp64( t2 - t1 ) * os::tick_seconds();

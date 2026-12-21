@@ -1,0 +1,709 @@
+#pragma once
+#include "soft_step.h"
+// AVBD (solver plan, step 3; plan 3-avbd.md): one implicit Euler step per frame, minimised one
+// body at a time. Each body takes a Newton step on its 6x6 system: the inertial term pulls it
+// towards its predicted pose, and each row touching it adds an augmented Lagrangian energy whose
+// stiffness ramps up while the row is violated. After each sweep over the bodies, the rows'
+// multipliers and stiffnesses are updated (the dual pass). Bodies are coloured so that no two of
+// one colour share a row, and swept colour by colour (single-threaded, in the order a parallel
+// sweep would take).
+//
+// The rows: a contact point is three (the normal, pushing only, and two tangents whose combined
+// force is held to the friction cone); a ball joint is three on the difference of its anchors.
+// Contacts are linearised once per step from the step's start (anchors and normal fixed); joints
+// are evaluated at the bodies' current poses.
+
+namespace solver {
+  // The parameter sets of plan 3-avbd.md, 0.6: the paper's, the 3D demo's, and one derived from
+  // each row's effective mass over h^2.
+  enum avbd_params : uint32 {
+    avbd_params_paper   = 0,
+    avbd_params_demo    = 1,
+    avbd_params_derived = 2,
+  };
+
+  struct avbd_options {
+    avbd_params params      = avbd_params_derived;
+    uint32      iterations  = 10;
+    fp64        alpha       = 0.95; // the share of the error at the step's start left for later
+    fp64        gamma       = 0.99; // the decay of the carried multipliers and stiffnesses
+    fp64        beta        = 1e5;  // the stiffness ramp, per metre of error (paper, demo)
+    fp64        penalty_min = 1, penalty_max = 1e10;
+    // the derived set: start stiffness, ramp and cap as multiples of the row's effective mass
+    // over h^2 (the ramp per metre of error); tuned on the stack and the mass ratios
+    fp64 start_scale = 1, beta_scale = 1000, max_scale = 1e6;
+    // the paper's zero-energy option: solve with alpha 1, then one pass with alpha 0 that moves
+    // the bodies but not their velocities
+    bool post_stabilise = false;
+    // a point that stuck keeps its anchors (the paper's static friction); off for an experiment
+    bool stick = true;
+    // the derived set's stiffness per side of a row (each body's own effective mass, so a heavy
+    // body sees a stiffness in its own units), one multiplier still per row: 0 off (the row's
+    // effective mass for both), 1 by each side's mass, 2 by each side's mass over its row count
+    uint32 per_side = 2;
+    // the overlap a contact keeps, as the soft step's
+    fp64 slop = 0;
+  };
+
+  // Sets the parameters of a set, keeping the rest.
+  inline void set_avbd_params( avbd_options &o, avbd_params p ) {
+    o.params = p;
+    switch( p ) {
+      case avbd_params_paper: {
+        o.alpha       = 0.95;
+        o.gamma       = 0.99;
+        o.beta        = 10;
+        o.penalty_min = 1;
+        o.penalty_max = 1e10;
+      } break;
+      case avbd_params_demo: {
+        o.alpha       = 0.99;
+        o.gamma       = 0.99;
+        o.beta        = 1e5;
+        o.penalty_min = 1;
+        o.penalty_max = 1e10;
+      } break;
+      case avbd_params_derived: {
+        o.alpha = 0.95;
+        o.gamma = 0.99;
+      } break;
+    }
+  }
+
+  inline const char *avbd_params_name( avbd_params p ) {
+    switch( p ) {
+      case avbd_params_paper: {
+        return "paper";
+      } break;
+      case avbd_params_demo: {
+        return "demo";
+      } break;
+      case avbd_params_derived: {
+        return "derived";
+      } break;
+    }
+    return "?";
+  }
+
+  // What AVBD carries from step to step besides the contacts' points: per body its velocity at
+  // the start of the last step (for the adaptive guess), per joint its rows' multipliers and
+  // stiffnesses.
+  struct avbd_state {
+    vec3  *previous_velocity;
+    vec3  *joint_lambda;
+    vec3  *joint_penalty; // 0 before the joint's first step
+    vec3  *joint_penalty_b;
+    uint32 capacity;
+    uint32 most_colours; // the most colours a step needed
+  };
+
+  inline avbd_state make_avbd_state( uint32 bodies, uint32 joints, mem::arena_ref arena ) {
+    avbd_state s;
+    s.previous_velocity = arena.push_array<vec3>( bodies );
+    s.joint_lambda      = arena.push_array<vec3>( joints );
+    s.joint_penalty     = arena.push_array<vec3>( joints );
+    s.joint_penalty_b   = arena.push_array<vec3>( joints );
+    for( uint32 i = 0; i < bodies; ++i ) {
+      s.previous_velocity[i] = vec3( 0, 0, 0 );
+    }
+    for( uint32 i = 0; i < joints; ++i ) {
+      s.joint_lambda[i]    = vec3( 0, 0, 0 );
+      s.joint_penalty[i]   = vec3( 0, 0, 0 );
+      s.joint_penalty_b[i] = vec3( 0, 0, 0 );
+    }
+    s.capacity     = bodies;
+    s.most_colours = 0;
+    return s;
+  }
+
+  // ---- 6x6 systems ----
+
+  struct vec6 {
+    fp64 v[6];
+  };
+
+  struct mat6 {
+    fp64 m[6][6];
+  };
+
+  // a x = b for a symmetric positive definite a, by LDL^T.
+  inline vec6 solve6( const mat6 &a, const vec6 &b ) {
+    fp64 l[6][6], d[6];
+    for( int i = 0; i < 6; ++i ) {
+      for( int j = 0; j < i; ++j ) {
+        fp64 s = a.m[i][j];
+        for( int k = 0; k < j; ++k ) {
+          s -= l[i][k] * l[j][k] * d[k];
+        }
+        l[i][j] = s / d[j];
+      }
+      fp64 s = a.m[i][i];
+      for( int k = 0; k < i; ++k ) {
+        s -= l[i][k] * l[i][k] * d[k];
+      }
+      d[i] = s;
+    }
+    vec6 y;
+    for( int i = 0; i < 6; ++i ) {
+      fp64 s = b.v[i];
+      for( int k = 0; k < i; ++k ) {
+        s -= l[i][k] * y.v[k];
+      }
+      y.v[i] = s;
+    }
+    vec6 x;
+    for( int i = 5; i >= 0; --i ) {
+      fp64 s = y.v[i] / d[i];
+      for( int k = i + 1; k < 6; ++k ) {
+        s -= l[k][i] * x.v[k];
+      }
+      x.v[i] = s;
+    }
+    return x;
+  }
+
+  // The rotation from r0 to r as a vector (twice the vector part of r conj( r0 ), the shorter
+  // way), the paper's Eq. 20.
+  inline vec3 rotation_delta( const quat &r, const quat &r0 ) {
+    const quat d = r * conj( r0 );
+    const fp64 s = d.w < 0 ? -2 : 2;
+    return vec3( d.x * s, d.y * s, d.z * s );
+  }
+
+  // ---- Rows ----
+
+  enum avbd_row_kind : uint32 {
+    avbd_row_contact = 0, // a contact point: the normal and two tangents
+    avbd_row_ball    = 1, // a ball joint: the anchors' difference along x, y and z
+  };
+
+  struct avbd_row {
+    avbd_row_kind kind;
+    uint32        a, b;
+    uint32        pair, point; // where the row is stored back: the contact and its point, or
+                               // the joint (pair)
+    vec3 axis[3];              // contact: the normal from B towards A, then the tangents; ball:
+                               // x, y, z
+    // contact: the anchors from the centres of mass at the step's start, world; ball: the
+    // anchors in each body's frame
+    vec3 arm_a, arm_b;
+    fp64 c0[3]; // the rows at the step's start (contact: gap and tangent offsets with the slop;
+                // ball: the anchors' difference)
+    fp64 lambda[3];
+    // per side (0: A, 1: B); the same on both sides unless per_side
+    fp64 penalty[2][3];
+    fp64 start_penalty[2][3], ramp[2][3], most_penalty[2][3];
+    fp64 friction;
+  };
+
+  // A row's values at the bodies' current poses and its Jacobians for A and B.
+  struct row_eval {
+    fp64 c[3];
+    vec3 ja_lin[3], ja_ang[3], jb_lin[3], jb_ang[3];
+  };
+
+  // The bodies' poses at the step's start, which the contacts' linearisation reads.
+  struct avbd_start {
+    vec3 *position;
+    quat *rotation;
+  };
+
+  inline row_eval eval_row( const world &w, const avbd_start &st, const avbd_row &r, fp64 alpha ) {
+    const body &ba = w.bodies[r.a];
+    const body &bb = w.bodies[r.b];
+    row_eval    e;
+    switch( r.kind ) {
+      case avbd_row_contact: {
+        const vec3 dal = ba.position - st.position[r.a];
+        const vec3 daa = rotation_delta( ba.rotation, st.rotation[r.a] );
+        const vec3 dbl = bb.position - st.position[r.b];
+        const vec3 dba = rotation_delta( bb.rotation, st.rotation[r.b] );
+        for( int i = 0; i < 3; ++i ) {
+          e.ja_lin[i] = r.axis[i];
+          e.ja_ang[i] = cross( r.arm_a, r.axis[i] );
+          e.jb_lin[i] = -r.axis[i];
+          e.jb_ang[i] = -cross( r.arm_b, r.axis[i] );
+          // alpha leaves part of an overlap (or of a stuck point's offset) for later steps; a gap
+          // is kept whole, so a speculative point acts only once the gap closes
+          const fp64 start =
+            i == 0 ? r.c0[0] - alpha * std::fmin( r.c0[0], 0.0 ) : ( 1 - alpha ) * r.c0[i];
+          e.c[i] = start + dot( e.ja_lin[i], dal ) + dot( e.ja_ang[i], daa ) +
+                   dot( e.jb_lin[i], dbl ) + dot( e.jb_ang[i], dba );
+        }
+      } break;
+      case avbd_row_ball: {
+        const vec3 ra = rotate( r.arm_a, ba.rotation );
+        const vec3 rb = rotate( r.arm_b, bb.rotation );
+        const vec3 d  = ( ba.position + ra ) - ( bb.position + rb );
+        for( int i = 0; i < 3; ++i ) {
+          e.ja_lin[i] = r.axis[i];
+          e.ja_ang[i] = cross( ra, r.axis[i] );
+          e.jb_lin[i] = -r.axis[i];
+          e.jb_ang[i] = -cross( rb, r.axis[i] );
+          e.c[i]      = dot( d, r.axis[i] ) - alpha * r.c0[i];
+        }
+      } break;
+    }
+    return e;
+  }
+
+  struct row_force {
+    fp64 f[3];
+  };
+
+  // The force each row applies in the body solve: its stiffness times its value plus its
+  // multiplier, held to its bounds (the normal pushes only; the tangents within the friction cone
+  // of the normal's multiplier).
+  inline row_force forces_of( const avbd_row &r, const row_eval &e, int side ) {
+    row_force   out;
+    const fp64 *k = r.penalty[side];
+    switch( r.kind ) {
+      case avbd_row_contact: {
+        out.f[0]        = std::fmin( k[0] * e.c[0] + r.lambda[0], 0.0 );
+        out.f[1]        = k[1] * e.c[1] + r.lambda[1];
+        out.f[2]        = k[2] * e.c[2] + r.lambda[2];
+        const fp64 most = r.friction * std::fabs( r.lambda[0] );
+        const fp64 l    = std::sqrt( out.f[1] * out.f[1] + out.f[2] * out.f[2] );
+        if( l > most ) {
+          const fp64 s = l > 0 ? most / l : 0;
+          out.f[1] *= s;
+          out.f[2] *= s;
+        }
+      } break;
+      case avbd_row_ball: {
+        for( int i = 0; i < 3; ++i ) {
+          out.f[i] = k[i] * e.c[i] + r.lambda[i];
+        }
+      } break;
+    }
+    return out;
+  }
+
+  // The dual pass on one row: multipliers from the forces (with the smaller side's stiffness,
+  // so neither side's multiplier overshoots), and each side's stiffness ramped where the force is
+  // inside its bounds.
+  inline void grow( avbd_row &r, int i, fp64 c ) {
+    for( int side = 0; side < 2; ++side ) {
+      r.penalty[side][i] =
+        std::fmin( r.penalty[side][i] + r.ramp[side][i] * std::fabs( c ), r.most_penalty[side][i] );
+    }
+  }
+
+  inline void update_row( avbd_row &r, const row_eval &e ) {
+    fp64 k[3];
+    for( int i = 0; i < 3; ++i ) {
+      k[i] = std::fmin( r.penalty[0][i], r.penalty[1][i] );
+    }
+    switch( r.kind ) {
+      case avbd_row_contact: {
+        const fp64 n = std::fmin( k[0] * e.c[0] + r.lambda[0], 0.0 );
+        if( n < 0 ) {
+          grow( r, 0, e.c[0] );
+        }
+        r.lambda[0]     = n;
+        fp64       t1   = k[1] * e.c[1] + r.lambda[1];
+        fp64       t2   = k[2] * e.c[2] + r.lambda[2];
+        const fp64 most = r.friction * std::fabs( n );
+        const fp64 l    = std::sqrt( t1 * t1 + t2 * t2 );
+        if( l > most ) {
+          const fp64 s = l > 0 ? most / l : 0;
+          t1 *= s;
+          t2 *= s;
+        } else {
+          grow( r, 1, e.c[1] );
+          grow( r, 2, e.c[2] );
+        }
+        r.lambda[1] = t1;
+        r.lambda[2] = t2;
+      } break;
+      case avbd_row_ball: {
+        for( int i = 0; i < 3; ++i ) {
+          r.lambda[i] = k[i] * e.c[i] + r.lambda[i];
+          grow( r, i, e.c[i] );
+        }
+      } break;
+    }
+  }
+
+  // The effective mass of a row with these Jacobians, from the bodies' inverse masses and world
+  // inverse inertias.
+  inline fp64 effective_mass(
+    const body &ba, const body &bb, const vec3 &ja_ang, const vec3 &jb_ang
+  ) {
+    const fp64 k = ba.inverse_mass + bb.inverse_mass + dot( ja_ang, ba.inverse_inertia * ja_ang ) +
+                   dot( jb_ang, bb.inverse_inertia * jb_ang );
+    return k > 0 ? 1 / k : 0;
+  }
+
+  // The stiffness's start, ramp and cap for each of a row's three rows and each side, by the
+  // parameter set; rows_a and rows_b are how many rows each body has (for per_side 2). A static
+  // side takes the other side's, so the smaller of the two is the dynamic one's.
+  inline void set_row_stiffness(
+    avbd_row &r, const world &w, const avbd_start &st, const avbd_options &o, fp64 h, uint32 rows_a,
+    uint32 rows_b
+  ) {
+    const row_eval e  = eval_row( w, st, r, 0 );
+    const body    &ba = w.bodies[r.a];
+    const body    &bb = w.bodies[r.b];
+    for( int i = 0; i < 3; ++i ) {
+      fp64 s[2];
+      if( o.per_side == 0 ) {
+        s[0] = s[1] = effective_mass( ba, bb, e.ja_ang[i], e.jb_ang[i] ) / ( h * h );
+      } else {
+        const fp64 ka = ba.inverse_mass + dot( e.ja_ang[i], ba.inverse_inertia * e.ja_ang[i] );
+        const fp64 kb = bb.inverse_mass + dot( e.jb_ang[i], bb.inverse_inertia * e.jb_ang[i] );
+        s[0]          = ka > 0 ? 1 / ( ka * h * h ) : 0;
+        s[1]          = kb > 0 ? 1 / ( kb * h * h ) : 0;
+        if( o.per_side == 2 ) {
+          s[0] /= rows_a > 0 ? rows_a : 1;
+          s[1] /= rows_b > 0 ? rows_b : 1;
+        }
+        s[0] = s[0] > 0 ? s[0] : s[1];
+        s[1] = s[1] > 0 ? s[1] : s[0];
+      }
+      for( int side = 0; side < 2; ++side ) {
+        if( o.params == avbd_params_derived ) {
+          r.start_penalty[side][i] = o.start_scale * s[side];
+          r.ramp[side][i]          = o.beta_scale * s[side];
+          r.most_penalty[side][i]  = o.max_scale * s[side];
+        } else {
+          r.start_penalty[side][i] = o.penalty_min;
+          r.ramp[side][i]          = o.beta;
+          r.most_penalty[side][i]  = o.penalty_max;
+        }
+      }
+    }
+  }
+
+  // A contact point's three rows, from the manifold point or, while the point sticks, from its
+  // anchors of the step before; its multipliers and stiffnesses carried over and decayed.
+  inline avbd_row contact_row_of(
+    const world &w, const contact_pair &c, uint32 pair, uint32 k, const avbd_options &o
+  ) {
+    const body          &ba = w.bodies[c.a];
+    const body          &bb = w.bodies[c.b];
+    const point_impulse &s  = c.impulse[k];
+    avbd_row             r;
+    r.kind     = avbd_row_contact;
+    r.a        = c.a;
+    r.b        = c.b;
+    r.pair     = pair;
+    r.point    = k;
+    r.axis[0]  = c.m.normal;
+    r.axis[1]  = any_perpendicular( c.m.normal );
+    r.axis[2]  = cross( c.m.normal, r.axis[1] );
+    r.friction = std::sqrt( ba.friction * bb.friction );
+    vec3 pa, pb;
+    if( s.stuck && o.stick ) {
+      pa = ba.position + rotate( s.anchor_a, ba.rotation );
+      pb = bb.position + rotate( s.anchor_b, bb.rotation );
+      for( int i = 0; i < 3; ++i ) {
+        r.c0[i] = dot( r.axis[i], pa - pb );
+      }
+    } else {
+      // both anchors over the points' midpoint, so a new point has no tangent offset
+      const manifold_point &mp  = c.m.points[k];
+      const vec3            mid = ( mp.point_a + mp.point_b ) * 0.5;
+      pa                        = mid + c.m.normal * ( mp.distance * 0.5 );
+      pb                        = mid - c.m.normal * ( mp.distance * 0.5 );
+      r.c0[0]                   = mp.distance;
+      r.c0[1]                   = 0;
+      r.c0[2]                   = 0;
+    }
+    r.c0[0] += o.slop;
+    r.arm_a         = pa - ba.position;
+    r.arm_b         = pb - bb.position;
+    const fp64 keep = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
+    r.lambda[0]     = s.lambda_n * keep;
+    r.lambda[1]     = dot( s.lambda_t, r.axis[1] ) * keep;
+    r.lambda[2]     = dot( s.lambda_t, r.axis[2] ) * keep;
+    for( int i = 0; i < 3; ++i ) {
+      r.penalty[0][i] = s.penalty[i] * o.gamma;
+      r.penalty[1][i] = s.penalty_b[i] * o.gamma;
+    }
+    return r;
+  }
+
+  inline avbd_row ball_row_of(
+    const world &w, const joint &j, uint32 index, const avbd_state &as, const avbd_options &o
+  ) {
+    const body &ba = w.bodies[j.a];
+    const body &bb = w.bodies[j.b];
+    avbd_row    r;
+    r.kind           = avbd_row_ball;
+    r.a              = j.a;
+    r.b              = j.b;
+    r.pair           = index;
+    r.point          = 0;
+    r.axis[0]        = vec3( 1, 0, 0 );
+    r.axis[1]        = vec3( 0, 1, 0 );
+    r.axis[2]        = vec3( 0, 0, 1 );
+    r.arm_a          = j.local_a;
+    r.arm_b          = j.local_b;
+    r.friction       = 0;
+    const vec3 d     = ( ba.position + rotate( j.local_a, ba.rotation ) ) -
+                       ( bb.position + rotate( j.local_b, bb.rotation ) );
+    const fp64 keep  = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
+    const vec3 l     = as.joint_lambda[index];
+    const vec3 p     = as.joint_penalty[index];
+    const vec3 pb    = as.joint_penalty_b[index];
+    const fp64 ls[3] = { l.x, l.y, l.z }, ps[3] = { p.x, p.y, p.z }, ds[3] = { d.x, d.y, d.z };
+    const fp64 pbs[3] = { pb.x, pb.y, pb.z };
+    for( int i = 0; i < 3; ++i ) {
+      r.c0[i]         = ds[i];
+      r.lambda[i]     = ls[i] * keep;
+      r.penalty[0][i] = ps[i] * o.gamma;
+      r.penalty[1][i] = pbs[i] * o.gamma;
+    }
+    return r;
+  }
+
+  // The diagonal stand-in for a ball row's second derivative in the body's rotation (the paper's
+  // Eq. 17): the column norms of the row's Hessian, times the force's size.
+  inline vec3 ball_hessian_diagonal( const vec3 &arm, const vec3 &axis, fp64 f ) {
+    // H = ( e r^T + r e^T ) / 2 - ( e . r ) I
+    const fp64 er   = dot( axis, arm );
+    const fp64 e[3] = { axis.x, axis.y, axis.z }, rr[3] = { arm.x, arm.y, arm.z };
+    fp64       out[3];
+    for( int c = 0; c < 3; ++c ) {
+      fp64 s = 0;
+      for( int i = 0; i < 3; ++i ) {
+        const fp64 h = 0.5 * ( e[i] * rr[c] + rr[i] * e[c] ) - ( i == c ? er : 0 );
+        s += h * h;
+      }
+      out[c] = std::sqrt( s ) * std::fabs( f );
+    }
+    return vec3( out[0], out[1], out[2] );
+  }
+
+  // ---- The step ----
+
+  struct avbd_step_info {
+    uint32 colours;
+  };
+
+  // One step of dt: the bodies' poses solved by `iterations` sweeps, velocities from the poses.
+  // Rows, adjacency and colours in scratch, given back after.
+  inline avbd_step_info avbd_step(
+    world &w, contact_set &cs, joint_set &js, fp64 dt, const avbd_options &o, avbd_state &as,
+    mem::arena_ref scratch
+  ) {
+    const usize mark = scratch.pos();
+    const fp64  h = dt, ih2 = 1 / ( h * h );
+    update_inertia( w );
+    // rows
+    uint32 row_count = js.count;
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      row_count += cs.items[i].m.count;
+    }
+    avbd_row  *rows = scratch.push_array<avbd_row>( row_count + 1 );
+    avbd_start st;
+    st.position = scratch.push_array<vec3>( w.count );
+    st.rotation = scratch.push_array<quat>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      st.position[i] = w.bodies[i].position;
+      st.rotation[i] = w.bodies[i].rotation;
+    }
+    uint32 n = 0;
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
+        rows[n++] = contact_row_of( w, cs.items[i], i, k, o );
+      }
+    }
+    for( uint32 i = 0; i < js.count; ++i ) {
+      rows[n++] = ball_row_of( w, js.items[i], i, as, o );
+    }
+    // each dynamic body's rows (adjacency in compressed rows)
+    uint32 *first = scratch.push_array<uint32>( w.count + 1 );
+    for( uint32 i = 0; i <= w.count; ++i ) {
+      first[i] = 0;
+    }
+    for( uint32 i = 0; i < n; ++i ) {
+      first[rows[i].a + 1] += w.bodies[rows[i].a].inverse_mass > 0 ? 1 : 0;
+      first[rows[i].b + 1] += w.bodies[rows[i].b].inverse_mass > 0 ? 1 : 0;
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      first[i + 1] += first[i];
+    }
+    uint32 *fill  = scratch.push_array<uint32>( w.count );
+    uint32 *index = scratch.push_array<uint32>( first[w.count] + 1 );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      fill[i] = first[i];
+    }
+    for( uint32 i = 0; i < n; ++i ) {
+      if( w.bodies[rows[i].a].inverse_mass > 0 ) {
+        index[fill[rows[i].a]++] = i;
+      }
+      if( w.bodies[rows[i].b].inverse_mass > 0 ) {
+        index[fill[rows[i].b]++] = i;
+      }
+    }
+    // the stiffnesses' start, ramp and cap; the carried ones held between start and cap
+    for( uint32 i = 0; i < n; ++i ) {
+      avbd_row &r = rows[i];
+      set_row_stiffness( r, w, st, o, h, first[r.a + 1] - first[r.a], first[r.b + 1] - first[r.b] );
+      for( int side = 0; side < 2; ++side ) {
+        for( int k = 0; k < 3; ++k ) {
+          r.penalty[side][k] = std::fmin(
+            std::fmax( r.penalty[side][k], r.start_penalty[side][k] ), r.most_penalty[side][k]
+          );
+        }
+      }
+    }
+    // greedy colouring of the dynamic bodies, in index order
+    uint32 *colour  = scratch.push_array<uint32>( w.count );
+    uint32  colours = 0;
+    for( uint32 i = 0; i < w.count; ++i ) {
+      colour[i] = 64;
+      if( w.bodies[i].inverse_mass == 0 ) {
+        continue;
+      }
+      uint64 used = 0;
+      for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
+        const avbd_row &r     = rows[index[k]];
+        const uint32    other = r.a == i ? r.b : r.a;
+        if( colour[other] < 64 && other < i ) {
+          used |= uint64( 1 ) << colour[other];
+        }
+      }
+      uint32 c = 0;
+      while( c < 63 && ( used & ( uint64( 1 ) << c ) ) != 0 ) {
+        ++c;
+      }
+      colour[i] = c;
+      colours   = c + 1 > colours ? c + 1 : colours;
+    }
+    uint32 *order = scratch.push_array<uint32>( w.count + 1 );
+    uint32  count = 0;
+    for( uint32 c = 0; c < colours; ++c ) {
+      for( uint32 i = 0; i < w.count; ++i ) {
+        if( colour[i] == c ) {
+          order[count++] = i;
+        }
+      }
+    }
+    // the world inertias, held through the step, and the predicted poses; the bodies start from
+    // VBD's adaptive guess
+    mat3      *inertia  = scratch.push_array<mat3>( w.count );
+    vec3      *inertial = scratch.push_array<vec3>( w.count );
+    quat      *turn     = scratch.push_array<quat>( w.count );
+    const fp64 g2       = dot( w.gravity, w.gravity );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      body &b = w.bodies[i];
+      if( b.inverse_mass == 0 ) {
+        continue;
+      }
+      const mat3 rm           = mat3( b.rotation );
+      inertia[i]              = rm * b.inertia_local * transpose( rm );
+      inertial[i]             = b.position + b.velocity * h + w.gravity * ( h * h );
+      turn[i]                 = turned( b.rotation, b.angular_velocity, h );
+      const vec3 acc          = ( b.velocity - as.previous_velocity[i] ) / h;
+      fp64       wt           = g2 > 0 ? dot( acc, w.gravity ) / g2 : 0;
+      wt                      = std::isfinite( wt ) ? std::fmin( std::fmax( wt, 0.0 ), 1.0 ) : 0;
+      as.previous_velocity[i] = b.velocity;
+      b.position              = b.position + b.velocity * h + w.gravity * ( wt * h * h );
+      b.rotation              = turn[i];
+    }
+    const uint32 total = o.iterations + ( o.post_stabilise ? 1 : 0 );
+    for( uint32 it = 0; it < total; ++it ) {
+      const fp64 alpha = o.post_stabilise ? ( it < o.iterations ? 1.0 : 0.0 ) : o.alpha;
+      // the primal sweep, colour by colour
+      for( uint32 q = 0; q < count; ++q ) {
+        const uint32 i = order[q];
+        body        &b = w.bodies[i];
+        const fp64   m = 1 / b.inverse_mass;
+        mat6         lhs;
+        vec6         rhs;
+        for( int r = 0; r < 6; ++r ) {
+          for( int c = 0; c < 6; ++c ) {
+            lhs.m[r][c] = 0;
+          }
+        }
+        const vec3 dl = ( b.position - inertial[i] ) * ( m * ih2 );
+        const vec3 da = inertia[i] * rotation_delta( b.rotation, turn[i] ) * ih2;
+        rhs.v[0]      = dl.x;
+        rhs.v[1]      = dl.y;
+        rhs.v[2]      = dl.z;
+        rhs.v[3]      = da.x;
+        rhs.v[4]      = da.y;
+        rhs.v[5]      = da.z;
+        for( int r = 0; r < 3; ++r ) {
+          lhs.m[r][r] = m * ih2;
+          for( int c = 0; c < 3; ++c ) {
+            lhs.m[3 + r][3 + c] = inertia[i]( uint32( r ), uint32( c ) ) * ih2;
+          }
+        }
+        for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
+          const avbd_row &r    = rows[index[k]];
+          const row_eval  e    = eval_row( w, st, r, alpha );
+          const row_force f    = forces_of( r, e, r.a == i ? 0 : 1 );
+          const bool      is_a = r.a == i;
+          for( int s = 0; s < 3; ++s ) {
+            const vec3 jl   = is_a ? e.ja_lin[s] : e.jb_lin[s];
+            const vec3 ja   = is_a ? e.ja_ang[s] : e.jb_ang[s];
+            const fp64 j[6] = { jl.x, jl.y, jl.z, ja.x, ja.y, ja.z };
+            for( int x = 0; x < 6; ++x ) {
+              rhs.v[x] += j[x] * f.f[s];
+              for( int y = 0; y < 6; ++y ) {
+                lhs.m[x][y] += r.penalty[is_a ? 0 : 1][s] * j[x] * j[y];
+              }
+            }
+            if( r.kind == avbd_row_ball ) {
+              const vec3 arm = rotate( is_a ? r.arm_a : r.arm_b, b.rotation );
+              const vec3 g   = ball_hessian_diagonal( arm, r.axis[s], f.f[s] );
+              lhs.m[3][3] += g.x;
+              lhs.m[4][4] += g.y;
+              lhs.m[5][5] += g.z;
+            }
+          }
+        }
+        const vec6 dx = solve6( lhs, rhs );
+        b.position    = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
+        b.rotation    = turned( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1 );
+      }
+      if( it < o.iterations ) {
+        for( uint32 i = 0; i < n; ++i ) {
+          update_row( rows[i], eval_row( w, st, rows[i], alpha ) );
+        }
+      }
+      if( it + 1 == o.iterations ) {
+        for( uint32 i = 0; i < w.count; ++i ) {
+          body &b = w.bodies[i];
+          if( b.inverse_mass == 0 ) {
+            continue;
+          }
+          b.velocity         = ( b.position - st.position[i] ) / h;
+          b.angular_velocity = rotation_delta( b.rotation, st.rotation[i] ) / h;
+        }
+      }
+    }
+    // store the rows back
+    for( uint32 i = 0; i < n; ++i ) {
+      const avbd_row &r = rows[i];
+      switch( r.kind ) {
+        case avbd_row_contact: {
+          contact_pair  &c = cs.items[r.pair];
+          point_impulse &s = c.impulse[r.point];
+          s.lambda_n       = r.lambda[0];
+          s.lambda_t       = r.axis[1] * r.lambda[1] + r.axis[2] * r.lambda[2];
+          for( int k = 0; k < 3; ++k ) {
+            s.penalty[k]   = r.penalty[0][k];
+            s.penalty_b[k] = r.penalty[1][k];
+          }
+          const fp64 l = std::sqrt( r.lambda[1] * r.lambda[1] + r.lambda[2] * r.lambda[2] );
+          s.stuck      = r.lambda[0] < 0 && l < r.friction * std::fabs( r.lambda[0] );
+          s.anchor_a   = rotate( r.arm_a, conj( st.rotation[r.a] ) );
+          s.anchor_b   = rotate( r.arm_b, conj( st.rotation[r.b] ) );
+        } break;
+        case avbd_row_ball: {
+          as.joint_lambda[r.pair]    = vec3( r.lambda[0], r.lambda[1], r.lambda[2] );
+          as.joint_penalty[r.pair]   = vec3( r.penalty[0][0], r.penalty[0][1], r.penalty[0][2] );
+          as.joint_penalty_b[r.pair] = vec3( r.penalty[1][0], r.penalty[1][1], r.penalty[1][2] );
+        } break;
+      }
+    }
+    as.most_colours = colours > as.most_colours ? colours : as.most_colours;
+    scratch.pop( scratch.pos() - mark );
+    return avbd_step_info{ colours };
+  }
+} // namespace solver

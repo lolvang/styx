@@ -25,10 +25,35 @@ namespace solver {
     manifold_kind_cap  = 1, // cap_manifold()
   };
 
-  // What a solver keeps per point from frame to frame.
+  // What a solver keeps per point from frame to frame: the soft step's normal impulse, and
+  // AVBD's multipliers (the friction one as a world vector, so it carries over a change of
+  // tangents), stiffnesses, and anchors in each body's frame while the point sticks. Each solver
+  // adds its own fields here: the matching carries the whole record (solver plan, step 3, a leak
+  // in the component map).
   struct point_impulse {
     fp64 normal;
+    fp64 lambda_n;
+    vec3 lambda_t;
+    fp64 penalty[3]; // 0 before the point's first step; A's side, then B's (AVBD per side)
+    fp64 penalty_b[3];
+    vec3 anchor_a, anchor_b;
+    bool stuck;
   };
+
+  inline point_impulse fresh_point() {
+    point_impulse p;
+    p.normal   = 0;
+    p.lambda_n = 0;
+    p.lambda_t = vec3( 0, 0, 0 );
+    for( int i = 0; i < 3; ++i ) {
+      p.penalty[i]   = 0;
+      p.penalty_b[i] = 0;
+    }
+    p.anchor_a = vec3( 0, 0, 0 );
+    p.anchor_b = vec3( 0, 0, 0 );
+    p.stuck    = false;
+    return p;
+  }
 
   struct contact_pair {
     uint32           a, b;                   // body indices
@@ -81,10 +106,10 @@ namespace solver {
   inline void match_points( contact_pair &c, const contact_pair &old, match_counts &counts ) {
     bool taken[4] = { false, false, false, false };
     for( uint32 i = 0; i < c.m.count; ++i ) {
-      c.impulse[i].normal = 0;
-      c.matched[i]        = false;
-      uint32 best         = no_contact;
-      fp64   best_d       = linear_slop * linear_slop;
+      c.impulse[i]  = fresh_point();
+      c.matched[i]  = false;
+      uint32 best   = no_contact;
+      fp64   best_d = linear_slop * linear_slop;
       for( uint32 j = 0; j < old.m.count; ++j ) {
         if( taken[j] ) {
           continue;
@@ -183,8 +208,8 @@ namespace solver {
           match_points( c, *prev, counts );
         } else {
           for( uint32 k = 0; k < m.count; ++k ) {
-            c.impulse[k].normal = 0;
-            c.matched[k]        = false;
+            c.impulse[k] = fresh_point();
+            c.matched[k] = false;
           }
           c.friction_impulse = vec3( 0, 0, 0 );
           c.twist_impulse    = 0;

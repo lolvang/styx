@@ -662,7 +662,7 @@
     },
     {
       "step": "solver",
-      "description": "The solver: a test world split along the solver's components (bodies, contacts, rows, core) with Box3D's soft step as the baseline, on stacks, a pyramid, a chain, mass ratios, a slope and drops, with the face and the cap manifold, in explorations/solver",
+      "description": "The solver: a test world split along the solver's components (bodies, contacts, rows, core) with Box3D's soft step as the baseline and AVBD beside it, on stacks, a pyramid, a chain, mass ratios, a slope, drops and hulls, with the face and the cap manifold, in explorations/solver",
       "source": "explorations/solver/main.cpp"
     }
   ]

@@ -6,12 +6,14 @@
 //   contacts.h   the contact source (every pair, face or cap manifold) and the matching of points
 //   soft_step.h  the soft step's rows (contact normals, friction at the centre, twist,
 //                restitution, ball joints) and core
+//   avbd.h       AVBD's rows (contact points, ball joints) and core (solver plan, step 3)
 //   scenes.h     the scenes, and the simulation that steps them
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
-// Arguments (python zig.py explore solver ...): a scene's name, stack, pyramid, chain, ratio,
-// slope, bounce, hulls (hull stacks) or rows (hulls on the ground), runs it alone; none runs them
-// all. "quick" shortens the runs and the pyramid (for a smoke test).
+// Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
+// ratio, slope, bounce, hulls (hull stacks) or rows (hulls on the ground), runs it alone; none runs
+// them all. "quick" shortens the runs and the pyramid (for a smoke test); "soft" or "avbd" runs
+// one solver core only. The other options are listed in the README.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +22,7 @@
 #include "../../src/styx.h"
 #include "../compiler.h"
 
+#include "avbd.h"
 #include "contacts.h"
 #include "measures.h"
 #include "scenes.h"
@@ -41,20 +44,31 @@ namespace {
   const contact_mode modes[2] = { { "speculative", speculative, 0 }, { "slop", 0, linear_slop } };
   contact_mode       mode     = modes[0];
 
-  // Options from the arguments for experiments: substeps=N, hertz=X, damping=X, notwist.
+  // Options from the arguments for experiments: substeps=N, hertz=X, damping=X, notwist for the
+  // soft step, iterations=N, params=..., post and the rest for AVBD.
   soft_options overrides;
+  avbd_options avbd_overrides;
+
+  // The solver cores the run compares, and the one running now.
+  const solver_kind solvers[2]   = { solver_soft, solver_avbd };
+  int               solver_first = 0, solver_end = 2;
+  solver_kind       solver_now = solver_soft;
 
   void apply_mode( sim &s ) {
     s.options       = overrides;
     s.options.reach = mode.reach;
     s.options.slop  = mode.slop;
+    s.solver        = solver_now;
+    s.avbd          = avbd_overrides;
+    s.avbd.slop     = mode.slop;
   }
 
-  // The row's label: the manifold and the contact mode.
+  // The row's label: the solver, the manifold and the contact mode.
   const char *kind_name( manifold_kind k ) {
     static char buf[64];
     std::snprintf(
-      buf, sizeof( buf ), "%s, %s", k == manifold_kind_cap ? "cap" : "face", mode.name
+      buf, sizeof( buf ), "%s, %s, %s", solver_name( solver_now ),
+      k == manifold_kind_cap ? "cap" : "face", mode.name
     );
     return buf;
   }
@@ -88,7 +102,8 @@ namespace {
     if( header ) {
       rest_header( "A stack of 10 boxes", "" );
       std::printf(
-        "| manifold, contacts | top drift mm | top jitter mm | energy J | matched %% | contacts ms "
+        "| solver, manifold, contacts | top drift mm | top jitter mm | energy J | matched %% | "
+        "contacts ms "
         "| solver "
         "ms |\n"
         "|---|---:|---:|---:|---:|---:|---:|\n"
@@ -122,7 +137,8 @@ namespace {
       std::snprintf( title, sizeof( title ), "A pyramid of %d rows", rows );
       rest_header( title, " Bottom row: the largest drift among its boxes." );
       std::printf(
-        "| manifold, contacts | top drift mm | top jitter mm | bottom row drift mm | energy J | "
+        "| solver, manifold, contacts | top drift mm | top jitter mm | bottom row drift mm | "
+        "energy J | "
         "matched %% | "
         "contacts ms | solver ms |\n|---|---:|---:|---:|---:|---:|---:|---:|\n"
       );
@@ -158,7 +174,8 @@ namespace {
         "the light one, in mm (the soft contacts hold some overlap), lower is better."
       );
       std::printf(
-        "| manifold, contacts | heavy / light | light drift mm | light jitter mm | depth ground mm "
+        "| solver, manifold, contacts | heavy / light | light drift mm | light jitter mm | depth "
+        "ground mm "
         "| depth "
         "between mm | energy J | solver ms |\n|---|---:|---:|---:|---:|---:|---:|---:|\n"
       );
@@ -193,7 +210,8 @@ namespace {
         "ratio given, over %.0f s. Gap: the largest distance between joined anchors, in mm, at "
         "its worst over the run and at the end, lower is better. Energy: its change over the "
         "run, in J, as a share of the potential energy it started with (the swing should "
-        "lose little).\n\n| manifold, contacts | last / others | worst gap mm | final gap mm | "
+        "lose little).\n\n| solver, manifold, contacts | last / others | worst gap mm | final gap "
+        "mm | "
         "energy "
         "change %% | solver ms |\n|---|---:|---:|---:|---:|---:|\n",
         seconds
@@ -232,7 +250,7 @@ namespace {
         "\n### A box on a slope of 30 degrees\n\nFrom rest, over %.0f s, with friction a share of "
         "tan 30 (above 1 holds, below slides). Slide: how far the box moved down the slope, in "
         "m, against the friction law's distance; off by the difference, lower is better.\n\n"
-        "| manifold, contacts | mu / tan 30 | slide m | law m | off m "
+        "| solver, manifold, contacts | mu / tan 30 | slide m | law m | off m "
         "|\n|---|---:|---:|---:|---:|\n",
         seconds
       );
@@ -261,7 +279,8 @@ namespace {
       std::printf(
         "\n### A drop from 2 m, restitution %.1f\n\nThe body's lowest point dropped from 2 m onto "
         "the ground. Bounce: the height its lowest point reaches after the first bounce, in m, "
-        "against e^2 times the drop; off by the difference, lower is better.\n\n| manifold, "
+        "against e^2 times the drop; off by the difference, lower is better.\n\n| solver, "
+        "manifold, "
         "contacts | "
         "body | bounce m | expected m | off m |\n|---|---|---:|---:|---:|\n",
         e
@@ -294,9 +313,351 @@ namespace {
     );
   }
 
+  // ---- The basics: a free fall, a spin and a landing ----
+
+  void run_basics( bool header ) {
+    if( header ) {
+      std::printf(
+        "\n### Free fall, a spin and a landing\n\nFall: a box falls for 1 s; the error is its "
+        "drop less 5 m (g t^2 / 2), in mm. Spin: a box of 1 x 2 x 3 m with no gravity turning at "
+        "1 rad/s about each axis, over 10 s; the change of its kinetic energy and of its angular "
+        "momentum, in percent. Landing: a 1 m box dropped from 10 cm onto the ground (face "
+        "manifold); after 2 s its height less the resting height, in mm (below 0 = sunk), and its "
+        "jitter over the next second, in mm per frame. Closer to 0 is better for all.\n\n"
+        "| solver, contacts | fall error mm | spin energy %% | spin momentum %% | landing "
+        "error mm | landing jitter mm |\n|---|---:|---:|---:|---:|---:|\n"
+      );
+    }
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    fp64 fall = 0, spin_e = 0, spin_l = 0, land = 0, jitter = 0;
+    {
+      sim s = make_sim( 4, 16, manifold_kind_face, arena );
+      apply_mode( s );
+      const uint32 b = add_body(
+        s.w, make_box( vec3( 0, 100, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
+      );
+      run_steps( s, steps_of( 1 ), scratch );
+      fall = 1000 * ( ( 100 - s.w.bodies[b].position.y ) - 5 );
+    }
+    {
+      sim s = make_sim( 4, 16, manifold_kind_face, arena );
+      apply_mode( s );
+      s.w.gravity    = vec3( 0, 0, 0 );
+      const uint32 b = add_body(
+        s.w, make_box( vec3( 0, 0, 0 ), quat::identity(), vec3( 0.5, 1, 1.5 ) ), 1000, scratch
+      );
+      s.w.bodies[b].angular_velocity = vec3( 1, 1, 1 );
+      const body &bb                 = s.w.bodies[b];
+      const mat3  r0                 = mat3( bb.rotation );
+      const vec3  l0 = r0 * bb.inertia_local * transpose( r0 ) * bb.angular_velocity;
+      const fp64  e0 = energy( s.w );
+      run_steps( s, steps_of( 10 ), scratch );
+      const mat3 r1 = mat3( bb.rotation );
+      const vec3 l1 = r1 * bb.inertia_local * transpose( r1 ) * bb.angular_velocity;
+      spin_e        = 100 * ( energy( s.w ) - e0 ) / e0;
+      spin_l        = 100 * len( l1 - l0 ) / len( l0 );
+    }
+    {
+      sim s = make_sim( 4, 16, manifold_kind_face, arena );
+      apply_mode( s );
+      add_ground( s, scratch );
+      const uint32 b = add_body(
+        s.w, make_box( vec3( 0, 0.6, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
+      );
+      s.watch[s.watch_count++] = b;
+      run_steps( s, steps_of( 2 ), scratch );
+      land         = 1000 * ( s.w.bodies[b].position.y - 0.5 );
+      rest_track t = start_rest( s );
+      for( uint32 i = 0; i < steps_of( 1 ); ++i ) {
+        step( s, scratch );
+        track_rest( t, s );
+      }
+      jitter = jitter_mm( t, 0 );
+    }
+    std::printf(
+      "| %s, %s | %.3f | %.3f | %.3f | %.3f | %.4f |\n", solver_name( solver_now ), mode.name, fall,
+      spin_e, spin_l, land, jitter
+    );
+  }
+
+  // ---- AVBD's parameters and iterations ----
+
+  // AVBD with the options on the face manifold and speculative contacts: the stack's top drift,
+  // the pyramid's (20 rows), the chain's worst gap and energy at 1:100, the light box's drift
+  // and the boxes' overlap at 1:1000, and the most colours a step needed.
+  struct avbd_measures {
+    fp64   stack, pyramid, chain_gap, chain_energy, ratio_drift, ratio_depth;
+    uint32 colours;
+    fp64   pyramid_ms;
+  };
+
+  fp64 rest_drift( sim &s, mem::growing_arena &scratch, uint32 watched ) {
+    rest_track t = start_rest( s );
+    for( uint32 i = 0; i < steps_of( quick ? 2 : rest_seconds_full ); ++i ) {
+      step( s, scratch );
+      track_rest( t, s );
+    }
+    return drift_mm( t, watched );
+  }
+
+  // The scenes of AVBD's tables, each measured alone with the current solver and options.
+  enum measure_scene : uint32 {
+    measure_stack   = 0, // the 10-box stack: the top box's drift
+    measure_pyramid = 1, // the 20-row pyramid: the top box's drift
+    measure_chain   = 2, // the chain at 1:100: the worst gap, and the energy change
+    measure_ratio   = 3, // 1:1000: the light box's drift, and the boxes' overlap
+    measure_scene_count
+  };
+
+  struct scene_result {
+    fp64   value, second; // the scene's measures, as above
+    fp64   ms;            // solver time per step over the measured stretch
+    uint32 colours;
+  };
+
+  // Builds the scene into s; returns whether it settles before it is measured.
+  bool build_measure_scene( sim &s, measure_scene k, mem::growing_arena &scratch ) {
+    switch( k ) {
+      case measure_stack: {
+        scene_stack( s, scratch );
+      } break;
+      case measure_pyramid: {
+        scene_pyramid( s, quick ? 8 : 20, scratch );
+      } break;
+      case measure_chain: {
+        scene_chain( s, 20, 100, scratch );
+        return false;
+      } break;
+      case measure_ratio: {
+        scene_ratio( s, 1000, scratch );
+      } break;
+      case measure_scene_count: {
+      } break;
+    }
+    return true;
+  }
+
+  scene_result measure_one( measure_scene k ) {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( 256, 4096, manifold_kind_face, arena );
+    apply_mode( s );
+    scene_result out = { 0, 0, 0, 0 };
+    if( build_measure_scene( s, k, scratch ) ) {
+      run_steps( s, steps_of( settle_seconds ), scratch );
+      s.solver_seconds = 0;
+      s.steps          = 0;
+      out.value        = rest_drift( s, scratch, 0 );
+      if( k == measure_ratio ) {
+        out.second = depth_mm( s, s.watch[0], s.watch[1] );
+      }
+    } else {
+      const fp64 e0   = energy( s.w );
+      fp64       drop = 0;
+      for( uint32 i = 1; i < s.w.count; ++i ) {
+        drop += 10 * ( fp64( i ) - 0.5 ) / s.w.bodies[i].inverse_mass;
+      }
+      for( uint32 i = 0; i < steps_of( quick ? 3 : 10 ); ++i ) {
+        step( s, scratch );
+        out.value = std::fmax( out.value, joint_gap_mm( s ) );
+      }
+      out.second = 100 * ( energy( s.w ) - e0 ) / drop;
+    }
+    out.ms      = solver_ms( s );
+    out.colours = s.avbd_carried.most_colours;
+    return out;
+  }
+
+  avbd_measures measure_with( solver_kind v, const soft_options &so, const avbd_options &o ) {
+    solver_now                   = v;
+    const soft_options keep_soft = overrides;
+    const avbd_options keep      = avbd_overrides;
+    overrides                    = so;
+    avbd_overrides               = o;
+    mode                         = modes[0];
+    const scene_result st        = measure_one( measure_stack );
+    const scene_result py        = measure_one( measure_pyramid );
+    const scene_result ch        = measure_one( measure_chain );
+    const scene_result ra        = measure_one( measure_ratio );
+    avbd_overrides               = keep;
+    overrides                    = keep_soft;
+    avbd_measures out;
+    out.stack        = st.value;
+    out.pyramid      = py.value;
+    out.chain_gap    = ch.value;
+    out.chain_energy = ch.second;
+    out.ratio_drift  = ra.value;
+    out.ratio_depth  = ra.second;
+    out.colours      = py.colours;
+    out.pyramid_ms   = py.ms;
+    return out;
+  }
+
+  // ---- The same cost: x seconds of solver time per simulated second ----
+
+  // Sets the solver's count (the soft step's substeps, AVBD's iterations).
+  void set_count( uint32 n ) {
+    if( solver_now == solver_soft ) {
+      overrides.substeps = n;
+    } else {
+      avbd_overrides.iterations = n;
+    }
+  }
+
+  // The solver's ms per step in the scene at count n: after 1 s, over the next half second.
+  fp64 cost_at( measure_scene k, uint32 n ) {
+    set_count( n );
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( 256, 4096, manifold_kind_face, arena );
+    apply_mode( s );
+    build_measure_scene( s, k, scratch );
+    run_steps( s, steps_of( 1 ), scratch );
+    s.solver_seconds = 0;
+    s.steps          = 0;
+    run_steps( s, steps_of( 0.5 ), scratch );
+    return solver_ms( s );
+  }
+
+  // The count at which the solver spends x seconds per simulated second in the scene: from the
+  // cost at a first guess, then once more at the count that gives (the cost isn't quite linear
+  // in the count).
+  uint32 count_for( measure_scene k, fp64 x ) {
+    const fp64 budget = x * 1000.0 / 60; // ms per step
+    uint32     n      = solver_now == solver_soft ? 4 : 10;
+    for( int pass = 0; pass < 2; ++pass ) {
+      const fp64 c = cost_at( k, n );
+      const fp64 m = c > 0 ? std::round( n * budget / c ) : 1;
+      n            = uint32( std::fmin( std::fmax( m, 1.0 ), 2000.0 ) );
+    }
+    return n;
+  }
+
+  // Each solver given x seconds of solver time per simulated second, scene by scene: the count
+  // that meets it, then the scene measured at that count.
+  void run_budget( fp64 x, bool header ) {
+    if( header ) {
+      std::printf(
+        "\n### The soft step and AVBD at the same cost\n\nEach solver gets x seconds of solver "
+        "time per simulated second in each scene (x = 0.1: 10 s simulated in 1 s); its count "
+        "(the soft step's substeps, AVBD's iterations) is the one that meets it, found from its "
+        "cost in that scene. The measures as in AVBD's tables, face manifold, speculative "
+        "contacts; n is the count used, x got the solver time it spent per simulated second. "
+        "The contact search, the same for both, is not counted.\n\n| x | solver | stack mm | n "
+        "| pyramid mm | n | chain gap mm | chain energy %% | n | 1:1000 overlap mm | 1:1000 drift "
+        "mm | n | x got |\n|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+      );
+    }
+    for( int v = solver_first; v < solver_end; ++v ) {
+      solver_now                   = solvers[v];
+      mode                         = modes[0];
+      const soft_options keep_soft = overrides;
+      const avbd_options keep      = avbd_overrides;
+      scene_result       r[measure_scene_count];
+      uint32             n[measure_scene_count];
+      fp64               spent = 0;
+      for( uint32 k = 0; k < measure_scene_count; ++k ) {
+        n[k] = count_for( measure_scene( k ), x );
+        set_count( n[k] );
+        r[k] = measure_one( measure_scene( k ) );
+        spent += r[k].ms * 60 / 1000;
+      }
+      overrides      = keep_soft;
+      avbd_overrides = keep;
+      std::printf(
+        "| %g | %s | %.3f | %u | %.3f | %u | %.2f | %.1f | %u | %.2f | %.3f | %u | %.3f |\n", x,
+        solver_name( solver_now ), r[0].value, n[0], r[1].value, n[1], r[2].value, r[2].second,
+        n[2], r[3].second, r[3].value, n[3], spent / measure_scene_count
+      );
+    }
+  }
+
+  avbd_measures measure_avbd( const avbd_options &o ) {
+    return measure_with( solver_avbd, overrides, o );
+  }
+
+  void print_avbd_measures( const char *label, const avbd_measures &m ) {
+    std::printf(
+      "| %s | %.3f | %.3f | %.2f | %.1f | %.3f | %.2f | %u | %.3f |\n", label, m.stack, m.pyramid,
+      m.chain_gap, m.chain_energy, m.ratio_drift, m.ratio_depth, m.colours, m.pyramid_ms
+    );
+  }
+
+  void avbd_measures_header( const char *title, const char *first ) {
+    std::printf(
+      "\n### %s\n\nAVBD on the face manifold with speculative contacts. Stack, pyramid: the top "
+      "box's drift over 10 s after 2 s to settle, in mm; chain 1:100: the worst gap between "
+      "joined anchors in mm, and the change of energy as a share of the potential energy it "
+      "started with (the swing should lose little); 1:1000: the light box's drift and the "
+      "overlap between the boxes at the end, in mm. Lower is better for all; energy nearer 0 is "
+      "better. Colours: the most a step needed in the pyramid. ms: the solver's time per step in "
+      "the pyramid.\n\n| %s | stack mm | pyramid mm | chain gap mm | chain energy %% | 1:1000 "
+      "drift mm | 1:1000 overlap mm | colours | pyramid ms |\n"
+      "|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+      title, first
+    );
+  }
+
+  // The three parameter sets of plan 3-avbd.md (0.6), and the derived set's variants.
+  void run_params() {
+    avbd_measures_header( "AVBD's parameter sets", "parameters" );
+    avbd_options o = avbd_overrides;
+    set_avbd_params( o, avbd_params_paper );
+    print_avbd_measures( "paper (beta 10, alpha 0.95)", measure_avbd( o ) );
+    o = avbd_overrides;
+    set_avbd_params( o, avbd_params_demo );
+    print_avbd_measures( "demo (beta 1e5, alpha 0.99)", measure_avbd( o ) );
+    o = avbd_overrides;
+    set_avbd_params( o, avbd_params_derived );
+    print_avbd_measures( "derived (ramp 1000, alpha 0.95)", measure_avbd( o ) );
+    o.alpha = 0.99;
+    print_avbd_measures( "derived, alpha 0.99", measure_avbd( o ) );
+    o.alpha          = 0.95;
+    o.post_stabilise = true;
+    print_avbd_measures( "derived, post stabilised", measure_avbd( o ) );
+    o.post_stabilise = false;
+    o.per_side       = 0;
+    print_avbd_measures( "derived, stiffness per row", measure_avbd( o ) );
+    o.per_side = 1;
+    print_avbd_measures( "derived, per side by mass", measure_avbd( o ) );
+    o.per_side   = 2;
+    o.beta_scale = 10;
+    print_avbd_measures( "derived, ramp 10", measure_avbd( o ) );
+    o.beta_scale = 1e4;
+    print_avbd_measures( "derived, ramp 1e4", measure_avbd( o ) );
+  }
+
+  // AVBD's iterations against its stability.
+  void run_sweep() {
+    avbd_measures_header( "AVBD's iterations", "iterations" );
+    const uint32 counts[6] = { 1, 2, 4, 10, 20, 40 };
+    for( int i = 0; i < 6; ++i ) {
+      avbd_options o = avbd_overrides;
+      o.iterations   = counts[i];
+      char label[16];
+      std::snprintf( label, sizeof( label ), "%u", counts[i] );
+      print_avbd_measures( label, measure_avbd( o ) );
+    }
+  }
+
+  // The budgets of the same-cost table: budget=x for one, else these.
+  fp64 budget_only = 0;
+
+  void run_fair() {
+    const fp64 xs[4] = { 0.01, 0.03, 0.1, 0.3 };
+    if( budget_only > 0 ) {
+      run_budget( budget_only, true );
+      return;
+    }
+    for( int i = 0; i < 4; ++i ) {
+      run_budget( xs[i], i == 0 );
+    }
+  }
+
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "stack", "pyramid", "chain", "ratio",
-                                "slope", "bounce",  "hulls", "rows" };
+  const char *scene_names[] = { "basics", "stack", "pyramid", "chain",  "ratio", "slope",
+                                "bounce", "hulls", "rows",    "params", "sweep", "fair" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -371,7 +732,8 @@ namespace {
         " Drift and jitter: the largest among the hulls."
       );
       std::printf(
-        "| hull | manifold, contacts | drift mm | jitter mm | energy J | matched %% | contacts ms "
+        "| hull | solver, manifold, contacts | drift mm | jitter mm | energy J | matched %% | "
+        "contacts ms "
         "| "
         "solver ms |\n|---|---|---:|---:|---:|---:|---:|---:|\n"
       );
@@ -454,6 +816,54 @@ int main( int argc, char **argv ) {
       face_options.far_pick = far_pick_box3d;
       cap_options.far_pick  = far_pick_box3d;
     }
+    // the solver cores: one only, and AVBD's options (plan 3-avbd.md)
+    if( std::strcmp( argv[i], "soft" ) == 0 ) {
+      solver_first = 0;
+      solver_end   = 1;
+    }
+    if( std::strcmp( argv[i], "avbd" ) == 0 ) {
+      solver_first = 1;
+      solver_end   = 2;
+    }
+    if( std::strncmp( argv[i], "iterations=", 11 ) == 0 ) {
+      avbd_overrides.iterations = uint32( std::atoi( argv[i] + 11 ) );
+    }
+    if( std::strcmp( argv[i], "params=paper" ) == 0 ) {
+      set_avbd_params( avbd_overrides, avbd_params_paper );
+    }
+    if( std::strcmp( argv[i], "params=demo" ) == 0 ) {
+      set_avbd_params( avbd_overrides, avbd_params_demo );
+    }
+    if( std::strcmp( argv[i], "params=derived" ) == 0 ) {
+      set_avbd_params( avbd_overrides, avbd_params_derived );
+    }
+    if( std::strncmp( argv[i], "perside=", 8 ) == 0 ) {
+      avbd_overrides.per_side = uint32( std::atoi( argv[i] + 8 ) );
+    }
+    if( std::strncmp( argv[i], "budget=", 7 ) == 0 ) {
+      budget_only = std::atof( argv[i] + 7 );
+    }
+    if( std::strcmp( argv[i], "nostick" ) == 0 ) {
+      avbd_overrides.stick = false;
+    }
+    if( std::strcmp( argv[i], "post" ) == 0 ) {
+      avbd_overrides.post_stabilise = true;
+    }
+    if( std::strncmp( argv[i], "alpha=", 6 ) == 0 ) {
+      avbd_overrides.alpha = std::atof( argv[i] + 6 );
+    }
+    if( std::strncmp( argv[i], "beta=", 5 ) == 0 ) {
+      avbd_overrides.beta = std::atof( argv[i] + 5 );
+    }
+    if( std::strncmp( argv[i], "kstart=", 7 ) == 0 ) {
+      avbd_overrides.start_scale = std::atof( argv[i] + 7 );
+    }
+    if( std::strncmp( argv[i], "kramp=", 6 ) == 0 ) {
+      avbd_overrides.beta_scale = std::atof( argv[i] + 6 );
+    }
+    if( std::strncmp( argv[i], "kmax=", 5 ) == 0 ) {
+      avbd_overrides.max_scale = std::atof( argv[i] + 5 );
+    }
     if( std::strcmp( argv[i], "deep" ) == 0 ) {
       cap_options.candidates = cap_candidates_deep;
     }
@@ -471,26 +881,45 @@ int main( int argc, char **argv ) {
   }
   const manifold_kind kinds[2] = { manifold_kind_face, manifold_kind_cap };
   std::printf(
-    "## The soft step\n\nBox3D's soft step at 60 Hz with 4 substeps; contacts at 30 Hz, damping "
-    "ratio 10.\n"
+    "## The soft step and AVBD\n\nsoft: Box3D's soft step at 60 Hz with 4 substeps; contacts at "
+    "30 Hz, damping ratio 10. avbd: one step at 60 Hz, %u iterations, the %s parameters (alpha "
+    "%g, beta %g)%s.\n",
+    avbd_overrides.iterations, avbd_params_name( avbd_overrides.params ), avbd_overrides.alpha,
+    avbd_overrides.params == avbd_params_derived ? avbd_overrides.beta_scale : avbd_overrides.beta,
+    avbd_overrides.post_stabilise ? ", post stabilised" : ""
   );
   for( int m = 0; m < 2; ++m ) {
     mode = modes[m];
+    if( wants( argc, argv, "basics" ) ) {
+      for( int v = solver_first; v < solver_end; ++v ) {
+        solver_now = solvers[v];
+        run_basics( m == 0 && v == solver_first );
+      }
+    }
     if( wants( argc, argv, "stack" ) ) {
       for( int k = 0; k < 2; ++k ) {
-        run_stack( kinds[k], m == 0 && k == 0 );
+        for( int v = solver_first; v < solver_end; ++v ) {
+          solver_now = solvers[v];
+          run_stack( kinds[k], m == 0 && k == 0 && v == solver_first );
+        }
       }
     }
     if( wants( argc, argv, "pyramid" ) ) {
       for( int k = 0; k < 2; ++k ) {
-        run_pyramid( kinds[k], m == 0 && k == 0 );
+        for( int v = solver_first; v < solver_end; ++v ) {
+          solver_now = solvers[v];
+          run_pyramid( kinds[k], m == 0 && k == 0 && v == solver_first );
+        }
       }
     }
     if( wants( argc, argv, "chain" ) ) {
       const fp64 ratios[3] = { 1, 100, 1000 };
       for( int k = 0; k < 2; ++k ) {
         for( int r = 0; r < 3; ++r ) {
-          run_chain( kinds[k], ratios[r], m == 0 && k == 0 && r == 0 );
+          for( int v = solver_first; v < solver_end; ++v ) {
+            solver_now = solvers[v];
+            run_chain( kinds[k], ratios[r], m == 0 && k == 0 && r == 0 && v == solver_first );
+          }
         }
       }
     }
@@ -498,7 +927,10 @@ int main( int argc, char **argv ) {
       const fp64 ratios[3] = { 1, 100, 1000 };
       for( int k = 0; k < 2; ++k ) {
         for( int r = 0; r < 3; ++r ) {
-          run_ratio( kinds[k], ratios[r], m == 0 && k == 0 && r == 0 );
+          for( int v = solver_first; v < solver_end; ++v ) {
+            solver_now = solvers[v];
+            run_ratio( kinds[k], ratios[r], m == 0 && k == 0 && r == 0 && v == solver_first );
+          }
         }
       }
     }
@@ -506,7 +938,10 @@ int main( int argc, char **argv ) {
       const fp64 shares[2] = { 1.1, 0.9 };
       for( int k = 0; k < 2; ++k ) {
         for( int r = 0; r < 2; ++r ) {
-          run_slope( kinds[k], shares[r], m == 0 && k == 0 && r == 0 );
+          for( int v = solver_first; v < solver_end; ++v ) {
+            solver_now = solvers[v];
+            run_slope( kinds[k], shares[r], m == 0 && k == 0 && r == 0 && v == solver_first );
+          }
         }
       }
     }
@@ -514,22 +949,48 @@ int main( int argc, char **argv ) {
       // the flat-sided kinds only: a hull on another's curved top falls on any manifold
       for( uint32 h = hull_noisy_box; h < hull_kind_count; ++h ) {
         for( int k = 0; k < 2; ++k ) {
-          run_hulls( kinds[k], hull_kind( h ), true, m == 0 && h == hull_noisy_box && k == 0 );
+          for( int v = solver_first; v < solver_end; ++v ) {
+            solver_now = solvers[v];
+            run_hulls(
+              kinds[k], hull_kind( h ), true,
+              m == 0 && h == hull_noisy_box && k == 0 && v == solver_first
+            );
+          }
         }
       }
     }
     if( wants( argc, argv, "rows" ) ) {
       for( uint32 h = 0; h < hull_kind_count; ++h ) {
         for( int k = 0; k < 2; ++k ) {
-          run_hulls( kinds[k], hull_kind( h ), false, m == 0 && h == 0 && k == 0 );
+          for( int v = solver_first; v < solver_end; ++v ) {
+            solver_now = solvers[v];
+            run_hulls(
+              kinds[k], hull_kind( h ), false, m == 0 && h == 0 && k == 0 && v == solver_first
+            );
+          }
         }
       }
     }
     if( wants( argc, argv, "bounce" ) ) {
       for( int k = 0; k < 2; ++k ) {
-        run_bounce( kinds[k], true, m == 0 && k == 0 );
-        run_bounce( kinds[k], false, false );
+        for( int v = solver_first; v < solver_end; ++v ) {
+          solver_now = solvers[v];
+          run_bounce( kinds[k], true, m == 0 && k == 0 && v == solver_first );
+          run_bounce( kinds[k], false, false );
+        }
       }
+    }
+  }
+  // AVBD alone, on its own tables
+  if( solver_end == 2 ) {
+    if( wants( argc, argv, "params" ) ) {
+      run_params();
+    }
+    if( wants( argc, argv, "sweep" ) ) {
+      run_sweep();
+    }
+    if( wants( argc, argv, "fair" ) ) {
+      run_fair();
     }
   }
   return 0;
