@@ -186,6 +186,20 @@ namespace solver {
     s.expected                 = acc > 0 ? 0.5 * acc * seconds * seconds : 0;
   }
 
+  // A box of 1 m resting on the ground at x = -40, sent along x at `speed` m/s with friction `mu`;
+  // watches it. expected: Coulomb's stopping distance, speed^2 / ( 2 mu g ).
+  inline void scene_slide( sim &s, fp64 speed, fp64 mu, mem::arena_ref scratch ) {
+    const uint32 g = add_ground( s, scratch );
+    const uint32 b = add_body(
+      s.w, make_box( vec3( -40, 0.5, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
+    );
+    s.w.bodies[g].friction   = mu;
+    s.w.bodies[b].friction   = mu;
+    s.w.bodies[b].velocity   = vec3( speed, 0, 0 );
+    s.watch[s.watch_count++] = b;
+    s.expected               = speed * speed / ( 2 * mu * len( s.w.gravity ) );
+  }
+
   // A ball (`ball`) or a box of 1 m dropped from 2 m onto the ground, restitution `e`; watches
   // it. expected: the bounce's height, e^2 times the drop.
   inline void scene_bounce( sim &s, bool ball, fp64 e, mem::arena_ref scratch ) {

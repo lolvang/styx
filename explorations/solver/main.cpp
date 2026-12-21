@@ -11,9 +11,9 @@
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
-// ratio, slope, bounce, hulls (hull stacks) or rows (hulls on the ground), runs it alone; none runs
-// them all. "quick" shortens the runs and the pyramid (for a smoke test); "soft" or "avbd" runs
-// one solver core only. The other options are listed in the README.
+// ratio, slope, slide, bounce, hulls (hull stacks) or rows (hulls on the ground), runs it alone;
+// none runs them all. "quick" shortens the runs and the pyramid (for a smoke test); "soft" or
+// "avbd" runs one solver core only. The other options are listed in the README.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -268,6 +268,47 @@ namespace {
     std::printf(
       "| %s | %.2f | %.4f | %.4f | %.4f |\n", kind_name( kind ), mu_share, slide, s.expected,
       std::fabs( slide - s.expected )
+    );
+  }
+
+  // ---- The slide ----
+
+  void run_slide( manifold_kind kind, fp64 speed, fp64 mu, bool header ) {
+    if( header ) {
+      std::printf(
+        "\n### A box sliding to a stop\n\nA 1 m box resting on the ground, sent along it at a "
+        "speed, with friction mu. Slide: how far it went before it stopped, against Coulomb's "
+        "v^2 / ( 2 mu g ), and off by the difference, in mm; stop: when its speed fell below "
+        "1 cm/s against v / ( mu g ), in s; side: how far it strayed sideways, in mm, and turn: "
+        "how far it turned about the vertical, in degrees. Lower is better but for the "
+        "law's columns.\n\n| solver, manifold, contacts | speed m/s | mu | slide m | law m | "
+        "off mm | stop s | law s | side mm | turn deg |\n"
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+      );
+    }
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( 8, 64, kind, arena );
+    apply_mode( s );
+    scene_slide( s, speed, mu, scratch );
+    const body  &b    = s.w.bodies[s.watch[0]];
+    const vec3   p0   = b.position;
+    const fp64   law  = speed / ( mu * len( s.w.gravity ) );
+    fp64         stop = -1;
+    const uint32 n    = steps_of( law + 1 );
+    for( uint32 i = 0; i < n; ++i ) {
+      step( s, scratch );
+      if( stop < 0 && len( b.velocity ) < 0.01 ) {
+        stop = fp64( i + 1 ) * s.dt;
+      }
+    }
+    const vec3 fwd  = rotate( vec3( 1, 0, 0 ), b.rotation );
+    const fp64 turn = std::atan2( -fwd.z, fwd.x ) * 180 / 3.14159265358979323846;
+    const fp64 went = b.position.x - p0.x;
+    std::printf(
+      "| %s | %.0f | %.1f | %.4f | %.4f | %.1f | %.3f | %.3f | %.2f | %.3f |\n", kind_name( kind ),
+      speed, mu, went, s.expected, 1000 * std::fabs( went - s.expected ), stop, law,
+      1000 * std::fabs( b.position.z - p0.z ), std::fabs( turn )
     );
   }
 
@@ -725,7 +766,7 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack", "pyramid", "chain",  "ratio", "slope",
+  const char *scene_names[] = { "basics", "stack", "pyramid", "chain",  "ratio", "slope", "slide",
                                 "bounce", "hulls", "rows",    "params", "sweep", "fair" };
 
   bool is_scene( const char *arg ) {
@@ -1028,6 +1069,23 @@ int main( int argc, char **argv ) {
           for( int v = solver_first; v < solver_end; ++v ) {
             solver_now = solvers[v];
             run_slope( kinds[k], shares[r], m == 0 && k == 0 && r == 0 && v == solver_first );
+          }
+        }
+      }
+    }
+    if( wants( argc, argv, "slide" ) ) {
+      const fp64 speeds[3] = { 1, 5, 10 };
+      const fp64 mus[2]    = { 0.3, 0.6 };
+      for( int k = 0; k < 2; ++k ) {
+        for( int u = 0; u < 2; ++u ) {
+          for( int r = 0; r < 3; ++r ) {
+            for( int v = solver_first; v < solver_end; ++v ) {
+              solver_now = solvers[v];
+              run_slide(
+                kinds[k], speeds[r], mus[u],
+                m == 0 && k == 0 && u == 0 && r == 0 && v == solver_first
+              );
+            }
           }
         }
       }

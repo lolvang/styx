@@ -22,10 +22,10 @@ python msvc.py explore solver
 ```
 
 With no scene named it runs them all, each with both solvers, both manifolds (face and cap) and
-both contact modes. The scenes are `basics` (a free fall, a spin and a landing), `stack`,
-`pyramid`, `chain`, `ratio`, `slope`, `bounce`, `hulls` (stacks of hulls), `rows` (hulls side by
-side on the ground), AVBD's own `params` (its parameter sets) and `sweep` (its iterations), and
-`fair` (both solvers at the same solver time);
+both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a landing),
+`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `bounce`,
+`hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
+parameter sets) and `sweep` (its iterations), and `fair` (both solvers at the same solver time);
 every other argument is an option:
 
 ```
@@ -260,6 +260,36 @@ Jolt's pick, so it was not robust.
 Legend: the friction coefficient as a share of the slope's tangent (above 1 holds the box), the
 distance slid in m and the distance Coulomb's law gives in m; off is their difference in m, lower
 is better.
+
+---
+
+### A box sliding to a stop
+
+A 1 m box resting on the ground, sent along it at 1, 5 or 10 m/s with friction 0.3 or 0.6 (`slide`).
+It should stop after v^2 / ( 2 mu g ), at v / ( mu g ).
+
+| solver, manifold, contacts | speed m/s | mu | slide m | law m | off mm | stop s | law s | side mm |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| soft, face, speculative | 1 | 0.3 | 0.1645 | 0.1667 | 2.1 | 0.333 | 0.333 | 0.05 |
+| avbd, face, speculative | 1 | 0.3 | 0.1582 | 0.1667 | 8.4 | 0.333 | 0.333 | 0.00 |
+| soft, face, speculative | 5 | 0.3 | 4.1563 | 4.1667 | 10.4 | 1.667 | 1.667 | 0.32 |
+| avbd, face, speculative | 5 | 0.3 | 4.1223 | 4.1667 | 44.4 | 1.667 | 1.667 | 0.00 |
+| soft, face, speculative | 10 | 0.3 | 16.6460 | 16.6667 | 20.6 | 3.333 | 3.333 | 0.67 |
+| avbd, face, speculative | 10 | 0.3 | 16.5724 | 16.6667 | 94.3 | 3.333 | 3.333 | 0.00 |
+| soft, face, speculative | 10 | 0.6 | 8.3125 | 8.3333 | 20.8 | 1.667 | 1.667 | 0.79 |
+| avbd, face, speculative | 10 | 0.6 | 8.2369 | 8.3333 | 96.4 | 1.667 | 1.667 | 0.00 |
+
+Legend: slide and the law's distance in m; off, their difference, in mm, lower is better; stop,
+when the speed fell below 1 cm/s, against the law's time, in s; side, how far the box strayed
+sideways, in mm, lower is better. The cap manifold gives the same to within 0.2 mm and the slop
+mode within 2 mm; the box never turns (under 0.002 degrees). Full table in the program's output.
+
+Both stop at the law's time to the frame, so friction is exact in both. Both fall short by about
+v h / 2 for their own step h, the first-order integrators' error, as in the free fall: velocity
+is taken off before the box moves each step. For AVBD's 1/60 s that is 83 mm at 10 m/s (94
+measured), for the soft step's 1/240 s substeps 21 mm (20.6). The soft step strays up to 1.7 mm
+sideways, from its friction solved per manifold at the friction centre; AVBD's per-point cones
+keep it straight.
 
 ---
 
