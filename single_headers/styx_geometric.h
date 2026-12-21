@@ -23567,13 +23567,15 @@ namespace styx {
         const hull_data *data; // borrowed: it must outlive the shape
       } hull;
       struct {
-        const polygon_hull *data; // borrowed: it must outlive the shape
+        // qualified: the member below takes the type's name
+        const geometric::polygon_hull *data; // borrowed: it must outlive the shape
       } polygon_hull;
       struct {
         const hull_dataf *data; // borrowed: it must outlive the shape
       } hullf;
       struct {
-        const polygon_hullf *data; // borrowed: it must outlive the shape
+        // qualified: the member below takes the type's name
+        const geometric::polygon_hullf *data; // borrowed: it must outlive the shape
       } polygon_hullf;
     };
 
