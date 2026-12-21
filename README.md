@@ -329,34 +329,8 @@ All sizes are in bytes. A growing arena's memory never moves, so pointers into i
 it grows. `reset` is O(1) and keeps the memory; `growing_arena::reset_and_decommit` also gives the
 pages above `initial` back; `release` (or the destructor) gives everything back.
 
-The fixed and growing arenas, typed or not, can also be placed at a chosen address, so that a
-later run can rebuild them at the same place: pass `place_at{ address }` first, as in
-`fixed_arena a( place_at{ base }, bytes )`. The address must be a multiple of the reserve
-granularity (64 KiB on Windows, a page elsewhere), and 8 TiB to 64 TiB is the range found free
-at start-up on Windows and Linux (`os::reserve_at`, `explorations/address_space`). The
-constructor reports an address in use like any OS refusal; `fixed_arena::try_place` and
-`growing_arena::try_place` return the arena with `placed` false instead, holding no memory.
-
-A `region` is one reservation at a chosen address that holds its arenas' bookkeeping as well as
-their memory: `region r( place_at{ base }, bytes, max_arenas )`, then
-`arena_ref a = r.add_arena( initial, step, cap )` for each arena, which grows in its own slice
-of the region (`initial == cap` makes it a fixed one). `add_typed_arena<T>` does the same
-sized in elements and gives a `typed_arena_ref<T>`, and `arena( i )` and `typed_arena<T>( i )`
-find an arena again by the order it was added. Because the bookkeeping is inside, references to its arenas stay valid when the
-region object moves, and a region whose data points only into itself can be dumped and rebuilt
-at the same address by a later run. `set_root` and `root` keep up to eight pointers to the
-caller's top-level objects in the region's header, so a rebuilt run can find them.
-
-`r.dump( write, context, layout )` writes a region through a write function you give (styx does
-no file I/O): a header, the region's bookkeeping and each arena's used bytes.
-`region::restore( read, context, layout )` rebuilds it at the same address in a later run, every
-pointer into the region valid again, and returns a status saying why it failed when it can't
-(the address in use, a damaged dump, another layout). `layout` pairs styx's layout fingerprint
-(`mem::`, `col::` or `geometric::layout_fingerprint()`, for the highest layer whose types the
-region holds) with your own version number, so a dump keeps loading while only code changes and
-is refused when a stored struct's layout does; `region_skip_layout_check` loads it anyway.
-Pointers out of the region (string literals, the C heap, function pointers, globals) are not
-valid after a restore.
+Arenas can also be placed at a chosen address, and a region of arenas can be dumped and rebuilt
+by a later run: see [Fixed addresses, regions and dumps](#fixed-addresses-regions-and-dumps).
 
 - **Untyped:** `push_bytes( size, align )`, `push_bytes_zeroed`, and the `try_` forms, for raw
   bytes. For objects of any trivially destructible type, `push<T>()`, `push( value )`,
@@ -444,6 +418,140 @@ per frame, fastest of 300 frames, lower is better (AMD Zen 5):
 The last column is the cost of a cold arena (reserve, commit, first-touch page faults, release),
 so keep arenas alive across frames. The program and the full results are in
 [explorations/arena_push](explorations/arena_push/README.md).
+
+### Fixed addresses, regions and dumps
+
+A run can save its arenas and a later run can load them back with every pointer in them valid,
+because everything goes back to the same virtual addresses. A scene that takes long to build
+(hulls, a settled simulation) then loads in the time it takes to read the bytes, and a failing
+frame can be saved and loaded again while only the code around it changes.
+
+#### Placing an arena
+
+The fixed and growing arenas, typed or not, take `place_at{ address }` as their first argument;
+their memory then starts there. The address must be a multiple of the reserve granularity (64
+KiB on Windows, a page elsewhere). 8 TiB to 64 TiB (`0x0800'0000'0000` to `0x4000'0000'0000`)
+was free at start-up in every run on Windows and Linux, whatever else moved
+([explorations/address_space](explorations/address_space/README.md)), so pick addresses there.
+
+```cpp
+styx::mem::fixed_arena a( styx::mem::place_at{ base }, bytes );   // aborts if the address is taken
+styx::mem::placed_fixed_arena p = styx::mem::fixed_arena::try_place( styx::mem::place_at{ base }, bytes );
+if( !p.placed ) { /* empty, no memory: use another address or a normal arena */ }
+```
+
+A placed arena is asked for at exactly its address, never somewhere near it: when anything in the
+process holds part of the range, the constructor reports it through `STYX_MEM_FAIL` like any OS
+refusal, and `try_place` returns `placed` false. `os::reserve_at` is the same at the OS layer.
+
+---
+
+#### Regions
+
+An arena's bookkeeping (its position, committed end and reset count) lives in the arena object,
+wherever the caller put it, and collections point at it through their arena references. A
+`region` keeps that bookkeeping at its fixed address too: one reservation holding a header, the
+bookkeeping of up to `max_arenas` arenas, and each arena's memory in its own slice, which grows
+in place as a growing arena does (`initial == cap` makes it a fixed one).
+
+```cpp
+styx::mem::region   r( styx::mem::place_at{ base }, std::size_t( 1 ) << 30, 4 ); // 1 GiB, 4 arenas
+styx::mem::arena_ref objects = r.add_arena( 1 << 16, 1 << 16, 1 << 20 );   // initial, step, cap
+styx::mem::typed_arena_ref<vec3> points = r.add_typed_arena<vec3>( 1024, 1024, 1 << 20 );
+world *w = objects.push<world>();
+r.set_root( 0, w );    // found again after a restore with r.root( 0 )
+```
+
+References to a region's arenas stay valid when the region object moves, since nothing they
+point at moves. `r.arena( i )` and `r.typed_arena<T>( i )` give an arena again by the order it
+was added. The header keeps eight roots, pointers to the caller's top-level objects; one root
+pointing at a struct of the caller's own holds as many as it needs. A region's arenas can be
+reset one by one or all at once, and tracked by a `memory_tracker`; the region gives all its
+memory back at once.
+
+---
+
+#### Dumps
+
+`dump` writes a region through a write function the caller gives, and `region::restore` reads it
+back through a read function; styx does no file I/O. Each takes a context pointer and returns
+false when it couldn't move all the bytes:
+
+```cpp
+bool write_file( void *context, const void *data, std::size_t bytes ) {
+  return std::fwrite( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
+}
+bool read_file( void *context, void *data, std::size_t bytes ) {
+  return std::fread( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
+}
+
+const styx::mem::region_layout layout = { styx::geometric::layout_fingerprint(), my_version };
+r.dump( write_file, out, layout );                    // false if a write failed
+
+// later, in another run:
+styx::mem::restored_region back = styx::mem::region::restore( read_file, in, layout );
+if( back.status == styx::mem::region_restored ) {
+  world *w = static_cast<world *>( back.r.root( 0 ) );
+}
+```
+
+A dump holds a header, the region's own header and bookkeeping, and each arena's used bytes, not
+its free or uncommitted space. A restore reserves the same range at the same address, checks the
+bookkeeping against the region's bounds (so a damaged file can't make it write outside the
+region), commits each arena and reads its bytes back. When it can't, the status says why (the
+read failed, not a dump, another pointer or page size, another layout, the address in use, a
+damaged dump) and nothing is left reserved. Restored arenas keep their positions, reset counts
+and peaks, and grow as before.
+
+#### What survives a restore
+
+A restore brings back the region's bytes at their addresses, so pointers into the region stay
+valid: from one arena to another, to the region's own objects, to hulls built in it. Everything
+else in the new run is somewhere else (the executable, its globals, the stack, the C heap and the
+libraries load at new addresses), so a region must not hold pointers to it:
+
+| Survives | Doesn't |
+|---|---|
+| pointers into the region, arena references to its arenas, collections built on them, hulls and shapes whose hulls are in it | string literals (a text slice of `"abc"` points into the executable), the C heap, globals, function pointers, anything in another arena |
+
+styx's own types store pointers only into the arena they were built in, into the arena whose
+reference they hold, or to something the caller gave them (a shape's hull, a text slice's
+characters), and none stores a function pointer: the hash map picks its hash by key type at
+compile time. So a region keeps to the rule when its hulls, texts and arenas are its own. The
+region's links to a `memory_tracker` are cleared on restore; pass a tracker to `restore` to link
+it again. Nothing may push into a region while it is dumped.
+
+A program built at a fixed load address (`-no-pie` on Linux, `/DYNAMICBASE:NO` on Windows) keeps
+its code and globals at the same addresses from run to run, so stored function pointers and
+literals of the same build would survive too; that is the program's choice, not something styx
+relies on.
+
+#### The layout check
+
+A dump stays loadable while only code changes (new logic, other parameters, a fixed bug) and is
+refused when the layout of something stored in it changes, since a field added or moved shifts
+everything after it. `region_layout` holds two numbers:
+
+- `styx`: styx's layout fingerprint, a hash of the sizes, alignments and member offsets of the
+  types a layer can put in a region, computed at compile time. Pass the one for the highest
+  layer the region holds: `mem::layout_fingerprint()` for arenas alone,
+  `col::layout_fingerprint()` with collections, `geometric::layout_fingerprint()` with hulls or
+  shapes. Each includes the layers below it. It changes with the CPU level only where a layout
+  does (a vector type's size).
+- `caller`: the caller's own version number, bumped whenever a struct it stores in the region
+  changes.
+
+A restore with either number different returns `region_layout_differs` before touching memory.
+`region::restore( read, context, layout, region_skip_layout_check )` loads the dump anyway, at the
+caller's risk, for when the changed struct isn't in the part being looked at; `back.dumped` says
+which layout the dump was taken with. A field whose meaning changes while its layout stays passes
+any check.
+
+Mapping a dump file straight to the region's address, so pages load only when touched, was tried
+and left out: it is near free on Linux, but on Windows each page faults in on its own, which made
+it slower than reading the file, and arenas can't grow inside the view
+([explorations/region_dump](explorations/region_dump/README.md), which also measures a restore at
+13 to 15 times faster than rebuilding a scene of 64,000 shapes).
 
 ## Collections
 
