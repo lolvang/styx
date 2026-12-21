@@ -11,9 +11,9 @@
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
-// ratio, slope, slide, overlap, bounce, hulls (hull stacks) or rows (hulls on the ground), runs it
-// alone; none runs them all. "quick" shortens the runs and the pyramid (for a smoke test); "soft"
-// or "avbd" runs one solver core only. The other options are listed in the README.
+// ratio, slope, slide, whirl, overlap, bounce, hulls (hull stacks) or rows (hulls on the ground),
+// runs it alone; none runs them all. "quick" shortens the runs and the pyramid (for a smoke test);
+// "soft" or "avbd" runs one solver core only. The other options are listed in the README.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -309,6 +309,46 @@ namespace {
       "| %s | %.0f | %.1f | %.4f | %.4f | %.1f | %.3f | %.3f | %.2f | %.3f |\n", kind_name( kind ),
       speed, mu, went, s.expected, 1000 * std::fabs( went - s.expected ), stop, law,
       1000 * std::fabs( b.position.z - p0.z ), std::fabs( turn )
+    );
+  }
+
+  // ---- A box spun on the ground ----
+
+  void run_whirl( manifold_kind kind, fp64 spin, fp64 mu, bool header ) {
+    if( header ) {
+      std::printf(
+        "\n### A box spun on the ground\n\nA 1 m box resting on the ground, spun about the "
+        "vertical, with friction mu. Turn: how far it turned before it stopped, against the law "
+        "for friction at the face's four corners, w^2 / ( 2 a ) with a = 3 sqrt(2) mu g, and off "
+        "by the difference, in degrees; stop: when its spin fell below 0.01 rad/s against w / a, "
+        "in s; drift: how far its centre moved sideways, in mm. Lower is better but for the law's "
+        "columns.\n\n| solver, manifold, contacts | spin rad/s | mu | turn deg | law deg | off deg "
+        "| stop s | law s | drift mm |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+      );
+    }
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( 8, 64, kind, arena );
+    apply_mode( s );
+    scene_whirl( s, spin, mu, scratch );
+    const body  &b    = s.w.bodies[s.watch[0]];
+    const vec3   p0   = b.position;
+    const fp64   rate = 3 * std::sqrt( 2.0 ) * mu * len( s.w.gravity );
+    const fp64   law  = spin / rate;
+    const fp64   deg  = 180 / 3.14159265358979323846;
+    fp64         stop = -1, turned = 0;
+    const uint32 n = steps_of( law + 1 );
+    for( uint32 i = 0; i < n; ++i ) {
+      step( s, scratch );
+      turned += b.angular_velocity.y * s.dt;
+      if( stop < 0 && len( b.angular_velocity ) < 0.01 ) {
+        stop = fp64( i + 1 ) * s.dt;
+      }
+    }
+    std::printf(
+      "| %s | %.0f | %.1f | %.2f | %.2f | %.2f | %.3f | %.3f | %.2f |\n", kind_name( kind ), spin,
+      mu, turned * deg, s.expected * deg, std::fabs( turned - s.expected ) * deg, stop, law,
+      1000 * std::hypot( b.position.x - p0.x, b.position.z - p0.z )
     );
   }
 
@@ -804,9 +844,9 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack",  "pyramid", "chain",  "ratio",
-                                "slope",  "slide",  "overlap", "bounce", "hulls",
-                                "rows",   "params", "sweep",   "fair" };
+  const char *scene_names[] = { "basics", "stack", "pyramid", "chain",   "ratio",
+                                "slope",  "slide", "whirl",   "overlap", "bounce",
+                                "hulls",  "rows",  "params",  "sweep",   "fair" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -977,6 +1017,12 @@ int main( int argc, char **argv ) {
       solver_first = 1;
       solver_end   = 2;
     }
+    if( std::strcmp( argv[i], "manifoldfriction" ) == 0 ) {
+      avbd_overrides.friction_per_manifold = true;
+    }
+    if( std::strcmp( argv[i], "pointfriction" ) == 0 ) {
+      avbd_overrides.friction_per_manifold = false;
+    }
     if( std::strcmp( argv[i], "staticslast" ) == 0 ) {
       avbd_overrides.statics_last = true;
     }
@@ -1131,6 +1177,23 @@ int main( int argc, char **argv ) {
           for( int v = solver_first; v < solver_end; ++v ) {
             solver_now = solvers[v];
             run_deep( kinds[k], depths[r], m == 0 && k == 0 && r == 0 && v == solver_first );
+          }
+        }
+      }
+    }
+    if( wants( argc, argv, "whirl" ) ) {
+      const fp64 spins[3] = { 2, 5, 10 };
+      const fp64 mus[2]   = { 0.3, 0.6 };
+      for( int k = 0; k < 2; ++k ) {
+        for( int u = 0; u < 2; ++u ) {
+          for( int r = 0; r < 3; ++r ) {
+            for( int v = solver_first; v < solver_end; ++v ) {
+              solver_now = solvers[v];
+              run_whirl(
+                kinds[k], spins[r], mus[u],
+                m == 0 && k == 0 && u == 0 && r == 0 && v == solver_first
+              );
+            }
           }
         }
       }

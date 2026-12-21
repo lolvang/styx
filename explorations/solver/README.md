@@ -23,7 +23,7 @@ python msvc.py explore solver
 
 With no scene named it runs them all, each with both solvers, both manifolds (face and cap) and
 both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a landing),
-`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `overlap` (a box
+`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `overlap` (a box
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), and `fair` (both solvers at the same solver time);
@@ -40,6 +40,7 @@ perside=0|1|2            AVBD's stiffness per row, per side by mass, per side by
 budget=x                 the fair table at x seconds of solver time per simulated second only
 hertzshare=f             the soft step's contact frequency f times the substep rate, joints 2f
 staticslast/nostaticslast  AVBD sweeps bodies touching a static body last (default on)
+manifoldfriction/pointfriction  AVBD's friction per manifold with a twist row, or a cone per point (default)
 restitution/norestitution  AVBD's restitution pass (default on)
 gyro/nogyro exact/noexact  AVBD's gyroscopic step and exact rotations (default on)
 avbdsteps=N              AVBD steps per frame (contacts reused, so for joint scenes only)
@@ -765,6 +766,66 @@ where slop is named.
 
 The face manifold's hull stacks creep half as much or less; the pyramid moves within the range a
 change in the order of its sums gives (1.0 to 1.8 mm), and everything else is unchanged.
+
+---
+
+### Friction per manifold
+
+AVBD had a friction cone per contact point. The soft step has Box3D's friction per manifold: two
+tangent rows at the friction centre, bounded by mu times the points' summed normal force, and a
+twist row about the normal, bounded by mu times each point's normal force by its distance from the
+centre. AVBD now has the same as an option (`manifoldfriction`): each point keeps its normal row,
+and one friction row per manifold carries the tangents and the twist, sticking at its centre's
+anchors. Each body's stiffness is still divided among its point and joint rows only, so the
+normals are as stiff as before (counting the friction row halved a lone point's stiffness and
+cost the ball its bounce).
+
+A new scene, `whirl`, spins a 1 m box on the ground about the vertical:
+
+| solver, friction | 2 rad/s, mu 0.3 | 5, 0.3 | 10, 0.3 | 10, 0.6 |
+|---|---:|---:|---:|---:|
+| soft step, per manifold | 0.84 | 1.80 | 2.48 | 3.61 |
+| AVBD, per point | 0.77 | 0.90 | 1.53 | 1.67 |
+| AVBD, per manifold | 0.83 | 1.73 | 2.17 | 3.46 |
+
+Legend: how far the box's turn before it stopped is off the law for friction at the face's four
+corners, in degrees, lower is better; face manifold, speculative contacts. The turns are 9 to 225
+degrees. All three stop within a step of the law's time and move under 0.2 mm sideways.
+
+The rest, AVBD per point against per manifold:
+
+| AVBD | per point | per manifold |
+|---|---:|---:|
+| stack drift mm | 0.004 | 0.004 |
+| pyramid drift mm | 1.009 | 0.920 |
+| slide at 10 m/s, mu 0.3, off mm | 94.3 | 80.3 |
+| slope at mu 0.9, slid / law | 0.9986 | 0.9975 |
+| prism stack, face, drift mm | 2.03 | 0.64 |
+| prism stack, face, slop, drift mm | 0.59 | 3.25 |
+| sphere row, cap, drift mm | 0.03 | 6.08 |
+| cube cloud row, cap, drift mm | 0.05 | 2.23 |
+| stack solver ms | 0.029 | 0.023 |
+| pyramid solver ms | 1.81 | 1.31 |
+
+Legend: drift over 10 s, in mm, lower is better; ms per step in the solver, lower is better;
+speculative contacts but where slop is named; the slope row is the distance slid over the
+law's, 1 is right.
+
+| x | per point pyramid mm | n | per manifold pyramid mm | n |
+|---:|---:|---:|---:|---:|
+| 0.03 | 9.882 | 2 | 7.682 | 3 |
+| 0.1 | 1.393 | 9 | 0.437 | 13 |
+| 0.3 | 0.050 | 26 | 0.091 | 43 |
+
+Legend: the same-cost pyramid, x seconds of solver time per simulated second; mm is the drift,
+lower is better; n the iterations that fit.
+
+Friction per manifold cuts AVBD's rows by a third and its time by 25 to 30%, and the pyramid at
+the same cost is better at x 0.03 and 0.1. But the row of spheres and the cube clouds on the cap
+manifold creep: their several cap points' cones also resisted rolling, which one friction row at
+the centre does not. The soft step creeps there too (0.6 mm, 6.3 mm in slop mode), so it is the
+model, not the port. It stays off by default; the per-side share (step 1.5) and a rolling term
+are the places to look before switching it on.
 
 ---
 

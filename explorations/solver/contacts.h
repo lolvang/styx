@@ -67,7 +67,28 @@ namespace solver {
     // tangents, and the twist impulse about the normal
     vec3 friction_impulse;
     fp64 twist_impulse;
+    // AVBD's friction per manifold: the tangent multipliers as a world vector, the twist's, the
+    // stiffnesses per side, and the anchors in each body's frame while the pair sticks
+    vec3 avbd_lambda_t;
+    fp64 avbd_lambda_w;
+    fp64 avbd_penalty[2][3];
+    vec3 avbd_anchor_a, avbd_anchor_b;
+    bool avbd_stuck;
   };
+
+  // A pair's AVBD friction state carried from the old pair, or cleared.
+  inline void carry_avbd_friction( contact_pair &c, const contact_pair *old ) {
+    c.avbd_lambda_t = old != nullptr ? old->avbd_lambda_t : vec3( 0, 0, 0 );
+    c.avbd_lambda_w = old != nullptr ? old->avbd_lambda_w : 0;
+    for( int side = 0; side < 2; ++side ) {
+      for( int k = 0; k < 3; ++k ) {
+        c.avbd_penalty[side][k] = old != nullptr ? old->avbd_penalty[side][k] : 0;
+      }
+    }
+    c.avbd_anchor_a = old != nullptr ? old->avbd_anchor_a : vec3( 0, 0, 0 );
+    c.avbd_anchor_b = old != nullptr ? old->avbd_anchor_b : vec3( 0, 0, 0 );
+    c.avbd_stuck    = old != nullptr ? old->avbd_stuck : false;
+  }
 
   struct contact_set {
     contact_pair *items;
@@ -131,6 +152,7 @@ namespace solver {
     }
     c.friction_impulse = old.friction_impulse;
     c.twist_impulse    = old.twist_impulse;
+    carry_avbd_friction( c, &old );
   }
 
   // This frame's contacts into `out` from the bodies' poses, carrying impulses and histories
@@ -213,6 +235,7 @@ namespace solver {
           }
           c.friction_impulse = vec3( 0, 0, 0 );
           c.twist_impulse    = 0;
+          carry_avbd_friction( c, nullptr );
           counts.points += m.count;
         }
         out.slot[usize( i ) * out.bodies + j] = out.count;

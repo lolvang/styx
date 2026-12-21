@@ -200,6 +200,21 @@ namespace solver {
     s.expected               = speed * speed / ( 2 * mu * len( s.w.gravity ) );
   }
 
+  // A 1 m box resting on the ground, spun about the vertical at `spin` rad/s with friction mu;
+  // watches it. expected: the angle it turns before it stops, for friction at the face's four
+  // corners (each at sqrt(2)/2 m from the centre): w^2 / ( 2 a ), a = 3 sqrt(2) mu g.
+  inline void scene_whirl( sim &s, fp64 spin, fp64 mu, mem::arena_ref scratch ) {
+    const uint32 g = add_ground( s, scratch );
+    const uint32 b = add_body(
+      s.w, make_box( vec3( 0, 0.5, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
+    );
+    s.w.bodies[g].friction         = mu;
+    s.w.bodies[b].friction         = mu;
+    s.w.bodies[b].angular_velocity = vec3( 0, spin, 0 );
+    s.watch[s.watch_count++]       = b;
+    s.expected = spin * spin / ( 2 * 3 * std::sqrt( 2.0 ) * mu * len( s.w.gravity ) );
+  }
+
   // A ball (`ball`) or a box of 1 m dropped from 2 m onto the ground, restitution `e`; watches
   // it. expected: the bounce's height, e^2 times the drop.
   inline void scene_bounce( sim &s, bool ball, fp64 e, mem::arena_ref scratch ) {
