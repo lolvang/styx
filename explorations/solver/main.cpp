@@ -938,6 +938,12 @@ int main( int argc, char **argv ) {
       solver_first = 1;
       solver_end   = 2;
     }
+    if( std::strcmp( argv[i], "restitution" ) == 0 ) {
+      avbd_overrides.restitution = true;
+    }
+    if( std::strcmp( argv[i], "norestitution" ) == 0 ) {
+      avbd_overrides.restitution = false;
+    }
     if( std::strcmp( argv[i], "gyro" ) == 0 ) {
       avbd_overrides.gyroscopic = true;
     }

@@ -307,7 +307,7 @@ keep it straight.
 | cap, slop | box | 0.5064 | 0.5000 | 0.0064 |
 
 Legend: the height of the first bounce in m against e squared times the drop height; off in m,
-lower is better.
+lower is better. The soft step's; AVBD's is in step 4's restitution section.
 
 ---
 
@@ -526,7 +526,7 @@ the spin lost 11% of its energy with its momentum 55% off, and the tumble never 
 | 1:1000, overlap between mm | 0.00 | 2.01 | 0.00 | 2.01 |
 | slope, mu 0.9 tan 30, off mm | 26.8 | 1.4 | 25.9 | 1.4 |
 | slope, mu 1.1 tan 30, slid mm | 0.4 | 0.0 | 0.4 | 0.0 |
-| drop, ball, bounce off mm | 17.0 | 500.0 | 17.0 | 500.0 |
+| drop, ball, bounce off mm | 17.0 | 0.7 | 17.0 | 0.7 |
 | pyramid, solver ms | 0.528 | 1.521 | 0.540 | 1.574 |
 
 Legend: speculative contacts, AVBD's derived set at 10 iterations. Drift, jitter, gaps, overlaps
@@ -550,8 +550,8 @@ Legend: the same in slop mode.
 AVBD holds what the soft step can't: the mass ratios, in contacts and in the chain, and it
 follows the friction law 15 to 35 times as closely. The 10-box stack stands still, and the
 pyramid holds within 1.5 mm, more than the cap manifold's soft step in speculative mode (0.45 mm)
-and less in slop mode. It damps the chain's swing to half its energy at 10 iterations, and has no
-restitution yet, so nothing bounces: step 4's. On the face manifold its hull stacks creep (the
+and less in slop mode. It damps the chain's swing to half its energy at 10 iterations, and bounces
+since step 4 gave it restitution. On the face manifold its hull stacks creep (the
 prism 4.5 mm, the noisy boxes 2.5 to 6.4 mm); on the cap they stay within 0.1 mm.
 
 At these settings AVBD costs about 3 times the soft step's solver time (single-threaded, 10
@@ -692,6 +692,35 @@ chain's energy goes, above), and the two cost about 7% of AVBD's solver time in 
 
 ---
 
+### Restitution
+
+AVBD's velocities come from the change of pose, so a dropped body stopped dead. The soft step's
+restitution pass (Box2D's) carries over after AVBD's solve: each contact point whose normal
+velocity at the step's start approached faster than 1 m/s and whose normal multiplier pushed
+gets impulses that set its normal velocity to minus the restitution times that approach. The
+impulses start from the step's own normal impulse, -lambda h, and the total is held to push only;
+two sweeps over the points. On by default (`restitution`, `norestitution`).
+
+| solver, manifold, contacts | ball m | box m | ball off mm | box off mm |
+|---|---:|---:|---:|---:|
+| soft, face, speculative | 0.4830 | 0.4866 | 17.0 | 13.4 |
+| avbd, face, speculative | 0.5007 | 0.4798 | 0.7 | 20.2 |
+| soft, cap, speculative | 0.4830 | 0.5090 | 17.0 | 9.0 |
+| avbd, cap, speculative | 0.5007 | 0.5016 | 0.7 | 1.6 |
+| soft, face, slop | 0.4809 | 0.4837 | 19.1 | 16.3 |
+| avbd, face, slop | 0.5004 | 0.4790 | 0.4 | 21.0 |
+| soft, cap, slop | 0.4809 | 0.5064 | 19.1 | 6.4 |
+| avbd, cap, slop | 0.5004 | 0.5012 | 0.4 | 1.2 |
+
+Legend: the first bounce's height in m from a 2 m drop with restitution 0.5 (0.5 m ideal), and
+how far off, in mm, lower is better. Before this AVBD's bounce was 0 everywhere.
+
+AVBD bounces as closely as the soft step: the ball within 1 mm, which the soft step's substeps
+miss by 17, and the box within 21 mm on the face manifold, as the soft step's 13 to 16. Nothing
+else changes: resting and sliding contacts approach slower than the threshold.
+
+---
+
 ## The component map
 
 What the second core showed about the boundaries of the solver plan's decision 0.10:
@@ -705,7 +734,8 @@ solver core    held: one switch on the solver kind in step()
 carried state  per solver: per point (in the matching), per joint and per body (AVBD's state)
 integration    per core: the soft step integrates in world.h, AVBD in its own solve
 stabilisation  per core: the soft step's soft bias against AVBD's alpha
-restitution    per core: only the soft step has one
+restitution    a pass after either core: the same Box2D pass, on impulses after the soft step's
+               substeps and on velocities from poses after AVBD's solve
 scheduling     AVBD's: colours of bodies; the soft step has no order of its own yet
 ```
 
@@ -740,5 +770,4 @@ both the pyramid and the mass ratios at 10 iterations; scaled per side, by each 
 over its row count, it holds both, at some cost to the chain's swing and the face manifold's hull
 stacks. At the same solver time it beat the soft step with fixed frequencies, but the soft step with its
 frequencies scaled to the substep rate matched or beat it everywhere until AVBD got the plain
-work cuts the soft step had from Box3D; with them the two are close, each winning some scenes. It has no restitution
-and no gyroscopic term yet.
+work cuts the soft step had from Box3D; with them the two are close, each winning some scenes. Step 4 gives it the engine pieces it lacked.

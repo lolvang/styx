@@ -31,6 +31,11 @@ namespace solver {
     // rotations stepped by the exact exponential and differenced by the exact logarithm, not
     // the paper's first-order forms
     bool exact_rotation = true;
+    // restitution as a pass after the solve, as the soft step's (Box2D's): points that approached
+    // faster than the threshold and pushed get their bounce back
+    bool   restitution            = true;
+    fp64   restitution_threshold  = 1; // m/s
+    uint32 restitution_iterations = 2;
     // steps per frame, for an experiment: the frame's contacts are reused by each, their
     // distances stale after the first, so only joint scenes are meaningful
     uint32 steps       = 1;
@@ -225,6 +230,8 @@ namespace solver {
     fp64 penalty[2][3];
     fp64 start_penalty[2][3], ramp[2][3], most_penalty[2][3];
     fp64 friction;
+    fp64 restitution; // contact: the larger of the two bodies'
+    fp64 approach;    // contact: the normal velocity at the step's start, below 0 approaching
     // The angular Jacobians per side (the linear ones are the axes, negated for B) and, for a
     // ball row, its anchors' arms in the world. A contact's are set once per step; a ball row's
     // at each evaluation, from the bodies' current rotations.
@@ -419,15 +426,16 @@ namespace solver {
     const body          &bb = w.bodies[c.b];
     const point_impulse &s  = c.impulse[k];
     avbd_row             r;
-    r.kind     = avbd_row_contact;
-    r.a        = c.a;
-    r.b        = c.b;
-    r.pair     = pair;
-    r.point    = k;
-    r.axis[0]  = c.m.normal;
-    r.axis[1]  = any_perpendicular( c.m.normal );
-    r.axis[2]  = cross( c.m.normal, r.axis[1] );
-    r.friction = std::sqrt( ba.friction * bb.friction );
+    r.kind        = avbd_row_contact;
+    r.a           = c.a;
+    r.b           = c.b;
+    r.pair        = pair;
+    r.point       = k;
+    r.axis[0]     = c.m.normal;
+    r.axis[1]     = any_perpendicular( c.m.normal );
+    r.axis[2]     = cross( c.m.normal, r.axis[1] );
+    r.friction    = std::sqrt( ba.friction * bb.friction );
+    r.restitution = std::fmax( ba.restitution, bb.restitution );
     vec3 pa, pb;
     if( s.stuck && o.stick ) {
       pa = ba.position + rotate( s.anchor_a, ba.rotation );
@@ -452,6 +460,10 @@ namespace solver {
       r.ang[0][i] = cross( r.arm_a, r.axis[i] );
       r.ang[1][i] = -cross( r.arm_b, r.axis[i] );
     }
+    r.approach = dot(
+      r.axis[0], ( ba.velocity + cross( ba.angular_velocity, r.arm_a ) ) -
+                   ( bb.velocity + cross( bb.angular_velocity, r.arm_b ) )
+    );
     const fp64 keep = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
     r.lambda[0]     = s.lambda_n * keep;
     r.lambda[1]     = dot( s.lambda_t, r.axis[1] ) * keep;
@@ -731,6 +743,47 @@ namespace solver {
           }
           b.velocity         = st.moved[i] / h;
           b.angular_velocity = st.turned[i] / h;
+        }
+      }
+    }
+    // restitution: each point that approached faster than the threshold and pushed gets its
+    // normal velocity set to -e times its approach, by impulses on top of the step's own
+    // (-lambda h), the total held to push only
+    if( o.restitution ) {
+      fp64 *pushed = scratch.push_array<fp64>( n + 1 );
+      for( uint32 i = 0; i < n; ++i ) {
+        pushed[i] = -rows[i].lambda[0] * h;
+      }
+      for( uint32 it = 0; it < o.restitution_iterations; ++it ) {
+        for( uint32 i = 0; i < n; ++i ) {
+          const avbd_row &r = rows[i];
+          if(
+            r.kind != avbd_row_contact || r.restitution == 0 ||
+            r.approach > -o.restitution_threshold || r.lambda[0] >= 0
+          ) {
+            continue;
+          }
+          body      &ba = w.bodies[r.a];
+          body      &bb = w.bodies[r.b];
+          const vec3 ra = rotate( r.arm_a, ba.rotation * conj( st.rotation[r.a] ) );
+          const vec3 rb = rotate( r.arm_b, bb.rotation * conj( st.rotation[r.b] ) );
+          const vec3 n_ = r.axis[0];
+          const fp64 vn = dot(
+            n_, ( ba.velocity + cross( ba.angular_velocity, ra ) ) -
+                  ( bb.velocity + cross( bb.angular_velocity, rb ) )
+          );
+          const vec3 ja = cross( ra, n_ );
+          const vec3 jb = cross( rb, n_ );
+          const fp64 k  = ba.inverse_mass + bb.inverse_mass + dot( ja, ba.inverse_inertia * ja ) +
+                          dot( jb, bb.inverse_inertia * jb );
+          const fp64 p  = k > 0 ? ( -r.restitution * r.approach - vn ) / k : 0;
+          const fp64 total    = std::fmax( pushed[i] + p, 0.0 );
+          const fp64 apply    = total - pushed[i];
+          pushed[i]           = total;
+          ba.velocity         = ba.velocity + n_ * ( apply * ba.inverse_mass );
+          ba.angular_velocity = ba.angular_velocity + ba.inverse_inertia * ( ja * apply );
+          bb.velocity         = bb.velocity - n_ * ( apply * bb.inverse_mass );
+          bb.angular_velocity = bb.angular_velocity - bb.inverse_inertia * ( jb * apply );
         }
       }
     }
