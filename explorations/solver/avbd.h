@@ -194,53 +194,59 @@ namespace solver {
     fp64 penalty[2][3];
     fp64 start_penalty[2][3], ramp[2][3], most_penalty[2][3];
     fp64 friction;
+    // The angular Jacobians per side (the linear ones are the axes, negated for B) and, for a
+    // ball row, its anchors' arms in the world. A contact's are set once per step; a ball row's
+    // at each evaluation, from the bodies' current rotations.
+    vec3 ang[2][3];
+    vec3 world_arm[2];
   };
 
-  // A row's values at the bodies' current poses and its Jacobians for A and B.
+  // A row's values at the bodies' current poses.
   struct row_eval {
     fp64 c[3];
-    vec3 ja_lin[3], ja_ang[3], jb_lin[3], jb_ang[3];
   };
 
-  // The bodies' poses at the step's start, which the contacts' linearisation reads.
+  // The bodies' poses at the step's start, which the contacts' linearisation reads, and each
+  // body's displacement from them (position, and rotation as a vector), kept current as the
+  // bodies move so a contact row's value is a few dot products. A static body's stays 0.
   struct avbd_start {
     vec3 *position;
     quat *rotation;
+    vec3 *moved;
+    vec3 *turned;
   };
 
-  inline row_eval eval_row( const world &w, const avbd_start &st, const avbd_row &r, fp64 alpha ) {
-    const body &ba = w.bodies[r.a];
-    const body &bb = w.bodies[r.b];
-    row_eval    e;
+  inline void set_ball_jacobians( avbd_row &r, const world &w ) {
+    r.world_arm[0] = rotate( r.arm_a, w.bodies[r.a].rotation );
+    r.world_arm[1] = rotate( r.arm_b, w.bodies[r.b].rotation );
+    for( int i = 0; i < 3; ++i ) {
+      r.ang[0][i] = cross( r.world_arm[0], r.axis[i] );
+      r.ang[1][i] = -cross( r.world_arm[1], r.axis[i] );
+    }
+  }
+
+  // The row's values; a ball row's Jacobians are refreshed too.
+  inline row_eval eval_row( const world &w, const avbd_start &st, avbd_row &r, fp64 alpha ) {
+    row_eval e;
     switch( r.kind ) {
       case avbd_row_contact: {
-        const vec3 dal = ba.position - st.position[r.a];
-        const vec3 daa = rotation_delta( ba.rotation, st.rotation[r.a] );
-        const vec3 dbl = bb.position - st.position[r.b];
-        const vec3 dba = rotation_delta( bb.rotation, st.rotation[r.b] );
+        const vec3 dl = st.moved[r.a] - st.moved[r.b];
+        const vec3 aa = st.turned[r.a];
+        const vec3 ab = st.turned[r.b];
         for( int i = 0; i < 3; ++i ) {
-          e.ja_lin[i] = r.axis[i];
-          e.ja_ang[i] = cross( r.arm_a, r.axis[i] );
-          e.jb_lin[i] = -r.axis[i];
-          e.jb_ang[i] = -cross( r.arm_b, r.axis[i] );
           // alpha leaves part of an overlap (or of a stuck point's offset) for later steps; a gap
           // is kept whole, so a speculative point acts only once the gap closes
           const fp64 start =
             i == 0 ? r.c0[0] - alpha * std::fmin( r.c0[0], 0.0 ) : ( 1 - alpha ) * r.c0[i];
-          e.c[i] = start + dot( e.ja_lin[i], dal ) + dot( e.ja_ang[i], daa ) +
-                   dot( e.jb_lin[i], dbl ) + dot( e.jb_ang[i], dba );
+          e.c[i] = start + dot( r.axis[i], dl ) + dot( r.ang[0][i], aa ) + dot( r.ang[1][i], ab );
         }
       } break;
       case avbd_row_ball: {
-        const vec3 ra = rotate( r.arm_a, ba.rotation );
-        const vec3 rb = rotate( r.arm_b, bb.rotation );
-        const vec3 d  = ( ba.position + ra ) - ( bb.position + rb );
+        set_ball_jacobians( r, w );
+        const vec3 d =
+          ( w.bodies[r.a].position + r.world_arm[0] ) - ( w.bodies[r.b].position + r.world_arm[1] );
         for( int i = 0; i < 3; ++i ) {
-          e.ja_lin[i] = r.axis[i];
-          e.ja_ang[i] = cross( ra, r.axis[i] );
-          e.jb_lin[i] = -r.axis[i];
-          e.jb_ang[i] = -cross( rb, r.axis[i] );
-          e.c[i]      = dot( d, r.axis[i] ) - alpha * r.c0[i];
+          e.c[i] = dot( d, r.axis[i] ) - alpha * r.c0[i];
         }
       } break;
     }
@@ -339,19 +345,17 @@ namespace solver {
   // parameter set; rows_a and rows_b are how many rows each body has (for per_side 2). A static
   // side takes the other side's, so the smaller of the two is the dynamic one's.
   inline void set_row_stiffness(
-    avbd_row &r, const world &w, const avbd_start &st, const avbd_options &o, fp64 h, uint32 rows_a,
-    uint32 rows_b
+    avbd_row &r, const world &w, const avbd_options &o, fp64 h, uint32 rows_a, uint32 rows_b
   ) {
-    const row_eval e  = eval_row( w, st, r, 0 );
-    const body    &ba = w.bodies[r.a];
-    const body    &bb = w.bodies[r.b];
+    const body &ba = w.bodies[r.a];
+    const body &bb = w.bodies[r.b];
     for( int i = 0; i < 3; ++i ) {
       fp64 s[2];
       if( o.per_side == 0 ) {
-        s[0] = s[1] = effective_mass( ba, bb, e.ja_ang[i], e.jb_ang[i] ) / ( h * h );
+        s[0] = s[1] = effective_mass( ba, bb, r.ang[0][i], r.ang[1][i] ) / ( h * h );
       } else {
-        const fp64 ka = ba.inverse_mass + dot( e.ja_ang[i], ba.inverse_inertia * e.ja_ang[i] );
-        const fp64 kb = bb.inverse_mass + dot( e.jb_ang[i], bb.inverse_inertia * e.jb_ang[i] );
+        const fp64 ka = ba.inverse_mass + dot( r.ang[0][i], ba.inverse_inertia * r.ang[0][i] );
+        const fp64 kb = bb.inverse_mass + dot( r.ang[1][i], bb.inverse_inertia * r.ang[1][i] );
         s[0]          = ka > 0 ? 1 / ( ka * h * h ) : 0;
         s[1]          = kb > 0 ? 1 / ( kb * h * h ) : 0;
         if( o.per_side == 2 ) {
@@ -411,8 +415,12 @@ namespace solver {
       r.c0[2]                   = 0;
     }
     r.c0[0] += o.slop;
-    r.arm_a         = pa - ba.position;
-    r.arm_b         = pb - bb.position;
+    r.arm_a = pa - ba.position;
+    r.arm_b = pb - bb.position;
+    for( int i = 0; i < 3; ++i ) {
+      r.ang[0][i] = cross( r.arm_a, r.axis[i] );
+      r.ang[1][i] = -cross( r.arm_b, r.axis[i] );
+    }
     const fp64 keep = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
     r.lambda[0]     = s.lambda_n * keep;
     r.lambda[1]     = dot( s.lambda_t, r.axis[1] ) * keep;
@@ -430,17 +438,18 @@ namespace solver {
     const body &ba = w.bodies[j.a];
     const body &bb = w.bodies[j.b];
     avbd_row    r;
-    r.kind           = avbd_row_ball;
-    r.a              = j.a;
-    r.b              = j.b;
-    r.pair           = index;
-    r.point          = 0;
-    r.axis[0]        = vec3( 1, 0, 0 );
-    r.axis[1]        = vec3( 0, 1, 0 );
-    r.axis[2]        = vec3( 0, 0, 1 );
-    r.arm_a          = j.local_a;
-    r.arm_b          = j.local_b;
-    r.friction       = 0;
+    r.kind     = avbd_row_ball;
+    r.a        = j.a;
+    r.b        = j.b;
+    r.pair     = index;
+    r.point    = 0;
+    r.axis[0]  = vec3( 1, 0, 0 );
+    r.axis[1]  = vec3( 0, 1, 0 );
+    r.axis[2]  = vec3( 0, 0, 1 );
+    r.arm_a    = j.local_a;
+    r.arm_b    = j.local_b;
+    r.friction = 0;
+    set_ball_jacobians( r, w );
     const vec3 d     = ( ba.position + rotate( j.local_a, ba.rotation ) ) -
                        ( bb.position + rotate( j.local_b, bb.rotation ) );
     const fp64 keep  = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
@@ -500,9 +509,13 @@ namespace solver {
     avbd_start st;
     st.position = scratch.push_array<vec3>( w.count );
     st.rotation = scratch.push_array<quat>( w.count );
+    st.moved    = scratch.push_array<vec3>( w.count );
+    st.turned   = scratch.push_array<vec3>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
       st.position[i] = w.bodies[i].position;
       st.rotation[i] = w.bodies[i].rotation;
+      st.moved[i]    = vec3( 0, 0, 0 );
+      st.turned[i]   = vec3( 0, 0, 0 );
     }
     uint32 n = 0;
     for( uint32 i = 0; i < cs.count; ++i ) {
@@ -541,7 +554,7 @@ namespace solver {
     // the stiffnesses' start, ramp and cap; the carried ones held between start and cap
     for( uint32 i = 0; i < n; ++i ) {
       avbd_row &r = rows[i];
-      set_row_stiffness( r, w, st, o, h, first[r.a + 1] - first[r.a], first[r.b + 1] - first[r.b] );
+      set_row_stiffness( r, w, o, h, first[r.a + 1] - first[r.a], first[r.b + 1] - first[r.b] );
       for( int side = 0; side < 2; ++side ) {
         for( int k = 0; k < 3; ++k ) {
           r.penalty[side][k] = std::fmin(
@@ -573,11 +586,13 @@ namespace solver {
       colour[i] = c;
       colours   = c + 1 > colours ? c + 1 : colours;
     }
+    // a body with no rows is only pulled to its predicted pose, so it is set there once below
+    // and not swept
     uint32 *order = scratch.push_array<uint32>( w.count + 1 );
     uint32  count = 0;
     for( uint32 c = 0; c < colours; ++c ) {
       for( uint32 i = 0; i < w.count; ++i ) {
-        if( colour[i] == c ) {
+        if( colour[i] == c && first[i + 1] > first[i] ) {
           order[count++] = i;
         }
       }
@@ -603,6 +618,11 @@ namespace solver {
       as.previous_velocity[i] = b.velocity;
       b.position              = b.position + b.velocity * h + w.gravity * ( wt * h * h );
       b.rotation              = turn[i];
+      if( first[i + 1] == first[i] ) {
+        b.position = inertial[i];
+      }
+      st.moved[i]  = b.position - st.position[i];
+      st.turned[i] = rotation_delta( b.rotation, st.rotation[i] );
     }
     const uint32 total = o.iterations + ( o.post_stabilise ? 1 : 0 );
     for( uint32 it = 0; it < total; ++it ) {
@@ -614,8 +634,9 @@ namespace solver {
         const fp64   m = 1 / b.inverse_mass;
         mat6         lhs;
         vec6         rhs;
+        // the lower triangle only: the system is symmetric and solve6 reads no more
         for( int r = 0; r < 6; ++r ) {
-          for( int c = 0; c < 6; ++c ) {
+          for( int c = 0; c <= r; ++c ) {
             lhs.m[r][c] = 0;
           }
         }
@@ -629,28 +650,29 @@ namespace solver {
         rhs.v[5]      = da.z;
         for( int r = 0; r < 3; ++r ) {
           lhs.m[r][r] = m * ih2;
-          for( int c = 0; c < 3; ++c ) {
+          for( int c = 0; c <= r; ++c ) {
             lhs.m[3 + r][3 + c] = inertia[i]( uint32( r ), uint32( c ) ) * ih2;
           }
         }
         for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
-          const avbd_row &r    = rows[index[k]];
+          avbd_row       &r    = rows[index[k]];
+          const int       side = r.a == i ? 0 : 1;
           const row_eval  e    = eval_row( w, st, r, alpha );
-          const row_force f    = forces_of( r, e, r.a == i ? 0 : 1 );
-          const bool      is_a = r.a == i;
+          const row_force f    = forces_of( r, e, side );
           for( int s = 0; s < 3; ++s ) {
-            const vec3 jl   = is_a ? e.ja_lin[s] : e.jb_lin[s];
-            const vec3 ja   = is_a ? e.ja_ang[s] : e.jb_ang[s];
+            const vec3 jl   = side == 0 ? r.axis[s] : -r.axis[s];
+            const vec3 ja   = r.ang[side][s];
             const fp64 j[6] = { jl.x, jl.y, jl.z, ja.x, ja.y, ja.z };
+            const fp64 k_s  = r.penalty[side][s];
             for( int x = 0; x < 6; ++x ) {
               rhs.v[x] += j[x] * f.f[s];
-              for( int y = 0; y < 6; ++y ) {
-                lhs.m[x][y] += r.penalty[is_a ? 0 : 1][s] * j[x] * j[y];
+              const fp64 kx = k_s * j[x];
+              for( int y = 0; y <= x; ++y ) {
+                lhs.m[x][y] += kx * j[y];
               }
             }
             if( r.kind == avbd_row_ball ) {
-              const vec3 arm = rotate( is_a ? r.arm_a : r.arm_b, b.rotation );
-              const vec3 g   = ball_hessian_diagonal( arm, r.axis[s], f.f[s] );
+              const vec3 g = ball_hessian_diagonal( r.world_arm[side], r.axis[s], f.f[s] );
               lhs.m[3][3] += g.x;
               lhs.m[4][4] += g.y;
               lhs.m[5][5] += g.z;
@@ -660,6 +682,8 @@ namespace solver {
         const vec6 dx = solve6( lhs, rhs );
         b.position    = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
         b.rotation    = turned( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1 );
+        st.moved[i]   = b.position - st.position[i];
+        st.turned[i]  = rotation_delta( b.rotation, st.rotation[i] );
       }
       if( it < o.iterations ) {
         for( uint32 i = 0; i < n; ++i ) {
@@ -672,8 +696,8 @@ namespace solver {
           if( b.inverse_mass == 0 ) {
             continue;
           }
-          b.velocity         = ( b.position - st.position[i] ) / h;
-          b.angular_velocity = rotation_delta( b.rotation, st.rotation[i] ) / h;
+          b.velocity         = st.moved[i] / h;
+          b.angular_velocity = st.turned[i] / h;
         }
       }
     }

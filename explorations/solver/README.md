@@ -364,20 +364,22 @@ per row; they are kept for per side.
 
 | parameters | stack mm | pyramid mm | chain gap mm | chain energy % | 1:1000 drift mm | 1:1000 overlap mm | colours | pyramid ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| paper (beta 10, alpha 0.95) | 697746 | 699663 | 8313.73 | 665.2 | 705340 | 0.00 | 4 | 2.207 |
-| demo (beta 1e5, alpha 0.99) | 156.806 | 210962 | 173.81 | -48.1 | 78.573 | 645.19 | 12 | 1.973 |
-| derived (per side, ramp 1000, alpha 0.95) | 0.004 | 0.994 | 4.69 | -68.0 | 0.166 | 2.01 | 4 | 2.747 |
-| derived, alpha 0.99 | 2.229 | 10.436 | 8.10 | -79.9 | 0.473 | 9.33 | 4 | 2.714 |
-| derived, post stabilised | 1.540 | 16.432 | 6.21 | -82.2 | 0.014 | 0.09 | 4 | 2.992 |
-| derived, stiffness per row | 0.008 | 11.499 | 8.25 | -26.3 | 0.016 | 1.91 | 4 | 2.850 |
-| derived, per side by mass (no row count) | 0.022 | 22.263 | 3.84 | -60.5 | 0.077 | 0.96 | 4 | 2.922 |
-| derived, ramp 10 | 2.097 | 6.348 | 43.48 | -52.6 | 1.628 | 20.10 | 4 | 2.744 |
+| paper (beta 10, alpha 0.95) | 697746 | 699663 | 8313.73 | 665.2 | 705340 | 0.00 | 4 | 1.174 |
+| demo (beta 1e5, alpha 0.99) | 156.806 | 265182 | 173.81 | -48.1 | 78.573 | 645.19 | 13 | 0.675 |
+| derived (per side, ramp 1000, alpha 0.95) | 0.004 | 0.992 | 4.69 | -68.0 | 0.166 | 2.01 | 4 | 1.497 |
+| derived, alpha 0.99 | 2.229 | 10.482 | 8.10 | -79.9 | 0.473 | 9.33 | 4 | 1.497 |
+| derived, post stabilised | 1.540 | 16.433 | 6.21 | -82.2 | 0.014 | 0.09 | 4 | 1.644 |
+| derived, stiffness per row | 0.008 | 7.183 | 8.25 | -26.3 | 0.016 | 1.91 | 4 | 1.656 |
+| derived, per side by mass (no row count) | 0.022 | 14.871 | 3.84 | -60.5 | 0.077 | 0.96 | 4 | 1.731 |
+| derived, ramp 10 | 2.097 | 17.224 | 43.48 | -52.6 | 1.628 | 20.10 | 4 | 1.551 |
 
 Legend: AVBD at 10 iterations on the face manifold with speculative contacts. Stack and pyramid:
 the top box's drift over 10 s, in mm; chain: the worst gap between joined anchors at 1:100, in mm,
 and its energy change as a share of its starting potential energy; 1:1000: the light box's drift
 and the boxes' overlap, in mm. Lower is better, energy nearer 0. Colours: the most a pyramid step
-needed. ms: solver time per step in the pyramid, lower is better.
+needed. ms: solver time per step in the pyramid, lower is better. A pyramid that vibrates (alpha
+0.99, per row, ramp 10) moves by millimetres with the order of the sums, so its exact figure
+changes with any change to the code.
 
 Post stabilisation (solve with alpha 1, then one pass with alpha 0 that moves the bodies but not
 their velocities) lands a box exactly at the slop in slop mode, but holds the stack and the
@@ -388,7 +390,7 @@ pyramid less well than alpha 0.95.
 ### The pyramid: why the stiffness is per side
 
 With one stiffness per row, from the row's effective mass, the pyramid vibrated at 10 iterations
-(its top moving 1.5 mm a frame) and sank 11.5 mm. The dual pass grows lambda by k C, and a box in
+(its top moving 1.5 mm a frame) and sank 7 to 11 mm. The dual pass grows lambda by k C, and a box in
 the pyramid shares its mass among several contacts, so once a row's stiffness passes a few times
 its own m_eff / h^2 the multipliers overshoot. A cap near that fixed the pyramid but lost the mass
 ratios, which need stiffness set by the heavy body, many times the light body's m_eff:
@@ -400,7 +402,8 @@ ratios, which need stiffness set by the heavy body, many times the light body's 
 | 10 m_eff / h^2 | 0.004 | 0.238 | 45.13 | 31.88 |
 | 1e6 m_eff / h^2 | 0.008 | 11.499 | 8.25 | 1.91 |
 
-Legend: as the parameters table, 10 iterations; lower is better.
+Legend: as the parameters table, 10 iterations; lower is better. Measured before the work cuts
+below; the last row's pyramid is 7.2 mm after them.
 
 Friction's anchors play no part (`nostick` changes nothing). A stiffness per side, by each body's
 own mass and row count, serves both: the pyramid holds within 1 mm with no vibration (0.003 mm a
@@ -411,11 +414,11 @@ count the same) and is the next thing to refine (`perside=0` and `perside=1` giv
 
 | iterations | stack mm | pyramid mm | chain gap mm | chain energy % | 1:1000 drift mm | 1:1000 overlap mm | colours | pyramid ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 84.356 | 29343 | 32.83 | -84.1 | 0.555 | 6.62 | 7 | 0.146 |
-| 2 | 8.593 | 28.966 | 14.82 | -75.9 | 0.395 | 4.65 | 4 | 0.624 |
-| 4 | 1.497 | 13.776 | 9.00 | -74.4 | 0.272 | 3.25 | 4 | 1.184 |
-| 10 | 0.004 | 0.994 | 4.69 | -68.0 | 0.166 | 2.01 | 4 | 2.721 |
-| 20 | 0.072 | 0.027 | 2.43 | -54.3 | 0.110 | 1.36 | 4 | 5.345 |
+| 1 | 84.356 | 23497 | 32.83 | -84.1 | 0.555 | 6.62 | 12 | 0.119 |
+| 2 | 8.593 | 48.240 | 14.82 | -75.9 | 0.395 | 4.65 | 4 | 0.385 |
+| 4 | 1.497 | 13.646 | 9.00 | -74.4 | 0.272 | 3.25 | 4 | 0.707 |
+| 10 | 0.004 | 0.992 | 4.69 | -68.0 | 0.166 | 2.01 | 4 | 1.522 |
+| 20 | 0.072 | 0.026 | 2.43 | -54.3 | 0.110 | 1.36 | 4 | 2.922 |
 
 Legend: the derived set, as the parameters table; lower is better. With the stiffness per row the
 pyramid was 0.02 mm at 20 iterations and vibrated again at 40 (17.7 mm), the ramp growing per
@@ -450,8 +453,8 @@ step 4.
 | scene | soft, face | avbd, face | soft, cap | avbd, cap |
 |---|---:|---:|---:|---:|
 | stack, top drift mm | 1.962 | 0.004 | 1.651 | 0.004 |
-| pyramid, top drift mm | 5.278 | 0.994 | 0.447 | 1.477 |
-| pyramid, top jitter mm | 0.0341 | 0.0030 | 0.0094 | 0.0152 |
+| pyramid, top drift mm | 5.278 | 0.992 | 0.447 | 1.297 |
+| pyramid, top jitter mm | 0.0341 | 0.0020 | 0.0094 | 0.0113 |
 | noisy box stack, drift mm | 4.293 | 2.457 | 0.000 | 0.047 |
 | prism stack, drift mm | 0.001 | 4.463 | 0.000 | 0.050 |
 | hull rows, worst drift mm | 2.385 | 0.007 | 0.590 | 0.056 |
@@ -465,7 +468,7 @@ step 4.
 | slope, mu 0.9 tan 30, off mm | 26.8 | 1.4 | 25.9 | 1.4 |
 | slope, mu 1.1 tan 30, slid mm | 0.4 | 0.0 | 0.4 | 0.0 |
 | drop, ball, bounce off mm | 17.0 | 500.0 | 17.0 | 500.0 |
-| pyramid, solver ms | 0.514 | 2.727 | 0.510 | 2.717 |
+| pyramid, solver ms | 0.528 | 1.521 | 0.540 | 1.574 |
 
 Legend: speculative contacts, AVBD's derived set at 10 iterations. Drift, jitter, gaps, overlaps
 and offs in mm, lower is better (an overlap of 0 at 1:1000 means the heavy box went through or
@@ -475,7 +478,7 @@ time in ms per step, lower is better. The full tables are in the program's outpu
 | scene | soft, face | avbd, face | soft, cap | avbd, cap |
 |---|---:|---:|---:|---:|
 | stack, top drift mm | 1.156 | 0.442 | 3.142 | 0.173 |
-| pyramid, top drift mm | 3.092 | 1.384 | 0.823 | 0.559 |
+| pyramid, top drift mm | 3.092 | 1.444 | 0.823 | 0.466 |
 | noisy box stack, drift mm | 3.597 | 6.443 | 0.000 | 0.095 |
 | prism stack, drift mm | 3.340 | 1.013 | 0.000 | 0.053 |
 | hull rows, worst drift mm | 2.355 | 0.085 | 6.312 | 1.596 |
@@ -492,9 +495,38 @@ and less in slop mode. It damps the chain's swing to half its energy at 10 itera
 restitution yet, so nothing bounces: step 4's. On the face manifold its hull stacks creep (the
 prism 4.5 mm, the noisy boxes 2.5 to 6.4 mm); on the cap they stay within 0.1 mm.
 
-At these settings AVBD costs 5 times the soft step's solver time (single-threaded, 10 iterations
-of a 6x6 solve per body against 4 substeps of scalar rows), 2.7 ms for the 210-box pyramid. The
-next section compares them at the same cost.
+At these settings AVBD costs about 3 times the soft step's solver time (single-threaded, 10
+iterations of a 6x6 solve per body against 4 substeps of scalar rows), 1.5 ms for the 210-box
+pyramid.
+
+---
+
+### The work cuts
+
+The soft step is Box3D's, with its precomputed rows. AVBD was first written straight from the
+paper, and repeated work the soft step doesn't, so to compare them at the same cost it got the
+plain cuts, none changing what it computes:
+
+- a contact row's angular Jacobians once per step (its anchors and normal are fixed through the
+  step), not at each evaluation;
+- each body's displacement from the step's start kept as it moves, so a contact row's value is
+  a few dot products, not two quaternion products per body at each evaluation;
+- the 6x6 system's lower triangle only, all the LDL^T reads (21 entries, not 36), and a ball
+  row's world arms reused for its Hessian diagonal;
+- a body with no rows set to its predicted pose once, not swept every iteration.
+
+| scene, 10 iterations | before | after | speedup |
+|---|---:|---:|---:|
+| pyramid, solver ms per step | 2.72 | 1.52 | 1.8 |
+| 1 iteration, pyramid ms | 0.146 | 0.119 | 1.2 |
+| 20 iterations, pyramid ms | 5.35 | 2.92 | 1.8 |
+
+Legend: AVBD's solver time per step in the 210-box pyramid, in ms, lower is better; speedup =
+before / after, above 1 is faster. The results are the same but for the last digits (the sums
+run in another order), which move the pyramids that vibrate or fall.
+
+One AVBD iteration now costs about 1.2 soft substeps, against 2 before. What's left is the 6x6
+assembly and solve themselves; SIMD and threads are step 5's.
 
 ---
 
@@ -512,26 +544,27 @@ a 60 Hz step. "Scaled" keeps those shares of the substep rate whatever the subst
 
 | x | solver | stack mm | n | pyramid mm | n | chain gap mm | chain energy % | n | 1:1000 overlap mm | 1:1000 drift mm | n | x got |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0.01 | soft, 30 Hz | 0.454 | 78 | 29452 | 1 | 51.50 | -9.1 | 88 | 0.25 | 535.545 | 379 | 0.010 |
-| 0.01 | soft, scaled | 0.000 | 76 | 29452 | 1 | 0.65 | -0.2 | 89 | 0.03 | 0.000 | 391 | 0.010 |
-| 0.01 | avbd | 0.041 | 37 | 29343 | 1 | 1.66 | -11.8 | 46 | 0.27 | 0.018 | 200 | 0.010 |
-| 0.03 | soft, 30 Hz | 3.844 | 227 | 5.278 | 4 | 46.56 | -12.3 | 256 | 257.22 | 91.467 | 1150 | 0.031 |
-| 0.03 | soft, scaled | 0.000 | 233 | 5.278 | 4 | 0.07 | -0.0 | 269 | 0.00 | 0.000 | 1137 | 0.031 |
-| 0.03 | avbd | 0.001 | 90 | 29343 | 1 | 0.98 | -23.2 | 129 | 0.10 | 0.006 | 583 | 0.023 |
-| 0.1 | soft, 30 Hz | 12.641 | 782 | 6.227 | 13 | 38.88 | -16.3 | 892 | 271.38 | 34.239 | 2000 | 0.088 |
-| 0.1 | soft, scaled | 0.000 | 779 | 0.076 | 13 | 0.01 | 0.0 | 893 | 0.00 | 0.000 | 2000 | 0.087 |
-| 0.1 | avbd | 0.000 | 358 | 8.670 | 5 | 0.13 | -17.9 | 412 | 0.02 | 0.001 | 2000 | 0.096 |
-| 0.3 | soft, 30 Hz | 15.029 | 2000 | 7.185 | 41 | 27.77 | -14.6 | 2000 | 271.38 | 34.239 | 2000 | 0.207 |
-| 0.3 | soft, scaled | 0.000 | 2000 | 0.000 | 41 | 0.00 | 0.0 | 2000 | 0.00 | 0.000 | 2000 | 0.207 |
-| 0.3 | avbd | 0.000 | 1018 | 0.079 | 18 | 0.00 | -18.1 | 1364 | 0.02 | 0.001 | 2000 | 0.253 |
+| 0.01 | soft, 30 Hz | 0.312 | 80 | 29452 | 1 | 51.05 | -9.2 | 93 | 0.25 | 535.545 | 379 | 0.010 |
+| 0.01 | soft, scaled | 0.000 | 77 | 29452 | 1 | 0.62 | -0.2 | 92 | 0.03 | 0.000 | 400 | 0.009 |
+| 0.01 | avbd | 0.005 | 69 | 23497 | 1 | 8.79 | 7.5 | 67 | 0.16 | 0.010 | 370 | 0.010 |
+| 0.03 | soft, 30 Hz | 3.936 | 242 | 5.278 | 4 | 46.38 | -12.5 | 270 | 266.80 | 85.040 | 1186 | 0.031 |
+| 0.03 | soft, scaled | 0.000 | 233 | 5.278 | 4 | 0.07 | -0.0 | 265 | 0.00 | 0.000 | 1198 | 0.030 |
+| 0.03 | avbd | 0.000 | 198 | 2.363 | 3 | 0.31 | -16.8 | 196 | 0.04 | 0.003 | 1161 | 0.031 |
+| 0.1 | soft, 30 Hz | 12.873 | 802 | 8.704 | 14 | 38.58 | -16.3 | 918 | 271.38 | 34.239 | 2000 | 0.089 |
+| 0.1 | soft, scaled | 0.000 | 801 | 0.055 | 14 | 0.01 | 0.0 | 893 | 0.00 | 0.000 | 2000 | 0.088 |
+| 0.1 | avbd | 0.000 | 687 | 0.739 | 11 | 0.02 | -18.1 | 627 | 0.02 | 0.001 | 2000 | 0.088 |
+| 0.3 | soft, 30 Hz | 15.029 | 2000 | 6.430 | 42 | 27.77 | -14.6 | 2000 | 271.38 | 34.239 | 2000 | 0.206 |
+| 0.3 | soft, scaled | 0.000 | 2000 | 0.000 | 41 | 0.00 | 0.0 | 2000 | 0.00 | 0.000 | 2000 | 0.204 |
+| 0.3 | avbd | 0.000 | 1875 | 0.083 | 34 | 0.00 | -18.1 | 1915 | 0.02 | 0.001 | 2000 | 0.232 |
 
 Legend: x in seconds of solver time per simulated second; the measures as in the parameters
 table, in mm and %, lower is better (energy nearer 0); n the substeps or iterations used (capped
 at 2000); x got the solver time actually spent per simulated second, averaged over the scenes.
-Face manifold, speculative contacts. The counts come from timings, so they vary from run to run:
-AVBD's pyramid got 2 iterations at x = 0.03 in one run (29 mm) and 1 in this one.
+Face manifold, speculative contacts; AVBD with the work cuts above. The counts come from timings,
+so they vary from run to run, which matters where a solver is near its least count: before the
+cuts AVBD's pyramid got 1 or 2 iterations at x = 0.03 (29 m or 29 mm), now 3 (2.4 mm).
 
-One AVBD iteration costs about two soft substeps. With its frequencies fixed at 30 Hz the soft
+One AVBD iteration costs about 1.2 soft substeps. With its frequencies fixed at 30 Hz the soft
 step gets worse with more substeps: the stack 15 mm at 2000, 1:1000 lost. That isn't rounding
 (fp64 over a million substeps is about a nanometre) but the soft contact converging to what it
 models, a 30 Hz spring with damping ratio 10, scaled by the contact's effective mass. Such a
@@ -541,8 +574,11 @@ measured. At 4 substeps the relax pass and the springs' slow convergence keep th
 than its springs.
 
 Scaled with the substep rate, the soft step uses its extra substeps for convergence instead, and
-at the same cost it matches or beats AVBD everywhere: the stack still, the chain within 0.65 mm
-keeping its energy, and 1:1000 held at a few hundred substeps. AVBD's mass-ratio lead holds only
+at the same cost the two are close: both hold the stack still and 1:1000 at a few hundred passes.
+The soft step keeps the chain's energy (AVBD loses 17 to 18%) and holds its gaps closer, and wins
+the pyramid at x = 0.1 (0.06 mm against 0.7); AVBD wins the pyramid at x = 0.03, where its 3
+iterations beat 4 substeps (2.4 mm against 5.3). Before AVBD's work cuts the scaled soft step won
+everywhere. AVBD's mass-ratio lead holds only
 at the default budgets, where the soft step has 4 substeps. The share was chosen from a sweep at
 x = 0.03 and 0.3: 1/32 and 1/16 lose the pyramid at 4 substeps, 1/4 and 1/2 blow up the chain;
 1/8 is best in every scene.
@@ -609,5 +645,6 @@ not physical as the paper gives them. Scaled by the row's effective mass, no one
 both the pyramid and the mass ratios at 10 iterations; scaled per side, by each body's own mass
 over its row count, it holds both, at some cost to the chain's swing and the face manifold's hull
 stacks. At the same solver time it beat the soft step with fixed frequencies, but the soft step with its
-frequencies scaled to the substep rate matches or beats it everywhere. It has no restitution
+frequencies scaled to the substep rate matched or beat it everywhere until AVBD got the plain
+work cuts the soft step had from Box3D; with them the two are close, each winning some scenes. It has no restitution
 and no gyroscopic term yet.
