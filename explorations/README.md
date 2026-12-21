@@ -20,6 +20,7 @@ python msvc.py explore all
 | Folder | Explores | Zig (clang) | MSVC |
 |---|---|---|---|
 | [`sincos/`](sincos/README.md) | sin/cos variants for `sin_cos`: speed and accuracy | `python zig.py explore sincos-bench`, `python zig.py explore sincos-accuracy` | `python msvc.py explore sincos-bench`, `python msvc.py explore sincos-accuracy` |
+| [`region_dump/`](region_dump/README.md) | a scene dumped from a region and restored in a new process: identical results, restore 13-15 times faster than rebuilding; mapping the file to the address is near free on Linux but slower on Windows (a fault per page) and can't grow there, so it stays out of the library | `python zig.py explore region-dump` | `python msvc.py explore region-dump` |
 | [`atan2/`](atan2/README.md) | `styx::atan2` against `std::atan2`: speed | `python zig.py explore atan2-bench` | `python msvc.py explore atan2-bench` |
 | [`float_shapes/`](float_shapes/README.md) | shapes stored in float, computed in double: contact, manifolds, hulls, conversion cost | `python zig.py explore float-shapes` | `python msvc.py explore float-shapes` |
 | [`mixed_precision/`](mixed_precision/README.md) | a float hull's support scan in fp32: an exact fp32 filter decided in fp64 is the widened scan's answer at every level and 2-3x faster from a few hundred points, but slower below about 100-200 points at avx and up (in contact queries below about 320, explorations/hull_climb) | `python zig.py explore mixed-precision` | `python msvc.py explore mixed-precision` |

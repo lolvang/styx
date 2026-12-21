@@ -225,6 +225,11 @@
       "source": "explorations/address_space/main.cpp"
     },
     {
+      "step": "region-dump",
+      "description": "A scene dumped from a region and restored or mapped in a new process: identical results, and the time against a rebuild, in explorations/region_dump",
+      "source": "explorations/region_dump/main.cpp"
+    },
+    {
       "step": "atan2-bench",
       "description": "Speed of styx::atan2 against std::atan2 in explorations/atan2",
       "source": "explorations/atan2/atan2_bench.cpp"

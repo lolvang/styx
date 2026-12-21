@@ -1495,6 +1495,7 @@ on MSVC, so warnings fail them.
 |---|---|---|
 | `sincos-bench` | Speed of the `sin/cos` variants in `explorations/sincos` | the target CPU (needs v3 or higher, else left out) |
 | `address-space` | Which 1 TiB slots of the address space are in use at start-up, and where `os::reserve_at` is refused, in `explorations/address_space` | the target CPU |
+| `region-dump` | A scene dumped from a region and restored or mapped in a new process: identical results, and the time against a rebuild, in `explorations/region_dump` | the target CPU |
 | `atan2-bench` | Speed of styx::atan2 against std::atan2 in `explorations/atan2` | the target CPU |
 | `float-shapes` | Shapes, contact queries, manifolds and hulls stored in float and computed in double, in `explorations/float_shapes` | the target CPU |
 | `mixed-precision` | A float hull's support scan computed in fp32: the widened fp64 scan against an fp32 scan and an exact fp32 filter decided in fp64, accuracy and speed per level, in `explorations/mixed_precision` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
