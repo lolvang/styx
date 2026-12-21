@@ -37,6 +37,7 @@ alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived se
 post nostick             AVBD post stabilised; its points not keeping their anchors
 perside=0|1|2            AVBD's stiffness per row, per side by mass, per side by mass over row count (default)
 budget=x                 the fair table at x seconds of solver time per simulated second only
+hertzshare=f             the soft step's contact frequency f times the substep rate, joints 2f
 frozen                   the box stack's contacts kept from its first frame
 nohistory nostill coldquery noseed       the manifolds' history options off
 jolt box3d               the second pick weighted by depth, on both manifolds (the cap's default is Jolt's)
@@ -504,34 +505,60 @@ simulated in 1 s of solver time). Its count, the soft step's substeps or AVBD's 
 found from its measured cost in that scene, so a small scene gets many and the pyramid few
 (`fair`, or `budget=x` for one x). The contact search, the same for both, is not counted.
 
+The soft step runs twice. "30 Hz" is its frequencies as Box3D sets them: contacts at 30 Hz and
+joints at 60 Hz, capped at 1/8 and 1/4 of the substep rate, which is those values at 4 substeps of
+a 60 Hz step. "Scaled" keeps those shares of the substep rate whatever the substeps (contacts at
+1/8 of it, joints at 1/4; `hertzshare=0.125`), so each substep is as stiff as one of 4.
+
 | x | solver | stack mm | n | pyramid mm | n | chain gap mm | chain energy % | n | 1:1000 overlap mm | 1:1000 drift mm | n | x got |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0.01 | soft | 0.329 | 82 | 29452 | 1 | 50.97 | -9.2 | 94 | 0.27 | 520.647 | 409 | 0.010 |
-| 0.01 | avbd | 0.041 | 37 | 29343 | 1 | 1.60 | -10.7 | 47 | 0.26 | 0.017 | 215 | 0.009 |
-| 0.03 | soft | 4.237 | 247 | 5.278 | 4 | 46.18 | -12.8 | 286 | 287.18 | 60.903 | 1232 | 0.030 |
-| 0.03 | avbd | 0.000 | 111 | 28.966 | 2 | 0.92 | -24.1 | 143 | 0.08 | 0.005 | 670 | 0.032 |
-| 0.1 | soft | 12.969 | 818 | 8.704 | 14 | 38.17 | -16.3 | 954 | 271.38 | 34.239 | 2000 | 0.087 |
-| 0.1 | avbd | 0.000 | 375 | 4.587 | 6 | 0.07 | -18.0 | 480 | 0.02 | 0.001 | 2000 | 0.098 |
-| 0.3 | soft | 15.029 | 2000 | 3.029 | 43 | 27.77 | -14.6 | 2000 | 271.38 | 34.239 | 2000 | 0.202 |
-| 0.3 | avbd | 0.000 | 1116 | 0.051 | 19 | 0.00 | -18.1 | 1445 | 0.02 | 0.001 | 2000 | 0.248 |
+| 0.01 | soft, 30 Hz | 0.454 | 78 | 29452 | 1 | 51.50 | -9.1 | 88 | 0.25 | 535.545 | 379 | 0.010 |
+| 0.01 | soft, scaled | 0.000 | 76 | 29452 | 1 | 0.65 | -0.2 | 89 | 0.03 | 0.000 | 391 | 0.010 |
+| 0.01 | avbd | 0.041 | 37 | 29343 | 1 | 1.66 | -11.8 | 46 | 0.27 | 0.018 | 200 | 0.010 |
+| 0.03 | soft, 30 Hz | 3.844 | 227 | 5.278 | 4 | 46.56 | -12.3 | 256 | 257.22 | 91.467 | 1150 | 0.031 |
+| 0.03 | soft, scaled | 0.000 | 233 | 5.278 | 4 | 0.07 | -0.0 | 269 | 0.00 | 0.000 | 1137 | 0.031 |
+| 0.03 | avbd | 0.001 | 90 | 29343 | 1 | 0.98 | -23.2 | 129 | 0.10 | 0.006 | 583 | 0.023 |
+| 0.1 | soft, 30 Hz | 12.641 | 782 | 6.227 | 13 | 38.88 | -16.3 | 892 | 271.38 | 34.239 | 2000 | 0.088 |
+| 0.1 | soft, scaled | 0.000 | 779 | 0.076 | 13 | 0.01 | 0.0 | 893 | 0.00 | 0.000 | 2000 | 0.087 |
+| 0.1 | avbd | 0.000 | 358 | 8.670 | 5 | 0.13 | -17.9 | 412 | 0.02 | 0.001 | 2000 | 0.096 |
+| 0.3 | soft, 30 Hz | 15.029 | 2000 | 7.185 | 41 | 27.77 | -14.6 | 2000 | 271.38 | 34.239 | 2000 | 0.207 |
+| 0.3 | soft, scaled | 0.000 | 2000 | 0.000 | 41 | 0.00 | 0.0 | 2000 | 0.00 | 0.000 | 2000 | 0.207 |
+| 0.3 | avbd | 0.000 | 1018 | 0.079 | 18 | 0.00 | -18.1 | 1364 | 0.02 | 0.001 | 2000 | 0.253 |
 
 Legend: x in seconds of solver time per simulated second; the measures as in the parameters
 table, in mm and %, lower is better (energy nearer 0); n the substeps or iterations used (capped
 at 2000); x got the solver time actually spent per simulated second, averaged over the scenes.
-Face manifold, speculative contacts; the counts come from timings, so they vary a little from run
-to run.
+Face manifold, speculative contacts. The counts come from timings, so they vary from run to run:
+AVBD's pyramid got 2 iterations at x = 0.03 in one run (29 mm) and 1 in this one.
 
-One AVBD iteration costs about two soft substeps. At the same cost AVBD wins nearly everywhere:
-it holds the stack still at every budget, 1:1000 everywhere, and the chain within 2 mm. The soft
-step wins only the pyramid at x = 0.03 (4 substeps against 2 iterations); at x = 0.01 neither can
-afford more than one pass on the pyramid and both fail.
+One AVBD iteration costs about two soft substeps. With its frequencies fixed at 30 Hz the soft
+step gets worse with more substeps: the stack 15 mm at 2000, 1:1000 lost. That isn't rounding
+(fp64 over a million substeps is about a nanometre) but the soft contact converging to what it
+models, a 30 Hz spring with damping ratio 10, scaled by the contact's effective mass. Such a
+spring sags weight / (m_eff omega^2) under load, about 0.28 mm per box: 0.276 mm times 1 + 2 + ...
++ 10 boxes is 15.2 mm for the stack, and 1000 times it is 276 mm for 1:1000, against 15.0 and 271
+measured. At 4 substeps the relax pass and the springs' slow convergence keep the stack stiffer
+than its springs.
 
-Two things the soft step does that weren't expected. Its stack gets worse with hundreds of
-substeps (4 mm at 247, 15 mm at 2000, against 0.07 mm at 40), and it holds 1:1000 only at 409
-substeps, losing it at more; its contacts are springs at 30 Hz with damping ratio 10 whatever the
-substep, so many substeps add convergence but not stiffness, and something in that regime is off,
-not looked into. And with many iterations AVBD's chain loses only 10 to 18% of its energy, so most
-of its damping at 10 iterations is unconverged iterations, not implicit Euler.
+Scaled with the substep rate, the soft step uses its extra substeps for convergence instead, and
+at the same cost it matches or beats AVBD everywhere: the stack still, the chain within 0.65 mm
+keeping its energy, and 1:1000 held at a few hundred substeps. AVBD's mass-ratio lead holds only
+at the default budgets, where the soft step has 4 substeps. The share was chosen from a sweep at
+x = 0.03 and 0.3: 1/32 and 1/16 lose the pyramid at 4 substeps, 1/4 and 1/2 blow up the chain;
+1/8 is best in every scene.
+
+| contact share of the substep rate | stack mm | pyramid mm | chain gap mm | chain energy % | 1:1000 drift mm |
+|---|---:|---:|---:|---:|---:|
+| 30 Hz (fixed) | 15.029 | 7.185 | 27.77 | -14.6 | 34.239 |
+| 1/32 | 0.000 | 0.109 | 0.02 | -0.0 | 0.000 |
+| 1/16 | 0.000 | 0.015 | 0.00 | -0.0 | 0.000 |
+| 1/8 | 0.000 | 0.000 | 0.00 | 0.0 | 0.000 |
+| 1/4 | 0.000 | 0.013 | 2.17 | 54865 | 2.239 |
+| 1/2 | 0.082 | 139.497 | 1093.80 | 4.96e7 | 1064.547 |
+
+Legend: the soft step at x = 0.3 (the pyramid at about 41 substeps, the rest at 2000), in mm and
+%, lower is better (energy nearer 0). At x = 0.03 (the pyramid at 4 substeps) 1/32 and 1/16 let
+the pyramid fall (27 m and 1.8 m); 1/8 is the 30 Hz default there.
 
 ---
 
@@ -581,5 +608,6 @@ joints, follows the friction law more closely and holds a tall stack still. Its 
 not physical as the paper gives them. Scaled by the row's effective mass, no one scaling held
 both the pyramid and the mass ratios at 10 iterations; scaled per side, by each body's own mass
 over its row count, it holds both, at some cost to the chain's swing and the face manifold's hull
-stacks. At the same solver time it beats the soft step nearly everywhere. It has no restitution
+stacks. At the same solver time it beat the soft step with fixed frequencies, but the soft step with its
+frequencies scaled to the substep rate matches or beats it everywhere. It has no restitution
 and no gyroscopic term yet.

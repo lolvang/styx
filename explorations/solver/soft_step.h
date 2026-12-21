@@ -8,12 +8,17 @@
 
 namespace solver {
   struct soft_options {
-    uint32 substeps               = 4;
-    fp64   contact_hertz          = 30;
-    fp64   contact_damping        = 10;
-    fp64   push_out               = 3; // m/s, the most a soft contact pushes apart
-    fp64   joint_hertz            = 60;
-    fp64   joint_damping          = 2;
+    uint32 substeps        = 4;
+    fp64   contact_hertz   = 30;
+    fp64   contact_damping = 10;
+    fp64   push_out        = 3; // m/s, the most a soft contact pushes apart
+    fp64   joint_hertz     = 60;
+    fp64   joint_damping   = 2;
+    // 0: the frequencies above, capped at 1/8 (contacts) and 1/4 (joints) of the substep rate,
+    // so they are tuned for 4 substeps at 60 Hz. Else the contacts' frequency is this share of
+    // the substep rate and the joints' twice it, whatever the substeps (1/8 keeps 4 substeps'
+    // stiffness per substep).
+    fp64   hertz_share            = 0;
     fp64   restitution_threshold  = 1; // m/s
     uint32 restitution_iterations = 2;
     bool   warm_start             = true;
@@ -379,13 +384,17 @@ namespace solver {
     const uint32 n    = o.substeps;
     const fp64   h = dt / n, inv_h = 1 / h;
     update_inertia( w );
-    const fp64     contact_hertz = std::fmin( o.contact_hertz, 0.125 * inv_h );
-    const fp64     joint_hertz   = std::fmin( o.joint_hertz, 0.25 * inv_h );
-    const softness soft          = make_soft( contact_hertz, o.contact_damping, h );
-    const softness static_soft   = make_soft( 2 * contact_hertz, o.contact_damping / 2, h );
-    const softness joint_soft    = make_soft( joint_hertz, o.joint_damping, h );
-    contact_row   *rows          = scratch.push_array<contact_row>( cs.count + 1 );
-    joint_row     *jrows         = scratch.push_array<joint_row>( js.count + 1 );
+    fp64 contact_hertz = std::fmin( o.contact_hertz, 0.125 * inv_h );
+    fp64 joint_hertz   = std::fmin( o.joint_hertz, 0.25 * inv_h );
+    if( o.hertz_share > 0 ) {
+      contact_hertz = o.hertz_share * inv_h;
+      joint_hertz   = 2 * o.hertz_share * inv_h;
+    }
+    const softness soft        = make_soft( contact_hertz, o.contact_damping, h );
+    const softness static_soft = make_soft( 2 * contact_hertz, o.contact_damping / 2, h );
+    const softness joint_soft  = make_soft( joint_hertz, o.joint_damping, h );
+    contact_row   *rows        = scratch.push_array<contact_row>( cs.count + 1 );
+    joint_row     *jrows       = scratch.push_array<joint_row>( js.count + 1 );
     for( uint32 i = 0; i < cs.count; ++i ) {
       rows[i] = prepare_contact( w, cs.items[i], o, soft, static_soft );
     }

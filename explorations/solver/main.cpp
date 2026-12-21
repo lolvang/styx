@@ -549,11 +549,20 @@ namespace {
         "mm | n | x got |\n|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
       );
     }
-    for( int v = solver_first; v < solver_end; ++v ) {
-      solver_now                   = solvers[v];
-      mode                         = modes[0];
+    // The soft step twice unless a share is given: its frequencies as tuned for 4 substeps,
+    // then scaled with the substep rate (1/8 of it for contacts, Box3D's share at 4 substeps).
+    const bool both_soft = overrides.hertz_share == 0;
+    for( int row = solver_first; row < solver_end + ( both_soft && solver_first == 0 ? 1 : 0 );
+         ++row ) {
+      const bool scaled = both_soft && solver_first == 0 && row == 1;
+      const int  v = scaled ? 0 : ( both_soft && solver_first == 0 && row > 1 ? row - 1 : row );
+      solver_now   = solvers[v];
+      mode         = modes[0];
       const soft_options keep_soft = overrides;
-      const avbd_options keep      = avbd_overrides;
+      if( scaled ) {
+        overrides.hertz_share = 0.125;
+      }
+      const avbd_options keep = avbd_overrides;
       scene_result       r[measure_scene_count];
       uint32             n[measure_scene_count];
       fp64               spent = 0;
@@ -567,8 +576,11 @@ namespace {
       avbd_overrides = keep;
       std::printf(
         "| %g | %s | %.3f | %u | %.3f | %u | %.2f | %.1f | %u | %.2f | %.3f | %u | %.3f |\n", x,
-        solver_name( solver_now ), r[0].value, n[0], r[1].value, n[1], r[2].value, r[2].second,
-        n[2], r[3].second, r[3].value, n[3], spent / measure_scene_count
+        scaled                    ? "soft, scaled" :
+        solver_now == solver_soft ? ( overrides.hertz_share > 0 ? "soft, scaled" : "soft, 30 Hz" ) :
+                                    solver_name( solver_now ),
+        r[0].value, n[0], r[1].value, n[1], r[2].value, r[2].second, n[2], r[3].second, r[3].value,
+        n[3], spent / measure_scene_count
       );
     }
   }
@@ -778,6 +790,9 @@ int main( int argc, char **argv ) {
     if( std::strncmp( argv[i], "substeps=", 9 ) == 0 ) {
       overrides.substeps = uint32( std::atoi( argv[i] + 9 ) );
     }
+    if( std::strncmp( argv[i], "hertzshare=", 11 ) == 0 ) {
+      overrides.hertz_share = std::atof( argv[i] + 11 );
+    }
     if( std::strncmp( argv[i], "hertz=", 6 ) == 0 ) {
       overrides.contact_hertz = std::atof( argv[i] + 6 );
     }
@@ -981,6 +996,10 @@ int main( int argc, char **argv ) {
       }
     }
   }
+  // Either or both solvers at the same cost
+  if( wants( argc, argv, "fair" ) ) {
+    run_fair();
+  }
   // AVBD alone, on its own tables
   if( solver_end == 2 ) {
     if( wants( argc, argv, "params" ) ) {
@@ -988,9 +1007,6 @@ int main( int argc, char **argv ) {
     }
     if( wants( argc, argv, "sweep" ) ) {
       run_sweep();
-    }
-    if( wants( argc, argv, "fair" ) ) {
-      run_fair();
     }
   }
   return 0;
