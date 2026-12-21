@@ -10,8 +10,8 @@
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, stack, pyramid, chain, ratio,
-// slope or bounce, runs it alone; none runs them all. "quick" shortens the runs and the pyramid
-// (for a smoke test).
+// slope, bounce, hulls (hull stacks) or rows (hulls on the ground), runs it alone; none runs them
+// all. "quick" shortens the runs and the pyramid (for a smoke test).
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -294,13 +294,24 @@ namespace {
     );
   }
 
+  // The scenes' names; every other argument is an option.
+  const char *scene_names[] = { "stack", "pyramid", "chain", "ratio",
+                                "slope", "bounce",  "hulls", "rows" };
+
+  bool is_scene( const char *arg ) {
+    for( const char *n : scene_names ) {
+      if( std::strcmp( arg, n ) == 0 ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Whether the scene runs: named, or no scene named at all.
   bool wants( int argc, char **argv, const char *name ) {
     bool any = false;
     for( int i = 1; i < argc; ++i ) {
-      if(
-        std::strcmp( argv[i], "quick" ) != 0 && std::strcmp( argv[i], "frozen" ) != 0 &&
-        std::strchr( argv[i], '=' ) == nullptr && std::strcmp( argv[i], "notwist" ) != 0
-      ) {
+      if( is_scene( argv[i] ) ) {
         any = true;
         if( std::strcmp( argv[i], name ) == 0 ) {
           return true;
@@ -312,11 +323,19 @@ namespace {
 } // namespace
 
 // "trace <scene>": the stack, frame by frame: the top box's pose and each contact's points
-void trace_stack( manifold_kind kind, uint32 frames ) {
+// scene: none for the stack of boxes, a hull kind's number for its stack of hulls, 10 more for
+// its row.
+void trace_stack( manifold_kind kind, uint32 frames, int scene ) {
   mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ), scratch( 1 << 20, 1 << 20, 1ull << 30 );
   sim                s = make_sim( 16, 256, kind, arena );
   apply_mode( s );
-  scene_stack( s, scratch );
+  if( scene < 0 ) {
+    scene_stack( s, scratch );
+  } else if( scene >= 10 ) {
+    scene_hull_row( s, hull_kind( scene - 10 ), 8, arena, scratch );
+  } else {
+    scene_hull_stack( s, hull_kind( scene ), 5, arena, scratch );
+  }
   for( uint32 f = 0; f < frames; ++f ) {
     step( s, scratch );
     const contact_set &cs = s.c[s.current];
@@ -342,6 +361,50 @@ void trace_stack( manifold_kind kind, uint32 frames ) {
   }
 }
 
+namespace {
+  // Hulls stacked (`stack`) or side by side on the ground: the largest drift and jitter among
+  // them, so a body that slides or rocks shows.
+  void run_hulls( manifold_kind kind, hull_kind hk, bool stack, bool header ) {
+    if( header ) {
+      rest_header(
+        stack ? "Stacks of 5 hulls" : "Rows of 8 hulls on the ground",
+        " Drift and jitter: the largest among the hulls."
+      );
+      std::printf(
+        "| hull | manifold, contacts | drift mm | jitter mm | energy J | matched %% | contacts ms "
+        "| "
+        "solver ms |\n|---|---|---:|---:|---:|---:|---:|---:|\n"
+      );
+    }
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( 16, 256, kind, arena );
+    apply_mode( s );
+    if( stack ) {
+      scene_hull_stack( s, hk, 5, arena, scratch );
+    } else {
+      scene_hull_row( s, hk, 8, arena, scratch );
+    }
+    run_steps( s, steps_of( settle_seconds ), scratch );
+    rest_track t    = start_rest( s );
+    s.count_matches = true;
+    for( uint32 i = 0; i < steps_of( quick ? 2 : rest_seconds_full ); ++i ) {
+      step( s, scratch );
+      track_rest( t, s );
+    }
+    fp64 drift = 0, jitter = 0;
+    for( uint32 i = 0; i < s.watch_count; ++i ) {
+      drift  = std::fmax( drift, drift_mm( t, i ) );
+      jitter = std::fmax( jitter, jitter_mm( t, i ) );
+    }
+    std::printf(
+      "| %s | %s | %.3f | %.4f | %.3f | %.1f | %.3f | %.3f |\n", hull_kind_name( hk ),
+      kind_name( kind ), drift, jitter, energy( s.w ) - t.energy_start, matched_percent( s ),
+      contact_ms( s ), solver_ms( s )
+    );
+  }
+} // namespace
+
 int main( int argc, char **argv ) {
   for( int i = 1; i < argc; ++i ) {
     if( std::strcmp( argv[i], "quick" ) == 0 ) {
@@ -362,11 +425,47 @@ int main( int argc, char **argv ) {
     if( std::strcmp( argv[i], "notwist" ) == 0 ) {
       overrides.twist = false;
     }
+    // the manifolds' history options: nohistory, nostill (no pose shortcut), coldquery (no warm
+    // contact query), noseed (the cap's warm choice off)
+    if( std::strcmp( argv[i], "nohistory" ) == 0 ) {
+      use_history = false;
+    }
+    if( std::strcmp( argv[i], "nostill" ) == 0 ) {
+      face_options.still_move = 0;
+      cap_options.still_move  = 0;
+    }
+    if( std::strcmp( argv[i], "coldquery" ) == 0 ) {
+      face_options.warm_query = false;
+      cap_options.warm_query  = false;
+    }
+    if( std::strcmp( argv[i], "noseed" ) == 0 ) {
+      cap_options.warm_reach = 0;
+    }
+    // the cap's candidates from the deep part only (cap_candidates_deep)
+    // the manifold grown by the whole reach, its margin on top (before 2026-12-21)
+    if( std::strcmp( argv[i], "unfit" ) == 0 ) {
+      fit_band = false;
+    }
+    if( std::strcmp( argv[i], "jolt" ) == 0 ) {
+      face_options.far_pick = far_pick_jolt;
+      cap_options.far_pick  = far_pick_jolt;
+    }
+    if( std::strcmp( argv[i], "box3d" ) == 0 ) {
+      face_options.far_pick = far_pick_box3d;
+      cap_options.far_pick  = far_pick_box3d;
+    }
+    if( std::strcmp( argv[i], "deep" ) == 0 ) {
+      cap_options.candidates = cap_candidates_deep;
+    }
+    if( std::strncmp( argv[i], "deep=", 5 ) == 0 ) {
+      cap_options.candidates = cap_candidates_deep;
+      cap_options.deep_share = std::atof( argv[i] + 5 );
+    }
   }
   if( argc > 2 && std::strcmp( argv[1], "trace" ) == 0 ) {
     trace_stack(
       std::strcmp( argv[2], "cap" ) == 0 ? manifold_kind_cap : manifold_kind_face,
-      argc > 3 ? uint32( std::atoi( argv[3] ) ) : 5
+      argc > 3 ? uint32( std::atoi( argv[3] ) ) : 5, argc > 4 ? std::atoi( argv[4] ) : -1
     );
     return 0;
   }
@@ -408,6 +507,21 @@ int main( int argc, char **argv ) {
       for( int k = 0; k < 2; ++k ) {
         for( int r = 0; r < 2; ++r ) {
           run_slope( kinds[k], shares[r], m == 0 && k == 0 && r == 0 );
+        }
+      }
+    }
+    if( wants( argc, argv, "hulls" ) ) {
+      // the flat-sided kinds only: a hull on another's curved top falls on any manifold
+      for( uint32 h = hull_noisy_box; h < hull_kind_count; ++h ) {
+        for( int k = 0; k < 2; ++k ) {
+          run_hulls( kinds[k], hull_kind( h ), true, m == 0 && h == hull_noisy_box && k == 0 );
+        }
+      }
+    }
+    if( wants( argc, argv, "rows" ) ) {
+      for( uint32 h = 0; h < hull_kind_count; ++h ) {
+        for( int k = 0; k < 2; ++k ) {
+          run_hulls( kinds[k], hull_kind( h ), false, m == 0 && h == 0 && k == 0 );
         }
       }
     }

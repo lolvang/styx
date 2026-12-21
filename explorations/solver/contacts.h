@@ -11,6 +11,15 @@ namespace solver {
   constexpr fp64   speculative = 4 * linear_slop; // Box2D's speculative distance
   constexpr uint32 no_contact  = 0xFFFFFFFFu;
 
+  // The manifolds' options, for experiments (the library's defaults unless main changes them),
+  // and whether the pairs keep a history at all.
+  inline manifold_options     face_options;
+  inline cap_manifold_options cap_options;
+  inline bool                 use_history = true;
+  // true: the manifold's band ends at the reach where it can (the shapes grown by the reach less
+  // the library's 1 cm margin); false: grown by the whole reach, the margin on top.
+  inline bool fit_band = true;
+
   enum manifold_kind : uint32 {
     manifold_kind_face = 0, // manifold()
     manifold_kind_cap  = 1, // cap_manifold()
@@ -130,26 +139,28 @@ namespace solver {
         // speculative points both shapes grow by half the reach; the points and
         // distances are moved back to the true surfaces after, and points further apart than
         // the reach dropped.
-        shape sa = shape_of( bi ), sb = shape_of( bj );
-        sa.core.radius += reach / 2;
-        sb.core.radius += reach / 2;
+        shape      sa = shape_of( bi ), sb = shape_of( bj );
+        const fp64 mm   = 0.01;
+        const fp64 grow = fit_band ? std::fmax( reach - mm, 0.0 ) : reach;
+        sa.core.radius += grow / 2;
+        sb.core.radius += grow / 2;
         manifold_history h;
-        if( prev != nullptr ) {
+        if( prev != nullptr && use_history ) {
           h = prev->h;
         }
         manifold_res m;
         if( kind == manifold_kind_cap ) {
-          m = cap_manifold( sa, sb, scratch, 0.01, vec3( 0, 0, 0 ), h );
+          m = cap_manifold( sa, sb, scratch, mm, vec3( 0, 0, 0 ), h, cap_options );
         } else {
-          m = manifold( sa, sb, scratch, 0.01, vec3( 0, 0, 0 ), h );
+          m = manifold( sa, sb, scratch, mm, vec3( 0, 0, 0 ), h, face_options );
         }
         const manifold_history next = manifold_history_of( m, sa, sb );
         uint32                 kept = 0;
         for( uint32 k = 0; k < m.count; ++k ) {
           manifold_point q = m.points[k];
-          q.point_a        = q.point_a + m.normal * ( reach / 2 );
-          q.point_b        = q.point_b - m.normal * ( reach / 2 );
-          q.distance += reach;
+          q.point_a        = q.point_a + m.normal * ( grow / 2 );
+          q.point_b        = q.point_b - m.normal * ( grow / 2 );
+          q.distance += grow;
           if( q.distance <= reach ) {
             m.points[kept++] = q;
           }

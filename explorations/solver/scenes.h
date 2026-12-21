@@ -173,4 +173,198 @@ namespace solver {
     s.watch[s.watch_count++]  = b;
     s.expected                = e * e * 2;
   }
+
+  // ---- Hulls: the shapes the cap manifold was built for ----
+
+  // The hull kinds of explorations/manifold_cap, scaled to about 1 m: points on a sphere, on an
+  // ellipsoid lying flat, a cloud in a cube, a box sampled on its faces with its corners off by up
+  // to 1e-4 (so no point is a corner), and a 32-gon prism standing up.
+  enum hull_kind : uint32 {
+    hull_sphere,
+    hull_ellipsoid,
+    hull_cloud,
+    hull_noisy_box,
+    hull_prism,
+    hull_kind_count
+  };
+
+  inline const char *hull_kind_name( hull_kind k ) {
+    switch( k ) {
+      case hull_sphere: {
+        return "sphere 256";
+      } break;
+      case hull_ellipsoid: {
+        return "ellipsoid 128";
+      } break;
+      case hull_cloud: {
+        return "cube cloud";
+      } break;
+      case hull_noisy_box: {
+        return "noisy box";
+      } break;
+      default: {
+        return "prism 32";
+      } break;
+    }
+  }
+
+  inline vec3 random_unit( xor_shift::Rng32 &rng ) {
+    for( ;; ) {
+      const vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+      if( dot( p, p ) <= 1 && dot( p, p ) > 1e-6 ) {
+        return norm( p );
+      }
+    }
+  }
+
+  // The points of a hull of the kind; out holds at least 512.
+  inline uint32 hull_points( hull_kind k, xor_shift::Rng32 &rng, vec3 *out ) {
+    uint32 n = 0;
+    switch( k ) {
+      case hull_sphere: {
+        for( ; n < 256; ++n ) {
+          out[n] = random_unit( rng ) * 0.5;
+        }
+      } break;
+      case hull_ellipsoid: {
+        for( ; n < 128; ++n ) {
+          const vec3 p = random_unit( rng );
+          out[n]       = vec3( 0.5 * p.x, 0.15 * p.y, 0.3 * p.z );
+        }
+      } break;
+      case hull_cloud: {
+        for( ; n < 300; ++n ) {
+          out[n] = vec3( rng.drand( -0.5, 0.5 ), rng.drand( -0.5, 0.5 ), rng.drand( -0.5, 0.5 ) );
+        }
+      } break;
+      case hull_noisy_box: {
+        const vec3 half( 0.5, 0.2, 0.3 );
+        for( int i = 0; i < 8; ++i ) {
+          const vec3 c(
+            i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z
+          );
+          out[n++] =
+            c +
+            vec3( rng.drand( -1e-4, 1e-4 ), rng.drand( -1e-4, 1e-4 ), rng.drand( -1e-4, 1e-4 ) );
+        }
+        for( int i = 0; i < 400; ++i ) {
+          vec3 p(
+            rng.drand( -half.x, half.x ), rng.drand( -half.y, half.y ), rng.drand( -half.z, half.z )
+          );
+          const int  ax = i % 3;
+          const fp64 sg = ( i / 3 ) % 2 ? 1 : -1;
+          const fp64 j  = rng.drand( -1e-4, 1e-4 );
+          if( ax == 0 ) {
+            p.x = sg * half.x + j;
+          } else if( ax == 1 ) {
+            p.y = sg * half.y + j;
+          } else {
+            p.z = sg * half.z + j;
+          }
+          out[n++] = p;
+        }
+      } break;
+      default: {
+        for( uint32 j = 0; j < 32; ++j ) {
+          const fp64 a = 6.283185307179586 * j / 32;
+          out[n++]     = vec3( 0.4 * std::cos( a ), -0.25, 0.4 * std::sin( a ) );
+          out[n++]     = vec3( 0.4 * std::cos( a ), 0.25, 0.4 * std::sin( a ) );
+        }
+      } break;
+    }
+    return n;
+  }
+
+  // A hull of the kind, its centre of mass at the origin, built in arena; seed picks the points.
+  inline const hull_data *make_kind_hull(
+    hull_kind k, uint32 seed, mem::arena_ref arena, mem::arena_ref scratch
+  ) {
+    xor_shift::Rng32 rng( 0x9E3779B9u ^ ( seed * 2654435761u + uint32( k ) * 40503u ) );
+    vec3             pts[512];
+    const uint32     n = hull_points( k, rng, pts );
+    return make_hull_data( pts, n, arena, scratch ).hull;
+  }
+
+  // The rotation by angle about the axis.
+  inline quat turn( const vec3 &axis, fp64 angle ) {
+    return quat( axis / len( axis ) * std::sin( angle / 2 ), std::cos( angle / 2 ) );
+  }
+
+  // The rotation that rests a hull on its stable face, the one whose plane is closest to the
+  // centre of mass (the hull's origin), turned by yaw about the vertical after.
+  inline quat resting_turn( const hull_data *h, fp64 yaw ) {
+    uint32 best = 0;
+    fp64   low  = 1e300;
+    for( uint32 f = 0; f < h->face_count; ++f ) {
+      const uint32 v = h->face_edges[2 * f];
+      const fp64   d = dot( h->normals[f], vec3( h->x[v], h->y[v], h->z[v] ) );
+      if( d < low ) {
+        low  = d;
+        best = f;
+      }
+    }
+    const vec3 from = h->normals[best], to( 0, -1, 0 );
+    const vec3 axis = cross( from, to );
+    quat       down = quat::identity();
+    if( len( axis ) > 1e-12 ) {
+      down = turn( norm( axis ), std::atan2( len( axis ), dot( from, to ) ) );
+    } else if( dot( from, to ) < 0 ) {
+      down = turn( vec3( 1, 0, 0 ), 3.14159265358979323846 );
+    }
+    return quat::rotation_y( yaw ) * down;
+  }
+
+  // The lowest and highest y of a hull's vertices at a rotation.
+  struct hull_span {
+    fp64 low, high;
+  };
+  inline hull_span span_of( const hull_data *h, const quat &q ) {
+    hull_span r = { 1e300, -1e300 };
+    for( uint32 v = 0; v < h->vertex_count; ++v ) {
+      const fp64 y = rotate( vec3( h->x[v], h->y[v], h->z[v] ), q ).y;
+      r.low        = std::fmin( r.low, y );
+      r.high       = std::fmax( r.high, y );
+    }
+    return r;
+  }
+
+  // `count` hulls of the kind stacked on the ground, each a new set of points resting on its
+  // stable face, turned about the vertical by a few degrees from the one below; watches them
+  // all, the top one first.
+  inline void scene_hull_stack(
+    sim &s, hull_kind k, int count, mem::arena_ref arena, mem::arena_ref scratch
+  ) {
+    add_ground( s, scratch );
+    fp64   base = 0;
+    uint32 ids[64];
+    for( int i = 0; i < count; ++i ) {
+      const hull_data *h  = make_kind_hull( k, uint32( i ), arena, scratch );
+      const quat       q  = resting_turn( h, 0.1 * i );
+      const hull_span  sp = span_of( h, q );
+      ids[i] = add_body( s.w, make_hull( vec3( 0, base - sp.low, 0 ), q, h ), 1000, scratch );
+      base += sp.high - sp.low;
+    }
+    s.watch[s.watch_count++] = ids[count - 1];
+    for( int i = 0; i < count - 1; ++i ) {
+      s.watch[s.watch_count++] = ids[i];
+    }
+  }
+
+  // `count` hulls of the kind side by side on the ground, each a new set of points on its stable
+  // face at a random turn about the vertical, dropped from 1 cm; watches them all.
+  inline void scene_hull_row(
+    sim &s, hull_kind k, int count, mem::arena_ref arena, mem::arena_ref scratch
+  ) {
+    add_ground( s, scratch );
+    xor_shift::Rng32 rng( 12345u + uint32( k ) );
+    for( int i = 0; i < count; ++i ) {
+      const hull_data *h       = make_kind_hull( k, uint32( 100 + i ), arena, scratch );
+      const quat       q       = resting_turn( h, rng.drand( 0, 6.283185307179586 ) );
+      const hull_span  sp      = span_of( h, q );
+      s.watch[s.watch_count++] = add_body(
+        s.w, make_hull( vec3( 1.5 * ( i - 0.5 * ( count - 1 ) ), 0.01 - sp.low, 0 ), q, h ), 1000,
+        scratch
+      );
+    }
+  }
 } // namespace solver

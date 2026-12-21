@@ -155,7 +155,7 @@ namespace styx {
       cap_candidates_region,   // the region's corners, the caps' points in it, edge crossings
       cap_candidates_points,   // the caps' points and crossings, the corners only when none
       cap_candidates_vertices, // as points, without the points where edges leave the slab
-      cap_candidates_deep      // as region, then again a quarter of the way to the margin
+      cap_candidates_deep      // as region, then again deep_share of the way to the margin
     };
 
     // Sums over calls, for measuring: the caps' points, planes and edges, their outlines'
@@ -182,6 +182,9 @@ namespace styx {
       // turn (Sutherland-Hodgman).
       bool           interval_outlines = false;
       cap_candidates candidates        = cap_candidates_region;
+      // cap_candidates_deep's level: the candidates and the region are cut this share of the way
+      // from the deepest candidate to the margin.
+      fp64 deep_share = 0.25;
       // With a history: each old point seeds the reduction with the nearest candidate within
       // warm_reach times the margin of it, in either shape's space; the seeded choice is kept if
       // its area is at least warm_keep of the choice without it.
@@ -193,8 +196,10 @@ namespace styx {
       uint32 still_limit = 0;
       // The warm contact query, as manifold_options'.
       bool warm_query = true;
-      // The reduction's second pick, as manifold_options'.
-      manifold_far_pick far_pick = far_pick_distance;
+      // The reduction's second pick, as manifold_options'. Jolt's by default (2026-12-21): by
+      // distance alone it took points at the band's edge over a small face's own corners, and
+      // round hulls rolled under a solver (explorations/solver); to be measured again.
+      manifold_far_pick far_pick = far_pick_jolt;
       // Box3D's early stop: the region's clips end once it has fewer than 3 corners (when it
       // started with 3 or more).
       bool clip_stop = false;

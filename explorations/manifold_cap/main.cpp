@@ -946,8 +946,8 @@ namespace {
     // per-pick hysteresis instead of the warm choice's whole-set check.
     sets[15].name           = "stop 3";
     sets[15].capo.clip_stop = true;
-    sets[16].name           = "depth jolt";
-    sets[16].capo.far_pick  = far_pick_jolt;
+    sets[16].name           = "depth dist";
+    sets[16].capo.far_pick  = far_pick_distance;
     sets[17].name           = "depth b3d";
     sets[17].capo.far_pick  = far_pick_box3d;
     sets[18].name           = "face b3d";
@@ -1563,9 +1563,10 @@ namespace {
       "default shortcut and warm query; no wq, face no wq = the cap and the face manifold with\n"
       "the contact query from the shapes' centres (MPR) instead; interval = the outlines\n"
       "intersected by Bepu's interval clipping instead of edge by edge; stop 3 = the clips end\n"
-      "below 3 corners (Box3D); depth jolt, depth b3d, face b3d = the reduction's second pick\n"
-      "weighted by depth (Jolt: distance^2 depth^2, Box3D: distance^2 + 4 depth^2), face b3d on\n"
-      "the face manifold; per pick = Box3D's 0.95 hysteresis on each pick instead of the warm\n"
+      "below 3 corners (Box3D); depth dist = the cap's second pick by distance alone (its default\n"
+      "before 2026-12-21; the default is now Jolt's, distance^2 depth^2); depth b3d, face b3d =\n"
+      "the second pick weighted by depth as Box3D (distance^2 + 4 depth^2), face b3d on the face\n"
+      "manifold; per pick = Box3D's 0.95 hysteresis on each pick instead of the warm\n"
       "choice's check of the whole set; face jolt, face stop 3, face interval, face no pick =\n"
       "the same on the face manifold (no pick: per pick off, the default since), given a\n"
       "history as face still. Ground scenes:\n"

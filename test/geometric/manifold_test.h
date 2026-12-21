@@ -825,5 +825,61 @@ namespace styx {
       CHECK( inside > 100 );
       CHECK( scratch.pos() == 0 );
     }
+
+    // Boxes in a stack, each turned by about 1e-5 from the other: where a face meets a side that
+    // the turn tips towards the other box, the region has a corner at the margin within 1e-5 of
+    // the face's deep corner. The cap manifold must keep the deep corners, all four (a stack
+    // given one at the margin instead topples). The poses are a frame of the solver exploration's
+    // stack; the random ones around them turn and move the top box as little.
+    TEST_CASE( "cap manifold: boxes turned a hair keep their deep corners" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const vec3         half( 0.5, 0.5, 0.5 );
+      const shape        a = make_box(
+        vec3( 2.018048028041645e-05, 0.49961669230437511, -2.5802739967162232e-05 ),
+        quat(
+          3.0997253584394607e-05, 3.8937064325362875e-11, 2.3956646175749104e-05,
+          0.99999999923262473
+        ),
+        half
+      );
+      const shape b = make_box(
+        vec3( -1.4712116514392476e-06, 1.4992070001882183, 2.6158271361718848e-06 ),
+        quat(
+          1.7519606423928457e-05, 2.3739223302332279e-11, 1.2686551518858852e-05,
+          0.99999999976605747
+        ),
+        half
+      );
+      for( int grown = 0; grown < 2; ++grown ) {
+        shape ga = a, gb = b;
+        ga.core.radius += 0.01 * grown;
+        gb.core.radius += 0.01 * grown;
+        const manifold_res m = cap_manifold( ga, gb, scratch );
+        INFO( "grown " << grown );
+        REQUIRE( m.count == 4 );
+        for( uint32 k = 0; k < 4; ++k ) {
+          CHECK( m.points[k].distance < -0.0003 - 0.02 * grown );
+        }
+      }
+      xor_shift::Rng32 rng( 77 );
+      uint32           shallow = 0;
+      for( int i = 0; i < 2000; ++i ) {
+        const fp64  t = 3e-5;
+        const quat  qa( rng.drand( -t, t ), rng.drand( -t, t ), rng.drand( -t, t ), 1 );
+        const quat  qb( rng.drand( -t, t ), rng.drand( -t, t ), rng.drand( -t, t ), 1 );
+        const shape lo = make_box( vec3( 0, 0.5, 0 ), norm( qa ), half );
+        const shape hi = make_box(
+          vec3( rng.drand( -1e-4, 1e-4 ), 1.5 - rng.drand( 1e-4, 1e-3 ), rng.drand( -1e-4, 1e-4 ) ),
+          norm( qb ), half
+        );
+        const manifold_res m = cap_manifold( lo, hi, scratch );
+        shallow += m.count == 4 ? 0 : 1;
+        for( uint32 k = 0; k < m.count; ++k ) {
+          shallow += m.points[k].distance < 0 ? 0 : 1;
+        }
+      }
+      CHECK( shallow == 0 );
+      CHECK( scratch.pos() == 0 );
+    }
   } // namespace manifold_test
 } // namespace styx

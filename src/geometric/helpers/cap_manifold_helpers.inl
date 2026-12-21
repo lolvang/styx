@@ -1818,7 +1818,7 @@ namespace styx {
           for( uint32 k = 0; k < kept; ++k ) {
             low = cand[k].z < low ? cand[k].z : low;
           }
-          const fp64 level = low + 0.25 * ( reach - low ) + 100 * tol;
+          const fp64 level = low + wk.options->deep_share * ( reach - low ) + 100 * tol;
           uint32     stay  = 0;
           for( uint32 k = 0; k < kept; ++k ) {
             if( cand[k].z <= level ) {
@@ -1855,9 +1855,16 @@ namespace styx {
         vec3        *&cand = wk.cand;
         fp64        *&cza  = wk.cza;
         // The points on both surfaces, then four of them as the library keeps them.
+        // Candidates closer than `merge` on the contact plane whose depths differ by more than
+        // it are one point, the deepest: where a face meets a steep side the region has a corner
+        // at the margin right beside the face's deep corner (by less than 1e-5 on boxes tilted by
+        // 1e-5), and the reduction, which picks by area, would keep either.
         manifold_point *pts     = scratch.push_array<manifold_point>( kept > 0 ? kept : 1 );
+        fp64           *pu      = scratch.push_array<fp64>( kept > 0 ? kept : 1 );
+        fp64           *pv      = scratch.push_array<fp64>( kept > 0 ? kept : 1 );
         uint32          np      = 0;
         fp64            deepest = 1e300;
+        const fp64      merge   = std::fmax( 0.05 * wk.margin, tol );
         for( uint32 k = 0; k < kept; ++k ) {
           const fp64 qu = cand[k].x, qv = cand[k].y;
           if( !exact_at( ca, qu, qv, 100 * tol ) || !exact_at( cb, qu, qv, 100 * tol ) ) {
@@ -1867,18 +1874,33 @@ namespace styx {
           const vec3 q    = f.o + f.e1 * qu + f.e2 * qv;
           const vec3 pa   = q + n * ( za - ra );
           const vec3 pb   = q + n * ( zb + rb );
-          bool       same = false;
-          for( uint32 j = 0; j < np && !same; ++j ) {
-            const vec3 d = pts[j].point_b - pb;
-            same         = dot( d, d ) <= tol * tol;
+          const fp64 d    = za - zb - ra - rb;
+          uint32     same = np;
+          for( uint32 j = 0; j < np && same == np; ++j ) {
+            const fp64 du = pu[j] - qu, dv = pv[j] - qv, dd = du * du + dv * dv;
+            // one point: the same to rounding, or near and one much deeper (as deep, both stay,
+            // so the choice doesn't depend on the order of the shapes)
+            const bool one = dd <= tol * tol ||
+                             ( dd <= merge * merge && std::fabs( pts[j].distance - d ) > merge );
+            same           = one ? j : np;
           }
-          if( same ) {
+          if( same < np ) {
+            if( d < pts[same].distance ) {
+              pts[same].point_a  = pa;
+              pts[same].point_b  = pb;
+              pts[same].distance = d;
+              pu[same]           = qu;
+              pv[same]           = qv;
+              deepest            = d < deepest ? d : deepest;
+            }
             continue;
           }
           pts[np].point_a  = pa;
           pts[np].point_b  = pb;
-          pts[np].distance = za - zb - ra - rb;
-          deepest          = pts[np].distance < deepest ? pts[np].distance : deepest;
+          pts[np].distance = d;
+          pu[np]           = qu;
+          pv[np]           = qv;
+          deepest          = d < deepest ? d : deepest;
           ++np;
         }
         if( wk.counts != nullptr ) {
