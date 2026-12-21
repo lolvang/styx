@@ -152,6 +152,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./memory/copy_test.h"
 #include "./memory/equal_test.h"
 #include "./memory/poison_test.h"
+#include "./memory/region_test.h"
 #include "./memory/tracker_test.h"
 #include "./memory/typed_arena_test.h"
 #include "./os/clock_test.h"

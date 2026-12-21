@@ -9,4 +9,5 @@
 #include "compare.h"
 #include "copy.h"
 #include "equal.h"
+#include "region.h"
 #include "typed_arena.h"

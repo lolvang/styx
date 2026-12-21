@@ -337,6 +337,16 @@ at start-up on Windows and Linux (`os::reserve_at`, `explorations/address_space`
 constructor reports an address in use like any OS refusal; `fixed_arena::try_place` and
 `growing_arena::try_place` return the arena with `placed` false instead, holding no memory.
 
+A `region` is one reservation at a chosen address that holds its arenas' bookkeeping as well as
+their memory: `region r( place_at{ base }, bytes, max_arenas )`, then
+`arena_ref a = r.add_arena( initial, step, cap )` for each arena, which grows in its own slice
+of the region (`initial == cap` makes it a fixed one). `add_typed_arena<T>` does the same
+sized in elements and gives a `typed_arena_ref<T>`, and `arena( i )` and `typed_arena<T>( i )`
+find an arena again by the order it was added. Because the bookkeeping is inside, references to its arenas stay valid when the
+region object moves, and a region whose data points only into itself can be dumped and rebuilt
+at the same address by a later run. `set_root` and `root` keep up to eight pointers to the
+caller's top-level objects in the region's header, so a rebuilt run can find them.
+
 - **Untyped:** `push_bytes( size, align )`, `push_bytes_zeroed`, and the `try_` forms, for raw
   bytes. For objects of any trivially destructible type, `push<T>()`, `push( value )`,
   `push_array<T>( n )`, `push_array( values, n )` (copies `n` elements from `values`) and their

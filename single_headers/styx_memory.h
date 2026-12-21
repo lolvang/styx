@@ -3034,6 +3034,9 @@ namespace styx {
 } // namespace styx
 #include <cstddef>
 #include <cstdint>
+
+#include <cstddef>
+#include <cstdint>
 #include <new>
 #include <type_traits>
 
@@ -3423,6 +3426,371 @@ namespace styx {
       private:
       arena_state s_;
     };
+  } // namespace mem
+} // namespace styx
+
+namespace styx {
+  namespace mem {
+    // A region: one reservation at a fixed address that holds a header, the bookkeeping of the
+    // arenas inside it, and their memory. Each arena gets its own slice of the region's
+    // address space, committed as it fills, like a growing arena. Code pushes into them through
+    // arena references, as collections do.
+    //
+    // Because the arenas' bookkeeping lives in the region, not in an object the caller holds,
+    // arena references to them stay valid when the region object moves, and everything a
+    // collection points at (its data and its arena) is inside the region. A region whose data
+    // points only into itself can therefore be dumped and restored at the same address by a
+    // later run, every pointer valid. The header's root slots hold the caller's top-level
+    // objects, so a restored run can find them.
+    //
+    // What may point out of a region: styx's own types store pointers only into the arena they
+    // were built in (a hull's arrays, a collection's data), into the arena whose reference they
+    // hold, or to something the caller gave them: a shape's hull, a text slice's characters.
+    // So everything stays inside when the hulls, the texts and the arenas are the region's
+    // own; a slice of a string literal or a shape over a hull elsewhere points out. The
+    // tracker links of the region's arenas point out too, and a restore clears them.
+    //
+    // Layout, from the region's address:
+    //
+    //   region_header      the region's size, its arenas' count and the roots
+    //   arena_state[n]     the bookkeeping of up to n arenas (max_arenas at creation)
+    //   (to a page)
+    //   arena slices       each arena's cap, rounded up to a page, in the order they were added
+    //
+    // The header and bookkeeping are committed at creation; each arena commits `initial` when
+    // added and grows by `step`, as a growing arena does. Bad sizes, a region too small for its
+    // header, and an arena that doesn't fit in the space or the slots left are reported
+    // through STYX_MEM_FAIL, then abort; space_left() and arenas_left() say what still fits.
+    constexpr std::uint32_t region_root_count = 8;
+
+    struct region_header {
+      std::uint64_t magic;          // region_magic, so a restore can tell a region from noise
+      char         *base;           // the region's first byte: this header
+      std::size_t   bytes;          // the reservation, from base
+      std::size_t   used;           // bytes from base handed out so far (header and slices)
+      std::uint32_t arena_count;    // arenas added
+      std::uint32_t arena_capacity; // max_arenas
+      void         *roots[region_root_count]; // the caller's top-level objects; null when unset
+    };
+
+    constexpr std::uint64_t region_magic = 0x6e6f69676572'7873ull; // "sxregion", little-endian
+
+    struct placed_region;
+
+    class region {
+      public:
+      // A region of `bytes` at `at.address` (a multiple of os::info().reserve_granularity), with
+      // room for the bookkeeping of `max_arenas` arenas. An address in use is reported through
+      // STYX_MEM_FAIL, then abort; try_place reports it instead. Arenas added later are linked
+      // to `tracker` if it isn't null.
+      region(
+        place_at at, std::size_t bytes, std::uint32_t max_arenas, memory_tracker *tracker = nullptr
+      );
+      // As the constructor, but an address the OS refuses returns an empty region and placed
+      // false (bad sizes still abort).
+      static placed_region try_place(
+        place_at at, std::size_t bytes, std::uint32_t max_arenas, memory_tracker *tracker = nullptr
+      );
+      ~region();
+      region( const region & )            = delete;
+      region &operator=( const region & ) = delete;
+      region( region &&other ) noexcept;
+      region &operator=( region &&other ) noexcept;
+
+      // Adds an arena with a slice of `cap` bytes (rounded up to a page), `initial` committed
+      // now and at least `step` more at a time as it fills; the sizes mean what they mean for a
+      // growing arena. The reference stays valid for the region's life, across moves.
+      arena_ref add_arena( std::size_t initial, std::size_t step, std::size_t cap );
+
+      // As add_arena, sized in elements of T, for an arena that holds one array of T: its
+      // typed reference has count(), operator[] and data() as a typed growing arena has.
+      template <class T>
+      typed_arena_ref<T> add_typed_arena( std::size_t initial, std::size_t step, std::size_t cap );
+      // The i-th arena added, typed. It must hold only T (its position a whole number of T),
+      // as one added by add_typed_arena<T> does; anything else is reported through
+      // STYX_MEM_FAIL.
+      template <class T> typed_arena_ref<T> typed_arena( std::uint32_t i );
+
+      std::uint32_t arena_count() const;
+      arena_ref     arena( std::uint32_t i ); // the i-th arena added
+      void          reset( std::uint32_t i ); // ends the lifetime of everything in arena i; O(1)
+      void          reset_and_decommit( std::uint32_t i ); // and gives its pages above initial back
+      void          reset_all();
+
+      void  set_root( std::uint32_t i, void *p ); // i < region_root_count
+      void *root( std::uint32_t i ) const;
+
+      char         *base() const;       // the region's address; null when empty
+      std::size_t   size() const;       // its reservation in bytes
+      std::size_t   used() const;       // bytes handed out to the header and arenas
+      std::size_t   space_left() const; // the largest cap add_arena can still take
+      std::uint32_t arenas_left() const;
+
+      void release(); // gives the whole reservation back now; every arena reference ends; empty
+
+      private:
+      explicit region( region_header *h, memory_tracker *tracker );
+      arena_state *states() const;
+      arena_state &state( std::uint32_t i, const char *what ) const;
+
+      region_header  *h_;
+      memory_tracker *tracker_;
+    };
+
+    // region::try_place's result: the region, and whether it got its address (when not, the
+    // region is empty and holds no memory).
+    struct placed_region {
+      region r;
+      bool   placed;
+    };
+  } // namespace mem
+} // namespace styx
+
+#include <cstdio>
+
+namespace styx {
+  namespace mem {
+    namespace helpers {
+      // Bytes from the region's start to its first arena slice: the header and max_arenas
+      // states, rounded up to a page. 0 when max_arenas is too large for any address space.
+      inline std::size_t region_head_bytes( std::uint32_t max_arenas ) {
+        const std::size_t page = os::info().page_size;
+        const std::size_t raw  = sizeof( region_header ) + alignof( arena_state ) +
+                                 std::size_t( max_arenas ) * sizeof( arena_state );
+        return round_up( raw, page );
+      }
+
+      inline arena_state *region_states( region_header *h ) {
+        const std::uintptr_t after = reinterpret_cast<std::uintptr_t>( h + 1 );
+        const std::uintptr_t mask  = std::uintptr_t( alignof( arena_state ) - 1 );
+        return reinterpret_cast<arena_state *>( ( after + mask ) & ~mask );
+      }
+
+      // Reserves the region and commits its header and bookkeeping; the header filled in, no
+      // arenas. Null when the OS refuses (the address in use or misaligned), unless `must`,
+      // which reports through STYX_MEM_FAIL. Bad sizes always do.
+      inline region_header *make_region(
+        void *address, std::size_t bytes, std::uint32_t max_arenas, bool must
+      ) {
+        char              msg[192];
+        const std::size_t head = region_head_bytes( max_arenas );
+        if( bytes > SIZE_MAX / 2 || head >= bytes ) {
+          std::snprintf(
+            msg, sizeof msg,
+            "styx: region: bad sizes: %zu bytes can't hold the header of %u arenas (%zu bytes) "
+            "and any arena",
+            bytes, unsigned( max_arenas ), head
+          );
+          fail( msg );
+        }
+        const std::size_t body = round_up( bytes, os::info().page_size );
+        char             *base = static_cast<char *>( os::reserve_at( address, body ) );
+        if( base != nullptr && !os::commit( base, head ) ) {
+          os::release( base, body );
+          base = nullptr;
+        }
+        if( base == nullptr ) {
+          if( !must ) {
+            return nullptr;
+          }
+          std::snprintf(
+            msg, sizeof msg, "styx: region: the OS refused %zu bytes at %p", body, address
+          );
+          fail( msg );
+        }
+        region_header *h  = reinterpret_cast<region_header *>( base );
+        h->magic          = region_magic;
+        h->base           = base;
+        h->bytes          = body;
+        h->used           = head;
+        h->arena_count    = 0;
+        h->arena_capacity = max_arenas;
+        for( std::uint32_t i = 0; i < region_root_count; ++i ) {
+          h->roots[i] = nullptr;
+        }
+        arena_state *s = region_states( h );
+        for( std::uint32_t i = 0; i < max_arenas; ++i ) {
+          s[i] = empty_state();
+        }
+        return h;
+      }
+
+      // Gives a region's reservation back; its arenas leave their tracker first.
+      inline void release_region( region_header *h ) {
+        if( h == nullptr ) {
+          return;
+        }
+        arena_state *s = region_states( h );
+        for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+          tracker_list::unlink( s[i] );
+          unpoison( s[i].data, s[i].end );
+        }
+        os::release( h->base, h->bytes );
+      }
+    } // namespace helpers
+
+    inline region::region(
+      place_at at, std::size_t bytes, std::uint32_t max_arenas, memory_tracker *tracker
+    )
+    : h_( helpers::make_region( at.address, bytes, max_arenas, true ) ), tracker_( tracker ) {}
+
+    inline region::region( region_header *h, memory_tracker *tracker )
+    : h_( h ), tracker_( tracker ) {}
+
+    inline placed_region region::try_place(
+      place_at at, std::size_t bytes, std::uint32_t max_arenas, memory_tracker *tracker
+    ) {
+      region_header *h = helpers::make_region( at.address, bytes, max_arenas, false );
+      return placed_region{ region( h, tracker ), h != nullptr };
+    }
+
+    inline region::~region() { helpers::release_region( h_ ); }
+
+    // The arenas' bookkeeping is in the region, so a move hands over the pointer and nothing in
+    // the region changes.
+    inline region::region( region &&other ) noexcept : h_( other.h_ ), tracker_( other.tracker_ ) {
+      other.h_ = nullptr;
+    }
+    inline region &region::operator=( region &&other ) noexcept {
+      if( this != &other ) {
+        helpers::release_region( h_ );
+        h_       = other.h_;
+        tracker_ = other.tracker_;
+        other.h_ = nullptr;
+      }
+      return *this;
+    }
+
+    inline arena_state *region::states() const { return helpers::region_states( h_ ); }
+
+    inline arena_state &region::state( std::uint32_t i, const char *what ) const {
+      if( h_ == nullptr || i >= h_->arena_count ) {
+        char msg[128];
+        std::snprintf(
+          msg, sizeof msg, "styx: region: %s: no arena %u (%u added)", what, unsigned( i ),
+          unsigned( h_ == nullptr ? 0 : h_->arena_count )
+        );
+        helpers::fail( msg );
+      }
+      return states()[i];
+    }
+
+    inline arena_ref region::add_arena( std::size_t initial, std::size_t step, std::size_t cap ) {
+      char msg[192];
+      if( initial > cap || ( step == 0 && initial < cap ) || cap == 0 ) {
+        std::snprintf(
+          msg, sizeof msg,
+          "styx: region: bad sizes: initial %zu, step %zu, cap %zu (need 0 < cap, initial <= "
+          "cap, and step > 0 when initial < cap)",
+          initial, step, cap
+        );
+        helpers::fail( msg );
+      }
+      if( h_ == nullptr || h_->arena_count == h_->arena_capacity || cap > space_left() ) {
+        std::snprintf(
+          msg, sizeof msg,
+          "styx: region: no room for an arena of %zu bytes (%zu bytes and %u "
+          "arenas left)",
+          cap, space_left(), unsigned( arenas_left() )
+        );
+        helpers::fail( msg );
+      }
+      const std::size_t page  = os::info().page_size;
+      const std::size_t slice = helpers::round_up( cap, page );
+      std::size_t       first = helpers::round_up( initial, page );
+      if( first > cap ) {
+        first = cap; // the whole slice: commit it all, end == cap
+      }
+      char *data = h_->base + h_->used;
+      if( first != 0 && !os::commit( data, helpers::round_up( first, page ) ) ) {
+        std::snprintf(
+          msg, sizeof msg, "styx: region: the OS refused to commit %zu bytes",
+          helpers::round_up( first, page )
+        );
+        helpers::fail( msg );
+      }
+      helpers::poison_new( data, first );
+      arena_state &s = states()[h_->arena_count];
+      s              = helpers::empty_state();
+      s.data         = data;
+      s.end          = first;
+      s.cap          = cap;
+      s.step         = step > SIZE_MAX / 2 ? slice : helpers::round_up( step, page );
+      s.initial      = first;
+      s.reserved     = slice; // the grow limit; the region, not the arena, releases it
+      s.data_align   = helpers::address_align( data );
+      h_->used += slice;
+      h_->arena_count += 1;
+      helpers::tracker_list::link( s, tracker_ );
+      return arena_ref( s );
+    }
+
+    template <class T>
+    typed_arena_ref<T> region::add_typed_arena(
+      std::size_t initial, std::size_t step, std::size_t cap
+    ) {
+      add_arena(
+        helpers::element_bytes( initial, sizeof( T ), "region" ),
+        helpers::element_bytes( step, sizeof( T ), "region" ),
+        helpers::element_bytes( cap, sizeof( T ), "region" )
+      );
+      return typed_arena_ref<T>( states()[h_->arena_count - 1] );
+    }
+
+    template <class T> typed_arena_ref<T> region::typed_arena( std::uint32_t i ) {
+      arena_state &s = state( i, "typed_arena" );
+      if( s.pos % sizeof( T ) != 0 ) {
+        char msg[128];
+        std::snprintf(
+          msg, sizeof msg,
+          "styx: region: typed_arena: arena %u holds %zu bytes, not a whole number of %zu-byte "
+          "elements",
+          unsigned( i ), s.pos, sizeof( T )
+        );
+        helpers::fail( msg );
+      }
+      return typed_arena_ref<T>( s );
+    }
+
+    inline std::uint32_t region::arena_count() const { return h_ == nullptr ? 0 : h_->arena_count; }
+    inline arena_ref region::arena( std::uint32_t i ) { return arena_ref( state( i, "arena" ) ); }
+    inline void region::reset( std::uint32_t i ) { helpers::rewind_to( state( i, "reset" ), 0 ); }
+    inline void region::reset_and_decommit( std::uint32_t i ) {
+      helpers::reset_and_decommit( state( i, "reset_and_decommit" ) );
+    }
+    inline void region::reset_all() {
+      for( std::uint32_t i = 0; i < arena_count(); ++i ) {
+        helpers::rewind_to( states()[i], 0 );
+      }
+    }
+
+    inline void region::set_root( std::uint32_t i, void *p ) {
+      if( h_ == nullptr || i >= region_root_count ) {
+        helpers::fail( "styx: region: set_root: no such root slot" );
+      }
+      h_->roots[i] = p;
+    }
+    inline void *region::root( std::uint32_t i ) const {
+      if( h_ == nullptr || i >= region_root_count ) {
+        helpers::fail( "styx: region: root: no such root slot" );
+      }
+      return h_->roots[i];
+    }
+
+    inline char       *region::base() const { return h_ == nullptr ? nullptr : h_->base; }
+    inline std::size_t region::size() const { return h_ == nullptr ? 0 : h_->bytes; }
+    inline std::size_t region::used() const { return h_ == nullptr ? 0 : h_->used; }
+    inline std::size_t region::space_left() const {
+      return h_ == nullptr ? 0 : h_->bytes - h_->used;
+    }
+    inline std::uint32_t region::arenas_left() const {
+      return h_ == nullptr ? 0 : h_->arena_capacity - h_->arena_count;
+    }
+
+    inline void region::release() {
+      helpers::release_region( h_ );
+      h_ = nullptr;
+    }
   } // namespace mem
 } // namespace styx
 
