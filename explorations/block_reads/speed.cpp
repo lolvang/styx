@@ -28,71 +28,69 @@ using namespace styx;
 using namespace styx::mem;
 
 struct particle {
-  float         pos[3];
-  float         vel[3];
-  std::uint32_t id;
-  float         life;
+  float  pos[3];
+  float  vel[3];
+  uint32 id;
+  float  life;
 }; // 32 bytes
 
-inline std::uint32_t value_of( std::uint32_t v ) { return v; }
-inline std::uint32_t value_of( const particle &p ) { return p.id; }
+inline uint32 value_of( uint32 v ) { return v; }
+inline uint32 value_of( const particle &p ) { return p.id; }
 
-template <class T> T             make( std::size_t i );
-template <> inline std::uint32_t make<std::uint32_t>( std::size_t i ) {
-  return std::uint32_t( i * 2654435761u );
-}
-template <> inline particle make<particle>( std::size_t i ) {
-  return particle{ { 0, 0, 0 }, { 0, 0, 0 }, std::uint32_t( i * 2654435761u ), 1.0f };
+template <class T> T        make( usize i );
+template <> inline uint32   make<uint32>( usize i ) { return uint32( i * 2654435761u ); }
+template <> inline particle make<particle>( usize i ) {
+  return particle{ { 0, 0, 0 }, { 0, 0, 0 }, uint32( i * 2654435761u ), 1.0f };
 }
 
 // The same n elements, once contiguous and once in blocks of BlockBytes.
 template <class T> struct blocks {
-  std::size_t shift = 0; // elements per block = 1 << shift
-  std::size_t count = 0; // blocks
-  T         **dir   = nullptr;
+  usize shift = 0; // elements per block = 1 << shift
+  usize count = 0; // blocks
+  T   **dir   = nullptr;
 };
 
-template <class T> std::size_t per_block_shift( std::size_t block_bytes ) {
-  std::size_t s = 0;
-  while( ( std::size_t( 2 ) << s ) * sizeof( T ) <= block_bytes ) {
+template <class T> usize per_block_shift( usize block_bytes ) {
+  usize s = 0;
+  while( ( usize( 2 ) << s ) * sizeof( T ) <= block_bytes ) {
     ++s;
   }
   return s;
 }
 
 template <class T> struct data {
-  std::size_t                n;
-  fixed_arena                memory;
-  T                         *flat;
-  blocks<T>                  b4k, b16k;
-  std::vector<std::uint32_t> idx; // random indexes, n of them
+  usize               n;
+  fixed_arena         memory;
+  T                  *flat;
+  blocks<T>           b4k, b16k;
+  std::vector<uint32> idx; // random indexes, n of them
 
-  data( std::size_t count ) : n( count ), memory( 3 * count * sizeof( T ) + ( 1u << 22 ) ) {
+  data( usize count ) : n( count ), memory( 3 * count * sizeof( T ) + ( 1u << 22 ) ) {
     flat = static_cast<T *>( memory.push_bytes( n * sizeof( T ), 64 ) );
-    for( std::size_t i = 0; i < n; ++i ) {
+    for( usize i = 0; i < n; ++i ) {
       flat[i] = make<T>( i );
     }
     fill_blocks( b4k, 4096 );
     fill_blocks( b16k, 16384 );
-    std::uint64_t r = 88172645463325252ull;
+    uint64 r = 88172645463325252ull;
     idx.resize( n );
-    for( std::size_t i = 0; i < n; ++i ) {
+    for( usize i = 0; i < n; ++i ) {
       r ^= r << 13;
       r ^= r >> 7;
       r ^= r << 17;
-      idx[i] = std::uint32_t( r % n );
+      idx[i] = uint32( r % n );
     }
   }
 
-  void fill_blocks( blocks<T> &b, std::size_t block_bytes ) {
-    b.shift               = per_block_shift<T>( block_bytes );
-    const std::size_t per = std::size_t( 1 ) << b.shift;
-    b.count               = ( n + per - 1 ) / per;
+  void fill_blocks( blocks<T> &b, usize block_bytes ) {
+    b.shift         = per_block_shift<T>( block_bytes );
+    const usize per = usize( 1 ) << b.shift;
+    b.count         = ( n + per - 1 ) / per;
     b.dir = static_cast<T **>( memory.push_bytes( b.count * sizeof( T * ), alignof( T * ) ) );
-    for( std::size_t k = 0; k < b.count; ++k ) {
+    for( usize k = 0; k < b.count; ++k ) {
       b.dir[k] = static_cast<T *>( memory.push_bytes( per * sizeof( T ), 64 ) );
     }
-    for( std::size_t i = 0; i < n; ++i ) {
+    for( usize i = 0; i < n; ++i ) {
       b.dir[i >> b.shift][i & ( per - 1 )] = flat[i];
     }
   }
@@ -100,73 +98,73 @@ template <class T> struct data {
 
 // --- the reads --------------------------------------------------------------------------------
 
-template <class T> NOINL std::uint32_t kit_scan_ptr( const data<T> &d ) {
-  std::uint32_t s = 0;
+template <class T> NOINL uint32 kit_scan_ptr( const data<T> &d ) {
+  uint32 s = 0;
   for( const T *p = d.flat; p != d.flat + d.n; ++p ) {
     s += value_of( *p );
   }
   return s;
 }
-template <class T> NOINL std::uint32_t kit_scan_index( const data<T> &d ) {
-  std::uint32_t s = 0;
-  for( std::size_t i = 0; i < d.n; ++i ) {
+template <class T> NOINL uint32 kit_scan_index( const data<T> &d ) {
+  uint32 s = 0;
+  for( usize i = 0; i < d.n; ++i ) {
     s += value_of( d.flat[i] );
   }
   return s;
 }
-template <class T> std::uint32_t scan_blocks_index( const data<T> &d, const blocks<T> &b ) {
-  const std::size_t mask = ( std::size_t( 1 ) << b.shift ) - 1;
-  std::uint32_t     s    = 0;
-  for( std::size_t i = 0; i < d.n; ++i ) {
+template <class T> uint32 scan_blocks_index( const data<T> &d, const blocks<T> &b ) {
+  const usize mask = ( usize( 1 ) << b.shift ) - 1;
+  uint32      s    = 0;
+  for( usize i = 0; i < d.n; ++i ) {
     s += value_of( b.dir[i >> b.shift][i & mask] );
   }
   return s;
 }
-template <class T> std::uint32_t scan_blocks_blocks( const data<T> &d, const blocks<T> &b ) {
-  const std::size_t per = std::size_t( 1 ) << b.shift;
-  std::uint32_t     s   = 0;
-  for( std::size_t k = 0; k < b.count; ++k ) {
-    const T          *p   = b.dir[k];
-    const std::size_t len = k + 1 < b.count ? per : d.n - k * per;
+template <class T> uint32 scan_blocks_blocks( const data<T> &d, const blocks<T> &b ) {
+  const usize per = usize( 1 ) << b.shift;
+  uint32      s   = 0;
+  for( usize k = 0; k < b.count; ++k ) {
+    const T    *p   = b.dir[k];
+    const usize len = k + 1 < b.count ? per : d.n - k * per;
     for( const T *e = p + len; p != e; ++p ) {
       s += value_of( *p );
     }
   }
   return s;
 }
-template <class T> NOINL std::uint32_t kit_scan_4k_index( const data<T> &d ) {
+template <class T> NOINL uint32 kit_scan_4k_index( const data<T> &d ) {
   return scan_blocks_index( d, d.b4k );
 }
-template <class T> NOINL std::uint32_t kit_scan_4k_blocks( const data<T> &d ) {
+template <class T> NOINL uint32 kit_scan_4k_blocks( const data<T> &d ) {
   return scan_blocks_blocks( d, d.b4k );
 }
-template <class T> NOINL std::uint32_t kit_scan_16k_index( const data<T> &d ) {
+template <class T> NOINL uint32 kit_scan_16k_index( const data<T> &d ) {
   return scan_blocks_index( d, d.b16k );
 }
-template <class T> NOINL std::uint32_t kit_scan_16k_blocks( const data<T> &d ) {
+template <class T> NOINL uint32 kit_scan_16k_blocks( const data<T> &d ) {
   return scan_blocks_blocks( d, d.b16k );
 }
 
-template <class T> NOINL std::uint32_t kit_random_flat( const data<T> &d ) {
-  std::uint32_t s = 0;
-  for( std::size_t k = 0; k < d.n; ++k ) {
+template <class T> NOINL uint32 kit_random_flat( const data<T> &d ) {
+  uint32 s = 0;
+  for( usize k = 0; k < d.n; ++k ) {
     s += value_of( d.flat[d.idx[k]] );
   }
   return s;
 }
-template <class T> std::uint32_t random_blocks( const data<T> &d, const blocks<T> &b ) {
-  const std::size_t mask = ( std::size_t( 1 ) << b.shift ) - 1;
-  std::uint32_t     s    = 0;
-  for( std::size_t k = 0; k < d.n; ++k ) {
-    const std::size_t i = d.idx[k];
+template <class T> uint32 random_blocks( const data<T> &d, const blocks<T> &b ) {
+  const usize mask = ( usize( 1 ) << b.shift ) - 1;
+  uint32      s    = 0;
+  for( usize k = 0; k < d.n; ++k ) {
+    const usize i = d.idx[k];
     s += value_of( b.dir[i >> b.shift][i & mask] );
   }
   return s;
 }
-template <class T> NOINL std::uint32_t kit_random_4k( const data<T> &d ) {
+template <class T> NOINL uint32 kit_random_4k( const data<T> &d ) {
   return random_blocks( d, d.b4k );
 }
-template <class T> NOINL std::uint32_t kit_random_16k( const data<T> &d ) {
+template <class T> NOINL uint32 kit_random_16k( const data<T> &d ) {
   return random_blocks( d, d.b16k );
 }
 
@@ -174,20 +172,20 @@ template <class T> NOINL std::uint32_t kit_random_16k( const data<T> &d ) {
 
 template <class T> struct method {
   const char *name;
-  std::uint32_t ( *read )( const data<T> & );
+  uint32 ( *read )( const data<T> & );
 };
 
 // ns per element read, the fastest of `reps` samples of at least 16 MiB read.
 template <class T>
-double time_read( std::uint32_t ( *read )( const data<T> & ), const data<T> &d, int reps ) {
-  using clock              = std::chrono::steady_clock;
-  const std::size_t bytes  = d.n * sizeof( T );
-  const std::size_t passes = bytes >= ( 16u << 20 ) ? 1 : ( 16u << 20 ) / bytes;
-  double            best   = 1e30;
+double time_read( uint32 ( *read )( const data<T> & ), const data<T> &d, int reps ) {
+  using clock        = std::chrono::steady_clock;
+  const usize bytes  = d.n * sizeof( T );
+  const usize passes = bytes >= ( 16u << 20 ) ? 1 : ( 16u << 20 ) / bytes;
+  double      best   = 1e30;
   for( int r = 0; r < reps; ++r ) {
-    std::uint32_t           sum = 0;
+    uint32                  sum = 0;
     const clock::time_point t0  = clock::now();
-    for( std::size_t p = 0; p < passes; ++p ) {
+    for( usize p = 0; p < passes; ++p ) {
       sum += read( d );
     }
     const clock::time_point t1 = clock::now();
@@ -200,8 +198,8 @@ double time_read( std::uint32_t ( *read )( const data<T> & ), const data<T> &d, 
 
 template <class T>
 void run_group( const char *title, const method<T> *m, int count, const data<T> &d, int reps ) {
-  const std::uint32_t expect = m[0].read( d );
-  double              ns[2][8];
+  const uint32 expect = m[0].read( d );
+  double       ns[2][8];
   for( int run = 0; run < 2; ++run ) {
     for( int k = 0; k < count; ++k ) {
       ns[run][k] = time_read( m[k].read, d, reps );
@@ -219,7 +217,7 @@ void run_group( const char *title, const method<T> *m, int count, const data<T> 
   }
 }
 
-template <class T> void run( const char *type_name, std::size_t bytes, int reps ) {
+template <class T> void run( const char *type_name, usize bytes, int reps ) {
   const data<T> d( bytes / sizeof( T ) );
   // clang-format off
   const method<T> scans[] = {
@@ -254,14 +252,14 @@ int main() {
     "ns per element read, fastest of the samples, two runs; lower is better. x <first> = this\n"
     "method's ns / the table's first method's ns (run 1), below 1 = faster.\n"
   );
-  const std::size_t in_l1   = 12 * 1024;
-  const std::size_t in_l2   = 384 * 1024;
-  const std::size_t in_dram = 96 * 1024 * 1024; // beyond the 32 MiB L3 of this CCD
-  run<std::uint32_t>( "uint32", in_l1, 200 );
+  const usize in_l1   = 12 * 1024;
+  const usize in_l2   = 384 * 1024;
+  const usize in_dram = 96 * 1024 * 1024; // beyond the 32 MiB L3 of this CCD
+  run<uint32>( "uint32", in_l1, 200 );
   run<particle>( "particle", in_l1, 200 );
-  run<std::uint32_t>( "uint32", in_l2, 50 );
+  run<uint32>( "uint32", in_l2, 50 );
   run<particle>( "particle", in_l2, 50 );
-  run<std::uint32_t>( "uint32", in_dram, 5 );
+  run<uint32>( "uint32", in_dram, 5 );
   run<particle>( "particle", in_dram, 5 );
   return 0;
 }

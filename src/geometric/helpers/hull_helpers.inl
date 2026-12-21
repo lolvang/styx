@@ -75,17 +75,17 @@ namespace styx {
       // other sizes). Dead faces' slots are reused, so the faces take room for the most alive at
       // once, not for every face ever made. Flat (fm_flat), for Quickhull: each list one array,
       // taken at once with the room n points can need, so indexing needs no directory.
-      template <std::size_t Large, std::size_t Small> struct fm_blocks {
+      template <usize Large, usize Small> struct fm_blocks {
         template <class T> using big    = col::block_array<T, Large>;
         template <class T> using little = col::block_array<T, Small>;
-        template <class A> static A make( mem::arena_ref a, std::size_t ) { return A( a ); }
+        template <class A> static A make( mem::arena_ref a, usize ) { return A( a ); }
         static constexpr bool       flat = false; // the lists are blocks, not arrays
       };
 
       struct fm_flat {
         template <class T> using big    = col::fixed_array<T>;
         template <class T> using little = col::fixed_array<T>;
-        template <class A> static A make( mem::arena_ref a, std::size_t room ) {
+        template <class A> static A make( mem::arena_ref a, usize room ) {
           return A( a, room );
         }
         static constexpr bool flat = true; // every list is one array
@@ -101,8 +101,8 @@ namespace styx {
       // h <= ( 3F + 6 ) / 4, under 1.5n. These hold for any mesh whose links pair up, which
       // add_cone keeps whatever rounding does to the geometry. The edge lists have batch::pad
       // more for the fan's padded lanes, and both a margin.
-      inline std::size_t fm_face_room( std::size_t n ) { return 2 * n + 8; }
-      inline std::size_t fm_edge_room( std::size_t n ) { return n + n / 2 + 8 + batch::pad; }
+      inline usize fm_face_room( usize n ) { return 2 * n + 8; }
+      inline usize fm_edge_room( usize n ) { return n + n / 2 + 8 + batch::pad; }
 
       template <class Storage> struct fm_mesh_of {
         template <class T> using big    = typename Storage::template big<T>;
@@ -132,7 +132,7 @@ namespace styx {
         fp64 outside; // Quickhull: a point further than this above a face is outside
 
         // n: the points the mesh will hold, which sizes a flat mesh's lists (blocks ignore it).
-        explicit fm_mesh_of( mem::arena_ref a, std::size_t n = 0 )
+        explicit fm_mesh_of( mem::arena_ref a, usize n = 0 )
         : points( Storage::template make<big<vec3>>( a, n ) ),
           faces( Storage::template make<big<fm_face>>( a, fm_face_room( n ) ) ),
           free( Storage::template make<little<uint32>>( a, fm_face_room( n ) ) ),
@@ -220,7 +220,7 @@ namespace styx {
           for( ;; ) {
             search_from( start, eye );
             bool more = false;
-            for( std::size_t i = 0; i < horizon.count && forced_count < fm_forced_room; ++i ) {
+            for( usize i = 0; i < horizon.count && forced_count < fm_forced_room; ++i ) {
               const fm_edge &he = horizon[i];
               const uint32   g  = faces[he.face].n[he.e];
               if(
@@ -247,9 +247,9 @@ namespace styx {
         // so a vertex starts two edges: the faces beyond the shorter stretch between them go
         // with the seen ones. True if any did.
         bool force_islands() {
-          const std::size_t h = horizon.count;
-          std::size_t       i = 0, j = h;
-          for( std::size_t k = 0; k < h; ++k ) {
+          const usize h = horizon.count;
+          usize       i = 0, j = h;
+          for( usize k = 0; k < h; ++k ) {
             const uint32 v = start_of( horizon[k] );
             if( seen_at[v] == search ) {
               j = k;
@@ -267,7 +267,7 @@ namespace styx {
           // Edges i .. j - 1 are one stretch, the rest the other.
           const bool inner = 2 * ( j - i ) <= h;
           bool       more  = false;
-          for( std::size_t k = 0; k < h && forced_count < fm_forced_room; ++k ) {
+          for( usize k = 0; k < h && forced_count < fm_forced_room; ++k ) {
             const bool in_stretch = k >= i && k < j;
             if( in_stretch != inner ) {
               continue;
@@ -331,31 +331,31 @@ namespace styx {
         // reused, so everything the fan needs from them is read before.
         void add_cone( uint32 eye ) {
           rim.clear();
-          for( std::size_t i = 0; i < horizon.count; ++i ) {
+          for( usize i = 0; i < horizon.count; ++i ) {
             const fm_edge &he = horizon[i];
             const fm_face &f  = faces[he.face];
             const uint32   g  = f.n[he.e];
             rim.push( fm_rim{ f.v[he.e], f.v[( he.e + 1 ) % 3], g, edge_to( g, he.face ) } );
           }
-          for( std::size_t i = 0; i < visible.count; ++i ) {
+          for( usize i = 0; i < visible.count; ++i ) {
             faces[visible[i]].alive = false;
             free.push( visible[i] );
           }
           cone.clear();
-          const std::size_t h = rim.count;
+          const usize h = rim.count;
           if constexpr( Storage::flat ) {
             // The fan's planes lanes at a time, from the rim's edges and the points in place. The
             // rim is padded by repeating its last edge (fm_edge_room has room for the padding).
             static_assert(
               sizeof( fm_rim ) == 4 * sizeof( uint32 ), "each rim record starts with its edge"
             );
-            for( std::size_t k = 0; k < batch::pad - 1; ++k ) {
+            for( usize k = 0; k < batch::pad - 1; ++k ) {
               rim.data[h + k] = rim.data[h - 1];
             }
             batch::fan_planes(
               points.data, &rim.data[0].a, 4, eye, h, fan_normals.data, fan_offsets.data
             );
-            for( std::size_t i = 0; i < h; ++i ) {
+            for( usize i = 0; i < h; ++i ) {
               const fm_rim &r = rim[i];
               const uint32 nf = add_face( r.a, r.b, eye, fan_normals.data[i], fan_offsets.data[i] );
               faces[nf].n[0]  = r.g;
@@ -363,7 +363,7 @@ namespace styx {
               cone.push( nf );
             }
           } else {
-            for( std::size_t i = 0; i < h; ++i ) {
+            for( usize i = 0; i < h; ++i ) {
               const fm_rim &r    = rim[i];
               const uint32  nf   = add_face( r.a, r.b, eye );
               faces[nf].n[0]     = r.g;
@@ -374,7 +374,7 @@ namespace styx {
           // Each fan face's neighbours along the fan, the previous and next carried along (two
           // divisions by h per face, as % h, cost more than the rest of this loop).
           uint32 prev = cone[h - 1];
-          for( std::size_t i = 0; i < h; ++i ) {
+          for( usize i = 0; i < h; ++i ) {
             const uint32 nf = cone[i];
             faces[nf].n[1]  = cone[i + 1 < h ? i + 1 : 0];
             faces[nf].n[2]  = prev;
@@ -384,7 +384,7 @@ namespace styx {
       };
 
       // The mesh with the library's block sizes.
-      template <std::size_t Large, std::size_t Small>
+      template <usize Large, usize Small>
       using fm_mesh_sized = fm_mesh_of<fm_blocks<Large, Small>>;
       using fm_mesh       = fm_mesh_sized<4096, 1024>;
 
@@ -432,10 +432,10 @@ namespace styx {
       }
 
       inline void qh_sift(
-        uint32 *idx, std::size_t root, std::size_t end, const fp64 *u, const fp64 *v
+        uint32 *idx, usize root, usize end, const fp64 *u, const fp64 *v
       ) {
         for( ;; ) {
-          std::size_t child = 2 * root + 1;
+          usize child = 2 * root + 1;
           if( child >= end ) {
             return;
           }
@@ -450,14 +450,14 @@ namespace styx {
         }
       }
 
-      inline void qh_sort( uint32 *idx, std::size_t n, const fp64 *u, const fp64 *v ) {
+      inline void qh_sort( uint32 *idx, usize n, const fp64 *u, const fp64 *v ) {
         if( n < 2 ) {
           return;
         }
-        for( std::size_t start = n / 2; start-- > 0; ) {
+        for( usize start = n / 2; start-- > 0; ) {
           qh_sift( idx, start, n, u, v );
         }
-        for( std::size_t end = n - 1; end > 0; --end ) {
+        for( usize end = n - 1; end > 0; --end ) {
           std::swap( idx[0], idx[end] );
           qh_sift( idx, 0, end, u, v );
         }
@@ -482,7 +482,7 @@ namespace styx {
         col::fixed_array<uint32> verts;
         col::fixed_array<vec3>   normals;
 
-        qh_polys( mem::arena_ref a, std::size_t faces, std::size_t corners )
+        qh_polys( mem::arena_ref a, usize faces, usize corners )
         : first( a, faces + 1 ), verts( a, corners ), normals( a, faces ) {
           first.push( 0 );
         }
@@ -492,7 +492,7 @@ namespace styx {
           normals.push( normal );
         }
 
-        std::size_t count() const { return normals.count; }
+        usize count() const { return normals.count; }
       };
 
       // A built hull before it is stored: the form every builder family hands on and every
@@ -544,22 +544,22 @@ namespace styx {
       // Quickhull's polygons (corners as input indices) as the shared form: the vertices the
       // polygons use, or `extra` when there are none (a segment's ends, a point).
       inline hull_form qh_form(
-        const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
-        std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
+        const vec3 *points, usize n, const qh_polys &polys, const uint32 *extra,
+        usize extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
         mem::arena_ref scratch
       ) {
         uint32 *remap = scratch.push_array<uint32>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           remap[i] = qh_none;
         }
-        for( std::size_t i = 0; i < polys.verts.count; ++i ) {
+        for( usize i = 0; i < polys.verts.count; ++i ) {
           remap[polys.verts[i]] = 0;
         }
-        for( std::size_t i = 0; i < extra_count; ++i ) {
+        for( usize i = 0; i < extra_count; ++i ) {
           remap[extra[i]] = 0;
         }
         uint32 nv = 0;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( remap[i] != qh_none ) {
             remap[i] = nv++;
           }
@@ -569,7 +569,7 @@ namespace styx {
         fp64        *y      = scratch.push_array<fp64>( padded );
         fp64        *z      = scratch.push_array<fp64>( padded );
         uint32      *input  = scratch.push_array<uint32>( nv );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( remap[i] != qh_none ) {
             const vec3 p    = points[i] - centroid;
             x[remap[i]]     = p.x;
@@ -587,7 +587,7 @@ namespace styx {
         uint32      *ffirst  = scratch.push_array<uint32>( nf + 1 );
         uint32      *corners = scratch.push_array<uint32>( polys.verts.count );
         vec3        *normals = scratch.push_array<vec3>( nf );
-        for( std::size_t i = 0; i < polys.verts.count; ++i ) {
+        for( usize i = 0; i < polys.verts.count; ++i ) {
           corners[i] = remap[polys.verts[i]];
         }
         for( uint32 f = 0; f <= nf; ++f ) {
@@ -617,7 +617,7 @@ namespace styx {
           }
         }
         // Each vertex's corners (its outgoing edges), bucketed by vertex.
-        uint32 *first = scratch.push_array_zeroed<uint32>( std::size_t( nv ) + 1 );
+        uint32 *first = scratch.push_array_zeroed<uint32>( usize( nv ) + 1 );
         uint32 *from  = scratch.push_array<uint32>( total );
         uint32 *fill  = scratch.push_array<uint32>( nv );
         for( uint32 k = 0; k < total; ++k ) {
@@ -738,7 +738,7 @@ namespace styx {
         const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
         mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos();
+        const usize mark = scratch.pos();
         const uint32     *twin = hull_corner_twins( face_first, corners, faces, vertices, scratch );
         uint32           *face = scratch.push_array<uint32>( face_first[faces] );
         for( uint32 f = 0; f < faces; ++f ) {
@@ -1284,7 +1284,7 @@ namespace styx {
         temp_split_ticks[2] += t1 - t0;
         const uint32          nf    = h.face_count;
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
-        uint32               *edges = out.push_array<uint32>( 2 * std::size_t( nf ) );
+        uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
         for( uint32 f = 0; f < nf; ++f ) {
           edges[2 * f]     = h.corners[h.face_first[f]];
           edges[2 * f + 1] = h.corners[h.face_first[f] + 1];
@@ -1406,7 +1406,7 @@ namespace styx {
         r->ny = ny;
         r->nz = nz;
         if( copy_adjacency ) {
-          r->face_edges   = out.push_array<uint32>( h.face_edges, 2 * std::size_t( h.face_count ) );
+          r->face_edges   = out.push_array<uint32>( h.face_edges, 2 * usize( h.face_count ) );
           r->vertex_first = out.push_array<uint32>( h.vertex_first, h.vertex_count + 1 );
           r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
           r->vertex_across =
@@ -1456,7 +1456,7 @@ namespace styx {
         }
         const uint32          nf    = h.face_count;
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
-        uint32               *edges = out.push_array<uint32>( 2 * std::size_t( nf ) );
+        uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
         for( uint32 f = 0; f < nf; ++f ) {
           edges[2 * f]     = h.corners[h.face_first[f]];
           edges[2 * f + 1] = h.corners[h.face_first[f] + 1];
@@ -1753,7 +1753,7 @@ namespace styx {
             out_order[no++]      = w.group[f];
           }
         }
-        uint32 *ffirst  = scratch.push_array<uint32>( std::size_t( groups ) + 1 );
+        uint32 *ffirst  = scratch.push_array<uint32>( usize( groups ) + 1 );
         uint32 *corners = scratch.push_array<uint32>( total );
         vec3   *normals = scratch.push_array<vec3>( groups );
         uint32  at      = 0;
@@ -2071,8 +2071,8 @@ namespace styx {
       }
 
       inline qh_result qh_write(
-        const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
-        std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
+        const vec3 *points, usize n, const qh_polys &polys, const uint32 *extra,
+        usize extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
         qh_target target, mem::arena_ref scratch
       ) {
         const hull_form h =
@@ -2095,7 +2095,7 @@ namespace styx {
       // The convex polygon of points that lie in one plane (normal nrm, through points[a]): a
       // monotone chain in the plane's coordinates, dropping points on an edge.
       inline qh_result qh_flat(
-        const vec3 *points, std::size_t n, uint32 a, uint32 b, const vec3 &nrm, fp64 eps,
+        const vec3 *points, usize n, uint32 a, uint32 b, const vec3 &nrm, fp64 eps,
         qh_target out, mem::arena_ref scratch
       ) {
         vec3    u   = norm( points[b] - points[a] );
@@ -2103,7 +2103,7 @@ namespace styx {
         fp64   *pu  = scratch.push_array<fp64>( n );
         fp64   *pw  = scratch.push_array<fp64>( n );
         uint32 *idx = scratch.push_array<uint32>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           vec3 d = points[i] - points[a];
           pu[i]  = dot( d, u );
           pw[i]  = dot( d, w );
@@ -2114,10 +2114,10 @@ namespace styx {
         // Lower then upper chain, counter-clockwise seen from +nrm. A point that doesn't turn
         // left by more than eps (from the line through the last two) is dropped.
         uint32     *chain = scratch.push_array<uint32>( 2 * n + 1 );
-        std::size_t k     = 0;
+        usize k     = 0;
         for( int pass = 0; pass < 2; ++pass ) {
-          std::size_t base = k;
-          for( std::size_t j = 0; j < n; ++j ) {
+          usize base = k;
+          for( usize j = 0; j < n; ++j ) {
             uint32 i = pass == 0 ? idx[j] : idx[n - 1 - j];
             while( k >= base + 2 ) {
               uint32 p = chain[k - 2], q = chain[k - 1];
@@ -2135,11 +2135,11 @@ namespace styx {
         }
 
         qh_polys polys( scratch, 2, 2 * k );
-        for( std::size_t i = 0; i < k; ++i ) {
+        for( usize i = 0; i < k; ++i ) {
           polys.verts.push( chain[i] );
         }
         polys.close( nrm );
-        for( std::size_t i = k; i-- > 0; ) {
+        for( usize i = k; i-- > 0; ) {
           polys.verts.push( chain[i] );
         }
         polys.close( -nrm );
@@ -2147,7 +2147,7 @@ namespace styx {
         // The area centroid: a fan of triangles from the first vertex.
         vec3 c( 0, 0, 0 );
         fp64 area = 0;
-        for( std::size_t i = 1; i + 1 < k; ++i ) {
+        for( usize i = 1; i + 1 < k; ++i ) {
           vec3 p0 = points[chain[0]], p1 = points[chain[i]], p2 = points[chain[i + 1]];
           fp64 t = dot( cross( p1 - p0, p2 - p0 ), nrm ) / 2;
           c += ( p0 + p1 + p2 ) * ( t / 3 );
@@ -2189,7 +2189,7 @@ namespace styx {
             room *= 2;
           }
           w.faces  = scratch.push_array<uint32>( room );
-          w.planes = scratch.push_array<fp64>( 4 * std::size_t( room ) );
+          w.planes = scratch.push_array<fp64>( 4 * usize( room ) );
           w.counts = scratch.push_array<uint32>( room + 1 );
           w.fill   = scratch.push_array<uint32>( room + 1 );
           w.best   = scratch.push_array<fp64>( room + 1 );
@@ -2214,7 +2214,7 @@ namespace styx {
       // and the creation position (in the expansion's order) below which its faces lie; a block
       // that doesn't fit goes to the scratch arena instead.
       struct qh_block {
-        std::size_t start; // its position in the ring
+        usize start; // its position in the ring
         uint32      until; // its faces lie below this position in the expansion's order
       };
       struct qh_ring {
@@ -2235,7 +2235,7 @@ namespace styx {
       // passes them) and a queue entry per step (each step takes one point as its eye) and the
       // first hand-out. Below QH_RING_POINTS an empty ring, which hands every block to the
       // arena.
-      inline qh_ring qh_make_ring( std::size_t n, mem::arena_ref scratch ) {
+      inline qh_ring qh_make_ring( usize n, mem::arena_ref scratch ) {
         const bool on = n >= QH_RING_POINTS;
         return qh_ring{
           col::block_ring<qh_point>( scratch, on ? 2 * n + 64 : 0 ),
@@ -2246,7 +2246,7 @@ namespace styx {
       // A block of size points for faces below position until, the expansion having passed
       // every face below done.
       inline qh_point *qh_ring_block(
-        qh_ring &r, uint32 size, std::size_t done, uint32 until, mem::arena_ref scratch
+        qh_ring &r, uint32 size, usize done, uint32 until, mem::arena_ref scratch
       ) {
         if( r.points.cap == 0 ) {
           return scratch.push_array<qh_point>( size );
@@ -2308,7 +2308,7 @@ namespace styx {
       template <typename Mesh>
       void qh_distribute(
         Mesh &m, uint32 nf, const qh_point *from, const vec3 *input, const uint32 *skip,
-        uint32 skips, uint32 count, bool inside_mostly, qh_work &w, qh_ring &ring, std::size_t done,
+        uint32 skips, uint32 count, bool inside_mostly, qh_work &w, qh_ring &ring, usize done,
         uint32 until, mem::arena_ref scratch
       ) {
         qh_make_room( w, nf, count, scratch );
@@ -2430,7 +2430,7 @@ namespace styx {
       // The points furthest in the 2 * qh_pairs directions (batch::direction_of_pair's first
       // qh_pairs, the first on a tie): extreme[k] along direction k, extreme[qh_pairs + k]
       // against it.
-      inline void qh_extremes( const vec3 *points, std::size_t n, uint32 *extreme ) {
+      inline void qh_extremes( const vec3 *points, usize n, uint32 *extreme ) {
         const batch::direction_extremes_res r = batch::direction_extremes( points, n, qh_pairs );
         for( int k = 0; k < qh_pairs; ++k ) {
           extreme[k]            = r.along[k];
@@ -2440,9 +2440,9 @@ namespace styx {
 
       // Quickhull with the face mesh's lists, the processing queue and the polygons in blocks of
       // Large bytes and the search's lists in blocks of Small bytes.
-      template <std::size_t Large, std::size_t Small, class Storage>
+      template <usize Large, usize Small, class Storage>
       qh_result quickhull_solid(
-        const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
+        const vec3 *points, usize n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
         const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
         mem::arena_ref scratch
       );
@@ -2473,7 +2473,7 @@ namespace styx {
       // `axis`: the six axis extremes, smallest and largest x, y, z. The scan's distances are
       // reused while the corners they were measured from stay, and overwritten otherwise.
       inline qh_start qh_lean_start(
-        const vec3 *points, std::size_t n, const uint32 *axis, const vec3 &range, fp64 snap,
+        const vec3 *points, usize n, const uint32 *axis, const vec3 &range, fp64 snap,
         fp64 eps, fp64 size, const qh_scan &scan
       ) {
         qh_start   r = { { 0, 0, 0, 0 }, vec3( 0, 0, 0 ), false };
@@ -2495,7 +2495,7 @@ namespace styx {
           const vec3 d = points[ext[a]] - mid;
           key[a]       = dot( d, d );
         }
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           const vec3 &p     = points[i];
           const bool  in[6] = { p.x <= bound[0], p.x >= bound[1], p.y <= bound[2],
                                 p.y >= bound[3], p.z <= bound[4], p.z >= bound[5] };
@@ -2528,7 +2528,7 @@ namespace styx {
         const bool same_line = i0 == scan.i[0] && i1 == scan.i[1];
         const vec3 u         = norm( points[i1] - points[i0] );
         best                 = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( !same_line ) {
             scan.line[i] = qh_line_distance( points[i], points[i0], u );
           }
@@ -2536,7 +2536,7 @@ namespace styx {
         }
         uint32 i2   = i0;
         fp64   high = 0, most = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           const fp64 d = scan.line[i];
           if( d >= fmax( best - snap, 0.5 * best ) ) {
             const vec3 e = points[i] - mid;
@@ -2553,7 +2553,7 @@ namespace styx {
         const bool same_plane = same_line && i2 == scan.i[2];
         const vec3 nrm        = qh_plane_normal( points[i0], points[i1], points[i2] );
         best                  = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( !same_plane ) {
             scan.plane[i] = fabs( dot( points[i] - points[i0], nrm ) );
           }
@@ -2564,7 +2564,7 @@ namespace styx {
         uint32 i3  = i0;
         fp64   off = 0;
         most       = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           const fp64 d = scan.plane[i];
           if( i != i0 && i != i1 && i != i2 && d >= fmax( best - snap, 0.5 * best ) ) {
             const vec3 e = points[i] - mid;
@@ -2582,10 +2582,10 @@ namespace styx {
         return r;
       }
 
-      template <std::size_t Large, std::size_t Small, class Storage = fm_blocks<Large, Small>>
+      template <usize Large, usize Small, class Storage = fm_blocks<Large, Small>>
       qh_result quickhull_sized(
-        const vec3 *points, std::size_t n, qh_target out, mem::arena_ref scratch, bool prune,
-        std::size_t broad_points
+        const vec3 *points, usize n, qh_target out, mem::arena_ref scratch, bool prune,
+        usize broad_points
       ) {
         QH_PHASE( 7 );
         // From broad_points points up (quickhull_options, hull.h), the broad phase: the points
@@ -2621,12 +2621,12 @@ namespace styx {
           }
           ext[0] = extreme[0]; // for a point, below
         } else {
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             mx = fabs( points[i].x ) > mx ? fabs( points[i].x ) : mx;
             my = fabs( points[i].y ) > my ? fabs( points[i].y ) : my;
             mz = fabs( points[i].z ) > mz ? fabs( points[i].z ) : mz;
           }
-          for( std::size_t i = 1; i < n; ++i ) {
+          for( usize i = 1; i < n; ++i ) {
             const vec3 &p = points[i];
             ext[0]        = p.x < points[ext[0]].x ? uint32( i ) : ext[0];
             ext[1]        = p.x > points[ext[1]].x ? uint32( i ) : ext[1];
@@ -2707,7 +2707,7 @@ namespace styx {
         }
         // The lean build's start reuses these passes' distances (qh_lean_start).
         const bool        lean_start = !broad && !out.full && out.tolerance > 0;
-        const std::size_t mark       = scratch.pos();
+        const usize mark       = scratch.pos();
         qh_scan           scan       = { { 0, 0, 0 }, nullptr, nullptr };
         if( lean_start ) {
           scan.line  = scratch.push_array<fp64>( n );
@@ -2716,7 +2716,7 @@ namespace styx {
         vec3   u  = norm( points[i1] - points[i0] );
         uint32 i2 = i0;
         best      = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           fp64 d = qh_line_distance( points[i], points[i0], u );
           if( lean_start ) {
             scan.line[i] = d;
@@ -2730,7 +2730,7 @@ namespace styx {
           scratch.pop( scratch.pos() - mark );
           // A segment: its ends are the extremes along the line.
           uint32 lo = i0, hi = i0;
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             fp64 t = dot( points[i] - points[i0], u );
             lo     = t < dot( points[lo] - points[i0], u ) ? uint32( i ) : lo;
             hi     = t > dot( points[hi] - points[i0], u ) ? uint32( i ) : hi;
@@ -2747,7 +2747,7 @@ namespace styx {
         const fp64 high = best;
         uint32     i3   = i0;
         best            = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           fp64 d = fabs( dot( points[i] - points[i0], nrm ) );
           if( lean_start ) {
             scan.plane[i] = d;
@@ -2883,7 +2883,7 @@ namespace styx {
           cand[pick]                 = cand[--candidates];
           cand_face[pick]            = cand_face[candidates];
           cand_dist[pick]            = cand_dist[candidates];
-          for( std::size_t c = 0; c < m.cone.count; ++c ) {
+          for( usize c = 0; c < m.cone.count; ++c ) {
             order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
           }
           for( uint32 a = 0; a < candidates; ++a ) {
@@ -2894,7 +2894,7 @@ namespace styx {
               cand_dist[a] = -DBL_MAX;
             }
             {
-              for( std::size_t c = 0; c < m.cone.count; ++c ) {
+              for( usize c = 0; c < m.cone.count; ++c ) {
                 const fp64 d = m.distance( m.cone[c], points[cand[a]] );
                 if( d > cand_dist[a] ) {
                   cand_dist[a] = d;
@@ -2911,12 +2911,12 @@ namespace styx {
       // (the points already in it skipped).
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_first_handout(
-        Mesh &m, const vec3 *points, std::size_t n, const qh_added &added, bool inside_mostly,
+        Mesh &m, const vec3 *points, usize n, const qh_added &added, bool inside_mostly,
         const Order &order, qh_work &work, qh_ring &ring, mem::arena_ref scratch
       ) {
         uint32 nf0 = 0;
         qh_make_room( work, uint32( order.count ), uint32( n ), scratch );
-        for( std::size_t k = 0; k < order.count; ++k ) {
+        for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
             work.faces[nf0++] = fb.face;
@@ -2933,13 +2933,13 @@ namespace styx {
       // the eye in their place, and their points handed to the fan.
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_expand(
-        Mesh &m, const vec3 *points, std::size_t n, Order &order, qh_work &work, qh_ring &ring,
+        Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
         mem::arena_ref scratch
       ) {
         qh_point *taken = scratch.push_array<qh_point>( n ); // a step's points to hand on
         // Faces in creation order: a face's points only ever move to newer faces, so one pass
         // over the growing list finishes the hull.
-        for( std::size_t k = 0; k < order.count; ++k ) {
+        for( usize k = 0; k < order.count; ++k ) {
           const fm_born  fb = order[k];
           const fm_face &ff = m.faces[fb.face];
           if( ff.born != fb.born || !ff.alive || ff.bucket_count == 0 ) {
@@ -2950,7 +2950,7 @@ namespace styx {
 
           // The seen faces' points, apart from the eye, need new faces.
           uint32 nt = 0;
-          for( std::size_t v = 0; v < m.visible.count; ++v ) {
+          for( usize v = 0; v < m.visible.count; ++v ) {
             fm_face &vf = m.faces[m.visible[v]];
             for( uint32 j = 0; j < vf.bucket_count; ++j ) {
               taken[nt] = vf.bucket[j];
@@ -2983,10 +2983,10 @@ namespace styx {
       };
 
       template <class Heap> void qh_heap_push( Heap &heap, const qh_waiting &w ) {
-        std::size_t i = heap.count;
+        usize i = heap.count;
         heap.push( w );
         while( i > 0 ) {
-          const std::size_t up = ( i - 1 ) / 2;
+          const usize up = ( i - 1 ) / 2;
           if( !( heap[up].dist < heap[i].dist ) ) {
             break;
           }
@@ -2999,11 +2999,11 @@ namespace styx {
         const qh_waiting top = heap[0];
         heap[0]              = heap[heap.count - 1];
         heap.pop();
-        const std::size_t n = heap.count;
-        std::size_t       i = 0;
+        const usize n = heap.count;
+        usize       i = 0;
         for( ;; ) {
-          const std::size_t l = 2 * i + 1, r = l + 1;
-          std::size_t       b = i;
+          const usize l = 2 * i + 1, r = l + 1;
+          usize       b = i;
           b                   = l < n && heap[b].dist < heap[l].dist ? l : b;
           b                   = r < n && heap[b].dist < heap[r].dist ? r : b;
           if( b == i ) {
@@ -3032,13 +3032,13 @@ namespace styx {
       // to the arena.
       template <class Mesh, class Order>
       bool qh_expand_budget(
-        Mesh &m, const vec3 *points, std::size_t n, Order &order, qh_work &work, qh_ring &ring,
+        Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
         const qh_target &out, mem::arena_ref scratch
       ) {
         qh_point                          *taken = scratch.push_array<qh_point>( n );
         col::block_array<qh_waiting, 1024> heap( scratch );
         uint32                             faces = 0;
-        for( std::size_t k = 0; k < order.count; ++k ) {
+        for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
             ++faces;
@@ -3066,7 +3066,7 @@ namespace styx {
           }
           faces     = next;
           uint32 nt = 0;
-          for( std::size_t v = 0; v < m.visible.count; ++v ) {
+          for( usize v = 0; v < m.visible.count; ++v ) {
             fm_face &vf = m.faces[m.visible[v]];
             for( uint32 j = 0; j < vf.bucket_count; ++j ) {
               taken[nt] = vf.bucket[j];
@@ -3103,7 +3103,7 @@ namespace styx {
       STYX_FORCE_INLINE qh_live
         qh_live_faces( const Mesh &m, const Order &order, uint32 *live, uint32 *number ) {
         qh_live r = { live, number, 0 };
-        for( std::size_t k = 0; k < order.count; ++k ) {
+        for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
             r.number[fb.face] = r.count;
@@ -3169,7 +3169,7 @@ namespace styx {
         uint8        *slim       = scratch.push_array_zeroed<uint8>( nf ); // 0 unknown, 1 no, 2 yes
         uint32       *host       = scratch.push_array<uint32>( nf ); // a sliver's group to join
         fp64         *host_shape = scratch.push_array<fp64>( nf );
-        for( std::size_t f = 0; f < nf; ++f ) {
+        for( usize f = 0; f < nf; ++f ) {
           group[f]  = uint32( f );
           merged[f] = 0;
           host[f]   = qh_none;
@@ -3179,8 +3179,8 @@ namespace styx {
         struct qh_merge_edge {
           uint32 f, g, sf, sg, far_f, far_g;
         };
-        qh_merge_edge *edges = scratch.push_array<qh_merge_edge>( 3 * std::size_t( nf ) / 2 + 2 );
-        std::size_t    ne    = 0;
+        qh_merge_edge *edges = scratch.push_array<qh_merge_edge>( 3 * usize( nf ) / 2 + 2 );
+        usize    ne    = 0;
         for( uint32 f = 0; f < nf; ++f ) {
           const uint32   sf = live[f];
           const fm_face &x  = m.faces[sf];
@@ -3202,11 +3202,11 @@ namespace styx {
         // loads of every edge's records overlap, with no branch between them.
         fp64 *by_f_dist = scratch.push_array<fp64>( ne + 1 );
         fp64 *by_g_dist = scratch.push_array<fp64>( ne + 1 );
-        for( std::size_t k = 0; k < ne; ++k ) {
+        for( usize k = 0; k < ne; ++k ) {
           by_f_dist[k] = m.distance( edges[k].sf, points[edges[k].far_g] );
           by_g_dist[k] = m.distance( edges[k].sg, points[edges[k].far_f] );
         }
-        for( std::size_t k = 0; k < ne; ++k ) {
+        for( usize k = 0; k < ne; ++k ) {
           const qh_merge_edge &q = edges[k];
           const uint32         f = q.f, g = q.g, sf = q.sf, sg = q.sg;
           // Both planes first: within eps of each other's (every edge of a sphere's hull, far
@@ -3279,7 +3279,7 @@ namespace styx {
           }
           group[f] = b; // f was alone: nothing else hangs on it
         }
-        for( std::size_t f = 0; f < nf && any; ++f ) {
+        for( usize f = 0; f < nf && any; ++f ) {
           uint32 r = uint32( f );
           while( group[r] != r ) {
             r = group[r];
@@ -3308,7 +3308,7 @@ namespace styx {
       // group's faces until an edge leaves the group.
       template <class Mesh>
       STYX_FORCE_INLINE qh_polys qh_polygons(
-        const Mesh &m, const vec3 *points, std::size_t n, const qh_live &lf,
+        const Mesh &m, const vec3 *points, usize n, const qh_live &lf,
         const qh_groups &groups, fp64 eps, mem::arena_ref scratch
       ) {
         const uint32  nf     = lf.count;
@@ -3330,7 +3330,7 @@ namespace styx {
         uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
         uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
         uint32 *boundary   = scratch.push_array<uint32>( nf ); // its boundary edges
-        for( std::size_t f = 0; f < nf; ++f ) {
+        for( usize f = 0; f < nf; ++f ) {
           area[f]       = vec3( 0, 0, 0 );
           start_face[f] = qh_none;
           boundary[f]   = 0;
@@ -3363,7 +3363,7 @@ namespace styx {
           if( start_face[r] == qh_none ) {
             continue; // not a group's oldest face
           }
-          std::size_t k = 0;
+          usize k = 0;
           uint32      f = start_face[r], e = start_edge[r];
           do {
             loop[k++] = m.faces[live[f]].v[e];
@@ -3388,7 +3388,7 @@ namespace styx {
             }
             continue;
           }
-          for( std::size_t i = 0; i < k; ++i ) {
+          for( usize i = 0; i < k; ++i ) {
             polys.verts.push( loop[i] );
           }
           loop_poly[polys.count()] = 1;
@@ -3405,25 +3405,25 @@ namespace styx {
         // (% k) per corner, and the polygons compacted in place. Each vertex counts its outline
         // corners in the low half and its triangle corners in the high half.
         uint32 *corners = scratch.push_array_zeroed<uint32>( n );
-        for( std::size_t q = 0; q < polys.count(); ++q ) {
+        for( usize q = 0; q < polys.count(); ++q ) {
           const uint32 add = loop_poly[q] != 0 ? 1u : 0x10000u;
           for( uint32 i = polys.first[q]; i < polys.first[q + 1]; ++i ) {
             corners[polys.verts[i]] += add;
           }
         }
-        std::size_t to = 0, kept_polys = 0;
-        for( std::size_t q = 0; q < polys.count(); ++q ) {
+        usize to = 0, kept_polys = 0;
+        for( usize q = 0; q < polys.count(); ++q ) {
           const uint32      b = polys.first[q], e = polys.first[q + 1];
-          const std::size_t start = to;
+          const usize start = to;
           if( loop_poly[q] == 0 ) {
             for( uint32 i = b; i < e; ++i ) {
               polys.verts[to++] = polys.verts[i];
             }
           } else {
-            const std::size_t k    = e - b;
+            const usize k    = e - b;
             uint32            prev = polys.verts[e - 1], cur = polys.verts[b];
             uint32            first = cur; // read before the compaction can write over it
-            for( std::size_t i = 0; i < k; ++i ) {
+            for( usize i = 0; i < k; ++i ) {
               const uint32 nxt   = i + 1 < k ? polys.verts[b + i + 1] : first;
               const uint32 c     = corners[cur];
               const uint32 total = ( c & 0xffffu ) + ( c >> 16 );
@@ -3461,7 +3461,7 @@ namespace styx {
         vec3 o = points[polys.verts[0]];
         vec3 c( 0, 0, 0 );
         fp64 vol = 0;
-        for( std::size_t f = 0; f < polys.count(); ++f ) {
+        for( usize f = 0; f < polys.count(); ++f ) {
           uint32 b = polys.first[f], e = polys.first[f + 1];
           vec3   p0 = points[polys.verts[b]];
           for( uint32 k = b + 1; k + 1 < e; ++k ) {
@@ -3477,9 +3477,9 @@ namespace styx {
 
       // Quickhull from a tetrahedron i0, i1, i2, i3 whose first three corners span a plane with
       // normal nrm, the fourth off it by more than eps.
-      template <std::size_t Large, std::size_t Small, class Storage>
+      template <usize Large, usize Small, class Storage>
       qh_result quickhull_solid(
-        const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
+        const vec3 *points, usize n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
         const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
         mem::arena_ref scratch
       ) {
@@ -3493,7 +3493,7 @@ namespace styx {
         const fp64 tol  = lean ? out.tolerance * size : 0;
         m.eps           = eps;
         m.outside       = tol > eps ? tol : eps;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           m.add_point( points[i] );
         }
         // Every face in creation order; an entry whose slot was reused is stale.
@@ -3511,7 +3511,7 @@ namespace styx {
         static_assert( Storage::flat, "nothing of the mesh is pushed after the mark" );
         uint32           *live   = scratch.push_array<uint32>( fm_face_room( n ) );
         uint32           *number = scratch.push_array<uint32>( fm_face_room( n ) );
-        const std::size_t mark   = scratch.pos();
+        const usize mark   = scratch.pos();
         qh_work           work;
         qh_ring           ring = qh_make_ring( n, scratch );
         if( lean && out.coplanar_list && out.vertex_limit == 0 && out.face_limit == 0 ) {
@@ -3533,7 +3533,7 @@ namespace styx {
             const uint32 count = work.deferred_count;
             qh_make_room( work, uint32( order.count ), count, scratch );
             uint32 nf = 0;
-            for( std::size_t k = 0; k < order.count; ++k ) {
+            for( usize k = 0; k < order.count; ++k ) {
               const fm_born fb = order[k];
               if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
                 work.faces[nf++] = fb.face;
@@ -3889,13 +3889,13 @@ namespace styx {
         qh_filter_plane f[3];
         // The children's lists, given back when this region's subtree is done (the recursion
         // is depth first, so they are the last pushes then).
-        const std::size_t mark  = scratch.pos();
-        uint32           *child = scratch.push_array<uint32>( 3 * std::size_t( count + 8 ) );
+        const usize mark  = scratch.pos();
+        uint32           *child = scratch.push_array<uint32>( 3 * usize( count + 8 ) );
         uint32           *out[3];
         for( int j = 0; j < 3; ++j ) {
           f[j] =
             qh_filter_plane_of( p[tri[j][0]], p[tri[j][1]], p[apex], p[tri[j][2]], limits.exact );
-          out[j] = child + j * std::size_t( count + 8 );
+          out[j] = child + j * usize( count + 8 );
         }
         const qh_filter_split s = qh_filter_pass<3>( p, idx, count, f, eps, out, state );
         state[apex]             = 2;
@@ -3988,12 +3988,12 @@ namespace styx {
         }
         // The top pass: each point to the face it is furthest above, the points inside the
         // tetrahedron dropped. Its lists are given back at the end, so the build reuses them.
-        const std::size_t mark  = scratch.pos();
-        uint8            *state = scratch.push_array<uint8>( std::size_t( n ) + 8 );
-        std::memset( state, 0, std::size_t( n ) + 8 );
+        const usize mark  = scratch.pos();
+        uint8            *state = scratch.push_array<uint8>( usize( n ) + 8 );
+        std::memset( state, 0, usize( n ) + 8 );
         uint32 *reg[4];
         for( int k = 0; k < 4; ++k ) {
-          reg[k] = scratch.push_array<uint32>( std::size_t( n ) + 8 );
+          reg[k] = scratch.push_array<uint32>( usize( n ) + 8 );
         }
         const qh_filter_split s = qh_filter_pass<4>( p, nullptr, n, f, drop, reg, state );
         for( int k = 0; k < 4; ++k ) {
@@ -4157,11 +4157,11 @@ namespace styx {
       // connected and hold the exit face, so a search from it over faces above gives the distance.
       // A flat hull, a segment and a point are measured to themselves.
       inline fp64 hull_error(
-        const hull_error_view &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const hull_error_view &h, const vec3 *points, usize n, mem::arena_ref scratch
       ) {
         fp64 most = 0;
         if( h.dimension != 3 ) {
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             const vec3 q = points[i] - h.centroid;
             fp64       d = 0;
             if( h.dimension == 2 ) {
@@ -4175,7 +4175,7 @@ namespace styx {
           }
           return most;
         }
-        const std::size_t mark    = scratch.pos();
+        const usize mark    = scratch.pos();
         const uint32      faces   = h.face_count;
         const uint32      corners = h.first[faces];
         const uint32      cells   = 6 * hull_error_cells * hull_error_cells;
@@ -4205,7 +4205,7 @@ namespace styx {
           start[c] = at;
         }
         const fp64 inner_sqr = inner * inner;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           const vec3 q = points[i] - h.centroid;
           if( dot( q, q ) < inner_sqr ) {
             continue; // within every face's plane
@@ -4241,7 +4241,7 @@ namespace styx {
       }
 
       inline fp64 hull_error_full(
-        const convex_hull &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        const convex_hull &h, const vec3 &centroid, const vec3 *points, usize n,
         mem::arena_ref scratch
       ) {
         const hull_error_view v = { h.x,
@@ -4260,7 +4260,7 @@ namespace styx {
       // The error of a hull converted from the form, measured on the form: its faces are the
       // layout's.
       inline fp64 hull_error_form(
-        const hull_form &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const hull_form &h, const vec3 *points, usize n, mem::arena_ref scratch
       ) {
         const hull_error_view v = {
           h.x,          h.y,         h.z,       h.normals, h.face_first, h.corners, h.vertex_count,
@@ -4270,11 +4270,11 @@ namespace styx {
       }
 
       inline fp64 hull_error_polygons(
-        const polygon_hull &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        const polygon_hull &h, const vec3 &centroid, const vec3 *points, usize n,
         mem::arena_ref scratch
       ) {
         // The error view reads vec3 normals: gathered in scratch, given back after.
-        const std::size_t mark    = scratch.pos();
+        const usize mark    = scratch.pos();
         vec3             *normals = scratch.push_array<vec3>( h.face_count );
         for( uint32 f = 0; f < h.face_count; ++f ) {
           normals[f] = vec3( h.nx[f], h.ny[f], h.nz[f] );
@@ -4296,13 +4296,13 @@ namespace styx {
 
       // The lean hull's faces are walked into corner lists in scratch first, given back after.
       inline fp64 hull_error_lean(
-        const hull_data &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        const hull_data &h, const vec3 &centroid, const vec3 *points, usize n,
         mem::arena_ref scratch
       ) {
-        const std::size_t mark    = scratch.pos();
-        uint32           *first   = scratch.push_array<uint32>( std::size_t( h.face_count ) + 1 );
+        const usize mark    = scratch.pos();
+        uint32           *first   = scratch.push_array<uint32>( usize( h.face_count ) + 1 );
         uint32           *corners = scratch.push_array<uint32>(
-          std::size_t( hull_face_corners( h ) ) + std::size_t( h.vertex_count )
+          usize( hull_face_corners( h ) ) + usize( h.vertex_count )
         );
         first[0] = 0;
         for( uint32 f = 0; f < h.face_count; ++f ) {
@@ -4605,7 +4605,7 @@ namespace styx {
           return r;
         }
         const fp64        flat = 64 * b.eps; // faces this close to one plane are one polygon
-        const std::size_t mark = scratch.pos();
+        const usize mark = scratch.pos();
         const uint32      room = 2 * n + 8;
         b.faces                = scratch.push_array<qh_plain_face>( room );
         b.rim                  = scratch.push_array<qh_plain_rim>( room );
@@ -4746,7 +4746,7 @@ namespace styx {
       // A build's result and what it did, for make_convex_hull's and make_hull_data's reports.
       struct qh_build {
         qh_result   hull;
-        std::size_t build_points; // the points the build ran on, after the filter
+        usize build_points; // the points the build ran on, after the filter
       };
 
       // The build with the given options. `full`: the full hull (convex_hull), else the lean one.
@@ -4754,7 +4754,7 @@ namespace styx {
       // out. Its vertices' input indices are the caller's: after the filter, whose survivors keep
       // their input order, one pass over both maps them back.
       inline qh_build quickhull(
-        const vec3 *points, std::size_t n, mem::arena_ref out, bool full,
+        const vec3 *points, usize n, mem::arena_ref out, bool full,
         const quickhull_options &options, mem::arena_ref scratch, bool form_only = false
       ) {
         const qh_target target =
@@ -4779,7 +4779,7 @@ namespace styx {
         const bool       prune  = options.interior != hull_interior_none;
         qh_filter_limits limits = { options.filter_region_points, options.filter_stop, false };
         if( prune && n >= options.filter_points && n < 0x7fffffff ) {
-          const std::size_t mark = scratch.pos();
+          const usize mark = scratch.pos();
           vec3             *kept = scratch.push_array<vec3>( n );
           const uint32      left =
             qh_filter( points, uint32( n ), kept, options.filter_levels, limits, scratch );
@@ -4789,7 +4789,7 @@ namespace styx {
             );
             if( form_only ) {
               uint32     *input = const_cast<uint32 *>( r.form.input ); // the form's, in scratch
-              std::size_t i     = 0;                                    // in points
+              usize i     = 0;                                    // in points
               uint32      j     = 0;                                    // in kept
               for( uint32 v = 0; v < r.form.vertex_count; ++v ) {
                 // the vertices are in kept's order; kept[j] is the next survivor at or after i
@@ -4846,11 +4846,11 @@ namespace styx {
       };
 
       inline gh_points gh_make_points(
-        const vec3 *points, std::size_t n, fp64 resolution, mem::arena_ref scratch
+        const vec3 *points, usize n, fp64 resolution, mem::arena_ref scratch
       ) {
         gh_points s;
         vec3      lo = points[0], hi = points[0];
-        for( std::size_t i = 1; i < n; ++i ) {
+        for( usize i = 1; i < n; ++i ) {
           const vec3 &p = points[i];
           lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
           hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
@@ -5275,7 +5275,7 @@ namespace styx {
       // outside the input: its vertices against the input's exact hull).
       struct gh_built {
         hull_form   form;
-        std::size_t build_points; // the distinct grid points
+        usize build_points; // the distinct grid points
         fp64        error     = -1;
         fp64        overshoot = -1;
       };
@@ -5304,13 +5304,13 @@ namespace styx {
       }
 
       inline gh_built grid_hull_form(
-        const vec3 *points, std::size_t n, const grid_hull_options &options, mem::arena_ref scratch
+        const vec3 *points, usize n, const grid_hull_options &options, mem::arena_ref scratch
       ) {
         const bool measure = options.measure_error;
         fp64       r       = std::floor( options.resolution );
         r                  = r < 1 ? 1 : ( r > gh_resolution_limit ? gh_resolution_limit : r );
         gh_points s        = gh_make_points( points, n, r, scratch );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           gh_add( s, points[i], r );
         }
         if( s.count >= options.filter_points ) {
@@ -5335,7 +5335,7 @@ namespace styx {
         }
         if( measure ) {
           g.error                = hull_error_form( g.form, points, n, scratch );
-          const std::size_t mark = scratch.pos();
+          const usize mark = scratch.pos();
           quickhull_options exact;
           exact.tolerance      = 0;
           const qh_build input = quickhull( points, n, scratch, false, exact, scratch, true );
@@ -5352,7 +5352,7 @@ namespace styx {
       struct hull_cover_points {
         const vec3 *points;
         uint32      count;
-        std::size_t build_points;   // the budget build's
+        usize build_points;   // the budget build's
         bool        budget_reached; // the budget build's
       };
 
@@ -5382,7 +5382,7 @@ namespace styx {
         const vec3 *normals, const fp64 *offsets, uint32 count, const vec3 &centre, vec3 *out,
         uint32 room, mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos();
+        const usize mark = scratch.pos();
         vec3             *dual = scratch.push_array<vec3>( count );
         for( uint32 f = 0; f < count; ++f ) {
           dual[f] = normals[f] / offsets[f];
@@ -5500,7 +5500,7 @@ namespace styx {
       // principal axes, cut each time by the exact hull's plane it stands furthest beyond,
       // until the next cut would take it over the budget or none stands out. In scratch.
       inline hull_cover_points hull_crop(
-        const vec3 *points, std::size_t n, const quickhull_options &options, mem::arena_ref scratch
+        const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
         hull_cover_points r     = { nullptr, 0, 0, false };
         quickhull_options exact = options;
@@ -5531,8 +5531,8 @@ namespace styx {
         const uint32 plane_room =
           options.face_limit != 0 ? ( options.face_limit < 6 ? 6 : options.face_limit ) : nf + 6;
         // The planes so far: the box's six, then the cuts.
-        vec3           *normals = scratch.push_array<vec3>( std::size_t( nf ) + 6 );
-        fp64           *planes  = scratch.push_array<fp64>( std::size_t( nf ) + 6 );
+        vec3           *normals = scratch.push_array<vec3>( usize( nf ) + 6 );
+        fp64           *planes  = scratch.push_array<fp64>( usize( nf ) + 6 );
         const hull_axes axes    = hull_principal_axes( h );
         fp64            scale   = 0;
         for( int i = 0; i < 3; ++i ) {
@@ -5631,7 +5631,7 @@ namespace styx {
 
       // The covering hull's points (hull_cover), in scratch.
       inline hull_cover_points hull_cover(
-        const vec3 *points, std::size_t n, const quickhull_options &options, mem::arena_ref scratch
+        const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
         hull_cover_points r = { nullptr, 0, 0, false };
         if( !hull_covers( options ) || n == 0 || n > 0xffffffffu ) {
@@ -5649,9 +5649,9 @@ namespace styx {
       };
 
       inline hull_cover_measures hull_cover_measure(
-        const hull_cover_points &c, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const hull_cover_points &c, const vec3 *points, usize n, mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos();
+        const usize mark = scratch.pos();
         quickhull_options exact;
         exact.tolerance       = 0;
         hull_cover_measures r = { 0, 0 };
@@ -5678,7 +5678,7 @@ namespace styx {
       // direction's length doesn't change which point is furthest along it. One pass over the
       // points keeps, for every direction, the furthest point so far (the first on a tie).
       inline ss_points ss_sample(
-        const vec3 *points, std::size_t n, uint32 steps, mem::arena_ref scratch
+        const vec3 *points, usize n, uint32 steps, mem::arena_ref scratch
       ) {
         const uint32 s     = steps < 1 ? 1 : ( steps > ss_steps_limit ? ss_steps_limit : steps );
         const uint32 count = 24 * s * s + 2;
@@ -5705,7 +5705,7 @@ namespace styx {
           best[k] = dx[k] * points[0].x + dy[k] * points[0].y + dz[k] * points[0].z;
           pick[k] = 0;
         }
-        for( std::size_t i = 1; i < n; ++i ) {
+        for( usize i = 1; i < n; ++i ) {
           const fp64   px = points[i].x, py = points[i].y, pz = points[i].z;
           const uint32 at = uint32( i );
           for( uint32 k = 0; k < count; ++k ) {
@@ -5718,7 +5718,7 @@ namespace styx {
         }
         // Each picked point once, in input order.
         uint8 *taken = scratch.push_array<uint8>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           taken[i] = 0;
         }
         uint32 found = 0;
@@ -5727,7 +5727,7 @@ namespace styx {
           taken[pick[k]] = 1;
         }
         ss_points r = { scratch.push_array<vec3>( found ), 0 };
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( taken[i] != 0 ) {
             r.points[r.count++] = points[i];
           }
@@ -5746,7 +5746,7 @@ namespace styx {
       // The report of a build on the support points, made the input's: the error, measured by
       // the caller, is against the whole input; the overshoot is 0 unless the hull covers.
       inline void ss_report(
-        hull_build_report &r, std::size_t input, const ss_points &s,
+        hull_build_report &r, usize input, const ss_points &s,
         const support_sample_options &sample
       ) {
         r.input_points = input;

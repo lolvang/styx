@@ -8,8 +8,8 @@ namespace styx {
     namespace avx {
 
       struct lanes {
-        static constexpr std::size_t width = 4;
-        using reg                          = __m256d;
+        static constexpr usize width = 4;
+        using reg                    = __m256d;
 
         static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
           return _mm256_add_pd( a, b );
@@ -87,7 +87,7 @@ namespace styx {
         }
 
         // The indices of the points load_aos and load take from i, as doubles (exact below 2^53).
-        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg indices( usize i, usize e ) {
           return _mm256_setr_pd(
             fp64( i ), fp64( i + 1 < e ? i + 1 : i ), fp64( i + 2 < e ? i + 2 : i ),
             fp64( i + 3 < e ? i + 3 : i )
@@ -98,7 +98,7 @@ namespace styx {
         // Points i to i + 3 of an array of vec3 (each [ x y z 0 ]), transposed into x, y and z;
         // past e, point i again.
         static STYX_FORCE_INLINE void load_aos(
-          const vec3 *p, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, usize e, reg &x, reg &y, reg &z
         ) {
           const __m256d p0 = p[i].s;
           const __m256d p1 = p[i + 1 < e ? i + 1 : i].s;
@@ -116,7 +116,7 @@ namespace styx {
 
         // Points i to i + 3, all there (no clamps), transposed as load_aos does.
         static STYX_FORCE_INLINE void load_aos_full(
-          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, reg &x, reg &y, reg &z
         ) {
           const __m256d t0 = _mm256_unpacklo_pd( p[i].s, p[i + 1].s );
           const __m256d t1 = _mm256_unpackhi_pd( p[i].s, p[i + 1].s );
@@ -130,7 +130,7 @@ namespace styx {
         // Points p[idx[0]], p[idx[s]], p[idx[2 s]], p[idx[3 s]] (s = stride), all four, transposed:
         // for padded arrays, no clamps.
         static STYX_FORCE_INLINE void gather_aos_full(
-          const vec3 *p, const uint32 *idx, std::size_t stride, reg &x, reg &y, reg &z
+          const vec3 *p, const uint32 *idx, usize stride, reg &x, reg &y, reg &z
         ) {
           const __m256d p0 = p[idx[0]].s;
           const __m256d p1 = p[idx[stride]].s;
@@ -147,7 +147,7 @@ namespace styx {
 
         // The first count (1 to 4) lanes of x, y and z as vec3s (w = 0), and of a as doubles.
         static STYX_FORCE_INLINE void store_aos(
-          vec3 *out, std::size_t count, const reg &x, const reg &y, const reg &z
+          vec3 *out, usize count, const reg &x, const reg &y, const reg &z
         ) {
           const __m256d w  = _mm256_setzero_pd();
           const __m256d t0 = _mm256_unpacklo_pd( x, y ); // [ x0 y0 x2 y2 ]
@@ -165,7 +165,7 @@ namespace styx {
             out[3].s = _mm256_permute2f128_pd( t1, t3, 0x31 );
           }
         }
-        static STYX_FORCE_INLINE void store( fp64 *out, std::size_t count, const reg &a ) {
+        static STYX_FORCE_INLINE void store( fp64 *out, usize count, const reg &a ) {
           if( count == 4 ) {
             _mm256_storeu_pd( out, a );
             return;
@@ -184,7 +184,7 @@ namespace styx {
         // Points i to i + 3 of records stride doubles apart, each starting with x, y and z (stride
         // 4 for vec3s), transposed; past e, point i again.
         static STYX_FORCE_INLINE void load_strided(
-          const fp64 *p, std::size_t stride, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+          const fp64 *p, usize stride, usize i, usize e, reg &x, reg &y, reg &z
         ) {
           const fp64   *p0 = p + i * stride;
           const fp64   *p1 = p + ( i + 1 < e ? i + 1 : i ) * stride;
@@ -202,7 +202,7 @@ namespace styx {
         }
 
         // The first count (1 to 4) lanes, whole numbers below 2^31, as uint32s.
-        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t count, const reg &a ) {
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, usize count, const reg &a ) {
           const __m128i v = _mm256_cvttpd_epi32( a );
           if( count == 4 ) {
             _mm_storeu_si128( reinterpret_cast<__m128i *>( out ), v );
@@ -220,7 +220,7 @@ namespace styx {
         // Values i to i + 3 of an array; past e, value i again.
         // Values i to i + 3, all there.
         static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return _mm256_loadu_pd( a ); }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize e ) {
           if( i + 4 <= e ) {
             return _mm256_loadu_pd( a + i );
           }
@@ -230,7 +230,7 @@ namespace styx {
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) {
           return _mm256_cvtps_pd( _mm_loadu_ps( a ) );
         }
-        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize e ) {
           if( i + 4 <= e ) {
             return loadu( a + i );
           }
@@ -240,8 +240,8 @@ namespace styx {
       // fp32 lanes: 8 floats in an __m256, for scans that compute in fp32 (the float-shapes
       // plan's mixed precision). Only what those scans use.
       struct lanes_f {
-        static constexpr std::size_t width = 8;
-        using reg                          = __m256;
+        static constexpr usize width = 8;
+        using reg                    = __m256;
 
         static STYX_FORCE_INLINE reg set1( fp32 a ) { return _mm256_set1_ps( a ); }
         static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
@@ -285,9 +285,9 @@ namespace styx {
         }
         static STYX_FORCE_INLINE reg iota() { return _mm256_setr_ps( 0, 1, 2, 3, 4, 5, 6, 7 ); }
         // Lanes i to i + 7 as floats; past e, i.
-        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg indices( usize i, usize e ) {
           alignas( 32 ) fp32 v[8];
-          for( std::size_t k = 0; k < 8; ++k ) {
+          for( usize k = 0; k < 8; ++k ) {
             v[k] = fp32( i + k < e ? i + k : i );
           }
           return _mm256_load_ps( v );
@@ -295,12 +295,12 @@ namespace styx {
         // Values i to i + 7, all there.
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return _mm256_loadu_ps( a ); }
         // Values i to i + 7; past e, value i again.
-        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize e ) {
           if( i + 8 <= e ) {
             return _mm256_loadu_ps( a + i );
           }
           alignas( 32 ) fp32 v[8];
-          for( std::size_t k = 0; k < 8; ++k ) {
+          for( usize k = 0; k < 8; ++k ) {
             v[k] = a[i + k < e ? i + k : i];
           }
           return _mm256_load_ps( v );
@@ -311,12 +311,12 @@ namespace styx {
             _mm256_cvtpd_ps( _mm256_loadu_pd( a + 4 ) ), _mm256_cvtpd_ps( _mm256_loadu_pd( a ) )
           );
         }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize e ) {
           if( i + 8 <= e ) {
             return loadu( a + i );
           }
           alignas( 32 ) fp32 v[8];
-          for( std::size_t k = 0; k < 8; ++k ) {
+          for( usize k = 0; k < 8; ++k ) {
             v[k] = fp32( a[i + k < e ? i + k : i] );
           }
           return _mm256_load_ps( v );

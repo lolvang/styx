@@ -27,6 +27,8 @@
 #include <new>
 
 #include "../../src/styx.h"
+
+using styx::usize;
 #include "../compiler.h"
 
 namespace mem = styx::mem;
@@ -34,14 +36,14 @@ using uchar   = unsigned char;
 using u32     = unsigned int;
 using u64     = unsigned long long;
 
-typedef int ( *compare_fn )( const uchar *, const uchar *, std::size_t );
+typedef int ( *compare_fn )( const uchar *, const uchar *, usize );
 
 #if defined( VECMATH_HAS_AVX512 )
-constexpr std::size_t cmp_width = 64;
+constexpr usize cmp_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
-constexpr std::size_t cmp_width = 32;
+constexpr usize cmp_width = 32;
 #else
-constexpr std::size_t cmp_width = 16;
+constexpr usize cmp_width = 16;
 #endif
 
 inline u32 load_be32( const uchar *p ) {
@@ -74,8 +76,8 @@ inline unsigned ctz64( u64 x ) {
 inline int order( u64 x, u64 y ) { return ( x > y ) - ( x < y ); }
 
 // The mask of the bytes that differ in the W bytes at a and b, bit i for byte i.
-template <std::size_t W> inline u64 neq( const uchar *a, const uchar *b );
-template <> inline u64              neq<16>( const uchar *a, const uchar *b ) {
+template <usize W> inline u64 neq( const uchar *a, const uchar *b );
+template <> inline u64        neq<16>( const uchar *a, const uchar *b ) {
   __m128i x = _mm_loadu_si128( reinterpret_cast<const __m128i *>( a ) );
   __m128i y = _mm_loadu_si128( reinterpret_cast<const __m128i *>( b ) );
   return u64( unsigned( _mm_movemask_epi8( _mm_cmpeq_epi8( x, y ) ) ) ^ 0xFFFFu );
@@ -94,7 +96,7 @@ template <> inline u64 neq<64>( const uchar *a, const uchar *b ) {
 #endif
 
 // The mask of the V <= 64 differing bytes, in registers of W.
-template <std::size_t V, std::size_t W> inline u64 block_neq( const uchar *a, const uchar *b ) {
+template <usize V, usize W> inline u64 block_neq( const uchar *a, const uchar *b ) {
   if constexpr( V == W ) {
     return neq<W>( a, b );
   } else {
@@ -105,17 +107,17 @@ template <std::size_t V, std::size_t W> inline u64 block_neq( const uchar *a, co
 
 // The order of a[i] and b[i] with no branch; i == n (no difference) reads byte 0, which then
 // agrees.
-inline int order_at( const uchar *a, const uchar *b, std::size_t i, std::size_t n ) {
-  std::size_t j = i == n ? 0 : i;
+inline int order_at( const uchar *a, const uchar *b, usize i, usize n ) {
+  usize j = i == n ? 0 : i;
   return ( a[j] > b[j] ) - ( a[j] < b[j] );
 }
 
 // The first differing byte of the V bytes at a and b, plus at, or first when they agree (a
 // conditional move, not a branch: the top bit keeps ctz defined for a zero mask).
-template <std::size_t V, std::size_t W>
-inline std::size_t first_at( const uchar *a, const uchar *b, std::size_t at, std::size_t first ) {
-  u64         d = block_neq<V, W>( a + at, b + at );
-  std::size_t i = at + ctz64( d | ( u64( 1 ) << 63 ) );
+template <usize V, usize W>
+inline usize first_at( const uchar *a, const uchar *b, usize at, usize first ) {
+  u64   d = block_neq<V, W>( a + at, b + at );
+  usize i = at + ctz64( d | ( u64( 1 ) << 63 ) );
   return d != 0 ? i : first;
 }
 
@@ -124,21 +126,21 @@ inline std::size_t first_at( const uchar *a, const uchar *b, std::size_t at, std
 // block, in that order, with a difference holds the first differing byte (every byte before it lies
 // in an earlier block or before it in this one), so a chain of conditional moves from the last
 // block to the first finds it with no branch.
-template <std::size_t V> inline int quad_order( const uchar *a, const uchar *b, std::size_t n ) {
-  constexpr std::size_t w     = V < cmp_width ? V : cmp_width;
-  std::size_t           last  = n - V;
-  std::size_t           q     = ( last + 2 ) / 3;
-  std::size_t           q2    = 2 * q < last ? 2 * q : last;
-  std::size_t           first = n;
-  first                       = first_at<V, w>( a, b, last, first );
-  first                       = first_at<V, w>( a, b, q2, first );
-  first                       = first_at<V, w>( a, b, q, first );
-  first                       = first_at<V, w>( a, b, 0, first );
+template <usize V> inline int quad_order( const uchar *a, const uchar *b, usize n ) {
+  constexpr usize w     = V < cmp_width ? V : cmp_width;
+  usize           last  = n - V;
+  usize           q     = ( last + 2 ) / 3;
+  usize           q2    = 2 * q < last ? 2 * q : last;
+  usize           first = n;
+  first                 = first_at<V, w>( a, b, last, first );
+  first                 = first_at<V, w>( a, b, q2, first );
+  first                 = first_at<V, w>( a, b, q, first );
+  first                 = first_at<V, w>( a, b, 0, first );
   return order_at( a, b, first, n );
 }
 
 // Below 16 bytes, branch-free within each class: the bytes as big-endian numbers.
-inline int short_order( const uchar *a, const uchar *b, std::size_t n ) {
+inline int short_order( const uchar *a, const uchar *b, usize n ) {
   if( n < 4 ) {
     if( n == 0 ) {
       return 0;
@@ -158,35 +160,35 @@ inline int short_order( const uchar *a, const uchar *b, std::size_t n ) {
 }
 
 // From 4 registers up: four per step, stopping at the first difference, then four ending at n.
-inline int long_order( const uchar *a, const uchar *b, std::size_t n ) {
-  constexpr std::size_t W = cmp_width;
-  std::size_t           i = 0;
+inline int long_order( const uchar *a, const uchar *b, usize n ) {
+  constexpr usize W = cmp_width;
+  usize           i = 0;
   for( ; i + 4 * W <= n; i += 4 * W ) {
-    for( std::size_t k = 0; k < 4; ++k ) {
+    for( usize k = 0; k < 4; ++k ) {
       u64 d = neq<W>( a + i + k * W, b + i + k * W );
       if( d != 0 ) {
-        std::size_t j = i + k * W + ctz64( d );
+        usize j = i + k * W + ctz64( d );
         return a[j] < b[j] ? -1 : 1;
       }
     }
   }
-  for( std::size_t k = 0; k < 4; ++k ) {
-    std::size_t at = n - 4 * W + k * W;
-    u64         d  = neq<W>( a + at, b + at );
+  for( usize k = 0; k < 4; ++k ) {
+    usize at = n - 4 * W + k * W;
+    u64   d  = neq<W>( a + at, b + at );
     if( d != 0 ) {
-      std::size_t j = at + ctz64( d );
+      usize j = at + ctz64( d );
       return a[j] < b[j] ? -1 : 1;
     }
   }
   return 0;
 }
 
-NOINL int kit_v_memcmp( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_v_memcmp( const uchar *a, const uchar *b, usize n ) {
   int c = std::memcmp( a, b, n );
   return ( c > 0 ) - ( c < 0 );
 }
 
-NOINL int kit_v_quad( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_v_quad( const uchar *a, const uchar *b, usize n ) {
   if( n < 16 ) {
     return short_order( a, b, n );
   }
@@ -201,7 +203,7 @@ NOINL int kit_v_quad( const uchar *a, const uchar *b, std::size_t n ) {
 
 #if defined( VECMATH_HAS_AVX512 )
 // Below 64 bytes one masked compare of the n bytes; quad from there.
-NOINL int kit_v_hybrid( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_v_hybrid( const uchar *a, const uchar *b, usize n ) {
   if( n < 64 ) {
     __mmask64 k = _bzhi_u64( ~u64( 0 ), unsigned( n ) );
     u64       d = _mm512_mask_cmpneq_epi8_mask(
@@ -214,18 +216,18 @@ NOINL int kit_v_hybrid( const uchar *a, const uchar *b, std::size_t n ) {
   }
   return long_order( a, b, n );
 }
-NOINL int kit_v_masked( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL int kit_v_masked( const uchar *a, const uchar *b, usize n ) {
   if( n >= 256 ) {
     return long_order( a, b, n );
   }
-  for( std::size_t i = 0;; i += 64 ) {
-    std::size_t left = n - i;
-    __mmask64   k    = left >= 64 ? ~__mmask64( 0 ) : _bzhi_u64( ~u64( 0 ), unsigned( left ) );
-    u64         d    = _mm512_mask_cmpneq_epi8_mask(
+  for( usize i = 0;; i += 64 ) {
+    usize     left = n - i;
+    __mmask64 k    = left >= 64 ? ~__mmask64( 0 ) : _bzhi_u64( ~u64( 0 ), unsigned( left ) );
+    u64       d    = _mm512_mask_cmpneq_epi8_mask(
       k, _mm512_maskz_loadu_epi8( k, a + i ), _mm512_maskz_loadu_epi8( k, b + i )
     );
     if( d != 0 ) {
-      std::size_t j = i + ctz64( d );
+      usize j = i + ctz64( d );
       return a[j] < b[j] ? -1 : 1;
     }
     if( left <= 64 ) {
@@ -235,9 +237,7 @@ NOINL int kit_v_masked( const uchar *a, const uchar *b, std::size_t n ) {
 }
 #endif
 
-NOINL int kit_v_styx( const uchar *a, const uchar *b, std::size_t n ) {
-  return mem::compare( a, b, n );
-}
+NOINL int kit_v_styx( const uchar *a, const uchar *b, usize n ) { return mem::compare( a, b, n ); }
 
 struct variant {
   const char *name;
@@ -254,24 +254,24 @@ const variant variants[] = {
   { "styx", kit_v_styx },
 };
 // clang-format on
-constexpr std::size_t n_variants = sizeof( variants ) / sizeof( variants[0] );
+constexpr usize n_variants = sizeof( variants ) / sizeof( variants[0] );
 
 // 64 Ki compares: a length of one byte, an offset of two and which b to compare with.
-constexpr std::size_t n_tests = 65536;
-unsigned char         g_lengths[n_tests];
-unsigned short        g_offsets[n_tests];
-unsigned char         g_which[n_tests];
+constexpr usize n_tests = 65536;
+unsigned char   g_lengths[n_tests];
+unsigned short  g_offsets[n_tests];
+unsigned char   g_which[n_tests];
 
 // ns per compare against b[0] or b[1] as g_which says, fastest of five samples; *sum is the sum
 // of the results, which must match.
 double time_tests( compare_fn fn, const uchar *a, const uchar *const b[2], long long *sum ) {
-  constexpr std::size_t rounds = 16;
-  double                best   = 1e30;
+  constexpr usize rounds = 16;
+  double          best   = 1e30;
   for( int sample = 0; sample < 5; ++sample ) {
     long long s  = 0;
     auto      t0 = std::chrono::steady_clock::now();
-    for( std::size_t r = 0; r < rounds; ++r ) {
-      for( std::size_t i = 0; i < n_tests; ++i ) {
+    for( usize r = 0; r < rounds; ++r ) {
+      for( usize i = 0; i < n_tests; ++i ) {
         s += fn( a + g_offsets[i], b[g_which[i]] + g_offsets[i], g_lengths[i] );
       }
     }
@@ -286,11 +286,11 @@ double time_tests( compare_fn fn, const uchar *a, const uchar *const b[2], long 
   return best;
 }
 
-volatile std::size_t g_n; // the size, read at run time so no call sees a constant
+volatile usize g_n; // the size, read at run time so no call sees a constant
 
 // ns per compare of n equal bytes, fastest of five samples.
-double time_size( compare_fn fn, const uchar *a, const uchar *b, std::size_t n ) {
-  std::size_t reps = ( std::size_t( 256 ) << 20 ) / ( n ? n : 1 );
+double time_size( compare_fn fn, const uchar *a, const uchar *b, usize n ) {
+  usize reps = ( usize( 256 ) << 20 ) / ( n ? n : 1 );
   if( reps < 64 ) {
     reps = 64;
   }
@@ -302,7 +302,7 @@ double time_size( compare_fn fn, const uchar *a, const uchar *b, std::size_t n )
     long long s = 0;
     g_n         = n;
     auto t0     = std::chrono::steady_clock::now();
-    for( std::size_t r = 0; r < reps; ++r ) {
+    for( usize r = 0; r < reps; ++r ) {
       s += fn( a, b, g_n );
     }
     auto   t1 = std::chrono::steady_clock::now();
@@ -321,11 +321,11 @@ double time_size( compare_fn fn, const uchar *a, const uchar *b, std::size_t n )
 // difference, both ways round, with bytes above 0x7F (an unsigned compare).
 bool check() {
   static uchar a[1024], b[1024];
-  for( std::size_t i = 0; i < sizeof( a ); ++i ) {
+  for( usize i = 0; i < sizeof( a ); ++i ) {
     a[i] = b[i] = uchar( i * 37 + 11 );
   }
-  for( std::size_t n = 0; n <= 600; ++n ) {
-    for( std::size_t p = 0; p <= n; ++p ) {
+  for( usize n = 0; n <= 600; ++n ) {
+    for( usize p = 0; p <= n; ++p ) {
       uchar keep = b[3 + p];
       if( p < n ) {
         b[3 + p] = uchar( a[3 + p] ^ 0x80 );
@@ -357,12 +357,12 @@ bool check() {
 // clock's own cost swamps a short compare), the fastest of five batches counting. Prints ns per
 // compare and the GB/s scanned up to the flip.
 void flip_table() {
-  constexpr std::size_t size = std::size_t( 16 ) << 20;
+  constexpr usize size = usize( 16 ) << 20;
   uchar *a = static_cast<uchar *>( ::operator new( size + 8192, std::align_val_t( 4096 ) ) ) + 7;
   uchar *b =
     static_cast<uchar *>( ::operator new( size + 8192, std::align_val_t( 4096 ) ) ) + 2048 + 13;
   unsigned int rng = 98765;
-  for( std::size_t i = 0; i < size; ++i ) {
+  for( usize i = 0; i < size; ++i ) {
     rng  = rng * 1664525u + 1013904223u;
     a[i] = b[i] = uchar( rng >> 24 );
   }
@@ -376,16 +376,16 @@ void flip_table() {
     "%20s %12s %12s %9s %9s %8s\n", "flip at bytes", "memcmp ns", "styx ns", "memcmp GB/s",
     "styx GB/s", "speedup"
   );
-  for( std::size_t lo = 64; lo < size; lo *= 2 ) {
-    std::size_t hi     = 2 * lo < size ? 2 * lo : size;
-    std::size_t trials = ( std::size_t( 256 ) << 20 ) / lo; // about 256 MiB scanned per batch
-    trials             = trials < 32 ? 32 : trials > 65536 ? 65536 : trials;
-    static std::size_t at[65536];
-    static uchar       bit[65536];
-    double             sum_at = 0;
-    for( std::size_t t = 0; t < trials; ++t ) {
+  for( usize lo = 64; lo < size; lo *= 2 ) {
+    usize hi     = 2 * lo < size ? 2 * lo : size;
+    usize trials = ( usize( 256 ) << 20 ) / lo; // about 256 MiB scanned per batch
+    trials       = trials < 32 ? 32 : trials > 65536 ? 65536 : trials;
+    static usize at[65536];
+    static uchar bit[65536];
+    double       sum_at = 0;
+    for( usize t = 0; t < trials; ++t ) {
       rng    = rng * 1664525u + 1013904223u;
-      at[t]  = lo + std::size_t( ( u64( rng ) * u64( hi - lo ) ) >> 32 );
+      at[t]  = lo + usize( ( u64( rng ) * u64( hi - lo ) ) >> 32 );
       rng    = rng * 1664525u + 1013904223u;
       bit[t] = uchar( 1u << ( rng >> 29 ) );
       sum_at += double( at[t] );
@@ -397,7 +397,7 @@ void flip_table() {
       for( int sample = 0; sample < 5; ++sample ) {
         long long check = 0;
         auto      t0    = std::chrono::steady_clock::now();
-        for( std::size_t t = 0; t < trials; ++t ) {
+        for( usize t = 0; t < trials; ++t ) {
           b[at[t]] ^= bit[t];
           check += fns[f]( a, b, size ) != 0;
           b[at[t]] ^= bit[t];
@@ -429,13 +429,13 @@ int main( int argc, char **argv ) {
   if( !check() ) {
     return 1;
   }
-  constexpr std::size_t max_n = std::size_t( 64 ) << 10;
-  constexpr std::size_t alloc = max_n + 8192;
-  uchar *a  = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
-  uchar *b  = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
-  uchar *lo = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
-  uchar *hi = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
-  for( std::size_t i = 0; i < alloc; ++i ) {
+  constexpr usize max_n = usize( 64 ) << 10;
+  constexpr usize alloc = max_n + 8192;
+  uchar          *a     = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
+  uchar          *b     = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
+  uchar          *lo    = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
+  uchar          *hi    = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
+  for( usize i = 0; i < alloc; ++i ) {
     a[i] = b[i] = lo[i] = hi[i] = uchar( i * 37 );
   }
 
@@ -456,11 +456,11 @@ int main( int argc, char **argv ) {
   // lo and hi differ from a at diff_at, lo with a smaller byte, hi with a greater one; each
   // differ test starts p bytes before it (p random below the length) and compares against lo or
   // hi at random.
-  constexpr std::size_t diff_at = 4096 + 256;
-  lo[diff_at]                   = uchar( a[diff_at] - 1 );
-  hi[diff_at]                   = uchar( a[diff_at] + 1 );
+  constexpr usize diff_at = 4096 + 256;
+  lo[diff_at]             = uchar( a[diff_at] - 1 );
+  hi[diff_at]             = uchar( a[diff_at] + 1 );
   struct range {
-    std::size_t lo, hi;
+    usize lo, hi;
   } ranges[] = { { 0, 8 }, { 0, 16 }, { 6, 20 }, { 16, 32 }, { 16, 64 }, { 0, 128 }, { 0, 255 } };
   for( int differ = 0; differ < 2; ++differ ) {
     std::printf(
@@ -474,21 +474,21 @@ int main( int argc, char **argv ) {
     std::printf( "\n" );
     unsigned int rng = 12345;
     for( auto &rg : ranges ) {
-      std::size_t first = differ && rg.lo == 0 ? 1 : rg.lo; // a difference needs a byte
-      for( std::size_t i = 0; i < n_tests; ++i ) {
-        rng           = rng * 1664525u + 1013904223u;
-        std::size_t n = first + ( rng >> 8 ) % ( rg.hi - first + 1 );
-        rng           = rng * 1664525u + 1013904223u;
-        std::size_t p = n != 0 ? ( rng >> 8 ) % n : 0;
-        g_lengths[i]  = uchar( n );
-        g_offsets[i]  = (unsigned short)( diff_at - p );
-        g_which[i]    = uchar( ( rng >> 30 ) & 1 );
+      usize first = differ && rg.lo == 0 ? 1 : rg.lo; // a difference needs a byte
+      for( usize i = 0; i < n_tests; ++i ) {
+        rng          = rng * 1664525u + 1013904223u;
+        usize n      = first + ( rng >> 8 ) % ( rg.hi - first + 1 );
+        rng          = rng * 1664525u + 1013904223u;
+        usize p      = n != 0 ? ( rng >> 8 ) % n : 0;
+        g_lengths[i] = uchar( n );
+        g_offsets[i] = (unsigned short)( diff_at - p );
+        g_which[i]   = uchar( ( rng >> 30 ) & 1 );
       }
       char label[32];
       std::snprintf( label, sizeof( label ), "%zu-%zu", first, rg.hi );
       std::printf( "%10s", label );
       long long expected = 0;
-      for( std::size_t v = 0; v < n_variants; ++v ) {
+      for( usize v = 0; v < n_variants; ++v ) {
         const uchar *const equal_b[2]  = { b, b };
         const uchar *const differ_b[2] = { lo, hi };
         long long          sum         = 0;
@@ -508,7 +508,7 @@ int main( int argc, char **argv ) {
   }
 
   // clang-format off
-  const std::size_t sizes[] = {
+  const usize sizes[] = {
     0, 1, 2, 3, 4, 7, 8, 12, 15, 16, 24, 31, 32, 33, 48, 63, 64, 96, 128, 192, 255,
     256, 384, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
   };
@@ -523,7 +523,7 @@ int main( int argc, char **argv ) {
     std::printf( " %9s", v.name );
   }
   std::printf( "\n" );
-  for( std::size_t n : sizes ) {
+  for( usize n : sizes ) {
     std::printf( "%10zu", n );
     for( auto &v : variants ) {
       std::printf( " %9.2f", time_size( v.fn, a + 7, b + 2048 + 13, n ) );

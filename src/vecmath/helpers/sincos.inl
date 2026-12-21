@@ -106,8 +106,8 @@ namespace styx {
 #else
       // The bits of a double, and back.
       union f64_bits {
-        fp64     d;
-        uint64_t u;
+        fp64   d;
+        uint64 u;
       };
 
       // The same operations in plain doubles and integers, for the scalar build (no SSE
@@ -121,10 +121,10 @@ namespace styx {
       // on random ones, against 4.2 for the SSE2 code on both).
       STYX_FORCE_INLINE sincos_res64 sincos_poly( fp64 angle ) {
         f64_bits a;
-        a.d               = angle;
-        uint64_t sign_sin = a.u & 0x8000000000000000ull;
-        fp64     x        = std::fabs( angle );
-        uint64_t j        = ( uint64_t( int32_t( x * FOPI ) ) + 1 ) & ~uint64_t( 1 ); // even
+        a.d             = angle;
+        uint64 sign_sin = a.u & 0x8000000000000000ull;
+        fp64   x        = std::fabs( angle );
+        uint64 j        = ( uint64( int32( x * FOPI ) ) + 1 ) & ~uint64( 1 ); // even
         // j as a double, exactly: j in the low bits of 2^52, then 2^52 subtracted. Not
         // fp64( j ): that is cvtsi2sd, which writes only the low half of its register, and where
         // clang picks a register the function got untouched from its caller, the conversion
@@ -148,8 +148,8 @@ namespace styx {
 #endif
 
         sign_sin ^= ( j & 4 ) << 61;
-        uint64_t sign_cos = ( ~( j - 2 ) & 4 ) << 61;
-        uint64_t poly     = ( ( j & 2 ) >> 1 ) - 1; // all ones in octants 0, 1 (mod 4)
+        uint64 sign_cos = ( ~( j - 2 ) & 4 ) << 61;
+        uint64 poly     = ( ( j & 2 ) >> 1 ) - 1; // all ones in octants 0, 1 (mod 4)
 
         fp64 z  = x * x;
         fp64 yc = C0;

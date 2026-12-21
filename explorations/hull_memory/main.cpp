@@ -26,7 +26,7 @@ using namespace styx::geometric;
 
 namespace {
   using build_fn = geometric::helpers::qh_result ( * )(
-    const vec3 *, std::size_t, geometric::helpers::qh_target, mem::arena_ref, bool, std::size_t
+    const vec3 *, usize, geometric::helpers::qh_target, mem::arena_ref, bool, usize
   );
 
   struct block_case {
@@ -70,9 +70,9 @@ namespace {
 
   uint64 hash_hull( const convex_hull *d ) {
     uint64 h   = 1469598103934665603ull;
-    auto   mix = [&]( const void *p, std::size_t k ) {
+    auto   mix = [&]( const void *p, usize k ) {
       const unsigned char *b = static_cast<const unsigned char *>( p );
-      for( std::size_t j = 0; j < k; ++j ) {
+      for( usize j = 0; j < k; ++j ) {
         h = ( h ^ b[j] ) * 1099511628211ull;
       }
     };

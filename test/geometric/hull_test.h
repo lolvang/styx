@@ -75,9 +75,9 @@ namespace styx {
 
     // The lean build's tolerance for these points: hull_default_tolerance of half their bounding
     // box diagonal (the hull's, as the hull holds the extreme points).
-    inline fp64 lean_tolerance( const vec3 *points, std::size_t n ) {
+    inline fp64 lean_tolerance( const vec3 *points, usize n ) {
       vec3 lo = points[0], hi = points[0];
-      for( std::size_t i = 1; i < n; ++i ) {
+      for( usize i = 1; i < n; ++i ) {
         lo =
           vec3( fmin( lo.x, points[i].x ), fmin( lo.y, points[i].y ), fmin( lo.z, points[i].z ) );
         hi =
@@ -93,8 +93,7 @@ namespace styx {
     // it; every input point lies at most the tolerance above every face; and a climb from any
     // vertex reaches the top vertex.
     inline bool pruned_hull(
-      const convex_hull_placed &full, const hull_data_placed &lean, const vec3 *points,
-      std::size_t n
+      const convex_hull_placed &full, const hull_data_placed &lean, const vec3 *points, usize n
     ) {
       const convex_hull &h     = *full.hull;
       const hull_data   &l     = *lean.hull;
@@ -104,7 +103,7 @@ namespace styx {
       for( uint32 v = 0; v < l.vertex_count; ++v ) {
         const vec3 p     = vec3( l.x[v], l.y[v], l.z[v] ) + lean.centroid;
         bool       input = false;
-        for( std::size_t i = 0; i < n && !input; ++i ) {
+        for( usize i = 0; i < n && !input; ++i ) {
           input = len( points[i] - p ) <= round;
         }
         if( !input || l.vertex_first[v + 1] - l.vertex_first[v] < 3 ) {
@@ -143,7 +142,7 @@ namespace styx {
             return false;
           }
         }
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( dot( nf, points[i] - lean.centroid ) - outer > tol + round ) {
             return false;
           }
@@ -170,13 +169,13 @@ namespace styx {
 
     // `hint`: the interior hint h was built with, for the lean hull (hints may change face order).
     inline hull_check check_hull(
-      const convex_hull_placed &full, const vec3 *points, std::size_t n,
+      const convex_hull_placed &full, const vec3 *points, usize n,
       hull_interior hint = hull_interior_unknown
     ) {
       const convex_hull &h   = *full.hull;
       hull_check         c   = { true, true, true, true, true, true, 0, 0 };
       fp64               big = 1;
-      for( std::size_t i = 0; i < n; ++i ) {
+      for( usize i = 0; i < n; ++i ) {
         big = len( points[i] ) > big ? len( points[i] ) : big;
       }
       fp64 tol       = 1e-9 * big;
@@ -208,7 +207,7 @@ namespace styx {
           vec3 p1 = vertex( h, h.face_vertices[k] ), p2 = vertex( h, h.face_vertices[k + 1] );
           c.area += len( cross( p1 - p0, p2 - p0 ) ) / 2;
         }
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( dot( h.normals[f], points[i] - full.centroid ) - offset > tol ) {
             c.contains = false;
           }
@@ -228,7 +227,7 @@ namespace styx {
       for( int i = 0; i < 300; ++i ) {
         vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         fp64 best = -DBL_MAX;
-        for( std::size_t k = 0; k < n; ++k ) {
+        for( usize k = 0; k < n; ++k ) {
           best = dot( points[k], d ) > best ? dot( points[k], d ) : best;
         }
         // the lean hull never stands outside the points, and inside by at most its tolerance
@@ -254,7 +253,7 @@ namespace styx {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 11 );
       vec3               points[808];
-      std::size_t        n = 0;
+      usize              n = 0;
       for( int i = 0; i < 8; ++i ) {
         points[n++] = vec3( 5 + ( i & 1 ? 1 : -1 ), i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
       }
@@ -306,10 +305,10 @@ namespace styx {
       return std::fabs( a - b ) <= tolerance * ( 1 + std::fabs( b ) );
     }
 
-    inline hull_measures measures_of( const vec3 *points, std::size_t n ) {
+    inline hull_measures measures_of( const vec3 *points, usize n ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       vec3f             *pf = a.push_array<vec3f>( n );
-      for( std::size_t i = 0; i < n; ++i ) {
+      for( usize i = 0; i < n; ++i ) {
         pf[i] = vec3f( fp32( points[i].x ), fp32( points[i].y ), fp32( points[i].z ) );
       }
       quickhull_options o;
@@ -400,7 +399,7 @@ namespace styx {
     TEST_CASE( "hull: a grid of points with points on its edges" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       vec3               points[125];
-      std::size_t        n = 0;
+      usize              n = 0;
       for( int x = 0; x < 5; ++x ) {
         for( int y = 0; y < 5; ++y ) {
           for( int z = 0; z < 5; ++z ) {
@@ -427,12 +426,12 @@ namespace styx {
         } while( len( d ) < 0.1 );
         sphere[i] = norm( d );
       }
-      const convex_hull_placed placed_h = make_convex_hull( sphere, std::size_t( points ), a, a );
+      const convex_hull_placed placed_h = make_convex_hull( sphere, usize( points ), a, a );
       const convex_hull       *h        = placed_h.hull;
       CHECK( h->vertex_count == uint32( points ) );
       CHECK( h->volume < 4 * M_PI / 3 );
       CHECK( h->volume > 4 * M_PI / 3 * ( points >= 1000 ? 0.97 : 0.9 ) );
-      check_all( check_hull( placed_h, sphere, std::size_t( points ) ) );
+      check_all( check_hull( placed_h, sphere, usize( points ) ) );
 
       // A 64-sided prism: two 64-gons and 64 rectangles.
       vec3 rings[128];
@@ -474,7 +473,7 @@ namespace styx {
 
     TEST_CASE( "hull: points on a sphere and two rings" ) { sphere_and_rings( 300, 10 ); }
 
-    inline void interior_hints( int count, std::size_t from ) {
+    inline void interior_hints( int count, usize from ) {
       // From a few hundred points the passes that drop inside points run (on CPUs with
       // AVX-512 the filter too); every hint must give the same hull, even a wrong one. `from`,
       // if not 0, starts the broad phase and the filter at that many points, so a small cloud
@@ -495,7 +494,7 @@ namespace styx {
       for( int set = 0; set < 2; ++set ) {
         // The ball with its sphere, then the sphere alone.
         const vec3        *pts   = set == 0 ? cloud : cloud + count / 2;
-        const std::size_t  n     = std::size_t( set == 0 ? count : count / 2 );
+        const usize        n     = usize( set == 0 ? count : count / 2 );
         const convex_hull *first = nullptr;
         for( hull_interior hint : hints ) {
           quickhull_options qh;
@@ -794,13 +793,13 @@ namespace styx {
       xor_shift::Rng32   rng( 29 );
       vec3               pts[300];
       for( int kind = 0; kind < 5; ++kind ) {
-        for( std::size_t n : { 4, 5, 6, 8, 12, 20, 40, 100, 300 } ) {
+        for( usize n : { 4, 5, 6, 8, 12, 20, 40, 100, 300 } ) {
           for( int seed = 0; seed < seeds; ++seed ) {
             vec3 centre[5];
             for( vec3 &c : centre ) {
               c = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
             }
-            for( std::size_t i = 0; i < n; ++i ) {
+            for( usize i = 0; i < n; ++i ) {
               const vec3 u( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
               const vec3 g(
                 u.x + rng.drand( -1, 1 ), u.y + rng.drand( -1, 1 ), u.z + rng.drand( -1, 1 )
@@ -844,7 +843,7 @@ namespace styx {
       xor_shift::Rng32   rng( 5 );
       vec3               pts[64];
       for( int kind = 0; kind < 6; ++kind ) {
-        std::size_t n = 0;
+        usize n = 0;
         // a box's corners, then its edge and side middles
         for( int x = -1; x <= 1; ++x ) {
           for( int y = -1; y <= 1; ++y ) {
@@ -858,17 +857,17 @@ namespace styx {
         }
         // 0, 2: exact; 1, 3: jittered by 1e-5; 4: every point twice, 1e-9 apart; 5: turned
         const fp64 jitter = kind == 1 || kind == 3 ? 1e-5 : 0;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           pts[i] += vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) * jitter;
         }
         if( kind == 4 ) {
-          for( std::size_t i = 0, m = n; i < m; ++i ) {
+          for( usize i = 0, m = n; i < m; ++i ) {
             pts[n++] = pts[i] + vec3( 1e-9, -1e-9, 1e-9 );
           }
         }
         if( kind == 5 ) {
           const quat q = norm( quat( 1, 2, 3, 4 ) );
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             pts[i] = rotate( pts[i], q );
           }
         }
@@ -931,11 +930,11 @@ namespace styx {
       for( const shape &s : shapes ) {
         debug_mesh m = make_debug_mesh( s.core, 0.01, a, work );
         vec3      *p = a.push_array<vec3>( m.positions.count );
-        for( std::size_t i = 0; i < m.positions.count; ++i ) {
+        for( usize i = 0; i < m.positions.count; ++i ) {
           p[i] = vec3( m.positions[i].x, m.positions[i].y, m.positions[i].z );
         }
         fp64 area = 0;
-        for( std::size_t i = 0; i + 2 < m.indices.count; i += 3 ) {
+        for( usize i = 0; i + 2 < m.indices.count; i += 3 ) {
           vec3 p0 = p[m.indices[i]], p1 = p[m.indices[i + 1]], p2 = p[m.indices[i + 2]];
           area += len( cross( p1 - p0, p2 - p0 ) ) / 2;
         }
@@ -963,17 +962,17 @@ namespace styx {
       mem::growing_arena b( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 11 );
       // A ball of 3,000 points runs the broad phase and, at v3 and v4, the filter.
-      const std::size_t n      = 3000;
-      vec3             *points = a.push_array<vec3>( n );
-      for( std::size_t i = 0; i < n; ++i ) {
+      const usize n      = 3000;
+      vec3       *points = a.push_array<vec3>( n );
+      for( usize i = 0; i < n; ++i ) {
         vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         while( len_sqr( p ) > 1 ) {
           p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         }
         points[i] = p;
       }
-      const std::size_t base    = a.pos();
-      const fp64        tols[3] = { hull_default_tolerance, 0, 1e-2 };
+      const usize base    = a.pos();
+      const fp64  tols[3] = { hull_default_tolerance, 0, 1e-2 };
       for( int t = 0; t < 3; ++t ) {
         const hull_data_placed placed_old =
           make_hull_data( points, n, a, a, hull_interior_unknown, tols[t] );
@@ -988,7 +987,7 @@ namespace styx {
         CHECK(
           std::memcmp(
             r.hull->vertex_neighbours, old->vertex_neighbours,
-            4 * std::size_t( old->vertex_first[old->vertex_count] )
+            4 * usize( old->vertex_first[old->vertex_count] )
           ) == 0
         );
         CHECK( r.report.input_points == n );
@@ -1009,8 +1008,7 @@ namespace styx {
       CHECK( std::memcmp( r.hull->x, old->x, 8 * old->padded_count ) == 0 );
       CHECK(
         std::memcmp(
-          r.hull->face_vertices, old->face_vertices,
-          4 * std::size_t( old->face_first[old->face_count] )
+          r.hull->face_vertices, old->face_vertices, 4 * usize( old->face_first[old->face_count] )
         ) == 0
       );
       const fp64 old_volume = old->volume; // the pop below ends old's memory
@@ -1020,8 +1018,8 @@ namespace styx {
       // Without the filter and the broad phase the hull has the same shape, and the build ran on
       // every point.
       quickhull_options qh_off;
-      qh_off.filter_points         = ~std::size_t( 0 );
-      qh_off.broad_points          = ~std::size_t( 0 );
+      qh_off.filter_points         = ~usize( 0 );
+      qh_off.broad_points          = ~usize( 0 );
       const convex_hull_reported u = make_convex_hull_reported( points, n, b, b, qh_off );
       CHECK( u.report.build_points == n );
       CHECK( u.hull->vertex_count == r.report.vertex_count );
@@ -1072,11 +1070,11 @@ namespace styx {
       return best;
     }
 
-    inline void measured_error( std::size_t n ) {
+    inline void measured_error( usize n ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 5 );
       vec3              *points = a.push_array<vec3>( n );
-      for( std::size_t i = 0; i < n; ++i ) {
+      for( usize i = 0; i < n; ++i ) {
         // a sphere of radius 2 with a bumpy surface, so the lean hull leaves points out
         vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         while( len_sqr( p ) > 1 || len_sqr( p ) < 1e-6 ) {
@@ -1084,7 +1082,7 @@ namespace styx {
         }
         points[i] = p * ( 2 * ( 1 + 0.002 * rng.drand( -1, 1 ) ) / len( p ) ) + vec3( 5, -3, 1 );
       }
-      const std::size_t base = a.pos();
+      const usize base = a.pos();
 
       // Not measured unless asked.
       quickhull_options qh;
@@ -1112,7 +1110,7 @@ namespace styx {
           make_convex_hull( corners, l.hull->vertex_count, a, a );
         const convex_hull *exact = placed_exact.hull;
         fp64               most  = 0;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           const fp64 d = brute_outside( placed_exact, points[i] );
           most         = d > most ? d : most;
         }
@@ -1141,11 +1139,11 @@ namespace styx {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 47 );
-      const std::size_t  n      = 3000;
+      const usize        n      = 3000;
       vec3              *points = a.push_array<vec3>( n );
       for( int kind = 0; kind < 3; ++kind ) {
         // a box with noisy sides, a ball and a thin slab
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           if( kind == 0 ) {
             const int  axis = int( i % 3 );
@@ -1167,7 +1165,7 @@ namespace styx {
           }
           points[i] = p + vec3( -1, 2, 0.5 );
         }
-        const std::size_t base = a.pos();
+        const usize       base = a.pos();
         quickhull_options qh;
         qh.measure_error               = true;
         const polygon_hull_reported pl = make_polygon_hull_reported( points, n, a, s, qh );
@@ -1247,11 +1245,11 @@ namespace styx {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 53 );
-      const std::size_t  n      = 3000;
+      const usize        n      = 3000;
       vec3              *points = a.push_array<vec3>( n );
       for( int kind = 0; kind < 3; ++kind ) {
         // a slab 1e-3 thick, whose sides are thin, a sphere and a flat disc
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           if( kind == 0 ) {
             p.y *= 1e-3;
@@ -1262,13 +1260,13 @@ namespace styx {
           }
           points[i] = p + vec3( 0.5, 1, -2 );
         }
-        const std::size_t           base = a.pos();
+        const usize                 base = a.pos();
         const quickhull_options     o;
         const convex_hull_reported  full  = make_convex_hull_reported( points, n, a, s, o );
         const hull_data_reported    lean  = make_hull_data_reported( points, n, a, s, o );
         const polygon_hull_reported poly  = make_polygon_hull_reported( points, n, a, s, o );
         const fp64                  width = 1e-2;
-        const std::size_t           mark  = s.pos();
+        const usize                 mark  = s.pos();
         const hull_thin_report      tf    = hull_thin_faces( *full.hull, width );
         const hull_thin_report      tl    = hull_thin_faces( *lean.hull, width, s );
         const hull_thin_report      tp    = hull_thin_faces( *poly.hull, width );
@@ -1329,14 +1327,14 @@ namespace styx {
       }
     }
 
-    inline void covering_budgets( std::size_t n ) {
+    inline void covering_budgets( usize n ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 59 );
       vec3              *points = a.push_array<vec3>( n );
       for( int kind = 0; kind < 3; ++kind ) {
         // a sphere, a ball and a box with noisy sides
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           if( kind == 0 ) {
             p = p / len( p );
@@ -1358,7 +1356,7 @@ namespace styx {
           }
           points[i] = p + vec3( 3, -1, 2 );
         }
-        const std::size_t base = a.pos();
+        const usize base = a.pos();
         for( uint32 limit = 8; limit <= 64; limit *= 2 ) {
           quickhull_options qh;
           qh.vertex_limit                  = limit;
@@ -1398,7 +1396,7 @@ namespace styx {
 
     TEST_CASE( "hull: the covering budgets hold the input" ) { covering_budgets( 200 ); }
 
-    inline void grid_hull_matches( std::size_t most ) {
+    inline void grid_hull_matches( usize most ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 71 );
@@ -1409,8 +1407,8 @@ namespace styx {
       for( int kind = 0; kind < 9; ++kind ) {
         // a sphere, a ball, a noisy box, a lattice, a cube's surface grid, a cylinder, a cone
         // from few points, a flat disc and a tetrahedron's corners
-        std::size_t n = most;
-        for( std::size_t i = 0; i < n; ++i ) {
+        usize n = most;
+        for( usize i = 0; i < n; ++i ) {
           vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           switch( kind ) {
             case 0: {
@@ -1475,7 +1473,7 @@ namespace styx {
           // The snapping, as the build does it: the nearest of a uniform grid of `resolution`
           // cells across the bounding box's longest side.
           vec3 lo = points[0], hi = points[0];
-          for( std::size_t i = 1; i < n; ++i ) {
+          for( usize i = 1; i < n; ++i ) {
             const vec3 &p = points[i];
             lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
             hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
@@ -1485,7 +1483,7 @@ namespace styx {
           wide            = ext.z > wide ? ext.z : wide;
           const fp64 step = wide / resolutions[k];
           const fp64 inv  = 1 / step;
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             const vec3 c(
               std::floor( ( points[i].x - lo.x ) * inv + 0.5 ),
               std::floor( ( points[i].y - lo.y ) * inv + 0.5 ),
@@ -1493,7 +1491,7 @@ namespace styx {
             );
             snapped[i] = lo + c * step;
           }
-          const std::size_t base = a.pos();
+          const usize       base = a.pos();
           quickhull_options qh;
           qh.tolerance               = 0;
           const hull_data_reported q = make_hull_data_reported( snapped, n, a, s, qh );
@@ -1546,9 +1544,9 @@ namespace styx {
     TEST_CASE( "hull: the grid hull turns noise below a cell into flat faces" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 73 );
-      const std::size_t  n      = 2000;
+      const usize        n      = 2000;
       vec3              *points = a.push_array<vec3>( n );
-      for( std::size_t i = 0; i < n; ++i ) {
+      for( usize i = 0; i < n; ++i ) {
         // a box's faces with noise far below a cell (2 / 100), its corners exact
         vec3       p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         const int  axis = int( i % 3 );
@@ -1579,7 +1577,7 @@ namespace styx {
       CHECK( q.hull->face_count > 6 );
     }
 
-    inline void support_sampling( std::size_t most ) {
+    inline void support_sampling( usize most ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 73 );
@@ -1588,8 +1586,8 @@ namespace styx {
       for( int kind = 0; kind < 5; ++kind ) {
         // a sphere, a ball, a box's corners among inside points, a flat disc and one point
         // repeated
-        std::size_t n = most;
-        for( std::size_t i = 0; i < n; ++i ) {
+        usize n = most;
+        for( usize i = 0; i < n; ++i ) {
           vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           switch( kind ) {
             case 0: {
@@ -1621,7 +1619,7 @@ namespace styx {
         fp64 last = -1;
         for( uint32 steps = 1; steps <= 4; steps *= 2 ) {
           INFO( "kind " << kind << ", steps " << steps );
-          const std::size_t      base = a.pos();
+          const usize            base = a.pos();
           support_sample_options sample;
           sample.steps         = steps;
           sample.measure_error = true;
@@ -1630,7 +1628,7 @@ namespace styx {
           const hull_data_reported h = make_hull_data_reported( points, n, a, s, sample );
           REQUIRE( h.hull != nullptr );
           CHECK( h.report.input_points == n );
-          CHECK( h.report.build_points <= std::size_t( 24 * steps * steps + 2 ) );
+          CHECK( h.report.build_points <= usize( 24 * steps * steps + 2 ) );
           CHECK( h.hull->vertex_count <= h.report.build_points );
           CHECK( h.hull->dimension == ( kind == 3 ? 2u : kind == 4 ? 0u : 3u ) );
           CHECK( h.report.overshoot == 0 );
@@ -1645,7 +1643,7 @@ namespace styx {
                 }
                 const vec3 d     = vec3( fp64( i ), fp64( j ), fp64( k ) );
                 fp64       input = dot( points[0], d );
-                for( std::size_t q = 1; q < n; ++q ) {
+                for( usize q = 1; q < n; ++q ) {
                   input = dot( points[q], d ) > input ? dot( points[q], d ) : input;
                 }
                 fp64 hull = -1e300;
@@ -1662,7 +1660,7 @@ namespace styx {
           for( uint32 v = 0; v < h.hull->vertex_count && inputs; ++v ) {
             const vec3 p     = vec3( h.hull->x[v], h.hull->y[v], h.hull->z[v] ) + h.centroid;
             bool       found = false;
-            for( std::size_t q = 0; q < n && !found; ++q ) {
+            for( usize q = 0; q < n && !found; ++q ) {
               found = len( p - points[q] ) < 1e-12 * 8;
             }
             inputs = found;
@@ -1701,14 +1699,14 @@ namespace styx {
       support_sampling( 300 );
     }
 
-    inline void coplanar_list( std::size_t n ) {
+    inline void coplanar_list( usize n ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 31 );
       vec3              *points = a.push_array<vec3>( n );
       for( int kind = 0; kind < 3; ++kind ) {
         // a thin slab and a thin disc, where points stand beyond sharp edges, and a sphere
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           if( kind == 0 ) {
             p.z *= 2e-3;
@@ -1720,7 +1718,7 @@ namespace styx {
           }
           points[i] = p + vec3( 1, -2, 3 );
         }
-        const std::size_t base = a.pos();
+        const usize       base = a.pos();
         quickhull_options qh;
         qh.measure_error           = true;
         const hull_data_reported l = make_hull_data_reported( points, n, a, s, qh );
@@ -1728,7 +1726,7 @@ namespace styx {
         const hull_data_reported c = make_hull_data_reported( points, n, a, s, qh );
         // Its vertices are input points, its error within the tolerance.
         vec3 lo = points[0], hi = points[0];
-        for( std::size_t i = 1; i < n; ++i ) {
+        for( usize i = 1; i < n; ++i ) {
           const vec3 &q = points[i];
           lo = vec3( q.x < lo.x ? q.x : lo.x, q.y < lo.y ? q.y : lo.y, q.z < lo.z ? q.z : lo.z );
           hi = vec3( q.x > hi.x ? q.x : hi.x, q.y > hi.y ? q.y : hi.y, q.z > hi.z ? q.z : hi.z );
@@ -1740,7 +1738,7 @@ namespace styx {
         for( uint32 v = 0; v < c.hull->vertex_count; ++v ) {
           const vec3 p     = vec3( c.hull->x[v], c.hull->y[v], c.hull->z[v] ) + c.centroid;
           bool       found = false;
-          for( std::size_t i = 0; i < n && !found; ++i ) {
+          for( usize i = 0; i < n && !found; ++i ) {
             found = len( p - points[i] ) < 1e-12;
           }
           named = named && found;
@@ -1770,16 +1768,16 @@ namespace styx {
     TEST_CASE( "hull: a count budget stops the build" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 17 );
-      const std::size_t  n      = 2000;
+      const usize        n      = 2000;
       vec3              *points = a.push_array<vec3>( n );
-      for( std::size_t i = 0; i < n; ++i ) {
+      for( usize i = 0; i < n; ++i ) {
         vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         while( len_sqr( p ) > 1 || len_sqr( p ) < 1e-6 ) {
           p = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         }
         points[i] = p / len( p ) + vec3( 3, 1, -2 );
       }
-      const std::size_t base = a.pos();
+      const usize base = a.pos();
 
       fp64 last = DBL_MAX;
       for( uint32 limit : { 8u, 32u, 128u } ) {
@@ -1812,7 +1810,7 @@ namespace styx {
       for( uint32 v = 0; v < h->vertex_count; ++v ) {
         const vec3 p     = vec3( h->x[v], h->y[v], h->z[v] ) + placed_h.centroid;
         bool       input = false;
-        for( std::size_t i = 0; i < n && !input; ++i ) {
+        for( usize i = 0; i < n && !input; ++i ) {
           input = len( points[i] - p ) < 1e-12;
         }
         all = all && input;
@@ -1851,9 +1849,9 @@ namespace styx {
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena o( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 23 );
-      const std::size_t  n      = 1500;
+      const usize        n      = 1500;
       vec3              *points = a.push_array<vec3>( n );
-      for( std::size_t i = 0; i < n; ++i ) {
+      for( usize i = 0; i < n; ++i ) {
         // a box with noisy faces and points inside: merged faces, pruned points
         vec3 p( rng.drand( -1, 1 ), rng.drand( -2, 2 ), rng.drand( -3, 3 ) );
         if( i % 3 == 0 ) {
@@ -1865,8 +1863,8 @@ namespace styx {
       for( int i = 0; i < 8; ++i ) {
         corners[i] = vec3( i & 1 ? 1 : -1, i & 2 ? 2 : -2, i & 4 ? 3 : -3 );
       }
-      const vec3       *sets[2]   = { points, corners };
-      const std::size_t counts[2] = { n, 8 };
+      const vec3 *sets[2]   = { points, corners };
+      const usize counts[2] = { n, 8 };
       for( int c = 0; c < 2; ++c ) {
         for( int full = 0; full < 2; ++full ) {
           const quickhull_options             opt;
@@ -1898,7 +1896,7 @@ namespace styx {
             CHECK(
               std::memcmp(
                 h->vertex_neighbours, g->vertex_neighbours,
-                4 * std::size_t( g->vertex_first[g->vertex_count] )
+                4 * usize( g->vertex_first[g->vertex_count] )
               ) == 0
             );
           } else {
@@ -1907,9 +1905,7 @@ namespace styx {
             const hull_data       *g        = placed_g.hull;
             CHECK( h->vertex_count == g->vertex_count );
             CHECK( std::memcmp( h->z, g->z, 8 * g->padded_count ) == 0 );
-            CHECK(
-              std::memcmp( h->face_edges, g->face_edges, 8 * std::size_t( g->face_count ) ) == 0
-            );
+            CHECK( std::memcmp( h->face_edges, g->face_edges, 8 * usize( g->face_count ) ) == 0 );
             CHECK( std::memcmp( h->starts, g->starts, sizeof( g->starts ) ) == 0 );
           }
           // Each vertex is the input point it names, the filter's or not.
@@ -1932,8 +1928,8 @@ namespace styx {
       vec3               points[600];
       for( int kind = 0; kind < 4; ++kind ) {
         // a sphere, a noisy box, a flat disc and a segment
-        const std::size_t n = kind == 3 ? 20 : 600;
-        for( std::size_t i = 0; i < n; ++i ) {
+        const usize n = kind == 3 ? 20 : 600;
+        for( usize i = 0; i < n; ++i ) {
           vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           if( kind == 0 ) {
             p = p / len( p );
@@ -2007,7 +2003,7 @@ namespace styx {
           const debug_mesh dg = make_debug_mesh( sg.core, 0.01, a, s );
           CHECK( dl.indices.count == dg.indices.count );
           bool same_mesh = dl.positions.count == dg.positions.count;
-          for( std::size_t k = 0; same_mesh && k < dl.positions.count; ++k ) {
+          for( usize k = 0; same_mesh && k < dl.positions.count; ++k ) {
             // component by component: a vec3f may have padding the mesh never writes
             same_mesh = dl.positions[k].x == dg.positions[k].x &&
                         dl.positions[k].y == dg.positions[k].y &&
@@ -2028,7 +2024,7 @@ namespace styx {
         for( int i = 0; i < 400; ++i ) {
           vec3 d( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
           d                                               = d / len( d );
-          const std::size_t                          mark = s.pos();
+          const usize                                mark = s.pos();
           const geometric::helpers::manifold_feature fg   = geometric::helpers::feature( sl, d, s );
           const geometric::helpers::manifold_feature fb   = geometric::helpers::feature( sg, d, s );
           features_same                                   = features_same && fg.count == fb.count;
@@ -2075,11 +2071,11 @@ namespace styx {
         fp64 t  = 2 * M_PI * i / 40;
         flat[i] = vec3( cos( t ), 0.25, 2 * sin( t ) );
       }
-      seg[0]                      = vec3( 1, 2, 3 );
-      seg[1]                      = vec3( -1, 0.5, 2 );
-      one[0]                      = vec3( 0.1, 0.2, 0.3 );
-      const vec3       *inputs[5] = { sphere, box, flat, seg, one };
-      const std::size_t counts[5] = { 500, 300, 40, 2, 1 };
+      seg[0]                = vec3( 1, 2, 3 );
+      seg[1]                = vec3( -1, 0.5, 2 );
+      one[0]                = vec3( 0.1, 0.2, 0.3 );
+      const vec3 *inputs[5] = { sphere, box, flat, seg, one };
+      const usize counts[5] = { 500, 300, 40, 2, 1 };
       for( int k = 0; k < 5; ++k ) {
         const hull_data_placed placed_h = make_hull_data( inputs[k], counts[k], a, a );
         const hull_data       *h        = placed_h.hull;
@@ -2249,10 +2245,10 @@ namespace styx {
         prism[2 * i]     = vec3( cos( t ), -0.5, sin( t ) );
         prism[2 * i + 1] = vec3( cos( t ), 0.5, sin( t ) );
       }
-      const vec3       *inputs[3] = { sphere, few, prism };
-      const std::size_t counts[3] = { 2000, 30, 256 };
-      const fp64        tol[3]    = { hull_default_tolerance, hull_default_tolerance, 0 };
-      const quat        q         = norm( quat( 0.3, -0.2, 0.5, 0.8 ) );
+      const vec3 *inputs[3] = { sphere, few, prism };
+      const usize counts[3] = { 2000, 30, 256 };
+      const fp64  tol[3]    = { hull_default_tolerance, hull_default_tolerance, 0 };
+      const quat  q         = norm( quat( 0.3, -0.2, 0.5, 0.8 ) );
       for( int k = 0; k < 3; ++k ) {
         quickhull_options o;
         o.tolerance = tol[k];
@@ -2312,12 +2308,12 @@ namespace styx {
     inline bool same( const debug_mesh &a, const debug_mesh &b ) {
       bool ok = a.positions.count == b.positions.count && a.normals.count == b.normals.count &&
                 a.indices.count == b.indices.count;
-      for( std::size_t k = 0; ok && k < a.positions.count; ++k ) {
+      for( usize k = 0; ok && k < a.positions.count; ++k ) {
         ok = a.positions[k].x == b.positions[k].x && a.positions[k].y == b.positions[k].y &&
              a.positions[k].z == b.positions[k].z && a.normals[k].x == b.normals[k].x &&
              a.normals[k].y == b.normals[k].y && a.normals[k].z == b.normals[k].z;
       }
-      for( std::size_t k = 0; ok && k < a.indices.count; ++k ) {
+      for( usize k = 0; ok && k < a.indices.count; ++k ) {
         ok = a.indices[k] == b.indices[k];
       }
       return ok;
@@ -2348,9 +2344,9 @@ namespace styx {
         prism[2 * i]     = vec3( 0.5 * cos( t ), -0.3, 0.5 * sin( t ) );
         prism[2 * i + 1] = vec3( 0.5 * cos( t ), 0.3, 0.5 * sin( t ) );
       }
-      const vec3       *inputs[3] = { sphere, few, prism };
-      const std::size_t counts[3] = { 400, 24, 128 };
-      const fp64        tol[3]    = { hull_default_tolerance, hull_default_tolerance, 0 };
+      const vec3 *inputs[3] = { sphere, few, prism };
+      const usize counts[3] = { 400, 24, 128 };
+      const fp64  tol[3]    = { hull_default_tolerance, hull_default_tolerance, 0 };
       // Per input: the lean and polygon hulls in float, and the double hulls of their widened
       // values; plain is a double hull to mix with.
       const hull_dataf    *hf[3];
@@ -2451,13 +2447,13 @@ namespace styx {
       ) {
         return false;
       }
-      const std::size_t nbs  = a.dimension == 3 ? a.vertex_first[a.vertex_count] : 0;
-      bool              same = std::memcmp( a.x, b.x, 4 * a.padded_count ) == 0 &&
-                               std::memcmp( a.y, b.y, 4 * a.padded_count ) == 0 &&
-                               std::memcmp( a.z, b.z, 4 * a.padded_count ) == 0 &&
-                               std::memcmp( a.nx, b.nx, 4 * a.face_count ) == 0 &&
-                               std::memcmp( a.ny, b.ny, 4 * a.face_count ) == 0 &&
-                               std::memcmp( a.nz, b.nz, 4 * a.face_count ) == 0;
+      const usize nbs  = a.dimension == 3 ? a.vertex_first[a.vertex_count] : 0;
+      bool        same = std::memcmp( a.x, b.x, 4 * a.padded_count ) == 0 &&
+                         std::memcmp( a.y, b.y, 4 * a.padded_count ) == 0 &&
+                         std::memcmp( a.z, b.z, 4 * a.padded_count ) == 0 &&
+                         std::memcmp( a.nx, b.nx, 4 * a.face_count ) == 0 &&
+                         std::memcmp( a.ny, b.ny, 4 * a.face_count ) == 0 &&
+                         std::memcmp( a.nz, b.nz, 4 * a.face_count ) == 0;
       if( a.dimension == 3 ) {
         same = same && std::memcmp( a.vertex_neighbours, b.vertex_neighbours, 4 * nbs ) == 0;
         if( a.vertex_across != nullptr ) {
@@ -2545,18 +2541,18 @@ namespace styx {
         const fp64 t = 2 * M_PI * i / 40;
         flat[i]      = vec3f( fp32( cos( t ) ), fp32( 0.25 ), fp32( 2 * sin( t ) ) );
       }
-      seg[0]                      = vec3f( 1, 2, 3 );
-      seg[1]                      = vec3f( -1, 0.5f, 2 );
-      one[0]                      = vec3f( 0.1f, 0.2f, 0.3f );
-      const vec3f      *inputs[6] = { sphere, box, prism, flat, seg, one };
-      const std::size_t counts[6] = { 400, 300, 512, 40, 2, 1 };
-      bool              same      = true;
-      bool              placed    = true;
-      uint32            shorts    = 0;
-      uint32            splits    = 0;
+      seg[0]                 = vec3f( 1, 2, 3 );
+      seg[1]                 = vec3f( -1, 0.5f, 2 );
+      one[0]                 = vec3f( 0.1f, 0.2f, 0.3f );
+      const vec3f *inputs[6] = { sphere, box, prism, flat, seg, one };
+      const usize  counts[6] = { 400, 300, 512, 40, 2, 1 };
+      bool         same      = true;
+      bool         placed    = true;
+      uint32       shorts    = 0;
+      uint32       splits    = 0;
       for( int k = 0; k < 6; ++k ) {
         vec3 *w = a.push_array<vec3>( counts[k] );
-        for( std::size_t i = 0; i < counts[k]; ++i ) {
+        for( usize i = 0; i < counts[k]; ++i ) {
           w[i] = vec3( inputs[k][i].x, inputs[k][i].y, inputs[k][i].z );
         }
         for( int family = 0; family < 3; ++family ) {
@@ -2655,16 +2651,16 @@ namespace styx {
         const fp64 t = 2 * M_PI * i / 40;
         flat[i]      = vec3f( fp32( cos( t ) ), fp32( 0.25 ), fp32( 2 * sin( t ) ) );
       }
-      seg[0]                      = vec3f( 1, 2, 3 );
-      seg[1]                      = vec3f( -1, 0.5f, 2 );
-      one[0]                      = vec3f( 0.1f, 0.2f, 0.3f );
-      const vec3f      *inputs[5] = { sphere, prism, flat, seg, one };
-      const std::size_t counts[5] = { 400, 512, 40, 2, 1 };
-      bool              same      = true;
-      fp64              unit      = 0; // the normals' largest |length - 1|
-      fp64              turn      = 0; // their largest distance from the float normals
-      fp64              bend      = 0; // the corners' largest distance below their plane
-      bool              above     = false;
+      seg[0]                 = vec3f( 1, 2, 3 );
+      seg[1]                 = vec3f( -1, 0.5f, 2 );
+      one[0]                 = vec3f( 0.1f, 0.2f, 0.3f );
+      const vec3f *inputs[5] = { sphere, prism, flat, seg, one };
+      const usize  counts[5] = { 400, 512, 40, 2, 1 };
+      bool         same      = true;
+      fp64         unit      = 0; // the normals' largest |length - 1|
+      fp64         turn      = 0; // their largest distance from the float normals
+      fp64         bend      = 0; // the corners' largest distance below their plane
+      bool         above     = false;
       for( int k = 0; k < 5; ++k ) {
         quickhull_options qh;
         qh.tolerance             = k == 1 ? 0 : hull_default_tolerance;
@@ -2681,7 +2677,7 @@ namespace styx {
           pd->mean_width == pf->mean_width &&
           ( hd->vertex_across == nullptr ) == ( hf->vertex_across == nullptr ) &&
           std::memcmp( hd->starts, hf->starts, sizeof( hd->starts ) ) == 0 &&
-          std::memcmp( hd->face_edges, hf->face_edges, 8 * std::size_t( hf->face_count ) ) == 0 &&
+          std::memcmp( hd->face_edges, hf->face_edges, 8 * usize( hf->face_count ) ) == 0 &&
           std::memcmp( hd->vertex_first, hf->vertex_first, 4 * ( hf->vertex_count + 1 ) ) == 0 &&
           std::memcmp( hd->vertex_neighbours, hf->vertex_neighbours, 4 * nbs ) == 0;
         if( hf->vertex_across != nullptr ) {

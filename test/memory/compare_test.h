@@ -11,23 +11,20 @@ namespace styx {
     // greater or smaller (by 0x80, so bytes above 0x7F show a signed compare) at each position, in
     // both orders (every position up to 300 bytes, above that the first and last 64). The count
     // of wrong answers.
-    template <std::size_t Width> int failures_n( std::size_t dense ) {
+    template <usize Width> int failures_n( usize dense ) {
       alignas( 64 ) static unsigned char a[5000 + 128];
       alignas( 64 ) static unsigned char b[5000 + 128];
-      const std::size_t                  offsets[][2] = { { 0, 0 }, { 1, 0 }, { 0, 5 }, { 13, 7 } };
+      const usize                        offsets[][2] = { { 0, 0 }, { 1, 0 }, { 0, 5 }, { 13, 7 } };
       int                                failures     = 0;
-      for( std::size_t size = 0; size <= 5000; size +=
-                                               ( size < dense ? 1 :
-                                                 size < 300   ? 7 :
-                                                                97 ) ) {
+      for( usize size = 0; size <= 5000; size += ( size < dense ? 1 : size < 300 ? 7 : 97 ) ) {
         for( auto &o : offsets ) {
           unsigned char *pa = a + o[0];
           unsigned char *pb = b + o[1];
-          for( std::size_t i = 0; i < size; ++i ) {
+          for( usize i = 0; i < size; ++i ) {
             pa[i] = pb[i] = static_cast<unsigned char>( i * 37 + size );
           }
           failures += mem::compare<Width>( pa, pb, size ) == 0 ? 0 : 1;
-          for( std::size_t p = 0; p < size; ++p ) {
+          for( usize p = 0; p < size; ++p ) {
             if( size > 300 && p == 64 ) {
               p = size - 64;
             }
@@ -44,7 +41,7 @@ namespace styx {
       return failures;
     }
 
-    inline void compare_run_time_sizes( std::size_t dense ) {
+    inline void compare_run_time_sizes( usize dense ) {
       CHECK( failures_n<8>( dense ) == 0 );
       CHECK( failures_n<16>( dense ) == 0 );
       CHECK( failures_n<32>( dense ) == 0 );

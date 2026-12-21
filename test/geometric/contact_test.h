@@ -123,7 +123,7 @@ namespace styx {
       int                deep      = 0;
       bool               converged = true;
       for( int i = 0; i < count; ++i ) {
-        std::size_t mark = a.pos();
+        usize       mark = a.pos();
         uint32      ka   = i % 3 == 0 ? shape_hull : shape_box;
         uint32      kb   = i % 2 == 0 ? shape_hull : shape_box;
         shape       x    = random_shape( rng, ka, false, 0.5, a );
@@ -172,7 +172,7 @@ namespace styx {
         for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
           rng.reseed( pair_seed( 37, ka, kb ) );
           for( int i = 0; i < per; ++i ) {
-            std::size_t mark   = a.pos();
+            usize       mark   = a.pos();
             fp64        margin = i % 2 == 0 ? 0.0 : 0.05;
             shape       x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
             shape       y      = random_shape( rng, kb, false, 0.6, a );
@@ -426,11 +426,11 @@ namespace styx {
         for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
           rng.reseed( pair_seed( 41, ka, kb ) );
           for( int i = 0; i < per; ++i ) {
-            std::size_t mark   = a.pos();
-            fp64        margin = i % 2 == 0 ? 0.0 : 0.05;
-            fp64        spread = i % 3 == 0 ? 2.5 : 0.6;
-            shape       x      = random_shape( rng, ka, i % 4 == 1, spread, a );
-            shape       y      = random_shape( rng, kb, i % 8 == 3, spread, a );
+            usize mark   = a.pos();
+            fp64  margin = i % 2 == 0 ? 0.0 : 0.05;
+            fp64  spread = i % 3 == 0 ? 2.5 : 0.6;
+            shape x      = random_shape( rng, ka, i % 4 == 1, spread, a );
+            shape y      = random_shape( rng, kb, i % 8 == 3, spread, a );
             hybrid_pair( h, x, y, margin, scratch );
             a.pop( a.pos() - mark );
           }
@@ -465,11 +465,11 @@ namespace styx {
           rng.reseed( pair_seed( 43, ka, kb ) );
           for( int j = 0; j < poses; ++j ) {
             // fewer poses than 6: each pair takes the next ones round, so the gaps all come up
-            const int   i    = poses >= 6 ? j : int( ( uint32( j ) + ka + kb ) % 6 );
-            std::size_t mark = a.pos();
-            shape       x    = random_shape( rng, ka, i % 3 == 1, 0.01, a );
-            shape       y    = random_shape( rng, kb, false, 0.01, a );
-            vec3        u;
+            const int i    = poses >= 6 ? j : int( ( uint32( j ) + ka + kb ) % 6 );
+            usize     mark = a.pos();
+            shape     x    = random_shape( rng, ka, i % 3 == 1, 0.01, a );
+            shape     y    = random_shape( rng, kb, false, 0.01, a );
+            vec3      u;
             do {
               u = random_point( rng, 1 );
             } while( len( u ) < 0.1 || len( u ) > 1 );

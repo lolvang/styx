@@ -202,7 +202,7 @@ namespace {
       bool any = false;
       for( const std::vector<vec3> &f : faces ) {
         std::vector<vec3> g;
-        for( std::size_t i = 0; i < f.size(); ++i ) {
+        for( usize i = 0; i < f.size(); ++i ) {
           const vec3 &a = f[i], &b = f[( i + 1 ) % f.size()];
           const fp64  da = dot( a, d ) - h[k], db = dot( b, d ) - h[k];
           if( da <= eps ) {
@@ -227,10 +227,10 @@ namespace {
       // The cap: the cut points round their middle, in the plane. Each cut point comes from
       // two faces (an edge) or more (a vertex on the plane): keep one of each.
       {
-        std::size_t kept = 0;
-        for( std::size_t i = 0; i < cut.size(); ++i ) {
+        usize kept = 0;
+        for( usize i = 0; i < cut.size(); ++i ) {
           bool seen = false;
-          for( std::size_t j = 0; j < kept && !seen; ++j ) {
+          for( usize j = 0; j < kept && !seen; ++j ) {
             seen = len( cut[i] - cut[j] ) <= 1e3 * eps + 1e-12;
           }
           if( !seen ) {
@@ -258,7 +258,7 @@ namespace {
     vec3 moment( 0, 0, 0 );
     fp64 volume = 0;
     for( const std::vector<vec3> &f : faces ) {
-      for( std::size_t i = 1; i + 1 < f.size(); ++i ) {
+      for( usize i = 1; i + 1 < f.size(); ++i ) {
         const vec3 a = f[0] - inside, b = f[i] - inside, c = f[i + 1] - inside;
         const fp64 v = fabs( dot( a, cross( b, c ) ) );
         volume += v;
@@ -457,10 +457,10 @@ int main() {
     fp64 sum_p[levels] = {}, sum_w[levels] = {}, worst_p[levels] = {}, worst_w[levels] = {};
     fp64 sum_mean = 0, worst_mean = 0, sum_box = 0, worst_box = 0;
     for( int h = 0; h < hulls; ++h ) {
-      const uint32      n    = make_points( kind, rng, pts );
-      const std::size_t mark = arena.pos();
-      const vec3        c    = make_hull_data( pts, n, arena, scratch ).centroid;
-      fp64              size = 0;
+      const uint32 n    = make_points( kind, rng, pts );
+      const usize  mark = arena.pos();
+      const vec3   c    = make_hull_data( pts, n, arena, scratch ).centroid;
+      fp64         size = 0;
       for( uint32 i = 0; i < n; ++i ) {
         const fp64 d = len( pts[i] - c );
         size         = d > size ? d : size;
@@ -577,7 +577,7 @@ int main() {
         timer::Timer clock;
         for( int s = 0; s < 200; ++s ) {
           if( k == 0 ) {
-            const std::size_t mark = arena.pos();
+            const usize mark = arena.pos();
             acc += make_hull_data( sets[s], count, arena, scratch ).centroid.x;
             arena.pop( arena.pos() - mark );
             scratch.reset();

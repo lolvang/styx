@@ -22,8 +22,8 @@ namespace styx {
       std::abort();
     }
 
-    inline void check_align( const void *p, std::size_t align, const char *type ) {
-      if( reinterpret_cast<std::uintptr_t>( p ) % align != 0 ) {
+    inline void check_align( const void *p, usize align, const char *type ) {
+      if( reinterpret_cast<uintptr>( p ) % align != 0 ) {
         char msg[192];
         std::snprintf(
           msg, sizeof msg, "styx: %s at %p is not %u-byte aligned (%s needs alignas(%u) storage)",

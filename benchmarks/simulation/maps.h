@@ -28,40 +28,40 @@ template <class T> struct Entity {
 
 // splitmix64, for keys, names and orders.
 struct Mix {
-  std::uint64_t s;
-  std::uint64_t next() {
-    std::uint64_t z = ( s += 0x9E3779B97F4A7C15ull );
-    z               = ( z ^ ( z >> 30 ) ) * 0xBF58476D1CE4E5B9ull;
-    z               = ( z ^ ( z >> 27 ) ) * 0x94D049BB133111EBull;
+  uint64 s;
+  uint64 next() {
+    uint64 z = ( s += 0x9E3779B97F4A7C15ull );
+    z        = ( z ^ ( z >> 30 ) ) * 0xBF58476D1CE4E5B9ull;
+    z        = ( z ^ ( z >> 27 ) ) * 0x94D049BB133111EBull;
     return z ^ ( z >> 31 );
   }
-  std::size_t below( std::size_t n ) { return std::size_t( next() % n ); }
+  usize below( usize n ) { return usize( next() % n ); }
 };
 
-template <class X> static col::slice<X> arena_array( mem::arena_ref a, std::size_t n ) {
+template <class X> static col::slice<X> arena_array( mem::arena_ref a, usize n ) {
   return col::slice<X>{ a.push_array<X>( n ), n };
 }
 
 // 0..n-1, shuffled.
-static col::slice<std::uint32_t> shuffled( mem::arena_ref a, std::size_t n, Mix &m ) {
-  col::slice<std::uint32_t> v = arena_array<std::uint32_t>( a, n );
-  for( std::size_t i = 0; i < n; ++i ) {
-    v[i] = std::uint32_t( i );
+static col::slice<uint32> shuffled( mem::arena_ref a, usize n, Mix &m ) {
+  col::slice<uint32> v = arena_array<uint32>( a, n );
+  for( usize i = 0; i < n; ++i ) {
+    v[i] = uint32( i );
   }
-  for( std::size_t i = n; i > 1; --i ) {
-    const std::size_t   j = m.below( i );
-    const std::uint32_t t = v[i - 1];
-    v[i - 1]              = v[j];
-    v[j]                  = t;
+  for( usize i = n; i > 1; --i ) {
+    const usize  j = m.below( i );
+    const uint32 t = v[i - 1];
+    v[i - 1]       = v[j];
+    v[j]           = t;
   }
   return v;
 }
 
 struct same_hash_u64 {
-  std::size_t operator()( std::uint64_t k ) const { return col::key_hash<std::uint64_t>::of( k ); }
+  usize operator()( uint64 k ) const { return col::key_hash<uint64>::of( k ); }
 };
 struct same_hash_sv {
-  std::size_t operator()( std::string_view k ) const {
+  usize operator()( std::string_view k ) const {
     return col::hash( col::str_slice( k.data(), k.size() ) );
   }
 };
@@ -95,11 +95,11 @@ static void erase_in( std::unordered_map<K, E, H> &m, const K &k ) {
 
 template <class T, class M, class K>
 SIM_NOINLINE void kit_build_maps(
-  M *maps, std::size_t count, col::slice<K> keys, col::slice<Entity<T>> start
+  M *maps, usize count, col::slice<K> keys, col::slice<Entity<T>> start
 ) {
-  for( std::size_t b = 0; b < count; ++b ) {
+  for( usize b = 0; b < count; ++b ) {
     SIM_NO_VECTORIZE
-    for( std::size_t i = 0; i < keys.count; ++i ) {
+    for( usize i = 0; i < keys.count; ++i ) {
       insert_in( maps[b], keys[i], start[i] );
     }
     SIM_CLOBBER();
@@ -110,13 +110,13 @@ SIM_NOINLINE void kit_build_maps(
 // the entity found.
 template <class T, class M, class K>
 SIM_NOINLINE void kit_find_frames(
-  M &m, col::slice<K> keys, col::slice<std::uint32_t> order, std::size_t frames,
-  std::size_t per_frame, typename T::S dt
+  M &m, col::slice<K> keys, col::slice<uint32> order, usize frames, usize per_frame,
+  typename T::S dt
 ) {
-  std::size_t o = 0;
-  for( std::size_t f = 0; f < frames; ++f ) {
+  usize o = 0;
+  for( usize f = 0; f < frames; ++f ) {
     SIM_NO_VECTORIZE
-    for( std::size_t j = 0; j < per_frame; ++j ) {
+    for( usize j = 0; j < per_frame; ++j ) {
       Entity<T> *e = find_in( m, keys[order[o]] );
       e->pos       = e->pos + e->vel * dt;
       o            = o + 1 == order.count ? 0 : o + 1;
@@ -127,13 +127,11 @@ SIM_NOINLINE void kit_find_frames(
 
 // The same with keys that aren't there: the misses are counted.
 template <class T, class M, class K>
-SIM_NOINLINE std::size_t kit_miss_frames(
-  M &m, col::slice<K> keys, std::size_t frames, std::size_t per_frame
-) {
-  std::size_t o = 0, found = 0;
-  for( std::size_t f = 0; f < frames; ++f ) {
+SIM_NOINLINE usize kit_miss_frames( M &m, col::slice<K> keys, usize frames, usize per_frame ) {
+  usize o = 0, found = 0;
+  for( usize f = 0; f < frames; ++f ) {
     SIM_NO_VECTORIZE
-    for( std::size_t j = 0; j < per_frame; ++j ) {
+    for( usize j = 0; j < per_frame; ++j ) {
       found += find_in( m, keys[o] ) != nullptr;
       o = o + 1 == keys.count ? 0 : o + 1;
     }
@@ -144,9 +142,9 @@ SIM_NOINLINE std::size_t kit_miss_frames(
 
 template <class T, class K>
 SIM_NOINLINE void kit_iterate_frames(
-  col::hash_map<K, Entity<T>> &m, std::size_t frames, typename T::S dt
+  col::hash_map<K, Entity<T>> &m, usize frames, typename T::S dt
 ) {
-  for( std::size_t f = 0; f < frames; ++f ) {
+  for( usize f = 0; f < frames; ++f ) {
     // No SIM_NO_VECTORIZE: MSVC's pragma takes no range-for, and a map walk can't be vectorised.
     for( typename col::hash_map<K, Entity<T>>::entry &e : m ) {
       e.value.pos = e.value.pos + e.value.vel * dt;
@@ -156,9 +154,9 @@ SIM_NOINLINE void kit_iterate_frames(
 }
 template <class T, class K, class H>
 SIM_NOINLINE void kit_iterate_frames(
-  std::unordered_map<K, Entity<T>, H> &m, std::size_t frames, typename T::S dt
+  std::unordered_map<K, Entity<T>, H> &m, usize frames, typename T::S dt
 ) {
-  for( std::size_t f = 0; f < frames; ++f ) {
+  for( usize f = 0; f < frames; ++f ) {
     // No SIM_NO_VECTORIZE: MSVC's pragma takes no range-for, and a map walk can't be vectorised.
     for( std::pair<const K, Entity<T>> &e : m ) {
       e.second.pos = e.second.pos + e.second.vel * dt;
@@ -170,9 +168,9 @@ SIM_NOINLINE void kit_iterate_frames(
 // Sets the entities of `keys` (picked by `which`) back to their start.
 template <class T, class M, class K>
 static void reset_entities(
-  M &m, col::slice<K> keys, col::slice<Entity<T>> start, col::slice<std::uint32_t> which
+  M &m, col::slice<K> keys, col::slice<Entity<T>> start, col::slice<uint32> which
 ) {
-  for( std::size_t i = 0; i < which.count; ++i ) {
+  for( usize i = 0; i < which.count; ++i ) {
     *find_in( m, keys[which[i]] ) = start[which[i]];
   }
 }
@@ -180,9 +178,9 @@ static void reset_entities(
 // Whether two maps' entities of `keys` (picked by `which`) are bitwise equal.
 template <class T, class A, class KA, class B, class KB>
 static bool same_entities(
-  A &a, col::slice<KA> ka, B &b, col::slice<KB> kb, col::slice<std::uint32_t> which
+  A &a, col::slice<KA> ka, B &b, col::slice<KB> kb, col::slice<uint32> which
 ) {
-  for( std::size_t i = 0; i < which.count; ++i ) {
+  for( usize i = 0; i < which.count; ++i ) {
     const Entity<T> *x = find_in( a, ka[which[i]] );
     const Entity<T> *y = find_in( b, kb[which[i]] );
     if( x == nullptr || y == nullptr || std::memcmp( x, y, sizeof( Entity<T> ) ) != 0 ) {
@@ -193,15 +191,15 @@ static bool same_entities(
 }
 
 // `count` maps of kind M made in the arena (std maps need their destructors run: free_maps).
-template <class M> static M *make_maps( mem::arena_ref a, std::size_t count ) {
+template <class M> static M *make_maps( mem::arena_ref a, usize count ) {
   M *m = static_cast<M *>( a.push_bytes( sizeof( M ) * count, alignof( M ) ) );
-  for( std::size_t b = 0; b < count; ++b ) {
+  for( usize b = 0; b < count; ++b ) {
     new( m + b ) M();
   }
   return m;
 }
-template <class M> static void free_maps( M *m, std::size_t count ) {
-  for( std::size_t b = 0; b < count; ++b ) {
+template <class M> static void free_maps( M *m, usize count ) {
+  for( usize b = 0; b < count; ++b ) {
     m[b].~M();
   }
 }
@@ -209,12 +207,12 @@ template <class M> static void free_maps( M *m, std::size_t count ) {
 // Times building `count` maps of every key, for both kinds of map: one row each.
 template <class T, class C, class S, class KC, class KS>
 static void build_rows(
-  Runner &r, const char *what, std::size_t count, col::slice<KC> kc, col::slice<KS> ks,
+  Runner &r, const char *what, usize count, col::slice<KC> kc, col::slice<KS> ks,
   col::slice<Entity<T>> start, const char *std_name
 ) {
   char row[128];
   // col: a fresh arena for each run, the maps made in it untimed.
-  mem::growing_arena arena( 1 << 20, 1 << 20, std::size_t( 1 ) << 36 );
+  mem::growing_arena arena( 1 << 20, 1 << 20, usize( 1 ) << 36 );
   C                 *cm = nullptr;
   std::snprintf( row, sizeof row, "%s: build, hash_map", what );
   r.time(
@@ -222,13 +220,13 @@ static void build_rows(
     [&] {
       arena.reset();
       cm = static_cast<C *>( arena.push_bytes( sizeof( C ) * count, alignof( C ) ) );
-      for( std::size_t b = 0; b < count; ++b ) {
+      for( usize b = 0; b < count; ++b ) {
         new( cm + b ) C( arena );
       }
     },
     [&] { kit_build_maps<T>( cm, count, kc, start ); }
   );
-  mem::growing_arena holder( 1 << 16, 1 << 16, std::size_t( 1 ) << 30 );
+  mem::growing_arena holder( 1 << 16, 1 << 16, usize( 1 ) << 30 );
   S                 *sm = nullptr;
   std::snprintf( row, sizeof row, "%s: build, %s", what, std_name );
   r.time(
@@ -247,48 +245,48 @@ static void build_rows(
 
 // ---- entity-map
 
-static const std::size_t EM_BUILD_UNITS = std::size_t( 1 ) << 20; // inserts per build run
-static const std::size_t EM_FIND_UNITS  = std::size_t( 1 ) << 22; // lookups per find run
-static const std::size_t EM_ITER_UNITS  = std::size_t( 1 ) << 24; // entities per iterate run
+static const usize EM_BUILD_UNITS = usize( 1 ) << 20; // inserts per build run
+static const usize EM_FIND_UNITS  = usize( 1 ) << 22; // lookups per find run
+static const usize EM_ITER_UNITS  = usize( 1 ) << 24; // entities per iterate run
 
-template <class T> static void entity_map_size( Runner &r, std::size_t n ) {
-  typedef typename T::S                                               S;
-  typedef typename T::V3                                              V3;
-  typedef col::hash_map<std::uint64_t, Entity<T>>                     ColMap;
-  typedef std::unordered_map<std::uint64_t, Entity<T>, same_hash_u64> StdMap;
+template <class T> static void entity_map_size( Runner &r, usize n ) {
+  typedef typename T::S                                        S;
+  typedef typename T::V3                                       V3;
+  typedef col::hash_map<uint64, Entity<T>>                     ColMap;
+  typedef std::unordered_map<uint64, Entity<T>, same_hash_u64> StdMap;
 
-  mem::growing_arena        data( 1 << 20, 1 << 20, std::size_t( 1 ) << 32 );
-  Mix                       m{ 0x5eedull + n };
-  Rng                       g;
-  col::slice<std::uint64_t> ids   = arena_array<std::uint64_t>( data, n );
-  col::slice<Entity<T>>     start = arena_array<Entity<T>>( data, n );
-  for( std::size_t i = 0; i < n; ++i ) {
+  mem::growing_arena    data( 1 << 20, 1 << 20, usize( 1 ) << 32 );
+  Mix                   m{ 0x5eedull + n };
+  Rng                   g;
+  col::slice<uint64>    ids   = arena_array<uint64>( data, n );
+  col::slice<Entity<T>> start = arena_array<Entity<T>>( data, n );
+  for( usize i = 0; i < n; ++i ) {
     ids[i]       = m.next();
     start[i].pos = V3( S( g.any() ), S( g.any() ), S( g.any() ) );
     start[i].vel = V3( S( g.any() ), S( g.any() ), S( g.any() ) );
   }
-  const col::slice<std::uint32_t> order = shuffled( data, n, m ); // the lookups, cycling
-  const col::slice<std::uint32_t> gone  = shuffled( data, n, m ); // erased: the first quarter
-  const col::slice<std::uint32_t> all   = shuffled( data, n, m );
-  const col::slice<std::uint32_t> kept  = { gone.data + n / 4, n - n / 4 };
-  const S                         dt    = S( 1.0 / 1024 );
-  char                            what[48], row[128];
+  const col::slice<uint32> order = shuffled( data, n, m ); // the lookups, cycling
+  const col::slice<uint32> gone  = shuffled( data, n, m ); // erased: the first quarter
+  const col::slice<uint32> all   = shuffled( data, n, m );
+  const col::slice<uint32> kept  = { gone.data + n / 4, n - n / 4 };
+  const S                  dt    = S( 1.0 / 1024 );
+  char                     what[48], row[128];
   std::snprintf( what, sizeof what, "%zu entities", n );
 
   build_rows<T, ColMap, StdMap>(
     r, what, EM_BUILD_UNITS / n, ids, ids, start, "std::unordered_map"
   );
 
-  mem::growing_arena arena( 1 << 20, 1 << 20, std::size_t( 1 ) << 32 );
+  mem::growing_arena arena( 1 << 20, 1 << 20, usize( 1 ) << 32 );
   ColMap             cm( arena );
   StdMap             sm;
-  for( std::size_t i = 0; i < n; ++i ) {
+  for( usize i = 0; i < n; ++i ) {
     cm.insert( ids[i], start[i] );
     sm.emplace( ids[i], start[i] );
   }
 
-  const std::size_t per_frame = n / 4;
-  const std::size_t frames    = EM_FIND_UNITS / per_frame;
+  const usize per_frame = n / 4;
+  const usize frames    = EM_FIND_UNITS / per_frame;
   std::snprintf( row, sizeof row, "%s: find, hash_map", what );
   r.time(
     row, "vec3", double( frames ) * per_frame, [&] { reset_entities( cm, ids, start, all ); },
@@ -301,7 +299,7 @@ template <class T> static void entity_map_size( Runner &r, std::size_t n ) {
   );
   bool same = same_entities<T>( cm, ids, sm, ids, all );
 
-  const std::size_t iters = EM_ITER_UNITS / n;
+  const usize iters = EM_ITER_UNITS / n;
   std::snprintf( row, sizeof row, "%s: iterate, hash_map", what );
   r.time(
     row, "vec3", double( iters ) * n, [&] { reset_entities( cm, ids, start, all ); },
@@ -314,7 +312,7 @@ template <class T> static void entity_map_size( Runner &r, std::size_t n ) {
   );
   same = same && same_entities<T>( cm, ids, sm, ids, all );
 
-  for( std::size_t i = 0; i < n / 4; ++i ) {
+  for( usize i = 0; i < n / 4; ++i ) {
     erase_in( cm, ids[gone[i]] );
     erase_in( sm, ids[gone[i]] );
   }
@@ -341,36 +339,36 @@ template <class T> static void entity_map( BenchBlock &, Runner &r ) {
 
 // ---- name-map
 
-static const std::size_t NM_BUILD_UNITS = std::size_t( 1 ) << 20; // inserts per build run
-static const std::size_t NM_FIND_UNITS  = std::size_t( 1 ) << 21; // lookups per find run
+static const usize NM_BUILD_UNITS = usize( 1 ) << 20; // inserts per build run
+static const usize NM_FIND_UNITS  = usize( 1 ) << 21; // lookups per find run
 
 // A name of 6-20 characters of [a-z0-9_].
 static col::str random_name( mem::arena_ref a, Mix &m ) {
   static const char   chars[] = "abcdefghijklmnopqrstuvwxyz0123456789_";
   col::string_builder b( a );
-  const std::size_t   len = 6 + m.below( 15 );
-  for( std::size_t i = 0; i < len; ++i ) {
+  const usize         len = 6 + m.below( 15 );
+  for( usize i = 0; i < len; ++i ) {
     b.append( chars[m.below( 37 )] );
   }
   return b.finish();
 }
 
-template <class T> static void name_map_size( Runner &r, std::size_t n ) {
+template <class T> static void name_map_size( Runner &r, usize n ) {
   typedef typename T::S                                                 S;
   typedef typename T::V3                                                V3;
   typedef col::hash_map<col::str_slice, Entity<T>>                      ColMap;
   typedef std::unordered_map<std::string_view, Entity<T>, same_hash_sv> SameMap;
   typedef std::unordered_map<std::string_view, Entity<T>>               HashMap;
 
-  mem::growing_arena data( 1 << 20, 1 << 20, std::size_t( 1 ) << 32 );
-  mem::growing_arena queries( 1 << 20, 1 << 20, std::size_t( 1 ) << 32 ); // apart from the names
+  mem::growing_arena data( 1 << 20, 1 << 20, usize( 1 ) << 32 );
+  mem::growing_arena queries( 1 << 20, 1 << 20, usize( 1 ) << 32 ); // apart from the names
   Mix                m{ 0x4e4dull + n };
   Rng                g;
   // n distinct names, then n other names that aren't among them.
   col::hash_map<col::str_slice, char> seen( data );
   col::slice<col::str_slice>          names  = arena_array<col::str_slice>( data, n );
   col::slice<col::str_slice>          misses = arena_array<col::str_slice>( queries, n );
-  for( std::size_t i = 0; i < 2 * n; ) {
+  for( usize i = 0; i < 2 * n; ) {
     const col::str s = random_name( i < n ? mem::arena_ref( data ) : mem::arena_ref( queries ), m );
     if( seen.insert( s, 1 ).inserted ) {
       ( i < n ? names[i] : misses[i - n] ) = s;
@@ -378,28 +376,28 @@ template <class T> static void name_map_size( Runner &r, std::size_t n ) {
     }
   }
   col::slice<Entity<T>> start = arena_array<Entity<T>>( data, n );
-  for( std::size_t i = 0; i < n; ++i ) {
+  for( usize i = 0; i < n; ++i ) {
     start[i].pos = V3( S( g.any() ), S( g.any() ), S( g.any() ) );
     start[i].vel = V3( S( g.any() ), S( g.any() ), S( g.any() ) );
   }
   // The hits: a copy of every name in the queries arena, at the name's own index.
   col::slice<col::str_slice> hits = arena_array<col::str_slice>( queries, n );
-  for( std::size_t i = 0; i < n; ++i ) {
+  for( usize i = 0; i < n; ++i ) {
     hits[i] = col::copy( queries, names[i] );
   }
   // The same as string_views, for the std maps.
   col::slice<std::string_view> sv_names  = arena_array<std::string_view>( data, n );
   col::slice<std::string_view> sv_hits   = arena_array<std::string_view>( queries, n );
   col::slice<std::string_view> sv_misses = arena_array<std::string_view>( queries, n );
-  for( std::size_t i = 0; i < n; ++i ) {
+  for( usize i = 0; i < n; ++i ) {
     sv_names[i]  = std::string_view( names[i].data, names[i].size );
     sv_hits[i]   = std::string_view( hits[i].data, hits[i].size );
     sv_misses[i] = std::string_view( misses[i].data, misses[i].size );
   }
-  const col::slice<std::uint32_t> order = shuffled( data, n, m );
-  const col::slice<std::uint32_t> all   = shuffled( data, n, m );
-  const S                         dt    = S( 1.0 / 1024 );
-  char                            what[48], row[128];
+  const col::slice<uint32> order = shuffled( data, n, m );
+  const col::slice<uint32> all   = shuffled( data, n, m );
+  const S                  dt    = S( 1.0 / 1024 );
+  char                     what[48], row[128];
   std::snprintf( what, sizeof what, "%zu names", n );
 
   build_rows<T, ColMap, SameMap>(
@@ -408,8 +406,8 @@ template <class T> static void name_map_size( Runner &r, std::size_t n ) {
   {
     // std::hash: the col row once more would repeat, so only the std row.
     char               w2[64];
-    mem::growing_arena holder( 1 << 16, 1 << 16, std::size_t( 1 ) << 30 );
-    const std::size_t  count = NM_BUILD_UNITS / n;
+    mem::growing_arena holder( 1 << 16, 1 << 16, usize( 1 ) << 30 );
+    const usize        count = NM_BUILD_UNITS / n;
     HashMap           *hm    = nullptr;
     std::snprintf( w2, sizeof w2, "%s: build, std::unordered_map, std::hash", what );
     r.time(
@@ -426,17 +424,17 @@ template <class T> static void name_map_size( Runner &r, std::size_t n ) {
     free_maps( hm, count );
   }
 
-  mem::growing_arena arena( 1 << 20, 1 << 20, std::size_t( 1 ) << 32 );
+  mem::growing_arena arena( 1 << 20, 1 << 20, usize( 1 ) << 32 );
   ColMap             cm( arena );
   SameMap            sm;
   HashMap            hm;
-  for( std::size_t i = 0; i < n; ++i ) {
+  for( usize i = 0; i < n; ++i ) {
     cm.insert( names[i], start[i] );
     sm.emplace( sv_names[i], start[i] );
     hm.emplace( sv_names[i], start[i] );
   }
 
-  const std::size_t frames = NM_FIND_UNITS / n;
+  const usize frames = NM_FIND_UNITS / n;
   std::snprintf( row, sizeof row, "%s: find hit, hash_map", what );
   r.time(
     row, "vec3", double( frames ) * n, [&] { reset_entities( cm, names, start, all ); },
@@ -455,7 +453,7 @@ template <class T> static void name_map_size( Runner &r, std::size_t n ) {
   const bool same = same_entities<T>( cm, names, sm, sv_names, all ) &&
                     same_entities<T>( cm, names, hm, sv_names, all );
 
-  std::size_t found = 0;
+  usize found = 0;
   std::snprintf( row, sizeof row, "%s: find miss, hash_map", what );
   r.time(
     row, "vec3", double( frames ) * n, [&] {},

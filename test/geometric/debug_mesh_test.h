@@ -15,7 +15,7 @@ namespace styx {
 
     inline mesh_stats stats( const debug_mesh &m ) {
       mesh_stats r = { 0, true, true, int( m.indices.count / 3 ) };
-      for( std::size_t i = 0; i + 2 < m.indices.count; i += 3 ) {
+      for( usize i = 0; i + 2 < m.indices.count; i += 3 ) {
         vec3 a  = to_d( m.positions[m.indices[i]] );
         vec3 b  = to_d( m.positions[m.indices[i + 1]] );
         vec3 c  = to_d( m.positions[m.indices[i + 2]] );
@@ -27,7 +27,7 @@ namespace styx {
           r.outward = false;
         }
       }
-      for( std::size_t i = 0; i < m.normals.count; ++i ) {
+      for( usize i = 0; i < m.normals.count; ++i ) {
         if( fabs( len( to_d( m.normals[i] ) ) - 1 ) > 1e-6 ) {
           r.unit_normals = false;
         }
@@ -49,7 +49,7 @@ namespace styx {
       CHECK( st.unit_normals );
       // Every vertex is a corner, and every normal an axis.
       bool corners = true, axes = true;
-      for( std::size_t i = 0; i < m.positions.count; ++i ) {
+      for( usize i = 0; i < m.positions.count; ++i ) {
         vec3 p = to_d( m.positions[i] );
         if(
           fabs( fabs( p.x ) - h.x ) > 1e-6 || fabs( fabs( p.y ) - h.y ) > 1e-6 ||
@@ -79,7 +79,7 @@ namespace styx {
       CHECK( st.area < 4 * M_PI );
       CHECK( st.area > 4 * M_PI * ( 1 - 4 * err ) );
       bool on_sphere = true, radial = true, close_enough = true;
-      for( std::size_t i = 0; i < m.positions.count; ++i ) {
+      for( usize i = 0; i < m.positions.count; ++i ) {
         vec3 p = to_d( m.positions[i] );
         if( fabs( len( p ) - 1 ) > 1e-6 ) {
           on_sphere = false;
@@ -88,7 +88,7 @@ namespace styx {
           radial = false;
         }
       }
-      for( std::size_t i = 0; i + 2 < m.indices.count; i += 3 ) {
+      for( usize i = 0; i + 2 < m.indices.count; i += 3 ) {
         vec3 c = ( to_d( m.positions[m.indices[i]] ) + to_d( m.positions[m.indices[i + 1]] ) +
                    to_d( m.positions[m.indices[i + 2]] ) ) /
                  3;
@@ -163,12 +163,12 @@ namespace styx {
         fp64             worst   = 1; // the smallest cosine between a side normal and the true one
         bool             caps    = true;
         int              corners = 0;
-        for( std::size_t i = 0; i + 2 < m.indices.count; i += 3 ) {
+        for( usize i = 0; i + 2 < m.indices.count; i += 3 ) {
           const vec3 p0 = to_d( m.positions[m.indices[i]] );
           const vec3 p1 = to_d( m.positions[m.indices[i + 1]] );
           const vec3 p2 = to_d( m.positions[m.indices[i + 2]] );
           const vec3 fn = norm( cross( p1 - p0, p2 - p0 ) );
-          for( std::size_t k = 0; k < 3; ++k ) {
+          for( usize k = 0; k < 3; ++k ) {
             const vec3 p = to_d( m.positions[m.indices[i + k]] );
             const vec3 n = to_d( m.normals[m.indices[i + k]] );
             if( fabs( fn.y ) > 0.99 ) {

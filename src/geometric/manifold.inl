@@ -157,7 +157,7 @@ namespace styx {
         const shape                     mb    = helpers::contact_shape( b, margin );
         const fp64                      ra    = ma.core.radius;
         const fp64                      rb    = mb.core.radius;
-        const std::size_t               start = scratch.pos();
+        const usize                     start = scratch.pos();
         vec3                            n     = res.contact.normal;
         const helpers::manifold_feature fa    = helpers::feature( ma, -n, scratch );
         const helpers::manifold_feature fb    = helpers::feature( mb, n, scratch );

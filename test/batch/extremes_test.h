@@ -5,9 +5,9 @@ namespace styx {
 
     // The first point furthest along d (or against it), by dot products: the meaning
     // direction_extremes documents.
-    inline uint32 first_furthest( const vec3 *p, std::size_t n, const vec3 &d, bool against ) {
+    inline uint32 first_furthest( const vec3 *p, usize n, const vec3 &d, bool against ) {
       uint32 best = 0;
-      for( std::size_t i = 1; i < n; ++i ) {
+      for( usize i = 1; i < n; ++i ) {
         const fp64 v = dot( d, p[i] ), b = dot( d, p[best] );
         if( against ? v < b : v > b ) {
           best = uint32( i );
@@ -17,8 +17,8 @@ namespace styx {
     }
 
     // Both layouts against the dot products, for 7 and 13 pairs.
-    inline bool matches( const vec3 *p, std::size_t n, fp64 *x, fp64 *y, fp64 *z ) {
-      for( std::size_t i = 0; i < n; ++i ) {
+    inline bool matches( const vec3 *p, usize n, fp64 *x, fp64 *y, fp64 *z ) {
+      for( usize i = 0; i < n; ++i ) {
         x[i] = p[i].x;
         y[i] = p[i].y;
         z[i] = p[i].z;
@@ -43,15 +43,15 @@ namespace styx {
       static fp64      x[5000], y[5000], z[5000];
       xor_shift::Rng32 rng( 11 );
       // Sizes around the lanes' widths and both methods' ranges, at every level.
-      const std::size_t sizes[] = { 1, 2, 3, 4, 5, 7, 27, 63, 64, 65, 129, 500, 1000, 5000 };
-      for( std::size_t n : sizes ) {
-        for( std::size_t i = 0; i < n; ++i ) {
+      const usize sizes[] = { 1, 2, 3, 4, 5, 7, 27, 63, 64, 65, 129, 500, 1000, 5000 };
+      for( usize n : sizes ) {
+        for( usize i = 0; i < n; ++i ) {
           p[i] = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
         }
         INFO( "random, n = " << n );
         CHECK( matches( p, n, x, y, z ) );
         // A lattice: many points tie along every direction, so the first one must be found.
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           p[i] = vec3( fp64( i % 5 ), fp64( ( i / 5 ) % 5 ), fp64( i / 25 % 5 ) );
         }
         INFO( "lattice, n = " << n );
@@ -73,11 +73,11 @@ namespace styx {
 
     // The first point furthest along d by the formula furthest_along documents, unfused.
     inline uint32 first_along(
-      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
+      const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &d
     ) {
       uint32 best = 0;
       fp64   b    = 0;
-      for( std::size_t i = 0; i < n; ++i ) {
+      for( usize i = 0; i < n; ++i ) {
         const fp64 xd = x[i] * d.x, yd = y[i] * d.y,
                    zd = z[i] * d.z; // separate statements: no fusion
         const fp64 s  = xd + yd;
@@ -99,10 +99,10 @@ namespace styx {
       static vec3      p[200];
       xor_shift::Rng32 rng( 13 );
       // Sizes round the lanes' widths and on both sides of every level's switch to the chains.
-      const std::size_t sizes[] = { 1,  2,  3,  4,  5,  6,  7,  8,  9,  12, 13,
+      const usize sizes[] = { 1,  2,  3,  4,  5,  6,  7,  8,  9,  12, 13,
                                     31, 35, 36, 37, 39, 40, 41, 64, 95, 96, 200 };
       for( int lattice = 0; lattice < 2; ++lattice ) {
-        for( std::size_t i = 0; i < 200; ++i ) {
+        for( usize i = 0; i < 200; ++i ) {
           // A lattice: many points tie along the axes and diagonals, so the first must be found.
           x[i] = lattice != 0 ? fp64( i % 3 ) : rng.drand( -1, 1 );
           y[i] = lattice != 0 ? fp64( ( i / 3 ) % 3 ) : rng.drand( -1, 1 );
@@ -116,7 +116,7 @@ namespace styx {
           yw[i] = yf[i];
           zw[i] = zf[i];
         }
-        for( std::size_t n : sizes ) {
+        for( usize n : sizes ) {
           bool ok = batch::furthest_along( x, y, z, 0, vec3( 1, 0, 0 ) ) == 0 &&
                     batch::furthest_along( p, 0, vec3( 1, 0, 0 ) ) == 0;
           for( int k = 0; k < 64; ++k ) {
@@ -144,13 +144,13 @@ namespace styx {
     TEST_CASE( "batch: furthest_along with a bound is the widened scan's answer" ) {
       static fp32       x[5000], y[5000], z[5000];
       xor_shift::Rng32  rng( 17 );
-      const std::size_t sizes[] = { 1,   7,   8,   9,   15,  16,  17,  39,   40,  41,  47,
+      const usize sizes[] = { 1,   7,   8,   9,   15,  16,  17,  39,   40,  41,  47,
                                     48,  49,  63,  64,  65,  87,  88,  89,   127, 128, 129,
                                     130, 135, 191, 255, 256, 257, 300, 1000, 5000 };
       const char       *names[] = { "random", "lattice", "flat face", "cancelling plane" };
       for( int kind = 0; kind < 4; ++kind ) {
         fp32 bound = 0;
-        for( std::size_t i = 0; i < 5000; ++i ) {
+        for( usize i = 0; i < 5000; ++i ) {
           if( kind == 0 ) {
             x[i] = fp32( rng.drand( -5, 5 ) );
             y[i] = fp32( rng.drand( -5, 5 ) );
@@ -177,7 +177,7 @@ namespace styx {
             bound = c[k] > bound ? c[k] : bound;
           }
         }
-        for( std::size_t n : sizes ) {
+        for( usize n : sizes ) {
           bool ok = batch::furthest_along( x, y, z, 0, vec3( 1, 0, 0 ), bound ) == 0 &&
                     batch::furthest_along( x, y, z, n, vec3( 0, 0, 0 ), bound ) ==
                       batch::furthest_along( x, y, z, n, vec3( 0, 0, 0 ) );

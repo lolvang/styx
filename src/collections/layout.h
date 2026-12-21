@@ -16,13 +16,13 @@ namespace styx {
     // memory layer's and the collections' own. A collection's layout doesn't depend on its
     // element type, so one instance stands for each. hash_map, block_array and string_builder
     // have private members or a base with members, so only their size and alignment count.
-    constexpr std::uint64_t layout_fingerprint() {
-      typedef fixed_array<std::uint64_t> array_t;
-      typedef ring_buffer<std::uint64_t> ring_t;
-      typedef fifo_queue<std::uint64_t>  fifo_t;
-      typedef block_ring<std::uint64_t>  block_ring_t;
-      typedef slice<std::uint64_t>       slice_t;
-      std::uint64_t                      h = mem::layout_fingerprint();
+    constexpr uint64 layout_fingerprint() {
+      typedef fixed_array<uint64> array_t;
+      typedef ring_buffer<uint64> ring_t;
+      typedef fifo_queue<uint64>  fifo_t;
+      typedef block_ring<uint64>  block_ring_t;
+      typedef slice<uint64>       slice_t;
+      uint64                      h = mem::layout_fingerprint();
       STYX_LAYOUT_TYPE( h, array_t );
       STYX_LAYOUT_FIELD( h, array_t, arena );
       STYX_LAYOUT_FIELD( h, array_t, data );
@@ -54,8 +54,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, str_slice, data );
       STYX_LAYOUT_FIELD( h, str_slice, size );
       STYX_LAYOUT_TYPE( h, str );
-      typedef hash_map<std::uint64_t, std::uint64_t> map_t;
-      typedef block_array<std::uint64_t>             block_array_t;
+      typedef hash_map<uint64, uint64> map_t;
+      typedef block_array<uint64>      block_array_t;
       STYX_LAYOUT_TYPE( h, map_t );
       STYX_LAYOUT_TYPE( h, block_array_t );
       STYX_LAYOUT_TYPE( h, string_builder );

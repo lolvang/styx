@@ -18,43 +18,41 @@ namespace styx {
       return d[k < direction_pairs ? k : 0];
     }
 
-    inline direction_extremes_res direction_extremes(
-      const vec3 *points, std::size_t n, uint32 pairs
-    ) {
+    inline direction_extremes_res direction_extremes( const vec3 *points, usize n, uint32 pairs ) {
       const helpers::points_aos p = { points };
       return helpers::direction_extremes( p, n, pairs );
     }
 
     inline direction_extremes_res direction_extremes(
-      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, uint32 pairs
+      const fp64 *x, const fp64 *y, const fp64 *z, usize n, uint32 pairs
     ) {
       const helpers::points_soa p = { x, y, z };
       return helpers::direction_extremes( p, n, pairs );
     }
 
     STYX_FORCE_INLINE uint32
-      furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d ) {
+      furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &d ) {
       return helpers::furthest_along( x, y, z, n, d );
     }
 
     STYX_FORCE_INLINE uint32
-      furthest_along( const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d ) {
+      furthest_along( const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d ) {
       return helpers::furthest_along( x, y, z, n, d );
     }
 
     STYX_FORCE_INLINE uint32 furthest_along(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
     ) {
       return helpers::furthest_along( x, y, z, n, d, bound );
     }
 
     STYX_FORCE_INLINE uint32 furthest_along_in_fp32(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
     ) {
       return helpers::furthest_along_in_fp32( x, y, z, n, d, bound );
     }
 
-    STYX_FORCE_INLINE uint32 furthest_along( const vec3 *points, std::size_t n, const vec3 &d ) {
+    STYX_FORCE_INLINE uint32 furthest_along( const vec3 *points, usize n, const vec3 &d ) {
       return helpers::furthest_along( points, n, d );
     }
   } // namespace batch

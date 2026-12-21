@@ -41,8 +41,8 @@ namespace styx {
       // EPA's mesh: flat, its lists taken at once for the most points EPA can add (the 4 of the
       // starting tetrahedron and one per iteration), so they index directly and a query touches
       // only the part it uses, where the block mesh took a 4 KB block per list.
-      constexpr std::size_t epa_max_points = 4 + epa_max_iterations;
-      using epa_mesh                       = fm_mesh_of<fm_flat>;
+      constexpr usize epa_max_points = 4 + epa_max_iterations;
+      using epa_mesh                 = fm_mesh_of<fm_flat>;
 
       // What EPA found about the cores' overlap. point_a - point_b == -normal * depth.
       struct epa_res {
@@ -317,8 +317,8 @@ namespace styx {
           }
         }
 
-        const std::size_t start = scratch.pos();
-        epa_res           res;
+        const usize start = scratch.pos();
+        epa_res     res;
         {
           epa_polytope poly( scratch );
           poly.mesh.eps = eps;

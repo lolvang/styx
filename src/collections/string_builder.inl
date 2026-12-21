@@ -32,14 +32,14 @@ namespace styx {
     // Forced inline: MSVC called room for every append, which made a join of names 1.4-1.6x as
     // slow as with an inline check and std::memcpy; now it is 0.9-1.0x. grow is left to the
     // compiler: forced out of line it cost clang 0.2-0.6 ns per name (explorations/arena_string).
-    STYX_FORCE_INLINE char *string_builder::room( std::size_t n ) {
+    STYX_FORCE_INLINE char *string_builder::room( usize n ) {
       helpers::check_resets( arena_, data_, resets_, "string_builder" );
       if( n >= cap_ - size_ ) {
         grow( n );
       }
       return data_ + size_;
     }
-    inline void string_builder::grow( std::size_t n ) {
+    inline void string_builder::grow( usize n ) {
       if( data_ == nullptr ) {
         resets_ = arena_.reset_count();
       }
@@ -61,8 +61,8 @@ namespace styx {
     // MSVC, which has no way to see that a run-time mem::copy's length is a constant
     // (explorations/arena_string). Another array is copied up to its zero, as a str_slice of it
     // would be; long ones take the run-time copy.
-    template <std::size_t N> STYX_FORCE_INLINE void string_builder::append( const char ( &z )[N] ) {
-      const std::size_t n = std::strlen( z );
+    template <usize N> STYX_FORCE_INLINE void string_builder::append( const char ( &z )[N] ) {
+      const usize n = std::strlen( z );
       if constexpr( N - 1 < mem::copy_large_min ) {
         if( n == N - 1 ) {
           if constexpr( N > 1 ) {
@@ -82,7 +82,7 @@ namespace styx {
     inline void string_builder::append_code_point( char32_t c ) {
       const utf8_bytes b = encode_utf8( c );
       char            *p = room( b.size );
-      for( std::size_t i = 0; i < b.size; ++i ) {
+      for( usize i = 0; i < b.size; ++i ) {
         p[i] = b.bytes[i];
       }
       size_ += b.size;
@@ -94,31 +94,31 @@ namespace styx {
       size_ += helpers::format_uint( room( 20 ), v );
     }
     inline void string_builder::append_fp64( fp64 v ) {
-      const std::size_t          n = 32; // the longest is 24: -1.7976931348623157e+308
+      const usize                n = 32; // the longest is 24: -1.7976931348623157e+308
       char                      *p = room( n );
       const std::to_chars_result r = std::to_chars( p, p + n, v );
-      size_ += std::size_t( r.ptr - p );
+      size_ += usize( r.ptr - p );
     }
     inline void string_builder::append_fixed( fp64 v, int decimals ) {
       if( decimals < 0 ) {
         decimals = 0;
       }
       // Below 1e15 the integer part has at most 16 digits; a larger value can take 309.
-      std::size_t n = 24 + std::size_t( decimals );
+      usize n = 24 + usize( decimals );
       for( int attempt = 0; attempt < 2; ++attempt ) {
         char                      *p = room( n );
         const std::to_chars_result r =
           std::to_chars( p, p + n, v, std::chars_format::fixed, decimals );
         if( r.ec == std::errc() ) {
-          size_ += std::size_t( r.ptr - p );
+          size_ += usize( r.ptr - p );
           return;
         }
-        n = 320 + std::size_t( decimals );
+        n = 320 + usize( decimals );
       }
     }
 
-    inline std::size_t string_builder::size() const { return size_; }
-    inline str_slice   string_builder::contents() const {
+    inline usize     string_builder::size() const { return size_; }
+    inline str_slice string_builder::contents() const {
       return data_ != nullptr ? str_slice( data_, size_ ) : str_slice();
     }
     inline str string_builder::finish() {

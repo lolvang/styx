@@ -475,9 +475,9 @@ namespace {
     option_sets[2].name                  = "tol 1e-2";
     option_sets[2].options.tolerance     = 1e-2;
     option_sets[3].name                  = "no filter";
-    option_sets[3].options.filter_points = ~std::size_t( 0 );
+    option_sets[3].options.filter_points = ~usize( 0 );
     option_sets[4].name                  = "no broad";
-    option_sets[4].options.broad_points  = ~std::size_t( 0 );
+    option_sets[4].options.broad_points  = ~usize( 0 );
     option_sets[5].name                  = "v32";
     option_sets[5].options.vertex_limit  = 32;
     option_sets[6].name                  = "v128";
@@ -566,7 +566,7 @@ namespace {
       // Memory and the report, in fresh arenas, with the error measured.
       mem::growing_arena out( 1 << 16, 1 << 16, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 28 );
-      const std::size_t  before = out.pos();
+      const usize        before = out.pos();
       c.report                  = build( l, p, n, set, true, out, scratch );
       c.out_per_point           = fp64( out.pos() - before ) / n;
       // the error pass pushes and gives back, so the scratch peak is the build's or the pass's
@@ -736,8 +736,8 @@ namespace {
       const fp64 x = pose == pose_sliding ? 0.004 * ( f - 32 ) : 0;
       poses[f]     = place( h, below, r, x, top, scratch );
     }
-    const std::size_t mark   = scratch.pos();
-    uint32            points = 0;
+    const usize mark   = scratch.pos();
+    uint32      points = 0;
     for( int f = 0; f < frames; ++f ) {
       points += manifold( poses[f], below, scratch ).count;
       scratch.pop( scratch.pos() - mark );
@@ -801,7 +801,7 @@ int main( int argc, char **argv ) {
     // Every build once, kept for the tables.
     const int   nlayouts = int( sizeof( layouts ) / sizeof( layouts[0] ) );
     build_cell *cells =
-      points_arena.push_array<build_cell>( std::size_t( nsets ) * nlayouts * option_count );
+      points_arena.push_array<build_cell>( usize( nsets ) * nlayouts * option_count );
     for( int s = 0; s < nsets; ++s ) {
       for( int l = 0; l < nlayouts; ++l ) {
         for( int k = 0; k < option_count; ++k ) {

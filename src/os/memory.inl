@@ -7,19 +7,19 @@ namespace styx {
       static const page_info cached = []() {
         helpers::win32_system_info si = {};
         GetSystemInfo( reinterpret_cast<struct _SYSTEM_INFO *>( &si ) );
-        return page_info{ std::size_t( si.page_size ), std::size_t( si.allocation_granularity ) };
+        return page_info{ usize( si.page_size ), usize( si.allocation_granularity ) };
       }();
       return cached;
     }
 
-    inline void *reserve( std::size_t bytes ) {
+    inline void *reserve( usize bytes ) {
       return VirtualAlloc(
         nullptr, bytes, helpers::win32_mem_reserve, helpers::win32_page_noaccess
       );
     }
 
-    inline void *reserve_at( void *address, std::size_t bytes ) {
-      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+    inline void *reserve_at( void *address, usize bytes ) {
+      const uintptr a = reinterpret_cast<uintptr>( address );
       if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
         return nullptr; // VirtualAlloc would round a misaligned address down
       }
@@ -33,18 +33,18 @@ namespace styx {
       return p;
     }
 
-    inline bool commit( void *p, std::size_t bytes ) {
+    inline bool commit( void *p, usize bytes ) {
       return VirtualAlloc( p, bytes, helpers::win32_mem_commit, helpers::win32_page_readwrite ) !=
              nullptr;
     }
 
-    inline void decommit( void *p, std::size_t bytes ) {
+    inline void decommit( void *p, usize bytes ) {
       // MEM_DECOMMIT is what this call is for; MSVC's analyzer warns about it (C6250) as if
       // MEM_RELEASE had been meant.
       VirtualFree( p, bytes, helpers::win32_mem_decommit );
     }
 
-    inline void release( void *p, std::size_t bytes ) {
+    inline void release( void *p, usize bytes ) {
       (void)bytes; // MEM_RELEASE takes size 0 and frees the whole reservation
       VirtualFree( p, 0, helpers::win32_mem_release );
     }
@@ -79,13 +79,13 @@ namespace styx {
   namespace os {
     inline page_info info() {
       static const page_info cached = []() {
-        const std::size_t page = std::size_t( sysconf( _SC_PAGESIZE ) );
+        const usize page = usize( sysconf( _SC_PAGESIZE ) );
         return page_info{ page, page };
       }();
       return cached;
     }
 
-    inline void *reserve( std::size_t bytes ) {
+    inline void *reserve( usize bytes ) {
       void *p = mmap(
         nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
       );
@@ -95,8 +95,8 @@ namespace styx {
       return p;
     }
 
-    inline void *reserve_at( void *address, std::size_t bytes ) {
-      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+    inline void *reserve_at( void *address, usize bytes ) {
+      const uintptr a = reinterpret_cast<uintptr>( address );
       if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
         return nullptr;
       }
@@ -114,11 +114,11 @@ namespace styx {
       return p;
     }
 
-    inline bool commit( void *p, std::size_t bytes ) {
+    inline bool commit( void *p, usize bytes ) {
       return mprotect( p, bytes, PROT_READ | PROT_WRITE ) == 0;
     }
 
-    inline void decommit( void *p, std::size_t bytes ) {
+    inline void decommit( void *p, usize bytes ) {
       // Map fresh inaccessible pages over the range: drops the old pages and their RAM at once,
       // on Linux and macOS alike (mprotect alone would keep the contents, and macOS's
       // MADV_DONTNEED doesn't free right away).
@@ -127,7 +127,7 @@ namespace styx {
       );
     }
 
-    inline void release( void *p, std::size_t bytes ) { munmap( p, bytes ); }
+    inline void release( void *p, usize bytes ) { munmap( p, bytes ); }
   } // namespace os
 } // namespace styx
 

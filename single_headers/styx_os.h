@@ -11,33 +11,27 @@
 
 #ifndef STYX_LAYER_TYPES
 #define STYX_LAYER_TYPES
+#include <cstddef>
 #include <cstdint>
 
 // The number types every part of styx uses, in a layer of their own below all the others, so
-// each part can include them without vecmath. USE_FAST_INTS makes the integers the fast types
-// of at least their width instead of the exact ones.
+// each part can include them without vecmath. styx code uses these names rather than the
+// standard library's, so a search for std:: finds real standard library use. The integers have
+// exactly their width, so structs that are dumped or read by SIMD code keep their layout.
 namespace styx {
-#if defined( USE_FAST_INTS )
-  typedef int_fast8_t  int8;
-  typedef int_fast16_t int16;
-  typedef int_fast32_t int32;
-  typedef int_fast64_t int64;
+  typedef std::int8_t  int8;
+  typedef std::int16_t int16;
+  typedef std::int32_t int32;
+  typedef std::int64_t int64;
 
-  typedef uint_fast8_t  uint8;
-  typedef uint_fast16_t uint16;
-  typedef uint_fast32_t uint32;
-  typedef uint_fast64_t uint64;
-#else
-  typedef int8_t  int8;
-  typedef int16_t int16;
-  typedef int32_t int32;
-  typedef int64_t int64;
+  typedef std::uint8_t  uint8;
+  typedef std::uint16_t uint16;
+  typedef std::uint32_t uint32;
+  typedef std::uint64_t uint64;
 
-  typedef uint8_t  uint8;
-  typedef uint16_t uint16;
-  typedef uint32_t uint32;
-  typedef uint64_t uint64;
-#endif
+  typedef std::size_t    usize;   // sizes, counts and indexes: what sizeof gives
+  typedef std::ptrdiff_t isize;   // the difference of two pointers
+  typedef std::uintptr_t uintptr; // a pointer as an integer
 
   typedef float  fp32;
   typedef double fp64;
@@ -63,7 +57,7 @@ namespace styx {
 
     // The current tick count: QueryPerformanceCounter on Windows, std::chrono::steady_clock
     // elsewhere.
-    std::int64_t ticks();
+    int64 ticks();
 
     // Seconds per tick, read from the OS once.
     double tick_seconds();
@@ -139,10 +133,10 @@ namespace styx {
 
 namespace styx {
   namespace os {
-    inline std::int64_t ticks() {
+    inline int64 ticks() {
       long long now = 0; // a LARGE_INTEGER
       QueryPerformanceCounter( reinterpret_cast<union _LARGE_INTEGER *>( &now ) );
-      return std::int64_t( now );
+      return int64( now );
     }
 
     inline double tick_seconds() {
@@ -161,8 +155,8 @@ namespace styx {
 
 namespace styx {
   namespace os {
-    inline std::int64_t ticks() {
-      return std::int64_t( std::chrono::steady_clock::now().time_since_epoch().count() );
+    inline int64 ticks() {
+      return int64( std::chrono::steady_clock::now().time_since_epoch().count() );
     }
 
     inline double tick_seconds() {
@@ -186,16 +180,16 @@ namespace styx {
   // (multiples of info().page_size).
   namespace os {
     struct page_info {
-      std::size_t page_size;           // commit granularity: 4 KiB on x86-64
-      std::size_t reserve_granularity; // reservations start on multiples of this (64 KiB on
-                                       // Windows, the page size elsewhere)
+      usize page_size;           // commit granularity: 4 KiB on x86-64
+      usize reserve_granularity; // reservations start on multiples of this (64 KiB on
+                                 // Windows, the page size elsewhere)
     };
 
     // The page size and reserve granularity, read from the OS once.
     page_info info();
 
     // Reserves `bytes` of address space, not yet usable. Returns nullptr on failure.
-    void *reserve( std::size_t bytes );
+    void *reserve( usize bytes );
 
     // Reserves `bytes` of address space at exactly `address`, for memory that must sit at the
     // same address in every run (a region restored from a dump). Returns `address`, or nullptr,
@@ -207,19 +201,19 @@ namespace styx {
     // start-up in any run on Windows 11 and Linux 6.6 with address randomisation on; Windows
     // keeps its heaps below 3 TiB and its images in the top TiB, Linux its executables near
     // 85-100 TiB and its libraries and stacks above 112 TiB (explorations/address_space).
-    void *reserve_at( void *address, std::size_t bytes );
+    void *reserve_at( void *address, usize bytes );
 
     // Makes [p, p + bytes) readable and writable. Committing pages that are already committed is
     // allowed and keeps their contents. Returns false on failure (on Windows when the commit
     // limit, RAM plus page file, is reached).
-    bool commit( void *p, std::size_t bytes );
+    bool commit( void *p, usize bytes );
 
     // Gives the RAM of [p, p + bytes) back to the OS and makes the range inaccessible again; it
     // stays reserved, and a later commit gives zeroed pages.
-    void decommit( void *p, std::size_t bytes );
+    void decommit( void *p, usize bytes );
 
     // Releases a whole reservation: `p` and `bytes` as returned by and passed to reserve().
-    void release( void *p, std::size_t bytes );
+    void release( void *p, usize bytes );
   } // namespace os
 } // namespace styx
 
@@ -231,19 +225,19 @@ namespace styx {
       static const page_info cached = []() {
         helpers::win32_system_info si = {};
         GetSystemInfo( reinterpret_cast<struct _SYSTEM_INFO *>( &si ) );
-        return page_info{ std::size_t( si.page_size ), std::size_t( si.allocation_granularity ) };
+        return page_info{ usize( si.page_size ), usize( si.allocation_granularity ) };
       }();
       return cached;
     }
 
-    inline void *reserve( std::size_t bytes ) {
+    inline void *reserve( usize bytes ) {
       return VirtualAlloc(
         nullptr, bytes, helpers::win32_mem_reserve, helpers::win32_page_noaccess
       );
     }
 
-    inline void *reserve_at( void *address, std::size_t bytes ) {
-      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+    inline void *reserve_at( void *address, usize bytes ) {
+      const uintptr a = reinterpret_cast<uintptr>( address );
       if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
         return nullptr; // VirtualAlloc would round a misaligned address down
       }
@@ -257,18 +251,18 @@ namespace styx {
       return p;
     }
 
-    inline bool commit( void *p, std::size_t bytes ) {
+    inline bool commit( void *p, usize bytes ) {
       return VirtualAlloc( p, bytes, helpers::win32_mem_commit, helpers::win32_page_readwrite ) !=
              nullptr;
     }
 
-    inline void decommit( void *p, std::size_t bytes ) {
+    inline void decommit( void *p, usize bytes ) {
       // MEM_DECOMMIT is what this call is for; MSVC's analyzer warns about it (C6250) as if
       // MEM_RELEASE had been meant.
       VirtualFree( p, bytes, helpers::win32_mem_decommit );
     }
 
-    inline void release( void *p, std::size_t bytes ) {
+    inline void release( void *p, usize bytes ) {
       (void)bytes; // MEM_RELEASE takes size 0 and frees the whole reservation
       VirtualFree( p, 0, helpers::win32_mem_release );
     }
@@ -303,13 +297,13 @@ namespace styx {
   namespace os {
     inline page_info info() {
       static const page_info cached = []() {
-        const std::size_t page = std::size_t( sysconf( _SC_PAGESIZE ) );
+        const usize page = usize( sysconf( _SC_PAGESIZE ) );
         return page_info{ page, page };
       }();
       return cached;
     }
 
-    inline void *reserve( std::size_t bytes ) {
+    inline void *reserve( usize bytes ) {
       void *p = mmap(
         nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
       );
@@ -319,8 +313,8 @@ namespace styx {
       return p;
     }
 
-    inline void *reserve_at( void *address, std::size_t bytes ) {
-      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+    inline void *reserve_at( void *address, usize bytes ) {
+      const uintptr a = reinterpret_cast<uintptr>( address );
       if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
         return nullptr;
       }
@@ -338,11 +332,11 @@ namespace styx {
       return p;
     }
 
-    inline bool commit( void *p, std::size_t bytes ) {
+    inline bool commit( void *p, usize bytes ) {
       return mprotect( p, bytes, PROT_READ | PROT_WRITE ) == 0;
     }
 
-    inline void decommit( void *p, std::size_t bytes ) {
+    inline void decommit( void *p, usize bytes ) {
       // Map fresh inaccessible pages over the range: drops the old pages and their RAM at once,
       // on Linux and macOS alike (mprotect alone would keep the contents, and macOS's
       // MADV_DONTNEED doesn't free right away).
@@ -351,7 +345,7 @@ namespace styx {
       );
     }
 
-    inline void release( void *p, std::size_t bytes ) { munmap( p, bytes ); }
+    inline void release( void *p, usize bytes ) { munmap( p, bytes ); }
   } // namespace os
 } // namespace styx
 

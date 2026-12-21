@@ -42,11 +42,10 @@
 
 using namespace styx;
 
-typedef void ( *copy_fn )( unsigned char *, const unsigned char *, std::size_t );
+typedef void ( *copy_fn )( unsigned char *, const unsigned char *, usize );
 
 // The tail of the old run-time copy: a piece of W bytes if n has that bit, then the narrower ones.
-template <std::size_t W>
-inline void old_tail( unsigned char *&d, const unsigned char *&s, std::size_t n ) {
+template <usize W> inline void old_tail( unsigned char *&d, const unsigned char *&s, usize n ) {
   if constexpr( W >= 1 ) {
     if( n & W ) {
       mem::copy_detail::piece<W>( d, s );
@@ -58,44 +57,41 @@ inline void old_tail( unsigned char *&d, const unsigned char *&s, std::size_t n 
 }
 
 // n bytes in pieces of W from the start, then the rest by the bits of n below W.
-template <std::size_t W>
-inline void old_pieces_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
+template <usize W> inline void old_pieces_n( unsigned char *d, const unsigned char *s, usize n ) {
   for( ; n >= W; n -= W, d += W, s += W ) {
     mem::copy_detail::piece<W>( d, s );
   }
   old_tail<W / 2>( d, s, n );
 }
 
-NOINL void kit_v_pieces( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_pieces( unsigned char *d, const unsigned char *s, usize n ) {
   old_pieces_n<mem::copy_max_width>( d, s, n );
 }
-NOINL void kit_v_large( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_large( unsigned char *d, const unsigned char *s, usize n ) {
   if( n >= 4 * mem::copy_max_width ) {
     mem::copy_detail::large<mem::copy_max_width, false>( d, s, n );
   } else {
     old_pieces_n<mem::copy_max_width>( d, s, n );
   }
 }
-NOINL void kit_v_movsb( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_movsb( unsigned char *d, const unsigned char *s, usize n ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
   __movsb( d, s, n );
 #else
   __asm__ __volatile__( "rep movsb" : "+D"( d ), "+S"( s ), "+c"( n ) : : "memory" );
 #endif
 }
-NOINL void kit_v_memcpy( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_memcpy( unsigned char *d, const unsigned char *s, usize n ) {
   std::memcpy( d, s, n );
 }
-NOINL void kit_v_stream( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_stream( unsigned char *d, const unsigned char *s, usize n ) {
   mem::copy_stream( d, s, n );
 }
-NOINL void kit_v_copy( unsigned char *d, const unsigned char *s, std::size_t n ) {
-  mem::copy( d, s, n );
-}
+NOINL void kit_v_copy( unsigned char *d, const unsigned char *s, usize n ) { mem::copy( d, s, n ); }
 #if defined( VECMATH_HAS_AVX512 )
 // v4 only: below 64 bytes one AVX-512 masked load and masked store of the n bytes (nothing past
 // n is read or written), so no branch on the length; mem::copy from there.
-NOINL void kit_v_masked( unsigned char *d, const unsigned char *s, std::size_t n ) {
+NOINL void kit_v_masked( unsigned char *d, const unsigned char *s, usize n ) {
   if( n < 64 ) {
     __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
     _mm512_mask_storeu_epi8( d, k, _mm512_maskz_loadu_epi8( k, s ) );
@@ -106,24 +102,21 @@ NOINL void kit_v_masked( unsigned char *d, const unsigned char *s, std::size_t n
 #endif
 
 // A length the compiler knows: each N is its own function.
-template <std::size_t N>
-NOINL void kit_c_memcpy( unsigned char *d, const unsigned char *s, std::size_t ) {
+template <usize N> NOINL void kit_c_memcpy( unsigned char *d, const unsigned char *s, usize ) {
   std::memcpy( d, s, N );
 }
-template <std::size_t N>
-NOINL void kit_c_copy( unsigned char *d, const unsigned char *s, std::size_t ) {
+template <usize N> NOINL void kit_c_copy( unsigned char *d, const unsigned char *s, usize ) {
   mem::copy( d, s, N );
 }
-template <std::size_t N>
-NOINL void kit_c_fixed( unsigned char *d, const unsigned char *s, std::size_t ) {
+template <usize N> NOINL void kit_c_fixed( unsigned char *d, const unsigned char *s, usize ) {
   mem::copy<N>( d, s );
 }
 
 struct constant_row {
-  std::size_t n;
-  copy_fn     fns[3];
+  usize   n;
+  copy_fn fns[3];
 };
-template <std::size_t... Ns> constexpr auto constant_rows( std::index_sequence<Ns...> ) {
+template <usize... Ns> constexpr auto constant_rows( std::index_sequence<Ns...> ) {
   struct rows {
     constant_row r[sizeof...( Ns )];
   };
@@ -147,11 +140,11 @@ const variant variants[] = {
 // clang-format on
 constexpr int n_variants = sizeof( variants ) / sizeof( variants[0] );
 
-volatile std::size_t g_n; // the size, read at run time so no call sees a constant
+volatile usize g_n; // the size, read at run time so no call sees a constant
 
 // ns per copy of n bytes, fastest of five samples.
-double time_copy( copy_fn fn, unsigned char *d, const unsigned char *s, std::size_t n ) {
-  std::size_t reps = ( std::size_t( 256 ) << 20 ) / ( n ? n : 1 );
+double time_copy( copy_fn fn, unsigned char *d, const unsigned char *s, usize n ) {
+  usize reps = ( usize( 256 ) << 20 ) / ( n ? n : 1 );
   if( reps < 64 ) {
     reps = 64;
   }
@@ -162,7 +155,7 @@ double time_copy( copy_fn fn, unsigned char *d, const unsigned char *s, std::siz
   for( int sample = 0; sample < 5; ++sample ) {
     g_n     = n;
     auto t0 = std::chrono::steady_clock::now();
-    for( std::size_t r = 0; r < reps; ++r ) {
+    for( usize r = 0; r < reps; ++r ) {
       fn( d, s, g_n );
       MEMORY_BARRIER();
     }
@@ -178,16 +171,16 @@ double time_copy( copy_fn fn, unsigned char *d, const unsigned char *s, std::siz
 // 64 Ki lengths of one byte each (64 KiB, in L2): too many for the branch predictor to learn the
 // sequence, which it partly did with 4096 repeated lengths (times then moved by up to 2x between
 // runs and builds).
-constexpr std::size_t n_lengths = 65536;
-unsigned char         g_lengths[n_lengths];
+constexpr usize n_lengths = 65536;
+unsigned char   g_lengths[n_lengths];
 
 double time_lengths( copy_fn fn, unsigned char *d, const unsigned char *s ) {
-  constexpr std::size_t rounds = 16;
-  double                best   = 1e30;
+  constexpr usize rounds = 16;
+  double          best   = 1e30;
   for( int sample = 0; sample < 5; ++sample ) {
     auto t0 = std::chrono::steady_clock::now();
-    for( std::size_t r = 0; r < rounds; ++r ) {
-      for( std::size_t i = 0; i < n_lengths; ++i ) {
+    for( usize r = 0; r < rounds; ++r ) {
+      for( usize i = 0; i < n_lengths; ++i ) {
         fn( d, s, g_lengths[i] );
         MEMORY_BARRIER();
       }
@@ -204,20 +197,20 @@ double time_lengths( copy_fn fn, unsigned char *d, const unsigned char *s ) {
 
 int main( int argc, char **argv ) {
   // "short": only the random lengths; "constant": only the lengths the compiler knows.
-  bool                  only_short    = argc > 1 && std::strcmp( argv[1], "short" ) == 0;
-  bool                  only_constant = argc > 1 && std::strcmp( argv[1], "constant" ) == 0;
-  constexpr std::size_t max_n         = std::size_t( 64 ) << 20;
-  constexpr std::size_t alloc         = max_n + 8192;
-  unsigned char        *src =
+  bool            only_short    = argc > 1 && std::strcmp( argv[1], "short" ) == 0;
+  bool            only_constant = argc > 1 && std::strcmp( argv[1], "constant" ) == 0;
+  constexpr usize max_n         = usize( 64 ) << 20;
+  constexpr usize alloc         = max_n + 8192;
+  unsigned char  *src =
     static_cast<unsigned char *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
   unsigned char *dst =
     static_cast<unsigned char *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
-  for( std::size_t i = 0; i < alloc; ++i ) {
+  for( usize i = 0; i < alloc; ++i ) {
     src[i] = (unsigned char)( i * 37 );
     dst[i] = 0;
   }
   // clang-format off
-  const std::size_t sizes[] = {
+  const usize sizes[] = {
     16,      32,      48,      64,       96,       128,      160,      192,     224,     256,
     320,     384,     448,     512,      640,      768,      1024,     1536,    2048,    4096,
     8192,    16384,   32768,   65536,    131072,   262144,   524288,   1048576, 2097152, 4194304,
@@ -226,7 +219,7 @@ int main( int argc, char **argv ) {
   // clang-format on
   struct placement {
     const char *name;
-    std::size_t dst_off, src_off;
+    usize       dst_off, src_off;
   } placements[] = {
     { "aligned (dst and src at 64-byte boundaries)", 0, 0 },
     { "unaligned (dst +13, src +7 bytes, src 2 KiB further into its page)", 13, 2048 + 7 },
@@ -280,7 +273,7 @@ int main( int argc, char **argv ) {
       std::printf( " %9s", v.name );
     }
     std::printf( "  %8s %s\n", "GB/s", "best" );
-    for( std::size_t n : sizes ) {
+    for( usize n : sizes ) {
       std::printf( "%10zu", n );
       double      best      = 1e30;
       const char *best_name = "";
@@ -313,7 +306,7 @@ int main( int argc, char **argv ) {
   };
   // clang-format on
   struct range {
-    std::size_t lo, hi;
+    usize lo, hi;
   } ranges[] = { { 0, 8 },   { 0, 16 }, { 6, 20 },  { 16, 32 },
                  { 16, 64 }, { 0, 63 }, { 0, 128 }, { 0, 255 } };
   std::printf(
@@ -327,7 +320,7 @@ int main( int argc, char **argv ) {
   std::printf( "\n" );
   unsigned int rng = 12345;
   for( auto &rg : ranges ) {
-    for( std::size_t i = 0; i < n_lengths; ++i ) {
+    for( usize i = 0; i < n_lengths; ++i ) {
       rng          = rng * 1664525u + 1013904223u;
       g_lengths[i] = static_cast<unsigned char>( rg.lo + ( rng >> 8 ) % ( rg.hi - rg.lo + 1 ) );
     }

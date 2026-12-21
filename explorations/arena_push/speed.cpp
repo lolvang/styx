@@ -30,6 +30,9 @@
 #include <vector>
 
 #include "../../src/styx.h"
+
+using styx::uintptr;
+using styx::usize;
 #include "../compiler.h"
 
 using namespace styx::mem;
@@ -56,8 +59,8 @@ particle                     *g_ptrs[N];
 volatile int                  g_sink; // keeps each frame's result alive
 
 struct raw_bump {
-  particle   *data;
-  std::size_t pos, cap;
+  particle *data;
+  usize     pos, cap;
 };
 particle g_raw_mem[N];
 raw_bump g_raw{ g_raw_mem, 0, N };
@@ -77,16 +80,16 @@ NOINL void kit_frame_raw_bump() {
 // data's address, so any data works) and without the address (correct only when the data is
 // aligned at least as much as the push).
 struct raw_arena {
-  char       *data;
-  std::size_t pos, end;
+  char *data;
+  usize pos, end;
 };
 alignas( 64 ) char g_raw_bytes[N * sizeof( particle )];
 raw_arena g_raw_a{ g_raw_bytes, 0, sizeof g_raw_bytes };
 
-inline void *raw_push_base( raw_arena &s, std::size_t size, std::size_t align ) {
-  const std::uintptr_t base  = reinterpret_cast<std::uintptr_t>( s.data );
-  const std::uintptr_t mask  = std::uintptr_t( align - 1 );
-  const std::size_t    start = std::size_t( ( ( base + s.pos + mask ) & ~mask ) - base );
+inline void *raw_push_base( raw_arena &s, usize size, usize align ) {
+  const uintptr base  = reinterpret_cast<uintptr>( s.data );
+  const uintptr mask  = uintptr( align - 1 );
+  const usize   start = usize( ( ( base + s.pos + mask ) & ~mask ) - base );
   if( start <= s.end && size <= s.end - start ) {
     s.pos = start + size;
     return s.data + start;
@@ -94,9 +97,9 @@ inline void *raw_push_base( raw_arena &s, std::size_t size, std::size_t align ) 
   std::abort();
 }
 
-inline void *raw_push_nobase( raw_arena &s, std::size_t size, std::size_t align ) {
-  const std::size_t mask  = align - 1;
-  const std::size_t start = ( s.pos + mask ) & ~mask;
+inline void *raw_push_nobase( raw_arena &s, usize size, usize align ) {
+  const usize mask  = align - 1;
+  const usize start = ( s.pos + mask ) & ~mask;
   if( start <= s.end && size <= s.end - start ) {
     s.pos = start + size;
     return s.data + start;

@@ -36,7 +36,7 @@ namespace trace {
     int         frame;
   };
   static entry      *log    = nullptr;
-  static std::size_t count  = 0;
+  static std::size_t count  = 0; // before styx.h, so std names
   static std::size_t cap    = 0;
   static bool        active = false;
   static int         frame  = 0;
@@ -51,6 +51,9 @@ namespace trace {
 #define STYX_HULL_SUPPORT_TRACE( data, d ) trace::record( data, ( d ).x, ( d ).y, ( d ).z )
 
 #include "../../src/styx.h"
+
+using styx::uint32;
+using styx::usize;
 #include "../compiler.h"
 
 using namespace styx;
@@ -179,18 +182,17 @@ namespace {
   };
 
   void run_replay(
-    const hull_data &h, const trace::entry *log, std::size_t count, replay &r,
-    mem::growing_arena &scratch
+    const hull_data &h, const trace::entry *log, usize count, replay &r, mem::growing_arena &scratch
   ) {
     // this hull's directions, contiguous
-    const std::size_t mark = scratch.pos();
-    vec3             *ds   = scratch.push_array<vec3>( count + 1 );
-    uint32           *ans  = scratch.push_array<uint32>( count + 1 );
-    vec3             *sc   = scratch.push_array<vec3>( count + 1 );
-    uint32 *step  = scratch.push_array<uint32>( count + 1 ); // the call's number within its frame
-    std::size_t m = 0;
-    int         frame_of = -1;
-    for( std::size_t i = 0; i < count; ++i ) {
+    const usize mark = scratch.pos();
+    vec3       *ds   = scratch.push_array<vec3>( count + 1 );
+    uint32     *ans  = scratch.push_array<uint32>( count + 1 );
+    vec3       *sc   = scratch.push_array<vec3>( count + 1 );
+    uint32 *step = scratch.push_array<uint32>( count + 1 ); // the call's number within its frame
+    usize   m    = 0;
+    int     frame_of = -1;
+    for( usize i = 0; i < count; ++i ) {
       if( log[i].hull == &h ) {
         step[m]  = m > 0 && log[i].frame == frame_of ? step[m - 1] + 1 : 0;
         frame_of = log[i].frame;
@@ -212,7 +214,7 @@ namespace {
         }
       }
     }
-    for( std::size_t i = 1; i < m; ++i ) {
+    for( usize i = 1; i < m; ++i ) {
       const fp64 c = dot( ds[i], ds[i - 1] ) / ( len( ds[i] ) * len( ds[i - 1] ) );
       const fp64 a = std::acos( fmax( -1.0, fmin( 1.0, c ) ) ) * 57.29577951308232;
       r.angle_sum += a;
@@ -220,44 +222,44 @@ namespace {
       r.large += a > 45;
     }
     timer::Timer clock;
-    for( std::size_t i = 0; i < m; ++i ) {
+    for( usize i = 0; i < m; ++i ) {
       sc[i] = scan_point( h, ds[i] );
     }
     r.t_scan += clock.tick();
     uint32 steps = 0;
-    for( std::size_t i = 0; i < m; ++i ) {
+    for( usize i = 0; i < m; ++i ) {
       ans[i] = hill( h, 0, ds[i], steps );
     }
     r.t_first += clock.tick();
     r.s_first += steps;
-    for( std::size_t i = 0; i < m; ++i ) {
+    for( usize i = 0; i < m; ++i ) {
       r.wrong += dot( vertex( h, ans[i] ), ds[i] ) < dot( sc[i], ds[i] ) - 1e-12 * len( ds[i] );
     }
     steps = 0;
     clock.tick();
-    for( std::size_t i = 0; i < m; ++i ) {
+    for( usize i = 0; i < m; ++i ) {
       ans[i] = hill( h, table[cell26( ds[i] )], ds[i], steps );
     }
     r.t_table += clock.tick();
     r.s_table += steps;
-    for( std::size_t i = 0; i < m; ++i ) {
+    for( usize i = 0; i < m; ++i ) {
       r.wrong += dot( vertex( h, ans[i] ), ds[i] ) < dot( sc[i], ds[i] ) - 1e-12 * len( ds[i] );
     }
     steps = 0;
     clock.tick();
     uint32 prev = table[cell26( ds[0] )];
-    for( std::size_t i = 0; i < m; ++i ) {
+    for( usize i = 0; i < m; ++i ) {
       ans[i] = prev = hill( h, prev, ds[i], steps );
     }
     r.t_warm += clock.tick();
     r.s_warm += steps;
-    for( std::size_t i = 0; i < m; ++i ) {
+    for( usize i = 0; i < m; ++i ) {
       r.wrong += dot( vertex( h, ans[i] ), ds[i] ) < dot( sc[i], ds[i] ) - 1e-12 * len( ds[i] );
     }
     steps = 0;
     clock.tick();
     prev = table[cell26( ds[0] )];
-    for( std::size_t i = 0; i < m; ++i ) {
+    for( usize i = 0; i < m; ++i ) {
       const uint32 t = table[cell26( ds[i] )];
       const uint32 start =
         dot( vertex( h, t ), ds[i] ) > dot( vertex( h, prev ), ds[i] ) ? t : prev;
@@ -265,14 +267,14 @@ namespace {
     }
     r.t_best += clock.tick();
     r.s_best += steps;
-    for( std::size_t i = 0; i < m; ++i ) {
+    for( usize i = 0; i < m; ++i ) {
       r.wrong += dot( vertex( h, ans[i] ), ds[i] ) < dot( sc[i], ds[i] ) - 1e-12 * len( ds[i] );
     }
     // The same step's answer in the previous frame, alone and the better of it and the table.
     uint32 *last = scratch.push_array<uint32>( 4096 ), *now = scratch.push_array<uint32>( 4096 );
     vec3   *last_d = scratch.push_array<vec3>( 4096 ), *now_d = scratch.push_array<vec3>( 4096 );
     uint32  last_n = 0, now_n = 0;
-    for( std::size_t i = 0; i < m; ++i ) { // the angles first, untimed
+    for( usize i = 0; i < m; ++i ) { // the angles first, untimed
       if( step[i] == 0 ) {
         std::swap( last_d, now_d );
         last_n = now_n;
@@ -294,7 +296,7 @@ namespace {
       last_n = now_n = 0;
       steps          = 0;
       clock.tick();
-      for( std::size_t i = 0; i < m; ++i ) {
+      for( usize i = 0; i < m; ++i ) {
         if( step[i] == 0 ) {
           std::swap( last, now );
           last_n = now_n;
@@ -315,7 +317,7 @@ namespace {
       }
       ( variant == 0 ? r.t_step : r.t_sbest ) += clock.tick();
       ( variant == 0 ? r.s_step : r.s_sbest ) += steps;
-      for( std::size_t i = 0; i < m; ++i ) {
+      for( usize i = 0; i < m; ++i ) {
         r.wrong += dot( vertex( h, ans[i] ), ds[i] ) < dot( sc[i], ds[i] ) - 1e-12 * len( ds[i] );
       }
     }

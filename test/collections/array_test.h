@@ -33,7 +33,7 @@ namespace styx {
 
     // A function makes an array and returns it; the elements stay where they were pushed.
     inline fixed_array<int> squares( mem::arena_ref a, int n ) {
-      fixed_array<int> f( a, std::size_t( n ) );
+      fixed_array<int> f( a, usize( n ) );
       for( int i = 0; i < n; ++i ) {
         f.push( i * i );
       }
@@ -120,8 +120,8 @@ namespace styx {
       CHECK( f[1].id == 8 );
 
       // Many fixed arrays share one arena.
-      fixed_array<std::uint32_t> x( a, 3 );
-      fixed_array<std::uint32_t> y( a, 5 );
+      fixed_array<uint32> x( a, 3 );
+      fixed_array<uint32> y( a, 5 );
       x.push( 1 );
       y.push( 2 );
       CHECK( y.data == x.data + 3 );
@@ -148,8 +148,8 @@ namespace styx {
     }
 
     TEST_CASE( "col_block_array" ) {
-      mem::growing_arena         a( k_page, k_page, 64 * 1024 * k_page );
-      block_array<std::uint32_t> b( a ); // 4 KiB by default
+      mem::growing_arena  a( k_page, k_page, 64 * 1024 * k_page );
+      block_array<uint32> b( a ); // 4 KiB by default
       CHECK( b.per_block == 1024 );
       CHECK( b.shift == 10 );
       CHECK( block_array<item>::per_block == 4096 / sizeof( item ) ); // a constant
@@ -160,10 +160,10 @@ namespace styx {
       CHECK( b.blocks == 0 );
       CHECK( a.pos() == 0 ); // nothing taken until the first push
 
-      const std::size_t n     = 20 * 1024 + 7; // 21 blocks: the directory grows 4 -> 8 -> 16 -> 32
-      std::uint32_t    *first = b.push( 0 );
-      for( std::size_t i = 1; i < n; ++i ) {
-        b.push( std::uint32_t( i * 3 ) );
+      const usize n     = 20 * 1024 + 7; // 21 blocks: the directory grows 4 -> 8 -> 16 -> 32
+      uint32     *first = b.push( 0 );
+      for( usize i = 1; i < n; ++i ) {
+        b.push( uint32( i * 3 ) );
       }
       CHECK( b.count == n );
       CHECK( b.blocks == 21 );
@@ -171,18 +171,18 @@ namespace styx {
       CHECK( first == &b[0] ); // elements never move
       CHECK( *first == 0 );
       bool by_index = true;
-      for( std::size_t i = 0; i < n; ++i ) {
-        by_index = by_index && b[i] == std::uint32_t( i * 3 );
+      for( usize i = 0; i < n; ++i ) {
+        by_index = by_index && b[i] == uint32( i * 3 );
       }
       CHECK( by_index );
 
-      std::size_t seen = 0;
-      bool        same = true;
-      for( std::size_t k = 0; k < b.blocks; ++k ) {
-        const slice<std::uint32_t> s = b.block( k );
+      usize seen = 0;
+      bool  same = true;
+      for( usize k = 0; k < b.blocks; ++k ) {
+        const slice<uint32> s = b.block( k );
         CHECK( arena_test::aligned( s.data, 64 ) );
-        for( std::uint32_t v : s ) {
-          same = same && v == std::uint32_t( seen * 3 );
+        for( uint32 v : s ) {
+          same = same && v == uint32( seen * 3 );
           ++seen;
         }
       }
@@ -199,16 +199,16 @@ namespace styx {
     // Small blocks: a power of two of elements that fits, aligned only as T needs, so blocks of
     // a few elements waste nothing on padding.
     TEST_CASE( "col_block_array_small_blocks" ) {
-      mem::growing_arena             a( k_page, k_page, 64 * 1024 * k_page );
-      block_array<std::uint32_t, 24> b( a ); // 4 elements of 4 bytes fit, not 8
+      mem::growing_arena      a( k_page, k_page, 64 * 1024 * k_page );
+      block_array<uint32, 24> b( a ); // 4 elements of 4 bytes fit, not 8
       CHECK( b.per_block == 4 );
       CHECK( b.shift == 2 );
-      for( std::uint32_t i = 0; i < 100; ++i ) {
+      for( uint32 i = 0; i < 100; ++i ) {
         b.push( i * 5 );
       }
       CHECK( b.blocks == 25 );
       bool same = true;
-      for( std::uint32_t i = 0; i < 100; ++i ) {
+      for( uint32 i = 0; i < 100; ++i ) {
         same = same && b[i] == i * 5;
       }
       CHECK( same );
@@ -220,8 +220,8 @@ namespace styx {
       CHECK( b.blocks == 24 );
       CHECK( *b.last() == 475 );
       // The directory's last copy and the blocks: 100 elements, 400 bytes of blocks, no padding.
-      std::size_t gaps = 0;
-      for( std::size_t k = 1; k < b.taken; ++k ) {
+      usize gaps = 0;
+      for( usize k = 1; k < b.taken; ++k ) {
         const char *prev = static_cast<const char *>( b.dir[k - 1] );
         const char *cur  = static_cast<const char *>( b.dir[k] );
         gaps += ( cur - prev ) == 16 ? 0 : 1;
@@ -231,22 +231,22 @@ namespace styx {
 
     // Block size 0: the size comes from the constructor, the same layout as a fixed size.
     TEST_CASE( "col_block_array_run_time_size" ) {
-      mem::growing_arena            a( k_page, k_page, 64 * 1024 * k_page );
-      block_array<std::uint32_t, 0> b( a, 24 );
-      block_array<std::uint32_t, 0> d( a ); // 4 KiB when no size is given
+      mem::growing_arena     a( k_page, k_page, 64 * 1024 * k_page );
+      block_array<uint32, 0> b( a, 24 );
+      block_array<uint32, 0> d( a ); // 4 KiB when no size is given
       CHECK( b.per_block == 4 );
       CHECK( b.shift == 2 );
       CHECK( d.per_block == 1024 );
-      for( std::uint32_t i = 0; i < 100; ++i ) {
+      for( uint32 i = 0; i < 100; ++i ) {
         b.push( i * 5 );
       }
       CHECK( b.blocks == 25 );
       bool same = true;
-      for( std::uint32_t i = 0; i < 100; ++i ) {
+      for( uint32 i = 0; i < 100; ++i ) {
         same = same && b[i] == i * 5;
       }
       CHECK( same );
-      block_array<std::uint32_t, 0> c( std::move( b ) );
+      block_array<uint32, 0> c( std::move( b ) );
       CHECK( c.per_block == 4 );
       CHECK( c[99] == 495 );
       d = std::move( c );
@@ -254,31 +254,31 @@ namespace styx {
       CHECK( d[98] == 490 );
 
       // A size given to a fixed one must be its own.
-      block_array<std::uint32_t, 4096> e( a, 4096 );
+      block_array<uint32, 4096> e( a, 4096 );
       CHECK( e.count == 0 );
       CHECK(
         fail_message(
-          [&]() { block_array<std::uint32_t> f( a, 1024 ); }
+          [&]() { block_array<uint32> f( a, 1024 ); }
         ).find( "styx: block_array: block size 1024 given, fixed at 4096" ) == 0
       );
     }
 
     // clear() keeps the blocks: refilling takes nothing new until it passes the largest fill.
     TEST_CASE( "col_block_array_clear" ) {
-      mem::growing_arena         a( k_page, k_page, 64 * 1024 * k_page );
-      block_array<std::uint32_t> b( a );
-      for( std::uint32_t i = 0; i < 3000; ++i ) { // 3 blocks
+      mem::growing_arena  a( k_page, k_page, 64 * 1024 * k_page );
+      block_array<uint32> b( a );
+      for( uint32 i = 0; i < 3000; ++i ) { // 3 blocks
         b.push( i );
       }
-      const std::uint32_t *first = &b[0];
-      const std::size_t    used  = a.pos();
+      const uint32 *first = &b[0];
+      const usize   used  = a.pos();
       CHECK( b.taken == 3 );
 
       b.clear();
       CHECK( b.count == 0 );
       CHECK( b.blocks == 0 );
       CHECK( b.taken == 3 );
-      for( std::uint32_t i = 0; i < 2500; ++i ) {
+      for( uint32 i = 0; i < 2500; ++i ) {
         b.push( i * 7 );
       }
       CHECK( a.pos() == used ); // the same blocks, nothing new
@@ -286,14 +286,14 @@ namespace styx {
       CHECK( b.blocks == 3 );
       CHECK( b.block( 2 ).count == 2500 - 2048 );
       bool same = true;
-      for( std::size_t i = 0; i < b.count; ++i ) {
-        same = same && b[i] == std::uint32_t( i * 7 );
+      for( usize i = 0; i < b.count; ++i ) {
+        same = same && b[i] == uint32( i * 7 );
       }
       CHECK( same );
       CHECK( fail_message( [&]() { (void)b[2500]; } ).find( "styx: block_array: index" ) == 0 );
 
       b.clear();
-      for( std::uint32_t i = 0; i < 5000; ++i ) { // 5 blocks: two new ones
+      for( uint32 i = 0; i < 5000; ++i ) { // 5 blocks: two new ones
         b.push( i );
       }
       CHECK( b.taken == 5 );
@@ -301,7 +301,7 @@ namespace styx {
       CHECK( &b[0] == first );
       CHECK( b[4999] == 4999 );
 
-      block_array<std::uint32_t> c( std::move( b ) ); // the kept blocks move along
+      block_array<uint32> c( std::move( b ) ); // the kept blocks move along
       CHECK( c.taken == 5 );
       CHECK( b.taken == 0 );
       c.clear();
@@ -327,12 +327,12 @@ namespace styx {
       CHECK( !f.pop() );
       CHECK( f.last() == nullptr );
 
-      block_array<std::uint32_t> b( a ); // 1024 per block
-      for( std::uint32_t i = 0; i < 2049; ++i ) {
+      block_array<uint32> b( a ); // 1024 per block
+      for( uint32 i = 0; i < 2049; ++i ) {
         b.push( i );
       }
       CHECK( b.blocks == 3 );
-      const std::size_t used = a.pos();
+      const usize used = a.pos();
       CHECK( *b.last() == 2048 );
       CHECK( b.pop() ); // the third block's only element
       CHECK( b.last() == &b[2047] );
@@ -342,7 +342,7 @@ namespace styx {
       CHECK( b.pop( 1024 ) );
       CHECK( b.blocks == 1 );
       CHECK( b.block( 0 ).count == 1024 );
-      for( std::uint32_t i = 0; i < 1025; ++i ) {
+      for( uint32 i = 0; i < 1025; ++i ) {
         b.push( 7 );
       }
       CHECK( a.pos() == used ); // back into the kept blocks
@@ -368,7 +368,7 @@ namespace styx {
       }
       bool ok = true;
       for( int i = 0; i < 1000; ++i ) {
-        ok = ok && x[std::size_t( i )].id == i && y[std::size_t( i )].id == -i;
+        ok = ok && x[usize( i )].id == i && y[usize( i )].id == -i;
       }
       CHECK( ok );
       const block_array<item, 1024> &cx = x;

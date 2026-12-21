@@ -18,13 +18,13 @@ namespace styx {
   namespace mem {
     namespace helpers {
       // n elements of `size` bytes, or SIZE_MAX (which never fits) if that overflows.
-      inline std::size_t array_bytes( std::size_t n, std::size_t size ) {
+      inline usize array_bytes( usize n, usize size ) {
         return n > SIZE_MAX / size ? SIZE_MAX : n * size;
       }
 
       // n elements of `size` bytes, for a typed arena's sizes; an overflow goes through
       // STYX_MEM_FAIL, then abort.
-      inline std::size_t element_bytes( std::size_t n, std::size_t size, const char *kind ) {
+      inline usize element_bytes( usize n, usize size, const char *kind ) {
         if( n > SIZE_MAX / size ) {
           char msg[160];
           std::snprintf(
@@ -39,9 +39,7 @@ namespace styx {
       // STYX_MEM_CHECK (opt-in, any build): the typed arenas' operator[] checks that the index is
       // below count(), i.e. that the element lies below the position, and reports through
       // STYX_MEM_FAIL, then aborts, if not. Without it, operator[] is a plain index.
-      inline void check_index(
-        const arena_state &s, std::size_t i, std::size_t size, const char *kind
-      ) {
+      inline void check_index( const arena_state &s, usize i, usize size, const char *kind ) {
 #if defined( STYX_MEM_CHECK )
         if( i >= s.pos / size ) {
           char msg[160];
@@ -61,11 +59,11 @@ namespace styx {
       // The arenas never run destructors, so every typed push takes only trivially destructible
       // types. The typed classes check it too, for a clearer error at the class.
       // The typed arenas' pop: n elements of `size` bytes, or false when fewer are there.
-      inline bool typed_pop( arena_state &s, std::size_t n, std::size_t size ) {
+      inline bool typed_pop( arena_state &s, usize n, usize size ) {
         return n <= s.pos / size && pop( s, n * size );
       }
       // The typed arenas' last(): the last element, or nullptr when there is none.
-      inline void *typed_last( const arena_state &s, std::size_t size ) {
+      inline void *typed_last( const arena_state &s, usize size ) {
         return s.pos >= size ? s.data + s.pos - size : nullptr;
       }
 
@@ -95,10 +93,10 @@ namespace styx {
         check_type<T>();
         return new( p ) T( value );
       }
-      template <class T> T *place_array( void *p, std::size_t n ) {
+      template <class T> T *place_array( void *p, usize n ) {
         check_type<T>();
         T *a = static_cast<T *>( p );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           new( a + i ) T;
         }
         return a;
@@ -107,7 +105,7 @@ namespace styx {
       // A type whose copy constructor is trivial (it copies the bytes) is copied with mem::copy,
       // as std::uninitialized_copy uses memcpy: the compilers don't turn the loop into a copy as
       // fast for large blocks (explorations/arena_fill).
-      template <class T> T *place_copies( void *p, const T *values, std::size_t n ) {
+      template <class T> T *place_copies( void *p, const T *values, usize n ) {
         check_type<T>();
         T *a = static_cast<T *>( p );
         if constexpr( std::is_trivially_copy_constructible<T>::value ) {
@@ -115,22 +113,22 @@ namespace styx {
             mem::copy( static_cast<void *>( a ), values, n * sizeof( T ) );
           }
         } else {
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             new( a + i ) T( values[i] );
           }
         }
         return a;
       }
-      template <class T> T *construct_copies( void *p, const T *values, std::size_t n ) {
+      template <class T> T *construct_copies( void *p, const T *values, usize n ) {
         return p == nullptr ? nullptr : place_copies<T>( p, values, n );
       }
-      template <class T> T *construct_array( void *p, std::size_t n ) {
+      template <class T> T *construct_array( void *p, usize n ) {
         check_type<T>();
         if( p == nullptr ) {
           return nullptr;
         }
         T *a = static_cast<T *>( p );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           new( a + i ) T;
         }
         return a;
@@ -141,7 +139,7 @@ namespace styx {
       // sizeof( T ), itself a multiple of alignof( T ): the next push starts at pos, with no
       // alignment step. Only the fit is checked (pos <= end always). What doesn't fit takes the
       // untyped slow path, whose alignment step then changes nothing.
-      inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
+      inline void *try_push_packed( arena_state &s, usize size, usize align ) {
         if( STYX_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
           store_relaxed( s.pos, s.pos + size );
@@ -150,9 +148,7 @@ namespace styx {
         }
         return push_slow( s, size, align );
       }
-      inline void *push_packed(
-        arena_state &s, std::size_t size, std::size_t align, const char *kind
-      ) {
+      inline void *push_packed( arena_state &s, usize size, usize align, const char *kind ) {
         if( STYX_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
           store_relaxed( s.pos, s.pos + size );
@@ -169,15 +165,14 @@ namespace styx {
       // The raw push for a typed push: packed for a typed arena (pos is always a whole number of
       // elements), aligned for an untyped arena, whose pos may be anywhere.
       template <bool packed>
-      void *push_for( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
+      void *push_for( arena_state &s, usize size, usize align, const char *kind ) {
         if constexpr( packed ) {
           return push_packed( s, size, align, kind );
         } else {
           return push( s, size, align, kind );
         }
       }
-      template <bool packed>
-      void *try_push_for( arena_state &s, std::size_t size, std::size_t align ) {
+      template <bool packed> void *try_push_for( arena_state &s, usize size, usize align ) {
         if constexpr( packed ) {
           return try_push_packed( s, size, align );
         } else {
@@ -195,19 +190,19 @@ namespace styx {
         return place<T>( push_for<packed>( s, sizeof( T ), alignof( T ), kind ), value );
       }
       template <class T, bool packed = true>
-      T *typed_push_array( arena_state &s, std::size_t n, const char *kind ) {
+      T *typed_push_array( arena_state &s, usize n, const char *kind ) {
         return place_array<T>(
           push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
         );
       }
       template <class T, bool packed = true>
-      T *typed_push_copies( arena_state &s, const T *values, std::size_t n, const char *kind ) {
+      T *typed_push_copies( arena_state &s, const T *values, usize n, const char *kind ) {
         return place_copies<T>(
           push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), values, n
         );
       }
       template <class T, bool packed = true>
-      T *typed_try_push_copies( arena_state &s, const T *values, std::size_t n ) {
+      T *typed_try_push_copies( arena_state &s, const T *values, usize n ) {
         return construct_copies<T>(
           try_push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), values, n
         );
@@ -218,8 +213,7 @@ namespace styx {
       template <class T, bool packed = true> T *typed_try_push( arena_state &s, const T &value ) {
         return construct<T>( try_push_for<packed>( s, sizeof( T ), alignof( T ) ), value );
       }
-      template <class T, bool packed = true>
-      T *typed_try_push_array( arena_state &s, std::size_t n ) {
+      template <class T, bool packed = true> T *typed_try_push_array( arena_state &s, usize n ) {
         return construct_array<T>(
           try_push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), n
         );
@@ -231,8 +225,8 @@ namespace styx {
         );
       }
       template <class T, bool packed = true>
-      T *typed_push_array_zeroed( arena_state &s, std::size_t n, const char *kind ) {
-        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+      T *typed_push_array_zeroed( arena_state &s, usize n, const char *kind ) {
+        const usize bytes = array_bytes( n, sizeof( T ) );
         return construct_array<T>(
           zeroed( push_for<packed>( s, bytes, alignof( T ), kind ), bytes ), n
         );
@@ -243,8 +237,8 @@ namespace styx {
         );
       }
       template <class T, bool packed = true>
-      T *typed_try_push_array_zeroed( arena_state &s, std::size_t n ) {
-        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+      T *typed_try_push_array_zeroed( arena_state &s, usize n ) {
+        const usize bytes = array_bytes( n, sizeof( T ) );
         return construct_array<T>(
           zeroed( try_push_for<packed>( s, bytes, alignof( T ) ), bytes ), n
         );

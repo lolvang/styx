@@ -189,8 +189,8 @@ template <class T> static void fill( Inputs<T> &in ) {
 // Whether every stored float or double in out (bytes of each input's results) is finite and
 // normal or zero. Unused bytes are zero.
 template <class S> static bool outputs_ok( const unsigned char *out ) {
-  const size_t count = size_t( NI ) * OUT_STRIDE / sizeof( S );
-  for( size_t k = 0; k < count; ++k ) {
+  const usize count = usize( NI ) * OUT_STRIDE / sizeof( S );
+  for( usize k = 0; k < count; ++k ) {
     S x;
     styx::mem::copy<sizeof( S )>( &x, out + k * sizeof( S ) );
     int c = std::fpclassify( x );
@@ -202,7 +202,7 @@ template <class S> static bool outputs_ok( const unsigned char *out ) {
 }
 
 // The bookkeeping arrays below are slices into the bench's work arena, sized once.
-template <class T> static col::slice<T> zeros( mem::arena_ref a, size_t n ) {
+template <class T> static col::slice<T> zeros( mem::arena_ref a, usize n ) {
   return col::slice<T>{ a.push_array_zeroed<T>( n ), n };
 }
 
@@ -277,19 +277,19 @@ template <class T> static void bench_precision( const char *precision ) {
   BenchBlock     block;
   Inputs<T>     *in = block.arena.push<Inputs<T>>();
   unsigned char *out =
-    static_cast<unsigned char *>( block.arena.push_bytes( size_t( NI ) * OUT_STRIDE, 64 ) );
+    static_cast<unsigned char *>( block.arena.push_bytes( usize( NI ) * OUT_STRIDE, 64 ) );
   fill( *in );
   g_escape = in;
   g_escape = out;
   // Everything else: the times, the fit's matrices and the label.
-  mem::growing_arena work( 1 << 20, 1 << 20, size_t( 1 ) << 30 );
+  mem::growing_arena work( 1 << 20, 1 << 20, usize( 1 ) << 30 );
   mem::arena_ref     a = work;
 
   col::slice<double> ns       = zeros<double>( a, MIXED_PROGRAMS );
   col::slice<bool>   bad      = zeros<bool>( a, MIXED_PROGRAMS );
   int                excluded = 0;
   for( int p = 0; p < MIXED_PROGRAMS; ++p ) {
-    memset( out, 0, size_t( NI ) * OUT_STRIDE );
+    memset( out, 0, usize( NI ) * OUT_STRIDE );
     mixed_run<T>( p, *in, out, 1 );
     bad[p] = !outputs_ok<S>( out );
     excluded += bad[p];
@@ -313,7 +313,7 @@ template <class T> static void bench_precision( const char *precision ) {
 
   // Least squares over the programs: one cost per operation, per load, per store, and per run.
   const int          k    = MIXED_OPS + 3;
-  col::slice<double> ata  = zeros<double>( a, size_t( k ) * k );
+  col::slice<double> ata  = zeros<double>( a, usize( k ) * k );
   col::slice<double> atb  = zeros<double>( a, k );
   col::slice<double> row  = zeros<double>( a, k );
   int                used = 0;

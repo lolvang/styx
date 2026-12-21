@@ -15,7 +15,7 @@ namespace styx {
       int  v;
       bool operator==( const same_hash_key &o ) const { return v == o.v; }
     };
-    enum class color : std::uint8_t { red, green, blue };
+    enum class color : uint8 { red, green, blue };
   } // namespace map_test
   namespace col {
     template <> struct key_hash<map_test::same_hash_key> {
@@ -103,7 +103,7 @@ namespace styx {
 
     // Iteration across block and 64-entry word edges, with small and multi-word blocks and a
     // last block partly full.
-    template <std::size_t E> bool iterates_live( int n, int erase_every ) {
+    template <usize E> bool iterates_live( int n, int erase_every ) {
       mem::fixed_arena      a( 1 << 22 );
       hash_map<int, int, E> m( a );
       for( int i = 0; i < n; ++i ) {
@@ -183,26 +183,26 @@ namespace styx {
 
     // Many random inserts and erases against std::unordered_map, across many rebuilds.
     TEST_CASE( "col_map_against_std" ) {
-      mem::growing_arena                         a( 1 << 16, 1 << 16, std::size_t( 1 ) << 30 );
-      hash_map<std::uint64_t, std::uint64_t, 64> m( a );
-      std::unordered_map<std::uint64_t, std::uint64_t> ref;
-      std::uint64_t                                    s  = 1;
-      bool                                             ok = true;
+      mem::growing_arena                 a( 1 << 16, 1 << 16, usize( 1 ) << 30 );
+      hash_map<uint64, uint64, 64>       m( a );
+      std::unordered_map<uint64, uint64> ref;
+      uint64                             s  = 1;
+      bool                               ok = true;
       for( int i = 0; i < 200000; ++i ) {
         s += 0x9E3779B97F4A7C15ull;
-        const std::uint64_t k = ( s >> 20 ) % 50000;
+        const uint64 k = ( s >> 20 ) % 50000;
         if( ( s >> 7 ) % 4 == 0 ) {
           ok = ok && m.erase( k ) == ( ref.erase( k ) == 1 );
         } else {
-          const bool fresh = ref.emplace( k, std::uint64_t( i ) ).second;
-          ok               = ok && m.insert( k, std::uint64_t( i ) ).inserted == fresh;
+          const bool fresh = ref.emplace( k, uint64( i ) ).second;
+          ok               = ok && m.insert( k, uint64( i ) ).inserted == fresh;
         }
       }
       CHECK( ok );
       CHECK( m.count == ref.size() );
-      std::size_t seen = 0;
-      ok               = true;
-      for( const hash_map<std::uint64_t, std::uint64_t, 64>::entry &e : m ) {
+      usize seen = 0;
+      ok         = true;
+      for( const hash_map<uint64, uint64, 64>::entry &e : m ) {
         ok = ok && ref.at( e.key ) == e.value;
         ++seen;
       }
@@ -212,14 +212,14 @@ namespace styx {
       CHECK( m.appended > m.count ); // the erased entries stay
 
       // A copy of the live entries: the same entries in the same order, nothing erased.
-      mem::growing_arena                         b( 1 << 16, 1 << 16, std::size_t( 1 ) << 30 );
-      hash_map<std::uint64_t, std::uint64_t, 64> c = copy_live( b, m );
+      mem::growing_arena           b( 1 << 16, 1 << 16, usize( 1 ) << 30 );
+      hash_map<uint64, uint64, 64> c = copy_live( b, m );
       CHECK( c.count == m.count );
       CHECK( c.appended == m.count );
       CHECK( c.bytes < m.bytes );
-      hash_map<std::uint64_t, std::uint64_t, 64>::iterator i = m.begin();
-      ok                                                     = true;
-      for( const hash_map<std::uint64_t, std::uint64_t, 64>::entry &e : c ) {
+      hash_map<uint64, uint64, 64>::iterator i = m.begin();
+      ok                                       = true;
+      for( const hash_map<uint64, uint64, 64>::entry &e : c ) {
         ok = ok && e.key == i->key && e.value == i->value;
         ++i;
       }
@@ -229,7 +229,7 @@ namespace styx {
     TEST_CASE( "col_map_reserve_and_growth" ) {
       mem::fixed_arena   a( 1 << 22 );
       hash_map<int, int> m( a, 1000 );
-      const std::size_t  slots = m.slot_count();
+      const usize        slots = m.slot_count();
       CHECK( slots == 2048 );
       for( int i = 0; i < 1000; ++i ) {
         m.insert( i, i );

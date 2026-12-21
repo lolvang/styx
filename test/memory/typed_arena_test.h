@@ -129,7 +129,7 @@ namespace styx {
     // An alignment above the reserve granularity (64 KiB on Windows, a page on Linux) starts the
     // data inside the reservation; release gives back the whole reservation from its start.
     TEST_CASE( "typed_arena_alignment_above_reserve_granularity" ) {
-      const std::size_t align = std::size_t( 1 ) << 17; // 128 KiB
+      const usize align = usize( 1 ) << 17; // 128 KiB
       REQUIRE( align > os::info().reserve_granularity );
       arena_state s = mem::helpers::make_fixed( 3 * k_page, align, "test" );
       CHECK( aligned( s.data, align ) );
@@ -187,7 +187,7 @@ namespace styx {
       CHECK( a.committed() >= 10000 );
       bool same = true;
       for( int i = 0; i < 10000; ++i ) {
-        same = same && a[std::size_t( i )].id == i;
+        same = same && a[usize( i )].id == i;
       }
       CHECK( same );
       a.reset_and_decommit();
@@ -311,7 +311,7 @@ namespace styx {
       CHECK( aligned( a + 999, 16 ) );
     }
 
-    // Sizes that overflow size_t in bytes: a push fails as on a full arena, a constructor
+    // Sizes that overflow usize in bytes: a push fails as on a full arena, a constructor
     // reports it.
     TEST_CASE( "typed_arena_size_overflow" ) {
       typed_fixed_arena<item> a( 10 );

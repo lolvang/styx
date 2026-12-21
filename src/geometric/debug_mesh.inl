@@ -37,8 +37,8 @@ namespace styx {
       ) {
         return helpers::dm_polygon_faces( *core.params.polygon_hullf.data, out );
       }
-      const std::size_t mark = scratch.pos();
-      const debug_mesh  m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
+      const usize      mark = scratch.pos();
+      const debug_mesh m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
       scratch.pop( scratch.pos() - mark );
       return m;
     }

@@ -167,7 +167,7 @@ namespace {
     }
     buf[0]               = 0;
     const char *names[7] = { "", "none", "fell", "passed", "cap", "", "horizon" };
-    std::size_t at       = 0;
+    usize       at       = 0;
     for( uint32 k = 1; k < 7; ++k ) {
       if( k != 5 && a.exits[k] != 0 ) {
         at +=
@@ -352,10 +352,10 @@ namespace {
           if( kind < 2 && target < 16 ) {
             continue;
           }
-          const std::size_t mark  = arena.pos();
-          shape_core       *cores = arena.push_array<shape_core>( 3 * nh ); // O, W, F
-          fp64              verts = 0;
-          const quat        one( 0, 0, 0, 1 );
+          const usize mark  = arena.pos();
+          shape_core *cores = arena.push_array<shape_core>( 3 * nh ); // O, W, F
+          fp64        verts = 0;
+          const quat  one( 0, 0, 0, 1 );
           for( uint32 k = 0; k < nh; ++k ) {
             const uint32     n  = make_points( kind >= 2 ? 2 : kind, target, rng, pts );
             const hull_data *hd = make_hull_data( pts, n, arena, scratch ).hull;

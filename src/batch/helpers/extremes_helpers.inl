@@ -79,27 +79,27 @@ namespace styx {
       struct points_aos {
         const vec3            *p;
         STYX_FORCE_INLINE void load(
-          std::size_t i, std::size_t e, lanes::reg &x, lanes::reg &y, lanes::reg &z
+          usize i, usize e, lanes::reg &x, lanes::reg &y, lanes::reg &z
         ) const {
           lanes::load_aos( p, i, e, x, y, z );
         }
-        STYX_FORCE_INLINE fp64 x( std::size_t i ) const { return p[i].x; }
-        STYX_FORCE_INLINE fp64 y( std::size_t i ) const { return p[i].y; }
-        STYX_FORCE_INLINE fp64 z( std::size_t i ) const { return p[i].z; }
+        STYX_FORCE_INLINE fp64 x( usize i ) const { return p[i].x; }
+        STYX_FORCE_INLINE fp64 y( usize i ) const { return p[i].y; }
+        STYX_FORCE_INLINE fp64 z( usize i ) const { return p[i].z; }
       };
 
       struct points_soa {
         const fp64            *px, *py, *pz;
         STYX_FORCE_INLINE void load(
-          std::size_t i, std::size_t e, lanes::reg &x, lanes::reg &y, lanes::reg &z
+          usize i, usize e, lanes::reg &x, lanes::reg &y, lanes::reg &z
         ) const {
           x = lanes::load( px, i, e );
           y = lanes::load( py, i, e );
           z = lanes::load( pz, i, e );
         }
-        STYX_FORCE_INLINE fp64 x( std::size_t i ) const { return px[i]; }
-        STYX_FORCE_INLINE fp64 y( std::size_t i ) const { return py[i]; }
-        STYX_FORCE_INLINE fp64 z( std::size_t i ) const { return pz[i]; }
+        STYX_FORCE_INLINE fp64 x( usize i ) const { return px[i]; }
+        STYX_FORCE_INLINE fp64 y( usize i ) const { return py[i]; }
+        STYX_FORCE_INLINE fp64 z( usize i ) const { return pz[i]; }
       };
 
       // For few points: lanes::width points at a time, each lane keeping its largest and smallest
@@ -107,7 +107,7 @@ namespace styx {
       // smaller replaces); then of the lanes that reach the overall largest (smallest), the
       // lowest index. A short last group repeats its first point under that point's own index.
       template <int Pairs, class Points>
-      direction_extremes_res direction_extremes_lanes( const Points &pts, std::size_t n ) {
+      direction_extremes_res direction_extremes_lanes( const Points &pts, usize n ) {
         lanes::reg hi[Pairs], lo[Pairs], hi_at[Pairs], lo_at[Pairs];
         {
           lanes::reg x, y, z;
@@ -119,7 +119,7 @@ namespace styx {
             hi_at[k] = lo_at[k] = at;
           }
         }
-        for( std::size_t i = lanes::width; i < n; i += lanes::width ) {
+        for( usize i = lanes::width; i < n; i += lanes::width ) {
           lanes::reg x, y, z, v[direction_pairs];
           pts.load( i, n, x, y, z );
           pair_sums<Pairs, lanes>( x, y, z, v );
@@ -143,7 +143,7 @@ namespace styx {
           lanes::store( l, lo[k] );
           lanes::store( la, lo_at[k] );
           fp64 bh = h[0], bha = ha[0], bl = l[0], bla = la[0];
-          for( std::size_t j = 1; j < lanes::width; ++j ) {
+          for( usize j = 1; j < lanes::width; ++j ) {
             const bool hj = h[j] > bh || ( h[j] == bh && ha[j] < bha );
             bh            = hj ? h[j] : bh;
             bha           = hj ? ha[j] : bha;
@@ -161,13 +161,13 @@ namespace styx {
       // smallest value per block and the first block that reaches each (a third of the index
       // lanes' work per group); then that block alone is searched for the first point.
       template <int Pairs, class Points>
-      direction_extremes_res direction_extremes_blocks( const Points &pts, std::size_t n ) {
-        const std::size_t block = 64;
-        fp64              hi[Pairs], lo[Pairs];
-        std::size_t       hi_at[Pairs], lo_at[Pairs];
-        for( std::size_t b = 0; b < n; b += block ) {
-          const std::size_t e = b + block < n ? b + block : n;
-          lanes::reg        bh[Pairs], bl[Pairs];
+      direction_extremes_res direction_extremes_blocks( const Points &pts, usize n ) {
+        const usize block = 64;
+        fp64        hi[Pairs], lo[Pairs];
+        usize       hi_at[Pairs], lo_at[Pairs];
+        for( usize b = 0; b < n; b += block ) {
+          const usize e = b + block < n ? b + block : n;
+          lanes::reg  bh[Pairs], bl[Pairs];
           {
             lanes::reg x, y, z;
             pts.load( b, e, x, y, z );
@@ -176,7 +176,7 @@ namespace styx {
               bl[k] = bh[k];
             }
           }
-          for( std::size_t i = b + lanes::width; i < e; i += lanes::width ) {
+          for( usize i = b + lanes::width; i < e; i += lanes::width ) {
             lanes::reg x, y, z, v[direction_pairs];
             pts.load( i, e, x, y, z );
             pair_sums<Pairs, lanes>( x, y, z, v );
@@ -190,7 +190,7 @@ namespace styx {
             lanes::store( t, bh[k] );
             lanes::store( u, bl[k] );
             fp64 h = t[0], l = u[0];
-            for( std::size_t j = 1; j < lanes::width; ++j ) {
+            for( usize j = 1; j < lanes::width; ++j ) {
               h = t[j] > h ? t[j] : h;
               l = u[j] < l ? u[j] : l;
             }
@@ -207,11 +207,11 @@ namespace styx {
         }
         for( int k = 0; k < Pairs; ++k ) {
           for( int side = 0; side < 2; ++side ) {
-            const std::size_t b      = side == 0 ? hi_at[k] : lo_at[k];
-            const std::size_t e      = b + block < n ? b + block : n;
-            const fp64        target = side == 0 ? hi[k] : lo[k];
-            uint32           &out    = side == 0 ? r.along[k] : r.against[k];
-            for( std::size_t i = b; i < e; ++i ) {
+            const usize b      = side == 0 ? hi_at[k] : lo_at[k];
+            const usize e      = b + block < n ? b + block : n;
+            const fp64  target = side == 0 ? hi[k] : lo[k];
+            uint32     &out    = side == 0 ? r.along[k] : r.against[k];
+            for( usize i = b; i < e; ++i ) {
               if( pair_value( k, pts.x( i ), pts.y( i ), pts.z( i ) ) == target ) {
                 out = uint32( i );
                 break;
@@ -224,7 +224,7 @@ namespace styx {
 
       // The level's choice by the number of points (extremes_level, from the level's folder).
       template <class Points>
-      direction_extremes_res direction_extremes( const Points &pts, std::size_t n, uint32 pairs ) {
+      direction_extremes_res direction_extremes( const Points &pts, usize n, uint32 pairs ) {
         if( pairs <= 7 ) {
           return n >= extremes_level::blocks_from_7 ? direction_extremes_blocks<7>( pts, n ) :
                                                       direction_extremes_lanes<7>( pts, n );
@@ -253,7 +253,7 @@ namespace styx {
         using lanes_t = lanes;
         typedef along_dir<lanes> dir;
         const fp64              *x, *y, *z;
-        STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+        STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
           return lanes::add(
             lanes::add(
               lanes::mul( lanes::load( x, i, e ), d.dx ), lanes::mul( lanes::load( y, i, e ), d.dy )
@@ -261,7 +261,7 @@ namespace styx {
             lanes::mul( lanes::load( z, i, e ), d.dz )
           );
         }
-        STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+        STYX_FORCE_INLINE lanes::reg full( usize i, const dir &d ) const {
           return lanes::add(
             lanes::add(
               lanes::mul( lanes::loadu( x + i ), d.dx ), lanes::mul( lanes::loadu( y + i ), d.dy )
@@ -278,7 +278,7 @@ namespace styx {
         using lanes_t = lanes;
         typedef along_dir<lanes> dir;
         const fp32              *x, *y, *z;
-        STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+        STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
           return lanes::add(
             lanes::add(
               lanes::mul( lanes::load( x, i, e ), d.dx ), lanes::mul( lanes::load( y, i, e ), d.dy )
@@ -286,7 +286,7 @@ namespace styx {
             lanes::mul( lanes::load( z, i, e ), d.dz )
           );
         }
-        STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+        STYX_FORCE_INLINE lanes::reg full( usize i, const dir &d ) const {
           return lanes::add(
             lanes::add(
               lanes::mul( lanes::loadu( x + i ), d.dx ), lanes::mul( lanes::loadu( y + i ), d.dy )
@@ -306,12 +306,12 @@ namespace styx {
         static STYX_FORCE_INLINE reg of( const reg &x, const reg &y, const reg &z, const dir &d ) {
           return L::add( L::add( L::mul( x, d.dx ), L::mul( y, d.dy ) ), L::mul( z, d.dz ) );
         }
-        STYX_FORCE_INLINE reg at( std::size_t i, std::size_t e, const dir &d ) const {
+        STYX_FORCE_INLINE reg at( usize i, usize e, const dir &d ) const {
           reg x, y, z;
           L::load_aos( p, i, e, x, y, z );
           return of( x, y, z, d );
         }
-        STYX_FORCE_INLINE reg full( std::size_t i, const dir &d ) const {
+        STYX_FORCE_INLINE reg full( usize i, const dir &d ) const {
           reg x, y, z;
           L::load_aos_full( p, i, x, y, z );
           return of( x, y, z, d );
@@ -329,7 +329,7 @@ namespace styx {
       // forming one long chain; each chain still sees its groups in order. A short last group
       // repeats its first point under that point's own index.
       template <class A>
-      STYX_FORCE_INLINE uint32 furthest_along_chains( const A &a, std::size_t n, const vec3 &dv ) {
+      STYX_FORCE_INLINE uint32 furthest_along_chains( const A &a, usize n, const vec3 &dv ) {
         typedef typename A::lanes_t L;
         typedef typename L::reg     reg;
         typedef typename L::mask    mask;
@@ -337,19 +337,19 @@ namespace styx {
           return 0;
         }
         const typename A::dir d = along_dir_of<L>( dv );
-        constexpr std::size_t W = L::width, C = W >= 4 ? 2 : 8 / W;
+        constexpr usize       W = L::width, C = W >= 4 ? 2 : 8 / W;
         const reg             iota  = L::indices( 0, W );
         const reg             first = a.at( 0, n, d ), first_at = L::indices( 0, n );
         const reg             step = L::set1( fp64( C * W ) );
         reg                   best[C], best_at[C], at[C];
-        for( std::size_t c = 0; c < C; ++c ) {
+        for( usize c = 0; c < C; ++c ) {
           best[c]    = first;
           best_at[c] = first_at;
           at[c]      = L::add( L::set1( fp64( ( c + 1 ) * W ) ), iota ); // group c + 1
         }
-        std::size_t i = W;
+        usize i = W;
         for( ; i + C * W <= n; i += C * W ) {
-          for( std::size_t c = 0; c < C; ++c ) {
+          for( usize c = 0; c < C; ++c ) {
             const reg  v  = a.full( i + c * W, d );
             const mask up = L::gt( v, best[c] );
             best[c]       = L::select( up, v, best[c] );
@@ -358,7 +358,7 @@ namespace styx {
           }
         }
         // The last groups, on chain 0 (their indices follow its own), the index counted on except
-        // in a short last group (converting a size_t to a double is slow below AVX-512).
+        // in a short last group (converting a usize to a double is slow below AVX-512).
         reg tail_at = L::add( L::set1( fp64( uint32( i ) ) ), iota );
         for( ; i < n; i += W ) {
           const reg  v   = a.at( i, n, d );
@@ -370,13 +370,13 @@ namespace styx {
         }
         // The largest over every lane, then the lowest index among the lanes that reach it.
         reg top = best[0];
-        for( std::size_t c = 1; c < C; ++c ) {
+        for( usize c = 1; c < C; ++c ) {
           top = L::emax( top, best[c] );
         }
         top           = L::hmax( top );
         const reg big = L::set1( 4294967296.0 );
         reg       low = L::select( L::eq( best[0], top ), best_at[0], big );
-        for( std::size_t c = 1; c < C; ++c ) {
+        for( usize c = 1; c < C; ++c ) {
           low = L::emin( low, L::select( L::eq( best[c], top ), best_at[c], big ) );
         }
         const fp64 index = L::first( L::hmin( low ) );
@@ -388,44 +388,44 @@ namespace styx {
       // as vec4 does), so the largest goes in independent chains and the search tests 4 points per
       // branch. A point past n repeats the block's first point, so it can't be the first to match.
       template <class A>
-      STYX_FORCE_INLINE uint32 furthest_along_search( const A &a, std::size_t n, const vec3 &dv ) {
+      STYX_FORCE_INLINE uint32 furthest_along_search( const A &a, usize n, const vec3 &dv ) {
         typedef typename A::lanes_t L;
         typedef typename L::reg     reg;
         if( n == 0 ) {
           return 0;
         }
         const typename A::dir d = along_dir_of<L>( dv );
-        constexpr std::size_t W = L::width, R = 4 / W;
+        constexpr usize       W = L::width, R = 4 / W;
         reg                   top[R];
         // Block i's register r: unclamped in a full block, else past n the block's first point.
-        const std::size_t full = n - n % 4;
-        for( std::size_t r = 0; r < R; ++r ) {
+        const usize full = n - n % 4;
+        for( usize r = 0; r < R; ++r ) {
           top[r] = full > 0 ? a.full( r * W, d ) : a.at( r * W < n ? r * W : 0, n, d );
         }
-        std::size_t i = 4;
+        usize i = 4;
         for( ; i < full; i += 4 ) {
-          for( std::size_t r = 0; r < R; ++r ) {
+          for( usize r = 0; r < R; ++r ) {
             top[r] = L::emax( top[r], a.full( i + r * W, d ) );
           }
         }
         if( i < n ) {
-          for( std::size_t r = 0; r < R; ++r ) {
-            const std::size_t j = i + r * W < n ? i + r * W : i;
-            top[r]              = L::emax( top[r], a.at( j, n, d ) );
+          for( usize r = 0; r < R; ++r ) {
+            const usize j = i + r * W < n ? i + r * W : i;
+            top[r]        = L::emax( top[r], a.at( j, n, d ) );
           }
         }
         reg t = top[0];
-        for( std::size_t r = 1; r < R; ++r ) {
+        for( usize r = 1; r < R; ++r ) {
           t = L::emax( t, top[r] );
         }
         t = L::hmax( t );
         for( i = 0; i < n; i += 4 ) {
           uint32 b = 0;
-          for( std::size_t r = 0; r < R; ++r ) {
+          for( usize r = 0; r < R; ++r ) {
             if( i < full ) {
               b |= L::bits( L::eq( a.full( i + r * W, d ), t ) ) << ( r * W );
             } else {
-              const std::size_t j = i + r * W < n ? i + r * W : i;
+              const usize j = i + r * W < n ? i + r * W : i;
               b |= L::bits( L::eq( a.at( j, n, d ), t ) ) << ( r * W );
             }
           }
@@ -438,9 +438,8 @@ namespace styx {
       }
 
       // The search for few points, the chains from extremes_level::chains_from on.
-      STYX_FORCE_INLINE uint32 furthest_along(
-        const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
-      ) {
+      STYX_FORCE_INLINE uint32
+        furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &d ) {
         const along_soa a = { x, y, z };
         return n >= extremes_level::chains_from ? furthest_along_chains( a, n, d ) :
                                                   furthest_along_search( a, n, d );
@@ -448,9 +447,8 @@ namespace styx {
 
       // On fp32 arrays: the same, each value widened to fp64 as it loads, so the answer is the
       // fp64 scan's on the widened values.
-      STYX_FORCE_INLINE uint32 furthest_along(
-        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d
-      ) {
+      STYX_FORCE_INLINE uint32
+        furthest_along( const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d ) {
         const along_soa_f a = { x, y, z };
         return n >= extremes_level::chains_from ? furthest_along_chains( a, n, d ) :
                                                   furthest_along_search( a, n, d );
@@ -482,9 +480,9 @@ namespace styx {
       struct along_f {
         lanes_f::reg dx, dy, dz;
         const fp32  *x, *y, *z;
-        std::size_t  n;
+        usize        n;
         // Values i to i + width - 1, all there.
-        STYX_FORCE_INLINE lanes_f::reg full( std::size_t i ) const {
+        STYX_FORCE_INLINE lanes_f::reg full( usize i ) const {
           return lanes_f::add(
             lanes_f::add(
               lanes_f::mul( lanes_f::loadu( x + i ), dx ),
@@ -494,7 +492,7 @@ namespace styx {
           );
         }
         // Values i to i + width - 1 of n < width points, past n value i again.
-        STYX_FORCE_INLINE lanes_f::reg few( std::size_t i ) const {
+        STYX_FORCE_INLINE lanes_f::reg few( usize i ) const {
           return lanes_f::add(
             lanes_f::add(
               lanes_f::mul( lanes_f::load( x, i, n ), dx ),
@@ -505,9 +503,8 @@ namespace styx {
         }
         // Of points i to i + width - 1, those before e (<= n) whose value is at least t, as
         // bits (bit k for point i + k). A register past the end is the last one ending at n.
-        STYX_FORCE_INLINE uint32
-          at_least( std::size_t i, std::size_t e, const lanes_f::reg &t ) const {
-          constexpr std::size_t W = lanes_f::width;
+        STYX_FORCE_INLINE uint32 at_least( usize i, usize e, const lanes_f::reg &t ) const {
+          constexpr usize W = lanes_f::width;
           if( i + W <= e ) {
             return lanes_f::ge_bits( full( i ), t );
           }
@@ -519,15 +516,15 @@ namespace styx {
       };
 
       // The largest fp32 value of points s to e - 1 (e <= n), in four independent chains.
-      STYX_FORCE_INLINE fp32 block_top( const along_f &a, std::size_t s, std::size_t e ) {
-        constexpr std::size_t W = lanes_f::width;
-        lanes_f::reg          t[4];
-        for( std::size_t r = 0; r < 4; ++r ) {
+      STYX_FORCE_INLINE fp32 block_top( const along_f &a, usize s, usize e ) {
+        constexpr usize W = lanes_f::width;
+        lanes_f::reg    t[4];
+        for( usize r = 0; r < 4; ++r ) {
           t[r] = lanes_f::set1( -HUGE_VALF );
         }
-        std::size_t i = s;
+        usize i = s;
         for( ; i + 4 * W <= e; i += 4 * W ) {
-          for( std::size_t r = 0; r < 4; ++r ) {
+          for( usize r = 0; r < 4; ++r ) {
             t[r] = lanes_f::emax( t[r], a.full( i + r * W ) );
           }
         }
@@ -544,7 +541,7 @@ namespace styx {
       }
 
       STYX_FORCE_INLINE uint32 furthest_along_filtered(
-        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+        const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
       ) {
         const fp64 ax = d.x < 0 ? -d.x : d.x, ay = d.y < 0 ? -d.y : d.y, az = d.z < 0 ? -d.z : d.z;
         const fp64 top_d = ax > ay ? ( ax > az ? ax : az ) : ( ay > az ? ay : az );
@@ -563,14 +560,14 @@ namespace styx {
         a.z  = z;
         a.n  = n;
         // At most 256 blocks of a multiple of 4 registers, at least 2 of them.
-        constexpr std::size_t R     = 4 * lanes_f::width;
-        std::size_t           k     = ( n + R * 256 - 1 ) / ( R * 256 );
-        const std::size_t     size  = R * ( k < 2 ? 2 : k );
-        const std::size_t     count = n <= size ? 1 : ( n + size - 1 ) / size;
-        fp32                  tops[256];
-        fp32                  top = -HUGE_VALF;
-        for( std::size_t b = 0; b < count; ++b ) {
-          const std::size_t s0 = b * size, e = s0 + size < n ? s0 + size : n;
+        constexpr usize R     = 4 * lanes_f::width;
+        usize           k     = ( n + R * 256 - 1 ) / ( R * 256 );
+        const usize     size  = R * ( k < 2 ? 2 : k );
+        const usize     count = n <= size ? 1 : ( n + size - 1 ) / size;
+        fp32            tops[256];
+        fp32            top = -HUGE_VALF;
+        for( usize b = 0; b < count; ++b ) {
+          const usize s0 = b * size, e = s0 + size < n ? s0 + size : n;
           tops[b] = block_top( a, s0, e );
           top     = tops[b] > top ? tops[b] : top;
         }
@@ -580,13 +577,13 @@ namespace styx {
         fp64               best = 0;
         uint32             at   = 0;
         bool               any  = false;
-        for( std::size_t b = 0; b < count; ++b ) {
+        for( usize b = 0; b < count; ++b ) {
           if( tops[b] >= thr ) {
-            const std::size_t s0 = b * size, e = s0 + size < n ? s0 + size : n;
-            for( std::size_t i = s0; i < e; i += lanes_f::width ) {
+            const usize s0 = b * size, e = s0 + size < n ? s0 + size : n;
+            for( usize i = s0; i < e; i += lanes_f::width ) {
               uint32 bits = a.at_least( i, e, t );
               while( bits != 0 ) {
-                const std::size_t j = i + lowest_bit( bits );
+                const usize j = i + lowest_bit( bits );
                 bits &= bits - 1;
                 // The fp64 scan's formula, each product and sum rounded on its own.
                 const fp64 px  = fp64( x[j] ) * d.x;
@@ -613,7 +610,7 @@ namespace styx {
       // products could leave fp32's normal range. Where values tie to within fp32's rounding it
       // may pick a point up to about 8 u bound |d|_1 short of the furthest.
       STYX_FORCE_INLINE uint32 furthest_along_in_fp32(
-        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+        const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
       ) {
         typedef lanes_f L;
         typedef L::reg  reg;
@@ -626,27 +623,27 @@ namespace styx {
           return furthest_along( x, y, z, n, d );
         }
         along_f a;
-        a.dx                    = L::set1( fp32( d.x ) );
-        a.dy                    = L::set1( fp32( d.y ) );
-        a.dz                    = L::set1( fp32( d.z ) );
-        a.x                     = x;
-        a.y                     = y;
-        a.z                     = z;
-        a.n                     = n;
-        constexpr std::size_t W = L::width, C = W >= 4 ? 2 : 8 / W;
-        const reg             iota     = L::iota();
-        const reg             first    = n >= W ? a.full( 0 ) : a.few( 0 );
-        const reg             first_at = n >= W ? iota : L::indices( 0, n );
-        const reg             step     = L::set1( fp32( C * W ) );
-        reg                   best[C], best_at[C], at[C];
-        for( std::size_t c = 0; c < C; ++c ) {
+        a.dx              = L::set1( fp32( d.x ) );
+        a.dy              = L::set1( fp32( d.y ) );
+        a.dz              = L::set1( fp32( d.z ) );
+        a.x               = x;
+        a.y               = y;
+        a.z               = z;
+        a.n               = n;
+        constexpr usize W = L::width, C = W >= 4 ? 2 : 8 / W;
+        const reg       iota     = L::iota();
+        const reg       first    = n >= W ? a.full( 0 ) : a.few( 0 );
+        const reg       first_at = n >= W ? iota : L::indices( 0, n );
+        const reg       step     = L::set1( fp32( C * W ) );
+        reg             best[C], best_at[C], at[C];
+        for( usize c = 0; c < C; ++c ) {
           best[c]    = first;
           best_at[c] = first_at;
           at[c]      = L::add( L::set1( fp32( ( c + 1 ) * W ) ), iota );
         }
-        std::size_t i = W;
+        usize i = W;
         for( ; i + C * W <= n; i += C * W ) {
-          for( std::size_t c = 0; c < C; ++c ) {
+          for( usize c = 0; c < C; ++c ) {
             const reg  v  = a.full( i + c * W );
             const mask up = L::gt( v, best[c] );
             best[c]       = L::select( up, v, best[c] );
@@ -662,13 +659,13 @@ namespace styx {
           best_at[0]     = L::select( up, idx, best_at[0] );
         }
         reg top = best[0];
-        for( std::size_t c = 1; c < C; ++c ) {
+        for( usize c = 1; c < C; ++c ) {
           top = L::emax( top, best[c] );
         }
         const reg t   = L::set1( L::hmax( top ) );
         const reg big = L::set1( 16777216.0f );
         reg       low = L::select( L::eq( best[0], t ), best_at[0], big );
-        for( std::size_t c = 1; c < C; ++c ) {
+        for( usize c = 1; c < C; ++c ) {
           low = L::emin( low, L::select( L::eq( best[c], t ), best_at[c], big ) );
         }
         const fp32 index = L::hmin( low );
@@ -678,7 +675,7 @@ namespace styx {
       // fp32 arrays with a bound: the filtered scan from extremes_level::filtered_from points, the
       // widened one below.
       STYX_FORCE_INLINE uint32 furthest_along(
-        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+        const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
       ) {
         return n >= extremes_level::filtered_from ?
                  furthest_along_filtered( x, y, z, n, d, bound ) :
@@ -686,7 +683,7 @@ namespace styx {
       }
 
       // On vec3s: the same, with the chains 8 points a register at AVX-512 (wide_lanes).
-      STYX_FORCE_INLINE uint32 furthest_along( const vec3 *p, std::size_t n, const vec3 &d ) {
+      STYX_FORCE_INLINE uint32 furthest_along( const vec3 *p, usize n, const vec3 &d ) {
         if( n < extremes_level::chains_aos_from ) {
           const along_aos a = { p };
           return furthest_along_search( a, n, d );

@@ -218,10 +218,10 @@ struct Runner {
   }
 };
 
-static void checksum( const void *p, std::size_t bytes ) {
+static void checksum( const void *p, usize bytes ) {
   const unsigned char *b = static_cast<const unsigned char *>( p );
   unsigned             h = g_checksum;
-  for( std::size_t i = 0; i < bytes; ++i ) {
+  for( usize i = 0; i < bytes; ++i ) {
     h = h * 31 + b[i];
   }
   g_checksum = h;
@@ -275,15 +275,15 @@ template <class T> static void local_to_world_size( BenchBlock &block, Runner &r
 
   // The reference: the rotation of each point in double, without styx's SIMD code, in an arena
   // of its own so the timed data in the block stays where it was.
-  mem::growing_arena check( 1 << 20, 1 << 20, std::size_t( 1 ) << 30 );
-  double            *ref = check.push_array<double>( 3 * std::size_t( LTW_POINTS ) );
+  mem::growing_arena check( 1 << 20, 1 << 20, usize( 1 ) << 30 );
+  double            *ref = check.push_array<double>( 3 * usize( LTW_POINTS ) );
   for( int o = 0; o < s.objects; ++o ) {
     double i = rot[o].i, j = rot[o].j, k = rot[o].k, w = rot[o].r;
     for( int n = 0; n < per; ++n ) {
       double x = mesh[n].x, y = mesh[n].y, z = mesh[n].z;
       // t = 2 u x p, p' = p + w t + u x t
       double  tx = 2 * ( j * z - k * y ), ty = 2 * ( k * x - i * z ), tz = 2 * ( i * y - j * x );
-      double *d = &ref[3 * ( std::size_t( o ) * per + n )];
+      double *d = &ref[3 * ( usize( o ) * per + n )];
       d[0]      = x + w * tx + ( j * tz - k * ty ) + pos[o].x;
       d[1]      = y + w * ty + ( k * tx - i * tz ) + pos[o].y;
       d[2]      = z + w * tz + ( i * ty - j * tx ) + pos[o].z;
@@ -312,7 +312,7 @@ template <class T> static void local_to_world_size( BenchBlock &block, Runner &r
     checksum( s.out, sizeof( V3 ) * LTW_POINTS );
     double worst = 0;
     for( int n = 0; n < LTW_POINTS; ++n ) {
-      const double *d = &ref[3 * std::size_t( n )];
+      const double *d = &ref[3 * usize( n )];
       double        e = std::fabs( s.out[n].x - d[0] ) + std::fabs( s.out[n].y - d[1] ) +
                         std::fabs( s.out[n].z - d[2] );
       worst           = e > worst ? e : worst;

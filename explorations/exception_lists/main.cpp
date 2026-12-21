@@ -494,13 +494,13 @@ namespace {
   const uint32 ex_copy_from = 9;
 
   struct ex_stats {
-    uint32 listed;       // faces listed
-    uint32 corners;      // their corners: the ids list, and each corner's entry in its vertex's
-                         // list of faces
-    uint32      copies;  // fp32 copies of corners, for faces of 9 or more
-    uint32      largest; // the most corners in a listed face
-    fp64        share;   // the cones' share of all directions, summed over the listed faces
-    std::size_t bytes;   // the lists' size, as explorations/float_builds counts it
+    uint32 listed;  // faces listed
+    uint32 corners; // their corners: the ids list, and each corner's entry in its vertex's
+                    // list of faces
+    uint32 copies;  // fp32 copies of corners, for faces of 9 or more
+    uint32 largest; // the most corners in a listed face
+    fp64   share;   // the cones' share of all directions, summed over the listed faces
+    usize  bytes;   // the lists' size, as explorations/float_builds counts it
   };
 
   // The exception lists of a float hull, every bent face of at least least_corners corners,
@@ -546,18 +546,17 @@ namespace {
       r.share += 0.5 * tilt2 / ( 1 + std::sqrt( 1 - tilt2 ) );
     }
     if( r.listed > 0 ) {
-      r.bytes = sizeof( exception_face ) * r.listed + 4 * std::size_t( c.vertex_count + 1 ) +
-                8 * std::size_t( r.corners ) + 12 * std::size_t( r.copies );
+      r.bytes = sizeof( exception_face ) * r.listed + 4 * usize( c.vertex_count + 1 ) +
+                8 * usize( r.corners ) + 12 * usize( r.copies );
     }
     return r;
   }
 
   // A float hull's own size: the struct, its coordinates, normals, face edges and adjacency.
-  std::size_t hull_bytes( const hull_dataf &h ) {
-    return sizeof( hull_dataf ) + 12 * std::size_t( h.padded_count ) +
-           12 * std::size_t( h.face_count ) + 8 * std::size_t( h.face_count ) +
-           4 * std::size_t( h.vertex_count + 1 ) +
-           4 * std::size_t( h.vertex_first[h.vertex_count] );
+  usize hull_bytes( const hull_dataf &h ) {
+    return sizeof( hull_dataf ) + 12 * usize( h.padded_count ) + 12 * usize( h.face_count ) +
+           8 * usize( h.face_count ) + 4 * usize( h.vertex_count + 1 ) +
+           4 * usize( h.vertex_first[h.vertex_count] );
   }
 
   uint32 faces_from( const hull_dataf &c, uint32 least, uint32 *id ) {
@@ -576,7 +575,7 @@ int main() {
   mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
   vec3              *pts = arena.push_array<vec3>( 6000 );
   uint32            *id  = arena.push_array<uint32>( 6000 );
-  const std::size_t  top = arena.pos();
+  const usize        top = arena.pos();
 
   std::printf(
     "Exception lists per shape: the float hull from make_hull_dataf, its lists without quads "

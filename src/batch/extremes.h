@@ -32,27 +32,23 @@ namespace styx {
     // Point i is points[i], n > 0. Only the first `pairs` pairs are computed (7: the axes and
     // corner diagonals, or 13); the others are left 0.
     direction_extremes_res direction_extremes(
-      const vec3 *points, std::size_t n, uint32 pairs = direction_pairs
+      const vec3 *points, usize n, uint32 pairs = direction_pairs
     );
 
     // Point i is ( x[i], y[i], z[i] ), n > 0; otherwise as above.
     direction_extremes_res direction_extremes(
-      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, uint32 pairs = direction_pairs
+      const fp64 *x, const fp64 *y, const fp64 *z, usize n, uint32 pairs = direction_pairs
     );
 
     // The index i of the point ( x[i], y[i], z[i] ) furthest along d, among n points: the one
     // with the largest ( x[i] d.x + y[i] d.y ) + z[i] d.z, computed with separate multiplies and
     // additions at every level. If several points tie, the lowest i wins. 0 for n = 0. A support
     // function's search over a convex shape's vertices.
-    uint32 furthest_along(
-      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
-    );
+    uint32 furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &d );
 
     // The same over fp32 arrays, each value widened to fp64 as it loads: the answer is exactly
     // the fp64 arrays' answer on the widened values, at every level. A float hull's support.
-    uint32 furthest_along(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d
-    );
+    uint32 furthest_along( const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d );
 
     // The same answer computed mostly in fp32: bound is at least every |x[i]|, |y[i]| and |z[i]|
     // (a hull's largest coordinate). From the level's threshold on (320 points at avx and up, 112
@@ -63,19 +59,19 @@ namespace styx {
     // resolution of the furthest, as on a large flat face seen along its normal, are each decided
     // in fp64 and slow it down.
     uint32 furthest_along(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
     );
 
     // EXPERIMENT (explorations/fp32_support): the same computed in fp32 only, in one pass; where
     // values tie to within fp32's rounding it may pick a point a little short of the furthest.
     uint32 furthest_along_in_fp32(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
     );
 
     // The same over points[0] to points[n - 1], with the same formula and answer. Slower than the
     // arrays above (about 1.75 times at avx, the transpose's shuffles), but for data that comes as
     // vec3s it saves building them; at AVX-512 it takes 8 points a register.
-    uint32 furthest_along( const vec3 *points, std::size_t n, const vec3 &d );
+    uint32 furthest_along( const vec3 *points, usize n, const vec3 &d );
   } // namespace batch
 } // namespace styx
 

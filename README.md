@@ -35,8 +35,10 @@ part needs, so code that wants the arenas or the vectors alone doesn't compile t
 | `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, vecmath, batch, geometric |
 
 The layers are styx's parts in the order they build on each other. types are the number types
-(int8 to uint64, fp32, fp64) and base the compiler hints, the CPU level and mem::copy, which every
-other part uses.
+(int8 to uint64 of exactly their width, usize, isize, uintptr, fp32, fp64) and base the compiler
+hints, the CPU level and mem::copy, which every other part uses. styx's own code uses these names
+rather than the standard library's (`usize` for `std::size_t`), so a search for `std::` finds
+real standard library use.
 
 Any mix of the headers can be included, in one file or in several: each layer sits inside its own
 guard (`STYX_LAYER_<NAME>`) and comes in once, so `styx_vecmath.h` and `styx_collections.h`
@@ -455,7 +457,7 @@ bookkeeping of up to `max_arenas` arenas, and each arena's memory in its own sli
 in place as a growing arena does (`initial == cap` makes it a fixed one).
 
 ```cpp
-styx::mem::region   r( styx::mem::place_at{ base }, std::size_t( 1 ) << 30, 4 ); // 1 GiB, 4 arenas
+styx::mem::region   r( styx::mem::place_at{ base }, styx::usize( 1 ) << 30, 4 ); // 1 GiB, 4 arenas
 styx::mem::arena_ref objects = r.add_arena( 1 << 16, 1 << 16, 1 << 20 );   // initial, step, cap
 styx::mem::typed_arena_ref<vec3> points = r.add_typed_arena<vec3>( 1024, 1024, 1 << 20 );
 world *w = objects.push<world>();
@@ -478,10 +480,10 @@ back through a read function; styx does no file I/O. Each takes a context pointe
 false when it couldn't move all the bytes:
 
 ```cpp
-bool write_file( void *context, const void *data, std::size_t bytes ) {
+bool write_file( void *context, const void *data, styx::usize bytes ) {
   return std::fwrite( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
 }
-bool read_file( void *context, void *data, std::size_t bytes ) {
+bool read_file( void *context, void *data, styx::usize bytes ) {
   return std::fread( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
 }
 
@@ -560,13 +562,13 @@ free it; what they leave behind stays until the arena's reset. Their operations 
 free functions, found by argument-dependent lookup, like `dot( a, b )`.
 
 ```cpp
-template <class T> struct slice { T *data; std::size_t count; };   // a view of elements
+template <class T> struct slice { T *data; usize count; };   // a view of elements
 template <class T> struct fixed_array;                              // capacity fixed when made
-template <class T, std::size_t BlockBytes = 4096> struct block_array; // grows in blocks
-struct str_slice { const char *data; std::size_t size; };          // a view of text
+template <class T, usize BlockBytes = 4096> struct block_array; // grows in blocks
+struct str_slice { const char *data; usize size; };          // a view of text
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
-template <class K, class V, std::size_t EntriesPerBlock = 256> class hash_map;
+template <class K, class V, usize EntriesPerBlock = 256> class hash_map;
 template <class T> struct ring_buffer;                              // index wraps around
 template <class T> struct fifo_queue;                               // first in, first out
 template <class T> struct block_ring;                               // blocks, oldest released first
@@ -600,7 +602,7 @@ block by block, which is as fast as a contiguous array
 ([explorations/block_reads](explorations/block_reads/README.md)):
 
 ```cpp
-for( std::size_t k = 0; k < particles.blocks; ++k ) {
+for( usize k = 0; k < particles.blocks; ++k ) {
   for( particle &p : particles.block( k ) ) {
     ...
   }
@@ -621,7 +623,7 @@ before position p. A block that would cross the ring's end starts at the next la
 
 ```cpp
 col::block_ring<point>       pts( arena, 4096 );
-col::fifo_queue<std::size_t> starts( arena, 256 ); // each live block's start
+col::fifo_queue<usize> starts( arena, 256 ); // each live block's start
 point *b = pts.try_push( n );                      // starts at position pts.next - n
 starts.push( pts.next - n );
 ...
@@ -803,10 +805,10 @@ struct hull_data_placed {
   vec3             centroid; // the centre of mass, in the input's space
 };
 
-convex_hull_placed make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+convex_hull_placed make_convex_hull( const vec3 *points, usize count, mem::arena_ref out,
                                      mem::arena_ref scratch );
 
-hull_data_placed make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
+hull_data_placed make_hull_data( const vec3 *points, usize count, mem::arena_ref out,
                                  mem::arena_ref scratch,
                                  hull_interior interior = hull_interior_unknown,
                                  fp64 tolerance = hull_default_tolerance ); // 1e-3
@@ -879,15 +881,15 @@ tolerance pruning keeps faces wide, so a thin face points at thin or degenerate 
 worth checking on assets before they are used.
 
 ```cpp
-convex_hull_placed   make_convex_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+convex_hull_placed   make_convex_hull( const vec3 *points, usize count, mem::arena_ref out,
                                        mem::arena_ref scratch, const quickhull_options &options );
-hull_data_placed     make_hull_data( const vec3 *points, std::size_t count, mem::arena_ref out,
+hull_data_placed     make_hull_data( const vec3 *points, usize count, mem::arena_ref out,
                                      mem::arena_ref scratch, const quickhull_options &options );
 
-convex_hull_reported make_convex_hull_reported( const vec3 *points, std::size_t count,
+convex_hull_reported make_convex_hull_reported( const vec3 *points, usize count,
                                                 mem::arena_ref out, mem::arena_ref scratch,
                                                 const quickhull_options &options = quickhull_options() );
-hull_data_reported   make_hull_data_reported( const vec3 *points, std::size_t count,
+hull_data_reported   make_hull_data_reported( const vec3 *points, usize count,
                                               mem::arena_ref out, mem::arena_ref scratch,
                                               const quickhull_options &options = quickhull_options() );
 ```
@@ -902,7 +904,7 @@ separate x, y and z arrays, so the manifold finds the face facing a direction wi
 scan the support uses. `make_hull` places a shape of it too.
 
 ```cpp
-polygon_hull_placed   make_polygon_hull( const vec3 *points, std::size_t count, mem::arena_ref out,
+polygon_hull_placed   make_polygon_hull( const vec3 *points, usize count, mem::arena_ref out,
                                          mem::arena_ref scratch,
                                          const quickhull_options &options = quickhull_options() );
 polygon_hull_reported make_polygon_hull_reported( ... );
@@ -942,11 +944,11 @@ from the form into `out`; no double hull is written. The hull is the one the con
 the double build's, bit for bit, and the centroid stays fp64, since it places the shape. Each layout has both names and every options family:
 
 ```cpp
-hull_dataf_placed      make_hull_dataf( const vec3f *points, std::size_t count, mem::arena_ref out,
+hull_dataf_placed      make_hull_dataf( const vec3f *points, usize count, mem::arena_ref out,
                                         mem::arena_ref scratch,
                                         hull_interior interior = hull_interior_unknown,
                                         fp64 tolerance = hull_default_tolerance );
-hull_dataf_reported    make_hull_dataf_reported( const vec3f *points, std::size_t count,
+hull_dataf_reported    make_hull_dataf_reported( const vec3f *points, usize count,
                                                  mem::arena_ref out, mem::arena_ref scratch,
                                                  const quickhull_options &options = quickhull_options() );
 polygon_hullf_placed   make_polygon_hullf( const vec3f *points, ... );
@@ -1793,8 +1795,8 @@ python tools/single_header.py --check
 src/
   styx.h              entry point: includes every part (each part's own header includes what it
                       needs)
-  types/              types.h: the number types (int8 to uint64, fp32, fp64), which every part
-                      includes
+  types/              types.h: the number types (int8 to uint64, usize, isize, uintptr, fp32,
+                      fp64), which every part includes
   helpers/            compiler.inl: the compiler hints every part uses (STYX_FORCE_INLINE,
                       STYX_NOINLINE, STYX_LIKELY); each part includes it itself, so it builds on
                       its own

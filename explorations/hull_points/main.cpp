@@ -297,7 +297,7 @@ int main( int argc, char **argv ) {
     for( int s = 0; s < sets; ++s ) {
       make_points( k, rng, pts );
       timer::Timer           clock;
-      const std::size_t      mark = arena.pos();
+      const usize            mark = arena.pos();
       const hull_data_placed qb   = make_hull_data( pts, k.n, arena, scratch );
       const hull_data *const qh   = qb.hull;
       t_qh += clock.tick();
@@ -388,7 +388,7 @@ int main( int argc, char **argv ) {
     "%-17s | %9s %6s %7s %7s | %5s | %9s %6s %7s %7s | %8s\n", "kind", "quickhull", "all",
     "filt 14", "filt 26", "wrong", "quickhull", "all", "filt 14", "filt 26", "worst"
   );
-  for( std::size_t i = 0; i < rows.size(); ++i ) {
+  for( usize i = 0; i < rows.size(); ++i ) {
     const row &r = rows[i];
     std::printf(
       "%-17s | %9.1f %6.1f %7.1f %7.1f | %5d | %9.0f %6.0f %7.0f %7.0f | %8.1e\n", kinds[i].name,

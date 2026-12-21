@@ -10,9 +10,9 @@ namespace styx {
     namespace avx512 {
 
       struct wide_lanes {
-        static constexpr std::size_t width = 8;
-        using reg                          = __m512d;
-        using mask                         = __mmask8;
+        static constexpr usize width = 8;
+        using reg                    = __m512d;
+        using mask                   = __mmask8;
 
         static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
           return _mm512_add_pd( a, b );
@@ -46,7 +46,7 @@ namespace styx {
         static STYX_FORCE_INLINE uint32 bits( mask m ) { return uint32( m ); }
 
         // The indices i to i + 7 as doubles, past e i again.
-        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg indices( usize i, usize e ) {
           const reg at =
             _mm512_add_pd( set1( fp64( i ) ), _mm512_setr_pd( 0, 1, 2, 3, 4, 5, 6, 7 ) );
           const mask past = _mm512_cmp_pd_mask( at, set1( fp64( e ) ), _CMP_GE_OQ );
@@ -75,10 +75,10 @@ namespace styx {
 
         // Points i to i + 7 of an array of vec3, past e point i again.
         static STYX_FORCE_INLINE void load_aos(
-          const vec3 *p, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, usize e, reg &x, reg &y, reg &z
         ) {
-          std::size_t k[8];
-          for( std::size_t j = 0; j < 8; ++j ) {
+          usize k[8];
+          for( usize j = 0; j < 8; ++j ) {
             k[j] = i + j < e ? i + j : i;
           }
           transpose(
@@ -89,7 +89,7 @@ namespace styx {
 
         // Points i to i + 7, all there (no clamps).
         static STYX_FORCE_INLINE void load_aos_full(
-          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, reg &x, reg &y, reg &z
         ) {
           const fp64 *f = &p[i].x;
           transpose(

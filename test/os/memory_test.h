@@ -11,16 +11,16 @@ namespace styx {
   namespace os_test {
 
     // A byte pattern that differs between neighbouring bytes and pages.
-    inline uint8 pattern( std::size_t i ) { return uint8( ( i * 7 + i / 4096 + 1 ) & 0xff ); }
+    inline uint8 pattern( usize i ) { return uint8( ( i * 7 + i / 4096 + 1 ) & 0xff ); }
 
-    inline void fill( uint8 *p, std::size_t bytes ) {
-      for( std::size_t i = 0; i < bytes; ++i ) {
+    inline void fill( uint8 *p, usize bytes ) {
+      for( usize i = 0; i < bytes; ++i ) {
         p[i] = pattern( i );
       }
     }
 
-    inline bool holds_pattern( const uint8 *p, std::size_t bytes ) {
-      for( std::size_t i = 0; i < bytes; ++i ) {
+    inline bool holds_pattern( const uint8 *p, usize bytes ) {
+      for( usize i = 0; i < bytes; ++i ) {
         if( p[i] != pattern( i ) ) {
           return false;
         }
@@ -28,8 +28,8 @@ namespace styx {
       return true;
     }
 
-    inline bool all_zero( const uint8 *p, std::size_t bytes ) {
-      for( std::size_t i = 0; i < bytes; ++i ) {
+    inline bool all_zero( const uint8 *p, usize bytes ) {
+      for( usize i = 0; i < bytes; ++i ) {
         if( p[i] != 0 ) {
           return false;
         }
@@ -59,7 +59,7 @@ namespace styx {
     // by making pages readable and writable, so the permissions of the mapping that holds p
     // (from /proc/self/maps) give the state; an address in no mapping is free.
     inline page page_state( const void *p ) {
-      const unsigned long long a = reinterpret_cast<std::uintptr_t>( p );
+      const unsigned long long a = reinterpret_cast<uintptr>( p );
       FILE                    *f = std::fopen( "/proc/self/maps", "r" );
       REQUIRE( f != nullptr );
       page result = page::free;
@@ -78,14 +78,14 @@ namespace styx {
 
     // How many of the pages in [p, p + bytes) are in RAM. Committed pages that were never
     // written aren't, so this can't tell committed from reserved; page_state does that.
-    inline std::size_t resident_pages( void *p, std::size_t bytes ) {
-      const std::size_t page  = os::info().page_size;
-      const std::size_t pages = bytes / page;
-      unsigned char     vec[64];
+    inline usize resident_pages( void *p, usize bytes ) {
+      const usize   page  = os::info().page_size;
+      const usize   pages = bytes / page;
+      unsigned char vec[64];
       REQUIRE( pages <= sizeof vec );
       REQUIRE( mincore( p, bytes, vec ) == 0 );
-      std::size_t n = 0;
-      for( std::size_t i = 0; i < pages; ++i ) {
+      usize n = 0;
+      for( usize i = 0; i < pages; ++i ) {
         n += vec[i] & 1;
       }
       return n;
@@ -103,15 +103,15 @@ namespace styx {
     // Reserve, commit in the middle, write, decommit, commit again, release; with the page
     // states checked through the OS (page_state; on Linux also mincore for what is in RAM).
     TEST_CASE( "os_memory_reserve_commit_decommit_release" ) {
-      const std::size_t reserved = std::size_t( 1 ) << 30;   // 1 GiB
-      const std::size_t offset   = std::size_t( 512 ) << 20; // 512 MiB in
-      const std::size_t bytes    = std::size_t( 64 ) << 10;  // 64 KiB
+      const usize reserved = usize( 1 ) << 30;   // 1 GiB
+      const usize offset   = usize( 512 ) << 20; // 512 MiB in
+      const usize bytes    = usize( 64 ) << 10;  // 64 KiB
       REQUIRE( offset % os::info().page_size == 0 );
       REQUIRE( bytes % os::info().page_size == 0 );
 
       void *base = os::reserve( reserved );
       REQUIRE( base != nullptr );
-      CHECK( reinterpret_cast<std::uintptr_t>( base ) % os::info().reserve_granularity == 0 );
+      CHECK( reinterpret_cast<uintptr>( base ) % os::info().reserve_granularity == 0 );
       uint8 *p = static_cast<uint8 *>( base ) + offset;
       CHECK( page_state( p ) == page::reserved );
 
@@ -147,9 +147,9 @@ namespace styx {
     // reserve_at gets exactly the address asked for, or fails and changes nothing. The address is
     // one the OS just handed out and took back, so it is free.
     TEST_CASE( "os_memory_reserve_at" ) {
-      const std::size_t granularity = os::info().reserve_granularity;
-      const std::size_t reserved    = std::size_t( 16 ) << 20; // 16 MiB
-      void             *probe       = os::reserve( reserved );
+      const usize granularity = os::info().reserve_granularity;
+      const usize reserved    = usize( 16 ) << 20; // 16 MiB
+      void       *probe       = os::reserve( reserved );
       REQUIRE( probe != nullptr );
       os::release( probe, reserved );
       uint8 *const address = static_cast<uint8 *>( probe );
@@ -192,8 +192,8 @@ namespace styx {
     // A large reservation costs address space, not RAM, so it succeeds on a 64-bit system even
     // when it is far larger than the machine's memory.
     TEST_CASE( "os_memory_large_reserve" ) {
-      const std::size_t reserved = std::size_t( 64 ) << 30; // 64 GiB
-      void             *base     = os::reserve( reserved );
+      const usize reserved = usize( 64 ) << 30; // 64 GiB
+      void       *base     = os::reserve( reserved );
       REQUIRE( base != nullptr );
       REQUIRE( os::commit( base, os::info().page_size ) );
       static_cast<uint8 *>( base )[0] = 1;

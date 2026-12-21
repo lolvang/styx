@@ -12,13 +12,13 @@ namespace styx {
     // bytes of v are read as rows of equal width (all of v, or mat3f's rows without its padding);
     // the first cols lanes of each row are elements.
     template <typename F, typename T>
-    bool zeros( const T &v, int rows, int cols, bool s, std::size_t bytes ) {
-      const std::size_t lanes = bytes / sizeof( F );
-      const std::size_t width = lanes / std::size_t( rows );
-      F                 x[64];
+    bool zeros( const T &v, int rows, int cols, bool s, usize bytes ) {
+      const usize lanes = bytes / sizeof( F );
+      const usize width = lanes / usize( rows );
+      F           x[64];
       mem::copy( x, &v, bytes );
-      for( std::size_t i = 0; i < lanes; ++i ) {
-        const bool used = i % width < std::size_t( cols );
+      for( usize i = 0; i < lanes; ++i ) {
+        const bool used = i % width < usize( cols );
         if( x[i] != F( 0 ) || std::signbit( x[i] ) != ( used && s ) ) {
           return false;
         }
@@ -27,7 +27,7 @@ namespace styx {
     }
 
     template <typename F, typename T>
-    bool flips( const T &zero, int rows, int cols, std::size_t bytes = sizeof( T ) ) {
+    bool flips( const T &zero, int rows, int cols, usize bytes = sizeof( T ) ) {
       T neg  = -zero;
       T back = -neg;
       return zeros<F>( zero, rows, cols, false, bytes ) &&

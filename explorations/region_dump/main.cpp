@@ -30,9 +30,9 @@ using namespace styx;
 using namespace styx::geometric;
 
 namespace {
-  constexpr std::uintptr_t k_address = 0x1b00'0000'0000ull; // 27 TiB, in styx's range
-  constexpr std::size_t    k_block   = 64 << 10; // the image's header block: a mapping offset
-  constexpr std::size_t    k_region  = std::size_t( 4 ) << 30;
+  constexpr uintptr k_address = 0x1b00'0000'0000ull; // 27 TiB, in styx's range
+  constexpr usize   k_block   = 64 << 10;            // the image's header block: a mapping offset
+  constexpr usize   k_region  = usize( 4 ) << 30;
 
   struct size_spec {
     const char *name;
@@ -59,9 +59,7 @@ namespace {
 
   uint32 shape_id( uint32 i ) { return i * 2654435761u + 12345; }
 
-  double ms_since( std::int64_t t0 ) {
-    return double( os::ticks() - t0 ) * os::tick_seconds() * 1e3;
-  }
+  double ms_since( int64 t0 ) { return double( os::ticks() - t0 ) * os::tick_seconds() * 1e3; }
 
   uint64 mix( uint64 h, uint64 v ) {
     for( int i = 0; i < 8; ++i ) {
@@ -100,9 +98,9 @@ namespace {
   // the map from ids, and the pairs of lattice neighbours.
   scene *build_scene( mem::region &r, const size_spec &z, mem::arena_ref scratch ) {
     mem::arena_ref   objects = r.add_arena( 1 << 16, 1 << 16, 1 << 20 );
-    mem::arena_ref   hulls   = r.add_arena( 1 << 20, 1 << 20, std::size_t( 1 ) << 30 );
-    mem::arena_ref   shapes  = r.add_arena( 1 << 20, 1 << 20, std::size_t( 256 ) << 20 );
-    mem::arena_ref   mapmem  = r.add_arena( 1 << 20, 1 << 20, std::size_t( 256 ) << 20 );
+    mem::arena_ref   hulls   = r.add_arena( 1 << 20, 1 << 20, usize( 1 ) << 30 );
+    mem::arena_ref   shapes  = r.add_arena( 1 << 20, 1 << 20, usize( 256 ) << 20 );
+    mem::arena_ref   mapmem  = r.add_arena( 1 << 20, 1 << 20, usize( 256 ) << 20 );
     xor_shift::Rng64 rng( 1 );
 
     scene *s       = objects.push<scene>();
@@ -150,7 +148,7 @@ namespace {
       }
       s->index->insert( shape_id( i ), i );
     }
-    s->pairs              = shapes.push_array<uint32>( 6 * std::size_t( z.shapes ) );
+    s->pairs              = shapes.push_array<uint32>( 6 * usize( z.shapes ) );
     s->pair_count         = 0;
     const uint32 steps[3] = { 1, s->side, s->side * s->side };
     for( uint32 i = 0; i < z.shapes; ++i ) {
@@ -176,10 +174,10 @@ namespace {
     return std::fopen( path, mode );
 #endif
   }
-  bool write_file( void *context, const void *data, std::size_t bytes ) {
+  bool write_file( void *context, const void *data, usize bytes ) {
     return std::fwrite( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
   }
-  bool read_file( void *context, void *data, std::size_t bytes ) {
+  bool read_file( void *context, void *data, usize bytes ) {
     return std::fread( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
   }
 
@@ -196,7 +194,7 @@ namespace {
     d.page_size                 = os::info().page_size;
     d.styx_layout               = layout.styx;
     d.caller_layout             = layout.caller;
-    d.base                      = reinterpret_cast<std::uintptr_t>( r.base() );
+    d.base                      = reinterpret_cast<uintptr>( r.base() );
     d.bytes                     = r.size();
     d.head_bytes                = mem::helpers::region_head_bytes( h->arena_capacity );
     d.arena_count               = h->arena_count;
@@ -213,24 +211,24 @@ namespace {
     DeviceIoControl( f, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &got, nullptr );
     bool ok = true;
     struct piece {
-      std::size_t offset;
+      usize       offset;
       const void *data;
-      std::size_t bytes;
+      usize       bytes;
     };
     piece pieces[1 + 1 + mem::region_root_count + 16];
     int   n     = 0;
     pieces[n++] = piece{ 0, &d, sizeof d };
-    pieces[n++] = piece{ k_block, r.base(), std::size_t( d.head_bytes ) };
+    pieces[n++] = piece{ k_block, r.base(), usize( d.head_bytes ) };
     for( uint32 i = 0; i < h->arena_count; ++i ) {
-      pieces[n++] = piece{ k_block + std::size_t( s[i].data - r.base() ), s[i].data, s[i].pos };
+      pieces[n++] = piece{ k_block + usize( s[i].data - r.base() ), s[i].data, s[i].pos };
     }
     for( int i = 0; ok && i < n; ++i ) {
       LARGE_INTEGER at;
-      at.QuadPart      = LONGLONG( pieces[i].offset );
-      ok               = SetFilePointerEx( f, at, nullptr, FILE_BEGIN ) != 0;
-      std::size_t done = 0;
+      at.QuadPart = LONGLONG( pieces[i].offset );
+      ok          = SetFilePointerEx( f, at, nullptr, FILE_BEGIN ) != 0;
+      usize done  = 0;
       while( ok && done < pieces[i].bytes ) {
-        const std::size_t step =
+        const usize step =
           pieces[i].bytes - done < ( 1u << 30 ) ? pieces[i].bytes - done : ( 1u << 30 );
         ok = WriteFile(
                f, static_cast<const char *>( pieces[i].data ) + done, DWORD( step ), &got, nullptr
@@ -253,7 +251,7 @@ namespace {
     ok      = ok && std::fseek( f, long( k_block ), SEEK_SET ) == 0 &&
               std::fwrite( r.base(), 1, d.head_bytes, f ) == d.head_bytes;
     for( uint32 i = 0; ok && i < h->arena_count; ++i ) {
-      ok = std::fseek( f, long( k_block + std::size_t( s[i].data - r.base() ) ), SEEK_SET ) == 0 &&
+      ok = std::fseek( f, long( k_block + usize( s[i].data - r.base() ) ), SEEK_SET ) == 0 &&
            std::fwrite( s[i].data, 1, s[i].pos, f ) == s[i].pos;
     }
     ok = ok && std::fflush( f ) == 0 && ftruncate( fileno( f ), off_t( k_block + r.used() ) ) == 0;
@@ -268,10 +266,10 @@ namespace {
   // with MAP_FIXED_NOREPLACE.
   struct mapping {
     mem::region_header *header;
-    std::size_t         bytes;
+    usize               bytes;
   };
   mapping map_image( const char *path, const mem::region_dump_header &d ) {
-    void *const want = reinterpret_cast<void *>( std::uintptr_t( d.base ) );
+    void *const want = reinterpret_cast<void *>( uintptr( d.base ) );
 #if defined( _WIN32 )
     typedef PVOID( WINAPI * alloc2_fn )( HANDLE, PVOID, SIZE_T, ULONG, ULONG, void *, ULONG );
     typedef PVOID( WINAPI * map3_fn )(
@@ -294,8 +292,8 @@ namespace {
     }
     LARGE_INTEGER length;
     GetFileSizeEx( f, &length );
-    const std::size_t bytes = std::size_t( length.QuadPart ) - k_block;
-    HANDLE            m     = CreateFileMappingA( f, nullptr, PAGE_WRITECOPY, 0, 0, nullptr );
+    const usize bytes = usize( length.QuadPart ) - k_block;
+    HANDLE      m     = CreateFileMappingA( f, nullptr, PAGE_WRITECOPY, 0, 0, nullptr );
     CloseHandle( f );
     if( m == nullptr ) {
       return mapping{ nullptr, 0 };
@@ -322,9 +320,9 @@ namespace {
     if( fd < 0 ) {
       return mapping{ nullptr, 0 };
     }
-    const off_t       length = lseek( fd, 0, SEEK_END );
-    const std::size_t bytes  = std::size_t( length ) - k_block;
-    void             *view   = mmap(
+    const off_t length = lseek( fd, 0, SEEK_END );
+    const usize bytes  = usize( length ) - k_block;
+    void       *view   = mmap(
       want, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | 0x100000 /* MAP_FIXED_NOREPLACE */, fd,
       off_t( k_block )
     );
@@ -347,7 +345,7 @@ namespace {
 #endif
   }
 
-  bool own_path( char *out, std::size_t cap ) {
+  bool own_path( char *out, usize cap ) {
 #if defined( _WIN32 )
     const DWORD n = GetModuleFileNameA( nullptr, out, DWORD( cap ) );
     return n != 0 && n < cap;
@@ -361,7 +359,7 @@ namespace {
 #endif
   }
 
-  std::size_t file_bytes( const char *path ) {
+  usize file_bytes( const char *path ) {
     FILE *f = open_file( path, "rb" );
     if( f == nullptr ) {
       return 0;
@@ -369,7 +367,7 @@ namespace {
     std::fseek( f, 0, SEEK_END );
     const long n = std::ftell( f );
     std::fclose( f );
-    return std::size_t( n );
+    return usize( n );
   }
 
   mem::region_layout layout() {
@@ -383,7 +381,7 @@ namespace {
   // 200,000 more ids in the map, which grows its arena past what was committed at the dump.
   int check_scene( const char *how, scene *s, double load_ms ) {
     mem::growing_arena scratch( 1 << 20, 1 << 20, 1 << 28 );
-    std::int64_t       t0    = os::ticks();
+    int64              t0    = os::ticks();
     const uint64       h1    = run_queries( *s, scratch );
     const double       first = ms_since( t0 );
     t0                       = os::ticks();
@@ -397,8 +395,8 @@ namespace {
   }
 
   int child_restore( const char *path ) {
-    std::int64_t t0 = os::ticks();
-    FILE        *f  = open_file( path, "rb" );
+    int64 t0 = os::ticks();
+    FILE *f  = open_file( path, "rb" );
     if( f == nullptr ) {
       std::printf( "  restore: can't open %s\n", path );
       return 2;
@@ -410,9 +408,9 @@ namespace {
       std::printf( "  restore: failed with status %u\n", unsigned( back.status ) );
       return 3;
     }
-    scene            *s      = static_cast<scene *>( back.r.root( 0 ) );
-    int               e      = check_scene( "restore", s, load );
-    const std::size_t before = s->index->count;
+    scene      *s      = static_cast<scene *>( back.r.root( 0 ) );
+    int         e      = check_scene( "restore", s, load );
+    const usize before = s->index->count;
     for( uint32 i = 0; i < 200000; ++i ) {
       s->index->insert( 0x80000000u + i, i );
     }
@@ -424,8 +422,8 @@ namespace {
   }
 
   int child_map( const char *path ) {
-    std::int64_t t0 = os::ticks();
-    FILE        *f  = open_file( path, "rb" );
+    int64 t0 = os::ticks();
+    FILE *f  = open_file( path, "rb" );
     if( f == nullptr ) {
       std::printf( "  map: can't open %s\n", path );
       return 2;
@@ -451,9 +449,9 @@ namespace {
     int          e    = check_scene( "map", s, load );
     // Growth: a push past the dumped committed end asks the OS to commit pages that are already
     // part of the view.
-    mem::arena_ref    map_arena( states[arena_map] );
-    const std::size_t past = states[arena_map].end - states[arena_map].pos + 4096;
-    void             *p    = map_arena.try_push_bytes( past, 1 );
+    mem::arena_ref map_arena( states[arena_map] );
+    const usize    past = states[arena_map].end - states[arena_map].pos + 4096;
+    void          *p    = map_arena.try_push_bytes( past, 1 );
     std::printf(
       "  map: a push past the committed end %s\n",
       p != nullptr ? "worked" : "was refused (the OS won't commit inside a view)"
@@ -477,7 +475,7 @@ namespace {
       mem::region        r(
         mem::place_at{ reinterpret_cast<void *>( k_address ) }, k_region, arena_count
       );
-      std::int64_t t0      = os::ticks();
+      int64        t0      = os::ticks();
       scene       *s       = build_scene( r, z, scratch );
       const double build   = ms_since( t0 );
       t0                   = os::ticks();

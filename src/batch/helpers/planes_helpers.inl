@@ -26,19 +26,18 @@ namespace styx {
       // wins a tie, as a scalar loop with d > most does. With few_above, a first pass keeps only
       // the largest distance (emax), and a group with no point above floor is done after it.
       STYX_FORCE_INLINE void furthest_planes(
-        const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-        const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
-        bool few_above
+        const fp64 *xyz, usize stride, usize n, const fp64 *nx, const fp64 *ny, const fp64 *nz,
+        const fp64 *no, usize m, fp64 floor, uint32 *plane, fp64 *distance, bool few_above
       ) {
         const lanes::reg one = lanes::set1( 1 ), none = lanes::set1( fp64( m ) ),
                          low = lanes::set1( floor );
-        for( std::size_t i = 0; i < n; i += lanes::width ) {
-          const std::size_t count = n - i < lanes::width ? n - i : lanes::width;
-          lanes::reg        x, y, z;
+        for( usize i = 0; i < n; i += lanes::width ) {
+          const usize count = n - i < lanes::width ? n - i : lanes::width;
+          lanes::reg  x, y, z;
           lanes::load_strided( xyz, stride, i, n, x, y, z );
           if( few_above ) {
             lanes::reg top = low;
-            for( std::size_t k = 0; k < m; ++k ) {
+            for( usize k = 0; k < m; ++k ) {
               top = lanes::emax( top, plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] ) );
             }
             if( !lanes::any( lanes::gt( top, low ) ) ) {
@@ -48,7 +47,7 @@ namespace styx {
             }
           }
           lanes::reg most = low, best = none, k_lanes = lanes::zero();
-          for( std::size_t k = 0; k < m; ++k ) {
+          for( usize k = 0; k < m; ++k ) {
             const lanes::reg  d      = plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] );
             const lanes::mask better = lanes::gt( d, most );
             most                     = lanes::select( better, d, most );

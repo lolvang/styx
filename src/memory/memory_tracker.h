@@ -12,10 +12,10 @@ namespace styx {
 
     // One arena's numbers, in bytes, read when asked.
     struct arena_stats {
-      std::size_t in_use;    // bytes pushed since the last reset (pos)
-      std::size_t peak;      // the most in use at any time since creation (exact)
-      std::size_t committed; // bytes committed from the OS and usable (0 for a buffer arena)
-      std::size_t reserved;  // bytes of address space reserved from the OS (0 for a buffer arena)
+      usize in_use;    // bytes pushed since the last reset (pos)
+      usize peak;      // the most in use at any time since creation (exact)
+      usize committed; // bytes committed from the OS and usable (0 for a buffer arena)
+      usize reserved;  // bytes of address space reserved from the OS (0 for a buffer arena)
     };
 
     // The sums over a tracker's arenas, from its last update(). The sums are exact at the moment
@@ -24,11 +24,11 @@ namespace styx {
     // own exact peaks: at least the true peak of `in_use`, more if the arenas peaked at
     // different times.
     struct memory_report {
-      std::size_t arenas;
-      std::size_t in_use, in_use_peak;
-      std::size_t peaks;
-      std::size_t committed, committed_peak;
-      std::size_t reserved, reserved_peak;
+      usize arenas;
+      usize in_use, in_use_peak;
+      usize peaks;
+      usize committed, committed_peak;
+      usize reserved, reserved_peak;
     };
 
     // Memory statistics for a set of arenas, by polling: the arenas count nothing, and update()

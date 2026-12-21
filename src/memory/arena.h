@@ -33,21 +33,21 @@ namespace styx {
     // pushed after them. A push's alignment padding stays below the popped bytes, so popping
     // exactly what a push asked for undoes it but for that padding.
     struct arena_state {
-      char       *data;       // first usable byte
-      std::size_t pos;        // bytes in use
-      std::size_t end;        // bytes usable now (committed); a push past it takes the slow path
-      std::size_t cap;        // bytes it can ever hold; end < cap means it can grow
-      std::size_t step;       // bytes committed per grow (unused while end == cap)
-      std::size_t initial;    // bytes kept committed by reset_and_decommit (growing only)
-      std::size_t reserved;   // bytes reserved from the OS, for release (0: not the arena's own)
-      std::size_t lead;       // bytes from the reservation's start to data (an alignment above
-                              // the reserve granularity); release frees from data - lead
-      std::size_t data_align; // the largest power of two data is a multiple of (0: no data);
-                              // a push aligned to at most this aligns pos alone
-      std::size_t high;       // the most pos was before any rewind; the peak is max( high, pos )
-      std::size_t resets; // resets and releases so far (not pops), so a collection can check under
-                          // STYX_MEM_CHECK that its memory hasn't been reset under it
-      arena_link link;    // its tracker's list, if tracked
+      char *data;       // first usable byte
+      usize pos;        // bytes in use
+      usize end;        // bytes usable now (committed); a push past it takes the slow path
+      usize cap;        // bytes it can ever hold; end < cap means it can grow
+      usize step;       // bytes committed per grow (unused while end == cap)
+      usize initial;    // bytes kept committed by reset_and_decommit (growing only)
+      usize reserved;   // bytes reserved from the OS, for release (0: not the arena's own)
+      usize lead;       // bytes from the reservation's start to data (an alignment above
+                        // the reserve granularity); release frees from data - lead
+      usize data_align; // the largest power of two data is a multiple of (0: no data);
+                        // a push aligned to at most this aligns pos alone
+      usize high;       // the most pos was before any rewind; the peak is max( high, pos )
+      usize resets;     // resets and releases so far (not pops), so a collection can check under
+                        // STYX_MEM_CHECK that its memory hasn't been reset under it
+      arena_link link;  // its tracker's list, if tracked
       // pos, end and high are written with relaxed atomic stores, so a memory_tracker may read
       // them from another thread while the arena is pushed to.
     };
@@ -71,10 +71,10 @@ namespace styx {
       // `size` bytes aligned to `align` (a power of two). push_bytes never returns null: on a
       // full arena it reports through STYX_MEM_FAIL and aborts. try_push_bytes returns nullptr
       // instead. The _zeroed forms zero the bytes; the others leave them as they were.
-      void *push_bytes( std::size_t size, std::size_t align );
-      void *try_push_bytes( std::size_t size, std::size_t align );
-      void *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( usize size, usize align );
+      void *try_push_bytes( usize size, usize align );
+      void *push_bytes_zeroed( usize size, usize align );
+      void *try_push_bytes_zeroed( usize size, usize align );
 
       // Objects of a trivially destructible T, aligned to alignof( T ) and constructed in place
       // (the same as the typed arenas' pushes): push<T>() default-initialises one, push( value )
@@ -83,32 +83,32 @@ namespace styx {
       // arena is full.
       template <class T> T *push();
       template <class T> T *push( const T &value );
-      template <class T> T *push_array( std::size_t n );
-      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *push_array( usize n );
+      template <class T> T *push_array( const T *values, usize n );
       template <class T> T *try_push();
       template <class T> T *try_push( const T &value );
-      template <class T> T *try_push_array( std::size_t n );
-      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *try_push_array( usize n );
+      template <class T> T *try_push_array( const T *values, usize n );
       template <class T> T *push_zeroed();
-      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *push_array_zeroed( usize n );
       template <class T> T *try_push_zeroed();
-      template <class T> T *try_push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_array_zeroed( usize n );
 
       // Resizes the block at p, `old_size` bytes, to `new_size` bytes in place, when it is the
       // arena's last push (it ends at the position) and the new size fits (a growing arena
       // commits more if it must). True when it did; false changes nothing, and the caller
       // pushes a new block and copies. Shrinking the last block always succeeds. This is how
       // a collection grows without copying while nothing has been pushed after it.
-      bool resize_last( void *p, std::size_t old_size, std::size_t new_size );
+      bool resize_last( void *p, usize old_size, usize new_size );
 
-      std::size_t pos() const;
-      std::size_t capacity() const;
-      std::size_t high_water() const;       // the most bytes in use at any time since creation
-      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
+      usize pos() const;
+      usize capacity() const;
+      usize high_water() const; // the most bytes in use at any time since creation
+      bool  pop( usize bytes ); // ends the last `bytes` pushed; see arena_state
 
       // How many times the arena has been reset or released: a collection that keeps the count
       // from when it was made can check, under STYX_MEM_CHECK, that its memory is still valid.
-      std::size_t reset_count() const;
+      usize reset_count() const;
 
       // Whether both refs push into the same arena: for functions that need their work memory
       // apart from their output.
@@ -122,39 +122,39 @@ namespace styx {
     // allocator). It never frees that memory and never grows; the whole buffer is usable.
     class buffer_arena {
       public:
-      buffer_arena( void *memory, std::size_t bytes, memory_tracker *tracker = nullptr );
+      buffer_arena( void *memory, usize bytes, memory_tracker *tracker = nullptr );
       ~buffer_arena(); // lets go of the buffer (and unpoisons it under STYX_MEM_POISON)
       buffer_arena( const buffer_arena & )            = delete;
       buffer_arena &operator=( const buffer_arena & ) = delete;
       buffer_arena( buffer_arena &&other ) noexcept;
       buffer_arena &operator=( buffer_arena &&other ) noexcept;
 
-      void *push_bytes( std::size_t size, std::size_t align );
-      void *try_push_bytes( std::size_t size, std::size_t align );
-      void *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( usize size, usize align );
+      void *try_push_bytes( usize size, usize align );
+      void *push_bytes_zeroed( usize size, usize align );
+      void *try_push_bytes_zeroed( usize size, usize align );
 
       // Typed pushes, as on arena_ref.
       template <class T> T *push();
       template <class T> T *push( const T &value );
-      template <class T> T *push_array( std::size_t n );
-      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *push_array( usize n );
+      template <class T> T *push_array( const T *values, usize n );
       template <class T> T *try_push();
       template <class T> T *try_push( const T &value );
-      template <class T> T *try_push_array( std::size_t n );
-      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *try_push_array( usize n );
+      template <class T> T *try_push_array( const T *values, usize n );
       template <class T> T *push_zeroed();
-      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *push_array_zeroed( usize n );
       template <class T> T *try_push_zeroed();
-      template <class T> T *try_push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_array_zeroed( usize n );
 
-      std::size_t pos() const;
-      std::size_t capacity() const;
-      std::size_t high_water() const;       // the most bytes in use at any time since creation
-      void        reset();                  // ends the lifetime of everything in it; O(1)
-      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
-      void        release(); // lets go of the buffer (the caller still owns it); then empty
-                  operator arena_ref();
+      usize pos() const;
+      usize capacity() const;
+      usize high_water() const; // the most bytes in use at any time since creation
+      void  reset();            // ends the lifetime of everything in it; O(1)
+      bool  pop( usize bytes ); // ends the last `bytes` pushed; see arena_state
+      void  release();          // lets go of the buffer (the caller still owns it); then empty
+            operator arena_ref();
 
       private:
       arena_state s_;
@@ -177,13 +177,13 @@ namespace styx {
     // the memory, construction reports through STYX_MEM_FAIL and aborts.
     class fixed_arena {
       public:
-      explicit fixed_arena( std::size_t bytes, memory_tracker *tracker = nullptr );
+      explicit fixed_arena( usize bytes, memory_tracker *tracker = nullptr );
       // At `at.address`; an address in use or misaligned is reported through STYX_MEM_FAIL, then
       // abort, as any refusal. try_place reports it instead.
-      fixed_arena( place_at at, std::size_t bytes, memory_tracker *tracker = nullptr );
+      fixed_arena( place_at at, usize bytes, memory_tracker *tracker = nullptr );
       // As the constructor at an address, but a refusal returns an empty arena and placed false.
       static placed_fixed_arena try_place(
-        place_at at, std::size_t bytes, memory_tracker *tracker = nullptr
+        place_at at, usize bytes, memory_tracker *tracker = nullptr
       );
       ~fixed_arena();
       fixed_arena( const fixed_arena & )            = delete;
@@ -191,32 +191,32 @@ namespace styx {
       fixed_arena( fixed_arena &&other ) noexcept;
       fixed_arena &operator=( fixed_arena &&other ) noexcept;
 
-      void *push_bytes( std::size_t size, std::size_t align );
-      void *try_push_bytes( std::size_t size, std::size_t align );
-      void *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( usize size, usize align );
+      void *try_push_bytes( usize size, usize align );
+      void *push_bytes_zeroed( usize size, usize align );
+      void *try_push_bytes_zeroed( usize size, usize align );
 
       // Typed pushes, as on arena_ref.
       template <class T> T *push();
       template <class T> T *push( const T &value );
-      template <class T> T *push_array( std::size_t n );
-      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *push_array( usize n );
+      template <class T> T *push_array( const T *values, usize n );
       template <class T> T *try_push();
       template <class T> T *try_push( const T &value );
-      template <class T> T *try_push_array( std::size_t n );
-      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *try_push_array( usize n );
+      template <class T> T *try_push_array( const T *values, usize n );
       template <class T> T *push_zeroed();
-      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *push_array_zeroed( usize n );
       template <class T> T *try_push_zeroed();
-      template <class T> T *try_push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_array_zeroed( usize n );
 
-      std::size_t pos() const;
-      std::size_t capacity() const;
-      std::size_t high_water() const; // the most bytes in use at any time since creation
-      void        reset(); // ends the lifetime of everything in it; O(1), keeps the memory
-      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
-      void        release();                // gives the memory back to the OS now; then empty
-                  operator arena_ref();
+      usize pos() const;
+      usize capacity() const;
+      usize high_water() const; // the most bytes in use at any time since creation
+      void  reset();            // ends the lifetime of everything in it; O(1), keeps the memory
+      bool  pop( usize bytes ); // ends the last `bytes` pushed; see arena_state
+      void  release();          // gives the memory back to the OS now; then empty
+            operator arena_ref();
 
       private:
       explicit fixed_arena( const arena_state &s, memory_tracker *tracker );
@@ -246,19 +246,15 @@ namespace styx {
     // release().
     class growing_arena {
       public:
-      growing_arena(
-        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
-      );
+      growing_arena( usize initial, usize step, usize cap, memory_tracker *tracker = nullptr );
       // At `at.address` (see fixed_arena's); `cap` bytes from there are reserved.
       growing_arena(
-        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
-        memory_tracker *tracker = nullptr
+        place_at at, usize initial, usize step, usize cap, memory_tracker *tracker = nullptr
       );
       // As the constructor at an address, but a refusal by the OS returns an empty arena and
       // placed false (bad sizes still abort).
       static placed_growing_arena try_place(
-        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
-        memory_tracker *tracker = nullptr
+        place_at at, usize initial, usize step, usize cap, memory_tracker *tracker = nullptr
       );
       ~growing_arena();
       growing_arena( const growing_arena & )            = delete;
@@ -266,34 +262,34 @@ namespace styx {
       growing_arena( growing_arena &&other ) noexcept;
       growing_arena &operator=( growing_arena &&other ) noexcept;
 
-      void *push_bytes( std::size_t size, std::size_t align );
-      void *try_push_bytes( std::size_t size, std::size_t align );
-      void *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( usize size, usize align );
+      void *try_push_bytes( usize size, usize align );
+      void *push_bytes_zeroed( usize size, usize align );
+      void *try_push_bytes_zeroed( usize size, usize align );
 
       // Typed pushes, as on arena_ref.
       template <class T> T *push();
       template <class T> T *push( const T &value );
-      template <class T> T *push_array( std::size_t n );
-      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *push_array( usize n );
+      template <class T> T *push_array( const T *values, usize n );
       template <class T> T *try_push();
       template <class T> T *try_push( const T &value );
-      template <class T> T *try_push_array( std::size_t n );
-      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *try_push_array( usize n );
+      template <class T> T *try_push_array( const T *values, usize n );
       template <class T> T *push_zeroed();
-      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *push_array_zeroed( usize n );
       template <class T> T *try_push_zeroed();
-      template <class T> T *try_push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_array_zeroed( usize n );
 
-      std::size_t pos() const;
-      std::size_t capacity() const;
-      std::size_t committed() const;  // bytes usable without another commit
-      std::size_t high_water() const; // the most bytes in use at any time since creation
-      void        reset();            // ends the lifetime of everything in it; O(1), keeps commits
-      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
-      void        reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
-      void        release();            // gives the memory back to the OS now; then empty
-                  operator arena_ref();
+      usize pos() const;
+      usize capacity() const;
+      usize committed() const;    // bytes usable without another commit
+      usize high_water() const;   // the most bytes in use at any time since creation
+      void  reset();              // ends the lifetime of everything in it; O(1), keeps commits
+      bool  pop( usize bytes );   // ends the last `bytes` pushed; see arena_state
+      void  reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
+      void  release();            // gives the memory back to the OS now; then empty
+            operator arena_ref();
 
       private:
       explicit growing_arena( const arena_state &s, memory_tracker *tracker );

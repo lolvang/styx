@@ -28,7 +28,7 @@ namespace styx {
       }
     };
     template <class K> struct key_hash<K *> {
-      static uint64 of( const K *k ) { return helpers::mix( uint64( std::uintptr_t( k ) ) ); }
+      static uint64 of( const K *k ) { return helpers::mix( uint64( uintptr( k ) ) ); }
     };
     template <> struct key_hash<str_slice> {
       STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }
@@ -64,7 +64,7 @@ namespace styx {
     // K and V must be trivially destructible. The map holds an arena_ref and must not outlive
     // a move of its arena; under STYX_MEM_CHECK it checks that the arena wasn't reset under
     // it. It can be moved, which leaves the source empty, but not copied.
-    template <class K, class V, std::size_t EntriesPerBlock = 256> class hash_map {
+    template <class K, class V, usize EntriesPerBlock = 256> class hash_map {
       static_assert(
         std::is_trivially_destructible<K>::value && std::is_trivially_destructible<V>::value,
         "styx arenas never run destructors: K and V must be trivially destructible"
@@ -85,13 +85,13 @@ namespace styx {
       };
 
       // Reports, all kept current in constant time.
-      std::size_t count    = 0; // live entries
-      std::size_t appended = 0; // entries ever appended, erased ones included
-      std::size_t bytes    = 0; // bytes taken from the arena, old slot tables included (not the
-                                // padding the arena adds to align them)
+      usize count    = 0; // live entries
+      usize appended = 0; // entries ever appended, erased ones included
+      usize bytes    = 0; // bytes taken from the arena, old slot tables included (not the
+                          // padding the arena adds to align them)
 
       // `reserve` is a hint: that many inserts won't rebuild the slot table.
-      explicit hash_map( mem::arena_ref a, std::size_t reserve = 0 );
+      explicit hash_map( mem::arena_ref a, usize reserve = 0 );
       hash_map( const hash_map & )            = delete;
       hash_map &operator=( const hash_map & ) = delete;
       hash_map( hash_map &&other ) noexcept;
@@ -106,8 +106,8 @@ namespace styx {
 
       // Diagnostics: the slot table's size and how many of its slots are used (live and
       // erased). Not part of any promise.
-      std::size_t slot_count() const { return table_.slots != nullptr ? table_.mask + 1 : 0; }
-      std::size_t slots_used() const { return table_.used; }
+      usize slot_count() const { return table_.slots != nullptr ? table_.mask + 1 : 0; }
+      usize slots_used() const { return table_.used; }
 
       // Iteration visits the live entries in insertion order, reading the blocks in order.
       class iterator {
@@ -124,34 +124,34 @@ namespace styx {
         bool operator!=( const iterator &o ) const { return !( *this == o ); }
 
         private:
-        void enter( std::size_t k );
+        void enter( usize k );
         void load_word();
         void advance();
 
-        const hash_map      *m_      = nullptr;
-        entry               *e_      = nullptr; // the block's entries; null at the end
-        const std::uint64_t *erased_ = nullptr; // the block's erased words
-        std::uint64_t        w_      = 0;       // live bits of word j_ not visited yet
-        std::size_t          i_      = 0;       // the entry in the block
-        std::size_t          j_      = 0;       // the erased word
-        std::size_t          n_      = 0;       // entries in the block
-        std::size_t          k_      = 0;       // the block
+        const hash_map *m_      = nullptr;
+        entry          *e_      = nullptr; // the block's entries; null at the end
+        const uint64   *erased_ = nullptr; // the block's erased words
+        uint64          w_      = 0;       // live bits of word j_ not visited yet
+        usize           i_      = 0;       // the entry in the block
+        usize           j_      = 0;       // the erased word
+        usize           n_      = 0;       // entries in the block
+        usize           k_      = 0;       // the block
       };
       iterator begin() const;
       iterator end() const { return iterator(); }
 
       private:
       struct block {
-        entry         e[EntriesPerBlock];
-        std::uint64_t erased[( EntriesPerBlock + 63 ) / 64]; // a set bit per erased entry
+        entry  e[EntriesPerBlock];
+        uint64 erased[( EntriesPerBlock + 63 ) / 64]; // a set bit per erased entry
       };
       struct probe {
-        std::size_t slot;  // where the key is, or the empty slot that ends its probe
-        std::size_t index; // the entry's index, when found
-        bool        found;
+        usize slot;  // where the key is, or the empty slot that ends its probe
+        usize index; // the entry's index, when found
+        bool  found;
       };
 
-      entry &at( std::size_t i ) const {
+      entry &at( usize i ) const {
         return static_cast<block *>( dir_[i / EntriesPerBlock] )->e[i % EntriesPerBlock];
       }
       void  check() const { helpers::check_resets( arena_, table_.slots, resets_, "hash_map" ); }
@@ -163,13 +163,13 @@ namespace styx {
       mem::arena_ref      arena_;
       helpers::slot_table table_   = { nullptr, 0, 0 };
       void              **dir_     = nullptr; // the entry blocks
-      std::size_t         dir_cap_ = 0;
-      std::size_t         resets_  = 0;
+      usize               dir_cap_ = 0;
+      usize               resets_  = 0;
     };
 
     // A new map on `a` holding `m`'s live entries in the same order, with no erased entries
     // and a slot table sized for them: the way to drop what erases and growth left behind.
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     hash_map<K, V, E> copy_live( mem::arena_ref a, const hash_map<K, V, E> &m );
   } // namespace col
 } // namespace styx

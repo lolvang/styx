@@ -11,7 +11,7 @@ namespace styx {
     // Arrays marked padded are read and written up to n rounded up to a multiple of pad, so
     // every group of lanes is full: no clamps or partial stores. The caller makes the padding
     // valid input (repeating the last element) and ignores what is written there.
-    constexpr std::size_t pad = 4;
+    constexpr usize pad = 4;
 
     // The planes of a fan of n triangles sharing the corner c, by index into points: triangle i
     // is points[edges[i s]], points[edges[i s + 1]] and points[c], or A, B and C, where s is the
@@ -22,8 +22,8 @@ namespace styx {
     // offsets are padded (see pad). Quickhull's new faces are such a fan, round the point it
     // adds, with the horizon's edges.
     void fan_planes(
-      const vec3 *points, const uint32 *edges, std::size_t stride, uint32 c, std::size_t n,
-      vec3 *normals, fp64 *offsets
+      const vec3 *points, const uint32 *edges, usize stride, uint32 c, usize n, vec3 *normals,
+      fp64 *offsets
     );
   } // namespace batch
 } // namespace styx

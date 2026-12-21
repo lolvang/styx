@@ -563,13 +563,12 @@ namespace {
     return dot( o.normal, ref.normal ) > 1 - 1e-9;
   }
 
-  std::size_t layout_bytes( const convex_hull &h, int layout ) {
-    const std::size_t pos     = 24 * std::size_t( h.padded_count );
-    const std::size_t normals = 24 * std::size_t( h.face_count );
-    const std::size_t offsets = 8 * std::size_t( h.face_count );
-    const std::size_t faces = 4 * ( std::size_t( h.face_count ) + 1 + h.face_first[h.face_count] );
-    const std::size_t edges =
-      4 * ( std::size_t( h.vertex_count ) + 1 + h.vertex_first[h.vertex_count] );
+  usize layout_bytes( const convex_hull &h, int layout ) {
+    const usize pos     = 24 * usize( h.padded_count );
+    const usize normals = 24 * usize( h.face_count );
+    const usize offsets = 8 * usize( h.face_count );
+    const usize faces   = 4 * ( usize( h.face_count ) + 1 + h.face_first[h.face_count] );
+    const usize edges   = 4 * ( usize( h.vertex_count ) + 1 + h.vertex_first[h.vertex_count] );
     switch( layout ) {
       case 0: {
         return pos + normals + offsets + faces + edges;
@@ -584,7 +583,7 @@ namespace {
         return pos + edges;
       }
       default: {
-        return pos + normals + edges + 8 * std::size_t( h.face_count );
+        return pos + normals + edges + 8 * usize( h.face_count );
       }
     }
   }
@@ -600,12 +599,12 @@ int main( int argc, char **argv ) {
   mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
   xor_shift::Rng32   rng( 2026 );
   vec3              *pts  = arena.push_array<vec3>( max_points );
-  vec3              *dirs = arena.push_array<vec3>( std::size_t( Q ) + 1 );
+  vec3              *dirs = arena.push_array<vec3>( usize( Q ) + 1 );
   face_out          *o    = arena.push<face_out>();
   face_out          *ref  = arena.push<face_out>();
   entry             *hs   = arena.push_array<entry>( H );
   mesh_out           m;
-  const std::size_t  mesh_cap = 1 << 16;
+  const usize        mesh_cap = 1 << 16;
   m.pos                       = arena.push_array<vec3f>( mesh_cap );
   m.nor                       = arena.push_array<vec3f>( mesh_cap );
   m.idx                       = arena.push_array<uint32>( 3 * mesh_cap );
@@ -628,11 +627,11 @@ int main( int argc, char **argv ) {
 
   for( int kind = 0; kind < kind_count; ++kind ) {
     for( const uint32 target : sizes ) {
-      const std::size_t mark  = arena.pos();
-      fp64              verts = 0, faces = 0;
-      fp64              t_build = 0, t_lean = 0, t_ofaces = 0, t_ogeom = 0;
-      std::size_t       bytes[5] = { 0, 0, 0, 0, 0 };
-      uint32            ring_bad = 0;
+      const usize mark  = arena.pos();
+      fp64        verts = 0, faces = 0;
+      fp64        t_build = 0, t_lean = 0, t_ofaces = 0, t_ogeom = 0;
+      usize       bytes[5] = { 0, 0, 0, 0, 0 };
+      uint32      ring_bad = 0;
       for( uint32 i = 0; i < H; ++i ) {
         const uint32       n = make_points( kind, target, rng, pts );
         const convex_hull *h = make_convex_hull( pts, n, arena, scratch ).hull;
@@ -671,7 +670,7 @@ int main( int argc, char **argv ) {
             }
           }
         }
-        uint32 *fe = arena.push_array<uint32>( 2 * std::size_t( h->face_count ) );
+        uint32 *fe = arena.push_array<uint32>( 2 * usize( h->face_count ) );
         for( uint32 f = 0; f < h->face_count; ++f ) {
           fe[2 * f]     = h->face_vertices[h->face_first[f]];
           fe[2 * f + 1] = h->face_vertices[h->face_first[f] + 1];

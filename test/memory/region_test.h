@@ -13,14 +13,14 @@ namespace styx {
     using namespace styx::os_test; // page_state, test-only
 
     // An address the OS just handed out and took back, so free for a region.
-    inline char *free_address( std::size_t bytes ) {
+    inline char *free_address( usize bytes ) {
       void *p = os::reserve( bytes );
       REQUIRE( p != nullptr );
       os::release( p, bytes );
       return static_cast<char *>( p );
     }
 
-    constexpr std::size_t k_region = std::size_t( 64 ) << 20; // 64 MiB
+    constexpr usize k_region = usize( 64 ) << 20; // 64 MiB
 
     // A region starts at its address with its header; its arenas follow in the order added,
     // each a page-aligned slice that grows in place.
@@ -39,9 +39,9 @@ namespace styx {
       char *pa = static_cast<char *>( a.push_bytes( 100, 1 ) );
       char *pb = static_cast<char *>( b.push_bytes( 100, 1 ) );
       CHECK( pa > address );
-      CHECK( reinterpret_cast<std::uintptr_t>( pa ) % os::info().page_size == 0 );
+      CHECK( reinterpret_cast<uintptr>( pa ) % os::info().page_size == 0 );
       CHECK( pb == pa + ( 1 << 20 ) );
-      CHECK( r.used() == std::size_t( pa - address ) + ( 1 << 20 ) + ( 1 << 16 ) );
+      CHECK( r.used() == usize( pa - address ) + ( 1 << 20 ) + ( 1 << 16 ) );
       CHECK( r.space_left() == k_region - r.used() );
 
       // Grows past its first commit, in place, and stops at its cap.
@@ -92,11 +92,11 @@ namespace styx {
     // Reset ends one arena's contents and keeps its commits; reset_and_decommit gives the pages
     // above initial back; reset counts go up, as on other arenas.
     TEST_CASE( "region_reset" ) {
-      char *const       address = free_address( k_region );
-      region            r( place_at{ address }, k_region, 2 );
-      arena_ref         a      = r.add_arena( 4096, 4096, 1 << 20 );
-      char             *first  = static_cast<char *>( a.push_bytes( 300000, 1 ) );
-      const std::size_t resets = a.reset_count();
+      char *const address = free_address( k_region );
+      region      r( place_at{ address }, k_region, 2 );
+      arena_ref   a      = r.add_arena( 4096, 4096, 1 << 20 );
+      char       *first  = static_cast<char *>( a.push_bytes( 300000, 1 ) );
+      const usize resets = a.reset_count();
       r.reset( 0 );
       CHECK( a.pos() == 0 );
       CHECK( a.reset_count() == resets + 1 );
@@ -159,7 +159,7 @@ namespace styx {
 
       CHECK(
         arena_test::fail_message(
-          [&r]() { r.add_arena( 0, 4096, std::size_t( 1 ) << 40 ); }
+          [&r]() { r.add_arena( 0, 4096, usize( 1 ) << 40 ); }
         ).find( "styx: region: no room" ) == 0
       );
       CHECK(
@@ -195,13 +195,13 @@ namespace styx {
     // A dump in memory: write appends to a byte buffer, read takes from it in order. `limit`
     // makes read fail after that many bytes, for a cut-off dump.
     struct memory_dump {
-      char       *bytes;
-      std::size_t size;
-      std::size_t cap;
-      std::size_t read_pos;
-      std::size_t limit;
+      char *bytes;
+      usize size;
+      usize cap;
+      usize read_pos;
+      usize limit;
     };
-    inline bool write_memory( void *context, const void *data, std::size_t bytes ) {
+    inline bool write_memory( void *context, const void *data, usize bytes ) {
       memory_dump *d = static_cast<memory_dump *>( context );
       if( bytes > d->cap - d->size ) {
         return false;
@@ -210,7 +210,7 @@ namespace styx {
       d->size += bytes;
       return true;
     }
-    inline bool read_memory( void *context, void *data, std::size_t bytes ) {
+    inline bool read_memory( void *context, void *data, usize bytes ) {
       memory_dump *d = static_cast<memory_dump *>( context );
       if( bytes > d->size - d->read_pos || d->read_pos + bytes > d->limit ) {
         return false;
@@ -259,16 +259,16 @@ namespace styx {
     // Dumped, released and restored in the same process, the region is back at its address with
     // its arenas, roots and contents, and the collections in it keep working.
     TEST_CASE( "region_dump_restore" ) {
-      typed_growing_arena<char> buffer( 1 << 20, 1 << 20, std::size_t( 1 ) << 30 );
+      typed_growing_arena<char> buffer( 1 << 20, 1 << 20, usize( 1 ) << 30 );
       memory_dump               d       = { nullptr, 0, 0, 0, SIZE_MAX };
       char *const               address = free_address( k_region );
-      std::size_t               used, pos1;
+      usize                     used, pos1;
       {
         region r( place_at{ address }, k_region, 4 );
         build_scene( r );
         used    = r.used();
         pos1    = r.arena( 1 ).pos();
-        d.cap   = std::size_t( 64 ) << 20;
+        d.cap   = usize( 64 ) << 20;
         d.bytes = buffer.push_array( d.cap );
         REQUIRE( r.dump( write_memory, &d, k_layout ) );
         // The dump holds the used bytes only, not each arena's committed or reserved space.
@@ -295,7 +295,7 @@ namespace styx {
     // Each way a restore can fail says so and leaves nothing reserved; a skipped layout check
     // restores a dump with another caller version.
     TEST_CASE( "region_restore_failures" ) {
-      typed_growing_arena<char> buffer( 1 << 20, 1 << 20, std::size_t( 1 ) << 30 );
+      typed_growing_arena<char> buffer( 1 << 20, 1 << 20, usize( 1 ) << 30 );
       memory_dump               d = { buffer.push_array( 64 << 20 ), 0, 64 << 20, 0, SIZE_MAX };
       char *const               address = free_address( k_region );
       {
@@ -332,12 +332,12 @@ namespace styx {
       d.limit = SIZE_MAX;
 
       // Arena 1's position past its committed end: the head doesn't add up.
-      const std::size_t states =
+      const usize states =
         sizeof( region_dump_header ) +
-        reinterpret_cast<std::uintptr_t>(
+        reinterpret_cast<uintptr>(
           mem::helpers::region_states( reinterpret_cast<region_header *>( address ) )
         ) -
-        reinterpret_cast<std::uintptr_t>( address );
+        reinterpret_cast<uintptr>( address );
       arena_state *s1 = reinterpret_cast<arena_state *>( d.bytes + states ) + 1;
       s1->pos         = s1->end + 1;
       d.read_pos      = 0;
@@ -355,9 +355,9 @@ namespace styx {
 
     // The fingerprints are compile-time constants, and each layer's differs from the one below.
     TEST_CASE( "region_layout_fingerprints" ) {
-      constexpr std::uint64_t m = mem::layout_fingerprint();
-      constexpr std::uint64_t c = col::layout_fingerprint();
-      constexpr std::uint64_t g = geometric::layout_fingerprint();
+      constexpr uint64 m = mem::layout_fingerprint();
+      constexpr uint64 c = col::layout_fingerprint();
+      constexpr uint64 g = geometric::layout_fingerprint();
       CHECK( m != c );
       CHECK( c != g );
       CHECK( m != layout_basis );
@@ -368,8 +368,8 @@ namespace styx {
     // The test program dumps a region at a fixed address to a file and starts itself with
     // --region-child <file>, which restores the file in a new process and checks the scene.
 
-    constexpr std::uintptr_t k_child_address = 0x1a00'0000'0000ull; // 26 TiB, in styx's range
-    constexpr const char    *k_child_file    = "styx_region_dump_test.bin";
+    constexpr uintptr     k_child_address = 0x1a00'0000'0000ull; // 26 TiB, in styx's range
+    constexpr const char *k_child_file    = "styx_region_dump_test.bin";
 
     inline FILE *open_file( const char *path, const char *mode ) {
 #if defined( _MSC_VER )
@@ -379,10 +379,10 @@ namespace styx {
       return std::fopen( path, mode );
 #endif
     }
-    inline bool write_file( void *context, const void *data, std::size_t bytes ) {
+    inline bool write_file( void *context, const void *data, usize bytes ) {
       return std::fwrite( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
     }
-    inline bool read_file( void *context, void *data, std::size_t bytes ) {
+    inline bool read_file( void *context, void *data, usize bytes ) {
       return std::fread( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
     }
 
@@ -407,7 +407,7 @@ namespace styx {
     }
 
     // This test program's own path, to start it again.
-    inline bool own_path( char *out, std::size_t cap ) {
+    inline bool own_path( char *out, usize cap ) {
 #if defined( _WIN32 )
       const DWORD n = GetModuleFileNameA( nullptr, out, DWORD( cap ) );
       return n != 0 && n < cap;

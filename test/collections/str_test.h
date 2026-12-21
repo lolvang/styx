@@ -154,9 +154,9 @@ namespace styx {
         char        u[64];
         std::memcpy( u + 5, t, 42 );
         int wrong = 0;
-        for( std::size_t n = 0; n <= 40; ++n ) {
+        for( usize n = 0; n <= 40; ++n ) {
           wrong += !( str_slice( t, n ) == str_slice( u + 5, n ) );
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             for( int bit = 0; bit < 8; ++bit ) {
               u[5 + i] = char( u[5 + i] ^ ( 1 << bit ) );
               wrong += str_slice( t, n ) == str_slice( u + 5, n );
@@ -174,18 +174,18 @@ namespace styx {
       char        b[64];
       std::memcpy( b + 3, a, 42 );
       std::vector<uint64> seen;
-      for( std::size_t n = 0; n <= 40; ++n ) {
+      for( usize n = 0; n <= 40; ++n ) {
         const uint64 h = hash( str_slice( a, n ) );
         CHECK( h == hash( str_slice( b + 3, n ) ) );
         seen.push_back( h );
       }
-      for( std::size_t n = 1; n <= 40; ++n ) {
-        for( std::size_t i = 0; i < n; ++i ) {
+      for( usize n = 1; n <= 40; ++n ) {
+        for( usize i = 0; i < n; ++i ) {
           b[3 + i] ^= 1;
           seen.push_back( hash( str_slice( b + 3, n ) ) );
           b[3 + i] ^= 1;
           flip_top( b + 3 + i );
-          for( std::size_t j = i + 1; j < n; ++j ) {
+          for( usize j = i + 1; j < n; ++j ) {
             flip_top( b + 3 + j );
             seen.push_back( hash( str_slice( b + 3, n ) ) );
             flip_top( b + 3 + j );
@@ -223,10 +223,10 @@ namespace styx {
     }
 
     TEST_CASE( "col_utf8" ) {
-      const str_slice   s        = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80"; // a é € 😀
-      const char32_t    cps[4]   = { U'a', 0xE9, 0x20AC, 0x1F600 };
-      const std::size_t sizes[4] = { 1, 2, 3, 4 };
-      std::size_t       i        = 0;
+      const str_slice s        = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80"; // a é € 😀
+      const char32_t  cps[4]   = { U'a', 0xE9, 0x20AC, 0x1F600 };
+      const usize     sizes[4] = { 1, 2, 3, 4 };
+      usize           i        = 0;
       for( int k = 0; k < 4; ++k ) {
         const code_point c = decode_utf8( s, i );
         CHECK( c.valid );

@@ -30,26 +30,28 @@
 #include <new>
 
 #include "../../src/styx.h"
+
+using styx::usize;
 #include "../compiler.h"
 
 namespace mem = styx::mem;
 using uchar   = unsigned char;
 
-typedef bool ( *equal_fn )( const uchar *, const uchar *, std::size_t );
+typedef bool ( *equal_fn )( const uchar *, const uchar *, usize );
 
 #if defined( VECMATH_HAS_AVX512 )
-constexpr std::size_t eq_width = 64;
+constexpr usize eq_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
-constexpr std::size_t eq_width = 32;
+constexpr usize eq_width = 32;
 #elif defined( VECMATH_HAS_SSE2 )
-constexpr std::size_t eq_width = 16;
+constexpr usize eq_width = 16;
 #else
-constexpr std::size_t eq_width = 8;
+constexpr usize eq_width = 8;
 #endif
 
 // One lane of W bytes: diff( a, b ) is a register that is zero where a and b agree, either( x, y )
 // ORs two of them, any( x ) tells whether one has a bit set.
-template <std::size_t W> struct eq_lane;
+template <usize W> struct eq_lane;
 template <> struct eq_lane<4> {
   using reg = unsigned int;
   static reg diff( const uchar *a, const uchar *b ) {
@@ -116,7 +118,7 @@ template <> struct eq_lane<64> {
 #endif
 
 // The difference of the V bytes at a and b, in pieces of W (V a multiple of W).
-template <std::size_t V, std::size_t W>
+template <usize V, usize W>
 inline typename eq_lane<W>::reg block( const uchar *a, const uchar *b ) {
   if constexpr( V == W ) {
     return eq_lane<W>::diff( a, b );
@@ -127,24 +129,24 @@ inline typename eq_lane<W>::reg block( const uchar *a, const uchar *b ) {
 
 // n from V to 4 V: four blocks of V at 0, b, n - V - b and n - V, with b = V or 0, as mem::copy's
 // quad; one test of all four.
-template <std::size_t V> inline bool quad_equal( const uchar *a, const uchar *b, std::size_t n ) {
-  constexpr std::size_t w = V < eq_width ? V : eq_width;
-  using L                 = eq_lane<w>;
-  std::size_t     m       = ( n & ( 2 * V ) ) / 2;
-  std::size_t     last    = n - V;
-  typename L::reg d       = L::either(
+template <usize V> inline bool quad_equal( const uchar *a, const uchar *b, usize n ) {
+  constexpr usize w    = V < eq_width ? V : eq_width;
+  using L              = eq_lane<w>;
+  usize           m    = ( n & ( 2 * V ) ) / 2;
+  usize           last = n - V;
+  typename L::reg d    = L::either(
     L::either( block<V, w>( a, b ), block<V, w>( a + m, b + m ) ),
     L::either( block<V, w>( a + last - m, b + last - m ), block<V, w>( a + last, b + last ) )
   );
   return !L::any( d );
 }
 
-NOINL bool kit_v_memcmp( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL bool kit_v_memcmp( const uchar *a, const uchar *b, usize n ) {
   return std::memcmp( a, b, n ) == 0;
 }
 
 // str_slice's == (helpers::same_short, then memcmp above 32 bytes).
-NOINL bool kit_v_words( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL bool kit_v_words( const uchar *a, const uchar *b, usize n ) {
   if( n > 32 ) {
     return std::memcmp( a, b, n ) == 0;
   }
@@ -166,10 +168,10 @@ NOINL bool kit_v_words( const uchar *a, const uchar *b, std::size_t n ) {
 }
 
 // From 4 registers up: four per step, stopping at the first difference, then four ending at n.
-inline bool long_equal( const uchar *a, const uchar *b, std::size_t n ) {
-  constexpr std::size_t W = eq_width;
-  using L                 = eq_lane<W>;
-  for( std::size_t i = 0; i + 4 * W <= n; i += 4 * W ) {
+inline bool long_equal( const uchar *a, const uchar *b, usize n ) {
+  constexpr usize W = eq_width;
+  using L           = eq_lane<W>;
+  for( usize i = 0; i + 4 * W <= n; i += 4 * W ) {
     if( L::any( block<4 * W, W>( a + i, b + i ) ) ) {
       return false;
     }
@@ -177,7 +179,7 @@ inline bool long_equal( const uchar *a, const uchar *b, std::size_t n ) {
   return !L::any( block<4 * W, W>( a + n - 4 * W, b + n - 4 * W ) );
 }
 
-NOINL bool kit_v_quad( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL bool kit_v_quad( const uchar *a, const uchar *b, usize n ) {
   if( n < 4 ) {
     if( n == 0 ) {
       return true;
@@ -201,7 +203,7 @@ static_assert( 4 * eq_width <= 256, "long_equal needs n >= 4 registers" );
 #if defined( VECMATH_HAS_AVX512 )
 // v4 only: below 64 bytes one masked compare of the n bytes (the masked loads read nothing past
 // n), so no branch on the length; quad from there.
-NOINL bool kit_v_masked( const uchar *a, const uchar *b, std::size_t n ) {
+NOINL bool kit_v_masked( const uchar *a, const uchar *b, usize n ) {
   if( n < 64 ) {
     __mmask64 k = _bzhi_u64( ~0ull, unsigned( n ) );
     return _mm512_cmpneq_epi8_mask(
@@ -211,9 +213,7 @@ NOINL bool kit_v_masked( const uchar *a, const uchar *b, std::size_t n ) {
   return kit_v_quad( a, b, n );
 }
 #endif
-NOINL bool kit_v_styx( const uchar *a, const uchar *b, std::size_t n ) {
-  return mem::equal( a, b, n );
-}
+NOINL bool kit_v_styx( const uchar *a, const uchar *b, usize n ) { return mem::equal( a, b, n ); }
 
 struct variant {
   const char *name;
@@ -232,19 +232,19 @@ const variant variants[] = {
 // clang-format on
 
 // 64 Ki compares: a length of one byte and an offset of two each.
-constexpr std::size_t n_tests = 65536;
-unsigned char         g_lengths[n_tests];
-unsigned short        g_offsets[n_tests];
+constexpr usize n_tests = 65536;
+unsigned char   g_lengths[n_tests];
+unsigned short  g_offsets[n_tests];
 
 // ns per compare of the tests, fastest of five samples; the count of equal results must match.
-double time_tests( equal_fn fn, const uchar *a, const uchar *b, std::size_t *equal ) {
-  constexpr std::size_t rounds = 16;
-  double                best   = 1e30;
+double time_tests( equal_fn fn, const uchar *a, const uchar *b, usize *equal ) {
+  constexpr usize rounds = 16;
+  double          best   = 1e30;
   for( int sample = 0; sample < 5; ++sample ) {
-    std::size_t count = 0;
-    auto        t0    = std::chrono::steady_clock::now();
-    for( std::size_t r = 0; r < rounds; ++r ) {
-      for( std::size_t i = 0; i < n_tests; ++i ) {
+    usize count = 0;
+    auto  t0    = std::chrono::steady_clock::now();
+    for( usize r = 0; r < rounds; ++r ) {
+      for( usize i = 0; i < n_tests; ++i ) {
         count += fn( a + g_offsets[i], b + g_offsets[i], g_lengths[i] );
       }
     }
@@ -259,11 +259,11 @@ double time_tests( equal_fn fn, const uchar *a, const uchar *b, std::size_t *equ
   return best;
 }
 
-volatile std::size_t g_n; // the size, read at run time so no call sees a constant
+volatile usize g_n; // the size, read at run time so no call sees a constant
 
 // ns per compare of n equal bytes, fastest of five samples.
-double time_size( equal_fn fn, const uchar *a, const uchar *b, std::size_t n ) {
-  std::size_t reps = ( std::size_t( 256 ) << 20 ) / ( n ? n : 1 );
+double time_size( equal_fn fn, const uchar *a, const uchar *b, usize n ) {
+  usize reps = ( usize( 256 ) << 20 ) / ( n ? n : 1 );
   if( reps < 64 ) {
     reps = 64;
   }
@@ -272,10 +272,10 @@ double time_size( equal_fn fn, const uchar *a, const uchar *b, std::size_t n ) {
   }
   double best = 1e30;
   for( int sample = 0; sample < 5; ++sample ) {
-    std::size_t count = 0;
-    g_n               = n;
-    auto t0           = std::chrono::steady_clock::now();
-    for( std::size_t r = 0; r < reps; ++r ) {
+    usize count = 0;
+    g_n         = n;
+    auto t0     = std::chrono::steady_clock::now();
+    for( usize r = 0; r < reps; ++r ) {
       count += fn( a, b, g_n );
     }
     auto   t1 = std::chrono::steady_clock::now();
@@ -294,17 +294,17 @@ double time_size( equal_fn fn, const uchar *a, const uchar *b, std::size_t n ) {
 // difference, so the timings compare correct code.
 bool check() {
   static uchar a[1024], b[1024];
-  for( std::size_t i = 0; i < sizeof( a ); ++i ) {
+  for( usize i = 0; i < sizeof( a ); ++i ) {
     a[i] = b[i] = uchar( i * 37 + 11 );
   }
-  for( std::size_t n = 0; n <= 600; ++n ) {
+  for( usize n = 0; n <= 600; ++n ) {
     for( auto &v : variants ) {
       if( !v.fn( a + 3, b + 3, n ) ) {
         std::printf( "error: %s: %zu equal bytes compared unequal\n", v.name, n );
         return false;
       }
     }
-    for( std::size_t p = 0; p < n; ++p ) {
+    for( usize p = 0; p < n; ++p ) {
       b[3 + p] ^= 0x80;
       for( auto &v : variants ) {
         if( v.fn( a + 3, b + 3, n ) ) {
@@ -324,12 +324,12 @@ int main( int argc, char **argv ) {
   if( !check() ) {
     return 1;
   }
-  constexpr std::size_t max_n = std::size_t( 64 ) << 10;
-  constexpr std::size_t alloc = max_n + 8192;
-  uchar *a = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
-  uchar *b = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
-  uchar *c = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
-  for( std::size_t i = 0; i < alloc; ++i ) {
+  constexpr usize max_n = usize( 64 ) << 10;
+  constexpr usize alloc = max_n + 8192;
+  uchar          *a     = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
+  uchar          *b     = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
+  uchar          *c     = static_cast<uchar *>( ::operator new( alloc, std::align_val_t( 4096 ) ) );
+  for( usize i = 0; i < alloc; ++i ) {
     a[i] = b[i] = c[i] = uchar( i * 37 );
   }
 
@@ -351,10 +351,10 @@ int main( int argc, char **argv ) {
 
   // b equals a; c differs from a at one byte, at diff_at, and each differ test starts p bytes
   // before it (p random below the length). The equal tests start at the same spread of offsets.
-  constexpr std::size_t diff_at = 4096 + 256;
+  constexpr usize diff_at = 4096 + 256;
   c[diff_at] ^= 0x80;
   struct range {
-    std::size_t lo, hi;
+    usize lo, hi;
   } ranges[] = { { 0, 8 },   { 0, 16 }, { 6, 20 },  { 16, 32 },
                  { 16, 64 }, { 0, 63 }, { 0, 128 }, { 0, 255 } };
   for( int differ = 0; differ < 2; ++differ ) {
@@ -372,21 +372,21 @@ int main( int argc, char **argv ) {
       if( differ && rg.lo == 0 ) {
         rg.lo = 1; // a difference needs a byte
       }
-      for( std::size_t i = 0; i < n_tests; ++i ) {
-        rng           = rng * 1664525u + 1013904223u;
-        std::size_t n = rg.lo + ( rng >> 8 ) % ( rg.hi - rg.lo + 1 );
-        rng           = rng * 1664525u + 1013904223u;
-        std::size_t p = n != 0 ? ( rng >> 8 ) % n : 0;
-        g_lengths[i]  = uchar( n );
-        g_offsets[i]  = (unsigned short)( diff_at - p );
+      for( usize i = 0; i < n_tests; ++i ) {
+        rng          = rng * 1664525u + 1013904223u;
+        usize n      = rg.lo + ( rng >> 8 ) % ( rg.hi - rg.lo + 1 );
+        rng          = rng * 1664525u + 1013904223u;
+        usize p      = n != 0 ? ( rng >> 8 ) % n : 0;
+        g_lengths[i] = uchar( n );
+        g_offsets[i] = (unsigned short)( diff_at - p );
       }
       char label[32];
       std::snprintf( label, sizeof( label ), "%zu-%zu", rg.lo, rg.hi );
       std::printf( "%10s", label );
-      std::size_t expected = 0;
-      for( std::size_t v = 0; v < sizeof( variants ) / sizeof( variants[0] ); ++v ) {
-        std::size_t equal = 0;
-        double      ns    = time_tests( variants[v].fn, a, differ ? c : b, &equal );
+      usize expected = 0;
+      for( usize v = 0; v < sizeof( variants ) / sizeof( variants[0] ); ++v ) {
+        usize  equal = 0;
+        double ns    = time_tests( variants[v].fn, a, differ ? c : b, &equal );
         if( v == 0 ) {
           expected = equal;
         } else if( equal != expected ) {
@@ -404,7 +404,7 @@ int main( int argc, char **argv ) {
   }
 
   // clang-format off
-  const std::size_t sizes[] = {
+  const usize sizes[] = {
     0, 1, 2, 3, 4, 7, 8, 12, 15, 16, 24, 31, 32, 33, 48, 63, 64, 96, 128, 192, 255,
     256, 384, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
   };
@@ -419,7 +419,7 @@ int main( int argc, char **argv ) {
     std::printf( " %9s", v.name );
   }
   std::printf( "\n" );
-  for( std::size_t n : sizes ) {
+  for( usize n : sizes ) {
     std::printf( "%10zu", n );
     for( auto &v : variants ) {
       std::printf( " %9.2f", time_size( v.fn, a + 7, b + 2048 + 13, n ) );

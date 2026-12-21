@@ -327,11 +327,10 @@ namespace {
   }
 
   // The hulls EPA's allowance looks up: each float hull's climb bound, for hulls that climb.
-  std::size_t hull_bytes( const hull_dataf &h ) {
-    return sizeof( hull_dataf ) + 12 * std::size_t( h.padded_count ) +
-           12 * std::size_t( h.face_count ) + 8 * std::size_t( h.face_count ) +
-           4 * std::size_t( h.vertex_count + 1 ) +
-           4 * std::size_t( h.vertex_first[h.vertex_count] );
+  usize hull_bytes( const hull_dataf &h ) {
+    return sizeof( hull_dataf ) + 12 * usize( h.padded_count ) + 12 * usize( h.face_count ) +
+           8 * usize( h.face_count ) + 4 * usize( h.vertex_count + 1 ) +
+           4 * usize( h.vertex_first[h.vertex_count] );
   }
 
   struct query {
@@ -520,7 +519,7 @@ namespace {
       const quickhull_options qb      = build_options( kind );
       for( uint32 si = 0; si < count; ++si ) {
         const uint32       target = sizes[si];
-        const std::size_t  mark   = arena.pos();
+        const usize        mark   = arena.pos();
         shape_core        *cores  = arena.push_array<shape_core>( 7 * nh );
         const hull_data  **dh     = arena.push_array<const hull_data *>( nh );
         const hull_dataf **rh     = arena.push_array<const hull_dataf *>( nh );
@@ -531,16 +530,16 @@ namespace {
         fp64               t_build = 1e300, t_last = 1e300;
         const quat         one( 0, 0, 0, 1 );
         xor_shift::Rng32   prng( 77 + target + 1000 * kind );
-        vec3              *all = arena.push_array<vec3>( std::size_t( nh ) * ( target + 8 ) );
+        vec3              *all = arena.push_array<vec3>( usize( nh ) * ( target + 8 ) );
         uint32            *ns  = arena.push_array<uint32>( nh );
         for( uint32 k = 0; k < nh; ++k ) {
           ns[k] = make_points(
             kind == kind_resting || kind >= kind_exact_prism ? kind_prism : kind, target, prng,
-            all + std::size_t( k ) * ( target + 8 )
+            all + usize( k ) * ( target + 8 )
           );
         }
         for( uint32 k = 0; k < nh; ++k ) {
-          const vec3      *p  = all + std::size_t( k ) * ( target + 8 );
+          const vec3      *p  = all + usize( k ) * ( target + 8 );
           const hull_data *hd = make_hull_data( p, ns[k], arena, scratch, qb ).hull;
           scratch.reset();
           const polygon_hull *hp = make_polygon_hull( p, ns[k], arena, scratch, qb ).hull;
@@ -583,11 +582,11 @@ namespace {
         }
         // The double build against the last step, on the same hulls.
         for( int r = 0; r < 5; ++r ) {
-          const std::size_t m0    = arena.pos();
-          int64             start = os::ticks();
+          const usize m0    = arena.pos();
+          int64       start = os::ticks();
           for( uint32 k = 0; k < nh; ++k ) {
             keep_value(
-              make_hull_data( all + std::size_t( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
+              make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
                 .hull->vertex_count
             );
             scratch.reset();
@@ -815,7 +814,7 @@ namespace {
       const int               kind    = kinds[ki];
       const bool              resting = kind == kind_resting || kind == kind_exact_resting;
       const quickhull_options qb      = build_options( kind );
-      const std::size_t       mark    = arena.pos();
+      const usize             mark    = arena.pos();
       shape_core             *cores   = arena.push_array<shape_core>( 2 * nh );
       vec3                   *p       = arena.push_array<vec3>( sizes[ki] + 8 );
       xor_shift::Rng32        prng( 77 + sizes[ki] + 1000 * kind );

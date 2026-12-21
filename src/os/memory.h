@@ -13,16 +13,16 @@ namespace styx {
   // (multiples of info().page_size).
   namespace os {
     struct page_info {
-      std::size_t page_size;           // commit granularity: 4 KiB on x86-64
-      std::size_t reserve_granularity; // reservations start on multiples of this (64 KiB on
-                                       // Windows, the page size elsewhere)
+      usize page_size;           // commit granularity: 4 KiB on x86-64
+      usize reserve_granularity; // reservations start on multiples of this (64 KiB on
+                                 // Windows, the page size elsewhere)
     };
 
     // The page size and reserve granularity, read from the OS once.
     page_info info();
 
     // Reserves `bytes` of address space, not yet usable. Returns nullptr on failure.
-    void *reserve( std::size_t bytes );
+    void *reserve( usize bytes );
 
     // Reserves `bytes` of address space at exactly `address`, for memory that must sit at the
     // same address in every run (a region restored from a dump). Returns `address`, or nullptr,
@@ -34,19 +34,19 @@ namespace styx {
     // start-up in any run on Windows 11 and Linux 6.6 with address randomisation on; Windows
     // keeps its heaps below 3 TiB and its images in the top TiB, Linux its executables near
     // 85-100 TiB and its libraries and stacks above 112 TiB (explorations/address_space).
-    void *reserve_at( void *address, std::size_t bytes );
+    void *reserve_at( void *address, usize bytes );
 
     // Makes [p, p + bytes) readable and writable. Committing pages that are already committed is
     // allowed and keeps their contents. Returns false on failure (on Windows when the commit
     // limit, RAM plus page file, is reached).
-    bool commit( void *p, std::size_t bytes );
+    bool commit( void *p, usize bytes );
 
     // Gives the RAM of [p, p + bytes) back to the OS and makes the range inaccessible again; it
     // stays reserved, and a later commit gives zeroed pages.
-    void decommit( void *p, std::size_t bytes );
+    void decommit( void *p, usize bytes );
 
     // Releases a whole reservation: `p` and `bytes` as returned by and passed to reserve().
-    void release( void *p, std::size_t bytes );
+    void release( void *p, usize bytes );
   } // namespace os
 } // namespace styx
 

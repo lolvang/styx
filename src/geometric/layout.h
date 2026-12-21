@@ -12,8 +12,8 @@ namespace styx {
     // collections layer's, the vector math types' sizes and alignments (which the CPU level
     // changes), and the hulls' and shapes' members. Pass it for a region that holds hulls or
     // shapes.
-    constexpr std::uint64_t layout_fingerprint() {
-      std::uint64_t h = col::layout_fingerprint();
+    constexpr uint64 layout_fingerprint() {
+      uint64 h = col::layout_fingerprint();
       STYX_LAYOUT_TYPE( h, vec2 );
       STYX_LAYOUT_TYPE( h, vec3 );
       STYX_LAYOUT_TYPE( h, vec4 );

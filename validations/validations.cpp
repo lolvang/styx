@@ -91,7 +91,7 @@ namespace {
 int TEST_MAIN_CC main( int argc, char *argv[] ) {
   // The names, each a tag: the group's and each validation's tags are their names.
   static char filter[4096];
-  std::size_t at       = 0;
+  usize       at       = 0;
   bool        list     = false;
   bool        unknown  = false;
   int         names    = 0;
@@ -127,7 +127,7 @@ int TEST_MAIN_CC main( int argc, char *argv[] ) {
           unknown = true;
         } else {
           const char *tag = std::strcmp( s, "all" ) == 0 ? "validation" : s;
-          at += std::size_t(
+          at += usize(
             snprintf( filter + at, sizeof( filter ) - at, "%s[%s]", names > 0 ? "," : "", tag )
           );
           ++names;

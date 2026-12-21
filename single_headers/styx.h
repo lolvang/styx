@@ -11,33 +11,27 @@
 
 #ifndef STYX_LAYER_TYPES
 #define STYX_LAYER_TYPES
+#include <cstddef>
 #include <cstdint>
 
 // The number types every part of styx uses, in a layer of their own below all the others, so
-// each part can include them without vecmath. USE_FAST_INTS makes the integers the fast types
-// of at least their width instead of the exact ones.
+// each part can include them without vecmath. styx code uses these names rather than the
+// standard library's, so a search for std:: finds real standard library use. The integers have
+// exactly their width, so structs that are dumped or read by SIMD code keep their layout.
 namespace styx {
-#if defined( USE_FAST_INTS )
-  typedef int_fast8_t  int8;
-  typedef int_fast16_t int16;
-  typedef int_fast32_t int32;
-  typedef int_fast64_t int64;
+  typedef std::int8_t  int8;
+  typedef std::int16_t int16;
+  typedef std::int32_t int32;
+  typedef std::int64_t int64;
 
-  typedef uint_fast8_t  uint8;
-  typedef uint_fast16_t uint16;
-  typedef uint_fast32_t uint32;
-  typedef uint_fast64_t uint64;
-#else
-  typedef int8_t  int8;
-  typedef int16_t int16;
-  typedef int32_t int32;
-  typedef int64_t int64;
+  typedef std::uint8_t  uint8;
+  typedef std::uint16_t uint16;
+  typedef std::uint32_t uint32;
+  typedef std::uint64_t uint64;
 
-  typedef uint8_t  uint8;
-  typedef uint16_t uint16;
-  typedef uint32_t uint32;
-  typedef uint64_t uint64;
-#endif
+  typedef std::size_t    usize;   // sizes, counts and indexes: what sizeof gives
+  typedef std::ptrdiff_t isize;   // the difference of two pointers
+  typedef std::uintptr_t uintptr; // a pointer as an integer
 
   typedef float  fp32;
   typedef double fp64;
@@ -228,19 +222,19 @@ namespace styx {
 namespace styx {
   namespace mem {
 #if defined( VECMATH_HAS_AVX512 )
-    constexpr std::size_t copy_max_width = 64;
+    constexpr usize copy_max_width = 64;
 #elif defined( VECMATH_HAS_AVX )
-    constexpr std::size_t copy_max_width = 32;
+    constexpr usize copy_max_width = 32;
 #elif defined( VECMATH_HAS_SSE2 )
-    constexpr std::size_t copy_max_width = 16;
+    constexpr usize copy_max_width = 16;
 #else
-    constexpr std::size_t copy_max_width = 8;
+    constexpr usize copy_max_width = 8;
 #endif
 
     namespace copy_detail {
-      constexpr bool pow2( std::size_t n ) { return n != 0 && ( n & ( n - 1 ) ) == 0; }
+      constexpr bool pow2( usize n ) { return n != 0 && ( n & ( n - 1 ) ) == 0; }
 
-      template <std::size_t N, typename T> inline T *aligned( T *p ) {
+      template <usize N, typename T> inline T *aligned( T *p ) {
 #if defined( __clang__ ) || defined( __GNUC__ )
         return static_cast<T *>( __builtin_assume_aligned( p, N ) );
 #else
@@ -249,7 +243,7 @@ namespace styx {
       }
 
 #if !defined( __clang__ ) && !defined( __GNUC__ )
-      template <std::size_t W> struct int_of;
+      template <usize W> struct int_of;
       template <> struct int_of<1> {
         using type = unsigned char;
       };
@@ -265,7 +259,7 @@ namespace styx {
 #endif
 
       // One piece of W bytes at d from s.
-      template <std::size_t W> inline void piece( unsigned char *d, const unsigned char *s ) {
+      template <usize W> inline void piece( unsigned char *d, const unsigned char *s ) {
 #if defined( VECMATH_HAS_AVX512 )
         if constexpr( W == 64 ) {
           _mm512_storeu_si512( d, _mm512_loadu_si512( s ) );
@@ -308,7 +302,7 @@ namespace styx {
       // data into one 128-byte store and writes that as four 32-byte pieces (a mat4 built in two
       // zmm: a vextractf64x4 per half, and no whole store); in descending order, or with a compiler
       // barrier between them, it keeps them whole. clang and gcc write them in order.
-      template <std::size_t Size, std::size_t W>
+      template <usize Size, usize W>
       inline void pieces( unsigned char *d, const unsigned char *s ) {
         if constexpr( Size >= W ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
@@ -327,11 +321,11 @@ namespace styx {
       // ending b before the end and one ending at the end, where b is V when n >= 2 V and 0 below;
       // they overlap where they meet. A block is one piece, or V / W pieces of W where V is wider
       // than W. Written from the last to the first.
-      template <std::size_t V, std::size_t W>
-      inline void quad( unsigned char *d, const unsigned char *s, std::size_t n ) {
-        constexpr std::size_t w    = V < W ? V : W;
-        std::size_t           b    = ( n & ( 2 * V ) ) / 2;
-        std::size_t           last = n - V;
+      template <usize V, usize W>
+      inline void quad( unsigned char *d, const unsigned char *s, usize n ) {
+        constexpr usize w    = V < W ? V : W;
+        usize           b    = ( n & ( 2 * V ) ) / 2;
+        usize           last = n - V;
         pieces<V, w>( d + last, s + last );
         pieces<V, w>( d + last - b, s + last - b );
         pieces<V, w>( d + b, s + b );
@@ -344,10 +338,8 @@ namespace styx {
       // (the last, middle and first byte). Copying the tail by the bits of n instead, a branch per
       // width taken or not at random, was 2-3x slower (explorations/mem_copy). For a length the
       // compiler knows (see copy) every branch folds away and only that length's blocks remain.
-      template <std::size_t W>
-      STYX_FORCE_INLINE void short_classes(
-        unsigned char *d, const unsigned char *s, std::size_t n
-      ) {
+      template <usize W>
+      STYX_FORCE_INLINE void short_classes( unsigned char *d, const unsigned char *s, usize n ) {
         if( n < 4 ) {
           if( n != 0 ) {
             piece<1>( d + n - 1, s + n - 1 );
@@ -370,15 +362,13 @@ namespace styx {
       // constant count is unrolled; below W the classes, whose branches fold. The classes' four
       // blocks of 64 at 64 to 255 bytes were 1.3-2x as slow as memcpy of the same constant, as
       // the compilers kept every overlapping store (explorations/mem_copy).
-      template <std::size_t W>
-      STYX_FORCE_INLINE void short_constant(
-        unsigned char *d, const unsigned char *s, std::size_t n
-      ) {
+      template <usize W>
+      STYX_FORCE_INLINE void short_constant( unsigned char *d, const unsigned char *s, usize n ) {
         if( n < W ) {
           short_classes<W>( d, s, n );
           return;
         }
-        std::size_t i = 0;
+        usize i = 0;
         for( ; i + W <= n; i += W ) {
           piece<W>( d + i, s + i );
         }
@@ -390,8 +380,8 @@ namespace styx {
       // short_classes kept out of line, as a C runtime's memcpy is a call: inlined, clang stopped
       // inlining a string builder's append around it, which cost more than the call
       // (explorations/arena_string).
-      template <std::size_t W>
-      STYX_NOINLINE void short_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE void short_n( unsigned char *d, const unsigned char *s, usize n ) {
 #if defined( VECMATH_HAS_AVX512 )
         // At v4 everything below 64 bytes is one masked load and one masked store, which touch
         // nothing past n: no branch on the length below 64 (0 to 63 random bytes 0.9-1.1 ns
@@ -413,8 +403,7 @@ namespace styx {
 
       // One piece of W bytes with a non-temporal store; d is W-byte aligned. Without SSE2 (the
       // scalar level) a plain piece.
-      template <std::size_t W>
-      inline void stream_piece( unsigned char *d, const unsigned char *s ) {
+      template <usize W> inline void stream_piece( unsigned char *d, const unsigned char *s ) {
 #if defined( VECMATH_HAS_AVX512 )
         if constexpr( W == 64 ) {
           _mm512_stream_si512( reinterpret_cast<__m512i *>( d ), _mm512_loadu_si512( s ) );
@@ -444,7 +433,7 @@ namespace styx {
         }
       }
 
-      template <std::size_t W, bool Stream>
+      template <usize W, bool Stream>
       inline void body_piece( unsigned char *d, const unsigned char *s ) {
         if constexpr( Stream ) {
           stream_piece<W>( d, s );
@@ -456,14 +445,14 @@ namespace styx {
       // The large path backwards, for n >= 4 W: an unaligned piece at the end, then pieces down
       // from dst's last W-byte boundary, four per loop, and a first piece at the start
       // (overlapping). See large for when it is used.
-      template <std::size_t W>
-      inline void large_back( unsigned char *d, const unsigned char *s, std::size_t n ) {
+      template <usize W>
+      inline void large_back( unsigned char *d, const unsigned char *s, usize n ) {
         unsigned char       *d_start = d;
         const unsigned char *s_start = s;
         d += n;
         s += n;
         piece<W>( d - W, s - W );
-        std::size_t skip = ( ( reinterpret_cast<std::size_t>( d ) - 1 ) & ( W - 1 ) ) + 1;
+        usize skip = ( ( reinterpret_cast<usize>( d ) - 1 ) & ( W - 1 ) ) + 1;
         d -= skip;
         s -= skip;
         n -= skip;
@@ -500,23 +489,23 @@ namespace styx {
       //
       // Kept out of line: inlined, clang saved the registers it needs on every copy, short ones
       // too (0.3-0.5 ns of a 1-4 ns short copy).
-      template <std::size_t W, bool Stream>
-      STYX_NOINLINE void large( unsigned char *d, const unsigned char *s, std::size_t n ) {
-        std::size_t at = reinterpret_cast<std::size_t>( d );
+      template <usize W, bool Stream>
+      STYX_NOINLINE void large( unsigned char *d, const unsigned char *s, usize n ) {
+        usize at = reinterpret_cast<usize>( d );
         if constexpr( !Stream ) {
-          std::size_t ahead = ( at - reinterpret_cast<std::size_t>( s ) ) & 4095;
+          usize ahead = ( at - reinterpret_cast<usize>( s ) ) & 4095;
           if( ahead != 0 && ahead < 64 ) {
             if( n >= 4096 && n <= 16384 ) {
               large_back<W>( d, s, n );
               return;
             }
-            at = reinterpret_cast<std::size_t>( s );
+            at = reinterpret_cast<usize>( s );
           }
         }
         unsigned char       *d_end = d + n;
         const unsigned char *s_end = s + n;
         piece<W>( d, s );
-        std::size_t skip = W - ( at & ( W - 1 ) );
+        usize skip = W - ( at & ( W - 1 ) );
         d += skip;
         s += skip;
         n -= skip;
@@ -541,30 +530,30 @@ namespace styx {
     } // namespace copy_detail
 
     // From this many bytes the run-time copy takes the large path (explorations/mem_copy).
-    constexpr std::size_t copy_large_min = 256;
+    constexpr usize copy_large_min = 256;
     static_assert(
       copy_large_min >= 4 * copy_max_width && copy_large_min <= 256,
       "mem::copy: the large path needs 4 pieces, and short_n copies below 256 bytes"
     );
 
-    template <std::size_t Size, std::size_t MaxWidth = copy_max_width, std::size_t Align = 1>
+    template <usize Size, usize MaxWidth = copy_max_width, usize Align = 1>
     inline void copy( void *dst, const void *src ) {
       static_assert( copy_detail::pow2( MaxWidth ), "mem::copy: MaxWidth must be a power of two" );
       static_assert( copy_detail::pow2( Align ), "mem::copy: Align must be a power of two" );
-      constexpr std::size_t w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
-      unsigned char        *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
-      const unsigned char  *s =
+      constexpr usize      w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
+      unsigned char       *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
+      const unsigned char *s =
         copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
       copy_detail::pieces<Size, w>( d, s );
     }
 
-    template <std::size_t MaxWidth = copy_max_width, std::size_t Align = 1>
-    inline void copy( void *dst, const void *src, std::size_t n ) {
+    template <usize MaxWidth = copy_max_width, usize Align = 1>
+    inline void copy( void *dst, const void *src, usize n ) {
       static_assert( copy_detail::pow2( MaxWidth ), "mem::copy: MaxWidth must be a power of two" );
       static_assert( copy_detail::pow2( Align ), "mem::copy: Align must be a power of two" );
-      constexpr std::size_t w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
-      unsigned char        *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
-      const unsigned char  *s =
+      constexpr usize      w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
+      unsigned char       *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
+      const unsigned char *s =
         copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
 #if defined( __clang__ ) || defined( __GNUC__ )
       // A length the compiler knows after inlining (a literal's, a constant separator's) is copied
@@ -583,10 +572,10 @@ namespace styx {
       copy_detail::short_n<w>( d, s, n );
     }
 
-    inline void copy_stream( void *dst, const void *src, std::size_t n ) {
-      constexpr std::size_t w = copy_max_width;
-      unsigned char        *d = static_cast<unsigned char *>( dst );
-      const unsigned char  *s = static_cast<const unsigned char *>( src );
+    inline void copy_stream( void *dst, const void *src, usize n ) {
+      constexpr usize      w = copy_max_width;
+      unsigned char       *d = static_cast<unsigned char *>( dst );
+      const unsigned char *s = static_cast<const unsigned char *>( src );
       if( n >= 4 * w ) {
         copy_detail::large<w, true>( d, s, n );
         return;
@@ -616,7 +605,7 @@ namespace styx {
 
     // The current tick count: QueryPerformanceCounter on Windows, std::chrono::steady_clock
     // elsewhere.
-    std::int64_t ticks();
+    int64 ticks();
 
     // Seconds per tick, read from the OS once.
     double tick_seconds();
@@ -692,10 +681,10 @@ namespace styx {
 
 namespace styx {
   namespace os {
-    inline std::int64_t ticks() {
+    inline int64 ticks() {
       long long now = 0; // a LARGE_INTEGER
       QueryPerformanceCounter( reinterpret_cast<union _LARGE_INTEGER *>( &now ) );
-      return std::int64_t( now );
+      return int64( now );
     }
 
     inline double tick_seconds() {
@@ -714,8 +703,8 @@ namespace styx {
 
 namespace styx {
   namespace os {
-    inline std::int64_t ticks() {
-      return std::int64_t( std::chrono::steady_clock::now().time_since_epoch().count() );
+    inline int64 ticks() {
+      return int64( std::chrono::steady_clock::now().time_since_epoch().count() );
     }
 
     inline double tick_seconds() {
@@ -739,16 +728,16 @@ namespace styx {
   // (multiples of info().page_size).
   namespace os {
     struct page_info {
-      std::size_t page_size;           // commit granularity: 4 KiB on x86-64
-      std::size_t reserve_granularity; // reservations start on multiples of this (64 KiB on
-                                       // Windows, the page size elsewhere)
+      usize page_size;           // commit granularity: 4 KiB on x86-64
+      usize reserve_granularity; // reservations start on multiples of this (64 KiB on
+                                 // Windows, the page size elsewhere)
     };
 
     // The page size and reserve granularity, read from the OS once.
     page_info info();
 
     // Reserves `bytes` of address space, not yet usable. Returns nullptr on failure.
-    void *reserve( std::size_t bytes );
+    void *reserve( usize bytes );
 
     // Reserves `bytes` of address space at exactly `address`, for memory that must sit at the
     // same address in every run (a region restored from a dump). Returns `address`, or nullptr,
@@ -760,19 +749,19 @@ namespace styx {
     // start-up in any run on Windows 11 and Linux 6.6 with address randomisation on; Windows
     // keeps its heaps below 3 TiB and its images in the top TiB, Linux its executables near
     // 85-100 TiB and its libraries and stacks above 112 TiB (explorations/address_space).
-    void *reserve_at( void *address, std::size_t bytes );
+    void *reserve_at( void *address, usize bytes );
 
     // Makes [p, p + bytes) readable and writable. Committing pages that are already committed is
     // allowed and keeps their contents. Returns false on failure (on Windows when the commit
     // limit, RAM plus page file, is reached).
-    bool commit( void *p, std::size_t bytes );
+    bool commit( void *p, usize bytes );
 
     // Gives the RAM of [p, p + bytes) back to the OS and makes the range inaccessible again; it
     // stays reserved, and a later commit gives zeroed pages.
-    void decommit( void *p, std::size_t bytes );
+    void decommit( void *p, usize bytes );
 
     // Releases a whole reservation: `p` and `bytes` as returned by and passed to reserve().
-    void release( void *p, std::size_t bytes );
+    void release( void *p, usize bytes );
   } // namespace os
 } // namespace styx
 
@@ -784,19 +773,19 @@ namespace styx {
       static const page_info cached = []() {
         helpers::win32_system_info si = {};
         GetSystemInfo( reinterpret_cast<struct _SYSTEM_INFO *>( &si ) );
-        return page_info{ std::size_t( si.page_size ), std::size_t( si.allocation_granularity ) };
+        return page_info{ usize( si.page_size ), usize( si.allocation_granularity ) };
       }();
       return cached;
     }
 
-    inline void *reserve( std::size_t bytes ) {
+    inline void *reserve( usize bytes ) {
       return VirtualAlloc(
         nullptr, bytes, helpers::win32_mem_reserve, helpers::win32_page_noaccess
       );
     }
 
-    inline void *reserve_at( void *address, std::size_t bytes ) {
-      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+    inline void *reserve_at( void *address, usize bytes ) {
+      const uintptr a = reinterpret_cast<uintptr>( address );
       if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
         return nullptr; // VirtualAlloc would round a misaligned address down
       }
@@ -810,18 +799,18 @@ namespace styx {
       return p;
     }
 
-    inline bool commit( void *p, std::size_t bytes ) {
+    inline bool commit( void *p, usize bytes ) {
       return VirtualAlloc( p, bytes, helpers::win32_mem_commit, helpers::win32_page_readwrite ) !=
              nullptr;
     }
 
-    inline void decommit( void *p, std::size_t bytes ) {
+    inline void decommit( void *p, usize bytes ) {
       // MEM_DECOMMIT is what this call is for; MSVC's analyzer warns about it (C6250) as if
       // MEM_RELEASE had been meant.
       VirtualFree( p, bytes, helpers::win32_mem_decommit );
     }
 
-    inline void release( void *p, std::size_t bytes ) {
+    inline void release( void *p, usize bytes ) {
       (void)bytes; // MEM_RELEASE takes size 0 and frees the whole reservation
       VirtualFree( p, 0, helpers::win32_mem_release );
     }
@@ -856,13 +845,13 @@ namespace styx {
   namespace os {
     inline page_info info() {
       static const page_info cached = []() {
-        const std::size_t page = std::size_t( sysconf( _SC_PAGESIZE ) );
+        const usize page = usize( sysconf( _SC_PAGESIZE ) );
         return page_info{ page, page };
       }();
       return cached;
     }
 
-    inline void *reserve( std::size_t bytes ) {
+    inline void *reserve( usize bytes ) {
       void *p = mmap(
         nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | STYX_MEM_MAP_NORESERVE, -1, 0
       );
@@ -872,8 +861,8 @@ namespace styx {
       return p;
     }
 
-    inline void *reserve_at( void *address, std::size_t bytes ) {
-      const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( address );
+    inline void *reserve_at( void *address, usize bytes ) {
+      const uintptr a = reinterpret_cast<uintptr>( address );
       if( a == 0 || a % info().reserve_granularity != 0 || bytes == 0 ) {
         return nullptr;
       }
@@ -891,11 +880,11 @@ namespace styx {
       return p;
     }
 
-    inline bool commit( void *p, std::size_t bytes ) {
+    inline bool commit( void *p, usize bytes ) {
       return mprotect( p, bytes, PROT_READ | PROT_WRITE ) == 0;
     }
 
-    inline void decommit( void *p, std::size_t bytes ) {
+    inline void decommit( void *p, usize bytes ) {
       // Map fresh inaccessible pages over the range: drops the old pages and their RAM at once,
       // on Linux and macOS alike (mprotect alone would keep the contents, and macOS's
       // MADV_DONTNEED doesn't free right away).
@@ -904,7 +893,7 @@ namespace styx {
       );
     }
 
-    inline void release( void *p, std::size_t bytes ) { munmap( p, bytes ); }
+    inline void release( void *p, usize bytes ) { munmap( p, bytes ); }
   } // namespace os
 } // namespace styx
 
@@ -955,21 +944,21 @@ namespace styx {
     // pushed after them. A push's alignment padding stays below the popped bytes, so popping
     // exactly what a push asked for undoes it but for that padding.
     struct arena_state {
-      char       *data;       // first usable byte
-      std::size_t pos;        // bytes in use
-      std::size_t end;        // bytes usable now (committed); a push past it takes the slow path
-      std::size_t cap;        // bytes it can ever hold; end < cap means it can grow
-      std::size_t step;       // bytes committed per grow (unused while end == cap)
-      std::size_t initial;    // bytes kept committed by reset_and_decommit (growing only)
-      std::size_t reserved;   // bytes reserved from the OS, for release (0: not the arena's own)
-      std::size_t lead;       // bytes from the reservation's start to data (an alignment above
-                              // the reserve granularity); release frees from data - lead
-      std::size_t data_align; // the largest power of two data is a multiple of (0: no data);
-                              // a push aligned to at most this aligns pos alone
-      std::size_t high;       // the most pos was before any rewind; the peak is max( high, pos )
-      std::size_t resets; // resets and releases so far (not pops), so a collection can check under
-                          // STYX_MEM_CHECK that its memory hasn't been reset under it
-      arena_link link;    // its tracker's list, if tracked
+      char *data;       // first usable byte
+      usize pos;        // bytes in use
+      usize end;        // bytes usable now (committed); a push past it takes the slow path
+      usize cap;        // bytes it can ever hold; end < cap means it can grow
+      usize step;       // bytes committed per grow (unused while end == cap)
+      usize initial;    // bytes kept committed by reset_and_decommit (growing only)
+      usize reserved;   // bytes reserved from the OS, for release (0: not the arena's own)
+      usize lead;       // bytes from the reservation's start to data (an alignment above
+                        // the reserve granularity); release frees from data - lead
+      usize data_align; // the largest power of two data is a multiple of (0: no data);
+                        // a push aligned to at most this aligns pos alone
+      usize high;       // the most pos was before any rewind; the peak is max( high, pos )
+      usize resets;     // resets and releases so far (not pops), so a collection can check under
+                        // STYX_MEM_CHECK that its memory hasn't been reset under it
+      arena_link link;  // its tracker's list, if tracked
       // pos, end and high are written with relaxed atomic stores, so a memory_tracker may read
       // them from another thread while the arena is pushed to.
     };
@@ -989,10 +978,10 @@ namespace styx {
 
     // One arena's numbers, in bytes, read when asked.
     struct arena_stats {
-      std::size_t in_use;    // bytes pushed since the last reset (pos)
-      std::size_t peak;      // the most in use at any time since creation (exact)
-      std::size_t committed; // bytes committed from the OS and usable (0 for a buffer arena)
-      std::size_t reserved;  // bytes of address space reserved from the OS (0 for a buffer arena)
+      usize in_use;    // bytes pushed since the last reset (pos)
+      usize peak;      // the most in use at any time since creation (exact)
+      usize committed; // bytes committed from the OS and usable (0 for a buffer arena)
+      usize reserved;  // bytes of address space reserved from the OS (0 for a buffer arena)
     };
 
     // The sums over a tracker's arenas, from its last update(). The sums are exact at the moment
@@ -1001,11 +990,11 @@ namespace styx {
     // own exact peaks: at least the true peak of `in_use`, more if the arenas peaked at
     // different times.
     struct memory_report {
-      std::size_t arenas;
-      std::size_t in_use, in_use_peak;
-      std::size_t peaks;
-      std::size_t committed, committed_peak;
-      std::size_t reserved, reserved_peak;
+      usize arenas;
+      usize in_use, in_use_peak;
+      usize peaks;
+      usize committed, committed_peak;
+      usize reserved, reserved_peak;
     };
 
     // Memory statistics for a set of arenas, by polling: the arenas count nothing, and update()
@@ -1067,10 +1056,10 @@ namespace styx {
       // `size` bytes aligned to `align` (a power of two). push_bytes never returns null: on a
       // full arena it reports through STYX_MEM_FAIL and aborts. try_push_bytes returns nullptr
       // instead. The _zeroed forms zero the bytes; the others leave them as they were.
-      void *push_bytes( std::size_t size, std::size_t align );
-      void *try_push_bytes( std::size_t size, std::size_t align );
-      void *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( usize size, usize align );
+      void *try_push_bytes( usize size, usize align );
+      void *push_bytes_zeroed( usize size, usize align );
+      void *try_push_bytes_zeroed( usize size, usize align );
 
       // Objects of a trivially destructible T, aligned to alignof( T ) and constructed in place
       // (the same as the typed arenas' pushes): push<T>() default-initialises one, push( value )
@@ -1079,32 +1068,32 @@ namespace styx {
       // arena is full.
       template <class T> T *push();
       template <class T> T *push( const T &value );
-      template <class T> T *push_array( std::size_t n );
-      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *push_array( usize n );
+      template <class T> T *push_array( const T *values, usize n );
       template <class T> T *try_push();
       template <class T> T *try_push( const T &value );
-      template <class T> T *try_push_array( std::size_t n );
-      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *try_push_array( usize n );
+      template <class T> T *try_push_array( const T *values, usize n );
       template <class T> T *push_zeroed();
-      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *push_array_zeroed( usize n );
       template <class T> T *try_push_zeroed();
-      template <class T> T *try_push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_array_zeroed( usize n );
 
       // Resizes the block at p, `old_size` bytes, to `new_size` bytes in place, when it is the
       // arena's last push (it ends at the position) and the new size fits (a growing arena
       // commits more if it must). True when it did; false changes nothing, and the caller
       // pushes a new block and copies. Shrinking the last block always succeeds. This is how
       // a collection grows without copying while nothing has been pushed after it.
-      bool resize_last( void *p, std::size_t old_size, std::size_t new_size );
+      bool resize_last( void *p, usize old_size, usize new_size );
 
-      std::size_t pos() const;
-      std::size_t capacity() const;
-      std::size_t high_water() const;       // the most bytes in use at any time since creation
-      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
+      usize pos() const;
+      usize capacity() const;
+      usize high_water() const; // the most bytes in use at any time since creation
+      bool  pop( usize bytes ); // ends the last `bytes` pushed; see arena_state
 
       // How many times the arena has been reset or released: a collection that keeps the count
       // from when it was made can check, under STYX_MEM_CHECK, that its memory is still valid.
-      std::size_t reset_count() const;
+      usize reset_count() const;
 
       // Whether both refs push into the same arena: for functions that need their work memory
       // apart from their output.
@@ -1118,39 +1107,39 @@ namespace styx {
     // allocator). It never frees that memory and never grows; the whole buffer is usable.
     class buffer_arena {
       public:
-      buffer_arena( void *memory, std::size_t bytes, memory_tracker *tracker = nullptr );
+      buffer_arena( void *memory, usize bytes, memory_tracker *tracker = nullptr );
       ~buffer_arena(); // lets go of the buffer (and unpoisons it under STYX_MEM_POISON)
       buffer_arena( const buffer_arena & )            = delete;
       buffer_arena &operator=( const buffer_arena & ) = delete;
       buffer_arena( buffer_arena &&other ) noexcept;
       buffer_arena &operator=( buffer_arena &&other ) noexcept;
 
-      void *push_bytes( std::size_t size, std::size_t align );
-      void *try_push_bytes( std::size_t size, std::size_t align );
-      void *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( usize size, usize align );
+      void *try_push_bytes( usize size, usize align );
+      void *push_bytes_zeroed( usize size, usize align );
+      void *try_push_bytes_zeroed( usize size, usize align );
 
       // Typed pushes, as on arena_ref.
       template <class T> T *push();
       template <class T> T *push( const T &value );
-      template <class T> T *push_array( std::size_t n );
-      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *push_array( usize n );
+      template <class T> T *push_array( const T *values, usize n );
       template <class T> T *try_push();
       template <class T> T *try_push( const T &value );
-      template <class T> T *try_push_array( std::size_t n );
-      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *try_push_array( usize n );
+      template <class T> T *try_push_array( const T *values, usize n );
       template <class T> T *push_zeroed();
-      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *push_array_zeroed( usize n );
       template <class T> T *try_push_zeroed();
-      template <class T> T *try_push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_array_zeroed( usize n );
 
-      std::size_t pos() const;
-      std::size_t capacity() const;
-      std::size_t high_water() const;       // the most bytes in use at any time since creation
-      void        reset();                  // ends the lifetime of everything in it; O(1)
-      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
-      void        release(); // lets go of the buffer (the caller still owns it); then empty
-                  operator arena_ref();
+      usize pos() const;
+      usize capacity() const;
+      usize high_water() const; // the most bytes in use at any time since creation
+      void  reset();            // ends the lifetime of everything in it; O(1)
+      bool  pop( usize bytes ); // ends the last `bytes` pushed; see arena_state
+      void  release();          // lets go of the buffer (the caller still owns it); then empty
+            operator arena_ref();
 
       private:
       arena_state s_;
@@ -1173,13 +1162,13 @@ namespace styx {
     // the memory, construction reports through STYX_MEM_FAIL and aborts.
     class fixed_arena {
       public:
-      explicit fixed_arena( std::size_t bytes, memory_tracker *tracker = nullptr );
+      explicit fixed_arena( usize bytes, memory_tracker *tracker = nullptr );
       // At `at.address`; an address in use or misaligned is reported through STYX_MEM_FAIL, then
       // abort, as any refusal. try_place reports it instead.
-      fixed_arena( place_at at, std::size_t bytes, memory_tracker *tracker = nullptr );
+      fixed_arena( place_at at, usize bytes, memory_tracker *tracker = nullptr );
       // As the constructor at an address, but a refusal returns an empty arena and placed false.
       static placed_fixed_arena try_place(
-        place_at at, std::size_t bytes, memory_tracker *tracker = nullptr
+        place_at at, usize bytes, memory_tracker *tracker = nullptr
       );
       ~fixed_arena();
       fixed_arena( const fixed_arena & )            = delete;
@@ -1187,32 +1176,32 @@ namespace styx {
       fixed_arena( fixed_arena &&other ) noexcept;
       fixed_arena &operator=( fixed_arena &&other ) noexcept;
 
-      void *push_bytes( std::size_t size, std::size_t align );
-      void *try_push_bytes( std::size_t size, std::size_t align );
-      void *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( usize size, usize align );
+      void *try_push_bytes( usize size, usize align );
+      void *push_bytes_zeroed( usize size, usize align );
+      void *try_push_bytes_zeroed( usize size, usize align );
 
       // Typed pushes, as on arena_ref.
       template <class T> T *push();
       template <class T> T *push( const T &value );
-      template <class T> T *push_array( std::size_t n );
-      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *push_array( usize n );
+      template <class T> T *push_array( const T *values, usize n );
       template <class T> T *try_push();
       template <class T> T *try_push( const T &value );
-      template <class T> T *try_push_array( std::size_t n );
-      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *try_push_array( usize n );
+      template <class T> T *try_push_array( const T *values, usize n );
       template <class T> T *push_zeroed();
-      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *push_array_zeroed( usize n );
       template <class T> T *try_push_zeroed();
-      template <class T> T *try_push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_array_zeroed( usize n );
 
-      std::size_t pos() const;
-      std::size_t capacity() const;
-      std::size_t high_water() const; // the most bytes in use at any time since creation
-      void        reset(); // ends the lifetime of everything in it; O(1), keeps the memory
-      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
-      void        release();                // gives the memory back to the OS now; then empty
-                  operator arena_ref();
+      usize pos() const;
+      usize capacity() const;
+      usize high_water() const; // the most bytes in use at any time since creation
+      void  reset();            // ends the lifetime of everything in it; O(1), keeps the memory
+      bool  pop( usize bytes ); // ends the last `bytes` pushed; see arena_state
+      void  release();          // gives the memory back to the OS now; then empty
+            operator arena_ref();
 
       private:
       explicit fixed_arena( const arena_state &s, memory_tracker *tracker );
@@ -1242,19 +1231,15 @@ namespace styx {
     // release().
     class growing_arena {
       public:
-      growing_arena(
-        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
-      );
+      growing_arena( usize initial, usize step, usize cap, memory_tracker *tracker = nullptr );
       // At `at.address` (see fixed_arena's); `cap` bytes from there are reserved.
       growing_arena(
-        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
-        memory_tracker *tracker = nullptr
+        place_at at, usize initial, usize step, usize cap, memory_tracker *tracker = nullptr
       );
       // As the constructor at an address, but a refusal by the OS returns an empty arena and
       // placed false (bad sizes still abort).
       static placed_growing_arena try_place(
-        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
-        memory_tracker *tracker = nullptr
+        place_at at, usize initial, usize step, usize cap, memory_tracker *tracker = nullptr
       );
       ~growing_arena();
       growing_arena( const growing_arena & )            = delete;
@@ -1262,34 +1247,34 @@ namespace styx {
       growing_arena( growing_arena &&other ) noexcept;
       growing_arena &operator=( growing_arena &&other ) noexcept;
 
-      void *push_bytes( std::size_t size, std::size_t align );
-      void *try_push_bytes( std::size_t size, std::size_t align );
-      void *push_bytes_zeroed( std::size_t size, std::size_t align );
-      void *try_push_bytes_zeroed( std::size_t size, std::size_t align );
+      void *push_bytes( usize size, usize align );
+      void *try_push_bytes( usize size, usize align );
+      void *push_bytes_zeroed( usize size, usize align );
+      void *try_push_bytes_zeroed( usize size, usize align );
 
       // Typed pushes, as on arena_ref.
       template <class T> T *push();
       template <class T> T *push( const T &value );
-      template <class T> T *push_array( std::size_t n );
-      template <class T> T *push_array( const T *values, std::size_t n );
+      template <class T> T *push_array( usize n );
+      template <class T> T *push_array( const T *values, usize n );
       template <class T> T *try_push();
       template <class T> T *try_push( const T &value );
-      template <class T> T *try_push_array( std::size_t n );
-      template <class T> T *try_push_array( const T *values, std::size_t n );
+      template <class T> T *try_push_array( usize n );
+      template <class T> T *try_push_array( const T *values, usize n );
       template <class T> T *push_zeroed();
-      template <class T> T *push_array_zeroed( std::size_t n );
+      template <class T> T *push_array_zeroed( usize n );
       template <class T> T *try_push_zeroed();
-      template <class T> T *try_push_array_zeroed( std::size_t n );
+      template <class T> T *try_push_array_zeroed( usize n );
 
-      std::size_t pos() const;
-      std::size_t capacity() const;
-      std::size_t committed() const;  // bytes usable without another commit
-      std::size_t high_water() const; // the most bytes in use at any time since creation
-      void        reset();            // ends the lifetime of everything in it; O(1), keeps commits
-      bool        pop( std::size_t bytes ); // ends the last `bytes` pushed; see arena_state
-      void        reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
-      void        release();            // gives the memory back to the OS now; then empty
-                  operator arena_ref();
+      usize pos() const;
+      usize capacity() const;
+      usize committed() const;    // bytes usable without another commit
+      usize high_water() const;   // the most bytes in use at any time since creation
+      void  reset();              // ends the lifetime of everything in it; O(1), keeps commits
+      bool  pop( usize bytes );   // ends the last `bytes` pushed; see arena_state
+      void  reset_and_decommit(); // reset, and give the pages above `initial` back to the OS
+      void  release();            // gives the memory back to the OS now; then empty
+            operator arena_ref();
 
       private:
       explicit growing_arena( const arena_state &s, memory_tracker *tracker );
@@ -1369,8 +1354,8 @@ namespace styx {
       // store and read by the tracker with a relaxed atomic load, through compiler intrinsics
       // (no <atomic>: the state stays a plain copyable struct). On x86-64 and ARM64 both are
       // plain moves; they only make a read from another thread well-defined.
-      static_assert( sizeof( std::size_t ) == 8, "the relaxed stores are 64-bit" );
-      inline void store_relaxed( std::size_t &field, std::size_t value ) {
+      static_assert( sizeof( usize ) == 8, "the relaxed stores are 64-bit" );
+      inline void store_relaxed( usize &field, usize value ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
         __iso_volatile_store64(
           reinterpret_cast<volatile long long *>( &field ), static_cast<long long>( value )
@@ -1379,9 +1364,9 @@ namespace styx {
         __atomic_store_n( &field, value, __ATOMIC_RELAXED );
 #endif
       }
-      inline std::size_t load_relaxed( const std::size_t &field ) {
+      inline usize load_relaxed( const usize &field ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
-        return static_cast<std::size_t>(
+        return static_cast<usize>(
           __iso_volatile_load64( reinterpret_cast<const volatile long long *>( &field ) )
         );
 #else
@@ -1391,9 +1376,7 @@ namespace styx {
 
       // The most bytes the arena has held: high keeps the peaks of earlier fills (rewind_to
       // records them), pos is the current one.
-      inline std::size_t high_water( const arena_state &s ) {
-        return s.pos > s.high ? s.pos : s.high;
-      }
+      inline usize high_water( const arena_state &s ) { return s.pos > s.high ? s.pos : s.high; }
 
       // The byte a reset fills freed memory with under STYX_MEM_POISON without ASan.
       constexpr unsigned char poison_fill = 0xDD;
@@ -1401,7 +1384,7 @@ namespace styx {
       // The poison hooks (see STYX_MEM_POISON above); empty without it.
 
       // [p, p + n) is no longer in use: poisoned under ASan, filled with poison_fill without.
-      inline void poison_freed( char *p, std::size_t n ) {
+      inline void poison_freed( char *p, usize n ) {
 #if defined( STYX_MEM_ASAN )
         ASAN_POISON_MEMORY_REGION( p, n );
 #elif defined( STYX_MEM_POISON )
@@ -1414,7 +1397,7 @@ namespace styx {
 
       // [p, p + n) is new, not yet pushed memory: poisoned under ASan (it is fresh, so nothing
       // to fill without).
-      inline void poison_new( char *p, std::size_t n ) {
+      inline void poison_new( char *p, usize n ) {
 #if defined( STYX_MEM_ASAN )
         ASAN_POISON_MEMORY_REGION( p, n );
 #else
@@ -1425,7 +1408,7 @@ namespace styx {
 
       // [p, p + n) is handed out by a push, or given back to its owner (a released buffer, OS
       // memory about to be released): unpoisoned under ASan.
-      inline void unpoison( char *p, std::size_t n ) {
+      inline void unpoison( char *p, usize n ) {
 #if defined( STYX_MEM_ASAN )
         ASAN_UNPOISON_MEMORY_REGION( p, n );
 #else
@@ -1529,9 +1512,9 @@ namespace styx {
       // The position the next push aligned to `align` starts at. Aligns the real address, so
       // memory that doesn't start aligned (a buffer_arena's) still gives aligned pushes.
       // The largest power of two p is a multiple of (0 for nullptr): an arena's data_align.
-      inline std::size_t address_align( const void *p ) {
-        const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( p );
-        return std::size_t( a & ( ~a + 1 ) );
+      inline usize address_align( const void *p ) {
+        const uintptr a = reinterpret_cast<uintptr>( p );
+        return usize( a & ( ~a + 1 ) );
       }
 
       // The first position at or after pos whose address is a multiple of `align`. When the
@@ -1539,40 +1522,32 @@ namespace styx {
       // pos is enough; only a larger alignment needs the data's address. Keeping the address
       // out of the usual case takes two operations off the chain from one push's pos to the
       // next (explorations/arena_push).
-      STYX_NOINLINE inline std::size_t aligned_pos_by_address(
-        const arena_state &s, std::size_t align
-      ) {
-        const std::uintptr_t base    = reinterpret_cast<std::uintptr_t>( s.data );
-        const std::uintptr_t mask    = std::uintptr_t( align - 1 );
-        const std::uintptr_t aligned = ( base + s.pos + mask ) & ~mask;
-        return std::size_t( aligned - base );
+      STYX_NOINLINE inline usize aligned_pos_by_address( const arena_state &s, usize align ) {
+        const uintptr base    = reinterpret_cast<uintptr>( s.data );
+        const uintptr mask    = uintptr( align - 1 );
+        const uintptr aligned = ( base + s.pos + mask ) & ~mask;
+        return usize( aligned - base );
       }
-      inline std::size_t aligned_pos( const arena_state &s, std::size_t align ) {
+      inline usize aligned_pos( const arena_state &s, usize align ) {
         if( !STYX_LIKELY( align <= s.data_align ) ) {
           return aligned_pos_by_address( s, align ); // rare: kept out of the push's code
         }
-        const std::size_t mask = align - 1;
+        const usize mask = align - 1;
         return ( s.pos + mask ) & ~mask;
       }
 
       // Where a push of `size` bytes aligned to `align` would start, if it fits in what is usable
       // now: true and `start` set, or false.
-      inline bool fits(
-        const arena_state &s, std::size_t size, std::size_t align, std::size_t &start
-      ) {
+      inline bool fits( const arena_state &s, usize size, usize align, usize &start ) {
         start = aligned_pos( s, align );
         return start <= s.end && size <= s.end - start;
       }
 
-      inline std::size_t round_up( std::size_t n, std::size_t to ) {
-        return ( n + to - 1 ) / to * to;
-      }
+      inline usize round_up( usize n, usize to ) { return ( n + to - 1 ) / to * to; }
 
       // Whether a push of `size` bytes aligned to `align` would fit below `cap` if the arena
       // grew all the way: true and `start` set, or false.
-      inline bool fits_cap(
-        const arena_state &s, std::size_t size, std::size_t align, std::size_t &start
-      ) {
+      inline bool fits_cap( const arena_state &s, usize size, usize align, usize &start ) {
         start = aligned_pos( s, align );
         return start <= s.cap && size <= s.cap - start;
       }
@@ -1580,9 +1555,9 @@ namespace styx {
       // Commits more of the reserve so that `end` reaches at least `needed`: a whole `step` at
       // least, or what the push needs if that is more, never past `cap`. `end` is a whole number
       // of pages until it reaches `cap`, so the commit starts on a page. False if the OS refuses.
-      inline bool grow( arena_state &s, std::size_t needed ) {
-        const std::size_t page = os::info().page_size;
-        std::size_t       to   = s.end + s.step;
+      inline bool grow( arena_state &s, usize needed ) {
+        const usize page = os::info().page_size;
+        usize       to   = s.end + s.step;
         if( to < needed ) {
           to = round_up( needed, page );
         }
@@ -1592,7 +1567,7 @@ namespace styx {
         if( !os::commit( s.data + s.end, to - s.end ) ) {
           return false;
         }
-        const std::size_t old_end = s.end;
+        const usize old_end = s.end;
         store_relaxed( s.end, to < s.cap ? to : s.cap );
         poison_new( s.data + old_end, s.end - old_end );
         return true;
@@ -1601,8 +1576,8 @@ namespace styx {
       // The slow path: the push doesn't fit in what is usable now. An arena with end < cap
       // grows; the fixed kinds (end == cap) are full. nullptr when the push doesn't fit below
       // cap or the OS refuses the commit.
-      STYX_NOINLINE inline void *push_slow( arena_state &s, std::size_t size, std::size_t align ) {
-        std::size_t start;
+      STYX_NOINLINE inline void *push_slow( arena_state &s, usize size, usize align ) {
+        usize start;
         if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
           return nullptr;
         }
@@ -1612,10 +1587,10 @@ namespace styx {
       }
 
       [[noreturn]] STYX_NOINLINE inline void push_fail(
-        const arena_state &s, std::size_t size, std::size_t align, const char *kind
+        const arena_state &s, usize size, usize align, const char *kind
       ) {
-        char        msg[256];
-        std::size_t start;
+        char  msg[256];
+        usize start;
         if( s.end < s.cap && fits_cap( s, size, align, start ) ) {
           std::snprintf(
             msg, sizeof msg,
@@ -1634,8 +1609,8 @@ namespace styx {
       }
 
       // `size` bytes aligned to `align` (a power of two), or nullptr when the arena is full.
-      inline void *try_push( arena_state &s, std::size_t size, std::size_t align ) {
-        std::size_t start;
+      inline void *try_push( arena_state &s, usize size, usize align ) {
+        usize start;
         if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
@@ -1645,8 +1620,8 @@ namespace styx {
       }
 
       // As try_push, but never null: a full arena is reported through STYX_MEM_FAIL, then abort.
-      inline void *push( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
-        std::size_t start;
+      inline void *push( arena_state &s, usize size, usize align, const char *kind ) {
+        usize start;
         if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
@@ -1659,7 +1634,7 @@ namespace styx {
         return p;
       }
 
-      inline void *zeroed( void *p, std::size_t size ) {
+      inline void *zeroed( void *p, usize size ) {
         if( p != nullptr ) {
           std::memset( p, 0, size );
         }
@@ -1668,7 +1643,7 @@ namespace styx {
 
       // Moves the position down to `pos` (at or below it), freeing what was above, without
       // counting a reset: rewind_to and resize_last share it.
-      inline void lower_pos( arena_state &s, std::size_t pos ) {
+      inline void lower_pos( arena_state &s, usize pos ) {
         if( pos < s.pos ) {
           poison_freed( s.data + pos, s.pos - pos );
         }
@@ -1681,7 +1656,7 @@ namespace styx {
       // Moves the position back to `pos`, ending the lifetime of everything above it, and counts
       // a reset. reset() is rewind_to( s, 0 ); last-in-first-out marks, if ever added, would
       // rewind to a saved pos.
-      inline void rewind_to( arena_state &s, std::size_t pos ) {
+      inline void rewind_to( arena_state &s, usize pos ) {
         lower_pos( s, pos );
         ++s.resets;
       }
@@ -1690,17 +1665,15 @@ namespace styx {
       // position and the new size fits below cap, committing more on a growing arena. True when
       // it did; false leaves the arena as it was. The block's end is compared as an address,
       // so a p from another arena is simply not the last block.
-      inline bool resize_last(
-        arena_state &s, void *p, std::size_t old_size, std::size_t new_size
-      ) {
-        const std::uintptr_t block = reinterpret_cast<std::uintptr_t>( p );
+      inline bool resize_last( arena_state &s, void *p, usize old_size, usize new_size ) {
+        const uintptr block = reinterpret_cast<uintptr>( p );
         if(
           s.data == nullptr || old_size > s.pos ||
-          block + old_size != reinterpret_cast<std::uintptr_t>( s.data ) + s.pos
+          block + old_size != reinterpret_cast<uintptr>( s.data ) + s.pos
         ) {
           return false;
         }
-        const std::size_t start = s.pos - old_size;
+        const usize start = s.pos - old_size;
         if( new_size <= old_size ) {
           lower_pos( s, start + new_size );
           return true;
@@ -1724,9 +1697,9 @@ namespace styx {
         if( s.reserved != 0 ) {
           os::release( s.data - s.lead, s.reserved );
         }
-        const std::size_t resets = s.resets + 1;
-        s                        = empty_state();
-        s.resets                 = resets;
+        const usize resets = s.resets + 1;
+        s                  = empty_state();
+        s.resets           = resets;
       }
 
       [[noreturn]] inline void fail( const char *msg ) {
@@ -1738,7 +1711,7 @@ namespace styx {
       // memory for the pushes that follow; false, changing nothing, when fewer bytes are in use.
       // Not counted as a reset: collections made earlier keep passing the STYX_MEM_CHECK reset
       // check, so one whose memory was popped isn't caught.
-      inline bool pop( arena_state &s, std::size_t bytes ) {
+      inline bool pop( arena_state &s, usize bytes ) {
         if( bytes > s.pos ) {
           return false;
         }
@@ -1751,21 +1724,20 @@ namespace styx {
       // a page elsewhere); a larger alignment reserves `align` more and starts the data inside,
       // `lead` bytes in. Returns the data, or nullptr if the OS refuses.
       inline char *reserve_aligned(
-        std::size_t bytes, std::size_t align, std::size_t &reserved, std::size_t &lead,
-        void *address
+        usize bytes, usize align, usize &reserved, usize &lead, void *address
       ) {
         if( address != nullptr ) {
           // Exactly there, data at the reservation's start, or nothing (os::reserve_at refuses
           // an address that isn't a multiple of the reserve granularity).
-          if( reinterpret_cast<std::uintptr_t>( address ) % align != 0 ) {
+          if( reinterpret_cast<uintptr>( address ) % align != 0 ) {
             return nullptr;
           }
           reserved = bytes;
           lead     = 0;
           return static_cast<char *>( os::reserve_at( address, bytes ) );
         }
-        const std::size_t granularity = os::info().reserve_granularity;
-        const std::size_t extra       = align > granularity ? align : 0;
+        const usize granularity = os::info().reserve_granularity;
+        const usize extra       = align > granularity ? align : 0;
         if( bytes > SIZE_MAX / 2 - extra ) {
           return nullptr; // no address space is that large
         }
@@ -1774,15 +1746,15 @@ namespace styx {
         if( base == nullptr ) {
           return nullptr;
         }
-        const std::uintptr_t mask = std::uintptr_t( align - 1 );
-        char                *data =
-          reinterpret_cast<char *>( ( reinterpret_cast<std::uintptr_t>( base ) + mask ) & ~mask );
-        lead = std::size_t( data - base );
+        const uintptr mask = uintptr( align - 1 );
+        char         *data =
+          reinterpret_cast<char *>( ( reinterpret_cast<uintptr>( base ) + mask ) & ~mask );
+        lead = usize( data - base );
         return data;
       }
 
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
-      inline arena_state make_buffer( void *memory, std::size_t bytes ) {
+      inline arena_state make_buffer( void *memory, usize bytes ) {
         poison_new( static_cast<char *>( memory ), bytes );
         arena_state s = empty_state();
         s.data        = static_cast<char *>( memory );
@@ -1798,7 +1770,7 @@ namespace styx {
       inline void reset_and_decommit( arena_state &s ) {
         rewind_to( s, 0 );
         if( s.end > s.initial ) {
-          const std::size_t top = round_up( s.end, os::info().page_size );
+          const usize top = round_up( s.end, os::info().page_size );
           os::decommit( s.data + s.initial, top - s.initial );
           store_relaxed( s.end, s.initial );
         }
@@ -1809,16 +1781,15 @@ namespace styx {
       // through STYX_MEM_FAIL, then abort; unless `must` is false, which returns an empty state
       // instead (data null), for try_place.
       inline arena_state make_fixed(
-        std::size_t bytes, std::size_t align, const char *kind, void *address = nullptr,
-        bool must = true
+        usize bytes, usize align, const char *kind, void *address = nullptr, bool must = true
       ) {
         if( bytes == 0 ) {
           return empty_state();
         }
-        const std::size_t page     = os::info().page_size;
-        const std::size_t body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
-        std::size_t       reserved = 0, lead = 0;
-        char             *data = reserve_aligned( body, align, reserved, lead, address );
+        const usize page     = os::info().page_size;
+        const usize body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
+        usize       reserved = 0, lead = 0;
+        char       *data = reserve_aligned( body, align, reserved, lead, address );
         if( data != nullptr && !os::commit( data, body ) ) {
           os::release( data - lead, reserved );
           data = nullptr;
@@ -1853,7 +1824,7 @@ namespace styx {
       // refusal go through STYX_MEM_FAIL, then abort; unless `must` is false, when an OS
       // refusal returns an empty state instead (data null), for try_place.
       inline arena_state make_growing(
-        std::size_t initial, std::size_t step, std::size_t cap, std::size_t align, const char *kind,
+        usize initial, usize step, usize cap, usize align, const char *kind,
         void *address = nullptr, bool must = true
       ) {
         char msg[192];
@@ -1869,14 +1840,14 @@ namespace styx {
         if( cap == 0 ) {
           return empty_state();
         }
-        const std::size_t page  = os::info().page_size;
-        const std::size_t body  = cap > SIZE_MAX / 2 ? cap : round_up( cap, page );
-        std::size_t       first = round_up( initial, page );
+        const usize page  = os::info().page_size;
+        const usize body  = cap > SIZE_MAX / 2 ? cap : round_up( cap, page );
+        usize       first = round_up( initial, page );
         if( first > cap ) {
           first = cap; // the whole reserve: commit it all, end == cap
         }
-        std::size_t reserved = 0, lead = 0;
-        char       *data = reserve_aligned( body, align, reserved, lead, address );
+        usize reserved = 0, lead = 0;
+        char *data = reserve_aligned( body, align, reserved, lead, address );
         if( data != nullptr && first != 0 && !os::commit( data, round_up( first, page ) ) ) {
           os::release( data - lead, reserved );
           data = nullptr;
@@ -1898,7 +1869,7 @@ namespace styx {
           }
           fail( msg );
         }
-        const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
+        const usize grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
         poison_new( data, first );
         arena_state s = empty_state();
         s.data        = data;
@@ -1932,13 +1903,13 @@ namespace styx {
   namespace mem {
     namespace helpers {
       // n elements of `size` bytes, or SIZE_MAX (which never fits) if that overflows.
-      inline std::size_t array_bytes( std::size_t n, std::size_t size ) {
+      inline usize array_bytes( usize n, usize size ) {
         return n > SIZE_MAX / size ? SIZE_MAX : n * size;
       }
 
       // n elements of `size` bytes, for a typed arena's sizes; an overflow goes through
       // STYX_MEM_FAIL, then abort.
-      inline std::size_t element_bytes( std::size_t n, std::size_t size, const char *kind ) {
+      inline usize element_bytes( usize n, usize size, const char *kind ) {
         if( n > SIZE_MAX / size ) {
           char msg[160];
           std::snprintf(
@@ -1953,9 +1924,7 @@ namespace styx {
       // STYX_MEM_CHECK (opt-in, any build): the typed arenas' operator[] checks that the index is
       // below count(), i.e. that the element lies below the position, and reports through
       // STYX_MEM_FAIL, then aborts, if not. Without it, operator[] is a plain index.
-      inline void check_index(
-        const arena_state &s, std::size_t i, std::size_t size, const char *kind
-      ) {
+      inline void check_index( const arena_state &s, usize i, usize size, const char *kind ) {
 #if defined( STYX_MEM_CHECK )
         if( i >= s.pos / size ) {
           char msg[160];
@@ -1975,11 +1944,11 @@ namespace styx {
       // The arenas never run destructors, so every typed push takes only trivially destructible
       // types. The typed classes check it too, for a clearer error at the class.
       // The typed arenas' pop: n elements of `size` bytes, or false when fewer are there.
-      inline bool typed_pop( arena_state &s, std::size_t n, std::size_t size ) {
+      inline bool typed_pop( arena_state &s, usize n, usize size ) {
         return n <= s.pos / size && pop( s, n * size );
       }
       // The typed arenas' last(): the last element, or nullptr when there is none.
-      inline void *typed_last( const arena_state &s, std::size_t size ) {
+      inline void *typed_last( const arena_state &s, usize size ) {
         return s.pos >= size ? s.data + s.pos - size : nullptr;
       }
 
@@ -2009,10 +1978,10 @@ namespace styx {
         check_type<T>();
         return new( p ) T( value );
       }
-      template <class T> T *place_array( void *p, std::size_t n ) {
+      template <class T> T *place_array( void *p, usize n ) {
         check_type<T>();
         T *a = static_cast<T *>( p );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           new( a + i ) T;
         }
         return a;
@@ -2021,7 +1990,7 @@ namespace styx {
       // A type whose copy constructor is trivial (it copies the bytes) is copied with mem::copy,
       // as std::uninitialized_copy uses memcpy: the compilers don't turn the loop into a copy as
       // fast for large blocks (explorations/arena_fill).
-      template <class T> T *place_copies( void *p, const T *values, std::size_t n ) {
+      template <class T> T *place_copies( void *p, const T *values, usize n ) {
         check_type<T>();
         T *a = static_cast<T *>( p );
         if constexpr( std::is_trivially_copy_constructible<T>::value ) {
@@ -2029,22 +1998,22 @@ namespace styx {
             mem::copy( static_cast<void *>( a ), values, n * sizeof( T ) );
           }
         } else {
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             new( a + i ) T( values[i] );
           }
         }
         return a;
       }
-      template <class T> T *construct_copies( void *p, const T *values, std::size_t n ) {
+      template <class T> T *construct_copies( void *p, const T *values, usize n ) {
         return p == nullptr ? nullptr : place_copies<T>( p, values, n );
       }
-      template <class T> T *construct_array( void *p, std::size_t n ) {
+      template <class T> T *construct_array( void *p, usize n ) {
         check_type<T>();
         if( p == nullptr ) {
           return nullptr;
         }
         T *a = static_cast<T *>( p );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           new( a + i ) T;
         }
         return a;
@@ -2055,7 +2024,7 @@ namespace styx {
       // sizeof( T ), itself a multiple of alignof( T ): the next push starts at pos, with no
       // alignment step. Only the fit is checked (pos <= end always). What doesn't fit takes the
       // untyped slow path, whose alignment step then changes nothing.
-      inline void *try_push_packed( arena_state &s, std::size_t size, std::size_t align ) {
+      inline void *try_push_packed( arena_state &s, usize size, usize align ) {
         if( STYX_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
           store_relaxed( s.pos, s.pos + size );
@@ -2064,9 +2033,7 @@ namespace styx {
         }
         return push_slow( s, size, align );
       }
-      inline void *push_packed(
-        arena_state &s, std::size_t size, std::size_t align, const char *kind
-      ) {
+      inline void *push_packed( arena_state &s, usize size, usize align, const char *kind ) {
         if( STYX_LIKELY( size <= s.end - s.pos ) ) {
           char *p = s.data + s.pos;
           store_relaxed( s.pos, s.pos + size );
@@ -2083,15 +2050,14 @@ namespace styx {
       // The raw push for a typed push: packed for a typed arena (pos is always a whole number of
       // elements), aligned for an untyped arena, whose pos may be anywhere.
       template <bool packed>
-      void *push_for( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
+      void *push_for( arena_state &s, usize size, usize align, const char *kind ) {
         if constexpr( packed ) {
           return push_packed( s, size, align, kind );
         } else {
           return push( s, size, align, kind );
         }
       }
-      template <bool packed>
-      void *try_push_for( arena_state &s, std::size_t size, std::size_t align ) {
+      template <bool packed> void *try_push_for( arena_state &s, usize size, usize align ) {
         if constexpr( packed ) {
           return try_push_packed( s, size, align );
         } else {
@@ -2109,19 +2075,19 @@ namespace styx {
         return place<T>( push_for<packed>( s, sizeof( T ), alignof( T ), kind ), value );
       }
       template <class T, bool packed = true>
-      T *typed_push_array( arena_state &s, std::size_t n, const char *kind ) {
+      T *typed_push_array( arena_state &s, usize n, const char *kind ) {
         return place_array<T>(
           push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), n
         );
       }
       template <class T, bool packed = true>
-      T *typed_push_copies( arena_state &s, const T *values, std::size_t n, const char *kind ) {
+      T *typed_push_copies( arena_state &s, const T *values, usize n, const char *kind ) {
         return place_copies<T>(
           push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ), kind ), values, n
         );
       }
       template <class T, bool packed = true>
-      T *typed_try_push_copies( arena_state &s, const T *values, std::size_t n ) {
+      T *typed_try_push_copies( arena_state &s, const T *values, usize n ) {
         return construct_copies<T>(
           try_push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), values, n
         );
@@ -2132,8 +2098,7 @@ namespace styx {
       template <class T, bool packed = true> T *typed_try_push( arena_state &s, const T &value ) {
         return construct<T>( try_push_for<packed>( s, sizeof( T ), alignof( T ) ), value );
       }
-      template <class T, bool packed = true>
-      T *typed_try_push_array( arena_state &s, std::size_t n ) {
+      template <class T, bool packed = true> T *typed_try_push_array( arena_state &s, usize n ) {
         return construct_array<T>(
           try_push_for<packed>( s, array_bytes( n, sizeof( T ) ), alignof( T ) ), n
         );
@@ -2145,8 +2110,8 @@ namespace styx {
         );
       }
       template <class T, bool packed = true>
-      T *typed_push_array_zeroed( arena_state &s, std::size_t n, const char *kind ) {
-        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+      T *typed_push_array_zeroed( arena_state &s, usize n, const char *kind ) {
+        const usize bytes = array_bytes( n, sizeof( T ) );
         return construct_array<T>(
           zeroed( push_for<packed>( s, bytes, alignof( T ), kind ), bytes ), n
         );
@@ -2157,8 +2122,8 @@ namespace styx {
         );
       }
       template <class T, bool packed = true>
-      T *typed_try_push_array_zeroed( arena_state &s, std::size_t n ) {
-        const std::size_t bytes = array_bytes( n, sizeof( T ) );
+      T *typed_try_push_array_zeroed( arena_state &s, usize n ) {
+        const usize bytes = array_bytes( n, sizeof( T ) );
         return construct_array<T>(
           zeroed( try_push_for<packed>( s, bytes, alignof( T ) ), bytes ), n
         );
@@ -2171,16 +2136,16 @@ namespace styx {
   namespace mem {
     // arena_ref
 
-    inline void *arena_ref::push_bytes( std::size_t size, std::size_t align ) {
+    inline void *arena_ref::push_bytes( usize size, usize align ) {
       return helpers::push( *s_, size, align, "arena" );
     }
-    inline void *arena_ref::try_push_bytes( std::size_t size, std::size_t align ) {
+    inline void *arena_ref::try_push_bytes( usize size, usize align ) {
       return helpers::try_push( *s_, size, align );
     }
-    inline void *arena_ref::push_bytes_zeroed( std::size_t size, std::size_t align ) {
+    inline void *arena_ref::push_bytes_zeroed( usize size, usize align ) {
       return helpers::zeroed( helpers::push( *s_, size, align, "arena" ), size );
     }
-    inline void *arena_ref::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
+    inline void *arena_ref::try_push_bytes_zeroed( usize size, usize align ) {
       return helpers::zeroed( helpers::try_push( *s_, size, align ), size );
     }
     template <class T> inline T *arena_ref::push() {
@@ -2189,10 +2154,10 @@ namespace styx {
     template <class T> inline T *arena_ref::push( const T &value ) {
       return helpers::typed_push<T, false>( *s_, value, "arena" );
     }
-    template <class T> inline T *arena_ref::push_array( std::size_t n ) {
+    template <class T> inline T *arena_ref::push_array( usize n ) {
       return helpers::typed_push_array<T, false>( *s_, n, "arena" );
     }
-    template <class T> inline T *arena_ref::push_array( const T *values, std::size_t n ) {
+    template <class T> inline T *arena_ref::push_array( const T *values, usize n ) {
       return helpers::typed_push_copies<T, false>( *s_, values, n, "arena" );
     }
     template <class T> inline T *arena_ref::try_push() {
@@ -2201,37 +2166,37 @@ namespace styx {
     template <class T> inline T *arena_ref::try_push( const T &value ) {
       return helpers::typed_try_push<T, false>( *s_, value );
     }
-    template <class T> inline T *arena_ref::try_push_array( std::size_t n ) {
+    template <class T> inline T *arena_ref::try_push_array( usize n ) {
       return helpers::typed_try_push_array<T, false>( *s_, n );
     }
-    template <class T> inline T *arena_ref::try_push_array( const T *values, std::size_t n ) {
+    template <class T> inline T *arena_ref::try_push_array( const T *values, usize n ) {
       return helpers::typed_try_push_copies<T, false>( *s_, values, n );
     }
     template <class T> inline T *arena_ref::push_zeroed() {
       return helpers::typed_push_zeroed<T, false>( *s_, "arena" );
     }
-    template <class T> inline T *arena_ref::push_array_zeroed( std::size_t n ) {
+    template <class T> inline T *arena_ref::push_array_zeroed( usize n ) {
       return helpers::typed_push_array_zeroed<T, false>( *s_, n, "arena" );
     }
     template <class T> inline T *arena_ref::try_push_zeroed() {
       return helpers::typed_try_push_zeroed<T, false>( *s_ );
     }
-    template <class T> inline T *arena_ref::try_push_array_zeroed( std::size_t n ) {
+    template <class T> inline T *arena_ref::try_push_array_zeroed( usize n ) {
       return helpers::typed_try_push_array_zeroed<T, false>( *s_, n );
     }
-    inline bool arena_ref::resize_last( void *p, std::size_t old_size, std::size_t new_size ) {
+    inline bool arena_ref::resize_last( void *p, usize old_size, usize new_size ) {
       return helpers::resize_last( *s_, p, old_size, new_size );
     }
-    inline std::size_t arena_ref::pos() const { return s_->pos; }
-    inline std::size_t arena_ref::capacity() const { return s_->cap; }
-    inline std::size_t arena_ref::high_water() const { return helpers::high_water( *s_ ); }
-    inline std::size_t arena_ref::reset_count() const { return s_->resets; }
-    inline bool arena_ref::same_arena( const arena_ref &other ) const { return s_ == other.s_; }
-    inline bool arena_ref::pop( std::size_t bytes ) { return helpers::pop( *s_, bytes ); }
+    inline usize arena_ref::pos() const { return s_->pos; }
+    inline usize arena_ref::capacity() const { return s_->cap; }
+    inline usize arena_ref::high_water() const { return helpers::high_water( *s_ ); }
+    inline usize arena_ref::reset_count() const { return s_->resets; }
+    inline bool  arena_ref::same_arena( const arena_ref &other ) const { return s_ == other.s_; }
+    inline bool  arena_ref::pop( usize bytes ) { return helpers::pop( *s_, bytes ); }
 
     // buffer_arena
 
-    inline buffer_arena::buffer_arena( void *memory, std::size_t bytes, memory_tracker *tracker )
+    inline buffer_arena::buffer_arena( void *memory, usize bytes, memory_tracker *tracker )
     : s_( helpers::make_buffer( memory, bytes ) ) {
       helpers::tracker_list::link( s_, tracker );
     }
@@ -2243,16 +2208,16 @@ namespace styx {
       helpers::move_assign( s_, other.s_ ); // lets go of the old buffer
       return *this;
     }
-    inline void *buffer_arena::push_bytes( std::size_t size, std::size_t align ) {
+    inline void *buffer_arena::push_bytes( usize size, usize align ) {
       return helpers::push( s_, size, align, "buffer_arena" );
     }
-    inline void *buffer_arena::try_push_bytes( std::size_t size, std::size_t align ) {
+    inline void *buffer_arena::try_push_bytes( usize size, usize align ) {
       return helpers::try_push( s_, size, align );
     }
-    inline void *buffer_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
+    inline void *buffer_arena::push_bytes_zeroed( usize size, usize align ) {
       return helpers::zeroed( helpers::push( s_, size, align, "buffer_arena" ), size );
     }
-    inline void *buffer_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
+    inline void *buffer_arena::try_push_bytes_zeroed( usize size, usize align ) {
       return helpers::zeroed( helpers::try_push( s_, size, align ), size );
     }
     template <class T> inline T *buffer_arena::push() {
@@ -2261,10 +2226,10 @@ namespace styx {
     template <class T> inline T *buffer_arena::push( const T &value ) {
       return helpers::typed_push<T, false>( s_, value, "buffer_arena" );
     }
-    template <class T> inline T *buffer_arena::push_array( std::size_t n ) {
+    template <class T> inline T *buffer_arena::push_array( usize n ) {
       return helpers::typed_push_array<T, false>( s_, n, "buffer_arena" );
     }
-    template <class T> inline T *buffer_arena::push_array( const T *values, std::size_t n ) {
+    template <class T> inline T *buffer_arena::push_array( const T *values, usize n ) {
       return helpers::typed_push_copies<T, false>( s_, values, n, "buffer_arena" );
     }
     template <class T> inline T *buffer_arena::try_push() {
@@ -2273,41 +2238,41 @@ namespace styx {
     template <class T> inline T *buffer_arena::try_push( const T &value ) {
       return helpers::typed_try_push<T, false>( s_, value );
     }
-    template <class T> inline T *buffer_arena::try_push_array( std::size_t n ) {
+    template <class T> inline T *buffer_arena::try_push_array( usize n ) {
       return helpers::typed_try_push_array<T, false>( s_, n );
     }
-    template <class T> inline T *buffer_arena::try_push_array( const T *values, std::size_t n ) {
+    template <class T> inline T *buffer_arena::try_push_array( const T *values, usize n ) {
       return helpers::typed_try_push_copies<T, false>( s_, values, n );
     }
     template <class T> inline T *buffer_arena::push_zeroed() {
       return helpers::typed_push_zeroed<T, false>( s_, "buffer_arena" );
     }
-    template <class T> inline T *buffer_arena::push_array_zeroed( std::size_t n ) {
+    template <class T> inline T *buffer_arena::push_array_zeroed( usize n ) {
       return helpers::typed_push_array_zeroed<T, false>( s_, n, "buffer_arena" );
     }
     template <class T> inline T *buffer_arena::try_push_zeroed() {
       return helpers::typed_try_push_zeroed<T, false>( s_ );
     }
-    template <class T> inline T *buffer_arena::try_push_array_zeroed( std::size_t n ) {
+    template <class T> inline T *buffer_arena::try_push_array_zeroed( usize n ) {
       return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
     }
-    inline std::size_t buffer_arena::pos() const { return s_.pos; }
-    inline std::size_t buffer_arena::capacity() const { return s_.cap; }
-    inline std::size_t buffer_arena::high_water() const { return helpers::high_water( s_ ); }
-    inline void        buffer_arena::reset() { helpers::rewind_to( s_, 0 ); }
-    inline bool        buffer_arena::pop( std::size_t bytes ) { return helpers::pop( s_, bytes ); }
-    inline void        buffer_arena::release() {
+    inline usize buffer_arena::pos() const { return s_.pos; }
+    inline usize buffer_arena::capacity() const { return s_.cap; }
+    inline usize buffer_arena::high_water() const { return helpers::high_water( s_ ); }
+    inline void  buffer_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline bool  buffer_arena::pop( usize bytes ) { return helpers::pop( s_, bytes ); }
+    inline void  buffer_arena::release() {
       helpers::release( s_ ); // reserved == 0: lets go of the buffer without freeing it
     }
     inline buffer_arena::operator arena_ref() { return arena_ref( s_ ); }
 
     // fixed_arena
 
-    inline fixed_arena::fixed_arena( std::size_t bytes, memory_tracker *tracker )
+    inline fixed_arena::fixed_arena( usize bytes, memory_tracker *tracker )
     : s_( helpers::make_fixed( bytes, 1, "fixed_arena" ) ) {
       helpers::tracker_list::link( s_, tracker );
     }
-    inline fixed_arena::fixed_arena( place_at at, std::size_t bytes, memory_tracker *tracker )
+    inline fixed_arena::fixed_arena( place_at at, usize bytes, memory_tracker *tracker )
     : s_( helpers::make_fixed( bytes, 1, "fixed_arena", at.address ) ) {
       helpers::tracker_list::link( s_, tracker );
     }
@@ -2315,7 +2280,7 @@ namespace styx {
       helpers::tracker_list::link( s_, tracker );
     }
     inline placed_fixed_arena fixed_arena::try_place(
-      place_at at, std::size_t bytes, memory_tracker *tracker
+      place_at at, usize bytes, memory_tracker *tracker
     ) {
       const arena_state s      = helpers::make_fixed( bytes, 1, "fixed_arena", at.address, false );
       const bool        placed = s.data != nullptr || bytes == 0;
@@ -2329,16 +2294,16 @@ namespace styx {
       helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
       return *this;
     }
-    inline void *fixed_arena::push_bytes( std::size_t size, std::size_t align ) {
+    inline void *fixed_arena::push_bytes( usize size, usize align ) {
       return helpers::push( s_, size, align, "fixed_arena" );
     }
-    inline void *fixed_arena::try_push_bytes( std::size_t size, std::size_t align ) {
+    inline void *fixed_arena::try_push_bytes( usize size, usize align ) {
       return helpers::try_push( s_, size, align );
     }
-    inline void *fixed_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
+    inline void *fixed_arena::push_bytes_zeroed( usize size, usize align ) {
       return helpers::zeroed( helpers::push( s_, size, align, "fixed_arena" ), size );
     }
-    inline void *fixed_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
+    inline void *fixed_arena::try_push_bytes_zeroed( usize size, usize align ) {
       return helpers::zeroed( helpers::try_push( s_, size, align ), size );
     }
     template <class T> inline T *fixed_arena::push() {
@@ -2347,10 +2312,10 @@ namespace styx {
     template <class T> inline T *fixed_arena::push( const T &value ) {
       return helpers::typed_push<T, false>( s_, value, "fixed_arena" );
     }
-    template <class T> inline T *fixed_arena::push_array( std::size_t n ) {
+    template <class T> inline T *fixed_arena::push_array( usize n ) {
       return helpers::typed_push_array<T, false>( s_, n, "fixed_arena" );
     }
-    template <class T> inline T *fixed_arena::push_array( const T *values, std::size_t n ) {
+    template <class T> inline T *fixed_arena::push_array( const T *values, usize n ) {
       return helpers::typed_push_copies<T, false>( s_, values, n, "fixed_arena" );
     }
     template <class T> inline T *fixed_arena::try_push() {
@@ -2359,42 +2324,42 @@ namespace styx {
     template <class T> inline T *fixed_arena::try_push( const T &value ) {
       return helpers::typed_try_push<T, false>( s_, value );
     }
-    template <class T> inline T *fixed_arena::try_push_array( std::size_t n ) {
+    template <class T> inline T *fixed_arena::try_push_array( usize n ) {
       return helpers::typed_try_push_array<T, false>( s_, n );
     }
-    template <class T> inline T *fixed_arena::try_push_array( const T *values, std::size_t n ) {
+    template <class T> inline T *fixed_arena::try_push_array( const T *values, usize n ) {
       return helpers::typed_try_push_copies<T, false>( s_, values, n );
     }
     template <class T> inline T *fixed_arena::push_zeroed() {
       return helpers::typed_push_zeroed<T, false>( s_, "fixed_arena" );
     }
-    template <class T> inline T *fixed_arena::push_array_zeroed( std::size_t n ) {
+    template <class T> inline T *fixed_arena::push_array_zeroed( usize n ) {
       return helpers::typed_push_array_zeroed<T, false>( s_, n, "fixed_arena" );
     }
     template <class T> inline T *fixed_arena::try_push_zeroed() {
       return helpers::typed_try_push_zeroed<T, false>( s_ );
     }
-    template <class T> inline T *fixed_arena::try_push_array_zeroed( std::size_t n ) {
+    template <class T> inline T *fixed_arena::try_push_array_zeroed( usize n ) {
       return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
     }
-    inline std::size_t  fixed_arena::pos() const { return s_.pos; }
-    inline std::size_t  fixed_arena::capacity() const { return s_.cap; }
-    inline std::size_t  fixed_arena::high_water() const { return helpers::high_water( s_ ); }
+    inline usize        fixed_arena::pos() const { return s_.pos; }
+    inline usize        fixed_arena::capacity() const { return s_.cap; }
+    inline usize        fixed_arena::high_water() const { return helpers::high_water( s_ ); }
     inline void         fixed_arena::reset() { helpers::rewind_to( s_, 0 ); }
-    inline bool         fixed_arena::pop( std::size_t bytes ) { return helpers::pop( s_, bytes ); }
+    inline bool         fixed_arena::pop( usize bytes ) { return helpers::pop( s_, bytes ); }
     inline void         fixed_arena::release() { helpers::release( s_ ); }
     inline fixed_arena::operator arena_ref() { return arena_ref( s_ ); }
 
     // growing_arena
 
     inline growing_arena::growing_arena(
-      std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+      usize initial, usize step, usize cap, memory_tracker *tracker
     )
     : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena" ) ) {
       helpers::tracker_list::link( s_, tracker );
     }
     inline growing_arena::growing_arena(
-      place_at at, std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+      place_at at, usize initial, usize step, usize cap, memory_tracker *tracker
     )
     : s_( helpers::make_growing( initial, step, cap, 1, "growing_arena", at.address ) ) {
       helpers::tracker_list::link( s_, tracker );
@@ -2403,7 +2368,7 @@ namespace styx {
       helpers::tracker_list::link( s_, tracker );
     }
     inline placed_growing_arena growing_arena::try_place(
-      place_at at, std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker
+      place_at at, usize initial, usize step, usize cap, memory_tracker *tracker
     ) {
       const arena_state s =
         helpers::make_growing( initial, step, cap, 1, "growing_arena", at.address, false );
@@ -2418,16 +2383,16 @@ namespace styx {
       helpers::move_assign( s_, other.s_ ); // the old memory's lifetime ends here
       return *this;
     }
-    inline void *growing_arena::push_bytes( std::size_t size, std::size_t align ) {
+    inline void *growing_arena::push_bytes( usize size, usize align ) {
       return helpers::push( s_, size, align, "growing_arena" );
     }
-    inline void *growing_arena::try_push_bytes( std::size_t size, std::size_t align ) {
+    inline void *growing_arena::try_push_bytes( usize size, usize align ) {
       return helpers::try_push( s_, size, align );
     }
-    inline void *growing_arena::push_bytes_zeroed( std::size_t size, std::size_t align ) {
+    inline void *growing_arena::push_bytes_zeroed( usize size, usize align ) {
       return helpers::zeroed( helpers::push( s_, size, align, "growing_arena" ), size );
     }
-    inline void *growing_arena::try_push_bytes_zeroed( std::size_t size, std::size_t align ) {
+    inline void *growing_arena::try_push_bytes_zeroed( usize size, usize align ) {
       return helpers::zeroed( helpers::try_push( s_, size, align ), size );
     }
     template <class T> inline T *growing_arena::push() {
@@ -2436,10 +2401,10 @@ namespace styx {
     template <class T> inline T *growing_arena::push( const T &value ) {
       return helpers::typed_push<T, false>( s_, value, "growing_arena" );
     }
-    template <class T> inline T *growing_arena::push_array( std::size_t n ) {
+    template <class T> inline T *growing_arena::push_array( usize n ) {
       return helpers::typed_push_array<T, false>( s_, n, "growing_arena" );
     }
-    template <class T> inline T *growing_arena::push_array( const T *values, std::size_t n ) {
+    template <class T> inline T *growing_arena::push_array( const T *values, usize n ) {
       return helpers::typed_push_copies<T, false>( s_, values, n, "growing_arena" );
     }
     template <class T> inline T *growing_arena::try_push() {
@@ -2448,32 +2413,32 @@ namespace styx {
     template <class T> inline T *growing_arena::try_push( const T &value ) {
       return helpers::typed_try_push<T, false>( s_, value );
     }
-    template <class T> inline T *growing_arena::try_push_array( std::size_t n ) {
+    template <class T> inline T *growing_arena::try_push_array( usize n ) {
       return helpers::typed_try_push_array<T, false>( s_, n );
     }
-    template <class T> inline T *growing_arena::try_push_array( const T *values, std::size_t n ) {
+    template <class T> inline T *growing_arena::try_push_array( const T *values, usize n ) {
       return helpers::typed_try_push_copies<T, false>( s_, values, n );
     }
     template <class T> inline T *growing_arena::push_zeroed() {
       return helpers::typed_push_zeroed<T, false>( s_, "growing_arena" );
     }
-    template <class T> inline T *growing_arena::push_array_zeroed( std::size_t n ) {
+    template <class T> inline T *growing_arena::push_array_zeroed( usize n ) {
       return helpers::typed_push_array_zeroed<T, false>( s_, n, "growing_arena" );
     }
     template <class T> inline T *growing_arena::try_push_zeroed() {
       return helpers::typed_try_push_zeroed<T, false>( s_ );
     }
-    template <class T> inline T *growing_arena::try_push_array_zeroed( std::size_t n ) {
+    template <class T> inline T *growing_arena::try_push_array_zeroed( usize n ) {
       return helpers::typed_try_push_array_zeroed<T, false>( s_, n );
     }
-    inline std::size_t growing_arena::pos() const { return s_.pos; }
-    inline std::size_t growing_arena::capacity() const { return s_.cap; }
-    inline std::size_t growing_arena::committed() const { return s_.end; }
-    inline std::size_t growing_arena::high_water() const { return helpers::high_water( s_ ); }
-    inline void        growing_arena::reset() { helpers::rewind_to( s_, 0 ); }
-    inline bool        growing_arena::pop( std::size_t bytes ) { return helpers::pop( s_, bytes ); }
-    inline void        growing_arena::reset_and_decommit() { helpers::reset_and_decommit( s_ ); }
-    inline void        growing_arena::release() { helpers::release( s_ ); }
+    inline usize          growing_arena::pos() const { return s_.pos; }
+    inline usize          growing_arena::capacity() const { return s_.cap; }
+    inline usize          growing_arena::committed() const { return s_.end; }
+    inline usize          growing_arena::high_water() const { return helpers::high_water( s_ ); }
+    inline void           growing_arena::reset() { helpers::rewind_to( s_, 0 ); }
+    inline bool           growing_arena::pop( usize bytes ) { return helpers::pop( s_, bytes ); }
+    inline void           growing_arena::reset_and_decommit() { helpers::reset_and_decommit( s_ ); }
+    inline void           growing_arena::release() { helpers::release( s_ ); }
     inline growing_arena::operator arena_ref() { return arena_ref( s_ ); }
   } // namespace mem
 } // namespace styx
@@ -2491,14 +2456,14 @@ namespace styx {
       // One arena's numbers, read with relaxed loads: the arena may be pushed to on another
       // thread meanwhile. Committed and reserved are the arena's own OS memory (0 for a buffer).
       inline arena_stats read_stats( const arena_state &s ) {
-        const std::size_t pos  = load_relaxed( s.pos );
-        const std::size_t high = load_relaxed( s.high );
-        const std::size_t end  = load_relaxed( s.end );
-        const bool        os   = s.reserved != 0;
+        const usize pos  = load_relaxed( s.pos );
+        const usize high = load_relaxed( s.high );
+        const usize end  = load_relaxed( s.end );
+        const bool  os   = s.reserved != 0;
         return arena_stats{ pos, pos > high ? pos : high, os ? end : 0, s.reserved };
       }
 
-      inline void raise( std::size_t &peak, std::size_t value ) {
+      inline void raise( usize &peak, usize value ) {
         if( value > peak ) {
           peak = value;
         }
@@ -2593,21 +2558,21 @@ namespace styx {
 namespace styx {
   namespace mem {
 #if defined( VECMATH_HAS_AVX512 )
-    constexpr std::size_t equal_max_width = 64;
+    constexpr usize equal_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
-    constexpr std::size_t equal_max_width = 32;
+    constexpr usize equal_max_width = 32;
 #elif defined( VECMATH_HAS_SSE2 )
-    constexpr std::size_t equal_max_width = 16;
+    constexpr usize equal_max_width = 16;
 #else
-    constexpr std::size_t equal_max_width = 8;
+    constexpr usize equal_max_width = 8;
 #endif
     // From this many bytes equal loops with an early exit (equal_detail::long_n).
-    constexpr std::size_t equal_long_min = 256;
+    constexpr usize equal_long_min = 256;
 
     namespace equal_detail {
       // One register of W bytes: diff( a, b ) is zero where the bytes at a and b agree, either
       // ORs two, any tells whether one has a bit set.
-      template <std::size_t W> struct lane;
+      template <usize W> struct lane;
       template <class Int> struct int_lane {
         using reg = Int;
         static reg diff( const unsigned char *a, const unsigned char *b ) {
@@ -2665,7 +2630,7 @@ namespace styx {
 #endif
 
       // The difference of the V bytes at a and b, in registers of W (V a multiple of W).
-      template <std::size_t V, std::size_t W>
+      template <usize V, usize W>
       inline typename lane<W>::reg block( const unsigned char *a, const unsigned char *b ) {
         if constexpr( V == W ) {
           return lane<W>::diff( a, b );
@@ -2679,13 +2644,13 @@ namespace styx {
       // n bytes, V <= n < 4 V, in four blocks of V as copy_detail::quad lays them out: at the
       // start, at m, ending m before the end and ending at the end, where m is V when n >= 2 V
       // and 0 below. One test of all four.
-      template <std::size_t V, std::size_t W>
-      inline bool quad( const unsigned char *a, const unsigned char *b, std::size_t n ) {
-        constexpr std::size_t w = V < W ? V : W;
-        using L                 = lane<w>;
-        std::size_t     m       = ( n & ( 2 * V ) ) / 2;
-        std::size_t     last    = n - V;
-        typename L::reg d       = L::either(
+      template <usize V, usize W>
+      inline bool quad( const unsigned char *a, const unsigned char *b, usize n ) {
+        constexpr usize w    = V < W ? V : W;
+        using L              = lane<w>;
+        usize           m    = ( n & ( 2 * V ) ) / 2;
+        usize           last = n - V;
+        typename L::reg d    = L::either(
           L::either( block<V, w>( a, b ), block<V, w>( a + m, b + m ) ),
           L::either( block<V, w>( a + last - m, b + last - m ), block<V, w>( a + last, b + last ) )
         );
@@ -2694,8 +2659,8 @@ namespace styx {
 
       // n < 256 bytes: a branch per factor of 4 in n and none inside a class, as
       // copy_detail::short_n. Out of line, as memcmp is a call.
-      template <std::size_t W>
-      STYX_NOINLINE bool short_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE bool short_n( const unsigned char *a, const unsigned char *b, usize n ) {
 #if defined( VECMATH_HAS_AVX512 )
         // At v4 everything below 64 bytes is one compare with masked loads, which read nothing
         // past n: no branch on the length below 64 (0 to 63 random bytes 1.1-1.3 ns against
@@ -2729,10 +2694,10 @@ namespace styx {
 
       // n >= 4 W bytes: four registers per step until the first difference, then four ending at
       // the end (overlapping the last step).
-      template <std::size_t W>
-      STYX_NOINLINE bool long_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE bool long_n( const unsigned char *a, const unsigned char *b, usize n ) {
         using L = lane<W>;
-        for( std::size_t i = 0; i + 4 * W <= n; i += 4 * W ) {
+        for( usize i = 0; i + 4 * W <= n; i += 4 * W ) {
           if( L::any( block<4 * W, W>( a + i, b + i ) ) ) {
             return false;
           }
@@ -2746,15 +2711,15 @@ namespace styx {
       "mem::equal: the long path needs 4 registers, and short_n compares below 256 bytes"
     );
 
-    template <std::size_t MaxWidth = equal_max_width>
-    inline bool equal( const void *a, const void *b, std::size_t n ) {
+    template <usize MaxWidth = equal_max_width>
+    inline bool equal( const void *a, const void *b, usize n ) {
       static_assert(
         copy_detail::pow2( MaxWidth ) && MaxWidth >= 4,
         "mem::equal: MaxWidth must be a power of two of at least 4"
       );
-      constexpr std::size_t w  = MaxWidth < equal_max_width ? MaxWidth : equal_max_width;
-      const unsigned char  *pa = static_cast<const unsigned char *>( a );
-      const unsigned char  *pb = static_cast<const unsigned char *>( b );
+      constexpr usize      w  = MaxWidth < equal_max_width ? MaxWidth : equal_max_width;
+      const unsigned char *pa = static_cast<const unsigned char *>( a );
+      const unsigned char *pb = static_cast<const unsigned char *>( b );
       if( n >= equal_long_min ) {
         return equal_detail::long_n<w>( pa, pb, n );
       }
@@ -2793,16 +2758,16 @@ namespace styx {
 namespace styx {
   namespace mem {
 #if defined( VECMATH_HAS_AVX512 )
-    constexpr std::size_t compare_max_width = 64;
+    constexpr usize compare_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
-    constexpr std::size_t compare_max_width = 32;
+    constexpr usize compare_max_width = 32;
 #elif defined( VECMATH_HAS_SSE2 )
-    constexpr std::size_t compare_max_width = 16;
+    constexpr usize compare_max_width = 16;
 #else
-    constexpr std::size_t compare_max_width = 8;
+    constexpr usize compare_max_width = 8;
 #endif
     // From this many bytes compare loops with an early exit (compare_detail::long_n).
-    constexpr std::size_t compare_long_min = 256;
+    constexpr usize compare_long_min = 256;
 
     namespace compare_detail {
       using u32 = unsigned int;
@@ -2846,15 +2811,13 @@ namespace styx {
 
       // The order of a[i] and b[i], with no branch; i == n (no difference) reads byte 0, which
       // then agrees (n > 0).
-      inline int order_at(
-        const unsigned char *a, const unsigned char *b, std::size_t i, std::size_t n
-      ) {
-        std::size_t j = i == n ? 0 : i;
+      inline int order_at( const unsigned char *a, const unsigned char *b, usize i, usize n ) {
+        usize j = i == n ? 0 : i;
         return order( a[j], b[j] );
       }
 
       // Below 16 bytes, with no branch inside each class: the bytes as big-endian numbers.
-      inline int short_order( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      inline int short_order( const unsigned char *a, const unsigned char *b, usize n ) {
         if( n < 4 ) {
           if( n == 0 ) {
             return 0;
@@ -2874,8 +2837,8 @@ namespace styx {
       }
 
       // n >= 8 bytes as big-endian 8-byte words, the last one ending at n (the scalar level).
-      inline int words( const unsigned char *a, const unsigned char *b, std::size_t n ) {
-        for( std::size_t i = 0; i + 8 < n; i += 8 ) {
+      inline int words( const unsigned char *a, const unsigned char *b, usize n ) {
+        for( usize i = 0; i + 8 < n; i += 8 ) {
           u64 x = load_be64( a + i ), y = load_be64( b + i );
           if( x != y ) {
             return order( x, y );
@@ -2885,7 +2848,7 @@ namespace styx {
       }
 
       // The mask of the bytes that differ in the W bytes at a and b, bit i for byte i.
-      template <std::size_t W> inline u64 neq( const unsigned char *a, const unsigned char *b );
+      template <usize W> inline u64 neq( const unsigned char *a, const unsigned char *b );
 #if defined( VECMATH_HAS_SSE2 )
       template <> inline u64 neq<16>( const unsigned char *a, const unsigned char *b ) {
         __m128i x = _mm_loadu_si128( reinterpret_cast<const __m128i *>( a ) );
@@ -2907,7 +2870,7 @@ namespace styx {
 #endif
 
       // The mask of the V <= 64 bytes that differ, in registers of W.
-      template <std::size_t V, std::size_t W>
+      template <usize V, usize W>
       inline u64 block_neq( const unsigned char *a, const unsigned char *b ) {
         if constexpr( V == W ) {
           return neq<W>( a, b );
@@ -2919,12 +2882,12 @@ namespace styx {
 
       // at plus the first differing byte of the V bytes there, or first when they agree: a
       // conditional move, not a branch (the top bit keeps the bit scan defined for no difference).
-      template <std::size_t V, std::size_t W>
-      inline std::size_t first_at(
-        const unsigned char *a, const unsigned char *b, std::size_t at, std::size_t first
+      template <usize V, usize W>
+      inline usize first_at(
+        const unsigned char *a, const unsigned char *b, usize at, usize first
       ) {
-        u64         d = block_neq<V, W>( a + at, b + at );
-        std::size_t i = at + ctz64( d | ( u64( 1 ) << 63 ) );
+        u64   d = block_neq<V, W>( a + at, b + at );
+        usize i = at + ctz64( d | ( u64( 1 ) << 63 ) );
         return d != 0 ? i : first;
       }
 
@@ -2935,23 +2898,23 @@ namespace styx {
       // the last block to the first finds it. Taking the least index over blocks in mem::equal's
       // layout instead, MSVC branched on which block differed, which mispredicts (7-13 against
       // 3.5 ns for differing bytes of 16 to 64).
-      template <std::size_t V, std::size_t W>
-      inline int quad( const unsigned char *a, const unsigned char *b, std::size_t n ) {
-        constexpr std::size_t w     = V < W ? V : W;
-        std::size_t           last  = n - V;
-        std::size_t           q     = ( last + 2 ) / 3;
-        std::size_t           q2    = 2 * q < last ? 2 * q : last;
-        std::size_t           first = n;
-        first                       = first_at<V, w>( a, b, last, first );
-        first                       = first_at<V, w>( a, b, q2, first );
-        first                       = first_at<V, w>( a, b, q, first );
-        first                       = first_at<V, w>( a, b, 0, first );
+      template <usize V, usize W>
+      inline int quad( const unsigned char *a, const unsigned char *b, usize n ) {
+        constexpr usize w     = V < W ? V : W;
+        usize           last  = n - V;
+        usize           q     = ( last + 2 ) / 3;
+        usize           q2    = 2 * q < last ? 2 * q : last;
+        usize           first = n;
+        first                 = first_at<V, w>( a, b, last, first );
+        first                 = first_at<V, w>( a, b, q2, first );
+        first                 = first_at<V, w>( a, b, q, first );
+        first                 = first_at<V, w>( a, b, 0, first );
         return order_at( a, b, first, n );
       }
 
       // n < 256 bytes: a branch per factor of 4 in n, as mem::equal. Out of line, as memcmp is.
-      template <std::size_t W>
-      STYX_NOINLINE int short_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE int short_n( const unsigned char *a, const unsigned char *b, usize n ) {
 #if defined( VECMATH_HAS_AVX512 )
         if constexpr( W == 64 ) {
           if( n < 64 ) {
@@ -2986,25 +2949,25 @@ namespace styx {
       // first differing byte, as in quad. Testing each register with a branch instead cost the
       // middle sizes, where the branch on which register differs is random, and the loop itself
       // ran slower (explorations/mem_equal, the flip table).
-      template <std::size_t W>
-      STYX_NOINLINE int long_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE int long_n( const unsigned char *a, const unsigned char *b, usize n ) {
         if constexpr( W == 8 ) {
           return words( a, b, n );
         } else {
           using L = equal_detail::lane<W>;
-          for( std::size_t i = 0;; i += 4 * W ) {
-            std::size_t at = i + 4 * W <= n ? i : n - 4 * W;
+          for( usize i = 0;; i += 4 * W ) {
+            usize at = i + 4 * W <= n ? i : n - 4 * W;
             if( !L::any( equal_detail::block<4 * W, W>( a + at, b + at ) ) ) {
               if( at + 4 * W >= n ) {
                 return 0;
               }
               continue;
             }
-            std::size_t first = n;
-            first             = first_at<W, W>( a, b, at + 3 * W, first );
-            first             = first_at<W, W>( a, b, at + 2 * W, first );
-            first             = first_at<W, W>( a, b, at + W, first );
-            first             = first_at<W, W>( a, b, at, first );
+            usize first = n;
+            first       = first_at<W, W>( a, b, at + 3 * W, first );
+            first       = first_at<W, W>( a, b, at + 2 * W, first );
+            first       = first_at<W, W>( a, b, at + W, first );
+            first       = first_at<W, W>( a, b, at, first );
             return order_at( a, b, first, n );
           }
         }
@@ -3016,15 +2979,15 @@ namespace styx {
       "mem::compare: the long path needs 4 registers, and short_n compares below 256 bytes"
     );
 
-    template <std::size_t MaxWidth = compare_max_width>
-    inline int compare( const void *a, const void *b, std::size_t n ) {
+    template <usize MaxWidth = compare_max_width>
+    inline int compare( const void *a, const void *b, usize n ) {
       static_assert(
         copy_detail::pow2( MaxWidth ) && MaxWidth >= 8,
         "mem::compare: MaxWidth must be a power of two of at least 8"
       );
-      constexpr std::size_t w  = MaxWidth < compare_max_width ? MaxWidth : compare_max_width;
-      const unsigned char  *pa = static_cast<const unsigned char *>( a );
-      const unsigned char  *pb = static_cast<const unsigned char *>( b );
+      constexpr usize      w  = MaxWidth < compare_max_width ? MaxWidth : compare_max_width;
+      const unsigned char *pa = static_cast<const unsigned char *>( a );
+      const unsigned char *pb = static_cast<const unsigned char *>( b );
       if( n >= compare_long_min ) {
         return compare_detail::long_n<w>( pa, pb, n );
       }
@@ -3094,42 +3057,40 @@ namespace styx {
 
       T *push() { return helpers::typed_push<T>( *s_, "typed arena" ); }
       T *push( const T &value ) { return helpers::typed_push<T>( *s_, value, "typed arena" ); }
-      T *push_array( std::size_t n ) {
-        return helpers::typed_push_array<T>( *s_, n, "typed arena" );
-      }
+      T *push_array( usize n ) { return helpers::typed_push_array<T>( *s_, n, "typed arena" ); }
       T *try_push() { return helpers::typed_try_push<T>( *s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( *s_, value ); }
-      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( *s_, n ); }
-      T *push_array( const T *values, std::size_t n ) {
+      T *try_push_array( usize n ) { return helpers::typed_try_push_array<T>( *s_, n ); }
+      T *push_array( const T *values, usize n ) {
         return helpers::typed_push_copies<T>( *s_, values, n, "typed arena" );
       }
-      T *try_push_array( const T *values, std::size_t n ) {
+      T *try_push_array( const T *values, usize n ) {
         return helpers::typed_try_push_copies<T>( *s_, values, n );
       }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( *s_, "typed arena" ); }
-      T *push_array_zeroed( std::size_t n ) {
+      T *push_array_zeroed( usize n ) {
         return helpers::typed_push_array_zeroed<T>( *s_, n, "typed arena" );
       }
       T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( *s_ ); }
-      T *try_push_array_zeroed( std::size_t n ) {
+      T *try_push_array_zeroed( usize n ) {
         return helpers::typed_try_push_array_zeroed<T>( *s_, n );
       }
-      std::size_t count() const { return ( *s_ ).pos / sizeof( T ); }
-      bool        pop( std::size_t n = 1 ) { return helpers::typed_pop( *s_, n, sizeof( T ) ); }
-      T          *last() { return static_cast<T *>( helpers::typed_last( *s_, sizeof( T ) ) ); }
-      const T    *last() const {
+      usize    count() const { return ( *s_ ).pos / sizeof( T ); }
+      bool     pop( usize n = 1 ) { return helpers::typed_pop( *s_, n, sizeof( T ) ); }
+      T       *last() { return static_cast<T *>( helpers::typed_last( *s_, sizeof( T ) ) ); }
+      const T *last() const {
         return static_cast<const T *>( helpers::typed_last( *s_, sizeof( T ) ) );
       }
       // the most elements held at any time since creation
-      std::size_t high_water() const { return helpers::high_water( *s_ ) / sizeof( T ); }
-      std::size_t capacity() const { return ( *s_ ).cap / sizeof( T ); }
-      T          *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
-      const T    *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
-      T          &operator[]( std::size_t i ) {
+      usize    high_water() const { return helpers::high_water( *s_ ) / sizeof( T ); }
+      usize    capacity() const { return ( *s_ ).cap / sizeof( T ); }
+      T       *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
+      const T *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
+      T       &operator[]( usize i ) {
         helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
         return data()[i];
       }
-      const T &operator[]( std::size_t i ) const {
+      const T &operator[]( usize i ) const {
         helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
         return data()[i];
       }
@@ -3151,7 +3112,7 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      typed_buffer_arena( T *memory, std::size_t count, memory_tracker *tracker = nullptr )
+      typed_buffer_arena( T *memory, usize count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_buffer(
             memory, helpers::element_bytes( count, sizeof( T ), "typed_buffer_arena" )
@@ -3174,37 +3135,37 @@ namespace styx {
       T *push( const T &value ) {
         return helpers::typed_push<T>( s_, value, "typed_buffer_arena" );
       }
-      T *push_array( std::size_t n ) {
+      T *push_array( usize n ) {
         return helpers::typed_push_array<T>( s_, n, "typed_buffer_arena" );
       }
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
-      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
-      T *push_array( const T *values, std::size_t n ) {
+      T *try_push_array( usize n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, usize n ) {
         return helpers::typed_push_copies<T>( s_, values, n, "typed_buffer_arena" );
       }
-      T *try_push_array( const T *values, std::size_t n ) {
+      T *try_push_array( const T *values, usize n ) {
         return helpers::typed_try_push_copies<T>( s_, values, n );
       }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_buffer_arena" ); }
-      T *push_array_zeroed( std::size_t n ) {
+      T *push_array_zeroed( usize n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_buffer_arena" );
       }
       T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
-      T *try_push_array_zeroed( std::size_t n ) {
+      T *try_push_array_zeroed( usize n ) {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
-      std::size_t count() const { return s_.pos / sizeof( T ); }
+      usize count() const { return s_.pos / sizeof( T ); }
       // the most elements held at any time since creation
-      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
-      std::size_t capacity() const { return s_.cap / sizeof( T ); }
-      T          *data() { return reinterpret_cast<T *>( s_.data ); }
-      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) {
+      usize    high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
+      usize    capacity() const { return s_.cap / sizeof( T ); }
+      T       *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T       &operator[]( usize i ) {
         helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
         return data()[i];
       }
-      const T &operator[]( std::size_t i ) const {
+      const T &operator[]( usize i ) const {
         helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
         return data()[i];
       }
@@ -3213,7 +3174,7 @@ namespace styx {
       const T *begin() const { return data(); }
       const T *end() const { return data() + count(); }
       void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      bool     pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      bool     pop( usize n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
       T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
       const T *last() const {
         return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
@@ -3235,7 +3196,7 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      explicit typed_fixed_arena( std::size_t count, memory_tracker *tracker = nullptr )
+      explicit typed_fixed_arena( usize count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_fixed(
             helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
@@ -3246,7 +3207,7 @@ namespace styx {
       }
       // At `at.address` (see place_at); an address in use is reported through STYX_MEM_FAIL,
       // then abort.
-      typed_fixed_arena( place_at at, std::size_t count, memory_tracker *tracker = nullptr )
+      typed_fixed_arena( place_at at, usize count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_fixed(
             helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
@@ -3268,37 +3229,37 @@ namespace styx {
 
       T *push() { return helpers::typed_push<T>( s_, "typed_fixed_arena" ); }
       T *push( const T &value ) { return helpers::typed_push<T>( s_, value, "typed_fixed_arena" ); }
-      T *push_array( std::size_t n ) {
+      T *push_array( usize n ) {
         return helpers::typed_push_array<T>( s_, n, "typed_fixed_arena" );
       }
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
-      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
-      T *push_array( const T *values, std::size_t n ) {
+      T *try_push_array( usize n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, usize n ) {
         return helpers::typed_push_copies<T>( s_, values, n, "typed_fixed_arena" );
       }
-      T *try_push_array( const T *values, std::size_t n ) {
+      T *try_push_array( const T *values, usize n ) {
         return helpers::typed_try_push_copies<T>( s_, values, n );
       }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_fixed_arena" ); }
-      T *push_array_zeroed( std::size_t n ) {
+      T *push_array_zeroed( usize n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_fixed_arena" );
       }
       T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
-      T *try_push_array_zeroed( std::size_t n ) {
+      T *try_push_array_zeroed( usize n ) {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
-      std::size_t count() const { return s_.pos / sizeof( T ); }
+      usize count() const { return s_.pos / sizeof( T ); }
       // the most elements held at any time since creation
-      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
-      std::size_t capacity() const { return s_.cap / sizeof( T ); }
-      T          *data() { return reinterpret_cast<T *>( s_.data ); }
-      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) {
+      usize    high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
+      usize    capacity() const { return s_.cap / sizeof( T ); }
+      T       *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T       &operator[]( usize i ) {
         helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
         return data()[i];
       }
-      const T &operator[]( std::size_t i ) const {
+      const T &operator[]( usize i ) const {
         helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
         return data()[i];
       }
@@ -3307,7 +3268,7 @@ namespace styx {
       const T *begin() const { return data(); }
       const T *end() const { return data() + count(); }
       void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      bool     pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      bool     pop( usize n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
       T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
       const T *last() const {
         return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
@@ -3330,9 +3291,7 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      typed_growing_arena(
-        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
-      )
+      typed_growing_arena( usize initial, usize step, usize cap, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_growing(
             helpers::element_bytes( initial, sizeof( T ), "typed_growing_arena" ),
@@ -3346,8 +3305,7 @@ namespace styx {
       // At `at.address` (see place_at); an address in use is reported through STYX_MEM_FAIL,
       // then abort.
       typed_growing_arena(
-        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
-        memory_tracker *tracker = nullptr
+        place_at at, usize initial, usize step, usize cap, memory_tracker *tracker = nullptr
       )
       : s_(
           helpers::make_growing(
@@ -3374,49 +3332,49 @@ namespace styx {
       T *push( const T &value ) {
         return helpers::typed_push<T>( s_, value, "typed_growing_arena" );
       }
-      T *push_array( std::size_t n ) {
+      T *push_array( usize n ) {
         return helpers::typed_push_array<T>( s_, n, "typed_growing_arena" );
       }
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
-      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
-      T *push_array( const T *values, std::size_t n ) {
+      T *try_push_array( usize n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, usize n ) {
         return helpers::typed_push_copies<T>( s_, values, n, "typed_growing_arena" );
       }
-      T *try_push_array( const T *values, std::size_t n ) {
+      T *try_push_array( const T *values, usize n ) {
         return helpers::typed_try_push_copies<T>( s_, values, n );
       }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_growing_arena" ); }
-      T *push_array_zeroed( std::size_t n ) {
+      T *push_array_zeroed( usize n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_growing_arena" );
       }
       T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
-      T *try_push_array_zeroed( std::size_t n ) {
+      T *try_push_array_zeroed( usize n ) {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
-      std::size_t count() const { return s_.pos / sizeof( T ); }
+      usize count() const { return s_.pos / sizeof( T ); }
       // the most elements held at any time since creation
-      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
-      std::size_t capacity() const { return s_.cap / sizeof( T ); }
-      T          *data() { return reinterpret_cast<T *>( s_.data ); }
-      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) {
+      usize    high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
+      usize    capacity() const { return s_.cap / sizeof( T ); }
+      T       *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T       &operator[]( usize i ) {
         helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
         return data()[i];
       }
-      const T &operator[]( std::size_t i ) const {
+      const T &operator[]( usize i ) const {
         helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
         return data()[i];
       }
-      T          *begin() { return data(); }
-      T          *end() { return data() + count(); }
-      const T    *begin() const { return data(); }
-      const T    *end() const { return data() + count(); }
-      std::size_t committed() const { return s_.end / sizeof( T ); } // fit without a commit
-      void        reset() { helpers::rewind_to( s_, 0 ); } // ends every element's lifetime; O(1)
-      bool        pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
-      T          *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
-      const T    *last() const {
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
+      usize    committed() const { return s_.end / sizeof( T ); } // fit without a commit
+      void     reset() { helpers::rewind_to( s_, 0 ); } // ends every element's lifetime; O(1)
+      bool     pop( usize n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
+      const T *last() const {
         return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
       }
       void reset_and_decommit() { helpers::reset_and_decommit( s_ ); } // and pages above initial
@@ -3461,27 +3419,27 @@ namespace styx {
     // added and grows by `step`, as a growing arena does. Bad sizes, a region too small for its
     // header, and an arena that doesn't fit in the space or the slots left are reported
     // through STYX_MEM_FAIL, then abort; space_left() and arenas_left() say what still fits.
-    constexpr std::uint32_t region_root_count = 8;
+    constexpr uint32 region_root_count = 8;
 
     struct region_header {
-      std::uint64_t magic;          // region_magic, so a restore can tell a region from noise
-      char         *base;           // the region's first byte: this header
-      std::size_t   bytes;          // the reservation, from base
-      std::size_t   used;           // bytes from base handed out so far (header and slices)
-      std::uint32_t arena_count;    // arenas added
-      std::uint32_t arena_capacity; // max_arenas
-      void         *roots[region_root_count]; // the caller's top-level objects; null when unset
+      uint64 magic;                    // region_magic, so a restore can tell a region from noise
+      char  *base;                     // the region's first byte: this header
+      usize  bytes;                    // the reservation, from base
+      usize  used;                     // bytes from base handed out so far (header and slices)
+      uint32 arena_count;              // arenas added
+      uint32 arena_capacity;           // max_arenas
+      void  *roots[region_root_count]; // the caller's top-level objects; null when unset
     };
 
-    constexpr std::uint64_t region_magic = 0x6e6f69676572'7873ull; // "sxregion", little-endian
+    constexpr uint64 region_magic = 0x6e6f69676572'7873ull; // "sxregion", little-endian
 
     // ---- Dumps ----
     //
     // A region is dumped through a write function and restored through a read function the
     // caller gives, each called with the caller's context pointer; styx does no file I/O. Each
     // returns false when it couldn't move all `bytes`.
-    typedef bool ( *region_write_fn )( void *context, const void *data, std::size_t bytes );
-    typedef bool ( *region_read_fn )( void *context, void *data, std::size_t bytes );
+    typedef bool ( *region_write_fn )( void *context, const void *data, usize bytes );
+    typedef bool ( *region_read_fn )( void *context, void *data, usize bytes );
 
     // What a dump must match to be restored: styx's layout fingerprint, for the highest layer
     // whose types the region holds (mem::layout_fingerprint, col::layout_fingerprint or
@@ -3489,11 +3447,11 @@ namespace styx {
     // struct it stores in the region changes. Code changes that leave layouts alone keep dumps
     // loadable.
     struct region_layout {
-      std::uint64_t styx;
-      std::uint64_t caller;
+      uint64 styx;
+      uint64 caller;
     };
 
-    enum region_restore_status : std::uint32_t {
+    enum region_restore_status : uint32 {
       region_restored       = 0,
       region_read_failed    = 1, // the read function returned false
       region_not_a_dump     = 2, // no dump header, or a format this build doesn't read
@@ -3503,7 +3461,7 @@ namespace styx {
       region_corrupt        = 6, // the header or the arenas' bookkeeping doesn't add up
     };
 
-    enum region_layout_check : std::uint32_t {
+    enum region_layout_check : uint32 {
       region_check_layout,      // refuse a dump whose layout differs
       region_skip_layout_check, // restore it anyway, at the caller's risk (0.6 of the plan)
     };
@@ -3511,21 +3469,21 @@ namespace styx {
     // The start of a dump. The head of the region (its header and bookkeeping) follows, then
     // each arena's used bytes in order.
     struct region_dump_header {
-      std::uint64_t magic;  // region_dump_magic
-      std::uint32_t format; // region_dump_format
-      std::uint32_t pointer_bytes;
-      std::uint64_t page_size;
-      std::uint64_t styx_layout;
-      std::uint64_t caller_layout;
-      std::uint64_t base;       // the region's address
-      std::uint64_t bytes;      // its reservation
-      std::uint64_t head_bytes; // header and bookkeeping, a whole number of pages
-      std::uint32_t arena_count;
-      std::uint32_t arena_capacity;
+      uint64 magic;  // region_dump_magic
+      uint32 format; // region_dump_format
+      uint32 pointer_bytes;
+      uint64 page_size;
+      uint64 styx_layout;
+      uint64 caller_layout;
+      uint64 base;       // the region's address
+      uint64 bytes;      // its reservation
+      uint64 head_bytes; // header and bookkeeping, a whole number of pages
+      uint32 arena_count;
+      uint32 arena_capacity;
     };
 
-    constexpr std::uint64_t region_dump_magic = 0x31706d75'64727873ull; // "sxrdump1", little-endian
-    constexpr std::uint32_t region_dump_format = 1;
+    constexpr uint64 region_dump_magic  = 0x31706d75'64727873ull; // "sxrdump1", little-endian
+    constexpr uint32 region_dump_format = 1;
 
     // ---- Layout fingerprints ----
     //
@@ -3533,8 +3491,8 @@ namespace styx {
     // a region, computed at compile time. Each layer's includes the layers below it, so a region
     // holding hulls passes geometric::layout_fingerprint(). The CPU level and options change it
     // only where they change a layout (a vec3's size, say).
-    constexpr std::uint64_t layout_basis = 0xcbf29ce484222325ull;
-    constexpr std::uint64_t layout_mix( std::uint64_t h, std::uint64_t v ) {
+    constexpr uint64 layout_basis = 0xcbf29ce484222325ull;
+    constexpr uint64 layout_mix( uint64 h, uint64 v ) {
       for( int i = 0; i < 8; ++i ) {
         h ^= ( v >> ( 8 * i ) ) & 0xff;
         h *= 0x100000001b3ull;
@@ -3546,10 +3504,10 @@ namespace styx {
 #define STYX_LAYOUT_FIELD( h, T, f ) \
   h = styx::mem::layout_mix( styx::mem::layout_mix( h, offsetof( T, f ) ), sizeof( T::f ) )
 
-    constexpr std::uint64_t layout_fingerprint() {
-      std::uint64_t h = layout_basis;
-      h               = layout_mix( h, sizeof( void * ) );
-      h               = layout_mix( h, sizeof( std::size_t ) );
+    constexpr uint64 layout_fingerprint() {
+      uint64 h = layout_basis;
+      h        = layout_mix( h, sizeof( void * ) );
+      h        = layout_mix( h, sizeof( usize ) );
       STYX_LAYOUT_TYPE( h, arena_state );
       STYX_LAYOUT_FIELD( h, arena_state, data );
       STYX_LAYOUT_FIELD( h, arena_state, pos );
@@ -3584,13 +3542,11 @@ namespace styx {
       // room for the bookkeeping of `max_arenas` arenas. An address in use is reported through
       // STYX_MEM_FAIL, then abort; try_place reports it instead. Arenas added later are linked
       // to `tracker` if it isn't null.
-      region(
-        place_at at, std::size_t bytes, std::uint32_t max_arenas, memory_tracker *tracker = nullptr
-      );
+      region( place_at at, usize bytes, uint32 max_arenas, memory_tracker *tracker = nullptr );
       // As the constructor, but an address the OS refuses returns an empty region and placed
       // false (bad sizes still abort).
       static placed_region try_place(
-        place_at at, std::size_t bytes, std::uint32_t max_arenas, memory_tracker *tracker = nullptr
+        place_at at, usize bytes, uint32 max_arenas, memory_tracker *tracker = nullptr
       );
       ~region();
       region( const region & )            = delete;
@@ -3601,31 +3557,30 @@ namespace styx {
       // Adds an arena with a slice of `cap` bytes (rounded up to a page), `initial` committed
       // now and at least `step` more at a time as it fills; the sizes mean what they mean for a
       // growing arena. The reference stays valid for the region's life, across moves.
-      arena_ref add_arena( std::size_t initial, std::size_t step, std::size_t cap );
+      arena_ref add_arena( usize initial, usize step, usize cap );
 
       // As add_arena, sized in elements of T, for an arena that holds one array of T: its
       // typed reference has count(), operator[] and data() as a typed growing arena has.
-      template <class T>
-      typed_arena_ref<T> add_typed_arena( std::size_t initial, std::size_t step, std::size_t cap );
+      template <class T> typed_arena_ref<T> add_typed_arena( usize initial, usize step, usize cap );
       // The i-th arena added, typed. It must hold only T (its position a whole number of T),
       // as one added by add_typed_arena<T> does; anything else is reported through
       // STYX_MEM_FAIL.
-      template <class T> typed_arena_ref<T> typed_arena( std::uint32_t i );
+      template <class T> typed_arena_ref<T> typed_arena( uint32 i );
 
-      std::uint32_t arena_count() const;
-      arena_ref     arena( std::uint32_t i ); // the i-th arena added
-      void          reset( std::uint32_t i ); // ends the lifetime of everything in arena i; O(1)
-      void          reset_and_decommit( std::uint32_t i ); // and gives its pages above initial back
-      void          reset_all();
+      uint32    arena_count() const;
+      arena_ref arena( uint32 i );              // the i-th arena added
+      void      reset( uint32 i );              // ends the lifetime of everything in arena i; O(1)
+      void      reset_and_decommit( uint32 i ); // and gives its pages above initial back
+      void      reset_all();
 
-      void  set_root( std::uint32_t i, void *p ); // i < region_root_count
-      void *root( std::uint32_t i ) const;
+      void  set_root( uint32 i, void *p ); // i < region_root_count
+      void *root( uint32 i ) const;
 
-      char         *base() const;       // the region's address; null when empty
-      std::size_t   size() const;       // its reservation in bytes
-      std::size_t   used() const;       // bytes handed out to the header and arenas
-      std::size_t   space_left() const; // the largest cap add_arena can still take
-      std::uint32_t arenas_left() const;
+      char  *base() const;       // the region's address; null when empty
+      usize  size() const;       // its reservation in bytes
+      usize  used() const;       // bytes handed out to the header and arenas
+      usize  space_left() const; // the largest cap add_arena can still take
+      uint32 arenas_left() const;
 
       void release(); // gives the whole reservation back now; every arena reference ends; empty
 
@@ -3645,11 +3600,11 @@ namespace styx {
       private:
       explicit region( region_header *h, memory_tracker *tracker );
       static restored_region restore_failed(
-        char *base, std::size_t bytes, region_restore_status why, region_layout dumped,
+        char *base, usize bytes, region_restore_status why, region_layout dumped,
         memory_tracker *tracker
       );
       arena_state *states() const;
-      arena_state &state( std::uint32_t i, const char *what ) const;
+      arena_state &state( uint32 i, const char *what ) const;
 
       region_header  *h_;
       memory_tracker *tracker_;
@@ -3679,16 +3634,16 @@ namespace styx {
     namespace helpers {
       // Bytes from the region's start to its first arena slice: the header and max_arenas
       // states, rounded up to a page. 0 when max_arenas is too large for any address space.
-      inline std::size_t region_head_bytes( std::uint32_t max_arenas ) {
-        const std::size_t page = os::info().page_size;
-        const std::size_t raw  = sizeof( region_header ) + alignof( arena_state ) +
-                                 std::size_t( max_arenas ) * sizeof( arena_state );
+      inline usize region_head_bytes( uint32 max_arenas ) {
+        const usize page = os::info().page_size;
+        const usize raw  = sizeof( region_header ) + alignof( arena_state ) +
+                           usize( max_arenas ) * sizeof( arena_state );
         return round_up( raw, page );
       }
 
       inline arena_state *region_states( region_header *h ) {
-        const std::uintptr_t after = reinterpret_cast<std::uintptr_t>( h + 1 );
-        const std::uintptr_t mask  = std::uintptr_t( alignof( arena_state ) - 1 );
+        const uintptr after = reinterpret_cast<uintptr>( h + 1 );
+        const uintptr mask  = uintptr( alignof( arena_state ) - 1 );
         return reinterpret_cast<arena_state *>( ( after + mask ) & ~mask );
       }
 
@@ -3696,10 +3651,10 @@ namespace styx {
       // arenas. Null when the OS refuses (the address in use or misaligned), unless `must`,
       // which reports through STYX_MEM_FAIL. Bad sizes always do.
       inline region_header *make_region(
-        void *address, std::size_t bytes, std::uint32_t max_arenas, bool must
+        void *address, usize bytes, uint32 max_arenas, bool must
       ) {
-        char              msg[192];
-        const std::size_t head = region_head_bytes( max_arenas );
+        char        msg[192];
+        const usize head = region_head_bytes( max_arenas );
         if( bytes > SIZE_MAX / 2 || head >= bytes ) {
           std::snprintf(
             msg, sizeof msg,
@@ -3709,8 +3664,8 @@ namespace styx {
           );
           fail( msg );
         }
-        const std::size_t body = round_up( bytes, os::info().page_size );
-        char             *base = static_cast<char *>( os::reserve_at( address, body ) );
+        const usize body = round_up( bytes, os::info().page_size );
+        char       *base = static_cast<char *>( os::reserve_at( address, body ) );
         if( base != nullptr && !os::commit( base, head ) ) {
           os::release( base, body );
           base = nullptr;
@@ -3731,11 +3686,11 @@ namespace styx {
         h->used           = head;
         h->arena_count    = 0;
         h->arena_capacity = max_arenas;
-        for( std::uint32_t i = 0; i < region_root_count; ++i ) {
+        for( uint32 i = 0; i < region_root_count; ++i ) {
           h->roots[i] = nullptr;
         }
         arena_state *s = region_states( h );
-        for( std::uint32_t i = 0; i < max_arenas; ++i ) {
+        for( uint32 i = 0; i < max_arenas; ++i ) {
           s[i] = empty_state();
         }
         return h;
@@ -3747,7 +3702,7 @@ namespace styx {
           return;
         }
         arena_state *s = region_states( h );
-        for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+        for( uint32 i = 0; i < h->arena_count; ++i ) {
           tracker_list::unlink( s[i] );
           unpoison( s[i].data, s[i].end );
         }
@@ -3755,16 +3710,14 @@ namespace styx {
       }
     } // namespace helpers
 
-    inline region::region(
-      place_at at, std::size_t bytes, std::uint32_t max_arenas, memory_tracker *tracker
-    )
+    inline region::region( place_at at, usize bytes, uint32 max_arenas, memory_tracker *tracker )
     : h_( helpers::make_region( at.address, bytes, max_arenas, true ) ), tracker_( tracker ) {}
 
     inline region::region( region_header *h, memory_tracker *tracker )
     : h_( h ), tracker_( tracker ) {}
 
     inline placed_region region::try_place(
-      place_at at, std::size_t bytes, std::uint32_t max_arenas, memory_tracker *tracker
+      place_at at, usize bytes, uint32 max_arenas, memory_tracker *tracker
     ) {
       region_header *h = helpers::make_region( at.address, bytes, max_arenas, false );
       return placed_region{ region( h, tracker ), h != nullptr };
@@ -3789,7 +3742,7 @@ namespace styx {
 
     inline arena_state *region::states() const { return helpers::region_states( h_ ); }
 
-    inline arena_state &region::state( std::uint32_t i, const char *what ) const {
+    inline arena_state &region::state( uint32 i, const char *what ) const {
       if( h_ == nullptr || i >= h_->arena_count ) {
         char msg[128];
         std::snprintf(
@@ -3801,7 +3754,7 @@ namespace styx {
       return states()[i];
     }
 
-    inline arena_ref region::add_arena( std::size_t initial, std::size_t step, std::size_t cap ) {
+    inline arena_ref region::add_arena( usize initial, usize step, usize cap ) {
       char msg[192];
       if( initial > cap || ( step == 0 && initial < cap ) || cap == 0 ) {
         std::snprintf(
@@ -3821,9 +3774,9 @@ namespace styx {
         );
         helpers::fail( msg );
       }
-      const std::size_t page  = os::info().page_size;
-      const std::size_t slice = helpers::round_up( cap, page );
-      std::size_t       first = helpers::round_up( initial, page );
+      const usize page  = os::info().page_size;
+      const usize slice = helpers::round_up( cap, page );
+      usize       first = helpers::round_up( initial, page );
       if( first > cap ) {
         first = cap; // the whole slice: commit it all, end == cap
       }
@@ -3852,9 +3805,7 @@ namespace styx {
     }
 
     template <class T>
-    typed_arena_ref<T> region::add_typed_arena(
-      std::size_t initial, std::size_t step, std::size_t cap
-    ) {
+    typed_arena_ref<T> region::add_typed_arena( usize initial, usize step, usize cap ) {
       add_arena(
         helpers::element_bytes( initial, sizeof( T ), "region" ),
         helpers::element_bytes( step, sizeof( T ), "region" ),
@@ -3863,7 +3814,7 @@ namespace styx {
       return typed_arena_ref<T>( states()[h_->arena_count - 1] );
     }
 
-    template <class T> typed_arena_ref<T> region::typed_arena( std::uint32_t i ) {
+    template <class T> typed_arena_ref<T> region::typed_arena( uint32 i ) {
       arena_state &s = state( i, "typed_arena" );
       if( s.pos % sizeof( T ) != 0 ) {
         char msg[128];
@@ -3878,38 +3829,36 @@ namespace styx {
       return typed_arena_ref<T>( s );
     }
 
-    inline std::uint32_t region::arena_count() const { return h_ == nullptr ? 0 : h_->arena_count; }
-    inline arena_ref region::arena( std::uint32_t i ) { return arena_ref( state( i, "arena" ) ); }
-    inline void region::reset( std::uint32_t i ) { helpers::rewind_to( state( i, "reset" ), 0 ); }
-    inline void region::reset_and_decommit( std::uint32_t i ) {
+    inline uint32    region::arena_count() const { return h_ == nullptr ? 0 : h_->arena_count; }
+    inline arena_ref region::arena( uint32 i ) { return arena_ref( state( i, "arena" ) ); }
+    inline void      region::reset( uint32 i ) { helpers::rewind_to( state( i, "reset" ), 0 ); }
+    inline void      region::reset_and_decommit( uint32 i ) {
       helpers::reset_and_decommit( state( i, "reset_and_decommit" ) );
     }
     inline void region::reset_all() {
-      for( std::uint32_t i = 0; i < arena_count(); ++i ) {
+      for( uint32 i = 0; i < arena_count(); ++i ) {
         helpers::rewind_to( states()[i], 0 );
       }
     }
 
-    inline void region::set_root( std::uint32_t i, void *p ) {
+    inline void region::set_root( uint32 i, void *p ) {
       if( h_ == nullptr || i >= region_root_count ) {
         helpers::fail( "styx: region: set_root: no such root slot" );
       }
       h_->roots[i] = p;
     }
-    inline void *region::root( std::uint32_t i ) const {
+    inline void *region::root( uint32 i ) const {
       if( h_ == nullptr || i >= region_root_count ) {
         helpers::fail( "styx: region: root: no such root slot" );
       }
       return h_->roots[i];
     }
 
-    inline char       *region::base() const { return h_ == nullptr ? nullptr : h_->base; }
-    inline std::size_t region::size() const { return h_ == nullptr ? 0 : h_->bytes; }
-    inline std::size_t region::used() const { return h_ == nullptr ? 0 : h_->used; }
-    inline std::size_t region::space_left() const {
-      return h_ == nullptr ? 0 : h_->bytes - h_->used;
-    }
-    inline std::uint32_t region::arenas_left() const {
+    inline char  *region::base() const { return h_ == nullptr ? nullptr : h_->base; }
+    inline usize  region::size() const { return h_ == nullptr ? 0 : h_->bytes; }
+    inline usize  region::used() const { return h_ == nullptr ? 0 : h_->used; }
+    inline usize  region::space_left() const { return h_ == nullptr ? 0 : h_->bytes - h_->used; }
+    inline uint32 region::arenas_left() const {
       return h_ == nullptr ? 0 : h_->arena_capacity - h_->arena_count;
     }
 
@@ -3929,7 +3878,7 @@ namespace styx {
       d.page_size      = os::info().page_size;
       d.styx_layout    = layout.styx;
       d.caller_layout  = layout.caller;
-      d.base           = reinterpret_cast<std::uintptr_t>( h_->base );
+      d.base           = reinterpret_cast<uintptr>( h_->base );
       d.bytes          = h_->bytes;
       d.head_bytes     = helpers::region_head_bytes( h_->arena_capacity );
       d.arena_count    = h_->arena_count;
@@ -3938,7 +3887,7 @@ namespace styx {
         return false;
       }
       const arena_state *s = states();
-      for( std::uint32_t i = 0; i < h_->arena_count; ++i ) {
+      for( uint32 i = 0; i < h_->arena_count; ++i ) {
         if( s[i].pos != 0 && !write( context, s[i].data, s[i].pos ) ) {
           return false;
         }
@@ -3951,19 +3900,19 @@ namespace styx {
       // header against the dump header and each arena's bookkeeping against the region's
       // bounds, so a damaged dump can't make the restore commit or read outside the region.
       inline bool region_head_sane( const region_header *h, const region_dump_header &d ) {
-        const std::uintptr_t base = std::uintptr_t( d.base );
+        const uintptr base = uintptr( d.base );
         if(
-          h->magic != region_magic || reinterpret_cast<std::uintptr_t>( h->base ) != base ||
+          h->magic != region_magic || reinterpret_cast<uintptr>( h->base ) != base ||
           h->bytes != d.bytes || h->arena_count != d.arena_count ||
           h->arena_capacity != d.arena_capacity || h->used < d.head_bytes || h->used > d.bytes
         ) {
           return false;
         }
-        const std::size_t  page  = os::info().page_size;
+        const usize        page  = os::info().page_size;
         const arena_state *s     = region_states( const_cast<region_header *>( h ) );
-        std::uintptr_t     slice = base + d.head_bytes; // where arena i's slice must start
-        for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
-          const std::uintptr_t data = reinterpret_cast<std::uintptr_t>( s[i].data );
+        uintptr            slice = base + d.head_bytes; // where arena i's slice must start
+        for( uint32 i = 0; i < h->arena_count; ++i ) {
+          const uintptr data = reinterpret_cast<uintptr>( s[i].data );
           if(
             data != slice || s[i].reserved != round_up( s[i].cap, page ) || s[i].cap == 0 ||
             s[i].pos > s[i].end || s[i].end > s[i].cap ||
@@ -3980,7 +3929,7 @@ namespace styx {
 
     // Gives back a reservation a failed restore made, and says why it failed.
     inline restored_region region::restore_failed(
-      char *base, std::size_t bytes, region_restore_status why, region_layout dumped,
+      char *base, usize bytes, region_restore_status why, region_layout dumped,
       memory_tracker *tracker
     ) {
       if( base != nullptr ) {
@@ -4019,25 +3968,25 @@ namespace styx {
       ) {
         return restore_failed( nullptr, 0, region_corrupt, dumped, tracker );
       }
-      const std::size_t bytes = std::size_t( d.bytes );
-      char             *base =
+      const usize bytes = usize( d.bytes );
+      char       *base =
         static_cast<char *>( os::reserve_at( reinterpret_cast<void *>( d.base ), bytes ) );
       if( base == nullptr ) {
         return restore_failed( nullptr, 0, region_address_in_use, dumped, tracker );
       }
-      if( !os::commit( base, std::size_t( d.head_bytes ) ) ) {
+      if( !os::commit( base, usize( d.head_bytes ) ) ) {
         helpers::fail( "styx: region: restore: the OS refused to commit the region's head" );
       }
-      if( !read( context, base, std::size_t( d.head_bytes ) ) ) {
+      if( !read( context, base, usize( d.head_bytes ) ) ) {
         return restore_failed( base, bytes, region_read_failed, dumped, tracker );
       }
       region_header *h = reinterpret_cast<region_header *>( base );
       if( !helpers::region_head_sane( h, d ) ) {
         return restore_failed( base, bytes, region_corrupt, dumped, tracker );
       }
-      const std::size_t page = os::info().page_size;
-      arena_state      *s    = helpers::region_states( h );
-      for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+      const usize  page = os::info().page_size;
+      arena_state *s    = helpers::region_states( h );
+      for( uint32 i = 0; i < h->arena_count; ++i ) {
         s[i].link = arena_link{ nullptr, nullptr, nullptr };
         if( s[i].end != 0 && !os::commit( s[i].data, helpers::round_up( s[i].end, page ) ) ) {
           helpers::fail( "styx: region: restore: the OS refused to commit an arena" );
@@ -4047,7 +3996,7 @@ namespace styx {
           return restore_failed( base, bytes, region_read_failed, dumped, tracker );
         }
       }
-      for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+      for( uint32 i = 0; i < h->arena_count; ++i ) {
         helpers::tracker_list::link( s[i], tracker );
       }
       return restored_region{ region( h, tracker ), region_restored, dumped };
@@ -4094,7 +4043,7 @@ namespace styx {
   namespace col {
     namespace helpers {
       // A push past a fixed array's capacity: reported through STYX_MEM_FAIL, then abort.
-      [[noreturn]] inline void array_full( std::size_t capacity ) {
+      [[noreturn]] inline void array_full( usize capacity ) {
         char msg[160];
         std::snprintf( msg, sizeof msg, "styx: fixed_array full: capacity %zu", capacity );
         mem::helpers::fail( msg );
@@ -4102,8 +4051,8 @@ namespace styx {
 
       // The largest power of two of elements of `size` bytes that fits in `block_bytes`, at
       // least 1.
-      constexpr std::size_t elements_per_block( std::size_t size, std::size_t block_bytes ) {
-        std::size_t n = 1;
+      constexpr usize elements_per_block( usize size, usize block_bytes ) {
+        usize n = 1;
         while( n * 2 * size <= block_bytes ) {
           n *= 2;
         }
@@ -4111,16 +4060,16 @@ namespace styx {
       }
 
       // log2 of a power of two.
-      constexpr std::size_t log2( std::size_t power_of_two ) {
-        std::size_t s = 0;
-        while( ( std::size_t( 1 ) << s ) < power_of_two ) {
+      constexpr usize log2( usize power_of_two ) {
+        usize s = 0;
+        while( ( usize( 1 ) << s ) < power_of_two ) {
           ++s;
         }
         return s;
       }
 
       // A size given to a block array whose size is fixed at compile time, and not the same.
-      [[noreturn]] inline void block_size_mismatch( std::size_t given, std::size_t fixed ) {
+      [[noreturn]] inline void block_size_mismatch( usize given, usize fixed ) {
         char msg[160];
         std::snprintf(
           msg, sizeof msg, "styx: block_array: block size %zu given, fixed at %zu", given, fixed
@@ -4131,11 +4080,11 @@ namespace styx {
       // A block array's elements per block and its log2: constants when the block size is fixed
       // at compile time (BlockBytes > 0), so indexing shifts and masks by immediates; fields set
       // from the size given at run time when BlockBytes is 0.
-      template <class T, std::size_t BlockBytes> struct block_geometry {
-        static constexpr std::size_t per_block = elements_per_block( sizeof( T ), BlockBytes );
-        static constexpr std::size_t shift     = log2( per_block );
+      template <class T, usize BlockBytes> struct block_geometry {
+        static constexpr usize per_block = elements_per_block( sizeof( T ), BlockBytes );
+        static constexpr usize shift     = log2( per_block );
 
-        explicit block_geometry( std::size_t block_bytes ) {
+        explicit block_geometry( usize block_bytes ) {
           if( block_bytes != BlockBytes ) {
             block_size_mismatch( block_bytes, BlockBytes );
           }
@@ -4143,29 +4092,29 @@ namespace styx {
       };
 
       template <class T> struct block_geometry<T, 0> {
-        std::size_t per_block; // elements per block, a power of two
-        std::size_t shift;     // log2( per_block )
+        usize per_block; // elements per block, a power of two
+        usize shift;     // log2( per_block )
 
-        explicit block_geometry( std::size_t block_bytes )
+        explicit block_geometry( usize block_bytes )
         : per_block( elements_per_block( sizeof( T ), block_bytes ) ), shift( log2( per_block ) ) {}
       };
 
       // A block array's directory of block pointers.
       struct directory {
-        void      **blocks;
-        std::size_t cap;
+        void **blocks;
+        usize  cap;
       };
 
       // Room for one more block pointer: the same directory, or a new one twice as large (4 to
       // start) with the `count` pointers copied over. The old one stays until the arena's reset.
       inline directory grow_directory(
-        mem::arena_ref a, void **blocks, std::size_t count, std::size_t cap, const char *kind
+        mem::arena_ref a, void **blocks, usize count, usize cap, const char *kind
       ) {
         if( count < cap ) {
           return directory{ blocks, cap };
         }
-        const std::size_t new_cap = cap != 0 ? cap * 2 : 4;
-        void            **d       = static_cast<void **>( a.push_bytes(
+        const usize new_cap = cap != 0 ? cap * 2 : 4;
+        void      **d       = static_cast<void **>( a.push_bytes(
           mem::helpers::element_bytes( new_cap, sizeof( void * ), kind ), alignof( void * )
         ) );
         if( count != 0 ) {
@@ -4190,7 +4139,7 @@ namespace styx {
   namespace col {
     namespace helpers {
       // An index below `count`, or a report naming the collection `kind`.
-      inline void check_index( std::size_t i, std::size_t count, const char *kind ) {
+      inline void check_index( usize i, usize count, const char *kind ) {
 #if defined( STYX_MEM_CHECK )
         if( i >= count ) {
           char msg[160];
@@ -4209,7 +4158,7 @@ namespace styx {
       // A collection holding memory from `a` (data non-null) checks that the arena hasn't been
       // reset or released since it took it, when the count was `resets`.
       inline void check_resets(
-        mem::arena_ref a, const void *data, std::size_t resets, const char *kind
+        mem::arena_ref a, const void *data, usize resets, const char *kind
       ) {
 #if defined( STYX_MEM_CHECK )
         if( data != nullptr && a.reset_count() != resets ) {
@@ -4236,10 +4185,10 @@ namespace styx {
     // Built as an aggregate: slice<int>{ p, n }. operator[] checks the index under
     // STYX_MEM_CHECK; begin and end make it usable in a range-for loop.
     template <class T> struct slice {
-      T          *data;
-      std::size_t count;
+      T    *data;
+      usize count;
 
-      T &operator[]( std::size_t i ) const {
+      T &operator[]( usize i ) const {
         helpers::check_index( i, count, "slice" );
         return data[i];
       }
@@ -4284,11 +4233,11 @@ namespace styx {
 
       mem::arena_ref arena;
       T             *data;
-      std::size_t    count;
-      std::size_t    cap;
-      std::size_t    resets; // the arena's reset count when data was taken
+      usize          count;
+      usize          cap;
+      usize          resets; // the arena's reset count when data was taken
 
-      fixed_array( mem::arena_ref a, std::size_t capacity )
+      fixed_array( mem::arena_ref a, usize capacity )
       : arena( a ),
         data(
           static_cast<T *>( a.push_bytes(
@@ -4328,7 +4277,7 @@ namespace styx {
 
       // Ends the last n elements, whose memory the next pushes reuse; false, changing nothing,
       // when fewer are there.
-      bool pop( std::size_t n = 1 ) {
+      bool pop( usize n = 1 ) {
         if( n > count ) {
           return false;
         }
@@ -4340,7 +4289,7 @@ namespace styx {
       // Ends every element, as block_array's clear() does.
       void clear() { count = 0; }
 
-      T &operator[]( std::size_t i ) const {
+      T &operator[]( usize i ) const {
         helpers::check_resets( arena, data, resets, "fixed_array" );
         helpers::check_index( i, count, "fixed_array" );
         return data[i];
@@ -4382,7 +4331,7 @@ namespace styx {
     // block_reads); read everything block by block instead, which is as fast as a contiguous
     // array:
     //
-    //   for( std::size_t k = 0; k < a.blocks; ++k ) {
+    //   for( usize k = 0; k < a.blocks; ++k ) {
     //     for( particle &p : a.block( k ) ) { ... }
     //   }
     //
@@ -4396,7 +4345,7 @@ namespace styx {
     // reuse, and count fills blocks of the dir_cap the directory has room for. Blocks of 1 KB
     // or more start on a 64-byte line; smaller ones only as T needs, so tiny blocks waste
     // nothing on padding.
-    template <class T, std::size_t BlockBytes = 4096>
+    template <class T, usize BlockBytes = 4096>
     struct block_array : helpers::block_geometry<T, BlockBytes> {
       static_assert(
         std::is_trivially_destructible<T>::value,
@@ -4408,16 +4357,16 @@ namespace styx {
 
       mem::arena_ref arena;
       void         **dir;     // the blocks, each T[per_block]; null before the first push
-      std::size_t    blocks;  // blocks in use
-      std::size_t    taken;   // blocks taken from the arena: in use, then kept by clear()
-      std::size_t    dir_cap; // block pointers the directory has room for
-      std::size_t    count;   // elements
-      std::size_t    resets;  // the arena's reset count when the directory was first taken
+      usize          blocks;  // blocks in use
+      usize          taken;   // blocks taken from the arena: in use, then kept by clear()
+      usize          dir_cap; // block pointers the directory has room for
+      usize          count;   // elements
+      usize          resets;  // the arena's reset count when the directory was first taken
 
       // block_bytes is needed only with BlockBytes 0; otherwise it must be BlockBytes, so that
       // code can pass the size to an array of either kind.
       explicit block_array(
-        mem::arena_ref a, std::size_t block_bytes = BlockBytes != 0 ? BlockBytes : 4096
+        mem::arena_ref a, usize block_bytes = BlockBytes != 0 ? BlockBytes : 4096
       )
       : geometry( block_bytes ), arena( a ), dir( nullptr ), blocks( 0 ), taken( 0 ), dir_cap( 0 ),
         count( 0 ), resets( a.reset_count() ) {}
@@ -4450,7 +4399,7 @@ namespace styx {
 
       // Ends the last n elements, keeping their blocks for the pushes that follow; false,
       // changing nothing, when fewer are there.
-      bool pop( std::size_t n = 1 ) {
+      bool pop( usize n = 1 ) {
         if( n > count ) {
           return false;
         }
@@ -4470,14 +4419,14 @@ namespace styx {
         blocks = 0;
       }
 
-      T &operator[]( std::size_t i ) const {
+      T &operator[]( usize i ) const {
         helpers::check_resets( arena, dir, resets, "block_array" );
         helpers::check_index( i, count, "block_array" );
         return static_cast<T *>( dir[i >> shift] )[i & ( per_block - 1 )];
       }
 
       // Block k's elements: per_block of them, fewer in the last block.
-      slice<T> block( std::size_t k ) const {
+      slice<T> block( usize k ) const {
         helpers::check_index( k, blocks, "block_array block" );
         return slice<T>{
           static_cast<T *>( dir[k] ), k + 1 < blocks ? per_block : count - ( k << shift )
@@ -4494,7 +4443,7 @@ namespace styx {
       }
       T *slot() {
         helpers::check_resets( arena, dir, resets, "block_array" );
-        const std::size_t in_block = count & ( per_block - 1 );
+        const usize in_block = count & ( per_block - 1 );
         if( in_block == 0 ) {
           if( blocks == taken ) {
             if( dir == nullptr ) {
@@ -4502,11 +4451,11 @@ namespace styx {
             }
             const helpers::directory d =
               helpers::grow_directory( arena, dir, taken, dir_cap, "block_array" );
-            dir                     = d.blocks;
-            dir_cap                 = d.cap;
-            const std::size_t bytes = per_block * sizeof( T );
-            const std::size_t line  = bytes >= 1024 && alignof( T ) < 64 ? 64 : alignof( T );
-            dir[taken]              = arena.push_bytes( bytes, line );
+            dir               = d.blocks;
+            dir_cap           = d.cap;
+            const usize bytes = per_block * sizeof( T );
+            const usize line  = bytes >= 1024 && alignof( T ) < 64 ? 64 : alignof( T );
+            dir[taken]        = arena.push_bytes( bytes, line );
             ++taken;
           }
           ++blocks;
@@ -4552,21 +4501,17 @@ namespace styx {
   namespace col {
     namespace helpers {
       struct slot_table {
-        std::uint64_t *slots; // null before the first insert
-        std::size_t    mask;  // slot count - 1; the slot count is a power of two
-        std::size_t    used;  // slots not empty: live and erased
+        uint64 *slots; // null before the first insert
+        usize   mask;  // slot count - 1; the slot count is a power of two
+        usize   used;  // slots not empty: live and erased
       };
 
-      inline std::uint32_t live_tag( std::uint64_t hash ) {
-        return std::uint32_t( hash >> 32 ) | 1u;
-      }
-      inline std::uint32_t erased_tag( std::uint32_t tag ) {
-        const std::uint32_t t = tag & ~1u;
+      inline uint32 live_tag( uint64 hash ) { return uint32( hash >> 32 ) | 1u; }
+      inline uint32 erased_tag( uint32 tag ) {
+        const uint32 t = tag & ~1u;
         return t != 0 ? t : 2u; // never 0, which would end probes early
       }
-      inline std::size_t home_slot( std::uint32_t tag, std::size_t mask ) {
-        return std::size_t( tag >> 1 ) & mask;
-      }
+      inline usize home_slot( uint32 tag, usize mask ) { return usize( tag >> 1 ) & mask; }
 
       // Whether one more slot can be used without passing 3/4 full.
       inline bool slots_have_room( const slot_table &t ) {
@@ -4577,24 +4522,23 @@ namespace styx {
       // least 16 slots; the old table's live slots are placed into it and the old one is left
       // in the arena. Adds the bytes taken to `bytes`.
       inline slot_table rebuild_slots(
-        mem::arena_ref a, const slot_table &old, std::size_t live, std::size_t *bytes
+        mem::arena_ref a, const slot_table &old, usize live, usize *bytes
       ) {
-        std::size_t n = 16;
+        usize n = 16;
         while( live * 8 > n * 3 ) {
           n *= 2;
         }
-        if( n > ( std::size_t( 1 ) << 32 ) ) {
+        if( n > ( usize( 1 ) << 32 ) ) {
           mem::helpers::fail( "styx: hash_map: more than 2^32 slots" );
         }
-        const std::size_t size =
-          mem::helpers::element_bytes( n, sizeof( std::uint64_t ), "hash_map" );
-        slot_table t{ static_cast<std::uint64_t *>( a.push_bytes_zeroed( size, 64 ) ), n - 1, 0 };
+        const usize size = mem::helpers::element_bytes( n, sizeof( uint64 ), "hash_map" );
+        slot_table  t{ static_cast<uint64 *>( a.push_bytes_zeroed( size, 64 ) ), n - 1, 0 };
         *bytes += size;
         if( old.slots != nullptr ) {
-          for( std::size_t i = 0; i <= old.mask; ++i ) {
-            const std::uint64_t s = old.slots[i];
+          for( usize i = 0; i <= old.mask; ++i ) {
+            const uint64 s = old.slots[i];
             if( ( s & 1u ) != 0 ) {
-              std::size_t j = home_slot( std::uint32_t( s ), t.mask );
+              usize j = home_slot( uint32( s ), t.mask );
               while( t.slots[j] != 0 ) {
                 j = ( j + 1 ) & t.mask;
               }
@@ -4607,13 +4551,13 @@ namespace styx {
       }
 
       // The index of the lowest set bit of w, which isn't 0.
-      inline std::size_t lowest_bit( std::uint64_t w ) {
+      inline usize lowest_bit( uint64 w ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
         unsigned long bit;
         _BitScanForward64( &bit, w );
-        return std::size_t( bit );
+        return usize( bit );
 #elif defined( __GNUC__ ) || defined( __clang__ )
-        return std::size_t( __builtin_ctzll( w ) );
+        return usize( __builtin_ctzll( w ) );
 #else
 #error "styx: lowest_bit needs a count of trailing zero bits for this compiler"
 #endif
@@ -4639,14 +4583,14 @@ namespace styx {
     // is promised, since it may point into the middle of other text. data is never null.
     struct str_slice {
       const char *data;
-      std::size_t size;
+      usize       size;
 
       str_slice();                                   // empty
       str_slice( const char *z );                    // a zero-terminated string, such as a literal
-      str_slice( const char *p, std::size_t n );     // n bytes at p
+      str_slice( const char *p, usize n );           // n bytes at p
       explicit str_slice( slice<const char> bytes ); // bytes taken to be text
 
-      char operator[]( std::size_t i ) const; // the index is checked under STYX_MEM_CHECK
+      char operator[]( usize i ) const; // the index is checked under STYX_MEM_CHECK
     };
 
     // Finished text: a str_slice whose byte data[size] is zero, so data can go straight to
@@ -4654,9 +4598,9 @@ namespace styx {
     // str_slice, since the piece may not end at the zero. A string_builder or copy() makes one
     // in an arena; a literal is one too. It is never changed.
     struct str : str_slice {
-      str();                               // ""
-      str( const char *z );                // a zero-terminated string, such as a literal
-      str( const char *p, std::size_t n ); // p[n] must be 0 (checked under STYX_MEM_CHECK)
+      str();                         // ""
+      str( const char *z );          // a zero-terminated string, such as a literal
+      str( const char *p, usize n ); // p[n] must be 0 (checked under STYX_MEM_CHECK)
     };
 
     const char       *begin( str_slice s );
@@ -4665,23 +4609,23 @@ namespace styx {
 
     // Pieces. Positions past the end are clamped, so these never fail: take( s, 100 ) of a
     // 5-byte s is s.
-    str_slice take( str_slice s, std::size_t n );                     // the first n bytes
-    str_slice drop( str_slice s, std::size_t n );                     // all but the first n bytes
-    str_slice take_last( str_slice s, std::size_t n );                // the last n bytes
-    str_slice drop_last( str_slice s, std::size_t n );                // all but the last n bytes
-    str_slice sub( str_slice s, std::size_t start, std::size_t end ); // bytes [start, end)
+    str_slice take( str_slice s, usize n );               // the first n bytes
+    str_slice drop( str_slice s, usize n );               // all but the first n bytes
+    str_slice take_last( str_slice s, usize n );          // the last n bytes
+    str_slice drop_last( str_slice s, usize n );          // all but the last n bytes
+    str_slice sub( str_slice s, usize start, usize end ); // bytes [start, end)
     str_slice trim( str_slice s );       // without leading and trailing ASCII white space
     str_slice trim_start( str_slice s ); // without leading ASCII white space
     str_slice trim_end( str_slice s );   // without trailing ASCII white space
 
     // Searching: the index of the first (or last) match, or s.size when there is none, so
     // take( s, find( s, ',' ) ) is everything before the first comma, or all of s.
-    std::size_t find( str_slice s, char c );
-    std::size_t find( str_slice s, str_slice what ); // an empty `what` is found at 0
-    std::size_t find_last( str_slice s, char c );
-    bool        contains( str_slice s, str_slice what );
-    bool        starts_with( str_slice s, str_slice prefix );
-    bool        ends_with( str_slice s, str_slice suffix );
+    usize find( str_slice s, char c );
+    usize find( str_slice s, str_slice what ); // an empty `what` is found at 0
+    usize find_last( str_slice s, char c );
+    bool  contains( str_slice s, str_slice what );
+    bool  starts_with( str_slice s, str_slice prefix );
+    bool  ends_with( str_slice s, str_slice suffix );
 
     // s cut at the first separator: the text before it and after it, and whether there was
     // one. Without a separator, before is all of s and after is empty. Splitting a line into
@@ -4733,21 +4677,21 @@ namespace styx {
     // its size in bytes. Bytes that aren't valid UTF-8 (a stray continuation byte, a cut-off or
     // overlong sequence, a surrogate, a value above U+10FFFF) decode one byte at a time as
     // U+FFFD with valid false, so a walk always moves on:
-    //   for( std::size_t i = 0; i < s.size; i += decode_utf8( s, i ).size ) { ... }
+    //   for( usize i = 0; i < s.size; i += decode_utf8( s, i ).size ) { ... }
     // encode_utf8 gives a code point's bytes (U+FFFD for one that isn't a valid character).
     struct code_point {
-      char32_t    value;
-      std::size_t size;
-      bool        valid;
+      char32_t value;
+      usize    size;
+      bool     valid;
     };
     struct utf8_bytes {
-      char        bytes[4];
-      std::size_t size;
+      char  bytes[4];
+      usize size;
     };
-    code_point  decode_utf8( str_slice s, std::size_t i );
-    utf8_bytes  encode_utf8( char32_t c );
-    bool        valid_utf8( str_slice s );
-    std::size_t count_code_points( str_slice s ); // an invalid byte counts as one
+    code_point decode_utf8( str_slice s, usize i );
+    utf8_bytes encode_utf8( char32_t c );
+    bool       valid_utf8( str_slice s );
+    usize      count_code_points( str_slice s ); // an invalid byte counts as one
 
     // s copied into the arena with a zero byte after it.
     str copy( mem::arena_ref a, str_slice s );
@@ -4786,7 +4730,7 @@ namespace styx {
       // vectorises and sets up in front of the map's probe, costing every find): two or four
       // overlapping 8-byte words, two overlapping 4-byte words, or the bytes that also tell texts
       // below 4 bytes apart in hash().
-      inline bool same_short( const char *a, const char *b, std::size_t n ) {
+      inline bool same_short( const char *a, const char *b, usize n ) {
         if( n >= 8 ) {
           uint64 d = ( load<uint64>( a ) ^ load<uint64>( b ) ) |
                      ( load<uint64>( a + n - 8 ) ^ load<uint64>( b + n - 8 ) );
@@ -4837,9 +4781,9 @@ namespace styx {
                                        "8081828384858687888990919293949596979899";
 
       // The number of decimal digits of v (1 to 20).
-      inline std::size_t digit_count( uint64 v ) {
-        std::size_t n = 1;
-        uint64      p = 10;
+      inline usize digit_count( uint64 v ) {
+        usize  n = 1;
+        uint64 p = 10;
         while( n < 20 && v >= p ) {
           ++n;
           p *= 10;
@@ -4848,11 +4792,11 @@ namespace styx {
       }
 
       // Writes v's digits at p, two at a time from the end; returns how many (at most 20).
-      inline std::size_t format_uint( char *p, uint64 v ) {
-        const std::size_t n = digit_count( v );
-        char             *e = p + n;
+      inline usize format_uint( char *p, uint64 v ) {
+        const usize n = digit_count( v );
+        char       *e = p + n;
         while( v >= 100 ) {
-          const std::size_t r = std::size_t( v % 100 );
+          const usize r = usize( v % 100 );
           v /= 100;
           e -= 2;
           e[0] = k_digit_pairs[2 * r];
@@ -4869,7 +4813,7 @@ namespace styx {
       }
 
       // As format_uint, with a '-' for a negative v; at most 20 bytes.
-      inline std::size_t format_int( char *p, int64 v ) {
+      inline usize format_int( char *p, int64 v ) {
         if( v < 0 ) {
           p[0] = '-';
           return 1 + format_uint( p + 1, 0 - uint64( v ) );
@@ -4879,21 +4823,21 @@ namespace styx {
 
       // A string builder's buffer: its bytes and how many it can hold.
       struct text_block {
-        char       *data;
-        std::size_t cap;
+        char *data;
+        usize cap;
       };
 
       // The smallest buffer a builder starts with.
-      constexpr std::size_t k_min_text_block = 32;
+      constexpr usize k_min_text_block = 32;
 
       // A buffer of at least `need` bytes holding the `size` bytes of `data` (null when there is
       // none yet, cap 0): twice the capacity, or `need` if more. It grows in place when the
       // buffer is still the arena's last push, and otherwise is a new push with the bytes copied
       // over; the old buffer stays until the arena's reset.
       inline text_block grow_text(
-        mem::arena_ref a, char *data, std::size_t size, std::size_t cap, std::size_t need
+        mem::arena_ref a, char *data, usize size, usize cap, usize need
       ) {
-        std::size_t new_cap = cap * 2;
+        usize new_cap = cap * 2;
         if( new_cap < need ) {
           new_cap = need;
         }
@@ -4919,17 +4863,17 @@ namespace styx {
 
     inline str_slice::str_slice() : data( "" ), size( 0 ) {}
     inline str_slice::str_slice( const char *z ) : data( z ), size( std::strlen( z ) ) {}
-    inline str_slice::str_slice( const char *p, std::size_t n ) : data( p ), size( n ) {}
+    inline str_slice::str_slice( const char *p, usize n ) : data( p ), size( n ) {}
     inline str_slice::str_slice( slice<const char> bytes )
     : data( bytes.count != 0 ? bytes.data : "" ), size( bytes.count ) {}
-    inline char str_slice::operator[]( std::size_t i ) const {
+    inline char str_slice::operator[]( usize i ) const {
       helpers::check_index( i, size, "str_slice" );
       return data[i];
     }
 
     inline str::str() : str_slice() {}
     inline str::str( const char *z ) : str_slice( z ) {}
-    inline str::str( const char *p, std::size_t n ) : str_slice( p, n ) {
+    inline str::str( const char *p, usize n ) : str_slice( p, n ) {
 #if defined( STYX_MEM_CHECK )
       if( p[n] != 0 ) {
         mem::helpers::fail( "styx: str: the byte after the end is not zero" );
@@ -4943,33 +4887,33 @@ namespace styx {
 
     // Pieces
 
-    inline str_slice take( str_slice s, std::size_t n ) {
+    inline str_slice take( str_slice s, usize n ) {
       return str_slice( s.data, n < s.size ? n : s.size );
     }
-    inline str_slice drop( str_slice s, std::size_t n ) {
-      const std::size_t k = n < s.size ? n : s.size;
+    inline str_slice drop( str_slice s, usize n ) {
+      const usize k = n < s.size ? n : s.size;
       return str_slice( s.data + k, s.size - k );
     }
-    inline str_slice take_last( str_slice s, std::size_t n ) {
+    inline str_slice take_last( str_slice s, usize n ) {
       return drop( s, s.size - ( n < s.size ? n : s.size ) );
     }
-    inline str_slice drop_last( str_slice s, std::size_t n ) {
+    inline str_slice drop_last( str_slice s, usize n ) {
       return take( s, s.size - ( n < s.size ? n : s.size ) );
     }
-    inline str_slice sub( str_slice s, std::size_t start, std::size_t end ) {
-      const std::size_t e = end < s.size ? end : s.size;
-      const std::size_t b = start < e ? start : e;
+    inline str_slice sub( str_slice s, usize start, usize end ) {
+      const usize e = end < s.size ? end : s.size;
+      const usize b = start < e ? start : e;
       return str_slice( s.data + b, e - b );
     }
     inline str_slice trim_start( str_slice s ) {
-      std::size_t i = 0;
+      usize i = 0;
       while( i < s.size && helpers::is_space( s.data[i] ) ) {
         ++i;
       }
       return str_slice( s.data + i, s.size - i );
     }
     inline str_slice trim_end( str_slice s ) {
-      std::size_t n = s.size;
+      usize n = s.size;
       while( n > 0 && helpers::is_space( s.data[n - 1] ) ) {
         --n;
       }
@@ -4979,28 +4923,28 @@ namespace styx {
 
     // Searching
 
-    inline std::size_t find( str_slice s, char c ) {
+    inline usize find( str_slice s, char c ) {
       if( s.size == 0 ) {
         return 0;
       }
       const void *p = std::memchr( s.data, c, s.size );
-      return p != nullptr ? std::size_t( static_cast<const char *>( p ) - s.data ) : s.size;
+      return p != nullptr ? usize( static_cast<const char *>( p ) - s.data ) : s.size;
     }
-    inline std::size_t find( str_slice s, str_slice what ) {
+    inline usize find( str_slice s, str_slice what ) {
       if( what.size == 0 ) {
         return 0;
       }
       if( what.size > s.size ) {
         return s.size;
       }
-      const std::size_t last = s.size - what.size; // the last start that fits
-      std::size_t       i    = 0;
+      const usize last = s.size - what.size; // the last start that fits
+      usize       i    = 0;
       while( i <= last ) {
         const void *p = std::memchr( s.data + i, what.data[0], last - i + 1 );
         if( p == nullptr ) {
           return s.size;
         }
-        i = std::size_t( static_cast<const char *>( p ) - s.data );
+        i = usize( static_cast<const char *>( p ) - s.data );
         if( mem::equal( s.data + i, what.data, what.size ) ) {
           return i;
         }
@@ -5008,8 +4952,8 @@ namespace styx {
       }
       return s.size;
     }
-    inline std::size_t find_last( str_slice s, char c ) {
-      for( std::size_t i = s.size; i > 0; --i ) {
+    inline usize find_last( str_slice s, char c ) {
+      for( usize i = s.size; i > 0; --i ) {
         if( s.data[i - 1] == c ) {
           return i - 1;
         }
@@ -5028,14 +4972,14 @@ namespace styx {
     }
 
     inline cut_res cut( str_slice s, char sep ) {
-      const std::size_t i = find( s, sep );
+      const usize i = find( s, sep );
       if( i == s.size ) {
         return cut_res{ s, str_slice( s.data + s.size, 0 ), false };
       }
       return cut_res{ take( s, i ), drop( s, i + 1 ), true };
     }
     inline cut_res cut( str_slice s, str_slice sep ) {
-      const std::size_t i = find( s, sep );
+      const usize i = find( s, sep );
       if( i == s.size && sep.size != 0 ) {
         return cut_res{ s, str_slice( s.data + s.size, 0 ), false };
       }
@@ -5045,8 +4989,8 @@ namespace styx {
     // Comparing and hashing
 
     inline int compare( str_slice a, str_slice b ) {
-      const std::size_t n = a.size < b.size ? a.size : b.size;
-      const int         c = mem::compare( a.data, b.data, n );
+      const usize n = a.size < b.size ? a.size : b.size;
+      const int   c = mem::compare( a.data, b.data, n );
       if( c != 0 ) {
         return c;
       }
@@ -5056,7 +5000,7 @@ namespace styx {
     // memcmp cost the hash map about 3 ns per hit with clang and MSVC. Longer ones go to
     // mem::equal.
     STYX_FORCE_INLINE bool operator==( str_slice a, str_slice b ) {
-      const std::size_t n = a.size;
+      const usize n = a.size;
       if( n != b.size ) {
         return false;
       }
@@ -5076,7 +5020,7 @@ namespace styx {
       const uint64 k1 = 0x9e3779b97f4a7c15ull;
       const uint64 k2 = 0xd6e8feb86659fd93ull;
       const char  *p  = s.data;
-      std::size_t  n  = s.size;
+      usize        n  = s.size;
       uint64       h  = helpers::mul_fold( uint64( n ) ^ k1, k2 );
       while( n > 8 ) {
         uint64 w;
@@ -5107,7 +5051,7 @@ namespace styx {
       if( r.ec != std::errc() ) {
         return parsed_int64{ 0, s, false };
       }
-      return parsed_int64{ v, str_slice( r.ptr, std::size_t( s.data + s.size - r.ptr ) ), true };
+      return parsed_int64{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
     }
     inline parsed_uint64 parse_uint64( str_slice s ) {
       uint64                       v = 0;
@@ -5115,7 +5059,7 @@ namespace styx {
       if( r.ec != std::errc() ) {
         return parsed_uint64{ 0, s, false };
       }
-      return parsed_uint64{ v, str_slice( r.ptr, std::size_t( s.data + s.size - r.ptr ) ), true };
+      return parsed_uint64{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
     }
     inline parsed_fp64 parse_fp64( str_slice s ) {
       fp64                         v = 0;
@@ -5123,23 +5067,23 @@ namespace styx {
       if( r.ec != std::errc() ) {
         return parsed_fp64{ 0, s, false };
       }
-      return parsed_fp64{ v, str_slice( r.ptr, std::size_t( s.data + s.size - r.ptr ) ), true };
+      return parsed_fp64{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
     }
 
     // UTF-8
 
-    inline code_point decode_utf8( str_slice s, std::size_t i ) {
+    inline code_point decode_utf8( str_slice s, usize i ) {
       helpers::check_index( i, s.size, "decode_utf8" );
       const code_point     bad  = code_point{ 0xFFFD, 1, false };
       const unsigned char *p    = reinterpret_cast<const unsigned char *>( s.data ) + i;
-      const std::size_t    left = s.size - i;
+      const usize          left = s.size - i;
       const unsigned       c0   = p[0];
       if( c0 < 0x80 ) {
         return code_point{ char32_t( c0 ), 1, true };
       }
-      std::size_t n;
-      char32_t    cp;
-      char32_t    min; // the smallest code point that needs n bytes: below it is overlong
+      usize    n;
+      char32_t cp;
+      char32_t min; // the smallest code point that needs n bytes: below it is overlong
       if( ( c0 & 0xE0 ) == 0xC0 ) {
         n   = 2;
         cp  = c0 & 0x1F;
@@ -5158,7 +5102,7 @@ namespace styx {
       if( left < n ) {
         return bad;
       }
-      for( std::size_t k = 1; k < n; ++k ) {
+      for( usize k = 1; k < n; ++k ) {
         if( ( p[k] & 0xC0 ) != 0x80 ) {
           return bad;
         }
@@ -5198,7 +5142,7 @@ namespace styx {
     }
 
     inline bool valid_utf8( str_slice s ) {
-      std::size_t i = 0;
+      usize i = 0;
       while( i < s.size ) {
         const code_point c = decode_utf8( s, i );
         if( !c.valid ) {
@@ -5209,9 +5153,9 @@ namespace styx {
       return true;
     }
 
-    inline std::size_t count_code_points( str_slice s ) {
-      std::size_t n = 0;
-      for( std::size_t i = 0; i < s.size; i += decode_utf8( s, i ).size ) {
+    inline usize count_code_points( str_slice s ) {
+      usize n = 0;
+      for( usize i = 0; i < s.size; i += decode_utf8( s, i ).size ) {
         ++n;
       }
       return n;
@@ -5249,7 +5193,7 @@ namespace styx {
       }
     };
     template <class K> struct key_hash<K *> {
-      static uint64 of( const K *k ) { return helpers::mix( uint64( std::uintptr_t( k ) ) ); }
+      static uint64 of( const K *k ) { return helpers::mix( uint64( uintptr( k ) ) ); }
     };
     template <> struct key_hash<str_slice> {
       STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }
@@ -5285,7 +5229,7 @@ namespace styx {
     // K and V must be trivially destructible. The map holds an arena_ref and must not outlive
     // a move of its arena; under STYX_MEM_CHECK it checks that the arena wasn't reset under
     // it. It can be moved, which leaves the source empty, but not copied.
-    template <class K, class V, std::size_t EntriesPerBlock = 256> class hash_map {
+    template <class K, class V, usize EntriesPerBlock = 256> class hash_map {
       static_assert(
         std::is_trivially_destructible<K>::value && std::is_trivially_destructible<V>::value,
         "styx arenas never run destructors: K and V must be trivially destructible"
@@ -5306,13 +5250,13 @@ namespace styx {
       };
 
       // Reports, all kept current in constant time.
-      std::size_t count    = 0; // live entries
-      std::size_t appended = 0; // entries ever appended, erased ones included
-      std::size_t bytes    = 0; // bytes taken from the arena, old slot tables included (not the
-                                // padding the arena adds to align them)
+      usize count    = 0; // live entries
+      usize appended = 0; // entries ever appended, erased ones included
+      usize bytes    = 0; // bytes taken from the arena, old slot tables included (not the
+                          // padding the arena adds to align them)
 
       // `reserve` is a hint: that many inserts won't rebuild the slot table.
-      explicit hash_map( mem::arena_ref a, std::size_t reserve = 0 );
+      explicit hash_map( mem::arena_ref a, usize reserve = 0 );
       hash_map( const hash_map & )            = delete;
       hash_map &operator=( const hash_map & ) = delete;
       hash_map( hash_map &&other ) noexcept;
@@ -5327,8 +5271,8 @@ namespace styx {
 
       // Diagnostics: the slot table's size and how many of its slots are used (live and
       // erased). Not part of any promise.
-      std::size_t slot_count() const { return table_.slots != nullptr ? table_.mask + 1 : 0; }
-      std::size_t slots_used() const { return table_.used; }
+      usize slot_count() const { return table_.slots != nullptr ? table_.mask + 1 : 0; }
+      usize slots_used() const { return table_.used; }
 
       // Iteration visits the live entries in insertion order, reading the blocks in order.
       class iterator {
@@ -5345,34 +5289,34 @@ namespace styx {
         bool operator!=( const iterator &o ) const { return !( *this == o ); }
 
         private:
-        void enter( std::size_t k );
+        void enter( usize k );
         void load_word();
         void advance();
 
-        const hash_map      *m_      = nullptr;
-        entry               *e_      = nullptr; // the block's entries; null at the end
-        const std::uint64_t *erased_ = nullptr; // the block's erased words
-        std::uint64_t        w_      = 0;       // live bits of word j_ not visited yet
-        std::size_t          i_      = 0;       // the entry in the block
-        std::size_t          j_      = 0;       // the erased word
-        std::size_t          n_      = 0;       // entries in the block
-        std::size_t          k_      = 0;       // the block
+        const hash_map *m_      = nullptr;
+        entry          *e_      = nullptr; // the block's entries; null at the end
+        const uint64   *erased_ = nullptr; // the block's erased words
+        uint64          w_      = 0;       // live bits of word j_ not visited yet
+        usize           i_      = 0;       // the entry in the block
+        usize           j_      = 0;       // the erased word
+        usize           n_      = 0;       // entries in the block
+        usize           k_      = 0;       // the block
       };
       iterator begin() const;
       iterator end() const { return iterator(); }
 
       private:
       struct block {
-        entry         e[EntriesPerBlock];
-        std::uint64_t erased[( EntriesPerBlock + 63 ) / 64]; // a set bit per erased entry
+        entry  e[EntriesPerBlock];
+        uint64 erased[( EntriesPerBlock + 63 ) / 64]; // a set bit per erased entry
       };
       struct probe {
-        std::size_t slot;  // where the key is, or the empty slot that ends its probe
-        std::size_t index; // the entry's index, when found
-        bool        found;
+        usize slot;  // where the key is, or the empty slot that ends its probe
+        usize index; // the entry's index, when found
+        bool  found;
       };
 
-      entry &at( std::size_t i ) const {
+      entry &at( usize i ) const {
         return static_cast<block *>( dir_[i / EntriesPerBlock] )->e[i % EntriesPerBlock];
       }
       void  check() const { helpers::check_resets( arena_, table_.slots, resets_, "hash_map" ); }
@@ -5384,13 +5328,13 @@ namespace styx {
       mem::arena_ref      arena_;
       helpers::slot_table table_   = { nullptr, 0, 0 };
       void              **dir_     = nullptr; // the entry blocks
-      std::size_t         dir_cap_ = 0;
-      std::size_t         resets_  = 0;
+      usize               dir_cap_ = 0;
+      usize               resets_  = 0;
     };
 
     // A new map on `a` holding `m`'s live entries in the same order, with no erased entries
     // and a slot table sized for them: the way to drop what erases and growth left behind.
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     hash_map<K, V, E> copy_live( mem::arena_ref a, const hash_map<K, V, E> &m );
   } // namespace col
 } // namespace styx
@@ -5401,8 +5345,8 @@ namespace styx {
 
 namespace styx {
   namespace col {
-    template <class K, class V, std::size_t E>
-    hash_map<K, V, E>::hash_map( mem::arena_ref a, std::size_t reserve )
+    template <class K, class V, usize E>
+    hash_map<K, V, E>::hash_map( mem::arena_ref a, usize reserve )
     : arena_( a ), resets_( a.reset_count() ) {
       if( reserve != 0 ) {
         // A table at most 3/8 full for half the reserve is at most 3/4 full for all of it.
@@ -5410,12 +5354,12 @@ namespace styx {
       }
     }
 
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     hash_map<K, V, E>::hash_map( hash_map &&other ) noexcept : arena_( other.arena_ ) {
       take( other );
     }
 
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     hash_map<K, V, E> &hash_map<K, V, E>::operator=( hash_map &&other ) noexcept {
       if( this != &other ) {
         take( other );
@@ -5423,18 +5367,18 @@ namespace styx {
       return *this;
     }
 
-    template <class K, class V, std::size_t E> V *hash_map<K, V, E>::find( const K &k ) const {
+    template <class K, class V, usize E> V *hash_map<K, V, E>::find( const K &k ) const {
       check();
       if( table_.slots == nullptr ) {
         return nullptr;
       }
       // The probe written out rather than through find_slot: MSVC keeps it tighter.
-      const std::uint32_t tag = helpers::live_tag( key_hash<K>::of( k ) );
-      std::size_t         i   = helpers::home_slot( tag, table_.mask );
+      const uint32 tag = helpers::live_tag( key_hash<K>::of( k ) );
+      usize        i   = helpers::home_slot( tag, table_.mask );
       for( ;; ) {
-        const std::uint64_t s = table_.slots[i];
-        if( std::uint32_t( s ) == tag ) {
-          entry &e = at( std::size_t( s >> 32 ) );
+        const uint64 s = table_.slots[i];
+        if( uint32( s ) == tag ) {
+          entry &e = at( usize( s >> 32 ) );
           if( e.key == k ) {
             return &e.value;
           }
@@ -5445,7 +5389,7 @@ namespace styx {
       }
     }
 
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     typename hash_map<K, V, E>::insert_res hash_map<K, V, E>::insert( const K &k, const V &value ) {
       const insert_res r = slot_for( k );
       if( r.inserted ) {
@@ -5454,7 +5398,7 @@ namespace styx {
       return r;
     }
 
-    template <class K, class V, std::size_t E> V &hash_map<K, V, E>::operator[]( const K &k ) {
+    template <class K, class V, usize E> V &hash_map<K, V, E>::operator[]( const K &k ) {
       const insert_res r = slot_for( k );
       if( r.inserted ) {
         new( r.value ) V();
@@ -5462,7 +5406,7 @@ namespace styx {
       return *r.value;
     }
 
-    template <class K, class V, std::size_t E> bool hash_map<K, V, E>::erase( const K &k ) {
+    template <class K, class V, usize E> bool hash_map<K, V, E>::erase( const K &k ) {
       check();
       if( table_.slots == nullptr ) {
         return false;
@@ -5471,17 +5415,15 @@ namespace styx {
       if( !p.found ) {
         return false;
       }
-      const std::uint64_t s = table_.slots[p.slot];
-      table_.slots[p.slot] =
-        ( s & ~std::uint64_t( 0xffffffffu ) ) | helpers::erased_tag( std::uint32_t( s ) );
-      const std::size_t off = p.index % E;
-      static_cast<block *>( dir_[p.index / E] )->erased[off / 64] |= std::uint64_t( 1 )
-                                                                     << ( off % 64 );
+      const uint64 s       = table_.slots[p.slot];
+      table_.slots[p.slot] = ( s & ~uint64( 0xffffffffu ) ) | helpers::erased_tag( uint32( s ) );
+      const usize off      = p.index % E;
+      static_cast<block *>( dir_[p.index / E] )->erased[off / 64] |= uint64( 1 ) << ( off % 64 );
       --count;
       return true;
     }
 
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     typename hash_map<K, V, E>::iterator hash_map<K, V, E>::begin() const {
       check();
       return iterator( this );
@@ -5493,7 +5435,7 @@ namespace styx {
     // of word j_ not visited yet; each step takes its lowest bit, so a random pattern of erased
     // entries costs no mispredicted branch per entry.
 
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     hash_map<K, V, E>::iterator::iterator( const hash_map *m ) : m_( m ) {
       if( m->appended != 0 ) {
         enter( 0 );
@@ -5501,30 +5443,29 @@ namespace styx {
       }
     }
 
-    template <class K, class V, std::size_t E>
-    void hash_map<K, V, E>::iterator::enter( std::size_t k ) {
-      block            *b    = static_cast<block *>( m_->dir_[k] );
-      const std::size_t left = m_->appended - k * E;
-      k_                     = k;
-      e_                     = b->e;
-      erased_                = b->erased;
-      n_                     = left < E ? left : E;
-      j_                     = 0;
+    template <class K, class V, usize E> void hash_map<K, V, E>::iterator::enter( usize k ) {
+      block      *b    = static_cast<block *>( m_->dir_[k] );
+      const usize left = m_->appended - k * E;
+      k_               = k;
+      e_               = b->e;
+      erased_          = b->erased;
+      n_               = left < E ? left : E;
+      j_               = 0;
       load_word();
     }
 
-    template <class K, class V, std::size_t E> void hash_map<K, V, E>::iterator::load_word() {
-      std::uint64_t     w    = ~erased_[j_];
-      const std::size_t rest = n_ - j_ * 64;
+    template <class K, class V, usize E> void hash_map<K, V, E>::iterator::load_word() {
+      uint64      w    = ~erased_[j_];
+      const usize rest = n_ - j_ * 64;
       if( rest < 64 ) {
-        w &= ( std::uint64_t( 1 ) << rest ) - 1;
+        w &= ( uint64( 1 ) << rest ) - 1;
       }
       w_ = w;
     }
 
     // On to the next live entry, or to the end (e_ null). Forced inline: MSVC otherwise calls it
     // per entry with the iterator in memory.
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     STYX_FORCE_INLINE void hash_map<K, V, E>::iterator::advance() {
       while( w_ == 0 ) {
         ++j_;
@@ -5544,17 +5485,17 @@ namespace styx {
 
     // --- private --------------------------------------------------------------------------------
 
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     typename hash_map<K, V, E>::probe hash_map<K, V, E>::find_slot( const K &k ) const {
-      const std::uint32_t tag = helpers::live_tag( key_hash<K>::of( k ) );
-      std::size_t         i   = helpers::home_slot( tag, table_.mask );
+      const uint32 tag = helpers::live_tag( key_hash<K>::of( k ) );
+      usize        i   = helpers::home_slot( tag, table_.mask );
       for( ;; ) {
-        const std::uint64_t s = table_.slots[i];
+        const uint64 s = table_.slots[i];
         if( s == 0 ) {
           return probe{ i, 0, false };
         }
-        if( std::uint32_t( s ) == tag ) {
-          const std::size_t index = std::size_t( s >> 32 );
+        if( uint32( s ) == tag ) {
+          const usize index = usize( s >> 32 );
           if( at( index ).key == k ) {
             return probe{ i, index, true };
           }
@@ -5565,7 +5506,7 @@ namespace styx {
 
     // The value slot of `k`: its own if it is there, else a new entry with the key set and the
     // value not yet constructed.
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     typename hash_map<K, V, E>::insert_res hash_map<K, V, E>::slot_for( const K &k ) {
       check();
       if( table_.slots == nullptr ) {
@@ -5578,25 +5519,24 @@ namespace styx {
       if( p.found ) {
         return insert_res{ &at( p.index ).value, false };
       }
-      const std::size_t index = appended;
+      const usize index = appended;
       if( index % E == 0 ) {
         add_block();
       }
       entry &e = at( index );
       new( &e.key ) K( k );
-      table_.slots[p.slot] =
-        ( std::uint64_t( index ) << 32 ) | helpers::live_tag( key_hash<K>::of( k ) );
+      table_.slots[p.slot] = ( uint64( index ) << 32 ) | helpers::live_tag( key_hash<K>::of( k ) );
       ++table_.used;
       ++appended;
       ++count;
       return insert_res{ &e.value, true };
     }
 
-    template <class K, class V, std::size_t E> void hash_map<K, V, E>::add_block() {
+    template <class K, class V, usize E> void hash_map<K, V, E>::add_block() {
       if( appended >= 0xffffffffu ) {
         helpers::map_too_many_entries();
       }
-      const std::size_t        n = appended / E;
+      const usize              n = appended / E;
       const helpers::directory d = helpers::grow_directory( arena_, dir_, n, dir_cap_, "hash_map" );
       if( d.blocks != dir_ ) {
         bytes += d.cap * sizeof( void * );
@@ -5608,7 +5548,7 @@ namespace styx {
       bytes += sizeof( block );
     }
 
-    template <class K, class V, std::size_t E> void hash_map<K, V, E>::take( hash_map &o ) {
+    template <class K, class V, usize E> void hash_map<K, V, E>::take( hash_map &o ) {
       count      = o.count;
       appended   = o.appended;
       bytes      = o.bytes;
@@ -5625,7 +5565,7 @@ namespace styx {
       o.dir_cap_ = 0;
     }
 
-    template <class K, class V, std::size_t E>
+    template <class K, class V, usize E>
     hash_map<K, V, E> copy_live( mem::arena_ref a, const hash_map<K, V, E> &m ) {
       hash_map<K, V, E> r( a, m.count );
       for( const typename hash_map<K, V, E>::entry &e : m ) {
@@ -5649,11 +5589,11 @@ namespace styx {
   namespace col {
     namespace helpers {
       // The smallest power of two at least n, 0 for 0.
-      inline std::size_t ring_capacity( std::size_t n ) {
+      inline usize ring_capacity( usize n ) {
         if( n == 0 ) {
           return 0;
         }
-        std::size_t c = 1;
+        usize c = 1;
         while( c < n ) {
           c *= 2;
         }
@@ -5661,14 +5601,14 @@ namespace styx {
       }
 
       // A push onto a full ring: reported through STYX_MEM_FAIL, then abort.
-      [[noreturn]] inline void ring_full( const char *kind, std::size_t capacity ) {
+      [[noreturn]] inline void ring_full( const char *kind, usize capacity ) {
         char msg[160];
         std::snprintf( msg, sizeof msg, "styx: %s full: capacity %zu", kind, capacity );
         mem::helpers::fail( msg );
       }
 
       // STYX_MEM_CHECK: a block ring's release to a position outside first .. next.
-      inline void check_release( std::size_t p, std::size_t first, std::size_t next ) {
+      inline void check_release( usize p, usize first, usize next ) {
 #if defined( STYX_MEM_CHECK )
         if( p < first || p > next ) {
           char msg[160];
@@ -5714,11 +5654,11 @@ namespace styx {
 
       mem::arena_ref arena;
       T             *data;
-      std::size_t    cap;    // slots, a power of two (0 for an empty ring)
-      std::size_t    mask;   // cap - 1
-      std::size_t    resets; // the arena's reset count when data was taken
+      usize          cap;    // slots, a power of two (0 for an empty ring)
+      usize          mask;   // cap - 1
+      usize          resets; // the arena's reset count when data was taken
 
-      ring_buffer( mem::arena_ref a, std::size_t capacity )
+      ring_buffer( mem::arena_ref a, usize capacity )
       : arena( a ), data( nullptr ), cap( helpers::ring_capacity( capacity ) ),
         mask( cap != 0 ? cap - 1 : 0 ), resets( a.reset_count() ) {
         if( cap != 0 ) {
@@ -5747,7 +5687,7 @@ namespace styx {
         return *this;
       }
 
-      T &operator[]( std::size_t i ) const {
+      T &operator[]( usize i ) const {
         helpers::check_resets( arena, data, resets, "ring_buffer" );
         helpers::check_index( 0, cap, "ring_buffer" ); // an empty ring has no slots
         return data[i & mask];
@@ -5767,11 +5707,10 @@ namespace styx {
     // reported through STYX_MEM_FAIL, then abort; try_push returns nullptr instead.
     template <class T> struct fifo_queue {
       ring_buffer<T> ring;
-      std::size_t    first; // the front's position
-      std::size_t    next;  // the position the next push takes
+      usize          first; // the front's position
+      usize          next;  // the position the next push takes
 
-      fifo_queue( mem::arena_ref a, std::size_t capacity )
-      : ring( a, capacity ), first( 0 ), next( 0 ) {}
+      fifo_queue( mem::arena_ref a, usize capacity ) : ring( a, capacity ), first( 0 ), next( 0 ) {}
       fifo_queue( const fifo_queue & )            = delete;
       fifo_queue &operator=( const fifo_queue & ) = delete;
       fifo_queue( fifo_queue &&other ) noexcept
@@ -5789,8 +5728,8 @@ namespace styx {
         return *this;
       }
 
-      std::size_t count() const { return next - first; }
-      bool        empty() const { return next == first; }
+      usize count() const { return next - first; }
+      bool  empty() const { return next == first; }
 
       T *push() { return new( slot() ) T; }
       T *push( const T &value ) { return new( slot() ) T( value ); }
@@ -5802,7 +5741,7 @@ namespace styx {
       }
 
       // Ends the n elements at the front; false, changing nothing, when fewer are there.
-      bool pop( std::size_t n = 1 ) {
+      bool pop( usize n = 1 ) {
         if( n > next - first ) {
           return false;
         }
@@ -5816,7 +5755,7 @@ namespace styx {
       void clear() { first = next; }
 
       // The element k places from the front.
-      T &operator[]( std::size_t k ) const {
+      T &operator[]( usize k ) const {
         helpers::check_index( k, next - first, "fifo_queue" );
         return ring[first + k];
       }
@@ -5848,13 +5787,13 @@ namespace styx {
 
       mem::arena_ref arena;
       T             *data;
-      std::size_t    cap;    // elements
-      std::size_t    first;  // the position of the oldest element kept
-      std::size_t    next;   // the position after the newest block
-      std::size_t    slot;   // next % cap, kept so a push needn't divide (cap at a lap's end)
-      std::size_t    resets; // the arena's reset count when data was taken
+      usize          cap;    // elements
+      usize          first;  // the position of the oldest element kept
+      usize          next;   // the position after the newest block
+      usize          slot;   // next % cap, kept so a push needn't divide (cap at a lap's end)
+      usize          resets; // the arena's reset count when data was taken
 
-      block_ring( mem::arena_ref a, std::size_t capacity )
+      block_ring( mem::arena_ref a, usize capacity )
       : arena( a ), data( nullptr ), cap( capacity ), first( 0 ), next( 0 ), slot( 0 ),
         resets( a.reset_count() ) {
         if( cap != 0 ) {
@@ -5886,13 +5825,13 @@ namespace styx {
       }
 
       // n contiguous elements after the newest block, or nullptr when they don't fit.
-      T *try_push( std::size_t n ) {
+      T *try_push( usize n ) {
         helpers::check_resets( arena, data, resets, "block_ring" );
         if( n > cap ) {
           return nullptr;
         }
-        std::size_t at  = next;
-        std::size_t off = slot;
+        usize at  = next;
+        usize off = slot;
         if( off + n > cap ) { // it would cross the ring's end: the next lap
           at += cap - off;
           off = 0;
@@ -5908,7 +5847,7 @@ namespace styx {
         return data + off;
       }
       // The same, reporting a block that doesn't fit through STYX_MEM_FAIL, then abort.
-      T *push( std::size_t n ) {
+      T *push( usize n ) {
         T *b = try_push( n );
         if( b == nullptr ) {
           helpers::ring_full( "block_ring", cap );
@@ -5917,14 +5856,14 @@ namespace styx {
       }
 
       // Ends every element before position p, which must lie between first and next.
-      void release( std::size_t p ) {
+      void release( usize p ) {
         helpers::check_release( p, first, next );
         first = p;
       }
       // Ends every element.
       void clear() { first = next; }
       // Elements kept, counting the ones blocks skipped at a lap's end.
-      std::size_t used() const { return next - first; }
+      usize used() const { return next - first; }
 
       private:
       void empty() {
@@ -5970,27 +5909,27 @@ namespace styx {
       void append( str_slice s ); // also a str
       // A literal, or another char array holding a zero-terminated string. A literal's length
       // is known when compiling, so its copy is inline moves rather than a call.
-      template <std::size_t N> void append( const char ( &z )[N] );
-      void                          append( char c );
+      template <usize N> void append( const char ( &z )[N] );
+      void                    append( char c );
       void append_code_point( char32_t c ); // as UTF-8; U+FFFD for one that isn't a character
       void append_int( int64 v );
       void append_uint( uint64 v );
       void append_fp64( fp64 v ); // the shortest text that reads back as v (std::to_chars)
       void append_fixed( fp64 v, int decimals ); // as printf's "%.*f" (std::to_chars)
 
-      std::size_t size() const;     // bytes appended so far
-      str_slice   contents() const; // the text so far; valid until the next append
-      str         finish();         // the finished text; the builder is then empty
+      usize     size() const;     // bytes appended so far
+      str_slice contents() const; // the text so far; valid until the next append
+      str       finish();         // the finished text; the builder is then empty
 
       private:
-      char *room( std::size_t n ); // where n more bytes go, with one more for the zero after
-      void  grow( std::size_t n ); // room's growth
+      char *room( usize n ); // where n more bytes go, with one more for the zero after
+      void  grow( usize n ); // room's growth
 
       mem::arena_ref arena_;
       char          *data_; // null until the first append after construction or finish()
-      std::size_t    size_;
-      std::size_t    cap_;
-      std::size_t    resets_; // the arena's reset count when data_ was taken
+      usize          size_;
+      usize          cap_;
+      usize          resets_; // the arena's reset count when data_ was taken
     };
   } // namespace col
 } // namespace styx
@@ -6028,14 +5967,14 @@ namespace styx {
     // Forced inline: MSVC called room for every append, which made a join of names 1.4-1.6x as
     // slow as with an inline check and std::memcpy; now it is 0.9-1.0x. grow is left to the
     // compiler: forced out of line it cost clang 0.2-0.6 ns per name (explorations/arena_string).
-    STYX_FORCE_INLINE char *string_builder::room( std::size_t n ) {
+    STYX_FORCE_INLINE char *string_builder::room( usize n ) {
       helpers::check_resets( arena_, data_, resets_, "string_builder" );
       if( n >= cap_ - size_ ) {
         grow( n );
       }
       return data_ + size_;
     }
-    inline void string_builder::grow( std::size_t n ) {
+    inline void string_builder::grow( usize n ) {
       if( data_ == nullptr ) {
         resets_ = arena_.reset_count();
       }
@@ -6057,8 +5996,8 @@ namespace styx {
     // MSVC, which has no way to see that a run-time mem::copy's length is a constant
     // (explorations/arena_string). Another array is copied up to its zero, as a str_slice of it
     // would be; long ones take the run-time copy.
-    template <std::size_t N> STYX_FORCE_INLINE void string_builder::append( const char ( &z )[N] ) {
-      const std::size_t n = std::strlen( z );
+    template <usize N> STYX_FORCE_INLINE void string_builder::append( const char ( &z )[N] ) {
+      const usize n = std::strlen( z );
       if constexpr( N - 1 < mem::copy_large_min ) {
         if( n == N - 1 ) {
           if constexpr( N > 1 ) {
@@ -6078,7 +6017,7 @@ namespace styx {
     inline void string_builder::append_code_point( char32_t c ) {
       const utf8_bytes b = encode_utf8( c );
       char            *p = room( b.size );
-      for( std::size_t i = 0; i < b.size; ++i ) {
+      for( usize i = 0; i < b.size; ++i ) {
         p[i] = b.bytes[i];
       }
       size_ += b.size;
@@ -6090,31 +6029,31 @@ namespace styx {
       size_ += helpers::format_uint( room( 20 ), v );
     }
     inline void string_builder::append_fp64( fp64 v ) {
-      const std::size_t          n = 32; // the longest is 24: -1.7976931348623157e+308
+      const usize                n = 32; // the longest is 24: -1.7976931348623157e+308
       char                      *p = room( n );
       const std::to_chars_result r = std::to_chars( p, p + n, v );
-      size_ += std::size_t( r.ptr - p );
+      size_ += usize( r.ptr - p );
     }
     inline void string_builder::append_fixed( fp64 v, int decimals ) {
       if( decimals < 0 ) {
         decimals = 0;
       }
       // Below 1e15 the integer part has at most 16 digits; a larger value can take 309.
-      std::size_t n = 24 + std::size_t( decimals );
+      usize n = 24 + usize( decimals );
       for( int attempt = 0; attempt < 2; ++attempt ) {
         char                      *p = room( n );
         const std::to_chars_result r =
           std::to_chars( p, p + n, v, std::chars_format::fixed, decimals );
         if( r.ec == std::errc() ) {
-          size_ += std::size_t( r.ptr - p );
+          size_ += usize( r.ptr - p );
           return;
         }
-        n = 320 + std::size_t( decimals );
+        n = 320 + usize( decimals );
       }
     }
 
-    inline std::size_t string_builder::size() const { return size_; }
-    inline str_slice   string_builder::contents() const {
+    inline usize     string_builder::size() const { return size_; }
+    inline str_slice string_builder::contents() const {
       return data_ != nullptr ? str_slice( data_, size_ ) : str_slice();
     }
     inline str string_builder::finish() {
@@ -6139,13 +6078,13 @@ namespace styx {
     // memory layer's and the collections' own. A collection's layout doesn't depend on its
     // element type, so one instance stands for each. hash_map, block_array and string_builder
     // have private members or a base with members, so only their size and alignment count.
-    constexpr std::uint64_t layout_fingerprint() {
-      typedef fixed_array<std::uint64_t> array_t;
-      typedef ring_buffer<std::uint64_t> ring_t;
-      typedef fifo_queue<std::uint64_t>  fifo_t;
-      typedef block_ring<std::uint64_t>  block_ring_t;
-      typedef slice<std::uint64_t>       slice_t;
-      std::uint64_t                      h = mem::layout_fingerprint();
+    constexpr uint64 layout_fingerprint() {
+      typedef fixed_array<uint64> array_t;
+      typedef ring_buffer<uint64> ring_t;
+      typedef fifo_queue<uint64>  fifo_t;
+      typedef block_ring<uint64>  block_ring_t;
+      typedef slice<uint64>       slice_t;
+      uint64                      h = mem::layout_fingerprint();
       STYX_LAYOUT_TYPE( h, array_t );
       STYX_LAYOUT_FIELD( h, array_t, arena );
       STYX_LAYOUT_FIELD( h, array_t, data );
@@ -6177,8 +6116,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, str_slice, data );
       STYX_LAYOUT_FIELD( h, str_slice, size );
       STYX_LAYOUT_TYPE( h, str );
-      typedef hash_map<std::uint64_t, std::uint64_t> map_t;
-      typedef block_array<std::uint64_t>             block_array_t;
+      typedef hash_map<uint64, uint64> map_t;
+      typedef block_array<uint64>      block_array_t;
       STYX_LAYOUT_TYPE( h, map_t );
       STYX_LAYOUT_TYPE( h, block_array_t );
       STYX_LAYOUT_TYPE( h, string_builder );
@@ -6588,8 +6527,8 @@ namespace styx {
       std::abort();
     }
 
-    inline void check_align( const void *p, std::size_t align, const char *type ) {
-      if( reinterpret_cast<std::uintptr_t>( p ) % align != 0 ) {
+    inline void check_align( const void *p, usize align, const char *type ) {
+      if( reinterpret_cast<uintptr>( p ) % align != 0 ) {
         char msg[192];
         std::snprintf(
           msg, sizeof msg, "styx: %s at %p is not %u-byte aligned (%s needs alignas(%u) storage)",
@@ -7352,8 +7291,8 @@ namespace styx {
 #else
       // The bits of a double, and back.
       union f64_bits {
-        fp64     d;
-        uint64_t u;
+        fp64   d;
+        uint64 u;
       };
 
       // The same operations in plain doubles and integers, for the scalar build (no SSE
@@ -7367,10 +7306,10 @@ namespace styx {
       // on random ones, against 4.2 for the SSE2 code on both).
       STYX_FORCE_INLINE sincos_res64 sincos_poly( fp64 angle ) {
         f64_bits a;
-        a.d               = angle;
-        uint64_t sign_sin = a.u & 0x8000000000000000ull;
-        fp64     x        = std::fabs( angle );
-        uint64_t j        = ( uint64_t( int32_t( x * FOPI ) ) + 1 ) & ~uint64_t( 1 ); // even
+        a.d             = angle;
+        uint64 sign_sin = a.u & 0x8000000000000000ull;
+        fp64   x        = std::fabs( angle );
+        uint64 j        = ( uint64( int32( x * FOPI ) ) + 1 ) & ~uint64( 1 ); // even
         // j as a double, exactly: j in the low bits of 2^52, then 2^52 subtracted. Not
         // fp64( j ): that is cvtsi2sd, which writes only the low half of its register, and where
         // clang picks a register the function got untouched from its caller, the conversion
@@ -7394,8 +7333,8 @@ namespace styx {
 #endif
 
         sign_sin ^= ( j & 4 ) << 61;
-        uint64_t sign_cos = ( ~( j - 2 ) & 4 ) << 61;
-        uint64_t poly     = ( ( j & 2 ) >> 1 ) - 1; // all ones in octants 0, 1 (mod 4)
+        uint64 sign_cos = ( ~( j - 2 ) & 4 ) << 61;
+        uint64 poly     = ( ( j & 2 ) >> 1 ) - 1; // all ones in octants 0, 1 (mod 4)
 
         fp64 z  = x * x;
         fp64 yc = C0;
@@ -21804,27 +21743,23 @@ namespace styx {
     // Point i is points[i], n > 0. Only the first `pairs` pairs are computed (7: the axes and
     // corner diagonals, or 13); the others are left 0.
     direction_extremes_res direction_extremes(
-      const vec3 *points, std::size_t n, uint32 pairs = direction_pairs
+      const vec3 *points, usize n, uint32 pairs = direction_pairs
     );
 
     // Point i is ( x[i], y[i], z[i] ), n > 0; otherwise as above.
     direction_extremes_res direction_extremes(
-      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, uint32 pairs = direction_pairs
+      const fp64 *x, const fp64 *y, const fp64 *z, usize n, uint32 pairs = direction_pairs
     );
 
     // The index i of the point ( x[i], y[i], z[i] ) furthest along d, among n points: the one
     // with the largest ( x[i] d.x + y[i] d.y ) + z[i] d.z, computed with separate multiplies and
     // additions at every level. If several points tie, the lowest i wins. 0 for n = 0. A support
     // function's search over a convex shape's vertices.
-    uint32 furthest_along(
-      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
-    );
+    uint32 furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &d );
 
     // The same over fp32 arrays, each value widened to fp64 as it loads: the answer is exactly
     // the fp64 arrays' answer on the widened values, at every level. A float hull's support.
-    uint32 furthest_along(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d
-    );
+    uint32 furthest_along( const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d );
 
     // The same answer computed mostly in fp32: bound is at least every |x[i]|, |y[i]| and |z[i]|
     // (a hull's largest coordinate). From the level's threshold on (320 points at avx and up, 112
@@ -21835,19 +21770,19 @@ namespace styx {
     // resolution of the furthest, as on a large flat face seen along its normal, are each decided
     // in fp64 and slow it down.
     uint32 furthest_along(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
     );
 
     // EXPERIMENT (explorations/fp32_support): the same computed in fp32 only, in one pass; where
     // values tie to within fp32's rounding it may pick a point a little short of the furthest.
     uint32 furthest_along_in_fp32(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
     );
 
     // The same over points[0] to points[n - 1], with the same formula and answer. Slower than the
     // arrays above (about 1.75 times at avx, the transpose's shuffles), but for data that comes as
     // vec3s it saves building them; at AVX-512 it takes 8 points a register.
-    uint32 furthest_along( const vec3 *points, std::size_t n, const vec3 &d );
+    uint32 furthest_along( const vec3 *points, usize n, const vec3 &d );
   } // namespace batch
 } // namespace styx
 
@@ -21867,8 +21802,8 @@ namespace styx {
     namespace avx {
 
       struct lanes {
-        static constexpr std::size_t width = 4;
-        using reg                          = __m256d;
+        static constexpr usize width = 4;
+        using reg                    = __m256d;
 
         static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
           return _mm256_add_pd( a, b );
@@ -21946,7 +21881,7 @@ namespace styx {
         }
 
         // The indices of the points load_aos and load take from i, as doubles (exact below 2^53).
-        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg indices( usize i, usize e ) {
           return _mm256_setr_pd(
             fp64( i ), fp64( i + 1 < e ? i + 1 : i ), fp64( i + 2 < e ? i + 2 : i ),
             fp64( i + 3 < e ? i + 3 : i )
@@ -21957,7 +21892,7 @@ namespace styx {
         // Points i to i + 3 of an array of vec3 (each [ x y z 0 ]), transposed into x, y and z;
         // past e, point i again.
         static STYX_FORCE_INLINE void load_aos(
-          const vec3 *p, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, usize e, reg &x, reg &y, reg &z
         ) {
           const __m256d p0 = p[i].s;
           const __m256d p1 = p[i + 1 < e ? i + 1 : i].s;
@@ -21975,7 +21910,7 @@ namespace styx {
 
         // Points i to i + 3, all there (no clamps), transposed as load_aos does.
         static STYX_FORCE_INLINE void load_aos_full(
-          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, reg &x, reg &y, reg &z
         ) {
           const __m256d t0 = _mm256_unpacklo_pd( p[i].s, p[i + 1].s );
           const __m256d t1 = _mm256_unpackhi_pd( p[i].s, p[i + 1].s );
@@ -21989,7 +21924,7 @@ namespace styx {
         // Points p[idx[0]], p[idx[s]], p[idx[2 s]], p[idx[3 s]] (s = stride), all four, transposed:
         // for padded arrays, no clamps.
         static STYX_FORCE_INLINE void gather_aos_full(
-          const vec3 *p, const uint32 *idx, std::size_t stride, reg &x, reg &y, reg &z
+          const vec3 *p, const uint32 *idx, usize stride, reg &x, reg &y, reg &z
         ) {
           const __m256d p0 = p[idx[0]].s;
           const __m256d p1 = p[idx[stride]].s;
@@ -22006,7 +21941,7 @@ namespace styx {
 
         // The first count (1 to 4) lanes of x, y and z as vec3s (w = 0), and of a as doubles.
         static STYX_FORCE_INLINE void store_aos(
-          vec3 *out, std::size_t count, const reg &x, const reg &y, const reg &z
+          vec3 *out, usize count, const reg &x, const reg &y, const reg &z
         ) {
           const __m256d w  = _mm256_setzero_pd();
           const __m256d t0 = _mm256_unpacklo_pd( x, y ); // [ x0 y0 x2 y2 ]
@@ -22024,7 +21959,7 @@ namespace styx {
             out[3].s = _mm256_permute2f128_pd( t1, t3, 0x31 );
           }
         }
-        static STYX_FORCE_INLINE void store( fp64 *out, std::size_t count, const reg &a ) {
+        static STYX_FORCE_INLINE void store( fp64 *out, usize count, const reg &a ) {
           if( count == 4 ) {
             _mm256_storeu_pd( out, a );
             return;
@@ -22043,7 +21978,7 @@ namespace styx {
         // Points i to i + 3 of records stride doubles apart, each starting with x, y and z (stride
         // 4 for vec3s), transposed; past e, point i again.
         static STYX_FORCE_INLINE void load_strided(
-          const fp64 *p, std::size_t stride, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+          const fp64 *p, usize stride, usize i, usize e, reg &x, reg &y, reg &z
         ) {
           const fp64   *p0 = p + i * stride;
           const fp64   *p1 = p + ( i + 1 < e ? i + 1 : i ) * stride;
@@ -22061,7 +21996,7 @@ namespace styx {
         }
 
         // The first count (1 to 4) lanes, whole numbers below 2^31, as uint32s.
-        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t count, const reg &a ) {
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, usize count, const reg &a ) {
           const __m128i v = _mm256_cvttpd_epi32( a );
           if( count == 4 ) {
             _mm_storeu_si128( reinterpret_cast<__m128i *>( out ), v );
@@ -22079,7 +22014,7 @@ namespace styx {
         // Values i to i + 3 of an array; past e, value i again.
         // Values i to i + 3, all there.
         static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return _mm256_loadu_pd( a ); }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize e ) {
           if( i + 4 <= e ) {
             return _mm256_loadu_pd( a + i );
           }
@@ -22089,7 +22024,7 @@ namespace styx {
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) {
           return _mm256_cvtps_pd( _mm_loadu_ps( a ) );
         }
-        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize e ) {
           if( i + 4 <= e ) {
             return loadu( a + i );
           }
@@ -22099,8 +22034,8 @@ namespace styx {
       // fp32 lanes: 8 floats in an __m256, for scans that compute in fp32 (the float-shapes
       // plan's mixed precision). Only what those scans use.
       struct lanes_f {
-        static constexpr std::size_t width = 8;
-        using reg                          = __m256;
+        static constexpr usize width = 8;
+        using reg                    = __m256;
 
         static STYX_FORCE_INLINE reg set1( fp32 a ) { return _mm256_set1_ps( a ); }
         static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
@@ -22144,9 +22079,9 @@ namespace styx {
         }
         static STYX_FORCE_INLINE reg iota() { return _mm256_setr_ps( 0, 1, 2, 3, 4, 5, 6, 7 ); }
         // Lanes i to i + 7 as floats; past e, i.
-        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg indices( usize i, usize e ) {
           alignas( 32 ) fp32 v[8];
-          for( std::size_t k = 0; k < 8; ++k ) {
+          for( usize k = 0; k < 8; ++k ) {
             v[k] = fp32( i + k < e ? i + k : i );
           }
           return _mm256_load_ps( v );
@@ -22154,12 +22089,12 @@ namespace styx {
         // Values i to i + 7, all there.
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return _mm256_loadu_ps( a ); }
         // Values i to i + 7; past e, value i again.
-        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize e ) {
           if( i + 8 <= e ) {
             return _mm256_loadu_ps( a + i );
           }
           alignas( 32 ) fp32 v[8];
-          for( std::size_t k = 0; k < 8; ++k ) {
+          for( usize k = 0; k < 8; ++k ) {
             v[k] = a[i + k < e ? i + k : i];
           }
           return _mm256_load_ps( v );
@@ -22170,12 +22105,12 @@ namespace styx {
             _mm256_cvtpd_ps( _mm256_loadu_pd( a + 4 ) ), _mm256_cvtpd_ps( _mm256_loadu_pd( a ) )
           );
         }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize e ) {
           if( i + 8 <= e ) {
             return loadu( a + i );
           }
           alignas( 32 ) fp32 v[8];
-          for( std::size_t k = 0; k < 8; ++k ) {
+          for( usize k = 0; k < 8; ++k ) {
             v[k] = fp32( a[i + k < e ? i + k : i] );
           }
           return _mm256_load_ps( v );
@@ -22200,8 +22135,8 @@ namespace styx {
     namespace sse {
 
       struct lanes {
-        static constexpr std::size_t width = 2;
-        using reg                          = __m128d;
+        static constexpr usize width = 2;
+        using reg                    = __m128d;
 
         static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
           return _mm_add_pd( a, b );
@@ -22258,7 +22193,7 @@ namespace styx {
           return _mm_or_pd( _mm_and_pd( m, a ), _mm_andnot_pd( m, b ) ); // no blendv before SSE4.1
         }
         static STYX_FORCE_INLINE void store( fp64 *out, const reg &a ) { _mm_storeu_pd( out, a ); }
-        static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg  indices( usize i, usize e ) {
           return _mm_setr_pd( fp64( i ), fp64( i + 1 < e ? i + 1 : i ) );
         }
 
@@ -22266,7 +22201,7 @@ namespace styx {
         // Points i and i + 1 of an array of vec3 (halves [ x y ] [ z 0 ]) as x, y and z; past e,
         // point i again.
         static STYX_FORCE_INLINE void load_aos(
-          const vec3 *p, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, usize e, reg &x, reg &y, reg &z
         ) {
           const vec3 &p0 = p[i];
           const vec3 &p1 = p[i + 1 < e ? i + 1 : i];
@@ -22277,7 +22212,7 @@ namespace styx {
 
         // Points i and i + 1, both there (no clamp).
         static STYX_FORCE_INLINE void load_aos_full(
-          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, reg &x, reg &y, reg &z
         ) {
           const vec3 &p0 = p[i];
           const vec3 &p1 = p[i + 1];
@@ -22287,7 +22222,7 @@ namespace styx {
         }
 
         static STYX_FORCE_INLINE void gather_aos_full(
-          const vec3 *p, const uint32 *idx, std::size_t stride, reg &x, reg &y, reg &z
+          const vec3 *p, const uint32 *idx, usize stride, reg &x, reg &y, reg &z
         ) {
           const vec3 &p0 = p[idx[0]];
           const vec3 &p1 = p[idx[stride]];
@@ -22296,7 +22231,7 @@ namespace styx {
           z              = _mm_unpacklo_pd( p0.h[1], p1.h[1] );
         }
         static STYX_FORCE_INLINE void store_aos(
-          vec3 *out, std::size_t count, const reg &x, const reg &y, const reg &z
+          vec3 *out, usize count, const reg &x, const reg &y, const reg &z
         ) {
           const __m128d w = _mm_setzero_pd();
           out[0].h[0]     = _mm_unpacklo_pd( x, y );
@@ -22306,7 +22241,7 @@ namespace styx {
             out[1].h[1] = _mm_unpackhi_pd( z, w );
           }
         }
-        static STYX_FORCE_INLINE void store( fp64 *out, std::size_t count, const reg &a ) {
+        static STYX_FORCE_INLINE void store( fp64 *out, usize count, const reg &a ) {
           if( count == 2 ) {
             _mm_storeu_pd( out, a );
           } else {
@@ -22315,7 +22250,7 @@ namespace styx {
         }
 
         static STYX_FORCE_INLINE void load_strided(
-          const fp64 *p, std::size_t stride, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+          const fp64 *p, usize stride, usize i, usize e, reg &x, reg &y, reg &z
         ) {
           const fp64   *p0 = p + i * stride;
           const fp64   *p1 = p + ( i + 1 < e ? i + 1 : i ) * stride;
@@ -22324,7 +22259,7 @@ namespace styx {
           y = _mm_unpackhi_pd( a, b );
           z = _mm_setr_pd( p0[2], p1[2] );
         }
-        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t count, const reg &a ) {
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, usize count, const reg &a ) {
           const __m128i v = _mm_cvttpd_epi32( a );
           out[0]          = uint32( _mm_cvtsi128_si32( v ) );
           if( count > 1 ) {
@@ -22333,7 +22268,7 @@ namespace styx {
         }
 
         static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return _mm_loadu_pd( a ); }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize e ) {
           if( i + 2 <= e ) {
             return _mm_loadu_pd( a + i );
           }
@@ -22343,7 +22278,7 @@ namespace styx {
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) {
           return _mm_cvtps_pd( _mm_castsi128_ps( _mm_loadl_epi64( (const __m128i *)a ) ) );
         }
-        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize e ) {
           if( i + 2 <= e ) {
             return loadu( a + i );
           }
@@ -22353,8 +22288,8 @@ namespace styx {
       // fp32 lanes: 4 floats in an __m128, for scans that compute in fp32 (the float-shapes
       // plan's mixed precision). Only what those scans use.
       struct lanes_f {
-        static constexpr std::size_t width = 4;
-        using reg                          = __m128;
+        static constexpr usize width = 4;
+        using reg                    = __m128;
 
         static STYX_FORCE_INLINE reg set1( fp32 a ) { return _mm_set1_ps( a ); }
         static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
@@ -22395,7 +22330,7 @@ namespace styx {
           return _mm_cvtss_f32( m );
         }
         static STYX_FORCE_INLINE reg iota() { return _mm_setr_ps( 0, 1, 2, 3 ); }
-        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg indices( usize i, usize e ) {
           return _mm_setr_ps(
             fp32( i ), fp32( i + 1 < e ? i + 1 : i ), fp32( i + 2 < e ? i + 2 : i ),
             fp32( i + 3 < e ? i + 3 : i )
@@ -22404,7 +22339,7 @@ namespace styx {
         // Values i to i + 3, all there.
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return _mm_loadu_ps( a ); }
         // Values i to i + 3; past e, value i again.
-        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize e ) {
           if( i + 4 <= e ) {
             return _mm_loadu_ps( a + i );
           }
@@ -22418,7 +22353,7 @@ namespace styx {
             _mm_cvtpd_ps( _mm_loadu_pd( a ) ), _mm_cvtpd_ps( _mm_loadu_pd( a + 2 ) )
           );
         }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize e ) {
           if( i + 4 <= e ) {
             return loadu( a + i );
           }
@@ -22446,8 +22381,8 @@ namespace styx {
     namespace scalar {
 
       struct lanes {
-        static constexpr std::size_t width = 1;
-        using reg                          = fp64;
+        static constexpr usize width = 1;
+        using reg                    = fp64;
 
         static STYX_FORCE_INLINE reg add( reg a, reg b ) { return a + b; }
         static STYX_FORCE_INLINE reg sub( reg a, reg b ) { return a - b; }
@@ -22476,10 +22411,10 @@ namespace styx {
         static STYX_FORCE_INLINE bool   any( mask m ) { return m; }
         static STYX_FORCE_INLINE reg    select( mask m, reg a, reg b ) { return m ? a : b; }
         static STYX_FORCE_INLINE void   store( fp64 *out, reg a ) { *out = a; }
-        static STYX_FORCE_INLINE reg    indices( std::size_t i, std::size_t ) { return fp64( i ); }
+        static STYX_FORCE_INLINE reg    indices( usize i, usize ) { return fp64( i ); }
 
         static STYX_FORCE_INLINE void load_aos(
-          const vec3 *p, std::size_t i, std::size_t, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, usize, reg &x, reg &y, reg &z
         ) {
           x = p[i].x;
           y = p[i].y;
@@ -22487,7 +22422,7 @@ namespace styx {
         }
 
         static STYX_FORCE_INLINE void load_aos_full(
-          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, reg &x, reg &y, reg &z
         ) {
           x = p[i].x;
           y = p[i].y;
@@ -22495,43 +22430,39 @@ namespace styx {
         }
 
         static STYX_FORCE_INLINE void gather_aos_full(
-          const vec3 *p, const uint32 *idx, std::size_t, reg &x, reg &y, reg &z
+          const vec3 *p, const uint32 *idx, usize, reg &x, reg &y, reg &z
         ) {
           x = p[idx[0]].x;
           y = p[idx[0]].y;
           z = p[idx[0]].z;
         }
-        static STYX_FORCE_INLINE void store_aos( vec3 *out, std::size_t, reg x, reg y, reg z ) {
+        static STYX_FORCE_INLINE void store_aos( vec3 *out, usize, reg x, reg y, reg z ) {
           out[0] = vec3( x, y, z );
         }
-        static STYX_FORCE_INLINE void store( fp64 *out, std::size_t, reg a ) { out[0] = a; }
+        static STYX_FORCE_INLINE void store( fp64 *out, usize, reg a ) { out[0] = a; }
 
         static STYX_FORCE_INLINE void load_strided(
-          const fp64 *p, std::size_t stride, std::size_t i, std::size_t, reg &x, reg &y, reg &z
+          const fp64 *p, usize stride, usize i, usize, reg &x, reg &y, reg &z
         ) {
           x = p[i * stride];
           y = p[i * stride + 1];
           z = p[i * stride + 2];
         }
-        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t, reg a ) {
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, usize, reg a ) {
           out[0] = uint32( a );
         }
 
         static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return a[0]; }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
-          return a[i];
-        }
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize ) { return a[i]; }
         // The same from floats, widened to doubles (exact).
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return fp64( a[0] ); }
-        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t ) {
-          return fp64( a[i] );
-        }
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize ) { return fp64( a[i] ); }
       };
       // fp32 lanes: one float, for scans that compute in fp32 (the float-shapes plan's mixed
       // precision). Only what those scans use.
       struct lanes_f {
-        static constexpr std::size_t width = 1;
-        using reg                          = fp32;
+        static constexpr usize width = 1;
+        using reg                    = fp32;
 
         static STYX_FORCE_INLINE reg    set1( fp32 a ) { return a; }
         static STYX_FORCE_INLINE reg    add( reg a, reg b ) { return a + b; }
@@ -22545,16 +22476,12 @@ namespace styx {
         static STYX_FORCE_INLINE reg  select( mask m, reg a, reg b ) { return m ? a : b; }
         static STYX_FORCE_INLINE reg  emin( reg a, reg b ) { return a < b ? a : b; }
         static STYX_FORCE_INLINE fp32 hmin( reg a ) { return a; }
-        static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t ) { return fp32( i ); }
+        static STYX_FORCE_INLINE reg  indices( usize i, usize ) { return fp32( i ); }
         static STYX_FORCE_INLINE reg  iota() { return 0; }
         static STYX_FORCE_INLINE reg  loadu( const fp32 *a ) { return a[0]; }
-        static STYX_FORCE_INLINE reg  load( const fp32 *a, std::size_t i, std::size_t ) {
-          return a[i];
-        }
-        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return fp32( a[0] ); }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
-          return fp32( a[i] );
-        }
+        static STYX_FORCE_INLINE reg  load( const fp32 *a, usize i, usize ) { return a[i]; }
+        static STYX_FORCE_INLINE reg  loadu( const fp64 *a ) { return fp32( a[0] ); }
+        static STYX_FORCE_INLINE reg  load( const fp64 *a, usize i, usize ) { return fp32( a[i] ); }
       };
     } // namespace scalar
 
@@ -22580,9 +22507,9 @@ namespace styx {
     namespace avx512 {
 
       struct wide_lanes {
-        static constexpr std::size_t width = 8;
-        using reg                          = __m512d;
-        using mask                         = __mmask8;
+        static constexpr usize width = 8;
+        using reg                    = __m512d;
+        using mask                   = __mmask8;
 
         static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) {
           return _mm512_add_pd( a, b );
@@ -22616,7 +22543,7 @@ namespace styx {
         static STYX_FORCE_INLINE uint32 bits( mask m ) { return uint32( m ); }
 
         // The indices i to i + 7 as doubles, past e i again.
-        static STYX_FORCE_INLINE reg indices( std::size_t i, std::size_t e ) {
+        static STYX_FORCE_INLINE reg indices( usize i, usize e ) {
           const reg at =
             _mm512_add_pd( set1( fp64( i ) ), _mm512_setr_pd( 0, 1, 2, 3, 4, 5, 6, 7 ) );
           const mask past = _mm512_cmp_pd_mask( at, set1( fp64( e ) ), _CMP_GE_OQ );
@@ -22645,10 +22572,10 @@ namespace styx {
 
         // Points i to i + 7 of an array of vec3, past e point i again.
         static STYX_FORCE_INLINE void load_aos(
-          const vec3 *p, std::size_t i, std::size_t e, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, usize e, reg &x, reg &y, reg &z
         ) {
-          std::size_t k[8];
-          for( std::size_t j = 0; j < 8; ++j ) {
+          usize k[8];
+          for( usize j = 0; j < 8; ++j ) {
             k[j] = i + j < e ? i + j : i;
           }
           transpose(
@@ -22659,7 +22586,7 @@ namespace styx {
 
         // Points i to i + 7, all there (no clamps).
         static STYX_FORCE_INLINE void load_aos_full(
-          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, reg &x, reg &y, reg &z
         ) {
           const fp64 *f = &p[i].x;
           transpose(
@@ -22687,26 +22614,26 @@ namespace styx {
 // one pass with index lanes, for 7 pairs on vec3 points (Quickhull's extremes) and for 13 pairs on
 // separate x, y and z arrays (a hull's start table); and from how many points furthest_along's
 // chains beat its max-then-search. Measured on Zen 5, clang, 2026-12-14, over distinct point sets
-// with each call waiting on the last one's answer, as a build or a support query does. std::size_t(
+// with each call waiting on the last one's answer, as a build or a support query does. usize(
 // -1 ): never.
 
 namespace styx {
   namespace batch {
     namespace avx {
       struct extremes_level {
-        static constexpr std::size_t blocks_from_7  = 1600;
-        static constexpr std::size_t blocks_from_13 = std::size_t( -1 );
+        static constexpr usize blocks_from_7  = 1600;
+        static constexpr usize blocks_from_13 = usize( -1 );
         // furthest_along: from how many points the chains beat the max-then-search.
-        static constexpr std::size_t chains_from = 8;
+        static constexpr usize chains_from = 8;
         // furthest_along on fp32 arrays with a bound: from how many points the fp32 filter decided
         // in fp64 beats the widened scan on average. Timed as a float hull's support in contact
         // queries, each support waiting on the last, 8 floats a register: it loses at 256 points,
         // breaks even at 320 and gains from 384 (clang and MSVC, 2026-12-19,
         // explorations/hull_climb). A benchmark repeating its directions had it gain from 96.
-        static constexpr std::size_t filtered_from = 320;
+        static constexpr usize filtered_from = 320;
         // furthest_along on vec3s: from 64 points at avx and v3 and at v4 with 8 points a register
         // (2026-12-18, the support_scan exploration).
-        static constexpr std::size_t chains_aos_from = 64;
+        static constexpr usize chains_aos_from = 64;
       };
     } // namespace avx
 
@@ -22723,25 +22650,25 @@ namespace styx {
 // (Quickhull's extremes) and for 13 pairs on separate x, y and z arrays (a hull's start table); and
 // from how many points furthest_along's chains beat its max-then-search. Measured on Zen 5, clang,
 // 2026-12-14, over distinct point sets with each call waiting on the last one's answer, as a build
-// or a support query does. std::size_t( -1 ): never.
+// or a support query does. usize( -1 ): never.
 
 namespace styx {
   namespace batch {
     namespace sse {
       struct extremes_level {
-        static constexpr std::size_t blocks_from_7  = 832;
-        static constexpr std::size_t blocks_from_13 = 3072;
+        static constexpr usize blocks_from_7  = 832;
+        static constexpr usize blocks_from_13 = 3072;
         // furthest_along: from how many points the chains beat the max-then-search.
-        static constexpr std::size_t chains_from = 8;
+        static constexpr usize chains_from = 8;
         // furthest_along on fp32 arrays with a bound: from how many points the fp32 filter decided
         // in fp64 beats the widened scan on average. Timed as a float hull's support in contact
         // queries, each support waiting on the last, 4 floats a register: it breaks even at 96
         // points and gains from 128, so the crossover between (clang and MSVC, 2026-12-19,
         // explorations/hull_climb). A benchmark repeating its directions had it gain from 48.
-        static constexpr std::size_t filtered_from = 112;
+        static constexpr usize filtered_from = 112;
         // furthest_along on vec3s: never at v1 and v2: the search was faster up to 16,384 points
         // (2026-12-18, the support_scan exploration).
-        static constexpr std::size_t chains_aos_from = std::size_t( -1 );
+        static constexpr usize chains_aos_from = usize( -1 );
       };
     } // namespace sse
 
@@ -22757,24 +22684,24 @@ namespace styx {
 // points (Quickhull's extremes) and for 13 pairs on separate x, y and z arrays (a hull's start
 // table); and from how many points furthest_along's chains beat its max-then-search. Measured on
 // Zen 5, clang, 2026-12-14, over distinct point sets with each call waiting on the last one's
-// answer, as a build or a support query does. std::size_t( -1 ): never.
+// answer, as a build or a support query does. usize( -1 ): never.
 
 namespace styx {
   namespace batch {
     namespace scalar {
       struct extremes_level {
-        static constexpr std::size_t blocks_from_7  = 1280;
-        static constexpr std::size_t blocks_from_13 = 768;
+        static constexpr usize blocks_from_7  = 1280;
+        static constexpr usize blocks_from_13 = 768;
         // furthest_along: from how many points the chains beat the max-then-search.
-        static constexpr std::size_t chains_from = 12;
+        static constexpr usize chains_from = 12;
         // furthest_along on fp32 arrays with a bound: from how many points the fp32 filter decided
         // in fp64 beats the widened scan on average. Timed as a float hull's support in contact
         // queries, each support waiting on the last, one float: it gains from 128 points with
         // clang and at every size with MSVC (0.5 to 0.75 of the time), so averaged over both it
         // breaks even at 32 and gains from 48 (2026-12-19, explorations/hull_climb).
-        static constexpr std::size_t filtered_from = 40;
+        static constexpr usize filtered_from = 40;
         // furthest_along on vec3s: not measured, as the arrays.
-        static constexpr std::size_t chains_aos_from = 12;
+        static constexpr usize chains_aos_from = 12;
       };
     } // namespace scalar
 
@@ -22866,27 +22793,27 @@ namespace styx {
       struct points_aos {
         const vec3            *p;
         STYX_FORCE_INLINE void load(
-          std::size_t i, std::size_t e, lanes::reg &x, lanes::reg &y, lanes::reg &z
+          usize i, usize e, lanes::reg &x, lanes::reg &y, lanes::reg &z
         ) const {
           lanes::load_aos( p, i, e, x, y, z );
         }
-        STYX_FORCE_INLINE fp64 x( std::size_t i ) const { return p[i].x; }
-        STYX_FORCE_INLINE fp64 y( std::size_t i ) const { return p[i].y; }
-        STYX_FORCE_INLINE fp64 z( std::size_t i ) const { return p[i].z; }
+        STYX_FORCE_INLINE fp64 x( usize i ) const { return p[i].x; }
+        STYX_FORCE_INLINE fp64 y( usize i ) const { return p[i].y; }
+        STYX_FORCE_INLINE fp64 z( usize i ) const { return p[i].z; }
       };
 
       struct points_soa {
         const fp64            *px, *py, *pz;
         STYX_FORCE_INLINE void load(
-          std::size_t i, std::size_t e, lanes::reg &x, lanes::reg &y, lanes::reg &z
+          usize i, usize e, lanes::reg &x, lanes::reg &y, lanes::reg &z
         ) const {
           x = lanes::load( px, i, e );
           y = lanes::load( py, i, e );
           z = lanes::load( pz, i, e );
         }
-        STYX_FORCE_INLINE fp64 x( std::size_t i ) const { return px[i]; }
-        STYX_FORCE_INLINE fp64 y( std::size_t i ) const { return py[i]; }
-        STYX_FORCE_INLINE fp64 z( std::size_t i ) const { return pz[i]; }
+        STYX_FORCE_INLINE fp64 x( usize i ) const { return px[i]; }
+        STYX_FORCE_INLINE fp64 y( usize i ) const { return py[i]; }
+        STYX_FORCE_INLINE fp64 z( usize i ) const { return pz[i]; }
       };
 
       // For few points: lanes::width points at a time, each lane keeping its largest and smallest
@@ -22894,7 +22821,7 @@ namespace styx {
       // smaller replaces); then of the lanes that reach the overall largest (smallest), the
       // lowest index. A short last group repeats its first point under that point's own index.
       template <int Pairs, class Points>
-      direction_extremes_res direction_extremes_lanes( const Points &pts, std::size_t n ) {
+      direction_extremes_res direction_extremes_lanes( const Points &pts, usize n ) {
         lanes::reg hi[Pairs], lo[Pairs], hi_at[Pairs], lo_at[Pairs];
         {
           lanes::reg x, y, z;
@@ -22906,7 +22833,7 @@ namespace styx {
             hi_at[k] = lo_at[k] = at;
           }
         }
-        for( std::size_t i = lanes::width; i < n; i += lanes::width ) {
+        for( usize i = lanes::width; i < n; i += lanes::width ) {
           lanes::reg x, y, z, v[direction_pairs];
           pts.load( i, n, x, y, z );
           pair_sums<Pairs, lanes>( x, y, z, v );
@@ -22930,7 +22857,7 @@ namespace styx {
           lanes::store( l, lo[k] );
           lanes::store( la, lo_at[k] );
           fp64 bh = h[0], bha = ha[0], bl = l[0], bla = la[0];
-          for( std::size_t j = 1; j < lanes::width; ++j ) {
+          for( usize j = 1; j < lanes::width; ++j ) {
             const bool hj = h[j] > bh || ( h[j] == bh && ha[j] < bha );
             bh            = hj ? h[j] : bh;
             bha           = hj ? ha[j] : bha;
@@ -22948,13 +22875,13 @@ namespace styx {
       // smallest value per block and the first block that reaches each (a third of the index
       // lanes' work per group); then that block alone is searched for the first point.
       template <int Pairs, class Points>
-      direction_extremes_res direction_extremes_blocks( const Points &pts, std::size_t n ) {
-        const std::size_t block = 64;
-        fp64              hi[Pairs], lo[Pairs];
-        std::size_t       hi_at[Pairs], lo_at[Pairs];
-        for( std::size_t b = 0; b < n; b += block ) {
-          const std::size_t e = b + block < n ? b + block : n;
-          lanes::reg        bh[Pairs], bl[Pairs];
+      direction_extremes_res direction_extremes_blocks( const Points &pts, usize n ) {
+        const usize block = 64;
+        fp64        hi[Pairs], lo[Pairs];
+        usize       hi_at[Pairs], lo_at[Pairs];
+        for( usize b = 0; b < n; b += block ) {
+          const usize e = b + block < n ? b + block : n;
+          lanes::reg  bh[Pairs], bl[Pairs];
           {
             lanes::reg x, y, z;
             pts.load( b, e, x, y, z );
@@ -22963,7 +22890,7 @@ namespace styx {
               bl[k] = bh[k];
             }
           }
-          for( std::size_t i = b + lanes::width; i < e; i += lanes::width ) {
+          for( usize i = b + lanes::width; i < e; i += lanes::width ) {
             lanes::reg x, y, z, v[direction_pairs];
             pts.load( i, e, x, y, z );
             pair_sums<Pairs, lanes>( x, y, z, v );
@@ -22977,7 +22904,7 @@ namespace styx {
             lanes::store( t, bh[k] );
             lanes::store( u, bl[k] );
             fp64 h = t[0], l = u[0];
-            for( std::size_t j = 1; j < lanes::width; ++j ) {
+            for( usize j = 1; j < lanes::width; ++j ) {
               h = t[j] > h ? t[j] : h;
               l = u[j] < l ? u[j] : l;
             }
@@ -22994,11 +22921,11 @@ namespace styx {
         }
         for( int k = 0; k < Pairs; ++k ) {
           for( int side = 0; side < 2; ++side ) {
-            const std::size_t b      = side == 0 ? hi_at[k] : lo_at[k];
-            const std::size_t e      = b + block < n ? b + block : n;
-            const fp64        target = side == 0 ? hi[k] : lo[k];
-            uint32           &out    = side == 0 ? r.along[k] : r.against[k];
-            for( std::size_t i = b; i < e; ++i ) {
+            const usize b      = side == 0 ? hi_at[k] : lo_at[k];
+            const usize e      = b + block < n ? b + block : n;
+            const fp64  target = side == 0 ? hi[k] : lo[k];
+            uint32     &out    = side == 0 ? r.along[k] : r.against[k];
+            for( usize i = b; i < e; ++i ) {
               if( pair_value( k, pts.x( i ), pts.y( i ), pts.z( i ) ) == target ) {
                 out = uint32( i );
                 break;
@@ -23011,7 +22938,7 @@ namespace styx {
 
       // The level's choice by the number of points (extremes_level, from the level's folder).
       template <class Points>
-      direction_extremes_res direction_extremes( const Points &pts, std::size_t n, uint32 pairs ) {
+      direction_extremes_res direction_extremes( const Points &pts, usize n, uint32 pairs ) {
         if( pairs <= 7 ) {
           return n >= extremes_level::blocks_from_7 ? direction_extremes_blocks<7>( pts, n ) :
                                                       direction_extremes_lanes<7>( pts, n );
@@ -23040,7 +22967,7 @@ namespace styx {
         using lanes_t = lanes;
         typedef along_dir<lanes> dir;
         const fp64              *x, *y, *z;
-        STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+        STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
           return lanes::add(
             lanes::add(
               lanes::mul( lanes::load( x, i, e ), d.dx ), lanes::mul( lanes::load( y, i, e ), d.dy )
@@ -23048,7 +22975,7 @@ namespace styx {
             lanes::mul( lanes::load( z, i, e ), d.dz )
           );
         }
-        STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+        STYX_FORCE_INLINE lanes::reg full( usize i, const dir &d ) const {
           return lanes::add(
             lanes::add(
               lanes::mul( lanes::loadu( x + i ), d.dx ), lanes::mul( lanes::loadu( y + i ), d.dy )
@@ -23065,7 +22992,7 @@ namespace styx {
         using lanes_t = lanes;
         typedef along_dir<lanes> dir;
         const fp32              *x, *y, *z;
-        STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+        STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
           return lanes::add(
             lanes::add(
               lanes::mul( lanes::load( x, i, e ), d.dx ), lanes::mul( lanes::load( y, i, e ), d.dy )
@@ -23073,7 +23000,7 @@ namespace styx {
             lanes::mul( lanes::load( z, i, e ), d.dz )
           );
         }
-        STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+        STYX_FORCE_INLINE lanes::reg full( usize i, const dir &d ) const {
           return lanes::add(
             lanes::add(
               lanes::mul( lanes::loadu( x + i ), d.dx ), lanes::mul( lanes::loadu( y + i ), d.dy )
@@ -23093,12 +23020,12 @@ namespace styx {
         static STYX_FORCE_INLINE reg of( const reg &x, const reg &y, const reg &z, const dir &d ) {
           return L::add( L::add( L::mul( x, d.dx ), L::mul( y, d.dy ) ), L::mul( z, d.dz ) );
         }
-        STYX_FORCE_INLINE reg at( std::size_t i, std::size_t e, const dir &d ) const {
+        STYX_FORCE_INLINE reg at( usize i, usize e, const dir &d ) const {
           reg x, y, z;
           L::load_aos( p, i, e, x, y, z );
           return of( x, y, z, d );
         }
-        STYX_FORCE_INLINE reg full( std::size_t i, const dir &d ) const {
+        STYX_FORCE_INLINE reg full( usize i, const dir &d ) const {
           reg x, y, z;
           L::load_aos_full( p, i, x, y, z );
           return of( x, y, z, d );
@@ -23116,7 +23043,7 @@ namespace styx {
       // forming one long chain; each chain still sees its groups in order. A short last group
       // repeats its first point under that point's own index.
       template <class A>
-      STYX_FORCE_INLINE uint32 furthest_along_chains( const A &a, std::size_t n, const vec3 &dv ) {
+      STYX_FORCE_INLINE uint32 furthest_along_chains( const A &a, usize n, const vec3 &dv ) {
         typedef typename A::lanes_t L;
         typedef typename L::reg     reg;
         typedef typename L::mask    mask;
@@ -23124,19 +23051,19 @@ namespace styx {
           return 0;
         }
         const typename A::dir d = along_dir_of<L>( dv );
-        constexpr std::size_t W = L::width, C = W >= 4 ? 2 : 8 / W;
+        constexpr usize       W = L::width, C = W >= 4 ? 2 : 8 / W;
         const reg             iota  = L::indices( 0, W );
         const reg             first = a.at( 0, n, d ), first_at = L::indices( 0, n );
         const reg             step = L::set1( fp64( C * W ) );
         reg                   best[C], best_at[C], at[C];
-        for( std::size_t c = 0; c < C; ++c ) {
+        for( usize c = 0; c < C; ++c ) {
           best[c]    = first;
           best_at[c] = first_at;
           at[c]      = L::add( L::set1( fp64( ( c + 1 ) * W ) ), iota ); // group c + 1
         }
-        std::size_t i = W;
+        usize i = W;
         for( ; i + C * W <= n; i += C * W ) {
-          for( std::size_t c = 0; c < C; ++c ) {
+          for( usize c = 0; c < C; ++c ) {
             const reg  v  = a.full( i + c * W, d );
             const mask up = L::gt( v, best[c] );
             best[c]       = L::select( up, v, best[c] );
@@ -23145,7 +23072,7 @@ namespace styx {
           }
         }
         // The last groups, on chain 0 (their indices follow its own), the index counted on except
-        // in a short last group (converting a size_t to a double is slow below AVX-512).
+        // in a short last group (converting a usize to a double is slow below AVX-512).
         reg tail_at = L::add( L::set1( fp64( uint32( i ) ) ), iota );
         for( ; i < n; i += W ) {
           const reg  v   = a.at( i, n, d );
@@ -23157,13 +23084,13 @@ namespace styx {
         }
         // The largest over every lane, then the lowest index among the lanes that reach it.
         reg top = best[0];
-        for( std::size_t c = 1; c < C; ++c ) {
+        for( usize c = 1; c < C; ++c ) {
           top = L::emax( top, best[c] );
         }
         top           = L::hmax( top );
         const reg big = L::set1( 4294967296.0 );
         reg       low = L::select( L::eq( best[0], top ), best_at[0], big );
-        for( std::size_t c = 1; c < C; ++c ) {
+        for( usize c = 1; c < C; ++c ) {
           low = L::emin( low, L::select( L::eq( best[c], top ), best_at[c], big ) );
         }
         const fp64 index = L::first( L::hmin( low ) );
@@ -23175,44 +23102,44 @@ namespace styx {
       // as vec4 does), so the largest goes in independent chains and the search tests 4 points per
       // branch. A point past n repeats the block's first point, so it can't be the first to match.
       template <class A>
-      STYX_FORCE_INLINE uint32 furthest_along_search( const A &a, std::size_t n, const vec3 &dv ) {
+      STYX_FORCE_INLINE uint32 furthest_along_search( const A &a, usize n, const vec3 &dv ) {
         typedef typename A::lanes_t L;
         typedef typename L::reg     reg;
         if( n == 0 ) {
           return 0;
         }
         const typename A::dir d = along_dir_of<L>( dv );
-        constexpr std::size_t W = L::width, R = 4 / W;
+        constexpr usize       W = L::width, R = 4 / W;
         reg                   top[R];
         // Block i's register r: unclamped in a full block, else past n the block's first point.
-        const std::size_t full = n - n % 4;
-        for( std::size_t r = 0; r < R; ++r ) {
+        const usize full = n - n % 4;
+        for( usize r = 0; r < R; ++r ) {
           top[r] = full > 0 ? a.full( r * W, d ) : a.at( r * W < n ? r * W : 0, n, d );
         }
-        std::size_t i = 4;
+        usize i = 4;
         for( ; i < full; i += 4 ) {
-          for( std::size_t r = 0; r < R; ++r ) {
+          for( usize r = 0; r < R; ++r ) {
             top[r] = L::emax( top[r], a.full( i + r * W, d ) );
           }
         }
         if( i < n ) {
-          for( std::size_t r = 0; r < R; ++r ) {
-            const std::size_t j = i + r * W < n ? i + r * W : i;
-            top[r]              = L::emax( top[r], a.at( j, n, d ) );
+          for( usize r = 0; r < R; ++r ) {
+            const usize j = i + r * W < n ? i + r * W : i;
+            top[r]        = L::emax( top[r], a.at( j, n, d ) );
           }
         }
         reg t = top[0];
-        for( std::size_t r = 1; r < R; ++r ) {
+        for( usize r = 1; r < R; ++r ) {
           t = L::emax( t, top[r] );
         }
         t = L::hmax( t );
         for( i = 0; i < n; i += 4 ) {
           uint32 b = 0;
-          for( std::size_t r = 0; r < R; ++r ) {
+          for( usize r = 0; r < R; ++r ) {
             if( i < full ) {
               b |= L::bits( L::eq( a.full( i + r * W, d ), t ) ) << ( r * W );
             } else {
-              const std::size_t j = i + r * W < n ? i + r * W : i;
+              const usize j = i + r * W < n ? i + r * W : i;
               b |= L::bits( L::eq( a.at( j, n, d ), t ) ) << ( r * W );
             }
           }
@@ -23225,9 +23152,8 @@ namespace styx {
       }
 
       // The search for few points, the chains from extremes_level::chains_from on.
-      STYX_FORCE_INLINE uint32 furthest_along(
-        const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d
-      ) {
+      STYX_FORCE_INLINE uint32
+        furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &d ) {
         const along_soa a = { x, y, z };
         return n >= extremes_level::chains_from ? furthest_along_chains( a, n, d ) :
                                                   furthest_along_search( a, n, d );
@@ -23235,9 +23161,8 @@ namespace styx {
 
       // On fp32 arrays: the same, each value widened to fp64 as it loads, so the answer is the
       // fp64 scan's on the widened values.
-      STYX_FORCE_INLINE uint32 furthest_along(
-        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d
-      ) {
+      STYX_FORCE_INLINE uint32
+        furthest_along( const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d ) {
         const along_soa_f a = { x, y, z };
         return n >= extremes_level::chains_from ? furthest_along_chains( a, n, d ) :
                                                   furthest_along_search( a, n, d );
@@ -23269,9 +23194,9 @@ namespace styx {
       struct along_f {
         lanes_f::reg dx, dy, dz;
         const fp32  *x, *y, *z;
-        std::size_t  n;
+        usize        n;
         // Values i to i + width - 1, all there.
-        STYX_FORCE_INLINE lanes_f::reg full( std::size_t i ) const {
+        STYX_FORCE_INLINE lanes_f::reg full( usize i ) const {
           return lanes_f::add(
             lanes_f::add(
               lanes_f::mul( lanes_f::loadu( x + i ), dx ),
@@ -23281,7 +23206,7 @@ namespace styx {
           );
         }
         // Values i to i + width - 1 of n < width points, past n value i again.
-        STYX_FORCE_INLINE lanes_f::reg few( std::size_t i ) const {
+        STYX_FORCE_INLINE lanes_f::reg few( usize i ) const {
           return lanes_f::add(
             lanes_f::add(
               lanes_f::mul( lanes_f::load( x, i, n ), dx ),
@@ -23292,9 +23217,8 @@ namespace styx {
         }
         // Of points i to i + width - 1, those before e (<= n) whose value is at least t, as
         // bits (bit k for point i + k). A register past the end is the last one ending at n.
-        STYX_FORCE_INLINE uint32
-          at_least( std::size_t i, std::size_t e, const lanes_f::reg &t ) const {
-          constexpr std::size_t W = lanes_f::width;
+        STYX_FORCE_INLINE uint32 at_least( usize i, usize e, const lanes_f::reg &t ) const {
+          constexpr usize W = lanes_f::width;
           if( i + W <= e ) {
             return lanes_f::ge_bits( full( i ), t );
           }
@@ -23306,15 +23230,15 @@ namespace styx {
       };
 
       // The largest fp32 value of points s to e - 1 (e <= n), in four independent chains.
-      STYX_FORCE_INLINE fp32 block_top( const along_f &a, std::size_t s, std::size_t e ) {
-        constexpr std::size_t W = lanes_f::width;
-        lanes_f::reg          t[4];
-        for( std::size_t r = 0; r < 4; ++r ) {
+      STYX_FORCE_INLINE fp32 block_top( const along_f &a, usize s, usize e ) {
+        constexpr usize W = lanes_f::width;
+        lanes_f::reg    t[4];
+        for( usize r = 0; r < 4; ++r ) {
           t[r] = lanes_f::set1( -HUGE_VALF );
         }
-        std::size_t i = s;
+        usize i = s;
         for( ; i + 4 * W <= e; i += 4 * W ) {
-          for( std::size_t r = 0; r < 4; ++r ) {
+          for( usize r = 0; r < 4; ++r ) {
             t[r] = lanes_f::emax( t[r], a.full( i + r * W ) );
           }
         }
@@ -23331,7 +23255,7 @@ namespace styx {
       }
 
       STYX_FORCE_INLINE uint32 furthest_along_filtered(
-        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+        const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
       ) {
         const fp64 ax = d.x < 0 ? -d.x : d.x, ay = d.y < 0 ? -d.y : d.y, az = d.z < 0 ? -d.z : d.z;
         const fp64 top_d = ax > ay ? ( ax > az ? ax : az ) : ( ay > az ? ay : az );
@@ -23350,14 +23274,14 @@ namespace styx {
         a.z  = z;
         a.n  = n;
         // At most 256 blocks of a multiple of 4 registers, at least 2 of them.
-        constexpr std::size_t R     = 4 * lanes_f::width;
-        std::size_t           k     = ( n + R * 256 - 1 ) / ( R * 256 );
-        const std::size_t     size  = R * ( k < 2 ? 2 : k );
-        const std::size_t     count = n <= size ? 1 : ( n + size - 1 ) / size;
-        fp32                  tops[256];
-        fp32                  top = -HUGE_VALF;
-        for( std::size_t b = 0; b < count; ++b ) {
-          const std::size_t s0 = b * size, e = s0 + size < n ? s0 + size : n;
+        constexpr usize R     = 4 * lanes_f::width;
+        usize           k     = ( n + R * 256 - 1 ) / ( R * 256 );
+        const usize     size  = R * ( k < 2 ? 2 : k );
+        const usize     count = n <= size ? 1 : ( n + size - 1 ) / size;
+        fp32            tops[256];
+        fp32            top = -HUGE_VALF;
+        for( usize b = 0; b < count; ++b ) {
+          const usize s0 = b * size, e = s0 + size < n ? s0 + size : n;
           tops[b] = block_top( a, s0, e );
           top     = tops[b] > top ? tops[b] : top;
         }
@@ -23367,13 +23291,13 @@ namespace styx {
         fp64               best = 0;
         uint32             at   = 0;
         bool               any  = false;
-        for( std::size_t b = 0; b < count; ++b ) {
+        for( usize b = 0; b < count; ++b ) {
           if( tops[b] >= thr ) {
-            const std::size_t s0 = b * size, e = s0 + size < n ? s0 + size : n;
-            for( std::size_t i = s0; i < e; i += lanes_f::width ) {
+            const usize s0 = b * size, e = s0 + size < n ? s0 + size : n;
+            for( usize i = s0; i < e; i += lanes_f::width ) {
               uint32 bits = a.at_least( i, e, t );
               while( bits != 0 ) {
-                const std::size_t j = i + lowest_bit( bits );
+                const usize j = i + lowest_bit( bits );
                 bits &= bits - 1;
                 // The fp64 scan's formula, each product and sum rounded on its own.
                 const fp64 px  = fp64( x[j] ) * d.x;
@@ -23400,7 +23324,7 @@ namespace styx {
       // products could leave fp32's normal range. Where values tie to within fp32's rounding it
       // may pick a point up to about 8 u bound |d|_1 short of the furthest.
       STYX_FORCE_INLINE uint32 furthest_along_in_fp32(
-        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+        const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
       ) {
         typedef lanes_f L;
         typedef L::reg  reg;
@@ -23413,27 +23337,27 @@ namespace styx {
           return furthest_along( x, y, z, n, d );
         }
         along_f a;
-        a.dx                    = L::set1( fp32( d.x ) );
-        a.dy                    = L::set1( fp32( d.y ) );
-        a.dz                    = L::set1( fp32( d.z ) );
-        a.x                     = x;
-        a.y                     = y;
-        a.z                     = z;
-        a.n                     = n;
-        constexpr std::size_t W = L::width, C = W >= 4 ? 2 : 8 / W;
-        const reg             iota     = L::iota();
-        const reg             first    = n >= W ? a.full( 0 ) : a.few( 0 );
-        const reg             first_at = n >= W ? iota : L::indices( 0, n );
-        const reg             step     = L::set1( fp32( C * W ) );
-        reg                   best[C], best_at[C], at[C];
-        for( std::size_t c = 0; c < C; ++c ) {
+        a.dx              = L::set1( fp32( d.x ) );
+        a.dy              = L::set1( fp32( d.y ) );
+        a.dz              = L::set1( fp32( d.z ) );
+        a.x               = x;
+        a.y               = y;
+        a.z               = z;
+        a.n               = n;
+        constexpr usize W = L::width, C = W >= 4 ? 2 : 8 / W;
+        const reg       iota     = L::iota();
+        const reg       first    = n >= W ? a.full( 0 ) : a.few( 0 );
+        const reg       first_at = n >= W ? iota : L::indices( 0, n );
+        const reg       step     = L::set1( fp32( C * W ) );
+        reg             best[C], best_at[C], at[C];
+        for( usize c = 0; c < C; ++c ) {
           best[c]    = first;
           best_at[c] = first_at;
           at[c]      = L::add( L::set1( fp32( ( c + 1 ) * W ) ), iota );
         }
-        std::size_t i = W;
+        usize i = W;
         for( ; i + C * W <= n; i += C * W ) {
-          for( std::size_t c = 0; c < C; ++c ) {
+          for( usize c = 0; c < C; ++c ) {
             const reg  v  = a.full( i + c * W );
             const mask up = L::gt( v, best[c] );
             best[c]       = L::select( up, v, best[c] );
@@ -23449,13 +23373,13 @@ namespace styx {
           best_at[0]     = L::select( up, idx, best_at[0] );
         }
         reg top = best[0];
-        for( std::size_t c = 1; c < C; ++c ) {
+        for( usize c = 1; c < C; ++c ) {
           top = L::emax( top, best[c] );
         }
         const reg t   = L::set1( L::hmax( top ) );
         const reg big = L::set1( 16777216.0f );
         reg       low = L::select( L::eq( best[0], t ), best_at[0], big );
-        for( std::size_t c = 1; c < C; ++c ) {
+        for( usize c = 1; c < C; ++c ) {
           low = L::emin( low, L::select( L::eq( best[c], t ), best_at[c], big ) );
         }
         const fp32 index = L::hmin( low );
@@ -23465,7 +23389,7 @@ namespace styx {
       // fp32 arrays with a bound: the filtered scan from extremes_level::filtered_from points, the
       // widened one below.
       STYX_FORCE_INLINE uint32 furthest_along(
-        const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+        const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
       ) {
         return n >= extremes_level::filtered_from ?
                  furthest_along_filtered( x, y, z, n, d, bound ) :
@@ -23473,7 +23397,7 @@ namespace styx {
       }
 
       // On vec3s: the same, with the chains 8 points a register at AVX-512 (wide_lanes).
-      STYX_FORCE_INLINE uint32 furthest_along( const vec3 *p, std::size_t n, const vec3 &d ) {
+      STYX_FORCE_INLINE uint32 furthest_along( const vec3 *p, usize n, const vec3 &d ) {
         if( n < extremes_level::chains_aos_from ) {
           const along_aos a = { p };
           return furthest_along_search( a, n, d );
@@ -23501,43 +23425,41 @@ namespace styx {
       return d[k < direction_pairs ? k : 0];
     }
 
-    inline direction_extremes_res direction_extremes(
-      const vec3 *points, std::size_t n, uint32 pairs
-    ) {
+    inline direction_extremes_res direction_extremes( const vec3 *points, usize n, uint32 pairs ) {
       const helpers::points_aos p = { points };
       return helpers::direction_extremes( p, n, pairs );
     }
 
     inline direction_extremes_res direction_extremes(
-      const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, uint32 pairs
+      const fp64 *x, const fp64 *y, const fp64 *z, usize n, uint32 pairs
     ) {
       const helpers::points_soa p = { x, y, z };
       return helpers::direction_extremes( p, n, pairs );
     }
 
     STYX_FORCE_INLINE uint32
-      furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &d ) {
+      furthest_along( const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &d ) {
       return helpers::furthest_along( x, y, z, n, d );
     }
 
     STYX_FORCE_INLINE uint32
-      furthest_along( const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d ) {
+      furthest_along( const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d ) {
       return helpers::furthest_along( x, y, z, n, d );
     }
 
     STYX_FORCE_INLINE uint32 furthest_along(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
     ) {
       return helpers::furthest_along( x, y, z, n, d, bound );
     }
 
     STYX_FORCE_INLINE uint32 furthest_along_in_fp32(
-      const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &d, fp32 bound
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
     ) {
       return helpers::furthest_along_in_fp32( x, y, z, n, d, bound );
     }
 
-    STYX_FORCE_INLINE uint32 furthest_along( const vec3 *points, std::size_t n, const vec3 &d ) {
+    STYX_FORCE_INLINE uint32 furthest_along( const vec3 *points, usize n, const vec3 &d ) {
       return helpers::furthest_along( points, n, d );
     }
   } // namespace batch
@@ -23562,9 +23484,8 @@ namespace styx {
     // one, which is faster when most points lie below every plane (the input against a first
     // polytope, say) and slower when most lie above one.
     void furthest_planes(
-      const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
-      bool few_above = false
+      const fp64 *xyz, usize stride, usize n, const fp64 *nx, const fp64 *ny, const fp64 *nz,
+      const fp64 *no, usize m, fp64 floor, uint32 *plane, fp64 *distance, bool few_above = false
     );
   } // namespace batch
 } // namespace styx
@@ -23598,19 +23519,18 @@ namespace styx {
       // wins a tie, as a scalar loop with d > most does. With few_above, a first pass keeps only
       // the largest distance (emax), and a group with no point above floor is done after it.
       STYX_FORCE_INLINE void furthest_planes(
-        const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-        const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
-        bool few_above
+        const fp64 *xyz, usize stride, usize n, const fp64 *nx, const fp64 *ny, const fp64 *nz,
+        const fp64 *no, usize m, fp64 floor, uint32 *plane, fp64 *distance, bool few_above
       ) {
         const lanes::reg one = lanes::set1( 1 ), none = lanes::set1( fp64( m ) ),
                          low = lanes::set1( floor );
-        for( std::size_t i = 0; i < n; i += lanes::width ) {
-          const std::size_t count = n - i < lanes::width ? n - i : lanes::width;
-          lanes::reg        x, y, z;
+        for( usize i = 0; i < n; i += lanes::width ) {
+          const usize count = n - i < lanes::width ? n - i : lanes::width;
+          lanes::reg  x, y, z;
           lanes::load_strided( xyz, stride, i, n, x, y, z );
           if( few_above ) {
             lanes::reg top = low;
-            for( std::size_t k = 0; k < m; ++k ) {
+            for( usize k = 0; k < m; ++k ) {
               top = lanes::emax( top, plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] ) );
             }
             if( !lanes::any( lanes::gt( top, low ) ) ) {
@@ -23620,7 +23540,7 @@ namespace styx {
             }
           }
           lanes::reg most = low, best = none, k_lanes = lanes::zero();
-          for( std::size_t k = 0; k < m; ++k ) {
+          for( usize k = 0; k < m; ++k ) {
             const lanes::reg  d      = plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] );
             const lanes::mask better = lanes::gt( d, most );
             most                     = lanes::select( better, d, most );
@@ -23639,9 +23559,8 @@ namespace styx {
   namespace batch {
 
     inline void furthest_planes(
-      const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
-      bool few_above
+      const fp64 *xyz, usize stride, usize n, const fp64 *nx, const fp64 *ny, const fp64 *nz,
+      const fp64 *no, usize m, fp64 floor, uint32 *plane, fp64 *distance, bool few_above
     ) {
       helpers::furthest_planes(
         xyz, stride, n, nx, ny, nz, no, m, floor, plane, distance, few_above
@@ -23659,7 +23578,7 @@ namespace styx {
     // Arrays marked padded are read and written up to n rounded up to a multiple of pad, so
     // every group of lanes is full: no clamps or partial stores. The caller makes the padding
     // valid input (repeating the last element) and ignores what is written there.
-    constexpr std::size_t pad = 4;
+    constexpr usize pad = 4;
 
     // The planes of a fan of n triangles sharing the corner c, by index into points: triangle i
     // is points[edges[i s]], points[edges[i s + 1]] and points[c], or A, B and C, where s is the
@@ -23670,8 +23589,8 @@ namespace styx {
     // offsets are padded (see pad). Quickhull's new faces are such a fan, round the point it
     // adds, with the horizon's edges.
     void fan_planes(
-      const vec3 *points, const uint32 *edges, std::size_t stride, uint32 c, std::size_t n,
-      vec3 *normals, fp64 *offsets
+      const vec3 *points, const uint32 *edges, usize stride, uint32 c, usize n, vec3 *normals,
+      fp64 *offsets
     );
   } // namespace batch
 } // namespace styx
@@ -23691,12 +23610,12 @@ namespace styx {
       // square root of fmadd( n.x, n.x, n.y n.y ) + n.z n.z; the division; the offset as
       // fmadd( m.x, A.x, m.y A.y ) + m.z A.z. A triangle without area gets the zero normal.
       STYX_FORCE_INLINE void fan_planes(
-        const vec3 *points, const uint32 *edges, std::size_t stride, uint32 c, std::size_t n,
-        vec3 *normals, fp64 *offsets
+        const vec3 *points, const uint32 *edges, usize stride, uint32 c, usize n, vec3 *normals,
+        fp64 *offsets
       ) {
         const lanes::reg cx = lanes::set1( points[c].x ), cy = lanes::set1( points[c].y ),
                          cz = lanes::set1( points[c].z );
-        for( std::size_t i = 0; i < n; i += lanes::width ) {
+        for( usize i = 0; i < n; i += lanes::width ) {
           const uint32 *e = edges + i * stride;
           lanes::reg    ax, ay, az, bx, by, bz;
           lanes::gather_aos_full( points, e, stride, ax, ay, az );
@@ -23729,8 +23648,8 @@ namespace styx {
   namespace batch {
 
     inline void fan_planes(
-      const vec3 *points, const uint32 *edges, std::size_t stride, uint32 c, std::size_t n,
-      vec3 *normals, fp64 *offsets
+      const vec3 *points, const uint32 *edges, usize stride, uint32 c, usize n, vec3 *normals,
+      fp64 *offsets
     ) {
       helpers::fan_planes( points, edges, stride, c, n, normals, offsets );
     }
@@ -25650,7 +25569,7 @@ namespace styx {
     //
     // `interior`: whether some points may lie inside the hull (hull_interior above).
     convex_hull_placed make_convex_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior = hull_interior_unknown
     );
 
@@ -25683,7 +25602,7 @@ namespace styx {
     // turns the simplification off: the hull then has make_convex_hull's vertices and faces, only
     // coplanar triangles merged.
     hull_data_placed make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior = hull_interior_unknown, fp64 tolerance = hull_default_tolerance
     );
 
@@ -25700,7 +25619,7 @@ namespace styx {
 #if !defined( QH_BROAD_POINTS )
 #define QH_BROAD_POINTS 250
 #endif
-    constexpr std::size_t hull_broad_points = QH_BROAD_POINTS;
+    constexpr usize hull_broad_points = QH_BROAD_POINTS;
 
     // Below this many points the lean build (make_hull_data, make_polygon_hull, the lean
     // convex_hull) runs on plain arrays (quickhull_options::plain_points): the same algorithm
@@ -25714,7 +25633,7 @@ namespace styx {
 #if !defined( QH_PLAIN_POINTS )
 #define QH_PLAIN_POINTS QH_BROAD_POINTS
 #endif
-    constexpr std::size_t hull_plain_points = QH_PLAIN_POINTS;
+    constexpr usize hull_plain_points = QH_PLAIN_POINTS;
 
     // From this many points a filter drops points that are surely inside the hull before the
     // build (quickhull_options). It gives the same hull either way. Below v3 its pass is a plain
@@ -25729,10 +25648,10 @@ namespace styx {
 #elif defined( VECMATH_HAS_AVX2 )
 #define QH_FILTER_POINTS 2000
 #else
-#define QH_FILTER_POINTS ( ~std::size_t( 0 ) )
+#define QH_FILTER_POINTS ( ~usize( 0 ) )
 #endif
 #endif
-    constexpr std::size_t hull_filter_points = QH_FILTER_POINTS;
+    constexpr usize hull_filter_points = QH_FILTER_POINTS;
 
     // How a count budget meets the input (quickhull_options::cover). Without a cover the build
     // stops adding points: the hull's vertices are input points and it lies inside them. The
@@ -25766,19 +25685,19 @@ namespace styx {
       // Below this many points the lean build runs on plain arrays (hull_plain_points), unless a
       // budget or coplanar_list is set. Changes the hull's bits and may keep or drop another
       // point within the tolerance; 0 turns it off.
-      std::size_t plain_points = hull_plain_points;
+      usize plain_points = hull_plain_points;
 
       // The broad phase runs from this many points (hull_broad_points). Changes the hull's bits,
       // not its shape.
-      std::size_t broad_points = hull_broad_points;
+      usize broad_points = hull_broad_points;
 
       // The filter of inside points runs from this many points (hull_filter_points). A region of
       // it splits at most filter_levels times, and stops under filter_region_points points or
       // when a level drops under 1 / filter_stop of its points. Speed only.
-      std::size_t filter_points        = hull_filter_points;
-      uint32      filter_levels        = 8;
-      uint32      filter_region_points = 16;
-      uint32      filter_stop          = 8;
+      usize  filter_points        = hull_filter_points;
+      uint32 filter_levels        = 8;
+      uint32 filter_region_points = 16;
+      uint32 filter_stop          = 8;
 
       // Measure the build's error into the report (hull_build_report::error): each input point
       // climbs the faces to the one a ray from the centre leaves through, and a point outside
@@ -25824,18 +25743,18 @@ namespace styx {
 
     // What a build made and did.
     struct hull_build_report {
-      std::size_t input_points; // the points given
-      std::size_t build_points; // the points the build ran on, after the filter of inside points
-      uint32      vertex_count; // the hull's
-      uint32      face_count;   // the hull's
-      uint32      dimension;    // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      fp64        error;        // with measure_error, the largest distance of an input point
-                                // outside the hull, in the points' units (0 for the exact
-                                // hull, to rounding); -1 when not measured
-      bool budget_reached;      // the count budget, not the tolerance, ended the build
-      fp64 overshoot = -1;      // with measure_error, the largest distance of the hull outside
-                                // the input: 0 unless it covers (hull_cover); -1 when not
-                                // measured
+      usize  input_points; // the points given
+      usize  build_points; // the points the build ran on, after the filter of inside points
+      uint32 vertex_count; // the hull's
+      uint32 face_count;   // the hull's
+      uint32 dimension;    // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64   error;        // with measure_error, the largest distance of an input point
+                           // outside the hull, in the points' units (0 for the exact
+                           // hull, to rounding); -1 when not measured
+      bool budget_reached; // the count budget, not the tolerance, ended the build
+      fp64 overshoot = -1; // with measure_error, the largest distance of the hull outside
+                           // the input: 0 unless it covers (hull_cover); -1 when not
+                           // measured
     };
 
     // A build's result with its report: the ..._placed result's hull and centroid, and the
@@ -25866,19 +25785,19 @@ namespace styx {
     // 16 per face and 1.5 KB of start faces; for make_hull_data 4 more per face corner, vertex
     // and face.
     convex_hull_placed make_convex_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     );
     hull_data_placed make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     );
     convex_hull_reported make_convex_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
     hull_data_reported make_hull_data_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
 
@@ -25890,11 +25809,11 @@ namespace styx {
     // out: the vertices, 36 bytes per face (the normals rounded up to 4 faces) and 4 per face
     // corner.
     polygon_hull_placed make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
     polygon_hull_reported make_polygon_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
 
@@ -25906,7 +25825,7 @@ namespace styx {
 #if !defined( QH_GRID_FILTER_POINTS )
 #define QH_GRID_FILTER_POINTS 2000
 #endif
-    constexpr std::size_t hull_grid_filter_points = QH_GRID_FILTER_POINTS;
+    constexpr usize hull_grid_filter_points = QH_GRID_FILTER_POINTS;
 
     // The exact grid hull, Bullet's idea (plan 9b's third builder family): the input is snapped
     // to a uniform grid of `resolution` cells across its bounding box's longest side, points in
@@ -25926,31 +25845,31 @@ namespace styx {
       bool measure_error = false; // the report's error and overshoot
       // The filter of inside points runs on the grid points from this many; 0 always, SIZE_MAX
       // never. Same hull; speed only.
-      std::size_t filter_points = hull_grid_filter_points;
+      usize filter_points = hull_grid_filter_points;
     };
 
     convex_hull_placed make_convex_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
     hull_data_placed make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
     polygon_hull_placed make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
     convex_hull_reported make_convex_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
     hull_data_reported make_hull_data_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
     polygon_hull_reported make_polygon_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
 
@@ -25975,27 +25894,27 @@ namespace styx {
     };
 
     convex_hull_placed make_convex_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
     hull_data_placed make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
     polygon_hull_placed make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
     convex_hull_reported make_convex_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
     hull_data_reported make_hull_data_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
     polygon_hull_reported make_polygon_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     );
 
@@ -26068,55 +25987,55 @@ namespace styx {
     };
 
     hull_dataf_placed make_hull_dataf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior = hull_interior_unknown, fp64 tolerance = hull_default_tolerance
     );
     hull_dataf_placed make_hull_dataf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     );
     polygon_hullf_placed make_polygon_hullf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
     hull_dataf_reported make_hull_dataf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
     polygon_hullf_reported make_polygon_hullf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options = quickhull_options()
     );
     hull_dataf_placed make_hull_dataf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
     polygon_hullf_placed make_polygon_hullf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
     hull_dataf_reported make_hull_dataf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
     polygon_hullf_reported make_polygon_hullf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     );
     hull_dataf_placed make_hull_dataf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     );
     polygon_hullf_placed make_polygon_hullf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     );
     hull_dataf_reported make_hull_dataf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     );
     polygon_hullf_reported make_polygon_hullf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     );
 
@@ -26222,17 +26141,17 @@ namespace styx {
       // other sizes). Dead faces' slots are reused, so the faces take room for the most alive at
       // once, not for every face ever made. Flat (fm_flat), for Quickhull: each list one array,
       // taken at once with the room n points can need, so indexing needs no directory.
-      template <std::size_t Large, std::size_t Small> struct fm_blocks {
+      template <usize Large, usize Small> struct fm_blocks {
         template <class T> using big    = col::block_array<T, Large>;
         template <class T> using little = col::block_array<T, Small>;
-        template <class A> static A make( mem::arena_ref a, std::size_t ) { return A( a ); }
+        template <class A> static A make( mem::arena_ref a, usize ) { return A( a ); }
         static constexpr bool       flat = false; // the lists are blocks, not arrays
       };
 
       struct fm_flat {
         template <class T> using big    = col::fixed_array<T>;
         template <class T> using little = col::fixed_array<T>;
-        template <class A> static A make( mem::arena_ref a, std::size_t room ) {
+        template <class A> static A make( mem::arena_ref a, usize room ) {
           return A( a, room );
         }
         static constexpr bool flat = true; // every list is one array
@@ -26248,8 +26167,8 @@ namespace styx {
       // h <= ( 3F + 6 ) / 4, under 1.5n. These hold for any mesh whose links pair up, which
       // add_cone keeps whatever rounding does to the geometry. The edge lists have batch::pad
       // more for the fan's padded lanes, and both a margin.
-      inline std::size_t fm_face_room( std::size_t n ) { return 2 * n + 8; }
-      inline std::size_t fm_edge_room( std::size_t n ) { return n + n / 2 + 8 + batch::pad; }
+      inline usize fm_face_room( usize n ) { return 2 * n + 8; }
+      inline usize fm_edge_room( usize n ) { return n + n / 2 + 8 + batch::pad; }
 
       template <class Storage> struct fm_mesh_of {
         template <class T> using big    = typename Storage::template big<T>;
@@ -26279,7 +26198,7 @@ namespace styx {
         fp64 outside; // Quickhull: a point further than this above a face is outside
 
         // n: the points the mesh will hold, which sizes a flat mesh's lists (blocks ignore it).
-        explicit fm_mesh_of( mem::arena_ref a, std::size_t n = 0 )
+        explicit fm_mesh_of( mem::arena_ref a, usize n = 0 )
         : points( Storage::template make<big<vec3>>( a, n ) ),
           faces( Storage::template make<big<fm_face>>( a, fm_face_room( n ) ) ),
           free( Storage::template make<little<uint32>>( a, fm_face_room( n ) ) ),
@@ -26367,7 +26286,7 @@ namespace styx {
           for( ;; ) {
             search_from( start, eye );
             bool more = false;
-            for( std::size_t i = 0; i < horizon.count && forced_count < fm_forced_room; ++i ) {
+            for( usize i = 0; i < horizon.count && forced_count < fm_forced_room; ++i ) {
               const fm_edge &he = horizon[i];
               const uint32   g  = faces[he.face].n[he.e];
               if(
@@ -26394,9 +26313,9 @@ namespace styx {
         // so a vertex starts two edges: the faces beyond the shorter stretch between them go
         // with the seen ones. True if any did.
         bool force_islands() {
-          const std::size_t h = horizon.count;
-          std::size_t       i = 0, j = h;
-          for( std::size_t k = 0; k < h; ++k ) {
+          const usize h = horizon.count;
+          usize       i = 0, j = h;
+          for( usize k = 0; k < h; ++k ) {
             const uint32 v = start_of( horizon[k] );
             if( seen_at[v] == search ) {
               j = k;
@@ -26414,7 +26333,7 @@ namespace styx {
           // Edges i .. j - 1 are one stretch, the rest the other.
           const bool inner = 2 * ( j - i ) <= h;
           bool       more  = false;
-          for( std::size_t k = 0; k < h && forced_count < fm_forced_room; ++k ) {
+          for( usize k = 0; k < h && forced_count < fm_forced_room; ++k ) {
             const bool in_stretch = k >= i && k < j;
             if( in_stretch != inner ) {
               continue;
@@ -26478,31 +26397,31 @@ namespace styx {
         // reused, so everything the fan needs from them is read before.
         void add_cone( uint32 eye ) {
           rim.clear();
-          for( std::size_t i = 0; i < horizon.count; ++i ) {
+          for( usize i = 0; i < horizon.count; ++i ) {
             const fm_edge &he = horizon[i];
             const fm_face &f  = faces[he.face];
             const uint32   g  = f.n[he.e];
             rim.push( fm_rim{ f.v[he.e], f.v[( he.e + 1 ) % 3], g, edge_to( g, he.face ) } );
           }
-          for( std::size_t i = 0; i < visible.count; ++i ) {
+          for( usize i = 0; i < visible.count; ++i ) {
             faces[visible[i]].alive = false;
             free.push( visible[i] );
           }
           cone.clear();
-          const std::size_t h = rim.count;
+          const usize h = rim.count;
           if constexpr( Storage::flat ) {
             // The fan's planes lanes at a time, from the rim's edges and the points in place. The
             // rim is padded by repeating its last edge (fm_edge_room has room for the padding).
             static_assert(
               sizeof( fm_rim ) == 4 * sizeof( uint32 ), "each rim record starts with its edge"
             );
-            for( std::size_t k = 0; k < batch::pad - 1; ++k ) {
+            for( usize k = 0; k < batch::pad - 1; ++k ) {
               rim.data[h + k] = rim.data[h - 1];
             }
             batch::fan_planes(
               points.data, &rim.data[0].a, 4, eye, h, fan_normals.data, fan_offsets.data
             );
-            for( std::size_t i = 0; i < h; ++i ) {
+            for( usize i = 0; i < h; ++i ) {
               const fm_rim &r = rim[i];
               const uint32 nf = add_face( r.a, r.b, eye, fan_normals.data[i], fan_offsets.data[i] );
               faces[nf].n[0]  = r.g;
@@ -26510,7 +26429,7 @@ namespace styx {
               cone.push( nf );
             }
           } else {
-            for( std::size_t i = 0; i < h; ++i ) {
+            for( usize i = 0; i < h; ++i ) {
               const fm_rim &r    = rim[i];
               const uint32  nf   = add_face( r.a, r.b, eye );
               faces[nf].n[0]     = r.g;
@@ -26521,7 +26440,7 @@ namespace styx {
           // Each fan face's neighbours along the fan, the previous and next carried along (two
           // divisions by h per face, as % h, cost more than the rest of this loop).
           uint32 prev = cone[h - 1];
-          for( std::size_t i = 0; i < h; ++i ) {
+          for( usize i = 0; i < h; ++i ) {
             const uint32 nf = cone[i];
             faces[nf].n[1]  = cone[i + 1 < h ? i + 1 : 0];
             faces[nf].n[2]  = prev;
@@ -26531,7 +26450,7 @@ namespace styx {
       };
 
       // The mesh with the library's block sizes.
-      template <std::size_t Large, std::size_t Small>
+      template <usize Large, usize Small>
       using fm_mesh_sized = fm_mesh_of<fm_blocks<Large, Small>>;
       using fm_mesh       = fm_mesh_sized<4096, 1024>;
 
@@ -26579,10 +26498,10 @@ namespace styx {
       }
 
       inline void qh_sift(
-        uint32 *idx, std::size_t root, std::size_t end, const fp64 *u, const fp64 *v
+        uint32 *idx, usize root, usize end, const fp64 *u, const fp64 *v
       ) {
         for( ;; ) {
-          std::size_t child = 2 * root + 1;
+          usize child = 2 * root + 1;
           if( child >= end ) {
             return;
           }
@@ -26597,14 +26516,14 @@ namespace styx {
         }
       }
 
-      inline void qh_sort( uint32 *idx, std::size_t n, const fp64 *u, const fp64 *v ) {
+      inline void qh_sort( uint32 *idx, usize n, const fp64 *u, const fp64 *v ) {
         if( n < 2 ) {
           return;
         }
-        for( std::size_t start = n / 2; start-- > 0; ) {
+        for( usize start = n / 2; start-- > 0; ) {
           qh_sift( idx, start, n, u, v );
         }
-        for( std::size_t end = n - 1; end > 0; --end ) {
+        for( usize end = n - 1; end > 0; --end ) {
           std::swap( idx[0], idx[end] );
           qh_sift( idx, 0, end, u, v );
         }
@@ -26629,7 +26548,7 @@ namespace styx {
         col::fixed_array<uint32> verts;
         col::fixed_array<vec3>   normals;
 
-        qh_polys( mem::arena_ref a, std::size_t faces, std::size_t corners )
+        qh_polys( mem::arena_ref a, usize faces, usize corners )
         : first( a, faces + 1 ), verts( a, corners ), normals( a, faces ) {
           first.push( 0 );
         }
@@ -26639,7 +26558,7 @@ namespace styx {
           normals.push( normal );
         }
 
-        std::size_t count() const { return normals.count; }
+        usize count() const { return normals.count; }
       };
 
       // A built hull before it is stored: the form every builder family hands on and every
@@ -26691,22 +26610,22 @@ namespace styx {
       // Quickhull's polygons (corners as input indices) as the shared form: the vertices the
       // polygons use, or `extra` when there are none (a segment's ends, a point).
       inline hull_form qh_form(
-        const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
-        std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
+        const vec3 *points, usize n, const qh_polys &polys, const uint32 *extra,
+        usize extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
         mem::arena_ref scratch
       ) {
         uint32 *remap = scratch.push_array<uint32>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           remap[i] = qh_none;
         }
-        for( std::size_t i = 0; i < polys.verts.count; ++i ) {
+        for( usize i = 0; i < polys.verts.count; ++i ) {
           remap[polys.verts[i]] = 0;
         }
-        for( std::size_t i = 0; i < extra_count; ++i ) {
+        for( usize i = 0; i < extra_count; ++i ) {
           remap[extra[i]] = 0;
         }
         uint32 nv = 0;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( remap[i] != qh_none ) {
             remap[i] = nv++;
           }
@@ -26716,7 +26635,7 @@ namespace styx {
         fp64        *y      = scratch.push_array<fp64>( padded );
         fp64        *z      = scratch.push_array<fp64>( padded );
         uint32      *input  = scratch.push_array<uint32>( nv );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( remap[i] != qh_none ) {
             const vec3 p    = points[i] - centroid;
             x[remap[i]]     = p.x;
@@ -26734,7 +26653,7 @@ namespace styx {
         uint32      *ffirst  = scratch.push_array<uint32>( nf + 1 );
         uint32      *corners = scratch.push_array<uint32>( polys.verts.count );
         vec3        *normals = scratch.push_array<vec3>( nf );
-        for( std::size_t i = 0; i < polys.verts.count; ++i ) {
+        for( usize i = 0; i < polys.verts.count; ++i ) {
           corners[i] = remap[polys.verts[i]];
         }
         for( uint32 f = 0; f <= nf; ++f ) {
@@ -26764,7 +26683,7 @@ namespace styx {
           }
         }
         // Each vertex's corners (its outgoing edges), bucketed by vertex.
-        uint32 *first = scratch.push_array_zeroed<uint32>( std::size_t( nv ) + 1 );
+        uint32 *first = scratch.push_array_zeroed<uint32>( usize( nv ) + 1 );
         uint32 *from  = scratch.push_array<uint32>( total );
         uint32 *fill  = scratch.push_array<uint32>( nv );
         for( uint32 k = 0; k < total; ++k ) {
@@ -26885,7 +26804,7 @@ namespace styx {
         const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
         mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos();
+        const usize mark = scratch.pos();
         const uint32     *twin = hull_corner_twins( face_first, corners, faces, vertices, scratch );
         uint32           *face = scratch.push_array<uint32>( face_first[faces] );
         for( uint32 f = 0; f < faces; ++f ) {
@@ -27431,7 +27350,7 @@ namespace styx {
         temp_split_ticks[2] += t1 - t0;
         const uint32          nf    = h.face_count;
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
-        uint32               *edges = out.push_array<uint32>( 2 * std::size_t( nf ) );
+        uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
         for( uint32 f = 0; f < nf; ++f ) {
           edges[2 * f]     = h.corners[h.face_first[f]];
           edges[2 * f + 1] = h.corners[h.face_first[f] + 1];
@@ -27553,7 +27472,7 @@ namespace styx {
         r->ny = ny;
         r->nz = nz;
         if( copy_adjacency ) {
-          r->face_edges   = out.push_array<uint32>( h.face_edges, 2 * std::size_t( h.face_count ) );
+          r->face_edges   = out.push_array<uint32>( h.face_edges, 2 * usize( h.face_count ) );
           r->vertex_first = out.push_array<uint32>( h.vertex_first, h.vertex_count + 1 );
           r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
           r->vertex_across =
@@ -27603,7 +27522,7 @@ namespace styx {
         }
         const uint32          nf    = h.face_count;
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
-        uint32               *edges = out.push_array<uint32>( 2 * std::size_t( nf ) );
+        uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
         for( uint32 f = 0; f < nf; ++f ) {
           edges[2 * f]     = h.corners[h.face_first[f]];
           edges[2 * f + 1] = h.corners[h.face_first[f] + 1];
@@ -27900,7 +27819,7 @@ namespace styx {
             out_order[no++]      = w.group[f];
           }
         }
-        uint32 *ffirst  = scratch.push_array<uint32>( std::size_t( groups ) + 1 );
+        uint32 *ffirst  = scratch.push_array<uint32>( usize( groups ) + 1 );
         uint32 *corners = scratch.push_array<uint32>( total );
         vec3   *normals = scratch.push_array<vec3>( groups );
         uint32  at      = 0;
@@ -28218,8 +28137,8 @@ namespace styx {
       }
 
       inline qh_result qh_write(
-        const vec3 *points, std::size_t n, const qh_polys &polys, const uint32 *extra,
-        std::size_t extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
+        const vec3 *points, usize n, const qh_polys &polys, const uint32 *extra,
+        usize extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
         qh_target target, mem::arena_ref scratch
       ) {
         const hull_form h =
@@ -28242,7 +28161,7 @@ namespace styx {
       // The convex polygon of points that lie in one plane (normal nrm, through points[a]): a
       // monotone chain in the plane's coordinates, dropping points on an edge.
       inline qh_result qh_flat(
-        const vec3 *points, std::size_t n, uint32 a, uint32 b, const vec3 &nrm, fp64 eps,
+        const vec3 *points, usize n, uint32 a, uint32 b, const vec3 &nrm, fp64 eps,
         qh_target out, mem::arena_ref scratch
       ) {
         vec3    u   = norm( points[b] - points[a] );
@@ -28250,7 +28169,7 @@ namespace styx {
         fp64   *pu  = scratch.push_array<fp64>( n );
         fp64   *pw  = scratch.push_array<fp64>( n );
         uint32 *idx = scratch.push_array<uint32>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           vec3 d = points[i] - points[a];
           pu[i]  = dot( d, u );
           pw[i]  = dot( d, w );
@@ -28261,10 +28180,10 @@ namespace styx {
         // Lower then upper chain, counter-clockwise seen from +nrm. A point that doesn't turn
         // left by more than eps (from the line through the last two) is dropped.
         uint32     *chain = scratch.push_array<uint32>( 2 * n + 1 );
-        std::size_t k     = 0;
+        usize k     = 0;
         for( int pass = 0; pass < 2; ++pass ) {
-          std::size_t base = k;
-          for( std::size_t j = 0; j < n; ++j ) {
+          usize base = k;
+          for( usize j = 0; j < n; ++j ) {
             uint32 i = pass == 0 ? idx[j] : idx[n - 1 - j];
             while( k >= base + 2 ) {
               uint32 p = chain[k - 2], q = chain[k - 1];
@@ -28282,11 +28201,11 @@ namespace styx {
         }
 
         qh_polys polys( scratch, 2, 2 * k );
-        for( std::size_t i = 0; i < k; ++i ) {
+        for( usize i = 0; i < k; ++i ) {
           polys.verts.push( chain[i] );
         }
         polys.close( nrm );
-        for( std::size_t i = k; i-- > 0; ) {
+        for( usize i = k; i-- > 0; ) {
           polys.verts.push( chain[i] );
         }
         polys.close( -nrm );
@@ -28294,7 +28213,7 @@ namespace styx {
         // The area centroid: a fan of triangles from the first vertex.
         vec3 c( 0, 0, 0 );
         fp64 area = 0;
-        for( std::size_t i = 1; i + 1 < k; ++i ) {
+        for( usize i = 1; i + 1 < k; ++i ) {
           vec3 p0 = points[chain[0]], p1 = points[chain[i]], p2 = points[chain[i + 1]];
           fp64 t = dot( cross( p1 - p0, p2 - p0 ), nrm ) / 2;
           c += ( p0 + p1 + p2 ) * ( t / 3 );
@@ -28336,7 +28255,7 @@ namespace styx {
             room *= 2;
           }
           w.faces  = scratch.push_array<uint32>( room );
-          w.planes = scratch.push_array<fp64>( 4 * std::size_t( room ) );
+          w.planes = scratch.push_array<fp64>( 4 * usize( room ) );
           w.counts = scratch.push_array<uint32>( room + 1 );
           w.fill   = scratch.push_array<uint32>( room + 1 );
           w.best   = scratch.push_array<fp64>( room + 1 );
@@ -28361,7 +28280,7 @@ namespace styx {
       // and the creation position (in the expansion's order) below which its faces lie; a block
       // that doesn't fit goes to the scratch arena instead.
       struct qh_block {
-        std::size_t start; // its position in the ring
+        usize start; // its position in the ring
         uint32      until; // its faces lie below this position in the expansion's order
       };
       struct qh_ring {
@@ -28382,7 +28301,7 @@ namespace styx {
       // passes them) and a queue entry per step (each step takes one point as its eye) and the
       // first hand-out. Below QH_RING_POINTS an empty ring, which hands every block to the
       // arena.
-      inline qh_ring qh_make_ring( std::size_t n, mem::arena_ref scratch ) {
+      inline qh_ring qh_make_ring( usize n, mem::arena_ref scratch ) {
         const bool on = n >= QH_RING_POINTS;
         return qh_ring{
           col::block_ring<qh_point>( scratch, on ? 2 * n + 64 : 0 ),
@@ -28393,7 +28312,7 @@ namespace styx {
       // A block of size points for faces below position until, the expansion having passed
       // every face below done.
       inline qh_point *qh_ring_block(
-        qh_ring &r, uint32 size, std::size_t done, uint32 until, mem::arena_ref scratch
+        qh_ring &r, uint32 size, usize done, uint32 until, mem::arena_ref scratch
       ) {
         if( r.points.cap == 0 ) {
           return scratch.push_array<qh_point>( size );
@@ -28455,7 +28374,7 @@ namespace styx {
       template <typename Mesh>
       void qh_distribute(
         Mesh &m, uint32 nf, const qh_point *from, const vec3 *input, const uint32 *skip,
-        uint32 skips, uint32 count, bool inside_mostly, qh_work &w, qh_ring &ring, std::size_t done,
+        uint32 skips, uint32 count, bool inside_mostly, qh_work &w, qh_ring &ring, usize done,
         uint32 until, mem::arena_ref scratch
       ) {
         qh_make_room( w, nf, count, scratch );
@@ -28577,7 +28496,7 @@ namespace styx {
       // The points furthest in the 2 * qh_pairs directions (batch::direction_of_pair's first
       // qh_pairs, the first on a tie): extreme[k] along direction k, extreme[qh_pairs + k]
       // against it.
-      inline void qh_extremes( const vec3 *points, std::size_t n, uint32 *extreme ) {
+      inline void qh_extremes( const vec3 *points, usize n, uint32 *extreme ) {
         const batch::direction_extremes_res r = batch::direction_extremes( points, n, qh_pairs );
         for( int k = 0; k < qh_pairs; ++k ) {
           extreme[k]            = r.along[k];
@@ -28587,9 +28506,9 @@ namespace styx {
 
       // Quickhull with the face mesh's lists, the processing queue and the polygons in blocks of
       // Large bytes and the search's lists in blocks of Small bytes.
-      template <std::size_t Large, std::size_t Small, class Storage>
+      template <usize Large, usize Small, class Storage>
       qh_result quickhull_solid(
-        const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
+        const vec3 *points, usize n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
         const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
         mem::arena_ref scratch
       );
@@ -28620,7 +28539,7 @@ namespace styx {
       // `axis`: the six axis extremes, smallest and largest x, y, z. The scan's distances are
       // reused while the corners they were measured from stay, and overwritten otherwise.
       inline qh_start qh_lean_start(
-        const vec3 *points, std::size_t n, const uint32 *axis, const vec3 &range, fp64 snap,
+        const vec3 *points, usize n, const uint32 *axis, const vec3 &range, fp64 snap,
         fp64 eps, fp64 size, const qh_scan &scan
       ) {
         qh_start   r = { { 0, 0, 0, 0 }, vec3( 0, 0, 0 ), false };
@@ -28642,7 +28561,7 @@ namespace styx {
           const vec3 d = points[ext[a]] - mid;
           key[a]       = dot( d, d );
         }
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           const vec3 &p     = points[i];
           const bool  in[6] = { p.x <= bound[0], p.x >= bound[1], p.y <= bound[2],
                                 p.y >= bound[3], p.z <= bound[4], p.z >= bound[5] };
@@ -28675,7 +28594,7 @@ namespace styx {
         const bool same_line = i0 == scan.i[0] && i1 == scan.i[1];
         const vec3 u         = norm( points[i1] - points[i0] );
         best                 = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( !same_line ) {
             scan.line[i] = qh_line_distance( points[i], points[i0], u );
           }
@@ -28683,7 +28602,7 @@ namespace styx {
         }
         uint32 i2   = i0;
         fp64   high = 0, most = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           const fp64 d = scan.line[i];
           if( d >= fmax( best - snap, 0.5 * best ) ) {
             const vec3 e = points[i] - mid;
@@ -28700,7 +28619,7 @@ namespace styx {
         const bool same_plane = same_line && i2 == scan.i[2];
         const vec3 nrm        = qh_plane_normal( points[i0], points[i1], points[i2] );
         best                  = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( !same_plane ) {
             scan.plane[i] = fabs( dot( points[i] - points[i0], nrm ) );
           }
@@ -28711,7 +28630,7 @@ namespace styx {
         uint32 i3  = i0;
         fp64   off = 0;
         most       = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           const fp64 d = scan.plane[i];
           if( i != i0 && i != i1 && i != i2 && d >= fmax( best - snap, 0.5 * best ) ) {
             const vec3 e = points[i] - mid;
@@ -28729,10 +28648,10 @@ namespace styx {
         return r;
       }
 
-      template <std::size_t Large, std::size_t Small, class Storage = fm_blocks<Large, Small>>
+      template <usize Large, usize Small, class Storage = fm_blocks<Large, Small>>
       qh_result quickhull_sized(
-        const vec3 *points, std::size_t n, qh_target out, mem::arena_ref scratch, bool prune,
-        std::size_t broad_points
+        const vec3 *points, usize n, qh_target out, mem::arena_ref scratch, bool prune,
+        usize broad_points
       ) {
         QH_PHASE( 7 );
         // From broad_points points up (quickhull_options, hull.h), the broad phase: the points
@@ -28768,12 +28687,12 @@ namespace styx {
           }
           ext[0] = extreme[0]; // for a point, below
         } else {
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             mx = fabs( points[i].x ) > mx ? fabs( points[i].x ) : mx;
             my = fabs( points[i].y ) > my ? fabs( points[i].y ) : my;
             mz = fabs( points[i].z ) > mz ? fabs( points[i].z ) : mz;
           }
-          for( std::size_t i = 1; i < n; ++i ) {
+          for( usize i = 1; i < n; ++i ) {
             const vec3 &p = points[i];
             ext[0]        = p.x < points[ext[0]].x ? uint32( i ) : ext[0];
             ext[1]        = p.x > points[ext[1]].x ? uint32( i ) : ext[1];
@@ -28854,7 +28773,7 @@ namespace styx {
         }
         // The lean build's start reuses these passes' distances (qh_lean_start).
         const bool        lean_start = !broad && !out.full && out.tolerance > 0;
-        const std::size_t mark       = scratch.pos();
+        const usize mark       = scratch.pos();
         qh_scan           scan       = { { 0, 0, 0 }, nullptr, nullptr };
         if( lean_start ) {
           scan.line  = scratch.push_array<fp64>( n );
@@ -28863,7 +28782,7 @@ namespace styx {
         vec3   u  = norm( points[i1] - points[i0] );
         uint32 i2 = i0;
         best      = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           fp64 d = qh_line_distance( points[i], points[i0], u );
           if( lean_start ) {
             scan.line[i] = d;
@@ -28877,7 +28796,7 @@ namespace styx {
           scratch.pop( scratch.pos() - mark );
           // A segment: its ends are the extremes along the line.
           uint32 lo = i0, hi = i0;
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             fp64 t = dot( points[i] - points[i0], u );
             lo     = t < dot( points[lo] - points[i0], u ) ? uint32( i ) : lo;
             hi     = t > dot( points[hi] - points[i0], u ) ? uint32( i ) : hi;
@@ -28894,7 +28813,7 @@ namespace styx {
         const fp64 high = best;
         uint32     i3   = i0;
         best            = -1;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           fp64 d = fabs( dot( points[i] - points[i0], nrm ) );
           if( lean_start ) {
             scan.plane[i] = d;
@@ -29030,7 +28949,7 @@ namespace styx {
           cand[pick]                 = cand[--candidates];
           cand_face[pick]            = cand_face[candidates];
           cand_dist[pick]            = cand_dist[candidates];
-          for( std::size_t c = 0; c < m.cone.count; ++c ) {
+          for( usize c = 0; c < m.cone.count; ++c ) {
             order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
           }
           for( uint32 a = 0; a < candidates; ++a ) {
@@ -29041,7 +28960,7 @@ namespace styx {
               cand_dist[a] = -DBL_MAX;
             }
             {
-              for( std::size_t c = 0; c < m.cone.count; ++c ) {
+              for( usize c = 0; c < m.cone.count; ++c ) {
                 const fp64 d = m.distance( m.cone[c], points[cand[a]] );
                 if( d > cand_dist[a] ) {
                   cand_dist[a] = d;
@@ -29058,12 +28977,12 @@ namespace styx {
       // (the points already in it skipped).
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_first_handout(
-        Mesh &m, const vec3 *points, std::size_t n, const qh_added &added, bool inside_mostly,
+        Mesh &m, const vec3 *points, usize n, const qh_added &added, bool inside_mostly,
         const Order &order, qh_work &work, qh_ring &ring, mem::arena_ref scratch
       ) {
         uint32 nf0 = 0;
         qh_make_room( work, uint32( order.count ), uint32( n ), scratch );
-        for( std::size_t k = 0; k < order.count; ++k ) {
+        for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
             work.faces[nf0++] = fb.face;
@@ -29080,13 +28999,13 @@ namespace styx {
       // the eye in their place, and their points handed to the fan.
       template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_expand(
-        Mesh &m, const vec3 *points, std::size_t n, Order &order, qh_work &work, qh_ring &ring,
+        Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
         mem::arena_ref scratch
       ) {
         qh_point *taken = scratch.push_array<qh_point>( n ); // a step's points to hand on
         // Faces in creation order: a face's points only ever move to newer faces, so one pass
         // over the growing list finishes the hull.
-        for( std::size_t k = 0; k < order.count; ++k ) {
+        for( usize k = 0; k < order.count; ++k ) {
           const fm_born  fb = order[k];
           const fm_face &ff = m.faces[fb.face];
           if( ff.born != fb.born || !ff.alive || ff.bucket_count == 0 ) {
@@ -29097,7 +29016,7 @@ namespace styx {
 
           // The seen faces' points, apart from the eye, need new faces.
           uint32 nt = 0;
-          for( std::size_t v = 0; v < m.visible.count; ++v ) {
+          for( usize v = 0; v < m.visible.count; ++v ) {
             fm_face &vf = m.faces[m.visible[v]];
             for( uint32 j = 0; j < vf.bucket_count; ++j ) {
               taken[nt] = vf.bucket[j];
@@ -29130,10 +29049,10 @@ namespace styx {
       };
 
       template <class Heap> void qh_heap_push( Heap &heap, const qh_waiting &w ) {
-        std::size_t i = heap.count;
+        usize i = heap.count;
         heap.push( w );
         while( i > 0 ) {
-          const std::size_t up = ( i - 1 ) / 2;
+          const usize up = ( i - 1 ) / 2;
           if( !( heap[up].dist < heap[i].dist ) ) {
             break;
           }
@@ -29146,11 +29065,11 @@ namespace styx {
         const qh_waiting top = heap[0];
         heap[0]              = heap[heap.count - 1];
         heap.pop();
-        const std::size_t n = heap.count;
-        std::size_t       i = 0;
+        const usize n = heap.count;
+        usize       i = 0;
         for( ;; ) {
-          const std::size_t l = 2 * i + 1, r = l + 1;
-          std::size_t       b = i;
+          const usize l = 2 * i + 1, r = l + 1;
+          usize       b = i;
           b                   = l < n && heap[b].dist < heap[l].dist ? l : b;
           b                   = r < n && heap[b].dist < heap[r].dist ? r : b;
           if( b == i ) {
@@ -29179,13 +29098,13 @@ namespace styx {
       // to the arena.
       template <class Mesh, class Order>
       bool qh_expand_budget(
-        Mesh &m, const vec3 *points, std::size_t n, Order &order, qh_work &work, qh_ring &ring,
+        Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
         const qh_target &out, mem::arena_ref scratch
       ) {
         qh_point                          *taken = scratch.push_array<qh_point>( n );
         col::block_array<qh_waiting, 1024> heap( scratch );
         uint32                             faces = 0;
-        for( std::size_t k = 0; k < order.count; ++k ) {
+        for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
             ++faces;
@@ -29213,7 +29132,7 @@ namespace styx {
           }
           faces     = next;
           uint32 nt = 0;
-          for( std::size_t v = 0; v < m.visible.count; ++v ) {
+          for( usize v = 0; v < m.visible.count; ++v ) {
             fm_face &vf = m.faces[m.visible[v]];
             for( uint32 j = 0; j < vf.bucket_count; ++j ) {
               taken[nt] = vf.bucket[j];
@@ -29250,7 +29169,7 @@ namespace styx {
       STYX_FORCE_INLINE qh_live
         qh_live_faces( const Mesh &m, const Order &order, uint32 *live, uint32 *number ) {
         qh_live r = { live, number, 0 };
-        for( std::size_t k = 0; k < order.count; ++k ) {
+        for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
             r.number[fb.face] = r.count;
@@ -29316,7 +29235,7 @@ namespace styx {
         uint8        *slim       = scratch.push_array_zeroed<uint8>( nf ); // 0 unknown, 1 no, 2 yes
         uint32       *host       = scratch.push_array<uint32>( nf ); // a sliver's group to join
         fp64         *host_shape = scratch.push_array<fp64>( nf );
-        for( std::size_t f = 0; f < nf; ++f ) {
+        for( usize f = 0; f < nf; ++f ) {
           group[f]  = uint32( f );
           merged[f] = 0;
           host[f]   = qh_none;
@@ -29326,8 +29245,8 @@ namespace styx {
         struct qh_merge_edge {
           uint32 f, g, sf, sg, far_f, far_g;
         };
-        qh_merge_edge *edges = scratch.push_array<qh_merge_edge>( 3 * std::size_t( nf ) / 2 + 2 );
-        std::size_t    ne    = 0;
+        qh_merge_edge *edges = scratch.push_array<qh_merge_edge>( 3 * usize( nf ) / 2 + 2 );
+        usize    ne    = 0;
         for( uint32 f = 0; f < nf; ++f ) {
           const uint32   sf = live[f];
           const fm_face &x  = m.faces[sf];
@@ -29349,11 +29268,11 @@ namespace styx {
         // loads of every edge's records overlap, with no branch between them.
         fp64 *by_f_dist = scratch.push_array<fp64>( ne + 1 );
         fp64 *by_g_dist = scratch.push_array<fp64>( ne + 1 );
-        for( std::size_t k = 0; k < ne; ++k ) {
+        for( usize k = 0; k < ne; ++k ) {
           by_f_dist[k] = m.distance( edges[k].sf, points[edges[k].far_g] );
           by_g_dist[k] = m.distance( edges[k].sg, points[edges[k].far_f] );
         }
-        for( std::size_t k = 0; k < ne; ++k ) {
+        for( usize k = 0; k < ne; ++k ) {
           const qh_merge_edge &q = edges[k];
           const uint32         f = q.f, g = q.g, sf = q.sf, sg = q.sg;
           // Both planes first: within eps of each other's (every edge of a sphere's hull, far
@@ -29426,7 +29345,7 @@ namespace styx {
           }
           group[f] = b; // f was alone: nothing else hangs on it
         }
-        for( std::size_t f = 0; f < nf && any; ++f ) {
+        for( usize f = 0; f < nf && any; ++f ) {
           uint32 r = uint32( f );
           while( group[r] != r ) {
             r = group[r];
@@ -29455,7 +29374,7 @@ namespace styx {
       // group's faces until an edge leaves the group.
       template <class Mesh>
       STYX_FORCE_INLINE qh_polys qh_polygons(
-        const Mesh &m, const vec3 *points, std::size_t n, const qh_live &lf,
+        const Mesh &m, const vec3 *points, usize n, const qh_live &lf,
         const qh_groups &groups, fp64 eps, mem::arena_ref scratch
       ) {
         const uint32  nf     = lf.count;
@@ -29477,7 +29396,7 @@ namespace styx {
         uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
         uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
         uint32 *boundary   = scratch.push_array<uint32>( nf ); // its boundary edges
-        for( std::size_t f = 0; f < nf; ++f ) {
+        for( usize f = 0; f < nf; ++f ) {
           area[f]       = vec3( 0, 0, 0 );
           start_face[f] = qh_none;
           boundary[f]   = 0;
@@ -29510,7 +29429,7 @@ namespace styx {
           if( start_face[r] == qh_none ) {
             continue; // not a group's oldest face
           }
-          std::size_t k = 0;
+          usize k = 0;
           uint32      f = start_face[r], e = start_edge[r];
           do {
             loop[k++] = m.faces[live[f]].v[e];
@@ -29535,7 +29454,7 @@ namespace styx {
             }
             continue;
           }
-          for( std::size_t i = 0; i < k; ++i ) {
+          for( usize i = 0; i < k; ++i ) {
             polys.verts.push( loop[i] );
           }
           loop_poly[polys.count()] = 1;
@@ -29552,25 +29471,25 @@ namespace styx {
         // (% k) per corner, and the polygons compacted in place. Each vertex counts its outline
         // corners in the low half and its triangle corners in the high half.
         uint32 *corners = scratch.push_array_zeroed<uint32>( n );
-        for( std::size_t q = 0; q < polys.count(); ++q ) {
+        for( usize q = 0; q < polys.count(); ++q ) {
           const uint32 add = loop_poly[q] != 0 ? 1u : 0x10000u;
           for( uint32 i = polys.first[q]; i < polys.first[q + 1]; ++i ) {
             corners[polys.verts[i]] += add;
           }
         }
-        std::size_t to = 0, kept_polys = 0;
-        for( std::size_t q = 0; q < polys.count(); ++q ) {
+        usize to = 0, kept_polys = 0;
+        for( usize q = 0; q < polys.count(); ++q ) {
           const uint32      b = polys.first[q], e = polys.first[q + 1];
-          const std::size_t start = to;
+          const usize start = to;
           if( loop_poly[q] == 0 ) {
             for( uint32 i = b; i < e; ++i ) {
               polys.verts[to++] = polys.verts[i];
             }
           } else {
-            const std::size_t k    = e - b;
+            const usize k    = e - b;
             uint32            prev = polys.verts[e - 1], cur = polys.verts[b];
             uint32            first = cur; // read before the compaction can write over it
-            for( std::size_t i = 0; i < k; ++i ) {
+            for( usize i = 0; i < k; ++i ) {
               const uint32 nxt   = i + 1 < k ? polys.verts[b + i + 1] : first;
               const uint32 c     = corners[cur];
               const uint32 total = ( c & 0xffffu ) + ( c >> 16 );
@@ -29608,7 +29527,7 @@ namespace styx {
         vec3 o = points[polys.verts[0]];
         vec3 c( 0, 0, 0 );
         fp64 vol = 0;
-        for( std::size_t f = 0; f < polys.count(); ++f ) {
+        for( usize f = 0; f < polys.count(); ++f ) {
           uint32 b = polys.first[f], e = polys.first[f + 1];
           vec3   p0 = points[polys.verts[b]];
           for( uint32 k = b + 1; k + 1 < e; ++k ) {
@@ -29624,9 +29543,9 @@ namespace styx {
 
       // Quickhull from a tetrahedron i0, i1, i2, i3 whose first three corners span a plane with
       // normal nrm, the fourth off it by more than eps.
-      template <std::size_t Large, std::size_t Small, class Storage>
+      template <usize Large, usize Small, class Storage>
       qh_result quickhull_solid(
-        const vec3 *points, std::size_t n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
+        const vec3 *points, usize n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
         const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
         mem::arena_ref scratch
       ) {
@@ -29640,7 +29559,7 @@ namespace styx {
         const fp64 tol  = lean ? out.tolerance * size : 0;
         m.eps           = eps;
         m.outside       = tol > eps ? tol : eps;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           m.add_point( points[i] );
         }
         // Every face in creation order; an entry whose slot was reused is stale.
@@ -29658,7 +29577,7 @@ namespace styx {
         static_assert( Storage::flat, "nothing of the mesh is pushed after the mark" );
         uint32           *live   = scratch.push_array<uint32>( fm_face_room( n ) );
         uint32           *number = scratch.push_array<uint32>( fm_face_room( n ) );
-        const std::size_t mark   = scratch.pos();
+        const usize mark   = scratch.pos();
         qh_work           work;
         qh_ring           ring = qh_make_ring( n, scratch );
         if( lean && out.coplanar_list && out.vertex_limit == 0 && out.face_limit == 0 ) {
@@ -29680,7 +29599,7 @@ namespace styx {
             const uint32 count = work.deferred_count;
             qh_make_room( work, uint32( order.count ), count, scratch );
             uint32 nf = 0;
-            for( std::size_t k = 0; k < order.count; ++k ) {
+            for( usize k = 0; k < order.count; ++k ) {
               const fm_born fb = order[k];
               if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
                 work.faces[nf++] = fb.face;
@@ -30036,13 +29955,13 @@ namespace styx {
         qh_filter_plane f[3];
         // The children's lists, given back when this region's subtree is done (the recursion
         // is depth first, so they are the last pushes then).
-        const std::size_t mark  = scratch.pos();
-        uint32           *child = scratch.push_array<uint32>( 3 * std::size_t( count + 8 ) );
+        const usize mark  = scratch.pos();
+        uint32           *child = scratch.push_array<uint32>( 3 * usize( count + 8 ) );
         uint32           *out[3];
         for( int j = 0; j < 3; ++j ) {
           f[j] =
             qh_filter_plane_of( p[tri[j][0]], p[tri[j][1]], p[apex], p[tri[j][2]], limits.exact );
-          out[j] = child + j * std::size_t( count + 8 );
+          out[j] = child + j * usize( count + 8 );
         }
         const qh_filter_split s = qh_filter_pass<3>( p, idx, count, f, eps, out, state );
         state[apex]             = 2;
@@ -30135,12 +30054,12 @@ namespace styx {
         }
         // The top pass: each point to the face it is furthest above, the points inside the
         // tetrahedron dropped. Its lists are given back at the end, so the build reuses them.
-        const std::size_t mark  = scratch.pos();
-        uint8            *state = scratch.push_array<uint8>( std::size_t( n ) + 8 );
-        std::memset( state, 0, std::size_t( n ) + 8 );
+        const usize mark  = scratch.pos();
+        uint8            *state = scratch.push_array<uint8>( usize( n ) + 8 );
+        std::memset( state, 0, usize( n ) + 8 );
         uint32 *reg[4];
         for( int k = 0; k < 4; ++k ) {
-          reg[k] = scratch.push_array<uint32>( std::size_t( n ) + 8 );
+          reg[k] = scratch.push_array<uint32>( usize( n ) + 8 );
         }
         const qh_filter_split s = qh_filter_pass<4>( p, nullptr, n, f, drop, reg, state );
         for( int k = 0; k < 4; ++k ) {
@@ -30304,11 +30223,11 @@ namespace styx {
       // connected and hold the exit face, so a search from it over faces above gives the distance.
       // A flat hull, a segment and a point are measured to themselves.
       inline fp64 hull_error(
-        const hull_error_view &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const hull_error_view &h, const vec3 *points, usize n, mem::arena_ref scratch
       ) {
         fp64 most = 0;
         if( h.dimension != 3 ) {
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             const vec3 q = points[i] - h.centroid;
             fp64       d = 0;
             if( h.dimension == 2 ) {
@@ -30322,7 +30241,7 @@ namespace styx {
           }
           return most;
         }
-        const std::size_t mark    = scratch.pos();
+        const usize mark    = scratch.pos();
         const uint32      faces   = h.face_count;
         const uint32      corners = h.first[faces];
         const uint32      cells   = 6 * hull_error_cells * hull_error_cells;
@@ -30352,7 +30271,7 @@ namespace styx {
           start[c] = at;
         }
         const fp64 inner_sqr = inner * inner;
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           const vec3 q = points[i] - h.centroid;
           if( dot( q, q ) < inner_sqr ) {
             continue; // within every face's plane
@@ -30388,7 +30307,7 @@ namespace styx {
       }
 
       inline fp64 hull_error_full(
-        const convex_hull &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        const convex_hull &h, const vec3 &centroid, const vec3 *points, usize n,
         mem::arena_ref scratch
       ) {
         const hull_error_view v = { h.x,
@@ -30407,7 +30326,7 @@ namespace styx {
       // The error of a hull converted from the form, measured on the form: its faces are the
       // layout's.
       inline fp64 hull_error_form(
-        const hull_form &h, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const hull_form &h, const vec3 *points, usize n, mem::arena_ref scratch
       ) {
         const hull_error_view v = {
           h.x,          h.y,         h.z,       h.normals, h.face_first, h.corners, h.vertex_count,
@@ -30417,11 +30336,11 @@ namespace styx {
       }
 
       inline fp64 hull_error_polygons(
-        const polygon_hull &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        const polygon_hull &h, const vec3 &centroid, const vec3 *points, usize n,
         mem::arena_ref scratch
       ) {
         // The error view reads vec3 normals: gathered in scratch, given back after.
-        const std::size_t mark    = scratch.pos();
+        const usize mark    = scratch.pos();
         vec3             *normals = scratch.push_array<vec3>( h.face_count );
         for( uint32 f = 0; f < h.face_count; ++f ) {
           normals[f] = vec3( h.nx[f], h.ny[f], h.nz[f] );
@@ -30443,13 +30362,13 @@ namespace styx {
 
       // The lean hull's faces are walked into corner lists in scratch first, given back after.
       inline fp64 hull_error_lean(
-        const hull_data &h, const vec3 &centroid, const vec3 *points, std::size_t n,
+        const hull_data &h, const vec3 &centroid, const vec3 *points, usize n,
         mem::arena_ref scratch
       ) {
-        const std::size_t mark    = scratch.pos();
-        uint32           *first   = scratch.push_array<uint32>( std::size_t( h.face_count ) + 1 );
+        const usize mark    = scratch.pos();
+        uint32           *first   = scratch.push_array<uint32>( usize( h.face_count ) + 1 );
         uint32           *corners = scratch.push_array<uint32>(
-          std::size_t( hull_face_corners( h ) ) + std::size_t( h.vertex_count )
+          usize( hull_face_corners( h ) ) + usize( h.vertex_count )
         );
         first[0] = 0;
         for( uint32 f = 0; f < h.face_count; ++f ) {
@@ -30752,7 +30671,7 @@ namespace styx {
           return r;
         }
         const fp64        flat = 64 * b.eps; // faces this close to one plane are one polygon
-        const std::size_t mark = scratch.pos();
+        const usize mark = scratch.pos();
         const uint32      room = 2 * n + 8;
         b.faces                = scratch.push_array<qh_plain_face>( room );
         b.rim                  = scratch.push_array<qh_plain_rim>( room );
@@ -30893,7 +30812,7 @@ namespace styx {
       // A build's result and what it did, for make_convex_hull's and make_hull_data's reports.
       struct qh_build {
         qh_result   hull;
-        std::size_t build_points; // the points the build ran on, after the filter
+        usize build_points; // the points the build ran on, after the filter
       };
 
       // The build with the given options. `full`: the full hull (convex_hull), else the lean one.
@@ -30901,7 +30820,7 @@ namespace styx {
       // out. Its vertices' input indices are the caller's: after the filter, whose survivors keep
       // their input order, one pass over both maps them back.
       inline qh_build quickhull(
-        const vec3 *points, std::size_t n, mem::arena_ref out, bool full,
+        const vec3 *points, usize n, mem::arena_ref out, bool full,
         const quickhull_options &options, mem::arena_ref scratch, bool form_only = false
       ) {
         const qh_target target =
@@ -30926,7 +30845,7 @@ namespace styx {
         const bool       prune  = options.interior != hull_interior_none;
         qh_filter_limits limits = { options.filter_region_points, options.filter_stop, false };
         if( prune && n >= options.filter_points && n < 0x7fffffff ) {
-          const std::size_t mark = scratch.pos();
+          const usize mark = scratch.pos();
           vec3             *kept = scratch.push_array<vec3>( n );
           const uint32      left =
             qh_filter( points, uint32( n ), kept, options.filter_levels, limits, scratch );
@@ -30936,7 +30855,7 @@ namespace styx {
             );
             if( form_only ) {
               uint32     *input = const_cast<uint32 *>( r.form.input ); // the form's, in scratch
-              std::size_t i     = 0;                                    // in points
+              usize i     = 0;                                    // in points
               uint32      j     = 0;                                    // in kept
               for( uint32 v = 0; v < r.form.vertex_count; ++v ) {
                 // the vertices are in kept's order; kept[j] is the next survivor at or after i
@@ -30993,11 +30912,11 @@ namespace styx {
       };
 
       inline gh_points gh_make_points(
-        const vec3 *points, std::size_t n, fp64 resolution, mem::arena_ref scratch
+        const vec3 *points, usize n, fp64 resolution, mem::arena_ref scratch
       ) {
         gh_points s;
         vec3      lo = points[0], hi = points[0];
-        for( std::size_t i = 1; i < n; ++i ) {
+        for( usize i = 1; i < n; ++i ) {
           const vec3 &p = points[i];
           lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
           hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
@@ -31422,7 +31341,7 @@ namespace styx {
       // outside the input: its vertices against the input's exact hull).
       struct gh_built {
         hull_form   form;
-        std::size_t build_points; // the distinct grid points
+        usize build_points; // the distinct grid points
         fp64        error     = -1;
         fp64        overshoot = -1;
       };
@@ -31451,13 +31370,13 @@ namespace styx {
       }
 
       inline gh_built grid_hull_form(
-        const vec3 *points, std::size_t n, const grid_hull_options &options, mem::arena_ref scratch
+        const vec3 *points, usize n, const grid_hull_options &options, mem::arena_ref scratch
       ) {
         const bool measure = options.measure_error;
         fp64       r       = std::floor( options.resolution );
         r                  = r < 1 ? 1 : ( r > gh_resolution_limit ? gh_resolution_limit : r );
         gh_points s        = gh_make_points( points, n, r, scratch );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           gh_add( s, points[i], r );
         }
         if( s.count >= options.filter_points ) {
@@ -31482,7 +31401,7 @@ namespace styx {
         }
         if( measure ) {
           g.error                = hull_error_form( g.form, points, n, scratch );
-          const std::size_t mark = scratch.pos();
+          const usize mark = scratch.pos();
           quickhull_options exact;
           exact.tolerance      = 0;
           const qh_build input = quickhull( points, n, scratch, false, exact, scratch, true );
@@ -31499,7 +31418,7 @@ namespace styx {
       struct hull_cover_points {
         const vec3 *points;
         uint32      count;
-        std::size_t build_points;   // the budget build's
+        usize build_points;   // the budget build's
         bool        budget_reached; // the budget build's
       };
 
@@ -31529,7 +31448,7 @@ namespace styx {
         const vec3 *normals, const fp64 *offsets, uint32 count, const vec3 &centre, vec3 *out,
         uint32 room, mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos();
+        const usize mark = scratch.pos();
         vec3             *dual = scratch.push_array<vec3>( count );
         for( uint32 f = 0; f < count; ++f ) {
           dual[f] = normals[f] / offsets[f];
@@ -31647,7 +31566,7 @@ namespace styx {
       // principal axes, cut each time by the exact hull's plane it stands furthest beyond,
       // until the next cut would take it over the budget or none stands out. In scratch.
       inline hull_cover_points hull_crop(
-        const vec3 *points, std::size_t n, const quickhull_options &options, mem::arena_ref scratch
+        const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
         hull_cover_points r     = { nullptr, 0, 0, false };
         quickhull_options exact = options;
@@ -31678,8 +31597,8 @@ namespace styx {
         const uint32 plane_room =
           options.face_limit != 0 ? ( options.face_limit < 6 ? 6 : options.face_limit ) : nf + 6;
         // The planes so far: the box's six, then the cuts.
-        vec3           *normals = scratch.push_array<vec3>( std::size_t( nf ) + 6 );
-        fp64           *planes  = scratch.push_array<fp64>( std::size_t( nf ) + 6 );
+        vec3           *normals = scratch.push_array<vec3>( usize( nf ) + 6 );
+        fp64           *planes  = scratch.push_array<fp64>( usize( nf ) + 6 );
         const hull_axes axes    = hull_principal_axes( h );
         fp64            scale   = 0;
         for( int i = 0; i < 3; ++i ) {
@@ -31778,7 +31697,7 @@ namespace styx {
 
       // The covering hull's points (hull_cover), in scratch.
       inline hull_cover_points hull_cover(
-        const vec3 *points, std::size_t n, const quickhull_options &options, mem::arena_ref scratch
+        const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
         hull_cover_points r = { nullptr, 0, 0, false };
         if( !hull_covers( options ) || n == 0 || n > 0xffffffffu ) {
@@ -31796,9 +31715,9 @@ namespace styx {
       };
 
       inline hull_cover_measures hull_cover_measure(
-        const hull_cover_points &c, const vec3 *points, std::size_t n, mem::arena_ref scratch
+        const hull_cover_points &c, const vec3 *points, usize n, mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos();
+        const usize mark = scratch.pos();
         quickhull_options exact;
         exact.tolerance       = 0;
         hull_cover_measures r = { 0, 0 };
@@ -31825,7 +31744,7 @@ namespace styx {
       // direction's length doesn't change which point is furthest along it. One pass over the
       // points keeps, for every direction, the furthest point so far (the first on a tie).
       inline ss_points ss_sample(
-        const vec3 *points, std::size_t n, uint32 steps, mem::arena_ref scratch
+        const vec3 *points, usize n, uint32 steps, mem::arena_ref scratch
       ) {
         const uint32 s     = steps < 1 ? 1 : ( steps > ss_steps_limit ? ss_steps_limit : steps );
         const uint32 count = 24 * s * s + 2;
@@ -31852,7 +31771,7 @@ namespace styx {
           best[k] = dx[k] * points[0].x + dy[k] * points[0].y + dz[k] * points[0].z;
           pick[k] = 0;
         }
-        for( std::size_t i = 1; i < n; ++i ) {
+        for( usize i = 1; i < n; ++i ) {
           const fp64   px = points[i].x, py = points[i].y, pz = points[i].z;
           const uint32 at = uint32( i );
           for( uint32 k = 0; k < count; ++k ) {
@@ -31865,7 +31784,7 @@ namespace styx {
         }
         // Each picked point once, in input order.
         uint8 *taken = scratch.push_array<uint8>( n );
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           taken[i] = 0;
         }
         uint32 found = 0;
@@ -31874,7 +31793,7 @@ namespace styx {
           taken[pick[k]] = 1;
         }
         ss_points r = { scratch.push_array<vec3>( found ), 0 };
-        for( std::size_t i = 0; i < n; ++i ) {
+        for( usize i = 0; i < n; ++i ) {
           if( taken[i] != 0 ) {
             r.points[r.count++] = points[i];
           }
@@ -31893,7 +31812,7 @@ namespace styx {
       // The report of a build on the support points, made the input's: the error, measured by
       // the caller, is against the whole input; the overshoot is 0 unless the hull covers.
       inline void ss_report(
-        hull_build_report &r, std::size_t input, const ss_points &s,
+        hull_build_report &r, usize input, const ss_points &s,
         const support_sample_options &sample
       ) {
         r.input_points = input;
@@ -31910,7 +31829,7 @@ namespace styx {
   namespace geometric {
 
     inline convex_hull_placed make_convex_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior
     ) {
       quickhull_options options;
@@ -31919,7 +31838,7 @@ namespace styx {
     }
 
     inline hull_data_placed make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior, fp64 tolerance
     ) {
       quickhull_options options;
@@ -31946,7 +31865,7 @@ namespace styx {
     }
 
     inline convex_hull_reported make_convex_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
       convex_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
@@ -31955,7 +31874,7 @@ namespace styx {
       }
       if( helpers::hull_covers( options ) ) {
         // a covering hull: the exact hull of its points, built as this layout
-        const std::size_t                mark = scratch.pos();
+        const usize                      mark = scratch.pos();
         const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
         if( c.count > 0 ) {
           r = make_convex_hull_reported(
@@ -32012,7 +31931,7 @@ namespace styx {
       };
 
       inline hull_lean_built hull_lean_quickhull(
-        const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
         const quickhull_options &options, bool narrow
       ) {
         hull_lean_built r = { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
@@ -32021,7 +31940,7 @@ namespace styx {
         }
         if( hull_covers( options ) ) {
           // a covering hull: the exact hull of its points, built as this layout
-          const std::size_t       mark = scratch.pos();
+          const usize             mark = scratch.pos();
           const hull_cover_points c    = hull_cover( points, count, options, scratch );
           if( c.count > 0 ) {
             r = hull_lean_quickhull(
@@ -32066,7 +31985,7 @@ namespace styx {
       }
 
       inline hull_lean_built hull_lean_grid(
-        const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
         const grid_hull_options &options, bool narrow
       ) {
         hull_lean_built r = { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
@@ -32093,7 +32012,7 @@ namespace styx {
       }
 
       inline hull_lean_built hull_lean_sample(
-        const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
         const support_sample_options &sample, bool narrow
       ) {
         hull_lean_built r = { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
@@ -32113,7 +32032,7 @@ namespace styx {
       }
 
       inline hull_polygons_built hull_polygons_quickhull(
-        const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
         const quickhull_options &options, bool narrow
       ) {
         hull_polygons_built r =
@@ -32123,7 +32042,7 @@ namespace styx {
         }
         if( hull_covers( options ) ) {
           // a covering hull: the exact hull of its points, built as this layout
-          const std::size_t       mark = scratch.pos();
+          const usize             mark = scratch.pos();
           const hull_cover_points c    = hull_cover( points, count, options, scratch );
           if( c.count > 0 ) {
             r = hull_polygons_quickhull(
@@ -32173,7 +32092,7 @@ namespace styx {
       }
 
       inline hull_polygons_built hull_polygons_grid(
-        const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
         const grid_hull_options &options, bool narrow
       ) {
         hull_polygons_built r =
@@ -32201,7 +32120,7 @@ namespace styx {
       }
 
       inline hull_polygons_built hull_polygons_sample(
-        const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
         const support_sample_options &sample, bool narrow
       ) {
         hull_polygons_built r =
@@ -32223,10 +32142,10 @@ namespace styx {
     } // namespace helpers
 
     inline hull_data_reported make_hull_data_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      const std::size_t              mark = scratch.pos();
+      const usize                    mark = scratch.pos();
       const helpers::hull_lean_built b =
         helpers::hull_lean_quickhull( points, count, out, scratch, options, false );
       if( !out.same_arena( scratch ) ) {
@@ -32236,10 +32155,10 @@ namespace styx {
     }
 
     inline polygon_hull_reported make_polygon_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      const std::size_t                  mark = scratch.pos();
+      const usize                        mark = scratch.pos();
       const helpers::hull_polygons_built b =
         helpers::hull_polygons_quickhull( points, count, out, scratch, options, false );
       if( !out.same_arena( scratch ) ) {
@@ -32251,7 +32170,7 @@ namespace styx {
     // ---- The exact grid hull ----------------------------------------------------------------
 
     inline convex_hull_reported make_convex_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
       convex_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
@@ -32259,7 +32178,7 @@ namespace styx {
         return r;
       }
       // The build up to the shared form, in scratch, then the layout into out.
-      const std::size_t       mark = scratch.pos();
+      const usize             mark = scratch.pos();
       const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
       r.hull                       = helpers::hull_form_full( g.form, out, scratch );
       r.centroid                   = g.form.centroid;
@@ -32276,10 +32195,10 @@ namespace styx {
     }
 
     inline hull_data_reported make_hull_data_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      const std::size_t              mark = scratch.pos();
+      const usize                    mark = scratch.pos();
       const helpers::hull_lean_built b =
         helpers::hull_lean_grid( points, count, out, scratch, options, false );
       if( !out.same_arena( scratch ) ) {
@@ -32289,10 +32208,10 @@ namespace styx {
     }
 
     inline polygon_hull_reported make_polygon_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      const std::size_t                  mark = scratch.pos();
+      const usize                        mark = scratch.pos();
       const helpers::hull_polygons_built b =
         helpers::hull_polygons_grid( points, count, out, scratch, options, false );
       if( !out.same_arena( scratch ) ) {
@@ -32324,12 +32243,12 @@ namespace styx {
       for( uint32 f = 0; f < h.face_count; ++f ) {
         n[f] = norm( vec3( h.nx[f], h.ny[f], h.nz[f] ) );
       }
-      r->x            = x;
-      r->y            = y;
-      r->z            = z;
-      r->normals      = n;
-      r->face_edges   = out.push_array<uint32>( h.face_edges, 2 * std::size_t( h.face_count ) );
-      r->vertex_first = out.push_array<uint32>( h.vertex_first, h.vertex_count + 1 );
+      r->x                 = x;
+      r->y                 = y;
+      r->z                 = z;
+      r->normals           = n;
+      r->face_edges        = out.push_array<uint32>( h.face_edges, 2 * usize( h.face_count ) );
+      r->vertex_first      = out.push_array<uint32>( h.vertex_first, h.vertex_count + 1 );
       r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
       r->vertex_across =
         h.vertex_across != nullptr ? out.push_array<uint32>( h.vertex_across, nbs ) : nullptr;
@@ -32426,10 +32345,10 @@ namespace styx {
     inline hull_thin_report hull_thin_faces(
       const hull_data &hull, fp64 width, mem::arena_ref scratch
     ) {
-      const std::size_t mark    = scratch.pos();
-      uint32           *first   = scratch.push_array<uint32>( std::size_t( hull.face_count ) + 1 );
-      uint32           *corners = scratch.push_array<uint32>(
-        std::size_t( helpers::hull_face_corners( hull ) ) + std::size_t( hull.vertex_count )
+      const usize mark    = scratch.pos();
+      uint32     *first   = scratch.push_array<uint32>( usize( hull.face_count ) + 1 );
+      uint32     *corners = scratch.push_array<uint32>(
+        usize( helpers::hull_face_corners( hull ) ) + usize( hull.vertex_count )
       );
       first[0] = 0;
       for( uint32 f = 0; f < hull.face_count; ++f ) {
@@ -32449,9 +32368,9 @@ namespace styx {
       if( hull.dimension != 3 ) {
         return;
       }
-      const std::size_t mark = scratch.pos();
-      const uint32      nf   = hull.face_count;
-      fp64             *n    = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      const usize  mark = scratch.pos();
+      const uint32 nf   = hull.face_count;
+      fp64        *n    = scratch.push_array<fp64>( 3 * usize( nf ) );
       for( uint32 f = 0; f < nf; ++f ) {
         n[f]          = hull.normals[f].x;
         n[nf + f]     = hull.normals[f].y;
@@ -32478,13 +32397,13 @@ namespace styx {
       if( hull.dimension != 3 ) {
         return;
       }
-      const std::size_t mark    = scratch.pos();
-      const uint32      nf      = hull.face_count;
-      uint32           *first   = scratch.push_array<uint32>( std::size_t( nf ) + 1 );
-      uint32           *corners = scratch.push_array<uint32>(
-        std::size_t( helpers::hull_face_corners( hull ) ) + std::size_t( hull.vertex_count )
+      const usize  mark    = scratch.pos();
+      const uint32 nf      = hull.face_count;
+      uint32      *first   = scratch.push_array<uint32>( usize( nf ) + 1 );
+      uint32      *corners = scratch.push_array<uint32>(
+        usize( helpers::hull_face_corners( hull ) ) + usize( hull.vertex_count )
       );
-      fp64 *n  = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      fp64 *n  = scratch.push_array<fp64>( 3 * usize( nf ) );
       first[0] = 0;
       for( uint32 f = 0; f < nf; ++f ) {
         first[f + 1]  = first[f] + helpers::hull_face( hull, f, corners + first[f] );
@@ -32503,15 +32422,14 @@ namespace styx {
       if( hull.dimension != 3 ) {
         return;
       }
-      const std::size_t mark    = scratch.pos();
-      const uint32      nv      = hull.vertex_count;
-      const uint32      nf      = hull.face_count;
-      uint32           *first   = scratch.push_array<uint32>( std::size_t( nf ) + 1 );
-      uint32           *corners = scratch.push_array<uint32>(
-        std::size_t( helpers::hull_face_corners( hull ) ) + std::size_t( nv )
-      );
-      fp64 *v  = scratch.push_array<fp64>( 3 * std::size_t( nv ) );
-      fp64 *n  = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      const usize  mark  = scratch.pos();
+      const uint32 nv    = hull.vertex_count;
+      const uint32 nf    = hull.face_count;
+      uint32      *first = scratch.push_array<uint32>( usize( nf ) + 1 );
+      uint32      *corners =
+        scratch.push_array<uint32>( usize( helpers::hull_face_corners( hull ) ) + usize( nv ) );
+      fp64 *v  = scratch.push_array<fp64>( 3 * usize( nv ) );
+      fp64 *n  = scratch.push_array<fp64>( 3 * usize( nf ) );
       first[0] = 0;
       for( uint32 i = 0; i < nv; ++i ) {
         v[i]          = hull.x[i];
@@ -32534,11 +32452,11 @@ namespace styx {
       if( hull.dimension != 3 ) {
         return;
       }
-      const std::size_t mark = scratch.pos();
-      const uint32      nv   = hull.vertex_count;
-      const uint32      nf   = hull.face_count;
-      fp64             *v    = scratch.push_array<fp64>( 3 * std::size_t( nv ) );
-      fp64             *n    = scratch.push_array<fp64>( 3 * std::size_t( nf ) );
+      const usize  mark = scratch.pos();
+      const uint32 nv   = hull.vertex_count;
+      const uint32 nf   = hull.face_count;
+      fp64        *v    = scratch.push_array<fp64>( 3 * usize( nv ) );
+      fp64        *n    = scratch.push_array<fp64>( 3 * usize( nf ) );
       for( uint32 i = 0; i < nv; ++i ) {
         v[i]          = hull.x[i];
         v[nv + i]     = hull.y[i];
@@ -32579,7 +32497,7 @@ namespace styx {
     // ---- Support sampling -------------------------------------------------------------------
 
     inline convex_hull_reported make_convex_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &sample
     ) {
       convex_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
@@ -32587,7 +32505,7 @@ namespace styx {
         return r;
       }
       // The support points in scratch, then Quickhull's build of them into out.
-      const std::size_t        mark = scratch.pos();
+      const usize              mark = scratch.pos();
       const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
       r                             = make_convex_hull_reported(
         s.points, s.count, out, scratch, helpers::ss_build_options( sample )
@@ -32603,10 +32521,10 @@ namespace styx {
     }
 
     inline hull_data_reported make_hull_data_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
-      const std::size_t              mark = scratch.pos();
+      const usize                    mark = scratch.pos();
       const helpers::hull_lean_built b =
         helpers::hull_lean_sample( points, count, out, scratch, options, false );
       if( !out.same_arena( scratch ) ) {
@@ -32616,10 +32534,10 @@ namespace styx {
     }
 
     inline polygon_hull_reported make_polygon_hull_reported(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
-      const std::size_t                  mark = scratch.pos();
+      const usize                        mark = scratch.pos();
       const helpers::hull_polygons_built b =
         helpers::hull_polygons_sample( points, count, out, scratch, options, false );
       if( !out.same_arena( scratch ) ) {
@@ -32631,7 +32549,7 @@ namespace styx {
     // ---- The plain names ---------------------------------------------------------------------
 
     inline convex_hull_placed make_convex_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
       const convex_hull_reported r =
@@ -32640,7 +32558,7 @@ namespace styx {
     }
 
     inline hull_data_placed make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
       const hull_data_reported r =
@@ -32649,7 +32567,7 @@ namespace styx {
     }
 
     inline polygon_hull_placed make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
       const polygon_hull_reported r =
@@ -32658,7 +32576,7 @@ namespace styx {
     }
 
     inline convex_hull_placed make_convex_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
       const convex_hull_reported r =
@@ -32667,7 +32585,7 @@ namespace styx {
     }
 
     inline hull_data_placed make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
       const hull_data_reported r =
@@ -32676,7 +32594,7 @@ namespace styx {
     }
 
     inline polygon_hull_placed make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
       const polygon_hull_reported r =
@@ -32685,7 +32603,7 @@ namespace styx {
     }
 
     inline convex_hull_placed make_convex_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
       const convex_hull_reported r =
@@ -32694,7 +32612,7 @@ namespace styx {
     }
 
     inline hull_data_placed make_hull_data(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
       const hull_data_reported r =
@@ -32703,7 +32621,7 @@ namespace styx {
     }
 
     inline polygon_hull_placed make_polygon_hull(
-      const vec3 *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
       const polygon_hull_reported r =
@@ -32714,11 +32632,9 @@ namespace styx {
     // ---- Float hulls of fp32 points ----------------------------------------------------------
 
     namespace helpers {
-      inline const vec3 *hull_widened(
-        const vec3f *points, std::size_t count, mem::arena_ref scratch
-      ) {
+      inline const vec3 *hull_widened( const vec3f *points, usize count, mem::arena_ref scratch ) {
         vec3 *w = scratch.push_array<vec3>( count );
-        for( std::size_t i = 0; i < count; ++i ) {
+        for( usize i = 0; i < count; ++i ) {
           w[i] = vec3( points[i].x, points[i].y, points[i].z );
         }
         return w;
@@ -32726,7 +32642,7 @@ namespace styx {
     } // namespace helpers
 
     inline hull_dataf_placed make_hull_dataf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior, fp64 tolerance
     ) {
       quickhull_options options;
@@ -32736,10 +32652,10 @@ namespace styx {
     }
 
     inline hull_dataf_reported make_hull_dataf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      const std::size_t              mark = scratch.pos();
+      const usize                    mark = scratch.pos();
       const vec3                    *w    = helpers::hull_widened( points, count, scratch );
       const helpers::hull_lean_built b =
         helpers::hull_lean_quickhull( w, count, out, scratch, options, true );
@@ -32750,10 +32666,10 @@ namespace styx {
     }
 
     inline polygon_hullf_reported make_polygon_hullf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      const std::size_t                  mark = scratch.pos();
+      const usize                        mark = scratch.pos();
       const vec3                        *w    = helpers::hull_widened( points, count, scratch );
       const helpers::hull_polygons_built b =
         helpers::hull_polygons_quickhull( w, count, out, scratch, options, true );
@@ -32764,7 +32680,7 @@ namespace styx {
     }
 
     inline hull_dataf_placed make_hull_dataf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
       const hull_dataf_reported r =
@@ -32773,7 +32689,7 @@ namespace styx {
     }
 
     inline polygon_hullf_placed make_polygon_hullf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
       const polygon_hullf_reported r =
@@ -32782,10 +32698,10 @@ namespace styx {
     }
 
     inline hull_dataf_reported make_hull_dataf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      const std::size_t              mark = scratch.pos();
+      const usize                    mark = scratch.pos();
       const vec3                    *w    = helpers::hull_widened( points, count, scratch );
       const helpers::hull_lean_built b =
         helpers::hull_lean_grid( w, count, out, scratch, options, true );
@@ -32796,10 +32712,10 @@ namespace styx {
     }
 
     inline polygon_hullf_reported make_polygon_hullf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      const std::size_t                  mark = scratch.pos();
+      const usize                        mark = scratch.pos();
       const vec3                        *w    = helpers::hull_widened( points, count, scratch );
       const helpers::hull_polygons_built b =
         helpers::hull_polygons_grid( w, count, out, scratch, options, true );
@@ -32810,7 +32726,7 @@ namespace styx {
     }
 
     inline hull_dataf_placed make_hull_dataf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
       const hull_dataf_reported r =
@@ -32819,7 +32735,7 @@ namespace styx {
     }
 
     inline polygon_hullf_placed make_polygon_hullf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
       const polygon_hullf_reported r =
@@ -32828,10 +32744,10 @@ namespace styx {
     }
 
     inline hull_dataf_reported make_hull_dataf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
-      const std::size_t              mark = scratch.pos();
+      const usize                    mark = scratch.pos();
       const vec3                    *w    = helpers::hull_widened( points, count, scratch );
       const helpers::hull_lean_built b =
         helpers::hull_lean_sample( w, count, out, scratch, options, true );
@@ -32842,10 +32758,10 @@ namespace styx {
     }
 
     inline polygon_hullf_reported make_polygon_hullf_reported(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
-      const std::size_t                  mark = scratch.pos();
+      const usize                        mark = scratch.pos();
       const vec3                        *w    = helpers::hull_widened( points, count, scratch );
       const helpers::hull_polygons_built b =
         helpers::hull_polygons_sample( w, count, out, scratch, options, true );
@@ -32856,7 +32772,7 @@ namespace styx {
     }
 
     inline hull_dataf_placed make_hull_dataf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
       const hull_dataf_reported r =
@@ -32865,7 +32781,7 @@ namespace styx {
     }
 
     inline polygon_hullf_placed make_polygon_hullf(
-      const vec3f *points, std::size_t count, mem::arena_ref out, mem::arena_ref scratch,
+      const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
       const polygon_hullf_reported r =
@@ -32913,8 +32829,8 @@ namespace styx {
       // EPA's mesh: flat, its lists taken at once for the most points EPA can add (the 4 of the
       // starting tetrahedron and one per iteration), so they index directly and a query touches
       // only the part it uses, where the block mesh took a 4 KB block per list.
-      constexpr std::size_t epa_max_points = 4 + epa_max_iterations;
-      using epa_mesh                       = fm_mesh_of<fm_flat>;
+      constexpr usize epa_max_points = 4 + epa_max_iterations;
+      using epa_mesh                 = fm_mesh_of<fm_flat>;
 
       // What EPA found about the cores' overlap. point_a - point_b == -normal * depth.
       struct epa_res {
@@ -33189,8 +33105,8 @@ namespace styx {
           }
         }
 
-        const std::size_t start = scratch.pos();
-        epa_res           res;
+        const usize start = scratch.pos();
+        epa_res     res;
         {
           epa_polytope poly( scratch );
           poly.mesh.eps = eps;
@@ -34125,7 +34041,7 @@ namespace styx {
         mem::arena_ref scratch
       ) {
         col::hash_map<uint64, fp64> best( scratch, 2 * tris.count );
-        for( std::size_t i = 0; i < tris.count; ++i ) {
+        for( usize i = 0; i < tris.count; ++i ) {
           const dm_tri &t = tris[i];
           for( int e = 0; e < 3; ++e ) {
             uint32 a = t.v[e], b = t.v[( e + 1 ) % 3], c = t.v[( e + 2 ) % 3];
@@ -34138,7 +34054,7 @@ namespace styx {
             }
           }
         }
-        for( std::size_t i = 0; i < tris.count; ++i ) {
+        for( usize i = 0; i < tris.count; ++i ) {
           const dm_tri &t = tris[i];
           for( int e = 0; e < 3; ++e ) {
             if( *best.find( dm_edge_key( t.v[e], t.v[( e + 1 ) % 3] ) ) > max_error ) {
@@ -34154,8 +34070,8 @@ namespace styx {
         const dm_sphere &s, const col::block_array<dm_tri> &tris, fp64 max_error,
         mem::arena_ref scratch
       ) {
-        const std::size_t mark   = scratch.pos();
-        const bool        coarse = dm_too_coarse_in( s, tris, max_error, scratch );
+        const usize mark   = scratch.pos();
+        const bool  coarse = dm_too_coarse_in( s, tris, max_error, scratch );
         scratch.pop( scratch.pos() - mark );
         return coarse;
       }
@@ -34164,7 +34080,7 @@ namespace styx {
       inline void dm_split_all(
         dm_sphere &s, const col::block_array<dm_tri> &in, col::block_array<dm_tri> &out
       ) {
-        for( std::size_t i = 0; i < in.count; ++i ) {
+        for( usize i = 0; i < in.count; ++i ) {
           const dm_tri &t  = in[i];
           uint32        v0 = t.v[0], v1 = t.v[1], v2 = t.v[2];
           uint32        m0 = s.split( v0, v1 ), m1 = s.split( v1, v2 ), m2 = s.split( v2, v0 );
@@ -34213,15 +34129,15 @@ namespace styx {
       // 4 * 2^k unit vectors round the y axis, from +x towards +z, made by halving (no
       // trigonometry: the same bits on every machine).
       inline vec3 *dm_azimuths( int k, mem::arena_ref scratch ) {
-        std::size_t n = 4;
-        vec3       *c = scratch.push_array<vec3>( n );
-        c[0]          = vec3( 1, 0, 0 );
-        c[1]          = vec3( 0, 0, 1 );
-        c[2]          = vec3( -1, 0, 0 );
-        c[3]          = vec3( 0, 0, -1 );
+        usize n = 4;
+        vec3 *c = scratch.push_array<vec3>( n );
+        c[0]    = vec3( 1, 0, 0 );
+        c[1]    = vec3( 0, 0, 1 );
+        c[2]    = vec3( -1, 0, 0 );
+        c[3]    = vec3( 0, 0, -1 );
         for( int l = 0; l < k; ++l ) {
           vec3 *d = scratch.push_array<vec3>( 2 * n );
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             d[2 * i]     = c[i];
             d[2 * i + 1] = norm( c[i] + c[( i + 1 ) % n] );
           }
@@ -34233,14 +34149,14 @@ namespace styx {
 
       // 2 * 2^k + 1 elevations from straight down to straight up, as ( cos, sin, 0 ), by halving.
       inline vec3 *dm_elevations( int k, mem::arena_ref scratch ) {
-        std::size_t n = 3;
-        vec3       *e = scratch.push_array<vec3>( n );
-        e[0]          = vec3( 0, -1, 0 );
-        e[1]          = vec3( 1, 0, 0 );
-        e[2]          = vec3( 0, 1, 0 );
+        usize n = 3;
+        vec3 *e = scratch.push_array<vec3>( n );
+        e[0]    = vec3( 0, -1, 0 );
+        e[1]    = vec3( 1, 0, 0 );
+        e[2]    = vec3( 0, 1, 0 );
         for( int l = 0; l < k; ++l ) {
           vec3 *d = scratch.push_array<vec3>( 2 * n - 1 );
-          for( std::size_t i = 0; i + 1 < n; ++i ) {
+          for( usize i = 0; i + 1 < n; ++i ) {
             d[2 * i]     = e[i];
             d[2 * i + 1] = norm( e[i] + e[i + 1] );
           }
@@ -34264,15 +34180,15 @@ namespace styx {
       inline dm_grid_errors dm_grid_error(
         const shape_core &core, int ka, int ke, mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos(); // the direction arrays, given back at the end
-        const vec3       *az   = dm_azimuths( ka, scratch );
-        const vec3       *az2  = dm_azimuths( ka + 1, scratch );
-        const vec3       *el   = dm_elevations( ke, scratch );
-        const vec3       *el2  = dm_elevations( ke + 1, scratch );
-        std::size_t       na = std::size_t( 4 ) << ka, ne = ( std::size_t( 2 ) << ke ) + 1;
-        dm_grid_errors    r = { 0, 0 };
-        for( std::size_t j = 0; j + 1 < ne; ++j ) {
-          for( std::size_t i = 0; i < na; ++i ) {
+        const usize    mark = scratch.pos(); // the direction arrays, given back at the end
+        const vec3    *az   = dm_azimuths( ka, scratch );
+        const vec3    *az2  = dm_azimuths( ka + 1, scratch );
+        const vec3    *el   = dm_elevations( ke, scratch );
+        const vec3    *el2  = dm_elevations( ke + 1, scratch );
+        usize          na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
+        dm_grid_errors r = { 0, 0 };
+        for( usize j = 0; j + 1 < ne; ++j ) {
+          for( usize i = 0; i < na; ++i ) {
             vec3 a = support( core, dm_grid_dir( az[i], el[j] ) );
             if( j > 0 ) {
               vec3 b   = support( core, dm_grid_dir( az[( i + 1 ) % na], el[j] ) );
@@ -34311,22 +34227,22 @@ namespace styx {
       ) {
         const vec3 *az = dm_azimuths( ka, scratch );
         const vec3 *el = dm_elevations( ke, scratch );
-        std::size_t na = std::size_t( 4 ) << ka, ne = ( std::size_t( 2 ) << ke ) + 1;
+        usize       na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
         uint32      south = s.add( vec3( 0, -1, 0 ) );
         uint32      first = uint32( s.dirs.count );
-        for( std::size_t j = 1; j + 1 < ne; ++j ) {
-          for( std::size_t i = 0; i < na; ++i ) {
+        for( usize j = 1; j + 1 < ne; ++j ) {
+          for( usize i = 0; i < na; ++i ) {
             s.add( dm_grid_dir( az[i], el[j] ) );
           }
         }
         uint32 north = s.add( vec3( 0, 1, 0 ) );
-        for( std::size_t j = 0; j + 1 < ne; ++j ) {
-          for( std::size_t i = 0; i < na; ++i ) {
-            std::size_t i1 = ( i + 1 ) % na;
-            uint32      a  = j == 0 ? south : uint32( first + ( j - 1 ) * na + i );
-            uint32      b  = j == 0 ? south : uint32( first + ( j - 1 ) * na + i1 );
-            uint32      c  = j + 2 == ne ? north : uint32( first + j * na + i1 );
-            uint32      d  = j + 2 == ne ? north : uint32( first + j * na + i );
+        for( usize j = 0; j + 1 < ne; ++j ) {
+          for( usize i = 0; i < na; ++i ) {
+            usize  i1 = ( i + 1 ) % na;
+            uint32 a  = j == 0 ? south : uint32( first + ( j - 1 ) * na + i );
+            uint32 b  = j == 0 ? south : uint32( first + ( j - 1 ) * na + i1 );
+            uint32 c  = j + 2 == ne ? north : uint32( first + j * na + i1 );
+            uint32 d  = j + 2 == ne ? north : uint32( first + j * na + i );
             dm_push_outward( s, tris, a, b, c );
             dm_push_outward( s, tris, a, c, d );
           }
@@ -34339,7 +34255,7 @@ namespace styx {
         col::fixed_array<vec3f>  nor;
         col::fixed_array<uint32> idx;
 
-        dm_out( mem::arena_ref a, std::size_t max_vertices )
+        dm_out( mem::arena_ref a, usize max_vertices )
         : pos( a, max_vertices ), nor( a, max_vertices ), idx( a, max_vertices ) {}
 
         uint32 vertex( const vec3 &p, const vec3 &n ) {
@@ -34355,9 +34271,9 @@ namespace styx {
         const dm_sphere &s, const col::block_array<dm_tri> &tris, mem::arena_ref out,
         mem::arena_ref scratch
       ) {
-        std::size_t nv     = s.dirs.count;
-        fp64        extent = 0;
-        for( std::size_t i = 0; i < nv; ++i ) {
+        usize nv     = s.dirs.count;
+        fp64  extent = 0;
+        for( usize i = 0; i < nv; ++i ) {
           fp64 l = len( s.pts[i] );
           extent = l > extent ? l : extent;
         }
@@ -34369,7 +34285,7 @@ namespace styx {
         uint32                       *next = scratch.push_array<uint32>( nv );
         uint32                       *mult = scratch.push_array_zeroed<uint32>( nv );
         col::hash_map<uint64, uint32> cells( scratch, nv );
-        for( std::size_t i = 0; i < nv; ++i ) {
+        for( usize i = 0; i < nv; ++i ) {
           const vec3 &p     = s.pts[i];
           int64       cx    = int64( std::floor( p.x / tol ) );
           int64       cy    = int64( std::floor( p.y / tol ) );
@@ -34407,11 +34323,11 @@ namespace styx {
 
         // The triangles kept: those that stay triangles and face outwards, with their merged
         // corners and normals.
-        std::size_t nt   = tris.count;
-        uint32     *kept = scratch.push_array<uint32>( 3 * nt ); // merged corners, 3 per triangle
-        vec3       *fns  = scratch.push_array<vec3>( nt );       // their normals
-        std::size_t nk   = 0;
-        for( std::size_t i = 0; i < nt; ++i ) {
+        usize   nt   = tris.count;
+        uint32 *kept = scratch.push_array<uint32>( 3 * nt ); // merged corners, 3 per triangle
+        vec3   *fns  = scratch.push_array<vec3>( nt );       // their normals
+        usize   nk   = 0;
+        for( usize i = 0; i < nt; ++i ) {
           const dm_tri &t    = tris[i];
           uint32        r[3] = { rep[t.v[0]], rep[t.v[1]], rep[t.v[2]] };
           if( r[0] == r[1] || r[1] == r[2] || r[0] == r[2] ) {
@@ -34435,29 +34351,29 @@ namespace styx {
         // Each merged point's triangles, as lists in one array: first[v] to first[v + 1].
         uint32 *first  = scratch.push_array_zeroed<uint32>( nv + 1 );
         uint32 *around = scratch.push_array<uint32>( 3 * nk );
-        for( std::size_t i = 0; i < 3 * nk; ++i ) {
+        for( usize i = 0; i < 3 * nk; ++i ) {
           ++first[kept[i] + 1];
         }
-        for( std::size_t v = 0; v < nv; ++v ) {
+        for( usize v = 0; v < nv; ++v ) {
           first[v + 1] += first[v];
         }
         uint32 *fill = scratch.push_array<uint32>( nv );
-        for( std::size_t v = 0; v < nv; ++v ) {
+        for( usize v = 0; v < nv; ++v ) {
           fill[v] = first[v];
         }
-        for( std::size_t i = 0; i < 3 * nk; ++i ) {
+        for( usize i = 0; i < 3 * nk; ++i ) {
           around[fill[kept[i]]++] = uint32( i / 3 );
         }
 
         dm_out  o( scratch, 3 * nk );
         uint32 *shared = scratch.push_array<uint32>( nv );
-        for( std::size_t i = 0; i < nv; ++i ) {
+        for( usize i = 0; i < nv; ++i ) {
           shared[i] = dm_none;
         }
         // The vertices made for a merged point's sharp corners, by normal: a list per point.
         uint32 *sharp_head = scratch.push_array<uint32>( nv );
         uint32 *sharp_next = scratch.push_array<uint32>( 3 * nk );
-        for( std::size_t i = 0; i < nv; ++i ) {
+        for( usize i = 0; i < nv; ++i ) {
           sharp_head[i] = dm_none;
         }
 
@@ -34470,7 +34386,7 @@ namespace styx {
         // whose points all lie on the rims, is smooth round the axis. Sharp corners of a point
         // with the same normal share a vertex.
         const fp64 smooth_cos = 0.866; // within 30 degrees
-        for( std::size_t i = 0; i < nk; ++i ) {
+        for( usize i = 0; i < nk; ++i ) {
           const vec3 &fn = fns[i];
           for( int c = 0; c < 3; ++c ) {
             const uint32 v = kept[3 * i + c];
@@ -34495,7 +34411,7 @@ namespace styx {
               const vec3 p  = s.pts[v];
               const vec3 e1 = s.pts[kept[3 * t + ( at + 1 ) % 3]] - p;
               const vec3 e2 = s.pts[kept[3 * t + ( at + 2 ) % 3]] - p;
-              sum = sum + fns[t] * styx::atan2( len( cross( e1, e2 ) ), dot( e1, e2 ) );
+              sum           = sum + fns[t] * styx::atan2( len( cross( e1, e2 ) ), dot( e1, e2 ) );
             }
             const fp64  sl = len( sum );
             const vec3f n  = dm_float( sl > 0 ? sum / sl : fn );
@@ -34552,7 +34468,7 @@ namespace styx {
         debug_mesh m;
         m.positions = { pos, nv };
         m.normals   = { nor, nv };
-        m.indices   = { idx, std::size_t( t ) };
+        m.indices   = { idx, usize( t ) };
         return m;
       }
 
@@ -34581,7 +34497,7 @@ namespace styx {
         debug_mesh m;
         m.positions = { pos, nv };
         m.normals   = { nor, nv };
-        m.indices   = { idx, std::size_t( t ) };
+        m.indices   = { idx, usize( t ) };
         return m;
       }
 
@@ -34671,7 +34587,7 @@ namespace styx {
         debug_mesh m;
         m.positions = { pos, nv };
         m.normals   = { nor, nv };
-        m.indices   = { idx, std::size_t( t ) };
+        m.indices   = { idx, usize( t ) };
         return m;
       }
 
@@ -34698,7 +34614,7 @@ namespace styx {
         debug_mesh m;
         m.positions = { pos, nv };
         m.normals   = { nor, nv };
-        m.indices   = { idx, std::size_t( t ) };
+        m.indices   = { idx, usize( t ) };
         return m;
       }
     } // namespace helpers
@@ -34739,8 +34655,8 @@ namespace styx {
       ) {
         return helpers::dm_polygon_faces( *core.params.polygon_hullf.data, out );
       }
-      const std::size_t mark = scratch.pos();
-      const debug_mesh  m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
+      const usize      mark = scratch.pos();
+      const debug_mesh m    = helpers::dm_make( core, max_error, out, scratch, max_triangles );
       scratch.pop( scratch.pos() - mark );
       return m;
     }
@@ -34757,8 +34673,8 @@ namespace styx {
     // collections layer's, the vector math types' sizes and alignments (which the CPU level
     // changes), and the hulls' and shapes' members. Pass it for a region that holds hulls or
     // shapes.
-    constexpr std::uint64_t layout_fingerprint() {
-      std::uint64_t h = col::layout_fingerprint();
+    constexpr uint64 layout_fingerprint() {
+      uint64 h = col::layout_fingerprint();
       STYX_LAYOUT_TYPE( h, vec2 );
       STYX_LAYOUT_TYPE( h, vec3 );
       STYX_LAYOUT_TYPE( h, vec4 );
@@ -36622,12 +36538,12 @@ namespace styx {
         const fp64 *su, const fp64 *sv, uint32 ns, const fp64 *cu, const fp64 *cv, uint32 nc,
         cap_region &r, mem::arena_ref scratch
       ) {
-        const std::size_t mark  = scratch.pos();
-        fp64             *t0    = scratch.push_array<fp64>( ns );
-        fp64             *t1    = scratch.push_array<fp64>( ns );
-        uint32           *in_e  = scratch.push_array<uint32>( ns );
-        uint32           *out_e = scratch.push_array<uint32>( ns );
-        uint32            start = ns, first = ns;
+        const usize mark  = scratch.pos();
+        fp64       *t0    = scratch.push_array<fp64>( ns );
+        fp64       *t1    = scratch.push_array<fp64>( ns );
+        uint32     *in_e  = scratch.push_array<uint32>( ns );
+        uint32     *out_e = scratch.push_array<uint32>( ns );
+        uint32      start = ns, first = ns;
         for( uint32 i = 0; i < ns; ++i ) {
           const uint32 j  = i + 1 < ns ? i + 1 : 0;
           fp64         lo = 0, hi = 1;
@@ -36741,13 +36657,13 @@ namespace styx {
         if( std::fabs( along ) < 0.1 ) {
           return ~uint32( 0 );
         }
-        const std::size_t mark = scratch.pos();
-        const uint32      ns = inc.count, nc = ref.count;
-        const cap_frame   f  = make_frame( inc.points[0], n );
-        fp64             *su = scratch.push_array<fp64>( ns );
-        fp64             *sv = scratch.push_array<fp64>( ns );
-        fp64             *cu = scratch.push_array<fp64>( nc );
-        fp64             *cv = scratch.push_array<fp64>( nc );
+        const usize     mark = scratch.pos();
+        const uint32    ns = inc.count, nc = ref.count;
+        const cap_frame f  = make_frame( inc.points[0], n );
+        fp64           *su = scratch.push_array<fp64>( ns );
+        fp64           *sv = scratch.push_array<fp64>( ns );
+        fp64           *cu = scratch.push_array<fp64>( nc );
+        fp64           *cv = scratch.push_array<fp64>( nc );
         for( uint32 k = 0; k < ns; ++k ) {
           su[k] = dot( inc.points[k] - f.o, f.e1 );
           sv[k] = dot( inc.points[k] - f.o, f.e2 );
@@ -36807,9 +36723,9 @@ namespace styx {
         const cap_region &r, const cap &ca, const cap &cb, fp64 limit, uint32 *keep_a,
         uint32 *keep_b, mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos();
-        fp64             *low  = scratch.push_array<fp64>( r.count );
-        fp64             *high = scratch.push_array<fp64>( r.count );
+        const usize mark = scratch.pos();
+        fp64       *low  = scratch.push_array<fp64>( r.count );
+        fp64       *high = scratch.push_array<fp64>( r.count );
         for( uint32 c = 0; c < r.count; ++c ) {
           low[c]  = cap_lower( ca, r.point[c].x, r.point[c].y );
           high[c] = cap_upper( cb, r.point[c].x, r.point[c].y );
@@ -36849,10 +36765,10 @@ namespace styx {
           return;
         }
         // Box3D's early stop: once a polygon is down to fewer than 3 corners, no more clips.
-        const uint32      least  = stop && r.count >= 3 ? 3 : 1;
-        const std::size_t mark   = scratch.pos();
-        uint32           *keep_a = scratch.push_array<uint32>( ca.planes + 1 );
-        uint32           *keep_b = scratch.push_array<uint32>( cb.planes + 1 );
+        const uint32 least  = stop && r.count >= 3 ? 3 : 1;
+        const usize  mark   = scratch.pos();
+        uint32      *keep_a = scratch.push_array<uint32>( ca.planes + 1 );
+        uint32      *keep_b = scratch.push_array<uint32>( cb.planes + 1 );
         // Pruning costs about two evaluations per plane and corner; the clips' checks one per pair
         // and corner. Only prune when there are more pairs than that.
         kept_planes n;
@@ -37073,7 +36989,7 @@ namespace styx {
         fp64         ra = 0, rb = 0, size = 0, tol = 0, w = 0, reach = 0;
         vec3         n;
         cap_frame    f;
-        std::size_t  start = 0;
+        usize        start = 0;
         cap          ca, cb;
         fp64 *u = nullptr, *v = nullptr, *au = nullptr, *av = nullptr, *bu = nullptr, *bv = nullptr;
         uint32                     *ai = nullptr, *bi = nullptr;
@@ -37102,7 +37018,7 @@ namespace styx {
         fp64         &w     = wk.w;
         vec3         &n     = wk.n;
         cap_frame    &f     = wk.f;
-        std::size_t  &start = wk.start;
+        usize        &start = wk.start;
         cap          &ca    = wk.ca;
         cap          &cb    = wk.cb;
 
@@ -37915,7 +37831,7 @@ namespace styx {
         const shape                     mb    = helpers::contact_shape( b, margin );
         const fp64                      ra    = ma.core.radius;
         const fp64                      rb    = mb.core.radius;
-        const std::size_t               start = scratch.pos();
+        const usize                     start = scratch.pos();
         vec3                            n     = res.contact.normal;
         const helpers::manifold_feature fa    = helpers::feature( ma, -n, scratch );
         const helpers::manifold_feature fb    = helpers::feature( mb, n, scratch );
@@ -38525,9 +38441,9 @@ namespace styx {
                                                "frustum", "hull",    "polygon_hull" };
       constexpr uint32      kind_sizes[11] = { 0, 1, 2, 1, 2, 3, 3, 2, 4, 0, 0 };
 
-      constexpr std::size_t initial_items = 64;
-      constexpr std::size_t step_items    = 4096;
-      constexpr std::size_t item_cap      = std::size_t( 1 ) << 24;
+      constexpr usize initial_items = 64;
+      constexpr usize step_items    = 4096;
+      constexpr usize item_cap      = usize( 1 ) << 24;
 
       inline void append_number( col::string_builder &b, fp64 v ) {
         b.append( ' ' );
@@ -38702,11 +38618,11 @@ namespace styx {
 
         // The next field, or empty at the end of the line.
         col::str_slice word() {
-          std::size_t i = 0;
+          usize i = 0;
           while( i < rest.size && is_space( rest.data[i] ) ) {
             ++i;
           }
-          std::size_t end = i;
+          usize end = i;
           while( end < rest.size && !is_space( rest.data[end] ) ) {
             ++end;
           }
@@ -38782,7 +38698,7 @@ namespace styx {
       ) {
         read_hull_res     res    = { nullptr, nullptr };
         const uint32      count  = r.count();
-        const std::size_t before = scratch.pos();
+        const usize before = scratch.pos();
         vec3             *points = scratch.push_array<vec3>( count );
         for( uint32 i = 0; i < count; ++i ) {
           points[i] = r.vector();
@@ -38822,8 +38738,8 @@ namespace styx {
         scene_file_helpers::initial_items, scene_file_helpers::step_items,
         scene_file_helpers::item_cap
       ),
-      hulls( 1 << 16, 1 << 20, std::size_t( 1 ) << 32 ),
-      texts( 1 << 12, 1 << 16, std::size_t( 1 ) << 30 ) {
+      hulls( 1 << 16, 1 << 20, usize( 1 ) << 32 ),
+      texts( 1 << 12, 1 << 16, usize( 1 ) << 30 ) {
       frames.push( scene_frame{ 0, 0, 0 } );
     }
 
@@ -38919,7 +38835,7 @@ namespace styx {
 
     inline void set_title( scene_file &f, col::str_slice title ) {
       char *text = f.texts.push_array<char>( title.size + 1 );
-      for( std::size_t i = 0; i < title.size; ++i ) {
+      for( usize i = 0; i < title.size; ++i ) {
         const char c = title.data[i];
         text[i]      = c == '\n' || c == '\r' ? ' ' : c;
       }
@@ -38939,7 +38855,7 @@ namespace styx {
       const scene_file &f, mem::arena_ref a, mem::arena_ref scratch
     ) {
       using namespace scene_file_helpers;
-      const std::size_t                   before = scratch.pos();
+      const usize                   before = scratch.pos();
       col::hash_map<const void *, uint32> ids( scratch );
       col::string_builder                 b( a );
       b.append( "styx-scene 1\n" );
@@ -38953,7 +38869,7 @@ namespace styx {
         b.append( '\n' );
       }
       // Each hull once, numbered in the order the objects first use them.
-      for( std::size_t i = 0; i < f.objects.count(); ++i ) {
+      for( usize i = 0; i < f.objects.count(); ++i ) {
         const void *hull = hull_of( f.objects[i].body.core );
         if( hull != nullptr && ids.insert( hull, uint32( ids.count ) ).inserted ) {
           append_hull_data( b, f.objects[i].body.core, uint32( ids.count ) - 1 );
@@ -38976,15 +38892,15 @@ namespace styx {
           b.append( items.title );
           b.append( '\n' );
         }
-        for( std::size_t j = 0; j < items.objects.count; ++j ) {
+        for( usize j = 0; j < items.objects.count; ++j ) {
           const void  *hull = hull_of( items.objects[j].body.core );
           const uint32 id   = hull != nullptr ? *ids.find( hull ) : 0;
           append_object( b, items.objects[j], id );
         }
-        for( std::size_t j = 0; j < items.marks.count; ++j ) {
+        for( usize j = 0; j < items.marks.count; ++j ) {
           append_mark( b, items.marks[j] );
         }
-        for( std::size_t j = 0; j < items.contacts.count; ++j ) {
+        for( usize j = 0; j < items.contacts.count; ++j ) {
           b.append( "contact " );
           b.append_uint( items.contacts[j].a );
           b.append( ' ' );
@@ -39001,7 +38917,7 @@ namespace styx {
       using namespace scene_file_helpers;
       scene_file_read_res                  res;
       scene_file                          &f      = res.file;
-      const std::size_t                    before = scratch.pos();
+      const usize                    before = scratch.pos();
       col::hash_map<uint32, read_hull_res> hulls( scratch ); // by id
       bool                                 versioned = false;
       bool                                 in_frames = false; // a frame line has been read

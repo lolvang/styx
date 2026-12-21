@@ -24,7 +24,7 @@ namespace styx {
       CHECK( r.cap == 8 );
       CHECK( r.mask == 7 );
       for( int i = 0; i < 8; ++i ) {
-        r[std::size_t( i )] = i;
+        r[usize( i )] = i;
       }
       CHECK( &r[8] == &r[0] ); // position 8 is slot 0 again
       CHECK( r[13] == 5 );
@@ -54,14 +54,14 @@ namespace styx {
         CHECK( *q.front() == popped );
         CHECK( *q.back() == pushed - 1 );
         CHECK( q[1] == popped + 1 );
-        const std::size_t n = std::size_t( round % 3 + 1 );
+        const usize n = usize( round % 3 + 1 );
         CHECK( q.pop( n ) );
         popped += int( n );
       }
-      CHECK( q.next == std::size_t( pushed ) );
-      CHECK( q.first == std::size_t( popped ) );
+      CHECK( q.next == usize( pushed ) );
+      CHECK( q.first == usize( popped ) );
       CHECK( !q.pop( 5 ) ); // fewer are there: nothing changes
-      CHECK( q.first == std::size_t( popped ) );
+      CHECK( q.first == usize( popped ) );
       while( q.count() < 4 ) {
         q.push( pushed++ );
       }
@@ -117,8 +117,8 @@ namespace styx {
     // The use it was made for: blocks that die in the order they were made, each block kept in
     // a fifo_queue until it is released, the elements reading back as written.
     struct block {
-      std::size_t start;
-      std::size_t count;
+      usize start;
+      usize count;
     };
 
     TEST_CASE( "col_block_ring_with_a_queue_of_blocks" ) {
@@ -129,22 +129,22 @@ namespace styx {
       int               value = 0, expect = 0;
       bool              ok = true;
       for( int step = 0; step < 5000; ++step ) {
-        const std::size_t n = std::size_t( rng.drand( 1, 20.999 ) );
-        int              *b = r.try_push( n );
+        const usize n = usize( rng.drand( 1, 20.999 ) );
+        int        *b = r.try_push( n );
         if( b == nullptr ) { // full: the oldest block is read back and released
           const block old = *blocks.front();
           blocks.pop();
-          for( std::size_t k = 0; k < old.count; ++k ) {
+          for( usize k = 0; k < old.count; ++k ) {
             ok = ok && r.data[( old.start + k ) % r.cap] == expect++;
           }
           r.release( blocks.empty() ? r.next : blocks.front()->start );
           continue;
         }
-        const std::size_t start = r.next - n;
+        const usize start = r.next - n;
         ok = ok && ( blocks.empty() || start >= blocks.back()->start + blocks.back()->count );
         ok = ok && b == r.data + start % r.cap; // contiguous, where the position says
         blocks.push( block{ start, n } );
-        for( std::size_t k = 0; k < n; ++k ) {
+        for( usize k = 0; k < n; ++k ) {
           b[k] = value++;
         }
       }

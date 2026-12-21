@@ -33,11 +33,11 @@ namespace styx {
 
       mem::arena_ref arena;
       T             *data;
-      std::size_t    cap;    // slots, a power of two (0 for an empty ring)
-      std::size_t    mask;   // cap - 1
-      std::size_t    resets; // the arena's reset count when data was taken
+      usize          cap;    // slots, a power of two (0 for an empty ring)
+      usize          mask;   // cap - 1
+      usize          resets; // the arena's reset count when data was taken
 
-      ring_buffer( mem::arena_ref a, std::size_t capacity )
+      ring_buffer( mem::arena_ref a, usize capacity )
       : arena( a ), data( nullptr ), cap( helpers::ring_capacity( capacity ) ),
         mask( cap != 0 ? cap - 1 : 0 ), resets( a.reset_count() ) {
         if( cap != 0 ) {
@@ -66,7 +66,7 @@ namespace styx {
         return *this;
       }
 
-      T &operator[]( std::size_t i ) const {
+      T &operator[]( usize i ) const {
         helpers::check_resets( arena, data, resets, "ring_buffer" );
         helpers::check_index( 0, cap, "ring_buffer" ); // an empty ring has no slots
         return data[i & mask];
@@ -86,11 +86,10 @@ namespace styx {
     // reported through STYX_MEM_FAIL, then abort; try_push returns nullptr instead.
     template <class T> struct fifo_queue {
       ring_buffer<T> ring;
-      std::size_t    first; // the front's position
-      std::size_t    next;  // the position the next push takes
+      usize          first; // the front's position
+      usize          next;  // the position the next push takes
 
-      fifo_queue( mem::arena_ref a, std::size_t capacity )
-      : ring( a, capacity ), first( 0 ), next( 0 ) {}
+      fifo_queue( mem::arena_ref a, usize capacity ) : ring( a, capacity ), first( 0 ), next( 0 ) {}
       fifo_queue( const fifo_queue & )            = delete;
       fifo_queue &operator=( const fifo_queue & ) = delete;
       fifo_queue( fifo_queue &&other ) noexcept
@@ -108,8 +107,8 @@ namespace styx {
         return *this;
       }
 
-      std::size_t count() const { return next - first; }
-      bool        empty() const { return next == first; }
+      usize count() const { return next - first; }
+      bool  empty() const { return next == first; }
 
       T *push() { return new( slot() ) T; }
       T *push( const T &value ) { return new( slot() ) T( value ); }
@@ -121,7 +120,7 @@ namespace styx {
       }
 
       // Ends the n elements at the front; false, changing nothing, when fewer are there.
-      bool pop( std::size_t n = 1 ) {
+      bool pop( usize n = 1 ) {
         if( n > next - first ) {
           return false;
         }
@@ -135,7 +134,7 @@ namespace styx {
       void clear() { first = next; }
 
       // The element k places from the front.
-      T &operator[]( std::size_t k ) const {
+      T &operator[]( usize k ) const {
         helpers::check_index( k, next - first, "fifo_queue" );
         return ring[first + k];
       }
@@ -167,13 +166,13 @@ namespace styx {
 
       mem::arena_ref arena;
       T             *data;
-      std::size_t    cap;    // elements
-      std::size_t    first;  // the position of the oldest element kept
-      std::size_t    next;   // the position after the newest block
-      std::size_t    slot;   // next % cap, kept so a push needn't divide (cap at a lap's end)
-      std::size_t    resets; // the arena's reset count when data was taken
+      usize          cap;    // elements
+      usize          first;  // the position of the oldest element kept
+      usize          next;   // the position after the newest block
+      usize          slot;   // next % cap, kept so a push needn't divide (cap at a lap's end)
+      usize          resets; // the arena's reset count when data was taken
 
-      block_ring( mem::arena_ref a, std::size_t capacity )
+      block_ring( mem::arena_ref a, usize capacity )
       : arena( a ), data( nullptr ), cap( capacity ), first( 0 ), next( 0 ), slot( 0 ),
         resets( a.reset_count() ) {
         if( cap != 0 ) {
@@ -205,13 +204,13 @@ namespace styx {
       }
 
       // n contiguous elements after the newest block, or nullptr when they don't fit.
-      T *try_push( std::size_t n ) {
+      T *try_push( usize n ) {
         helpers::check_resets( arena, data, resets, "block_ring" );
         if( n > cap ) {
           return nullptr;
         }
-        std::size_t at  = next;
-        std::size_t off = slot;
+        usize at  = next;
+        usize off = slot;
         if( off + n > cap ) { // it would cross the ring's end: the next lap
           at += cap - off;
           off = 0;
@@ -227,7 +226,7 @@ namespace styx {
         return data + off;
       }
       // The same, reporting a block that doesn't fit through STYX_MEM_FAIL, then abort.
-      T *push( std::size_t n ) {
+      T *push( usize n ) {
         T *b = try_push( n );
         if( b == nullptr ) {
           helpers::ring_full( "block_ring", cap );
@@ -236,14 +235,14 @@ namespace styx {
       }
 
       // Ends every element before position p, which must lie between first and next.
-      void release( std::size_t p ) {
+      void release( usize p ) {
         helpers::check_release( p, first, next );
         first = p;
       }
       // Ends every element.
       void clear() { first = next; }
       // Elements kept, counting the ones blocks skipped at a lap's end.
-      std::size_t used() const { return next - first; }
+      usize used() const { return next - first; }
 
       private:
       void empty() {

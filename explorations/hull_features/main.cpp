@@ -153,7 +153,7 @@ namespace {
     vec3 best_m( 0, 0, 0 );
     fp64 best_dot = -2;
     if( ring.size() >= 2 ) {
-      for( std::size_t i = 0; i < ring.size() && f.support_calls < 64; ) {
+      for( usize i = 0; i < ring.size() && f.support_calls < 64; ) {
         const vec3 &a = ring[i].p, &b = ring[( i + 1 ) % ring.size()].p;
         vec3        m = cross( a - v0, b - v0 );
         const fp64  l = len( m );
@@ -178,7 +178,7 @@ namespace {
           std::sort( ring.begin(), ring.end(), []( const ring_point &x, const ring_point &y ) {
             return x.angle < y.angle;
           } );
-          for( std::size_t k = 0; k < ring.size(); ++k ) {
+          for( usize k = 0; k < ring.size(); ++k ) {
             if( len( ring[k].p - a ) <= eps ) {
               i = k;
             }
@@ -979,7 +979,7 @@ int main( int argc, char **argv ) {
       fp64 worst_angle = 0, worst_gain = 0;
       for( int s = 0; s < sets; ++s ) {
         const uint32           n    = make_points( k.shape, rng, pts );
-        const std::size_t      mark = arena.pos();
+        const usize            mark = arena.pos();
         const hull_data_placed qb   = make_hull_data( pts, n, arena, scratch );
         const hull_data *const qh   = qb.hull;
         scratch.reset();
@@ -1118,7 +1118,7 @@ int main( int argc, char **argv ) {
     std::vector<fp64> t( 6, 0.0 );
     for( int s = 0; s < psets; ++s ) {
       const uint32           n    = make_points( k.shape, rng, pts );
-      const std::size_t      mark = arena.pos();
+      const usize            mark = arena.pos();
       const hull_data_placed qb   = make_hull_data( pts, n, arena, scratch );
       const hull_data *const qh   = qb.hull;
       scratch.reset();

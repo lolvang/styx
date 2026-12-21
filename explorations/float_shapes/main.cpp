@@ -678,8 +678,8 @@ static void speed_part( const hulls &h, mem::arena_ref arena, mem::arena_ref scr
 }
 
 int main() {
-  mem::growing_arena arena( 1 << 20, 1 << 20, std::size_t( 1 ) << 34 );
-  mem::growing_arena scratch( 1 << 20, 1 << 20, std::size_t( 1 ) << 32 );
+  mem::growing_arena arena( 1 << 20, 1 << 20, usize( 1 ) << 34 );
+  mem::growing_arena scratch( 1 << 20, 1 << 20, usize( 1 ) << 32 );
   xor_shift::Rng32   rng( 2010 );
 
   hulls h;

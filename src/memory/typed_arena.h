@@ -60,42 +60,40 @@ namespace styx {
 
       T *push() { return helpers::typed_push<T>( *s_, "typed arena" ); }
       T *push( const T &value ) { return helpers::typed_push<T>( *s_, value, "typed arena" ); }
-      T *push_array( std::size_t n ) {
-        return helpers::typed_push_array<T>( *s_, n, "typed arena" );
-      }
+      T *push_array( usize n ) { return helpers::typed_push_array<T>( *s_, n, "typed arena" ); }
       T *try_push() { return helpers::typed_try_push<T>( *s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( *s_, value ); }
-      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( *s_, n ); }
-      T *push_array( const T *values, std::size_t n ) {
+      T *try_push_array( usize n ) { return helpers::typed_try_push_array<T>( *s_, n ); }
+      T *push_array( const T *values, usize n ) {
         return helpers::typed_push_copies<T>( *s_, values, n, "typed arena" );
       }
-      T *try_push_array( const T *values, std::size_t n ) {
+      T *try_push_array( const T *values, usize n ) {
         return helpers::typed_try_push_copies<T>( *s_, values, n );
       }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( *s_, "typed arena" ); }
-      T *push_array_zeroed( std::size_t n ) {
+      T *push_array_zeroed( usize n ) {
         return helpers::typed_push_array_zeroed<T>( *s_, n, "typed arena" );
       }
       T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( *s_ ); }
-      T *try_push_array_zeroed( std::size_t n ) {
+      T *try_push_array_zeroed( usize n ) {
         return helpers::typed_try_push_array_zeroed<T>( *s_, n );
       }
-      std::size_t count() const { return ( *s_ ).pos / sizeof( T ); }
-      bool        pop( std::size_t n = 1 ) { return helpers::typed_pop( *s_, n, sizeof( T ) ); }
-      T          *last() { return static_cast<T *>( helpers::typed_last( *s_, sizeof( T ) ) ); }
-      const T    *last() const {
+      usize    count() const { return ( *s_ ).pos / sizeof( T ); }
+      bool     pop( usize n = 1 ) { return helpers::typed_pop( *s_, n, sizeof( T ) ); }
+      T       *last() { return static_cast<T *>( helpers::typed_last( *s_, sizeof( T ) ) ); }
+      const T *last() const {
         return static_cast<const T *>( helpers::typed_last( *s_, sizeof( T ) ) );
       }
       // the most elements held at any time since creation
-      std::size_t high_water() const { return helpers::high_water( *s_ ) / sizeof( T ); }
-      std::size_t capacity() const { return ( *s_ ).cap / sizeof( T ); }
-      T          *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
-      const T    *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
-      T          &operator[]( std::size_t i ) {
+      usize    high_water() const { return helpers::high_water( *s_ ) / sizeof( T ); }
+      usize    capacity() const { return ( *s_ ).cap / sizeof( T ); }
+      T       *data() { return reinterpret_cast<T *>( ( *s_ ).data ); }
+      const T *data() const { return reinterpret_cast<const T *>( ( *s_ ).data ); }
+      T       &operator[]( usize i ) {
         helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
         return data()[i];
       }
-      const T &operator[]( std::size_t i ) const {
+      const T &operator[]( usize i ) const {
         helpers::check_index( *s_, i, sizeof( T ), "typed arena" );
         return data()[i];
       }
@@ -117,7 +115,7 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      typed_buffer_arena( T *memory, std::size_t count, memory_tracker *tracker = nullptr )
+      typed_buffer_arena( T *memory, usize count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_buffer(
             memory, helpers::element_bytes( count, sizeof( T ), "typed_buffer_arena" )
@@ -140,37 +138,37 @@ namespace styx {
       T *push( const T &value ) {
         return helpers::typed_push<T>( s_, value, "typed_buffer_arena" );
       }
-      T *push_array( std::size_t n ) {
+      T *push_array( usize n ) {
         return helpers::typed_push_array<T>( s_, n, "typed_buffer_arena" );
       }
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
-      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
-      T *push_array( const T *values, std::size_t n ) {
+      T *try_push_array( usize n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, usize n ) {
         return helpers::typed_push_copies<T>( s_, values, n, "typed_buffer_arena" );
       }
-      T *try_push_array( const T *values, std::size_t n ) {
+      T *try_push_array( const T *values, usize n ) {
         return helpers::typed_try_push_copies<T>( s_, values, n );
       }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_buffer_arena" ); }
-      T *push_array_zeroed( std::size_t n ) {
+      T *push_array_zeroed( usize n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_buffer_arena" );
       }
       T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
-      T *try_push_array_zeroed( std::size_t n ) {
+      T *try_push_array_zeroed( usize n ) {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
-      std::size_t count() const { return s_.pos / sizeof( T ); }
+      usize count() const { return s_.pos / sizeof( T ); }
       // the most elements held at any time since creation
-      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
-      std::size_t capacity() const { return s_.cap / sizeof( T ); }
-      T          *data() { return reinterpret_cast<T *>( s_.data ); }
-      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) {
+      usize    high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
+      usize    capacity() const { return s_.cap / sizeof( T ); }
+      T       *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T       &operator[]( usize i ) {
         helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
         return data()[i];
       }
-      const T &operator[]( std::size_t i ) const {
+      const T &operator[]( usize i ) const {
         helpers::check_index( s_, i, sizeof( T ), "typed_buffer_arena" );
         return data()[i];
       }
@@ -179,7 +177,7 @@ namespace styx {
       const T *begin() const { return data(); }
       const T *end() const { return data() + count(); }
       void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      bool     pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      bool     pop( usize n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
       T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
       const T *last() const {
         return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
@@ -201,7 +199,7 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      explicit typed_fixed_arena( std::size_t count, memory_tracker *tracker = nullptr )
+      explicit typed_fixed_arena( usize count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_fixed(
             helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
@@ -212,7 +210,7 @@ namespace styx {
       }
       // At `at.address` (see place_at); an address in use is reported through STYX_MEM_FAIL,
       // then abort.
-      typed_fixed_arena( place_at at, std::size_t count, memory_tracker *tracker = nullptr )
+      typed_fixed_arena( place_at at, usize count, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_fixed(
             helpers::element_bytes( count, sizeof( T ), "typed_fixed_arena" ), alignof( T ),
@@ -234,37 +232,37 @@ namespace styx {
 
       T *push() { return helpers::typed_push<T>( s_, "typed_fixed_arena" ); }
       T *push( const T &value ) { return helpers::typed_push<T>( s_, value, "typed_fixed_arena" ); }
-      T *push_array( std::size_t n ) {
+      T *push_array( usize n ) {
         return helpers::typed_push_array<T>( s_, n, "typed_fixed_arena" );
       }
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
-      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
-      T *push_array( const T *values, std::size_t n ) {
+      T *try_push_array( usize n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, usize n ) {
         return helpers::typed_push_copies<T>( s_, values, n, "typed_fixed_arena" );
       }
-      T *try_push_array( const T *values, std::size_t n ) {
+      T *try_push_array( const T *values, usize n ) {
         return helpers::typed_try_push_copies<T>( s_, values, n );
       }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_fixed_arena" ); }
-      T *push_array_zeroed( std::size_t n ) {
+      T *push_array_zeroed( usize n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_fixed_arena" );
       }
       T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
-      T *try_push_array_zeroed( std::size_t n ) {
+      T *try_push_array_zeroed( usize n ) {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
-      std::size_t count() const { return s_.pos / sizeof( T ); }
+      usize count() const { return s_.pos / sizeof( T ); }
       // the most elements held at any time since creation
-      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
-      std::size_t capacity() const { return s_.cap / sizeof( T ); }
-      T          *data() { return reinterpret_cast<T *>( s_.data ); }
-      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) {
+      usize    high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
+      usize    capacity() const { return s_.cap / sizeof( T ); }
+      T       *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T       &operator[]( usize i ) {
         helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
         return data()[i];
       }
-      const T &operator[]( std::size_t i ) const {
+      const T &operator[]( usize i ) const {
         helpers::check_index( s_, i, sizeof( T ), "typed_fixed_arena" );
         return data()[i];
       }
@@ -273,7 +271,7 @@ namespace styx {
       const T *begin() const { return data(); }
       const T *end() const { return data() + count(); }
       void     reset() { helpers::rewind_to( s_, 0 ); } // ends the lifetime of every element; O(1)
-      bool     pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      bool     pop( usize n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
       T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
       const T *last() const {
         return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
@@ -296,9 +294,7 @@ namespace styx {
         "styx arenas never run destructors: T must be trivially destructible"
       );
 
-      typed_growing_arena(
-        std::size_t initial, std::size_t step, std::size_t cap, memory_tracker *tracker = nullptr
-      )
+      typed_growing_arena( usize initial, usize step, usize cap, memory_tracker *tracker = nullptr )
       : s_(
           helpers::make_growing(
             helpers::element_bytes( initial, sizeof( T ), "typed_growing_arena" ),
@@ -312,8 +308,7 @@ namespace styx {
       // At `at.address` (see place_at); an address in use is reported through STYX_MEM_FAIL,
       // then abort.
       typed_growing_arena(
-        place_at at, std::size_t initial, std::size_t step, std::size_t cap,
-        memory_tracker *tracker = nullptr
+        place_at at, usize initial, usize step, usize cap, memory_tracker *tracker = nullptr
       )
       : s_(
           helpers::make_growing(
@@ -340,49 +335,49 @@ namespace styx {
       T *push( const T &value ) {
         return helpers::typed_push<T>( s_, value, "typed_growing_arena" );
       }
-      T *push_array( std::size_t n ) {
+      T *push_array( usize n ) {
         return helpers::typed_push_array<T>( s_, n, "typed_growing_arena" );
       }
       T *try_push() { return helpers::typed_try_push<T>( s_ ); }
       T *try_push( const T &value ) { return helpers::typed_try_push<T>( s_, value ); }
-      T *try_push_array( std::size_t n ) { return helpers::typed_try_push_array<T>( s_, n ); }
-      T *push_array( const T *values, std::size_t n ) {
+      T *try_push_array( usize n ) { return helpers::typed_try_push_array<T>( s_, n ); }
+      T *push_array( const T *values, usize n ) {
         return helpers::typed_push_copies<T>( s_, values, n, "typed_growing_arena" );
       }
-      T *try_push_array( const T *values, std::size_t n ) {
+      T *try_push_array( const T *values, usize n ) {
         return helpers::typed_try_push_copies<T>( s_, values, n );
       }
       T *push_zeroed() { return helpers::typed_push_zeroed<T>( s_, "typed_growing_arena" ); }
-      T *push_array_zeroed( std::size_t n ) {
+      T *push_array_zeroed( usize n ) {
         return helpers::typed_push_array_zeroed<T>( s_, n, "typed_growing_arena" );
       }
       T *try_push_zeroed() { return helpers::typed_try_push_zeroed<T>( s_ ); }
-      T *try_push_array_zeroed( std::size_t n ) {
+      T *try_push_array_zeroed( usize n ) {
         return helpers::typed_try_push_array_zeroed<T>( s_, n );
       }
-      std::size_t count() const { return s_.pos / sizeof( T ); }
+      usize count() const { return s_.pos / sizeof( T ); }
       // the most elements held at any time since creation
-      std::size_t high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
-      std::size_t capacity() const { return s_.cap / sizeof( T ); }
-      T          *data() { return reinterpret_cast<T *>( s_.data ); }
-      const T    *data() const { return reinterpret_cast<const T *>( s_.data ); }
-      T          &operator[]( std::size_t i ) {
+      usize    high_water() const { return helpers::high_water( s_ ) / sizeof( T ); }
+      usize    capacity() const { return s_.cap / sizeof( T ); }
+      T       *data() { return reinterpret_cast<T *>( s_.data ); }
+      const T *data() const { return reinterpret_cast<const T *>( s_.data ); }
+      T       &operator[]( usize i ) {
         helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
         return data()[i];
       }
-      const T &operator[]( std::size_t i ) const {
+      const T &operator[]( usize i ) const {
         helpers::check_index( s_, i, sizeof( T ), "typed_growing_arena" );
         return data()[i];
       }
-      T          *begin() { return data(); }
-      T          *end() { return data() + count(); }
-      const T    *begin() const { return data(); }
-      const T    *end() const { return data() + count(); }
-      std::size_t committed() const { return s_.end / sizeof( T ); } // fit without a commit
-      void        reset() { helpers::rewind_to( s_, 0 ); } // ends every element's lifetime; O(1)
-      bool        pop( std::size_t n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
-      T          *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
-      const T    *last() const {
+      T       *begin() { return data(); }
+      T       *end() { return data() + count(); }
+      const T *begin() const { return data(); }
+      const T *end() const { return data() + count(); }
+      usize    committed() const { return s_.end / sizeof( T ); } // fit without a commit
+      void     reset() { helpers::rewind_to( s_, 0 ); } // ends every element's lifetime; O(1)
+      bool     pop( usize n = 1 ) { return helpers::typed_pop( s_, n, sizeof( T ) ); }
+      T       *last() { return static_cast<T *>( helpers::typed_last( s_, sizeof( T ) ) ); }
+      const T *last() const {
         return static_cast<const T *>( helpers::typed_last( s_, sizeof( T ) ) );
       }
       void reset_and_decommit() { helpers::reset_and_decommit( s_ ); } // and pages above initial

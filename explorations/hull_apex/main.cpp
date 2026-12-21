@@ -493,16 +493,14 @@ namespace {
   // ---- Checks
   // -----------------------------------------------------------------------------------
 
-  std::size_t hull_bytes( const hull_data &h ) {
-    return sizeof( hull_data ) + 24 * std::size_t( h.padded_count ) +
-           32 * std::size_t( h.face_count ) + 4 * std::size_t( h.vertex_count + 1 ) +
-           4 * std::size_t( h.vertex_first[h.vertex_count] );
+  usize hull_bytes( const hull_data &h ) {
+    return sizeof( hull_data ) + 24 * usize( h.padded_count ) + 32 * usize( h.face_count ) +
+           4 * usize( h.vertex_count + 1 ) + 4 * usize( h.vertex_first[h.vertex_count] );
   }
 
-  std::size_t hull_bytes( const hull_dataf &h ) {
-    return sizeof( hull_dataf ) + 12 * std::size_t( h.padded_count ) +
-           20 * std::size_t( h.face_count ) + 4 * std::size_t( h.vertex_count + 1 ) +
-           4 * std::size_t( h.vertex_first[h.vertex_count] );
+  usize hull_bytes( const hull_dataf &h ) {
+    return sizeof( hull_dataf ) + 12 * usize( h.padded_count ) + 20 * usize( h.face_count ) +
+           4 * usize( h.vertex_count + 1 ) + 4 * usize( h.vertex_first[h.vertex_count] );
   }
 
   // The largest height of any vertex over the plane of a face through its highest corner (with
@@ -814,13 +812,13 @@ namespace {
       const quickhull_options qb      = build_options( kind );
       for( uint32 si = 0; si < count; ++si ) {
         const uint32       target = sizes[si];
-        const std::size_t  mark   = arena.pos();
+        const usize        mark   = arena.pos();
         shape_core        *cores  = arena.push_array<shape_core>( 4 * nh );
         const hull_data  **dh     = arena.push_array<const hull_data *>( nh );
         apex_build        *da     = arena.push_array<apex_build>( nh );
         const hull_dataf **fh     = arena.push_array<const hull_dataf *>( nh );
         apex_buildf       *fa     = arena.push_array<apex_buildf>( nh );
-        vec3              *all    = arena.push_array<vec3>( std::size_t( nh ) * ( target + 8 ) );
+        vec3              *all    = arena.push_array<vec3>( usize( nh ) * ( target + 8 ) );
         uint32            *ns     = arena.push_array<uint32>( nh );
         uint32            *ids    = arena.push_array<uint32>( 8192 );
         xor_shift::Rng32   prng( 77 + target + 1000 * kind );
@@ -829,7 +827,7 @@ namespace {
         for( uint32 k = 0; k < nh; ++k ) {
           ns[k] = make_points(
             kind == kind_resting || kind >= kind_exact_prism ? kind_prism : kind, target, prng,
-            all + std::size_t( k ) * ( target + 8 )
+            all + usize( k ) * ( target + 8 )
           );
         }
         fp64   vd = 0, fd = 0, fda = 0, apx = 0, bd = 0, bda = 0, bf = 0, bfa = 0, lift_d = 0,
@@ -839,8 +837,7 @@ namespace {
         support_check sup[4] = {};
         for( uint32 k = 0; k < nh; ++k ) {
           dh[k] =
-            make_hull_data( all + std::size_t( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
-              .hull;
+            make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb ).hull;
           scratch.reset();
           da[k] = add_apexes( *dh[k], arena, scratch );
           scratch.reset();
@@ -906,11 +903,11 @@ namespace {
         // Builds: the double build, the apex step on it, the converter, the float apex step.
         fp64 t[4] = { 1e300, 1e300, 1e300, 1e300 };
         for( int r = 0; r < 5; ++r ) {
-          const std::size_t m0 = arena.pos();
-          int64             s0 = os::ticks();
+          const usize m0 = arena.pos();
+          int64       s0 = os::ticks();
           for( uint32 k = 0; k < nh; ++k ) {
             keep_value(
-              make_hull_data( all + std::size_t( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
+              make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
                 .hull->vertex_count
             );
             scratch.reset();

@@ -15,17 +15,17 @@
 using namespace styx;
 
 namespace {
-  constexpr std::uintptr_t tib   = std::uintptr_t( 1 ) << 40;
-  constexpr int            slots = 128; // 128 TiB of user address space on x86-64
+  constexpr uintptr tib   = uintptr( 1 ) << 40;
+  constexpr int     slots = 128; // 128 TiB of user address space on x86-64
 
   struct usage {
-    bool           used[slots];
-    std::uintptr_t lowest;
-    std::uintptr_t highest; // one past the last used byte
-    int            ranges;
+    bool    used[slots];
+    uintptr lowest;
+    uintptr highest; // one past the last used byte
+    int     ranges;
   };
 
-  void mark( usage &u, std::uintptr_t start, std::uintptr_t end ) {
+  void mark( usage &u, uintptr start, uintptr end ) {
     if( end <= start ) {
       return;
     }
@@ -36,20 +36,20 @@ namespace {
     if( end > u.highest ) {
       u.highest = end;
     }
-    for( std::uintptr_t s = start / tib; s <= ( end - 1 ) / tib && s < slots; ++s ) {
+    for( uintptr s = start / tib; s <= ( end - 1 ) / tib && s < slots; ++s ) {
       u.used[s] = true;
     }
   }
 
   usage walk() {
     usage u  = {};
-    u.lowest = ~std::uintptr_t( 0 );
+    u.lowest = ~uintptr( 0 );
 #if defined( _WIN32 )
     MEMORY_BASIC_INFORMATION info;
     const char              *p = nullptr;
     while( VirtualQuery( p, &info, sizeof( info ) ) == sizeof( info ) ) {
-      const std::uintptr_t start = reinterpret_cast<std::uintptr_t>( info.BaseAddress );
-      const std::uintptr_t end   = start + info.RegionSize;
+      const uintptr start = reinterpret_cast<uintptr>( info.BaseAddress );
+      const uintptr end   = start + info.RegionSize;
       if( info.State != MEM_FREE ) {
         mark( u, start, end );
       }
@@ -66,7 +66,7 @@ namespace {
         unsigned long long start = 0;
         unsigned long long end   = 0;
         if( std::sscanf( line, "%llx-%llx", &start, &end ) == 2 ) {
-          mark( u, std::uintptr_t( start ), std::uintptr_t( end ) );
+          mark( u, uintptr( start ), uintptr( end ) );
         }
       }
       std::fclose( f );
@@ -90,7 +90,7 @@ namespace {
 int main() {
   int         on_stack = 0;
   void       *heap     = std::malloc( 64 );
-  void       *reserved = os::reserve( std::size_t( 1 ) << 30 );
+  void       *reserved = os::reserve( usize( 1 ) << 30 );
   const usage u        = walk();
 
   std::printf( "1 TiB slots from 0 to 128 TiB, # = something mapped there at start-up:\n" );
@@ -105,12 +105,12 @@ int main() {
   bool refused[slots];
   int  refused_count = 0;
   for( int i = 0; i < slots; ++i ) {
-    void *want = reinterpret_cast<void *>( std::uintptr_t( i ) * tib + tib / 2 );
-    void *got  = os::reserve_at( want, std::size_t( 1 ) << 30 );
+    void *want = reinterpret_cast<void *>( uintptr( i ) * tib + tib / 2 );
+    void *got  = os::reserve_at( want, usize( 1 ) << 30 );
     refused[i] = got == nullptr;
     refused_count += refused[i] ? 1 : 0;
     if( got != nullptr ) {
-      os::release( got, std::size_t( 1 ) << 30 );
+      os::release( got, usize( 1 ) << 30 );
     }
   }
   print_slots( "refused", refused );
@@ -121,14 +121,14 @@ int main() {
   );
   std::printf(
     "executable %#llx, stack %#llx, heap %#llx, os::reserve %#llx\n",
-    (unsigned long long)reinterpret_cast<std::uintptr_t>( &local_on_stack ),
-    (unsigned long long)reinterpret_cast<std::uintptr_t>( &on_stack ),
-    (unsigned long long)reinterpret_cast<std::uintptr_t>( heap ),
-    (unsigned long long)reinterpret_cast<std::uintptr_t>( reserved )
+    (unsigned long long)reinterpret_cast<uintptr>( &local_on_stack ),
+    (unsigned long long)reinterpret_cast<uintptr>( &on_stack ),
+    (unsigned long long)reinterpret_cast<uintptr>( heap ),
+    (unsigned long long)reinterpret_cast<uintptr>( reserved )
   );
   std::printf( "reserve_at refused in %d of %d slots\n", refused_count, slots );
 
-  os::release( reserved, std::size_t( 1 ) << 30 );
+  os::release( reserved, usize( 1 ) << 30 );
   std::free( heap );
   return 0;
 }

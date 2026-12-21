@@ -8,8 +8,8 @@ namespace styx {
     namespace scalar {
 
       struct lanes {
-        static constexpr std::size_t width = 1;
-        using reg                          = fp64;
+        static constexpr usize width = 1;
+        using reg                    = fp64;
 
         static STYX_FORCE_INLINE reg add( reg a, reg b ) { return a + b; }
         static STYX_FORCE_INLINE reg sub( reg a, reg b ) { return a - b; }
@@ -38,10 +38,10 @@ namespace styx {
         static STYX_FORCE_INLINE bool   any( mask m ) { return m; }
         static STYX_FORCE_INLINE reg    select( mask m, reg a, reg b ) { return m ? a : b; }
         static STYX_FORCE_INLINE void   store( fp64 *out, reg a ) { *out = a; }
-        static STYX_FORCE_INLINE reg    indices( std::size_t i, std::size_t ) { return fp64( i ); }
+        static STYX_FORCE_INLINE reg    indices( usize i, usize ) { return fp64( i ); }
 
         static STYX_FORCE_INLINE void load_aos(
-          const vec3 *p, std::size_t i, std::size_t, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, usize, reg &x, reg &y, reg &z
         ) {
           x = p[i].x;
           y = p[i].y;
@@ -49,7 +49,7 @@ namespace styx {
         }
 
         static STYX_FORCE_INLINE void load_aos_full(
-          const vec3 *p, std::size_t i, reg &x, reg &y, reg &z
+          const vec3 *p, usize i, reg &x, reg &y, reg &z
         ) {
           x = p[i].x;
           y = p[i].y;
@@ -57,43 +57,39 @@ namespace styx {
         }
 
         static STYX_FORCE_INLINE void gather_aos_full(
-          const vec3 *p, const uint32 *idx, std::size_t, reg &x, reg &y, reg &z
+          const vec3 *p, const uint32 *idx, usize, reg &x, reg &y, reg &z
         ) {
           x = p[idx[0]].x;
           y = p[idx[0]].y;
           z = p[idx[0]].z;
         }
-        static STYX_FORCE_INLINE void store_aos( vec3 *out, std::size_t, reg x, reg y, reg z ) {
+        static STYX_FORCE_INLINE void store_aos( vec3 *out, usize, reg x, reg y, reg z ) {
           out[0] = vec3( x, y, z );
         }
-        static STYX_FORCE_INLINE void store( fp64 *out, std::size_t, reg a ) { out[0] = a; }
+        static STYX_FORCE_INLINE void store( fp64 *out, usize, reg a ) { out[0] = a; }
 
         static STYX_FORCE_INLINE void load_strided(
-          const fp64 *p, std::size_t stride, std::size_t i, std::size_t, reg &x, reg &y, reg &z
+          const fp64 *p, usize stride, usize i, usize, reg &x, reg &y, reg &z
         ) {
           x = p[i * stride];
           y = p[i * stride + 1];
           z = p[i * stride + 2];
         }
-        static STYX_FORCE_INLINE void store_u32( uint32 *out, std::size_t, reg a ) {
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, usize, reg a ) {
           out[0] = uint32( a );
         }
 
         static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return a[0]; }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
-          return a[i];
-        }
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize ) { return a[i]; }
         // The same from floats, widened to doubles (exact).
         static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return fp64( a[0] ); }
-        static STYX_FORCE_INLINE reg load( const fp32 *a, std::size_t i, std::size_t ) {
-          return fp64( a[i] );
-        }
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize ) { return fp64( a[i] ); }
       };
       // fp32 lanes: one float, for scans that compute in fp32 (the float-shapes plan's mixed
       // precision). Only what those scans use.
       struct lanes_f {
-        static constexpr std::size_t width = 1;
-        using reg                          = fp32;
+        static constexpr usize width = 1;
+        using reg                    = fp32;
 
         static STYX_FORCE_INLINE reg    set1( fp32 a ) { return a; }
         static STYX_FORCE_INLINE reg    add( reg a, reg b ) { return a + b; }
@@ -107,16 +103,12 @@ namespace styx {
         static STYX_FORCE_INLINE reg  select( mask m, reg a, reg b ) { return m ? a : b; }
         static STYX_FORCE_INLINE reg  emin( reg a, reg b ) { return a < b ? a : b; }
         static STYX_FORCE_INLINE fp32 hmin( reg a ) { return a; }
-        static STYX_FORCE_INLINE reg  indices( std::size_t i, std::size_t ) { return fp32( i ); }
+        static STYX_FORCE_INLINE reg  indices( usize i, usize ) { return fp32( i ); }
         static STYX_FORCE_INLINE reg  iota() { return 0; }
         static STYX_FORCE_INLINE reg  loadu( const fp32 *a ) { return a[0]; }
-        static STYX_FORCE_INLINE reg  load( const fp32 *a, std::size_t i, std::size_t ) {
-          return a[i];
-        }
-        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return fp32( a[0] ); }
-        static STYX_FORCE_INLINE reg load( const fp64 *a, std::size_t i, std::size_t ) {
-          return fp32( a[i] );
-        }
+        static STYX_FORCE_INLINE reg  load( const fp32 *a, usize i, usize ) { return a[i]; }
+        static STYX_FORCE_INLINE reg  loadu( const fp64 *a ) { return fp32( a[0] ); }
+        static STYX_FORCE_INLINE reg  load( const fp64 *a, usize i, usize ) { return fp32( a[i] ); }
       };
     } // namespace scalar
 

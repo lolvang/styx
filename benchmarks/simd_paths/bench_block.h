@@ -10,7 +10,7 @@
 #include <cstddef>
 
 struct BenchBlock {
-  static const std::size_t SIZE = std::size_t( 1 ) << 20;
+  static const styx::usize SIZE = styx::usize( 1 ) << 20;
 
   // 2 MB from the OS, so a 1 MB-aligned megabyte fits inside.
   styx::mem::fixed_arena  backing{ 2 * SIZE };

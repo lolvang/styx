@@ -38,7 +38,7 @@ namespace styx {
         debug_mesh m;
         m.positions = { pos, nv };
         m.normals   = { nor, nv };
-        m.indices   = { idx, std::size_t( t ) };
+        m.indices   = { idx, usize( t ) };
         return m;
       }
 
@@ -65,7 +65,7 @@ namespace styx {
         debug_mesh m;
         m.positions = { pos, nv };
         m.normals   = { nor, nv };
-        m.indices   = { idx, std::size_t( t ) };
+        m.indices   = { idx, usize( t ) };
         return m;
       }
     } // namespace helpers

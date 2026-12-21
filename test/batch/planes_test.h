@@ -14,12 +14,12 @@ namespace styx {
 
     // The loop furthest_planes documents, one point at a time.
     inline void furthest_one(
-      const fp64 *p, const fp64 *nx, const fp64 *ny, const fp64 *nz, const fp64 *no, std::size_t m,
+      const fp64 *p, const fp64 *nx, const fp64 *ny, const fp64 *nz, const fp64 *no, usize m,
       fp64 floor, uint32 &plane, fp64 &distance
     ) {
       plane    = uint32( m );
       distance = floor;
-      for( std::size_t k = 0; k < m; ++k ) {
+      for( usize k = 0; k < m; ++k ) {
         const fp64 d = ( nx[k] * p[0] + ny[k] * p[1] ) + nz[k] * p[2] - no[k];
         if( d > distance ) {
           distance = d;
@@ -29,8 +29,8 @@ namespace styx {
     }
 
     inline bool matches(
-      const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, bool few_above
+      const fp64 *xyz, usize stride, usize n, const fp64 *nx, const fp64 *ny, const fp64 *nz,
+      const fp64 *no, usize m, fp64 floor, bool few_above
     ) {
       static uint32 plane[200 + 1];
       static fp64   distance[200 + 1];
@@ -39,7 +39,7 @@ namespace styx {
         xyz, stride, n, nx, ny, nz, no, m, floor, plane, distance, few_above
       );
       bool ok = plane[n] == 77777;
-      for( std::size_t i = 0; i < n; ++i ) {
+      for( usize i = 0; i < n; ++i ) {
         uint32 p;
         fp64   d;
         furthest_one( xyz + i * stride, nx, ny, nz, no, m, floor, p, d );
@@ -52,7 +52,7 @@ namespace styx {
       static fp64      xyz[5 * 200];
       fp64             nx[9], ny[9], nz[9], no[9];
       xor_shift::Rng32 rng( 9 );
-      for( std::size_t k = 0; k < 9; ++k ) {
+      for( usize k = 0; k < 9; ++k ) {
         const vec3 d = norm( vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) );
         nx[k]        = d.x;
         ny[k]        = d.y;
@@ -62,17 +62,16 @@ namespace styx {
       // Planes 5 and 6 repeat 2 and 3: a point furthest above 2 must get 2, not 5.
       nx[5] = nx[2], ny[5] = ny[2], nz[5] = nz[2], no[5] = no[2];
       nx[6] = nx[3], ny[6] = ny[3], nz[6] = nz[3], no[6] = no[3];
-      for( std::size_t stride : { std::size_t( 4 ), std::size_t( 5 ) } ) {
-        for( std::size_t i = 0; i < 200; ++i ) {
-          for( std::size_t j = 0; j < stride; ++j ) {
+      for( usize stride : { usize( 4 ), usize( 5 ) } ) {
+        for( usize i = 0; i < 200; ++i ) {
+          for( usize j = 0; j < stride; ++j ) {
             xyz[i * stride + j] =
               j < 3 ? rng.drand( -1, 1 ) : 1e300; // past z: never read as a coordinate
           }
         }
-        const std::size_t sizes[] = { 1, 2, 3, 4, 5, 7, 8, 9, 13, 200 };
-        for( std::size_t n : sizes ) {
-          for( std::size_t m :
-               { std::size_t( 0 ), std::size_t( 1 ), std::size_t( 4 ), std::size_t( 9 ) } ) {
+        const usize sizes[] = { 1, 2, 3, 4, 5, 7, 8, 9, 13, 200 };
+        for( usize n : sizes ) {
+          for( usize m : { usize( 0 ), usize( 1 ), usize( 4 ), usize( 9 ) } ) {
             INFO( "stride " << stride << ", n = " << n << ", m = " << m );
             for( bool few_above : { false, true } ) { // the hint must not change the results
               CHECK( matches( xyz, stride, n, nx, ny, nz, no, m, 1e-9, few_above ) );

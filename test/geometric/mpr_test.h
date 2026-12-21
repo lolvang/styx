@@ -43,7 +43,7 @@ namespace styx {
           for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
             rng.reseed( pair_seed( 47, ka, kb, uint32( rep ) ) );
             for( int i = 0; i < per; ++i ) {
-              std::size_t     mark   = a.pos();
+              usize           mark   = a.pos();
               fp64            spread = rep == 0 ? 2.5 : 1.0;
               shape           x      = random_shape( rng, ka, i % 2 == 1, spread, a );
               shape           y      = random_shape( rng, kb, i % 4 == 1, spread, a );

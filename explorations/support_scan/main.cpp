@@ -77,16 +77,14 @@ namespace {
   }
 
   // Point i + k, or point i past n.
-  STYX_FORCE_INLINE std::size_t clamp( std::size_t i, std::size_t k, std::size_t n ) {
-    return i + k < n ? i + k : i;
-  }
+  STYX_FORCE_INLINE usize clamp( usize i, usize k, usize n ) { return i + k < n ? i + k : i; }
 
 #if defined( VECMATH_HAS_AVX512 )
   // 8 doubles a register, as the library's lanes are written.
   struct lanes512 {
-    static constexpr std::size_t width = 8;
-    using reg                          = __m512d;
-    using mask                         = __mmask8;
+    static constexpr usize width = 8;
+    using reg                    = __m512d;
+    using mask                   = __mmask8;
     static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) { return _mm512_add_pd( a, b ); }
     static STYX_FORCE_INLINE reg mul( const reg &a, const reg &b ) { return _mm512_mul_pd( a, b ); }
     static STYX_FORCE_INLINE reg emax( const reg &a, const reg &b ) {
@@ -109,7 +107,7 @@ namespace {
     static STYX_FORCE_INLINE reg  hmin( const reg &a ) { return set1( _mm512_reduce_min_pd( a ) ); }
     static STYX_FORCE_INLINE fp64 first( const reg &a ) { return _mm512_cvtsd_f64( a ); }
     static STYX_FORCE_INLINE uint32 bits( mask m ) { return uint32( m ); }
-    static STYX_FORCE_INLINE reg    indices( std::size_t i, std::size_t e ) {
+    static STYX_FORCE_INLINE reg    indices( usize i, usize e ) {
       return _mm512_setr_pd(
         fp64( i ), fp64( clamp( i, 1, e ) ), fp64( clamp( i, 2, e ) ), fp64( clamp( i, 3, e ) ),
         fp64( clamp( i, 4, e ) ), fp64( clamp( i, 5, e ) ), fp64( clamp( i, 6, e ) ),
@@ -125,7 +123,7 @@ namespace {
   struct along_soa {
     const fp64       *x, *y, *z;
     lanes::reg        dx, dy, dz;
-    STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t n ) const {
+    STYX_FORCE_INLINE lanes::reg at( usize i, usize n ) const {
       return lanes::add(
         lanes::add(
           lanes::mul( lanes::load( x, i, n ), dx ), lanes::mul( lanes::load( y, i, n ), dy )
@@ -133,7 +131,7 @@ namespace {
         lanes::mul( lanes::load( z, i, n ), dz )
       );
     }
-    STYX_FORCE_INLINE lanes::reg full( std::size_t i ) const {
+    STYX_FORCE_INLINE lanes::reg full( usize i ) const {
       return lanes::add(
         lanes::add(
           lanes::mul( lanes::loadu( x + i ), dx ), lanes::mul( lanes::loadu( y + i ), dy )
@@ -146,14 +144,14 @@ namespace {
   struct along_aos {
     const vec3       *p;
     lanes::reg        dx, dy, dz;
-    STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t n ) const {
+    STYX_FORCE_INLINE lanes::reg at( usize i, usize n ) const {
       lanes::reg x, y, z;
       lanes::load_aos( p, i, n, x, y, z );
       return lanes::add(
         lanes::add( lanes::mul( x, dx ), lanes::mul( y, dy ) ), lanes::mul( z, dz )
       );
     }
-    STYX_FORCE_INLINE lanes::reg full( std::size_t i ) const { return at( i, i + lanes::width ); }
+    STYX_FORCE_INLINE lanes::reg full( usize i ) const { return at( i, i + lanes::width ); }
   };
 
 #if defined( VECMATH_HAS_AVX )
@@ -183,10 +181,10 @@ namespace {
         _mm256_blend_pd( h01, h23, 0xC ), _mm256_permute2f128_pd( h01, h23, 0x21 )
       );
     }
-    STYX_FORCE_INLINE __m256d at( std::size_t i, std::size_t n ) const {
+    STYX_FORCE_INLINE __m256d at( usize i, usize n ) const {
       return four( p[i], p[clamp( i, 1, n )], p[clamp( i, 2, n )], p[clamp( i, 3, n )] );
     }
-    STYX_FORCE_INLINE __m256d full( std::size_t i ) const {
+    STYX_FORCE_INLINE __m256d full( usize i ) const {
       return four( p[i], p[i + 1], p[i + 2], p[i + 3] );
     }
   };
@@ -213,12 +211,12 @@ namespace {
         _mm256_add_pd( _mm256_mul_pd( x, dx ), _mm256_mul_pd( y, dy ) ), _mm256_mul_pd( z, dz )
       );
     }
-    STYX_FORCE_INLINE __m256d at( std::size_t i, std::size_t n ) const {
+    STYX_FORCE_INLINE __m256d at( usize i, usize n ) const {
       return four(
         p + 4 * i, p + 4 * clamp( i, 1, n ), p + 4 * clamp( i, 2, n ), p + 4 * clamp( i, 3, n )
       );
     }
-    STYX_FORCE_INLINE __m256d full( std::size_t i ) const {
+    STYX_FORCE_INLINE __m256d full( usize i ) const {
       return four( p + 4 * i, p + 4 * i + 4, p + 4 * i + 8, p + 4 * i + 12 );
     }
   };
@@ -244,12 +242,12 @@ namespace {
         _mm256_add_pd( _mm256_mul_pd( x, dx ), _mm256_mul_pd( y, dy ) ), _mm256_mul_pd( z, dz )
       );
     }
-    STYX_FORCE_INLINE __m256d at( std::size_t i, std::size_t n ) const {
+    STYX_FORCE_INLINE __m256d at( usize i, usize n ) const {
       return four(
         p + 4 * i, p + 4 * clamp( i, 1, n ), p + 4 * clamp( i, 2, n ), p + 4 * clamp( i, 3, n )
       );
     }
-    STYX_FORCE_INLINE __m256d full( std::size_t i ) const {
+    STYX_FORCE_INLINE __m256d full( usize i ) const {
       return four( p + 4 * i, p + 4 * i + 4, p + 4 * i + 8, p + 4 * i + 12 );
     }
   };
@@ -259,7 +257,7 @@ namespace {
   struct along_soa512 {
     const fp64               *x, *y, *z;
     __m512d                   dx, dy, dz;
-    STYX_FORCE_INLINE __m512d load( const fp64 *a, std::size_t i, std::size_t n ) const {
+    STYX_FORCE_INLINE __m512d load( const fp64 *a, usize i, usize n ) const {
       if( i + 8 <= n ) {
         return _mm512_loadu_pd( a + i );
       }
@@ -268,13 +266,13 @@ namespace {
         a[clamp( i, 5, n )], a[clamp( i, 6, n )], a[clamp( i, 7, n )]
       );
     }
-    STYX_FORCE_INLINE __m512d at( std::size_t i, std::size_t n ) const {
+    STYX_FORCE_INLINE __m512d at( usize i, usize n ) const {
       return _mm512_add_pd(
         _mm512_add_pd( _mm512_mul_pd( load( x, i, n ), dx ), _mm512_mul_pd( load( y, i, n ), dy ) ),
         _mm512_mul_pd( load( z, i, n ), dz )
       );
     }
-    STYX_FORCE_INLINE __m512d full( std::size_t i ) const {
+    STYX_FORCE_INLINE __m512d full( usize i ) const {
       return _mm512_add_pd(
         _mm512_add_pd(
           _mm512_mul_pd( _mm512_loadu_pd( x + i ), dx ),
@@ -326,14 +324,14 @@ namespace {
         _mm512_mask_blend_pd( 0xF0, u, u2 ), _mm512_shuffle_f64x2( u, u2, 0x4E )
       );
     }
-    STYX_FORCE_INLINE __m512d at( std::size_t i, std::size_t n ) const {
+    STYX_FORCE_INLINE __m512d at( usize i, usize n ) const {
       return eight(
         two( p[i], p[clamp( i, 1, n )] ), two( p[clamp( i, 2, n )], p[clamp( i, 3, n )] ),
         two( p[clamp( i, 4, n )], p[clamp( i, 5, n )] ),
         two( p[clamp( i, 6, n )], p[clamp( i, 7, n )] )
       );
     }
-    STYX_FORCE_INLINE __m512d full( std::size_t i ) const {
+    STYX_FORCE_INLINE __m512d full( usize i ) const {
       const fp64 *f = &p[i].x;
       return eight(
         _mm512_loadu_pd( f ), _mm512_loadu_pd( f + 8 ), _mm512_loadu_pd( f + 16 ),
@@ -353,7 +351,7 @@ namespace {
         _mm512_add_pd( _mm512_mul_pd( x, dx ), _mm512_mul_pd( y, dy ) ), _mm512_mul_pd( z, dz )
       );
     }
-    STYX_FORCE_INLINE __m512d at( std::size_t i, std::size_t n ) const {
+    STYX_FORCE_INLINE __m512d at( usize i, usize n ) const {
       const __m512i idx = _mm512_setr_epi64(
         0, 4 * ( clamp( i, 1, n ) - i ), 4 * ( clamp( i, 2, n ) - i ), 4 * ( clamp( i, 3, n ) - i ),
         4 * ( clamp( i, 4, n ) - i ), 4 * ( clamp( i, 5, n ) - i ), 4 * ( clamp( i, 6, n ) - i ),
@@ -361,7 +359,7 @@ namespace {
       );
       return from( p + 4 * i, idx );
     }
-    STYX_FORCE_INLINE __m512d full( std::size_t i ) const {
+    STYX_FORCE_INLINE __m512d full( usize i ) const {
       return from( p + 4 * i, _mm512_setr_epi64( 0, 4, 8, 12, 16, 20, 24, 28 ) );
     }
   };
@@ -369,24 +367,24 @@ namespace {
 
   // The library's furthest_along_chains (batch/helpers/extremes_helpers.inl) over A's values in
   // L's registers: 2 chains of L::width lanes.
-  template <class L, class A> STYX_FORCE_INLINE uint32 chains( const A &a, std::size_t n ) {
+  template <class L, class A> STYX_FORCE_INLINE uint32 chains( const A &a, usize n ) {
     if( n == 0 ) {
       return 0;
     }
-    constexpr std::size_t C = 2, W = L::width;
+    constexpr usize       C = 2, W = L::width;
     const typename L::reg iota     = L::indices( 0, W );
     const typename L::reg first    = a.at( 0, n );
     const typename L::reg first_at = L::indices( 0, n );
     const typename L::reg step     = L::set1( fp64( C * W ) );
     typename L::reg       best[C], best_at[C], at[C];
-    for( std::size_t c = 0; c < C; ++c ) {
+    for( usize c = 0; c < C; ++c ) {
       best[c]    = first;
       best_at[c] = first_at;
       at[c]      = L::add( L::set1( fp64( ( c + 1 ) * W ) ), iota );
     }
-    std::size_t i = W;
+    usize i = W;
     for( ; i + C * W <= n; i += C * W ) {
-      for( std::size_t c = 0; c < C; ++c ) {
+      for( usize c = 0; c < C; ++c ) {
         const typename L::reg  v  = a.full( i + c * W );
         const typename L::mask up = L::gt( v, best[c] );
         best[c]                   = L::select( up, v, best[c] );
@@ -404,13 +402,13 @@ namespace {
       tail_at                    = L::add( tail_at, L::set1( fp64( W ) ) );
     }
     typename L::reg top = best[0];
-    for( std::size_t c = 1; c < C; ++c ) {
+    for( usize c = 1; c < C; ++c ) {
       top = L::emax( top, best[c] );
     }
     top                       = L::hmax( top );
     const typename L::reg big = L::set1( 4294967296.0 );
     typename L::reg       low = L::select( L::eq( best[0], top ), best_at[0], big );
-    for( std::size_t c = 1; c < C; ++c ) {
+    for( usize c = 1; c < C; ++c ) {
       low = L::emin( low, L::select( L::eq( best[c], top ), best_at[c], big ) );
     }
     const fp64 index = L::first( L::hmin( low ) );
@@ -421,19 +419,19 @@ namespace {
   // first block whose largest beats every earlier block's is kept, then searched for the first
   // point reaching it. No index lanes: per register one max instead of a compare, two selects
   // and an add.
-  constexpr std::size_t block_points = 128;
+  constexpr usize block_points = 128;
 
-  template <class L, class A> STYX_FORCE_INLINE uint32 blocks( const A &a, std::size_t n ) {
+  template <class L, class A> STYX_FORCE_INLINE uint32 blocks( const A &a, usize n ) {
     if( n == 0 ) {
       return 0;
     }
-    constexpr std::size_t W   = L::width;
-    fp64                  top = 0;
-    std::size_t           at  = 0;
-    for( std::size_t b = 0; b < n; b += block_points ) {
-      const std::size_t e  = b + block_points < n ? b + block_points : n;
-      typename L::reg   m0 = a.at( b, n ), m1 = m0;
-      std::size_t       i = b + W;
+    constexpr usize W   = L::width;
+    fp64            top = 0;
+    usize           at  = 0;
+    for( usize b = 0; b < n; b += block_points ) {
+      const usize     e  = b + block_points < n ? b + block_points : n;
+      typename L::reg m0 = a.at( b, n ), m1 = m0;
+      usize           i = b + W;
       for( ; i + 2 * W <= e; i += 2 * W ) {
         m0 = L::emax( m0, a.full( i ) );
         m1 = L::emax( m1, a.full( i + W ) );
@@ -448,8 +446,8 @@ namespace {
       }
     }
     const typename L::reg t = L::set1( top );
-    const std::size_t     e = at + block_points < n ? at + block_points : n;
-    for( std::size_t i = at; i < e; i += W ) {
+    const usize           e = at + block_points < n ? at + block_points : n;
+    for( usize i = at; i < e; i += W ) {
       const uint32 hit = L::bits( L::eq( a.at( i, e ), t ) );
       if( hit != 0 ) {
         uint32 lane = 0;
@@ -467,13 +465,13 @@ namespace {
   struct points {
     const vec3 *p;
     const fp64 *x, *y, *z;
-    std::size_t n;
+    usize       n;
   };
 
   NOINL uint32 kit_scan_loop( const points &s, const vec3 &d ) {
     uint32 best = 0;
     fp64   most = -DBL_MAX;
-    for( std::size_t k = 0; k < s.n; ++k ) {
+    for( usize k = 0; k < s.n; ++k ) {
       const vec3 q = s.p[k];
       const fp64 a = q.x * d.x + q.y * d.y + q.z * d.z;
       if( a > most ) {
@@ -700,13 +698,13 @@ namespace {
     const fp64 *ny;
     const fp64 *nz;
     const fp64 *pk; // packed: [ nx ny nz o ] per plane, 32 bytes
-    std::size_t m;
+    usize       m;
   };
 
   NOINL uint32 plane_loop( const planes &s, const vec3 &q ) {
     uint32 best = 0;
     fp64   most = -DBL_MAX;
-    for( std::size_t k = 0; k < s.m; ++k ) {
+    for( usize k = 0; k < s.m; ++k ) {
       const vec3 n = s.n[k];
       const fp64 a = ( ( n.x * q.x + n.y * q.y ) + n.z * q.z ) - s.o[k];
       if( a > most ) {
@@ -735,13 +733,13 @@ namespace {
     using lanes_t = lanes;
     typedef pdir      dir;
     const fp64       *nx, *ny, *nz, *o;
-    STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+    STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
       return plane_of(
         lanes::load( nx, i, e ), lanes::load( ny, i, e ), lanes::load( nz, i, e ),
         lanes::load( o, i, e ), d
       );
     }
-    STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+    STYX_FORCE_INLINE lanes::reg full( usize i, const dir &d ) const {
       return plane_of(
         lanes::loadu( nx + i ), lanes::loadu( ny + i ), lanes::loadu( nz + i ),
         lanes::loadu( o + i ), d
@@ -754,12 +752,12 @@ namespace {
     typedef pdir      dir;
     const vec3       *n;
     const fp64       *o;
-    STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+    STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
       lanes::reg x, y, z;
       lanes::load_aos( n, i, e, x, y, z );
       return plane_of( x, y, z, lanes::load( o, i, e ), d );
     }
-    STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+    STYX_FORCE_INLINE lanes::reg full( usize i, const dir &d ) const {
       lanes::reg x, y, z;
       lanes::load_aos_full( n, i, x, y, z );
       return plane_of( x, y, z, lanes::loadu( o + i ), d );
@@ -787,13 +785,13 @@ namespace {
         _mm256_permute2f128_pd( t0, t2, 0x31 ), _mm256_permute2f128_pd( t1, t3, 0x31 ), d
       );
     }
-    STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+    STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
       return four(
         pk + 4 * i, pk + 4 * clamp( i, 1, e ), pk + 4 * clamp( i, 2, e ), pk + 4 * clamp( i, 3, e ),
         d
       );
     }
-    STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+    STYX_FORCE_INLINE lanes::reg full( usize i, const dir &d ) const {
       return four( pk + 4 * i, pk + 4 * i + 4, pk + 4 * i + 8, pk + 4 * i + 12, d );
     }
 #else
@@ -805,10 +803,10 @@ namespace {
         _mm_unpackhi_pd( a1, b1 ), d
       );
     }
-    STYX_FORCE_INLINE lanes::reg at( std::size_t i, std::size_t e, const dir &d ) const {
+    STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
       return two( pk + 4 * i, pk + 4 * clamp( i, 1, e ), d );
     }
-    STYX_FORCE_INLINE lanes::reg full( std::size_t i, const dir &d ) const {
+    STYX_FORCE_INLINE lanes::reg full( usize i, const dir &d ) const {
       return two( pk + 4 * i, pk + 4 * i + 4, d );
     }
 #endif
@@ -830,7 +828,7 @@ namespace {
     );
   }
 
-  STYX_FORCE_INLINE __m512d load8( const fp64 *a, std::size_t i, std::size_t e ) {
+  STYX_FORCE_INLINE __m512d load8( const fp64 *a, usize i, usize e ) {
     if( i + 8 <= e ) {
       return _mm512_loadu_pd( a + i );
     }
@@ -844,12 +842,12 @@ namespace {
     using lanes_t = wl;
     typedef wdir              dir;
     const fp64               *nx, *ny, *nz, *o;
-    STYX_FORCE_INLINE __m512d at( std::size_t i, std::size_t e, const dir &d ) const {
+    STYX_FORCE_INLINE __m512d at( usize i, usize e, const dir &d ) const {
       return plane_of512(
         load8( nx, i, e ), load8( ny, i, e ), load8( nz, i, e ), load8( o, i, e ), d
       );
     }
-    STYX_FORCE_INLINE __m512d full( std::size_t i, const dir &d ) const {
+    STYX_FORCE_INLINE __m512d full( usize i, const dir &d ) const {
       return plane_of512(
         _mm512_loadu_pd( nx + i ), _mm512_loadu_pd( ny + i ), _mm512_loadu_pd( nz + i ),
         _mm512_loadu_pd( o + i ), d
@@ -862,12 +860,12 @@ namespace {
     typedef wdir              dir;
     const vec3               *n;
     const fp64               *o;
-    STYX_FORCE_INLINE __m512d at( std::size_t i, std::size_t e, const dir &d ) const {
+    STYX_FORCE_INLINE __m512d at( usize i, usize e, const dir &d ) const {
       __m512d x, y, z;
       wl::load_aos( n, i, e, x, y, z );
       return plane_of512( x, y, z, load8( o, i, e ), d );
     }
-    STYX_FORCE_INLINE __m512d full( std::size_t i, const dir &d ) const {
+    STYX_FORCE_INLINE __m512d full( usize i, const dir &d ) const {
       __m512d x, y, z;
       wl::load_aos_full( n, i, x, y, z );
       return plane_of512( x, y, z, _mm512_loadu_pd( o + i ), d );
@@ -893,18 +891,18 @@ namespace {
         _mm512_shuffle_f64x2( v, v2, 0x44 ), _mm512_shuffle_f64x2( v, v2, 0xEE ), d
       );
     }
-    STYX_FORCE_INLINE __m512d two( std::size_t a, std::size_t b ) const {
+    STYX_FORCE_INLINE __m512d two( usize a, usize b ) const {
       return _mm512_insertf64x4(
         _mm512_castpd256_pd512( _mm256_load_pd( pk + 4 * a ) ), _mm256_load_pd( pk + 4 * b ), 1
       );
     }
-    STYX_FORCE_INLINE __m512d at( std::size_t i, std::size_t e, const dir &d ) const {
+    STYX_FORCE_INLINE __m512d at( usize i, usize e, const dir &d ) const {
       return eight(
         two( i, clamp( i, 1, e ) ), two( clamp( i, 2, e ), clamp( i, 3, e ) ),
         two( clamp( i, 4, e ), clamp( i, 5, e ) ), two( clamp( i, 6, e ), clamp( i, 7, e ) ), d
       );
     }
-    STYX_FORCE_INLINE __m512d full( std::size_t i, const dir &d ) const {
+    STYX_FORCE_INLINE __m512d full( usize i, const dir &d ) const {
       const fp64 *f = pk + 4 * i;
       return eight(
         _mm512_loadu_pd( f ), _mm512_loadu_pd( f + 8 ), _mm512_loadu_pd( f + 16 ),
@@ -977,14 +975,14 @@ namespace {
   // clang-format on
   const int plane_count = int( sizeof( plane_scans ) / sizeof( plane_scans[0] ) );
 
-  planes make_planes( mem::arena_ref arena, const vec3 *n, const fp64 *o, std::size_t m ) {
+  planes make_planes( mem::arena_ref arena, const vec3 *n, const fp64 *o, usize m ) {
     planes s;
     vec3  *nn = arena.push_array<vec3>( m );
     fp64  *oo = arena.push_array<fp64>( m );
     fp64  *xs = arena.push_array<fp64>( m ), *ys = arena.push_array<fp64>( m ),
          *zs = arena.push_array<fp64>( m );
     fp64 *pk = reinterpret_cast<fp64 *>( arena.push_array<vec3>( m ) ); // 32-byte aligned
-    for( std::size_t k = 0; k < m; ++k ) {
+    for( usize k = 0; k < m; ++k ) {
       nn[k]         = n[k];
       oo[k]         = o[k];
       xs[k]         = n[k].x;
@@ -1027,13 +1025,13 @@ namespace {
   int run_planes( bool small ) {
     const int          passes = small ? 3 : 15;
     const uint32       nq     = 1024;
-    const std::size_t  most   = 16384;
+    const usize        most   = 16384;
     mem::growing_arena arena( 1 << 20, 1 << 20, 1u << 30 );
     xor_shift::Rng32   rng( 2027 );
     vec3              *n  = arena.push_array<vec3>( most );
     fp64              *o  = arena.push_array<fp64>( most );
     vec3              *qs = arena.push_array<vec3>( nq );
-    for( std::size_t k = 0; k < most; ++k ) {
+    for( usize k = 0; k < most; ++k ) {
       n[k] = random_unit( rng );
       o[k] = 1 + 0.05 * rng.drand( 0, 1 );
     }
@@ -1043,7 +1041,7 @@ namespace {
     const planes all = make_planes( arena, n, o, most );
 
     int wrong = 0, checks = 0;
-    for( std::size_t m = 1; m <= 300; ++m ) {
+    for( usize m = 1; m <= 300; ++m ) {
       planes s = all;
       s.m      = m;
       for( uint32 k = 0; k < 64; ++k ) {
@@ -1064,7 +1062,7 @@ namespace {
       // Ties: 600 planes repeating every 13.
       vec3 *tn = arena.push_array<vec3>( 600 );
       fp64 *to = arena.push_array<fp64>( 600 );
-      for( std::size_t k = 0; k < 600; ++k ) {
+      for( usize k = 0; k < 600; ++k ) {
         tn[k] = n[( k * 7 ) % 13];
         to[k] = o[( k * 7 ) % 13];
       }
@@ -1090,8 +1088,8 @@ namespace {
       std::printf( " %8s", plane_scans[j].name );
     }
     std::printf( "\n" );
-    const std::size_t sizes[] = { 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256, 1024, 4096, 16384 };
-    for( const std::size_t m : sizes ) {
+    const usize sizes[] = { 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256, 1024, 4096, 16384 };
+    for( const usize m : sizes ) {
       planes s        = all;
       s.m             = m;
       const int calls = int( ( small ? 2000000 : 20000000 ) / ( m + 16 ) ) + 64;
@@ -1119,13 +1117,13 @@ int main( int argc, char **argv ) {
   const uint32       ndirs  = 1024;
   mem::growing_arena arena( 1 << 20, 1 << 20, 1u << 30 );
   xor_shift::Rng32   rng( 2026 );
-  const std::size_t  most = 16384;
+  const usize        most = 16384;
   vec3              *p    = arena.push_array<vec3>( most );
   fp64              *x    = arena.push_array<fp64>( most );
   fp64              *y    = arena.push_array<fp64>( most );
   fp64              *z    = arena.push_array<fp64>( most );
   vec3              *ds   = arena.push_array<vec3>( ndirs );
-  for( std::size_t i = 0; i < most; ++i ) {
+  for( usize i = 0; i < most; ++i ) {
     p[i] = random_unit( rng );
     x[i] = p[i].x;
     y[i] = p[i].y;
@@ -1137,7 +1135,7 @@ int main( int argc, char **argv ) {
 
   // Every scan agrees with the loop, on every size here and on ties (points repeated).
   int wrong = 0, checks = 0;
-  for( std::size_t n = 1; n <= 300; ++n ) {
+  for( usize n = 1; n <= 300; ++n ) {
     const points s = { p, x, y, z, n };
     for( uint32 k = 0; k < 64; ++k ) {
       const uint32 want = kit_scan_loop( s, ds[k] );
@@ -1157,7 +1155,7 @@ int main( int argc, char **argv ) {
     vec3 *tp = arena.push_array<vec3>( 600 );
     fp64 *tx = arena.push_array<fp64>( 600 ), *ty = arena.push_array<fp64>( 600 ),
          *tz = arena.push_array<fp64>( 600 );
-    for( std::size_t i = 0; i < 600; ++i ) {
+    for( usize i = 0; i < 600; ++i ) {
       tp[i] = p[( i * 7 ) % 13];
       tx[i] = tp[i].x;
       ty[i] = tp[i].y;
@@ -1184,15 +1182,15 @@ int main( int argc, char **argv ) {
     std::printf( " %10s", timed[j].name );
   }
   std::printf( "\n" );
-  const std::size_t  all_sizes[] = { 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 16384 };
-  const std::size_t  lib_sizes[] = { 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 1024, 16384 };
-  const std::size_t *sizes       = lib ? lib_sizes : all_sizes;
-  const int          size_count  = lib ? int( sizeof( lib_sizes ) / sizeof( lib_sizes[0] ) ) :
-                                         int( sizeof( all_sizes ) / sizeof( all_sizes[0] ) );
+  const usize  all_sizes[] = { 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 16384 };
+  const usize  lib_sizes[] = { 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 1024, 16384 };
+  const usize *sizes       = lib ? lib_sizes : all_sizes;
+  const int    size_count  = lib ? int( sizeof( lib_sizes ) / sizeof( lib_sizes[0] ) ) :
+                                   int( sizeof( all_sizes ) / sizeof( all_sizes[0] ) );
   for( int q = 0; q < size_count; ++q ) {
-    const std::size_t n     = sizes[q];
-    const points      s     = { p, x, y, z, n };
-    const int         calls = int( ( small ? 2000000 : 20000000 ) / ( n + 16 ) ) + 64;
+    const usize  n     = sizes[q];
+    const points s     = { p, x, y, z, n };
+    const int    calls = int( ( small ? 2000000 : 20000000 ) / ( n + 16 ) ) + 64;
     std::printf( "%6zu", n );
     for( int j = 0; j < timed_count; ++j ) {
       std::printf( " %10.1f", time_scan( timed[j].fn, s, ds, ndirs - 1, calls, passes ) );

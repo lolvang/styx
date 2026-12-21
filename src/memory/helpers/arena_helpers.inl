@@ -56,8 +56,8 @@ namespace styx {
       // store and read by the tracker with a relaxed atomic load, through compiler intrinsics
       // (no <atomic>: the state stays a plain copyable struct). On x86-64 and ARM64 both are
       // plain moves; they only make a read from another thread well-defined.
-      static_assert( sizeof( std::size_t ) == 8, "the relaxed stores are 64-bit" );
-      inline void store_relaxed( std::size_t &field, std::size_t value ) {
+      static_assert( sizeof( usize ) == 8, "the relaxed stores are 64-bit" );
+      inline void store_relaxed( usize &field, usize value ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
         __iso_volatile_store64(
           reinterpret_cast<volatile long long *>( &field ), static_cast<long long>( value )
@@ -66,9 +66,9 @@ namespace styx {
         __atomic_store_n( &field, value, __ATOMIC_RELAXED );
 #endif
       }
-      inline std::size_t load_relaxed( const std::size_t &field ) {
+      inline usize load_relaxed( const usize &field ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
-        return static_cast<std::size_t>(
+        return static_cast<usize>(
           __iso_volatile_load64( reinterpret_cast<const volatile long long *>( &field ) )
         );
 #else
@@ -78,9 +78,7 @@ namespace styx {
 
       // The most bytes the arena has held: high keeps the peaks of earlier fills (rewind_to
       // records them), pos is the current one.
-      inline std::size_t high_water( const arena_state &s ) {
-        return s.pos > s.high ? s.pos : s.high;
-      }
+      inline usize high_water( const arena_state &s ) { return s.pos > s.high ? s.pos : s.high; }
 
       // The byte a reset fills freed memory with under STYX_MEM_POISON without ASan.
       constexpr unsigned char poison_fill = 0xDD;
@@ -88,7 +86,7 @@ namespace styx {
       // The poison hooks (see STYX_MEM_POISON above); empty without it.
 
       // [p, p + n) is no longer in use: poisoned under ASan, filled with poison_fill without.
-      inline void poison_freed( char *p, std::size_t n ) {
+      inline void poison_freed( char *p, usize n ) {
 #if defined( STYX_MEM_ASAN )
         ASAN_POISON_MEMORY_REGION( p, n );
 #elif defined( STYX_MEM_POISON )
@@ -101,7 +99,7 @@ namespace styx {
 
       // [p, p + n) is new, not yet pushed memory: poisoned under ASan (it is fresh, so nothing
       // to fill without).
-      inline void poison_new( char *p, std::size_t n ) {
+      inline void poison_new( char *p, usize n ) {
 #if defined( STYX_MEM_ASAN )
         ASAN_POISON_MEMORY_REGION( p, n );
 #else
@@ -112,7 +110,7 @@ namespace styx {
 
       // [p, p + n) is handed out by a push, or given back to its owner (a released buffer, OS
       // memory about to be released): unpoisoned under ASan.
-      inline void unpoison( char *p, std::size_t n ) {
+      inline void unpoison( char *p, usize n ) {
 #if defined( STYX_MEM_ASAN )
         ASAN_UNPOISON_MEMORY_REGION( p, n );
 #else
@@ -216,9 +214,9 @@ namespace styx {
       // The position the next push aligned to `align` starts at. Aligns the real address, so
       // memory that doesn't start aligned (a buffer_arena's) still gives aligned pushes.
       // The largest power of two p is a multiple of (0 for nullptr): an arena's data_align.
-      inline std::size_t address_align( const void *p ) {
-        const std::uintptr_t a = reinterpret_cast<std::uintptr_t>( p );
-        return std::size_t( a & ( ~a + 1 ) );
+      inline usize address_align( const void *p ) {
+        const uintptr a = reinterpret_cast<uintptr>( p );
+        return usize( a & ( ~a + 1 ) );
       }
 
       // The first position at or after pos whose address is a multiple of `align`. When the
@@ -226,40 +224,32 @@ namespace styx {
       // pos is enough; only a larger alignment needs the data's address. Keeping the address
       // out of the usual case takes two operations off the chain from one push's pos to the
       // next (explorations/arena_push).
-      STYX_NOINLINE inline std::size_t aligned_pos_by_address(
-        const arena_state &s, std::size_t align
-      ) {
-        const std::uintptr_t base    = reinterpret_cast<std::uintptr_t>( s.data );
-        const std::uintptr_t mask    = std::uintptr_t( align - 1 );
-        const std::uintptr_t aligned = ( base + s.pos + mask ) & ~mask;
-        return std::size_t( aligned - base );
+      STYX_NOINLINE inline usize aligned_pos_by_address( const arena_state &s, usize align ) {
+        const uintptr base    = reinterpret_cast<uintptr>( s.data );
+        const uintptr mask    = uintptr( align - 1 );
+        const uintptr aligned = ( base + s.pos + mask ) & ~mask;
+        return usize( aligned - base );
       }
-      inline std::size_t aligned_pos( const arena_state &s, std::size_t align ) {
+      inline usize aligned_pos( const arena_state &s, usize align ) {
         if( !STYX_LIKELY( align <= s.data_align ) ) {
           return aligned_pos_by_address( s, align ); // rare: kept out of the push's code
         }
-        const std::size_t mask = align - 1;
+        const usize mask = align - 1;
         return ( s.pos + mask ) & ~mask;
       }
 
       // Where a push of `size` bytes aligned to `align` would start, if it fits in what is usable
       // now: true and `start` set, or false.
-      inline bool fits(
-        const arena_state &s, std::size_t size, std::size_t align, std::size_t &start
-      ) {
+      inline bool fits( const arena_state &s, usize size, usize align, usize &start ) {
         start = aligned_pos( s, align );
         return start <= s.end && size <= s.end - start;
       }
 
-      inline std::size_t round_up( std::size_t n, std::size_t to ) {
-        return ( n + to - 1 ) / to * to;
-      }
+      inline usize round_up( usize n, usize to ) { return ( n + to - 1 ) / to * to; }
 
       // Whether a push of `size` bytes aligned to `align` would fit below `cap` if the arena
       // grew all the way: true and `start` set, or false.
-      inline bool fits_cap(
-        const arena_state &s, std::size_t size, std::size_t align, std::size_t &start
-      ) {
+      inline bool fits_cap( const arena_state &s, usize size, usize align, usize &start ) {
         start = aligned_pos( s, align );
         return start <= s.cap && size <= s.cap - start;
       }
@@ -267,9 +257,9 @@ namespace styx {
       // Commits more of the reserve so that `end` reaches at least `needed`: a whole `step` at
       // least, or what the push needs if that is more, never past `cap`. `end` is a whole number
       // of pages until it reaches `cap`, so the commit starts on a page. False if the OS refuses.
-      inline bool grow( arena_state &s, std::size_t needed ) {
-        const std::size_t page = os::info().page_size;
-        std::size_t       to   = s.end + s.step;
+      inline bool grow( arena_state &s, usize needed ) {
+        const usize page = os::info().page_size;
+        usize       to   = s.end + s.step;
         if( to < needed ) {
           to = round_up( needed, page );
         }
@@ -279,7 +269,7 @@ namespace styx {
         if( !os::commit( s.data + s.end, to - s.end ) ) {
           return false;
         }
-        const std::size_t old_end = s.end;
+        const usize old_end = s.end;
         store_relaxed( s.end, to < s.cap ? to : s.cap );
         poison_new( s.data + old_end, s.end - old_end );
         return true;
@@ -288,8 +278,8 @@ namespace styx {
       // The slow path: the push doesn't fit in what is usable now. An arena with end < cap
       // grows; the fixed kinds (end == cap) are full. nullptr when the push doesn't fit below
       // cap or the OS refuses the commit.
-      STYX_NOINLINE inline void *push_slow( arena_state &s, std::size_t size, std::size_t align ) {
-        std::size_t start;
+      STYX_NOINLINE inline void *push_slow( arena_state &s, usize size, usize align ) {
+        usize start;
         if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
           return nullptr;
         }
@@ -299,10 +289,10 @@ namespace styx {
       }
 
       [[noreturn]] STYX_NOINLINE inline void push_fail(
-        const arena_state &s, std::size_t size, std::size_t align, const char *kind
+        const arena_state &s, usize size, usize align, const char *kind
       ) {
-        char        msg[256];
-        std::size_t start;
+        char  msg[256];
+        usize start;
         if( s.end < s.cap && fits_cap( s, size, align, start ) ) {
           std::snprintf(
             msg, sizeof msg,
@@ -321,8 +311,8 @@ namespace styx {
       }
 
       // `size` bytes aligned to `align` (a power of two), or nullptr when the arena is full.
-      inline void *try_push( arena_state &s, std::size_t size, std::size_t align ) {
-        std::size_t start;
+      inline void *try_push( arena_state &s, usize size, usize align ) {
+        usize start;
         if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
@@ -332,8 +322,8 @@ namespace styx {
       }
 
       // As try_push, but never null: a full arena is reported through STYX_MEM_FAIL, then abort.
-      inline void *push( arena_state &s, std::size_t size, std::size_t align, const char *kind ) {
-        std::size_t start;
+      inline void *push( arena_state &s, usize size, usize align, const char *kind ) {
+        usize start;
         if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
@@ -346,7 +336,7 @@ namespace styx {
         return p;
       }
 
-      inline void *zeroed( void *p, std::size_t size ) {
+      inline void *zeroed( void *p, usize size ) {
         if( p != nullptr ) {
           std::memset( p, 0, size );
         }
@@ -355,7 +345,7 @@ namespace styx {
 
       // Moves the position down to `pos` (at or below it), freeing what was above, without
       // counting a reset: rewind_to and resize_last share it.
-      inline void lower_pos( arena_state &s, std::size_t pos ) {
+      inline void lower_pos( arena_state &s, usize pos ) {
         if( pos < s.pos ) {
           poison_freed( s.data + pos, s.pos - pos );
         }
@@ -368,7 +358,7 @@ namespace styx {
       // Moves the position back to `pos`, ending the lifetime of everything above it, and counts
       // a reset. reset() is rewind_to( s, 0 ); last-in-first-out marks, if ever added, would
       // rewind to a saved pos.
-      inline void rewind_to( arena_state &s, std::size_t pos ) {
+      inline void rewind_to( arena_state &s, usize pos ) {
         lower_pos( s, pos );
         ++s.resets;
       }
@@ -377,17 +367,15 @@ namespace styx {
       // position and the new size fits below cap, committing more on a growing arena. True when
       // it did; false leaves the arena as it was. The block's end is compared as an address,
       // so a p from another arena is simply not the last block.
-      inline bool resize_last(
-        arena_state &s, void *p, std::size_t old_size, std::size_t new_size
-      ) {
-        const std::uintptr_t block = reinterpret_cast<std::uintptr_t>( p );
+      inline bool resize_last( arena_state &s, void *p, usize old_size, usize new_size ) {
+        const uintptr block = reinterpret_cast<uintptr>( p );
         if(
           s.data == nullptr || old_size > s.pos ||
-          block + old_size != reinterpret_cast<std::uintptr_t>( s.data ) + s.pos
+          block + old_size != reinterpret_cast<uintptr>( s.data ) + s.pos
         ) {
           return false;
         }
-        const std::size_t start = s.pos - old_size;
+        const usize start = s.pos - old_size;
         if( new_size <= old_size ) {
           lower_pos( s, start + new_size );
           return true;
@@ -411,9 +399,9 @@ namespace styx {
         if( s.reserved != 0 ) {
           os::release( s.data - s.lead, s.reserved );
         }
-        const std::size_t resets = s.resets + 1;
-        s                        = empty_state();
-        s.resets                 = resets;
+        const usize resets = s.resets + 1;
+        s                  = empty_state();
+        s.resets           = resets;
       }
 
       [[noreturn]] inline void fail( const char *msg ) {
@@ -425,7 +413,7 @@ namespace styx {
       // memory for the pushes that follow; false, changing nothing, when fewer bytes are in use.
       // Not counted as a reset: collections made earlier keep passing the STYX_MEM_CHECK reset
       // check, so one whose memory was popped isn't caught.
-      inline bool pop( arena_state &s, std::size_t bytes ) {
+      inline bool pop( arena_state &s, usize bytes ) {
         if( bytes > s.pos ) {
           return false;
         }
@@ -438,21 +426,20 @@ namespace styx {
       // a page elsewhere); a larger alignment reserves `align` more and starts the data inside,
       // `lead` bytes in. Returns the data, or nullptr if the OS refuses.
       inline char *reserve_aligned(
-        std::size_t bytes, std::size_t align, std::size_t &reserved, std::size_t &lead,
-        void *address
+        usize bytes, usize align, usize &reserved, usize &lead, void *address
       ) {
         if( address != nullptr ) {
           // Exactly there, data at the reservation's start, or nothing (os::reserve_at refuses
           // an address that isn't a multiple of the reserve granularity).
-          if( reinterpret_cast<std::uintptr_t>( address ) % align != 0 ) {
+          if( reinterpret_cast<uintptr>( address ) % align != 0 ) {
             return nullptr;
           }
           reserved = bytes;
           lead     = 0;
           return static_cast<char *>( os::reserve_at( address, bytes ) );
         }
-        const std::size_t granularity = os::info().reserve_granularity;
-        const std::size_t extra       = align > granularity ? align : 0;
+        const usize granularity = os::info().reserve_granularity;
+        const usize extra       = align > granularity ? align : 0;
         if( bytes > SIZE_MAX / 2 - extra ) {
           return nullptr; // no address space is that large
         }
@@ -461,15 +448,15 @@ namespace styx {
         if( base == nullptr ) {
           return nullptr;
         }
-        const std::uintptr_t mask = std::uintptr_t( align - 1 );
-        char                *data =
-          reinterpret_cast<char *>( ( reinterpret_cast<std::uintptr_t>( base ) + mask ) & ~mask );
-        lead = std::size_t( data - base );
+        const uintptr mask = uintptr( align - 1 );
+        char         *data =
+          reinterpret_cast<char *>( ( reinterpret_cast<uintptr>( base ) + mask ) & ~mask );
+        lead = usize( data - base );
         return data;
       }
 
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
-      inline arena_state make_buffer( void *memory, std::size_t bytes ) {
+      inline arena_state make_buffer( void *memory, usize bytes ) {
         poison_new( static_cast<char *>( memory ), bytes );
         arena_state s = empty_state();
         s.data        = static_cast<char *>( memory );
@@ -485,7 +472,7 @@ namespace styx {
       inline void reset_and_decommit( arena_state &s ) {
         rewind_to( s, 0 );
         if( s.end > s.initial ) {
-          const std::size_t top = round_up( s.end, os::info().page_size );
+          const usize top = round_up( s.end, os::info().page_size );
           os::decommit( s.data + s.initial, top - s.initial );
           store_relaxed( s.end, s.initial );
         }
@@ -496,16 +483,15 @@ namespace styx {
       // through STYX_MEM_FAIL, then abort; unless `must` is false, which returns an empty state
       // instead (data null), for try_place.
       inline arena_state make_fixed(
-        std::size_t bytes, std::size_t align, const char *kind, void *address = nullptr,
-        bool must = true
+        usize bytes, usize align, const char *kind, void *address = nullptr, bool must = true
       ) {
         if( bytes == 0 ) {
           return empty_state();
         }
-        const std::size_t page     = os::info().page_size;
-        const std::size_t body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
-        std::size_t       reserved = 0, lead = 0;
-        char             *data = reserve_aligned( body, align, reserved, lead, address );
+        const usize page     = os::info().page_size;
+        const usize body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
+        usize       reserved = 0, lead = 0;
+        char       *data = reserve_aligned( body, align, reserved, lead, address );
         if( data != nullptr && !os::commit( data, body ) ) {
           os::release( data - lead, reserved );
           data = nullptr;
@@ -540,7 +526,7 @@ namespace styx {
       // refusal go through STYX_MEM_FAIL, then abort; unless `must` is false, when an OS
       // refusal returns an empty state instead (data null), for try_place.
       inline arena_state make_growing(
-        std::size_t initial, std::size_t step, std::size_t cap, std::size_t align, const char *kind,
+        usize initial, usize step, usize cap, usize align, const char *kind,
         void *address = nullptr, bool must = true
       ) {
         char msg[192];
@@ -556,14 +542,14 @@ namespace styx {
         if( cap == 0 ) {
           return empty_state();
         }
-        const std::size_t page  = os::info().page_size;
-        const std::size_t body  = cap > SIZE_MAX / 2 ? cap : round_up( cap, page );
-        std::size_t       first = round_up( initial, page );
+        const usize page  = os::info().page_size;
+        const usize body  = cap > SIZE_MAX / 2 ? cap : round_up( cap, page );
+        usize       first = round_up( initial, page );
         if( first > cap ) {
           first = cap; // the whole reserve: commit it all, end == cap
         }
-        std::size_t reserved = 0, lead = 0;
-        char       *data = reserve_aligned( body, align, reserved, lead, address );
+        usize reserved = 0, lead = 0;
+        char *data = reserve_aligned( body, align, reserved, lead, address );
         if( data != nullptr && first != 0 && !os::commit( data, round_up( first, page ) ) ) {
           os::release( data - lead, reserved );
           data = nullptr;
@@ -585,7 +571,7 @@ namespace styx {
           }
           fail( msg );
         }
-        const std::size_t grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
+        const usize grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
         poison_new( data, first );
         arena_state s = empty_state();
         s.data        = data;

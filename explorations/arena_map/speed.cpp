@@ -49,13 +49,19 @@
 #include <vector>
 
 #include "../../src/styx.h"
+
+using styx::isize;
+using styx::uint32;
+using styx::uint64;
+using styx::uint8;
+using styx::usize;
 #include "../compiler.h"
 
 using styx::mem::arena_ref;
 using styx::mem::growing_arena;
-using u8  = std::uint8_t;
-using u32 = std::uint32_t;
-using u64 = std::uint64_t;
+using u8  = uint8;
+using u32 = uint32;
+using u64 = uint64;
 
 volatile u64 g_sink; // keeps each timed call's result alive
 
@@ -85,7 +91,7 @@ inline u64 mix( u64 x ) {
 
 // The one string hash every map uses: 8 bytes at a time (the last 1-8 bytes as overlapping
 // loads), a multiply per word, then the finalizer.
-inline u64 hash_bytes( const char *p, std::size_t n ) {
+inline u64 hash_bytes( const char *p, usize n ) {
   const u64 k = 0x9e3779b97f4a7c15ull;
   u64       h = k ^ u64( n );
   while( n > 8 ) {
@@ -115,13 +121,11 @@ inline u64 hash_key( const key_slice &k ) { return hash_bytes( k.p, k.n ); }
 
 // The arena maps' hash, for the std containers.
 struct same_hash {
-  std::size_t operator()( u64 k ) const { return std::size_t( mix( k ) ); }
-  std::size_t operator()( const std::string &s ) const {
-    return std::size_t( hash_bytes( s.data(), s.size() ) );
+  usize operator()( u64 k ) const { return usize( mix( k ) ); }
+  usize operator()( const std::string &s ) const {
+    return usize( hash_bytes( s.data(), s.size() ) );
   }
-  std::size_t operator()( std::string_view s ) const {
-    return std::size_t( hash_bytes( s.data(), s.size() ) );
-  }
+  usize operator()( std::string_view s ) const { return usize( hash_bytes( s.data(), s.size() ) ); }
 };
 
 // --- arena maps -----------------------------------------------------------------------------
@@ -144,9 +148,9 @@ template <class K> struct entry_t<K, true> {
   u8  dead; // in the padding after value
 };
 
-inline u32 slots_for( std::size_t expected, unsigned load8 ) {
+inline u32 slots_for( usize expected, unsigned load8 ) {
   u32 cap = 8;
-  while( expected * 8 > std::size_t( cap ) * load8 ) {
+  while( expected * 8 > usize( cap ) * load8 ) {
     cap *= 2;
   }
   return cap;
@@ -160,15 +164,13 @@ template <class K, erase_mark M, unsigned Load8> class index_map {
   static constexpr bool can_reserve = true;
   static constexpr bool mark_bytes  = M == erase_mark::byte_array || M == erase_mark::in_tag;
 
-  index_map( arena_ref a, std::size_t expected ) : a_( a ) {
-    alloc( slots_for( expected, Load8 ) );
-  }
+  index_map( arena_ref a, usize expected ) : a_( a ) { alloc( slots_for( expected, Load8 ) ); }
 
-  std::size_t size() const { return live_; }
-  std::size_t capacity() const { return std::size_t( mask_ ) + 1; }
-  std::size_t entries() const { return count_; }
-  std::size_t structure_bytes() const {
-    return capacity() * sizeof( slot ) + std::size_t( max_ ) * ( sizeof( entry ) + mark_bytes );
+  usize size() const { return live_; }
+  usize capacity() const { return usize( mask_ ) + 1; }
+  usize entries() const { return count_; }
+  usize structure_bytes() const {
+    return capacity() * sizeof( slot ) + usize( max_ ) * ( sizeof( entry ) + mark_bytes );
   }
 
   const u32 *find( const K &k ) const {
@@ -293,7 +295,7 @@ template <class K, erase_mark M, unsigned Load8> class index_map {
   void alloc( u32 cap ) {
     t_    = static_cast<slot *>( a_.push_bytes_zeroed( cap * sizeof( slot ), alignof( slot ) ) );
     mask_ = cap - 1;
-    max_  = u32( std::size_t( cap ) * Load8 / 8 );
+    max_  = u32( usize( cap ) * Load8 / 8 );
     e_    = static_cast<entry *>( a_.push_bytes( max_ * sizeof( entry ), alignof( entry ) ) );
     if constexpr( mark_bytes ) {
       dead_ = static_cast<u8 *>( a_.push_bytes( max_, 1 ) );
@@ -360,14 +362,12 @@ template <class K, unsigned Load8> class inline_map {
   static constexpr bool on_arena    = true;
   static constexpr bool can_reserve = true;
 
-  inline_map( arena_ref a, std::size_t expected ) : a_( a ) {
-    alloc( slots_for( expected, Load8 ) );
-  }
+  inline_map( arena_ref a, usize expected ) : a_( a ) { alloc( slots_for( expected, Load8 ) ); }
 
-  std::size_t size() const { return count_; }
-  std::size_t capacity() const { return std::size_t( mask_ ) + 1; }
-  std::size_t entries() const { return count_; }
-  std::size_t structure_bytes() const { return capacity() * sizeof( islot ); }
+  usize size() const { return count_; }
+  usize capacity() const { return usize( mask_ ) + 1; }
+  usize entries() const { return count_; }
+  usize structure_bytes() const { return capacity() * sizeof( islot ); }
 
   const u32 *find( const K &k ) const {
     const u64 h   = hash_key( k );
@@ -422,7 +422,7 @@ template <class K, unsigned Load8> class inline_map {
   void alloc( u32 cap ) {
     t_    = static_cast<islot *>( a_.push_bytes_zeroed( cap * sizeof( islot ), alignof( islot ) ) );
     mask_ = cap - 1;
-    max_  = u32( std::size_t( cap ) * Load8 / 8 );
+    max_  = u32( usize( cap ) * Load8 / 8 );
   }
 
   void grow() {
@@ -474,15 +474,15 @@ template <class K, bool Extendible> class block_map {
     u32  depth; // hash bits this block's keys share
   };
 
-  block_map( arena_ref a, std::size_t expected ) : a_( a ) {
+  block_map( arena_ref a, usize expected ) : a_( a ) {
     u32 eblocks = 1;
-    while( std::size_t( eblocks ) * eb < expected ) {
+    while( usize( eblocks ) * eb < expected ) {
       eblocks *= 2;
     }
     alloc_edir( eblocks );
     if constexpr( Extendible ) {
       u32 g = 0;
-      while( ( std::size_t( 1 ) << g ) * sb_max < expected ) {
+      while( ( usize( 1 ) << g ) * sb_max < expected ) {
         ++g;
       }
       depth_ = g;
@@ -496,20 +496,20 @@ template <class K, bool Extendible> class block_map {
     }
   }
 
-  std::size_t size() const { return count_; }
-  std::size_t capacity() const {
+  usize size() const { return count_; }
+  usize capacity() const {
     if constexpr( Extendible ) {
-      return std::size_t( blocks_ ) * sb;
+      return usize( blocks_ ) * sb;
     } else {
-      return std::size_t( mask_ ) + 1;
+      return usize( mask_ ) + 1;
     }
   }
-  std::size_t entries() const { return count_; }
-  std::size_t structure_bytes() const {
-    const std::size_t e = std::size_t( ( count_ + eb - 1 ) / eb ) * eb * sizeof( entry ) +
-                          std::size_t( edir_cap_ ) * sizeof( entry * );
+  usize entries() const { return count_; }
+  usize structure_bytes() const {
+    const usize e = usize( ( count_ + eb - 1 ) / eb ) * eb * sizeof( entry ) +
+                    usize( edir_cap_ ) * sizeof( entry * );
     if constexpr( Extendible ) {
-      return e + std::size_t( blocks_ ) * sizeof( sblock ) + ( sizeof( sblock * ) << depth_ );
+      return e + usize( blocks_ ) * sizeof( sblock ) + ( sizeof( sblock * ) << depth_ );
     } else {
       return e + capacity() * sizeof( slot );
     }
@@ -635,7 +635,7 @@ template <class K, bool Extendible> class block_map {
   void alloc_table( u32 cap ) {
     t_    = static_cast<slot *>( a_.push_bytes_zeroed( cap * sizeof( slot ), alignof( slot ) ) );
     mask_ = cap - 1;
-    max_  = u32( std::size_t( cap ) * 6 / 8 );
+    max_  = u32( usize( cap ) * 6 / 8 );
   }
 
   // Doubles the slot table; the entries stay where they are.
@@ -718,7 +718,7 @@ template <class Map, bool Reserve> class std_map_of {
   static constexpr bool on_arena    = false;
   static constexpr bool can_reserve = Reserve;
 
-  std_map_of( arena_ref, std::size_t expected ) {
+  std_map_of( arena_ref, usize expected ) {
     if constexpr( Reserve ) {
       if( expected > 0 ) {
         m_.reserve( expected );
@@ -728,10 +728,10 @@ template <class Map, bool Reserve> class std_map_of {
     }
   }
 
-  std::size_t size() const { return m_.size(); }
-  std::size_t capacity() const { return 0; }
-  std::size_t entries() const { return m_.size(); }
-  std::size_t structure_bytes() const { return 0; }
+  usize size() const { return m_.size(); }
+  usize capacity() const { return 0; }
+  usize entries() const { return m_.size(); }
+  usize structure_bytes() const { return 0; }
 
   const u32 *find( const key &k ) const {
     const auto it = m_.find( k );
@@ -767,8 +767,8 @@ struct rng {
 };
 
 template <class T> void shuffle( std::vector<T> &v, rng &r ) {
-  for( std::size_t i = v.size(); i > 1; --i ) {
-    const std::size_t j = r.below( u32( i ) );
+  for( usize i = v.size(); i > 1; --i ) {
+    const usize j = r.below( u32( i ) );
     std::swap( v[i - 1], v[j] );
   }
 }
@@ -785,25 +785,25 @@ template <class R> struct sets {
 
 // What each representation's sets share: the order of everything, as indices.
 struct plan {
-  std::size_t              n = 0;
-  std::vector<std::size_t> hit, live, live_q, erased_q;
-  u64                      tri_n = 0, tri_live = 0, live_orig = 0; // expected checksums
+  usize              n = 0;
+  std::vector<usize> hit, live, live_q, erased_q;
+  u64                tri_n = 0, tri_live = 0, live_orig = 0; // expected checksums
 
-  plan( std::size_t count, rng &r ) : n( count ) {
-    std::vector<std::size_t> perm( n );
-    for( std::size_t i = 0; i < n; ++i ) {
+  plan( usize count, rng &r ) : n( count ) {
+    std::vector<usize> perm( n );
+    for( usize i = 0; i < n; ++i ) {
       perm[i] = i;
     }
     hit = perm;
     shuffle( hit, r );
-    std::vector<std::size_t> order = perm;
+    std::vector<usize> order = perm;
     shuffle( order, r );
     std::vector<u8> erased( n, 0 );
-    for( std::size_t i = 0; i < n / 4; ++i ) {
+    for( usize i = 0; i < n / 4; ++i ) {
       erased[order[i]] = 1;
       erased_q.push_back( order[i] );
     }
-    for( std::size_t i = 0; i < n; ++i ) {
+    for( usize i = 0; i < n; ++i ) {
       if( !erased[i] ) {
         live.push_back( i );
         live_orig += i;
@@ -820,18 +820,18 @@ struct plan {
   sets<R> make( const std::vector<R> &ins, std::vector<R> missing, rng &r ) const {
     sets<R> s;
     s.ins = ins;
-    for( std::size_t i : hit ) {
+    for( usize i : hit ) {
       s.hit.push_back( ins[i] );
     }
     shuffle( missing, r );
     s.miss = missing;
-    for( std::size_t i : live ) {
+    for( usize i : live ) {
       s.live.push_back( ins[i] );
     }
-    for( std::size_t i : live_q ) {
+    for( usize i : live_q ) {
       s.live_q.push_back( ins[i] );
     }
-    for( std::size_t i : erased_q ) {
+    for( usize i : erased_q ) {
       s.erased_q.push_back( ins[i] );
     }
     return s;
@@ -859,11 +859,11 @@ inline const sets<std::string_view> &pick( const str_keys &s, const std::string_
 }
 
 // Keys mix( i ): distinct, since mix is a bijection.
-u64_keys make_u64_keys( std::size_t n ) {
+u64_keys make_u64_keys( usize n ) {
   rng              r{ 1 };
   u64_keys         out{ plan( n, r ), {} };
   std::vector<u64> ins( n ), missing( n );
-  for( std::size_t i = 0; i < n; ++i ) {
+  for( usize i = 0; i < n; ++i ) {
     ins[i]     = mix( i + 1 );
     missing[i] = mix( i + 1 + n );
   }
@@ -872,14 +872,14 @@ u64_keys make_u64_keys( std::size_t n ) {
 }
 
 // Distinct names of 6-20 characters from [a-z0-9_], like operation names.
-str_keys make_str_keys( std::size_t n ) {
+str_keys make_str_keys( usize n ) {
   rng      r{ 2 };
   str_keys out{ plan( n, r ), {}, {}, {}, {} };
   out.pool.resize( 2 * n * 20 );
   static const char                    chars[] = "abcdefghijklmnopqrstuvwxyz0123456789_";
   std::unordered_set<std::string_view> seen;
   std::vector<key_slice>               all;
-  std::size_t                          used = 0;
+  usize                                used = 0;
   while( all.size() < 2 * n ) {
     const u32 len = 6 + r.below( 15 );
     char     *p   = out.pool.data() + used;
@@ -891,8 +891,8 @@ str_keys make_str_keys( std::size_t n ) {
       used += len;
     }
   }
-  std::vector<key_slice> ins( all.begin(), all.begin() + std::ptrdiff_t( n ) );
-  std::vector<key_slice> missing( all.begin() + std::ptrdiff_t( n ), all.end() );
+  std::vector<key_slice> ins( all.begin(), all.begin() + isize( n ) );
+  std::vector<key_slice> missing( all.begin() + isize( n ), all.end() );
   // One rng per representation, so all three shuffle the misses the same way.
   rng r1 = r, r2 = r, r3 = r;
   out.slice = out.p.make( ins, missing, r1 );
@@ -916,18 +916,18 @@ str_keys make_str_keys( std::size_t n ) {
 // Builds a map of n keys in a reset arena, value = index; for std maps, the destructor runs at
 // the end, so the time includes freeing the nodes (an arena map's free is the next reset).
 template <class M>
-NOINL u64 kit_build( growing_arena &ar, const typename M::key *k, std::size_t n, bool reserve ) {
+NOINL u64 kit_build( growing_arena &ar, const typename M::key *k, usize n, bool reserve ) {
   ar.reset();
   M m( ar, reserve ? n : 0 );
-  for( std::size_t i = 0; i < n; ++i ) {
+  for( usize i = 0; i < n; ++i ) {
     m.insert( k[i], u32( i ) );
   }
   return m.size();
 }
 
-template <class M> NOINL u64 kit_lookups( const M &m, const typename M::key *q, std::size_t n ) {
+template <class M> NOINL u64 kit_lookups( const M &m, const typename M::key *q, usize n ) {
   u64 s = 0;
-  for( std::size_t i = 0; i < n; ++i ) {
+  for( usize i = 0; i < n; ++i ) {
     const u32 *v = m.find( q[i] );
     if( v ) {
       s += *v;
@@ -945,7 +945,7 @@ template <class M> NOINL u64 kit_iterate( const M &m ) {
 }
 
 template <class M> void fill( M &m, const std::vector<typename M::key> &keys ) {
-  for( std::size_t i = 0; i < keys.size(); ++i ) {
+  for( usize i = 0; i < keys.size(); ++i ) {
     m.insert( keys[i], u32( i ) );
   }
 }
@@ -956,20 +956,20 @@ const double no_value = -1.0;
 
 // ns per operation of the fastest of `reps` samples; f() does `ops` operations. A sample calls
 // f often enough to take at least 5 ms; the call count is measured on a warm call.
-template <class F> double time_per_op( F &&f, std::size_t ops, int reps ) {
+template <class F> double time_per_op( F &&f, usize ops, int reps ) {
   using clock = std::chrono::steady_clock;
   sink( f() );
   const clock::time_point c0 = clock::now();
   sink( f() );
   const double first = std::chrono::duration<double, std::nano>( clock::now() - c0 ).count();
-  std::size_t  calls = 1;
+  usize        calls = 1;
   if( first < 5e6 ) {
-    calls = std::size_t( 5e6 / ( first > 100.0 ? first : 100.0 ) ) + 1;
+    calls = usize( 5e6 / ( first > 100.0 ? first : 100.0 ) ) + 1;
   }
   double best = 1e300;
   for( int r = 0; r < reps; ++r ) {
     const clock::time_point t0 = clock::now();
-    for( std::size_t c = 0; c < calls; ++c ) {
+    for( usize c = 0; c < calls; ++c ) {
       sink( f() );
     }
     const clock::time_point t1 = clock::now();
@@ -986,25 +986,25 @@ void check( bool ok, const char *map, const char *what ) {
   }
 }
 
-growing_arena make_arena() { return growing_arena( 1u << 20, 16u << 20, std::size_t( 1 ) << 31 ); }
+growing_arena make_arena() { return growing_arena( 1u << 20, 16u << 20, usize( 1 ) << 31 ); }
 
 struct mem_info {
-  bool        valid = false;
-  std::size_t grown = 0, reserved = 0, structure = 0, slots = 0, n = 0;
+  bool  valid = false;
+  usize grown = 0, reserved = 0, structure = 0, slots = 0, n = 0;
 };
 
 struct churn_info {
-  bool        valid   = false;
-  std::size_t entries = 0, live = 0, slots = 0, arena = 0, structure = 0;
+  bool  valid   = false;
+  usize entries = 0, live = 0, slots = 0, arena = 0, structure = 0;
 };
 
 // Insert (growing and reserved), find hit, find miss, iterate: ns[0..4].
 template <class M, class S>
 void measure_main( const S &all, const char *name, int reps, double *ns, mem_info *mem ) {
-  using R              = typename M::key;
-  const sets<R>    &s  = pick( all, static_cast<const R *>( nullptr ) );
-  const std::size_t n  = s.ins.size();
-  growing_arena     ar = make_arena();
+  using R           = typename M::key;
+  const sets<R> &s  = pick( all, static_cast<const R *>( nullptr ) );
+  const usize    n  = s.ins.size();
+  growing_arena  ar = make_arena();
   ns[0] = time_per_op( [&] { return kit_build<M>( ar, s.ins.data(), n, false ); }, n, reps );
   ns[1] = no_value;
   if constexpr( M::can_reserve ) {
@@ -1047,7 +1047,7 @@ void measure_erased( const S &all, const char *name, int reps, double *ns ) {
   using R               = typename M::key;
   const sets<R>     &s  = pick( all, static_cast<const R *>( nullptr ) );
   const plan        &p  = all.p;
-  const std::size_t  nl = s.live_q.size(), ne = s.erased_q.size();
+  const usize        nl = s.live_q.size(), ne = s.erased_q.size();
   growing_arena      ar = make_arena();
   std::unique_ptr<M> m( new M( ar, 0 ) );
   fill( *m, s.ins );
@@ -1070,7 +1070,7 @@ void measure_live_only( const S &all, const char *name, int reps, double *ns ) {
   using R               = typename M::key;
   const sets<R>     &s  = pick( all, static_cast<const R *>( nullptr ) );
   const plan        &p  = all.p;
-  const std::size_t  nl = s.live_q.size(), ne = s.erased_q.size();
+  const usize        nl = s.live_q.size(), ne = s.erased_q.size();
   growing_arena      ar = make_arena();
   std::unique_ptr<M> m( new M( ar, 0 ) );
   fill( *m, s.live );
@@ -1089,7 +1089,7 @@ void measure_all_keys( const S &all, const char *name, int reps, double *ns ) {
   using R               = typename M::key;
   const sets<R>     &s  = pick( all, static_cast<const R *>( nullptr ) );
   const plan        &p  = all.p;
-  const std::size_t  nl = s.live_q.size();
+  const usize        nl = s.live_q.size();
   growing_arena      ar = make_arena();
   std::unique_ptr<M> m( new M( ar, 0 ) );
   fill( *m, s.ins );
@@ -1103,29 +1103,29 @@ void measure_all_keys( const S &all, const char *name, int reps, double *ns ) {
 // Insert n keys, then four rounds of: erase a quarter of the live keys, insert as many new
 // ones. The live count stays n; the arena shows what the dropped marks and rebuilds cost.
 template <class M, class S> void measure_churn( const S &all, const char *name, churn_info *out ) {
-  using R              = typename M::key;
-  const sets<R>    &s  = pick( all, static_cast<const R *>( nullptr ) );
-  const std::size_t n  = s.ins.size();
-  growing_arena     ar = make_arena();
-  M                 m( ar, 0 );
+  using R           = typename M::key;
+  const sets<R> &s  = pick( all, static_cast<const R *>( nullptr ) );
+  const usize    n  = s.ins.size();
+  growing_arena  ar = make_arena();
+  M              m( ar, 0 );
   fill( m, s.ins );
   std::vector<R> live  = s.hit; // shuffled: erase from the front, new keys at the back
-  std::size_t    front = 0, next_new = 0;
+  usize          front = 0, next_new = 0;
   for( int round = 0; round < 4; ++round ) {
-    const std::size_t q = n / 4;
-    for( std::size_t i = 0; i < q; ++i ) {
+    const usize q = n / 4;
+    for( usize i = 0; i < q; ++i ) {
       check( m.erase( live[front + i] ), name, "churn erase" );
     }
     front += q;
-    for( std::size_t i = 0; i < q; ++i ) {
+    for( usize i = 0; i < q; ++i ) {
       m.insert( s.miss[next_new], u32( i ) );
       live.push_back( s.miss[next_new] );
       ++next_new;
     }
   }
   check( m.size() == n, name, "churn size" );
-  std::size_t found = 0;
-  for( std::size_t i = front; i < live.size(); ++i ) {
+  usize found = 0;
+  for( usize i = front; i < live.size(); ++i ) {
     found += m.find( live[i] ) != nullptr;
   }
   check( found == n, name, "churn finds" );
@@ -1161,7 +1161,7 @@ template <class M> void test_reinsert( const char *name, bool appends ) {
     check( v && *v == ( i % 2 == 0 ? i + 5000 : i ), name, "reinsert test: values" );
   }
   check( m.entries() == ( appends ? 1500u : 1000u ), name, "reinsert test: entries" );
-  std::size_t seen = 0;
+  usize seen = 0;
   m.each( [&seen]( u64, u32 ) { ++seen; } );
   check( seen == 1000, name, "reinsert test: iteration" );
 }
@@ -1209,14 +1209,14 @@ void print_row( const char *name, const double *const r[runs], int cols ) {
 
 template <class S>
 void run_size(
-  const char *key_name, const S &keys, std::size_t key_bytes, const main_variant<S> *mv, int mc,
+  const char *key_name, const S &keys, usize key_bytes, const main_variant<S> *mv, int mc,
   const erase_variant<S> *ev, int ec, int reps, bool skip_tree
 ) {
-  const std::size_t n = keys.p.n;
-  double            mains[runs][16][5];
-  double            erases[runs][16][4];
-  mem_info          mem[16];
-  churn_info        churn[16];
+  const usize n = keys.p.n;
+  double      mains[runs][16][5];
+  double      erases[runs][16][4];
+  mem_info    mem[16];
+  churn_info  churn[16];
   for( int run = 0; run < runs; ++run ) {
     for( int v = 0; v < mc; ++v ) {
       if( skip_tree && mv[v].tree ) {
@@ -1393,8 +1393,8 @@ int main( int argc, char **argv ) {
   // a power of two, so the 3/4 maps grow to twice the slots the 7/8 maps use. 3,600,000 keys take
   // well over 100 MB in every map, beyond any L3; a size whose maps are about as large as the L3
   // (900,000 keys on a 32 MB L3) times wherever the pages happen to land.
-  const std::size_t sizes[] = { 300, 56000, 3600000 };
-  const int         reps[]  = { 15, 9, kit ? 3 : 5 };
+  const usize sizes[] = { 300, 56000, 3600000 };
+  const int   reps[]  = { 15, 9, kit ? 3 : 5 };
   for( int i = 0; i < 3; ++i ) {
     const u64_keys k = make_u64_keys( sizes[i] );
     run_size( "uint64", k, sizeof( u64 ), u64_main, umc, u64_erase, uec, reps[i], kit && i == 2 );

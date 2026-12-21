@@ -67,7 +67,7 @@ namespace styx {
       return worst;
     }
 
-    template <class T> std::vector<T> random_angles( double range, unsigned seed, size_t count ) {
+    template <class T> std::vector<T> random_angles( double range, unsigned seed, usize count ) {
       std::mt19937_64                        rng( seed );
       std::uniform_real_distribution<double> d( -range, range );
       std::vector<T>                         xs( count );
@@ -85,8 +85,7 @@ namespace styx {
     }
 
     // angles within a few ulps of k * pi/2, where sin or cos is close to 0
-    template <class T>
-    std::vector<T> near_zero_angles( double range, unsigned seed, size_t count ) {
+    template <class T> std::vector<T> near_zero_angles( double range, unsigned seed, usize count ) {
       std::mt19937_64                          rng( seed );
       std::uniform_int_distribution<long long> kd( 1, (long long)( range / 1.5707963 ) );
       std::uniform_int_distribution<int>       od( -4, 4 );
@@ -103,7 +102,7 @@ namespace styx {
     }
 
     // Accuracy over random angles and angles near the zeros of sin/cos, for 'count' angles per set.
-    inline void check_float_accuracy( size_t count ) {
+    inline void check_float_accuracy( usize count ) {
       for( double range : { 3.14159265358979, 100.0, 8192.0, 1e6 } ) {
         ulp_error<float> r = max_ulp_error( random_angles<float>( range, 1, count ) );
         ulp_error<float> z = max_ulp_error( near_zero_angles<float>( range, 2, count ) );
@@ -115,7 +114,7 @@ namespace styx {
         CHECK( z.ulp <= FLOAT_ULP_TOL );
       }
     }
-    inline void check_double_accuracy( size_t count ) {
+    inline void check_double_accuracy( usize count ) {
       for( double range : { 3.14159265358979, 100.0, 1e6, 1e9 } ) {
         ulp_error<double> r = max_ulp_error( random_angles<double>( range, 3, count ) );
         ulp_error<double> z = max_ulp_error( near_zero_angles<double>( range, 4, count ) );

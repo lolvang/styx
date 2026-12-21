@@ -30,21 +30,21 @@
 namespace styx {
   namespace mem {
 #if defined( VECMATH_HAS_AVX512 )
-    constexpr std::size_t equal_max_width = 64;
+    constexpr usize equal_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
-    constexpr std::size_t equal_max_width = 32;
+    constexpr usize equal_max_width = 32;
 #elif defined( VECMATH_HAS_SSE2 )
-    constexpr std::size_t equal_max_width = 16;
+    constexpr usize equal_max_width = 16;
 #else
-    constexpr std::size_t equal_max_width = 8;
+    constexpr usize equal_max_width = 8;
 #endif
     // From this many bytes equal loops with an early exit (equal_detail::long_n).
-    constexpr std::size_t equal_long_min = 256;
+    constexpr usize equal_long_min = 256;
 
     namespace equal_detail {
       // One register of W bytes: diff( a, b ) is zero where the bytes at a and b agree, either
       // ORs two, any tells whether one has a bit set.
-      template <std::size_t W> struct lane;
+      template <usize W> struct lane;
       template <class Int> struct int_lane {
         using reg = Int;
         static reg diff( const unsigned char *a, const unsigned char *b ) {
@@ -102,7 +102,7 @@ namespace styx {
 #endif
 
       // The difference of the V bytes at a and b, in registers of W (V a multiple of W).
-      template <std::size_t V, std::size_t W>
+      template <usize V, usize W>
       inline typename lane<W>::reg block( const unsigned char *a, const unsigned char *b ) {
         if constexpr( V == W ) {
           return lane<W>::diff( a, b );
@@ -116,13 +116,13 @@ namespace styx {
       // n bytes, V <= n < 4 V, in four blocks of V as copy_detail::quad lays them out: at the
       // start, at m, ending m before the end and ending at the end, where m is V when n >= 2 V
       // and 0 below. One test of all four.
-      template <std::size_t V, std::size_t W>
-      inline bool quad( const unsigned char *a, const unsigned char *b, std::size_t n ) {
-        constexpr std::size_t w = V < W ? V : W;
-        using L                 = lane<w>;
-        std::size_t     m       = ( n & ( 2 * V ) ) / 2;
-        std::size_t     last    = n - V;
-        typename L::reg d       = L::either(
+      template <usize V, usize W>
+      inline bool quad( const unsigned char *a, const unsigned char *b, usize n ) {
+        constexpr usize w    = V < W ? V : W;
+        using L              = lane<w>;
+        usize           m    = ( n & ( 2 * V ) ) / 2;
+        usize           last = n - V;
+        typename L::reg d    = L::either(
           L::either( block<V, w>( a, b ), block<V, w>( a + m, b + m ) ),
           L::either( block<V, w>( a + last - m, b + last - m ), block<V, w>( a + last, b + last ) )
         );
@@ -131,8 +131,8 @@ namespace styx {
 
       // n < 256 bytes: a branch per factor of 4 in n and none inside a class, as
       // copy_detail::short_n. Out of line, as memcmp is a call.
-      template <std::size_t W>
-      STYX_NOINLINE bool short_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE bool short_n( const unsigned char *a, const unsigned char *b, usize n ) {
 #if defined( VECMATH_HAS_AVX512 )
         // At v4 everything below 64 bytes is one compare with masked loads, which read nothing
         // past n: no branch on the length below 64 (0 to 63 random bytes 1.1-1.3 ns against
@@ -166,10 +166,10 @@ namespace styx {
 
       // n >= 4 W bytes: four registers per step until the first difference, then four ending at
       // the end (overlapping the last step).
-      template <std::size_t W>
-      STYX_NOINLINE bool long_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE bool long_n( const unsigned char *a, const unsigned char *b, usize n ) {
         using L = lane<W>;
-        for( std::size_t i = 0; i + 4 * W <= n; i += 4 * W ) {
+        for( usize i = 0; i + 4 * W <= n; i += 4 * W ) {
           if( L::any( block<4 * W, W>( a + i, b + i ) ) ) {
             return false;
           }
@@ -183,15 +183,15 @@ namespace styx {
       "mem::equal: the long path needs 4 registers, and short_n compares below 256 bytes"
     );
 
-    template <std::size_t MaxWidth = equal_max_width>
-    inline bool equal( const void *a, const void *b, std::size_t n ) {
+    template <usize MaxWidth = equal_max_width>
+    inline bool equal( const void *a, const void *b, usize n ) {
       static_assert(
         copy_detail::pow2( MaxWidth ) && MaxWidth >= 4,
         "mem::equal: MaxWidth must be a power of two of at least 4"
       );
-      constexpr std::size_t w  = MaxWidth < equal_max_width ? MaxWidth : equal_max_width;
-      const unsigned char  *pa = static_cast<const unsigned char *>( a );
-      const unsigned char  *pb = static_cast<const unsigned char *>( b );
+      constexpr usize      w  = MaxWidth < equal_max_width ? MaxWidth : equal_max_width;
+      const unsigned char *pa = static_cast<const unsigned char *>( a );
+      const unsigned char *pb = static_cast<const unsigned char *>( b );
       if( n >= equal_long_min ) {
         return equal_detail::long_n<w>( pa, pb, n );
       }

@@ -245,14 +245,14 @@ namespace {
   hull_pair make_pair(
     xor_shift::Rng32 &rng, vec3 *pts, mem::arena_ref arena, mem::arena_ref scratch
   ) {
-    const int        ka  = int( rng.drand( 0, kind_count - 1e-9 ) );
-    const int        kb  = int( rng.drand( 0, kind_count - 1e-9 ) );
-    uint32           n   = make_points( ka, rng, pts );
-    const hull_data *ha  = make_hull_data( pts, n, arena, scratch ).hull;
-    n                    = make_points( kb, rng, pts );
-    const hull_data  *hb = make_hull_data( pts, n, arena, scratch ).hull;
-    const std::size_t sm = scratch.pos();
-    hull_pair         r;
+    const int        ka = int( rng.drand( 0, kind_count - 1e-9 ) );
+    const int        kb = int( rng.drand( 0, kind_count - 1e-9 ) );
+    uint32           n  = make_points( ka, rng, pts );
+    const hull_data *ha = make_hull_data( pts, n, arena, scratch ).hull;
+    n                   = make_points( kb, rng, pts );
+    const hull_data *hb = make_hull_data( pts, n, arena, scratch ).hull;
+    const usize      sm = scratch.pos();
+    hull_pair        r;
     r.a            = make_hull( vec3( 0, 0, 0 ), random_rotation( rng ), ha );
     const vec3 dir = random_unit( rng );
     r.b            = make_hull( dir * 3, random_rotation( rng ), hb );
@@ -428,7 +428,7 @@ namespace {
       sp[k] =
         s.position + rotate( support( s.core, rotate( dirs[k], conj( s.rotation ) ) ), s.rotation );
     }
-    const std::size_t mark = scratch.pos();
+    const usize       mark = scratch.pos();
     quickhull_options exact;
     exact.tolerance           = 0;
     const hull_data_placed hb = make_hull_data( sp, 4096, scratch, scratch, exact );
@@ -1622,7 +1622,7 @@ namespace {
       const int64 t0            = os::ticks();
       const char  pnames[4][24] = { "hull pairs", "core pairs", "hull turning", "core turning" };
       for( uint32 r = 0; r < 4; ++r ) {
-        const std::size_t mark = arena.pos();
+        const usize mark = arena.pos();
         pair_frames( f, r % 2 == 0, r >= 2, small, arena, scratch, rng, pts );
         measure_row( t, r, f, false, margin, scratch, reps );
         arena.pop( arena.pos() - mark );
@@ -1715,12 +1715,12 @@ int main( int argc, char **argv ) {
       }
       std::printf( "\n" );
       for( int kind = 0; kind < kind_count; ++kind ) {
-        fp64              jump[variants] = {}, area[variants] = {}, ns[variants] = {};
-        int               big[variants]  = {};
-        uint64            used[variants] = {}, calls[variants] = {};
-        int               frames = 0, area_frames = 0;
-        const std::size_t mark  = arena.pos();
-        const int         hulls = small ? 3 : 20;
+        fp64        jump[variants] = {}, area[variants] = {}, ns[variants] = {};
+        int         big[variants]  = {};
+        uint64      used[variants] = {}, calls[variants] = {};
+        int         frames = 0, area_frames = 0;
+        const usize mark  = arena.pos();
+        const int   hulls = small ? 3 : 20;
         for( int hi = 0; hi < hulls; ++hi ) {
           const uint32     n = make_points( kind, rng, pts );
           const hull_data *h = make_hull_data( pts, n, arena, scratch ).hull;
@@ -1935,8 +1935,8 @@ int main( int argc, char **argv ) {
     cap_counts = cap_manifold_counts();
     int calls  = 0;
     for( int t = 0; t < 400; ++t ) {
-      const std::size_t mark = arena.pos();
-      const hull_pair   hp2  = make_pair( rng, pts, arena, scratch );
+      const usize     mark = arena.pos();
+      const hull_pair hp2  = make_pair( rng, pts, arena, scratch );
       for( int rep = 0; rep < 10; ++rep ) {
         cap_run( hp2.a, hp2.b, scratch, margin );
         scratch.reset();
@@ -1980,7 +1980,7 @@ int main( int argc, char **argv ) {
       fp64             sum_points[method_count] = {}, sum_area[method_count] = {};
       int              area_n = 0, holds = 0, held[method_count] = {};
       const hull_data *h    = nullptr;
-      std::size_t      mark = arena.pos();
+      usize            mark = arena.pos();
       for( int t = 0; t < trials; ++t ) {
         if( t % 20 == 0 ) {
           arena.pop( arena.pos() - mark );
@@ -2067,10 +2067,10 @@ int main( int argc, char **argv ) {
   }
   std::printf( "\n" );
   for( int kind = 0; kind < kind_count; ++kind ) {
-    fp64              jump[method_count] = {};
-    int               big[method_count] = {}, flick[method_count] = {}, frames = 0;
-    const std::size_t mark  = arena.pos();
-    const int         hulls = small ? 3 : 20;
+    fp64        jump[method_count] = {};
+    int         big[method_count] = {}, flick[method_count] = {}, frames = 0;
+    const usize mark  = arena.pos();
+    const int   hulls = small ? 3 : 20;
     for( int hi = 0; hi < hulls; ++hi ) {
       const uint32     n = make_points( kind, rng, pts );
       const hull_data *h = make_hull_data( pts, n, arena, scratch ).hull;
@@ -2146,13 +2146,13 @@ int main( int argc, char **argv ) {
     int  area_n = 0, less[method_count] = {}, more[method_count] = {}, out[method_count] = {},
          point_n[method_count] = {}, swapped[method_count] = {};
     for( int t = 0; t < trials * 3; ++t ) {
-      const std::size_t mark = arena.pos();
-      const int         ka   = int( rng.drand( 0, kind_count - 1e-9 ) );
-      const int         kb   = int( rng.drand( 0, kind_count - 1e-9 ) );
-      uint32            n    = make_points( ka, rng, pts );
-      const hull_data  *ha   = make_hull_data( pts, n, arena, scratch ).hull;
-      n                      = make_points( kb, rng, pts );
-      const hull_data *hb    = make_hull_data( pts, n, arena, scratch ).hull;
+      const usize      mark = arena.pos();
+      const int        ka   = int( rng.drand( 0, kind_count - 1e-9 ) );
+      const int        kb   = int( rng.drand( 0, kind_count - 1e-9 ) );
+      uint32           n    = make_points( ka, rng, pts );
+      const hull_data *ha   = make_hull_data( pts, n, arena, scratch ).hull;
+      n                     = make_points( kb, rng, pts );
+      const hull_data *hb   = make_hull_data( pts, n, arena, scratch ).hull;
       scratch.reset();
       const shape a   = make_hull( vec3( 0, 0, 0 ), random_rotation( rng ), ha );
       const vec3  dir = random_unit( rng );
@@ -2259,9 +2259,9 @@ int main( int argc, char **argv ) {
   std::printf( "\n" );
   for( int kind = 0; kind < kind_count; ++kind ) {
     for( const fp64 tilt : { 0.0, 3.0 } ) {
-      const std::size_t mark = arena.pos();
-      static shape      poses[400];
-      const hull_data  *h = nullptr;
+      const usize      mark = arena.pos();
+      static shape     poses[400];
+      const hull_data *h = nullptr;
       for( int t = 0; t < 400; ++t ) {
         if( t % 20 == 0 ) {
           const uint32 n = make_points( kind, rng, pts );
@@ -2307,8 +2307,8 @@ int main( int argc, char **argv ) {
   }
   std::printf( "\n" );
   {
-    const std::size_t mark = arena.pos();
-    static hull_pair  pairs[400];
+    const usize      mark = arena.pos();
+    static hull_pair pairs[400];
     for( int t = 0; t < 400; ++t ) {
       pairs[t] = make_pair( rng, pts, arena, scratch );
     }

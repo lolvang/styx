@@ -6,12 +6,12 @@ namespace styx {
       const double tick = os::tick_seconds();
       CHECK( tick > 0.0 );
       CHECK( tick <= 1e-6 ); // at least microsecond resolution
-      std::int64_t prev      = os::ticks();
-      bool         monotonic = true;
+      int64 prev      = os::ticks();
+      bool  monotonic = true;
       for( int i = 0; i < 1000; ++i ) {
-        const std::int64_t now = os::ticks();
-        monotonic              = monotonic && now >= prev;
-        prev                   = now;
+        const int64 now = os::ticks();
+        monotonic       = monotonic && now >= prev;
+        prev            = now;
       }
       CHECK( monotonic );
     }

@@ -69,9 +69,9 @@ namespace styx {
       growing_arena a( k_page, k_page, 64 * k_page );
       for( int round = 0; round < 50; ++round ) {
         unsigned char *last = nullptr;
-        std::size_t    size = 0;
+        usize          size = 0;
         for( int i = 0; i < 40; ++i ) {
-          size = std::size_t( 100 + 37 * i );
+          size = usize( 100 + 37 * i );
           last = static_cast<unsigned char *>( a.push_bytes( size, 8 ) );
           std::memset( last, round, size );
         }
@@ -178,11 +178,11 @@ namespace styx {
     // What resize_last hands out is usable, and what a shrink gives back is poisoned as a reset
     // would.
     TEST_CASE( "mem_poison_resize_last" ) {
-      growing_arena     a( k_page, k_page, 16 * k_page );
-      arena_ref         r = a;
-      unsigned char    *p = static_cast<unsigned char *>( r.push_bytes( 64, 1 ) );
-      const std::size_t n = 3 * k_page - 100; // ends inside a committed page
-      CHECK( r.resize_last( p, 64, n ) );     // grows into new pages
+      growing_arena  a( k_page, k_page, 16 * k_page );
+      arena_ref      r = a;
+      unsigned char *p = static_cast<unsigned char *>( r.push_bytes( 64, 1 ) );
+      const usize    n = 3 * k_page - 100; // ends inside a committed page
+      CHECK( r.resize_last( p, 64, n ) );  // grows into new pages
       CHECK( !poisoned( p + n - 1 ) );
       std::memset( p, 1, n );
 #if defined( STYX_MEM_ASAN )

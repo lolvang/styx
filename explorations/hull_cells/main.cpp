@@ -585,7 +585,7 @@ int main( int argc, char **argv ) {
     for( int s = 0; s < sets; ++s ) {
       const uint32           n = make_points( k, rng, pts );
       timer::Timer           clock;
-      const std::size_t      mark = arena.pos();
+      const usize            mark = arena.pos();
       const hull_data_placed qb   = make_hull_data( pts, n, arena, scratch );
       const hull_data       *qh   = qb.hull;
       t_qh += clock.tick();

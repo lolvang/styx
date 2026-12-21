@@ -12,7 +12,7 @@ namespace styx {
   namespace col {
     namespace helpers {
       // An index below `count`, or a report naming the collection `kind`.
-      inline void check_index( std::size_t i, std::size_t count, const char *kind ) {
+      inline void check_index( usize i, usize count, const char *kind ) {
 #if defined( STYX_MEM_CHECK )
         if( i >= count ) {
           char msg[160];
@@ -31,7 +31,7 @@ namespace styx {
       // A collection holding memory from `a` (data non-null) checks that the arena hasn't been
       // reset or released since it took it, when the count was `resets`.
       inline void check_resets(
-        mem::arena_ref a, const void *data, std::size_t resets, const char *kind
+        mem::arena_ref a, const void *data, usize resets, const char *kind
       ) {
 #if defined( STYX_MEM_CHECK )
         if( data != nullptr && a.reset_count() != resets ) {

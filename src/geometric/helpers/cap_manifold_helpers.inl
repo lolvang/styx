@@ -995,12 +995,12 @@ namespace styx {
         const fp64 *su, const fp64 *sv, uint32 ns, const fp64 *cu, const fp64 *cv, uint32 nc,
         cap_region &r, mem::arena_ref scratch
       ) {
-        const std::size_t mark  = scratch.pos();
-        fp64             *t0    = scratch.push_array<fp64>( ns );
-        fp64             *t1    = scratch.push_array<fp64>( ns );
-        uint32           *in_e  = scratch.push_array<uint32>( ns );
-        uint32           *out_e = scratch.push_array<uint32>( ns );
-        uint32            start = ns, first = ns;
+        const usize mark  = scratch.pos();
+        fp64       *t0    = scratch.push_array<fp64>( ns );
+        fp64       *t1    = scratch.push_array<fp64>( ns );
+        uint32     *in_e  = scratch.push_array<uint32>( ns );
+        uint32     *out_e = scratch.push_array<uint32>( ns );
+        uint32      start = ns, first = ns;
         for( uint32 i = 0; i < ns; ++i ) {
           const uint32 j  = i + 1 < ns ? i + 1 : 0;
           fp64         lo = 0, hi = 1;
@@ -1114,13 +1114,13 @@ namespace styx {
         if( std::fabs( along ) < 0.1 ) {
           return ~uint32( 0 );
         }
-        const std::size_t mark = scratch.pos();
-        const uint32      ns = inc.count, nc = ref.count;
-        const cap_frame   f  = make_frame( inc.points[0], n );
-        fp64             *su = scratch.push_array<fp64>( ns );
-        fp64             *sv = scratch.push_array<fp64>( ns );
-        fp64             *cu = scratch.push_array<fp64>( nc );
-        fp64             *cv = scratch.push_array<fp64>( nc );
+        const usize     mark = scratch.pos();
+        const uint32    ns = inc.count, nc = ref.count;
+        const cap_frame f  = make_frame( inc.points[0], n );
+        fp64           *su = scratch.push_array<fp64>( ns );
+        fp64           *sv = scratch.push_array<fp64>( ns );
+        fp64           *cu = scratch.push_array<fp64>( nc );
+        fp64           *cv = scratch.push_array<fp64>( nc );
         for( uint32 k = 0; k < ns; ++k ) {
           su[k] = dot( inc.points[k] - f.o, f.e1 );
           sv[k] = dot( inc.points[k] - f.o, f.e2 );
@@ -1180,9 +1180,9 @@ namespace styx {
         const cap_region &r, const cap &ca, const cap &cb, fp64 limit, uint32 *keep_a,
         uint32 *keep_b, mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos();
-        fp64             *low  = scratch.push_array<fp64>( r.count );
-        fp64             *high = scratch.push_array<fp64>( r.count );
+        const usize mark = scratch.pos();
+        fp64       *low  = scratch.push_array<fp64>( r.count );
+        fp64       *high = scratch.push_array<fp64>( r.count );
         for( uint32 c = 0; c < r.count; ++c ) {
           low[c]  = cap_lower( ca, r.point[c].x, r.point[c].y );
           high[c] = cap_upper( cb, r.point[c].x, r.point[c].y );
@@ -1222,10 +1222,10 @@ namespace styx {
           return;
         }
         // Box3D's early stop: once a polygon is down to fewer than 3 corners, no more clips.
-        const uint32      least  = stop && r.count >= 3 ? 3 : 1;
-        const std::size_t mark   = scratch.pos();
-        uint32           *keep_a = scratch.push_array<uint32>( ca.planes + 1 );
-        uint32           *keep_b = scratch.push_array<uint32>( cb.planes + 1 );
+        const uint32 least  = stop && r.count >= 3 ? 3 : 1;
+        const usize  mark   = scratch.pos();
+        uint32      *keep_a = scratch.push_array<uint32>( ca.planes + 1 );
+        uint32      *keep_b = scratch.push_array<uint32>( cb.planes + 1 );
         // Pruning costs about two evaluations per plane and corner; the clips' checks one per pair
         // and corner. Only prune when there are more pairs than that.
         kept_planes n;
@@ -1446,7 +1446,7 @@ namespace styx {
         fp64         ra = 0, rb = 0, size = 0, tol = 0, w = 0, reach = 0;
         vec3         n;
         cap_frame    f;
-        std::size_t  start = 0;
+        usize        start = 0;
         cap          ca, cb;
         fp64 *u = nullptr, *v = nullptr, *au = nullptr, *av = nullptr, *bu = nullptr, *bv = nullptr;
         uint32                     *ai = nullptr, *bi = nullptr;
@@ -1475,7 +1475,7 @@ namespace styx {
         fp64         &w     = wk.w;
         vec3         &n     = wk.n;
         cap_frame    &f     = wk.f;
-        std::size_t  &start = wk.start;
+        usize        &start = wk.start;
         cap          &ca    = wk.ca;
         cap          &cb    = wk.cb;
 

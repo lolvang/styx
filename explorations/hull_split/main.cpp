@@ -156,16 +156,16 @@ namespace {
   vec3 normal_of( const hull_data &h, uint32 f ) { return h.normals[f]; }
   vec3 normal_of( const hull_dataf &h, uint32 f ) { return vec3( h.nx[f], h.ny[f], h.nz[f] ); }
 
-  std::size_t hull_bytes( const hull_data &h ) {
-    return sizeof( hull_data ) + 24 * std::size_t( h.padded_count ) +
-           32 * std::size_t( h.face_count ) + 4 * std::size_t( h.vertex_count + 1 ) +
-           ( h.vertex_across != nullptr ? 8 : 4 ) * std::size_t( h.vertex_first[h.vertex_count] );
+  usize hull_bytes( const hull_data &h ) {
+    return sizeof( hull_data ) + 24 * usize( h.padded_count ) + 32 * usize( h.face_count ) +
+           4 * usize( h.vertex_count + 1 ) +
+           ( h.vertex_across != nullptr ? 8 : 4 ) * usize( h.vertex_first[h.vertex_count] );
   }
 
-  std::size_t hull_bytes( const hull_dataf &h ) {
-    return sizeof( hull_dataf ) + 12 * std::size_t( h.padded_count ) +
-           20 * std::size_t( h.face_count ) + 4 * std::size_t( h.vertex_count + 1 ) +
-           ( h.vertex_across != nullptr ? 8 : 4 ) * std::size_t( h.vertex_first[h.vertex_count] );
+  usize hull_bytes( const hull_dataf &h ) {
+    return sizeof( hull_dataf ) + 12 * usize( h.padded_count ) + 20 * usize( h.face_count ) +
+           4 * usize( h.vertex_count + 1 ) +
+           ( h.vertex_across != nullptr ? 8 : 4 ) * usize( h.vertex_first[h.vertex_count] );
   }
 
   // A copy of the hull without the corners across its faces: its climb is the plain one, which
@@ -641,13 +641,13 @@ namespace {
       const quickhull_options qb      = build_options( kind );
       for( uint32 si = 0; si < count; ++si ) {
         const uint32       target = sizes[si];
-        const std::size_t  mark   = arena.pos();
+        const usize        mark   = arena.pos();
         shape_core        *cores  = arena.push_array<shape_core>( nvar * nh );
         const hull_data  **d0     = arena.push_array<const hull_data *>( nh );
         const hull_data  **d1     = arena.push_array<const hull_data *>( nh );
         const hull_dataf **f0     = arena.push_array<const hull_dataf *>( nh );
         const hull_dataf **f1     = arena.push_array<const hull_dataf *>( nh );
-        vec3              *all    = arena.push_array<vec3>( std::size_t( nh ) * ( target + 8 ) );
+        vec3              *all    = arena.push_array<vec3>( usize( nh ) * ( target + 8 ) );
         uint32            *ns     = arena.push_array<uint32>( nh );
         uint32            *ids    = arena.push_array<uint32>( 8192 );
         xor_shift::Rng32   prng( 77 + target + 1000 * kind );
@@ -655,7 +655,7 @@ namespace {
         for( uint32 k = 0; k < nh; ++k ) {
           ns[k] = make_points(
             kind == kind_resting || kind >= kind_exact_prism ? kind_prism : kind, target, prng,
-            all + std::size_t( k ) * ( target + 8 )
+            all + usize( k ) * ( target + 8 )
           );
         }
         fp64 vd = 0, fd0 = 0, fd1 = 0, bd0 = 0, bd1 = 0, bf0 = 0, bf1 = 0, moved_d = 0, moved_f = 0;
@@ -663,7 +663,7 @@ namespace {
         fp64          above[nvar] = {};
         support_check sup[nvar]   = {};
         for( uint32 k = 0; k < nh; ++k ) {
-          const vec3 *pts      = all + std::size_t( k ) * ( target + 8 );
+          const vec3 *pts      = all + usize( k ) * ( target + 8 );
           gh::temp_split_faces = false;
           d0[k]                = make_hull_data( pts, ns[k], arena, scratch, qb ).hull;
           scratch.reset();
@@ -728,13 +728,13 @@ namespace {
         // Builds: make_hull_data unsplit and split, the converter on each.
         fp64 t[4] = { 1e300, 1e300, 1e300, 1e300 };
         for( int r = 0; r < 5; ++r ) {
-          const std::size_t m0 = arena.pos();
+          const usize m0 = arena.pos();
           for( int split = 0; split < 2; ++split ) {
             gh::temp_split_faces = split == 1;
             const int64 s0       = os::ticks();
             for( uint32 k = 0; k < nh; ++k ) {
               keep_value(
-                make_hull_data( all + std::size_t( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
+                make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
                   .hull->vertex_count
               );
               scratch.reset();
@@ -895,8 +895,8 @@ namespace {
       const int               kind   = kinds[c];
       const uint32            target = sizes[c];
       const quickhull_options qb     = build_options( kind );
-      const std::size_t       mark   = arena.pos();
-      vec3                   *all    = arena.push_array<vec3>( std::size_t( nh ) * ( target + 8 ) );
+      const usize             mark   = arena.pos();
+      vec3                   *all    = arena.push_array<vec3>( usize( nh ) * ( target + 8 ) );
       uint32                 *ns     = arena.push_array<uint32>( nh );
       const hull_data       **d0     = arena.push_array<const hull_data *>( nh );
       const hull_data       **d1     = arena.push_array<const hull_data *>( nh );
@@ -904,15 +904,13 @@ namespace {
       for( uint32 k = 0; k < nh; ++k ) {
         ns[k] = make_points(
           kind >= kind_exact_prism ? kind_prism : kind, target, prng,
-          all + std::size_t( k ) * ( target + 8 )
+          all + usize( k ) * ( target + 8 )
         );
         gh::temp_split_faces = false;
-        d0[k] =
-          make_hull_data( all + std::size_t( k ) * ( target + 8 ), ns[k], arena, scratch, qb ).hull;
+        d0[k] = make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb ).hull;
         scratch.reset();
         gh::temp_split_faces = true;
-        d1[k] =
-          make_hull_data( all + std::size_t( k ) * ( target + 8 ), ns[k], arena, scratch, qb ).hull;
+        d1[k] = make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb ).hull;
         scratch.reset();
       }
       fp64 best[11];
@@ -920,8 +918,8 @@ namespace {
         best[i] = 1e300;
       }
       for( uint32 r = 0; r < reps; ++r ) {
-        const std::size_t m0 = arena.pos();
-        fp64              t[11];
+        const usize m0 = arena.pos();
+        fp64        t[11];
         for( int split = 0; split < 2; ++split ) {
           gh::temp_split_faces = split == 1;
           for( int i = 0; i < 6; ++i ) {
@@ -930,7 +928,7 @@ namespace {
           const int64 s0 = os::ticks();
           for( uint32 k = 0; k < nh; ++k ) {
             keep_value(
-              make_hull_data( all + std::size_t( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
+              make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
                 .hull->vertex_count
             );
             scratch.reset();
@@ -1281,7 +1279,7 @@ namespace {
             t[m] = std::fmin( t[m], us_since( s0, 32 ) );
           }
         }
-        std::size_t peak[2];
+        usize peak[2];
         for( int m = 0; m < 2; ++m ) {
           mem::growing_arena out( 1 << 20, 1 << 20, 1u << 30 );
           mem::growing_arena scratch( 1 << 16, 1 << 16, 1u << 30 );

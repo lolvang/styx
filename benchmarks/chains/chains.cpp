@@ -332,8 +332,8 @@ template <class T> static void fill( In<T> &in ) {
 }
 
 // Whether every float or double in out is finite and normal or zero (unused bytes are zero).
-template <class S> static bool outputs_ok( const unsigned char *out, size_t bytes ) {
-  for( size_t k = 0; k + sizeof( S ) <= bytes; k += sizeof( S ) ) {
+template <class S> static bool outputs_ok( const unsigned char *out, usize bytes ) {
+  for( usize k = 0; k + sizeof( S ) <= bytes; k += sizeof( S ) ) {
     S x;
     styx::mem::copy<sizeof( S )>( &x, out + k );
     int c = std::fpclassify( x );
@@ -664,7 +664,7 @@ static col::block_array<OpCost> measure_ops(
 // --- the fit ---------------------------------------------------------------------------------
 
 // The bookkeeping arrays below are slices into the bench's work arena, sized once.
-template <class T> static col::slice<T> zeros( mem::arena_ref a, size_t n ) {
+template <class T> static col::slice<T> zeros( mem::arena_ref a, usize n ) {
   return col::slice<T>{ a.push_array_zeroed<T>( n ), n };
 }
 static col::slice<double> copy_of( mem::arena_ref a, col::slice<double> v ) {
@@ -695,7 +695,7 @@ static col::slice<double> solve(
       a[r * k + j] = s / d;
     }
   }
-  col::slice<double> x = zeros<double>( w, size_t( k ) );
+  col::slice<double> x = zeros<double>( w, usize( k ) );
   for( int r = 0; r < k; ++r ) {
     double s = b[r];
     for( int m = 0; m < r; ++m ) {
@@ -746,20 +746,20 @@ template <class T> static void bench_precision( const char *precision ) {
   In<T>         *in  = block.arena.push<In<T>>();
   IsoIn<T>      *iso = block.arena.push<IsoIn<T>>();
   unsigned char *out =
-    static_cast<unsigned char *>( block.arena.push_bytes( size_t( NI ) * OUT_STRIDE, 64 ) );
+    static_cast<unsigned char *>( block.arena.push_bytes( usize( NI ) * OUT_STRIDE, 64 ) );
   fill( *in );
   fill( *iso );
   g_escape = in;
   g_escape = iso;
   g_escape = out;
   // Everything else: the operations' costs, counts, the fit's matrices and the notes' text.
-  mem::growing_arena work( 1 << 20, 1 << 20, size_t( 1 ) << 32 );
+  mem::growing_arena work( 1 << 20, 1 << 20, usize( 1 ) << 32 );
   mem::arena_ref     a = work;
 
   // The operations alone.
   col::block_array<OpCost>     ops = measure_ops<T>( a, iso, out );
   col::hash_map<col::str, int> op_index( a );
-  for( size_t j = 0; j < ops.count; ++j ) {
+  for( usize j = 0; j < ops.count; ++j ) {
     op_index[ops[j].name] = int( j );
   }
 
@@ -774,9 +774,9 @@ template <class T> static void bench_precision( const char *precision ) {
   col::string_builder         bad_names( a ), unmeasured( a );
   static In<Count>            count_in;
   for( int k = 0; k < nk; ++k ) {
-    memset( out, 0, size_t( NI ) * OUT_STRIDE );
+    memset( out, 0, usize( NI ) * OUT_STRIDE );
     ks[k].run( in, out );
-    if( !outputs_ok<S>( out, size_t( NI ) * OUT_STRIDE ) ) {
+    if( !outputs_ok<S>( out, usize( NI ) * OUT_STRIDE ) ) {
       bad++;
       if( bad_names.size() != 0 ) {
         bad_names.append( ", " );
@@ -799,7 +799,7 @@ template <class T> static void bench_precision( const char *precision ) {
     counts[k]                 = zeros<int>( a, cnt::op_names().count );
     col::slice<double> finish = zeros<double>( a, g.nodes.count );
     double             crit = 0, sum = 0;
-    for( size_t n = 0; n < g.nodes.count; ++n ) {
+    for( usize n = 0; n < g.nodes.count; ++n ) {
       const cnt::Node &node = g.nodes[n];
       const col::str  &name = cnt::op_names()[node.op];
       counts[k][node.op]++;
@@ -842,7 +842,7 @@ template <class T> static void bench_precision( const char *precision ) {
     }
   }
   const int          u   = int( op_of.count ) + 1; // + per kernel run
-  col::slice<double> ata = zeros<double>( a, size_t( u ) * u );
+  col::slice<double> ata = zeros<double>( a, usize( u ) * u );
   col::slice<double> atb = zeros<double>( a, u );
   col::slice<double> row = zeros<double>( a, u );
   for( int k = 0; k < nk; ++k ) {
@@ -953,13 +953,13 @@ template <class T> static void bench_precision( const char *precision ) {
       std::exp( logs / nk )
     );
   }
-  for( size_t j = 0; j < ops.count; ++j ) {
+  for( usize j = 0; j < ops.count; ++j ) {
     printf(
       "%s (op throughput)\t%s\t%s\t%.3f\n", precision, code_path( is_float, ops[j].name.data ),
       ops[j].name.data, ops[j].tp
     );
   }
-  for( size_t j = 0; j < ops.count; ++j ) {
+  for( usize j = 0; j < ops.count; ++j ) {
     printf(
       "%s (op latency)\t%s\t%s\t%.3f\n", precision, code_path( is_float, ops[j].name.data ),
       ops[j].name.data, ops[j].lat
@@ -967,7 +967,7 @@ template <class T> static void bench_precision( const char *precision ) {
   }
   if( fitted ) {
     // In the order of the operations alone, then the other terms.
-    for( size_t j = 0; j < ops.count; ++j ) {
+    for( usize j = 0; j < ops.count; ++j ) {
       int id = -1;
       for( int c = 0; c < u - 1; ++c ) {
         if( cnt::op_names()[op_of[c]] == ops[j].name ) {

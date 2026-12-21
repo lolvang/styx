@@ -15,21 +15,17 @@ namespace styx {
   namespace col {
     namespace helpers {
       struct slot_table {
-        std::uint64_t *slots; // null before the first insert
-        std::size_t    mask;  // slot count - 1; the slot count is a power of two
-        std::size_t    used;  // slots not empty: live and erased
+        uint64 *slots; // null before the first insert
+        usize   mask;  // slot count - 1; the slot count is a power of two
+        usize   used;  // slots not empty: live and erased
       };
 
-      inline std::uint32_t live_tag( std::uint64_t hash ) {
-        return std::uint32_t( hash >> 32 ) | 1u;
-      }
-      inline std::uint32_t erased_tag( std::uint32_t tag ) {
-        const std::uint32_t t = tag & ~1u;
+      inline uint32 live_tag( uint64 hash ) { return uint32( hash >> 32 ) | 1u; }
+      inline uint32 erased_tag( uint32 tag ) {
+        const uint32 t = tag & ~1u;
         return t != 0 ? t : 2u; // never 0, which would end probes early
       }
-      inline std::size_t home_slot( std::uint32_t tag, std::size_t mask ) {
-        return std::size_t( tag >> 1 ) & mask;
-      }
+      inline usize home_slot( uint32 tag, usize mask ) { return usize( tag >> 1 ) & mask; }
 
       // Whether one more slot can be used without passing 3/4 full.
       inline bool slots_have_room( const slot_table &t ) {
@@ -40,24 +36,23 @@ namespace styx {
       // least 16 slots; the old table's live slots are placed into it and the old one is left
       // in the arena. Adds the bytes taken to `bytes`.
       inline slot_table rebuild_slots(
-        mem::arena_ref a, const slot_table &old, std::size_t live, std::size_t *bytes
+        mem::arena_ref a, const slot_table &old, usize live, usize *bytes
       ) {
-        std::size_t n = 16;
+        usize n = 16;
         while( live * 8 > n * 3 ) {
           n *= 2;
         }
-        if( n > ( std::size_t( 1 ) << 32 ) ) {
+        if( n > ( usize( 1 ) << 32 ) ) {
           mem::helpers::fail( "styx: hash_map: more than 2^32 slots" );
         }
-        const std::size_t size =
-          mem::helpers::element_bytes( n, sizeof( std::uint64_t ), "hash_map" );
-        slot_table t{ static_cast<std::uint64_t *>( a.push_bytes_zeroed( size, 64 ) ), n - 1, 0 };
+        const usize size = mem::helpers::element_bytes( n, sizeof( uint64 ), "hash_map" );
+        slot_table  t{ static_cast<uint64 *>( a.push_bytes_zeroed( size, 64 ) ), n - 1, 0 };
         *bytes += size;
         if( old.slots != nullptr ) {
-          for( std::size_t i = 0; i <= old.mask; ++i ) {
-            const std::uint64_t s = old.slots[i];
+          for( usize i = 0; i <= old.mask; ++i ) {
+            const uint64 s = old.slots[i];
             if( ( s & 1u ) != 0 ) {
-              std::size_t j = home_slot( std::uint32_t( s ), t.mask );
+              usize j = home_slot( uint32( s ), t.mask );
               while( t.slots[j] != 0 ) {
                 j = ( j + 1 ) & t.mask;
               }
@@ -70,13 +65,13 @@ namespace styx {
       }
 
       // The index of the lowest set bit of w, which isn't 0.
-      inline std::size_t lowest_bit( std::uint64_t w ) {
+      inline usize lowest_bit( uint64 w ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
         unsigned long bit;
         _BitScanForward64( &bit, w );
-        return std::size_t( bit );
+        return usize( bit );
 #elif defined( __GNUC__ ) || defined( __clang__ )
-        return std::size_t( __builtin_ctzll( w ) );
+        return usize( __builtin_ctzll( w ) );
 #else
 #error "styx: lowest_bit needs a count of trailing zero bits for this compiler"
 #endif

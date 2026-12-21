@@ -9,10 +9,10 @@ namespace styx {
     // Built as an aggregate: slice<int>{ p, n }. operator[] checks the index under
     // STYX_MEM_CHECK; begin and end make it usable in a range-for loop.
     template <class T> struct slice {
-      T          *data;
-      std::size_t count;
+      T    *data;
+      usize count;
 
-      T &operator[]( std::size_t i ) const {
+      T &operator[]( usize i ) const {
         helpers::check_index( i, count, "slice" );
         return data[i];
       }

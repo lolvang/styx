@@ -12,12 +12,12 @@ namespace styx {
       // square root of fmadd( n.x, n.x, n.y n.y ) + n.z n.z; the division; the offset as
       // fmadd( m.x, A.x, m.y A.y ) + m.z A.z. A triangle without area gets the zero normal.
       STYX_FORCE_INLINE void fan_planes(
-        const vec3 *points, const uint32 *edges, std::size_t stride, uint32 c, std::size_t n,
-        vec3 *normals, fp64 *offsets
+        const vec3 *points, const uint32 *edges, usize stride, uint32 c, usize n, vec3 *normals,
+        fp64 *offsets
       ) {
         const lanes::reg cx = lanes::set1( points[c].x ), cy = lanes::set1( points[c].y ),
                          cz = lanes::set1( points[c].z );
-        for( std::size_t i = 0; i < n; i += lanes::width ) {
+        for( usize i = 0; i < n; i += lanes::width ) {
           const uint32 *e = edges + i * stride;
           lanes::reg    ax, ay, az, bx, by, bz;
           lanes::gather_aos_full( points, e, stride, ax, ay, az );

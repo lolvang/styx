@@ -11,14 +11,14 @@ namespace styx {
       // One arena's numbers, read with relaxed loads: the arena may be pushed to on another
       // thread meanwhile. Committed and reserved are the arena's own OS memory (0 for a buffer).
       inline arena_stats read_stats( const arena_state &s ) {
-        const std::size_t pos  = load_relaxed( s.pos );
-        const std::size_t high = load_relaxed( s.high );
-        const std::size_t end  = load_relaxed( s.end );
-        const bool        os   = s.reserved != 0;
+        const usize pos  = load_relaxed( s.pos );
+        const usize high = load_relaxed( s.high );
+        const usize end  = load_relaxed( s.end );
+        const bool  os   = s.reserved != 0;
         return arena_stats{ pos, pos > high ? pos : high, os ? end : 0, s.reserved };
       }
 
-      inline void raise( std::size_t &peak, std::size_t value ) {
+      inline void raise( usize &peak, usize value ) {
         if( value > peak ) {
           peak = value;
         }

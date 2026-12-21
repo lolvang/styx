@@ -3,10 +3,10 @@
 
 namespace styx {
   namespace os {
-    inline std::int64_t ticks() {
+    inline int64 ticks() {
       long long now = 0; // a LARGE_INTEGER
       QueryPerformanceCounter( reinterpret_cast<union _LARGE_INTEGER *>( &now ) );
-      return std::int64_t( now );
+      return int64( now );
     }
 
     inline double tick_seconds() {
@@ -25,8 +25,8 @@ namespace styx {
 
 namespace styx {
   namespace os {
-    inline std::int64_t ticks() {
-      return std::int64_t( std::chrono::steady_clock::now().time_since_epoch().count() );
+    inline int64 ticks() {
+      return int64( std::chrono::steady_clock::now().time_since_epoch().count() );
     }
 
     inline double tick_seconds() {

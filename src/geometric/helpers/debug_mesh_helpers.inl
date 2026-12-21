@@ -118,7 +118,7 @@ namespace styx {
         mem::arena_ref scratch
       ) {
         col::hash_map<uint64, fp64> best( scratch, 2 * tris.count );
-        for( std::size_t i = 0; i < tris.count; ++i ) {
+        for( usize i = 0; i < tris.count; ++i ) {
           const dm_tri &t = tris[i];
           for( int e = 0; e < 3; ++e ) {
             uint32 a = t.v[e], b = t.v[( e + 1 ) % 3], c = t.v[( e + 2 ) % 3];
@@ -131,7 +131,7 @@ namespace styx {
             }
           }
         }
-        for( std::size_t i = 0; i < tris.count; ++i ) {
+        for( usize i = 0; i < tris.count; ++i ) {
           const dm_tri &t = tris[i];
           for( int e = 0; e < 3; ++e ) {
             if( *best.find( dm_edge_key( t.v[e], t.v[( e + 1 ) % 3] ) ) > max_error ) {
@@ -147,8 +147,8 @@ namespace styx {
         const dm_sphere &s, const col::block_array<dm_tri> &tris, fp64 max_error,
         mem::arena_ref scratch
       ) {
-        const std::size_t mark   = scratch.pos();
-        const bool        coarse = dm_too_coarse_in( s, tris, max_error, scratch );
+        const usize mark   = scratch.pos();
+        const bool  coarse = dm_too_coarse_in( s, tris, max_error, scratch );
         scratch.pop( scratch.pos() - mark );
         return coarse;
       }
@@ -157,7 +157,7 @@ namespace styx {
       inline void dm_split_all(
         dm_sphere &s, const col::block_array<dm_tri> &in, col::block_array<dm_tri> &out
       ) {
-        for( std::size_t i = 0; i < in.count; ++i ) {
+        for( usize i = 0; i < in.count; ++i ) {
           const dm_tri &t  = in[i];
           uint32        v0 = t.v[0], v1 = t.v[1], v2 = t.v[2];
           uint32        m0 = s.split( v0, v1 ), m1 = s.split( v1, v2 ), m2 = s.split( v2, v0 );
@@ -206,15 +206,15 @@ namespace styx {
       // 4 * 2^k unit vectors round the y axis, from +x towards +z, made by halving (no
       // trigonometry: the same bits on every machine).
       inline vec3 *dm_azimuths( int k, mem::arena_ref scratch ) {
-        std::size_t n = 4;
-        vec3       *c = scratch.push_array<vec3>( n );
-        c[0]          = vec3( 1, 0, 0 );
-        c[1]          = vec3( 0, 0, 1 );
-        c[2]          = vec3( -1, 0, 0 );
-        c[3]          = vec3( 0, 0, -1 );
+        usize n = 4;
+        vec3 *c = scratch.push_array<vec3>( n );
+        c[0]    = vec3( 1, 0, 0 );
+        c[1]    = vec3( 0, 0, 1 );
+        c[2]    = vec3( -1, 0, 0 );
+        c[3]    = vec3( 0, 0, -1 );
         for( int l = 0; l < k; ++l ) {
           vec3 *d = scratch.push_array<vec3>( 2 * n );
-          for( std::size_t i = 0; i < n; ++i ) {
+          for( usize i = 0; i < n; ++i ) {
             d[2 * i]     = c[i];
             d[2 * i + 1] = norm( c[i] + c[( i + 1 ) % n] );
           }
@@ -226,14 +226,14 @@ namespace styx {
 
       // 2 * 2^k + 1 elevations from straight down to straight up, as ( cos, sin, 0 ), by halving.
       inline vec3 *dm_elevations( int k, mem::arena_ref scratch ) {
-        std::size_t n = 3;
-        vec3       *e = scratch.push_array<vec3>( n );
-        e[0]          = vec3( 0, -1, 0 );
-        e[1]          = vec3( 1, 0, 0 );
-        e[2]          = vec3( 0, 1, 0 );
+        usize n = 3;
+        vec3 *e = scratch.push_array<vec3>( n );
+        e[0]    = vec3( 0, -1, 0 );
+        e[1]    = vec3( 1, 0, 0 );
+        e[2]    = vec3( 0, 1, 0 );
         for( int l = 0; l < k; ++l ) {
           vec3 *d = scratch.push_array<vec3>( 2 * n - 1 );
-          for( std::size_t i = 0; i + 1 < n; ++i ) {
+          for( usize i = 0; i + 1 < n; ++i ) {
             d[2 * i]     = e[i];
             d[2 * i + 1] = norm( e[i] + e[i + 1] );
           }
@@ -257,15 +257,15 @@ namespace styx {
       inline dm_grid_errors dm_grid_error(
         const shape_core &core, int ka, int ke, mem::arena_ref scratch
       ) {
-        const std::size_t mark = scratch.pos(); // the direction arrays, given back at the end
-        const vec3       *az   = dm_azimuths( ka, scratch );
-        const vec3       *az2  = dm_azimuths( ka + 1, scratch );
-        const vec3       *el   = dm_elevations( ke, scratch );
-        const vec3       *el2  = dm_elevations( ke + 1, scratch );
-        std::size_t       na = std::size_t( 4 ) << ka, ne = ( std::size_t( 2 ) << ke ) + 1;
-        dm_grid_errors    r = { 0, 0 };
-        for( std::size_t j = 0; j + 1 < ne; ++j ) {
-          for( std::size_t i = 0; i < na; ++i ) {
+        const usize    mark = scratch.pos(); // the direction arrays, given back at the end
+        const vec3    *az   = dm_azimuths( ka, scratch );
+        const vec3    *az2  = dm_azimuths( ka + 1, scratch );
+        const vec3    *el   = dm_elevations( ke, scratch );
+        const vec3    *el2  = dm_elevations( ke + 1, scratch );
+        usize          na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
+        dm_grid_errors r = { 0, 0 };
+        for( usize j = 0; j + 1 < ne; ++j ) {
+          for( usize i = 0; i < na; ++i ) {
             vec3 a = support( core, dm_grid_dir( az[i], el[j] ) );
             if( j > 0 ) {
               vec3 b   = support( core, dm_grid_dir( az[( i + 1 ) % na], el[j] ) );
@@ -304,22 +304,22 @@ namespace styx {
       ) {
         const vec3 *az = dm_azimuths( ka, scratch );
         const vec3 *el = dm_elevations( ke, scratch );
-        std::size_t na = std::size_t( 4 ) << ka, ne = ( std::size_t( 2 ) << ke ) + 1;
+        usize       na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
         uint32      south = s.add( vec3( 0, -1, 0 ) );
         uint32      first = uint32( s.dirs.count );
-        for( std::size_t j = 1; j + 1 < ne; ++j ) {
-          for( std::size_t i = 0; i < na; ++i ) {
+        for( usize j = 1; j + 1 < ne; ++j ) {
+          for( usize i = 0; i < na; ++i ) {
             s.add( dm_grid_dir( az[i], el[j] ) );
           }
         }
         uint32 north = s.add( vec3( 0, 1, 0 ) );
-        for( std::size_t j = 0; j + 1 < ne; ++j ) {
-          for( std::size_t i = 0; i < na; ++i ) {
-            std::size_t i1 = ( i + 1 ) % na;
-            uint32      a  = j == 0 ? south : uint32( first + ( j - 1 ) * na + i );
-            uint32      b  = j == 0 ? south : uint32( first + ( j - 1 ) * na + i1 );
-            uint32      c  = j + 2 == ne ? north : uint32( first + j * na + i1 );
-            uint32      d  = j + 2 == ne ? north : uint32( first + j * na + i );
+        for( usize j = 0; j + 1 < ne; ++j ) {
+          for( usize i = 0; i < na; ++i ) {
+            usize  i1 = ( i + 1 ) % na;
+            uint32 a  = j == 0 ? south : uint32( first + ( j - 1 ) * na + i );
+            uint32 b  = j == 0 ? south : uint32( first + ( j - 1 ) * na + i1 );
+            uint32 c  = j + 2 == ne ? north : uint32( first + j * na + i1 );
+            uint32 d  = j + 2 == ne ? north : uint32( first + j * na + i );
             dm_push_outward( s, tris, a, b, c );
             dm_push_outward( s, tris, a, c, d );
           }
@@ -332,7 +332,7 @@ namespace styx {
         col::fixed_array<vec3f>  nor;
         col::fixed_array<uint32> idx;
 
-        dm_out( mem::arena_ref a, std::size_t max_vertices )
+        dm_out( mem::arena_ref a, usize max_vertices )
         : pos( a, max_vertices ), nor( a, max_vertices ), idx( a, max_vertices ) {}
 
         uint32 vertex( const vec3 &p, const vec3 &n ) {
@@ -348,9 +348,9 @@ namespace styx {
         const dm_sphere &s, const col::block_array<dm_tri> &tris, mem::arena_ref out,
         mem::arena_ref scratch
       ) {
-        std::size_t nv     = s.dirs.count;
-        fp64        extent = 0;
-        for( std::size_t i = 0; i < nv; ++i ) {
+        usize nv     = s.dirs.count;
+        fp64  extent = 0;
+        for( usize i = 0; i < nv; ++i ) {
           fp64 l = len( s.pts[i] );
           extent = l > extent ? l : extent;
         }
@@ -362,7 +362,7 @@ namespace styx {
         uint32                       *next = scratch.push_array<uint32>( nv );
         uint32                       *mult = scratch.push_array_zeroed<uint32>( nv );
         col::hash_map<uint64, uint32> cells( scratch, nv );
-        for( std::size_t i = 0; i < nv; ++i ) {
+        for( usize i = 0; i < nv; ++i ) {
           const vec3 &p     = s.pts[i];
           int64       cx    = int64( std::floor( p.x / tol ) );
           int64       cy    = int64( std::floor( p.y / tol ) );
@@ -400,11 +400,11 @@ namespace styx {
 
         // The triangles kept: those that stay triangles and face outwards, with their merged
         // corners and normals.
-        std::size_t nt   = tris.count;
-        uint32     *kept = scratch.push_array<uint32>( 3 * nt ); // merged corners, 3 per triangle
-        vec3       *fns  = scratch.push_array<vec3>( nt );       // their normals
-        std::size_t nk   = 0;
-        for( std::size_t i = 0; i < nt; ++i ) {
+        usize   nt   = tris.count;
+        uint32 *kept = scratch.push_array<uint32>( 3 * nt ); // merged corners, 3 per triangle
+        vec3   *fns  = scratch.push_array<vec3>( nt );       // their normals
+        usize   nk   = 0;
+        for( usize i = 0; i < nt; ++i ) {
           const dm_tri &t    = tris[i];
           uint32        r[3] = { rep[t.v[0]], rep[t.v[1]], rep[t.v[2]] };
           if( r[0] == r[1] || r[1] == r[2] || r[0] == r[2] ) {
@@ -428,29 +428,29 @@ namespace styx {
         // Each merged point's triangles, as lists in one array: first[v] to first[v + 1].
         uint32 *first  = scratch.push_array_zeroed<uint32>( nv + 1 );
         uint32 *around = scratch.push_array<uint32>( 3 * nk );
-        for( std::size_t i = 0; i < 3 * nk; ++i ) {
+        for( usize i = 0; i < 3 * nk; ++i ) {
           ++first[kept[i] + 1];
         }
-        for( std::size_t v = 0; v < nv; ++v ) {
+        for( usize v = 0; v < nv; ++v ) {
           first[v + 1] += first[v];
         }
         uint32 *fill = scratch.push_array<uint32>( nv );
-        for( std::size_t v = 0; v < nv; ++v ) {
+        for( usize v = 0; v < nv; ++v ) {
           fill[v] = first[v];
         }
-        for( std::size_t i = 0; i < 3 * nk; ++i ) {
+        for( usize i = 0; i < 3 * nk; ++i ) {
           around[fill[kept[i]]++] = uint32( i / 3 );
         }
 
         dm_out  o( scratch, 3 * nk );
         uint32 *shared = scratch.push_array<uint32>( nv );
-        for( std::size_t i = 0; i < nv; ++i ) {
+        for( usize i = 0; i < nv; ++i ) {
           shared[i] = dm_none;
         }
         // The vertices made for a merged point's sharp corners, by normal: a list per point.
         uint32 *sharp_head = scratch.push_array<uint32>( nv );
         uint32 *sharp_next = scratch.push_array<uint32>( 3 * nk );
-        for( std::size_t i = 0; i < nv; ++i ) {
+        for( usize i = 0; i < nv; ++i ) {
           sharp_head[i] = dm_none;
         }
 
@@ -463,7 +463,7 @@ namespace styx {
         // whose points all lie on the rims, is smooth round the axis. Sharp corners of a point
         // with the same normal share a vertex.
         const fp64 smooth_cos = 0.866; // within 30 degrees
-        for( std::size_t i = 0; i < nk; ++i ) {
+        for( usize i = 0; i < nk; ++i ) {
           const vec3 &fn = fns[i];
           for( int c = 0; c < 3; ++c ) {
             const uint32 v = kept[3 * i + c];
@@ -488,7 +488,7 @@ namespace styx {
               const vec3 p  = s.pts[v];
               const vec3 e1 = s.pts[kept[3 * t + ( at + 1 ) % 3]] - p;
               const vec3 e2 = s.pts[kept[3 * t + ( at + 2 ) % 3]] - p;
-              sum = sum + fns[t] * styx::atan2( len( cross( e1, e2 ) ), dot( e1, e2 ) );
+              sum           = sum + fns[t] * styx::atan2( len( cross( e1, e2 ) ), dot( e1, e2 ) );
             }
             const fp64  sl = len( sum );
             const vec3f n  = dm_float( sl > 0 ? sum / sl : fn );
@@ -545,7 +545,7 @@ namespace styx {
         debug_mesh m;
         m.positions = { pos, nv };
         m.normals   = { nor, nv };
-        m.indices   = { idx, std::size_t( t ) };
+        m.indices   = { idx, usize( t ) };
         return m;
       }
 
@@ -574,7 +574,7 @@ namespace styx {
         debug_mesh m;
         m.positions = { pos, nv };
         m.normals   = { nor, nv };
-        m.indices   = { idx, std::size_t( t ) };
+        m.indices   = { idx, usize( t ) };
         return m;
       }
 

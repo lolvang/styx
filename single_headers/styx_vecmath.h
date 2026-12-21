@@ -11,33 +11,27 @@
 
 #ifndef STYX_LAYER_TYPES
 #define STYX_LAYER_TYPES
+#include <cstddef>
 #include <cstdint>
 
 // The number types every part of styx uses, in a layer of their own below all the others, so
-// each part can include them without vecmath. USE_FAST_INTS makes the integers the fast types
-// of at least their width instead of the exact ones.
+// each part can include them without vecmath. styx code uses these names rather than the
+// standard library's, so a search for std:: finds real standard library use. The integers have
+// exactly their width, so structs that are dumped or read by SIMD code keep their layout.
 namespace styx {
-#if defined( USE_FAST_INTS )
-  typedef int_fast8_t  int8;
-  typedef int_fast16_t int16;
-  typedef int_fast32_t int32;
-  typedef int_fast64_t int64;
+  typedef std::int8_t  int8;
+  typedef std::int16_t int16;
+  typedef std::int32_t int32;
+  typedef std::int64_t int64;
 
-  typedef uint_fast8_t  uint8;
-  typedef uint_fast16_t uint16;
-  typedef uint_fast32_t uint32;
-  typedef uint_fast64_t uint64;
-#else
-  typedef int8_t  int8;
-  typedef int16_t int16;
-  typedef int32_t int32;
-  typedef int64_t int64;
+  typedef std::uint8_t  uint8;
+  typedef std::uint16_t uint16;
+  typedef std::uint32_t uint32;
+  typedef std::uint64_t uint64;
 
-  typedef uint8_t  uint8;
-  typedef uint16_t uint16;
-  typedef uint32_t uint32;
-  typedef uint64_t uint64;
-#endif
+  typedef std::size_t    usize;   // sizes, counts and indexes: what sizeof gives
+  typedef std::ptrdiff_t isize;   // the difference of two pointers
+  typedef std::uintptr_t uintptr; // a pointer as an integer
 
   typedef float  fp32;
   typedef double fp64;
@@ -228,19 +222,19 @@ namespace styx {
 namespace styx {
   namespace mem {
 #if defined( VECMATH_HAS_AVX512 )
-    constexpr std::size_t copy_max_width = 64;
+    constexpr usize copy_max_width = 64;
 #elif defined( VECMATH_HAS_AVX )
-    constexpr std::size_t copy_max_width = 32;
+    constexpr usize copy_max_width = 32;
 #elif defined( VECMATH_HAS_SSE2 )
-    constexpr std::size_t copy_max_width = 16;
+    constexpr usize copy_max_width = 16;
 #else
-    constexpr std::size_t copy_max_width = 8;
+    constexpr usize copy_max_width = 8;
 #endif
 
     namespace copy_detail {
-      constexpr bool pow2( std::size_t n ) { return n != 0 && ( n & ( n - 1 ) ) == 0; }
+      constexpr bool pow2( usize n ) { return n != 0 && ( n & ( n - 1 ) ) == 0; }
 
-      template <std::size_t N, typename T> inline T *aligned( T *p ) {
+      template <usize N, typename T> inline T *aligned( T *p ) {
 #if defined( __clang__ ) || defined( __GNUC__ )
         return static_cast<T *>( __builtin_assume_aligned( p, N ) );
 #else
@@ -249,7 +243,7 @@ namespace styx {
       }
 
 #if !defined( __clang__ ) && !defined( __GNUC__ )
-      template <std::size_t W> struct int_of;
+      template <usize W> struct int_of;
       template <> struct int_of<1> {
         using type = unsigned char;
       };
@@ -265,7 +259,7 @@ namespace styx {
 #endif
 
       // One piece of W bytes at d from s.
-      template <std::size_t W> inline void piece( unsigned char *d, const unsigned char *s ) {
+      template <usize W> inline void piece( unsigned char *d, const unsigned char *s ) {
 #if defined( VECMATH_HAS_AVX512 )
         if constexpr( W == 64 ) {
           _mm512_storeu_si512( d, _mm512_loadu_si512( s ) );
@@ -308,7 +302,7 @@ namespace styx {
       // data into one 128-byte store and writes that as four 32-byte pieces (a mat4 built in two
       // zmm: a vextractf64x4 per half, and no whole store); in descending order, or with a compiler
       // barrier between them, it keeps them whole. clang and gcc write them in order.
-      template <std::size_t Size, std::size_t W>
+      template <usize Size, usize W>
       inline void pieces( unsigned char *d, const unsigned char *s ) {
         if constexpr( Size >= W ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
@@ -327,11 +321,11 @@ namespace styx {
       // ending b before the end and one ending at the end, where b is V when n >= 2 V and 0 below;
       // they overlap where they meet. A block is one piece, or V / W pieces of W where V is wider
       // than W. Written from the last to the first.
-      template <std::size_t V, std::size_t W>
-      inline void quad( unsigned char *d, const unsigned char *s, std::size_t n ) {
-        constexpr std::size_t w    = V < W ? V : W;
-        std::size_t           b    = ( n & ( 2 * V ) ) / 2;
-        std::size_t           last = n - V;
+      template <usize V, usize W>
+      inline void quad( unsigned char *d, const unsigned char *s, usize n ) {
+        constexpr usize w    = V < W ? V : W;
+        usize           b    = ( n & ( 2 * V ) ) / 2;
+        usize           last = n - V;
         pieces<V, w>( d + last, s + last );
         pieces<V, w>( d + last - b, s + last - b );
         pieces<V, w>( d + b, s + b );
@@ -344,10 +338,8 @@ namespace styx {
       // (the last, middle and first byte). Copying the tail by the bits of n instead, a branch per
       // width taken or not at random, was 2-3x slower (explorations/mem_copy). For a length the
       // compiler knows (see copy) every branch folds away and only that length's blocks remain.
-      template <std::size_t W>
-      STYX_FORCE_INLINE void short_classes(
-        unsigned char *d, const unsigned char *s, std::size_t n
-      ) {
+      template <usize W>
+      STYX_FORCE_INLINE void short_classes( unsigned char *d, const unsigned char *s, usize n ) {
         if( n < 4 ) {
           if( n != 0 ) {
             piece<1>( d + n - 1, s + n - 1 );
@@ -370,15 +362,13 @@ namespace styx {
       // constant count is unrolled; below W the classes, whose branches fold. The classes' four
       // blocks of 64 at 64 to 255 bytes were 1.3-2x as slow as memcpy of the same constant, as
       // the compilers kept every overlapping store (explorations/mem_copy).
-      template <std::size_t W>
-      STYX_FORCE_INLINE void short_constant(
-        unsigned char *d, const unsigned char *s, std::size_t n
-      ) {
+      template <usize W>
+      STYX_FORCE_INLINE void short_constant( unsigned char *d, const unsigned char *s, usize n ) {
         if( n < W ) {
           short_classes<W>( d, s, n );
           return;
         }
-        std::size_t i = 0;
+        usize i = 0;
         for( ; i + W <= n; i += W ) {
           piece<W>( d + i, s + i );
         }
@@ -390,8 +380,8 @@ namespace styx {
       // short_classes kept out of line, as a C runtime's memcpy is a call: inlined, clang stopped
       // inlining a string builder's append around it, which cost more than the call
       // (explorations/arena_string).
-      template <std::size_t W>
-      STYX_NOINLINE void short_n( unsigned char *d, const unsigned char *s, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE void short_n( unsigned char *d, const unsigned char *s, usize n ) {
 #if defined( VECMATH_HAS_AVX512 )
         // At v4 everything below 64 bytes is one masked load and one masked store, which touch
         // nothing past n: no branch on the length below 64 (0 to 63 random bytes 0.9-1.1 ns
@@ -413,8 +403,7 @@ namespace styx {
 
       // One piece of W bytes with a non-temporal store; d is W-byte aligned. Without SSE2 (the
       // scalar level) a plain piece.
-      template <std::size_t W>
-      inline void stream_piece( unsigned char *d, const unsigned char *s ) {
+      template <usize W> inline void stream_piece( unsigned char *d, const unsigned char *s ) {
 #if defined( VECMATH_HAS_AVX512 )
         if constexpr( W == 64 ) {
           _mm512_stream_si512( reinterpret_cast<__m512i *>( d ), _mm512_loadu_si512( s ) );
@@ -444,7 +433,7 @@ namespace styx {
         }
       }
 
-      template <std::size_t W, bool Stream>
+      template <usize W, bool Stream>
       inline void body_piece( unsigned char *d, const unsigned char *s ) {
         if constexpr( Stream ) {
           stream_piece<W>( d, s );
@@ -456,14 +445,14 @@ namespace styx {
       // The large path backwards, for n >= 4 W: an unaligned piece at the end, then pieces down
       // from dst's last W-byte boundary, four per loop, and a first piece at the start
       // (overlapping). See large for when it is used.
-      template <std::size_t W>
-      inline void large_back( unsigned char *d, const unsigned char *s, std::size_t n ) {
+      template <usize W>
+      inline void large_back( unsigned char *d, const unsigned char *s, usize n ) {
         unsigned char       *d_start = d;
         const unsigned char *s_start = s;
         d += n;
         s += n;
         piece<W>( d - W, s - W );
-        std::size_t skip = ( ( reinterpret_cast<std::size_t>( d ) - 1 ) & ( W - 1 ) ) + 1;
+        usize skip = ( ( reinterpret_cast<usize>( d ) - 1 ) & ( W - 1 ) ) + 1;
         d -= skip;
         s -= skip;
         n -= skip;
@@ -500,23 +489,23 @@ namespace styx {
       //
       // Kept out of line: inlined, clang saved the registers it needs on every copy, short ones
       // too (0.3-0.5 ns of a 1-4 ns short copy).
-      template <std::size_t W, bool Stream>
-      STYX_NOINLINE void large( unsigned char *d, const unsigned char *s, std::size_t n ) {
-        std::size_t at = reinterpret_cast<std::size_t>( d );
+      template <usize W, bool Stream>
+      STYX_NOINLINE void large( unsigned char *d, const unsigned char *s, usize n ) {
+        usize at = reinterpret_cast<usize>( d );
         if constexpr( !Stream ) {
-          std::size_t ahead = ( at - reinterpret_cast<std::size_t>( s ) ) & 4095;
+          usize ahead = ( at - reinterpret_cast<usize>( s ) ) & 4095;
           if( ahead != 0 && ahead < 64 ) {
             if( n >= 4096 && n <= 16384 ) {
               large_back<W>( d, s, n );
               return;
             }
-            at = reinterpret_cast<std::size_t>( s );
+            at = reinterpret_cast<usize>( s );
           }
         }
         unsigned char       *d_end = d + n;
         const unsigned char *s_end = s + n;
         piece<W>( d, s );
-        std::size_t skip = W - ( at & ( W - 1 ) );
+        usize skip = W - ( at & ( W - 1 ) );
         d += skip;
         s += skip;
         n -= skip;
@@ -541,30 +530,30 @@ namespace styx {
     } // namespace copy_detail
 
     // From this many bytes the run-time copy takes the large path (explorations/mem_copy).
-    constexpr std::size_t copy_large_min = 256;
+    constexpr usize copy_large_min = 256;
     static_assert(
       copy_large_min >= 4 * copy_max_width && copy_large_min <= 256,
       "mem::copy: the large path needs 4 pieces, and short_n copies below 256 bytes"
     );
 
-    template <std::size_t Size, std::size_t MaxWidth = copy_max_width, std::size_t Align = 1>
+    template <usize Size, usize MaxWidth = copy_max_width, usize Align = 1>
     inline void copy( void *dst, const void *src ) {
       static_assert( copy_detail::pow2( MaxWidth ), "mem::copy: MaxWidth must be a power of two" );
       static_assert( copy_detail::pow2( Align ), "mem::copy: Align must be a power of two" );
-      constexpr std::size_t w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
-      unsigned char        *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
-      const unsigned char  *s =
+      constexpr usize      w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
+      unsigned char       *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
+      const unsigned char *s =
         copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
       copy_detail::pieces<Size, w>( d, s );
     }
 
-    template <std::size_t MaxWidth = copy_max_width, std::size_t Align = 1>
-    inline void copy( void *dst, const void *src, std::size_t n ) {
+    template <usize MaxWidth = copy_max_width, usize Align = 1>
+    inline void copy( void *dst, const void *src, usize n ) {
       static_assert( copy_detail::pow2( MaxWidth ), "mem::copy: MaxWidth must be a power of two" );
       static_assert( copy_detail::pow2( Align ), "mem::copy: Align must be a power of two" );
-      constexpr std::size_t w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
-      unsigned char        *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
-      const unsigned char  *s =
+      constexpr usize      w = MaxWidth < copy_max_width ? MaxWidth : copy_max_width;
+      unsigned char       *d = copy_detail::aligned<Align>( static_cast<unsigned char *>( dst ) );
+      const unsigned char *s =
         copy_detail::aligned<Align>( static_cast<const unsigned char *>( src ) );
 #if defined( __clang__ ) || defined( __GNUC__ )
       // A length the compiler knows after inlining (a literal's, a constant separator's) is copied
@@ -583,10 +572,10 @@ namespace styx {
       copy_detail::short_n<w>( d, s, n );
     }
 
-    inline void copy_stream( void *dst, const void *src, std::size_t n ) {
-      constexpr std::size_t w = copy_max_width;
-      unsigned char        *d = static_cast<unsigned char *>( dst );
-      const unsigned char  *s = static_cast<const unsigned char *>( src );
+    inline void copy_stream( void *dst, const void *src, usize n ) {
+      constexpr usize      w = copy_max_width;
+      unsigned char       *d = static_cast<unsigned char *>( dst );
+      const unsigned char *s = static_cast<const unsigned char *>( src );
       if( n >= 4 * w ) {
         copy_detail::large<w, true>( d, s, n );
         return;
@@ -632,8 +621,8 @@ namespace styx {
       std::abort();
     }
 
-    inline void check_align( const void *p, std::size_t align, const char *type ) {
-      if( reinterpret_cast<std::uintptr_t>( p ) % align != 0 ) {
+    inline void check_align( const void *p, usize align, const char *type ) {
+      if( reinterpret_cast<uintptr>( p ) % align != 0 ) {
         char msg[192];
         std::snprintf(
           msg, sizeof msg, "styx: %s at %p is not %u-byte aligned (%s needs alignas(%u) storage)",
@@ -1396,8 +1385,8 @@ namespace styx {
 #else
       // The bits of a double, and back.
       union f64_bits {
-        fp64     d;
-        uint64_t u;
+        fp64   d;
+        uint64 u;
       };
 
       // The same operations in plain doubles and integers, for the scalar build (no SSE
@@ -1411,10 +1400,10 @@ namespace styx {
       // on random ones, against 4.2 for the SSE2 code on both).
       STYX_FORCE_INLINE sincos_res64 sincos_poly( fp64 angle ) {
         f64_bits a;
-        a.d               = angle;
-        uint64_t sign_sin = a.u & 0x8000000000000000ull;
-        fp64     x        = std::fabs( angle );
-        uint64_t j        = ( uint64_t( int32_t( x * FOPI ) ) + 1 ) & ~uint64_t( 1 ); // even
+        a.d             = angle;
+        uint64 sign_sin = a.u & 0x8000000000000000ull;
+        fp64   x        = std::fabs( angle );
+        uint64 j        = ( uint64( int32( x * FOPI ) ) + 1 ) & ~uint64( 1 ); // even
         // j as a double, exactly: j in the low bits of 2^52, then 2^52 subtracted. Not
         // fp64( j ): that is cvtsi2sd, which writes only the low half of its register, and where
         // clang picks a register the function got untouched from its caller, the conversion
@@ -1438,8 +1427,8 @@ namespace styx {
 #endif
 
         sign_sin ^= ( j & 4 ) << 61;
-        uint64_t sign_cos = ( ~( j - 2 ) & 4 ) << 61;
-        uint64_t poly     = ( ( j & 2 ) >> 1 ) - 1; // all ones in octants 0, 1 (mod 4)
+        uint64 sign_cos = ( ~( j - 2 ) & 4 ) << 61;
+        uint64 poly     = ( ( j & 2 ) >> 1 ) - 1; // all ones in octants 0, 1 (mod 4)
 
         fp64 z  = x * x;
         fp64 yc = C0;

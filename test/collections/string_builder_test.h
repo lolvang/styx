@@ -15,20 +15,20 @@ namespace styx {
     using str_test::text;
 
     // N letters and a zero, as a literal of N letters is.
-    template <std::size_t N> struct letters {
+    template <usize N> struct letters {
       char z[N + 1];
       constexpr letters() : z{} {
-        for( std::size_t i = 0; i < N; ++i ) {
+        for( usize i = 0; i < N; ++i ) {
           z[i] = char( 'a' + ( i * 7 + N ) % 26 );
         }
       }
     };
 
     // append of a char array of N letters, after a prefix of each length up to 70 bytes.
-    template <std::size_t N> bool appends_array() {
+    template <usize N> bool appends_array() {
       static constexpr letters<N> l{};
       const std::string           want( l.z, N );
-      for( std::size_t k = 0; k < 70; ++k ) {
+      for( usize k = 0; k < 70; ++k ) {
         mem::growing_arena a( 4096, 4096, 1 << 20 );
         string_builder     b( a );
         const std::string  prefix( k, '-' );
@@ -42,7 +42,7 @@ namespace styx {
       return true;
     }
 
-    template <std::size_t... Ns> int array_failures( std::index_sequence<Ns...> ) {
+    template <usize... Ns> int array_failures( std::index_sequence<Ns...> ) {
       return ( ( appends_array<Ns>() ? 0 : 1 ) + ... + 0 );
     }
 

@@ -47,13 +47,13 @@ struct particle {
   float life;
 }; // 32 bytes, trivially copyable
 
-inline particle make_particle( std::size_t i ) {
+inline particle make_particle( usize i ) {
   return particle{ { float( i ), 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, int( i ), 1.0f };
 }
 
-template <class T> T        make( std::size_t i );
-template <> inline particle make<particle>( std::size_t i ) { return make_particle( i ); }
-template <> inline mat4     make<mat4>( std::size_t i ) { return mat4( double( i ) ); } // 128 bytes
+template <class T> T        make( usize i );
+template <> inline particle make<particle>( usize i ) { return make_particle( i ); }
+template <> inline mat4     make<mat4>( usize i ) { return mat4( double( i ) ); } // 128 bytes
 
 volatile unsigned char g_sink; // keeps each fill's result alive
 
@@ -63,14 +63,14 @@ template <class T> void sink( const T *p ) {
 
 // What every method of one element type and array size works on.
 template <class T> struct context {
-  std::size_t           n;
+  usize                 n;
   T                    *src; // n elements to copy from
   T                    *dst; // the shared destination buffer, n elements
   typed_buffer_arena<T> typed;
   buffer_arena          untyped;
   std::vector<T>        vec;
 
-  context( std::size_t count, T *source, T *dest )
+  context( usize count, T *source, T *dest )
   : n( count ), src( source ), dst( dest ), typed( dest, count ),
     untyped( dest, count * sizeof( T ) ) {
     vec.reserve( count );
@@ -87,7 +87,7 @@ template <class T> NOINL void kit_push_array_copy( context<T> &c ) {
 template <class T> NOINL void kit_push_each_copy( context<T> &c ) {
   c.typed.reset();
   T *last = nullptr;
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     last = c.typed.push( c.src[i] );
   }
   sink( last );
@@ -96,7 +96,7 @@ template <class T> NOINL void kit_push_each_copy( context<T> &c ) {
 template <class T> NOINL void kit_array_then_assign( context<T> &c ) {
   c.typed.reset();
   T *d = c.typed.push_array( c.n );
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     d[i] = c.src[i];
   }
   sink( d + c.n - 1 );
@@ -135,7 +135,7 @@ template <class T> NOINL void kit_raw_memcpy( context<T> &c ) {
 template <class T> NOINL void kit_push_each_make( context<T> &c ) {
   c.typed.reset();
   T *last = nullptr;
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     last = c.typed.push( make<T>( i ) );
   }
   sink( last );
@@ -144,7 +144,7 @@ template <class T> NOINL void kit_push_each_make( context<T> &c ) {
 template <class T> NOINL void kit_array_then_write( context<T> &c ) {
   c.typed.reset();
   T *d = c.typed.push_array( c.n );
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     d[i] = make<T>( i );
   }
   sink( d + c.n - 1 );
@@ -153,7 +153,7 @@ template <class T> NOINL void kit_array_then_write( context<T> &c ) {
 template <class T> NOINL void kit_zeroed_then_write( context<T> &c ) {
   c.typed.reset();
   T *d = c.typed.push_array_zeroed( c.n );
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     d[i] = make<T>( i );
   }
   sink( d + c.n - 1 );
@@ -162,7 +162,7 @@ template <class T> NOINL void kit_zeroed_then_write( context<T> &c ) {
 template <class T> NOINL void kit_untyped_each_make( context<T> &c ) {
   c.untyped.reset();
   T *last = nullptr;
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     last = c.untyped.push( make<T>( i ) );
   }
   sink( last );
@@ -170,14 +170,14 @@ template <class T> NOINL void kit_untyped_each_make( context<T> &c ) {
 
 template <class T> NOINL void kit_vector_push_back( context<T> &c ) {
   c.vec.clear();
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     c.vec.push_back( make<T>( i ) );
   }
   sink( c.vec.data() + c.n - 1 );
 }
 
 template <class T> NOINL void kit_raw_write( context<T> &c ) {
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     c.dst[i] = make<T>( i );
   }
   sink( c.dst + c.n - 1 );
@@ -188,13 +188,13 @@ template <class T> NOINL void kit_raw_write( context<T> &c ) {
 // ns per element of the fastest of `reps` samples. A sample is enough fills to write at least
 // 8 MiB, so a small array's sample is long against the clock's tick (100 ns on Windows).
 template <class T> double time_fill( void ( *fill )( context<T> & ), context<T> &c, int reps ) {
-  using clock             = std::chrono::steady_clock;
-  const std::size_t bytes = c.n * sizeof( T );
-  const std::size_t fills = bytes >= ( 8u << 20 ) ? 1 : ( 8u << 20 ) / bytes;
-  double            best  = 1e30;
+  using clock       = std::chrono::steady_clock;
+  const usize bytes = c.n * sizeof( T );
+  const usize fills = bytes >= ( 8u << 20 ) ? 1 : ( 8u << 20 ) / bytes;
+  double      best  = 1e30;
   for( int r = 0; r < reps; ++r ) {
     const clock::time_point t0 = clock::now();
-    for( std::size_t f = 0; f < fills; ++f ) {
+    for( usize f = 0; f < fills; ++f ) {
       fill( c );
     }
     const clock::time_point t1 = clock::now();
@@ -229,12 +229,12 @@ void run_group( const char *title, const method<T> *methods, int count, context<
   }
 }
 
-template <class T> void run_type( const char *type_name, std::size_t bytes, int reps ) {
-  const std::size_t    n = bytes / sizeof( T );
+template <class T> void run_type( const char *type_name, usize bytes, int reps ) {
+  const usize          n = bytes / sizeof( T );
   typed_fixed_arena<T> src_arena( n );
   typed_fixed_arena<T> dst_arena( n );
   T                   *src = src_arena.push_array( n );
-  for( std::size_t i = 0; i < n; ++i ) {
+  for( usize i = 0; i < n; ++i ) {
     src[i] = make<T>( i + 1 );
   }
   T         *dst = dst_arena.push_array( n );
@@ -279,9 +279,9 @@ int main() {
     "element / ns per element (the better run), higher is better. x <first> = this method's ns\n"
     "/ the group's first method's ns (run 1), below 1 = faster.\n"
   );
-  const std::size_t in_l2   = 256 * 1024;        // fits in L2
-  const std::size_t in_l3   = 8 * 1024 * 1024;   // beyond L2, in L3
-  const std::size_t in_dram = 256 * 1024 * 1024; // well beyond L3: limited by memory
+  const usize in_l2   = 256 * 1024;        // fits in L2
+  const usize in_l3   = 8 * 1024 * 1024;   // beyond L2, in L3
+  const usize in_dram = 256 * 1024 * 1024; // well beyond L3: limited by memory
   run_type<particle>( "particle", in_l2, 100 );
   run_type<mat4>( "mat4", in_l2, 100 );
   run_type<particle>( "particle", in_l3, 20 );

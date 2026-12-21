@@ -55,12 +55,12 @@ struct particle {
   float life;
 }; // 32 bytes, trivially copyable
 
-template <class T> T             make( std::size_t i );
-template <> inline std::uint32_t make<std::uint32_t>( std::size_t i ) { return std::uint32_t( i ); }
-template <> inline particle      make<particle>( std::size_t i ) {
+template <class T> T        make( usize i );
+template <> inline uint32   make<uint32>( usize i ) { return uint32( i ); }
+template <> inline particle make<particle>( usize i ) {
   return particle{ { float( i ), 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, int( i ), 1.0f };
 }
-template <> inline mat4 make<mat4>( std::size_t i ) { return mat4( double( i ) ); } // 128 bytes
+template <> inline mat4 make<mat4>( usize i ) { return mat4( double( i ) ); } // 128 bytes
 
 volatile unsigned char g_sink;
 
@@ -72,12 +72,12 @@ template <class T> void sink( const T *p ) {
 
 // A bump arena over one block of a styx fixed_arena. extend() grows the last allocation in place.
 struct bump {
-  char       *base;
-  std::size_t pos;
-  std::size_t cap;
+  char *base;
+  usize pos;
+  usize cap;
 
-  void *push( std::size_t bytes, std::size_t align ) {
-    std::size_t at = ( pos + align - 1 ) & ~( align - 1 );
+  void *push( usize bytes, usize align ) {
+    usize at = ( pos + align - 1 ) & ~( align - 1 );
     if( at + bytes > cap ) {
       std::puts( "bump arena full" );
       std::abort();
@@ -86,11 +86,11 @@ struct bump {
     return base + at;
   }
   // Whether the block at p of `bytes` ends at the position; if so, it now holds `new_bytes`.
-  bool extend( void *p, std::size_t bytes, std::size_t new_bytes ) {
+  bool extend( void *p, usize bytes, usize new_bytes ) {
     if( static_cast<char *>( p ) + bytes != base + pos ) {
       return false;
     }
-    std::size_t at = std::size_t( static_cast<char *>( p ) - base );
+    usize at = usize( static_cast<char *>( p ) - base );
     if( at + new_bytes > cap ) {
       return false;
     }
@@ -104,14 +104,14 @@ enum class relocate { bytes, per_element };
 
 // Num / Den is the growth factor.
 template <class T, grow G, relocate M, int Num, int Den> struct arena_array {
-  T          *data = nullptr;
-  std::size_t n    = 0;
-  std::size_t cap  = 0;
-  bump       *a;
+  T    *data = nullptr;
+  usize n    = 0;
+  usize cap  = 0;
+  bump *a;
 
   explicit arena_array( bump &arena ) : a( &arena ) {}
 
-  NOINL void grow_to( std::size_t new_cap ) {
+  NOINL void grow_to( usize new_cap ) {
     if(
       G == grow::in_place && data != nullptr &&
       a->extend( data, cap * sizeof( T ), new_cap * sizeof( T ) )
@@ -123,7 +123,7 @@ template <class T, grow G, relocate M, int Num, int Den> struct arena_array {
     if( M == relocate::bytes ) {
       mem::copy( static_cast<void *>( p ), data, n * sizeof( T ) );
     } else {
-      for( std::size_t i = 0; i < n; ++i ) {
+      for( usize i = 0; i < n; ++i ) {
         new( p + i ) T( data[i] );
       }
     }
@@ -132,7 +132,7 @@ template <class T, grow G, relocate M, int Num, int Den> struct arena_array {
   }
   void push( const T &v ) {
     if( n == cap ) {
-      std::size_t c = cap * Num / Den;
+      usize c = cap * Num / Den;
       grow_to( c > cap + 4 ? c : cap + 4 );
     }
     new( data + n ) T( v );
@@ -143,27 +143,27 @@ template <class T, grow G, relocate M, int Num, int Den> struct arena_array {
 
 // Elements in fixed blocks of about BlockBytes (a power of two of elements) on the bump arena,
 // with a directory of block pointers that doubles (copying the pointers) when it is full.
-template <class T, std::size_t BlockBytes> struct block_array {
-  static constexpr std::size_t per = [] {
-    std::size_t e = 1;
+template <class T, usize BlockBytes> struct block_array {
+  static constexpr usize per = [] {
+    usize e = 1;
     while( e * 2 * sizeof( T ) <= BlockBytes ) {
       e *= 2;
     }
     return e;
   }();
-  T         **dir     = nullptr;
-  std::size_t blocks  = 0;
-  std::size_t dir_cap = 0;
-  std::size_t n       = 0;
-  bump       *a;
+  T   **dir     = nullptr;
+  usize blocks  = 0;
+  usize dir_cap = 0;
+  usize n       = 0;
+  bump *a;
 
   explicit block_array( bump &arena ) : a( &arena ) {}
 
   NOINL void add_block() {
     if( blocks == dir_cap ) {
-      const std::size_t c = dir_cap ? dir_cap * 2 : 4;
-      T               **d = static_cast<T **>( a->push( c * sizeof( T * ), alignof( T * ) ) );
-      for( std::size_t i = 0; i < blocks; ++i ) {
+      const usize c = dir_cap ? dir_cap * 2 : 4;
+      T         **d = static_cast<T **>( a->push( c * sizeof( T * ), alignof( T * ) ) );
+      for( usize i = 0; i < blocks; ++i ) {
         d[i] = dir[i];
       }
       dir     = d;
@@ -186,23 +186,23 @@ template <class T, std::size_t BlockBytes> struct block_array {
 constexpr int interleaved_arrays = 8;
 
 template <class T> struct context {
-  std::size_t                         total;  // elements per fill
-  std::vector<std::size_t>            sizes;  // many_small: each array's size
+  usize                               total;  // elements per fill
+  std::vector<usize>                  sizes;  // many_small: each array's size
   fixed_arena                         memory; // the bump arena's block
   bump                                b;
   std::vector<T>                      reused[interleaved_arrays];
   std::vector<typed_growing_arena<T>> dedicated;
-  std::size_t                         used = 0; // bytes held after the last fill
+  usize                               used = 0; // bytes held after the last fill
 
-  context( std::size_t n, std::size_t bytes ) : total( n ), memory( bytes ) {
-    b.base          = static_cast<char *>( memory.push_bytes( bytes - 4096, 64 ) );
-    b.pos           = 0;
-    b.cap           = bytes - 4096;
-    std::uint32_t r = 12345;
-    for( std::size_t left = n; left > 0; ) {
-      r             = r * 1664525u + 1013904223u;
-      std::size_t s = 1 + ( r >> 8 ) % 200;
-      s             = s < left ? s : left;
+  context( usize n, usize bytes ) : total( n ), memory( bytes ) {
+    b.base   = static_cast<char *>( memory.push_bytes( bytes - 4096, 64 ) );
+    b.pos    = 0;
+    b.cap    = bytes - 4096;
+    uint32 r = 12345;
+    for( usize left = n; left > 0; ) {
+      r       = r * 1664525u + 1013904223u;
+      usize s = 1 + ( r >> 8 ) % 200;
+      s       = s < left ? s : left;
       sizes.push_back( s );
       left -= s;
     }
@@ -212,7 +212,7 @@ template <class T> struct context {
 enum class pattern { single, interleaved, many_small };
 
 // The arrays each pattern builds: how many and their sizes.
-template <class T> std::size_t array_count( const context<T> &c, pattern p ) {
+template <class T> usize array_count( const context<T> &c, pattern p ) {
   return p == pattern::single ? 1 : p == pattern::interleaved ? interleaved_arrays : c.sizes.size();
 }
 
@@ -221,10 +221,10 @@ template <class T> std::size_t array_count( const context<T> &c, pattern p ) {
 // Pushes the pattern into arrays made by make_array( i ), calling push( array, value ).
 template <class T, class A, class Make>
 void fill_pattern( context<T> &c, pattern p, Make make_array ) {
-  std::size_t k = 0;
+  usize k = 0;
   if( p == pattern::single ) {
     A a = make_array( 0 );
-    for( std::size_t i = 0; i < c.total; ++i ) {
+    for( usize i = 0; i < c.total; ++i ) {
       a.push( make<T>( i ) );
     }
     sink( a.last() );
@@ -232,14 +232,14 @@ void fill_pattern( context<T> &c, pattern p, Make make_array ) {
     A arrays[interleaved_arrays] = { make_array( 0 ), make_array( 1 ), make_array( 2 ),
                                      make_array( 3 ), make_array( 4 ), make_array( 5 ),
                                      make_array( 6 ), make_array( 7 ) };
-    for( std::size_t i = 0; i < c.total; ++i ) {
+    for( usize i = 0; i < c.total; ++i ) {
       arrays[i % interleaved_arrays].push( make<T>( i ) );
     }
     sink( arrays[0].last() );
   } else {
-    for( std::size_t s = 0; s < c.sizes.size(); ++s ) {
+    for( usize s = 0; s < c.sizes.size(); ++s ) {
       A a = make_array( s );
-      for( std::size_t i = 0; i < c.sizes[s]; ++i ) {
+      for( usize i = 0; i < c.sizes[s]; ++i ) {
         a.push( make<T>( k++ ) );
       }
       sink( a.last() );
@@ -251,14 +251,14 @@ template <class T, grow G, relocate M, int Num, int Den>
 NOINL void kit_arena_fill( context<T> &c, pattern p ) {
   using A = arena_array<T, G, M, Num, Den>;
   c.b.pos = 0;
-  fill_pattern<T, A>( c, p, [&]( std::size_t ) { return A( c.b ); } );
+  fill_pattern<T, A>( c, p, [&]( usize ) { return A( c.b ); } );
   c.used = c.b.pos;
 }
 
-template <class T, std::size_t BlockBytes> NOINL void kit_block_fill( context<T> &c, pattern p ) {
+template <class T, usize BlockBytes> NOINL void kit_block_fill( context<T> &c, pattern p ) {
   using A = block_array<T, BlockBytes>;
   c.b.pos = 0;
-  fill_pattern<T, A>( c, p, [&]( std::size_t ) { return A( c.b ); } );
+  fill_pattern<T, A>( c, p, [&]( usize ) { return A( c.b ); } );
   c.used = c.b.pos;
 }
 
@@ -270,17 +270,17 @@ template <class T> struct vec {
 };
 
 template <class T> NOINL void kit_vector_new( context<T> &c, pattern p ) {
-  std::size_t used = 0;
+  usize used = 0;
   if( p == pattern::single ) {
     std::vector<T> v;
-    for( std::size_t i = 0; i < c.total; ++i ) {
+    for( usize i = 0; i < c.total; ++i ) {
       v.push_back( make<T>( i ) );
     }
     sink( &v.back() );
     used = v.capacity() * sizeof( T );
   } else if( p == pattern::interleaved ) {
     std::vector<T> v[interleaved_arrays];
-    for( std::size_t i = 0; i < c.total; ++i ) {
+    for( usize i = 0; i < c.total; ++i ) {
       v[i % interleaved_arrays].push_back( make<T>( i ) );
     }
     sink( &v[0].back() );
@@ -288,10 +288,10 @@ template <class T> NOINL void kit_vector_new( context<T> &c, pattern p ) {
       used += v[k].capacity() * sizeof( T );
     }
   } else {
-    std::size_t k = 0;
-    for( std::size_t s = 0; s < c.sizes.size(); ++s ) {
+    usize k = 0;
+    for( usize s = 0; s < c.sizes.size(); ++s ) {
       std::vector<T> v;
-      for( std::size_t i = 0; i < c.sizes[s]; ++i ) {
+      for( usize i = 0; i < c.sizes[s]; ++i ) {
         v.push_back( make<T>( k++ ) );
       }
       sink( &v.back() );
@@ -304,12 +304,12 @@ template <class T> NOINL void kit_vector_new( context<T> &c, pattern p ) {
 template <class T> NOINL void kit_vector_reused( context<T> &c, pattern p ) {
   // many_small reuses one vector per array slot of the interleaved set, round-robin: the
   // capacities settle at the largest sizes, as a reused vector's would.
-  std::size_t k = 0, used = 0;
+  usize k = 0, used = 0;
   if( p == pattern::many_small ) {
-    for( std::size_t s = 0; s < c.sizes.size(); ++s ) {
+    for( usize s = 0; s < c.sizes.size(); ++s ) {
       std::vector<T> &v = c.reused[s % interleaved_arrays];
       v.clear();
-      for( std::size_t i = 0; i < c.sizes[s]; ++i ) {
+      for( usize i = 0; i < c.sizes[s]; ++i ) {
         v.push_back( make<T>( k++ ) );
       }
       sink( &v.back() );
@@ -319,8 +319,8 @@ template <class T> NOINL void kit_vector_reused( context<T> &c, pattern p ) {
     for( int a = 0; a < arrays; ++a ) {
       c.reused[a].clear();
     }
-    for( std::size_t i = 0; i < c.total; ++i ) {
-      c.reused[i % std::size_t( arrays )].push_back( make<T>( i ) );
+    for( usize i = 0; i < c.total; ++i ) {
+      c.reused[i % usize( arrays )].push_back( make<T>( i ) );
     }
     sink( &c.reused[0].back() );
   }
@@ -331,11 +331,11 @@ template <class T> NOINL void kit_vector_reused( context<T> &c, pattern p ) {
 }
 
 template <class T> NOINL void kit_vector_reserved( context<T> &c, pattern p ) {
-  std::size_t used = 0;
+  usize used = 0;
   if( p == pattern::single ) {
     std::vector<T> v;
     v.reserve( c.total );
-    for( std::size_t i = 0; i < c.total; ++i ) {
+    for( usize i = 0; i < c.total; ++i ) {
       v.push_back( make<T>( i ) );
     }
     sink( &v.back() );
@@ -345,7 +345,7 @@ template <class T> NOINL void kit_vector_reserved( context<T> &c, pattern p ) {
     for( int k = 0; k < interleaved_arrays; ++k ) {
       v[k].reserve( ( c.total + interleaved_arrays - 1 ) / interleaved_arrays );
     }
-    for( std::size_t i = 0; i < c.total; ++i ) {
+    for( usize i = 0; i < c.total; ++i ) {
       v[i % interleaved_arrays].push_back( make<T>( i ) );
     }
     sink( &v[0].back() );
@@ -353,11 +353,11 @@ template <class T> NOINL void kit_vector_reserved( context<T> &c, pattern p ) {
       used += v[k].capacity() * sizeof( T );
     }
   } else {
-    std::size_t k = 0;
-    for( std::size_t s = 0; s < c.sizes.size(); ++s ) {
+    usize k = 0;
+    for( usize s = 0; s < c.sizes.size(); ++s ) {
       std::vector<T> v;
       v.reserve( c.sizes[s] );
-      for( std::size_t i = 0; i < c.sizes[s]; ++i ) {
+      for( usize i = 0; i < c.sizes[s]; ++i ) {
         v.push_back( make<T>( k++ ) );
       }
       sink( &v.back() );
@@ -378,10 +378,10 @@ template <class T> NOINL void kit_dedicated_fill( context<T> &c, pattern p ) {
   for( typed_growing_arena<T> &a : c.dedicated ) {
     a.reset();
   }
-  fill_pattern<T, dedicated_array<T>>( c, p, [&]( std::size_t i ) {
+  fill_pattern<T, dedicated_array<T>>( c, p, [&]( usize i ) {
     return dedicated_array<T>{ &c.dedicated[i] };
   } );
-  std::size_t used = 0;
+  usize used = 0;
   for( typed_growing_arena<T> &a : c.dedicated ) {
     used += a.committed() * sizeof( T );
   }
@@ -391,29 +391,29 @@ template <class T> NOINL void kit_dedicated_fill( context<T> &c, pattern p ) {
 template <class T> NOINL void kit_known_size( context<T> &c, pattern p ) {
   c.b.pos = 0;
   if( p == pattern::many_small ) {
-    std::size_t k = 0;
-    for( std::size_t s = 0; s < c.sizes.size(); ++s ) {
+    usize k = 0;
+    for( usize s = 0; s < c.sizes.size(); ++s ) {
       T *d = static_cast<T *>( c.b.push( c.sizes[s] * sizeof( T ), alignof( T ) ) );
-      for( std::size_t i = 0; i < c.sizes[s]; ++i ) {
+      for( usize i = 0; i < c.sizes[s]; ++i ) {
         new( d + i ) T( make<T>( k++ ) );
       }
       sink( d + c.sizes[s] - 1 );
     }
   } else if( p == pattern::single ) {
     T *d = static_cast<T *>( c.b.push( c.total * sizeof( T ), alignof( T ) ) );
-    for( std::size_t i = 0; i < c.total; ++i ) {
+    for( usize i = 0; i < c.total; ++i ) {
       new( d + i ) T( make<T>( i ) );
     }
     sink( d + c.total - 1 );
   } else {
     // the same order of writes as the interleaved pushes: element i goes to array i % 8
-    const std::size_t per = ( c.total + interleaved_arrays - 1 ) / interleaved_arrays;
-    T                *d[interleaved_arrays];
+    const usize per = ( c.total + interleaved_arrays - 1 ) / interleaved_arrays;
+    T          *d[interleaved_arrays];
     for( int a = 0; a < interleaved_arrays; ++a ) {
       d[a] = static_cast<T *>( c.b.push( per * sizeof( T ), alignof( T ) ) );
     }
-    std::size_t at = 0;
-    for( std::size_t i = 0; i < c.total; at += 1 ) {
+    usize at = 0;
+    for( usize i = 0; i < c.total; at += 1 ) {
       for( int a = 0; a < interleaved_arrays && i < c.total; ++a, ++i ) {
         new( d[a] + at ) T( make<T>( i ) );
       }
@@ -433,13 +433,13 @@ template <class T> struct method {
 // ns per element of the fastest of `reps` samples; a sample pushes at least 8 MiB.
 template <class T>
 double time_fill( void ( *fill )( context<T> &, pattern ), context<T> &c, pattern p, int reps ) {
-  using clock             = std::chrono::steady_clock;
-  const std::size_t bytes = c.total * sizeof( T );
-  const std::size_t fills = bytes >= ( 8u << 20 ) ? 1 : ( 8u << 20 ) / bytes;
-  double            best  = 1e30;
+  using clock       = std::chrono::steady_clock;
+  const usize bytes = c.total * sizeof( T );
+  const usize fills = bytes >= ( 8u << 20 ) ? 1 : ( 8u << 20 ) / bytes;
+  double      best  = 1e30;
   for( int r = 0; r < reps; ++r ) {
     const clock::time_point t0 = clock::now();
-    for( std::size_t f = 0; f < fills; ++f ) {
+    for( usize f = 0; f < fills; ++f ) {
       fill( c, p );
     }
     const clock::time_point t1 = clock::now();
@@ -477,10 +477,10 @@ const char *pattern_name( pattern p ) {
 
 // The element count for about `bytes` of data: 3/4 of a power of two, so the final capacity of
 // a doubling array isn't an exact fit (that would hide the unused capacity at its end).
-template <class T> std::size_t elements( std::size_t bytes ) { return bytes / sizeof( T ) * 3 / 4; }
+template <class T> usize elements( usize bytes ) { return bytes / sizeof( T ) * 3 / 4; }
 
-template <class T> void run_growth( const char *type_name, std::size_t bytes, int reps ) {
-  const std::size_t n = elements<T>( bytes );
+template <class T> void run_growth( const char *type_name, usize bytes, int reps ) {
+  const usize n = elements<T>( bytes );
   // 5x: copy_x2 leaves about 3x; plus a 16 KiB block per many_small array (about n / 100 of
   // them, here n / 80)
   context<T> c( n, 5 * bytes + ( n / 80 + 16 ) * ( 16384 + 128 ) + ( 1u << 20 ) );
@@ -501,16 +501,16 @@ template <class T> void run_growth( const char *type_name, std::size_t bytes, in
   const pattern patterns[] = { pattern::single, pattern::interleaved, pattern::many_small };
   for( pattern p : patterns ) {
     // one dedicated arena per array; many_small only while that stays a few thousand arenas
-    std::size_t arrays = array_count( c, p );
-    int         count  = int( sizeof methods / sizeof methods[0] );
+    usize arrays = array_count( c, p );
+    int   count  = int( sizeof methods / sizeof methods[0] );
     c.dedicated.clear();
     for( std::vector<T> &v : c.reused ) {
       std::vector<T>().swap( v ); // each pattern starts with empty reused vectors
     }
     if( arrays <= 8192 ) {
       c.dedicated.reserve( arrays );
-      std::size_t per = p == pattern::many_small ? 200 : ( n + arrays - 1 ) / arrays;
-      for( std::size_t a = 0; a < arrays; ++a ) {
+      usize per = p == pattern::many_small ? 200 : ( n + arrays - 1 ) / arrays;
+      for( usize a = 0; a < arrays; ++a ) {
         c.dedicated.emplace_back( 1, 4096 / sizeof( T ) + 1, per );
       }
     }
@@ -531,9 +531,9 @@ template <class T> void run_growth( const char *type_name, std::size_t bytes, in
   }
 }
 
-template <class T> void run_moves( const char *type_name, std::size_t bytes, int reps ) {
-  const std::size_t n = elements<T>( bytes );
-  context<T>        c( n, 4 * bytes + ( 1u << 20 ) );
+template <class T> void run_moves( const char *type_name, usize bytes, int reps ) {
+  const usize n = elements<T>( bytes );
+  context<T>  c( n, 4 * bytes + ( 1u << 20 ) );
   // clang-format off
   const method<T> methods[] = {
     { "copy_x2 memcpy", kit_arena_fill<T, grow::copy, relocate::bytes, 2, 1> },
@@ -561,12 +561,12 @@ int main() {
     "/ bytes of the elements; 1 = none, lower is better.\n"
   );
   // the data takes 3/4 of these: 12 KiB, 384 KiB and 96 MiB
-  const std::size_t in_l1   = 16 * 1024;
-  const std::size_t in_l2   = 512 * 1024;
-  const std::size_t in_dram = 128 * 1024 * 1024; // beyond the 32 MiB L3 of this CCD
-  run_growth<std::uint32_t>( "uint32", in_l1, 200 );
+  const usize in_l1   = 16 * 1024;
+  const usize in_l2   = 512 * 1024;
+  const usize in_dram = 128 * 1024 * 1024; // beyond the 32 MiB L3 of this CCD
+  run_growth<uint32>( "uint32", in_l1, 200 );
   run_growth<particle>( "particle", in_l1, 200 );
-  run_growth<std::uint32_t>( "uint32", in_l2, 50 );
+  run_growth<uint32>( "uint32", in_l2, 50 );
   run_growth<particle>( "particle", in_l2, 50 );
   run_growth<particle>( "particle", in_dram, 3 );
   run_moves<particle>( "particle", in_l2, 50 );

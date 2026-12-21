@@ -67,12 +67,12 @@ typedef std::chrono::steady_clock Clock;
 static const int    N        = 1024;      // inputs allocated; an operation uses at most N
 static const int    PASSES   = 256;       // N * PASSES results per timed run
 static const int    REPS     = 15;        // timed runs; the fastest counts
-static const size_t L1_BYTES = 16 * 1024; // an operation's inputs and results: half of a 32 KB L1
+static const usize L1_BYTES = 16 * 1024; // an operation's inputs and results: half of a 32 KB L1
 
 // Inputs an operation uses: as many as fit in L1_BYTES with bytes per input and result, at least
 // 16 (the largest, mat4 double a*b at 384 bytes, gets 42) and at most N.
-constexpr int inputs_in_l1( size_t bytes ) {
-  return L1_BYTES / bytes < 16 ? 16 : L1_BYTES / bytes > size_t( N ) ? N : int( L1_BYTES / bytes );
+constexpr int inputs_in_l1( usize bytes ) {
+  return L1_BYTES / bytes < 16 ? 16 : L1_BYTES / bytes > usize( N ) ? N : int( L1_BYTES / bytes );
 }
 
 // Compiler barrier: memory may have been read or changed here, so every pass must load the
@@ -93,10 +93,10 @@ static volatile uint32 g_checksum = 0;
 static void escape( void *p ) { g_escape = p; }
 
 // Sums every byte of the results, so no stored result is unused.
-static void consume( const void *p, size_t bytes ) {
+static void consume( const void *p, usize bytes ) {
   const unsigned char *b   = (const unsigned char *)p;
   uint32               sum = 0;
-  for( size_t i = 0; i < bytes; ++i ) {
+  for( usize i = 0; i < bytes; ++i ) {
     sum += b[i];
   }
   g_checksum = g_checksum + sum;

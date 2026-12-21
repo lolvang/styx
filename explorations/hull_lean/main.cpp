@@ -79,7 +79,7 @@ namespace {
     vec3                centroid;
     uint32              alive_faces;
     bool                ok; // false: the build gave up (flat input or a broken horizon)
-    std::size_t         bytes;
+    usize               bytes;
   };
 
   fp64 above( const face &f, const vec3 &p ) { return dot( f.n, p ) - f.off; }
@@ -455,7 +455,7 @@ namespace {
       PHASE( 1 );
       // New faces, one per horizon edge: ( b, a, eye ) for the seen face's edge a -> b.
       created.clear();
-      for( std::size_t k = 0; k < horizon_f.size(); ++k ) {
+      for( usize k = 0; k < horizon_f.size(); ++k ) {
         const face  &s = h.faces[horizon_f[k]];
         const uint32 i = horizon_e[k];
         const uint32 a = s.v[i], b = s.v[( i + 1 ) % 3];
@@ -1642,7 +1642,7 @@ namespace {
     // Pass 1: the 3 distances per point, kept, and the points below all three dropped (inside
     // the cap). Pass 2, per new face: its points, compacted, and its furthest. Few values live
     // per loop, so nothing spills to the stack.
-    uint32 *child = scratch.push_array<uint32>( 3 * std::size_t( count + 8 ) );
+    uint32 *child = scratch.push_array<uint32>( 3 * usize( count + 8 ) );
     uint32  ns[3] = { 0, 0, 0 }, bs[3] = { 0, 0, 0 }, dropped = 0;
     ++rs.regions;
     // 8 points at a time with AVX-512: their coordinates gathered by index (a vec3 is 4
@@ -1662,7 +1662,7 @@ namespace {
       fo[j]    = _mm512_set1_pd( f[j].offset );
       bestv[j] = ex;
       besti[j] = _mm256_setzero_si256();
-      cj[j]    = child + j * std::size_t( count + 8 );
+      cj[j]    = child + j * usize( count + 8 );
     }
     for( uint32 i = 0; i < count; i += 8 ) {
       const __mmask8 live =
@@ -1791,7 +1791,7 @@ namespace {
       const __mmask8 live = n - i >= 8 ? __mmask8( 0xff ) : __mmask8( ( 1u << ( n - i ) ) - 1 );
       const __m256i  ids  = _mm256_add_epi32( _mm256_set1_epi32( int( i ) ), lane );
       const __m256i  at   = _mm256_slli_epi32( lane, 2 );
-      const double  *row  = base + 4 * std::size_t( i );
+      const double  *row  = base + 4 * usize( i );
       const __m512d  zero = _mm512_setzero_pd();
       const __m512d  x    = _mm512_mask_i32gather_pd( zero, live, at, row, 8 );
       const __m512d  y    = _mm512_mask_i32gather_pd( zero, live, at, row + 1, 8 );
@@ -2102,7 +2102,7 @@ namespace {
               if( pass == 1 ) {
                 geometric::quickhull_options options;
                 if( md.unbroad ) {
-                  options.broad_points = ~std::size_t( 0 );
+                  options.broad_points = ~usize( 0 );
                 }
                 r = make_hull_data( kept, r, out, scratch, options ).hull->vertex_count;
                 out.reset();
@@ -2208,7 +2208,7 @@ int main( int argc, char **argv ) {
     for( int s = 0; s < sets; ++s ) {
       const uint32             n = make_points( k, rng, pts );
       timer::Timer             clock;
-      const std::size_t        mark = arena.pos();
+      const usize              mark = arena.pos();
       const convex_hull_placed qb   = make_convex_hull( pts, n, arena, scratch );
       const convex_hull       *qh   = qb.hull;
       t_qh += clock.tick();
@@ -2253,7 +2253,7 @@ int main( int argc, char **argv ) {
 
       // Support: the scan, cold and warm climbs.
       std::vector<fp64> xs( ( n + 3 ) & ~3u ), ys( xs.size() ), zs( xs.size() );
-      for( std::size_t i = 0; i < xs.size(); ++i ) {
+      for( usize i = 0; i < xs.size(); ++i ) {
         const vec3 p = pts[i < n ? i : 0];
         xs[i]        = p.x;
         ys[i]        = p.y;

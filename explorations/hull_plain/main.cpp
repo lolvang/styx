@@ -513,9 +513,9 @@ namespace {
     if( n_input < 4 ) {
       return { nullptr, vec3( 0, 0, 0 ) };
     }
-    const std::size_t mark = scratch.pos();
-    const vec3       *p    = input;
-    uint32            n    = n_input;
+    const usize mark = scratch.pos();
+    const vec3 *p    = input;
+    uint32      n    = n_input;
     if( o.filter ) {
       vec3 *kept = scratch.push_array<vec3>( n );
       n          = geometric::helpers::qh_filter(

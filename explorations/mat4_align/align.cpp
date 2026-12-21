@@ -10,6 +10,8 @@
 // alignment check).
 #define NOMINMAX
 #include "../../src/styx.h"
+
+using styx::usize;
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -83,8 +85,8 @@ int main() {
 #endif
     mat4 *p[3];
     for( int j = 0; j < 3; ++j ) {
-      size_t base = ( 64 - (size_t)buf[j] % 64 ) % 64 + cases[c][j];
-      p[j]        = (mat4 *)( buf[j] + base );
+      usize base = ( 64 - (usize)buf[j] % 64 ) % 64 + cases[c][j];
+      p[j]       = (mat4 *)( buf[j] + base );
     }
     for( int i = 0; i < N; ++i ) {
       p[0][i] = mat4( 1.0 + i, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 );

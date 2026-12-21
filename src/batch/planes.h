@@ -21,9 +21,8 @@ namespace styx {
     // one, which is faster when most points lie below every plane (the input against a first
     // polytope, say) and slower when most lie above one.
     void furthest_planes(
-      const fp64 *xyz, std::size_t stride, std::size_t n, const fp64 *nx, const fp64 *ny,
-      const fp64 *nz, const fp64 *no, std::size_t m, fp64 floor, uint32 *plane, fp64 *distance,
-      bool few_above = false
+      const fp64 *xyz, usize stride, usize n, const fp64 *nx, const fp64 *ny, const fp64 *nz,
+      const fp64 *no, usize m, fp64 floor, uint32 *plane, fp64 *distance, bool few_above = false
     );
   } // namespace batch
 } // namespace styx

@@ -9,7 +9,7 @@ namespace styx {
 
     // The current tick count: QueryPerformanceCounter on Windows, std::chrono::steady_clock
     // elsewhere.
-    std::int64_t ticks();
+    int64 ticks();
 
     // Seconds per tick, read from the OS once.
     double tick_seconds();

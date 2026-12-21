@@ -67,8 +67,8 @@ namespace styx {
       const col::str text = write_scene_file( f, a, scratch );
       // Each hull once, before the frames: hull_data and polygon_hull_data both contain
       // "hull_data", so the text has it exactly twice.
-      const std::size_t first_hull = col::find( text, "hull_data" );
-      const std::size_t second_hull =
+      const usize first_hull = col::find( text, "hull_data" );
+      const usize second_hull =
         first_hull + 1 + col::find( col::drop( text, first_hull + 1 ), "hull_data" );
       CHECK( col::find( text, "hull_data 0 8 " ) != text.size );
       CHECK( col::find( text, "polygon_hull_data 1 8 " ) != text.size );

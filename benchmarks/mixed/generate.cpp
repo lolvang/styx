@@ -197,7 +197,7 @@ static made make_program( mem::arena_ref keep, mem::arena_ref scratch, int lengt
           continue;
         }
         col::fixed_array<int> all( scratch, g.vars.count ), unused( scratch, g.vars.count );
-        for( size_t v = 0; v < g.vars.count; ++v ) {
+        for( usize v = 0; v < g.vars.count; ++v ) {
           if( g.vars[v].type == t ) {
             all.push( int( v ) );
             if( !g.vars[v].used ) {
@@ -210,7 +210,7 @@ static made make_program( mem::arena_ref keep, mem::arena_ref scratch, int lengt
           const col::str name = g.load( pool_name[t], below( SLOTS ), t );
           arg[a]              = name;
           bool known          = false;
-          for( size_t v = 0; v < g.vars.count; ++v ) {
+          for( usize v = 0; v < g.vars.count; ++v ) {
             if( g.vars[v].name == name ) {
               arg_var[a] = int( v );
               known      = true;
@@ -293,7 +293,7 @@ static made make_program( mem::arena_ref keep, mem::arena_ref scratch, int lengt
   }
   // Every result no operation read is stored, so nothing is dead.
   int offset = 0;
-  for( size_t v = 0; v < g.vars.count; ++v ) {
+  for( usize v = 0; v < g.vars.count; ++v ) {
     if( g.vars[v].used ) {
       continue;
     }
@@ -314,7 +314,7 @@ static made make_program( mem::arena_ref keep, mem::arena_ref scratch, int lengt
   }
   // The lines into the program arena; the scratch arena is reset for the next program.
   g.p.lines = col::slice<col::str>{ keep.push_array<col::str>( g.lines.count ), g.lines.count };
-  for( size_t l = 0; l < g.lines.count; ++l ) {
+  for( usize l = 0; l < g.lines.count; ++l ) {
     g.p.lines[l] = copy( keep, g.lines[l] );
   }
   return made{ g.p, true };
@@ -339,9 +339,9 @@ int main( int argc, char **argv ) {
     fprintf( stderr, "can't write %s\n", argv[1] );
     return 1;
   }
-  mem::growing_arena        keep( 1 << 20, 1 << 20, size_t( 1 ) << 32 );    // the programs
-  mem::growing_arena        scratch( 1 << 20, 1 << 20, size_t( 1 ) << 30 ); // one at a time
-  col::fixed_array<Program> list( keep, size_t( programs ) );
+  mem::growing_arena        keep( 1 << 20, 1 << 20, usize( 1 ) << 32 );    // the programs
+  mem::growing_arena        scratch( 1 << 20, 1 << 20, usize( 1 ) << 30 ); // one at a time
+  col::fixed_array<Program> list( keep, usize( programs ) );
   while( int( list.count ) < programs ) {
     scratch.reset();
     const made m = make_program( keep, scratch, min_ops + below( max_ops - min_ops + 1 ) );
@@ -360,7 +360,7 @@ int main( int argc, char **argv ) {
   fprintf( f, "};\n\n" );
   fprintf( f, "// Per program: the count of each operation, then its loads and stores.\n" );
   fprintf( f, "static const unsigned char mixed_counts[MIXED_PROGRAMS][MIXED_OPS + 2] = {\n" );
-  for( size_t i = 0; i < list.count; ++i ) {
+  for( usize i = 0; i < list.count; ++i ) {
     fprintf( f, "  {" );
     for( int o = 0; o < OPS; ++o ) {
       fprintf( f, " %d,", list[i].counts[o] );
@@ -368,7 +368,7 @@ int main( int argc, char **argv ) {
     fprintf( f, " %d, %d },\n", list[i].loads, list[i].stores );
   }
   fprintf( f, "};\n\n" );
-  for( size_t i = 0; i < list.count; ++i ) {
+  for( usize i = 0; i < list.count; ++i ) {
     fprintf(
       f,
       "template <class T> MIXED_NOINLINE void mixed_program_%d( const Inputs<T> &in, unsigned char "
@@ -380,7 +380,7 @@ int main( int argc, char **argv ) {
     fprintf( f, "    MIXED_NO_VECTORIZE\n" );
     fprintf( f, "    for( int i = 0; i < NI; ++i ) {\n" );
     fprintf( f, "      unsigned char *o = out + i * OUT_STRIDE;\n" );
-    for( size_t l = 0; l < list[i].lines.count; ++l ) {
+    for( usize l = 0; l < list[i].lines.count; ++l ) {
       fprintf( f, "      %s\n", list[i].lines[l].data );
     }
     fprintf( f, "    }\n    MIXED_CLOBBER();\n  }\n}\n\n" );
@@ -390,7 +390,7 @@ int main( int argc, char **argv ) {
        "passes ) {\n"
   );
   fprintf( f, "  switch( p ) {\n" );
-  for( size_t i = 0; i < list.count; ++i ) {
+  for( usize i = 0; i < list.count; ++i ) {
     fprintf(
       f, "  case %d: {\n    mixed_program_%d<T>( in, out, passes );\n    break;\n  }\n", int( i ),
       int( i )

@@ -12,8 +12,8 @@ namespace styx {
     using arena_test::k_page;
 
     // The number of arenas for_each visits.
-    inline std::size_t visited( const memory_tracker &t ) {
-      std::size_t n = 0;
+    inline usize visited( const memory_tracker &t ) {
+      usize n = 0;
       t.for_each( [&]( const arena_stats & ) { ++n; } );
       return n;
     }
@@ -71,7 +71,7 @@ namespace styx {
       CHECK( r.in_use_peak == r.in_use );
       CHECK( r.peaks == r.in_use );
 
-      std::size_t with_os = 0;
+      usize with_os = 0;
       t.for_each( [&]( const arena_stats &a ) {
         with_os += a.reserved != 0 ? 1 : 0;
         CHECK( a.peak >= a.in_use );

@@ -325,7 +325,7 @@ namespace styx {
         for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
           rng.reseed( pair_seed( 47, ka, kb ) );
           for( int i = 0; i < per; ++i ) {
-            const std::size_t  mark   = a.pos();
+            const usize        mark   = a.pos();
             const shape        x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
             const shape        y      = random_shape( rng, kb, i % 8 == 3, 0.6, a );
             const fp64         margin = i % 2 == 0 ? 0.0 : 0.05;
@@ -571,7 +571,7 @@ namespace styx {
         for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
           rng.reseed( pair_seed( 53, ka, kb ) );
           for( int i = 0; i < per; ++i ) {
-            const std::size_t    mark   = a.pos();
+            const usize          mark   = a.pos();
             const shape          x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
             const shape          y      = random_shape( rng, kb, i % 8 == 3, 0.6, a );
             const fp64           margin = i % 2 == 0 ? 0.0 : 0.05;

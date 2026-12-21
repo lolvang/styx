@@ -71,14 +71,14 @@ namespace {
   // ---- the points, in fp64 and rounded to fp32 ----
 
   struct points {
-    fp64       *x, *y, *z;
-    fp32       *xf, *yf, *zf;
-    std::size_t n;
-    fp32        bound; // the largest absolute coordinate of the fp32 values
-    fp64        bound64;
+    fp64 *x, *y, *z;
+    fp32 *xf, *yf, *zf;
+    usize n;
+    fp32  bound; // the largest absolute coordinate of the fp32 values
+    fp64  bound64;
   };
 
-  points make_points( std::size_t n, mem::arena_ref arena ) {
+  points make_points( usize n, mem::arena_ref arena ) {
     points p;
     p.n       = n;
     p.x       = arena.push_array<fp64>( n + 8 );
@@ -92,7 +92,7 @@ namespace {
     return p;
   }
 
-  void set_point( points &p, std::size_t i, const vec3 &v ) {
+  void set_point( points &p, usize i, const vec3 &v ) {
     p.x[i]          = v.x;
     p.y[i]          = v.y;
     p.z[i]          = v.z;
@@ -110,9 +110,9 @@ namespace {
   }
 
   // n random points on a sphere of radius 10: like a round hull's vertices.
-  points sphere( std::size_t n, xor_shift::Rng32 &rng, mem::arena_ref arena ) {
+  points sphere( usize n, xor_shift::Rng32 &rng, mem::arena_ref arena ) {
     points p = make_points( n, arena );
-    for( std::size_t i = 0; i < n; ++i ) {
+    for( usize i = 0; i < n; ++i ) {
       set_point( p, i, random_unit( rng ) * 10.0 );
     }
     return p;
@@ -121,7 +121,7 @@ namespace {
   // The points of a g x g x g grid on a cube's surface, side 2: many exact ties along the axes
   // and diagonals.
   points lattice( int g, mem::arena_ref arena ) {
-    std::size_t n = 0;
+    usize n = 0;
     for( int i = 0; i < g; ++i ) {
       for( int j = 0; j < g; ++j ) {
         for( int k = 0; k < g; ++k ) {
@@ -131,9 +131,9 @@ namespace {
         }
       }
     }
-    points      p = make_points( n, arena );
-    std::size_t m = 0;
-    const fp64  s = 2.0 / fp64( g - 1 );
+    points     p = make_points( n, arena );
+    usize      m = 0;
+    const fp64 s = 2.0 / fp64( g - 1 );
     for( int i = 0; i < g; ++i ) {
       for( int j = 0; j < g; ++j ) {
         for( int k = 0; k < g; ++k ) {
@@ -148,9 +148,9 @@ namespace {
 
   // n points on a box's top face, z = 1 within noise: a flat face seen from nearly straight on,
   // where the values along d nearly tie.
-  points flat_face( std::size_t n, fp64 noise, xor_shift::Rng32 &rng, mem::arena_ref arena ) {
+  points flat_face( usize n, fp64 noise, xor_shift::Rng32 &rng, mem::arena_ref arena ) {
     points p = make_points( n, arena );
-    for( std::size_t i = 0; i < n; ++i ) {
+    for( usize i = 0; i < n; ++i ) {
       set_point(
         p, i, vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), 1 + noise * rng.drand( -1, 1 ) )
       );
@@ -189,31 +189,29 @@ namespace {
   }
 
   // Values i to i + width - 1 along d, past n value i again (at) or all there (full).
-  STYX_FORCE_INLINE regf dot_at(
-    const fp32 *x, const fp32 *y, const fp32 *z, std::size_t i, std::size_t n, const dirf &d
-  ) {
+  STYX_FORCE_INLINE regf
+    dot_at( const fp32 *x, const fp32 *y, const fp32 *z, usize i, usize n, const dirf &d ) {
     return LF::add(
       LF::add( LF::mul( LF::load( x, i, n ), d.dx ), LF::mul( LF::load( y, i, n ), d.dy ) ),
       LF::mul( LF::load( z, i, n ), d.dz )
     );
   }
   STYX_FORCE_INLINE regf
-    dot_full( const fp32 *x, const fp32 *y, const fp32 *z, std::size_t i, const dirf &d ) {
+    dot_full( const fp32 *x, const fp32 *y, const fp32 *z, usize i, const dirf &d ) {
     return LF::add(
       LF::add( LF::mul( LF::loadu( x + i ), d.dx ), LF::mul( LF::loadu( y + i ), d.dy ) ),
       LF::mul( LF::loadu( z + i ), d.dz )
     );
   }
-  STYX_FORCE_INLINE regf dot_at(
-    const fp64 *x, const fp64 *y, const fp64 *z, std::size_t i, std::size_t n, const dirf &d
-  ) {
+  STYX_FORCE_INLINE regf
+    dot_at( const fp64 *x, const fp64 *y, const fp64 *z, usize i, usize n, const dirf &d ) {
     return LF::add(
       LF::add( LF::mul( LF::load( x, i, n ), d.dx ), LF::mul( LF::load( y, i, n ), d.dy ) ),
       LF::mul( LF::load( z, i, n ), d.dz )
     );
   }
   STYX_FORCE_INLINE regf
-    dot_full( const fp64 *x, const fp64 *y, const fp64 *z, std::size_t i, const dirf &d ) {
+    dot_full( const fp64 *x, const fp64 *y, const fp64 *z, usize i, const dirf &d ) {
     return LF::add(
       LF::add( LF::mul( LF::loadu( x + i ), d.dx ), LF::mul( LF::loadu( y + i ), d.dy ) ),
       LF::mul( LF::loadu( z + i ), d.dz )
@@ -225,13 +223,13 @@ namespace {
   // of the array the last register's window ending at n (overlapping, harmless for a maximum),
   // or with fewer points than a register the clamped load. Returns the block count.
   struct blocks {
-    std::size_t size, count;
+    usize size, count;
   };
 
-  STYX_FORCE_INLINE blocks block_size( std::size_t n ) {
-    const std::size_t R = 4 * LF::width;
-    std::size_t       k = ( n + R * 256 - 1 ) / ( R * 256 );
-    k                   = k < 2 ? 2 : k;
+  STYX_FORCE_INLINE blocks block_size( usize n ) {
+    const usize R = 4 * LF::width;
+    usize       k = ( n + R * 256 - 1 ) / ( R * 256 );
+    k             = k < 2 ? 2 : k;
     blocks b;
     b.size  = R * k;
     b.count = n <= b.size ? 1 : ( n + b.size - 1 ) / b.size; // most often no division
@@ -239,20 +237,20 @@ namespace {
   }
 
   STYX_FORCE_INLINE fp32 block_tops(
-    const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const dirf &d, const blocks &bl,
+    const fp32 *x, const fp32 *y, const fp32 *z, usize n, const dirf &d, const blocks &bl,
     fp32 *tops
   ) {
-    const std::size_t W   = LF::width;
-    fp32              top = -HUGE_VALF;
-    for( std::size_t b = 0; b < bl.count; ++b ) {
-      const std::size_t s = b * bl.size, e = s + bl.size < n ? s + bl.size : n;
-      regf              t[4];
-      for( std::size_t r = 0; r < 4; ++r ) {
+    const usize W   = LF::width;
+    fp32        top = -HUGE_VALF;
+    for( usize b = 0; b < bl.count; ++b ) {
+      const usize s = b * bl.size, e = s + bl.size < n ? s + bl.size : n;
+      regf        t[4];
+      for( usize r = 0; r < 4; ++r ) {
         t[r] = LF::set1( -HUGE_VALF );
       }
-      std::size_t i = s;
+      usize i = s;
       for( ; i + 4 * W <= e; i += 4 * W ) {
-        for( std::size_t r = 0; r < 4; ++r ) {
+        for( usize r = 0; r < 4; ++r ) {
           t[r] = LF::emax( t[r], dot_full( x, y, z, i + r * W, d ) );
         }
       }
@@ -269,20 +267,20 @@ namespace {
     return top;
   }
   STYX_FORCE_INLINE fp32 block_tops(
-    const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const dirf &d, const blocks &bl,
+    const fp64 *x, const fp64 *y, const fp64 *z, usize n, const dirf &d, const blocks &bl,
     fp32 *tops
   ) {
-    const std::size_t W   = LF::width;
-    fp32              top = -HUGE_VALF;
-    for( std::size_t b = 0; b < bl.count; ++b ) {
-      const std::size_t s = b * bl.size, e = s + bl.size < n ? s + bl.size : n;
-      regf              t[4];
-      for( std::size_t r = 0; r < 4; ++r ) {
+    const usize W   = LF::width;
+    fp32        top = -HUGE_VALF;
+    for( usize b = 0; b < bl.count; ++b ) {
+      const usize s = b * bl.size, e = s + bl.size < n ? s + bl.size : n;
+      regf        t[4];
+      for( usize r = 0; r < 4; ++r ) {
         t[r] = LF::set1( -HUGE_VALF );
       }
-      std::size_t i = s;
+      usize i = s;
       for( ; i + 4 * W <= e; i += 4 * W ) {
-        for( std::size_t r = 0; r < 4; ++r ) {
+        for( usize r = 0; r < 4; ++r ) {
           t[r] = LF::emax( t[r], dot_full( x, y, z, i + r * W, d ) );
         }
       }
@@ -302,10 +300,10 @@ namespace {
   // Points i to i + W - 1 of a block ending at e whose fp32 value is at least t, as bits (bit k
   // for point i + k, none past e).
   STYX_FORCE_INLINE uint32 at_least(
-    const fp32 *x, const fp32 *y, const fp32 *z, std::size_t i, std::size_t e, std::size_t n,
-    const dirf &d, const regf &t
+    const fp32 *x, const fp32 *y, const fp32 *z, usize i, usize e, usize n, const dirf &d,
+    const regf &t
   ) {
-    const std::size_t W = LF::width;
+    const usize W = LF::width;
     if( i + W <= e ) {
       return LF::ge_bits( dot_full( x, y, z, i, d ), t );
     }
@@ -315,10 +313,10 @@ namespace {
     return LF::ge_bits( dot_at( x, y, z, i, n, d ), t ) & ( ( 1u << ( n - i ) ) - 1 );
   }
   STYX_FORCE_INLINE uint32 at_least(
-    const fp64 *x, const fp64 *y, const fp64 *z, std::size_t i, std::size_t e, std::size_t n,
-    const dirf &d, const regf &t
+    const fp64 *x, const fp64 *y, const fp64 *z, usize i, usize e, usize n, const dirf &d,
+    const regf &t
   ) {
-    const std::size_t W = LF::width;
+    const usize W = LF::width;
     if( i + W <= e ) {
       return LF::ge_bits( dot_full( x, y, z, i, d ), t );
     }
@@ -338,7 +336,7 @@ namespace {
   }
 
   // fp32: the first point whose fp32 value is the largest, from the first block that holds it.
-  uint32 scan_fp32( const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &dv ) {
+  uint32 scan_fp32( const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &dv ) {
     if( n == 0 ) {
       return 0;
     }
@@ -347,10 +345,10 @@ namespace {
     fp32         tops[256];
     const fp32   top = block_tops( x, y, z, n, d, bl, tops );
     const regf   t   = LF::set1( top );
-    for( std::size_t b = 0; b < bl.count; ++b ) {
+    for( usize b = 0; b < bl.count; ++b ) {
       if( tops[b] >= top ) {
-        const std::size_t s = b * bl.size, e = s + bl.size < n ? s + bl.size : n;
-        for( std::size_t i = s; i < e; i += LF::width ) {
+        const usize s = b * bl.size, e = s + bl.size < n ? s + bl.size : n;
+        for( usize i = s; i < e; i += LF::width ) {
           const uint32 bits = at_least( x, y, z, i, e, n, d, t );
           if( bits != 0 ) {
             return uint32( i ) + uint32( CTZ( bits ) );
@@ -369,7 +367,7 @@ namespace {
   // filtered: every point within the threshold of the fp32 largest, in the blocks that reach
   // it, decided in fp64, the first of the largest.
   pick filtered(
-    const fp32 *x, const fp32 *y, const fp32 *z, std::size_t n, const vec3 &dv, fp32 bound
+    const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &dv, fp32 bound
   ) {
     pick r = { 0, 0 };
     if( n == 0 ) {
@@ -384,13 +382,13 @@ namespace {
     const fp32 thr  = fp32( fp64( top ) - 2.0 * e );
     const regf t    = LF::set1( thr );
     fp64       best = -1e300;
-    for( std::size_t b = 0; b < bl.count; ++b ) {
+    for( usize b = 0; b < bl.count; ++b ) {
       if( tops[b] >= thr ) {
-        const std::size_t s = b * bl.size, end = s + bl.size < n ? s + bl.size : n;
-        for( std::size_t i = s; i < end; i += LF::width ) {
+        const usize s = b * bl.size, end = s + bl.size < n ? s + bl.size : n;
+        for( usize i = s; i < end; i += LF::width ) {
           uint32 bits = at_least( x, y, z, i, end, n, d, t );
           while( bits != 0 ) {
-            const std::size_t j = i + std::size_t( CTZ( bits ) );
+            const usize j = i + usize( CTZ( bits ) );
             bits &= bits - 1;
             const fp64 v = dot64( fp64( x[j] ), fp64( y[j] ), fp64( z[j] ), dv );
             ++r.candidates;
@@ -407,7 +405,7 @@ namespace {
 
   // filtered64: the same on fp64 arrays, rounded as they load; one more rounding in the bound.
   pick filtered(
-    const fp64 *x, const fp64 *y, const fp64 *z, std::size_t n, const vec3 &dv, fp64 bound
+    const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &dv, fp64 bound
   ) {
     pick r = { 0, 0 };
     if( n == 0 ) {
@@ -422,13 +420,13 @@ namespace {
     const fp32 thr  = fp32( fp64( top ) - 2.0 * e );
     const regf t    = LF::set1( thr );
     fp64       best = -1e300;
-    for( std::size_t b = 0; b < bl.count; ++b ) {
+    for( usize b = 0; b < bl.count; ++b ) {
       if( tops[b] >= thr ) {
-        const std::size_t s = b * bl.size, end = s + bl.size < n ? s + bl.size : n;
-        for( std::size_t i = s; i < end; i += LF::width ) {
+        const usize s = b * bl.size, end = s + bl.size < n ? s + bl.size : n;
+        for( usize i = s; i < end; i += LF::width ) {
           uint32 bits = at_least( x, y, z, i, end, n, d, t );
           while( bits != 0 ) {
-            const std::size_t j = i + std::size_t( CTZ( bits ) );
+            const usize j = i + usize( CTZ( bits ) );
             bits &= bits - 1;
             const fp64 v = dot64( x[j], y[j], z[j], dv );
             ++r.candidates;
@@ -515,7 +513,7 @@ namespace {
   typedef uint64 ( *runner )( const points &, const vec3 *, int );
 
   fp64 best_ns( runner f, const points &p, const vec3 *dirs, int m ) {
-    const int reps = int( ( std::size_t( 1 ) << 23 ) / ( p.n * std::size_t( m ) ) ) + 1;
+    const int reps = int( ( usize( 1 ) << 23 ) / ( p.n * usize( m ) ) ) + 1;
     fp64      best = 1e300;
     for( int run = 0; run < 7; ++run ) {
       const int64 start = os::ticks();
@@ -630,13 +628,13 @@ namespace {
   climb_hulls ellipsoid_hull(
     int count, xor_shift::Rng32 &rng, mem::arena_ref arena, mem::arena_ref scratch
   ) {
-    vec3 *pts = arena.push_array<vec3>( std::size_t( count ) );
+    vec3 *pts = arena.push_array<vec3>( usize( count ) );
     for( int i = 0; i < count; ++i ) {
       const vec3 u = random_unit( rng );
       pts[i]       = vec3( u.x * 3.0, u.y * 2.0, u.z * 1.0 );
     }
     climb_hulls c;
-    c.d = make_hull_data( pts, std::size_t( count ), arena, scratch ).hull;
+    c.d = make_hull_data( pts, usize( count ), arena, scratch ).hull;
     c.f = convert_hull_dataf( *c.d, arena );
     return c;
   }
@@ -723,8 +721,8 @@ namespace {
 } // namespace
 
 int main() {
-  mem::growing_arena arena( 1 << 20, 1 << 20, std::size_t( 1 ) << 33 );
-  mem::growing_arena scratch( 1 << 20, 1 << 20, std::size_t( 1 ) << 30 );
+  mem::growing_arena arena( 1 << 20, 1 << 20, usize( 1 ) << 33 );
+  mem::growing_arena scratch( 1 << 20, 1 << 20, usize( 1 ) << 30 );
   xor_shift::Rng32   rng( 2012 );
 
   std::printf( "# Mixed precision: the float hull's scan in fp32 (level %s)\n", level_name );
@@ -769,7 +767,7 @@ int main() {
   const points s256  = sphere( 256, rng, arena );
   const points s384  = sphere( 384, rng, arena );
   const points s4096 = sphere( 4096, rng, arena );
-  const points s1m   = sphere( std::size_t( 1 ) << 20, rng, arena );
+  const points s1m   = sphere( usize( 1 ) << 20, rng, arena );
   const points lat   = lattice( 27, arena );
   const points hull  = hull_vertices( rng, arena, scratch );
   const points face  = flat_face( 4096, 1e-7, rng, arena );

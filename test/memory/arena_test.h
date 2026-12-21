@@ -11,8 +11,8 @@ namespace styx {
     using namespace styx::mem;
     using namespace styx::os_test; // page_state, test-only
 
-    inline bool aligned( const void *p, std::size_t align ) {
-      return reinterpret_cast<std::uintptr_t>( p ) % align == 0;
+    inline bool aligned( const void *p, usize align ) {
+      return reinterpret_cast<uintptr>( p ) % align == 0;
     }
 
     // The failure message a push on a full arena reports, or "" when it doesn't fail.
@@ -53,7 +53,7 @@ namespace styx {
       CHECK( static_cast<char *>( p16 ) >= p1 + 5 );
       void *p64 = a.push_bytes( 8, 64 );
       CHECK( aligned( p64, 64 ) );
-      CHECK( a.pos() == std::size_t( static_cast<char *>( p64 ) - p1 ) + 8 );
+      CHECK( a.pos() == usize( static_cast<char *>( p64 ) - p1 ) + 8 );
 
       // Data on an 8-byte boundary but not a 16-byte one: pushes aligned to at most 8 align
       // the position alone, larger ones go by the address. Both must give aligned pointers.
@@ -119,8 +119,7 @@ namespace styx {
 
     // A function that only pushes takes an arena_ref; any arena converts to one.
     inline int *push_ints( arena_ref r, int n ) {
-      int *p =
-        static_cast<int *>( r.push_bytes( sizeof( int ) * std::size_t( n ), alignof( int ) ) );
+      int *p = static_cast<int *>( r.push_bytes( sizeof( int ) * usize( n ), alignof( int ) ) );
       for( int i = 0; i < n; ++i ) {
         p[i] = i;
       }
@@ -260,9 +259,9 @@ namespace styx {
       CHECK( r.try_push_array<mat4>( 100 ) == nullptr );
       CHECK( fail_message( [&]() { r.push_array<mat4>( 100 ); } ).find( "styx: arena full" ) == 0 );
 
-      const std::size_t page = 4096;
-      growing_arena     g( 0, page, 64 * page );
-      mat4             *p = g.push_array<mat4>( 3 * page / sizeof( mat4 ) ); // grows to 3 pages
+      const usize   page = 4096;
+      growing_arena g( 0, page, 64 * page );
+      mat4         *p = g.push_array<mat4>( 3 * page / sizeof( mat4 ) ); // grows to 3 pages
       CHECK( aligned( p, 64 ) );
       CHECK( g.committed() >= 3 * page );
       quatf *q = g.push( quatf( 1.0f, 0.0f, 0.0f, 0.0f ) );
@@ -324,7 +323,7 @@ namespace styx {
 
     // The page size these tests assume for their numbers; checked, so a machine with larger
     // pages fails here instead of in odd places below.
-    constexpr std::size_t k_page = 4096;
+    constexpr usize k_page = 4096;
 
     // `initial` is committed at creation and used before any grow; then the arena commits a
     // step at a time.
@@ -413,8 +412,8 @@ namespace styx {
       CHECK( b.try_push_bytes( 1, 1 ) == nullptr );
 
       // A large reserve costs address space only.
-      growing_arena c( 0, 16 * k_page, std::size_t( 1 ) << 30 );
-      CHECK( c.capacity() == std::size_t( 1 ) << 30 );
+      growing_arena c( 0, 16 * k_page, usize( 1 ) << 30 );
+      CHECK( c.capacity() == usize( 1 ) << 30 );
       CHECK( c.committed() == 0 );
       CHECK( c.push_bytes( 100, 1 ) != nullptr );
       CHECK( c.committed() == 16 * k_page );
@@ -628,7 +627,7 @@ namespace styx {
     }
 
     // An address the OS just handed out and took back, so free for a placed arena.
-    inline char *free_address( std::size_t bytes ) {
+    inline char *free_address( usize bytes ) {
       void *p = os::reserve( bytes );
       REQUIRE( p != nullptr );
       os::release( p, bytes );
@@ -639,9 +638,9 @@ namespace styx {
     // by try_place as placed false and by the constructor as a failure, and the first arena's
     // memory is untouched.
     TEST_CASE( "fixed_arena_place_at" ) {
-      const std::size_t bytes   = 1 << 20;
-      char *const       address = free_address( bytes );
-      fixed_arena       a( place_at{ address }, bytes );
+      const usize bytes   = 1 << 20;
+      char *const address = free_address( bytes );
+      fixed_arena a( place_at{ address }, bytes );
       CHECK( a.capacity() == bytes );
       char *first = static_cast<char *>( a.push_bytes( 16, 1 ) );
       CHECK( first == address );
@@ -668,9 +667,9 @@ namespace styx {
     // A growing arena at an address grows in place from there; a misaligned address or one in
     // use is refused.
     TEST_CASE( "growing_arena_place_at" ) {
-      const std::size_t cap     = 16 * k_page;
-      char *const       address = free_address( cap );
-      growing_arena     a( place_at{ address }, k_page, k_page, cap );
+      const usize   cap     = 16 * k_page;
+      char *const   address = free_address( cap );
+      growing_arena a( place_at{ address }, k_page, k_page, cap );
       CHECK( a.committed() == k_page );
       char *p = static_cast<char *>( a.push_bytes( 3 * k_page, 1 ) );
       CHECK( p == address );
@@ -690,8 +689,8 @@ namespace styx {
 
     // The typed arenas at an address start there too.
     TEST_CASE( "typed_arenas_place_at" ) {
-      const std::size_t bytes   = 1 << 20;
-      char *const       address = free_address( bytes );
+      const usize bytes   = 1 << 20;
+      char *const address = free_address( bytes );
       {
         typed_fixed_arena<vec3> a( place_at{ address }, 100 );
         CHECK( reinterpret_cast<char *>( a.data() ) == address );

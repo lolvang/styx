@@ -40,16 +40,16 @@
 namespace styx {
   namespace mem {
 #if defined( VECMATH_HAS_AVX512 )
-    constexpr std::size_t compare_max_width = 64;
+    constexpr usize compare_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
-    constexpr std::size_t compare_max_width = 32;
+    constexpr usize compare_max_width = 32;
 #elif defined( VECMATH_HAS_SSE2 )
-    constexpr std::size_t compare_max_width = 16;
+    constexpr usize compare_max_width = 16;
 #else
-    constexpr std::size_t compare_max_width = 8;
+    constexpr usize compare_max_width = 8;
 #endif
     // From this many bytes compare loops with an early exit (compare_detail::long_n).
-    constexpr std::size_t compare_long_min = 256;
+    constexpr usize compare_long_min = 256;
 
     namespace compare_detail {
       using u32 = unsigned int;
@@ -93,15 +93,13 @@ namespace styx {
 
       // The order of a[i] and b[i], with no branch; i == n (no difference) reads byte 0, which
       // then agrees (n > 0).
-      inline int order_at(
-        const unsigned char *a, const unsigned char *b, std::size_t i, std::size_t n
-      ) {
-        std::size_t j = i == n ? 0 : i;
+      inline int order_at( const unsigned char *a, const unsigned char *b, usize i, usize n ) {
+        usize j = i == n ? 0 : i;
         return order( a[j], b[j] );
       }
 
       // Below 16 bytes, with no branch inside each class: the bytes as big-endian numbers.
-      inline int short_order( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      inline int short_order( const unsigned char *a, const unsigned char *b, usize n ) {
         if( n < 4 ) {
           if( n == 0 ) {
             return 0;
@@ -121,8 +119,8 @@ namespace styx {
       }
 
       // n >= 8 bytes as big-endian 8-byte words, the last one ending at n (the scalar level).
-      inline int words( const unsigned char *a, const unsigned char *b, std::size_t n ) {
-        for( std::size_t i = 0; i + 8 < n; i += 8 ) {
+      inline int words( const unsigned char *a, const unsigned char *b, usize n ) {
+        for( usize i = 0; i + 8 < n; i += 8 ) {
           u64 x = load_be64( a + i ), y = load_be64( b + i );
           if( x != y ) {
             return order( x, y );
@@ -132,7 +130,7 @@ namespace styx {
       }
 
       // The mask of the bytes that differ in the W bytes at a and b, bit i for byte i.
-      template <std::size_t W> inline u64 neq( const unsigned char *a, const unsigned char *b );
+      template <usize W> inline u64 neq( const unsigned char *a, const unsigned char *b );
 #if defined( VECMATH_HAS_SSE2 )
       template <> inline u64 neq<16>( const unsigned char *a, const unsigned char *b ) {
         __m128i x = _mm_loadu_si128( reinterpret_cast<const __m128i *>( a ) );
@@ -154,7 +152,7 @@ namespace styx {
 #endif
 
       // The mask of the V <= 64 bytes that differ, in registers of W.
-      template <std::size_t V, std::size_t W>
+      template <usize V, usize W>
       inline u64 block_neq( const unsigned char *a, const unsigned char *b ) {
         if constexpr( V == W ) {
           return neq<W>( a, b );
@@ -166,12 +164,12 @@ namespace styx {
 
       // at plus the first differing byte of the V bytes there, or first when they agree: a
       // conditional move, not a branch (the top bit keeps the bit scan defined for no difference).
-      template <std::size_t V, std::size_t W>
-      inline std::size_t first_at(
-        const unsigned char *a, const unsigned char *b, std::size_t at, std::size_t first
+      template <usize V, usize W>
+      inline usize first_at(
+        const unsigned char *a, const unsigned char *b, usize at, usize first
       ) {
-        u64         d = block_neq<V, W>( a + at, b + at );
-        std::size_t i = at + ctz64( d | ( u64( 1 ) << 63 ) );
+        u64   d = block_neq<V, W>( a + at, b + at );
+        usize i = at + ctz64( d | ( u64( 1 ) << 63 ) );
         return d != 0 ? i : first;
       }
 
@@ -182,23 +180,23 @@ namespace styx {
       // the last block to the first finds it. Taking the least index over blocks in mem::equal's
       // layout instead, MSVC branched on which block differed, which mispredicts (7-13 against
       // 3.5 ns for differing bytes of 16 to 64).
-      template <std::size_t V, std::size_t W>
-      inline int quad( const unsigned char *a, const unsigned char *b, std::size_t n ) {
-        constexpr std::size_t w     = V < W ? V : W;
-        std::size_t           last  = n - V;
-        std::size_t           q     = ( last + 2 ) / 3;
-        std::size_t           q2    = 2 * q < last ? 2 * q : last;
-        std::size_t           first = n;
-        first                       = first_at<V, w>( a, b, last, first );
-        first                       = first_at<V, w>( a, b, q2, first );
-        first                       = first_at<V, w>( a, b, q, first );
-        first                       = first_at<V, w>( a, b, 0, first );
+      template <usize V, usize W>
+      inline int quad( const unsigned char *a, const unsigned char *b, usize n ) {
+        constexpr usize w     = V < W ? V : W;
+        usize           last  = n - V;
+        usize           q     = ( last + 2 ) / 3;
+        usize           q2    = 2 * q < last ? 2 * q : last;
+        usize           first = n;
+        first                 = first_at<V, w>( a, b, last, first );
+        first                 = first_at<V, w>( a, b, q2, first );
+        first                 = first_at<V, w>( a, b, q, first );
+        first                 = first_at<V, w>( a, b, 0, first );
         return order_at( a, b, first, n );
       }
 
       // n < 256 bytes: a branch per factor of 4 in n, as mem::equal. Out of line, as memcmp is.
-      template <std::size_t W>
-      STYX_NOINLINE int short_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE int short_n( const unsigned char *a, const unsigned char *b, usize n ) {
 #if defined( VECMATH_HAS_AVX512 )
         if constexpr( W == 64 ) {
           if( n < 64 ) {
@@ -233,25 +231,25 @@ namespace styx {
       // first differing byte, as in quad. Testing each register with a branch instead cost the
       // middle sizes, where the branch on which register differs is random, and the loop itself
       // ran slower (explorations/mem_equal, the flip table).
-      template <std::size_t W>
-      STYX_NOINLINE int long_n( const unsigned char *a, const unsigned char *b, std::size_t n ) {
+      template <usize W>
+      STYX_NOINLINE int long_n( const unsigned char *a, const unsigned char *b, usize n ) {
         if constexpr( W == 8 ) {
           return words( a, b, n );
         } else {
           using L = equal_detail::lane<W>;
-          for( std::size_t i = 0;; i += 4 * W ) {
-            std::size_t at = i + 4 * W <= n ? i : n - 4 * W;
+          for( usize i = 0;; i += 4 * W ) {
+            usize at = i + 4 * W <= n ? i : n - 4 * W;
             if( !L::any( equal_detail::block<4 * W, W>( a + at, b + at ) ) ) {
               if( at + 4 * W >= n ) {
                 return 0;
               }
               continue;
             }
-            std::size_t first = n;
-            first             = first_at<W, W>( a, b, at + 3 * W, first );
-            first             = first_at<W, W>( a, b, at + 2 * W, first );
-            first             = first_at<W, W>( a, b, at + W, first );
-            first             = first_at<W, W>( a, b, at, first );
+            usize first = n;
+            first       = first_at<W, W>( a, b, at + 3 * W, first );
+            first       = first_at<W, W>( a, b, at + 2 * W, first );
+            first       = first_at<W, W>( a, b, at + W, first );
+            first       = first_at<W, W>( a, b, at, first );
             return order_at( a, b, first, n );
           }
         }
@@ -263,15 +261,15 @@ namespace styx {
       "mem::compare: the long path needs 4 registers, and short_n compares below 256 bytes"
     );
 
-    template <std::size_t MaxWidth = compare_max_width>
-    inline int compare( const void *a, const void *b, std::size_t n ) {
+    template <usize MaxWidth = compare_max_width>
+    inline int compare( const void *a, const void *b, usize n ) {
       static_assert(
         copy_detail::pow2( MaxWidth ) && MaxWidth >= 8,
         "mem::compare: MaxWidth must be a power of two of at least 8"
       );
-      constexpr std::size_t w  = MaxWidth < compare_max_width ? MaxWidth : compare_max_width;
-      const unsigned char  *pa = static_cast<const unsigned char *>( a );
-      const unsigned char  *pb = static_cast<const unsigned char *>( b );
+      constexpr usize      w  = MaxWidth < compare_max_width ? MaxWidth : compare_max_width;
+      const unsigned char *pa = static_cast<const unsigned char *>( a );
+      const unsigned char *pb = static_cast<const unsigned char *>( b );
       if( n >= compare_long_min ) {
         return compare_detail::long_n<w>( pa, pb, n );
       }

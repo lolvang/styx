@@ -56,19 +56,19 @@
 using namespace styx;
 using namespace styx::mem;
 
-volatile std::uint64_t g_sink;
+volatile uint64 g_sink;
 
 // --- slice and str --------------------------------------------------------------------------
 
 struct slice {
   const char *data;
-  std::size_t len;
+  usize       len;
 };
 
 // A finished string: immutable; data[len] is 0 only if it was finished with a zero.
 struct str {
   const char *data;
-  std::size_t len;
+  usize       len;
 };
 
 inline slice sl( const char *z ) { return slice{ z, std::strlen( z ) }; }
@@ -78,9 +78,9 @@ inline bool eq( slice a, slice b ) {
 }
 
 // Index of the first c, or s.len.
-inline std::size_t find( slice s, char c ) {
+inline usize find( slice s, char c ) {
   const void *p = std::memchr( s.data, c, s.len );
-  return p != nullptr ? std::size_t( static_cast<const char *>( p ) - s.data ) : s.len;
+  return p != nullptr ? usize( static_cast<const char *>( p ) - s.data ) : s.len;
 }
 
 inline bool starts_with( slice s, slice prefix ) {
@@ -88,8 +88,8 @@ inline bool starts_with( slice s, slice prefix ) {
 }
 
 inline slice trim( slice s ) {
-  std::size_t b = 0;
-  std::size_t e = s.len;
+  usize b = 0;
+  usize e = s.len;
   while( b < e && ( s.data[b] == ' ' || s.data[b] == '\t' ) ) {
     ++b;
   }
@@ -106,7 +106,7 @@ struct cut_res {
 };
 
 inline cut_res cut( slice s, char c ) {
-  const std::size_t i = find( s, c );
+  const usize i = find( s, c );
   if( i == s.len ) {
     return cut_res{ s, slice{ s.data + s.len, 0 }, false };
   }
@@ -115,23 +115,23 @@ inline cut_res cut( slice s, char c ) {
 
 // --- number formatting ----------------------------------------------------------------------
 
-char          k_digits[200]; // "00" "01" ... "99"
-std::uint64_t k_pow10[20];
+char   k_digits[200]; // "00" "01" ... "99"
+uint64 k_pow10[20];
 
 void init_tables() {
   for( int i = 0; i < 100; ++i ) {
     k_digits[2 * i]     = char( '0' + i / 10 );
     k_digits[2 * i + 1] = char( '0' + i % 10 );
   }
-  std::uint64_t p = 1;
+  uint64 p = 1;
   for( int i = 0; i < 20; ++i ) {
     k_pow10[i] = p;
     p *= 10;
   }
 }
 
-inline std::size_t digit_count( std::uint64_t v ) {
-  std::size_t n = 1;
+inline usize digit_count( uint64 v ) {
+  usize n = 1;
   while( n < 20 && v >= k_pow10[n] ) {
     ++n;
   }
@@ -139,11 +139,11 @@ inline std::size_t digit_count( std::uint64_t v ) {
 }
 
 // Writes v's digits at p; returns how many.
-inline std::size_t format_uint( char *p, std::uint64_t v ) {
-  const std::size_t n = digit_count( v );
-  char             *e = p + n;
+inline usize format_uint( char *p, uint64 v ) {
+  const usize n = digit_count( v );
+  char       *e = p + n;
   while( v >= 100 ) {
-    const std::size_t r = std::size_t( v % 100 );
+    const usize r = usize( v % 100 );
     v /= 100;
     e -= 2;
     e[0] = k_digits[2 * r];
@@ -159,29 +159,29 @@ inline std::size_t format_uint( char *p, std::uint64_t v ) {
   return n;
 }
 
-inline std::size_t format_int( char *p, std::int64_t v ) {
+inline usize format_int( char *p, int64 v ) {
   if( v < 0 ) {
     p[0] = '-';
-    return 1 + format_uint( p + 1, 0 - std::uint64_t( v ) );
+    return 1 + format_uint( p + 1, 0 - uint64( v ) );
   }
-  return format_uint( p, std::uint64_t( v ) );
+  return format_uint( p, uint64( v ) );
 }
 
 // "%.3f" for |v| < 1e15, by rounding v * 1000 to an integer: can differ from printf in the last
 // digit where v * 1000 rounds differently from the exact decimal value.
-inline std::size_t format_fixed3( char *p, double v ) {
-  std::size_t n = 0;
+inline usize format_fixed3( char *p, double v ) {
+  usize n = 0;
   if( v < 0 ) {
     p[n++] = '-';
     v      = -v;
   }
-  const std::uint64_t scaled = std::uint64_t( std::int64_t( v * 1000.0 + 0.5 ) );
+  const uint64 scaled = uint64( int64( v * 1000.0 + 0.5 ) );
   n += format_uint( p + n, scaled / 1000 );
-  const std::size_t f = std::size_t( scaled % 1000 );
-  p[n]                = '.';
-  p[n + 1]            = char( '0' + f / 100 );
-  p[n + 2]            = k_digits[2 * ( f % 100 )];
-  p[n + 3]            = k_digits[2 * ( f % 100 ) + 1];
+  const usize f = usize( scaled % 1000 );
+  p[n]          = '.';
+  p[n + 1]      = char( '0' + f / 100 );
+  p[n + 2]      = k_digits[2 * ( f % 100 )];
+  p[n + 3]      = k_digits[2 * ( f % 100 ) + 1];
   return n + 4;
 }
 
@@ -217,16 +217,16 @@ template <grow_kind G, bool StyxCopy = false> class builder {
     buf_[len_++] = c;
   }
   // At least n writable bytes after the content; commit( k ) then adds k of them.
-  char *tail( std::size_t n ) {
+  char *tail( usize n ) {
     if( len_ + n > cap_ ) {
       grow( n );
     }
     return buf_ + len_;
   }
-  void        commit( std::size_t n ) { len_ += n; }
-  void        append_int( std::int64_t v ) { commit( format_int( tail( 20 ), v ) ); }
-  void        append_fixed3( double v ) { commit( format_fixed3( tail( 32 ), v ) ); }
-  std::size_t size() const { return len_; }
+  void  commit( usize n ) { len_ += n; }
+  void  append_int( int64 v ) { commit( format_int( tail( 20 ), v ) ); }
+  void  append_fixed3( double v ) { commit( format_fixed3( tail( 32 ), v ) ); }
+  usize size() const { return len_; }
 
   template <bool Zero> str finish() {
     if constexpr( Zero ) {
@@ -243,11 +243,11 @@ template <grow_kind G, bool StyxCopy = false> class builder {
   }
 
   private:
-  NOINL void grow( std::size_t n );
+  NOINL void grow( usize n );
 
   // Extends the buffer by `extra` bytes in place: only when nothing was pushed since its last
   // push, so the arena's next byte is buf_ + cap_.
-  void extend( std::size_t extra ) {
+  void extend( usize extra ) {
     char *p = static_cast<char *>( a_.push_bytes( extra, 1 ) );
     if( p != buf_ + cap_ ) {
       not_contiguous();
@@ -256,22 +256,22 @@ template <grow_kind G, bool StyxCopy = false> class builder {
     top_ = a_.pos();
   }
 
-  arena_ref   a_;
-  char       *buf_ = nullptr;
-  std::size_t len_ = 0;
-  std::size_t cap_ = 0;
-  std::size_t top_ = 0; // the arena's pos() right after this buffer's last push
+  arena_ref a_;
+  char     *buf_ = nullptr;
+  usize     len_ = 0;
+  usize     cap_ = 0;
+  usize     top_ = 0; // the arena's pos() right after this buffer's last push
 };
 
-template <grow_kind G, bool StyxCopy> void builder<G, StyxCopy>::grow( std::size_t n ) {
-  const std::size_t need = len_ + n;
+template <grow_kind G, bool StyxCopy> void builder<G, StyxCopy>::grow( usize n ) {
+  const usize need = len_ + n;
   if constexpr( G == top_exact ) {
     if( buf_ != nullptr && a_.pos() == top_ ) {
       extend( need - cap_ );
       return;
     }
   }
-  std::size_t cap = cap_ * 2;
+  usize cap = cap_ * 2;
   if( cap < need ) {
     cap = need;
   }
@@ -311,22 +311,22 @@ template <grow_kind G, bool StyxCopy> void builder<G, StyxCopy>::grow( std::size
 // AlphaNum). Holds no pointer into itself, so it may be copied.
 struct piece {
   const char *p;
-  std::size_t len;
+  usize       len;
   char        buf[24];
 
   piece( slice s ) : p( s.data ), len( s.len ) {}
   piece( const char *z ) : p( z ), len( std::strlen( z ) ) {}
-  piece( std::int64_t v ) : p( nullptr ), len( format_int( buf, v ) ) {}
+  piece( int64 v ) : p( nullptr ), len( format_int( buf, v ) ) {}
   const char *data() const { return p != nullptr ? p : buf; }
 };
 
 template <bool Zero> str cat( arena_ref a, std::initializer_list<piece> parts ) {
-  std::size_t total = 0;
+  usize total = 0;
   for( const piece *x = parts.begin(); x != parts.end(); ++x ) {
     total += x->len;
   }
-  char       *d  = static_cast<char *>( a.push_bytes( total + ( Zero ? 1 : 0 ), 1 ) );
-  std::size_t at = 0;
+  char *d  = static_cast<char *>( a.push_bytes( total + ( Zero ? 1 : 0 ), 1 ) );
+  usize at = 0;
   for( const piece *x = parts.begin(); x != parts.end(); ++x ) {
     std::memcpy( d + at, x->data(), x->len );
     at += x->len;
@@ -338,14 +338,14 @@ template <bool Zero> str cat( arena_ref a, std::initializer_list<piece> parts ) 
 }
 
 // n slices joined with sep, sized once.
-str cat_join( arena_ref a, const slice *s, std::size_t n, slice sep ) {
-  std::size_t total = n == 0 ? 0 : ( n - 1 ) * sep.len;
-  for( std::size_t i = 0; i < n; ++i ) {
+str cat_join( arena_ref a, const slice *s, usize n, slice sep ) {
+  usize total = n == 0 ? 0 : ( n - 1 ) * sep.len;
+  for( usize i = 0; i < n; ++i ) {
     total += s[i].len;
   }
-  char       *d  = static_cast<char *>( a.push_bytes( total, 1 ) );
-  std::size_t at = 0;
-  for( std::size_t i = 0; i < n; ++i ) {
+  char *d  = static_cast<char *>( a.push_bytes( total, 1 ) );
+  usize at = 0;
+  for( usize i = 0; i < n; ++i ) {
     if( i != 0 ) {
       std::memcpy( d + at, sep.data, sep.len );
       at += sep.len;
@@ -358,26 +358,26 @@ str cat_join( arena_ref a, const slice *s, std::size_t n, slice sep ) {
 
 // --- shared state ---------------------------------------------------------------------------
 
-std::uint64_t g_rng = 0x9E3779B97F4A7C15ull;
+uint64 g_rng = 0x9E3779B97F4A7C15ull;
 
-std::uint64_t next_rand() { // splitmix64
-  std::uint64_t z = ( g_rng += 0x9E3779B97F4A7C15ull );
-  z               = ( z ^ ( z >> 30 ) ) * 0xBF58476D1CE4E5B9ull;
-  z               = ( z ^ ( z >> 27 ) ) * 0x94D049BB133111EBull;
+uint64 next_rand() { // splitmix64
+  uint64 z = ( g_rng += 0x9E3779B97F4A7C15ull );
+  z        = ( z ^ ( z >> 30 ) ) * 0xBF58476D1CE4E5B9ull;
+  z        = ( z ^ ( z >> 27 ) ) * 0x94D049BB133111EBull;
   return z ^ ( z >> 31 );
 }
 
-std::size_t rand_below( std::size_t n ) { return std::size_t( next_rand() % n ); }
+usize rand_below( usize n ) { return usize( next_rand() % n ); }
 
 struct arenas {
   growing_arena main;
   growing_arena own1;
   growing_arena own2;
   arenas()
-  : main( 64u << 20, 1u << 20, std::size_t( 1 ) << 31 ), own1( 16u << 20, 1u << 20, 1u << 30 ),
+  : main( 64u << 20, 1u << 20, usize( 1 ) << 31 ), own1( 16u << 20, 1u << 20, 1u << 30 ),
     own2( 16u << 20, 1u << 20, 1u << 30 ) {}
-  std::size_t used() { return main.pos() + own1.pos() + own2.pos(); }
-  void        reset() {
+  usize used() { return main.pos() + own1.pos() + own2.pos(); }
+  void  reset() {
     main.reset();
     own1.reset();
     own2.reset();
@@ -386,10 +386,10 @@ struct arenas {
 
 // What every method leaves behind for the table and the check.
 struct result {
-  slice         out;         // the output (the last line for lines), compared between methods
-  std::size_t   out_bytes;   // bytes of finished strings, without closing zeros
-  std::size_t   arena_bytes; // arena bytes in use after the operation (0: no arena)
-  std::uint64_t sum;         // a checksum, compared between methods
+  slice  out;         // the output (the last line for lines), compared between methods
+  usize  out_bytes;   // bytes of finished strings, without closing zeros
+  usize  arena_bytes; // arena bytes in use after the operation (0: no arena)
+  uint64 sum;         // a checksum, compared between methods
 };
 
 // The names that join and lines use: zero-terminated in one buffer.
@@ -398,26 +398,26 @@ struct name_list {
   std::vector<slice>        s;
   std::vector<const char *> z;
 
-  explicit name_list( std::size_t n ) {
-    std::vector<std::size_t> lens( n );
-    std::size_t              total = 0;
-    for( std::size_t i = 0; i < n; ++i ) {
+  explicit name_list( usize n ) {
+    std::vector<usize> lens( n );
+    usize              total = 0;
+    for( usize i = 0; i < n; ++i ) {
       lens[i] = 6 + rand_below( 15 );
       total += lens[i] + 1;
     }
     chars.resize( total );
-    std::size_t at = 0;
-    for( std::size_t i = 0; i < n; ++i ) {
+    usize at = 0;
+    for( usize i = 0; i < n; ++i ) {
       char *p = chars.data() + at;
-      for( std::size_t k = 0; k < lens[i]; ++k ) {
-        const std::size_t r = rand_below( 28 );
-        p[k]                = r < 26 ? char( 'a' + r ) : ( r == 26 ? '_' : char( '0' + k % 10 ) );
+      for( usize k = 0; k < lens[i]; ++k ) {
+        const usize r = rand_below( 28 );
+        p[k]          = r < 26 ? char( 'a' + r ) : ( r == 26 ? '_' : char( '0' + k % 10 ) );
       }
       p[lens[i]] = 0;
       at += lens[i] + 1;
     }
     at = 0;
-    for( std::size_t i = 0; i < n; ++i ) {
+    for( usize i = 0; i < n; ++i ) {
       s.push_back( slice{ chars.data() + at, lens[i] } );
       z.push_back( chars.data() + at );
       at += lens[i] + 1;
@@ -435,9 +435,9 @@ template <class C> struct method {
 
 using clock_type = std::chrono::steady_clock;
 
-template <class C> double time_ops( void ( *op )( C & ), C &c, std::size_t k ) {
+template <class C> double time_ops( void ( *op )( C & ), C &c, usize k ) {
   const clock_type::time_point t0 = clock_type::now();
-  for( std::size_t i = 0; i < k; ++i ) {
+  for( usize i = 0; i < k; ++i ) {
     op( c );
   }
   const clock_type::time_point t1 = clock_type::now();
@@ -447,11 +447,11 @@ template <class C> double time_ops( void ( *op )( C & ), C &c, std::size_t k ) {
 // ns per operation: the fastest of 7 samples of at least 2 ms each.
 template <class C> double ns_per_op( void ( *op )( C & ), C &c ) {
   const double target = 2e6;
-  std::size_t  k      = 1;
+  usize        k      = 1;
   double       ns     = time_ops( op, c, k );
   while( ns < target ) {
     const double scale = ns < 1000.0 ? 64.0 : 1.2 * target / ns;
-    k                  = std::size_t( double( k ) * ( scale < 2.0 ? 2.0 : scale ) );
+    k                  = usize( double( k ) * ( scale < 2.0 ? 2.0 : scale ) );
     ns                 = time_ops( op, c, k );
   }
   double best = ns;
@@ -468,13 +468,13 @@ template <class C>
 void run_group(
   const char *title, const method<C> *m, int count, C &c, const result &r, double units
 ) {
-  double        ns[2][24];
-  std::size_t   out_bytes[24];
-  std::size_t   arena_bytes[24];
-  std::string   ref;
-  std::size_t   ref_bytes = 0;
-  std::uint64_t ref_sum   = 0;
-  std::string   notes;
+  double      ns[2][24];
+  usize       out_bytes[24];
+  usize       arena_bytes[24];
+  std::string ref;
+  usize       ref_bytes = 0;
+  uint64      ref_sum   = 0;
+  std::string notes;
   for( int run = 0; run < 2; ++run ) {
     for( int i = 0; i < count; ++i ) {
       ns[run][i] = ns_per_op( m[i].op, c ) / units;
@@ -527,7 +527,7 @@ void run_group(
 struct join_ctx {
   arenas          &a;
   const name_list &names;
-  std::size_t      n;
+  usize            n;
   std::string      s, s2;
   result           r;
 };
@@ -538,7 +538,7 @@ template <grow_kind G, bool StyxCopy = false> NOINL void kit_join_builder( join_
   c.a.reset();
   arena_ref            ar = G == own_arena ? arena_ref( c.a.own1 ) : arena_ref( c.a.main );
   builder<G, StyxCopy> b( ar );
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     if( i != 0 ) {
       b.append( k_sep );
     }
@@ -546,7 +546,7 @@ template <grow_kind G, bool StyxCopy = false> NOINL void kit_join_builder( join_
   }
   const str out = b.template finish<false>();
   c.r           = result{ slice{ out.data, out.len }, out.len, c.a.used(), 0 };
-  g_sink        = std::uint64_t( out.len );
+  g_sink        = uint64( out.len );
 }
 
 // Literal: the separator goes through string_builder's char-array append; otherwise as a
@@ -556,7 +556,7 @@ template <bool Literal> NOINL void kit_join_col( join_ctx &c ) {
   c.a.reset();
   col::string_builder  b( c.a.main );
   const col::str_slice sep( ", ", 2 );
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     if( i != 0 ) {
       if constexpr( Literal ) {
         b.append( ", " );
@@ -568,30 +568,30 @@ template <bool Literal> NOINL void kit_join_col( join_ctx &c ) {
   }
   const col::str_slice out = b.contents();
   c.r                      = result{ slice{ out.data, out.size }, out.size, c.a.used(), 0 };
-  g_sink                   = std::uint64_t( out.size );
+  g_sink                   = uint64( out.size );
 }
 
 NOINL void kit_join_cat( join_ctx &c ) {
   c.a.reset();
   const str out = cat_join( c.a.main, c.names.s.data(), c.n, k_sep );
   c.r           = result{ slice{ out.data, out.len }, out.len, c.a.used(), 0 };
-  g_sink        = std::uint64_t( out.len );
+  g_sink        = uint64( out.len );
 }
 
 // chains.cpp's line.
 NOINL void kit_join_std_plus( join_ctx &c ) {
   std::string s;
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     s += std::string( s.empty() ? "" : ", " ) + c.names.z[i];
   }
   c.s    = std::move( s );
   c.r    = result{ slice{ c.s.data(), c.s.size() }, c.s.size(), 0, 0 };
-  g_sink = std::uint64_t( c.s.size() );
+  g_sink = uint64( c.s.size() );
 }
 
 NOINL void kit_join_std_append( join_ctx &c ) {
   std::string s;
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     if( i != 0 ) {
       s.append( ", ", 2 );
     }
@@ -599,17 +599,17 @@ NOINL void kit_join_std_append( join_ctx &c ) {
   }
   c.s    = std::move( s );
   c.r    = result{ slice{ c.s.data(), c.s.size() }, c.s.size(), 0, 0 };
-  g_sink = std::uint64_t( c.s.size() );
+  g_sink = uint64( c.s.size() );
 }
 
 NOINL void kit_join_std_reserve( join_ctx &c ) {
-  std::size_t total = c.n == 0 ? 0 : 2 * ( c.n - 1 );
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  usize total = c.n == 0 ? 0 : 2 * ( c.n - 1 );
+  for( usize i = 0; i < c.n; ++i ) {
     total += c.names.s[i].len;
   }
   std::string s;
   s.reserve( total );
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     if( i != 0 ) {
       s.append( ", ", 2 );
     }
@@ -617,7 +617,7 @@ NOINL void kit_join_std_reserve( join_ctx &c ) {
   }
   c.s    = std::move( s );
   c.r    = result{ slice{ c.s.data(), c.s.size() }, c.s.size(), 0, 0 };
-  g_sink = std::uint64_t( c.s.size() );
+  g_sink = uint64( c.s.size() );
 }
 
 // Two lists in turn on one arena (even names to the first, odd to the second), as chains builds
@@ -628,7 +628,7 @@ template <grow_kind G> NOINL void kit_join2_builder( join_ctx &c ) {
   arena_ref  a2 = G == own_arena ? arena_ref( c.a.own2 ) : arena_ref( c.a.main );
   builder<G> b1( a1 );
   builder<G> b2( a2 );
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     builder<G> &b = ( i & 1 ) != 0 ? b2 : b1;
     if( i > 1 ) {
       b.append( k_sep );
@@ -638,12 +638,12 @@ template <grow_kind G> NOINL void kit_join2_builder( join_ctx &c ) {
   const str o1 = b1.template finish<false>();
   const str o2 = b2.template finish<false>();
   c.r          = result{ slice{ o1.data, o1.len }, o1.len + o2.len, c.a.used(), o2.len };
-  g_sink       = std::uint64_t( o1.len + o2.len );
+  g_sink       = uint64( o1.len + o2.len );
 }
 
 NOINL void kit_join2_std_append( join_ctx &c ) {
   std::string s1, s2;
-  for( std::size_t i = 0; i < c.n; ++i ) {
+  for( usize i = 0; i < c.n; ++i ) {
     std::string &s = ( i & 1 ) != 0 ? s2 : s1;
     if( i > 1 ) {
       s.append( ", ", 2 );
@@ -653,10 +653,10 @@ NOINL void kit_join2_std_append( join_ctx &c ) {
   c.s    = std::move( s1 );
   c.s2   = std::move( s2 );
   c.r    = result{ slice{ c.s.data(), c.s.size() }, c.s.size() + c.s2.size(), 0, c.s2.size() };
-  g_sink = std::uint64_t( c.s.size() );
+  g_sink = uint64( c.s.size() );
 }
 
-void run_join( arenas &a, const name_list &names, std::size_t n ) {
+void run_join( arenas &a, const name_list &names, usize n ) {
   join_ctx c{ a, names, n, std::string(), std::string(), result{} };
   // clang-format off
   const method<join_ctx> one[] = {
@@ -689,7 +689,7 @@ void run_join( arenas &a, const name_list &names, std::size_t n ) {
 
 // --- 2. generated source lines --------------------------------------------------------------
 
-const std::size_t k_lines = 1000;
+const usize k_lines = 1000;
 
 struct line_ctx {
   arenas                  &a;
@@ -701,28 +701,28 @@ struct line_ctx {
   result                   r;
 };
 
-inline std::int64_t line_int1( std::size_t i ) { return std::int64_t( i * 7919 % 100000 ); }
-inline std::int64_t line_int2( std::size_t i ) { return std::int64_t( i % 64 ); }
+inline int64 line_int1( usize i ) { return int64( i * 7919 % 100000 ); }
+inline int64 line_int2( usize i ) { return int64( i % 64 ); }
 
-void line_done( line_ctx &c, std::size_t bytes ) {
+void line_done( line_ctx &c, usize bytes ) {
   const str last = c.out[k_lines - 1];
   c.r            = result{ slice{ last.data, last.len }, bytes, c.a.used(), 0 };
-  g_sink         = std::uint64_t( bytes );
+  g_sink         = uint64( bytes );
 }
 
-void std_line_done( line_ctx &c, std::size_t bytes ) {
+void std_line_done( line_ctx &c, usize bytes ) {
   const std::string &last = c.std_out[k_lines - 1];
   c.r                     = result{ slice{ last.data(), last.size() }, bytes, 0, 0 };
-  g_sink                  = std::uint64_t( bytes );
+  g_sink                  = uint64( bytes );
 }
 
 // const <type> <name> = in.<pool>[<int1>][<int2>];
 template <grow_kind G, bool Zero, bool StyxCopy = false>
 NOINL void kit_lines_builder( line_ctx &c ) {
   c.a.reset();
-  arena_ref   ar    = G == own_arena ? arena_ref( c.a.own1 ) : arena_ref( c.a.main );
-  std::size_t bytes = 0;
-  for( std::size_t i = 0; i < k_lines; ++i ) {
+  arena_ref ar    = G == own_arena ? arena_ref( c.a.own1 ) : arena_ref( c.a.main );
+  usize     bytes = 0;
+  for( usize i = 0; i < k_lines; ++i ) {
     builder<G, StyxCopy> b( ar );
     b.append( slice{ "const ", 6 } );
     b.append( sl( c.types[i & 3] ) );
@@ -743,8 +743,8 @@ NOINL void kit_lines_builder( line_ctx &c ) {
 
 template <bool Zero> NOINL void kit_lines_cat( line_ctx &c ) {
   c.a.reset();
-  std::size_t bytes = 0;
-  for( std::size_t i = 0; i < k_lines; ++i ) {
+  usize bytes = 0;
+  for( usize i = 0; i < k_lines; ++i ) {
     c.out[i] = cat<Zero>(
       c.a.main, { "const ", c.types[i & 3], " ", c.names.s[i], " = in.", c.pools[( i >> 2 ) & 3],
                   "[", line_int1( i ), "][", line_int2( i ), "];" }
@@ -757,17 +757,17 @@ template <bool Zero> NOINL void kit_lines_cat( line_ctx &c ) {
 // snprintf into a stack buffer, then copied into the arena with a closing zero.
 NOINL void kit_lines_snprintf( line_ctx &c ) {
   c.a.reset();
-  std::size_t bytes = 0;
-  for( std::size_t i = 0; i < k_lines; ++i ) {
+  usize bytes = 0;
+  for( usize i = 0; i < k_lines; ++i ) {
     char      buf[128];
     const int n = std::snprintf(
       buf, sizeof buf, "const %s %s = in.%s[%lld][%lld];", c.types[i & 3], c.names.z[i],
       c.pools[( i >> 2 ) & 3], (long long)line_int1( i ), (long long)line_int2( i )
     );
-    char *d = static_cast<char *>( c.a.main.push_bytes( std::size_t( n ) + 1, 1 ) );
-    std::memcpy( d, buf, std::size_t( n ) + 1 );
-    c.out[i] = str{ d, std::size_t( n ) };
-    bytes += std::size_t( n );
+    char *d = static_cast<char *>( c.a.main.push_bytes( usize( n ) + 1, 1 ) );
+    std::memcpy( d, buf, usize( n ) + 1 );
+    c.out[i] = str{ d, usize( n ) };
+    bytes += usize( n );
   }
   line_done( c, bytes );
 }
@@ -775,8 +775,8 @@ NOINL void kit_lines_snprintf( line_ctx &c ) {
 // generate.cpp's way: an operator+ chain with std::to_string.
 NOINL void kit_lines_std_plus( line_ctx &c ) {
   c.std_out.clear();
-  std::size_t bytes = 0;
-  for( std::size_t i = 0; i < k_lines; ++i ) {
+  usize bytes = 0;
+  for( usize i = 0; i < k_lines; ++i ) {
     c.std_out.push_back(
       std::string( "const " ) + c.types[i & 3] + " " + c.names.z[i] + " = in." +
       c.pools[( i >> 2 ) & 3] + "[" + std::to_string( line_int1( i ) ) + "][" +
@@ -787,16 +787,16 @@ NOINL void kit_lines_std_plus( line_ctx &c ) {
   std_line_done( c, bytes );
 }
 
-inline void append_int( std::string &s, std::int64_t v ) {
+inline void append_int( std::string &s, int64 v ) {
   char                       buf[24];
   const std::to_chars_result r = std::to_chars( buf, buf + sizeof buf, v );
-  s.append( buf, std::size_t( r.ptr - buf ) );
+  s.append( buf, usize( r.ptr - buf ) );
 }
 
 template <bool Reserve> NOINL void kit_lines_std_append( line_ctx &c ) {
   c.std_out.clear();
-  std::size_t bytes = 0;
-  for( std::size_t i = 0; i < k_lines; ++i ) {
+  usize bytes = 0;
+  for( usize i = 0; i < k_lines; ++i ) {
     std::string s;
     if constexpr( Reserve ) {
       s.reserve( 64 );
@@ -854,30 +854,30 @@ void run_lines( arenas &a, const name_list &names ) {
 
 // --- 3. numbers -----------------------------------------------------------------------------
 
-const std::size_t k_numbers = 10000;
+const usize k_numbers = 10000;
 
 struct num_ctx {
-  arenas                   &a;
-  std::vector<std::int64_t> ints;
-  std::vector<double>       doubles;
-  std::string               s;
-  result                    r;
+  arenas             &a;
+  std::vector<int64>  ints;
+  std::vector<double> doubles;
+  std::string         s;
+  result              r;
 };
 
 void num_done( num_ctx &c, str out ) {
   c.r    = result{ slice{ out.data, out.len }, out.len, c.a.used(), 0 };
-  g_sink = std::uint64_t( out.len );
+  g_sink = uint64( out.len );
 }
 
 void num_std_done( num_ctx &c ) {
   c.r    = result{ slice{ c.s.data(), c.s.size() }, c.s.size(), 0, 0 };
-  g_sink = std::uint64_t( c.s.size() );
+  g_sink = uint64( c.s.size() );
 }
 
 NOINL void kit_ints_hand( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     b.append_int( c.ints[i] );
     b.append( ' ' );
   }
@@ -887,10 +887,10 @@ NOINL void kit_ints_hand( num_ctx &c ) {
 NOINL void kit_ints_to_chars( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     char                      *p = b.tail( 24 );
     const std::to_chars_result t = std::to_chars( p, p + 24, c.ints[i] );
-    b.commit( std::size_t( t.ptr - p ) );
+    b.commit( usize( t.ptr - p ) );
     b.append( ' ' );
   }
   num_done( c, b.finish<false>() );
@@ -899,10 +899,10 @@ NOINL void kit_ints_to_chars( num_ctx &c ) {
 NOINL void kit_ints_snprintf( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     char     *p = b.tail( 32 );
     const int n = std::snprintf( p, 32, "%lld", (long long)c.ints[i] );
-    b.commit( std::size_t( n ) );
+    b.commit( usize( n ) );
     b.append( ' ' );
   }
   num_done( c, b.finish<false>() );
@@ -910,7 +910,7 @@ NOINL void kit_ints_snprintf( num_ctx &c ) {
 
 NOINL void kit_ints_std_to_string( num_ctx &c ) {
   std::string s;
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     s += std::to_string( c.ints[i] );
     s += ' ';
   }
@@ -920,7 +920,7 @@ NOINL void kit_ints_std_to_string( num_ctx &c ) {
 
 NOINL void kit_ints_std_to_chars( num_ctx &c ) {
   std::string s;
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     append_int( s, c.ints[i] );
     s += ' ';
   }
@@ -930,7 +930,7 @@ NOINL void kit_ints_std_to_chars( num_ctx &c ) {
 
 NOINL void kit_ints_ostringstream( num_ctx &c ) {
   std::ostringstream os;
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     os << c.ints[i] << ' ';
   }
   c.s = os.str();
@@ -940,7 +940,7 @@ NOINL void kit_ints_ostringstream( num_ctx &c ) {
 NOINL void kit_doubles_hand( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     b.append_fixed3( c.doubles[i] );
     b.append( ' ' );
   }
@@ -950,11 +950,11 @@ NOINL void kit_doubles_hand( num_ctx &c ) {
 NOINL void kit_doubles_to_chars( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     char                      *p = b.tail( 32 );
     const std::to_chars_result t =
       std::to_chars( p, p + 32, c.doubles[i], std::chars_format::fixed, 3 );
-    b.commit( std::size_t( t.ptr - p ) );
+    b.commit( usize( t.ptr - p ) );
     b.append( ' ' );
   }
   num_done( c, b.finish<false>() );
@@ -963,10 +963,10 @@ NOINL void kit_doubles_to_chars( num_ctx &c ) {
 NOINL void kit_doubles_snprintf( num_ctx &c ) {
   c.a.reset();
   builder<top_double> b( c.a.main );
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     char     *p = b.tail( 32 );
     const int n = std::snprintf( p, 32, "%.3f", c.doubles[i] );
-    b.commit( std::size_t( n ) );
+    b.commit( usize( n ) );
     b.append( ' ' );
   }
   num_done( c, b.finish<false>() );
@@ -975,7 +975,7 @@ NOINL void kit_doubles_snprintf( num_ctx &c ) {
 // std::to_string( double ) is "%f": 6 decimals, so its output is longer and not compared.
 NOINL void kit_doubles_std_to_string( num_ctx &c ) {
   std::string s;
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     s += std::to_string( c.doubles[i] );
     s += ' ';
   }
@@ -985,11 +985,11 @@ NOINL void kit_doubles_std_to_string( num_ctx &c ) {
 
 NOINL void kit_doubles_std_to_chars( num_ctx &c ) {
   std::string s;
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     char                       buf[32];
     const std::to_chars_result t =
       std::to_chars( buf, buf + sizeof buf, c.doubles[i], std::chars_format::fixed, 3 );
-    s.append( buf, std::size_t( t.ptr - buf ) );
+    s.append( buf, usize( t.ptr - buf ) );
     s += ' ';
   }
   c.s = std::move( s );
@@ -999,7 +999,7 @@ NOINL void kit_doubles_std_to_chars( num_ctx &c ) {
 NOINL void kit_doubles_ostringstream( num_ctx &c ) {
   std::ostringstream os;
   os << std::fixed << std::setprecision( 3 );
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  for( usize i = 0; i < k_numbers; ++i ) {
     os << c.doubles[i] << ' ';
   }
   c.s = os.str();
@@ -1007,15 +1007,13 @@ NOINL void kit_doubles_ostringstream( num_ctx &c ) {
 }
 
 // How many of the hand formatter's doubles differ from snprintf's "%.3f".
-std::size_t fixed3_mismatches( const std::vector<double> &v ) {
-  std::size_t bad = 0;
-  for( std::size_t i = 0; i < v.size(); ++i ) {
+usize fixed3_mismatches( const std::vector<double> &v ) {
+  usize bad = 0;
+  for( usize i = 0; i < v.size(); ++i ) {
     char      a[40];
     char      b[40];
     const int n = std::snprintf( a, sizeof a, "%.3f", v[i] );
-    if(
-      format_fixed3( b, v[i] ) != std::size_t( n ) || std::memcmp( a, b, std::size_t( n ) ) != 0
-    ) {
+    if( format_fixed3( b, v[i] ) != usize( n ) || std::memcmp( a, b, usize( n ) ) != 0 ) {
       ++bad;
     }
   }
@@ -1023,10 +1021,10 @@ std::size_t fixed3_mismatches( const std::vector<double> &v ) {
 }
 
 void run_numbers( arenas &a ) {
-  num_ctx c{ a, std::vector<std::int64_t>(), std::vector<double>(), std::string(), result{} };
-  for( std::size_t i = 0; i < k_numbers; ++i ) {
+  num_ctx c{ a, std::vector<int64>(), std::vector<double>(), std::string(), result{} };
+  for( usize i = 0; i < k_numbers; ++i ) {
     // 1 to 10 digits, a quarter negative
-    const std::int64_t v = std::int64_t( next_rand() % k_pow10[1 + rand_below( 10 )] );
+    const int64 v = int64( next_rand() % k_pow10[1 + rand_below( 10 )] );
     c.ints.push_back( rand_below( 4 ) == 0 ? -v : v );
     // 0.001 to 1e6, a quarter negative
     const double d =
@@ -1069,8 +1067,8 @@ void run_numbers( arenas &a ) {
 
 // --- 4. fields ------------------------------------------------------------------------------
 
-const std::size_t k_field_lines = 2000;
-const int         k_ops         = 24;
+const usize k_field_lines = 2000;
+const int   k_ops         = 24;
 
 struct field_ctx {
   std::vector<char>             text;
@@ -1086,7 +1084,7 @@ struct field_ctx {
   std::string                   std_precisions[2];
   std::string                   std_paths[4];
   std::string                   std_ops[k_ops];
-  std::size_t                   bytes; // input bytes, for ns per byte
+  usize                         bytes; // input bytes, for ns per byte
   result                        r;
 };
 
@@ -1104,17 +1102,15 @@ const char *const k_op_names[k_ops]    = {
 
 // Per line: the precision's index, the path's index, the op's index (k_ops if unknown), whether
 // it starts with "vec3_", and the trimmed time field's length and position of its '.'.
-inline std::uint64_t line_sum(
-  int prec, int path, int op, bool vec3, std::size_t len, std::size_t dot
-) {
-  return std::uint64_t( prec ) + 2 * std::uint64_t( path ) + 8 * std::uint64_t( op ) +
-         ( vec3 ? 256 : 0 ) + 512 * std::uint64_t( len ) + 16384 * std::uint64_t( dot );
+inline uint64 line_sum( int prec, int path, int op, bool vec3, usize len, usize dot ) {
+  return uint64( prec ) + 2 * uint64( path ) + 8 * uint64( op ) + ( vec3 ? 256 : 0 ) +
+         512 * uint64( len ) + 16384 * uint64( dot );
 }
 
 NOINL void kit_fields_slice( field_ctx &c ) {
-  const slice   vec3 = { "vec3_", 5 };
-  std::uint64_t sum  = 0;
-  for( std::size_t l = 0; l < c.lines.size(); ++l ) {
+  const slice vec3 = { "vec3_", 5 };
+  uint64      sum  = 0;
+  for( usize l = 0; l < c.lines.size(); ++l ) {
     const cut_res f0   = cut( c.lines[l], '\t' );
     const cut_res f1   = cut( f0.tail, '\t' );
     const cut_res f2   = cut( f1.tail, '\t' );
@@ -1145,12 +1141,12 @@ NOINL void kit_fields_slice( field_ctx &c ) {
 }
 
 NOINL void kit_fields_string_view( field_ctx &c ) {
-  std::uint64_t sum = 0;
-  for( std::size_t l = 0; l < c.sv_lines.size(); ++l ) {
+  uint64 sum = 0;
+  for( usize l = 0; l < c.sv_lines.size(); ++l ) {
     const std::string_view line = c.sv_lines[l];
-    const std::size_t      t0   = line.find( '\t' );
-    const std::size_t      t1   = line.find( '\t', t0 + 1 );
-    const std::size_t      t2   = line.find( '\t', t1 + 1 );
+    const usize            t0   = line.find( '\t' );
+    const usize            t1   = line.find( '\t', t0 + 1 );
+    const usize            t2   = line.find( '\t', t1 + 1 );
     const std::string_view f0   = line.substr( 0, t0 );
     const std::string_view f1   = line.substr( t0 + 1, t1 - t0 - 1 );
     const std::string_view f2   = line.substr( t1 + 1, t2 - t1 - 1 );
@@ -1174,13 +1170,13 @@ NOINL void kit_fields_string_view( field_ctx &c ) {
         break;
       }
     }
-    const std::size_t b = f3.find_first_not_of( " \t" );
+    const usize b = f3.find_first_not_of( " \t" );
     if( b == std::string_view::npos ) {
       f3 = std::string_view();
     } else {
       f3 = f3.substr( b, f3.find_last_not_of( " \t" ) - b + 1 );
     }
-    std::size_t dot = f3.find( '.' );
+    usize dot = f3.find( '.' );
     if( dot == std::string_view::npos ) {
       dot = f3.size();
     }
@@ -1192,12 +1188,12 @@ NOINL void kit_fields_string_view( field_ctx &c ) {
 }
 
 NOINL void kit_fields_std_string( field_ctx &c ) {
-  std::uint64_t sum = 0;
-  for( std::size_t l = 0; l < c.std_lines.size(); ++l ) {
+  uint64 sum = 0;
+  for( usize l = 0; l < c.std_lines.size(); ++l ) {
     const std::string &line = c.std_lines[l];
-    const std::size_t  t0   = line.find( '\t' );
-    const std::size_t  t1   = line.find( '\t', t0 + 1 );
-    const std::size_t  t2   = line.find( '\t', t1 + 1 );
+    const usize        t0   = line.find( '\t' );
+    const usize        t1   = line.find( '\t', t0 + 1 );
+    const usize        t2   = line.find( '\t', t1 + 1 );
     const std::string  f0   = line.substr( 0, t0 );
     const std::string  f1   = line.substr( t0 + 1, t1 - t0 - 1 );
     const std::string  f2   = line.substr( t1 + 1, t2 - t1 - 1 );
@@ -1221,13 +1217,13 @@ NOINL void kit_fields_std_string( field_ctx &c ) {
         break;
       }
     }
-    const std::size_t b = f3.find_first_not_of( " \t" );
+    const usize b = f3.find_first_not_of( " \t" );
     if( b == std::string::npos ) {
       f3.clear();
     } else {
       f3 = f3.substr( b, f3.find_last_not_of( " \t" ) - b + 1 );
     }
-    std::size_t dot = f3.find( '.' );
+    usize dot = f3.find( '.' );
     if( dot == std::string::npos ) {
       dot = f3.size();
     }
@@ -1256,9 +1252,9 @@ void run_fields() {
     c.std_ops[i] = k_op_names[i];
   }
   // "<precision>\t<path>\t<op>\t<spaces><ns><spaces>", a tenth with an unknown op
-  std::string              text;
-  std::vector<std::size_t> starts;
-  for( std::size_t l = 0; l < k_field_lines; ++l ) {
+  std::string        text;
+  std::vector<usize> starts;
+  for( usize l = 0; l < k_field_lines; ++l ) {
     starts.push_back( text.size() );
     text += k_precision_names[rand_below( 2 )];
     text += '\t';
@@ -1270,14 +1266,14 @@ void run_fields() {
     char      buf[32];
     const int n =
       std::snprintf( buf, sizeof buf, "%.3f", double( rand_below( 1000000 ) ) / 1000.0 );
-    text.append( buf, std::size_t( n ) );
+    text.append( buf, usize( n ) );
     text.append( rand_below( 3 ), ' ' );
   }
   starts.push_back( text.size() );
   c.text.assign( text.begin(), text.end() );
-  std::size_t bytes = 0;
-  for( std::size_t l = 0; l < k_field_lines; ++l ) {
-    const std::size_t len = starts[l + 1] - starts[l];
+  usize bytes = 0;
+  for( usize l = 0; l < k_field_lines; ++l ) {
+    const usize len = starts[l + 1] - starts[l];
     c.lines.push_back( slice{ c.text.data() + starts[l], len } );
     c.sv_lines.push_back( std::string_view( c.text.data() + starts[l], len ) );
     c.std_lines.push_back( std::string( c.text.data() + starts[l], len ) );
@@ -1303,10 +1299,10 @@ void run_fields() {
 
 // --- 5. hashing -----------------------------------------------------------------------------
 
-inline std::uint64_t fnv1a64( slice s ) {
-  std::uint64_t h = 14695981039346656037ull;
-  for( std::size_t i = 0; i < s.len; ++i ) {
-    h ^= std::uint64_t( static_cast<unsigned char>( s.data[i] ) );
+inline uint64 fnv1a64( slice s ) {
+  uint64 h = 14695981039346656037ull;
+  for( usize i = 0; i < s.len; ++i ) {
+    h ^= uint64( static_cast<unsigned char>( s.data[i] ) );
     h *= 1099511628211ull;
   }
   return h;
@@ -1321,8 +1317,8 @@ struct hash_ctx {
 };
 
 NOINL void kit_hash_fnv_slice( hash_ctx &c ) {
-  std::uint64_t sum = 0;
-  for( std::size_t i = 0; i < c.keys.size(); ++i ) {
+  uint64 sum = 0;
+  for( usize i = 0; i < c.keys.size(); ++i ) {
     sum += fnv1a64( c.keys[i] );
   }
   c.r.sum = sum;
@@ -1330,31 +1326,31 @@ NOINL void kit_hash_fnv_slice( hash_ctx &c ) {
 }
 
 NOINL void kit_hash_std_string( hash_ctx &c ) {
-  std::uint64_t sum = 0;
-  for( std::size_t i = 0; i < c.std_keys.size(); ++i ) {
-    sum += std::uint64_t( std::hash<std::string>()( c.std_keys[i] ) );
+  uint64 sum = 0;
+  for( usize i = 0; i < c.std_keys.size(); ++i ) {
+    sum += uint64( std::hash<std::string>()( c.std_keys[i] ) );
   }
   c.r.sum = sum;
   g_sink  = sum;
 }
 
 NOINL void kit_hash_std_string_view( hash_ctx &c ) {
-  std::uint64_t sum = 0;
-  for( std::size_t i = 0; i < c.sv_keys.size(); ++i ) {
-    sum += std::uint64_t( std::hash<std::string_view>()( c.sv_keys[i] ) );
+  uint64 sum = 0;
+  for( usize i = 0; i < c.sv_keys.size(); ++i ) {
+    sum += uint64( std::hash<std::string_view>()( c.sv_keys[i] ) );
   }
   c.r.sum = sum;
   g_sink  = sum;
 }
 
-void run_hash( std::size_t len ) {
-  hash_ctx          c;
-  const std::size_t count = len < 64 ? 4096 : ( 256u << 10 ) / len;
+void run_hash( usize len ) {
+  hash_ctx    c;
+  const usize count = len < 64 ? 4096 : ( 256u << 10 ) / len;
   c.text.resize( count * len );
-  for( std::size_t i = 0; i < c.text.size(); ++i ) {
+  for( usize i = 0; i < c.text.size(); ++i ) {
     c.text[i] = char( 'a' + rand_below( 26 ) );
   }
-  for( std::size_t i = 0; i < count; ++i ) {
+  for( usize i = 0; i < count; ++i ) {
     const char *p = c.text.data() + i * len;
     c.keys.push_back( slice{ p, len } );
     c.sv_keys.push_back( std::string_view( p, len ) );

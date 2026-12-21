@@ -155,9 +155,9 @@ namespace {
         if( kind == 2 && target > 256 ) {
           continue; // the lean prism stays at about 140 vertices from here
         }
-        const std::size_t mark  = arena.pos();
-        shape_core       *cores = arena.push_array<shape_core>( 5 * nh );
-        fp64              verts = 0;
+        const usize mark  = arena.pos();
+        shape_core *cores = arena.push_array<shape_core>( 5 * nh );
+        fp64        verts = 0;
         for( uint32 k = 0; k < nh; ++k ) {
           const uint32 n = make_points( kind == 2 ? 1 : 0, target, rng, pts );
           if( kind == 1 ) {
@@ -213,8 +213,8 @@ int main( int argc, char **argv ) {
   mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
   xor_shift::Rng32   rng( 2026 );
   vec3              *pts      = arena.push_array<vec3>( 200000 );
-  vec3              *ds       = arena.push_array<vec3>( std::size_t( dirs ) );
-  uint32            *ans      = arena.push_array<uint32>( std::size_t( dirs ) );
+  vec3              *ds       = arena.push_array<vec3>( usize( dirs ) );
+  uint32            *ans      = arena.push_array<uint32>( usize( dirs ) );
   const char        *names[3] = { "sphere", "prism", "cube" };
   const uint32       sizes[]  = { 32, 64, 96, 128, 160, 200, 256, 384, 512, 1024 };
 
@@ -234,9 +234,9 @@ int main( int argc, char **argv ) {
       fp64 t_scan = 0, t_climb = 0, verts = 0, steps = 0;
       int  wrong = 0;
       for( int s = 0; s < sets; ++s ) {
-        const std::size_t mark = arena.pos();
-        const uint32      n    = make_points( shape, target, rng, pts );
-        const hull_data  *h    = make_hull_data( pts, n, arena, scratch ).hull;
+        const usize      mark = arena.pos();
+        const uint32     n    = make_points( shape, target, rng, pts );
+        const hull_data *h    = make_hull_data( pts, n, arena, scratch ).hull;
         scratch.reset();
         verts += h->vertex_count;
         uint32 starts[27];

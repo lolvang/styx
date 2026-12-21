@@ -33,27 +33,27 @@ namespace styx {
       void append( str_slice s ); // also a str
       // A literal, or another char array holding a zero-terminated string. A literal's length
       // is known when compiling, so its copy is inline moves rather than a call.
-      template <std::size_t N> void append( const char ( &z )[N] );
-      void                          append( char c );
+      template <usize N> void append( const char ( &z )[N] );
+      void                    append( char c );
       void append_code_point( char32_t c ); // as UTF-8; U+FFFD for one that isn't a character
       void append_int( int64 v );
       void append_uint( uint64 v );
       void append_fp64( fp64 v ); // the shortest text that reads back as v (std::to_chars)
       void append_fixed( fp64 v, int decimals ); // as printf's "%.*f" (std::to_chars)
 
-      std::size_t size() const;     // bytes appended so far
-      str_slice   contents() const; // the text so far; valid until the next append
-      str         finish();         // the finished text; the builder is then empty
+      usize     size() const;     // bytes appended so far
+      str_slice contents() const; // the text so far; valid until the next append
+      str       finish();         // the finished text; the builder is then empty
 
       private:
-      char *room( std::size_t n ); // where n more bytes go, with one more for the zero after
-      void  grow( std::size_t n ); // room's growth
+      char *room( usize n ); // where n more bytes go, with one more for the zero after
+      void  grow( usize n ); // room's growth
 
       mem::arena_ref arena_;
       char          *data_; // null until the first append after construction or finish()
-      std::size_t    size_;
-      std::size_t    cap_;
-      std::size_t    resets_; // the arena's reset count when data_ was taken
+      usize          size_;
+      usize          cap_;
+      usize          resets_; // the arena's reset count when data_ was taken
     };
   } // namespace col
 } // namespace styx
