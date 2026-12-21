@@ -24033,6 +24033,22 @@ namespace styx {
     fp64 shape_volume_unrounded( const shape_core &core );
     fp64 shape_volume_unrounded( const shape &s );
 
+    // A shape's mass properties per unit density: its volume, its centre of mass and its
+    // inertia tensor about that centre, both in the core's frame (multiply the volume and the
+    // tensor by the density; R I R^T with the shape's rotation gives the world frame). The
+    // generators put a core's centre of mass at its origin, but a rounded hull's moves off its
+    // core's, so the centre is given rather than assumed. A shape without volume has a zero
+    // centre and tensor. Computed when asked, in closed form; ask once per body.
+    struct mass_properties {
+      fp64 volume;  // shape_volume( core ), or the unrounded volume
+      vec3 centre;  // the centre of mass in the core's frame
+      mat3 inertia; // about centre, in the core's frame, per unit density
+    };
+    mass_properties shape_mass_properties( const shape_core &core );
+    mass_properties shape_mass_properties( const shape &s ); // placement changes nothing
+    mass_properties shape_mass_properties_unrounded( const shape_core &core );
+    mass_properties shape_mass_properties_unrounded( const shape &s );
+
   } // namespace geometric
 } // namespace styx
 
@@ -24519,6 +24535,308 @@ namespace styx {
         return hull_support_from( h, d, hull_no_warm ).point;
       }
 
+
+      // ---- Mass properties -----------------------------------------------------------------
+
+      // A body's volume, first moment and second moments about its frame's origin: the integrals
+      // of 1, p and p p^T over it. Parts add; mass_of turns the sum into mass_properties.
+      struct body_moments {
+        fp64 volume;
+        vec3 first;
+        fp64 xx, yy, zz, xy, yz, zx;
+      };
+
+      inline body_moments no_moments() { return body_moments{ 0, vec3( 0, 0, 0 ), 0, 0, 0, 0, 0, 0 }; }
+
+      inline void add_moments( body_moments &to, const body_moments &m ) {
+        to.volume += m.volume;
+        to.first  = to.first + m.first;
+        to.xx += m.xx;
+        to.yy += m.yy;
+        to.zz += m.zz;
+        to.xy += m.xy;
+        to.yz += m.yz;
+        to.zx += m.zx;
+      }
+
+      // The centre of mass, and the inertia tensor about it per unit density: the second moments
+      // moved to the centre (S - V c c^T), then trace( S ) I - S. No volume: everything 0.
+      inline mass_properties mass_of( const body_moments &m ) {
+        if( m.volume <= 0 ) {
+          return mass_properties{ 0, vec3( 0, 0, 0 ), mat3( 0.0 ) };
+        }
+        const vec3 c  = m.first / m.volume;
+        const fp64 xx = m.xx - m.volume * c.x * c.x, yy = m.yy - m.volume * c.y * c.y;
+        const fp64 zz = m.zz - m.volume * c.z * c.z, xy = m.xy - m.volume * c.x * c.y;
+        const fp64 yz = m.yz - m.volume * c.y * c.z, zx = m.zx - m.volume * c.z * c.x;
+        return mass_properties{
+          m.volume, c, mat3( yy + zz, -xy, -zx, -xy, xx + zz, -yz, -zx, -yz, xx + yy )
+        };
+      }
+
+      // The integral of cos^p over [t0, t1], by the reduction cos^p = cos^(p-1) sin / p +
+      // (p-1)/p cos^(p-2).
+      inline fp64 cos_power_integral( int p, fp64 t0, fp64 t1 ) {
+        if( p == 0 ) {
+          return t1 - t0;
+        }
+        if( p == 1 ) {
+          return std::sin( t1 ) - std::sin( t0 );
+        }
+        const fp64 c0 = std::cos( t0 ), c1 = std::cos( t1 );
+        fp64       e0 = 1, e1 = 1; // cos^(p-1) at the ends
+        for( int i = 0; i < p - 1; ++i ) {
+          e0 *= c0;
+          e1 *= c1;
+        }
+        return ( e1 * std::sin( t1 ) - e0 * std::sin( t0 ) ) / p +
+               fp64( p - 1 ) / p * cos_power_integral( p - 2, t0, t1 );
+      }
+
+      // The integral of cos^p sin^q over [t0, t1], for q up to 2.
+      inline fp64 cos_sin_integral( int p, int q, fp64 t0, fp64 t1 ) {
+        switch( q ) {
+          case 0: {
+            return cos_power_integral( p, t0, t1 );
+          } break;
+          case 1: {
+            fp64 e0 = 1, e1 = 1;
+            for( int i = 0; i < p + 1; ++i ) {
+              e0 *= std::cos( t0 );
+              e1 *= std::cos( t1 );
+            }
+            return ( e0 - e1 ) / ( p + 1 );
+          } break;
+          default: {
+            return cos_power_integral( p, t0, t1 ) - cos_power_integral( p + 2, t0, t1 );
+          } break;
+        }
+      }
+
+      // A half cross-section's integrals of rho^k y^m dA for (k, m) = (1, 0), (1, 1), (1, 2),
+      // (3, 0), which a solid of revolution about y needs. By Green's theorem each is the
+      // boundary integral of rho^(k+1) y^m / (k + 1) dy, counter-clockwise; on the axis rho = 0
+      // it vanishes, so only the outer boundary counts.
+      struct section_integrals {
+        fp64 r1, r1y, r1yy, r3;
+      };
+
+      // A straight piece from a to b ( rho, y ): the integrand is a polynomial of degree 4 at
+      // most along it, so 3-point Gauss-Legendre is exact.
+      inline void add_section_segment( section_integrals &s, const vec2 &a, const vec2 &b ) {
+        const fp64 t[3] = { -0.7745966692414834, 0, 0.7745966692414834 };
+        const fp64 w[3] = { 5.0 / 9, 8.0 / 9, 5.0 / 9 };
+        const fp64 dy   = ( b.y - a.y ) / 2;
+        for( int i = 0; i < 3; ++i ) {
+          const fp64 u  = ( t[i] + 1 ) / 2;
+          const fp64 r  = a.x + ( b.x - a.x ) * u, y = a.y + ( b.y - a.y ) * u;
+          const fp64 r2 = r * r * w[i] * dy;
+          s.r1 += r2 / 2;
+          s.r1y += r2 * y / 2;
+          s.r1yy += r2 * y * y / 2;
+          s.r3 += r2 * r * r / 4;
+        }
+      }
+
+      // An arc of radius r about c, from angle t0 to t1 counter-clockwise: rho = c.x + r cos,
+      // y = c.y + r sin, dy = r cos dt. Each integrand expands into terms cos^p sin^q,
+      // integrated exactly.
+      inline void add_section_arc( section_integrals &s, const vec2 &c, fp64 r, fp64 t0, fp64 t1 ) {
+        if( r <= 0 || t1 <= t0 ) {
+          return;
+        }
+        const fp64 binom[5][5] = {
+          { 1, 0, 0, 0, 0 }, { 1, 1, 0, 0, 0 }, { 1, 2, 1, 0, 0 }, { 1, 3, 3, 1, 0 }, { 1, 4, 6, 4, 1 }
+        };
+        // the integral of rho^n y^m dy over the arc
+        fp64 term[5][3] = {};
+        const int ns[4] = { 2, 2, 2, 4 }, ms[4] = { 0, 1, 2, 0 };
+        for( int e = 0; e < 4; ++e ) {
+          const int n = ns[e], m = ms[e];
+          fp64      sum = 0;
+          for( int i = 0; i <= n; ++i ) {
+            for( int j = 0; j <= m; ++j ) {
+              const fp64 coef = binom[n][i] * binom[m][j] * std::pow( c.x, n - i ) *
+                                std::pow( c.y, m - j ) * std::pow( r, i + j + 1 );
+              sum += coef * cos_sin_integral( i + 1, j, t0, t1 );
+            }
+          }
+          term[n][m] = sum;
+        }
+        s.r1 += term[2][0] / 2;
+        s.r1y += term[2][1] / 2;
+        s.r1yy += term[2][2] / 2;
+        s.r3 += term[4][0] / 4;
+      }
+
+      // The solid of revolution about y of a half cross-section: a convex polygon in the
+      // ( rho, y ) half plane from its lowest point on the axis, out through points with
+      // rho >= 0, to its highest point on the axis, counter-clockwise (`count` points, the first
+      // and last on the axis; one point for a point, two on the axis for a segment), rounded by
+      // r. The rounded section's outer boundary is each edge moved out by r along its normal,
+      // with an arc at each corner between the two edges' normals; at the first and last corner
+      // the arc runs to straight down and straight up, as the mirrored section's would.
+      inline body_moments revolved_moments( const vec2 *pts, int count, fp64 r ) {
+        const fp64        pi = 3.14159265358979323846;
+        section_integrals s  = { 0, 0, 0, 0 };
+        fp64              in = -pi / 2; // the normal's angle coming into the current corner
+        for( int i = 0; i < count; ++i ) {
+          fp64 out = pi / 2; // the next edge's outward normal angle, or straight up at the end
+          vec2 n( 0, 0 );
+          if( i + 1 < count ) {
+            const vec2 d = pts[i + 1] - pts[i];
+            out          = std::atan2( -d.x, d.y ); // the outward normal ( d.y, -d.x )
+            n            = vec2( std::cos( out ), std::sin( out ) );
+          }
+          fp64 t1 = out;
+          while( t1 < in ) {
+            t1 += 2 * pi;
+          }
+          add_section_arc( s, pts[i], r, in, t1 );
+          if( i + 1 < count ) {
+            add_section_segment( s, pts[i] + n * r, pts[i + 1] + n * r );
+          }
+          in = out;
+        }
+        body_moments m = no_moments();
+        m.volume       = 2 * pi * s.r1;
+        m.first        = vec3( 0, 2 * pi * s.r1y, 0 );
+        m.xx           = pi * s.r3;
+        m.zz           = pi * s.r3;
+        m.yy           = 2 * pi * s.r1yy;
+        return m;
+      }
+
+      // The moments of an axis-aligned box [lo, hi].
+      inline body_moments box_region_moments( const vec3 &lo, const vec3 &hi ) {
+        body_moments m = no_moments();
+        const fp64   dx = hi.x - lo.x, dy = hi.y - lo.y, dz = hi.z - lo.z;
+        if( dx <= 0 || dy <= 0 || dz <= 0 ) {
+          return m;
+        }
+        m.volume = dx * dy * dz;
+        m.first  = vec3( ( hi.x + lo.x ) / 2, ( hi.y + lo.y ) / 2, ( hi.z + lo.z ) / 2 ) * m.volume;
+        m.xx     = ( hi.x * hi.x * hi.x - lo.x * lo.x * lo.x ) / 3 * dy * dz;
+        m.yy     = ( hi.y * hi.y * hi.y - lo.y * lo.y * lo.y ) / 3 * dx * dz;
+        m.zz     = ( hi.z * hi.z * hi.z - lo.z * lo.z * lo.z ) / 3 * dx * dy;
+        m.xy     = m.first.x * m.first.y / m.volume;
+        m.yz     = m.first.y * m.first.z / m.volume;
+        m.zx     = m.first.z * m.first.x / m.volume;
+        return m;
+      }
+
+      // A box of half sizes h rounded by r, centred: the core and a slab on each face as seven
+      // boxes, a quarter cylinder on each edge and an eighth of a ball at each corner. By
+      // symmetry the centre is 0 and only the diagonal moments remain. A rectangle is the box
+      // with h.y = 0.
+      inline body_moments rounded_box_moments( const vec3 &h, fp64 r ) {
+        const fp64   pi = 3.14159265358979323846;
+        body_moments m  = box_region_moments( -h, h );
+        for( int a = 0; a < 3; ++a ) {
+          vec3 lo = -h, hi = h;
+          vec3 lo2 = -h, hi2 = h;
+          switch( a ) {
+            case 0: {
+              lo.x = h.x, hi.x = h.x + r, lo2.x = -h.x - r, hi2.x = -h.x;
+            } break;
+            case 1: {
+              lo.y = h.y, hi.y = h.y + r, lo2.y = -h.y - r, hi2.y = -h.y;
+            } break;
+            default: {
+              lo.z = h.z, hi.z = h.z + r, lo2.z = -h.z - r, hi2.z = -h.z;
+            } break;
+          }
+          add_moments( m, box_region_moments( lo, hi ) );
+          add_moments( m, box_region_moments( lo2, hi2 ) );
+        }
+        if( r <= 0 ) {
+          return m;
+        }
+        // A quarter disc of radius r at a corner (u, v >= 0): area A, the integral of u (and of
+        // v) r^3 / 3, of u^2 (and v^2) pi r^4 / 16. Four edges along each axis, at ( +-a, +-b ),
+        // each of length 2 c: the integral of x^2 over them is 4 * 2c * ( a^2 A + 2 a r^3/3 +
+        // pi r^4 / 16 ), and along the edge 4 * A * 2 c^3 / 3.
+        const fp64 qa = pi * r * r / 4, qu = r * r * r / 3, quu = pi * r * r * r * r / 16;
+        const fp64 hs[3] = { h.x, h.y, h.z };
+        fp64       sq[3] = { 0, 0, 0 };
+        for( int e = 0; e < 3; ++e ) { // edges along axis e
+          const int  i = ( e + 1 ) % 3, j = ( e + 2 ) % 3;
+          const fp64 len = 2 * hs[e];
+          m.volume += 4 * len * qa;
+          sq[i] += 4 * len * ( hs[i] * hs[i] * qa + 2 * hs[i] * qu + quu );
+          sq[j] += 4 * len * ( hs[j] * hs[j] * qa + 2 * hs[j] * qu + quu );
+          sq[e] += 4 * qa * 2 * hs[e] * hs[e] * hs[e] / 3;
+        }
+        // An eighth of a ball at each of the 8 corners: volume pi r^3 / 6, the integral of u
+        // pi r^4 / 16, of u^2 pi r^5 / 30.
+        const fp64 ev = pi * r * r * r / 6, eu = pi * r * r * r * r / 16, euu = pi * r * r * r * r * r / 30;
+        m.volume += 8 * ev;
+        for( int a = 0; a < 3; ++a ) {
+          sq[a] += 8 * ( hs[a] * hs[a] * ev + 2 * hs[a] * eu + euu );
+        }
+        m.xx += sq[0];
+        m.yy += sq[1];
+        m.zz += sq[2];
+        return m;
+      }
+
+      // An ellipsoid's moments, unrounded: the integral of x^2 is V a^2 / 5.
+      inline body_moments ellipsoid_moments( fp64 a, fp64 b, fp64 c ) {
+        const fp64   pi = 3.14159265358979323846;
+        body_moments m  = no_moments();
+        m.volume        = 4 * pi / 3 * a * b * c;
+        m.xx            = m.volume * a * a / 5;
+        m.yy            = m.volume * b * b / 5;
+        m.zz            = m.volume * c * c / 5;
+        return m;
+      }
+
+      // A core's moments with rounding radius r (the core's own, or 0 for the unrounded ones).
+      // Hulls come in a later step; the rounded ellipse and ellipsoid too, and until then give
+      // their unrounded moments.
+      inline body_moments core_moments( const shape_core &core, fp64 r ) {
+        const shape_params &p = core.params;
+        switch( core.type ) {
+          case shape_point: {
+            const vec2 pts[1] = { vec2( 0, 0 ) };
+            return revolved_moments( pts, 1, r );
+          } break;
+          case shape_segment: {
+            const fp64 l      = p.segment.half_length;
+            const vec2 pts[2] = { vec2( 0, -l ), vec2( 0, l ) };
+            return revolved_moments( pts, 2, r );
+          } break;
+          case shape_rectangle: {
+            return rounded_box_moments( vec3( p.rectangle.half_x, 0, p.rectangle.half_z ), r );
+          } break;
+          case shape_disc: {
+            const vec2 pts[3] = { vec2( 0, 0 ), vec2( p.disc.radius, 0 ), vec2( 0, 0 ) };
+            return revolved_moments( pts, 3, r );
+          } break;
+          case shape_box: {
+            return rounded_box_moments( vec3( p.box.half_x, p.box.half_y, p.box.half_z ), r );
+          } break;
+          case shape_ellipsoid: {
+            return ellipsoid_moments( p.ellipsoid.radius_x, p.ellipsoid.radius_y, p.ellipsoid.radius_z );
+          } break;
+          case shape_cylinder: {
+            const fp64 h = p.cylinder.half_height, R = p.cylinder.radius;
+            const vec2 pts[4] = { vec2( 0, -h ), vec2( R, -h ), vec2( R, h ), vec2( 0, h ) };
+            return revolved_moments( pts, 4, r );
+          } break;
+          case shape_frustum: {
+            const vec2 pts[4] = {
+              vec2( 0, p.frustum.bottom_y ), vec2( p.frustum.bottom_radius, p.frustum.bottom_y ),
+              vec2( p.frustum.top_radius, p.frustum.top_y ), vec2( 0, p.frustum.top_y )
+            };
+            return revolved_moments( pts, 4, r );
+          } break;
+          default: { // the ellipse (flat, no volume unrounded) and the hulls: later steps
+            return no_moments();
+          } break;
+        }
+      }
+
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -24857,6 +25175,19 @@ namespace styx {
 
     inline fp64 shape_volume_unrounded( const shape &s ) {
       return shape_volume_unrounded( s.core );
+    }
+
+    inline mass_properties shape_mass_properties( const shape_core &core ) {
+      return helpers::mass_of( helpers::core_moments( core, core.radius ) );
+    }
+    inline mass_properties shape_mass_properties( const shape &s ) {
+      return shape_mass_properties( s.core );
+    }
+    inline mass_properties shape_mass_properties_unrounded( const shape_core &core ) {
+      return helpers::mass_of( helpers::core_moments( core, 0 ) );
+    }
+    inline mass_properties shape_mass_properties_unrounded( const shape &s ) {
+      return shape_mass_properties_unrounded( s.core );
     }
 
   } // namespace geometric

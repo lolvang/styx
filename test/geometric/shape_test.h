@@ -289,6 +289,226 @@ namespace styx {
       CHECK( sampled_volumes( 1000, 1 ) > 30 );
     }
 
+    // ---- Mass properties ----
+
+    // A shape's inertia tensor about its core's origin, in the core's frame: the centre tensor
+    // moved back by the parallel axis theorem, so it compares with a sampled tensor directly.
+    inline mat3 inertia_about_origin( const mass_properties &m ) {
+      const vec3 c = m.centre;
+      const fp64 v = m.volume, cc = dot( c, c );
+      return m.inertia + v * mat3(
+                               cc - c.x * c.x, -c.x * c.y, -c.x * c.z, -c.y * c.x, cc - c.y * c.y,
+                               -c.y * c.z, -c.z * c.x, -c.z * c.y, cc - c.z * c.z
+                             );
+    }
+
+    // The inertia tensor about the core's origin by sampling: points drawn evenly in the
+    // shape's bounding box, counted inside by GJK against a point and summed in the core's
+    // frame. Each element's estimate and its standard error.
+    struct sampled_inertia {
+      fp64 value[3][3], error[3][3], volume;
+    };
+    inline sampled_inertia sample_inertia( const shape &s, uint32 samples, uint32 seed ) {
+      const vec3 hi(
+        support( s, vec3( 1, 0, 0 ) ).x, support( s, vec3( 0, 1, 0 ) ).y,
+        support( s, vec3( 0, 0, 1 ) ).z
+      );
+      const vec3 lo(
+        support( s, vec3( -1, 0, 0 ) ).x, support( s, vec3( 0, -1, 0 ) ).y,
+        support( s, vec3( 0, 0, -1 ) ).z
+      );
+      const fp64       box  = ( hi.x - lo.x ) * ( hi.y - lo.y ) * ( hi.z - lo.z );
+      const quat       back = conj( s.rotation );
+      xor_shift::Rng32 rng( seed );
+      fp64             sum[3][3] = {}, sum2[3][3] = {};
+      uint32           inside = 0;
+      for( uint32 i = 0; i < samples; ++i ) {
+        const vec3 q( rng.drand( lo.x, hi.x ), rng.drand( lo.y, hi.y ), rng.drand( lo.z, hi.z ) );
+        if( !gjk_intersect( make_point( q ), s ) ) {
+          continue;
+        }
+        ++inside;
+        const vec3 l    = rotate( q - s.position, back );
+        const fp64 r[3] = { l.x, l.y, l.z };
+        const fp64 ll   = dot( l, l );
+        for( int a = 0; a < 3; ++a ) {
+          for( int b = 0; b < 3; ++b ) {
+            const fp64 g = ( a == b ? ll : 0 ) - r[a] * r[b];
+            sum[a][b] += g;
+            sum2[a][b] += g * g;
+          }
+        }
+      }
+      sampled_inertia res;
+      res.volume = box * inside / samples;
+      for( int a = 0; a < 3; ++a ) {
+        for( int b = 0; b < 3; ++b ) {
+          const fp64 mean = sum[a][b] / samples, mean2 = sum2[a][b] / samples;
+          res.value[a][b] = box * mean;
+          res.error[a][b] = box * sqrt( ( mean2 - mean * mean ) / samples );
+        }
+      }
+      return res;
+    }
+
+    // True when every element of m's tensor about the origin is within 5 standard errors of the
+    // sampled one, plus 2e-3 of the largest diagonal element for the boundary points GJK may put
+    // either side.
+    inline bool matches_sampled( const shape &s, uint32 samples, uint32 seed ) {
+      const mass_properties m     = shape_mass_properties( s );
+      const mat3            t     = inertia_about_origin( m );
+      const sampled_inertia e     = sample_inertia( s, samples, seed );
+      const fp64            scale = std::fmax(
+        std::fabs( t( 0, 0 ) ), std::fmax( std::fabs( t( 1, 1 ) ), std::fabs( t( 2, 2 ) ) )
+      );
+      bool good = true;
+      for( uint32 a = 0; a < 3; ++a ) {
+        for( uint32 b = 0; b < 3; ++b ) {
+          if( std::fabs( t( a, b ) - e.value[a][b] ) > 5 * e.error[a][b] + 2e-3 * scale ) {
+            INFO(
+              "type " << s.core.type << " radius " << s.core.radius << " element " << a << b << ": "
+                      << t( a, b ) << " sampled " << e.value[a][b] << " +- " << e.error[a][b]
+            );
+            CHECK( false );
+            good = false;
+          }
+        }
+      }
+      return good;
+    }
+
+    // True when m's tensor is diagonal with ( x, y, z ), to `tol` relative to the largest.
+    inline bool diagonal_is( const mat3 &m, fp64 x, fp64 y, fp64 z, fp64 tol ) {
+      const fp64 scale = std::fmax( std::fabs( x ), std::fmax( std::fabs( y ), std::fabs( z ) ) );
+      const fp64 want[3][3] = { { x, 0, 0 }, { 0, y, 0 }, { 0, 0, z } };
+      for( uint32 a = 0; a < 3; ++a ) {
+        for( uint32 b = 0; b < 3; ++b ) {
+          if( std::fabs( m( a, b ) - want[a][b] ) > tol * scale ) {
+            INFO( "element " << a << b << ": " << m( a, b ) << " want " << want[a][b] );
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    TEST_CASE( "shape: mass properties" ) {
+      const fp64 pi = 3.14159265358979323846;
+      const quat q  = norm( quat( 0.1, 0.7, -0.2, 0.6 ) );
+      const vec3 p( 5, 6, 7 );
+
+      // a sphere (a rounded point): 2/5 V R^2
+      {
+        const mass_properties m = shape_mass_properties( make_sphere( p, 2 ) );
+        const fp64            v = 32 * pi / 3;
+        CHECK( std::fabs( m.volume - v ) < 1e-12 );
+        CHECK( len( m.centre ) < 1e-14 );
+        CHECK( diagonal_is( m.inertia, 0.4 * v * 4, 0.4 * v * 4, 0.4 * v * 4, 1e-13 ) );
+      }
+      // a box: V / 3 ( y^2 + z^2 ) with half sizes
+      {
+        const mass_properties m = shape_mass_properties( make_box( p, q, vec3( 1, 2, 3 ) ) );
+        CHECK( std::fabs( m.volume - 48 ) < 1e-12 );
+        CHECK( diagonal_is( m.inertia, 16 * 13, 16 * 10, 16 * 5, 1e-14 ) );
+      }
+      // a cylinder of radius 1.5 and height 4: V R^2 / 2 along its axis, V ( 3 R^2 + H^2 ) / 12
+      // across
+      {
+        const mass_properties m = shape_mass_properties( make_cylinder( p, q, 2, 1.5 ) );
+        const fp64            v = pi * 2.25 * 4;
+        CHECK( std::fabs( m.volume - v ) < 1e-12 );
+        const fp64 across = v * ( 3 * 2.25 + 16 ) / 12;
+        CHECK( diagonal_is( m.inertia, across, v * 2.25 / 2, across, 1e-14 ) );
+        // the frustum with equal radii is the cylinder
+        const mass_properties f = shape_mass_properties( make_frustum( p, q, 4, 1.5, 1.5 ) );
+        CHECK( diagonal_is( f.inertia, across, v * 2.25 / 2, across, 1e-13 ) );
+      }
+      // a cone of radius 1 and height 3 about its centroid: 3/10 V R^2 along, 3/20 V R^2 +
+      // 3/80 V H^2 across
+      {
+        const mass_properties m = shape_mass_properties( make_frustum( p, q, 3, 1, 0 ) );
+        const fp64            v = pi * 3 / 3;
+        CHECK( std::fabs( m.volume - v ) < 1e-12 );
+        CHECK( len( m.centre ) < 1e-12 );
+        const fp64 across = v * ( 3.0 / 20 + 3.0 / 80 * 9 );
+        CHECK( diagonal_is( m.inertia, across, 0.3 * v, across, 1e-13 ) );
+      }
+      // an ellipsoid: V / 5 ( b^2 + c^2 )
+      {
+        const mass_properties m = shape_mass_properties( make_ellipsoid( p, q, vec3( 1, 2, 3 ) ) );
+        const fp64            v = 8 * pi;
+        CHECK( diagonal_is( m.inertia, v * 13 / 5, v * 10 / 5, v * 5 / 5, 1e-14 ) );
+      }
+      // a capsule of half length 1.5 and radius 0.5: the cylinder plus two half balls moved
+      // out along the axis
+      {
+        const fp64            l = 1.5, r = 0.5, h = 2 * l;
+        const mass_properties m  = shape_mass_properties( make_segment( p, q, l, r ) );
+        const fp64            vc = pi * r * r * h, vs = 4 * pi / 3 * r * r * r;
+        CHECK( std::fabs( m.volume - ( vc + vs ) ) < 1e-12 );
+        const fp64 along = vc * r * r / 2 + vs * 0.4 * r * r;
+        const fp64 across =
+          vc * ( h * h / 12 + r * r / 4 ) + vs * ( 0.4 * r * r + h * h / 4 + 3 * h * r / 8 );
+        CHECK( diagonal_is( m.inertia, across, along, across, 1e-13 ) );
+      }
+      // a rounded box: its volume is shape_volume's, and the lozenge is the box with no height
+      {
+        const shape           s = make_box( p, q, vec3( 1, 0.5, 0.3 ), 0.2 );
+        const mass_properties m = shape_mass_properties( s );
+        CHECK( std::fabs( m.volume - shape_volume( s ) ) < 1e-12 );
+        CHECK( len( m.centre ) < 1e-14 );
+        const mass_properties a = shape_mass_properties( make_rectangle( p, q, 1, 0.3, 0.2 ) );
+        const mass_properties b = shape_mass_properties( make_box( p, q, vec3( 1, 0, 0.3 ), 0.2 ) );
+        CHECK( std::fabs( a.volume - b.volume ) < 1e-14 );
+        CHECK(
+          diagonal_is( a.inertia, b.inertia( 0, 0 ), b.inertia( 1, 1 ), b.inertia( 2, 2 ), 1e-14 )
+        );
+      }
+      // the rounded shapes of revolution and boxes: volumes as shape_volume, centres at the
+      // origin (the frustum's within the generator's numerical centroid), placement changing
+      // nothing, and the tensors against sampled ones
+      {
+        const shape shapes[] = {
+          make_sphere( p, 0.8 ),
+          make_segment( p, q, 0.9, 0.3 ),
+          make_rectangle( p, q, 0.9, 0.4, 0.25 ),
+          make_disc( p, q, 0.7, 0.2 ),
+          make_box( p, q, vec3( 0.9, 0.5, 0.3 ), 0.3 ),
+          make_cylinder( p, q, 0.6, 0.4, 0.15 ),
+          make_frustum( p, q, 1.2, 0.7, 0.2, 0.2 ),
+          make_frustum( p, q, 1.2, 0.6, 0, 0.3 ),
+          make_box( p, q, vec3( 0.9, 0.5, 0.3 ) ),
+          make_cylinder( p, q, 0.6, 0.4 ),
+          make_frustum( p, q, 1.2, 0.7, 0.2 ),
+          make_ellipsoid( p, q, vec3( 0.9, 0.5, 0.3 ) ),
+        };
+        uint32 seed = 5;
+        for( const shape &s : shapes ) {
+          const mass_properties m = shape_mass_properties( s );
+          CHECK( std::fabs( m.volume - shape_volume( s ) ) < 1e-12 * m.volume );
+          CHECK( len( m.centre ) < 1e-6 );
+          shape moved             = s;
+          moved.position          = vec3( -3, 1, 0 );
+          moved.rotation          = quat::identity();
+          const mass_properties n = shape_mass_properties( moved );
+          CHECK( n.volume == m.volume );
+          CHECK( n.inertia == m.inertia );
+          CHECK( matches_sampled( s, 20000, seed++ ) );
+        }
+      }
+      // shapes without volume, and the unrounded forms of rounded ones
+      {
+        const mass_properties seg = shape_mass_properties( make_segment( p, q, 1 ) );
+        CHECK( seg.volume == 0 );
+        CHECK( seg.inertia == mat3( 0.0 ) );
+        const shape           rb = make_box( p, q, vec3( 1, 2, 3 ), 0.5 );
+        const mass_properties u  = shape_mass_properties_unrounded( rb );
+        CHECK( std::fabs( u.volume - 48 ) < 1e-12 );
+        CHECK( diagonal_is( u.inertia, 16 * 13, 16 * 10, 16 * 5, 1e-14 ) );
+        CHECK( shape_mass_properties_unrounded( make_sphere( p, 1 ) ).volume == 0 );
+      }
+    }
+
     TEST_CASE( "shape: support points of the cores" ) {
       vec3 o( 0, 0, 0 );
       quat q = quat::identity();
