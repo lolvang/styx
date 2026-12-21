@@ -33,7 +33,9 @@ namespace solver {
     bool exact_rotation = true;
     // restitution as a pass after the solve, as the soft step's (Box2D's): points that approached
     // faster than the threshold and pushed get their bounce back
-    bool   restitution            = true;
+    bool restitution = true;
+    // bodies touching a static body swept last
+    bool   statics_last           = true;
     fp64   restitution_threshold  = 1; // m/s
     uint32 restitution_iterations = 2;
     // steps per frame, for an experiment: the frame's contacts are reused by each, their
@@ -631,12 +633,28 @@ namespace solver {
     }
     // a body with no rows is only pulled to its predicted pose, so it is set there once below
     // and not swept
+    // with statics_last, bodies touching a static body are swept after all others (still colour
+    // by colour), so the ground has the last word, as Box2D solves static contacts last
+    uint8 *on_static = scratch.push_array<uint8>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      on_static[i] = 0;
+    }
+    for( uint32 i = 0; i < n && o.statics_last; ++i ) {
+      if( w.bodies[rows[i].a].inverse_mass == 0 ) {
+        on_static[rows[i].b] = 1;
+      }
+      if( w.bodies[rows[i].b].inverse_mass == 0 ) {
+        on_static[rows[i].a] = 1;
+      }
+    }
     uint32 *order = scratch.push_array<uint32>( w.count + 1 );
     uint32  count = 0;
-    for( uint32 c = 0; c < colours; ++c ) {
-      for( uint32 i = 0; i < w.count; ++i ) {
-        if( colour[i] == c && first[i + 1] > first[i] ) {
-          order[count++] = i;
+    for( uint8 last = 0; last < 2; ++last ) {
+      for( uint32 c = 0; c < colours; ++c ) {
+        for( uint32 i = 0; i < w.count; ++i ) {
+          if( colour[i] == c && first[i + 1] > first[i] && on_static[i] == last ) {
+            order[count++] = i;
+          }
         }
       }
     }
@@ -763,26 +781,26 @@ namespace solver {
           ) {
             continue;
           }
-          body      &ba = w.bodies[r.a];
-          body      &bb = w.bodies[r.b];
-          const vec3 ra = rotate( r.arm_a, ba.rotation * conj( st.rotation[r.a] ) );
-          const vec3 rb = rotate( r.arm_b, bb.rotation * conj( st.rotation[r.b] ) );
-          const vec3 n_ = r.axis[0];
-          const fp64 vn = dot(
-            n_, ( ba.velocity + cross( ba.angular_velocity, ra ) ) -
-                  ( bb.velocity + cross( bb.angular_velocity, rb ) )
+          body      &ba     = w.bodies[r.a];
+          body      &bb     = w.bodies[r.b];
+          const vec3 ra     = rotate( r.arm_a, ba.rotation * conj( st.rotation[r.a] ) );
+          const vec3 rb     = rotate( r.arm_b, bb.rotation * conj( st.rotation[r.b] ) );
+          const vec3 normal = r.axis[0];
+          const fp64 vn     = dot(
+            normal, ( ba.velocity + cross( ba.angular_velocity, ra ) ) -
+                      ( bb.velocity + cross( bb.angular_velocity, rb ) )
           );
-          const vec3 ja = cross( ra, n_ );
-          const vec3 jb = cross( rb, n_ );
-          const fp64 k  = ba.inverse_mass + bb.inverse_mass + dot( ja, ba.inverse_inertia * ja ) +
-                          dot( jb, bb.inverse_inertia * jb );
-          const fp64 p  = k > 0 ? ( -r.restitution * r.approach - vn ) / k : 0;
-          const fp64 total    = std::fmax( pushed[i] + p, 0.0 );
-          const fp64 apply    = total - pushed[i];
-          pushed[i]           = total;
-          ba.velocity         = ba.velocity + n_ * ( apply * ba.inverse_mass );
+          const vec3 ja   = cross( ra, normal );
+          const vec3 jb   = cross( rb, normal );
+          const fp64 k    = ba.inverse_mass + bb.inverse_mass + dot( ja, ba.inverse_inertia * ja ) +
+                            dot( jb, bb.inverse_inertia * jb );
+          const fp64 p    = k > 0 ? ( -r.restitution * r.approach - vn ) / k : 0;
+          const fp64 held = std::fmax( pushed[i] + p, 0.0 );
+          const fp64 apply    = held - pushed[i];
+          pushed[i]           = held;
+          ba.velocity         = ba.velocity + normal * ( apply * ba.inverse_mass );
           ba.angular_velocity = ba.angular_velocity + ba.inverse_inertia * ( ja * apply );
-          bb.velocity         = bb.velocity - n_ * ( apply * bb.inverse_mass );
+          bb.velocity         = bb.velocity - normal * ( apply * bb.inverse_mass );
           bb.angular_velocity = bb.angular_velocity - bb.inverse_inertia * ( jb * apply );
         }
       }

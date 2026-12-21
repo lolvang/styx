@@ -23,7 +23,8 @@ python msvc.py explore solver
 
 With no scene named it runs them all, each with both solvers, both manifolds (face and cap) and
 both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a landing),
-`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `bounce`,
+`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `overlap` (a box
+spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), and `fair` (both solvers at the same solver time);
 every other argument is an option:
@@ -38,6 +39,9 @@ post nostick             AVBD post stabilised; its points not keeping their anch
 perside=0|1|2            AVBD's stiffness per row, per side by mass, per side by mass over row count (default)
 budget=x                 the fair table at x seconds of solver time per simulated second only
 hertzshare=f             the soft step's contact frequency f times the substep rate, joints 2f
+staticslast/nostaticslast  AVBD sweeps bodies touching a static body last (default on)
+restitution/norestitution  AVBD's restitution pass (default on)
+gyro/nogyro exact/noexact  AVBD's gyroscopic step and exact rotations (default on)
 avbdsteps=N              AVBD steps per frame (contacts reused, so for joint scenes only)
 frozen                   the box stack's contacts kept from its first frame
 nohistory nostill coldquery noseed       the manifolds' history options off
@@ -718,6 +722,49 @@ how far off, in mm, lower is better. Before this AVBD's bounce was 0 everywhere.
 AVBD bounces as closely as the soft step: the ball within 1 mm, which the soft step's substeps
 miss by 17, and the box within 21 mm on the face manifold, as the soft step's 13 to 16. Nothing
 else changes: resting and sliding contacts approach slower than the threshold.
+
+---
+
+### The push-out cap and static contacts last
+
+The soft step caps how fast it pushes an overlap apart (3 m/s). A new scene, `overlap`, spawns a 1 m
+box at rest overlapping the ground by 5, 20 or 50 cm:
+
+| solver, manifold, contacts | depth m | out s | speed m/s | over mm |
+|---|---:|---:|---:|---:|
+| soft, face, speculative | 0.05 | 0.133 | 0.037 | 0.00 |
+| avbd, face, speculative | 0.05 | 1.283 | 0.150 | 0.00 |
+| soft, face, speculative | 0.20 | 0.183 | 0.168 | 0.00 |
+| avbd, face, speculative | 0.20 | 1.733 | 0.600 | 0.00 |
+| soft, face, speculative | 0.50 | 0.300 | 0.499 | 0.00 |
+| avbd, face, speculative | 0.50 | 2.033 | 1.500 | 0.00 |
+| soft, cap, speculative | 0.50 | 0.267 | 0.665 | 0.29 |
+| avbd, cap, speculative | 0.50 | 2.033 | 1.500 | 0.00 |
+
+Legend: out, the time until the overlap is under 1 mm, in s; speed, the fastest the box moved
+up, in m/s; over, how far above its resting height it rose, in mm; lower is better for all. The
+soft step's speed is its velocity after the relax pass, which drops the push's own velocity.
+Slop mode is the same within 0.05 s and 0.05 m/s.
+
+Neither pops. AVBD's alpha leaves 95% of an overlap for later steps, so it removes 5% per step
+and moves at 3 times the depth per second, 1.5 m/s at 50 cm: the soft step's 3 m/s cap would only
+act beyond 1 m of overlap, so it was not built (tried and dropped). The cost is speed: AVBD takes
+1.3 s to clear 5 cm, the soft step 0.13 s.
+
+Box2D solves contacts with static bodies after the others so the ground has the last word. In
+AVBD the order is the body sweep, so bodies touching a static body are now swept after all others,
+still colour by colour (`staticslast`, `nostaticslast`; on by default):
+
+| AVBD | prism stack, face, speculative | noisy boxes, face, slop | prism stack, face, slop | pyramid, face | pyramid, cap |
+|---|---:|---:|---:|---:|---:|
+| in colour order | 4.463 | 6.448 | 1.013 | 1.001 | 1.436 |
+| statics last | 2.028 | 2.532 | 0.591 | 0.997 | 1.786 |
+
+Legend: the watched body's drift over 10 s, in mm, lower is better; speculative contacts but
+where slop is named.
+
+The face manifold's hull stacks creep half as much or less; the pyramid moves within the range a
+change in the order of its sums gives (1.0 to 1.8 mm), and everything else is unchanged.
 
 ---
 

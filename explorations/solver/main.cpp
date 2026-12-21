@@ -11,9 +11,9 @@
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
-// ratio, slope, slide, bounce, hulls (hull stacks) or rows (hulls on the ground), runs it alone;
-// none runs them all. "quick" shortens the runs and the pyramid (for a smoke test); "soft" or
-// "avbd" runs one solver core only. The other options are listed in the README.
+// ratio, slope, slide, overlap, bounce, hulls (hull stacks) or rows (hulls on the ground), runs it
+// alone; none runs them all. "quick" shortens the runs and the pyramid (for a smoke test); "soft"
+// or "avbd" runs one solver core only. The other options are listed in the README.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -309,6 +309,44 @@ namespace {
       "| %s | %.0f | %.1f | %.4f | %.4f | %.1f | %.3f | %.3f | %.2f | %.3f |\n", kind_name( kind ),
       speed, mu, went, s.expected, 1000 * std::fabs( went - s.expected ), stop, law,
       1000 * std::fabs( b.position.z - p0.z ), std::fabs( turn )
+    );
+  }
+
+  // ---- A box spawned deep in the ground ----
+
+  void run_deep( manifold_kind kind, fp64 depth, bool header ) {
+    if( header ) {
+      std::printf(
+        "\n### A box spawned deep in the ground\n\nA 1 m box placed overlapping the ground by a "
+        "depth, at rest. Out: how long until the overlap is under 1 mm (beyond the slop), in s; "
+        "speed: the fastest it moved up, in m/s; over: how far above its resting height it rose, "
+        "in mm. A pop shows as speed and over; lower is better for both.\n\n| solver, manifold, "
+        "contacts | depth m | out s | speed m/s | over mm |\n|---|---:|---:|---:|---:|\n"
+      );
+    }
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( 8, 64, kind, arena );
+    apply_mode( s );
+    add_ground( s, scratch );
+    const uint32 b = add_body(
+      s.w, make_box( vec3( 0, 0.5 - depth, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000,
+      scratch
+    );
+    const body &bb   = s.w.bodies[b];
+    const fp64  rest = 0.5 - s.options.slop;
+    fp64        out = -1, speed = 0, top = 0;
+    for( uint32 i = 0; i < steps_of( 3 ); ++i ) {
+      step( s, scratch );
+      speed = std::fmax( speed, bb.velocity.y );
+      top   = std::fmax( top, bb.position.y );
+      if( out < 0 && bb.position.y > rest - 0.001 ) {
+        out = fp64( i + 1 ) * s.dt;
+      }
+    }
+    std::printf(
+      "| %s | %.2f | %.3f | %.3f | %.2f |\n", kind_name( kind ), depth, out, speed,
+      1000 * std::fmax( top - rest, 0.0 )
     );
   }
 
@@ -766,8 +804,9 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack", "pyramid", "chain",  "ratio", "slope", "slide",
-                                "bounce", "hulls", "rows",    "params", "sweep", "fair" };
+  const char *scene_names[] = { "basics", "stack",  "pyramid", "chain",  "ratio",
+                                "slope",  "slide",  "overlap", "bounce", "hulls",
+                                "rows",   "params", "sweep",   "fair" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -938,6 +977,12 @@ int main( int argc, char **argv ) {
       solver_first = 1;
       solver_end   = 2;
     }
+    if( std::strcmp( argv[i], "staticslast" ) == 0 ) {
+      avbd_overrides.statics_last = true;
+    }
+    if( std::strcmp( argv[i], "nostaticslast" ) == 0 ) {
+      avbd_overrides.statics_last = false;
+    }
     if( std::strcmp( argv[i], "restitution" ) == 0 ) {
       avbd_overrides.restitution = true;
     }
@@ -1075,6 +1120,17 @@ int main( int argc, char **argv ) {
           for( int v = solver_first; v < solver_end; ++v ) {
             solver_now = solvers[v];
             run_slope( kinds[k], shares[r], m == 0 && k == 0 && r == 0 && v == solver_first );
+          }
+        }
+      }
+    }
+    if( wants( argc, argv, "overlap" ) ) {
+      const fp64 depths[3] = { 0.05, 0.2, 0.5 };
+      for( int k = 0; k < 2; ++k ) {
+        for( int r = 0; r < 3; ++r ) {
+          for( int v = solver_first; v < solver_end; ++v ) {
+            solver_now = solvers[v];
+            run_deep( kinds[k], depths[r], m == 0 && k == 0 && r == 0 && v == solver_first );
           }
         }
       }
