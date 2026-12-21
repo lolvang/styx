@@ -10,6 +10,7 @@
 #define STYX_MEM_CHECK
 // A full arena throws in the tests instead of printing and aborting, so a test can check that a
 // push fails (the hook never returns, so the arena's abort after it isn't reached).
+#include <cstring>
 #include <string>
 struct styx_test_mem_fail {
   std::string msg;
@@ -293,5 +294,11 @@ int run_catch( int argc, char* argv[] ) {
 // validations/validations.cpp includes this file for its setup and the test helpers, with its
 // own main.
 #if !defined( STYX_VALIDATIONS )
-int TEST_MAIN_CC main( int argc, char* argv[] ) { return run_catch( argc, argv ); }
+// --region-child <file>: the second process of region_restore_in_another_process.
+int TEST_MAIN_CC main( int argc, char* argv[] ) {
+  if( argc == 3 && std::strcmp( argv[1], "--region-child" ) == 0 ) {
+    return styx::region_test::region_child( argv[2] );
+  }
+  return run_catch( argc, argv );
+}
 #endif

@@ -1,0 +1,136 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+
+#include "../collections/layout.h"
+#include "hull.h"
+#include "shape.h"
+
+namespace styx {
+  namespace geometric {
+    // The layout fingerprint of the geometric layer (region.h, "Layout fingerprints"): the
+    // collections layer's, the vector math types' sizes and alignments (which the CPU level
+    // changes), and the hulls' and shapes' members. Pass it for a region that holds hulls or
+    // shapes.
+    constexpr std::uint64_t layout_fingerprint() {
+      std::uint64_t h = col::layout_fingerprint();
+      STYX_LAYOUT_TYPE( h, vec2 );
+      STYX_LAYOUT_TYPE( h, vec3 );
+      STYX_LAYOUT_TYPE( h, vec4 );
+      STYX_LAYOUT_TYPE( h, quat );
+      STYX_LAYOUT_TYPE( h, mat2 );
+      STYX_LAYOUT_TYPE( h, mat3 );
+      STYX_LAYOUT_TYPE( h, mat4 );
+      STYX_LAYOUT_TYPE( h, vec2f );
+      STYX_LAYOUT_TYPE( h, vec3f );
+      STYX_LAYOUT_TYPE( h, vec4f );
+      STYX_LAYOUT_TYPE( h, quatf );
+      STYX_LAYOUT_TYPE( h, mat2f );
+      STYX_LAYOUT_TYPE( h, mat3f );
+      STYX_LAYOUT_TYPE( h, mat4f );
+      STYX_LAYOUT_TYPE( h, shape_params );
+      STYX_LAYOUT_TYPE( h, hull_data );
+      STYX_LAYOUT_FIELD( h, hull_data, x );
+      STYX_LAYOUT_FIELD( h, hull_data, y );
+      STYX_LAYOUT_FIELD( h, hull_data, z );
+      STYX_LAYOUT_FIELD( h, hull_data, normals );
+      STYX_LAYOUT_FIELD( h, hull_data, face_edges );
+      STYX_LAYOUT_FIELD( h, hull_data, vertex_first );
+      STYX_LAYOUT_FIELD( h, hull_data, vertex_neighbours );
+      STYX_LAYOUT_FIELD( h, hull_data, vertex_across );
+      STYX_LAYOUT_FIELD( h, hull_data, vertex_count );
+      STYX_LAYOUT_FIELD( h, hull_data, padded_count );
+      STYX_LAYOUT_FIELD( h, hull_data, face_count );
+      STYX_LAYOUT_FIELD( h, hull_data, dimension );
+      STYX_LAYOUT_FIELD( h, hull_data, starts );
+      STYX_LAYOUT_FIELD( h, hull_data, volume );
+      STYX_LAYOUT_FIELD( h, hull_data, area );
+      STYX_LAYOUT_FIELD( h, hull_data, mean_width );
+      STYX_LAYOUT_FIELD( h, hull_data, piece_first );
+      STYX_LAYOUT_TYPE( h, polygon_hull );
+      STYX_LAYOUT_FIELD( h, polygon_hull, x );
+      STYX_LAYOUT_FIELD( h, polygon_hull, y );
+      STYX_LAYOUT_FIELD( h, polygon_hull, z );
+      STYX_LAYOUT_FIELD( h, polygon_hull, nx );
+      STYX_LAYOUT_FIELD( h, polygon_hull, ny );
+      STYX_LAYOUT_FIELD( h, polygon_hull, nz );
+      STYX_LAYOUT_FIELD( h, polygon_hull, offsets );
+      STYX_LAYOUT_FIELD( h, polygon_hull, face_first );
+      STYX_LAYOUT_FIELD( h, polygon_hull, face_vertices );
+      STYX_LAYOUT_FIELD( h, polygon_hull, vertex_count );
+      STYX_LAYOUT_FIELD( h, polygon_hull, padded_count );
+      STYX_LAYOUT_FIELD( h, polygon_hull, face_count );
+      STYX_LAYOUT_FIELD( h, polygon_hull, face_padded_count );
+      STYX_LAYOUT_FIELD( h, polygon_hull, dimension );
+      STYX_LAYOUT_FIELD( h, polygon_hull, volume );
+      STYX_LAYOUT_FIELD( h, polygon_hull, area );
+      STYX_LAYOUT_FIELD( h, polygon_hull, mean_width );
+      STYX_LAYOUT_TYPE( h, hull_dataf );
+      STYX_LAYOUT_FIELD( h, hull_dataf, x );
+      STYX_LAYOUT_FIELD( h, hull_dataf, y );
+      STYX_LAYOUT_FIELD( h, hull_dataf, z );
+      STYX_LAYOUT_FIELD( h, hull_dataf, nx );
+      STYX_LAYOUT_FIELD( h, hull_dataf, ny );
+      STYX_LAYOUT_FIELD( h, hull_dataf, nz );
+      STYX_LAYOUT_FIELD( h, hull_dataf, face_edges );
+      STYX_LAYOUT_FIELD( h, hull_dataf, vertex_first );
+      STYX_LAYOUT_FIELD( h, hull_dataf, vertex_neighbours );
+      STYX_LAYOUT_FIELD( h, hull_dataf, vertex_across );
+      STYX_LAYOUT_FIELD( h, hull_dataf, vertex_count );
+      STYX_LAYOUT_FIELD( h, hull_dataf, padded_count );
+      STYX_LAYOUT_FIELD( h, hull_dataf, face_count );
+      STYX_LAYOUT_FIELD( h, hull_dataf, dimension );
+      STYX_LAYOUT_FIELD( h, hull_dataf, starts );
+      STYX_LAYOUT_FIELD( h, hull_dataf, bound );
+      STYX_LAYOUT_FIELD( h, hull_dataf, volume );
+      STYX_LAYOUT_FIELD( h, hull_dataf, area );
+      STYX_LAYOUT_FIELD( h, hull_dataf, mean_width );
+      STYX_LAYOUT_FIELD( h, hull_dataf, piece_first );
+      STYX_LAYOUT_TYPE( h, polygon_hullf );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, x );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, y );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, z );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, nx );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, ny );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, nz );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, offsets );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, face_first );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, face_vertices );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, vertex_count );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, padded_count );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, face_count );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, face_padded_count );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, dimension );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, bound );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, volume );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, area );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, mean_width );
+      STYX_LAYOUT_TYPE( h, convex_hull );
+      STYX_LAYOUT_FIELD( h, convex_hull, x );
+      STYX_LAYOUT_FIELD( h, convex_hull, y );
+      STYX_LAYOUT_FIELD( h, convex_hull, z );
+      STYX_LAYOUT_FIELD( h, convex_hull, normals );
+      STYX_LAYOUT_FIELD( h, convex_hull, offsets );
+      STYX_LAYOUT_FIELD( h, convex_hull, face_first );
+      STYX_LAYOUT_FIELD( h, convex_hull, face_vertices );
+      STYX_LAYOUT_FIELD( h, convex_hull, vertex_first );
+      STYX_LAYOUT_FIELD( h, convex_hull, vertex_neighbours );
+      STYX_LAYOUT_FIELD( h, convex_hull, vertex_count );
+      STYX_LAYOUT_FIELD( h, convex_hull, padded_count );
+      STYX_LAYOUT_FIELD( h, convex_hull, face_count );
+      STYX_LAYOUT_FIELD( h, convex_hull, dimension );
+      STYX_LAYOUT_FIELD( h, convex_hull, volume );
+      STYX_LAYOUT_FIELD( h, convex_hull, area );
+      STYX_LAYOUT_FIELD( h, convex_hull, mean_width );
+      STYX_LAYOUT_TYPE( h, shape_core );
+      STYX_LAYOUT_FIELD( h, shape_core, type );
+      STYX_LAYOUT_FIELD( h, shape_core, radius );
+      STYX_LAYOUT_FIELD( h, shape_core, params );
+      STYX_LAYOUT_TYPE( h, shape );
+      STYX_LAYOUT_FIELD( h, shape, position );
+      STYX_LAYOUT_FIELD( h, shape, rotation );
+      STYX_LAYOUT_FIELD( h, shape, core );
+      return h;
+    }
+  } // namespace geometric
+} // namespace styx

@@ -244,5 +244,140 @@ namespace styx {
       helpers::release_region( h_ );
       h_ = nullptr;
     }
+
+    inline bool region::dump( region_write_fn write, void *context, region_layout layout ) const {
+      if( h_ == nullptr ) {
+        helpers::fail( "styx: region: dump: the region is empty" );
+      }
+      region_dump_header d;
+      d.magic          = region_dump_magic;
+      d.format         = region_dump_format;
+      d.pointer_bytes  = sizeof( void * );
+      d.page_size      = os::info().page_size;
+      d.styx_layout    = layout.styx;
+      d.caller_layout  = layout.caller;
+      d.base           = reinterpret_cast<std::uintptr_t>( h_->base );
+      d.bytes          = h_->bytes;
+      d.head_bytes     = helpers::region_head_bytes( h_->arena_capacity );
+      d.arena_count    = h_->arena_count;
+      d.arena_capacity = h_->arena_capacity;
+      if( !write( context, &d, sizeof d ) || !write( context, h_->base, d.head_bytes ) ) {
+        return false;
+      }
+      const arena_state *s = states();
+      for( std::uint32_t i = 0; i < h_->arena_count; ++i ) {
+        if( s[i].pos != 0 && !write( context, s[i].data, s[i].pos ) ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    namespace helpers {
+      // A dumped head as read back: does it describe the region `d` says it is? Checks the
+      // header against the dump header and each arena's bookkeeping against the region's
+      // bounds, so a damaged dump can't make the restore commit or read outside the region.
+      inline bool region_head_sane( const region_header *h, const region_dump_header &d ) {
+        const std::uintptr_t base = std::uintptr_t( d.base );
+        if(
+          h->magic != region_magic || reinterpret_cast<std::uintptr_t>( h->base ) != base ||
+          h->bytes != d.bytes || h->arena_count != d.arena_count ||
+          h->arena_capacity != d.arena_capacity || h->used < d.head_bytes || h->used > d.bytes
+        ) {
+          return false;
+        }
+        const std::size_t  page  = os::info().page_size;
+        const arena_state *s     = region_states( const_cast<region_header *>( h ) );
+        std::uintptr_t     slice = base + d.head_bytes; // where arena i's slice must start
+        for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+          const std::uintptr_t data = reinterpret_cast<std::uintptr_t>( s[i].data );
+          if(
+            data != slice || s[i].reserved != round_up( s[i].cap, page ) || s[i].cap == 0 ||
+            s[i].pos > s[i].end || s[i].end > s[i].cap ||
+            ( s[i].end != s[i].cap && s[i].end % page != 0 ) ||
+            s[i].reserved > base + h->used - data
+          ) {
+            return false;
+          }
+          slice += s[i].reserved;
+        }
+        return slice == base + h->used;
+      }
+    } // namespace helpers
+
+    // Gives back a reservation a failed restore made, and says why it failed.
+    inline restored_region region::restore_failed(
+      char *base, std::size_t bytes, region_restore_status why, region_layout dumped,
+      memory_tracker *tracker
+    ) {
+      if( base != nullptr ) {
+        os::release( base, bytes );
+      }
+      return restored_region{ region( nullptr, tracker ), why, dumped };
+    }
+
+    inline restored_region region::restore(
+      region_read_fn read, void *context, region_layout layout, region_layout_check check,
+      memory_tracker *tracker
+    ) {
+      region_dump_header d;
+      region_layout      dumped = { 0, 0 };
+      if( !read( context, &d, sizeof d ) ) {
+        return restore_failed( nullptr, 0, region_read_failed, dumped, tracker );
+      }
+      if( d.magic != region_dump_magic || d.format != region_dump_format ) {
+        return restore_failed( nullptr, 0, region_not_a_dump, dumped, tracker );
+      }
+      dumped = region_layout{ d.styx_layout, d.caller_layout };
+      if( d.pointer_bytes != sizeof( void * ) || d.page_size != os::info().page_size ) {
+        return restore_failed( nullptr, 0, region_other_machine, dumped, tracker );
+      }
+      if(
+        check == region_check_layout &&
+        ( d.styx_layout != layout.styx || d.caller_layout != layout.caller )
+      ) {
+        return restore_failed( nullptr, 0, region_layout_differs, dumped, tracker );
+      }
+      if(
+        d.arena_count > d.arena_capacity || d.arena_capacity > ( 1u << 24 ) ||
+        d.head_bytes != helpers::region_head_bytes( d.arena_capacity ) || d.head_bytes >= d.bytes ||
+        d.bytes > SIZE_MAX / 2 || d.base == 0 || d.base % os::info().reserve_granularity != 0 ||
+        d.bytes % os::info().page_size != 0
+      ) {
+        return restore_failed( nullptr, 0, region_corrupt, dumped, tracker );
+      }
+      const std::size_t bytes = std::size_t( d.bytes );
+      char             *base =
+        static_cast<char *>( os::reserve_at( reinterpret_cast<void *>( d.base ), bytes ) );
+      if( base == nullptr ) {
+        return restore_failed( nullptr, 0, region_address_in_use, dumped, tracker );
+      }
+      if( !os::commit( base, std::size_t( d.head_bytes ) ) ) {
+        helpers::fail( "styx: region: restore: the OS refused to commit the region's head" );
+      }
+      if( !read( context, base, std::size_t( d.head_bytes ) ) ) {
+        return restore_failed( base, bytes, region_read_failed, dumped, tracker );
+      }
+      region_header *h = reinterpret_cast<region_header *>( base );
+      if( !helpers::region_head_sane( h, d ) ) {
+        return restore_failed( base, bytes, region_corrupt, dumped, tracker );
+      }
+      const std::size_t page = os::info().page_size;
+      arena_state      *s    = helpers::region_states( h );
+      for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+        s[i].link = arena_link{ nullptr, nullptr, nullptr };
+        if( s[i].end != 0 && !os::commit( s[i].data, helpers::round_up( s[i].end, page ) ) ) {
+          helpers::fail( "styx: region: restore: the OS refused to commit an arena" );
+        }
+        helpers::poison_new( s[i].data, s[i].end );
+        if( s[i].pos != 0 && !read( context, s[i].data, s[i].pos ) ) {
+          return restore_failed( base, bytes, region_read_failed, dumped, tracker );
+        }
+      }
+      for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+        helpers::tracker_list::link( s[i], tracker );
+      }
+      return restored_region{ region( h, tracker ), region_restored, dumped };
+    }
   } // namespace mem
 } // namespace styx

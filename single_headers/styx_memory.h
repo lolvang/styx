@@ -3475,7 +3475,108 @@ namespace styx {
 
     constexpr std::uint64_t region_magic = 0x6e6f69676572'7873ull; // "sxregion", little-endian
 
+    // ---- Dumps ----
+    //
+    // A region is dumped through a write function and restored through a read function the
+    // caller gives, each called with the caller's context pointer; styx does no file I/O. Each
+    // returns false when it couldn't move all `bytes`.
+    typedef bool ( *region_write_fn )( void *context, const void *data, std::size_t bytes );
+    typedef bool ( *region_read_fn )( void *context, void *data, std::size_t bytes );
+
+    // What a dump must match to be restored: styx's layout fingerprint, for the highest layer
+    // whose types the region holds (mem::layout_fingerprint, col::layout_fingerprint or
+    // geometric::layout_fingerprint), and the caller's own layout version, bumped whenever a
+    // struct it stores in the region changes. Code changes that leave layouts alone keep dumps
+    // loadable.
+    struct region_layout {
+      std::uint64_t styx;
+      std::uint64_t caller;
+    };
+
+    enum region_restore_status : std::uint32_t {
+      region_restored       = 0,
+      region_read_failed    = 1, // the read function returned false
+      region_not_a_dump     = 2, // no dump header, or a format this build doesn't read
+      region_other_machine  = 3, // dumped with another pointer size or page size
+      region_layout_differs = 4, // the layout fingerprint or version differs (and was checked)
+      region_address_in_use = 5, // something in this process already holds the dump's range
+      region_corrupt        = 6, // the header or the arenas' bookkeeping doesn't add up
+    };
+
+    enum region_layout_check : std::uint32_t {
+      region_check_layout,      // refuse a dump whose layout differs
+      region_skip_layout_check, // restore it anyway, at the caller's risk (0.6 of the plan)
+    };
+
+    // The start of a dump. The head of the region (its header and bookkeeping) follows, then
+    // each arena's used bytes in order.
+    struct region_dump_header {
+      std::uint64_t magic;  // region_dump_magic
+      std::uint32_t format; // region_dump_format
+      std::uint32_t pointer_bytes;
+      std::uint64_t page_size;
+      std::uint64_t styx_layout;
+      std::uint64_t caller_layout;
+      std::uint64_t base;       // the region's address
+      std::uint64_t bytes;      // its reservation
+      std::uint64_t head_bytes; // header and bookkeeping, a whole number of pages
+      std::uint32_t arena_count;
+      std::uint32_t arena_capacity;
+    };
+
+    constexpr std::uint64_t region_dump_magic = 0x31706d75'64727873ull; // "sxrdump1", little-endian
+    constexpr std::uint32_t region_dump_format = 1;
+
+    // ---- Layout fingerprints ----
+    //
+    // A 64-bit hash of the sizes, alignments and member offsets of the types a layer can put in
+    // a region, computed at compile time. Each layer's includes the layers below it, so a region
+    // holding hulls passes geometric::layout_fingerprint(). The CPU level and options change it
+    // only where they change a layout (a vec3's size, say).
+    constexpr std::uint64_t layout_basis = 0xcbf29ce484222325ull;
+    constexpr std::uint64_t layout_mix( std::uint64_t h, std::uint64_t v ) {
+      for( int i = 0; i < 8; ++i ) {
+        h ^= ( v >> ( 8 * i ) ) & 0xff;
+        h *= 0x100000001b3ull;
+      }
+      return h;
+    }
+#define STYX_LAYOUT_TYPE( h, T ) \
+  h = styx::mem::layout_mix( styx::mem::layout_mix( h, sizeof( T ) ), alignof( T ) )
+#define STYX_LAYOUT_FIELD( h, T, f ) \
+  h = styx::mem::layout_mix( styx::mem::layout_mix( h, offsetof( T, f ) ), sizeof( T::f ) )
+
+    constexpr std::uint64_t layout_fingerprint() {
+      std::uint64_t h = layout_basis;
+      h               = layout_mix( h, sizeof( void * ) );
+      h               = layout_mix( h, sizeof( std::size_t ) );
+      STYX_LAYOUT_TYPE( h, arena_state );
+      STYX_LAYOUT_FIELD( h, arena_state, data );
+      STYX_LAYOUT_FIELD( h, arena_state, pos );
+      STYX_LAYOUT_FIELD( h, arena_state, end );
+      STYX_LAYOUT_FIELD( h, arena_state, cap );
+      STYX_LAYOUT_FIELD( h, arena_state, step );
+      STYX_LAYOUT_FIELD( h, arena_state, initial );
+      STYX_LAYOUT_FIELD( h, arena_state, reserved );
+      STYX_LAYOUT_FIELD( h, arena_state, lead );
+      STYX_LAYOUT_FIELD( h, arena_state, data_align );
+      STYX_LAYOUT_FIELD( h, arena_state, high );
+      STYX_LAYOUT_FIELD( h, arena_state, resets );
+      STYX_LAYOUT_FIELD( h, arena_state, link );
+      STYX_LAYOUT_TYPE( h, arena_ref );
+      STYX_LAYOUT_TYPE( h, region_header );
+      STYX_LAYOUT_FIELD( h, region_header, magic );
+      STYX_LAYOUT_FIELD( h, region_header, base );
+      STYX_LAYOUT_FIELD( h, region_header, bytes );
+      STYX_LAYOUT_FIELD( h, region_header, used );
+      STYX_LAYOUT_FIELD( h, region_header, arena_count );
+      STYX_LAYOUT_FIELD( h, region_header, arena_capacity );
+      STYX_LAYOUT_FIELD( h, region_header, roots );
+      return h;
+    }
+
     struct placed_region;
+    struct restored_region;
 
     class region {
       public:
@@ -3528,8 +3629,25 @@ namespace styx {
 
       void release(); // gives the whole reservation back now; every arena reference ends; empty
 
+      // Writes the region through `write`: a region_dump_header with `layout`, the head, and
+      // each arena's used bytes (not its free or uncommitted space). False when write fails.
+      // Nothing may push into the region meanwhile.
+      bool dump( region_write_fn write, void *context, region_layout layout ) const;
+      // Rebuilds a dumped region at its address in this process, with every pointer in it valid
+      // again (pointers into the region only, see above). The status says why it failed, and
+      // then the region is empty and nothing is reserved. The arenas' tracker links are cleared,
+      // then linked to `tracker` if it isn't null. Their reset counts and peaks are the dump's.
+      static restored_region restore(
+        region_read_fn read, void *context, region_layout layout,
+        region_layout_check check = region_check_layout, memory_tracker *tracker = nullptr
+      );
+
       private:
       explicit region( region_header *h, memory_tracker *tracker );
+      static restored_region restore_failed(
+        char *base, std::size_t bytes, region_restore_status why, region_layout dumped,
+        memory_tracker *tracker
+      );
       arena_state *states() const;
       arena_state &state( std::uint32_t i, const char *what ) const;
 
@@ -3542,6 +3660,14 @@ namespace styx {
     struct placed_region {
       region r;
       bool   placed;
+    };
+
+    // region::restore's result: the region (empty unless restored), why, and the layout the dump
+    // was taken with (zero when the header couldn't be read).
+    struct restored_region {
+      region                r;
+      region_restore_status status;
+      region_layout         dumped;
     };
   } // namespace mem
 } // namespace styx
@@ -3790,6 +3916,141 @@ namespace styx {
     inline void region::release() {
       helpers::release_region( h_ );
       h_ = nullptr;
+    }
+
+    inline bool region::dump( region_write_fn write, void *context, region_layout layout ) const {
+      if( h_ == nullptr ) {
+        helpers::fail( "styx: region: dump: the region is empty" );
+      }
+      region_dump_header d;
+      d.magic          = region_dump_magic;
+      d.format         = region_dump_format;
+      d.pointer_bytes  = sizeof( void * );
+      d.page_size      = os::info().page_size;
+      d.styx_layout    = layout.styx;
+      d.caller_layout  = layout.caller;
+      d.base           = reinterpret_cast<std::uintptr_t>( h_->base );
+      d.bytes          = h_->bytes;
+      d.head_bytes     = helpers::region_head_bytes( h_->arena_capacity );
+      d.arena_count    = h_->arena_count;
+      d.arena_capacity = h_->arena_capacity;
+      if( !write( context, &d, sizeof d ) || !write( context, h_->base, d.head_bytes ) ) {
+        return false;
+      }
+      const arena_state *s = states();
+      for( std::uint32_t i = 0; i < h_->arena_count; ++i ) {
+        if( s[i].pos != 0 && !write( context, s[i].data, s[i].pos ) ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    namespace helpers {
+      // A dumped head as read back: does it describe the region `d` says it is? Checks the
+      // header against the dump header and each arena's bookkeeping against the region's
+      // bounds, so a damaged dump can't make the restore commit or read outside the region.
+      inline bool region_head_sane( const region_header *h, const region_dump_header &d ) {
+        const std::uintptr_t base = std::uintptr_t( d.base );
+        if(
+          h->magic != region_magic || reinterpret_cast<std::uintptr_t>( h->base ) != base ||
+          h->bytes != d.bytes || h->arena_count != d.arena_count ||
+          h->arena_capacity != d.arena_capacity || h->used < d.head_bytes || h->used > d.bytes
+        ) {
+          return false;
+        }
+        const std::size_t  page  = os::info().page_size;
+        const arena_state *s     = region_states( const_cast<region_header *>( h ) );
+        std::uintptr_t     slice = base + d.head_bytes; // where arena i's slice must start
+        for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+          const std::uintptr_t data = reinterpret_cast<std::uintptr_t>( s[i].data );
+          if(
+            data != slice || s[i].reserved != round_up( s[i].cap, page ) || s[i].cap == 0 ||
+            s[i].pos > s[i].end || s[i].end > s[i].cap ||
+            ( s[i].end != s[i].cap && s[i].end % page != 0 ) ||
+            s[i].reserved > base + h->used - data
+          ) {
+            return false;
+          }
+          slice += s[i].reserved;
+        }
+        return slice == base + h->used;
+      }
+    } // namespace helpers
+
+    // Gives back a reservation a failed restore made, and says why it failed.
+    inline restored_region region::restore_failed(
+      char *base, std::size_t bytes, region_restore_status why, region_layout dumped,
+      memory_tracker *tracker
+    ) {
+      if( base != nullptr ) {
+        os::release( base, bytes );
+      }
+      return restored_region{ region( nullptr, tracker ), why, dumped };
+    }
+
+    inline restored_region region::restore(
+      region_read_fn read, void *context, region_layout layout, region_layout_check check,
+      memory_tracker *tracker
+    ) {
+      region_dump_header d;
+      region_layout      dumped = { 0, 0 };
+      if( !read( context, &d, sizeof d ) ) {
+        return restore_failed( nullptr, 0, region_read_failed, dumped, tracker );
+      }
+      if( d.magic != region_dump_magic || d.format != region_dump_format ) {
+        return restore_failed( nullptr, 0, region_not_a_dump, dumped, tracker );
+      }
+      dumped = region_layout{ d.styx_layout, d.caller_layout };
+      if( d.pointer_bytes != sizeof( void * ) || d.page_size != os::info().page_size ) {
+        return restore_failed( nullptr, 0, region_other_machine, dumped, tracker );
+      }
+      if(
+        check == region_check_layout &&
+        ( d.styx_layout != layout.styx || d.caller_layout != layout.caller )
+      ) {
+        return restore_failed( nullptr, 0, region_layout_differs, dumped, tracker );
+      }
+      if(
+        d.arena_count > d.arena_capacity || d.arena_capacity > ( 1u << 24 ) ||
+        d.head_bytes != helpers::region_head_bytes( d.arena_capacity ) || d.head_bytes >= d.bytes ||
+        d.bytes > SIZE_MAX / 2 || d.base == 0 || d.base % os::info().reserve_granularity != 0 ||
+        d.bytes % os::info().page_size != 0
+      ) {
+        return restore_failed( nullptr, 0, region_corrupt, dumped, tracker );
+      }
+      const std::size_t bytes = std::size_t( d.bytes );
+      char             *base =
+        static_cast<char *>( os::reserve_at( reinterpret_cast<void *>( d.base ), bytes ) );
+      if( base == nullptr ) {
+        return restore_failed( nullptr, 0, region_address_in_use, dumped, tracker );
+      }
+      if( !os::commit( base, std::size_t( d.head_bytes ) ) ) {
+        helpers::fail( "styx: region: restore: the OS refused to commit the region's head" );
+      }
+      if( !read( context, base, std::size_t( d.head_bytes ) ) ) {
+        return restore_failed( base, bytes, region_read_failed, dumped, tracker );
+      }
+      region_header *h = reinterpret_cast<region_header *>( base );
+      if( !helpers::region_head_sane( h, d ) ) {
+        return restore_failed( base, bytes, region_corrupt, dumped, tracker );
+      }
+      const std::size_t page = os::info().page_size;
+      arena_state      *s    = helpers::region_states( h );
+      for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+        s[i].link = arena_link{ nullptr, nullptr, nullptr };
+        if( s[i].end != 0 && !os::commit( s[i].data, helpers::round_up( s[i].end, page ) ) ) {
+          helpers::fail( "styx: region: restore: the OS refused to commit an arena" );
+        }
+        helpers::poison_new( s[i].data, s[i].end );
+        if( s[i].pos != 0 && !read( context, s[i].data, s[i].pos ) ) {
+          return restore_failed( base, bytes, region_read_failed, dumped, tracker );
+        }
+      }
+      for( std::uint32_t i = 0; i < h->arena_count; ++i ) {
+        helpers::tracker_list::link( s[i], tracker );
+      }
+      return restored_region{ region( h, tracker ), region_restored, dumped };
     }
   } // namespace mem
 } // namespace styx

@@ -16,6 +16,7 @@
 #include "debug_mesh.h"
 #include "gjk.h"
 #include "hull.h"
+#include "layout.h"
 #include "manifold.h"
 #include "mpr.h"
 #include "scene_file.h"

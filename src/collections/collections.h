@@ -23,6 +23,7 @@
 #include "../types/types.h"
 
 #include "array.h"
+#include "layout.h"
 #include "map.h"
 #include "ring.h"
 #include "slice.h"

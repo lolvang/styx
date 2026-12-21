@@ -347,6 +347,17 @@ region object moves, and a region whose data points only into itself can be dump
 at the same address by a later run. `set_root` and `root` keep up to eight pointers to the
 caller's top-level objects in the region's header, so a rebuilt run can find them.
 
+`r.dump( write, context, layout )` writes a region through a write function you give (styx does
+no file I/O): a header, the region's bookkeeping and each arena's used bytes.
+`region::restore( read, context, layout )` rebuilds it at the same address in a later run, every
+pointer into the region valid again, and returns a status saying why it failed when it can't
+(the address in use, a damaged dump, another layout). `layout` pairs styx's layout fingerprint
+(`mem::`, `col::` or `geometric::layout_fingerprint()`, for the highest layer whose types the
+region holds) with your own version number, so a dump keeps loading while only code changes and
+is refused when a stored struct's layout does; `region_skip_layout_check` loads it anyway.
+Pointers out of the region (string literals, the C heap, function pointers, globals) are not
+valid after a restore.
+
 - **Untyped:** `push_bytes( size, align )`, `push_bytes_zeroed`, and the `try_` forms, for raw
   bytes. For objects of any trivially destructible type, `push<T>()`, `push( value )`,
   `push_array<T>( n )`, `push_array( values, n )` (copies `n` elements from `values`) and their

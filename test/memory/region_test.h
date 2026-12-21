@@ -1,5 +1,11 @@
 #pragma once
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <new>
+#if !defined( _WIN32 )
+#include <unistd.h>
+#endif
 
 namespace styx {
   namespace region_test {
@@ -182,6 +188,263 @@ namespace styx {
       placed_region again = region::try_place( place_at{ address }, k_region, 2 );
       CHECK( again.placed );
       CHECK( again.r.base() == address );
+    }
+
+    // ---- Dumps ----
+
+    // A dump in memory: write appends to a byte buffer, read takes from it in order. `limit`
+    // makes read fail after that many bytes, for a cut-off dump.
+    struct memory_dump {
+      char       *bytes;
+      std::size_t size;
+      std::size_t cap;
+      std::size_t read_pos;
+      std::size_t limit;
+    };
+    inline bool write_memory( void *context, const void *data, std::size_t bytes ) {
+      memory_dump *d = static_cast<memory_dump *>( context );
+      if( bytes > d->cap - d->size ) {
+        return false;
+      }
+      std::memcpy( d->bytes + d->size, data, bytes );
+      d->size += bytes;
+      return true;
+    }
+    inline bool read_memory( void *context, void *data, std::size_t bytes ) {
+      memory_dump *d = static_cast<memory_dump *>( context );
+      if( bytes > d->size - d->read_pos || d->read_pos + bytes > d->limit ) {
+        return false;
+      }
+      std::memcpy( data, d->bytes + d->read_pos, bytes );
+      d->read_pos += bytes;
+      return true;
+    }
+
+    constexpr region_layout k_layout = { mem::layout_fingerprint(), 7 };
+
+    // The scene the dump tests build and check: a hash map whose object is root 0, an array of
+    // 1,000 numbers whose fixed_array object is root 1, both on the region's arenas.
+    typedef col::hash_map<uint64, uint64> dump_map;
+    typedef col::fixed_array<uint32>      dump_array;
+    inline void                           build_scene( region &r ) {
+      arena_ref objects = r.add_arena( 4096, 4096, 1 << 20 );
+      arena_ref data    = r.add_arena( 1 << 16, 1 << 16, 16 << 20 );
+      r.add_arena( 0, 4096, 1 << 16 ); // an arena never pushed to
+      dump_map *m =
+        new( objects.push_bytes( sizeof( dump_map ), alignof( dump_map ) ) ) dump_map( data );
+      dump_array *a = new( objects.push_bytes( sizeof( dump_array ), alignof( dump_array ) ) )
+        dump_array( data, 1000 );
+      for( uint32 i = 0; i < 1000; ++i ) {
+        m->insert( i, uint64( i ) * 3 );
+        a->push( i * 7 );
+      }
+      r.set_root( 0, m );
+      r.set_root( 1, a );
+    }
+    // True when the scene is as build_scene left it, and still grows.
+    inline bool scene_intact( region &r ) {
+      dump_map   *m  = static_cast<dump_map *>( r.root( 0 ) );
+      dump_array *a  = static_cast<dump_array *>( r.root( 1 ) );
+      bool        ok = m != nullptr && a != nullptr && m->count == 1000 && a->count == 1000;
+      for( uint32 i = 0; ok && i < 1000; ++i ) {
+        const uint64 *v = m->find( i );
+        ok              = v != nullptr && *v == uint64( i ) * 3 && a->data[i] == i * 7;
+      }
+      for( uint32 i = 1000; ok && i < 2000; ++i ) {
+        m->insert( i, uint64( i ) * 3 );
+      }
+      return ok && m->count == 2000 && *m->find( 1999 ) == 1999 * 3;
+    }
+
+    // Dumped, released and restored in the same process, the region is back at its address with
+    // its arenas, roots and contents, and the collections in it keep working.
+    TEST_CASE( "region_dump_restore" ) {
+      typed_growing_arena<char> buffer( 1 << 20, 1 << 20, std::size_t( 1 ) << 30 );
+      memory_dump               d       = { nullptr, 0, 0, 0, SIZE_MAX };
+      char *const               address = free_address( k_region );
+      std::size_t               used, pos1;
+      {
+        region r( place_at{ address }, k_region, 4 );
+        build_scene( r );
+        used    = r.used();
+        pos1    = r.arena( 1 ).pos();
+        d.cap   = std::size_t( 64 ) << 20;
+        d.bytes = buffer.push_array( d.cap );
+        REQUIRE( r.dump( write_memory, &d, k_layout ) );
+        // The dump holds the used bytes only, not each arena's committed or reserved space.
+        CHECK( d.size < sizeof( region_dump_header ) + r.arena( 0 ).pos() + pos1 + ( 64 << 10 ) );
+      }
+      CHECK( os_test::page_state( address ) == page::free );
+
+      memory_tracker  tracker;
+      restored_region back =
+        region::restore( read_memory, &d, k_layout, region_check_layout, &tracker );
+      REQUIRE( back.status == region_restored );
+      CHECK( back.dumped.styx == k_layout.styx );
+      CHECK( back.dumped.caller == 7 );
+      CHECK( back.r.base() == address );
+      CHECK( back.r.used() == used );
+      CHECK( back.r.arena_count() == 3 );
+      CHECK( back.r.arena( 1 ).pos() == pos1 );
+      CHECK( back.r.arena( 2 ).pos() == 0 );
+      CHECK( d.read_pos == d.size );
+      CHECK( tracker.update().arenas == 3 );
+      CHECK( scene_intact( back.r ) );
+    }
+
+    // Each way a restore can fail says so and leaves nothing reserved; a skipped layout check
+    // restores a dump with another caller version.
+    TEST_CASE( "region_restore_failures" ) {
+      typed_growing_arena<char> buffer( 1 << 20, 1 << 20, std::size_t( 1 ) << 30 );
+      memory_dump               d = { buffer.push_array( 64 << 20 ), 0, 64 << 20, 0, SIZE_MAX };
+      char *const               address = free_address( k_region );
+      {
+        region r( place_at{ address }, k_region, 4 );
+        build_scene( r );
+        REQUIRE( r.dump( write_memory, &d, k_layout ) );
+
+        // The region is still there, so its range is in use.
+        restored_region taken = region::restore( read_memory, &d, k_layout );
+        CHECK( taken.status == region_address_in_use );
+        CHECK( taken.r.base() == nullptr );
+      }
+
+      d.read_pos                = 0;
+      const region_layout other = { k_layout.styx, 8 };
+      CHECK( region::restore( read_memory, &d, other ).status == region_layout_differs );
+      CHECK( page_state( address ) == page::free );
+      const region_layout other_styx = { k_layout.styx ^ 1, 7 };
+      d.read_pos                     = 0;
+      CHECK( region::restore( read_memory, &d, other_styx ).status == region_layout_differs );
+
+      d.read_pos             = 0;
+      restored_region forced = region::restore( read_memory, &d, other, region_skip_layout_check );
+      REQUIRE( forced.status == region_restored );
+      CHECK( forced.dumped.caller == 7 );
+      CHECK( scene_intact( forced.r ) );
+      forced.r.release();
+
+      // Cut off inside an arena's bytes: read fails, and the reservation is given back.
+      d.read_pos = 0;
+      d.limit    = d.size - 100;
+      CHECK( region::restore( read_memory, &d, k_layout ).status == region_read_failed );
+      CHECK( page_state( address ) == page::free );
+      d.limit = SIZE_MAX;
+
+      // Arena 1's position past its committed end: the head doesn't add up.
+      const std::size_t states =
+        sizeof( region_dump_header ) +
+        reinterpret_cast<std::uintptr_t>(
+          mem::helpers::region_states( reinterpret_cast<region_header *>( address ) )
+        ) -
+        reinterpret_cast<std::uintptr_t>( address );
+      arena_state *s1 = reinterpret_cast<arena_state *>( d.bytes + states ) + 1;
+      s1->pos         = s1->end + 1;
+      d.read_pos      = 0;
+      CHECK( region::restore( read_memory, &d, k_layout ).status == region_corrupt );
+      CHECK( page_state( address ) == page::free );
+
+      // Not a dump, and an empty one.
+      d.bytes[0] ^= 1;
+      d.read_pos = 0;
+      CHECK( region::restore( read_memory, &d, k_layout ).status == region_not_a_dump );
+      d.size     = 10;
+      d.read_pos = 0;
+      CHECK( region::restore( read_memory, &d, k_layout ).status == region_read_failed );
+    }
+
+    // The fingerprints are compile-time constants, and each layer's differs from the one below.
+    TEST_CASE( "region_layout_fingerprints" ) {
+      constexpr std::uint64_t m = mem::layout_fingerprint();
+      constexpr std::uint64_t c = col::layout_fingerprint();
+      constexpr std::uint64_t g = geometric::layout_fingerprint();
+      CHECK( m != c );
+      CHECK( c != g );
+      CHECK( m != layout_basis );
+    }
+
+    // ---- Across processes ----
+    //
+    // The test program dumps a region at a fixed address to a file and starts itself with
+    // --region-child <file>, which restores the file in a new process and checks the scene.
+
+    constexpr std::uintptr_t k_child_address = 0x1a00'0000'0000ull; // 26 TiB, in styx's range
+    constexpr const char    *k_child_file    = "styx_region_dump_test.bin";
+
+    inline FILE *open_file( const char *path, const char *mode ) {
+#if defined( _MSC_VER )
+      FILE *f = nullptr;
+      return fopen_s( &f, path, mode ) == 0 ? f : nullptr;
+#else
+      return std::fopen( path, mode );
+#endif
+    }
+    inline bool write_file( void *context, const void *data, std::size_t bytes ) {
+      return std::fwrite( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
+    }
+    inline bool read_file( void *context, void *data, std::size_t bytes ) {
+      return std::fread( data, 1, bytes, static_cast<FILE *>( context ) ) == bytes;
+    }
+
+    // The child: 0 when the file restores at its address and the scene is intact.
+    inline int region_child( const char *path ) {
+      FILE *f = open_file( path, "rb" );
+      if( f == nullptr ) {
+        std::printf( "region child: can't open %s\n", path );
+        return 2;
+      }
+      restored_region back = region::restore( read_file, f, k_layout );
+      std::fclose( f );
+      if( back.status != region_restored ) {
+        std::printf( "region child: restore failed with status %u\n", unsigned( back.status ) );
+        return 3;
+      }
+      if( back.r.base() != reinterpret_cast<char *>( k_child_address ) || !scene_intact( back.r ) ) {
+        std::printf( "region child: the restored scene differs\n" );
+        return 4;
+      }
+      return 0;
+    }
+
+    // This test program's own path, to start it again.
+    inline bool own_path( char *out, std::size_t cap ) {
+#if defined( _WIN32 )
+      const DWORD n = GetModuleFileNameA( nullptr, out, DWORD( cap ) );
+      return n != 0 && n < cap;
+#else
+      const ssize_t n = readlink( "/proc/self/exe", out, cap - 1 );
+      if( n <= 0 ) {
+        return false;
+      }
+      out[n] = 0;
+      return true;
+#endif
+    }
+
+    TEST_CASE( "region_restore_in_another_process" ) {
+      {
+        placed_region p =
+          region::try_place( place_at{ reinterpret_cast<void *>( k_child_address ) }, k_region, 4 );
+        REQUIRE( p.placed );
+        build_scene( p.r );
+        FILE *f = open_file( k_child_file, "wb" );
+        REQUIRE( f != nullptr );
+        const bool written = p.r.dump( write_file, f, k_layout );
+        CHECK( std::fclose( f ) == 0 );
+        REQUIRE( written );
+      }
+      char self[4096];
+      REQUIRE( own_path( self, sizeof self ) );
+      char command[4200];
+#if defined( _WIN32 )
+      // cmd strips the outer quotes of a command line that starts with one.
+      std::snprintf( command, sizeof command, "\"\"%s\" --region-child %s\"", self, k_child_file );
+#else
+      std::snprintf( command, sizeof command, "\"%s\" --region-child %s", self, k_child_file );
+#endif
+      const int status = std::system( command );
+      std::remove( k_child_file );
+      CHECK( status == 0 );
     }
   } // namespace region_test
 } // namespace styx
