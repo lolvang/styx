@@ -23,12 +23,15 @@ namespace solver {
   };
 
   struct avbd_options {
-    avbd_params params      = avbd_params_derived;
-    uint32      iterations  = 10;
-    fp64        alpha       = 0.95; // the share of the error at the step's start left for later
-    fp64        gamma       = 0.99; // the decay of the carried multipliers and stiffnesses
-    fp64        beta        = 1e5;  // the stiffness ramp, per metre of error (paper, demo)
-    fp64        penalty_min = 1, penalty_max = 1e10;
+    avbd_params params     = avbd_params_derived;
+    uint32      iterations = 10;
+    // steps per frame, for an experiment: the frame's contacts are reused by each, their
+    // distances stale after the first, so only joint scenes are meaningful
+    uint32 steps       = 1;
+    fp64   alpha       = 0.95; // the share of the error at the step's start left for later
+    fp64   gamma       = 0.99; // the decay of the carried multipliers and stiffnesses
+    fp64   beta        = 1e5;  // the stiffness ramp, per metre of error (paper, demo)
+    fp64   penalty_min = 1, penalty_max = 1e10;
     // the derived set: start stiffness, ramp and cap as multiples of the row's effective mass
     // over h^2 (the ramp per metre of error); tuned on the stack and the mass ratios
     fp64 start_scale = 1, beta_scale = 1000, max_scale = 1e6;

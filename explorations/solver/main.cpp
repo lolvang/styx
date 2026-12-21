@@ -840,6 +840,9 @@ int main( int argc, char **argv ) {
       solver_first = 1;
       solver_end   = 2;
     }
+    if( std::strncmp( argv[i], "avbdsteps=", 10 ) == 0 ) {
+      avbd_overrides.steps = uint32( std::atoi( argv[i] + 10 ) );
+    }
     if( std::strncmp( argv[i], "iterations=", 11 ) == 0 ) {
       avbd_overrides.iterations = uint32( std::atoi( argv[i] + 11 ) );
     }

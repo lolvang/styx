@@ -38,6 +38,7 @@ post nostick             AVBD post stabilised; its points not keeping their anch
 perside=0|1|2            AVBD's stiffness per row, per side by mass, per side by mass over row count (default)
 budget=x                 the fair table at x seconds of solver time per simulated second only
 hertzshare=f             the soft step's contact frequency f times the substep rate, joints 2f
+avbdsteps=N              AVBD steps per frame (contacts reused, so for joint scenes only)
 frozen                   the box stack's contacts kept from its first frame
 nohistory nostill coldquery noseed       the manifolds' history options off
 jolt box3d               the second pick weighted by depth, on both manifolds (the cap's default is Jolt's)
@@ -423,6 +424,33 @@ count the same) and is the next thing to refine (`perside=0` and `perside=1` giv
 Legend: the derived set, as the parameters table; lower is better. With the stiffness per row the
 pyramid was 0.02 mm at 20 iterations and vibrated again at 40 (17.7 mm), the ramp growing per
 iteration.
+
+---
+
+### Where the chain's energy goes
+
+Ball joints do no work, so a chain of them should keep its energy, and the soft step does once
+converged (64 substeps, frequencies scaled: under 1% lost at every mass ratio). Converged AVBD
+(200 iterations) still loses 40% at 1:1 and 18% at 1:100. Two suspects were checked:
+
+| AVBD, 200 iterations | chain 1:1 % | chain 1:100 % | chain 1:1000 % |
+|---|---:|---:|---:|
+| 1 step per frame, alpha 0.95 | -39.5 | -17.7 | -22.4 |
+| 2 steps | -34.1 | -11.0 | -3.6 |
+| 4 steps | -31.8 | -8.6 | -5.6 |
+| 8 steps | -27.5 | -7.0 | -4.9 |
+| 1 step, alpha 0.99 | -39.5 | -17.4 | -17.3 |
+| 1 step, alpha 1 | -39.6 | -17.2 | -15.3 |
+| soft step, 64 substeps scaled | -0.4 | -0.5 | -0.2 |
+
+Legend: the chain's energy change over 10 s as a share of its starting potential energy, nearer 0
+is better (`avbdsteps=N`, `alpha=`).
+
+Implicit Euler's damping would shrink with the step, about halving each time; at 1:1 an eighth of
+the step only takes the loss from 40% to 28%, so it is a part, not the cause. Alpha, the error
+correction, changes nothing. What is left lies in AVBD's own handling of rotation: no gyroscopic
+term, rotations and angular velocities from first-order rotation vectors, and the ball joint's
+diagonal Hessian. The gyroscopic term is step 4's, so the chain is a test for it there.
 
 ---
 
