@@ -366,9 +366,11 @@ namespace styx {
     // generators put a core's centre of mass at its origin, and the builds a hull's, but
     // rounding a lopsided hull moves it (hull_rounded_copy, hull.h, moves it back), so the centre
     // is given rather than assumed. A shape without volume has a zero centre and tensor.
-    // Computed when asked, in closed form; ask once per body. A hull's walks its faces and edges,
-    // with lists in scratch given back after (about 50 bytes per face corner); other shapes
-    // don't touch it.
+    // Computed when asked; ask once per body. Closed forms but for the rounded ellipse and
+    // ellipsoid, whose rounding layer is integrated by Gauss-Legendre quadrature to 1e-10 (about
+    // 2 us for an ellipse, 20 us for an ellipsoid, more for long thin ones), with its nodes in
+    // scratch. A hull's walks its faces and edges, with lists in scratch (about 50 bytes per face
+    // corner). Both give the scratch back; other shapes don't touch it.
     struct mass_properties {
       fp64 volume;  // shape_volume( core ), or the unrounded volume
       vec3 centre;  // the centre of mass in the core's frame

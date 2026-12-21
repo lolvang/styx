@@ -787,6 +787,40 @@ rounded hull's volume by at most about 0.9% when the radius is as large as the h
 exact walks every edge, which would add 20 to 45% to a large hull's build, so it is a separate
 call: `refine_mean_width( hull, scratch )`, or the same on a hull shape.
 
+A body for a solver needs more than the volume: its centre of mass and its inertia tensor. Those
+come per unit density, so the caller multiplies the volume and the tensor by its density:
+
+```cpp
+struct mass_properties {
+  fp64 volume;  // shape_volume( core ), or the unrounded volume
+  vec3 centre;  // the centre of mass in the core's frame
+  mat3 inertia; // about centre, in the core's frame, per unit density
+};
+mass_properties shape_mass_properties( const shape &s, mem::arena_ref scratch );
+mass_properties shape_mass_properties_unrounded( const shape &s, mem::arena_ref scratch );
+// ... and the same for a shape_core
+```
+
+The tensor is in the core's frame; R I Rᵀ with the shape's rotation gives the world's. Most kinds
+have closed forms. The shapes of revolution (sphere, capsule, cylinder, frustum, disc) revolve
+their rounded half cross-section about the axis. The box and lozenge split into the core, slabs,
+quarter cylinders and eighths of a ball. A hull is a fan of tetrahedra, and its rounding splits into
+a prism on each face, a wedge of a cylinder on each edge and a sector of a ball at each corner.
+The rounded ellipse and ellipsoid have no closed form. Their rounding layer, a tube round the
+ellipse's rim or a shell over the ellipsoid, is integrated by Gauss-Legendre quadrature over the
+rim or the surface, with the points doubled from 16 until two counts agree to 1e-10. That takes
+about 1.5 µs for an ellipse and 18 µs for an ellipsoid of moderate proportions, and up to
+milliseconds for ones 1000 times longer than they are thin. Ask once per body, when it is made.
+
+Only hulls and the rounded ellipse and ellipsoid use the scratch, and give it back. The centre is
+returned rather than assumed at the origin because rounding a lopsided hull moves its centre of
+mass: the added layer's centre is the surface's centroid, not the volume's. `hull_rounded_copy(
+base, radius, out, scratch )` makes a copy of a built hull for one rounding radius, its vertices
+moved so the rounded body's centre is at its origin. Its returned centroid is where to place a shape
+of it, covering the same body as the base placed at its own centroid. It costs about a third to
+four fifths of a build on large hulls and almost nothing on small ones, and it shares the base's
+faces, so the base must outlive it.
+
 ### Convex hulls
 
 There are two hulls of a point set, both built with Quickhull in an arena. `make_convex_hull` gives

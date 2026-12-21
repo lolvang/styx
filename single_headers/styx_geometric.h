@@ -23676,9 +23676,11 @@ namespace styx {
     // generators put a core's centre of mass at its origin, and the builds a hull's, but
     // rounding a lopsided hull moves it (hull_rounded_copy, hull.h, moves it back), so the centre
     // is given rather than assumed. A shape without volume has a zero centre and tensor.
-    // Computed when asked, in closed form; ask once per body. A hull's walks its faces and edges,
-    // with lists in scratch given back after (about 50 bytes per face corner); other shapes
-    // don't touch it.
+    // Computed when asked; ask once per body. Closed forms but for the rounded ellipse and
+    // ellipsoid, whose rounding layer is integrated by Gauss-Legendre quadrature to 1e-10 (about
+    // 2 us for an ellipse, 20 us for an ellipsoid, more for long thin ones), with its nodes in
+    // scratch. A hull's walks its faces and edges, with lists in scratch (about 50 bytes per face
+    // corner). Both give the scratch back; other shapes don't touch it.
     struct mass_properties {
       fp64 volume;  // shape_volume( core ), or the unrounded volume
       vec3 centre;  // the centre of mass in the core's frame
@@ -24493,6 +24495,219 @@ namespace styx {
         return m;
       }
 
+      // The n nodes and weights of Gauss-Legendre quadrature on [0, 1], n even: the roots of the
+      // Legendre polynomial P_n in (0, 1), found by Newton's method from Tricomi's estimate, and
+      // their mirrors. All roots step together, each step running the recurrence for P_n across
+      // them at once, so the work pipelines instead of waiting on one root's chain of divisions.
+      // Steps stop once none moves more than 1e-15 (the last step's size is rounding noise near
+      // 1e-16). x and w hold n values; p0 and p1 n / 2 of scratch.
+      inline void gauss_legendre( uint32 n, fp64 *x, fp64 *w, fp64 *p0, fp64 *p1 ) {
+        const fp64   pi = 3.14159265358979323846;
+        const uint32 m  = n / 2;
+        fp64        *z  = x, *dp = w; // the roots and P_n' at them, spread to x and w at the end
+        for( uint32 i = 0; i < m; ++i ) {
+          z[i] = std::cos( pi * ( fp64( i ) + 0.75 ) / ( fp64( n ) + 0.5 ) );
+        }
+        for( int it = 0; it < 20; ++it ) {
+          for( uint32 i = 0; i < m; ++i ) {
+            p0[i] = 1;
+            p1[i] = z[i];
+          }
+          for( uint32 k = 2; k <= n; ++k ) {
+            const fp64 ka = fp64( 2 * k - 1 ) / fp64( k ), kb = fp64( k - 1 ) / fp64( k );
+            for( uint32 i = 0; i < m; ++i ) {
+              const fp64 p2 = ka * z[i] * p1[i] - kb * p0[i];
+              p0[i]         = p1[i];
+              p1[i]         = p2;
+            }
+          }
+          fp64 moved = 0;
+          for( uint32 i = 0; i < m; ++i ) {
+            dp[i]        = fp64( n ) * ( z[i] * p1[i] - p0[i] ) / ( z[i] * z[i] - 1 );
+            const fp64 d = p1[i] / dp[i];
+            z[i] -= d;
+            moved = std::fmax( moved, std::fabs( d ) );
+          }
+          if( moved <= 1e-15 ) {
+            break;
+          }
+        }
+        // from the top down, so the mirrors written at the top don't overwrite roots still
+        // to be read: root i goes to x[i] and x[n - 1 - i], i < m
+        for( uint32 j = m; j-- > 0; ) {
+          const fp64 zi = z[j], wt = 1 / ( ( 1 - zi * zi ) * dp[j] * dp[j] ); // halved for [0, 1]
+          x[j]          = ( 1 - zi ) / 2;
+          x[n - 1 - j]  = ( 1 + zi ) / 2;
+          w[j]          = wt;
+          w[n - 1 - j]  = wt;
+        }
+      }
+
+      // Whether each of a's volume and diagonal moments is within 1e-10 of b's, relatively. The
+      // quadrature converges geometrically, so when doubling the points changes the result by
+      // less than that, the doubled result's own error is far smaller.
+      inline bool moments_agree( const body_moments &a, const body_moments &b ) {
+        const fp64 av[4] = { a.volume, a.xx, a.yy, a.zz }, bv[4] = { b.volume, b.xx, b.yy, b.zz };
+        for( int i = 0; i < 4; ++i ) {
+          if( std::fabs( av[i] - bv[i] ) > 1e-10 * std::fabs( bv[i] ) ) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      // The shell an ellipsoid of radii a, b, c gains when rounded by r, by n-point Gauss-Legendre
+      // in both angles of one octant (x, w for n). The ellipsoid's surface point at angles
+      // ( t, f ) is ( a sin t cos f, b cos t, c sin t sin f ); its outward normal is along
+      // g = ( sin t cos f / a, cos t / b, sin t sin f / c ), its support value 1 / |g|, and its
+      // area element a b c sin t |g| dt df. Moved out by s along the normal, the area grows by
+      // 1 + K S s + K s^2, with K = h^4 / ( a b c )^2 the Gaussian curvature and S the sum of the
+      // principal radii, ( a^2 + b^2 + c^2 ) / h - |A n|^2 / h^3 for A = diag( a^2, b^2, c^2 );
+      // the integral over s from 0 to r is a polynomial, done exactly. By symmetry the centre is
+      // 0 and only the diagonal moments remain.
+      inline body_moments ellipsoid_shell_moments(
+        fp64 a, fp64 b, fp64 c, fp64 r, uint32 n, const fp64 *x, const fp64 *w, fp64 *sn, fp64 *cs
+      ) {
+        const fp64 pi    = 3.14159265358979323846;
+        const fp64 q     = pi / 2;
+        const fp64 abc   = a * b * c;
+        const fp64 a2    = a * a, b2 = b * b, c2 = c * c;
+        const fp64 in[5] = { r, r * r / 2, r * r * r / 3, r * r * r * r / 4, r * r * r * r * r / 5 };
+        fp64       vol = 0, sq[3] = { 0, 0, 0 };
+        for( uint32 i = 0; i < n; ++i ) {
+          sn[i] = std::sin( q * x[i] );
+          cs[i] = std::cos( q * x[i] );
+        }
+        for( uint32 i = 0; i < n; ++i ) {
+          const fp64 st = sn[i], ct = cs[i];
+          for( uint32 j = 0; j < n; ++j ) {
+            const fp64 sf = sn[j], cf = cs[j];
+            const fp64 p[3] = { a * st * cf, b * ct, c * st * sf };
+            const fp64 g[3] = { st * cf / a, ct / b, st * sf / c };
+            const fp64 gl   = std::sqrt( g[0] * g[0] + g[1] * g[1] + g[2] * g[2] );
+            const fp64 nn[3] = { g[0] / gl, g[1] / gl, g[2] / gl };
+            const fp64 h     = 1 / gl;
+            const fp64 an    = a2 * a2 * nn[0] * nn[0] + b2 * b2 * nn[1] * nn[1] + c2 * c2 * nn[2] * nn[2];
+            const fp64 sum   = ( a2 + b2 + c2 ) / h - an / ( h * h * h );
+            const fp64 k     = h * h * h * h / ( abc * abc );
+            const fp64 e0 = 1, e1 = k * sum, e2 = k; // the area's growth, in powers of s
+            const fp64 da    = abc * st * gl * w[i] * w[j] * q * q;
+            vol += da * ( e0 * in[0] + e1 * in[1] + e2 * in[2] );
+            for( int d = 0; d < 3; ++d ) { // ( p + s n )^2 in powers of s, times the growth
+              const fp64 f0 = p[d] * p[d], f1 = 2 * p[d] * nn[d], f2 = nn[d] * nn[d];
+              sq[d] += da * ( e0 * f0 * in[0] + ( e0 * f1 + e1 * f0 ) * in[1] +
+                              ( e0 * f2 + e1 * f1 + e2 * f0 ) * in[2] +
+                              ( e1 * f2 + e2 * f1 ) * in[3] + e2 * f2 * in[4] );
+            }
+          }
+        }
+        body_moments m = no_moments();
+        m.volume       = 8 * vol;
+        m.xx           = 8 * sq[0];
+        m.yy           = 8 * sq[1];
+        m.zz           = 8 * sq[2];
+        return m;
+      }
+
+      // The tube an ellipse of radii a (along x) and c (along z) gains round its rim when rounded
+      // by r, by n-point Gauss-Legendre over one quadrant of the rim (x, w for n). At the rim's
+      // point p = ( a cos f, c sin f ), with outward normal m in the plane, the tube's cross-section
+      // is the half disc of points p + u m + y e_y, u >= 0, u^2 + y^2 <= r^2; its volume element is
+      // ( |p'| + u a' ) df du dy, with a' = a c / |p'|^2 the normal's turn rate. Over the half disc
+      // the integrals of 1, u, u^2 and u^3 are pi r^2 / 2, 2 r^3 / 3, pi r^4 / 8 and 4 r^5 / 15, of
+      // y^2 and u y^2 pi r^4 / 8 and 2 r^5 / 15. The slab of thickness 2 r over the ellipse is
+      // not included.
+      inline body_moments ellipse_tube_moments(
+        fp64 a, fp64 c, fp64 r, uint32 n, const fp64 *x, const fp64 *w
+      ) {
+        const fp64 pi = 3.14159265358979323846;
+        const fp64 q  = pi / 2;
+        const fp64 k0 = pi * r * r / 2, k1 = 2 * r * r * r / 3, k2 = pi * r * r * r * r / 8;
+        const fp64 k3 = 4 * r * r * r * r * r / 15, y2 = pi * r * r * r * r / 8;
+        const fp64 uy2 = 2 * r * r * r * r * r / 15;
+        fp64       vol = 0, xx = 0, yy = 0, zz = 0;
+        for( uint32 i = 0; i < n; ++i ) {
+          const fp64 f = q * x[i], sf = std::sin( f ), cf = std::cos( f );
+          const fp64 px = a * cf, pz = c * sf;
+          const fp64 ds = std::sqrt( a * a * sf * sf + c * c * cf * cf );
+          const fp64 mx = c * cf / ds, mz = a * sf / ds;
+          const fp64 dt = a * c / ( ds * ds );
+          const fp64 wt = w[i] * q;
+          vol += wt * ( ds * k0 + dt * k1 );
+          xx += wt * ( px * px * ( ds * k0 + dt * k1 ) + 2 * px * mx * ( ds * k1 + dt * k2 ) +
+                       mx * mx * ( ds * k2 + dt * k3 ) );
+          zz += wt * ( pz * pz * ( ds * k0 + dt * k1 ) + 2 * pz * mz * ( ds * k1 + dt * k2 ) +
+                       mz * mz * ( ds * k2 + dt * k3 ) );
+          yy += wt * ( ds * y2 + dt * uy2 );
+        }
+        body_moments m = no_moments();
+        m.volume       = 4 * vol;
+        m.xx           = 4 * xx;
+        m.yy           = 4 * yy;
+        m.zz           = 4 * zz;
+        return m;
+      }
+
+      // The most Gauss-Legendre points the rounded ellipse and ellipsoid double up to.
+      constexpr uint32 rounded_ellipse_nodes_most = 512;
+
+      // The rounded ellipsoid's or ellipse's added layer (shell or tube), its point count doubled
+      // from 16 until two counts agree to 1e-10 (moments_agree) or the count reaches
+      // rounded_ellipse_nodes_most. A third radius b < 0 means the ellipse. Nodes in scratch,
+      // given back after.
+      inline body_moments rounded_ellipse_layer(
+        fp64 a, fp64 b, fp64 c, fp64 r, mem::arena_ref scratch
+      ) {
+        const usize  mark = scratch.pos();
+        fp64        *x    = scratch.push_array<fp64>( rounded_ellipse_nodes_most );
+        fp64        *w    = scratch.push_array<fp64>( rounded_ellipse_nodes_most );
+        fp64        *sn   = scratch.push_array<fp64>( rounded_ellipse_nodes_most );
+        fp64        *cs   = scratch.push_array<fp64>( rounded_ellipse_nodes_most );
+        fp64        *p0   = scratch.push_array<fp64>( rounded_ellipse_nodes_most / 2 );
+        fp64        *p1   = scratch.push_array<fp64>( rounded_ellipse_nodes_most / 2 );
+        body_moments last = no_moments();
+        for( uint32 n = 16; n <= rounded_ellipse_nodes_most; n *= 2 ) {
+          gauss_legendre( n, x, w, p0, p1 );
+          const body_moments m =
+            b < 0 ? ellipse_tube_moments( a, c, r, n, x, w ) : ellipsoid_shell_moments( a, b, c, r, n, x, w, sn, cs );
+          const bool done = n > 16 && moments_agree( m, last );
+          last            = m;
+          if( done ) {
+            break;
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+        return last;
+      }
+
+      // An ellipsoid rounded by r: the ellipsoid and its shell.
+      inline body_moments rounded_ellipsoid_moments(
+        fp64 a, fp64 b, fp64 c, fp64 r, mem::arena_ref scratch
+      ) {
+        body_moments m = ellipsoid_moments( a, b, c );
+        if( r > 0 ) {
+          add_moments( m, rounded_ellipse_layer( a, b, c, r, scratch ) );
+        }
+        return m;
+      }
+
+      // An ellipse of radii a (along x) and c (along z) rounded by r: the slab of thickness 2 r
+      // over it (the integral of x^2 over the ellipse is pi a^3 c / 4) and the tube round its rim.
+      inline body_moments rounded_ellipse_moments( fp64 a, fp64 c, fp64 r, mem::arena_ref scratch ) {
+        const fp64   pi = 3.14159265358979323846;
+        body_moments m  = no_moments();
+        if( r <= 0 ) {
+          return m;
+        }
+        const fp64 area = pi * a * c;
+        m.volume        = area * 2 * r;
+        m.xx            = 2 * r * pi * a * a * a * c / 4;
+        m.yy            = area * 2 * r * r * r / 3;
+        m.zz            = 2 * r * pi * a * c * c * c / 4;
+        add_moments( m, rounded_ellipse_layer( a, -1, c, r, scratch ) );
+        return m;
+      }
+
       // A hull's moments, rounded by r, and its exact mean width, from its faces as lists in fp64:
       // face f's corners are corners[face_first[f] .. face_first[f + 1]), counter-clockwise round
       // its outward normal ( nx[f], ny[f], nz[f] ). The rounded hull is split into parts that
@@ -24781,8 +24996,8 @@ namespace styx {
       }
 
       // A core's moments with rounding radius r (the core's own, or 0 for the unrounded ones).
-      // The rounded ellipse and ellipsoid come in a later step, and until then give their
-      // unrounded moments. Only hulls use the scratch.
+      // Closed forms but for the rounded ellipse and ellipsoid, which are integrated
+      // (rounded_ellipse_layer). Only hulls and those two use the scratch.
       inline body_moments core_moments( const shape_core &core, fp64 r, mem::arena_ref scratch ) {
         const shape_params &p = core.params;
         switch( core.type ) {
@@ -24806,7 +25021,9 @@ namespace styx {
             return rounded_box_moments( vec3( p.box.half_x, p.box.half_y, p.box.half_z ), r );
           } break;
           case shape_ellipsoid: {
-            return ellipsoid_moments( p.ellipsoid.radius_x, p.ellipsoid.radius_y, p.ellipsoid.radius_z );
+            return rounded_ellipsoid_moments(
+              p.ellipsoid.radius_x, p.ellipsoid.radius_y, p.ellipsoid.radius_z, r, scratch
+            );
           } break;
           case shape_cylinder: {
             const fp64 h = p.cylinder.half_height, R = p.cylinder.radius;
@@ -24832,8 +25049,8 @@ namespace styx {
           case shape_polygon_hullf: {
             return hull_data_moments( *p.polygon_hullf.data, r, true, scratch ).moments;
           } break;
-          default: { // the ellipse: flat, no volume unrounded; rounded in a later step
-            return no_moments();
+          default: { // the ellipse: flat, no volume unrounded
+            return rounded_ellipse_moments( p.ellipse.radius_x, p.ellipse.radius_z, r, scratch );
           } break;
         }
       }

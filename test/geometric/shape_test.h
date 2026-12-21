@@ -167,14 +167,21 @@ namespace styx {
       return { box * f, box * sqrt( f * ( 1 - f ) / samples ) };
     }
 
-    // Every core type at a few sizes and radii, turned and moved, against its sampled volume
-    // (within 5 standard errors and 1e-3 of the volume, for the boundary's few points GJK may
-    // put either side). The hulls' mean widths are refined first: the check is on the formula,
-    // not on the build's estimate. Returns the number of shapes checked.
-    inline int sampled_volumes( uint32 samples, int sizes ) {
-      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
-      vec3               pts[40];
-      xor_shift::Rng32   rng( 9 );
+    // Every core type, turned and moved, for the sampled checks: four hulls of 40 random
+    // points built once, their mean widths refined so the checks are on the formulas, not on
+    // the builds' estimates.
+    struct sample_kinds {
+      hull_data     *h;
+      polygon_hull  *ph;
+      hull_dataf    *hf;
+      polygon_hullf *phf;
+      quat           q;
+      vec3           p;
+    };
+    constexpr int       sample_kind_count = 14;
+    inline sample_kinds make_sample_kinds( mem::arena_ref a ) {
+      vec3             pts[40];
+      xor_shift::Rng32 rng( 9 );
       for( int i = 0; i < 40; ++i ) {
         pts[i] = vec3( rng.drand( -1, 1 ), rng.drand( -0.6, 0.6 ), rng.drand( -0.8, 0.8 ) );
       }
@@ -182,39 +189,55 @@ namespace styx {
       for( int i = 0; i < 40; ++i ) {
         ptsf[i] = vec3f( fp32( pts[i].x ), fp32( pts[i].y ), fp32( pts[i].z ) );
       }
-      hull_data     *h   = const_cast<hull_data *>( make_hull_data( pts, 40, a, a ).hull );
-      polygon_hull  *ph  = const_cast<polygon_hull *>( make_polygon_hull( pts, 40, a, a ).hull );
-      hull_dataf    *hf  = const_cast<hull_dataf *>( make_hull_dataf( ptsf, 40, a, a ).hull );
-      polygon_hullf *phf = const_cast<polygon_hullf *>( make_polygon_hullf( ptsf, 40, a, a ).hull );
-      refine_mean_width( *h, a );
-      refine_mean_width( *ph, a );
-      refine_mean_width( *hf, a );
-      refine_mean_width( *phf, a );
-      const quat q       = norm( quat( 0.3, -0.5, 0.2, 0.8 ) );
-      const vec3 p       = vec3( 3, -1, 2 );
-      const fp64 radii[] = { 0, 0.15, 0.6 };
-      int        checked = 0;
-      bool       good    = true;
-      for( int k = 0; k < sizes; ++k ) {
-        const fp64 u = 0.5 + 0.4 * k; // the size
+      sample_kinds k;
+      k.h   = const_cast<hull_data *>( make_hull_data( pts, 40, a, a ).hull );
+      k.ph  = const_cast<polygon_hull *>( make_polygon_hull( pts, 40, a, a ).hull );
+      k.hf  = const_cast<hull_dataf *>( make_hull_dataf( ptsf, 40, a, a ).hull );
+      k.phf = const_cast<polygon_hullf *>( make_polygon_hullf( ptsf, 40, a, a ).hull );
+      refine_mean_width( *k.h, a );
+      refine_mean_width( *k.ph, a );
+      refine_mean_width( *k.hf, a );
+      refine_mean_width( *k.phf, a );
+      k.q = norm( quat( 0.3, -0.5, 0.2, 0.8 ) );
+      k.p = vec3( 3, -1, 2 );
+      return k;
+    }
+
+    // The sample_kind_count shapes at size u and rounding radius r.
+    inline void sample_shapes( const sample_kinds &k, fp64 u, fp64 r, shape *out ) {
+      const quat &q = k.q;
+      const vec3 &p = k.p;
+      out[0]        = make_point( p, r );
+      out[1]        = make_segment( p, q, 0.9 * u, r );
+      out[2]        = make_rectangle( p, q, 0.9 * u, 0.4 * u, r );
+      out[3]        = make_disc( p, q, 0.7 * u, r );
+      out[4]        = make_ellipse( p, q, 0.9 * u, 0.3 * u, r );
+      out[5]        = make_box( p, q, vec3( 0.9, 0.5, 0.3 ) * u, r );
+      out[6]        = make_ellipsoid( p, q, vec3( 0.9, 0.5, 0.3 ) * u, r );
+      out[7]        = make_cylinder( p, q, 0.6 * u, 0.4 * u, r );
+      out[8]        = make_frustum( p, q, 1.2 * u, 0.7 * u, 0.2 * u, r );
+      out[9]        = make_frustum( p, q, 1.2 * u, 0.6 * u, 0, r );
+      out[10]       = make_hull( p, q, k.h, r );
+      out[11]       = make_hull( p, q, k.ph, r );
+      out[12]       = make_hull( p, q, k.hf, r );
+      out[13]       = make_hull( p, q, k.phf, r );
+    }
+
+    // Every core type at a few sizes and radii against its sampled volume (within 5 standard
+    // errors and 1e-3 of the volume, for the boundary's few points GJK may put either side).
+    // Returns the number of shapes checked.
+    inline int sampled_volumes( uint32 samples, int sizes ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      const sample_kinds k       = make_sample_kinds( a );
+      const fp64         radii[] = { 0, 0.15, 0.6 };
+      int                checked = 0;
+      bool               good    = true;
+      for( int j = 0; j < sizes; ++j ) {
+        const fp64 u = 0.5 + 0.4 * j; // the size
         for( const fp64 rr : radii ) {
-          const fp64  r        = rr * u;
-          const shape shapes[] = {
-            make_point( p, r ),
-            make_segment( p, q, 0.9 * u, r ),
-            make_rectangle( p, q, 0.9 * u, 0.4 * u, r ),
-            make_disc( p, q, 0.7 * u, r ),
-            make_ellipse( p, q, 0.9 * u, 0.3 * u, r ),
-            make_box( p, q, vec3( 0.9, 0.5, 0.3 ) * u, r ),
-            make_ellipsoid( p, q, vec3( 0.9, 0.5, 0.3 ) * u, r ),
-            make_cylinder( p, q, 0.6 * u, 0.4 * u, r ),
-            make_frustum( p, q, 1.2 * u, 0.7 * u, 0.2 * u, r ),
-            make_frustum( p, q, 1.2 * u, 0.6 * u, 0, r ),
-            make_hull( p, q, h, r ),
-            make_hull( p, q, ph, r ),
-            make_hull( p, q, hf, r ),
-            make_hull( p, q, phf, r ),
-          };
+          const fp64 r = rr * u;
+          shape      shapes[sample_kind_count];
+          sample_shapes( k, u, r, shapes );
           for( const shape &s : shapes ) {
             const fp64 v = shape_volume( s );
             if( shape_volume_unrounded( s ) == 0 && r == 0 ) {
@@ -377,6 +400,32 @@ namespace styx {
       return good;
     }
 
+    // Every core type at a few sizes and radii against its sampled tensor about the core's
+    // origin (matches_sampled), the shapes without volume skipped. Returns the number checked.
+    inline int sampled_mass_properties( uint32 samples, int sizes ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      const sample_kinds k       = make_sample_kinds( a );
+      const fp64         radii[] = { 0, 0.15, 0.6 };
+      int                checked = 0;
+      bool               good    = true;
+      for( int j = 0; j < sizes; ++j ) {
+        const fp64 u = 0.5 + 0.4 * j; // the size
+        for( const fp64 rr : radii ) {
+          shape shapes[sample_kind_count];
+          sample_shapes( k, u, rr * u, shapes );
+          for( const shape &s : shapes ) {
+            if( shape_volume( s ) == 0 ) {
+              continue;
+            }
+            good = matches_sampled( s, samples, 301 + uint32( checked ), a ) && good;
+            ++checked;
+          }
+        }
+      }
+      CHECK( good );
+      return checked;
+    }
+
     // True when m's tensor is diagonal with ( x, y, z ), to `tol` relative to the largest.
     inline bool diagonal_is( const mat3 &m, fp64 x, fp64 y, fp64 z, fp64 tol ) {
       const fp64 scale = std::fmax( std::fabs( x ), std::fmax( std::fabs( y ), std::fabs( z ) ) );
@@ -529,6 +578,76 @@ namespace styx {
         }
       }
       return true;
+    }
+
+    TEST_CASE( "shape: mass properties of rounded ellipses and ellipsoids" ) {
+      mem::growing_arena a( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         q = norm( quat( 0.1, 0.7, -0.2, 0.6 ) );
+      const vec3         p( 5, 6, 7 );
+
+      // a round ellipsoid rounded is the bigger sphere, a round ellipse rounded the rounded disc
+      {
+        const mass_properties e =
+          shape_mass_properties( make_ellipsoid( p, q, vec3( 0.7, 0.7, 0.7 ), 0.3 ), a );
+        const mass_properties s = shape_mass_properties( make_sphere( p, 1 ), a );
+        CHECK( std::fabs( e.volume - s.volume ) < 1e-12 * s.volume );
+        CHECK( tensors_close( s.inertia, e.inertia, 1e-12 ) );
+        const mass_properties c = shape_mass_properties( make_ellipse( p, q, 0.7, 0.7, 0.2 ), a );
+        const mass_properties d = shape_mass_properties( make_disc( p, q, 0.7, 0.2 ), a );
+        CHECK( std::fabs( c.volume - d.volume ) < 1e-12 * d.volume );
+        CHECK( tensors_close( d.inertia, c.inertia, 1e-12 ) );
+      }
+      // volumes as shape_volume's Steiner formula, also for long thin ones (to 1000 to 1, where
+      // the quadrature still converges), and centres at the origin
+      {
+        const shape shapes[] = {
+          make_ellipsoid( p, q, vec3( 0.9, 0.5, 0.3 ), 0.2 ),
+          make_ellipsoid( p, q, vec3( 1, 0.3, 0.05 ), 0.1 ),
+          make_ellipsoid( p, q, vec3( 1, 0.03, 0.001 ), 0.01 ),
+          make_ellipse( p, q, 0.9, 0.4, 0.2 ),
+          make_ellipse( p, q, 1, 0.02, 0.05 ),
+          make_ellipse( p, q, 1, 0.001, 0.01 ),
+        };
+        for( const shape &s : shapes ) {
+          const mass_properties m = shape_mass_properties( s, a );
+          INFO( "type " << s.core.type << " radius " << s.core.radius );
+          CHECK( std::fabs( m.volume - shape_volume( s ) ) < 1e-10 * m.volume );
+          CHECK( len( m.centre ) < 1e-14 );
+          CHECK( a.pos() == 0 );
+        }
+      }
+      // a tiny radius is near the unrounded ellipsoid, and the ellipse's layer goes to nothing
+      {
+        const mass_properties e =
+          shape_mass_properties( make_ellipsoid( p, q, vec3( 0.9, 0.5, 0.3 ), 1e-9 ), a );
+        const mass_properties u =
+          shape_mass_properties( make_ellipsoid( p, q, vec3( 0.9, 0.5, 0.3 ) ), a );
+        CHECK( tensors_close( u.inertia, e.inertia, 1e-8 ) );
+        CHECK( shape_mass_properties( make_ellipse( p, q, 0.9, 0.4, 1e-9 ), a ).volume < 1e-8 );
+        CHECK( shape_mass_properties( make_ellipse( p, q, 0.9, 0.4 ), a ).volume == 0 );
+      }
+      // every type against its sampled tensor, small
+      CHECK( sampled_mass_properties( 1000, 1 ) == 3 * sample_kind_count - 5 );
+      // the tensors against sampled ones, and placement changing nothing
+      {
+        const shape shapes[] = {
+          make_ellipsoid( p, q, vec3( 0.9, 0.5, 0.3 ), 0.2 ),
+          make_ellipsoid( p, q, vec3( 0.2, 0.8, 0.4 ), 0.3 ),
+          make_ellipse( p, q, 0.9, 0.4, 0.2 ),
+          make_ellipse( p, q, 0.3, 0.8, 0.35 ),
+        };
+        uint32 seed = 11;
+        for( const shape &s : shapes ) {
+          const mass_properties m     = shape_mass_properties( s, a );
+          shape                 moved = s;
+          moved.position              = vec3( -3, 1, 0 );
+          moved.rotation              = quat::identity();
+          const mass_properties n     = shape_mass_properties( moved, a );
+          CHECK( n.volume == m.volume );
+          CHECK( n.inertia == m.inertia );
+          CHECK( matches_sampled( s, 20000, seed++, a ) );
+        }
+      }
     }
 
     TEST_CASE( "shape: mass properties of hulls" ) {
