@@ -18,10 +18,13 @@ namespace styx {
       // The part of a shape's core that faces a direction: a point, an edge (2 points) or a convex
       // polygon (3 or more, in order around it). Points and normal are in world space; the normal
       // is a polygon's outward normal, length 1, and 0 for points and edges.
+      // ids is a lean hull's face (hull_data, hull_dataf) as corner indices, for refine_feature,
+      // and null for every other feature.
       struct manifold_feature {
-        uint32 count;
-        vec3   normal;
-        vec3  *points;
+        uint32  count;
+        vec3    normal;
+        vec3   *points;
+        uint32 *ids;
       };
 
       // ring_vertices points of the ellipse with radii rx, rz in the plane y, starting at angle t
@@ -211,9 +214,11 @@ namespace styx {
       ) {
         manifold_feature f;
         f.normal = vec3( 0, 0, 0 );
+        f.ids    = nullptr;
         // A solid hull's face whose normal is closest to l; a flat hull's side when within 25
         // degrees, else the support point. The pieces of a split face share its normal and tie,
-        // and the lowest index wins a tie: the face's first piece (helpers::hull_split_form).
+        // and the lowest index wins a tie: the face's first piece (helpers::hull_split_form),
+        // which manifold() grows where the other feature reaches (refine_feature).
         const uint32 best = batch::furthest_along( h.normals, h.face_count, l );
         if(
           hull_has_faces( h ) &&
@@ -230,6 +235,7 @@ namespace styx {
             f.normal = h.normals[best];
           }
           scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
+          f.ids    = ids;
           f.points = scratch.push_array<vec3>( f.count );
           for( uint32 k = 0; k < f.count; ++k ) {
             const uint32 v = ids[k];
@@ -248,6 +254,7 @@ namespace styx {
       ) {
         manifold_feature f;
         f.normal = vec3( 0, 0, 0 );
+        f.ids    = nullptr;
         // As a hull's, the face read from its list, found with the SIMD scan on the normals (the
         // lowest index among equals).
         const uint32 best =
@@ -288,6 +295,8 @@ namespace styx {
         vec3             normal( 0, 0, 0 );
         manifold_feature hf;
         hf.count = 0;
+        hf.ids   = nullptr;
+        f.ids    = nullptr;
         switch( s.core.type ) {
           case shape_hull: {
             hf = hull_feature( *s.core.params.hull.data, s.core, l, scratch );
@@ -307,6 +316,7 @@ namespace styx {
         if( hf.count > 0 ) {
           f.count  = hf.count;
           f.points = hf.points;
+          f.ids    = hf.ids;
           normal   = hf.normal;
         } else {
           f.points                  = scratch.push_array<vec3>( ring_vertices );
@@ -319,6 +329,226 @@ namespace styx {
         }
         f.normal = rotate( normal, s.rotation );
         return f;
+      }
+
+      // ---- A split face refined where the other feature reaches -------------------------------
+
+      // A lean hull's corners and adjacency, read the same way from either storage: the fp64
+      // hull's coordinates or the fp32 hull's, the other null.
+      struct lean_view {
+        const fp64   *x, *y, *z;
+        const fp32   *xf, *yf, *zf;
+        const uint32 *vertex_first, *vertex_neighbours;
+        fp64          flat; // a corner this far under the face's plane, over its size, is on it
+      };
+
+      inline vec3 lean_point( const lean_view &h, uint32 v ) {
+        return h.x != nullptr ? vec3( h.x[v], h.y[v], h.z[v] ) :
+                                vec3( fp64( h.xf[v] ), fp64( h.yf[v] ), fp64( h.zf[v] ) );
+      }
+
+      // The neighbour after u round v: the face of the edge u -> v goes on to it (hull_after).
+      inline uint32 lean_after( const lean_view &h, uint32 v, uint32 u ) {
+        const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
+        for( uint32 k = b; k < e; ++k ) {
+          if( h.vertex_neighbours[k] == u ) {
+            return h.vertex_neighbours[k + 1 < e ? k + 1 : b];
+          }
+        }
+        return u;
+      }
+
+      inline lean_view lean_of( const hull_data &d ) {
+        lean_view h;
+        h.x                 = d.x;
+        h.y                 = d.y;
+        h.z                 = d.z;
+        h.xf                = nullptr;
+        h.yf                = nullptr;
+        h.zf                = nullptr;
+        h.vertex_first      = d.vertex_first;
+        h.vertex_neighbours = d.vertex_neighbours;
+        h.flat              = 1e-10;
+        return h;
+      }
+
+      inline lean_view lean_of( const hull_dataf &d ) {
+        lean_view h;
+        h.x                 = nullptr;
+        h.y                 = nullptr;
+        h.z                 = nullptr;
+        h.xf                = d.x;
+        h.yf                = d.y;
+        h.zf                = d.z;
+        h.vertex_first      = d.vertex_first;
+        h.vertex_neighbours = d.vertex_neighbours;
+        h.flat              = 1e-5;
+        return h;
+      }
+
+
+      // What piece_across reads: the face's normal (local), the side that is out, and the other
+      // feature's points (local).
+      struct refine_state {
+        vec3        normal;
+        fp64        turn; // 1 when the ring runs counterclockwise seen from the normal, else -1
+        const vec3 *other;
+        uint32      other_count;
+      };
+
+      // The corners between p and q of the piece across the edge p -> q of the face, into c
+      // (room for hull_piece_most - 2), when a point of the other feature lies beyond the edge
+      // and the face across it lies in the face's plane: a piece of the same split face. 0
+      // otherwise: no point beyond, or a real edge of the face, with a face across at an angle.
+      inline uint32 piece_across(
+        const lean_view &h, const refine_state &st, uint32 p, uint32 q, uint32 *c
+      ) {
+        const vec3 pp = lean_point( h, p ), pq = lean_point( h, q );
+        const vec3 m      = cross( pq - pp, st.normal ) * st.turn; // out of the face across p -> q
+        bool       beyond = false;
+        for( uint32 k = 0; k < st.other_count && !beyond; ++k ) {
+          beyond = dot( m, st.other[k] - pp ) > 0;
+        }
+        if( !beyond ) {
+          return 0;
+        }
+        // The face of q -> p: q, p, then on round it back to q.
+        const fp64 size = 1 + len( pp ) + len( pq );
+        uint32     u = q, v = p, n = 0;
+        while( true ) {
+          const uint32 w = lean_after( h, v, u );
+          if( w == q ) {
+            return n;
+          }
+          if(
+            w == u || n == hull_piece_most - 2 ||
+            dot( st.normal, lean_point( h, w ) - pp ) < -h.flat * size
+          ) {
+            return 0;
+          }
+          c[n++] = w;
+          u      = v;
+          v      = w;
+        }
+      }
+
+      // refine_feature's answer: whether the face grew, and whether it would have grown further
+      // had depth allowed: an edge left with a point of the other feature beyond it and a piece
+      // of the same face across it, with room for its corners under the corner limit.
+      struct refine_res {
+        bool grew;
+        bool wants_deeper;
+      };
+
+      // Grows f, shape s's face of a lean hull, where the other feature reaches past its edges:
+      // the manifold gets a split face's first piece (helpers::hull_split_form), and an object
+      // resting on the face off that piece would clip to nothing. Each edge with a point of the
+      // other feature beyond it gives way to the piece across it, if that is a piece of the same
+      // face, level by level, depth levels at most, up to corners_most corners: the face stays
+      // one convex polygon, whole where the other feature is and coarse elsewhere. An edge that
+      // stays is not looked at again. Its new ids and points are in scratch when it grew. Other
+      // features are left as they are. With depth 0 it only tells whether growing would help.
+      inline refine_res refine_feature(
+        const shape &s, manifold_feature &f, const manifold_feature &other, uint32 depth,
+        uint32 corners_most, mem::arena_ref scratch
+      ) {
+        refine_res r = { false, false };
+        if( f.ids == nullptr || f.count < 3 || other.count == 0 ) {
+          return r;
+        }
+        lean_view h;
+        if( s.core.type == shape_hull ) {
+          const hull_data &d = *s.core.params.hull.data;
+          if( d.dimension != 3 ) {
+            return r; // a flat hull's two faces share its edges, in one plane
+          }
+          h = lean_of( d );
+        } else if( s.core.type == shape_hullf ) {
+          const hull_dataf &d = *s.core.params.hullf.data;
+          if( d.dimension != 3 ) {
+            return r;
+          }
+          h = lean_of( d );
+        } else {
+          return r;
+        }
+        const usize  mark = scratch.pos();
+        const quat   back = conj( s.rotation );
+        refine_state st;
+        st.normal = rotate( f.normal, back );
+        // The other's points in local space and the rings stay in scratch with f's.
+        vec3 *other_local = scratch.push_array<vec3>( other.count );
+        for( uint32 k = 0; k < other.count; ++k ) {
+          other_local[k] = rotate( other.points[k] - s.position, back );
+        }
+        const vec3 p0 = lean_point( h, f.ids[0] ), p1 = lean_point( h, f.ids[1] );
+        const vec3 p2     = lean_point( h, f.ids[2] );
+        st.turn           = dot( cross( p1 - p0, p2 - p0 ), st.normal ) >= 0 ? 1 : -1;
+        st.other          = other_local;
+        st.other_count    = other.count;
+        const uint32 most = corners_most > f.count ? corners_most : f.count;
+        uint32      *ring = scratch.push_array<uint32>( most );
+        uint32      *next = scratch.push_array<uint32>( most );
+        uint8       *open = scratch.push_array<uint8>( most ); // the edge from it may still grow
+        uint8       *open_next = scratch.push_array<uint8>( most );
+        uint32       count     = f.count;
+        for( uint32 k = 0; k < count; ++k ) {
+          ring[k] = f.ids[k];
+          open[k] = 1;
+        }
+        bool grew = true;
+        for( uint32 level = 0; level < depth && grew; ++level ) {
+          grew     = false;
+          uint32 n = 0;
+          for( uint32 k = 0; k < count; ++k ) {
+            next[n]      = ring[k];
+            open_next[n] = 0;
+            ++n;
+            if( !open[k] ) {
+              continue;
+            }
+            uint32       c[hull_piece_most];
+            const uint32 m = piece_across( h, st, ring[k], ring[k + 1 < count ? k + 1 : 0], c );
+            if( m == 0 || n + m + ( count - k - 1 ) > most ) {
+              continue;
+            }
+            open_next[n - 1] = 1;
+            for( uint32 j = 0; j < m; ++j ) {
+              next[n]      = c[j];
+              open_next[n] = 1;
+              ++n;
+            }
+            grew = true;
+          }
+          uint32 *t = ring;
+          ring      = next;
+          next      = t;
+          uint8 *o  = open;
+          open      = open_next;
+          open_next = o;
+          count     = n;
+        }
+        // Edges still open: the last level's, or the face's own at depth 0. One that would grow
+        // and fit asks for more depth.
+        for( uint32 k = 0; k < count && grew && !r.wants_deeper; ++k ) {
+          uint32 c[hull_piece_most];
+          if( open[k] ) {
+            const uint32 m = piece_across( h, st, ring[k], ring[k + 1 < count ? k + 1 : 0], c );
+            r.wants_deeper = m > 0 && count + m <= most;
+          }
+        }
+        if( count == f.count ) {
+          scratch.pop( scratch.pos() - mark );
+          return r;
+        }
+        f.ids    = ring;
+        f.count  = count;
+        f.points = scratch.push_array<vec3>( count );
+        for( uint32 k = 0; k < count; ++k ) {
+          f.points[k] = s.position + rotate( lean_point( h, ring[k] ), s.rotation );
+        }
+        r.grew = true;
+        return r;
       }
 
       // The part of in (count points: a polygon, a segment when 2, a point when 1) where

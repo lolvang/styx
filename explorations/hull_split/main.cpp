@@ -363,16 +363,50 @@ namespace {
   };
 
   struct answers {
-    contact_res  *c;
-    manifold_res *m;
-    manifold_res *cap;
-    uint32        early; // EPA runs that stopped other than converged
+    contact_res      *c;
+    manifold_res     *m;
+    manifold_res     *cap;
+    manifold_history *h;      // the settled manifold's history, for its time
+    uint32            early;  // EPA runs that stopped other than converged
+    uint32            frames; // the most frames a manifold took to settle
   };
+
+  // The manifold's options for frames run on one pose: the pose shortcut, the warm query and
+  // the pecking order off, so a frame differs from the one before only by its faces' depths.
+  manifold_options settle_options() {
+    manifold_options o;
+    o.still_move = 0;
+    o.warm_query = false;
+    o.pick_keep  = 0;
+    return o;
+  }
+
+  // The manifold run frame after frame on one pose, its history fed back, until its split faces'
+  // depths stop rising (helpers::refine_feature): the manifold of a resting pair once settled.
+  // h is the last history, frames the frames it took.
+  manifold_res settled_manifold(
+    const shape &a, const shape &b, mem::growing_arena &scratch, manifold_history &h, uint32 &frames
+  ) {
+    const manifold_options o = settle_options();
+    h                        = manifold_history();
+    manifold_res m           = manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), h, o );
+    scratch.reset();
+    frames = 1;
+    while( m.refine_rising && frames < 16 ) {
+      h = manifold_history_of( m, a, b );
+      m = manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), h, o );
+      scratch.reset();
+      ++frames;
+    }
+    h = manifold_history_of( m, a, b );
+    return m;
+  }
 
   void collect(
     const shape_core *cores, const query *qs, uint32 nq, mem::growing_arena &scratch, answers &out
   ) {
-    out.early = 0;
+    out.early  = 0;
+    out.frames = 0;
     for( uint32 i = 0; i < nq; ++i ) {
       const shape a{ vec3( 0, 0, 0 ), qs[i].ra, cores[qs[i].a] };
       const shape b{ qs[i].offset, qs[i].rb, cores[qs[i].b] };
@@ -380,9 +414,10 @@ namespace {
       out.c[i]          = gjk_epa_contact( a, b, scratch );
       out.early += gh::temp_epa_exit != 0 && gh::temp_epa_exit != 5 ? 1 : 0;
       scratch.reset();
-      out.m[i] = manifold( a, b, scratch );
-      scratch.reset();
-      out.cap[i] = cap_manifold( a, b, scratch );
+      uint32 frames = 0;
+      out.m[i]      = settled_manifold( a, b, scratch, out.h[i], frames );
+      out.frames    = frames > out.frames ? frames : out.frames;
+      out.cap[i]    = cap_manifold( a, b, scratch );
       scratch.reset();
     }
   }
@@ -470,14 +505,17 @@ namespace {
     return r;
   }
 
+  // Each query's manifold once settled: with the settled history, the pose shortcut off.
   NOINL fp64 time_manifolds(
-    const shape_core *cores, const query *qs, uint32 nq, mem::growing_arena &scratch
+    const shape_core *cores, const query *qs, uint32 nq, const manifold_history *hs,
+    mem::growing_arena &scratch
   ) {
-    fp64 acc = 0;
+    fp64                   acc = 0;
+    const manifold_options o   = settle_options();
     for( uint32 i = 0; i < nq; ++i ) {
       const shape a{ vec3( 0, 0, 0 ), qs[i].ra, cores[qs[i].a] };
       const shape b{ qs[i].offset, qs[i].rb, cores[qs[i].b] };
-      acc += fp64( manifold( a, b, scratch ).count );
+      acc += fp64( manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), hs[i], o ).count );
       scratch.reset();
     }
     return acc;
@@ -621,6 +659,7 @@ namespace {
       ans[v].c   = arena.push_array<contact_res>( nq );
       ans[v].m   = arena.push_array<manifold_res>( nq );
       ans[v].cap = arena.push_array<manifold_res>( nq );
+      ans[v].h   = arena.push_array<manifold_history>( nq );
     }
     const char *kinds[7] =
       { "sphere",      "ellipsoid",           "prism", "prism, resting", "noisy box",
@@ -778,17 +817,18 @@ namespace {
             keep_value( time_queries( cores + v * nh, q, nq, scratch ) );
             ns_c[v] = std::fmin( ns_c[v], us_since( s0, nq ) * 1e3 );
             s0      = os::ticks();
-            keep_value( time_manifolds( cores + v * nh, q, nq, scratch ) );
+            keep_value( time_manifolds( cores + v * nh, q, nq, ans[v].h, scratch ) );
             ns_m[v] = std::fmin( ns_m[v], us_since( s0, nq ) * 1e3 );
           }
         }
         std::snprintf(
           rows_q[rows], sizeof( rows_q[rows] ),
           "| %s | %u | %.0f, %.0f, %.0f, %.0f | %.2f, %.2f | %.0f, %.0f, %.0f, %.0f | %.2f, %.2f "
-          "| %u, %u, %u, %u |\n",
+          "| %u, %u, %u, %u | %u, %u, %u, %u |\n",
           kinds[kind], target, ns_c[0], ns_c[1], ns_c[2], ns_c[3], ns_c[1] / ns_c[0],
           ns_c[3] / ns_c[2], ns_m[0], ns_m[1], ns_m[2], ns_m[3], ns_m[1] / ns_m[0],
-          ns_m[3] / ns_m[2], ans[0].early, ans[1].early, ans[2].early, ans[3].early
+          ns_m[3] / ns_m[2], ans[0].early, ans[1].early, ans[2].early, ans[3].early, ans[0].frames,
+          ans[1].frames, ans[2].frames, ans[3].frames
         );
         const errors     e1 = compare( ans[0], ans[1], nq ), e2 = compare( ans[0], ans[2], nq ),
                          e3 = compare( ans[0], ans[3], nq );
@@ -845,10 +885,12 @@ namespace {
     std::printf(
       "\n## Query time (level %s)\n\n"
       "ns per gjk_epa_contact and per manifold, best of 5, lower is better; ratios D/D0 and "
-      "F/F0, above 1 = slower. Early: EPA runs that stopped other than converged (of %u).\n\n"
+      "F/F0, above 1 = slower. The manifold is timed settled: given the history of the frames "
+      "that grew its split faces, the pose shortcut off. Early: EPA runs that stopped other "
+      "than converged (of %u). Frames: the most a manifold took to settle.\n\n"
       "| kind | points | contact ns D0, D, F0, F | contact D/D0, F/F0 | manifold ns D0, D, F0, "
-      "F | manifold D/D0, F/F0 | early D0, D, F0, F |\n"
-      "|---|---:|---|---|---|---|---|\n",
+      "F | manifold D/D0, F/F0 | early D0, D, F0, F | frames D0, D, F0, F |\n"
+      "|---|---:|---|---|---|---|---|---|\n",
       level, nq
     );
     for( uint32 r = 0; r < rows; ++r ) {
@@ -1364,9 +1406,91 @@ namespace {
     }
   }
 
+  // PROFILE: a small box resting on a split prism's top cap, off the centre quad the manifold
+  // uses for the cap, against the same prism unsplit. The prism is upright (caps along y),
+  // radius 0.8, height 1; the box sits 0.01 deep, turned to face the centre quad's edge, and
+  // slides from the centre out past that edge towards the rim.
+  void off_centre() {
+    std::printf(
+      "\n## A small box off the centre quad\n\nThe box's centre d from the cap's centre, along "
+      "the line through the middle of one of the centre quad's edges (edge at e from the centre, "
+      "rim at 0.8). Points: the manifold's point count; area: its area over the box's footprint "
+      "on the cap (1 = the whole footprint). A is the prism, B the box. First frame: the "
+      "manifold without a history; settled: run frame after frame with its history until its "
+      "split face stops growing deeper, then also with the box as A. Frames: how many that "
+      "took.\n\n"
+      "| rim points | box half | d | where | unsplit points | unsplit area | first frame points "
+      "| first frame area | settled points | settled area | frames | swapped points | swapped "
+      "area | swapped frames |\n"
+      "|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+    );
+    const uint32 rims[2]   = { 256, 1024 };
+    const fp64   halves[2] = { 0.04, 0.1 };
+    for( int ri = 0; ri < 2; ++ri ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1u << 30 );
+      mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
+      vec3              *pts = arena.push_array<vec3>( 2 * rims[ri] );
+      for( uint32 j = 0; j < rims[ri]; ++j ) {
+        const fp64 a   = 6.283185307179586 * j / rims[ri];
+        pts[2 * j]     = vec3( 0.8 * std::cos( a ), -0.5, 0.8 * std::sin( a ) );
+        pts[2 * j + 1] = vec3( 0.8 * std::cos( a ), 0.5, 0.8 * std::sin( a ) );
+      }
+      const quickhull_options qh = build_options( kind_exact_prism );
+      gh::temp_split_faces       = false;
+      const hull_data_placed d0  = make_hull_data( pts, 2 * rims[ri], arena, scratch, qh );
+      gh::temp_split_faces       = true;
+      const hull_data_placed d1  = make_hull_data( pts, 2 * rims[ri], arena, scratch, qh );
+      scratch.reset();
+      const quat  one( 0, 0, 0, 1 );
+      const shape p0 = make_hull( d0.centroid, one, d0.hull );
+      const shape p1 = make_hull( d1.centroid, one, d1.hull );
+      // the centre quad: the split cap's feature, and the middle of its first edge
+      const gh::manifold_feature f   = gh::feature( p1, vec3( 0, 1, 0 ), scratch );
+      const vec3                 mid = ( f.points[0] + f.points[1 % f.count] ) * 0.5;
+      const fp64                 e   = std::sqrt( mid.x * mid.x + mid.z * mid.z );
+      const vec3                 u( mid.x / e, 0, mid.z / e );
+      const fp64                 turn = std::atan2( u.z, u.x );
+      const quat                 box_turn( 0, -std::sin( turn / 2 ), 0, std::cos( turn / 2 ) );
+      scratch.reset();
+      for( int hi = 0; hi < 2; ++hi ) {
+        const fp64 hb = halves[hi];
+        const fp64 ds[6] =
+          { 0, e - hb / 2, e, e + hb + 0.01, ( e + hb + 0.8 - hb ) / 2, 0.8 - hb - 0.005 };
+        for( int di = 0; di < 6; ++di ) {
+          const fp64  d = ds[di];
+          const char *where =
+            d + hb <= e ? "inside" : ( d - hb < e ? "across the edge" : "outside" );
+          const shape box =
+            make_box( vec3( u.x * d, 0.5 + hb - 0.01, u.z * d ), box_turn, vec3( hb, hb, hb ) );
+          const fp64         foot = 4 * hb * hb;
+          const manifold_res m0   = manifold( p0, box, scratch );
+          scratch.reset();
+          const manifold_res m1 = manifold( p1, box, scratch );
+          scratch.reset();
+          manifold_history   h;
+          uint32             f2 = 0, f3 = 0;
+          const manifold_res m2 = settled_manifold( p1, box, scratch, h, f2 );
+          const manifold_res m3 = settled_manifold( box, p1, scratch, h, f3 );
+          std::printf(
+            "| %u | %.2f | %.3f | %s | %u | %.2f | %u | %.2f | %u | %.2f | %u | %u | %.2f | %u "
+            "|\n",
+            rims[ri], hb, d, where, m0.count, manifold_area( m0 ) / foot, m1.count,
+            manifold_area( m1 ) / foot, m2.count, manifold_area( m2 ) / foot, f2, m3.count,
+            manifold_area( m3 ) / foot, f3
+          );
+        }
+      }
+      std::printf( "\nrim %u: centre quad edge at e = %.4f\n\n", rims[ri], e );
+    }
+  }
+
 } // namespace
 
 int main( int argc, char **argv ) {
+  if( argc > 1 && std::strcmp( argv[1], "off-centre" ) == 0 ) {
+    off_centre();
+    return 0;
+  }
   if( argc > 1 && std::strcmp( argv[1], "rounded-copy" ) == 0 ) {
     rounded_copy();
     return 0;

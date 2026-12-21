@@ -55,7 +55,10 @@ namespace styx {
         manifold_res &res, const shape &a, const shape &b, fp64 margin,
         const manifold_history &history, fp64 move, fp64 angle, uint32 limit
       ) {
-        if( move <= 0 || history.count == 0 || ( limit > 0 && history.still_frames >= limit ) ) {
+        if(
+          move <= 0 || history.count == 0 || history.refine_rising ||
+          ( limit > 0 && history.still_frames >= limit )
+        ) {
           return false;
         }
         const vec3 offset = rotate( a.position - b.position, conj( b.rotation ) );
@@ -106,6 +109,9 @@ namespace styx {
         res.found_offset           = history.found_offset;
         res.found_turn             = history.found_turn;
         res.still_frames           = history.still_frames + 1;
+        res.refine_depth[0]        = history.refine_depth[0];
+        res.refine_depth[1]        = history.refine_depth[1];
+        res.refine_rising          = false;
         return true;
       }
     } // namespace helpers
@@ -147,20 +153,41 @@ namespace styx {
         if( res.contact.status == contact_separated ) {
           return res;
         }
+        // Until the faces are found, the depths carry over.
+        res.refine_depth[0] = history.refine_depth[0];
+        res.refine_depth[1] = history.refine_depth[1];
         // The contact's own point, used when the features give no better.
         res.count              = 1;
         res.points[0].point_a  = res.contact.point_a;
         res.points[0].point_b  = res.contact.point_b;
         res.points[0].distance = res.contact.distance;
 
-        const shape                     ma    = helpers::contact_shape( a, margin );
-        const shape                     mb    = helpers::contact_shape( b, margin );
-        const fp64                      ra    = ma.core.radius;
-        const fp64                      rb    = mb.core.radius;
-        const usize                     start = scratch.pos();
-        vec3                            n     = res.contact.normal;
-        const helpers::manifold_feature fa    = helpers::feature( ma, -n, scratch );
-        const helpers::manifold_feature fb    = helpers::feature( mb, n, scratch );
+        const shape               ma    = helpers::contact_shape( a, margin );
+        const shape               mb    = helpers::contact_shape( b, margin );
+        const fp64                ra    = ma.core.radius;
+        const fp64                rb    = mb.core.radius;
+        const usize               start = scratch.pos();
+        vec3                      n     = res.contact.normal;
+        helpers::manifold_feature fa    = helpers::feature( ma, -n, scratch );
+        helpers::manifold_feature fb    = helpers::feature( mb, n, scratch );
+        // A split face grown where the other feature reaches past it, to its depth; when both
+        // are, A once more against B's grown face. A face cut short by its depth asks for one
+        // level more next frame.
+        {
+          const uint32     da = history.refine_depth[0], db = history.refine_depth[1];
+          const uint32     cm     = options.refine_corners_most;
+          refine_res       grow_a = refine_feature( ma, fa, fb, da, cm, scratch );
+          const refine_res grow_b = refine_feature( mb, fb, fa, db, cm, scratch );
+          if( grow_b.grew ) {
+            grow_a = refine_feature( ma, fa, fb, da, cm, scratch );
+          }
+          const uint32 most   = options.refine_depth_most < 255 ? options.refine_depth_most : 255;
+          const bool   up_a   = grow_a.wants_deeper && da < most,
+                       up_b   = grow_b.wants_deeper && db < most;
+          res.refine_depth[0] = uint8( up_a ? da + 1 : ( da < most ? da : most ) );
+          res.refine_depth[1] = uint8( up_b ? db + 1 : ( db < most ? db : most ) );
+          res.refine_rising   = up_a || up_b;
+        }
 
         // The reference feature: a polygon if either is one, else A's edge when both are edges.
         const fp64 align_a = fabs( dot( fa.normal, n ) );
@@ -360,6 +387,11 @@ namespace styx {
       h.found_offset = m.found_offset;
       h.found_turn   = m.found_turn;
       h.still_frames = m.still_frames;
+      if( m.count > 0 ) {
+        h.refine_depth[0] = m.refine_depth[0];
+        h.refine_depth[1] = m.refine_depth[1];
+        h.refine_rising   = m.refine_rising;
+      }
       return h;
     }
 

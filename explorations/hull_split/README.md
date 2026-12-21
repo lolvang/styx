@@ -43,9 +43,10 @@ python zig.py explore hull-split counts
 python zig.py explore hull-split profile across
 python zig.py explore hull-split float-build
 python zig.py explore hull-split rounded-copy
+python zig.py explore hull-split off-centre
 ```
 
-trace runs the quick tables on copies of the hulls without their corners across (the plain climb, as before the check) and describes each split float hull's worst short direction above 2e-7: where the climb stopped, the furthest vertex, and the faces round the stop. supports times one support, plain against the library's climb, for random directions and directions near the cap. stored adds the check with each corner across looked up in the neighbour's list instead of stored. counts reports the climb's steps and reads per support. profile spends 4 seconds on supports near the cap of a split float 1024-prism, for a hardware-counter recording; `plain` instead of `across` drops the check. float-build times make_hull_dataf on vec3f points against the double build alone, with each one's scratch peak. rounded-copy times hull_rounded_copy against the build it copies (the table in "A rounded copy" below).
+trace runs the quick tables on copies of the hulls without their corners across (the plain climb, as before the check) and describes each split float hull's worst short direction above 2e-7: where the climb stopped, the furthest vertex, and the faces round the stop. supports times one support, plain against the library's climb, for random directions and directions near the cap. stored adds the check with each corner across looked up in the neighbour's list instead of stored. counts reports the climb's steps and reads per support. profile spends 4 seconds on supports near the cap of a split float 1024-prism, for a hardware-counter recording; `plain` instead of `across` drops the check. float-build times make_hull_dataf on vec3f points against the double build alone, with each one's scratch peak. rounded-copy times hull_rounded_copy against the build it copies (the table in "A rounded copy" below). off-centre slides a small box over a split prism's top cap and counts the manifold's points (the table in "A small box off the centre quad" below).
 
 The second times the build's phases only (the table in "Build time" below), through the library's timing hook `helpers::temp_split_ticks`.
 
@@ -100,7 +101,7 @@ The library now gives every piece of a split face the whole face's normal. hull_
 
 No other piece is picked on any hull, at v1 or v3. On the resting stacks the manifold's point count now matches the unsplit hull's in every query.
 
-The manifold is smaller, as expected from a quad in place of the whole cap: the top quad covers 2/pi, about 64%, of a round cap, and when both shapes' faces are quads their overlap is smaller still. Where both manifolds have 3 or more points, the split hull's area over the unsplit one's is at least 0.2 to 0.46 on the resting stacks, and below 0.9 in 46 to 64 of the 64 compared. On random pairs, 7 to 19 of 128 manifolds differ in point count and about half of those compared lose more than 10% of their area.
+The manifold is smaller, as expected from a quad in place of the whole cap: the top quad covers 2/pi, about 64%, of a round cap, and when both shapes' faces are quads their overlap is smaller still. Where both manifolds have 3 or more points, the split hull's area over the unsplit one's is at least 0.2 to 0.46 on the resting stacks, and below 0.9 in 46 to 64 of the 64 compared. On random pairs, 7 to 19 of 128 manifolds differ in point count and about half of those compared lose more than 10% of their area. The manifold now grows the quad where the other feature reaches, which recovers much of this ("The face grown where the other feature reaches, a level per frame" below).
 
 manifold() is much faster on large caps: 0.01 to 0.05 of the unsplit hull's time on resting exact prisms of 512 and 1024 points (3 µs against 200 to 240 µs), 0.14 to 0.17 on random pairs of 1024-prisms. The shortfalls, memory and contact times are unchanged by the normals.
 
@@ -196,6 +197,50 @@ Legend: µs per hull, best of 5 over 32 hulls (clang, native level, pinned to on
 A copy costs 0.6 to 0.8 of a build on a hull of many small faces and about 0.4 on the prism, whose build is the slower part. On hulls with few vertices it costs almost nothing. It is two to three times refine_mean_width's walk: the corners need each face's angle at them, two more arctangents per edge, and every face, edge and corner adds to the first moment. A copy is made once per hull and radius, not per build or query.
 
 Where the time went, measured part by part on the 910-vertex sphere before the walk dropped the second moments (µs per hull, lower is better): 310 in all, of which the face lists 24, the corner twins 47, the arctangents 57 (8172 calls, about 7 ns each), the second moments 73 and the rest of the walk's arithmetic about 110. The copy needs only the volume and first moment, so its walk now skips the second moments, 24 to 30% of it; shape_mass_properties keeps them. Each edge's sine and cosine come from the normals' dot products rather than from the angle; computing them from the angle cost another 5 to 10%.
+
+### A small box off the centre quad
+
+The manifold gets a split cap's first piece, the quad of corners spread evenly round it, which covers 2/pi of a round cap. A small box resting on the cap but off that quad then gets no clipped points, and the manifold falls back to the contact's own point. `off-centre` shows it: an upright prism of radius 0.8 and height 1, and a cube 0.01 deep in its top cap, turned to face one of the quad's edges and slid along the line through that edge's middle, from the centre out towards the rim. The quad's edge is at 0.566 from the centre.
+
+| box half | d | where | unsplit points | unsplit area | split points | split area |
+|---:|---:|---|---:|---:|---:|---:|
+| 0.04 | 0.000 | inside | 4 | 0.56 | 4 | 0.56 |
+| 0.04 | 0.546 | across the edge | 4 | 0.56 | 4 | 0.47 |
+| 0.04 | 0.566 | across the edge | 4 | 0.56 | 4 | 0.28 |
+| 0.04 | 0.616 | outside | 4 | 0.56 | 1 | 0 |
+| 0.04 | 0.683 | outside | 4 | 0.56 | 1 | 0 |
+| 0.04 | 0.755 | outside | 4 | 0.56 | 1 | 0 |
+| 0.10 | 0.000 | inside | 4 | 0.81 | 4 | 0.81 |
+| 0.10 | 0.516 | across the edge | 4 | 0.81 | 4 | 0.63 |
+| 0.10 | 0.566 | across the edge | 4 | 0.81 | 4 | 0.40 |
+| 0.10 | 0.676 | outside | 4 | 0.81 | 1 | 0 |
+| 0.10 | 0.695 | outside | 4 | 0.81 | 1 | 0 |
+
+Legend: d is the box's centre's distance from the cap's centre; points is the manifold's point count, 4 at best; area is the manifold's area over the box's footprint, higher is better. Even the unsplit manifold stays under 1 because the contact margin of 0.01 turns the box into a rounded box shrunk by 0.01 on each side, whose corners the points are. The 1024-point prism gives the same table as this 256-point one, and so does swapping the shapes (the box's face as the reference, the quad clipped to it), up to 0.01 in area.
+
+Once the box is fully outside the quad, it rests on one point and is free to rock and spin. A box across the edge keeps 4 points, but on the part over the quad only, so it is held on one side. Taking a fixed number of rings of pieces round the quad would leave a sliver at the rim, R (1 - cos(pi / m)) deep for an inscribed polygon of m corners, and pay for all its corners on every contact.
+
+### The face grown where the other feature reaches, a level per frame
+
+manifold() now grows a lean hull's face before clipping (helpers::refine_feature). Each edge of the face with a point of the other feature beyond it gives way to the piece across it, when that piece lies in the face's plane: a piece of the same split face rather than a real neighbour at an angle. A corner counts as in the plane down to 1e-10 of the hull's size under it for double hulls and 1e-5 for float hulls, room for the lowering. Growth goes level by level, each new edge tested once, so the face stays one convex polygon: whole where the other feature is and coarse elsewhere. Flat hulls are left as they are, since their two faces share every edge in one plane. When both faces are split, A is grown against B, B against the grown A, and A once more if B grew.
+
+How deep a face may grow is kept from frame to frame in manifold_history, one depth per shape. Without a history it is 0: the quad, and only a test of whether growing would help. A face cut short by its depth, with an edge left that has a point of the other feature beyond it and a piece of the same face across it, asks for one level more next frame, up to manifold_options::refine_depth_most (6). A face that encompasses the other feature, or whose edges with points beyond are its real edges, keeps its depth, so a centred stack stays at 0. A higher depth costs nothing where nothing reaches past the face, since only edges with points beyond grow, so the depth never comes down while the contact lasts. refine_corners_most (32) bounds the grown face; reaching it counts as done. While a depth is rising, the pose shortcut doesn't reuse last frame's points, so a resting pair still reaches its deeper face.
+
+`off-centre` runs the box above frame by frame with its history fed back (the pose shortcut, the warm query and the pecking order off, so frames differ only by depth). The first frame is as in the table above; it settles in 2 or 3 frames, counting the first, with 4 points and the unsplit area at every position, on both prisms and both ways round. The `quick` comparisons now take each manifold settled the same way, and time it settled: given its last history, with the pose shortcut off. At v1, double hulls, exact 1024-prisms:
+
+| | manifold ns, resting | below 0.9, resting | frames, resting | manifold ns, random | counts differ, random | below 0.9, random | frames, random |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| first piece only | 3153 | 55 of 64 | 1 | 3991 | 17 of 64 | 21 of 45 | 1 |
+| grown every frame to 32 corners | 6543 | 19 of 64 | 1 | 4837 | 1 of 64 | 27 of 58 | 1 |
+| a level per frame, settled | 6348 | 19 of 64 | 4 | 4691 | 1 of 64 | 26 of 58 | 6 |
+
+Legend: manifold ns is manifold()'s time per query on the split double hull, lower is better; the unsplit hull's is about 267000 on the resting 1024-prisms and 38000 on random pairs of them. Below 0.9: queries whose manifold area is under 0.9 of the unsplit hull's, of those where both have 3 or more points, lower is better. Counts differ: queries whose point count differs from the unsplit hull's, lower is better. Frames: the most frames a manifold took to settle, counting the first. Resting: the stacked exact prisms; random: random pairs of exact prisms. The middle row is the version before this one, which grew every frame to 32 corners with no history.
+
+Settled, the manifold is as good as growing every frame and costs the same, as it rebuilds the face to its depth each frame. What the history buys is the frames that don't need it: a new contact's first frame costs the quad, and a pair whose faces encompass each other never grows. The settled cost of two big caps is the 32-corner bound; a budget sweep of the every-frame version gave, on the resting 1024-prisms, 4.3, 6.5, 13.6 and 131 µs and 28, 19, 16 and 2 of 64 below 0.9 for 16, 32, 64 corners and no bound.
+
+What is left comes from the test using the other feature's points: where both faces are still coarse, neither has a point beyond the other's edges, so neither grows, although their whole faces overlap further. Testing against the other shape's support along each edge's outward direction would see that, at the cost of a support query per edge tested.
+
+The growth itself, timed on its own as the two feature lookups with and without it (64 queries, best of 7, ns per query, lower is better): a small box on the cap adds 0 to 150 to lookups of 170 to 610, and two split caps grown to 32 corners each add 2200 to 4300 to lookups of 300 to 1150. A narrower test was tried and dropped: each new edge testing only the other's points beyond the edge it grew across (a bit mask per edge). It made two caps slower, 4300 to 6800, because the subset needs every candidate tested, where the plain test stops at the first point beyond, and near the rim most points stay candidates.
 
 ### Build time
 

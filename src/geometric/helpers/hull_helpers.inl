@@ -932,8 +932,9 @@ namespace styx {
       //
       // Every piece keeps its whole face's normal, not its own plane's: the pieces of a face then
       // tie exactly in hull_feature's search, which takes the lowest index on a tie, so the
-      // manifold gets the face's first piece, in the face's own place. Nothing else reads a
-      // lean hull's normals but the debug mesh's shading.
+      // manifold gets the face's first piece, in the face's own place, and grows it into the
+      // pieces across its chords where the other shape's feature reaches past them
+      // (refine_feature). Nothing else reads a lean hull's normals but the debug mesh's shading.
       constexpr uint32 hull_split_from = 5;
       constexpr uint32 hull_piece_most = 4;
 

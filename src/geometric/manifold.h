@@ -43,6 +43,11 @@ namespace styx {
       // How many frames in a row the pose shortcut has reused these points: 0 when they were
       // found now.
       uint32 still_frames;
+      // The depth each shape's split face may grow to next frame (A's, then B's), and whether
+      // either went up: a face cut short by its depth asks for one level more each frame, up to
+      // manifold_options::refine_depth_most. For manifold_history_of().
+      uint8 refine_depth[2] = { 0, 0 };
+      bool  refine_rising   = false;
     };
 
     // Last frame's points, each in its own shape's space, with the normal in B's space and the
@@ -58,6 +63,10 @@ namespace styx {
       vec3   found_offset;
       quat   found_turn;
       uint32 still_frames = 0; // frames in a row the points were reused
+      // The depth each split face may grow to (A's, then B's), and whether last frame raised
+      // it: then the pose shortcut doesn't hold, so the deeper face is found.
+      uint8 refine_depth[2] = { 0, 0 };
+      bool  refine_rising   = false;
     };
 
     manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
@@ -108,6 +117,16 @@ namespace styx {
       // points' jumps on round shapes rocking on their flat side. 0 turns it off.
       fp64 pick_keep  = 0.95;
       fp64 warm_reach = 0.5;
+      // A lean hull's split face (helpers::hull_split_form) is found as its first piece, the
+      // quad of corners spread round it, which an object resting on the face off the quad
+      // would miss. The manifold grows the face into the pieces across its edges where the other
+      // feature reaches past them, one level per frame of depth, kept in the history: while the
+      // face is cut short by its depth, the next frame may go one level deeper, up to
+      // refine_depth_most; once nothing reaches past it the depth stays. Without a history the
+      // depth is 0, the quad. refine_corners_most bounds the grown face's corners; reaching it
+      // counts as done.
+      uint32 refine_depth_most   = 6;
+      uint32 refine_corners_most = 32;
     };
 
     // margin and direction as contact(); history from last frame, or none, for the pose

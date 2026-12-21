@@ -131,6 +131,69 @@ namespace styx {
       CHECK( scratch.pos() == 0 );
     }
 
+    // A small box resting on a large split cap (helpers::hull_split_form) off its first piece,
+    // the quad the face is found as. Without a history the manifold has the quad, which misses
+    // the box off it; frame by frame, with the history fed back, the face grows a level deeper
+    // where the box reaches (helpers::refine_feature) until the box's 4 corners are kept, both
+    // ways round and on both lean hulls, within refine_depth_most + 1 frames.
+    TEST_CASE( "manifold: a small box off a split cap's first piece" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 26 );
+      const uint32       rim = 256;
+      vec3              *pts = a.push_array<vec3>( 2 * rim );
+      for( uint32 j = 0; j < rim; ++j ) {
+        const fp64 t   = 6.283185307179586 * j / rim;
+        pts[2 * j]     = vec3( 0.8 * std::cos( t ), -0.5, 0.8 * std::sin( t ) );
+        pts[2 * j + 1] = vec3( 0.8 * std::cos( t ), 0.5, 0.8 * std::sin( t ) );
+      }
+      quickhull_options o;
+      o.tolerance               = 0;
+      const hull_data_placed d  = make_hull_data( pts, 2 * rim, a, a, o );
+      const hull_dataf      *df = convert_hull_dataf( *d.hull, a );
+      const quat             id( 0, 0, 0, 1 );
+      const shape            prisms[2] =
+        { make_hull( d.centroid, id, d.hull ), make_hull( d.centroid, id, df ) };
+      const fp64         hb = 0.04;
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      uint32             bad = 0, checked = 0, most_frames = 0;
+      for( int h = 0; h < 2; ++h ) {
+        for( int r = 0; r < 4; ++r ) {
+          const fp64 radii[4] = { 0.3, 0.62, 0.7, 0.74 };
+          for( int k = 0; k < 16; ++k ) {
+            const fp64  t = 3.14159265358979323846 * k / 8;
+            const vec3  c( radii[r] * std::cos( t ), 0.5 + hb - 0.01, radii[r] * std::sin( t ) );
+            const shape box = make_box( c, id, vec3( hb, hb, hb ) );
+            for( int w = 0; w < 2; ++w ) {
+              const shape     &sa = w == 0 ? prisms[h] : box;
+              const shape     &sb = w == 0 ? box : prisms[h];
+              manifold_history hist;
+              manifold_res     m      = manifold( sa, sb, scratch, 0 );
+              uint32           frames = 1;
+              while( m.refine_rising && frames < 16 ) {
+                hist = manifold_history_of( m, sa, sb );
+                m    = manifold( sa, sb, scratch, 0, vec3( 0, 0, 0 ), hist );
+                ++frames;
+              }
+              most_frames = frames > most_frames ? frames : most_frames;
+              ++checked;
+              bool fine = m.count == 4;
+              for( uint32 j = 0; j < m.count; ++j ) {
+                const vec3 q = m.points[j].point_a;
+                fine         = fine && fabs( fabs( q.x - c.x ) - hb ) < 1e-5 &&
+                               fabs( fabs( q.z - c.z ) - hb ) < 1e-5 &&
+                               fabs( m.points[j].distance + 0.01 ) < 1e-5;
+              }
+              bad += fine ? 0 : 1;
+              CHECK( scratch.pos() == 0 );
+            }
+          }
+        }
+      }
+      CHECK( checked == 256 );
+      CHECK( bad == 0 );
+      CHECK( most_frames >= 2 ); // off the quad it takes frames
+      CHECK( most_frames <= manifold_options().refine_depth_most + 1 );
+    }
+
     // The thesis's trouble: the normal and the points must not jump under tiny movements.
     TEST_CASE( "manifold: small tilts and turns of a resting box" ) {
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
