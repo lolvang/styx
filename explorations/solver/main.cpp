@@ -313,7 +313,32 @@ namespace {
     );
   }
 
-  // ---- The basics: a free fall, a spin and a landing ----
+  // ---- The basics: a free fall, a spin, a tumble and a landing ----
+
+  // Euler's equations in the body frame, I w' = -w x I w.
+  vec3 euler_rate( const mat3 &in, const mat3 &inv, const vec3 &w ) {
+    return inv * ( -cross( w, in * w ) );
+  }
+
+  // How often the angular velocity about the body's y axis changes sign over t seconds, from w0
+  // in the body frame, by RK4 at a fine step: the reference for the tumble.
+  uint32 reference_flips( const mat3 &in, const vec3 &w0, fp64 t ) {
+    const mat3   inv   = inverse( in );
+    const fp64   h     = 1e-4;
+    vec3         w     = w0;
+    uint32       flips = 0;
+    const uint32 n     = uint32( t / h );
+    for( uint32 i = 0; i < n; ++i ) {
+      const vec3 k1   = euler_rate( in, inv, w );
+      const vec3 k2   = euler_rate( in, inv, w + k1 * ( 0.5 * h ) );
+      const vec3 k3   = euler_rate( in, inv, w + k2 * ( 0.5 * h ) );
+      const vec3 k4   = euler_rate( in, inv, w + k3 * h );
+      const vec3 next = w + ( k1 + k2 * 2 + k3 * 2 + k4 ) * ( h / 6 );
+      flips += ( next.y < 0 ) != ( w.y < 0 ) ? 1 : 0;
+      w = next;
+    }
+    return flips;
+  }
 
   void run_basics( bool header ) {
     if( header ) {
@@ -321,16 +346,22 @@ namespace {
         "\n### Free fall, a spin and a landing\n\nFall: a box falls for 1 s; the error is its "
         "drop less 5 m (g t^2 / 2), in mm. Spin: a box of 1 x 2 x 3 m with no gravity turning at "
         "1 rad/s about each axis, over 10 s; the change of its kinetic energy and of its angular "
-        "momentum, in percent. Landing: a 1 m box dropped from 10 cm onto the ground (face "
+        "momentum, in percent. Tumble: the same box turning at 2 rad/s about its middle axis "
+        "(y) with 0.01 rad/s about the others, which flips over and back (the intermediate axis "
+        "theorem); how often its turn about y changes sign in 10 s against a fine RK4 solution of "
+        "Euler's equations, and the change of its energy and momentum, in percent. Landing: a 1 m "
+        "box dropped from 10 cm onto the ground (face "
         "manifold); after 2 s its height less the resting height, in mm (below 0 = sunk), and its "
         "jitter over the next second, in mm per frame. Closer to 0 is better for all.\n\n"
-        "| solver, contacts | fall error mm | spin energy %% | spin momentum %% | landing "
-        "error mm | landing jitter mm |\n|---|---:|---:|---:|---:|---:|\n"
+        "| solver, contacts | fall error mm | spin energy %% | spin momentum %% | tumble flips "
+        "| tumble energy %% | tumble momentum %% | landing error mm | landing jitter mm |\n"
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|\n"
       );
     }
     mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
       scratch( 1 << 20, 1 << 20, 1ull << 30 );
-    fp64 fall = 0, spin_e = 0, spin_l = 0, land = 0, jitter = 0;
+    fp64   fall = 0, spin_e = 0, spin_l = 0, land = 0, jitter = 0, tumble_e = 0, tumble_l = 0;
+    uint32 flips = 0, flips_ref = 0;
     {
       sim s = make_sim( 4, 16, manifold_kind_face, arena );
       apply_mode( s );
@@ -361,6 +392,31 @@ namespace {
     {
       sim s = make_sim( 4, 16, manifold_kind_face, arena );
       apply_mode( s );
+      s.w.gravity    = vec3( 0, 0, 0 );
+      const uint32 b = add_body(
+        s.w, make_box( vec3( 0, 0, 0 ), quat::identity(), vec3( 0.5, 1, 1.5 ) ), 1000, scratch
+      );
+      const vec3 w0                  = vec3( 0.01, 2, 0.01 );
+      s.w.bodies[b].angular_velocity = w0;
+      const body &bb                 = s.w.bodies[b];
+      flips_ref                      = reference_flips( bb.inertia_local, w0, 10 );
+      const vec3 l0                  = bb.inertia_local * w0;
+      const fp64 e0                  = energy( s.w );
+      fp64       last                = w0.y;
+      for( uint32 i = 0; i < steps_of( 10 ); ++i ) {
+        step( s, scratch );
+        const fp64 now = rotate( bb.angular_velocity, conj( bb.rotation ) ).y;
+        flips += ( now < 0 ) != ( last < 0 ) ? 1 : 0;
+        last = now;
+      }
+      const mat3 r1 = mat3( bb.rotation );
+      const vec3 l1 = r1 * bb.inertia_local * transpose( r1 ) * bb.angular_velocity;
+      tumble_e      = 100 * ( energy( s.w ) - e0 ) / e0;
+      tumble_l      = 100 * len( l1 - l0 ) / len( l0 );
+    }
+    {
+      sim s = make_sim( 4, 16, manifold_kind_face, arena );
+      apply_mode( s );
       add_ground( s, scratch );
       const uint32 b = add_body(
         s.w, make_box( vec3( 0, 0.6, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
@@ -376,8 +432,9 @@ namespace {
       jitter = jitter_mm( t, 0 );
     }
     std::printf(
-      "| %s, %s | %.3f | %.3f | %.3f | %.3f | %.4f |\n", solver_name( solver_now ), mode.name, fall,
-      spin_e, spin_l, land, jitter
+      "| %s, %s | %.3f | %.3f | %.3f | %u of %u | %.3f | %.3f | %.3f | %.4f |\n",
+      solver_name( solver_now ), mode.name, fall, spin_e, spin_l, flips, flips_ref, tumble_e,
+      tumble_l, land, jitter
     );
   }
 
@@ -839,6 +896,18 @@ int main( int argc, char **argv ) {
     if( std::strcmp( argv[i], "avbd" ) == 0 ) {
       solver_first = 1;
       solver_end   = 2;
+    }
+    if( std::strcmp( argv[i], "gyro" ) == 0 ) {
+      avbd_overrides.gyroscopic = true;
+    }
+    if( std::strcmp( argv[i], "nogyro" ) == 0 ) {
+      avbd_overrides.gyroscopic = false;
+    }
+    if( std::strcmp( argv[i], "exact" ) == 0 ) {
+      avbd_overrides.exact_rotation = true;
+    }
+    if( std::strcmp( argv[i], "noexact" ) == 0 ) {
+      avbd_overrides.exact_rotation = false;
     }
     if( std::strncmp( argv[i], "avbdsteps=", 10 ) == 0 ) {
       avbd_overrides.steps = uint32( std::atoi( argv[i] + 10 ) );

@@ -446,33 +446,34 @@ converged (64 substeps, frequencies scaled: under 1% lost at every mass ratio). 
 Legend: the chain's energy change over 10 s as a share of its starting potential energy, nearer 0
 is better (`avbdsteps=N`, `alpha=`).
 
-Implicit Euler's damping would shrink with the step, about halving each time; at 1:1 an eighth of
-the step only takes the loss from 40% to 28%, so it is a part, not the cause. Alpha, the error
-correction, changes nothing. What is left lies in AVBD's own handling of rotation: no gyroscopic
-term, rotations and angular velocities from first-order rotation vectors, and the ball joint's
-diagonal Hessian. The gyroscopic term is step 4's, so the chain is a test for it there.
+Alpha, the error correction, changes nothing, and step 4's rotation handling (below) changes
+nothing either, so the loss isn't in AVBD's rotations. The likelier cause is implicit Euler after
+all, on the chain's fast modes: a whipping chain has modes far faster than 1 / h, which implicit
+Euler damps almost wholly each step, so halving the step removes little until it gets below
+them. A higher-order implicit step (BDF2) would be the test; not planned.
 
 ---
 
-### Free fall, a spin and a landing
+### Free fall, a spin, a tumble and a landing
 
-| solver, contacts | fall error mm | spin energy % | spin momentum % | landing error mm | landing jitter mm |
-|---|---:|---:|---:|---:|---:|
-| soft, speculative | 20.833 | -1.137 | 0.574 | -0.069 | 0.0000 |
-| avbd, speculative | 83.333 | -11.111 | 55.441 | -0.000 | 0.0000 |
-| soft, slop | 20.833 | -1.137 | 0.574 | -5.068 | 0.0000 |
-| avbd, slop | 83.333 | -11.111 | 55.441 | -5.068 | 0.0011 |
+| solver, contacts | fall error mm | spin energy % | spin momentum % | tumble flips | tumble energy % | tumble momentum % | landing error mm | landing jitter mm |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| soft, speculative | 20.833 | -1.137 | 0.574 | 1 of 1 | -0.796 | 0.412 | -0.069 | 0.0000 |
+| avbd, speculative | 83.333 | -4.419 | 2.238 | 1 of 1 | -3.126 | 1.629 | -0.000 | 0.0000 |
+| soft, slop | 20.833 | -1.137 | 0.574 | 1 of 1 | -0.796 | 0.412 | -5.068 | 0.0000 |
+| avbd, slop | 83.333 | -4.419 | 2.238 | 1 of 1 | -3.126 | 1.629 | -5.067 | 0.0011 |
 
 Legend: fall: a box's drop over 1 s less g t^2 / 2, in mm. Spin: a 1 x 2 x 3 m box turning at 1
 rad/s about each axis with no gravity, the change of its kinetic energy and angular momentum over
-10 s, in %. Landing: a box dropped from 10 cm, its height after 2 s less the resting height, in mm
-(the slop's 5 mm is expected in slop mode), and its jitter. Closer to 0 is better.
+10 s, in %. Tumble: the same box at 2 rad/s about its middle axis with 0.01 rad/s about the others,
+how often its turn about that axis changes sign in 10 s against a fine RK4 solution of Euler's
+equations, and its energy and momentum change, in %. Landing: a box dropped from 10 cm, its height
+after 2 s less the resting height, in mm (the slop's 5 mm is expected in slop mode), and its
+jitter. Closer to 0 is better.
 
 AVBD's fall is implicit Euler's to the digit (g h^2 N (N + 1) / 2 over N steps), the soft step's
-that of 4 substeps. The spin shows the missing gyroscopic term: the angular velocity stays fixed
-in the world while the inertia turns, so the body loses 11% of its energy and its momentum turns
-off by half. None of the scenes spins fast; a gyroscopic term is one of the engine pieces for
-step 4.
+that of 4 substeps. AVBD's spin and tumble are with step 4's rotation handling (below); before it
+the spin lost 11% of its energy with its momentum 55% off, and the tumble never flipped.
 
 ---
 
@@ -623,6 +624,41 @@ x = 0.03 and 0.3: 1/32 and 1/16 lose the pyramid at 4 substeps, 1/4 and 1/2 blow
 Legend: the soft step at x = 0.3 (the pyramid at about 41 substeps, the rest at 2000), in mm and
 %, lower is better (energy nearer 0). At x = 0.03 (the pyramid at 4 substeps) 1/32 and 1/16 let
 the pyramid fall (27 m and 1.8 m); 1/8 is the 30 Hz default there.
+
+---
+
+## Step 4: the engine pieces on AVBD
+
+Each piece is added alone and measured against AVBD as step 3 left it, then kept or dropped.
+
+### Rotation: a gyroscopic term and exact rotation vectors
+
+The soft step has Box3D's implicit gyroscopic step for bodies far from isotropic; AVBD had none,
+and it differenced and stepped rotations by the paper's first-order forms (twice a quaternion's
+vector part; a normalised q + h/2 w q). Two options, on by default since step 4: the predicted
+angular velocity from the same gyroscopic step as the soft step (`gyro`, `nogyro`), and rotations
+stepped by the exact exponential and differenced by the exact logarithm (`exact`, `noexact`).
+
+| AVBD | spin energy % | spin momentum % | tumble flips | tumble energy % | tumble momentum % |
+|---|---:|---:|---:|---:|---:|
+| neither (step 3) | -11.111 | 55.441 | 0 of 1 | -14.286 | 7.419 |
+| gyroscopic | -14.350 | 7.293 | 1 of 1 | -17.289 | 9.062 |
+| exact | 0.000 | 46.146 | 0 of 1 | -0.000 | 0.317 |
+| both (default) | -4.419 | 2.238 | 1 of 1 | -3.126 | 1.629 |
+| soft step | -1.137 | 0.574 | 1 of 1 | -0.796 | 0.412 |
+
+Legend: the basics table's spin and tumble, in % (nearer 0 is better) and flips against the RK4
+reference.
+
+The first-order forms lose angular speed each step: the step turns by 2 atan(w h / 2) and the
+difference reads back 2 sin of half that, so w shrinks by about (w h)^2 / 8 per step, 1e-4 at 1.7
+rad/s and 60 Hz, 6% of the speed over 600 steps and the spin's 11% of energy. The exact forms
+remove it. Without the gyroscopic term the angular velocity stays fixed in the world while the
+inertia turns, so the momentum is off and the tumble never flips; with it the tumble flips as
+the reference does, and what is left (-4.4%) is the implicit gyroscopic step's own damping at
+1/60 s, about four times the soft step's at four substeps. The chain doesn't change (see where the
+chain's energy goes, above), and the two cost about 7% of AVBD's solver time in the pyramid (1.52 to
+1.61 ms).
 
 ---
 

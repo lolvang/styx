@@ -25,6 +25,12 @@ namespace solver {
   struct avbd_options {
     avbd_params params     = avbd_params_derived;
     uint32      iterations = 10;
+    // the predicted angular velocity from Box3D's implicit gyroscopic step (for bodies far
+    // enough from isotropic, as the soft step), not the angular velocity as it is
+    bool gyroscopic = true;
+    // rotations stepped by the exact exponential and differenced by the exact logarithm, not
+    // the paper's first-order forms
+    bool exact_rotation = true;
     // steps per frame, for an experiment: the frame's contacts are reused by each, their
     // distances stale after the first, so only joint scenes are meaningful
     uint32 steps       = 1;
@@ -165,12 +171,34 @@ namespace solver {
     return x;
   }
 
-  // The rotation from r0 to r as a vector (twice the vector part of r conj( r0 ), the shorter
-  // way), the paper's Eq. 20.
-  inline vec3 rotation_delta( const quat &r, const quat &r0 ) {
-    const quat d = r * conj( r0 );
-    const fp64 s = d.w < 0 ? -2 : 2;
-    return vec3( d.x * s, d.y * s, d.z * s );
+  // The rotation from r0 to r as a vector, the shorter way: twice the vector part of
+  // r conj( r0 ) (the paper's Eq. 20), or with exact the rotation's axis times its angle.
+  inline vec3 rotation_delta( const quat &r, const quat &r0, bool exact ) {
+    const quat d    = r * conj( r0 );
+    const fp64 sign = d.w < 0 ? -1 : 1;
+    const vec3 v    = vec3( d.x, d.y, d.z ) * sign;
+    if( !exact ) {
+      return v * 2;
+    }
+    const fp64 sn = len( v );
+    if( sn < 1e-12 ) {
+      return v * 2;
+    }
+    return v * ( 2 * std::atan2( sn, d.w * sign ) / sn );
+  }
+
+  // q turned by the angular velocity w over h: the paper's normalised first-order step, or with
+  // exact the rotation by the angle |w| h about w.
+  inline quat rotation_step( const quat &q, const vec3 &w, fp64 h, bool exact ) {
+    if( !exact ) {
+      return turned( q, w, h );
+    }
+    const fp64 a = len( w ) * h;
+    if( a < 1e-12 ) {
+      return turned( q, w, h );
+    }
+    const vec3 axis = w * ( std::sin( 0.5 * a ) / ( a / h ) );
+    return norm( quat( axis, std::cos( 0.5 * a ) ) * q );
   }
 
   // ---- Rows ----
@@ -611,13 +639,14 @@ namespace solver {
       if( b.inverse_mass == 0 ) {
         continue;
       }
-      const mat3 rm           = mat3( b.rotation );
-      inertia[i]              = rm * b.inertia_local * transpose( rm );
-      inertial[i]             = b.position + b.velocity * h + w.gravity * ( h * h );
-      turn[i]                 = turned( b.rotation, b.angular_velocity, h );
-      const vec3 acc          = ( b.velocity - as.previous_velocity[i] ) / h;
-      fp64       wt           = g2 > 0 ? dot( acc, w.gravity ) / g2 : 0;
-      wt                      = std::isfinite( wt ) ? std::fmin( std::fmax( wt, 0.0 ), 1.0 ) : 0;
+      const mat3 rm   = mat3( b.rotation );
+      inertia[i]      = rm * b.inertia_local * transpose( rm );
+      inertial[i]     = b.position + b.velocity * h + w.gravity * ( h * h );
+      const vec3 spin = o.gyroscopic && b.gyroscopic ? gyroscopic_step( b, h ) : b.angular_velocity;
+      turn[i]         = rotation_step( b.rotation, spin, h, o.exact_rotation );
+      const vec3 acc  = ( b.velocity - as.previous_velocity[i] ) / h;
+      fp64       wt   = g2 > 0 ? dot( acc, w.gravity ) / g2 : 0;
+      wt              = std::isfinite( wt ) ? std::fmin( std::fmax( wt, 0.0 ), 1.0 ) : 0;
       as.previous_velocity[i] = b.velocity;
       b.position              = b.position + b.velocity * h + w.gravity * ( wt * h * h );
       b.rotation              = turn[i];
@@ -625,7 +654,7 @@ namespace solver {
         b.position = inertial[i];
       }
       st.moved[i]  = b.position - st.position[i];
-      st.turned[i] = rotation_delta( b.rotation, st.rotation[i] );
+      st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
     }
     const uint32 total = o.iterations + ( o.post_stabilise ? 1 : 0 );
     for( uint32 it = 0; it < total; ++it ) {
@@ -644,7 +673,7 @@ namespace solver {
           }
         }
         const vec3 dl = ( b.position - inertial[i] ) * ( m * ih2 );
-        const vec3 da = inertia[i] * rotation_delta( b.rotation, turn[i] ) * ih2;
+        const vec3 da = inertia[i] * rotation_delta( b.rotation, turn[i], o.exact_rotation ) * ih2;
         rhs.v[0]      = dl.x;
         rhs.v[1]      = dl.y;
         rhs.v[2]      = dl.z;
@@ -684,9 +713,10 @@ namespace solver {
         }
         const vec6 dx = solve6( lhs, rhs );
         b.position    = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
-        b.rotation    = turned( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1 );
-        st.moved[i]   = b.position - st.position[i];
-        st.turned[i]  = rotation_delta( b.rotation, st.rotation[i] );
+        b.rotation =
+          rotation_step( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1, o.exact_rotation );
+        st.moved[i]  = b.position - st.position[i];
+        st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
       }
       if( it < o.iterations ) {
         for( uint32 i = 0; i < n; ++i ) {
