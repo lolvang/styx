@@ -25,7 +25,8 @@ namespace styx {
       res.point_a  = run.point_a - res.normal * a.core.radius;
       res.point_b  = run.point_b + res.normal * b.core.radius;
       res.distance = d - ( a.core.radius + b.core.radius );
-      res.status   = res.distance > 0 ? gjk_separated : gjk_shallow;
+      res.status = res.distance > helpers::touch_slack( sa.position, sb.position ) ? gjk_separated :
+                                                                                     gjk_shallow;
       return res;
     }
 

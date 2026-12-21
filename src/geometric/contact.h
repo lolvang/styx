@@ -21,9 +21,10 @@ namespace styx {
     // off, and then the results are those of the exact shapes.
 
     enum contact_status : uint32 {
-      contact_separated = 0, // the shapes are apart: distance > 0
-      contact_shallow   = 1, // they overlap, the cores don't: distance <= 0 is minus the depth
-      contact_deep      = 2, // the cores overlap too; EPA found the depth
+      contact_separated = 0, // the shapes are apart: distance > 0, beyond rounding
+      contact_shallow   = 1, // they touch or overlap, the cores don't: distance <= 0 is minus the
+                             // depth (an exact touch may come out a few ulps above 0)
+      contact_deep = 2,      // the cores overlap too; EPA found the depth
     };
 
     // point_a - point_b == normal * distance, up to rounding, when the shapes overlap, and from

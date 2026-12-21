@@ -45,8 +45,10 @@ namespace styx {
       res.point_a  = pa - res.normal * ra;
       res.point_b  = pb + res.normal * rb;
       res.distance = core - ( ra + rb );
-      res.status =
-        !run.deep ? ( res.distance > 0 ? contact_separated : contact_shallow ) : contact_deep;
+      res.status   = !run.deep ? ( res.distance > helpers::touch_slack( sa.position, sb.position ) ?
+                                     contact_separated :
+                                     contact_shallow ) :
+                                 contact_deep;
       return res;
     }
 
@@ -111,8 +113,8 @@ namespace styx {
       vec3 pb   = run.point_b;
       if( !run.deep ) {
         core = len( run.v );
-        if( core > ra + rb ) {
-          return res; // apart after all, within rounding of the radii
+        if( core > ra + rb + helpers::touch_slack( sa.position, sb.position ) ) {
+          return res; // apart after all
         }
         res.normal = run.v / core;
       } else {

@@ -1,0 +1,444 @@
+#pragma once
+#include "contacts.h"
+// The soft step, as Box3D has it (Box2D v3's carried to 3D; solver plan, step 2, decision 0.6):
+// per step, prepare the rows with anchors, normals and tangents fixed for the step, then
+// substeps of integrating velocities, warm starting, one biased pass on normals, integrating
+// poses and one relax pass on normals, twist and friction; then restitution and storing the
+// impulses. Contacts are springs, joints too (decision 0.7, Box3D's spherical joint).
+
+namespace solver {
+  struct soft_options {
+    uint32 substeps               = 4;
+    fp64   contact_hertz          = 30;
+    fp64   contact_damping        = 10;
+    fp64   push_out               = 3; // m/s, the most a soft contact pushes apart
+    fp64   joint_hertz            = 60;
+    fp64   joint_damping          = 2;
+    fp64   restitution_threshold  = 1; // m/s
+    uint32 restitution_iterations = 2;
+    bool   warm_start             = true;
+    // The overlap a contact keeps: 0 with speculative contacts (they are solved to touching);
+    // without them, Box2D v2's slop, so resting shapes stay overlapping and keep their contact.
+    bool twist = true; // the twist row; off for an experiment
+    fp64 slop  = 0;
+    fp64 reach = speculative; // the contact source's reach, also for the friction centre
+  };
+
+  // A spring as Box2D makes it from a frequency and a damping ratio for a substep of h.
+  struct softness {
+    fp64 bias_rate;
+    fp64 mass_scale;
+    fp64 impulse_scale;
+  };
+
+  inline softness make_soft( fp64 hertz, fp64 zeta, fp64 h ) {
+    if( hertz == 0 ) {
+      return softness{ 0, 1, 0 };
+    }
+    const fp64 omega = 2 * 3.14159265358979323846 * hertz;
+    const fp64 a1    = 2 * zeta + h * omega;
+    const fp64 a2    = h * omega * a1;
+    const fp64 a3    = 1 / ( 1 + a2 );
+    return softness{ omega / a1, a2 * a3, a3 };
+  }
+
+  struct joint {
+    uint32 a, b;
+    vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
+    vec3   impulse;          // carried from step to step
+  };
+
+  struct joint_set {
+    joint *items;
+    uint32 count;
+    uint32 capacity;
+  };
+
+  inline joint_set make_joint_set( uint32 capacity, mem::arena_ref arena ) {
+    joint_set s;
+    s.items    = arena.push_array<joint>( capacity );
+    s.count    = 0;
+    s.capacity = capacity;
+    return s;
+  }
+
+  // Joins a and b at the world point p.
+  inline void add_joint( joint_set &s, const world &w, uint32 a, uint32 b, const vec3 &p ) {
+    joint j;
+    j.a                = a;
+    j.b                = b;
+    j.local_a          = rotate( p - w.bodies[a].position, conj( w.bodies[a].rotation ) );
+    j.local_b          = rotate( p - w.bodies[b].position, conj( w.bodies[b].rotation ) );
+    j.impulse          = vec3( 0, 0, 0 );
+    s.items[s.count++] = j;
+  }
+
+  struct row_point {
+    vec3 anchor_a, anchor_b; // from each centre of mass to the point, world, at prepare
+    fp64 base_separation;    // the separation less the anchors' offset along the normal
+    fp64 normal_mass;
+    fp64 normal_impulse;
+    fp64 max_normal_impulse; // for restitution: whether the point pushed
+    fp64 relative_velocity;  // along the normal at prepare, for restitution
+    fp64 lever;              // its distance from the friction centre, for twist
+  };
+
+  struct contact_row {
+    uint32    a, b;
+    vec3      normal; // from A towards B
+    uint32    count;
+    row_point p[4];
+    fp64      friction, restitution;
+    softness  soft;
+    // friction at the centre, Box3D's
+    vec3 centre_a, centre_b;
+    vec3 t1, t2;
+    fp64 tangent_mass[2][2]; // the inverse of the 2x2 effective mass
+    fp64 friction_impulse[2];
+    fp64 twist_mass, twist_impulse;
+  };
+
+  struct joint_row {
+    uint32 a, b;
+    vec3   frame_a, frame_b; // anchors from the centres of mass, world, at prepare
+    vec3   delta_centre;     // B's centre less A's at prepare
+    vec3   impulse;
+  };
+
+  // Per body over the step: its pose at the start, for the deltas the rows read.
+  struct step_state {
+    vec3 *start_position;
+    quat *start_rotation;
+  };
+
+  inline vec3 delta_position( const world &w, const step_state &st, uint32 i ) {
+    return w.bodies[i].position - st.start_position[i];
+  }
+
+  inline quat delta_rotation( const world &w, const step_state &st, uint32 i ) {
+    return w.bodies[i].rotation * conj( st.start_rotation[i] );
+  }
+
+  inline fp64 angular_mass( const body &b, const vec3 &r, const vec3 &n ) {
+    const vec3 rn = cross( r, n );
+    return dot( rn, b.inverse_inertia * rn );
+  }
+
+  inline void apply_impulse( body &a, body &b, const vec3 &ra, const vec3 &rb, const vec3 &p ) {
+    a.velocity         = a.velocity - p * a.inverse_mass;
+    a.angular_velocity = a.angular_velocity - a.inverse_inertia * cross( ra, p );
+    b.velocity         = b.velocity + p * b.inverse_mass;
+    b.angular_velocity = b.angular_velocity + b.inverse_inertia * cross( rb, p );
+  }
+
+  inline vec3 velocity_at( const body &b, const vec3 &r ) {
+    return b.velocity + cross( b.angular_velocity, r );
+  }
+
+  inline vec3 any_perpendicular( const vec3 &n ) {
+    const vec3 t = std::fabs( n.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
+    const vec3 u = cross( n, t );
+    return u / len( u );
+  }
+
+  inline contact_row prepare_contact(
+    const world &w, const contact_pair &c, const soft_options &o, const softness &soft,
+    const softness &static_soft
+  ) {
+    const body &ba = w.bodies[c.a];
+    const body &bb = w.bodies[c.b];
+    contact_row r;
+    r.a           = c.a;
+    r.b           = c.b;
+    r.normal      = -c.m.normal;
+    r.count       = c.m.count;
+    r.friction    = std::sqrt( ba.friction * bb.friction );
+    r.restitution = std::fmax( ba.restitution, bb.restitution );
+    r.soft        = ( ba.inverse_mass == 0 || bb.inverse_mass == 0 ) ? static_soft : soft;
+    const vec3 n  = r.normal;
+    vec3       centre( 0, 0, 0 );
+    fp64       weights = 0;
+    for( uint32 k = 0; k < r.count; ++k ) {
+      const manifold_point &mp = c.m.points[k];
+      const vec3            p  = ( mp.point_a + mp.point_b ) * 0.5;
+      row_point            &q  = r.p[k];
+      q.anchor_a               = p - ba.position;
+      q.anchor_b               = p - bb.position;
+      q.base_separation        = mp.distance - dot( q.anchor_b - q.anchor_a, n );
+      const fp64 k_n       = ba.inverse_mass + bb.inverse_mass + angular_mass( ba, q.anchor_a, n ) +
+                             angular_mass( bb, q.anchor_b, n );
+      q.normal_mass        = k_n > 0 ? 1 / k_n : 0;
+      q.normal_impulse     = o.warm_start ? c.impulse[k].normal : 0;
+      q.max_normal_impulse = 0;
+      q.relative_velocity = dot( n, velocity_at( bb, q.anchor_b ) - velocity_at( ba, q.anchor_a ) );
+      // Box3D's weight: points far into the speculative band count less
+      const fp64 wt =
+        o.reach > 0 ? std::fmin( std::fmax( 2 - mp.distance / o.reach, 0.0 ), 1.0 ) : 1;
+      centre = centre + q.anchor_a * wt;
+      weights += wt;
+    }
+    r.centre_a = weights > 0 ? centre / weights : r.p[0].anchor_a;
+    r.centre_b = r.centre_a + ( ba.position - bb.position );
+    for( uint32 k = 0; k < r.count; ++k ) {
+      const vec3 d = r.p[k].anchor_a - r.centre_a;
+      r.p[k].lever = len( d - n * dot( d, n ) );
+    }
+    r.t1            = any_perpendicular( n );
+    r.t2            = cross( n, r.t1 );
+    const vec3 t[2] = { r.t1, r.t2 };
+    fp64       kk[2][2];
+    for( int i = 0; i < 2; ++i ) {
+      for( int j = 0; j < 2; ++j ) {
+        const vec3 ai = cross( r.centre_a, t[i] ), aj = cross( r.centre_a, t[j] );
+        const vec3 bi = cross( r.centre_b, t[i] ), bj = cross( r.centre_b, t[j] );
+        kk[i][j] = ( i == j ? ba.inverse_mass + bb.inverse_mass : 0 ) +
+                   dot( ai, ba.inverse_inertia * aj ) + dot( bi, bb.inverse_inertia * bj );
+      }
+    }
+    const fp64 det        = kk[0][0] * kk[1][1] - kk[0][1] * kk[1][0];
+    const fp64 id         = det != 0 ? 1 / det : 0;
+    r.tangent_mass[0][0]  = kk[1][1] * id;
+    r.tangent_mass[0][1]  = -kk[0][1] * id;
+    r.tangent_mass[1][0]  = -kk[1][0] * id;
+    r.tangent_mass[1][1]  = kk[0][0] * id;
+    const vec3 fi         = o.warm_start ? c.friction_impulse : vec3( 0, 0, 0 );
+    r.friction_impulse[0] = dot( fi, r.t1 );
+    r.friction_impulse[1] = dot( fi, r.t2 );
+    const fp64 kt         = dot( n, ba.inverse_inertia * n ) + dot( n, bb.inverse_inertia * n );
+    r.twist_mass          = kt > 0 ? 1 / kt : 0;
+    r.twist_impulse       = o.warm_start ? c.twist_impulse : 0;
+    return r;
+  }
+
+  inline void warm_start_contact( world &w, const contact_row &r ) {
+    body &ba = w.bodies[r.a];
+    body &bb = w.bodies[r.b];
+    for( uint32 k = 0; k < r.count; ++k ) {
+      apply_impulse( ba, bb, r.p[k].anchor_a, r.p[k].anchor_b, r.normal * r.p[k].normal_impulse );
+    }
+    const vec3 f = r.t1 * r.friction_impulse[0] + r.t2 * r.friction_impulse[1];
+    apply_impulse( ba, bb, r.centre_a, r.centre_b, f );
+    const vec3 tw       = r.normal * r.twist_impulse;
+    ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * tw;
+    bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * tw;
+  }
+
+  // The normals, with the soft bias (use_bias) or only the speculative one.
+  inline void solve_normals(
+    world &w, const step_state &st, contact_row &r, fp64 inv_h, fp64 push_out, fp64 slop,
+    bool use_bias
+  ) {
+    body      &ba = w.bodies[r.a];
+    body      &bb = w.bodies[r.b];
+    const vec3 dp = delta_position( w, st, r.b ) - delta_position( w, st, r.a );
+    const quat qa = delta_rotation( w, st, r.a ), qb = delta_rotation( w, st, r.b );
+    for( uint32 k = 0; k < r.count; ++k ) {
+      row_point &q    = r.p[k];
+      const vec3 d    = dp + ( rotate( q.anchor_b, qb ) - rotate( q.anchor_a, qa ) );
+      const fp64 s    = dot( d, r.normal ) + q.base_separation + slop;
+      fp64       bias = 0, mass_scale = 1, impulse_scale = 0;
+      if( s > 0 ) {
+        bias = s * inv_h; // speculative: close the gap this substep, no more
+      } else if( use_bias ) {
+        bias          = std::fmax( r.soft.bias_rate * s, -push_out );
+        mass_scale    = r.soft.mass_scale;
+        impulse_scale = r.soft.impulse_scale;
+      }
+      const fp64 vn =
+        dot( r.normal, velocity_at( bb, q.anchor_b ) - velocity_at( ba, q.anchor_a ) );
+      const fp64 impulse =
+        -q.normal_mass * mass_scale * ( vn + bias ) - impulse_scale * q.normal_impulse;
+      const fp64 total     = std::fmax( q.normal_impulse + impulse, 0.0 );
+      const fp64 applied   = total - q.normal_impulse;
+      q.normal_impulse     = total;
+      q.max_normal_impulse = std::fmax( q.max_normal_impulse, applied );
+      apply_impulse( ba, bb, q.anchor_a, q.anchor_b, r.normal * applied );
+    }
+  }
+
+  // Twist, then friction at the centre, each bounded by the normal impulses.
+  inline void solve_friction( world &w, contact_row &r, bool twist ) {
+    body &ba           = w.bodies[r.a];
+    body &bb           = w.bodies[r.b];
+    fp64  total_normal = 0, total_twist = 0;
+    for( uint32 k = 0; k < r.count; ++k ) {
+      total_normal += r.p[k].normal_impulse;
+      total_twist += r.p[k].normal_impulse * r.p[k].lever;
+    }
+    if( twist ) {
+      const fp64 wn       = dot( bb.angular_velocity - ba.angular_velocity, r.normal );
+      const fp64 most     = r.friction * total_twist;
+      const fp64 old      = r.twist_impulse;
+      r.twist_impulse     = std::fmin( std::fmax( old - r.twist_mass * wn, -most ), most );
+      const vec3 tw       = r.normal * ( r.twist_impulse - old );
+      ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * tw;
+      bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * tw;
+    }
+    {
+      const vec3 dv = velocity_at( bb, r.centre_b ) - velocity_at( ba, r.centre_a );
+      const fp64 v1 = dot( dv, r.t1 ), v2 = dot( dv, r.t2 );
+      const fp64 old1 = r.friction_impulse[0], old2 = r.friction_impulse[1];
+      fp64       f1   = old1 - ( r.tangent_mass[0][0] * v1 + r.tangent_mass[0][1] * v2 );
+      fp64       f2   = old2 - ( r.tangent_mass[1][0] * v1 + r.tangent_mass[1][1] * v2 );
+      const fp64 most = r.friction * total_normal;
+      const fp64 l    = std::sqrt( f1 * f1 + f2 * f2 );
+      if( l > most ) {
+        f1 = f1 / l * most;
+        f2 = f2 / l * most;
+      }
+      r.friction_impulse[0] = f1;
+      r.friction_impulse[1] = f2;
+      apply_impulse( ba, bb, r.centre_a, r.centre_b, r.t1 * ( f1 - old1 ) + r.t2 * ( f2 - old2 ) );
+    }
+  }
+
+  inline void solve_restitution( world &w, contact_row &r, fp64 threshold ) {
+    if( r.restitution == 0 ) {
+      return;
+    }
+    body &ba = w.bodies[r.a];
+    body &bb = w.bodies[r.b];
+    for( uint32 k = 0; k < r.count; ++k ) {
+      row_point &q = r.p[k];
+      if( q.relative_velocity > -threshold || q.max_normal_impulse == 0 ) {
+        continue;
+      }
+      const fp64 vn =
+        dot( r.normal, velocity_at( bb, q.anchor_b ) - velocity_at( ba, q.anchor_a ) );
+      const fp64 impulse   = -q.normal_mass * ( vn + r.restitution * q.relative_velocity );
+      const fp64 total     = std::fmax( q.normal_impulse + impulse, 0.0 );
+      const fp64 applied   = total - q.normal_impulse;
+      q.normal_impulse     = total;
+      q.max_normal_impulse = std::fmax( q.max_normal_impulse, applied );
+      apply_impulse( ba, bb, q.anchor_a, q.anchor_b, r.normal * applied );
+    }
+  }
+
+  inline joint_row prepare_joint( const world &w, const joint &j, const soft_options &o ) {
+    const body &ba = w.bodies[j.a];
+    const body &bb = w.bodies[j.b];
+    joint_row   r;
+    r.a            = j.a;
+    r.b            = j.b;
+    r.frame_a      = rotate( j.local_a, ba.rotation );
+    r.frame_b      = rotate( j.local_b, bb.rotation );
+    r.delta_centre = bb.position - ba.position;
+    r.impulse      = o.warm_start ? j.impulse : vec3( 0, 0, 0 );
+    return r;
+  }
+
+  inline void warm_start_joint( world &w, const step_state &st, const joint_row &r ) {
+    body      &ba = w.bodies[r.a];
+    body      &bb = w.bodies[r.b];
+    const vec3 ra = rotate( r.frame_a, delta_rotation( w, st, r.a ) );
+    const vec3 rb = rotate( r.frame_b, delta_rotation( w, st, r.b ) );
+    apply_impulse( ba, bb, ra, rb, r.impulse );
+  }
+
+  // [r]x as a matrix
+  inline mat3 cross_matrix( const vec3 &r ) {
+    return mat3( vec3( 0, -r.z, r.y ), vec3( r.z, 0, -r.x ), vec3( -r.y, r.x, 0 ) );
+  }
+
+  inline void solve_joint(
+    world &w, const step_state &st, joint_row &r, const softness &soft, bool use_bias
+  ) {
+    body      &ba  = w.bodies[r.a];
+    body      &bb  = w.bodies[r.b];
+    const vec3 ra  = rotate( r.frame_a, delta_rotation( w, st, r.a ) );
+    const vec3 rb  = rotate( r.frame_b, delta_rotation( w, st, r.b ) );
+    const vec3 sep = ( delta_position( w, st, r.b ) - delta_position( w, st, r.a ) ) + ( rb - ra ) +
+                     r.delta_centre;
+    vec3       bias( 0, 0, 0 );
+    fp64       mass_scale = 1, impulse_scale = 0;
+    if( use_bias ) {
+      bias          = sep * soft.bias_rate;
+      mass_scale    = soft.mass_scale;
+      impulse_scale = soft.impulse_scale;
+    }
+    const vec3 cdot = velocity_at( bb, rb ) - velocity_at( ba, ra );
+    const mat3 xa = cross_matrix( ra ), xb = cross_matrix( rb );
+    const mat3 k       = mat3::identity() * ( ba.inverse_mass + bb.inverse_mass ) -
+                         xa * ba.inverse_inertia * xa - xb * bb.inverse_inertia * xb;
+    const vec3 b       = inverse( k ) * ( cdot + bias );
+    const vec3 impulse = -b * mass_scale - r.impulse * impulse_scale;
+    r.impulse          = r.impulse + impulse;
+    apply_impulse( ba, bb, ra, rb, impulse );
+  }
+
+  struct step_times {
+    fp64 solver_seconds;
+  };
+
+  // One step of dt over the world, its contacts and joints; the contacts' and joints' impulses
+  // are stored back for the next step. Rows and deltas in scratch, given back after.
+  inline void soft_step(
+    world &w, contact_set &cs, joint_set &js, fp64 dt, const soft_options &o, mem::arena_ref scratch
+  ) {
+    const usize  mark = scratch.pos();
+    const uint32 n    = o.substeps;
+    const fp64   h = dt / n, inv_h = 1 / h;
+    update_inertia( w );
+    const fp64     contact_hertz = std::fmin( o.contact_hertz, 0.125 * inv_h );
+    const fp64     joint_hertz   = std::fmin( o.joint_hertz, 0.25 * inv_h );
+    const softness soft          = make_soft( contact_hertz, o.contact_damping, h );
+    const softness static_soft   = make_soft( 2 * contact_hertz, o.contact_damping / 2, h );
+    const softness joint_soft    = make_soft( joint_hertz, o.joint_damping, h );
+    contact_row   *rows          = scratch.push_array<contact_row>( cs.count + 1 );
+    joint_row     *jrows         = scratch.push_array<joint_row>( js.count + 1 );
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      rows[i] = prepare_contact( w, cs.items[i], o, soft, static_soft );
+    }
+    for( uint32 i = 0; i < js.count; ++i ) {
+      jrows[i] = prepare_joint( w, js.items[i], o );
+    }
+    step_state st;
+    st.start_position = scratch.push_array<vec3>( w.count );
+    st.start_rotation = scratch.push_array<quat>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      st.start_position[i] = w.bodies[i].position;
+      st.start_rotation[i] = w.bodies[i].rotation;
+    }
+    for( uint32 s = 0; s < n; ++s ) {
+      integrate_velocities( w, h );
+      for( uint32 i = 0; i < js.count; ++i ) {
+        warm_start_joint( w, st, jrows[i] );
+      }
+      for( uint32 i = 0; i < cs.count; ++i ) {
+        warm_start_contact( w, rows[i] );
+      }
+      for( uint32 i = 0; i < js.count; ++i ) {
+        solve_joint( w, st, jrows[i], joint_soft, true );
+      }
+      for( uint32 i = 0; i < cs.count; ++i ) {
+        solve_normals( w, st, rows[i], inv_h, o.push_out, o.slop, true );
+      }
+      integrate_poses( w, h );
+      for( uint32 i = 0; i < js.count; ++i ) {
+        solve_joint( w, st, jrows[i], joint_soft, false );
+      }
+      for( uint32 i = 0; i < cs.count; ++i ) {
+        solve_normals( w, st, rows[i], inv_h, o.push_out, o.slop, false );
+        solve_friction( w, rows[i], o.twist );
+      }
+    }
+    for( uint32 it = 0; it < o.restitution_iterations; ++it ) {
+      for( uint32 i = 0; i < cs.count; ++i ) {
+        solve_restitution( w, rows[i], o.restitution_threshold );
+      }
+    }
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      contact_pair &c = cs.items[i];
+      for( uint32 k = 0; k < rows[i].count; ++k ) {
+        c.impulse[k].normal = rows[i].p[k].normal_impulse;
+      }
+      c.friction_impulse =
+        rows[i].t1 * rows[i].friction_impulse[0] + rows[i].t2 * rows[i].friction_impulse[1];
+      c.twist_impulse = rows[i].twist_impulse;
+    }
+    for( uint32 i = 0; i < js.count; ++i ) {
+      js.items[i].impulse = jrows[i].impulse;
+    }
+    scratch.pop( scratch.pos() - mark );
+  }
+} // namespace solver

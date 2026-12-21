@@ -341,7 +341,9 @@ namespace styx {
       inline const mpr_core_run &mpr_core_outside(
         mpr_core_run &r, const gjk_vertex &v, const vec3 &n, uint32 last, fp64 radius
       ) {
-        const mpr_core_end end = mpr_far( dot( v.w, n ), n, radius ) ? mpr_core_far : mpr_core_near;
+        // within rounding of touching is never far (touch_slack, at the same scale as eps)
+        const mpr_core_end end =
+          mpr_far( dot( v.w, n ), n, radius + r.s.eps ) ? mpr_core_far : mpr_core_near;
         return mpr_core_finish( r, end, last, &v );
       }
 

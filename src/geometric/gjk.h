@@ -20,9 +20,10 @@ namespace styx {
 
     // How a distance query ended.
     enum gjk_status : uint32 {
-      gjk_separated = 0, // the shapes are apart: distance > 0
-      gjk_shallow   = 1, // the cores are apart but the radii overlap: distance <= 0 is minus the
-                         // depth, and the points and normal hold as when separated
+      gjk_separated = 0, // the shapes are apart: distance > 0, beyond rounding
+      gjk_shallow   = 1, // the cores are apart but the radii touch or overlap: distance <= 0 is
+                         // minus the depth (an exact touch may come out a few ulps above 0), and
+                         // the points and normal hold as when separated
       gjk_deep = 2,      // the cores touch or overlap: only the status is known (the depth needs
                          // EPA); distance is 0 and the points and normal are 0
     };

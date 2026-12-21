@@ -1,0 +1,89 @@
+#pragma once
+#include "scenes.h"
+// The measures of the solver plan's step 2 (decision 0.8): how far resting bodies move, how far
+// joints come apart, energy, and the time per step.
+
+namespace solver {
+  // Resting bodies over a stretch of steps: the watched bodies' poses at its start, and per
+  // body the summed motion from frame to frame.
+  struct rest_track {
+    vec3   start[64];
+    vec3   last[64];
+    fp64   motion[64]; // summed |frame to frame| over the stretch
+    uint32 frames;
+    fp64   energy_start;
+  };
+
+  inline rest_track start_rest( const sim &s ) {
+    rest_track t;
+    for( uint32 i = 0; i < s.watch_count; ++i ) {
+      t.start[i]  = s.w.bodies[s.watch[i]].position;
+      t.last[i]   = t.start[i];
+      t.motion[i] = 0;
+    }
+    t.frames       = 0;
+    t.energy_start = energy( s.w );
+    return t;
+  }
+
+  inline void track_rest( rest_track &t, const sim &s ) {
+    for( uint32 i = 0; i < s.watch_count; ++i ) {
+      const vec3 p = s.w.bodies[s.watch[i]].position;
+      t.motion[i] += len( p - t.last[i] );
+      t.last[i] = p;
+    }
+    ++t.frames;
+  }
+
+  // Watched body i's drift over the stretch, in mm.
+  inline fp64 drift_mm( const rest_track &t, uint32 i ) {
+    return 1000 * len( t.last[i] - t.start[i] );
+  }
+
+  // Watched body i's mean motion per frame, in mm.
+  inline fp64 jitter_mm( const rest_track &t, uint32 i ) {
+    return t.frames > 0 ? 1000 * t.motion[i] / t.frames : 0;
+  }
+
+  // The largest gap between joined anchors now, in mm.
+  inline fp64 joint_gap_mm( const sim &s ) {
+    fp64 most = 0;
+    for( uint32 i = 0; i < s.j.count; ++i ) {
+      const joint &j  = s.j.items[i];
+      const body  &ba = s.w.bodies[j.a];
+      const body  &bb = s.w.bodies[j.b];
+      const vec3   pa = ba.position + rotate( j.local_a, ba.rotation );
+      const vec3   pb = bb.position + rotate( j.local_b, bb.rotation );
+      most            = std::fmax( most, len( pb - pa ) );
+    }
+    return 1000 * most;
+  }
+
+  // The deepest overlap among the contacts between bodies a and b now (0 when none), in mm.
+  inline fp64 depth_mm( const sim &s, uint32 a, uint32 b ) {
+    const contact_set &cs = s.c[s.current];
+    const uint32       lo = a < b ? a : b, hi = a < b ? b : a;
+    const uint32       slot = cs.slot[usize( lo ) * cs.bodies + hi];
+    if( slot == no_contact ) {
+      return 0;
+    }
+    fp64 deepest = 0;
+    for( uint32 k = 0; k < cs.items[slot].m.count; ++k ) {
+      deepest = std::fmax( deepest, -cs.items[slot].m.points[k].distance );
+    }
+    return 1000 * deepest;
+  }
+
+  // ms per step spent finding contacts and in the solver.
+  inline fp64 contact_ms( const sim &s ) {
+    return s.steps > 0 ? 1000 * s.contact_seconds / s.steps : 0;
+  }
+  inline fp64 solver_ms( const sim &s ) {
+    return s.steps > 0 ? 1000 * s.solver_seconds / s.steps : 0;
+  }
+
+  // The share of points that took an old point's impulses, in percent.
+  inline fp64 matched_percent( const sim &s ) {
+    return s.matches.points > 0 ? 100.0 * s.matches.matched / s.matches.points : 0;
+  }
+} // namespace solver

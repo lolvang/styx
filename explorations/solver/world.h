@@ -1,0 +1,185 @@
+#pragma once
+#include <cmath>
+
+#include "../../src/styx.h"
+
+#ifdef _MSC_VER
+// body's tail padding to mat3's alignment depends on the CPU level; MSVC warns about it.
+#pragma warning( disable : 4324 )
+#endif
+// The test world: bodies with their shapes and mass properties, gravity, and the integration of
+// velocities and poses (solver plan, step 2, decisions 0.3). The solver cores read and write the
+// bodies; nothing here knows about contacts.
+
+namespace solver {
+  using namespace styx;
+  using namespace styx::geometric;
+
+  // A body posed at its centre of mass: its core's origin is the centre of mass (the generators
+  // and hull_rounded_copy put it there), so the body's position is its shape's.
+  struct body {
+    vec3       position;
+    quat       rotation;
+    vec3       velocity;
+    vec3       angular_velocity;
+    fp64       inverse_mass;          // 0 for a static body
+    mat3       inertia_local;         // about the centre of mass, in the body's frame
+    mat3       inverse_inertia_local; // 0 for a static body
+    mat3       inverse_inertia;       // in the world, held through a step
+    shape_core core;
+    fp64       friction;
+    fp64       restitution;
+    fp64       bound;      // a radius about the position that holds the whole shape
+    bool       gyroscopic; // the inertia is far enough from isotropic for the gyroscopic step
+    uint32     group;      // bodies of one group other than 0 don't collide (joined links)
+  };
+
+  struct world {
+    body  *bodies;
+    uint32 count;
+    uint32 capacity;
+    vec3   gravity;
+  };
+
+  inline world make_world( uint32 capacity, mem::arena_ref arena ) {
+    world w;
+    w.bodies   = arena.push_array<body>( capacity );
+    w.count    = 0;
+    w.capacity = capacity;
+    w.gravity  = vec3( 0, -10, 0 );
+    return w;
+  }
+
+  inline shape shape_of( const body &b ) { return shape{ b.position, b.rotation, b.core }; }
+
+  // The largest distance from the core's origin to its surface, from the supports in 26
+  // directions, enlarged by 10% for the directions between them.
+  inline fp64 bound_of( const shape_core &core ) {
+    fp64 most = 0;
+    for( int x = -1; x <= 1; ++x ) {
+      for( int y = -1; y <= 1; ++y ) {
+        for( int z = -1; z <= 1; ++z ) {
+          if( x == 0 && y == 0 && z == 0 ) {
+            continue;
+          }
+          const vec3 p = support( core, vec3( x, y, z ) );
+          most         = std::fmax( most, len( p ) );
+        }
+      }
+    }
+    return most * 1.1;
+  }
+
+  // Adds a body of the shape: dynamic with the density (kg/m^3), static when it is 0. Its
+  // centre of mass must be at the core's origin, as the generators put it.
+  inline uint32 add_body( world &w, const shape &s, fp64 density, mem::arena_ref scratch ) {
+    body b;
+    b.position         = s.position;
+    b.rotation         = s.rotation;
+    b.velocity         = vec3( 0, 0, 0 );
+    b.angular_velocity = vec3( 0, 0, 0 );
+    b.core             = s.core;
+    b.friction         = 0.6;
+    b.restitution      = 0;
+    b.bound            = bound_of( s.core );
+    b.gyroscopic       = false;
+    b.group            = 0;
+    b.inertia_local    = mat3( 0.0 );
+    if( density > 0 ) {
+      const mass_properties m = shape_mass_properties( s.core, scratch );
+      b.inverse_mass          = 1 / ( density * m.volume );
+      b.inertia_local         = m.inertia * density;
+      b.inverse_inertia_local = inverse( b.inertia_local );
+      // Box3D's test: the gyroscopic step only where the diagonal strays more than 0.2 from its
+      // mean
+      const fp64 d[3] =
+        { b.inertia_local( 0, 0 ), b.inertia_local( 1, 1 ), b.inertia_local( 2, 2 ) };
+      const fp64 mean = ( d[0] + d[1] + d[2] ) / 3;
+      for( int i = 0; i < 3; ++i ) {
+        if( std::fabs( d[i] - mean ) > 0.2 * mean ) {
+          b.gyroscopic = true;
+        }
+      }
+    } else {
+      b.inverse_mass          = 0;
+      b.inverse_inertia_local = mat3( 0.0 );
+    }
+    b.inverse_inertia = b.inverse_inertia_local;
+    w.bodies[w.count] = b;
+    return w.count++;
+  }
+
+  // The world inverse inertia from the rotation: R I^-1 R^T.
+  inline void update_inertia( world &w ) {
+    for( uint32 i = 0; i < w.count; ++i ) {
+      body &b = w.bodies[i];
+      if( b.inverse_mass == 0 ) {
+        continue;
+      }
+      const mat3 r      = mat3( b.rotation );
+      b.inverse_inertia = r * b.inverse_inertia_local * transpose( r );
+    }
+  }
+
+  // Box3D's implicit gyroscopic step: one Newton iteration on I ( w2 - w1 ) + h w2 x I w2 = 0
+  // in the body's frame.
+  inline vec3 gyroscopic_step( const body &b, fp64 h ) {
+    const quat  back = conj( b.rotation );
+    const vec3  w1   = rotate( b.angular_velocity, back );
+    const mat3 &in   = b.inertia_local;
+    const vec3  iw   = in * w1;
+    const vec3  f    = h * cross( w1, iw );
+    // J = I + h ( [w1]x I - [I w1]x )
+    const mat3 wx( vec3( 0, -w1.z, w1.y ), vec3( w1.z, 0, -w1.x ), vec3( -w1.y, w1.x, 0 ) );
+    const mat3 iwx( vec3( 0, -iw.z, iw.y ), vec3( iw.z, 0, -iw.x ), vec3( -iw.y, iw.x, 0 ) );
+    const mat3 j  = in + h * ( wx * in - iwx );
+    const vec3 w2 = w1 - inverse( j ) * f;
+    return rotate( w2, b.rotation );
+  }
+
+  // Velocities by gravity over h, and the gyroscopic step.
+  inline void integrate_velocities( world &w, fp64 h ) {
+    for( uint32 i = 0; i < w.count; ++i ) {
+      body &b = w.bodies[i];
+      if( b.inverse_mass == 0 ) {
+        continue;
+      }
+      b.velocity = b.velocity + w.gravity * h;
+      if( b.gyroscopic ) {
+        b.angular_velocity = gyroscopic_step( b, h );
+      }
+    }
+  }
+
+  // The rotation q turned by the angular velocity w over h, renormalised.
+  inline quat turned( const quat &q, const vec3 &w, fp64 h ) {
+    return norm( q + quat( w * ( 0.5 * h ), 0 ) * q );
+  }
+
+  inline void integrate_poses( world &w, fp64 h ) {
+    for( uint32 i = 0; i < w.count; ++i ) {
+      body &b = w.bodies[i];
+      if( b.inverse_mass == 0 ) {
+        continue;
+      }
+      b.position = b.position + b.velocity * h;
+      b.rotation = turned( b.rotation, b.angular_velocity, h );
+    }
+  }
+
+  // Kinetic plus potential energy (potential against y = 0).
+  inline fp64 energy( const world &w ) {
+    fp64 e = 0;
+    for( uint32 i = 0; i < w.count; ++i ) {
+      const body &b = w.bodies[i];
+      if( b.inverse_mass == 0 ) {
+        continue;
+      }
+      const fp64 m  = 1 / b.inverse_mass;
+      const vec3 wl = rotate( b.angular_velocity, conj( b.rotation ) );
+      e += 0.5 * m * dot( b.velocity, b.velocity ) + 0.5 * dot( wl, b.inertia_local * wl ) -
+           m * dot( w.gravity, b.position );
+    }
+    return e;
+  }
+} // namespace solver

@@ -1,4 +1,6 @@
 #pragma once
+#include <cfloat>
+
 #include "../shape.h"
 
 namespace styx {
@@ -11,6 +13,14 @@ namespace styx {
       // where rounding keeps |v| from reaching 0 (the square of 1e-12).
       constexpr fp64   gjk_touch_tolerance = 1e-24;
       constexpr uint32 gjk_max_iterations  = 128;
+
+      // How far apart two shapes at positions pa and pb may be computed and still count as
+      // touching: the rounding in their support values, at MPR's scale (64 ulps of the
+      // positions' size). An exact touch lands within it on either side, so without it a resting
+      // pair whose rounding happens to fall outside would read as apart, with no normal.
+      inline fp64 touch_slack( const vec3 &pa, const vec3 &pb ) {
+        return 64 * DBL_EPSILON * ( len( pa ) + len( pb ) + 1 );
+      }
 
       // A shape prepared for a query: its core without the radius, and its rotation as a matrix,
       // made once (the support function turns the direction in and the point out).
@@ -343,7 +353,9 @@ namespace styx {
           run.intersect = true;
         }
 
-        const fp64 rr = radius >= 0 ? radius * radius : 0;
+        // In the intersect mode, shapes within rounding of touching (touch_slack) intersect.
+        const fp64 reach = radius >= 0 ? radius + touch_slack( a.position, b.position ) : 0;
+        const fp64 rr    = reach * reach;
         while( !deep_start ) {
           if( vv <= gjk_touch_tolerance * largest ) {
             run.deep      = true;

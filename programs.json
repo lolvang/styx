@@ -659,6 +659,11 @@
       "step": "manifold-cap",
       "description": "The cap manifold: each core's part within the slab under its support plane (a hull's by walking its neighbours), the two caps intersected on the contact plane and cut at the margin, against the face manifold, in resting, stability, hull-pair and cost scenes, and the option matrix of both library manifolds, in explorations/manifold_cap",
       "source": "explorations/manifold_cap/main.cpp"
+    },
+    {
+      "step": "solver",
+      "description": "The solver: a test world split along the solver's components (bodies, contacts, rows, core) with Box3D's soft step as the baseline, on stacks, a pyramid, a chain, mass ratios, a slope and drops, with the face and the cap manifold, in explorations/solver",
+      "source": "explorations/solver/main.cpp"
     }
   ]
 }

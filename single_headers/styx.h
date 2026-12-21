@@ -25799,9 +25799,10 @@ namespace styx {
 
     // How a distance query ended.
     enum gjk_status : uint32 {
-      gjk_separated = 0, // the shapes are apart: distance > 0
-      gjk_shallow   = 1, // the cores are apart but the radii overlap: distance <= 0 is minus the
-                         // depth, and the points and normal hold as when separated
+      gjk_separated = 0, // the shapes are apart: distance > 0, beyond rounding
+      gjk_shallow   = 1, // the cores are apart but the radii touch or overlap: distance <= 0 is
+                         // minus the depth (an exact touch may come out a few ulps above 0), and
+                         // the points and normal hold as when separated
       gjk_deep = 2,      // the cores touch or overlap: only the status is known (the depth needs
                          // EPA); distance is 0 and the points and normal are 0
     };
@@ -25830,6 +25831,8 @@ namespace styx {
   } // namespace geometric
 } // namespace styx
 
+#include <cfloat>
+
 
 namespace styx {
   namespace geometric {
@@ -25841,6 +25844,14 @@ namespace styx {
       // where rounding keeps |v| from reaching 0 (the square of 1e-12).
       constexpr fp64   gjk_touch_tolerance = 1e-24;
       constexpr uint32 gjk_max_iterations  = 128;
+
+      // How far apart two shapes at positions pa and pb may be computed and still count as
+      // touching: the rounding in their support values, at MPR's scale (64 ulps of the
+      // positions' size). An exact touch lands within it on either side, so without it a resting
+      // pair whose rounding happens to fall outside would read as apart, with no normal.
+      inline fp64 touch_slack( const vec3 &pa, const vec3 &pb ) {
+        return 64 * DBL_EPSILON * ( len( pa ) + len( pb ) + 1 );
+      }
 
       // A shape prepared for a query: its core without the radius, and its rotation as a matrix,
       // made once (the support function turns the direction in and the point out).
@@ -26173,7 +26184,9 @@ namespace styx {
           run.intersect = true;
         }
 
-        const fp64 rr = radius >= 0 ? radius * radius : 0;
+        // In the intersect mode, shapes within rounding of touching (touch_slack) intersect.
+        const fp64 reach = radius >= 0 ? radius + touch_slack( a.position, b.position ) : 0;
+        const fp64 rr    = reach * reach;
         while( !deep_start ) {
           if( vv <= gjk_touch_tolerance * largest ) {
             run.deep      = true;
@@ -26310,7 +26323,8 @@ namespace styx {
       res.point_a  = run.point_a - res.normal * a.core.radius;
       res.point_b  = run.point_b + res.normal * b.core.radius;
       res.distance = d - ( a.core.radius + b.core.radius );
-      res.status   = res.distance > 0 ? gjk_separated : gjk_shallow;
+      res.status = res.distance > helpers::touch_slack( sa.position, sb.position ) ? gjk_separated :
+                                                                                     gjk_shallow;
       return res;
     }
 
@@ -26343,9 +26357,10 @@ namespace styx {
     // off, and then the results are those of the exact shapes.
 
     enum contact_status : uint32 {
-      contact_separated = 0, // the shapes are apart: distance > 0
-      contact_shallow   = 1, // they overlap, the cores don't: distance <= 0 is minus the depth
-      contact_deep      = 2, // the cores overlap too; EPA found the depth
+      contact_separated = 0, // the shapes are apart: distance > 0, beyond rounding
+      contact_shallow   = 1, // they touch or overlap, the cores don't: distance <= 0 is minus the
+                             // depth (an exact touch may come out a few ulps above 0)
+      contact_deep = 2,      // the cores overlap too; EPA found the depth
     };
 
     // point_a - point_b == normal * distance, up to rounding, when the shapes overlap, and from
@@ -34686,7 +34701,9 @@ namespace styx {
       inline const mpr_core_run &mpr_core_outside(
         mpr_core_run &r, const gjk_vertex &v, const vec3 &n, uint32 last, fp64 radius
       ) {
-        const mpr_core_end end = mpr_far( dot( v.w, n ), n, radius ) ? mpr_core_far : mpr_core_near;
+        // within rounding of touching is never far (touch_slack, at the same scale as eps)
+        const mpr_core_end end =
+          mpr_far( dot( v.w, n ), n, radius + r.s.eps ) ? mpr_core_far : mpr_core_near;
         return mpr_core_finish( r, end, last, &v );
       }
 
@@ -34833,8 +34850,10 @@ namespace styx {
       res.point_a  = pa - res.normal * ra;
       res.point_b  = pb + res.normal * rb;
       res.distance = core - ( ra + rb );
-      res.status =
-        !run.deep ? ( res.distance > 0 ? contact_separated : contact_shallow ) : contact_deep;
+      res.status   = !run.deep ? ( res.distance > helpers::touch_slack( sa.position, sb.position ) ?
+                                     contact_separated :
+                                     contact_shallow ) :
+                                 contact_deep;
       return res;
     }
 
@@ -34899,8 +34918,8 @@ namespace styx {
       vec3 pb   = run.point_b;
       if( !run.deep ) {
         core = len( run.v );
-        if( core > ra + rb ) {
-          return res; // apart after all, within rounding of the radii
+        if( core > ra + rb + helpers::touch_slack( sa.position, sb.position ) ) {
+          return res; // apart after all
         }
         res.normal = run.v / core;
       } else {

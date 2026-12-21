@@ -576,5 +576,58 @@ namespace styx {
       );
       CHECK( scratch.pos() == 0 );
     }
+
+    // Shapes exactly touching are in contact, at any height (where rounding puts the computed gap
+    // a few ulps either side of 0), and apart by a little more than rounding they are not.
+    TEST_CASE( "contact: exactly touching shapes are in contact" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 ), arena( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         id = quat::identity();
+      vec3               cube[8];
+      for( int i = 0; i < 8; ++i ) {
+        cube[i] = vec3( i & 1 ? 0.5 : -0.5, i & 2 ? 0.5 : -0.5, i & 4 ? 0.5 : -0.5 );
+      }
+      const hull_data *h       = make_hull_data( cube, 8, arena, scratch ).hull;
+      const fp64       bases[] = { -3.5, 0, 0.5, 1.5, 2.5, 7.5, 1000.5 };
+      const fp64       gaps[]  = { 0, 1e-6 };
+      for( const fp64 y : bases ) {
+        const vec3  at( 0.25, y, -0.125 );
+        const shape below = make_box( at, id, vec3( 0.5, 0.5, 0.5 ) );
+        // each above `below`, its lowest point at the top face's height
+        const shape above[] = {
+          make_box( at + vec3( 0, 1, 0 ), id, vec3( 0.5, 0.5, 0.5 ) ),
+          make_box( at + vec3( 0.3, 1, 0.2 ), id, vec3( 0.5, 0.5, 0.5 ) ),
+          make_sphere( at + vec3( 0.1, 1, 0 ), 0.5 ),
+          make_segment( at + vec3( 0, 1, 0 ), id, 0.4, 0.1 ),
+          make_cylinder( at + vec3( 0, 1, 0 ), id, 0.5, 0.4 ),
+          make_hull( at + vec3( 0, 1, 0 ), id, h ),
+        };
+        for( const fp64 gap : gaps ) {
+          for( shape b : above ) {
+            b.position.y += gap;
+            INFO( "base " << y << " gap " << gap << " type " << b.core.type );
+            const contact_res c = contact( b, below, scratch );
+            const contact_res g = gjk_epa_contact( b, below, scratch );
+            if( gap == 0 ) {
+              CHECK( c.status != contact_separated );
+              CHECK( g.status != contact_separated );
+              CHECK( std::fabs( c.distance ) < 1e-12 );
+              CHECK( dot( c.normal, vec3( 0, 1, 0 ) ) > 0.999 );
+              CHECK( intersect( b, below ) );
+              CHECK( gjk_intersect( b, below ) );
+              CHECK( manifold( b, below, scratch ).count > 0 );
+              CHECK( cap_manifold( b, below, scratch ).count > 0 );
+            } else {
+              CHECK( c.status == contact_separated );
+              CHECK( g.status == contact_separated );
+              CHECK( !intersect( b, below ) );
+              CHECK( !gjk_intersect( b, below ) );
+              CHECK( manifold( b, below, scratch ).count == 0 );
+              CHECK( cap_manifold( b, below, scratch ).count == 0 );
+            }
+          }
+        }
+      }
+      CHECK( scratch.pos() == 0 );
+    }
   } // namespace contact_test
 } // namespace styx
