@@ -32,7 +32,7 @@ namespace solver {
     // solve each joint tree (bodies joined by ball joints and hinges) as one block per iteration:
     // one Newton step over all its bodies together, exact along the tree in linear time (leaves
     // eliminated towards the root, then back), rather than body by body
-    bool tree_solve = false;
+    bool tree_solve = true;
     // implicit midpoint for bodies moving smoothly: the solve finds the pose at the step's middle
     // (implicit Euler over h/2, rows evaluated there), then the step's end is twice as far and
     // the velocity 4 moved / h - v. No numerical damping for linear motion. Every body joined to
@@ -73,7 +73,7 @@ namespace solver {
     // with tree_solve: a joint tree that touches something steps by BDF2 too, except around an
     // impact (a contact that closes this step at more than impact_speed, or a hinge's active
     // limit), where the whole tree takes implicit Euler and BDF2 starts over
-    bool touch_bdf2   = false;
+    bool touch_bdf2   = true;
     fp64 impact_speed = 0.5; // m/s
     // the predicted angular velocity from Box3D's implicit gyroscopic step (for bodies far
     // enough from isotropic, as the soft step), not the angular velocity as it is
@@ -98,8 +98,9 @@ namespace solver {
     // alone, an alpha of 1: correcting it would turn into speed, which piles of links joined by
     // hinges fed on
     bool joints_projected = false;
-    // with friction per manifold, rolling resistance as the soft step's (its `rolling`, 0 there)
-    fp64   rolling                = 0.5;
+    // with friction per manifold, rolling resistance: a torque across the normal bounded by this
+    // times mu times the normal forces by the points' spread across its axis; 0 off
+    fp64   rolling                = 1;
     fp64   restitution_threshold  = 1; // m/s
     uint32 restitution_iterations = 2;
     // steps per frame, for an experiment: the frame's contacts are reused by each, their
@@ -414,7 +415,11 @@ namespace solver {
     // distance from the friction centre, and the bounds from the points' normal multipliers
     uint32 points;
     fp64   lever[4];
+    fp64   across[4][2]; // the points along the two tangents, from the friction centre
     fp64   bound_t, bound_w;
+    // a rolling row's bound: its square is this quadratic form in the torque's direction, over
+    // the tangents (0 0, 0 1, 1 1)
+    fp64 spread[3];
     // friction and rolling rows: how far back the pair's first point row is, and the rolling
     // row's share of the twist's bound
     uint32 back;
@@ -576,6 +581,19 @@ namespace solver {
     fp64 f[3];
   };
 
+  // The most a friction or rolling row holds along its tangents, for a force (or torque) f1, f2 of
+  // length l: the same in every direction for friction, the spread across it for rolling.
+  inline fp64 tangent_bound( const avbd_row &r, fp64 f1, fp64 f2, fp64 l ) {
+    if( r.kind != avbd_row_rolling ) {
+      return r.bound_t;
+    }
+    if( l == 0 ) {
+      return 0;
+    }
+    const fp64 square = r.spread[0] * f1 * f1 + 2 * r.spread[1] * f1 * f2 + r.spread[2] * f2 * f2;
+    return square > 0 ? std::sqrt( square ) / l : 0;
+  }
+
   // The force each row applies in the body solve: its stiffness times its value plus its
   // multiplier, held to its bounds (the normal pushes only; the tangents within the friction cone
   // of the normal's multiplier).
@@ -600,11 +618,12 @@ namespace solver {
       } break;
       case avbd_row_friction:
       case avbd_row_rolling: {
-        out.f[0]     = k[0] * e.c[0] + r.lambda[0];
-        out.f[1]     = k[1] * e.c[1] + r.lambda[1];
-        const fp64 l = std::sqrt( out.f[0] * out.f[0] + out.f[1] * out.f[1] );
-        if( l > r.bound_t ) {
-          const fp64 s = l > 0 ? r.bound_t / l : 0;
+        out.f[0]         = k[0] * e.c[0] + r.lambda[0];
+        out.f[1]         = k[1] * e.c[1] + r.lambda[1];
+        const fp64 l     = std::sqrt( out.f[0] * out.f[0] + out.f[1] * out.f[1] );
+        const fp64 bound = tangent_bound( r, out.f[0], out.f[1], l );
+        if( l > bound ) {
+          const fp64 s = l > 0 ? bound / l : 0;
           out.f[0] *= s;
           out.f[1] *= s;
         }
@@ -690,11 +709,12 @@ namespace solver {
       } break;
       case avbd_row_friction:
       case avbd_row_rolling: {
-        fp64       t1 = k[0] * e.c[0] + r.lambda[0];
-        fp64       t2 = k[1] * e.c[1] + r.lambda[1];
-        const fp64 l  = std::sqrt( t1 * t1 + t2 * t2 );
-        if( l > r.bound_t ) {
-          const fp64 s = l > 0 ? r.bound_t / l : 0;
+        fp64       t1    = k[0] * e.c[0] + r.lambda[0];
+        fp64       t2    = k[1] * e.c[1] + r.lambda[1];
+        const fp64 l     = std::sqrt( t1 * t1 + t2 * t2 );
+        const fp64 bound = tangent_bound( r, t1, t2, l );
+        if( l > bound ) {
+          const fp64 s = l > 0 ? bound / l : 0;
           t1 *= s;
           t2 *= s;
         } else {
@@ -717,14 +737,35 @@ namespace solver {
 
   // A friction row's bounds from its pair's points (the rows just before it): the tangents to mu
   // times the summed normal multipliers, the twist to mu times each one by its lever (Box3D's).
+  // A rolling row's is the scale times mu times the summed multipliers by the points' spread
+  // (root mean square, about their centre of force) across the axis of the torque: a box standing
+  // on its edge has all its points on the axis it tips about, and nothing there may brake it.
   inline void set_friction_bounds( avbd_row &f, const avbd_row *points ) {
-    fp64 total = 0, twist = 0;
+    fp64 total = 0, twist = 0, x = 0, y = 0;
     for( uint32 k = 0; k < f.points; ++k ) {
-      total += std::fabs( points[k].lambda[0] );
-      twist += std::fabs( points[k].lambda[0] ) * f.lever[k];
+      const fp64 push = std::fabs( points[k].lambda[0] );
+      total += push;
+      twist += push * f.lever[k];
+      x += push * f.across[k][0];
+      y += push * f.across[k][1];
     }
-    f.bound_t = f.kind == avbd_row_rolling ? f.scale * f.friction * twist : f.friction * total;
+    f.bound_t = f.friction * total;
     f.bound_w = f.friction * twist;
+    if( f.kind == avbd_row_rolling ) {
+      f.spread[0] = f.spread[1] = f.spread[2] = 0;
+      if( total > 0 ) {
+        x /= total;
+        y /= total;
+        const fp64 scale = f.scale * f.friction * f.scale * f.friction * total;
+        for( uint32 k = 0; k < f.points; ++k ) {
+          const fp64 push = std::fabs( points[k].lambda[0] ) * scale;
+          const fp64 u = f.across[k][0] - x, v = f.across[k][1] - y;
+          f.spread[0] += push * v * v;
+          f.spread[1] -= push * u * v;
+          f.spread[2] += push * u * u;
+        }
+      }
+    }
   }
 
   // The effective mass of a row with these Jacobians, from the bodies' inverse masses and world
@@ -909,8 +950,10 @@ namespace solver {
     }
     centre = c.m.count > 0 ? centre / fp64( c.m.count ) : ba.position;
     for( uint32 k = 0; k < c.m.count; ++k ) {
-      const vec3 d = ( c.m.points[k].point_a + c.m.points[k].point_b ) * 0.5 - centre;
-      r.lever[k]   = len( d - n * dot( d, n ) );
+      const vec3 d   = ( c.m.points[k].point_a + c.m.points[k].point_b ) * 0.5 - centre;
+      r.lever[k]     = len( d - n * dot( d, n ) );
+      r.across[k][0] = dot( d, r.axis[0] );
+      r.across[k][1] = dot( d, r.axis[1] );
     }
     // While the pair sticks, last step's anchors give the tangent offset and the arms, but only
     // while they are still near this step's centre: on a rolling body they have turned away from
@@ -946,6 +989,7 @@ namespace solver {
       }
     }
     r.bound_t = r.bound_w = 0;
+    r.spread[0] = r.spread[1] = r.spread[2] = 0;
     return r;
   }
 

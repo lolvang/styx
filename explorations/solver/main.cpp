@@ -665,6 +665,8 @@ namespace {
     fp64 end;           // the energy at the end, % of the start's
     fp64 own;           // the share of steps with a contact between two links, %
     fp64 second;        // the share of the links' steps by BDF2, %
+    fp64 pushed;        // scene 2: the boxes' most kinetic energy, % of the start's energy
+    fp64 fallen;        // scene 2: how many boxes ended at least half a metre lower
     fp64 twisted;       // with hinges: the worst angle between joined axes, degrees
   };
 
@@ -775,6 +777,16 @@ namespace {
       score.rise            = std::fmax( score.rise, 100 * ( e - low ) / e0 );
       score.gap             = std::fmax( score.gap, joint_gap_mm( s ) );
       score.mean += 100 * e / e0 / total;
+      if( scene == 2 ) {
+        fp64 kinetic = 0, fallen = 0;
+        for( uint32 i = 1; i <= 5; ++i ) {
+          const body &b = s.w.bodies[i];
+          kinetic += 0.5 * dot( b.velocity, b.velocity ) / b.inverse_mass + turning_energy( b );
+          fallen += b.position.y < fp64( i ) - 1 ? 1 : 0;
+        }
+        score.pushed = std::fmax( score.pushed, 100 * kinetic / e0 );
+        score.fallen = fallen;
+      }
       score.twisted = std::fmax( score.twisted, hinge_error_deg( s ).misaligned );
       const contact_set &cs = s.c[s.current];
       bool               own = false;
@@ -825,10 +837,10 @@ namespace {
       { { "fine: soft step at 960 Hz", solver_soft, 0, false, false, 0, false, 0, 960 }, false },
       { { "soft step", solver_soft, 0, false, false, 0, false, 0, 60 }, false },
       { { "implicit Euler", solver_avbd, 0, false, false, 0.2, false, 0, 60 }, false },
-      { { "default", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, false },
-      { { "default, joints not projected", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, true },
+      { { "tree solve only while free", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, false },
+      { { "same, joints not projected", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, true },
       { { "tree solve while touching", solver_avbd, 4, true, false, 0.2, false, 0, 60 }, false },
-      { { "tree solve and BDF2 (touchbdf2)", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 }, false },
+      { { "default", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 }, false },
     };
     const uint32 passes = project_overrides.joint_passes;
     const bool   hinges = touch_hinges;
@@ -859,10 +871,10 @@ namespace {
     const touch_setup setups[] = {
       { "soft step", solver_soft, 0, false, false, 0, false, 0, 60 },
       { "implicit Euler", solver_avbd, 0, false, false, 0.2, false, 0, 60 },
-      { "free 4, touching by the sweep (the default)", solver_avbd, 4, false, false, 0.2, false, 0, 60 },
+      { "free 4, touching by the sweep", solver_avbd, 4, false, false, 0.2, false, 0, 60 },
       { "free 4, touching by tree solve", solver_avbd, 4, true, false, 0.2, false, 0, 60 },
       { "same, BDF2 but at impacts over 0.25 m/s", solver_avbd, 4, true, false, 0.2, true, 0.25, 60 },
-      { "same, over 0.5 m/s", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 },
+      { "same, over 0.5 m/s (the default)", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 },
       { "same, over 1 m/s", solver_avbd, 4, true, false, 0.2, true, 1, 60 },
       { "same, no impact test", solver_avbd, 4, true, false, 0.2, true, 1e9, 60 },
       { "fine: soft step at 960 Hz", solver_soft, 0, false, false, 0, false, 0, 960 },
@@ -909,6 +921,8 @@ namespace {
           mean.mean += r.mean / runs;
           mean.end += r.end / runs;
           mean.own += r.own / runs;
+          mean.pushed += r.pushed / runs;
+          mean.fallen += r.fallen / runs;
           mean.twisted += r.twisted / runs;
           mean.second += r.second / runs;
           most.gap   = std::fmax( most.gap, r.gap );
@@ -922,6 +936,11 @@ namespace {
         );
         if( scene == 0 ) {
           std::printf( " chain off %.2f %%, stack moved %.3f mm |", mean.off, mean.stack );
+        }
+        if( scene == 2 ) {
+          std::printf(
+            " boxes' most energy %.2f %%, %.1f of 5 fell |", mean.pushed, mean.fallen
+          );
         }
         if( touch_hinges ) {
           std::printf( " hinge axes %.2f degrees apart |", mean.twisted );
@@ -1348,6 +1367,68 @@ namespace {
       "| %s | %.0f | %.1f | %.2f | %.2f | %.2f | %.3f | %.3f | %.2f |\n", kind_name( kind ), spin,
       mu, turned * deg, s.expected * deg, std::fabs( turned - s.expected ) * deg, stop, law,
       1000 * std::hypot( b.position.x - p0.x, b.position.z - p0.z )
+    );
+  }
+
+  // ---- Boxes tipping about an edge ----
+
+  // Whether `boxes` 1 m cubes on top of each other, turning as one block about a bottom edge at
+  // `omega` rad/s, fall over.
+  bool tips_over( manifold_kind kind, uint32 boxes, fp64 omega ) {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( 8, 64, kind, arena );
+    apply_mode( s );
+    add_ground( s, scratch );
+    const uint32 first = s.w.count;
+    for( uint32 i = 0; i < boxes; ++i ) {
+      add_body(
+        s.w, make_box( vec3( 0, 0.5 + i, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000,
+        scratch
+      );
+    }
+    for( uint32 i = 0; i < steps_of( 0.5 ); ++i ) {
+      step( s, scratch );
+    }
+    for( uint32 i = 0; i < boxes; ++i ) {
+      body &b            = s.w.bodies[first + i];
+      b.angular_velocity = vec3( 0, 0, omega );
+      b.velocity         = cross( b.angular_velocity, b.position - vec3( -0.5, 0, 0 ) );
+    }
+    for( uint32 i = 0; i < steps_of( 6 ); ++i ) {
+      step( s, scratch );
+    }
+    const vec3 top = s.w.bodies[first + boxes - 1].position;
+    return top.y < fp64( boxes ) - 0.8 || std::fabs( top.x ) > 0.5;
+  }
+
+  void run_tip( manifold_kind kind, uint32 boxes, bool header ) {
+    if( header ) {
+      std::printf(
+        "\n### Boxes tipping about an edge\n\nOne 1 m box, or three on top of each other, set "
+        "turning as one block about a bottom edge. Falls: the slowest turning that tips it over, "
+        "in rad/s, against the law, enough energy to lift the centre over the edge, and off by "
+        "the difference in %%, closest to 0 is best: above it something brakes the tipping.\n\n"
+        "| solver, manifold, contacts | boxes | falls rad/s | law rad/s | off %% |\n"
+        "|---|---:|---:|---:|---:|\n"
+      );
+    }
+    fp64 stays = 0.2, falls = 6;
+    for( int i = 0; i < 11; ++i ) {
+      const fp64 omega = ( stays + falls ) / 2;
+      if( tips_over( kind, boxes, omega ) ) {
+        falls = omega;
+      } else {
+        stays = omega;
+      }
+    }
+    // the block's half height, the centre's distance from the edge, the inertia about it per mass
+    const fp64 half = fp64( boxes ) / 2, reach = std::hypot( half, 0.5 );
+    const fp64 inertia = ( 1 + 4 * half * half ) / 12 + reach * reach;
+    const fp64 law     = std::sqrt( 2 * 10 * ( reach - half ) / inertia );
+    std::printf(
+      "| %s | %u | %.3f | %.3f | %.1f |\n", kind_name( kind ), boxes, falls, law,
+      100 * ( falls / law - 1 )
     );
   }
 
@@ -1863,7 +1944,7 @@ namespace {
 
   // The scenes' names; every other argument is an option.
   const char *scene_names[] = { "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
-                                "slope",  "slide",  "whirl",   "roll",   "hinge",
+                                "slope",  "slide",  "whirl",   "tip",   "roll",   "hinge",
                                 "spring", "piles",  "overlap", "bounce", "hulls",
                                 "rows",   "params", "sweep",   "fair" };
 
@@ -2147,6 +2228,9 @@ int main( int argc, char **argv ) {
     if( std::strcmp( argv[i], "midpoint" ) == 0 ) {
       avbd_overrides.midpoint = true;
     }
+    if( std::strcmp( argv[i], "notouchtree" ) == 0 ) {
+      avbd_overrides.touch_bdf2 = avbd_overrides.tree_solve = false;
+    }
     if( std::strcmp( argv[i], "touchbdf2" ) == 0 ) {
       avbd_overrides.touch_bdf2 = avbd_overrides.tree_solve = true;
     }
@@ -2371,6 +2455,17 @@ int main( int argc, char **argv ) {
           for( int v = solver_first; v < solver_end; ++v ) {
             solver_now = solvers[v];
             run_roll( kinds[k], e == 1, m == 0 && e == 0 && k == 0 && v == solver_first );
+          }
+        }
+      }
+    }
+    if( wants( argc, argv, "tip" ) ) {
+      bool header = true;
+      for( int k = 0; k < 2; ++k ) {
+        for( uint32 boxes = 1; boxes <= 3; boxes += 2 ) {
+          for( int v = solver_first; v < solver_end; ++v ) {
+            solver_now = solvers[v];
+            run_tip( kinds[k], boxes, m == 0 && k == 0 && boxes == 1 && v == solver_first );
           }
         }
       }
