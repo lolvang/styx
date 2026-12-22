@@ -11,9 +11,10 @@
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
-// ratio, slope, slide, whirl, overlap, bounce, hulls (hull stacks) or rows (hulls on the ground),
-// runs it alone; none runs them all. "quick" shortens the runs and the pyramid (for a smoke test);
-// "soft" or "avbd" runs one solver core only. The other options are listed in the README.
+// ratio, slope, slide, whirl, roll, overlap, bounce, hulls (hull stacks) or rows (hulls on the
+// ground), runs it alone; none runs them all. "quick" shortens the runs and the pyramid (for a
+// smoke test); "soft" or "avbd" runs one solver core only. The other options are listed in the
+// README.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -309,6 +310,57 @@ namespace {
       "| %s | %.0f | %.1f | %.4f | %.4f | %.1f | %.3f | %.3f | %.2f | %.3f |\n", kind_name( kind ),
       speed, mu, went, s.expected, 1000 * std::fabs( went - s.expected ), stop, law,
       1000 * std::fabs( b.position.z - p0.z ), std::fabs( turn )
+    );
+  }
+
+  // ---- Rolling balls ----
+
+  void run_roll( manifold_kind kind, bool ellipsoid, bool header ) {
+    const fp64 degrees = 20, mu = 0.6, seconds = 2, speed = 5, flat_seconds = 4;
+    if( header ) {
+      std::printf(
+        "\n### Balls rolling\n\nA ball of radius 0.5 m, a sphere or a round ellipsoid (the cap "
+        "manifold gives it a patch). Slope: "
+        "from rest on a slope of 20 degrees with mu 0.6 for 2 s; roll: how far it went, in m, "
+        "against rolling without slipping from its own inertia, and off by the difference in %%. "
+        "Flat: rolling along the ground at 5 m/s for 4 s; kept: its speed at the end in %% of the "
+        "start (100 is right, rolling loses nothing); slip: its speed less its spin times its "
+        "radius, in %% of its speed. Lower is better for off and slip.\n\n| ball | solver, "
+        "manifold, contacts | roll m | law m | off %% | kept %% | slip %% |\n"
+        "|---|---|---:|---:|---:|---:|---:|\n"
+      );
+    }
+    fp64 rolled = 0, law = 0, kept = 0, slip = 0;
+    {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+        scratch( 1 << 20, 1 << 20, 1ull << 30 );
+      sim s = make_sim( 8, 64, kind, arena );
+      apply_mode( s );
+      scene_roll_slope( s, ellipsoid, degrees, mu, seconds, scratch );
+      const vec3 p0       = s.w.bodies[s.watch[0]].position;
+      const quat tilt     = quat::rotation_z( degrees * 3.14159265358979323846 / 180 );
+      const vec3 downhill = rotate( vec3( -1, 0, 0 ), tilt );
+      run_steps( s, steps_of( seconds ), scratch );
+      rolled = dot( s.w.bodies[s.watch[0]].position - p0, downhill );
+      law    = s.expected;
+    }
+    {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+        scratch( 1 << 20, 1 << 20, 1ull << 30 );
+      sim s = make_sim( 8, 64, kind, arena );
+      apply_mode( s );
+      scene_roll_flat( s, ellipsoid, speed, scratch );
+      run_steps( s, steps_of( flat_seconds ), scratch );
+      const body &b = s.w.bodies[s.watch[0]];
+      kept          = 100 * b.velocity.x / speed;
+      slip          = b.velocity.x != 0 ?
+                        100 * std::fabs( b.velocity.x + b.angular_velocity.z * s.expected ) /
+                          std::fabs( b.velocity.x ) :
+                        0;
+    }
+    std::printf(
+      "| %s | %s | %.4f | %.4f | %.2f | %.2f | %.2f |\n", ellipsoid ? "ellipsoid" : "sphere",
+      kind_name( kind ), rolled, law, 100 * std::fabs( rolled - law ) / law, kept, slip
     );
   }
 
@@ -809,7 +861,7 @@ namespace {
     print_avbd_measures( "derived, stiffness per row", measure_avbd( o ) );
     o.per_side = 1;
     print_avbd_measures( "derived, per side by mass", measure_avbd( o ) );
-    o.per_side   = 2;
+    o.per_side   = 3;
     o.beta_scale = 10;
     print_avbd_measures( "derived, ramp 10", measure_avbd( o ) );
     o.beta_scale = 1e4;
@@ -844,9 +896,9 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack", "pyramid", "chain",   "ratio",
-                                "slope",  "slide", "whirl",   "overlap", "bounce",
-                                "hulls",  "rows",  "params",  "sweep",   "fair" };
+  const char *scene_names[] = { "basics", "stack",  "pyramid", "chain",   "ratio",  "slope",
+                                "slide",  "whirl",  "roll",    "overlap", "bounce", "hulls",
+                                "rows",   "params", "sweep",   "fair" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -1017,6 +1069,19 @@ int main( int argc, char **argv ) {
       solver_first = 1;
       solver_end   = 2;
     }
+    if( std::strncmp( argv[i], "rolling=", 8 ) == 0 ) {
+      overrides.rolling      = std::atof( argv[i] + 8 );
+      avbd_overrides.rolling = overrides.rolling;
+    }
+    if( std::strncmp( argv[i], "softrolling=", 12 ) == 0 ) {
+      overrides.rolling = std::atof( argv[i] + 12 );
+    }
+    if( std::strncmp( argv[i], "avbdrolling=", 12 ) == 0 ) {
+      avbd_overrides.rolling = std::atof( argv[i] + 12 );
+    }
+    if( std::strncmp( argv[i], "stickreach=", 11 ) == 0 ) {
+      avbd_overrides.stick_reach = std::atof( argv[i] + 11 );
+    }
     if( std::strcmp( argv[i], "manifoldfriction" ) == 0 ) {
       avbd_overrides.friction_per_manifold = true;
     }
@@ -1177,6 +1242,16 @@ int main( int argc, char **argv ) {
           for( int v = solver_first; v < solver_end; ++v ) {
             solver_now = solvers[v];
             run_deep( kinds[k], depths[r], m == 0 && k == 0 && r == 0 && v == solver_first );
+          }
+        }
+      }
+    }
+    if( wants( argc, argv, "roll" ) ) {
+      for( int e = 0; e < 2; ++e ) {
+        for( int k = 0; k < 2; ++k ) {
+          for( int v = solver_first; v < solver_end; ++v ) {
+            solver_now = solvers[v];
+            run_roll( kinds[k], e == 1, m == 0 && e == 0 && k == 0 && v == solver_first );
           }
         }
       }

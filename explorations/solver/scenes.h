@@ -421,4 +421,48 @@ namespace solver {
       );
     }
   }
+
+  // ---- Rolling balls ----
+
+  // A ball of radius 0.5 m: a sphere (a point with a radius), or with `ellipsoid` a round
+  // ellipsoid, which takes the general convex path and so the cap manifold's patch.
+  inline shape make_ball( const vec3 &position, bool ellipsoid ) {
+    return ellipsoid ? make_ellipsoid( position, quat::identity(), vec3( 0.5, 0.5, 0.5 ), 0 ) :
+                       make_sphere( position, 0.5 );
+  }
+
+  // The ball resting on a slope of `degrees` with friction mu, from rest; watches it. expected:
+  // the distance it rolls in `seconds` without slipping, a = g sin / ( 1 + I / ( m r^2 ) ) from its
+  // own inertia.
+  inline void scene_roll_slope(
+    sim &s, bool ellipsoid, fp64 degrees, fp64 mu, fp64 seconds, mem::arena_ref scratch
+  ) {
+    const fp64   a    = degrees * 3.14159265358979323846 / 180;
+    const quat   tilt = quat::rotation_z( a );
+    const vec3   n    = rotate( vec3( 0, 1, 0 ), tilt );
+    const uint32 slope =
+      add_body( s.w, make_box( -n * 0.5, tilt, vec3( 20, 0.5, 5 ) ), 0, scratch );
+    const fp64   r             = 0.5;
+    const uint32 ball          = add_body( s.w, make_ball( n * r, ellipsoid ), 1000, scratch );
+    s.w.bodies[slope].friction = mu;
+    s.w.bodies[ball].friction  = mu;
+    s.watch[s.watch_count++]   = ball;
+    const body &b              = s.w.bodies[ball];
+    const fp64  m              = 1 / b.inverse_mass;
+    const fp64  acc =
+      len( s.w.gravity ) * std::sin( a ) / ( 1 + b.inertia_local( 2, 2 ) / ( m * r * r ) );
+    s.expected = 0.5 * acc * seconds * seconds;
+  }
+
+  // The same ball rolling along the ground at `speed` m/s from x = -20, spinning to match;
+  // watches it. expected: its radius, for the slip.
+  inline void scene_roll_flat( sim &s, bool ellipsoid, fp64 speed, mem::arena_ref scratch ) {
+    add_ground( s, scratch );
+    const fp64   r    = 0.5;
+    const uint32 ball = add_body( s.w, make_ball( vec3( -20, r, 0 ), ellipsoid ), 1000, scratch );
+    s.w.bodies[ball].velocity         = vec3( speed, 0, 0 );
+    s.w.bodies[ball].angular_velocity = vec3( 0, 0, -speed / r );
+    s.watch[s.watch_count++]          = ball;
+    s.expected                        = r;
+  }
 } // namespace solver

@@ -67,11 +67,14 @@ namespace solver {
     // tangents, and the twist impulse about the normal
     vec3 friction_impulse;
     fp64 twist_impulse;
+    vec3 rolling_impulse; // the soft step's rolling resistance, a world vector across the normal
     // AVBD's friction per manifold: the tangent multipliers as a world vector, the twist's, the
     // stiffnesses per side, and the anchors in each body's frame while the pair sticks
     vec3 avbd_lambda_t;
     fp64 avbd_lambda_w;
     fp64 avbd_penalty[2][3];
+    vec3 avbd_lambda_r; // the rolling row's multipliers, a world vector across the normal
+    fp64 avbd_rolling_penalty[2][2];
     vec3 avbd_anchor_a, avbd_anchor_b;
     bool avbd_stuck;
   };
@@ -88,6 +91,12 @@ namespace solver {
     c.avbd_anchor_a = old != nullptr ? old->avbd_anchor_a : vec3( 0, 0, 0 );
     c.avbd_anchor_b = old != nullptr ? old->avbd_anchor_b : vec3( 0, 0, 0 );
     c.avbd_stuck    = old != nullptr ? old->avbd_stuck : false;
+    c.avbd_lambda_r = old != nullptr ? old->avbd_lambda_r : vec3( 0, 0, 0 );
+    for( int side = 0; side < 2; ++side ) {
+      for( int k = 0; k < 2; ++k ) {
+        c.avbd_rolling_penalty[side][k] = old != nullptr ? old->avbd_rolling_penalty[side][k] : 0;
+      }
+    }
   }
 
   struct contact_set {
@@ -152,6 +161,7 @@ namespace solver {
     }
     c.friction_impulse = old.friction_impulse;
     c.twist_impulse    = old.twist_impulse;
+    c.rolling_impulse  = old.rolling_impulse;
     carry_avbd_friction( c, &old );
   }
 
@@ -235,6 +245,7 @@ namespace solver {
           }
           c.friction_impulse = vec3( 0, 0, 0 );
           c.twist_impulse    = 0;
+          c.rolling_impulse  = vec3( 0, 0, 0 );
           carry_avbd_friction( c, nullptr );
           counts.points += m.count;
         }

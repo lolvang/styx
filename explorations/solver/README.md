@@ -23,7 +23,7 @@ python msvc.py explore solver
 
 With no scene named it runs them all, each with both solvers, both manifolds (face and cap) and
 both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a landing),
-`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `overlap` (a box
+`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `roll` (balls rolling), `overlap` (a box
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), and `fair` (both solvers at the same solver time);
@@ -36,11 +36,15 @@ substeps=N hertz=X damping=X notwist     the soft step's options
 iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
 alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived set's scales)
 post nostick             AVBD post stabilised; its points not keeping their anchors
-perside=0|1|2            AVBD's stiffness per row, per side by mass, per side by mass over row count (default)
+perside=0..5             AVBD's stiffness per row (0), per side by mass (1), and over: its row count (2), its
+                         neighbouring bodies (3, default), a load-weighted share (4), the cap only (5)
+rolling=X                rolling resistance on the per-manifold friction, both solvers; softrolling=X and
+                         avbdrolling=X set one (default 0 in the soft step, off; 0.5 in AVBD)
+stickreach=X             how near the friction centre AVBD's sticking anchors must stay, m (default 0.01)
 budget=x                 the fair table at x seconds of solver time per simulated second only
 hertzshare=f             the soft step's contact frequency f times the substep rate, joints 2f
 staticslast/nostaticslast  AVBD sweeps bodies touching a static body last (default on)
-manifoldfriction/pointfriction  AVBD's friction per manifold with a twist row, or a cone per point (default)
+manifoldfriction/pointfriction  AVBD's friction per manifold with twist and rolling rows (default), or a cone per point
 restitution/norestitution  AVBD's restitution pass (default on)
 gyro/nogyro exact/noexact  AVBD's gyroscopic step and exact rotations (default on)
 avbdsteps=N              AVBD steps per frame (contacts reused, so for joint scenes only)
@@ -826,6 +830,116 @@ manifold creep: their several cap points' cones also resisted rolling, which one
 the centre does not. The soft step creeps there too (0.6 mm, 6.3 mm in slop mode), so it is the
 model, not the port. It stays off by default; the per-side share (step 1.5) and a rolling term
 are the places to look before switching it on.
+
+---
+
+### The per-side share, refined
+
+The per-side stiffness divided each body's effective mass by its number of rows, so a box resting
+on the ground with four points took a quarter of the stiffness of one resting on a single point.
+Three alternatives (`perside=3` to `5`): the count of neighbouring bodies in place of rows; a
+share weighted half by each row's multiplier from the last step and half by count; and the
+effective mass along each row alone, with only the cap divided by the row count.
+
+| AVBD, speculative | rows (2) | neighbours (3) | load (4) | cap only (5) |
+|---|---:|---:|---:|---:|
+| stack | 0.004 | 0.010 | 0.082 | 0.022 |
+| pyramid | 1.009 | 0.887 | 0.626 | 20.5 |
+| 1:1000, light box | 0.165 | 0.082 | 0.162 | 0.077 |
+| chain 1:1, energy % | -55.0 | -55.0 | -51.9 | -59.2 |
+| noisy box stack, face | 11.6 | 2.62 | 1.02 | 1.96 |
+| prism stack, face | 2.03 | 0.052 | 2.92 | 0.096 |
+| prism stack, face, slop | 0.59 | 0.042 | 3.42 | 2.06 |
+| sphere row, cap | 0.028 | 0.430 | 0.013 | 0.430 |
+| cube cloud row, cap, slop | 1.59 | 0.24 | 0.22 | 0.24 |
+
+Legend: the watched body's drift over 10 s in mm (1:1000: the light box's), lower is better; the
+chain row is its energy change in %, nearer 0 is better.
+
+The neighbour count is the default now: it holds the stack and the pyramid, halves the 1:1000
+sag, and cuts the face hull stacks' creep 4 to 40 times. The chain is unchanged (each link has as
+many neighbours as joints). The cap-only share loses the pyramid, and the load share the prism
+stack. Two costs: the same-cost pyramid at x 0.03 fails at its 2 iterations (376 mm, from 9.9),
+and the spun box on point friction turns too far, 17 degrees at 10 rad/s (from 1.5): four
+points on one neighbour now each get the whole body's stiffness, and their cones stop the spin
+later.
+
+---
+
+### Rolling resistance
+
+Friction per manifold let the cap manifold's curved hulls creep, in both solvers. A rolling row
+(`rolling=X`) holds the relative rotation across the normal, bounded by X times mu times the
+points' normal forces by their distance from the friction centre (the twist's bound):
+
+| rows on the cap manifold, friction per manifold | rolling 0 | 0.25 | 0.5 | 1 |
+|---|---:|---:|---:|---:|
+| soft, sphere row | 0.590 | 0.000 | 0.000 | 0.000 |
+| AVBD, sphere row | 1.272 | 0.069 | 0.090 | 0.107 |
+| soft, cube cloud row | 0.000 | 0.000 | 0.000 | 0.000 |
+| AVBD, cube cloud row | 13.24 | 0.081 | 0.090 | 0.112 |
+
+Legend: drift over 10 s in mm, lower is better; speculative contacts.
+
+Both solvers then hold, so the creep was the model's missing rolling term; AVBD keeps about
+0.1 mm of its own. On AVBD with friction per manifold and rolling 0.5, against its point friction,
+the stack is unchanged, the pyramid 0.84 mm (0.89), the spun box 1.6 degrees off at 10 rad/s
+(17.4), the slide 75 mm short at 10 m/s (95) and the sphere row 0.09 mm (0.43); the prism stack
+creeps 0.26 mm (0.05). In the soft step, rolling fights the normals on flat faces, which already
+hold tipping: its stack creeps 13.6 mm (2.0) and the cap manifold's 47.6 mm (1.7). It stays off in
+the soft step; AVBD takes it by default (next section). A rolling ball on a single point is unaffected (its lever is 0); a sphere on the
+cap manifold would roll slower.
+
+---
+
+### AVBD's friction: per manifold with rolling, and rolling balls
+
+AVBD now uses friction per manifold with rolling 0.5 by default. A new scene, `roll`, checks that
+the rolling row does not brake real rolling: a ball of radius 0.5 m, a sphere (a point with a
+radius) or a round ellipsoid, rolls down a slope of 20 degrees from rest for 2 s, and rolls along
+the ground at 5 m/s for 4 s.
+
+The scene found a fault in the per-manifold row as first built: while a pair stuck, the row moved
+its arms to last step's anchors, which on a rolling ball have turned away from the contact, so
+the tangent force torqued against the roll (4.2% short on the slope, 3% of the speed lost on the
+ground, with or without rolling). The anchors are now kept, for the offset and the arms, only
+while both are within 1 cm of this step's friction centre (`stickreach=`); a rolling ball's move
+about 8 cm a step at 5 m/s and are released, a resting box keeps them.
+
+| ball, solver, friction | slope off % | ground kept % | slip % |
+|---|---:|---:|---:|
+| soft step | 0.24 | 99.94 | 0.21 |
+| AVBD, per point | 1.33 | 100.00 | 0.00 |
+| AVBD, per manifold, anchors always kept | 4.24 | 96.99 | 0.00 |
+| AVBD, per manifold, rolling 0.5, stick reach 1 cm | 0.83 | 100.00 | 0.00 |
+
+Legend: slope off is the distance rolled against rolling without slipping, in %, lower is better;
+kept is the speed after 4 s on the ground in % of the start, 100 is right; slip is the speed less
+the spin times the radius in % of the speed, lower is better; face manifold, speculative
+contacts. The sphere and the round ellipsoid give the same numbers: on flat ground the ellipsoid
+also gets one point, so the rolling row (bounded by the points' spread) never acts on either.
+
+Leaving rows whose bound is 0 out of the body solve was tried as well: it did nothing for the
+roll once the anchors were released and let the cube clouds creep (0.4 to 16 mm in slop mode),
+so it was dropped.
+
+| AVBD | per point | per manifold, rolling 0.5 |
+|---|---:|---:|
+| stack drift mm | 0.010 | 0.010 |
+| pyramid drift mm | 0.887 | 0.840 |
+| spun box at 10 rad/s, mu 0.3, off deg | 17.37 | 1.55 |
+| slide at 10 m/s, mu 0.3, off mm | 94.9 | 75.4 |
+| noisy box stack, face, drift mm | 2.62 | 0.27 |
+| prism stack, face, slop, drift mm | 0.04 | 0.31 |
+| sphere row, cap, drift mm | 0.43 | 0.07 |
+| cube cloud row, cap, slop, drift mm | 0.24 | 0.61 |
+| slope at mu 0.9, slid / law | 1.003 | 1.007 |
+
+Legend: drift over 10 s in mm, lower is better; speculative contacts but where slop is named; the
+slope row is the distance slid over the law's, 1 is right.
+
+The same-cost pyramid at x 0.1 is 1.48 mm with 9 iterations against 0.89 with 10: the rolling
+rows take back the time friction per manifold saved.
 
 ---
 

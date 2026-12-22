@@ -25,8 +25,11 @@ namespace solver {
     // The overlap a contact keeps: 0 with speculative contacts (they are solved to touching);
     // without them, Box2D v2's slop, so resting shapes stay overlapping and keep their contact.
     bool twist = true; // the twist row; off for an experiment
-    fp64 slop  = 0;
-    fp64 reach = speculative; // the contact source's reach, also for the friction centre
+    // rolling resistance: a torque across the normal bounded by this times mu times the points'
+    // normal impulses by their distance from the friction centre (as the twist's); 0 off
+    fp64 rolling = 0;
+    fp64 slop    = 0;
+    fp64 reach   = speculative; // the contact source's reach, also for the friction centre
   };
 
   // A spring as Box2D makes it from a frequency and a damping ratio for a substep of h.
@@ -101,6 +104,8 @@ namespace solver {
     fp64 tangent_mass[2][2]; // the inverse of the 2x2 effective mass
     fp64 friction_impulse[2];
     fp64 twist_mass, twist_impulse;
+    fp64 rolling_mass[2];
+    vec3 rolling_impulse;
   };
 
   struct joint_row {
@@ -212,6 +217,12 @@ namespace solver {
     const fp64 kt         = dot( n, ba.inverse_inertia * n ) + dot( n, bb.inverse_inertia * n );
     r.twist_mass          = kt > 0 ? 1 / kt : 0;
     r.twist_impulse       = o.warm_start ? c.twist_impulse : 0;
+    for( int i = 0; i < 2; ++i ) {
+      const fp64 kr =
+        dot( t[i], ba.inverse_inertia * t[i] ) + dot( t[i], bb.inverse_inertia * t[i] );
+      r.rolling_mass[i] = kr > 0 && o.rolling > 0 ? 1 / kr : 0;
+    }
+    r.rolling_impulse = o.warm_start && o.rolling > 0 ? c.rolling_impulse : vec3( 0, 0, 0 );
     return r;
   }
 
@@ -223,7 +234,7 @@ namespace solver {
     }
     const vec3 f = r.t1 * r.friction_impulse[0] + r.t2 * r.friction_impulse[1];
     apply_impulse( ba, bb, r.centre_a, r.centre_b, f );
-    const vec3 tw       = r.normal * r.twist_impulse;
+    const vec3 tw       = r.normal * r.twist_impulse + r.rolling_impulse;
     ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * tw;
     bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * tw;
   }
@@ -262,7 +273,7 @@ namespace solver {
   }
 
   // Twist, then friction at the centre, each bounded by the normal impulses.
-  inline void solve_friction( world &w, contact_row &r, bool twist ) {
+  inline void solve_friction( world &w, contact_row &r, bool twist, fp64 rolling ) {
     body &ba           = w.bodies[r.a];
     body &bb           = w.bodies[r.b];
     fp64  total_normal = 0, total_twist = 0;
@@ -278,6 +289,21 @@ namespace solver {
       const vec3 tw       = r.normal * ( r.twist_impulse - old );
       ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * tw;
       bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * tw;
+    }
+    if( rolling > 0 ) {
+      const vec3 dw   = bb.angular_velocity - ba.angular_velocity;
+      const vec3 old  = r.rolling_impulse;
+      vec3       next = old - r.t1 * ( r.rolling_mass[0] * dot( dw, r.t1 ) ) -
+                        r.t2 * ( r.rolling_mass[1] * dot( dw, r.t2 ) );
+      const fp64 most = rolling * r.friction * total_twist;
+      const fp64 l    = len( next );
+      if( l > most ) {
+        next = next * ( most / l );
+      }
+      r.rolling_impulse   = next;
+      const vec3 dr       = next - old;
+      ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * dr;
+      bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * dr;
     }
     {
       const vec3 dv = velocity_at( bb, r.centre_b ) - velocity_at( ba, r.centre_a );
@@ -428,7 +454,7 @@ namespace solver {
       }
       for( uint32 i = 0; i < cs.count; ++i ) {
         solve_normals( w, st, rows[i], inv_h, o.push_out, o.slop, false );
-        solve_friction( w, rows[i], o.twist );
+        solve_friction( w, rows[i], o.twist, o.rolling );
       }
     }
     for( uint32 it = 0; it < o.restitution_iterations; ++it ) {
@@ -443,7 +469,8 @@ namespace solver {
       }
       c.friction_impulse =
         rows[i].t1 * rows[i].friction_impulse[0] + rows[i].t2 * rows[i].friction_impulse[1];
-      c.twist_impulse = rows[i].twist_impulse;
+      c.twist_impulse   = rows[i].twist_impulse;
+      c.rolling_impulse = rows[i].rolling_impulse;
     }
     for( uint32 i = 0; i < js.count; ++i ) {
       js.items[i].impulse = jrows[i].impulse;

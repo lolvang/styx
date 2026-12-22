@@ -38,7 +38,13 @@ namespace solver {
     bool statics_last = true;
     // friction per manifold (two tangents at the friction centre and a twist row, Box3D's), not
     // a cone per point
-    bool   friction_per_manifold  = false;
+    bool friction_per_manifold = true;
+    // friction per manifold: a sticking pair keeps last step's anchors (its offset and its arms)
+    // only while both are within this of the friction centre; a rolling body's anchors turn away
+    // from the contact, so it is released (0 always keeps them), m
+    fp64 stick_reach = 0.01;
+    // with friction per manifold, rolling resistance as the soft step's (its `rolling`, 0 there)
+    fp64   rolling                = 0.5;
     fp64   restitution_threshold  = 1; // m/s
     uint32 restitution_iterations = 2;
     // steps per frame, for an experiment: the frame's contacts are reused by each, their
@@ -58,8 +64,11 @@ namespace solver {
     bool stick = true;
     // the derived set's stiffness per side of a row (each body's own effective mass, so a heavy
     // body sees a stiffness in its own units), one multiplier still per row: 0 off (the row's
-    // effective mass for both), 1 by each side's mass, 2 by each side's mass over its row count
-    uint32 per_side = 2;
+    // effective mass for both), 1 by each side's mass, 2 by each side's mass over its row count,
+    // and step 4's alternatives to the count: 3 over its neighbouring bodies, 4 over a share
+    // weighted half by the rows' last multipliers and half by count, 5 the cap alone over the
+    // row count
+    uint32 per_side = 3;
     // the overlap a contact keeps, as the soft step's
     fp64 slop = 0;
   };
@@ -218,6 +227,8 @@ namespace solver {
     avbd_row_ball    = 1, // a ball joint: the anchors' difference along x, y and z
     // friction per manifold: two tangents at the friction centre, and the twist about the normal
     avbd_row_friction = 2,
+    // rolling resistance per manifold: the relative rotation across the normal (two rows)
+    avbd_row_rolling = 3,
   };
 
   struct avbd_row {
@@ -253,6 +264,10 @@ namespace solver {
     uint32 points;
     fp64   lever[4];
     fp64   bound_t, bound_w;
+    // friction and rolling rows: how far back the pair's first point row is, and the rolling
+    // row's share of the twist's bound
+    uint32 back;
+    fp64   scale;
   };
 
   // A row's values at the bodies' current poses.
@@ -299,9 +314,10 @@ namespace solver {
           e.c[i] = start + moved_along( st, r, int( i ) );
         }
       } break;
-      case avbd_row_friction: {
-        for( int i = 0; i < 3; ++i ) {
-          e.c[i] = ( 1 - alpha ) * r.c0[i] + moved_along( st, r, i );
+      case avbd_row_friction:
+      case avbd_row_rolling: {
+        for( uint32 i = 0; i < r.count; ++i ) {
+          e.c[i] = ( 1 - alpha ) * r.c0[i] + moved_along( st, r, int( i ) );
         }
       } break;
       case avbd_row_ball: {
@@ -342,7 +358,8 @@ namespace solver {
           }
         }
       } break;
-      case avbd_row_friction: {
+      case avbd_row_friction:
+      case avbd_row_rolling: {
         out.f[0]     = k[0] * e.c[0] + r.lambda[0];
         out.f[1]     = k[1] * e.c[1] + r.lambda[1];
         const fp64 l = std::sqrt( out.f[0] * out.f[0] + out.f[1] * out.f[1] );
@@ -351,7 +368,9 @@ namespace solver {
           out.f[0] *= s;
           out.f[1] *= s;
         }
-        out.f[2] = std::fmin( std::fmax( k[2] * e.c[2] + r.lambda[2], -r.bound_w ), r.bound_w );
+        out.f[2] = r.kind == avbd_row_friction ?
+                     std::fmin( std::fmax( k[2] * e.c[2] + r.lambda[2], -r.bound_w ), r.bound_w ) :
+                     0;
       } break;
       case avbd_row_ball: {
         for( int i = 0; i < 3; ++i ) {
@@ -408,7 +427,8 @@ namespace solver {
           grow( r, i, e.c[i] );
         }
       } break;
-      case avbd_row_friction: {
+      case avbd_row_friction:
+      case avbd_row_rolling: {
         fp64       t1 = k[0] * e.c[0] + r.lambda[0];
         fp64       t2 = k[1] * e.c[1] + r.lambda[1];
         const fp64 l  = std::sqrt( t1 * t1 + t2 * t2 );
@@ -420,8 +440,11 @@ namespace solver {
           grow( r, 0, e.c[0] );
           grow( r, 1, e.c[1] );
         }
-        r.lambda[0]  = t1;
-        r.lambda[1]  = t2;
+        r.lambda[0] = t1;
+        r.lambda[1] = t2;
+        if( r.kind == avbd_row_rolling ) {
+          return;
+        }
         const fp64 w = k[2] * e.c[2] + r.lambda[2];
         if( std::fabs( w ) < r.bound_w ) {
           grow( r, 2, e.c[2] );
@@ -439,7 +462,7 @@ namespace solver {
       total += std::fabs( points[k].lambda[0] );
       twist += std::fabs( points[k].lambda[0] ) * f.lever[k];
     }
-    f.bound_t = f.friction * total;
+    f.bound_t = f.kind == avbd_row_rolling ? f.scale * f.friction * twist : f.friction * total;
     f.bound_w = f.friction * twist;
   }
 
@@ -453,16 +476,22 @@ namespace solver {
     return k > 0 ? 1 / k : 0;
   }
 
+  // What each side's stiffness is divided by: its start and ramp, and its cap.
+  struct row_share {
+    fp64 start[2];
+    fp64 cap[2];
+  };
+
   // The stiffness's start, ramp and cap for each of a row's three rows and each side, by the
-  // parameter set; rows_a and rows_b are how many rows each body has (for per_side 2). A static
-  // side takes the other side's, so the smaller of the two is the dynamic one's.
+  // parameter set and the share (per_side 2 and up). A static side takes the other side's, so
+  // the smaller of the two is the dynamic one's.
   inline void set_row_stiffness(
-    avbd_row &r, const world &w, const avbd_options &o, fp64 h, uint32 rows_a, uint32 rows_b
+    avbd_row &r, const world &w, const avbd_options &o, fp64 h, const row_share &share
   ) {
     const body &ba = w.bodies[r.a];
     const body &bb = w.bodies[r.b];
     for( int i = 0; i < 3; ++i ) {
-      fp64 s[2];
+      fp64 s[2], cap[2];
       if( o.per_side == 0 ) {
         s[0] = s[1] = effective_mass( ba, bb, r.ang[0][i], r.ang[1][i] ) / ( h * h );
       } else {
@@ -471,18 +500,26 @@ namespace solver {
         const fp64 kb = bb.inverse_mass * ll + dot( r.ang[1][i], bb.inverse_inertia * r.ang[1][i] );
         s[0]          = ka > 0 ? 1 / ( ka * h * h ) : 0;
         s[1]          = kb > 0 ? 1 / ( kb * h * h ) : 0;
-        if( o.per_side == 2 ) {
-          s[0] /= rows_a > 0 ? rows_a : 1;
-          s[1] /= rows_b > 0 ? rows_b : 1;
+        if( o.per_side >= 2 ) {
+          for( int side = 0; side < 2; ++side ) {
+            cap[side] = s[side] / share.cap[side];
+            s[side] /= share.start[side];
+          }
         }
         s[0] = s[0] > 0 ? s[0] : s[1];
         s[1] = s[1] > 0 ? s[1] : s[0];
       }
+      if( o.per_side < 2 ) {
+        cap[0] = s[0];
+        cap[1] = s[1];
+      }
+      cap[0] = cap[0] > 0 ? cap[0] : cap[1];
+      cap[1] = cap[1] > 0 ? cap[1] : cap[0];
       for( int side = 0; side < 2; ++side ) {
         if( o.params == avbd_params_derived ) {
           r.start_penalty[side][i] = o.start_scale * s[side];
           r.ramp[side][i]          = o.beta_scale * s[side];
-          r.most_penalty[side][i]  = o.max_scale * s[side];
+          r.most_penalty[side][i]  = o.max_scale * cap[side];
         } else {
           r.start_penalty[side][i] = o.penalty_min;
           r.ramp[side][i]          = o.beta;
@@ -572,6 +609,8 @@ namespace solver {
     r.point       = 0;
     r.count       = 3;
     r.points      = c.m.count;
+    r.back        = c.m.count;
+    r.scale       = 0;
     r.friction    = std::sqrt( ba.friction * bb.friction );
     r.restitution = 0;
     r.approach    = 0;
@@ -590,16 +629,24 @@ namespace solver {
       const vec3 d = ( c.m.points[k].point_a + c.m.points[k].point_b ) * 0.5 - centre;
       r.lever[k]   = len( d - n * dot( d, n ) );
     }
-    vec3 pa = centre, pb = centre;
+    // While the pair sticks, last step's anchors give the tangent offset and the arms, but only
+    // while they are still near this step's centre: on a rolling body they have turned away from
+    // the contact, and arms there would torque against the roll
     r.c0[0] = r.c0[1] = r.c0[2] = 0;
+    r.arm_a                     = centre - ba.position;
+    r.arm_b                     = centre - bb.position;
     if( c.avbd_stuck && o.stick ) {
-      pa      = ba.position + rotate( c.avbd_anchor_a, ba.rotation );
-      pb      = bb.position + rotate( c.avbd_anchor_b, bb.rotation );
-      r.c0[0] = dot( r.axis[0], pa - pb );
-      r.c0[1] = dot( r.axis[1], pa - pb );
+      const vec3 pa   = ba.position + rotate( c.avbd_anchor_a, ba.rotation );
+      const vec3 pb   = bb.position + rotate( c.avbd_anchor_b, bb.rotation );
+      const bool near = o.stick_reach <= 0 || ( len( pa - centre ) < o.stick_reach &&
+                                                len( pb - centre ) < o.stick_reach );
+      if( near ) {
+        r.c0[0] = dot( r.axis[0], pa - pb );
+        r.c0[1] = dot( r.axis[1], pa - pb );
+        r.arm_a = pa - ba.position;
+        r.arm_b = pb - bb.position;
+      }
     }
-    r.arm_a = pa - ba.position;
-    r.arm_b = pb - bb.position;
     for( int i = 0; i < 2; ++i ) {
       r.ang[0][i] = cross( r.arm_a, r.axis[i] );
       r.ang[1][i] = -cross( r.arm_b, r.axis[i] );
@@ -616,6 +663,34 @@ namespace solver {
       }
     }
     r.bound_t = r.bound_w = 0;
+    return r;
+  }
+
+  // A manifold's rolling row: the two bodies' relative rotation about the friction row's two
+  // tangents, held to the scale times mu times the twist's bound; carried per pair.
+  inline avbd_row rolling_row_of(
+    const avbd_row &f, const contact_pair &c, const avbd_options &o
+  ) {
+    avbd_row r = f;
+    r.kind     = avbd_row_rolling;
+    r.count    = 2;
+    r.back     = f.back + 1;
+    r.scale    = o.rolling;
+    for( int i = 0; i < 3; ++i ) {
+      r.lin[i]    = vec3( 0, 0, 0 );
+      r.ang[0][i] = r.axis[i];
+      r.ang[1][i] = -r.axis[i];
+      r.c0[i]     = 0;
+    }
+    const fp64 keep = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
+    r.lambda[0]     = dot( c.avbd_lambda_r, r.axis[0] ) * keep;
+    r.lambda[1]     = dot( c.avbd_lambda_r, r.axis[1] ) * keep;
+    r.lambda[2]     = 0;
+    for( int side = 0; side < 2; ++side ) {
+      for( int i = 0; i < 3; ++i ) {
+        r.penalty[side][i] = i < 2 ? c.avbd_rolling_penalty[side][i] * o.gamma : 0;
+      }
+    }
     return r;
   }
 
@@ -695,7 +770,8 @@ namespace solver {
     // rows
     uint32 row_count = js.count;
     for( uint32 i = 0; i < cs.count; ++i ) {
-      row_count += cs.items[i].m.count + ( o.friction_per_manifold ? 1 : 0 );
+      row_count += cs.items[i].m.count + ( o.friction_per_manifold ? 1 : 0 ) +
+                   ( o.friction_per_manifold && o.rolling > 0 ? 1 : 0 );
     }
     avbd_row  *rows = scratch.push_array<avbd_row>( row_count + 1 );
     avbd_start st;
@@ -716,8 +792,13 @@ namespace solver {
       }
       if( o.friction_per_manifold && cs.items[i].m.count > 0 ) {
         rows[n] = friction_row_of( w, cs.items[i], i, o );
-        set_friction_bounds( rows[n], rows + n - rows[n].points );
+        set_friction_bounds( rows[n], rows + n - rows[n].back );
         ++n;
+        if( o.rolling > 0 ) {
+          rows[n] = rolling_row_of( rows[n - 1], cs.items[i], o );
+          set_friction_bounds( rows[n], rows + n - rows[n].back );
+          ++n;
+        }
       }
     }
     for( uint32 i = 0; i < js.count; ++i ) {
@@ -751,19 +832,63 @@ namespace solver {
     // the stiffnesses' start, ramp and cap; the carried ones held between start and cap. The
     // rows a body's stiffness is shared by count points and joints, not friction rows, so friction
     // per manifold leaves the normals as they were
-    uint32 *shared = scratch.push_array<uint32>( w.count );
+    // The alternatives count each body's neighbouring bodies, or sum its rows' last multipliers.
+    uint32 *shared     = scratch.push_array<uint32>( w.count );
+    uint32 *neighbours = scratch.push_array<uint32>( w.count );
+    uint32 *seen       = scratch.push_array<uint32>( w.count );
+    fp64   *load       = scratch.push_array<fp64>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
-      shared[i] = 0;
+      shared[i]     = 0;
+      neighbours[i] = 0;
+      seen[i]       = ~0u;
+      load[i]       = 0;
     }
     for( uint32 i = 0; i < n; ++i ) {
-      if( rows[i].kind != avbd_row_friction ) {
+      if( rows[i].kind != avbd_row_friction && rows[i].kind != avbd_row_rolling ) {
+        const fp64 l = std::sqrt(
+          rows[i].lambda[0] * rows[i].lambda[0] + rows[i].lambda[1] * rows[i].lambda[1] +
+          rows[i].lambda[2] * rows[i].lambda[2]
+        );
         shared[rows[i].a] += 1;
         shared[rows[i].b] += 1;
+        load[rows[i].a] += l;
+        load[rows[i].b] += l;
+      }
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
+        const avbd_row &r     = rows[index[k]];
+        const uint32    other = r.a == i ? r.b : r.a;
+        if( r.kind != avbd_row_friction && r.kind != avbd_row_rolling && seen[other] != i ) {
+          seen[other] = i;
+          neighbours[i] += 1;
+        }
       }
     }
     for( uint32 i = 0; i < n; ++i ) {
-      avbd_row &r = rows[i];
-      set_row_stiffness( r, w, o, h, shared[r.a], shared[r.b] );
+      avbd_row    &r    = rows[i];
+      const uint32 b[2] = { r.a, r.b };
+      const fp64   l    = std::sqrt(
+        r.lambda[0] * r.lambda[0] + r.lambda[1] * r.lambda[1] + r.lambda[2] * r.lambda[2]
+      );
+      row_share share;
+      for( int side = 0; side < 2; ++side ) {
+        const fp64 count  = shared[b[side]] > 0 ? fp64( shared[b[side]] ) : 1;
+        share.start[side] = count;
+        share.cap[side]   = count;
+        if( o.per_side == 3 ) {
+          share.start[side] = neighbours[b[side]] > 0 ? fp64( neighbours[b[side]] ) : 1;
+          share.cap[side]   = share.start[side];
+        }
+        if( o.per_side == 4 && r.kind == avbd_row_contact && load[b[side]] > 0 ) {
+          share.start[side] = 1 / ( 0.5 * ( l / load[b[side]] + 1 / count ) );
+          share.cap[side]   = share.start[side];
+        }
+        if( o.per_side == 5 ) {
+          share.start[side] = 1;
+        }
+      }
+      set_row_stiffness( r, w, o, h, share );
       for( int side = 0; side < 2; ++side ) {
         for( int k = 0; k < 3; ++k ) {
           r.penalty[side][k] = std::fmin(
@@ -883,8 +1008,8 @@ namespace solver {
         for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
           avbd_row &r    = rows[index[k]];
           const int side = r.a == i ? 0 : 1;
-          if( r.kind == avbd_row_friction ) {
-            set_friction_bounds( r, &r - r.points );
+          if( r.kind == avbd_row_friction || r.kind == avbd_row_rolling ) {
+            set_friction_bounds( r, &r - r.back );
           }
           const row_eval  e = eval_row( w, st, r, alpha );
           const row_force f = forces_of( r, e, side );
@@ -917,8 +1042,8 @@ namespace solver {
       }
       if( it < o.iterations ) {
         for( uint32 i = 0; i < n; ++i ) {
-          if( rows[i].kind == avbd_row_friction ) {
-            set_friction_bounds( rows[i], rows + i - rows[i].points );
+          if( rows[i].kind == avbd_row_friction || rows[i].kind == avbd_row_rolling ) {
+            set_friction_bounds( rows[i], rows + i - rows[i].back );
           }
           update_row( rows[i], eval_row( w, st, rows[i], alpha ) );
         }
@@ -1006,6 +1131,15 @@ namespace solver {
           c.avbd_stuck    = r.bound_t > 0 && l < r.bound_t;
           c.avbd_anchor_a = rotate( r.arm_a, conj( st.rotation[r.a] ) );
           c.avbd_anchor_b = rotate( r.arm_b, conj( st.rotation[r.b] ) );
+        } break;
+        case avbd_row_rolling: {
+          contact_pair &c = cs.items[r.pair];
+          c.avbd_lambda_r = r.axis[0] * r.lambda[0] + r.axis[1] * r.lambda[1];
+          for( int side = 0; side < 2; ++side ) {
+            for( int k = 0; k < 2; ++k ) {
+              c.avbd_rolling_penalty[side][k] = r.penalty[side][k];
+            }
+          }
         } break;
         case avbd_row_ball: {
           as.joint_lambda[r.pair]    = vec3( r.lambda[0], r.lambda[1], r.lambda[2] );
