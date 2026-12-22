@@ -1,5 +1,6 @@
 #pragma once
 #include "avbd.h"
+#include "project.h"
 #include "sleep.h"
 #include "soft_step.h"
 // The scenes of the solver plan's step 2 (decision 0.8), each a function that fills a
@@ -17,25 +18,26 @@ namespace solver {
   // A world being stepped: its contacts double-buffered (last frame's and this one's), its
   // joints, the manifold kind, the solver core and its options and state, and the time spent.
   struct sim {
-    world         w;
-    contact_set   c[2];
-    uint32        current; // c[current] holds the latest contacts
-    joint_set     j;
-    manifold_kind kind;
-    soft_options  options;
-    solver_kind   solver;
-    avbd_options  avbd;
-    avbd_state    avbd_carried;
-    fp64          dt;
-    uint32        steps;
-    fp64          contact_seconds, solver_seconds;
-    match_counts  matches; // over the steps counted (count_matches)
-    bool          count_matches;
-    bool          frozen;    // keep the contacts found so far, re-evaluated (refresh_contacts)
-    uint32        watch[64]; // the bodies the scene's measures read
-    uint32        watch_count;
-    fp64          expected; // a scene's expected value, where it has one
-    sleep_options sleep;    // off unless a scene turns it on
+    world           w;
+    contact_set     c[2];
+    uint32          current; // c[current] holds the latest contacts
+    joint_set       j;
+    manifold_kind   kind;
+    soft_options    options;
+    solver_kind     solver;
+    avbd_options    avbd;
+    avbd_state      avbd_carried;
+    fp64            dt;
+    uint32          steps;
+    fp64            contact_seconds, solver_seconds;
+    match_counts    matches; // over the steps counted (count_matches)
+    bool            count_matches;
+    bool            frozen;    // keep the contacts found so far, re-evaluated (refresh_contacts)
+    uint32          watch[64]; // the bodies the scene's measures read
+    uint32          watch_count;
+    fp64            expected; // a scene's expected value, where it has one
+    sleep_options   sleep;    // off unless a scene turns it on
+    project_options project;  // overlaps projected apart before the solve
   };
 
   inline sim make_sim( uint32 bodies, uint32 contacts, manifold_kind kind, mem::arena_ref arena ) {
@@ -77,6 +79,12 @@ namespace solver {
     if( s.sleep.enabled ) {
       island = find_islands( s.w, s.c[s.current], s.j, scratch );
       wake_islands( s.w, island, scratch );
+    }
+    if( s.solver == solver_avbd ? s.project.avbd : s.project.soft ) {
+      const fp64 slop = s.solver == solver_avbd ? s.avbd.slop : s.options.slop;
+      project_overlaps(
+        s.w, s.c[s.current], s.project.keep + slop, s.project.share, s.project.speed, s.dt, scratch
+      );
     }
     switch( s.solver ) {
       case solver_soft: {

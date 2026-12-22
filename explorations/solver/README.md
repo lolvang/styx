@@ -37,7 +37,12 @@ iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
 alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived set's scales); alpha= one
                          alpha for all four jobs, as before the split
 contactalpha=X frictionalpha=X jointalpha=X warmalpha=X warmrule   AVBD's alpha per job (defaults 0.9,
-                         0.95, 0.8, and the warm share by the rule 1 - 1/iterations)
+                         0.95, 0.8 and 0.95; warmrule: the warm share by 1 - 1/iterations)
+jointwarm=X jointwarmrule  joints' and hinges' warm share apart from contacts' (default: the rule)
+noproject project avbdproject softproject   overlaps projected apart before the step: off, both
+                         cores, one (default: AVBD's only)
+projectshare=X projectkeep=X projectnospeed   the share of an overlap projected (0.95), the overlap
+                         left unprojected (0 m), and the gained speed kept rather than taken back
 post nostick             AVBD post stabilised; its points not keeping their anchors
 perside=0..5             AVBD's stiffness per row (0), per side by mass (1), and over: its row count (2), its
                          neighbouring bodies (3, default), a load-weighted share (4), the cap only (5)
@@ -69,6 +74,7 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 | `avbd.h` | AVBD: contact, ball-joint, spring and hinge rows, the per-body 6x6 solve, the dual pass, colouring, warm starting, and its three parameter sets |
 | `scenes.h` | the solver kind and the stepping; the scenes: a stack, a pyramid, a chain, a light box under a heavy one, a slope, a bounce, and hulls stacked and in rows |
 | `sleep.h` | islands by union-find over contact points and joints, and sleep: an island slow for 0.5 s made static to the cores until an awake body joins it |
+| `project.h` | overlaps projected apart before AVBD's step: levelled from the statics, a share of each overlap by position, and the speed gained inside taken back |
 | `measures.h` | rest drift and jitter, joint gaps, depths, energy and timings |
 | `main.cpp` | runs and the tables |
 
@@ -1151,6 +1157,97 @@ still like a higher carried share at few iterations than the rule gives (the cha
 iterations grows); a warm share of their own would be a fifth split. The alphas are shares per
 step, so values tuned at 60 Hz may not carry to other step rates.
 
+The section after this one takes the overlap job off alpha by a projection, which changes the
+carried share again: contacts carry 0.95 there, and only joints keep the rule.
+
+---
+
+### Overlaps projected apart before the step
+
+The owner's idea: alpha does several jobs, and removing overlap is one a projection can do on its
+own, before the solve, so alpha has less to correct. project.h moves bodies along their contacts'
+normals by position only, after the contacts are found and before the step records its start, so
+the move adds no velocity in AVBD (whose velocities come from the change of pose). The contacts'
+points and distances move with their bodies, so the rows see the new gaps.
+
+The order is levelled from the statics: each body's level is its distance in contacts from a
+static body, contacts are taken from the lowest level up, and the upper body moves the whole
+share, so a stack is pushed out from the ground up and nothing pushes down on its support. Bodies
+at the same level, or in a group touching no static, share the move by inverse mass. Translation
+only, one pass.
+
+```
+project_overlaps( world, contacts, keep, share, speed, h, scratch )   // project.h, from step()
+move  = share * ( overlap - keep )        share 0.95, keep 0 by default (AVBD only)
+speed: the body's normal velocity into the overlap less g t, t = min( d / |v|, h )
+```
+
+Three findings shaped it:
+
+### A share below 1
+
+Moving the whole overlap turned contacts into non-contacts, and in the soft step each frame's
+lift along a slightly tilted normal walked the stack off sideways, which friction can't resist.
+The owner's way from an earlier engine is to move only a share, so a contact stays a contact and
+the solver still sees it. Swept from 0.2 to 1, small shares were worse than none on a deep spawn
+(the solver's own push-out still ran at full strength on what was left), and 0.9 was the least
+that left no overshoot.
+
+---
+
+### The speed gained inside the overlap
+
+With projection the ball bounced higher than restitution allows. A ball falling 10 cm a frame
+ends a frame 58 mm under the ground before its contact is found, and gains speed over those 58
+mm; restitution returns 0.5 of that speed. Without projection it climbs from 58 mm down, so the
+extra speed only pays back the extra depth. Lifted out by position, it kept the speed, which
+showed as 10 mm too much bounce (0.25 of the 43 mm lifted). So the projection also takes back the
+speed gravity added over the distance it moved, g times the time inside, at most a step. That
+fixed the bounce, and it also steadied the pyramids, which had jumped between shares: the
+projection had been adding energy everywhere, not just in bounces.
+
+---
+
+### The carried share with projection
+
+Projecting every overlap, the pyramid fell at 2 to 4 iterations under the warm rule. Lower warm
+shares made it worse; higher made it better, and a fixed 0.95 held from 2 iterations up. Without
+projection, last step's contact force carries a surplus that was pushing the overlap out, and
+carrying it whole pushed on after the overlap was gone, so few iterations wanted less of it; with
+the overlap projected away the force is mostly the weight held, the right start at any count.
+Joints have no projection, so their force still carries the correction of their gaps, and with
+0.95 the chain's gap grew from 1.59 to 2.95 mm. So joints and hinges got a warm share of their own
+and keep the rule.
+
+| AVBD | alphas split, warm rule | projected, warm 0.95, joints on the rule |
+|---|---:|---:|
+| stack mm | 0.045 | 0.005 |
+| pyramid mm | 0.051 | 0.040 |
+| pyramid, face, slop, mm | 0.49 | 0.014 |
+| pyramid, cap, slop, mm | 0.36 | 0.093 |
+| 1:1000 overlap mm | 0.51 | 0.00 |
+| piles from rest mm | 0.27 | 0.026 |
+| prism stack, face, slop, mm | 0.10 | 0.025 |
+| noisy box stack, face, slop, mm | 2.1 | 0.50 |
+| box 0.5 m deep, overshoot mm | 82 | 0 |
+| stack at 1 iteration mm | 0.63 | 0.045 |
+| chain worst gap mm | 1.59 | 1.59 |
+| pyramid at 2 iterations mm | 1.86 | 2.03 |
+| noisy box stack, face, mm | 0.56 | 1.25 |
+| ball bounce off mm | 4.1 | 5.1 |
+
+Legend: drift over 10 s, gaps, overlap and overshoot in mm, lower is better; the bounce is the
+height reached less the expected 0.5 m, in mm, lower is better. The friction, roll, spin and slope
+scenes are unchanged. The 1-iteration pyramid falls with or without projection.
+
+A threshold (projecting only overlap past 2 or 5 mm) was robust at every iteration count without
+the carried-share change, but left resting scenes as they were and is not continuous in the
+overlap, so it was not taken; `projectkeep=` keeps it as an option.
+
+The soft step has no projection: its soft contacts carry their load through the overlap (28 mm
+under the box 100 times heavier), so taking it away takes the support away, and every share broke
+its mass-ratio and stack scenes.
+
 ---
 
 ## The component map
@@ -1171,6 +1268,8 @@ restitution    a pass after either core: the same Box2D pass, on impulses after 
 scheduling     AVBD's: colours of bodies; the soft step has no order of its own yet
 islands        held: shared by both cores, outside them; a sleeping body is static to the
                cores, which only skip rows between two bodies without mass
+projection     before a core, outside it, on the contacts and poses; AVBD's only, as the soft
+               step's soft contacts need their overlap
 ```
 
 The matching should carry an opaque record per point that each core defines, rather than a struct

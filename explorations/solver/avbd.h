@@ -54,12 +54,20 @@ namespace solver {
     // alpha's four jobs, each its own value (step 4's split); below 0 they take alpha: the share
     // of a contact's overlap, of a sticking point's slide, and of a joint's or hinge's error left
     // for later steps, and the share of last step's multipliers carried into this one
-    fp64 contact_alpha = 0.9, friction_alpha = -1, joint_alpha = 0.8, warm_alpha = -1;
+    // With overlaps projected apart before the step (project.h) a contact's carried force is
+    // mostly the weight it holds, so contacts carry 0.95 at every iteration count.
+    fp64 contact_alpha = 0.9, friction_alpha = -1, joint_alpha = 0.8, warm_alpha = 0.95;
     // the carried share by the iteration count, 1 - 1 / iterations (unless warm_alpha is set):
-    // few iterations cannot rebuild a stale carried force, many can use more of it
-    bool warm_by_iterations = true;
-    fp64 gamma              = 0.99; // the decay of the carried multipliers and stiffnesses
-    fp64 beta               = 1e5;  // the stiffness ramp, per metre of error (paper, demo)
+    // few iterations cannot rebuild a stale carried force, many can use more of it; the default
+    // without projection before it
+    bool warm_by_iterations = false;
+    // the carried share for joints and hinges, apart from contacts' (below 0: as contacts'): with
+    // overlaps projected apart a contact's carried force is mostly the weight it holds, while a
+    // joint's still holds the correction of its gap
+    fp64 joint_warm_alpha         = -1;
+    bool joint_warm_by_iterations = true; // joints' share by 1 - 1 / iterations
+    fp64 gamma                    = 0.99; // the decay of the carried multipliers and stiffnesses
+    fp64 beta                     = 1e5;  // the stiffness ramp, per metre of error (paper, demo)
     fp64 penalty_min = 1, penalty_max = 1e10;
     // the derived set: start stiffness, ramp and cap as multiples of the row's effective mass
     // over h^2 (the ramp per metre of error); tuned on the stack and the mass ratios
@@ -100,7 +108,15 @@ namespace solver {
   }
 
   // The share of last step's multipliers a row starts with.
-  inline fp64 warm_keep( const avbd_options &o ) {
+  inline fp64 warm_keep( const avbd_options &o, bool joint = false ) {
+    if( joint && !o.post_stabilise ) {
+      if( o.joint_warm_alpha >= 0 ) {
+        return o.joint_warm_alpha * o.gamma;
+      }
+      if( o.joint_warm_by_iterations ) {
+        return ( 1 - 1.0 / fp64( o.iterations > 0 ? o.iterations : 1 ) ) * o.gamma;
+      }
+    }
     if( o.post_stabilise ) {
       return o.gamma;
     }
@@ -112,12 +128,14 @@ namespace solver {
 
   // One alpha for all four jobs, as before the split.
   inline void set_one_alpha( avbd_options &o, fp64 a ) {
-    o.alpha              = a;
-    o.contact_alpha      = a;
-    o.friction_alpha     = a;
-    o.joint_alpha        = a;
-    o.warm_alpha         = a;
-    o.warm_by_iterations = false;
+    o.alpha                    = a;
+    o.contact_alpha            = a;
+    o.friction_alpha           = a;
+    o.joint_alpha              = a;
+    o.warm_alpha               = a;
+    o.warm_by_iterations       = false;
+    o.joint_warm_alpha         = -1;
+    o.joint_warm_by_iterations = false;
   }
 
   // Sets the parameters of a set, keeping the rest.
@@ -868,7 +886,7 @@ namespace solver {
     set_ball_jacobians( r, w );
     const vec3 d     = ( ba.position + rotate( j.local_a, ba.rotation ) ) -
                        ( bb.position + rotate( j.local_b, bb.rotation ) );
-    const fp64 keep  = warm_keep( o );
+    const fp64 keep  = warm_keep( o, true );
     const vec3 l     = as.joint_lambda[index];
     const vec3 p     = as.joint_penalty[index];
     const vec3 pb    = as.joint_penalty_b[index];
@@ -914,7 +932,7 @@ namespace solver {
     // the third row's Jacobians stay 0 without a limit, so it adds nothing
     r.ang[0][2] = r.ang[1][2] = vec3( 0, 0, 0 );
     const row_eval e0         = hinge_values( w, r );
-    const fp64     keep       = warm_keep( o );
+    const fp64     keep       = warm_keep( o, true );
     const vec3     l = as.hinge_lambda[index], p = as.hinge_penalty[index],
                    pb    = as.hinge_penalty_b[index];
     const fp64     ls[3] = { l.x, l.y, as.hinge_side[index] == r.side ? l.z : 0 };

@@ -47,8 +47,9 @@ namespace {
 
   // Options from the arguments for experiments: substeps=N, hertz=X, damping=X, notwist for the
   // soft step, iterations=N, params=..., post and the rest for AVBD.
-  soft_options overrides;
-  avbd_options avbd_overrides;
+  soft_options    overrides;
+  avbd_options    avbd_overrides;
+  project_options project_overrides;
 
   // The solver cores the run compares, and the one running now.
   const solver_kind solvers[2]   = { solver_soft, solver_avbd };
@@ -62,6 +63,7 @@ namespace {
     s.solver        = solver_now;
     s.avbd          = avbd_overrides;
     s.avbd.slop     = mode.slop;
+    s.project       = project_overrides;
   }
 
   // The row's label: the solver, the manifold and the contact mode.
@@ -1099,7 +1101,10 @@ namespace {
   // The three parameter sets of plan 3-avbd.md (0.6), and the derived set's variants.
   void run_params() {
     avbd_measures_header( "AVBD's parameter sets", "parameters" );
-    avbd_options o = avbd_overrides;
+    // the published sets and the earlier defaults without the projection they predate
+    const project_options projected = project_overrides;
+    project_overrides.avbd          = false;
+    avbd_options o                  = avbd_overrides;
     set_avbd_params( o, avbd_params_paper );
     print_avbd_measures( "paper (beta 10, alpha 0.95)", measure_avbd( o ) );
     o = avbd_overrides;
@@ -1107,13 +1112,19 @@ namespace {
     print_avbd_measures( "demo (beta 1e5, alpha 0.99)", measure_avbd( o ) );
     o = avbd_overrides;
     set_avbd_params( o, avbd_params_derived );
-    print_avbd_measures( "derived (ramp 1000, alphas split)", measure_avbd( o ) );
     const avbd_options split = o;
     set_one_alpha( o, 0.95 );
-    print_avbd_measures( "derived, one alpha 0.95", measure_avbd( o ) );
+    print_avbd_measures( "derived, one alpha 0.95, not projected", measure_avbd( o ) );
     set_one_alpha( o, 0.99 );
-    print_avbd_measures( "derived, one alpha 0.99", measure_avbd( o ) );
-    o                = split;
+    print_avbd_measures( "derived, one alpha 0.99, not projected", measure_avbd( o ) );
+    o                          = split;
+    o.warm_alpha               = -1;
+    o.warm_by_iterations       = true;
+    o.joint_warm_by_iterations = false;
+    print_avbd_measures( "derived, alphas split, warm rule, not projected", measure_avbd( o ) );
+    project_overrides = projected;
+    o                 = split;
+    print_avbd_measures( "derived (ramp 1000, alphas split, projected)", measure_avbd( o ) );
     o.post_stabilise = true;
     print_avbd_measures( "derived, post stabilised", measure_avbd( o ) );
     o.post_stabilise = false;
@@ -1412,6 +1423,33 @@ int main( int argc, char **argv ) {
     if( std::strncmp( argv[i], "jointalpha=", 11 ) == 0 ) {
       avbd_overrides.joint_alpha = std::atof( argv[i] + 11 );
     }
+    if( std::strcmp( argv[i], "noproject" ) == 0 ) {
+      project_overrides.soft = project_overrides.avbd = false;
+    }
+    if( std::strcmp( argv[i], "project" ) == 0 ) {
+      project_overrides.soft = project_overrides.avbd = true;
+    }
+    if( std::strcmp( argv[i], "avbdproject" ) == 0 ) {
+      project_overrides.avbd = true;
+    }
+    if( std::strcmp( argv[i], "softproject" ) == 0 ) {
+      project_overrides.soft = true;
+    }
+    if( std::strcmp( argv[i], "projectnospeed" ) == 0 ) {
+      project_overrides.speed = false;
+    }
+    if( std::strncmp( argv[i], "projectshare=", 13 ) == 0 ) {
+      project_overrides.share = std::atof( argv[i] + 13 );
+    }
+    if( std::strncmp( argv[i], "projectkeep=", 12 ) == 0 ) {
+      project_overrides.keep = std::atof( argv[i] + 12 );
+    }
+    if( std::strncmp( argv[i], "jointwarm=", 10 ) == 0 ) {
+      avbd_overrides.joint_warm_alpha = std::atof( argv[i] + 10 );
+    }
+    if( std::strcmp( argv[i], "jointwarmrule" ) == 0 ) {
+      avbd_overrides.joint_warm_by_iterations = true;
+    }
     if( std::strcmp( argv[i], "warmrule" ) == 0 ) {
       avbd_overrides.warm_by_iterations = true;
     }
@@ -1453,14 +1491,34 @@ int main( int argc, char **argv ) {
   } else {
     std::snprintf( warm, sizeof( warm ), "%g", alpha_or( ao.warm_alpha, ao ) );
   }
+  char joint_warm[32];
+  if( ao.joint_warm_alpha >= 0 ) {
+    std::snprintf( joint_warm, sizeof( joint_warm ), "%g", ao.joint_warm_alpha );
+  } else if( ao.joint_warm_by_iterations ) {
+    std::snprintf( joint_warm, sizeof( joint_warm ), "1 - 1/iterations" );
+  } else {
+    std::snprintf( joint_warm, sizeof( joint_warm ), "as contacts" );
+  }
+  char projected[96];
+  if( project_overrides.avbd || project_overrides.soft ) {
+    std::snprintf(
+      projected, sizeof( projected ), "; overlaps projected apart before %s, share %g, past %g mm",
+      project_overrides.avbd && project_overrides.soft ? "both" :
+      project_overrides.avbd                           ? "avbd" :
+                                                         "soft",
+      project_overrides.share, project_overrides.keep * 1000
+    );
+  } else {
+    projected[0] = 0;
+  }
   std::printf(
     "## The soft step and AVBD\n\nsoft: Box3D's soft step at 60 Hz with 4 substeps; contacts at "
     "30 Hz, damping ratio 10. avbd: one step at 60 Hz, %u iterations, the %s parameters (alpha: "
-    "contact %g, friction %g, joint %g, warm %s; beta %g)%s.\n",
+    "contact %g, friction %g, joint %g, warm %s, joint warm %s; beta %g)%s%s.\n",
     ao.iterations, avbd_params_name( ao.params ), alpha_or( ao.contact_alpha, ao ),
-    alpha_or( ao.friction_alpha, ao ), alpha_or( ao.joint_alpha, ao ), warm,
+    alpha_or( ao.friction_alpha, ao ), alpha_or( ao.joint_alpha, ao ), warm, joint_warm,
     ao.params == avbd_params_derived ? ao.beta_scale : ao.beta,
-    ao.post_stabilise ? ", post stabilised" : ""
+    ao.post_stabilise ? ", post stabilised" : "", projected
   );
   for( int m = 0; m < 2; ++m ) {
     mode = modes[m];
