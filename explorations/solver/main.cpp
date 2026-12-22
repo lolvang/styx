@@ -9,6 +9,7 @@
 //   avbd.h       AVBD's rows (contact points, ball joints) and core (solver plan, step 3)
 //   scenes.h     the scenes, and the simulation that steps them
 //   chain_truth.h  the exact motion of the hanging chain, to compare the solvers against
+//   record.h     the recordings playback.py turns into a page
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
@@ -29,6 +30,7 @@
 #include "chain_truth.h"
 #include "contacts.h"
 #include "measures.h"
+#include "record.h"
 #include "scenes.h"
 #include "soft_step.h"
 #include "world.h"
@@ -341,27 +343,25 @@ namespace {
     );
   }
 
-  // record=FILE: the truth scene's runs frame by frame, for playback.py
-  FILE *record = nullptr;
+  recorder rec = { nullptr, false, 0, 1, 0, 30, {}, {}, {}, {}, 0, 0 };
 
-  // A line with the run's name, then one per frame: the energy's change in % of what the chain can
-  // lose, and each link's centre (mm) and angle (1e-4 radians).
-  void record_run( const char *name, const chain_frame *run, uint32 links, fp64 drop ) {
-    if( record == nullptr ) {
-      return;
-    }
-    std::fprintf( record, "run %s\n", name );
-    for( uint32 f = 0; f <= uint32( truth_seconds * 60 + 0.5 ); ++f ) {
-      const fp64 gain =
-        run[f].kinetic + run[f].potential - run[0].kinetic - run[0].potential;
-      std::fprintf( record, "%.1f", 100 * gain / drop );
+  // One of a chain's runs, a frame per 1/60 s: the energy's change in 0.1 % of what the chain can
+  // lose, and each link's centre (mm) and angle (1e-4 radians). The caller ends it.
+  void record_chain( const char *name, const chain_frame *run, uint32 links, fp64 drop ) {
+    std::fprintf( rec.file, "run %s\n", name );
+    const uint32 frames = uint32( rec.seconds * 60 + 0.5 ) + 1;
+    start_frames( rec, frames, 1 + 3 * links );
+    for( uint32 f = 0; f < frames && !rec.clock; ++f ) {
+      put(
+        rec,
+        1000 * ( run[f].kinetic + run[f].potential - run[0].kinetic - run[0].potential ) / drop
+      );
       for( uint32 i = 0; i < links; ++i ) {
-        std::fprintf(
-          record, " %.0f %.0f %.0f", 1000 * run[f].centre[i].x, 1000 * run[f].centre[i].y,
-          1e4 * std::remainder( run[f].angle[i], 2 * 3.14159265358979323846 )
-        );
+        put( rec, 1000 * run[f].centre[i].x );
+        put( rec, 1000 * run[f].centre[i].y );
+        put( rec, 1e4 * std::remainder( run[f].angle[i], 2 * 3.14159265358979323846 ) );
       }
-      std::fprintf( record, "\n" );
+      end_frame( rec );
     }
   }
 
@@ -386,6 +386,10 @@ namespace {
   }
 
   void run_truth( const chain_shape &c ) {
+    const bool recording = rec.file != nullptr;
+    if( recording && !take_scene( rec ) ) {
+      return;
+    }
     const truth_setup setups[] = {
       { "soft step, 60 Hz x 4 substeps", solver_soft, 60, 0 },
       { "implicit Euler, 60 x 10", solver_avbd, 60, 10 },
@@ -400,11 +404,13 @@ namespace {
     };
     mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
       scratch( 1 << 20, 1 << 20, 1ull << 30 );
-    const uint32 frames = uint32( truth_seconds * 60 + 0.5 );
+    const uint32 frames = uint32( ( recording ? rec.seconds : truth_seconds ) * 60 + 0.5 );
     // the exact motion, then two checks on it: at half the step, and started 0.1 degrees off
-    chain_frame *truths[3];
+    chain_frame *truths[3] = { nullptr, nullptr, nullptr };
     fp64         drop = 0;
-    for( int k = 0; k < 3; ++k ) {
+    // for a recording at half the step only, and for its times none
+    const int exacts = !recording ? 3 : rec.clock ? 0 : 2;
+    for( int k = 0; k < exacts; ++k ) {
       sim s = make_sim( 32, 256, manifold_kind_face, arena );
       scene_shape( s, c, scratch );
       truth_chain exact = make_truth_chain( s.w, 1, c.parent, c.links, 0 );
@@ -426,11 +432,34 @@ namespace {
         }
       }
     }
-    if( c.name == nullptr ) {
+    if( recording ) {
+      std::fprintf( rec.file, "chain %u %u %.0f %u ", rec.seen - 1, c.links, c.heavy, c.length );
+      for( uint32 i = 0; i < c.links; ++i ) {
+        std::fprintf( rec.file, "%s%d", i > 0 ? "," : "", int32( c.parent[i] ) );
+      }
+      std::fprintf( rec.file, " %s\n", c.name != nullptr ? c.name : "" );
+      record_chain( "exact", truths[0], c.links, drop );
+      // how long the exact motion is sure: until half the step puts the links 1 % elsewhere
+      uint32 sure = 0;
+      for( bool same = !rec.clock; same && sure < frames; ) {
+        fp64 square = 0;
+        for( uint32 i = 0; i < c.links; ++i ) {
+          const vec3 d = truths[1][sure + 1].centre[i] - truths[0][sure + 1].centre[i];
+          square += dot( d, d ) / c.links;
+        }
+        same = std::sqrt( square ) < 0.01 * c.length;
+        sure += same ? 1 : 0;
+      }
+      std::fprintf( rec.file, "sure %.2f\n", sure / 60.0 );
+    }
+    if( recording ) {
+      // no table
+    } else if( c.name == nullptr ) {
       std::printf( "\n### A chain of %u links", c.links );
     } else {
       std::printf( "\n### %s", c.name );
     }
+    if( !recording ) {
     std::printf(
       ", the last %.0f times the others, against its exact motion\n\n"
       "| run | error 0-1 s %% | error 0-2 s %% | error 0-4 s %% | within 5 %% for s | height %% | "
@@ -444,14 +473,7 @@ namespace {
     for( int k = 0; k < 3; ++k ) {
       truth_row( names[k], score_of( truths[k], truths[0], c.links, c.length ), drop, 0, 0, false );
     }
-    if( record != nullptr ) {
-      std::fprintf( record, "chain %u %.0f %u ", c.links, c.heavy, c.length );
-      for( uint32 i = 0; i < c.links; ++i ) {
-        std::fprintf( record, "%s%d", i > 0 ? "," : "", int32( c.parent[i] ) );
-      }
-      std::fprintf( record, " %s\n", c.name != nullptr ? c.name : "" );
     }
-    record_run( "exact", truths[0], c.links, drop );
     chain_frame       *run        = arena.push_array<chain_frame>( frames + 1 );
     const avbd_options saved      = avbd_overrides;
     const fp64         saved_rate = step_rate;
@@ -474,11 +496,17 @@ namespace {
       for( uint32 f = 1; f <= frames; ++f ) {
         for( uint32 i = 0; i < uint32( t.rate / 60 + 0.5 ); ++i ) {
           step( s, scratch );
-          worst = std::fmax( worst, joint_gap_mm( s ) );
+          if( !rec.clock ) {
+            worst = std::fmax( worst, joint_gap_mm( s ) );
+          }
         }
         run[f] = frame_of( s.w, 0, c.links );
       }
-      record_run( t.name, run, c.links, drop );
+      if( recording ) {
+        record_chain( t.name, run, c.links, drop );
+        end_run( rec, s );
+        continue;
+      }
       truth_row( t.name, score_of( run, truths[0], c.links, c.length ), drop, worst,
         solver_ms( s ) * t.rate / 60, true );
     }
@@ -604,55 +632,6 @@ namespace {
     "a chain of 10, 4 links resting on a box and 6 swinging over its edge, its links colliding"
   };
 
-  // record=FILE: a touch scene's bodies, once per scene: `fixed` a static box (centre, half
-  // extents), `anchor` a point, `box` and `link` the moving ones in the order the frames list them.
-  void record_touch_bodies( const sim &s, uint32 anchor ) {
-    for( uint32 i = 1; i < s.w.count; ++i ) {
-      const body &b = s.w.bodies[i];
-      if( i == anchor && b.inverse_mass == 0 ) {
-        std::fprintf( record, "anchor %g %g %g\n", b.position.x, b.position.y, b.position.z );
-      } else if( i > anchor && b.inverse_mass > 0 ) {
-        // the last link is drawn heavy when it is
-        const bool heavy = b.inverse_mass < 0.5 * s.w.bodies[anchor + 1].inverse_mass;
-        std::fprintf( record, "link %d\n", heavy ? 1 : 0 );
-      } else {
-        const vec3 h(
-          support( b.core, vec3( 1, 0, 0 ) ).x, support( b.core, vec3( 0, 1, 0 ) ).y,
-          support( b.core, vec3( 0, 0, 1 ) ).z
-        );
-        if( b.inverse_mass == 0 ) {
-          std::fprintf( record, "fixed %g %g %g ", b.position.x, b.position.y, b.position.z );
-        } else {
-          std::fprintf( record, "box " );
-        }
-        std::fprintf( record, "%g %g %g\n", h.x, h.y, h.z );
-      }
-    }
-  }
-
-  // The energy in % of the start's, the largest joint gap and the deepest overlap in mm, then
-  // each moving body's centre in mm and rotation (x, y, z, w) in 1/10000.
-  void record_touch_frame( const sim &s, fp64 e0 ) {
-    const contact_set &cs   = s.c[s.current];
-    fp64               deep = 0;
-    for( uint32 i = 0; i < cs.count; ++i ) {
-      deep = std::fmax( deep, depth_mm( s, cs.items[i].a, cs.items[i].b ) );
-    }
-    std::fprintf( record, "at %.1f %.1f %.1f", 100 * energy( s.w ) / e0, joint_gap_mm( s ), deep );
-    for( uint32 i = 0; i < s.w.count; ++i ) {
-      const body &b = s.w.bodies[i];
-      if( b.inverse_mass == 0 ) {
-        continue;
-      }
-      std::fprintf(
-        record, " %.0f %.0f %.0f %.0f %.0f %.0f %.0f", 1000 * b.position.x, 1000 * b.position.y,
-        1000 * b.position.z, 1e4 * b.rotation.x, 1e4 * b.rotation.y, 1e4 * b.rotation.z,
-        1e4 * b.rotation.w
-      );
-    }
-    std::fprintf( record, "\n" );
-  }
-
   // One run of a touch scene.
   struct touch_score {
     fp64 gap, last_gap; // mm, the worst and at the end
@@ -670,7 +649,7 @@ namespace {
     fp64 twisted;       // with hinges: the worst angle between joined axes, degrees
   };
 
-  // take: with record=FILE, the run's name in the recording, and `bodies` on a scene's first run.
+  // take: with a recording, the run's name in the recording, and `bodies` on a scene's first run.
   touch_score run_touch_once(
     uint32 scene, const touch_setup &t, uint32 variant, const char *take = nullptr,
     bool bodies = false
@@ -758,19 +737,23 @@ namespace {
     const fp64   e0    = energy( s.w );
     fp64         low   = e0;
     vec3         place( 0, 0, 0 );
-    const uint32 total = steps_of( 10 );
+    const uint32 total = steps_of( take != nullptr ? rec.seconds : 10 );
     const uint32 every = uint32( step_rate / 60 + 0.5 ); // steps per recorded frame
     if( take != nullptr ) {
       if( bodies ) {
-        record_touch_bodies( s, anchor );
+        record_bodies( rec, s );
       }
-      std::fprintf( record, "take %s\n", take );
-      record_touch_frame( s, e0 );
+      std::fprintf( rec.file, "run %s\n", take );
+      start_frames( rec, total / every + 1, frame_values( s ) );
+      record_frame( rec, s, e0, nullptr );
     }
     for( uint32 f = 1; f <= total; ++f ) {
       step( s, scratch );
-      if( take != nullptr && f % every == 0 ) {
-        record_touch_frame( s, e0 );
+      if( take != nullptr ) {
+        if( f % every == 0 ) {
+          record_frame( rec, s, e0, nullptr );
+        }
+        continue;
       }
       const fp64 e          = energy( s.w );
       low                   = std::fmin( low, e );
@@ -811,6 +794,9 @@ namespace {
         place = s.w.bodies[top].position;
       }
     }
+    if( take != nullptr ) {
+      end_run( rec, s );
+    }
     if( scene == 0 ) {
       score.stack = 1000 * len( s.w.bodies[top].position - place );
     }
@@ -826,7 +812,7 @@ namespace {
   int    touch_only  = -1; // touchscene=N, one of the scenes
   uint32 touch_start = 0;  // touchstart=N, the start recorded
 
-  // record=FILE with touch: one start of each scene but the first, for playback.py.
+  // record=FILE with touch: one start of each scene, for playback.py.
   void record_touch() {
     struct touch_take {
       touch_setup t;
@@ -844,8 +830,8 @@ namespace {
     };
     const uint32 passes = project_overrides.joint_passes;
     const bool   hinges = touch_hinges;
-    for( uint32 scene = 1; scene <= touch_scenes; ++scene ) {
-      if( touch_only >= 0 && int( scene ) != touch_only ) {
+    for( uint32 scene = 0; scene <= touch_scenes; ++scene ) {
+      if( ( touch_only >= 0 && int( scene ) != touch_only ) || !take_scene( rec ) ) {
         continue;
       }
       // the last one: the pile again, its links joined by hinges, from a start where AVBD without
@@ -853,7 +839,8 @@ namespace {
       touch_hinges      = scene == touch_scenes;
       const uint32 from = touch_hinges ? 5 : scene;
       std::fprintf(
-        record, "scene %s%s\n", touch_names[from], touch_hinges ? ", joined by hinges" : ""
+        rec.file, "scene %u Chains touching things|%s%s\n", rec.seen - 1, touch_names[from],
+        touch_hinges ? ", joined by hinges" : ""
       );
       const uint32 start = touch_start + ( touch_hinges ? 10 : 0 );
       bool         first = true;
@@ -1637,6 +1624,304 @@ namespace {
     );
   }
 
+  // ---- The rest of the scenes, to watch ----
+
+  enum watch_kind : uint32 {
+    watch_rest,   // should stay where it stands
+    watch_moving, // slides, rolls, tips or bounces
+    watch_joints  // hangs from joints, touching nothing
+  };
+
+  struct watch_scene {
+    const char *name;
+    watch_kind  kind;
+    fp64        seconds; // 0: as long as the recorder says
+    bool        above;   // best seen a little from above
+  };
+
+  const watch_scene watch_scenes[] = {
+    { "a stack of 10 boxes", watch_rest, 0, false },
+    { "a pyramid of 20 rows", watch_rest, 0, false },
+    { "a box 100 times heavier on a light one", watch_rest, 0, false },
+    { "a box 1000 times heavier on a light one", watch_rest, 0, false },
+    { "5 noisy boxes stacked", watch_rest, 0, false },
+    { "5 prisms stacked", watch_rest, 0, false },
+    { "8 hulls of 256 points on a sphere", watch_rest, 0, true },
+    { "8 hulls of 128 points on an ellipsoid", watch_rest, 0, true },
+    { "8 hulls of points in a cube", watch_rest, 0, true },
+    { "8 noisy boxes", watch_rest, 0, true },
+    { "8 prisms", watch_rest, 0, true },
+    { "4 piles that fall asleep, a box dropped on the first", watch_rest, 0, false },
+    { "a box on a slope of 30 degrees, friction 10 % above what holds it", watch_rest, 0, false },
+    { "a box on a slope of 30 degrees, friction 10 % below what holds it", watch_moving, 5, false },
+    { "a box sliding at 10 m/s, friction 0.3", watch_moving, 5, false },
+    { "a box spinning on the ground at 10 rad/s, friction 0.3", watch_moving, 5, true },
+    { "a ball dropped from 2 m, restitution 0.5", watch_moving, 5, false },
+    { "a box dropped from 2 m, restitution 0.5", watch_moving, 5, false },
+    { "a sphere rolling down 20 degrees", watch_moving, 3, false },
+    { "an ellipsoid rolling down 20 degrees", watch_moving, 3, false },
+    { "a sphere rolling at 5 m/s", watch_moving, 10, false },
+    { "an ellipsoid rolling at 5 m/s", watch_moving, 10, false },
+    { "a box pushed just hard enough to tip over", watch_moving, 5, false },
+    { "3 stacked boxes pushed just hard enough to tip over", watch_moving, 8, false },
+    { "a box starting 20 cm deep in the ground", watch_moving, 3, false },
+    { "a box starting 50 cm deep in the ground", watch_moving, 3, false },
+    { "a box turning about its middle axis, no gravity", watch_joints, 0, true },
+    { "a bar on a hinge", watch_joints, 0, false },
+    { "a bar on a hinge, falling onto its stop", watch_joints, 0, false },
+    { "a door of 4 panels", watch_joints, 0, true },
+    { "a ball on a spring, 1 Hz, no damping", watch_joints, 0, false },
+    { "a ball on a spring, 1 Hz, damping ratio 0.1", watch_joints, 0, false },
+    { "a ball on a spring, 5 Hz, damping ratio 0.1", watch_joints, 0, false },
+    { "a ball on a spring, 5 Hz, damping ratio 0.5", watch_joints, 0, false },
+    { "a chain of 20 links on springs of 30 Hz", watch_joints, 0, false },
+    { "a chain of 20 links on springs of 30 Hz, the end 100 times heavier", watch_joints, 0, false },
+    { "a chain of 20 links, the end 1000 times heavier", watch_joints, 0, false },
+  };
+
+  const uint32 watch_piles = 11, watch_tip_one = 22, watch_tip_three = 23;
+
+  // The scene's bodies, in the order of watch_scenes.
+  void set_watch_scene( sim &s, uint32 k, mem::arena_ref arena, mem::arena_ref scratch ) {
+    const fp64 slope = std::tan( 30 * 3.14159265358979323846 / 180 );
+    switch( k ) {
+      case 0: {
+        scene_stack( s, scratch );
+      } break;
+      case 1: {
+        scene_pyramid( s, 20, scratch );
+      } break;
+      case 2: {
+        scene_ratio( s, 100, scratch );
+      } break;
+      case 3: {
+        scene_ratio( s, 1000, scratch );
+      } break;
+      case 4: {
+        scene_hull_stack( s, hull_noisy_box, 5, arena, scratch );
+      } break;
+      case 5: {
+        scene_hull_stack( s, hull_prism, 5, arena, scratch );
+      } break;
+      case 6:
+      case 7:
+      case 8:
+      case 9:
+      case 10: {
+        scene_hull_row( s, hull_kind( k - 6 ), 8, arena, scratch );
+      } break;
+      case watch_piles: {
+        scene_piles( s, scratch );
+      } break;
+      case 12: {
+        scene_slope( s, 30, 1.1 * slope, 5, scratch );
+      } break;
+      case 13: {
+        scene_slope( s, 30, 0.9 * slope, 5, scratch );
+      } break;
+      case 14: {
+        scene_slide( s, 10, 0.3, scratch );
+      } break;
+      case 15: {
+        scene_whirl( s, 10, 0.3, scratch );
+      } break;
+      case 16: {
+        scene_bounce( s, true, 0.5, scratch );
+      } break;
+      case 17: {
+        scene_bounce( s, false, 0.5, scratch );
+      } break;
+      case 18: {
+        scene_roll_slope( s, false, 20, 0.6, 3, scratch );
+      } break;
+      case 19: {
+        scene_roll_slope( s, true, 20, 0.6, 3, scratch );
+      } break;
+      case 20: {
+        scene_roll_flat( s, false, 5, scratch );
+      } break;
+      case 21: {
+        scene_roll_flat( s, true, 5, scratch );
+      } break;
+      case watch_tip_one:
+      case watch_tip_three: {
+        add_ground( s, scratch );
+        for( int i = 0; i < ( k == watch_tip_one ? 1 : 3 ); ++i ) {
+          add_body(
+            s.w, make_box( vec3( 0, 0.5 + i, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000,
+            scratch
+          );
+        }
+      } break;
+      case 24:
+      case 25: {
+        add_ground( s, scratch );
+        add_body(
+          s.w,
+          make_box( vec3( 0, k == 24 ? 0.3 : 0.0, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ),
+          1000, scratch
+        );
+      } break;
+      case 26: {
+        s.w.gravity    = vec3( 0, 0, 0 );
+        const uint32 b = add_body(
+          s.w, make_box( vec3( 0, 0, 0 ), quat::identity(), vec3( 0.5, 1, 1.5 ) ), 1000, scratch
+        );
+        s.w.bodies[b].angular_velocity = vec3( 0.01, 2, 0.01 );
+      } break;
+      case 27: {
+        scene_pendulum( s, 0, scratch );
+      } break;
+      case 28: {
+        scene_pendulum( s, 60, scratch );
+      } break;
+      case 29: {
+        scene_door( s, 4, 45, 3, scratch );
+      } break;
+      case 30: {
+        scene_spring( s, 1, 0, scratch );
+      } break;
+      case 31: {
+        scene_spring( s, 1, 0.1, scratch );
+      } break;
+      case 32: {
+        scene_spring( s, 5, 0.1, scratch );
+      } break;
+      case 33: {
+        scene_spring( s, 5, 0.5, scratch );
+      } break;
+      case 34: {
+        scene_chain( s, 20, 1, scratch, 30 );
+      } break;
+      case 35: {
+        scene_chain( s, 20, 100, scratch, 30 );
+      } break;
+      default: {
+        scene_chain( s, 20, 1000, scratch );
+      } break;
+    }
+  }
+
+  // What starts later: the dropped box of the piles after 2 s, the push that tips boxes over after
+  // 0.5 s, 6 % faster than the law for one box and for three.
+  void push_watch_scene( sim &s, uint32 k, uint32 at ) {
+    if( k == watch_piles && at == steps_of( 2 ) ) {
+      wake_body( s.w.bodies[s.watch[20]] );
+    }
+    if( ( k == watch_tip_one || k == watch_tip_three ) && at == steps_of( 0.5 ) ) {
+      const fp64 omega = k == watch_tip_one ? 1.06 * 2.493 : 1.06 * 0.698;
+      for( uint32 i = 1; i < s.w.count; ++i ) {
+        body &b            = s.w.bodies[i];
+        b.angular_velocity = vec3( 0, 0, omega );
+        b.velocity         = cross( b.angular_velocity, b.position - vec3( -0.5, 0, 0 ) );
+      }
+    }
+  }
+
+  // record=FILE with watch: every scene above, for playback.py.
+  void record_watch() {
+    struct watch_run {
+      const char   *name;
+      solver_kind   solver;
+      manifold_kind kind;
+      int           mode;
+      fp64          rate;
+      bool          euler; // implicit Euler, every body solved by itself
+    };
+    const watch_run contacts[] = {
+      { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
+      { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
+      { "soft step, cap", solver_soft, manifold_kind_cap, 0, 60, false },
+      { "soft step, slop", solver_soft, manifold_kind_face, 1, 60, false },
+      { "soft step, cap, slop", solver_soft, manifold_kind_cap, 1, 60, false },
+      { "default", solver_avbd, manifold_kind_face, 0, 60, false },
+      { "default, cap", solver_avbd, manifold_kind_cap, 0, 60, false },
+      { "default, slop", solver_avbd, manifold_kind_face, 1, 60, false },
+      { "default, cap, slop", solver_avbd, manifold_kind_cap, 1, 60, false },
+    };
+    const watch_run joints[] = {
+      { "fine: AVBD at 960 Hz", solver_avbd, manifold_kind_face, 0, 960, false },
+      { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
+      { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
+      { "implicit Euler", solver_avbd, manifold_kind_face, 0, 60, true },
+      { "default", solver_avbd, manifold_kind_face, 0, 60, false },
+    };
+    const char        *groups[3]  = { "At rest", "Sliding, rolling, tipping", "Joints and springs" };
+    const avbd_options saved      = avbd_overrides;
+    const fp64         saved_rate = step_rate;
+    const contact_mode saved_mode = mode;
+    for( uint32 k = 0; k < sizeof( watch_scenes ) / sizeof( watch_scenes[0] ); ++k ) {
+      if( !take_scene( rec ) ) {
+        continue;
+      }
+      const watch_scene &w = watch_scenes[k];
+      std::fprintf( rec.file, "scene %u %s|%s\n", rec.seen - 1, groups[w.kind], w.name );
+      if( w.above ) {
+        std::fprintf( rec.file, "above\n" );
+      }
+      if( w.kind == watch_rest ) {
+        std::fprintf( rec.file, "rest\n" );
+      }
+      const bool       hung  = w.kind == watch_joints;
+      const watch_run *runs  = hung ? joints : contacts;
+      const uint32     count = hung ? sizeof( joints ) / sizeof( joints[0] ) :
+                                      sizeof( contacts ) / sizeof( contacts[0] );
+      for( uint32 i = 0; i < count; ++i ) {
+        const watch_run   &r = runs[i];
+        mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+          scratch( 1 << 20, 1 << 20, 1ull << 30 );
+        solver_now     = r.solver;
+        mode           = modes[r.mode];
+        step_rate      = r.rate;
+        avbd_overrides = saved;
+        if( r.euler ) {
+          avbd_overrides.free_iterations = 0;
+          avbd_overrides.tree_solve = avbd_overrides.touch_bdf2 = false;
+        }
+        sim s = k == 1 ? make_sim( 256, 4096, r.kind, arena ) : make_sim( 64, 1024, r.kind, arena );
+        apply_mode( s );
+        set_watch_scene( s, k, arena, scratch );
+        if( i == 0 ) {
+          record_bodies( rec, s );
+        }
+        // the energy's share is of the start's, or for a box that starts sunk of what it has on
+        // the ground
+        fp64 whole = energy( s.w ), standing = 0;
+        for( uint32 b = 0; b < s.w.count; ++b ) {
+          if( !is_static( s.w.bodies[b] ) ) {
+            standing += 0.5 * len( s.w.gravity ) / s.w.bodies[b].awake_inverse_mass;
+          }
+        }
+        whole               = std::fmax( whole, standing );
+        const uint32 total  = steps_of( w.seconds > 0 ? w.seconds : rec.seconds );
+        const uint32 every  = uint32( r.rate / 60 + 0.5 );
+        vec3        *places = arena.push_array<vec3>( s.w.count );
+        for( uint32 b = 0; b < s.w.count; ++b ) {
+          places[b] = s.w.bodies[b].position;
+        }
+        std::fprintf( rec.file, "run %s\n", r.name );
+        start_frames( rec, total / every + 1, frame_values( s ) );
+        record_frame( rec, s, whole, places );
+        for( uint32 f = 1; f <= total; ++f ) {
+          push_watch_scene( s, k, f - 1 );
+          step( s, scratch );
+          // where the bodies rest after settling, for how far they creep from there; the piles
+          // once the dropped box lies still
+          for( uint32 b = 0; f <= steps_of( k == watch_piles ? 4 : 2 ) && b < s.w.count; ++b ) {
+            places[b] = s.w.bodies[b].position;
+          }
+          if( f % every == 0 ) {
+            record_frame( rec, s, whole, places );
+          }
+        }
+        end_run( rec, s );
+      }
+    }
+    avbd_overrides = saved;
+    step_rate      = saved_rate;
+    mode           = saved_mode;
+  }
+
   // ---- AVBD's parameters and iterations ----
 
   // AVBD with the options on the face manifold and speculative contacts: the stack's top drift,
@@ -1943,7 +2228,7 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
+  const char *scene_names[] = { "watch", "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
                                 "slope",  "slide",  "whirl",   "tip",   "roll",   "hinge",
                                 "spring", "piles",  "overlap", "bounce", "hulls",
                                 "rows",   "params", "sweep",   "fair" };
@@ -2546,16 +2831,29 @@ int main( int argc, char **argv ) {
   // Only when named: the chain against its exact motion
   for( int i = 1; i < argc; ++i ) {
     if( std::strncmp( argv[i], "record=", 7 ) == 0 ) {
-      record = std::fopen( argv[i] + 7, "w" );
-      if( record == nullptr ) {
+      rec.file = std::fopen( argv[i] + 7, "wb" );
+      if( rec.file == nullptr ) {
         std::printf( "can't write %s\n", argv[i] + 7 );
         return 1;
       }
     }
+    if( std::strcmp( argv[i], "clock" ) == 0 ) {
+      rec.clock = true;
+    }
+    if( std::strncmp( argv[i], "part=", 5 ) == 0 ) {
+      const char *of = std::strchr( argv[i], '/' );
+      rec.part       = uint32( std::atoi( argv[i] + 5 ) );
+      rec.parts      = of != nullptr ? uint32( std::fmax( std::atoi( of + 1 ), 1 ) ) : 1;
+    }
+    if( std::strncmp( argv[i], "recordseconds=", 14 ) == 0 ) {
+      rec.seconds = std::atof( argv[i] + 14 );
+    }
   }
   for( int i = 1; i < argc; ++i ) {
     if( std::strcmp( argv[i], "truth" ) == 0 ) {
-      run_truth_checks();
+      if( rec.file == nullptr ) {
+        run_truth_checks();
+      }
       const int  links[5]  = { 1, 2, 5, 10, 20 };
       const fp64 ratios[2] = { 1, 100 };
       for( int r = 0; r < 2; ++r ) {
@@ -2574,14 +2872,19 @@ int main( int argc, char **argv ) {
     }
   }
   for( int i = 1; i < argc; ++i ) {
-    if( std::strcmp( argv[i], "touch" ) == 0 && record != nullptr ) {
+    if( std::strcmp( argv[i], "touch" ) == 0 && rec.file != nullptr ) {
       record_touch();
     } else if( std::strcmp( argv[i], "touch" ) == 0 ) {
       run_touch();
     }
   }
-  if( record != nullptr ) {
-    std::fclose( record );
+  for( int i = 1; i < argc; ++i ) {
+    if( std::strcmp( argv[i], "watch" ) == 0 && rec.file != nullptr ) {
+      record_watch();
+    }
+  }
+  if( rec.file != nullptr ) {
+    std::fclose( rec.file );
   }
   // Either or both solvers at the same cost
   if( wants( argc, argv, "fair" ) ) {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The solver's chains</title>
+<title>The solver's scenes</title>
 <style>
   :root { --bg: #f5f6f8; --panel: #fff; --ink: #1d2330; --dim: #667085; --edge: #d5d9e2; --chain: #1f5fd0; --ghost: #b9bfcc; --weight: #c2571a; --box: #8a94a8; --floor: #dfe3ea; }
   @media (prefers-color-scheme: dark) {
@@ -16,13 +16,14 @@
   #picks { margin-top: 6px; }
   button, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 10px; }
   button { cursor: pointer; min-width: 72px; }
-  label { white-space: nowrap; }
+  label { white-space: nowrap; max-width: 100%; }
+  #chain { width: 420px; max-width: calc(100% - 52px); }
   #time { flex: 1; min-width: 160px; }
   #clock { font-variant-numeric: tabular-nums; min-width: 52px; }
   main { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); gap: 12px; padding: 12px 16px; }
   section { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; }
   h2 { font-size: 14px; margin: 0; }
-  .read { color: var(--dim); font-variant-numeric: tabular-nums; min-height: 20px; }
+  .read { color: var(--dim); font-variant-numeric: tabular-nums; min-height: 40px; white-space: pre-line; }
   canvas { display: block; width: 100%; aspect-ratio: 5 / 4; }
   main.wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
   canvas.turns { cursor: grab; touch-action: none; }
@@ -35,7 +36,7 @@
   <div class="row">
     <button id="play">Pause</button>
     <button id="restart">Restart</button>
-    <label>Chain <select id="chain"></select></label>
+    <label>Scene <select id="chain"></select></label>
     <label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select></label>
     <label id="ghosts"><input type="checkbox" id="ghost" checked> Exact behind</label>
     <label id="trails"><input type="checkbox" id="trail"> Trail of the end</label>
@@ -53,60 +54,130 @@
 <main id="panels"></main>
 <details>
   <summary>What the numbers mean</summary>
-  <p>Chains that touch something: the biggest joint gap and the deepest overlap right now, in mm; lower is
-  better for both. Energy is in % of what the scene started with: nothing adds any, so it should never
-  rise. There is no exact motion to compare with; the two fine runs take 960 steps a second and are the
-  best guide. "Same, joints not projected" is AVBD as it was before links were pushed out of overlaps together
-  with their joints: joints gap on impact, and the pile joined by hinges gains energy. Drag a
-  panel to turn all of them; zoomed in, they follow the chain.</p>
-  <p>Chains hanging free. Off: the links' average distance from the exact motion, in % of the chain's length (its longest branch's). Lower is
-  better, but chains are chaotic: after some seconds even a tiny difference grows large, so later on
-  judge how the motion looks. Energy: its change since the start, in % of what the chain can lose; 0 is
-  right.</p>
+  <p>CPU: the time the whole run took to compute, finding contacts and solving together (hover for
+  each), on one core with nothing else running; lower is better. The clock beside the slider shows how
+  many seconds of motion that bought.</p>
+  <p>Gap: the biggest joint gap right now. Overlap: the deepest one right now. Moved: how far the body
+  that crept furthest is from where it was after 2 s (4 s for the piles), in the scenes that should stand still. All in mm,
+  lower is better. Energy is in % of what the scene started with (a box that starts sunk: of what it has
+  when it rests on the ground, so it rises there). Nothing adds any, so it should never rise, except on
+  springs, whose own energy isn't counted.</p>
+  <p>The fine runs take 960 steps a second and are the best guide to the right motion; the others take
+  60. "Default" is AVBD as it is now. Cap and slop: the cap manifold instead of the face one, and
+  touching points solved to 5 mm of overlap instead of points kept just apart. "Same, joints not
+  projected" is AVBD as it was before links were pushed out of overlaps together with their joints. Drag
+  a panel to turn all of them; zoomed in, they follow the moving bodies.</p>
+  <p>Chains hanging free. Off: the links' average distance from the exact motion, in % of the chain's
+  length (its longest branch's); lower is better. Chains are chaotic: after some seconds even a tiny
+  difference grows large, so later on judge how the motion looks. After a while the exact motion itself
+  is only one that could have happened, and "off" stops. Energy: its change since the start, in % of
+  what the chain can lose; 0 is right.</p>
   <p>Hide names shuffles the panels and hides the names, the numbers and the exact motion behind, until
   you untick it. Space plays and pauses; the left and right arrows step one frame.</p>
 </details>
 <script>
 const chains = /*CHAINS*/[];
-const scenes = /*SCENES*/[]; // chains that touch something, their bodies in 3D
+const scenes = /*SCENES*/[]; // the other scenes, their bodies in 3D
 const byId = id => document.getElementById(id);
-const unpack = text => new Int16Array(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer);
-for (const chain of chains) {
-  for (const run of chain.runs) {
-    run.poses = unpack(run.poses);
-    run.energy = unpack(run.energy);
-  }
-}
-for (const scene of scenes) {
-  for (const run of scene.runs) {
-    run.poses = unpack(run.poses);
-    run.reads = unpack(run.reads);
-  }
-  scene.view = viewOf(scene);
-}
-const shown = new Set(chains[0].runs.map(r => r.name).filter(n =>
-  n === "exact" || n.startsWith("soft") || n === "implicit Euler, 60 x 10" ||
-  n === "implicit Euler, restored, at most 0.2" || n === "free 4 (the default)" ||
-  n === "BDF2 tree, 60 x 10, restored, at most 0.2"));
-const shownTouching = new Set(scenes.length ? scenes[0].runs.map(r => r.name).filter(n =>
-  n !== "implicit Euler" && n !== "tree solve while touching") : []);
-let scene = null, yaw = 0, pitch = 0; // the touching scene shown, or null for a free chain
-let chain = chains.findIndex(c => c.links === 5 && c.heavy === 1);
-let time = 0, playing = true, panels = [], last = null;
-const frames = chains[0].runs[0].energy.length;
+const FREE = "Chains hanging free, against the exact motion";
 
-const free = document.createElement("optgroup"), touching = document.createElement("optgroup");
-free.label = "Hanging free, against the exact motion";
-touching.label = "Touching something";
-byId("chain").append(touching, free);
-scenes.forEach((s, i) => touching.append(new Option(s.name, "s" + i)));
-chains.forEach((c, i) => {
-  const text = `${c.name || `${c.links} link${c.links > 1 ? "s" : ""}`}, ${c.heavy > 1 ? "end " + c.heavy + "x heavier" : "equal"}`;
-  free.append(new Option(text, i, false, i === chain));
-});
+// A run's numbers: each was stored less its straight course from the two frames before, the bytes
+// sorted by their place.
+async function unpack(text, frames) {
+  const zipped = Uint8Array.from(atob(text), c => c.charCodeAt(0));
+  const stream = new Blob([zipped]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  const count = bytes.length / 4, out = new Int32Array(count), values = count / frames;
+  for (let i = 0; i < count; ++i) {
+    out[i] = bytes[i] | bytes[count + i] << 8 | bytes[2 * count + i] << 16 | bytes[3 * count + i] << 24;
+    if (i >= 2 * values) {
+      out[i] += 2 * out[i - values] - out[i - 2 * values];
+    } else if (i >= values) {
+      out[i] += out[i - values];
+    }
+  }
+  return { all: out, values };
+}
+
+// The runs shown at first, by the scenes' group.
+const shown = {};
+for (const c of chains) {
+  c.group = FREE;
+}
+for (const item of [...scenes, ...chains]) {
+  shown[item.group] = shown[item.group] || new Set(item.runs.map(r => r.name).filter(n => item.links ?
+    n === "exact" || n.startsWith("soft") || n === "implicit Euler, 60 x 10" ||
+    n === "implicit Euler, restored, at most 0.2" || n === "free 4 (the default)" ||
+    n === "BDF2 tree, 60 x 10, restored, at most 0.2" :
+    n !== "tree solve while touching" && !n.includes("slop") &&
+    (n !== "implicit Euler" || item.group === "Joints and springs")));
+}
+let item = null, scene = null, yaw = 0, pitch = 0; // the one shown; scene is null for a free chain
+let time = 0, playing = true, panels = [], last = null, frames = 1, opening = 0;
+
+const groups = {};
+for (const [list, letter] of [[scenes, "s"], [chains, "c"]]) {
+  list.forEach((it, i) => {
+    if (!groups[it.group]) {
+      groups[it.group] = document.createElement("optgroup");
+      groups[it.group].label = it.group;
+      byId("chain").append(groups[it.group]);
+    }
+    const text = letter === "s" ? it.name :
+      `${it.name || `${it.links} link${it.links > 1 ? "s" : ""}`}, ${it.heavy > 1 ? "end " + it.heavy + "x heavier" : "equal"}`;
+    groups[it.group].append(new Option(text, letter + i));
+  });
+}
+
+// Shows a scene: unpacks its runs, and drops the ones of the scene before.
+async function open(value) {
+  const turn = ++opening, next = (value[0] === "s" ? scenes : chains)[Number(value.slice(1))];
+  byId("panels").textContent = "Loading ...";
+  panels = [];
+  const runs = await Promise.all(next.runs.map(r => unpack(r.data, next.frames)));
+  if (turn !== opening) {
+    return;
+  }
+  if (item) {
+    item.runs.forEach(r => { r.poses = r.reads = null; });
+  }
+  // what comes before the poses in a frame: the energy, or in a scene also gap, overlap and moved
+  const lead = next.links ? 1 : 4;
+  next.runs.forEach((r, k) => {
+    const { all, values } = runs[k], width = values - lead;
+    r.reads = new Int32Array(next.frames * lead);
+    r.poses = new Int32Array(next.frames * width);
+    for (let f = 0; f < next.frames; ++f) {
+      r.reads.set(all.subarray(f * values, f * values + lead), f * lead);
+      r.poses.set(all.subarray(f * values + lead, (f + 1) * values), f * width);
+    }
+  });
+  item = next;
+  scene = next.links ? null : next;
+  byId("chain").value = value;
+  frames = next.frames;
+  byId("time").max = frames - 1;
+  yaw = pitch = 0;
+  let zoom = 1;
+  if (scene) {
+    scene.view = viewOf(scene);
+    if (scene.above) {
+      yaw = pitch = 0.5;
+    }
+    // what crosses a long way is a dot unless the view follows it
+    if (scene.group.startsWith("Sliding") && scene.view.wide > 10) {
+      zoom = Math.min(8, scene.view.wide / 5);
+    }
+  }
+  byId("zoom").value = zoom;
+  time = 0;
+  play(true);
+  build();
+}
+
 function buildPicks() {
-  const chosen = scene ? shownTouching : shown;
-  byId("picks").replaceChildren(...(scene || chains[chain]).runs.map(({ name }) => {
+  const chosen = shown[item.group];
+  byId("picks").replaceChildren(...item.runs.map(({ name }) => {
     const pick = document.createElement("label"), box = document.createElement("input");
     box.type = "checkbox";
     box.checked = chosen.has(name);
@@ -125,8 +196,13 @@ function viewOf(s) {
     take([run.poses[at] / 1000, run.poses[at + 1] / 1000, run.poses[at + 2] / 1000], 0.6);
   }
   s.anchors.forEach(a => take(a, 0.2));
-  s.fixed.forEach(f => { take([f[0] - f[3], f[1] - f[4], f[2]], 0); take([f[0] + f[3], f[1] + f[4], f[2]], 0); });
-  lo[1] = Math.max(0, lo[1]);
+  s.fixed.filter(f => f[3] < 5).forEach(f => {
+    take([f[0] - f[3], f[1] - f[4], f[2]], 0);
+    take([f[0] + f[3], f[1] + f[4], f[2]], 0);
+  });
+  if (s.ground) {
+    lo[1] = Math.max(0, lo[1]);
+  }
   return { mid: lo.map((v, k) => (v + hi[k]) / 2), wide: Math.max(hi[0] - lo[0], hi[2] - lo[2]), tall: hi[1] - lo[1] };
 }
 
@@ -136,8 +212,8 @@ function build() {
   byId("ghosts").hidden = byId("trails").hidden = scene !== null;
   byId("side").hidden = byId("zooms").hidden = scene === null;
   byId("panels").classList.toggle("wide", scene !== null);
-  const chosen = scene ? shownTouching : shown;
-  let runs = (scene || chains[chain]).runs.filter(r => chosen.has(r.name));
+  const chosen = shown[item.group];
+  let runs = item.runs.filter(r => chosen.has(r.name));
   if (blind) {
     for (let i = runs.length - 1; i > 0; --i) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -151,6 +227,9 @@ function build() {
     const read = document.createElement("div"), canvas = document.createElement("canvas");
     title.textContent = blind ? String.fromCharCode(65 + i) : run.name;
     read.className = "read";
+    if (run.cost) {
+      read.title = `contacts ${run.cost[0].toFixed(2)} ms, solver ${run.cost[1].toFixed(2)} ms`;
+    }
     canvas.classList.toggle("turns", scene !== null);
     section.append(title, read, canvas);
     return { run, section, read, canvas };
@@ -262,10 +341,15 @@ function drawScene(g, s, run, frame, w, h, colour) {
     }
     return out;
   };
-  const reach = wide * 0.75, still = [0, 0, 0, 1];
-  fill(corners([s.view.mid[0], -0.05, s.view.mid[2]], [reach, 0.05, reach], still), colour("--floor"), colour("--edge"));
-  const parts = s.fixed.map(f => ({ depth: see(f)[2], paint: () =>
-    fill(corners(f, f.slice(3), still), colour("--floor"), colour("--dim")) }));
+  if (s.ground) {
+    const reach = wide * 0.75;
+    fill(corners([s.view.mid[0], -0.05, s.view.mid[2]], [reach, 0.05, reach], [0, 0, 0, 1]), colour("--floor"), colour("--edge"));
+  }
+  // long fixed boxes, the slopes, lie under all that moves on them
+  s.fixed.filter(f => f[3] >= 5).forEach(f =>
+    fill(corners(f, f.slice(3, 6), f.slice(6)), colour("--floor"), colour("--dim")));
+  const parts = s.fixed.filter(f => f[3] < 5).map(f => ({ depth: see(f)[2], paint: () =>
+    fill(corners(f, f.slice(3, 6), f.slice(6)), colour("--floor"), colour("--dim")) }));
   const count = s.bodies.length;
   s.bodies.forEach((body, i) => {
     const at = (frame * count + i) * 7, v = run.poses;
@@ -273,6 +357,34 @@ function drawScene(g, s, run, frame, w, h, colour) {
     const q = [v[at + 3] / 1e4, v[at + 4] / 1e4, v[at + 5] / 1e4, v[at + 6] / 1e4];
     if (body.half) {
       parts.push({ depth: see(c)[2], paint: () => fill(corners(c, body.half, q), colour("--box"), colour("--ink")) });
+      return;
+    }
+    if (body.hull) {
+      parts.push({ depth: see(c)[2], paint: () => {
+        const points = [];
+        for (let k = 0; k < body.hull.length; k += 3) {
+          const d = turned(body.hull.slice(k, k + 3), q);
+          points.push(see([c[0] + d[0], c[1] + d[1], c[2] + d[2]]));
+        }
+        fill(points, colour("--box"), colour("--ink"));
+      } });
+      return;
+    }
+    if (body.radius) {
+      // a ball, with a spoke to see it turn
+      const d = turned([body.radius, 0, 0], q);
+      const p = see(c), rim = see([c[0] + d[0], c[1] + d[1], c[2] + d[2]]);
+      parts.push({ depth: p[2], paint: () => {
+        g.beginPath();
+        g.arc(p[0], p[1], body.radius * scale, 0, 2 * Math.PI);
+        g.fillStyle = colour("--box");
+        g.strokeStyle = colour("--ink");
+        g.lineWidth = 1;
+        g.fill();
+        g.moveTo(p[0], p[1]);
+        g.lineTo(rim[0], rim[1]);
+        g.stroke();
+      } });
       return;
     }
     const d = turned([0, 0.4, 0], q);
@@ -300,11 +412,24 @@ function drawScene(g, s, run, frame, w, h, colour) {
   }
 }
 
+// The CPU time a whole run took, contacts and solver.
+function costOf(run) {
+  if (!run.cost) {
+    return "";
+  }
+  const ms = run.cost[0] + run.cost[1];
+  return `CPU ${ms < 10 ? ms.toFixed(2) : ms.toFixed(0)} ms for ${((frames - 1) / 60).toFixed(0)} s`;
+}
+
 function draw() {
-  const c = chains[chain], links = c.links, exact = c.runs[0];
+  if (!panels.length) {
+    return;
+  }
+  const c = item, links = c.links, exact = c.runs[0];
   const frame = Math.min(frames - 1, Math.floor(time * 60 + 1e-6));
   const blind = byId("blind").checked, ghost = byId("ghost").checked && !blind;
-  const style = getComputedStyle(document.documentElement), colour = n => style.getPropertyValue(n).trim();
+  const style = getComputedStyle(document.documentElement), inks = {};
+  const colour = n => inks[n] = inks[n] || style.getPropertyValue(n).trim();
   byId("time").value = frame;
   byId("clock").textContent = (frame / 60).toFixed(2) + " s";
   for (const { run, read, canvas } of panels) {
@@ -320,9 +445,21 @@ function draw() {
       g.clearRect(0, 0, w, h);
       g.translate(w / 2, h / 2);
       drawScene(g, scene, run, frame, w, h, colour);
-      const [energy, gap, deep] = run.reads.subarray(frame * 3, frame * 3 + 3);
-      read.textContent = blind ? "" :
-        `gap ${(gap / 10).toFixed(1)} mm · overlap ${(deep / 10).toFixed(1)} mm · energy ${(energy / 10).toFixed(1)} %`;
+      const [energy, gap, deep, moved] = run.reads.subarray(frame * 4, frame * 4 + 4), parts = [];
+      if (scene.anchors.length || scene.bodies.some(b => "heavy" in b)) {
+        parts.push(`gap ${(gap / 10).toFixed(1)} mm`);
+      }
+      if (scene.group !== "Joints and springs") {
+        parts.push(`overlap ${(deep / 10).toFixed(1)} mm`);
+      }
+      if (scene.rest) {
+        parts.push(`moved ${(moved / 100).toFixed(2)} mm`);
+      }
+      // on a slope there is no lowest place to count from
+      if (scene.ground || !scene.group.startsWith("Sliding")) {
+        parts.push(`energy ${(energy / 10).toFixed(1)} %`);
+      }
+      read.textContent = blind ? "" : parts.join(" · ") + "\n" + costOf(run);
       continue;
     }
     const scale = Math.min(w / 2.1, h / 1.68) / c.length;
@@ -357,7 +494,9 @@ function draw() {
       square += (run.poses[at] - exact.poses[at]) ** 2 + (run.poses[at + 1] - exact.poses[at + 1]) ** 2;
     }
     const off = Math.sqrt(square / links) / 1000 / c.length * 100;
-    read.textContent = `off ${off.toFixed(1)} % · energy ${(run.energy[frame] / 10).toFixed(1)} %`;
+    const sure = frame / 60 <= c.sure;
+    read.textContent = `${run === exact ? (sure ? "sure until " + c.sure.toFixed(1) + " s" : "no longer sure") :
+      sure ? `off ${off.toFixed(1)} %` : "off -"} · energy ${(run.reads[frame] / 10).toFixed(1)} %\n` + costOf(run);
   }
 }
 
@@ -384,14 +523,7 @@ function tick(now) {
 
 byId("play").onclick = () => play(!playing);
 byId("restart").onclick = () => { time = 0; play(true); draw(); };
-byId("chain").onchange = e => {
-  const value = e.target.value;
-  scene = value[0] === "s" ? scenes[Number(value.slice(1))] : null;
-  chain = scene ? chain : Number(value);
-  time = 0;
-  play(true);
-  build();
-};
+byId("chain").onchange = e => open(e.target.value);
 byId("side").onclick = () => { yaw = pitch = 0; draw(); };
 byId("zoom").oninput = draw;
 byId("panels").onpointerdown = e => {
@@ -424,7 +556,8 @@ document.addEventListener("keydown", e => {
     draw();
   }
 });
-build();
+byId("chain").value = "s0";
+open("s0");
 requestAnimationFrame(tick);
 </script>
 </body>

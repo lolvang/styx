@@ -21,7 +21,10 @@ python zig.py explore solver trace cap 240 2
 python zig.py explore solver truth branch
 python zig.py explore solver touch tip
 python msvc.py explore solver
+python explorations/solver/playback.py
 ```
+
+The last one records the scenes and writes a page to watch them on; see "Watching the scenes".
 
 With no scene named it runs them all, each with both solvers, both manifolds (face and cap) and
 both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a landing),
@@ -74,6 +77,8 @@ projectjointshare=X      the share of a joint's error projected away too (defaul
 treesolve bdf2 midpoint trapezoid thetabeta=X shake shakeavg   the integration experiments on their own, for every body
 links=N                  the chain scene's links (at most 31; default 20)
 touchscene=N touchhinges touchstart=N   one touch scene (0 to 6), hinges for its ball joints, another start
+record=FILE              with truth, branch, touch or watch: a recording for the page instead of the tables
+clock part=K/N recordseconds=X   a recording's times only; every Nth scene from K; its length (30 s)
 frozen                   the box stack's contacts kept from its first frame
 nohistory nostill coldquery noseed       the manifolds' history options off
 jolt box3d               the second pick weighted by depth, on both manifolds (the cap's default is Jolt's)
@@ -95,7 +100,9 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 | `project.h` | overlaps projected apart before AVBD's step: levelled from the statics, a share of each overlap by position, and the speed gained inside taken back; for jointed bodies together with their joints, whose errors it takes away too |
 | `chain_truth.h` | the exact motion of hanging chains, with or without branches, and its checks against known results |
 | `measures.h` | rest drift and jitter, joint gaps, depths, energy and timings |
+| `record.h` | the recordings: a scene's bodies, each run's frames and what it cost |
 | `main.cpp` | runs and the tables |
+| `playback.py`, `playback.html` | record the scenes and write them into one page |
 
 The bodies are solid, at density 1000 in SI units, under gravity 10 m/s2, stepped at 60 Hz. The
 soft step takes 4 substeps. The contacts are soft at 30 Hz with damping ratio 10 (static contacts twice as stiff
@@ -1549,6 +1556,32 @@ boxes tip. At 3 iterations the pyramid falls with 0.9; only 0.94 held it.
 One fault is left open. In slop mode on the face manifold, no share holds a pyramid that starts bent
 by even 0.1 mm: it shifts by 39 mm while it settles, and from 0.84 up it goes on swaying by 40 to 100
 mm or more.
+
+---
+
+## Watching the scenes
+
+```
+python explorations/solver/playback.py            records every scene, writes build/chains.html
+python explorations/solver/playback.py --page     writes the page again from the last recording
+python explorations/solver/playback.py --clock    takes the CPU times again, writes the page
+```
+
+The page plays a scene's runs side by side: the free chains with the exact motion behind each, the
+chains that touch things beside runs at 960 Hz, and the rest: boxes and hulls at rest, sliding,
+rolling and tipping, hinges, doors and springs, on both manifolds and in both contact modes.
+
+Scenes that rest or keep moving run for 30 s, to show errors that build up; the ones that are over
+sooner stop after 3 to 10 s. The exact motion of a longer chain is only sure for part of that: the
+page says until when, which is where half the step puts the links 1% elsewhere.
+
+Each run shows the CPU time it took, contacts and solver together, on one core. The motion is
+recorded several scenes at a time, which slows each by about half, so the times come from a second
+pass that runs alone.
+
+Two things the longer runs showed are open: the bent pyramid in slop mode above, and the chain on
+springs with an end 100 times heavier, whose gap after 30 s is 405 mm where AVBD at 960 Hz has 35 mm
+and implicit Euler at 60 Hz 138 mm. BDF2 seems not to suit those springs.
 
 ---
 
