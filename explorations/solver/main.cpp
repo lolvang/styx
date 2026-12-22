@@ -826,7 +826,7 @@ namespace {
       { { "soft step", solver_soft, 0, false, false, 0, false, 0, 60 }, false },
       { { "implicit Euler", solver_avbd, 0, false, false, 0.2, false, 0, 60 }, false },
       { { "default", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, false },
-      { { "default, before the gap fix", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, true },
+      { { "default, joints not projected", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, true },
       { { "tree solve while touching", solver_avbd, 4, true, false, 0.2, false, 0, 60 }, false },
       { { "tree solve and BDF2 (touchbdf2)", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 }, false },
     };
@@ -836,8 +836,8 @@ namespace {
       if( touch_only >= 0 && int( scene ) != touch_only ) {
         continue;
       }
-      // the last one: the pile again, its links joined by hinges, from a start where AVBD gains
-      // energy without the chain leaving the view at once
+      // the last one: the pile again, its links joined by hinges, from a start where AVBD without
+      // projected joints gains energy without the chain leaving the view at once
       touch_hinges      = scene == touch_scenes;
       const uint32 from = touch_hinges ? 5 : scene;
       std::fprintf(
@@ -2182,6 +2182,9 @@ int main( int argc, char **argv ) {
     }
     if( std::strcmp( argv[i], "projectnospeed" ) == 0 ) {
       project_overrides.speed = false;
+    }
+    if( std::strncmp( argv[i], "projectjointshare=", 18 ) == 0 ) {
+      project_overrides.joint_share = std::atof( argv[i] + 18 );
     }
     if( std::strncmp( argv[i], "projectjoints=", 14 ) == 0 ) {
       project_overrides.joint_passes = uint32( std::atoi( argv[i] + 14 ) );

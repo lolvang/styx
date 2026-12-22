@@ -10,7 +10,8 @@
 // only; one pass. The contact points move with their bodies, so the rows see the new gaps.
 // Bodies held by joints are left out of that pass: moving a link without its neighbours opens its
 // joints. Their contacts are projected after it, together with the joints and with rotation, in
-// a few position passes that keep each joint's gap as it was (project_joined).
+// a few position passes that keep each joint's gap as it was, less the share of it projected
+// away as well (project_joined).
 
 namespace solver {
   struct project_options {
@@ -29,6 +30,10 @@ namespace solver {
     // the most passes over the contacts and joints of jointed bodies, stopping early once all are
     // within a tenth of a millimetre; 0 projects them as loose bodies, which opens the joints
     uint32 joint_passes = 20;
+    // the share of a joint's own error (its gap, a hinge's axes apart) projected away too, in
+    // trees that touch something or have a limit or a spring; the solve then leaves the rest
+    // alone (avbd_options::joints_projected). 0 leaves joint errors to the solve
+    fp64 joint_share = 0.95;
   };
 
   // Moves a contact's points with its bodies' moves da and db: the points with each body, the
@@ -57,13 +62,63 @@ namespace solver {
     return b.inverse_mass + ( turns ? dot( j, b.inverse_inertia * j ) : 0 );
   }
 
+  // Per body, whether its joint tree is one AVBD doesn't solve as free: it has a contact with
+  // points, a limit or a spring.
+  inline uint8 *held_trees(
+    const world &w, const contact_set &cs, const joint_set &js, mem::arena_ref scratch
+  ) {
+    uint8  *held = scratch.push_array<uint8>( w.count );
+    uint32 *root = scratch.push_array<uint32>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      held[i] = 0;
+      root[i] = i;
+    }
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      if( cs.items[i].m.count > 0 ) {
+        held[cs.items[i].a] = held[cs.items[i].b] = 1;
+      }
+    }
+    for( uint32 i = 0; i < js.count; ++i ) {
+      const joint &j = js.items[i];
+      if( j.limit || j.hertz > 0 ) {
+        held[j.a] = held[j.b] = 1;
+      }
+      if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
+        uint32 x = j.a, y = j.b;
+        while( root[x] != x ) {
+          x = root[x];
+        }
+        while( root[y] != y ) {
+          y = root[y];
+        }
+        root[x] = y;
+      }
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      uint32 x = i;
+      while( root[x] != x ) {
+        x = root[x];
+      }
+      root[i] = x;
+      if( held[i] ) {
+        held[x] = 1;
+      }
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      held[i] = w.bodies[i].inverse_mass > 0 && held[root[i]] ? 1 : 0;
+    }
+    return held;
+  }
+
   // Projects the overlaps of jointed bodies apart, their joints held: passes over their contacts,
   // then over the joints out and back. In a contact the lower body (by level) stands still, as in
   // the loose bodies' pass; a loose body only moves, a jointed one turns too.
   inline void project_joined(
     world &w, contact_set &cs, const joint_set &js, const uint8 *joined, const uint32 *level,
-    fp64 keep, fp64 share, uint32 passes, mem::arena_ref scratch
+    fp64 keep, const project_options &o, mem::arena_ref scratch
   ) {
+    const fp64   share  = o.share;
+    const uint32 passes = o.joint_passes;
     // the distance each point must reach
     fp64 *target = scratch.push_array<fp64>( usize( cs.count ) * 4 + 1 );
     bool  any    = false;
@@ -75,16 +130,28 @@ namespace solver {
         any               = any || over > 0;
       }
     }
+    // the errors the joints keep: whole, or in the held trees what joint_share leaves
+    const uint8 *held = o.joint_share > 0 ? held_trees( w, cs, js, scratch ) : nullptr;
+    vec3        *gap  = scratch.push_array<vec3>( js.count + 1 );
+    vec3        *skew = scratch.push_array<vec3>( js.count + 1 );
+    for( uint32 i = 0; i < js.count; ++i ) {
+      const joint &j    = js.items[i];
+      const body  &ba   = w.bodies[j.a];
+      const body  &bb   = w.bodies[j.b];
+      const bool   mend = held != nullptr && ( held[j.a] || held[j.b] ) && j.hertz == 0;
+      const fp64   left = mend ? 1 - o.joint_share : 1;
+      gap[i]            = ( ( ba.position + rotate( j.local_a, ba.rotation ) ) -
+                            ( bb.position + rotate( j.local_b, bb.rotation ) ) ) *
+                          left;
+      skew[i] = j.hinge ?
+                  cross( rotate( j.axis_a, ba.rotation ), rotate( j.axis_b, bb.rotation ) ) * left :
+                  vec3( 0, 0, 0 );
+      any     = any || mend;
+    }
     if( !any ) {
       return;
     }
     update_inertia( w );
-    vec3 *gap = scratch.push_array<vec3>( js.count + 1 );
-    for( uint32 i = 0; i < js.count; ++i ) {
-      const joint &j = js.items[i];
-      gap[i]         = ( w.bodies[j.a].position + rotate( j.local_a, w.bodies[j.a].rotation ) ) -
-                       ( w.bodies[j.b].position + rotate( j.local_b, w.bodies[j.b].rotation ) );
-    }
     const fp64 close = 1e-4;
     for( uint32 pass = 0; pass < passes; ++pass ) {
       fp64 worst = 0;
@@ -131,9 +198,10 @@ namespace solver {
         if( j.hinge ) {
           // the axes turned back onto each other
           const vec3 a    = rotate( j.axis_a, ba.rotation );
-          const vec3 off  = cross( a, rotate( j.axis_b, bb.rotation ) );
+          const vec3 off  = cross( a, rotate( j.axis_b, bb.rotation ) ) - skew[i];
           const fp64 size = len( off );
           if( size > 1e-9 ) {
+            worst         = std::fmax( worst, size );
             const vec3 u  = off / size;
             const vec3 ia = ba.inverse_inertia * u, ib = bb.inverse_inertia * u;
             const fp64 l = size / ( dot( u, ia ) + dot( u, ib ) );
@@ -329,7 +397,7 @@ namespace solver {
       move_points( c, moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
     }
     if( some ) {
-      project_joined( w, cs, js, joined, level, keep, share, o.joint_passes, scratch );
+      project_joined( w, cs, js, joined, level, keep, o, scratch );
       // a loose body the chain moved took its other contacts' points along
       for( uint32 i = 0; i < cs.count; ++i ) {
         contact_pair &c = cs.items[i];

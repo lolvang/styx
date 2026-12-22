@@ -89,6 +89,8 @@ namespace solver {
         soft_step( s.w, s.c[s.current], s.j, s.dt, s.options, scratch );
       } break;
       case solver_avbd: {
+        s.avbd.joints_projected =
+          s.project.avbd && s.project.joint_passes > 0 && s.project.joint_share > 0;
         for( uint32 k = 0; k < s.avbd.steps; ++k ) {
           avbd_step(
             s.w, s.c[s.current], s.j, s.dt / s.avbd.steps, s.avbd, s.avbd_carried, scratch

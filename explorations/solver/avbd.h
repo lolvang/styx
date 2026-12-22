@@ -93,6 +93,11 @@ namespace solver {
     // only while both are within this of the friction centre; a rolling body's anchors turn away
     // from the contact, so it is released (0 always keeps them), m
     fp64 stick_reach = 0.01;
+    // the joints of trees that touch something or have a limit or a spring had their errors
+    // projected away before the step (project.h's joint_share), so the solve leaves what remains
+    // alone, an alpha of 1: correcting it would turn into speed, which piles of links joined by
+    // hinges fed on
+    bool joints_projected = false;
     // with friction per manifold, rolling resistance as the soft step's (its `rolling`, 0 there)
     fp64   rolling                = 0.5;
     fp64   restitution_threshold  = 1; // m/s
@@ -421,6 +426,8 @@ namespace solver {
     bool spring;
     // the Jacobians held as at the step's start (shake, 1) or averaged with it (2)
     uint8 frozen;
+    // a joint whose error was projected away before the step (joints_projected)
+    bool projected;
   };
 
   // A row's values at the bodies' current poses.
@@ -533,8 +540,9 @@ namespace solver {
         }
         // alpha leaves part of the step's starting error for later steps, as the ball's; the
         // limit keeps a gap whole, as a contact's
-        e.c[0] -= alpha.joint * r.c0[0];
-        e.c[1] -= alpha.joint * r.c0[1];
+        const fp64 keep = r.projected && alpha.joint > 0 ? 1 : alpha.joint;
+        e.c[0] -= keep * r.c0[0];
+        e.c[1] -= keep * r.c0[1];
         e.c[2] -= alpha.joint * std::fmin( r.c0[2], 0.0 );
       } break;
       case avbd_row_ball: {
@@ -554,9 +562,10 @@ namespace solver {
         }
         const vec3 d =
           ( w.bodies[r.a].position + r.world_arm[0] ) - ( w.bodies[r.b].position + r.world_arm[1] );
+        // a spring keeps its whole stretch: it is the spring's force, not an error to spread
+        const fp64 keep = r.spring ? 0 : r.projected && alpha.joint > 0 ? 1 : alpha.joint;
         for( int i = 0; i < 3; ++i ) {
-          // a spring keeps its whole stretch: it is the spring's force, not an error to spread
-          e.c[i] = dot( d, r.axis[i] ) - ( r.spring ? 0 : alpha.joint ) * r.c0[i];
+          e.c[i] = dot( d, r.axis[i] ) - keep * r.c0[i];
         }
       } break;
     }
@@ -1255,7 +1264,7 @@ namespace solver {
   inline body_system body_system_of(
     world &w, const avbd_start &st, avbd_row *rows, const uint32 *first, const uint32 *index,
     uint32 i, fp64 ih2, const vec3 &target, const quat &turn, const mat3 &inertia,
-    const avbd_options &o, const row_alphas &alpha, const uint32 *parent
+    const avbd_options &o, const row_alphas &alpha, const uint32 *parent, const uint32 *tree
   ) {
     body_system out;
     body       &b = w.bodies[i];
@@ -1301,7 +1310,12 @@ namespace solver {
         }
       }
       const avbd_row &rk = edge ? shared : r;
-      const row_force f  = forces_of( rk, e, side );
+      // a row between two bodies of one tree that isn't one of its joints (links touching, a
+      // joint closing a loop): both move at once, each without seeing the other's move, so each
+      // would close the whole error. Twice the stiffness on both diagonals bounds what the
+      // missing coupling adds, so together they don't overshoot
+      const bool      lagged = parent != nullptr && !edge && tree[r.a] == tree[r.b];
+      const row_force f      = forces_of( rk, e, side );
       for( uint32 s = 0; s < r.count; ++s ) {
         const vec3 jl   = side == 0 ? r.lin[s] : -r.lin[s];
         const vec3 ja   = r.ang[side][s];
@@ -1309,7 +1323,7 @@ namespace solver {
         const fp64 k_s  = rk.penalty[side][s];
         for( int x = 0; x < 6; ++x ) {
           out.rhs.v[x] += j[x] * f.f[s];
-          const fp64 kx = k_s * j[x];
+          const fp64 kx = ( lagged ? 2 : 1 ) * k_s * j[x];
           for( int y = 0; y <= x; ++y ) {
             out.lhs.m[x][y] += kx * j[y];
           }
@@ -1484,7 +1498,7 @@ namespace solver {
     // share of last step's multipliers that its own iterations call for
     const uint32  free_count = std::min( o.free_iterations, o.iterations );
     restore_start kept       = {};
-    if( o.restore > 0 || free_count > 0 ) {
+    if( o.restore > 0 || free_count > 0 || o.joints_projected ) {
       kept = begin_restore( w, rows, n, scratch );
     }
     uint8 *is_free = scratch.push_array<uint8>( w.count );
@@ -1538,10 +1552,12 @@ namespace solver {
     for( uint32 i = 0; i < n; ++i ) {
       avbd_row    &r    = rows[i];
       const uint32 b[2] = { r.a, r.b };
-      r.frozen          = o.shake && ( r.kind == avbd_row_ball || r.kind == avbd_row_hinge ) ?
-                            ( o.shake_average ? 2 : 1 ) :
-                            0;
-      const fp64 l      = std::sqrt(
+      r.projected = o.joints_projected && ( r.kind == avbd_row_ball || r.kind == avbd_row_hinge ) &&
+                    !kept.keeps[kept.group[w.bodies[r.a].inverse_mass > 0 ? r.a : r.b]];
+      r.frozen    = o.shake && ( r.kind == avbd_row_ball || r.kind == avbd_row_hinge ) ?
+                      ( o.shake_average ? 2 : 1 ) :
+                      0;
+      const fp64 l = std::sqrt(
         r.lambda[0] * r.lambda[0] + r.lambda[1] * r.lambda[1] + r.lambda[2] * r.lambda[2]
       );
       row_share share;
@@ -1689,6 +1705,15 @@ namespace solver {
     vec6   *tree_rhs = scratch.push_array<vec6>( in_trees + 1 );
     vec6   *tree_dx  = scratch.push_array<vec6>( in_trees + 1 );
     uint32 *slot     = scratch.push_array<uint32>( w.count );
+    uint32 *tree     = scratch.push_array<uint32>( w.count ); // which tree, never for none
+    for( uint32 i = 0; i < w.count; ++i ) {
+      tree[i] = never;
+    }
+    for( uint32 t = 0; t < trees; ++t ) {
+      for( uint32 q = tree_from[t]; q < tree_from[t + 1]; ++q ) {
+        tree[tree_body[q]] = t;
+      }
+    }
     for( uint32 q = 0; q < in_trees; ++q ) {
       slot[tree_body[q]] = q;
     }
@@ -1779,7 +1804,7 @@ namespace solver {
           const uint32      i  = tree_body[q];
           const body_system bs = body_system_of(
             w, st, rows, first, index, i, weight[i], inertial[i], turn[i], inertia[i], o, alpha,
-            parent
+            parent, tree
           );
           tree_lhs[q] = bs.lhs;
           tree_rhs[q] = bs.rhs;
@@ -1835,7 +1860,7 @@ namespace solver {
         body             &b  = w.bodies[i];
         const body_system bs = body_system_of(
           w, st, rows, first, index, i, weight[i], inertial[i], turn[i], inertia[i], o, alpha,
-          nullptr
+          nullptr, nullptr
         );
         const vec6 dx = solve6( bs.lhs, bs.rhs );
         b.position    = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
