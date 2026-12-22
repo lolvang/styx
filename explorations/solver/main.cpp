@@ -2124,6 +2124,9 @@ int main( int argc, char **argv ) {
     if( std::strncmp( argv[i], "softrolling=", 12 ) == 0 ) {
       overrides.rolling = std::atof( argv[i] + 12 );
     }
+    if( std::strncmp( argv[i], "rollingreach=", 13 ) == 0 ) {
+      avbd_overrides.rolling_reach = std::atof( argv[i] + 13 );
+    }
     if( std::strncmp( argv[i], "avbdrolling=", 12 ) == 0 ) {
       avbd_overrides.rolling = std::atof( argv[i] + 12 );
     }
@@ -2209,9 +2212,9 @@ int main( int argc, char **argv ) {
       avbd_overrides.shake         = true;
       avbd_overrides.shake_average = true;
     }
-    if( std::strncmp( argv[i], "beta=", 5 ) == 0 ) {
+    if( std::strncmp( argv[i], "thetabeta=", 10 ) == 0 ) {
       avbd_overrides.trapezoid  = true;
-      avbd_overrides.theta_beta = std::atof( argv[i] + 5 );
+      avbd_overrides.theta_beta = std::atof( argv[i] + 10 );
     }
     if( std::strncmp( argv[i], "free=", 5 ) == 0 ) {
       avbd_overrides.free_iterations = uint32( std::atoi( argv[i] + 5 ) );

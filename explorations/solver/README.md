@@ -18,6 +18,8 @@ python zig.py explore solver params sweep
 python zig.py explore solver fair budget=0.1
 python zig.py explore solver hulls rows jolt
 python zig.py explore solver trace cap 240 2
+python zig.py explore solver truth branch
+python zig.py explore solver touch tip
 python msvc.py explore solver
 ```
 
@@ -26,8 +28,10 @@ both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a
 `stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `roll` (balls rolling), `hinge` (pendulums and a door), `spring` (a ball on a spring, a chain of springs), `piles` (sleep), `overlap` (a box
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
-parameter sets) and `sweep` (its iterations), and `fair` (both solvers at the same solver time);
-every other argument is an option:
+parameter sets) and `sweep` (its iterations), `fair` (both solvers at the same solver time) and
+`tip` (boxes pushed over an edge). Three run only when named: `truth` (hanging chains against their
+exact motion), `branch` (the same with chains that branch) and `touch` (chains that touch things).
+Every other argument is an option:
 
 ```
 quick                    shorter runs and a smaller pyramid
@@ -37,7 +41,7 @@ iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
 alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived set's scales); alpha= one
                          alpha for all four jobs, as before the split
 contactalpha=X frictionalpha=X jointalpha=X warmalpha=X warmrule   AVBD's alpha per job (defaults 0.9,
-                         0.95, 0.8 and 0.95; warmrule: the warm share by 1 - 1/iterations)
+                         0.95, 0.8 and 0.9; warmrule: the warm share by 1 - 1/iterations)
 jointwarm=X jointwarmrule  joints' and hinges' warm share apart from contacts' (default: the rule)
 noproject project avbdproject softproject   overlaps projected apart before the step: off, both
                          cores, one (default: AVBD's only)
@@ -48,6 +52,7 @@ perside=0..5             AVBD's stiffness per row (0), per side by mass (1), and
                          neighbouring bodies (3, default), a load-weighted share (4), the cap only (5)
 rolling=X                rolling resistance on the per-manifold friction, both solvers; softrolling=X and
                          avbdrolling=X set one (default 0 in the soft step, off; 0.5 in AVBD)
+rollingreach=X           the longest lever a point counts with in AVBD's rolling bound, m (default 0.05)
 stickreach=X             how near the friction centre AVBD's sticking anchors must stay, m (default 0.01)
 budget=x                 the fair table at x seconds of solver time per simulated second only
 hertzshare=f             the soft step's contact frequency f times the substep rate, joints 2f
@@ -56,6 +61,19 @@ manifoldfriction/pointfriction  AVBD's friction per manifold with twist and roll
 restitution/norestitution  AVBD's restitution pass (default on)
 gyro/nogyro exact/noexact  AVBD's gyroscopic step and exact rotations (default on)
 avbdsteps=N              AVBD steps per frame (contacts reused, so for joint scenes only)
+rate=X                   steps per second (default 60)
+restore=X                the most energy AVBD gives back to a free joint tree a step, as a share of its
+                         kinetic energy (default 0.2, 0 off)
+free=N                   iterations for joint trees that touch nothing, solved whole by BDF2 (default 4,
+                         0: as everything else)
+notouchtree touchbdf2    trees that touch something: body by body with implicit Euler, or solved whole
+                         and by BDF2 between impacts (default)
+impact=X                 the closing speed that counts as an impact there, m/s (default 0.5)
+projectjoints=N          passes projecting overlaps of jointed bodies with their joints (20, 0: without them)
+projectjointshare=X      the share of a joint's error projected away too (default 0.95)
+treesolve bdf2 midpoint trapezoid thetabeta=X shake shakeavg   the integration experiments on their own, for every body
+links=N                  the chain scene's links (at most 31; default 20)
+touchscene=N touchhinges touchstart=N   one touch scene (0 to 6), hinges for its ball joints, another start
 frozen                   the box stack's contacts kept from its first frame
 nohistory nostill coldquery noseed       the manifolds' history options off
 jolt box3d               the second pick weighted by depth, on both manifolds (the cap's default is Jolt's)
@@ -71,10 +89,11 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 | `world.h` | bodies (pose, velocities, mass and inertia from `shape_mass_properties`), gravity, the integration and the implicit gyroscopic step |
 | `contacts.h` | the contact pairs: a bounding-sphere prefilter, the face or cap manifold with its history, the speculative reach, and matching each point to last frame's, carrying both solvers' state per point |
 | `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, a ball joint, a spring and a hinge with limits |
-| `avbd.h` | AVBD: contact, ball-joint, spring and hinge rows, the per-body 6x6 solve, the dual pass, colouring, warm starting, and its three parameter sets |
+| `avbd.h` | AVBD: contact, ball-joint, spring and hinge rows, the per-body 6x6 solve and the joint tree's, BDF2 and the energy given back, the dual pass, colouring, warm starting, and its three parameter sets |
 | `scenes.h` | the solver kind and the stepping; the scenes: a stack, a pyramid, a chain, a light box under a heavy one, a slope, a bounce, and hulls stacked and in rows |
 | `sleep.h` | islands by union-find over contact points and joints, and sleep: an island slow for 0.5 s made static to the cores until an awake body joins it |
-| `project.h` | overlaps projected apart before AVBD's step: levelled from the statics, a share of each overlap by position, and the speed gained inside taken back |
+| `project.h` | overlaps projected apart before AVBD's step: levelled from the statics, a share of each overlap by position, and the speed gained inside taken back; for jointed bodies together with their joints, whose errors it takes away too |
+| `chain_truth.h` | the exact motion of hanging chains, with or without branches, and its checks against known results |
 | `measures.h` | rest drift and jitter, joint gaps, depths, energy and timings |
 | `main.cpp` | runs and the tables |
 
@@ -501,7 +520,8 @@ Alpha, the error correction, changes nothing, and step 4's rotation handling (be
 nothing either, so the loss isn't in AVBD's rotations. The likelier cause is implicit Euler after
 all, on the chain's fast modes: a whipping chain has modes far faster than 1 / h, which implicit
 Euler damps almost wholly each step, so halving the step removes little until it gets below
-them. A higher-order implicit step (BDF2) would be the test; not planned.
+them. A higher-order implicit step, BDF2, was the test, and it settled it: see "Joint trees by BDF2"
+below, which is how chains step now.
 
 ---
 
@@ -530,7 +550,7 @@ the spin lost 11% of its energy with its momentum 55% off, and the tumble never 
 
 ### Side by side
 
-As step 3 left AVBD; step 4's summary below has the same table at today's defaults.
+As step 3 left AVBD; step 4's summary below has the same table at its defaults.
 
 | scene | soft, face | avbd, face | soft, cap | avbd, cap |
 |---|---:|---:|---:|---:|
@@ -908,6 +928,9 @@ hold tipping: its stack creeps 13.6 mm (2.0) and the cap manifold's 47.6 mm (1.7
 the soft step; AVBD takes it by default (next section). A rolling ball on a single point is unaffected (its lever is 0); a sphere on the
 cap manifold would roll slower.
 
+The bound has changed since: a point's lever now counts for at most 5 cm ("Boxes tipping over an
+edge" below). The tables here are from before that.
+
 ---
 
 ### AVBD's friction: per manifold with rolling, and rolling balls
@@ -1164,7 +1187,8 @@ iterations grows); a warm share of their own would be a fifth split. The alphas 
 step, so values tuned at 60 Hz may not carry to other step rates.
 
 The section after this one takes the overlap job off alpha by a projection, which changes the
-carried share again: contacts carry 0.95 there, and only joints keep the rule.
+carried share again: contacts carry a fixed share there (0.95, later 0.9), and only joints keep
+the rule.
 
 ---
 
@@ -1221,7 +1245,7 @@ shares made it worse; higher made it better, and a fixed 0.95 held from 2 iterat
 projection, last step's contact force carries a surplus that was pushing the overlap out, and
 carrying it whole pushed on after the overlap was gone, so few iterations wanted less of it; with
 the overlap projected away the force is mostly the weight held, the right start at any count.
-Joints have no projection, so their force still carries the correction of their gaps, and with
+Joints had no projection then, so their force still carried the correction of their gaps, and with
 0.95 the chain's gap grew from 1.59 to 2.95 mm. So joints and hinges got a warm share of their own
 and keep the rule.
 
@@ -1254,6 +1278,9 @@ The soft step has no projection: its soft contacts carry their load through the 
 under the box 100 times heavier), so taking it away takes the support away, and every share broke
 its mass-ratio and stack scenes.
 
+The 0.95 was judged on runs of 10 s. Over 30 s the pyramid works itself loose with it, so the default
+is 0.9 now: see "The pyramid over 30 s".
+
 ---
 
 ### Step 4 in sum
@@ -1269,16 +1296,17 @@ option or dropped. Defaults are AVBD's unless the soft step is named.
 | static contacts last in the sweep | kept | on (`staticslast`) |
 | friction per manifold | kept, with rolling | on (`manifoldfriction`) |
 | per-side share by neighbours | kept | `perside=3` |
-| rolling resistance | kept | 0.5 for AVBD, 0 for the soft step |
+| rolling resistance | kept | 0.5 for AVBD, 0 for the soft step (its bound changed later) |
 | hinge with limits | kept, both cores | when a scene adds one |
 | springs as soft rows | kept, both cores | when a scene adds one |
 | islands and sleep | kept, both cores | off unless a scene turns it on |
 | alpha split by job | kept | contact 0.9, friction 0.95, joint 0.8 |
-| warm share by 1 - 1/iterations | kept for joints | contacts 0.95 with the projection |
+| warm share by 1 - 1/iterations | kept for joints | contacts 0.95 with the projection (0.9 later) |
 | overlaps projected apart | kept, AVBD only | share 0.95, no threshold |
 
-The side-by-side table at today's defaults (step 3's is under "Side by side"), with one row added
-for the deep overlap:
+The side-by-side table at step 4's defaults (step 3's is under "Side by side"), with one row added
+for the deep overlap. AVBD's chains and rolling have changed since; the sections after this one have
+their numbers.
 
 | scene | soft, face | avbd, face | soft, cap | avbd, cap |
 |---|---:|---:|---:|---:|
@@ -1326,6 +1354,204 @@ rolling as options, and no projection, which its soft contacts can't take.
 
 ---
 
+## Chains, against their exact motion
+
+Energy alone doesn't say whether a chain moves right, so `chain_truth.h` computes the exact motion:
+the links' angles as the only unknowns, so no joint can open, stepped by RK4 at 256 steps per frame.
+It is checked against results known from elsewhere: a bar's period agrees with the pendulum's law to
+2e-12, energy and momentum hold to 3e-13, a hanging chain of 32 links swings at a rope's frequency
+within 0.003%, and two equal branches move as one to 7e-15 rad.
+
+A chain of ball joints is chaotic, so the error is only compared over the first 4 s.
+
+| links | soft step | implicit Euler | with energy given back | default |
+|---:|---:|---:|---:|---:|
+| 1 | 0.24 | 23.80 | 1.67 | 0.24 |
+| 2 | 0.29 | 28.10 | 10.95 | 1.61 |
+| 5 | 0.67 | 21.09 | 5.67 | 1.71 |
+| 10 | 0.59 | 10.14 | 3.88 | 0.72 |
+| 20 | 0.50 | 10.52 | 3.09 | 0.32 |
+| 20, the end 100 times heavier | 3.34 | 5.39 | 3.97 | 0.62 |
+
+Legend: the links' average distance from the exact motion over 0 to 4 s, in % of the chain's length,
+lower is better; equal links but where the end is heavier; started level.
+
+| links | soft step | implicit Euler | with energy given back | default |
+|---:|---:|---:|---:|---:|
+| 1 | -0.22 / 0.59 | -95.47 / 0.00 | -6.96 / 0.00 | -0.17 / 0.06 |
+| 2 | -2.86 / 5.42 | -55.24 / 0.12 | -0.22 / 0.52 | -0.10 / 0.44 |
+| 5 | -57.53 / 24.2 | -61.35 / 1.35 | -0.05 / 3.64 | -10.52 / 0.75 |
+| 10 | -50.45 / 26.9 | -59.32 / 1.31 | -0.02 / 2.92 | -0.02 / 1.69 |
+| 20 | -24.05 / 58.5 | -57.69 / 1.59 | -0.01 / 6.93 | -0.01 / 3.21 |
+| 20, the end 100 times heavier | -6.95 / 72.0 | -61.14 / 2.14 | -0.01 / 1.94 | -0.01 / 19.17 |
+
+Legend: the energy's change over 10 s in % of what the chain can lose, nearer 0 is better / the worst
+joint gap in mm, lower is better.
+
+---
+
+### Energy given back
+
+Implicit Euler's loss can be measured each step, since only the integration loses energy in a free
+chain, and given back by scaling the speeds. `restore=X` caps how much a step may give back, as a share of
+the chain's kinetic energy; past 0.2 nothing visible changed. The energy then stays, but not where it was: the chain
+swings on with the wrong motion, so this alone was not the answer.
+
+---
+
+### Joint trees by BDF2
+
+A joint tree, bodies held together by ball joints and hinges without loops, that touches nothing
+steps by BDF2, which uses the two steps before and damps far less. Solved body by body BDF2 needs
+many iterations to be worth it, so the tree is solved as one block: one Newton step over all its
+bodies, from the leaves to the root and back, linear in its size. Four iterations (`free=4`) then
+cost less than ten body by body: 0.039 against 0.044 ms a frame at 20 links.
+
+Four is a compromise. The gaps of a chain with a far heavier end are wider than before (19 mm
+against 2), and chains of 5 or 6 equal links still lose about 10%; why is not known.
+
+Chains that branch behave the same:
+
+| links | soft step | implicit Euler | with energy given back | default |
+|---|---:|---:|---:|---:|
+| 3, then branches of 3 and 3 | 2.81 | 14.52 | 9.45 | 4.21 |
+| 5, then branches of 5 and 5 | 2.26 | 11.66 | 8.29 | 2.42 |
+| 5, then branches of 5 and 1 | 1.07 | 10.65 | 3.93 | 1.06 |
+| 4 levels, two links from every end | 6.51 | 19.18 | 16.28 | 12.12 |
+
+Legend: as the first table above, equal links; % of the longest branch, lower is better.
+
+---
+
+## Chains that touch things
+
+A tree that touches something is solved whole too, now with its contacts, and stays on BDF2 except
+around an impact: a contact closing at more than 0.5 m/s (`impact=`) or a hinge at its limit. BDF2
+would carry the speed from before the impact on, so the whole tree takes a step of implicit Euler
+and BDF2 starts over. Without that test the energy rose by 11 to 48%.
+
+Links that touch each other move both ends of their contact at once, and each would close the whole
+overlap, so a contact inside a tree counts twice in its matrix. Neighbours on a joint never collide.
+
+| scene, 60 Hz | soft step | touching body by body | default |
+|---|---:|---:|---:|
+| 10 links swung into the ground | 16.9 / 159 / 0.1 | 10.5 / 13 / 2.6 | 3.1 / 13 / 1.8 |
+| 5 links with a heavy end into 5 boxes | 15.5 / 129 / 0.2 | 4.7 / 12 / 15.8 | 4.8 / 12 / 0.2 |
+| a loose chain of 10 dropped | 10.8 / 67 / 0.3 | 0.2 / 8 / 0.2 | 0.3 / 8 / 0.3 |
+| 10 links folded over themselves | 22.4 / 55 / 1.1 | 2.1 / 8 / 0.0 | 2.8 / 9 / 0.0 |
+| 20 loose links into a pile | 53.0 / 170 / 0.0 | 24.9 / 21 / 0.3 | 11.4 / 21 / 1.6 |
+| the same pile, joined by hinges | 60.1 / 171 / 0.4 | 40.7 / 61 / 11.4 | 25.8 / 50 / 0.4 |
+| 10 links over a box's edge | 14.5 / 18 / 0.1 | 0.9 / 6 / 0.5 | 0.9 / 7 / 0.1 |
+
+Legend: the worst joint gap in mm / the deepest overlap in mm / the most the energy rose above an
+earlier low, in % of the start's; lower is better for all three; means over 24 starts a little apart,
+10 s each. The means hide single runs: the pile of ball joints rose 33% from one start of the 24.
+
+There is no exact motion for these. The soft step and AVBD at 960 Hz agree with each other and are
+the reference: of the five boxes the heavy chain hits, they knock down 3.7 and 3.5, the soft step at
+60 Hz 3.6 and the default 2.6.
+
+---
+
+### Overlaps and joints projected together
+
+The projection moved each body out of its overlaps alone and tore the joints: the chain swung into
+the ground opened 86 mm. Bodies on joints are now projected together, contacts and joints in
+turn for 20 passes (`projectjoints=`), every joint keeping the gap it had.
+
+Hinged piles still gained energy, up to twelve times what they started with: the solve closed the
+joints' own errors, and in a tangled pile that correction turned into speed. So 95% of a joint's
+error (`projectjointshare=`) is now projected away before the step, by position, and the solve
+leaves the rest alone. This applies to trees that touch something or have a limit or a spring.
+
+---
+
+## Boxes tipping over an edge
+
+On the page the heavy chain hit the pile of boxes and none of them fell, or one stopped half way and
+stood tilted. The chain arrived with 99.6% of its energy; it was the rolling resistance that braked
+the boxes. It was bounded by the points' distance from the friction centre, and on a box standing on
+its edge that is half the edge, though nothing there resists tipping.
+
+The scene `tip` pushes one box, or three stacked, about an edge and searches the slowest push that
+tips them over. The law is the energy it takes to lift the centre over the edge.
+
+| boxes | law | soft step | AVBD, the old bound | AVBD, levers at most 5 cm |
+|---|---:|---:|---:|---:|
+| 1 | 2.493 | 2.511 | 2.96 | 2.593 |
+| 3 | 0.698 | 0.701 | 0.81 | 0.730 |
+
+Legend: the slowest turning that tips the boxes over, in rad/s; closest to the law is best, higher
+means something brakes them; face manifold, speculative contacts.
+
+A lever now counts for at most 5 cm (`rollingreach=`), about the size of a contact patch. Two other
+bounds were tried. The points' spread across the torque's axis is 0 on an edge and tips within 2% of
+the law, but it also vanishes when a round hull's points lie nearly in a line: the cube cloud row on
+the cap manifold then rolled 398 mm in slop mode. A cap of 10 cm left a tilted, frozen box in one of
+24 starts; 5 cm in none.
+
+The old bound also held some resting scenes stiller than anything physical did:
+
+| AVBD, rolling 0.5 | the old bound | levers at most 5 cm |
+|---|---:|---:|
+| pyramid, face | 0.040 | 0.102 |
+| pyramid, cap | 0.101 | 0.401 |
+| **pyramid, face, slop** | **0.014** | **138** |
+| pyramid, cap, slop | 0.093 | 0.077 |
+| noisy box stack, face | 1.25 | 0.57 |
+| noisy box stack, face, slop | 0.50 | 1.39 |
+| prism stack, face | 0.42 | 1.86 |
+| prism stack, face, slop | 0.025 | 5.81 |
+| cube cloud row, cap, slop | 0.069 | 0.299 |
+
+Legend: drift over 10 s in mm, lower is better; speculative contacts but where slop is named; with
+contacts carrying 0.95 of their force, the default then.
+
+The pyramid in slop mode, the case in bold, led to the next section.
+
+---
+
+## The pyramid over 30 s
+
+With contacts carrying 0.95 of their force from step to step, the pyramid of 20 rows stood still for
+10 s and then worked itself loose, by 121 mm after 30 s on speculative contacts. It sways out of its
+plane, back and forth over a couple of seconds and a little further each time, until friction gives way.
+
+The carried force also holds the push that corrected an old position error. That push goes on after
+the error is gone, so it overshoots. In a tall pile the sway is slow, and implicit Euler damps slow
+motion too little to stop it. Whatever makes the correction stronger brings it on sooner: a lower
+contact or friction alpha, a larger carried share, more iterations. The rolling bound, energy
+restoration and the joint solve have no part in it. Without the projection a pyramid bent by 1 mm
+does the same; with it the pile never comes quite to rest, which starts the sway sooner.
+
+The carried share was then swept from 0.80 to 0.95 in steps of 0.01:
+
+| carried share | pyramid | pyramid, 50 iterations | boxes tipped by the chain, of 5 | 5 prisms, moved |
+|---:|---:|---:|---:|---:|
+| 0.80 | 0.9 | 0.04 | 2.14 | 0.03 |
+| 0.85 | 0.8 | 0.04 | 2.27 | 0.02 |
+| **0.90 (default)** | 0.7 | 0.04 | 2.42 | 1.7 |
+| 0.91 | 0.7 | 0.04 | 2.51 | 1.4 |
+| 0.92 | 0.6 | 33 | 2.58 | 4.1 |
+| 0.94 | 0.6 | 40 | 2.46 | 7.1 |
+| 0.95 (before) | 133 | 45 | 2.47 | 3.1 |
+
+Legend: pyramid, the most any box moved sideways from 10 to 30 s in mm, lower is better, speculative
+contacts, the worst of four starts bent by 0 to 10 mm on the face manifold (at 50 iterations one
+start, bent by 1 mm). Boxes, the mean of 480 starts, give or take 0.08; the 960 Hz runs tip 3.6 to
+3.8. Prisms, how far one moved in 30 s in mm, the mean of both manifolds and contact modes, lower is
+better.
+
+The most that holds the pyramid falls as the iterations grow: 0.94 at 4 and 10, 0.93 at 20, 0.91 at 50.
+So 0.9 holds at all of them, and a little below it nothing gets better but the prisms, while fewer
+boxes tip. At 3 iterations the pyramid falls with 0.9; only 0.94 held it.
+
+One fault is left open. In slop mode on the face manifold, no share holds a pyramid that starts bent
+by even 0.1 mm: it shifts by 39 mm while it settles, and from 0.84 up it goes on swaying by 40 to 100
+mm or more.
+
+---
+
 ## The component map
 
 What the second core showed about the boundaries of the solver plan's decision 0.10:
@@ -1344,8 +1570,8 @@ restitution    a pass after either core: the same Box2D pass, on impulses after 
 scheduling     AVBD's: colours of bodies; the soft step has no order of its own yet
 islands        held: shared by both cores, outside them; a sleeping body is static to the
                cores, which only skip rows between two bodies without mass
-projection     before a core, outside it, on the contacts and poses; AVBD's only, as the soft
-               step's soft contacts need their overlap
+projection     before a core, outside it, on the contacts, joints and poses; AVBD's only, as the
+               soft step's soft contacts need their overlap
 row kinds      per core, one switch each: contact points, a manifold's friction, rolling, ball
                joint, hinge (two alignments and a limit side), and a spring as a soft ball
 ```
@@ -1394,7 +1620,15 @@ taken back. Together they took its resting scenes from about a millimetre to hun
 its chain's gaps to a third, and a deep overlap from a 2 s crawl or an 82 mm fling to a clean
 0.05 s. The projection also showed how the carried force works: without it, the carried share
 had to fall with fewer iterations, because last step's force still pushed on an overlap that was
-gone; with it, contacts carry 0.95 at any count, and only joints, which have no projection, keep
-the rule. The soft step can't take the projection, since its soft contacts carry their load
-through the overlap. At the same solver time the two stay close, AVBD now winning the pyramid at
-small budgets and the soft step keeping the chain's energy.
+gone; with it, contacts carry the same share at any count, and only joints keep the rule. That
+share was first 0.95, which let a tall pyramid sway loose after 20 s, and is 0.9 now. The soft step
+can't take the projection, since its soft contacts carry their load through the overlap. At the same
+solver time the two stay close, AVBD now winning the pyramid at small budgets and the soft step
+keeping the chain's energy.
+
+The chain's lost energy was the integration step, not the solve. Implicit Euler damps the chain's
+fast swinging whatever the iterations. BDF2, with each joint tree solved as one block, keeps it, at
+the price of a plain iteration, and measured against the exact motion a chain of 20 equal links now
+stays closer than the soft step's. Where chains touch things, an impact takes one step of implicit
+Euler and BDF2 goes on after it. Watching the runs side by side found what no table had: a rolling
+resistance that held boxes back from falling over, and a pyramid that only fails after 10 s.
