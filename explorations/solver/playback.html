@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chains against their exact motion</title>
+<title>The solver's chains</title>
 <style>
-  :root { --bg: #f5f6f8; --panel: #fff; --ink: #1d2330; --dim: #667085; --edge: #d5d9e2; --chain: #1f5fd0; --ghost: #b9bfcc; --weight: #c2571a; }
+  :root { --bg: #f5f6f8; --panel: #fff; --ink: #1d2330; --dim: #667085; --edge: #d5d9e2; --chain: #1f5fd0; --ghost: #b9bfcc; --weight: #c2571a; --box: #8a94a8; --floor: #dfe3ea; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #14171d; --panel: #1c2028; --ink: #e8ebf1; --dim: #98a2b3; --edge: #323844; --chain: #7fb0ff; --ghost: #535c6d; --weight: #f0935a; }
+    :root { --bg: #14171d; --panel: #1c2028; --ink: #e8ebf1; --dim: #98a2b3; --edge: #323844; --chain: #7fb0ff; --ghost: #535c6d; --weight: #f0935a; --box: #5d687c; --floor: #272c36; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
@@ -24,6 +24,9 @@
   h2 { font-size: 14px; margin: 0; }
   .read { color: var(--dim); font-variant-numeric: tabular-nums; min-height: 20px; }
   canvas { display: block; width: 100%; aspect-ratio: 5 / 4; }
+  main.wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+  canvas.turns { cursor: grab; touch-action: none; }
+  [hidden] { display: none !important; }
   details { padding: 10px 16px 4px; color: var(--dim); max-width: 80ch; }
 </style>
 </head>
@@ -34,8 +37,10 @@
     <button id="restart">Restart</button>
     <label>Chain <select id="chain"></select></label>
     <label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select></label>
-    <label><input type="checkbox" id="ghost" checked> Exact behind</label>
-    <label><input type="checkbox" id="trail"> Trail of the end</label>
+    <label id="ghosts"><input type="checkbox" id="ghost" checked> Exact behind</label>
+    <label id="trails"><input type="checkbox" id="trail"> Trail of the end</label>
+    <label id="zooms" hidden>Zoom <input type="range" id="zoom" min="1" max="8" step="0.1" value="1"></label>
+    <button id="side" hidden>Side view</button>
     <label><input type="checkbox" id="blind"> Hide names</label>
     <input type="range" id="time" min="0" max="600" value="0" aria-label="Time">
     <span id="clock"></span>
@@ -48,7 +53,12 @@
 <main id="panels"></main>
 <details>
   <summary>What the numbers mean</summary>
-  <p>Off: the links' average distance from the exact motion, in % of the chain's length (its longest branch's). Lower is
+  <p>Chains that touch something: the biggest joint gap and the deepest overlap right now, in mm; lower is
+  better for both. Energy is in % of what the scene started with: nothing adds any, so it should never
+  rise. There is no exact motion to compare with; the two fine runs take 960 steps a second and are the
+  best guide, but not in the pile joined by hinges, where AVBD gains energy at any step rate. Drag a
+  panel to turn all of them; zoomed in, they follow the chain.</p>
+  <p>Chains hanging free. Off: the links' average distance from the exact motion, in % of the chain's length (its longest branch's). Lower is
   better, but chains are chaotic: after some seconds even a tiny difference grows large, so later on
   judge how the motion looks. Energy: its change since the start, in % of what the chain can lose; 0 is
   right.</p>
@@ -57,6 +67,7 @@
 </details>
 <script>
 const chains = /*CHAINS*/[];
+const scenes = /*SCENES*/[]; // chains that touch something, their bodies in 3D
 const byId = id => document.getElementById(id);
 const unpack = text => new Int16Array(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer);
 for (const chain of chains) {
@@ -65,31 +76,67 @@ for (const chain of chains) {
     run.energy = unpack(run.energy);
   }
 }
-const names = chains[0].runs.map(r => r.name);
-const shown = new Set(names.filter(n =>
+for (const scene of scenes) {
+  for (const run of scene.runs) {
+    run.poses = unpack(run.poses);
+    run.reads = unpack(run.reads);
+  }
+  scene.view = viewOf(scene);
+}
+const shown = new Set(chains[0].runs.map(r => r.name).filter(n =>
   n === "exact" || n.startsWith("soft") || n === "implicit Euler, 60 x 10" ||
   n === "implicit Euler, restored, at most 0.2" || n === "free 4 (the default)" ||
   n === "BDF2 tree, 60 x 10, restored, at most 0.2"));
+const shownTouching = new Set(scenes.length ? scenes[0].runs.map(r => r.name).filter(n =>
+  n !== "implicit Euler" && n !== "tree solve while touching") : []);
+let scene = null, yaw = 0, pitch = 0; // the touching scene shown, or null for a free chain
 let chain = chains.findIndex(c => c.links === 5 && c.heavy === 1);
 let time = 0, playing = true, panels = [], last = null;
 const frames = chains[0].runs[0].energy.length;
 
+const free = document.createElement("optgroup"), touching = document.createElement("optgroup");
+free.label = "Hanging free, against the exact motion";
+touching.label = "Touching something";
+byId("chain").append(touching, free);
+scenes.forEach((s, i) => touching.append(new Option(s.name, "s" + i)));
 chains.forEach((c, i) => {
   const text = `${c.name || `${c.links} link${c.links > 1 ? "s" : ""}`}, ${c.heavy > 1 ? "end " + c.heavy + "x heavier" : "equal"}`;
-  byId("chain").add(new Option(text, i, false, i === chain));
+  free.append(new Option(text, i, false, i === chain));
 });
-for (const name of names) {
-  const pick = document.createElement("label"), box = document.createElement("input");
-  box.type = "checkbox";
-  box.checked = shown.has(name);
-  box.onchange = () => { box.checked ? shown.add(name) : shown.delete(name); build(); };
-  pick.append(box, " " + name);
-  byId("picks").append(pick);
+function buildPicks() {
+  const chosen = scene ? shownTouching : shown;
+  byId("picks").replaceChildren(...(scene || chains[chain]).runs.map(({ name }) => {
+    const pick = document.createElement("label"), box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = chosen.has(name);
+    box.onchange = () => { box.checked ? chosen.add(name) : chosen.delete(name); build(); };
+    pick.append(box, " " + name);
+    return pick;
+  }));
+}
+
+// The middle and the reach of a touching scene, from its fine soft run, so all runs share one view.
+function viewOf(s) {
+  const run = s.runs.find(r => r.name.startsWith("fine: soft")) || s.runs[0];
+  const lo = [1e9, 0, 1e9], hi = [-1e9, 1, -1e9];
+  const take = (p, pad) => p.forEach((v, k) => { lo[k] = Math.min(lo[k], v - pad); hi[k] = Math.max(hi[k], v + pad); });
+  for (let at = 0; at < run.poses.length; at += 7) {
+    take([run.poses[at] / 1000, run.poses[at + 1] / 1000, run.poses[at + 2] / 1000], 0.6);
+  }
+  s.anchors.forEach(a => take(a, 0.2));
+  s.fixed.forEach(f => { take([f[0] - f[3], f[1] - f[4], f[2]], 0); take([f[0] + f[3], f[1] + f[4], f[2]], 0); });
+  lo[1] = Math.max(0, lo[1]);
+  return { mid: lo.map((v, k) => (v + hi[k]) / 2), wide: Math.max(hi[0] - lo[0], hi[2] - lo[2]), tall: hi[1] - lo[1] };
 }
 
 function build() {
   const blind = byId("blind").checked;
-  let runs = chains[chain].runs.filter(r => shown.has(r.name));
+  buildPicks();
+  byId("ghosts").hidden = byId("trails").hidden = scene !== null;
+  byId("side").hidden = byId("zooms").hidden = scene === null;
+  byId("panels").classList.toggle("wide", scene !== null);
+  const chosen = scene ? shownTouching : shown;
+  let runs = (scene || chains[chain]).runs.filter(r => chosen.has(r.name));
   if (blind) {
     for (let i = runs.length - 1; i > 0; --i) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -103,6 +150,7 @@ function build() {
     const read = document.createElement("div"), canvas = document.createElement("canvas");
     title.textContent = blind ? String.fromCharCode(65 + i) : run.name;
     read.className = "read";
+    canvas.classList.toggle("turns", scene !== null);
     section.append(title, read, canvas);
     return { run, section, read, canvas };
   });
@@ -143,6 +191,114 @@ function endOf(run, links, up, frame) {
   return one > two ? [x + ex, y + ey] : [x - ex, y - ey];
 }
 
+// v turned by the unit quaternion q (x, y, z, w)
+function turned(v, q) {
+  const [x, y, z, w] = q;
+  const tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + y * tz - z * ty, v[1] + w * ty + z * tx - x * tz, v[2] + w * tz + x * ty - y * tx];
+}
+
+// The outline around points on the screen (monotone chain).
+function outline(points) {
+  points.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = list => {
+    const out = [];
+    for (const p of list) {
+      while (out.length > 1) {
+        const [a, b] = out.slice(-2);
+        if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) {
+          break;
+        }
+        out.pop();
+      }
+      out.push(p);
+    }
+    out.pop();
+    return out;
+  };
+  return [...half(points), ...half(points.slice().reverse())];
+}
+
+// What the view centres on: the scene's middle, or zoomed in the middle of the fine soft run's
+// moving bodies, the same for every run.
+function focus(s, frame, zoom) {
+  const run = s.runs.find(r => r.name.startsWith("fine: soft")) || s.runs[0], count = s.bodies.length;
+  const near = Math.min(1, zoom - 1), mean = [0, 0, 0];
+  for (let i = 0; i < count; ++i) {
+    for (let k = 0; k < 3; ++k) {
+      mean[k] += run.poses[(frame * count + i) * 7 + k] / 1000 / count;
+    }
+  }
+  return s.view.mid.map((v, k) => v + (mean[k] - v) * near);
+}
+
+function drawScene(g, s, run, frame, w, h, colour) {
+  const { wide, tall } = s.view, zoom = Number(byId("zoom").value);
+  const scale = Math.min(w / (wide * 1.05), h / (tall * 1.08)) * zoom;
+  const mid = focus(s, frame, zoom);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  // to the screen; the third value grows towards the viewer
+  const see = p => {
+    const x = p[0] - mid[0], y = p[1] - mid[1], z = p[2] - mid[2];
+    const across = x * cy - z * sy, back = x * sy + z * cy;
+    return [across * scale, -(y * cp - back * sp) * scale, back * cp + y * sp];
+  };
+  const fill = (points, face, edge) => {
+    g.beginPath();
+    outline(points).forEach(p => g.lineTo(p[0], p[1]));
+    g.closePath();
+    g.fillStyle = face;
+    g.strokeStyle = edge;
+    g.lineWidth = 1;
+    g.fill();
+    g.stroke();
+  };
+  const corners = (centre, half, q) => {
+    const out = [];
+    for (let k = 0; k < 8; ++k) {
+      const d = turned([k & 1 ? half[0] : -half[0], k & 2 ? half[1] : -half[1], k & 4 ? half[2] : -half[2]], q);
+      out.push(see([centre[0] + d[0], centre[1] + d[1], centre[2] + d[2]]));
+    }
+    return out;
+  };
+  const reach = wide * 0.75, still = [0, 0, 0, 1];
+  fill(corners([s.view.mid[0], -0.05, s.view.mid[2]], [reach, 0.05, reach], still), colour("--floor"), colour("--edge"));
+  const parts = s.fixed.map(f => ({ depth: see(f)[2], paint: () =>
+    fill(corners(f, f.slice(3), still), colour("--floor"), colour("--dim")) }));
+  const count = s.bodies.length;
+  s.bodies.forEach((body, i) => {
+    const at = (frame * count + i) * 7, v = run.poses;
+    const c = [v[at] / 1000, v[at + 1] / 1000, v[at + 2] / 1000];
+    const q = [v[at + 3] / 1e4, v[at + 4] / 1e4, v[at + 5] / 1e4, v[at + 6] / 1e4];
+    if (body.half) {
+      parts.push({ depth: see(c)[2], paint: () => fill(corners(c, body.half, q), colour("--box"), colour("--ink")) });
+      return;
+    }
+    const d = turned([0, 0.4, 0], q);
+    const a = see([c[0] - d[0], c[1] - d[1], c[2] - d[2]]), b = see([c[0] + d[0], c[1] + d[1], c[2] + d[2]]);
+    parts.push({ depth: see(c)[2], paint: () => {
+      // an edge around each link, so links lying on each other stay apart
+      g.lineCap = "round";
+      for (const [width, ink] of [[0.2 * scale, colour("--panel")], [0.2 * scale - 1.5, colour(body.heavy ? "--weight" : "--chain")]]) {
+        g.lineWidth = Math.max(2, width);
+        g.strokeStyle = ink;
+        g.beginPath();
+        g.moveTo(a[0], a[1]);
+        g.lineTo(b[0], b[1]);
+        g.stroke();
+      }
+    } });
+  });
+  parts.sort((a, b) => a.depth - b.depth).forEach(p => p.paint());
+  g.fillStyle = colour("--ink");
+  for (const anchor of s.anchors) {
+    const p = see(anchor);
+    g.beginPath();
+    g.arc(p[0], p[1], 4, 0, 2 * Math.PI);
+    g.fill();
+  }
+}
+
 function draw() {
   const c = chains[chain], links = c.links, exact = c.runs[0];
   const frame = Math.min(frames - 1, Math.floor(time * 60 + 1e-6));
@@ -157,7 +313,18 @@ function draw() {
       canvas.width = Math.round(w * ratio);
       canvas.height = Math.round(h * ratio);
     }
-    const g = canvas.getContext("2d"), scale = Math.min(w / 2.1, h / 1.68) / c.length;
+    const g = canvas.getContext("2d");
+    if (scene) {
+      g.setTransform(ratio, 0, 0, ratio, 0, 0);
+      g.clearRect(0, 0, w, h);
+      g.translate(w / 2, h / 2);
+      drawScene(g, scene, run, frame, w, h, colour);
+      const [energy, gap, deep] = run.reads.subarray(frame * 3, frame * 3 + 3);
+      read.textContent = blind ? "" :
+        `gap ${(gap / 10).toFixed(1)} mm · overlap ${(deep / 10).toFixed(1)} mm · energy ${(energy / 10).toFixed(1)} %`;
+      continue;
+    }
+    const scale = Math.min(w / 2.1, h / 1.68) / c.length;
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.clearRect(0, 0, w, h);
     g.translate(w / 2, 0.6 * c.length * scale);
@@ -216,7 +383,29 @@ function tick(now) {
 
 byId("play").onclick = () => play(!playing);
 byId("restart").onclick = () => { time = 0; play(true); draw(); };
-byId("chain").onchange = e => { chain = Number(e.target.value); time = 0; play(true); build(); };
+byId("chain").onchange = e => {
+  const value = e.target.value;
+  scene = value[0] === "s" ? scenes[Number(value.slice(1))] : null;
+  chain = scene ? chain : Number(value);
+  time = 0;
+  play(true);
+  build();
+};
+byId("side").onclick = () => { yaw = pitch = 0; draw(); };
+byId("zoom").oninput = draw;
+byId("panels").onpointerdown = e => {
+  if (!scene || e.target.tagName !== "CANVAS") {
+    return;
+  }
+  e.target.setPointerCapture(e.pointerId);
+};
+byId("panels").onpointermove = e => {
+  if (scene && e.buttons && e.target.tagName === "CANVAS") {
+    yaw -= e.movementX * 0.01;
+    pitch = Math.max(0, Math.min(1.5, pitch + e.movementY * 0.01));
+    draw();
+  }
+};
 byId("time").oninput = e => { play(false); time = Number(e.target.value) / 60; draw(); };
 byId("blind").onchange = build;
 byId("ghost").onchange = byId("trail").onchange = draw;

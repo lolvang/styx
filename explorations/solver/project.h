@@ -8,6 +8,9 @@
 // stack is pushed out from the ground up and a body never pushes down on its support. Bodies at
 // the same level, or in a group touching no static, share the move by inverse mass. Translation
 // only; one pass. The contact points move with their bodies, so the rows see the new gaps.
+// Bodies held by joints are left out of that pass: moving a link without its neighbours opens its
+// joints. Their contacts are projected after it, together with the joints and with rotation, in
+// a few position passes that keep each joint's gap as it was (project_joined).
 
 namespace solver {
   struct project_options {
@@ -23,6 +26,9 @@ namespace solver {
     // another spent about d / |v| inside it (at most a step) and gained g t, which a bounce would
     // return as height
     bool speed = true;
+    // the most passes over the contacts and joints of jointed bodies, stopping early once all are
+    // within a tenth of a millimetre; 0 projects them as loose bodies, which opens the joints
+    uint32 joint_passes = 20;
   };
 
   // Moves a contact's points with its bodies' moves da and db: the points with each body, the
@@ -36,9 +42,146 @@ namespace solver {
     }
   }
 
-  inline void project_overlaps(
-    world &w, contact_set &cs, fp64 keep, fp64 share, bool speed, fp64 h, mem::arena_ref scratch
+  // Moves a body by the impulse-like p at arm, position only: its inverse mass and, when it may
+  // turn, its inverse inertia.
+  inline void push_body( body &b, const vec3 &p, const vec3 &arm, bool turns ) {
+    b.position = b.position + p * b.inverse_mass;
+    if( turns ) {
+      b.rotation = rotation_step( b.rotation, b.inverse_inertia * cross( arm, p ), 1, true );
+    }
+  }
+
+  // The inverse mass a body shows along n at arm.
+  inline fp64 give_along( const body &b, const vec3 &n, const vec3 &arm, bool turns ) {
+    const vec3 j = cross( arm, n );
+    return b.inverse_mass + ( turns ? dot( j, b.inverse_inertia * j ) : 0 );
+  }
+
+  // Projects the overlaps of jointed bodies apart, their joints held: passes over their contacts,
+  // then over the joints out and back. In a contact the lower body (by level) stands still, as in
+  // the loose bodies' pass; a loose body only moves, a jointed one turns too.
+  inline void project_joined(
+    world &w, contact_set &cs, const joint_set &js, const uint8 *joined, const uint32 *level,
+    fp64 keep, fp64 share, uint32 passes, mem::arena_ref scratch
   ) {
+    // the distance each point must reach
+    fp64 *target = scratch.push_array<fp64>( usize( cs.count ) * 4 + 1 );
+    bool  any    = false;
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      const contact_pair &c = cs.items[i];
+      for( uint32 k = 0; k < c.m.count && ( joined[c.a] || joined[c.b] ); ++k ) {
+        const fp64 over   = -c.m.points[k].distance - keep;
+        target[4 * i + k] = over > 0 ? c.m.points[k].distance + over * share : -keep;
+        any               = any || over > 0;
+      }
+    }
+    if( !any ) {
+      return;
+    }
+    update_inertia( w );
+    vec3 *gap = scratch.push_array<vec3>( js.count + 1 );
+    for( uint32 i = 0; i < js.count; ++i ) {
+      const joint &j = js.items[i];
+      gap[i]         = ( w.bodies[j.a].position + rotate( j.local_a, w.bodies[j.a].rotation ) ) -
+                       ( w.bodies[j.b].position + rotate( j.local_b, w.bodies[j.b].rotation ) );
+    }
+    const fp64 close = 1e-4;
+    for( uint32 pass = 0; pass < passes; ++pass ) {
+      fp64 worst = 0;
+      for( uint32 i = 0; i < cs.count; ++i ) {
+        contact_pair &c  = cs.items[i];
+        body         &ba = w.bodies[c.a];
+        body         &bb = w.bodies[c.b];
+        if( ( !joined[c.a] && !joined[c.b] ) || both_fixed( w, c.a, c.b ) ) {
+          continue;
+        }
+        const bool moves_a =
+          ba.inverse_mass > 0 && ( bb.inverse_mass == 0 || level[c.a] >= level[c.b] );
+        const bool moves_b =
+          bb.inverse_mass > 0 && ( ba.inverse_mass == 0 || level[c.b] >= level[c.a] );
+        const vec3 n = c.m.normal;
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          const vec3 ra    = rotate( c.local_a[k], ba.rotation );
+          const vec3 rb    = rotate( c.local_b[k], bb.rotation );
+          const fp64 apart = dot( n, ( ba.position + ra ) - ( bb.position + rb ) );
+          const fp64 miss  = target[4 * i + k] - apart;
+          if( miss <= 0 ) {
+            continue;
+          }
+          worst           = std::fmax( worst, miss );
+          const fp64 give = ( moves_a ? give_along( ba, n, ra, joined[c.a] ) : 0 ) +
+                            ( moves_b ? give_along( bb, n, rb, joined[c.b] ) : 0 );
+          const vec3 p    = n * ( miss / give );
+          if( moves_a ) {
+            push_body( ba, p, ra, joined[c.a] );
+          }
+          if( moves_b ) {
+            push_body( bb, -p, rb, joined[c.b] );
+          }
+        }
+      }
+      for( uint32 q = 0; q < 2 * js.count; ++q ) {
+        const uint32 i = q < js.count ? q : 2 * js.count - 1 - q;
+        const joint &j = js.items[i];
+        if( j.hertz > 0 || both_fixed( w, j.a, j.b ) ) {
+          continue;
+        }
+        body &ba = w.bodies[j.a];
+        body &bb = w.bodies[j.b];
+        if( j.hinge ) {
+          // the axes turned back onto each other
+          const vec3 a    = rotate( j.axis_a, ba.rotation );
+          const vec3 off  = cross( a, rotate( j.axis_b, bb.rotation ) );
+          const fp64 size = len( off );
+          if( size > 1e-9 ) {
+            const vec3 u  = off / size;
+            const vec3 ia = ba.inverse_inertia * u, ib = bb.inverse_inertia * u;
+            const fp64 l = size / ( dot( u, ia ) + dot( u, ib ) );
+            ba.rotation  = rotation_step( ba.rotation, ia * l, 1, true );
+            bb.rotation  = rotation_step( bb.rotation, ib * -l, 1, true );
+          }
+        }
+        const vec3 ra   = rotate( j.local_a, ba.rotation );
+        const vec3 rb   = rotate( j.local_b, bb.rotation );
+        const vec3 off  = ( ba.position + ra ) - ( bb.position + rb ) - gap[i];
+        const fp64 size = len( off );
+        if( size < 1e-9 ) {
+          continue;
+        }
+        worst           = std::fmax( worst, size );
+        const vec3 n    = off / size;
+        const fp64 give = give_along( ba, n, ra, true ) + give_along( bb, n, rb, true );
+        const vec3 p    = n * ( -size / give );
+        push_body( ba, p, ra, true );
+        push_body( bb, -p, rb, true );
+      }
+      if( worst < close ) {
+        break;
+      }
+    }
+    // the points where their bodies are now
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      contact_pair &c  = cs.items[i];
+      const body   &ba = w.bodies[c.a];
+      const body   &bb = w.bodies[c.b];
+      if( !joined[c.a] && !joined[c.b] ) {
+        continue;
+      }
+      for( uint32 k = 0; k < c.m.count; ++k ) {
+        manifold_point &m = c.m.points[k];
+        m.point_a         = ba.position + rotate( c.local_a[k], ba.rotation );
+        m.point_b         = bb.position + rotate( c.local_b[k], bb.rotation );
+        m.distance        = dot( m.point_a - m.point_b, c.m.normal );
+      }
+    }
+  }
+
+  inline void project_overlaps(
+    world &w, contact_set &cs, const joint_set &js, fp64 keep, const project_options &o, fp64 h,
+    mem::arena_ref scratch
+  ) {
+    const fp64   share = o.share;
+    const bool   speed = o.speed;
     const usize  mark  = scratch.pos();
     const uint32 never = 0xffffffffu;
     // levels by breadth-first search from the statics over the contacts with points
@@ -80,10 +223,10 @@ namespace solver {
     while( head < tail ) {
       const uint32 i = queue[head++];
       for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
-        const uint32 o = other[k];
-        if( level[o] == never ) {
-          level[o]      = level[i] + 1;
-          queue[tail++] = o;
+        const uint32 next = other[k];
+        if( level[next] == never ) {
+          level[next]   = level[i] + 1;
+          queue[tail++] = next;
         }
       }
     }
@@ -113,6 +256,22 @@ namespace solver {
     for( uint32 i = 0; i < cs.count; ++i ) {
       order[start[bucket[i]]++] = i;
     }
+    // the bodies a joint holds, projected with their joints
+    uint8 *joined = scratch.push_array<uint8>( w.count );
+    vec3  *from   = scratch.push_array<vec3>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      joined[i] = 0;
+      from[i]   = w.bodies[i].position;
+    }
+    bool some = false;
+    for( uint32 i = 0; i < js.count && o.joint_passes > 0; ++i ) {
+      const joint &j = js.items[i];
+      if( j.hertz == 0 && !both_fixed( w, j.a, j.b ) ) {
+        joined[j.a] = w.bodies[j.a].inverse_mass > 0 ? 1 : 0;
+        joined[j.b] = w.bodies[j.b].inverse_mass > 0 ? 1 : 0;
+        some        = true;
+      }
+    }
     // each body's move so far, applied to its later contacts' points as they are reached
     vec3 *moved  = scratch.push_array<vec3>( w.count );
     vec3 *seen_a = scratch.push_array<vec3>( cs.count + 1 );
@@ -125,7 +284,7 @@ namespace solver {
     }
     for( uint32 q = 0; q < cs.count; ++q ) {
       contact_pair &c = cs.items[order[q]];
-      if( c.m.count == 0 ) {
+      if( c.m.count == 0 || joined[c.a] || joined[c.b] ) {
         continue;
       }
       // bring the points up to the bodies' moves so far
@@ -163,10 +322,37 @@ namespace solver {
     }
     // the moves, and every contact's points brought up to them
     for( uint32 i = 0; i < w.count; ++i ) {
+      w.bodies[i].position = w.bodies[i].position + moved[i];
+    }
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      contact_pair &c = cs.items[i];
+      move_points( c, moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
+    }
+    if( some ) {
+      project_joined( w, cs, js, joined, level, keep, share, o.joint_passes, scratch );
+      // a loose body the chain moved took its other contacts' points along
+      for( uint32 i = 0; i < cs.count; ++i ) {
+        contact_pair &c = cs.items[i];
+        if( joined[c.a] || joined[c.b] ) {
+          continue;
+        }
+        const vec3 da = w.bodies[c.a].position - from[c.a] - moved[c.a];
+        const vec3 db = w.bodies[c.b].position - from[c.b] - moved[c.b];
+        if( dot( da, da ) + dot( db, db ) > 1e-24 ) {
+          move_points( c, da, db );
+        }
+      }
+      for( uint32 i = 0; i < w.count; ++i ) {
+        const vec3 d = w.bodies[i].position - from[i];
+        if( joined[i] || dot( d - moved[i], d - moved[i] ) > 1e-24 ) {
+          moved[i] = d;
+        }
+      }
+    }
+    for( uint32 i = 0; i < w.count && speed; ++i ) {
       body      &b = w.bodies[i];
       const fp64 d = len( moved[i] );
-      b.position   = b.position + moved[i];
-      if( !speed || d == 0 ) {
+      if( d == 0 ) {
         continue;
       }
       const vec3 u  = moved[i] / d;
@@ -178,10 +364,6 @@ namespace solver {
         const fp64 back   = std::fmin( -gn * inside, -vn ); // never turned around
         b.velocity        = b.velocity + u * back;
       }
-    }
-    for( uint32 i = 0; i < cs.count; ++i ) {
-      contact_pair &c = cs.items[i];
-      move_points( c, moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
     }
     scratch.pop( scratch.pos() - mark );
   }

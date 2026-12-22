@@ -526,6 +526,16 @@ namespace {
 
   // ---- Chains that touch things ----
 
+  bool touch_hinges = false; // touchhinges: the links hinged about z instead of ball joints
+
+  void join_links( sim &s, uint32 a, uint32 b, const vec3 &p ) {
+    if( touch_hinges ) {
+      add_hinge( s.j, s.w, a, b, p, vec3( 0, 0, 1 ), false, 0, 0 );
+    } else {
+      add_joint( s.j, s.w, a, b, p );
+    }
+  }
+
   // A chain of 1 m capsules from p along +x, hanging from a static anchor at p or loose; the
   // last link `heavy` times the others' density. Returns the body before its first link.
   uint32 add_chain(
@@ -544,7 +554,7 @@ namespace {
       const uint32 b       = add_body( s.w, make_segment( centre, level, 0.4, 0.1 ), density, scratch );
       s.w.bodies[b].group = group;
       if( i > 0 || anchored ) {
-        add_joint( s.j, s.w, prev, b, p + vec3( i, 0, 0 ) );
+        join_links( s, prev, b, p + vec3( i, 0, 0 ) );
       }
       prev = b;
     }
@@ -566,7 +576,7 @@ namespace {
                                                quat::identity();
       const uint32 b = add_body( s.w, make_segment( from + d * 0.5, q, 0.4, 0.1 ), 1000, scratch );
       if( i > 0 || anchored ) {
-        add_joint( s.j, s.w, prev, b, from );
+        join_links( s, prev, b, from );
       }
       from = from + d;
       prev = b;
@@ -594,6 +604,55 @@ namespace {
     "a chain of 10, 4 links resting on a box and 6 swinging over its edge, its links colliding"
   };
 
+  // record=FILE: a touch scene's bodies, once per scene: `fixed` a static box (centre, half
+  // extents), `anchor` a point, `box` and `link` the moving ones in the order the frames list them.
+  void record_touch_bodies( const sim &s, uint32 anchor ) {
+    for( uint32 i = 1; i < s.w.count; ++i ) {
+      const body &b = s.w.bodies[i];
+      if( i == anchor && b.inverse_mass == 0 ) {
+        std::fprintf( record, "anchor %g %g %g\n", b.position.x, b.position.y, b.position.z );
+      } else if( i > anchor && b.inverse_mass > 0 ) {
+        // the last link is drawn heavy when it is
+        const bool heavy = b.inverse_mass < 0.5 * s.w.bodies[anchor + 1].inverse_mass;
+        std::fprintf( record, "link %d\n", heavy ? 1 : 0 );
+      } else {
+        const vec3 h(
+          support( b.core, vec3( 1, 0, 0 ) ).x, support( b.core, vec3( 0, 1, 0 ) ).y,
+          support( b.core, vec3( 0, 0, 1 ) ).z
+        );
+        if( b.inverse_mass == 0 ) {
+          std::fprintf( record, "fixed %g %g %g ", b.position.x, b.position.y, b.position.z );
+        } else {
+          std::fprintf( record, "box " );
+        }
+        std::fprintf( record, "%g %g %g\n", h.x, h.y, h.z );
+      }
+    }
+  }
+
+  // The energy in % of the start's, the largest joint gap and the deepest overlap in mm, then
+  // each moving body's centre in mm and rotation (x, y, z, w) in 1/10000.
+  void record_touch_frame( const sim &s, fp64 e0 ) {
+    const contact_set &cs   = s.c[s.current];
+    fp64               deep = 0;
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      deep = std::fmax( deep, depth_mm( s, cs.items[i].a, cs.items[i].b ) );
+    }
+    std::fprintf( record, "at %.1f %.1f %.1f", 100 * energy( s.w ) / e0, joint_gap_mm( s ), deep );
+    for( uint32 i = 0; i < s.w.count; ++i ) {
+      const body &b = s.w.bodies[i];
+      if( b.inverse_mass == 0 ) {
+        continue;
+      }
+      std::fprintf(
+        record, " %.0f %.0f %.0f %.0f %.0f %.0f %.0f", 1000 * b.position.x, 1000 * b.position.y,
+        1000 * b.position.z, 1e4 * b.rotation.x, 1e4 * b.rotation.y, 1e4 * b.rotation.z,
+        1e4 * b.rotation.w
+      );
+    }
+    std::fprintf( record, "\n" );
+  }
+
   // One run of a touch scene.
   struct touch_score {
     fp64 gap, last_gap; // mm, the worst and at the end
@@ -606,9 +665,14 @@ namespace {
     fp64 end;           // the energy at the end, % of the start's
     fp64 own;           // the share of steps with a contact between two links, %
     fp64 second;        // the share of the links' steps by BDF2, %
+    fp64 twisted;       // with hinges: the worst angle between joined axes, degrees
   };
 
-  touch_score run_touch_once( uint32 scene, const touch_setup &t, uint32 variant ) {
+  // take: with record=FILE, the run's name in the recording, and `bodies` on a scene's first run.
+  touch_score run_touch_once(
+    uint32 scene, const touch_setup &t, uint32 variant, const char *take = nullptr,
+    bool bodies = false
+  ) {
     mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
       scratch( 1 << 20, 1 << 20, 1ull << 30 );
     const avbd_options saved       = avbd_overrides;
@@ -693,13 +757,25 @@ namespace {
     fp64         low   = e0;
     vec3         place( 0, 0, 0 );
     const uint32 total = steps_of( 10 );
+    const uint32 every = uint32( step_rate / 60 + 0.5 ); // steps per recorded frame
+    if( take != nullptr ) {
+      if( bodies ) {
+        record_touch_bodies( s, anchor );
+      }
+      std::fprintf( record, "take %s\n", take );
+      record_touch_frame( s, e0 );
+    }
     for( uint32 f = 1; f <= total; ++f ) {
       step( s, scratch );
+      if( take != nullptr && f % every == 0 ) {
+        record_touch_frame( s, e0 );
+      }
       const fp64 e          = energy( s.w );
       low                   = std::fmin( low, e );
       score.rise            = std::fmax( score.rise, 100 * ( e - low ) / e0 );
       score.gap             = std::fmax( score.gap, joint_gap_mm( s ) );
       score.mean += 100 * e / e0 / total;
+      score.twisted = std::fmax( score.twisted, hinge_error_deg( s ).misaligned );
       const contact_set &cs = s.c[s.current];
       bool               own = false;
       for( uint32 i = 0; i < cs.count && f > steps_of( 0.1 ); ++i ) {
@@ -735,7 +811,49 @@ namespace {
     return score;
   }
 
-  int touch_only = -1; // touchscene=N, one of the scenes
+  int    touch_only  = -1; // touchscene=N, one of the scenes
+  uint32 touch_start = 0;  // touchstart=N, the start recorded
+
+  // record=FILE with touch: one start of each scene but the first, for playback.py.
+  void record_touch() {
+    struct touch_take {
+      touch_setup t;
+      bool        loose; // overlaps projected without the joints, as before
+    };
+    const touch_take takes[] = {
+      { { "fine: AVBD at 960 Hz", solver_avbd, 4, true, false, 0.2, true, 0.5, 960 }, false },
+      { { "fine: soft step at 960 Hz", solver_soft, 0, false, false, 0, false, 0, 960 }, false },
+      { { "soft step", solver_soft, 0, false, false, 0, false, 0, 60 }, false },
+      { { "implicit Euler", solver_avbd, 0, false, false, 0.2, false, 0, 60 }, false },
+      { { "default", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, false },
+      { { "default, before the gap fix", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, true },
+      { { "tree solve while touching", solver_avbd, 4, true, false, 0.2, false, 0, 60 }, false },
+      { { "tree solve and BDF2 (touchbdf2)", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 }, false },
+    };
+    const uint32 passes = project_overrides.joint_passes;
+    const bool   hinges = touch_hinges;
+    for( uint32 scene = 1; scene <= touch_scenes; ++scene ) {
+      if( touch_only >= 0 && int( scene ) != touch_only ) {
+        continue;
+      }
+      // the last one: the pile again, its links joined by hinges, from a start where AVBD gains
+      // energy without the chain leaving the view at once
+      touch_hinges      = scene == touch_scenes;
+      const uint32 from = touch_hinges ? 5 : scene;
+      std::fprintf(
+        record, "scene %s%s\n", touch_names[from], touch_hinges ? ", joined by hinges" : ""
+      );
+      const uint32 start = touch_start + ( touch_hinges ? 10 : 0 );
+      bool         first = true;
+      for( const touch_take &k : takes ) {
+        project_overrides.joint_passes = k.loose ? 0 : passes;
+        run_touch_once( from, k.t, start, k.t.name, first );
+        first = false;
+      }
+    }
+    project_overrides.joint_passes = passes;
+    touch_hinges                   = hinges;
+  }
 
   void run_touch() {
     const touch_setup setups[] = {
@@ -791,6 +909,7 @@ namespace {
           mean.mean += r.mean / runs;
           mean.end += r.end / runs;
           mean.own += r.own / runs;
+          mean.twisted += r.twisted / runs;
           mean.second += r.second / runs;
           most.gap   = std::fmax( most.gap, r.gap );
           most.depth = std::fmax( most.depth, r.depth );
@@ -803,6 +922,9 @@ namespace {
         );
         if( scene == 0 ) {
           std::printf( " chain off %.2f %%, stack moved %.3f mm |", mean.off, mean.stack );
+        }
+        if( touch_hinges ) {
+          std::printf( " hinge axes %.2f degrees apart |", mean.twisted );
         }
         std::printf( "\n" );
       }
@@ -2031,6 +2153,12 @@ int main( int argc, char **argv ) {
     if( std::strncmp( argv[i], "impact=", 7 ) == 0 ) {
       avbd_overrides.impact_speed = std::atof( argv[i] + 7 );
     }
+    if( std::strncmp( argv[i], "touchstart=", 11 ) == 0 ) {
+      touch_start = uint32( std::atoi( argv[i] + 11 ) );
+    }
+    if( std::strcmp( argv[i], "touchhinges" ) == 0 ) {
+      touch_hinges = true;
+    }
     if( std::strncmp( argv[i], "touchscene=", 11 ) == 0 ) {
       touch_only = std::atoi( argv[i] + 11 );
     }
@@ -2054,6 +2182,9 @@ int main( int argc, char **argv ) {
     }
     if( std::strcmp( argv[i], "projectnospeed" ) == 0 ) {
       project_overrides.speed = false;
+    }
+    if( std::strncmp( argv[i], "projectjoints=", 14 ) == 0 ) {
+      project_overrides.joint_passes = uint32( std::atoi( argv[i] + 14 ) );
     }
     if( std::strncmp( argv[i], "projectshare=", 13 ) == 0 ) {
       project_overrides.share = std::atof( argv[i] + 13 );
@@ -2342,7 +2473,9 @@ int main( int argc, char **argv ) {
     }
   }
   for( int i = 1; i < argc; ++i ) {
-    if( std::strcmp( argv[i], "touch" ) == 0 ) {
+    if( std::strcmp( argv[i], "touch" ) == 0 && record != nullptr ) {
+      record_touch();
+    } else if( std::strcmp( argv[i], "touch" ) == 0 ) {
       run_touch();
     }
   }
