@@ -530,6 +530,8 @@ the spin lost 11% of its energy with its momentum 55% off, and the tumble never 
 
 ### Side by side
 
+As step 3 left AVBD; step 4's summary below has the same table at today's defaults.
+
 | scene | soft, face | avbd, face | soft, cap | avbd, cap |
 |---|---:|---:|---:|---:|
 | stack, top drift mm | 1.962 | 0.004 | 1.651 | 0.004 |
@@ -624,25 +626,27 @@ a 60 Hz step. "Scaled" keeps those shares of the substep rate whatever the subst
 
 | x | solver | stack mm | n | pyramid mm | n | chain gap mm | chain energy % | n | 1:1000 overlap mm | 1:1000 drift mm | n | x got |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0.01 | soft, 30 Hz | 0.312 | 80 | 29452 | 1 | 51.05 | -9.2 | 93 | 0.25 | 535.545 | 379 | 0.010 |
-| 0.01 | soft, scaled | 0.000 | 77 | 29452 | 1 | 0.62 | -0.2 | 92 | 0.03 | 0.000 | 400 | 0.009 |
-| 0.01 | avbd | 0.005 | 69 | 23497 | 1 | 8.79 | 7.5 | 67 | 0.16 | 0.010 | 370 | 0.010 |
-| 0.03 | soft, 30 Hz | 3.936 | 242 | 5.278 | 4 | 46.38 | -12.5 | 270 | 266.80 | 85.040 | 1186 | 0.031 |
-| 0.03 | soft, scaled | 0.000 | 233 | 5.278 | 4 | 0.07 | -0.0 | 265 | 0.00 | 0.000 | 1198 | 0.030 |
-| 0.03 | avbd | 0.000 | 198 | 2.363 | 3 | 0.31 | -16.8 | 196 | 0.04 | 0.003 | 1161 | 0.031 |
-| 0.1 | soft, 30 Hz | 12.873 | 802 | 8.704 | 14 | 38.58 | -16.3 | 918 | 271.38 | 34.239 | 2000 | 0.089 |
-| 0.1 | soft, scaled | 0.000 | 801 | 0.055 | 14 | 0.01 | 0.0 | 893 | 0.00 | 0.000 | 2000 | 0.088 |
-| 0.1 | avbd | 0.000 | 687 | 0.739 | 11 | 0.02 | -18.1 | 627 | 0.02 | 0.001 | 2000 | 0.088 |
-| 0.3 | soft, 30 Hz | 15.029 | 2000 | 6.430 | 42 | 27.77 | -14.6 | 2000 | 271.38 | 34.239 | 2000 | 0.206 |
+| 0.01 | soft, 30 Hz | 0.312 | 80 | 29452 | 1 | 52.29 | -8.9 | 80 | 0.00 | 557.590 | 394 | 0.009 |
+| 0.01 | soft, scaled | 0.000 | 74 | 29452 | 1 | 0.67 | -0.2 | 88 | 0.03 | 0.000 | 379 | 0.009 |
+| 0.01 | avbd | 0.000 | 61 | 43998 | 1 | 0.49 | -7.2 | 49 | 0.00 | 0.000 | 295 | 0.012 |
+| 0.03 | soft, 30 Hz | 3.866 | 231 | 5.278 | 4 | 46.52 | -12.3 | 259 | 290.39 | 44.102 | 1166 | 0.030 |
+| 0.03 | soft, scaled | 0.000 | 242 | 5.278 | 4 | 0.07 | -0.0 | 276 | 0.00 | 0.000 | 1185 | 0.031 |
+| 0.03 | avbd | 0.000 | 200 | 2.029 | 2 | 0.33 | -23.1 | 142 | 0.00 | 0.000 | 1148 | 0.032 |
+| 0.1 | soft, 30 Hz | 13.040 | 808 | 8.704 | 14 | 39.69 | -16.3 | 820 | 271.38 | 34.239 | 2000 | 0.088 |
+| 0.1 | soft, scaled | 0.000 | 785 | 0.055 | 14 | 0.01 | 0.0 | 904 | 0.00 | 0.000 | 2000 | 0.089 |
+| 0.1 | avbd | 0.000 | 672 | 0.084 | 9 | 0.04 | -18.1 | 443 | 0.00 | 0.000 | 2000 | 0.089 |
+| 0.3 | soft, 30 Hz | 15.029 | 2000 | 7.185 | 41 | 27.77 | -14.6 | 2000 | 271.38 | 34.239 | 2000 | 0.204 |
 | 0.3 | soft, scaled | 0.000 | 2000 | 0.000 | 41 | 0.00 | 0.0 | 2000 | 0.00 | 0.000 | 2000 | 0.204 |
-| 0.3 | avbd | 0.000 | 1875 | 0.083 | 34 | 0.00 | -18.1 | 1915 | 0.02 | 0.001 | 2000 | 0.232 |
+| 0.3 | avbd | 0.000 | 1834 | 0.017 | 26 | 0.00 | -18.1 | 1462 | 0.00 | 0.000 | 2000 | 0.228 |
 
 Legend: x in seconds of solver time per simulated second; the measures as in the parameters
 table, in mm and %, lower is better (energy nearer 0); n the substeps or iterations used (capped
 at 2000); x got the solver time actually spent per simulated second, averaged over the scenes.
-Face manifold, speculative contacts; AVBD with the work cuts above. The counts come from timings,
-so they vary from run to run, which matters where a solver is near its least count: before the
-cuts AVBD's pyramid got 1 or 2 iterations at x = 0.03 (29 m or 29 mm), now 3 (2.4 mm).
+Face manifold, speculative contacts; AVBD with the work cuts above and step 4's defaults (rerun
+after step 4). The counts come from timings, so they vary from run to run, which matters where a
+solver is near its least count: AVBD's pyramid at x = 0.03 got 1 or 2 iterations before the cuts,
+3 after them, and 2 since step 4 made an iteration dearer (friction and rolling rows, the
+projection), where it now holds (2.0 mm).
 
 One AVBD iteration costs about 1.2 soft substeps. With its frequencies fixed at 30 Hz the soft
 step gets worse with more substeps: the stack 15 mm at 2000, 1:1000 lost. That isn't rounding
@@ -655,11 +659,13 @@ than its springs.
 
 Scaled with the substep rate, the soft step uses its extra substeps for convergence instead, and
 at the same cost the two are close: both hold the stack still and 1:1000 at a few hundred passes.
-The soft step keeps the chain's energy (AVBD loses 17 to 18%) and holds its gaps closer, and wins
-the pyramid at x = 0.1 (0.06 mm against 0.7); AVBD wins the pyramid at x = 0.03, where its 3
-iterations beat 4 substeps (2.4 mm against 5.3). Before AVBD's work cuts the scaled soft step won
-everywhere. AVBD's mass-ratio lead holds only
-at the default budgets, where the soft step has 4 substeps. The share was chosen from a sweep at
+The soft step keeps the chain's energy (AVBD loses 18 to 23%) and holds its gaps closer at 0.03
+and 0.1. The pyramid is now close: the soft step 0.055 mm at x = 0.1 against AVBD's 0.084 (0.7
+before step 4), AVBD 2.0 mm at x = 0.03 against 5.3, where its 2 iterations beat 4 substeps. At x =
+0.01 AVBD holds the chain (0.49 mm against 0.67) and 1:1000 where the soft step at 30 Hz loses
+it, and both drop the pyramid at one pass. Before AVBD's work cuts the scaled soft step won
+everywhere. AVBD's mass-ratio lead holds only at the default budgets, where the soft step has 4
+substeps. The share was chosen from a sweep at
 x = 0.03 and 0.3: 1/32 and 1/16 lose the pyramid at 4 substeps, 1/4 and 1/2 blow up the chain;
 1/8 is best in every scene.
 
@@ -1250,6 +1256,76 @@ its mass-ratio and stack scenes.
 
 ---
 
+### Step 4 in sum
+
+Each piece was added alone, measured against AVBD as the step before left it, and kept, made an
+option or dropped. Defaults are AVBD's unless the soft step is named.
+
+| piece | verdict | default |
+|---|---|---|
+| gyroscopic term, exact rotation vectors | kept | on (`gyro`, `exact`) |
+| restitution, as a pass after the solve | kept, both cores | on, threshold 1 m/s |
+| push-out speed cap | dropped: alpha was slower than the cap | none; the projection took the job |
+| static contacts last in the sweep | kept | on (`staticslast`) |
+| friction per manifold | kept, with rolling | on (`manifoldfriction`) |
+| per-side share by neighbours | kept | `perside=3` |
+| rolling resistance | kept | 0.5 for AVBD, 0 for the soft step |
+| hinge with limits | kept, both cores | when a scene adds one |
+| springs as soft rows | kept, both cores | when a scene adds one |
+| islands and sleep | kept, both cores | off unless a scene turns it on |
+| alpha split by job | kept | contact 0.9, friction 0.95, joint 0.8 |
+| warm share by 1 - 1/iterations | kept for joints | contacts 0.95 with the projection |
+| overlaps projected apart | kept, AVBD only | share 0.95, no threshold |
+
+The side-by-side table at today's defaults (step 3's is under "Side by side"), with one row added
+for the deep overlap:
+
+| scene | soft, face | avbd, face | soft, cap | avbd, cap |
+|---|---:|---:|---:|---:|
+| stack, top drift mm | 1.962 | 0.005 | 1.651 | 0.005 |
+| pyramid, top drift mm | 5.278 | 0.040 | 0.447 | 0.101 |
+| pyramid, top jitter mm | 0.0341 | 0.0014 | 0.0094 | 0.0071 |
+| noisy box stack, drift mm | 4.293 | 1.254 | 0.000 | 0.047 |
+| prism stack, drift mm | 0.001 | 0.420 | 0.000 | 0.001 |
+| hull rows, worst drift mm | 2.385 | 0.013 | 0.590 | 0.079 |
+| chain 1:1, worst gap mm | 58.48 | 1.59 | 58.48 | 1.59 |
+| chain 1:100, worst gap mm | 72.04 | 2.14 | 72.04 | 2.14 |
+| chain 1:1000, worst gap mm | 3761.49 | 2.21 | 3761.49 | 2.21 |
+| chain 1:1, energy % | -24.05 | -57.69 | -24.05 | -57.69 |
+| 1:100, overlap between mm | 28.21 | 0.00 | 28.15 | 0.00 |
+| 1:1000, light drift mm | 674.273 | 0.003 | 1129.257 | 0.003 |
+| slope, mu 0.9 tan 30, off mm | 26.8 | 9.2 | 25.9 | 9.2 |
+| drop, ball, bounce off mm | 17.0 | 5.1 | 17.0 | 5.1 |
+| box 0.5 m deep, out s | 0.300 | 0.050 | 0.267 | 0.050 |
+| pyramid, solver ms | 0.540 | 1.961 | 0.540 | 1.959 |
+
+Legend: speculative contacts, AVBD at 10 iterations with step 4's defaults. Drift, jitter, gaps,
+overlaps and offs in mm, lower is better; chain energy as a share of the starting potential
+energy, nearer 0 is better; out, the time to clear a 0.5 m overlap, in s, lower is better; solver
+time in ms per step, lower is better.
+
+| scene | soft, face | avbd, face | soft, cap | avbd, cap |
+|---|---:|---:|---:|---:|
+| stack, top drift mm | 1.156 | 0.012 | 3.142 | 0.001 |
+| pyramid, top drift mm | 3.092 | 0.014 | 0.823 | 0.093 |
+| noisy box stack, drift mm | 3.597 | 0.503 | 0.000 | 0.100 |
+| prism stack, drift mm | 3.340 | 0.025 | 0.000 | 0.133 |
+| hull rows, worst drift mm | 2.355 | 0.014 | 6.312 | 0.081 |
+| 1:100, light drift mm | 0.042 | 0.002 | 225.338 | 0.002 |
+| 1:1000, light drift mm | 244.088 | 0.003 | 741.628 | 0.003 |
+| slope, mu 0.9 tan 30, off mm | 53.3 | 13.0 | 47.9 | 12.4 |
+
+Legend: the same in slop mode.
+
+Against step 3's AVBD, the stack and the pyramids moved from 0.2 to 1.5 mm to 0.001 to 0.1 mm, the
+face manifold's hull stacks from 1 to 6 mm to 0.03 to 1.3 mm, the chain's gaps from 5 to 6 mm to
+1.6 to 2.2 mm, and a deep overlap clears in 0.05 s where it took 2 s. The costs: the chain loses
+more of its swing (55% to 58%), the slope slides 0.9% too far where it slid 0.1%, and an iteration costs about a third more (1.5 to 2.0 ms in the pyramid). The soft
+step's numbers are as they were: step 4 gave it restitution, the hinge, springs, sleep and
+rolling as options, and no projection, which its soft contacts can't take.
+
+---
+
 ## The component map
 
 What the second core showed about the boundaries of the solver plan's decision 0.10:
@@ -1270,7 +1346,14 @@ islands        held: shared by both cores, outside them; a sleeping body is stat
                cores, which only skip rows between two bodies without mass
 projection     before a core, outside it, on the contacts and poses; AVBD's only, as the soft
                step's soft contacts need their overlap
+row kinds      per core, one switch each: contact points, a manifold's friction, rolling, ball
+               joint, hinge (two alignments and a limit side), and a spring as a soft ball
 ```
+
+Step 4 added kinds of row without touching the boundaries: each core grew its own case for the
+hinge, the rolling row and the spring, from a joint record they share. AVBD's carried state grew
+the same way (a multiplier and stiffness per row kind), so the opaque per-point record the
+matching should carry would now also hold the friction centre's anchors and the rolling row's.
 
 The matching should carry an opaque record per point that each core defines, rather than a struct
 with every core's fields. The joint's anchors belong to a joints component both cores read, not
@@ -1303,4 +1386,15 @@ both the pyramid and the mass ratios at 10 iterations; scaled per side, by each 
 over its row count, it holds both, at some cost to the chain's swing and the face manifold's hull
 stacks. At the same solver time it beat the soft step with fixed frequencies, but the soft step with its
 frequencies scaled to the substep rate matched or beat it everywhere until AVBD got the plain
-work cuts the soft step had from Box3D; with them the two are close, each winning some scenes. Step 4 gives it the engine pieces it lacked.
+work cuts the soft step had from Box3D; with them the two are close, each winning some scenes.
+
+Step 4 gave AVBD the engine pieces it lacked, and two changes of its own did most for it: alpha
+split by job, and overlaps projected apart before the solve, with the speed gained inside them
+taken back. Together they took its resting scenes from about a millimetre to hundredths of one,
+its chain's gaps to a third, and a deep overlap from a 2 s crawl or an 82 mm fling to a clean
+0.05 s. The projection also showed how the carried force works: without it, the carried share
+had to fall with fewer iterations, because last step's force still pushed on an overlap that was
+gone; with it, contacts carry 0.95 at any count, and only joints, which have no projection, keep
+the rule. The soft step can't take the projection, since its soft contacts carry their load
+through the overlap. At the same solver time the two stay close, AVBD now winning the pyramid at
+small budgets and the soft step keeping the chain's energy.
