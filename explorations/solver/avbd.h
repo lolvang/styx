@@ -49,11 +49,18 @@ namespace solver {
     uint32 restitution_iterations = 2;
     // steps per frame, for an experiment: the frame's contacts are reused by each, their
     // distances stale after the first, so only joint scenes are meaningful
-    uint32 steps       = 1;
-    fp64   alpha       = 0.95; // the share of the error at the step's start left for later
-    fp64   gamma       = 0.99; // the decay of the carried multipliers and stiffnesses
-    fp64   beta        = 1e5;  // the stiffness ramp, per metre of error (paper, demo)
-    fp64   penalty_min = 1, penalty_max = 1e10;
+    uint32 steps = 1;
+    fp64   alpha = 0.95; // the share of the error at the step's start left for later
+    // alpha's four jobs, each its own value (step 4's split); below 0 they take alpha: the share
+    // of a contact's overlap, of a sticking point's slide, and of a joint's or hinge's error left
+    // for later steps, and the share of last step's multipliers carried into this one
+    fp64 contact_alpha = 0.9, friction_alpha = -1, joint_alpha = 0.8, warm_alpha = -1;
+    // the carried share by the iteration count, 1 - 1 / iterations (unless warm_alpha is set):
+    // few iterations cannot rebuild a stale carried force, many can use more of it
+    bool warm_by_iterations = true;
+    fp64 gamma              = 0.99; // the decay of the carried multipliers and stiffnesses
+    fp64 beta               = 1e5;  // the stiffness ramp, per metre of error (paper, demo)
+    fp64 penalty_min = 1, penalty_max = 1e10;
     // the derived set: start stiffness, ramp and cap as multiples of the row's effective mass
     // over h^2 (the ramp per metre of error); tuned on the stack and the mass ratios
     fp64 start_scale = 1, beta_scale = 1000, max_scale = 1e6;
@@ -73,19 +80,59 @@ namespace solver {
     fp64 slop = 0;
   };
 
+  // One of alpha's jobs: its own value, or alpha.
+  inline fp64 alpha_or( fp64 own, const avbd_options &o ) { return own >= 0 ? own : o.alpha; }
+
+  // The alphas of an iteration: with post_stabilise 1 for the iterations and 0 for the last pass,
+  // else each job's own.
+  struct row_alphas {
+    fp64 contact, friction, joint;
+  };
+
+  inline row_alphas alphas_of( const avbd_options &o, bool stabilising_pass ) {
+    if( o.post_stabilise ) {
+      const fp64 a = stabilising_pass ? 0.0 : 1.0;
+      return row_alphas{ a, a, a };
+    }
+    return row_alphas{
+      alpha_or( o.contact_alpha, o ), alpha_or( o.friction_alpha, o ), alpha_or( o.joint_alpha, o )
+    };
+  }
+
+  // The share of last step's multipliers a row starts with.
+  inline fp64 warm_keep( const avbd_options &o ) {
+    if( o.post_stabilise ) {
+      return o.gamma;
+    }
+    if( o.warm_by_iterations && o.warm_alpha < 0 ) {
+      return ( 1 - 1.0 / fp64( o.iterations > 0 ? o.iterations : 1 ) ) * o.gamma;
+    }
+    return alpha_or( o.warm_alpha, o ) * o.gamma;
+  }
+
+  // One alpha for all four jobs, as before the split.
+  inline void set_one_alpha( avbd_options &o, fp64 a ) {
+    o.alpha              = a;
+    o.contact_alpha      = a;
+    o.friction_alpha     = a;
+    o.joint_alpha        = a;
+    o.warm_alpha         = a;
+    o.warm_by_iterations = false;
+  }
+
   // Sets the parameters of a set, keeping the rest.
   inline void set_avbd_params( avbd_options &o, avbd_params p ) {
     o.params = p;
     switch( p ) {
       case avbd_params_paper: {
-        o.alpha       = 0.95;
+        set_one_alpha( o, 0.95 );
         o.gamma       = 0.99;
         o.beta        = 10;
         o.penalty_min = 1;
         o.penalty_max = 1e10;
       } break;
       case avbd_params_demo: {
-        o.alpha       = 0.99;
+        set_one_alpha( o, 0.99 );
         o.gamma       = 0.99;
         o.beta        = 1e5;
         o.penalty_min = 1;
@@ -346,7 +393,9 @@ namespace solver {
   }
 
   // The row's values; a ball row's Jacobians are refreshed too.
-  inline row_eval eval_row( const world &w, const avbd_start &st, avbd_row &r, fp64 alpha ) {
+  inline row_eval eval_row(
+    const world &w, const avbd_start &st, avbd_row &r, const row_alphas &alpha
+  ) {
     row_eval e;
     e.c[0] = e.c[1] = e.c[2] = 0;
     switch( r.kind ) {
@@ -354,24 +403,24 @@ namespace solver {
         for( uint32 i = 0; i < r.count; ++i ) {
           // alpha leaves part of an overlap (or of a stuck point's offset) for later steps; a gap
           // is kept whole, so a speculative point acts only once the gap closes
-          const fp64 start =
-            i == 0 ? r.c0[0] - alpha * std::fmin( r.c0[0], 0.0 ) : ( 1 - alpha ) * r.c0[i];
-          e.c[i] = start + moved_along( st, r, int( i ) );
+          const fp64 start = i == 0 ? r.c0[0] - alpha.contact * std::fmin( r.c0[0], 0.0 ) :
+                                      ( 1 - alpha.friction ) * r.c0[i];
+          e.c[i]           = start + moved_along( st, r, int( i ) );
         }
       } break;
       case avbd_row_friction:
       case avbd_row_rolling: {
         for( uint32 i = 0; i < r.count; ++i ) {
-          e.c[i] = ( 1 - alpha ) * r.c0[i] + moved_along( st, r, int( i ) );
+          e.c[i] = ( 1 - alpha.friction ) * r.c0[i] + moved_along( st, r, int( i ) );
         }
       } break;
       case avbd_row_hinge: {
         e = hinge_values( w, r );
         // alpha leaves part of the step's starting error for later steps, as the ball's; the
         // limit keeps a gap whole, as a contact's
-        e.c[0] -= alpha * r.c0[0];
-        e.c[1] -= alpha * r.c0[1];
-        e.c[2] -= alpha * std::fmin( r.c0[2], 0.0 );
+        e.c[0] -= alpha.joint * r.c0[0];
+        e.c[1] -= alpha.joint * r.c0[1];
+        e.c[2] -= alpha.joint * std::fmin( r.c0[2], 0.0 );
       } break;
       case avbd_row_ball: {
         set_ball_jacobians( r, w );
@@ -379,7 +428,7 @@ namespace solver {
           ( w.bodies[r.a].position + r.world_arm[0] ) - ( w.bodies[r.b].position + r.world_arm[1] );
         for( int i = 0; i < 3; ++i ) {
           // a spring keeps its whole stretch: it is the spring's force, not an error to spread
-          e.c[i] = dot( d, r.axis[i] ) - ( r.spring ? 0 : alpha ) * r.c0[i];
+          e.c[i] = dot( d, r.axis[i] ) - ( r.spring ? 0 : alpha.joint ) * r.c0[i];
         }
       } break;
     }
@@ -677,7 +726,7 @@ namespace solver {
       r.axis[0], ( ba.velocity + cross( ba.angular_velocity, r.arm_a ) ) -
                    ( bb.velocity + cross( bb.angular_velocity, r.arm_b ) )
     );
-    const fp64 keep = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
+    const fp64 keep = warm_keep( o );
     r.lambda[0]     = s.lambda_n * keep;
     r.lambda[1]     = r.count == 3 ? dot( s.lambda_t, r.axis[1] ) * keep : 0;
     r.lambda[2]     = r.count == 3 ? dot( s.lambda_t, r.axis[2] ) * keep : 0;
@@ -750,7 +799,7 @@ namespace solver {
     }
     r.ang[0][2]     = n;
     r.ang[1][2]     = -n;
-    const fp64 keep = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
+    const fp64 keep = warm_keep( o );
     r.lambda[0]     = dot( c.avbd_lambda_t, r.axis[0] ) * keep;
     r.lambda[1]     = dot( c.avbd_lambda_t, r.axis[1] ) * keep;
     r.lambda[2]     = c.avbd_lambda_w * keep;
@@ -779,7 +828,7 @@ namespace solver {
       r.ang[1][i] = -r.axis[i];
       r.c0[i]     = 0;
     }
-    const fp64 keep = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
+    const fp64 keep = warm_keep( o );
     r.lambda[0]     = dot( c.avbd_lambda_r, r.axis[0] ) * keep;
     r.lambda[1]     = dot( c.avbd_lambda_r, r.axis[1] ) * keep;
     r.lambda[2]     = 0;
@@ -819,7 +868,7 @@ namespace solver {
     set_ball_jacobians( r, w );
     const vec3 d     = ( ba.position + rotate( j.local_a, ba.rotation ) ) -
                        ( bb.position + rotate( j.local_b, bb.rotation ) );
-    const fp64 keep  = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
+    const fp64 keep  = warm_keep( o );
     const vec3 l     = as.joint_lambda[index];
     const vec3 p     = as.joint_penalty[index];
     const vec3 pb    = as.joint_penalty_b[index];
@@ -865,7 +914,7 @@ namespace solver {
     // the third row's Jacobians stay 0 without a limit, so it adds nothing
     r.ang[0][2] = r.ang[1][2] = vec3( 0, 0, 0 );
     const row_eval e0         = hinge_values( w, r );
-    const fp64     keep       = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
+    const fp64     keep       = warm_keep( o );
     const vec3     l = as.hinge_lambda[index], p = as.hinge_penalty[index],
                    pb    = as.hinge_penalty_b[index];
     const fp64     ls[3] = { l.x, l.y, as.hinge_side[index] == r.side ? l.z : 0 };
@@ -1138,7 +1187,7 @@ namespace solver {
     }
     const uint32 total = o.iterations + ( o.post_stabilise ? 1 : 0 );
     for( uint32 it = 0; it < total; ++it ) {
-      const fp64 alpha = o.post_stabilise ? ( it < o.iterations ? 1.0 : 0.0 ) : o.alpha;
+      const row_alphas alpha = alphas_of( o, it >= o.iterations );
       // the primal sweep, colour by colour
       for( uint32 q = 0; q < count; ++q ) {
         const uint32 i = order[q];

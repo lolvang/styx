@@ -34,7 +34,10 @@ quick                    shorter runs and a smaller pyramid
 soft avbd                one solver only
 substeps=N hertz=X damping=X notwist     the soft step's options
 iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
-alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived set's scales)
+alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived set's scales); alpha= one
+                         alpha for all four jobs, as before the split
+contactalpha=X frictionalpha=X jointalpha=X warmalpha=X warmrule   AVBD's alpha per job (defaults 0.9,
+                         0.95, 0.8, and the warm share by the rule 1 - 1/iterations)
 post nostick             AVBD post stabilised; its points not keeping their anchors
 perside=0..5             AVBD's stiffness per row (0), per side by mass (1), and over: its row count (2), its
                          neighbouring bodies (3, default), a load-weighted share (4), the cap only (5)
@@ -1096,6 +1099,57 @@ to sleep again): the soft step's substeps and its full correction per substep se
 half second, AVBD's one step correcting 5% of the error left does not. A longer time to sleep would
 also trade some of the saving for settling first. Every other scene runs
 without sleep and is unchanged.
+
+---
+
+### AVBD's alpha, split by job
+
+AVBD's alpha did four jobs at once: the share of a contact's overlap left for later steps, the same
+for a sticking point's slide and for a joint's or hinge's error, and the share of last step's
+multipliers carried into this one (with gamma). Lowering it to 0.8 helped the resting scenes and
+the chain but threw deep overlaps and weakened few-iteration stacks, so each job now has its own
+value. Swept one at a time, each touched only its own scenes: joint 0.8 halved the chain's gap
+and nothing else; friction lower than 0.95 only hurt the pyramids; contact and warm traded against
+each other and interacted.
+
+The carried share's best value rose with the iteration count, and swept over 1 to 40 iterations it
+follows 1 - 1/iterations closely from 4 up (0.8 at 4, 0.9 at 10, 0.95 at 20, 0.98 at 40): few
+iterations cannot rebuild a carried force gone stale, many can use more of it. So the warm share is
+now the rule, and follows the iteration count wherever it is set, as in the same-cost table.
+
+```
+alpha: contact 0.9, friction 0.95, joint 0.8, warm 1 - 1/iterations     (was 0.95 for all four)
+```
+
+| AVBD | one alpha 0.95 | split |
+|---|---:|---:|
+| pyramid mm | 0.84 | 0.051 |
+| pyramid, face, slop, mm | 2.18 | 0.49 |
+| pyramid, cap, slop, mm | 1.22 | 0.36 |
+| chain worst gap mm | 5.85 | 1.59 |
+| 1:1000 overlap mm | 1.00 | 0.51 |
+| cube cloud row, cap, slop, mm | 0.61 | 0.07 |
+| piles from rest mm | 0.50 | 0.27 |
+| stack at 2 iterations mm | 21.6 | 0.63 |
+| pyramid at 4 iterations mm | 17.1 | 0.61 |
+| same-cost pyramid at x 0.03 (2 iterations) mm | 172 | 1.86 |
+| same-cost pyramid at x 0.1 mm | 0.84 | 0.08 |
+| stack mm | 0.010 | 0.045 |
+| noisy box stack, face, mm | 0.27 | 0.56 |
+| door gap mm | 0.93 | 1.05 |
+| box 0.5 m deep, overshoot mm | 0 | 82 |
+| ball bounce off m | 0.0007 | 0.0041 |
+
+Legend: drift over 10 s, gaps, overlaps and overshoot in mm, lower is better; the bounce is the
+height reached less the expected 0.5 m, in m, lower is better; the slide, spin, roll and slope
+scenes are unchanged.
+
+The losses are small but for one: at contact 0.9 a box spawned 0.5 m deep is pushed out fast
+enough to fly 82 mm. That is the overlap job, which a projection of overlaps before the solve (or
+a cap on the push-out speed, as the soft step has) would take from alpha altogether. Joints would
+still like a higher carried share at few iterations than the rule gives (the chain's gap at 2
+iterations grows); a warm share of their own would be a fifth split. The alphas are shares per
+step, so values tuned at 60 Hz may not carry to other step rates.
 
 ---
 

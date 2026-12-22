@@ -1107,10 +1107,13 @@ namespace {
     print_avbd_measures( "demo (beta 1e5, alpha 0.99)", measure_avbd( o ) );
     o = avbd_overrides;
     set_avbd_params( o, avbd_params_derived );
-    print_avbd_measures( "derived (ramp 1000, alpha 0.95)", measure_avbd( o ) );
-    o.alpha = 0.99;
-    print_avbd_measures( "derived, alpha 0.99", measure_avbd( o ) );
-    o.alpha          = 0.95;
+    print_avbd_measures( "derived (ramp 1000, alphas split)", measure_avbd( o ) );
+    const avbd_options split = o;
+    set_one_alpha( o, 0.95 );
+    print_avbd_measures( "derived, one alpha 0.95", measure_avbd( o ) );
+    set_one_alpha( o, 0.99 );
+    print_avbd_measures( "derived, one alpha 0.99", measure_avbd( o ) );
+    o                = split;
     o.post_stabilise = true;
     print_avbd_measures( "derived, post stabilised", measure_avbd( o ) );
     o.post_stabilise = false;
@@ -1398,7 +1401,22 @@ int main( int argc, char **argv ) {
       avbd_overrides.post_stabilise = true;
     }
     if( std::strncmp( argv[i], "alpha=", 6 ) == 0 ) {
-      avbd_overrides.alpha = std::atof( argv[i] + 6 );
+      set_one_alpha( avbd_overrides, std::atof( argv[i] + 6 ) );
+    }
+    if( std::strncmp( argv[i], "contactalpha=", 13 ) == 0 ) {
+      avbd_overrides.contact_alpha = std::atof( argv[i] + 13 );
+    }
+    if( std::strncmp( argv[i], "frictionalpha=", 14 ) == 0 ) {
+      avbd_overrides.friction_alpha = std::atof( argv[i] + 14 );
+    }
+    if( std::strncmp( argv[i], "jointalpha=", 11 ) == 0 ) {
+      avbd_overrides.joint_alpha = std::atof( argv[i] + 11 );
+    }
+    if( std::strcmp( argv[i], "warmrule" ) == 0 ) {
+      avbd_overrides.warm_by_iterations = true;
+    }
+    if( std::strncmp( argv[i], "warmalpha=", 10 ) == 0 ) {
+      avbd_overrides.warm_alpha = std::atof( argv[i] + 10 );
     }
     if( std::strncmp( argv[i], "beta=", 5 ) == 0 ) {
       avbd_overrides.beta = std::atof( argv[i] + 5 );
@@ -1428,13 +1446,21 @@ int main( int argc, char **argv ) {
     return 0;
   }
   const manifold_kind kinds[2] = { manifold_kind_face, manifold_kind_cap };
+  const avbd_options &ao       = avbd_overrides;
+  char                warm[32];
+  if( ao.warm_by_iterations && ao.warm_alpha < 0 ) {
+    std::snprintf( warm, sizeof( warm ), "1 - 1/iterations" );
+  } else {
+    std::snprintf( warm, sizeof( warm ), "%g", alpha_or( ao.warm_alpha, ao ) );
+  }
   std::printf(
     "## The soft step and AVBD\n\nsoft: Box3D's soft step at 60 Hz with 4 substeps; contacts at "
-    "30 Hz, damping ratio 10. avbd: one step at 60 Hz, %u iterations, the %s parameters (alpha "
-    "%g, beta %g)%s.\n",
-    avbd_overrides.iterations, avbd_params_name( avbd_overrides.params ), avbd_overrides.alpha,
-    avbd_overrides.params == avbd_params_derived ? avbd_overrides.beta_scale : avbd_overrides.beta,
-    avbd_overrides.post_stabilise ? ", post stabilised" : ""
+    "30 Hz, damping ratio 10. avbd: one step at 60 Hz, %u iterations, the %s parameters (alpha: "
+    "contact %g, friction %g, joint %g, warm %s; beta %g)%s.\n",
+    ao.iterations, avbd_params_name( ao.params ), alpha_or( ao.contact_alpha, ao ),
+    alpha_or( ao.friction_alpha, ao ), alpha_or( ao.joint_alpha, ao ), warm,
+    ao.params == avbd_params_derived ? ao.beta_scale : ao.beta,
+    ao.post_stabilise ? ", post stabilised" : ""
   );
   for( int m = 0; m < 2; ++m ) {
     mode = modes[m];
