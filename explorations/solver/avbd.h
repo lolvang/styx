@@ -117,10 +117,15 @@ namespace solver {
   // the start of the last step (for the adaptive guess), per joint its rows' multipliers and
   // stiffnesses.
   struct avbd_state {
-    vec3  *previous_velocity;
-    vec3  *joint_lambda;
-    vec3  *joint_penalty; // 0 before the joint's first step
-    vec3  *joint_penalty_b;
+    vec3 *previous_velocity;
+    vec3 *joint_lambda;
+    vec3 *joint_penalty; // 0 before the joint's first step
+    vec3 *joint_penalty_b;
+    // per hinge: its angular rows' multipliers, stiffnesses, and the limit side they were for
+    vec3  *hinge_lambda;
+    vec3  *hinge_penalty;
+    vec3  *hinge_penalty_b;
+    fp64  *hinge_side;
     uint32 capacity;
     uint32 most_colours; // the most colours a step needed
   };
@@ -131,6 +136,10 @@ namespace solver {
     s.joint_lambda      = arena.push_array<vec3>( joints );
     s.joint_penalty     = arena.push_array<vec3>( joints );
     s.joint_penalty_b   = arena.push_array<vec3>( joints );
+    s.hinge_lambda      = arena.push_array<vec3>( joints );
+    s.hinge_penalty     = arena.push_array<vec3>( joints );
+    s.hinge_penalty_b   = arena.push_array<vec3>( joints );
+    s.hinge_side        = arena.push_array<fp64>( joints );
     for( uint32 i = 0; i < bodies; ++i ) {
       s.previous_velocity[i] = vec3( 0, 0, 0 );
     }
@@ -138,6 +147,10 @@ namespace solver {
       s.joint_lambda[i]    = vec3( 0, 0, 0 );
       s.joint_penalty[i]   = vec3( 0, 0, 0 );
       s.joint_penalty_b[i] = vec3( 0, 0, 0 );
+      s.hinge_lambda[i]    = vec3( 0, 0, 0 );
+      s.hinge_penalty[i]   = vec3( 0, 0, 0 );
+      s.hinge_penalty_b[i] = vec3( 0, 0, 0 );
+      s.hinge_side[i]      = 0;
     }
     s.capacity     = bodies;
     s.most_colours = 0;
@@ -229,6 +242,8 @@ namespace solver {
     avbd_row_friction = 2,
     // rolling resistance per manifold: the relative rotation across the normal (two rows)
     avbd_row_rolling = 3,
+    // a hinge's angular rows: its two axes' alignment, and its limit (one side, pushing only)
+    avbd_row_hinge = 4,
   };
 
   struct avbd_row {
@@ -268,6 +283,9 @@ namespace solver {
     // row's share of the twist's bound
     uint32 back;
     fp64   scale;
+    // a hinge: its joint, and which limit its third row holds (1 the lower, -1 the upper, 0 none)
+    const joint *source;
+    fp64         side;
   };
 
   // A row's values at the bodies' current poses.
@@ -300,6 +318,31 @@ namespace solver {
            dot( r.ang[1][i], st.turned[r.b] );
   }
 
+  // A hinge row's values at the bodies' current rotations, its Jacobians refreshed: the
+  // alignments p . b (p A's perpendiculars, b B's axis), d/dA = p x b, d/dB = b x p; the limit
+  // side * ( angle - bound ), d/dA = -side n, d/dB = side n.
+  inline row_eval hinge_values( const world &w, avbd_row &r ) {
+    row_eval     e;
+    const joint &j  = *r.source;
+    const quat   qa = w.bodies[r.a].rotation, qb = w.bodies[r.b].rotation;
+    const vec3   b = rotate( j.axis_b, qb );
+    for( int i = 0; i < 2; ++i ) {
+      const vec3 p = rotate( j.perp_a[i], qa );
+      e.c[i]       = dot( p, b );
+      r.ang[0][i]  = cross( p, b );
+      r.ang[1][i]  = cross( b, p );
+    }
+    e.c[2] = 0;
+    if( r.side != 0 ) {
+      const vec3 n = rotate( j.axis_a, qa );
+      const fp64 a = hinge_angle( w, j );
+      e.c[2]       = r.side > 0 ? a - j.lower : j.upper - a;
+      r.ang[0][2]  = n * -r.side;
+      r.ang[1][2]  = n * r.side;
+    }
+    return e;
+  }
+
   // The row's values; a ball row's Jacobians are refreshed too.
   inline row_eval eval_row( const world &w, const avbd_start &st, avbd_row &r, fp64 alpha ) {
     row_eval e;
@@ -319,6 +362,14 @@ namespace solver {
         for( uint32 i = 0; i < r.count; ++i ) {
           e.c[i] = ( 1 - alpha ) * r.c0[i] + moved_along( st, r, int( i ) );
         }
+      } break;
+      case avbd_row_hinge: {
+        e = hinge_values( w, r );
+        // alpha leaves part of the step's starting error for later steps, as the ball's; the
+        // limit keeps a gap whole, as a contact's
+        e.c[0] -= alpha * r.c0[0];
+        e.c[1] -= alpha * r.c0[1];
+        e.c[2] -= alpha * std::fmin( r.c0[2], 0.0 );
       } break;
       case avbd_row_ball: {
         set_ball_jacobians( r, w );
@@ -377,6 +428,11 @@ namespace solver {
           out.f[i] = k[i] * e.c[i] + r.lambda[i];
         }
       } break;
+      case avbd_row_hinge: {
+        out.f[0] = k[0] * e.c[0] + r.lambda[0];
+        out.f[1] = k[1] * e.c[1] + r.lambda[1];
+        out.f[2] = r.side != 0 ? std::fmin( k[2] * e.c[2] + r.lambda[2], 0.0 ) : 0;
+      } break;
     }
     return out;
   }
@@ -425,6 +481,19 @@ namespace solver {
         for( int i = 0; i < 3; ++i ) {
           r.lambda[i] = k[i] * e.c[i] + r.lambda[i];
           grow( r, i, e.c[i] );
+        }
+      } break;
+      case avbd_row_hinge: {
+        for( int i = 0; i < 2; ++i ) {
+          r.lambda[i] = k[i] * e.c[i] + r.lambda[i];
+          grow( r, i, e.c[i] );
+        }
+        if( r.side != 0 ) {
+          const fp64 f = std::fmin( k[2] * e.c[2] + r.lambda[2], 0.0 );
+          if( f < 0 ) {
+            grow( r, 2, e.c[2] );
+          }
+          r.lambda[2] = f;
         }
       } break;
       case avbd_row_friction:
@@ -734,6 +803,50 @@ namespace solver {
     return r;
   }
 
+  // A hinge's angular rows: the limit side the nearer bound at the step's start; multipliers and
+  // stiffnesses carried over (the limit's dropped when it changes side).
+  inline avbd_row hinge_row_of(
+    const world &w, const joint &j, uint32 index, const avbd_state &as, const avbd_options &o
+  ) {
+    avbd_row r;
+    r.kind     = avbd_row_hinge;
+    r.a        = j.a;
+    r.b        = j.b;
+    r.pair     = index;
+    r.point    = 0;
+    r.source   = &j;
+    r.friction = 0;
+    r.points   = 0;
+    r.back     = 0;
+    r.scale    = 0;
+    r.side     = 0;
+    if( j.limit ) {
+      const fp64 a = hinge_angle( w, j );
+      r.side       = a < 0.5 * ( j.lower + j.upper ) ? 1 : -1;
+    }
+    r.count = 3;
+    for( int i = 0; i < 3; ++i ) {
+      r.lin[i]  = vec3( 0, 0, 0 );
+      r.axis[i] = vec3( 0, 0, 0 );
+    }
+    r.arm_a = r.arm_b = vec3( 0, 0, 0 );
+    // the third row's Jacobians stay 0 without a limit, so it adds nothing
+    r.ang[0][2] = r.ang[1][2] = vec3( 0, 0, 0 );
+    const row_eval e0         = hinge_values( w, r );
+    const fp64     keep       = ( o.post_stabilise ? 1 : o.alpha ) * o.gamma;
+    const vec3     l = as.hinge_lambda[index], p = as.hinge_penalty[index],
+                   pb    = as.hinge_penalty_b[index];
+    const fp64     ls[3] = { l.x, l.y, as.hinge_side[index] == r.side ? l.z : 0 };
+    const fp64     ps[3] = { p.x, p.y, p.z }, pbs[3] = { pb.x, pb.y, pb.z };
+    for( int i = 0; i < 3; ++i ) {
+      r.c0[i]         = e0.c[i];
+      r.lambda[i]     = ls[i] * keep;
+      r.penalty[0][i] = ps[i] * o.gamma;
+      r.penalty[1][i] = pbs[i] * o.gamma;
+    }
+    return r;
+  }
+
   // The diagonal stand-in for a ball row's second derivative in the body's rotation (the paper's
   // Eq. 17): the column norms of the row's Hessian, times the force's size.
   inline vec3 ball_hessian_diagonal( const vec3 &arm, const vec3 &axis, fp64 f ) {
@@ -769,6 +882,9 @@ namespace solver {
     update_inertia( w );
     // rows
     uint32 row_count = js.count;
+    for( uint32 i = 0; i < js.count; ++i ) {
+      row_count += js.items[i].hinge ? 1 : 0;
+    }
     for( uint32 i = 0; i < cs.count; ++i ) {
       row_count += cs.items[i].m.count + ( o.friction_per_manifold ? 1 : 0 ) +
                    ( o.friction_per_manifold && o.rolling > 0 ? 1 : 0 );
@@ -803,6 +919,9 @@ namespace solver {
     }
     for( uint32 i = 0; i < js.count; ++i ) {
       rows[n++] = ball_row_of( w, js.items[i], i, as, o );
+      if( js.items[i].hinge ) {
+        rows[n++] = hinge_row_of( w, js.items[i], i, as, o );
+      }
     }
     // each dynamic body's rows (adjacency in compressed rows)
     uint32 *first = scratch.push_array<uint32>( w.count + 1 );
@@ -1140,6 +1259,12 @@ namespace solver {
               c.avbd_rolling_penalty[side][k] = r.penalty[side][k];
             }
           }
+        } break;
+        case avbd_row_hinge: {
+          as.hinge_lambda[r.pair]    = vec3( r.lambda[0], r.lambda[1], r.lambda[2] );
+          as.hinge_penalty[r.pair]   = vec3( r.penalty[0][0], r.penalty[0][1], r.penalty[0][2] );
+          as.hinge_penalty_b[r.pair] = vec3( r.penalty[1][0], r.penalty[1][1], r.penalty[1][2] );
+          as.hinge_side[r.pair]      = r.side;
         } break;
         case avbd_row_ball: {
           as.joint_lambda[r.pair]    = vec3( r.lambda[0], r.lambda[1], r.lambda[2] );

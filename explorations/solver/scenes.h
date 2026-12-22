@@ -465,4 +465,46 @@ namespace solver {
     s.watch[s.watch_count++]          = ball;
     s.expected                        = r;
   }
+
+  // ---- Hinges ----
+
+  // A bar of 1 m (0.2 m thick) hinged at one end to a static post about z, released level, so
+  // it swings down into a limit stop at -`limit` degrees (down is -90), or with `limit` 0 swings
+  // freely; watches it.
+  inline void scene_pendulum( sim &s, fp64 limit, mem::arena_ref scratch ) {
+    const fp64   pi   = 3.14159265358979323846;
+    const uint32 post = add_body( s.w, make_sphere( vec3( 0, 5, 0 ), 0.05 ), 0, scratch );
+    const uint32 bar  = add_body(
+      s.w, make_box( vec3( 0.5, 5, 0 ), quat::identity(), vec3( 0.5, 0.1, 0.1 ) ), 1000, scratch
+    );
+    s.w.bodies[post].group = 1;
+    s.w.bodies[bar].group  = 1;
+    add_hinge(
+      s.j, s.w, post, bar, vec3( 0, 5, 0 ), vec3( 0, 0, 1 ), limit > 0, -limit * pi / 180, pi
+    );
+    s.watch[s.watch_count++] = bar;
+  }
+
+  // A door of `panels` panels, each 1 m wide, 2 m tall and 0.1 m thick, in a row along x, hinged
+  // to each other and the first to a static post about vertical axes, each hinge held within
+  // +-`limit` degrees; the last panel pushed sideways at `push` m/s. Gravity loads the hinges
+  // across their axes. Watches the last panel.
+  inline void scene_door( sim &s, int panels, fp64 limit, fp64 push, mem::arena_ref scratch ) {
+    const fp64   pi        = 3.14159265358979323846;
+    const fp64   l         = limit * pi / 180;
+    const uint32 post      = add_body( s.w, make_sphere( vec3( 0, 2, 0 ), 0.05 ), 0, scratch );
+    s.w.bodies[post].group = 1;
+    uint32 prev            = post;
+    for( int i = 0; i < panels; ++i ) {
+      const uint32 b = add_body(
+        s.w, make_box( vec3( 0.5 + i, 2, 0 ), quat::identity(), vec3( 0.5, 1, 0.05 ) ), 1000,
+        scratch
+      );
+      s.w.bodies[b].group = 1;
+      add_hinge( s.j, s.w, prev, b, vec3( i, 2, 0 ), vec3( 0, 1, 0 ), true, -l, l );
+      prev = b;
+    }
+    s.w.bodies[prev].velocity = vec3( 0, 0, push );
+    s.watch[s.watch_count++]  = prev;
+  }
 } // namespace solver

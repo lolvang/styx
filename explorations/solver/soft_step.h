@@ -50,10 +50,27 @@ namespace solver {
     return softness{ omega / a1, a2 * a3, a3 };
   }
 
+  inline vec3 any_perpendicular( const vec3 &n ) {
+    const vec3 t = std::fabs( n.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
+    const vec3 u = cross( n, t );
+    return u / len( u );
+  }
+
+  // A ball joint, or with `hinge` a hinge: the ball's anchors plus two rows keeping the bodies'
+  // axes aligned, and an optional limit on the angle about the axis (Box3D's revolute joint).
   struct joint {
     uint32 a, b;
     vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
     vec3   impulse;          // carried from step to step
+    bool   hinge;
+    vec3   axis_a, axis_b; // the hinge axis in each body's frame
+    vec3   perp_a[2];      // two perpendiculars of the axis in A's frame
+    vec3   ref_a, ref_b;   // a perpendicular in each frame, the same in the world at angle 0
+    bool   limit;
+    fp64   lower, upper; // the angle's bounds, radians
+    // carried: the soft step's alignment impulses (x, y) and its limits' (lower, upper)
+    vec3 hinge_impulse;
+    fp64 lower_impulse, upper_impulse;
   };
 
   struct joint_set {
@@ -73,12 +90,49 @@ namespace solver {
   // Joins a and b at the world point p.
   inline void add_joint( joint_set &s, const world &w, uint32 a, uint32 b, const vec3 &p ) {
     joint j;
-    j.a                = a;
-    j.b                = b;
-    j.local_a          = rotate( p - w.bodies[a].position, conj( w.bodies[a].rotation ) );
-    j.local_b          = rotate( p - w.bodies[b].position, conj( w.bodies[b].rotation ) );
-    j.impulse          = vec3( 0, 0, 0 );
-    s.items[s.count++] = j;
+    j.a       = a;
+    j.b       = b;
+    j.local_a = rotate( p - w.bodies[a].position, conj( w.bodies[a].rotation ) );
+    j.local_b = rotate( p - w.bodies[b].position, conj( w.bodies[b].rotation ) );
+    j.impulse = vec3( 0, 0, 0 );
+    j.hinge   = false;
+    j.limit   = false;
+    j.lower = j.upper = 0;
+    j.hinge_impulse   = vec3( 0, 0, 0 );
+    j.lower_impulse = j.upper_impulse = 0;
+    s.items[s.count++]                = j;
+  }
+
+  // Hinges a and b at the world point p about the world axis, its angle 0 as they are now; with
+  // `limit` the angle is held within lower and upper (radians).
+  inline void add_hinge(
+    joint_set &s, const world &w, uint32 a, uint32 b, const vec3 &p, const vec3 &axis, bool limit,
+    fp64 lower, fp64 upper
+  ) {
+    add_joint( s, w, a, b, p );
+    joint     &j  = s.items[s.count - 1];
+    const quat qa = conj( w.bodies[a].rotation ), qb = conj( w.bodies[b].rotation );
+    const vec3 n  = norm( axis );
+    const vec3 p1 = any_perpendicular( n );
+    const vec3 p2 = cross( n, p1 );
+    j.hinge       = true;
+    j.axis_a      = rotate( n, qa );
+    j.axis_b      = rotate( n, qb );
+    j.perp_a[0]   = rotate( p1, qa );
+    j.perp_a[1]   = rotate( p2, qa );
+    j.ref_a       = rotate( p1, qa );
+    j.ref_b       = rotate( p1, qb );
+    j.limit       = limit;
+    j.lower       = lower;
+    j.upper       = upper;
+  }
+
+  // The hinge's angle about its axis now, radians.
+  inline fp64 hinge_angle( const world &w, const joint &j ) {
+    const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
+    const vec3 n  = rotate( j.axis_a, qa );
+    const vec3 ra = rotate( j.ref_a, qa ), rb = rotate( j.ref_b, qb );
+    return std::atan2( dot( cross( ra, rb ), n ), dot( ra, rb ) );
   }
 
   struct row_point {
@@ -113,6 +167,10 @@ namespace solver {
     vec3   frame_a, frame_b; // anchors from the centres of mass, world, at prepare
     vec3   delta_centre;     // B's centre less A's at prepare
     vec3   impulse;
+    // a hinge's rows: its joint, the alignment impulses (x, y) and the limits'
+    const joint *source;
+    vec3         hinge_impulse;
+    fp64         lower_impulse, upper_impulse;
   };
 
   // Per body over the step: its pose at the start, for the deltas the rows read.
@@ -143,12 +201,6 @@ namespace solver {
 
   inline vec3 velocity_at( const body &b, const vec3 &r ) {
     return b.velocity + cross( b.angular_velocity, r );
-  }
-
-  inline vec3 any_perpendicular( const vec3 &n ) {
-    const vec3 t = std::fabs( n.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
-    const vec3 u = cross( n, t );
-    return u / len( u );
   }
 
   inline contact_row prepare_contact(
@@ -349,13 +401,95 @@ namespace solver {
     const body &ba = w.bodies[j.a];
     const body &bb = w.bodies[j.b];
     joint_row   r;
-    r.a            = j.a;
-    r.b            = j.b;
-    r.frame_a      = rotate( j.local_a, ba.rotation );
-    r.frame_b      = rotate( j.local_b, bb.rotation );
-    r.delta_centre = bb.position - ba.position;
-    r.impulse      = o.warm_start ? j.impulse : vec3( 0, 0, 0 );
+    r.a             = j.a;
+    r.b             = j.b;
+    r.frame_a       = rotate( j.local_a, ba.rotation );
+    r.frame_b       = rotate( j.local_b, bb.rotation );
+    r.delta_centre  = bb.position - ba.position;
+    r.impulse       = o.warm_start ? j.impulse : vec3( 0, 0, 0 );
+    r.source        = &j;
+    r.hinge_impulse = o.warm_start && j.hinge ? j.hinge_impulse : vec3( 0, 0, 0 );
+    r.lower_impulse = o.warm_start && j.limit ? j.lower_impulse : 0;
+    r.upper_impulse = o.warm_start && j.limit ? j.upper_impulse : 0;
     return r;
+  }
+
+  inline void apply_angular( body &ba, body &bb, const vec3 &impulse ) {
+    ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * impulse;
+    bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * impulse;
+  }
+
+  // A hinge's current angular rows: the two alignment rows' axes (b x p, for B's spin less A's)
+  // and values (p . b), and the limit's axis.
+  struct hinge_rows {
+    vec3 axis[2];
+    fp64 value[2];
+    vec3 normal;
+    fp64 angle;
+  };
+
+  inline hinge_rows hinge_rows_of( const world &w, const joint &j ) {
+    hinge_rows r;
+    const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
+    const vec3 b = rotate( j.axis_b, qb );
+    for( int i = 0; i < 2; ++i ) {
+      const vec3 p = rotate( j.perp_a[i], qa );
+      r.axis[i]    = cross( b, p );
+      r.value[i]   = dot( p, b );
+    }
+    r.normal = rotate( j.axis_a, qa );
+    r.angle  = hinge_angle( w, j );
+    return r;
+  }
+
+  // A hinge's alignment rows and limits, soft as the joint (use_bias) or not, the limits
+  // speculative while short of their bound.
+  inline void solve_hinge(
+    world &w, joint_row &r, const softness &soft, fp64 inv_h, bool use_bias
+  ) {
+    const joint     &j          = *r.source;
+    body            &ba         = w.bodies[r.a];
+    body            &bb         = w.bodies[r.b];
+    const hinge_rows h          = hinge_rows_of( w, j );
+    fp64             mass_scale = 1, impulse_scale = 0, rate = 0;
+    if( use_bias ) {
+      mass_scale    = soft.mass_scale;
+      impulse_scale = soft.impulse_scale;
+      rate          = soft.bias_rate;
+    }
+    fp64 *carried[2] = { &r.hinge_impulse.x, &r.hinge_impulse.y };
+    for( int i = 0; i < 2; ++i ) {
+      const vec3 &ax   = h.axis[i];
+      const fp64  k    = dot( ax, ba.inverse_inertia * ax ) + dot( ax, bb.inverse_inertia * ax );
+      const fp64  cdot = dot( bb.angular_velocity - ba.angular_velocity, ax );
+      const fp64  dl =
+        k > 0 ? -( cdot + rate * h.value[i] ) / k * mass_scale - impulse_scale * *carried[i] : 0;
+      *carried[i] += dl;
+      apply_angular( ba, bb, ax * dl );
+    }
+    if( !j.limit ) {
+      return;
+    }
+    const fp64 kn = dot( h.normal, ba.inverse_inertia * h.normal ) +
+                    dot( h.normal, bb.inverse_inertia * h.normal );
+    for( int side = 0; side < 2; ++side ) {
+      const fp64 sign = side == 0 ? 1 : -1;
+      const fp64 c    = side == 0 ? h.angle - j.lower : j.upper - h.angle;
+      fp64      &held = side == 0 ? r.lower_impulse : r.upper_impulse;
+      fp64       bias = 0, ms = 1, is = 0;
+      if( c > 0 ) {
+        bias = c * inv_h;
+      } else if( use_bias ) {
+        bias = rate * c;
+        ms   = mass_scale;
+        is   = impulse_scale;
+      }
+      const fp64 cdot  = sign * dot( bb.angular_velocity - ba.angular_velocity, h.normal );
+      const fp64 dl    = kn > 0 ? -( cdot + bias ) / kn * ms - is * held : 0;
+      const fp64 total = std::fmax( held + dl, 0.0 );
+      apply_angular( ba, bb, h.normal * ( sign * ( total - held ) ) );
+      held = total;
+    }
   }
 
   inline void warm_start_joint( world &w, const step_state &st, const joint_row &r ) {
@@ -364,6 +498,14 @@ namespace solver {
     const vec3 ra = rotate( r.frame_a, delta_rotation( w, st, r.a ) );
     const vec3 rb = rotate( r.frame_b, delta_rotation( w, st, r.b ) );
     apply_impulse( ba, bb, ra, rb, r.impulse );
+    if( r.source->hinge ) {
+      const hinge_rows h = hinge_rows_of( w, *r.source );
+      apply_angular(
+        ba, bb,
+        h.axis[0] * r.hinge_impulse.x + h.axis[1] * r.hinge_impulse.y +
+          h.normal * ( r.lower_impulse - r.upper_impulse )
+      );
+    }
   }
 
   // [r]x as a matrix
@@ -444,6 +586,9 @@ namespace solver {
       }
       for( uint32 i = 0; i < js.count; ++i ) {
         solve_joint( w, st, jrows[i], joint_soft, true );
+        if( js.items[i].hinge ) {
+          solve_hinge( w, jrows[i], joint_soft, inv_h, true );
+        }
       }
       for( uint32 i = 0; i < cs.count; ++i ) {
         solve_normals( w, st, rows[i], inv_h, o.push_out, o.slop, true );
@@ -451,6 +596,9 @@ namespace solver {
       integrate_poses( w, h );
       for( uint32 i = 0; i < js.count; ++i ) {
         solve_joint( w, st, jrows[i], joint_soft, false );
+        if( js.items[i].hinge ) {
+          solve_hinge( w, jrows[i], joint_soft, inv_h, false );
+        }
       }
       for( uint32 i = 0; i < cs.count; ++i ) {
         solve_normals( w, st, rows[i], inv_h, o.push_out, o.slop, false );
@@ -473,7 +621,10 @@ namespace solver {
       c.rolling_impulse = rows[i].rolling_impulse;
     }
     for( uint32 i = 0; i < js.count; ++i ) {
-      js.items[i].impulse = jrows[i].impulse;
+      js.items[i].impulse       = jrows[i].impulse;
+      js.items[i].hinge_impulse = jrows[i].hinge_impulse;
+      js.items[i].lower_impulse = jrows[i].lower_impulse;
+      js.items[i].upper_impulse = jrows[i].upper_impulse;
     }
     scratch.pop( scratch.pos() - mark );
   }

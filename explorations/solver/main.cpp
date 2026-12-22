@@ -11,8 +11,8 @@
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
-// ratio, slope, slide, whirl, roll, overlap, bounce, hulls (hull stacks) or rows (hulls on the
-// ground), runs it alone; none runs them all. "quick" shortens the runs and the pyramid (for a
+// ratio, slope, slide, whirl, roll, hinge, overlap, bounce, hulls (hull stacks) or rows (hulls on
+// the ground), runs it alone; none runs them all. "quick" shortens the runs and the pyramid (for a
 // smoke test); "soft" or "avbd" runs one solver core only. The other options are listed in the
 // README.
 #include <cmath>
@@ -239,6 +239,68 @@ namespace {
       "| %s | %.0f | %.2f | %.2f | %.2f | %.3f |\n", kind_name( kind ), heavy, worst,
       joint_gap_mm( s ), 100 * ( energy( s.w ) - e0 ) / drop, solver_ms( s )
     );
+  }
+
+  // ---- Hinges ----
+
+  void run_pendulum( manifold_kind kind, bool header ) {
+    const fp64 seconds = quick ? 3 : 10, deg = 180 / 3.14159265358979323846;
+    if( header ) {
+      std::printf(
+        "\n### Hinges: pendulums and a door\n\nPendulum: a bar of 1 m hinged at one end, "
+        "released level, swinging freely (free) or down into a stop at -60 degrees (stop; it "
+        "hangs at -90 without one). Door: four panels of 1 m by 2 m hinged in a row to a post "
+        "about vertical axes, each hinge held within +-45 degrees, the last panel pushed at 3 "
+        "m/s; gravity loads the hinges across their axes. Over %.0f s. Misaligned: the largest "
+        "angle between a hinge's two axes, in degrees; past: how far an angle went beyond its "
+        "limit, in degrees, worst over the run and at the end; gap: the anchors' largest "
+        "distance, in mm; sag: how far the door's free end dropped, in mm; energy: the free "
+        "pendulum's change over the run, in %% of the potential energy it can lose (a hinge "
+        "does no work); end: the last hinge's angle at the end, in degrees (the stop should "
+        "hold it at -60). Lower is better but for end.\n\n| solver, scene | misaligned deg | "
+        "worst past deg | final past deg | gap mm | sag mm | energy %% | end deg | solver ms "
+        "|\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        seconds
+      );
+    }
+    const char *names[3] = { "free pendulum", "pendulum on a stop", "door" };
+    for( int scene = 0; scene < 3; ++scene ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+        scratch( 1 << 20, 1 << 20, 1ull << 30 );
+      sim s = make_sim( 16, 64, kind, arena );
+      apply_mode( s );
+      if( scene == 2 ) {
+        scene_door( s, 4, 45, 3, scratch );
+      } else {
+        scene_pendulum( s, scene == 0 ? 0 : 60, scratch );
+      }
+      const fp64 y0 = s.w.bodies[s.watch[0]].position.y, e0 = energy( s.w );
+      fp64       misaligned = 0, past = 0, gap = 0, sag = 0;
+      for( uint32 i = 0; i < steps_of( seconds ); ++i ) {
+        step( s, scratch );
+        const hinge_error e = hinge_error_deg( s );
+        misaligned          = std::fmax( misaligned, e.misaligned );
+        past                = std::fmax( past, e.past );
+        gap                 = std::fmax( gap, joint_gap_mm( s ) );
+        sag                 = std::fmax( sag, 1000 * ( y0 - s.w.bodies[s.watch[0]].position.y ) );
+      }
+      char sag_text[32] = "-", energy_text[32] = "-";
+      if( scene == 2 ) {
+        std::snprintf( sag_text, sizeof( sag_text ), "%.2f", sag );
+      }
+      if( scene == 0 ) {
+        // the bar's centre can drop 0.5 m below the hinge
+        const fp64 drop = 10 * 0.5 / s.w.bodies[s.watch[0]].inverse_mass;
+        std::snprintf(
+          energy_text, sizeof( energy_text ), "%.2f", 100 * ( energy( s.w ) - e0 ) / drop
+        );
+      }
+      std::printf(
+        "| %s, %s | %.3f | %.3f | %.3f | %.3f | %s | %s | %.2f | %.3f |\n",
+        solver_name( solver_now ), names[scene], misaligned, past, hinge_error_deg( s ).past, gap,
+        sag_text, energy_text, hinge_angle( s.w, s.j.items[s.j.count - 1] ) * deg, solver_ms( s )
+      );
+    }
   }
 
   // ---- The slope ----
@@ -896,9 +958,9 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack",  "pyramid", "chain",   "ratio",  "slope",
-                                "slide",  "whirl",  "roll",    "overlap", "bounce", "hulls",
-                                "rows",   "params", "sweep",   "fair" };
+  const char *scene_names[] = { "basics", "stack", "pyramid", "chain", "ratio",   "slope",
+                                "slide",  "whirl", "roll",    "hinge", "overlap", "bounce",
+                                "hulls",  "rows",  "params",  "sweep", "fair" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -1244,6 +1306,13 @@ int main( int argc, char **argv ) {
             run_deep( kinds[k], depths[r], m == 0 && k == 0 && r == 0 && v == solver_first );
           }
         }
+      }
+    }
+    // the hinges touch nothing, so the contact modes would only repeat them
+    if( m == 0 && wants( argc, argv, "hinge" ) ) {
+      for( int v = solver_first; v < solver_end; ++v ) {
+        solver_now = solvers[v];
+        run_pendulum( kinds[0], v == solver_first );
       }
     }
     if( wants( argc, argv, "roll" ) ) {

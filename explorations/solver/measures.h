@@ -59,6 +59,33 @@ namespace solver {
     return 1000 * most;
   }
 
+  // The worst hinge now: the largest angle between its two bodies' axes, and the furthest its
+  // angle is past a limit, both in degrees.
+  struct hinge_error {
+    fp64 misaligned;
+    fp64 past;
+  };
+
+  inline hinge_error hinge_error_deg( const sim &s ) {
+    const fp64  deg = 180 / 3.14159265358979323846;
+    hinge_error out = { 0, 0 };
+    for( uint32 i = 0; i < s.j.count; ++i ) {
+      const joint &j = s.j.items[i];
+      if( !j.hinge ) {
+        continue;
+      }
+      const vec3 a = rotate( j.axis_a, s.w.bodies[j.a].rotation );
+      const vec3 b = rotate( j.axis_b, s.w.bodies[j.b].rotation );
+      out.misaligned =
+        std::fmax( out.misaligned, std::atan2( len( cross( a, b ) ), dot( a, b ) ) * deg );
+      if( j.limit ) {
+        const fp64 angle = hinge_angle( s.w, j );
+        out.past = std::fmax( out.past, std::fmax( j.lower - angle, angle - j.upper ) * deg );
+      }
+    }
+    return out;
+  }
+
   // The deepest overlap among the contacts between bodies a and b now (0 when none), in mm.
   inline fp64 depth_mm( const sim &s, uint32 a, uint32 b ) {
     const contact_set &cs = s.c[s.current];

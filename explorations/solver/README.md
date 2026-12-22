@@ -23,7 +23,7 @@ python msvc.py explore solver
 
 With no scene named it runs them all, each with both solvers, both manifolds (face and cap) and
 both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a landing),
-`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `roll` (balls rolling), `overlap` (a box
+`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `roll` (balls rolling), `hinge` (pendulums and a door), `overlap` (a box
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), and `fair` (both solvers at the same solver time);
@@ -62,8 +62,8 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 |---|---|
 | `world.h` | bodies (pose, velocities, mass and inertia from `shape_mass_properties`), gravity, the integration and the implicit gyroscopic step |
 | `contacts.h` | the contact pairs: a bounding-sphere prefilter, the face or cap manifold with its history, the speculative reach, and matching each point to last frame's, carrying both solvers' state per point |
-| `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, and a ball joint |
-| `avbd.h` | AVBD: contact and ball-joint rows, the per-body 6x6 solve, the dual pass, colouring, warm starting, and its three parameter sets |
+| `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, a ball joint and a hinge with limits |
+| `avbd.h` | AVBD: contact, ball-joint and hinge rows, the per-body 6x6 solve, the dual pass, colouring, warm starting, and its three parameter sets |
 | `scenes.h` | the solver kind and the stepping; the scenes: a stack, a pyramid, a chain, a light box under a heavy one, a slope, a bounce, and hulls stacked and in rows |
 | `measures.h` | rest drift and jitter, joint gaps, depths, energy and timings |
 | `main.cpp` | runs and the tables |
@@ -359,6 +359,7 @@ sweep would take. Velocities come from the change of pose.
 ```
 contact point   3 rows: the normal (pushes only), two tangents held to the cone mu |lambda_n|
 ball joint      3 rows: the anchors' difference along x, y and z, evaluated at the current poses
+hinge           the ball's 3 rows, plus 2 keeping the axes aligned and 1 limit row (pushes only)
 body solve      (M/h^2 + sum k J J^T + G) dx = -(M/h^2 (x - y) + sum f J),  6x6 LDL^T in fp64
 dual pass       lambda <- clamp(k C + lambda),  k <- k + beta |C| while inside the bounds
 next step       lambda <- alpha gamma lambda,   k <- max(gamma k, k_start)
@@ -940,6 +941,48 @@ slope row is the distance slid over the law's, 1 is right.
 
 The same-cost pyramid at x 0.1 is 1.48 mm with 9 iterations against 0.89 with 10: the rolling
 rows take back the time friction per manifold saved.
+
+---
+
+### The hinge with limits
+
+A hinge is a ball joint plus two rows that keep the bodies' hinge axes aligned (A's two
+perpendiculars of the axis dotted with B's axis) and an optional limit on the angle about the
+axis. The soft step solves them as Box3D's revolute joint does: the alignment rows soft at the
+joint's frequency, the limit speculative while short of its bound and soft past it, its impulse
+pushing only. In AVBD they are a row of three beside the ball's, re-evaluated at the current
+rotations like the ball's; the third holds the bound nearer the step's start, pushing only, and its
+multiplier is dropped when the side changes. With no limit its Jacobians are 0.
+
+```
+add_hinge( joints, world, a, b, point, axis, limit, lower, upper )   // angle 0 as they are now
+hinge_angle( world, joint )                                          // radians about the axis
+```
+
+The scene `hinge` runs a bar of 1 m hinged at one end, released level, once swinging freely and
+once into a stop at -60 degrees, and a door of four panels of 1 m by 2 m hinged in a row to a post
+about vertical axes, each hinge held within +-45 degrees, its last panel pushed at 3 m/s, so gravity
+loads the hinges across their axes.
+
+| solver, scene | misaligned deg | past deg | gap mm | sag mm | energy % | end deg |
+|---|---:|---:|---:|---:|---:|---:|
+| soft, free pendulum | 0.000 | 0.000 | 0.58 | | -1.06 | |
+| soft, pendulum on a stop | 0.000 | 0.015 | 4.44 | | | -60.01 |
+| soft, door | 0.132 | 0.450 | 3.80 | 16.85 | | |
+| AVBD, free pendulum | 0.000 | 0.000 | 0.00 | | -94.98 | |
+| AVBD, pendulum on a stop | 0.000 | 0.000 | 0.03 | | | -60.00 |
+| AVBD, door | 0.072 | 0.015 | 0.93 | 10.21 | | |
+
+Legend: over 10 s, worst over the run. Misaligned is the largest angle between a hinge's two axes,
+past how far an angle went beyond its limit, both in degrees; gap is the anchors' largest distance
+and sag how far the door's free end dropped, in mm; lower is better for all four. Energy is the
+free pendulum's change in % of the potential energy it can lose, 0 is right; end is the stopped
+pendulum's angle at the end, -60 is right.
+
+Both cores hold the axes and the limits. AVBD holds them tighter, as it holds the chain, and its
+door sags less. Its free pendulum loses 95% of its energy, but that is the implicit Euler step, not
+the hinge: the same bar on a ball joint loses the same, and more AVBD steps per frame lose less
+(59% at 4, 32% at 10), as with the chain.
 
 ---
 
