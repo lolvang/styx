@@ -8,6 +8,7 @@
 //                restitution, ball joints) and core
 //   avbd.h       AVBD's rows (contact points, ball joints) and core (solver plan, step 3)
 //   scenes.h     the scenes, and the simulation that steps them
+//   chain_truth.h  the exact motion of the hanging chain, to compare the solvers against
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
@@ -24,6 +25,7 @@
 #include "../compiler.h"
 
 #include "avbd.h"
+#include "chain_truth.h"
 #include "contacts.h"
 #include "measures.h"
 #include "scenes.h"
@@ -56,8 +58,11 @@ namespace {
   int               solver_first = 0, solver_end = 2;
   solver_kind       solver_now = solver_soft;
 
+  fp64 step_rate = 60; // rate=N, steps per second
+
   void apply_mode( sim &s ) {
     s.options       = overrides;
+    s.dt            = 1 / step_rate;
     s.options.reach = mode.reach;
     s.options.slop  = mode.slop;
     s.solver        = solver_now;
@@ -76,7 +81,7 @@ namespace {
     return buf;
   }
 
-  uint32 steps_of( fp64 seconds ) { return uint32( seconds * 60 + 0.5 ); }
+  uint32 steps_of( fp64 seconds ) { return uint32( seconds * step_rate + 0.5 ); }
 
   void run_steps( sim &s, uint32 n, mem::growing_arena &scratch ) {
     for( uint32 i = 0; i < n; ++i ) {
@@ -204,11 +209,13 @@ namespace {
 
   // ---- The chain ----
 
+  int chain_links = 20; // links=N
+
   void run_chain( manifold_kind kind, fp64 heavy, bool header ) {
     const fp64 seconds = quick ? 3 : 10;
     if( header ) {
       std::printf(
-        "\n### A chain of 20 links\n\nCapsules of 1 m joined by ball joints, hanging from a static "
+        "\n### A chain of %d links\n\nCapsules of 1 m joined by ball joints, hanging from a static "
         "anchor, released level so they swing, the last link heavier than the others by the "
         "ratio given, over %.0f s. Gap: the largest distance between joined anchors, in mm, at "
         "its worst over the run and at the end, lower is better. Energy: its change over the "
@@ -217,14 +224,14 @@ namespace {
         "mm | "
         "energy "
         "change %% | solver ms |\n|---|---:|---:|---:|---:|---:|\n",
-        seconds
+        chain_links, seconds
       );
     }
     mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
       scratch( 1 << 20, 1 << 20, 1ull << 30 );
     sim s = make_sim( 32, 256, kind, arena );
     apply_mode( s );
-    scene_chain( s, 20, heavy, scratch );
+    scene_chain( s, chain_links, heavy, scratch );
     const fp64 e0 = energy( s.w );
     // the potential energy above the lowest the chain can hang, for the share
     fp64 drop = 0;
@@ -241,6 +248,167 @@ namespace {
       "| %s | %.0f | %.2f | %.2f | %.2f | %.3f |\n", kind_name( kind ), heavy, worst,
       joint_gap_mm( s ), 100 * ( energy( s.w ) - e0 ) / drop, solver_ms( s )
     );
+  }
+
+  // ---- The chain against its exact motion ----
+
+  struct truth_setup {
+    const char *name;
+    solver_kind solver;
+    fp64        rate;
+    uint32      iterations;
+    bool        tree, bdf2, energy_momentum;
+    fp64 restore;
+  };
+
+  // How a run compares with the exact motion, frame by frame at 60 Hz.
+  struct truth_score {
+    fp64 error[3];  // the mean distance of the links from where they should be, over 1, 2 and 4 s
+    fp64 lasts;     // when that distance first passes 5 % of the chain's length, s
+    fp64 height;    // mean potential energy over the run
+    fp64 swing;     // mean kinetic energy of the centre of mass
+    fp64 inner;     // mean of the rest of the kinetic energy
+    fp64 last_gain; // the energy's change at the end
+  };
+
+  const fp64 truth_seconds = 10;
+
+  truth_score score_of( const chain_frame *run, const chain_frame *truth, uint32 links ) {
+    truth_score  t      = {};
+    const uint32 frames = uint32( truth_seconds * 60 + 0.5 );
+    const fp64   spans[3] = { 1, 2, 4 };
+    t.lasts               = truth_seconds;
+    bool passed           = false;
+    for( uint32 f = 1; f <= frames; ++f ) {
+      fp64 square = 0;
+      for( uint32 i = 0; i < links; ++i ) {
+        const vec3 d = run[f].centre[i] - truth[f].centre[i];
+        square += dot( d, d ) / links;
+      }
+      const fp64 off = 100 * std::sqrt( square ) / links;
+      for( int k = 0; k < 3; ++k ) {
+        if( f <= spans[k] * 60 ) {
+          t.error[k] += off / ( spans[k] * 60 );
+        }
+      }
+      if( !passed && !( off < 5 ) ) {
+        passed  = true;
+        t.lasts = f / 60.0;
+      }
+      t.height += run[f].potential / frames;
+      t.swing += run[f].swing / frames;
+      t.inner += ( run[f].kinetic - run[f].swing ) / frames;
+    }
+    t.last_gain =
+      run[frames].kinetic + run[frames].potential - run[0].kinetic - run[0].potential;
+    return t;
+  }
+
+  void truth_row( const char *name, const truth_score &t, fp64 drop, fp64 gap, fp64 ms, bool own ) {
+    char gap_text[48] = "- | -";
+    if( own ) {
+      std::snprintf( gap_text, sizeof( gap_text ), "%.2f | %.3f", gap, ms );
+    }
+    std::printf(
+      "| %s | %.3f | %.3f | %.2f | %.2f | %.1f | %.1f | %.1f | %.2f | %s |\n", name, t.error[0],
+      t.error[1], t.error[2], t.lasts, 100 * t.height / drop, 100 * t.swing / drop,
+      100 * t.inner / drop, 100 * t.last_gain / drop, gap_text
+    );
+  }
+
+  // The exact motion's own checks, against results known from elsewhere.
+  void run_truth_checks() {
+    const fp64 h       = 1 / ( 60.0 * 256 );
+    const vec3 release = check_release(), two = check_kept( 2, h ), ten = check_kept( 10, h );
+    std::printf(
+      "\n### The exact motion against known results\n\nbar's period / law, less 1: %.2e\n"
+      "two bars' release / law, less 1: %.2e, %.2e\nrope's frequency / law, 4, 8, 16, 32 links: "
+      "%.6f, %.6f, %.6f, %.6f\nenergy, angular momentum moved, 2 links: %.2e, %.2e; 10 links: "
+      "%.2e, %.2e\n",
+      check_period( h ) - 1, release.x - 1, release.y - 1, check_rope( 4, h ), check_rope( 8, h ),
+      check_rope( 16, h ), check_rope( 32, h ), two.x, two.y, ten.x, ten.y
+    );
+  }
+
+  void run_truth( int links, fp64 heavy ) {
+    const truth_setup setups[] = {
+      { "soft step, 60 Hz x 4 substeps", solver_soft, 60, 0 },
+      { "implicit Euler, 60 x 10", solver_avbd, 60, 10 },
+      { "restored, at most 0.05", solver_avbd, 60, 10, false, false, false, 0.05 },
+      { "restored, at most 0.2", solver_avbd, 60, 10, false, false, false, 0.2 },
+      { "restored, at most 1", solver_avbd, 60, 10, false, false, false, 1 },
+      { "BDF2 tree, 60 x 10", solver_avbd, 60, 10, true, true },
+      { "same, restored, at most 0.2", solver_avbd, 60, 10, true, true, false, 0.2 },
+      { "BDF2 tree, 240 x 3, restored, at most 0.2", solver_avbd, 240, 3, true, true, false, 0.2 },
+    };
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    const uint32 frames = uint32( truth_seconds * 60 + 0.5 );
+    // the exact motion, then two checks on it: at half the step, and started 0.1 degrees off
+    chain_frame *truths[3];
+    fp64         drop = 0;
+    for( int k = 0; k < 3; ++k ) {
+      sim s = make_sim( 32, 256, manifold_kind_face, arena );
+      scene_chain( s, links, heavy, scratch );
+      truth_chain c = make_truth_chain( s.w, 1, uint32( links ), k == 2 ? 0.1 / 57.29578 : 0 );
+      truths[k]     = arena.push_array<chain_frame>( frames + 1 );
+      truths[k][0]  = frame_of( c, -s.w.gravity.y );
+      const uint32 n = k == 1 ? 512 : 256;
+      for( uint32 f = 1; f <= frames; ++f ) {
+        for( uint32 i = 0; i < n; ++i ) {
+          step_truth( c, 1 / ( 60.0 * n ) );
+        }
+        truths[k][f] = frame_of( c, -s.w.gravity.y );
+      }
+      if( k == 0 ) {
+        for( int i = 0; i < links; ++i ) {
+          drop += c.mass[i] * -s.w.gravity.y * ( i + 0.5 );
+        }
+      }
+    }
+    std::printf(
+      "\n### A chain of %d links, the last %.0f times the others, against its exact motion\n\n"
+      "| run | error 0-1 s %% | error 0-2 s %% | error 0-4 s %% | within 5 %% for s | height %% | "
+      "swing %% | inner %% | energy %% | worst gap mm "
+      "| ms per frame |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+      links, heavy
+    );
+    const char *names[3] = {
+      "exact", "exact, half the step", "exact, started 0.1 degrees off"
+    };
+    for( int k = 0; k < 3; ++k ) {
+      truth_row( names[k], score_of( truths[k], truths[0], uint32( links ) ), drop, 0, 0, false );
+    }
+    chain_frame       *run        = arena.push_array<chain_frame>( frames + 1 );
+    const avbd_options saved      = avbd_overrides;
+    const fp64         saved_rate = step_rate;
+    for( const truth_setup &t : setups ) {
+      solver_now                = t.solver;
+      step_rate                 = t.rate;
+      avbd_overrides            = saved;
+      avbd_overrides.iterations = t.iterations > 0 ? t.iterations : saved.iterations;
+      avbd_overrides.tree_solve = t.tree;
+      avbd_overrides.bdf2       = t.bdf2;
+      avbd_overrides.trapezoid  = t.energy_momentum;
+      avbd_overrides.shake = avbd_overrides.shake_average = t.energy_momentum;
+      avbd_overrides.restore                              = t.restore;
+      sim s = make_sim( 32, 256, manifold_kind_face, arena );
+      apply_mode( s );
+      scene_chain( s, links, heavy, scratch );
+      run[0]     = frame_of( s.w, 0, uint32( links ) );
+      fp64 worst = 0;
+      for( uint32 f = 1; f <= frames; ++f ) {
+        for( uint32 i = 0; i < uint32( t.rate / 60 + 0.5 ); ++i ) {
+          step( s, scratch );
+          worst = std::fmax( worst, joint_gap_mm( s ) );
+        }
+        run[f] = frame_of( s.w, 0, uint32( links ) );
+      }
+      truth_row( t.name, score_of( run, truths[0], uint32( links ) ), drop, worst,
+        solver_ms( s ) * t.rate / 60, true );
+    }
+    avbd_overrides = saved;
+    step_rate      = saved_rate;
   }
 
   // ---- Hinges ----
@@ -1167,7 +1335,7 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack",  "pyramid", "chain",  "ratio",
+  const char *scene_names[] = { "basics", "stack",  "pyramid", "truth", "chain",  "ratio",
                                 "slope",  "slide",  "whirl",   "roll",   "hinge",
                                 "spring", "piles",  "overlap", "bounce", "hulls",
                                 "rows",   "params", "sweep",   "fair" };
@@ -1422,6 +1590,38 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "jointalpha=", 11 ) == 0 ) {
       avbd_overrides.joint_alpha = std::atof( argv[i] + 11 );
+    }
+    if( std::strncmp( argv[i], "links=", 6 ) == 0 ) {
+      chain_links = std::atoi( argv[i] + 6 );
+    }
+    if( std::strncmp( argv[i], "rate=", 5 ) == 0 ) {
+      step_rate = std::atof( argv[i] + 5 );
+    }
+    if( std::strcmp( argv[i], "shakeavg" ) == 0 ) {
+      avbd_overrides.shake         = true;
+      avbd_overrides.shake_average = true;
+    }
+    if( std::strncmp( argv[i], "beta=", 5 ) == 0 ) {
+      avbd_overrides.trapezoid  = true;
+      avbd_overrides.theta_beta = std::atof( argv[i] + 5 );
+    }
+    if( std::strncmp( argv[i], "restore=", 8 ) == 0 ) {
+      avbd_overrides.restore = std::atof( argv[i] + 8 );
+    }
+    if( std::strcmp( argv[i], "trapezoid" ) == 0 ) {
+      avbd_overrides.trapezoid = true;
+    }
+    if( std::strcmp( argv[i], "shake" ) == 0 ) {
+      avbd_overrides.shake = true;
+    }
+    if( std::strcmp( argv[i], "midpoint" ) == 0 ) {
+      avbd_overrides.midpoint = true;
+    }
+    if( std::strcmp( argv[i], "treesolve" ) == 0 ) {
+      avbd_overrides.tree_solve = true;
+    }
+    if( std::strcmp( argv[i], "bdf2" ) == 0 ) {
+      avbd_overrides.bdf2 = true;
     }
     if( std::strcmp( argv[i], "noproject" ) == 0 ) {
       project_overrides.soft = project_overrides.avbd = false;
@@ -1690,6 +1890,19 @@ int main( int argc, char **argv ) {
           solver_now = solvers[v];
           run_bounce( kinds[k], true, m == 0 && k == 0 && v == solver_first );
           run_bounce( kinds[k], false, false );
+        }
+      }
+    }
+  }
+  // Only when named: the chain against its exact motion
+  for( int i = 1; i < argc; ++i ) {
+    if( std::strcmp( argv[i], "truth" ) == 0 ) {
+      run_truth_checks();
+      const int  links[5]  = { 1, 2, 5, 10, 20 };
+      const fp64 ratios[2] = { 1, 100 };
+      for( int r = 0; r < 2; ++r ) {
+        for( int k = 0; k < 5; ++k ) {
+          run_truth( links[k], ratios[r] );
         }
       }
     }

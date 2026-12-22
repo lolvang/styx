@@ -25,6 +25,45 @@ namespace solver {
   struct avbd_options {
     avbd_params params     = avbd_params_derived;
     uint32      iterations = 10;
+    // BDF2 in place of implicit Euler: the inertial target from the last two steps and the step
+    // weighted as 2h/3, the velocity (3 dx_now - dx_last) / 2h; second order, so it damps a
+    // motion by (w h)^2 rather than w h
+    bool bdf2 = false;
+    // solve each joint tree (bodies joined by ball joints and hinges) as one block per iteration:
+    // one Newton step over all its bodies together, exact along the tree in linear time (leaves
+    // eliminated towards the root, then back), rather than body by body
+    bool tree_solve = false;
+    // implicit midpoint for bodies moving smoothly: the solve finds the pose at the step's middle
+    // (implicit Euler over h/2, rows evaluated there), then the step's end is twice as far and
+    // the velocity 4 moved / h - v. No numerical damping for linear motion. Every body joined to
+    // a contact or an active limit, through any chain of rows, takes implicit Euler, since a row
+    // between a midpoint body and an end-of-step body would compare two different times.
+    bool midpoint = false;
+    // SHAKE-style joints: a ball joint's and a hinge's Jacobians (the force's direction) stay as
+    // at the step's start, while their values follow the bodies; the force acts along the old
+    // direction and closes the joint at the step's end, which keeps the swing's energy where
+    // the direction at the end damps it
+    bool shake = false;
+    // with shake: the direction from the average of the joint's vectors (arms, axes) at the
+    // step's start and as they stand (Gonzalez's discrete gradient), which can always close the
+    // joint and keeps a distance's energy exactly
+    bool shake_average = false;
+    // trapezoidal velocities for bodies moving smoothly (the same bodies midpoint would take):
+    // the solve finds the step's end with x1 = x0 + h (v0 + v1) / 2, so its target is
+    // x + h v + h^2 g / 2 and its mass term 2 / h^2, and v1 = 2 (x1 - x0) / h - v0. With
+    // shake_average this is the energy-momentum scheme (Simo and Gonzalez).
+    bool trapezoid = false;
+    // the theta-method's beta for trapezoid: x1 = x0 + h ((1 - beta) v0 + beta v1), so the
+    // target is x + h v + beta h^2 g, the mass term 1 / (beta h^2) and v1 = (x1 - x0 - h (1 -
+    // beta) v0) / (beta h). 1/2 is the trapezoid (no damping), 1 implicit Euler; a little above
+    // 1/2 damps fast motion and barely touches slow motion.
+    fp64 theta_beta = 0.5;
+    // energy restoration (after Dinev, Liu and Kavan 2018): each group of bodies joined only by
+    // ball joints and hinges, with no contact, active limit or spring, should keep its energy
+    // (kinetic plus gravity's potential); after the step its velocities are scaled so it does,
+    // giving or taking at most this share of the group's kinetic energy per step. 0 turns it
+    // off. A body without a joint is left alone.
+    fp64 restore = 0.2;
     // the predicted angular velocity from Box3D's implicit gyroscopic step (for bodies far
     // enough from isotropic, as the soft step), not the angular velocity as it is
     bool gyroscopic = true;
@@ -183,9 +222,14 @@ namespace solver {
   // stiffnesses.
   struct avbd_state {
     vec3 *previous_velocity;
-    vec3 *joint_lambda;
-    vec3 *joint_penalty; // 0 before the joint's first step
-    vec3 *joint_penalty_b;
+    // for BDF2: per body last step's angular velocity at its start and its move and turn
+    vec3  *previous_angular;
+    vec3  *last_moved;
+    vec3  *last_turned;
+    uint8 *has_last; // a step behind it: BDF2 starts each body with an implicit Euler step
+    vec3  *joint_lambda;
+    vec3  *joint_penalty; // 0 before the joint's first step
+    vec3  *joint_penalty_b;
     // per hinge: its angular rows' multipliers, stiffnesses, and the limit side they were for
     vec3  *hinge_lambda;
     vec3  *hinge_penalty;
@@ -198,6 +242,10 @@ namespace solver {
   inline avbd_state make_avbd_state( uint32 bodies, uint32 joints, mem::arena_ref arena ) {
     avbd_state s;
     s.previous_velocity = arena.push_array<vec3>( bodies );
+    s.previous_angular  = arena.push_array<vec3>( bodies );
+    s.last_moved        = arena.push_array<vec3>( bodies );
+    s.last_turned       = arena.push_array<vec3>( bodies );
+    s.has_last          = arena.push_array<uint8>( bodies );
     s.joint_lambda      = arena.push_array<vec3>( joints );
     s.joint_penalty     = arena.push_array<vec3>( joints );
     s.joint_penalty_b   = arena.push_array<vec3>( joints );
@@ -207,6 +255,10 @@ namespace solver {
     s.hinge_side        = arena.push_array<fp64>( joints );
     for( uint32 i = 0; i < bodies; ++i ) {
       s.previous_velocity[i] = vec3( 0, 0, 0 );
+      s.previous_angular[i]  = vec3( 0, 0, 0 );
+      s.last_moved[i]        = vec3( 0, 0, 0 );
+      s.last_turned[i]       = vec3( 0, 0, 0 );
+      s.has_last[i]          = 0;
     }
     for( uint32 i = 0; i < joints; ++i ) {
       s.joint_lambda[i]    = vec3( 0, 0, 0 );
@@ -353,6 +405,8 @@ namespace solver {
     fp64         side;
     // a soft ball joint (decision 0.8): a spring, its stiffness fixed and its damping in lambda
     bool spring;
+    // the Jacobians held as at the step's start (shake, 1) or averaged with it (2)
+    uint8 frozen;
   };
 
   // A row's values at the bodies' current poses.
@@ -433,7 +487,36 @@ namespace solver {
         }
       } break;
       case avbd_row_hinge: {
+        vec3 held[2][3];
+        for( int side = 0; side < 2; ++side ) {
+          for( int i = 0; i < 3; ++i ) {
+            held[side][i] = r.ang[side][i];
+          }
+        }
         e = hinge_values( w, r );
+        if( r.frozen == 1 ) {
+          for( int side = 0; side < 2; ++side ) {
+            for( int i = 0; i < 3; ++i ) {
+              r.ang[side][i] = held[side][i];
+            }
+          }
+        }
+        if( r.frozen == 2 ) {
+          const joint &j  = *r.source;
+          const quat   qa = w.bodies[r.a].rotation, qb = w.bodies[r.b].rotation;
+          const quat   qa0 = st.rotation[r.a], qb0 = st.rotation[r.b];
+          const vec3   b = ( rotate( j.axis_b, qb ) + rotate( j.axis_b, qb0 ) ) * 0.5;
+          for( int i = 0; i < 2; ++i ) {
+            const vec3 p = ( rotate( j.perp_a[i], qa ) + rotate( j.perp_a[i], qa0 ) ) * 0.5;
+            r.ang[0][i]  = cross( p, b );
+            r.ang[1][i]  = cross( b, p );
+          }
+          if( r.side != 0 ) {
+            const vec3 n = ( rotate( j.axis_a, qa ) + rotate( j.axis_a, qa0 ) ) * 0.5;
+            r.ang[0][2]  = n * -r.side;
+            r.ang[1][2]  = n * r.side;
+          }
+        }
         // alpha leaves part of the step's starting error for later steps, as the ball's; the
         // limit keeps a gap whole, as a contact's
         e.c[0] -= alpha.joint * r.c0[0];
@@ -441,7 +524,20 @@ namespace solver {
         e.c[2] -= alpha.joint * std::fmin( r.c0[2], 0.0 );
       } break;
       case avbd_row_ball: {
-        set_ball_jacobians( r, w );
+        if( r.frozen != 0 ) {
+          r.world_arm[0] = rotate( r.arm_a, w.bodies[r.a].rotation );
+          r.world_arm[1] = rotate( r.arm_b, w.bodies[r.b].rotation );
+          if( r.frozen == 2 ) {
+            const vec3 m0 = ( r.world_arm[0] + rotate( r.arm_a, st.rotation[r.a] ) ) * 0.5;
+            const vec3 m1 = ( r.world_arm[1] + rotate( r.arm_b, st.rotation[r.b] ) ) * 0.5;
+            for( int i = 0; i < 3; ++i ) {
+              r.ang[0][i] = cross( m0, r.axis[i] );
+              r.ang[1][i] = -cross( m1, r.axis[i] );
+            }
+          }
+        } else {
+          set_ball_jacobians( r, w );
+        }
         const vec3 d =
           ( w.bodies[r.a].position + r.world_arm[0] ) - ( w.bodies[r.b].position + r.world_arm[1] );
         for( int i = 0; i < 3; ++i ) {
@@ -964,6 +1060,221 @@ namespace solver {
     return vec3( out[0], out[1], out[2] );
   }
 
+  // A body's turning energy, 1/2 w^T I w, in its own frame.
+  inline fp64 turning_energy( const body &b ) {
+    const vec3 wl = rotate( b.angular_velocity, conj( b.rotation ) );
+    return 0.5 * dot( wl, b.inertia_local * wl );
+  }
+
+  // ---- Energy restoration ----
+
+  // What restoration needs from before the step, per body: its group (named by one of its
+  // bodies), its energy, and for the body naming a group whether that keeps energy.
+  struct restore_start {
+    uint32 *group;
+    uint8  *keeps;
+    fp64   *energy;
+  };
+
+  inline restore_start begin_restore(
+    const world &w, const avbd_row *rows, uint32 n, mem::arena_ref scratch
+  ) {
+    restore_start s;
+    s.group       = scratch.push_array<uint32>( w.count );
+    s.keeps       = scratch.push_array<uint8>( w.count );
+    s.energy      = scratch.push_array<fp64>( w.count );
+    uint8 *joined = scratch.push_array<uint8>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      const body &b = w.bodies[i];
+      s.group[i]    = i;
+      s.keeps[i]    = 1;
+      s.energy[i]   = 0;
+      joined[i]     = 0;
+      if( b.inverse_mass > 0 ) {
+        const fp64 m = 1 / b.inverse_mass;
+        s.energy[i]  = 0.5 * m * dot( b.velocity, b.velocity ) + turning_energy( b ) -
+                       m * dot( w.gravity, b.position );
+      }
+    }
+    // union-find over the joint rows between moving bodies
+    for( uint32 k = 0; k < n; ++k ) {
+      const avbd_row &r = rows[k];
+      const bool      lossless =
+        ( r.kind == avbd_row_ball && !r.spring ) || ( r.kind == avbd_row_hinge && r.side == 0 );
+      if( lossless ) {
+        joined[r.a] = joined[r.b] = 1;
+      } else {
+        s.keeps[r.a] = s.keeps[r.b] = 0;
+      }
+      if( w.bodies[r.a].inverse_mass > 0 && w.bodies[r.b].inverse_mass > 0 ) {
+        uint32 x = r.a, y = r.b;
+        while( s.group[x] != x ) {
+          x = s.group[x];
+        }
+        while( s.group[y] != y ) {
+          y = s.group[y];
+        }
+        s.group[x] = y;
+      }
+    }
+    // a group keeps its energy only if all its bodies do
+    for( uint32 i = 0; i < w.count; ++i ) {
+      uint32 x = i;
+      while( s.group[x] != x ) {
+        x = s.group[x];
+      }
+      s.group[i] = x;
+      if( !s.keeps[i] || !joined[i] ) {
+        s.keeps[x] = 0;
+      }
+    }
+    return s;
+  }
+
+  inline void end_restore( world &w, fp64 share, const restore_start &s, mem::arena_ref scratch ) {
+    // per group: the energy to give back, and the kinetic energy now
+    fp64 *lost    = scratch.push_array<fp64>( w.count );
+    fp64 *kinetic = scratch.push_array<fp64>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      lost[i] = kinetic[i] = 0;
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      const body  &b = w.bodies[i];
+      const uint32 g = s.group[i];
+      if( b.inverse_mass == 0 || !s.keeps[g] ) {
+        continue;
+      }
+      const fp64 m = 1 / b.inverse_mass;
+      const fp64 k = 0.5 * m * dot( b.velocity, b.velocity ) + turning_energy( b );
+      lost[g] += s.energy[i] - ( k - m * dot( w.gravity, b.position ) );
+      kinetic[g] += k;
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      body        &b = w.bodies[i];
+      const uint32 g = s.group[i];
+      if( b.inverse_mass == 0 || !s.keeps[g] || kinetic[g] <= 0 ) {
+        continue;
+      }
+      const fp64 most    = share * kinetic[g];
+      const fp64 gain    = std::fmin( std::fmax( lost[g], -most ), most );
+      const fp64 scale   = std::sqrt( std::fmax( kinetic[g] + gain, 0.0 ) / kinetic[g] );
+      b.velocity         = b.velocity * scale;
+      b.angular_velocity = b.angular_velocity * scale;
+    }
+  }
+
+  // ---- The body solve ----
+
+  // One body's system: its mass term plus every row touching it, with the other bodies as they
+  // stand (lower triangle of lhs only). With a parent (a joint tree), also the block coupling
+  // the body to its parent: each row joining the two adds sqrt( k_body k_parent ) J_body^T
+  // J_parent, so the tree's whole matrix is a sum of k J^T J terms and stays positive definite.
+  struct body_system {
+    mat6 lhs;
+    vec6 rhs;
+    mat6 coupling;
+  };
+
+  inline body_system body_system_of(
+    world &w, const avbd_start &st, avbd_row *rows, const uint32 *first, const uint32 *index,
+    uint32 i, fp64 ih2, const vec3 &target, const quat &turn, const mat3 &inertia,
+    const avbd_options &o, const row_alphas &alpha, const uint32 *parent
+  ) {
+    body_system out;
+    body       &b = w.bodies[i];
+    const fp64  m = 1 / b.inverse_mass;
+    for( int r = 0; r < 6; ++r ) {
+      for( int c = 0; c < 6; ++c ) {
+        out.lhs.m[r][c]      = 0;
+        out.coupling.m[r][c] = 0;
+      }
+    }
+    const vec3 dl = ( b.position - target ) * ( m * ih2 );
+    const vec3 da = inertia * rotation_delta( b.rotation, turn, o.exact_rotation ) * ih2;
+    out.rhs.v[0]  = dl.x;
+    out.rhs.v[1]  = dl.y;
+    out.rhs.v[2]  = dl.z;
+    out.rhs.v[3]  = da.x;
+    out.rhs.v[4]  = da.y;
+    out.rhs.v[5]  = da.z;
+    for( int r = 0; r < 3; ++r ) {
+      out.lhs.m[r][r] = m * ih2;
+      for( int c = 0; c <= r; ++c ) {
+        out.lhs.m[3 + r][3 + c] = inertia( uint32( r ), uint32( c ) ) * ih2;
+      }
+    }
+    for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
+      avbd_row &r    = rows[index[k]];
+      const int side = r.a == i ? 0 : 1;
+      if( r.kind == avbd_row_friction || r.kind == avbd_row_rolling ) {
+        set_friction_bounds( r, &r - r.back );
+      }
+      const row_eval e = eval_row( w, st, r, alpha );
+      // a joint inside a tree: both sides take one stiffness, sqrt( k_a k_b ), so the tree's
+      // forces are one energy's gradient and the coupled step stays consistent
+      const bool edge    = parent != nullptr && ( parent[r.a] == r.b || parent[r.b] == r.a );
+      const bool coupled = edge && parent[i] == ( side == 0 ? r.b : r.a );
+      avbd_row   shared;
+      if( edge ) {
+        shared = r;
+        for( uint32 s = 0; s < r.count; ++s ) {
+          const fp64 kc        = std::sqrt( r.penalty[0][s] * r.penalty[1][s] );
+          shared.penalty[0][s] = kc;
+          shared.penalty[1][s] = kc;
+        }
+      }
+      const avbd_row &rk = edge ? shared : r;
+      const row_force f  = forces_of( rk, e, side );
+      for( uint32 s = 0; s < r.count; ++s ) {
+        const vec3 jl   = side == 0 ? r.lin[s] : -r.lin[s];
+        const vec3 ja   = r.ang[side][s];
+        const fp64 j[6] = { jl.x, jl.y, jl.z, ja.x, ja.y, ja.z };
+        const fp64 k_s  = rk.penalty[side][s];
+        for( int x = 0; x < 6; ++x ) {
+          out.rhs.v[x] += j[x] * f.f[s];
+          const fp64 kx = k_s * j[x];
+          for( int y = 0; y <= x; ++y ) {
+            out.lhs.m[x][y] += kx * j[y];
+          }
+        }
+        if( r.kind == avbd_row_ball && !r.frozen ) {
+          const vec3 g = ball_hessian_diagonal( r.world_arm[side], r.axis[s], f.f[s] );
+          out.lhs.m[3][3] += g.x;
+          out.lhs.m[4][4] += g.y;
+          out.lhs.m[5][5] += g.z;
+        }
+        if( coupled ) {
+          const vec3 pl   = side == 0 ? -r.lin[s] : r.lin[s];
+          const vec3 pa   = r.ang[1 - side][s];
+          const fp64 q[6] = { pl.x, pl.y, pl.z, pa.x, pa.y, pa.z };
+          const fp64 kc   = k_s;
+          for( int x = 0; x < 6; ++x ) {
+            for( int y = 0; y < 6; ++y ) {
+              out.coupling.m[x][y] += kc * j[x] * q[y];
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  // a x = b for each column of b (a symmetric positive definite, lower triangle read)
+  inline mat6 solve6_columns( const mat6 &a, const mat6 &b ) {
+    mat6 out;
+    for( int c = 0; c < 6; ++c ) {
+      vec6 col;
+      for( int r = 0; r < 6; ++r ) {
+        col.v[r] = b.m[r][c];
+      }
+      const vec6 x = solve6( a, col );
+      for( int r = 0; r < 6; ++r ) {
+        out.m[r][c] = x.v[r];
+      }
+    }
+    return out;
+  }
+
   // ---- The step ----
 
   struct avbd_step_info {
@@ -977,7 +1288,9 @@ namespace solver {
     mem::arena_ref scratch
   ) {
     const usize mark = scratch.pos();
-    const fp64  h = dt, ih2 = 1 / ( h * h );
+    const fp64  h    = dt;
+    // the mass term's step: h, or 2h/3 for BDF2 (per body, from its second step)
+    const fp64 hm = h * 2 / 3;
     update_inertia( w );
     // rows
     uint32 row_count = js.count;
@@ -1090,10 +1403,41 @@ namespace solver {
         }
       }
     }
+    // the midpoint bodies: none touching a contact or an active limit, spread over the rows
+    uint8 *mid = scratch.push_array<uint8>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      mid[i] = ( o.midpoint || o.trapezoid ) && w.bodies[i].inverse_mass > 0 ? 1 : 0;
+    }
+    for( uint32 i = 0; i < n && ( o.midpoint || o.trapezoid ); ++i ) {
+      const avbd_row &r = rows[i];
+      if(
+        r.kind == avbd_row_contact || r.kind == avbd_row_friction || r.kind == avbd_row_rolling ||
+        ( r.kind == avbd_row_hinge && r.side != 0 )
+      ) {
+        mid[r.a] = 0;
+        mid[r.b] = 0;
+      }
+    }
+    for( bool changed = o.midpoint || o.trapezoid; changed; ) {
+      changed = false;
+      for( uint32 i = 0; i < n; ++i ) {
+        const avbd_row &r = rows[i];
+        if(
+          w.bodies[r.a].inverse_mass > 0 && w.bodies[r.b].inverse_mass > 0 && mid[r.a] != mid[r.b]
+        ) {
+          mid[r.a] = 0;
+          mid[r.b] = 0;
+          changed  = true;
+        }
+      }
+    }
     for( uint32 i = 0; i < n; ++i ) {
       avbd_row    &r    = rows[i];
       const uint32 b[2] = { r.a, r.b };
-      const fp64   l    = std::sqrt(
+      r.frozen          = o.shake && ( r.kind == avbd_row_ball || r.kind == avbd_row_hinge ) ?
+                            ( o.shake_average ? 2 : 1 ) :
+                            0;
+      const fp64 l      = std::sqrt(
         r.lambda[0] * r.lambda[0] + r.lambda[1] * r.lambda[1] + r.lambda[2] * r.lambda[2]
       );
       row_share share;
@@ -1113,7 +1457,10 @@ namespace solver {
           share.start[side] = 1;
         }
       }
-      set_row_stiffness( r, w, o, h, share );
+      // scaled to the mass term's step: 2h/3 under BDF2, h/2 for midpoint bodies
+      const fp64 mid_step = o.trapezoid ? h * std::sqrt( o.theta_beta ) : h / 2;
+      const fp64 row_step = mid[r.a] || mid[r.b] ? mid_step : o.bdf2 ? hm : h;
+      set_row_stiffness( r, w, o, row_step, share );
       for( int side = 0; side < 2; ++side ) {
         for( int k = 0; k < 3; ++k ) {
           r.penalty[side][k] = std::fmin(
@@ -1122,7 +1469,7 @@ namespace solver {
         }
       }
       if( r.kind == avbd_row_ball && r.spring ) {
-        set_spring( r, w, h );
+        set_spring( r, w, row_step );
       }
     }
     // greedy colouring of the dynamic bodies, in index order
@@ -1175,27 +1522,134 @@ namespace solver {
         }
       }
     }
+    // joint trees for tree_solve: a breadth-first search over the joint rows between moving
+    // bodies; each tree's bodies in search order (parents before children), a joint closing a
+    // loop left to couple as in the sweep. Trees of two or more bodies leave the colour order.
+    const uint32 never     = 0xffffffffu;
+    uint32      *parent    = scratch.push_array<uint32>( w.count );
+    uint32      *tree_body = scratch.push_array<uint32>( w.count + 1 );
+    uint32      *tree_from = scratch.push_array<uint32>( w.count + 1 );
+    uint32       trees = 0, in_trees = 0;
+    if( o.tree_solve ) {
+      uint8 *visited = scratch.push_array<uint8>( w.count );
+      for( uint32 i = 0; i < w.count; ++i ) {
+        visited[i] = 0;
+        parent[i]  = never;
+      }
+      for( uint32 root = 0; root < w.count; ++root ) {
+        if( visited[root] || w.bodies[root].inverse_mass == 0 ) {
+          continue;
+        }
+        const uint32 start    = in_trees;
+        visited[root]         = 1;
+        tree_body[in_trees++] = root;
+        for( uint32 q = start; q < in_trees; ++q ) {
+          const uint32 i = tree_body[q];
+          for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
+            const avbd_row &r = rows[index[k]];
+            if( r.kind != avbd_row_ball && r.kind != avbd_row_hinge ) {
+              continue;
+            }
+            const uint32 j = r.a == i ? r.b : r.a;
+            if( visited[j] || w.bodies[j].inverse_mass == 0 ) {
+              continue;
+            }
+            visited[j]            = 1;
+            parent[j]             = i;
+            tree_body[in_trees++] = j;
+          }
+        }
+        if( in_trees - start < 2 ) {
+          in_trees      = start; // a lone body stays in the sweep
+          visited[root] = 2;
+          continue;
+        }
+        tree_from[trees++] = start;
+      }
+      tree_from[trees] = in_trees;
+      uint32 kept      = 0;
+      for( uint32 q = 0; q < count; ++q ) {
+        if( visited[order[q]] != 1 ) {
+          order[kept++] = order[q];
+        }
+      }
+      count = kept;
+    }
+    mat6   *tree_lhs = scratch.push_array<mat6>( in_trees + 1 );
+    mat6   *tree_x   = scratch.push_array<mat6>( in_trees + 1 );
+    vec6   *tree_rhs = scratch.push_array<vec6>( in_trees + 1 );
+    vec6   *tree_dx  = scratch.push_array<vec6>( in_trees + 1 );
+    uint32 *slot     = scratch.push_array<uint32>( w.count );
+    for( uint32 q = 0; q < in_trees; ++q ) {
+      slot[tree_body[q]] = q;
+    }
     // the world inertias, held through the step, and the predicted poses; the bodies start from
     // VBD's adaptive guess
-    mat3      *inertia  = scratch.push_array<mat3>( w.count );
-    vec3      *inertial = scratch.push_array<vec3>( w.count );
-    quat      *turn     = scratch.push_array<quat>( w.count );
-    const fp64 g2       = dot( w.gravity, w.gravity );
+    mat3 *inertia  = scratch.push_array<mat3>( w.count );
+    vec3 *inertial = scratch.push_array<vec3>( w.count );
+    quat *turn     = scratch.push_array<quat>( w.count );
+    fp64 *weight   = scratch.push_array<fp64>( w.count ); // the mass term's 1 / step^2
+    // BDF2 only for bodies moving smoothly: its velocity remembers last step's move, so a body
+    // stopped by a contact or a hinge's limit would come out of it at half its old speed back;
+    // those take implicit Euler for the step
+    uint8 *smooth = scratch.push_array<uint8>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      smooth[i] = o.bdf2 && as.has_last[i] && !mid[i] ? 1 : 0;
+    }
+    for( uint32 i = 0; i < n && o.bdf2; ++i ) {
+      const avbd_row &r = rows[i];
+      if(
+        r.kind == avbd_row_contact || r.kind == avbd_row_friction || r.kind == avbd_row_rolling ||
+        ( r.kind == avbd_row_hinge && r.side != 0 )
+      ) {
+        smooth[r.a] = 0;
+        smooth[r.b] = 0;
+      }
+    }
+    restore_start kept = {};
+    if( o.restore > 0 ) {
+      kept = begin_restore( w, rows, n, scratch );
+    }
+    const fp64 g2 = dot( w.gravity, w.gravity );
     for( uint32 i = 0; i < w.count; ++i ) {
       body &b = w.bodies[i];
       if( b.inverse_mass == 0 ) {
         continue;
       }
-      const mat3 rm   = mat3( b.rotation );
-      inertia[i]      = rm * b.inertia_local * transpose( rm );
-      inertial[i]     = b.position + b.velocity * h + w.gravity * ( h * h );
-      const vec3 spin = o.gyroscopic && b.gyroscopic ? gyroscopic_step( b, h ) : b.angular_velocity;
-      turn[i]         = rotation_step( b.rotation, spin, h, o.exact_rotation );
-      const vec3 acc  = ( b.velocity - as.previous_velocity[i] ) / h;
-      fp64       wt   = g2 > 0 ? dot( acc, w.gravity ) / g2 : 0;
-      wt              = std::isfinite( wt ) ? std::fmin( std::fmax( wt, 0.0 ), 1.0 ) : 0;
+      const mat3 rm = mat3( b.rotation );
+      inertia[i]    = rm * b.inertia_local * transpose( rm );
+      // implicit Euler over h, or over h/2 to the middle for a midpoint body
+      const fp64 hs = mid[i] && !o.trapezoid ? h / 2 : h;
+      inertial[i]   = b.position + b.velocity * hs + w.gravity * ( hs * hs );
+      const vec3 spin =
+        o.gyroscopic && b.gyroscopic ? gyroscopic_step( b, hs ) : b.angular_velocity;
+      turn[i]   = rotation_step( b.rotation, spin, hs, o.exact_rotation );
+      weight[i] = smooth[i] ? 1 / ( hm * hm ) : 1 / ( hs * hs );
+      if( mid[i] && o.trapezoid ) {
+        // x + h v + h^2 g / 2, the turn alike, against a mass term of 2 / h^2
+        inertial[i] = b.position + b.velocity * h + w.gravity * ( o.theta_beta * h * h );
+        const vec3 rot =
+          b.angular_velocity * h + ( spin - b.angular_velocity ) * ( o.theta_beta * h );
+        turn[i]   = rotation_step( b.rotation, rot, 1, o.exact_rotation );
+        weight[i] = 1 / ( o.theta_beta * h * h );
+      }
+      if( smooth[i] ) {
+        // x + dx_last / 3 + (2h/3) (4 v - v_last) / 3 + (2h/3)^2 g, and the turn alike
+        inertial[i] = b.position + as.last_moved[i] / 3 +
+                      ( b.velocity * 4 - as.previous_velocity[i] ) * ( hm / 3 ) +
+                      w.gravity * ( hm * hm );
+        // the gyroscopic step's change over h is an acceleration, taken as gravity is
+        const vec3 rot = as.last_turned[i] / 3 +
+                         ( b.angular_velocity * 4 - as.previous_angular[i] ) * ( hm / 3 ) +
+                         ( spin - b.angular_velocity ) * ( hm * hm / h );
+        turn[i]        = rotation_step( b.rotation, rot, 1, o.exact_rotation );
+      }
+      as.previous_angular[i]  = b.angular_velocity;
+      const vec3 acc          = ( b.velocity - as.previous_velocity[i] ) / h;
+      fp64       wt           = g2 > 0 ? dot( acc, w.gravity ) / g2 : 0;
+      wt                      = std::isfinite( wt ) ? std::fmin( std::fmax( wt, 0.0 ), 1.0 ) : 0;
       as.previous_velocity[i] = b.velocity;
-      b.position              = b.position + b.velocity * h + w.gravity * ( wt * h * h );
+      b.position              = b.position + b.velocity * hs + w.gravity * ( wt * hs * hs );
       b.rotation              = turn[i];
       if( first[i + 1] == first[i] ) {
         b.position = inertial[i];
@@ -1206,62 +1660,74 @@ namespace solver {
     const uint32 total = o.iterations + ( o.post_stabilise ? 1 : 0 );
     for( uint32 it = 0; it < total; ++it ) {
       const row_alphas alpha = alphas_of( o, it >= o.iterations );
-      // the primal sweep, colour by colour
-      for( uint32 q = 0; q < count; ++q ) {
-        const uint32 i = order[q];
-        body        &b = w.bodies[i];
-        const fp64   m = 1 / b.inverse_mass;
-        mat6         lhs;
-        vec6         rhs;
-        // the lower triangle only: the system is symmetric and solve6 reads no more
-        for( int r = 0; r < 6; ++r ) {
-          for( int c = 0; c <= r; ++c ) {
-            lhs.m[r][c] = 0;
-          }
+      // the joint trees, each as one block: every body's system with the others as they stand,
+      // the leaves eliminated into their parents (Schur complements), the root solved, then the
+      // moves back out to the leaves
+      for( uint32 t = 0; t < trees; ++t ) {
+        const uint32 from = tree_from[t], to = tree_from[t + 1];
+        for( uint32 q = from; q < to; ++q ) {
+          const uint32      i  = tree_body[q];
+          const body_system bs = body_system_of(
+            w, st, rows, first, index, i, weight[i], inertial[i], turn[i], inertia[i], o, alpha,
+            parent
+          );
+          tree_lhs[q] = bs.lhs;
+          tree_rhs[q] = bs.rhs;
+          tree_x[q]   = bs.coupling; // H(body, parent) until eliminated
         }
-        const vec3 dl = ( b.position - inertial[i] ) * ( m * ih2 );
-        const vec3 da = inertia[i] * rotation_delta( b.rotation, turn[i], o.exact_rotation ) * ih2;
-        rhs.v[0]      = dl.x;
-        rhs.v[1]      = dl.y;
-        rhs.v[2]      = dl.z;
-        rhs.v[3]      = da.x;
-        rhs.v[4]      = da.y;
-        rhs.v[5]      = da.z;
-        for( int r = 0; r < 3; ++r ) {
-          lhs.m[r][r] = m * ih2;
-          for( int c = 0; c <= r; ++c ) {
-            lhs.m[3 + r][3 + c] = inertia[i]( uint32( r ), uint32( c ) ) * ih2;
-          }
-        }
-        for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
-          avbd_row &r    = rows[index[k]];
-          const int side = r.a == i ? 0 : 1;
-          if( r.kind == avbd_row_friction || r.kind == avbd_row_rolling ) {
-            set_friction_bounds( r, &r - r.back );
-          }
-          const row_eval  e = eval_row( w, st, r, alpha );
-          const row_force f = forces_of( r, e, side );
-          for( uint32 s = 0; s < r.count; ++s ) {
-            const vec3 jl   = side == 0 ? r.lin[s] : -r.lin[s];
-            const vec3 ja   = r.ang[side][s];
-            const fp64 j[6] = { jl.x, jl.y, jl.z, ja.x, ja.y, ja.z };
-            const fp64 k_s  = r.penalty[side][s];
-            for( int x = 0; x < 6; ++x ) {
-              rhs.v[x] += j[x] * f.f[s];
-              const fp64 kx = k_s * j[x];
-              for( int y = 0; y <= x; ++y ) {
-                lhs.m[x][y] += kx * j[y];
+        for( uint32 q = to - 1; q > from; --q ) {
+          const uint32 pq  = slot[parent[tree_body[q]]];
+          const mat6   hbp = tree_x[q];
+          const mat6   x   = solve6_columns( tree_lhs[q], hbp ); // D^-1 H(body, parent)
+          const vec6   y   = solve6( tree_lhs[q], tree_rhs[q] ); // D^-1 g
+          for( int r = 0; r < 6; ++r ) {
+            for( int c = 0; c <= r; ++c ) {
+              fp64 sum = 0;
+              for( int k = 0; k < 6; ++k ) {
+                sum += hbp.m[k][r] * x.m[k][c];
               }
+              tree_lhs[pq].m[r][c] -= sum;
             }
-            if( r.kind == avbd_row_ball ) {
-              const vec3 g = ball_hessian_diagonal( r.world_arm[side], r.axis[s], f.f[s] );
-              lhs.m[3][3] += g.x;
-              lhs.m[4][4] += g.y;
-              lhs.m[5][5] += g.z;
+            fp64 sum = 0;
+            for( int k = 0; k < 6; ++k ) {
+              sum += x.m[k][r] * tree_rhs[q].v[k];
             }
+            tree_rhs[pq].v[r] -= sum;
+          }
+          tree_x[q]   = x;
+          tree_rhs[q] = y;
+        }
+        tree_dx[from] = solve6( tree_lhs[from], tree_rhs[from] );
+        for( uint32 q = from + 1; q < to; ++q ) {
+          const vec6 &dp = tree_dx[slot[parent[tree_body[q]]]];
+          for( int r = 0; r < 6; ++r ) {
+            fp64 sum = tree_rhs[q].v[r];
+            for( int k = 0; k < 6; ++k ) {
+              sum -= tree_x[q].m[r][k] * dp.v[k];
+            }
+            tree_dx[q].v[r] = sum;
           }
         }
-        const vec6 dx = solve6( lhs, rhs );
+        for( uint32 q = from; q < to; ++q ) {
+          const uint32 i  = tree_body[q];
+          body        &b  = w.bodies[i];
+          const vec6  &dx = tree_dx[q];
+          b.position      = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
+          b.rotation =
+            rotation_step( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1, o.exact_rotation );
+          st.moved[i]  = b.position - st.position[i];
+          st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
+        }
+      }
+      // the other bodies, colour by colour
+      for( uint32 q = 0; q < count; ++q ) {
+        const uint32      i  = order[q];
+        body             &b  = w.bodies[i];
+        const body_system bs = body_system_of(
+          w, st, rows, first, index, i, weight[i], inertial[i], turn[i], inertia[i], o, alpha,
+          nullptr
+        );
+        const vec6 dx = solve6( bs.lhs, bs.rhs );
         b.position    = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
         b.rotation =
           rotation_step( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1, o.exact_rotation );
@@ -1282,10 +1748,35 @@ namespace solver {
           if( b.inverse_mass == 0 ) {
             continue;
           }
-          b.velocity         = st.moved[i] / h;
-          b.angular_velocity = st.turned[i] / h;
+          if( mid[i] && o.trapezoid ) {
+            b.velocity =
+              ( st.moved[i] - b.velocity * ( h * ( 1 - o.theta_beta ) ) ) / ( o.theta_beta * h );
+            b.angular_velocity =
+              ( st.turned[i] - b.angular_velocity * ( h * ( 1 - o.theta_beta ) ) ) /
+              ( o.theta_beta * h );
+          } else if( mid[i] ) {
+            // the step's end twice as far as the middle; v = 2 (x1 - x0) / h - v0
+            b.velocity         = st.moved[i] * ( 4 / h ) - b.velocity;
+            b.angular_velocity = st.turned[i] * ( 4 / h ) - b.angular_velocity;
+            b.position         = st.position[i] + st.moved[i] * 2;
+            b.rotation   = rotation_step( st.rotation[i], st.turned[i] * 2, 1, o.exact_rotation );
+            st.moved[i]  = b.position - st.position[i];
+            st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
+          } else if( smooth[i] ) {
+            b.velocity         = ( st.moved[i] * 3 - as.last_moved[i] ) / ( 2 * h );
+            b.angular_velocity = ( st.turned[i] * 3 - as.last_turned[i] ) / ( 2 * h );
+          } else {
+            b.velocity         = st.moved[i] / h;
+            b.angular_velocity = st.turned[i] / h;
+          }
+          as.last_moved[i]  = st.moved[i];
+          as.last_turned[i] = st.turned[i];
+          as.has_last[i]    = 1;
         }
       }
+    }
+    if( o.restore > 0 ) {
+      end_restore( w, o.restore, kept, scratch );
     }
     // restitution: each point that approached faster than the threshold and pushed gets its
     // normal velocity set to -e times its approach, by impulses on top of the step's own
