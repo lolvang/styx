@@ -26,7 +26,7 @@ namespace solver {
     // leave the overlap that holds a contact's load, as much as the solver says for the point's
     // last force and stiffness (held_overlap in avbd.h): it stands in for the share of the force
     // not carried over, and without it a resting pile falls again every step. Not for bodies on
-    // joints: it closed their gaps better but let tangled piles gain more energy
+    // joints: it left their gaps as they were, and a pile on hinges gained twice the energy
     bool hold = true;
     // take back the speed gravity added over the distance moved: a body that fell d into
     // another spent about d / |v| inside it (at most a step) and gained g t, which a bounce would

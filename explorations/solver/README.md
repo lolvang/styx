@@ -43,7 +43,7 @@ substeps=N hertz=X damping=X notwist     the soft step's options
 iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
 alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived set's scales); alpha= one
                          alpha for all four jobs, as before the split
-contactalpha=X frictionalpha=X jointalpha=X   AVBD's alpha per job (defaults 0.9, 0.95 and 0.8)
+contactalpha=X frictionalpha=X jointalpha=X   AVBD's alpha per job (defaults 0.95, 0.95 and 0.8)
 warmalpha=X warmrule warmfixed   the share of contacts' forces carried over: 1 - 1/iterations, but at
                          most X (default 0.9), the rule without a most, or X at every count
 jointwarm=X jointwarmrule  joints' and hinges' warm share apart from contacts' (default: the rule)
@@ -1197,7 +1197,7 @@ step, so values tuned at 60 Hz may not carry to other step rates.
 
 The section after this one takes the overlap job off alpha by a projection, which changes the
 carried share again: contacts carry a fixed share there (0.95), and only joints keep the rule.
-"Letting a pile rest" below settles it.
+"Letting a pile rest" below settles it, and "Piles that lean" sets the contact alpha to 0.95.
 
 ---
 
@@ -1309,7 +1309,7 @@ option or dropped. Defaults are AVBD's unless the soft step is named.
 | hinge with limits | kept, both cores | when a scene adds one |
 | springs as soft rows | kept, both cores | when a scene adds one |
 | islands and sleep | kept, both cores | off unless a scene turns it on |
-| alpha split by job | kept | contact 0.9, friction 0.95, joint 0.8 |
+| alpha split by job | kept | contact 0.9 (0.95 later), friction 0.95, joint 0.8 |
 | warm share by 1 - 1/iterations | kept for joints | contacts 0.95 with the projection (the rule up to 0.9 later) |
 | overlaps projected apart | kept, AVBD only | share 0.95, no threshold |
 
@@ -1596,7 +1596,7 @@ iterations sways with the overlap left too.
 | top box hit at 10 m/s, deepest overlap | 0.9 | 1.3 |
 | boxes tipped by the chain, of 5 | 2.42 | 2.26 |
 
-Legend: in mm but where named, lower is better; moved: in 30 s. Boxes tipped: the mean of 480 starts,
+Legend: with contact alpha 0.9, as it was then; in mm but where named, lower is better; moved: in 30 s. Boxes tipped: the mean of 480 starts,
 give or take 0.08; the 960 Hz runs tip 3.6 to 3.8. Speculative contacts on the face manifold but where slop
 is named.
 
@@ -1607,11 +1607,53 @@ What it costs is more overlap at few iterations, where more force is missing: un
 heavier 0.8 mm at 4 iterations, 1.5 at 2 and 2.9 at 1, all 0.01 before. A stack of 10 creeps 0.3 mm in 10 s at
 2 and 4 iterations (0.04 and 0.03 before), and 11 mm at 1.
 
-Left open is slop on the face manifold with bent piles that ask for more: 20 rows at 50 iterations and
-30 rows at 10 still sway or slide (0.8 is steadier there). More iterations don't help before they are in
-the hundreds: 20 to 50 leave the slow sway half solved while they correct harder. Bodies on joints
-keep the old projection: leaving the overlap there more than halved the worst gap of the piled chains, but
-let the one of ball joints gain up to 7% energy where it gained 4%.
+Bodies on joints
+keep the old projection: over 240 starts, leaving the overlap there changed neither their gaps
+nor the energy of the pile on ball joints, and the pile on hinges gained twice the energy (0.81% against
+0.40%, give or take 0.14).
+
+---
+
+## Piles that lean
+
+Some bent piles in slop still swayed or slid on the face manifold. It is the lean that does it, not the
+slop: settling through the slop leans the pile by about 10 mm, one that starts at its rest depth stands
+still, and one with speculative contacts sways the same way when it starts bent by 10 mm. A lean of
+3 mm dies out. Why a large lean feeds the sway and a small one doesn't was not found.
+
+Correcting less of the old overlap a step stops it, so the contact alpha is 0.95 now:
+
+| slop, face, bent by 1 mm | 0.90 | 0.93 | 0.95 (default) | 0.97 |
+|---|---:|---:|---:|---:|
+| 20 rows, 50 iterations | 72 | 5.7 | 2.3 | 2.2 |
+| 30 rows, 10 iterations | 156, slides | 29 | 3.5 | 2.7 |
+| 30 rows, 20 iterations | 39 | 2.6 | 1.1 | 0.1 |
+
+Legend: how far the pile swings out of its plane between 10 and 30 s, in mm, lower is better.
+
+It costs overlap, since a load needs twice as much of it at half the correction:
+
+| speculative, face | 0.90 | 0.95 |
+|---|---:|---:|
+| overlap under a box 1000 times heavier, 10 iterations | 0.51 | 1.02 |
+| same, 4 iterations | 0.85 | 1.70 |
+| stack of 10, 10 iterations | 0.05 | 0.14 |
+| same, 4 iterations | 0.29 | 0.93 |
+| same, 2 iterations | 0.34 | 2.2 |
+| same, 1 iteration | 11 | 51 |
+| pyramid, 4 iterations | 0.4 | 2.3 |
+| 5 noisy boxes | 0.8 | 2.7 |
+| box 0.05 m deep, time to come out, s | 0.05 | 0.27 |
+
+Legend: drift over 10 s and overlap in mm but where named, lower is better.
+
+The noisy boxes wander back and forth by a few mm rather than creep, at both values, and by 0.1 mm on
+the cap manifold. The free fall, slopes, slides, spins, rolling, bounces, tipping, joints and springs come out the
+same, and so do the chains that touch things, over 240 to 480 starts of the tangled ones. A box 0.5 m deep
+still comes out without a jump.
+
+One older fault showed on the way: a hanging chain of hinges folded over itself gains more than 10% energy
+in 1 to 2% of its starts, and up to 41%, whatever the contact alpha.
 
 ---
 

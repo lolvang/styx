@@ -116,7 +116,9 @@ namespace solver {
     // mostly the weight it holds. It also holds the push that corrected an error, though, and
     // carrying more than 0.91 lets a tall pile sway further each time until it slips (0.95 after
     // 20 s, 0.92 at 50 iterations).
-    fp64 contact_alpha = 0.9, friction_alpha = -1, joint_alpha = 0.8, warm_alpha = 0.9;
+    // The contact share is 0.95, not 0.9, for piles that lean by about 10 mm: correcting more of
+    // the overlap a step kept them swaying. It doubles the overlap a load rests on (held_overlap)
+    fp64 contact_alpha = 0.95, friction_alpha = -1, joint_alpha = 0.8, warm_alpha = 0.9;
     // the carried share by the iteration count, 1 - 1 / iterations, and warm_alpha the most of it
     // (below 0: no most): few iterations cannot rebuild a stale carried force. The weight not
     // carried comes from the overlap the projection leaves (held_overlap)
