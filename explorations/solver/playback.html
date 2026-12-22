@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chains against their exact motion</title>
+<style>
+  :root { --bg: #f5f6f8; --panel: #fff; --ink: #1d2330; --dim: #667085; --edge: #d5d9e2; --chain: #1f5fd0; --ghost: #b9bfcc; --weight: #c2571a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171d; --panel: #1c2028; --ink: #e8ebf1; --dim: #98a2b3; --edge: #323844; --chain: #7fb0ff; --ghost: #535c6d; --weight: #f0935a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 1; background: var(--bg); border-bottom: 1px solid var(--edge); padding: 10px 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+  #picks { margin-top: 6px; }
+  button, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 10px; }
+  button { cursor: pointer; min-width: 72px; }
+  label { white-space: nowrap; }
+  #time { flex: 1; min-width: 160px; }
+  #clock { font-variant-numeric: tabular-nums; min-width: 52px; }
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); gap: 12px; padding: 12px 16px; }
+  section { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; }
+  h2 { font-size: 14px; margin: 0; }
+  .read { color: var(--dim); font-variant-numeric: tabular-nums; min-height: 20px; }
+  canvas { display: block; width: 100%; aspect-ratio: 5 / 4; }
+  details { padding: 10px 16px 4px; color: var(--dim); max-width: 80ch; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <button id="play">Pause</button>
+    <button id="restart">Restart</button>
+    <label>Chain <select id="chain"></select></label>
+    <label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select></label>
+    <label><input type="checkbox" id="ghost" checked> Exact behind</label>
+    <label><input type="checkbox" id="trail"> Trail of the end</label>
+    <label><input type="checkbox" id="blind"> Hide names</label>
+    <input type="range" id="time" min="0" max="600" value="0" aria-label="Time">
+    <span id="clock"></span>
+  </div>
+</header>
+<details id="which">
+  <summary>Which runs to show</summary>
+  <div class="row" id="picks"></div>
+</details>
+<main id="panels"></main>
+<details>
+  <summary>What the numbers mean</summary>
+  <p>Off: the links' average distance from the exact motion, in % of the chain's length (its longest branch's). Lower is
+  better, but chains are chaotic: after some seconds even a tiny difference grows large, so later on
+  judge how the motion looks. Energy: its change since the start, in % of what the chain can lose; 0 is
+  right.</p>
+  <p>Hide names shuffles the panels and hides the names, the numbers and the exact motion behind, until
+  you untick it. Space plays and pauses; the left and right arrows step one frame.</p>
+</details>
+<script>
+const chains = /*CHAINS*/[];
+const byId = id => document.getElementById(id);
+const unpack = text => new Int16Array(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer);
+for (const chain of chains) {
+  for (const run of chain.runs) {
+    run.poses = unpack(run.poses);
+    run.energy = unpack(run.energy);
+  }
+}
+const names = chains[0].runs.map(r => r.name);
+const shown = new Set(names.filter(n =>
+  n === "exact" || n.startsWith("soft") || n === "implicit Euler, 60 x 10" ||
+  n === "implicit Euler, restored, at most 0.2" || n === "free 4 (the default)" ||
+  n === "BDF2 tree, 60 x 10, restored, at most 0.2"));
+let chain = chains.findIndex(c => c.links === 5 && c.heavy === 1);
+let time = 0, playing = true, panels = [], last = null;
+const frames = chains[0].runs[0].energy.length;
+
+chains.forEach((c, i) => {
+  const text = `${c.name || `${c.links} link${c.links > 1 ? "s" : ""}`}, ${c.heavy > 1 ? "end " + c.heavy + "x heavier" : "equal"}`;
+  byId("chain").add(new Option(text, i, false, i === chain));
+});
+for (const name of names) {
+  const pick = document.createElement("label"), box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = shown.has(name);
+  box.onchange = () => { box.checked ? shown.add(name) : shown.delete(name); build(); };
+  pick.append(box, " " + name);
+  byId("picks").append(pick);
+}
+
+function build() {
+  const blind = byId("blind").checked;
+  let runs = chains[chain].runs.filter(r => shown.has(r.name));
+  if (blind) {
+    for (let i = runs.length - 1; i > 0; --i) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [runs[i], runs[j]] = [runs[j], runs[i]];
+    }
+  }
+  byId("which").hidden = blind;
+  byId("ghost").disabled = blind;
+  panels = runs.map((run, i) => {
+    const section = document.createElement("section"), title = document.createElement("h2");
+    const read = document.createElement("div"), canvas = document.createElement("canvas");
+    title.textContent = blind ? String.fromCharCode(65 + i) : run.name;
+    read.className = "read";
+    section.append(title, read, canvas);
+    return { run, section, read, canvas };
+  });
+  byId("panels").replaceChildren(...panels.map(p => p.section));
+  draw();
+}
+
+function drawChain(g, run, links, frame, scale, colour, weight) {
+  g.strokeStyle = colour;
+  g.lineCap = "round";
+  for (let i = 0; i < links; ++i) {
+    const at = (frame * links + i) * 3, a = run.poses[at + 2] / 1e4;
+    const x = run.poses[at] / 1000, y = run.poses[at + 1] / 1000;
+    const dx = Math.cos(a) * 0.5, dy = Math.sin(a) * 0.5;
+    g.lineWidth = Math.max(2, 0.1 * scale);
+    if (weight && i === links - 1) {
+      g.strokeStyle = weight;
+      g.lineWidth = Math.max(5, 0.2 * scale);
+    }
+    g.beginPath();
+    g.moveTo((x - dx) * scale, -(y - dy) * scale);
+    g.lineTo((x + dx) * scale, -(y + dy) * scale);
+    g.stroke();
+  }
+}
+
+function endOf(run, links, up, frame) {
+  // the far end of the last link: its centre and half of it, away from the link it hangs from (up)
+  const at = (frame * links + links - 1) * 3, a = run.poses[at + 2] / 1e4;
+  const x = run.poses[at] / 1000, y = run.poses[at + 1] / 1000;
+  const from = (frame * links + up) * 3;
+  const px = up >= 0 ? run.poses[from] / 1000 : 0, py = up >= 0 ? run.poses[from + 1] / 1000 : 0;
+  const ex = Math.cos(a) * 0.5, ey = Math.sin(a) * 0.5;
+  // the joint is the end half a link from the link before (or from the anchor, at 0)
+  const reach = up >= 0 ? 0.5 : 0;
+  const one = Math.abs(Math.hypot(x + ex - px, y + ey - py) - reach);
+  const two = Math.abs(Math.hypot(x - ex - px, y - ey - py) - reach);
+  return one > two ? [x + ex, y + ey] : [x - ex, y - ey];
+}
+
+function draw() {
+  const c = chains[chain], links = c.links, exact = c.runs[0];
+  const frame = Math.min(frames - 1, Math.floor(time * 60 + 1e-6));
+  const blind = byId("blind").checked, ghost = byId("ghost").checked && !blind;
+  const style = getComputedStyle(document.documentElement), colour = n => style.getPropertyValue(n).trim();
+  byId("time").value = frame;
+  byId("clock").textContent = (frame / 60).toFixed(2) + " s";
+  for (const { run, read, canvas } of panels) {
+    const ratio = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+      canvas.width = Math.round(w * ratio);
+      canvas.height = Math.round(h * ratio);
+    }
+    const g = canvas.getContext("2d"), scale = Math.min(w / 2.1, h / 1.68) / c.length;
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    g.clearRect(0, 0, w, h);
+    g.translate(w / 2, 0.6 * c.length * scale);
+    if (ghost && run !== exact) {
+      drawChain(g, exact, links, frame, scale, colour("--ghost"));
+    }
+    if (byId("trail").checked) {
+      g.strokeStyle = colour("--dim");
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let f = Math.max(0, frame - 90); f <= frame; ++f) {
+        const [x, y] = endOf(run, links, c.parent[links - 1], f);
+        g.lineTo(x * scale, -y * scale);
+      }
+      g.stroke();
+    }
+    drawChain(g, run, links, frame, scale, colour("--chain"), c.heavy > 1 ? colour("--weight") : null);
+    g.fillStyle = colour("--ink");
+    g.beginPath();
+    g.arc(0, 0, 4, 0, 2 * Math.PI);
+    g.fill();
+    if (blind) {
+      read.textContent = "";
+      continue;
+    }
+    let square = 0;
+    for (let i = 0; i < links; ++i) {
+      const at = (frame * links + i) * 3;
+      square += (run.poses[at] - exact.poses[at]) ** 2 + (run.poses[at + 1] - exact.poses[at + 1]) ** 2;
+    }
+    const off = Math.sqrt(square / links) / 1000 / c.length * 100;
+    read.textContent = `off ${off.toFixed(1)} % · energy ${(run.energy[frame] / 10).toFixed(1)} %`;
+  }
+}
+
+function play(on) {
+  playing = on;
+  if (on && time * 60 >= frames - 1) {
+    time = 0;
+  }
+  byId("play").textContent = playing ? "Pause" : "Play";
+}
+
+function tick(now) {
+  if (last !== null && playing) {
+    time += Math.min(0.1, (now - last) / 1000) * Number(byId("speed").value);
+    if (time * 60 >= frames - 1) {
+      time = (frames - 1) / 60;
+      play(false);
+    }
+    draw();
+  }
+  last = now;
+  requestAnimationFrame(tick);
+}
+
+byId("play").onclick = () => play(!playing);
+byId("restart").onclick = () => { time = 0; play(true); draw(); };
+byId("chain").onchange = e => { chain = Number(e.target.value); time = 0; play(true); build(); };
+byId("time").oninput = e => { play(false); time = Number(e.target.value) / 60; draw(); };
+byId("blind").onchange = build;
+byId("ghost").onchange = byId("trail").onchange = draw;
+window.onresize = draw;
+document.addEventListener("keydown", e => {
+  if (["SELECT", "INPUT", "BUTTON"].includes(e.target.tagName)) {
+    return;
+  }
+  if (e.key === " ") {
+    e.preventDefault();
+    play(!playing);
+  } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    play(false);
+    time = Math.max(0, Math.min(frames - 1, Math.round(time * 60) + (e.key === "ArrowLeft" ? -1 : 1))) / 60;
+    draw();
+  }
+});
+build();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

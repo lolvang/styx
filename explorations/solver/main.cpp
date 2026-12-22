@@ -16,6 +16,7 @@
 // rows (hulls on the ground), runs it alone; none runs them all. "quick" shortens the runs and the
 // pyramid (for a smoke test); "soft" or "avbd" runs one solver core only. The other options are
 // listed in the README.
+#define _CRT_SECURE_NO_WARNINGS // fopen on MSVC
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -259,6 +260,7 @@ namespace {
     uint32      iterations;
     bool        tree, bdf2, energy_momentum;
     fp64 restore;
+    uint32 free_iterations;
   };
 
   // How a run compares with the exact motion, frame by frame at 60 Hz.
@@ -273,7 +275,10 @@ namespace {
 
   const fp64 truth_seconds = 10;
 
-  truth_score score_of( const chain_frame *run, const chain_frame *truth, uint32 links ) {
+  // `length` is the most links between the anchor and an end, for the errors' shares.
+  truth_score score_of(
+    const chain_frame *run, const chain_frame *truth, uint32 links, uint32 length
+  ) {
     truth_score  t      = {};
     const uint32 frames = uint32( truth_seconds * 60 + 0.5 );
     const fp64   spans[3] = { 1, 2, 4 };
@@ -285,7 +290,7 @@ namespace {
         const vec3 d = run[f].centre[i] - truth[f].centre[i];
         square += dot( d, d ) / links;
       }
-      const fp64 off = 100 * std::sqrt( square ) / links;
+      const fp64 off = 100 * std::sqrt( square ) / length;
       for( int k = 0; k < 3; ++k ) {
         if( f <= spans[k] * 60 ) {
           t.error[k] += off / ( spans[k] * 60 );
@@ -319,24 +324,76 @@ namespace {
   // The exact motion's own checks, against results known from elsewhere.
   void run_truth_checks() {
     const fp64 h       = 1 / ( 60.0 * 256 );
-    const vec3 release = check_release(), two = check_kept( 2, h ), ten = check_kept( 10, h );
+    const vec3 release = check_release(), two = check_kept( 2, nullptr, h ),
+               ten = check_kept( 10, nullptr, h );
+    // three links, then branches of four and three, the last with one of its own
+    const uint32 parent[10] = { truth_anchor, 0, 1, 2, 3, 4, 5, 2, 7, 7 };
+    const vec3   branched   = check_kept( 10, parent, h );
     std::printf(
       "\n### The exact motion against known results\n\nbar's period / law, less 1: %.2e\n"
       "two bars' release / law, less 1: %.2e, %.2e\nrope's frequency / law, 4, 8, 16, 32 links: "
       "%.6f, %.6f, %.6f, %.6f\nenergy, angular momentum moved, 2 links: %.2e, %.2e; 10 links: "
-      "%.2e, %.2e\n",
+      "%.2e, %.2e; 10 links with branches: %.2e, %.2e\ntwin branches from a chain twice as heavy "
+      "there, radians: %.2e\n",
       check_period( h ) - 1, release.x - 1, release.y - 1, check_rope( 4, h ), check_rope( 8, h ),
-      check_rope( 16, h ), check_rope( 32, h ), two.x, two.y, ten.x, ten.y
+      check_rope( 16, h ), check_rope( 32, h ), two.x, two.y, ten.x, ten.y,
+      branched.x, branched.y, check_twins( h )
     );
   }
 
-  void run_truth( int links, fp64 heavy ) {
+  // record=FILE: the truth scene's runs frame by frame, for playback.py
+  FILE *record = nullptr;
+
+  // A line with the run's name, then one per frame: the energy's change in % of what the chain can
+  // lose, and each link's centre (mm) and angle (1e-4 radians).
+  void record_run( const char *name, const chain_frame *run, uint32 links, fp64 drop ) {
+    if( record == nullptr ) {
+      return;
+    }
+    std::fprintf( record, "run %s\n", name );
+    for( uint32 f = 0; f <= uint32( truth_seconds * 60 + 0.5 ); ++f ) {
+      const fp64 gain =
+        run[f].kinetic + run[f].potential - run[0].kinetic - run[0].potential;
+      std::fprintf( record, "%.1f", 100 * gain / drop );
+      for( uint32 i = 0; i < links; ++i ) {
+        std::fprintf(
+          record, " %.0f %.0f %.0f", 1000 * run[f].centre[i].x, 1000 * run[f].centre[i].y,
+          1e4 * std::remainder( run[f].angle[i], 2 * 3.14159265358979323846 )
+        );
+      }
+      std::fprintf( record, "\n" );
+    }
+  }
+
+  // The shape's links as capsules joined by ball joints, its anchor the world's first body.
+  void scene_shape( sim &s, const chain_shape &c, mem::arena_ref scratch ) {
+    const vec3   start( 0, 25, 0 );
+    const uint32 anchor      = add_body( s.w, make_sphere( start, 0.05 ), 0, scratch );
+    s.w.bodies[anchor].group = 1;
+    vec3 ends[truth_links_most];
+    for( uint32 i = 0; i < c.links; ++i ) {
+      const uint32 up   = c.parent[i];
+      const vec3   from = up == truth_anchor ? start : ends[up];
+      const vec3   along( std::cos( c.angle[i] ), std::sin( c.angle[i] ), 0 );
+      const quat   turn    = quat::rotation_z( 3.14159265358979323846 / 2 + c.angle[i] );
+      const fp64   density = i + 1 == c.links ? 1000 * c.heavy : 1000;
+      const uint32 b =
+        add_body( s.w, make_segment( from + along * 0.5, turn, 0.4, 0.1 ), density, scratch );
+      s.w.bodies[b].group = 1;
+      add_joint( s.j, s.w, up == truth_anchor ? anchor : anchor + 1 + up, b, from );
+      ends[i] = from + along;
+    }
+  }
+
+  void run_truth( const chain_shape &c ) {
     const truth_setup setups[] = {
       { "soft step, 60 Hz x 4 substeps", solver_soft, 60, 0 },
       { "implicit Euler, 60 x 10", solver_avbd, 60, 10 },
       { "restored, at most 0.05", solver_avbd, 60, 10, false, false, false, 0.05 },
       { "restored, at most 0.2", solver_avbd, 60, 10, false, false, false, 0.2 },
+      { "restored, at most 0.4", solver_avbd, 60, 10, false, false, false, 0.4 },
       { "restored, at most 1", solver_avbd, 60, 10, false, false, false, 1 },
+      { "free 4 (the default)", solver_avbd, 60, 10, false, false, false, 0.2, 4 },
       { "BDF2 tree, 60 x 10", solver_avbd, 60, 10, true, true },
       { "same, restored, at most 0.2", solver_avbd, 60, 10, true, true, false, 0.2 },
       { "BDF2 tree, 240 x 3, restored, at most 0.2", solver_avbd, 240, 3, true, true, false, 0.2 },
@@ -349,36 +406,52 @@ namespace {
     fp64         drop = 0;
     for( int k = 0; k < 3; ++k ) {
       sim s = make_sim( 32, 256, manifold_kind_face, arena );
-      scene_chain( s, links, heavy, scratch );
-      truth_chain c = make_truth_chain( s.w, 1, uint32( links ), k == 2 ? 0.1 / 57.29578 : 0 );
+      scene_shape( s, c, scratch );
+      truth_chain exact = make_truth_chain( s.w, 1, c.parent, c.links, 0 );
+      for( uint32 i = 0; i < c.links; ++i ) {
+        exact.now.angle[i] = c.angle[i] + ( k == 2 ? 0.1 / 57.29578 : 0 );
+      }
       truths[k]     = arena.push_array<chain_frame>( frames + 1 );
-      truths[k][0]  = frame_of( c, -s.w.gravity.y );
+      truths[k][0]  = frame_of( exact, -s.w.gravity.y );
       const uint32 n = k == 1 ? 512 : 256;
       for( uint32 f = 1; f <= frames; ++f ) {
         for( uint32 i = 0; i < n; ++i ) {
-          step_truth( c, 1 / ( 60.0 * n ) );
+          step_truth( exact, 1 / ( 60.0 * n ) );
         }
-        truths[k][f] = frame_of( c, -s.w.gravity.y );
+        truths[k][f] = frame_of( exact, -s.w.gravity.y );
       }
       if( k == 0 ) {
-        for( int i = 0; i < links; ++i ) {
-          drop += c.mass[i] * -s.w.gravity.y * ( i + 0.5 );
+        for( uint32 i = 0; i < c.links; ++i ) {
+          drop += exact.mass[i] * -s.w.gravity.y * ( c.depth[i] - 0.5 );
         }
       }
     }
+    if( c.name == nullptr ) {
+      std::printf( "\n### A chain of %u links", c.links );
+    } else {
+      std::printf( "\n### %s", c.name );
+    }
     std::printf(
-      "\n### A chain of %d links, the last %.0f times the others, against its exact motion\n\n"
+      ", the last %.0f times the others, against its exact motion\n\n"
       "| run | error 0-1 s %% | error 0-2 s %% | error 0-4 s %% | within 5 %% for s | height %% | "
       "swing %% | inner %% | energy %% | worst gap mm "
       "| ms per frame |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
-      links, heavy
+      c.heavy
     );
     const char *names[3] = {
       "exact", "exact, half the step", "exact, started 0.1 degrees off"
     };
     for( int k = 0; k < 3; ++k ) {
-      truth_row( names[k], score_of( truths[k], truths[0], uint32( links ) ), drop, 0, 0, false );
+      truth_row( names[k], score_of( truths[k], truths[0], c.links, c.length ), drop, 0, 0, false );
     }
+    if( record != nullptr ) {
+      std::fprintf( record, "chain %u %.0f %u ", c.links, c.heavy, c.length );
+      for( uint32 i = 0; i < c.links; ++i ) {
+        std::fprintf( record, "%s%d", i > 0 ? "," : "", int32( c.parent[i] ) );
+      }
+      std::fprintf( record, " %s\n", c.name != nullptr ? c.name : "" );
+    }
+    record_run( "exact", truths[0], c.links, drop );
     chain_frame       *run        = arena.push_array<chain_frame>( frames + 1 );
     const avbd_options saved      = avbd_overrides;
     const fp64         saved_rate = step_rate;
@@ -392,23 +465,253 @@ namespace {
       avbd_overrides.trapezoid  = t.energy_momentum;
       avbd_overrides.shake = avbd_overrides.shake_average = t.energy_momentum;
       avbd_overrides.restore                              = t.restore;
+      avbd_overrides.free_iterations = t.free_iterations;
       sim s = make_sim( 32, 256, manifold_kind_face, arena );
       apply_mode( s );
-      scene_chain( s, links, heavy, scratch );
-      run[0]     = frame_of( s.w, 0, uint32( links ) );
+      scene_shape( s, c, scratch );
+      run[0]     = frame_of( s.w, 0, c.links );
       fp64 worst = 0;
       for( uint32 f = 1; f <= frames; ++f ) {
         for( uint32 i = 0; i < uint32( t.rate / 60 + 0.5 ); ++i ) {
           step( s, scratch );
           worst = std::fmax( worst, joint_gap_mm( s ) );
         }
-        run[f] = frame_of( s.w, 0, uint32( links ) );
+        run[f] = frame_of( s.w, 0, c.links );
       }
-      truth_row( t.name, score_of( run, truths[0], uint32( links ) ), drop, worst,
+      record_run( t.name, run, c.links, drop );
+      truth_row( t.name, score_of( run, truths[0], c.links, c.length ), drop, worst,
         solver_ms( s ) * t.rate / 60, true );
     }
     avbd_overrides = saved;
     step_rate      = saved_rate;
+  }
+
+  // Chains that branch, and beside each the chain of its length without branches: all level at the
+  // start but the second branch, which hangs down (two alike would move as one).
+  void run_branches() {
+    const fp64 down = -3.14159265358979323846 / 2, ratios[2] = { 1, 100 };
+    for( int r = 0; r < 2; ++r ) {
+      const uint32 trunks[3] = { 3, 5, 5 }, first[3] = { 3, 5, 5 }, second[3] = { 3, 5, 1 };
+      const char  *names[3]  = {
+        "3 links, then branches of 3 and 3", "5 links, then branches of 5 and 5",
+        "5 links, then branches of 5 and 1"
+      };
+      for( int k = 0; k < 3; ++k ) {
+        chain_shape c      = {};
+        c.name             = names[k];
+        c.heavy            = ratios[r];
+        const uint32 split = add_links( c, truth_anchor, trunks[k], 0 );
+        add_links( c, split, first[k], 0 );
+        add_links( c, split, second[k], down );
+        run_truth( c );
+      }
+      // every link carries two, 1 + 2 + 4 + 8
+      chain_shape c = {};
+      c.name        = "4 levels, two links from every end";
+      c.heavy       = ratios[r];
+      add_links( c, truth_anchor, 1, 0 );
+      for( uint32 i = 0; i < 7; ++i ) {
+        add_links( c, i, 1, c.angle[i] + 0.5 );
+        add_links( c, i, 1, c.angle[i] - 0.7 );
+      }
+      run_truth( c );
+      if( r == 0 ) {
+        chain_shape plain = {};
+        plain.heavy       = 1;
+        add_links( plain, truth_anchor, 6, 0 );
+        run_truth( plain );
+      }
+    }
+  }
+
+  // ---- Chains that touch things ----
+
+  // A chain of 1 m capsules from p along +x, hanging from a static anchor at p or loose; the
+  // last link `heavy` times the others' density. Returns the body before its first link.
+  uint32 add_chain(
+    sim &s, const vec3 &p, int links, fp64 heavy, bool anchored, uint32 group, mem::arena_ref scratch
+  ) {
+    const quat   level  = quat::rotation_z( 3.14159265358979323846 / 2 );
+    const uint32 before = s.w.count - 1;
+    uint32       prev   = 0;
+    if( anchored ) {
+      prev                   = add_body( s.w, make_sphere( p, 0.05 ), 0, scratch );
+      s.w.bodies[prev].group = group;
+    }
+    for( int i = 0; i < links; ++i ) {
+      const fp64   density = i == links - 1 ? 1000 * heavy : 1000;
+      const vec3   centre  = p + vec3( 0.5 + i, 0, 0 );
+      const uint32 b       = add_body( s.w, make_segment( centre, level, 0.4, 0.1 ), density, scratch );
+      s.w.bodies[b].group = group;
+      if( i > 0 || anchored ) {
+        add_joint( s.j, s.w, prev, b, p + vec3( i, 0, 0 ) );
+      }
+      prev = b;
+    }
+    return anchored ? before + 1 : before;
+  }
+
+  struct touch_setup {
+    const char *name;
+    solver_kind solver;
+    uint32      free_iterations;
+    bool        tree, bdf2;
+    fp64        restore;
+  };
+
+  const uint32 touch_scenes              = 4;
+  const char  *touch_names[touch_scenes] = {
+    "a stack of 10 beside 4 free chains of 5", "10 links swung into the ground",
+    "5 links, the end 20 times heavier, into a stack of 5", "a loose chain of 10 dropped"
+  };
+
+  // One run of a touch scene.
+  struct touch_score {
+    fp64 gap, last_gap; // mm, the worst and at the end
+    fp64 depth;         // the deepest overlap, mm
+    fp64 rise;          // the most the energy climbed above an earlier low, % of the start's
+    fp64 off;           // scene 0: the first chain's distance from its exact motion, %
+    fp64 stack;         // scene 0: how far the top box moved, mm
+    fp64 ms;
+  };
+
+  touch_score run_touch_once( uint32 scene, const touch_setup &t, uint32 variant ) {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    const avbd_options saved       = avbd_overrides;
+    solver_now                     = t.solver;
+    avbd_overrides.free_iterations = t.free_iterations;
+    avbd_overrides.tree_solve      = t.tree;
+    avbd_overrides.bdf2            = t.bdf2;
+    avbd_overrides.restore         = t.restore;
+    sim s                          = make_sim( 64, 1024, manifold_kind_face, arena );
+    apply_mode( s );
+    avbd_overrides = saved;
+    add_ground( s, scratch );
+    // the chain's start moves a little from variant to variant
+    const vec3 shift( 0.011 * variant, 0.017 * variant, 0 );
+    uint32     top = 0, anchor = 0;
+    if( scene == 0 || scene == 2 ) {
+      for( int i = 0; i < ( scene == 0 ? 10 : 5 ); ++i ) {
+        const vec3 centre( scene == 0 ? -10 : 0, 0.5 + i, 0 );
+        top = add_body(
+          s.w, make_box( centre, quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
+        );
+      }
+    }
+    switch( scene ) {
+      case 0: {
+        for( int i = 0; i < 4; ++i ) {
+          const uint32 a =
+            add_chain( s, vec3( 0, 20, 5 * i ), 5, 1, true, uint32( i + 1 ), scratch );
+          anchor = i == 0 ? a : anchor;
+        }
+      } break;
+      case 1: {
+        anchor = add_chain( s, vec3( 0, 6, 0 ) + shift, 10, 1, true, 1, scratch );
+      } break;
+      case 2: {
+        anchor = add_chain( s, vec3( 1, 7, 0 ) + shift, 5, 20, true, 1, scratch );
+      } break;
+      case 3: {
+        anchor = add_chain( s, vec3( 0, 3, 0 ) + shift, 10, 1, false, 1, scratch );
+      } break;
+    }
+    truth_chain exact = {};
+    if( scene == 0 ) {
+      exact = make_truth_chain( s.w, anchor + 1, nullptr, 5, 0 );
+    }
+    touch_score  score = {};
+    const fp64   e0    = energy( s.w );
+    fp64         low   = e0;
+    vec3         place( 0, 0, 0 );
+    const uint32 total = steps_of( 10 );
+    for( uint32 f = 1; f <= total; ++f ) {
+      step( s, scratch );
+      const fp64 e          = energy( s.w );
+      low                   = std::fmin( low, e );
+      score.rise            = std::fmax( score.rise, 100 * ( e - low ) / e0 );
+      score.gap             = std::fmax( score.gap, joint_gap_mm( s ) );
+      const contact_set &cs = s.c[s.current];
+      for( uint32 i = 0; i < cs.count && f > steps_of( 0.1 ); ++i ) {
+        score.depth = std::fmax( score.depth, depth_mm( s, cs.items[i].a, cs.items[i].b ) );
+      }
+      if( scene == 0 && f <= steps_of( 4 ) ) {
+        for( int k = 0; k < 256; ++k ) {
+          step_truth( exact, s.dt / 256 );
+        }
+        const chain_frame should = frame_of( exact, 10 ), is = frame_of( s.w, anchor, 5 );
+        fp64              square = 0;
+        for( uint32 i = 0; i < 5; ++i ) {
+          const vec3 d = is.centre[i] - should.centre[i];
+          square += dot( d, d ) / 5;
+        }
+        score.off += 100 * std::sqrt( square ) / 5 / steps_of( 4 );
+      }
+      if( scene == 0 && f == steps_of( 2 ) ) {
+        place = s.w.bodies[top].position;
+      }
+    }
+    if( scene == 0 ) {
+      score.stack = 1000 * len( s.w.bodies[top].position - place );
+    }
+    score.last_gap = joint_gap_mm( s );
+    score.ms       = solver_ms( s );
+    return score;
+  }
+
+  void run_touch() {
+    const touch_setup setups[] = {
+      { "soft step", solver_soft, 0, false, false, 0 },
+      { "implicit Euler, not restored", solver_avbd, 0, false, false, 0 },
+      { "implicit Euler", solver_avbd, 0, false, false, 0.2 },
+      { "implicit Euler, tree solve", solver_avbd, 0, true, false, 0.2 },
+      { "free 4, touching implicit Euler", solver_avbd, 4, false, false, 0.2 },
+      { "free 4, touching implicit Euler with tree solve", solver_avbd, 4, true, false, 0.2 },
+      { "BDF2 with tree solve", solver_avbd, 0, true, true, 0.2 },
+    };
+    const uint32 variants = 24;
+    std::printf(
+      "\n### Chains that touch things\n\nOver 10 s, from %u starts a little apart (the first scene "
+      "from one): the mean over the starts, and the worst of them where it says most. Gap: the "
+      "joints' largest over the run, in mm, and at its end. Depth: the deepest overlap of any "
+      "contact after 0.1 s, in mm. Rise: the most the energy climbed above an earlier low, in %% of "
+      "what it started with (nothing here adds energy). Free: 4 is free_iterations, for the trees "
+      "that touch nothing. Lower is better for all.\n",
+      variants
+    );
+    for( uint32 scene = 0; scene < touch_scenes; ++scene ) {
+      std::printf(
+        "\n%s\n\n| setup | gap mm | most | end gap mm | depth mm | most | rise %% | most | solver ms "
+        "|\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        touch_names[scene]
+      );
+      for( const touch_setup &t : setups ) {
+        const uint32 runs = scene == 0 ? 1 : variants;
+        touch_score  mean = {}, most = {};
+        for( uint32 v = 0; v < runs; ++v ) {
+          const touch_score r = run_touch_once( scene, t, v );
+          mean.gap += r.gap / runs;
+          mean.last_gap += r.last_gap / runs;
+          mean.depth += r.depth / runs;
+          mean.rise += r.rise / runs;
+          mean.ms += r.ms / runs;
+          mean.off += r.off / runs;
+          mean.stack += r.stack / runs;
+          most.gap   = std::fmax( most.gap, r.gap );
+          most.depth = std::fmax( most.depth, r.depth );
+          most.rise  = std::fmax( most.rise, r.rise );
+        }
+        std::printf(
+          "| %s | %.1f | %.1f | %.2f | %.1f | %.1f | %.2f | %.2f | %.3f |", t.name, mean.gap,
+          most.gap, mean.last_gap, mean.depth, most.depth, mean.rise, most.rise, mean.ms
+        );
+        if( scene == 0 ) {
+          std::printf( " chain off %.2f %%, stack moved %.3f mm |", mean.off, mean.stack );
+        }
+        std::printf( "\n" );
+      }
+    }
   }
 
   // ---- Hinges ----
@@ -1157,6 +1460,10 @@ namespace {
       overrides.substeps = n;
     } else {
       avbd_overrides.iterations = n;
+      // free joint trees too, or the count would say nothing about the chain
+      if( avbd_overrides.free_iterations > 0 ) {
+        avbd_overrides.free_iterations = n;
+      }
     }
   }
 
@@ -1314,6 +1621,9 @@ namespace {
     for( int i = 0; i < 6; ++i ) {
       avbd_options o = avbd_overrides;
       o.iterations   = counts[i];
+      if( o.free_iterations > 0 ) {
+        o.free_iterations = counts[i];
+      }
       char label[16];
       std::snprintf( label, sizeof( label ), "%u", counts[i] );
       print_avbd_measures( label, measure_avbd( o ) );
@@ -1335,7 +1645,7 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack",  "pyramid", "truth", "chain",  "ratio",
+  const char *scene_names[] = { "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
                                 "slope",  "slide",  "whirl",   "roll",   "hinge",
                                 "spring", "piles",  "overlap", "bounce", "hulls",
                                 "rows",   "params", "sweep",   "fair" };
@@ -1605,6 +1915,9 @@ int main( int argc, char **argv ) {
       avbd_overrides.trapezoid  = true;
       avbd_overrides.theta_beta = std::atof( argv[i] + 5 );
     }
+    if( std::strncmp( argv[i], "free=", 5 ) == 0 ) {
+      avbd_overrides.free_iterations = uint32( std::atoi( argv[i] + 5 ) );
+    }
     if( std::strncmp( argv[i], "restore=", 8 ) == 0 ) {
       avbd_overrides.restore = std::atof( argv[i] + 8 );
     }
@@ -1713,9 +2026,9 @@ int main( int argc, char **argv ) {
   }
   std::printf(
     "## The soft step and AVBD\n\nsoft: Box3D's soft step at 60 Hz with 4 substeps; contacts at "
-    "30 Hz, damping ratio 10. avbd: one step at 60 Hz, %u iterations, the %s parameters (alpha: "
+    "30 Hz, damping ratio 10. avbd: one step at 60 Hz, %u iterations (%u by BDF2 for free joint trees), the %s parameters (alpha: "
     "contact %g, friction %g, joint %g, warm %s, joint warm %s; beta %g)%s%s.\n",
-    ao.iterations, avbd_params_name( ao.params ), alpha_or( ao.contact_alpha, ao ),
+    ao.iterations, ao.free_iterations, avbd_params_name( ao.params ), alpha_or( ao.contact_alpha, ao ),
     alpha_or( ao.friction_alpha, ao ), alpha_or( ao.joint_alpha, ao ), warm, joint_warm,
     ao.params == avbd_params_derived ? ao.beta_scale : ao.beta,
     ao.post_stabilise ? ", post stabilised" : "", projected
@@ -1896,16 +2209,41 @@ int main( int argc, char **argv ) {
   }
   // Only when named: the chain against its exact motion
   for( int i = 1; i < argc; ++i ) {
+    if( std::strncmp( argv[i], "record=", 7 ) == 0 ) {
+      record = std::fopen( argv[i] + 7, "w" );
+      if( record == nullptr ) {
+        std::printf( "can't write %s\n", argv[i] + 7 );
+        return 1;
+      }
+    }
+  }
+  for( int i = 1; i < argc; ++i ) {
     if( std::strcmp( argv[i], "truth" ) == 0 ) {
       run_truth_checks();
       const int  links[5]  = { 1, 2, 5, 10, 20 };
       const fp64 ratios[2] = { 1, 100 };
       for( int r = 0; r < 2; ++r ) {
         for( int k = 0; k < 5; ++k ) {
-          run_truth( links[k], ratios[r] );
+          chain_shape c = {};
+          c.heavy       = ratios[r];
+          add_links( c, truth_anchor, uint32( links[k] ), 0 );
+          run_truth( c );
         }
       }
     }
+  }
+  for( int i = 1; i < argc; ++i ) {
+    if( std::strcmp( argv[i], "branch" ) == 0 ) {
+      run_branches();
+    }
+  }
+  for( int i = 1; i < argc; ++i ) {
+    if( std::strcmp( argv[i], "touch" ) == 0 ) {
+      run_touch();
+    }
+  }
+  if( record != nullptr ) {
+    std::fclose( record );
   }
   // Either or both solvers at the same cost
   if( wants( argc, argv, "fair" ) ) {

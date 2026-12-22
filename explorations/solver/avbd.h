@@ -64,6 +64,12 @@ namespace solver {
     // giving or taking at most this share of the group's kinetic energy per step. 0 turns it
     // off. A body without a joint is left alone.
     fp64 restore = 0.2;
+    // the iterations of a free joint tree, 0 for no difference: bodies joined only by ball joints
+    // and hinges with no contact, active limit or spring this step (the groups restoration keeps
+    // the energy of) step by BDF2 and are solved as one block (tree_solve), this many times,
+    // while the rest of the world takes all its iterations. BDF2 starts one free step after a
+    // touch, since its past must not reach across an impact. 4 is a first choice, not tuned.
+    uint32 free_iterations = 4;
     // the predicted angular velocity from Box3D's implicit gyroscopic step (for bodies far
     // enough from isotropic, as the soft step), not the angular velocity as it is
     bool gyroscopic = true;
@@ -1403,6 +1409,27 @@ namespace solver {
         }
       }
     }
+    // the free joint trees, for restoration and free_iterations; a free tree's joints carry the
+    // share of last step's multipliers that its own iterations call for
+    const uint32  free_count = std::min( o.free_iterations, o.iterations );
+    restore_start kept       = {};
+    if( o.restore > 0 || free_count > 0 ) {
+      kept = begin_restore( w, rows, n, scratch );
+    }
+    uint8 *is_free = scratch.push_array<uint8>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      is_free[i] = free_count > 0 && w.bodies[i].inverse_mass > 0 && kept.keeps[kept.group[i]];
+    }
+    if( free_count > 0 && o.joint_warm_by_iterations && o.joint_warm_alpha < 0 ) {
+      const fp64 own = 1 - 1.0 / fp64( free_count ), all = 1 - 1.0 / fp64( o.iterations );
+      for( uint32 i = 0; i < n; ++i ) {
+        if( ( is_free[rows[i].a] || is_free[rows[i].b] ) && all > 0 ) {
+          for( int k = 0; k < 3; ++k ) {
+            rows[i].lambda[k] *= own / all;
+          }
+        }
+      }
+    }
     // the midpoint bodies: none touching a contact or an active limit, spread over the rows
     uint8 *mid = scratch.push_array<uint8>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
@@ -1459,7 +1486,8 @@ namespace solver {
       }
       // scaled to the mass term's step: 2h/3 under BDF2, h/2 for midpoint bodies
       const fp64 mid_step = o.trapezoid ? h * std::sqrt( o.theta_beta ) : h / 2;
-      const fp64 row_step = mid[r.a] || mid[r.b] ? mid_step : o.bdf2 ? hm : h;
+      const bool second   = o.bdf2 || is_free[r.a] || is_free[r.b];
+      const fp64 row_step = mid[r.a] || mid[r.b] ? mid_step : second ? hm : h;
       set_row_stiffness( r, w, o, row_step, share );
       for( int side = 0; side < 2; ++side ) {
         for( int k = 0; k < 3; ++k ) {
@@ -1530,7 +1558,7 @@ namespace solver {
     uint32      *tree_body = scratch.push_array<uint32>( w.count + 1 );
     uint32      *tree_from = scratch.push_array<uint32>( w.count + 1 );
     uint32       trees = 0, in_trees = 0;
-    if( o.tree_solve ) {
+    if( o.tree_solve || free_count > 0 ) {
       uint8 *visited = scratch.push_array<uint8>( w.count );
       for( uint32 i = 0; i < w.count; ++i ) {
         visited[i] = 0;
@@ -1559,21 +1587,25 @@ namespace solver {
             tree_body[in_trees++] = j;
           }
         }
-        if( in_trees - start < 2 ) {
-          in_trees      = start; // a lone body stays in the sweep
+        if( is_free[root] ? false : !o.tree_solve || in_trees - start < 2 ) {
+          for( uint32 q = start; q < in_trees; ++q ) {
+            parent[tree_body[q]]  = never;
+            visited[tree_body[q]] = 2;
+          }
+          in_trees      = start; // a lone body, or a tree not to be solved as one, is swept
           visited[root] = 2;
           continue;
         }
         tree_from[trees++] = start;
       }
       tree_from[trees] = in_trees;
-      uint32 kept      = 0;
+      uint32 swept     = 0;
       for( uint32 q = 0; q < count; ++q ) {
         if( visited[order[q]] != 1 ) {
-          order[kept++] = order[q];
+          order[swept++] = order[q];
         }
       }
-      count = kept;
+      count = swept;
     }
     mat6   *tree_lhs = scratch.push_array<mat6>( in_trees + 1 );
     mat6   *tree_x   = scratch.push_array<mat6>( in_trees + 1 );
@@ -1594,7 +1626,7 @@ namespace solver {
     // those take implicit Euler for the step
     uint8 *smooth = scratch.push_array<uint8>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
-      smooth[i] = o.bdf2 && as.has_last[i] && !mid[i] ? 1 : 0;
+      smooth[i] = ( o.bdf2 || is_free[i] ) && as.has_last[i] && !mid[i] ? 1 : 0;
     }
     for( uint32 i = 0; i < n && o.bdf2; ++i ) {
       const avbd_row &r = rows[i];
@@ -1605,10 +1637,6 @@ namespace solver {
         smooth[r.a] = 0;
         smooth[r.b] = 0;
       }
-    }
-    restore_start kept = {};
-    if( o.restore > 0 ) {
-      kept = begin_restore( w, rows, n, scratch );
     }
     const fp64 g2 = dot( w.gravity, w.gravity );
     for( uint32 i = 0; i < w.count; ++i ) {
@@ -1665,6 +1693,9 @@ namespace solver {
       // moves back out to the leaves
       for( uint32 t = 0; t < trees; ++t ) {
         const uint32 from = tree_from[t], to = tree_from[t + 1];
+        if( is_free[tree_body[from]] && it >= free_count ) {
+          continue;
+        }
         for( uint32 q = from; q < to; ++q ) {
           const uint32      i  = tree_body[q];
           const body_system bs = body_system_of(
@@ -1739,6 +1770,10 @@ namespace solver {
           if( rows[i].kind == avbd_row_friction || rows[i].kind == avbd_row_rolling ) {
             set_friction_bounds( rows[i], rows + i - rows[i].back );
           }
+          // a free tree that is done keeps its joints' multipliers
+          if( it >= free_count && ( is_free[rows[i].a] || is_free[rows[i].b] ) ) {
+            continue;
+          }
           update_row( rows[i], eval_row( w, st, rows[i], alpha ) );
         }
       }
@@ -1771,7 +1806,8 @@ namespace solver {
           }
           as.last_moved[i]  = st.moved[i];
           as.last_turned[i] = st.turned[i];
-          as.has_last[i]    = 1;
+          // with free_iterations, a step that touched something is no past for BDF2
+          as.has_last[i] = free_count == 0 || is_free[i] ? 1 : 0;
         }
       }
     }
