@@ -23,6 +23,11 @@ namespace solver {
     // the share of the overlap past keep moved, below 1 so a contact stays a contact and the
     // solver still sees it (the owner's way from an earlier engine)
     fp64 share = 0.95;
+    // leave the overlap that holds a contact's load, as much as the solver says for the point's
+    // last force and stiffness (held_overlap in avbd.h): it stands in for the share of the force
+    // not carried over, and without it a resting pile falls again every step. Not for bodies on
+    // joints: it closed their gaps better but let tangled piles gain more energy
+    bool hold = true;
     // take back the speed gravity added over the distance moved: a body that fell d into
     // another spent about d / |v| inside it (at most a step) and gained g t, which a bounce would
     // return as height
@@ -35,6 +40,14 @@ namespace solver {
     // alone (avbd_options::joints_projected). 0 leaves joint errors to the solve
     fp64 joint_share = 0.95;
   };
+
+  // The overlap of a contact's point that holds its load, for load_share (held_overlap, a multiple
+  // of the point's last force over its stiffness); 0 for a point that carried nothing.
+  inline fp64 load_overlap( const contact_pair &c, uint32 k, fp64 load_share ) {
+    const point_impulse &p     = c.impulse[k];
+    const fp64           stiff = std::fmin( p.penalty[0], p.penalty_b[0] );
+    return stiff > 0 && p.lambda_n < 0 ? load_share * -p.lambda_n / stiff : 0;
+  }
 
   // Moves a contact's points with its bodies' moves da and db: the points with each body, the
   // distance by the change along the normal (B to A).
@@ -245,8 +258,8 @@ namespace solver {
   }
 
   inline void project_overlaps(
-    world &w, contact_set &cs, const joint_set &js, fp64 keep, const project_options &o, fp64 h,
-    mem::arena_ref scratch
+    world &w, contact_set &cs, const joint_set &js, fp64 keep, fp64 load_share,
+    const project_options &o, fp64 h, mem::arena_ref scratch
   ) {
     const fp64   share = o.share;
     const bool   speed = o.speed;
@@ -361,7 +374,7 @@ namespace solver {
       seen_b[order[q]] = moved[c.b];
       fp64 deepest     = 0;
       for( uint32 k = 0; k < c.m.count; ++k ) {
-        deepest = std::fmin( deepest, c.m.points[k].distance );
+        deepest = std::fmin( deepest, c.m.points[k].distance + load_overlap( c, k, load_share ) );
       }
       const fp64 overlap = ( -deepest - keep ) * share;
       if( overlap <= 0 ) {

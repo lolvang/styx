@@ -82,7 +82,10 @@ namespace solver {
     }
     if( s.solver == solver_avbd ? s.project.avbd : s.project.soft ) {
       const fp64 slop = s.solver == solver_avbd ? s.avbd.slop : s.options.slop;
-      project_overlaps( s.w, s.c[s.current], s.j, s.project.keep + slop, s.project, s.dt, scratch );
+      const fp64 held = s.solver == solver_avbd && s.project.hold ? held_overlap( s.avbd ) : 0;
+      project_overlaps(
+        s.w, s.c[s.current], s.j, s.project.keep + slop, held, s.project, s.dt, scratch
+      );
     }
     switch( s.solver ) {
       case solver_soft: {

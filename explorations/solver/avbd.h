@@ -113,14 +113,14 @@ namespace solver {
     // of a contact's overlap, of a sticking point's slide, and of a joint's or hinge's error left
     // for later steps, and the share of last step's multipliers carried into this one
     // With overlaps projected apart before the step (project.h) a contact's carried force is
-    // mostly the weight it holds, so contacts carry the same share at every iteration count. Not
-    // more than 0.91: the carried force also holds the push that corrected an error, and a tall
-    // pile then sways further each time until it slips (0.95 after 20 s, 0.92 at 50 iterations).
+    // mostly the weight it holds. It also holds the push that corrected an error, though, and
+    // carrying more than 0.91 lets a tall pile sway further each time until it slips (0.95 after
+    // 20 s, 0.92 at 50 iterations).
     fp64 contact_alpha = 0.9, friction_alpha = -1, joint_alpha = 0.8, warm_alpha = 0.9;
-    // the carried share by the iteration count, 1 - 1 / iterations (unless warm_alpha is set):
-    // few iterations cannot rebuild a stale carried force, many can use more of it; the default
-    // without projection before it
-    bool warm_by_iterations = false;
+    // the carried share by the iteration count, 1 - 1 / iterations, and warm_alpha the most of it
+    // (below 0: no most): few iterations cannot rebuild a stale carried force. The weight not
+    // carried comes from the overlap the projection leaves (held_overlap)
+    bool warm_by_iterations = true;
     // the carried share for joints and hinges, apart from contacts' (below 0: as contacts'): with
     // overlaps projected apart a contact's carried force is mostly the weight it holds, while a
     // joint's still holds the correction of its gap
@@ -180,10 +180,22 @@ namespace solver {
     if( o.post_stabilise ) {
       return o.gamma;
     }
-    if( o.warm_by_iterations && o.warm_alpha < 0 ) {
-      return ( 1 - 1.0 / fp64( o.iterations > 0 ? o.iterations : 1 ) ) * o.gamma;
+    if( o.warm_by_iterations ) {
+      const fp64 rule = 1 - 1.0 / fp64( o.iterations > 0 ? o.iterations : 1 );
+      return ( o.warm_alpha >= 0 ? std::fmin( rule, o.warm_alpha ) : rule ) * o.gamma;
     }
     return alpha_or( o.warm_alpha, o ) * o.gamma;
+  }
+
+  // The overlap that holds a contact still, as a multiple of its force over its stiffness. A step
+  // starts with the share warm_keep of the last force, and the rest must come from the stiffness
+  // (decayed by gamma) times the share of the overlap a step corrects, 1 - contact_alpha:
+  //   ( 1 - warm ) f = gamma k ( 1 - contact_alpha ) overlap
+  // Projected away (project.h), a resting pile falls again every step to rebuild it. 0 when the
+  // solve corrects no overlap, as nothing would come from it.
+  inline fp64 held_overlap( const avbd_options &o ) {
+    const fp64 corrects = o.gamma * ( 1 - alphas_of( o, false ).contact );
+    return corrects > 0 ? ( 1 - warm_keep( o ) ) / corrects : 0;
   }
 
   // One alpha for all four jobs, as before the split.

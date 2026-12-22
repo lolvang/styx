@@ -43,13 +43,15 @@ substeps=N hertz=X damping=X notwist     the soft step's options
 iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
 alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived set's scales); alpha= one
                          alpha for all four jobs, as before the split
-contactalpha=X frictionalpha=X jointalpha=X warmalpha=X warmrule   AVBD's alpha per job (defaults 0.9,
-                         0.95, 0.8 and 0.9; warmrule: the warm share by 1 - 1/iterations)
+contactalpha=X frictionalpha=X jointalpha=X   AVBD's alpha per job (defaults 0.9, 0.95 and 0.8)
+warmalpha=X warmrule warmfixed   the share of contacts' forces carried over: 1 - 1/iterations, but at
+                         most X (default 0.9), the rule without a most, or X at every count
 jointwarm=X jointwarmrule  joints' and hinges' warm share apart from contacts' (default: the rule)
 noproject project avbdproject softproject   overlaps projected apart before the step: off, both
                          cores, one (default: AVBD's only)
 projectshare=X projectkeep=X projectnospeed   the share of an overlap projected (0.95), the overlap
                          left unprojected (0 m), and the gained speed kept rather than taken back
+projectnohold            the overlap that holds a contact's load projected away too
 post nostick             AVBD post stabilised; its points not keeping their anchors
 perside=0..5             AVBD's stiffness per row (0), per side by mass (1), and over: its row count (2), its
                          neighbouring bodies (3, default), a load-weighted share (4), the cap only (5)
@@ -1194,8 +1196,8 @@ iterations grows); a warm share of their own would be a fifth split. The alphas 
 step, so values tuned at 60 Hz may not carry to other step rates.
 
 The section after this one takes the overlap job off alpha by a projection, which changes the
-carried share again: contacts carry a fixed share there (0.95, later 0.9), and only joints keep
-the rule.
+carried share again: contacts carry a fixed share there (0.95), and only joints keep the rule.
+"Letting a pile rest" below settles it.
 
 ---
 
@@ -1286,7 +1288,7 @@ under the box 100 times heavier), so taking it away takes the support away, and 
 its mass-ratio and stack scenes.
 
 The 0.95 was judged on runs of 10 s. Over 30 s the pyramid works itself loose with it, so the default
-is 0.9 now: see "The pyramid over 30 s".
+was lowered: see "The pyramid over 30 s" and "Letting a pile rest".
 
 ---
 
@@ -1308,7 +1310,7 @@ option or dropped. Defaults are AVBD's unless the soft step is named.
 | springs as soft rows | kept, both cores | when a scene adds one |
 | islands and sleep | kept, both cores | off unless a scene turns it on |
 | alpha split by job | kept | contact 0.9, friction 0.95, joint 0.8 |
-| warm share by 1 - 1/iterations | kept for joints | contacts 0.95 with the projection (0.9 later) |
+| warm share by 1 - 1/iterations | kept for joints | contacts 0.95 with the projection (the rule up to 0.9 later) |
 | overlaps projected apart | kept, AVBD only | share 0.95, no threshold |
 
 The side-by-side table at step 4's defaults (step 3's is under "Side by side"), with one row added
@@ -1537,7 +1539,7 @@ The carried share was then swept from 0.80 to 0.95 in steps of 0.01:
 |---:|---:|---:|---:|---:|
 | 0.80 | 0.9 | 0.04 | 2.14 | 0.03 |
 | 0.85 | 0.8 | 0.04 | 2.27 | 0.02 |
-| **0.90 (default)** | 0.7 | 0.04 | 2.42 | 1.7 |
+| **0.90 (taken)** | 0.7 | 0.04 | 2.42 | 1.7 |
 | 0.91 | 0.7 | 0.04 | 2.51 | 1.4 |
 | 0.92 | 0.6 | 33 | 2.58 | 4.1 |
 | 0.94 | 0.6 | 40 | 2.46 | 7.1 |
@@ -1553,9 +1555,63 @@ The most that holds the pyramid falls as the iterations grow: 0.94 at 4 and 10, 
 So 0.9 holds at all of them, and a little below it nothing gets better but the prisms, while fewer
 boxes tip. At 3 iterations the pyramid falls with 0.9; only 0.94 held it.
 
-One fault is left open. In slop mode on the face manifold, no share holds a pyramid that starts bent
-by even 0.1 mm: it shifts by 39 mm while it settles, and from 0.84 up it goes on swaying by 40 to 100
-mm or more.
+In slop mode on the face manifold, no share alone held a pyramid that starts bent by even 0.1 mm: it
+shifted while it settled, and from 0.84 up it went on swaying by 40 to 100 mm or more. The next
+section takes that up.
+
+---
+
+## Letting a pile rest
+
+With the projection a resting pile never rested. Its boxes fell a little every step and were lifted
+back, which gave the top of the pyramid a false speed of 41 mm/s, close to the 50 mm/s below which a
+body may sleep. Without the projection it was 0.
+
+A step starts with a share of the last force, 0.9 times gamma, and the rest of the weight has to come
+from the stiffness times the overlap the step corrects. A resting box sinks until its overlap is
+just enough for that. The projection removed that overlap before every step, so the box fell again to
+rebuild it. Now the projection leaves it (`projectnohold` removes it as before):
+
+```
+( 1 - warm ) * force = gamma * stiffness * ( 1 - contact alpha ) * overlap left
+```
+
+The force and the stiffness are the contact point's own from the last step. So this is not a
+threshold and has nothing to tune: it grows from zero with the load, and a new contact is projected as before.
+
+The carried share now follows the iterations as well, 1 - 1/iterations but at most 0.9. With the
+overlap left in place and a fixed 0.9, the pyramid slid sideways at 4 to 6 iterations. The most of 0.9
+is still needed, since the sway comes from carrying too much, not from the projection: 0.95 at 20
+iterations sways with the overlap left too.
+
+| AVBD, 10 iterations | before | now |
+|---|---:|---:|
+| pyramid, false speed at the top, mm/s | 41 | 0.001 |
+| pyramid bent by 1 mm, slop, out of its plane at 30 s | 79 | 6.8 |
+| pyramid at 3 iterations | falls | stands |
+| 5 prisms, face, moved | 1.5 | 0.01 |
+| 5 prisms, face, slop, moved | 5.1 | 0.03 |
+| 5 noisy boxes, face, moved | 1.7 | 1.1 |
+| overlap under a box 100 or 1000 times heavier | 0.0 | 0.5 |
+| top box hit at 10 m/s, deepest overlap | 0.9 | 1.3 |
+| boxes tipped by the chain, of 5 | 2.42 | 2.26 |
+
+Legend: in mm but where named, lower is better; moved: in 30 s. Boxes tipped: the mean of 480 starts,
+give or take 0.08; the 960 Hz runs tip 3.6 to 3.8. Speculative contacts on the face manifold but where slop
+is named.
+
+On speculative contacts the pyramid comes to rest from 3 to 100 iterations, and one of 30 rows at 10 and
+20. A most of 0.85 or 0.8 moved the noisy boxes more and tipped fewer boxes.
+
+What it costs is more overlap at few iterations, where more force is missing: under the box 100 times
+heavier 0.8 mm at 4 iterations, 1.5 at 2 and 2.9 at 1, all 0.01 before. A stack of 10 creeps 0.3 mm in 10 s at
+2 and 4 iterations (0.04 and 0.03 before), and 11 mm at 1.
+
+Left open is slop on the face manifold with bent piles that ask for more: 20 rows at 50 iterations and
+30 rows at 10 still sway or slide (0.8 is steadier there). More iterations don't help before they are in
+the hundreds: 20 to 50 leave the slow sway half solved while they correct harder. Bodies on joints
+keep the old projection: leaving the overlap there more than halved the worst gap of the piled chains, but
+let the one of ball joints gain up to 7% energy where it gained 4%.
 
 ---
 
@@ -1579,7 +1635,7 @@ Each run shows the CPU time it took, contacts and solver together, on one core. 
 recorded several scenes at a time, which slows each by about half, so the times come from a second
 pass that runs alone.
 
-Two things the longer runs showed are open: the bent pyramid in slop mode above, and the chain on
+Two things the longer runs showed are open: bent piles in slop mode, above, and the chain on
 springs with an end 100 times heavier, whose gap after 30 s is 405 mm where AVBD at 960 Hz has 35 mm
 and implicit Euler at 60 Hz 138 mm. BDF2 seems not to suit those springs.
 
@@ -1653,8 +1709,9 @@ taken back. Together they took its resting scenes from about a millimetre to hun
 its chain's gaps to a third, and a deep overlap from a 2 s crawl or an 82 mm fling to a clean
 0.05 s. The projection also showed how the carried force works: without it, the carried share
 had to fall with fewer iterations, because last step's force still pushed on an overlap that was
-gone; with it, contacts carry the same share at any count, and only joints keep the rule. That
-share was first 0.95, which let a tall pyramid sway loose after 20 s, and is 0.9 now. The soft step
+gone. With it the force is mostly the weight, and a share of 0.95 seemed right at any count, until
+runs of 30 s showed a tall pyramid sway loose. Contacts now follow the rule up to 0.9, and the
+projection leaves the overlap that stands in for the rest. The soft step
 can't take the projection, since its soft contacts carry their load through the overlap. At the same
 solver time the two stay close, AVBD now winning the pyramid at small budgets and the soft step
 keeping the chain's energy.

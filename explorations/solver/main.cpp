@@ -2555,6 +2555,9 @@ int main( int argc, char **argv ) {
     if( std::strcmp( argv[i], "projectnospeed" ) == 0 ) {
       project_overrides.speed = false;
     }
+    if( std::strcmp( argv[i], "projectnohold" ) == 0 ) {
+      project_overrides.hold = false;
+    }
     if( std::strncmp( argv[i], "projectjointshare=", 18 ) == 0 ) {
       project_overrides.joint_share = std::atof( argv[i] + 18 );
     }
@@ -2575,6 +2578,10 @@ int main( int argc, char **argv ) {
     }
     if( std::strcmp( argv[i], "warmrule" ) == 0 ) {
       avbd_overrides.warm_by_iterations = true;
+      avbd_overrides.warm_alpha         = -1;
+    }
+    if( std::strcmp( argv[i], "warmfixed" ) == 0 ) {
+      avbd_overrides.warm_by_iterations = false;
     }
     if( std::strncmp( argv[i], "warmalpha=", 10 ) == 0 ) {
       avbd_overrides.warm_alpha = std::atof( argv[i] + 10 );
@@ -2608,9 +2615,11 @@ int main( int argc, char **argv ) {
   }
   const manifold_kind kinds[2] = { manifold_kind_face, manifold_kind_cap };
   const avbd_options &ao       = avbd_overrides;
-  char                warm[32];
+  char                warm[48];
   if( ao.warm_by_iterations && ao.warm_alpha < 0 ) {
     std::snprintf( warm, sizeof( warm ), "1 - 1/iterations" );
+  } else if( ao.warm_by_iterations ) {
+    std::snprintf( warm, sizeof( warm ), "1 - 1/iterations, at most %g", ao.warm_alpha );
   } else {
     std::snprintf( warm, sizeof( warm ), "%g", alpha_or( ao.warm_alpha, ao ) );
   }
