@@ -1,5 +1,6 @@
 #pragma once
 #include "avbd.h"
+#include "sleep.h"
 #include "soft_step.h"
 // The scenes of the solver plan's step 2 (decision 0.8), each a function that fills a
 // simulation: the world, its joints and the bodies the measures watch.
@@ -34,6 +35,7 @@ namespace solver {
     uint32        watch[64]; // the bodies the scene's measures read
     uint32        watch_count;
     fp64          expected; // a scene's expected value, where it has one
+    sleep_options sleep;    // off unless a scene turns it on
   };
 
   inline sim make_sim( uint32 bodies, uint32 contacts, manifold_kind kind, mem::arena_ref arena ) {
@@ -69,7 +71,13 @@ namespace solver {
       counts             = find_contacts( s.w, old, fresh, s.kind, s.options.reach, scratch );
       s.current          = 1 - s.current;
     }
-    const int64 t1 = os::ticks();
+    const int64 t1     = os::ticks();
+    uint32     *island = nullptr;
+    const usize mark   = scratch.pos();
+    if( s.sleep.enabled ) {
+      island = find_islands( s.w, s.c[s.current], s.j, scratch );
+      wake_islands( s.w, island, scratch );
+    }
     switch( s.solver ) {
       case solver_soft: {
         soft_step( s.w, s.c[s.current], s.j, s.dt, s.options, scratch );
@@ -82,6 +90,10 @@ namespace solver {
         }
       } break;
     }
+    if( s.sleep.enabled ) {
+      sleep_islands( s.w, island, s.dt, s.sleep, scratch );
+    }
+    scratch.pop( scratch.pos() - mark );
     const int64 t2 = os::ticks();
     s.contact_seconds += fp64( t1 - t0 ) * os::tick_seconds();
     s.solver_seconds += fp64( t2 - t1 ) * os::tick_seconds();
@@ -525,5 +537,29 @@ namespace solver {
     s.w.bodies[ball].group   = 1;
     add_spring( s.j, s.w, anchor, ball, vec3( 0, 10, 0 ), hertz, zeta );
     s.watch[s.watch_count++] = ball;
+  }
+
+  // ---- Sleep ----
+
+  // Four piles of five boxes of 1 m, 4 m apart, and a box held asleep 1 m above the first pile
+  // (woken by the run to drop on it); sleep on. Watches each pile's boxes, bottom up, then the
+  // dropped box.
+  inline void scene_piles( sim &s, mem::arena_ref scratch ) {
+    add_ground( s, scratch );
+    s.sleep.enabled = true;
+    for( int p = 0; p < 4; ++p ) {
+      for( int k = 0; k < 5; ++k ) {
+        const uint32 b = add_body(
+          s.w, make_box( vec3( -6 + 4 * p, 0.5 + k, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ),
+          1000, scratch
+        );
+        s.watch[s.watch_count++] = b;
+      }
+    }
+    const uint32 drop = add_body(
+      s.w, make_box( vec3( -6, 6.5, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
+    );
+    sleep_body( s.w.bodies[drop] );
+    s.watch[s.watch_count++] = drop;
   }
 } // namespace solver

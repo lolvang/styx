@@ -179,7 +179,8 @@ namespace solver {
       const body &bi = w.bodies[i];
       for( uint32 j = i + 1; j < w.count; ++j ) {
         const body &bj = w.bodies[j];
-        if( bi.inverse_mass == 0 && bj.inverse_mass == 0 ) {
+        // asleep bodies keep their points, which hold their island together (sleep.h)
+        if( is_static( bi ) && is_static( bj ) ) {
           continue;
         }
         if( bi.group != 0 && bi.group == bj.group ) {

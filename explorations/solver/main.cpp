@@ -11,8 +11,8 @@
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
-// ratio, slope, slide, whirl, roll, hinge, spring, overlap, bounce, hulls (hull stacks) or rows
-// (hulls on the ground), runs it alone; none runs them all. "quick" shortens the runs and the
+// ratio, slope, slide, whirl, roll, hinge, spring, piles, overlap, bounce, hulls (hull stacks) or
+// rows (hulls on the ground), runs it alone; none runs them all. "quick" shortens the runs and the
 // pyramid (for a smoke test); "soft" or "avbd" runs one solver core only. The other options are
 // listed in the README.
 #include <cmath>
@@ -380,6 +380,121 @@ namespace {
       "|\n",
       solver_name( solver_now ), heavy, worst, joint_gap_mm( s ),
       100 * ( energy( s.w ) - e0 ) / drop, solver_ms( s )
+    );
+  }
+
+  // ---- Sleep ----
+
+  // The piles scene once with sleep and once without; the drop woken at 2 s.
+  void run_piles( manifold_kind kind, bool header ) {
+    const fp64 seconds = 10, wake_at = 2;
+    if( header ) {
+      std::printf(
+        "\n### Islands and sleep: four piles\n\nFour piles of five boxes of 1 m on the ground, "
+        "4 m apart, and a box held asleep 1 m above the first pile, woken at %.0f s so it drops "
+        "on it; over %.0f s. Sleep: when all four piles were first asleep, s; hit pile: whether "
+        "the first pile woke when hit, and when it slept again, s; others woke: how often a "
+        "body of the other piles woke after they slept (0 is right); drift: the furthest one of "
+        "the other piles' top boxes ended from where it fell asleep, mm (0 is right); from rest: "
+        "the furthest one of the other piles' top boxes ended from where it started, exactly "
+        "at rest, with and without sleep, mm, lower is better (with slop it sinks into it by "
+        "design); solver ms: per step, with and without sleep, lower is better.\n\n| solver, "
+        "manifold, contacts | sleep s | hit pile woke | asleep again s | others woke | drift mm | "
+        "from rest mm | without sleep mm | solver ms | without sleep ms "
+        "|\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        wake_at, seconds
+      );
+    }
+    fp64 from_rest[2] = { 0, 0 };
+    fp64 ms[2]        = { 0, 0 };
+    fp64 slept = -1, again = -1, drift = 0;
+    bool hit_woke    = false;
+    int  others_woke = 0;
+    for( int with = 0; with < 2; ++with ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+        scratch( 1 << 20, 1 << 20, 1ull << 30 );
+      sim s = make_sim( 32, 256, kind, arena );
+      apply_mode( s );
+      scene_piles( s, scratch );
+      s.sleep.enabled   = with == 1;
+      const uint32 drop = s.watch[20];
+      if( with == 0 ) {
+        wake_body( s.w.bodies[drop] );
+        s.w.bodies[drop].position = vec3( -6, 6.5, 0 );
+      }
+      vec3 tops[4];
+      for( int p = 0; p < 4; ++p ) {
+        tops[p] = s.w.bodies[s.watch[5 * p + 4]].position;
+      }
+      bool was_asleep[32];
+      for( uint32 k = 0; k < s.watch_count; ++k ) {
+        was_asleep[k] = s.w.bodies[s.watch[k]].asleep;
+      }
+      const uint32 total = steps_of( seconds );
+      for( uint32 i = 0; i < total; ++i ) {
+        const fp64 t = ( i + 1 ) * s.dt;
+        if( i == steps_of( wake_at ) ) {
+          // held still until now: the drop starts from rest whichever way it was kept
+          wake_body( s.w.bodies[drop] );
+          if( with == 0 ) {
+            s.w.bodies[drop].position = vec3( -6, 6.5, 0 );
+            s.w.bodies[drop].velocity = vec3( 0, 0, 0 );
+          }
+        }
+        if( with == 0 && i < steps_of( wake_at ) ) {
+          s.w.bodies[drop].position = vec3( -6, 6.5, 0 );
+          s.w.bodies[drop].velocity = vec3( 0, 0, 0 );
+        }
+        step( s, scratch );
+        if( with == 0 ) {
+          continue;
+        }
+        bool all = true;
+        for( uint32 k = 0; k < 20; ++k ) {
+          const bool now = s.w.bodies[s.watch[k]].asleep;
+          all            = all && now;
+          if( was_asleep[k] && !now ) {
+            if( k < 5 ) {
+              hit_woke = hit_woke || t > wake_at;
+            } else {
+              ++others_woke;
+            }
+          }
+          was_asleep[k] = now;
+        }
+        if( all && slept < 0 ) {
+          slept = t;
+          for( int p = 0; p < 4; ++p ) {
+            tops[p] = s.w.bodies[s.watch[5 * p + 4]].position;
+          }
+        }
+        bool pile0 = true;
+        for( uint32 k = 0; k < 5; ++k ) {
+          pile0 = pile0 && s.w.bodies[s.watch[k]].asleep;
+        }
+        if( hit_woke && pile0 && again < 0 ) {
+          again = t;
+        }
+      }
+      // the piles start exactly stacked, so where their tops start is their rest
+      for( int p = 1; p < 4; ++p ) {
+        const vec3 start = vec3( -6 + 4 * p, 4.5, 0 );
+        from_rest[with]  = std::fmax(
+          from_rest[with], 1000 * len( s.w.bodies[s.watch[5 * p + 4]].position - start )
+        );
+      }
+      if( with == 1 ) {
+        for( int p = 1; p < 4; ++p ) {
+          drift =
+            std::fmax( drift, 1000 * len( s.w.bodies[s.watch[5 * p + 4]].position - tops[p] ) );
+        }
+      }
+      ms[with] = solver_ms( s );
+    }
+    std::printf(
+      "| %s | %.2f | %s | %.2f | %d | %.3f | %.3f | %.3f | %.3f | %.3f |\n", kind_name( kind ),
+      slept, hit_woke ? "yes" : "no", again, others_woke, drift, from_rest[1], from_rest[0], ms[1],
+      ms[0]
     );
   }
 
@@ -1038,9 +1153,10 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack", "pyramid", "chain",  "ratio",  "slope",
-                                "slide",  "whirl", "roll",    "hinge",  "spring", "overlap",
-                                "bounce", "hulls", "rows",    "params", "sweep",  "fair" };
+  const char *scene_names[] = { "basics", "stack",  "pyramid", "chain",  "ratio",
+                                "slope",  "slide",  "whirl",   "roll",   "hinge",
+                                "spring", "piles",  "overlap", "bounce", "hulls",
+                                "rows",   "params", "sweep",   "fair" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -1385,6 +1501,14 @@ int main( int argc, char **argv ) {
             solver_now = solvers[v];
             run_deep( kinds[k], depths[r], m == 0 && k == 0 && r == 0 && v == solver_first );
           }
+        }
+      }
+    }
+    if( wants( argc, argv, "piles" ) ) {
+      for( int v = solver_first; v < solver_end; ++v ) {
+        solver_now = solvers[v];
+        for( int k = 0; k < 2; ++k ) {
+          run_piles( kinds[k], m == 0 && k == 0 && v == solver_first );
         }
       }
     }

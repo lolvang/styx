@@ -935,6 +935,10 @@ namespace solver {
     }
     uint32 n = 0;
     for( uint32 i = 0; i < cs.count; ++i ) {
+      // nothing to move between statics or asleep bodies (sleep.h)
+      if( both_fixed( w, cs.items[i].a, cs.items[i].b ) ) {
+        continue;
+      }
       for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
         rows[n++] = contact_row_of( w, cs.items[i], i, k, o );
       }
@@ -950,6 +954,9 @@ namespace solver {
       }
     }
     for( uint32 i = 0; i < js.count; ++i ) {
+      if( both_fixed( w, js.items[i].a, js.items[i].b ) ) {
+        continue;
+      }
       rows[n++] = ball_row_of( w, js.items[i], i, as, o );
       if( js.items[i].hinge ) {
         rows[n++] = hinge_row_of( w, js.items[i], i, as, o );

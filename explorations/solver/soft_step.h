@@ -588,12 +588,26 @@ namespace solver {
     const softness joint_soft  = make_soft( joint_hertz, o.joint_damping, h );
     contact_row   *rows        = scratch.push_array<contact_row>( cs.count + 1 );
     joint_row     *jrows       = scratch.push_array<joint_row>( js.count + 1 );
-    for( uint32 i = 0; i < cs.count; ++i ) {
-      rows[i] = prepare_contact( w, cs.items[i], o, soft, static_soft );
+    // only rows with a body to move (not between statics or asleep bodies, sleep.h); source maps
+    // each row back to its contact or joint
+    uint32 *source  = scratch.push_array<uint32>( cs.count + 1 );
+    uint32 *jsource = scratch.push_array<uint32>( js.count + 1 );
+    uint32  rc = 0, jc = 0;
+    for( uint32 c = 0; c < cs.count; ++c ) {
+      if( both_fixed( w, cs.items[c].a, cs.items[c].b ) ) {
+        continue;
+      }
+      source[rc] = c;
+      rows[rc++] = prepare_contact( w, cs.items[c], o, soft, static_soft );
     }
-    for( uint32 i = 0; i < js.count; ++i ) {
-      jrows[i]        = prepare_joint( w, js.items[i], o );
-      jrows[i].spring = make_soft( js.items[i].hertz, js.items[i].damping_ratio, h );
+    for( uint32 c = 0; c < js.count; ++c ) {
+      if( both_fixed( w, js.items[c].a, js.items[c].b ) ) {
+        continue;
+      }
+      jsource[jc]      = c;
+      jrows[jc]        = prepare_joint( w, js.items[c], o );
+      jrows[jc].spring = make_soft( js.items[c].hertz, js.items[c].damping_ratio, h );
+      ++jc;
     }
     step_state st;
     st.start_position = scratch.push_array<vec3>( w.count );
@@ -604,40 +618,40 @@ namespace solver {
     }
     for( uint32 s = 0; s < n; ++s ) {
       integrate_velocities( w, h );
-      for( uint32 i = 0; i < js.count; ++i ) {
+      for( uint32 i = 0; i < jc; ++i ) {
         warm_start_joint( w, st, jrows[i] );
       }
-      for( uint32 i = 0; i < cs.count; ++i ) {
+      for( uint32 i = 0; i < rc; ++i ) {
         warm_start_contact( w, rows[i] );
       }
-      for( uint32 i = 0; i < js.count; ++i ) {
+      for( uint32 i = 0; i < jc; ++i ) {
         solve_joint( w, st, jrows[i], joint_soft, true );
-        if( js.items[i].hinge ) {
+        if( jrows[i].source->hinge ) {
           solve_hinge( w, jrows[i], joint_soft, inv_h, true );
         }
       }
-      for( uint32 i = 0; i < cs.count; ++i ) {
+      for( uint32 i = 0; i < rc; ++i ) {
         solve_normals( w, st, rows[i], inv_h, o.push_out, o.slop, true );
       }
       integrate_poses( w, h );
-      for( uint32 i = 0; i < js.count; ++i ) {
+      for( uint32 i = 0; i < jc; ++i ) {
         solve_joint( w, st, jrows[i], joint_soft, false );
-        if( js.items[i].hinge ) {
+        if( jrows[i].source->hinge ) {
           solve_hinge( w, jrows[i], joint_soft, inv_h, false );
         }
       }
-      for( uint32 i = 0; i < cs.count; ++i ) {
+      for( uint32 i = 0; i < rc; ++i ) {
         solve_normals( w, st, rows[i], inv_h, o.push_out, o.slop, false );
         solve_friction( w, rows[i], o.twist, o.rolling );
       }
     }
     for( uint32 it = 0; it < o.restitution_iterations; ++it ) {
-      for( uint32 i = 0; i < cs.count; ++i ) {
+      for( uint32 i = 0; i < rc; ++i ) {
         solve_restitution( w, rows[i], o.restitution_threshold );
       }
     }
-    for( uint32 i = 0; i < cs.count; ++i ) {
-      contact_pair &c = cs.items[i];
+    for( uint32 i = 0; i < rc; ++i ) {
+      contact_pair &c = cs.items[source[i]];
       for( uint32 k = 0; k < rows[i].count; ++k ) {
         c.impulse[k].normal = rows[i].p[k].normal_impulse;
       }
@@ -646,11 +660,12 @@ namespace solver {
       c.twist_impulse   = rows[i].twist_impulse;
       c.rolling_impulse = rows[i].rolling_impulse;
     }
-    for( uint32 i = 0; i < js.count; ++i ) {
-      js.items[i].impulse       = jrows[i].impulse;
-      js.items[i].hinge_impulse = jrows[i].hinge_impulse;
-      js.items[i].lower_impulse = jrows[i].lower_impulse;
-      js.items[i].upper_impulse = jrows[i].upper_impulse;
+    for( uint32 i = 0; i < jc; ++i ) {
+      joint &j        = js.items[jsource[i]];
+      j.impulse       = jrows[i].impulse;
+      j.hinge_impulse = jrows[i].hinge_impulse;
+      j.lower_impulse = jrows[i].lower_impulse;
+      j.upper_impulse = jrows[i].upper_impulse;
     }
     scratch.pop( scratch.pos() - mark );
   }

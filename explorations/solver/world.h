@@ -32,7 +32,15 @@ namespace solver {
     fp64       bound;      // a radius about the position that holds the whole shape
     bool       gyroscopic; // the inertia is far enough from isotropic for the gyroscopic step
     uint32     group;      // bodies of one group other than 0 don't collide (joined links)
+    // sleep (sleep.h): an asleep body is static to the cores, its mass kept here until it wakes
+    bool asleep;
+    fp64 sleep_time; // how long it has been slow, s
+    fp64 awake_inverse_mass;
+    mat3 awake_inverse_inertia_local;
   };
+
+  // Static for good: no mass and not asleep.
+  inline bool is_static( const body &b ) { return b.inverse_mass == 0 && !b.asleep; }
 
   struct world {
     body  *bodies;
@@ -40,6 +48,11 @@ namespace solver {
     uint32 capacity;
     vec3   gravity;
   };
+
+  // Whether a row between a and b has nothing to move: both static or asleep.
+  inline bool both_fixed( const world &w, uint32 a, uint32 b ) {
+    return w.bodies[a].inverse_mass == 0 && w.bodies[b].inverse_mass == 0;
+  }
 
   inline world make_world( uint32 capacity, mem::arena_ref arena ) {
     world w;
@@ -84,6 +97,8 @@ namespace solver {
     b.bound            = bound_of( s.core );
     b.gyroscopic       = false;
     b.group            = 0;
+    b.asleep           = false;
+    b.sleep_time       = 0;
     b.inertia_local    = mat3( 0.0 );
     if( density > 0 ) {
       const mass_properties m = shape_mass_properties( s.core, scratch );
@@ -104,8 +119,10 @@ namespace solver {
       b.inverse_mass          = 0;
       b.inverse_inertia_local = mat3( 0.0 );
     }
-    b.inverse_inertia = b.inverse_inertia_local;
-    w.bodies[w.count] = b;
+    b.inverse_inertia             = b.inverse_inertia_local;
+    b.awake_inverse_mass          = b.inverse_mass;
+    b.awake_inverse_inertia_local = b.inverse_inertia_local;
+    w.bodies[w.count]             = b;
     return w.count++;
   }
 
@@ -172,10 +189,10 @@ namespace solver {
     fp64 e = 0;
     for( uint32 i = 0; i < w.count; ++i ) {
       const body &b = w.bodies[i];
-      if( b.inverse_mass == 0 ) {
+      if( is_static( b ) ) {
         continue;
       }
-      const fp64 m  = 1 / b.inverse_mass;
+      const fp64 m  = 1 / b.awake_inverse_mass;
       const vec3 wl = rotate( b.angular_velocity, conj( b.rotation ) );
       e += 0.5 * m * dot( b.velocity, b.velocity ) + 0.5 * dot( wl, b.inertia_local * wl ) -
            m * dot( w.gravity, b.position );

@@ -23,7 +23,7 @@ python msvc.py explore solver
 
 With no scene named it runs them all, each with both solvers, both manifolds (face and cap) and
 both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a landing),
-`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `roll` (balls rolling), `hinge` (pendulums and a door), `spring` (a ball on a spring, a chain of springs), `overlap` (a box
+`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `roll` (balls rolling), `hinge` (pendulums and a door), `spring` (a ball on a spring, a chain of springs), `piles` (sleep), `overlap` (a box
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), and `fair` (both solvers at the same solver time);
@@ -65,6 +65,7 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 | `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, a ball joint, a spring and a hinge with limits |
 | `avbd.h` | AVBD: contact, ball-joint, spring and hinge rows, the per-body 6x6 solve, the dual pass, colouring, warm starting, and its three parameter sets |
 | `scenes.h` | the solver kind and the stepping; the scenes: a stack, a pyramid, a chain, a light box under a heavy one, a slope, a bounce, and hulls stacked and in rows |
+| `sleep.h` | islands by union-find over contact points and joints, and sleep: an island slow for 0.5 s made static to the cores until an awake body joins it |
 | `measures.h` | rest drift and jitter, joint gaps, depths, energy and timings |
 | `main.cpp` | runs and the tables |
 
@@ -1038,6 +1039,66 @@ and with the last link 100 times as heavy, 270 and 531 mm.
 
 ---
 
+### Islands and sleep
+
+The dynamic bodies joined by contact points or joints form islands, found each step by
+union-find over the pairs, as Box2D builds its islands; static bodies join nothing, or the ground
+would make one island of everything. A body is slow while its fastest point, its speed plus its
+bound times its spin, stays under 0.05 m/s (Box2D's measure and threshold); an island whose bodies
+have all been slow for 0.5 s sleeps.
+
+Sleep sits outside both cores. A sleeping body is made static for them, its mass and inertia kept
+aside and its velocities zeroed, and the cores skip every row between two bodies without mass,
+so a sleeping island drops out of the solve whole. The contact search still finds a sleeping
+island's points: they hold the island together, so a box landing on its top wakes every body in
+it, and the matching keeps their carried impulses for the wake. Before each solve, every island
+with an awake body wakes whole; after it, the slow times are counted and islands put to sleep.
+
+```
+sleep_options { enabled, speed = 0.05, time = 0.5 }   // off unless a scene turns it on
+find_islands, wake_islands, sleep_islands               // sleep.h, called by step()
+```
+
+The scene `piles` has four piles of five boxes of 1 m, 4 m apart, and a box held asleep 1 m above
+the first pile, woken at 2 s so it drops on it, over 10 s, run with and without sleep.
+
+| solver, manifold, contacts | sleep s | hit pile woke | asleep again s | others woke | drift mm | from rest mm | without sleep mm | solver ms | without sleep ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| soft, face, speculative | 0.53 | yes | 3.37 | 0 | 0 | 5.62 | 5.93 | 0.002 | 0.019 |
+| soft, cap, speculative | 0.53 | yes | 3.40 | 0 | 0 | 5.71 | 6.03 | 0.002 | 0.019 |
+| avbd, face, speculative | 0.53 | yes | 3.30 | 0 | 0 | 0.50 | 0.27 | 0.005 | 0.057 |
+| avbd, cap, speculative | 0.53 | yes | 3.30 | 0 | 0 | 0.50 | 0.27 | 0.005 | 0.059 |
+| soft, face, slop | 0.72 | yes | 3.35 | 0 | 0 | 30.66 | 30.85 | 0.002 | 0.019 |
+| avbd, face, slop | 0.58 | yes | 3.25 | 0 | 0 | 25.13 | 25.27 | 0.005 | 0.062 |
+| avbd, cap, slop | 0.60 | yes | 3.22 | 0 | 0 | 26.52 | 25.27 | 0.005 | 0.058 |
+
+Legend: sleep is when all four piles were first asleep, s; asleep again is when the hit pile slept
+again after the hit (the drop lands at about 2.45 s), s; others woke counts the other piles'
+bodies waking after they slept, 0 is right; drift is the furthest one of the other piles' top
+boxes moved after it fell asleep, mm, 0 is right; from rest is the furthest one of the other piles'
+top boxes ended from where it started, exactly at rest, with sleep and without, mm, lower is
+better (in slop mode each contact sinks into its 5 mm of slop by design); solver ms is per step
+with and without sleep, lower is better.
+
+Both cores sleep the piles within 0.6 s, wake only the hit pile, and put it back to sleep about a
+second after the hit. Asleep, nothing moves, and the solver time falls tenfold, though the contact
+search still runs over the sleeping bodies, which a broad phase with sleeping proxies would
+spare.
+
+The run without sleep is no reference for where the piles should end: it includes the solvers'
+creep. Against the exact rest, sleep cuts both ways. In the soft step it ends the piles nearer
+rest (5.6 mm against 5.9), as it stops their creep. In AVBD it ends them further (0.50 mm against
+0.27): the piles are still settling when they fall asleep at 0.53 s, and sleep freezes that
+transient, which AVBD would have recovered from. Four AVBD steps per frame settle the piles
+before they sleep (0.17 mm with sleep, 0.16 without), and so does a lower alpha in part (0.8:
+0.14 against 0.08; 0.5: 0.07 against 0.04, though the hit pile in slop mode then takes until 6.2 s
+to sleep again): the soft step's substeps and its full correction per substep settle it within the
+half second, AVBD's one step correcting 5% of the error left does not. A longer time to sleep would
+also trade some of the saving for settling first. Every other scene runs
+without sleep and is unchanged.
+
+---
+
 ## The component map
 
 What the second core showed about the boundaries of the solver plan's decision 0.10:
@@ -1054,6 +1115,8 @@ stabilisation  per core: the soft step's soft bias against AVBD's alpha
 restitution    a pass after either core: the same Box2D pass, on impulses after the soft step's
                substeps and on velocities from poses after AVBD's solve
 scheduling     AVBD's: colours of bodies; the soft step has no order of its own yet
+islands        held: shared by both cores, outside them; a sleeping body is static to the
+               cores, which only skip rows between two bodies without mass
 ```
 
 The matching should carry an opaque record per point that each core defines, rather than a struct
