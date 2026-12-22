@@ -70,6 +70,11 @@ namespace solver {
     // while the rest of the world takes all its iterations. BDF2 starts one free step after a
     // touch, since its past must not reach across an impact. 4 is a first choice, not tuned.
     uint32 free_iterations = 4;
+    // with tree_solve: a joint tree that touches something steps by BDF2 too, except around an
+    // impact (a contact that closes this step at more than impact_speed, or a hinge's active
+    // limit), where the whole tree takes implicit Euler and BDF2 starts over
+    bool touch_bdf2   = false;
+    fp64 impact_speed = 0.5; // m/s
     // the predicted angular velocity from Box3D's implicit gyroscopic step (for bodies far
     // enough from isotropic, as the soft step), not the angular velocity as it is
     bool gyroscopic = true;
@@ -243,6 +248,8 @@ namespace solver {
     fp64  *hinge_side;
     uint32 capacity;
     uint32 most_colours; // the most colours a step needed
+    // jointed bodies' steps, and how many of them were by BDF2
+    uint64 jointed_steps, second_steps;
   };
 
   inline avbd_state make_avbd_state( uint32 bodies, uint32 joints, mem::arena_ref arena ) {
@@ -275,8 +282,9 @@ namespace solver {
       s.hinge_penalty_b[i] = vec3( 0, 0, 0 );
       s.hinge_side[i]      = 0;
     }
-    s.capacity     = bodies;
-    s.most_colours = 0;
+    s.capacity      = bodies;
+    s.most_colours  = 0;
+    s.jointed_steps = s.second_steps = 0;
     return s;
   }
 
@@ -1072,6 +1080,69 @@ namespace solver {
     return 0.5 * dot( wl, b.inertia_local * wl );
   }
 
+  // ---- Joint trees that touch something ----
+
+  // Per body: 0 without a joint, 1 in a joint tree an impact reaches this step, 2 in one that
+  // moves smoothly, touching or not. Trees are bodies joined by joints alone, so a contact
+  // doesn't merge them; a static body doesn't either.
+  inline uint8 *smooth_trees(
+    const world &w, const avbd_row *rows, uint32 n, fp64 impact_speed, fp64 h,
+    mem::arena_ref scratch
+  ) {
+    uint8  *state = scratch.push_array<uint8>( w.count );
+    uint8  *hit   = scratch.push_array<uint8>( w.count );
+    uint32 *root  = scratch.push_array<uint32>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      state[i] = 0;
+      hit[i]   = 0;
+      root[i]  = i;
+    }
+    for( uint32 i = 0; i < n; ++i ) {
+      const avbd_row &r = rows[i];
+      if( r.kind == avbd_row_contact ) {
+        if( r.approach < -impact_speed && r.c0[0] + r.approach * h < 0 ) {
+          hit[r.a] = hit[r.b] = 1;
+        }
+        continue;
+      }
+      if( r.kind != avbd_row_ball && r.kind != avbd_row_hinge ) {
+        continue;
+      }
+      state[r.a] = state[r.b] = 2;
+      if( r.kind == avbd_row_hinge && r.side != 0 ) {
+        hit[r.a] = hit[r.b] = 1;
+      }
+      if( w.bodies[r.a].inverse_mass > 0 && w.bodies[r.b].inverse_mass > 0 ) {
+        uint32 x = r.a, y = r.b;
+        while( root[x] != x ) {
+          x = root[x];
+        }
+        while( root[y] != y ) {
+          y = root[y];
+        }
+        root[x] = y;
+      }
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      uint32 x = i;
+      while( root[x] != x ) {
+        x = root[x];
+      }
+      root[i] = x;
+      if( hit[i] ) {
+        hit[x] = 1;
+      }
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      if( w.bodies[i].inverse_mass == 0 ) {
+        state[i] = 0;
+      } else if( state[i] == 2 && hit[root[i]] ) {
+        state[i] = 1;
+      }
+    }
+    return state;
+  }
+
   // ---- Energy restoration ----
 
   // What restoration needs from before the step, per body: its group (named by one of its
@@ -1430,6 +1501,12 @@ namespace solver {
         }
       }
     }
+    // the bodies that may take BDF2 this step besides the free ones
+    const uint8 *tree_state = smooth_trees( w, rows, n, o.impact_speed, h, scratch );
+    uint8       *second     = scratch.push_array<uint8>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      second[i] = is_free[i] || ( o.touch_bdf2 && o.tree_solve && tree_state[i] == 2 ) ? 1 : 0;
+    }
     // the midpoint bodies: none touching a contact or an active limit, spread over the rows
     uint8 *mid = scratch.push_array<uint8>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
@@ -1486,8 +1563,8 @@ namespace solver {
       }
       // scaled to the mass term's step: 2h/3 under BDF2, h/2 for midpoint bodies
       const fp64 mid_step = o.trapezoid ? h * std::sqrt( o.theta_beta ) : h / 2;
-      const bool second   = o.bdf2 || is_free[r.a] || is_free[r.b];
-      const fp64 row_step = mid[r.a] || mid[r.b] ? mid_step : second ? hm : h;
+      const bool by_bdf2  = o.bdf2 || second[r.a] || second[r.b];
+      const fp64 row_step = mid[r.a] || mid[r.b] ? mid_step : by_bdf2 ? hm : h;
       set_row_stiffness( r, w, o, row_step, share );
       for( int side = 0; side < 2; ++side ) {
         for( int k = 0; k < 3; ++k ) {
@@ -1626,7 +1703,9 @@ namespace solver {
     // those take implicit Euler for the step
     uint8 *smooth = scratch.push_array<uint8>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
-      smooth[i] = ( o.bdf2 || is_free[i] ) && as.has_last[i] && !mid[i] ? 1 : 0;
+      smooth[i] = ( o.bdf2 || second[i] ) && as.has_last[i] && !mid[i] ? 1 : 0;
+      as.jointed_steps += tree_state[i] != 0 ? 1 : 0;
+      as.second_steps += tree_state[i] != 0 && smooth[i] ? 1 : 0;
     }
     for( uint32 i = 0; i < n && o.bdf2; ++i ) {
       const avbd_row &r = rows[i];
@@ -1806,8 +1885,9 @@ namespace solver {
           }
           as.last_moved[i]  = st.moved[i];
           as.last_turned[i] = st.turned[i];
-          // with free_iterations, a step that touched something is no past for BDF2
-          as.has_last[i] = free_count == 0 || is_free[i] ? 1 : 0;
+          // with free_iterations, a step that touched something is no past for BDF2; with
+          // touch_bdf2, only one with an impact isn't
+          as.has_last[i] = free_count == 0 || second[i] ? 1 : 0;
         }
       }
     }

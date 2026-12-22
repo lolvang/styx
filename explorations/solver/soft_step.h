@@ -105,6 +105,9 @@ namespace solver {
     j.lower_impulse = j.upper_impulse = 0;
     j.hertz = j.damping_ratio = 0;
     s.items[s.count++]        = j;
+    // neighbours overlap at the joint, so they never collide with each other
+    w.jointed[usize( a ) * w.capacity + b] = 1;
+    w.jointed[usize( b ) * w.capacity + a] = 1;
   }
 
   // Joins a and b at the world point p by a spring of `hertz` and damping ratio `zeta` (a soft

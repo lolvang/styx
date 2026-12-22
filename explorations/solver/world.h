@@ -47,6 +47,7 @@ namespace solver {
     uint32 count;
     uint32 capacity;
     vec3   gravity;
+    uint8 *jointed; // per pair a * capacity + b, both ways: joined directly, so never colliding
   };
 
   // Whether a row between a and b has nothing to move: both static or asleep.
@@ -60,6 +61,10 @@ namespace solver {
     w.count    = 0;
     w.capacity = capacity;
     w.gravity  = vec3( 0, -10, 0 );
+    w.jointed  = arena.push_array<uint8>( usize( capacity ) * capacity );
+    for( usize i = 0; i < usize( capacity ) * capacity; ++i ) {
+      w.jointed[i] = 0;
+    }
     return w;
   }
 

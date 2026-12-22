@@ -551,18 +551,47 @@ namespace {
     return anchored ? before + 1 : before;
   }
 
+  // A chain of 1 m capsules, its links along `along` (made unit length) from p, whose links
+  // collide with each other except neighbours. Returns the body before its first link.
+  uint32 add_folding_chain(
+    sim &s, const vec3 &p, const vec3 *along, int links, bool anchored, mem::arena_ref scratch
+  ) {
+    const uint32 before = s.w.count - 1;
+    uint32       prev   = anchored ? add_body( s.w, make_sphere( p, 0.05 ), 0, scratch ) : 0;
+    vec3         from   = p;
+    for( int i = 0; i < links; ++i ) {
+      const vec3   d    = norm( along[i] );
+      const vec3   axis = cross( vec3( 0, 1, 0 ), d );
+      const quat   q    = len( axis ) > 1e-9 ? turn( axis, std::atan2( len( axis ), d.y ) ) :
+                                               quat::identity();
+      const uint32 b = add_body( s.w, make_segment( from + d * 0.5, q, 0.4, 0.1 ), 1000, scratch );
+      if( i > 0 || anchored ) {
+        add_joint( s.j, s.w, prev, b, from );
+      }
+      from = from + d;
+      prev = b;
+    }
+    return anchored ? before + 1 : before;
+  }
+
   struct touch_setup {
     const char *name;
     solver_kind solver;
     uint32      free_iterations;
     bool        tree, bdf2;
     fp64        restore;
+    bool        touch_bdf2;
+    fp64        impact_speed;
+    fp64        rate;
   };
 
-  const uint32 touch_scenes              = 4;
+  const uint32 touch_scenes              = 7;
   const char  *touch_names[touch_scenes] = {
     "a stack of 10 beside 4 free chains of 5", "10 links swung into the ground",
-    "5 links, the end 20 times heavier, into a stack of 5", "a loose chain of 10 dropped"
+    "5 links, the end 20 times heavier, into a stack of 5", "a loose chain of 10 dropped",
+    "a hanging chain of 10 folded over itself, its links colliding",
+    "a loose chain of 20 dropped on its end into a pile, its links colliding",
+    "a chain of 10, 4 links resting on a box and 6 swinging over its edge, its links colliding"
   };
 
   // One run of a touch scene.
@@ -572,13 +601,21 @@ namespace {
     fp64 rise;          // the most the energy climbed above an earlier low, % of the start's
     fp64 off;           // scene 0: the first chain's distance from its exact motion, %
     fp64 stack;         // scene 0: how far the top box moved, mm
-    fp64 ms;
+    fp64 ms;            // solver time per 1/60 s
+    fp64 mean;          // the energy's mean over the run, % of the start's
+    fp64 end;           // the energy at the end, % of the start's
+    fp64 own;           // the share of steps with a contact between two links, %
+    fp64 second;        // the share of the links' steps by BDF2, %
   };
 
   touch_score run_touch_once( uint32 scene, const touch_setup &t, uint32 variant ) {
     mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
       scratch( 1 << 20, 1 << 20, 1ull << 30 );
     const avbd_options saved       = avbd_overrides;
+    const fp64         saved_rate  = step_rate;
+    step_rate                      = t.rate;
+    avbd_overrides.touch_bdf2      = t.touch_bdf2;
+    avbd_overrides.impact_speed    = t.impact_speed;
     solver_now                     = t.solver;
     avbd_overrides.free_iterations = t.free_iterations;
     avbd_overrides.tree_solve      = t.tree;
@@ -616,6 +653,36 @@ namespace {
       case 3: {
         anchor = add_chain( s, vec3( 0, 3, 0 ) + shift, 10, 1, false, 1, scratch );
       } break;
+      case 4: {
+        // out 5 links, then back over them, a little askew
+        xor_shift::Rng32 rng( 77u + variant );
+        vec3             along[10];
+        for( int i = 0; i < 10; ++i ) {
+          along[i] = ( i < 5 ? vec3( 1, 0, 0 ) : vec3( -1, i == 5 ? 0.5 : 0.0, 0 ) ) +
+                     random_unit( rng ) * 0.05;
+        }
+        anchor = add_folding_chain( s, vec3( 0, 14, 0 ), along, 10, true, scratch );
+      } break;
+      case 5: {
+        xor_shift::Rng32 rng( 177u + variant );
+        vec3             along[20];
+        for( int i = 0; i < 20; ++i ) {
+          along[i] = vec3( 0, 1, 0 ) + random_unit( rng ) * 0.1;
+        }
+        anchor = add_folding_chain( s, vec3( 0, 1, 0 ), along, 20, false, scratch );
+      } break;
+      case 6: {
+        // released 50 degrees out from hanging, the joint just past the edge
+        xor_shift::Rng32 rng( 277u + variant );
+        add_body(
+          s.w, make_box( vec3( 1.675, 9.5, 0 ), quat::identity(), vec3( 2.175, 0.5, 2 ) ), 0, scratch
+        );
+        vec3 along[10];
+        for( int i = 0; i < 10; ++i ) {
+          along[i] = i < 4 ? vec3( 1, 0, 0 ) : vec3( 0.766, -0.643, 0 ) + random_unit( rng ) * 0.02;
+        }
+        anchor = add_folding_chain( s, vec3( 0, 10.1, 0 ), along, 10, true, scratch );
+      } break;
     }
     truth_chain exact = {};
     if( scene == 0 ) {
@@ -632,10 +699,14 @@ namespace {
       low                   = std::fmin( low, e );
       score.rise            = std::fmax( score.rise, 100 * ( e - low ) / e0 );
       score.gap             = std::fmax( score.gap, joint_gap_mm( s ) );
+      score.mean += 100 * e / e0 / total;
       const contact_set &cs = s.c[s.current];
+      bool               own = false;
       for( uint32 i = 0; i < cs.count && f > steps_of( 0.1 ); ++i ) {
         score.depth = std::fmax( score.depth, depth_mm( s, cs.items[i].a, cs.items[i].b ) );
+        own         = own || ( cs.items[i].a > anchor && cs.items[i].b > anchor );
       }
+      score.own += own ? 100.0 / total : 0;
       if( scene == 0 && f <= steps_of( 4 ) ) {
         for( int k = 0; k < 256; ++k ) {
           step_truth( exact, s.dt / 256 );
@@ -656,19 +727,28 @@ namespace {
       score.stack = 1000 * len( s.w.bodies[top].position - place );
     }
     score.last_gap = joint_gap_mm( s );
-    score.ms       = solver_ms( s );
+    score.ms       = solver_ms( s ) * step_rate / 60;
+    score.end      = 100 * energy( s.w ) / e0;
+    const avbd_state &as = s.avbd_carried;
+    score.second = as.jointed_steps > 0 ? 100.0 * fp64( as.second_steps ) / as.jointed_steps : 0;
+    step_rate    = saved_rate;
     return score;
   }
 
+  int touch_only = -1; // touchscene=N, one of the scenes
+
   void run_touch() {
     const touch_setup setups[] = {
-      { "soft step", solver_soft, 0, false, false, 0 },
-      { "implicit Euler, not restored", solver_avbd, 0, false, false, 0 },
-      { "implicit Euler", solver_avbd, 0, false, false, 0.2 },
-      { "implicit Euler, tree solve", solver_avbd, 0, true, false, 0.2 },
-      { "free 4, touching implicit Euler", solver_avbd, 4, false, false, 0.2 },
-      { "free 4, touching implicit Euler with tree solve", solver_avbd, 4, true, false, 0.2 },
-      { "BDF2 with tree solve", solver_avbd, 0, true, true, 0.2 },
+      { "soft step", solver_soft, 0, false, false, 0, false, 0, 60 },
+      { "implicit Euler", solver_avbd, 0, false, false, 0.2, false, 0, 60 },
+      { "free 4, touching by the sweep (the default)", solver_avbd, 4, false, false, 0.2, false, 0, 60 },
+      { "free 4, touching by tree solve", solver_avbd, 4, true, false, 0.2, false, 0, 60 },
+      { "same, BDF2 but at impacts over 0.25 m/s", solver_avbd, 4, true, false, 0.2, true, 0.25, 60 },
+      { "same, over 0.5 m/s", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 },
+      { "same, over 1 m/s", solver_avbd, 4, true, false, 0.2, true, 1, 60 },
+      { "same, no impact test", solver_avbd, 4, true, false, 0.2, true, 1e9, 60 },
+      { "fine: soft step at 960 Hz", solver_soft, 0, false, false, 0, false, 0, 960 },
+      { "fine: tree solve, BDF2 at 960 Hz", solver_avbd, 4, true, false, 0.2, true, 0.5, 960 },
     };
     const uint32 variants = 24;
     std::printf(
@@ -677,16 +757,26 @@ namespace {
       "joints' largest over the run, in mm, and at its end. Depth: the deepest overlap of any "
       "contact after 0.1 s, in mm. Rise: the most the energy climbed above an earlier low, in %% of "
       "what it started with (nothing here adds energy). Free: 4 is free_iterations, for the trees "
-      "that touch nothing. Lower is better for all.\n",
+      "that touch nothing. Lower is better for all these. Energy mean and end: over the run and at "
+      "its end, in %% of the start's, best close to the fine rows. Own: the share of steps with a "
+      "contact between two of the chain's links; BDF2: the share of the links' steps it took, %%. "
+      "Solver ms is per 1/60 s of motion.\n",
       variants
     );
     for( uint32 scene = 0; scene < touch_scenes; ++scene ) {
+      if( touch_only >= 0 && int( scene ) != touch_only ) {
+        continue;
+      }
       std::printf(
-        "\n%s\n\n| setup | gap mm | most | end gap mm | depth mm | most | rise %% | most | solver ms "
-        "|\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        "\n%s\n\n| setup | gap mm | most | end gap mm | depth mm | most | rise %% | most | energy "
+        "mean %% | end %% | own %% | BDF2 %% | solver ms "
+        "|\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
         touch_names[scene]
       );
       for( const touch_setup &t : setups ) {
+        if( quick && t.rate > 60 ) {
+          continue;
+        }
         const uint32 runs = scene == 0 ? 1 : variants;
         touch_score  mean = {}, most = {};
         for( uint32 v = 0; v < runs; ++v ) {
@@ -698,13 +788,18 @@ namespace {
           mean.ms += r.ms / runs;
           mean.off += r.off / runs;
           mean.stack += r.stack / runs;
+          mean.mean += r.mean / runs;
+          mean.end += r.end / runs;
+          mean.own += r.own / runs;
+          mean.second += r.second / runs;
           most.gap   = std::fmax( most.gap, r.gap );
           most.depth = std::fmax( most.depth, r.depth );
           most.rise  = std::fmax( most.rise, r.rise );
         }
         std::printf(
-          "| %s | %.1f | %.1f | %.2f | %.1f | %.1f | %.2f | %.2f | %.3f |", t.name, mean.gap,
-          most.gap, mean.last_gap, mean.depth, most.depth, mean.rise, most.rise, mean.ms
+          "| %s | %.1f | %.1f | %.2f | %.1f | %.1f | %.2f | %.2f | %.2f | %.2f | %.0f | %.0f | %.3f |", t.name, mean.gap,
+          most.gap, mean.last_gap, mean.depth, most.depth, mean.rise, most.rise,
+          mean.mean, mean.end, mean.own, mean.second, mean.ms
         );
         if( scene == 0 ) {
           std::printf( " chain off %.2f %%, stack moved %.3f mm |", mean.off, mean.stack );
@@ -1929,6 +2024,15 @@ int main( int argc, char **argv ) {
     }
     if( std::strcmp( argv[i], "midpoint" ) == 0 ) {
       avbd_overrides.midpoint = true;
+    }
+    if( std::strcmp( argv[i], "touchbdf2" ) == 0 ) {
+      avbd_overrides.touch_bdf2 = avbd_overrides.tree_solve = true;
+    }
+    if( std::strncmp( argv[i], "impact=", 7 ) == 0 ) {
+      avbd_overrides.impact_speed = std::atof( argv[i] + 7 );
+    }
+    if( std::strncmp( argv[i], "touchscene=", 11 ) == 0 ) {
+      touch_only = std::atoi( argv[i] + 11 );
     }
     if( std::strcmp( argv[i], "treesolve" ) == 0 ) {
       avbd_overrides.tree_solve = true;

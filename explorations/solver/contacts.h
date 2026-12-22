@@ -186,6 +186,9 @@ namespace solver {
         if( bi.group != 0 && bi.group == bj.group ) {
           continue;
         }
+        if( w.jointed[usize( i ) * w.capacity + j] ) {
+          continue;
+        }
         const vec3 d    = bi.position - bj.position;
         const fp64 near = bi.bound + bj.bound + reach;
         if( dot( d, d ) > near * near ) {
