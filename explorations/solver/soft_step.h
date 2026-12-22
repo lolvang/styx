@@ -71,6 +71,9 @@ namespace solver {
     // carried: the soft step's alignment impulses (x, y) and its limits' (lower, upper)
     vec3 hinge_impulse;
     fp64 lower_impulse, upper_impulse;
+    // a soft row (decision 0.8): with hertz above 0 the anchors are joined by a spring of that
+    // frequency and damping ratio, which the bodies' mass can overpower, instead of held
+    fp64 hertz, damping_ratio;
   };
 
   struct joint_set {
@@ -100,7 +103,18 @@ namespace solver {
     j.lower = j.upper = 0;
     j.hinge_impulse   = vec3( 0, 0, 0 );
     j.lower_impulse = j.upper_impulse = 0;
-    s.items[s.count++]                = j;
+    j.hertz = j.damping_ratio = 0;
+    s.items[s.count++]        = j;
+  }
+
+  // Joins a and b at the world point p by a spring of `hertz` and damping ratio `zeta` (a soft
+  // ball joint of rest length 0).
+  inline void add_spring(
+    joint_set &s, const world &w, uint32 a, uint32 b, const vec3 &p, fp64 hertz, fp64 zeta
+  ) {
+    add_joint( s, w, a, b, p );
+    s.items[s.count - 1].hertz         = hertz;
+    s.items[s.count - 1].damping_ratio = zeta;
   }
 
   // Hinges a and b at the world point p about the world axis, its angle 0 as they are now; with
@@ -171,6 +185,7 @@ namespace solver {
     const joint *source;
     vec3         hinge_impulse;
     fp64         lower_impulse, upper_impulse;
+    softness     spring; // a soft joint's, at its own frequency
   };
 
   // Per body over the step: its pose at the start, for the deltas the rows read.
@@ -513,9 +528,19 @@ namespace solver {
     return mat3( vec3( 0, -r.z, r.y ), vec3( r.z, 0, -r.x ), vec3( -r.y, r.x, 0 ) );
   }
 
+  // A spring (hertz above 0) is soft at its own frequency, and solved in the biased pass only:
+  // the relax pass must not remove its stretch, and solving it there as well (Box2D's spring
+  // joints do) doubles the soft constraint's damping (an undamped 1 Hz spring keeps 85% of its
+  // swing per period against 92%, implicit Euler's at the substep).
   inline void solve_joint(
-    world &w, const step_state &st, joint_row &r, const softness &soft, bool use_bias
+    world &w, const step_state &st, joint_row &r, const softness &joint_soft, bool use_bias_in
   ) {
+    const bool      is_spring = r.source->hertz > 0;
+    const softness &soft      = is_spring ? r.spring : joint_soft;
+    const bool      use_bias  = use_bias_in || is_spring;
+    if( is_spring && !use_bias_in ) {
+      return;
+    }
     body      &ba  = w.bodies[r.a];
     body      &bb  = w.bodies[r.b];
     const vec3 ra  = rotate( r.frame_a, delta_rotation( w, st, r.a ) );
@@ -567,7 +592,8 @@ namespace solver {
       rows[i] = prepare_contact( w, cs.items[i], o, soft, static_soft );
     }
     for( uint32 i = 0; i < js.count; ++i ) {
-      jrows[i] = prepare_joint( w, js.items[i], o );
+      jrows[i]        = prepare_joint( w, js.items[i], o );
+      jrows[i].spring = make_soft( js.items[i].hertz, js.items[i].damping_ratio, h );
     }
     step_state st;
     st.start_position = scratch.push_array<vec3>( w.count );

@@ -286,6 +286,8 @@ namespace solver {
     // a hinge: its joint, and which limit its third row holds (1 the lower, -1 the upper, 0 none)
     const joint *source;
     fp64         side;
+    // a soft ball joint (decision 0.8): a spring, its stiffness fixed and its damping in lambda
+    bool spring;
   };
 
   // A row's values at the bodies' current poses.
@@ -376,7 +378,8 @@ namespace solver {
         const vec3 d =
           ( w.bodies[r.a].position + r.world_arm[0] ) - ( w.bodies[r.b].position + r.world_arm[1] );
         for( int i = 0; i < 3; ++i ) {
-          e.c[i] = dot( d, r.axis[i] ) - alpha * r.c0[i];
+          // a spring keeps its whole stretch: it is the spring's force, not an error to spread
+          e.c[i] = dot( d, r.axis[i] ) - ( r.spring ? 0 : alpha ) * r.c0[i];
         }
       } break;
     }
@@ -478,6 +481,9 @@ namespace solver {
         r.lambda[2] = t2;
       } break;
       case avbd_row_ball: {
+        if( r.spring ) {
+          return;
+        }
         for( int i = 0; i < 3; ++i ) {
           r.lambda[i] = k[i] * e.c[i] + r.lambda[i];
           grow( r, i, e.c[i] );
@@ -545,6 +551,26 @@ namespace solver {
     return k > 0 ? 1 / k : 0;
   }
 
+  // A spring row of frequency w and damping ratio z, per axis with the effective mass m there:
+  // k = m w^2 and d = 2 z m w, the force k C + d (C - C0) / h with C0 the stretch at the step's
+  // start (implicit Euler's velocity), so its stiffness k + d / h and its lambda -d C0 / h, fixed
+  // over the step: no ramp, no multiplier carried.
+  inline void set_spring( avbd_row &r, const world &w, fp64 h ) {
+    const body  &ba    = w.bodies[r.a];
+    const body  &bb    = w.bodies[r.b];
+    const joint &j     = *r.source;
+    const fp64   omega = 2 * 3.14159265358979323846 * j.hertz;
+    for( int i = 0; i < 3; ++i ) {
+      const fp64 m = effective_mass( ba, bb, r.ang[0][i], r.ang[1][i] );
+      const fp64 k = m * omega * omega, d = 2 * j.damping_ratio * m * omega;
+      r.lambda[i] = -d * r.c0[i] / h;
+      for( int side = 0; side < 2; ++side ) {
+        r.penalty[side][i] = r.start_penalty[side][i] = r.most_penalty[side][i] = k + d / h;
+        r.ramp[side][i]                                                         = 0;
+      }
+    }
+  }
+
   // What each side's stiffness is divided by: its start and ramp, and its cap.
   struct row_share {
     fp64 start[2];
@@ -607,6 +633,7 @@ namespace solver {
     const body          &bb = w.bodies[c.b];
     const point_impulse &s  = c.impulse[k];
     avbd_row             r;
+    r.spring      = false;
     r.kind        = avbd_row_contact;
     r.a           = c.a;
     r.b           = c.b;
@@ -671,6 +698,7 @@ namespace solver {
     const body &bb = w.bodies[c.b];
     const vec3  n  = c.m.normal;
     avbd_row    r;
+    r.spring      = false;
     r.kind        = avbd_row_friction;
     r.a           = c.a;
     r.b           = c.b;
@@ -769,6 +797,7 @@ namespace solver {
     const body &ba = w.bodies[j.a];
     const body &bb = w.bodies[j.b];
     avbd_row    r;
+    r.spring   = false;
     r.kind     = avbd_row_ball;
     r.a        = j.a;
     r.b        = j.b;
@@ -782,6 +811,8 @@ namespace solver {
     r.friction = 0;
     r.count    = 3;
     r.points   = 0;
+    r.spring   = j.hertz > 0;
+    r.source   = &j;
     for( int i = 0; i < 3; ++i ) {
       r.lin[i] = r.axis[i];
     }
@@ -809,6 +840,7 @@ namespace solver {
     const world &w, const joint &j, uint32 index, const avbd_state &as, const avbd_options &o
   ) {
     avbd_row r;
+    r.spring   = false;
     r.kind     = avbd_row_hinge;
     r.a        = j.a;
     r.b        = j.b;
@@ -1014,6 +1046,9 @@ namespace solver {
             std::fmax( r.penalty[side][k], r.start_penalty[side][k] ), r.most_penalty[side][k]
           );
         }
+      }
+      if( r.kind == avbd_row_ball && r.spring ) {
+        set_spring( r, w, h );
       }
     }
     // greedy colouring of the dynamic bodies, in index order

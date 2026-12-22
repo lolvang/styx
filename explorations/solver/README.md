@@ -23,7 +23,7 @@ python msvc.py explore solver
 
 With no scene named it runs them all, each with both solvers, both manifolds (face and cap) and
 both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a landing),
-`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `roll` (balls rolling), `hinge` (pendulums and a door), `overlap` (a box
+`stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `roll` (balls rolling), `hinge` (pendulums and a door), `spring` (a ball on a spring, a chain of springs), `overlap` (a box
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), and `fair` (both solvers at the same solver time);
@@ -62,8 +62,8 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 |---|---|
 | `world.h` | bodies (pose, velocities, mass and inertia from `shape_mass_properties`), gravity, the integration and the implicit gyroscopic step |
 | `contacts.h` | the contact pairs: a bounding-sphere prefilter, the face or cap manifold with its history, the speculative reach, and matching each point to last frame's, carrying both solvers' state per point |
-| `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, a ball joint and a hinge with limits |
-| `avbd.h` | AVBD: contact, ball-joint and hinge rows, the per-body 6x6 solve, the dual pass, colouring, warm starting, and its three parameter sets |
+| `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, a ball joint, a spring and a hinge with limits |
+| `avbd.h` | AVBD: contact, ball-joint, spring and hinge rows, the per-body 6x6 solve, the dual pass, colouring, warm starting, and its three parameter sets |
 | `scenes.h` | the solver kind and the stepping; the scenes: a stack, a pyramid, a chain, a light box under a heavy one, a slope, a bounce, and hulls stacked and in rows |
 | `measures.h` | rest drift and jitter, joint gaps, depths, energy and timings |
 | `main.cpp` | runs and the tables |
@@ -360,6 +360,7 @@ sweep would take. Velocities come from the change of pose.
 contact point   3 rows: the normal (pushes only), two tangents held to the cone mu |lambda_n|
 ball joint      3 rows: the anchors' difference along x, y and z, evaluated at the current poses
 hinge           the ball's 3 rows, plus 2 keeping the axes aligned and 1 limit row (pushes only)
+spring          the ball's 3 rows with k = m w^2 + d / h fixed, lambda = -d C0 / h, no ramp
 body solve      (M/h^2 + sum k J J^T + G) dx = -(M/h^2 (x - y) + sum f J),  6x6 LDL^T in fp64
 dual pass       lambda <- clamp(k C + lambda),  k <- k + beta |C| while inside the bounds
 next step       lambda <- alpha gamma lambda,   k <- max(gamma k, k_start)
@@ -983,6 +984,57 @@ Both cores hold the axes and the limits. AVBD holds them tighter, as it holds th
 door sags less. Its free pendulum loses 95% of its energy, but that is the implicit Euler step, not
 the hinge: the same bar on a ball joint loses the same, and more AVBD steps per frame lose less
 (59% at 4, 32% at 10), as with the chain.
+
+---
+
+### Soft rows: springs
+
+The plan's decision 0.8 gives each row a kind: hard rows (contacts, joints) ramp their stiffness
+as before, soft rows are springs given in physical terms, a frequency and a damping ratio, which
+the bodies' mass can overpower. The first soft row is a soft ball joint: a spring of rest length
+0 between the two anchors.
+
+```
+add_spring( joints, world, a, b, point, hertz, zeta )
+```
+
+In the soft step it is the soft constraint at the spring's own frequency, solved in the biased
+pass only. Solving it in the relax pass as well, as Box2D's spring joints do, doubled its damping:
+the soft constraint is implicit Euler per substep, and twice per substep it lost twice as much.
+
+In AVBD it is the ball's three rows with the stiffness fixed per axis at k = m w^2 (m the
+effective mass there) plus the damping d = 2 z m w as an explicit term on the stretch's velocity,
+(C - C0) / h with C0 the stretch at the step's start. That makes the row's stiffness k + d / h and
+its multiplier -d C0 / h, both fixed over the step: no ramp, no dual update, nothing carried, and
+no alpha, since the stretch is the spring's, not an error to spread.
+
+The scene `spring` hangs a ball from a static anchor at its centre by a spring and releases it at
+rest there, so it drops and rings about g / w^2 below. It measures the period between upper peaks
+and the decay of the peaks per period against the damped oscillator's laws.
+
+| solver | hz | zeta | period / law | decay / law | rest mm |
+|---|---:|---:|---:|---:|---:|
+| soft | 1 | 0 | 1.0000 | 0.921 | (rings) |
+| soft | 1 | 0.1 | 1.0024 | 0.921 | 0.18 |
+| soft | 5 | 0.1 | 1.0103 | 0.660 | 0.00 |
+| AVBD | 1 | 0 | 1.0019 | 0.720 | (rings) |
+| AVBD | 1 | 0.1 | 1.0134 | 0.720 | 0.01 |
+| AVBD | 5 | 0.1 | 1.1289 | 0.207 | 0.00 |
+
+Legend: over 10 s at 60 Hz. Period is the time between upper peaks over the law's 2 pi / (w
+sqrt(1 - z^2)), 1 is right; decay is the peaks' ratio per period over the law's exp(-z w T), 1 is
+right, below 1 damps too much; rest is how far the ball ends from its rest height, in mm, lower is
+better.
+
+Both cores keep the frequency at 1 Hz and both add damping, each exactly its implicit Euler's: a
+spring of w h per step keeps 1 / sqrt(1 + (w h)^2) of its swing, which over a period of 1 Hz is
+0.92 at the soft step's substep of 1/240 s and 0.72 at AVBD's step of 1/60 s. At 5 Hz AVBD's period
+is 13% long and the swing keeps a fifth of what it should per period. A spring needs a step well
+under its period; AVBD's steps per frame (`avbdsteps=`) shorten it, as with its pendulum.
+
+The chain of 20 links with joints of 30 Hz, critically damped, stretches as it should, since the
+links' weight overpowers the springs: at most 86 mm per joint in the soft step and 53 mm in AVBD,
+and with the last link 100 times as heavy, 270 and 531 mm.
 
 ---
 

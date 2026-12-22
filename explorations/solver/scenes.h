@@ -137,9 +137,10 @@ namespace solver {
   }
 
   // A chain of `links` capsules of 1 m joined end to end by ball joints, hanging from a static
-  // anchor and starting out level, so it swings; the last link `heavy` times the others' density.
+  // anchor and starting out level, so it swings; the last link `heavy` times the others' density;
+  // with `hertz` above 0 the joints are springs of that frequency, critically damped.
   // Watches nothing: the measure is the joints' gaps.
-  inline void scene_chain( sim &s, int links, fp64 heavy, mem::arena_ref scratch ) {
+  inline void scene_chain( sim &s, int links, fp64 heavy, mem::arena_ref scratch, fp64 hertz = 0 ) {
     const fp64   y           = 25;
     const uint32 anchor      = add_body( s.w, make_sphere( vec3( 0, y, 0 ), 0.05 ), 0, scratch );
     s.w.bodies[anchor].group = 1;
@@ -150,7 +151,11 @@ namespace solver {
       const uint32 b =
         add_body( s.w, make_segment( vec3( 0.5 + i, y, 0 ), level, 0.4, 0.1 ), density, scratch );
       s.w.bodies[b].group = 1;
-      add_joint( s.j, s.w, prev, b, vec3( i, y, 0 ) );
+      if( hertz > 0 ) {
+        add_spring( s.j, s.w, prev, b, vec3( i, y, 0 ), hertz, 1 );
+      } else {
+        add_joint( s.j, s.w, prev, b, vec3( i, y, 0 ) );
+      }
       prev = b;
     }
   }
@@ -506,5 +511,19 @@ namespace solver {
     }
     s.w.bodies[prev].velocity = vec3( 0, 0, push );
     s.watch[s.watch_count++]  = prev;
+  }
+
+  // ---- Springs ----
+
+  // A ball of radius 0.25 m hung from a static anchor at its centre by a spring of `hertz` and
+  // damping ratio `zeta`, released at rest there, so it drops and rings about g / w^2 below.
+  // Watches the ball.
+  inline void scene_spring( sim &s, fp64 hertz, fp64 zeta, mem::arena_ref scratch ) {
+    const uint32 anchor = add_body( s.w, make_sphere( vec3( 0, 10, 0 ), 0.05 ), 0, scratch );
+    const uint32 ball   = add_body( s.w, make_sphere( vec3( 0, 10, 0 ), 0.25 ), 1000, scratch );
+    s.w.bodies[anchor].group = 1;
+    s.w.bodies[ball].group   = 1;
+    add_spring( s.j, s.w, anchor, ball, vec3( 0, 10, 0 ), hertz, zeta );
+    s.watch[s.watch_count++] = ball;
   }
 } // namespace solver

@@ -11,10 +11,10 @@
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
 // Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
-// ratio, slope, slide, whirl, roll, hinge, overlap, bounce, hulls (hull stacks) or rows (hulls on
-// the ground), runs it alone; none runs them all. "quick" shortens the runs and the pyramid (for a
-// smoke test); "soft" or "avbd" runs one solver core only. The other options are listed in the
-// README.
+// ratio, slope, slide, whirl, roll, hinge, spring, overlap, bounce, hulls (hull stacks) or rows
+// (hulls on the ground), runs it alone; none runs them all. "quick" shortens the runs and the
+// pyramid (for a smoke test); "soft" or "avbd" runs one solver core only. The other options are
+// listed in the README.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -301,6 +301,86 @@ namespace {
         sag_text, energy_text, hinge_angle( s.w, s.j.items[s.j.count - 1] ) * deg, solver_ms( s )
       );
     }
+  }
+
+  // ---- Springs ----
+
+  void run_spring( manifold_kind kind, bool header ) {
+    const fp64 seconds = quick ? 3 : 10, pi = 3.14159265358979323846;
+    if( header ) {
+      std::printf(
+        "\n### Springs\n\nA ball hung from a static anchor by a spring (a soft ball joint), "
+        "released at rest at the anchor so it drops and rings, over %.0f s. Period: the time "
+        "between its upper peaks against the law's 2 pi / (w sqrt(1 - z^2)), as measured / law, "
+        "1 is right; decay: the peak's ratio per period against the law's exp(-z w T), as "
+        "measured / law, 1 is right (below 1 damps too much); rest: how far it ends from g / "
+        "w^2 below the anchor, in mm, lower is better. Then the chain of 20 links with its "
+        "joints springs of 30 Hz, critically damped: its gap and energy as in the chain "
+        "table.\n\n| solver, spring | hz | zeta | period / law | decay / law | rest mm | solver "
+        "ms |\n|---|---:|---:|---:|---:|---:|---:|\n",
+        seconds
+      );
+    }
+    const fp64 hertzes[4] = { 1, 1, 5, 5 }, zetas[4] = { 0, 0.1, 0.1, 0.5 };
+    for( int c = 0; c < 4; ++c ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+        scratch( 1 << 20, 1 << 20, 1ull << 30 );
+      sim s = make_sim( 8, 16, kind, arena );
+      apply_mode( s );
+      scene_spring( s, hertzes[c], zetas[c], scratch );
+      const fp64 omega = 2 * pi * hertzes[c], z = zetas[c];
+      const fp64 rest       = 10 - 10 / ( omega * omega );
+      const fp64 law_period = 2 * pi / ( omega * std::sqrt( 1 - z * z ) );
+      const fp64 law_decay  = std::exp( -z * omega * law_period );
+      // upper peaks of the height above rest, the release counted as the first
+      fp64         before = 10 - rest, now = before, first_peak = before, last_peak = before;
+      fp64         last_time = 0;
+      uint32       peaks     = 1;
+      const uint32 total     = steps_of( seconds );
+      for( uint32 i = 0; i < total; ++i ) {
+        step( s, scratch );
+        const fp64 next = s.w.bodies[s.watch[0]].position.y - rest;
+        if( i > 0 && now > before && now >= next && now > 0 ) {
+          last_peak = now;
+          last_time = i * s.dt;
+          ++peaks;
+        }
+        before = now;
+        now    = next;
+      }
+      const fp64 period = peaks > 1 ? last_time / ( peaks - 1 ) : 0;
+      const fp64 decay  = peaks > 1 ? std::pow( last_peak / first_peak, 1.0 / ( peaks - 1 ) ) : 0;
+      std::printf(
+        "| %s | %.0f | %.1f | %.4f | %.4f | %.3f | %.3f |\n", solver_name( solver_now ), hertzes[c],
+        z, period / law_period, decay / law_decay,
+        1000 * std::fabs( s.w.bodies[s.watch[0]].position.y - rest ), solver_ms( s )
+      );
+    }
+  }
+
+  void run_soft_chain( manifold_kind kind, fp64 heavy ) {
+    const fp64         seconds = quick ? 3 : 10;
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( 32, 256, kind, arena );
+    apply_mode( s );
+    scene_chain( s, 20, heavy, scratch, 30 );
+    const fp64 e0   = energy( s.w );
+    fp64       drop = 0;
+    for( uint32 i = 1; i < s.w.count; ++i ) {
+      drop += 10 * ( fp64( i ) - 0.5 ) / s.w.bodies[i].inverse_mass;
+    }
+    fp64 worst = 0;
+    for( uint32 i = 0; i < steps_of( seconds ); ++i ) {
+      step( s, scratch );
+      worst = std::fmax( worst, joint_gap_mm( s ) );
+    }
+    std::printf(
+      "| %s, soft chain 1:%.0f | worst gap %.1f mm | final gap %.1f mm | energy %.2f %% | | | %.3f "
+      "|\n",
+      solver_name( solver_now ), heavy, worst, joint_gap_mm( s ),
+      100 * ( energy( s.w ) - e0 ) / drop, solver_ms( s )
+    );
   }
 
   // ---- The slope ----
@@ -958,9 +1038,9 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "basics", "stack", "pyramid", "chain", "ratio",   "slope",
-                                "slide",  "whirl", "roll",    "hinge", "overlap", "bounce",
-                                "hulls",  "rows",  "params",  "sweep", "fair" };
+  const char *scene_names[] = { "basics", "stack", "pyramid", "chain",  "ratio",  "slope",
+                                "slide",  "whirl", "roll",    "hinge",  "spring", "overlap",
+                                "bounce", "hulls", "rows",    "params", "sweep",  "fair" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -1306,6 +1386,17 @@ int main( int argc, char **argv ) {
             run_deep( kinds[k], depths[r], m == 0 && k == 0 && r == 0 && v == solver_first );
           }
         }
+      }
+    }
+    if( m == 0 && wants( argc, argv, "spring" ) ) {
+      for( int v = solver_first; v < solver_end; ++v ) {
+        solver_now = solvers[v];
+        run_spring( kinds[0], v == solver_first );
+      }
+      for( int v = solver_first; v < solver_end; ++v ) {
+        solver_now = solvers[v];
+        run_soft_chain( kinds[0], 1 );
+        run_soft_chain( kinds[0], 100 );
       }
     }
     // the hinges touch nothing, so the contact modes would only repeat them
