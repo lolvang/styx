@@ -36867,13 +36867,13 @@ namespace styx {
         lean_view h;
         if( s.core.type == shape_hull ) {
           const hull_data &d = *s.core.params.hull.data;
-          if( d.dimension != 3 ) {
-            return r; // a flat hull's two faces share its edges, in one plane
+          if( d.dimension != 3 || d.piece_first == 0 ) {
+            return r; // a flat hull's two faces share its edges, in one plane; or nothing is split
           }
           h = lean_of( d );
         } else if( s.core.type == shape_hullf ) {
           const hull_dataf &d = *s.core.params.hullf.data;
-          if( d.dimension != 3 ) {
+          if( d.dimension != 3 || d.piece_first == 0 ) {
             return r;
           }
           h = lean_of( d );
