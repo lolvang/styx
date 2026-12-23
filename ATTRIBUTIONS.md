@@ -40,7 +40,7 @@ From [netlib.org/cephes](https://www.netlib.org/cephes/), whose readme says the 
 
 ### splitmix64
 
-The last mixing step of splitmix64, two multiplications and three shifts, finishes the hash of map keys and strings in `src/collections/helpers/str_helpers.inl`. The whole generator makes test data in the `arena_map` and `arena_string` explorations and the `simulation` benchmark.
+The generators in `styx::split_mix`, in `src/util/random.inl`, are splitmix64, and its scrambling also turns `xor_shift`'s seeds into states. The same scrambling, two multiplications and three shifts, finishes the hash of map keys and strings in `src/collections/helpers/str_helpers.inl`. The whole generator makes test data in the `arena_map` and `arena_string` explorations and the `simulation` benchmark.
 
 The C version is by Sebastiano Vigna, dedicated to the public domain: [prng.di.unimi.it/splitmix64.c](https://prng.di.unimi.it/splitmix64.c). The generator is from Guy L. Steele Jr., Doug Lea and Christine H. Flood, "Fast splittable pseudorandom number generators", OOPSLA 2014, [doi:10.1145/2660193.2660195](https://doi.org/10.1145/2660193.2660195).
 
@@ -54,9 +54,11 @@ The tests check GJK against the closest point on a triangle (section 5.1.5) and 
 
 ### Random generators
 
-The generators in `src/util/random.inl` are the author's own constructions from 2020, inspired by several references found online that weren't written down. No published generator with the same steps was found when this list was made.
+`styx::xor_shift` in `src/util/random.inl` builds on George Marsaglia's xorshift, "Xorshift RNGs", Journal of Statistical Software 8(14), 2003, [doi:10.18637/jss.v008.i14](https://doi.org/10.18637/jss.v008.i14).
 
-They build on George Marsaglia's xorshift, "Xorshift RNGs", Journal of Statistical Software 8(14), 2003, [doi:10.18637/jss.v008.i14](https://doi.org/10.18637/jss.v008.i14). The 64-bit one shares its shift amounts and multiplier with xorshift64\*, from Sebastiano Vigna, "An experimental exploration of Marsaglia's xorshift generators, scrambled", [arXiv:1402.6246](https://arxiv.org/abs/1402.6246), but its first shift goes the other way and it keeps the multiplied value as its state.
+The 32-bit generator's constants are the author's own choice from 2020, inspired by several references found online that weren't written down. No published generator with the same ones was found when this list was made.
+
+The 64-bit generator is xorshift64\*, from Sebastiano Vigna, "An experimental exploration of Marsaglia's xorshift generators, scrambled", [arXiv:1402.6246](https://arxiv.org/abs/1402.6246). Multiplying the output but not the state, in both, is from there too. Until December 2026 it was a variant of the author's own.
 
 The generator in `benchmarks/mixed/generate.cpp` is xorshift64\* as published.
 

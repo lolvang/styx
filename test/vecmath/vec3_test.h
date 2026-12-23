@@ -151,7 +151,9 @@ namespace styx {
     // The generators take their seed only explicitly.
     static_assert(
       !std::is_convertible<uint32, xor_shift::Rng32>::value &&
-        !std::is_convertible<uint64, xor_shift::Rng64>::value,
+        !std::is_convertible<uint64, xor_shift::Rng64>::value &&
+        !std::is_convertible<uint32, split_mix::Rng32>::value &&
+        !std::is_convertible<uint64, split_mix::Rng64>::value,
       "Rng32 and Rng64 from a seed must be explicit"
     );
     static_assert(

@@ -21,7 +21,7 @@ namespace styx {
     // A seed of its own for each pair of kinds (and pass), so that the all-pairs tests draw
     // the same shapes for a pair however many kinds come before it: adding a kind adds cases
     // and changes no others. The test's seed and the indices mixed by a 32-bit finalizer
-    // (murmur3's), never 0, which would stop xorshift.
+    // (murmur3's), never 0.
     inline uint32 pair_seed( uint32 seed, uint32 ka, uint32 kb, uint32 pass = 0 ) {
       uint32 h = seed ^ ( ka * 0x9E3779B9u ) ^ ( kb * 0x85EBCA6Bu ) ^ ( pass * 0xC2B2AE35u );
       h ^= h >> 16;

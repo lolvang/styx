@@ -88,7 +88,8 @@ All types live in namespace `styx`.
 - **OS layer** (`styx::os`): the page calls (`info`, `reserve`, `reserve_at`, `commit`,
   `decommit`, `release`) and the raw clock (`ticks`, `tick_seconds`) the rest of styx is built
   on, one function per OS call.
-- **Utilities:** xorshift random generators (`styx::xor_shift::Rng32`, `Rng64`), a timer
+- **Utilities:** fast random generators, not for cryptography, in two families with the same
+  interface (`Rng32` and `Rng64` in `styx::xor_shift` and `styx::split_mix`), a timer
   (`styx::timer::Timer`), `styx::util::swap`, and the CPU's features read at run time (the
   `cpuinfo` struct, in the global namespace).
 

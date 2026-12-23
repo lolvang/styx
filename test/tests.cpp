@@ -158,6 +158,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./memory/typed_arena_test.h"
 #include "./os/clock_test.h"
 #include "./os/memory_test.h"
+#include "./random_test.h"
 #include "./trig_test.h"
 #include "./utils_test.h"
 #include "./vecmath/mat2_test.h"
