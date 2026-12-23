@@ -372,7 +372,8 @@ radians from the one below; the rows hold 8 side by side, dropped from 1 cm; the
 hulls of every kind fall into it at random turns.
 
 Each number is over 40 sets of hulls, 20 for the pit (`manifolds seeds=40`), measured for 10 s after
-settling. "Old cap" is the cap manifold before its two fixes (next section).
+settling. "Old cap" is the cap manifold before its two fixes (next section), "cap" the one after, every hull giving its
+cap (`rough=0`). Today's default gives a face where it is smooth: "A face where it is smooth" below.
 
 The soft step:
 
@@ -456,7 +457,7 @@ one within 0.05 of the margin of the deepest, or the four are chosen afresh.
 
 ### The cap is the default
 
-Since 2026-12-23. It stacks uneven hulls 1.6 to 2.3 times as high and rests their rows and piles, while clean boxes are
+Since 2026-12-23, first with every hull giving its cap, as measured here. It stacks uneven hulls 1.6 to 2.3 times as high and rests their rows and piles, while clean boxes are
 the same on both. The face manifold still rests round hulls better: with the soft step none of its 120 rows had a hull that moved over
 10 mm, against 11 of the cap's.
 
@@ -480,6 +481,79 @@ the older sections that say "face manifold" were measured on it; `manifold=face`
 
 ---
 
+### A face where it is smooth
+
+Since later on 2026-12-23 the cap manifold decides for each hull: its face along the contact normal where that is
+smooth, its cap where another corner lies nearer the face's plane than 0.5 % of the hull's size (`rough_limit`,
+`rough=X` here). The tables above, and those of the stacks below, have every hull give its cap. Boxes, prisms and the
+noisy boxes behave the same either way, and their stacks grow exactly as high.
+
+The limit is a trade between uneven sides and speed. Boxes with sides uneven by 1 and 4 mm (`rough`), dropped one at a
+time with the soft step, and a pit of 48 hulls of every kind while they fall and settle:
+
+| limit | stood, 1 mm | stood, 4 mm | pit, soft step us | pit, AVBD us |
+|---|---:|---:|---:|---:|
+| the face manifold | 5.5 | 7.0 | 97 | 101 |
+| 0.002 | 13.2 | 14.7 | 146 | 167 |
+| 0.003 | 14.2 | 15.5 | 167 | 205 |
+| 0.005, the default | 15.2 | 16.0 | 201 | 253 |
+| 0.007 | 15.4 | 16.1 | 216 | 261 |
+| 0.01 | 15.7 | 16.1 | 228 | 316 |
+| 0, always the cap | 15.8 | 16.1 | 281 | 398 |
+
+Stood: the boxes before the drop that ended the stack, the mean of 40, higher is better. Pit: contacts in us per step,
+the mean of 10 pits (20 for the face manifold), lower is better.
+
+With AVBD the limit makes no clear difference to the stacks: 17.5 and 12.4 boxes at the default, 16.9 and 12.5 with the
+cap, 12.4 and 12.2 on the face manifold.
+
+The 100 moving bodies of the section before, measured again. Building the points, us per step and its share of the whole
+step, lower is better:
+
+| scene | solver | face, moving | cap, moving | default, moving | face, settled | cap, settled | default, settled |
+|---|---|---:|---:|---:|---:|---:|---:|
+| boxes tumbled in a pit | soft step | 34 (18 %) | 98 (38 %) | 102 (38 %) | 21 (13 %) | 26 (15 %) | 26 (14 %) |
+| boxes tumbled in a pit | AVBD | 34 (13 %) | 97 (28 %) | 99 (29 %) | 26 (10 %) | 59 (18 %) | 57 (18 %) |
+| random hulls in a pit | soft step | 82 (20 %) | 1355 (80 %) | 759 (70 %) | 34 (13 %) | 50 (18 %) | 47 (17 %) |
+| random hulls in a pit | AVBD | 79 (17 %) | 1226 (75 %) | 675 (62 %) | 48 (12 %) | 650 (60 %) | 293 (42 %) |
+
+So hulls that move cost a little over half of what they did, and still 8 to 9 times the face manifold.
+
+How far the hulls drift, where the default differs from the cap; the furthest any got in 10 s, the mean over 40 sets (20
+for the pit) and the most in any, mm, lower is better:
+
+| scene | solver | cap | default | most: cap | default |
+|---|---|---:|---:|---:|---:|
+| row of spheres | AVBD | 1.8 | 1.4 | 4 | 4 |
+| row of ellipsoids | AVBD | 0.7 | 0.5 | 1 | 1 |
+| row of cube clouds | AVBD | 2.4 | 2.0 | 23 | 23 |
+| pit of 48 | soft step | 2.8 | 7.3 | 17 | 115 |
+| pit of 48 | AVBD | 212 | 111 | 731 | 559 |
+
+The rows on the soft step are the same. Its pits moved by more than 10 mm in 2 of 20 either way; in one of them a hull
+went 115 mm. A pit falls out differently with any change, so that is no trend.
+
+---
+
+### Uneven boxes creep
+
+The same 40 sets with the boxes of 1 and 4 mm rough sides, 20 for the pit. The furthest any got in 10 s, the mean, mm, and
+in brackets the sets where one moved over 10 mm; lower is better:
+
+| scene | soft: face | cap | default | AVBD: face | cap | default |
+|---|---:|---:|---:|---:|---:|---:|
+| stack of 5, 1 mm | 1833 (40) | 7.7 (10) | 7.7 (10) | 41 (26) | 27 (30) | 27 (30) |
+| stack of 5, 4 mm | 1460 (40) | 33 (31) | 33 (31) | 20 (15) | 45 (36) | 44 (36) |
+| row of 8, 1 mm | 15 (20) | 24 (39) | 24 (39) | 0.6 (0) | 9.4 (14) | 9.4 (14) |
+| row of 8, 4 mm | 6.6 (10) | 56 (40) | 56 (40) | 0.3 (0) | 11 (14) | 11 (14) |
+| pit of 48 | 279 (20) | 77 (18) | 148 (19) | 213 (20) | 377 (20) | 312 (20) |
+
+On the soft step the face manifold drops every stack of five, and the cap holds them. But alone on flat ground the
+uneven boxes creep on the cap, 2 to 6 mm a second with the soft step, and much less on the face manifold. It is
+the cap that does it, not the choice between face and cap. Not looked into yet.
+
+---
+
 ### The pit creeps under AVBD's friction
 
 In 8 to 18 s after the drop every pit has a hull that moves more than 10 mm under AVBD, on both manifolds.
@@ -490,6 +564,8 @@ It is the friction per manifold, AVBD's default. In the ten seconds from 38 s, o
 | AVBD, friction per manifold | 37 | 233 |
 | AVBD, friction per point (`pointfriction`) | 2 | 3 |
 | soft step, friction per manifold | 20 | 0 |
+
+The cap here is the cap alone. The default since gives 180, 3 and 1.
 
 Lower is better. 30 iterations help less, and rolling resistance or the projection off
 don't. The default was chosen on flat stacks, slides and spins; it needs looking at again.
