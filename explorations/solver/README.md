@@ -51,6 +51,7 @@ noproject project avbdproject softproject   overlaps projected apart before the 
                          cores, one (default: AVBD's only)
 projectshare=X projectkeep=X projectnospeed   the share of an overlap projected (0.95), the overlap
                          left unprojected (0 m), and the gained speed kept rather than taken back
+projectnotrees           joint trees without contacts projected in passes too, not each solved whole
 projectnohold            the overlap that holds a contact's load projected away too
 post nostick             AVBD post stabilised; its points not keeping their anchors
 perside=0..5             AVBD's stiffness per row (0), per side by mass (1), and over: its row count (2), its
@@ -1810,8 +1811,8 @@ theirs are rough; the playback's own recording, with more programs running besid
 and 2.6 for 10 iterations.
 
 3 is closer in time, but a stack of 5 prisms creeps by 30 mm in 30 s with it, 3 mm at 4. Joint scenes stay dearer: a
-chain with a heavy end 2.4 times, springs 2.7, chains on springs 4.2 and the door 6.5, most of that the projection that
-keeps its joints together. With 3 iterations by BDF2 the free chain's worst gap is 7 mm instead of 3; the soft step's is 58.
+chain with a heavy end 2.4 times, springs 2.7, chains on springs 4.2 and the door 6.5; the next section brings the last
+two and the chain down. With 3 iterations by BDF2 the free chain's worst gap is 7 mm instead of 3; the soft step's is 58.
 The other settings, tuned at 10 iterations, were swept again at 3 and 4: none was better in every scene, so they stay.
 
 Leaning piles want more: bent by 50 mm, 20 rows sway by 22 mm at 4 iterations and 30 by 260 mm, against 0.1 and 24 at
@@ -1829,6 +1830,35 @@ At these settings, against the soft step:
 
 Legend: lower is better for all; speculative contacts, the worse of the two manifolds; the third row over 30 s, the first two over 10 s.
 
+### Joint trees, cheaper
+
+The trees' cost was in three places, and none needed new settings.
+
+Building the systems, a ball joint went through the general row code, once for each of its bodies and once more in the
+dual pass. Its three rows run along x, y and z, so their sums have short closed forms, and its error and force are now
+worked out once per iteration and shared.
+
+Solving them, each link was eliminated into its parent with six right-hand sides. A ball joint couples only three
+directions, so three and the link's own suffice, solved side by side, and the matrix is factored once, not twice.
+Hinges and trees with loops keep the general way.
+
+The door spent 17 of its 24 microseconds in the projection before the step: 20 passes over the joints, one joint at a
+time, that still left 0.3 mm. Fewer passes were worse, and at 2 the door gained energy. A joint tree with no contact and
+no loop is now solved whole there too, the least move by mass that closes all its joints (`projectnotrees` for the
+passes). Trees that touch something keep the passes, since contacts only push.
+
+| scene | before | after | soft step | times the soft step |
+|---|---:|---:|---:|---:|
+| free chain of 20 links | 0.019 | 0.013 | 0.007 | 2.6 -> 1.7 |
+| chain of 20 links on springs | 0.029 | 0.018 | | 4.0 -> 2.9 |
+| door of 4 panels | 0.026 | 0.006 | 0.004 | 6.1 -> 1.7 |
+
+Legend: ms per step in the solver, lower is better; the last column is from the playback scenes, contacts included, 1 is
+the same time.
+
+The chains' results are the same. The door's got better: its free end sags 3.8 mm instead of 13 (the soft step's 17), and
+its hinges' axes stay within 0.043 degrees instead of 0.135. Touching chains, over 100 starts each, behave as before.
+
 ## Watching the scenes
 
 ```
@@ -1844,6 +1874,11 @@ rolling and tipping, hinges, doors and springs, on both manifolds and in both co
 Scenes that rest or keep moving run for 30 s, to show errors that build up; the ones that are over
 sooner stop after 3 to 10 s. The exact motion of a longer chain is only sure for part of that: the
 page says until when, which is where half the step puts the links 1% elsewhere.
+
+Every scene has the soft step, AVBD's default and AVBD at 10 iterations, the default before; the chains and joints also
+have implicit Euler, each body solved by itself. The default's settings are read from `avbd.h`, and the page isn't written
+if a scene lacks it. Older experiments with the free chains, such as the caps on the energy given back, are only in the
+table of `truth`.
 
 Each run shows the CPU time it took, contacts and solver together, on one core. The motion is
 recorded several scenes at a time, which slows each by about half, so the times come from a second

@@ -27,15 +27,6 @@ KINDS = ("touch", "watch", "branch", "truth")
 PARTS = 16  # each kind of scene is recorded in this many shares
 
 
-def label(name: str, previous: str) -> str:
-    """The table's short names, written out: "restored" and "same" go on from the run before."""
-    if name.startswith("restored"):
-        return "implicit Euler, " + name
-    if name.startswith("same"):
-        return previous + name[len("same"):]
-    return name
-
-
 def packed(frames: bytes) -> str:
     """32-bit numbers, mostly near 0: their bytes sorted by place pack far better."""
     places = b"".join(frames[k::4] for k in range(4))
@@ -86,7 +77,7 @@ def read_record(path: pathlib.Path, pack: bool) -> dict[int, dict]:
         elif kind == "hull":
             scene["bodies"].append({"hull": numbers(rest)})
         elif kind == "run":
-            runs.append({"name": label(rest, runs[-1]["name"] if runs else "")})
+            runs.append({"name": rest})
         elif kind == "frames":
             frames, values = (int(v) for v in rest.split())
             size = 4 * frames * values
@@ -147,6 +138,9 @@ def read_all() -> dict[str, list[dict]]:
             times = {r["name"]: r.get("cost") for r in costs[number]["runs"]}
             for made in scene["runs"]:
                 made["cost"] = times[made["name"]]
+            names = {made["name"] for made in scene["runs"]}
+            if not {"soft step", "default"} <= names:
+                raise SystemExit(f"{kind} scene {number}: no run called soft step or default, only {names}")
         everything[kind] = [scenes[number] for number in sorted(scenes)]
     return everything
 

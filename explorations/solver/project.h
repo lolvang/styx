@@ -1,4 +1,5 @@
 #pragma once
+#include "avbd.h"
 #include "soft_step.h"
 // Overlaps projected apart before the solve (solver plan, step 4, the owner's addition): bodies
 // are moved along their contacts' normals by position only, before the step records its start,
@@ -11,7 +12,8 @@
 // Bodies held by joints are left out of that pass: moving a link without its neighbours opens its
 // joints. Their contacts are projected after it, together with the joints and with rotation, in
 // a few position passes that keep each joint's gap as it was, less the share of it projected
-// away as well (project_joined).
+// away as well (project_joined). A joint tree with no contact is solved whole instead of in
+// passes (project_trees).
 
 namespace solver {
   struct project_options {
@@ -35,6 +37,8 @@ namespace solver {
     // the most passes over the contacts and joints of jointed bodies, stopping early once all are
     // within a tenth of a millimetre; 0 projects them as loose bodies, which opens the joints
     uint32 joint_passes = 20;
+    // a joint tree with no contact and no loop solved whole, in place of the passes
+    bool joint_trees = true;
     // the share of a joint's own error (its gap, a hinge's axes apart) projected away too, in
     // trees that touch something or have a limit or a spring; the solve then leaves the rest
     // alone (avbd_options::joints_projected). 0 leaves joint errors to the solve
@@ -123,6 +127,240 @@ namespace solver {
     return held;
   }
 
+  // How far a joint is from its targets: its anchors' gap past `gap`, and a hinge's axes' cross
+  // product past `skew`.
+  struct joint_miss {
+    vec3 ra, rb, axis, off, turn;
+  };
+
+  inline joint_miss joint_miss_of(
+    const world &w, const joint &j, const vec3 &gap, const vec3 &skew
+  ) {
+    const body &ba = w.bodies[j.a];
+    const body &bb = w.bodies[j.b];
+    joint_miss  e;
+    e.ra   = rotate( j.local_a, ba.rotation );
+    e.rb   = rotate( j.local_b, bb.rotation );
+    e.off  = ( ba.position + e.ra ) - ( bb.position + e.rb ) - gap;
+    e.axis = vec3( 0, 0, 0 );
+    e.turn = vec3( 0, 0, 0 );
+    if( j.hinge ) {
+      e.axis = rotate( j.axis_a, ba.rotation );
+      e.turn = cross( e.axis, rotate( j.axis_b, bb.rotation ) ) - skew;
+    }
+    return e;
+  }
+
+  // Adds ( I, [ra]x )^T k ( I, [rb]x ) to m, and with a hinge ka ( 1 - n n^T ) to its turns.
+  inline void add_stiffness(
+    mat6 &m, const vec3 &ra, const vec3 &rb, const vec3 &n, fp64 k, fp64 ka
+  ) {
+    const vec3 e[3] = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
+    for( int i = 0; i < 3; ++i ) {
+      const vec3 a = cross( ra, e[i] ), b = cross( rb, e[i] );
+      const fp64 ja[3] = { a.x, a.y, a.z }, jb[3] = { b.x, b.y, b.z };
+      m.m[i][i] += k;
+      for( int x = 0; x < 3; ++x ) {
+        m.m[3 + x][i] += k * ja[x];
+        m.m[i][3 + x] += k * jb[x];
+        for( int y = 0; y < 3; ++y ) {
+          m.m[3 + x][3 + y] += k * ja[x] * jb[y];
+        }
+      }
+    }
+    const fp64 nn[3] = { n.x, n.y, n.z };
+    for( int x = 0; x < 3; ++x ) {
+      m.m[3 + x][3 + x] += ka;
+      for( int y = 0; y < 3; ++y ) {
+        m.m[3 + x][3 + y] -= ka * nn[x] * nn[y];
+      }
+    }
+  }
+
+  // Closes the joints of every tree that has no contact and no loop, each tree whole: the least
+  // move, weighed by mass, that brings all its joints to their targets, by a very stiff spring
+  // in each joint and one elimination from the leaves to the root. A second or third time only
+  // when the turns were large enough to leave an error. Returns the joints it closed.
+  inline uint8 *project_trees(
+    world &w, const contact_set &cs, const joint_set &js, const vec3 *gap, const vec3 *skew,
+    fp64 close, mem::arena_ref scratch
+  ) {
+    constexpr uint32 never  = 0xffffffffu;
+    const fp64       stiff  = 1e6; // times the tree's largest mass: errors left are about 1e-6
+    uint8           *closed = scratch.push_array<uint8>( js.count + 1 );
+    uint32          *root   = scratch.push_array<uint32>( w.count + 1 );
+    uint8           *skip   = scratch.push_array<uint8>( w.count + 1 );
+    uint32          *first  = scratch.push_array<uint32>( w.count + 2 );
+    uint32          *link   = scratch.push_array<uint32>( 2 * js.count + 1 );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      root[i]  = i;
+      skip[i]  = 0;
+      first[i] = 0;
+    }
+    first[w.count] = first[w.count + 1] = 0;
+    // the trees: joints that hold, between bodies that move
+    for( uint32 i = 0; i < js.count; ++i ) {
+      const joint &j = js.items[i];
+      closed[i]      = 0;
+      if( j.hertz > 0 || both_fixed( w, j.a, j.b ) ) {
+        continue;
+      }
+      ++first[j.a + 2];
+      ++first[j.b + 2];
+      if( w.bodies[j.a].inverse_mass == 0 || w.bodies[j.b].inverse_mass == 0 ) {
+        continue;
+      }
+      uint32 x = j.a, y = j.b;
+      while( root[x] != x ) {
+        x = root[x] = root[root[x]];
+      }
+      while( root[y] != y ) {
+        y = root[y] = root[root[y]];
+      }
+      if( x == y ) {
+        skip[x] = 1; // a loop
+      } else {
+        root[x] = y;
+        skip[y] = skip[y] | skip[x];
+      }
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      while( root[i] != root[root[i]] ) {
+        root[i] = root[root[i]];
+      }
+    }
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      if( cs.items[i].m.count > 0 ) {
+        skip[root[cs.items[i].a]] = skip[root[cs.items[i].b]] = 1;
+      }
+    }
+    // each body's joints
+    for( uint32 i = 0; i < w.count; ++i ) {
+      first[i + 2] += first[i + 1];
+    }
+    for( uint32 i = 0; i < js.count; ++i ) {
+      const joint &j = js.items[i];
+      if( j.hertz > 0 || both_fixed( w, j.a, j.b ) ) {
+        continue;
+      }
+      link[first[j.a + 1]++] = i;
+      link[first[j.b + 1]++] = i;
+    }
+    uint32 *order = scratch.push_array<uint32>( w.count + 1 ); // a tree's bodies, parents first
+    uint32 *place = scratch.push_array<uint32>( w.count + 1 );
+    uint32 *up    = scratch.push_array<uint32>( w.count + 1 ); // the joint to the parent
+    mat6   *lhs   = scratch.push_array<mat6>( w.count + 1 );
+    mat6   *over  = scratch.push_array<mat6>( w.count + 1 );
+    vec6   *rhs   = scratch.push_array<vec6>( w.count + 1 );
+    for( uint32 t = 0; t < w.count; ++t ) {
+      if( root[t] != t || skip[t] || w.bodies[t].inverse_mass == 0 || first[t] == first[t + 1] ) {
+        continue;
+      }
+      uint32 count = 1;
+      order[0]     = t;
+      place[t]     = 0;
+      up[0]        = never;
+      fp64 mass = 0, turn = 0;
+      for( uint32 q = 0; q < count; ++q ) {
+        const uint32 i = order[q];
+        const mat3   m = mat3( w.bodies[i].rotation );
+        const mat3   I = m * w.bodies[i].inertia_local * transpose( m );
+        mass           = std::fmax( mass, 1 / w.bodies[i].inverse_mass );
+        turn           = std::fmax( turn, I( 0, 0 ) + I( 1, 1 ) + I( 2, 2 ) );
+        for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
+          const joint &j     = js.items[link[k]];
+          const uint32 other = j.a == i ? j.b : j.a;
+          closed[link[k]]    = 1;
+          if( link[k] != up[q] && w.bodies[other].inverse_mass > 0 ) {
+            order[count] = other;
+            place[other] = count;
+            up[count++]  = link[k];
+          }
+        }
+      }
+      const fp64 kl = stiff * mass, ka = stiff * turn;
+      for( uint32 pass = 0; pass < 3; ++pass ) {
+        fp64 worst = 0;
+        for( uint32 q = 0; q < count; ++q ) {
+          const body &b = w.bodies[order[q]];
+          const mat3  m = mat3( b.rotation );
+          const mat3  I = m * b.inertia_local * transpose( m );
+          for( int r = 0; r < 6; ++r ) {
+            rhs[q].v[r] = 0;
+            for( int c = 0; c < 6; ++c ) {
+              over[q].m[r][c] = 0;
+              lhs[q].m[r][c]  = r >= 3 && c >= 3 ? I( uint32( r - 3 ), uint32( c - 3 ) ) :
+                                r == c           ? 1 / b.inverse_mass :
+                                                   0;
+            }
+          }
+        }
+        for( uint32 q = 0; q < count; ++q ) {
+          const uint32 i = order[q];
+          for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
+            const joint     &j    = js.items[link[k]];
+            const joint_miss e    = joint_miss_of( w, j, gap[link[k]], skew[link[k]] );
+            const bool       is_a = j.a == i;
+            const vec3       arm  = is_a ? e.ra : e.rb;
+            const vec3       back = is_a ? e.rb : e.ra;
+            const vec3       f    = e.off * ( is_a ? -kl : kl );
+            const fp64       kn   = j.hinge ? ka : 0;
+            // turning A by w changes the axes' cross product by -( w - n ( n . w ) )
+            const vec3 l =
+              cross( arm, f ) + ( e.turn - e.axis * dot( e.axis, e.turn ) ) * ( is_a ? kn : -kn );
+            worst = std::fmax( worst, std::fmax( len( e.off ), len( e.turn ) ) );
+            add_stiffness( lhs[q], arm, arm, e.axis, kl, kn );
+            if( link[k] == up[q] ) {
+              add_stiffness( over[q], arm, back, e.axis, -kl, -kn );
+            }
+            rhs[q].v[0] += f.x;
+            rhs[q].v[1] += f.y;
+            rhs[q].v[2] += f.z;
+            rhs[q].v[3] += l.x;
+            rhs[q].v[4] += l.y;
+            rhs[q].v[5] += l.z;
+          }
+        }
+        if( worst < close ) {
+          break;
+        }
+        for( uint32 q = count - 1; q > 0; --q ) {
+          const joint  &j    = js.items[up[q]];
+          const uint32  into = place[j.a == order[q] ? j.b : j.a];
+          const factor6 f    = factor6_of( lhs[q] );
+          const mat6    x    = solve6_columns( f, over[q] );
+          for( int r = 0; r < 6; ++r ) {
+            for( int k = 0; k < 6; ++k ) {
+              for( int c = 0; c <= r; ++c ) {
+                lhs[into].m[r][c] -= over[q].m[k][r] * x.m[k][c];
+              }
+              rhs[into].v[r] -= x.m[k][r] * rhs[q].v[k];
+            }
+          }
+          rhs[q]  = solve6( f, rhs[q] );
+          over[q] = x;
+        }
+        rhs[0] = solve6( lhs[0], rhs[0] );
+        for( uint32 q = 0; q < count; ++q ) {
+          if( q > 0 ) {
+            const joint &j  = js.items[up[q]];
+            const vec6  &dp = rhs[place[j.a == order[q] ? j.b : j.a]];
+            for( int r = 0; r < 6; ++r ) {
+              for( int k = 0; k < 6; ++k ) {
+                rhs[q].v[r] -= over[q].m[r][k] * dp.v[k];
+              }
+            }
+          }
+          body      &b = w.bodies[order[q]];
+          const vec6 d = rhs[q];
+          b.position   = b.position + vec3( d.v[0], d.v[1], d.v[2] );
+          b.rotation   = rotation_step( b.rotation, vec3( d.v[3], d.v[4], d.v[5] ), 1, true );
+        }
+      }
+    }
+    return closed;
+  }
+
   // Projects the overlaps of jointed bodies apart, their joints held: passes over their contacts,
   // then over the joints out and back. In a contact the lower body (by level) stands still, as in
   // the loose bodies' pass; a loose body only moves, a jointed one turns too.
@@ -165,7 +403,9 @@ namespace solver {
       return;
     }
     update_inertia( w );
-    const fp64 close = 1e-4;
+    const fp64   close = 1e-4;
+    const uint8 *closed =
+      o.joint_trees ? project_trees( w, cs, js, gap, skew, close, scratch ) : nullptr;
     for( uint32 pass = 0; pass < passes; ++pass ) {
       fp64 worst = 0;
       for( uint32 i = 0; i < cs.count; ++i ) {
@@ -203,7 +443,7 @@ namespace solver {
       for( uint32 q = 0; q < 2 * js.count; ++q ) {
         const uint32 i = q < js.count ? q : 2 * js.count - 1 - q;
         const joint &j = js.items[i];
-        if( j.hertz > 0 || both_fixed( w, j.a, j.b ) ) {
+        if( j.hertz > 0 || both_fixed( w, j.a, j.b ) || ( closed != nullptr && closed[i] ) ) {
           continue;
         }
         body &ba = w.bodies[j.a];

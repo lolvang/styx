@@ -267,6 +267,7 @@ namespace {
     bool        tree, bdf2, energy_momentum;
     fp64 restore;
     uint32 free_iterations;
+    bool   page; // recorded for the page; the others are for the table only
   };
 
   // How a run compares with the exact motion, frame by frame at 60 Hz.
@@ -394,14 +395,21 @@ namespace {
     if( recording && !take_scene( rec ) ) {
       return;
     }
-    const truth_setup setups[] = {
-      { "soft step, 60 Hz x 4 substeps", solver_soft, 60, 0 },
+    // the page's runs are named as in its other scenes; default is what avbd.h says
+    const avbd_options usual;
+    const truth_setup  setups[] = {
+      { "soft step", solver_soft, 60, 0, false, false, false, 0, 0, true },
+      { "implicit Euler", solver_avbd, 60, usual.iterations, false, false, false, usual.restore, 0,
+        true },
+      { "default", solver_avbd, 60, usual.iterations, usual.tree_solve, usual.bdf2, false,
+        usual.restore, usual.free_iterations, true },
+      { "10 iterations", solver_avbd, 60, 10, usual.tree_solve, usual.bdf2, false, usual.restore, 4,
+        true },
       { "implicit Euler, 60 x 10", solver_avbd, 60, 10 },
       { "restored, at most 0.05", solver_avbd, 60, 10, false, false, false, 0.05 },
       { "restored, at most 0.2", solver_avbd, 60, 10, false, false, false, 0.2 },
       { "restored, at most 0.4", solver_avbd, 60, 10, false, false, false, 0.4 },
       { "restored, at most 1", solver_avbd, 60, 10, false, false, false, 1 },
-      { "free 4", solver_avbd, 60, 10, false, false, false, 0.2, 4 },
       { "BDF2 tree, 60 x 10", solver_avbd, 60, 10, true, true },
       { "same, restored, at most 0.2", solver_avbd, 60, 10, true, true, false, 0.2 },
       { "BDF2 tree, 240 x 3, restored, at most 0.2", solver_avbd, 240, 3, true, true, false, 0.2 },
@@ -482,6 +490,9 @@ namespace {
     const avbd_options saved      = avbd_overrides;
     const fp64         saved_rate = step_rate;
     for( const truth_setup &t : setups ) {
+      if( recording && !t.page ) {
+        continue;
+      }
       solver_now                = t.solver;
       step_rate                 = t.rate;
       avbd_overrides            = saved;
@@ -820,23 +831,19 @@ namespace {
   void record_touch() {
     struct touch_take {
       touch_setup t;
-      bool        loose; // overlaps projected without the joints, as before
-      bool        ten;   // 10 iterations, else the default
+      bool        ten; // 10 iterations, else the default
     };
+    const avbd_options usual;
     const touch_take takes[] = {
-      { { "fine: AVBD at 960 Hz", solver_avbd, 4, true, false, 0.2, true, 0.5, 960 }, false, true },
+      { { "fine: AVBD at 960 Hz", solver_avbd, 4, true, false, 0.2, true, 0.5, 960 }, true },
       { { "fine: soft step at 960 Hz", solver_soft, 0, false, false, 0, false, 0, 960 }, false },
       { { "soft step", solver_soft, 0, false, false, 0, false, 0, 60 }, false },
       { { "implicit Euler", solver_avbd, 0, false, false, 0.2, false, 0, 60 }, false },
-      { { "tree solve only while free", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, false },
-      { { "same, joints not projected", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, true },
-      { { "tree solve while touching", solver_avbd, 4, true, false, 0.2, false, 0, 60 }, false },
-      { { "default", solver_avbd, 3, true, false, 0.2, true, 0.5, 60 }, false },
-      { { "10 iterations", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 },
-        false,
-        true },
+      { { "default", solver_avbd, usual.free_iterations, usual.tree_solve, usual.bdf2,
+          usual.restore, usual.touch_bdf2, usual.impact_speed, 60 },
+        false },
+      { { "10 iterations", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 }, true },
     };
-    const uint32 passes = project_overrides.joint_passes;
     const uint32 count  = avbd_overrides.iterations;
     const bool   hinges = touch_hinges;
     for( uint32 scene = 0; scene <= touch_scenes; ++scene ) {
@@ -854,15 +861,13 @@ namespace {
       const uint32 start = touch_start + ( touch_hinges ? 10 : 0 );
       bool         first = true;
       for( const touch_take &k : takes ) {
-        project_overrides.joint_passes = k.loose ? 0 : passes;
-        avbd_overrides.iterations      = k.ten ? 10 : count;
+        avbd_overrides.iterations = k.ten ? 10 : count;
         run_touch_once( from, k.t, start, k.t.name, first );
         first = false;
       }
     }
-    project_overrides.joint_passes = passes;
-    avbd_overrides.iterations      = count;
-    touch_hinges                   = hinges;
+    avbd_overrides.iterations = count;
+    touch_hinges              = hinges;
   }
 
   void run_touch() {
@@ -1853,7 +1858,7 @@ namespace {
       int           mode;
       fp64          rate;
       bool          euler; // implicit Euler, every body solved by itself
-      bool          ten;   // 10 iterations, else the default
+      bool          ten;   // 10 iterations, 4 for free joint trees, else the default
     };
     const watch_run contacts[] = {
       { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
@@ -1918,7 +1923,10 @@ namespace {
         mode           = modes[r.mode];
         step_rate      = r.rate;
         avbd_overrides = saved;
-        avbd_overrides.iterations = r.ten ? 10 : saved.iterations;
+        if( r.ten ) {
+          avbd_overrides.iterations      = 10;
+          avbd_overrides.free_iterations = 4;
+        }
         if( r.euler ) {
           avbd_overrides.free_iterations = 0;
           avbd_overrides.tree_solve = avbd_overrides.touch_bdf2 = false;
@@ -2612,6 +2620,9 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "projectjointshare=", 18 ) == 0 ) {
       project_overrides.joint_share = std::atof( argv[i] + 18 );
+    }
+    if( std::strcmp( argv[i], "projectnotrees" ) == 0 ) {
+      project_overrides.joint_trees = false;
     }
     if( std::strncmp( argv[i], "projectjoints=", 14 ) == 0 ) {
       project_overrides.joint_passes = uint32( std::atoi( argv[i] + 14 ) );

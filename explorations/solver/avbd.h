@@ -473,7 +473,12 @@ namespace solver {
     vec3 lin[3];
     vec3 ang[2][3];
     vec3 world_arm[2]; // a ball row's anchors' arms in the world
-    vec3 axis[3];      // contact: the normal from B towards A, then the tangents; ball: x, y, z
+    // Joints in a tree solved as one: the row's values c at the iteration `seen` (from 1), when
+    // nothing it holds has moved since; and at the iteration `built`, for a ball row, the
+    // stiffness and the force both its bodies take.
+    vec3   c, stiff, force;
+    uint32 seen, built;
+    vec3   axis[3]; // contact: the normal from B towards A, then the tangents; ball: x, y, z
     // contact: the anchors from the centres of mass at the step's start, world; ball: the
     // anchors in each body's frame
     vec3 arm_a, arm_b;
@@ -515,6 +520,38 @@ namespace solver {
       r.ang[0][i] = cross( r.world_arm[0], r.axis[i] );
       r.ang[1][i] = -cross( r.world_arm[1], r.axis[i] );
     }
+  }
+
+  // A ball row's values at the bodies' current poses, with only its arms refreshed (not ang).
+  inline vec3 ball_error( const world &w, avbd_row &r, const row_alphas &alpha ) {
+    const body &ba = w.bodies[r.a];
+    const body &bb = w.bodies[r.b];
+    r.world_arm[0] = rotate( r.arm_a, ba.rotation );
+    r.world_arm[1] = rotate( r.arm_b, bb.rotation );
+    // a spring keeps its whole stretch: it is the spring's force, not an error to spread
+    const fp64 keep = r.spring ? 0 : r.projected && alpha.joint > 0 ? 1 : alpha.joint;
+    return ( ba.position + r.world_arm[0] ) - ( bb.position + r.world_arm[1] ) -
+           vec3( r.c0[0], r.c0[1], r.c0[2] ) * keep;
+  }
+
+  // Readies a ball row of a tree for iteration `pass`: its values, its stiffness (one for both
+  // sides within the tree, see body_system_of) and its force.
+  inline void build_ball(
+    const world &w, avbd_row &r, const row_alphas &alpha, uint32 pass, bool within, int side
+  ) {
+    if( r.built == pass ) {
+      return;
+    }
+    if( r.seen != pass ) {
+      r.c = ball_error( w, r, alpha );
+    }
+    const fp64 *ka = r.penalty[0], *kb = r.penalty[1], *k = r.penalty[side];
+    r.stiff =
+      within ?
+        vec3( std::sqrt( ka[0] * kb[0] ), std::sqrt( ka[1] * kb[1] ), std::sqrt( ka[2] * kb[2] ) ) :
+        vec3( k[0], k[1], k[2] );
+    r.force = r.stiff * r.c + vec3( r.lambda[0], r.lambda[1], r.lambda[2] );
+    r.built = pass;
   }
 
   // A linearised row's change since the step's start: its Jacobians times the bodies' moves.
@@ -1355,6 +1392,8 @@ namespace solver {
   // stand (lower triangle of lhs only). With a parent (a joint tree), also the block coupling
   // the body to its parent: each row joining the two adds sqrt( k_body k_parent ) J_body^T
   // J_parent, so the tree's whole matrix is a sum of k J^T J terms and stays positive definite.
+  constexpr uint32 never_row = 0xffffffffu;
+
   struct body_system {
     mat6 lhs;
     vec6 rhs;
@@ -1386,12 +1425,41 @@ namespace solver {
       al[1]          = al[1] + kjl * ja.y;
       al[2]          = al[2] + kjl * ja.z;
     }
+    // A ball row's three rows at once, for the arm r, stiffnesses k along x, y and z, and the
+    // force f on this body: with Jacobians e_i and r x e_i both sums have short closed forms.
+    // The last three terms are the diagonal stand-in for the second derivative
+    // (ball_hessian_diagonal) of all three.
+    void add_ball( const vec3 &r, const vec3 &k, const vec3 &f ) {
+      push          = push + f;
+      twist         = twist + cross( r, f );
+      const vec3 rr = r * r, q = rr * 0.25;
+      const fp64 fx = std::fabs( f.x ), fy = std::fabs( f.y ), fz = std::fabs( f.z );
+      const fp64 hx =
+        std::sqrt( q.y + q.z ) * fx + std::sqrt( q.x + rr.y ) * fy + std::sqrt( q.x + rr.z ) * fz;
+      const fp64 hy =
+        std::sqrt( q.y + rr.x ) * fx + std::sqrt( q.x + q.z ) * fy + std::sqrt( q.y + rr.z ) * fz;
+      const fp64 hz =
+        std::sqrt( q.z + rr.x ) * fx + std::sqrt( q.z + rr.y ) * fy + std::sqrt( q.x + q.y ) * fz;
+      const vec3 kx = vec3( 0, r.z, -r.y ) * k.x; // k_x ( r x e_x ), and so on
+      const vec3 ky = vec3( -r.z, 0, r.x ) * k.y;
+      const vec3 kz = vec3( r.y, -r.x, 0 ) * k.z;
+      ll[0]         = ll[0] + vec3( k.x, 0, 0 );
+      ll[1]         = ll[1] + vec3( 0, k.y, 0 );
+      ll[2]         = ll[2] + vec3( 0, 0, k.z );
+      al[0]         = al[0] + vec3( 0, ky.x, kz.x );
+      al[1]         = al[1] + vec3( kx.y, 0, kz.y );
+      al[2]         = al[2] + vec3( kx.z, ky.z, 0 );
+      aa[0]         = aa[0] + vec3( k.y * rr.z + k.z * rr.y + hx, 0, 0 );
+      aa[1]         = aa[1] + vec3( -kz.x * r.x, k.x * rr.z + k.z * rr.x + hy, 0 );
+      aa[2]         = aa[2] + vec3( ky.x * r.x, kx.z * r.z, k.x * rr.y + k.y * rr.x + hz );
+    }
   };
 
   inline body_system body_system_of(
     world &w, const avbd_start &st, avbd_row *rows, const uint32 *first, const uint32 *index,
     uint32 i, fp64 ih2, const vec3 &target, const quat &turn, const mat3 &inertia,
-    const avbd_options &o, const row_alphas &alpha, const uint32 *parent, const uint32 *tree
+    const avbd_options &o, const row_alphas &alpha, const uint32 *parent, const uint32 *tree,
+    const uint32 *by_ball, uint32 pass
   ) {
     body_system out;
     body       &b = w.bodies[i];
@@ -1453,13 +1521,44 @@ namespace solver {
         }
         continue;
       }
-      const row_eval e = eval_row( w, st, r, alpha );
       // a row inside a tree, a joint or links touching: both sides take one stiffness,
       // sqrt( k_a k_b ), so the tree's forces are one energy's gradient and the coupled step
       // stays consistent
-      const bool  within    = parent != nullptr && tree[r.a] == tree[r.b];
-      const bool  edge      = within && ( parent[r.a] == r.b || parent[r.b] == r.a );
-      const bool  coupled   = edge && parent[i] == ( side == 0 ? r.b : r.a );
+      const bool within  = parent != nullptr && tree[r.a] == tree[r.b];
+      const bool edge    = within && ( parent[r.a] == r.b || parent[r.b] == r.a );
+      const bool coupled = edge && parent[i] == ( side == 0 ? r.b : r.a );
+      if( parent != nullptr && r.kind == avbd_row_ball && r.frozen == 0 ) {
+        build_ball( w, r, alpha, pass, within, side );
+        sum.add_ball( r.world_arm[side], r.stiff, side == 0 ? r.force : -r.force );
+        if( coupled && by_ball[i] == never_row ) {
+          // -U K U_p^T with U = ( e_s, r x e_s )
+          const fp64 k3[3] = { r.stiff.x, r.stiff.y, r.stiff.z };
+          for( uint32 s = 0; s < 3; ++s ) {
+            const vec3 e( s == 0 ? 1 : 0, s == 1 ? 1 : 0, s == 2 ? 1 : 0 );
+            const vec3 ja = cross( r.world_arm[side], e ), pa = cross( r.world_arm[1 - side], e );
+            const fp64 j[6] = { e.x, e.y, e.z, ja.x, ja.y, ja.z };
+            const fp64 q[6] = { e.x, e.y, e.z, pa.x, pa.y, pa.z };
+            for( int x = 0; x < 6; ++x ) {
+              for( int y = 0; y < 6; ++y ) {
+                out.coupling.m[x][y] -= k3[s] * j[x] * q[y];
+              }
+            }
+          }
+        }
+        continue;
+      }
+      row_eval e;
+      if( parent != nullptr && r.kind == avbd_row_hinge && r.seen == pass ) {
+        e.c[0] = r.c.x; // its Jacobians are still the ones it was seen with
+        e.c[1] = r.c.y;
+        e.c[2] = r.c.z;
+      } else {
+        e = eval_row( w, st, r, alpha );
+        if( parent != nullptr && r.kind == avbd_row_hinge ) {
+          r.c    = vec3( e.c[0], e.c[1], e.c[2] );
+          r.seen = pass;
+        }
+      }
       fp64        shared[3] = { 0, 0, 0 };
       const fp64 *stiff     = r.penalty[side];
       if( within ) {
@@ -1516,10 +1615,86 @@ namespace solver {
     return out;
   }
 
+  // A body eliminated into its parent over a ball row, H(body, parent) = -U K U_p^T with
+  // U = ( I, [r]x ) for the arm r on each: D^-1 U in the first three lanes, D^-1 g in the last.
+  struct ball_link {
+    vec4 row[6];
+  };
+
+  // Eliminates the body with matrix d and right-hand side g, held by its arm r with stiffness k
+  // to the parent's arm rp. Three directions couple them, so it takes one factorisation and four
+  // right-hand sides, solved side by side, and the parent gets U_p ( K U^T D^-1 U K ) U_p^T.
+  inline ball_link eliminate_ball(
+    const mat6 &d, const vec6 &g, const vec3 &r, const vec3 &rp, const vec3 &k, mat6 &dp, vec6 &gp
+  ) {
+    const factor6 f = factor6_of( d );
+    ball_link     w;
+    w.row[0] = vec4( 1, 0, 0, g.v[0] );
+    w.row[1] = vec4( 0, 1, 0, g.v[1] );
+    w.row[2] = vec4( 0, 0, 1, g.v[2] );
+    w.row[3] = vec4( 0, -r.z, r.y, g.v[3] );
+    w.row[4] = vec4( r.z, 0, -r.x, g.v[4] );
+    w.row[5] = vec4( -r.y, r.x, 0, g.v[5] );
+    for( int i = 1; i < 6; ++i ) {
+      for( int j = 0; j < i; ++j ) {
+        w.row[i] = w.row[i] - w.row[j] * f.l[i][j];
+      }
+    }
+    for( int i = 5; i >= 0; --i ) {
+      w.row[i] = w.row[i] * f.inv[i];
+      for( int j = i + 1; j < 6; ++j ) {
+        w.row[i] = w.row[i] - w.row[j] * f.l[j][i];
+      }
+    }
+    // K U^T ( D^-1 U, D^-1 g ), then the first three columns times K
+    const vec4 *a  = w.row + 3;
+    const vec4  z0 = ( w.row[0] - ( a[2] * r.y - a[1] * r.z ) ) * k.x;
+    const vec4  z1 = ( w.row[1] - ( a[0] * r.z - a[2] * r.x ) ) * k.y;
+    const vec4  z2 = ( w.row[2] - ( a[1] * r.x - a[0] * r.y ) ) * k.z;
+    const vec3  v( z0.w, z1.w, z2.w );
+    const vec3  m0 = vec3( z0.x, z0.y, z0.z ) * k;
+    const vec3  m1 = vec3( z1.x, z1.y, z1.z ) * k;
+    const vec3  m2 = vec3( z2.x, z2.y, z2.z ) * k;
+    // t = [rp]x m by rows; the turns' block takes t [rp]x^T, whose rows are rp x t's
+    const vec3 t[3] = { m2 * rp.y - m1 * rp.z, m0 * rp.z - m2 * rp.x, m1 * rp.x - m0 * rp.y };
+    const vec3 m[3] = { m0, m1, m2 };
+    const vec3 tw   = cross( rp, v );
+    for( int i = 0; i < 3; ++i ) {
+      const vec3 u = cross( rp, t[i] );
+      dp.m[i][0] -= m[i].x;
+      dp.m[i][1] -= m[i].y;
+      dp.m[i][2] -= m[i].z;
+      dp.m[3 + i][0] -= t[i].x;
+      dp.m[3 + i][1] -= t[i].y;
+      dp.m[3 + i][2] -= t[i].z;
+      dp.m[3 + i][3] -= u.x;
+      dp.m[3 + i][4] -= u.y;
+      dp.m[3 + i][5] -= u.z;
+    }
+    gp.v[0] += v.x;
+    gp.v[1] += v.y;
+    gp.v[2] += v.z;
+    gp.v[3] += tw.x;
+    gp.v[4] += tw.y;
+    gp.v[5] += tw.z;
+    return w;
+  }
+
+  // The eliminated body's move from its parent's: D^-1 g + D^-1 U K U_p^T dp.
+  inline vec6 ball_moves( const ball_link &w, const vec3 &rp, const vec3 &k, const vec6 &dp ) {
+    const vec3 along =
+      vec3( dp.v[0], dp.v[1], dp.v[2] ) - cross( rp, vec3( dp.v[3], dp.v[4], dp.v[5] ) );
+    const vec4 pull( along.x * k.x, along.y * k.y, along.z * k.z, 1 );
+    vec6       out;
+    for( int i = 0; i < 6; ++i ) {
+      out.v[i] = dot( w.row[i], pull );
+    }
+    return out;
+  }
+
   // a x = b for each column of b (a symmetric positive definite, lower triangle read)
-  inline mat6 solve6_columns( const mat6 &a, const mat6 &b ) {
-    const factor6 f = factor6_of( a );
-    mat6          out;
+  inline mat6 solve6_columns( const factor6 &f, const mat6 &b ) {
+    mat6 out;
     for( int c = 0; c < 6; ++c ) {
       vec6 col;
       for( int r = 0; r < 6; ++r ) {
@@ -1667,9 +1842,13 @@ namespace solver {
       if( both_fixed( w, js.items[i].a, js.items[i].b ) ) {
         continue;
       }
-      rows[n++] = ball_row_of( w, js.items[i], i, as, o );
+      rows[n]      = ball_row_of( w, js.items[i], i, as, o );
+      rows[n].seen = rows[n].built = 0;
+      ++n;
       if( js.items[i].hinge ) {
-        rows[n++] = hinge_row_of( w, js.items[i], i, as, o );
+        rows[n]      = hinge_row_of( w, js.items[i], i, as, o );
+        rows[n].seen = rows[n].built = 0;
+        ++n;
       }
     }
     // each dynamic body's rows (adjacency in compressed rows)
@@ -1939,12 +2118,13 @@ namespace solver {
       }
       count = swept;
     }
-    mat6   *tree_lhs = scratch.push_array<mat6>( in_trees + 1 );
-    mat6   *tree_x   = scratch.push_array<mat6>( in_trees + 1 );
-    vec6   *tree_rhs = scratch.push_array<vec6>( in_trees + 1 );
-    vec6   *tree_dx  = scratch.push_array<vec6>( in_trees + 1 );
-    uint32 *slot     = scratch.push_array<uint32>( w.count );
-    uint32 *tree     = scratch.push_array<uint32>( w.count ); // which tree, never for none
+    mat6      *tree_lhs  = scratch.push_array<mat6>( in_trees + 1 );
+    mat6      *tree_x    = scratch.push_array<mat6>( in_trees + 1 );
+    vec6      *tree_rhs  = scratch.push_array<vec6>( in_trees + 1 );
+    vec6      *tree_dx   = scratch.push_array<vec6>( in_trees + 1 );
+    ball_link *tree_ball = scratch.push_array<ball_link>( in_trees + 1 );
+    uint32    *slot      = scratch.push_array<uint32>( w.count );
+    uint32    *tree      = scratch.push_array<uint32>( w.count ); // which tree, never for none
     for( uint32 i = 0; i < w.count; ++i ) {
       tree[i] = never;
     }
@@ -1955,6 +2135,30 @@ namespace solver {
     }
     for( uint32 q = 0; q < in_trees; ++q ) {
       slot[tree_body[q]] = q;
+    }
+    // the bodies held to their parent by a ball row alone, whose elimination is short: that row
+    uint32 *by_ball = scratch.push_array<uint32>( w.count );
+    for( uint32 i = 0; i < w.count; ++i ) {
+      by_ball[i] = never_row;
+    }
+    for( uint32 pass = 0; pass < 2 && in_trees > 0; ++pass ) {
+      for( uint32 k = 0; k < n; ++k ) {
+        const uint32 a = rows[k].a, b = rows[k].b;
+        if( tree[a] == never || tree[a] != tree[b] ) {
+          continue;
+        }
+        const uint32 child = parent[a] == b ? a : parent[b] == a ? b : never;
+        if( child == never ) {
+          continue;
+        }
+        const bool ball = rows[k].kind == avbd_row_ball && rows[k].frozen == 0;
+        if( pass == 0 && ball ) {
+          by_ball[child] = k;
+        }
+        if( pass == 1 && by_ball[child] != k ) {
+          by_ball[child] = never_row;
+        }
+      }
     }
     // the trees with loops, their storage and the rows inside each (joints and links touching)
     loop_system *loops      = scratch.push_array<loop_system>( trees + 1 );
@@ -2075,6 +2279,7 @@ namespace solver {
     const uint32 total = o.iterations + ( o.post_stabilise ? 1 : 0 );
     for( uint32 it = 0; it < total; ++it ) {
       const row_alphas alpha = alphas_of( o, it >= o.iterations );
+      const uint32     pass  = it + 1;
       // the joint trees, each as one block: every body's system with the others as they stand,
       // the leaves eliminated into their parents (Schur complements), the root solved, then the
       // moves back out to the leaves
@@ -2087,7 +2292,7 @@ namespace solver {
           const uint32      i  = tree_body[q];
           const body_system bs = body_system_of(
             w, st, rows, first, index, i, weight[i], inertial[i], turn[i], inertia[i], o, alpha,
-            parent, tree
+            parent, tree, by_ball, pass
           );
           tree_lhs[q] = bs.lhs;
           tree_rhs[q] = bs.rhs;
@@ -2110,7 +2315,10 @@ namespace solver {
             }
           }
           for( uint32 k = loop_first[t]; k < loop_first[t + 1]; ++k ) {
-            const avbd_row &r = rows[loop_rows[k]];
+            avbd_row &r = rows[loop_rows[k]];
+            if( r.kind == avbd_row_ball && r.frozen == 0 ) {
+              set_ball_jacobians( r, w );
+            }
             couple_loop( l, r, to - 1 - slot[r.a], to - 1 - slot[r.b] );
           }
           solve_loops( l );
@@ -2121,10 +2329,20 @@ namespace solver {
           }
         }
         for( uint32 q = to - 1; q > from && l.count == 0; --q ) {
-          const uint32 pq  = slot[parent[tree_body[q]]];
-          const mat6   hbp = tree_x[q];
-          const mat6   x   = solve6_columns( tree_lhs[q], hbp ); // D^-1 H(body, parent)
-          const vec6   y   = solve6( tree_lhs[q], tree_rhs[q] ); // D^-1 g
+          const uint32 pq = slot[parent[tree_body[q]]];
+          if( by_ball[tree_body[q]] != never_row ) {
+            const avbd_row &r    = rows[by_ball[tree_body[q]]];
+            const int       side = r.a == tree_body[q] ? 0 : 1;
+            tree_ball[q]         = eliminate_ball(
+              tree_lhs[q], tree_rhs[q], r.world_arm[side], r.world_arm[1 - side], r.stiff,
+              tree_lhs[pq], tree_rhs[pq]
+            );
+            continue;
+          }
+          const mat6    hbp = tree_x[q];
+          const factor6 f   = factor6_of( tree_lhs[q] );
+          const mat6    x   = solve6_columns( f, hbp ); // D^-1 H(body, parent)
+          const vec6    y   = solve6( f, tree_rhs[q] ); // D^-1 g
           for( int r = 0; r < 6; ++r ) {
             for( int c = 0; c <= r; ++c ) {
               fp64 sum = 0;
@@ -2146,7 +2364,14 @@ namespace solver {
           tree_dx[from] = solve6( tree_lhs[from], tree_rhs[from] );
         }
         for( uint32 q = from + 1; q < to && l.count == 0; ++q ) {
-          const vec6 &dp = tree_dx[slot[parent[tree_body[q]]]];
+          const vec6  &dp   = tree_dx[slot[parent[tree_body[q]]]];
+          const uint32 ball = by_ball[tree_body[q]];
+          if( ball != never_row ) {
+            const int side = rows[ball].a == tree_body[q] ? 0 : 1;
+            tree_dx[q] =
+              ball_moves( tree_ball[q], rows[ball].world_arm[1 - side], rows[ball].stiff, dp );
+            continue;
+          }
           for( int r = 0; r < 6; ++r ) {
             fp64 sum = tree_rhs[q].v[r];
             for( int k = 0; k < 6; ++k ) {
@@ -2172,7 +2397,7 @@ namespace solver {
         body             &b  = w.bodies[i];
         const body_system bs = body_system_of(
           w, st, rows, first, index, i, weight[i], inertial[i], turn[i], inertia[i], o, alpha,
-          nullptr, nullptr
+          nullptr, nullptr, nullptr, pass
         );
         const vec6 dx = solve6( bs.lhs, bs.rhs );
         b.position    = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
@@ -2205,7 +2430,25 @@ namespace solver {
             }
             continue;
           }
-          update_row( rows[i], eval_row( w, st, rows[i], alpha ) );
+          const bool joint = rows[i].kind == avbd_row_ball || rows[i].kind == avbd_row_hinge;
+          row_eval   e;
+          if( rows[i].kind == avbd_row_ball && rows[i].frozen == 0 ) {
+            if( rows[i].spring && it + 1 >= total ) {
+              continue; // nothing to update, and no iteration left to read its values
+            }
+            const vec3 c = ball_error( w, rows[i], alpha );
+            e.c[0]       = c.x;
+            e.c[1]       = c.y;
+            e.c[2]       = c.z;
+          } else {
+            e = eval_row( w, st, rows[i], alpha );
+          }
+          if( joint && it + 1 < o.iterations ) {
+            // the trees go first in the next iteration, so these still hold there
+            rows[i].c    = vec3( e.c[0], e.c[1], e.c[2] );
+            rows[i].seen = pass + 1;
+          }
+          update_row( rows[i], e );
         }
       }
       if( it + 1 == o.iterations ) {

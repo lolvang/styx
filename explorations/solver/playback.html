@@ -63,10 +63,10 @@
   when it rests on the ground, so it rises there). Nothing adds any, so it should never rise, except on
   springs, whose own energy isn't counted.</p>
   <p>The fine runs take 960 steps a second and are the best guide to the right motion; the others take
-  60. "Default" is AVBD as it is now. Cap and slop: the cap manifold instead of the face one, and
-  touching points solved to 5 mm of overlap instead of points kept just apart. "Same, joints not
-  projected" is AVBD as it was before links were pushed out of overlaps together with their joints. Drag
-  a panel to turn all of them; zoomed in, they follow the moving bodies.</p>
+  60. "Default" is AVBD as it is now: 4 iterations, and 3 by BDF2 for joint trees that
+  touch nothing. "10 iterations" is the default before that, with 4 by BDF2. "Implicit Euler" is the
+  default without BDF2, each body solved by itself. Cap and slop: the cap manifold instead of the face one, and
+  touching points solved to 5 mm of overlap instead of points kept just apart. Drag a panel to turn all of them; zoomed in, they follow the moving bodies.</p>
   <p>Chains hanging free. Off: the links' average distance from the exact motion, in % of the chain's
   length (its longest branch's); lower is better. Chains are chaotic: after some seconds even a tiny
   difference grows large, so later on judge how the motion looks. After a while the exact motion itself
@@ -105,12 +105,8 @@ for (const c of chains) {
   c.group = FREE;
 }
 for (const item of [...scenes, ...chains]) {
-  shown[item.group] = shown[item.group] || new Set(item.runs.map(r => r.name).filter(n => item.links ?
-    n === "exact" || n.startsWith("soft") || n === "implicit Euler, 60 x 10" ||
-    n === "implicit Euler, restored, at most 0.2" || n === "free 4 (the default)" ||
-    n === "BDF2 tree, 60 x 10, restored, at most 0.2" :
-    n !== "tree solve while touching" && !n.includes("slop") &&
-    (n !== "implicit Euler" || item.group === "Joints and springs")));
+  shown[item.group] = shown[item.group] ||
+    new Set(item.runs.map(r => r.name).filter(n => !n.includes("slop")));
 }
 let item = null, scene = null, yaw = 0, pitch = 0; // the one shown; scene is null for a free chain
 let time = 0, playing = true, panels = [], last = null, frames = 1, opening = 0;
