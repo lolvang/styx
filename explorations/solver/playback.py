@@ -139,8 +139,9 @@ def read_all() -> dict[str, list[dict]]:
             for made in scene["runs"]:
                 made["cost"] = times[made["name"]]
             names = {made["name"] for made in scene["runs"]}
-            if not {"soft step", "default"} <= names:
-                raise SystemExit(f"{kind} scene {number}: no run called soft step or default, only {names}")
+            wanted = {f"{level}: {solver}" for level in ("low", "middle", "high") for solver in ("soft step", "AVBD")}
+            if not wanted <= names:
+                raise SystemExit(f"{kind} scene {number}: it lacks the runs {sorted(wanted - names)}")
         everything[kind] = [scenes[number] for number in sorted(scenes)]
     return everything
 

@@ -26,8 +26,8 @@ namespace solver {
 
   struct avbd_options {
     avbd_params params = avbd_params_derived;
-    // the most a group of bodies takes (stop_at): about the soft step's time (README, "The same
-    // time")
+    // the most a group of bodies takes (stop_at): about the time of 9 of the soft step's substeps
+    // (README, "Three levels of cost")
     uint32 iterations = 6;
     // stop a group of bodies that touch or are joined before its last iteration, once a sweep moved
     // none of them by more than this (a turn counted at the body's bound), m; 0 never stops. Each

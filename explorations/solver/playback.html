@@ -19,11 +19,14 @@
   label { white-space: nowrap; max-width: 100%; }
   #chain { width: 420px; max-width: calc(100% - 52px); }
   #time { flex: 1; min-width: 160px; }
-  #clock { font-variant-numeric: tabular-nums; min-width: 52px; }
+  #clock { font-variant-numeric: tabular-nums; min-width: 60px; white-space: nowrap; }
   main { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); gap: 12px; padding: 12px 16px; }
   section { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; }
-  h2 { font-size: 14px; margin: 0; }
-  .read { color: var(--dim); font-variant-numeric: tabular-nums; min-height: 40px; white-space: pre-line; }
+  h2 { font-size: 14px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* one cell per reading, always one line high, so that no number can move the picture below */
+  .read { display: grid; grid-auto-rows: 20px; column-gap: 16px; margin-bottom: 4px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .read div { display: flex; justify-content: space-between; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
+  main.wide .read { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   canvas { display: block; width: 100%; aspect-ratio: 5 / 4; }
   main.wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
   canvas.turns { cursor: grab; touch-action: none; }
@@ -62,11 +65,12 @@
   lower is better. Energy is in % of what the scene started with (a box that starts sunk: of what it has
   when it rests on the ground, so it rises there). Nothing adds any, so it should never rise, except on
   springs, whose own energy isn't counted.</p>
-  <p>The fine runs take 960 steps a second and are the best guide to the right motion; the others take
-  60. "Default" is AVBD as it is now: up to 6 iterations, fewer for a group of bodies that has settled, with
-  BDF2 for joint trees that touch nothing. "10 iterations" always takes all 10, with 4 by BDF2. "Implicit Euler" is the
-  default without BDF2, each body solved by itself. Cap and slop: the cap manifold instead of the face one, and
-  touching points solved to 5 mm of overlap instead of points kept just apart. </p>
+  <p>The two solvers at three levels of cost. Low is the soft step's default, 4 substeps, and AVBD with 2
+  iterations and without pushing overlaps apart before the step. High is AVBD's default, up to 6 iterations and
+  fewer for a group of bodies that has settled, and the soft step with 9 substeps. Middle is 7 substeps and 3
+  iterations. The two of a level cost about the same in "Everything at once"; in small scenes they can differ. The
+  soft step's springs get stiffer with its substeps. The fine runs, AVBD's with 10 iterations, take 960 steps a
+  second and are the best guides to the right motion; the others take 60.</p>
   <p>Drag a panel to turn all of them, drag with shift held to move them, and use the mouse wheel to zoom
   in and out at the pointer. "Side view" turns and moves them back. Zoomed in, they follow the moving
   bodies, except in scenes of 100 bodies or more.</p>
@@ -110,9 +114,7 @@ for (const c of chains) {
 for (const item of [...scenes, ...chains]) {
   shown[item.group] = shown[item.group] || new Set();
   for (const r of item.runs) {
-    if (!r.name.includes("slop")) {
-      shown[item.group].add(r.name);
-    }
+    shown[item.group].add(r.name);
   }
 }
 let item = null, scene = null, yaw = 0, pitch = 0; // the one shown; scene is null for a free chain
@@ -462,10 +464,26 @@ function drawScene(g, s, run, frame, w, h, colour) {
 // The CPU time a whole run took, contacts and solver.
 function costOf(run) {
   if (!run.cost) {
-    return "";
+    return ["CPU", "-"];
   }
   const ms = run.cost[0] + run.cost[1];
-  return `CPU ${ms < 10 ? ms.toFixed(2) : ms.toFixed(0)} ms for ${((frames - 1) / 60).toFixed(0)} s`;
+  return ["CPU", `${ms < 10 ? ms.toFixed(2) : ms.toFixed(0)} ms`];
+}
+
+// The readings, each a name and a value, in a panel's cells: the same cells in every frame, and empty
+// while the names are hidden.
+function showReadings(read, readings) {
+  const blind = byId("blind").checked;
+  while (read.children.length < readings.length) {
+    const cell = document.createElement("div");
+    cell.append(document.createElement("span"), document.createElement("span"));
+    read.append(cell);
+  }
+  readings.forEach(([name, value], i) => {
+    const [left, right] = read.children[i].children;
+    left.textContent = blind ? "" : name;
+    right.textContent = blind ? "" : value;
+  });
 }
 
 function draw() {
@@ -494,19 +512,19 @@ function draw() {
       drawScene(g, scene, run, frame, w, h, colour);
       const [energy, gap, deep, moved] = run.reads.subarray(frame * 4, frame * 4 + 4), parts = [];
       if (scene.anchors.length || scene.bodies.some(b => "heavy" in b)) {
-        parts.push(`gap ${(gap / 10).toFixed(1)} mm`);
+        parts.push(["gap", `${(gap / 10).toFixed(1)} mm`]);
       }
       if (scene.group !== "Joints and springs") {
-        parts.push(`overlap ${(deep / 10).toFixed(1)} mm`);
+        parts.push(["overlap", `${(deep / 10).toFixed(1)} mm`]);
       }
       if (scene.rest) {
-        parts.push(`moved ${(moved / 100).toFixed(2)} mm`);
+        parts.push(["moved", `${(moved / 100).toFixed(2)} mm`]);
       }
       // on a slope there is no lowest place to count from
       if (scene.ground || !scene.group.startsWith("Sliding")) {
-        parts.push(`energy ${(energy / 10).toFixed(1)} %`);
+        parts.push(["energy", `${(energy / 10).toFixed(1)} %`]);
       }
-      read.textContent = blind ? "" : parts.join(" · ") + "\n" + costOf(run);
+      showReadings(read, [...parts, costOf(run)]);
       continue;
     }
     const scale = Math.min(w / 2.1, h / 1.68) / c.length;
@@ -531,10 +549,6 @@ function draw() {
     g.beginPath();
     g.arc(0, 0, 4, 0, 2 * Math.PI);
     g.fill();
-    if (blind) {
-      read.textContent = "";
-      continue;
-    }
     let square = 0;
     for (let i = 0; i < links; ++i) {
       const at = (frame * links + i) * 3;
@@ -542,8 +556,12 @@ function draw() {
     }
     const off = Math.sqrt(square / links) / 1000 / c.length * 100;
     const sure = frame / 60 <= c.sure;
-    read.textContent = `${run === exact ? (sure ? "sure until " + c.sure.toFixed(1) + " s" : "no longer sure") :
-      sure ? `off ${off.toFixed(1)} %` : "off -"} · energy ${(run.reads[frame] / 10).toFixed(1)} %\n` + costOf(run);
+    showReadings(read, [
+      run === exact ? ["sure", sure ? `until ${c.sure.toFixed(1)} s` : "no longer"] :
+        ["off", sure ? `${off.toFixed(1)} %` : "-"],
+      ["energy", `${(run.reads[frame] / 10).toFixed(1)} %`],
+      costOf(run),
+    ]);
   }
 }
 

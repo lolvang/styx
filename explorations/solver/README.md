@@ -1787,8 +1787,8 @@ Legend: before -> after, speculative contacts, face manifold; closer to the law 
 
 ## The same time
 
-The times of the soft step in this section and the next are from before it was made faster itself ("The soft step, as
-cheap as it goes").
+The times of the soft step in this section and the next are from before it was made faster itself: "The soft step, as
+cheap as it goes" and "Three levels of cost" have the comparison as it is now.
 
 AVBD's 10 iterations took a median of 2.7 times the soft step's time over the playback scenes, even after most of
 the speedups here, so the two weren't compared fairly. First came the speedups that were plain to see, with the same results up to rounding: friction bounds computed once per
@@ -2055,6 +2055,74 @@ more than 4e-15 m from where it was after one step, over 193 runs, nor with nine
 
 ---
 
+## Three levels of cost
+
+AVBD's default takes about twice the soft step's time, so comparing the two defaults says little. Instead they are paired
+at three costs: AVBD cut down to the soft step's default, the soft step brought up to AVBD's, and both in between.
+
+| level | soft step | AVBD | soft step ms | AVBD ms |
+|---|---|---|---:|---:|
+| low | 4 substeps, its default | 2 iterations, no projection | 0.268 | 0.268 |
+| middle | 7 substeps | 3 iterations | 0.436 | 0.430 |
+| high | 9 substeps | up to 6 iterations, its default | 0.545 | 0.561 |
+
+Legend: solver ms per step in the mixed scene, lower is better. "No projection" is `noproject`.
+
+The soft step's springs are tuned for 4 substeps. With more they get stiffer in step with the substeps, `hertzshare=0.125`,
+which changes nothing at 4.
+
+AVBD can't reach the low cost by iterations alone: 2 take 0.34 ms, and at 1 it breaks down (the pyramid falls and boxes
+that should stick slide, even with the carried force tuned for it). Pushing overlaps apart before the step takes about
+0.08 ms, so the low level leaves that out.
+
+Over the page's scenes, contacts included, the costs are even for boxes, hulls, joints and springs, but not for chains:
+
+| scenes | low | middle | high |
+|---|---:|---:|---:|
+| 40 with boxes, hulls, joints and springs | 1.14 | 1.00 | 0.92 |
+| 19 free chains | 1.6 to 1.8 | 1.2 to 1.35 | 1.1 to 1.2 |
+| 8 chains touching things | 1.25 | 2.1 | 1.5 |
+
+Legend: AVBD's time over the soft step's, the median (for free chains, those of unbranched and branched ones), 1 is even,
+below 1 AVBD is faster. The furthest off is a loose chain of 20 dropped into a pile, at about 6 on every level.
+
+---
+
+### What each buys
+
+| scene | low: soft | low: AVBD | middle: soft | middle: AVBD | high: soft | high: AVBD |
+|---|---:|---:|---:|---:|---:|---:|
+| stack of 10 boxes, drift mm | 2.0 | 2.2 | 0.37 | 1.5 | 0.15 | 0.40 |
+| pyramid of 20 rows, drift mm | 5.3 | 4.7 | 1.3 | 2.7 | 0.46 | 0.81 |
+| the same leaning 50 mm, moved mm | 14 | 266 | 2.3 | 62 | 0.17 | 7.7 |
+| pyramid of 30 rows leaning 50 mm, moved mm | falls | falls | 14 | falls | 12 | 58 |
+| box sliding from 10 m/s, off the law mm | 21 | 403 | 12 | 87 | 9 | 127 |
+| 3 boxes tipping, off the law % | 0.5 | 9.6 | 0.5 | 1.1 | 0.5 | 6.2 |
+| light box under one 100 times heavier, overlap mm | 28 | 3.0 | 9.2 | 2.1 | 5.5 | 1.9 |
+| the same, 1000 times heavier | falls | 3.1 | 94 | 2.1 | 56 | 2.0 |
+| chain of 20 links, worst gap mm | 58 | 8.1 | 22 | 7.0 | 13 | 2.2 |
+| the same, the end 100 times heavier | 72 | 28 | 36 | 16 | 20 | 9.1 |
+| the same, the end 1000 times heavier | 4261 | 42 | 131 | 28 | 96 | 16 |
+
+Legend: face manifold, speculative contacts; lower is better for all. The leaning pyramids are the page's, how far the
+box that crept furthest is after 30 s from where it was after 2.
+
+The pattern is the same at every level. The soft step is better at tall and leaning piles, sliding and tipping, and gains
+more from more time there. AVBD is better at joints and at heavy things on light ones, already at the low level: 2
+iterations hold what the soft step doesn't at 9 substeps. At the high level 3 boxes pushed 6% over the law tip as they
+should with the soft step and fall back with AVBD.
+
+Free chains keep their energy with AVBD at every level, while the soft step
+loses 40 to 80% of an even chain's of 5 links or more within 30 s.
+In the first 4 s the soft step is often nearer the exact motion, though: a chain of 5 is off by 0.1 to 0.7% of its length
+against AVBD's 1.7 to 1.8.
+
+The fine runs are no perfect guides either. The fine soft step keeps its springs at 30 Hz, and the pyramid of 30 rows
+leaning 50 mm falls with it, while the fine AVBD's stands. On the chain on springs with an end 100 times heavier the two
+disagree by a factor of two on the gap, which is chaotic there ("Watching the scenes").
+
+---
+
 ## Watching the scenes
 
 ```
@@ -2065,17 +2133,18 @@ python explorations/solver/playback.py --clock    takes the CPU times again, wri
 
 The page plays a scene's runs side by side: the free chains with the exact motion behind each, the
 chains that touch things beside runs at 960 Hz, and the rest: boxes and hulls at rest, sliding,
-rolling and tipping, hinges, doors and springs, on both manifolds and in both contact modes. The mixed scene has a
+rolling and tipping, hinges, doors and springs, on the face manifold with speculative contacts. The mixed scene has a
 category of its own, "Everything at once", and is the one the page opens on.
 
 Scenes that rest or keep moving run for 30 s, to show errors that build up; the ones that are over
 sooner stop after 3 to 10 s. The exact motion of a longer chain is only sure for part of that: the
 page says until when, which is where half the step puts the links 1% elsewhere.
 
-Every scene has the soft step, AVBD's default and AVBD at 10 iterations, the default before; the chains and joints also
-have implicit Euler, each body solved by itself. The default's settings are read from `avbd.h`, and the page isn't written
-if a scene lacks it. Older experiments with the free chains, such as the caps on the energy given back, are only in the
-table of `truth`.
+Every scene has 8 runs: both solvers at the low, middle and high cost ("Three levels of cost"), and two fine runs at 960 Hz
+to compare them with, the soft step's and AVBD's with 10 iterations. The free chains have their exact motion in place of
+the fine soft step. The runs are listed once, `page_runs` in `main.cpp`, which `mixed` uses too; the high AVBD is
+whatever `avbd.h` says. Other settings, such as the cap manifold, slop, implicit Euler and 10 iterations, are only in
+the tables.
 
 Each run shows the CPU time it took, contacts and solver together, on one core. The motion is
 recorded several scenes at a time, which slows each by about half, so the times come from a second

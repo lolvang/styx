@@ -257,6 +257,77 @@ namespace {
     );
   }
 
+  // ---- The runs the page shows ----
+
+  // One of the page's runs. AVBD and the soft step are paired where they cost about the same in the
+  // mixed scene: at the soft step's default (low), at AVBD's (high), and between them (README,
+  // "Three levels of cost").
+  struct page_run {
+    const char *name;
+    solver_kind solver;
+    uint32      count; // substeps, or iterations at most; 0 leaves the options' own
+    fp64        rate;
+    bool        stiffer; // the soft step's springs follow its substep rate (hertz_share 1/8)
+    bool        project; // AVBD: overlaps and joint errors projected apart before the step
+    bool        stops;   // AVBD: groups stop early, by the options' tolerances (stopat=X)
+  };
+
+  // The first two are the guides to the right motion; free chains have their exact motion instead of
+  // the soft step's.
+  const page_run page_runs[] = {
+    { "fine: soft step at 960 Hz", solver_soft, 4, 960, false, true, true },
+    { "fine: AVBD at 960 Hz", solver_avbd, 10, 960, false, true, false },
+    { "low: soft step", solver_soft, 4, 60, true, true, true },
+    { "low: AVBD", solver_avbd, 2, 60, false, false, true },
+    { "middle: soft step", solver_soft, 7, 60, true, true, true },
+    { "middle: AVBD", solver_avbd, 3, 60, false, true, true },
+    { "high: soft step", solver_soft, 9, 60, true, true, true },
+    { "high: AVBD", solver_avbd, 0, 60, false, true, true },
+  };
+  const uint32 page_run_count = sizeof( page_runs ) / sizeof( page_runs[0] );
+
+  // Everything set_page_run changes, to put back after the runs.
+  struct run_settings {
+    solver_kind     solver;
+    contact_mode    contacts;
+    fp64            rate;
+    soft_options    soft;
+    avbd_options    avbd;
+    project_options project;
+  };
+
+  run_settings settings_now() {
+    return run_settings{ solver_now, mode,           step_rate,
+                         overrides,  avbd_overrides, project_overrides };
+  }
+
+  void put_back( const run_settings &s ) {
+    solver_now        = s.solver;
+    mode              = s.contacts;
+    step_rate         = s.rate;
+    overrides         = s.soft;
+    avbd_overrides    = s.avbd;
+    project_overrides = s.project;
+  }
+
+  // The run's settings on top of the command line's (`from`).
+  void set_page_run( const page_run &r, const run_settings &from ) {
+    put_back( from );
+    solver_now = r.solver;
+    mode       = modes[0];
+    step_rate  = r.rate;
+    if( r.solver == solver_soft ) {
+      overrides.substeps    = r.count > 0 ? r.count : from.soft.substeps;
+      overrides.hertz_share = r.stiffer ? 0.125 : from.soft.hertz_share;
+    } else {
+      avbd_overrides.iterations = r.count > 0 ? r.count : from.avbd.iterations;
+      project_overrides.avbd    = r.project && from.project.avbd;
+      if( !r.stops ) {
+        avbd_overrides.stop_at = avbd_overrides.free_stop_at = 0;
+      }
+    }
+  }
+
   // ---- The chain against its exact motion ----
 
   struct truth_setup {
@@ -267,7 +338,6 @@ namespace {
     bool        tree, bdf2, energy_momentum;
     fp64 restore;
     uint32 free_iterations;
-    bool   page; // recorded for the page; the others are for the table only
   };
 
   // How a run compares with the exact motion, frame by frame at 60 Hz.
@@ -395,16 +465,16 @@ namespace {
     if( recording && !take_scene( rec ) ) {
       return;
     }
-    // the page's runs are named as in its other scenes; default is what avbd.h says
+    // the table's runs; default is what avbd.h says. A recording takes the page's instead
     const avbd_options usual;
     const truth_setup  setups[] = {
-      { "soft step", solver_soft, 60, 0, false, false, false, 0, 0, true },
-      { "implicit Euler", solver_avbd, 60, usual.iterations, false, false, false, usual.restore, 0,
-        true },
+      { "soft step", solver_soft, 60, 0, false, false, false, 0, 0 },
+      { "implicit Euler", solver_avbd, 60, usual.iterations, false, false, false,
+        usual.restore, 0 },
       { "default", solver_avbd, 60, usual.iterations, usual.tree_solve, usual.bdf2, false,
-        usual.restore, usual.free_iterations, true },
-      { "10 iterations", solver_avbd, 60, 10, usual.tree_solve, usual.bdf2, false, usual.restore, 4,
-        true },
+        usual.restore, usual.free_iterations },
+      { "10 iterations", solver_avbd, 60, 10, usual.tree_solve, usual.bdf2, false,
+        usual.restore, 4 },
       { "implicit Euler, 60 x 10", solver_avbd, 60, 10 },
       { "restored, at most 0.05", solver_avbd, 60, 10, false, false, false, 0.05 },
       { "restored, at most 0.2", solver_avbd, 60, 10, false, false, false, 0.2 },
@@ -487,31 +557,38 @@ namespace {
     }
     }
     chain_frame       *run        = arena.push_array<chain_frame>( frames + 1 );
-    const avbd_options saved      = avbd_overrides;
-    const fp64         saved_rate = step_rate;
-    for( const truth_setup &t : setups ) {
-      if( recording && !t.page ) {
-        continue;
+    const run_settings before = settings_now();
+    const avbd_options saved  = avbd_overrides;
+    const uint32       count  =
+      recording ? page_run_count : uint32( sizeof( setups ) / sizeof( setups[0] ) );
+    // a recording leaves out the page's fine soft step, as it has the exact motion
+    for( uint32 k = recording ? 1 : 0; k < count; ++k ) {
+      const char *name = recording ? page_runs[k].name : setups[k].name;
+      if( recording ) {
+        set_page_run( page_runs[k], before );
+      } else {
+        const truth_setup &t      = setups[k];
+        solver_now                = t.solver;
+        step_rate                 = t.rate;
+        avbd_overrides            = saved;
+        avbd_overrides.iterations = t.iterations > 0 ? t.iterations : saved.iterations;
+        const bool stops            = t.iterations == usual.iterations;
+        avbd_overrides.stop_at      = stops ? saved.stop_at : 0;
+        avbd_overrides.free_stop_at = stops ? saved.free_stop_at : 0;
+        avbd_overrides.tree_solve   = t.tree;
+        avbd_overrides.bdf2         = t.bdf2;
+        avbd_overrides.trapezoid    = t.energy_momentum;
+        avbd_overrides.shake = avbd_overrides.shake_average = t.energy_momentum;
+        avbd_overrides.restore                              = t.restore;
+        avbd_overrides.free_iterations                      = t.free_iterations;
       }
-      solver_now                = t.solver;
-      step_rate                 = t.rate;
-      avbd_overrides            = saved;
-      avbd_overrides.iterations = t.iterations > 0 ? t.iterations : saved.iterations;
-      avbd_overrides.stop_at      = t.iterations == usual.iterations ? saved.stop_at : 0;
-      avbd_overrides.free_stop_at = t.iterations == usual.iterations ? saved.free_stop_at : 0;
-      avbd_overrides.tree_solve = t.tree;
-      avbd_overrides.bdf2       = t.bdf2;
-      avbd_overrides.trapezoid  = t.energy_momentum;
-      avbd_overrides.shake = avbd_overrides.shake_average = t.energy_momentum;
-      avbd_overrides.restore                              = t.restore;
-      avbd_overrides.free_iterations = t.free_iterations;
       sim s = make_sim( 32, 256, manifold_kind_face, arena );
       apply_mode( s );
       scene_shape( s, c, scratch );
       run[0]     = frame_of( s.w, 0, c.links );
       fp64 worst = 0;
       for( uint32 f = 1; f <= frames; ++f ) {
-        for( uint32 i = 0; i < uint32( t.rate / 60 + 0.5 ); ++i ) {
+        for( uint32 i = 0; i < uint32( step_rate / 60 + 0.5 ); ++i ) {
           step( s, scratch );
           if( !rec.clock ) {
             worst = std::fmax( worst, joint_gap_mm( s ) );
@@ -520,15 +597,16 @@ namespace {
         run[f] = frame_of( s.w, 0, c.links );
       }
       if( recording ) {
-        record_chain( t.name, run, c.links, drop );
+        record_chain( name, run, c.links, drop );
         end_run( rec, s );
         continue;
       }
-      truth_row( t.name, score_of( run, truths[0], c.links, c.length ), drop, worst,
-        solver_ms( s ) * t.rate / 60, true );
+      truth_row(
+        name, score_of( run, truths[0], c.links, c.length ), drop, worst,
+        solver_ms( s ) * step_rate / 60, true
+      );
     }
-    avbd_overrides = saved;
-    step_rate      = saved_rate;
+    put_back( before );
   }
 
   // Chains that branch, and beside each the chain of its length without branches: all level at the
@@ -831,24 +909,8 @@ namespace {
 
   // record=FILE with touch: one start of each scene, for playback.py.
   void record_touch() {
-    struct touch_take {
-      touch_setup t;
-      bool        ten; // 10 iterations, else the default
-    };
-    const avbd_options usual;
-    const touch_take takes[] = {
-      { { "fine: AVBD at 960 Hz", solver_avbd, 4, true, false, 0.2, true, 0.5, 960 }, true },
-      { { "fine: soft step at 960 Hz", solver_soft, 0, false, false, 0, false, 0, 960 }, false },
-      { { "soft step", solver_soft, 0, false, false, 0, false, 0, 60 }, false },
-      { { "implicit Euler", solver_avbd, 0, false, false, 0.2, false, 0, 60 }, false },
-      { { "default", solver_avbd, usual.free_iterations, usual.tree_solve, usual.bdf2,
-          usual.restore, usual.touch_bdf2, usual.impact_speed, 60 },
-        false },
-      { { "10 iterations", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 }, true },
-    };
-    const uint32 count  = avbd_overrides.iterations;
-    const fp64   stop_at = avbd_overrides.stop_at, free_stop_at = avbd_overrides.free_stop_at;
-    const bool   hinges = touch_hinges;
+    const run_settings before = settings_now();
+    const bool         hinges = touch_hinges;
     for( uint32 scene = 0; scene <= touch_scenes; ++scene ) {
       if( ( touch_only >= 0 && int( scene ) != touch_only ) || !take_scene( rec ) ) {
         continue;
@@ -863,18 +925,17 @@ namespace {
       );
       const uint32 start = touch_start + ( touch_hinges ? 10 : 0 );
       bool         first = true;
-      for( const touch_take &k : takes ) {
-        avbd_overrides.iterations = k.ten ? 10 : count;
-        avbd_overrides.stop_at      = k.ten ? 0 : stop_at;
-        avbd_overrides.free_stop_at = k.ten ? 0 : free_stop_at;
-        run_touch_once( from, k.t, start, k.t.name, first );
+      for( const page_run &r : page_runs ) {
+        set_page_run( r, before );
+        const avbd_options &o = avbd_overrides;
+        const touch_setup   t = { r.name,    r.solver,     o.free_iterations, o.tree_solve, o.bdf2,
+                                  o.restore, o.touch_bdf2, o.impact_speed,    r.rate };
+        run_touch_once( from, t, start, r.name, first );
         first = false;
       }
     }
-    avbd_overrides.iterations = count;
-    avbd_overrides.stop_at      = stop_at;
-    avbd_overrides.free_stop_at = free_stop_at;
-    touch_hinges              = hinges;
+    put_back( before );
+    touch_hinges = hinges;
   }
 
   void run_touch() {
@@ -1198,17 +1259,9 @@ namespace {
     return most;
   }
 
-  mixed_run run_mixed_once(
-    solver_kind v, uint32 iterations, fp64 stop_at, uint32 times, mem::growing_arena &keep
-  ) {
-    const avbd_options saved  = avbd_overrides;
-    solver_now                = v;
-    mode                      = modes[0];
-    avbd_overrides.iterations = iterations;
-    avbd_overrides.stop_at    = stop_at;
-    if( stop_at == 0 ) {
-      avbd_overrides.free_stop_at = 0;
-    }
+  mixed_run run_mixed_once( const page_run &run, uint32 times, mem::growing_arena &keep ) {
+    const run_settings before = settings_now();
+    set_page_run( run, before );
     const uint32 total        = steps_of( mixed_seconds );
     mixed_run    r            = {};
     r.at                      = keep.push_array<vec3>( usize( total ) * mixed_bodies );
@@ -1256,42 +1309,42 @@ namespace {
       }
       r.iterations[mixed_zone_count] = all / bodies;
     }
-    avbd_overrides = saved;
+    put_back( before );
     return r;
   }
 
-  // Fixed iterations against stopping early in the mixed scene.
+  // The page's levels in the mixed scene, and what stopping early changes.
   void run_mixed() {
     struct mixed_setup {
-      const char *name;
-      solver_kind solver;
-      uint32      iterations;
-      bool        stops;   // groups early, by the options' tolerance (stopat=X)
-      uint32      like;    // the setup with the same cap that never stops early
+      page_run run;
+      uint32   like; // the setup with the same cap that never stops early; itself for no comparison
     };
     const mixed_setup setups[] = {
-      { "soft step", solver_soft, 4, false, 0 }, { "4", solver_avbd, 4, false, 1 },
-      { "4, stops", solver_avbd, 4, true, 1 },   { "5", solver_avbd, 5, false, 3 },
-      { "5, stops", solver_avbd, 5, true, 3 },   { "6", solver_avbd, 6, false, 5 },
-      { "6, stops", solver_avbd, 6, true, 5 },   { "10", solver_avbd, 10, false, 7 },
-      { "10, stops", solver_avbd, 10, true, 7 },
+      { page_runs[2], 0 },
+      { page_runs[3], 1 },
+      { page_runs[4], 2 },
+      { page_runs[5], 3 },
+      { page_runs[6], 4 },
+      { page_runs[7], 6 },
+      { { "high: AVBD, never stops", solver_avbd, 0, 60, false, true, false }, 6 },
+      { { "AVBD, 10 iterations", solver_avbd, 10, 60, false, true, true }, 8 },
+      { { "AVBD, 10, never stops", solver_avbd, 10, 60, false, true, false }, 8 },
     };
     const uint32       count = sizeof( setups ) / sizeof( setups[0] );
     mixed_run          runs[count];
     mem::growing_arena keep( 1 << 20, 1 << 20, 1ull << 32 );
     for( uint32 k = 0; k < count; ++k ) {
-      const fp64 stop_at = setups[k].stops ? avbd_overrides.stop_at : 0;
-      runs[k] =
-        run_mixed_once( setups[k].solver, setups[k].iterations, stop_at, quick ? 1 : 3, keep );
+      runs[k] = run_mixed_once( setups[k].run, quick ? 1 : 3, keep );
     }
     const uint32 total = steps_of( mixed_seconds );
     std::printf(
-      "\n### Everything at once\n\n%u things of every kind in one world for %.0f s, with a fixed "
-      "count of iterations and with groups of touching bodies stopping early under the same cap. "
+      "\n### Everything at once\n\n%u things of every kind in one world for %.0f s: the two "
+      "solvers at three levels of cost, and AVBD's groups of touching bodies stopping early or "
+      "not. "
       "Solver ms per step, the least of %u runs. Iterations: per moving body and step. Overlap, "
       "joint gap: the largest after %.0f s, mm. Easy, hard moved: the mean distance over the run "
       "between the bodies here and with the same cap and no early stop, mm. Lower is better.\n\n"
-      "| iterations | solver ms | iterations used | overlap mm | joint gap mm | easy moved mm | hard "
+      "| run | solver ms | iterations used | overlap mm | joint gap mm | easy moved mm | hard "
       "moved mm |\n|---|---:|---:|---:|---:|---:|---:|\n",
       mixed_zones[mixed_zone_count - 1].to - 1, mixed_seconds, quick ? 1 : 3, mixed_rest
     );
@@ -1309,9 +1362,14 @@ namespace {
         }
       }
       std::printf(
-        "| %s | %.3f | %.2f | %.2f | %.2f | %.3f | %.3f |\n", setups[k].name, r.ms,
-        r.iterations[mixed_zone_count], r.depth, r.gap, off[0] / bodies[0], off[1] / bodies[1]
+        "| %s | %.3f | %.2f | %.2f | %.2f |", setups[k].run.name, r.ms,
+        r.iterations[mixed_zone_count], r.depth, r.gap
       );
+      if( setups[k].like == k ) {
+        std::printf( " - | - |\n" );
+      } else {
+        std::printf( " %.3f | %.3f |\n", off[0] / bodies[0], off[1] / bodies[1] );
+      }
     }
     for( uint32 table = 0; table < 2; ++table ) {
       std::printf(
@@ -1320,7 +1378,7 @@ namespace {
                      "should lie still).\n\n| group |"
       );
       for( uint32 k = 1 - table; k < count; ++k ) {
-        std::printf( " %s |", setups[k].name );
+        std::printf( " %s |", setups[k].run.name );
       }
       std::printf( "\n|---|" );
       for( uint32 k = 1 - table; k < count; ++k ) {
@@ -2239,60 +2297,9 @@ namespace {
 
   // record=FILE with watch: every scene above, for playback.py.
   void record_watch() {
-    struct watch_run {
-      const char   *name;
-      solver_kind   solver;
-      manifold_kind kind;
-      int           mode;
-      fp64          rate;
-      bool          euler; // implicit Euler, every body solved by itself
-      bool          ten;   // 10 iterations, 4 for free joint trees, else the default
-    };
-    const watch_run contacts[] = {
-      { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
-      { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
-      { "soft step, cap", solver_soft, manifold_kind_cap, 0, 60, false },
-      { "soft step, slop", solver_soft, manifold_kind_face, 1, 60, false },
-      { "soft step, cap, slop", solver_soft, manifold_kind_cap, 1, 60, false },
-      { "default", solver_avbd, manifold_kind_face, 0, 60, false },
-      { "default, cap", solver_avbd, manifold_kind_cap, 0, 60, false },
-      { "default, slop", solver_avbd, manifold_kind_face, 1, 60, false },
-      { "default, cap, slop", solver_avbd, manifold_kind_cap, 1, 60, false },
-      { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
-      { "10 iterations, cap", solver_avbd, manifold_kind_cap, 0, 60, false, true },
-      { "10 iterations, slop", solver_avbd, manifold_kind_face, 1, 60, false, true },
-      { "10 iterations, cap, slop", solver_avbd, manifold_kind_cap, 1, 60, false,
-        true },
-    };
-    // the leaning piles are slow, so on the face manifold only
-    const watch_run leaning[] = {
-      { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
-      { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
-      { "default", solver_avbd, manifold_kind_face, 0, 60, false },
-      { "default, slop", solver_avbd, manifold_kind_face, 1, 60, false },
-      { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
-      { "10 iterations, slop", solver_avbd, manifold_kind_face, 1, 60, false, true },
-    };
-    // the mixed scene has too many bodies for all the runs
-    const watch_run mixed[] = {
-      { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
-      { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
-      { "default", solver_avbd, manifold_kind_face, 0, 60, false },
-      { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
-    };
-    const watch_run joints[] = {
-      { "fine: AVBD at 960 Hz", solver_avbd, manifold_kind_face, 0, 960, false, true },
-      { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
-      { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
-      { "implicit Euler", solver_avbd, manifold_kind_face, 0, 60, true },
-      { "default", solver_avbd, manifold_kind_face, 0, 60, false },
-      { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
-    };
     const char        *groups[3]  = { "At rest", "Sliding, rolling, tipping", "Joints and springs" };
     const char        *all_group  = "Everything at once"; // playback.html opens on this one
-    const avbd_options saved      = avbd_overrides;
-    const fp64         saved_rate = step_rate;
-    const contact_mode saved_mode = mode;
+    const run_settings before     = settings_now();
     for( uint32 k = 0; k < sizeof( watch_scenes ) / sizeof( watch_scenes[0] ); ++k ) {
       if( !take_scene( rec ) ) {
         continue;
@@ -2308,34 +2315,17 @@ namespace {
       if( w.kind == watch_rest ) {
         std::fprintf( rec.file, "rest\n" );
       }
-      const bool       hung  = w.kind == watch_joints;
-      const bool       leans = k == watch_lean_20 || k == watch_lean_30;
-      const bool       all   = k == watch_mixed;
-      const watch_run *runs  = hung ? joints : leans ? leaning : all ? mixed : contacts;
-      const uint32     count = hung  ? sizeof( joints ) / sizeof( joints[0] ) :
-                               leans ? sizeof( leaning ) / sizeof( leaning[0] ) :
-                               all   ? sizeof( mixed ) / sizeof( mixed[0] ) :
-                                       sizeof( contacts ) / sizeof( contacts[0] );
-      for( uint32 i = 0; i < count; ++i ) {
-        const watch_run   &r = runs[i];
+      const bool leans = k == watch_lean_20 || k == watch_lean_30;
+      const bool all   = k == watch_mixed;
+      for( uint32 i = 0; i < page_run_count; ++i ) {
+        const page_run    &r    = page_runs[i];
+        const manifold_kind face = manifold_kind_face;
         mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
           scratch( 1 << 20, 1 << 20, 1ull << 30 );
-        solver_now     = r.solver;
-        mode           = modes[r.mode];
-        step_rate      = r.rate;
-        avbd_overrides = saved;
-        if( r.ten ) {
-          avbd_overrides.iterations      = 10;
-          avbd_overrides.free_iterations = 4;
-          avbd_overrides.stop_at = avbd_overrides.free_stop_at = 0;
-        }
-        if( r.euler ) {
-          avbd_overrides.free_iterations = 0;
-          avbd_overrides.tree_solve = avbd_overrides.touch_bdf2 = false;
-        }
-        sim s = all ? make_sim( mixed_bodies, mixed_contacts, r.kind, arena ) :
-                k == 1 || leans ? make_sim( 512, 8192, r.kind, arena ) :
-                                  make_sim( 64, 1024, r.kind, arena );
+        set_page_run( r, before );
+        sim s = all ? make_sim( mixed_bodies, mixed_contacts, face, arena ) :
+                k == 1 || leans ? make_sim( 512, 8192, face, arena ) :
+                                  make_sim( 64, 1024, face, arena );
         apply_mode( s );
         set_watch_scene( s, k, arena, scratch );
         if( i == 0 ) {
@@ -2374,9 +2364,7 @@ namespace {
         end_run( rec, s );
       }
     }
-    avbd_overrides = saved;
-    step_rate      = saved_rate;
-    mode           = saved_mode;
+    put_back( before );
   }
 
   // ---- AVBD's parameters and iterations ----
