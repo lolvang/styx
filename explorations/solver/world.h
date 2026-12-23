@@ -42,24 +42,33 @@ namespace solver {
   // Static for good: no mass and not asleep.
   inline bool is_static( const body &b ) { return b.inverse_mass == 0 && !b.asleep; }
 
+  // What a joint gave A over the last step, in N s and N m s; B got the opposite. Both solvers
+  // write it and can start from it.
+  struct joint_impulse {
+    vec3 force; // at the anchor, a world vector
+    // a hinge's: the turns that keep its axes aligned, each about B's axis x A's perpendicular
+    // (perp_a), and its limit's about the axis, below 0 from the lower bound, above from the upper
+    fp64 align[2];
+    fp64 limit;
+  };
+
+  inline joint_impulse no_joint_impulse() { return joint_impulse{ vec3( 0, 0, 0 ), { 0, 0 }, 0 }; }
+
   // A ball joint, or with `hinge` a hinge: the ball's anchors plus two rows keeping the bodies'
   // axes aligned, and an optional limit on the angle about the axis (Box3D's revolute joint).
   struct joint {
     uint32 a, b;
     vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
-    vec3   impulse;          // carried from step to step
     bool   hinge;
     vec3   axis_a, axis_b; // the hinge axis in each body's frame
     vec3   perp_a[2];      // two perpendiculars of the axis in A's frame
     vec3   ref_a, ref_b;   // a perpendicular in each frame, the same in the world at angle 0
     bool   limit;
     fp64   lower, upper; // the angle's bounds, radians
-    // carried: the soft step's alignment impulses (x, y) and its limits' (lower, upper)
-    vec3 hinge_impulse;
-    fp64 lower_impulse, upper_impulse;
     // a soft row (decision 0.8): with hertz above 0 the anchors are joined by a spring of that
     // frequency and damping ratio, which the bodies' mass can overpower, instead of held
-    fp64 hertz, damping_ratio;
+    fp64          hertz, damping_ratio;
+    joint_impulse impulse;
   };
 
   struct joint_set {
@@ -73,18 +82,21 @@ namespace solver {
   constexpr uint32 no_contact = 0xFFFFFFFFu;
   constexpr uint8  no_point   = 0xFF;
 
-  // What a contact gave: the soft step's impulses, per substep. The friction is a world vector, so
-  // it carries over a change of tangents; the twist is about the normal, the rolling resistance a
-  // world vector across it.
+  // What a contact gave A over the last step, in N s and N m s; B got the opposite. Both solvers
+  // write it and can start from it.
   struct contact_impulse {
-    fp64 normal[4]; // per point
-    vec3 friction;
-    fp64 twist;
-    vec3 rolling;
+    fp64 normal[4]; // per point, along the manifold's normal, 0 or more
+    vec3 friction;  // at the contact's centre, a world vector, so it carries over a new tangent
+    fp64 twist;     // about the normal
+    vec3 rolling;   // across the normal, a world vector
+    // per point, all that it gave, a bounce too: for the caller to read. The soft step's normal[]
+    // is its last substep's times the substeps, which is what the next step starts from, but not
+    // what an impact in one substep gave.
+    fp64 given[4];
   };
 
   inline contact_impulse no_impulse() {
-    return contact_impulse{ { 0, 0, 0, 0 }, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ) };
+    return contact_impulse{ { 0, 0, 0, 0 }, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ), { 0, 0, 0, 0 } };
   }
 
   struct contact_pair {

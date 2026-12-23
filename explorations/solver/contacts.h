@@ -79,6 +79,7 @@ namespace solver {
     const fp64 *at = old.impulse.normal;
     for( uint32 i = 0; i < c.m.count; ++i ) {
       c.impulse.normal[i] = 0;
+      c.impulse.given[i]  = 0;
     }
     for( int pass = 0; pass < ( moving ? 2 : 1 ); ++pass ) {
       for( uint32 i = 0; i < c.m.count; ++i ) {

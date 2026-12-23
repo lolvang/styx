@@ -32,8 +32,8 @@ both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a
 `stack`, `pyramid`, `chain`, `ratio`, `slope`, `slide` (a box sliding to a stop), `whirl` (a box spun on the ground), `roll` (balls rolling), `hinge` (pendulums and a door), `spring` (a ball on a spring, a chain of springs), `piles` (sleep), `overlap` (a box
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
-parameter sets) and `sweep` (its iterations), `fair` (both solvers at the same solver time) and
-`tip` (boxes pushed over an edge). Four run only when named: `mixed` (things of every kind in one
+parameter sets) and `sweep` (its iterations), `fair` (both solvers at the same solver time),
+`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Four run only when named: `mixed` (things of every kind in one
 world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
 branch) and `touch` (chains that touch things).
 Every other argument is an option:
@@ -2159,6 +2159,75 @@ fixed, above. The chain on springs with an end 100 times heavier ended at a gap 
 
 ---
 
+## Changing solver mid-run
+
+One solver runs for 4 s or more, then the other takes over (`swap`). The table is the half second after:
+moved is how far any body got from where it was, speed the fastest any went, gap the largest joint gap,
+energy the largest change in % of the swing's. The mean over 3 moments, 20 for the swinging chain; lower
+is better. "alone" is the solver without a change at the same moments, "cold" throws the impulses away
+at the change.
+
+| scene | into | change | moved mm | speed mm/s | gap mm | energy % |
+|---|---|---|---:|---:|---:|---:|
+| stack of 10 | soft | alone | 0.27 | 0.8 | | |
+| stack of 10 | soft | with impulses | 17.31 | 98.3 | | |
+| stack of 10 | soft | cold | 18.01 | 184.1 | | |
+| stack of 10 | AVBD | alone | 0.00 | 0.0 | | |
+| stack of 10 | AVBD | with impulses | 11.52 | 40.0 | | |
+| stack of 10 | AVBD | cold | 17.18 | 178.4 | | |
+| pyramid, 20 rows | soft | alone | 4.60 | 11.0 | | |
+| pyramid, 20 rows | soft | with impulses | 8.56 | 66.3 | | |
+| pyramid, 20 rows | soft | cold | 10.24 | 220.6 | | |
+| pyramid, 20 rows | AVBD | alone | 0.05 | 0.1 | | |
+| pyramid, 20 rows | AVBD | with impulses | 5.46 | 25.8 | | |
+| pyramid, 20 rows | AVBD | cold | 31.89 | 397.4 | | |
+| hanging chain of 10 | soft | alone | 0.00 | 0.0 | 1.27 | |
+| hanging chain of 10 | soft | with impulses | 2.20 | 41.9 | 1.35 | |
+| hanging chain of 10 | soft | cold | 4.07 | 103.9 | 1.68 | |
+| hanging chain of 10 | AVBD | alone | 0.00 | 0.0 | 0.68 | |
+| hanging chain of 10 | AVBD | with impulses | 3.82 | 59.7 | 1.06 | |
+| hanging chain of 10 | AVBD | cold | 3.86 | 64.6 | 1.04 | |
+| swinging chain of 10 | soft | alone | | | 10.74 | 3.82 |
+| swinging chain of 10 | soft | with impulses | | | 9.04 | 3.12 |
+| swinging chain of 10 | soft | cold | | | 9.09 | 3.21 |
+| swinging chain of 10 | AVBD | alone | | | 0.46 | 0.00 |
+| swinging chain of 10 | AVBD | with impulses | | | 2.53 | 0.00 |
+| swinging chain of 10 | AVBD | cold | | | 2.53 | 0.00 |
+
+The impulses take away the kick, not the distance. The solvers rest at different depths: the stack's
+top is 25.6 mm down under the soft step, whose springs need the overlap to carry the load, and 6.6 mm
+under AVBD. A change moves it those 19 mm in the end whatever it starts from, but with the impulses it
+goes there two to fifteen times slower.
+
+---
+
+### AVBD's stiffness at a takeover
+
+The impulses alone were not enough for AVBD, which also starts with stiffnesses. From their usual start
+a pyramid is kicked at about 470 mm/s and a hanging chain sags and bounces at 490. So they start at a
+multiple of the two bodies' mass over the step squared: 2 for a contact's normal, 3 for its friction,
+100 for a joint.
+
+Stiffer looks as good or better after one change, and is wrong after many. With normals stiff enough to
+hold each load at the depth it had, a pyramid crept apart as the solvers took turns, and one in six fell
+within a minute. A joint at its cap turns the last iteration's small error into a force 150 times
+the link's weight. AVBD corrects that in its next step, but a soft step that started from it opened gaps of
+130 to 250 mm.
+
+With the multiples above, and a change about every second for a minute:
+
+| scene | with impulses | cold |
+|---|---:|---:|
+| stack of 10, sideways drift mm | 28.2 | 25.3 |
+| pyramid of 20 rows, sideways drift mm | 25.0 | 90.7 |
+
+The furthest any box got sideways in 56 s, the mean over 6 intervals between changes; lower is better.
+Everything stands. Without changes it is 0 to 3 mm, so solvers that take turns that often still cost
+something. Swinging chains of 5, 10 and 20 links keep the soft step's own gaps, 20, 26 and 64 mm at
+most against 24, 27 and 59 without a change.
+
+---
+
 ## The component map
 
 The two solvers share one world and can be called on it in turn:
@@ -2180,6 +2249,7 @@ matching       shared: each contact and point says which one of the last search 
                a solver fetches what it kept by that
 islands        shared, outside the solvers: a sleeping body is static to them, and they only skip
                rows between two bodies without mass
+impulses       shared: what each contact and joint gave body A over the step, in N s and N m s
 memory         AVBD's own (avbd_state): multipliers, stiffnesses, sticking anchors, last moves. The
                soft step keeps nothing but the world's impulses
 rows           each solver's own types and kinds: contact points, a manifold's friction, rolling,
@@ -2194,8 +2264,11 @@ scheduling     AVBD's colours of bodies; the soft step has no order of its own y
 
 The world counts its contact searches, and AVBD's memory holds the count it last ran at. When it has
 missed one, another solver ran in between and what it remembers is of another motion, so it starts
-anew. The impulses are still the soft step's own, per substep, so a change of solver starts cold and
-gives the pile a jolt.
+from the world's impulses instead ("Changing solver mid-run").
+
+Each contact point has two numbers. One is what the next step starts from; for the soft step that is
+its last substep's impulse times the substeps. The other is all that the point gave, a bounce too, for
+the caller to read, say to play a sound by. They are the same at rest and differ at an impact.
 
 Integration, stabilisation and restitution don't separate from the solve in AVBD, whose step is one
 position-level solve, so they are options of each solver rather than components of their own.

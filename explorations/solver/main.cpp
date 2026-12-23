@@ -2680,10 +2680,147 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
+  // ---- Changing solver mid-run ----
+
+  // How a run changes solver: not at all, or once, starting from the impulses that the other left
+  // or, to compare, from none.
+  enum swap_kind : uint32 {
+    swap_never = 0,
+    swap_warm  = 1,
+    swap_cold  = 2,
+  };
+
+  // The half second after a change (or after the same moment without one), the mean over the runs.
+  struct swap_jolt {
+    fp64 moved;  // the furthest any body got from where it was, mm
+    fp64 speed;  // the fastest any body went, mm/s
+    fp64 gap;    // the largest joint gap, mm
+    fp64 energy; // the largest change in energy, % of the swing's (the swinging chain)
+  };
+
+  void scene_hanging_chain( sim &s, int links, mem::arena_ref scratch ) {
+    const fp64   y           = 25;
+    const uint32 anchor      = add_body( s.w, make_sphere( vec3( 0, y, 0 ), 0.05 ), 0, scratch );
+    s.w.bodies[anchor].group = 1;
+    uint32 prev              = anchor;
+    for( int i = 0; i < links; ++i ) {
+      const uint32 b = add_body(
+        s.w, make_segment( vec3( 0, y - 0.5 - i, 0 ), quat::identity(), 0.4, 0.1 ), 1000, scratch
+      );
+      s.w.bodies[b].group = 1;
+      add_joint( s.w, prev, b, vec3( 0, y - i, 0 ) );
+      prev = b;
+    }
+  }
+
+  // The mean over runs that each go by the other solver (or, never swapping, by `into` itself)
+  // until a moment, from 4 s and 0.15 s apart, and then by `into`: so a warm and a cold change
+  // start from the same state.
+  swap_jolt measure_swaps( int scene, solver_kind into, swap_kind swaps, uint32 runs ) {
+    swap_jolt         mean = { 0, 0, 0, 0 };
+    const solver_kind other = into == solver_soft ? solver_avbd : solver_soft;
+    for( uint32 run = 0; run < runs; ++run ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+        scratch( 1 << 20, 1 << 20, 1ull << 30 );
+      sim s = make_sim( 256, 4096, manifold_kind_face, arena );
+      apply_mode( s );
+      s.solver.kind = swaps == swap_never ? into : other;
+      switch( scene ) {
+        case 0: {
+          scene_stack( s, scratch );
+        } break;
+        case 1: {
+          scene_pyramid( s, quick ? 8 : 20, scratch );
+        } break;
+        case 2: {
+          scene_hanging_chain( s, 10, scratch );
+        } break;
+        case 3: {
+          scene_chain( s, 10, 1, scratch );
+        } break;
+      }
+      fp64 swing = 0; // the energy that a swinging chain has from its level start to hanging
+      for( uint32 i = 0; i < s.w.count; ++i ) {
+        const body &b = s.w.bodies[i];
+        swing += is_static( b ) ? 0 : 10 * b.position.x / b.inverse_mass;
+      }
+      run_steps( s, steps_of( 4 ) + run * steps_of( 0.15 ), scratch );
+      s.solver.kind = into;
+      for( uint32 i = 0; i < s.w.contacts.count && swaps == swap_cold; ++i ) {
+        s.w.contacts.items[i].impulse = no_impulse();
+      }
+      for( uint32 i = 0; i < s.w.joints.count && swaps == swap_cold; ++i ) {
+        s.w.joints.items[i].impulse = no_joint_impulse();
+      }
+      vec3 *from = arena.push_array<vec3>( s.w.count );
+      for( uint32 i = 0; i < s.w.count; ++i ) {
+        from[i] = s.w.bodies[i].position;
+      }
+      const fp64 e0   = energy( s.w );
+      swap_jolt  most = { 0, 0, 0, 0 };
+      for( uint32 f = 0; f < steps_of( 0.5 ); ++f ) {
+        step( s, scratch );
+        for( uint32 i = 0; i < s.w.count; ++i ) {
+          most.moved = std::fmax( most.moved, 1000 * len( s.w.bodies[i].position - from[i] ) );
+          most.speed = std::fmax( most.speed, 1000 * len( s.w.bodies[i].velocity ) );
+        }
+        most.gap = std::fmax( most.gap, joint_gap_mm( s ) );
+        most.energy =
+          std::fmax( most.energy, 100 * std::fabs( energy( s.w ) - e0 ) / std::fmax( swing, 1.0 ) );
+      }
+      mean.moved += most.moved / runs;
+      mean.speed += most.speed / runs;
+      mean.gap += most.gap / runs;
+      mean.energy += most.energy / runs;
+    }
+    return mean;
+  }
+
+  // Runs at rest are all alike, so few do; a swinging chain's differ by the moment.
+  void run_swap() {
+    std::printf(
+      "\n### Changing solver mid-run\n\nOne solver runs for 4 s or more, then the other takes "
+      "over. The half second after: moved, how far any body got from where it was; speed, the "
+      "fastest any went; gap, the largest joint gap; energy, the largest change, in %% of the "
+      "swing's. The mean over 3 moments, 20 for the swinging chain; lower is better. none: the "
+      "solver alone at the same moments. cold: the impulses thrown away at the change.\n\n"
+      "| scene | into | change | moved mm | speed mm/s | gap mm | energy %% |\n"
+      "|---|---|---|---:|---:|---:|---:|\n"
+    );
+    const char *names[4] = { "stack of 10", "pyramid", "chain hanging", "chain swinging" };
+    const char *kinds[3] = { "none", "warm", "cold" };
+    for( int scene = 0; scene < 4; ++scene ) {
+      for( int into = 0; into < 2; ++into ) {
+        for( uint32 k = 0; k < 3; ++k ) {
+          const swap_jolt j = measure_swaps(
+            scene, into == 0 ? solver_soft : solver_avbd, swap_kind( k ), scene == 3 ? 20 : 3
+          );
+          std::printf( "| %s | %s | %s |", names[scene], into == 0 ? "soft" : "avbd", kinds[k] );
+          if( scene < 3 ) {
+            std::printf( " %.2f | %.1f |", j.moved, j.speed );
+          } else {
+            std::printf( " | |" );
+          }
+          if( scene >= 2 ) {
+            std::printf( " %.2f |", j.gap );
+          } else {
+            std::printf( " |" );
+          }
+          if( scene == 3 ) {
+            std::printf( " %.2f |\n", j.energy );
+          } else {
+            std::printf( " |\n" );
+          }
+        }
+      }
+    }
+  }
+
+
   const char *scene_names[] = { "watch", "mixed", "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
                                 "slope",  "slide",  "whirl",   "tip",   "roll",   "hinge",
                                 "spring", "piles",  "overlap", "bounce", "hulls",
-                                "rows",   "params", "sweep",   "fair" };
+                                "rows",   "params", "sweep",   "fair", "swap" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -3366,6 +3503,9 @@ int main( int argc, char **argv ) {
   }
   if( rec.file != nullptr ) {
     std::fclose( rec.file );
+  }
+  if( solver_end == 2 && solver_first == 0 && wants( argc, argv, "swap" ) ) {
+    run_swap();
   }
   // Either or both solvers at the same cost
   if( wants( argc, argv, "fair" ) ) {

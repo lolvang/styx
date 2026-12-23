@@ -17,12 +17,10 @@ namespace solver {
     j.b       = b;
     j.local_a = rotate( p - w.bodies[a].position, conj( w.bodies[a].rotation ) );
     j.local_b = rotate( p - w.bodies[b].position, conj( w.bodies[b].rotation ) );
-    j.impulse = vec3( 0, 0, 0 );
+    j.impulse = no_joint_impulse();
     j.hinge   = false;
     j.limit   = false;
     j.lower = j.upper = 0;
-    j.hinge_impulse   = vec3( 0, 0, 0 );
-    j.lower_impulse = j.upper_impulse = 0;
     j.hertz = j.damping_ratio = 0;
     s.items[s.count++]        = j;
     // neighbours overlap at the joint, so they never collide with each other

@@ -13,7 +13,7 @@ namespace solver {
     world &w, avbd_state &state, fp64 dt, const avbd_options &o, mem::arena_ref scratch
   ) {
     const usize mark = scratch.pos();
-    carry_memory( w, state );
+    carry_memory( w, state, o, dt );
     contact_points *points = scratch.push_array<contact_points>( w.contacts.count + 1 );
     for( uint32 i = 0; i < w.contacts.count; ++i ) {
       for( uint32 k = 0; k < w.contacts.items[i].m.count; ++k ) {

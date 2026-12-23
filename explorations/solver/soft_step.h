@@ -57,6 +57,7 @@ namespace solver {
     fp64 separation;         // at the bodies' poses now (update_separations)
     fp64 normal_mass;
     fp64 normal_impulse;
+    fp64 given;              // the impulses of all substeps so far, and the bounce
     fp64 max_normal_impulse; // for restitution: whether the point pushed
     fp64 relative_velocity;  // along the normal at prepare, for restitution
     fp64 lever;              // its distance from the friction centre, for twist
@@ -143,7 +144,7 @@ namespace solver {
 
   inline contact_row prepare_contact(
     const world &w, const contact_pair &c, const soft_options &o, const softness &soft,
-    const softness &static_soft
+    const softness &static_soft, fp64 share
   ) {
     const body &ba    = w.bodies[c.a];
     const body &bb    = w.bodies[c.b];
@@ -173,8 +174,9 @@ namespace solver {
       const fp64 k_n =
         ba.inverse_mass + bb.inverse_mass + dot( q.turn_a, q.spin_a ) + dot( q.turn_b, q.spin_b );
       q.normal_mass        = k_n > 0 ? 1 / k_n : 0;
-      q.normal_impulse     = o.warm_start ? c.impulse.normal[k] : 0;
+      q.normal_impulse     = o.warm_start ? c.impulse.normal[k] * share : 0;
       q.max_normal_impulse = 0;
+      q.given              = 0;
       q.relative_velocity  = speed_along( ba, bb, n, q.turn_a, q.turn_b );
       q.separation         = mp.distance;
       // Box3D's weight: points far into the speculative band count less
@@ -210,14 +212,14 @@ namespace solver {
     r.tangent_mass[0][1]  = -kk[0][1] * id;
     r.tangent_mass[1][0]  = -kk[1][0] * id;
     r.tangent_mass[1][1]  = kk[0][0] * id;
-    const vec3 fi         = o.warm_start ? c.impulse.friction : vec3( 0, 0, 0 );
+    const vec3 fi         = o.warm_start ? c.impulse.friction * -share : vec3( 0, 0, 0 );
     r.friction_impulse[0] = dot( fi, r.t1 );
     r.friction_impulse[1] = dot( fi, r.t2 );
     r.twist_a             = ba.inverse_inertia * n;
     r.twist_b             = bb.inverse_inertia * n;
     const fp64 kt         = dot( n, r.twist_a ) + dot( n, r.twist_b );
     r.twist_mass          = kt > 0 ? 1 / kt : 0;
-    r.twist_impulse       = o.warm_start ? c.impulse.twist : 0;
+    r.twist_impulse       = o.warm_start ? c.impulse.twist * share : 0;
     for( int i = 0; i < 2; ++i ) {
       r.rolling_mass[i] = 0;
       if( o.rolling > 0 ) {
@@ -226,7 +228,8 @@ namespace solver {
         r.rolling_mass[i] = kr > 0 ? 1 / kr : 0;
       }
     }
-    r.rolling_impulse = o.warm_start && o.rolling > 0 ? c.impulse.rolling : vec3( 0, 0, 0 );
+    r.rolling_impulse =
+      o.warm_start && o.rolling > 0 ? c.impulse.rolling * -share : vec3( 0, 0, 0 );
     return r;
   }
 
@@ -380,11 +383,14 @@ namespace solver {
       const fp64 applied   = total - q.normal_impulse;
       q.normal_impulse     = total;
       q.max_normal_impulse = std::fmax( q.max_normal_impulse, applied );
+      q.given += applied;
       apply_impulse( ba, bb, q.anchor_a, q.anchor_b, r.normal * applied );
     }
   }
 
-  inline joint_row prepare_joint( const world &w, const joint &j, const soft_options &o ) {
+  inline joint_row prepare_joint(
+    const world &w, const joint &j, const soft_options &o, fp64 share
+  ) {
     const body &ba = w.bodies[j.a];
     const body &bb = w.bodies[j.b];
     joint_row   r;
@@ -393,11 +399,13 @@ namespace solver {
     r.frame_a       = rotate( j.local_a, ba.rotation );
     r.frame_b       = rotate( j.local_b, bb.rotation );
     r.delta_centre  = bb.position - ba.position;
-    r.impulse       = o.warm_start ? j.impulse : vec3( 0, 0, 0 );
+    r.impulse       = o.warm_start ? j.impulse.force * -share : vec3( 0, 0, 0 );
     r.source        = &j;
-    r.hinge_impulse = o.warm_start && j.hinge ? j.hinge_impulse : vec3( 0, 0, 0 );
-    r.lower_impulse = o.warm_start && j.limit ? j.lower_impulse : 0;
-    r.upper_impulse = o.warm_start && j.limit ? j.upper_impulse : 0;
+    r.hinge_impulse = o.warm_start && j.hinge ?
+                        vec3( j.impulse.align[0], j.impulse.align[1], 0 ) * -share :
+                        vec3( 0, 0, 0 );
+    r.lower_impulse = o.warm_start && j.limit ? std::fmax( -j.impulse.limit * share, 0.0 ) : 0;
+    r.upper_impulse = o.warm_start && j.limit ? std::fmax( j.impulse.limit * share, 0.0 ) : 0;
     return r;
   }
 
@@ -574,6 +582,8 @@ namespace solver {
     const usize  mark = scratch.pos();
     const uint32 n    = o.substeps;
     const fp64   h = dt / n, inv_h = 1 / h;
+    // a row holds the impulse of one substep, its warm start; the world the whole step's
+    const fp64 share = 1.0 / n;
     update_inertia( w );
     fp64 contact_hertz = std::fmin( o.contact_hertz, 0.125 * inv_h );
     fp64 joint_hertz   = std::fmin( o.joint_hertz, 0.25 * inv_h );
@@ -596,14 +606,14 @@ namespace solver {
         continue;
       }
       source[rc] = c;
-      rows[rc++] = prepare_contact( w, cs.items[c], o, soft, static_soft );
+      rows[rc++] = prepare_contact( w, cs.items[c], o, soft, static_soft, share );
     }
     for( uint32 c = 0; c < js.count; ++c ) {
       if( both_fixed( w, js.items[c].a, js.items[c].b ) ) {
         continue;
       }
       jsource[jc]      = c;
-      jrows[jc]        = prepare_joint( w, js.items[c], o );
+      jrows[jc]        = prepare_joint( w, js.items[c], o, share );
       jrows[jc].spring = make_soft( js.items[c].hertz, js.items[c].damping_ratio, h );
       jrows[jc].rows   = js.items[c].hinge ? scratch.push_array<hinge_rows>( 1 ) : nullptr;
       ++jc;
@@ -658,6 +668,9 @@ namespace solver {
         update_separations( st, rows[i] );
         solve_normals( w, rows[i], inv_h, o.push_out, o.slop, false );
         solve_friction( w, rows[i], o.twist, o.rolling );
+        for( uint32 k = 0; k < rows[i].count; ++k ) {
+          rows[i].p[k].given += rows[i].p[k].normal_impulse;
+        }
       }
     }
     for( uint32 it = 0; it < o.restitution_iterations; ++it ) {
@@ -668,19 +681,22 @@ namespace solver {
     for( uint32 i = 0; i < rc; ++i ) {
       contact_pair &c = cs.items[source[i]];
       for( uint32 k = 0; k < rows[i].count; ++k ) {
-        c.impulse.normal[k] = rows[i].p[k].normal_impulse;
+        c.impulse.normal[k] = rows[i].p[k].normal_impulse * n;
+        c.impulse.given[k]  = rows[i].p[k].given;
       }
+      const contact_row &r = rows[i];
       c.impulse.friction =
-        rows[i].t1 * rows[i].friction_impulse[0] + rows[i].t2 * rows[i].friction_impulse[1];
-      c.impulse.twist   = rows[i].twist_impulse;
-      c.impulse.rolling = rows[i].rolling_impulse;
+        ( r.t1 * r.friction_impulse[0] + r.t2 * r.friction_impulse[1] ) * -fp64( n );
+      c.impulse.twist   = r.twist_impulse * n;
+      c.impulse.rolling = r.rolling_impulse * -fp64( n );
     }
     for( uint32 i = 0; i < jc; ++i ) {
-      joint &j        = js.items[jsource[i]];
-      j.impulse       = jrows[i].impulse;
-      j.hinge_impulse = jrows[i].hinge_impulse;
-      j.lower_impulse = jrows[i].lower_impulse;
-      j.upper_impulse = jrows[i].upper_impulse;
+      const joint_row &r  = jrows[i];
+      joint_impulse   &to = js.items[jsource[i]].impulse;
+      to.force            = r.impulse * -fp64( n );
+      to.align[0]         = r.hinge_impulse.x * -fp64( n );
+      to.align[1]         = r.hinge_impulse.y * -fp64( n );
+      to.limit            = ( r.upper_impulse - r.lower_impulse ) * n;
     }
     scratch.pop( scratch.pos() - mark );
   }
