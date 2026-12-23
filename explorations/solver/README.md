@@ -33,9 +33,10 @@ both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), `fair` (both solvers at the same solver time),
-`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Nine run only when named: `manifolds` (both manifolds over many
+`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Ten run only when named: `manifolds` (both manifolds over many
 sets of random hulls), `tall` (how tall a stack stands), `grow` (a stack built by dropping boxes until
-it falls), `rough` (boxes with sides uneven by 1 and 4 mm: grown stacks, stacks of 5, rows and a pit), `levels` (the same at the page's three levels of cost), `mixed` (things of every kind in one world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
+it falls), `rough` (boxes with sides uneven by 1 and 4 mm: grown stacks, stacks of 5, rows and a pit), `sizes` (hulls
+of any size, with `size=X`), `levels` (the same at the page's three levels of cost), `mixed` (things of every kind in one world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
 branch) and `touch` (chains that touch things).
 Every other argument is an option:
 
@@ -60,12 +61,17 @@ projectshare=X projectkeep=X projectnospeed   the share of an overlap projected 
 projectnotrees           joint trees without contacts projected in passes too, not each solved whole
 projectnohold            the overlap that holds a contact's load projected away too
 post nostick             AVBD post stabilised; its points not keeping their anchors
-perside=0..5             AVBD's stiffness per row (0), per side by mass (1), and over: its row count (2), its
-                         neighbouring bodies (3, default), a load-weighted share (4), the cap only (5)
+perside=0..6             AVBD's stiffness per row (0), per side by mass (1), and over: its row count (2), its
+                         neighbouring bodies (3), a load-weighted share (4), the cap only (5), its
+                         neighbours by their mass (6, default)
 rolling=X                rolling resistance on the per-manifold friction, both solvers; softrolling=X and
                          avbdrolling=X set one (default 0 in the soft step, off; 0.5 in AVBD)
 rollingreach=X           the longest lever a point counts with in AVBD's rolling bound, m (default 0.05)
 stickreach=X             how near the friction centre AVBD's sticking anchors must stay, m (default 0.01)
+size=X                   the hull scenes' lengths times X (default 1), gravity and the solvers as they are
+sizescene=N              one scene of `sizes`: a stack (3 noisy, 6 uneven), a row (16), the pit (20), small hulls
+                         on a large one (22) and under it too (23), grown stacks (30 noisy, 31 uneven)
+stillangle=X             the turn, radians, up to which a resting pair keeps its points (default 0.1 degrees)
 seeds=N                  the sets of random hulls in `manifolds` (default 20, the pit half as many)
 manifold=face|cap        the manifold of the scenes that run on one only (default cap)
 touch=X toucharea=X      the cap manifold's touch_tilt and touch_area (default 0.003 and 0.01; touch=0 is off)
@@ -652,6 +658,84 @@ The cap here is the cap alone. The default since gives 180, 3 and 1.
 
 Lower is better. 30 iterations help less, and rolling resistance or the projection off
 don't. The default was chosen on flat stacks, slides and spins; it needs looking at again.
+
+---
+
+### Hulls from 5 cm to 200 m
+
+2026-12-23, `sizes size=X`: every length of the scenes times X, gravity and the solvers' settings as they are, and the
+times longer by the root of X. The cap manifold with its defaults.
+
+Large hulls rest as well as those of 1 m. Stacks of 5 and rows of 8, 10 sets each, soft step and AVBD: how far the worst
+body moved, mm per metre of size, the mean of the sets, lower is better:
+
+| scene | 1 m | 5 m | 25 m | 100 m | 200 m |
+|---|---:|---:|---:|---:|---:|
+| stack, noisy | 0.0, 0.2 | 0.0, 0.0 | 0.4, 0.2 | 0.5, 0.7 | 0.6, 1.4 |
+| stack, 4 mm per metre | 0.5, 2.0 | 1.7, 2.1 | 0.9, 5.9 | 0.3, 1.4 | 0.1, 0.5 |
+| row, 4 mm per metre | 1.3, 0.2 | 0.4, 0.2 | 0.6, 0.5 | 0.3, 0.2 | 0.1, 0.1 |
+
+Overlaps hardly grow with the size: at 200 m 5 mm in the stacks and 8 in the pit with the soft step, 1.5 at most with AVBD.
+
+Grown stacks get taller with size, but for AVBD's noisy ones, which stand highest at 25 m. Boxes that stood, the mean of
+10 stacks of at most 60, soft step and AVBD, higher is better:
+
+| boxes | 1 m | 5 m | 25 m | 100 m | 200 m |
+|---|---:|---:|---:|---:|---:|
+| noisy | 19.1, 34.9 | 26.6, 57.7 | 42.6, 59.9 | 59.8, 47.3 | 60.0, 53.8 |
+| 4 mm per metre | 16.3, 18.1 | 20.1, 20.3 | 25.2, 23.0 | 28.8, 27.0 | 30.5, 30.3 |
+
+In a pit large hulls cost less than small ones. 20 hulls of 1 m on a box of 100 m cost a little more at rest than on one
+of 1 m, which most of them fall off. us per step on pinned cores, the mean of 6 sets, 1 m -> 100 m, lower is better:
+
+| scene | solver | contacts, at rest | contacts, landing | solver |
+|---|---|---:|---:|---:|
+| pit of 48 | soft step | 70 -> 65 | 188 -> 111 | 51 -> 33 |
+| pit of 48 | AVBD | 187 -> 119 | 259 -> 169 | 102 -> 80 |
+| small on a large | soft step | 7 -> 12 | 29 -> 15 | 13 -> 12 |
+| small on a large | AVBD | 7 -> 15 | 18 -> 19 | 21 -> 30 |
+
+Hulls of 0.05 and 0.2 m do about as well as on the cap before the face, the carrying points and the lower touching limit
+(`rough=0 points=4 touch=0.005`). Sets of 20 in which a body moved more than 1 % of its size, before -> now, lower is
+better:
+
+| scene | soft step, 0.2 m | AVBD, 0.2 m | soft step, 0.05 m | AVBD, 0.05 m |
+|---|---:|---:|---:|---:|
+| stack, noisy | 1 -> 6 | 0 -> 0 | 13 -> 18 | 3 -> 4 |
+| stack, 4 mm per metre | 12 -> 4 | 3 -> 0 | 17 -> 13 | 18 -> 17 |
+| row, 4 mm per metre | 4 -> 1 | 0 -> 0 | 3 -> 0 | 0 -> 0 |
+
+The noisy stacks lose from `touch_tilt` 0.003 instead of 0.005. A floor under the touching gap, a tenth of the contact
+margin, saves them, but AVBD's uneven stacks of 0.2 m then move in 12 sets of 40 instead of none, so it is left out.
+
+The turn up to which a pair keeps its points (`stillangle`) moves a hull's edge further the larger the hull is. Scaling it
+down with the size changes nothing: a real tilt moves the centre too, and that ends the reuse.
+
+---
+
+### Small hulls on a large one
+
+`sizescene=22` drops 20 hulls of 1 m on a box of X m. Under AVBD the large box trembled, and carried the small ones along.
+The stiffness was the reason: each body's was shared equally among its neighbours, so 20 small hulls took most of the
+large box's stiffness from the ground, which carries it. Now a neighbour lighter than the body counts only as much as it
+weighs beside it (`perside=6`, the default; `perside=3` is the equal share). A separate test on a box of 5, 25 and 100 m, with 5
+sets of small hulls, in the 20 s after they have settled, equal share -> by mass, lower is better:
+
+| box | speed of the box, mm/s | mean speed of the small, mm/s | furthest a small one moved, mm |
+|---|---:|---:|---:|
+| 5 m | 11.1 -> 0.01 | 1.0 to 9.3 -> 0.02 to 0.5 | 570 -> 48 |
+| 25 m | 12.4 -> 0.05 | 11 to 14 -> 0.07 to 0.5 | 111 -> 34 |
+| 100 m | 12.7 -> 0.02 | 11 to 15 -> 0.02 to 0.6 | 103 -> 33 |
+
+The range is over the five kinds of hull. More iterations without the early stop help too, but cost more.
+
+Where all bodies weigh about the same, little changes: the stack, pyramid, rows, chains and the light box under a heavy
+one are the same to the last digit shown, and grown stacks within one box. In 160 pits of 48 hulls the worst one moves
+275 +- 25 mm in 10 s with the equal share and 308 +- 23 by mass, no clear difference. The tables of pits above were made
+with the equal share.
+
+With small hulls under the large one too (`sizescene=23`) the soft step presses the ones beneath 330 mm into it from 25 m up:
+its known limit when a heavy body rests on light ones. AVBD keeps the overlap under 5 mm.
 
 ---
 
@@ -1248,13 +1332,15 @@ effective mass along each row alone, with only the cap divided by the row count.
 Legend: the watched body's drift over 10 s in mm (1:1000: the light box's), lower is better; the
 chain row is its energy change in %, nearer 0 is better.
 
-The neighbour count is the default now: it holds the stack and the pyramid, halves the 1:1000
+The neighbour count became the default: it holds the stack and the pyramid, halves the 1:1000
 sag, and cuts the face hull stacks' creep 4 to 40 times. The chain is unchanged (each link has as
 many neighbours as joints). The cap-only share loses the pyramid, and the load share the prism
 stack. Two costs: the same-cost pyramid at x 0.03 fails at its 2 iterations (376 mm, from 9.9),
 and the spun box on point friction turns too far, 17 degrees at 10 rad/s (from 1.5): four
 points on one neighbour now each get the whole body's stiffness, and their cones stop the spin
 later.
+
+Since 2026-12-23 a lighter neighbour counts by its mass (`perside=6`): "Small hulls on a large one".
 
 ---
 

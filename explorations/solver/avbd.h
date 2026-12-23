@@ -188,8 +188,9 @@ namespace solver {
     // effective mass for both), 1 by each side's mass, 2 by each side's mass over its row count,
     // and step 4's alternatives to the count: 3 over its neighbouring bodies, 4 over a share
     // weighted half by the rows' last multipliers and half by count, 5 the cap alone over the
-    // row count
-    uint32 per_side = 3;
+    // row count, 6 as 3 with a neighbour lighter than the body counting only as much as it weighs
+    // beside it: else a large body follows the errors of the small ones lying on it and trembles
+    uint32 per_side = 6;
     // the overlap a contact keeps, as the soft step's
     fp64            slop = 0;
     project_options project;
@@ -1166,16 +1167,28 @@ namespace solver {
     fp64 cap[2];
   };
 
-  // The share of a row between bodies a and b, by the count of rows or of neighbours at each.
+  // What a neighbour counts for in a body's share (per_side 6): 1, or its mass over the body's
+  // when it is lighter.
+  inline fp64 neighbour_weight( const body &self, const body &other ) {
+    return other.inverse_mass > self.inverse_mass ? self.inverse_mass / other.inverse_mass : 1;
+  }
+
+  // The share of a row between bodies a and b, by the count of rows or of neighbours at each, or
+  // by the neighbours' weights.
   inline row_share share_of(
-    const avbd_options &o, const uint32 *shared, const uint32 *neighbours, uint32 a, uint32 b
+    const world &w, const avbd_options &o, const uint32 *shared, const uint32 *neighbours,
+    const fp64 *weights, uint32 a, uint32 b
   ) {
     const uint32 at[2] = { a, b };
     row_share    share;
     for( int side = 0; side < 2; ++side ) {
       const uint32 count = o.per_side == 3 ? neighbours[at[side]] : shared[at[side]];
       share.cap[side]    = count > 0 ? 1 / fp64( count ) : 1;
-      share.start[side]  = o.per_side == 5 ? 1 : share.cap[side];
+      if( o.per_side == 6 && weights[at[side]] > 0 ) {
+        share.cap[side] =
+          neighbour_weight( w.bodies[at[side]], w.bodies[at[1 - side]] ) / weights[at[side]];
+      }
+      share.start[side] = o.per_side == 5 ? 1 : share.cap[side];
     }
     return share;
   }
@@ -2445,10 +2458,12 @@ namespace solver {
     uint32 *shared     = scratch.push_array<uint32>( w.count );
     uint32 *neighbours = scratch.push_array<uint32>( w.count );
     uint32 *seen       = scratch.push_array<uint32>( w.count );
+    fp64   *weights    = scratch.push_array<fp64>( w.count );
     fp64   *load       = scratch.push_array<fp64>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
       shared[i]     = 0;
       neighbours[i] = 0;
+      weights[i]    = 0;
       seen[i]       = ~0u;
       load[i]       = 0;
     }
@@ -2479,6 +2494,7 @@ namespace solver {
           if( seen[other] != i ) {
             seen[other] = i;
             neighbours[i] += 1;
+            weights[i] += neighbour_weight( w.bodies[i], w.bodies[other] );
           }
         }
       }
@@ -2553,7 +2569,7 @@ namespace solver {
       const bool    by_bdf2 = o.bdf2 || second[c.a] || second[c.b];
       const fp64    step    = by_bdf2 ? hm : h;
       const body   &ba = w.bodies[c.a], &bb = w.bodies[c.b];
-      row_share     share = share_of( o, shared, neighbours, c.a, c.b );
+      row_share     share = share_of( w, o, shared, neighbours, weights, c.a, c.b );
       for( int k = 0; k < 2; ++k ) {
         set_line_stiffness(
           c.drag[k],
@@ -2569,7 +2585,7 @@ namespace solver {
       for( uint32 k = 0; k < c.count; ++k ) {
         if( o.per_side == 4 ) {
           share = by_load(
-            share_of( o, shared, neighbours, c.a, c.b ), load, c.a, c.b,
+            share_of( w, o, shared, neighbours, weights, c.a, c.b ), load, c.a, c.b,
             std::fabs( c.push[k].lambda )
           );
         }
@@ -2585,7 +2601,7 @@ namespace solver {
       r.frozen    = o.shake && ( r.kind == avbd_row_ball || r.kind == avbd_row_hinge ) ?
                       ( o.shake_average ? 2 : 1 ) :
                       0;
-      row_share share = share_of( o, shared, neighbours, r.a, r.b );
+      row_share share = share_of( w, o, shared, neighbours, weights, r.a, r.b );
       if( o.per_side == 4 && r.kind == avbd_row_contact ) {
         const fp64 l = std::sqrt(
           r.lambda[0] * r.lambda[0] + r.lambda[1] * r.lambda[1] + r.lambda[2] * r.lambda[2]
