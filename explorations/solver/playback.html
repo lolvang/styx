@@ -65,6 +65,9 @@
   lower is better. Energy is in % of what the scene started with (a box that starts sunk: of what it has
   when it rests on the ground, so it rises there). Nothing adds any, so it should never rise, except on
   springs, whose own energy isn't counted.</p>
+  <p>Stacks built box by box: every 2 s a box drops from 3 cm above the one on top, until the stack collapses.
+  Boxes: how many there are now. Once a stack has fallen, how many stood before the last drop; higher is better.
+  6 s later the picture stops. At most 50 boxes.</p>
   <p>The two solvers at three levels of cost. Low is the soft step's default, 4 substeps, and AVBD with 2
   iterations and without pushing overlaps apart before the step. High is AVBD's default, up to 6 iterations and
   fewer for a group of bodies that has settled, and the soft step with 9 substeps. Middle is 7 substeps and 3
@@ -202,13 +205,23 @@ function buildPicks() {
   }));
 }
 
-// The middle and the reach of a touching scene, from its fine soft run, so all runs share one view.
+// Whether the body at this place in the poses is yet to come; it is recorded far below the ground.
+function absent(run, at) {
+  return run.poses[at + 1] < -5e5;
+}
+
+// The middle and the reach of a touching scene, from its fine soft run, or all runs of a
+// stack that grows, so all share one view.
 function viewOf(s) {
-  const run = s.runs.find(r => r.name.startsWith("fine: soft")) || s.runs[0];
+  const fine = s.runs.find(r => r.name.startsWith("fine: soft")) || s.runs[0];
   const lo = [1e9, 0, 1e9], hi = [-1e9, 1, -1e9];
   const take = (p, pad) => p.forEach((v, k) => { lo[k] = Math.min(lo[k], v - pad); hi[k] = Math.max(hi[k], v + pad); });
-  for (let at = 0; at < run.poses.length; at += 7) {
-    take([run.poses[at] / 1000, run.poses[at + 1] / 1000, run.poses[at + 2] / 1000], 0.6);
+  for (const run of s.grows ? s.runs : [fine]) {
+    for (let at = 0; at < run.poses.length; at += 7) {
+      if (!absent(run, at)) {
+        take([run.poses[at] / 1000, run.poses[at + 1] / 1000, run.poses[at + 2] / 1000], 0.6);
+      }
+    }
   }
   s.anchors.forEach(a => take(a, 0.2));
   s.fixed.filter(f => f[3] < 5).forEach(f => {
@@ -320,9 +333,9 @@ function crowded(s) {
 }
 
 // What the view centres on before it is moved: the scene's middle, or zoomed in the middle of the fine
-// soft run's moving bodies, the same for every run.
+// soft run's moving bodies, the same for every run. A stack that grows is not followed.
 function focus(s, frame) {
-  if (crowded(s)) {
+  if (crowded(s) || s.grows) {
     return s.view.mid;
   }
   const run = s.runs.find(r => r.name.startsWith("fine: soft")) || s.runs[0], count = s.bodies.length;
@@ -402,6 +415,9 @@ function drawScene(g, s, run, frame, w, h, colour) {
   const count = s.bodies.length;
   s.bodies.forEach((body, i) => {
     const at = (frame * count + i) * 7, v = run.poses;
+    if (absent(run, at)) {
+      return;
+    }
     const c = [v[at] / 1000, v[at + 1] / 1000, v[at + 2] / 1000];
     const q = [v[at + 3] / 1e4, v[at + 4] / 1e4, v[at + 5] / 1e4, v[at + 6] / 1e4];
     if (body.half) {
@@ -519,6 +535,11 @@ function draw() {
       }
       if (scene.rest) {
         parts.push(["moved", `${(moved / 100).toFixed(2)} mm`]);
+      }
+      if (scene.grows) {
+        parts.push([moved < 0 ? "fell, stood" : "boxes", String(Math.abs(moved))]);
+        showReadings(read, parts);
+        continue;
       }
       // on a slope there is no lowest place to count from
       if (scene.ground || !scene.group.startsWith("Sliding")) {

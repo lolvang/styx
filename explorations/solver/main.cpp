@@ -2324,13 +2324,12 @@ namespace {
       const bool all   = k == watch_mixed;
       for( uint32 i = 0; i < page_run_count; ++i ) {
         const page_run    &r    = page_runs[i];
-        const manifold_kind face = manifold_kind_face;
         mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
           scratch( 1 << 20, 1 << 20, 1ull << 30 );
         set_page_run( r, before );
-        sim s = all ? make_sim( mixed_bodies, mixed_contacts, face, arena ) :
-                k == 1 || leans ? make_sim( 512, 8192, face, arena ) :
-                                  make_sim( 64, 1024, face, arena );
+        sim s = all ? make_sim( mixed_bodies, mixed_contacts, manifold_kind_face, arena ) :
+                k == 1 || leans ? make_sim( 512, 8192, manifold_kind_face, arena ) :
+                                  make_sim( 64, 1024, manifold_kind_face, arena );
         apply_mode( s );
         set_watch_scene( s, k, arena, scratch );
         if( i == 0 ) {
@@ -2821,7 +2820,7 @@ namespace {
   const char *scene_names[] = { "watch", "mixed", "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
                                 "slope",  "slide",  "whirl",   "tip",   "roll",   "hinge",
                                 "spring", "piles",  "overlap", "bounce", "hulls",
-                                "rows",   "params", "sweep",   "fair", "swap", "manifolds", "tall", "grow" };
+                                "rows",   "params", "sweep",   "fair", "swap", "manifolds", "tall", "grow", "levels" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -3013,59 +3012,162 @@ namespace {
   fp64 drop_gap  = 0.03; // m above the stack
   fp64 drop_wait = 2;    // s before the next one
 
-  // Boxes dropped on a stack one at a time, each above the box that is on top at the time, until
-  // the stack collapses: a box comes to be more than half a box beside the one it was dropped on,
-  // or tips by more than 25 degrees. Returns how many stood before the drop that ended it, at
-  // most `most`.
-  uint32 grow_stack( manifold_kind kind, tall_kind tall, uint32 seed, uint32 most ) {
-    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
-      scratch( 1 << 20, 1 << 20, 1ull << 30 );
-    sim s = make_sim( most + 1, 4 * most + 64, kind, arena );
-    apply_mode( s );
-    add_ground( s, scratch );
-    vec3            *up = arena.push_array<vec3>( most + 1 );
-    xor_shift::Rng32 rng( 13579u + seed * 1000 );
-    const fp64       reach = tall == tall_noisy ? 0.3 : 0.5;
-    fp64             half  = 0; // the top box's height above its centre
-    for( uint32 n = 1; n <= most; ++n ) {
-      vec3 at = n > 1 ? s.w.bodies[n - 1].position : vec3( 0, 0, 0 );
-      at.y += half + drop_gap;
-      fp64 yaw = 0;
-      if( tall != tall_exact ) {
-        at.x += rng.drand( -0.01, 0.01 );
-        at.z += rng.drand( -0.01, 0.01 );
-        yaw = rng.drand( -0.05, 0.05 );
-      }
-      quat q = quat::rotation_y( yaw );
-      if( tall == tall_noisy ) {
-        const hull_data *h  = make_kind_hull( hull_noisy_box, seed * 1000 + n, arena, scratch );
-        q                   = resting_turn( h, yaw );
-        const hull_span  sp = span_of( h, q );
-        at.y -= sp.low;
-        half = sp.high;
-        add_body( s.w, make_hull( at, q, h ), 1000, scratch );
-      } else {
-        at.y += 0.5;
-        half = 0.5;
-        add_body( s.w, make_box( at, q, vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch );
-      }
-      up[n] = rotate( vec3( 0, 1, 0 ), conj( q ) );
-      for( uint32 f = 0; f < steps_of( drop_wait ); ++f ) {
-        step( s, scratch );
-        for( uint32 i = 1; i <= n && f % 10 == 9; ++i ) {
-          const vec3 below = i > 1 ? s.w.bodies[i - 1].position : s.w.bodies[1].position;
-          const vec3 d     = s.w.bodies[i].position - below;
-          // written so that a body gone to NaN has fallen too
-          if(
-            !( d.x * d.x + d.z * d.z < reach * reach ) ||
-            !( rotate( up[i], s.w.bodies[i].rotation ).y > 0.9 )
-          ) {
-            return n - 1;
-          }
-        }
+  // A stack that boxes are dropped on one at a time, each above the box on top at the time.
+  struct growing_stack {
+    sim              s;
+    tall_kind        tall;
+    uint32           seed, count; // the boxes dropped so far, bodies 1 to count
+    fp64             half;        // the top box's height above its centre
+    vec3            *up;          // each box's own direction that was up when it was dropped
+    xor_shift::Rng32 rng;
+  };
+
+  growing_stack start_growing(
+    manifold_kind kind, tall_kind tall, uint32 seed, uint32 most, mem::growing_arena &arena,
+    mem::growing_arena &scratch
+  ) {
+    growing_stack g = { make_sim( most + 1, 4 * most + 64, kind, arena ),
+                        tall,
+                        seed,
+                        0,
+                        0,
+                        arena.push_array<vec3>( most + 1 ),
+                        xor_shift::Rng32( 13579u + seed * 1000 ) };
+    apply_mode( g.s );
+    add_ground( g.s, scratch );
+    return g;
+  }
+
+  void drop_box( growing_stack &g, mem::growing_arena &arena, mem::growing_arena &scratch ) {
+    vec3 at = g.count > 0 ? g.s.w.bodies[g.count].position : vec3( 0, 0, 0 );
+    at.y += g.half + drop_gap;
+    fp64 yaw = 0;
+    if( g.tall != tall_exact ) {
+      at.x += g.rng.drand( -0.01, 0.01 );
+      at.z += g.rng.drand( -0.01, 0.01 );
+      yaw = g.rng.drand( -0.05, 0.05 );
+    }
+    quat q = quat::rotation_y( yaw );
+    ++g.count;
+    if( g.tall == tall_noisy ) {
+      const hull_data *h =
+        make_kind_hull( hull_noisy_box, g.seed * 1000 + g.count, arena, scratch );
+      q                  = resting_turn( h, yaw );
+      const hull_span sp = span_of( h, q );
+      at.y -= sp.low;
+      g.half = sp.high;
+      add_body( g.s.w, make_hull( at, q, h ), 1000, scratch );
+    } else {
+      at.y += 0.5;
+      g.half = 0.5;
+      add_body( g.s.w, make_box( at, q, vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch );
+    }
+    g.up[g.count] = rotate( vec3( 0, 1, 0 ), conj( q ) );
+  }
+
+  // Whether the stack has collapsed: a box is more than half a box beside the one below it, or
+  // tips by more than 25 degrees.
+  bool has_collapsed( const growing_stack &g ) {
+    const fp64 reach = g.tall == tall_noisy ? 0.3 : 0.5;
+    for( uint32 i = 1; i <= g.count; ++i ) {
+      const body &b = g.s.w.bodies[i];
+      const vec3  d = b.position - g.s.w.bodies[i > 1 ? i - 1 : 1].position;
+      // written so that a body gone to NaN has fallen too
+      if(
+        !( d.x * d.x + d.z * d.z < reach * reach ) || !( rotate( g.up[i], b.rotation ).y > 0.9 )
+      ) {
+        return true;
       }
     }
-    return most;
+    return false;
+  }
+
+  struct grown {
+    uint32 stood; // the boxes before the drop that ended the stack, at most `most`
+    fp64   us;    // the solver's time per step while the stack had at most 10 boxes
+  };
+
+  // Drops boxes until the stack collapses.
+  grown grow_stack( manifold_kind kind, tall_kind tall, uint32 seed, uint32 most ) {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    growing_stack g = start_growing( kind, tall, seed, most, arena, scratch );
+    grown r = { most, 0 };
+    while( g.count < most ) {
+      drop_box( g, arena, scratch );
+      for( uint32 f = 0; f < steps_of( drop_wait ); ++f ) {
+        step( g.s, scratch );
+        if( f % 10 == 9 && has_collapsed( g ) ) {
+          r.stood = g.count - 1;
+          return r;
+        }
+      }
+      if( g.count <= 10 ) {
+        r.us = 1e6 * g.s.solver_seconds / g.s.steps;
+      }
+    }
+    return r;
+  }
+
+  // record=FILE with grow: stacks of the first seed for playback.py, at most 50 boxes. A run
+  // stands still from 6 s after its collapse.
+  void record_grow() {
+    struct grow_scene {
+      const char   *name;
+      tall_kind     tall;
+      manifold_kind kind;
+    };
+    const grow_scene scenes[] = {
+      { "1 m boxes", tall_placed, manifold_kind_face },
+      { "uneven hulls, face manifold", tall_noisy, manifold_kind_face },
+      { "uneven hulls, cap manifold", tall_noisy, manifold_kind_cap },
+    };
+    const uint32       most   = quick ? 6 : 50;
+    const uint32       frames = uint32( 60 * ( most * drop_wait + 6 ) );
+    const run_settings before = settings_now();
+    for( const grow_scene &w : scenes ) {
+      if( !take_scene( rec ) ) {
+        continue;
+      }
+      std::fprintf(
+        rec.file, "scene %u Stacks built box by box|%s\ngrows\n", rec.seen - 1, w.name
+      );
+      for( uint32 i = 0; i < page_run_count; ++i ) {
+        const page_run    &r = page_runs[i];
+        mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+          scratch( 1 << 20, 1 << 20, 1ull << 30 );
+        set_page_run( r, before );
+        if( i == 0 ) {
+          // every box the runs may drop, for its shape
+          growing_stack all = start_growing( w.kind, w.tall, 0, most, arena, scratch );
+          while( all.count < most ) {
+            drop_box( all, arena, scratch );
+          }
+          record_bodies( rec, all.s );
+        }
+        growing_stack g     = start_growing( w.kind, w.tall, 0, most, arena, scratch );
+        const uint32  every = uint32( r.rate / 60 + 0.5 ), wait = uint32( 60 * drop_wait + 0.5 );
+        uint32        fell  = 0; // frames since the collapse
+        std::fprintf( rec.file, "run %s\n", r.name );
+        start_frames( rec, frames, frame_values( g.s, most ) );
+        for( uint32 f = 0; f < frames; ++f ) {
+          if( fell == 0 && f % wait == 0 && g.count < most ) {
+            drop_box( g, arena, scratch );
+          }
+          for( uint32 k = 0; k < every && fell < 360; ++k ) {
+            step( g.s, scratch );
+          }
+          if( fell > 0 || has_collapsed( g ) ) {
+            ++fell;
+          }
+          // the boxes that stand, or less than 0: those that stood before the last drop
+          const fp64 stood = fell > 0 ? -fp64( g.count - 1 ) : fp64( g.count );
+          record_frame( rec, g.s, 1, nullptr, most - g.count, stood );
+        }
+        end_run( rec, g.s );
+      }
+    }
+    put_back( before );
   }
 
   void run_grow( tall_kind tall, bool header ) {
@@ -3089,7 +3191,7 @@ namespace {
         const manifold_kind kind   = k == 0 ? manifold_kind_face : manifold_kind_cap;
         uint32              fewest = ~0u, highest = 0, sum = 0;
         for( uint32 seed = 0; seed < seeds; ++seed ) {
-          const uint32 n = grow_stack( kind, tall, seed, most );
+          const uint32 n = grow_stack( kind, tall, seed, most ).stood;
           fewest         = std::min( fewest, n );
           highest        = std::max( highest, n );
           sum += n;
@@ -3101,6 +3203,42 @@ namespace {
         std::fflush( stdout );
       }
     }
+  }
+
+  // The same at the page's three levels of cost, on the cap manifold.
+  void run_grow_levels() {
+    const uint32       most = quick ? 12 : 150, seeds = quick ? 2 : 10;
+    const run_settings before = settings_now();
+    std::printf(
+      "\n### A stack built by dropping boxes, at three levels of cost\n\nAs above, on the cap "
+      "manifold, with the page's settings: the boxes that stood, the mean of %u stacks and the "
+      "fewest and most, higher is better; and the solver's time per step while the stack had at "
+      "most 10 boxes, us, lower is better.\n\n"
+      "| run | placed | uneven | us, placed | us, uneven |\n|---|---:|---:|---:|---:|\n",
+      seeds
+    );
+    for( uint32 k = 2; k < page_run_count; ++k ) {
+      const tall_kind kinds[2] = { tall_placed, tall_noisy };
+      uint32          sum[2] = { 0, 0 }, fewest[2] = { most, most }, highest[2] = { 0, 0 };
+      fp64            us[2] = { 0, 0 };
+      set_page_run( page_runs[k], before );
+      for( uint32 t = 0; t < 2; ++t ) {
+        for( uint32 seed = 0; seed < seeds; ++seed ) {
+          const grown g = grow_stack( manifold_kind_cap, kinds[t], seed, most );
+          sum[t] += g.stood;
+          us[t] += g.us / seeds;
+          fewest[t]  = std::min( fewest[t], g.stood );
+          highest[t] = std::max( highest[t], g.stood );
+        }
+      }
+      std::printf(
+        "| %s | %.1f (%u-%u) | %.1f (%u-%u) | %.1f | %.1f |\n", page_runs[k].name,
+        fp64( sum[0] ) / seeds, fewest[0], highest[0], fp64( sum[1] ) / seeds, fewest[1],
+        highest[1], us[0], us[1]
+      );
+      std::fflush( stdout );
+    }
+    put_back( before );
   }
 
   // ---- The two manifolds over many random hulls ----
@@ -3724,7 +3862,7 @@ int main( int argc, char **argv ) {
       run_tall( tall_placed, false );
       run_tall( tall_noisy, false );
     }
-    if( named( argc, argv, "grow" ) ) {
+    if( rec.file == nullptr && named( argc, argv, "grow" ) ) {
       run_grow( tall_exact, m == 0 );
       run_grow( tall_placed, false );
       run_grow( tall_noisy, false );
@@ -3806,9 +3944,15 @@ int main( int argc, char **argv ) {
     if( std::strcmp( argv[i], "watch" ) == 0 && rec.file != nullptr ) {
       record_watch();
     }
+    if( std::strcmp( argv[i], "grow" ) == 0 && rec.file != nullptr ) {
+      record_grow();
+    }
   }
   if( rec.file != nullptr ) {
     std::fclose( rec.file );
+  }
+  if( named( argc, argv, "levels" ) ) {
+    run_grow_levels();
   }
   if( solver_end == 2 && solver_first == 0 && wants( argc, argv, "swap" ) ) {
     run_swap();

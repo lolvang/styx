@@ -113,8 +113,8 @@ namespace solver {
   }
 
   // How many numbers record_frame writes.
-  inline uint32 frame_values( const sim &s ) {
-    uint32 n = 4;
+  inline uint32 frame_values( const sim &s, uint32 absent = 0 ) {
+    uint32 n = 4 + 7 * absent;
     for( uint32 i = 0; i < s.w.count; ++i ) {
       n += is_static( s.w.bodies[i] ) ? 0 : 7;
     }
@@ -122,9 +122,12 @@ namespace solver {
   }
 
   // The energy in 0.1 % of `whole`, the largest joint gap and the deepest overlap in 0.1 mm, how
-  // far the body furthest from its place in `places` (null: nowhere) is from it in 0.01 mm; then
-  // each moving body's centre in mm and rotation (x, y, z, w) in 1/10000.
-  inline void record_frame( recorder &r, const sim &s, fp64 whole, const vec3 *places ) {
+  // far the body furthest from its place in `places` is from it in 0.01 mm (`count` instead if
+  // places is null); then each moving body's centre in mm and rotation (x, y, z, w) in 1/10000.
+  // `absent` more bodies come later in the run: they are written 1 km down, and not drawn.
+  inline void record_frame(
+    recorder &r, const sim &s, fp64 whole, const vec3 *places, uint32 absent = 0, fp64 count = 0
+  ) {
     if( r.clock ) {
       return;
     }
@@ -139,7 +142,7 @@ namespace solver {
     put( r, 1000 * energy( s.w ) / whole );
     put( r, 10 * joint_gap_mm( s ) );
     put( r, 10 * deep );
-    put( r, 1e5 * moved );
+    put( r, places != nullptr ? 1e5 * moved : count );
     for( uint32 i = 0; i < s.w.count; ++i ) {
       const body &b = s.w.bodies[i];
       if( is_static( b ) ) {
@@ -152,6 +155,9 @@ namespace solver {
       put( r, 1e4 * b.rotation.y );
       put( r, 1e4 * b.rotation.z );
       put( r, 1e4 * b.rotation.w );
+    }
+    for( uint32 i = 0; i < 7 * absent; ++i ) {
+      put( r, i % 7 == 1 ? -1e6 : 0 );
     }
     end_frame( r );
   }

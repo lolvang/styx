@@ -1,8 +1,11 @@
 """The solver's scenes side by side, as a page to watch: chains hanging free against their exact
-motion, chains touching things, and boxes, hulls, balls, hinges and springs.
+motion, chains touching things, stacks that grow until they fall, and boxes, hulls, balls, hinges and
+springs.
 
     python explorations/solver/playback.py             record every scene, write the page (some minutes)
     python explorations/solver/playback.py --page      write the page again from the last recording
+    python explorations/solver/playback.py --only grow record one kind of scene, keep the rest: touch, watch,
+                                                       grow, branch or truth
     python explorations/solver/playback.py --clock     take the CPU times again, write the page
 
 Scenes that keep moving run for 30 s. The motion is recorded several scenes at a time; the CPU times
@@ -23,7 +26,7 @@ import zlib
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RECORDS = ROOT / "build" / "playback"
 PAGE = ROOT / "build" / "chains.html"
-KINDS = ("touch", "watch", "branch", "truth")
+KINDS = ("touch", "watch", "grow", "branch", "truth")
 PARTS = 16  # each kind of scene is recorded in this many shares
 
 
@@ -60,7 +63,7 @@ def read_record(path: pathlib.Path, pack: bool) -> dict[int, dict]:
                 "parent": [int(p) for p in parents.split(",")], "runs": [],
             }
             scenes[int(number)] = scene
-        elif kind in ("ground", "above", "rest"):
+        elif kind in ("ground", "above", "rest", "grows"):
             scene[kind] = True
         elif kind == "sure":
             scene["sure"] = float(rest)
@@ -103,21 +106,22 @@ def run(kind: str, part: int, parts: int, name: str, *more: str) -> None:
     subprocess.run(command, cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
 
 
-def record() -> None:
-    for old in RECORDS.glob("*.motion"):
-        old.unlink()
+def record(kinds: tuple[str, ...]) -> None:
+    for kind in kinds:
+        for old in RECORDS.glob(f"{kind}-*.motion"):
+            old.unlink()
     workers = max(1, min(12, (os.cpu_count() or 2) // 2))
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         jobs = [
             pool.submit(run, kind, part, PARTS, f"{kind}-{part:02}.motion")
-            for kind in KINDS for part in range(PARTS)
+            for kind in kinds for part in range(PARTS)
         ]
         for job in jobs:
             job.result()
 
 
-def clock() -> None:
-    for kind in KINDS:
+def clock(kinds: tuple[str, ...]) -> None:
+    for kind in kinds:
         run(kind, 0, 1, f"{kind}.clock", "clock")
 
 
@@ -147,6 +151,11 @@ def read_all() -> dict[str, list[dict]]:
 
 
 def main(argv: list[str]) -> int:
+    kinds = KINDS
+    if "--only" in argv:
+        kinds = tuple(argv[argv.index("--only") + 1:][:1])
+        if not set(kinds) <= set(KINDS) or not kinds:
+            raise SystemExit(f"--only takes one of {', '.join(KINDS)}")
     if "--page" not in argv:
         RECORDS.mkdir(parents=True, exist_ok=True)
         # builds it; the quick basics are the shortest run
@@ -155,12 +164,12 @@ def main(argv: list[str]) -> int:
         if code != 0:
             return code
         if "--clock" not in argv:
-            record()
-        clock()
+            record(kinds)
+        clock(kinds)
     found = read_all()
     template = pathlib.Path(__file__).with_name("playback.html").read_text(encoding="utf-8")
     chains = json.dumps(found["truth"] + found["branch"], separators=(",", ":"))
-    scenes = json.dumps(found["touch"] + found["watch"], separators=(",", ":"))
+    scenes = json.dumps(found["touch"] + found["watch"] + found["grow"], separators=(",", ":"))
     page = template.replace("/*CHAINS*/[]", chains).replace("/*SCENES*/[]", scenes)
     PAGE.write_text(page, encoding="utf-8")
     print(f"{PAGE}: {PAGE.stat().st_size / 1e6:.1f} MB")

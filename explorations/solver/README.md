@@ -33,9 +33,9 @@ both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), `fair` (both solvers at the same solver time),
-`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Seven run only when named: `manifolds` (both manifolds over many
+`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Eight run only when named: `manifolds` (both manifolds over many
 sets of random hulls), `tall` (how tall a stack stands), `grow` (a stack built by dropping boxes until
-it falls), `mixed` (things of every kind in one world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
+it falls), `levels` (the same at the page's three levels of cost), `mixed` (things of every kind in one world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
 branch) and `touch` (chains that touch things).
 Every other argument is an option:
 
@@ -89,7 +89,7 @@ projectjointshare=X      the share of a joint's error projected away too (defaul
 treesolve bdf2 midpoint trapezoid thetabeta=X shake shakeavg   the integration experiments on their own, for every body
 links=N                  the chain scene's links (at most 31; default 20)
 touchscene=N touchhinges touchstart=N   one touch scene (0 to 6), hinges for its ball joints, another start
-record=FILE              with truth, branch, touch or watch: a recording for the page instead of the tables
+record=FILE              with truth, branch, touch, watch or grow: a recording for the page instead of the tables
 clock part=K/N recordseconds=X   a recording's times only; every Nth scene from K; its length (30 s)
 frozen                   the box stack's contacts kept from its first frame
 nohistory nostill coldquery noseed       the manifolds' history options off
@@ -2213,13 +2213,15 @@ disagree by a factor of two on the gap, which is chaotic there ("Watching the sc
 
 ```
 python explorations/solver/playback.py            records every scene, writes build/chains.html
+python explorations/solver/playback.py --only grow records one kind of scene, keeps the rest
 python explorations/solver/playback.py --page     writes the page again from the last recording
 python explorations/solver/playback.py --clock    takes the CPU times again, writes the page
 ```
 
 The page plays a scene's runs side by side: the free chains with the exact motion behind each, the
 chains that touch things beside runs at 960 Hz, and the rest: boxes and hulls at rest, sliding,
-rolling and tipping, hinges, doors and springs, on the face manifold with speculative contacts. The mixed scene has a
+rolling and tipping, hinges, doors and springs, on the face manifold with speculative contacts. "Stacks built box by box" is
+`grow` for the first stack, up to 50 boxes, with uneven hulls on both manifolds. The mixed scene has a
 category of its own, "Everything at once", and is the one the page opens on.
 
 Scenes that rest or keep moving run for 30 s, to show errors that build up; the ones that are over
@@ -2229,7 +2231,7 @@ page says until when, which is where half the step puts the links 1% elsewhere.
 Every scene has 8 runs: both solvers at the low, middle and high cost ("Three levels of cost"), and two fine runs at 960 Hz
 to compare them with, the soft step's and AVBD's with 10 iterations. The free chains have their exact motion in place of
 the fine soft step. The runs are listed once, `page_runs` in `main.cpp`, which `mixed` uses too; the high AVBD is
-whatever `avbd.h` says. Other settings, such as the cap manifold, slop, implicit Euler and 10 iterations, are only in
+whatever `avbd.h` says. Other settings, such as slop, implicit Euler and 10 iterations, are only in
 the tables.
 
 Each run shows the CPU time it took, contacts and solver together, on one core. The motion is
