@@ -23415,6 +23415,12 @@ namespace styx {
       const uint32 *vertex_neighbours; // the entries vertex_first[v] up to vertex_first[v + 1]
       const uint32 *vertex_across;     // null, or as vertex_neighbours: the corner across the
                                        // face from v through that neighbour
+      const fp32 *face_gap;            // face_count, or null when filled by hand: how far below
+                                       // face f's plane the nearest corner not on f lies, over the
+                                       // mean width the build gave; small when f is one of several
+                                       // faces nearly in one plane, 0 on the pieces of a split
+                                       // face and on a face with a corner of over 32 neighbours,
+                                       // FLT_MAX with no other corner (a flat hull)
       uint32 vertex_count;
       uint32 padded_count; // vertex_count rounded up to a multiple of 4
       uint32 face_count;
@@ -23456,6 +23462,7 @@ namespace styx {
       const fp64   *offsets;       // face_count
       const uint32 *face_first;    // face_count + 1: face f's corners are
       const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
+      const fp32   *face_gap;      // as hull_data's, but its faces are never split
       uint32        vertex_count;
       uint32        padded_count; // vertex_count rounded up to a multiple of 4
       uint32        face_count;
@@ -23488,6 +23495,7 @@ namespace styx {
       const uint32 *vertex_first;      //
       const uint32 *vertex_neighbours; //
       const uint32 *vertex_across;     //
+      const fp32   *face_gap;          //
       uint32        vertex_count;
       uint32        padded_count;
       uint32        face_count;
@@ -23514,6 +23522,7 @@ namespace styx {
       const fp32   *offsets;       // face_count
       const uint32 *face_first;    // as polygon_hull's
       const uint32 *face_vertices; //
+      const fp32   *face_gap;      //
       uint32        vertex_count;
       uint32        padded_count;
       uint32        face_count;
@@ -26200,8 +26209,9 @@ namespace styx {
     // flat side with a little noise keeps the triangles between its kept points rather than
     // becoming one face.
     //
-    // Memory, for n points: `out` gets at most 132 bytes per hull vertex plus 352. `scratch` as
-    // make_convex_hull's, plus the face lists, which the full hull writes to `out`. `interior` as
+    // Memory, for n points: `out` gets at most 148 bytes per hull vertex plus 360. `scratch` as
+    // make_convex_hull's, plus the face lists, which the full hull writes to `out`, and up to
+    // about 220 bytes per hull vertex for the face gaps, given back. `interior` as
     // make_convex_hull's.
     //
     // `tolerance`: relative to half the bounding box's diagonal, as above. The default,
@@ -26413,7 +26423,7 @@ namespace styx {
     // x, y and z arrays, so the manifold's face search is a SIMD scan. Built as make_hull_data
     // builds the lean hull, so the options and the tolerance mean the same and it has the same
     // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory in
-    // out: the vertices, 36 bytes per face (the normals rounded up to 4 faces) and 4 per face
+    // out: the vertices, 40 bytes per face (the normals rounded up to 4 faces) and 4 per face
     // corner.
     polygon_hull_placed make_polygon_hull(
       const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
@@ -26542,10 +26552,10 @@ namespace styx {
     // pieces' corners lowered again in fp32, the rest copied. The centroid the build returned
     // places the float hull too. Build the double hull in scratch and convert it into out, so
     // only the float one stays. Memory in out, besides the struct itself and alignment: for
-    // hull_dataf 12 bytes per padded vertex, 20 per face (normals and face edges), 4 per vertex
-    // plus 4 (vertex_first) and 4 per vertex neighbour (two per edge), 4 more per neighbour when
-    // the hull has faces of 4 corners (vertex_across); for polygon_hullf 12 per padded vertex,
-    // 12 per padded face, 8 per face (offsets and face_first) plus 4, and 4 per face corner.
+    // hull_dataf 12 bytes per padded vertex, 24 per face (normals, face edges and gaps), 4 per
+    // vertex plus 4 (vertex_first) and 4 per vertex neighbour (two per edge), 4 more per neighbour
+    // when the hull has faces of 4 corners (vertex_across); for polygon_hullf 12 per padded vertex,
+    // 12 per padded face, 12 per face (offsets, face_first and gaps) plus 4, and 4 per face corner.
     const hull_dataf    *convert_hull_dataf( const hull_data &hull, mem::arena_ref out );
     const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
 
@@ -27546,6 +27556,96 @@ namespace styx {
         return hull_neighbours{ vfirst, vn };
       }
 
+      // Each face's gap (hull_data's face_gap) into out. The nearest corner to a face's plane is a
+      // neighbour of one of the face's corners: on a convex hull every corner off the plane has a
+      // neighbour nearer to it. nb: the form's neighbours, in any order. Their coordinates are
+      // first gathered in blocks of four per vertex (four x, four y, four z, the last neighbour
+      // repeated to fill the last block), so the faces read them in order and four at a time;
+      // reading them through the indices took up to twice as long.
+      //
+      // Every face at a vertex reads all its neighbours, so a cone's tip would cost the square of
+      // them. A face with a corner of more than hull_gap_neighbours gets 0 instead: many faces
+      // round one corner are mostly narrow and near each other's planes, and too small a gap is
+      // the safe way to be wrong (such a face gives its cap, which is slower but holds).
+      constexpr uint32 hull_gap_neighbours = 32;
+
+      inline const fp32 *hull_form_gaps(
+        const hull_form &h, const hull_neighbours &nb, fp64 mean_width, mem::arena_ref out,
+        mem::arena_ref scratch
+      ) {
+        fp32 *gap = out.push_array<fp32>( h.face_count );
+        if( h.dimension != 3 ) {
+          for( uint32 f = 0; f < h.face_count; ++f ) {
+            gap[f] = FLT_MAX;
+          }
+          return gap;
+        }
+        const usize mark  = scratch.pos();
+        uint32     *block = scratch.push_array<uint32>( h.vertex_count + 1 );
+        block[0]          = 0;
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          const uint32 count = nb.first[v + 1] - nb.first[v];
+          block[v + 1]       = block[v] + ( count > hull_gap_neighbours ? 0 : ( count + 3 ) / 4 );
+        }
+        const uint32 blocks = block[h.vertex_count];
+        fp64        *at     = scratch.push_array<fp64>( 12 * usize( blocks ) );
+        uint32      *id     = scratch.push_array<uint32>( 4 * usize( blocks ) );
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          uint32       from = nb.first[v];
+          const uint32 last = nb.first[v + 1] - 1;
+          for( uint32 b = block[v]; b < block[v + 1]; ++b ) {
+            for( uint32 i = 0; i < 4; ++i ) {
+              const uint32 u     = nb.neighbours[from];
+              from               = from < last ? from + 1 : last;
+              at[12 * b + i]     = h.x[u];
+              at[12 * b + 4 + i] = h.y[u];
+              at[12 * b + 8 + i] = h.z[u];
+              id[4 * b + i]      = u;
+            }
+          }
+        }
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 first = h.face_first[f], end = h.face_first[f + 1];
+          const vec3   n       = h.normals[f];
+          fp64         on      = -DBL_MAX;
+          fp64         off[4]  = { -DBL_MAX, -DBL_MAX, -DBL_MAX, -DBL_MAX };
+          bool         crowded = false;
+          uint32       before  = h.corners[end - 1];
+          for( uint32 k = first; k < end && !crowded; ++k ) {
+            const uint32 v     = h.corners[k];
+            crowded            = block[v] == block[v + 1]; // left out above
+            const uint32 after = h.corners[k + 1 < end ? k + 1 : first];
+            const fp64   d     = n.x * h.x[v] + n.y * h.y[v] + n.z * h.z[v];
+            on                 = d > on ? d : on;
+            for( uint32 b = block[v]; b < block[v + 1]; ++b ) {
+              const fp64   *c = at + 12 * b;
+              const uint32 *u = id + 4 * b;
+              for( uint32 i = 0; i < 4; ++i ) {
+                const fp64 e   = n.x * c[i] + n.y * c[4 + i] + n.z * c[8 + i];
+                const bool own = ( u[i] == before ) | ( u[i] == after );
+                const fp64 w   = own ? -DBL_MAX : e;
+                off[i]         = w > off[i] ? w : off[i];
+              }
+            }
+            before = v;
+          }
+          const fp64 top =
+            std::fmax( std::fmax( off[0], off[1] ), std::fmax( off[2], off[3] ) );
+          const fp64 below = ( on - top ) / mean_width;
+          if( crowded || below < 0 ) {
+            gap[f] = 0;
+          } else {
+            gap[f] = below < FLT_MAX ? fp32( below ) : FLT_MAX;
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+        return gap;
+      }
+
+      inline const fp32 *hull_copy_gaps( const fp32 *gap, uint32 face_count, mem::arena_ref out ) {
+        return gap != nullptr ? out.push_array<fp32>( gap, face_count ) : nullptr;
+      }
+
       // The form's vertices and normals, copied to out.
       struct hull_copied {
         fp64 *x;
@@ -27952,6 +28052,7 @@ namespace styx {
         r->face_edges        = edges;
         r->vertex_first      = nb.first;
         r->vertex_neighbours = nb.neighbours;
+        r->face_gap = hull_form_gaps( h, nb, mz.mean_width, out, scratch );
         r->vertex_across = h.dimension == 3 ?
                              hull_form_across( nb.first, nb.neighbours, h.vertex_count, nf, out ) :
                              nullptr;
@@ -28066,11 +28167,13 @@ namespace styx {
           r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
           r->vertex_across =
             h.vertex_across != nullptr ? out.push_array<uint32>( h.vertex_across, nbs ) : nullptr;
+          r->face_gap = hull_copy_gaps( h.face_gap, h.face_count, out );
         } else {
           r->face_edges        = h.face_edges;
           r->vertex_first      = h.vertex_first;
           r->vertex_neighbours = h.vertex_neighbours;
           r->vertex_across     = h.vertex_across;
+          r->face_gap          = h.face_gap;
         }
         r->vertex_count = h.vertex_count;
         r->padded_count = h.padded_count;
@@ -28124,6 +28227,7 @@ namespace styx {
         w->face_edges        = edges;
         w->vertex_first      = nb.first;
         w->vertex_neighbours = nb.neighbours;
+        w->face_gap = hull_form_gaps( h, nb, mz.mean_width, out, scratch );
         w->vertex_across = h.dimension == 3 ?
                              hull_form_across( nb.first, nb.neighbours, h.vertex_count, nf, out ) :
                              nullptr;
@@ -28530,12 +28634,17 @@ namespace styx {
       // The polygon hull (polygon_hull) from the form: its face lists and the planes through the
       // vertices (the corners' largest distance along the normal), the normals in separate x, y
       // and z arrays padded with face 0, no adjacency.
-      inline const polygon_hull *hull_form_polygons( const hull_form &h, mem::arena_ref out ) {
+      inline const polygon_hull *hull_form_polygons(
+        const hull_form &h, mem::arena_ref out, mem::arena_ref scratch
+      ) {
         const hull_measured      mz  = hull_form_measure( h );
         const hull_polygon_parts c   = hull_form_polygon_parts( h, out );
         const uint32             nf  = h.face_count;
         const hull_normal_arrays n   = hull_form_normal_arrays( h, out );
         const uint32             nfp = n.padded_count;
+        const fp32              *gap = hull_form_gaps(
+          h, hull_form_neighbours( h, false, scratch, scratch ), mz.mean_width, out, scratch
+        );
         polygon_hull            *r   = out.push<polygon_hull>();
         r->x                         = c.x;
         r->y                         = c.y;
@@ -28546,6 +28655,7 @@ namespace styx {
         r->offsets                   = c.offsets;
         r->face_first                = c.face_first;
         r->face_vertices             = c.face_vertices;
+        r->face_gap                  = gap;
         r->vertex_count              = h.vertex_count;
         r->padded_count              = h.padded_count;
         r->face_count                = nf;
@@ -28602,6 +28712,7 @@ namespace styx {
         r->offsets           = offsets;
         r->face_first        = out.push_array<uint32>( h.face_first, h.face_count + 1 );
         r->face_vertices     = out.push_array<uint32>( h.face_vertices, corners );
+        r->face_gap          = hull_copy_gaps( h.face_gap, h.face_count, out );
         r->vertex_count      = h.vertex_count;
         r->padded_count      = h.padded_count;
         r->face_count        = h.face_count;
@@ -28639,6 +28750,9 @@ namespace styx {
         w->offsets                  = hull_form_offsets( h, scratch );
         w->face_first               = h.face_first;
         w->face_vertices            = h.corners;
+        w->face_gap                 = hull_form_gaps(
+          h, hull_form_neighbours( h, false, scratch, scratch ), mz.mean_width, scratch, scratch
+        );
         w->vertex_count             = h.vertex_count;
         w->padded_count             = h.padded_count;
         w->face_count               = h.face_count;
@@ -32665,7 +32779,7 @@ namespace styx {
           r.polygons                     = w.wide;
           r.polygonsf                    = w.hull;
         } else {
-          r.polygons = hull_form_polygons( merged, out );
+          r.polygons = hull_form_polygons( merged, out, scratch );
         }
         r.centroid = merged.centroid;
         if( options.measure_error ) {
@@ -32696,7 +32810,7 @@ namespace styx {
           r.polygons                     = w.wide;
           r.polygonsf                    = w.hull;
         } else {
-          r.polygons = hull_form_polygons( g.form, out );
+          r.polygons = hull_form_polygons( g.form, out, scratch );
         }
         r.centroid            = g.form.centroid;
         r.report.build_points = g.build_points;
@@ -32841,6 +32955,7 @@ namespace styx {
       r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
       r->vertex_across =
         h.vertex_across != nullptr ? out.push_array<uint32>( h.vertex_across, nbs ) : nullptr;
+      r->face_gap     = helpers::hull_copy_gaps( h.face_gap, h.face_count, out );
       r->vertex_count = h.vertex_count;
       r->padded_count = h.padded_count;
       r->face_count   = h.face_count;
@@ -32896,6 +33011,7 @@ namespace styx {
       r->offsets           = offsets;
       r->face_first        = out.push_array<uint32>( h.face_first, h.face_count + 1 );
       r->face_vertices     = out.push_array<uint32>( h.face_vertices, corners );
+      r->face_gap          = helpers::hull_copy_gaps( h.face_gap, h.face_count, out );
       r->vertex_count      = h.vertex_count;
       r->padded_count      = h.padded_count;
       r->face_count        = h.face_count;
@@ -35492,6 +35608,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, hull_data, vertex_first );
       STYX_LAYOUT_FIELD( h, hull_data, vertex_neighbours );
       STYX_LAYOUT_FIELD( h, hull_data, vertex_across );
+      STYX_LAYOUT_FIELD( h, hull_data, face_gap );
       STYX_LAYOUT_FIELD( h, hull_data, vertex_count );
       STYX_LAYOUT_FIELD( h, hull_data, padded_count );
       STYX_LAYOUT_FIELD( h, hull_data, face_count );
@@ -35511,6 +35628,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, polygon_hull, offsets );
       STYX_LAYOUT_FIELD( h, polygon_hull, face_first );
       STYX_LAYOUT_FIELD( h, polygon_hull, face_vertices );
+      STYX_LAYOUT_FIELD( h, polygon_hull, face_gap );
       STYX_LAYOUT_FIELD( h, polygon_hull, vertex_count );
       STYX_LAYOUT_FIELD( h, polygon_hull, padded_count );
       STYX_LAYOUT_FIELD( h, polygon_hull, face_count );
@@ -35530,6 +35648,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, hull_dataf, vertex_first );
       STYX_LAYOUT_FIELD( h, hull_dataf, vertex_neighbours );
       STYX_LAYOUT_FIELD( h, hull_dataf, vertex_across );
+      STYX_LAYOUT_FIELD( h, hull_dataf, face_gap );
       STYX_LAYOUT_FIELD( h, hull_dataf, vertex_count );
       STYX_LAYOUT_FIELD( h, hull_dataf, padded_count );
       STYX_LAYOUT_FIELD( h, hull_dataf, face_count );
@@ -35550,6 +35669,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, polygon_hullf, offsets );
       STYX_LAYOUT_FIELD( h, polygon_hullf, face_first );
       STYX_LAYOUT_FIELD( h, polygon_hullf, face_vertices );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, face_gap );
       STYX_LAYOUT_FIELD( h, polygon_hullf, vertex_count );
       STYX_LAYOUT_FIELD( h, polygon_hullf, padded_count );
       STYX_LAYOUT_FIELD( h, polygon_hullf, face_count );

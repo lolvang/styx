@@ -105,6 +105,12 @@ namespace styx {
       const uint32 *vertex_neighbours; // the entries vertex_first[v] up to vertex_first[v + 1]
       const uint32 *vertex_across;     // null, or as vertex_neighbours: the corner across the
                                        // face from v through that neighbour
+      const fp32 *face_gap;            // face_count, or null when filled by hand: how far below
+                                       // face f's plane the nearest corner not on f lies, over the
+                                       // mean width the build gave; small when f is one of several
+                                       // faces nearly in one plane, 0 on the pieces of a split
+                                       // face and on a face with a corner of over 32 neighbours,
+                                       // FLT_MAX with no other corner (a flat hull)
       uint32 vertex_count;
       uint32 padded_count; // vertex_count rounded up to a multiple of 4
       uint32 face_count;
@@ -146,6 +152,7 @@ namespace styx {
       const fp64   *offsets;       // face_count
       const uint32 *face_first;    // face_count + 1: face f's corners are
       const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
+      const fp32   *face_gap;      // as hull_data's, but its faces are never split
       uint32        vertex_count;
       uint32        padded_count; // vertex_count rounded up to a multiple of 4
       uint32        face_count;
@@ -178,6 +185,7 @@ namespace styx {
       const uint32 *vertex_first;      //
       const uint32 *vertex_neighbours; //
       const uint32 *vertex_across;     //
+      const fp32   *face_gap;          //
       uint32        vertex_count;
       uint32        padded_count;
       uint32        face_count;
@@ -204,6 +212,7 @@ namespace styx {
       const fp32   *offsets;       // face_count
       const uint32 *face_first;    // as polygon_hull's
       const uint32 *face_vertices; //
+      const fp32   *face_gap;      //
       uint32        vertex_count;
       uint32        padded_count;
       uint32        face_count;

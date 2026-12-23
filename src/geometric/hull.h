@@ -114,8 +114,9 @@ namespace styx {
     // flat side with a little noise keeps the triangles between its kept points rather than
     // becoming one face.
     //
-    // Memory, for n points: `out` gets at most 132 bytes per hull vertex plus 352. `scratch` as
-    // make_convex_hull's, plus the face lists, which the full hull writes to `out`. `interior` as
+    // Memory, for n points: `out` gets at most 148 bytes per hull vertex plus 360. `scratch` as
+    // make_convex_hull's, plus the face lists, which the full hull writes to `out`, and up to
+    // about 220 bytes per hull vertex for the face gaps, given back. `interior` as
     // make_convex_hull's.
     //
     // `tolerance`: relative to half the bounding box's diagonal, as above. The default,
@@ -327,7 +328,7 @@ namespace styx {
     // x, y and z arrays, so the manifold's face search is a SIMD scan. Built as make_hull_data
     // builds the lean hull, so the options and the tolerance mean the same and it has the same
     // vertices and faces; it is the lean hull's faces stored as lists instead of walks. Memory in
-    // out: the vertices, 36 bytes per face (the normals rounded up to 4 faces) and 4 per face
+    // out: the vertices, 40 bytes per face (the normals rounded up to 4 faces) and 4 per face
     // corner.
     polygon_hull_placed make_polygon_hull(
       const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
@@ -456,10 +457,10 @@ namespace styx {
     // pieces' corners lowered again in fp32, the rest copied. The centroid the build returned
     // places the float hull too. Build the double hull in scratch and convert it into out, so
     // only the float one stays. Memory in out, besides the struct itself and alignment: for
-    // hull_dataf 12 bytes per padded vertex, 20 per face (normals and face edges), 4 per vertex
-    // plus 4 (vertex_first) and 4 per vertex neighbour (two per edge), 4 more per neighbour when
-    // the hull has faces of 4 corners (vertex_across); for polygon_hullf 12 per padded vertex,
-    // 12 per padded face, 8 per face (offsets and face_first) plus 4, and 4 per face corner.
+    // hull_dataf 12 bytes per padded vertex, 24 per face (normals, face edges and gaps), 4 per
+    // vertex plus 4 (vertex_first) and 4 per vertex neighbour (two per edge), 4 more per neighbour
+    // when the hull has faces of 4 corners (vertex_across); for polygon_hullf 12 per padded vertex,
+    // 12 per padded face, 12 per face (offsets, face_first and gaps) plus 4, and 4 per face corner.
     const hull_dataf    *convert_hull_dataf( const hull_data &hull, mem::arena_ref out );
     const polygon_hullf *convert_polygon_hullf( const polygon_hull &hull, mem::arena_ref out );
 

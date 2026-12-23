@@ -38,6 +38,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, hull_data, vertex_first );
       STYX_LAYOUT_FIELD( h, hull_data, vertex_neighbours );
       STYX_LAYOUT_FIELD( h, hull_data, vertex_across );
+      STYX_LAYOUT_FIELD( h, hull_data, face_gap );
       STYX_LAYOUT_FIELD( h, hull_data, vertex_count );
       STYX_LAYOUT_FIELD( h, hull_data, padded_count );
       STYX_LAYOUT_FIELD( h, hull_data, face_count );
@@ -57,6 +58,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, polygon_hull, offsets );
       STYX_LAYOUT_FIELD( h, polygon_hull, face_first );
       STYX_LAYOUT_FIELD( h, polygon_hull, face_vertices );
+      STYX_LAYOUT_FIELD( h, polygon_hull, face_gap );
       STYX_LAYOUT_FIELD( h, polygon_hull, vertex_count );
       STYX_LAYOUT_FIELD( h, polygon_hull, padded_count );
       STYX_LAYOUT_FIELD( h, polygon_hull, face_count );
@@ -76,6 +78,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, hull_dataf, vertex_first );
       STYX_LAYOUT_FIELD( h, hull_dataf, vertex_neighbours );
       STYX_LAYOUT_FIELD( h, hull_dataf, vertex_across );
+      STYX_LAYOUT_FIELD( h, hull_dataf, face_gap );
       STYX_LAYOUT_FIELD( h, hull_dataf, vertex_count );
       STYX_LAYOUT_FIELD( h, hull_dataf, padded_count );
       STYX_LAYOUT_FIELD( h, hull_dataf, face_count );
@@ -96,6 +99,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, polygon_hullf, offsets );
       STYX_LAYOUT_FIELD( h, polygon_hullf, face_first );
       STYX_LAYOUT_FIELD( h, polygon_hullf, face_vertices );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, face_gap );
       STYX_LAYOUT_FIELD( h, polygon_hullf, vertex_count );
       STYX_LAYOUT_FIELD( h, polygon_hullf, padded_count );
       STYX_LAYOUT_FIELD( h, polygon_hullf, face_count );

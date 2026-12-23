@@ -754,7 +754,7 @@ namespace {
         p, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, target, scratch
       )
         .form;
-    const polygon_hull *r = geometric::helpers::hull_form_polygons( form, out );
+    const polygon_hull *r = geometric::helpers::hull_form_polygons( form, out, scratch );
     if( !out.same_arena( scratch ) ) {
       scratch.pop( scratch.pos() - mark );
     }

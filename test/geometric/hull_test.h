@@ -2458,7 +2458,8 @@ namespace styx {
                          std::memcmp( a.z, b.z, 4 * a.padded_count ) == 0 &&
                          std::memcmp( a.nx, b.nx, 4 * a.face_count ) == 0 &&
                          std::memcmp( a.ny, b.ny, 4 * a.face_count ) == 0 &&
-                         std::memcmp( a.nz, b.nz, 4 * a.face_count ) == 0;
+                         std::memcmp( a.nz, b.nz, 4 * a.face_count ) == 0 &&
+                         std::memcmp( a.face_gap, b.face_gap, 4 * a.face_count ) == 0;
       if( a.dimension == 3 ) {
         same = same && std::memcmp( a.vertex_neighbours, b.vertex_neighbours, 4 * nbs ) == 0;
         if( a.vertex_across != nullptr ) {
@@ -2684,7 +2685,9 @@ namespace styx {
           std::memcmp( hd->starts, hf->starts, sizeof( hd->starts ) ) == 0 &&
           std::memcmp( hd->face_edges, hf->face_edges, 8 * usize( hf->face_count ) ) == 0 &&
           std::memcmp( hd->vertex_first, hf->vertex_first, 4 * ( hf->vertex_count + 1 ) ) == 0 &&
-          std::memcmp( hd->vertex_neighbours, hf->vertex_neighbours, 4 * nbs ) == 0;
+          std::memcmp( hd->vertex_neighbours, hf->vertex_neighbours, 4 * nbs ) == 0 &&
+          std::memcmp( hd->face_gap, hf->face_gap, 4 * usize( hf->face_count ) ) == 0 &&
+          std::memcmp( pd->face_gap, pf->face_gap, 4 * usize( pf->face_count ) ) == 0;
         if( hf->vertex_across != nullptr ) {
           same = same && std::memcmp( hd->vertex_across, hf->vertex_across, 4 * nbs ) == 0;
         }
@@ -2731,6 +2734,161 @@ namespace styx {
       CHECK( turn < 1e-7 );
       CHECK( !above );
       CHECK( bend < 4e-6 );
+    }
+
+    // The furthest a face's gap is from a search over every corner not on the face, over the mean
+    // width, or from 0 for a face with a corner of too many neighbours to search; huge when a hull
+    // that is not a solid has a gap other than FLT_MAX. corners has room for the hull's vertices.
+    inline fp64 gap_error( const hull_data &h, uint32 *corners ) {
+      fp64 worst = 0;
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        if( h.dimension != 3 ) {
+          worst = h.face_gap[f] == FLT_MAX ? worst : 1e300;
+          continue;
+        }
+        const uint32 n  = geometric::helpers::hull_face( h, f, corners );
+        fp64         on = -DBL_MAX, off = -DBL_MAX;
+        bool         crowded = false;
+        for( uint32 k = 0; k < n; ++k ) {
+          const uint32 v = corners[k];
+          crowded        = crowded || h.vertex_first[v + 1] - h.vertex_first[v] >
+                                        geometric::helpers::hull_gap_neighbours;
+        }
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          bool corner = false;
+          for( uint32 k = 0; k < n; ++k ) {
+            corner = corner || corners[k] == v;
+          }
+          const fp64 d = dot( h.normals[f], vec3( h.x[v], h.y[v], h.z[v] ) );
+          on           = corner ? std::fmax( on, d ) : on;
+          off          = corner ? off : std::fmax( off, d );
+        }
+        const fp64 gap = crowded ? 0 : std::fmax( 0.0, ( on - off ) / h.mean_width );
+        worst          = std::fmax( worst, std::fabs( gap - fp64( h.face_gap[f] ) ) );
+      }
+      return worst;
+    }
+
+    inline fp64 gap_error( const polygon_hull &h ) {
+      fp64 worst = 0;
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        if( h.dimension != 3 ) {
+          worst = h.face_gap[f] == FLT_MAX ? worst : 1e300;
+          continue;
+        }
+        const vec3 m( h.nx[f], h.ny[f], h.nz[f] );
+        fp64       off     = -DBL_MAX;
+        bool       crowded = false;
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          bool corner = false;
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            corner = corner || h.face_vertices[k] == v;
+          }
+          off = corner ? off : std::fmax( off, dot( m, vec3( h.x[v], h.y[v], h.z[v] ) ) );
+          // A solid's vertex has as many neighbours as faces.
+          uint32 faces = 0;
+          for( uint32 k = 0; corner && k < h.face_first[h.face_count]; ++k ) {
+            faces += h.face_vertices[k] == v ? 1 : 0;
+          }
+          crowded = crowded || faces > geometric::helpers::hull_gap_neighbours;
+        }
+        const fp64 gap = crowded ? 0 : std::fmax( 0.0, ( h.offsets[f] - off ) / h.mean_width );
+        worst          = std::fmax( worst, std::fabs( gap - fp64( h.face_gap[f] ) ) );
+      }
+      return worst;
+    }
+
+    // Points on a sphere (0), in a cube (1), on a box's noisy sides (2), a prism (3), a flat
+    // disc (4), a cone (5), all about 2 across.
+    inline void gap_points( int kind, xor_shift::Rng32 &rng, vec3 *out, uint32 n ) {
+      for( uint32 i = 0; i < n; ++i ) {
+        const vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        const fp64 t = 2 * M_PI * ( i / 2 ) / ( n / 2 );
+        switch( kind ) {
+          case 0: {
+            out[i] = norm( p );
+          } break;
+          case 1: {
+            out[i] = p;
+          } break;
+          case 2: {
+            const fp64 side = ( i & 8 ? 1 : -1 ) + 0.01 * p.x * p.y;
+            out[i]          = i % 3 == 0 ? vec3( side, p.y, p.z ) :
+                              i % 3 == 1 ? vec3( p.x, side, p.z ) :
+                                           vec3( p.x, p.y, side );
+          } break;
+          case 3: {
+            out[i] = vec3( cos( t ), i % 2 ? 0.5 : -0.5, sin( t ) );
+          } break;
+          case 5: {
+            const fp64 r = 2 * M_PI * i / ( n - 1 );
+            out[i]       = i == 0 ? vec3( 0, 1, 0 ) : vec3( cos( r ), 0, sin( r ) );
+          } break;
+          default: {
+            out[i] = vec3( p.x, 0, p.z );
+          } break;
+        }
+      }
+    }
+
+    TEST_CASE( "hull: a face's gap is its nearest other corner's" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 ), s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 11 );
+      const uint32       counts[4] = { 8, 30, 100, 300 };
+      vec3               pts[300], scaled[300];
+      uint32             corners[300];
+      fp64               worst = 0, scaling = 0;
+      bool               pieces = true, rounded = true;
+      bool               cone  = true;
+      uint32             split = 0, rough = 0, sides = 0;
+      for( int kind = 0; kind < 6; ++kind ) {
+        for( uint32 c = 0; c < 4; ++c ) {
+          const uint32 n = counts[c];
+          gap_points( kind, rng, pts, n );
+          for( uint32 i = 0; i < n; ++i ) {
+            scaled[i] = pts[i] * 64.0;
+          }
+          const hull_data    *h = make_hull_data( pts, n, a, s, quickhull_options() ).hull;
+          const polygon_hull *p = make_polygon_hull( pts, n, a, s, quickhull_options() ).hull;
+          grid_hull_options   grid;
+          const hull_data    *g = make_hull_data( pts, n, a, s, grid ).hull;
+          const polygon_hull *q = make_polygon_hull( pts, n, a, s, grid ).hull;
+          worst = std::fmax( worst, std::fmax( gap_error( *h, corners ), gap_error( *p ) ) );
+          worst = std::fmax( worst, std::fmax( gap_error( *g, corners ), gap_error( *q ) ) );
+          // The same share of the size at any size (a power of 2, so nothing rounds otherwise).
+          const hull_data *big = make_hull_data( scaled, n, a, s, quickhull_options() ).hull;
+          REQUIRE( big->face_count == h->face_count );
+          for( uint32 f = 0; f < h->face_count; ++f ) {
+            scaling = std::fmax( scaling, std::fabs( big->face_gap[f] - h->face_gap[f] ) );
+            rough += h->dimension == 3 && h->face_gap[f] < 0.003 ? 1 : 0;
+          }
+          // The sides of a cone of many points take the 0, the search being left out.
+          for( uint32 f = 0; kind == 5 && n >= 100 && f < p->face_count; ++f ) {
+            const bool side = p->ny[f] > 0;
+            cone            = cone && ( !side || p->face_gap[f] == 0 );
+            sides += side ? 1 : 0;
+          }
+          // A split face's pieces lie in one plane.
+          for( uint32 f = h->piece_first; h->piece_first != 0 && f < h->face_count; ++f ) {
+            pieces = pieces && h->face_gap[f] < 1e-9;
+            ++split;
+          }
+          // The float hulls keep the gaps.
+          const hull_dataf    *hf = convert_hull_dataf( *h, a );
+          const polygon_hullf *pf = convert_polygon_hullf( *p, a );
+          rounded = rounded &&
+                    std::memcmp( hf->face_gap, h->face_gap, 4 * usize( h->face_count ) ) == 0 &&
+                    std::memcmp( pf->face_gap, p->face_gap, 4 * usize( p->face_count ) ) == 0;
+        }
+      }
+      CHECK( worst < 1e-7 );
+      CHECK( scaling == 0 );
+      CHECK( pieces );
+      CHECK( cone );
+      CHECK( sides > 0 );
+      CHECK( rounded );
+      CHECK( split > 0 );
+      CHECK( rough > 0 );
     }
 
     // A float hull is written as its layout's double kind with its points widened: the same text

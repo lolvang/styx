@@ -253,7 +253,7 @@ namespace styx {
           r.polygons                     = w.wide;
           r.polygonsf                    = w.hull;
         } else {
-          r.polygons = hull_form_polygons( merged, out );
+          r.polygons = hull_form_polygons( merged, out, scratch );
         }
         r.centroid = merged.centroid;
         if( options.measure_error ) {
@@ -284,7 +284,7 @@ namespace styx {
           r.polygons                     = w.wide;
           r.polygonsf                    = w.hull;
         } else {
-          r.polygons = hull_form_polygons( g.form, out );
+          r.polygons = hull_form_polygons( g.form, out, scratch );
         }
         r.centroid            = g.form.centroid;
         r.report.build_points = g.build_points;
@@ -429,6 +429,7 @@ namespace styx {
       r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
       r->vertex_across =
         h.vertex_across != nullptr ? out.push_array<uint32>( h.vertex_across, nbs ) : nullptr;
+      r->face_gap     = helpers::hull_copy_gaps( h.face_gap, h.face_count, out );
       r->vertex_count = h.vertex_count;
       r->padded_count = h.padded_count;
       r->face_count   = h.face_count;
@@ -484,6 +485,7 @@ namespace styx {
       r->offsets           = offsets;
       r->face_first        = out.push_array<uint32>( h.face_first, h.face_count + 1 );
       r->face_vertices     = out.push_array<uint32>( h.face_vertices, corners );
+      r->face_gap          = helpers::hull_copy_gaps( h.face_gap, h.face_count, out );
       r->vertex_count      = h.vertex_count;
       r->padded_count      = h.padded_count;
       r->face_count        = h.face_count;
