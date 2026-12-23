@@ -72,6 +72,9 @@ namespace {
 
   fp64 step_rate = 60; // rate=N, steps per second
 
+  // The manifold of the scenes that run on one only; manifold=face or manifold=cap.
+  manifold_kind common_kind = contact_options().kind;
+
   void apply_mode( sim &s ) {
     const manifold_kind kind = s.contacts.kind;
     s.dt                     = 1 / step_rate;
@@ -498,7 +501,7 @@ namespace {
     // for a recording at half the step only, and for its times none
     const int exacts = !recording ? 3 : rec.clock ? 0 : 2;
     for( int k = 0; k < exacts; ++k ) {
-      sim s = make_sim( 32, 256, manifold_kind_face, arena );
+      sim s = make_sim( 32, 256, common_kind, arena );
       scene_shape( s, c, scratch );
       truth_chain exact = make_truth_chain( s.w, 1, c.parent, c.links, 0 );
       for( uint32 i = 0; i < c.links; ++i ) {
@@ -587,7 +590,7 @@ namespace {
         avbd_overrides.restore                              = t.restore;
         avbd_overrides.free_iterations                      = t.free_iterations;
       }
-      sim s = make_sim( 32, 256, manifold_kind_face, arena );
+      sim s = make_sim( 32, 256, common_kind, arena );
       apply_mode( s );
       scene_shape( s, c, scratch );
       run[0]     = frame_of( s.w, 0, c.links );
@@ -766,7 +769,7 @@ namespace {
     avbd_overrides.tree_solve      = t.tree;
     avbd_overrides.bdf2            = t.bdf2;
     avbd_overrides.restore         = t.restore;
-    sim s                          = make_sim( 64, 1024, manifold_kind_face, arena );
+    sim s                          = make_sim( 64, 1024, common_kind, arena );
     apply_mode( s );
     avbd_overrides = saved;
     add_ground( s, scratch );
@@ -1273,7 +1276,7 @@ namespace {
     for( uint32 n = 0; n < times; ++n ) {
       mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
         scratch( 1 << 20, 1 << 20, 1ull << 30 );
-      sim s = make_sim( mixed_bodies, mixed_contacts, manifold_kind_face, arena );
+      sim s = make_sim( mixed_bodies, mixed_contacts, common_kind, arena );
       apply_mode( s );
       scene_mixed( s, arena, scratch );
       for( uint32 z = 0; z < 32; ++z ) {
@@ -2012,7 +2015,7 @@ namespace {
     fp64   fall = 0, spin_e = 0, spin_l = 0, land = 0, jitter = 0, tumble_e = 0, tumble_l = 0;
     uint32 flips = 0, flips_ref = 0;
     {
-      sim s = make_sim( 4, 16, manifold_kind_face, arena );
+      sim s = make_sim( 4, 16, common_kind, arena );
       apply_mode( s );
       const uint32 b = add_body(
         s.w, make_box( vec3( 0, 100, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
@@ -2021,7 +2024,7 @@ namespace {
       fall = 1000 * ( ( 100 - s.w.bodies[b].position.y ) - 5 );
     }
     {
-      sim s = make_sim( 4, 16, manifold_kind_face, arena );
+      sim s = make_sim( 4, 16, common_kind, arena );
       apply_mode( s );
       s.w.gravity    = vec3( 0, 0, 0 );
       const uint32 b = add_body(
@@ -2039,7 +2042,7 @@ namespace {
       spin_l        = 100 * len( l1 - l0 ) / len( l0 );
     }
     {
-      sim s = make_sim( 4, 16, manifold_kind_face, arena );
+      sim s = make_sim( 4, 16, common_kind, arena );
       apply_mode( s );
       s.w.gravity    = vec3( 0, 0, 0 );
       const uint32 b = add_body(
@@ -2064,7 +2067,7 @@ namespace {
       tumble_l      = 100 * len( l1 - l0 ) / len( l0 );
     }
     {
-      sim s = make_sim( 4, 16, manifold_kind_face, arena );
+      sim s = make_sim( 4, 16, common_kind, arena );
       apply_mode( s );
       add_ground( s, scratch );
       const uint32 b = add_body(
@@ -2327,9 +2330,9 @@ namespace {
         mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
           scratch( 1 << 20, 1 << 20, 1ull << 30 );
         set_page_run( r, before );
-        sim s = all ? make_sim( mixed_bodies, mixed_contacts, manifold_kind_face, arena ) :
-                k == 1 || leans ? make_sim( 512, 8192, manifold_kind_face, arena ) :
-                                  make_sim( 64, 1024, manifold_kind_face, arena );
+        sim s = all ? make_sim( mixed_bodies, mixed_contacts, common_kind, arena ) :
+                k == 1 || leans ? make_sim( 512, 8192, common_kind, arena ) :
+                                  make_sim( 64, 1024, common_kind, arena );
         apply_mode( s );
         set_watch_scene( s, k, arena, scratch );
         if( i == 0 ) {
@@ -2373,7 +2376,7 @@ namespace {
 
   // ---- AVBD's parameters and iterations ----
 
-  // AVBD with the options on the face manifold and speculative contacts: the stack's top drift,
+  // AVBD with the options on the common manifold and speculative contacts: the stack's top drift,
   // the pyramid's (20 rows), the chain's worst gap and energy at 1:100, the light box's drift
   // and the boxes' overlap at 1:1000, and the most colours a step needed.
   struct avbd_measures {
@@ -2431,7 +2434,7 @@ namespace {
   scene_result measure_one( measure_scene k ) {
     mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
       scratch( 1 << 20, 1 << 20, 1ull << 30 );
-    sim s = make_sim( 256, 4096, manifold_kind_face, arena );
+    sim s = make_sim( 256, 4096, common_kind, arena );
     apply_mode( s );
     scene_result out = { 0, 0, 0, 0 };
     if( build_measure_scene( s, k, scratch ) ) {
@@ -2505,7 +2508,7 @@ namespace {
     set_count( n );
     mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
       scratch( 1 << 20, 1 << 20, 1ull << 30 );
-    sim s = make_sim( 256, 4096, manifold_kind_face, arena );
+    sim s = make_sim( 256, 4096, common_kind, arena );
     apply_mode( s );
     build_measure_scene( s, k, scratch );
     run_steps( s, steps_of( 1 ), scratch );
@@ -2537,11 +2540,12 @@ namespace {
         "\n### The soft step and AVBD at the same cost\n\nEach solver gets x seconds of solver "
         "time per simulated second in each scene (x = 0.1: 10 s simulated in 1 s); its count "
         "(the soft step's substeps, AVBD's iterations) is the one that meets it, found from its "
-        "cost in that scene. The measures as in AVBD's tables, face manifold, speculative "
+        "cost in that scene. The measures as in AVBD's tables, %s manifold, speculative "
         "contacts; n is the count used, x got the solver time it spent per simulated second. "
         "The contact search, the same for both, is not counted.\n\n| x | solver | stack mm | n "
         "| pyramid mm | n | chain gap mm | chain energy %% | n | 1:1000 overlap mm | 1:1000 drift "
-        "mm | n | x got |\n|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+        "mm | n | x got |\n|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        common_kind == manifold_kind_cap ? "cap" : "face"
       );
     }
     // The soft step twice unless a share is given: its frequencies as tuned for 4 substeps,
@@ -2593,7 +2597,7 @@ namespace {
 
   void avbd_measures_header( const char *title, const char *first ) {
     std::printf(
-      "\n### %s\n\nAVBD on the face manifold with speculative contacts. Stack, pyramid: the top "
+      "\n### %s\n\nAVBD on the %s manifold with speculative contacts. Stack, pyramid: the top "
       "box's drift over 10 s after 2 s to settle, in mm; chain 1:100: the worst gap between "
       "joined anchors in mm, and the change of energy as a share of the potential energy it "
       "started with (the swing should lose little); 1:1000: the light box's drift and the "
@@ -2602,7 +2606,7 @@ namespace {
       "the pyramid.\n\n| %s | stack mm | pyramid mm | chain gap mm | chain energy %% | 1:1000 "
       "drift mm | 1:1000 overlap mm | colours | pyramid ms |\n"
       "|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
-      title, first
+      title, common_kind == manifold_kind_cap ? "cap" : "face", first
     );
   }
 
@@ -2722,7 +2726,7 @@ namespace {
     for( uint32 run = 0; run < runs; ++run ) {
       mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
         scratch( 1 << 20, 1 << 20, 1ull << 30 );
-      sim s = make_sim( 256, 4096, manifold_kind_face, arena );
+      sim s = make_sim( 256, 4096, common_kind, arena );
       apply_mode( s );
       s.solver.kind = swaps == swap_never ? into : other;
       switch( scene ) {
@@ -3118,7 +3122,7 @@ namespace {
       manifold_kind kind;
     };
     const grow_scene scenes[] = {
-      { "1 m boxes", tall_placed, manifold_kind_face },
+      { "1 m boxes", tall_placed, common_kind },
       { "uneven hulls, face manifold", tall_noisy, manifold_kind_face },
       { "uneven hulls, cap manifold", tall_noisy, manifold_kind_cap },
     };
@@ -3516,6 +3520,12 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "links=", 6 ) == 0 ) {
       chain_links = std::atoi( argv[i] + 6 );
+    }
+    if( std::strcmp( argv[i], "manifold=face" ) == 0 ) {
+      common_kind = manifold_kind_face;
+    }
+    if( std::strcmp( argv[i], "manifold=cap" ) == 0 ) {
+      common_kind = manifold_kind_cap;
     }
     if( std::strncmp( argv[i], "rate=", 5 ) == 0 ) {
       step_rate = std::atof( argv[i] + 5 );

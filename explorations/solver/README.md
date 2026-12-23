@@ -67,6 +67,7 @@ rolling=X                rolling resistance on the per-manifold friction, both s
 rollingreach=X           the longest lever a point counts with in AVBD's rolling bound, m (default 0.05)
 stickreach=X             how near the friction centre AVBD's sticking anchors must stay, m (default 0.01)
 seeds=N                  the sets of random hulls in `manifolds` (default 20, the pit half as many)
+manifold=face|cap        the manifold of the scenes that run on one only (default cap)
 touch=X toucharea=X      the cap manifold's touch_tilt and touch_area (default 0.005 and 0.01; touch=0 is off)
 dropgap=X dropwait=X     `grow`: mm above the stack (default 30), and s between the boxes (default 2)
 budget=x                 the fair table at x seconds of solver time per simulated second only
@@ -448,6 +449,32 @@ The second fix: the cap starts from the points of the frame before, and kept the
 even when none was the deepest. A hull that rolls lifts its old points and comes down on a new one, so it sank:
 in the mixed scene one rolled 144 mm into the ground while its manifold said 0. Now the points kept must include
 one within 0.05 of the margin of the deepest, or the four are chosen afresh.
+
+---
+
+### The cap is the default
+
+Since 2026-12-23. It stacks uneven hulls 1.6 to 2.3 times as high and rests their rows and piles, while clean boxes are
+the same on both. The face manifold still rests round hulls better: with the soft step none of its 120 rows had a hull that moved over
+10 mm, against 11 of the cap's.
+
+What it costs, with 100 moving bodies, in 5 random scenes each (the stacks are the same each time). Building the points, without the
+contact query, which both need; us per step and its share of the whole step, lower is better:
+
+| scene | solver | face, moving | cap, moving | face, settled | cap, settled |
+|---|---|---:|---:|---:|---:|
+| 20 stacks of 5 boxes | soft step | 6 (8 %) | 9 (11 %) | 6 (8 %) | 6 (8 %) |
+| 20 stacks of 5 boxes | AVBD | 6 (4 %) | 9 (5 %) | 6 (4 %) | 6 (4 %) |
+| boxes tumbled in a pit | soft step | 35 (18 %) | 104 (39 %) | 22 (13 %) | 27 (15 %) |
+| boxes tumbled in a pit | AVBD | 33 (13 %) | 101 (29 %) | 28 (10 %) | 61 (19 %) |
+| random hulls in a pit | soft step | 96 (23 %) | 1394 (80 %) | 39 (14 %) | 53 (19 %) |
+| random hulls in a pit | AVBD | 99 (19 %) | 1240 (75 %) | 56 (13 %) | 682 (60 %) |
+
+Moving is the first 3 s, settled 5 s from 10 s on. The hulls have up to 300 vertices, which is what the cap walks. Under AVBD the pit
+never quite rests (next section), so the pose shortcut seldom helps.
+
+The scenes that run on one manifold, and the page, use the default. The tables of AVBD's parameters and iterations and
+the older sections that say "face manifold" were measured on it; `manifold=face` gives them again.
 
 ---
 
@@ -2277,7 +2304,7 @@ python explorations/solver/playback.py --clock    takes the CPU times again, wri
 
 The page plays a scene's runs side by side: the free chains with the exact motion behind each, the
 chains that touch things beside runs at 960 Hz, and the rest: boxes and hulls at rest, sliding,
-rolling and tipping, hinges, doors and springs, on the face manifold with speculative contacts. "Stacks built box by box" is
+rolling and tipping, hinges, doors and springs, on the cap manifold with speculative contacts. "Stacks built box by box" is
 `grow` for the first stack, up to 50 boxes, with uneven hulls on both manifolds. The mixed scene has a
 category of its own, "Everything at once", and is the one the page opens on.
 
@@ -2431,7 +2458,7 @@ far on the one that shouldn't.
 
 The cap manifold is the better one for flat and nearly flat sides: the pyramid drifts a tenth to a
 quarter as much as on the face manifold, and stacks of noisy boxes grow 1.6 to 2.3 times as high. With
-its two fixes it holds nearly all round hulls too. Building its points costs about 3 times as
+its two fixes it holds nearly all round hulls too, and it is the default. Building its points costs about 3 times as
 much on moving boxes and 13 to 15 times on moving hulls of hundreds of vertices.
 
 AVBD with a derived set of parameters holds the mass ratios the soft step fails, in contacts and

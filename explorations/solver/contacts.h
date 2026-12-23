@@ -18,7 +18,7 @@ namespace solver {
 
   // How contacts are found, whichever solver reads them.
   struct contact_options {
-    manifold_kind kind = manifold_kind_face;
+    manifold_kind kind = manifold_kind_cap;
     // how far apart shapes still get contact points (the speculative distance), 0 for touching
     // shapes only
     fp64                 reach = speculative;
