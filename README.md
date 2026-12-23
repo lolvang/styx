@@ -1899,4 +1899,5 @@ build_msvc.bat        runs msvc.py
 programs.json         the build's options, steps and programs, read by build.zig and msvc.py
                       (and by `msvc.py readme` for the tables above)
 .clang-format         code style
+ATTRIBUTIONS.md       the outside sources styx uses or learned from, and their licences
 ```

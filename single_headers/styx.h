@@ -24174,54 +24174,93 @@ namespace styx {
 
       // ---- Carlson's symmetric elliptic integrals ----------------------------------------------
 
-      // RF( x, y, z ), for x, y, z >= 0 with at most one of them 0, by Carlson's duplication
-      // (Carlson 1995, as in Numerical Recipes): each step moves the three values a quarter of the
-      // way together, until they are within 8e-4 of their mean, and the series' truncation error,
-      // about that to the sixth power, is below fp64's rounding. About ten steps.
-      inline fp64 carlson_rf( fp64 x, fp64 y, fp64 z ) {
-        fp64 mean = ( x + y + z ) / 3, dx = 0, dy = 0, dz = 0;
-        for( int step = 0; step < 64; ++step ) {
-          mean = ( x + y + z ) / 3;
-          dx   = 1 - x / mean;
-          dy   = 1 - y / mean;
-          dz   = 1 - z / mean;
-          if( std::fabs( dx ) < 8e-4 && std::fabs( dy ) < 8e-4 && std::fabs( dz ) < 8e-4 ) {
-            break;
-          }
-          const fp64 sx = sqrt( x ), sy = sqrt( y ), sz = sqrt( z );
-          const fp64 l = sx * ( sy + sz ) + sy * sz;
-          x            = ( x + l ) / 4;
-          y            = ( y + l ) / 4;
-          z            = ( z + l ) / 4;
-        }
-        const fp64 e2 = dx * dy - dz * dz, e3 = dx * dy * dz;
-        return ( 1 + ( e2 / 24 - 0.1 - 3 * e3 / 44 ) * e2 + e3 / 14 ) / sqrt( mean );
+      // Both by the duplication method of B. C. Carlson, "Numerical computation of real or complex
+      // elliptic integrals", 1995: x, y, z and their mean m go to ( value + l ) / 4 with
+      // l = sqrt( x y ) + sqrt( x z ) + sqrt( y z ), which brings the values four times closer to
+      // the mean and leaves the integral the same but for a known term. Once they are close, a
+      // short series in their distances from the mean gives it. The distances are taken from the
+      // values at the start, since the steps only divide them by 4.
+      //
+      // The stopping test is the paper's too: the series' relative error is below r once
+      // 4^-n q < m, for q the largest distance at the start times ( 3 r )^( -1/6 ) in RF and
+      // ( r / 4 )^( -1/6 ) in RD. r is 2^-53 here, which makes the factors 380 and 575.
+
+      struct carlson_state {
+        fp64 x, y, z, m;
+        fp64 l; // the last step's l
+      };
+
+      // One duplication.
+      inline carlson_state carlson_duplicate( const carlson_state &s ) {
+        const fp64    root_x = sqrt( s.x );
+        const fp64    root_y = sqrt( s.y );
+        const fp64    root_z = sqrt( s.z );
+        carlson_state r;
+        r.l = root_x * root_y + root_x * root_z + root_y * root_z;
+        r.x = 0.25 * ( s.x + r.l );
+        r.y = 0.25 * ( s.y + r.l );
+        r.z = 0.25 * ( s.z + r.l );
+        r.m = 0.25 * ( s.m + r.l );
+        return r;
       }
 
-      // RD( x, y, z ), for x, y >= 0 with at most one of them 0 and z > 0, the same way.
-      inline fp64 carlson_rd( fp64 x, fp64 y, fp64 z ) {
-        fp64 sum = 0, scale = 1, mean = ( x + y + 3 * z ) / 5, dx = 0, dy = 0, dz = 0;
-        for( int step = 0; step < 64; ++step ) {
-          mean = ( x + y + 3 * z ) / 5;
-          dx   = 1 - x / mean;
-          dy   = 1 - y / mean;
-          dz   = 1 - z / mean;
-          if( std::fabs( dx ) < 8e-4 && std::fabs( dy ) < 8e-4 && std::fabs( dz ) < 8e-4 ) {
-            break;
-          }
-          const fp64 sx = sqrt( x ), sy = sqrt( y ), sz = sqrt( z );
-          const fp64 l = sx * ( sy + sz ) + sy * sz;
-          sum += scale / ( sz * ( z + l ) );
-          scale /= 4;
-          x = ( x + l ) / 4;
-          y = ( y + l ) / 4;
-          z = ( z + l ) / 4;
+      // The largest distance of x, y and z from m.
+      inline fp64 carlson_spread( fp64 x, fp64 y, fp64 z, fp64 m ) {
+        const fp64 dx = std::fabs( m - x );
+        const fp64 dy = std::fabs( m - y );
+        const fp64 dz = std::fabs( m - z );
+        const fp64 d  = dx > dy ? dx : dy;
+        return d > dz ? d : dz;
+      }
+
+      // RF( x, y, z ), for x, y, z >= 0 with at most one of them 0 (the paper's equations 9 to 14).
+      inline fp64 carlson_rf( fp64 x, fp64 y, fp64 z ) {
+        const fp64    start = ( x + y + z ) / 3;
+        const fp64    x0    = start - x;
+        const fp64    y0    = start - y;
+        const fp64    q     = 380 * carlson_spread( x, y, z, start );
+        carlson_state s     = { x, y, z, start, 0 };
+        fp64          power = 1; // 4^-n
+        while( power * q > s.m ) {
+          s = carlson_duplicate( s );
+          power *= 0.25;
         }
-        const fp64 ea = dx * dy, eb = dz * dz, ec = ea - eb, ed = ea - 6 * eb, ee = ed + 2 * ec;
-        const fp64 c1 = 3.0 / 14, c2 = 1.0 / 6, c3 = 9.0 / 22, c4 = 3.0 / 26;
-        const fp64 series = 1 + ed * ( -c1 + c3 / 4 * ed - 1.5 * c4 * dz * ee ) +
-                            dz * ( c2 * ee + dz * ( -c3 * ec + dz * c4 * ea ) );
-        return 3 * sum + scale * series / ( mean * sqrt( mean ) );
+        const fp64 u      = power * x0 / s.m;
+        const fp64 v      = power * y0 / s.m;
+        const fp64 w      = -( u + v );
+        const fp64 e2     = u * v - w * w;
+        const fp64 e3     = u * v * w;
+        const fp64 series = 1 - e2 / 10 + e3 / 14 + e2 * e2 / 24 - 3 * e2 * e3 / 44;
+        return series / sqrt( s.m );
+      }
+
+      // RD( x, y, z ), for x, y >= 0 with at most one of them 0 and z > 0 (equations 34 to 41).
+      inline fp64 carlson_rd( fp64 x, fp64 y, fp64 z ) {
+        const fp64    start = ( x + y + 3 * z ) / 5;
+        const fp64    x0    = start - x;
+        const fp64    y0    = start - y;
+        const fp64    q     = 575 * carlson_spread( x, y, z, start );
+        carlson_state s     = { x, y, z, start, 0 };
+        fp64          power = 1; // 4^-n
+        fp64          sum   = 0; // what the steps so far split off, over 3
+        while( power * q > s.m ) {
+          const carlson_state next = carlson_duplicate( s );
+          sum += power / ( sqrt( s.z ) * ( s.z + next.l ) );
+          s = next;
+          power *= 0.25;
+        }
+        const fp64 u      = power * x0 / s.m;
+        const fp64 v      = power * y0 / s.m;
+        const fp64 w      = -( u + v ) / 3;
+        const fp64 uv     = u * v;
+        const fp64 ww     = w * w;
+        const fp64 e2     = uv - 6 * ww;
+        const fp64 e3     = ( 3 * uv - 8 * ww ) * w;
+        const fp64 e4     = 3 * ( uv - ww ) * ww;
+        const fp64 e5     = uv * ww * w;
+        const fp64 series = 1 - 3 * e2 / 14 + e3 / 6 + 9 * e2 * e2 / 88 - 3 * e4 / 22 -
+                            9 * e2 * e3 / 52 + 3 * e5 / 26;
+        return power * series / ( s.m * sqrt( s.m ) ) + 3 * sum;
       }
 
       // RG( x, y, z ), for x, y, z >= 0: the mean of sqrt( x u.x^2 + y u.y^2 + z u.z^2 ) over the
@@ -34360,6 +34399,55 @@ namespace styx {
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
+
+// The portal discovery and refinement below were written after libccd's src/mpr.c
+// (github.com/danfis/libccd), whose licence asks for its notice to be kept:
+//
+// libccd
+// -------
+//
+// Copyright (c)2010-2012 Daniel Fiser <danfis@danfis.cz>,
+// Intelligent and Mobile Robotics Group, Department of Cybernetics,
+// Faculty of Electrical Engineering, Czech Technical University in Prague.
+// All rights reserved.
+//
+//
+// This work was supported by SYMBRION and REPLICATOR projects.
+// The SYMBRION project is funded by European Commission within the work
+// "Future and Emergent Technologies Proactive" under grant agreement no.
+// 216342.
+// The REPLICATOR project is funded within the work programme "Cognitive
+// Systems, Interaction, Robotics" under grant agreement no. 216240.
+// http://www.symbrion.eu/
+// http://www.replicators.eu/
+//
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//  - Redistributions of source code must retain the above copyright notice,
+//    this list of conditions and the following disclaimer.
+//
+//  - Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+//  - Neither the name of the University nor the names of its contributors
+//    may be used to endorse or promote products derived from this software
+//    without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
 #include <cfloat>
 
 
