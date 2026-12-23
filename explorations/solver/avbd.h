@@ -61,8 +61,8 @@ namespace solver {
     // energy restoration (after Dinev, Liu and Kavan 2018): each group of bodies joined only by
     // ball joints and hinges, with no contact, active limit or spring, should keep its energy
     // (kinetic plus gravity's potential); after the step its velocities are scaled so it does,
-    // giving or taking at most this share of the group's kinetic energy per step. 0 turns it
-    // off. A body without a joint is left alone.
+    // giving or taking at most this share of the group's kinetic energy per step, or all of it
+    // when the group stepped by BDF2. 0 turns it off. A body without a joint is left alone.
     fp64 restore = 0.2;
     // the iterations of a free joint tree, 0 for no difference: bodies joined only by ball joints
     // and hinges with no contact, active limit or spring this step (the groups restoration keeps
@@ -761,8 +761,10 @@ namespace solver {
   // A spring row of frequency w and damping ratio z, per axis with the effective mass m there:
   // k = m w^2 and d = 2 z m w, the force k C + d (C - C0) / h with C0 the stretch at the step's
   // start (implicit Euler's velocity), so its stiffness k + d / h and its lambda -d C0 / h, fixed
-  // over the step: no ramp, no multiplier carried.
-  inline void set_spring( avbd_row &r, const world &w, fp64 h ) {
+  // over the step: no ramp, no multiplier carried. For BDF2 h is its 2h/3 and `last` the bodies'
+  // moves last step (else null), as its velocity is ( 3 dC - dC_last ) / 2h, so C0 counts as moved
+  // by dC_last / 3; without that the damping is 1.5 times too strong at any step.
+  inline void set_spring( avbd_row &r, const world &w, fp64 h, const avbd_state *last ) {
     const body  &ba    = w.bodies[r.a];
     const body  &bb    = w.bodies[r.b];
     const joint &j     = *r.source;
@@ -770,7 +772,16 @@ namespace solver {
     for( int i = 0; i < 3; ++i ) {
       const fp64 m = effective_mass( ba, bb, r.ang[0][i], r.ang[1][i] );
       const fp64 k = m * omega * omega, d = 2 * j.damping_ratio * m * omega;
-      r.lambda[i] = -d * r.c0[i] / h;
+      fp64       moved = 0;
+      if( last != nullptr && last->has_last[r.a] ) {
+        moved +=
+          dot( r.lin[i], last->last_moved[r.a] ) + dot( r.ang[0][i], last->last_turned[r.a] );
+      }
+      if( last != nullptr && last->has_last[r.b] ) {
+        moved +=
+          dot( r.ang[1][i], last->last_turned[r.b] ) - dot( r.lin[i], last->last_moved[r.b] );
+      }
+      r.lambda[i] = -d * ( r.c0[i] + moved / 3 ) / h;
       for( int side = 0; side < 2; ++side ) {
         r.penalty[side][i] = r.start_penalty[side][i] = r.most_penalty[side][i] = k + d / h;
         r.ramp[side][i]                                                         = 0;
@@ -1240,7 +1251,14 @@ namespace solver {
     return s;
   }
 
-  inline void end_restore( world &w, fp64 share, const restore_start &s, mem::arena_ref scratch ) {
+  // Gives each group that keeps its energy what the step lost, by scaling its speeds. A step by
+  // BDF2 (`smooth`) gives it all back: in a whip's crack, its last link going from 6 to 19 rad/s
+  // within a step, it loses more than a small share of the kinetic energy (a quarter was seen).
+  // Another gives back at most `share` of it, as the first step from rest loses as much as it has,
+  // and with all of that back the speed would be sqrt( 2 ) times too high.
+  inline void end_restore(
+    world &w, fp64 share, const restore_start &s, const uint8 *smooth, mem::arena_ref scratch
+  ) {
     // per group: the energy to give back, and the kinetic energy now
     fp64 *lost    = scratch.push_array<fp64>( w.count );
     fp64 *kinetic = scratch.push_array<fp64>( w.count );
@@ -1265,7 +1283,7 @@ namespace solver {
         continue;
       }
       const fp64 most    = share * kinetic[g];
-      const fp64 gain    = std::fmin( std::fmax( lost[g], -most ), most );
+      const fp64 gain    = smooth[i] ? lost[g] : std::fmin( std::fmax( lost[g], -most ), most );
       const fp64 scale   = std::sqrt( std::fmax( kinetic[g] + gain, 0.0 ) / kinetic[g] );
       b.velocity         = b.velocity * scale;
       b.angular_velocity = b.angular_velocity * scale;
@@ -1319,12 +1337,14 @@ namespace solver {
         set_friction_bounds( r, &r - r.back );
       }
       const row_eval e = eval_row( w, st, r, alpha );
-      // a joint inside a tree: both sides take one stiffness, sqrt( k_a k_b ), so the tree's
-      // forces are one energy's gradient and the coupled step stays consistent
-      const bool edge    = parent != nullptr && ( parent[r.a] == r.b || parent[r.b] == r.a );
+      // a row inside a tree, a joint or links touching: both sides take one stiffness,
+      // sqrt( k_a k_b ), so the tree's forces are one energy's gradient and the coupled step
+      // stays consistent
+      const bool within  = parent != nullptr && tree[r.a] == tree[r.b];
+      const bool edge    = within && ( parent[r.a] == r.b || parent[r.b] == r.a );
       const bool coupled = edge && parent[i] == ( side == 0 ? r.b : r.a );
       avbd_row   shared;
-      if( edge ) {
+      if( within ) {
         shared = r;
         for( uint32 s = 0; s < r.count; ++s ) {
           const fp64 kc        = std::sqrt( r.penalty[0][s] * r.penalty[1][s] );
@@ -1332,13 +1352,8 @@ namespace solver {
           shared.penalty[1][s] = kc;
         }
       }
-      const avbd_row &rk = edge ? shared : r;
-      // a row between two bodies of one tree that isn't one of its joints (links touching, a
-      // joint closing a loop): both move at once, each without seeing the other's move, so each
-      // would close the whole error. Twice the stiffness on both diagonals bounds what the
-      // missing coupling adds, so together they don't overshoot
-      const bool      lagged = parent != nullptr && !edge && tree[r.a] == tree[r.b];
-      const row_force f      = forces_of( rk, e, side );
+      const avbd_row &rk = within ? shared : r;
+      const row_force f  = forces_of( rk, e, side );
       for( uint32 s = 0; s < r.count; ++s ) {
         const vec3 jl   = side == 0 ? r.lin[s] : -r.lin[s];
         const vec3 ja   = r.ang[side][s];
@@ -1346,7 +1361,7 @@ namespace solver {
         const fp64 k_s  = rk.penalty[side][s];
         for( int x = 0; x < 6; ++x ) {
           out.rhs.v[x] += j[x] * f.f[s];
-          const fp64 kx = ( lagged ? 2 : 1 ) * k_s * j[x];
+          const fp64 kx = k_s * j[x];
           for( int y = 0; y <= x; ++y ) {
             out.lhs.m[x][y] += kx * j[y];
           }
@@ -1387,6 +1402,75 @@ namespace solver {
       }
     }
     return out;
+  }
+
+  // A joint tree whose links also touch each other has loops, and the elimination along the tree
+  // can't see the rows that close them. Such a tree is solved whole, by Cholesky with each body's
+  // rows stored from their first nonzero block on (the factor stays within them). The bodies go
+  // from the leaves to the root, so without loops a row would reach only over its children.
+  // With those rows taken body by body instead, each link closed the overlap unaware of the
+  // other's move, and folded hinge chains gained up to 41% energy.
+  struct loop_system {
+    uint32  count; // bodies
+    uint32 *start; // per body: the first body its rows reach
+    usize  *at;    // per body: where its 6 rows are in m, each from column 6 start to 6 i + 5
+    fp64   *m;
+    fp64   *rhs; // the solution after solve_loops
+  };
+
+  // Scalar row 6 i + r; its first entry is column 6 start[i].
+  inline fp64 *loop_row( const loop_system &s, uint32 i, uint32 r ) {
+    return s.m + s.at[i] + usize( r ) * 6 * ( i + 1 - s.start[i] );
+  }
+
+  // Adds the coupling k J_i^T J_j of a row between its bodies A and B, at places a and b.
+  inline void couple_loop( const loop_system &s, const avbd_row &row, uint32 a, uint32 b ) {
+    const bool   later = a > b;
+    const uint32 i = later ? a : b, j = later ? b : a;
+    for( uint32 k = 0; k < row.count; ++k ) {
+      const fp64 stiff = std::sqrt( row.penalty[0][k] * row.penalty[1][k] );
+      const vec3 lin = row.lin[k], ta = row.ang[0][k], tb = row.ang[1][k];
+      const fp64 ja[6] = { lin.x, lin.y, lin.z, ta.x, ta.y, ta.z };
+      const fp64 jb[6] = { -lin.x, -lin.y, -lin.z, tb.x, tb.y, tb.z };
+      for( uint32 r = 0; r < 6; ++r ) {
+        fp64      *to = loop_row( s, i, r ) + usize( j - s.start[i] ) * 6;
+        const fp64 kr = stiff * ( later ? ja[r] : jb[r] );
+        for( uint32 c = 0; c < 6; ++c ) {
+          to[c] += kr * ( later ? jb[c] : ja[c] );
+        }
+      }
+    }
+  }
+
+  // Factors m in place and solves for rhs.
+  inline void solve_loops( const loop_system &s ) {
+    const uint32 n = s.count * 6;
+    for( uint32 y = 0; y < n; ++y ) {
+      const uint32 from_y = s.start[y / 6] * 6;
+      fp64        *row_y  = loop_row( s, y / 6, y % 6 );
+      for( uint32 x = from_y; x <= y; ++x ) {
+        const uint32 from_x = s.start[x / 6] * 6;
+        const fp64  *row_x  = loop_row( s, x / 6, x % 6 );
+        fp64         sum    = row_y[x - from_y];
+        for( uint32 k = std::max( from_x, from_y ); k < x; ++k ) {
+          sum -= row_y[k - from_y] * row_x[k - from_x];
+        }
+        row_y[x - from_y] = x == y ? std::sqrt( sum ) : sum / row_x[x - from_x];
+      }
+      fp64 sum = s.rhs[y];
+      for( uint32 k = from_y; k < y; ++k ) {
+        sum -= row_y[k - from_y] * s.rhs[k];
+      }
+      s.rhs[y] = sum / row_y[y - from_y];
+    }
+    for( uint32 y = n; y-- > 0; ) {
+      const uint32 from  = s.start[y / 6] * 6;
+      const fp64  *row_y = loop_row( s, y / 6, y % 6 );
+      s.rhs[y] /= row_y[y - from];
+      for( uint32 k = from; k < y; ++k ) {
+        s.rhs[k] -= row_y[k - from] * s.rhs[y];
+      }
+    }
   }
 
   // ---- The step ----
@@ -1613,7 +1697,7 @@ namespace solver {
         }
       }
       if( r.kind == avbd_row_ball && r.spring ) {
-        set_spring( r, w, row_step );
+        set_spring( r, w, row_step, by_bdf2 && !mid[r.a] && !mid[r.b] ? &as : nullptr );
       }
     }
     // greedy colouring of the dynamic bodies, in index order
@@ -1740,6 +1824,50 @@ namespace solver {
     for( uint32 q = 0; q < in_trees; ++q ) {
       slot[tree_body[q]] = q;
     }
+    // the trees with loops, their storage and the rows inside each (joints and links touching)
+    loop_system *loops      = scratch.push_array<loop_system>( trees + 1 );
+    uint32      *loop_first = scratch.push_array<uint32>( trees + 1 ); // into loop_rows
+    uint32      *loop_rows  = scratch.push_array<uint32>( n + 1 );
+    for( uint32 t = 0; t <= trees; ++t ) {
+      loops[t].count = 0;
+      loop_first[t]  = 0;
+    }
+    for( uint32 k = 0; k < n; ++k ) {
+      const uint32 a = rows[k].a, b = rows[k].b;
+      if( tree[a] != never && tree[a] == tree[b] && parent[a] != b && parent[b] != a ) {
+        const uint32 t = tree[a];
+        loops[t].count = tree_from[t + 1] - tree_from[t];
+      }
+    }
+    uint32 inside = 0;
+    for( uint32 t = 0; t < trees; ++t ) {
+      loop_system &l = loops[t];
+      loop_first[t]  = inside;
+      if( l.count == 0 ) {
+        continue;
+      }
+      const uint32 last = tree_from[t + 1] - 1; // the leaves' end, first in the order
+      l.start           = scratch.push_array<uint32>( l.count );
+      l.at              = scratch.push_array<usize>( l.count );
+      l.rhs             = scratch.push_array<fp64>( usize( l.count ) * 6 );
+      for( uint32 i = 0; i < l.count; ++i ) {
+        l.start[i] = i;
+      }
+      for( uint32 k = 0; k < n; ++k ) {
+        if( tree[rows[k].a] == t && tree[rows[k].b] == t ) {
+          const uint32 a = last - slot[rows[k].a], b = last - slot[rows[k].b];
+          loop_rows[inside++]       = k;
+          l.start[std::max( a, b )] = std::min( l.start[std::max( a, b )], std::min( a, b ) );
+        }
+      }
+      usize size = 0;
+      for( uint32 i = 0; i < l.count; ++i ) {
+        l.at[i] = size;
+        size += usize( i + 1 - l.start[i] ) * 36;
+      }
+      l.m = scratch.push_array<fp64>( size );
+    }
+    loop_first[trees] = inside;
     // the world inertias, held through the step, and the predicted poses; the bodies start from
     // VBD's adaptive guess
     mat3 *inertia  = scratch.push_array<mat3>( w.count );
@@ -1833,7 +1961,34 @@ namespace solver {
           tree_rhs[q] = bs.rhs;
           tree_x[q]   = bs.coupling; // H(body, parent) until eliminated
         }
-        for( uint32 q = to - 1; q > from; --q ) {
+        const loop_system &l = loops[t];
+        if( l.count > 0 ) {
+          const usize size = l.at[l.count - 1] + usize( l.count - l.start[l.count - 1] ) * 36;
+          for( usize k = 0; k < size; ++k ) {
+            l.m[k] = 0;
+          }
+          for( uint32 i = 0; i < l.count; ++i ) {
+            const uint32 q = to - 1 - i;
+            for( uint32 r = 0; r < 6; ++r ) {
+              fp64 *own        = loop_row( l, i, r ) + usize( i - l.start[i] ) * 6;
+              l.rhs[6 * i + r] = tree_rhs[q].v[r];
+              for( uint32 c = 0; c <= r; ++c ) {
+                own[c] = tree_lhs[q].m[r][c];
+              }
+            }
+          }
+          for( uint32 k = loop_first[t]; k < loop_first[t + 1]; ++k ) {
+            const avbd_row &r = rows[loop_rows[k]];
+            couple_loop( l, r, to - 1 - slot[r.a], to - 1 - slot[r.b] );
+          }
+          solve_loops( l );
+          for( uint32 i = 0; i < l.count; ++i ) {
+            for( uint32 r = 0; r < 6; ++r ) {
+              tree_dx[to - 1 - i].v[r] = l.rhs[6 * i + r];
+            }
+          }
+        }
+        for( uint32 q = to - 1; q > from && l.count == 0; --q ) {
           const uint32 pq  = slot[parent[tree_body[q]]];
           const mat6   hbp = tree_x[q];
           const mat6   x   = solve6_columns( tree_lhs[q], hbp ); // D^-1 H(body, parent)
@@ -1855,8 +2010,10 @@ namespace solver {
           tree_x[q]   = x;
           tree_rhs[q] = y;
         }
-        tree_dx[from] = solve6( tree_lhs[from], tree_rhs[from] );
-        for( uint32 q = from + 1; q < to; ++q ) {
+        if( l.count == 0 ) {
+          tree_dx[from] = solve6( tree_lhs[from], tree_rhs[from] );
+        }
+        for( uint32 q = from + 1; q < to && l.count == 0; ++q ) {
           const vec6 &dp = tree_dx[slot[parent[tree_body[q]]]];
           for( int r = 0; r < 6; ++r ) {
             fp64 sum = tree_rhs[q].v[r];
@@ -1940,7 +2097,7 @@ namespace solver {
       }
     }
     if( o.restore > 0 ) {
-      end_restore( w, o.restore, kept, scratch );
+      end_restore( w, o.restore, kept, smooth, scratch );
     }
     // restitution: each point that approached faster than the threshold and pushed gets its
     // normal velocity set to -e times its approach, by impulses on top of the step's own

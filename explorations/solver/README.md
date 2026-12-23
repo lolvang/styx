@@ -120,12 +120,19 @@ The library's manifolds hold touching and overlapping shapes only, with points u
 
 ```
 speculative  points up to 2 cm apart (both shapes grown by 0.5 cm, plus the 1 cm margin), solved to touching
-slop         touching points only, solved to 0.5 cm of overlap (Box2D v2's slop)
+slop         the same points, solved to 0.5 cm of overlap (Box2D v3 uses the two together)
 ```
 
 Speculative points also stop a landing body before it overlaps, so there is no overshoot and some
 protection from tunnelling. The slop keeps resting shapes 5 mm into each other instead, which the
 depth columns below show.
+
+The slop held touching points only at first, as Box2D v2 does, and tall piles then blew apart. Boxes
+that fall together touch at a gap of exactly 0, which is no contact, so when the lowest row landed the
+one above it fell on for a step, the next for two. In a pyramid of 21 rows the upper ones sank 0.4 m
+into those below, and past half a box the shortest way out is sideways. With the 2 cm reach 20, 25, 30
+and 40 rows stand, on both manifolds. The slop columns in the tables of the earlier steps were measured
+without it.
 
 At first the shapes were grown by the whole 2 cm with the margin on top, so the manifolds' band
 reached 3 cm and the points beyond 2 cm were dropped. That threw away the cap manifold's points at
@@ -1056,6 +1063,10 @@ effective mass there) plus the damping d = 2 z m w as an explicit term on the st
 its multiplier -d C0 / h, both fixed over the step: no ramp, no dual update, nothing carried, and
 no alpha, since the stretch is the spring's, not an error to spread.
 
+A step by BDF2, which springs take now, has another velocity: h is 2h/3 there and C0 counts as moved
+on by a third of the last step's change. Leaving that third out made the damping 1.5 times too strong
+at any step length.
+
 The scene `spring` hangs a ball from a static anchor at its centre by a spring and releases it at
 rest there, so it drops and rings about g / w^2 below. It measures the period between upper peaks
 and the decay of the peaks per period against the damped oscillator's laws.
@@ -1065,24 +1076,27 @@ and the decay of the peaks per period against the damped oscillator's laws.
 | soft | 1 | 0 | 1.0000 | 0.921 | (rings) |
 | soft | 1 | 0.1 | 1.0024 | 0.921 | 0.18 |
 | soft | 5 | 0.1 | 1.0103 | 0.660 | 0.00 |
-| AVBD | 1 | 0 | 1.0019 | 0.720 | (rings) |
-| AVBD | 1 | 0.1 | 1.0134 | 0.720 | 0.01 |
-| AVBD | 5 | 0.1 | 1.1289 | 0.207 | 0.00 |
+| AVBD, implicit Euler | 1 | 0 | 1.0019 | 0.720 | (rings) |
+| AVBD, implicit Euler | 1 | 0.1 | 1.0134 | 0.720 | 0.01 |
+| AVBD, implicit Euler | 5 | 0.1 | 1.1289 | 0.207 | 0.00 |
+| AVBD, BDF2 (default) | 1 | 0 | 1.0037 | 0.997 | (rings) |
+| AVBD, BDF2 (default) | 1 | 0.1 | 1.0042 | 1.002 | 0.40 |
 
 Legend: over 10 s at 60 Hz. Period is the time between upper peaks over the law's 2 pi / (w
 sqrt(1 - z^2)), 1 is right; decay is the peaks' ratio per period over the law's exp(-z w T), 1 is
 right, below 1 damps too much; rest is how far the ball ends from its rest height, in mm, lower is
 better.
 
-Both cores keep the frequency at 1 Hz and both add damping, each exactly its implicit Euler's: a
+Both cores keep the frequency at 1 Hz, and by implicit Euler both add damping, exactly that method's: a
 spring of w h per step keeps 1 / sqrt(1 + (w h)^2) of its swing, which over a period of 1 Hz is
 0.92 at the soft step's substep of 1/240 s and 0.72 at AVBD's step of 1/60 s. At 5 Hz AVBD's period
 is 13% long and the swing keeps a fifth of what it should per period. A spring needs a step well
 under its period; AVBD's steps per frame (`avbdsteps=`) shorten it, as with its pendulum.
 
 The chain of 20 links with joints of 30 Hz, critically damped, stretches as it should, since the
-links' weight overpowers the springs: at most 86 mm per joint in the soft step and 53 mm in AVBD,
-and with the last link 100 times as heavy, 270 and 531 mm.
+links' weight overpowers the springs: at most 86 mm per joint in the soft step, 53 mm in AVBD by
+implicit Euler and 109 mm by BDF2, where AVBD at 960 Hz has 105 mm. With the last link 100 times as
+heavy it is 270, 531 and 638 mm, and 738 mm at 960 Hz.
 
 ---
 
@@ -1406,6 +1420,21 @@ chain, and given back by scaling the speeds. `restore=X` caps how much a step ma
 the chain's kinetic energy; past 0.2 nothing visible changed. The energy then stays, but not where it was: the chain
 swings on with the wrong motion, so this alone was not the answer.
 
+A step by BDF2 gives all of it back, without the cap. When a chain cracks like a whip, its last link
+goes from 6 to 19 rad/s within one step and the chain loses up to a quarter of its energy there, more
+than the cap returned. The cap stays for the other steps: the first one from rest loses as much energy
+as the chain has gained, and with all of it back the speed would be 1.4 times too high.
+
+| links | capped at 0.2 | all given back |
+|---|---:|---:|
+| 2 | -0.1 / -0.1 | -0.1 / -0.1 |
+| 5 | -18.7 / -55.2 | -0.04 / -0.04 |
+| 6 | -15.6 / -70.8 | -0.04 / -0.04 |
+| 10 | -3.0 / -16.0 | -0.02 / -0.02 |
+
+Legend: the energy's change over 10 s in % of what the chain can lose, the mean / the worst of 50 to 60
+starts up to 17 degrees apart per link, nearer 0 is better. The motion of the first seconds comes out the same.
+
 ---
 
 ### Joint trees by BDF2
@@ -1416,8 +1445,8 @@ many iterations to be worth it, so the tree is solved as one block: one Newton s
 bodies, from the leaves to the root and back, linear in its size. Four iterations (`free=4`) then
 cost less than ten body by body: 0.039 against 0.044 ms a frame at 20 links.
 
-Four is a compromise. The gaps of a chain with a far heavier end are wider than before (19 mm
-against 2), and chains of 5 or 6 equal links still lose about 10%; why is not known.
+Four is a compromise: the gaps of a chain with a far heavier end are wider than before (19 mm
+against 2).
 
 Chains that branch behave the same:
 
@@ -1439,22 +1468,37 @@ around an impact: a contact closing at more than 0.5 m/s (`impact=`) or a hinge 
 would carry the speed from before the impact on, so the whole tree takes a step of implicit Euler
 and BDF2 starts over. Without that test the energy rose by 11 to 48%.
 
-Links that touch each other move both ends of their contact at once, and each would close the whole
-overlap, so a contact inside a tree counts twice in its matrix. Neighbours on a joint never collide.
+Links that touch each other close a loop, which the elimination from the leaves to the root can't
+follow. Such a contact used to be left out of the coupling, so each link closed the whole overlap without
+seeing the other's move, and counting it twice in the matrix only made that milder. Now a tree with loops is
+solved as one matrix by Cholesky, storing each row from its first entry. Neighbours on a joint never collide.
+
+| scene, joints | left out | solved whole |
+|---|---:|---:|
+| 10 links folded over themselves, ball | 0.05 / 7.9 | 0.03 / 11.4 |
+| same, hinges | 1.04 / 40.7 | 0.06 / 0.9 |
+| 20 loose links into a pile, ball | 0.45 / 15.6 | 0.02 / 0.5 |
+| same, hinges | 0.38 / 6.2 | 0.14 / 2.4 |
+
+Legend: the most the energy rose above an earlier low, in % of the start's, the mean / the worst of 480
+starts (piles 240), lower is better. The one start at 11.4 falls to 0.3 with all the energy given back, above.
+
+It costs where links touch: the pile takes 0.30 ms a frame instead of 0.17, with hinges 0.33 instead of 0.27.
+Chains whose links don't touch each other cost the same.
 
 | scene, 60 Hz | soft step | touching body by body | default |
 |---|---:|---:|---:|
 | 10 links swung into the ground | 16.9 / 159 / 0.1 | 10.5 / 13 / 2.6 | 3.1 / 13 / 1.8 |
 | 5 links with a heavy end into 5 boxes | 15.5 / 129 / 0.2 | 4.7 / 12 / 15.8 | 4.8 / 12 / 0.2 |
 | a loose chain of 10 dropped | 10.8 / 67 / 0.3 | 0.2 / 8 / 0.2 | 0.3 / 8 / 0.3 |
-| 10 links folded over themselves | 22.4 / 55 / 1.1 | 2.1 / 8 / 0.0 | 2.8 / 9 / 0.0 |
-| 20 loose links into a pile | 53.0 / 170 / 0.0 | 24.9 / 21 / 0.3 | 11.4 / 21 / 1.6 |
-| the same pile, joined by hinges | 60.1 / 171 / 0.4 | 40.7 / 61 / 11.4 | 25.8 / 50 / 0.4 |
+| 10 links folded over themselves | 22.4 / 55 / 1.1 | 2.1 / 8 / 0.0 | 2.7 / 10 / 0.0 |
+| 20 loose links into a pile | 53.0 / 170 / 0.0 | 24.9 / 21 / 0.3 | 5.9 / 20 / 0.0 |
+| the same pile, joined by hinges | 60.1 / 171 / 0.4 | 40.7 / 61 / 11.4 | 22.2 / 48 / 0.1 |
 | 10 links over a box's edge | 14.5 / 18 / 0.1 | 0.9 / 6 / 0.5 | 0.9 / 7 / 0.1 |
 
 Legend: the worst joint gap in mm / the deepest overlap in mm / the most the energy rose above an
 earlier low, in % of the start's; lower is better for all three; means over 24 starts a little apart,
-10 s each. The means hide single runs: the pile of ball joints rose 33% from one start of the 24.
+10 s each.
 
 There is no exact motion for these. The soft step and AVBD at 960 Hz agree with each other and are
 the reference: of the five boxes the heavy chain hits, they knock down 3.7 and 3.5, the soft step at
@@ -1619,9 +1663,25 @@ nor the energy of the pile on ball joints, and the pile on hinges gained twice t
 Some bent piles in slop still swayed or slid on the face manifold. It is the lean that does it, not the
 slop: settling through the slop leans the pile by about 10 mm, one that starts at its rest depth stands
 still, and one with speculative contacts sways the same way when it starts bent by 10 mm. A lean of
-3 mm dies out. Why a large lean feeds the sway and a small one doesn't was not found.
+3 mm dies out.
 
-Correcting less of the old overlap a step stops it, so the contact alpha is 0.95 now:
+Friction feeds it. A pair that sticks is pulled back towards where it first held, by a stiffness that ramps up
+with the offset. Out of the pile's plane it carries nearly nothing, so while the pile barely moves the
+stiffness stays at its start. A larger lean moves the pile more as it settles, the stiffness ramps up, and
+somewhere between 1 and 3 times the start the pull turns the sway from dying out to growing, which ramps
+it further. No point lifts or slides until the sway is tens of mm.
+
+| friction's stiffness, contact alpha 0.90 | bent 1 mm | bent 10 mm |
+|---|---:|---:|
+| ramped (default) | 0.00 | 24 |
+| held at its start | 0.00 | 0.02 |
+| held at 3 times its start | 8.5 | 10 |
+| held at 10 times its start | 45 | 47 |
+
+Legend: how far the top of 20 rows swings during the 6th second at 50 iterations, speculative, face manifold,
+in mm, lower is better.
+
+Correcting less of the old overlap a step stops it for these leans, so the contact alpha is 0.95 now:
 
 | slop, face, bent by 1 mm | 0.90 | 0.93 | 0.95 (default) | 0.97 |
 |---|---:|---:|---:|---:|
@@ -1652,8 +1712,9 @@ the cap manifold. The free fall, slopes, slides, spins, rolling, bounces, tippin
 same, and so do the chains that touch things, over 240 to 480 starts of the tangled ones. A box 0.5 m deep
 still comes out without a jump.
 
-One older fault showed on the way: a hanging chain of hinges folded over itself gains more than 10% energy
-in 1 to 2% of its starts, and up to 41%, whatever the contact alpha.
+It doesn't cover every lean. At 10 iterations 20 rows come to rest even when bent by 100 mm, but at 50
+iterations they keep swaying by 10 mm when bent by 20 mm or more, and 30 rows at 10 iterations by 2 to 36
+mm. Holding friction's stiffness at its start stops the first of these, not the second, and is not built.
 
 ---
 
@@ -1677,9 +1738,10 @@ Each run shows the CPU time it took, contacts and solver together, on one core. 
 recorded several scenes at a time, which slows each by about half, so the times come from a second
 pass that runs alone.
 
-Two things the longer runs showed are open: bent piles in slop mode, above, and the chain on
-springs with an end 100 times heavier, whose gap after 30 s is 405 mm where AVBD at 960 Hz has 35 mm
-and implicit Euler at 60 Hz 138 mm. BDF2 seems not to suit those springs.
+Two things the longer runs seemed to show were one fault and one misreading. Bent piles in slop mode are
+fixed, above. The chain on springs with an end 100 times heavier ended at a gap of 405 mm where 960 Hz has
+35 mm, but its motion is chaotic: it follows 3840 Hz for about 10 s, and after that the gap swings to
+400 to 600 mm at any rate, so one instant says nothing.
 
 ---
 

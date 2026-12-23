@@ -41,14 +41,18 @@ namespace {
   bool quick  = false;
   bool frozen = false; // "frozen": the stack's contacts kept from its first frame
 
-  // How contacts keep resting shapes in touch: speculative points within a reach, solved to
-  // touching (Box2D v3), or touching points only, solved to a slop of overlap (Box2D v2).
+  // How contacts keep resting shapes in touch: points within a reach, solved to touching, or to a
+  // slop of overlap (Box2D v3's two together). The slop needs the reach too: boxes that fall
+  // together touch at a gap of exactly 0, which without it is no contact, so the ones above fell
+  // into the first to land, by 0.4 m in a pyramid of 21 rows, and one of 25 blew apart.
   struct contact_mode {
     const char *name;
     fp64        reach, slop;
   };
-  const contact_mode modes[2] = { { "speculative", speculative, 0 }, { "slop", 0, linear_slop } };
-  contact_mode       mode     = modes[0];
+  const contact_mode modes[2] = {
+    { "speculative", speculative, 0 }, { "slop", speculative, linear_slop }
+  };
+  contact_mode mode = modes[0];
 
   // Options from the arguments for experiments: substeps=N, hertz=X, damping=X, notwist for the
   // soft step, iterations=N, params=..., post and the rest for AVBD.
