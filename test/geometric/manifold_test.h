@@ -670,20 +670,24 @@ namespace styx {
             // unclipped, so its points are only counted).
             {
               const manifold_history h = manifold_history_of( m, x, y );
-              cap_manifold_options   variants[4];
-              variants[0].clip_stop  = true;
-              variants[1].far_pick   = far_pick_jolt;
-              variants[2].far_pick   = far_pick_box3d;
-              variants[3].pick_keep  = 0.95;
-              variants[3].still_move = 0;
-              for( uint32 v = 0; v < 4; ++v ) {
-                const manifold_res o =
-                  cap_manifold( x, y, scratch, margin, vec3( 0, 0, 0 ), h, variants[v] );
+              cap_manifold_options   variants[5];
+              variants[0].clip_stop   = true;
+              variants[1].far_pick    = far_pick_jolt;
+              variants[2].far_pick    = far_pick_box3d;
+              variants[3].pick_keep   = 0.95;
+              variants[3].still_move  = 0;
+              variants[4].rough_limit = 0; // always the cap
+              variants[4].still_move  = 0;
+              for( uint32 v = 0; v < 5; ++v ) {
+                const manifold_res o = cap_manifold(
+                  x, y, scratch, margin, vec3( 0, 0, 0 ), v < 4 ? h : manifold_history(),
+                  variants[v]
+                );
                 CHECK( ( o.count == 0 ) == ( m.count == 0 ) );
                 CHECK( o.count <= 4 );
                 if( v > 0 && m.contact.converged ) {
                   const fp64 scale = 1 + len( x.position ) + len( y.position );
-                  const fp64 eo    = point_error( x, y, o, margin, scale, false );
+                  const fp64 eo    = point_error( x, y, o, margin, scale, v == 4 );
                   worst            = eo > worst ? eo : worst;
                 }
               }
@@ -899,7 +903,9 @@ namespace styx {
       const shape      ground = make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 5, 0.5, 5 ) );
       xor_shift::Rng32 rng( 91 );
       uint32           missed = 0;
-      for( int i = 0; i < 20; ++i ) {
+      for( int i = 0; i < 40; ++i ) { // the second half with faces for caps
+        cap_manifold_options options;
+        options.rough_limit   = i < 20 ? 0 : i < 30 ? 0.003 : 1e-12;
         const hull_data *h    = round_hull( rng, 64, a );
         const vec3       axis = random_point( rng, 1 );
         const quat       from = random_rotation( rng );
@@ -907,8 +913,9 @@ namespace styx {
         for( int f = 0; f < 200; ++f ) {
           const shape s =
             make_hull( vec3( 0, i % 2 ? 0.47 : 0.42, 0 ), turn( axis, 0.02 * f ) * from, h );
-          const manifold_res m    = cap_manifold( ground, s, scratch, 0.01, vec3( 0, 0, 0 ), last );
-          fp64               deep = 1e300;
+          const manifold_res m =
+            cap_manifold( ground, s, scratch, 0.01, vec3( 0, 0, 0 ), last, options );
+          fp64 deep = 1e300;
           for( uint32 k = 0; k < m.count; ++k ) {
             deep = std::fmin( deep, m.points[k].distance );
           }
@@ -952,25 +959,148 @@ namespace styx {
             }
           }
         }
-        const vec3         to( 0, -1, 0 );
-        const quat         q = turn( cross( down, to ), std::acos( dot( down, to ) ) );
-        const shape        s = make_hull( vec3( 0, height - 1e-4, 0 ), q, h );
-        const manifold_res m = cap_manifold( ground, s, scratch );
-        for( int d = 0; d < 32; ++d ) {
-          const vec3 way( std::cos( d * 0.19634954 ), 0, std::sin( d * 0.19634954 ) );
-          fp64       most = -1;
-          for( uint32 k = 0; k < m.count; ++k ) {
-            if( m.points[k].distance < 0 ) {
-              most = std::fmax( most, dot( m.points[k].point_b, way ) );
+        const vec3  to( 0, -1, 0 );
+        const quat  q = turn( cross( down, to ), std::acos( dot( down, to ) ) );
+        const shape s = make_hull( vec3( 0, height - 1e-4, 0 ), q, h );
+        for( int r = 0; r < 3; ++r ) { // the cap, and its face when smooth or always
+          cap_manifold_options options;
+          options.rough_limit = r == 0 ? 0 : r == 1 ? 0.003 : 1e-12;
+          const manifold_res m =
+            cap_manifold( ground, s, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+          for( int d = 0; d < 32; ++d ) {
+            const vec3 way( std::cos( d * 0.19634954 ), 0, std::sin( d * 0.19634954 ) );
+            fp64       most = -1;
+            for( uint32 k = 0; k < m.count; ++k ) {
+              if( m.points[k].distance < 0 ) {
+                most = std::fmax( most, dot( m.points[k].point_b, way ) );
+              }
             }
-          }
-          if( most <= 0 ) {
-            ++tipping;
-            break;
+            if( most <= 0 ) {
+              ++tipping;
+              break;
+            }
           }
         }
       }
       CHECK( tipping == 0 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    inline bool same_manifold( const manifold_res &x, const manifold_res &y ) {
+      bool same = x.count == y.count && len( x.normal - y.normal ) == 0;
+      for( uint32 k = 0; same && k < x.count; ++k ) {
+        same = x.points[k].distance == y.points[k].distance &&
+               len( x.points[k].point_a - y.points[k].point_a ) == 0 &&
+               len( x.points[k].point_b - y.points[k].point_b ) == 0;
+      }
+      return same;
+    }
+
+    // A hull on a box and one on another hull, in each of the four storages, with faces for caps:
+    // the points lie on both shapes and hold the deepest one.
+    TEST_CASE( "cap manifold: a smooth face stands for its hull's cap" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 24 );
+      xor_shift::Rng32   rng( 93 );
+      fp64               worst = 0;
+      uint32             faces = 0, touching = 0;
+      for( int i = 0; i < 400; ++i ) {
+        const usize mark = a.pos();
+        shape       s[2];
+        for( int k = 0; k < 2; ++k ) {
+          vec3 pts[24];
+          for( int j = 0; j < 24; ++j ) {
+            pts[j] = random_point( rng, 0.5 );
+          }
+          const vec3 at   = random_point( rng, 0.45 );
+          const quat turn = random_rotation( rng );
+          switch( ( i >> k ) & 3 ) {
+            case 0: {
+              s[k] = make_hull( at, turn, make_hull_data( pts, 24, a, a ).hull );
+            } break;
+            case 1: {
+              s[k] = make_hull( at, turn, make_polygon_hull( pts, 24, a, a ).hull );
+            } break;
+            case 2: {
+              s[k] = make_hull(
+                at, turn, convert_hull_dataf( *make_hull_data( pts, 24, a, a ).hull, a )
+              );
+            } break;
+            default: {
+              s[k] = make_hull(
+                at, turn, convert_polygon_hullf( *make_polygon_hull( pts, 24, a, a ).hull, a )
+              );
+            } break;
+          }
+        }
+        if( i % 5 == 0 ) {
+          s[1] = make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 2, 0.3, 2 ) );
+        }
+        cap_manifold_counts  counts;
+        cap_manifold_options options;
+        options.rough_limit = i % 2 == 0 ? 0.003 : 1e-12;
+        options.counts      = &counts;
+        const manifold_res m =
+          cap_manifold( s[0], s[1], scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+        if( m.count > 0 && m.contact.converged ) {
+          worst = std::fmax( worst, point_error( s[0], s[1], m, 0.01, 2 ) );
+          faces += counts.planes_a == 1 ? 1 : 0;
+          ++touching;
+        }
+        a.pop( a.pos() - mark );
+      }
+      CHECK( worst < 1e-6 );
+      CHECK( touching > 200 );
+      CHECK( faces > touching / 2 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // Where a face alone would hold the hull badly it gives its cap as before, bit for bit: a side
+    // of several faces nearly in a plane, a split face's pieces, a hull without gaps.
+    TEST_CASE( "cap manifold: a rough face gives the cap" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const shape      ground = make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 5, 0.5, 5 ) );
+      xor_shift::Rng32 rng( 94 );
+      vec3             pts[64];
+      for( int i = 0; i < 60; ++i ) {
+        const int kind = i % 3;
+        for( int j = 0; j < 64; ++j ) {
+          vec3 p = random_point( rng, 0.5 );
+          if( kind == 1 ) { // a prism of 32 sides, standing
+            const fp64 t = 2 * M_PI * ( j / 2 ) / 32;
+            p            = vec3( 0.5 * std::cos( t ), j % 2 ? 0.5 : -0.5, 0.5 * std::sin( t ) );
+          } else {
+            p.y = ( j % 2 ? 0.5 : -0.5 ) + rng.drand( -0.001, 0.001 );
+          }
+          pts[j] = p;
+        }
+        const hull_data_placed made = make_hull_data( pts, 64, a, a );
+        hull_data              h    = *made.hull;
+        if( kind == 2 ) {
+          h.face_gap = nullptr;
+        }
+        fp64 low = 0;
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          low = std::fmin( low, h.y[v] );
+        }
+        const shape          s = make_hull( vec3( 0, -low - 0.001, 0 ), quat::identity(), &h );
+        cap_manifold_counts  counts;
+        cap_manifold_options options;
+        options.rough_limit = kind == 2 ? 1e-12 : 0.005;
+        const manifold_res m =
+          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+        CHECK( m.count > 0 );
+        cap_manifold_options cap_only;
+        cap_only.rough_limit = 0;
+        const manifold_res cap =
+          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), cap_only );
+        CHECK( same_manifold( m, cap ) );
+        if( kind == 0 ) { // and the limit is what decides
+          options.rough_limit = 1e-12;
+          options.counts      = &counts;
+          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+          CHECK( counts.planes_a == 1 );
+        }
+      }
       CHECK( scratch.pos() == 0 );
     }
   } // namespace manifold_test

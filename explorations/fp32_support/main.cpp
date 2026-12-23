@@ -102,7 +102,9 @@ namespace {
     for( int k = 0; k < 27; ++k ) {
       r->starts[k] = h.starts[k];
     }
-    r->volume = h.volume;
+    r->volume     = h.volume;
+    r->mean_width = h.mean_width;
+    r->face_gap   = h.face_gap;
     return r;
   }
 

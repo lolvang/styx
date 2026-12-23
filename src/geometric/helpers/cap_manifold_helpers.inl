@@ -907,6 +907,105 @@ namespace styx {
         }
       }
 
+      // The face of a solid hull core facing l (local, length 1), when that face alone can stand
+      // for the hull's cap; count is 0 when it can't: a corner outside the face lies nearer its
+      // plane than limit times the hull's mean width and within the slab's depth w (face_gap), l is
+      // steep to the face, the hull has no gaps, or the core is no hull. Its points are pushed to
+      // scratch.
+      inline manifold_feature smooth_face(
+        const shape &s, const vec3 &l, fp64 w, fp64 limit, mem::arena_ref scratch
+      ) {
+        const usize      mark  = scratch.pos();
+        const fp32      *gap   = nullptr;
+        fp64             width = 0;
+        manifold_feature f;
+        f.count = 0;
+        switch( s.core.type ) {
+          case shape_hull: {
+            const hull_data &h = *s.core.params.hull.data;
+            gap                = h.face_gap;
+            width              = h.mean_width;
+            f                  = hull_feature( h, s.core, l, scratch );
+          } break;
+          case shape_polygon_hull: {
+            const polygon_hull &h = *s.core.params.polygon_hull.data;
+            gap                   = h.face_gap;
+            width                 = h.mean_width;
+            f                     = hull_feature( h, s.core, l, scratch );
+          } break;
+          case shape_hullf: {
+            const hull_dataf &h = *s.core.params.hullf.data;
+            gap                 = h.face_gap;
+            width               = h.mean_width;
+            f                   = hull_feature( h, s.core, l, scratch );
+          } break;
+          case shape_polygon_hullf: {
+            const polygon_hullf &h = *s.core.params.polygon_hullf.data;
+            gap                    = h.face_gap;
+            width                  = h.mean_width;
+            f                      = hull_feature( h, s.core, l, scratch );
+          } break;
+          default: {
+            return f;
+          }
+        }
+        bool smooth = gap != nullptr && f.count >= 3 && dot( f.normal, l ) >= 0.1;
+        if( smooth ) {
+          const fp64 g = gap[f.face];
+          smooth       = g >= limit || g * width >= w;
+        }
+        if( !smooth ) {
+          f.count = 0;
+          scratch.pop( scratch.pos() - mark );
+        }
+        return f;
+      }
+
+      // A face as a cap: its plane, its edges, and its corners as the outline. Corners below the
+      // slab's floor stay; the clip where the gap passes the margin cuts there.
+      inline cap face_cap(
+        const manifold_feature &face, const cap_frame &fl, mem::arena_ref scratch
+      ) {
+        const uint32 n = face.count;
+        cap          c;
+        c.room       = n;
+        c.count      = n;
+        c.points     = scratch.push_array<vec3>( n );
+        c.planes     = 1;
+        c.plane      = scratch.push_array<cap_plane>( 1 );
+        c.edges      = n;
+        c.edge       = scratch.push_array<vec3>( 2 * n );
+        c.vertex     = scratch.push_array<bool>( n );
+        c.ring_first = 0;
+        c.ring_count = n;
+        c.plane[0]   = height_plane( fl, face.normal, face.points[0] );
+        for( uint32 k = 0; k < n; ++k ) {
+          c.points[k] = on_plane( fl, face.points[k] );
+          c.vertex[k] = true;
+        }
+        for( uint32 k = 0; k < n; ++k ) {
+          c.edge[2 * k]     = c.points[k];
+          c.edge[2 * k + 1] = c.points[k + 1 < n ? k + 1 : 0];
+        }
+        return c;
+      }
+
+      // The cap of s facing e at depth w; its face instead where that is smooth, with
+      // rough_limit above 0 (cap_manifold_options).
+      inline cap face_or_cap(
+        const shape &s, const vec3 &e, fp64 w, const cap_frame &f, fp64 rough_limit,
+        mem::arena_ref scratch
+      ) {
+        if( rough_limit > 0 ) {
+          const manifold_feature face =
+            smooth_face( s, rotate( e, conj( s.rotation ) ), w, rough_limit, scratch );
+          if( face.count > 0 ) {
+            return face_cap( face, local_frame( s, f ), scratch );
+          }
+        }
+        return make_cap( s, e, w, f, scratch );
+      }
+
       // A's lower surface over ( u, v ): the highest of its planes; B's upper: the lowest.
       inline fp64 cap_lower( const cap &a, fp64 u, fp64 v ) {
         fp64 z = -1e300;
@@ -1509,8 +1608,9 @@ namespace styx {
         w                   = margin + ra + rb - core_gap + tol;
         start               = scratch.pos();
         f                   = make_frame( res.contact.point_b, n );
-        ca                  = make_cap( ma, -n, w, f, scratch );
-        cb                  = make_cap( mb, n, w, f, scratch );
+        const fp64 rough    = wk.options->rough_limit;
+        ca                  = face_or_cap( ma, -n, w, f, rough, scratch );
+        cb                  = face_or_cap( mb, n, w, f, rough, scratch );
       }
 
       // The outlines on the contact plane.

@@ -341,6 +341,7 @@ namespace {
     h->vertex_first      = vf;
     h->vertex_neighbours = vn;
     h->vertex_across     = nullptr; // the apexes change the faces
+    h->face_gap          = nullptr;
     h->vertex_count      = v2;
     h->padded_count      = p2;
     h->face_count        = f2;

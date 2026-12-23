@@ -2182,7 +2182,9 @@ namespace styx {
       for( int k = 0; k < 27; ++k ) {
         r->starts[k] = h.starts[k];
       }
-      r->volume = h.volume;
+      r->volume     = h.volume;
+      r->mean_width = h.mean_width;
+      r->face_gap   = h.face_gap;
       return r;
     }
 
@@ -2223,6 +2225,8 @@ namespace styx {
       r->face_padded_count = h.face_padded_count;
       r->dimension         = h.dimension;
       r->volume            = h.volume;
+      r->mean_width        = h.mean_width;
+      r->face_gap          = h.face_gap;
       return r;
     }
 

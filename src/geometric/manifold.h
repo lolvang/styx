@@ -213,6 +213,14 @@ namespace styx {
       // Each pick of the reduction favours the candidates nearest last frame's points (within
       // warm_reach), which a new point displaces only when better by more than 1 / pick_keep.
       fp64 pick_keep = 0;
+      // A hull gives the face along the normal instead of its cap, unless the face is rough: a
+      // corner outside it lies nearer its plane than this share of the hull's mean width
+      // (face_gap, shape.h) and within the manifold's reach. A face costs far less than the cap of
+      // a hull of many corners; a rough one alone, one of several nearly in a plane, holds the hull
+      // badly. A higher limit gives more caps: slower and safer. A hull without gaps, the pieces
+      // of a split face and a face seen nearly edge on give the cap. 0 turns the choice off:
+      // always the cap.
+      fp64 rough_limit = 0.003;
       // Where to add the counts; none when null.
       cap_manifold_counts *counts = nullptr;
     };

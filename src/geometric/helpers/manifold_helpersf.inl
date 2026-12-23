@@ -25,6 +25,7 @@ namespace styx {
             ( h.face_count > 0 &&
               dot( vec3( h.nx[best], h.ny[best], h.nz[best] ), l ) >= feature_cos ) )
         ) {
+          f.face      = best;
           uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
           if( temp_feature_facef != nullptr ) {
             const temp_feature_face_res r = temp_feature_facef( h, best, ids );
@@ -64,6 +65,7 @@ namespace styx {
           ( h.dimension == 3 || dot( polygon_normal( h, best ), l ) >= feature_cos )
         ) {
           const uint32 b = h.face_first[best];
+          f.face         = best;
           f.count        = h.face_first[best + 1] - b;
           f.normal       = polygon_normal( h, best );
           f.points       = scratch.push_array<vec3>( f.count );

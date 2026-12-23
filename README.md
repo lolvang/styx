@@ -1335,6 +1335,13 @@ is the reference, so a contact spread over several faces of a hull, such as a ro
 or a box side with noise on it, keeps all of it. Points and spheres have no cap; with one of them
 the result is `manifold`'s.
 
+A cap of a hull of many corners costs several times a face, and most of the time the face alone
+would do. So a hull gives its face along the contact normal in place of its cap, unless the face is
+rough: another corner lies nearer the face's plane than `rough_limit` of the hull's mean width, and
+within the manifold's reach. Each of the two shapes is decided on its own, from `face_gap`, which
+the hull builders store per face. Pieces of a split face and hulls without `face_gap` always give
+the cap. A higher limit gives more caps, slower and safer; 0 always gives the cap.
+
 ```cpp
 struct cap_manifold_options {
   bool                 prune_planes  = true; // clip only by the plane pairs that can cut
@@ -1351,6 +1358,8 @@ struct cap_manifold_options {
   bool                 clip_stop     = false; // Box3D: no more clips below 3 corners
   fp64                 pick_keep     = 0;     // above 0: Box3D's hysteresis on each pick instead
                                               // of the warm choice
+  fp64                 rough_limit   = 0.003; // a face with a corner nearer its plane than this
+                                              // share of the hull's size gives the cap; 0: all do
   cap_manifold_counts *counts        = nullptr; // sums of the caps' sizes, for measuring
 };
 

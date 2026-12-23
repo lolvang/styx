@@ -3641,6 +3641,9 @@ int main( int argc, char **argv ) {
     if( std::strcmp( argv[i], "deep" ) == 0 ) {
       contact_overrides.cap.candidates = cap_candidates_deep;
     }
+    if( std::strncmp( argv[i], "rough=", 6 ) == 0 ) {
+      contact_overrides.cap.rough_limit = std::atof( argv[i] + 6 );
+    }
     if( std::strncmp( argv[i], "touch=", 6 ) == 0 ) {
       contact_overrides.cap.touch_tilt = std::atof( argv[i] + 6 );
     }
