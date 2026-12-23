@@ -3651,6 +3651,12 @@ int main( int argc, char **argv ) {
     if( std::strncmp( argv[i], "toucharea=", 10 ) == 0 ) {
       contact_overrides.cap.touch_area = std::atof( argv[i] + 10 );
     }
+    if( std::strncmp( argv[i], "points=", 7 ) == 0 ) {
+      contact_overrides.cap.point_limit = uint32( std::atoi( argv[i] + 7 ) );
+    }
+    if( std::strncmp( argv[i], "carry=", 6 ) == 0 ) {
+      contact_overrides.cap.carry_sink = std::atof( argv[i] + 6 );
+    }
     if( std::strncmp( argv[i], "deep=", 5 ) == 0 ) {
       contact_overrides.cap.candidates = cap_candidates_deep;
       contact_overrides.cap.deep_share = std::atof( argv[i] + 5 );

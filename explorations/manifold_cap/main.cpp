@@ -89,12 +89,15 @@ namespace {
   // The settings the scenes change, and the counts the library adds to; warm holds the frame
   // before's points where a scene gives them (count 0: none).
   // The scenes before the matrix ran without the pose shortcut and the warm query, and still do.
-  // Every scene measures the cap itself: no hull gives a face for it.
+  // Every scene measures the cap itself: no hull gives a face for it. Its README was measured
+  // with 4 points and the touch_tilt of then, which stay so its numbers can be compared.
   cap_manifold_options no_shortcut() {
     cap_manifold_options o;
     o.still_move  = 0;
     o.warm_query  = false;
     o.rough_limit = 0;
+    o.point_limit = 4;
+    o.touch_tilt  = 0.005;
     return o;
   }
   cap_manifold_options cap_options = no_shortcut();
@@ -913,6 +916,8 @@ namespace {
       sets[k].cap              = k >= 2 && k != 11 && k != 13 && k != 18 && k < 20;
       sets[k].warm             = k >= 3;
       sets[k].capo.rough_limit = 0; // the cap itself, as when its README was measured
+      sets[k].capo.point_limit = 4;
+      sets[k].capo.touch_tilt  = 0.005;
     }
     const fp64 deg             = 3.141592653589793 / 180;
     sets[0].name               = "face";
@@ -1457,10 +1462,12 @@ namespace {
     const int            reps      = small ? 2 : 10;
     const fp64           gaps[]    = { 0.002, 0.02, 0.2, 2 };
     const int            gap_count = 4;
-    cap_manifold_options warm_o, cold_o;
-    cold_o.warm_query  = false;
-    warm_o.rough_limit = 0;
-    cold_o.rough_limit = 0;
+    cap_manifold_options warm_o;
+    warm_o.rough_limit          = 0;
+    warm_o.point_limit          = 4;
+    warm_o.touch_tilt           = 0.005;
+    cap_manifold_options cold_o = warm_o;
+    cold_o.warm_query           = false;
     static shape            lifted[gap_count][128];
     static manifold_history hist[128];
     static scene_frames     f;

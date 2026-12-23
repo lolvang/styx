@@ -68,7 +68,9 @@ rollingreach=X           the longest lever a point counts with in AVBD's rolling
 stickreach=X             how near the friction centre AVBD's sticking anchors must stay, m (default 0.01)
 seeds=N                  the sets of random hulls in `manifolds` (default 20, the pit half as many)
 manifold=face|cap        the manifold of the scenes that run on one only (default cap)
-touch=X toucharea=X      the cap manifold's touch_tilt and touch_area (default 0.005 and 0.01; touch=0 is off)
+touch=X toucharea=X      the cap manifold's touch_tilt and touch_area (default 0.003 and 0.01; touch=0 is off)
+points=N carry=X         the cap manifold's point_limit (default 7; 4 to 7) and carry_sink (default 0.0001);
+                         points=4 touch=0.005 is the cap manifold the tables here were measured with
 rough=X                  the cap manifold's rough_limit (default 0.005): hulls give a face where it is smooth;
                          0 always the cap, as when the tables here were measured
 dropgap=X dropwait=X     `grow`: mm above the stack (default 30), and s between the boxes (default 2)
@@ -485,7 +487,8 @@ the older sections that say "face manifold" were measured on it; `manifold=face`
 
 Since later on 2026-12-23 the cap manifold decides for each hull: its face along the contact normal where that is
 smooth, its cap where another corner lies nearer the face's plane than 0.5 % of the hull's size (`rough_limit`,
-`rough=X` here). The tables above, and those of the stacks below, have every hull give its cap. Boxes, prisms and the
+`rough=X` here). This section and the next were measured with 4 points per manifold (`points=4 touch=0.005`); "The
+points that carry" has today's. The tables above, and those of the stacks below, have every hull give its cap. Boxes, prisms and the
 noisy boxes behave the same either way, and their stacks grow exactly as high.
 
 The limit is a trade between uneven sides and speed. Boxes with sides uneven by 1 and 4 mm (`rough`), dropped one at a
@@ -550,7 +553,87 @@ in brackets the sets where one moved over 10 mm; lower is better:
 
 On the soft step the face manifold drops every stack of five, and the cap holds them. But alone on flat ground the
 uneven boxes creep on the cap, 2 to 6 mm a second with the soft step, and much less on the face manifold. It is
-the cap that does it, not the choice between face and cap. Not looked into yet.
+the cap that does it, not the choice between face and cap.
+
+---
+
+### The points that carry
+
+The creep came from the choice of the four points. They were picked by area among all that count as touching, and on a box
+uneven by 4 mm nearly every corner of the side did, also those hanging 3 to 4 mm above the ground. When the corners that
+carry the box dropped out it tipped, sank about 2 mm, was pushed up again and landed a little to the side. The box that
+crept the furthest repeated the same six frames.
+
+Three ways were tried. Counting fewer points as touching (`touch=0.0015`) stops much of it, but the soft step's stacks fall
+earlier. Giving the places to the three points that carry stops the creep of single boxes, but stacks of uneven boxes fall
+at 6 to 9: the three often span only a narrow triangle. Keeping the four and adding the carrying ones they miss does both,
+and is the default since 2026-12-23: up to 7 points, with touch_tilt at 0.003.
+
+Stood: the boxes before the drop that ended the stack, the mean of 40, higher is better. "Before" is `points=4
+touch=0.005`; the next columns are the default with that many points at most:
+
+| stack | solver | before | 4 | 5 | 6 | 7, the default |
+|---|---|---:|---:|---:|---:|---:|
+| noisy boxes | soft step | 18.0 | 15.1 | 18.3 | 18.6 | 18.7 |
+| boxes, 1 mm | soft step | 15.2 | 11.2 | 14.2 | 17.9 | 17.4 |
+| boxes, 4 mm | soft step | 16.0 | 13.7 | 16.5 | 16.1 | 16.1 |
+| noisy boxes | AVBD | 34.5 | 34.7 | 34.8 | 34.8 | 34.8 |
+| boxes, 1 mm | AVBD | 17.5 | 19.8 | 17.0 | 22.8 | 23.1 |
+| boxes, 4 mm | AVBD | 12.4 | 16.4 | 14.7 | 18.1 | 18.3 |
+
+The furthest any hull got in 10 s, the mean over 40 sets (20 for the pits), mm, lower is better:
+
+| scene | solver | before | 4 | 5 | 6 | 7, the default |
+|---|---|---:|---:|---:|---:|---:|
+| stack of 5, 1 mm | soft step | 7.7 | 5.7 | 10 | 0.6 | 0.2 |
+| stack of 5, 4 mm | soft step | 33 | 8.1 | 9.1 | 1.4 | 1.7 |
+| row of 8, 1 mm | soft step | 24 | 24 | 14 | 1.0 | 0.7 |
+| row of 8, 4 mm | soft step | 56 | 30 | 14 | 0.8 | 0.8 |
+| pit of 48 | soft step | 7.3 | 4.9 | 65 | 1.2 | 1.6 |
+| pit of 48, uneven boxes | soft step | 148 | 45 | 62 | 1.0 | 3.8 |
+| stack of 5, 1 mm | AVBD | 27 | 6.8 | 6.6 | 1.3 | 0.6 |
+| stack of 5, 4 mm | AVBD | 44 | 9.7 | 7.2 | 1.5 | 1.4 |
+| row of 8, 1 mm | AVBD | 9.4 | 8.4 | 3.8 | 0.3 | 0.3 |
+| row of 8, 4 mm | AVBD | 11 | 7.0 | 2.7 | 0.2 | 0.2 |
+| pit of 48 | AVBD | 111 | 272 | 260 | 257 | 227 |
+| pit of 48, uneven boxes | AVBD | 312 | 176 | 277 | 283 | 251 |
+
+One thing is worse: AVBD's pit of every kind creeps further. All its pits creep, from the friction (next section), and how
+far changes with anything, but it was the lowest of all before. Six points do nearly as well as seven, five don't.
+
+About 40 % of the touching pairs in a pit of random hulls get more than 4 points, 4.5 a pair in the mean instead of 3.8. Looking
+only among the points that count as touching gives hardly fewer, and the soft step's stacks of uneven boxes then fall at 10.
+
+The touching limit, with 7 points. Stood as above, soft step and AVBD; recomputed: the pairs a frame that can't reuse last
+frame's points in settled pits of 100 random hulls, the mean of 40 pits, lower is better:
+
+| touch | noisy | 1 mm | 4 mm | recomputed, soft step | recomputed, AVBD |
+|---|---:|---:|---:|---:|---:|
+| 0.0015 | 16.4, 35.2 | 17.1, 24.3 | 17.1, 20.2 | 8.7 | 72 |
+| 0.002 | 16.9, 35.8 | 17.3, 23.6 | 17.0, 19.8 | 8.8 | 69 |
+| 0.003, the default | 18.7, 34.8 | 17.4, 23.1 | 16.1, 18.3 | 5.9 | 66 |
+| 0.004 | 19.1, 34.6 | 17.1, 23.4 | 15.3, 17.4 | 4.4 | 67 |
+| 0.005 | 18.5, 34.4 | 16.6, 23.4 | 14.7, 17.4 | 6.1 | 68 |
+| before: 4 points, 0.005 | 18.0, 34.5 | 15.2, 17.5 | 16.0, 12.4 | 7.0 | 67 |
+
+What it costs, with the 100 moving bodies of the sections before, before and with the default: us per step, the mean over 20
+pits on pinned cores, lower is better. Step is everything, the contact queries and the search for pairs too.
+
+| scene | solver | points | solver | step | step, change |
+|---|---|---:|---:|---:|---:|
+| boxes, moving | soft step | 104 -> 126 | 59 -> 62 | 272 -> 299 | +10 % |
+| boxes, moving | AVBD | 100 -> 124 | 143 -> 148 | 347 -> 380 | +9 % |
+| random hulls, moving | soft step | 766 -> 781 | 64 -> 74 | 1100 -> 1135 | +3 % |
+| random hulls, moving | AVBD | 698 -> 751 | 164 -> 178 | 1117 -> 1192 | +7 % |
+| boxes, settled | soft step | 29 -> 36 | 79 -> 82 | 188 -> 200 | +7 % |
+| boxes, settled | AVBD | 61 -> 78 | 176 -> 182 | 329 -> 356 | +8 % |
+| random hulls, settled | soft step | 51 -> 59 | 100 -> 116 | 278 -> 306 | +10 % |
+| random hulls, settled | AVBD | 328 -> 381 | 228 -> 246 | 756 -> 833 | +10 % |
+
+Five pits at a time the change goes from 0 to 19 %, so take it as 3 to 10 % and not closer.
+
+With `points=4 touch=0.005` in the new code the step takes 1 to 3 % more than before: the price of the room for 7 points
+alone.
 
 ---
 

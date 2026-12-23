@@ -67,7 +67,7 @@ namespace solver {
     uint32    a, b;
     vec3      normal; // from A towards B
     uint32    count;
-    row_point p[4];
+    row_point p[manifold_point_room];
     fp64      friction, restitution;
     softness  soft;
     // friction at the centre, Box3D's: its tangents, and as a point's per tangent

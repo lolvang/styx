@@ -407,6 +407,8 @@ namespace {
   ) {
     out.early  = 0;
     out.frames = 0;
+    cap_manifold_options four; // manifold_area() below takes at most 4 points
+    four.point_limit = 4;
     for( uint32 i = 0; i < nq; ++i ) {
       const shape a{ vec3( 0, 0, 0 ), qs[i].ra, cores[qs[i].a] };
       const shape b{ qs[i].offset, qs[i].rb, cores[qs[i].b] };
@@ -417,7 +419,7 @@ namespace {
       uint32 frames = 0;
       out.m[i]      = settled_manifold( a, b, scratch, out.h[i], frames );
       out.frames    = frames > out.frames ? frames : out.frames;
-      out.cap[i]    = cap_manifold( a, b, scratch );
+      out.cap[i] = cap_manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), four );
       scratch.reset();
     }
   }

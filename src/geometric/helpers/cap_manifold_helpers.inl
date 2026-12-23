@@ -1493,9 +1493,10 @@ namespace styx {
         uint32 seed[4];
         uint32 s = 0;
         {
+          // The first 4 only: those after were added for the weight, not chosen to span.
           // Per old point the nearest candidate within the tolerance, in either shape's space: the
           // old point is put where it is now on each shape (a turn keeps distances).
-          for( uint32 j = 0; j < history.count; ++j ) {
+          for( uint32 j = 0; j < history.count && j < 4; ++j ) {
             const vec3 wa   = a.position + rotate( history.point_a[j], a.rotation );
             const vec3 wb   = b.position + rotate( history.point_b[j], b.rotation );
             fp64       best = reach * reach;
@@ -1571,6 +1572,8 @@ namespace styx {
         vec3                       *cand = nullptr;
         fp64                       *cza  = nullptr;
         const shape                *sa = nullptr, *sb = nullptr; // the shapes as given
+        uint32                      wide[4] = {}; // the points that span the most of all, when
+        uint32                      wides   = 0;  // touching_first() looked for them
         fp64                        margin  = 0;
         const manifold_history     *history = nullptr;
         const cap_manifold_options *options = nullptr;
@@ -1965,7 +1968,7 @@ namespace styx {
       // further out, and its centre of mass had nothing under it. On a nearly flat side the points
       // in the air are a hair's tilt from touching, and count as touching.
       inline uint32 touching_first(
-        manifold_point *pts, uint32 np, const vec3 &n, const cap_frame &f, const cap_work &wk
+        manifold_point *pts, uint32 np, const vec3 &n, const cap_frame &f, cap_work &wk
       ) {
         if( wk.options->touch_tilt <= 0 || np < 4 ) {
           return np;
@@ -1993,8 +1996,9 @@ namespace styx {
         if( count < 3 || count == np ) {
           return np;
         }
-        uint32     all[4], touching[4];
-        const fp64 whole = pick_area( pts, all, fill_pick( pts, np, n, all, 0 ), f );
+        uint32 touching[4];
+        wk.wides         = fill_pick( pts, np, n, wk.wide, 0 );
+        const fp64 whole = pick_area( pts, wk.wide, wk.wides, f );
         const fp64 part  = pick_area( pts, touching, fill_pick( pts, count, n, touching, 0 ), f );
         return part >= wk.options->touch_area * whole ? count : np;
       }
@@ -2025,6 +2029,162 @@ namespace styx {
           );
         }
         return picked;
+      }
+
+      // The facet that carries a shape pressed straight down over a place on the contact plane:
+      // three points with the place inside, their distances as heights.
+      struct cap_facet {
+        fp64 u[3], v[3],
+          z[3];        // the corners from the place, in the contact frame, and their heights
+        uint32 at[3];  // which points they are, or cap_no_point
+        fp64   height; // over the place: how far the shape sinks
+        bool   found;  // whether all three are points: else the place is outside them
+      };
+
+      constexpr uint32 cap_no_point = 0xFFFFFFFFu;
+
+      // The facet to start from: a triangle far outside points that reach extent, and so high
+      // that every facet of theirs is lower.
+      inline cap_facet facet_above( fp64 extent ) {
+        const fp64 away = 1e4 * extent;
+        const fp64 high = 1e3 * away; // steeper than any facet that matters
+        cap_facet  t;
+        for( uint32 i = 0; i < 3; ++i ) {
+          t.u[i]  = i == 0 ? away : i == 1 ? -away : 0;
+          t.v[i]  = i == 2 ? away : -away;
+          t.z[i]  = high;
+          t.at[i] = cap_no_point;
+        }
+        t.height = high;
+        t.found  = false;
+        return t;
+      }
+
+      // The facet lowered onto pts[which[0 .. count)], or on the first count points when which is
+      // null: the point furthest below it takes the place of the corner that keeps the place
+      // (cu, cv in f) inside, until none is more than slack below. Those points then can't carry
+      // the shape more than slack lower.
+      inline cap_facet lowered_facet(
+        cap_facet t, const manifold_point *pts, const uint32 *which, uint32 count,
+        const cap_frame &f, fp64 cu, fp64 cv, fp64 extent, fp64 slack
+      ) {
+        const fp64 flat = 1e-12 * extent * extent;  // the area of three points in a line
+        for( uint32 step = 0; step < 64; ++step ) { // each step sinks; the count only guards
+          const fp64 u1 = t.u[1] - t.u[0], v1 = t.v[1] - t.v[0], z1 = t.z[1] - t.z[0];
+          const fp64 u2 = t.u[2] - t.u[0], v2 = t.v[2] - t.v[0], z2 = t.z[2] - t.z[0];
+          const fp64 area = u1 * v2 - u2 * v1;
+          if( std::fabs( area ) <= flat ) {
+            return t;
+          }
+          const fp64 slope_u = ( z1 * v2 - z2 * v1 ) / area;
+          const fp64 slope_v = ( u1 * z2 - u2 * z1 ) / area;
+          t.height           = t.z[0] - slope_u * t.u[0] - slope_v * t.v[0];
+          // the facet's height over a point p is base + dot( p, slope )
+          const vec3 slope  = f.e1 * slope_u + f.e2 * slope_v;
+          const fp64 base   = t.height - slope_u * cu - slope_v * cv - dot( f.o, slope );
+          fp64       lowest = -slack;
+          uint32     next   = cap_no_point;
+          for( uint32 i = 0; i < count; ++i ) {
+            const uint32 k     = which == nullptr ? i : which[i];
+            const fp64   above = pts[k].distance - ( base + dot( pts[k].point_b, slope ) );
+            next               = above < lowest ? k : next;
+            lowest             = above < lowest ? above : lowest;
+          }
+          if( next == cap_no_point ) {
+            t.found = t.at[0] != cap_no_point && t.at[1] != cap_no_point && t.at[2] != cap_no_point;
+            return t;
+          }
+          const vec3 e  = pts[next].point_b - f.o;
+          const fp64 nu = dot( e, f.e1 ) - cu;
+          const fp64 nv = dot( e, f.e2 ) - cv;
+          // the corner to give up: the one whose swap leaves the place furthest inside
+          uint32 out  = 0;
+          fp64   best = -1e300;
+          for( uint32 i = 0; i < 3; ++i ) {
+            fp64 tu[3] = { t.u[0], t.u[1], t.u[2] };
+            fp64 tv[3] = { t.v[0], t.v[1], t.v[2] };
+            tu[i]      = nu;
+            tv[i]      = nv;
+            const fp64 whole =
+              ( tu[1] - tu[0] ) * ( tv[2] - tv[0] ) - ( tu[2] - tu[0] ) * ( tv[1] - tv[0] );
+            if( std::fabs( whole ) <= flat ) {
+              continue;
+            }
+            const fp64 s0     = ( tu[1] * tv[2] - tu[2] * tv[1] ) / whole;
+            const fp64 s1     = ( tu[2] * tv[0] - tu[0] * tv[2] ) / whole;
+            const fp64 inside = std::fmin( s0, std::fmin( s1, 1 - s0 - s1 ) );
+            if( inside > best ) {
+              best = inside;
+              out  = i;
+            }
+          }
+          t.u[out]  = nu;
+          t.v[out]  = nv;
+          t.z[out]  = pts[next].distance;
+          t.at[out] = next;
+        }
+        return t;
+      }
+
+      // The points to add to the picked ones so the shape can't sink further than all the points
+      // let it, but for carry_sink: into extra, the deepest first; returns how many. None when
+      // the picked ones hold it already. One that lies within merge of a picked one on the contact
+      // plane takes its place instead when it is deeper: at a box's corner the region can have two
+      // corners a hair apart, one of them shallower. The place pressed on is the middle of the
+      // points that span the most: where the weight is, the manifold doesn't know.
+      inline uint32 add_carrying(
+        const manifold_point *pts, uint32 np, uint32 *pick, uint32 picked, const vec3 &n,
+        const cap_frame &f, const cap_work &wk, fp64 merge, uint32 extra[3]
+      ) {
+        uint32 wide[4] = { wk.wide[0], wk.wide[1], wk.wide[2], wk.wide[3] };
+        uint32 wides   = wk.wides;
+        if( wides == 0 ) {
+          wides = fill_pick( pts, np, n, wide, 0 );
+        }
+        if( wides < 3 ) {
+          return 0;
+        }
+        vec3 middle = pts[wide[0]].point_b;
+        for( uint32 k = 1; k < wides; ++k ) {
+          middle = middle + pts[wide[k]].point_b;
+        }
+        middle = middle * ( 1.0 / wides ) - f.o;
+        // The second pick is the one furthest from the first, the deepest.
+        const vec3 e      = pts[wide[1]].point_b - pts[wide[0]].point_b;
+        const fp64 extent = len( e - n * dot( e, n ) );
+        const fp64 cu     = dot( middle, f.e1 );
+        const fp64 cv     = dot( middle, f.e2 );
+        // First onto the picked ones, then on from there onto all, so most pairs take one pass.
+        const cap_facet held = lowered_facet(
+          facet_above( extent ), pts, pick, picked, f, cu, cv, extent, 1e-9 * extent
+        );
+        const cap_facet all = lowered_facet(
+          held, pts, nullptr, np, f, cu, cv, extent, wk.options->carry_sink * extent
+        );
+        if( !all.found ) {
+          return 0;
+        }
+        uint32 count = 0;
+        for( uint32 i = 0; i < 3; ++i ) {
+          const manifold_point &p   = pts[all.at[i]];
+          bool                  had = false;
+          for( uint32 k = 0; k < picked && !had; ++k ) {
+            const vec3 to = p.point_b - pts[pick[k]].point_b;
+            const vec3 t  = to - n * dot( to, n );
+            had           = dot( t, t ) <= merge * merge;
+            if( had && p.distance < pts[pick[k]].distance ) {
+              pick[k] = all.at[i];
+            }
+          }
+          if( !had ) {
+            uint32 at = count++;
+            for( ; at > 0 && pts[extra[at - 1]].distance > pts[all.at[i]].distance; --at ) {
+              extra[at] = extra[at - 1];
+            }
+            extra[at] = all.at[i];
+          }
+        }
+        return count;
       }
 
       STYX_NOINLINE inline void cap_stage_points( cap_work &wk, mem::arena_ref scratch ) {
@@ -2096,8 +2256,10 @@ namespace styx {
           wk.counts->points += np;
         }
         if( np > 0 ) {
-          uint32 pick[4];
-          uint32 picked = 0;
+          const uint32 limit = wk.options->point_limit;
+          const uint32 room  = limit < manifold_point_room ? limit : manifold_point_room;
+          uint32       pick[4], extra[3];
+          uint32       picked = 0, extras = 0;
           if( np <= 4 ) {
             for( uint32 k = 0; k < np; ++k ) {
               pick[k] = k;
@@ -2108,6 +2270,9 @@ namespace styx {
             picked                = choose_points( pts, touching, n, f, pick, wk, scratch );
             if( picked == 3 && touching < np ) {
               picked = fill_pick( pts, np, n, pick, picked );
+            }
+            if( room > 4 && wk.options->carry_sink >= 0 ) {
+              extras = add_carrying( pts, np, pick, picked, n, f, wk, merge, extra );
             }
           }
           uint32 out = 0;
@@ -2126,6 +2291,9 @@ namespace styx {
           }
           for( uint32 k = 0; k < picked; ++k ) {
             res.points[out++] = pts[pick[k]];
+          }
+          for( uint32 k = 0; k < extras && out < room; ++k ) {
+            res.points[out++] = pts[extra[k]];
           }
           res.count = out;
         }

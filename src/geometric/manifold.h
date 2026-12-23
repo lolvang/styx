@@ -3,13 +3,13 @@
 
 namespace styx {
   namespace geometric {
-    // A contact manifold: up to four points that together hold two shapes resting on each other,
+    // A contact manifold: a few points that together hold two shapes resting on each other,
     // where contact() gives one. It starts from contact()'s normal, takes the feature of each core
     // that faces the other (a point, an edge, or a polygon: a box face, a cap, a hull face), clips
     // one feature against the other on the contact plane, and keeps the clipped points that are
     // within the margin of touching, reduced to four that keep the deepest and span the largest
-    // area. Round features (spheres, ellipsoids, a tilted cylinder's rim) give one point, the
-    // contact's.
+    // area; the cap manifold adds those that carry the weight. Round features (spheres, ellipsoids,
+    // a tilted cylinder's rim) give one point, the contact's.
     //
     // The reference feature, the one clipped against, is the polygon whose normal is closest to
     // the contact normal, A's unless B's is clearly closer, so equal faces don't swap between
@@ -21,6 +21,12 @@ namespace styx {
     // the clipped polygon is also cut where it leaves the margin, so a face tilted on a larger
     // one keeps the part of it within the margin, not only the corners there. Edges and steeper
     // faces keep only their points within the margin.
+
+    // The most points a manifold holds: the room in manifold_res and manifold_history. The face
+    // manifold gives up to 4. The cap manifold gives up to cap_manifold_options::point_limit: 4,
+    // and up to 3 more that carry the weight. 4 makes both structs smaller and turns those off.
+    constexpr uint32 manifold_point_room = 7;
+    static_assert( manifold_point_room >= 4, "a manifold holds at least 4 points" );
 
     // One point: point_a - point_b == normal * distance, except where two edges lie side by side
     // (capsules, a cylinder on its side against an edge), where the points are the edges'
@@ -34,8 +40,8 @@ namespace styx {
     struct manifold_res {
       contact_res    contact; // the contact it grew from
       vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
-      uint32         count;   // 0 when the shapes are apart, else 1 to 4
-      manifold_point points[4];
+      uint32         count;   // 0 when the shapes are apart, else 1 to manifold_point_room
+      manifold_point points[manifold_point_room];
       // A's position and rotation in B's space when the points were found: now, or, when the
       // pose shortcut reused last frame's points, then. For manifold_history_of().
       vec3 found_offset;
@@ -57,9 +63,9 @@ namespace styx {
     // both manifolds' pose shortcut reuses them.
     struct manifold_history {
       uint32 count = 0;
-      vec3   point_a[4]; // in A's own space
-      vec3   point_b[4]; // in B's
-      vec3   normal_b;   // in B's space
+      vec3   point_a[manifold_point_room]; // in A's own space
+      vec3   point_b[manifold_point_room]; // in B's
+      vec3   normal_b;                     // in B's space
       vec3   found_offset;
       quat   found_turn;
       uint32 still_frames = 0; // frames in a row the points were reused
@@ -189,8 +195,18 @@ namespace styx {
       // points' extent), go first: the four are chosen among them, and a fourth from the rest when
       // they are three. Only where they span at least touch_area of what all the points do. 0
       // turns it off.
-      fp64 touch_tilt = 0.005;
+      fp64 touch_tilt = 0.003;
       fp64 touch_area = 0.01;
+      // The most points to give, 4 to manifold_point_room. The first 4 are chosen to span much;
+      // past them come points that carry: of the three a shape pressed straight down would rest
+      // on, the ones the 4 need to hold it as high, the deepest first. Without them a shape with an
+      // uneven face rocks between corners and creeps (explorations/solver). More points cost the
+      // solver more. 4 turns it off.
+      uint32 point_limit = manifold_point_room;
+      // They are added when the 4 alone would let the shape sink further than all the points do
+      // by more than this share of how far the points reach. Lower adds them more often; below 0
+      // turns it off.
+      fp64 carry_sink = 0.0001;
       // With a history: each old point seeds the reduction with the nearest candidate within
       // warm_reach times the margin of it, in either shape's space; the seeded choice is kept if
       // its area is at least warm_keep of the choice without it.

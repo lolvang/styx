@@ -351,15 +351,15 @@ namespace solver {
     const fp64         share  = o.share;
     const uint32       passes = o.joint_passes;
     // the distance each point must reach
-    fp64 *target = scratch.push_array<fp64>( usize( cs.count ) * 4 + 1 );
+    fp64 *target = scratch.push_array<fp64>( usize( cs.count ) * manifold_point_room + 1 );
     bool  any    = false;
     for( uint32 i = 0; i < cs.count; ++i ) {
       const contact_pair &c = cs.items[i];
       for( uint32 k = 0; k < c.m.count && ( joined[c.a] || joined[c.b] ); ++k ) {
-        const fp64 distance = points[i].p[k].distance;
-        const fp64 over     = -distance - keep;
-        target[4 * i + k]   = over > 0 ? distance + over * share : -keep;
-        any                 = any || over > 0;
+        const fp64 distance                 = points[i].p[k].distance;
+        const fp64 over                     = -distance - keep;
+        target[manifold_point_room * i + k] = over > 0 ? distance + over * share : -keep;
+        any                                 = any || over > 0;
       }
     }
     // the errors the joints keep: whole, or in the held trees what joint_share leaves
@@ -405,7 +405,7 @@ namespace solver {
           const vec3 ra    = rotate( c.local_a[k], ba.rotation );
           const vec3 rb    = rotate( c.local_b[k], bb.rotation );
           const fp64 apart = dot( n, ( ba.position + ra ) - ( bb.position + rb ) );
-          const fp64 miss  = target[4 * i + k] - apart;
+          const fp64 miss  = target[manifold_point_room * i + k] - apart;
           if( miss <= 0 ) {
             continue;
           }

@@ -85,29 +85,30 @@ namespace solver {
   // What a contact gave A over the last step, in N s and N m s; B got the opposite. Both solvers
   // write it and can start from it.
   struct contact_impulse {
-    fp64 normal[4]; // per point, along the manifold's normal, 0 or more
-    vec3 friction;  // at the contact's centre, a world vector, so it carries over a new tangent
-    fp64 twist;     // about the normal
-    vec3 rolling;   // across the normal, a world vector
+    fp64 normal[manifold_point_room]; // per point, along the manifold's normal, 0 or more
+    vec3 friction; // at the contact's centre, a world vector, so it carries over a new tangent
+    fp64 twist;    // about the normal
+    vec3 rolling;  // across the normal, a world vector
     // per point, all that it gave, a bounce too: for the caller to read. The soft step's normal[]
     // is its last substep's times the substeps, which is what the next step starts from, but not
     // what an impact in one substep gave.
-    fp64 given[4];
+    fp64 given[manifold_point_room];
   };
 
   inline contact_impulse no_impulse() {
-    return contact_impulse{ { 0, 0, 0, 0 }, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ), { 0, 0, 0, 0 } };
+    return contact_impulse{ {}, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ), {} };
   }
 
   struct contact_pair {
-    uint32           a, b;                   // body indices
-    manifold_res     m;                      // its normal from B towards A
-    manifold_history h;                      // for next frame's manifold
-    vec3             local_a[4], local_b[4]; // the points in A's and B's own frames
-    vec3             normal_b;               // the normal in B's frame
+    uint32           a, b;                         // body indices
+    manifold_res     m;                            // its normal from B towards A
+    manifold_history h;                            // for next frame's manifold
+    vec3             local_a[manifold_point_room]; // the points in A's own frame
+    vec3             local_b[manifold_point_room]; // and in B's
+    vec3             normal_b;                     // the normal in B's frame
     contact_impulse  impulse;
-    uint32           from;          // the same pair in last_contacts, or no_contact
-    uint8            from_point[4]; // the point there that each point continues, or no_point
+    uint32           from;                 // the same pair in last_contacts, or no_contact
+    uint8 from_point[manifold_point_room]; // the point there that each point continues, or no_point
   };
 
   struct contact_set {

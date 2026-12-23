@@ -327,9 +327,9 @@ namespace solver {
   };
 
   struct avbd_contact_memory {
-    avbd_point_memory    point[4];
+    avbd_point_memory    point[manifold_point_room];
     avbd_friction_memory friction;
-    fp64                 distance[4]; // the points' at the last solve's start, for the measures
+    fp64 distance[manifold_point_room]; // the points' at the last solve's start, for the measures
   };
 
   struct avbd_joint_memory {
@@ -384,7 +384,7 @@ namespace solver {
 
   inline avbd_contact_memory fresh_contact() {
     avbd_contact_memory c;
-    for( int k = 0; k < 4; ++k ) {
+    for( uint32 k = 0; k < manifold_point_room; ++k ) {
       c.point[k]    = fresh_point();
       c.distance[k] = 0;
     }
@@ -543,7 +543,7 @@ namespace solver {
   // A contact's points as a solve starts from them: the manifold's, moved with their bodies when
   // overlaps were projected apart (project.h).
   struct contact_points {
-    manifold_point p[4];
+    manifold_point p[manifold_point_room];
   };
 
   // ---- 6x6 systems ----
@@ -719,19 +719,21 @@ namespace solver {
     fp64      friction;
     vec3      normal; // from B towards A
     vec3      tangent[2];
-    vec3      turn[4][2];  // the normals' angular Jacobians per side
-    vec3      slide[2][2]; // the tangents'
-    avbd_line push[4];
+    vec3      turn[manifold_point_room][2]; // the normals' angular Jacobians per side
+    vec3      slide[2][2];                  // the tangents'
+    avbd_line push[manifold_point_room];
     avbd_line drag[2];
     avbd_line twist;
     avbd_line roll[2];
-    fp64      last[4];  // each point's whole normal force at the end of last step, 0 or more
-    fp64      lever[4]; // each point's distance from the friction centre
+    fp64 last[manifold_point_room]; // each point's whole normal force at the end of last step, 0 or
+                                    // more
+    fp64 lever[manifold_point_room]; // each point's distance from the friction centre
     // what only the step's start and end read
-    vec3 arm_a[4], arm_b[4]; // the points from the centres of mass, world
-    vec3 centre_a, centre_b; // the friction centre's
-    fp64 approach[4];        // the normal velocity, below 0 approaching
-    fp64 restitution;        // the larger of the two bodies'
+    vec3 arm_a[manifold_point_room]; // the points from the centres of mass, world
+    vec3 arm_b[manifold_point_room];
+    vec3 centre_a, centre_b;            // the friction centre's
+    fp64 approach[manifold_point_room]; // the normal velocity, below 0 approaching
+    fp64 restitution;                   // the larger of the two bodies'
   };
 
   // A row's values at the bodies' current poses.
@@ -1361,7 +1363,7 @@ namespace solver {
     c.normal      = n;
     c.tangent[0]  = any_perpendicular( n );
     c.tangent[1]  = cross( n, c.tangent[0] );
-    vec3 mid[4], centre( 0, 0, 0 );
+    vec3 mid[manifold_point_room], centre( 0, 0, 0 );
     for( uint32 k = 0; k < c.count; ++k ) {
       const manifold_point    &mp = points.p[k];
       const avbd_point_memory &s  = memory.point[k];
@@ -3156,13 +3158,13 @@ namespace solver {
     // (-lambda h), the total held to push only
     fp64 *pushed = nullptr; // the points' normal impulses so far
     if( o.restitution ) {
-      pushed = scratch.push_array<fp64>( n + usize( pair_count ) * 4 + 1 );
+      pushed = scratch.push_array<fp64>( n + usize( pair_count ) * manifold_point_room + 1 );
       for( uint32 i = 0; i < n; ++i ) {
         pushed[i] = -rows[i].lambda[0] * h;
       }
       for( uint32 i = 0; i < pair_count; ++i ) {
         for( uint32 k = 0; k < pairs[i].count; ++k ) {
-          pushed[n + i * 4 + k] = -pairs[i].push[k].lambda * h;
+          pushed[n + i * manifold_point_room + k] = -pairs[i].push[k].lambda * h;
         }
       }
       for( uint32 it = 0; it < o.restitution_iterations; ++it ) {
@@ -3170,9 +3172,10 @@ namespace solver {
           const avbd_contact &c = pairs[i];
           for( uint32 k = 0; k < c.count && c.restitution > 0; ++k ) {
             if( c.approach[k] <= -o.restitution_threshold && c.push[k].lambda < 0 ) {
-              const bounce_point p  = { c.a,        c.b,           c.normal,     c.arm_a[k],
-                                        c.arm_b[k], c.approach[k], c.restitution };
-              pushed[n + i * 4 + k] = bounce( w, st, p, pushed[n + i * 4 + k] );
+              const bounce_point p = { c.a,        c.b,           c.normal,     c.arm_a[k],
+                                       c.arm_b[k], c.approach[k], c.restitution };
+              pushed[n + i * manifold_point_room + k] =
+                bounce( w, st, p, pushed[n + i * manifold_point_room + k] );
             }
           }
         }
@@ -3197,7 +3200,8 @@ namespace solver {
       store_contact( pairs[i], as.contacts[at], st, o );
       store_impulse( pairs[i], as.contacts[at], cs.items[at].impulse, whole );
       for( uint32 k = 0; k < pairs[i].count && pushed != nullptr; ++k ) {
-        cs.items[at].impulse.given[k] += pushed[n + i * 4 + k] + pairs[i].push[k].lambda * h;
+        cs.items[at].impulse.given[k] +=
+          pushed[n + i * manifold_point_room + k] + pairs[i].push[k].lambda * h;
       }
     }
     for( uint32 i = 0; i < n; ++i ) {

@@ -1241,6 +1241,8 @@ A resting box needs more than one point to stay flat. `manifold` grows `contact`
 to four that hold the shapes together, from the same normal.
 
 ```cpp
+constexpr uint32 manifold_point_room = 7; // the most points a manifold holds
+
 struct manifold_point {
   vec3 point_a;  // on A's surface
   vec3 point_b;  // on B's surface
@@ -1250,8 +1252,8 @@ struct manifold_point {
 struct manifold_res {
   contact_res    contact; // the contact it grew from
   vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
-  uint32         count;   // 0 when the shapes are apart, else 1 to 4
-  manifold_point points[4];
+  uint32         count;   // 0 when the shapes are apart, else 1 to manifold_point_room
+  manifold_point points[manifold_point_room];
   vec3           found_offset; // A's position and rotation in B's space when the points were
   quat           found_turn;   // found, for the history
   uint32         still_frames; // frames in a row the pose shortcut reused them; 0: found now
@@ -1259,7 +1261,7 @@ struct manifold_res {
 
 struct manifold_history { // last frame's points, each in its own shape's space
   uint32 count = 0;
-  vec3   point_a[4], point_b[4];
+  vec3   point_a[manifold_point_room], point_b[manifold_point_room];
   vec3   normal_b;                 // the normal in B's space
   vec3   found_offset;             // the pose the points were found at
   quat   found_turn;
@@ -1330,7 +1332,8 @@ that don't pay will be removed.
 part within a slab under its support plane, as deep as the margin less the cores' distance. The two
 caps' outlines are intersected on the contact plane, the region is cut where the gap between the
 caps' surfaces exceeds the margin, and the candidates (the region's corners, the caps' points in it
-and the crossings of their edges) are reduced to four as above. No face is picked and neither shape
+and the crossings of their edges) are reduced to four as above, with up to three more that carry the
+weight (below). No face is picked and neither shape
 is the reference, so a contact spread over several faces of a hull, such as a round hull lying flat
 or a box side with noise on it, keeps all of it. Points and spheres have no cap; with one of them
 the result is `manifold`'s.
@@ -1341,6 +1344,17 @@ rough: another corner lies nearer the face's plane than `rough_limit` of the hul
 within the manifold's reach. Each of the two shapes is decided on its own, from `face_gap`, which
 the hull builders store per face. Pieces of a split face and hulls without `face_gap` always give
 the cap. A higher limit gives more caps, slower and safer; 0 always gives the cap.
+
+Four points chosen to span much can miss those that carry. On an uneven side they may hang in the
+air, and the shape then rocks from corner to corner and creeps. So the cap manifold also finds the
+three points the shape would rest on if pressed straight down. When the four alone would let it sink
+further than that, by more than `carry_sink` of how far the points reach, it adds the ones needed to
+hold it, at most three.
+
+How many points come out is yours to set. `point_limit` says it per call: 4 gives the four alone,
+and each one above it lets one more in. `manifold_point_room` in `manifold.h` is the room in the
+result and the history: set it to 4 and both get smaller, with nothing past the four. A solver that
+sizes its arrays by it follows along. The face manifold never gives more than four.
 
 ```cpp
 struct cap_manifold_options {
@@ -1360,6 +1374,11 @@ struct cap_manifold_options {
                                               // of the warm choice
   fp64                 rough_limit   = 0.005; // a face with a corner nearer its plane than this
                                               // share of the hull's size gives the cap; 0: all do
+  fp64                 touch_tilt    = 0.003; // points that would touch after a tilt this large
+                                              // (radians) are chosen before the others
+  uint32               point_limit   = manifold_point_room; // the most points to give, from 4
+  fp64                 carry_sink    = 0.0001; // how much further the four may let it sink before
+                                              // the carrying points are added; below 0: never
   cap_manifold_counts *counts        = nullptr; // sums of the caps' sizes, for measuring
 };
 
