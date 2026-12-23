@@ -881,5 +881,97 @@ namespace styx {
       CHECK( shallow == 0 );
       CHECK( scratch.pos() == 0 );
     }
+
+    // Hulls of points on a sphere, for the two tests below.
+    inline const hull_data *round_hull( xor_shift::Rng32 &rng, uint32 n, mem::arena_ref a ) {
+      vec3 pts[64];
+      for( uint32 k = 0; k < n; ++k ) {
+        pts[k] = random_point( rng, 1 );
+        pts[k] = pts[k] * ( 0.5 / len( pts[k] ) );
+      }
+      return make_hull_data( pts, n, a, a ).hull;
+    }
+
+    // A round hull rolling through the ground, each frame given the one before's points: they
+    // lift as it rolls, and keeping them must not cost the point that has become the deepest.
+    TEST_CASE( "cap manifold: a rolling hull keeps its deepest point" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const shape      ground = make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 5, 0.5, 5 ) );
+      xor_shift::Rng32 rng( 91 );
+      uint32           missed = 0;
+      for( int i = 0; i < 20; ++i ) {
+        const hull_data *h    = round_hull( rng, 64, a );
+        const vec3       axis = random_point( rng, 1 );
+        const quat       from = random_rotation( rng );
+        manifold_history last;
+        for( int f = 0; f < 200; ++f ) {
+          const shape s =
+            make_hull( vec3( 0, i % 2 ? 0.47 : 0.42, 0 ), turn( axis, 0.02 * f ) * from, h );
+          const manifold_res m    = cap_manifold( ground, s, scratch, 0.01, vec3( 0, 0, 0 ), last );
+          fp64               deep = 1e300;
+          for( uint32 k = 0; k < m.count; ++k ) {
+            deep = std::fmin( deep, m.points[k].distance );
+          }
+          // up to 0.05 of the margin above it is as good
+          missed += m.count > 0 && deep > m.contact.distance + 0.000501 ? 1 : 0;
+          last = manifold_history_of( m, ground, s );
+        }
+      }
+      CHECK( missed == 0 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // A round hull at rest on the face nearest its centre: the points that touch must surround the
+    // centre, though points in the air further out span more.
+    TEST_CASE( "cap manifold: a round hull rests on the face that touches" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const shape      ground = make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 5, 0.5, 5 ) );
+      xor_shift::Rng32 rng( 92 );
+      uint32           tipping = 0;
+      for( int i = 0; i < 20; ++i ) {
+        const hull_data *h = round_hull( rng, 40, a );
+        vec3             down( 0, 1, 0 ); // the nearest face's normal, and how far it is
+        fp64             height = 1e300;
+        for( uint32 x = 0; x < 40; ++x ) {
+          for( uint32 y = x + 1; y < 40; ++y ) {
+            for( uint32 z = y + 1; z < 40; ++z ) {
+              const vec3 p( h->x[x], h->y[x], h->z[x] );
+              vec3       n = cross(
+                vec3( h->x[y], h->y[y], h->z[y] ) - p, vec3( h->x[z], h->y[z], h->z[z] ) - p
+              );
+              n         = n / len( n );
+              n         = dot( n, p ) < 0 ? n * -1.0 : n;
+              bool face = dot( n, p ) < height;
+              for( uint32 v = 0; v < 40 && face; ++v ) {
+                face = dot( n, vec3( h->x[v], h->y[v], h->z[v] ) - p ) < 1e-9;
+              }
+              if( face ) {
+                height = dot( n, p );
+                down   = n;
+              }
+            }
+          }
+        }
+        const vec3         to( 0, -1, 0 );
+        const quat         q = turn( cross( down, to ), std::acos( dot( down, to ) ) );
+        const shape        s = make_hull( vec3( 0, height - 1e-4, 0 ), q, h );
+        const manifold_res m = cap_manifold( ground, s, scratch );
+        for( int d = 0; d < 32; ++d ) {
+          const vec3 way( std::cos( d * 0.19634954 ), 0, std::sin( d * 0.19634954 ) );
+          fp64       most = -1;
+          for( uint32 k = 0; k < m.count; ++k ) {
+            if( m.points[k].distance < 0 ) {
+              most = std::fmax( most, dot( m.points[k].point_b, way ) );
+            }
+          }
+          if( most <= 0 ) {
+            ++tipping;
+            break;
+          }
+        }
+      }
+      CHECK( tipping == 0 );
+      CHECK( scratch.pos() == 0 );
+    }
   } // namespace manifold_test
 } // namespace styx

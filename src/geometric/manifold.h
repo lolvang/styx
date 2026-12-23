@@ -185,6 +185,12 @@ namespace styx {
       // cap_candidates_deep's level: the candidates and the region are cut this share of the way
       // from the deepest candidate to the margin.
       fp64 deep_share = 0.25;
+      // The points that touch, or would after a tilt of touch_tilt (radians: their gap over the
+      // points' extent), go first: the four are chosen among them, and a fourth from the rest when
+      // they are three. Only where they span at least touch_area of what all the points do. 0
+      // turns it off.
+      fp64 touch_tilt = 0.005;
+      fp64 touch_area = 0.01;
       // With a history: each old point seeds the reduction with the nearest candidate within
       // warm_reach times the margin of it, in either shape's space; the seeded choice is kept if
       // its area is at least warm_keep of the choice without it.

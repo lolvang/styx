@@ -1384,11 +1384,12 @@ namespace styx {
       }
 
       // The warm choice: per old point the nearest candidate within warm_tol, filled up to four by
-      // the face manifold's rule, kept if its area is at least warm_keep of the cold choice's.
+      // the face manifold's rule, kept if its area is at least warm_keep of the cold choice's. It
+      // holds a point no more than slack above the deepest.
       inline uint32 warm_pick(
         const manifold_point *pts, uint32 np, const vec3 &n, const cap_frame &f, uint32 pick[4],
         uint32 picked, const shape &a, const shape &b, const manifold_history &history, fp64 reach,
-        fp64 keep, cap_manifold_counts *counts
+        fp64 keep, fp64 slack, cap_manifold_counts *counts
       ) {
         uint32 seed[4];
         uint32 s = 0;
@@ -1420,6 +1421,22 @@ namespace styx {
         }
         if( s == 0 ) {
           return picked;
+        }
+        // The deepest point is always among them: a hull that rolls lifts its old points and comes
+        // down on a new one, and sank by centimetres while the old ones were kept for their area.
+        // Four old ones without it give way to the choice without them.
+        uint32 deepest = 0, low = 0;
+        for( uint32 k = 1; k < np; ++k ) {
+          deepest = pts[k].distance < pts[deepest].distance ? k : deepest;
+        }
+        for( uint32 i = 1; i < s; ++i ) {
+          low = pts[seed[i]].distance < pts[seed[low]].distance ? i : low;
+        }
+        if( pts[seed[low]].distance > pts[deepest].distance + slack ) {
+          if( s == 4 ) {
+            return picked;
+          }
+          seed[s++] = deepest;
         }
         if( counts != nullptr ) {
           ++counts->warm_tried;
@@ -1841,6 +1858,75 @@ namespace styx {
       }
 
       // The points on both surfaces, reduced to four.
+      // Which points the choice of four is made from: puts the ones that touch, or would after a
+      // tilt of touch_tilt, first and returns how many they are, or np where they span too little
+      // beside all of them to rest on (a box tipped onto an edge).
+      // Without this a round hull on a small face lost the face's corners to points in the air
+      // further out, and its centre of mass had nothing under it. On a nearly flat side the points
+      // in the air are a hair's tilt from touching, and count as touching.
+      inline uint32 touching_first(
+        manifold_point *pts, uint32 np, const vec3 &n, const cap_frame &f, const cap_work &wk
+      ) {
+        if( wk.options->touch_tilt <= 0 || np < 4 ) {
+          return np;
+        }
+        uint32 deepest = 0;
+        for( uint32 k = 1; k < np; ++k ) {
+          deepest = pts[k].distance < pts[deepest].distance ? k : deepest;
+        }
+        const vec3 p0    = pts[deepest].point_b;
+        fp64       reach = 0; // how far the points reach from the deepest, squared
+        for( uint32 k = 0; k < np; ++k ) {
+          const vec3 e = pts[k].point_b - p0;
+          const vec3 t = e - n * dot( e, n );
+          reach        = std::fmax( reach, dot( t, t ) );
+        }
+        const fp64 level = pts[deepest].distance + wk.options->touch_tilt * std::sqrt( reach );
+        uint32     count = 0;
+        for( uint32 k = 0; k < np; ++k ) {
+          if( pts[k].distance <= level ) {
+            const manifold_point p = pts[count];
+            pts[count++]           = pts[k];
+            pts[k]                 = p;
+          }
+        }
+        if( count < 3 || count == np ) {
+          return np;
+        }
+        uint32     all[4], touching[4];
+        const fp64 whole = pick_area( pts, all, fill_pick( pts, np, n, all, 0 ), f );
+        const fp64 part  = pick_area( pts, touching, fill_pick( pts, count, n, touching, 0 ), f );
+        return part >= wk.options->touch_area * whole ? count : np;
+      }
+
+      // Four of the first np points, or all when they are fewer; returns how many.
+      inline uint32 choose_points(
+        const manifold_point *pts, uint32 np, const vec3 &n, const cap_frame &f, uint32 pick[4],
+        const cap_work &wk, mem::arena_ref scratch
+      ) {
+        if( np <= 4 ) {
+          for( uint32 k = 0; k < np; ++k ) {
+            pick[k] = k;
+          }
+          return np;
+        }
+        const bool *old = nullptr;
+        if( wk.options->pick_keep > 0 && wk.history->count > 0 ) {
+          old = old_candidates(
+            pts, np, *wk.sa, *wk.sb, *wk.history, wk.options->warm_reach * wk.margin, scratch
+          );
+        }
+        uint32 picked =
+          reduce( pts, np, n, pick, wk.options->far_pick, old, wk.options->pick_keep );
+        if( wk.history->count > 0 && old == nullptr ) {
+          picked = warm_pick(
+            pts, np, n, f, pick, picked, *wk.sa, *wk.sb, *wk.history,
+            wk.options->warm_reach * wk.margin, wk.options->warm_keep, 0.05 * wk.margin, wk.counts
+          );
+        }
+        return picked;
+      }
+
       STYX_NOINLINE inline void cap_stage_points( cap_work &wk, mem::arena_ref scratch ) {
         manifold_res &res  = wk.res;
         fp64         &ra   = wk.ra;
@@ -1918,18 +2004,10 @@ namespace styx {
             }
             picked = np;
           } else {
-            const bool *old = nullptr;
-            if( wk.options->pick_keep > 0 && wk.history->count > 0 ) {
-              old = old_candidates(
-                pts, np, *wk.sa, *wk.sb, *wk.history, wk.options->warm_reach * wk.margin, scratch
-              );
-            }
-            picked = reduce( pts, np, n, pick, wk.options->far_pick, old, wk.options->pick_keep );
-            if( wk.history->count > 0 && old == nullptr ) {
-              picked = warm_pick(
-                pts, np, n, f, pick, picked, *wk.sa, *wk.sb, *wk.history,
-                wk.options->warm_reach * wk.margin, wk.options->warm_keep, wk.counts
-              );
+            const uint32 touching = touching_first( pts, np, n, f, wk );
+            picked                = choose_points( pts, touching, n, f, pick, wk, scratch );
+            if( picked == 3 && touching < np ) {
+              picked = fill_pick( pts, np, n, pick, picked );
             }
           }
           uint32 out = 0;

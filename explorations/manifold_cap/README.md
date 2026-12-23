@@ -680,3 +680,18 @@ The cap finds the contact the library misses: more area on every kind, whole sid
 Choosing the points from the deep part does not help (the section above): the sliding points are the ones that carry the contact's extent. Feature keys (the section above) make 97 to 98% of the points on curved hulls the same contact from frame to frame, moving with the hull; the rest is the reduction picking other candidates. Stored ids (the section above) take back part of the keys' cost for a fifth more memory per hull. Given the frame before's keys, the reduction keeps 99.8% of the points on curved hulls and they move with the hull, for 5% more time (the section above); the frame before's points, matched within half the margin in either shape's space, do the same without keys (the section above). The keys are now dropped (the section above): the points are unchanged and the cap is 8 to 17% faster. Every core type now has a cap (the section above): exact on all of them, the line where the library gives one point on capsules, cylinders, frustums and cones lying tilted, and three quarters of a hull face's contact against half. The cost, measured again without the stage clocks and profiled by stage (the section above), was 1.0 to 2.2 times the library's on the cores and 2.2 to 4.0 times on hulls, spread over every stage with no hot spot; without keys it is 1.0 to 1.9 times on the cores and 2.0 to 3.9 times on hulls.
 
 The cap is now in the library beside the face manifold, both with an options struct and a history (section "In the library"), and the matrix has measured every idea from the physics engines survey on both (section "What pays, all sets"). With last frame's points, the pose shortcut and the warm contact query, the cap's points hold still at rest and move with the shape, and once a pair is still it costs a 25th of a full manifold. What is left needs a solver: the losing options to cut, and the scenes this exploration can only script.
+
+## The points that touch go first
+
+2026-12-23. Under a solver (explorations/solver, "The two manifolds over random hulls") round hulls resting on a small face rolled over: the reduction picks by area, and took points in the air over the face's own corners. Now it picks first among the points a tilt of `touch_tilt` (0.005 radians) would bring into contact, as long as they span at least `touch_area` (1%) of what all the points do.
+
+| kind, tilt 0 | jump | area | held | cost ns |
+|---|---|---|---|---|
+| sphere 256 | 5.70 → 5.24 | 0.555 → 0.442 | 95.2 → 88.7 | 2,046 → 2,318 |
+| cube cloud | 20.07 → 14.62 | 0.730 → 0.640 | 81.4 → 69.0 | 1,656 → 1,944 |
+
+Legend: before → after, clang at v3, 2,000 poses. The points' jump between frames against the hull's (lower is better), their area over the true contact's and the percent of poses held (higher is better), ns per manifold with the contact query (lower is better).
+
+Area and held fall, and the hulls rest better all the same: both columns count every point within the margin as holding the hull up, also those in the air. On hulls at rest under gravity, the points that touch now surround the centre of mass for 919 of 960 round hulls, from 3.
+
+The choice also has to hold the deepest point now. Last frame's points were kept for their area alone, and a hull rolling through the ground lost its deepest point in 1,586 of 4,000 frames (the library's test "a rolling hull keeps its deepest point"), and sank. They are kept only with a point within 0.05 of the margin of the deepest.
