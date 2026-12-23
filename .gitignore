@@ -5,3 +5,4 @@ tests.rdbg
 .zig-cache
 zig-out/
 __pycache__/
+.DS_Store

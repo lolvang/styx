@@ -183,6 +183,10 @@ def parse_args(argv: list[str]) -> tuple[str, dict[str, str], list[str]]:
         step = "test"
     if "pargs" in opts:
         rest = shlex.split(opts["pargs"]) + rest
+    if "names" in opts:
+        rest = [opts["names"]] + rest
+    if "program-cpu" in opts and "cpu" not in opts:
+        opts["cpu"] = "apple-m1" if opts["program-cpu"] == "oldest" else "native"
     return step, opts, rest
 
 

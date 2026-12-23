@@ -1,15 +1,16 @@
 # styx
 
-A header-only C++17 collection of linear algebra types and geometric functions for x86-64, with
-hand-written SIMD code (SSE2 and SSE4, AVX and AVX2, FMA, AVX-512) next to plain scalar code. The
-whole library is also available as one amalgamated header, `single_headers/styx.h`, and each part
-of it as a smaller single header of its own (see Single headers below).
+A header-only C++17 collection of linear algebra types and geometric functions for x86-64 and
+ARM64 (Apple Silicon), with hand-written SIMD code (SSE2 and SSE4, AVX and AVX2, FMA, AVX-512 on
+x86-64; NEON + FMA on ARM64) next to plain scalar code. The whole library is also available as one
+amalgamated header, `single_headers/styx.h`, and each part of it as a smaller single header of its
+own (see Single headers below).
 
-styx runs on x86-64 CPUs only: its vector types keep their values in SSE and AVX registers
-(`<immintrin.h>`), even in the scalar build. It is built and tested on Windows with MSVC and with
-clang (the clang that ships with zig), and on Linux with the same clang and with gcc. The few OS
-calls it makes (memory pages and the clock) have a Windows and a POSIX version. With gcc, compile
-with `-ffp-contract=off` (see Speed or exact results).
+On x86-64, styx is built and tested on Windows with MSVC and with clang (the clang that ships with
+zig), and on Linux with the same clang and with gcc. On macOS (Apple Silicon / ARM64), styx is
+built and tested with Apple `clang++` via `macos.py` (`VECMATH_NEON` and `VECMATH_SCALAR`). The
+few OS calls it makes (memory pages and the clock) have a Windows and a POSIX version. With gcc,
+compile with `-ffp-contract=off` (see Speed or exact results).
 
 On Windows styx doesn't include `<windows.h>`: it declares the five Win32 functions it calls
 itself (`src/os/helpers/win32.h`), with the same types windows.h gives them, so none of windows.h's
@@ -188,6 +189,7 @@ microarchitecture levels (x86-64-v1 to x86-64-v4), with one more, `AVX`, between
 | `VECMATH_AVX` | + AVX | Intel Sandy Bridge (2011), AMD Bulldozer (2011) | avx code | avx code |
 | `VECMATH_V3` | + AVX2, FMA | x86-64-v3: Intel Haswell (2013), AMD Excavator (2015) | avx code, AVX2 and FMA branches | avx code, AVX2 and FMA branches |
 | `VECMATH_V4` | + AVX-512 F, BW, CD, DQ, VL | x86-64-v4: Intel Skylake-SP (2017), AMD Zen 4 (2022) | as `V3`; `mat4f` also AVX-512 | as `V3`; `mat4` also AVX-512 |
+| `VECMATH_NEON` | ARMv8 NEON + FMA | any 64-bit ARM / Apple Silicon (M1–M5) | neon code (`float32x4_t`) | neon code (`float64x2_t`) |
 
 Each level may use the instructions of the levels above it in the table. "sse code" and "avx code"
 are the two families of SIMD code, the folders `src/vecmath/sse/` and `src/vecmath/avx/`: a type
@@ -1479,6 +1481,11 @@ the programs.
 - **MSVC:** Python 3 and Visual Studio (or its Build Tools) with the C++ workload. `msvc.py` finds
   Visual Studio with vswhere (or the `VCVARSALL` environment variable naming `vcvarsall.bat`), so
   any prompt works, and needs only Python's standard library.
+- **macOS (Apple Silicon / ARM64):** Xcode Command Line Tools (`clang++`) and Python 3.
+  `python3 macos.py <step> [options]` drives the same steps (`test`, `test-headers`, `validate`,
+  `explore`, `bench`, `bench-simd-paths`, `bench-mixed`, `bench-chains`, `simulate`) with Apple
+  `clang++`, writing to `build/apple-clang/<step>/`, and defaults to `VECMATH_NEON` with
+  `-mcpu=native` (or `-Dcpu=apple-m1` for portable Apple Silicon builds).
 - **Both:** Python 3 regenerates the single headers with its standard library alone (see
   [below](#regenerating-the-single-header)).
 
@@ -1859,6 +1866,8 @@ src/
     avx/              the implementation that assumes SSE2, SSE4 and AVX as its baseline; AVX2,
                       FMA and AVX-512 are used only behind #if defined( VECMATH_HAS_... ) checks.
                       One file per type (vec4_avx.inl for vec4, vec4f_avx.inl for vec4f)
+    neon/             the ARM64 NEON + FMA implementation (VECMATH_NEON), one file per type
+                      (vec4_neon.inl for vec4, vec4f_neon.inl for vec4f) and neon/helpers/
     helpers/          internals shared by more than one of those folders, by purpose (lanes,
                       fma, arith, convert, the sin_cos polynomial, the alignment check, ...),
                       namespace styx::helpers
@@ -1905,6 +1914,7 @@ tools/
 build.zig             the zig (clang) build
 zig.py                runs zig build, with the named steps' words as options
 msvc.py               the MSVC build, with build.zig's steps and options
+macos.py              the Apple clang++ build on macOS (Apple Silicon / ARM64)
 build_msvc.bat        runs msvc.py
 programs.json         the build's options, steps and programs, read by build.zig and msvc.py
                       (and by `msvc.py readme` for the tables above)

@@ -66,6 +66,10 @@ def disassemble(exe: Path) -> list[str]:
     ending in a colon (dumpbin's form; objdump's is rewritten to it)."""
     if sys.platform == "win32":
         cmd = [find_dumpbin(), "/disasm", "/nologo", str(exe)]
+    elif sys.platform == "darwin":
+        if not shutil.which("objdump"):
+            fail("objdump not found (install Xcode Command Line Tools)")
+        cmd = ["objdump", "-d", "--no-show-raw-insn", str(exe)]
     else:
         if not shutil.which("objdump"):
             fail("objdump not found (binutils)")
@@ -228,6 +232,8 @@ def msvc_readable(sym: str) -> str:
 def readable(sym: str) -> str:
     if sym.startswith("`"):  # dumpbin's own text for a name too long to keep decorated
         return sym.strip("`'")
+    if sym.startswith("__Z"):
+        return itanium_readable(sym[1:])
     if sym.startswith("_Z"):
         return itanium_readable(sym)
     return msvc_readable(sym) if sym.startswith("?") else sym
@@ -242,7 +248,7 @@ def natural(name: str) -> list[object]:
 
 def annotate(line: str) -> str:
     """A call or jump to a named function gets that function's readable name as a comment."""
-    m = re.search(r"\b(call|jmp)\s+(?:[0-9a-f]+ <)?(\?[^\s>]+|_Z[\w.]+)", line)
+    m = re.search(r"\b(call|jmp|bl|b)\s+(?:0x)?(?:[0-9a-f]+ <)?(\?[^\s>]+|__?Z[\w.]+)", line)
     return f"{line}  ; {readable(m.group(2))}" if m else line
 
 

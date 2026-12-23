@@ -53,12 +53,23 @@ def zig_flags() -> list[str]:
     return flags
 
 
+def apple_clang_flags() -> list[str]:
+    """macOS SDK sysroot for Apple clang++."""
+    r = subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        return []
+    return ["-isysroot", r.stdout.strip()]
+
+
 def files(pattern: str) -> list[Path]:
     return sorted(p for p in ROOT.glob(pattern) if not any(part in SKIP for part in p.relative_to(ROOT).parts))
 
 
 def main() -> None:
-    base = ["clang++", "-std=c++17", "-march=native", *zig_flags(), "-DSTYX_TESTS_FROM_SRC"]
+    if sys.platform == "darwin":
+        base = ["clang++", "-std=c++17", "-mcpu=native", *apple_clang_flags(), "-DSTYX_TESTS_FROM_SRC"]
+    else:
+        base = ["clang++", "-std=c++17", "-march=native", *zig_flags(), "-DSTYX_TESTS_FROM_SRC"]
     entries: list[dict[str, object]] = []
 
     def add(path: Path, extra: list[str]) -> None:
@@ -74,7 +85,9 @@ def main() -> None:
         parts = p.relative_to(ROOT).parts
         if "scalar" in parts:
             level = ["-DVECMATH_SCALAR"]
-        elif "sse" in parts:
+        elif "neon" in parts:
+            level = ["-DVECMATH_NEON"]
+        elif "sse" in parts and sys.platform != "darwin":
             level = ["-DVECMATH_V2"]
         add(p, ["-x", "c++-header", "-ferror-limit=0", *level, "-DVECMATH_ALIGN_CHECK", "-DSTYX_MEM_CHECK", "-include", str(styx_h)])
     tests = ROOT / "test" / "tests.cpp"

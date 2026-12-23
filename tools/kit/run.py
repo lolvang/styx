@@ -58,6 +58,7 @@ import asm  # noqa: E402  tools/kit/asm.py
 import msvc as styx_build  # noqa: E402  msvc.py: programs.json, levels, Visual Studio
 
 WINDOWS = sys.platform == "win32"
+DARWIN = sys.platform == "darwin"
 EXE = ".exe" if WINDOWS else ""
 SIZES = styx_build.KIT_SIZES
 BUILDS = ("oldest", "native")
@@ -65,6 +66,7 @@ LEVELS = styx_build.LEVELS
 # The features (zig's names) that decide styx's levels and its memory paths, as machine.json lists them.
 KEY_FEATURES = ["sse4_2", "ssse3", "avx", "avx2", "fma", "bmi2", "avx512f", "avx512bw", "avx512cd",
                 "avx512dq", "avx512vl", "ermsb", "fsrm"]
+MACOS_KEY_FEATURES = ["AdvSIMD", "FEAT_FP16", "FEAT_DotProd", "FEAT_FHM", "FEAT_SME", "FEAT_SME2"]
 
 
 def fail(msg: str) -> NoReturn:
@@ -121,6 +123,64 @@ def kit_entries(size: str) -> list[Entry]:
 
 
 # --- this computer --------------------------------------------------------------------------------
+
+def sysctl_str(name: str) -> str:
+    return out_text(["sysctl", "-n", name])
+
+
+def sysctl_int(name: str) -> int:
+    s = sysctl_str(name)
+    return int(s) if s.isdigit() else 0
+
+
+def macos_native() -> tuple[str, list[str]]:
+    """Apple Silicon native CPU name and ARM64 features via sysctl."""
+    probes = {
+        "AdvSIMD": "hw.optional.AdvSIMD",
+        "neon": "hw.optional.neon",
+        "FEAT_FP16": "hw.optional.arm.FEAT_FP16",
+        "FEAT_DotProd": "hw.optional.arm.FEAT_DotProd",
+        "FEAT_FHM": "hw.optional.arm.FEAT_FHM",
+        "FEAT_BF16": "hw.optional.arm.FEAT_BF16",
+        "FEAT_I8MM": "hw.optional.arm.FEAT_I8MM",
+        "FEAT_SME": "hw.optional.arm.FEAT_SME",
+        "FEAT_SME2": "hw.optional.arm.FEAT_SME2",
+        "FEAT_SME2p1": "hw.optional.arm.FEAT_SME2p1",
+    }
+    feats = [k for k, key in probes.items() if sysctl_int(key) != 0]
+    return "native", feats
+
+
+def macos_topology() -> tuple[list[Core], list[dict[str, object]]]:
+    """Cores (grouped by Apple Silicon perf levels) and caches via sysctl."""
+    cores: list[Core] = []
+    nlevels = sysctl_int("hw.nperflevels")
+    cpu_idx = 0
+    if nlevels > 0:
+        for lv in range(nlevels):
+            n = sysctl_int(f"hw.perflevel{lv}.physicalcpu")
+            eff = nlevels - 1 - lv  # perflevel0 is P/Super cores (highest efficiency class)
+            for _ in range(n):
+                cores.append(Core([cpu_idx], eff, eff))
+                cpu_idx += 1
+    if not cores:
+        n = max(1, sysctl_int("hw.physicalcpu"))
+        cores = [Core([i], 0, 0) for i in range(n)]
+    line = sysctl_int("hw.cachelinesize") or 128
+    caches: list[dict[str, object]] = []
+    for lv in range(max(1, nlevels)):
+        prefix = f"hw.perflevel{lv}." if nlevels > 0 else "hw."
+        l1i = sysctl_int(prefix + "l1icachesize")
+        l1d = sysctl_int(prefix + "l1dcachesize")
+        l2 = sysctl_int(prefix + "l2cachesize")
+        if l1i:
+            caches.append({"level": 1, "type": "instruction", "kib": l1i // 1024, "line": line})
+        if l1d:
+            caches.append({"level": 1, "type": "data", "kib": l1d // 1024, "line": line})
+        if l2:
+            caches.append({"level": 2, "type": "unified", "kib": l2 // 1024, "line": line})
+    return cores, caches
+
 
 def zig_native() -> tuple[str, list[str]]:
     """zig's name for this CPU and its feature list (zig targets, .native.cpu)."""
@@ -256,6 +316,10 @@ def cpu_identity() -> dict[str, object]:
         vendor = str(winreg.QueryValueEx(key, "VendorIdentifier")[0]).strip()
         ident = str(winreg.QueryValueEx(key, "Identifier")[0])
         nums = {k.lower(): int(v) for k, v in re.findall(r"(Family|Model|Stepping) (\d+)", ident)}
+    elif DARWIN:
+        name = sysctl_str("machdep.cpu.brand_string") or platform.processor() or "Apple Silicon"
+        vendor = "Apple"
+        nums = {}
     else:
         info: dict[str, str] = {}
         for line in Path("/proc/cpuinfo").read_text().splitlines():
@@ -278,6 +342,9 @@ def cpu_slug(name: str) -> str:
 def os_info() -> dict[str, str]:
     if WINDOWS:
         return {"system": "Windows", "release": platform.release(), "version": platform.version()}
+    if DARWIN:
+        ver = platform.mac_ver()[0]
+        return {"system": "Darwin", "release": platform.release(), "distribution": f"macOS {ver}" if ver else "macOS"}
     pretty = ""
     osr = Path("/etc/os-release")
     if osr.exists():
@@ -311,6 +378,8 @@ class Pin:
             proc, system = ctypes.c_size_t(), ctypes.c_size_t()
             self.k32.GetProcessAffinityMask(self.k32.GetCurrentProcess(), ctypes.byref(proc), ctypes.byref(system))
             self.all: object = proc.value
+        elif DARWIN:
+            self.all = None
         else:
             self.all = os.sched_getaffinity(0)
 
@@ -318,14 +387,14 @@ class Pin:
         if WINDOWS:
             if not self.k32.SetProcessAffinityMask(self.k32.GetCurrentProcess(), 1 << self.cpu):
                 fail(f"cannot pin to CPU {self.cpu}")
-        else:
+        elif not DARWIN:
             os.sched_setaffinity(0, {self.cpu})
         return self
 
     def __exit__(self, *_: object) -> None:
         if WINDOWS:
             self.k32.SetProcessAffinityMask(self.k32.GetCurrentProcess(), self.all)
-        else:
+        elif not DARWIN:
             os.sched_setaffinity(0, self.all)  # type: ignore[arg-type]
 
 
@@ -355,12 +424,20 @@ class Run:
         """The build command of steps, the explorations among them as explore -Dnames=..."""
         names = [s for s in steps if s in explorations]
         args = [s for s in steps if s not in explorations] + (["explore", "-Dnames=" + ",".join(names)] if names else [])
+        if DARWIN and compiler == "clang":
+            return [sys.executable, "macos.py", *args]
         if compiler == "clang":
             return ["zig", "build", *args]
         script = "msvc.py" if compiler == "msvc" else "tools/linux/gcc_build.py"
         return [sys.executable, script, *args]
 
+    def build_dir(self, compiler: str) -> Path:
+        return ROOT / "build" / ("apple-clang" if DARWIN and compiler == "clang" else compiler)
+
     def build_options(self, compiler: str, build: str) -> list[str]:
+        if DARWIN and compiler == "clang":
+            cpu = "apple-m1" if build == "oldest" else "native"
+            return [f"-Dbench-cpu={cpu}", f"-Dcpu={cpu}"]
         if build == "oldest":
             return ["-Dprogram-cpu=oldest"]
         opts = ["-Dbench-cpu=native", "-Dprogram-cpu=target"]
@@ -388,8 +465,11 @@ class Run:
 
     def bench_programs(self, compiler: str, build: str, step: str) -> list[Path]:
         """The programs a bench-* step built for this build: their names end in the CPU."""
-        cpus = set(styx_build.LEVEL_CPU.values()) if build == "oldest" else {self.native_name if compiler == "clang" else "native"}
-        d = ROOT / "build" / compiler / step
+        if DARWIN and compiler == "clang":
+            cpus = {"apple-m1"} if build == "oldest" else {"native"}
+        else:
+            cpus = set(styx_build.LEVEL_CPU.values()) if build == "oldest" else {self.native_name if compiler == "clang" else "native"}
+        d = self.build_dir(compiler) / step
         return sorted(p for p in d.glob(f"*{EXE}") if p.is_file() and p.suffix == EXE and any(p.stem.endswith("-" + c) for c in cpus)) if d.is_dir() else []
 
     def one_build(self, compiler: str, build: str, entries: list[Entry]) -> None:
@@ -401,7 +481,7 @@ class Run:
         explorations = {e.step for e in entries if not e.bench}
         self.note(f"== {compiler}, {build} build: building {len(steps)} steps")
         built: set[str] = set()
-        if compiler == "clang":
+        if compiler == "clang" and not DARWIN:
             extra = [o for e in entries for o in e.options]
             # A failure here only means a step failed: the one-by-one builds below say which.
             if self.execute(f"{compiler} {build} build", [*self.command_of(compiler, steps, explorations), "-Drun=false", *opts, *extra], log, True, False):
@@ -423,12 +503,12 @@ class Run:
                     self.note(f"{compiler} {build} {e.step}: not run, its build failed")
                     continue
                 if e.bench:
-                    jobs = ["-j1"] if compiler == "clang" else []
+                    jobs = ["-j1"] if (compiler == "clang" and not DARWIN) else []
                     self.execute(f"{compiler} {build} {e.step}", [*self.command(compiler, e.step), *opts, *e.options, *jobs],
                                  dest / f"{e.step}.txt")
                     continue
                 for name in e.programs(self.levels):
-                    exe = ROOT / "build" / compiler / e.step / f"{name}{EXE}"
+                    exe = self.build_dir(compiler) / e.step / f"{name}{EXE}"
                     if not exe.is_file():
                         self.note(f"{compiler} {build} {name}: not built")
                         self.failed.append(f"{compiler} {build} {name}")
@@ -439,7 +519,7 @@ class Run:
             if e.step not in built or e.asm is None:
                 continue
             exes = self.bench_programs(compiler, build, e.step) if e.bench else [
-                ROOT / "build" / compiler / e.step / f"{n}{EXE}" for n in e.programs(self.levels)]
+                self.build_dir(compiler) / e.step / f"{n}{EXE}" for n in e.programs(self.levels)]
             for exe in exes:
                 if not exe.is_file():
                     continue
@@ -462,10 +542,16 @@ def toolchains(wanted: list[str]) -> dict[str, str]:
     """The compilers to use, with their versions; stops with what to install when one is missing."""
     found: dict[str, str] = {}
     if "clang" in wanted:
-        zig = out_text(["zig", "version"]) if shutil.which("zig") else ""
-        if not zig:
-            fail("zig not found: install zig 0.17.1 (https://ziglang.org/download/) and put it on PATH")
-        found["clang"] = f"zig {zig}"
+        if DARWIN:
+            cc = out_text(["clang++", "--version"]).splitlines()[0] if shutil.which("clang++") else ""
+            if not cc:
+                fail("clang++ not found: install Xcode Command Line Tools (xcode-select --install)")
+            found["clang"] = cc
+        else:
+            zig = out_text(["zig", "version"]) if shutil.which("zig") else ""
+            if not zig:
+                fail("zig not found: install zig 0.17.1 (https://ziglang.org/download/) and put it on PATH")
+            found["clang"] = f"zig {zig}"
     if "msvc" in wanted:
         if not WINDOWS:
             fail("MSVC builds only on Windows")
@@ -475,7 +561,7 @@ def toolchains(wanted: list[str]) -> dict[str, str]:
         except SystemExit:
             fail("Visual Studio's C++ build tools not found (vswhere); install them or run with --compiler=clang")
     if "gcc" in wanted:
-        if WINDOWS:
+        if WINDOWS or DARWIN:
             fail("gcc builds only on Linux")
         gcc = out_text(["g++", "-dumpfullversion"]) if shutil.which("g++") else ""
         if not gcc:
@@ -522,7 +608,7 @@ def main() -> None:
     ap.add_argument("--dirty", action="store_true", help="run although the checkout has local changes (or isn't a git clone)")
     ap.add_argument("--list", action="store_true", help="print the sizes with their steps and our times, and stop")
     args = ap.parse_args()
-    compilers = args.compiler or (["clang", "msvc"] if WINDOWS else ["clang", "gcc"])
+    compilers = args.compiler or (["clang", "msvc"] if WINDOWS else (["clang"] if DARWIN else ["clang", "gcc"]))
     if args.list:
         print_sizes(len(compilers) * len(BUILDS))
         return
@@ -542,9 +628,16 @@ def main() -> None:
         ctypes.WinDLL("kernel32").SetErrorMode(0x0001 | 0x0002 | 0x8000)
     found = toolchains(compilers)
     entries = kit_entries(args.size)
-    native_name, features = zig_native()
-    levels = levels_of(features)
-    cores, caches = windows_topology() if WINDOWS else linux_topology()
+    if DARWIN:
+        native_name, features = macos_native()
+        levels = ["scalar", "neon"]
+        cores, caches = macos_topology()
+        key_features = MACOS_KEY_FEATURES
+    else:
+        native_name, features = zig_native()
+        levels = levels_of(features)
+        cores, caches = windows_topology() if WINDOWS else linux_topology()
+        key_features = KEY_FEATURES
     cpu = args.cpu if args.cpu is not None else choose_cpu(cores)
     ident = cpu_identity()
     now = datetime.datetime.now()
@@ -561,7 +654,7 @@ def main() -> None:
         "kit": {"size": args.size, "compilers": compilers, "builds": list(BUILDS), "pinned_cpu": cpu,
                 "started": now.isoformat(timespec="seconds")},
         "cpu": {**ident, "zig_name": native_name, "levels": levels[1:],
-                "features": {f: f in features for f in KEY_FEATURES},
+                "features": {f: f in features for f in key_features},
                 "cores": len(cores), "threads": sum(len(c.cpus) for c in cores),
                 "core_classes": classes if len(classes) > 1 else {},
                 "caches": cache_summary(caches), "all_features": sorted(features)},
