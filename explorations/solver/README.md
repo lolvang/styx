@@ -1787,6 +1787,9 @@ Legend: before -> after, speculative contacts, face manifold; closer to the law 
 
 ## The same time
 
+The times of the soft step in this section and the next are from before it was made faster itself ("The soft step, as
+cheap as it goes").
+
 AVBD's 10 iterations took a median of 2.7 times the soft step's time over the playback scenes, even after most of
 the speedups here, so the two weren't compared fairly. First came the speedups that were plain to see, with the same results up to rounding: friction bounds computed once per
 iteration instead of per body, a direct path for contacts and their friction, rows that can't push skipped, one
@@ -2025,6 +2028,30 @@ Legend: 72 chains of 2 to 20 links, ends 1 to 100 times heavier, started 0.2 to 
 ones. Trembling is the links' mean third difference from frame to frame over the last 2 of 10 s, mm, lower is better: a
 link that jumps back and forth by 0.1 mm gives 0.8. The energy's change is in % of what the chain can lose, nearer 0 is
 better.
+
+---
+
+## The soft step, as cheap as it goes
+
+AVBD had been through three rounds of speedups and the soft step through none, so the comparison was unfair. The soft step
+worked many things out again that hadn't changed:
+
+- each contact turned both bodies' rotations back to the step's start in every pass, though they change once a substep;
+- the relax pass and the next substep's biased pass see the same poses, but each worked out the separations;
+- every impulse took two cross products and two matrix products, by factors fixed for the whole step;
+- a joint's arms, matrix and a hinge's axes were built two or three times per pose.
+
+Each is done once now, and the points of a pair share their normal, as AVBD's do.
+
+| mixed scene, 4 substeps | before | after | speedup |
+|---|---:|---:|---:|
+| soft step | 0.436 | 0.271 | 1.6 |
+
+Legend: ms per step in the solver, lower is better; speedup = before / after, above 1 = faster.
+
+The results are the same up to rounding. Whether a point that just touches is a gap or an overlap is decided by rounding,
+and moves a box by up to 0.07 mm in the first step; with a margin of 1e-12 m on that test in both versions, no body was
+more than 4e-15 m from where it was after one step, over 193 runs, nor with nine other sets of options.
 
 ---
 

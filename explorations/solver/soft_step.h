@@ -154,7 +154,10 @@ namespace solver {
 
   struct row_point {
     vec3 anchor_a, anchor_b; // from each centre of mass to the point, world, at prepare
+    vec3 turn_a, turn_b;     // each anchor x the normal, and that by the body's inverse inertia:
+    vec3 spin_a, spin_b;     // the normal's part of the spin, and the spin a unit impulse gives
     fp64 base_separation;    // the separation less the anchors' offset along the normal
+    fp64 separation;         // at the bodies' poses now (update_separations)
     fp64 normal_mass;
     fp64 normal_impulse;
     fp64 max_normal_impulse; // for restitution: whether the point pushed
@@ -169,14 +172,31 @@ namespace solver {
     row_point p[4];
     fp64      friction, restitution;
     softness  soft;
-    // friction at the centre, Box3D's
-    vec3 centre_a, centre_b;
+    // friction at the centre, Box3D's: its tangents, and as a point's per tangent
     vec3 t1, t2;
+    vec3 turn_a[2], turn_b[2], spin_a[2], spin_b[2];
     fp64 tangent_mass[2][2]; // the inverse of the 2x2 effective mass
     fp64 friction_impulse[2];
+    vec3 twist_a, twist_b; // the spin a unit twist gives
     fp64 twist_mass, twist_impulse;
     fp64 rolling_mass[2];
     vec3 rolling_impulse;
+  };
+
+  // A hinge's current angular rows: the two alignment rows' axes (b x p, for B's spin less A's)
+  // and values (p . b), and the limit's axis; per axis the spins a unit impulse gives, and mass.
+  struct hinge_rows {
+    vec3 axis[2];
+    fp64 value[2];
+    vec3 normal;
+    fp64 angle; // 0 without a limit
+    vec3 spin_a[3], spin_b[3];
+    fp64 mass[3];
+  };
+
+  // A symmetric 3 x 3 matrix.
+  struct sym3 {
+    fp64 xx, xy, xz, yy, yz, zz;
   };
 
   struct joint_row {
@@ -184,6 +204,11 @@ namespace solver {
     vec3   frame_a, frame_b; // anchors from the centres of mass, world, at prepare
     vec3   delta_centre;     // B's centre less A's at prepare
     vec3   impulse;
+    // at the bodies' poses now (update_joint): the anchors, the gap and the inverse of the
+    // effective mass, and a hinge's rows
+    vec3        arm_a, arm_b, gap;
+    sym3        mass;
+    hinge_rows *rows;
     // a hinge's rows: its joint, the alignment impulses (x, y) and the limits'
     const joint *source;
     vec3         hinge_impulse;
@@ -191,24 +216,14 @@ namespace solver {
     softness     spring; // a soft joint's, at its own frequency
   };
 
-  // Per body over the step: its pose at the start, for the deltas the rows read.
+  // Per body over the step: its pose at the start, and how far it moved and turned since. The rows
+  // read the latter, brought up to date once per substep.
   struct step_state {
     vec3 *start_position;
     quat *start_rotation;
+    vec3 *moved;
+    quat *turned;
   };
-
-  inline vec3 delta_position( const world &w, const step_state &st, uint32 i ) {
-    return w.bodies[i].position - st.start_position[i];
-  }
-
-  inline quat delta_rotation( const world &w, const step_state &st, uint32 i ) {
-    return w.bodies[i].rotation * conj( st.start_rotation[i] );
-  }
-
-  inline fp64 angular_mass( const body &b, const vec3 &r, const vec3 &n ) {
-    const vec3 rn = cross( r, n );
-    return dot( rn, b.inverse_inertia * rn );
-  }
 
   inline void apply_impulse( body &a, body &b, const vec3 &ra, const vec3 &rb, const vec3 &p ) {
     a.velocity         = a.velocity - p * a.inverse_mass;
@@ -219,6 +234,14 @@ namespace solver {
 
   inline vec3 velocity_at( const body &b, const vec3 &r ) {
     return b.velocity + cross( b.angular_velocity, r );
+  }
+
+  // B's speed less A's along n at a point, with its anchors' turns.
+  inline fp64 speed_along(
+    const body &ba, const body &bb, const vec3 &n, const vec3 &turn_a, const vec3 &turn_b
+  ) {
+    return dot( bb.velocity - ba.velocity, n ) + dot( bb.angular_velocity, turn_b ) -
+           dot( ba.angular_velocity, turn_a );
   }
 
   inline contact_row prepare_contact(
@@ -245,34 +268,43 @@ namespace solver {
       q.anchor_a               = p - ba.position;
       q.anchor_b               = p - bb.position;
       q.base_separation        = mp.distance - dot( q.anchor_b - q.anchor_a, n );
-      const fp64 k_n       = ba.inverse_mass + bb.inverse_mass + angular_mass( ba, q.anchor_a, n ) +
-                             angular_mass( bb, q.anchor_b, n );
+      q.turn_a                 = cross( q.anchor_a, n );
+      q.turn_b                 = cross( q.anchor_b, n );
+      q.spin_a                 = ba.inverse_inertia * q.turn_a;
+      q.spin_b                 = bb.inverse_inertia * q.turn_b;
+      const fp64 k_n =
+        ba.inverse_mass + bb.inverse_mass + dot( q.turn_a, q.spin_a ) + dot( q.turn_b, q.spin_b );
       q.normal_mass        = k_n > 0 ? 1 / k_n : 0;
       q.normal_impulse     = o.warm_start ? c.impulse[k].normal : 0;
       q.max_normal_impulse = 0;
-      q.relative_velocity = dot( n, velocity_at( bb, q.anchor_b ) - velocity_at( ba, q.anchor_a ) );
+      q.relative_velocity  = speed_along( ba, bb, n, q.turn_a, q.turn_b );
+      q.separation         = mp.distance;
       // Box3D's weight: points far into the speculative band count less
       const fp64 wt =
         o.reach > 0 ? std::fmin( std::fmax( 2 - mp.distance / o.reach, 0.0 ), 1.0 ) : 1;
       centre = centre + q.anchor_a * wt;
       weights += wt;
     }
-    r.centre_a = weights > 0 ? centre / weights : r.p[0].anchor_a;
-    r.centre_b = r.centre_a + ( ba.position - bb.position );
+    const vec3 centre_a = weights > 0 ? centre / weights : r.p[0].anchor_a;
+    const vec3 centre_b = centre_a + ( ba.position - bb.position );
     for( uint32 k = 0; k < r.count; ++k ) {
-      const vec3 d = r.p[k].anchor_a - r.centre_a;
+      const vec3 d = r.p[k].anchor_a - centre_a;
       r.p[k].lever = len( d - n * dot( d, n ) );
     }
     r.t1            = any_perpendicular( n );
     r.t2            = cross( n, r.t1 );
     const vec3 t[2] = { r.t1, r.t2 };
-    fp64       kk[2][2];
+    for( int i = 0; i < 2; ++i ) {
+      r.turn_a[i] = cross( centre_a, t[i] );
+      r.turn_b[i] = cross( centre_b, t[i] );
+      r.spin_a[i] = ba.inverse_inertia * r.turn_a[i];
+      r.spin_b[i] = bb.inverse_inertia * r.turn_b[i];
+    }
+    fp64 kk[2][2];
     for( int i = 0; i < 2; ++i ) {
       for( int j = 0; j < 2; ++j ) {
-        const vec3 ai = cross( r.centre_a, t[i] ), aj = cross( r.centre_a, t[j] );
-        const vec3 bi = cross( r.centre_b, t[i] ), bj = cross( r.centre_b, t[j] );
         kk[i][j] = ( i == j ? ba.inverse_mass + bb.inverse_mass : 0 ) +
-                   dot( ai, ba.inverse_inertia * aj ) + dot( bi, bb.inverse_inertia * bj );
+                   dot( r.turn_a[i], r.spin_a[j] ) + dot( r.turn_b[i], r.spin_b[j] );
       }
     }
     const fp64 det        = kk[0][0] * kk[1][1] - kk[0][1] * kk[1][0];
@@ -284,44 +316,72 @@ namespace solver {
     const vec3 fi         = o.warm_start ? c.friction_impulse : vec3( 0, 0, 0 );
     r.friction_impulse[0] = dot( fi, r.t1 );
     r.friction_impulse[1] = dot( fi, r.t2 );
-    const fp64 kt         = dot( n, ba.inverse_inertia * n ) + dot( n, bb.inverse_inertia * n );
+    r.twist_a             = ba.inverse_inertia * n;
+    r.twist_b             = bb.inverse_inertia * n;
+    const fp64 kt         = dot( n, r.twist_a ) + dot( n, r.twist_b );
     r.twist_mass          = kt > 0 ? 1 / kt : 0;
     r.twist_impulse       = o.warm_start ? c.twist_impulse : 0;
     for( int i = 0; i < 2; ++i ) {
-      const fp64 kr =
-        dot( t[i], ba.inverse_inertia * t[i] ) + dot( t[i], bb.inverse_inertia * t[i] );
-      r.rolling_mass[i] = kr > 0 && o.rolling > 0 ? 1 / kr : 0;
+      r.rolling_mass[i] = 0;
+      if( o.rolling > 0 ) {
+        const fp64 kr =
+          dot( t[i], ba.inverse_inertia * t[i] ) + dot( t[i], bb.inverse_inertia * t[i] );
+        r.rolling_mass[i] = kr > 0 ? 1 / kr : 0;
+      }
     }
     r.rolling_impulse = o.warm_start && o.rolling > 0 ? c.rolling_impulse : vec3( 0, 0, 0 );
     return r;
   }
 
-  inline void warm_start_contact( world &w, const contact_row &r ) {
-    body &ba = w.bodies[r.a];
-    body &bb = w.bodies[r.b];
-    for( uint32 k = 0; k < r.count; ++k ) {
-      apply_impulse( ba, bb, r.p[k].anchor_a, r.p[k].anchor_b, r.normal * r.p[k].normal_impulse );
-    }
-    const vec3 f = r.t1 * r.friction_impulse[0] + r.t2 * r.friction_impulse[1];
-    apply_impulse( ba, bb, r.centre_a, r.centre_b, f );
-    const vec3 tw       = r.normal * r.twist_impulse + r.rolling_impulse;
-    ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * tw;
-    bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * tw;
-  }
-
-  // The normals, with the soft bias (use_bias) or only the speculative one.
-  inline void solve_normals(
-    world &w, const step_state &st, contact_row &r, fp64 inv_h, fp64 push_out, fp64 slop,
-    bool use_bias
-  ) {
+  inline void warm_start_contact( world &w, const contact_row &r, fp64 rolling ) {
     body      &ba = w.bodies[r.a];
     body      &bb = w.bodies[r.b];
-    const vec3 dp = delta_position( w, st, r.b ) - delta_position( w, st, r.a );
-    const quat qa = delta_rotation( w, st, r.a ), qb = delta_rotation( w, st, r.b );
+    const fp64 f1 = r.friction_impulse[0], f2 = r.friction_impulse[1];
+    fp64       push   = 0;
+    vec3       spin_a = r.spin_a[0] * f1 + r.spin_a[1] * f2 + r.twist_a * r.twist_impulse;
+    vec3       spin_b = r.spin_b[0] * f1 + r.spin_b[1] * f2 + r.twist_b * r.twist_impulse;
+    for( uint32 k = 0; k < r.count; ++k ) {
+      const row_point &q = r.p[k];
+      push += q.normal_impulse;
+      spin_a = spin_a + q.spin_a * q.normal_impulse;
+      spin_b = spin_b + q.spin_b * q.normal_impulse;
+    }
+    if( rolling > 0 ) {
+      spin_a = spin_a + ba.inverse_inertia * r.rolling_impulse;
+      spin_b = spin_b + bb.inverse_inertia * r.rolling_impulse;
+    }
+    const vec3 p        = r.normal * push + r.t1 * f1 + r.t2 * f2;
+    ba.velocity         = ba.velocity - p * ba.inverse_mass;
+    bb.velocity         = bb.velocity + p * bb.inverse_mass;
+    ba.angular_velocity = ba.angular_velocity - spin_a;
+    bb.angular_velocity = bb.angular_velocity + spin_b;
+  }
+
+  // The points' separations at the bodies' poses now. The normal is turned back into each body's
+  // start instead of every anchor forward.
+  inline void update_separations( const step_state &st, contact_row &r ) {
+    const fp64 along = dot( st.moved[r.b] - st.moved[r.a], r.normal );
+    const vec3 na    = rotate( r.normal, conj( st.turned[r.a] ) );
+    const vec3 nb    = rotate( r.normal, conj( st.turned[r.b] ) );
+    for( uint32 k = 0; k < r.count; ++k ) {
+      row_point &q = r.p[k];
+      q.separation = along + dot( q.anchor_b, nb ) - dot( q.anchor_a, na ) + q.base_separation;
+    }
+  }
+
+  // The normals, with the soft bias (use_bias) or only the speculative one. The points share the
+  // normal, so the speed along it is one number and the push on the velocities one sum.
+  inline void solve_normals(
+    world &w, contact_row &r, fp64 inv_h, fp64 push_out, fp64 slop, bool use_bias
+  ) {
+    body      &ba    = w.bodies[r.a];
+    body      &bb    = w.bodies[r.b];
+    const fp64 mass  = ba.inverse_mass + bb.inverse_mass;
+    fp64       along = dot( bb.velocity - ba.velocity, r.normal ), push = 0;
+    vec3       wa = ba.angular_velocity, wb = bb.angular_velocity;
     for( uint32 k = 0; k < r.count; ++k ) {
       row_point &q    = r.p[k];
-      const vec3 d    = dp + ( rotate( q.anchor_b, qb ) - rotate( q.anchor_a, qa ) );
-      const fp64 s    = dot( d, r.normal ) + q.base_separation + slop;
+      const fp64 s    = q.separation + slop;
       fp64       bias = 0, mass_scale = 1, impulse_scale = 0;
       if( s > 0 ) {
         bias = s * inv_h; // speculative: close the gap this substep, no more
@@ -330,38 +390,45 @@ namespace solver {
         mass_scale    = r.soft.mass_scale;
         impulse_scale = r.soft.impulse_scale;
       }
-      const fp64 vn =
-        dot( r.normal, velocity_at( bb, q.anchor_b ) - velocity_at( ba, q.anchor_a ) );
+      const fp64 vn = along + ( dot( wb, q.turn_b ) - dot( wa, q.turn_a ) );
       const fp64 impulse =
         -q.normal_mass * mass_scale * ( vn + bias ) - impulse_scale * q.normal_impulse;
       const fp64 total     = std::fmax( q.normal_impulse + impulse, 0.0 );
       const fp64 applied   = total - q.normal_impulse;
       q.normal_impulse     = total;
       q.max_normal_impulse = std::fmax( q.max_normal_impulse, applied );
-      apply_impulse( ba, bb, q.anchor_a, q.anchor_b, r.normal * applied );
+      along += applied * mass;
+      push += applied;
+      wa = wa - q.spin_a * applied;
+      wb = wb + q.spin_b * applied;
     }
+    ba.velocity         = ba.velocity - r.normal * ( push * ba.inverse_mass );
+    bb.velocity         = bb.velocity + r.normal * ( push * bb.inverse_mass );
+    ba.angular_velocity = wa;
+    bb.angular_velocity = wb;
   }
 
   // Twist, then friction at the centre, each bounded by the normal impulses.
   inline void solve_friction( world &w, contact_row &r, bool twist, fp64 rolling ) {
-    body &ba           = w.bodies[r.a];
-    body &bb           = w.bodies[r.b];
+    body &ba = w.bodies[r.a];
+    body &bb = w.bodies[r.b];
+    vec3  wa = ba.angular_velocity, wb = bb.angular_velocity;
     fp64  total_normal = 0, total_twist = 0;
     for( uint32 k = 0; k < r.count; ++k ) {
       total_normal += r.p[k].normal_impulse;
       total_twist += r.p[k].normal_impulse * r.p[k].lever;
     }
     if( twist ) {
-      const fp64 wn       = dot( bb.angular_velocity - ba.angular_velocity, r.normal );
-      const fp64 most     = r.friction * total_twist;
-      const fp64 old      = r.twist_impulse;
-      r.twist_impulse     = std::fmin( std::fmax( old - r.twist_mass * wn, -most ), most );
-      const vec3 tw       = r.normal * ( r.twist_impulse - old );
-      ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * tw;
-      bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * tw;
+      const fp64 wn   = dot( wb - wa, r.normal );
+      const fp64 most = r.friction * total_twist;
+      const fp64 old  = r.twist_impulse;
+      r.twist_impulse = std::fmin( std::fmax( old - r.twist_mass * wn, -most ), most );
+      const fp64 dt   = r.twist_impulse - old;
+      wa              = wa - r.twist_a * dt;
+      wb              = wb + r.twist_b * dt;
     }
     if( rolling > 0 ) {
-      const vec3 dw   = bb.angular_velocity - ba.angular_velocity;
+      const vec3 dw   = wb - wa;
       const vec3 old  = r.rolling_impulse;
       vec3       next = old - r.t1 * ( r.rolling_mass[0] * dot( dw, r.t1 ) ) -
                         r.t2 * ( r.rolling_mass[1] * dot( dw, r.t2 ) );
@@ -370,14 +437,15 @@ namespace solver {
       if( l > most ) {
         next = next * ( most / l );
       }
-      r.rolling_impulse   = next;
-      const vec3 dr       = next - old;
-      ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * dr;
-      bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * dr;
+      r.rolling_impulse = next;
+      const vec3 dr     = next - old;
+      wa                = wa - ba.inverse_inertia * dr;
+      wb                = wb + bb.inverse_inertia * dr;
     }
     {
-      const vec3 dv = velocity_at( bb, r.centre_b ) - velocity_at( ba, r.centre_a );
-      const fp64 v1 = dot( dv, r.t1 ), v2 = dot( dv, r.t2 );
+      const vec3 dv   = bb.velocity - ba.velocity;
+      const fp64 v1   = dot( dv, r.t1 ) + ( dot( wb, r.turn_b[0] ) - dot( wa, r.turn_a[0] ) );
+      const fp64 v2   = dot( dv, r.t2 ) + ( dot( wb, r.turn_b[1] ) - dot( wa, r.turn_a[1] ) );
       const fp64 old1 = r.friction_impulse[0], old2 = r.friction_impulse[1];
       fp64       f1   = old1 - ( r.tangent_mass[0][0] * v1 + r.tangent_mass[0][1] * v2 );
       fp64       f2   = old2 - ( r.tangent_mass[1][0] * v1 + r.tangent_mass[1][1] * v2 );
@@ -389,7 +457,12 @@ namespace solver {
       }
       r.friction_impulse[0] = f1;
       r.friction_impulse[1] = f2;
-      apply_impulse( ba, bb, r.centre_a, r.centre_b, r.t1 * ( f1 - old1 ) + r.t2 * ( f2 - old2 ) );
+      const fp64 d1 = f1 - old1, d2 = f2 - old2;
+      const vec3 p        = r.t1 * d1 + r.t2 * d2;
+      ba.velocity         = ba.velocity - p * ba.inverse_mass;
+      bb.velocity         = bb.velocity + p * bb.inverse_mass;
+      ba.angular_velocity = wa - ( r.spin_a[0] * d1 + r.spin_a[1] * d2 );
+      bb.angular_velocity = wb + ( r.spin_b[0] * d1 + r.spin_b[1] * d2 );
     }
   }
 
@@ -404,8 +477,7 @@ namespace solver {
       if( q.relative_velocity > -threshold || q.max_normal_impulse == 0 ) {
         continue;
       }
-      const fp64 vn =
-        dot( r.normal, velocity_at( bb, q.anchor_b ) - velocity_at( ba, q.anchor_a ) );
+      const fp64 vn        = speed_along( ba, bb, r.normal, q.turn_a, q.turn_b );
       const fp64 impulse   = -q.normal_mass * ( vn + r.restitution * q.relative_velocity );
       const fp64 total     = std::fmax( q.normal_impulse + impulse, 0.0 );
       const fp64 applied   = total - q.normal_impulse;
@@ -432,31 +504,25 @@ namespace solver {
     return r;
   }
 
-  inline void apply_angular( body &ba, body &bb, const vec3 &impulse ) {
-    ba.angular_velocity = ba.angular_velocity - ba.inverse_inertia * impulse;
-    bb.angular_velocity = bb.angular_velocity + bb.inverse_inertia * impulse;
-  }
-
-  // A hinge's current angular rows: the two alignment rows' axes (b x p, for B's spin less A's)
-  // and values (p . b), and the limit's axis.
-  struct hinge_rows {
-    vec3 axis[2];
-    fp64 value[2];
-    vec3 normal;
-    fp64 angle;
-  };
-
   inline hinge_rows hinge_rows_of( const world &w, const joint &j ) {
-    hinge_rows r;
-    const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
-    const vec3 b = rotate( j.axis_b, qb );
+    hinge_rows  r;
+    const body &ba = w.bodies[j.a];
+    const body &bb = w.bodies[j.b];
+    const vec3  b  = rotate( j.axis_b, bb.rotation );
     for( int i = 0; i < 2; ++i ) {
-      const vec3 p = rotate( j.perp_a[i], qa );
+      const vec3 p = rotate( j.perp_a[i], ba.rotation );
       r.axis[i]    = cross( b, p );
       r.value[i]   = dot( p, b );
     }
-    r.normal = rotate( j.axis_a, qa );
-    r.angle  = hinge_angle( w, j );
+    r.normal = rotate( j.axis_a, ba.rotation );
+    r.angle  = j.limit ? hinge_angle( w, j ) : 0;
+    for( int i = 0; i < 3; ++i ) {
+      const vec3 &ax = i < 2 ? r.axis[i] : r.normal;
+      r.spin_a[i]    = ba.inverse_inertia * ax;
+      r.spin_b[i]    = bb.inverse_inertia * ax;
+      const fp64 k   = dot( ax, r.spin_a[i] ) + dot( ax, r.spin_b[i] );
+      r.mass[i]      = k > 0 ? 1 / k : 0;
+    }
     return r;
   }
 
@@ -465,11 +531,11 @@ namespace solver {
   inline void solve_hinge(
     world &w, joint_row &r, const softness &soft, fp64 inv_h, bool use_bias
   ) {
-    const joint     &j          = *r.source;
-    body            &ba         = w.bodies[r.a];
-    body            &bb         = w.bodies[r.b];
-    const hinge_rows h          = hinge_rows_of( w, j );
-    fp64             mass_scale = 1, impulse_scale = 0, rate = 0;
+    const joint      &j          = *r.source;
+    body             &ba         = w.bodies[r.a];
+    body             &bb         = w.bodies[r.b];
+    const hinge_rows &h          = *r.rows;
+    fp64              mass_scale = 1, impulse_scale = 0, rate = 0;
     if( use_bias ) {
       mass_scale    = soft.mass_scale;
       impulse_scale = soft.impulse_scale;
@@ -478,18 +544,17 @@ namespace solver {
     fp64 *carried[2] = { &r.hinge_impulse.x, &r.hinge_impulse.y };
     for( int i = 0; i < 2; ++i ) {
       const vec3 &ax   = h.axis[i];
-      const fp64  k    = dot( ax, ba.inverse_inertia * ax ) + dot( ax, bb.inverse_inertia * ax );
       const fp64  cdot = dot( bb.angular_velocity - ba.angular_velocity, ax );
-      const fp64  dl =
-        k > 0 ? -( cdot + rate * h.value[i] ) / k * mass_scale - impulse_scale * *carried[i] : 0;
+      const fp64  dl   = h.mass[i] > 0 ? -( cdot + rate * h.value[i] ) * h.mass[i] * mass_scale -
+                                           impulse_scale * *carried[i] :
+                                         0;
       *carried[i] += dl;
-      apply_angular( ba, bb, ax * dl );
+      ba.angular_velocity = ba.angular_velocity - h.spin_a[i] * dl;
+      bb.angular_velocity = bb.angular_velocity + h.spin_b[i] * dl;
     }
     if( !j.limit ) {
       return;
     }
-    const fp64 kn = dot( h.normal, ba.inverse_inertia * h.normal ) +
-                    dot( h.normal, bb.inverse_inertia * h.normal );
     for( int side = 0; side < 2; ++side ) {
       const fp64 sign = side == 0 ? 1 : -1;
       const fp64 c    = side == 0 ? h.angle - j.lower : j.upper - h.angle;
@@ -502,69 +567,106 @@ namespace solver {
         ms   = mass_scale;
         is   = impulse_scale;
       }
-      const fp64 cdot  = sign * dot( bb.angular_velocity - ba.angular_velocity, h.normal );
-      const fp64 dl    = kn > 0 ? -( cdot + bias ) / kn * ms - is * held : 0;
-      const fp64 total = std::fmax( held + dl, 0.0 );
-      apply_angular( ba, bb, h.normal * ( sign * ( total - held ) ) );
-      held = total;
+      const fp64 cdot     = sign * dot( bb.angular_velocity - ba.angular_velocity, h.normal );
+      const fp64 dl       = h.mass[2] > 0 ? -( cdot + bias ) * h.mass[2] * ms - is * held : 0;
+      const fp64 total    = std::fmax( held + dl, 0.0 );
+      const fp64 turn     = sign * ( total - held );
+      ba.angular_velocity = ba.angular_velocity - h.spin_a[2] * turn;
+      bb.angular_velocity = bb.angular_velocity + h.spin_b[2] * turn;
+      held                = total;
     }
   }
 
-  inline void warm_start_joint( world &w, const step_state &st, const joint_row &r ) {
-    body      &ba = w.bodies[r.a];
-    body      &bb = w.bodies[r.b];
-    const vec3 ra = rotate( r.frame_a, delta_rotation( w, st, r.a ) );
-    const vec3 rb = rotate( r.frame_b, delta_rotation( w, st, r.b ) );
-    apply_impulse( ba, bb, ra, rb, r.impulse );
-    if( r.source->hinge ) {
-      const hinge_rows h = hinge_rows_of( w, *r.source );
-      apply_angular(
-        ba, bb,
-        h.axis[0] * r.hinge_impulse.x + h.axis[1] * r.hinge_impulse.y +
-          h.normal * ( r.lower_impulse - r.upper_impulse )
-      );
+  // Adds to k what a unit force at the arm r from a body with this inverse inertia moves the point
+  // by its turning: the columns are r x (inertia (e x r)) for each axis e.
+  inline void add_arm( sym3 &k, const mat3 &inertia, const vec3 &r ) {
+    const vec3 x( 0, r.z, -r.y ), y( -r.z, 0, r.x ), z( r.y, -r.x, 0 ); // r x each axis
+    const vec3 ix = inertia * x, iy = inertia * y, iz = inertia * z;
+    k.xx += dot( x, ix );
+    k.xy += dot( x, iy );
+    k.xz += dot( x, iz );
+    k.yy += dot( y, iy );
+    k.yz += dot( y, iz );
+    k.zz += dot( z, iz );
+  }
+
+  inline sym3 inverse( const sym3 &k ) {
+    const fp64 a = k.yy * k.zz - k.yz * k.yz, b = k.xz * k.yz - k.xy * k.zz;
+    const fp64 c = k.xy * k.yz - k.xz * k.yy, d = 1 / ( k.xx * a + k.xy * b + k.xz * c );
+    return sym3{
+      a * d,
+      b * d,
+      c * d,
+      ( k.xx * k.zz - k.xz * k.xz ) * d,
+      ( k.xy * k.xz - k.xx * k.yz ) * d,
+      ( k.xx * k.yy - k.xy * k.xy ) * d
+    };
+  }
+
+  inline vec3 mul( const sym3 &m, const vec3 &v ) {
+    return vec3(
+      m.xx * v.x + m.xy * v.y + m.xz * v.z, m.xy * v.x + m.yy * v.y + m.yz * v.z,
+      m.xz * v.x + m.yz * v.y + m.zz * v.z
+    );
+  }
+
+  // What the joint's rows read of the bodies' poses. A substep's relax pass and the next one's
+  // warm start and biased pass see the same poses, so this runs once for them.
+  inline void update_joint( const world &w, const step_state &st, joint_row &r ) {
+    const body &ba = w.bodies[r.a];
+    const body &bb = w.bodies[r.b];
+    const fp64  m  = ba.inverse_mass + bb.inverse_mass;
+    r.arm_a        = rotate( r.frame_a, st.turned[r.a] );
+    r.arm_b        = rotate( r.frame_b, st.turned[r.b] );
+    r.gap          = ( st.moved[r.b] - st.moved[r.a] ) + ( r.arm_b - r.arm_a ) + r.delta_centre;
+    sym3 k         = { m, 0, 0, m, 0, m };
+    add_arm( k, ba.inverse_inertia, r.arm_a );
+    add_arm( k, bb.inverse_inertia, r.arm_b );
+    r.mass = inverse( k );
+    if( r.rows != nullptr ) {
+      *r.rows = hinge_rows_of( w, *r.source );
     }
   }
 
-  // [r]x as a matrix
-  inline mat3 cross_matrix( const vec3 &r ) {
-    return mat3( vec3( 0, -r.z, r.y ), vec3( r.z, 0, -r.x ), vec3( -r.y, r.x, 0 ) );
+  inline void warm_start_joint( world &w, const joint_row &r ) {
+    body &ba = w.bodies[r.a];
+    body &bb = w.bodies[r.b];
+    apply_impulse( ba, bb, r.arm_a, r.arm_b, r.impulse );
+    if( r.rows != nullptr ) {
+      const hinge_rows &h = *r.rows;
+      const fp64 l[3] = { r.hinge_impulse.x, r.hinge_impulse.y, r.lower_impulse - r.upper_impulse };
+      for( int i = 0; i < 3; ++i ) {
+        ba.angular_velocity = ba.angular_velocity - h.spin_a[i] * l[i];
+        bb.angular_velocity = bb.angular_velocity + h.spin_b[i] * l[i];
+      }
+    }
   }
 
   // A spring (hertz above 0) is soft at its own frequency, and solved in the biased pass only:
   // the relax pass must not remove its stretch, and solving it there as well (Box2D's spring
   // joints do) doubles the soft constraint's damping (an undamped 1 Hz spring keeps 85% of its
   // swing per period against 92%, implicit Euler's at the substep).
-  inline void solve_joint(
-    world &w, const step_state &st, joint_row &r, const softness &joint_soft, bool use_bias_in
-  ) {
+  inline void solve_joint( world &w, joint_row &r, const softness &joint_soft, bool use_bias_in ) {
     const bool      is_spring = r.source->hertz > 0;
     const softness &soft      = is_spring ? r.spring : joint_soft;
     const bool      use_bias  = use_bias_in || is_spring;
     if( is_spring && !use_bias_in ) {
       return;
     }
-    body      &ba  = w.bodies[r.a];
-    body      &bb  = w.bodies[r.b];
-    const vec3 ra  = rotate( r.frame_a, delta_rotation( w, st, r.a ) );
-    const vec3 rb  = rotate( r.frame_b, delta_rotation( w, st, r.b ) );
-    const vec3 sep = ( delta_position( w, st, r.b ) - delta_position( w, st, r.a ) ) + ( rb - ra ) +
-                     r.delta_centre;
-    vec3       bias( 0, 0, 0 );
-    fp64       mass_scale = 1, impulse_scale = 0;
+    body &ba = w.bodies[r.a];
+    body &bb = w.bodies[r.b];
+    vec3  bias( 0, 0, 0 );
+    fp64  mass_scale = 1, impulse_scale = 0;
     if( use_bias ) {
-      bias          = sep * soft.bias_rate;
+      bias          = r.gap * soft.bias_rate;
       mass_scale    = soft.mass_scale;
       impulse_scale = soft.impulse_scale;
     }
-    const vec3 cdot = velocity_at( bb, rb ) - velocity_at( ba, ra );
-    const mat3 xa = cross_matrix( ra ), xb = cross_matrix( rb );
-    const mat3 k       = mat3::identity() * ( ba.inverse_mass + bb.inverse_mass ) -
-                         xa * ba.inverse_inertia * xa - xb * bb.inverse_inertia * xb;
-    const vec3 b       = inverse( k ) * ( cdot + bias );
+    const vec3 cdot    = velocity_at( bb, r.arm_b ) - velocity_at( ba, r.arm_a );
+    const vec3 b       = mul( r.mass, cdot + bias );
     const vec3 impulse = -b * mass_scale - r.impulse * impulse_scale;
     r.impulse          = r.impulse + impulse;
-    apply_impulse( ba, bb, ra, rb, impulse );
+    apply_impulse( ba, bb, r.arm_a, r.arm_b, impulse );
   }
 
   struct step_times {
@@ -610,41 +712,58 @@ namespace solver {
       jsource[jc]      = c;
       jrows[jc]        = prepare_joint( w, js.items[c], o );
       jrows[jc].spring = make_soft( js.items[c].hertz, js.items[c].damping_ratio, h );
+      jrows[jc].rows   = js.items[c].hinge ? scratch.push_array<hinge_rows>( 1 ) : nullptr;
       ++jc;
     }
     step_state st;
     st.start_position = scratch.push_array<vec3>( w.count );
     st.start_rotation = scratch.push_array<quat>( w.count );
+    st.moved          = scratch.push_array<vec3>( w.count );
+    st.turned         = scratch.push_array<quat>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
       st.start_position[i] = w.bodies[i].position;
       st.start_rotation[i] = w.bodies[i].rotation;
+      st.moved[i]          = vec3( 0, 0, 0 );
+      st.turned[i]         = quat::identity();
+    }
+    for( uint32 i = 0; i < jc; ++i ) {
+      update_joint( w, st, jrows[i] );
     }
     for( uint32 s = 0; s < n; ++s ) {
       integrate_velocities( w, h );
       for( uint32 i = 0; i < jc; ++i ) {
-        warm_start_joint( w, st, jrows[i] );
+        warm_start_joint( w, jrows[i] );
       }
       for( uint32 i = 0; i < rc; ++i ) {
-        warm_start_contact( w, rows[i] );
+        warm_start_contact( w, rows[i], o.rolling );
       }
       for( uint32 i = 0; i < jc; ++i ) {
-        solve_joint( w, st, jrows[i], joint_soft, true );
+        solve_joint( w, jrows[i], joint_soft, true );
         if( jrows[i].source->hinge ) {
           solve_hinge( w, jrows[i], joint_soft, inv_h, true );
         }
       }
       for( uint32 i = 0; i < rc; ++i ) {
-        solve_normals( w, st, rows[i], inv_h, o.push_out, o.slop, true );
+        solve_normals( w, rows[i], inv_h, o.push_out, o.slop, true );
       }
       integrate_poses( w, h );
+      for( uint32 i = 0; i < w.count; ++i ) {
+        const body &b = w.bodies[i];
+        if( b.inverse_mass > 0 ) {
+          st.moved[i]  = b.position - st.start_position[i];
+          st.turned[i] = b.rotation * conj( st.start_rotation[i] );
+        }
+      }
       for( uint32 i = 0; i < jc; ++i ) {
-        solve_joint( w, st, jrows[i], joint_soft, false );
+        update_joint( w, st, jrows[i] );
+        solve_joint( w, jrows[i], joint_soft, false );
         if( jrows[i].source->hinge ) {
           solve_hinge( w, jrows[i], joint_soft, inv_h, false );
         }
       }
       for( uint32 i = 0; i < rc; ++i ) {
-        solve_normals( w, st, rows[i], inv_h, o.push_out, o.slop, false );
+        update_separations( st, rows[i] );
+        solve_normals( w, rows[i], inv_h, o.push_out, o.slop, false );
         solve_friction( w, rows[i], o.twist, o.rolling );
       }
     }
