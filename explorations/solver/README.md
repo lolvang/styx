@@ -470,7 +470,7 @@ contact query, which both need; us per step and its share of the whole step, low
 | random hulls in a pit | soft step | 96 (23 %) | 1394 (80 %) | 39 (14 %) | 53 (19 %) |
 | random hulls in a pit | AVBD | 99 (19 %) | 1240 (75 %) | 56 (13 %) | 682 (60 %) |
 
-Moving is the first 3 s, settled 5 s from 10 s on. The hulls have up to 300 vertices, which is what the cap walks. Under AVBD the pit
+Moving is the first 3 s, settled 5 s from 10 s on. The hulls have 8 to 256 vertices, which is what the cap walks. Under AVBD the pit
 never quite rests (next section), so the pose shortcut seldom helps.
 
 The scenes that run on one manifold, and the page, use the default. The tables of AVBD's parameters and iterations and
