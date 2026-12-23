@@ -15,6 +15,8 @@ namespace styx {
     mat2f( const vec2f &r0, const vec2f &r1 );
 #if defined( VECMATH_HAS_SSE2 )
     mat2f( const __m128 &r0, const __m128 &r1 );
+#elif defined( VECMATH_HAS_NEON )
+    mat2f( const float32x4_t &r0, const float32x4_t &r1 );
 #endif
     explicit mat2f( const vec_union &r0, const vec_union &r1 );
 

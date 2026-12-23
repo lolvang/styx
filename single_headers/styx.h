@@ -82,6 +82,8 @@ namespace styx {
 
 #if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
 #include <immintrin.h>
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+#include <arm_neon.h>
 #endif
 
 // The CPU level and the instruction sets it allows, for every part of styx that has level code
@@ -94,19 +96,22 @@ namespace styx {
 //   VECMATH_AVX     Sandy Bridge / Ivy Bridge: + AVX
 //   VECMATH_V3      x86-64-v3: + AVX2, FMA
 //   VECMATH_V4      x86-64-v4: + AVX-512 F, BW, CD, DQ, VL
-// otherwise the level the compiler targets is used. Each level includes the ones above it.
+//   VECMATH_NEON    ARM64 (Apple Silicon / AArch64): 128-bit NEON + FMA
+// otherwise the level the compiler targets is used. Each x86 level includes the ones above it.
 #if defined( VECMATH_SSE4 ) || defined( VECMATH_SSE2 ) || defined( VECMATH_FLOAT ) || \
   defined( VECMATH_AVX2 ) || defined( VECMATH_DOUBLE )
 #error \
-  "the per-type SIMD paths are replaced by CPU levels: define one of VECMATH_SCALAR, VECMATH_V1, VECMATH_V2, VECMATH_AVX, VECMATH_V3, VECMATH_V4"
+  "the per-type SIMD paths are replaced by CPU levels: define one of VECMATH_SCALAR, VECMATH_V1, VECMATH_V2, VECMATH_AVX, VECMATH_V3, VECMATH_V4, VECMATH_NEON"
 #endif
 #if defined( VECMATH_SCALAR ) + defined( VECMATH_V1 ) + defined( VECMATH_V2 ) + \
-    defined( VECMATH_AVX ) + defined( VECMATH_V3 ) + defined( VECMATH_V4 ) >    \
+    defined( VECMATH_AVX ) + defined( VECMATH_V3 ) + defined( VECMATH_V4 ) +    \
+    defined( VECMATH_NEON ) >                                                   \
   1
 #error "define at most one CPU level"
 #endif
 #if !defined( VECMATH_SCALAR ) && !defined( VECMATH_V1 ) && !defined( VECMATH_V2 ) && \
-  !defined( VECMATH_AVX ) && !defined( VECMATH_V3 ) && !defined( VECMATH_V4 )
+  !defined( VECMATH_AVX ) && !defined( VECMATH_V3 ) && !defined( VECMATH_V4 ) &&      \
+  !defined( VECMATH_NEON )
 #if defined( __AVX512F__ ) && defined( __AVX512VL__ ) && defined( __AVX512BW__ ) && \
   defined( __AVX512DQ__ ) && defined( __AVX512CD__ )
 #define VECMATH_V4
@@ -118,6 +123,8 @@ namespace styx {
 #define VECMATH_V2
 #elif defined( __SSE2__ ) || defined( _M_X64 ) || ( defined( _M_IX86_FP ) && _M_IX86_FP >= 2 )
 #define VECMATH_V1
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+#define VECMATH_NEON
 #else
 #define VECMATH_SCALAR
 #endif
@@ -125,6 +132,9 @@ namespace styx {
 
 // Instruction sets the code may use, derived from the level. The code tests these, never the
 // level, so a branch for one instruction set serves every level that includes it.
+#if defined( VECMATH_NEON )
+#define VECMATH_HAS_NEON
+#endif
 #if defined( VECMATH_V4 )
 #define VECMATH_HAS_AVX512 // AVX-512 F, BW, CD, DQ, VL
 #endif
@@ -144,14 +154,14 @@ namespace styx {
 #if defined( VECMATH_HAS_SSE4 ) || defined( VECMATH_V1 )
 #define VECMATH_HAS_SSE2
 #endif
-// VECMATH_HAS_FMA: the code fuses multiply-adds (v3 and v4, and the scalar level when its target
-// has FMA: __FMA__ on clang and gcc, /arch:AVX2 on MSVC, which defines __AVX2__ but not __FMA__).
+// VECMATH_HAS_FMA: the code fuses multiply-adds (v3, v4, neon, and the scalar level when its
+// target has FMA: __FMA__ on x86 clang/gcc, __ARM_FEATURE_FMA on ARM64, /arch:AVX2 on MSVC).
 // Levels with it give one set of results, levels without it another; within each set every level
 // gives the same bits. The library fuses only where it says so (fmadd and the FMA intrinsics);
 // clang's own contraction is off for the library's code (pragma at the top of this file).
-#if defined( VECMATH_HAS_AVX2 ) || \
-  ( defined( VECMATH_SCALAR ) &&   \
-    ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) || \
+#if defined( VECMATH_HAS_AVX2 ) || defined( VECMATH_HAS_NEON ) || \
+  ( defined( VECMATH_SCALAR ) &&                                  \
+    ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) ||       \
       ( defined( _MSC_VER ) && !defined( __clang__ ) && defined( __AVX2__ ) ) ) )
 #define VECMATH_HAS_FMA
 #endif
@@ -171,6 +181,8 @@ namespace styx {
 #error "VECMATH_V2 needs a target with SSE4.2 (e.g. -march=x86-64-v2)"
 #elif defined( VECMATH_HAS_SSE2 ) && !defined( __SSE2__ )
 #error "VECMATH_V1 needs an x86-64 target with SSE2"
+#elif defined( VECMATH_HAS_NEON ) && !defined( __aarch64__ ) && !defined( _M_ARM64 )
+#error "VECMATH_NEON needs an ARM64 target"
 #endif
 #endif
 
@@ -6679,6 +6691,8 @@ namespace styx {
 #include <cstdint>
 #if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
 #include <immintrin.h>
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+#include <arm_neon.h>
 #endif
 
 
@@ -6806,6 +6820,10 @@ namespace styx {
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
 #endif
 #endif
+#if defined( VECMATH_HAS_NEON )
+  inline fp32 lane( const float32x4_t &v, int i ) { return v[i]; }
+  inline fp64 lane( const float64x2_t &v, int i ) { return v[i]; }
+#endif
 
   inline fp32 reps( fp32 a ) {
     int e;
@@ -6909,6 +6927,8 @@ namespace styx {
     union alignas( 16 ) {
 #if defined( VECMATH_HAS_SSE2 )
       __m128 s;
+#elif defined( VECMATH_HAS_NEON )
+      float32x4_t s;
 #endif
       fp32 a[4];
       struct {
@@ -6920,6 +6940,8 @@ namespace styx {
     };
 #if defined( VECMATH_HAS_SSE2 )
     explicit operator __m128() const { return s; }
+#elif defined( VECMATH_HAS_NEON )
+    explicit operator float32x4_t() const { return s; }
 #endif
   };
   // Storage of the double types, and the type the conversion API passes (to256d(), constructors
@@ -6936,6 +6958,8 @@ namespace styx {
       fp64 a[4];
 #if defined( VECMATH_HAS_SSE2 )
       __m128d h[2]; // SSE halves: lanes 0-1 and 2-3
+#elif defined( VECMATH_HAS_NEON )
+      float64x2_t h[2]; // NEON halves: lanes 0-1 and 2-3
 #endif
       struct {
         fp64 x, y, z, w;
@@ -7023,9 +7047,15 @@ namespace styx {
       r.s = v;
       return r;
     }
+#elif defined( VECMATH_HAS_NEON )
+    inline vec_union_f make_vec_union_f( const float32x4_t &v ) {
+      vec_union_f r;
+      r.s = v;
+      return r;
+    }
 #endif
 
-    // 4 floats -> 4 doubles, 4 doubles -> 4 floats: from and to an SSE register (v1 and up), and
+    // 4 floats -> 4 doubles, 4 doubles -> 4 floats: from and to an SSE/NEON register, and
     // between the storage types at every level.
 #if defined( VECMATH_HAS_SSE2 )
     inline vec_union cvt_vec_union( const __m128 &v ) {
@@ -7048,6 +7078,20 @@ namespace styx {
     inline vec_union   cvt_vec_union( const vec_union_f &v ) { return cvt_vec_union( v.s ); }
     inline vec_union_f cvt_vec_union_f( const vec_union &v ) {
       return make_vec_union_f( cvt_m128( v ) );
+    }
+#elif defined( VECMATH_HAS_NEON )
+    inline vec_union cvt_vec_union( const float32x4_t &v ) {
+      vec_union r;
+      r.h[0] = vcvt_f64_f32( vget_low_f32( v ) );
+      r.h[1] = vcvt_high_f64_f32( v );
+      return r;
+    }
+    inline float32x4_t cvt_f32x4( const vec_union &v ) {
+      return vcvt_high_f32_f64( vcvt_f32_f64( v.h[0] ), v.h[1] );
+    }
+    inline vec_union   cvt_vec_union( const vec_union_f &v ) { return cvt_vec_union( v.s ); }
+    inline vec_union_f cvt_vec_union_f( const vec_union &v ) {
+      return make_vec_union_f( cvt_f32x4( v ) );
     }
 #else
     inline vec_union cvt_vec_union( const vec_union_f &v ) {
@@ -7622,6 +7666,8 @@ namespace styx {
     mat2( const vec2 &r0, const vec2 &r1 );
 #if defined( VECMATH_HAS_SSE2 )
     mat2( const __m128 &r0, const __m128 &r1 );
+#elif defined( VECMATH_HAS_NEON )
+    mat2( const float32x4_t &r0, const float32x4_t &r1 );
 #endif
     explicit mat2( const vec_union &r0, const vec_union &r1 );
 
@@ -7678,6 +7724,8 @@ namespace styx {
     mat2f( const vec2f &r0, const vec2f &r1 );
 #if defined( VECMATH_HAS_SSE2 )
     mat2f( const __m128 &r0, const __m128 &r1 );
+#elif defined( VECMATH_HAS_NEON )
+    mat2f( const float32x4_t &r0, const float32x4_t &r1 );
 #endif
     explicit mat2f( const vec_union &r0, const vec_union &r1 );
 
@@ -7740,6 +7788,8 @@ namespace styx {
     mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 );
 #if defined( VECMATH_HAS_SSE2 )
     mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 );
+#elif defined( VECMATH_HAS_NEON )
+    mat3( const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2 );
 #endif
     explicit mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
 
@@ -7807,6 +7857,8 @@ namespace styx {
     mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 );
 #if defined( VECMATH_HAS_SSE2 )
     mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 );
+#elif defined( VECMATH_HAS_NEON )
+    mat3f( const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2 );
 #endif
     explicit mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 );
 
@@ -7873,6 +7925,10 @@ namespace styx {
     mat4( const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3 );
 #if defined( VECMATH_HAS_SSE2 )
     mat4( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
+#elif defined( VECMATH_HAS_NEON )
+    mat4(
+      const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2, const float32x4_t &r3
+    );
 #endif
     explicit mat4(
       const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
@@ -7946,6 +8002,10 @@ namespace styx {
     mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
 #if defined( VECMATH_HAS_SSE2 )
     mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
+#elif defined( VECMATH_HAS_NEON )
+    mat4f(
+      const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2, const float32x4_t &r3
+    );
 #endif
     explicit mat4f(
       const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
@@ -8009,6 +8069,8 @@ namespace styx {
     explicit quat( fp64 s );
 #if defined( VECMATH_HAS_SSE2 )
     explicit quat( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit quat( const float32x4_t &d );
 #endif
     explicit quat( const vec_union &d );
     explicit quat( const vec_union_f &d );
@@ -8021,6 +8083,8 @@ namespace styx {
     quat &operator=( const quat &o );
 #if defined( VECMATH_HAS_SSE2 )
     quat &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    quat &operator=( const float32x4_t &o );
 #endif
 #if defined( VECMATH_HAS_AVX )
     quat &operator=( const __m256d &o );
@@ -8098,6 +8162,8 @@ namespace styx {
     explicit quatf( fp32 s );
 #if defined( VECMATH_HAS_SSE2 )
     explicit quatf( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit quatf( const float32x4_t &d );
 #endif
     explicit quatf( const vec_union &d );
     explicit quatf( const vec_union_f &d );
@@ -8107,6 +8173,8 @@ namespace styx {
     quatf &operator=( const quatf &o );
 #if defined( VECMATH_HAS_SSE2 )
     quatf &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    quatf &operator=( const float32x4_t &o );
 #endif
     quatf &operator+=( const quatf &o );
     quatf &operator-=( const quatf &o );
@@ -8177,6 +8245,8 @@ namespace styx {
     explicit vec2( fp64 s );
 #if defined( VECMATH_HAS_SSE2 )
     explicit vec2( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit vec2( const float32x4_t &d );
 #endif
     explicit vec2( const vec_union &d );
     explicit vec2( const vec_union_f &d );
@@ -8189,6 +8259,8 @@ namespace styx {
     vec2 &operator=( const vec2 &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec2 &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    vec2 &operator=( const float32x4_t &o );
 #endif
 #if defined( VECMATH_HAS_AVX )
     vec2 &operator=( const __m256d &o );
@@ -8253,6 +8325,8 @@ namespace styx {
     explicit vec2f( fp32 s );
 #if defined( VECMATH_HAS_SSE2 )
     explicit vec2f( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit vec2f( const float32x4_t &d );
 #endif
     explicit vec2f( const vec_union &d );
     explicit vec2f( const vec_union_f &d );
@@ -8262,6 +8336,8 @@ namespace styx {
     vec2f &operator=( const vec2f &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec2f &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    vec2f &operator=( const float32x4_t &o );
 #endif
     vec2f &operator+=( const vec2f &o );
     vec2f &operator+=( const fp32 s );
@@ -8323,6 +8399,8 @@ namespace styx {
     explicit vec3( fp64 v );
 #if defined( VECMATH_HAS_SSE2 )
     explicit vec3( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit vec3( const float32x4_t &d );
 #endif
     explicit vec3( const vec_union &d );
     explicit vec3( const vec_union_f &d );
@@ -8335,6 +8413,8 @@ namespace styx {
     vec3 &operator=( const vec3 &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec3 &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    vec3 &operator=( const float32x4_t &o );
 #endif
 #if defined( VECMATH_HAS_AVX )
     vec3 &operator=( const __m256d &o );
@@ -8398,6 +8478,8 @@ namespace styx {
     explicit vec3f( fp32 s );
 #if defined( VECMATH_HAS_SSE2 )
     explicit vec3f( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit vec3f( const float32x4_t &d );
 #endif
     explicit vec3f( const vec_union &d );
     explicit vec3f( const vec_union_f &d );
@@ -8407,6 +8489,8 @@ namespace styx {
     vec3f &operator=( const vec3f &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec3f &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    vec3f &operator=( const float32x4_t &o );
 #endif
     vec3f &operator+=( const vec3f &o );
     vec3f &operator+=( const fp32 s );
@@ -8470,6 +8554,8 @@ namespace styx {
     explicit vec4( fp64 v );
 #if defined( VECMATH_HAS_SSE2 )
     explicit vec4( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit vec4( const float32x4_t &d );
 #endif
     explicit vec4( const vec_union &d );
     explicit vec4( const vec_union_f &d );
@@ -8482,6 +8568,8 @@ namespace styx {
     vec4 &operator=( const vec4 &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec4 &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    vec4 &operator=( const float32x4_t &o );
 #endif
 #if defined( VECMATH_HAS_AVX )
     vec4 &operator=( const __m256d &o );
@@ -8547,6 +8635,8 @@ namespace styx {
     explicit vec4f( fp32 s );
 #if defined( VECMATH_HAS_SSE2 )
     explicit vec4f( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit vec4f( const float32x4_t &d );
 #endif
     explicit vec4f( const vec_union &d );
     explicit vec4f( const vec_union_f &d );
@@ -8556,6 +8646,8 @@ namespace styx {
     vec4f &operator=( const vec4f &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec4f &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    vec4f &operator=( const float32x4_t &o );
 #endif
     vec4f &operator+=( const vec4f &o );
     vec4f &operator+=( const fp32 s );
@@ -8608,7 +8700,7 @@ namespace styx {
 } // namespace styx
 
 // Float types: the avx code (with AVX2, FMA and AVX-512 branches) from the avx level; the sse code
-// (with SSE4 and FMA branches) at v1 and v2; else the scalar code.
+// (with SSE4 and FMA branches) at v1 and v2; the neon code on ARM64; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 
 // mat2f from the avx level up: the whole matrix in one xmm, [ m00 m01 m10 m11 ], as at the sse
@@ -11251,10 +11343,9 @@ namespace styx {
   }
 
 } // namespace styx
-#else
+#elif defined( VECMATH_HAS_SSE2 )
 // Each file is included once: the single header generator refuses a second include of a file
 // outside the #if it was first inlined in, since that include would get nothing.
-#if defined( VECMATH_HAS_SSE2 )
 
 // mat2f at the sse levels: the whole matrix in one xmm, [ m00 m01 m10 m11 ]. There is no padding,
 // so the element-wise operations need no mask.
@@ -13203,6 +13294,1518 @@ namespace styx {
   }
 
 } // namespace styx
+#elif defined( VECMATH_HAS_NEON )
+
+// Shared NEON helpers for ARM64 (namespace styx::neon, not part of the API).
+// ARM64 NEON always includes hardware FMA (vfmaq_f32 / vfmaq_f64): note that NEON's
+// vfmaq_f32(c, a, b) computes c + a * b (accumulator first), and vfmsq_f32(c, a, b) computes
+// c - a * b. Every helper preserves styx's exact scalar-FMA rounding order and +0 unused lanes.
+
+namespace styx {
+  namespace neon {
+
+    // ---- Lane builders & masks (fp32x4) -----------------------------------------------------
+
+    inline float32x4_t make_f32x4( fp32 x, fp32 y, fp32 z, fp32 w ) {
+      const float32x4_t r = { x, y, z, w };
+      return r;
+    }
+
+    inline float64x2_t make_f64x2( fp64 x, fp64 y ) {
+      const float64x2_t r = { x, y };
+      return r;
+    }
+
+    inline uint32x4_t mask_xy_u32() {
+      const uint32x4_t m = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u };
+      return m;
+    }
+    inline uint32x4_t mask_xyz_u32() {
+      const uint32x4_t m = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u };
+      return m;
+    }
+
+    // Clears unused lanes to +0.
+    inline float32x4_t keep_xy_f32( float32x4_t x ) {
+      return vreinterpretq_f32_u32( vandq_u32( vreinterpretq_u32_f32( x ), mask_xy_u32() ) );
+    }
+    inline float32x4_t keep_xyz_f32( float32x4_t x ) {
+      return vsetq_lane_f32( 0.0f, x, 3 );
+    }
+    inline float64x2_t zero_hi_f64( float64x2_t x ) {
+      return vsetq_lane_f64( 0.0, x, 1 );
+    }
+
+    // Sign-bit masks (-0.0 in the named lanes, +0.0 elsewhere).
+    inline uint32x4_t signs_xy_u32() {
+      const uint32x4_t s = { 0x80000000u, 0x80000000u, 0u, 0u };
+      return s;
+    }
+    inline uint32x4_t signs_xyz_u32() {
+      const uint32x4_t s = { 0x80000000u, 0x80000000u, 0x80000000u, 0u };
+      return s;
+    }
+    inline uint32x4_t signs_u32() { return vdupq_n_u32( 0x80000000u ); }
+
+    inline uint64x2_t signs_u64() { return vdupq_n_u64( 0x8000000000000000ull ); }
+    inline uint64x2_t signs_lo_u64() {
+      const uint64x2_t s = { 0x8000000000000000ull, 0ull };
+      return s;
+    }
+    inline uint64x2_t signs_hi_u64() {
+      const uint64x2_t s = { 0ull, 0x8000000000000000ull };
+      return s;
+    }
+
+    inline float32x4_t xor_f32( float32x4_t x, uint32x4_t m ) {
+      return vreinterpretq_f32_u32( veorq_u32( vreinterpretq_u32_f32( x ), m ) );
+    }
+    inline float64x2_t xor_f64( float64x2_t x, uint64x2_t m ) {
+      return vreinterpretq_f64_u64( veorq_u64( vreinterpretq_u64_f64( x ), m ) );
+    }
+
+    inline float32x4_t ones_xy_f32() { return make_f32x4( 1.0f, 1.0f, 0.0f, 0.0f ); }
+    inline float32x4_t ones_xyz_f32() { return make_f32x4( 1.0f, 1.0f, 1.0f, 0.0f ); }
+    inline float32x4_t ones_f32() { return vdupq_n_f32( 1.0f ); }
+    inline float64x2_t ones_f64() { return vdupq_n_f64( 1.0 ); }
+    inline float64x2_t ones_lo_f64() { return make_f64x2( 1.0, 0.0 ); }
+
+    // ---- FMA wrappers matching styx's exact scalar argument order ---------------------------
+    // mul_add(a, b, c)  = fma(a, b, c)
+    // mul_sub(a, b, c)  = fma(a, b, -c)
+    // nmul_add(a, b, c) = fma(-a, b, c) = c - a * b
+
+    inline float32x4_t mul_add_f32( float32x4_t a, float32x4_t b, float32x4_t c ) {
+      return vfmaq_f32( c, a, b );
+    }
+    inline float32x4_t mul_sub_f32( float32x4_t a, float32x4_t b, float32x4_t c ) {
+      return vfmaq_f32( vnegq_f32( c ), a, b );
+    }
+    inline float32x4_t nmul_add_f32( float32x4_t a, float32x4_t b, float32x4_t c ) {
+      return vfmsq_f32( c, a, b );
+    }
+
+    inline float64x2_t mul_add_f64( float64x2_t a, float64x2_t b, float64x2_t c ) {
+      return vfmaq_f64( c, a, b );
+    }
+    inline float64x2_t mul_sub_f64( float64x2_t a, float64x2_t b, float64x2_t c ) {
+      return vfmaq_f64( vnegq_f64( c ), a, b );
+    }
+    inline float64x2_t nmul_add_f64( float64x2_t a, float64x2_t b, float64x2_t c ) {
+      return vfmsq_f64( c, a, b );
+    }
+
+    // ---- Scalar-matching min/max: (a < b) ? a : b and (a > b) ? a : b -----------------------
+    // Uses vminq/vmaxq (IEEE-754 min/max on ARM64, fast single instruction, exact for finite values).
+    inline float32x4_t emin_f32( float32x4_t a, float32x4_t b ) { return vminq_f32( a, b ); }
+    inline float32x4_t emax_f32( float32x4_t a, float32x4_t b ) { return vmaxq_f32( a, b ); }
+    inline float64x2_t emin_f64( float64x2_t a, float64x2_t b ) { return vminq_f64( a, b ); }
+    inline float64x2_t emax_f64( float64x2_t a, float64x2_t b ) { return vmaxq_f64( a, b ); }
+
+    // ---- Equality checks (exact IEEE: NaN != NaN) -------------------------------------------
+    inline bool all_eq_f32( float32x4_t a, float32x4_t b ) {
+      return vminvq_u32( vceqq_f32( a, b ) ) == 0xFFFFFFFFu;
+    }
+    inline bool all_eq_xy_f32( float32x4_t a, float32x4_t b ) {
+      uint32x4_t eq = vceqq_f32( a, b );
+      return vgetq_lane_u64( vreinterpretq_u64_u32( eq ), 0 ) == 0xFFFFFFFFFFFFFFFFull;
+    }
+    inline bool all_eq_xyz_f32( float32x4_t a, float32x4_t b ) {
+      uint32x4_t eq = vsetq_lane_u32( 0xFFFFFFFFu, vceqq_f32( a, b ), 3 );
+      return vminvq_u32( eq ) == 0xFFFFFFFFu;
+    }
+    inline bool all_eq_f64( float64x2_t a, float64x2_t b ) {
+      uint64x2_t eq = vceqq_f64( a, b );
+      return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
+    }
+
+    // ---- Shuffles / swizzles ----------------------------------------------------------------
+    inline float64x2_t swap_f64( float64x2_t x ) { return vextq_f64( x, x, 1 ); }
+
+    inline float32x4_t tbl1_f32( float32x4_t x, uint8x16_t idx ) {
+      return vreinterpretq_f32_u8( vqtbl1q_u8( vreinterpretq_u8_f32( x ), idx ) );
+    }
+    inline float32x4_t tbl2_f32( float32x4_t a, float32x4_t b, uint8x16_t idx ) {
+      uint8x16x2_t pair = { { vreinterpretq_u8_f32( a ), vreinterpretq_u8_f32( b ) } };
+      return vreinterpretq_f32_u8( vqtbl2q_u8( pair, idx ) );
+    }
+
+    // [ x1 x2 x0 0 ] and [ x2 x0 x1 0 ] in a single tbl.16b (0xFF zeroes lane 3 for free).
+    inline float32x4_t rot1_xyz_f32( float32x4_t x ) {
+      const uint8x16_t idx = { 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 255, 255, 255, 255 };
+      return tbl1_f32( x, idx );
+    }
+    inline float32x4_t rot2_xyz_f32( float32x4_t x ) {
+      const uint8x16_t idx = { 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 255, 255, 255, 255 };
+      return tbl1_f32( x, idx );
+    }
+
+    // ---- Exact dot products matching styx's FMA formulas ------------------------------------
+    // vec2f: fma(a0, b0, a1 * b1)
+    inline fp32 dot2_f32( float32x4_t a, float32x4_t b ) {
+      return helpers::fmadd( vgetq_lane_f32( a, 0 ), vgetq_lane_f32( b, 0 ),
+                             vgetq_lane_f32( a, 1 ) * vgetq_lane_f32( b, 1 ) );
+    }
+    // vec3f: fma(a0, b0, a1 * b1) + a2 * b2
+    inline fp32 dot3_f32( float32x4_t a, float32x4_t b ) {
+      fp32 s = helpers::fmadd( vgetq_lane_f32( a, 0 ), vgetq_lane_f32( b, 0 ),
+                               vgetq_lane_f32( a, 1 ) * vgetq_lane_f32( b, 1 ) );
+      return s + vgetq_lane_f32( a, 2 ) * vgetq_lane_f32( b, 2 );
+    }
+    // vec4f / quatf: fma(a0, b0, a1 * b1) + fma(a2, b2, a3 * b3)
+    inline fp32 dot4_f32( float32x4_t a, float32x4_t b ) {
+      float32x4_t even  = vuzp1q_f32( a, b ); // [ a0 a2 b0 b2 ]
+      float32x4_t odd   = vuzp2q_f32( a, b ); // [ a1 a3 b1 b3 ]
+      float32x2_t pairs = vfma_f32(
+        vmul_f32( vget_low_f32( odd ), vget_high_f32( odd ) ), vget_low_f32( even ),
+        vget_high_f32( even )
+      );
+      return vget_lane_f32( pairs, 0 ) + vget_lane_f32( pairs, 1 );
+    }
+
+    // vec2: fma(a0, b0, a1 * b1)
+    inline fp64 dot2_f64( float64x2_t a, float64x2_t b ) {
+      return helpers::fmadd( vgetq_lane_f64( a, 0 ), vgetq_lane_f64( b, 0 ),
+                             vgetq_lane_f64( a, 1 ) * vgetq_lane_f64( b, 1 ) );
+    }
+    // vec3: fma(a0, b0, a1 * b1) + a2 * b2
+    inline fp64 dot3_f64( float64x2_t a0, float64x2_t a1, float64x2_t b0, float64x2_t b1 ) {
+      fp64 s = helpers::fmadd( vgetq_lane_f64( a0, 0 ), vgetq_lane_f64( b0, 0 ),
+                               vgetq_lane_f64( a0, 1 ) * vgetq_lane_f64( b0, 1 ) );
+      return s + vgetq_lane_f64( a1, 0 ) * vgetq_lane_f64( b1, 0 );
+    }
+    // vec4 / quat: (fma(a0, b0, a1 * b1) + a2 * b2) + a3 * b3
+    inline fp64 dot4_f64( float64x2_t a0, float64x2_t a1, float64x2_t b0, float64x2_t b1 ) {
+      float64x2_t p1 = vmulq_f64( a1, b1 );
+      fp64        s  = helpers::fmadd( vgetq_lane_f64( a0, 0 ), vgetq_lane_f64( b0, 0 ),
+                                       vgetq_lane_f64( a0, 1 ) * vgetq_lane_f64( b0, 1 ) );
+      return ( s + vgetq_lane_f64( p1, 0 ) ) + vgetq_lane_f64( p1, 1 );
+    }
+
+    // ---- 2x2 block products for mat4f inverse (matches helpers/mat2_blocks.inl) -------------
+    // Uses single-instruction vrev64 / vext / vqtbl1q_u8 and pre-negates the subtracted factor
+    // so vneg executes off the vmul -> vfma critical path.
+    inline float32x4_t mat2_mul_f32( float32x4_t a, float32x4_t b ) {
+      const uint8x16_t i0303 = { 0, 1, 2, 3, 12, 13, 14, 15, 0, 1, 2, 3, 12, 13, 14, 15 };
+      const uint8x16_t i2121 = { 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7 };
+      float32x4_t      b0303 = tbl1_f32( b, i0303 );
+      float32x4_t      b2121 = tbl1_f32( b, i2121 );
+      float32x4_t      a1032 = vrev64q_f32( a );
+      return vfmaq_f32( vmulq_f32( a1032, b2121 ), a, b0303 );
+    }
+    inline float32x4_t mat2_adj_mul_f32( float32x4_t a, float32x4_t b ) {
+      const uint8x16_t i3300 = { 12, 13, 14, 15, 12, 13, 14, 15, 0, 1, 2, 3, 0, 1, 2, 3 };
+      const uint8x16_t i1122 = { 4, 5, 6, 7, 4, 5, 6, 7, 8, 9, 10, 11, 8, 9, 10, 11 };
+      float32x4_t      a3300 = tbl1_f32( a, i3300 );
+      float32x4_t      a1122 = vnegq_f32( tbl1_f32( a, i1122 ) );
+      float32x4_t      b2301 = vextq_f32( b, b, 2 );
+      return vfmaq_f32( vmulq_f32( a1122, b2301 ), a3300, b );
+    }
+    inline float32x4_t mat2_mul_adj_f32( float32x4_t a, float32x4_t b ) {
+      const uint8x16_t i3030 = { 12, 13, 14, 15, 0, 1, 2, 3, 12, 13, 14, 15, 0, 1, 2, 3 };
+      const uint8x16_t i2121 = { 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7 };
+      float32x4_t      b3030 = tbl1_f32( b, i3030 );
+      float32x4_t      b2121 = vnegq_f32( tbl1_f32( b, i2121 ) );
+      float32x4_t      a1032 = vrev64q_f32( a );
+      return vfmaq_f32( vmulq_f32( a1032, b2121 ), a, b3030 );
+    }
+
+  } // namespace neon
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    inline vec2f vec2f_raw( float32x4_t d ) {
+      vec2f r;
+      r.s = d;
+      return r;
+    }
+  } // namespace neon
+
+  inline vec2f::vec2f( fp32 x, fp32 y ) { s = neon::make_f32x4( x, y, 0.0f, 0.0f ); }
+  inline vec2f::vec2f( fp32 o ) { s = neon::make_f32x4( o, o, 0.0f, 0.0f ); }
+  inline vec2f::vec2f( const float32x4_t &d ) { s = neon::keep_xy_f32( d ); }
+  inline vec2f::vec2f( const vec_union &d ) {
+    s = vcombine_f32( vcvt_f32_f64( d.h[0] ), vdup_n_f32( 0.0f ) );
+  }
+
+  inline vec2f &vec2f::operator=( const vec2f &o ) {
+    VECMATH_CHECK_ALIGN( vec2f );
+    s = o.s;
+    return *this;
+  }
+  inline vec2f &vec2f::operator=( const float32x4_t &o ) {
+    s = neon::keep_xy_f32( o );
+    return *this;
+  }
+  inline vec2f &vec2f::operator+=( const vec2f &o ) {
+    s = vaddq_f32( s, o.s );
+    return *this;
+  }
+  inline vec2f &vec2f::operator+=( const fp32 o ) {
+    s = vaddq_f32( s, neon::make_f32x4( o, o, 0.0f, 0.0f ) );
+    return *this;
+  }
+  inline vec2f &vec2f::operator-=( const vec2f &o ) {
+    s = vsubq_f32( s, o.s );
+    return *this;
+  }
+  inline vec2f &vec2f::operator-=( const fp32 o ) {
+    s = vsubq_f32( s, neon::make_f32x4( o, o, 0.0f, 0.0f ) );
+    return *this;
+  }
+  inline vec2f &vec2f::operator*=( const vec2f &o ) {
+    s = vmulq_f32( s, o.s );
+    return *this;
+  }
+  inline vec2f &vec2f::operator*=( fp32 o ) {
+    s = neon::keep_xy_f32( vmulq_n_f32( s, o ) );
+    return *this;
+  }
+  inline vec2f &vec2f::operator/=( const vec2f &o ) {
+    s = neon::keep_xy_f32( vdivq_f32( s, o.s ) );
+    return *this;
+  }
+  inline vec2f &vec2f::operator/=( fp32 o ) {
+    s = neon::keep_xy_f32( vdivq_f32( s, vdupq_n_f32( o ) ) );
+    return *this;
+  }
+
+  inline vec_union_f vec2f::to128() const { return *this; }
+  inline vec_union   vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
+
+  inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
+
+  inline bool operator==( const vec2f &a, const vec2f &b ) {
+    return neon::all_eq_xy_f32( a.s, b.s );
+  }
+  inline bool operator!=( const vec2f &a, const vec2f &b ) {
+    return !neon::all_eq_xy_f32( a.s, b.s );
+  }
+  inline bool close( const vec2f &a, const vec2f &b ) {
+    return close( a.x, b.x ) && close( a.y, b.y );
+  }
+
+  inline vec2f operator-( const vec2f &v ) {
+    return neon::vec2f_raw( neon::xor_f32( v.s, neon::signs_xy_u32() ) );
+  }
+
+  inline vec2f operator+( const vec2f &a, const vec2f &b ) {
+    return neon::vec2f_raw( vaddq_f32( a.s, b.s ) );
+  }
+  inline vec2f operator+( const vec2f &v, const fp32 o ) {
+    return neon::vec2f_raw( vaddq_f32( v.s, neon::make_f32x4( o, o, 0.0f, 0.0f ) ) );
+  }
+  inline vec2f operator+( const fp32 o, const vec2f &v ) {
+    return neon::vec2f_raw( vaddq_f32( neon::make_f32x4( o, o, 0.0f, 0.0f ), v.s ) );
+  }
+
+  inline vec2f operator-( const vec2f &a, const vec2f &b ) {
+    return neon::vec2f_raw( vsubq_f32( a.s, b.s ) );
+  }
+  inline vec2f operator-( const vec2f &v, const fp32 o ) {
+    return neon::vec2f_raw( vsubq_f32( v.s, neon::make_f32x4( o, o, 0.0f, 0.0f ) ) );
+  }
+  inline vec2f operator-( const fp32 o, const vec2f &v ) {
+    return neon::vec2f_raw( vsubq_f32( neon::make_f32x4( o, o, 0.0f, 0.0f ), v.s ) );
+  }
+
+  inline vec2f operator*( const vec2f &a, const vec2f &b ) {
+    return neon::vec2f_raw( vmulq_f32( a.s, b.s ) );
+  }
+  inline vec2f operator*( const vec2f &v, const fp32 o ) {
+    return neon::vec2f_raw( neon::keep_xy_f32( vmulq_n_f32( v.s, o ) ) );
+  }
+  inline vec2f operator*( const fp32 o, const vec2f &v ) {
+    return neon::vec2f_raw( neon::keep_xy_f32( vmulq_n_f32( v.s, o ) ) );
+  }
+
+  inline vec2f operator/( const vec2f &a, const vec2f &b ) {
+    return neon::vec2f_raw( neon::keep_xy_f32( vdivq_f32( a.s, b.s ) ) );
+  }
+  inline vec2f operator/( const vec2f &v, const fp32 o ) {
+    return neon::vec2f_raw( neon::keep_xy_f32( vdivq_f32( v.s, vdupq_n_f32( o ) ) ) );
+  }
+  inline vec2f operator/( const fp32 o, const vec2f &v ) {
+    return neon::vec2f_raw( neon::keep_xy_f32( vdivq_f32( vdupq_n_f32( o ), v.s ) ) );
+  }
+
+  inline fp32  dot( const vec2f &a, const vec2f &b ) { return neon::dot2_f32( a.s, b.s ); }
+  inline fp32  len( const vec2f &a ) { return std::sqrt( dot( a, a ) ); }
+  inline fp32  len_sqr( const vec2f &a ) { return dot( a, a ); }
+  inline vec2f norm( const vec2f &a ) {
+    fp32 l = std::sqrt( dot( a, a ) );
+    return neon::vec2f_raw( neon::keep_xy_f32( vdivq_f32( a.s, vdupq_n_f32( l ) ) ) );
+  }
+
+  inline vec2f clamp( const vec2f &a, const vec2f &min, const vec2f &max ) {
+    return neon::vec2f_raw( neon::emin_f32( neon::emax_f32( min.s, a.s ), max.s ) );
+  }
+  inline vec2f emin( const vec2f &a, const vec2f &b ) {
+    return neon::vec2f_raw( neon::emin_f32( a.s, b.s ) );
+  }
+  inline vec2f emax( const vec2f &a, const vec2f &b ) {
+    return neon::vec2f_raw( neon::emax_f32( a.s, b.s ) );
+  }
+  inline vec2f rot_90( const vec2f &a ) {
+    float32x4_t yx = __builtin_shufflevector( a.s, a.s, 1, 0, 2, 3 );
+    const uint32x4_t flip = { 0x80000000u, 0u, 0u, 0u };
+    return neon::vec2f_raw( neon::xor_f32( yx, flip ) );
+  }
+  inline vec2f rot_n90( const vec2f &a ) {
+    float32x4_t yx = __builtin_shufflevector( a.s, a.s, 1, 0, 2, 3 );
+    const uint32x4_t flip = { 0u, 0x80000000u, 0u, 0u };
+    return neon::vec2f_raw( neon::xor_f32( yx, flip ) );
+  }
+  inline vec2f sgn( const vec2f &a ) {
+    uint32x4_t sign_bits = vandq_u32( vreinterpretq_u32_f32( a.s ), neon::signs_xy_u32() );
+    return neon::vec2f_raw(
+      vreinterpretq_f32_u32( vorrq_u32( sign_bits, vreinterpretq_u32_f32( neon::ones_xy_f32() ) ) )
+    );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    inline vec3f vec3f_raw( float32x4_t d ) {
+      vec3f r;
+      r.s = d;
+      return r;
+    }
+  } // namespace neon
+
+  inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) { s = neon::make_f32x4( x, y, z, 0.0f ); }
+  inline vec3f::vec3f( fp32 o ) { s = neon::make_f32x4( o, o, o, 0.0f ); }
+  inline vec3f::vec3f( const float32x4_t &d ) { s = neon::keep_xyz_f32( d ); }
+  inline vec3f::vec3f( const vec_union &d ) {
+    s = neon::keep_xyz_f32( helpers::cvt_f32x4( d ) );
+  }
+
+  inline vec3f &vec3f::operator=( const vec3f &o ) {
+    VECMATH_CHECK_ALIGN( vec3f );
+    s = o.s;
+    return *this;
+  }
+  inline vec3f &vec3f::operator=( const float32x4_t &o ) {
+    s = neon::keep_xyz_f32( o );
+    return *this;
+  }
+  inline vec3f &vec3f::operator+=( const vec3f &o ) {
+    s = vaddq_f32( s, o.s );
+    return *this;
+  }
+  inline vec3f &vec3f::operator+=( const fp32 o ) {
+    s = vaddq_f32( s, neon::make_f32x4( o, o, o, 0.0f ) );
+    return *this;
+  }
+  inline vec3f &vec3f::operator-=( const vec3f &o ) {
+    s = vsubq_f32( s, o.s );
+    return *this;
+  }
+  inline vec3f &vec3f::operator-=( const fp32 o ) {
+    s = vsubq_f32( s, neon::make_f32x4( o, o, o, 0.0f ) );
+    return *this;
+  }
+  inline vec3f &vec3f::operator*=( const vec3f &o ) {
+    s = vmulq_f32( s, o.s );
+    return *this;
+  }
+  inline vec3f &vec3f::operator*=( fp32 o ) {
+    s = neon::keep_xyz_f32( vmulq_n_f32( s, o ) );
+    return *this;
+  }
+  inline vec3f &vec3f::operator/=( const vec3f &o ) {
+    s = neon::keep_xyz_f32( vdivq_f32( s, o.s ) );
+    return *this;
+  }
+  inline vec3f &vec3f::operator/=( fp32 o ) {
+    s = neon::keep_xyz_f32( vdivq_f32( s, vdupq_n_f32( o ) ) );
+    return *this;
+  }
+
+  inline vec_union_f vec3f::to128() const { return *this; }
+  inline vec_union   vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
+
+  inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
+
+  inline bool operator==( const vec3f &a, const vec3f &b ) {
+    return neon::all_eq_xyz_f32( a.s, b.s );
+  }
+  inline bool operator!=( const vec3f &a, const vec3f &b ) {
+    return !neon::all_eq_xyz_f32( a.s, b.s );
+  }
+  inline bool close( const vec3f &a, const vec3f &b ) {
+    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
+  }
+
+  inline vec3f operator-( const vec3f &v ) {
+    return neon::vec3f_raw( neon::xor_f32( v.s, neon::signs_xyz_u32() ) );
+  }
+
+  inline vec3f operator+( const vec3f &a, const vec3f &b ) {
+    return neon::vec3f_raw( vaddq_f32( a.s, b.s ) );
+  }
+  inline vec3f operator+( const vec3f &v, const fp32 o ) {
+    return neon::vec3f_raw( vaddq_f32( v.s, neon::make_f32x4( o, o, o, 0.0f ) ) );
+  }
+  inline vec3f operator+( const fp32 o, const vec3f &v ) {
+    return neon::vec3f_raw( vaddq_f32( neon::make_f32x4( o, o, o, 0.0f ), v.s ) );
+  }
+
+  inline vec3f operator-( const vec3f &a, const vec3f &b ) {
+    return neon::vec3f_raw( vsubq_f32( a.s, b.s ) );
+  }
+  inline vec3f operator-( const vec3f &v, const fp32 o ) {
+    return neon::vec3f_raw( vsubq_f32( v.s, neon::make_f32x4( o, o, o, 0.0f ) ) );
+  }
+  inline vec3f operator-( const fp32 o, const vec3f &v ) {
+    return neon::vec3f_raw( vsubq_f32( neon::make_f32x4( o, o, o, 0.0f ), v.s ) );
+  }
+
+  inline vec3f operator*( const vec3f &a, const vec3f &b ) {
+    return neon::vec3f_raw( vmulq_f32( a.s, b.s ) );
+  }
+  inline vec3f operator*( const vec3f &v, const fp32 o ) {
+    return neon::vec3f_raw( neon::keep_xyz_f32( vmulq_n_f32( v.s, o ) ) );
+  }
+  inline vec3f operator*( const fp32 o, const vec3f &v ) {
+    return neon::vec3f_raw( neon::keep_xyz_f32( vmulq_n_f32( v.s, o ) ) );
+  }
+
+  inline vec3f operator/( const vec3f &a, const vec3f &b ) {
+    return neon::vec3f_raw( neon::keep_xyz_f32( vdivq_f32( a.s, b.s ) ) );
+  }
+  inline vec3f operator/( const vec3f &v, const fp32 o ) {
+    return neon::vec3f_raw( neon::keep_xyz_f32( vdivq_f32( v.s, vdupq_n_f32( o ) ) ) );
+  }
+  inline vec3f operator/( const fp32 o, const vec3f &v ) {
+    return neon::vec3f_raw( neon::keep_xyz_f32( vdivq_f32( vdupq_n_f32( o ), v.s ) ) );
+  }
+
+  inline fp32 dot( const vec3f &a, const vec3f &b ) { return neon::dot3_f32( a.s, b.s ); }
+
+  // fma( a_rot1, b_rot2, -(a_rot2 * b_rot1) ), matching scalar fmsub( ay, bz, az * by ) etc.
+  // rot1/rot2 zero lane 3 via tbl, so lane 3 is 0*0 - 0*0 = +0 (except Inf/NaN -> keep_xyz).
+  inline vec3f cross( const vec3f &a, const vec3f &b ) {
+    float32x4_t a1 = neon::rot1_xyz_f32( a.s ); // [ ay az ax 0 ]
+    float32x4_t b1 = neon::rot1_xyz_f32( b.s ); // [ by bz bx 0 ]
+    float32x4_t a2 = neon::rot2_xyz_f32( a.s ); // [ az ax ay 0 ]
+    float32x4_t b2 = neon::rot2_xyz_f32( b.s ); // [ bz bx by 0 ]
+    return neon::vec3f_raw( vfmaq_f32( vmulq_f32( vnegq_f32( a2 ), b1 ), a1, b2 ) );
+  }
+
+  inline fp32  len( const vec3f &a ) { return std::sqrt( dot( a, a ) ); }
+  inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
+  inline vec3f norm( const vec3f &a ) {
+    fp32 l = std::sqrt( dot( a, a ) );
+    return neon::vec3f_raw( neon::keep_xyz_f32( vdivq_f32( a.s, vdupq_n_f32( l ) ) ) );
+  }
+
+  inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {
+    return neon::vec3f_raw( neon::emin_f32( neon::emax_f32( min.s, a.s ), max.s ) );
+  }
+  inline vec3f emin( const vec3f &a, const vec3f &b ) {
+    return neon::vec3f_raw( neon::emin_f32( a.s, b.s ) );
+  }
+  inline vec3f emax( const vec3f &a, const vec3f &b ) {
+    return neon::vec3f_raw( neon::emax_f32( a.s, b.s ) );
+  }
+  inline vec3f sgn( const vec3f &a ) {
+    uint32x4_t sign_bits = vandq_u32( vreinterpretq_u32_f32( a.s ), neon::signs_xyz_u32() );
+    return neon::vec3f_raw(
+      vreinterpretq_f32_u32( vorrq_u32( sign_bits, vreinterpretq_u32_f32( neon::ones_xyz_f32() ) ) )
+    );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) { s = neon::make_f32x4( x, y, z, w ); }
+  inline vec4f::vec4f( const vec3f &v, fp32 w ) { s = vsetq_lane_f32( w, v.s, 3 ); }
+  inline vec4f::vec4f( fp32 o ) { s = vdupq_n_f32( o ); }
+  inline vec4f::vec4f( const float32x4_t &d ) { s = d; }
+  inline vec4f::vec4f( const vec_union &d ) { s = helpers::cvt_f32x4( d ); }
+
+  inline vec4f &vec4f::operator=( const vec4f &o ) {
+    VECMATH_CHECK_ALIGN( vec4f );
+    s = o.s;
+    return *this;
+  }
+  inline vec4f &vec4f::operator=( const float32x4_t &o ) {
+    s = o;
+    return *this;
+  }
+  inline vec4f &vec4f::operator+=( const vec4f &o ) {
+    s = vaddq_f32( s, o.s );
+    return *this;
+  }
+  inline vec4f &vec4f::operator+=( const fp32 o ) {
+    s = vaddq_f32( s, vdupq_n_f32( o ) );
+    return *this;
+  }
+  inline vec4f &vec4f::operator-=( const vec4f &o ) {
+    s = vsubq_f32( s, o.s );
+    return *this;
+  }
+  inline vec4f &vec4f::operator-=( const fp32 o ) {
+    s = vsubq_f32( s, vdupq_n_f32( o ) );
+    return *this;
+  }
+  inline vec4f &vec4f::operator*=( const vec4f &o ) {
+    s = vmulq_f32( s, o.s );
+    return *this;
+  }
+  inline vec4f &vec4f::operator*=( fp32 o ) {
+    s = vmulq_n_f32( s, o );
+    return *this;
+  }
+  inline vec4f &vec4f::operator/=( const vec4f &o ) {
+    s = vdivq_f32( s, o.s );
+    return *this;
+  }
+  inline vec4f &vec4f::operator/=( fp32 o ) {
+    s = vdivq_f32( s, vdupq_n_f32( o ) );
+    return *this;
+  }
+
+  inline vec_union_f vec4f::to128() const { return *this; }
+  inline vec_union   vec4f::to256d() const { return helpers::cvt_vec_union( s ); }
+
+  inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
+
+  inline bool operator==( const vec4f &a, const vec4f &b ) {
+    return neon::all_eq_f32( a.s, b.s );
+  }
+  inline bool operator!=( const vec4f &a, const vec4f &b ) {
+    return !neon::all_eq_f32( a.s, b.s );
+  }
+  inline bool close( const vec4f &a, const vec4f &b ) {
+    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
+  }
+
+  inline vec4f operator-( const vec4f &v ) { return vec4f( vnegq_f32( v.s ) ); }
+
+  inline vec4f operator+( const vec4f &a, const vec4f &b ) { return vec4f( vaddq_f32( a.s, b.s ) ); }
+  inline vec4f operator+( const vec4f &v, const fp32 o ) {
+    return vec4f( vaddq_f32( v.s, vdupq_n_f32( o ) ) );
+  }
+  inline vec4f operator+( const fp32 o, const vec4f &v ) {
+    return vec4f( vaddq_f32( vdupq_n_f32( o ), v.s ) );
+  }
+
+  inline vec4f operator-( const vec4f &a, const vec4f &b ) { return vec4f( vsubq_f32( a.s, b.s ) ); }
+  inline vec4f operator-( const vec4f &v, const fp32 o ) {
+    return vec4f( vsubq_f32( v.s, vdupq_n_f32( o ) ) );
+  }
+  inline vec4f operator-( const fp32 o, const vec4f &v ) {
+    return vec4f( vsubq_f32( vdupq_n_f32( o ), v.s ) );
+  }
+
+  inline vec4f operator*( const vec4f &a, const vec4f &b ) { return vec4f( vmulq_f32( a.s, b.s ) ); }
+  inline vec4f operator*( const vec4f &v, const fp32 o ) { return vec4f( vmulq_n_f32( v.s, o ) ); }
+  inline vec4f operator*( const fp32 o, const vec4f &v ) { return vec4f( vmulq_n_f32( v.s, o ) ); }
+
+  inline vec4f operator/( const vec4f &a, const vec4f &b ) { return vec4f( vdivq_f32( a.s, b.s ) ); }
+  inline vec4f operator/( const vec4f &v, const fp32 o ) {
+    return vec4f( vdivq_f32( v.s, vdupq_n_f32( o ) ) );
+  }
+  inline vec4f operator/( const fp32 o, const vec4f &v ) {
+    return vec4f( vdivq_f32( vdupq_n_f32( o ), v.s ) );
+  }
+
+  inline fp32  dot( const vec4f &a, const vec4f &b ) { return neon::dot4_f32( a.s, b.s ); }
+  inline fp32  len( const vec4f &a ) { return std::sqrt( dot( a, a ) ); }
+  inline fp32  len_sqr( const vec4f &a ) { return dot( a, a ); }
+  inline vec4f norm( const vec4f &a ) {
+    return vec4f( vdivq_f32( a.s, vdupq_n_f32( std::sqrt( dot( a, a ) ) ) ) );
+  }
+
+  inline vec4f clamp( const vec4f &a, const vec4f &min, const vec4f &max ) {
+    return vec4f( neon::emin_f32( neon::emax_f32( min.s, a.s ), max.s ) );
+  }
+  inline vec4f emin( const vec4f &a, const vec4f &b ) { return vec4f( neon::emin_f32( a.s, b.s ) ); }
+  inline vec4f emax( const vec4f &a, const vec4f &b ) { return vec4f( neon::emax_f32( a.s, b.s ) ); }
+  inline vec4f sgn( const vec4f &a ) {
+    uint32x4_t sign_bits = vandq_u32( vreinterpretq_u32_f32( a.s ), neon::signs_u32() );
+    return vec4f(
+      vreinterpretq_f32_u32( vorrq_u32( sign_bits, vreinterpretq_u32_f32( neon::ones_f32() ) ) )
+    );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    // Quaternion product matching scalar FMA pairs bit for bit:
+    //   i = fma( ar, bi,  ai*br ) + fma(  aj, bk, -ak*bj )
+    //   j = fma( ar, bj, -ai*bk ) + fma(  aj, br,  ak*bi )
+    //   k = fma( ar, bk,  ai*bj ) + fma( -aj, bi,  ak*br )
+    //   r = fma( ar, br, -ai*bi ) + fma( -aj, bj, -ak*bk )
+    inline float32x4_t quatf_mul( float32x4_t a, float32x4_t b ) {
+      const uint32x4_t s0101 = { 0u, 0x80000000u, 0u, 0x80000000u };
+      const uint32x4_t s0011 = { 0u, 0u, 0x80000000u, 0x80000000u };
+      const uint32x4_t s1001 = { 0x80000000u, 0u, 0u, 0x80000000u };
+      float32x4_t      b_ext = vextq_f32( b, b, 2 );                  // [ bk br bi bj ]
+      float32x4_t      b1    = xor_f32( vrev64q_f32( b_ext ), s0101 ); // [ br -bk bj -bi ]
+      float32x4_t      b2    = xor_f32( b_ext, s0011 );                // [ bk br -bi -bj ]
+      float32x4_t      b3    = xor_f32( vrev64q_f32( b ), s1001 );     // [ -bj bi br -bk ]
+      float32x4_t      p0    = vfmaq_laneq_f32( vmulq_laneq_f32( b1, a, 0 ), b, a, 3 );
+      float32x4_t      p1    = vfmaq_laneq_f32( vmulq_laneq_f32( b3, a, 2 ), b2, a, 1 );
+      return vaddq_f32( p0, p1 );
+    }
+  } // namespace neon
+
+  inline quatf::quatf( fp32 i, fp32 j, fp32 k, fp32 r ) { s = neon::make_f32x4( i, j, k, r ); }
+  inline quatf::quatf( fp32 o ) { s = vdupq_n_f32( o ); }
+  inline quatf::quatf( const vec3f &v, fp32 o ) { s = vsetq_lane_f32( o, v.s, 3 ); }
+  inline quatf::quatf( const float32x4_t &d ) { s = d; }
+  inline quatf::quatf( const vec_union &d ) { s = helpers::cvt_f32x4( d ); }
+
+  inline quatf &quatf::operator=( const quatf &o ) {
+    VECMATH_CHECK_ALIGN( quatf );
+    s = o.s;
+    return *this;
+  }
+  inline quatf &quatf::operator=( const float32x4_t &o ) {
+    s = o;
+    return *this;
+  }
+  inline quatf &quatf::operator+=( const quatf &o ) {
+    s = vaddq_f32( s, o.s );
+    return *this;
+  }
+  inline quatf &quatf::operator-=( const quatf &o ) {
+    s = vsubq_f32( s, o.s );
+    return *this;
+  }
+  inline quatf &quatf::operator*=( const quatf &o ) {
+    s = neon::quatf_mul( s, o.s );
+    return *this;
+  }
+  inline quatf &quatf::operator*=( fp32 o ) {
+    s = vmulq_n_f32( s, o );
+    return *this;
+  }
+  inline quatf &quatf::operator/=( const quatf &o ) {
+    s = vdivq_f32( s, o.s );
+    return *this;
+  }
+  inline quatf &quatf::operator/=( fp32 o ) {
+    s = vdivq_f32( s, vdupq_n_f32( o ) );
+    return *this;
+  }
+
+  inline vec_union_f quatf::to128() const { return *this; }
+  inline vec_union   quatf::to256d() const { return helpers::cvt_vec_union( s ); }
+
+  inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
+
+  inline quatf quatf::identity() { return quatf( 0.0f, 0.0f, 0.0f, 1.0f ); }
+  inline quatf quatf::rotation( const vec3f &unit_axel, fp32 radians ) {
+    sincos_res32 sc = sin_cos( radians * 0.5f );
+    return quatf( vsetq_lane_f32( sc.cos, vmulq_n_f32( unit_axel.s, sc.sin ), 3 ) );
+  }
+  inline quatf quatf::rotation_x( fp32 radians ) {
+    sincos_res32 sc = sin_cos( radians * 0.5f );
+    return quatf( sc.sin, 0.0f, 0.0f, sc.cos );
+  }
+  inline quatf quatf::rotation_y( fp32 radians ) {
+    sincos_res32 sc = sin_cos( radians * 0.5f );
+    return quatf( 0.0f, sc.sin, 0.0f, sc.cos );
+  }
+  inline quatf quatf::rotation_z( fp32 radians ) {
+    sincos_res32 sc = sin_cos( radians * 0.5f );
+    return quatf( 0.0f, 0.0f, sc.sin, sc.cos );
+  }
+
+  inline bool operator==( const quatf &a, const quatf &b ) {
+    return neon::all_eq_f32( a.s, b.s );
+  }
+  inline bool operator!=( const quatf &a, const quatf &b ) {
+    return !neon::all_eq_f32( a.s, b.s );
+  }
+  inline bool close( const quatf &a, const quatf &b ) {
+    return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
+  }
+
+  inline quatf operator-( const quatf &v ) { return quatf( vnegq_f32( v.s ) ); }
+  inline quatf operator+( const quatf &a, const quatf &b ) { return quatf( vaddq_f32( a.s, b.s ) ); }
+  inline quatf operator-( const quatf &a, const quatf &b ) { return quatf( vsubq_f32( a.s, b.s ) ); }
+  inline quatf operator*( const quatf &a, const quatf &b ) {
+    return quatf( neon::quatf_mul( a.s, b.s ) );
+  }
+  inline quatf operator*( const quatf &a, fp32 b ) { return quatf( vmulq_n_f32( a.s, b ) ); }
+  inline quatf operator*( fp32 a, const quatf &b ) { return quatf( vmulq_n_f32( b.s, a ) ); }
+  inline quatf operator/( const quatf &a, fp32 b ) {
+    return quatf( vdivq_f32( a.s, vdupq_n_f32( b ) ) );
+  }
+
+  inline fp32  dot( const quatf &a, const quatf &b ) { return neon::dot4_f32( a.s, b.s ); }
+  inline fp32  len( const quatf &a ) { return std::sqrt( dot( a, a ) ); }
+  inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
+  inline quatf norm( const quatf &a ) {
+    return quatf( vdivq_f32( a.s, vdupq_n_f32( std::sqrt( dot( a, a ) ) ) ) );
+  }
+
+  inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {
+    return quatf( neon::emin_f32( neon::emax_f32( min.s, a.s ), max.s ) );
+  }
+  inline quatf emin( const quatf &a, const quatf &b ) { return quatf( neon::emin_f32( a.s, b.s ) ); }
+  inline quatf emax( const quatf &a, const quatf &b ) { return quatf( neon::emax_f32( a.s, b.s ) ); }
+  inline quatf conj( const quatf &a ) {
+    return quatf( neon::xor_f32( a.s, neon::signs_xyz_u32() ) );
+  }
+
+  // Matches scalar FMA order bit for bit:
+  //   t   = fnmadd( r_rot2, v_rot1, fmadd( rr, v, r_rot1 * v_rot2 ) )
+  //   tr  = -dot3( r, v )
+  //   out = fmadd( t_rot2, r_rot1, fnmadd( t_rot1, r_rot2, fmsub( t, rr, tr * r ) ) )
+  inline vec3f rotate( const vec3f &v, const quatf &r ) {
+    float32x4_t r1 = neon::rot1_xyz_f32( r.s ); // [ rj rk ri rr ]
+    float32x4_t r2 = neon::rot2_xyz_f32( r.s ); // [ rk ri rj rr ]
+    float32x4_t v1 = neon::rot1_xyz_f32( v.s ); // [ vj vk vi 0 ]
+    float32x4_t v2 = neon::rot2_xyz_f32( v.s ); // [ vk vi vj 0 ]
+
+    float32x4_t t  = vfmaq_laneq_f32( vmulq_f32( r1, v2 ), v.s, r.s, 3 );
+    t              = vfmsq_f32( t, r2, v1 );
+    fp32        tr = -neon::dot3_f32( r.s, v.s );
+
+    float32x4_t t1  = neon::rot1_xyz_f32( t );
+    float32x4_t t2  = neon::rot2_xyz_f32( t );
+    float32x4_t out = vfmaq_laneq_f32( vnegq_f32( vmulq_n_f32( r.s, tr ) ), t, r.s, 3 );
+    out             = vfmsq_f32( out, t1, r2 );
+    out             = vfmaq_f32( out, t2, r1 );
+    return neon::vec3f_raw( neon::keep_xyz_f32( out ) );
+  }
+
+  // Matches scalar FMA order bit for bit:
+  //   t = 2 * cross( r.ijk, v ), out = fmadd( r.r, t, v ) + cross( r.ijk, t )
+  inline vec3f rotate_fast( const vec3f &v, const quatf &r ) {
+    float32x4_t r1 = neon::rot1_xyz_f32( r.s ); // [ rj rk ri rr ]
+    float32x4_t r2 = neon::rot2_xyz_f32( r.s ); // [ rk ri rj rr ]
+    float32x4_t v1 = neon::rot1_xyz_f32( v.s ); // [ vj vk vi 0 ]
+    float32x4_t v2 = neon::rot2_xyz_f32( v.s ); // [ vk vi vj 0 ]
+    float32x4_t t  = vfmaq_f32( vmulq_f32( vnegq_f32( r2 ), v1 ), r1, v2 );
+    t              = vaddq_f32( t, t );
+    float32x4_t t1 = neon::rot1_xyz_f32( t );
+    float32x4_t t2 = neon::rot2_xyz_f32( t );
+    float32x4_t c  = vfmaq_f32( vmulq_f32( vnegq_f32( r2 ), t1 ), r1, t2 );
+    float32x4_t o  = vaddq_f32( vfmaq_laneq_f32( v.s, t, r.s, 3 ), c );
+    return neon::vec3f_raw( neon::keep_xyz_f32( o ) );
+  }
+
+  inline quatf sgn( const quatf &a ) {
+    uint32x4_t sign_bits = vandq_u32( vreinterpretq_u32_f32( a.s ), neon::signs_u32() );
+    return quatf(
+      vreinterpretq_f32_u32( vorrq_u32( sign_bits, vreinterpretq_u32_f32( neon::ones_f32() ) ) )
+    );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    inline mat2f mat2f_raw( float32x4_t m ) {
+      mat2f r;
+      r._m.s = m;
+      return r;
+    }
+
+    // a * b: element (i, j) = fma( a[i][0], b[0][j], a[i][1] * b[1][j] )
+    inline float32x4_t m2f_product( float32x4_t a, float32x4_t b ) {
+      float32x4_t a0 = __builtin_shufflevector( a, a, 0, 0, 2, 2 );
+      float32x4_t a1 = __builtin_shufflevector( a, a, 1, 1, 3, 3 );
+      float32x4_t b0 = __builtin_shufflevector( b, b, 0, 1, 0, 1 );
+      float32x4_t b1 = __builtin_shufflevector( b, b, 2, 3, 2, 3 );
+      return vfmaq_f32( vmulq_f32( a1, b1 ), a0, b0 );
+    }
+  } // namespace neon
+
+  inline mat2f::mat2f( fp32 s ) { _m.s = vdupq_n_f32( s ); }
+  inline mat2f::mat2f( fp32 m00, fp32 m01, fp32 m10, fp32 m11 ) {
+    _m.s = neon::make_f32x4( m00, m01, m10, m11 );
+  }
+  inline mat2f::mat2f( const vec2f &r0, const vec2f &r1 ) {
+    _m.s = vcombine_f32( vget_low_f32( r0.s ), vget_low_f32( r1.s ) );
+  }
+  inline mat2f::mat2f( const float32x4_t &r0, const float32x4_t &r1 ) {
+    _m.s = vcombine_f32( vget_low_f32( r0 ), vget_low_f32( r1 ) );
+  }
+  inline mat2f::mat2f( const vec_union &r0, const vec_union &r1 ) {
+    _m.s = vcombine_f32( vcvt_f32_f64( r0.h[0] ), vcvt_f32_f64( r1.h[0] ) );
+  }
+
+  inline mat2f &mat2f::operator=( const mat2f &o ) {
+    VECMATH_CHECK_ALIGN( mat2f );
+    _m.s = o._m.s;
+    return *this;
+  }
+  inline mat2f &mat2f::operator+=( const mat2f &o ) {
+    _m.s = vaddq_f32( _m.s, o._m.s );
+    return *this;
+  }
+  inline mat2f &mat2f::operator-=( const mat2f &o ) {
+    _m.s = vsubq_f32( _m.s, o._m.s );
+    return *this;
+  }
+  inline mat2f &mat2f::operator*=( const mat2f &o ) {
+    _m.s = neon::m2f_product( _m.s, o._m.s );
+    return *this;
+  }
+  inline mat2f &mat2f::operator*=( fp32 o ) {
+    _m.s = vmulq_n_f32( _m.s, o );
+    return *this;
+  }
+  inline mat2f &mat2f::operator/=( fp32 o ) {
+    _m.s = vdivq_f32( _m.s, vdupq_n_f32( o ) );
+    return *this;
+  }
+
+  inline vec2f mat2f::operator()( uint32 n ) const {
+    return neon::vec2f_raw(
+      vcombine_f32( n == 0 ? vget_low_f32( _m.s ) : vget_high_f32( _m.s ), vdup_n_f32( 0.0f ) )
+    );
+  }
+  inline void mat2f::set( uint32 row, uint32 col, fp32 v ) { _m.a[2 * row + col] = v; }
+  inline fp32 mat2f::operator()( uint32 row, uint32 col ) const { return _m.a[2 * row + col]; }
+
+  inline mat2f mat2f::identity() { return mat2f( 1.0f, 0.0f, 0.0f, 1.0f ); }
+
+  inline bool operator==( const mat2f &a, const mat2f &b ) {
+    return neon::all_eq_f32( a._m.s, b._m.s );
+  }
+  inline bool operator!=( const mat2f &a, const mat2f &b ) {
+    return !neon::all_eq_f32( a._m.s, b._m.s );
+  }
+  inline bool close( const mat2f &a, const mat2f &b ) {
+    return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
+           close( a._m.a[2], b._m.a[2] ) && close( a._m.a[3], b._m.a[3] );
+  }
+
+  inline mat2f operator-( const mat2f &m ) { return neon::mat2f_raw( vnegq_f32( m._m.s ) ); }
+  inline mat2f operator+( const mat2f &a, const mat2f &b ) {
+    return neon::mat2f_raw( vaddq_f32( a._m.s, b._m.s ) );
+  }
+  inline mat2f operator-( const mat2f &a, const mat2f &b ) {
+    return neon::mat2f_raw( vsubq_f32( a._m.s, b._m.s ) );
+  }
+  inline mat2f operator*( const mat2f &a, const mat2f &b ) {
+    return neon::mat2f_raw( neon::m2f_product( a._m.s, b._m.s ) );
+  }
+  inline vec2f operator*( const vec2f &v, const mat2f &m ) {
+    float32x2_t r = vfma_laneq_f32(
+      vmul_laneq_f32( vget_high_f32( m._m.s ), v.s, 1 ), vget_low_f32( m._m.s ), v.s, 0
+    );
+    return neon::vec2f_raw( vcombine_f32( r, vdup_n_f32( 0.0f ) ) );
+  }
+  inline vec2f operator*( const mat2f &m, const vec2f &v ) {
+    float32x2_t c0 = vuzp1_f32( vget_low_f32( m._m.s ), vget_high_f32( m._m.s ) );
+    float32x2_t c1 = vuzp2_f32( vget_low_f32( m._m.s ), vget_high_f32( m._m.s ) );
+    float32x2_t r  = vfma_laneq_f32( vmul_laneq_f32( c1, v.s, 1 ), c0, v.s, 0 );
+    return neon::vec2f_raw( vcombine_f32( r, vdup_n_f32( 0.0f ) ) );
+  }
+  inline mat2f operator*( const mat2f &m, const fp32 v ) {
+    return neon::mat2f_raw( vmulq_n_f32( m._m.s, v ) );
+  }
+  inline mat2f operator*( const fp32 v, const mat2f &m ) {
+    return neon::mat2f_raw( vmulq_n_f32( m._m.s, v ) );
+  }
+  inline mat2f operator/( const mat2f &m, const fp32 &s ) {
+    return neon::mat2f_raw( vdivq_f32( m._m.s, vdupq_n_f32( s ) ) );
+  }
+
+  inline mat2f transpose( const mat2f &m ) {
+    return neon::mat2f_raw( __builtin_shufflevector( m._m.s, m._m.s, 0, 2, 1, 3 ) );
+  }
+  inline fp32 determinant( const mat2f &m ) {
+    return helpers::fmsub(
+      vgetq_lane_f32( m._m.s, 0 ), vgetq_lane_f32( m._m.s, 3 ),
+      vgetq_lane_f32( m._m.s, 1 ) * vgetq_lane_f32( m._m.s, 2 )
+    );
+  }
+  inline mat2f inverse( const mat2f &m ) {
+    fp32             det  = determinant( m );
+    const uint32x4_t flip = { 0u, 0x80000000u, 0x80000000u, 0u };
+    float32x4_t      adj  = neon::xor_f32( __builtin_shufflevector( m._m.s, m._m.s, 3, 1, 2, 0 ), flip );
+    return neon::mat2f_raw( vdivq_f32( adj, vdupq_n_f32( det ) ) );
+  }
+  inline mat2f per_elem_mul( const mat2f &a, const mat2f &b ) {
+    return neon::mat2f_raw( vmulq_f32( a._m.s, b._m.s ) );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    // Row * mat3f: fma( a2, b[2], fma( a0, b[0], a1 * b[1] ) ), matching scalar FMA order.
+    inline float32x4_t mat3f_row( float32x4_t row, const mat3f &b ) {
+      float32x4_t s = vmulq_laneq_f32( b._r[1].s, row, 1 );
+      s             = vfmaq_laneq_f32( s, b._r[0].s, row, 0 );
+      s             = vfmaq_laneq_f32( s, b._r[2].s, row, 2 );
+      return keep_xyz_f32( s );
+    }
+
+    inline void transpose3_f32(
+      float32x4_t r0, float32x4_t r1, float32x4_t r2,
+      float32x4_t &c0, float32x4_t &c1, float32x4_t &c2
+    ) {
+      float32x4_t z    = vdupq_n_f32( 0.0f );
+      float32x4_t t01l = vzip1q_f32( r0, r1 ); // [ m00 m10 m01 m11 ]
+      float32x4_t t01h = vzip2q_f32( r0, r1 ); // [ m02 m12 0   0   ]
+      float32x4_t t2l  = vzip1q_f32( r2, z );  // [ m20 0   m21 0   ]
+      float32x4_t t2h  = vzip2q_f32( r2, z );  // [ m22 0   0   0   ]
+      c0 = vreinterpretq_f32_f64( vzip1q_f64( vreinterpretq_f64_f32( t01l ), vreinterpretq_f64_f32( t2l ) ) );
+      c1 = vreinterpretq_f32_f64( vzip2q_f64( vreinterpretq_f64_f32( t01l ), vreinterpretq_f64_f32( t2l ) ) );
+      c2 = vreinterpretq_f32_f64( vzip1q_f64( vreinterpretq_f64_f32( t01h ), vreinterpretq_f64_f32( t2h ) ) );
+    }
+  } // namespace neon
+
+  inline mat3f::mat3f( fp32 s ) {
+    float32x4_t r = neon::make_f32x4( s, s, s, 0.0f );
+    _r[0].s       = r;
+    _r[1].s       = r;
+    _r[2].s       = r;
+  }
+
+  // clang-format off
+  inline mat3f::mat3f(
+    fp32 m00, fp32 m01, fp32 m02,
+    fp32 m10, fp32 m11, fp32 m12,
+    fp32 m20, fp32 m21, fp32 m22
+  ) {
+    _r[0].s = neon::make_f32x4( m00, m01, m02, 0.0f );
+    _r[1].s = neon::make_f32x4( m10, m11, m12, 0.0f );
+    _r[2].s = neon::make_f32x4( m20, m21, m22, 0.0f );
+  }
+  // clang-format on
+
+  inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
+    _r[0].s = neon::keep_xyz_f32( r0.s );
+    _r[1].s = neon::keep_xyz_f32( r1.s );
+    _r[2].s = neon::keep_xyz_f32( r2.s );
+  }
+  inline mat3f::mat3f( const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2 ) {
+    _r[0].s = neon::keep_xyz_f32( r0 );
+    _r[1].s = neon::keep_xyz_f32( r1 );
+    _r[2].s = neon::keep_xyz_f32( r2 );
+  }
+  inline mat3f::mat3f( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
+    _r[0].s = neon::keep_xyz_f32( helpers::cvt_f32x4( r0 ) );
+    _r[1].s = neon::keep_xyz_f32( helpers::cvt_f32x4( r1 ) );
+    _r[2].s = neon::keep_xyz_f32( helpers::cvt_f32x4( r2 ) );
+  }
+
+  inline mat3f::mat3f( const mat3f &o ) {
+    VECMATH_CHECK_ALIGN( mat3f );
+    _r[0].s = o._r[0].s;
+    _r[1].s = o._r[1].s;
+    _r[2].s = o._r[2].s;
+  }
+  inline mat3f &mat3f::operator=( const mat3f &o ) {
+    VECMATH_CHECK_ALIGN( mat3f );
+    _r[0].s = o._r[0].s;
+    _r[1].s = o._r[1].s;
+    _r[2].s = o._r[2].s;
+    return *this;
+  }
+
+  inline mat3f &mat3f::operator+=( const mat3f &o ) {
+    _r[0].s = vaddq_f32( _r[0].s, o._r[0].s );
+    _r[1].s = vaddq_f32( _r[1].s, o._r[1].s );
+    _r[2].s = vaddq_f32( _r[2].s, o._r[2].s );
+    return *this;
+  }
+  inline mat3f &mat3f::operator-=( const mat3f &o ) {
+    _r[0].s = vsubq_f32( _r[0].s, o._r[0].s );
+    _r[1].s = vsubq_f32( _r[1].s, o._r[1].s );
+    _r[2].s = vsubq_f32( _r[2].s, o._r[2].s );
+    return *this;
+  }
+  inline mat3f &mat3f::operator*=( const mat3f &o ) {
+    float32x4_t r0 = neon::mat3f_row( _r[0].s, o );
+    float32x4_t r1 = neon::mat3f_row( _r[1].s, o );
+    float32x4_t r2 = neon::mat3f_row( _r[2].s, o );
+    _r[0].s        = r0;
+    _r[1].s        = r1;
+    _r[2].s        = r2;
+    return *this;
+  }
+  inline mat3f &mat3f::operator*=( fp32 o ) {
+    _r[0].s = neon::keep_xyz_f32( vmulq_n_f32( _r[0].s, o ) );
+    _r[1].s = neon::keep_xyz_f32( vmulq_n_f32( _r[1].s, o ) );
+    _r[2].s = neon::keep_xyz_f32( vmulq_n_f32( _r[2].s, o ) );
+    return *this;
+  }
+  inline mat3f &mat3f::operator/=( fp32 o ) {
+    float32x4_t s = vdupq_n_f32( o );
+    _r[0].s       = neon::keep_xyz_f32( vdivq_f32( _r[0].s, s ) );
+    _r[1].s       = neon::keep_xyz_f32( vdivq_f32( _r[1].s, s ) );
+    _r[2].s       = neon::keep_xyz_f32( vdivq_f32( _r[2].s, s ) );
+    return *this;
+  }
+
+  inline vec3f mat3f::operator()( uint32 n ) const { return neon::vec3f_raw( _r[n].s ); }
+  inline void  mat3f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
+  inline fp32  mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
+
+  inline mat3f mat3f::identity() {
+    mat3f r;
+    r._r[0].s = neon::make_f32x4( 1.0f, 0.0f, 0.0f, 0.0f );
+    r._r[1].s = neon::make_f32x4( 0.0f, 1.0f, 0.0f, 0.0f );
+    r._r[2].s = neon::make_f32x4( 0.0f, 0.0f, 1.0f, 0.0f );
+    return r;
+  }
+
+  inline bool operator==( const mat3f &a, const mat3f &b ) {
+    uint32x4_t e = vandq_u32(
+      vandq_u32( vceqq_f32( a._r[0].s, b._r[0].s ), vceqq_f32( a._r[1].s, b._r[1].s ) ),
+      vceqq_f32( a._r[2].s, b._r[2].s )
+    );
+    return vminvq_u32( e ) == 0xFFFFFFFFu;
+  }
+  inline bool operator!=( const mat3f &a, const mat3f &b ) { return !( a == b ); }
+  inline bool close( const mat3f &a, const mat3f &b ) {
+    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
+           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
+           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
+           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
+           close( a._r[2].z, b._r[2].z );
+  }
+
+  inline mat3f operator-( const mat3f &m ) {
+    uint32x4_t sign = neon::signs_xyz_u32();
+    mat3f      r;
+    r._r[0].s = neon::xor_f32( m._r[0].s, sign );
+    r._r[1].s = neon::xor_f32( m._r[1].s, sign );
+    r._r[2].s = neon::xor_f32( m._r[2].s, sign );
+    return r;
+  }
+  inline mat3f operator+( const mat3f &a, const mat3f &b ) {
+    mat3f r;
+    r._r[0].s = vaddq_f32( a._r[0].s, b._r[0].s );
+    r._r[1].s = vaddq_f32( a._r[1].s, b._r[1].s );
+    r._r[2].s = vaddq_f32( a._r[2].s, b._r[2].s );
+    return r;
+  }
+  inline mat3f operator-( const mat3f &a, const mat3f &b ) {
+    mat3f r;
+    r._r[0].s = vsubq_f32( a._r[0].s, b._r[0].s );
+    r._r[1].s = vsubq_f32( a._r[1].s, b._r[1].s );
+    r._r[2].s = vsubq_f32( a._r[2].s, b._r[2].s );
+    return r;
+  }
+  inline mat3f operator*( const mat3f &a, const mat3f &b ) {
+    mat3f r;
+    r._r[0].s = neon::mat3f_row( a._r[0].s, b );
+    r._r[1].s = neon::mat3f_row( a._r[1].s, b );
+    r._r[2].s = neon::mat3f_row( a._r[2].s, b );
+    return r;
+  }
+  inline vec3f operator*( const vec3f &v, const mat3f &m ) {
+    return neon::vec3f_raw( neon::mat3f_row( v.s, m ) );
+  }
+  inline vec3f operator*( const mat3f &m, const vec3f &v ) {
+    float32x4_t c0, c1, c2;
+    neon::transpose3_f32( m._r[0].s, m._r[1].s, m._r[2].s, c0, c1, c2 );
+    float32x4_t s = vmulq_laneq_f32( c1, v.s, 1 );
+    s             = vfmaq_laneq_f32( s, c0, v.s, 0 );
+    s             = vfmaq_laneq_f32( s, c2, v.s, 2 );
+    return neon::vec3f_raw( neon::keep_xyz_f32( s ) );
+  }
+  inline mat3f operator*( const mat3f &m, const fp32 v ) {
+    mat3f r;
+    r._r[0].s = neon::keep_xyz_f32( vmulq_n_f32( m._r[0].s, v ) );
+    r._r[1].s = neon::keep_xyz_f32( vmulq_n_f32( m._r[1].s, v ) );
+    r._r[2].s = neon::keep_xyz_f32( vmulq_n_f32( m._r[2].s, v ) );
+    return r;
+  }
+  inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
+  inline mat3f operator/( const mat3f &a, const mat3f &b ) {
+    mat3f r;
+    r._r[0].s = neon::keep_xyz_f32( vdivq_f32( a._r[0].s, b._r[0].s ) );
+    r._r[1].s = neon::keep_xyz_f32( vdivq_f32( a._r[1].s, b._r[1].s ) );
+    r._r[2].s = neon::keep_xyz_f32( vdivq_f32( a._r[2].s, b._r[2].s ) );
+    return r;
+  }
+  inline mat3f operator/( const mat3f &m, const fp32 &s ) {
+    float32x4_t sv = vdupq_n_f32( s );
+    mat3f       r;
+    r._r[0].s = neon::keep_xyz_f32( vdivq_f32( m._r[0].s, sv ) );
+    r._r[1].s = neon::keep_xyz_f32( vdivq_f32( m._r[1].s, sv ) );
+    r._r[2].s = neon::keep_xyz_f32( vdivq_f32( m._r[2].s, sv ) );
+    return r;
+  }
+
+  inline mat3f transpose( const mat3f &m ) {
+    mat3f r;
+    neon::transpose3_f32( m._r[0].s, m._r[1].s, m._r[2].s, r._r[0].s, r._r[1].s, r._r[2].s );
+    return r;
+  }
+
+  inline fp32 determinant( const mat3f &m ) {
+    // clang-format off
+    fp32 a = m._r[0].x, b = m._r[0].y, c = m._r[0].z;
+    fp32 d = m._r[1].x, e = m._r[1].y, f = m._r[1].z;
+    fp32 g = m._r[2].x, h = m._r[2].y, i = m._r[2].z;
+    fp32 s = helpers::fmadd( a * e, i, b * f * g );
+    s      = helpers::fmadd( c * d, h, s );
+    s      = helpers::fnmadd( c * e, g, s );
+    s      = helpers::fnmadd( b * d, i, s );
+    return helpers::fnmadd( a * f, h, s );
+    // clang-format on
+  }
+
+  inline mat3f inverse( const mat3f &m ) {
+    float32x4_t x0, x1, x2;
+    neon::transpose3_f32( m._r[0].s, m._r[1].s, m._r[2].s, x0, x1, x2 );
+    float32x4_t x0_r1 = neon::rot1_xyz_f32( x0 ), x0_r2 = neon::rot2_xyz_f32( x0 );
+    float32x4_t x1_r1 = neon::rot1_xyz_f32( x1 ), x1_r2 = neon::rot2_xyz_f32( x1 );
+    float32x4_t x2_r1 = neon::rot1_xyz_f32( x2 ), x2_r2 = neon::rot2_xyz_f32( x2 );
+    float32x4_t c0    = vfmaq_f32( vmulq_f32( vnegq_f32( x1_r2 ), x2_r1 ), x1_r1, x2_r2 );
+    float32x4_t c1    = vfmaq_f32( vmulq_f32( vnegq_f32( x2_r2 ), x0_r1 ), x2_r1, x0_r2 );
+    float32x4_t c2    = vfmaq_f32( vmulq_f32( vnegq_f32( x0_r2 ), x1_r1 ), x0_r1, x1_r2 );
+    float32x4_t det   = vdupq_n_f32( neon::dot3_f32( x0, c0 ) );
+    mat3f       r;
+    r._r[0].s = neon::keep_xyz_f32( vdivq_f32( c0, det ) );
+    r._r[1].s = neon::keep_xyz_f32( vdivq_f32( c1, det ) );
+    r._r[2].s = neon::keep_xyz_f32( vdivq_f32( c2, det ) );
+    return r;
+  }
+
+  inline mat3f per_elem_mul( const mat3f &a, const mat3f &b ) {
+    mat3f r;
+    r._r[0].s = vmulq_f32( a._r[0].s, b._r[0].s );
+    r._r[1].s = vmulq_f32( a._r[1].s, b._r[1].s );
+    r._r[2].s = vmulq_f32( a._r[2].s, b._r[2].s );
+    return r;
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    // Row * mat4f: fma( a3, b[3], fma( a2, b[2], fma( a0, b[0], a1 * b[1] ) ) )
+    inline float32x4_t mat4f_row( float32x4_t row, const mat4f &b ) {
+      float32x4_t s = vmulq_laneq_f32( b._r[1].s, row, 1 );
+      s             = vfmaq_laneq_f32( s, b._r[0].s, row, 0 );
+      s             = vfmaq_laneq_f32( s, b._r[2].s, row, 2 );
+      s             = vfmaq_laneq_f32( s, b._r[3].s, row, 3 );
+      return s;
+    }
+
+    inline void transpose4_f32(
+      float32x4_t r0, float32x4_t r1, float32x4_t r2, float32x4_t r3,
+      float32x4_t &c0, float32x4_t &c1, float32x4_t &c2, float32x4_t &c3
+    ) {
+      float32x4_t t01l = vzip1q_f32( r0, r1 ); // [ m00 m10 m01 m11 ]
+      float32x4_t t01h = vzip2q_f32( r0, r1 ); // [ m02 m12 m03 m13 ]
+      float32x4_t t23l = vzip1q_f32( r2, r3 ); // [ m20 m30 m21 m31 ]
+      float32x4_t t23h = vzip2q_f32( r2, r3 ); // [ m22 m32 m23 m33 ]
+      c0 = vreinterpretq_f32_f64( vzip1q_f64( vreinterpretq_f64_f32( t01l ), vreinterpretq_f64_f32( t23l ) ) );
+      c1 = vreinterpretq_f32_f64( vzip2q_f64( vreinterpretq_f64_f32( t01l ), vreinterpretq_f64_f32( t23l ) ) );
+      c2 = vreinterpretq_f32_f64( vzip1q_f64( vreinterpretq_f64_f32( t01h ), vreinterpretq_f64_f32( t23h ) ) );
+      c3 = vreinterpretq_f32_f64( vzip2q_f64( vreinterpretq_f64_f32( t01h ), vreinterpretq_f64_f32( t23h ) ) );
+    }
+  } // namespace neon
+
+  inline mat4f::mat4f( fp32 s ) {
+    float32x4_t ss = vdupq_n_f32( s );
+    _r[0].s        = ss;
+    _r[1].s        = ss;
+    _r[2].s        = ss;
+    _r[3].s        = ss;
+  }
+
+  // clang-format off
+  inline mat4f::mat4f(
+    fp32 m00, fp32 m01, fp32 m02, fp32 m03,
+    fp32 m10, fp32 m11, fp32 m12, fp32 m13,
+    fp32 m20, fp32 m21, fp32 m22, fp32 m23,
+    fp32 m30, fp32 m31, fp32 m32, fp32 m33
+  ) {
+    _r[0].s = neon::make_f32x4( m00, m01, m02, m03 );
+    _r[1].s = neon::make_f32x4( m10, m11, m12, m13 );
+    _r[2].s = neon::make_f32x4( m20, m21, m22, m23 );
+    _r[3].s = neon::make_f32x4( m30, m31, m32, m33 );
+  }
+  // clang-format on
+
+  inline mat4f::mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 ) {
+    _r[0].s = r0.s;
+    _r[1].s = r1.s;
+    _r[2].s = r2.s;
+    _r[3].s = r3.s;
+  }
+  inline mat4f::mat4f(
+    const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2, const float32x4_t &r3
+  ) {
+    _r[0].s = r0;
+    _r[1].s = r1;
+    _r[2].s = r2;
+    _r[3].s = r3;
+  }
+  inline mat4f::mat4f(
+    const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+  ) {
+    _r[0].s = helpers::cvt_f32x4( r0 );
+    _r[1].s = helpers::cvt_f32x4( r1 );
+    _r[2].s = helpers::cvt_f32x4( r2 );
+    _r[3].s = helpers::cvt_f32x4( r3 );
+  }
+
+  inline mat4f::mat4f( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
+    _r[0].s = o._r[0].s;
+    _r[1].s = o._r[1].s;
+    _r[2].s = o._r[2].s;
+    _r[3].s = o._r[3].s;
+  }
+  inline mat4f &mat4f::operator=( const mat4f &o ) {
+    VECMATH_CHECK_ALIGN( mat4f );
+    _r[0].s = o._r[0].s;
+    _r[1].s = o._r[1].s;
+    _r[2].s = o._r[2].s;
+    _r[3].s = o._r[3].s;
+    return *this;
+  }
+
+  inline mat4f &mat4f::operator+=( const mat4f &o ) {
+    _r[0].s = vaddq_f32( _r[0].s, o._r[0].s );
+    _r[1].s = vaddq_f32( _r[1].s, o._r[1].s );
+    _r[2].s = vaddq_f32( _r[2].s, o._r[2].s );
+    _r[3].s = vaddq_f32( _r[3].s, o._r[3].s );
+    return *this;
+  }
+  inline mat4f &mat4f::operator-=( const mat4f &o ) {
+    _r[0].s = vsubq_f32( _r[0].s, o._r[0].s );
+    _r[1].s = vsubq_f32( _r[1].s, o._r[1].s );
+    _r[2].s = vsubq_f32( _r[2].s, o._r[2].s );
+    _r[3].s = vsubq_f32( _r[3].s, o._r[3].s );
+    return *this;
+  }
+  inline mat4f &mat4f::operator*=( const mat4f &o ) {
+    float32x4_t r0 = neon::mat4f_row( _r[0].s, o );
+    float32x4_t r1 = neon::mat4f_row( _r[1].s, o );
+    float32x4_t r2 = neon::mat4f_row( _r[2].s, o );
+    float32x4_t r3 = neon::mat4f_row( _r[3].s, o );
+    _r[0].s        = r0;
+    _r[1].s        = r1;
+    _r[2].s        = r2;
+    _r[3].s        = r3;
+    return *this;
+  }
+  inline mat4f &mat4f::operator*=( fp32 o ) {
+    _r[0].s = vmulq_n_f32( _r[0].s, o );
+    _r[1].s = vmulq_n_f32( _r[1].s, o );
+    _r[2].s = vmulq_n_f32( _r[2].s, o );
+    _r[3].s = vmulq_n_f32( _r[3].s, o );
+    return *this;
+  }
+  inline mat4f &mat4f::operator/=( fp32 o ) {
+    fp32 inv = 1.0f / o;
+    _r[0].s  = vmulq_n_f32( _r[0].s, inv );
+    _r[1].s  = vmulq_n_f32( _r[1].s, inv );
+    _r[2].s  = vmulq_n_f32( _r[2].s, inv );
+    _r[3].s  = vmulq_n_f32( _r[3].s, inv );
+    return *this;
+  }
+
+  inline vec4f mat4f::operator()( uint32 n ) const { return vec4f( _r[n].s ); }
+  inline void  mat4f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
+  inline fp32  mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
+
+  inline mat4f mat4f::identity() {
+    mat4f r;
+    r._r[0].s = neon::make_f32x4( 1.0f, 0.0f, 0.0f, 0.0f );
+    r._r[1].s = neon::make_f32x4( 0.0f, 1.0f, 0.0f, 0.0f );
+    r._r[2].s = neon::make_f32x4( 0.0f, 0.0f, 1.0f, 0.0f );
+    r._r[3].s = neon::make_f32x4( 0.0f, 0.0f, 0.0f, 1.0f );
+    return r;
+  }
+
+  inline bool operator==( const mat4f &a, const mat4f &b ) {
+    uint32x4_t e01 = vandq_u32( vceqq_f32( a._r[0].s, b._r[0].s ), vceqq_f32( a._r[1].s, b._r[1].s ) );
+    uint32x4_t e23 = vandq_u32( vceqq_f32( a._r[2].s, b._r[2].s ), vceqq_f32( a._r[3].s, b._r[3].s ) );
+    return vminvq_u32( vandq_u32( e01, e23 ) ) == 0xFFFFFFFFu;
+  }
+  inline bool operator!=( const mat4f &a, const mat4f &b ) { return !( a == b ); }
+  inline bool close( const mat4f &a, const mat4f &b ) {
+    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
+           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
+           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
+           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
+           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
+           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
+           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
+           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
+  }
+
+  inline mat4f operator+( const mat4f &m ) { return m; }
+  inline mat4f operator-( const mat4f &m ) {
+    mat4f r;
+    r._r[0].s = vnegq_f32( m._r[0].s );
+    r._r[1].s = vnegq_f32( m._r[1].s );
+    r._r[2].s = vnegq_f32( m._r[2].s );
+    r._r[3].s = vnegq_f32( m._r[3].s );
+    return r;
+  }
+  inline mat4f operator+( const mat4f &a, const mat4f &b ) {
+    mat4f r;
+    r._r[0].s = vaddq_f32( a._r[0].s, b._r[0].s );
+    r._r[1].s = vaddq_f32( a._r[1].s, b._r[1].s );
+    r._r[2].s = vaddq_f32( a._r[2].s, b._r[2].s );
+    r._r[3].s = vaddq_f32( a._r[3].s, b._r[3].s );
+    return r;
+  }
+  inline mat4f operator-( const mat4f &a, const mat4f &b ) {
+    mat4f r;
+    r._r[0].s = vsubq_f32( a._r[0].s, b._r[0].s );
+    r._r[1].s = vsubq_f32( a._r[1].s, b._r[1].s );
+    r._r[2].s = vsubq_f32( a._r[2].s, b._r[2].s );
+    r._r[3].s = vsubq_f32( a._r[3].s, b._r[3].s );
+    return r;
+  }
+  inline mat4f operator*( const mat4f &a, const mat4f &b ) {
+    mat4f r;
+    r._r[0].s = neon::mat4f_row( a._r[0].s, b );
+    r._r[1].s = neon::mat4f_row( a._r[1].s, b );
+    r._r[2].s = neon::mat4f_row( a._r[2].s, b );
+    r._r[3].s = neon::mat4f_row( a._r[3].s, b );
+    return r;
+  }
+  inline vec4f operator*( const vec4f &v, const mat4f &m ) {
+    return vec4f( neon::mat4f_row( v.s, m ) );
+  }
+  inline vec4f operator*( const mat4f &m, const vec4f &v ) {
+    float32x4_t c0, c1, c2, c3;
+    neon::transpose4_f32( m._r[0].s, m._r[1].s, m._r[2].s, m._r[3].s, c0, c1, c2, c3 );
+    float32x4_t s = vmulq_laneq_f32( c1, v.s, 1 );
+    s             = vfmaq_laneq_f32( s, c0, v.s, 0 );
+    s             = vfmaq_laneq_f32( s, c2, v.s, 2 );
+    s             = vfmaq_laneq_f32( s, c3, v.s, 3 );
+    return vec4f( s );
+  }
+  inline mat4f operator*( const mat4f &m, const fp32 v ) {
+    mat4f r;
+    r._r[0].s = vmulq_n_f32( m._r[0].s, v );
+    r._r[1].s = vmulq_n_f32( m._r[1].s, v );
+    r._r[2].s = vmulq_n_f32( m._r[2].s, v );
+    r._r[3].s = vmulq_n_f32( m._r[3].s, v );
+    return r;
+  }
+  inline mat4f operator*( const fp32 v, const mat4f &m ) { return m * v; }
+  inline mat4f operator/( const mat4f &m, const fp32 &s ) { return m * ( 1.0f / s ); }
+
+  inline mat4f transpose( const mat4f &m ) {
+    mat4f r;
+    neon::transpose4_f32(
+      m._r[0].s, m._r[1].s, m._r[2].s, m._r[3].s, r._r[0].s, r._r[1].s, r._r[2].s, r._r[3].s
+    );
+    return r;
+  }
+
+  // Exact Laplace expansion along rows 0 and 1, matching scalar FMA order bit for bit.
+  inline fp32 determinant( const mat4f &M ) {
+    float32x4_t r0 = M._r[0].s;
+    float32x4_t r1 = M._r[1].s;
+    float32x4_t r2 = M._r[2].s;
+    float32x4_t r3 = M._r[3].s;
+
+    float32x4_t r0_rot = vextq_f32( r0, r0, 1 ); // [ m01 m02 m03 m00 ]
+    float32x4_t r1_rot = vextq_f32( r1, r1, 1 );
+    float32x4_t r2_rot = vextq_f32( r2, r2, 1 );
+    float32x4_t r3_rot = vextq_f32( r3, r3, 1 );
+    float32x4_t a      = neon::mul_sub_f32( r0, r1_rot, vmulq_f32( r0_rot, r1 ) ); // [ a01 a12 a23 a30 ]
+    float32x4_t b      = neon::mul_sub_f32( r2, r3_rot, vmulq_f32( r2_rot, r3 ) ); // [ b01 b12 b23 b30 ]
+
+    float32x4_t r02_lo = vcombine_f32( vget_low_f32( r0 ), vget_low_f32( r2 ) );
+    float32x4_t r02_hi = vcombine_f32( vget_high_f32( r0 ), vget_high_f32( r2 ) );
+    float32x4_t r13_lo = vcombine_f32( vget_low_f32( r1 ), vget_low_f32( r3 ) );
+    float32x4_t r13_hi = vcombine_f32( vget_high_f32( r1 ), vget_high_f32( r3 ) );
+    float32x4_t c      = neon::mul_sub_f32( r02_lo, r13_hi, vmulq_f32( r02_hi, r13_lo ) ); // [ a02 a13 b02 b13 ]
+
+    const uint32x4_t signs = { 0u, 0x80000000u, 0u, 0x80000000u };
+    float32x4_t      b_rot = vextq_f32( b, b, 2 ); // [ b23 b30 b01 b12 ]
+    float32x4_t      b_neg = neon::xor_f32( b_rot, signs ); // [ b23 -b30 b01 -b12 ]
+    float32x4_t c_rev = vrev64q_f32( vextq_f32( c, c, 2 ) );
+    float32x4_t cc    = vmulq_f32( c, c_rev ); // [ a02*b13 a13*b02 .. .. ]
+
+    float32x2_t s = vfma_f32( vneg_f32( vget_low_f32( cc ) ), vget_low_f32( a ), vget_low_f32( b_neg ) );
+    float32x2_t t = vfma_f32( s, vget_high_f32( a ), vget_high_f32( b_neg ) );
+    return vget_lane_f32( t, 0 ) + vget_lane_f32( t, 1 );
+  }
+
+  // Exact 2x2 block inverse matching scalar FMA order bit for bit.
+  inline mat4f inverse( const mat4f &M ) {
+    float32x4_t r0 = M._r[0].s;
+    float32x4_t r1 = M._r[1].s;
+    float32x4_t r2 = M._r[2].s;
+    float32x4_t r3 = M._r[3].s;
+
+    // 2x2 blocks: A = [ r0.xy r1.xy ], B = [ r0.zw r1.zw ], C = [ r2.xy r3.xy ], D = [ r2.zw r3.zw ]
+    float32x4_t A = vcombine_f32( vget_low_f32( r0 ), vget_low_f32( r1 ) );
+    float32x4_t B = vcombine_f32( vget_high_f32( r0 ), vget_high_f32( r1 ) );
+    float32x4_t C = vcombine_f32( vget_low_f32( r2 ), vget_low_f32( r3 ) );
+    float32x4_t D = vcombine_f32( vget_high_f32( r2 ), vget_high_f32( r3 ) );
+
+    // Block determinants [ det_a det_b det_c det_d ] using single-instruction vuzp1/vuzp2.
+    float32x4_t x0   = vuzp1q_f32( r0, r2 ); // [ a0 b0 c0 d0 ]
+    float32x4_t x1   = vuzp2q_f32( r0, r2 ); // [ a1 b1 c1 d1 ]
+    float32x4_t x2   = vuzp1q_f32( r1, r3 ); // [ a2 b2 c2 d2 ]
+    float32x4_t x3   = vuzp2q_f32( r1, r3 ); // [ a3 b3 c3 d3 ]
+    float32x4_t dets = vfmaq_f32( vmulq_f32( vnegq_f32( x1 ), x2 ), x0, x3 );
+
+    float32x4_t DC = neon::mat2_adj_mul_f32( D, C );
+    float32x4_t AB = neon::mat2_adj_mul_f32( A, B );
+
+    float32x4_t X = vfmaq_laneq_f32( vnegq_f32( neon::mat2_mul_f32( B, DC ) ), A, dets, 3 );
+    float32x4_t Y = vfmaq_laneq_f32( vnegq_f32( neon::mat2_mul_adj_f32( D, AB ) ), C, dets, 1 );
+    float32x4_t Z = vfmaq_laneq_f32( vnegq_f32( neon::mat2_mul_adj_f32( A, DC ) ), B, dets, 2 );
+    float32x4_t W = vfmaq_laneq_f32( vnegq_f32( neon::mat2_mul_f32( C, AB ) ), D, dets, 0 );
+
+    // |M| = fmsub( a0, x3, a1 * x2 ) + fmsub( b0, z3, b1 * z2 )
+    float32x2_t a0b0 = vuzp1_f32( vget_low_f32( r0 ), vget_high_f32( r0 ) ); // [ a0 b0 ]
+    float32x2_t a1b1 = vuzp2_f32( vget_low_f32( r0 ), vget_high_f32( r0 ) ); // [ a1 b1 ]
+    float32x2_t x2z2 = vuzp1_f32( vget_high_f32( X ), vget_high_f32( Z ) );  // [ x2 z2 ]
+    float32x2_t x3z3 = vuzp2_f32( vget_high_f32( X ), vget_high_f32( Z ) );  // [ x3 z3 ]
+    float32x2_t dm   = vfma_f32( vmul_f32( vneg_f32( a1b1 ), x2z2 ), a0b0, x3z3 );
+    fp32        inv  = 1.0f / ( vget_lane_f32( dm, 0 ) + vget_lane_f32( dm, 1 ) );
+
+    const uint32x4_t sign_odd  = { 0u, 0x80000000u, 0u, 0x80000000u };
+    const uint32x4_t sign_even = { 0x80000000u, 0u, 0x80000000u, 0u };
+    const uint8x16_t idx3175   = { 12, 13, 14, 15, 4, 5, 6, 7, 28, 29, 30, 31, 20, 21, 22, 23 };
+    const uint8x16_t idx2064   = { 8, 9, 10, 11, 0, 1, 2, 3, 24, 25, 26, 27, 16, 17, 18, 19 };
+    float32x4_t      out0      = neon::xor_f32( neon::tbl2_f32( X, Y, idx3175 ), sign_odd );
+    float32x4_t      out1      = neon::xor_f32( neon::tbl2_f32( X, Y, idx2064 ), sign_even );
+    float32x4_t      out2      = neon::xor_f32( neon::tbl2_f32( Z, W, idx3175 ), sign_odd );
+    float32x4_t      out3      = neon::xor_f32( neon::tbl2_f32( Z, W, idx2064 ), sign_even );
+
+    mat4f r;
+    r._r[0].s = vmulq_n_f32( out0, inv );
+    r._r[1].s = vmulq_n_f32( out1, inv );
+    r._r[2].s = vmulq_n_f32( out2, inv );
+    r._r[3].s = vmulq_n_f32( out3, inv );
+    return r;
+  }
+
+  inline mat4f per_elem_mul( const mat4f &a, const mat4f &b ) {
+    mat4f r;
+    r._r[0].s = vmulq_f32( a._r[0].s, b._r[0].s );
+    r._r[1].s = vmulq_f32( a._r[1].s, b._r[1].s );
+    r._r[2].s = vmulq_f32( a._r[2].s, b._r[2].s );
+    r._r[3].s = vmulq_f32( a._r[3].s, b._r[3].s );
+    return r;
+  }
+
+} // namespace styx
 #else
 
 // mat2f in the scalar build: the four elements a[2 * row + col], one at a time.
@@ -15097,10 +16700,9 @@ namespace styx {
 
 } // namespace styx
 #endif
-#endif
 
 // Double types: the avx code (with AVX2 branches from v3) from the avx level; the sse code at v1
-// and v2; else the scalar code.
+// and v2; the neon code on ARM64; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 
 // mat2 (double) from the avx level up: the whole matrix in one ymm, [ m00 m01 m10 m11 ]. The
@@ -17802,9 +19404,7 @@ namespace styx {
     return vec4( _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_pd() ), avx::ones_pd() ) );
   }
 } // namespace styx
-#else
-// Each file is included once, as above.
-#if defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 )
 
 // mat2 (double) for the levels with SSE2 but without AVX: row k is the 128-bit half h[k], so each
 // operation works on the two halves. There is no padding, so nothing needs a mask. Every operation
@@ -19838,6 +21438,1611 @@ namespace styx {
     return r;
   }
 } // namespace styx
+#elif defined( VECMATH_HAS_NEON )
+
+namespace styx {
+
+  namespace neon {
+    inline vec2 vec2_xy( float64x2_t xy ) {
+      vec2 r;
+      r.h[0] = xy;
+      r.h[1] = vdupq_n_f64( 0.0 );
+      return r;
+    }
+  } // namespace neon
+
+  inline vec2::vec2( fp64 x, fp64 y ) {
+    h[0] = neon::make_f64x2( x, y );
+    h[1] = vdupq_n_f64( 0.0 );
+  }
+  inline vec2::vec2( fp64 v ) {
+    h[0] = vdupq_n_f64( v );
+    h[1] = vdupq_n_f64( 0.0 );
+  }
+  inline vec2::vec2( const float32x4_t &d ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( d ) );
+    h[1] = vdupq_n_f64( 0.0 );
+  }
+  inline vec2::vec2( const vec_union &d ) {
+    h[0] = d.h[0];
+    h[1] = vdupq_n_f64( 0.0 );
+  }
+
+  inline vec2 &vec2::operator=( const vec2 &o ) {
+    VECMATH_CHECK_ALIGN( vec2 );
+    h[0] = o.h[0];
+    h[1] = o.h[1];
+    return *this;
+  }
+  inline vec2 &vec2::operator=( const float32x4_t &o ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( o ) );
+    h[1] = vdupq_n_f64( 0.0 );
+    return *this;
+  }
+  inline vec2 &vec2::operator+=( const vec2 &o ) {
+    h[0] = vaddq_f64( h[0], o.h[0] );
+    return *this;
+  }
+  inline vec2 &vec2::operator+=( const fp64 v ) {
+    h[0] = vaddq_f64( h[0], vdupq_n_f64( v ) );
+    return *this;
+  }
+  inline vec2 &vec2::operator-=( const vec2 &o ) {
+    h[0] = vsubq_f64( h[0], o.h[0] );
+    return *this;
+  }
+  inline vec2 &vec2::operator-=( const fp64 v ) {
+    h[0] = vsubq_f64( h[0], vdupq_n_f64( v ) );
+    return *this;
+  }
+  inline vec2 &vec2::operator*=( const vec2 &o ) {
+    h[0] = vmulq_f64( h[0], o.h[0] );
+    return *this;
+  }
+  inline vec2 &vec2::operator*=( fp64 o ) {
+    h[0] = vmulq_n_f64( h[0], o );
+    return *this;
+  }
+  inline vec2 &vec2::operator/=( const vec2 &o ) {
+    h[0] = vdivq_f64( h[0], o.h[0] );
+    return *this;
+  }
+  inline vec2 &vec2::operator/=( fp64 o ) {
+    h[0] = vdivq_f64( h[0], vdupq_n_f64( o ) );
+    return *this;
+  }
+
+  inline vec_union_f vec2::to128() const {
+    return helpers::make_vec_union_f( vcombine_f32( vcvt_f32_f64( h[0] ), vdup_n_f32( 0.0f ) ) );
+  }
+  inline vec_union vec2::to256d() const { return *this; }
+
+  inline fp64 vec2::operator()( uint32 n ) const { return a[n]; }
+
+  inline bool operator==( const vec2 &a, const vec2 &b ) {
+    return neon::all_eq_f64( a.h[0], b.h[0] );
+  }
+  inline bool operator!=( const vec2 &a, const vec2 &b ) {
+    return !neon::all_eq_f64( a.h[0], b.h[0] );
+  }
+  inline bool close( const vec2 &a, const vec2 &b ) { return close( a.x, b.x ) && close( a.y, b.y ); }
+
+  inline vec2 operator-( const vec2 &v ) { return neon::vec2_xy( vnegq_f64( v.h[0] ) ); }
+
+  inline vec2 operator+( const vec2 &a, const vec2 &b ) {
+    return neon::vec2_xy( vaddq_f64( a.h[0], b.h[0] ) );
+  }
+  inline vec2 operator+( const vec2 &v, const fp64 s ) {
+    return neon::vec2_xy( vaddq_f64( v.h[0], vdupq_n_f64( s ) ) );
+  }
+  inline vec2 operator+( const fp64 s, const vec2 &v ) {
+    return neon::vec2_xy( vaddq_f64( vdupq_n_f64( s ), v.h[0] ) );
+  }
+
+  inline vec2 operator-( const vec2 &a, const vec2 &b ) {
+    return neon::vec2_xy( vsubq_f64( a.h[0], b.h[0] ) );
+  }
+  inline vec2 operator-( const vec2 &v, const fp64 s ) {
+    return neon::vec2_xy( vsubq_f64( v.h[0], vdupq_n_f64( s ) ) );
+  }
+  inline vec2 operator-( const fp64 s, const vec2 &v ) {
+    return neon::vec2_xy( vsubq_f64( vdupq_n_f64( s ), v.h[0] ) );
+  }
+
+  inline vec2 operator*( const vec2 &a, const vec2 &b ) {
+    return neon::vec2_xy( vmulq_f64( a.h[0], b.h[0] ) );
+  }
+  inline vec2 operator*( const vec2 &v, const fp64 s ) {
+    return neon::vec2_xy( vmulq_n_f64( v.h[0], s ) );
+  }
+  inline vec2 operator*( const fp64 s, const vec2 &v ) {
+    return neon::vec2_xy( vmulq_n_f64( v.h[0], s ) );
+  }
+
+  inline vec2 operator/( const vec2 &a, const vec2 &b ) {
+    return neon::vec2_xy( vdivq_f64( a.h[0], b.h[0] ) );
+  }
+  inline vec2 operator/( const vec2 &v, const fp64 s ) {
+    return neon::vec2_xy( vdivq_f64( v.h[0], vdupq_n_f64( s ) ) );
+  }
+  inline vec2 operator/( const fp64 s, const vec2 &v ) {
+    return neon::vec2_xy( vdivq_f64( vdupq_n_f64( s ), v.h[0] ) );
+  }
+
+  inline fp64 dot( const vec2 &a, const vec2 &b ) { return neon::dot2_f64( a.h[0], b.h[0] ); }
+  inline fp64 len( const vec2 &a ) { return std::sqrt( dot( a, a ) ); }
+  inline fp64 len_sqr( const vec2 &a ) { return dot( a, a ); }
+  inline vec2 norm( const vec2 &a ) {
+    return neon::vec2_xy( vdivq_f64( a.h[0], vdupq_n_f64( std::sqrt( dot( a, a ) ) ) ) );
+  }
+
+  inline vec2 clamp( const vec2 &a, const vec2 &min, const vec2 &max ) {
+    return neon::vec2_xy( neon::emin_f64( neon::emax_f64( min.h[0], a.h[0] ), max.h[0] ) );
+  }
+  inline vec2 emin( const vec2 &a, const vec2 &b ) {
+    return neon::vec2_xy( neon::emin_f64( a.h[0], b.h[0] ) );
+  }
+  inline vec2 emax( const vec2 &a, const vec2 &b ) {
+    return neon::vec2_xy( neon::emax_f64( a.h[0], b.h[0] ) );
+  }
+  inline vec2 rot_90( const vec2 &a ) {
+    return neon::vec2_xy( neon::xor_f64( neon::swap_f64( a.h[0] ), neon::signs_lo_u64() ) );
+  }
+  inline vec2 rot_n90( const vec2 &a ) {
+    return neon::vec2_xy( neon::xor_f64( neon::swap_f64( a.h[0] ), neon::signs_hi_u64() ) );
+  }
+  inline vec2 sgn( const vec2 &a ) {
+    uint64x2_t sign_bits = vandq_u64( vreinterpretq_u64_f64( a.h[0] ), neon::signs_u64() );
+    return neon::vec2_xy(
+      vreinterpretq_f64_u64( vorrq_u64( sign_bits, vreinterpretq_u64_f64( neon::ones_f64() ) ) )
+    );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    inline vec3 vec3_raw( float64x2_t lo, float64x2_t hi ) {
+      vec3 r;
+      r.h[0] = lo;
+      r.h[1] = hi;
+      return r;
+    }
+  } // namespace neon
+
+  inline vec3::vec3( fp64 x, fp64 y, fp64 z ) {
+    h[0] = neon::make_f64x2( x, y );
+    h[1] = neon::make_f64x2( z, 0.0 );
+  }
+  inline vec3::vec3( fp64 v ) {
+    h[0] = vdupq_n_f64( v );
+    h[1] = neon::make_f64x2( v, 0.0 );
+  }
+  inline vec3::vec3( const float32x4_t &d ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( d ) );
+    h[1] = neon::zero_hi_f64( vcvt_high_f64_f32( d ) );
+  }
+  inline vec3::vec3( const vec_union &d ) {
+    h[0] = d.h[0];
+    h[1] = neon::zero_hi_f64( d.h[1] );
+  }
+
+  inline vec3 &vec3::operator=( const vec3 &o ) {
+    VECMATH_CHECK_ALIGN( vec3 );
+    h[0] = o.h[0];
+    h[1] = o.h[1];
+    return *this;
+  }
+  inline vec3 &vec3::operator=( const float32x4_t &o ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( o ) );
+    h[1] = neon::zero_hi_f64( vcvt_high_f64_f32( o ) );
+    return *this;
+  }
+  inline vec3 &vec3::operator+=( const vec3 &o ) {
+    h[0] = vaddq_f64( h[0], o.h[0] );
+    h[1] = vaddq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec3 &vec3::operator+=( const fp64 v ) {
+    h[0] = vaddq_f64( h[0], vdupq_n_f64( v ) );
+    h[1] = vaddq_f64( h[1], neon::make_f64x2( v, 0.0 ) );
+    return *this;
+  }
+  inline vec3 &vec3::operator-=( const vec3 &o ) {
+    h[0] = vsubq_f64( h[0], o.h[0] );
+    h[1] = vsubq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec3 &vec3::operator-=( const fp64 v ) {
+    h[0] = vsubq_f64( h[0], vdupq_n_f64( v ) );
+    h[1] = vsubq_f64( h[1], neon::make_f64x2( v, 0.0 ) );
+    return *this;
+  }
+  inline vec3 &vec3::operator*=( const vec3 &o ) {
+    h[0] = vmulq_f64( h[0], o.h[0] );
+    h[1] = vmulq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec3 &vec3::operator*=( fp64 o ) {
+    h[0] = vmulq_n_f64( h[0], o );
+    h[1] = neon::make_f64x2( vgetq_lane_f64( h[1], 0 ) * o, 0.0 );
+    return *this;
+  }
+  inline vec3 &vec3::operator/=( const vec3 &o ) {
+    h[0] = vdivq_f64( h[0], o.h[0] );
+    h[1] = neon::make_f64x2( vgetq_lane_f64( h[1], 0 ) / vgetq_lane_f64( o.h[1], 0 ), 0.0 );
+    return *this;
+  }
+  inline vec3 &vec3::operator/=( fp64 o ) {
+    h[0] = vdivq_f64( h[0], vdupq_n_f64( o ) );
+    h[1] = neon::make_f64x2( vgetq_lane_f64( h[1], 0 ) / o, 0.0 );
+    return *this;
+  }
+
+  inline vec_union_f vec3::to128() const {
+    return helpers::make_vec_union_f( helpers::cvt_f32x4( *this ) );
+  }
+  inline vec_union vec3::to256d() const { return *this; }
+
+  inline fp64 vec3::operator()( uint32 n ) const { return a[n]; }
+
+  inline bool operator==( const vec3 &a, const vec3 &b ) {
+    uint64x2_t eq0 = vceqq_f64( a.h[0], b.h[0] );
+    uint64x2_t eq1 = vceqq_f64( a.h[1], b.h[1] );
+    return ( vgetq_lane_u64( eq0, 0 ) & vgetq_lane_u64( eq0, 1 ) & vgetq_lane_u64( eq1, 0 ) ) ==
+           0xFFFFFFFFFFFFFFFFull;
+  }
+  inline bool operator!=( const vec3 &a, const vec3 &b ) { return !( a == b ); }
+  inline bool close( const vec3 &a, const vec3 &b ) {
+    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
+  }
+
+  inline vec3 operator-( const vec3 &v ) {
+    return neon::vec3_raw( vnegq_f64( v.h[0] ), neon::xor_f64( v.h[1], neon::signs_lo_u64() ) );
+  }
+
+  inline vec3 operator+( const vec3 &a, const vec3 &b ) {
+    return neon::vec3_raw( vaddq_f64( a.h[0], b.h[0] ), vaddq_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec3 operator+( const vec3 &v, const fp64 s ) {
+    return neon::vec3_raw(
+      vaddq_f64( v.h[0], vdupq_n_f64( s ) ), vaddq_f64( v.h[1], neon::make_f64x2( s, 0.0 ) )
+    );
+  }
+  inline vec3 operator+( const fp64 s, const vec3 &v ) {
+    return neon::vec3_raw(
+      vaddq_f64( vdupq_n_f64( s ), v.h[0] ), vaddq_f64( neon::make_f64x2( s, 0.0 ), v.h[1] )
+    );
+  }
+
+  inline vec3 operator-( const vec3 &a, const vec3 &b ) {
+    return neon::vec3_raw( vsubq_f64( a.h[0], b.h[0] ), vsubq_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec3 operator-( const vec3 &v, const fp64 s ) {
+    return neon::vec3_raw(
+      vsubq_f64( v.h[0], vdupq_n_f64( s ) ), vsubq_f64( v.h[1], neon::make_f64x2( s, 0.0 ) )
+    );
+  }
+  inline vec3 operator-( const fp64 s, const vec3 &v ) {
+    return neon::vec3_raw(
+      vsubq_f64( vdupq_n_f64( s ), v.h[0] ), vsubq_f64( neon::make_f64x2( s, 0.0 ), v.h[1] )
+    );
+  }
+
+  inline vec3 operator*( const vec3 &a, const vec3 &b ) {
+    return neon::vec3_raw( vmulq_f64( a.h[0], b.h[0] ), vmulq_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec3 operator*( const vec3 &v, const fp64 s ) {
+    return neon::vec3_raw(
+      vmulq_n_f64( v.h[0], s ), neon::make_f64x2( vgetq_lane_f64( v.h[1], 0 ) * s, 0.0 )
+    );
+  }
+  inline vec3 operator*( const fp64 s, const vec3 &v ) {
+    return neon::vec3_raw(
+      vmulq_n_f64( v.h[0], s ), neon::make_f64x2( s * vgetq_lane_f64( v.h[1], 0 ), 0.0 )
+    );
+  }
+
+  inline vec3 operator/( const vec3 &a, const vec3 &b ) {
+    return neon::vec3_raw(
+      vdivq_f64( a.h[0], b.h[0] ),
+      neon::make_f64x2( vgetq_lane_f64( a.h[1], 0 ) / vgetq_lane_f64( b.h[1], 0 ), 0.0 )
+    );
+  }
+  inline vec3 operator/( const vec3 &v, const fp64 s ) {
+    return neon::vec3_raw(
+      vdivq_f64( v.h[0], vdupq_n_f64( s ) ),
+      neon::make_f64x2( vgetq_lane_f64( v.h[1], 0 ) / s, 0.0 )
+    );
+  }
+  inline vec3 operator/( const fp64 s, const vec3 &v ) {
+    return neon::vec3_raw(
+      vdivq_f64( vdupq_n_f64( s ), v.h[0] ),
+      neon::make_f64x2( s / vgetq_lane_f64( v.h[1], 0 ), 0.0 )
+    );
+  }
+
+  inline fp64 dot( const vec3 &a, const vec3 &b ) {
+    return neon::dot3_f64( a.h[0], a.h[1], b.h[0], b.h[1] );
+  }
+
+  // 3 independent scalar FMAs run in parallel across Apple Silicon's 4 FP pipes with zero shuffles.
+  inline vec3 cross( const vec3 &a, const vec3 &b ) {
+    fp64 ax = vgetq_lane_f64( a.h[0], 0 ), ay = vgetq_lane_f64( a.h[0], 1 ),
+         az = vgetq_lane_f64( a.h[1], 0 );
+    fp64 bx = vgetq_lane_f64( b.h[0], 0 ), by = vgetq_lane_f64( b.h[0], 1 ),
+         bz = vgetq_lane_f64( b.h[1], 0 );
+    return neon::vec3_raw(
+      neon::make_f64x2(
+        helpers::fmsub( ay, bz, az * by ), helpers::fmsub( az, bx, ax * bz )
+      ),
+      neon::make_f64x2( helpers::fmsub( ax, by, ay * bx ), 0.0 )
+    );
+  }
+
+  inline fp64 len( const vec3 &a ) { return std::sqrt( dot( a, a ) ); }
+  inline fp64 len_sqr( const vec3 &a ) { return dot( a, a ); }
+  inline vec3 norm( const vec3 &a ) {
+    fp64 l = std::sqrt( dot( a, a ) );
+    return neon::vec3_raw(
+      vdivq_f64( a.h[0], vdupq_n_f64( l ) ),
+      neon::make_f64x2( vgetq_lane_f64( a.h[1], 0 ) / l, 0.0 )
+    );
+  }
+
+  inline vec3 clamp( const vec3 &a, const vec3 &min, const vec3 &max ) {
+    return neon::vec3_raw(
+      neon::emin_f64( neon::emax_f64( min.h[0], a.h[0] ), max.h[0] ),
+      neon::emin_f64( neon::emax_f64( min.h[1], a.h[1] ), max.h[1] )
+    );
+  }
+  inline vec3 emin( const vec3 &a, const vec3 &b ) {
+    return neon::vec3_raw( neon::emin_f64( a.h[0], b.h[0] ), neon::emin_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec3 emax( const vec3 &a, const vec3 &b ) {
+    return neon::vec3_raw( neon::emax_f64( a.h[0], b.h[0] ), neon::emax_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec3 sgn( const vec3 &a ) {
+    uint64x2_t s0 = vandq_u64( vreinterpretq_u64_f64( a.h[0] ), neon::signs_u64() );
+    uint64x2_t s1 = vandq_u64( vreinterpretq_u64_f64( a.h[1] ), neon::signs_lo_u64() );
+    return neon::vec3_raw(
+      vreinterpretq_f64_u64( vorrq_u64( s0, vreinterpretq_u64_f64( neon::ones_f64() ) ) ),
+      vreinterpretq_f64_u64( vorrq_u64( s1, vreinterpretq_u64_f64( neon::ones_lo_f64() ) ) )
+    );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    inline vec4 vec4_raw( float64x2_t lo, float64x2_t hi ) {
+      vec4 r;
+      r.h[0] = lo;
+      r.h[1] = hi;
+      return r;
+    }
+  } // namespace neon
+
+  inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) {
+    h[0] = neon::make_f64x2( x, y );
+    h[1] = neon::make_f64x2( z, w );
+  }
+  inline vec4::vec4( const vec3 &v, fp64 w ) {
+    h[0] = v.h[0];
+    h[1] = vsetq_lane_f64( w, v.h[1], 1 );
+  }
+  inline vec4::vec4( fp64 v ) {
+    h[0] = vdupq_n_f64( v );
+    h[1] = h[0];
+  }
+  inline vec4::vec4( const float32x4_t &d ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( d ) );
+    h[1] = vcvt_high_f64_f32( d );
+  }
+  inline vec4::vec4( const vec_union &d ) {
+    h[0] = d.h[0];
+    h[1] = d.h[1];
+  }
+
+  inline vec4 &vec4::operator=( const vec4 &o ) {
+    VECMATH_CHECK_ALIGN( vec4 );
+    h[0] = o.h[0];
+    h[1] = o.h[1];
+    return *this;
+  }
+  inline vec4 &vec4::operator=( const float32x4_t &o ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( o ) );
+    h[1] = vcvt_high_f64_f32( o );
+    return *this;
+  }
+  inline vec4 &vec4::operator+=( const vec4 &o ) {
+    h[0] = vaddq_f64( h[0], o.h[0] );
+    h[1] = vaddq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec4 &vec4::operator+=( const fp64 v ) {
+    float64x2_t vv = vdupq_n_f64( v );
+    h[0]           = vaddq_f64( h[0], vv );
+    h[1]           = vaddq_f64( h[1], vv );
+    return *this;
+  }
+  inline vec4 &vec4::operator-=( const vec4 &o ) {
+    h[0] = vsubq_f64( h[0], o.h[0] );
+    h[1] = vsubq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec4 &vec4::operator-=( const fp64 v ) {
+    float64x2_t vv = vdupq_n_f64( v );
+    h[0]           = vsubq_f64( h[0], vv );
+    h[1]           = vsubq_f64( h[1], vv );
+    return *this;
+  }
+  inline vec4 &vec4::operator*=( const vec4 &o ) {
+    h[0] = vmulq_f64( h[0], o.h[0] );
+    h[1] = vmulq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec4 &vec4::operator*=( fp64 o ) {
+    h[0] = vmulq_n_f64( h[0], o );
+    h[1] = vmulq_n_f64( h[1], o );
+    return *this;
+  }
+  inline vec4 &vec4::operator/=( const vec4 &o ) {
+    h[0] = vdivq_f64( h[0], o.h[0] );
+    h[1] = vdivq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline vec4 &vec4::operator/=( fp64 o ) {
+    float64x2_t oo = vdupq_n_f64( o );
+    h[0]           = vdivq_f64( h[0], oo );
+    h[1]           = vdivq_f64( h[1], oo );
+    return *this;
+  }
+
+  inline vec_union_f vec4::to128() const {
+    return helpers::make_vec_union_f( helpers::cvt_f32x4( *this ) );
+  }
+  inline vec_union vec4::to256d() const { return *this; }
+
+  inline fp64 vec4::operator()( uint32 n ) const { return a[n]; }
+
+  inline bool operator==( const vec4 &a, const vec4 &b ) {
+    uint64x2_t eq = vandq_u64( vceqq_f64( a.h[0], b.h[0] ), vceqq_f64( a.h[1], b.h[1] ) );
+    return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
+  }
+  inline bool operator!=( const vec4 &a, const vec4 &b ) { return !( a == b ); }
+  inline bool close( const vec4 &a, const vec4 &b ) {
+    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
+  }
+
+  inline vec4 operator-( const vec4 &v ) {
+    return neon::vec4_raw( vnegq_f64( v.h[0] ), vnegq_f64( v.h[1] ) );
+  }
+
+  inline vec4 operator+( const vec4 &a, const vec4 &b ) {
+    return neon::vec4_raw( vaddq_f64( a.h[0], b.h[0] ), vaddq_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec4 operator+( const vec4 &v, const fp64 s ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    return neon::vec4_raw( vaddq_f64( v.h[0], ss ), vaddq_f64( v.h[1], ss ) );
+  }
+  inline vec4 operator+( const fp64 s, const vec4 &v ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    return neon::vec4_raw( vaddq_f64( ss, v.h[0] ), vaddq_f64( ss, v.h[1] ) );
+  }
+
+  inline vec4 operator-( const vec4 &a, const vec4 &b ) {
+    return neon::vec4_raw( vsubq_f64( a.h[0], b.h[0] ), vsubq_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec4 operator-( const vec4 &v, const fp64 s ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    return neon::vec4_raw( vsubq_f64( v.h[0], ss ), vsubq_f64( v.h[1], ss ) );
+  }
+  inline vec4 operator-( const fp64 s, const vec4 &v ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    return neon::vec4_raw( vsubq_f64( ss, v.h[0] ), vsubq_f64( ss, v.h[1] ) );
+  }
+
+  inline vec4 operator*( const vec4 &a, const vec4 &b ) {
+    return neon::vec4_raw( vmulq_f64( a.h[0], b.h[0] ), vmulq_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec4 operator*( const vec4 &v, const fp64 s ) {
+    return neon::vec4_raw( vmulq_n_f64( v.h[0], s ), vmulq_n_f64( v.h[1], s ) );
+  }
+  inline vec4 operator*( const fp64 s, const vec4 &v ) {
+    return neon::vec4_raw( vmulq_n_f64( v.h[0], s ), vmulq_n_f64( v.h[1], s ) );
+  }
+
+  inline vec4 operator/( const vec4 &a, const vec4 &b ) {
+    return neon::vec4_raw( vdivq_f64( a.h[0], b.h[0] ), vdivq_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec4 operator/( const vec4 &v, const fp64 s ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    return neon::vec4_raw( vdivq_f64( v.h[0], ss ), vdivq_f64( v.h[1], ss ) );
+  }
+  inline vec4 operator/( const fp64 s, const vec4 &v ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    return neon::vec4_raw( vdivq_f64( ss, v.h[0] ), vdivq_f64( ss, v.h[1] ) );
+  }
+
+  inline fp64 dot( const vec4 &a, const vec4 &b ) {
+    return neon::dot4_f64( a.h[0], a.h[1], b.h[0], b.h[1] );
+  }
+  inline fp64 len( const vec4 &a ) { return std::sqrt( dot( a, a ) ); }
+  inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
+  inline vec4 norm( const vec4 &a ) {
+    float64x2_t l = vdupq_n_f64( std::sqrt( dot( a, a ) ) );
+    return neon::vec4_raw( vdivq_f64( a.h[0], l ), vdivq_f64( a.h[1], l ) );
+  }
+
+  inline vec4 clamp( const vec4 &a, const vec4 &min, const vec4 &max ) {
+    return neon::vec4_raw(
+      neon::emin_f64( neon::emax_f64( min.h[0], a.h[0] ), max.h[0] ),
+      neon::emin_f64( neon::emax_f64( min.h[1], a.h[1] ), max.h[1] )
+    );
+  }
+  inline vec4 emin( const vec4 &a, const vec4 &b ) {
+    return neon::vec4_raw( neon::emin_f64( a.h[0], b.h[0] ), neon::emin_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec4 emax( const vec4 &a, const vec4 &b ) {
+    return neon::vec4_raw( neon::emax_f64( a.h[0], b.h[0] ), neon::emax_f64( a.h[1], b.h[1] ) );
+  }
+  inline vec4 sgn( const vec4 &a ) {
+    uint64x2_t s0 = vandq_u64( vreinterpretq_u64_f64( a.h[0] ), neon::signs_u64() );
+    uint64x2_t s1 = vandq_u64( vreinterpretq_u64_f64( a.h[1] ), neon::signs_u64() );
+    return neon::vec4_raw(
+      vreinterpretq_f64_u64( vorrq_u64( s0, vreinterpretq_u64_f64( neon::ones_f64() ) ) ),
+      vreinterpretq_f64_u64( vorrq_u64( s1, vreinterpretq_u64_f64( neon::ones_f64() ) ) )
+    );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    inline quat quat_raw( float64x2_t lo, float64x2_t hi ) {
+      quat r;
+      r.h[0] = lo;
+      r.h[1] = hi;
+      return r;
+    }
+
+    // Quaternion product matching scalar FMA pairs bit for bit:
+    //   i = fma( ar, bi,  ai*br ) + fma(  aj, bk, -ak*bj )
+    //   j = fma( ar, bj, -ai*bk ) + fma(  aj, br,  ak*bi )
+    //   k = fma( ar, bk,  ai*bj ) + fma( -aj, bi,  ak*br )
+    //   r = fma( ar, br, -ai*bi ) + fma( -aj, bj, -ak*bk )
+    inline quat quat_mul( const quat &a, const quat &b ) {
+      float64x2_t b_lo = b.h[0]; // [ bi bj ]
+      float64x2_t b_hi = b.h[1]; // [ bk br ]
+
+      // Low half [ i j ]:
+      float64x2_t b1_lo = xor_f64( swap_f64( b_hi ), signs_hi_u64() ); // [ br -bk ]
+      float64x2_t b3_lo = xor_f64( swap_f64( b_lo ), signs_lo_u64() ); // [ -bj bi ]
+      float64x2_t p0_lo = vfmaq_laneq_f64( vmulq_laneq_f64( b1_lo, a.h[0], 0 ), b_lo, a.h[1], 1 );
+      float64x2_t p1_lo = vfmaq_laneq_f64( vmulq_laneq_f64( b3_lo, a.h[1], 0 ), b_hi, a.h[0], 1 );
+
+      // High half [ k r ]:
+      float64x2_t b1_hi = xor_f64( swap_f64( b_lo ), signs_hi_u64() ); // [ bj -bi ]
+      float64x2_t b2_hi = vnegq_f64( b_lo );                           // [ -bi -bj ]
+      float64x2_t b3_hi = xor_f64( swap_f64( b_hi ), signs_hi_u64() ); // [ br -bk ]
+      float64x2_t p0_hi = vfmaq_laneq_f64( vmulq_laneq_f64( b1_hi, a.h[0], 0 ), b_hi, a.h[1], 1 );
+      float64x2_t p1_hi = vfmaq_laneq_f64( vmulq_laneq_f64( b3_hi, a.h[1], 0 ), b2_hi, a.h[0], 1 );
+
+      return quat_raw( vaddq_f64( p0_lo, p1_lo ), vaddq_f64( p0_hi, p1_hi ) );
+    }
+  } // namespace neon
+
+  inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) {
+    h[0] = neon::make_f64x2( i, j );
+    h[1] = neon::make_f64x2( k, r );
+  }
+  inline quat::quat( const vec3 &v, fp64 s ) {
+    h[0] = v.h[0];
+    h[1] = vsetq_lane_f64( s, v.h[1], 1 );
+  }
+  inline quat::quat( fp64 s ) {
+    h[0] = vdupq_n_f64( s );
+    h[1] = h[0];
+  }
+  inline quat::quat( const float32x4_t &d ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( d ) );
+    h[1] = vcvt_high_f64_f32( d );
+  }
+  inline quat::quat( const vec_union &d ) {
+    h[0] = d.h[0];
+    h[1] = d.h[1];
+  }
+
+  inline quat &quat::operator=( const quat &o ) {
+    VECMATH_CHECK_ALIGN( quat );
+    h[0] = o.h[0];
+    h[1] = o.h[1];
+    return *this;
+  }
+  inline quat &quat::operator=( const float32x4_t &o ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( o ) );
+    h[1] = vcvt_high_f64_f32( o );
+    return *this;
+  }
+  inline quat &quat::operator+=( const quat &o ) {
+    h[0] = vaddq_f64( h[0], o.h[0] );
+    h[1] = vaddq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline quat &quat::operator-=( const quat &o ) {
+    h[0] = vsubq_f64( h[0], o.h[0] );
+    h[1] = vsubq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline quat &quat::operator*=( const quat &o ) {
+    *this = neon::quat_mul( *this, o );
+    return *this;
+  }
+  inline quat &quat::operator*=( fp64 o ) {
+    h[0] = vmulq_n_f64( h[0], o );
+    h[1] = vmulq_n_f64( h[1], o );
+    return *this;
+  }
+  inline quat &quat::operator/=( const quat &o ) {
+    h[0] = vdivq_f64( h[0], o.h[0] );
+    h[1] = vdivq_f64( h[1], o.h[1] );
+    return *this;
+  }
+  inline quat &quat::operator/=( fp64 o ) {
+    float64x2_t oo = vdupq_n_f64( o );
+    h[0]           = vdivq_f64( h[0], oo );
+    h[1]           = vdivq_f64( h[1], oo );
+    return *this;
+  }
+
+  inline vec_union_f quat::to128() const {
+    return helpers::make_vec_union_f( helpers::cvt_f32x4( *this ) );
+  }
+  inline vec_union quat::to256d() const { return *this; }
+
+  inline fp64 quat::operator()( uint32 n ) const { return a[n]; }
+
+  inline quat quat::identity() { return quat( 0.0, 0.0, 0.0, 1.0 ); }
+  inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
+    sincos_res64 sc = sin_cos( radians * 0.5 );
+    return neon::quat_raw(
+      vmulq_n_f64( unit_axel.h[0], sc.sin ),
+      neon::make_f64x2( vgetq_lane_f64( unit_axel.h[1], 0 ) * sc.sin, sc.cos )
+    );
+  }
+  inline quat quat::rotation_x( fp64 radians ) {
+    sincos_res64 sc = sin_cos( radians * 0.5 );
+    return quat( sc.sin, 0.0, 0.0, sc.cos );
+  }
+  inline quat quat::rotation_y( fp64 radians ) {
+    sincos_res64 sc = sin_cos( radians * 0.5 );
+    return quat( 0.0, sc.sin, 0.0, sc.cos );
+  }
+  inline quat quat::rotation_z( fp64 radians ) {
+    sincos_res64 sc = sin_cos( radians * 0.5 );
+    return quat( 0.0, 0.0, sc.sin, sc.cos );
+  }
+
+  inline bool operator==( const quat &a, const quat &b ) {
+    uint64x2_t eq = vandq_u64( vceqq_f64( a.h[0], b.h[0] ), vceqq_f64( a.h[1], b.h[1] ) );
+    return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
+  }
+  inline bool operator!=( const quat &a, const quat &b ) { return !( a == b ); }
+  inline bool close( const quat &a, const quat &b ) {
+    return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
+  }
+
+  inline quat operator-( const quat &v ) {
+    return neon::quat_raw( vnegq_f64( v.h[0] ), vnegq_f64( v.h[1] ) );
+  }
+  inline quat operator+( const quat &a, const quat &b ) {
+    return neon::quat_raw( vaddq_f64( a.h[0], b.h[0] ), vaddq_f64( a.h[1], b.h[1] ) );
+  }
+  inline quat operator-( const quat &a, const quat &b ) {
+    return neon::quat_raw( vsubq_f64( a.h[0], b.h[0] ), vsubq_f64( a.h[1], b.h[1] ) );
+  }
+  inline quat operator*( const quat &a, const quat &b ) { return neon::quat_mul( a, b ); }
+  inline quat operator*( const quat &a, fp64 b ) {
+    return neon::quat_raw( vmulq_n_f64( a.h[0], b ), vmulq_n_f64( a.h[1], b ) );
+  }
+  inline quat operator*( fp64 a, const quat &b ) {
+    return neon::quat_raw( vmulq_n_f64( b.h[0], a ), vmulq_n_f64( b.h[1], a ) );
+  }
+  inline quat operator/( const quat &a, fp64 b ) {
+    float64x2_t bb = vdupq_n_f64( b );
+    return neon::quat_raw( vdivq_f64( a.h[0], bb ), vdivq_f64( a.h[1], bb ) );
+  }
+
+  inline fp64 dot( const quat &a, const quat &b ) {
+    return neon::dot4_f64( a.h[0], a.h[1], b.h[0], b.h[1] );
+  }
+  inline fp64 len( const quat &a ) { return std::sqrt( dot( a, a ) ); }
+  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
+  inline quat norm( const quat &a ) {
+    float64x2_t l = vdupq_n_f64( std::sqrt( dot( a, a ) ) );
+    return neon::quat_raw( vdivq_f64( a.h[0], l ), vdivq_f64( a.h[1], l ) );
+  }
+
+  inline quat clamp( const quat &a, const quat &min, const quat &max ) {
+    return neon::quat_raw(
+      neon::emin_f64( neon::emax_f64( min.h[0], a.h[0] ), max.h[0] ),
+      neon::emin_f64( neon::emax_f64( min.h[1], a.h[1] ), max.h[1] )
+    );
+  }
+  inline quat emin( const quat &a, const quat &b ) {
+    return neon::quat_raw( neon::emin_f64( a.h[0], b.h[0] ), neon::emin_f64( a.h[1], b.h[1] ) );
+  }
+  inline quat emax( const quat &a, const quat &b ) {
+    return neon::quat_raw( neon::emax_f64( a.h[0], b.h[0] ), neon::emax_f64( a.h[1], b.h[1] ) );
+  }
+  inline quat conj( const quat &a ) {
+    return neon::quat_raw( vnegq_f64( a.h[0] ), neon::xor_f64( a.h[1], neon::signs_lo_u64() ) );
+  }
+
+  // 3-lane scalar FMA chains avoid 2-wide float64x2 shuffle overhead and run in parallel on M-series.
+  inline vec3 rotate( const vec3 &v, const quat &r ) {
+    fp64 ri = vgetq_lane_f64( r.h[0], 0 ), rj = vgetq_lane_f64( r.h[0], 1 );
+    fp64 rk = vgetq_lane_f64( r.h[1], 0 ), rr = vgetq_lane_f64( r.h[1], 1 );
+    fp64 vi = vgetq_lane_f64( v.h[0], 0 ), vj = vgetq_lane_f64( v.h[0], 1 );
+    fp64 vk = vgetq_lane_f64( v.h[1], 0 );
+
+    fp64 ti = helpers::fnmadd( rk, vj, helpers::fmadd( rr, vi, rj * vk ) );
+    fp64 tj = helpers::fnmadd( ri, vk, helpers::fmadd( rr, vj, rk * vi ) );
+    fp64 tk = helpers::fnmadd( rj, vi, helpers::fmadd( rr, vk, ri * vj ) );
+    fp64 tr = -( helpers::fmadd( ri, vi, rj * vj ) + rk * vk );
+
+    fp64 oi = helpers::fmadd( tk, rj, helpers::fnmadd( tj, rk, helpers::fmsub( ti, rr, tr * ri ) ) );
+    fp64 oj = helpers::fmadd( ti, rk, helpers::fnmadd( tk, ri, helpers::fmsub( tj, rr, tr * rj ) ) );
+    fp64 ok = helpers::fmadd( tj, ri, helpers::fnmadd( ti, rj, helpers::fmsub( tk, rr, tr * rk ) ) );
+    return neon::vec3_raw( neon::make_f64x2( oi, oj ), neon::make_f64x2( ok, 0.0 ) );
+  }
+
+  inline vec3 rotate_fast( const vec3 &v, const quat &r ) {
+    fp64 ri = vgetq_lane_f64( r.h[0], 0 ), rj = vgetq_lane_f64( r.h[0], 1 );
+    fp64 rk = vgetq_lane_f64( r.h[1], 0 ), rr = vgetq_lane_f64( r.h[1], 1 );
+    fp64 vi = vgetq_lane_f64( v.h[0], 0 ), vj = vgetq_lane_f64( v.h[0], 1 );
+    fp64 vk = vgetq_lane_f64( v.h[1], 0 );
+    fp64 tx = helpers::fmsub( rj, vk, rk * vj );
+    fp64 ty = helpers::fmsub( rk, vi, ri * vk );
+    fp64 tz = helpers::fmsub( ri, vj, rj * vi );
+    tx += tx;
+    ty += ty;
+    tz += tz;
+    fp64 cx = helpers::fmsub( rj, tz, rk * ty );
+    fp64 cy = helpers::fmsub( rk, tx, ri * tz );
+    fp64 cz = helpers::fmsub( ri, ty, rj * tx );
+    return neon::vec3_raw(
+      neon::make_f64x2( helpers::fmadd( rr, tx, vi ) + cx, helpers::fmadd( rr, ty, vj ) + cy ),
+      neon::make_f64x2( helpers::fmadd( rr, tz, vk ) + cz, 0.0 )
+    );
+  }
+
+  inline quat sgn( const quat &a ) {
+    uint64x2_t s0 = vandq_u64( vreinterpretq_u64_f64( a.h[0] ), neon::signs_u64() );
+    uint64x2_t s1 = vandq_u64( vreinterpretq_u64_f64( a.h[1] ), neon::signs_u64() );
+    return neon::quat_raw(
+      vreinterpretq_f64_u64( vorrq_u64( s0, vreinterpretq_u64_f64( neon::ones_f64() ) ) ),
+      vreinterpretq_f64_u64( vorrq_u64( s1, vreinterpretq_u64_f64( neon::ones_f64() ) ) )
+    );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    inline mat2 mat2_rows( float64x2_t r0, float64x2_t r1 ) {
+      mat2 r;
+      r._m.h[0] = r0;
+      r._m.h[1] = r1;
+      return r;
+    }
+
+    // row * mat2: fma( r[0], m[0], r[1] * m[1] )
+    inline float64x2_t mat2_row_mul( float64x2_t row, const mat2 &m ) {
+      return vfmaq_laneq_f64( vmulq_laneq_f64( m._m.h[1], row, 1 ), m._m.h[0], row, 0 );
+    }
+  } // namespace neon
+
+  inline mat2::mat2( fp64 v ) {
+    _m.h[0] = vdupq_n_f64( v );
+    _m.h[1] = _m.h[0];
+  }
+  inline mat2::mat2( fp64 m00, fp64 m01, fp64 m10, fp64 m11 ) {
+    _m.h[0] = neon::make_f64x2( m00, m01 );
+    _m.h[1] = neon::make_f64x2( m10, m11 );
+  }
+  inline mat2::mat2( const vec2 &r0, const vec2 &r1 ) {
+    _m.h[0] = r0.h[0];
+    _m.h[1] = r1.h[0];
+  }
+  inline mat2::mat2( const float32x4_t &r0, const float32x4_t &r1 ) {
+    _m.h[0] = vcvt_f64_f32( vget_low_f32( r0 ) );
+    _m.h[1] = vcvt_f64_f32( vget_low_f32( r1 ) );
+  }
+  inline mat2::mat2( const vec_union &r0, const vec_union &r1 ) {
+    _m.h[0] = r0.h[0];
+    _m.h[1] = r1.h[0];
+  }
+
+  inline mat2 &mat2::operator=( const mat2 &o ) {
+    VECMATH_CHECK_ALIGN( mat2 );
+    _m.h[0] = o._m.h[0];
+    _m.h[1] = o._m.h[1];
+    return *this;
+  }
+  inline mat2 &mat2::operator+=( const mat2 &o ) {
+    _m.h[0] = vaddq_f64( _m.h[0], o._m.h[0] );
+    _m.h[1] = vaddq_f64( _m.h[1], o._m.h[1] );
+    return *this;
+  }
+  inline mat2 &mat2::operator-=( const mat2 &o ) {
+    _m.h[0] = vsubq_f64( _m.h[0], o._m.h[0] );
+    _m.h[1] = vsubq_f64( _m.h[1], o._m.h[1] );
+    return *this;
+  }
+  inline mat2 &mat2::operator*=( const mat2 &o ) {
+    float64x2_t r0 = neon::mat2_row_mul( _m.h[0], o );
+    float64x2_t r1 = neon::mat2_row_mul( _m.h[1], o );
+    _m.h[0]        = r0;
+    _m.h[1]        = r1;
+    return *this;
+  }
+  inline mat2 &mat2::operator*=( fp64 o ) {
+    _m.h[0] = vmulq_n_f64( _m.h[0], o );
+    _m.h[1] = vmulq_n_f64( _m.h[1], o );
+    return *this;
+  }
+  inline mat2 &mat2::operator/=( fp64 o ) {
+    float64x2_t oo = vdupq_n_f64( o );
+    _m.h[0]        = vdivq_f64( _m.h[0], oo );
+    _m.h[1]        = vdivq_f64( _m.h[1], oo );
+    return *this;
+  }
+
+  inline vec2 mat2::operator()( uint32 n ) const { return neon::vec2_xy( _m.h[n] ); }
+  inline void mat2::set( uint32 row, uint32 col, fp64 v ) { _m.a[2 * row + col] = v; }
+  inline fp64 mat2::operator()( uint32 row, uint32 col ) const { return _m.a[2 * row + col]; }
+
+  inline mat2 mat2::identity() { return mat2( 1.0, 0.0, 0.0, 1.0 ); }
+
+  inline bool operator==( const mat2 &a, const mat2 &b ) {
+    uint64x2_t eq = vandq_u64( vceqq_f64( a._m.h[0], b._m.h[0] ), vceqq_f64( a._m.h[1], b._m.h[1] ) );
+    return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
+  }
+  inline bool operator!=( const mat2 &a, const mat2 &b ) { return !( a == b ); }
+  inline bool close( const mat2 &a, const mat2 &b ) {
+    return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
+           close( a._m.a[2], b._m.a[2] ) && close( a._m.a[3], b._m.a[3] );
+  }
+
+  inline mat2 operator-( const mat2 &m ) {
+    return neon::mat2_rows( vnegq_f64( m._m.h[0] ), vnegq_f64( m._m.h[1] ) );
+  }
+  inline mat2 operator+( const mat2 &a, const mat2 &b ) {
+    return neon::mat2_rows( vaddq_f64( a._m.h[0], b._m.h[0] ), vaddq_f64( a._m.h[1], b._m.h[1] ) );
+  }
+  inline mat2 operator-( const mat2 &a, const mat2 &b ) {
+    return neon::mat2_rows( vsubq_f64( a._m.h[0], b._m.h[0] ), vsubq_f64( a._m.h[1], b._m.h[1] ) );
+  }
+  inline mat2 operator*( const mat2 &a, const mat2 &b ) {
+    return neon::mat2_rows( neon::mat2_row_mul( a._m.h[0], b ), neon::mat2_row_mul( a._m.h[1], b ) );
+  }
+  inline vec2 operator*( const vec2 &v, const mat2 &m ) {
+    return neon::vec2_xy( neon::mat2_row_mul( v.h[0], m ) );
+  }
+  inline vec2 operator*( const mat2 &m, const vec2 &v ) {
+    float64x2_t c0 = vzip1q_f64( m._m.h[0], m._m.h[1] );
+    float64x2_t c1 = vzip2q_f64( m._m.h[0], m._m.h[1] );
+    return neon::vec2_xy( vfmaq_laneq_f64( vmulq_laneq_f64( c1, v.h[0], 1 ), c0, v.h[0], 0 ) );
+  }
+  inline mat2 operator*( const mat2 &m, const fp64 v ) {
+    return neon::mat2_rows( vmulq_n_f64( m._m.h[0], v ), vmulq_n_f64( m._m.h[1], v ) );
+  }
+  inline mat2 operator*( const fp64 v, const mat2 &m ) { return m * v; }
+  inline mat2 operator/( const mat2 &m, const fp64 &s ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    return neon::mat2_rows( vdivq_f64( m._m.h[0], ss ), vdivq_f64( m._m.h[1], ss ) );
+  }
+
+  inline mat2 transpose( const mat2 &m ) {
+    return neon::mat2_rows(
+      vzip1q_f64( m._m.h[0], m._m.h[1] ), vzip2q_f64( m._m.h[0], m._m.h[1] )
+    );
+  }
+  inline fp64 determinant( const mat2 &m ) {
+    return helpers::fmsub(
+      vgetq_lane_f64( m._m.h[0], 0 ), vgetq_lane_f64( m._m.h[1], 1 ),
+      vgetq_lane_f64( m._m.h[0], 1 ) * vgetq_lane_f64( m._m.h[1], 0 )
+    );
+  }
+  inline mat2 inverse( const mat2 &m ) {
+    float64x2_t det = vdupq_n_f64( determinant( m ) );
+    float64x2_t a0  = neon::xor_f64( vzip2q_f64( m._m.h[1], m._m.h[0] ), neon::signs_hi_u64() ); // [ m11 -m01 ]
+    float64x2_t a1  = neon::xor_f64( vzip1q_f64( m._m.h[1], m._m.h[0] ), neon::signs_lo_u64() ); // [ -m10 m00 ]
+    return neon::mat2_rows( vdivq_f64( a0, det ), vdivq_f64( a1, det ) );
+  }
+  inline mat2 per_elem_mul( const mat2 &a, const mat2 &b ) {
+    return neon::mat2_rows( vmulq_f64( a._m.h[0], b._m.h[0] ), vmulq_f64( a._m.h[1], b._m.h[1] ) );
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    // Row * mat3: fma( a2, b[2], fma( a0, b[0], a1 * b[1] ) )
+    inline vec_union mat3_row_mul( float64x2_t r0, float64x2_t r1, const mat3 &b ) {
+      vec_union out;
+      float64x2_t s0 = vmulq_laneq_f64( b._r[1].h[0], r0, 1 );
+      s0             = vfmaq_laneq_f64( s0, b._r[0].h[0], r0, 0 );
+      out.h[0]       = vfmaq_laneq_f64( s0, b._r[2].h[0], r1, 0 );
+
+      fp64 z = helpers::fmadd(
+        vgetq_lane_f64( r1, 0 ), vgetq_lane_f64( b._r[2].h[1], 0 ),
+        helpers::fmadd(
+          vgetq_lane_f64( r0, 0 ), vgetq_lane_f64( b._r[0].h[1], 0 ),
+          vgetq_lane_f64( r0, 1 ) * vgetq_lane_f64( b._r[1].h[1], 0 )
+        )
+      );
+      out.h[1] = make_f64x2( z, 0.0 );
+      return out;
+    }
+  } // namespace neon
+
+  inline mat3::mat3( fp64 s ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    float64x2_t s0 = neon::make_f64x2( s, 0.0 );
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      _r[i].h[0] = ss;
+      _r[i].h[1] = s0;
+    }
+  }
+
+  // clang-format off
+  inline mat3::mat3(
+    fp64 m00, fp64 m01, fp64 m02,
+    fp64 m10, fp64 m11, fp64 m12,
+    fp64 m20, fp64 m21, fp64 m22
+  ) {
+    _r[0].h[0] = neon::make_f64x2( m00, m01 ); _r[0].h[1] = neon::make_f64x2( m02, 0.0 );
+    _r[1].h[0] = neon::make_f64x2( m10, m11 ); _r[1].h[1] = neon::make_f64x2( m12, 0.0 );
+    _r[2].h[0] = neon::make_f64x2( m20, m21 ); _r[2].h[1] = neon::make_f64x2( m22, 0.0 );
+  }
+  // clang-format on
+
+  inline mat3::mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 ) {
+    _r[0].h[0] = r0.h[0];
+    _r[0].h[1] = r0.h[1];
+    _r[1].h[0] = r1.h[0];
+    _r[1].h[1] = r1.h[1];
+    _r[2].h[0] = r2.h[0];
+    _r[2].h[1] = r2.h[1];
+  }
+  inline mat3::mat3( const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2 ) {
+    _r[0].h[0] = vcvt_f64_f32( vget_low_f32( r0 ) );
+    _r[0].h[1] = neon::zero_hi_f64( vcvt_high_f64_f32( r0 ) );
+    _r[1].h[0] = vcvt_f64_f32( vget_low_f32( r1 ) );
+    _r[1].h[1] = neon::zero_hi_f64( vcvt_high_f64_f32( r1 ) );
+    _r[2].h[0] = vcvt_f64_f32( vget_low_f32( r2 ) );
+    _r[2].h[1] = neon::zero_hi_f64( vcvt_high_f64_f32( r2 ) );
+  }
+  inline mat3::mat3( const vec_union &r0, const vec_union &r1, const vec_union &r2 ) {
+    _r[0].h[0] = r0.h[0];
+    _r[0].h[1] = neon::zero_hi_f64( r0.h[1] );
+    _r[1].h[0] = r1.h[0];
+    _r[1].h[1] = neon::zero_hi_f64( r1.h[1] );
+    _r[2].h[0] = r2.h[0];
+    _r[2].h[1] = neon::zero_hi_f64( r2.h[1] );
+  }
+
+  inline mat3 &mat3::operator=( const mat3 &o ) {
+    VECMATH_CHECK_ALIGN( mat3 );
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      _r[i].h[0] = o._r[i].h[0];
+      _r[i].h[1] = o._r[i].h[1];
+    }
+    return *this;
+  }
+  inline mat3 &mat3::operator+=( const mat3 &o ) {
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      _r[i].h[0] = vaddq_f64( _r[i].h[0], o._r[i].h[0] );
+      _r[i].h[1] = vaddq_f64( _r[i].h[1], o._r[i].h[1] );
+    }
+    return *this;
+  }
+  inline mat3 &mat3::operator-=( const mat3 &o ) {
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      _r[i].h[0] = vsubq_f64( _r[i].h[0], o._r[i].h[0] );
+      _r[i].h[1] = vsubq_f64( _r[i].h[1], o._r[i].h[1] );
+    }
+    return *this;
+  }
+  inline mat3 &mat3::operator*=( const mat3 &o ) {
+    vec_union r0 = neon::mat3_row_mul( _r[0].h[0], _r[0].h[1], o );
+    vec_union r1 = neon::mat3_row_mul( _r[1].h[0], _r[1].h[1], o );
+    vec_union r2 = neon::mat3_row_mul( _r[2].h[0], _r[2].h[1], o );
+    _r[0]        = r0;
+    _r[1]        = r1;
+    _r[2]        = r2;
+    return *this;
+  }
+  inline mat3 &mat3::operator*=( fp64 o ) {
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      _r[i].h[0] = vmulq_n_f64( _r[i].h[0], o );
+      _r[i].h[1] = neon::make_f64x2( vgetq_lane_f64( _r[i].h[1], 0 ) * o, 0.0 );
+    }
+    return *this;
+  }
+  inline mat3 &mat3::operator/=( fp64 o ) {
+    float64x2_t oo = vdupq_n_f64( o );
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      _r[i].h[0] = vdivq_f64( _r[i].h[0], oo );
+      _r[i].h[1] = neon::make_f64x2( vgetq_lane_f64( _r[i].h[1], 0 ) / o, 0.0 );
+    }
+    return *this;
+  }
+
+  inline vec3 mat3::operator()( uint32 n ) const { return neon::vec3_raw( _r[n].h[0], _r[n].h[1] ); }
+  inline void mat3::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
+  inline fp64 mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
+
+  inline mat3 mat3::identity() { return mat3( 1, 0, 0, 0, 1, 0, 0, 0, 1 ); }
+
+  inline bool operator==( const mat3 &a, const mat3 &b ) {
+    uint64x2_t eq = vdupq_n_u64( 0xFFFFFFFFFFFFFFFFull );
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      eq = vandq_u64( eq, vceqq_f64( a._r[i].h[0], b._r[i].h[0] ) );
+      eq = vandq_u64( eq, vceqq_f64( a._r[i].h[1], b._r[i].h[1] ) );
+    }
+    return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
+  }
+  inline bool operator!=( const mat3 &a, const mat3 &b ) { return !( a == b ); }
+  inline bool close( const mat3 &a, const mat3 &b ) {
+    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
+           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
+           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
+           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
+           close( a._r[2].z, b._r[2].z );
+  }
+
+  inline mat3 operator-( const mat3 &m ) {
+    mat3 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      r._r[i].h[0] = vnegq_f64( m._r[i].h[0] );
+      r._r[i].h[1] = neon::xor_f64( m._r[i].h[1], neon::signs_lo_u64() );
+    }
+    return r;
+  }
+  inline mat3 operator+( const mat3 &a, const mat3 &b ) {
+    mat3 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      r._r[i].h[0] = vaddq_f64( a._r[i].h[0], b._r[i].h[0] );
+      r._r[i].h[1] = vaddq_f64( a._r[i].h[1], b._r[i].h[1] );
+    }
+    return r;
+  }
+  inline mat3 operator-( const mat3 &a, const mat3 &b ) {
+    mat3 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      r._r[i].h[0] = vsubq_f64( a._r[i].h[0], b._r[i].h[0] );
+      r._r[i].h[1] = vsubq_f64( a._r[i].h[1], b._r[i].h[1] );
+    }
+    return r;
+  }
+  inline mat3 operator*( const mat3 &a, const mat3 &b ) {
+    mat3 r;
+    r._r[0] = neon::mat3_row_mul( a._r[0].h[0], a._r[0].h[1], b );
+    r._r[1] = neon::mat3_row_mul( a._r[1].h[0], a._r[1].h[1], b );
+    r._r[2] = neon::mat3_row_mul( a._r[2].h[0], a._r[2].h[1], b );
+    return r;
+  }
+  inline vec3 operator*( const vec3 &v, const mat3 &m ) {
+    vec_union u = neon::mat3_row_mul( v.h[0], v.h[1], m );
+    return neon::vec3_raw( u.h[0], u.h[1] );
+  }
+  inline vec3 operator*( const mat3 &m, const vec3 &v ) {
+    float64x2_t c0_01 = vzip1q_f64( m._r[0].h[0], m._r[1].h[0] ); // [ m00 m10 ]
+    float64x2_t c1_01 = vzip2q_f64( m._r[0].h[0], m._r[1].h[0] ); // [ m01 m11 ]
+    float64x2_t c2_01 = vzip1q_f64( m._r[0].h[1], m._r[1].h[1] ); // [ m02 m12 ]
+    float64x2_t xy    = vmulq_laneq_f64( c1_01, v.h[0], 1 );
+    xy                = vfmaq_laneq_f64( xy, c0_01, v.h[0], 0 );
+    xy                = vfmaq_laneq_f64( xy, c2_01, v.h[1], 0 );
+    fp64 z            = helpers::fmadd(
+      vgetq_lane_f64( m._r[2].h[1], 0 ), vgetq_lane_f64( v.h[1], 0 ),
+      helpers::fmadd(
+        vgetq_lane_f64( m._r[2].h[0], 0 ), vgetq_lane_f64( v.h[0], 0 ),
+        vgetq_lane_f64( m._r[2].h[0], 1 ) * vgetq_lane_f64( v.h[0], 1 )
+      )
+    );
+    return neon::vec3_raw( xy, neon::make_f64x2( z, 0.0 ) );
+  }
+  inline mat3 operator*( const mat3 &m, const fp64 v ) {
+    mat3 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      r._r[i].h[0] = vmulq_n_f64( m._r[i].h[0], v );
+      r._r[i].h[1] = neon::make_f64x2( vgetq_lane_f64( m._r[i].h[1], 0 ) * v, 0.0 );
+    }
+    return r;
+  }
+  inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
+  inline mat3 operator/( const mat3 &a, const mat3 &b ) {
+    mat3 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      r._r[i].h[0] = vdivq_f64( a._r[i].h[0], b._r[i].h[0] );
+      r._r[i].h[1] = neon::make_f64x2(
+        vgetq_lane_f64( a._r[i].h[1], 0 ) / vgetq_lane_f64( b._r[i].h[1], 0 ), 0.0
+      );
+    }
+    return r;
+  }
+  inline mat3 operator/( const mat3 &m, const fp64 &s ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    mat3        r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      r._r[i].h[0] = vdivq_f64( m._r[i].h[0], ss );
+      r._r[i].h[1] = neon::make_f64x2( vgetq_lane_f64( m._r[i].h[1], 0 ) / s, 0.0 );
+    }
+    return r;
+  }
+
+  inline mat3 transpose( const mat3 &m ) {
+    float64x2_t z = vdupq_n_f64( 0.0 );
+    mat3        r;
+    r._r[0].h[0] = vzip1q_f64( m._r[0].h[0], m._r[1].h[0] ); // [ m00 m10 ]
+    r._r[0].h[1] = neon::zero_hi_f64( m._r[2].h[0] );        // [ m20 0   ]
+    r._r[1].h[0] = vzip2q_f64( m._r[0].h[0], m._r[1].h[0] ); // [ m01 m11 ]
+    r._r[1].h[1] = vzip2q_f64( m._r[2].h[0], z );            // [ m21 0   ]
+    r._r[2].h[0] = vzip1q_f64( m._r[0].h[1], m._r[1].h[1] ); // [ m02 m12 ]
+    r._r[2].h[1] = m._r[2].h[1];                             // [ m22 0   ]
+    return r;
+  }
+
+  inline fp64 determinant( const mat3 &m ) {
+    // clang-format off
+    fp64 a = m._r[0].x, b = m._r[0].y, c = m._r[0].z;
+    fp64 d = m._r[1].x, e = m._r[1].y, f = m._r[1].z;
+    fp64 g = m._r[2].x, h = m._r[2].y, i = m._r[2].z;
+    fp64 s = helpers::fmadd( a * e, i, b * f * g );
+    s      = helpers::fmadd( c * d, h, s );
+    s      = helpers::fnmadd( c * e, g, s );
+    s      = helpers::fnmadd( b * d, i, s );
+    return helpers::fnmadd( a * f, h, s );
+    // clang-format on
+  }
+
+  inline mat3 inverse( const mat3 &m ) {
+    float64x2_t z    = vdupq_n_f64( 0.0 );
+    vec3        x0   = neon::vec3_raw( vzip1q_f64( m._r[0].h[0], m._r[1].h[0] ), neon::zero_hi_f64( m._r[2].h[0] ) );
+    vec3        x1   = neon::vec3_raw( vzip2q_f64( m._r[0].h[0], m._r[1].h[0] ), vzip2q_f64( m._r[2].h[0], z ) );
+    vec3        x2   = neon::vec3_raw( vzip1q_f64( m._r[0].h[1], m._r[1].h[1] ), m._r[2].h[1] );
+    vec3        c0   = cross( x1, x2 );
+    vec3        c1   = cross( x2, x0 );
+    vec3        c2   = cross( x0, x1 );
+    fp64        d    = dot( x0, c0 );
+    float64x2_t det  = vdupq_n_f64( d );
+    mat3        r;
+    r._r[0].h[0] = vdivq_f64( c0.h[0], det );
+    r._r[0].h[1] = neon::make_f64x2( vgetq_lane_f64( c0.h[1], 0 ) / d, 0.0 );
+    r._r[1].h[0] = vdivq_f64( c1.h[0], det );
+    r._r[1].h[1] = neon::make_f64x2( vgetq_lane_f64( c1.h[1], 0 ) / d, 0.0 );
+    r._r[2].h[0] = vdivq_f64( c2.h[0], det );
+    r._r[2].h[1] = neon::make_f64x2( vgetq_lane_f64( c2.h[1], 0 ) / d, 0.0 );
+    return r;
+  }
+
+  inline mat3 per_elem_mul( const mat3 &a, const mat3 &b ) {
+    mat3 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 3; ++i ) {
+      r._r[i].h[0] = vmulq_f64( a._r[i].h[0], b._r[i].h[0] );
+      r._r[i].h[1] = vmulq_f64( a._r[i].h[1], b._r[i].h[1] );
+    }
+    return r;
+  }
+
+} // namespace styx
+
+namespace styx {
+
+  namespace neon {
+    // Row * mat4: fma( a3, b[3], fma( a2, b[2], fma( a0, b[0], a1 * b[1] ) ) )
+    inline vec_union mat4_row_mul( float64x2_t r0, float64x2_t r1, const mat4 &b ) {
+      vec_union out;
+      VECMATH_UNROLL
+      for( uint32 k = 0; k < 2; ++k ) {
+        float64x2_t s = vmulq_laneq_f64( b._r[1].h[k], r0, 1 );
+        s             = vfmaq_laneq_f64( s, b._r[0].h[k], r0, 0 );
+        s             = vfmaq_laneq_f64( s, b._r[2].h[k], r1, 0 );
+        out.h[k]      = vfmaq_laneq_f64( s, b._r[3].h[k], r1, 1 );
+      }
+      return out;
+    }
+
+    // 2x2 double block stored as two rows [ x0 x1 ], [ x2 x3 ].
+    struct m2d {
+      float64x2_t r0, r1;
+    };
+
+    // adjugate(a) * b = [ fmsub(a3, b0, a1*b2)  fmsub(a3, b1, a1*b3) ;
+    //                     fmsub(a0, b2, a2*b0)  fmsub(a0, b3, a2*b1) ]
+    inline m2d m2d_adj_mul( m2d a, m2d b ) {
+      m2d o;
+      o.r0 = vfmaq_laneq_f64( vmulq_laneq_f64( vnegq_f64( b.r1 ), a.r0, 1 ), b.r0, a.r1, 1 );
+      o.r1 = vfmaq_laneq_f64( vmulq_laneq_f64( vnegq_f64( b.r0 ), a.r1, 0 ), b.r1, a.r0, 0 );
+      return o;
+    }
+
+    // a * b = [ fma(a0, b0, a1*b2)  fma(a1, b3, a0*b1) ;
+    //           fma(a2, b0, a3*b2)  fma(a3, b3, a2*b1) ]
+    inline m2d m2d_mul( m2d a, m2d b ) {
+      float64x2_t b03 = vzip1q_f64( b.r0, swap_f64( b.r1 ) ); // [ b0 b3 ]
+      float64x2_t b21 = vzip1q_f64( b.r1, swap_f64( b.r0 ) ); // [ b2 b1 ]
+      m2d         o;
+      o.r0 = vfmaq_f64( vmulq_f64( swap_f64( a.r0 ), b21 ), a.r0, b03 );
+      o.r1 = vfmaq_f64( vmulq_f64( swap_f64( a.r1 ), b21 ), a.r1, b03 );
+      return o;
+    }
+
+    // a * adjugate(b) = [ fmsub(a0, b3, a1*b2)  fmsub(a1, b0, a0*b1) ;
+    //                     fmsub(a2, b3, a3*b2)  fmsub(a3, b0, a2*b1) ]
+    inline m2d m2d_mul_adj( m2d a, m2d b ) {
+      float64x2_t b30 = vzip2q_f64( b.r1, swap_f64( b.r0 ) );             // [ b3 b0 ]
+      float64x2_t b21 = vnegq_f64( vzip1q_f64( b.r1, swap_f64( b.r0 ) ) ); // [ -b2 -b1 ]
+      m2d         o;
+      o.r0 = vfmaq_f64( vmulq_f64( swap_f64( a.r0 ), b21 ), a.r0, b30 );
+      o.r1 = vfmaq_f64( vmulq_f64( swap_f64( a.r1 ), b21 ), a.r1, b30 );
+      return o;
+    }
+  } // namespace neon
+
+  inline mat4::mat4( fp64 s ) {
+    float64x2_t ss = vdupq_n_f64( s );
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      _r[i].h[0] = ss;
+      _r[i].h[1] = ss;
+    }
+  }
+
+  // clang-format off
+  inline mat4::mat4(
+    fp64 m00, fp64 m01, fp64 m02, fp64 m03,
+    fp64 m10, fp64 m11, fp64 m12, fp64 m13,
+    fp64 m20, fp64 m21, fp64 m22, fp64 m23,
+    fp64 m30, fp64 m31, fp64 m32, fp64 m33
+  ) {
+    _r[0].h[0] = neon::make_f64x2( m00, m01 ); _r[0].h[1] = neon::make_f64x2( m02, m03 );
+    _r[1].h[0] = neon::make_f64x2( m10, m11 ); _r[1].h[1] = neon::make_f64x2( m12, m13 );
+    _r[2].h[0] = neon::make_f64x2( m20, m21 ); _r[2].h[1] = neon::make_f64x2( m22, m23 );
+    _r[3].h[0] = neon::make_f64x2( m30, m31 ); _r[3].h[1] = neon::make_f64x2( m32, m33 );
+  }
+  // clang-format on
+
+  inline mat4::mat4( const vec4 &r0, const vec4 &r1, const vec4 &r2, const vec4 &r3 ) {
+    _r[0] = r0;
+    _r[1] = r1;
+    _r[2] = r2;
+    _r[3] = r3;
+  }
+  inline mat4::mat4(
+    const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2, const float32x4_t &r3
+  ) {
+    _r[0].h[0] = vcvt_f64_f32( vget_low_f32( r0 ) );
+    _r[0].h[1] = vcvt_high_f64_f32( r0 );
+    _r[1].h[0] = vcvt_f64_f32( vget_low_f32( r1 ) );
+    _r[1].h[1] = vcvt_high_f64_f32( r1 );
+    _r[2].h[0] = vcvt_f64_f32( vget_low_f32( r2 ) );
+    _r[2].h[1] = vcvt_high_f64_f32( r2 );
+    _r[3].h[0] = vcvt_f64_f32( vget_low_f32( r3 ) );
+    _r[3].h[1] = vcvt_high_f64_f32( r3 );
+  }
+  inline mat4::mat4(
+    const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3
+  ) {
+    _r[0] = r0;
+    _r[1] = r1;
+    _r[2] = r2;
+    _r[3] = r3;
+  }
+  inline mat4::mat4( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      _r[i].h[0] = o._r[i].h[0];
+      _r[i].h[1] = o._r[i].h[1];
+    }
+  }
+
+  inline mat4 &mat4::operator=( const mat4 &o ) {
+    VECMATH_CHECK_ALIGN( mat4 );
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      _r[i].h[0] = o._r[i].h[0];
+      _r[i].h[1] = o._r[i].h[1];
+    }
+    return *this;
+  }
+  inline mat4 &mat4::operator+=( const mat4 &o ) {
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      _r[i].h[0] = vaddq_f64( _r[i].h[0], o._r[i].h[0] );
+      _r[i].h[1] = vaddq_f64( _r[i].h[1], o._r[i].h[1] );
+    }
+    return *this;
+  }
+  inline mat4 &mat4::operator-=( const mat4 &o ) {
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      _r[i].h[0] = vsubq_f64( _r[i].h[0], o._r[i].h[0] );
+      _r[i].h[1] = vsubq_f64( _r[i].h[1], o._r[i].h[1] );
+    }
+    return *this;
+  }
+  inline mat4 &mat4::operator*=( const mat4 &o ) {
+    vec_union r0 = neon::mat4_row_mul( _r[0].h[0], _r[0].h[1], o );
+    vec_union r1 = neon::mat4_row_mul( _r[1].h[0], _r[1].h[1], o );
+    vec_union r2 = neon::mat4_row_mul( _r[2].h[0], _r[2].h[1], o );
+    vec_union r3 = neon::mat4_row_mul( _r[3].h[0], _r[3].h[1], o );
+    _r[0]        = r0;
+    _r[1]        = r1;
+    _r[2]        = r2;
+    _r[3]        = r3;
+    return *this;
+  }
+  inline mat4 &mat4::operator*=( fp64 o ) {
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      _r[i].h[0] = vmulq_n_f64( _r[i].h[0], o );
+      _r[i].h[1] = vmulq_n_f64( _r[i].h[1], o );
+    }
+    return *this;
+  }
+  inline mat4 &mat4::operator/=( fp64 o ) {
+    fp64 inv = 1.0 / o;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      _r[i].h[0] = vmulq_n_f64( _r[i].h[0], inv );
+      _r[i].h[1] = vmulq_n_f64( _r[i].h[1], inv );
+    }
+    return *this;
+  }
+
+  inline vec4 mat4::operator()( uint32 n ) const { return neon::vec4_raw( _r[n].h[0], _r[n].h[1] ); }
+  inline void mat4::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
+  inline fp64 mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
+
+  inline mat4 mat4::identity() {
+    // clang-format off
+    return mat4(
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1
+    );
+    // clang-format on
+  }
+
+  inline bool operator==( const mat4 &a, const mat4 &b ) {
+    uint64x2_t eq = vdupq_n_u64( 0xFFFFFFFFFFFFFFFFull );
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      eq = vandq_u64( eq, vceqq_f64( a._r[i].h[0], b._r[i].h[0] ) );
+      eq = vandq_u64( eq, vceqq_f64( a._r[i].h[1], b._r[i].h[1] ) );
+    }
+    return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
+  }
+  inline bool operator!=( const mat4 &a, const mat4 &b ) { return !( a == b ); }
+  inline bool close( const mat4 &a, const mat4 &b ) {
+    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
+           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
+           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
+           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
+           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
+           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
+           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
+           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
+  }
+
+  inline mat4 operator+( const mat4 &m ) { return m; }
+  inline mat4 operator-( const mat4 &m ) {
+    mat4 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      r._r[i].h[0] = vnegq_f64( m._r[i].h[0] );
+      r._r[i].h[1] = vnegq_f64( m._r[i].h[1] );
+    }
+    return r;
+  }
+  inline mat4 operator+( const mat4 &a, const mat4 &b ) {
+    mat4 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      r._r[i].h[0] = vaddq_f64( a._r[i].h[0], b._r[i].h[0] );
+      r._r[i].h[1] = vaddq_f64( a._r[i].h[1], b._r[i].h[1] );
+    }
+    return r;
+  }
+  inline mat4 operator-( const mat4 &a, const mat4 &b ) {
+    mat4 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      r._r[i].h[0] = vsubq_f64( a._r[i].h[0], b._r[i].h[0] );
+      r._r[i].h[1] = vsubq_f64( a._r[i].h[1], b._r[i].h[1] );
+    }
+    return r;
+  }
+  inline mat4 operator*( const mat4 &a, const mat4 &b ) {
+    mat4 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      r._r[i] = neon::mat4_row_mul( a._r[i].h[0], a._r[i].h[1], b );
+    }
+    return r;
+  }
+  inline vec4 operator*( const vec4 &v, const mat4 &m ) {
+    vec_union u = neon::mat4_row_mul( v.h[0], v.h[1], m );
+    return neon::vec4_raw( u.h[0], u.h[1] );
+  }
+  inline vec4 operator*( const mat4 &m, const vec4 &v ) {
+    float64x2_t c0_01 = vzip1q_f64( m._r[0].h[0], m._r[1].h[0] ); // [ m00 m10 ]
+    float64x2_t c1_01 = vzip2q_f64( m._r[0].h[0], m._r[1].h[0] ); // [ m01 m11 ]
+    float64x2_t c2_01 = vzip1q_f64( m._r[0].h[1], m._r[1].h[1] ); // [ m02 m12 ]
+    float64x2_t c3_01 = vzip2q_f64( m._r[0].h[1], m._r[1].h[1] ); // [ m03 m13 ]
+    float64x2_t lo    = vmulq_laneq_f64( c1_01, v.h[0], 1 );
+    lo                = vfmaq_laneq_f64( lo, c0_01, v.h[0], 0 );
+    lo                = vfmaq_laneq_f64( lo, c2_01, v.h[1], 0 );
+    lo                = vfmaq_laneq_f64( lo, c3_01, v.h[1], 1 );
+
+    float64x2_t c0_23 = vzip1q_f64( m._r[2].h[0], m._r[3].h[0] ); // [ m20 m30 ]
+    float64x2_t c1_23 = vzip2q_f64( m._r[2].h[0], m._r[3].h[0] ); // [ m21 m31 ]
+    float64x2_t c2_23 = vzip1q_f64( m._r[2].h[1], m._r[3].h[1] ); // [ m22 m32 ]
+    float64x2_t c3_23 = vzip2q_f64( m._r[2].h[1], m._r[3].h[1] ); // [ m23 m33 ]
+    float64x2_t hi    = vmulq_laneq_f64( c1_23, v.h[0], 1 );
+    hi                = vfmaq_laneq_f64( hi, c0_23, v.h[0], 0 );
+    hi                = vfmaq_laneq_f64( hi, c2_23, v.h[1], 0 );
+    hi                = vfmaq_laneq_f64( hi, c3_23, v.h[1], 1 );
+    return neon::vec4_raw( lo, hi );
+  }
+  inline mat4 operator*( const mat4 &m, const fp64 v ) {
+    mat4 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      r._r[i].h[0] = vmulq_n_f64( m._r[i].h[0], v );
+      r._r[i].h[1] = vmulq_n_f64( m._r[i].h[1], v );
+    }
+    return r;
+  }
+  inline mat4 operator*( const fp64 v, const mat4 &m ) { return m * v; }
+  inline mat4 operator/( const mat4 &m, const fp64 &s ) { return m * ( 1.0 / s ); }
+
+  inline mat4 transpose( const mat4 &m ) {
+    mat4 r;
+    VECMATH_UNROLL
+    for( uint32 k = 0; k < 2; ++k ) {
+      r._r[2 * k].h[0]     = vzip1q_f64( m._r[0].h[k], m._r[1].h[k] );
+      r._r[2 * k].h[1]     = vzip1q_f64( m._r[2].h[k], m._r[3].h[k] );
+      r._r[2 * k + 1].h[0] = vzip2q_f64( m._r[0].h[k], m._r[1].h[k] );
+      r._r[2 * k + 1].h[1] = vzip2q_f64( m._r[2].h[k], m._r[3].h[k] );
+    }
+    return r;
+  }
+
+  // Exact Laplace expansion along rows 0 and 1, matching scalar FMA order bit for bit.
+  inline fp64 determinant( const mat4 &m ) {
+    const float64x2_t r0l = m._r[0].h[0], r0h = m._r[0].h[1];
+    const float64x2_t r1l = m._r[1].h[0], r1h = m._r[1].h[1];
+    const float64x2_t r2l = m._r[2].h[0], r2h = m._r[2].h[1];
+    const float64x2_t r3l = m._r[3].h[0], r3h = m._r[3].h[1];
+
+    float64x2_t r0rl = vextq_f64( r0l, r0h, 1 ), r0rh = vextq_f64( r0h, r0l, 1 );
+    float64x2_t r1rl = vextq_f64( r1l, r1h, 1 ), r1rh = vextq_f64( r1h, r1l, 1 );
+    float64x2_t r2rl = vextq_f64( r2l, r2h, 1 ), r2rh = vextq_f64( r2h, r2l, 1 );
+    float64x2_t r3rl = vextq_f64( r3l, r3h, 1 ), r3rh = vextq_f64( r3h, r3l, 1 );
+
+    float64x2_t al = neon::mul_sub_f64( r0l, r1rl, vmulq_f64( r0rl, r1l ) ); // [ a01 a12 ]
+    float64x2_t ah = neon::mul_sub_f64( r0h, r1rh, vmulq_f64( r0rh, r1h ) ); // [ a23 a30 ]
+    float64x2_t bl = neon::mul_sub_f64( r2l, r3rl, vmulq_f64( r2rl, r3l ) ); // [ b01 b12 ]
+    float64x2_t bh = neon::mul_sub_f64( r2h, r3rh, vmulq_f64( r2rh, r3h ) ); // [ b23 b30 ]
+    float64x2_t ca = neon::mul_sub_f64( r0l, r1h, vmulq_f64( r0h, r1l ) );   // [ a02 a13 ]
+    float64x2_t cb = neon::mul_sub_f64( r2l, r3h, vmulq_f64( r2h, r3l ) );   // [ b02 b13 ]
+
+    float64x2_t bh_neg = neon::xor_f64( bh, neon::signs_hi_u64() ); // [ b23 -b30 ]
+    float64x2_t bl_neg = neon::xor_f64( bl, neon::signs_hi_u64() ); // [ b01 -b12 ]
+    float64x2_t cc     = vmulq_f64( ca, neon::swap_f64( cb ) );     // [ a02*b13 a13*b02 ]
+    float64x2_t s      = neon::mul_sub_f64( al, bh_neg, cc );       // [ s0 s1 ]
+    float64x2_t t      = vfmaq_f64( s, ah, bl_neg );                // [ s02 s13 ]
+    return vgetq_lane_f64( t, 0 ) + vgetq_lane_f64( t, 1 );
+  }
+
+  // Exact 2x2 block inverse matching scalar FMA order bit for bit.
+  inline mat4 inverse( const mat4 &m ) {
+    const neon::m2d A = { m._r[0].h[0], m._r[1].h[0] };
+    const neon::m2d B = { m._r[0].h[1], m._r[1].h[1] };
+    const neon::m2d C = { m._r[2].h[0], m._r[3].h[0] };
+    const neon::m2d D = { m._r[2].h[1], m._r[3].h[1] };
+
+    float64x2_t det_ab = neon::mul_sub_f64(
+      vzip1q_f64( A.r0, B.r0 ), vzip2q_f64( A.r1, B.r1 ),
+      vmulq_f64( vzip2q_f64( A.r0, B.r0 ), vzip1q_f64( A.r1, B.r1 ) )
+    ); // [ |A| |B| ]
+    float64x2_t det_cd = neon::mul_sub_f64(
+      vzip1q_f64( C.r0, D.r0 ), vzip2q_f64( C.r1, D.r1 ),
+      vmulq_f64( vzip2q_f64( C.r0, D.r0 ), vzip1q_f64( C.r1, D.r1 ) )
+    ); // [ |C| |D| ]
+
+    neon::m2d DC  = neon::m2d_adj_mul( D, C );
+    neon::m2d AB  = neon::m2d_adj_mul( A, B );
+    neon::m2d BDC = neon::m2d_mul( B, DC );
+    neon::m2d DAB = neon::m2d_mul_adj( D, AB );
+    neon::m2d ADC = neon::m2d_mul_adj( A, DC );
+    neon::m2d CAB = neon::m2d_mul( C, AB );
+
+    neon::m2d X = {
+      vfmaq_laneq_f64( vnegq_f64( BDC.r0 ), A.r0, det_cd, 1 ),
+      vfmaq_laneq_f64( vnegq_f64( BDC.r1 ), A.r1, det_cd, 1 )
+    };
+    neon::m2d Y = {
+      vfmaq_laneq_f64( vnegq_f64( DAB.r0 ), C.r0, det_ab, 1 ),
+      vfmaq_laneq_f64( vnegq_f64( DAB.r1 ), C.r1, det_ab, 1 )
+    };
+    neon::m2d Z = {
+      vfmaq_laneq_f64( vnegq_f64( ADC.r0 ), B.r0, det_cd, 0 ),
+      vfmaq_laneq_f64( vnegq_f64( ADC.r1 ), B.r1, det_cd, 0 )
+    };
+    neon::m2d W = {
+      vfmaq_laneq_f64( vnegq_f64( CAB.r0 ), D.r0, det_ab, 0 ),
+      vfmaq_laneq_f64( vnegq_f64( CAB.r1 ), D.r1, det_ab, 0 )
+    };
+
+    // |M| = fmsub( a0, x3, a1 * x2 ) + fmsub( b0, z3, b1 * z2 )
+    float64x2_t a0b0 = vzip1q_f64( A.r0, B.r0 );
+    float64x2_t a1b1 = vzip2q_f64( A.r0, B.r0 );
+    float64x2_t x2z2 = vzip1q_f64( X.r1, Z.r1 );
+    float64x2_t x3z3 = vzip2q_f64( X.r1, Z.r1 );
+    float64x2_t dm   = neon::mul_sub_f64( a0b0, x3z3, vmulq_f64( a1b1, x2z2 ) );
+    fp64        inv  = 1.0 / ( vgetq_lane_f64( dm, 0 ) + vgetq_lane_f64( dm, 1 ) );
+
+    mat4 r;
+    r._r[0].h[0] = vmulq_n_f64( neon::xor_f64( vzip2q_f64( X.r1, X.r0 ), neon::signs_hi_u64() ), inv );
+    r._r[0].h[1] = vmulq_n_f64( neon::xor_f64( vzip2q_f64( Y.r1, Y.r0 ), neon::signs_hi_u64() ), inv );
+    r._r[1].h[0] = vmulq_n_f64( neon::xor_f64( vzip1q_f64( X.r1, X.r0 ), neon::signs_lo_u64() ), inv );
+    r._r[1].h[1] = vmulq_n_f64( neon::xor_f64( vzip1q_f64( Y.r1, Y.r0 ), neon::signs_lo_u64() ), inv );
+    r._r[2].h[0] = vmulq_n_f64( neon::xor_f64( vzip2q_f64( Z.r1, Z.r0 ), neon::signs_hi_u64() ), inv );
+    r._r[2].h[1] = vmulq_n_f64( neon::xor_f64( vzip2q_f64( W.r1, W.r0 ), neon::signs_hi_u64() ), inv );
+    r._r[3].h[0] = vmulq_n_f64( neon::xor_f64( vzip1q_f64( Z.r1, Z.r0 ), neon::signs_lo_u64() ), inv );
+    r._r[3].h[1] = vmulq_n_f64( neon::xor_f64( vzip1q_f64( W.r1, W.r0 ), neon::signs_lo_u64() ), inv );
+    return r;
+  }
+
+  inline mat4 per_elem_mul( const mat4 &a, const mat4 &b ) {
+    mat4 r;
+    VECMATH_UNROLL
+    for( uint32 i = 0; i < 4; ++i ) {
+      r._r[i].h[0] = vmulq_f64( a._r[i].h[0], b._r[i].h[0] );
+      r._r[i].h[1] = vmulq_f64( a._r[i].h[1], b._r[i].h[1] );
+    }
+    return r;
+  }
+
+} // namespace styx
 #else
 
 // mat2 (double) in the scalar build: the four elements a[2 * row + col], one at a time.
@@ -21715,7 +24920,6 @@ namespace styx {
 
 } // namespace styx
 #endif
-#endif
 
 
 // Explicit conversions shared by every SIMD path:
@@ -21749,6 +24953,11 @@ namespace styx {
   }
   inline vec4f::vec4f( const vec_union_f &d ) { vec_union_f::operator=( d ); }
   inline quatf::quatf( const vec_union_f &d ) { vec_union_f::operator=( d ); }
+#elif defined( VECMATH_HAS_NEON )
+  inline vec2f::vec2f( const vec_union_f &d ) { s = neon::keep_xy_f32( d.s ); }
+  inline vec3f::vec3f( const vec_union_f &d ) { s = neon::keep_xyz_f32( d.s ); }
+  inline vec4f::vec4f( const vec_union_f &d ) { s = d.s; }
+  inline quatf::quatf( const vec_union_f &d ) { s = d.s; }
 #else
   // The unused lanes are zeroed in the register (and with a mask), never by element stores after
   // the whole-register write: the next load of the vector would wait for both stores (store
@@ -21772,6 +24981,15 @@ namespace styx {
     y = d.y;
     z = d.z;
     w = 0;
+  }
+#elif defined( VECMATH_HAS_NEON )
+  inline vec2::vec2( const vec_union_f &d ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( d.s ) );
+    h[1] = vdupq_n_f64( 0.0 );
+  }
+  inline vec3::vec3( const vec_union_f &d ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( d.s ) );
+    h[1] = neon::zero_hi_f64( vcvt_high_f64_f32( d.s ) );
   }
 #else
   // Zeroed before the conversion: +0 float converts to +0 double.

@@ -216,6 +216,12 @@ bool check_compat() {
     ok = false;
   }
 #endif
+#if defined( VECMATH_HAS_NEON )
+  if( !d.NEON ) {
+    printf( "Tests built with NEON but cpu does not support this\n" );
+    ok = false;
+  }
+#endif
   return ok;
 }
 
@@ -251,6 +257,8 @@ int run_catch( int argc, char* argv[] ) {
   const char* level = "v2";
 #elif defined( VECMATH_V1 )
   const char* level = "v1";
+#elif defined( VECMATH_NEON )
+  const char* level = "neon";
 #else
   const char* level = "scalar";
 #endif
@@ -258,6 +266,8 @@ int run_catch( int argc, char* argv[] ) {
   const char* float_code = "avx";
 #elif defined( VECMATH_HAS_SSE2 )
   const char* float_code = "sse";
+#elif defined( VECMATH_HAS_NEON )
+  const char* float_code = "neon";
 #else
   const char* float_code = "float";
 #endif
@@ -265,6 +275,8 @@ int run_catch( int argc, char* argv[] ) {
   const char* double_code = "avx";
 #elif defined( VECMATH_HAS_SSE2 )
   const char* double_code = "sse";
+#elif defined( VECMATH_HAS_NEON )
+  const char* double_code = "neon";
 #else
   const char* double_code = "double";
 #endif

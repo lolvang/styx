@@ -31,9 +31,15 @@ namespace styx {
       r.s = v;
       return r;
     }
+#elif defined( VECMATH_HAS_NEON )
+    inline vec_union_f make_vec_union_f( const float32x4_t &v ) {
+      vec_union_f r;
+      r.s = v;
+      return r;
+    }
 #endif
 
-    // 4 floats -> 4 doubles, 4 doubles -> 4 floats: from and to an SSE register (v1 and up), and
+    // 4 floats -> 4 doubles, 4 doubles -> 4 floats: from and to an SSE/NEON register, and
     // between the storage types at every level.
 #if defined( VECMATH_HAS_SSE2 )
     inline vec_union cvt_vec_union( const __m128 &v ) {
@@ -56,6 +62,20 @@ namespace styx {
     inline vec_union   cvt_vec_union( const vec_union_f &v ) { return cvt_vec_union( v.s ); }
     inline vec_union_f cvt_vec_union_f( const vec_union &v ) {
       return make_vec_union_f( cvt_m128( v ) );
+    }
+#elif defined( VECMATH_HAS_NEON )
+    inline vec_union cvt_vec_union( const float32x4_t &v ) {
+      vec_union r;
+      r.h[0] = vcvt_f64_f32( vget_low_f32( v ) );
+      r.h[1] = vcvt_high_f64_f32( v );
+      return r;
+    }
+    inline float32x4_t cvt_f32x4( const vec_union &v ) {
+      return vcvt_high_f32_f64( vcvt_f32_f64( v.h[0] ), v.h[1] );
+    }
+    inline vec_union   cvt_vec_union( const vec_union_f &v ) { return cvt_vec_union( v.s ); }
+    inline vec_union_f cvt_vec_union_f( const vec_union &v ) {
+      return make_vec_union_f( cvt_f32x4( v ) );
     }
 #else
     inline vec_union cvt_vec_union( const vec_union_f &v ) {

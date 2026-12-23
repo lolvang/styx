@@ -31,6 +31,11 @@ namespace styx {
   }
   inline vec4f::vec4f( const vec_union_f &d ) { vec_union_f::operator=( d ); }
   inline quatf::quatf( const vec_union_f &d ) { vec_union_f::operator=( d ); }
+#elif defined( VECMATH_HAS_NEON )
+  inline vec2f::vec2f( const vec_union_f &d ) { s = neon::keep_xy_f32( d.s ); }
+  inline vec3f::vec3f( const vec_union_f &d ) { s = neon::keep_xyz_f32( d.s ); }
+  inline vec4f::vec4f( const vec_union_f &d ) { s = d.s; }
+  inline quatf::quatf( const vec_union_f &d ) { s = d.s; }
 #else
   // The unused lanes are zeroed in the register (and with a mask), never by element stores after
   // the whole-register write: the next load of the vector would wait for both stores (store
@@ -54,6 +59,15 @@ namespace styx {
     y = d.y;
     z = d.z;
     w = 0;
+  }
+#elif defined( VECMATH_HAS_NEON )
+  inline vec2::vec2( const vec_union_f &d ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( d.s ) );
+    h[1] = vdupq_n_f64( 0.0 );
+  }
+  inline vec3::vec3( const vec_union_f &d ) {
+    h[0] = vcvt_f64_f32( vget_low_f32( d.s ) );
+    h[1] = neon::zero_hi_f64( vcvt_high_f64_f32( d.s ) );
   }
 #else
   // Zeroed before the conversion: +0 float converts to +0 double.

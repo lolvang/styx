@@ -37,8 +37,8 @@ from tools import single_header
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "build" / "apple-clang"
 NAMED_STEPS = ("explore", "validate", "simulate")
-ARM64_LEVELS = ("scalar",)  # Phase 3 adds "neon"
-ARM64_SIMD_LEVELS = ()      # Phase 3 adds "neon"
+ARM64_LEVELS = ("scalar", "neon")
+ARM64_SIMD_LEVELS = ("neon",)
 VALID_CPUS = ("native", "apple-m1", "apple-m2", "apple-m3", "apple-m4")
 BENCH_SPECS: dict[str, tuple[str, str, str]] = {
     "bench-simd-paths": ("bench", "benchmarks/simd_paths/simd_paths.cpp", ""),
@@ -378,14 +378,16 @@ def prepare_bench(
         gen = Job(out, "mixed-generate", "benchmarks/mixed/generate.cpp", optimize_flags("release"))
         if build_all([gen]):
             fail("mixed-generate failed")
-        inl = out / "mixed_programs.inl"
-        new = out / "mixed_programs.inl.new"
+        gen_dir = out / "gen"
+        gen_dir.mkdir(parents=True, exist_ok=True)
+        inl = gen_dir / "mixed_programs.inl"
+        new = gen_dir / "mixed_programs.inl.new"
         run_exe(gen.exe, [str(new)])
         if inl.exists() and inl.read_bytes() == new.read_bytes():
             new.unlink()
         else:
             os.replace(new, inl)
-        extra = [f"-I{out}"]
+        extra = [f"-I{gen_dir}"]
 
     jobs_by_name: dict[str, Job] = {}
     run_order: list[tuple[str, Job]] = []

@@ -21,6 +21,10 @@ namespace styx {
     mat4f( const vec4f &r0, const vec4f &r1, const vec4f &r2, const vec4f &r3 );
 #if defined( VECMATH_HAS_SSE2 )
     mat4f( const __m128 &r0, const __m128 &r1, const __m128 &r2, const __m128 &r3 );
+#elif defined( VECMATH_HAS_NEON )
+    mat4f(
+      const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2, const float32x4_t &r3
+    );
 #endif
     explicit mat4f(
       const vec_union &r0, const vec_union &r1, const vec_union &r2, const vec_union &r3

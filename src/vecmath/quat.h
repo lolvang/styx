@@ -11,6 +11,8 @@ namespace styx {
     explicit quat( fp64 s );
 #if defined( VECMATH_HAS_SSE2 )
     explicit quat( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit quat( const float32x4_t &d );
 #endif
     explicit quat( const vec_union &d );
     explicit quat( const vec_union_f &d );
@@ -23,6 +25,8 @@ namespace styx {
     quat &operator=( const quat &o );
 #if defined( VECMATH_HAS_SSE2 )
     quat &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    quat &operator=( const float32x4_t &o );
 #endif
 #if defined( VECMATH_HAS_AVX )
     quat &operator=( const __m256d &o );

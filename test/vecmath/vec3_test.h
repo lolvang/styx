@@ -207,6 +207,39 @@ namespace styx {
 #if defined( __GNUC__ ) && !defined( __clang__ )
 #pragma GCC diagnostic pop
 #endif
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+    static_assert(
+      !std::is_convertible<const float32x4_t &, quatf>::value &&
+        !std::is_convertible<const float32x4_t &, quat>::value &&
+        !std::is_convertible<const float32x4_t &, vec2f>::value &&
+        !std::is_convertible<const float32x4_t &, vec3f>::value &&
+        !std::is_convertible<const float32x4_t &, vec4f>::value &&
+        !std::is_convertible<const float32x4_t &, vec2>::value &&
+        !std::is_convertible<const float32x4_t &, vec3>::value &&
+        !std::is_convertible<const float32x4_t &, vec4>::value,
+      "the vectors and quaternions from float32x4_t must be explicit"
+    );
+    static_assert(
+      !std::is_constructible<mat3f, const float32x4_t &>::value &&
+        !std::is_constructible<mat4f, const float32x4_t &>::value &&
+        !std::is_constructible<mat3, const float32x4_t &>::value &&
+        !std::is_constructible<mat4, const float32x4_t &>::value,
+      "no matrix from one register"
+    );
+#if defined( VECMATH_HAS_NEON )
+    static_assert(
+      std::is_constructible<float32x4_t, const vec3f &>::value &&
+        std::is_constructible<float32x4_t, const vec_union_f &>::value &&
+        !std::is_convertible<const vec3f &, float32x4_t>::value &&
+        !std::is_convertible<const vec_union_f &, float32x4_t>::value,
+      "vec_union_f to float32x4_t must be explicit"
+    );
+#else
+    static_assert(
+      !std::is_constructible<float32x4_t, const vec_union_f &>::value,
+      "no float32x4_t from the storage in scalar build"
+    );
+#endif
 #endif
 
     TEST_CASE( "matrix_precision_conversion" ) {

@@ -8,6 +8,8 @@ namespace styx {
     explicit vec2( fp64 s );
 #if defined( VECMATH_HAS_SSE2 )
     explicit vec2( const __m128 &d );
+#elif defined( VECMATH_HAS_NEON )
+    explicit vec2( const float32x4_t &d );
 #endif
     explicit vec2( const vec_union &d );
     explicit vec2( const vec_union_f &d );
@@ -20,6 +22,8 @@ namespace styx {
     vec2 &operator=( const vec2 &o );
 #if defined( VECMATH_HAS_SSE2 )
     vec2 &operator=( const __m128 &o );
+#elif defined( VECMATH_HAS_NEON )
+    vec2 &operator=( const float32x4_t &o );
 #endif
 #if defined( VECMATH_HAS_AVX )
     vec2 &operator=( const __m256d &o );

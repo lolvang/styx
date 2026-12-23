@@ -3,6 +3,8 @@
 #include <cstdint>
 #if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
 #include <immintrin.h>
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+#include <arm_neon.h>
 #endif
 
 #include "../helpers/compiler.inl"
@@ -99,6 +101,10 @@ namespace styx {
 #else
   inline fp64 lane( const __m256d &v, int i ) { return v[i]; }
 #endif
+#endif
+#if defined( VECMATH_HAS_NEON )
+  inline fp32 lane( const float32x4_t &v, int i ) { return v[i]; }
+  inline fp64 lane( const float64x2_t &v, int i ) { return v[i]; }
 #endif
 
   inline fp32 reps( fp32 a ) {
@@ -203,6 +209,8 @@ namespace styx {
     union alignas( 16 ) {
 #if defined( VECMATH_HAS_SSE2 )
       __m128 s;
+#elif defined( VECMATH_HAS_NEON )
+      float32x4_t s;
 #endif
       fp32 a[4];
       struct {
@@ -214,6 +222,8 @@ namespace styx {
     };
 #if defined( VECMATH_HAS_SSE2 )
     explicit operator __m128() const { return s; }
+#elif defined( VECMATH_HAS_NEON )
+    explicit operator float32x4_t() const { return s; }
 #endif
   };
   // Storage of the double types, and the type the conversion API passes (to256d(), constructors
@@ -230,6 +240,8 @@ namespace styx {
       fp64 a[4];
 #if defined( VECMATH_HAS_SSE2 )
       __m128d h[2]; // SSE halves: lanes 0-1 and 2-3
+#elif defined( VECMATH_HAS_NEON )
+      float64x2_t h[2]; // NEON halves: lanes 0-1 and 2-3
 #endif
       struct {
         fp64 x, y, z, w;
@@ -281,7 +293,7 @@ namespace styx {
 #include "vec4f.h"
 
 // Float types: the avx code (with AVX2, FMA and AVX-512 branches) from the avx level; the sse code
-// (with SSE4 and FMA branches) at v1 and v2; else the scalar code.
+// (with SSE4 and FMA branches) at v1 and v2; the neon code on ARM64; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 #include "avx/mat2f_avx.inl"
 #include "avx/mat3f_avx.inl"
@@ -290,10 +302,9 @@ namespace styx {
 #include "avx/vec2f_avx.inl"
 #include "avx/vec3f_avx.inl"
 #include "avx/vec4f_avx.inl"
-#else
+#elif defined( VECMATH_HAS_SSE2 )
 // Each file is included once: the single header generator refuses a second include of a file
 // outside the #if it was first inlined in, since that include would get nothing.
-#if defined( VECMATH_HAS_SSE2 )
 #include "sse/mat2f_sse.inl"
 #include "sse/mat3f_sse.inl"
 #include "sse/mat4f_sse.inl"
@@ -301,6 +312,15 @@ namespace styx {
 #include "sse/vec2f_sse.inl"
 #include "sse/vec3f_sse.inl"
 #include "sse/vec4f_sse.inl"
+#elif defined( VECMATH_HAS_NEON )
+#include "neon/helpers/neon_helpers.inl"
+#include "neon/vec2f_neon.inl"
+#include "neon/vec3f_neon.inl"
+#include "neon/vec4f_neon.inl"
+#include "neon/quatf_neon.inl"
+#include "neon/mat2f_neon.inl"
+#include "neon/mat3f_neon.inl"
+#include "neon/mat4f_neon.inl"
 #else
 #include "scalar/mat2_float.inl"
 #include "scalar/mat3_float.inl"
@@ -310,10 +330,9 @@ namespace styx {
 #include "scalar/vec3_float.inl"
 #include "scalar/vec4_float.inl"
 #endif
-#endif
 
 // Double types: the avx code (with AVX2 branches from v3) from the avx level; the sse code at v1
-// and v2; else the scalar code.
+// and v2; the neon code on ARM64; else the scalar code.
 #if defined( VECMATH_HAS_AVX )
 #include "avx/mat2_avx.inl"
 #include "avx/mat3_avx.inl"
@@ -322,9 +341,7 @@ namespace styx {
 #include "avx/vec2_avx.inl"
 #include "avx/vec3_avx.inl"
 #include "avx/vec4_avx.inl"
-#else
-// Each file is included once, as above.
-#if defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 )
 #include "sse/mat2_sse.inl"
 #include "sse/mat3_sse.inl"
 #include "sse/mat4_sse.inl"
@@ -332,6 +349,14 @@ namespace styx {
 #include "sse/vec2_sse.inl"
 #include "sse/vec3_sse.inl"
 #include "sse/vec4_sse.inl"
+#elif defined( VECMATH_HAS_NEON )
+#include "neon/vec2_neon.inl"
+#include "neon/vec3_neon.inl"
+#include "neon/vec4_neon.inl"
+#include "neon/quat_neon.inl"
+#include "neon/mat2_neon.inl"
+#include "neon/mat3_neon.inl"
+#include "neon/mat4_neon.inl"
 #else
 #include "scalar/mat2_double.inl"
 #include "scalar/mat3_double.inl"
@@ -340,7 +365,6 @@ namespace styx {
 #include "scalar/vec2_double.inl"
 #include "scalar/vec3_double.inl"
 #include "scalar/vec4_double.inl"
-#endif
 #endif
 
 #include "conversions.inl"
