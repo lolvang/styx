@@ -40,7 +40,7 @@
     <label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select></label>
     <label id="ghosts"><input type="checkbox" id="ghost" checked> Exact behind</label>
     <label id="trails"><input type="checkbox" id="trail"> Trail of the end</label>
-    <label id="zooms" hidden>Zoom <input type="range" id="zoom" min="1" max="8" step="0.1" value="1"></label>
+    <label id="zooms" hidden>Zoom <input type="range" id="zoom" min="-1" max="5" step="any" value="0"></label>
     <button id="side" hidden>Side view</button>
     <label><input type="checkbox" id="blind"> Hide names</label>
     <input type="range" id="time" min="0" max="600" value="0" aria-label="Time">
@@ -63,10 +63,13 @@
   when it rests on the ground, so it rises there). Nothing adds any, so it should never rise, except on
   springs, whose own energy isn't counted.</p>
   <p>The fine runs take 960 steps a second and are the best guide to the right motion; the others take
-  60. "Default" is AVBD as it is now: 4 iterations, and 3 by BDF2 for joint trees that
-  touch nothing. "10 iterations" is the default before that, with 4 by BDF2. "Implicit Euler" is the
+  60. "Default" is AVBD as it is now: up to 6 iterations, fewer for a group of bodies that has settled, with
+  BDF2 for joint trees that touch nothing. "10 iterations" always takes all 10, with 4 by BDF2. "Implicit Euler" is the
   default without BDF2, each body solved by itself. Cap and slop: the cap manifold instead of the face one, and
-  touching points solved to 5 mm of overlap instead of points kept just apart. Drag a panel to turn all of them; zoomed in, they follow the moving bodies.</p>
+  touching points solved to 5 mm of overlap instead of points kept just apart. </p>
+  <p>Drag a panel to turn all of them, drag with shift held to move them, and use the mouse wheel to zoom
+  in and out at the pointer. "Side view" turns and moves them back. Zoomed in, they follow the moving
+  bodies, except in scenes of 100 bodies or more.</p>
   <p>Chains hanging free. Off: the links' average distance from the exact motion, in % of the chain's
   length (its longest branch's); lower is better. Chains are chaotic: after some seconds even a tiny
   difference grows large, so later on judge how the motion looks. After a while the exact motion itself
@@ -105,19 +108,32 @@ for (const c of chains) {
   c.group = FREE;
 }
 for (const item of [...scenes, ...chains]) {
-  shown[item.group] = shown[item.group] ||
-    new Set(item.runs.map(r => r.name).filter(n => !n.includes("slop")));
+  shown[item.group] = shown[item.group] || new Set();
+  for (const r of item.runs) {
+    if (!r.name.includes("slop")) {
+      shown[item.group].add(r.name);
+    }
+  }
 }
 let item = null, scene = null, yaw = 0, pitch = 0; // the one shown; scene is null for a free chain
+// how much closer than the whole scene, how far the view's centre is moved (m), and the drag going on
+let zoom = 1, shift = [0, 0, 0], drag = null;
 let time = 0, playing = true, panels = [], last = null, frames = 1, opening = 0;
 
+// the scene with everything in it comes first in the list, and is the one the page opens on
+const ALL = "Everything at once";
+const first = Math.max(scenes.findIndex((s) => s.group === ALL), 0);
 const groups = {};
 for (const [list, letter] of [[scenes, "s"], [chains, "c"]]) {
   list.forEach((it, i) => {
     if (!groups[it.group]) {
       groups[it.group] = document.createElement("optgroup");
       groups[it.group].label = it.group;
-      byId("chain").append(groups[it.group]);
+      if (it.group === ALL) {
+        byId("chain").prepend(groups[it.group]);
+      } else {
+        byId("chain").append(groups[it.group]);
+      }
     }
     const text = letter === "s" ? it.name :
       `${it.name || `${it.links} link${it.links > 1 ? "s" : ""}`}, ${it.heavy > 1 ? "end " + it.heavy + "x heavier" : "equal"}`;
@@ -154,18 +170,19 @@ async function open(value) {
   frames = next.frames;
   byId("time").max = frames - 1;
   yaw = pitch = 0;
-  let zoom = 1;
+  zoom = 1;
+  shift = [0, 0, 0];
   if (scene) {
     scene.view = viewOf(scene);
     if (scene.above) {
       yaw = pitch = 0.5;
     }
-    // what crosses a long way is a dot unless the view follows it
-    if (scene.group.startsWith("Sliding") && scene.view.wide > 10) {
+    // what crosses a long way is a dot unless the view follows it; a world of many things is seen whole
+    if (scene.group.startsWith("Sliding") && scene.view.wide > 10 && !crowded(scene)) {
       zoom = Math.min(8, scene.view.wide / 5);
     }
   }
-  byId("zoom").value = zoom;
+  byId("zoom").value = Math.log2(zoom);
   time = 0;
   play(true);
   build();
@@ -295,11 +312,19 @@ function outline(points) {
   return [...half(points), ...half(points.slice().reverse())];
 }
 
-// What the view centres on: the scene's middle, or zoomed in the middle of the fine soft run's
-// moving bodies, the same for every run.
-function focus(s, frame, zoom) {
+// A world of many things: the middle of its bodies is nothing to follow.
+function crowded(s) {
+  return s.bodies.length >= 100;
+}
+
+// What the view centres on before it is moved: the scene's middle, or zoomed in the middle of the fine
+// soft run's moving bodies, the same for every run.
+function focus(s, frame) {
+  if (crowded(s)) {
+    return s.view.mid;
+  }
   const run = s.runs.find(r => r.name.startsWith("fine: soft")) || s.runs[0], count = s.bodies.length;
-  const near = Math.min(1, zoom - 1), mean = [0, 0, 0];
+  const near = Math.max(0, Math.min(1, zoom - 1)), mean = [0, 0, 0];
   for (let i = 0; i < count; ++i) {
     for (let k = 0; k < 3; ++k) {
       mean[k] += run.poses[(frame * count + i) * 7 + k] / 1000 / count;
@@ -308,10 +333,36 @@ function focus(s, frame, zoom) {
   return s.view.mid.map((v, k) => v + (mean[k] - v) * near);
 }
 
+// Pixels per metre in a panel of w by h.
+function scaleOf(s, w, h) {
+  return Math.min(w / (s.view.wide * 1.05), h / (s.view.tall * 1.08)) * zoom;
+}
+
+// The move in the world, in the plane of the view, that is x metres right and y down on the screen.
+function across(x, y) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  return [x * cy + y * sy * sp, -y * cp, -x * sy + y * cy * sp];
+}
+
+function frameNow() {
+  return Math.min(frames - 1, Math.floor(time * 60 + 1e-6));
+}
+
+// Zooms to the given amount, keeping what is x, y pixels from the middle of the canvas in its place.
+function zoomTo(amount, canvas, x, y) {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const was = focus(scene, frameNow()), before = scaleOf(scene, w, h);
+  zoom = Math.max(0.5, Math.min(32, amount));
+  const now = focus(scene, frameNow()), apart = 1 / before - 1 / scaleOf(scene, w, h);
+  const move = across(x * apart, y * apart);
+  shift = shift.map((v, k) => v + was[k] - now[k] + move[k]);
+  byId("zoom").value = Math.log2(zoom);
+  draw();
+}
+
 function drawScene(g, s, run, frame, w, h, colour) {
-  const { wide, tall } = s.view, zoom = Number(byId("zoom").value);
-  const scale = Math.min(w / (wide * 1.05), h / (tall * 1.08)) * zoom;
-  const mid = focus(s, frame, zoom);
+  const { wide } = s.view, scale = scaleOf(s, w, h);
+  const mid = focus(s, frame).map((v, k) => v + shift[k]);
   const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
   // to the screen; the third value grows towards the viewer
   const see = p => {
@@ -422,7 +473,7 @@ function draw() {
     return;
   }
   const c = item, links = c.links, exact = c.runs[0];
-  const frame = Math.min(frames - 1, Math.floor(time * 60 + 1e-6));
+  const frame = frameNow();
   const blind = byId("blind").checked, ghost = byId("ghost").checked && !blind;
   const style = getComputedStyle(document.documentElement), inks = {};
   const colour = n => inks[n] = inks[n] || style.getPropertyValue(n).trim();
@@ -520,21 +571,48 @@ function tick(now) {
 byId("play").onclick = () => play(!playing);
 byId("restart").onclick = () => { time = 0; play(true); draw(); };
 byId("chain").onchange = e => open(e.target.value);
-byId("side").onclick = () => { yaw = pitch = 0; draw(); };
-byId("zoom").oninput = draw;
+byId("side").onclick = () => { yaw = pitch = 0; shift = [0, 0, 0]; draw(); };
+byId("zoom").oninput = e => { zoom = 2 ** Number(e.target.value); draw(); };
 byId("panels").onpointerdown = e => {
   if (!scene || e.target.tagName !== "CANVAS") {
     return;
   }
   e.target.setPointerCapture(e.pointerId);
+  drag = { x: e.clientX, y: e.clientY, moves: e.shiftKey };
 };
 byId("panels").onpointermove = e => {
-  if (scene && e.buttons && e.target.tagName === "CANVAS") {
-    yaw -= e.movementX * 0.01;
-    pitch = Math.max(0, Math.min(1.5, pitch + e.movementY * 0.01));
-    draw();
+  if (!scene || !drag || !e.buttons || e.target.tagName !== "CANVAS") {
+    return;
+  }
+  const x = e.clientX - drag.x, y = e.clientY - drag.y;
+  drag.x = e.clientX;
+  drag.y = e.clientY;
+  if (drag.moves) {
+    const scale = scaleOf(scene, e.target.clientWidth, e.target.clientHeight);
+    const move = across(x / scale, y / scale);
+    shift = shift.map((v, k) => v - move[k]);
+  } else {
+    yaw -= x * 0.01;
+    pitch = Math.max(0, Math.min(1.5, pitch + y * 0.01));
+  }
+  draw();
+};
+byId("panels").onpointerup = byId("panels").onpointercancel = () => { drag = null; };
+// a click with shift held would select the page's text
+byId("panels").onmousedown = e => {
+  if (e.shiftKey && e.target.tagName === "CANVAS") {
+    e.preventDefault();
   }
 };
+byId("panels").addEventListener("wheel", e => {
+  if (!scene || e.ctrlKey || e.target.tagName !== "CANVAS") {
+    return;
+  }
+  e.preventDefault();
+  const box = e.target.getBoundingClientRect(), pixels = e.deltaY * (e.deltaMode === 1 ? 33 : 1);
+  zoomTo(zoom * Math.exp(-pixels * 0.002), e.target,
+    e.clientX - box.left - box.width / 2, e.clientY - box.top - box.height / 2);
+}, { passive: false });
 byId("time").oninput = e => { play(false); time = Number(e.target.value) / 60; draw(); };
 byId("blind").onchange = build;
 byId("ghost").onchange = byId("trail").onchange = draw;
@@ -552,8 +630,7 @@ document.addEventListener("keydown", e => {
     draw();
   }
 });
-byId("chain").value = "s0";
-open("s0");
+open("s" + first);
 requestAnimationFrame(tick);
 </script>
 </body>

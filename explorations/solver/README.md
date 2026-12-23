@@ -21,6 +21,7 @@ python zig.py explore solver trace cap 240 2
 python zig.py explore solver truth branch
 python zig.py explore solver touch tip
 python msvc.py explore solver
+python zig.py explore solver mixed
 python explorations/solver/playback.py
 ```
 
@@ -32,8 +33,9 @@ both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), `fair` (both solvers at the same solver time) and
-`tip` (boxes pushed over an edge). Three run only when named: `truth` (hanging chains against their
-exact motion), `branch` (the same with chains that branch) and `touch` (chains that touch things).
+`tip` (boxes pushed over an edge). Four run only when named: `mixed` (things of every kind in one
+world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
+branch) and `touch` (chains that touch things).
 Every other argument is an option:
 
 ```
@@ -41,6 +43,9 @@ quick                    shorter runs and a smaller pyramid
 soft avbd                one solver only
 substeps=N hertz=X damping=X notwist     the soft step's options
 iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
+stopat=X                 AVBD: a group of touching bodies stops before its last iteration once a sweep moved
+                         none of them by more than X mm (default 0.01; 0 never, for a fixed count)
+freestopat=X             the same for joint trees that touch nothing (default 0.5)
 alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived set's scales); alpha= one
                          alpha for all four jobs, as before the split
 contactalpha=X frictionalpha=X jointalpha=X   AVBD's alpha per job (defaults 0.95, 0.95 and 0.8)
@@ -71,7 +76,7 @@ nomatchmoving            contact points that slide or roll start from nothing ea
 rate=X                   steps per second (default 60)
 restore=X                the most energy AVBD gives back to a free joint tree a step, as a share of its
                          kinetic energy (default 0.2, 0 off)
-free=N                   iterations for joint trees that touch nothing, solved whole by BDF2 (default 3,
+free=N                   iterations for joint trees that touch nothing, solved whole by BDF2 (default 6,
                          0: as everything else)
 notouchtree touchbdf2    trees that touch something: body by body with implicit Euler, or solved whole
                          and by BDF2 between impacts (default)
@@ -1422,7 +1427,7 @@ chain, and given back by scaling the speeds. `restore=X` caps how much a step ma
 the chain's kinetic energy; past 0.2 nothing visible changed. The energy then stays, but not where it was: the chain
 swings on with the wrong motion, so this alone was not the answer.
 
-A step by BDF2 gives all of it back, without the cap. When a chain cracks like a whip, its last link
+A step by BDF2 gives all of it back, up to what the chain has ("Chains that hang nearly still"). When a chain cracks like a whip, its last link
 goes from 6 to 19 rad/s within one step and the chain loses up to a quarter of its energy there, more
 than the cap returned. The cap stays for the other steps: the first one from rest loses as much energy
 as the chain has gained, and with all of it back the speed would be 1.4 times too high.
@@ -1802,7 +1807,7 @@ The iterations then went from 10 to 4, and those of free joint trees by BDF2 fro
 | iterations, for free joint trees | median | lowest to highest | scenes within 25% |
 |---|---:|---:|---:|
 | 3, 3 | 1.17 | 0.77 to 6.2 | 22 of 37 |
-| 4, 3 (default) | 1.28 | 0.85 to 6.5 | 16 of 37 |
+| 4, 3 (then the default) | 1.28 | 0.85 to 6.5 | 16 of 37 |
 | 4, 4 | 1.29 | 0.89 to 6.6 | 14 of 37 |
 
 Legend: AVBD's time over the soft step's per frame, contacts included, over the playback scenes without the leaning
@@ -1859,6 +1864,170 @@ the same time.
 The chains' results are the same. The door's got better: its free end sags 3.8 mm instead of 13 (the soft step's 17), and
 its hinges' axes stay within 0.043 degrees instead of 0.135. Touching chains, over 100 starts each, behave as before.
 
+### One record per touching pair
+
+A pair of touching boxes was 6 rows of about 1 KB each: 4 points, friction, and rolling resistance. The soft step keeps
+one record per pair, and now AVBD does too (`avbd_contact`). The points share their normal, so a body's matrix takes
+their linear parts once, and a pair is found once per body instead of 6 times. The rest was smaller: one division per
+stiffness instead of three, no roots in the small rotations, and the bodies ordered by a counting sort instead of one
+pass per colour.
+
+| mixed scene, iterations | before | after | speedup | times the soft step |
+|---|---:|---:|---:|---:|
+| 4 (then the default) | 0.677 | 0.420 | 1.6 | 1.55 -> 0.97 |
+| 5 | 0.755 | 0.506 | 1.5 | 1.73 -> 1.16 |
+| 6 | 0.867 | 0.558 | 1.6 | 1.99 -> 1.28 |
+
+Legend: ms per step in the solver, lower is better; speedup = before / after, above 1 = faster; the soft step takes 0.435.
+
+Over 40 playback scenes, contacts included, 4 iterations take a median of 1.14 times the soft step's time (0.73 to 3.3),
+and 10 iterations 1.92. Springs are the dearest now: a ball on one about 3 times, a chain of 20 links 3.3.
+
+The results are the same up to rounding: over 263 runs no body was more than 4e-15 m from where it was after one step.
+Runs that part later do so as much when one rounding error is added to the old code.
+
+## What more iterations change
+
+### The error left in a step
+
+For each scene the steps of a normal run (4 iterations) were also solved with 1000, from the same start, and the
+bodies' places after each iteration compared with the last ones.
+
+| scene | 1 | 4 | 10 | 20 | 50 |
+|---|---:|---:|---:|---:|---:|
+| sphere rolling down a slope | 0.15 | 0.003 | 0.000003 | 0 | 0 |
+| box sliding | 0.27 | 0.010 | 0.009 | 0.009 | 0 |
+| stack of 10 at rest | 0.75 | 0.70 | 0.26 | 0.20 | 0.009 |
+| pyramid of 20 rows at rest | 2.4 | 2.3 | 1.9 | 0.78 | 0.35 |
+| chain swung into a stack of 5, its 10 hardest steps | 32 | 23 | 16 | 11 | 2.1 |
+
+Legend: how far the worst body is from its solved place after that many iterations, mm, lower is better; the median
+over the steps, in the last row the mean of 10.
+
+A body alone is solved after 3 or 4 iterations. A pile isn't after 20: each sweep carries a force only a body or so
+further. How fast the stiffness ramps up, or whether last step's is kept, hardly changes how fast a hit on a stack is
+solved.
+
+### What looks odd between counts
+
+A pile at rest lies still at 4 iterations without its steps being solved: it has settled where the force
+missing after 4 iterations is made up by a little overlap. So each count rests at its own height (1.9 mm of overlap in
+a stack of 10 at 4 iterations, 0.3 at 10), and a count that changes from step to step makes the pile jitter.
+
+A hit is the other case. What 4 or 10 iterations leave unsolved is paid out over the next steps, which presses the
+bodies together meanwhile and lets friction carry more: the stack hit by the chain tips from its lowest box
+instead of losing the middle one.
+
+The 3 boxes pushed 6% over the law tip at 4 iterations, not at 6 to 10, and again at 20. That is only where the scene's push
+lies: the push it takes goes from 3.3% over the law at 4 to 6.6 at 8 and back to 3.8 at 50.
+
+---
+
+### Stopping early
+
+With `stopat=X` the iterations are a cap: a group of bodies that touch or are joined stops once a sweep moved none of
+them by more than X mm. The `mixed` scene tells whether that saves work: 384 moving bodies in 18 kinds of groups,
+with every constraint there is, from 100 boxes alone to a pyramid, a heap and chains hitting things.
+
+| cap | ms | ms, stopping | saved % | iterations | iterations, stopping | overlap | overlap, stopping |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 0.678 | 0.663 | 2 | 3.92 | 3.87 | 7.88 | 4.72 |
+| 6 | 0.870 | 0.806 | 7 | 5.80 | 4.94 | 2.89 | 5.02 |
+| 10 | 1.251 | 1.109 | 11 | 9.57 | 6.89 | 0.86 | 1.70 |
+| 20 | 2.355 | 1.872 | 21 | 19.01 | 11.33 | 0.52 | 1.44 |
+| soft step | 0.446 | | | | | 28.21 | |
+
+Legend: ms per step in the solver (the least of 3 runs), iterations per moving body and step, and the deepest overlap in
+mm after 6 s, lower is better; saved = the time without stopping less that with it, higher is better. X is 0.003 mm.
+
+The bodies alone take 4 iterations or 5 whatever the cap, but they are the cheap ones, with one manifold each. The
+pyramid, the stacks and the door run to the cap, and most of the time is theirs. The easy groups follow the
+run without stopping to 0.05 mm on average at a cap of 6 and to 1.6 at 10, where a sliding or spinning box got a late
+push of 29 mm that it doesn't get in the other runs. Over the scenes one by one, with a cap of 10 the mean is 5.7 iterations with the same results.
+
+X has to be tight. At 0.01 mm the stack of 10 stops at 7 iterations in some steps and 10 in others and jitters by 0.08
+mm a frame; at 0.05 mm the pyramid of 20 rows does by 0.7. Stopping body by body rather than by group jitters more
+and saves no more. Piles at rest are better left to sleep.
+
+The aim is about the soft step's time, so the caps of 10 and 20 only show what stopping can save. Around 4:
+
+| cap | X mm | ms | times the soft step | iterations | stacks creep mm |
+|---|---:|---:|---:|---:|---:|
+| 4 | never stops | 0.420 | 0.97 | 3.9 | 0.01 |
+| 4 | 0.01 | 0.420 | 0.97 | 3.5 | 0.01 |
+| 5 | 0.01 | 0.471 | 1.08 | 4.0 | 0.004 |
+| 5 | 0.05 | 0.447 | 1.03 | 3.7 | 1.3 |
+| 6 | never stops | 0.558 | 1.28 | 5.8 | 0.003 |
+| 6 | 0.01 | 0.504 | 1.16 | 4.5 | 0.003 |
+| 6 | 0.05 | 0.456 | 1.05 | 3.9 | 2.1 |
+
+Legend: as above, timed after "One record per touching pair" (the table before it is from before that); the soft step
+takes 0.435 ms. The last column is how far a box of the 3 stacks moved at most between 6 and 10 s. Lower is better for all.
+
+So the hard groups can have 6 iterations for 1.16 times the soft step's time, and that is the default now: at most 6,
+stopping at 0.01 mm. Looser than that saves little more and lets the piles creep.
+
+Over 40 playback scenes, contacts included, it takes a median of 1.15 times the soft step's time (0.69 to 2.6). Against
+4 iterations for all, most piles creep and overlap about half as much. Two scenes got worse: the stack of 5 noisy boxes
+creeps by 5.7 mm instead of 2.0, and the 3 boxes pushed 6% over the law no longer tip.
+
+The heap and the chains go another way after the smallest change, so the deepest overlaps of two runs differ by chance
+as well: stopping gives less of it at 4 and more at 6 and 10.
+
+---
+
+### More iterations for free joint trees
+
+Joint trees that touch nothing step by BDF2 with a cap of their own, which was 3. A higher cap closes the joints better,
+and a looser X (`freestopat=`) pays for most of it, as the iterations are needed only in the few steps where a chain whips
+round:
+
+| cap | X mm | iterations | time | worst gap mm | typical worst gap mm | off the exact motion after 2 s % |
+|---|---:|---:|---:|---:|---:|---:|
+| 3 (before) | 0.01 | 3.0 | 1.00 | 48.9 | 7.5 | 2.4 |
+| 6 | 0.01 | 5.7 | 1.6 | 22.0 | 2.5 | 2.0 |
+| 6 (default) | 0.5 | 3.2 | 1.09 | 21.6 | 4.6 | 2.1 |
+| 6 | 1 | 2.7 | 0.98 | 21.5 | 6.0 | 2.0 |
+| soft step | | | 0.57 | 96.7 | 35.4 | 3.0 |
+
+Legend: 17 free chains of 2 to 20 links, with and without branches, half of them with ends 100 times heavier, over 10 s.
+Time is relative to the first row, 1 is the same; the worst gap is the worst of all chains, the typical one the
+geometric mean of each chain's worst. Lower is better for all. The second row is from before the fixes below.
+
+At 1 mm, 3 of 200 starts of the heavy-ended chain that swings into a stack open a gap of up to 29 mm at the hit and
+sink 51 mm in. At 0.5 none does: the worst gap is 6.3 mm, 6.9 before.
+
+---
+
+### Chains that hang nearly still
+
+Started a degree or so from straight down, some chains never came to rest but trembled from step to step, where the
+exact motion hardly does. More iterations made it worse. There were two causes.
+
+The first was the energy given back. When the gaps of a chain change a little, its height does too, and next to the
+energy of a chain that hardly moves that is a lot. All of it went back at once by scaling the speeds, the trembling's too.
+A step now gives back at most as much as the chain's kinetic energy, and the rest is owed for the steps after. Without
+owing it, some swinging chains lost nearly all their energy.
+
+The second was the carried share of the joints' multipliers, 1 - 1 / iterations. It went by the cap, while a chain that
+hangs still stops after 2. It goes by the iterations the chain took last step now.
+
+| | trembling, median | worst | chains over 0.05 | swinging chains' energy, worst change % |
+|---|---:|---:|---:|---:|
+| cap 3 (before) | 0.010 | 0.98 | 16 of 72 | -0.06 |
+| cap 6, X 1 mm, neither fix | 0.125 | 2.50 | 38 | -0.06 |
+| only the carried share | 0.011 | 1.14 | 19 | -0.06 |
+| both, but nothing owed | 0.001 | 0.13 | 2 | -100 |
+| both | 0.008 | 0.10 | 3 | -0.06 |
+| both, X 0.5 mm (default) | 0.006 | 0.08 | 2 | -0.06 |
+
+Legend: 72 chains of 2 to 20 links, ends 1 to 100 times heavier, started 0.2 to 6 degrees from hanging, and 72 swinging
+ones. Trembling is the links' mean third difference from frame to frame over the last 2 of 10 s, mm, lower is better: a
+link that jumps back and forth by 0.1 mm gives 0.8. The energy's change is in % of what the chain can lose, nearer 0 is
+better.
+
+---
+
 ## Watching the scenes
 
 ```
@@ -1869,7 +2038,8 @@ python explorations/solver/playback.py --clock    takes the CPU times again, wri
 
 The page plays a scene's runs side by side: the free chains with the exact motion behind each, the
 chains that touch things beside runs at 960 Hz, and the rest: boxes and hulls at rest, sliding,
-rolling and tipping, hinges, doors and springs, on both manifolds and in both contact modes.
+rolling and tipping, hinges, doors and springs, on both manifolds and in both contact modes. The mixed scene has a
+category of its own, "Everything at once", and is the one the page opens on.
 
 Scenes that rest or keep moving run for 30 s, to show errors that build up; the ones that are over
 sooner stop after 3 to 10 s. The exact motion of a longer chain is only sure for part of that: the

@@ -497,6 +497,8 @@ namespace {
       step_rate                 = t.rate;
       avbd_overrides            = saved;
       avbd_overrides.iterations = t.iterations > 0 ? t.iterations : saved.iterations;
+      avbd_overrides.stop_at      = t.iterations == usual.iterations ? saved.stop_at : 0;
+      avbd_overrides.free_stop_at = t.iterations == usual.iterations ? saved.free_stop_at : 0;
       avbd_overrides.tree_solve = t.tree;
       avbd_overrides.bdf2       = t.bdf2;
       avbd_overrides.trapezoid  = t.energy_momentum;
@@ -845,6 +847,7 @@ namespace {
       { { "10 iterations", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 }, true },
     };
     const uint32 count  = avbd_overrides.iterations;
+    const fp64   stop_at = avbd_overrides.stop_at, free_stop_at = avbd_overrides.free_stop_at;
     const bool   hinges = touch_hinges;
     for( uint32 scene = 0; scene <= touch_scenes; ++scene ) {
       if( ( touch_only >= 0 && int( scene ) != touch_only ) || !take_scene( rec ) ) {
@@ -862,11 +865,15 @@ namespace {
       bool         first = true;
       for( const touch_take &k : takes ) {
         avbd_overrides.iterations = k.ten ? 10 : count;
+        avbd_overrides.stop_at      = k.ten ? 0 : stop_at;
+        avbd_overrides.free_stop_at = k.ten ? 0 : free_stop_at;
         run_touch_once( from, k.t, start, k.t.name, first );
         first = false;
       }
     }
     avbd_overrides.iterations = count;
+    avbd_overrides.stop_at      = stop_at;
+    avbd_overrides.free_stop_at = free_stop_at;
     touch_hinges              = hinges;
   }
 
@@ -947,6 +954,383 @@ namespace {
         }
         if( touch_hinges ) {
           std::printf( " hinge axes %.2f degrees apart |", mean.twisted );
+        }
+        std::printf( "\n" );
+      }
+    }
+  }
+
+  // ---- Everything at once ----
+
+  // The kinds of things in the mixed scene, each the bodies from `from` to before `to`. Easy ones
+  // are bodies alone or joint trees that touch nothing; in hard ones many bodies interact.
+  struct mixed_zone {
+    const char *name;
+    bool        hard;
+    uint32      from, to;
+  };
+
+  const uint32 mixed_bodies = 560, mixed_contacts = 8192;
+
+  mixed_zone mixed_zones[32];
+  uint32     mixed_zone_count = 0;
+
+  // Names the bodies added since the last call.
+  void end_zone( const sim &s, const char *name, bool hard ) {
+    const uint32 from = mixed_zone_count > 0 ? mixed_zones[mixed_zone_count - 1].to : 1;
+    mixed_zones[mixed_zone_count++] = mixed_zone{ name, hard, from, s.w.count };
+  }
+
+  uint32 add_cube( sim &s, const vec3 &p, fp64 density, mem::arena_ref scratch ) {
+    return add_body(
+      s.w, make_box( p, quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), density, scratch
+    );
+  }
+
+  // A hull of the kind on its stable face, `up` above the ground.
+  uint32 add_hull(
+    sim &s, hull_kind k, uint32 seed, fp64 x, fp64 up, fp64 z, mem::arena_ref arena,
+    mem::arena_ref scratch
+  ) {
+    const hull_data *h  = make_kind_hull( k, seed, arena, scratch );
+    const quat       q  = resting_turn( h, 0.7 * seed );
+    const hull_span  sp = span_of( h, q );
+    return add_body( s.w, make_hull( vec3( x, up - sp.low, z ), q, h ), 1000, scratch );
+  }
+
+  // Every constraint the solvers have in one world: contacts of all the shapes with friction,
+  // twist, rolling and restitution, ball joints, hinges with and without limits, and springs, on
+  // bodies alone, in piles and in chains, far enough apart that most groups stay separate.
+  void scene_mixed( sim &s, mem::arena_ref arena, mem::arena_ref scratch ) {
+    const fp64 pi    = 3.14159265358979323846;
+    mixed_zone_count = 0;
+    add_ground( s, scratch );
+    for( int i = 0; i < 100; ++i ) {
+      add_cube( s, vec3( -45 + 2 * ( i % 10 ), 0.5, -45 + 2 * ( i / 10 ) ), 1000, scratch );
+    }
+    end_zone( s, "100 boxes, each alone", false );
+    for( int i = 0; i < 20; ++i ) {
+      add_hull(
+        s, hull_kind( i % hull_kind_count ), uint32( 100 + i ), -20 + 1.8 * ( i % 10 ), 0.01,
+        -45 + 2 * ( i / 10 ), arena, scratch
+      );
+    }
+    end_zone( s, "20 hulls, each alone", false );
+    for( int i = 0; i < 8; ++i ) {
+      const uint32 b =
+        add_body( s.w, make_ball( vec3( -45, 0.5, 30 + 2 * i ), i % 2 == 1 ), 1000, scratch );
+      const fp64 speed               = 2 + 0.25 * i;
+      s.w.bodies[b].velocity         = vec3( speed, 0, 0 );
+      s.w.bodies[b].angular_velocity = vec3( 0, 0, -speed / 0.5 );
+    }
+    end_zone( s, "8 balls rolling", false );
+    for( int i = 0; i < 8; ++i ) {
+      const bool   spins = i >= 4;
+      const uint32 b     = add_cube(
+        s, vec3( spins ? -53 + 2 * i : -45, 0.5, spins ? 16 : 20 + 2 * i ), 1000, scratch
+      );
+      s.w.bodies[b].friction = 0.15; // 0.3 with the ground's 0.6
+      if( spins ) {
+        s.w.bodies[b].angular_velocity = vec3( 0, 10, 0 );
+      } else {
+        s.w.bodies[b].velocity = vec3( 10, 0, 0 );
+      }
+    }
+    end_zone( s, "4 boxes sliding, 4 spinning", false );
+    {
+      const quat tilt = quat::rotation_z( pi / 6 );
+      const vec3 centre( 30, 4, -40 ), n = rotate( vec3( 0, 1, 0 ), tilt );
+      add_body( s.w, make_box( centre - n * 0.5, tilt, vec3( 6, 0.5, 5 ) ), 0, scratch );
+      for( int i = 0; i < 4; ++i ) {
+        const uint32 b = add_body(
+          s.w,
+          make_box( centre + n * 0.5 + vec3( 0, 0, 2 * i - 3 ), tilt, vec3( 0.5, 0.5, 0.5 ) ), 1000,
+          scratch
+        );
+        // 0.58 holds on 30 degrees
+        const fp64 mu          = i % 2 == 0 ? 0.65 : 0.5;
+        s.w.bodies[b].friction = mu * mu / 0.6;
+      }
+    }
+    end_zone( s, "4 boxes on a slope, 2 of them sliding", false );
+    for( int i = 0; i < 8; ++i ) {
+      const vec3   p( -20 + 2 * i, 2.5, -38 );
+      const uint32 b = i % 2 == 0 ? add_body( s.w, make_sphere( p, 0.5 ), 1000, scratch ) :
+                                    add_cube( s, p, 1000, scratch );
+      s.w.bodies[b].restitution = 0.5;
+    }
+    end_zone( s, "4 balls and 4 boxes bouncing", false );
+    add_chain( s, vec3( -30, 14, -10 ), 10, 10, true, 1, scratch );
+    end_zone( s, "a chain of 10 swinging free", false );
+    for( int i = 0; i < 4; ++i ) {
+      const vec3   p( -10 + 3 * i, 5, -30 );
+      const uint32 post = add_body( s.w, make_sphere( p, 0.05 ), 0, scratch );
+      const uint32 bar  = add_body(
+        s.w, make_box( p + vec3( 0.5, 0, 0 ), quat::identity(), vec3( 0.5, 0.1, 0.1 ) ), 1000,
+        scratch
+      );
+      s.w.bodies[post].group = s.w.bodies[bar].group = 2;
+      add_hinge( s.j, s.w, post, bar, p, vec3( 0, 0, 1 ), i >= 2, -pi / 3, pi );
+    }
+    end_zone( s, "4 bars on hinges, 2 of them with stops", false );
+    {
+      const vec3 p( 5, 3, -26 );
+      uint32     prev          = add_body( s.w, make_sphere( p, 0.05 ), 0, scratch );
+      s.w.bodies[prev].group = 3;
+      for( int i = 0; i < 4; ++i ) {
+        const uint32 b = add_body(
+          s.w, make_box( p + vec3( 0.5 + i, 0, 0 ), quat::identity(), vec3( 0.5, 1, 0.05 ) ), 1000,
+          scratch
+        );
+        s.w.bodies[b].group = 3;
+        add_hinge( s.j, s.w, prev, b, p + vec3( i, 0, 0 ), vec3( 0, 1, 0 ), true, -pi / 4, pi / 4 );
+        prev = b;
+      }
+      s.w.bodies[prev].velocity = vec3( 0, 0, 3 );
+    }
+    end_zone( s, "a door of 4 panels, each with stops", false );
+    for( int i = 0; i < 4; ++i ) {
+      const vec3   p( 12 + 2 * i, 10, -32 );
+      const uint32 post      = add_body( s.w, make_sphere( p, 0.05 ), 0, scratch );
+      const uint32 ball      = add_body( s.w, make_sphere( p, 0.25 ), 1000, scratch );
+      s.w.bodies[post].group = s.w.bodies[ball].group = 4;
+      add_spring( s.j, s.w, post, ball, p, i < 2 ? 1 : 5, i % 2 == 0 ? 0.1 : 0.5 );
+    }
+    end_zone( s, "4 balls on springs", false );
+    {
+      const vec3 p( 14, 14, -20 );
+      const quat level         = quat::rotation_z( pi / 2 );
+      uint32     prev          = add_body( s.w, make_sphere( p, 0.05 ), 0, scratch );
+      s.w.bodies[prev].group = 5;
+      for( int i = 0; i < 8; ++i ) {
+        const uint32 b = add_body(
+          s.w, make_segment( p + vec3( 0.5 + i, 0, 0 ), level, 0.4, 0.1 ), 1000, scratch
+        );
+        s.w.bodies[b].group = 5;
+        add_spring( s.j, s.w, prev, b, p + vec3( i, 0, 0 ), 30, 1 );
+        prev = b;
+      }
+    }
+    end_zone( s, "a chain of 8 joined by springs", false );
+    for( int r = 0; r < 12; ++r ) {
+      for( int k = 0; k < 12 - r; ++k ) {
+        add_cube( s, vec3( k - ( 11 - r ) * 0.5, 0.5 + r, 0 ), 1000, scratch );
+      }
+    }
+    end_zone( s, "a pyramid of 12 rows", true );
+    for( int i = 0; i < 30; ++i ) {
+      add_cube( s, vec3( 15 + 3 * ( i / 10 ), 0.5 + i % 10, 0 ), 1000, scratch );
+    }
+    end_zone( s, "3 stacks of 10", true );
+    add_cube( s, vec3( 28, 0.5, 0 ), 1000, scratch );
+    add_cube( s, vec3( 28, 1.5, 0 ), 100000, scratch );
+    end_zone( s, "a box 100 times heavier on a light one", true );
+    for( int i = 0; i < 5; ++i ) {
+      add_cube( s, vec3( 30, 0.5 + i, 10 ), 1000, scratch );
+    }
+    add_chain( s, vec3( 31, 7, 10 ), 5, 20, true, 6, scratch );
+    end_zone( s, "a chain swung into a stack of 5", true );
+    {
+      xor_shift::Rng32 rng( 177u );
+      vec3             along[12];
+      for( int i = 0; i < 12; ++i ) {
+        along[i] = vec3( 0, 1, 0 ) + random_unit( rng ) * 0.1;
+      }
+      add_folding_chain( s, vec3( 15, 1, 30 ), along, 12, false, scratch );
+    }
+    end_zone( s, "a chain of 12 dropped into a pile", true );
+    {
+      const bool hinges = touch_hinges;
+      touch_hinges      = true;
+      add_chain( s, vec3( 32, 6, -10 ), 10, 1, true, 7, scratch );
+      touch_hinges = hinges;
+    }
+    end_zone( s, "a chain of 10 on hinges swung into the ground", true );
+    {
+      xor_shift::Rng32 rng( 77u );
+      for( int i = 0; i < 64; ++i ) {
+        const fp64 x = -22 + 1.05 * ( i % 4 ) + rng.drand( -0.02, 0.02 );
+        const fp64 z = 4 + 1.05 * ( i / 4 % 4 ) + rng.drand( -0.02, 0.02 );
+        const fp64 y = 0.3 + 1.2 * ( i / 16 );
+        switch( i % 7 ) {
+          case 0:
+          case 1: {
+            add_cube( s, vec3( x, y + 0.5, z ), 1000, scratch );
+          } break;
+          case 2: {
+            add_body( s.w, make_ball( vec3( x, y + 0.5, z ), i % 2 == 0 ), 1000, scratch );
+          } break;
+          default: {
+            add_hull(
+              s, hull_kind( i % hull_kind_count ), uint32( 200 + i ), x, y, z, arena, scratch
+            );
+          } break;
+        }
+      }
+    }
+    end_zone( s, "a heap of 64 boxes, balls and hulls dropped", true );
+  }
+
+  // What a run of the mixed scene did, per zone and in all.
+  struct mixed_run {
+    fp64  ms;                // solver time per step, the least of a few runs
+    fp64  iterations[33];    // per step and moving body, the last one over all bodies
+    fp64  creep[32];         // how far the zone's bodies moved at most after 6 s, mm
+    fp64  depth, gap;        // the deepest overlap and widest joint gap after 6 s, mm
+    vec3 *at;                // each body's place, frame by frame
+  };
+
+  const fp64 mixed_seconds = 10, mixed_rest = 6;
+
+  // joint_gap_mm without the springs, which are meant to stretch.
+  fp64 stiff_gap_mm( const sim &s ) {
+    fp64 most = 0;
+    for( uint32 i = 0; i < s.j.count; ++i ) {
+      const joint &j = s.j.items[i];
+      const body  &a = s.w.bodies[j.a];
+      const body  &b = s.w.bodies[j.b];
+      if( j.hertz == 0 ) {
+        const vec3 at_a = a.position + rotate( j.local_a, a.rotation );
+        const vec3 at_b = b.position + rotate( j.local_b, b.rotation );
+        most            = std::fmax( most, 1000 * len( at_a - at_b ) );
+      }
+    }
+    return most;
+  }
+
+  mixed_run run_mixed_once(
+    solver_kind v, uint32 iterations, fp64 stop_at, uint32 times, mem::growing_arena &keep
+  ) {
+    const avbd_options saved  = avbd_overrides;
+    solver_now                = v;
+    mode                      = modes[0];
+    avbd_overrides.iterations = iterations;
+    avbd_overrides.stop_at    = stop_at;
+    if( stop_at == 0 ) {
+      avbd_overrides.free_stop_at = 0;
+    }
+    const uint32 total        = steps_of( mixed_seconds );
+    mixed_run    r            = {};
+    r.at                      = keep.push_array<vec3>( usize( total ) * mixed_bodies );
+    for( uint32 n = 0; n < times; ++n ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+        scratch( 1 << 20, 1 << 20, 1ull << 30 );
+      sim s = make_sim( mixed_bodies, mixed_contacts, manifold_kind_face, arena );
+      apply_mode( s );
+      scene_mixed( s, arena, scratch );
+      for( uint32 z = 0; z < 32; ++z ) {
+        r.creep[z] = 0;
+      }
+      r.depth = r.gap = 0;
+      const vec3 *rest = r.at + usize( steps_of( mixed_rest ) - 1 ) * mixed_bodies;
+      for( uint32 f = 0; f < total; ++f ) {
+        step( s, scratch );
+        for( uint32 i = 0; i < s.w.count; ++i ) {
+          r.at[usize( f ) * mixed_bodies + i] = s.w.bodies[i].position;
+        }
+        if( f < steps_of( mixed_rest ) ) {
+          continue;
+        }
+        r.gap                 = std::fmax( r.gap, stiff_gap_mm( s ) );
+        const contact_set &cs = s.c[s.current];
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          r.depth = std::fmax( r.depth, depth_mm( s, cs.items[i].a, cs.items[i].b ) );
+        }
+        for( uint32 z = 0; z < mixed_zone_count; ++z ) {
+          for( uint32 i = mixed_zones[z].from; i < mixed_zones[z].to; ++i ) {
+            r.creep[z] = std::fmax( r.creep[z], 1000 * len( s.w.bodies[i].position - rest[i] ) );
+          }
+        }
+      }
+      r.ms       = n == 0 ? solver_ms( s ) : std::fmin( r.ms, solver_ms( s ) );
+      fp64 all   = 0, bodies = 0;
+      for( uint32 z = 0; z < mixed_zone_count; ++z ) {
+        fp64 sum = 0, moving = 0;
+        for( uint32 i = mixed_zones[z].from; i < mixed_zones[z].to; ++i ) {
+          sum += fp64( s.avbd_carried.solves[i] ) / total;
+          moving += is_static( s.w.bodies[i] ) ? 0 : 1;
+        }
+        r.iterations[z] = sum / moving;
+        all += sum;
+        bodies += moving;
+      }
+      r.iterations[mixed_zone_count] = all / bodies;
+    }
+    avbd_overrides = saved;
+    return r;
+  }
+
+  // Fixed iterations against stopping early in the mixed scene.
+  void run_mixed() {
+    struct mixed_setup {
+      const char *name;
+      solver_kind solver;
+      uint32      iterations;
+      bool        stops;   // groups early, by the options' tolerance (stopat=X)
+      uint32      like;    // the setup with the same cap that never stops early
+    };
+    const mixed_setup setups[] = {
+      { "soft step", solver_soft, 4, false, 0 }, { "4", solver_avbd, 4, false, 1 },
+      { "4, stops", solver_avbd, 4, true, 1 },   { "5", solver_avbd, 5, false, 3 },
+      { "5, stops", solver_avbd, 5, true, 3 },   { "6", solver_avbd, 6, false, 5 },
+      { "6, stops", solver_avbd, 6, true, 5 },   { "10", solver_avbd, 10, false, 7 },
+      { "10, stops", solver_avbd, 10, true, 7 },
+    };
+    const uint32       count = sizeof( setups ) / sizeof( setups[0] );
+    mixed_run          runs[count];
+    mem::growing_arena keep( 1 << 20, 1 << 20, 1ull << 32 );
+    for( uint32 k = 0; k < count; ++k ) {
+      const fp64 stop_at = setups[k].stops ? avbd_overrides.stop_at : 0;
+      runs[k] =
+        run_mixed_once( setups[k].solver, setups[k].iterations, stop_at, quick ? 1 : 3, keep );
+    }
+    const uint32 total = steps_of( mixed_seconds );
+    std::printf(
+      "\n### Everything at once\n\n%u things of every kind in one world for %.0f s, with a fixed "
+      "count of iterations and with groups of touching bodies stopping early under the same cap. "
+      "Solver ms per step, the least of %u runs. Iterations: per moving body and step. Overlap, "
+      "joint gap: the largest after %.0f s, mm. Easy, hard moved: the mean distance over the run "
+      "between the bodies here and with the same cap and no early stop, mm. Lower is better.\n\n"
+      "| iterations | solver ms | iterations used | overlap mm | joint gap mm | easy moved mm | hard "
+      "moved mm |\n|---|---:|---:|---:|---:|---:|---:|\n",
+      mixed_zones[mixed_zone_count - 1].to - 1, mixed_seconds, quick ? 1 : 3, mixed_rest
+    );
+    for( uint32 k = 0; k < count; ++k ) {
+      const mixed_run &r = runs[k], &like = runs[setups[k].like];
+      fp64             off[2] = { 0, 0 }, bodies[2] = { 0, 0 };
+      for( uint32 z = 0; z < mixed_zone_count; ++z ) {
+        const mixed_zone &q = mixed_zones[z];
+        bodies[q.hard] += fp64( q.to - q.from ) * total;
+        for( uint32 f = 0; f < total; ++f ) {
+          for( uint32 i = q.from; i < q.to; ++i ) {
+            const usize at = usize( f ) * mixed_bodies + i;
+            off[q.hard] += 1000 * len( r.at[at] - like.at[at] );
+          }
+        }
+      }
+      std::printf(
+        "| %s | %.3f | %.2f | %.2f | %.2f | %.3f | %.3f |\n", setups[k].name, r.ms,
+        r.iterations[mixed_zone_count], r.depth, r.gap, off[0] / bodies[0], off[1] / bodies[1]
+      );
+    }
+    for( uint32 table = 0; table < 2; ++table ) {
+      std::printf(
+        table == 0 ? "\nIterations used per body and step.\n\n| group |" :
+                     "\nHow far a body of the group moved at most after 6 s, mm (0 is best for what "
+                     "should lie still).\n\n| group |"
+      );
+      for( uint32 k = 1 - table; k < count; ++k ) {
+        std::printf( " %s |", setups[k].name );
+      }
+      std::printf( "\n|---|" );
+      for( uint32 k = 1 - table; k < count; ++k ) {
+        std::printf( "---:|" );
+      }
+      std::printf( "\n" );
+      for( uint32 z = 0; z < mixed_zone_count; ++z ) {
+        std::printf( "| %s |", mixed_zones[z].name );
+        for( uint32 k = 1 - table; k < count; ++k ) {
+          std::printf( " %.3g |", table == 0 ? runs[k].iterations[z] : runs[k].creep[z] );
         }
         std::printf( "\n" );
       }
@@ -1695,10 +2079,11 @@ namespace {
     { "a chain of 20 links, the end 1000 times heavier", watch_joints, 0, false },
     { "a pyramid of 20 rows leaning 50 mm out", watch_rest, 15, true },
     { "a pyramid of 30 rows leaning 50 mm out", watch_rest, 15, true },
+    { "things of every kind in one world", watch_moving, 10, true },
   };
 
   const uint32 watch_piles = 11, watch_tip_one = 22, watch_tip_three = 23,
-               watch_lean_20 = 37, watch_lean_30 = 38;
+               watch_lean_20 = 37, watch_lean_30 = 38, watch_mixed = 39;
 
   // The scene's bodies, in the order of watch_scenes.
   void set_watch_scene( sim &s, uint32 k, mem::arena_ref arena, mem::arena_ref scratch ) {
@@ -1827,6 +2212,9 @@ namespace {
           }
         }
       } break;
+      case watch_mixed: {
+        scene_mixed( s, arena, scratch );
+      } break;
       default: {
         scene_chain( s, 20, 1000, scratch );
       } break;
@@ -1885,6 +2273,13 @@ namespace {
       { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
       { "10 iterations, slop", solver_avbd, manifold_kind_face, 1, 60, false, true },
     };
+    // the mixed scene has too many bodies for all the runs
+    const watch_run mixed[] = {
+      { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
+      { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
+      { "default", solver_avbd, manifold_kind_face, 0, 60, false },
+      { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
+    };
     const watch_run joints[] = {
       { "fine: AVBD at 960 Hz", solver_avbd, manifold_kind_face, 0, 960, false, true },
       { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
@@ -1894,6 +2289,7 @@ namespace {
       { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
     };
     const char        *groups[3]  = { "At rest", "Sliding, rolling, tipping", "Joints and springs" };
+    const char        *all_group  = "Everything at once"; // playback.html opens on this one
     const avbd_options saved      = avbd_overrides;
     const fp64         saved_rate = step_rate;
     const contact_mode saved_mode = mode;
@@ -1902,7 +2298,10 @@ namespace {
         continue;
       }
       const watch_scene &w = watch_scenes[k];
-      std::fprintf( rec.file, "scene %u %s|%s\n", rec.seen - 1, groups[w.kind], w.name );
+      std::fprintf(
+        rec.file, "scene %u %s|%s\n", rec.seen - 1, k == watch_mixed ? all_group : groups[w.kind],
+        w.name
+      );
       if( w.above ) {
         std::fprintf( rec.file, "above\n" );
       }
@@ -1911,9 +2310,11 @@ namespace {
       }
       const bool       hung  = w.kind == watch_joints;
       const bool       leans = k == watch_lean_20 || k == watch_lean_30;
-      const watch_run *runs  = hung ? joints : leans ? leaning : contacts;
+      const bool       all   = k == watch_mixed;
+      const watch_run *runs  = hung ? joints : leans ? leaning : all ? mixed : contacts;
       const uint32     count = hung  ? sizeof( joints ) / sizeof( joints[0] ) :
                                leans ? sizeof( leaning ) / sizeof( leaning[0] ) :
+                               all   ? sizeof( mixed ) / sizeof( mixed[0] ) :
                                        sizeof( contacts ) / sizeof( contacts[0] );
       for( uint32 i = 0; i < count; ++i ) {
         const watch_run   &r = runs[i];
@@ -1926,12 +2327,14 @@ namespace {
         if( r.ten ) {
           avbd_overrides.iterations      = 10;
           avbd_overrides.free_iterations = 4;
+          avbd_overrides.stop_at = avbd_overrides.free_stop_at = 0;
         }
         if( r.euler ) {
           avbd_overrides.free_iterations = 0;
           avbd_overrides.tree_solve = avbd_overrides.touch_bdf2 = false;
         }
-        sim s = k == 1 || leans ? make_sim( 512, 8192, r.kind, arena ) :
+        sim s = all ? make_sim( mixed_bodies, mixed_contacts, r.kind, arena ) :
+                k == 1 || leans ? make_sim( 512, 8192, r.kind, arena ) :
                                   make_sim( 64, 1024, r.kind, arena );
         apply_mode( s );
         set_watch_scene( s, k, arena, scratch );
@@ -2097,6 +2500,7 @@ namespace {
       overrides.substeps = n;
     } else {
       avbd_overrides.iterations = n;
+      avbd_overrides.stop_at = avbd_overrides.free_stop_at = 0;
       // free joint trees too, or the count would say nothing about the chain
       if( avbd_overrides.free_iterations > 0 ) {
         avbd_overrides.free_iterations = n;
@@ -2258,6 +2662,7 @@ namespace {
     for( int i = 0; i < 6; ++i ) {
       avbd_options o = avbd_overrides;
       o.iterations   = counts[i];
+      o.stop_at = o.free_stop_at = 0;
       if( o.free_iterations > 0 ) {
         o.free_iterations = counts[i];
       }
@@ -2282,7 +2687,7 @@ namespace {
   }
 
   // The scenes' names; every other argument is an option.
-  const char *scene_names[] = { "watch", "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
+  const char *scene_names[] = { "watch", "mixed", "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
                                 "slope",  "slide",  "whirl",   "tip",   "roll",   "hinge",
                                 "spring", "piles",  "overlap", "bounce", "hulls",
                                 "rows",   "params", "sweep",   "fair" };
@@ -2414,6 +2819,12 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "damping=", 8 ) == 0 ) {
       overrides.contact_damping = std::atof( argv[i] + 8 );
+    }
+    if( std::strncmp( argv[i], "stopat=", 7 ) == 0 ) {
+      avbd_overrides.stop_at = 1e-3 * std::atof( argv[i] + 7 );
+    }
+    if( std::strncmp( argv[i], "freestopat=", 11 ) == 0 ) {
+      avbd_overrides.free_stop_at = 1e-3 * std::atof( argv[i] + 11 );
     }
     if( std::strcmp( argv[i], "notwist" ) == 0 ) {
       overrides.twist = false;
@@ -2948,6 +3359,11 @@ int main( int argc, char **argv ) {
       record_touch();
     } else if( std::strcmp( argv[i], "touch" ) == 0 ) {
       run_touch();
+    }
+  }
+  for( int i = 1; i < argc; ++i ) {
+    if( std::strcmp( argv[i], "mixed" ) == 0 ) {
+      run_mixed();
     }
   }
   for( int i = 1; i < argc; ++i ) {
