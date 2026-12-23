@@ -7,9 +7,9 @@
 // body's tail padding to mat3's alignment depends on the CPU level; MSVC warns about it.
 #pragma warning( disable : 4324 )
 #endif
-// The test world: bodies with their shapes and mass properties, gravity, and the integration of
-// velocities and poses (solver plan, step 2, decisions 0.3). The solver cores read and write the
-// bodies; nothing here knows about contacts.
+// The test world, all that the solvers share: bodies with their shapes and mass properties, joints,
+// contacts and gravity (solver plan, step 2, decision 0.3; step 5), and the integration of
+// velocities and poses.
 
 namespace solver {
   using namespace styx;
@@ -42,12 +42,96 @@ namespace solver {
   // Static for good: no mass and not asleep.
   inline bool is_static( const body &b ) { return b.inverse_mass == 0 && !b.asleep; }
 
-  struct world {
-    body  *bodies;
+  // A ball joint, or with `hinge` a hinge: the ball's anchors plus two rows keeping the bodies'
+  // axes aligned, and an optional limit on the angle about the axis (Box3D's revolute joint).
+  struct joint {
+    uint32 a, b;
+    vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
+    vec3   impulse;          // carried from step to step
+    bool   hinge;
+    vec3   axis_a, axis_b; // the hinge axis in each body's frame
+    vec3   perp_a[2];      // two perpendiculars of the axis in A's frame
+    vec3   ref_a, ref_b;   // a perpendicular in each frame, the same in the world at angle 0
+    bool   limit;
+    fp64   lower, upper; // the angle's bounds, radians
+    // carried: the soft step's alignment impulses (x, y) and its limits' (lower, upper)
+    vec3 hinge_impulse;
+    fp64 lower_impulse, upper_impulse;
+    // a soft row (decision 0.8): with hertz above 0 the anchors are joined by a spring of that
+    // frequency and damping ratio, which the bodies' mass can overpower, instead of held
+    fp64 hertz, damping_ratio;
+  };
+
+  struct joint_set {
+    joint *items;
     uint32 count;
     uint32 capacity;
-    vec3   gravity;
-    uint8 *jointed; // per pair a * capacity + b, both ways: joined directly, so never colliding
+    uint32 bodies;
+    uint8 *joined; // per pair a * bodies + b, both ways: joined directly, so never colliding
+  };
+
+  constexpr uint32 no_contact = 0xFFFFFFFFu;
+  constexpr uint8  no_point   = 0xFF;
+
+  // What a contact gave: the soft step's impulses, per substep. The friction is a world vector, so
+  // it carries over a change of tangents; the twist is about the normal, the rolling resistance a
+  // world vector across it.
+  struct contact_impulse {
+    fp64 normal[4]; // per point
+    vec3 friction;
+    fp64 twist;
+    vec3 rolling;
+  };
+
+  inline contact_impulse no_impulse() {
+    return contact_impulse{ { 0, 0, 0, 0 }, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ) };
+  }
+
+  struct contact_pair {
+    uint32           a, b;                   // body indices
+    manifold_res     m;                      // its normal from B towards A
+    manifold_history h;                      // for next frame's manifold
+    vec3             local_a[4], local_b[4]; // the points in A's and B's own frames
+    vec3             normal_b;               // the normal in B's frame
+    contact_impulse  impulse;
+    uint32           from;          // the same pair in last_contacts, or no_contact
+    uint8            from_point[4]; // the point there that each point continues, or no_point
+  };
+
+  struct contact_set {
+    contact_pair *items;
+    uint32        count;
+    uint32        capacity;
+    uint32       *slot; // per pair a * bodies + b ( a < b ): its index in items, or no_contact
+    uint32        bodies;
+    fp64          reach; // how far apart its points may be (contact_options)
+  };
+
+  inline contact_set make_contact_set( uint32 capacity, uint32 bodies, mem::arena_ref arena ) {
+    contact_set s;
+    s.items    = arena.push_array<contact_pair>( capacity );
+    s.count    = 0;
+    s.capacity = capacity;
+    s.bodies   = bodies;
+    s.reach    = 0;
+    s.slot     = arena.push_array<uint32>( usize( bodies ) * bodies );
+    for( usize i = 0; i < usize( bodies ) * bodies; ++i ) {
+      s.slot[i] = no_contact;
+    }
+    return s;
+  }
+
+  // All that the solvers share. A solver reads the bodies, the joints and the contacts, and changes
+  // the bodies' poses and velocities and the impulses; what else it keeps from step to step is
+  // its own (avbd_state).
+  struct world {
+    body       *bodies;
+    uint32      count;
+    uint32      capacity;
+    vec3        gravity;
+    joint_set   joints;
+    contact_set contacts, last_contacts; // the latest search's (contacts.h) and the one before's
+    uint64      searches;                // how many there were: tells a solver whether it was away
   };
 
   // Whether a row between a and b has nothing to move: both static or asleep.
@@ -55,16 +139,23 @@ namespace solver {
     return w.bodies[a].inverse_mass == 0 && w.bodies[b].inverse_mass == 0;
   }
 
-  inline world make_world( uint32 capacity, mem::arena_ref arena ) {
+  inline world make_world( uint32 capacity, uint32 contacts, mem::arena_ref arena ) {
     world w;
-    w.bodies   = arena.push_array<body>( capacity );
-    w.count    = 0;
-    w.capacity = capacity;
-    w.gravity  = vec3( 0, -10, 0 );
-    w.jointed  = arena.push_array<uint8>( usize( capacity ) * capacity );
+    w.bodies          = arena.push_array<body>( capacity );
+    w.count           = 0;
+    w.capacity        = capacity;
+    w.gravity         = vec3( 0, -10, 0 );
+    w.joints.items    = arena.push_array<joint>( capacity );
+    w.joints.count    = 0;
+    w.joints.capacity = capacity;
+    w.joints.bodies   = capacity;
+    w.joints.joined   = arena.push_array<uint8>( usize( capacity ) * capacity );
     for( usize i = 0; i < usize( capacity ) * capacity; ++i ) {
-      w.jointed[i] = 0;
+      w.joints.joined[i] = 0;
     }
+    w.contacts      = make_contact_set( contacts, capacity, arena );
+    w.last_contacts = make_contact_set( contacts, capacity, arena );
+    w.searches      = 0;
     return w;
   }
 

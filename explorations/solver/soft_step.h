@@ -1,5 +1,5 @@
 #pragma once
-#include "contacts.h"
+#include "joints.h"
 // The soft step, as Box3D has it (Box2D v3's carried to 3D; solver plan, step 2, decision 0.6):
 // per step, prepare the rows with anchors, normals and tangents fixed for the step, then
 // substeps of integrating velocities, warm starting, one biased pass on normals, integrating
@@ -29,7 +29,6 @@ namespace solver {
     // normal impulses by their distance from the friction centre (as the twist's); 0 off
     fp64 rolling = 0;
     fp64 slop    = 0;
-    fp64 reach   = speculative; // the contact source's reach, also for the friction centre
   };
 
   // A spring as Box2D makes it from a frequency and a damping ratio for a substep of h.
@@ -48,108 +47,6 @@ namespace solver {
     const fp64 a2    = h * omega * a1;
     const fp64 a3    = 1 / ( 1 + a2 );
     return softness{ omega / a1, a2 * a3, a3 };
-  }
-
-  inline vec3 any_perpendicular( const vec3 &n ) {
-    const vec3 t = std::fabs( n.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
-    const vec3 u = cross( n, t );
-    return u / len( u );
-  }
-
-  // A ball joint, or with `hinge` a hinge: the ball's anchors plus two rows keeping the bodies'
-  // axes aligned, and an optional limit on the angle about the axis (Box3D's revolute joint).
-  struct joint {
-    uint32 a, b;
-    vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
-    vec3   impulse;          // carried from step to step
-    bool   hinge;
-    vec3   axis_a, axis_b; // the hinge axis in each body's frame
-    vec3   perp_a[2];      // two perpendiculars of the axis in A's frame
-    vec3   ref_a, ref_b;   // a perpendicular in each frame, the same in the world at angle 0
-    bool   limit;
-    fp64   lower, upper; // the angle's bounds, radians
-    // carried: the soft step's alignment impulses (x, y) and its limits' (lower, upper)
-    vec3 hinge_impulse;
-    fp64 lower_impulse, upper_impulse;
-    // a soft row (decision 0.8): with hertz above 0 the anchors are joined by a spring of that
-    // frequency and damping ratio, which the bodies' mass can overpower, instead of held
-    fp64 hertz, damping_ratio;
-  };
-
-  struct joint_set {
-    joint *items;
-    uint32 count;
-    uint32 capacity;
-  };
-
-  inline joint_set make_joint_set( uint32 capacity, mem::arena_ref arena ) {
-    joint_set s;
-    s.items    = arena.push_array<joint>( capacity );
-    s.count    = 0;
-    s.capacity = capacity;
-    return s;
-  }
-
-  // Joins a and b at the world point p.
-  inline void add_joint( joint_set &s, const world &w, uint32 a, uint32 b, const vec3 &p ) {
-    joint j;
-    j.a       = a;
-    j.b       = b;
-    j.local_a = rotate( p - w.bodies[a].position, conj( w.bodies[a].rotation ) );
-    j.local_b = rotate( p - w.bodies[b].position, conj( w.bodies[b].rotation ) );
-    j.impulse = vec3( 0, 0, 0 );
-    j.hinge   = false;
-    j.limit   = false;
-    j.lower = j.upper = 0;
-    j.hinge_impulse   = vec3( 0, 0, 0 );
-    j.lower_impulse = j.upper_impulse = 0;
-    j.hertz = j.damping_ratio = 0;
-    s.items[s.count++]        = j;
-    // neighbours overlap at the joint, so they never collide with each other
-    w.jointed[usize( a ) * w.capacity + b] = 1;
-    w.jointed[usize( b ) * w.capacity + a] = 1;
-  }
-
-  // Joins a and b at the world point p by a spring of `hertz` and damping ratio `zeta` (a soft
-  // ball joint of rest length 0).
-  inline void add_spring(
-    joint_set &s, const world &w, uint32 a, uint32 b, const vec3 &p, fp64 hertz, fp64 zeta
-  ) {
-    add_joint( s, w, a, b, p );
-    s.items[s.count - 1].hertz         = hertz;
-    s.items[s.count - 1].damping_ratio = zeta;
-  }
-
-  // Hinges a and b at the world point p about the world axis, its angle 0 as they are now; with
-  // `limit` the angle is held within lower and upper (radians).
-  inline void add_hinge(
-    joint_set &s, const world &w, uint32 a, uint32 b, const vec3 &p, const vec3 &axis, bool limit,
-    fp64 lower, fp64 upper
-  ) {
-    add_joint( s, w, a, b, p );
-    joint     &j  = s.items[s.count - 1];
-    const quat qa = conj( w.bodies[a].rotation ), qb = conj( w.bodies[b].rotation );
-    const vec3 n  = norm( axis );
-    const vec3 p1 = any_perpendicular( n );
-    const vec3 p2 = cross( n, p1 );
-    j.hinge       = true;
-    j.axis_a      = rotate( n, qa );
-    j.axis_b      = rotate( n, qb );
-    j.perp_a[0]   = rotate( p1, qa );
-    j.perp_a[1]   = rotate( p2, qa );
-    j.ref_a       = rotate( p1, qa );
-    j.ref_b       = rotate( p1, qb );
-    j.limit       = limit;
-    j.lower       = lower;
-    j.upper       = upper;
-  }
-
-  // The hinge's angle about its axis now, radians.
-  inline fp64 hinge_angle( const world &w, const joint &j ) {
-    const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
-    const vec3 n  = rotate( j.axis_a, qa );
-    const vec3 ra = rotate( j.ref_a, qa ), rb = rotate( j.ref_b, qb );
-    return std::atan2( dot( cross( ra, rb ), n ), dot( ra, rb ) );
   }
 
   struct row_point {
@@ -248,8 +145,9 @@ namespace solver {
     const world &w, const contact_pair &c, const soft_options &o, const softness &soft,
     const softness &static_soft
   ) {
-    const body &ba = w.bodies[c.a];
-    const body &bb = w.bodies[c.b];
+    const body &ba    = w.bodies[c.a];
+    const body &bb    = w.bodies[c.b];
+    const fp64  reach = w.contacts.reach;
     contact_row r;
     r.a           = c.a;
     r.b           = c.b;
@@ -275,14 +173,13 @@ namespace solver {
       const fp64 k_n =
         ba.inverse_mass + bb.inverse_mass + dot( q.turn_a, q.spin_a ) + dot( q.turn_b, q.spin_b );
       q.normal_mass        = k_n > 0 ? 1 / k_n : 0;
-      q.normal_impulse     = o.warm_start ? c.impulse[k].normal : 0;
+      q.normal_impulse     = o.warm_start ? c.impulse.normal[k] : 0;
       q.max_normal_impulse = 0;
       q.relative_velocity  = speed_along( ba, bb, n, q.turn_a, q.turn_b );
       q.separation         = mp.distance;
       // Box3D's weight: points far into the speculative band count less
-      const fp64 wt =
-        o.reach > 0 ? std::fmin( std::fmax( 2 - mp.distance / o.reach, 0.0 ), 1.0 ) : 1;
-      centre = centre + q.anchor_a * wt;
+      const fp64 wt = reach > 0 ? std::fmin( std::fmax( 2 - mp.distance / reach, 0.0 ), 1.0 ) : 1;
+      centre        = centre + q.anchor_a * wt;
       weights += wt;
     }
     const vec3 centre_a = weights > 0 ? centre / weights : r.p[0].anchor_a;
@@ -313,14 +210,14 @@ namespace solver {
     r.tangent_mass[0][1]  = -kk[0][1] * id;
     r.tangent_mass[1][0]  = -kk[1][0] * id;
     r.tangent_mass[1][1]  = kk[0][0] * id;
-    const vec3 fi         = o.warm_start ? c.friction_impulse : vec3( 0, 0, 0 );
+    const vec3 fi         = o.warm_start ? c.impulse.friction : vec3( 0, 0, 0 );
     r.friction_impulse[0] = dot( fi, r.t1 );
     r.friction_impulse[1] = dot( fi, r.t2 );
     r.twist_a             = ba.inverse_inertia * n;
     r.twist_b             = bb.inverse_inertia * n;
     const fp64 kt         = dot( n, r.twist_a ) + dot( n, r.twist_b );
     r.twist_mass          = kt > 0 ? 1 / kt : 0;
-    r.twist_impulse       = o.warm_start ? c.twist_impulse : 0;
+    r.twist_impulse       = o.warm_start ? c.impulse.twist : 0;
     for( int i = 0; i < 2; ++i ) {
       r.rolling_mass[i] = 0;
       if( o.rolling > 0 ) {
@@ -329,7 +226,7 @@ namespace solver {
         r.rolling_mass[i] = kr > 0 ? 1 / kr : 0;
       }
     }
-    r.rolling_impulse = o.warm_start && o.rolling > 0 ? c.rolling_impulse : vec3( 0, 0, 0 );
+    r.rolling_impulse = o.warm_start && o.rolling > 0 ? c.impulse.rolling : vec3( 0, 0, 0 );
     return r;
   }
 
@@ -669,15 +566,11 @@ namespace solver {
     apply_impulse( ba, bb, r.arm_a, r.arm_b, impulse );
   }
 
-  struct step_times {
-    fp64 solver_seconds;
-  };
-
   // One step of dt over the world, its contacts and joints; the contacts' and joints' impulses
   // are stored back for the next step. Rows and deltas in scratch, given back after.
-  inline void soft_step(
-    world &w, contact_set &cs, joint_set &js, fp64 dt, const soft_options &o, mem::arena_ref scratch
-  ) {
+  inline void soft_step( world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch ) {
+    contact_set &cs   = w.contacts;
+    joint_set   &js   = w.joints;
     const usize  mark = scratch.pos();
     const uint32 n    = o.substeps;
     const fp64   h = dt / n, inv_h = 1 / h;
@@ -775,12 +668,12 @@ namespace solver {
     for( uint32 i = 0; i < rc; ++i ) {
       contact_pair &c = cs.items[source[i]];
       for( uint32 k = 0; k < rows[i].count; ++k ) {
-        c.impulse[k].normal = rows[i].p[k].normal_impulse;
+        c.impulse.normal[k] = rows[i].p[k].normal_impulse;
       }
-      c.friction_impulse =
+      c.impulse.friction =
         rows[i].t1 * rows[i].friction_impulse[0] + rows[i].t2 * rows[i].friction_impulse[1];
-      c.twist_impulse   = rows[i].twist_impulse;
-      c.rolling_impulse = rows[i].rolling_impulse;
+      c.impulse.twist   = rows[i].twist_impulse;
+      c.impulse.rolling = rows[i].rolling_impulse;
     }
     for( uint32 i = 0; i < jc; ++i ) {
       joint &j        = js.items[jsource[i]];

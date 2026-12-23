@@ -100,11 +100,13 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 
 | File | Holds |
 |---|---|
-| `world.h` | bodies (pose, velocities, mass and inertia from `shape_mass_properties`), gravity, the integration and the implicit gyroscopic step |
-| `contacts.h` | the contact pairs: a bounding-sphere prefilter, the face or cap manifold with its history, the speculative reach, and matching each point to last frame's, carrying both solvers' state per point |
+| `world.h` | all that the solvers share: bodies (pose, velocities, mass and inertia from `shape_mass_properties`), joints, contacts with their impulses, and gravity; the integration and the implicit gyroscopic step |
+| `joints.h` | making ball joints, springs and hinges |
+| `contacts.h` | the contact pairs: a bounding-sphere prefilter, the face or cap manifold with its history, the speculative reach, and matching each point to last frame's |
 | `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, a ball joint, a spring and a hinge with limits |
-| `avbd.h` | AVBD: contact, ball-joint, spring and hinge rows, the per-body 6x6 solve and the joint tree's, BDF2 and the energy given back, the dual pass, colouring, warm starting, and its three parameter sets |
-| `scenes.h` | the solver kind and the stepping; the scenes: a stack, a pyramid, a chain, a light box under a heavy one, a slope, a bounce, and hulls stacked and in rows |
+| `avbd.h` | AVBD: its own memory from step to step, contact, ball-joint, spring and hinge rows, the per-body 6x6 solve and the joint tree's, BDF2 and the energy given back, the dual pass, colouring, warm starting, and its three parameter sets |
+| `solve_step.h` | the solvers' calls on the shared world: AVBD's step (its memory brought up to date, the projection, the solve), and one that runs either solver by its kind |
+| `scenes.h` | the stepping of a scene; the scenes: a stack, a pyramid, a chain, a light box under a heavy one, a slope, a bounce, and hulls stacked and in rows |
 | `sleep.h` | islands by union-find over contact points and joints, and sleep: an island slow for 0.5 s made static to the cores until an awake body joins it |
 | `project.h` | overlaps projected apart before AVBD's step: levelled from the statics, a share of each overlap by position, and the speed gained inside taken back; for jointed bodies together with their joints, whose errors it takes away too |
 | `chain_truth.h` | the exact motion of hanging chains, with or without branches, and its checks against known results |
@@ -2159,38 +2161,44 @@ fixed, above. The chain on springs with an end 100 times heavier ended at a gap 
 
 ## The component map
 
-What the second core showed about the boundaries of the solver plan's decision 0.10:
+The two solvers share one world and can be called on it in turn:
 
-```
-world          held: bodies, poses, mass and inertia are shared as they are
-contact source held: find_contacts and both manifolds unchanged
-matching       leaked: the per-point record carries both solvers' fields (point_impulse)
-rows           split: each core has its own row types; the joint's definition sits in soft_step.h
-solver core    held: one switch on the solver kind in step()
-carried state  per solver: per point (in the matching), per joint and per body (AVBD's state)
-integration    per core: the soft step integrates in world.h, AVBD in its own solve
-stabilisation  per core: the soft step's soft bias against AVBD's alpha
-restitution    a pass after either core: the same Box2D pass, on impulses after the soft step's
-               substeps and on velocities from poses after AVBD's solve
-scheduling     AVBD's: colours of bodies; the soft step has no order of its own yet
-islands        held: shared by both cores, outside them; a sleeping body is static to the
-               cores, which only skip rows between two bodies without mass
-projection     before a core, outside it, on the contacts, joints and poses; AVBD's only, as the
-               soft step's soft contacts need their overlap
-row kinds      per core, one switch each: contact points, a manifold's friction, rolling, ball
-               joint, hinge (two alignments and a limit side), and a spring as a soft ball
+```cpp
+find_contacts( w, contacts, scratch );
+const uint32 *island = wake_islands( w, scratch );
+soft_step( w, dt, soft_options, scratch );              // either this
+avbd_step( w, avbd_state, dt, avbd_options, scratch );  // or this
+sleep_islands( w, island, dt, sleep, scratch );
 ```
 
-Step 4 added kinds of row without touching the boundaries: each core grew its own case for the
-hinge, the rolling row and the spring, from a joint record they share. AVBD's carried state grew
-the same way (a multiplier and stiffness per row kind), so the opaque per-point record the
-matching should carry would now also hold the friction centre's anchors and the rolling row's.
+What is shared, and what each solver has for itself:
 
-The matching should carry an opaque record per point that each core defines, rather than a struct
-with every core's fields. The joint's anchors belong to a joints component both cores read, not
-to the soft step. Integration, stabilisation and restitution don't separate from the core in AVBD,
-whose step is one position-level solve, so they are better seen as each core's options than as
-components of their own.
+```
+world          shared: bodies with poses, mass and inertia, joints, contacts, impulses, gravity
+contact source shared: find_contacts, either manifold, and its options with the reach
+matching       shared: each contact and point says which one of the last search it continues, and
+               a solver fetches what it kept by that
+islands        shared, outside the solvers: a sleeping body is static to them, and they only skip
+               rows between two bodies without mass
+memory         AVBD's own (avbd_state): multipliers, stiffnesses, sticking anchors, last moves. The
+               soft step keeps nothing but the world's impulses
+rows           each solver's own types and kinds: contact points, a manifold's friction, rolling,
+               ball joint, hinge (two alignments and a limit side), and a spring as a soft ball
+projection     inside AVBD's step; the soft step's soft contacts need their overlap
+integration    the soft step's in world.h, AVBD's in its solve
+stabilisation  the soft step's soft bias against AVBD's alpha
+restitution    the same Box2D pass in both, on impulses after the soft step's substeps and on
+               velocities from poses after AVBD's solve
+scheduling     AVBD's colours of bodies; the soft step has no order of its own yet
+```
+
+The world counts its contact searches, and AVBD's memory holds the count it last ran at. When it has
+missed one, another solver ran in between and what it remembers is of another motion, so it starts
+anew. The impulses are still the soft step's own, per substep, so a change of solver starts cold and
+gives the pile a jolt.
+
+Integration, stabilisation and restitution don't separate from the solve in AVBD, whose step is one
+position-level solve, so they are options of each solver rather than components of their own.
 
 ---
 

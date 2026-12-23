@@ -2,11 +2,14 @@
 // world split along the solver's components, and on it the soft step of Box2D v3 and Box3D as the
 // baseline. Every scene runs with the face manifold and the cap manifold.
 //
-//   world.h      bodies, gravity, integration of velocities and poses
+//   world.h      what the solvers share: bodies, joints, contacts, gravity
+//   joints.h     making joints
 //   contacts.h   the contact source (every pair, face or cap manifold) and the matching of points
 //   soft_step.h  the soft step's rows (contact normals, friction at the centre, twist,
 //                restitution, ball joints) and core
-//   avbd.h       AVBD's rows (contact points, ball joints) and core (solver plan, step 3)
+//   avbd.h       AVBD's memory, rows and core (solver plan, step 3)
+//   project.h    overlaps projected apart before AVBD's solve
+//   solve_step.h the solvers' calls on the shared world
 //   scenes.h     the scenes, and the simulation that steps them
 //   chain_truth.h  the exact motion of the hanging chain, to compare the solvers against
 //   record.h     the recordings playback.py turns into a page
@@ -58,7 +61,8 @@ namespace {
   // soft step, iterations=N, params=..., post and the rest for AVBD.
   soft_options    overrides;
   avbd_options    avbd_overrides;
-  project_options project_overrides;
+  contact_options contact_overrides;
+  bool            project_soft = false; // "softproject": overlaps projected before it too
 
   // The solver cores the run compares, and the one running now.
   const solver_kind solvers[2]   = { solver_soft, solver_avbd };
@@ -68,14 +72,17 @@ namespace {
   fp64 step_rate = 60; // rate=N, steps per second
 
   void apply_mode( sim &s ) {
-    s.options       = overrides;
-    s.dt            = 1 / step_rate;
-    s.options.reach = mode.reach;
-    s.options.slop  = mode.slop;
-    s.solver        = solver_now;
-    s.avbd          = avbd_overrides;
-    s.avbd.slop     = mode.slop;
-    s.project       = project_overrides;
+    const manifold_kind kind = s.contacts.kind;
+    s.dt                     = 1 / step_rate;
+    s.contacts               = contact_overrides;
+    s.contacts.kind          = kind;
+    s.contacts.reach         = mode.reach;
+    s.solver.kind            = solver_now;
+    s.solver.soft            = overrides;
+    s.solver.soft.slop       = mode.slop;
+    s.solver.avbd            = avbd_overrides;
+    s.solver.avbd.slop       = mode.slop;
+    s.project_soft           = project_soft;
   }
 
   // The row's label: the solver, the manifold and the contact mode.
@@ -288,17 +295,15 @@ namespace {
 
   // Everything set_page_run changes, to put back after the runs.
   struct run_settings {
-    solver_kind     solver;
-    contact_mode    contacts;
-    fp64            rate;
-    soft_options    soft;
-    avbd_options    avbd;
-    project_options project;
+    solver_kind  solver;
+    contact_mode contacts;
+    fp64         rate;
+    soft_options soft;
+    avbd_options avbd;
   };
 
   run_settings settings_now() {
-    return run_settings{ solver_now, mode,           step_rate,
-                         overrides,  avbd_overrides, project_overrides };
+    return run_settings{ solver_now, mode, step_rate, overrides, avbd_overrides };
   }
 
   void put_back( const run_settings &s ) {
@@ -307,7 +312,6 @@ namespace {
     step_rate         = s.rate;
     overrides         = s.soft;
     avbd_overrides    = s.avbd;
-    project_overrides = s.project;
   }
 
   // The run's settings on top of the command line's (`from`).
@@ -321,7 +325,7 @@ namespace {
       overrides.hertz_share = r.stiffer ? 0.125 : from.soft.hertz_share;
     } else {
       avbd_overrides.iterations = r.count > 0 ? r.count : from.avbd.iterations;
-      project_overrides.avbd    = r.project && from.project.avbd;
+      avbd_overrides.project.enabled    = r.project && from.avbd.project.enabled;
       if( !r.stops ) {
         avbd_overrides.stop_at = avbd_overrides.free_stop_at = 0;
       }
@@ -455,7 +459,7 @@ namespace {
       const uint32 b =
         add_body( s.w, make_segment( from + along * 0.5, turn, 0.4, 0.1 ), density, scratch );
       s.w.bodies[b].group = 1;
-      add_joint( s.j, s.w, up == truth_anchor ? anchor : anchor + 1 + up, b, from );
+      add_joint( s.w, up == truth_anchor ? anchor : anchor + 1 + up, b, from );
       ends[i] = from + along;
     }
   }
@@ -653,9 +657,9 @@ namespace {
 
   void join_links( sim &s, uint32 a, uint32 b, const vec3 &p ) {
     if( touch_hinges ) {
-      add_hinge( s.j, s.w, a, b, p, vec3( 0, 0, 1 ), false, 0, 0 );
+      add_hinge( s.w, a, b, p, vec3( 0, 0, 1 ), false, 0, 0 );
     } else {
-      add_joint( s.j, s.w, a, b, p );
+      add_joint( s.w, a, b, p );
     }
   }
 
@@ -866,7 +870,7 @@ namespace {
         score.fallen = fallen;
       }
       score.twisted = std::fmax( score.twisted, hinge_error_deg( s ).misaligned );
-      const contact_set &cs = s.c[s.current];
+      const contact_set &cs = s.w.contacts;
       bool               own = false;
       for( uint32 i = 0; i < cs.count && f > steps_of( 0.1 ); ++i ) {
         score.depth = std::fmax( score.depth, depth_mm( s, cs.items[i].a, cs.items[i].b ) );
@@ -1131,7 +1135,7 @@ namespace {
         scratch
       );
       s.w.bodies[post].group = s.w.bodies[bar].group = 2;
-      add_hinge( s.j, s.w, post, bar, p, vec3( 0, 0, 1 ), i >= 2, -pi / 3, pi );
+      add_hinge( s.w, post, bar, p, vec3( 0, 0, 1 ), i >= 2, -pi / 3, pi );
     }
     end_zone( s, "4 bars on hinges, 2 of them with stops", false );
     {
@@ -1144,7 +1148,7 @@ namespace {
           scratch
         );
         s.w.bodies[b].group = 3;
-        add_hinge( s.j, s.w, prev, b, p + vec3( i, 0, 0 ), vec3( 0, 1, 0 ), true, -pi / 4, pi / 4 );
+        add_hinge( s.w, prev, b, p + vec3( i, 0, 0 ), vec3( 0, 1, 0 ), true, -pi / 4, pi / 4 );
         prev = b;
       }
       s.w.bodies[prev].velocity = vec3( 0, 0, 3 );
@@ -1155,7 +1159,7 @@ namespace {
       const uint32 post      = add_body( s.w, make_sphere( p, 0.05 ), 0, scratch );
       const uint32 ball      = add_body( s.w, make_sphere( p, 0.25 ), 1000, scratch );
       s.w.bodies[post].group = s.w.bodies[ball].group = 4;
-      add_spring( s.j, s.w, post, ball, p, i < 2 ? 1 : 5, i % 2 == 0 ? 0.1 : 0.5 );
+      add_spring( s.w, post, ball, p, i < 2 ? 1 : 5, i % 2 == 0 ? 0.1 : 0.5 );
     }
     end_zone( s, "4 balls on springs", false );
     {
@@ -1168,7 +1172,7 @@ namespace {
           s.w, make_segment( p + vec3( 0.5 + i, 0, 0 ), level, 0.4, 0.1 ), 1000, scratch
         );
         s.w.bodies[b].group = 5;
-        add_spring( s.j, s.w, prev, b, p + vec3( i, 0, 0 ), 30, 1 );
+        add_spring( s.w, prev, b, p + vec3( i, 0, 0 ), 30, 1 );
         prev = b;
       }
     }
@@ -1246,8 +1250,8 @@ namespace {
   // joint_gap_mm without the springs, which are meant to stretch.
   fp64 stiff_gap_mm( const sim &s ) {
     fp64 most = 0;
-    for( uint32 i = 0; i < s.j.count; ++i ) {
-      const joint &j = s.j.items[i];
+    for( uint32 i = 0; i < s.w.joints.count; ++i ) {
+      const joint &j = s.w.joints.items[i];
       const body  &a = s.w.bodies[j.a];
       const body  &b = s.w.bodies[j.b];
       if( j.hertz == 0 ) {
@@ -1285,7 +1289,7 @@ namespace {
           continue;
         }
         r.gap                 = std::fmax( r.gap, stiff_gap_mm( s ) );
-        const contact_set &cs = s.c[s.current];
+        const contact_set &cs = s.w.contacts;
         for( uint32 i = 0; i < cs.count; ++i ) {
           r.depth = std::fmax( r.depth, depth_mm( s, cs.items[i].a, cs.items[i].b ) );
         }
@@ -1300,7 +1304,7 @@ namespace {
       for( uint32 z = 0; z < mixed_zone_count; ++z ) {
         fp64 sum = 0, moving = 0;
         for( uint32 i = mixed_zones[z].from; i < mixed_zones[z].to; ++i ) {
-          sum += fp64( s.avbd_carried.solves[i] ) / total;
+          sum += fp64( s.avbd_carried.bodies[i].solves ) / total;
           moving += is_static( s.w.bodies[i] ) ? 0 : 1;
         }
         r.iterations[z] = sum / moving;
@@ -1452,7 +1456,7 @@ namespace {
       std::printf(
         "| %s, %s | %.3f | %.3f | %.3f | %.3f | %s | %s | %.2f | %.3f |\n",
         solver_name( solver_now ), names[scene], misaligned, past, hinge_error_deg( s ).past, gap,
-        sag_text, energy_text, hinge_angle( s.w, s.j.items[s.j.count - 1] ) * deg, solver_ms( s )
+        sag_text, energy_text, hinge_angle( s.w, s.w.joints.items[s.w.joints.count - 1] ) * deg, solver_ms( s )
       );
     }
   }
@@ -1899,7 +1903,7 @@ namespace {
       scratch
     );
     const body &bb   = s.w.bodies[b];
-    const fp64  rest = 0.5 - s.options.slop;
+    const fp64  rest = 0.5 - s.solver.soft.slop;
     fp64        out = -1, speed = 0, top = 0;
     for( uint32 i = 0; i < steps_of( 3 ); ++i ) {
       step( s, scratch );
@@ -2606,8 +2610,8 @@ namespace {
   void run_params() {
     avbd_measures_header( "AVBD's parameter sets", "parameters" );
     // the published sets and the earlier defaults without the projection they predate
-    const project_options projected = project_overrides;
-    project_overrides.avbd          = false;
+    const project_options projected = avbd_overrides.project;
+    avbd_overrides.project.enabled          = false;
     avbd_options o                  = avbd_overrides;
     set_avbd_params( o, avbd_params_paper );
     print_avbd_measures( "paper (beta 10, alpha 0.95)", measure_avbd( o ) );
@@ -2626,8 +2630,9 @@ namespace {
     o.warm_by_iterations       = true;
     o.joint_warm_by_iterations = false;
     print_avbd_measures( "derived, alphas split, warm rule, not projected", measure_avbd( o ) );
-    project_overrides = projected;
-    o                 = split;
+    avbd_overrides.project = projected;
+    o = split;
+    o.project = projected;
     print_avbd_measures( "derived (ramp 1000, alphas split, projected)", measure_avbd( o ) );
     o.post_stabilise = true;
     print_avbd_measures( "derived, post stabilised", measure_avbd( o ) );
@@ -2720,7 +2725,7 @@ void trace_stack( manifold_kind kind, uint32 frames, int scene ) {
   }
   for( uint32 f = 0; f < frames; ++f ) {
     step( s, scratch );
-    const contact_set &cs = s.c[s.current];
+    const contact_set &cs = s.w.contacts;
     std::printf( "frame %u contacts %u\n", f, cs.count );
     for( uint32 i = 0; i < cs.count; ++i ) {
       const contact_pair &c = cs.items[i];
@@ -2820,31 +2825,31 @@ int main( int argc, char **argv ) {
     // the manifolds' history options: nohistory, nostill (no pose shortcut), coldquery (no warm
     // contact query), noseed (the cap's warm choice off)
     if( std::strcmp( argv[i], "nohistory" ) == 0 ) {
-      use_history = false;
+      contact_overrides.history = false;
     }
     if( std::strcmp( argv[i], "nostill" ) == 0 ) {
-      face_options.still_move = 0;
-      cap_options.still_move  = 0;
+      contact_overrides.face.still_move = 0;
+      contact_overrides.cap.still_move  = 0;
     }
     if( std::strcmp( argv[i], "coldquery" ) == 0 ) {
-      face_options.warm_query = false;
-      cap_options.warm_query  = false;
+      contact_overrides.face.warm_query = false;
+      contact_overrides.cap.warm_query  = false;
     }
     if( std::strcmp( argv[i], "noseed" ) == 0 ) {
-      cap_options.warm_reach = 0;
+      contact_overrides.cap.warm_reach = 0;
     }
     // the cap's candidates from the deep part only (cap_candidates_deep)
     // the manifold grown by the whole reach, its margin on top (before 2026-12-21)
     if( std::strcmp( argv[i], "unfit" ) == 0 ) {
-      fit_band = false;
+      contact_overrides.fit_band = false;
     }
     if( std::strcmp( argv[i], "jolt" ) == 0 ) {
-      face_options.far_pick = far_pick_jolt;
-      cap_options.far_pick  = far_pick_jolt;
+      contact_overrides.face.far_pick = far_pick_jolt;
+      contact_overrides.cap.far_pick  = far_pick_jolt;
     }
     if( std::strcmp( argv[i], "box3d" ) == 0 ) {
-      face_options.far_pick = far_pick_box3d;
-      cap_options.far_pick  = far_pick_box3d;
+      contact_overrides.face.far_pick = far_pick_box3d;
+      contact_overrides.cap.far_pick  = far_pick_box3d;
     }
     // the solver cores: one only, and AVBD's options (plan 3-avbd.md)
     if( std::strcmp( argv[i], "soft" ) == 0 ) {
@@ -2926,7 +2931,7 @@ int main( int argc, char **argv ) {
       avbd_overrides.friction_ramp = std::atof( argv[i] + 13 );
     }
     if( std::strcmp( argv[i], "nomatchmoving" ) == 0 ) {
-      match_moving = false;
+      contact_overrides.match_moving = false;
     }
     if( std::strcmp( argv[i], "nostick" ) == 0 ) {
       avbd_overrides.stick = false;
@@ -3000,37 +3005,37 @@ int main( int argc, char **argv ) {
       avbd_overrides.bdf2 = true;
     }
     if( std::strcmp( argv[i], "noproject" ) == 0 ) {
-      project_overrides.soft = project_overrides.avbd = false;
+      project_soft = avbd_overrides.project.enabled = false;
     }
     if( std::strcmp( argv[i], "project" ) == 0 ) {
-      project_overrides.soft = project_overrides.avbd = true;
+      project_soft = avbd_overrides.project.enabled = true;
     }
     if( std::strcmp( argv[i], "avbdproject" ) == 0 ) {
-      project_overrides.avbd = true;
+      avbd_overrides.project.enabled = true;
     }
     if( std::strcmp( argv[i], "softproject" ) == 0 ) {
-      project_overrides.soft = true;
+      project_soft = true;
     }
     if( std::strcmp( argv[i], "projectnospeed" ) == 0 ) {
-      project_overrides.speed = false;
+      avbd_overrides.project.speed = false;
     }
     if( std::strcmp( argv[i], "projectnohold" ) == 0 ) {
-      project_overrides.hold = false;
+      avbd_overrides.project.hold = false;
     }
     if( std::strncmp( argv[i], "projectjointshare=", 18 ) == 0 ) {
-      project_overrides.joint_share = std::atof( argv[i] + 18 );
+      avbd_overrides.project.joint_share = std::atof( argv[i] + 18 );
     }
     if( std::strcmp( argv[i], "projectnotrees" ) == 0 ) {
-      project_overrides.joint_trees = false;
+      avbd_overrides.project.joint_trees = false;
     }
     if( std::strncmp( argv[i], "projectjoints=", 14 ) == 0 ) {
-      project_overrides.joint_passes = uint32( std::atoi( argv[i] + 14 ) );
+      avbd_overrides.project.joint_passes = uint32( std::atoi( argv[i] + 14 ) );
     }
     if( std::strncmp( argv[i], "projectshare=", 13 ) == 0 ) {
-      project_overrides.share = std::atof( argv[i] + 13 );
+      avbd_overrides.project.share = std::atof( argv[i] + 13 );
     }
     if( std::strncmp( argv[i], "projectkeep=", 12 ) == 0 ) {
-      project_overrides.keep = std::atof( argv[i] + 12 );
+      avbd_overrides.project.keep = std::atof( argv[i] + 12 );
     }
     if( std::strncmp( argv[i], "jointwarm=", 10 ) == 0 ) {
       avbd_overrides.joint_warm_alpha = std::atof( argv[i] + 10 );
@@ -3061,11 +3066,11 @@ int main( int argc, char **argv ) {
       avbd_overrides.max_scale = std::atof( argv[i] + 5 );
     }
     if( std::strcmp( argv[i], "deep" ) == 0 ) {
-      cap_options.candidates = cap_candidates_deep;
+      contact_overrides.cap.candidates = cap_candidates_deep;
     }
     if( std::strncmp( argv[i], "deep=", 5 ) == 0 ) {
-      cap_options.candidates = cap_candidates_deep;
-      cap_options.deep_share = std::atof( argv[i] + 5 );
+      contact_overrides.cap.candidates = cap_candidates_deep;
+      contact_overrides.cap.deep_share = std::atof( argv[i] + 5 );
     }
   }
   if( argc > 2 && std::strcmp( argv[1], "trace" ) == 0 ) {
@@ -3094,13 +3099,13 @@ int main( int argc, char **argv ) {
     std::snprintf( joint_warm, sizeof( joint_warm ), "as contacts" );
   }
   char projected[96];
-  if( project_overrides.avbd || project_overrides.soft ) {
+  if( avbd_overrides.project.enabled || project_soft ) {
     std::snprintf(
       projected, sizeof( projected ), "; overlaps projected apart before %s, share %g, past %g mm",
-      project_overrides.avbd && project_overrides.soft ? "both" :
-      project_overrides.avbd                           ? "avbd" :
+      avbd_overrides.project.enabled && project_soft ? "both" :
+      avbd_overrides.project.enabled                           ? "avbd" :
                                                          "soft",
-      project_overrides.share, project_overrides.keep * 1000
+      avbd_overrides.project.share, avbd_overrides.project.keep * 1000
     );
   } else {
     projected[0] = 0;

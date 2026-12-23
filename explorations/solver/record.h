@@ -128,7 +128,7 @@ namespace solver {
     if( r.clock ) {
       return;
     }
-    const contact_set &cs   = s.c[s.current];
+    const contact_set &cs   = s.w.contacts;
     fp64               deep = 0, moved = 0;
     for( uint32 i = 0; i < cs.count; ++i ) {
       deep = std::fmax( deep, depth_mm( s, cs.items[i].a, cs.items[i].b ) );

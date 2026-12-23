@@ -1,55 +1,35 @@
 #pragma once
-#include "avbd.h"
-#include "project.h"
+#include "contacts.h"
 #include "sleep.h"
-#include "soft_step.h"
+#include "solve_step.h"
 // The scenes of the solver plan's step 2 (decision 0.8), each a function that fills a
 // simulation: the world, its joints and the bodies the measures watch.
 
 namespace solver {
-  // The solver core a simulation runs (solver plan, step 3, decision 0.1).
-  enum solver_kind : uint32 {
-    solver_soft = 0, // the soft step (soft_step.h)
-    solver_avbd = 1, // AVBD (avbd.h)
-  };
-
-  inline const char *solver_name( solver_kind k ) { return k == solver_avbd ? "avbd" : "soft"; }
-
-  // A world being stepped: its contacts double-buffered (last frame's and this one's), its
-  // joints, the manifold kind, the solver core and its options and state, and the time spent.
+  // A world being stepped: its settings, AVBD's memory, and the time spent.
   struct sim {
     world           w;
-    contact_set     c[2];
-    uint32          current; // c[current] holds the latest contacts
-    joint_set       j;
-    manifold_kind   kind;
-    soft_options    options;
-    solver_kind     solver;
-    avbd_options    avbd;
+    contact_options contacts;
+    solver_settings solver;
     avbd_state      avbd_carried;
     fp64            dt;
     uint32          steps;
     fp64            contact_seconds, solver_seconds;
     match_counts    matches; // over the steps counted (count_matches)
     bool            count_matches;
-    bool            frozen;    // keep the contacts found so far, re-evaluated (refresh_contacts)
-    uint32          watch[64]; // the bodies the scene's measures read
+    bool            frozen;       // keep the contacts found so far, re-evaluated (refresh_contacts)
+    bool            project_soft; // an experiment: overlaps projected apart before the soft step
+    uint32          watch[64];    // the bodies the scene's measures read
     uint32          watch_count;
     fp64            expected; // a scene's expected value, where it has one
     sleep_options   sleep;    // off unless a scene turns it on
-    project_options project;  // overlaps projected apart before the solve
   };
 
   inline sim make_sim( uint32 bodies, uint32 contacts, manifold_kind kind, mem::arena_ref arena ) {
     sim s;
-    s.w               = make_world( bodies, arena );
-    s.c[0]            = make_contact_set( contacts, bodies, arena );
-    s.c[1]            = make_contact_set( contacts, bodies, arena );
-    s.current         = 0;
-    s.j               = make_joint_set( bodies, arena );
-    s.kind            = kind;
-    s.solver          = solver_soft;
-    s.avbd_carried    = make_avbd_state( bodies, bodies, arena );
+    s.w               = make_world( bodies, contacts, arena );
+    s.contacts.kind   = kind;
+    s.avbd_carried    = make_avbd_state( s.w, arena );
     s.dt              = 1.0 / 60;
     s.steps           = 0;
     s.contact_seconds = 0;
@@ -57,50 +37,52 @@ namespace solver {
     s.matches         = match_counts{ 0, 0 };
     s.count_matches   = false;
     s.frozen          = false;
+    s.project_soft    = false;
     s.watch_count     = 0;
     s.expected        = 0;
     return s;
   }
 
+  // For an experiment: the contacts' overlaps projected apart before the soft step, whose soft
+  // contacts hold their load through the overlap, so it breaks them. Moves the manifolds' points.
+  inline void project_before_soft( sim &s, mem::arena_ref scratch ) {
+    const usize     mark   = scratch.pos();
+    contact_set    &cs     = s.w.contacts;
+    contact_points *points = scratch.push_array<contact_points>( cs.count + 1 );
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
+        points[i].p[k] = cs.items[i].m.points[k];
+      }
+    }
+    const project_options &o = s.solver.avbd.project;
+    project_overlaps( s.w, points, nullptr, o.keep + s.solver.soft.slop, 0, o, s.dt, scratch );
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
+        cs.items[i].m.points[k] = points[i].p[k];
+      }
+    }
+    scratch.pop( scratch.pos() - mark );
+  }
+
+  // One frame: the contacts, waking, the solver's step, sleep.
   inline void step( sim &s, mem::arena_ref scratch ) {
     const int64  t0     = os::ticks();
     match_counts counts = { 0, 0 };
     if( s.frozen ) {
-      refresh_contacts( s.w, s.c[s.current] );
+      refresh_contacts( s.w );
     } else {
-      contact_set &old   = s.c[s.current];
-      contact_set &fresh = s.c[1 - s.current];
-      counts             = find_contacts( s.w, old, fresh, s.kind, s.options.reach, scratch );
-      s.current          = 1 - s.current;
+      counts = find_contacts( s.w, s.contacts, scratch );
     }
-    const int64 t1     = os::ticks();
-    uint32     *island = nullptr;
-    const usize mark   = scratch.pos();
+    const int64   t1     = os::ticks();
+    const uint32 *island = nullptr;
+    const usize   mark   = scratch.pos();
     if( s.sleep.enabled ) {
-      island = find_islands( s.w, s.c[s.current], s.j, scratch );
-      wake_islands( s.w, island, scratch );
+      island = wake_islands( s.w, scratch );
     }
-    if( s.solver == solver_avbd ? s.project.avbd : s.project.soft ) {
-      const fp64 slop = s.solver == solver_avbd ? s.avbd.slop : s.options.slop;
-      const fp64 held = s.solver == solver_avbd && s.project.hold ? held_overlap( s.avbd ) : 0;
-      project_overlaps(
-        s.w, s.c[s.current], s.j, s.project.keep + slop, held, s.project, s.dt, scratch
-      );
+    if( s.project_soft && s.solver.kind == solver_soft ) {
+      project_before_soft( s, scratch );
     }
-    switch( s.solver ) {
-      case solver_soft: {
-        soft_step( s.w, s.c[s.current], s.j, s.dt, s.options, scratch );
-      } break;
-      case solver_avbd: {
-        s.avbd.joints_projected =
-          s.project.avbd && s.project.joint_passes > 0 && s.project.joint_share > 0;
-        for( uint32 k = 0; k < s.avbd.steps; ++k ) {
-          avbd_step(
-            s.w, s.c[s.current], s.j, s.dt / s.avbd.steps, s.avbd, s.avbd_carried, scratch
-          );
-        }
-      } break;
-    }
+    solve_step( s.w, s.avbd_carried, s.dt, s.solver, scratch );
     if( s.sleep.enabled ) {
       sleep_islands( s.w, island, s.dt, s.sleep, scratch );
     }
@@ -175,9 +157,9 @@ namespace solver {
         add_body( s.w, make_segment( vec3( 0.5 + i, y, 0 ), level, 0.4, 0.1 ), density, scratch );
       s.w.bodies[b].group = 1;
       if( hertz > 0 ) {
-        add_spring( s.j, s.w, prev, b, vec3( i, y, 0 ), hertz, 1 );
+        add_spring( s.w, prev, b, vec3( i, y, 0 ), hertz, 1 );
       } else {
-        add_joint( s.j, s.w, prev, b, vec3( i, y, 0 ) );
+        add_joint( s.w, prev, b, vec3( i, y, 0 ) );
       }
       prev = b;
     }
@@ -507,9 +489,7 @@ namespace solver {
     );
     s.w.bodies[post].group = 1;
     s.w.bodies[bar].group  = 1;
-    add_hinge(
-      s.j, s.w, post, bar, vec3( 0, 5, 0 ), vec3( 0, 0, 1 ), limit > 0, -limit * pi / 180, pi
-    );
+    add_hinge( s.w, post, bar, vec3( 0, 5, 0 ), vec3( 0, 0, 1 ), limit > 0, -limit * pi / 180, pi );
     s.watch[s.watch_count++] = bar;
   }
 
@@ -529,7 +509,7 @@ namespace solver {
         scratch
       );
       s.w.bodies[b].group = 1;
-      add_hinge( s.j, s.w, prev, b, vec3( i, 2, 0 ), vec3( 0, 1, 0 ), true, -l, l );
+      add_hinge( s.w, prev, b, vec3( i, 2, 0 ), vec3( 0, 1, 0 ), true, -l, l );
       prev = b;
     }
     s.w.bodies[prev].velocity = vec3( 0, 0, push );
@@ -546,7 +526,7 @@ namespace solver {
     const uint32 ball   = add_body( s.w, make_sphere( vec3( 0, 10, 0 ), 0.25 ), 1000, scratch );
     s.w.bodies[anchor].group = 1;
     s.w.bodies[ball].group   = 1;
-    add_spring( s.j, s.w, anchor, ball, vec3( 0, 10, 0 ), hertz, zeta );
+    add_spring( s.w, anchor, ball, vec3( 0, 10, 0 ), hertz, zeta );
     s.watch[s.watch_count++] = ball;
   }
 

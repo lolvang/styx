@@ -1,5 +1,5 @@
 #pragma once
-#include "soft_step.h"
+#include "world.h"
 // Islands and sleep (solver plan, step 4, decision 0.9), shared by both cores: the dynamic bodies
 // joined by contact points or joints form islands, found by union-find each step as Box2D builds
 // its islands. An island whose bodies all stay slow for a while sleeps: its bodies are made static
@@ -53,10 +53,10 @@ namespace solver {
 
   // Each body's island (the root of its set; static bodies their own), from the contact points
   // and joints; statics join nothing, or the ground would make one island of everything.
-  inline uint32 *find_islands(
-    const world &w, const contact_set &cs, const joint_set &js, mem::arena_ref scratch
-  ) {
-    uint32 *parent = scratch.push_array<uint32>( w.count );
+  inline uint32 *find_islands( const world &w, mem::arena_ref scratch ) {
+    const contact_set &cs     = w.contacts;
+    const joint_set   &js     = w.joints;
+    uint32            *parent = scratch.push_array<uint32>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
       parent[i] = i;
     }
@@ -78,9 +78,11 @@ namespace solver {
     return parent;
   }
 
-  // Before the solve: every island with an awake body wakes whole.
-  inline void wake_islands( world &w, const uint32 *island, mem::arena_ref scratch ) {
-    uint8 *awake = scratch.push_array<uint8>( w.count );
+  // Before the solve: finds the islands, and every one with an awake body wakes whole. Returns each
+  // body's island, for sleep_islands.
+  inline const uint32 *wake_islands( world &w, mem::arena_ref scratch ) {
+    const uint32 *island = find_islands( w, scratch );
+    uint8        *awake  = scratch.push_array<uint8>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
       awake[i] = 0;
     }
@@ -94,6 +96,7 @@ namespace solver {
         wake_body( w.bodies[i] );
       }
     }
+    return island;
   }
 
   // After the solve: each awake body's slow time, and every island whose bodies have all been

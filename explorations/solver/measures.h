@@ -48,8 +48,8 @@ namespace solver {
   // The largest gap between joined anchors now, in mm.
   inline fp64 joint_gap_mm( const sim &s ) {
     fp64 most = 0;
-    for( uint32 i = 0; i < s.j.count; ++i ) {
-      const joint &j  = s.j.items[i];
+    for( uint32 i = 0; i < s.w.joints.count; ++i ) {
+      const joint &j  = s.w.joints.items[i];
       const body  &ba = s.w.bodies[j.a];
       const body  &bb = s.w.bodies[j.b];
       const vec3   pa = ba.position + rotate( j.local_a, ba.rotation );
@@ -69,8 +69,8 @@ namespace solver {
   inline hinge_error hinge_error_deg( const sim &s ) {
     const fp64  deg = 180 / 3.14159265358979323846;
     hinge_error out = { 0, 0 };
-    for( uint32 i = 0; i < s.j.count; ++i ) {
-      const joint &j = s.j.items[i];
+    for( uint32 i = 0; i < s.w.joints.count; ++i ) {
+      const joint &j = s.w.joints.items[i];
       if( !j.hinge ) {
         continue;
       }
@@ -86,9 +86,10 @@ namespace solver {
     return out;
   }
 
-  // The deepest overlap among the contacts between bodies a and b now (0 when none), in mm.
+  // The deepest overlap among the contacts between bodies a and b as the last solve started (0 when
+  // none), in mm: for AVBD what its projection left.
   inline fp64 depth_mm( const sim &s, uint32 a, uint32 b ) {
-    const contact_set &cs = s.c[s.current];
+    const contact_set &cs = s.w.contacts;
     const uint32       lo = a < b ? a : b, hi = a < b ? b : a;
     const uint32       slot = cs.slot[usize( lo ) * cs.bodies + hi];
     if( slot == no_contact ) {
@@ -96,7 +97,10 @@ namespace solver {
     }
     fp64 deepest = 0;
     for( uint32 k = 0; k < cs.items[slot].m.count; ++k ) {
-      deepest = std::fmax( deepest, -cs.items[slot].m.points[k].distance );
+      const fp64 distance = s.solver.kind == solver_avbd ?
+                              s.avbd_carried.contacts[slot].distance[k] :
+                              cs.items[slot].m.points[k].distance;
+      deepest             = std::fmax( deepest, -distance );
     }
     return 1000 * deepest;
   }

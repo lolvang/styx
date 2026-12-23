@@ -16,51 +16,29 @@
 // passes (project_trees).
 
 namespace solver {
-  struct project_options {
-    // which cores it runs before: AVBD's by default; the soft step's soft contacts hold their
-    // load through the overlap, so projecting it apart breaks them
-    bool soft = false, avbd = true;
-    // the overlap left (the contacts' slop is added): what the solver's own correction handles
-    fp64 keep = 0;
-    // the share of the overlap past keep moved, below 1 so a contact stays a contact and the
-    // solver still sees it (the owner's way from an earlier engine)
-    fp64 share = 0.95;
-    // leave the overlap that holds a contact's load, as much as the solver says for the point's
-    // last force and stiffness (held_overlap in avbd.h): it stands in for the share of the force
-    // not carried over, and without it a resting pile falls again every step. Not for bodies on
-    // joints: it left their gaps as they were, and a pile on hinges gained twice the energy
-    bool hold = true;
-    // take back the speed gravity added over the distance moved: a body that fell d into
-    // another spent about d / |v| inside it (at most a step) and gained g t, which a bounce would
-    // return as height
-    bool speed = true;
-    // the most passes over the contacts and joints of jointed bodies, stopping early once all are
-    // within a tenth of a millimetre; 0 projects them as loose bodies, which opens the joints
-    uint32 joint_passes = 20;
-    // a joint tree with no contact and no loop solved whole, in place of the passes
-    bool joint_trees = true;
-    // the share of a joint's own error (its gap, a hinge's axes apart) projected away too, in
-    // trees that touch something or have a limit or a spring; the solve then leaves the rest
-    // alone (avbd_options::joints_projected). 0 leaves joint errors to the solve
-    fp64 joint_share = 0.95;
-  };
-
   // The overlap of a contact's point that holds its load, for load_share (held_overlap, a multiple
   // of the point's last force over its stiffness); 0 for a point that carried nothing.
-  inline fp64 load_overlap( const contact_pair &c, uint32 k, fp64 load_share ) {
-    const point_impulse &p     = c.impulse[k];
-    const fp64           stiff = std::fmin( p.penalty[0], p.penalty_b[0] );
+  inline fp64 load_overlap(
+    const avbd_contact_memory *memory, uint32 i, uint32 k, fp64 load_share
+  ) {
+    if( memory == nullptr ) {
+      return 0;
+    }
+    const avbd_point_memory &p     = memory[i].point[k];
+    const fp64               stiff = std::fmin( p.penalty[0], p.penalty_b[0] );
     return stiff > 0 && p.lambda_n < 0 ? load_share * -p.lambda_n / stiff : 0;
   }
 
   // Moves a contact's points with its bodies' moves da and db: the points with each body, the
   // distance by the change along the normal (B to A).
-  inline void move_points( contact_pair &c, const vec3 &da, const vec3 &db ) {
+  inline void move_points(
+    const contact_pair &c, contact_points &at, const vec3 &da, const vec3 &db
+  ) {
     const fp64 along = dot( c.m.normal, da - db );
     for( uint32 k = 0; k < c.m.count; ++k ) {
-      c.m.points[k].point_a = c.m.points[k].point_a + da;
-      c.m.points[k].point_b = c.m.points[k].point_b + db;
-      c.m.points[k].distance += along;
+      at.p[k].point_a = at.p[k].point_a + da;
+      at.p[k].point_b = at.p[k].point_b + db;
+      at.p[k].distance += along;
     }
   }
 
@@ -365,20 +343,23 @@ namespace solver {
   // then over the joints out and back. In a contact the lower body (by level) stands still, as in
   // the loose bodies' pass; a loose body only moves, a jointed one turns too.
   inline void project_joined(
-    world &w, contact_set &cs, const joint_set &js, const uint8 *joined, const uint32 *level,
-    fp64 keep, const project_options &o, mem::arena_ref scratch
+    world &w, contact_points *points, const uint8 *joined, const uint32 *level, fp64 keep,
+    const project_options &o, mem::arena_ref scratch
   ) {
-    const fp64   share  = o.share;
-    const uint32 passes = o.joint_passes;
+    const contact_set &cs     = w.contacts;
+    const joint_set   &js     = w.joints;
+    const fp64         share  = o.share;
+    const uint32       passes = o.joint_passes;
     // the distance each point must reach
     fp64 *target = scratch.push_array<fp64>( usize( cs.count ) * 4 + 1 );
     bool  any    = false;
     for( uint32 i = 0; i < cs.count; ++i ) {
       const contact_pair &c = cs.items[i];
       for( uint32 k = 0; k < c.m.count && ( joined[c.a] || joined[c.b] ); ++k ) {
-        const fp64 over   = -c.m.points[k].distance - keep;
-        target[4 * i + k] = over > 0 ? c.m.points[k].distance + over * share : -keep;
-        any               = any || over > 0;
+        const fp64 distance = points[i].p[k].distance;
+        const fp64 over     = -distance - keep;
+        target[4 * i + k]   = over > 0 ? distance + over * share : -keep;
+        any                 = any || over > 0;
       }
     }
     // the errors the joints keep: whole, or in the held trees what joint_share leaves
@@ -409,9 +390,9 @@ namespace solver {
     for( uint32 pass = 0; pass < passes; ++pass ) {
       fp64 worst = 0;
       for( uint32 i = 0; i < cs.count; ++i ) {
-        contact_pair &c  = cs.items[i];
-        body         &ba = w.bodies[c.a];
-        body         &bb = w.bodies[c.b];
+        const contact_pair &c  = cs.items[i];
+        body               &ba = w.bodies[c.a];
+        body               &bb = w.bodies[c.b];
         if( ( !joined[c.a] && !joined[c.b] ) || both_fixed( w, c.a, c.b ) ) {
           continue;
         }
@@ -482,14 +463,14 @@ namespace solver {
     }
     // the points where their bodies are now
     for( uint32 i = 0; i < cs.count; ++i ) {
-      contact_pair &c  = cs.items[i];
-      const body   &ba = w.bodies[c.a];
-      const body   &bb = w.bodies[c.b];
+      const contact_pair &c  = cs.items[i];
+      const body         &ba = w.bodies[c.a];
+      const body         &bb = w.bodies[c.b];
       if( !joined[c.a] && !joined[c.b] ) {
         continue;
       }
       for( uint32 k = 0; k < c.m.count; ++k ) {
-        manifold_point &m = c.m.points[k];
+        manifold_point &m = points[i].p[k];
         m.point_a         = ba.position + rotate( c.local_a[k], ba.rotation );
         m.point_b         = bb.position + rotate( c.local_b[k], bb.rotation );
         m.distance        = dot( m.point_a - m.point_b, c.m.normal );
@@ -497,14 +478,19 @@ namespace solver {
     }
   }
 
+  // Moves the bodies apart, and `points` with them, the contacts' points as the manifolds have
+  // them. `memory` (null: none) and `load_share` are for the overlap that holds a load; past
+  // `keep` and that, each overlap is projected by o.share.
   inline void project_overlaps(
-    world &w, contact_set &cs, const joint_set &js, fp64 keep, fp64 load_share,
+    world &w, contact_points *points, const avbd_contact_memory *memory, fp64 keep, fp64 load_share,
     const project_options &o, fp64 h, mem::arena_ref scratch
   ) {
-    const fp64   share = o.share;
-    const bool   speed = o.speed;
-    const usize  mark  = scratch.pos();
-    const uint32 never = 0xffffffffu;
+    const contact_set &cs    = w.contacts;
+    const joint_set   &js    = w.joints;
+    const fp64         share = o.share;
+    const bool         speed = o.speed;
+    const usize        mark  = scratch.pos();
+    const uint32       never = 0xffffffffu;
     // levels by breadth-first search from the statics over the contacts with points
     uint32 *level = scratch.push_array<uint32>( w.count );
     uint32 *queue = scratch.push_array<uint32>( w.count + 1 );
@@ -604,17 +590,21 @@ namespace solver {
       seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
     }
     for( uint32 q = 0; q < cs.count; ++q ) {
-      contact_pair &c = cs.items[order[q]];
+      const contact_pair &c = cs.items[order[q]];
       if( c.m.count == 0 || joined[c.a] || joined[c.b] ) {
         continue;
       }
       // bring the points up to the bodies' moves so far
-      move_points( c, moved[c.a] - seen_a[order[q]], moved[c.b] - seen_b[order[q]] );
+      move_points(
+        c, points[order[q]], moved[c.a] - seen_a[order[q]], moved[c.b] - seen_b[order[q]]
+      );
       seen_a[order[q]] = moved[c.a];
       seen_b[order[q]] = moved[c.b];
       fp64 deepest     = 0;
       for( uint32 k = 0; k < c.m.count; ++k ) {
-        deepest = std::fmin( deepest, c.m.points[k].distance + load_overlap( c, k, load_share ) );
+        deepest = std::fmin(
+          deepest, points[order[q]].p[k].distance + load_overlap( memory, order[q], k, load_share )
+        );
       }
       const fp64 overlap = ( -deepest - keep ) * share;
       if( overlap <= 0 ) {
@@ -637,7 +627,7 @@ namespace solver {
       const vec3 da = c.m.normal * ( overlap * sa ), db = c.m.normal * ( -overlap * sb );
       moved[c.a] = moved[c.a] + da;
       moved[c.b] = moved[c.b] + db;
-      move_points( c, da, db );
+      move_points( c, points[order[q]], da, db );
       seen_a[order[q]] = moved[c.a];
       seen_b[order[q]] = moved[c.b];
     }
@@ -646,21 +636,21 @@ namespace solver {
       w.bodies[i].position = w.bodies[i].position + moved[i];
     }
     for( uint32 i = 0; i < cs.count; ++i ) {
-      contact_pair &c = cs.items[i];
-      move_points( c, moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
+      const contact_pair &c = cs.items[i];
+      move_points( c, points[i], moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
     }
     if( some ) {
-      project_joined( w, cs, js, joined, level, keep, o, scratch );
+      project_joined( w, points, joined, level, keep, o, scratch );
       // a loose body the chain moved took its other contacts' points along
       for( uint32 i = 0; i < cs.count; ++i ) {
-        contact_pair &c = cs.items[i];
+        const contact_pair &c = cs.items[i];
         if( joined[c.a] || joined[c.b] ) {
           continue;
         }
         const vec3 da = w.bodies[c.a].position - from[c.a] - moved[c.a];
         const vec3 db = w.bodies[c.b].position - from[c.b] - moved[c.b];
         if( dot( da, da ) + dot( db, db ) > 1e-24 ) {
-          move_points( c, da, db );
+          move_points( c, points[i], da, db );
         }
       }
       for( uint32 i = 0; i < w.count; ++i ) {

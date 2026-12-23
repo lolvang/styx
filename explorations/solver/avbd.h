@@ -24,6 +24,34 @@ namespace solver {
     avbd_params_derived = 2,
   };
 
+  // The projection of overlaps before the solve (project.h).
+  struct project_options {
+    bool enabled = true;
+    // the overlap left (the contacts' slop is added): what the solver's own correction handles
+    fp64 keep = 0;
+    // the share of the overlap past keep moved, below 1 so a contact stays a contact and the
+    // solver still sees it (the owner's way from an earlier engine)
+    fp64 share = 0.95;
+    // leave the overlap that holds a contact's load, as much as the solver says for the point's
+    // last force and stiffness (held_overlap in avbd.h): it stands in for the share of the force
+    // not carried over, and without it a resting pile falls again every step. Not for bodies on
+    // joints: it left their gaps as they were, and a pile on hinges gained twice the energy
+    bool hold = true;
+    // take back the speed gravity added over the distance moved: a body that fell d into
+    // another spent about d / |v| inside it (at most a step) and gained g t, which a bounce would
+    // return as height
+    bool speed = true;
+    // the most passes over the contacts and joints of jointed bodies, stopping early once all are
+    // within a tenth of a millimetre; 0 projects them as loose bodies, which opens the joints
+    uint32 joint_passes = 20;
+    // a joint tree with no contact and no loop solved whole, in place of the passes
+    bool joint_trees = true;
+    // the share of a joint's own error (its gap, a hinge's axes apart) projected away too, in
+    // trees that touch something or have a limit or a spring; the solve then leaves the rest
+    // alone (avbd_solve's joints_projected). 0 leaves joint errors to the solve
+    fp64 joint_share = 0.95;
+  };
+
   struct avbd_options {
     avbd_params params = avbd_params_derived;
     // the most a group of bodies takes (stop_at): about the time of 9 of the soft step's substeps
@@ -114,11 +142,6 @@ namespace solver {
     // only while both are within this of the friction centre; a rolling body's anchors turn away
     // from the contact, so it is released (0 always keeps them), m
     fp64 stick_reach = 0.01;
-    // the joints of trees that touch something or have a limit or a spring had their errors
-    // projected away before the step (project.h's joint_share), so the solve leaves what remains
-    // alone, an alpha of 1: correcting it would turn into speed, which piles of links joined by
-    // hinges fed on
-    bool joints_projected = false;
     // with friction per manifold, rolling resistance as the soft step's (its `rolling`, 0 there),
     // but with each point's lever at most rolling_reach, about a contact patch's size: a longer
     // one brakes a box tipping about its edge, and none at all there lets round hulls roll away
@@ -168,7 +191,8 @@ namespace solver {
     // row count
     uint32 per_side = 3;
     // the overlap a contact keeps, as the soft step's
-    fp64 slop = 0;
+    fp64            slop = 0;
+    project_options project;
   };
 
   // One of alpha's jobs: its own value, or alpha.
@@ -277,75 +301,181 @@ namespace solver {
     return "?";
   }
 
-  // What AVBD carries from step to step besides the contacts' points: per body its velocity at
-  // the start of the last step (for the adaptive guess), per joint its rows' multipliers and
-  // stiffnesses.
+  // What AVBD remembers from step to step, its own beside the world (solver plan, step 5): the
+  // multipliers, the stiffnesses, the anchors of what sticks, and the bodies' last moves.
+  struct avbd_point_memory {
+    fp64 lambda_n;
+    fp64 push; // the whole normal force at the step's end, 0 or more
+    // the friction multipliers as a world vector, so it carries over a change of tangents
+    vec3 lambda_t;
+    fp64 penalty[3]; // 0 before the point's first step; A's side, then B's
+    fp64 penalty_b[3];
+    vec3 anchor_a, anchor_b; // in each body's frame while the point sticks
+    bool stuck;
+  };
+
+  // Friction per manifold: the tangent multipliers as a world vector, the twist's, the stiffnesses
+  // per side, and the anchors in each body's frame while the pair sticks.
+  struct avbd_friction_memory {
+    vec3 lambda_t;
+    fp64 lambda_w;
+    fp64 penalty[2][3];
+    vec3 lambda_r; // the rolling row's multipliers, a world vector across the normal
+    fp64 rolling_penalty[2][2];
+    vec3 anchor_a, anchor_b;
+    bool stuck;
+  };
+
+  struct avbd_contact_memory {
+    avbd_point_memory    point[4];
+    avbd_friction_memory friction;
+    fp64                 distance[4]; // the points' at the last solve's start, for the measures
+  };
+
+  struct avbd_joint_memory {
+    vec3 lambda;
+    vec3 penalty; // 0 before the joint's first step
+    vec3 penalty_b;
+    // a hinge's angular rows: multipliers, stiffnesses, and the limit side they were for
+    vec3 hinge_lambda;
+    vec3 hinge_penalty;
+    vec3 hinge_penalty_b;
+    fp64 hinge_side;
+  };
+
+  struct avbd_body_memory {
+    vec3 previous_velocity; // at the last step's start, for the adaptive guess and BDF2
+    vec3 previous_angular;
+    vec3 last_moved; // for BDF2: last step's move and turn
+    vec3 last_turned;
+    bool has_last; // a step behind it: BDF2 starts each body with an implicit Euler step
+    // the sweeps of the last step, and the energy its free joint tree is still owed
+    uint32 taken;
+    fp64   owed;
+    uint32 solves; // how many times it was solved for since it was made
+  };
+
+  // Indexed as the world's arrays are: per body, per joint, and per contact of the latest search.
   struct avbd_state {
-    vec3 *previous_velocity;
-    // for BDF2: per body last step's angular velocity at its start and its move and turn
-    vec3  *previous_angular;
-    vec3  *last_moved;
-    vec3  *last_turned;
-    uint8 *has_last; // a step behind it: BDF2 starts each body with an implicit Euler step
-    vec3  *joint_lambda;
-    vec3  *joint_penalty; // 0 before the joint's first step
-    vec3  *joint_penalty_b;
-    // per hinge: its angular rows' multipliers, stiffnesses, and the limit side they were for
-    vec3 *hinge_lambda;
-    vec3 *hinge_penalty;
-    vec3 *hinge_penalty_b;
-    fp64 *hinge_side;
-    // per body: the sweeps of the last step, and the energy its free joint tree is still owed
-    uint32 *taken;
-    fp64   *owed;
-    uint32 *solves; // per body, how many times it was solved for since it was made
-    uint32  capacity;
-    uint32  most_colours; // the most colours a step needed
+    uint64               search; // the world's count of searches when it last ran
+    avbd_body_memory    *bodies;
+    avbd_joint_memory   *joints;
+    avbd_contact_memory *contacts, *next_contacts;
+    uint32               body_count, joint_count;
+    uint32               most_colours; // the most colours a step needed
     // jointed bodies' steps, and how many of them were by BDF2
     uint64 jointed_steps, second_steps;
   };
 
-  inline avbd_state make_avbd_state( uint32 bodies, uint32 joints, mem::arena_ref arena ) {
+  inline avbd_point_memory fresh_point() {
+    avbd_point_memory p;
+    p.lambda_n = 0;
+    p.push     = 0;
+    p.lambda_t = vec3( 0, 0, 0 );
+    for( int i = 0; i < 3; ++i ) {
+      p.penalty[i]   = 0;
+      p.penalty_b[i] = 0;
+    }
+    p.anchor_a = vec3( 0, 0, 0 );
+    p.anchor_b = vec3( 0, 0, 0 );
+    p.stuck    = false;
+    return p;
+  }
+
+  inline avbd_contact_memory fresh_contact() {
+    avbd_contact_memory c;
+    for( int k = 0; k < 4; ++k ) {
+      c.point[k]    = fresh_point();
+      c.distance[k] = 0;
+    }
+    c.friction.lambda_t = vec3( 0, 0, 0 );
+    c.friction.lambda_w = 0;
+    c.friction.lambda_r = vec3( 0, 0, 0 );
+    for( int side = 0; side < 2; ++side ) {
+      for( int k = 0; k < 3; ++k ) {
+        c.friction.penalty[side][k] = 0;
+      }
+      for( int k = 0; k < 2; ++k ) {
+        c.friction.rolling_penalty[side][k] = 0;
+      }
+    }
+    c.friction.anchor_a = vec3( 0, 0, 0 );
+    c.friction.anchor_b = vec3( 0, 0, 0 );
+    c.friction.stuck    = false;
+    return c;
+  }
+
+  // The memory of the bodies' motion and of the joints emptied, as before the first step.
+  inline void forget( avbd_state &s ) {
+    const vec3 none( 0, 0, 0 );
+    for( uint32 i = 0; i < s.body_count; ++i ) {
+      avbd_body_memory &b = s.bodies[i];
+      b.previous_velocity = none;
+      b.previous_angular  = none;
+      b.last_moved        = none;
+      b.last_turned       = none;
+      b.has_last          = false;
+      b.taken             = 0;
+      b.owed              = 0;
+    }
+    for( uint32 i = 0; i < s.joint_count; ++i ) {
+      s.joints[i] = avbd_joint_memory{ none, none, none, none, none, none, 0 };
+    }
+  }
+
+  inline avbd_state make_avbd_state( const world &w, mem::arena_ref arena ) {
     avbd_state s;
-    s.previous_velocity = arena.push_array<vec3>( bodies );
-    s.previous_angular  = arena.push_array<vec3>( bodies );
-    s.last_moved        = arena.push_array<vec3>( bodies );
-    s.last_turned       = arena.push_array<vec3>( bodies );
-    s.has_last          = arena.push_array<uint8>( bodies );
-    s.joint_lambda      = arena.push_array<vec3>( joints );
-    s.joint_penalty     = arena.push_array<vec3>( joints );
-    s.joint_penalty_b   = arena.push_array<vec3>( joints );
-    s.hinge_lambda      = arena.push_array<vec3>( joints );
-    s.hinge_penalty     = arena.push_array<vec3>( joints );
-    s.hinge_penalty_b   = arena.push_array<vec3>( joints );
-    s.hinge_side        = arena.push_array<fp64>( joints );
-    s.solves            = arena.push_array<uint32>( bodies );
-    s.taken             = arena.push_array<uint32>( bodies );
-    s.owed              = arena.push_array<fp64>( bodies );
-    for( uint32 i = 0; i < bodies; ++i ) {
-      s.solves[i]            = 0;
-      s.taken[i]             = 0;
-      s.owed[i]              = 0;
-      s.previous_velocity[i] = vec3( 0, 0, 0 );
-      s.previous_angular[i]  = vec3( 0, 0, 0 );
-      s.last_moved[i]        = vec3( 0, 0, 0 );
-      s.last_turned[i]       = vec3( 0, 0, 0 );
-      s.has_last[i]          = 0;
-    }
-    for( uint32 i = 0; i < joints; ++i ) {
-      s.joint_lambda[i]    = vec3( 0, 0, 0 );
-      s.joint_penalty[i]   = vec3( 0, 0, 0 );
-      s.joint_penalty_b[i] = vec3( 0, 0, 0 );
-      s.hinge_lambda[i]    = vec3( 0, 0, 0 );
-      s.hinge_penalty[i]   = vec3( 0, 0, 0 );
-      s.hinge_penalty_b[i] = vec3( 0, 0, 0 );
-      s.hinge_side[i]      = 0;
-    }
-    s.capacity      = bodies;
+    s.search        = 0;
+    s.body_count    = w.capacity;
+    s.joint_count   = w.joints.capacity;
+    s.bodies        = arena.push_array<avbd_body_memory>( w.capacity );
+    s.joints        = arena.push_array<avbd_joint_memory>( w.joints.capacity );
+    s.contacts      = arena.push_array<avbd_contact_memory>( w.contacts.capacity );
+    s.next_contacts = arena.push_array<avbd_contact_memory>( w.contacts.capacity );
     s.most_colours  = 0;
     s.jointed_steps = s.second_steps = 0;
+    for( uint32 i = 0; i < w.capacity; ++i ) {
+      s.bodies[i].solves = 0;
+    }
+    forget( s );
     return s;
   }
+
+  // Brings the memory to the world's latest contacts, each contact and point taking what it
+  // continues had. If there were searches it didn't see, another solver ran or none did, so what it
+  // remembers is of another motion and it starts anew.
+  inline void carry_memory( const world &w, avbd_state &s ) {
+    if( s.search == w.searches ) {
+      return; // the same contacts, stepped again
+    }
+    const bool knows = s.search + 1 == w.searches;
+    if( !knows ) {
+      forget( s );
+    }
+    for( uint32 i = 0; i < w.contacts.count; ++i ) {
+      const contact_pair  &c  = w.contacts.items[i];
+      avbd_contact_memory &to = s.next_contacts[i];
+      if( !knows || c.from == no_contact ) {
+        to = fresh_contact();
+        continue;
+      }
+      const avbd_contact_memory &old = s.contacts[c.from];
+      for( uint32 k = 0; k < c.m.count; ++k ) {
+        to.point[k] = c.from_point[k] == no_point ? fresh_point() : old.point[c.from_point[k]];
+      }
+      to.friction = old.friction;
+    }
+    avbd_contact_memory *const old = s.contacts;
+    s.contacts                     = s.next_contacts;
+    s.next_contacts                = old;
+    s.search                       = w.searches;
+  }
+
+  // A contact's points as a solve starts from them: the manifold's, moved with their bodies when
+  // overlaps were projected apart (project.h).
+  struct contact_points {
+    manifold_point p[4];
+  };
 
   // ---- 6x6 systems ----
 
@@ -943,13 +1073,13 @@ namespace solver {
       const fp64 m = effective_mass( ba, bb, r.ang[0][i], r.ang[1][i] );
       const fp64 k = m * omega * omega, d = 2 * j.damping_ratio * m * omega;
       fp64       moved = 0;
-      if( last != nullptr && last->has_last[r.a] ) {
-        moved +=
-          dot( r.lin[i], last->last_moved[r.a] ) + dot( r.ang[0][i], last->last_turned[r.a] );
+      if( last != nullptr && last->bodies[r.a].has_last ) {
+        moved += dot( r.lin[i], last->bodies[r.a].last_moved ) +
+                 dot( r.ang[0][i], last->bodies[r.a].last_turned );
       }
-      if( last != nullptr && last->has_last[r.b] ) {
-        moved +=
-          dot( r.ang[1][i], last->last_turned[r.b] ) - dot( r.lin[i], last->last_moved[r.b] );
+      if( last != nullptr && last->bodies[r.b].has_last ) {
+        moved += dot( r.ang[1][i], last->bodies[r.b].last_turned ) -
+                 dot( r.lin[i], last->bodies[r.b].last_moved );
       }
       r.lambda[i] = -d * ( r.c0[i] + moved / 3 ) / h;
       for( int side = 0; side < 2; ++side ) {
@@ -1070,12 +1200,13 @@ namespace solver {
   // A contact point's three rows, from the manifold point or, while the point sticks, from its
   // anchors of the step before; its multipliers and stiffnesses carried over and decayed.
   inline avbd_row contact_row_of(
-    const world &w, const contact_pair &c, uint32 pair, uint32 k, const avbd_options &o
+    const world &w, const contact_pair &c, const contact_points &points,
+    const avbd_contact_memory &memory, uint32 pair, uint32 k, const avbd_options &o
   ) {
-    const body          &ba = w.bodies[c.a];
-    const body          &bb = w.bodies[c.b];
-    const point_impulse &s  = c.impulse[k];
-    avbd_row             r;
+    const body              &ba = w.bodies[c.a];
+    const body              &bb = w.bodies[c.b];
+    const avbd_point_memory &s  = memory.point[k];
+    avbd_row                 r;
     r.spring      = false;
     r.kind        = avbd_row_contact;
     r.a           = c.a;
@@ -1100,7 +1231,7 @@ namespace solver {
       }
     } else {
       // both anchors over the points' midpoint, so a new point has no tangent offset
-      const manifold_point &mp  = c.m.points[k];
+      const manifold_point &mp  = points.p[k];
       const vec3            mid = ( mp.point_a + mp.point_b ) * 0.5;
       pa                        = mid + c.m.normal * ( mp.distance * 0.5 );
       pb                        = mid - c.m.normal * ( mp.distance * 0.5 );
@@ -1144,7 +1275,8 @@ namespace solver {
   // centre (the mean of the points' midpoints, or while the pair sticks its anchors of the step
   // before), all multipliers and stiffnesses carried over.
   inline avbd_contact contact_of(
-    const world &w, const contact_pair &p, uint32 pair, const avbd_options &o
+    const world &w, const contact_pair &p, const contact_points &points,
+    const avbd_contact_memory &memory, uint32 pair, const avbd_options &o
   ) {
     const body  &ba   = w.bodies[p.a];
     const body  &bb   = w.bodies[p.b];
@@ -1162,19 +1294,19 @@ namespace solver {
     c.tangent[1]  = cross( n, c.tangent[0] );
     vec3 mid[4], centre( 0, 0, 0 );
     for( uint32 k = 0; k < c.count; ++k ) {
-      const manifold_point &mp = p.m.points[k];
-      const point_impulse  &s  = p.impulse[k];
-      mid[k]                   = ( mp.point_a + mp.point_b ) * 0.5;
-      centre                   = centre + mid[k];
-      c.arm_a[k]               = mid[k] + n * ( mp.distance * 0.5 ) - ba.position;
-      c.arm_b[k]               = mid[k] - n * ( mp.distance * 0.5 ) - bb.position;
-      c.turn[k][0]             = cross( c.arm_a[k], n );
-      c.turn[k][1]             = -cross( c.arm_b[k], n );
-      c.approach[k]            = dot( n, ba.velocity - bb.velocity ) +
-                                 dot( c.turn[k][0], ba.angular_velocity ) +
-                                 dot( c.turn[k][1], bb.angular_velocity );
-      c.last[k]                = s.push;
-      c.push[k]                = line_of(
+      const manifold_point    &mp = points.p[k];
+      const avbd_point_memory &s  = memory.point[k];
+      mid[k]                      = ( mp.point_a + mp.point_b ) * 0.5;
+      centre                      = centre + mid[k];
+      c.arm_a[k]                  = mid[k] + n * ( mp.distance * 0.5 ) - ba.position;
+      c.arm_b[k]                  = mid[k] - n * ( mp.distance * 0.5 ) - bb.position;
+      c.turn[k][0]                = cross( c.arm_a[k], n );
+      c.turn[k][1]                = -cross( c.arm_b[k], n );
+      c.approach[k]               = dot( n, ba.velocity - bb.velocity ) +
+                                    dot( c.turn[k][0], ba.angular_velocity ) +
+                                    dot( c.turn[k][1], bb.angular_velocity );
+      c.last[k]                   = s.push;
+      c.push[k]                   = line_of(
         mp.distance + o.slop, s.lambda_n * keep, s.penalty[0] * o.gamma, s.penalty_b[0] * o.gamma
       );
     }
@@ -1189,9 +1321,9 @@ namespace solver {
     fp64 offset[2] = { 0, 0 };
     c.centre_a     = centre - ba.position;
     c.centre_b     = centre - bb.position;
-    if( p.avbd_stuck && o.stick ) {
-      const vec3 pa    = ba.position + rotate( p.avbd_anchor_a, ba.rotation );
-      const vec3 pb    = bb.position + rotate( p.avbd_anchor_b, bb.rotation );
+    if( memory.friction.stuck && o.stick ) {
+      const vec3 pa    = ba.position + rotate( memory.friction.anchor_a, ba.rotation );
+      const vec3 pb    = bb.position + rotate( memory.friction.anchor_b, bb.rotation );
       const bool holds = o.stick_reach <= 0 || ( len( pa - centre ) < o.stick_reach &&
                                                  len( pb - centre ) < o.stick_reach );
       if( holds ) {
@@ -1205,16 +1337,18 @@ namespace solver {
       c.slide[i][0] = cross( c.centre_a, c.tangent[i] );
       c.slide[i][1] = -cross( c.centre_b, c.tangent[i] );
       c.drag[i]     = line_of(
-        offset[i], dot( p.avbd_lambda_t, c.tangent[i] ) * keep, p.avbd_penalty[0][i] * o.gamma,
-        p.avbd_penalty[1][i] * o.gamma
+        offset[i], dot( memory.friction.lambda_t, c.tangent[i] ) * keep,
+        memory.friction.penalty[0][i] * o.gamma, memory.friction.penalty[1][i] * o.gamma
       );
       c.roll[i] = line_of(
-        0, dot( p.avbd_lambda_r, c.tangent[i] ) * keep, p.avbd_rolling_penalty[0][i] * o.gamma,
-        p.avbd_rolling_penalty[1][i] * o.gamma
+        0, dot( memory.friction.lambda_r, c.tangent[i] ) * keep,
+        memory.friction.rolling_penalty[0][i] * o.gamma,
+        memory.friction.rolling_penalty[1][i] * o.gamma
       );
     }
     c.twist = line_of(
-      0, p.avbd_lambda_w * keep, p.avbd_penalty[0][2] * o.gamma, p.avbd_penalty[1][2] * o.gamma
+      0, memory.friction.lambda_w * keep, memory.friction.penalty[0][2] * o.gamma,
+      memory.friction.penalty[1][2] * o.gamma
     );
     set_friction_bounds( c, o );
     return c;
@@ -1248,9 +1382,9 @@ namespace solver {
     const vec3 d     = ( ba.position + rotate( j.local_a, ba.rotation ) ) -
                        ( bb.position + rotate( j.local_b, bb.rotation ) );
     const fp64 keep  = warm_keep( o, true );
-    const vec3 l     = as.joint_lambda[index];
-    const vec3 p     = as.joint_penalty[index];
-    const vec3 pb    = as.joint_penalty_b[index];
+    const vec3 l     = as.joints[index].lambda;
+    const vec3 p     = as.joints[index].penalty;
+    const vec3 pb    = as.joints[index].penalty_b;
     const fp64 ls[3] = { l.x, l.y, l.z }, ps[3] = { p.x, p.y, p.z }, ds[3] = { d.x, d.y, d.z };
     const fp64 pbs[3] = { pb.x, pb.y, pb.z };
     for( int i = 0; i < 3; ++i ) {
@@ -1291,9 +1425,9 @@ namespace solver {
     r.ang[0][2] = r.ang[1][2] = vec3( 0, 0, 0 );
     const row_eval e0         = hinge_values( w, r );
     const fp64     keep       = warm_keep( o, true );
-    const vec3     l = as.hinge_lambda[index], p = as.hinge_penalty[index],
-                   pb    = as.hinge_penalty_b[index];
-    const fp64     ls[3] = { l.x, l.y, as.hinge_side[index] == r.side ? l.z : 0 };
+    const vec3     l = as.joints[index].hinge_lambda, p = as.joints[index].hinge_penalty,
+                   pb    = as.joints[index].hinge_penalty_b;
+    const fp64     ls[3] = { l.x, l.y, as.joints[index].hinge_side == r.side ? l.z : 0 };
     const fp64     ps[3] = { p.x, p.y, p.z }, pbs[3] = { pb.x, pb.y, pb.z };
     for( int i = 0; i < 3; ++i ) {
       r.c0[i]         = e0.c[i];
@@ -1477,7 +1611,7 @@ namespace solver {
   // `share` of the kinetic energy, as the first step from rest loses as much as it has, and with
   // all of that back the speed would be sqrt( 2 ) times too high.
   inline void end_restore(
-    world &w, fp64 share, const restore_start &s, const uint8 *smooth, fp64 *owed,
+    world &w, fp64 share, const restore_start &s, const uint8 *smooth, avbd_body_memory *memory,
     mem::arena_ref scratch
   ) {
     // per group: the energy to give back, and the kinetic energy now
@@ -1489,7 +1623,7 @@ namespace solver {
     // every body of a group holds what the group is owed
     for( uint32 i = 0; i < w.count; ++i ) {
       if( s.group[i] == i && s.keeps[i] && smooth[i] ) {
-        lost[i] = owed[i];
+        lost[i] = memory[i].owed;
       }
     }
     for( uint32 i = 0; i < w.count; ++i ) {
@@ -1506,7 +1640,7 @@ namespace solver {
     for( uint32 i = 0; i < w.count; ++i ) {
       body        &b = w.bodies[i];
       const uint32 g = s.group[i];
-      owed[i]        = 0;
+      memory[i].owed = 0;
       if( b.inverse_mass == 0 || !s.keeps[g] || kinetic[g] <= 0 ) {
         continue;
       }
@@ -1516,7 +1650,7 @@ namespace solver {
       b.velocity         = b.velocity * scale;
       b.angular_velocity = b.angular_velocity * scale;
       if( smooth[i] ) {
-        owed[i] = lost[g] - gain;
+        memory[i].owed = lost[g] - gain;
       }
     }
   }
@@ -2064,16 +2198,16 @@ namespace solver {
     return held;
   }
 
-  // Stores a pair back to its contact for the next step.
+  // Stores a pair back to its memory for the next step.
   inline void store_contact(
-    const avbd_contact &c, contact_pair &to, const avbd_start &st, const avbd_options &o
+    const avbd_contact &c, avbd_contact_memory &to, const avbd_start &st, const avbd_options &o
   ) {
     const row_alphas alpha = alphas_of( o, o.post_stabilise );
     const pair_move  m     = move_of( st, c );
     const fp64       along = dot( c.normal, m.moved );
     for( uint32 k = 0; k < c.count; ++k ) {
-      const avbd_line &l = c.push[k];
-      point_impulse   &s = to.impulse[k];
+      const avbd_line   &l = c.push[k];
+      avbd_point_memory &s = to.point[k];
       // the whole push, with what the last iteration's stiffness carried
       const fp64 stiff = std::fmax( l.penalty[0], l.penalty[1] );
       s.push           = std::fmax( -l.lambda - stiff * gap_of( c, k, m, along, alpha ), 0.0 );
@@ -2084,19 +2218,19 @@ namespace solver {
       s.stuck          = l.lambda < 0 && c.friction > 0;
     }
     const fp64 f0 = c.drag[0].lambda, f1 = c.drag[1].lambda;
-    to.avbd_lambda_t = c.tangent[0] * f0 + c.tangent[1] * f1;
-    to.avbd_lambda_w = c.twist.lambda;
-    to.avbd_lambda_r = c.tangent[0] * c.roll[0].lambda + c.tangent[1] * c.roll[1].lambda;
+    to.friction.lambda_t = c.tangent[0] * f0 + c.tangent[1] * f1;
+    to.friction.lambda_w = c.twist.lambda;
+    to.friction.lambda_r = c.tangent[0] * c.roll[0].lambda + c.tangent[1] * c.roll[1].lambda;
     for( int side = 0; side < 2; ++side ) {
       for( int k = 0; k < 2; ++k ) {
-        to.avbd_penalty[side][k]         = c.drag[k].penalty[side];
-        to.avbd_rolling_penalty[side][k] = c.roll[k].penalty[side];
+        to.friction.penalty[side][k]         = c.drag[k].penalty[side];
+        to.friction.rolling_penalty[side][k] = c.roll[k].penalty[side];
       }
-      to.avbd_penalty[side][2] = c.twist.penalty[side];
+      to.friction.penalty[side][2] = c.twist.penalty[side];
     }
-    to.avbd_stuck    = c.bound_t > 0 && std::sqrt( f0 * f0 + f1 * f1 ) < c.bound_t;
-    to.avbd_anchor_a = rotate( c.centre_a, conj( st.rotation[c.a] ) );
-    to.avbd_anchor_b = rotate( c.centre_b, conj( st.rotation[c.b] ) );
+    to.friction.stuck    = c.bound_t > 0 && std::sqrt( f0 * f0 + f1 * f1 ) < c.bound_t;
+    to.friction.anchor_a = rotate( c.centre_a, conj( st.rotation[c.a] ) );
+    to.friction.anchor_b = rotate( c.centre_b, conj( st.rotation[c.b] ) );
   }
 
   // The two bodies of a pair or a row.
@@ -2142,14 +2276,20 @@ namespace solver {
     uint32 colours;
   };
 
-  // One step of dt: the bodies' poses solved by `iterations` sweeps, velocities from the poses.
-  // Rows, adjacency and colours in scratch, given back after.
-  inline avbd_step_info avbd_step(
-    world &w, contact_set &cs, joint_set &js, fp64 dt, const avbd_options &o, avbd_state &as,
-    mem::arena_ref scratch
+  // One solve over dt: the bodies' poses by `iterations` sweeps, velocities from the poses. The
+  // contacts start from `points`. With joints_projected, the joints of trees that touch something
+  // or have a limit or a spring had their errors projected away (project.h's joint_share), so the
+  // solve leaves what remains alone, an alpha of 1: correcting it would turn into speed, which
+  // piles of links joined by hinges fed on. Rows, adjacency and colours in scratch, given back
+  // after. Called by avbd_step (solve_step.h).
+  inline avbd_step_info avbd_solve(
+    world &w, const contact_points *points, fp64 dt, const avbd_options &o, bool joints_projected,
+    avbd_state &as, mem::arena_ref scratch
   ) {
-    const usize mark = scratch.pos();
-    const fp64  h    = dt;
+    const contact_set &cs   = w.contacts;
+    const joint_set   &js   = w.joints;
+    const usize        mark = scratch.pos();
+    const fp64         h    = dt;
     // the mass term's step: h, or 2h/3 for BDF2 (per body, from its second step)
     const fp64 hm = h * 2 / 3;
     update_inertia( w );
@@ -2184,11 +2324,11 @@ namespace solver {
       }
       if( o.friction_per_manifold ) {
         pair_ends[pair_count] = body_ends{ cs.items[i].a, cs.items[i].b };
-        pairs[pair_count++]   = contact_of( w, cs.items[i], i, o );
+        pairs[pair_count++]   = contact_of( w, cs.items[i], points[i], as.contacts[i], i, o );
         continue;
       }
       for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
-        rows[n++] = contact_row_of( w, cs.items[i], i, k, o );
+        rows[n++] = contact_row_of( w, cs.items[i], points[i], as.contacts[i], i, k, o );
       }
     }
     for( uint32 i = 0; i < js.count; ++i ) {
@@ -2263,7 +2403,7 @@ namespace solver {
     // of the cap, a chain that stops at 2 every step trembles
     const uint32  free_count = std::min( o.free_iterations, o.iterations );
     restore_start kept       = {};
-    if( o.restore > 0 || free_count > 0 || o.joints_projected || o.stop_at > 0 ) {
+    if( o.restore > 0 || free_count > 0 || joints_projected || o.stop_at > 0 ) {
       kept = begin_restore( w, pairs, pair_count, rows, n, scratch );
     }
     uint8 *is_free = scratch.push_array<uint8>( w.count );
@@ -2274,7 +2414,7 @@ namespace solver {
       const fp64 all = 1 - 1.0 / fp64( o.iterations );
       for( uint32 i = 0; i < n; ++i ) {
         if( ( is_free[rows[i].a] || is_free[rows[i].b] ) && all > 0 ) {
-          const uint32 last = as.taken[is_free[rows[i].a] ? rows[i].a : rows[i].b];
+          const uint32 last = as.bodies[is_free[rows[i].a] ? rows[i].a : rows[i].b].taken;
           const fp64   own  = 1 - 1.0 / fp64( last > 0 ? last : free_count );
           for( int k = 0; k < 3; ++k ) {
             rows[i].lambda[k] *= own / all;
@@ -2283,7 +2423,7 @@ namespace solver {
       }
     }
     for( uint32 i = 0; i < w.count; ++i ) {
-      as.taken[i] = 0;
+      as.bodies[i].taken = 0;
     }
     // the bodies that may take BDF2 this step besides the free ones
     const uint8 *tree_state =
@@ -2355,7 +2495,7 @@ namespace solver {
     }
     for( uint32 i = 0; i < n; ++i ) {
       avbd_row &r = rows[i];
-      r.projected = o.joints_projected && ( r.kind == avbd_row_ball || r.kind == avbd_row_hinge ) &&
+      r.projected = joints_projected && ( r.kind == avbd_row_ball || r.kind == avbd_row_hinge ) &&
                     !kept.keeps[kept.group[w.bodies[r.a].inverse_mass > 0 ? r.a : r.b]];
       r.frozen    = o.shake && ( r.kind == avbd_row_ball || r.kind == avbd_row_hinge ) ?
                       ( o.shake_average ? 2 : 1 ) :
@@ -2605,7 +2745,7 @@ namespace solver {
     // those take implicit Euler for the step
     uint8 *smooth = scratch.push_array<uint8>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
-      smooth[i] = ( o.bdf2 || second[i] ) && as.has_last[i] && !mid[i] ? 1 : 0;
+      smooth[i] = ( o.bdf2 || second[i] ) && as.bodies[i].has_last && !mid[i] ? 1 : 0;
       as.jointed_steps += tree_state[i] != 0 ? 1 : 0;
       as.second_steps += tree_state[i] != 0 && smooth[i] ? 1 : 0;
     }
@@ -2645,22 +2785,22 @@ namespace solver {
       }
       if( smooth[i] ) {
         // x + dx_last / 3 + (2h/3) (4 v - v_last) / 3 + (2h/3)^2 g, and the turn alike
-        inertial[i] = b.position + as.last_moved[i] / 3 +
-                      ( b.velocity * 4 - as.previous_velocity[i] ) * ( hm / 3 ) +
+        inertial[i] = b.position + as.bodies[i].last_moved / 3 +
+                      ( b.velocity * 4 - as.bodies[i].previous_velocity ) * ( hm / 3 ) +
                       w.gravity * ( hm * hm );
         // the gyroscopic step's change over h is an acceleration, taken as gravity is
-        const vec3 rot = as.last_turned[i] / 3 +
-                         ( b.angular_velocity * 4 - as.previous_angular[i] ) * ( hm / 3 ) +
+        const vec3 rot = as.bodies[i].last_turned / 3 +
+                         ( b.angular_velocity * 4 - as.bodies[i].previous_angular ) * ( hm / 3 ) +
                          ( spin - b.angular_velocity ) * ( hm * hm / h );
         turn[i]        = rotation_step( b.rotation, rot, 1, o.exact_rotation );
       }
-      as.previous_angular[i]  = b.angular_velocity;
-      const vec3 acc          = ( b.velocity - as.previous_velocity[i] ) / h;
-      fp64       wt           = g2 > 0 ? dot( acc, w.gravity ) / g2 : 0;
-      wt                      = std::isfinite( wt ) ? std::fmin( std::fmax( wt, 0.0 ), 1.0 ) : 0;
-      as.previous_velocity[i] = b.velocity;
-      b.position              = b.position + b.velocity * hs + w.gravity * ( wt * hs * hs );
-      b.rotation              = turn[i];
+      as.bodies[i].previous_angular = b.angular_velocity;
+      const vec3 acc                = ( b.velocity - as.bodies[i].previous_velocity ) / h;
+      fp64       wt                 = g2 > 0 ? dot( acc, w.gravity ) / g2 : 0;
+      wt = std::isfinite( wt ) ? std::fmin( std::fmax( wt, 0.0 ), 1.0 ) : 0;
+      as.bodies[i].previous_velocity = b.velocity;
+      b.position                     = b.position + b.velocity * hs + w.gravity * ( wt * hs * hs );
+      b.rotation                     = turn[i];
       if( !held[i] ) {
         b.position = inertial[i];
       }
@@ -2806,8 +2946,8 @@ namespace solver {
             rotation_step( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1, o.exact_rotation );
           st.moved[i]  = b.position - st.position[i];
           st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
-          ++as.solves[i];
-          ++as.taken[i];
+          ++as.bodies[i].solves;
+          ++as.bodies[i].taken;
         }
       }
       // the other bodies, colour by colour
@@ -2835,8 +2975,8 @@ namespace solver {
           rotation_step( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1, o.exact_rotation );
         st.moved[i]  = b.position - st.position[i];
         st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
-        ++as.solves[i];
-        ++as.taken[i];
+        ++as.bodies[i].solves;
+        ++as.bodies[i].taken;
       }
       if( it < o.iterations ) {
         for( uint32 i = 0; i < pair_count; ++i ) {
@@ -2911,22 +3051,22 @@ namespace solver {
             st.moved[i]  = b.position - st.position[i];
             st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
           } else if( smooth[i] ) {
-            b.velocity         = ( st.moved[i] * 3 - as.last_moved[i] ) / ( 2 * h );
-            b.angular_velocity = ( st.turned[i] * 3 - as.last_turned[i] ) / ( 2 * h );
+            b.velocity         = ( st.moved[i] * 3 - as.bodies[i].last_moved ) / ( 2 * h );
+            b.angular_velocity = ( st.turned[i] * 3 - as.bodies[i].last_turned ) / ( 2 * h );
           } else {
             b.velocity         = st.moved[i] / h;
             b.angular_velocity = st.turned[i] / h;
           }
-          as.last_moved[i]  = st.moved[i];
-          as.last_turned[i] = st.turned[i];
+          as.bodies[i].last_moved  = st.moved[i];
+          as.bodies[i].last_turned = st.turned[i];
           // with free_iterations, a step that touched something is no past for BDF2; with
           // touch_bdf2, only one with an impact isn't
-          as.has_last[i] = free_count == 0 || second[i] ? 1 : 0;
+          as.bodies[i].has_last = free_count == 0 || second[i] ? 1 : 0;
         }
       }
     }
     if( o.restore > 0 ) {
-      end_restore( w, o.restore, kept, smooth, as.owed, scratch );
+      end_restore( w, o.restore, kept, smooth, as.bodies, scratch );
     }
     // restitution: each point that approached faster than the threshold and pushed gets its
     // normal velocity set to -e times its approach, by impulses on top of the step's own
@@ -2968,15 +3108,14 @@ namespace solver {
     }
     // store the pairs and rows back
     for( uint32 i = 0; i < pair_count; ++i ) {
-      store_contact( pairs[i], cs.items[pairs[i].pair], st, o );
+      store_contact( pairs[i], as.contacts[pairs[i].pair], st, o );
     }
     for( uint32 i = 0; i < n; ++i ) {
       avbd_row &r = rows[i];
       switch( r.kind ) {
         case avbd_row_contact: {
-          contact_pair  &c = cs.items[r.pair];
-          point_impulse &s = c.impulse[r.point];
-          s.lambda_n       = r.lambda[0];
+          avbd_point_memory &s = as.contacts[r.pair].point[r.point];
+          s.lambda_n           = r.lambda[0];
           // the whole push, with what the last iteration's stiffness carried
           const row_eval e     = eval_row( w, st, r, alphas_of( o, o.post_stabilise ) );
           const fp64     stiff = std::fmax( r.penalty[0][0], r.penalty[1][0] );
@@ -2992,15 +3131,17 @@ namespace solver {
           s.anchor_b   = rotate( r.arm_b, conj( st.rotation[r.b] ) );
         } break;
         case avbd_row_hinge: {
-          as.hinge_lambda[r.pair]    = vec3( r.lambda[0], r.lambda[1], r.lambda[2] );
-          as.hinge_penalty[r.pair]   = vec3( r.penalty[0][0], r.penalty[0][1], r.penalty[0][2] );
-          as.hinge_penalty_b[r.pair] = vec3( r.penalty[1][0], r.penalty[1][1], r.penalty[1][2] );
-          as.hinge_side[r.pair]      = r.side;
+          as.joints[r.pair].hinge_lambda = vec3( r.lambda[0], r.lambda[1], r.lambda[2] );
+          as.joints[r.pair].hinge_penalty =
+            vec3( r.penalty[0][0], r.penalty[0][1], r.penalty[0][2] );
+          as.joints[r.pair].hinge_penalty_b =
+            vec3( r.penalty[1][0], r.penalty[1][1], r.penalty[1][2] );
+          as.joints[r.pair].hinge_side = r.side;
         } break;
         case avbd_row_ball: {
-          as.joint_lambda[r.pair]    = vec3( r.lambda[0], r.lambda[1], r.lambda[2] );
-          as.joint_penalty[r.pair]   = vec3( r.penalty[0][0], r.penalty[0][1], r.penalty[0][2] );
-          as.joint_penalty_b[r.pair] = vec3( r.penalty[1][0], r.penalty[1][1], r.penalty[1][2] );
+          as.joints[r.pair].lambda    = vec3( r.lambda[0], r.lambda[1], r.lambda[2] );
+          as.joints[r.pair].penalty   = vec3( r.penalty[0][0], r.penalty[0][1], r.penalty[0][2] );
+          as.joints[r.pair].penalty_b = vec3( r.penalty[1][0], r.penalty[1][1], r.penalty[1][2] );
         } break;
       }
     }
