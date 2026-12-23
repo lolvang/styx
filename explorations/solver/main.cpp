@@ -401,7 +401,7 @@ namespace {
       { "restored, at most 0.2", solver_avbd, 60, 10, false, false, false, 0.2 },
       { "restored, at most 0.4", solver_avbd, 60, 10, false, false, false, 0.4 },
       { "restored, at most 1", solver_avbd, 60, 10, false, false, false, 1 },
-      { "free 4 (the default)", solver_avbd, 60, 10, false, false, false, 0.2, 4 },
+      { "free 4", solver_avbd, 60, 10, false, false, false, 0.2, 4 },
       { "BDF2 tree, 60 x 10", solver_avbd, 60, 10, true, true },
       { "same, restored, at most 0.2", solver_avbd, 60, 10, true, true, false, 0.2 },
       { "BDF2 tree, 240 x 3, restored, at most 0.2", solver_avbd, 240, 3, true, true, false, 0.2 },
@@ -821,23 +821,23 @@ namespace {
     struct touch_take {
       touch_setup t;
       bool        loose; // overlaps projected without the joints, as before
-      bool        full;  // friction's stiffness ramped as fast as the others'
+      bool        ten;   // 10 iterations, else the default
     };
     const touch_take takes[] = {
-      { { "fine: AVBD at 960 Hz", solver_avbd, 4, true, false, 0.2, true, 0.5, 960 }, false },
+      { { "fine: AVBD at 960 Hz", solver_avbd, 4, true, false, 0.2, true, 0.5, 960 }, false, true },
       { { "fine: soft step at 960 Hz", solver_soft, 0, false, false, 0, false, 0, 960 }, false },
       { { "soft step", solver_soft, 0, false, false, 0, false, 0, 60 }, false },
       { { "implicit Euler", solver_avbd, 0, false, false, 0.2, false, 0, 60 }, false },
       { { "tree solve only while free", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, false },
       { { "same, joints not projected", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, true },
       { { "tree solve while touching", solver_avbd, 4, true, false, 0.2, false, 0, 60 }, false },
-      { { "default", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 }, false },
-      { { "default, full friction ramp", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 },
+      { { "default", solver_avbd, 3, true, false, 0.2, true, 0.5, 60 }, false },
+      { { "10 iterations", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 },
         false,
         true },
     };
     const uint32 passes = project_overrides.joint_passes;
-    const fp64   ramp   = avbd_overrides.friction_ramp;
+    const uint32 count  = avbd_overrides.iterations;
     const bool   hinges = touch_hinges;
     for( uint32 scene = 0; scene <= touch_scenes; ++scene ) {
       if( ( touch_only >= 0 && int( scene ) != touch_only ) || !take_scene( rec ) ) {
@@ -855,13 +855,13 @@ namespace {
       bool         first = true;
       for( const touch_take &k : takes ) {
         project_overrides.joint_passes = k.loose ? 0 : passes;
-        avbd_overrides.friction_ramp   = k.full ? 1 : ramp;
+        avbd_overrides.iterations      = k.ten ? 10 : count;
         run_touch_once( from, k.t, start, k.t.name, first );
         first = false;
       }
     }
     project_overrides.joint_passes = passes;
-    avbd_overrides.friction_ramp   = ramp;
+    avbd_overrides.iterations      = count;
     touch_hinges                   = hinges;
   }
 
@@ -872,7 +872,7 @@ namespace {
       { "free 4, touching by the sweep", solver_avbd, 4, false, false, 0.2, false, 0, 60 },
       { "free 4, touching by tree solve", solver_avbd, 4, true, false, 0.2, false, 0, 60 },
       { "same, BDF2 but at impacts over 0.25 m/s", solver_avbd, 4, true, false, 0.2, true, 0.25, 60 },
-      { "same, over 0.5 m/s (the default)", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 },
+      { "same, over 0.5 m/s", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 },
       { "same, over 1 m/s", solver_avbd, 4, true, false, 0.2, true, 1, 60 },
       { "same, no impact test", solver_avbd, 4, true, false, 0.2, true, 1e9, 60 },
       { "fine: soft step at 960 Hz", solver_soft, 0, false, false, 0, false, 0, 960 },
@@ -1688,7 +1688,7 @@ namespace {
     { "a chain of 20 links on springs of 30 Hz", watch_joints, 0, false },
     { "a chain of 20 links on springs of 30 Hz, the end 100 times heavier", watch_joints, 0, false },
     { "a chain of 20 links, the end 1000 times heavier", watch_joints, 0, false },
-    { "a pyramid of 20 rows leaning 50 mm out, AVBD at 50 iterations", watch_rest, 15, true },
+    { "a pyramid of 20 rows leaning 50 mm out", watch_rest, 15, true },
     { "a pyramid of 30 rows leaning 50 mm out", watch_rest, 15, true },
   };
 
@@ -1853,7 +1853,7 @@ namespace {
       int           mode;
       fp64          rate;
       bool          euler; // implicit Euler, every body solved by itself
-      bool          full;  // friction's stiffness ramped as fast as the others'
+      bool          ten;   // 10 iterations, else the default
     };
     const watch_run contacts[] = {
       { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
@@ -1865,10 +1865,10 @@ namespace {
       { "default, cap", solver_avbd, manifold_kind_cap, 0, 60, false },
       { "default, slop", solver_avbd, manifold_kind_face, 1, 60, false },
       { "default, cap, slop", solver_avbd, manifold_kind_cap, 1, 60, false },
-      { "default, full friction ramp", solver_avbd, manifold_kind_face, 0, 60, false, true },
-      { "default, full friction ramp, cap", solver_avbd, manifold_kind_cap, 0, 60, false, true },
-      { "default, full friction ramp, slop", solver_avbd, manifold_kind_face, 1, 60, false, true },
-      { "default, full friction ramp, cap, slop", solver_avbd, manifold_kind_cap, 1, 60, false,
+      { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
+      { "10 iterations, cap", solver_avbd, manifold_kind_cap, 0, 60, false, true },
+      { "10 iterations, slop", solver_avbd, manifold_kind_face, 1, 60, false, true },
+      { "10 iterations, cap, slop", solver_avbd, manifold_kind_cap, 1, 60, false,
         true },
     };
     // the leaning piles are slow, so on the face manifold only
@@ -1877,15 +1877,16 @@ namespace {
       { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
       { "default", solver_avbd, manifold_kind_face, 0, 60, false },
       { "default, slop", solver_avbd, manifold_kind_face, 1, 60, false },
-      { "default, full friction ramp", solver_avbd, manifold_kind_face, 0, 60, false, true },
-      { "default, full friction ramp, slop", solver_avbd, manifold_kind_face, 1, 60, false, true },
+      { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
+      { "10 iterations, slop", solver_avbd, manifold_kind_face, 1, 60, false, true },
     };
     const watch_run joints[] = {
-      { "fine: AVBD at 960 Hz", solver_avbd, manifold_kind_face, 0, 960, false },
+      { "fine: AVBD at 960 Hz", solver_avbd, manifold_kind_face, 0, 960, false, true },
       { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
       { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
       { "implicit Euler", solver_avbd, manifold_kind_face, 0, 60, true },
       { "default", solver_avbd, manifold_kind_face, 0, 60, false },
+      { "10 iterations", solver_avbd, manifold_kind_face, 0, 60, false, true },
     };
     const char        *groups[3]  = { "At rest", "Sliding, rolling, tipping", "Joints and springs" };
     const avbd_options saved      = avbd_overrides;
@@ -1917,10 +1918,7 @@ namespace {
         mode           = modes[r.mode];
         step_rate      = r.rate;
         avbd_overrides = saved;
-        avbd_overrides.friction_ramp = r.full ? 1 : saved.friction_ramp;
-        if( k == watch_lean_20 ) {
-          avbd_overrides.iterations = 50;
-        }
+        avbd_overrides.iterations = r.ten ? 10 : saved.iterations;
         if( r.euler ) {
           avbd_overrides.free_iterations = 0;
           avbd_overrides.tree_solve = avbd_overrides.touch_bdf2 = false;
@@ -2519,6 +2517,9 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "frictionramp=", 13 ) == 0 ) {
       avbd_overrides.friction_ramp = std::atof( argv[i] + 13 );
+    }
+    if( std::strcmp( argv[i], "nomatchmoving" ) == 0 ) {
+      match_moving = false;
     }
     if( std::strcmp( argv[i], "nostick" ) == 0 ) {
       avbd_overrides.stick = false;

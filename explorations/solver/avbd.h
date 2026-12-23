@@ -24,7 +24,7 @@ namespace solver {
 
   struct avbd_options {
     avbd_params params     = avbd_params_derived;
-    uint32      iterations = 10;
+    uint32      iterations = 4; // about the soft step's time (README, "The same time")
     // BDF2 in place of implicit Euler: the inertial target from the last two steps and the step
     // weighted as 2h/3, the velocity (3 dx_now - dx_last) / 2h; second order, so it damps a
     // motion by (w h)^2 rather than w h
@@ -68,8 +68,9 @@ namespace solver {
     // and hinges with no contact, active limit or spring this step (the groups restoration keeps
     // the energy of) step by BDF2 and are solved as one block (tree_solve), this many times,
     // while the rest of the world takes all its iterations. BDF2 starts one free step after a
-    // touch, since its past must not reach across an impact. 4 is a first choice, not tuned.
-    uint32 free_iterations = 4;
+    // touch, since its past must not reach across an impact. 3 leaves a
+    // chain gaps of 7 mm at worst where 4 leaves 3, for a fifth less time.
+    uint32 free_iterations = 3;
     // with tree_solve: a joint tree that touches something steps by BDF2 too, except around an
     // impact (a contact that closes this step at more than impact_speed, or a hinge's active
     // limit), where the whole tree takes implicit Euler and BDF2 starts over
@@ -329,41 +330,55 @@ namespace solver {
     fp64 m[6][6];
   };
 
-  // a x = b for a symmetric positive definite a, by LDL^T.
-  inline vec6 solve6( const mat6 &a, const vec6 &b ) {
-    fp64 l[6][6], d[6];
+  // A symmetric positive definite a as L D L^T: L below its unit diagonal, and 1 / D.
+  struct factor6 {
+    fp64 l[6][6];
+    fp64 inv[6];
+  };
+
+  inline factor6 factor6_of( const mat6 &a ) {
+    factor6 f;
+    fp64    ld[6][6]; // l d
     for( int i = 0; i < 6; ++i ) {
       for( int j = 0; j < i; ++j ) {
         fp64 s = a.m[i][j];
         for( int k = 0; k < j; ++k ) {
-          s -= l[i][k] * l[j][k] * d[k];
+          s -= ld[i][k] * f.l[j][k];
         }
-        l[i][j] = s / d[j];
+        ld[i][j]  = s;
+        f.l[i][j] = s * f.inv[j];
       }
       fp64 s = a.m[i][i];
       for( int k = 0; k < i; ++k ) {
-        s -= l[i][k] * l[i][k] * d[k];
+        s -= ld[i][k] * f.l[i][k];
       }
-      d[i] = s;
+      f.inv[i] = 1 / s;
     }
+    return f;
+  }
+
+  // a x = b with a factored.
+  inline vec6 solve6( const factor6 &f, const vec6 &b ) {
     vec6 y;
     for( int i = 0; i < 6; ++i ) {
       fp64 s = b.v[i];
       for( int k = 0; k < i; ++k ) {
-        s -= l[i][k] * y.v[k];
+        s -= f.l[i][k] * y.v[k];
       }
       y.v[i] = s;
     }
     vec6 x;
     for( int i = 5; i >= 0; --i ) {
-      fp64 s = y.v[i] / d[i];
+      fp64 s = y.v[i] * f.inv[i];
       for( int k = i + 1; k < 6; ++k ) {
-        s -= l[k][i] * x.v[k];
+        s -= f.l[k][i] * x.v[k];
       }
       x.v[i] = s;
     }
     return x;
   }
+
+  inline vec6 solve6( const mat6 &a, const vec6 &b ) { return solve6( factor6_of( a ), b ); }
 
   // The rotation from r0 to r as a vector, the shorter way: twice the vector part of
   // r conj( r0 ) (the paper's Eq. 20), or with exact the rotation's axis times its angle.
@@ -378,6 +393,11 @@ namespace solver {
     if( sn < 1e-12 ) {
       return v * 2;
     }
+    if( sn < 0.02 ) {
+      // 2 asin( sn ) / sn by its series, to 1e-15: a step turns a body by little
+      const fp64 q = sn * sn;
+      return v * ( 2 + q * ( 1.0 / 3 + q * ( 3.0 / 20 + q * ( 5.0 / 56 + q * ( 35.0 / 576 ) ) ) ) );
+    }
     return v * ( 2 * std::atan2( sn, d.w * sign ) / sn );
   }
 
@@ -390,6 +410,13 @@ namespace solver {
     const fp64 a = len( w ) * h;
     if( a < 1e-12 ) {
       return turned( q, w, h );
+    }
+    if( a < 0.04 ) {
+      // sine and cosine of the half angle by their series, to 1e-15
+      const fp64 x    = 0.25 * a * a;
+      const fp64 sine = 0.5 * h * ( 1 - x * ( 1.0 / 6 - x * ( 1.0 / 120 - x * ( 1.0 / 5040 ) ) ) );
+      const fp64 cosine = 1 - x * ( 0.5 - x * ( 1.0 / 24 - x * ( 1.0 / 720 ) ) );
+      return norm( quat( w * sine, cosine ) * q );
     }
     const vec3 axis = w * ( std::sin( 0.5 * a ) / ( a / h ) );
     return norm( quat( axis, std::cos( 0.5 * a ) ) * q );
@@ -409,43 +436,16 @@ namespace solver {
   };
 
   struct avbd_row {
+    // what every iteration reads, kept together: a pile's rows don't fit the cache
     avbd_row_kind kind;
     uint32        a, b;
-    uint32        pair, point; // where the row is stored back: the contact and its point, or
-                               // the joint (pair)
-    vec3 axis[3];              // contact: the normal from B towards A, then the tangents; ball:
-                               // x, y, z
-    // contact: the anchors from the centres of mass at the step's start, world; ball: the
-    // anchors in each body's frame
-    vec3 arm_a, arm_b;
-    fp64 c0[3]; // the rows at the step's start (contact: gap and tangent offsets with the slop;
-                // ball: the anchors' difference)
-    fp64 lambda[3];
-    // per side (0: A, 1: B); the same on both sides unless per_side
-    fp64 penalty[2][3];
-    fp64 start_penalty[2][3], ramp[2][3], most_penalty[2][3];
-    fp64 friction;
-    fp64 restitution; // contact: the larger of the two bodies'
-    fp64 approach;    // contact: the normal velocity at the step's start, below 0 approaching
-    // The angular Jacobians per side (the linear ones are the axes, negated for B) and, for a
-    // ball row, its anchors' arms in the world. A contact's are set once per step; a ball row's
-    // at each evaluation, from the bodies' current rotations.
-    vec3 ang[2][3];
-    vec3 world_arm[2];
-    // The rows in use (a contact point with friction per manifold has its normal only), and
-    // their linear Jacobians for A (the axes, or 0 for the twist; negated for B).
-    uint32 count;
-    vec3   lin[3];
-    // friction per manifold: the pair's point rows (the rows just before this one), each point's
-    // distance from the friction centre, and the bounds from the points' normal multipliers
-    uint32 points;
-    fp64   lever[4];
-    fp64   bound_t, bound_w;
-    // friction and rolling rows: how far back the pair's first point row is, and the rolling
-    // row's share of the twist's bound and the longest lever it counts
-    uint32 back;
-    fp64   scale, reach;
-    // a hinge: its joint, and which limit its third row holds (1 the lower, -1 the upper, 0 none)
+    // The rows in use (a contact point with friction per manifold has its normal only), and how
+    // many of them, the first ones, have a linear Jacobian that isn't 0.
+    uint32 count, moving;
+    // friction per manifold: the pair's point rows (the rows just before this one), and how far
+    // back the first one is; a rolling row lies after the pair's friction row
+    uint32 points, back;
+    // a hinge's joint, and which limit its third row holds (1 the lower, -1 the upper, 0 none)
     const joint *source;
     fp64         side;
     // a soft ball joint (decision 0.8): a spring, its stiffness fixed and its damping in lambda
@@ -454,7 +454,44 @@ namespace solver {
     uint8 frozen;
     // a joint whose error was projected away before the step (joints_projected)
     bool projected;
+    fp64 lambda[3];
+    fp64 c0[3]; // the rows at the step's start (contact: gap and tangent offsets with the slop;
+                // ball: the anchors' difference)
+    // per side (0: A, 1: B); the same on both sides unless per_side
+    fp64 penalty[2][3];
+    fp64 push; // contact: the whole normal force at the end of last step, 0 or more
+    fp64 friction;
+    // friction and rolling rows: the bounds from the points' normal forces, each point's distance
+    // from the friction centre, and the rolling row's share of the twist's bound and the longest
+    // lever it counts
+    fp64 bound_t, bound_w;
+    fp64 lever[4];
+    fp64 scale, reach;
+    // The angular Jacobians per side, and the linear ones for A (the axes, or 0 for the twist;
+    // negated for B). A contact's are set once per step; a ball row's angular ones at each
+    // evaluation, from the bodies' current rotations.
+    vec3 lin[3];
+    vec3 ang[2][3];
+    vec3 world_arm[2]; // a ball row's anchors' arms in the world
+    vec3 axis[3];      // contact: the normal from B towards A, then the tangents; ball: x, y, z
+    // contact: the anchors from the centres of mass at the step's start, world; ball: the
+    // anchors in each body's frame
+    vec3 arm_a, arm_b;
+    fp64 ramp[2][3], most_penalty[2][3];
+    // what only the step's start and end read
+    fp64   start_penalty[2][3];
+    fp64   restitution; // contact: the larger of the two bodies'
+    fp64   approach;    // contact: the normal velocity at the step's start, below 0 approaching
+    uint32 pair, point; // where the row is stored back: the contact and its point, or the joint
   };
+
+  // A friction or rolling row whose points don't push, so it can't either. Its stiffness is left
+  // out of the bodies' matrices, and must then be left out of the coupling between them as well,
+  // or a tree with loops gets a matrix that isn't positive definite.
+  inline bool idle( const avbd_row &r ) {
+    return ( r.kind == avbd_row_friction || r.kind == avbd_row_rolling ) && r.bound_t == 0 &&
+           r.bound_w == 0;
+  }
 
   // A row's values at the bodies' current poses.
   struct row_eval {
@@ -605,9 +642,8 @@ namespace solver {
   // The force each row applies in the body solve: its stiffness times its value plus its
   // multiplier, held to its bounds (the normal pushes only; the tangents within the friction cone
   // of the normal's multiplier).
-  inline row_force forces_of( const avbd_row &r, const row_eval &e, int side ) {
-    row_force   out;
-    const fp64 *k = r.penalty[side];
+  inline row_force forces_of( const avbd_row &r, const row_eval &e, const fp64 *k ) {
+    row_force out;
     switch( r.kind ) {
       case avbd_row_contact: {
         out.f[0] = std::fmin( k[0] * e.c[0] + r.lambda[0], 0.0 );
@@ -741,15 +777,19 @@ namespace solver {
     }
   }
 
-  // A friction row's bounds from its pair's points (the rows just before it): the tangents to mu
-  // times the summed normal multipliers, the twist to mu times each one by its lever (Box3D's).
-  // A rolling row's is its scale times mu times each one by its lever, up to its reach.
+  // A friction row's bounds from its pair's points (the rows just before it), each pushing with
+  // the larger of its multiplier and last step's whole force: the multiplier alone lacks what the
+  // stiffness carries, half the load at 2 iterations. The tangents to mu times the summed pushes,
+  // the twist to mu times each one by its lever (Box3D's). A rolling row's is its scale times mu
+  // times each one by its lever, up to its reach.
   inline void set_friction_bounds( avbd_row &f, const avbd_row *points ) {
     fp64 total = 0, twist = 0, rolling = 0;
     for( uint32 k = 0; k < f.points; ++k ) {
-      total += std::fabs( points[k].lambda[0] );
-      twist += std::fabs( points[k].lambda[0] ) * f.lever[k];
-      rolling += std::fabs( points[k].lambda[0] ) * std::fmin( f.lever[k], f.reach );
+      const avbd_row &p    = points[k];
+      const fp64      push = p.lambda[0] < 0 ? std::fmax( -p.lambda[0], p.push ) : 0;
+      total += push;
+      twist += push * f.lever[k];
+      rolling += push * std::fmin( f.lever[k], f.reach );
     }
     f.bound_t = f.kind == avbd_row_rolling ? f.scale * f.friction * rolling : f.friction * total;
     f.bound_w = f.friction * twist;
@@ -811,7 +851,12 @@ namespace solver {
     const body &ba   = w.bodies[r.a];
     const body &bb   = w.bodies[r.b];
     const fp64  ramp = r.kind == avbd_row_friction ? o.friction_ramp : 1;
-    for( int i = 0; i < 3; ++i ) {
+    for( int i = int( r.count ); i < 3; ++i ) {
+      for( int side = 0; side < 2; ++side ) {
+        r.start_penalty[side][i] = r.ramp[side][i] = r.most_penalty[side][i] = 0;
+      }
+    }
+    for( int i = 0; i < int( r.count ); ++i ) {
       fp64 s[2], cap[2];
       if( o.per_side == 0 ) {
         s[0] = s[1] = effective_mass( ba, bb, r.ang[0][i], r.ang[1][i] ) / ( h * h );
@@ -866,11 +911,12 @@ namespace solver {
     r.pair        = pair;
     r.point       = k;
     r.axis[0]     = c.m.normal;
-    r.axis[1]     = any_perpendicular( c.m.normal );
+    r.count       = o.friction_per_manifold ? 1 : 3;
+    r.axis[1]     = r.count == 1 ? vec3( 0, 0, 0 ) : any_perpendicular( c.m.normal );
     r.axis[2]     = cross( c.m.normal, r.axis[1] );
     r.friction    = std::sqrt( ba.friction * bb.friction );
     r.restitution = std::fmax( ba.restitution, bb.restitution );
-    r.count       = o.friction_per_manifold ? 1 : 3;
+    r.moving      = r.count;
     r.points      = 0;
     for( int i = 0; i < 3; ++i ) {
       r.lin[i] = r.axis[i];
@@ -905,6 +951,7 @@ namespace solver {
     );
     const fp64 keep = warm_keep( o );
     r.lambda[0]     = s.lambda_n * keep;
+    r.push          = s.push;
     r.lambda[1]     = r.count == 3 ? dot( s.lambda_t, r.axis[1] ) * keep : 0;
     r.lambda[2]     = r.count == 3 ? dot( s.lambda_t, r.axis[2] ) * keep : 0;
     for( int i = 0; i < 3; ++i ) {
@@ -931,6 +978,7 @@ namespace solver {
     r.pair        = pair;
     r.point       = 0;
     r.count       = 3;
+    r.moving      = 2;
     r.points      = c.m.count;
     r.back        = c.m.count;
     r.scale       = 0;
@@ -998,6 +1046,7 @@ namespace solver {
     avbd_row r = f;
     r.kind     = avbd_row_rolling;
     r.count    = 2;
+    r.moving   = 0;
     r.back     = f.back + 1;
     r.scale    = o.rolling;
     r.reach    = o.rolling_reach;
@@ -1038,6 +1087,7 @@ namespace solver {
     r.arm_b    = j.local_b;
     r.friction = 0;
     r.count    = 3;
+    r.moving   = 3;
     r.points   = 0;
     r.spring   = j.hertz > 0;
     r.source   = &j;
@@ -1084,7 +1134,8 @@ namespace solver {
       const fp64 a = hinge_angle( w, j );
       r.side       = a < 0.5 * ( j.lower + j.upper ) ? 1 : -1;
     }
-    r.count = 3;
+    r.count  = 3;
+    r.moving = 0;
     for( int i = 0; i < 3; ++i ) {
       r.lin[i]  = vec3( 0, 0, 0 );
       r.axis[i] = vec3( 0, 0, 0 );
@@ -1204,6 +1255,15 @@ namespace solver {
     fp64   *energy;
   };
 
+  // The body naming i's group in a union-find forest, halving the path there on the way.
+  inline uint32 group_of( uint32 *group, uint32 i ) {
+    while( group[i] != i ) {
+      group[i] = group[group[i]];
+      i        = group[i];
+    }
+    return i;
+  }
+
   inline restore_start begin_restore(
     const world &w, const avbd_row *rows, uint32 n, mem::arena_ref scratch
   ) {
@@ -1234,24 +1294,15 @@ namespace solver {
       } else {
         s.keeps[r.a] = s.keeps[r.b] = 0;
       }
-      if( w.bodies[r.a].inverse_mass > 0 && w.bodies[r.b].inverse_mass > 0 ) {
-        uint32 x = r.a, y = r.b;
-        while( s.group[x] != x ) {
-          x = s.group[x];
-        }
-        while( s.group[y] != y ) {
-          y = s.group[y];
-        }
-        s.group[x] = y;
+      const bool again = k > 0 && rows[k - 1].a == r.a && rows[k - 1].b == r.b; // already joined
+      if( !again && w.bodies[r.a].inverse_mass > 0 && w.bodies[r.b].inverse_mass > 0 ) {
+        s.group[group_of( s.group, r.a )] = group_of( s.group, r.b );
       }
     }
     // a group keeps its energy only if all its bodies do
     for( uint32 i = 0; i < w.count; ++i ) {
-      uint32 x = i;
-      while( s.group[x] != x ) {
-        x = s.group[x];
-      }
-      s.group[i] = x;
+      const uint32 x = group_of( s.group, i );
+      s.group[i]     = x;
       if( !s.keeps[i] || !joined[i] ) {
         s.keeps[x] = 0;
       }
@@ -1310,6 +1361,33 @@ namespace solver {
     mat6 coupling;
   };
 
+  // A body's matrix and right-hand side being summed: the lower triangle in 3 x 3 blocks by rows
+  // (moves, turns by moves, turns), then the two halves of the right-hand side.
+  struct body_sum {
+    vec3 ll[3], al[3], aa[3];
+    vec3 push, twist;
+
+    // a row's angular part, with Jacobian ja, stiffness k and force f
+    void add_turn( const vec3 &ja, fp64 k, fp64 f ) {
+      const vec3 kja = ja * k;
+      twist          = twist + ja * f;
+      aa[0]          = aa[0] + kja * ja.x;
+      aa[1]          = aa[1] + kja * ja.y;
+      aa[2]          = aa[2] + kja * ja.z;
+    }
+    // and its linear one, for a row whose linear Jacobian jl isn't 0
+    void add_move( const vec3 &jl, const vec3 &ja, fp64 k, fp64 f ) {
+      const vec3 kjl = jl * k;
+      push           = push + jl * f;
+      ll[0]          = ll[0] + kjl * jl.x;
+      ll[1]          = ll[1] + kjl * jl.y;
+      ll[2]          = ll[2] + kjl * jl.z;
+      al[0]          = al[0] + kjl * ja.x;
+      al[1]          = al[1] + kjl * ja.y;
+      al[2]          = al[2] + kjl * ja.z;
+    }
+  };
+
   inline body_system body_system_of(
     world &w, const avbd_start &st, avbd_row *rows, const uint32 *first, const uint32 *index,
     uint32 i, fp64 ih2, const vec3 &target, const quat &turn, const mat3 &inertia,
@@ -1326,85 +1404,128 @@ namespace solver {
     }
     const vec3 dl = ( b.position - target ) * ( m * ih2 );
     const vec3 da = inertia * rotation_delta( b.rotation, turn, o.exact_rotation ) * ih2;
-    out.rhs.v[0]  = dl.x;
-    out.rhs.v[1]  = dl.y;
-    out.rhs.v[2]  = dl.z;
-    out.rhs.v[3]  = da.x;
-    out.rhs.v[4]  = da.y;
-    out.rhs.v[5]  = da.z;
-    for( int r = 0; r < 3; ++r ) {
-      out.lhs.m[r][r] = m * ih2;
-      for( int c = 0; c <= r; ++c ) {
-        out.lhs.m[3 + r][3 + c] = inertia( uint32( r ), uint32( c ) ) * ih2;
-      }
+    // the lower triangle in 3 x 3 blocks by rows: moves, turns by moves, turns
+    body_sum sum;
+    for( uint32 q = 0; q < 3; ++q ) {
+      sum.ll[q] = vec3( q == 0 ? m * ih2 : 0, q == 1 ? m * ih2 : 0, q == 2 ? m * ih2 : 0 );
+      sum.al[q] = vec3( 0, 0, 0 );
+      sum.aa[q] = vec3( inertia( q, 0 ), inertia( q, 1 ), inertia( q, 2 ) ) * ih2;
     }
+    sum.push  = dl;
+    sum.twist = da;
     for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
       avbd_row &r    = rows[index[k]];
       const int side = r.a == i ? 0 : 1;
-      if( r.kind == avbd_row_friction || r.kind == avbd_row_rolling ) {
-        set_friction_bounds( r, &r - r.back );
+      if( idle( r ) ) {
+        continue;
+      }
+      const bool friction = r.kind == avbd_row_friction || r.kind == avbd_row_rolling;
+      // most rows are contacts and their friction outside any tree: no kinds to tell apart
+      if( parent == nullptr && ( friction || ( r.kind == avbd_row_contact && r.count == 1 ) ) ) {
+        const vec3 *ja   = r.ang[side];
+        const fp64 *k_s  = r.penalty[side];
+        const fp64  sign = side == 0 ? 1 : -1;
+        if( r.kind == avbd_row_contact ) {
+          const fp64 start = r.c0[0] - alpha.contact * std::fmin( r.c0[0], 0.0 );
+          const fp64 c     = start + moved_along( st, r, 0 );
+          const fp64 f     = std::fmin( k_s[0] * c + r.lambda[0], 0.0 );
+          sum.add_turn( ja[0], k_s[0], f );
+          sum.add_move( r.lin[0] * sign, ja[0], k_s[0], f );
+          continue;
+        }
+        fp64 f[3] = { 0, 0, 0 };
+        for( uint32 s = 0; s < r.count; ++s ) {
+          const fp64 start = ( 1 - alpha.friction ) * r.c0[s];
+          f[s]             = k_s[s] * ( start + moved_along( st, r, int( s ) ) ) + r.lambda[s];
+        }
+        const fp64 l2 = f[0] * f[0] + f[1] * f[1];
+        if( l2 > r.bound_t * r.bound_t ) {
+          const fp64 scale = r.bound_t / std::sqrt( l2 );
+          f[0] *= scale;
+          f[1] *= scale;
+        }
+        f[2] = std::fmin( std::fmax( f[2], -r.bound_w ), r.bound_w );
+        for( uint32 s = 0; s < r.count; ++s ) {
+          sum.add_turn( ja[s], k_s[s], f[s] );
+        }
+        for( uint32 s = 0; s < r.moving; ++s ) {
+          sum.add_move( r.lin[s] * sign, ja[s], k_s[s], f[s] );
+        }
+        continue;
       }
       const row_eval e = eval_row( w, st, r, alpha );
       // a row inside a tree, a joint or links touching: both sides take one stiffness,
       // sqrt( k_a k_b ), so the tree's forces are one energy's gradient and the coupled step
       // stays consistent
-      const bool within  = parent != nullptr && tree[r.a] == tree[r.b];
-      const bool edge    = within && ( parent[r.a] == r.b || parent[r.b] == r.a );
-      const bool coupled = edge && parent[i] == ( side == 0 ? r.b : r.a );
-      avbd_row   shared;
+      const bool  within    = parent != nullptr && tree[r.a] == tree[r.b];
+      const bool  edge      = within && ( parent[r.a] == r.b || parent[r.b] == r.a );
+      const bool  coupled   = edge && parent[i] == ( side == 0 ? r.b : r.a );
+      fp64        shared[3] = { 0, 0, 0 };
+      const fp64 *stiff     = r.penalty[side];
       if( within ) {
-        shared = r;
         for( uint32 s = 0; s < r.count; ++s ) {
-          const fp64 kc        = std::sqrt( r.penalty[0][s] * r.penalty[1][s] );
-          shared.penalty[0][s] = kc;
-          shared.penalty[1][s] = kc;
+          shared[s] = std::sqrt( r.penalty[0][s] * r.penalty[1][s] );
         }
+        stiff = shared;
       }
-      const avbd_row &rk = within ? shared : r;
-      const row_force f  = forces_of( rk, e, side );
+      const row_force f = forces_of( r, e, stiff );
       for( uint32 s = 0; s < r.count; ++s ) {
-        const vec3 jl   = side == 0 ? r.lin[s] : -r.lin[s];
-        const vec3 ja   = r.ang[side][s];
-        const fp64 j[6] = { jl.x, jl.y, jl.z, ja.x, ja.y, ja.z };
-        const fp64 k_s  = rk.penalty[side][s];
-        for( int x = 0; x < 6; ++x ) {
-          out.rhs.v[x] += j[x] * f.f[s];
-          const fp64 kx = k_s * j[x];
-          for( int y = 0; y <= x; ++y ) {
-            out.lhs.m[x][y] += kx * j[y];
-          }
+        const fp64 k_s = stiff[s];
+        const vec3 ja  = r.ang[side][s];
+        sum.add_turn( ja, k_s, f.f[s] );
+        if( s < r.moving ) {
+          sum.add_move( side == 0 ? r.lin[s] : -r.lin[s], ja, k_s, f.f[s] );
         }
         if( r.kind == avbd_row_ball && !r.frozen ) {
           const vec3 g = ball_hessian_diagonal( r.world_arm[side], r.axis[s], f.f[s] );
-          out.lhs.m[3][3] += g.x;
-          out.lhs.m[4][4] += g.y;
-          out.lhs.m[5][5] += g.z;
+          sum.aa[0].x += g.x;
+          sum.aa[1].y += g.y;
+          sum.aa[2].z += g.z;
         }
         if( coupled ) {
-          const vec3 pl   = side == 0 ? -r.lin[s] : r.lin[s];
+          const vec3 jl   = side == 0 ? r.lin[s] : -r.lin[s];
+          const vec3 pl   = -jl;
           const vec3 pa   = r.ang[1 - side][s];
+          const fp64 j[6] = { jl.x, jl.y, jl.z, ja.x, ja.y, ja.z };
           const fp64 q[6] = { pl.x, pl.y, pl.z, pa.x, pa.y, pa.z };
-          const fp64 kc   = k_s;
           for( int x = 0; x < 6; ++x ) {
             for( int y = 0; y < 6; ++y ) {
-              out.coupling.m[x][y] += kc * j[x] * q[y];
+              out.coupling.m[x][y] += k_s * j[x] * q[y];
             }
           }
         }
       }
     }
+    const vec3 *blocks[2] = { sum.ll, sum.al };
+    for( int q = 0; q < 3; ++q ) {
+      for( int half = 0; half < 2; ++half ) {
+        out.lhs.m[3 * half + q][0] = blocks[half][q].x;
+        out.lhs.m[3 * half + q][1] = blocks[half][q].y;
+        out.lhs.m[3 * half + q][2] = blocks[half][q].z;
+      }
+      out.lhs.m[3 + q][3] = sum.aa[q].x;
+      out.lhs.m[3 + q][4] = sum.aa[q].y;
+      out.lhs.m[3 + q][5] = sum.aa[q].z;
+    }
+    out.rhs.v[0] = sum.push.x;
+    out.rhs.v[1] = sum.push.y;
+    out.rhs.v[2] = sum.push.z;
+    out.rhs.v[3] = sum.twist.x;
+    out.rhs.v[4] = sum.twist.y;
+    out.rhs.v[5] = sum.twist.z;
     return out;
   }
 
   // a x = b for each column of b (a symmetric positive definite, lower triangle read)
   inline mat6 solve6_columns( const mat6 &a, const mat6 &b ) {
-    mat6 out;
+    const factor6 f = factor6_of( a );
+    mat6          out;
     for( int c = 0; c < 6; ++c ) {
       vec6 col;
       for( int r = 0; r < 6; ++r ) {
         col.v[r] = b.m[r][c];
       }
-      const vec6 x = solve6( a, col );
+      const vec6 x = solve6( f, col );
       for( int r = 0; r < 6; ++r ) {
         out.m[r][c] = x.v[r];
       }
@@ -1433,6 +1554,9 @@ namespace solver {
 
   // Adds the coupling k J_i^T J_j of a row between its bodies A and B, at places a and b.
   inline void couple_loop( const loop_system &s, const avbd_row &row, uint32 a, uint32 b ) {
+    if( idle( row ) ) {
+      return;
+    }
     const bool   later = a > b;
     const uint32 i = later ? a : b, j = later ? b : a;
     for( uint32 k = 0; k < row.count; ++k ) {
@@ -2061,9 +2185,24 @@ namespace solver {
         for( uint32 i = 0; i < n; ++i ) {
           if( rows[i].kind == avbd_row_friction || rows[i].kind == avbd_row_rolling ) {
             set_friction_bounds( rows[i], rows + i - rows[i].back );
+            if( idle( rows[i] ) ) {
+              rows[i].lambda[0] = rows[i].lambda[1] = rows[i].lambda[2] = 0;
+              continue;
+            }
           }
           // a free tree that is done keeps its joints' multipliers
           if( it >= free_count && ( is_free[rows[i].a] || is_free[rows[i].b] ) ) {
+            continue;
+          }
+          if( rows[i].kind == avbd_row_contact && rows[i].count == 1 ) {
+            avbd_row  &r     = rows[i]; // most rows: update_row's contact case with one row
+            const fp64 start = r.c0[0] - alpha.contact * std::fmin( r.c0[0], 0.0 );
+            const fp64 c     = start + moved_along( st, r, 0 );
+            const fp64 k     = std::fmin( r.penalty[0][0], r.penalty[1][0] );
+            r.lambda[0]      = std::fmin( k * c + r.lambda[0], 0.0 );
+            if( r.lambda[0] < 0 ) {
+              grow( r, 0, c );
+            }
             continue;
           }
           update_row( rows[i], eval_row( w, st, rows[i], alpha ) );
@@ -2150,21 +2289,27 @@ namespace solver {
     }
     // store the rows back
     for( uint32 i = 0; i < n; ++i ) {
-      const avbd_row &r = rows[i];
+      avbd_row &r = rows[i];
       switch( r.kind ) {
         case avbd_row_contact: {
           contact_pair  &c = cs.items[r.pair];
           point_impulse &s = c.impulse[r.point];
           s.lambda_n       = r.lambda[0];
-          s.lambda_t       = r.axis[1] * r.lambda[1] + r.axis[2] * r.lambda[2];
+          // the whole push, with what the last iteration's stiffness carried
+          const row_eval e     = eval_row( w, st, r, alphas_of( o, o.post_stabilise ) );
+          const fp64     stiff = std::fmax( r.penalty[0][0], r.penalty[1][0] );
+          s.push               = std::fmax( -r.lambda[0] - stiff * e.c[0], 0.0 );
+          s.lambda_t           = r.axis[1] * r.lambda[1] + r.axis[2] * r.lambda[2];
           for( int k = 0; k < 3; ++k ) {
             s.penalty[k]   = r.penalty[0][k];
             s.penalty_b[k] = r.penalty[1][k];
           }
           const fp64 l = std::sqrt( r.lambda[1] * r.lambda[1] + r.lambda[2] * r.lambda[2] );
           s.stuck      = r.lambda[0] < 0 && l < r.friction * std::fabs( r.lambda[0] );
-          s.anchor_a   = rotate( r.arm_a, conj( st.rotation[r.a] ) );
-          s.anchor_b   = rotate( r.arm_b, conj( st.rotation[r.b] ) );
+          if( r.count == 3 ) {
+            s.anchor_a = rotate( r.arm_a, conj( st.rotation[r.a] ) );
+            s.anchor_b = rotate( r.arm_b, conj( st.rotation[r.b] ) );
+          }
         } break;
         case avbd_row_friction: {
           contact_pair &c = cs.items[r.pair];

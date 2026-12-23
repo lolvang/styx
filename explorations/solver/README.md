@@ -66,10 +66,11 @@ manifoldfriction/pointfriction  AVBD's friction per manifold with twist and roll
 restitution/norestitution  AVBD's restitution pass (default on)
 gyro/nogyro exact/noexact  AVBD's gyroscopic step and exact rotations (default on)
 avbdsteps=N              AVBD steps per frame (contacts reused, so for joint scenes only)
+nomatchmoving            contact points that slide or roll start from nothing each step, both solvers
 rate=X                   steps per second (default 60)
 restore=X                the most energy AVBD gives back to a free joint tree a step, as a share of its
                          kinetic energy (default 0.2, 0 off)
-free=N                   iterations for joint trees that touch nothing, solved whole by BDF2 (default 4,
+free=N                   iterations for joint trees that touch nothing, solved whole by BDF2 (default 3,
                          0: as everything else)
 notouchtree touchbdf2    trees that touch something: body by body with implicit Euler, or solved whole
                          and by BDF2 between impacts (default)
@@ -394,7 +395,7 @@ Left open, for the cap manifold:
 ## AVBD
 
 AVBD as the paper and its 3D demo give it, in `avbd.h` beside the soft step (solver plan, step
-3). One implicit Euler step per frame, no substeps, 10 iterations. Each iteration sweeps the
+3). One implicit Euler step per frame, no substeps, 10 iterations when this was written (4 now, "The same time"). Each iteration sweeps the
 bodies: each takes one Newton step on its 6x6 system, the inertial term pulling it towards its
 predicted pose and each row touching it adding its stiffness and force. The rows' multipliers and
 stiffnesses are then updated in a dual pass over all rows. Bodies are coloured greedily so that no
@@ -1730,7 +1731,8 @@ the lean it takes to start the sway:
 
 Legend: how far the top swings during the 15th second, in mm, lower is better; speculative where not named,
 face manifold; an empty cell was not measured. The 30 rows sway slowly, over more than a second, so one second
-flatters some: over 5 s they move by about 25 mm at 0.3 as well as at 1. No speed of the ramp fixes those.
+flatters some: over 5 s they move by about 25 mm at 0.3 as well as at 1. No speed of the ramp fixes those; more iterations do
+(0.4 mm at 20, 0.0 at 50).
 
 It costs a little elsewhere, and no ramp at all costs more:
 
@@ -1744,7 +1746,7 @@ It costs a little elsewhere, and no ramp at all costs more:
 
 Legend: lower is better for all; an empty cell was not measured.
 
-The page pushes the three boxes 6% over the law, so they tip at 1; at 0.2 they just
+(At 10 iterations, before the next section's changes.) The page pushes the three boxes 6% over the law, so they tip at 1; at 0.2 they just
 tip with speculative contacts and stop just short in slop, which needs 6.6%. The stacks, mass
 ratios, slides, spins, bounces, deep overlaps, sleeping piles, hinges, springs and free chains come out the same
 at 0.2 and 1 from 2 to 50 iterations, and so do the chains that touch things over 240 starts each.
@@ -1752,9 +1754,80 @@ at 0.2 and 1 from 2 to 50 iterations, and so do the chains that touch things ove
 Some scenes differ between single runs with no order over the ramp's speeds, by chance: the pyramid at 2 iterations
 drifts by 5 to 430 mm at any ramp above 0 (at 0 it falls on the cap manifold), and one round hull or cube cloud in a
 row on the cap manifold rolls over a facet or doesn't at 4 and 5 iterations. At 2 iterations a box that should
-hold on the slope slides about 3 m in 2 s at any ramp, so that fault has another cause.
+hold on the slope slid about 3 m in 2 s at any ramp; the next section has the cause.
 
 ---
+
+### Friction at few iterations
+
+At 2 iterations a box that should hold on a slope slid 3.3 m in 2 s, and a sliding box went more than twice as far
+as it should. There were two causes.
+
+A contact point kept its forces from the step before only if it had stayed within 5 mm on both bodies. The corners of a
+box sliding at 5 m/s move 83 mm a step over the ground, so every step started from no force and no stiffness. A point
+now matches if it stayed on either body, and a lone point always matches a lone point, as a rolling ball's moves on both
+(`nomatchmoving` for the old way). The soft step gets the same points; its results hardly change.
+
+The friction's bound came from the points' multipliers, which lack the part of the load that the stiffness carries,
+half of it at 2 iterations. It now takes the larger of the multiplier and the whole force at the end of the last step.
+
+| scene, law | 2 iterations | 4 iterations | 10 iterations |
+|---|---:|---:|---:|
+| box held on a 30 degree slope, slides mm, 0 | 3343 -> 2.7 | 0.9 -> 0.2 | 0.0 |
+| box sliding at 5 m/s, friction 0.3, m, 4.17 | 9.68 -> 4.25 | 4.73 -> 4.11 | 4.13 -> 4.12 |
+| box spinning at 5 rad/s, friction 0.3, degrees, 56.3 | 221 -> 70 | 73 -> 59 | 55 -> 55 |
+
+Legend: before -> after, speculative contacts, face manifold; closer to the law in the first column is better.
+
+## The same time
+
+AVBD's 10 iterations took a median of 2.7 times the soft step's time over the playback scenes, even after most of
+the speedups here, so the two weren't compared fairly. First came the speedups that were plain to see, with the same results up to rounding: friction bounds computed once per
+iteration instead of per body, a direct path for contacts and their friction, rows that can't push skipped, one
+factorisation per joint tree body instead of six, short series for small rotations, and less work setting rows up.
+
+| scene, 10 iterations | before | after | speedup |
+|---|---:|---:|---:|
+| pyramid of 20 rows | 2.31 | 1.35 | 1.7 |
+| stack of 10 boxes | 0.032 | 0.023 | 1.4 |
+| chain of 20 links | 0.040 | 0.023 | 1.7 |
+
+Legend: ms per step in the solver, lower is better; speedup = before / after, above 1 = faster.
+
+A point that doesn't push still adds its stiffness to its bodies. Leaving that out as well makes piles explode.
+
+The iterations then went from 10 to 4, and those of free joint trees by BDF2 from 4 to 3 (the owner's suggestion):
+
+| iterations, for free joint trees | median | lowest to highest | scenes within 25% |
+|---|---:|---:|---:|
+| 3, 3 | 1.17 | 0.77 to 6.2 | 22 of 37 |
+| 4, 3 (default) | 1.28 | 0.85 to 6.5 | 16 of 37 |
+| 4, 4 | 1.29 | 0.89 to 6.6 | 14 of 37 |
+
+Legend: AVBD's time over the soft step's per frame, contacts included, over the playback scenes without the leaning
+pyramids; 1 is the same time. The soft step runs its default, 4 substeps. The small scenes take a microsecond or two, so
+theirs are rough; the playback's own recording, with more programs running beside it, gives 1.45 for the default
+and 2.6 for 10 iterations.
+
+3 is closer in time, but a stack of 5 prisms creeps by 30 mm in 30 s with it, 3 mm at 4. Joint scenes stay dearer: a
+chain with a heavy end 2.4 times, springs 2.7, chains on springs 4.2 and the door 6.5, most of that the projection that
+keeps its joints together. With 3 iterations by BDF2 the free chain's worst gap is 7 mm instead of 3; the soft step's is 58.
+The other settings, tuned at 10 iterations, were swept again at 3 and 4: none was better in every scene, so they stay.
+
+Leaning piles want more: bent by 50 mm, 20 rows sway by 22 mm at 4 iterations and 30 by 260 mm, against 0.1 and 24 at
+10. The soft step's 20 rows sway by 2 mm and its 30 fall.
+
+At these settings, against the soft step:
+
+| scene | soft step | AVBD |
+|---|---:|---:|
+| pyramid of 20 rows, drift mm | 5.3 | 2.5 |
+| stack of 10 boxes, drift mm | 2.0 | 0.9 |
+| light box under one 1000 times heavier, moves mm | 623, falls | 0.28 |
+| push that tips 3 stacked boxes, % over the law | 1.3 | 3.3 |
+| sliding boxes, worst % off the law | 2.6 | 10.3 |
+
+Legend: lower is better for all; speculative contacts, the worse of the two manifolds; the third row over 30 s, the first two over 10 s.
 
 ## Watching the scenes
 

@@ -4,7 +4,8 @@
 // every pair of bodies, at least one dynamic, whose bounding spheres come within the margin gets
 // a manifold, the face or the cap one by a kind tag, with its history from last frame. Each new
 // point takes the impulses of the old point of the same pair whose points on A and on B, in each
-// body's own frame, are both within one slop, nearest first, each old point taken once.
+// body's own frame, are both within one slop, or else one of the two (a point that slides), each
+// old point taken once.
 
 namespace solver {
   constexpr fp64   linear_slop = 0.005;           // Box2D's
@@ -33,6 +34,7 @@ namespace solver {
   struct point_impulse {
     fp64 normal;
     fp64 lambda_n;
+    fp64 push; // AVBD's whole normal force at the step's end, 0 or more
     vec3 lambda_t;
     fp64 penalty[3]; // 0 before the point's first step; A's side, then B's (AVBD per side)
     fp64 penalty_b[3];
@@ -44,6 +46,7 @@ namespace solver {
     point_impulse p;
     p.normal   = 0;
     p.lambda_n = 0;
+    p.push     = 0;
     p.lambda_t = vec3( 0, 0, 0 );
     for( int i = 0; i < 3; ++i ) {
       p.penalty[i]   = 0;
@@ -132,33 +135,60 @@ namespace solver {
     uint32 matched; // of them, the ones that took an old point's impulses
   };
 
-  // Carries the old contact's impulses to the new one's matching points.
+  // Matching points that slide or roll (match_moving); off, a point that moved over either body
+  // by more than the slop in a step starts from nothing.
+  inline bool match_moving = true;
+
+  // The old point, not taken yet, closest to the new point i and within one slop of it: on both
+  // bodies, or on either one. no_contact if there is none.
+  inline uint32 closest_old_point(
+    const contact_pair &c, uint32 i, const contact_pair &old, const bool *taken, bool either
+  ) {
+    uint32 best   = no_contact;
+    fp64   best_d = linear_slop * linear_slop;
+    for( uint32 j = 0; j < old.m.count; ++j ) {
+      if( taken[j] ) {
+        continue;
+      }
+      const vec3 da = c.local_a[i] - old.local_a[j], db = c.local_b[i] - old.local_b[j];
+      const fp64 aa = dot( da, da ), bb = dot( db, db );
+      const fp64 d = either ? std::fmin( aa, bb ) : std::fmax( aa, bb );
+      if( d <= best_d ) {
+        best_d = d;
+        best   = j;
+      }
+    }
+    return best;
+  }
+
+  // Carries the old contact's impulses to the new one's matching points: first the points that
+  // stayed where they were on both bodies, then those that stayed on one of them (a box's corner
+  // sliding over the ground), and a lone point to a lone point (a ball rolling, whose point moves
+  // over both).
   inline void match_points( contact_pair &c, const contact_pair &old, match_counts &counts ) {
     bool taken[4] = { false, false, false, false };
     for( uint32 i = 0; i < c.m.count; ++i ) {
-      c.impulse[i]  = fresh_point();
-      c.matched[i]  = false;
-      uint32 best   = no_contact;
-      fp64   best_d = linear_slop * linear_slop;
-      for( uint32 j = 0; j < old.m.count; ++j ) {
-        if( taken[j] ) {
+      c.impulse[i] = fresh_point();
+      c.matched[i] = false;
+    }
+    for( int pass = 0; pass < ( match_moving ? 2 : 1 ); ++pass ) {
+      for( uint32 i = 0; i < c.m.count; ++i ) {
+        if( c.matched[i] ) {
           continue;
         }
-        const vec3 da = c.local_a[i] - old.local_a[j], db = c.local_b[i] - old.local_b[j];
-        const fp64 d = std::fmax( dot( da, da ), dot( db, db ) );
-        if( d <= best_d ) {
-          best_d = d;
-          best   = j;
+        uint32 best = closest_old_point( c, i, old, taken, pass == 1 );
+        if( pass == 1 && c.m.count == 1 && old.m.count == 1 ) {
+          best = 0;
+        }
+        if( best != no_contact ) {
+          taken[best]  = true;
+          c.impulse[i] = old.impulse[best];
+          c.matched[i] = true;
+          counts.matched += 1;
         }
       }
-      if( best != no_contact ) {
-        taken[best]  = true;
-        c.impulse[i] = old.impulse[best];
-        c.matched[i] = true;
-        counts.matched += 1;
-      }
-      counts.points += 1;
     }
+    counts.points += c.m.count;
     c.friction_impulse = old.friction_impulse;
     c.twist_impulse    = old.twist_impulse;
     c.rolling_impulse  = old.rolling_impulse;
