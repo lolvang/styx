@@ -1673,7 +1673,7 @@ it further. No point lifts or slides until the sway is tens of mm.
 
 | friction's stiffness, contact alpha 0.90 | bent 1 mm | bent 10 mm |
 |---|---:|---:|
-| ramped (default) | 0.00 | 24 |
+| ramped at full speed | 0.00 | 24 |
 | held at its start | 0.00 | 0.02 |
 | held at 3 times its start | 8.5 | 10 |
 | held at 10 times its start | 45 | 47 |
@@ -1713,8 +1713,46 @@ same, and so do the chains that touch things, over 240 to 480 starts of the tang
 still comes out without a jump.
 
 It doesn't cover every lean. At 10 iterations 20 rows come to rest even when bent by 100 mm, but at 50
-iterations they keep swaying by 10 mm when bent by 20 mm or more, and 30 rows at 10 iterations by 2 to 36
-mm. Holding friction's stiffness at its start stops the first of these, not the second, and is not built.
+iterations they kept swaying by 10 mm when bent by 20 mm or more, and 30 rows at 10 iterations by 2 to 36
+mm. A slower ramp for friction stops the first of these, not the second.
+
+### A slower ramp for friction
+
+Friction's stiffness ramps up at 0.2 of the other rows' speed (`frictionramp=`). The slower the ramp, the larger
+the lean it takes to start the sway:
+
+| pyramid bent by, rows, iterations | 0 | 0.1 | 0.2 (default) | 0.3 | 0.4 | 1 |
+|---|---:|---:|---:|---:|---:|---:|
+| 50 mm, 20, 50 | 0.0 | 0.0 | 0.0 | 0.0 | 8.7 | 10.6 |
+| 100 mm, 20, 50 | 0.0 | 0.0 | 0.0 | 8.1 | 8.7 | 10.6 |
+| 50 mm, 20, 50, slop | 0.0 | 0.0 | 0.0 | 7.4 | | 8.8 |
+| 50 mm, 30, 10 | 8.7 | 8.6 | 8.1 | 6.4 | 3.7 | 13.2 |
+
+Legend: how far the top swings during the 15th second, in mm, lower is better; speculative where not named,
+face manifold; an empty cell was not measured. The 30 rows sway slowly, over more than a second, so one second
+flatters some: over 5 s they move by about 25 mm at 0.3 as well as at 1. No speed of the ramp fixes those.
+
+It costs a little elsewhere, and no ramp at all costs more:
+
+| scene | 0 | 0.2 (default) | 0.3 | 1 |
+|---|---:|---:|---:|---:|
+| push that tips 3 stacked boxes, % over the law | 7.0 | 6.2 | 5.8 | 5.0 |
+| ball rolling down a slope, 2 iterations, % off the law | 14.4 | 10.6 | 9.9 | 8.4 |
+| same, 4 iterations | 0.3 | 1.3 | | 2.0 |
+| box held on a slope, 4 iterations, slides mm | 3.5 | 0.9 | 0.7 | 0.1 |
+| pyramid of 20 rows, face, slop, 10 iterations, drift mm | 2.2 | 1.2 | 1.1 | 1.1 |
+
+Legend: lower is better for all; an empty cell was not measured.
+
+The page pushes the three boxes 6% over the law, so they tip at 1; at 0.2 they just
+tip with speculative contacts and stop just short in slop, which needs 6.6%. The stacks, mass
+ratios, slides, spins, bounces, deep overlaps, sleeping piles, hinges, springs and free chains come out the same
+at 0.2 and 1 from 2 to 50 iterations, and so do the chains that touch things over 240 starts each.
+
+Some scenes differ between single runs with no order over the ramp's speeds, by chance: the pyramid at 2 iterations
+drifts by 5 to 430 mm at any ramp above 0 (at 0 it falls on the cap manifold), and one round hull or cube cloud in a
+row on the cap manifold rolls over a facet or doesn't at 4 and 5 iterations. At 2 iterations a box that should
+hold on the slope slides about 3 m in 2 s at any ramp, so that fault has another cause.
 
 ---
 

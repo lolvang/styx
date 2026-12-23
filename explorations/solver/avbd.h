@@ -89,6 +89,13 @@ namespace solver {
     // friction per manifold (two tangents at the friction centre and a twist row, Box3D's), not
     // a cone per point
     bool friction_per_manifold = true;
+    // friction per manifold: how fast its stiffnesses ramp up with the error, as a share of the
+    // other rows' ramp; at 0 they stay at their start and only the multipliers build up. The ramp
+    // feeds the sway of a pile that leans: the more it moves the stiffer the pull back to where
+    // the pair stuck, and past about twice the start that pull makes the sway grow. At 0.2 it
+    // takes a far larger lean than at 1; none at all brakes tipping boxes and lets tall piles fall
+    // at 2 iterations
+    fp64 friction_ramp = 0.2;
     // friction per manifold: a sticking pair keeps last step's anchors (its offset and its arms)
     // only while both are within this of the friction centre; a rolling body's anchors turn away
     // from the contact, so it is released (0 always keeps them), m
@@ -801,8 +808,9 @@ namespace solver {
   inline void set_row_stiffness(
     avbd_row &r, const world &w, const avbd_options &o, fp64 h, const row_share &share
   ) {
-    const body &ba = w.bodies[r.a];
-    const body &bb = w.bodies[r.b];
+    const body &ba   = w.bodies[r.a];
+    const body &bb   = w.bodies[r.b];
+    const fp64  ramp = r.kind == avbd_row_friction ? o.friction_ramp : 1;
     for( int i = 0; i < 3; ++i ) {
       fp64 s[2], cap[2];
       if( o.per_side == 0 ) {
@@ -831,11 +839,11 @@ namespace solver {
       for( int side = 0; side < 2; ++side ) {
         if( o.params == avbd_params_derived ) {
           r.start_penalty[side][i] = o.start_scale * s[side];
-          r.ramp[side][i]          = o.beta_scale * s[side];
+          r.ramp[side][i]          = o.beta_scale * s[side] * ramp;
           r.most_penalty[side][i]  = o.max_scale * cap[side];
         } else {
           r.start_penalty[side][i] = o.penalty_min;
-          r.ramp[side][i]          = o.beta;
+          r.ramp[side][i]          = o.beta * ramp;
           r.most_penalty[side][i]  = o.penalty_max;
         }
       }

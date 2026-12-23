@@ -14,7 +14,7 @@ namespace solver {
     fp64   seconds;     // the length of the runs that never come to rest
     // the frame being written: each number less its straight course from the two frames before,
     // which is mostly 0 and packs well
-    int32  now[2048], last[2048], before[2048], out[2048];
+    int32  now[4096], last[4096], before[4096], out[4096];
     uint32 values, frames;
   };
 
@@ -30,7 +30,7 @@ namespace solver {
 
   inline void put( recorder &r, fp64 v ) {
     const fp64 most = 1e8;
-    if( r.values < 2048 ) {
+    if( r.values < 4096 ) {
       // a run that blew up stays readable
       r.now[r.values++] = v > most  ? int32( most ) :
                           v > -most ? int32( std::lround( v ) ) :

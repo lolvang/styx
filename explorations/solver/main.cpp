@@ -821,6 +821,7 @@ namespace {
     struct touch_take {
       touch_setup t;
       bool        loose; // overlaps projected without the joints, as before
+      bool        full;  // friction's stiffness ramped as fast as the others'
     };
     const touch_take takes[] = {
       { { "fine: AVBD at 960 Hz", solver_avbd, 4, true, false, 0.2, true, 0.5, 960 }, false },
@@ -831,8 +832,12 @@ namespace {
       { { "same, joints not projected", solver_avbd, 4, false, false, 0.2, false, 0, 60 }, true },
       { { "tree solve while touching", solver_avbd, 4, true, false, 0.2, false, 0, 60 }, false },
       { { "default", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 }, false },
+      { { "default, full friction ramp", solver_avbd, 4, true, false, 0.2, true, 0.5, 60 },
+        false,
+        true },
     };
     const uint32 passes = project_overrides.joint_passes;
+    const fp64   ramp   = avbd_overrides.friction_ramp;
     const bool   hinges = touch_hinges;
     for( uint32 scene = 0; scene <= touch_scenes; ++scene ) {
       if( ( touch_only >= 0 && int( scene ) != touch_only ) || !take_scene( rec ) ) {
@@ -850,11 +855,13 @@ namespace {
       bool         first = true;
       for( const touch_take &k : takes ) {
         project_overrides.joint_passes = k.loose ? 0 : passes;
+        avbd_overrides.friction_ramp   = k.full ? 1 : ramp;
         run_touch_once( from, k.t, start, k.t.name, first );
         first = false;
       }
     }
     project_overrides.joint_passes = passes;
+    avbd_overrides.friction_ramp   = ramp;
     touch_hinges                   = hinges;
   }
 
@@ -1681,9 +1688,12 @@ namespace {
     { "a chain of 20 links on springs of 30 Hz", watch_joints, 0, false },
     { "a chain of 20 links on springs of 30 Hz, the end 100 times heavier", watch_joints, 0, false },
     { "a chain of 20 links, the end 1000 times heavier", watch_joints, 0, false },
+    { "a pyramid of 20 rows leaning 50 mm out, AVBD at 50 iterations", watch_rest, 15, true },
+    { "a pyramid of 30 rows leaning 50 mm out", watch_rest, 15, true },
   };
 
-  const uint32 watch_piles = 11, watch_tip_one = 22, watch_tip_three = 23;
+  const uint32 watch_piles = 11, watch_tip_one = 22, watch_tip_three = 23,
+               watch_lean_20 = 37, watch_lean_30 = 38;
 
   // The scene's bodies, in the order of watch_scenes.
   void set_watch_scene( sim &s, uint32 k, mem::arena_ref arena, mem::arena_ref scratch ) {
@@ -1800,6 +1810,18 @@ namespace {
       case 35: {
         scene_chain( s, 20, 100, scratch, 30 );
       } break;
+      case watch_lean_20:
+      case watch_lean_30: {
+        // bent, so the top is 50 mm out of its plane and the lowest rows stand upright
+        const fp64 rows = k == watch_lean_20 ? 20 : 30;
+        scene_pyramid( s, int( rows ), scratch );
+        for( uint32 i = 0; i < s.w.count; ++i ) {
+          body &b = s.w.bodies[i];
+          if( b.inverse_mass > 0 ) {
+            b.position.z += 0.05 * ( b.position.y / rows ) * ( b.position.y / rows );
+          }
+        }
+      } break;
       default: {
         scene_chain( s, 20, 1000, scratch );
       } break;
@@ -1831,6 +1853,7 @@ namespace {
       int           mode;
       fp64          rate;
       bool          euler; // implicit Euler, every body solved by itself
+      bool          full;  // friction's stiffness ramped as fast as the others'
     };
     const watch_run contacts[] = {
       { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
@@ -1842,6 +1865,20 @@ namespace {
       { "default, cap", solver_avbd, manifold_kind_cap, 0, 60, false },
       { "default, slop", solver_avbd, manifold_kind_face, 1, 60, false },
       { "default, cap, slop", solver_avbd, manifold_kind_cap, 1, 60, false },
+      { "default, full friction ramp", solver_avbd, manifold_kind_face, 0, 60, false, true },
+      { "default, full friction ramp, cap", solver_avbd, manifold_kind_cap, 0, 60, false, true },
+      { "default, full friction ramp, slop", solver_avbd, manifold_kind_face, 1, 60, false, true },
+      { "default, full friction ramp, cap, slop", solver_avbd, manifold_kind_cap, 1, 60, false,
+        true },
+    };
+    // the leaning piles are slow, so on the face manifold only
+    const watch_run leaning[] = {
+      { "fine: soft step at 960 Hz", solver_soft, manifold_kind_face, 0, 960, false },
+      { "soft step", solver_soft, manifold_kind_face, 0, 60, false },
+      { "default", solver_avbd, manifold_kind_face, 0, 60, false },
+      { "default, slop", solver_avbd, manifold_kind_face, 1, 60, false },
+      { "default, full friction ramp", solver_avbd, manifold_kind_face, 0, 60, false, true },
+      { "default, full friction ramp, slop", solver_avbd, manifold_kind_face, 1, 60, false, true },
     };
     const watch_run joints[] = {
       { "fine: AVBD at 960 Hz", solver_avbd, manifold_kind_face, 0, 960, false },
@@ -1867,9 +1904,11 @@ namespace {
         std::fprintf( rec.file, "rest\n" );
       }
       const bool       hung  = w.kind == watch_joints;
-      const watch_run *runs  = hung ? joints : contacts;
-      const uint32     count = hung ? sizeof( joints ) / sizeof( joints[0] ) :
-                                      sizeof( contacts ) / sizeof( contacts[0] );
+      const bool       leans = k == watch_lean_20 || k == watch_lean_30;
+      const watch_run *runs  = hung ? joints : leans ? leaning : contacts;
+      const uint32     count = hung  ? sizeof( joints ) / sizeof( joints[0] ) :
+                               leans ? sizeof( leaning ) / sizeof( leaning[0] ) :
+                                       sizeof( contacts ) / sizeof( contacts[0] );
       for( uint32 i = 0; i < count; ++i ) {
         const watch_run   &r = runs[i];
         mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
@@ -1878,11 +1917,16 @@ namespace {
         mode           = modes[r.mode];
         step_rate      = r.rate;
         avbd_overrides = saved;
+        avbd_overrides.friction_ramp = r.full ? 1 : saved.friction_ramp;
+        if( k == watch_lean_20 ) {
+          avbd_overrides.iterations = 50;
+        }
         if( r.euler ) {
           avbd_overrides.free_iterations = 0;
           avbd_overrides.tree_solve = avbd_overrides.touch_bdf2 = false;
         }
-        sim s = k == 1 ? make_sim( 256, 4096, r.kind, arena ) : make_sim( 64, 1024, r.kind, arena );
+        sim s = k == 1 || leans ? make_sim( 512, 8192, r.kind, arena ) :
+                                  make_sim( 64, 1024, r.kind, arena );
         apply_mode( s );
         set_watch_scene( s, k, arena, scratch );
         if( i == 0 ) {
@@ -2472,6 +2516,9 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "budget=", 7 ) == 0 ) {
       budget_only = std::atof( argv[i] + 7 );
+    }
+    if( std::strncmp( argv[i], "frictionramp=", 13 ) == 0 ) {
+      avbd_overrides.friction_ramp = std::atof( argv[i] + 13 );
     }
     if( std::strcmp( argv[i], "nostick" ) == 0 ) {
       avbd_overrides.stick = false;
