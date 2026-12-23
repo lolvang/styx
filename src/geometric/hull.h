@@ -167,7 +167,7 @@ namespace styx {
 #if !defined( QH_FILTER_POINTS )
 #if defined( VECMATH_HAS_AVX512 )
 #define QH_FILTER_POINTS 1000
-#elif defined( VECMATH_HAS_AVX2 )
+#elif defined( VECMATH_HAS_AVX2 ) || defined( VECMATH_HAS_NEON )
 #define QH_FILTER_POINTS 2000
 #else
 #define QH_FILTER_POINTS ( ~usize( 0 ) )

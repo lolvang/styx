@@ -33,7 +33,7 @@ namespace styx {
     constexpr usize equal_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
     constexpr usize equal_max_width = 32;
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
     constexpr usize equal_max_width = 16;
 #else
     constexpr usize equal_max_width = 8;
@@ -75,6 +75,16 @@ namespace styx {
           return _mm_movemask_epi8( _mm_cmpeq_epi8( x, _mm_setzero_si128() ) ) != 0xFFFF;
 #endif
         }
+      };
+#endif
+#if defined( VECMATH_HAS_NEON )
+      template <> struct lane<16> {
+        using reg = uint8x16_t;
+        static reg diff( const unsigned char *a, const unsigned char *b ) {
+          return veorq_u8( vld1q_u8( a ), vld1q_u8( b ) );
+        }
+        static reg  either( reg x, reg y ) { return vorrq_u8( x, y ); }
+        static bool any( reg x ) { return vmaxvq_u32( vreinterpretq_u32_u8( x ) ) != 0; }
       };
 #endif
 #if defined( VECMATH_HAS_AVX2 )

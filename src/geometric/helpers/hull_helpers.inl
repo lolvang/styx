@@ -3875,6 +3875,163 @@ namespace styx {
         }
         return r;
       }
+#elif defined( VECMATH_HAS_NEON )
+      // 4 points at a time as two halves of 2 doubles: coordinates unpacked from vec3's float64x2_t
+      // halves, distances via FMA, each kept index packed with a single vqtbl1q_u8 lookup and
+      // written into the +8 slack, and the furthest tracked per lane.
+      template <int Planes>
+      qh_filter_split qh_filter_pass(
+        const vec3 *p, const uint32 *idx, uint32 count, const qh_filter_plane *f, fp64 eps,
+        uint32 *const *out, uint8 *state
+      ) {
+        // 4-bit mask -> 16-byte vqtbl1q_u8 shuffle packing selected uint32 lanes to the front.
+        alignas( 16 ) static constexpr uint8_t compress_tbl[16][16] = {
+          { 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 4, 5, 6, 7, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 8, 9, 10, 11, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 8, 9, 10, 11, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3 },
+          { 12, 13, 14, 15, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 12, 13, 14, 15, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 4, 5, 6, 7, 12, 13, 14, 15, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 0, 1, 2, 3 },
+          { 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3 },
+          { 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
+        };
+        alignas( 16 ) static constexpr uint64_t mask2_tbl[4][2] = {
+          { 0ull, 0ull },
+          { ~0ull, 0ull },
+          { 0ull, ~0ull },
+          { ~0ull, ~0ull },
+        };
+        static constexpr uint32 byte_mask4[16] = {
+          0x00000000u, 0x00000001u, 0x00000100u, 0x00000101u,
+          0x00010000u, 0x00010001u, 0x00010100u, 0x00010101u,
+          0x01000000u, 0x01000001u, 0x01000100u, 0x01000101u,
+          0x01010000u, 0x01010001u, 0x01010100u, 0x01010101u,
+        };
+        static constexpr uint8 popcount4[16] = {
+          0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4
+        };
+
+        qh_filter_split   r  = {};
+        const float64x2_t ex = vdupq_n_f64( eps );
+        float64x2_t       fx[Planes], fy[Planes], fz[Planes], nfo[Planes];
+        float64x2_t       best[Planes][2], best_at[Planes][2]; // indices as doubles (exact)
+        for( int k = 0; k < Planes; ++k ) {
+          fx[k]  = vdupq_n_f64( f[k].normal.x );
+          fy[k]  = vdupq_n_f64( f[k].normal.y );
+          fz[k]  = vdupq_n_f64( f[k].normal.z );
+          nfo[k] = vdupq_n_f64( -f[k].offset );
+          for( int h = 0; h < 2; ++h ) {
+            best[k][h]    = ex;
+            best_at[k][h] = vdupq_n_f64( 0.0 );
+          }
+        }
+        for( uint32 i = 0; i < count; i += 4 ) {
+          const uint32 live_n   = count - i >= 4 ? 4 : count - i;
+          const uint32 live_bit = ( 1u << live_n ) - 1u;
+          uint32       id[4];
+          if( idx != nullptr ) {
+            if( live_n == 4 ) {
+              id[0] = idx[i];
+              id[1] = idx[i + 1];
+              id[2] = idx[i + 2];
+              id[3] = idx[i + 3];
+            } else {
+              id[0] = idx[i];
+              id[1] = live_n > 1 ? idx[i + 1] : idx[i];
+              id[2] = live_n > 2 ? idx[i + 2] : idx[i];
+              id[3] = idx[i];
+            }
+          } else {
+            id[0] = i;
+            id[1] = live_n > 1 ? i + 1 : i;
+            id[2] = live_n > 2 ? i + 2 : i;
+            id[3] = live_n > 3 ? i + 3 : i;
+          }
+          const uint32x4_t ids = vld1q_u32( id );
+          float64x2_t      d[Planes][2], most[2], idd[2];
+          for( int h = 0; h < 2; ++h ) {
+            const vec3       &p0 = p[id[2 * h]];
+            const vec3       &p1 = p[id[2 * h + 1]];
+            const float64x2_t x  = vzip1q_f64( p0.h[0], p1.h[0] );
+            const float64x2_t y  = vzip2q_f64( p0.h[0], p1.h[0] );
+            const float64x2_t z  = vzip1q_f64( p0.h[1], p1.h[1] );
+            const fp64        idv[2] = { fp64( id[2 * h] ), fp64( id[2 * h + 1] ) };
+            idd[h]                   = vld1q_f64( idv );
+            most[h]                  = vdupq_n_f64( -DBL_MAX );
+            for( int k = 0; k < Planes; ++k ) {
+              d[k][h] = vfmaq_f64(
+                vfmaq_f64( vfmaq_f64( nfo[k], fz[k], z ), fy[k], y ), fx[k], x
+              );
+              most[h] = vmaxnmq_f64( most[h], d[k][h] );
+            }
+          }
+          uint32 taken = 0;
+          for( int k = 0; k < Planes; ++k ) {
+            uint32 is = 0, above = 0;
+            for( int h = 0; h < 2; ++h ) {
+              const uint64x2_t eq = vceqq_f64( d[k][h], most[h] );
+              const uint64x2_t gt = vcgtq_f64( d[k][h], ex );
+              is |= uint32( ( vgetq_lane_u64( eq, 0 ) & 1u ) | ( vgetq_lane_u64( eq, 1 ) & 2u ) )
+                    << ( 2 * h );
+              above |= uint32( ( vgetq_lane_u64( gt, 0 ) & 1u ) | ( vgetq_lane_u64( gt, 1 ) & 2u ) )
+                       << ( 2 * h );
+            }
+            is &= ~taken;
+            taken |= is;
+            const uint32     up     = is & above & live_bit;
+            const uint8x16_t packed =
+              vqtbl1q_u8( vreinterpretq_u8_u32( ids ), vld1q_u8( compress_tbl[up] ) );
+            vst1q_u32( out[k] + r.count[k], vreinterpretq_u32_u8( packed ) );
+            r.count[k] += popcount4[up];
+            for( int h = 0; h < 2; ++h ) {
+              const uint64x2_t mine   = vld1q_u64( mask2_tbl[( up >> ( 2 * h ) ) & 3u] );
+              const uint64x2_t better = vandq_u64( mine, vcgtq_f64( d[k][h], best[k][h] ) );
+              best[k][h]              = vbslq_f64( better, d[k][h], best[k][h] );
+              best_at[k][h]           = vbslq_f64( better, idd[h], best_at[k][h] );
+            }
+          }
+          uint32 gone = 0;
+          for( int h = 0; h < 2; ++h ) {
+            const uint64x2_t le = vcleq_f64( most[h], ex );
+            gone |= uint32( ( vgetq_lane_u64( le, 0 ) & 1u ) | ( vgetq_lane_u64( le, 1 ) & 2u ) )
+                    << ( 2 * h );
+          }
+          gone &= live_bit;
+          r.dropped += popcount4[gone];
+          if( idx == nullptr ) {
+            uint32 bytes;
+            mem::copy<4>( &bytes, state + i );
+            bytes |= byte_mask4[gone];
+            mem::copy<4>( state + i, &bytes );
+          } else {
+            for( uint32 u = 0; u < 4; ++u ) {
+              state[id[u]] |= uint8( ( gone >> u ) & 1u );
+            }
+          }
+        }
+        for( int k = 0; k < Planes; ++k ) {
+          alignas( 16 ) fp64 value[4], index[4];
+          vst1q_f64( value, best[k][0] );
+          vst1q_f64( value + 2, best[k][1] );
+          vst1q_f64( index, best_at[k][0] );
+          vst1q_f64( index + 2, best_at[k][1] );
+          fp64 top      = eps;
+          r.furthest[k] = r.count[k] > 0 ? out[k][0] : 0;
+          for( int u = 0; u < 4; ++u ) {
+            r.furthest[k] = value[u] > top ? uint32( index[u] ) : r.furthest[k];
+            top           = value[u] > top ? value[u] : top;
+          }
+        }
+        return r;
+      }
 #else
       // One point at a time, without branches on the data (whether a point is kept is close
       // to a coin toss on a ball, and mispredicting it cost more than the work). The planes are

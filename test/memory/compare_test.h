@@ -55,7 +55,7 @@ namespace styx {
       CHECK( mem::compare_max_width == 64 );
 #elif defined( VECMATH_HAS_AVX2 )
       CHECK( mem::compare_max_width == 32 );
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
       CHECK( mem::compare_max_width == 16 );
 #else
       CHECK( mem::compare_max_width == 8 );

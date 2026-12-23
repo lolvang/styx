@@ -43,7 +43,7 @@ namespace styx {
     constexpr usize compare_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
     constexpr usize compare_max_width = 32;
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
     constexpr usize compare_max_width = 16;
 #else
     constexpr usize compare_max_width = 8;
@@ -138,6 +138,19 @@ namespace styx {
         return u64( unsigned( _mm_movemask_epi8( _mm_cmpeq_epi8( x, y ) ) ) ^ 0xFFFFu );
       }
 #endif
+#if defined( VECMATH_HAS_NEON )
+      template <> inline u64 neq<16>( const unsigned char *a, const unsigned char *b ) {
+        static constexpr uint8_t bits[16] = {
+          1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
+        };
+        uint8x16_t eq     = vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) );
+        uint8x16_t masked = vbicq_u8( vld1q_u8( bits ), eq );
+        uint8x16_t p1     = vpaddq_u8( masked, masked );
+        uint8x16_t p2     = vpaddq_u8( p1, p1 );
+        uint8x16_t p3     = vpaddq_u8( p2, p2 );
+        return u64( vgetq_lane_u16( vreinterpretq_u16_u8( p3 ), 0 ) );
+      }
+#endif
 #if defined( VECMATH_HAS_AVX2 )
       template <> inline u64 neq<32>( const unsigned char *a, const unsigned char *b ) {
         __m256i x = _mm256_loadu_si256( reinterpret_cast<const __m256i *>( a ) );
@@ -154,6 +167,23 @@ namespace styx {
       // The mask of the V <= 64 bytes that differ, in registers of W.
       template <usize V, usize W>
       inline u64 block_neq( const unsigned char *a, const unsigned char *b ) {
+#if defined( VECMATH_HAS_NEON )
+        if constexpr( W == 16 && V == 64 ) {
+          static constexpr uint8_t bits[16] = {
+            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
+          };
+          const uint8x16_t bv = vld1q_u8( bits );
+          uint8x16_t m0 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) ) );
+          uint8x16_t m1 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 16 ), vld1q_u8( b + 16 ) ) );
+          uint8x16_t m2 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 32 ), vld1q_u8( b + 32 ) ) );
+          uint8x16_t m3 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 48 ), vld1q_u8( b + 48 ) ) );
+          uint8x16_t p01   = vpaddq_u8( m0, m1 );
+          uint8x16_t p23   = vpaddq_u8( m2, m3 );
+          uint8x16_t q0123 = vpaddq_u8( p01, p23 );
+          uint8x16_t r     = vpaddq_u8( q0123, q0123 );
+          return vgetq_lane_u64( vreinterpretq_u64_u8( r ), 0 );
+        }
+#endif
         if constexpr( V == W ) {
           return neq<W>( a, b );
         } else {

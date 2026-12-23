@@ -241,7 +241,7 @@ namespace styx {
     constexpr usize copy_max_width = 64;
 #elif defined( VECMATH_HAS_AVX )
     constexpr usize copy_max_width = 32;
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
     constexpr usize copy_max_width = 16;
 #else
     constexpr usize copy_max_width = 8;
@@ -297,6 +297,12 @@ namespace styx {
             reinterpret_cast<__m128i *>( d ),
             _mm_loadu_si128( reinterpret_cast<const __m128i *>( s ) )
           );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_NEON )
+        if constexpr( W == 16 ) {
+          vst1q_u8( d, vld1q_u8( s ) );
           return;
         }
 #endif
@@ -444,6 +450,16 @@ namespace styx {
           return;
         }
 #endif
+#if defined( VECMATH_HAS_NEON )
+        if constexpr( W == 16 ) {
+#if defined( __clang__ )
+          __builtin_nontemporal_store( vld1q_u8( s ), reinterpret_cast<uint8x16_t *>( d ) );
+#else
+          vst1q_u8( d, vld1q_u8( s ) );
+#endif
+          return;
+        }
+#endif
         if constexpr( W <= 8 ) {
           piece<W>( d, s );
         }
@@ -537,6 +553,8 @@ namespace styx {
         if constexpr( Stream ) {
 #if defined( VECMATH_HAS_SSE2 )
           _mm_sfence();
+#elif defined( VECMATH_HAS_NEON ) && ( defined( __clang__ ) || defined( __GNUC__ ) )
+          __asm__ volatile( "dmb ishst" ::: "memory" );
 #endif
         }
         if( n != 0 ) {

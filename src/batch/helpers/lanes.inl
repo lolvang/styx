@@ -10,7 +10,11 @@
 #if defined( VECMATH_HAS_SSE2 )
 #include "../sse/lanes_sse.inl"
 #else
+#if defined( VECMATH_HAS_NEON )
+#include "../neon/lanes_neon.inl"
+#else
 #include "../scalar/lanes_scalar.inl"
+#endif
 #endif
 #endif
 

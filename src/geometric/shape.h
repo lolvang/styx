@@ -52,7 +52,7 @@ namespace styx {
 #elif defined( VECMATH_HAS_AVX )
     constexpr uint32 hull_climb_vertices  = 320;
     constexpr uint32 hull_climb_verticesf = 256;
-#elif defined( VECMATH_HAS_SSE4 )
+#elif defined( VECMATH_HAS_SSE4 ) || defined( VECMATH_HAS_NEON )
     constexpr uint32 hull_climb_vertices  = 96;
     constexpr uint32 hull_climb_verticesf = 64;
 #elif defined( VECMATH_HAS_SSE2 )

@@ -241,7 +241,7 @@ namespace styx {
     constexpr usize copy_max_width = 64;
 #elif defined( VECMATH_HAS_AVX )
     constexpr usize copy_max_width = 32;
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
     constexpr usize copy_max_width = 16;
 #else
     constexpr usize copy_max_width = 8;
@@ -297,6 +297,12 @@ namespace styx {
             reinterpret_cast<__m128i *>( d ),
             _mm_loadu_si128( reinterpret_cast<const __m128i *>( s ) )
           );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_NEON )
+        if constexpr( W == 16 ) {
+          vst1q_u8( d, vld1q_u8( s ) );
           return;
         }
 #endif
@@ -444,6 +450,16 @@ namespace styx {
           return;
         }
 #endif
+#if defined( VECMATH_HAS_NEON )
+        if constexpr( W == 16 ) {
+#if defined( __clang__ )
+          __builtin_nontemporal_store( vld1q_u8( s ), reinterpret_cast<uint8x16_t *>( d ) );
+#else
+          vst1q_u8( d, vld1q_u8( s ) );
+#endif
+          return;
+        }
+#endif
         if constexpr( W <= 8 ) {
           piece<W>( d, s );
         }
@@ -537,6 +553,8 @@ namespace styx {
         if constexpr( Stream ) {
 #if defined( VECMATH_HAS_SSE2 )
           _mm_sfence();
+#elif defined( VECMATH_HAS_NEON ) && ( defined( __clang__ ) || defined( __GNUC__ ) )
+          __asm__ volatile( "dmb ishst" ::: "memory" );
 #endif
         }
         if( n != 0 ) {
@@ -2577,7 +2595,7 @@ namespace styx {
     constexpr usize equal_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
     constexpr usize equal_max_width = 32;
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
     constexpr usize equal_max_width = 16;
 #else
     constexpr usize equal_max_width = 8;
@@ -2619,6 +2637,16 @@ namespace styx {
           return _mm_movemask_epi8( _mm_cmpeq_epi8( x, _mm_setzero_si128() ) ) != 0xFFFF;
 #endif
         }
+      };
+#endif
+#if defined( VECMATH_HAS_NEON )
+      template <> struct lane<16> {
+        using reg = uint8x16_t;
+        static reg diff( const unsigned char *a, const unsigned char *b ) {
+          return veorq_u8( vld1q_u8( a ), vld1q_u8( b ) );
+        }
+        static reg  either( reg x, reg y ) { return vorrq_u8( x, y ); }
+        static bool any( reg x ) { return vmaxvq_u32( vreinterpretq_u32_u8( x ) ) != 0; }
       };
 #endif
 #if defined( VECMATH_HAS_AVX2 )
@@ -2777,7 +2805,7 @@ namespace styx {
     constexpr usize compare_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
     constexpr usize compare_max_width = 32;
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
     constexpr usize compare_max_width = 16;
 #else
     constexpr usize compare_max_width = 8;
@@ -2872,6 +2900,19 @@ namespace styx {
         return u64( unsigned( _mm_movemask_epi8( _mm_cmpeq_epi8( x, y ) ) ) ^ 0xFFFFu );
       }
 #endif
+#if defined( VECMATH_HAS_NEON )
+      template <> inline u64 neq<16>( const unsigned char *a, const unsigned char *b ) {
+        static constexpr uint8_t bits[16] = {
+          1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
+        };
+        uint8x16_t eq     = vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) );
+        uint8x16_t masked = vbicq_u8( vld1q_u8( bits ), eq );
+        uint8x16_t p1     = vpaddq_u8( masked, masked );
+        uint8x16_t p2     = vpaddq_u8( p1, p1 );
+        uint8x16_t p3     = vpaddq_u8( p2, p2 );
+        return u64( vgetq_lane_u16( vreinterpretq_u16_u8( p3 ), 0 ) );
+      }
+#endif
 #if defined( VECMATH_HAS_AVX2 )
       template <> inline u64 neq<32>( const unsigned char *a, const unsigned char *b ) {
         __m256i x = _mm256_loadu_si256( reinterpret_cast<const __m256i *>( a ) );
@@ -2888,6 +2929,23 @@ namespace styx {
       // The mask of the V <= 64 bytes that differ, in registers of W.
       template <usize V, usize W>
       inline u64 block_neq( const unsigned char *a, const unsigned char *b ) {
+#if defined( VECMATH_HAS_NEON )
+        if constexpr( W == 16 && V == 64 ) {
+          static constexpr uint8_t bits[16] = {
+            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
+          };
+          const uint8x16_t bv = vld1q_u8( bits );
+          uint8x16_t m0 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) ) );
+          uint8x16_t m1 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 16 ), vld1q_u8( b + 16 ) ) );
+          uint8x16_t m2 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 32 ), vld1q_u8( b + 32 ) ) );
+          uint8x16_t m3 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 48 ), vld1q_u8( b + 48 ) ) );
+          uint8x16_t p01   = vpaddq_u8( m0, m1 );
+          uint8x16_t p23   = vpaddq_u8( m2, m3 );
+          uint8x16_t q0123 = vpaddq_u8( p01, p23 );
+          uint8x16_t r     = vpaddq_u8( q0123, q0123 );
+          return vgetq_lane_u64( vreinterpretq_u64_u8( r ), 0 );
+        }
+#endif
         if constexpr( V == W ) {
           return neq<W>( a, b );
         } else {
@@ -25772,6 +25830,232 @@ namespace styx {
   } // namespace batch
 } // namespace styx
 #else
+#if defined( VECMATH_HAS_NEON )
+
+// The batch code's lanes on ARM64 NEON: 2 doubles in a float64x2_t (namespace styx::batch::neon,
+// not part of the API).
+
+namespace styx {
+  namespace batch {
+    namespace neon {
+
+      struct lanes {
+        static constexpr usize width = 2;
+        using reg                    = float64x2_t;
+
+        static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) { return vaddq_f64( a, b ); }
+        static STYX_FORCE_INLINE reg sub( const reg &a, const reg &b ) { return vsubq_f64( a, b ); }
+        static STYX_FORCE_INLINE reg emax( const reg &a, const reg &b ) {
+          return vmaxnmq_f64( a, b );
+        }
+        static STYX_FORCE_INLINE reg emin( const reg &a, const reg &b ) {
+          return vminnmq_f64( a, b );
+        }
+
+        static STYX_FORCE_INLINE reg mul( const reg &a, const reg &b ) { return vmulq_f64( a, b ); }
+        static STYX_FORCE_INLINE reg div( const reg &a, const reg &b ) { return vdivq_f64( a, b ); }
+        static STYX_FORCE_INLINE reg sqrt( const reg &a ) { return vsqrtq_f64( a ); }
+        static STYX_FORCE_INLINE reg zero() { return vdupq_n_f64( 0.0 ); }
+        static STYX_FORCE_INLINE reg set1( fp64 a ) { return vdupq_n_f64( a ); }
+
+        // a * b + c and a * b - c, fused with VECMATH_HAS_FMA as vecmath's formulas are.
+        static STYX_FORCE_INLINE reg fmadd( const reg &a, const reg &b, const reg &c ) {
+          return vfmaq_f64( c, a, b );
+        }
+        static STYX_FORCE_INLINE reg fmsub( const reg &a, const reg &b, const reg &c ) {
+          return vfmaq_f64( vnegq_f64( c ), a, b );
+        }
+
+        using mask = uint64x2_t;
+        static STYX_FORCE_INLINE mask gt( const reg &a, const reg &b ) { return vcgtq_f64( a, b ); }
+        static STYX_FORCE_INLINE mask lt( const reg &a, const reg &b ) { return vcltq_f64( a, b ); }
+        static STYX_FORCE_INLINE mask eq( const reg &a, const reg &b ) { return vceqq_f64( a, b ); }
+        static STYX_FORCE_INLINE reg  hmax( const reg &a ) { return vpmaxnmq_f64( a, a ); }
+        static STYX_FORCE_INLINE reg  hmin( const reg &a ) { return vpminnmq_f64( a, a ); }
+        static STYX_FORCE_INLINE fp64 first( const reg &a ) { return vgetq_lane_f64( a, 0 ); }
+        static STYX_FORCE_INLINE uint32 bits( const mask &m ) {
+          return uint32( ( vgetq_lane_u64( m, 0 ) & 1u ) | ( vgetq_lane_u64( m, 1 ) & 2u ) );
+        }
+        static STYX_FORCE_INLINE bool any( const mask &m ) {
+          return vmaxvq_u32( vreinterpretq_u32_u64( m ) ) != 0;
+        }
+        static STYX_FORCE_INLINE reg select( const mask &m, const reg &a, const reg &b ) {
+          return vbslq_f64( m, a, b );
+        }
+        static STYX_FORCE_INLINE void store( fp64 *out, const reg &a ) { vst1q_f64( out, a ); }
+        static STYX_FORCE_INLINE reg  indices( usize i, usize e ) {
+          const fp64 v[2] = { fp64( i ), fp64( i + 1 < e ? i + 1 : i ) };
+          return vld1q_f64( v );
+        }
+
+        // Points i and i + 1 of an array of vec3 (halves [ x y ] [ z 0 ]) as x, y and z; past e,
+        // point i again.
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3 *p, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          const vec3 &p0 = p[i];
+          const vec3 &p1 = p[i + 1 < e ? i + 1 : i];
+          x              = vzip1q_f64( p0.h[0], p1.h[0] );
+          y              = vzip2q_f64( p0.h[0], p1.h[0] );
+          z              = vzip1q_f64( p0.h[1], p1.h[1] );
+        }
+
+        // Points i and i + 1, both there (no clamp).
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3 *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          const vec3 &p0 = p[i];
+          const vec3 &p1 = p[i + 1];
+          x              = vzip1q_f64( p0.h[0], p1.h[0] );
+          y              = vzip2q_f64( p0.h[0], p1.h[0] );
+          z              = vzip1q_f64( p0.h[1], p1.h[1] );
+        }
+
+        static STYX_FORCE_INLINE void gather_aos_full(
+          const vec3 *p, const uint32 *idx, usize stride, reg &x, reg &y, reg &z
+        ) {
+          const vec3 &p0 = p[idx[0]];
+          const vec3 &p1 = p[idx[stride]];
+          x              = vzip1q_f64( p0.h[0], p1.h[0] );
+          y              = vzip2q_f64( p0.h[0], p1.h[0] );
+          z              = vzip1q_f64( p0.h[1], p1.h[1] );
+        }
+
+        static STYX_FORCE_INLINE void store_aos(
+          vec3 *out, usize count, const reg &x, const reg &y, const reg &z
+        ) {
+          const float64x2_t w = vdupq_n_f64( 0.0 );
+          out[0].h[0]         = vzip1q_f64( x, y );
+          out[0].h[1]         = vzip1q_f64( z, w );
+          if( count > 1 ) {
+            out[1].h[0] = vzip2q_f64( x, y );
+            out[1].h[1] = vzip2q_f64( z, w );
+          }
+        }
+
+        static STYX_FORCE_INLINE void store( fp64 *out, usize count, const reg &a ) {
+          if( count == 2 ) {
+            vst1q_f64( out, a );
+          } else {
+            out[0] = vgetq_lane_f64( a, 0 );
+          }
+        }
+
+        static STYX_FORCE_INLINE void load_strided(
+          const fp64 *p, usize stride, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          const fp64       *p0 = p + i * stride;
+          const fp64       *p1 = p + ( i + 1 < e ? i + 1 : i ) * stride;
+          const float64x2_t a = vld1q_f64( p0 ), b = vld1q_f64( p1 );
+          x = vzip1q_f64( a, b );
+          y = vzip2q_f64( a, b );
+          const fp64 zv[2] = { p0[2], p1[2] };
+          z                = vld1q_f64( zv );
+        }
+
+        static STYX_FORCE_INLINE void store_u32( uint32 *out, usize count, const reg &a ) {
+          const uint64x2_t v = vcvtq_u64_f64( a );
+          out[0]             = uint32( vgetq_lane_u64( v, 0 ) );
+          if( count > 1 ) {
+            out[1] = uint32( vgetq_lane_u64( v, 1 ) );
+          }
+        }
+
+        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) { return vld1q_f64( a ); }
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize e ) {
+          if( i + 2 <= e ) {
+            return vld1q_f64( a + i );
+          }
+          return vdupq_n_f64( a[i] );
+        }
+
+        // The same from floats, widened to doubles (exact).
+        static STYX_FORCE_INLINE reg loadu( const fp32 *a ) {
+          return vcvt_f64_f32( vld1_f32( a ) );
+        }
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize e ) {
+          if( i + 2 <= e ) {
+            return loadu( a + i );
+          }
+          return vdupq_n_f64( fp64( a[i] ) );
+        }
+      };
+
+      // fp32 lanes: 4 floats in a float32x4_t, for scans that compute in fp32.
+      struct lanes_f {
+        static constexpr usize width = 4;
+        using reg                    = float32x4_t;
+
+        static STYX_FORCE_INLINE reg set1( fp32 a ) { return vdupq_n_f32( a ); }
+        static STYX_FORCE_INLINE reg add( const reg &a, const reg &b ) { return vaddq_f32( a, b ); }
+        static STYX_FORCE_INLINE reg mul( const reg &a, const reg &b ) { return vmulq_f32( a, b ); }
+        static STYX_FORCE_INLINE reg emax( const reg &a, const reg &b ) {
+          return vmaxnmq_f32( a, b );
+        }
+        // Lane k of a >= b as bit k.
+        static STYX_FORCE_INLINE uint32 ge_bits( const reg &a, const reg &b ) {
+          static constexpr uint32_t w[4] = { 1, 2, 4, 8 };
+          return vaddvq_u32( vandq_u32( vcgeq_f32( a, b ), vld1q_u32( w ) ) );
+        }
+        static STYX_FORCE_INLINE fp32 hmax( const reg &a ) { return vmaxnmvq_f32( a ); }
+
+        using mask = uint32x4_t;
+        static STYX_FORCE_INLINE mask gt( const reg &a, const reg &b ) { return vcgtq_f32( a, b ); }
+        static STYX_FORCE_INLINE mask eq( const reg &a, const reg &b ) { return vceqq_f32( a, b ); }
+        static STYX_FORCE_INLINE reg  select( const mask &m, const reg &a, const reg &b ) {
+          return vbslq_f32( m, a, b );
+        }
+        static STYX_FORCE_INLINE reg  emin( const reg &a, const reg &b ) {
+          return vminnmq_f32( a, b );
+        }
+        static STYX_FORCE_INLINE fp32 hmin( const reg &a ) { return vminnmvq_f32( a ); }
+        static STYX_FORCE_INLINE reg  iota() {
+          static constexpr fp32 v[4] = { 0.0f, 1.0f, 2.0f, 3.0f };
+          return vld1q_f32( v );
+        }
+        static STYX_FORCE_INLINE reg indices( usize i, usize e ) {
+          const fp32 v[4] = {
+            fp32( i ), fp32( i + 1 < e ? i + 1 : i ), fp32( i + 2 < e ? i + 2 : i ),
+            fp32( i + 3 < e ? i + 3 : i )
+          };
+          return vld1q_f32( v );
+        }
+        // Values i to i + 3, all there.
+        static STYX_FORCE_INLINE reg loadu( const fp32 *a ) { return vld1q_f32( a ); }
+        // Values i to i + 3; past e, value i again.
+        static STYX_FORCE_INLINE reg load( const fp32 *a, usize i, usize e ) {
+          if( i + 4 <= e ) {
+            return vld1q_f32( a + i );
+          }
+          const fp32 v[4] = {
+            a[i], a[i + 1 < e ? i + 1 : i], a[i + 2 < e ? i + 2 : i], a[i + 3 < e ? i + 3 : i]
+          };
+          return vld1q_f32( v );
+        }
+        // The same from doubles, rounded to floats as they load.
+        static STYX_FORCE_INLINE reg loadu( const fp64 *a ) {
+          return vcvt_high_f32_f64( vcvt_f32_f64( vld1q_f64( a ) ), vld1q_f64( a + 2 ) );
+        }
+        static STYX_FORCE_INLINE reg load( const fp64 *a, usize i, usize e ) {
+          if( i + 4 <= e ) {
+            return loadu( a + i );
+          }
+          const fp32 v[4] = {
+            fp32( a[i] ), fp32( a[i + 1 < e ? i + 1 : i] ), fp32( a[i + 2 < e ? i + 2 : i] ),
+            fp32( a[i + 3 < e ? i + 3 : i] )
+          };
+          return vld1q_f32( v );
+        }
+      };
+    } // namespace neon
+
+    namespace helpers {
+      using lanes   = neon::lanes;
+      using lanes_f = neon::lanes_f;
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+#else
 
 // The batch code's lanes in the scalar build: one double (namespace styx::batch::scalar, not
 // part of the API).
@@ -25891,6 +26175,7 @@ namespace styx {
     } // namespace helpers
   } // namespace batch
 } // namespace styx
+#endif
 #endif
 #endif
 
@@ -26078,6 +26363,30 @@ namespace styx {
   } // namespace batch
 } // namespace styx
 #else
+#if defined( VECMATH_HAS_NEON )
+
+// direction_extremes on ARM64 NEON (namespace styx::batch::neon, not part of the API):
+// crossover thresholds between single-pass index-lane scans and block-max / search passes.
+// NEON has 128-bit registers (2 doubles or 4 floats per register) with single-instruction bsl.
+
+namespace styx {
+  namespace batch {
+    namespace neon {
+      struct extremes_level {
+        static constexpr usize blocks_from_7   = 2048;
+        static constexpr usize blocks_from_13  = 512;
+        static constexpr usize chains_from     = 8;
+        static constexpr usize filtered_from   = 112;
+        static constexpr usize chains_aos_from = 64;
+      };
+    } // namespace neon
+
+    namespace helpers {
+      using extremes_level = neon::extremes_level;
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+#else
 
 // direction_extremes at the scalar build (namespace styx::batch::scalar, not part of the API): from
 // how many points the blocks with a search beat the one pass with index lanes, for 7 pairs on vec3
@@ -26110,6 +26419,7 @@ namespace styx {
     } // namespace helpers
   } // namespace batch
 } // namespace styx
+#endif
 #endif
 #endif
 
@@ -27127,7 +27437,7 @@ namespace styx {
 #elif defined( VECMATH_HAS_AVX )
     constexpr uint32 hull_climb_vertices  = 320;
     constexpr uint32 hull_climb_verticesf = 256;
-#elif defined( VECMATH_HAS_SSE4 )
+#elif defined( VECMATH_HAS_SSE4 ) || defined( VECMATH_HAS_NEON )
     constexpr uint32 hull_climb_vertices  = 96;
     constexpr uint32 hull_climb_verticesf = 64;
 #elif defined( VECMATH_HAS_SSE2 )
@@ -30027,7 +30337,7 @@ namespace styx {
 #if !defined( QH_FILTER_POINTS )
 #if defined( VECMATH_HAS_AVX512 )
 #define QH_FILTER_POINTS 1000
-#elif defined( VECMATH_HAS_AVX2 )
+#elif defined( VECMATH_HAS_AVX2 ) || defined( VECMATH_HAS_NEON )
 #define QH_FILTER_POINTS 2000
 #else
 #define QH_FILTER_POINTS ( ~usize( 0 ) )
@@ -34346,6 +34656,163 @@ namespace styx {
           fp64 top      = eps;
           r.furthest[k] = r.count[k] > 0 ? out[k][0] : 0;
           for( int u = 0; u < 8; ++u ) {
+            r.furthest[k] = value[u] > top ? uint32( index[u] ) : r.furthest[k];
+            top           = value[u] > top ? value[u] : top;
+          }
+        }
+        return r;
+      }
+#elif defined( VECMATH_HAS_NEON )
+      // 4 points at a time as two halves of 2 doubles: coordinates unpacked from vec3's float64x2_t
+      // halves, distances via FMA, each kept index packed with a single vqtbl1q_u8 lookup and
+      // written into the +8 slack, and the furthest tracked per lane.
+      template <int Planes>
+      qh_filter_split qh_filter_pass(
+        const vec3 *p, const uint32 *idx, uint32 count, const qh_filter_plane *f, fp64 eps,
+        uint32 *const *out, uint8 *state
+      ) {
+        // 4-bit mask -> 16-byte vqtbl1q_u8 shuffle packing selected uint32 lanes to the front.
+        alignas( 16 ) static constexpr uint8_t compress_tbl[16][16] = {
+          { 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 4, 5, 6, 7, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 8, 9, 10, 11, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 8, 9, 10, 11, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3 },
+          { 12, 13, 14, 15, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 12, 13, 14, 15, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 4, 5, 6, 7, 12, 13, 14, 15, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 0, 1, 2, 3 },
+          { 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3 },
+          { 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3 },
+          { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
+        };
+        alignas( 16 ) static constexpr uint64_t mask2_tbl[4][2] = {
+          { 0ull, 0ull },
+          { ~0ull, 0ull },
+          { 0ull, ~0ull },
+          { ~0ull, ~0ull },
+        };
+        static constexpr uint32 byte_mask4[16] = {
+          0x00000000u, 0x00000001u, 0x00000100u, 0x00000101u,
+          0x00010000u, 0x00010001u, 0x00010100u, 0x00010101u,
+          0x01000000u, 0x01000001u, 0x01000100u, 0x01000101u,
+          0x01010000u, 0x01010001u, 0x01010100u, 0x01010101u,
+        };
+        static constexpr uint8 popcount4[16] = {
+          0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4
+        };
+
+        qh_filter_split   r  = {};
+        const float64x2_t ex = vdupq_n_f64( eps );
+        float64x2_t       fx[Planes], fy[Planes], fz[Planes], nfo[Planes];
+        float64x2_t       best[Planes][2], best_at[Planes][2]; // indices as doubles (exact)
+        for( int k = 0; k < Planes; ++k ) {
+          fx[k]  = vdupq_n_f64( f[k].normal.x );
+          fy[k]  = vdupq_n_f64( f[k].normal.y );
+          fz[k]  = vdupq_n_f64( f[k].normal.z );
+          nfo[k] = vdupq_n_f64( -f[k].offset );
+          for( int h = 0; h < 2; ++h ) {
+            best[k][h]    = ex;
+            best_at[k][h] = vdupq_n_f64( 0.0 );
+          }
+        }
+        for( uint32 i = 0; i < count; i += 4 ) {
+          const uint32 live_n   = count - i >= 4 ? 4 : count - i;
+          const uint32 live_bit = ( 1u << live_n ) - 1u;
+          uint32       id[4];
+          if( idx != nullptr ) {
+            if( live_n == 4 ) {
+              id[0] = idx[i];
+              id[1] = idx[i + 1];
+              id[2] = idx[i + 2];
+              id[3] = idx[i + 3];
+            } else {
+              id[0] = idx[i];
+              id[1] = live_n > 1 ? idx[i + 1] : idx[i];
+              id[2] = live_n > 2 ? idx[i + 2] : idx[i];
+              id[3] = idx[i];
+            }
+          } else {
+            id[0] = i;
+            id[1] = live_n > 1 ? i + 1 : i;
+            id[2] = live_n > 2 ? i + 2 : i;
+            id[3] = live_n > 3 ? i + 3 : i;
+          }
+          const uint32x4_t ids = vld1q_u32( id );
+          float64x2_t      d[Planes][2], most[2], idd[2];
+          for( int h = 0; h < 2; ++h ) {
+            const vec3       &p0 = p[id[2 * h]];
+            const vec3       &p1 = p[id[2 * h + 1]];
+            const float64x2_t x  = vzip1q_f64( p0.h[0], p1.h[0] );
+            const float64x2_t y  = vzip2q_f64( p0.h[0], p1.h[0] );
+            const float64x2_t z  = vzip1q_f64( p0.h[1], p1.h[1] );
+            const fp64        idv[2] = { fp64( id[2 * h] ), fp64( id[2 * h + 1] ) };
+            idd[h]                   = vld1q_f64( idv );
+            most[h]                  = vdupq_n_f64( -DBL_MAX );
+            for( int k = 0; k < Planes; ++k ) {
+              d[k][h] = vfmaq_f64(
+                vfmaq_f64( vfmaq_f64( nfo[k], fz[k], z ), fy[k], y ), fx[k], x
+              );
+              most[h] = vmaxnmq_f64( most[h], d[k][h] );
+            }
+          }
+          uint32 taken = 0;
+          for( int k = 0; k < Planes; ++k ) {
+            uint32 is = 0, above = 0;
+            for( int h = 0; h < 2; ++h ) {
+              const uint64x2_t eq = vceqq_f64( d[k][h], most[h] );
+              const uint64x2_t gt = vcgtq_f64( d[k][h], ex );
+              is |= uint32( ( vgetq_lane_u64( eq, 0 ) & 1u ) | ( vgetq_lane_u64( eq, 1 ) & 2u ) )
+                    << ( 2 * h );
+              above |= uint32( ( vgetq_lane_u64( gt, 0 ) & 1u ) | ( vgetq_lane_u64( gt, 1 ) & 2u ) )
+                       << ( 2 * h );
+            }
+            is &= ~taken;
+            taken |= is;
+            const uint32     up     = is & above & live_bit;
+            const uint8x16_t packed =
+              vqtbl1q_u8( vreinterpretq_u8_u32( ids ), vld1q_u8( compress_tbl[up] ) );
+            vst1q_u32( out[k] + r.count[k], vreinterpretq_u32_u8( packed ) );
+            r.count[k] += popcount4[up];
+            for( int h = 0; h < 2; ++h ) {
+              const uint64x2_t mine   = vld1q_u64( mask2_tbl[( up >> ( 2 * h ) ) & 3u] );
+              const uint64x2_t better = vandq_u64( mine, vcgtq_f64( d[k][h], best[k][h] ) );
+              best[k][h]              = vbslq_f64( better, d[k][h], best[k][h] );
+              best_at[k][h]           = vbslq_f64( better, idd[h], best_at[k][h] );
+            }
+          }
+          uint32 gone = 0;
+          for( int h = 0; h < 2; ++h ) {
+            const uint64x2_t le = vcleq_f64( most[h], ex );
+            gone |= uint32( ( vgetq_lane_u64( le, 0 ) & 1u ) | ( vgetq_lane_u64( le, 1 ) & 2u ) )
+                    << ( 2 * h );
+          }
+          gone &= live_bit;
+          r.dropped += popcount4[gone];
+          if( idx == nullptr ) {
+            uint32 bytes;
+            mem::copy<4>( &bytes, state + i );
+            bytes |= byte_mask4[gone];
+            mem::copy<4>( state + i, &bytes );
+          } else {
+            for( uint32 u = 0; u < 4; ++u ) {
+              state[id[u]] |= uint8( ( gone >> u ) & 1u );
+            }
+          }
+        }
+        for( int k = 0; k < Planes; ++k ) {
+          alignas( 16 ) fp64 value[4], index[4];
+          vst1q_f64( value, best[k][0] );
+          vst1q_f64( value + 2, best[k][1] );
+          vst1q_f64( index, best_at[k][0] );
+          vst1q_f64( index + 2, best_at[k][1] );
+          fp64 top      = eps;
+          r.furthest[k] = r.count[k] > 0 ? out[k][0] : 0;
+          for( int u = 0; u < 4; ++u ) {
             r.furthest[k] = value[u] > top ? uint32( index[u] ) : r.furthest[k];
             top           = value[u] > top ? value[u] : top;
           }
