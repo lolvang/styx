@@ -1,12 +1,21 @@
 #pragma once
 #include <cstdio>
+
+#if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
+#define STYX_CPUINFO_X86 1
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #include <intrin.h>
 #else
 #include <cpuid.h>
 #endif
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+#define STYX_CPUINFO_ARM64 1
+#if defined( __APPLE__ )
+#include <sys/sysctl.h>
+#endif
+#endif
 
-
+#if defined( STYX_CPUINFO_X86 )
 #ifndef _XCR_XFEATURE_ENABLED_MASK
 #define _XCR_XFEATURE_ENABLED_MASK 0
 #endif
@@ -40,53 +49,78 @@ inline unsigned long long styx_xgetbv( unsigned int xcr ) {
   return ( (unsigned long long)hi << 32 ) | lo;
 }
 #endif
+#elif defined( STYX_CPUINFO_ARM64 ) && defined( __APPLE__ )
+inline int styx_sysctl_int( const char *name ) {
+  int    v    = 0;
+  size_t size = sizeof( v );
+  if( sysctlbyname( name, &v, &size, nullptr, 0 ) != 0 ) {
+    return 0;
+  }
+  return v;
+}
+#endif
 
 
 struct cpuinfo {
-  //  Misc.
-  bool MMX;
-  bool x64;
-  bool ABM; // Advanced Bit Manipulation
-  bool RDRAND;
-  bool BMI1;
-  bool BMI2;
-  bool ADX;
-  bool PREFETCHWT1;
+  //  Misc. (x86-64)
+  bool MMX         = false;
+  bool x64         = false;
+  bool ABM         = false; // Advanced Bit Manipulation
+  bool RDRAND      = false;
+  bool BMI1        = false;
+  bool BMI2        = false;
+  bool ADX         = false;
+  bool PREFETCHWT1 = false;
 
 
-  //  SIMD: 128-bit
-  bool SSE;
-  bool SSE2;
-  bool SSE3;
-  bool SSSE3;
-  bool SSE41;
-  bool SSE42;
-  bool SSE4a;
-  bool AES;
-  bool SHA;
+  //  SIMD: 128-bit (x86-64)
+  bool SSE   = false;
+  bool SSE2  = false;
+  bool SSE3  = false;
+  bool SSSE3 = false;
+  bool SSE41 = false;
+  bool SSE42 = false;
+  bool SSE4a = false;
+  bool AES   = false;
+  bool SHA   = false;
 
 
-  //  SIMD: 256-bit
-  bool AVX;
-  bool XOP;
-  bool FMA3;
-  bool FMA4;
-  bool AVX2;
+  //  SIMD: 256-bit (x86-64)
+  bool AVX  = false;
+  bool XOP  = false;
+  bool FMA3 = false;
+  bool FMA4 = false;
+  bool AVX2 = false;
 
 
-  //  SIMD: 512-bit
-  bool AVX512F;    //  AVX512 Foundation
-  bool AVX512CD;   //  AVX512 Conflict Detection
-  bool AVX512PF;   //  AVX512 Prefetch
-  bool AVX512ER;   //  AVX512 Exponential + Reciprocal
-  bool AVX512VL;   //  AVX512 Vector Length Extensions
-  bool AVX512BW;   //  AVX512 Byte + Word
-  bool AVX512DQ;   //  AVX512 Doubleword + Quadword
-  bool AVX512IFMA; //  AVX512 Integer 52-bit Fused Multiply-Add
-  bool AVX512VBMI; //  AVX512 Vector Byte Manipulation Instructions
+  //  SIMD: 512-bit (x86-64)
+  bool AVX512F    = false; //  AVX512 Foundation
+  bool AVX512CD   = false; //  AVX512 Conflict Detection
+  bool AVX512PF   = false; //  AVX512 Prefetch
+  bool AVX512ER   = false; //  AVX512 Exponential + Reciprocal
+  bool AVX512VL   = false; //  AVX512 Vector Length Extensions
+  bool AVX512BW   = false; //  AVX512 Byte + Word
+  bool AVX512DQ   = false; //  AVX512 Doubleword + Quadword
+  bool AVX512IFMA = false; //  AVX512 Integer 52-bit Fused Multiply-Add
+  bool AVX512VBMI = false; //  AVX512 Vector Byte Manipulation Instructions
+
+
+  //  ARM64 (Apple Silicon / AArch64)
+  bool ARM64        = false;
+  bool NEON         = false;
+  bool ARM_FMA      = false;
+  bool ARM_FP16     = false;
+  bool ARM_DOTPROD  = false;
+  bool ARM_I8MM     = false;
+  bool ARM_BF16     = false;
+  bool ARM_SME      = false;
+  bool ARM_SME2     = false;
+  bool ARM_SME_F64  = false;
+  int  ARM_SME_SVL  = 0; // Streaming SVE vector length in bytes (0 if no SME)
 
 
   cpuinfo() {
+#if defined( STYX_CPUINFO_X86 )
     cpuid_res info = styx_cpuid( 0 );
     int       nIds = info.eax;
 
@@ -172,9 +206,39 @@ struct cpuinfo {
     AVX512DQ   = AVX512DQ && avx_512_sup;
     AVX512IFMA = AVX512IFMA && avx_512_sup;
     AVX512VBMI = AVX512VBMI && avx_512_sup;
+#elif defined( STYX_CPUINFO_ARM64 )
+    ARM64   = true;
+    NEON    = true; // Mandatory in AArch64
+    ARM_FMA = true; // Mandatory in AArch64
+#if defined( __APPLE__ )
+    NEON        = styx_sysctl_int( "hw.optional.arm.AdvSIMD" ) != 0 ||
+                  styx_sysctl_int( "hw.optional.neon" ) != 0;
+    ARM_FP16    = styx_sysctl_int( "hw.optional.arm.FEAT_FP16" ) != 0;
+    ARM_DOTPROD = styx_sysctl_int( "hw.optional.arm.FEAT_DotProd" ) != 0;
+    ARM_I8MM    = styx_sysctl_int( "hw.optional.arm.FEAT_I8MM" ) != 0;
+    ARM_BF16    = styx_sysctl_int( "hw.optional.arm.FEAT_BF16" ) != 0;
+    ARM_SME     = styx_sysctl_int( "hw.optional.arm.FEAT_SME" ) != 0;
+    ARM_SME2    = styx_sysctl_int( "hw.optional.arm.FEAT_SME2" ) != 0;
+    ARM_SME_F64 = styx_sysctl_int( "hw.optional.arm.FEAT_SME_F64F64" ) != 0;
+    ARM_SME_SVL = ARM_SME ? styx_sysctl_int( "hw.optional.arm.sme_max_svl_b" ) : 0;
+#endif
+#endif
   }
 
   void print_support() const {
+#if defined( STYX_CPUINFO_ARM64 )
+    printf( "ARM64        = %s\n", ARM64 ? "true" : "false" );
+    printf( "NEON         = %s\n", NEON ? "true" : "false" );
+    printf( "ARM_FMA      = %s\n", ARM_FMA ? "true" : "false" );
+    printf( "ARM_FP16     = %s\n", ARM_FP16 ? "true" : "false" );
+    printf( "ARM_DOTPROD  = %s\n", ARM_DOTPROD ? "true" : "false" );
+    printf( "ARM_I8MM     = %s\n", ARM_I8MM ? "true" : "false" );
+    printf( "ARM_BF16     = %s\n", ARM_BF16 ? "true" : "false" );
+    printf( "ARM_SME      = %s\n", ARM_SME ? "true" : "false" );
+    printf( "ARM_SME2     = %s\n", ARM_SME2 ? "true" : "false" );
+    printf( "ARM_SME_F64  = %s\n", ARM_SME_F64 ? "true" : "false" );
+    printf( "ARM_SME_SVL  = %d bytes\n", ARM_SME_SVL );
+#else
     printf( "MMX          = %s\n", MMX ? "true" : "false" );
     printf( "x64          = %s\n", x64 ? "true" : "false" );
     printf( "ABM          = %s\n", ABM ? "true" : "false" );
@@ -212,5 +276,9 @@ struct cpuinfo {
     printf( "AVX512DQ     = %s\n", AVX512DQ ? "true" : "false" );
     printf( "AVX512IFMA   = %s\n", AVX512IFMA ? "true" : "false" );
     printf( "AVX512VBMI   = %s\n", AVX512VBMI ? "true" : "false" );
+#endif
   }
 };
+
+#undef STYX_CPUINFO_X86
+#undef STYX_CPUINFO_ARM64

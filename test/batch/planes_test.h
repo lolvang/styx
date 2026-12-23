@@ -3,7 +3,7 @@
 #include <cstring>
 
 // The reference loop unfused, as furthest_planes documents (clang contracts a * b + c by default).
-#if defined( __clang__ ) && defined( __FMA__ )
+#if defined( __clang__ ) && ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) )
 #pragma float_control( push )
 #pragma clang fp contract( off )
 #define PLANES_TEST_CONTRACT_OFF

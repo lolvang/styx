@@ -80,7 +80,9 @@ namespace styx {
 #error "styx: no branch hint for this compiler; add it to STYX_LIKELY"
 #endif
 
+#if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
 #include <immintrin.h>
+#endif
 
 // The CPU level and the instruction sets it allows, for every part of styx that has level code
 // (vecmath, mem::copy). Included by vecmath.h; include it alone where only the level is needed.
@@ -149,7 +151,7 @@ namespace styx {
 // clang's own contraction is off for the library's code (pragma at the top of this file).
 #if defined( VECMATH_HAS_AVX2 ) || \
   ( defined( VECMATH_SCALAR ) &&   \
-    ( defined( __FMA__ ) ||        \
+    ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) || \
       ( defined( _MSC_VER ) && !defined( __clang__ ) && defined( __AVX2__ ) ) ) )
 #define VECMATH_HAS_FMA
 #endif
@@ -167,6 +169,8 @@ namespace styx {
 #error "VECMATH_AVX needs a target with AVX (e.g. -march=sandybridge)"
 #elif defined( VECMATH_HAS_SSE4 ) && !( defined( __SSE4_2__ ) && defined( __SSSE3__ ) )
 #error "VECMATH_V2 needs a target with SSE4.2 (e.g. -march=x86-64-v2)"
+#elif defined( VECMATH_HAS_SSE2 ) && !defined( __SSE2__ )
+#error "VECMATH_V1 needs an x86-64 target with SSE2"
 #endif
 #endif
 
@@ -6132,7 +6136,9 @@ namespace styx {
 #define STYX_LAYER_VECMATH
 #include <cmath>
 #include <cstdint>
+#if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
 #include <immintrin.h>
+#endif
 
 
 #if defined( VECMATH_ALIGN_CHECK )
@@ -6181,7 +6187,7 @@ namespace styx {
 // statement by default; on targets with FMA that is turned off here and restored at the end of
 // this file, so user code is unaffected. On targets without FMA there is nothing to contract, and
 // the pragma would only change clang's vectorising (slower). MSVC never contracts at -fp:precise.
-#if defined( __clang__ ) && defined( __FMA__ )
+#if defined( __clang__ ) && ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) )
 #pragma float_control( push )
 #pragma clang fp contract( off )
 #define VECMATH_CONTRACT_OFF
@@ -21341,7 +21347,7 @@ namespace styx {
 
 // No implicit fusion in the batch code either, as in vecmath (see the pragma there): its results
 // must equal the per-value code's at every level, so only the lanes' fmadd and fmsub fuse.
-#if defined( __clang__ ) && defined( __FMA__ )
+#if defined( __clang__ ) && ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) )
 #pragma float_control( push )
 #pragma clang fp contract( off )
 #define STYX_BATCH_CONTRACT_OFF
@@ -23305,7 +23311,7 @@ namespace styx {
 // No implicit fusion in the geometric code either, as in vecmath (see the pragma there): the
 // collision algorithms branch on floating-point results, so a level must not change them by
 // contracting a * b + c where the compiler chooses.
-#if defined( __clang__ ) && defined( __FMA__ )
+#if defined( __clang__ ) && ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) )
 #pragma float_control( push )
 #pragma clang fp contract( off )
 #define STYX_GEOMETRIC_CONTRACT_OFF

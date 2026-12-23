@@ -129,6 +129,16 @@ namespace styx {
       "mat4 <-> mat4f must be explicit-only"
     );
 
+    // The generators take their seed only explicitly.
+    static_assert(
+      !std::is_convertible<uint32, xor_shift::Rng32>::value &&
+        !std::is_convertible<uint64, xor_shift::Rng64>::value &&
+        !std::is_convertible<uint32, split_mix::Rng32>::value &&
+        !std::is_convertible<uint64, split_mix::Rng64>::value,
+      "Rng32 and Rng64 from a seed must be explicit"
+    );
+
+#if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
     // Every type is built from a register only explicitly, so a register can't reach another
     // type's explicit constructors through one (mat3( q ) through a quat, vec4( v3, w ) through a
     // vec3). gcc warns that a register type as a template argument drops its attributes
@@ -147,14 +157,6 @@ namespace styx {
         !std::is_convertible<const __m128 &, vec3>::value &&
         !std::is_convertible<const __m128 &, vec4>::value,
       "the vectors and quaternions from __m128 must be explicit"
-    );
-    // The generators take their seed only explicitly.
-    static_assert(
-      !std::is_convertible<uint32, xor_shift::Rng32>::value &&
-        !std::is_convertible<uint64, xor_shift::Rng64>::value &&
-        !std::is_convertible<uint32, split_mix::Rng32>::value &&
-        !std::is_convertible<uint64, split_mix::Rng64>::value,
-      "Rng32 and Rng64 from a seed must be explicit"
     );
     static_assert(
       !std::is_constructible<mat3f, const __m128 &>::value &&
@@ -204,6 +206,7 @@ namespace styx {
 #endif
 #if defined( __GNUC__ ) && !defined( __clang__ )
 #pragma GCC diagnostic pop
+#endif
 #endif
 
     TEST_CASE( "matrix_precision_conversion" ) {

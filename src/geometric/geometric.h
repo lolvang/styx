@@ -6,7 +6,7 @@
 // No implicit fusion in the geometric code either, as in vecmath (see the pragma there): the
 // collision algorithms branch on floating-point results, so a level must not change them by
 // contracting a * b + c where the compiler chooses.
-#if defined( __clang__ ) && defined( __FMA__ )
+#if defined( __clang__ ) && ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) )
 #pragma float_control( push )
 #pragma clang fp contract( off )
 #define STYX_GEOMETRIC_CONTRACT_OFF

@@ -1,7 +1,9 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
 #include <immintrin.h>
+#endif
 
 #include "../helpers/compiler.inl"
 #include "../types/types.h"
@@ -18,7 +20,7 @@
 // statement by default; on targets with FMA that is turned off here and restored at the end of
 // this file, so user code is unaffected. On targets without FMA there is nothing to contract, and
 // the pragma would only change clang's vectorising (slower). MSVC never contracts at -fp:precise.
-#if defined( __clang__ ) && defined( __FMA__ )
+#if defined( __clang__ ) && ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) )
 #pragma float_control( push )
 #pragma clang fp contract( off )
 #define VECMATH_CONTRACT_OFF

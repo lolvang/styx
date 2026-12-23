@@ -10,6 +10,9 @@
 #include <cstdlib>
 #if defined( _WIN32 )
 #include <windows.h>
+#elif defined( __APPLE__ )
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #endif
 
 using namespace styx;
@@ -57,6 +60,28 @@ namespace {
         break;
       }
       p = reinterpret_cast<const char *>( end );
+    }
+#elif defined( __APPLE__ )
+    mach_vm_address_t addr = 0;
+    for( ;; ) {
+      mach_vm_size_t                 size   = 0;
+      vm_region_basic_info_data_64_t info   = {};
+      mach_msg_type_number_t         count  = VM_REGION_BASIC_INFO_COUNT_64;
+      mach_port_t                    object = MACH_PORT_NULL;
+      const kern_return_t            kr     = mach_vm_region(
+        mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
+        reinterpret_cast<vm_region_info_t>( &info ), &count, &object
+      );
+      if( kr != KERN_SUCCESS ) {
+        break;
+      }
+      const uintptr start = uintptr( addr );
+      const uintptr end   = start + uintptr( size );
+      mark( u, start, end );
+      if( end <= start || end >= slots * tib ) {
+        break;
+      }
+      addr = end;
     }
 #else
     FILE *f = std::fopen( "/proc/self/maps", "r" );

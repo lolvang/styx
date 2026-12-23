@@ -5,6 +5,9 @@
 #include <new>
 #if !defined( _WIN32 )
 #include <unistd.h>
+#if defined( __APPLE__ )
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace styx {
@@ -92,9 +95,10 @@ namespace styx {
     // Reset ends one arena's contents and keeps its commits; reset_and_decommit gives the pages
     // above initial back; reset counts go up, as on other arenas.
     TEST_CASE( "region_reset" ) {
+      const usize page    = os::info().page_size;
       char *const address = free_address( k_region );
       region      r( place_at{ address }, k_region, 2 );
-      arena_ref   a      = r.add_arena( 4096, 4096, 1 << 20 );
+      arena_ref   a      = r.add_arena( page, page, 1 << 20 );
       char       *first  = static_cast<char *>( a.push_bytes( 300000, 1 ) );
       const usize resets = a.reset_count();
       r.reset( 0 );
@@ -102,7 +106,7 @@ namespace styx {
       CHECK( a.reset_count() == resets + 1 );
       CHECK( a.push_bytes( 10, 1 ) == first );
       r.reset_and_decommit( 0 );
-      CHECK( page_state( first + 8192 ) == page::reserved );
+      CHECK( page_state( first + 2 * page ) == page::reserved );
       r.reset_all();
       CHECK( a.pos() == 0 );
     }
@@ -411,6 +415,9 @@ namespace styx {
 #if defined( _WIN32 )
       const DWORD n = GetModuleFileNameA( nullptr, out, DWORD( cap ) );
       return n != 0 && n < cap;
+#elif defined( __APPLE__ )
+      uint32_t size = uint32_t( cap );
+      return _NSGetExecutablePath( out, &size ) == 0;
 #else
       const ssize_t n = readlink( "/proc/self/exe", out, cap - 1 );
       if( n <= 0 ) {

@@ -14,7 +14,7 @@
 
 // No implicit fusion in the batch code either, as in vecmath (see the pragma there): its results
 // must equal the per-value code's at every level, so only the lanes' fmadd and fmsub fuse.
-#if defined( __clang__ ) && defined( __FMA__ )
+#if defined( __clang__ ) && ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) )
 #pragma float_control( push )
 #pragma clang fp contract( off )
 #define STYX_BATCH_CONTRACT_OFF

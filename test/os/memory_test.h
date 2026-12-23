@@ -5,6 +5,10 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#if defined( __APPLE__ )
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #endif
 
 namespace styx {
@@ -53,6 +57,41 @@ namespace styx {
         return page::committed;
       }
       return mbi.State == MEM_RESERVE ? page::reserved : page::free;
+    }
+#elif defined( __APPLE__ )
+    // macOS has no /proc/self/maps; mach_vm_region reports the lowest mapping at or above `addr`,
+    // so `p` is mapped iff the returned range covers it, and read+write protection means committed.
+    inline page page_state( const void *p ) {
+      const mach_vm_address_t  query  = reinterpret_cast<uintptr>( p );
+      mach_vm_address_t        addr   = query;
+      mach_vm_size_t           size   = 0;
+      vm_region_basic_info_data_64_t info = {};
+      mach_msg_type_number_t   count  = VM_REGION_BASIC_INFO_COUNT_64;
+      mach_port_t              object = MACH_PORT_NULL;
+      const kern_return_t      kr     = mach_vm_region(
+        mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
+        reinterpret_cast<vm_region_info_t>( &info ), &count, &object
+      );
+      if( kr != KERN_SUCCESS || query < addr || query >= addr + size ) {
+        return page::free;
+      }
+      const vm_prot_t rw = VM_PROT_READ | VM_PROT_WRITE;
+      return ( info.protection & rw ) == rw ? page::committed : page::reserved;
+    }
+
+    // How many of the pages in [p, p + bytes) are in RAM. Committed pages that were never
+    // written aren't, so this can't tell committed from reserved; page_state does that.
+    inline usize resident_pages( void *p, usize bytes ) {
+      const usize page  = os::info().page_size;
+      const usize pages = bytes / page;
+      char        vec[64];
+      REQUIRE( pages <= sizeof vec );
+      REQUIRE( mincore( p, bytes, vec ) == 0 );
+      usize n = 0;
+      for( usize i = 0; i < pages; ++i ) {
+        n += static_cast<unsigned char>( vec[i] ) & 1;
+      }
+      return n;
     }
 #else
     // Linux has no reserved/committed query: styx::os reserves with PROT_NONE and commits

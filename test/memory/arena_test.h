@@ -321,9 +321,8 @@ namespace styx {
       CHECK( d.capacity() == 64 );
     }
 
-    // The page size these tests assume for their numbers; checked, so a machine with larger
-    // pages fails here instead of in odd places below.
-    constexpr usize k_page = 4096;
+    // The OS page size (4 KiB on x86-64, 16 KiB on Apple Silicon).
+    static const usize k_page = os::info().page_size;
 
     // `initial` is committed at creation and used before any grow; then the arena commits a
     // step at a time.
@@ -382,10 +381,10 @@ namespace styx {
 
     // A step that isn't a whole number of pages is rounded up to one, and so is initial.
     TEST_CASE( "growing_arena_step_rounds_to_pages" ) {
-      growing_arena a( 5000, 5000, 64 * k_page );
+      growing_arena a( k_page + 100, k_page + 100, 64 * k_page );
       CHECK( a.committed() == 2 * k_page );
       a.push_bytes( 2 * k_page + 1, 1 );
-      CHECK( a.committed() == 4 * k_page ); // one step: 5000 bytes rounded up to two pages
+      CHECK( a.committed() == 4 * k_page ); // one step: k_page + 100 rounded up to two pages
       a.push_bytes( 2 * k_page, 1 );
       CHECK( a.committed() == 6 * k_page );
     }
@@ -420,10 +419,11 @@ namespace styx {
     }
 
     TEST_CASE( "growing_arena_bad_sizes" ) {
+      const std::string bad_msg = "styx: growing_arena: bad sizes: initial " +
+                                  std::to_string( 2 * k_page ) + ", step " +
+                                  std::to_string( k_page ) + ", cap " + std::to_string( k_page );
       CHECK(
-        fail_message(
-          []() { growing_arena a( 2 * k_page, k_page, k_page ); }
-        ).find( "styx: growing_arena: bad sizes: initial 8192, step 4096, cap 4096" ) == 0
+        fail_message( []() { growing_arena a( 2 * k_page, k_page, k_page ); } ).find( bad_msg ) == 0
       );
       CHECK(
         fail_message(
@@ -481,8 +481,9 @@ namespace styx {
     // A function given an arena_ref grows the arena behind it.
     TEST_CASE( "growing_arena_ref" ) {
       growing_arena a( 0, k_page, 64 * k_page );
-      int          *p = push_ints( a, 3000 ); // 12000 bytes, three pages
-      CHECK( p[2999] == 2999 );
+      const int     count = int( 3 * k_page / sizeof( int ) ) - 10; // just under three pages
+      int          *p     = push_ints( a, count );
+      CHECK( p[count - 1] == count - 1 );
       CHECK( a.committed() == 3 * k_page );
       arena_ref r = a;
       CHECK( r.capacity() == 64 * k_page );
