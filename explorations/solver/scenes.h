@@ -242,14 +242,18 @@ namespace solver {
 
   // The hull kinds of explorations/manifold_cap, scaled to about 1 m: points on a sphere, on an
   // ellipsoid lying flat, a cloud in a cube, a box sampled on its faces with its corners off by up
-  // to 1e-4 (so no point is a corner), and a 32-gon prism standing up.
+  // to 1e-4 (so no point is a corner), and a 32-gon prism standing up. After them, apart from the
+  // scenes that take every kind in turn: the sampled box with its points off by up to 1 mm (26
+  // corners on average) and 4 mm (47), so a side is several faces nearly in a plane.
   enum hull_kind : uint32 {
     hull_sphere,
     hull_ellipsoid,
     hull_cloud,
     hull_noisy_box,
     hull_prism,
-    hull_kind_count
+    hull_kind_count,
+    hull_rough_box_1 = hull_kind_count,
+    hull_rough_box_4
   };
 
   inline const char *hull_kind_name( hull_kind k ) {
@@ -265,6 +269,12 @@ namespace solver {
       } break;
       case hull_noisy_box: {
         return "noisy box";
+      } break;
+      case hull_rough_box_1: {
+        return "box, 1 mm rough";
+      } break;
+      case hull_rough_box_4: {
+        return "box, 4 mm rough";
       } break;
       default: {
         return "prism 32";
@@ -301,15 +311,17 @@ namespace solver {
           out[n] = vec3( rng.drand( -0.5, 0.5 ), rng.drand( -0.5, 0.5 ), rng.drand( -0.5, 0.5 ) );
         }
       } break;
+      case hull_rough_box_1:
+      case hull_rough_box_4:
       case hull_noisy_box: {
+        const fp64 off = k == hull_noisy_box ? 1e-4 : k == hull_rough_box_1 ? 1e-3 : 4e-3;
         const vec3 half( 0.5, 0.2, 0.3 );
         for( int i = 0; i < 8; ++i ) {
           const vec3 c(
             i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z
           );
           out[n++] =
-            c +
-            vec3( rng.drand( -1e-4, 1e-4 ), rng.drand( -1e-4, 1e-4 ), rng.drand( -1e-4, 1e-4 ) );
+            c + vec3( rng.drand( -off, off ), rng.drand( -off, off ), rng.drand( -off, off ) );
         }
         for( int i = 0; i < 400; ++i ) {
           vec3 p(
@@ -317,7 +329,7 @@ namespace solver {
           );
           const int  ax = i % 3;
           const fp64 sg = ( i / 3 ) % 2 ? 1 : -1;
-          const fp64 j  = rng.drand( -1e-4, 1e-4 );
+          const fp64 j  = rng.drand( -off, off );
           if( ax == 0 ) {
             p.x = sg * half.x + j;
           } else if( ax == 1 ) {
@@ -435,10 +447,19 @@ namespace solver {
 
   // What a tall stack is made of.
   enum tall_kind : uint32 {
-    tall_exact,  // 1 m boxes exactly on top of each other
-    tall_placed, // the same, each up to 1 cm and 0.05 radians off
-    tall_noisy,  // noisy box hulls, 1 x 0.4 x 0.6 m, each as far off
+    tall_exact,   // 1 m boxes exactly on top of each other
+    tall_placed,  // the same, each up to 1 cm and 0.05 radians off
+    tall_noisy,   // noisy box hulls, 1 x 0.4 x 0.6 m, each as far off
+    tall_rough_1, // the same with sides uneven by 1 mm
+    tall_rough_4, // and by 4 mm
   };
+
+  // The hulls of a stack of hulls: tall_noisy and on.
+  inline hull_kind tall_hull( tall_kind t ) {
+    return t == tall_rough_1 ? hull_rough_box_1 :
+           t == tall_rough_4 ? hull_rough_box_4 :
+                               hull_noisy_box;
+  }
 
   // `count` boxes on top of each other; body i + 1 is the i-th from the ground.
   inline void scene_tall(
@@ -454,8 +475,8 @@ namespace solver {
         at  = vec3( rng.drand( -0.01, 0.01 ), 0, rng.drand( -0.01, 0.01 ) );
         yaw = rng.drand( -0.05, 0.05 );
       }
-      if( kind == tall_noisy ) {
-        const hull_data *h  = make_kind_hull( hull_noisy_box, seed * 1000 + i, arena, scratch );
+      if( kind >= tall_noisy ) {
+        const hull_data *h  = make_kind_hull( tall_hull( kind ), seed * 1000 + i, arena, scratch );
         const quat       q  = resting_turn( h, yaw );
         const hull_span  sp = span_of( h, q );
         at.y                = base - sp.low;
@@ -472,8 +493,9 @@ namespace solver {
 
   // 48 hulls of every kind in turn, each a new set of points at a random turn, dropped in three
   // layers into a pit with walls, so they come to rest against each other in any way they fall.
+  // With `rough` they are the rough boxes, of 1 and 4 mm in turn.
   inline void scene_hull_pit(
-    sim &s, mem::arena_ref arena, mem::arena_ref scratch, uint32 seed = 0
+    sim &s, mem::arena_ref arena, mem::arena_ref scratch, uint32 seed = 0, bool rough = false
   ) {
     add_ground( s, scratch );
     const fp64 half = 2.6;
@@ -485,7 +507,8 @@ namespace solver {
     }
     xor_shift::Rng32 rng( 54321u + seed * 1000 );
     for( uint32 i = 0; i < 48; ++i ) {
-      const hull_kind  k    = hull_kind( i % hull_kind_count );
+      const hull_kind k =
+        rough ? hull_kind( hull_rough_box_1 + i % 2 ) : hull_kind( i % hull_kind_count );
       const hull_data *h    = make_kind_hull( k, seed * 1000 + 200 + i, arena, scratch );
       const vec3       axis = random_unit( rng );
       const vec3 at( -1.8 + 1.2 * ( i % 4 ), 1 + 1.2 * ( i / 16 ), -1.8 + 1.2 * ( ( i / 4 ) % 4 ) );

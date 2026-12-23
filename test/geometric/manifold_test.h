@@ -905,7 +905,7 @@ namespace styx {
       uint32           missed = 0;
       for( int i = 0; i < 40; ++i ) { // the second half with faces for caps
         cap_manifold_options options;
-        options.rough_limit   = i < 20 ? 0 : i < 30 ? 0.003 : 1e-12;
+        options.rough_limit   = i < 20 ? 0 : i < 30 ? 0.005 : 1e-12;
         const hull_data *h    = round_hull( rng, 64, a );
         const vec3       axis = random_point( rng, 1 );
         const quat       from = random_rotation( rng );
@@ -964,7 +964,7 @@ namespace styx {
         const shape s = make_hull( vec3( 0, height - 1e-4, 0 ), q, h );
         for( int r = 0; r < 3; ++r ) { // the cap, and its face when smooth or always
           cap_manifold_options options;
-          options.rough_limit = r == 0 ? 0 : r == 1 ? 0.003 : 1e-12;
+          options.rough_limit = r == 0 ? 0 : r == 1 ? 0.005 : 1e-12;
           const manifold_res m =
             cap_manifold( ground, s, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
           for( int d = 0; d < 32; ++d ) {
@@ -1037,7 +1037,7 @@ namespace styx {
         }
         cap_manifold_counts  counts;
         cap_manifold_options options;
-        options.rough_limit = i % 2 == 0 ? 0.003 : 1e-12;
+        options.rough_limit = i % 2 == 0 ? 0.005 : 1e-12;
         options.counts      = &counts;
         const manifold_res m =
           cap_manifold( s[0], s[1], scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );

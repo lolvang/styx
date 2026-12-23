@@ -33,9 +33,9 @@ both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), `fair` (both solvers at the same solver time),
-`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Eight run only when named: `manifolds` (both manifolds over many
+`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Nine run only when named: `manifolds` (both manifolds over many
 sets of random hulls), `tall` (how tall a stack stands), `grow` (a stack built by dropping boxes until
-it falls), `levels` (the same at the page's three levels of cost), `mixed` (things of every kind in one world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
+it falls), `rough` (boxes with sides uneven by 1 and 4 mm: grown stacks, stacks of 5, rows and a pit), `levels` (the same at the page's three levels of cost), `mixed` (things of every kind in one world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
 branch) and `touch` (chains that touch things).
 Every other argument is an option:
 
@@ -69,7 +69,7 @@ stickreach=X             how near the friction centre AVBD's sticking anchors mu
 seeds=N                  the sets of random hulls in `manifolds` (default 20, the pit half as many)
 manifold=face|cap        the manifold of the scenes that run on one only (default cap)
 touch=X toucharea=X      the cap manifold's touch_tilt and touch_area (default 0.005 and 0.01; touch=0 is off)
-rough=X                  the cap manifold's rough_limit (default 0.003): hulls give a face where it is smooth;
+rough=X                  the cap manifold's rough_limit (default 0.005): hulls give a face where it is smooth;
                          0 always the cap, as when the tables here were measured
 dropgap=X dropwait=X     `grow`: mm above the stack (default 30), and s between the boxes (default 2)
 budget=x                 the fair table at x seconds of solver time per simulated second only

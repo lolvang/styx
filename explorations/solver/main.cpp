@@ -2824,7 +2824,7 @@ namespace {
   const char *scene_names[] = { "watch", "mixed", "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
                                 "slope",  "slide",  "whirl",   "tip",   "roll",   "hinge",
                                 "spring", "piles",  "overlap", "bounce", "hulls",
-                                "rows",   "params", "sweep",   "fair", "swap", "manifolds", "tall", "grow", "levels" };
+                                "rows",   "params", "sweep",   "fair", "swap", "manifolds", "tall", "grow", "rough", "levels" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -2959,7 +2959,7 @@ namespace {
       from[i] = s.w.bodies[i].position;
       up[i]   = rotate( vec3( 0, 1, 0 ), conj( s.w.bodies[i].rotation ) );
     }
-    const fp64 most = tall == tall_noisy ? 0.3 : 0.5;
+    const fp64 most = tall >= tall_noisy ? 0.3 : 0.5;
     for( uint32 f = 0; f < steps_of( quick ? 5 : 20 ); ++f ) {
       step( s, scratch );
       for( uint32 i = 0; i < s.w.count && f % 10 == 9; ++i ) {
@@ -2989,7 +2989,7 @@ namespace {
         "200 |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
       );
     }
-    const char *names[3] = { "exact", "placed", "noisy" };
+    const char *names[] = { "exact", "placed", "noisy", "1 mm rough", "4 mm rough" };
     for( int v = solver_first; v < solver_end; ++v ) {
       solver_now = v == 0 ? solver_soft : solver_avbd;
       for( int k = 0; k < 2; ++k ) {
@@ -3053,9 +3053,9 @@ namespace {
     }
     quat q = quat::rotation_y( yaw );
     ++g.count;
-    if( g.tall == tall_noisy ) {
+    if( g.tall >= tall_noisy ) {
       const hull_data *h =
-        make_kind_hull( hull_noisy_box, g.seed * 1000 + g.count, arena, scratch );
+        make_kind_hull( tall_hull( g.tall ), g.seed * 1000 + g.count, arena, scratch );
       q                  = resting_turn( h, yaw );
       const hull_span sp = span_of( h, q );
       at.y -= sp.low;
@@ -3072,7 +3072,7 @@ namespace {
   // Whether the stack has collapsed: a box is more than half a box beside the one below it, or
   // tips by more than 25 degrees.
   bool has_collapsed( const growing_stack &g ) {
-    const fp64 reach = g.tall == tall_noisy ? 0.3 : 0.5;
+    const fp64 reach = g.tall >= tall_noisy ? 0.3 : 0.5;
     for( uint32 i = 1; i <= g.count; ++i ) {
       const body &b = g.s.w.bodies[i];
       const vec3  d = b.position - g.s.w.bodies[i > 1 ? i - 1 : 1].position;
@@ -3188,7 +3188,7 @@ namespace {
         1000 * drop_gap, drop_wait, most
       );
     }
-    const char *names[3] = { "exact", "placed", "noisy" };
+    const char *names[] = { "exact", "placed", "noisy", "1 mm rough", "4 mm rough" };
     for( int v = solver_first; v < solver_end; ++v ) {
       solver_now = v == 0 ? solver_soft : solver_avbd;
       for( int k = 0; k < 2; ++k ) {
@@ -3258,7 +3258,8 @@ namespace {
     fp64   points;                // per touching pair
   };
 
-  // scene: a hull kind for its stack, ten more for its row, 20 for the pit.
+  // scene: a hull kind for its stack, ten more for its row, 20 for the pit, 21 for the pit of
+  // rough boxes.
   manifold_score score_manifold( manifold_kind kind, uint32 scene, uint32 seeds ) {
     manifold_score r = {};
     for( uint32 seed = 0; seed < seeds; ++seed ) {
@@ -3266,14 +3267,14 @@ namespace {
         scratch( 1 << 20, 1 << 20, 1ull << 30 );
       sim s = make_sim( 64, 1024, kind, arena );
       apply_mode( s );
-      if( scene == 20 ) {
-        scene_hull_pit( s, arena, scratch, seed );
+      if( scene >= 20 ) {
+        scene_hull_pit( s, arena, scratch, seed, scene == 21 );
       } else if( scene >= 10 ) {
         scene_hull_row( s, hull_kind( scene - 10 ), 8, arena, scratch, seed );
       } else {
         scene_hull_stack( s, hull_kind( scene ), 5, arena, scratch, seed );
       }
-      const uint32 settle = steps_of( scene == 20 ? 8 : settle_seconds );
+      const uint32 settle = steps_of( scene >= 20 ? 8 : settle_seconds );
       const uint32 steps  = steps_of( quick ? 2 : rest_seconds_full );
       run_steps( s, settle, scratch );
       const fp64 contacts = s.contact_seconds, solving = s.solver_seconds;
@@ -3327,8 +3328,8 @@ namespace {
       );
     }
     char name[64];
-    if( scene == 20 ) {
-      std::snprintf( name, sizeof( name ), "pit of 48" );
+    if( scene >= 20 ) {
+      std::snprintf( name, sizeof( name ), scene == 21 ? "pit of 48, rough" : "pit of 48" );
     } else {
       std::snprintf(
         name, sizeof( name ), "%s, %s", scene >= 10 ? "row" : "stack",
@@ -3340,7 +3341,7 @@ namespace {
       solver_now = v == 0 ? solver_soft : solver_avbd;
       for( int k = 0; k < 2; ++k ) {
         const manifold_score r =
-          score_manifold( kinds[k], scene, scene == 20 ? ( seeds + 1 ) / 2 : seeds );
+          score_manifold( kinds[k], scene, scene >= 20 ? ( seeds + 1 ) / 2 : seeds );
         std::printf(
           "| %s | %s | %.3f | %.2f | %u | %.3f | %.2f | %.2f | %.2f | %.2f | %.2f |\n", name,
           kind_name( kinds[k] ), r.drift, r.worst, r.moved, r.speed, r.depth, r.contact_us,
@@ -3885,6 +3886,16 @@ int main( int argc, char **argv ) {
       run_grow( tall_exact, m == 0 );
       run_grow( tall_placed, false );
       run_grow( tall_noisy, false );
+    }
+    if( rec.file == nullptr && named( argc, argv, "rough" ) ) {
+      run_grow( tall_rough_1, m == 0 );
+      run_grow( tall_rough_4, false );
+      const uint32 scenes[5] = {
+        hull_rough_box_1, hull_rough_box_4, 10 + hull_rough_box_1, 10 + hull_rough_box_4, 21
+      };
+      for( int i = 0; i < 5; ++i ) {
+        run_manifolds( scenes[i], quick ? 2 : manifold_seeds, m == 0 && i == 0 );
+      }
     }
     if( named( argc, argv, "manifolds" ) ) {
       const uint32 scenes[8] = { hull_noisy_box,      hull_prism,          10 + hull_sphere,

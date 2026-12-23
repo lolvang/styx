@@ -1358,7 +1358,7 @@ struct cap_manifold_options {
   bool                 clip_stop     = false; // Box3D: no more clips below 3 corners
   fp64                 pick_keep     = 0;     // above 0: Box3D's hysteresis on each pick instead
                                               // of the warm choice
-  fp64                 rough_limit   = 0.003; // a face with a corner nearer its plane than this
+  fp64                 rough_limit   = 0.005; // a face with a corner nearer its plane than this
                                               // share of the hull's size gives the cap; 0: all do
   cap_manifold_counts *counts        = nullptr; // sums of the caps' sizes, for measuring
 };

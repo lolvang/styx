@@ -220,7 +220,7 @@ namespace styx {
       // badly. A higher limit gives more caps: slower and safer. A hull without gaps, the pieces
       // of a split face and a face seen nearly edge on give the cap. 0 turns the choice off:
       // always the cap.
-      fp64 rough_limit = 0.003;
+      fp64 rough_limit = 0.005;
       // Where to add the counts; none when null.
       cap_manifold_counts *counts = nullptr;
     };
