@@ -394,15 +394,15 @@ namespace solver {
 
   // `count` hulls of the kind stacked on the ground, each a new set of points resting on its
   // stable face, turned about the vertical by a few degrees from the one below; watches them
-  // all, the top one first.
+  // all, the top one first. Another `seed` gives other points.
   inline void scene_hull_stack(
-    sim &s, hull_kind k, int count, mem::arena_ref arena, mem::arena_ref scratch
+    sim &s, hull_kind k, int count, mem::arena_ref arena, mem::arena_ref scratch, uint32 seed = 0
   ) {
     add_ground( s, scratch );
     fp64   base = 0;
     uint32 ids[64];
     for( int i = 0; i < count; ++i ) {
-      const hull_data *h  = make_kind_hull( k, uint32( i ), arena, scratch );
+      const hull_data *h  = make_kind_hull( k, seed * 1000 + uint32( i ), arena, scratch );
       const quat       q  = resting_turn( h, 0.1 * i );
       const hull_span  sp = span_of( h, q );
       ids[i] = add_body( s.w, make_hull( vec3( 0, base - sp.low, 0 ), q, h ), 1000, scratch );
@@ -416,18 +416,81 @@ namespace solver {
 
   // `count` hulls of the kind side by side on the ground, each a new set of points on its stable
   // face at a random turn about the vertical, dropped from 1 cm; watches them all.
+  // Another `seed` gives other points and turns.
   inline void scene_hull_row(
-    sim &s, hull_kind k, int count, mem::arena_ref arena, mem::arena_ref scratch
+    sim &s, hull_kind k, int count, mem::arena_ref arena, mem::arena_ref scratch, uint32 seed = 0
   ) {
     add_ground( s, scratch );
-    xor_shift::Rng32 rng( 12345u + uint32( k ) );
+    xor_shift::Rng32 rng( 12345u + uint32( k ) + seed * 1000 );
     for( int i = 0; i < count; ++i ) {
-      const hull_data *h       = make_kind_hull( k, uint32( 100 + i ), arena, scratch );
-      const quat       q       = resting_turn( h, rng.drand( 0, 6.283185307179586 ) );
-      const hull_span  sp      = span_of( h, q );
+      const hull_data *h  = make_kind_hull( k, seed * 1000 + uint32( 100 + i ), arena, scratch );
+      const quat       q  = resting_turn( h, rng.drand( 0, 6.283185307179586 ) );
+      const hull_span  sp = span_of( h, q );
       s.watch[s.watch_count++] = add_body(
         s.w, make_hull( vec3( 1.5 * ( i - 0.5 * ( count - 1 ) ), 0.01 - sp.low, 0 ), q, h ), 1000,
         scratch
+      );
+    }
+  }
+
+  // What a tall stack is made of.
+  enum tall_kind : uint32 {
+    tall_exact,  // 1 m boxes exactly on top of each other
+    tall_placed, // the same, each up to 1 cm and 0.05 radians off
+    tall_noisy,  // noisy box hulls, 1 x 0.4 x 0.6 m, each as far off
+  };
+
+  // `count` boxes on top of each other; body i + 1 is the i-th from the ground.
+  inline void scene_tall(
+    sim &s, tall_kind kind, uint32 count, mem::arena_ref arena, mem::arena_ref scratch, uint32 seed
+  ) {
+    add_ground( s, scratch );
+    xor_shift::Rng32 rng( 98765u + seed * 1000 );
+    fp64             base = 0;
+    for( uint32 i = 0; i < count; ++i ) {
+      vec3 at( 0, 0, 0 );
+      fp64 yaw = 0;
+      if( kind != tall_exact ) {
+        at  = vec3( rng.drand( -0.01, 0.01 ), 0, rng.drand( -0.01, 0.01 ) );
+        yaw = rng.drand( -0.05, 0.05 );
+      }
+      if( kind == tall_noisy ) {
+        const hull_data *h  = make_kind_hull( hull_noisy_box, seed * 1000 + i, arena, scratch );
+        const quat       q  = resting_turn( h, yaw );
+        const hull_span  sp = span_of( h, q );
+        at.y                = base - sp.low;
+        base += sp.high - sp.low;
+        add_body( s.w, make_hull( at, q, h ), 1000, scratch );
+      } else {
+        at.y = 0.5 + i;
+        add_body(
+          s.w, make_box( at, quat::rotation_y( yaw ), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
+        );
+      }
+    }
+  }
+
+  // 48 hulls of every kind in turn, each a new set of points at a random turn, dropped in three
+  // layers into a pit with walls, so they come to rest against each other in any way they fall.
+  inline void scene_hull_pit(
+    sim &s, mem::arena_ref arena, mem::arena_ref scratch, uint32 seed = 0
+  ) {
+    add_ground( s, scratch );
+    const fp64 half = 2.6;
+    for( int i = 0; i < 4; ++i ) {
+      const fp64 side = i & 1 ? half + 0.5 : -half - 0.5;
+      const vec3 at   = i < 2 ? vec3( side, 2.5, 0 ) : vec3( 0, 2.5, side );
+      const vec3 size = i < 2 ? vec3( 0.5, 2.5, half + 1 ) : vec3( half + 1, 2.5, 0.5 );
+      add_body( s.w, make_box( at, quat::identity(), size ), 0, scratch );
+    }
+    xor_shift::Rng32 rng( 54321u + seed * 1000 );
+    for( uint32 i = 0; i < 48; ++i ) {
+      const hull_kind  k    = hull_kind( i % hull_kind_count );
+      const hull_data *h    = make_kind_hull( k, seed * 1000 + 200 + i, arena, scratch );
+      const vec3       axis = random_unit( rng );
+      const vec3 at( -1.8 + 1.2 * ( i % 4 ), 1 + 1.2 * ( i / 16 ), -1.8 + 1.2 * ( ( i / 4 ) % 4 ) );
+      add_body(
+        s.w, make_hull( at, turn( axis, rng.drand( 0, 6.283185307179586 ) ), h ), 1000, scratch
       );
     }
   }

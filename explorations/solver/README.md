@@ -33,8 +33,9 @@ both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), `fair` (both solvers at the same solver time),
-`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Four run only when named: `mixed` (things of every kind in one
-world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
+`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Seven run only when named: `manifolds` (both manifolds over many
+sets of random hulls), `tall` (how tall a stack stands), `grow` (a stack built by dropping boxes until
+it falls), `mixed` (things of every kind in one world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
 branch) and `touch` (chains that touch things).
 Every other argument is an option:
 
@@ -65,6 +66,8 @@ rolling=X                rolling resistance on the per-manifold friction, both s
                          avbdrolling=X set one (default 0 in the soft step, off; 0.5 in AVBD)
 rollingreach=X           the longest lever a point counts with in AVBD's rolling bound, m (default 0.05)
 stickreach=X             how near the friction centre AVBD's sticking anchors must stay, m (default 0.01)
+seeds=N                  the sets of random hulls in `manifolds` (default 20, the pit half as many)
+dropgap=X dropwait=X     `grow`: mm above the stack (default 30), and s between the boxes (default 2)
 budget=x                 the fair table at x seconds of solver time per simulated second only
 hertzshare=f             the soft step's contact frequency f times the substep rate, joints 2f
 staticslast/nostaticslast  AVBD sweeps bodies touching a static body last (default on)
@@ -205,54 +208,9 @@ Legend: as for the stack; the bottom row's drift is its largest, in mm, lower is
 
 ### Hulls: stacks and rows
 
-The hull kinds of explorations/manifold_cap scaled to about 1 m, each resting on its stable face
-(the one whose plane is closest to its centre of mass): points on a sphere (256), on an ellipsoid
-lying flat (128), a cloud in a cube (300), a box of 1 x 0.4 x 0.6 m sampled on its faces with its
-corners off by up to 0.1 mm, and a 32-gon prism standing up. The stacks hold 5 of the flat-sided
-kinds, each turned 0.1 radians from the one below (a hull on another's curved top falls on any
-manifold); the rows hold 8 of each kind side by side on the ground, dropped from 1 cm.
-
-| hull | manifold, contacts | stack drift mm | stack jitter mm | row drift mm | row jitter mm | row matched % |
-|---|---|---:|---:|---:|---:|---:|
-| noisy box | face, speculative | 4.293 | 0.6505 | 2.385 | 0.0099 | 74.7 |
-| noisy box | face, slop | 3.597 | 0.8491 | 2.355 | 0.0098 | 74.7 |
-| noisy box | cap, speculative | 0.000 | 0.0000 | 0.000 | 0.0000 | 100.0 |
-| noisy box | cap, slop | 0.000 | 0.0000 | 0.000 | 0.0000 | 100.0 |
-| prism 32 | face, speculative | 0.001 | 0.0000 | 0.000 | 0.0000 | 100.0 |
-| prism 32 | face, slop | 3.340 | 0.3026 | 0.000 | 0.0000 | 100.0 |
-| prism 32 | cap, speculative | 0.000 | 0.0000 | 0.000 | 0.0000 | 100.0 |
-| prism 32 | cap, slop | 0.000 | 0.0000 | 0.000 | 0.0000 | 100.0 |
-| sphere 256 | face, speculative | | | 0.000 | 0.0000 | 100.0 |
-| sphere 256 | face, slop | | | 0.000 | 0.0000 | 100.0 |
-| sphere 256 | cap, speculative | | | 0.590 | 0.0044 | 100.0 |
-| sphere 256 | cap, slop | | | 6.312 | 0.0523 | 100.0 |
-
-Legend: the largest drift and jitter among the hulls, in mm, lower is better; matched in %, higher
-is better. The ellipsoids and clouds stand perfectly still in rows on both manifolds and are left
-out.
-
-The noisy box is where the face manifold was known to be weak: its side is many near-flat faces,
-and the manifold takes one of them, so a quarter of the points change every frame and the boxes
-creep 2 to 4 mm. On the cap the stack and the row don't move at all. The prisms are still on both,
-but in slop mode the face manifold's prism stack wobbles.
-
-The 256-point spheres rolled on the cap with its second pick by distance alone (36 mm
-speculative, 62 mm slop). Each rests on a small face, a triangle here, and the cap's four points
-were the deepest corner and three points at the edge of its band, round the neighbouring faces:
-the reduction picks by area, and the band's edge gives more area than the face's other two
-corners. The cap's second pick is now weighted by depth as Jolt does (distance squared times depth
-squared; points that don't overlap score 0), and the spheres stay within 0.6 and 6.3 mm. Every
-other cap row and stack here is unchanged but for the pyramid in slop mode, 0.82 mm instead of
-0.40, and the 1:1000 holds below.
-
-The manifold_cap exploration's own measures disagree (its smoke run, 2026-12-21): with the Jolt
-pick the cap's points cover 5 to 15% less of a resting contact, jump twice as far while a hull
-wobbles (7 times on the 32-gon prism), and change in 4% of random pairs when the shapes are
-swapped instead of 0.7%. The default is kept for now, to be measured again with more scenes.
-
-In the rows the cap's contact time ranges from a quarter of the face manifold's (noisy boxes,
-where the face manifold's points change and its pose shortcut misses) to 8 times it (ellipsoids
-and clouds, 0.008 against 0.001 ms for 8 pairs); in the box pyramid it is about the face's.
+See "The two manifolds over random hulls" below. The first tables here had one set of random hulls per
+scene, which decided their numbers: with other points the same row of spheres drifted 11 mm instead
+of 0.6.
 
 ---
 
@@ -397,6 +355,132 @@ Left open, for the cap manifold:
 - Deep contacts beyond the margin (the 1:100 boxes in slop mode).
 - The deep candidates mode (`deep`) helps the spheres but drops a tilted box's high corner when its
   share is small, and the stack falls again.
+
+---
+
+## The two manifolds over random hulls
+
+2026-12-23, clang at v3. The hull kinds of explorations/manifold_cap scaled to about 1 m, each resting
+on its stable face (the one whose plane is closest to its centre of mass): points on a sphere (256), on
+an ellipsoid lying flat (128), a cloud in a cube (300), a box of 1 x 0.4 x 0.6 m sampled on its faces
+with its points off by up to 0.1 mm, and a 32-gon prism standing up. The stacks hold 5, each turned 0.1
+radians from the one below; the rows hold 8 side by side, dropped from 1 cm; the pit has walls, and 48
+hulls of every kind fall into it at random turns.
+
+Each number is over 40 sets of hulls, 20 for the pit (`manifolds seeds=40`), measured for 10 s after
+settling. "Cap, deep" is the cap with only the points in the deepest quarter of its band (`deep`).
+
+The soft step:
+
+| scene | drift mm: face | cap | cap, deep | most mm: face | cap | cap, deep |
+|---|---:|---:|---:|---:|---:|---:|
+| stack of noisy boxes | 15.8 | 59.4 | 0.0 | 35 | 2367 | 0 |
+| stack of prisms | 0.0 | 0.0 | 0.0 | 0 | 0 | 0 |
+| row of spheres | 0.2 | 19.7 | 11.4 | 4 | 302 | 71 |
+| row of ellipsoids | 0.1 | 0.0 | 2.1 | 2 | 0 | 15 |
+| row of cube clouds | 0.0 | 17.3 | 1.5 | 0 | 371 | 17 |
+| row of noisy boxes | 2.2 | 0.0 | 0.0 | 3 | 0 | 0 |
+| pit of 48 | 42.6 | 2.3 | 5.7 | 237 | 35 | 42 |
+
+AVBD:
+
+| scene | drift mm: face | cap | cap, deep | most mm: face | cap | cap, deep |
+|---|---:|---:|---:|---:|---:|---:|
+| stack of noisy boxes | 2.8 | 0.2 | 0.2 | 17 | 0 | 0 |
+| stack of prisms | 0.4 | 0.1 | 0.1 | 0 | 0 | 0 |
+| row of spheres | 0.0 | 5.3 | 1.4 | 0 | 85 | 12 |
+| row of ellipsoids | 0.2 | 1.0 | 0.6 | 1 | 9 | 6 |
+| row of cube clouds | 0.3 | 20.1 | 0.4 | 2 | 387 | 4 |
+| row of noisy boxes | 0.2 | 0.0 | 0.0 | 0 | 0 | 0 |
+| pit of 48 | 287 | 362 | 136 | 1559 | 1635 | 927 |
+
+Legend: the furthest any hull got in a run, the mean over the sets and the most in any, in mm, lower is
+better; speculative contacts. The slop mode ranks the manifolds alike.
+
+Contact time in the pit, in us per step, lower is better:
+
+| | face | cap | cap, deep |
+|---|---:|---:|---:|
+| soft step, while the hulls fall and settle | 95 | 413 | 308 |
+| soft step, after | 68 | 76 | 62 |
+| AVBD, while the hulls fall and settle | 99 | 600 | 387 |
+| AVBD, after | 75 | 402 | 187 |
+
+At rest the pose shortcut makes the two alike. It can't while things move, and under AVBD the pit never
+quite stops.
+
+---
+
+### What each manifold gets wrong
+
+The face manifold takes one face of each hull. A noisy box's side is many near-flat faces, so the one
+taken changes, the points jump, and the box creeps.
+
+The cap manifold sees the whole side, but picks its four points by area. On a round hull resting on a
+small face, points up to 1 cm above the ground span more than the face's own corners, so it takes
+those. For nearly all of 960 spheres, ellipsoids and clouds at rest the cap's touching points didn't
+surround the centre of mass; the face manifold's always did. The hull then tips until something else touches,
+and some roll over onto another face: those are the drifts of 300 to 390 mm.
+
+Leaving out the points far from the deepest one helps, but no level fixes it. At a quarter or a tenth of
+the band nearly every centre is still unsupported; the hull only tips less before it rests. At a tenth
+the soft step also drops a box 100 times heavier than the one it stands on, which it holds otherwise, and at a
+fiftieth, where the centres are supported, it drops plain stacks. The choice of points itself has to
+keep the centre supported, which is still to do.
+
+---
+
+### The pit creeps under AVBD's friction
+
+In 8 to 18 s after the drop every pit has a hull that moves more than 10 mm under AVBD, on both manifolds.
+It is the friction per manifold, AVBD's default. In the ten seconds from 38 s, over 10 pits of 48 hulls:
+
+| hulls that moved over 10 mm, of 480 | face | cap |
+|---|---:|---:|
+| AVBD, friction per manifold | 37 | 243 |
+| AVBD, friction per point (`pointfriction`) | 2 | 1 |
+| soft step, friction per manifold | 20 | 0 |
+
+Lower is better. 30 iterations help less (18 and 21), and rolling resistance or the projection off
+don't. The default was chosen on flat stacks, slides and spins; it needs looking at again.
+
+---
+
+## How tall a stack stands
+
+`tall` starts with the whole stack in place and watches it for 20 s. The boxes are 1 m cubes exactly on
+top of each other (exact), the same up to 1 cm and 3 degrees off (placed), or the noisy box hulls, as far
+off. How many of 10 still stand, by height in boxes (exact: the one there is), higher is better:
+
+| boxes | solver, manifold | 10 | 15 | 20 | 25 | 30 | 35 | 40 | 200 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| exact | soft, either | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| exact | AVBD, either | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| placed | soft, either | 10 | 10 | 0 | 0 | 0 | 0 | 0 | 0 |
+| placed | AVBD, face | 10 | 10 | 10 | 10 | 10 | 10 | 0 | 0 |
+| placed | AVBD, cap | 10 | 10 | 10 | 10 | 10 | 8 | 0 | 0 |
+| noisy | soft, face | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| noisy | soft, cap | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| noisy | AVBD, face | 10 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| noisy | AVBD, cap | 10 | 10 | 10 | 8 | 1 | 0 | 0 | 0 |
+
+`grow` builds the stack instead: a box dropped from 3 cm above the one on top, 2 s to settle, and the
+next, until the stack collapses. How many stood before the drop that ended it, the mean of 10 stacks and the
+fewest to most (exact: the one there is), at most 150, higher is better:
+
+| solver | exact: face | cap | placed: face | cap | noisy: face | cap |
+|---|---:|---:|---:|---:|---:|---:|
+| soft step | 20 | 19 | 18.8 (18-20) | 18.8 (17-21) | 11.0 (8-12) | 15.3 (13-17) |
+| soft step, 16 substeps, stiffer | 48 | 46 | 43.6 (42-45) | 43.8 (42-45) | 15.8 (12-20) | 35.6 (33-38) |
+| AVBD | 150 | 150 | 42.5 (41-44) | 42.0 (40-43) | 18.0 (15-21) | 33.4 (30-36) |
+
+The second row is `hertzshare=0.125 substeps=16`: the contacts' frequency follows the substep rate. At the default
+frequency 16 substeps don't make a stack taller. With 5 s between the boxes instead of 2 every stack
+ends 10 to 20 % lower, so a stack near its limit sways slowly over rather than being knocked down.
+
+For exact and placed boxes the manifolds are alike, and the solver sets the height. For uneven sides
+the manifold matters as much as the solver: the cap's stacks grow 1.4 to 2.3 times as high. An exact
+stack under AVBD stands at any height, as nothing in it ever points sideways, so it says little.
 
 ---
 
@@ -2286,10 +2370,10 @@ Speculative contacts and the slop are close. The slop drifts less in some stacks
 resting pair 5 mm deep, creeps 10 times as far on the slope that should hold, and slides 5% too
 far on the one that shouldn't.
 
-With its fixes the cap manifold is the better one at rest here: the pyramid drifts a tenth to a
-quarter as much as on the face manifold, stacks and rows of noisy boxes don't move at all where the
-face manifold's creep, and curved hulls rest as still. It costs up to 8 times as much per pair on
-curved hulls.
+The cap manifold is the better one for flat and nearly flat sides: the pyramid drifts a tenth to a
+quarter as much as on the face manifold, and stacks of noisy boxes grow 1.4 to 2.3 times as high. Its
+choice of points fails round hulls on a small face, some of which roll over, and it costs about 4 to 6 times as
+much while things move.
 
 AVBD with a derived set of parameters holds the mass ratios the soft step fails, in contacts and
 joints, follows the friction law more closely and holds a tall stack still. Its parameters are

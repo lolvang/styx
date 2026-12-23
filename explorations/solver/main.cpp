@@ -67,6 +67,7 @@ namespace {
   // The solver cores the run compares, and the one running now.
   const solver_kind solvers[2]   = { solver_soft, solver_avbd };
   int               solver_first = 0, solver_end = 2;
+  uint32 manifold_seeds = 20; // the sets of random hulls in the manifolds scene
   solver_kind       solver_now = solver_soft;
 
   fp64 step_rate = 60; // rate=N, steps per second
@@ -2820,7 +2821,7 @@ namespace {
   const char *scene_names[] = { "watch", "mixed", "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
                                 "slope",  "slide",  "whirl",   "tip",   "roll",   "hinge",
                                 "spring", "piles",  "overlap", "bounce", "hulls",
-                                "rows",   "params", "sweep",   "fair", "swap" };
+                                "rows",   "params", "sweep",   "fair", "swap", "manifolds", "tall", "grow" };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -2843,6 +2844,16 @@ namespace {
       }
     }
     return !any;
+  }
+
+  // Whether the scene is named, for those that take minutes.
+  bool named( int argc, char **argv, const char *name ) {
+    for( int i = 1; i < argc; ++i ) {
+      if( std::strcmp( argv[i], name ) == 0 ) {
+        return true;
+      }
+    }
+    return false;
   }
 } // namespace
 
@@ -2928,12 +2939,289 @@ namespace {
       contact_ms( s ), solver_ms( s )
     );
   }
+
+  // ---- How tall a stack stands ----
+
+  // Whether a stack of `count` still stands after 20 s: no box half a box sideways from where it
+  // started, or tipped by more than 25 degrees.
+  bool stands( manifold_kind kind, tall_kind tall, uint32 count, uint32 seed ) {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( count + 1, 4 * count + 64, kind, arena );
+    apply_mode( s );
+    scene_tall( s, tall, count, arena, scratch, seed );
+    vec3 *from = arena.push_array<vec3>( s.w.count );
+    vec3 *up   = arena.push_array<vec3>( s.w.count );
+    for( uint32 i = 0; i < s.w.count; ++i ) {
+      from[i] = s.w.bodies[i].position;
+      up[i]   = rotate( vec3( 0, 1, 0 ), conj( s.w.bodies[i].rotation ) );
+    }
+    const fp64 most = tall == tall_noisy ? 0.3 : 0.5;
+    for( uint32 f = 0; f < steps_of( quick ? 5 : 20 ); ++f ) {
+      step( s, scratch );
+      for( uint32 i = 0; i < s.w.count && f % 10 == 9; ++i ) {
+        const vec3 d = s.w.bodies[i].position - from[i];
+        // written so that a body gone to NaN has fallen too
+        if(
+          !( d.x * d.x + d.z * d.z < most * most ) ||
+          !( rotate( up[i], s.w.bodies[i].rotation ).y > 0.9 )
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  void run_tall( tall_kind tall, bool header ) {
+    const uint32 heights[] = { 10, 15, 20, 25, 30, 35, 40, 60, 100, 200 };
+    const uint32 seeds     = tall == tall_exact ? 1 : quick ? 2 : 10;
+    if( header ) {
+      std::printf(
+        "\n### How tall a stack stands\n\nHow many of 10 stacks still stand after 20 s, by their "
+        "height in boxes (exact: the one stack there is); higher is better. exact: 1 m boxes "
+        "exactly above each other; placed: each up to 1 cm and 3 degrees off; noisy: hulls of 1 x "
+        "0.4 x 0.6 m with points off by up to 0.1 mm, as far off.\n\n"
+        "| boxes | solver, manifold, contacts | 10 | 15 | 20 | 25 | 30 | 35 | 40 | 60 | 100 | "
+        "200 |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+      );
+    }
+    const char *names[3] = { "exact", "placed", "noisy" };
+    for( int v = solver_first; v < solver_end; ++v ) {
+      solver_now = v == 0 ? solver_soft : solver_avbd;
+      for( int k = 0; k < 2; ++k ) {
+        const manifold_kind kind = k == 0 ? manifold_kind_face : manifold_kind_cap;
+        std::printf( "| %s | %s |", names[tall], kind_name( kind ) );
+        // two heights where none stands end the row
+        uint32 none = 0;
+        for( uint32 h = 0; h < 10; ++h ) {
+          uint32 standing = 0;
+          for( uint32 seed = 0; seed < seeds && none < 2; ++seed ) {
+            standing += stands( kind, tall, heights[h], seed ) ? 1 : 0;
+          }
+          none = standing > 0 ? 0 : none + 1;
+          std::printf( " %u |", standing );
+        }
+        std::printf( "\n" );
+        std::fflush( stdout );
+      }
+    }
+  }
+
+  // ---- A stack built by dropping boxes ----
+
+  fp64 drop_gap  = 0.03; // m above the stack
+  fp64 drop_wait = 2;    // s before the next one
+
+  // Boxes dropped on a stack one at a time, each above the box that is on top at the time, until
+  // the stack collapses: a box comes to be more than half a box beside the one it was dropped on,
+  // or tips by more than 25 degrees. Returns how many stood before the drop that ended it, at
+  // most `most`.
+  uint32 grow_stack( manifold_kind kind, tall_kind tall, uint32 seed, uint32 most ) {
+    mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+      scratch( 1 << 20, 1 << 20, 1ull << 30 );
+    sim s = make_sim( most + 1, 4 * most + 64, kind, arena );
+    apply_mode( s );
+    add_ground( s, scratch );
+    vec3            *up = arena.push_array<vec3>( most + 1 );
+    xor_shift::Rng32 rng( 13579u + seed * 1000 );
+    const fp64       reach = tall == tall_noisy ? 0.3 : 0.5;
+    fp64             half  = 0; // the top box's height above its centre
+    for( uint32 n = 1; n <= most; ++n ) {
+      vec3 at = n > 1 ? s.w.bodies[n - 1].position : vec3( 0, 0, 0 );
+      at.y += half + drop_gap;
+      fp64 yaw = 0;
+      if( tall != tall_exact ) {
+        at.x += rng.drand( -0.01, 0.01 );
+        at.z += rng.drand( -0.01, 0.01 );
+        yaw = rng.drand( -0.05, 0.05 );
+      }
+      quat q = quat::rotation_y( yaw );
+      if( tall == tall_noisy ) {
+        const hull_data *h  = make_kind_hull( hull_noisy_box, seed * 1000 + n, arena, scratch );
+        q                   = resting_turn( h, yaw );
+        const hull_span  sp = span_of( h, q );
+        at.y -= sp.low;
+        half = sp.high;
+        add_body( s.w, make_hull( at, q, h ), 1000, scratch );
+      } else {
+        at.y += 0.5;
+        half = 0.5;
+        add_body( s.w, make_box( at, q, vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch );
+      }
+      up[n] = rotate( vec3( 0, 1, 0 ), conj( q ) );
+      for( uint32 f = 0; f < steps_of( drop_wait ); ++f ) {
+        step( s, scratch );
+        for( uint32 i = 1; i <= n && f % 10 == 9; ++i ) {
+          const vec3 below = i > 1 ? s.w.bodies[i - 1].position : s.w.bodies[1].position;
+          const vec3 d     = s.w.bodies[i].position - below;
+          // written so that a body gone to NaN has fallen too
+          if(
+            !( d.x * d.x + d.z * d.z < reach * reach ) ||
+            !( rotate( up[i], s.w.bodies[i].rotation ).y > 0.9 )
+          ) {
+            return n - 1;
+          }
+        }
+      }
+    }
+    return most;
+  }
+
+  void run_grow( tall_kind tall, bool header ) {
+    const uint32 most  = quick ? 12 : 150;
+    const uint32 seeds = tall == tall_exact ? 1 : quick ? 2 : 10;
+    if( header ) {
+      std::printf(
+        "\n### A stack built by dropping boxes\n\nBoxes dropped one at a time from %.0f mm above "
+        "the stack, %.0f s apart, until it collapses: how many stood before the drop that ended "
+        "it, at most %u; higher is better. The mean, fewest and most of 10 stacks (exact: the one "
+        "there is). The boxes as in the tall stacks.\n\n"
+        "| boxes | solver, manifold, contacts | mean | fewest | most |\n"
+        "|---|---|---:|---:|---:|\n",
+        1000 * drop_gap, drop_wait, most
+      );
+    }
+    const char *names[3] = { "exact", "placed", "noisy" };
+    for( int v = solver_first; v < solver_end; ++v ) {
+      solver_now = v == 0 ? solver_soft : solver_avbd;
+      for( int k = 0; k < 2; ++k ) {
+        const manifold_kind kind   = k == 0 ? manifold_kind_face : manifold_kind_cap;
+        uint32              fewest = ~0u, highest = 0, sum = 0;
+        for( uint32 seed = 0; seed < seeds; ++seed ) {
+          const uint32 n = grow_stack( kind, tall, seed, most );
+          fewest         = std::min( fewest, n );
+          highest        = std::max( highest, n );
+          sum += n;
+        }
+        std::printf(
+          "| %s | %s | %.1f | %u | %u |\n", names[tall], kind_name( kind ), fp64( sum ) / seeds,
+          fewest, highest
+        );
+        std::fflush( stdout );
+      }
+    }
+  }
+
+  // ---- The two manifolds over many random hulls ----
+
+  // One solver on one manifold over the seeds of a scene.
+  struct manifold_score {
+    fp64   drift, worst; // the furthest any hull drifted while measured, mm: its mean and most
+    uint32 moved;        // the seeds where one drifted more than 10 mm
+    fp64   speed;        // the bodies' mean speed while measured, mm/s
+    fp64   depth;        // the deepest overlap at the end, mm: its mean
+    fp64   contact_us, solver_us; // per step while measured
+    fp64   landing_us;            // contacts per step before that, while things fall and settle
+    fp64   points;                // per touching pair
+  };
+
+  // scene: a hull kind for its stack, ten more for its row, 20 for the pit.
+  manifold_score score_manifold( manifold_kind kind, uint32 scene, uint32 seeds ) {
+    manifold_score r = {};
+    for( uint32 seed = 0; seed < seeds; ++seed ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1ull << 32 ),
+        scratch( 1 << 20, 1 << 20, 1ull << 30 );
+      sim s = make_sim( 64, 1024, kind, arena );
+      apply_mode( s );
+      if( scene == 20 ) {
+        scene_hull_pit( s, arena, scratch, seed );
+      } else if( scene >= 10 ) {
+        scene_hull_row( s, hull_kind( scene - 10 ), 8, arena, scratch, seed );
+      } else {
+        scene_hull_stack( s, hull_kind( scene ), 5, arena, scratch, seed );
+      }
+      const uint32 settle = steps_of( scene == 20 ? 8 : settle_seconds );
+      const uint32 steps  = steps_of( quick ? 2 : rest_seconds_full );
+      run_steps( s, settle, scratch );
+      const fp64 contacts = s.contact_seconds, solving = s.solver_seconds;
+      vec3      *from  = arena.push_array<vec3>( s.w.count );
+      fp64       speed = 0, moving = 0;
+      for( uint32 i = 0; i < s.w.count; ++i ) {
+        from[i] = s.w.bodies[i].position;
+        moving += is_static( s.w.bodies[i] ) ? 0 : 1;
+      }
+      for( uint32 f = 0; f < steps; ++f ) {
+        step( s, scratch );
+        for( uint32 i = 0; i < s.w.count; ++i ) {
+          speed += 1000 * len( s.w.bodies[i].velocity ) / ( moving * steps );
+        }
+      }
+      fp64 drift = 0, depth = 0, points = 0, pairs = 0;
+      for( uint32 i = 0; i < s.w.count; ++i ) {
+        drift = std::fmax( drift, 1000 * len( s.w.bodies[i].position - from[i] ) );
+      }
+      for( uint32 i = 0; i < s.w.contacts.count; ++i ) {
+        const contact_pair &c = s.w.contacts.items[i];
+        depth                 = std::fmax( depth, depth_mm( s, c.a, c.b ) );
+        points += c.m.count;
+        pairs += c.m.count > 0 ? 1 : 0;
+      }
+      r.drift += drift / seeds;
+      r.worst = std::fmax( r.worst, drift );
+      r.moved += drift > 10 ? 1 : 0;
+      r.speed += speed / seeds;
+      r.depth += depth / seeds;
+      r.contact_us += 1e6 * ( s.contact_seconds - contacts ) / ( steps * seeds );
+      r.solver_us += 1e6 * ( s.solver_seconds - solving ) / ( steps * seeds );
+      r.landing_us += 1e6 * contacts / ( settle * seeds );
+      r.points += points / ( std::fmax( pairs, 1.0 ) * seeds );
+    }
+    return r;
+  }
+
+  void run_manifolds( uint32 scene, uint32 seeds, bool header ) {
+    if( header ) {
+      std::printf(
+        "\n### The two manifolds over random hulls\n\nEach row over %u sets of random hulls "
+        "(the pit %u), measured for %.0f s after settling (stacks and rows %.0f s, the pit 8). "
+        "Drift: the furthest any hull got, mm, the mean over the sets and the most. Moved: the "
+        "sets where one got further than 10 mm. Speed: the mean, mm/s. Overlap: the deepest at "
+        "the end, mm. Times: us per step. Lower is better in all but points, per touching "
+        "pair.\n\n| scene | solver, manifold, contacts | drift | most | moved | speed | overlap | "
+        "contacts us | while landing | solver us | points |\n"
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        seeds, ( seeds + 1 ) / 2, quick ? 2.0 : rest_seconds_full, settle_seconds
+      );
+    }
+    char name[64];
+    if( scene == 20 ) {
+      std::snprintf( name, sizeof( name ), "pit of 48" );
+    } else {
+      std::snprintf(
+        name, sizeof( name ), "%s, %s", scene >= 10 ? "row" : "stack",
+        hull_kind_name( hull_kind( scene % 10 ) )
+      );
+    }
+    const manifold_kind kinds[2] = { manifold_kind_face, manifold_kind_cap };
+    for( int v = solver_first; v < solver_end; ++v ) {
+      solver_now = v == 0 ? solver_soft : solver_avbd;
+      for( int k = 0; k < 2; ++k ) {
+        const manifold_score r =
+          score_manifold( kinds[k], scene, scene == 20 ? ( seeds + 1 ) / 2 : seeds );
+        std::printf(
+          "| %s | %s | %.3f | %.2f | %u | %.3f | %.2f | %.2f | %.2f | %.2f | %.2f |\n", name,
+          kind_name( kinds[k] ), r.drift, r.worst, r.moved, r.speed, r.depth, r.contact_us,
+          r.landing_us, r.solver_us, r.points
+        );
+      }
+    }
+  }
 } // namespace
 
 int main( int argc, char **argv ) {
   for( int i = 1; i < argc; ++i ) {
     if( std::strcmp( argv[i], "quick" ) == 0 ) {
       quick = true;
+    }
+    if( std::strncmp( argv[i], "dropgap=", 8 ) == 0 ) {
+      drop_gap = std::atof( argv[i] + 8 ) / 1000;
+    }
+    if( std::strncmp( argv[i], "dropwait=", 9 ) == 0 ) {
+      drop_wait = std::atof( argv[i] + 9 );
+    }
+    if( std::strncmp( argv[i], "seeds=", 6 ) == 0 ) {
+      manifold_seeds = uint32( std::atoi( argv[i] + 6 ) );
     }
     if( std::strcmp( argv[i], "frozen" ) == 0 ) {
       frozen = true;
@@ -3429,6 +3717,24 @@ int main( int argc, char **argv ) {
             );
           }
         }
+      }
+    }
+    if( named( argc, argv, "tall" ) ) {
+      run_tall( tall_exact, m == 0 );
+      run_tall( tall_placed, false );
+      run_tall( tall_noisy, false );
+    }
+    if( named( argc, argv, "grow" ) ) {
+      run_grow( tall_exact, m == 0 );
+      run_grow( tall_placed, false );
+      run_grow( tall_noisy, false );
+    }
+    if( named( argc, argv, "manifolds" ) ) {
+      const uint32 scenes[8] = { hull_noisy_box,      hull_prism,          10 + hull_sphere,
+                                 10 + hull_ellipsoid, 10 + hull_cloud,     10 + hull_noisy_box,
+                                 10 + hull_prism,     20 };
+      for( int i = 0; i < 8; ++i ) {
+        run_manifolds( scenes[i], quick ? 2 : manifold_seeds, m == 0 && i == 0 );
       }
     }
     if( wants( argc, argv, "bounce" ) ) {
