@@ -8,6 +8,17 @@
 // no two buffers are ever in different 1 MB blocks, and every run puts every buffer at the same
 // address below 1 MB. The buffer arena aborts (STYX_MEM_FAIL) if the buffers need more than 1 MB.
 #include <cstddef>
+#if defined( __APPLE__ )
+#include <pthread/qos.h>
+#endif
+
+// On Apple Silicon (hybrid Super/Performance + Efficiency cores), ask macOS to schedule the
+// timed benchmark thread on a high-performance core.
+inline void bench_prefer_perf_core() {
+#if defined( __APPLE__ )
+  pthread_set_qos_class_self_np( QOS_CLASS_USER_INTERACTIVE, 0 );
+#endif
+}
 
 struct BenchBlock {
   static const styx::usize SIZE = styx::usize( 1 ) << 20;

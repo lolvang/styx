@@ -44,6 +44,8 @@
 #define LEVEL "v2"
 #elif defined( VECMATH_V1 )
 #define LEVEL "v1"
+#elif defined( VECMATH_NEON )
+#define LEVEL "neon"
 #else
 #define LEVEL "scalar"
 #endif
@@ -389,6 +391,11 @@ static const char *missing_instructions() {
     return "AVX-512";
   }
 #endif
+#if defined( VECMATH_HAS_NEON )
+  if( !d.NEON ) {
+    return "NEON";
+  }
+#endif
   return 0;
 }
 
@@ -404,6 +411,7 @@ static col::str_slice trim_blanks( col::str_slice s ) {
 }
 
 int main( int argc, char **argv ) {
+  bench_prefer_perf_core();
   mem::growing_arena                   arena( 1 << 12, 1 << 12, 1 << 20 );
   col::fixed_array<const Simulation *> chosen( arena, NSIM ); // each at most once
   int                                  runs = RUNS;

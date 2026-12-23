@@ -41,6 +41,8 @@
 #define LEVEL "v2"
 #elif defined( VECMATH_V1 )
 #define LEVEL "v1"
+#elif defined( VECMATH_NEON )
+#define LEVEL "neon"
 #else
 #define LEVEL "scalar"
 #endif
@@ -431,10 +433,16 @@ static const char *missing_instructions() {
     return "AVX-512";
   }
 #endif
+#if defined( VECMATH_HAS_NEON )
+  if( !d.NEON ) {
+    return "NEON";
+  }
+#endif
   return 0;
 }
 
 int main() {
+  bench_prefer_perf_core();
   const char *missing = missing_instructions();
   if( missing ) {
     printf( "level\t%s\tskipped: this CPU lacks %s\n", LEVEL, missing );

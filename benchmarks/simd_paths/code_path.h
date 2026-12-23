@@ -37,6 +37,8 @@ inline const char *code_path( bool is_float, const char *op ) {
     return STYX_BENCH_AVX_PATH;
 #elif defined( VECMATH_HAS_SSE2 )
     return STYX_BENCH_SSE_PATH;
+#elif defined( VECMATH_HAS_NEON )
+    return "neon";
 #else
     return "float";
 #endif
@@ -48,6 +50,8 @@ inline const char *code_path( bool is_float, const char *op ) {
   return STYX_BENCH_AVX_PATH;
 #elif defined( VECMATH_HAS_SSE2 )
   return "sse2";
+#elif defined( VECMATH_HAS_NEON )
+  return "neon";
 #else
   return "double";
 #endif

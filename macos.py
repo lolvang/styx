@@ -8,7 +8,12 @@
     python3 macos.py validate hull-grid,mem-copy       run validations
     python3 macos.py explore -l                        list explorations
     python3 macos.py explore address-space             build and run an exploration
-    python3 macos.py bench-chains                      run a benchmark (when SIMD level exists)
+    python3 macos.py bench-simd-paths                  run SIMD paths benchmark
+    python3 macos.py bench-chains                      run kernels benchmark
+    python3 macos.py bench-mixed                       run mixed programs benchmark
+    python3 macos.py bench                             run all three suite benchmarks
+    python3 macos.py simulate -l                       list simulations
+    python3 macos.py simulate local-to-world --runs 3  run a simulation
 
 Before building, the single headers in single_headers/ are regenerated from src/
 (tools/single_header.py); pass -Dsingle-header=false to skip regeneration.
@@ -33,7 +38,14 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "build" / "apple-clang"
 NAMED_STEPS = ("explore", "validate", "simulate")
 ARM64_LEVELS = ("scalar",)  # Phase 3 adds "neon"
+ARM64_SIMD_LEVELS = ()      # Phase 3 adds "neon"
 VALID_CPUS = ("native", "apple-m1", "apple-m2", "apple-m3", "apple-m4")
+BENCH_SPECS: dict[str, tuple[str, str, str]] = {
+    "bench-simd-paths": ("bench", "benchmarks/simd_paths/simd_paths.cpp", ""),
+    "bench-mixed": ("mixed", "benchmarks/mixed/mixed.cpp", "Mixed programs. "),
+    "bench-chains": ("chains", "benchmarks/chains/chains.cpp", "Kernels. "),
+    "simulate": ("simulation", "benchmarks/simulation/simulation.cpp", "Simulations. "),
+}
 
 
 def fail(msg: str) -> NoReturn:
@@ -317,6 +329,137 @@ def cmd_explore(spec: dict[str, Any], opts: dict[str, str], rest: list[str]) -> 
             run_exe(j.exe, pargs)
 
 
+def print_scalar_report(title: str, path: Path) -> None:
+    """Formats a single scalar benchmark output file into readable tables."""
+    print(title)
+    precisions: list[str] = []
+    rows: dict[str, list[tuple[str, str, str]]] = {}
+    notes: list[str] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if raw.startswith("level\t"):
+            continue
+        if raw.startswith("note\t"):
+            notes.append(raw[5:])
+            continue
+        parts = raw.split("\t")
+        if len(parts) != 4:
+            continue
+        prec, code, op, ns = parts
+        if prec not in rows:
+            precisions.append(prec)
+            rows[prec] = []
+        rows[prec].append((op, code, ns))
+    for prec in precisions:
+        print(f"\n{prec}: ns per operation (scalar baseline)")
+        width = max(18, *(len(op) + 2 for op, _, _ in rows[prec]))
+        print(f"{'operation':<{width}}{'code':>8}{'scalar':>10}")
+        for op, code, ns in rows[prec]:
+            print(f"{op:<{width}}{code:>8}{float(ns):>10.2f}")
+    if notes:
+        print("\nnotes")
+        for n in notes:
+            print(f"scalar ({path.name}): {n}")
+
+
+def prepare_bench(
+    step: str, opts: dict[str, str], sim_args: list[str]
+) -> tuple[Path, str, list[Job], list[tuple[str, Job]], Job | None]:
+    """Prepares jobs for one benchmark step without running them yet."""
+    prefix, source, prefix_title = BENCH_SPECS[step]
+    bench_cpu = opts.get("bench-cpu", "native")
+    scalar_cpu = opts.get("bench-scalar-cpu", bench_cpu)
+    mode = opts.get("optimize", "release")
+    asan = opt_bool(opts, "asan", False)
+    base_flags = optimize_flags(mode, asan) + common_macros(opts)
+    out = OUT / step
+
+    extra: list[str] = []
+    if step == "bench-mixed":
+        gen = Job(out, "mixed-generate", "benchmarks/mixed/generate.cpp", optimize_flags("release"))
+        if build_all([gen]):
+            fail("mixed-generate failed")
+        inl = out / "mixed_programs.inl"
+        new = out / "mixed_programs.inl.new"
+        run_exe(gen.exe, [str(new)])
+        if inl.exists() and inl.read_bytes() == new.read_bytes():
+            new.unlink()
+        else:
+            os.replace(new, inl)
+        extra = [f"-I{out}"]
+
+    jobs_by_name: dict[str, Job] = {}
+    run_order: list[tuple[str, Job]] = []
+
+    if ARM64_SIMD_LEVELS:
+        compare_job = Job(out, "compare", "benchmarks/simd_paths/compare.cpp", optimize_flags("release") + cpu_flags("native"))
+        jobs_by_name["compare"] = compare_job
+        for l in ARM64_SIMD_LEVELS:
+            for lv, cpu in ((l, bench_cpu), ("scalar", scalar_cpu)):
+                name = f"{prefix}-{lv}-{cpu}"
+                job = jobs_by_name.setdefault(
+                    name,
+                    Job(out, name, source, base_flags + cpu_flags(cpu) + [level_macro(lv)] + extra),
+                )
+                run_order.append((name, job))
+        title = (
+            f"{prefix_title}{clang_version()}. "
+            f"SIMD levels built for {bench_cpu}, scalar code built for {scalar_cpu}"
+        )
+    else:
+        compare_job = None
+        name = f"{prefix}-scalar-{scalar_cpu}"
+        job = Job(
+            out,
+            name,
+            source,
+            base_flags + cpu_flags(scalar_cpu) + [level_macro("scalar")] + extra,
+        )
+        jobs_by_name[name] = job
+        run_order.append((name, job))
+        title = f"{prefix_title}{clang_version()}. Scalar baseline built for {scalar_cpu}"
+
+    return out, title, list(jobs_by_name.values()), run_order, compare_job
+
+
+def run_bench_steps(steps: list[str], opts: dict[str, str], rest: list[str]) -> None:
+    if "simulate" in steps and rest and rest[0] in ("-l", "--list"):
+        out, _, jobs, run_order, _ = prepare_bench("simulate", opts, rest)
+        if build_all(jobs):
+            fail("simulate build failed")
+        if opt_bool(opts, "run", True):
+            run_exe(run_order[0][1].exe, ["-l"])
+        return
+
+    if "simulate" in steps and not rest and opt_bool(opts, "run", True):
+        fail("simulate needs a name or -l: python3 macos.py simulate <name>[,<name>...] [--runs <n>]")
+
+    prepared = [prepare_bench(s, opts, rest if s == "simulate" else []) for s in steps]
+    all_jobs: list[Job] = []
+    for _, _, jobs, _, _ in prepared:
+        all_jobs.extend(jobs)
+    failed = build_all(all_jobs)
+    if failed:
+        fail(f"benchmark build failed: {', '.join(j.name for j in failed)}")
+    if not opt_bool(opts, "run", True):
+        return
+
+    for step, (out, title, _, run_order, compare_job) in zip(steps, prepared):
+        args = rest if step == "simulate" else []
+        done: set[str] = set()
+        for name, job in run_order:
+            if name not in done:
+                print(f"{name}: running", flush=True)
+                run_exe(job.exe, args, out / f"{name}.txt")
+                done.add(name)
+        if compare_job is not None:
+            run_exe(
+                compare_job.exe,
+                [*[str(out / f"{n}.txt") for n, _ in run_order], "--title", title],
+            )
+        else:
+            print_scalar_report(title, out / f"{run_order[0][0]}.txt")
+
+
 def main(argv: list[str]) -> int:
     if not shutil.which("clang++"):
         fail("clang++ not found (install Xcode Command Line Tools)")
@@ -334,8 +477,15 @@ def main(argv: list[str]) -> int:
         cmd_validate(opts, rest)
     elif step == "explore":
         cmd_explore(spec, opts, rest)
+    elif step == "bench":
+        run_bench_steps(["bench-simd-paths", "bench-mixed", "bench-chains"], opts, [])
+    elif step in BENCH_SPECS:
+        run_bench_steps([step], opts, rest)
     else:
-        fail(f"unknown step '{step}' (use test, test-headers, validate, or explore)")
+        fail(
+            f"unknown step '{step}' (use test, test-headers, validate, explore, "
+            f"bench, bench-simd-paths, bench-mixed, bench-chains, or simulate)"
+        )
     return 0
 
 
