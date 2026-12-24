@@ -7,7 +7,10 @@
 //   contacts.h   the contact source (every pair, face or cap manifold) and the matching of points
 //   soft_step.h  the soft step's rows (contact normals, friction at the centre, twist,
 //                restitution, ball joints) and core
+//   soft_wide.h  its contacts in SIMD lanes, several pairs at once
 //   avbd.h       AVBD's memory, rows and core (solver plan, step 3)
+//   avbd_wide.h  its bodies in lanes, several of one colour at once
+//   wide.h       doubles and vectors in lanes
 //   project.h    overlaps projected apart before AVBD's solve
 //   solve_step.h the solvers' calls on the shared world
 //   scenes.h     the scenes, and the simulation that steps them
@@ -3400,6 +3403,9 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "damping=", 8 ) == 0 ) {
       overrides.contact_damping = std::atof( argv[i] + 8 );
+    }
+    if( std::strncmp( argv[i], "lanes=", 6 ) == 0 ) {
+      overrides.lanes = avbd_overrides.lanes = uint32( std::atoi( argv[i] + 6 ) );
     }
     if( std::strncmp( argv[i], "stopat=", 7 ) == 0 ) {
       avbd_overrides.stop_at = 1e-3 * std::atof( argv[i] + 7 );

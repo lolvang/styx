@@ -54,6 +54,10 @@ namespace solver {
 
   struct avbd_options {
     avbd_params params = avbd_params_derived;
+    // how many bodies of one colour are solved at once, in SIMD lanes (avbd_wide.h): 0 for one at a
+    // time, 4, or 8 at AVX-512. Bodies on joints always go one at a time, and so do all with a
+    // friction cone per point or post stabilised
+    uint32 lanes = 4;
     // the most a group of bodies takes (stop_at): about the time of 9 of the soft step's substeps
     // (README, "Three levels of cost")
     uint32 iterations = 6;
@@ -2329,6 +2333,11 @@ namespace solver {
   struct avbd_step_info {
     uint32 colours;
   };
+} // namespace solver
+
+#include "avbd_wide.h"
+
+namespace solver {
 
   // One solve over dt: the bodies' poses by `iterations` sweeps, velocities from the poses. The
   // contacts start from `points`. With joints_projected, the joints of trees that touch something
@@ -2526,6 +2535,10 @@ namespace solver {
       const fp64    step    = by_bdf2 ? hm : h;
       const body   &ba = w.bodies[c.a], &bb = w.bodies[c.b];
       row_share     share = share_of( w, o, shared, neighbours, weights, c.a, c.b );
+      if( o.lanes >= 4 && o.params == avbd_params_derived && o.per_side >= 2 && o.per_side != 4 ) {
+        set_pair_stiffness( c, ba, bb, o, step, share );
+        continue;
+      }
       for( int k = 0; k < 2; ++k ) {
         set_line_stiffness(
           c.drag[k],
@@ -2864,6 +2877,17 @@ namespace solver {
       done[i]    = w.bodies[i].inverse_mass == 0 ? 1 : 0;
       stirred[i] = 0;
     }
+    wide_sweep      wide = make_wide_sweep( w, st, solved, order, count, key, colour, o, scratch );
+    const wide_stop stop = { stops, o.stop_at, kept.group, done, stirred };
+    // the pairs updated one at a time: those a moving body not in lanes reads
+    uint8 *by_pair_alone = scratch.push_array<uint8>( pair_count + 1 );
+    for( uint32 i = 0; i < pair_count; ++i ) {
+      const uint32 a = pair_ends[i].a, b = pair_ends[i].b;
+      by_pair_alone[i] = ( w.bodies[a].inverse_mass > 0 && !wide.in_lanes[a] ) ||
+                             ( w.bodies[b].inverse_mass > 0 && !wide.in_lanes[b] ) ?
+                           1 :
+                           0;
+    }
     for( uint32 it = 0; it < iterations + ( o.post_stabilise ? 1 : 0 ); ++it ) {
       const row_alphas alpha = alphas_of( o, it >= o.iterations );
       const uint32     pass  = it + 1;
@@ -2996,36 +3020,40 @@ namespace solver {
         }
       }
       // the other bodies, colour by colour
-      for( uint32 q = 0; q < count; ++q ) {
-        const uint32 i = order[q];
-        if( done[i] ) {
-          continue;
+      for( uint32 run = 0; run < wide.run_count; ++run ) {
+        sweep_run( wide, wide.runs[run], stop, o, as.bodies );
+        for( uint32 q = wide.runs[run].single; q < wide.runs[run].single_end; ++q ) {
+          const uint32 i = wide.single[q];
+          if( done[i] ) {
+            continue;
+          }
+          body &b = w.bodies[i];
+          vec6  dx;
+          if( first[i + 1] == first[i] ) {
+            // pairs alone, as most: no joint to evaluate
+            const body_sum sum = touched_sum( b, i, solved, st, o, alpha, nullptr );
+            dx                 = solve6( matrix_of( sum ), side_of( sum ) );
+          } else {
+            const body_system bs =
+              body_system_of( w, st, solved, i, o, alpha, nullptr, nullptr, nullptr, pass );
+            dx = solve6( bs.lhs, bs.rhs );
+          }
+          if( stops && reach_of( dx, b ) >= ( is_free[i] ? o.free_stop_at : o.stop_at ) ) {
+            stirred[kept.group[i]] = 1;
+          }
+          b.position = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
+          b.rotation =
+            rotation_step( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1, o.exact_rotation );
+          st.moved[i]  = b.position - st.position[i];
+          st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
+          ++as.bodies[i].solves;
+          ++as.bodies[i].taken;
         }
-        body &b = w.bodies[i];
-        vec6  dx;
-        if( first[i + 1] == first[i] ) {
-          // pairs alone, as most: no joint to evaluate
-          const body_sum sum = touched_sum( b, i, solved, st, o, alpha, nullptr );
-          dx                 = solve6( matrix_of( sum ), side_of( sum ) );
-        } else {
-          const body_system bs =
-            body_system_of( w, st, solved, i, o, alpha, nullptr, nullptr, nullptr, pass );
-          dx = solve6( bs.lhs, bs.rhs );
-        }
-        if( stops && reach_of( dx, b ) >= ( is_free[i] ? o.free_stop_at : o.stop_at ) ) {
-          stirred[kept.group[i]] = 1;
-        }
-        b.position = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
-        b.rotation =
-          rotation_step( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1, o.exact_rotation );
-        st.moved[i]  = b.position - st.position[i];
-        st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
-        ++as.bodies[i].solves;
-        ++as.bodies[i].taken;
       }
       if( it < o.iterations ) {
+        update_wide( wide, done, o );
         for( uint32 i = 0; i < pair_count; ++i ) {
-          if( !done[pair_ends[i].a] || !done[pair_ends[i].b] ) {
+          if( by_pair_alone[i] && ( !done[pair_ends[i].a] || !done[pair_ends[i].b] ) ) {
             update_contact( pairs[i], st, o, alpha );
           }
         }
@@ -3076,6 +3104,7 @@ namespace solver {
         stirred[i] = 0;
       }
       if( it + 1 == iterations ) {
+        store_wide( wide, w, st );
         for( uint32 i = 0; i < w.count; ++i ) {
           body &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {

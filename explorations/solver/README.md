@@ -43,6 +43,8 @@ Every other argument is an option:
 ```
 quick                    shorter runs and a smaller pyramid
 soft avbd                one solver only
+lanes=N                  both solvers in SIMD lanes, N at once: 4 (default), or 8 at AVX-512 (0: one at a time; 1: the
+                         soft step one at a time in the lanes' order)
 substeps=N hertz=X damping=X notwist     the soft step's options
 iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
 stopat=X                 AVBD: a group of touching bodies stops before its last iteration once a sweep moved
@@ -119,7 +121,10 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 | `joints.h` | making ball joints, springs and hinges |
 | `contacts.h` | the contact pairs: a bounding-sphere prefilter, the face or cap manifold with its history, the speculative reach, and matching each point to last frame's |
 | `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, a ball joint, a spring and a hinge with limits |
+| `soft_wide.h` | the soft step's contacts in SIMD lanes: pairs coloured, and those of one colour solved several at once |
 | `avbd.h` | AVBD: its own memory from step to step, contact, ball-joint, spring and hinge rows, the per-body 6x6 solve and the joint tree's, BDF2 and the energy given back, the dual pass, colouring, warm starting, and its three parameter sets |
+| `avbd_wide.h` | AVBD's bodies in lanes: those of one colour solved several at once; and a pair's stiffnesses, four lines at once |
+| `wide.h` | four or eight doubles in lanes, and vectors of them; two SSE registers below AVX, plain doubles at the scalar level |
 | `solve_step.h` | the solvers' calls on the shared world: AVBD's step (its memory brought up to date, the projection, the solve), and one that runs either solver by its kind |
 | `scenes.h` | the stepping of a scene; the scenes: a stack, a pyramid, a chain, a light box under a heavy one, a slope, a bounce, and hulls stacked and in rows |
 | `sleep.h` | islands by union-find over contact points and joints, and sleep: an island slow for 0.5 s made static to the cores until an awake body joins it |
@@ -2540,6 +2545,106 @@ disagree by a factor of two on the gap, which is chaotic there ("Watching the sc
 
 ---
 
+## In SIMD lanes
+
+Both solvers work on several contacts or bodies at once: 4 by default, 8 with `lanes=8` at AVX-512, and one at a time
+with `lanes=0`. The tables of the sections above were measured one at a time. AVBD's results are the same to rounding, but
+its times and all of the soft step's numbers are those of `lanes=0`, and so are the settings that give the two solvers equal
+cost.
+
+| scene | solver | one at a time | 4 lanes | 8 lanes | speedup, 4 | speedup, 8 |
+|---|---|---:|---:|---:|---:|---:|
+| pyramid of 20 rows | soft step | 311 | 96 | 76 | 3.2 | 4.1 |
+| pyramid of 20 rows | AVBD | 586 | 368 | 297 | 1.6 | 2.0 |
+| pit of 48 hulls | soft step | 48 | 17 | 14 | 2.8 | 3.4 |
+| pit of 48 hulls | AVBD | 92 | 58 | 58 | 1.6 | 1.6 |
+| mixed | soft step | 273 | 111 | 92 | 2.5 | 3.0 |
+| mixed | AVBD | 617 | 442 | 427 | 1.4 | 1.4 |
+
+Legend: solver us per step, lower is better, clang on a Zen 5 core, best of 3; speedup = one at a time / in lanes, above 1 =
+faster. The first two columns are built for AVX2 (x86-64-v3), 8 lanes for AVX-512 (v4). In the pit and the mixed scene the
+runs drift apart, so they don't solve quite the same contacts.
+
+Below AVX four lanes are two SSE registers. Four plain doubles, left to the compiler, were tried first. Clang makes SSE of
+much of that by itself, but MSVC doesn't, and there it was slower than no lanes at all:
+
+| scene | solver | MSVC, one at a time | MSVC, plain | MSVC, SSE | clang, one at a time | clang, plain | clang, SSE |
+|---|---|---:|---:|---:|---:|---:|---:|
+| pyramid of 20 rows | soft step | 347 | 367 | 169 | 313 | 171 | 149 |
+| pyramid of 20 rows | AVBD | 825 | 1248 | 669 | 743 | 634 | 583 |
+| pit of 48 hulls | soft step | 53 | 67 | 31 | 46 | 31 | 29 |
+| pit of 48 hulls | AVBD | 148 | 241 | 116 | 105 | 111 | 100 |
+| mixed | soft step | 309 | 350 | 179 | 295 | 200 | 164 |
+| mixed | AVBD | 861 | 1154 | 671 | 729 | 676 | 658 |
+
+Legend: solver us per step, lower is better, best of 2, built for SSE2 only (level v1). "Plain" and "SSE" are 4 lanes.
+
+---
+
+### The soft step: pairs across lanes
+
+Two pairs can be solved together when they share no moving body. So the pairs are coloured, each taking the lowest of 64
+colours that neither of its moving bodies has, and those of one colour are solved 4 or 8 at a time, with as many points
+together as possible. Joints still go one at a time.
+
+This changes the order pairs are solved in, and with it the result. The arithmetic is the same: against one pair at a time in
+the same order (`lanes=1`), no step of five scenes put a body more than 1e-14 m elsewhere. What the order changes is small:
+
+| measure | order found | by colour |
+|---|---:|---:|
+| stack of 10, top drift, mm | 1.8 | 2.3 |
+| pyramid of 20 rows, top drift, mm | 1.9 | 3.0 |
+| light box under one 100 times heavier, drift, mm | 0.009 | 0.038 |
+| 40 stacks of 5 boxes, 4 mm rough, mean drift, mm | 1.69 | 0.98 |
+| 20 pits of 48 hulls, mean drift, mm | 1.6 | 16.6 |
+| 20 pits of 48 rough boxes, mean drift, mm | 3.8 | 1.9 |
+| dropped stack of exact boxes, boxes when it falls | 19 | 21 |
+| dropped stack of noisy boxes, the same, mean | 19.1 | 18.8 |
+
+Legend: drift, lower is better; boxes in a dropped stack, higher is better. Cap manifold, speculative contacts. The pits' means
+hang on one or two bodies that roll away: at 16.6 one body had moved 305 mm.
+
+Box2D also solves the pairs with a static body last. Tried here, it was as fast, better on some sets of stacks and worse on
+others, and let the light box drift 0.4 mm, so the plain rule stays.
+
+---
+
+### AVBD: bodies across lanes
+
+AVBD already colours its bodies, so a colour's bodies go in lanes without changing the order, and the result is the same to
+rounding. Each lane has its own sum over contacts, 6x6 system and move. A body's contacts are laid out as that body sees them,
+so a sweep runs straight through memory. A pair between two bodies in lanes is held twice and its multipliers are worked out
+twice, which is cheaper than finding the other copy.
+
+One step differs by more, 7e-7 m: the pyramid's first, whose boxes touch at a gap of exactly 0. There a nudge of 1e-15 m
+moves the solver without lanes by 1e-5 m.
+
+Checking the lanes found an older fault. A contact that slides has its friction scaled to exactly the bound, and whether it
+stuck was asked as "below the bound", so rounding decided. A contact that slid then started the next step as a sticking one
+now and then. It has to be below the bound by a billionth now. Stacks, rows and tall stacks measure the same as before. A
+chain dropped loose on a pile slides further: 77 mm after the first 6 s against 11, the median of 24 runs, though single
+runs of either reach 450 mm and more.
+
+Bodies with joints still go one at a time, and so does everything with `pointfriction` or `post`.
+
+The other way is lanes across one body's own rows: its points four at a time, then its two friction and two rolling rows.
+It needs no two bodies alike, but fills its lanes worse and has to sum across them at the end:
+
+| scene | one at a time | across a body's rows | across bodies |
+|---|---:|---:|---:|
+| pyramid of 20 rows | 289 | 198 | 92 |
+| pit of 48 hulls | 42 | 35 | 15 |
+| mixed | 190 | 158 | 58 |
+
+Legend: us per step spent summing the bodies' rows, 4 lanes, lower is better. Timed inside the solver, whose clock adds a
+little to each.
+
+So bodies across lanes it is. That way the sums are 3 times as fast, but AVBD as a whole gains less than the soft step. Much
+of its step is not in the sweeps: building the contacts, their stiffnesses, the lanes themselves, the projection and the joint
+trees. Those are what is left to make faster.
+
+---
+
 ## Watching the scenes
 
 ```
@@ -2676,7 +2781,9 @@ integration    the soft step's in world.h, AVBD's in its solve
 stabilisation  the soft step's soft bias against AVBD's alpha
 restitution    the same Box2D pass in both, on impulses after the soft step's substeps and on
                velocities from poses after AVBD's solve
-scheduling     AVBD's colours of bodies; the soft step has no order of its own yet
+scheduling     AVBD's colours of bodies; the soft step's colours of pairs when in lanes, else the order found
+SIMD layouts   built inside each step from the shared world and stored back after: the soft step's
+               pairs across lanes, AVBD's bodies across lanes
 ```
 
 The world counts its contact searches, and AVBD's memory holds the count it last ran at. When it has
