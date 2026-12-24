@@ -4021,6 +4021,7 @@ namespace styx {
 //   fixed_array<T>    an array whose capacity is given when it is made
 //   block_array<T>    an array that grows in fixed blocks behind a directory
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
+//   heap<T, Order>    a binary heap on one of the arrays: the item that comes first at the top
 //   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
 //   ring_buffer<T>    slots of a power-of-two count, indexed by a position that wraps around
 //   fifo_queue<T>     first in, first out, on a ring_buffer
@@ -4476,6 +4477,120 @@ namespace styx {
     template <class T> slice<const T> view( const mem::typed_growing_arena<T> &a ) {
       return slice<const T>{ a.data(), a.count() };
     }
+  } // namespace col
+} // namespace styx
+#include <utility>
+
+#include <cstddef>
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // A heap in items[0 .. count): entry i's children are 2 i + 1 and 2 i + 2, and none comes
+      // before its parent. Items is anything with operator[]: a pointer or an array. The moved
+      // entry is held back and written once, at its place.
+
+      // Entry i down to its place, below every child that comes before it.
+      template <class T, class Items, class Order>
+      void sift_down( Items &items, usize i, usize count, const Order &order ) {
+        const T moved = items[i];
+        for( ;; ) {
+          usize c = 2 * i + 1;
+          if( c >= count ) {
+            break;
+          }
+          if( c + 1 < count && order.before( items[c + 1], items[c] ) ) {
+            ++c;
+          }
+          if( !order.before( items[c], moved ) ) {
+            break;
+          }
+          items[i] = items[c];
+          i        = c;
+        }
+        items[i] = moved;
+      }
+
+      // Entry i up to its place, above every parent it comes before.
+      template <class T, class Items, class Order>
+      void sift_up( Items &items, usize i, const Order &order ) {
+        const T moved = items[i];
+        while( i > 0 ) {
+          const usize up = ( i - 1 ) / 2;
+          if( !order.before( moved, items[up] ) ) {
+            break;
+          }
+          items[i] = items[up];
+          i        = up;
+        }
+        items[i] = moved;
+      }
+
+      // Any entries made a heap, in time linear in their count.
+      template <class T, class Items, class Order>
+      void make_heap( Items &items, usize count, const Order &order ) {
+        for( usize i = count / 2; i-- > 0; ) {
+          sift_down<T>( items, i, count, order );
+        }
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // A binary heap: the item that comes first by `order` is always at the top, and pushing or
+    // popping one takes about log2 n steps. For work taken best first: the face with the furthest
+    // point, the next event.
+    //
+    // Order says which of two items comes first, so the caller chooses what the top is:
+    //
+    //   struct furthest {
+    //     bool before( const candidate &a, const candidate &b ) const { return a.dist > b.dist; }
+    //   };
+    //   col::heap<candidate, furthest> h( col::block_array<candidate>( arena ) );
+    //   h.push( c );
+    //   const candidate best = h.pop();
+    //
+    // before() must be false for two equal items. An Order may hold what it compares by, such as a
+    // pointer to the keys of items that are indices. Which of several equal items comes out first
+    // depends on the order of the pushes, but is the same every time.
+    //
+    // The items sit in `items`, a block_array that grows or a fixed_array of a known capacity.
+    // Both fields are public: items can be pushed into it directly, or their keys changed, with
+    // settle() after.
+    template <class T, class Order, class Array = block_array<T>> struct heap {
+      Array items; // items[0] is the top
+      Order order;
+
+      explicit heap( Array &&empty, const Order &by = Order() )
+      : items( std::move( empty ) ), order( by ) {}
+
+      usize    count() const { return items.count; }
+      const T &top() const { return items[0]; }
+
+      void push( const T &value ) {
+        items.push( value );
+        helpers::sift_up<T>( items, items.count - 1, order );
+      }
+
+      // Takes the top out and returns it. The heap must not be empty.
+      T pop() {
+        const T first = items[0], last = items[items.count - 1];
+        items.pop();
+        if( items.count > 0 ) {
+          items[0] = last;
+          helpers::sift_down<T>( items, 0, items.count, order );
+        }
+        return first;
+      }
+
+      // The top moved down to its place, after its key changed to one that comes later.
+      void settle_top() { helpers::sift_down<T>( items, 0, items.count, order ); }
+
+      // Every item put in place, after any change: cheaper than pushing them one by one.
+      void settle() { helpers::make_heap<T>( items, items.count, order ); }
+    };
   } // namespace col
 } // namespace styx
 #include <cstddef>
@@ -23780,6 +23895,8 @@ namespace styx {
 //
 //   disjoint_sets   union-find: which elements are connected, by pairs joined one at a time
 //   key_groups      items grouped or sorted by a small key, and the edges at each node of a graph
+//   insertion_sort, quick_sort, radix_sort, radix_sort_in_place
+//                   for items almost in order, in any order, and many of them by a number
 
 
 namespace styx {
@@ -23956,6 +24073,306 @@ namespace styx {
         }
       }
       return { { counts.data, counts.count - 1 }, index };
+    }
+  } // namespace algo
+} // namespace styx
+
+namespace styx {
+  namespace algo {
+    // Sorts, by what is known of the items:
+    //
+    //   insertion_sort        almost in order already, or few items (up to about 30)
+    //   quick_sort            anything else, by any comparison
+    //   radix_sort            many items by a number: time linear in the count
+    //   radix_sort_in_place   the same with no memory to spare
+    //
+    // For whole numbers below a small bound, group_by_key is a counting sort that also gives where
+    // each key starts. Only radix_sort takes memory, and gives it back.
+    //
+    // The first two compare items through a struct that the caller gives:
+    //
+    //   struct by_distance {
+    //     const fp64 *distance;
+    //     bool before( uint32 a, uint32 b ) const {
+    //       return distance[a] != distance[b] ? distance[a] < distance[b] : a < b;
+    //     }
+    //   };
+    //   algo::quick_sort( indices, count, by_distance{ distance } );
+    //
+    // before() must be false for two equal items, and no key may be NaN. All of them do the
+    // same steps on every machine, so the result is the same everywhere.
+
+    // Moves each item back past those it comes before. Linear when every item is close to its
+    // place, but quadratic for many items in no order. Equal items keep their order.
+    template <class T, class Order>
+    void insertion_sort( T *items, usize count, const Order &order );
+
+    // About n log2 n steps on average, in whatever order the items come: each pivot is the middle
+    // one of three picked by `random`, whose default starts the same every time, so runs repeat
+    // exactly. Short pieces go to insertion_sort. Equal items don't keep their order, so end the
+    // comparison with something that tells them apart where it matters, as the index above.
+    template <class T, class Order>
+    void quick_sort(
+      T *items, usize count, const Order &order, split_mix::Rng64 random = split_mix::Rng64( 1 )
+    );
+
+    // Sorts by a uint32 or uint64 key of each item, 8 bits at a time; equal keys keep their order:
+    //
+    //   struct distance_key {
+    //     const fp64 *distance;
+    //     uint64 key( uint32 i ) const { return algo::radix_key( distance[i] ); }
+    //   };
+    //   algo::radix_sort( indices, count, distance_key{ distance }, scratch );
+    //
+    // Only the bits from the lowest to the highest in which the keys differ count, so keys in a
+    // narrow range are cheaper. The key is asked for once per item and 8 bits, so keep it in the
+    // item where there are many. scratch holds a copy of the items while it runs.
+    //
+    // Items of 16 bytes by a random fp64, against quick_sort: 1.3 times as fast for 64 items, 4
+    // times for 1,000 and 7 for a million; a random uint32 in 8 bytes, 2.4, 9 and 19 times. Nearly
+    // in order, quick_sort is faster up to a few hundred (Zen 5, v3, clang).
+    template <class T, class ByKey>
+    void radix_sort( T *items, usize count, const ByKey &by, mem::arena_ref scratch );
+
+    // The same with no memory but up to 32 KB of stack, highest digit first: equal keys don't keep
+    // their order, and it takes 2 to 6 times as long as radix_sort from a few hundred items on.
+    // From about 1,000 items it is about twice as fast as quick_sort.
+    template <class T, class ByKey>
+    void radix_sort_in_place( T *items, usize count, const ByKey &by );
+
+    // A float as a whole number that sorts the same way, for the radix sorts: negative numbers
+    // first, and -0 just before 0.
+    uint32 radix_key( fp32 v );
+    uint64 radix_key( fp64 v );
+  } // namespace algo
+} // namespace styx
+
+
+namespace styx {
+  namespace algo {
+    template <class T, class Order>
+    void insertion_sort( T *items, usize count, const Order &order ) {
+      for( usize i = 1; i < count; ++i ) {
+        const T moved = items[i];
+        usize   j     = i;
+        while( j > 0 && order.before( moved, items[j - 1] ) ) {
+          items[j] = items[j - 1];
+          --j;
+        }
+        items[j] = moved;
+      }
+    }
+
+    namespace helpers {
+      // Pieces of at most this many items are sorted by insertion.
+      constexpr usize insertion_most = 32;
+
+      // The middle one of three items.
+      template <class T, class Order>
+      const T &middle_of( const T &a, const T &b, const T &c, const Order &order ) {
+        if( order.before( b, a ) ) {
+          return order.before( c, b ) ? b : order.before( c, a ) ? c : a;
+        }
+        return order.before( c, a ) ? a : order.before( c, b ) ? c : b;
+      }
+
+      template <class T, class Order>
+      void quick_sort_piece( T *items, usize count, const Order &order, split_mix::Rng64 &random ) {
+        while( count > insertion_most ) {
+          // Hoare's partition: items not after the pivot to the left, not before it to the right.
+          // Both scans stop at items equal to it, so many equal items still split in half.
+          // Picked one by one: compilers differ in the order they work out a call's arguments.
+          const usize a = usize( random.next() % count ), b = usize( random.next() % count );
+          const usize c     = usize( random.next() % count );
+          const T     pivot = middle_of( items[a], items[b], items[c], order );
+          isize       i = 0, j = isize( count ) - 1;
+          while( i <= j ) {
+            while( order.before( items[i], pivot ) ) {
+              ++i;
+            }
+            while( order.before( pivot, items[j] ) ) {
+              --j;
+            }
+            if( i <= j ) {
+              const T t  = items[i];
+              items[i++] = items[j];
+              items[j--] = t;
+            }
+          }
+          // the shorter piece by a call, the longer one here, so the calls nest log2 n deep
+          const usize left = usize( j + 1 ), right = count - usize( i );
+          if( left < right ) {
+            quick_sort_piece( items, left, order, random );
+            items += i;
+            count = right;
+          } else {
+            quick_sort_piece( items + i, right, order, random );
+            count = left;
+          }
+        }
+        insertion_sort( items, count, order );
+      }
+
+      template <class T, class ByKey> struct key_order {
+        const ByKey &by;
+        bool         before( const T &a, const T &b ) const { return by.key( a ) < by.key( b ); }
+      };
+
+      // In place, pieces of at most this many items are sorted by quick_sort: 256 buckets cost
+      // more.
+      constexpr usize quick_most = 256;
+
+      // Least digit first, over the bits in which the keys differ: each pass is a counting sort
+      // that keeps the order of the one before, from the items to the buffer and back.
+      template <class T, class ByKey, class Key>
+      void radix_sort_digits(
+        T *items, usize count, const ByKey &by, Key first, mem::arena_ref scratch
+      ) {
+        constexpr uint32 digit_bits = 8, buckets = 1u << digit_bits;
+        constexpr uint32 digits_most = ( 8 * sizeof( Key ) + digit_bits - 1 ) / digit_bits;
+        Key              differ      = 0;
+        for( usize i = 1; i < count; ++i ) {
+          differ = Key( differ | ( by.key( items[i] ) ^ first ) );
+        }
+        if( differ == 0 ) {
+          return;
+        }
+        uint32 lowest = 0, digits = 0;
+        while( ( ( differ >> lowest ) & 1 ) == 0 ) {
+          ++lowest;
+        }
+        for( Key left = Key( differ >> lowest ); left != 0; left = Key( left >> digit_bits ) ) {
+          ++digits;
+        }
+        usize place[digits_most][buckets] = {};
+        for( usize i = 0; i < count; ++i ) {
+          Key k = Key( by.key( items[i] ) >> lowest );
+          for( uint32 d = 0; d < digits; ++d ) {
+            ++place[d][k & ( buckets - 1 )];
+            k = Key( k >> digit_bits );
+          }
+        }
+        const usize mark = scratch.pos();
+        T          *from = items, *to = scratch.push_array<T>( count );
+        for( uint32 d = 0; d < digits; ++d ) {
+          usize       *next  = place[d];
+          const uint32 shift = lowest + d * digit_bits;
+          if( next[( first >> shift ) & ( buckets - 1 )] == count ) {
+            continue; // every key has this digit
+          }
+          usize at = 0;
+          for( uint32 b = 0; b < buckets; ++b ) {
+            const usize here = next[b];
+            next[b]          = at;
+            at += here;
+          }
+          for( usize i = 0; i < count; ++i ) {
+            to[next[( by.key( from[i] ) >> shift ) & ( buckets - 1 )]++] = from[i];
+          }
+          T *t = from;
+          from = to;
+          to   = t;
+        }
+        if( from != items ) {
+          for( usize i = 0; i < count; ++i ) {
+            items[i] = from[i];
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // Splits the items over 256 buckets by the highest 8 bits in which their keys differ, then
+      // sorts each bucket the same way. Each round settles 8 bits, so the calls nest at most
+      // sizeof( Key ) deep.
+      template <class T, class ByKey, class Key>
+      void radix_sort_buckets( T *items, usize count, const ByKey &by, Key first ) {
+        Key differ = 0;
+        for( usize i = 1; i < count; ++i ) {
+          differ = Key( differ | ( by.key( items[i] ) ^ first ) );
+        }
+        if( differ == 0 ) {
+          return;
+        }
+        uint32 shift = 0;
+        while( ( differ >> shift ) > 255 ) {
+          ++shift;
+        }
+        usize next[256] = {}, end[256]; // where each bucket's next item goes, and where it ends
+        for( usize i = 0; i < count; ++i ) {
+          ++next[( by.key( items[i] ) >> shift ) & 255];
+        }
+        usize at = 0;
+        for( uint32 b = 0; b < 256; ++b ) {
+          const usize here = next[b];
+          next[b]          = at;
+          at += here;
+          end[b] = at;
+        }
+        // Each item not in its bucket is taken out and put in the next place of its own, whose item
+        // is taken in turn, until one comes that belongs where the first was.
+        for( uint32 b = 0; b < 256; ++b ) {
+          while( next[b] < end[b] ) {
+            T      item = items[next[b]];
+            uint32 to   = uint32( ( by.key( item ) >> shift ) & 255 );
+            while( to != b ) {
+              const T taken     = items[next[to]];
+              items[next[to]++] = item;
+              item              = taken;
+              to                = uint32( ( by.key( item ) >> shift ) & 255 );
+            }
+            items[next[b]++] = item;
+          }
+        }
+        if( shift == 0 ) {
+          return;
+        }
+        usize begin = 0;
+        for( uint32 b = 0; b < 256; ++b ) {
+          const usize n = end[b] - begin;
+          if( n > quick_most ) {
+            radix_sort_buckets( items + begin, n, by, by.key( items[begin] ) );
+          } else if( n > 1 ) {
+            quick_sort( items + begin, n, key_order<T, ByKey>{ by } );
+          }
+          begin = end[b];
+        }
+      }
+    } // namespace helpers
+
+    template <class T, class Order>
+    void quick_sort( T *items, usize count, const Order &order, split_mix::Rng64 random ) {
+      helpers::quick_sort_piece( items, count, order, random );
+    }
+
+    template <class T, class ByKey>
+    void radix_sort( T *items, usize count, const ByKey &by, mem::arena_ref scratch ) {
+      if( count > helpers::insertion_most ) {
+        helpers::radix_sort_digits( items, count, by, by.key( items[0] ), scratch );
+      } else {
+        insertion_sort( items, count, helpers::key_order<T, ByKey>{ by } );
+      }
+    }
+
+    template <class T, class ByKey>
+    void radix_sort_in_place( T *items, usize count, const ByKey &by ) {
+      if( count > helpers::quick_most ) {
+        helpers::radix_sort_buckets( items, count, by, by.key( items[0] ) );
+      } else {
+        quick_sort( items, count, helpers::key_order<T, ByKey>{ by } );
+      }
+    }
+
+    // A positive float's bits already sort as it does, below all with the sign bit set; a negative
+    // one's sort backwards.
+    inline uint32 radix_key( fp32 v ) {
+      uint32 bits;
+      mem::copy( &bits, &v, sizeof bits );
+      return bits >> 31 ? ~bits : bits | 0x80000000u;
+    }
+    inline uint64 radix_key( fp64 v ) {
+      uint64 bits;
+      mem::copy( &bits, &v, sizeof bits );
+      return bits >> 63 ? ~bits : bits | 0x8000000000000000ull;
     }
   } // namespace algo
 } // namespace styx
@@ -27782,49 +28199,20 @@ namespace styx {
         return len_sqr( p - ( a + ab * t ) );
       }
 
-      // Sorts idx[0..n) by ( u[i], v[i] ) ascending, then index (heapsort: no recursion, no extra
-      // memory, the same order every time).
-      inline bool qh_less( const fp64 *u, const fp64 *v, uint32 a, uint32 b ) {
-        if( u[a] != u[b] ) {
-          return u[a] < u[b];
-        }
-        if( v[a] != v[b] ) {
-          return v[a] < v[b];
-        }
-        return a < b;
-      }
+      // Indices by ( u[i], v[i] ), then index.
+      struct qh_by_uv {
+        const fp64 *u, *v;
 
-      inline void qh_sift(
-        uint32 *idx, usize root, usize end, const fp64 *u, const fp64 *v
-      ) {
-        for( ;; ) {
-          usize child = 2 * root + 1;
-          if( child >= end ) {
-            return;
+        bool before( uint32 a, uint32 b ) const {
+          if( u[a] != u[b] ) {
+            return u[a] < u[b];
           }
-          if( child + 1 < end && qh_less( u, v, idx[child], idx[child + 1] ) ) {
-            ++child;
+          if( v[a] != v[b] ) {
+            return v[a] < v[b];
           }
-          if( !qh_less( u, v, idx[root], idx[child] ) ) {
-            return;
-          }
-          std::swap( idx[root], idx[child] );
-          root = child;
+          return a < b;
         }
-      }
-
-      inline void qh_sort( uint32 *idx, usize n, const fp64 *u, const fp64 *v ) {
-        if( n < 2 ) {
-          return;
-        }
-        for( usize start = n / 2; start-- > 0; ) {
-          qh_sift( idx, start, n, u, v );
-        }
-        for( usize end = n - 1; end > 0; --end ) {
-          std::swap( idx[0], idx[end] );
-          qh_sift( idx, 0, end, u, v );
-        }
-      }
+      };
 
       // How well a face's three corners define its plane: twice its area over its longest edge
       // squared, the sine of its smallest angle or more (0 for a sliver).
@@ -29532,7 +29920,7 @@ namespace styx {
           pw[i]  = dot( d, w );
           idx[i] = uint32( i );
         }
-        qh_sort( idx, n, pu, pw );
+        algo::quick_sort( idx, n, qh_by_uv{ pu, pw } );
 
         // Lower then upper chain, counter-clockwise seen from +nrm. A point that doesn't turn
         // left by more than eps (from the line through the last two) is dropped.
@@ -30405,44 +30793,15 @@ namespace styx {
         uint32 born;
       };
 
-      template <class Heap> void qh_heap_push( Heap &heap, const qh_waiting &w ) {
-        usize i = heap.count;
-        heap.push( w );
-        while( i > 0 ) {
-          const usize up = ( i - 1 ) / 2;
-          if( !( heap[up].dist < heap[i].dist ) ) {
-            break;
-          }
-          std::swap( heap[up], heap[i] );
-          i = up;
-        }
-      }
-
-      template <class Heap> qh_waiting qh_heap_pop( Heap &heap ) {
-        const qh_waiting top = heap[0];
-        heap[0]              = heap[heap.count - 1];
-        heap.pop();
-        const usize n = heap.count;
-        usize       i = 0;
-        for( ;; ) {
-          const usize l = 2 * i + 1, r = l + 1;
-          usize       b = i;
-          b                   = l < n && heap[b].dist < heap[l].dist ? l : b;
-          b                   = r < n && heap[b].dist < heap[r].dist ? r : b;
-          if( b == i ) {
-            break;
-          }
-          std::swap( heap[b], heap[i] );
-          i = b;
-        }
-        return top;
-      }
+      struct qh_furthest {
+        bool before( const qh_waiting &a, const qh_waiting &b ) const { return a.dist > b.dist; }
+      };
 
       template <class Mesh, class Heap> void qh_wait( const Mesh &m, uint32 f, Heap &heap ) {
         const fm_face &ff = m.faces[f];
         if( ff.bucket_count > 0 ) {
           const fp64 d = dot( ff.normal, m.points[ff.eye] ) - ff.offset;
-          qh_heap_push( heap, qh_waiting{ d, f, ff.born } );
+          heap.push( qh_waiting{ d, f, ff.born } );
         }
       }
 
@@ -30458,9 +30817,10 @@ namespace styx {
         Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
         const qh_target &out, mem::arena_ref scratch
       ) {
-        qh_point                          *taken = scratch.push_array<qh_point>( n );
-        col::block_array<qh_waiting, 1024> heap( scratch );
-        uint32                             faces = 0;
+        typedef col::block_array<qh_waiting, 1024> waiting;
+        qh_point *taken = scratch.push_array<qh_point>( n );
+        uint32    faces = 0;
+        col::heap<qh_waiting, qh_furthest, waiting> heap{ waiting( scratch ) };
         for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
@@ -30472,8 +30832,8 @@ namespace styx {
           out.vertex_limit == 0 ? 0 : ( out.vertex_limit < 4 ? 4 : out.vertex_limit );
         const uint32 face_limit =
           out.face_limit == 0 ? 0 : ( out.face_limit < 4 ? 4 : out.face_limit );
-        while( heap.count > 0 ) {
-          const qh_waiting w  = qh_heap_pop( heap );
+        while( heap.count() > 0 ) {
+          const qh_waiting w  = heap.pop();
           const fm_face   &ff = m.faces[w.face];
           if( ff.born != w.born || !ff.alive || ff.bucket_count == 0 ) {
             continue;
@@ -32843,22 +33203,12 @@ namespace styx {
         return d - offset;
       }
 
-      // A max-heap of indices into key: entry i moved down to its place.
-      inline void hull_heap_down( uint32 *heap, const fp64 *key, uint32 size, uint32 i ) {
-        for( ;; ) {
-          const uint32 l = 2 * i + 1, r = l + 1;
-          uint32       b = i;
-          b              = l < size && key[heap[l]] > key[heap[b]] ? l : b;
-          b              = r < size && key[heap[r]] > key[heap[b]] ? r : b;
-          if( b == i ) {
-            return;
-          }
-          const uint32 t = heap[i];
-          heap[i]        = heap[b];
-          heap[b]        = t;
-          i              = b;
-        }
-      }
+      // Planes, the one with the largest depth first.
+      struct hull_deepest {
+        const fp64 *depth;
+
+        bool before( uint32 a, uint32 b ) const { return depth[a] > depth[b]; }
+      };
 
       // The principal axes of the form's vertices (about its centroid): the eigenvectors of
       // their covariance, by cyclic Jacobi rotations. Columns of the returned basis; any
@@ -32994,39 +33344,38 @@ namespace styx {
         const fp64 within = options.tolerance * 0.5 * len( hi - lo );
         const fp64 flat   = within > 1e-12 * scale ? within : 1e-12 * scale;
         bool       full   = false; // a cut was refused for the budget
-        uint32    *heap   = scratch.push_array<uint32>( nf );
         fp64      *depth  = scratch.push_array<fp64>( nf );
-        uint32     size   = 0;
+        typedef col::fixed_array<uint32> planes_left;
+        col::heap<uint32, hull_deepest, planes_left> heap(
+          planes_left( scratch, nf ), hull_deepest{ depth }
+        );
         for( uint32 f = 0; f < nf; ++f ) {
           const fp64 d = hull_crop_depth( h.normals[f], offsets[f], corners, ncorners, h.centroid );
           if( d > flat ) {
-            depth[f]     = d;
-            heap[size++] = f;
+            depth[f] = d;
+            heap.items.push( f );
           }
         }
-        for( uint32 i = size / 2; i-- > 0; ) {
-          hull_heap_down( heap, depth, size, i );
-        }
-        while( count < plane_room && size > 0 ) {
-          const uint32 top = heap[0];
+        heap.settle();
+        while( count < plane_room && heap.count() > 0 ) {
+          const uint32 top = heap.top();
           const fp64   d =
             hull_crop_depth( h.normals[top], offsets[top], corners, ncorners, h.centroid );
           if( d <= flat ) {
-            heap[0] = heap[--size];
-            hull_heap_down( heap, depth, size, 0 );
+            heap.pop();
             continue;
           }
           // the next largest bound: the larger of the top's children
           fp64 next_bound = -DBL_MAX;
-          if( size > 1 ) {
-            next_bound = depth[heap[1]];
+          if( heap.count() > 1 ) {
+            next_bound = depth[heap.items[1]];
           }
-          if( size > 2 && depth[heap[2]] > next_bound ) {
-            next_bound = depth[heap[2]];
+          if( heap.count() > 2 && depth[heap.items[2]] > next_bound ) {
+            next_bound = depth[heap.items[2]];
           }
           if( d < next_bound ) {
             depth[top] = d;
-            hull_heap_down( heap, depth, size, 0 );
+            heap.settle_top();
             continue;
           }
           normals[count] = h.normals[top];
@@ -33037,8 +33386,7 @@ namespace styx {
             full = true;
             break;
           }
-          heap[0] = heap[--size];
-          hull_heap_down( heap, depth, size, 0 );
+          heap.pop();
           ++count;
           ncorners = c;
           vec3 *t  = corners;
@@ -37412,6 +37760,13 @@ namespace styx {
         uint32 i;
       };
 
+      // By u, then v, then index.
+      struct hull_2d_order {
+        bool before( const hull_2d_item &a, const hull_2d_item &b ) const {
+          return a.u != b.u ? a.u < b.u : a.v != b.v ? a.v < b.v : a.i < b.i;
+        }
+      };
+
       // The convex hull of n points in the plane, counter-clockwise from the lowest u, then v, into
       // hu and hv, with the points' indices in hi unless it is null; its count. work has room for
       // 3 n items.
@@ -37431,15 +37786,9 @@ namespace styx {
         // Sorted by u, then v, as values with their index (no indirection in the sort).
         hull_2d_item *sorted = work, *out = work + n;
         for( uint32 i = 0; i < n; ++i ) {
-          const hull_2d_item t = { u[i], v[i], i };
-          uint32             j = i;
-          while( j > 0 && ( sorted[j - 1].u > t.u ||
-                            ( sorted[j - 1].u == t.u && sorted[j - 1].v > t.v ) ) ) {
-            sorted[j] = sorted[j - 1];
-            --j;
-          }
-          sorted[j] = t;
+          sorted[i] = hull_2d_item{ u[i], v[i], i };
         }
+        algo::quick_sort( sorted, n, hull_2d_order() );
         uint32 k = 0;
         for( int pass = 0; pass < 2; ++pass ) {
           const uint32 base = k;

@@ -12,6 +12,7 @@
 //   fixed_array<T>    an array whose capacity is given when it is made
 //   block_array<T>    an array that grows in fixed blocks behind a directory
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
+//   heap<T, Order>    a binary heap on one of the arrays: the item that comes first at the top
 //   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
 //   ring_buffer<T>    slots of a power-of-two count, indexed by a position that wraps around
 //   fifo_queue<T>     first in, first out, on a ring_buffer
@@ -23,6 +24,7 @@
 #include "../types/types.h"
 
 #include "array.h"
+#include "heap.h"
 #include "layout.h"
 #include "map.h"
 #include "ring.h"

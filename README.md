@@ -32,8 +32,8 @@ part needs, so code that wants the arenas or the vectors alone doesn't compile t
 | `styx_util.h` | random numbers, the timer, CPU detection | types, os, util |
 | `styx_vecmath.h` | vectors, quaternions, matrices, trigonometry | types, base, vecmath |
 | `styx_batch.h` | the SIMD scans over arrays | types, base, vecmath, batch |
-| `styx_algo.h` | algorithms on indices, keys and graphs (union-find, grouping by key) | types, base, os, memory, collections, algo |
-| `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, vecmath, batch, algo, geometric |
+| `styx_algo.h` | algorithms on indices, keys and graphs (union-find, grouping by key, sorts) | types, base, os, memory, collections, util, algo |
+| `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, util, vecmath, batch, algo, geometric |
 
 The layers are styx's parts in the order they build on each other. types are the number types
 (int8 to uint64 of exactly their width, usize, isize, uintptr, fp32, fp64) and base the compiler
@@ -570,6 +570,7 @@ template <class T, usize BlockBytes = 4096> struct block_array; // grows in bloc
 struct str_slice { const char *data; usize size; };          // a view of text
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
+template <class T, class Order, class Array> struct heap;            // first by an order at the top
 template <class K, class V, usize EntriesPerBlock = 256> class hash_map;
 template <class T> struct ring_buffer;                              // index wraps around
 template <class T> struct fifo_queue;                               // first in, first out
@@ -720,6 +721,19 @@ is in [benchmarks/simulation](benchmarks/simulation/README.md#the-map-simulation
 and iteration is 3-5 times faster in cache and far more beyond it, where the std map follows a
 list of nodes scattered through memory.
 
+A `heap<T, Order>` keeps the item that comes first at the top, for work taken best first. The order
+is a struct with `before( a, b )`; the items sit in a `block_array`, or in a `fixed_array` given as
+the third parameter:
+
+```cpp
+struct furthest {
+  bool before( const candidate &a, const candidate &b ) const { return a.dist > b.dist; }
+};
+col::heap<candidate, furthest> h{ col::block_array<candidate>( arena ) };
+h.push( c );
+const candidate best = h.pop(); // the furthest one
+```
+
 **Moving.** The arrays, the map and the builder can be moved, so a function can build one and return it;
 the source is left empty, and no element moves, since they live in the arena. They can't be
 copied: two would push into one buffer. Each holds an `arena_ref`, so, like any ref, it must not
@@ -763,6 +777,30 @@ algo::key_groups g = algo::group_by_key( { keys, 5 }, 3, scratch );
 Items of one group keep their order, so `index` is also the items sorted by key. `edges_by_node`
 does the same for the edges of a graph, each listed at both its ends: a body's contacts, or a
 vertex's edges.
+
+There are four sorts, by what is known of the items:
+
+| | for | equal items keep their order | memory |
+|---|---|---|---|
+| `insertion_sort` | items almost in order already, or few of them | yes | none |
+| `quick_sort` | anything else, by any comparison | no | none |
+| `radix_sort` | many items by a number, in linear time | yes | a copy of the items, given back |
+| `radix_sort_in_place` | the same with no memory to spare | no | none |
+
+```cpp
+struct by_distance {
+  const fp64 *distance;
+  bool   before( uint32 a, uint32 b ) const { return distance[a] < distance[b]; } // to compare
+  uint64 key( uint32 i ) const { return algo::radix_key( distance[i] ); }         // to sort by
+};
+algo::quick_sort( indices, count, by_distance{ distance } );
+algo::radix_sort( indices, count, by_distance{ distance }, scratch );
+```
+
+`quick_sort` picks its pivots at random, so no usual order of the input makes it slow. The generator
+is its last parameter; the default starts the same every time, so the result is the same on every
+machine. `radix_key` turns a
+float into a whole number that sorts the same way.
 
 ## Shapes
 
@@ -1937,12 +1975,12 @@ src/
                       own copies)
     helpers/          the arenas' shared internals, namespace styx::mem::helpers
   collections/        views, arrays, the hash map, text and the string builder on the arenas,
-                      namespace styx::col (slice.h, array.h, map.h, str.h, string_builder.h;
+                      namespace styx::col (slice.h, array.h, heap.h, map.h, str.h, string_builder.h;
                       collections.h includes them all)
     helpers/          their shared internals, namespace styx::col::helpers
   algo/               algorithms on indices, keys and graphs, their results in arrays from an
-                      arena, namespace styx::algo (disjoint_sets.h, key_groups.h; algo.h
-                      includes them all)
+                      arena, namespace styx::algo (disjoint_sets.h, key_groups.h, sort.h;
+                      algo.h includes them all)
   os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
                       (memory.h, clock.h; os.h includes both; helpers/win32.h declares
                       the Win32 calls instead of including windows.h)

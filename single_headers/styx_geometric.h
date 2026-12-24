@@ -1,7 +1,7 @@
 #pragma once
 // styx_geometric.h: generated from src/ by tools/single_header.py; edit src/, not this file.
 // Any mix of styx's single headers can be included together.
-// Layers: types, base, os, memory, collections, vecmath, batch, algo, geometric.
+// Layers: types, base, os, memory, collections, util, vecmath, batch, algo, geometric.
 
 // STYX_INCLUDE_WINDOWS_H: include the real <windows.h> before any of styx, as code that includes
 // it first would (see os/helpers/win32.h). styx's tests define it.
@@ -4021,6 +4021,7 @@ namespace styx {
 //   fixed_array<T>    an array whose capacity is given when it is made
 //   block_array<T>    an array that grows in fixed blocks behind a directory
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
+//   heap<T, Order>    a binary heap on one of the arrays: the item that comes first at the top
 //   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
 //   ring_buffer<T>    slots of a power-of-two count, indexed by a position that wraps around
 //   fifo_queue<T>     first in, first out, on a ring_buffer
@@ -4476,6 +4477,120 @@ namespace styx {
     template <class T> slice<const T> view( const mem::typed_growing_arena<T> &a ) {
       return slice<const T>{ a.data(), a.count() };
     }
+  } // namespace col
+} // namespace styx
+#include <utility>
+
+#include <cstddef>
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // A heap in items[0 .. count): entry i's children are 2 i + 1 and 2 i + 2, and none comes
+      // before its parent. Items is anything with operator[]: a pointer or an array. The moved
+      // entry is held back and written once, at its place.
+
+      // Entry i down to its place, below every child that comes before it.
+      template <class T, class Items, class Order>
+      void sift_down( Items &items, usize i, usize count, const Order &order ) {
+        const T moved = items[i];
+        for( ;; ) {
+          usize c = 2 * i + 1;
+          if( c >= count ) {
+            break;
+          }
+          if( c + 1 < count && order.before( items[c + 1], items[c] ) ) {
+            ++c;
+          }
+          if( !order.before( items[c], moved ) ) {
+            break;
+          }
+          items[i] = items[c];
+          i        = c;
+        }
+        items[i] = moved;
+      }
+
+      // Entry i up to its place, above every parent it comes before.
+      template <class T, class Items, class Order>
+      void sift_up( Items &items, usize i, const Order &order ) {
+        const T moved = items[i];
+        while( i > 0 ) {
+          const usize up = ( i - 1 ) / 2;
+          if( !order.before( moved, items[up] ) ) {
+            break;
+          }
+          items[i] = items[up];
+          i        = up;
+        }
+        items[i] = moved;
+      }
+
+      // Any entries made a heap, in time linear in their count.
+      template <class T, class Items, class Order>
+      void make_heap( Items &items, usize count, const Order &order ) {
+        for( usize i = count / 2; i-- > 0; ) {
+          sift_down<T>( items, i, count, order );
+        }
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // A binary heap: the item that comes first by `order` is always at the top, and pushing or
+    // popping one takes about log2 n steps. For work taken best first: the face with the furthest
+    // point, the next event.
+    //
+    // Order says which of two items comes first, so the caller chooses what the top is:
+    //
+    //   struct furthest {
+    //     bool before( const candidate &a, const candidate &b ) const { return a.dist > b.dist; }
+    //   };
+    //   col::heap<candidate, furthest> h( col::block_array<candidate>( arena ) );
+    //   h.push( c );
+    //   const candidate best = h.pop();
+    //
+    // before() must be false for two equal items. An Order may hold what it compares by, such as a
+    // pointer to the keys of items that are indices. Which of several equal items comes out first
+    // depends on the order of the pushes, but is the same every time.
+    //
+    // The items sit in `items`, a block_array that grows or a fixed_array of a known capacity.
+    // Both fields are public: items can be pushed into it directly, or their keys changed, with
+    // settle() after.
+    template <class T, class Order, class Array = block_array<T>> struct heap {
+      Array items; // items[0] is the top
+      Order order;
+
+      explicit heap( Array &&empty, const Order &by = Order() )
+      : items( std::move( empty ) ), order( by ) {}
+
+      usize    count() const { return items.count; }
+      const T &top() const { return items[0]; }
+
+      void push( const T &value ) {
+        items.push( value );
+        helpers::sift_up<T>( items, items.count - 1, order );
+      }
+
+      // Takes the top out and returns it. The heap must not be empty.
+      T pop() {
+        const T first = items[0], last = items[items.count - 1];
+        items.pop();
+        if( items.count > 0 ) {
+          items[0] = last;
+          helpers::sift_down<T>( items, 0, items.count, order );
+        }
+        return first;
+      }
+
+      // The top moved down to its place, after its key changed to one that comes later.
+      void settle_top() { helpers::sift_down<T>( items, 0, items.count, order ); }
+
+      // Every item put in place, after any change: cheaper than pushing them one by one.
+      void settle() { helpers::make_heap<T>( items, items.count, order ); }
+    };
   } // namespace col
 } // namespace styx
 #include <cstddef>
@@ -6127,6 +6242,479 @@ namespace styx {
 } // namespace styx
 
 #endif // STYX_LAYER_COLLECTIONS
+
+#ifndef STYX_LAYER_UTIL
+#define STYX_LAYER_UTIL
+#include <utility>
+
+
+namespace styx {
+  // Random number generators, made to be fast and good enough for tests, simulations and games;
+  // not for cryptography. Two families with the same interface:
+  //
+  //   xor_shift::Rng32   4 bytes of state, period 2^32 - 1
+  //   xor_shift::Rng64   8 bytes,          period 2^64 - 1
+  //   split_mix::Rng32   8 bytes,          period 2^64
+  //   split_mix::Rng64   8 bytes,          period 2^64
+  //
+  // The seed picks the start; any seed will do, 0 too, and seeds next to each other (1, 2, 3)
+  // give unrelated numbers.
+  //
+  //   next()                 the next 32 or 64 random bits
+  //   frand(), drand()       a number in [0, 1), in steps of 2^-24 (frand) and of 2^-53, or 2^-32
+  //                          from an Rng32 (drand)
+  //   frand( lower, upper )  the same between lower and upper; rounding may give upper itself
+  //
+  // Which one: split_mix is as fast or faster wherever the compiler can work on several numbers at
+  // once, since its state only counts. xor_shift::Rng32 is the smallest, but never repeats a
+  // number within its period, which 32 random bits would do now and then, and the lowest bits of
+  // xor_shift's next() are weaker than the others (linear in the state; frand and drand are led by
+  // the high ones).
+
+  namespace split_mix {
+    // The high half of Rng64's numbers.
+    struct Rng32 {
+      uint64 state;
+
+      explicit Rng32( uint32 seed );
+      void   reseed( uint32 seed );
+      uint32 next();
+      fp32   frand();
+      fp64   drand();
+      fp32   frand( fp32 lower, fp32 upper );
+      fp64   drand( fp64 lower, fp64 upper );
+    };
+
+    // splitmix64: the state counts in steps of an odd constant, so it passes every value once, and
+    // each number is the count scrambled.
+    struct Rng64 {
+      uint64 state;
+
+      explicit Rng64( uint64 seed );
+      void   reseed( uint64 seed );
+      uint64 next();
+      fp32   frand();
+      fp64   drand();
+      fp32   frand( fp32 lower, fp32 upper );
+      fp64   drand( fp64 lower, fp64 upper );
+    };
+  } // namespace split_mix
+
+  namespace xor_shift {
+    // The state goes through three shifts, whose period is full (every value but 0), and each
+    // number is the state times a constant. The product must not become the state: that splits
+    // the period into many shorter ones.
+    struct Rng32 {
+      uint32 state; // never 0, where it would stay
+
+      explicit Rng32( uint32 seed );
+      void   reseed( uint32 seed );
+      uint32 next();
+      fp32   frand();
+      fp64   drand();
+      fp32   frand( fp32 lower, fp32 upper );
+      fp64   drand( fp64 lower, fp64 upper );
+    };
+
+    struct Rng64 {
+      uint64 state; // never 0
+
+      explicit Rng64( uint64 seed );
+      void   reseed( uint64 seed );
+      uint64 next();
+      fp32   frand();
+      fp64   drand();
+      fp32   frand( fp32 lower, fp32 upper );
+      fp64   drand( fp64 lower, fp64 upper );
+    };
+  } // namespace xor_shift
+} // namespace styx
+
+
+namespace styx {
+  namespace split_mix {
+    namespace helpers {
+      constexpr uint64 step = 0x9E3779B97F4A7C15; // 2^64 over the golden ratio, odd
+
+      // splitmix64's scrambling: one-to-one, and every bit of z reaches all bits of the result.
+      inline uint64 scramble( uint64 z ) {
+        z = ( z ^ ( z >> 30 ) ) * 0xBF58476D1CE4E5B9;
+        z = ( z ^ ( z >> 27 ) ) * 0x94D049BB133111EB;
+        return z ^ ( z >> 31 );
+      }
+
+      // The high bits of a number as a fraction in [0, 1). They go through signed integers, which
+      // convert in one instruction at every CPU level, and are exact, so 1 never comes out.
+      inline fp32 unit_fp32( uint32 bits ) { return fp32( int32( bits >> 8 ) ) * 0x1p-24f; }
+      inline fp32 unit_fp32( uint64 bits ) { return fp32( int32( bits >> 40 ) ) * 0x1p-24f; }
+      inline fp64 unit_fp64( uint32 bits ) { return fp64( int64( bits ) ) * 0x1p-32; }
+      inline fp64 unit_fp64( uint64 bits ) { return fp64( int64( bits >> 11 ) ) * 0x1p-53; }
+    } // namespace helpers
+
+    inline uint32 Rng32::next() {
+      state += helpers::step;
+      return uint32( helpers::scramble( state ) >> 32 );
+    }
+    inline uint64 Rng64::next() {
+      state += helpers::step;
+      return helpers::scramble( state );
+    }
+
+    inline Rng32::Rng32( uint32 seed ) { reseed( seed ); }
+    inline void Rng32::reseed( uint32 seed ) { state = seed; }
+    inline fp32 Rng32::frand() { return helpers::unit_fp32( next() ); }
+    inline fp64 Rng32::drand() { return helpers::unit_fp64( next() ); }
+    inline fp32 Rng32::frand( fp32 lower, fp32 upper ) {
+      const fp32 range  = upper - lower;
+      const fp32 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+    inline fp64 Rng32::drand( fp64 lower, fp64 upper ) {
+      const fp64 range  = upper - lower;
+      const fp64 scaled = drand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+
+    inline Rng64::Rng64( uint64 seed ) { reseed( seed ); }
+    inline void Rng64::reseed( uint64 seed ) { state = seed; }
+    inline fp32 Rng64::frand() { return helpers::unit_fp32( next() ); }
+    inline fp64 Rng64::drand() { return helpers::unit_fp64( next() ); }
+    inline fp32 Rng64::frand( fp32 lower, fp32 upper ) {
+      const fp32 range  = upper - lower;
+      const fp32 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+    inline fp64 Rng64::drand( fp64 lower, fp64 upper ) {
+      const fp64 range  = upper - lower;
+      const fp64 scaled = drand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+  } // namespace split_mix
+
+  namespace xor_shift {
+    namespace helpers {
+      // One step of the state. The period of the shifts is full: test/random_test.h checks it.
+      inline uint32 shift_step( uint32 state ) {
+        state ^= state << 3;
+        state ^= state >> 13;
+        state ^= state << 7;
+        return state;
+      }
+      inline uint64 shift_step( uint64 state ) {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        return state;
+      }
+
+      // The state for a seed: scrambled, so that seeds next to each other start far apart, and
+      // not 0.
+      inline uint64 seed_state( uint64 seed ) {
+        const uint64 s = split_mix::helpers::scramble( seed + split_mix::helpers::step );
+        return s != 0 ? s : split_mix::helpers::step;
+      }
+      inline uint32 seed_state( uint32 seed ) {
+        const uint32 s = uint32( seed_state( uint64( seed ) ) >> 32 );
+        return s != 0 ? s : uint32( split_mix::helpers::step >> 32 );
+      }
+    } // namespace helpers
+
+    inline uint32 Rng32::next() {
+      state = helpers::shift_step( state );
+      return state * uint32( 0x69069 );
+    }
+    inline uint64 Rng64::next() {
+      state = helpers::shift_step( state );
+      return state * uint64( 0x2545F4914F6CDD1D );
+    }
+
+    inline Rng32::Rng32( uint32 seed ) { reseed( seed ); }
+    inline void Rng32::reseed( uint32 seed ) { state = helpers::seed_state( seed ); }
+    inline fp32 Rng32::frand() { return split_mix::helpers::unit_fp32( next() ); }
+    inline fp64 Rng32::drand() { return split_mix::helpers::unit_fp64( next() ); }
+    inline fp32 Rng32::frand( fp32 lower, fp32 upper ) {
+      const fp32 range  = upper - lower;
+      const fp32 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+    inline fp64 Rng32::drand( fp64 lower, fp64 upper ) {
+      const fp64 range  = upper - lower;
+      const fp64 scaled = drand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+
+    inline Rng64::Rng64( uint64 seed ) { reseed( seed ); }
+    inline void Rng64::reseed( uint64 seed ) { state = helpers::seed_state( seed ); }
+    inline fp32 Rng64::frand() { return split_mix::helpers::unit_fp32( next() ); }
+    inline fp64 Rng64::drand() { return split_mix::helpers::unit_fp64( next() ); }
+    inline fp32 Rng64::frand( fp32 lower, fp32 upper ) {
+      const fp32 range  = upper - lower;
+      const fp32 scaled = frand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+    inline fp64 Rng64::drand( fp64 lower, fp64 upper ) {
+      const fp64 range  = upper - lower;
+      const fp64 scaled = drand() * range; // own statement: clang doesn't fuse it into the add
+      return scaled + lower;
+    }
+  } // namespace xor_shift
+} // namespace styx
+
+
+namespace styx {
+  namespace timer {
+    // Elapsed time in seconds, over the OS's monotonic clock (styx::os::ticks). tick() returns
+    // the seconds since construction or since the previous tick().
+    struct Timer {
+      Timer();
+      fp64  tick();
+      fp64  s_freq;
+      int64 last;
+    };
+  } // namespace timer
+} // namespace styx
+
+
+namespace styx {
+  namespace timer {
+    inline Timer::Timer() : s_freq( os::tick_seconds() ), last( os::ticks() ) {}
+
+    inline fp64 Timer::tick() {
+      const int64 now     = os::ticks();
+      const int64 elapsed = now - last;
+      last                = now;
+      return elapsed * s_freq;
+    }
+  } // namespace timer
+} // namespace styx
+
+#include <cstdio>
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
+
+
+#ifndef _XCR_XFEATURE_ENABLED_MASK
+#define _XCR_XFEATURE_ENABLED_MASK 0
+#endif
+
+// CPUID and XGETBV for runtime feature detection. MSVC has intrinsics for both. clang and gcc
+// use <cpuid.h> and inline asm instead, because their _xgetbv intrinsic only compiles when the
+// target already enables xsave (e.g. -march=native), which a generic x86-64 build does not.
+// The four registers CPUID returns.
+struct cpuid_res {
+  int eax, ebx, ecx, edx;
+};
+
+#if defined( _MSC_VER ) && !defined( __clang__ )
+inline cpuid_res styx_cpuid( int leaf ) {
+  int r[4]; // the intrinsic itself writes into an array
+  __cpuidex( r, leaf, 0 );
+  cpuid_res res = { r[0], r[1], r[2], r[3] };
+  return res;
+}
+inline unsigned long long styx_xgetbv( unsigned int xcr ) { return _xgetbv( xcr ); }
+#else
+inline cpuid_res styx_cpuid( int leaf ) {
+  unsigned int a, b, c, d; // __cpuid_count is a macro that assigns to its last 4 arguments
+  __cpuid_count( (unsigned int)leaf, 0, a, b, c, d );
+  cpuid_res res = { (int)a, (int)b, (int)c, (int)d };
+  return res;
+}
+inline unsigned long long styx_xgetbv( unsigned int xcr ) {
+  unsigned int lo, hi;
+  __asm__ volatile( "xgetbv" : "=a"( lo ), "=d"( hi ) : "c"( xcr ) );
+  return ( (unsigned long long)hi << 32 ) | lo;
+}
+#endif
+
+
+struct cpuinfo {
+  //  Misc.
+  bool MMX;
+  bool x64;
+  bool ABM; // Advanced Bit Manipulation
+  bool RDRAND;
+  bool BMI1;
+  bool BMI2;
+  bool ADX;
+  bool PREFETCHWT1;
+
+
+  //  SIMD: 128-bit
+  bool SSE;
+  bool SSE2;
+  bool SSE3;
+  bool SSSE3;
+  bool SSE41;
+  bool SSE42;
+  bool SSE4a;
+  bool AES;
+  bool SHA;
+
+
+  //  SIMD: 256-bit
+  bool AVX;
+  bool XOP;
+  bool FMA3;
+  bool FMA4;
+  bool AVX2;
+
+
+  //  SIMD: 512-bit
+  bool AVX512F;    //  AVX512 Foundation
+  bool AVX512CD;   //  AVX512 Conflict Detection
+  bool AVX512PF;   //  AVX512 Prefetch
+  bool AVX512ER;   //  AVX512 Exponential + Reciprocal
+  bool AVX512VL;   //  AVX512 Vector Length Extensions
+  bool AVX512BW;   //  AVX512 Byte + Word
+  bool AVX512DQ;   //  AVX512 Doubleword + Quadword
+  bool AVX512IFMA; //  AVX512 Integer 52-bit Fused Multiply-Add
+  bool AVX512VBMI; //  AVX512 Vector Byte Manipulation Instructions
+
+
+  cpuinfo() {
+    cpuid_res info = styx_cpuid( 0 );
+    int       nIds = info.eax;
+
+    info            = styx_cpuid( 0x80000000 );
+    unsigned nExIds = info.eax;
+
+    //  Detect Features
+    if( nIds >= 0x00000001 ) {
+      info = styx_cpuid( 0x00000001 );
+      MMX  = ( info.edx & ( (int)1 << 23 ) ) != 0;
+      SSE  = ( info.edx & ( (int)1 << 25 ) ) != 0;
+      SSE2 = ( info.edx & ( (int)1 << 26 ) ) != 0;
+      SSE3 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
+
+      SSSE3 = ( info.ecx & ( (int)1 << 9 ) ) != 0;
+      SSE41 = ( info.ecx & ( (int)1 << 19 ) ) != 0;
+      SSE42 = ( info.ecx & ( (int)1 << 20 ) ) != 0;
+      AES   = ( info.ecx & ( (int)1 << 25 ) ) != 0;
+
+      AVX  = ( info.ecx & ( (int)1 << 28 ) ) != 0;
+      FMA3 = ( info.ecx & ( (int)1 << 12 ) ) != 0;
+
+      RDRAND = ( info.ecx & ( (int)1 << 30 ) ) != 0;
+    }
+    if( nIds >= 0x00000007 ) {
+      info = styx_cpuid( 0x00000007 );
+      AVX2 = ( info.ebx & ( (int)1 << 5 ) ) != 0;
+
+      BMI1        = ( info.ebx & ( (int)1 << 3 ) ) != 0;
+      BMI2        = ( info.ebx & ( (int)1 << 8 ) ) != 0;
+      ADX         = ( info.ebx & ( (int)1 << 19 ) ) != 0;
+      SHA         = ( info.ebx & ( (int)1 << 29 ) ) != 0;
+      PREFETCHWT1 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
+
+      AVX512F    = ( info.ebx & ( (int)1 << 16 ) ) != 0;
+      AVX512CD   = ( info.ebx & ( (int)1 << 28 ) ) != 0;
+      AVX512PF   = ( info.ebx & ( (int)1 << 26 ) ) != 0;
+      AVX512ER   = ( info.ebx & ( (int)1 << 27 ) ) != 0;
+      AVX512VL   = ( info.ebx & ( (int)1 << 31 ) ) != 0;
+      AVX512BW   = ( info.ebx & ( (int)1 << 30 ) ) != 0;
+      AVX512DQ   = ( info.ebx & ( (int)1 << 17 ) ) != 0;
+      AVX512IFMA = ( info.ebx & ( (int)1 << 21 ) ) != 0;
+      AVX512VBMI = ( info.ecx & ( (int)1 << 1 ) ) != 0;
+    }
+    if( nExIds >= 0x80000001 ) {
+      info  = styx_cpuid( 0x80000001 );
+      x64   = ( info.edx & ( (int)1 << 29 ) ) != 0;
+      ABM   = ( info.ecx & ( (int)1 << 5 ) ) != 0;
+      SSE4a = ( info.ecx & ( (int)1 << 6 ) ) != 0;
+      FMA4  = ( info.ecx & ( (int)1 << 16 ) ) != 0;
+      XOP   = ( info.ecx & ( (int)1 << 11 ) ) != 0;
+    }
+    bool avx_256_sup = false;
+    bool avx_512_sup = false;
+
+    // Checking for AVX requires 3 things:
+    // 1) CPUID indicates that the OS uses XSAVE and XRSTORE
+    //     instructions (allowing saving YMM registers on context
+    //     switch)
+    // 2) CPUID indicates support for AVX
+    // 3) XGETBV indicates the AVX registers will be saved and
+    //     restored on context switch
+    //
+    // Note that XGETBV is only available on 686 or later CPUs, so
+    // the instruction needs to be conditionally run.
+    cpuid_res cpuInfo             = styx_cpuid( 1 );
+    bool      osUsesXSAVE_XRSTORE = cpuInfo.ecx & ( 1 << 27 ) || false;
+    if( osUsesXSAVE_XRSTORE ) {
+      // Check if the OS will save the YMM registers
+      unsigned long long xcrFeatureMask = styx_xgetbv( _XCR_XFEATURE_ENABLED_MASK );
+      avx_256_sup                       = ( xcrFeatureMask & 0x6 ) || false;
+      avx_512_sup                       = ( xcrFeatureMask & 0xe6 ) || false;
+    }
+    AVX  = AVX && avx_256_sup;
+    AVX2 = AVX2 && avx_256_sup;
+
+    AVX512F    = AVX512F && avx_512_sup;
+    AVX512CD   = AVX512CD && avx_512_sup;
+    AVX512PF   = AVX512PF && avx_512_sup;
+    AVX512ER   = AVX512ER && avx_512_sup;
+    AVX512VL   = AVX512VL && avx_512_sup;
+    AVX512BW   = AVX512BW && avx_512_sup;
+    AVX512DQ   = AVX512DQ && avx_512_sup;
+    AVX512IFMA = AVX512IFMA && avx_512_sup;
+    AVX512VBMI = AVX512VBMI && avx_512_sup;
+  }
+
+  void print_support() const {
+    printf( "MMX          = %s\n", MMX ? "true" : "false" );
+    printf( "x64          = %s\n", x64 ? "true" : "false" );
+    printf( "ABM          = %s\n", ABM ? "true" : "false" );
+    printf( "RDRAND       = %s\n", RDRAND ? "true" : "false" );
+    printf( "BMI1         = %s\n", BMI1 ? "true" : "false" );
+    printf( "BMI2         = %s\n", BMI2 ? "true" : "false" );
+    printf( "ADX          = %s\n", ADX ? "true" : "false" );
+    printf( "PREFETCHWT1  = %s\n", PREFETCHWT1 ? "true" : "false" );
+
+    printf( "\nSIMD: 128-bit operations:\n" );
+    printf( "SSE          = %s\n", SSE ? "true" : "false" );
+    printf( "SSE2         = %s\n", SSE2 ? "true" : "false" );
+    printf( "SSE3         = %s\n", SSE3 ? "true" : "false" );
+    printf( "SSSE3        = %s\n", SSSE3 ? "true" : "false" );
+    printf( "SSE41        = %s\n", SSE41 ? "true" : "false" );
+    printf( "SSE42        = %s\n", SSE42 ? "true" : "false" );
+    printf( "SSE4a        = %s\n", SSE4a ? "true" : "false" );
+    printf( "AES          = %s\n", AES ? "true" : "false" );
+    printf( "SHA          = %s\n", SHA ? "true" : "false" );
+
+    printf( "\nSIMD: 256-bit operations:\n" );
+    printf( "AVX          = %s\n", AVX ? "true" : "false" );
+    printf( "XOP          = %s\n", XOP ? "true" : "false" );
+    printf( "FMA3         = %s\n", FMA3 ? "true" : "false" );
+    printf( "FMA4         = %s\n", FMA4 ? "true" : "false" );
+    printf( "AVX2         = %s\n", AVX2 ? "true" : "false" );
+
+    printf( "\nSIMD: 512-bit operations:\n" );
+    printf( "AVX512F      = %s\n", AVX512F ? "true" : "false" );
+    printf( "AVX512CD     = %s\n", AVX512CD ? "true" : "false" );
+    printf( "AVX512PF     = %s\n", AVX512PF ? "true" : "false" );
+    printf( "AVX512ER     = %s\n", AVX512ER ? "true" : "false" );
+    printf( "AVX512VL     = %s\n", AVX512VL ? "true" : "false" );
+    printf( "AVX512BW     = %s\n", AVX512BW ? "true" : "false" );
+    printf( "AVX512DQ     = %s\n", AVX512DQ ? "true" : "false" );
+    printf( "AVX512IFMA   = %s\n", AVX512IFMA ? "true" : "false" );
+    printf( "AVX512VBMI   = %s\n", AVX512VBMI ? "true" : "false" );
+  }
+};
+
+namespace styx {
+  namespace util {
+    template <class T> void swap( T &a, T &b ) {
+      T tmp( std::move( a ) );
+      a = std::move( b );
+      b = std::move( tmp );
+    }
+  } // namespace util
+} // namespace styx
+
+#endif // STYX_LAYER_UTIL
 
 #ifndef STYX_LAYER_VECMATH
 #define STYX_LAYER_VECMATH
@@ -23307,6 +23895,8 @@ namespace styx {
 //
 //   disjoint_sets   union-find: which elements are connected, by pairs joined one at a time
 //   key_groups      items grouped or sorted by a small key, and the edges at each node of a graph
+//   insertion_sort, quick_sort, radix_sort, radix_sort_in_place
+//                   for items almost in order, in any order, and many of them by a number
 
 
 namespace styx {
@@ -23483,6 +24073,306 @@ namespace styx {
         }
       }
       return { { counts.data, counts.count - 1 }, index };
+    }
+  } // namespace algo
+} // namespace styx
+
+namespace styx {
+  namespace algo {
+    // Sorts, by what is known of the items:
+    //
+    //   insertion_sort        almost in order already, or few items (up to about 30)
+    //   quick_sort            anything else, by any comparison
+    //   radix_sort            many items by a number: time linear in the count
+    //   radix_sort_in_place   the same with no memory to spare
+    //
+    // For whole numbers below a small bound, group_by_key is a counting sort that also gives where
+    // each key starts. Only radix_sort takes memory, and gives it back.
+    //
+    // The first two compare items through a struct that the caller gives:
+    //
+    //   struct by_distance {
+    //     const fp64 *distance;
+    //     bool before( uint32 a, uint32 b ) const {
+    //       return distance[a] != distance[b] ? distance[a] < distance[b] : a < b;
+    //     }
+    //   };
+    //   algo::quick_sort( indices, count, by_distance{ distance } );
+    //
+    // before() must be false for two equal items, and no key may be NaN. All of them do the
+    // same steps on every machine, so the result is the same everywhere.
+
+    // Moves each item back past those it comes before. Linear when every item is close to its
+    // place, but quadratic for many items in no order. Equal items keep their order.
+    template <class T, class Order>
+    void insertion_sort( T *items, usize count, const Order &order );
+
+    // About n log2 n steps on average, in whatever order the items come: each pivot is the middle
+    // one of three picked by `random`, whose default starts the same every time, so runs repeat
+    // exactly. Short pieces go to insertion_sort. Equal items don't keep their order, so end the
+    // comparison with something that tells them apart where it matters, as the index above.
+    template <class T, class Order>
+    void quick_sort(
+      T *items, usize count, const Order &order, split_mix::Rng64 random = split_mix::Rng64( 1 )
+    );
+
+    // Sorts by a uint32 or uint64 key of each item, 8 bits at a time; equal keys keep their order:
+    //
+    //   struct distance_key {
+    //     const fp64 *distance;
+    //     uint64 key( uint32 i ) const { return algo::radix_key( distance[i] ); }
+    //   };
+    //   algo::radix_sort( indices, count, distance_key{ distance }, scratch );
+    //
+    // Only the bits from the lowest to the highest in which the keys differ count, so keys in a
+    // narrow range are cheaper. The key is asked for once per item and 8 bits, so keep it in the
+    // item where there are many. scratch holds a copy of the items while it runs.
+    //
+    // Items of 16 bytes by a random fp64, against quick_sort: 1.3 times as fast for 64 items, 4
+    // times for 1,000 and 7 for a million; a random uint32 in 8 bytes, 2.4, 9 and 19 times. Nearly
+    // in order, quick_sort is faster up to a few hundred (Zen 5, v3, clang).
+    template <class T, class ByKey>
+    void radix_sort( T *items, usize count, const ByKey &by, mem::arena_ref scratch );
+
+    // The same with no memory but up to 32 KB of stack, highest digit first: equal keys don't keep
+    // their order, and it takes 2 to 6 times as long as radix_sort from a few hundred items on.
+    // From about 1,000 items it is about twice as fast as quick_sort.
+    template <class T, class ByKey>
+    void radix_sort_in_place( T *items, usize count, const ByKey &by );
+
+    // A float as a whole number that sorts the same way, for the radix sorts: negative numbers
+    // first, and -0 just before 0.
+    uint32 radix_key( fp32 v );
+    uint64 radix_key( fp64 v );
+  } // namespace algo
+} // namespace styx
+
+
+namespace styx {
+  namespace algo {
+    template <class T, class Order>
+    void insertion_sort( T *items, usize count, const Order &order ) {
+      for( usize i = 1; i < count; ++i ) {
+        const T moved = items[i];
+        usize   j     = i;
+        while( j > 0 && order.before( moved, items[j - 1] ) ) {
+          items[j] = items[j - 1];
+          --j;
+        }
+        items[j] = moved;
+      }
+    }
+
+    namespace helpers {
+      // Pieces of at most this many items are sorted by insertion.
+      constexpr usize insertion_most = 32;
+
+      // The middle one of three items.
+      template <class T, class Order>
+      const T &middle_of( const T &a, const T &b, const T &c, const Order &order ) {
+        if( order.before( b, a ) ) {
+          return order.before( c, b ) ? b : order.before( c, a ) ? c : a;
+        }
+        return order.before( c, a ) ? a : order.before( c, b ) ? c : b;
+      }
+
+      template <class T, class Order>
+      void quick_sort_piece( T *items, usize count, const Order &order, split_mix::Rng64 &random ) {
+        while( count > insertion_most ) {
+          // Hoare's partition: items not after the pivot to the left, not before it to the right.
+          // Both scans stop at items equal to it, so many equal items still split in half.
+          // Picked one by one: compilers differ in the order they work out a call's arguments.
+          const usize a = usize( random.next() % count ), b = usize( random.next() % count );
+          const usize c     = usize( random.next() % count );
+          const T     pivot = middle_of( items[a], items[b], items[c], order );
+          isize       i = 0, j = isize( count ) - 1;
+          while( i <= j ) {
+            while( order.before( items[i], pivot ) ) {
+              ++i;
+            }
+            while( order.before( pivot, items[j] ) ) {
+              --j;
+            }
+            if( i <= j ) {
+              const T t  = items[i];
+              items[i++] = items[j];
+              items[j--] = t;
+            }
+          }
+          // the shorter piece by a call, the longer one here, so the calls nest log2 n deep
+          const usize left = usize( j + 1 ), right = count - usize( i );
+          if( left < right ) {
+            quick_sort_piece( items, left, order, random );
+            items += i;
+            count = right;
+          } else {
+            quick_sort_piece( items + i, right, order, random );
+            count = left;
+          }
+        }
+        insertion_sort( items, count, order );
+      }
+
+      template <class T, class ByKey> struct key_order {
+        const ByKey &by;
+        bool         before( const T &a, const T &b ) const { return by.key( a ) < by.key( b ); }
+      };
+
+      // In place, pieces of at most this many items are sorted by quick_sort: 256 buckets cost
+      // more.
+      constexpr usize quick_most = 256;
+
+      // Least digit first, over the bits in which the keys differ: each pass is a counting sort
+      // that keeps the order of the one before, from the items to the buffer and back.
+      template <class T, class ByKey, class Key>
+      void radix_sort_digits(
+        T *items, usize count, const ByKey &by, Key first, mem::arena_ref scratch
+      ) {
+        constexpr uint32 digit_bits = 8, buckets = 1u << digit_bits;
+        constexpr uint32 digits_most = ( 8 * sizeof( Key ) + digit_bits - 1 ) / digit_bits;
+        Key              differ      = 0;
+        for( usize i = 1; i < count; ++i ) {
+          differ = Key( differ | ( by.key( items[i] ) ^ first ) );
+        }
+        if( differ == 0 ) {
+          return;
+        }
+        uint32 lowest = 0, digits = 0;
+        while( ( ( differ >> lowest ) & 1 ) == 0 ) {
+          ++lowest;
+        }
+        for( Key left = Key( differ >> lowest ); left != 0; left = Key( left >> digit_bits ) ) {
+          ++digits;
+        }
+        usize place[digits_most][buckets] = {};
+        for( usize i = 0; i < count; ++i ) {
+          Key k = Key( by.key( items[i] ) >> lowest );
+          for( uint32 d = 0; d < digits; ++d ) {
+            ++place[d][k & ( buckets - 1 )];
+            k = Key( k >> digit_bits );
+          }
+        }
+        const usize mark = scratch.pos();
+        T          *from = items, *to = scratch.push_array<T>( count );
+        for( uint32 d = 0; d < digits; ++d ) {
+          usize       *next  = place[d];
+          const uint32 shift = lowest + d * digit_bits;
+          if( next[( first >> shift ) & ( buckets - 1 )] == count ) {
+            continue; // every key has this digit
+          }
+          usize at = 0;
+          for( uint32 b = 0; b < buckets; ++b ) {
+            const usize here = next[b];
+            next[b]          = at;
+            at += here;
+          }
+          for( usize i = 0; i < count; ++i ) {
+            to[next[( by.key( from[i] ) >> shift ) & ( buckets - 1 )]++] = from[i];
+          }
+          T *t = from;
+          from = to;
+          to   = t;
+        }
+        if( from != items ) {
+          for( usize i = 0; i < count; ++i ) {
+            items[i] = from[i];
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // Splits the items over 256 buckets by the highest 8 bits in which their keys differ, then
+      // sorts each bucket the same way. Each round settles 8 bits, so the calls nest at most
+      // sizeof( Key ) deep.
+      template <class T, class ByKey, class Key>
+      void radix_sort_buckets( T *items, usize count, const ByKey &by, Key first ) {
+        Key differ = 0;
+        for( usize i = 1; i < count; ++i ) {
+          differ = Key( differ | ( by.key( items[i] ) ^ first ) );
+        }
+        if( differ == 0 ) {
+          return;
+        }
+        uint32 shift = 0;
+        while( ( differ >> shift ) > 255 ) {
+          ++shift;
+        }
+        usize next[256] = {}, end[256]; // where each bucket's next item goes, and where it ends
+        for( usize i = 0; i < count; ++i ) {
+          ++next[( by.key( items[i] ) >> shift ) & 255];
+        }
+        usize at = 0;
+        for( uint32 b = 0; b < 256; ++b ) {
+          const usize here = next[b];
+          next[b]          = at;
+          at += here;
+          end[b] = at;
+        }
+        // Each item not in its bucket is taken out and put in the next place of its own, whose item
+        // is taken in turn, until one comes that belongs where the first was.
+        for( uint32 b = 0; b < 256; ++b ) {
+          while( next[b] < end[b] ) {
+            T      item = items[next[b]];
+            uint32 to   = uint32( ( by.key( item ) >> shift ) & 255 );
+            while( to != b ) {
+              const T taken     = items[next[to]];
+              items[next[to]++] = item;
+              item              = taken;
+              to                = uint32( ( by.key( item ) >> shift ) & 255 );
+            }
+            items[next[b]++] = item;
+          }
+        }
+        if( shift == 0 ) {
+          return;
+        }
+        usize begin = 0;
+        for( uint32 b = 0; b < 256; ++b ) {
+          const usize n = end[b] - begin;
+          if( n > quick_most ) {
+            radix_sort_buckets( items + begin, n, by, by.key( items[begin] ) );
+          } else if( n > 1 ) {
+            quick_sort( items + begin, n, key_order<T, ByKey>{ by } );
+          }
+          begin = end[b];
+        }
+      }
+    } // namespace helpers
+
+    template <class T, class Order>
+    void quick_sort( T *items, usize count, const Order &order, split_mix::Rng64 random ) {
+      helpers::quick_sort_piece( items, count, order, random );
+    }
+
+    template <class T, class ByKey>
+    void radix_sort( T *items, usize count, const ByKey &by, mem::arena_ref scratch ) {
+      if( count > helpers::insertion_most ) {
+        helpers::radix_sort_digits( items, count, by, by.key( items[0] ), scratch );
+      } else {
+        insertion_sort( items, count, helpers::key_order<T, ByKey>{ by } );
+      }
+    }
+
+    template <class T, class ByKey>
+    void radix_sort_in_place( T *items, usize count, const ByKey &by ) {
+      if( count > helpers::quick_most ) {
+        helpers::radix_sort_buckets( items, count, by, by.key( items[0] ) );
+      } else {
+        quick_sort( items, count, helpers::key_order<T, ByKey>{ by } );
+      }
+    }
+
+    // A positive float's bits already sort as it does, below all with the sign bit set; a negative
+    // one's sort backwards.
+    inline uint32 radix_key( fp32 v ) {
+      uint32 bits;
+      mem::copy( &bits, &v, sizeof bits );
+      return bits >> 31 ? ~bits : bits | 0x80000000u;
+    }
+    inline uint64 radix_key( fp64 v ) {
+      uint64 bits;
+      mem::copy( &bits, &v, sizeof bits );
+      return bits >> 63 ? ~bits : bits | 0x8000000000000000ull;
     }
   } // namespace algo
 } // namespace styx
@@ -27309,49 +28199,20 @@ namespace styx {
         return len_sqr( p - ( a + ab * t ) );
       }
 
-      // Sorts idx[0..n) by ( u[i], v[i] ) ascending, then index (heapsort: no recursion, no extra
-      // memory, the same order every time).
-      inline bool qh_less( const fp64 *u, const fp64 *v, uint32 a, uint32 b ) {
-        if( u[a] != u[b] ) {
-          return u[a] < u[b];
-        }
-        if( v[a] != v[b] ) {
-          return v[a] < v[b];
-        }
-        return a < b;
-      }
+      // Indices by ( u[i], v[i] ), then index.
+      struct qh_by_uv {
+        const fp64 *u, *v;
 
-      inline void qh_sift(
-        uint32 *idx, usize root, usize end, const fp64 *u, const fp64 *v
-      ) {
-        for( ;; ) {
-          usize child = 2 * root + 1;
-          if( child >= end ) {
-            return;
+        bool before( uint32 a, uint32 b ) const {
+          if( u[a] != u[b] ) {
+            return u[a] < u[b];
           }
-          if( child + 1 < end && qh_less( u, v, idx[child], idx[child + 1] ) ) {
-            ++child;
+          if( v[a] != v[b] ) {
+            return v[a] < v[b];
           }
-          if( !qh_less( u, v, idx[root], idx[child] ) ) {
-            return;
-          }
-          std::swap( idx[root], idx[child] );
-          root = child;
+          return a < b;
         }
-      }
-
-      inline void qh_sort( uint32 *idx, usize n, const fp64 *u, const fp64 *v ) {
-        if( n < 2 ) {
-          return;
-        }
-        for( usize start = n / 2; start-- > 0; ) {
-          qh_sift( idx, start, n, u, v );
-        }
-        for( usize end = n - 1; end > 0; --end ) {
-          std::swap( idx[0], idx[end] );
-          qh_sift( idx, 0, end, u, v );
-        }
-      }
+      };
 
       // How well a face's three corners define its plane: twice its area over its longest edge
       // squared, the sine of its smallest angle or more (0 for a sliver).
@@ -29059,7 +29920,7 @@ namespace styx {
           pw[i]  = dot( d, w );
           idx[i] = uint32( i );
         }
-        qh_sort( idx, n, pu, pw );
+        algo::quick_sort( idx, n, qh_by_uv{ pu, pw } );
 
         // Lower then upper chain, counter-clockwise seen from +nrm. A point that doesn't turn
         // left by more than eps (from the line through the last two) is dropped.
@@ -29932,44 +30793,15 @@ namespace styx {
         uint32 born;
       };
 
-      template <class Heap> void qh_heap_push( Heap &heap, const qh_waiting &w ) {
-        usize i = heap.count;
-        heap.push( w );
-        while( i > 0 ) {
-          const usize up = ( i - 1 ) / 2;
-          if( !( heap[up].dist < heap[i].dist ) ) {
-            break;
-          }
-          std::swap( heap[up], heap[i] );
-          i = up;
-        }
-      }
-
-      template <class Heap> qh_waiting qh_heap_pop( Heap &heap ) {
-        const qh_waiting top = heap[0];
-        heap[0]              = heap[heap.count - 1];
-        heap.pop();
-        const usize n = heap.count;
-        usize       i = 0;
-        for( ;; ) {
-          const usize l = 2 * i + 1, r = l + 1;
-          usize       b = i;
-          b                   = l < n && heap[b].dist < heap[l].dist ? l : b;
-          b                   = r < n && heap[b].dist < heap[r].dist ? r : b;
-          if( b == i ) {
-            break;
-          }
-          std::swap( heap[b], heap[i] );
-          i = b;
-        }
-        return top;
-      }
+      struct qh_furthest {
+        bool before( const qh_waiting &a, const qh_waiting &b ) const { return a.dist > b.dist; }
+      };
 
       template <class Mesh, class Heap> void qh_wait( const Mesh &m, uint32 f, Heap &heap ) {
         const fm_face &ff = m.faces[f];
         if( ff.bucket_count > 0 ) {
           const fp64 d = dot( ff.normal, m.points[ff.eye] ) - ff.offset;
-          qh_heap_push( heap, qh_waiting{ d, f, ff.born } );
+          heap.push( qh_waiting{ d, f, ff.born } );
         }
       }
 
@@ -29985,9 +30817,10 @@ namespace styx {
         Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
         const qh_target &out, mem::arena_ref scratch
       ) {
-        qh_point                          *taken = scratch.push_array<qh_point>( n );
-        col::block_array<qh_waiting, 1024> heap( scratch );
-        uint32                             faces = 0;
+        typedef col::block_array<qh_waiting, 1024> waiting;
+        qh_point *taken = scratch.push_array<qh_point>( n );
+        uint32    faces = 0;
+        col::heap<qh_waiting, qh_furthest, waiting> heap{ waiting( scratch ) };
         for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
@@ -29999,8 +30832,8 @@ namespace styx {
           out.vertex_limit == 0 ? 0 : ( out.vertex_limit < 4 ? 4 : out.vertex_limit );
         const uint32 face_limit =
           out.face_limit == 0 ? 0 : ( out.face_limit < 4 ? 4 : out.face_limit );
-        while( heap.count > 0 ) {
-          const qh_waiting w  = qh_heap_pop( heap );
+        while( heap.count() > 0 ) {
+          const qh_waiting w  = heap.pop();
           const fm_face   &ff = m.faces[w.face];
           if( ff.born != w.born || !ff.alive || ff.bucket_count == 0 ) {
             continue;
@@ -32370,22 +33203,12 @@ namespace styx {
         return d - offset;
       }
 
-      // A max-heap of indices into key: entry i moved down to its place.
-      inline void hull_heap_down( uint32 *heap, const fp64 *key, uint32 size, uint32 i ) {
-        for( ;; ) {
-          const uint32 l = 2 * i + 1, r = l + 1;
-          uint32       b = i;
-          b              = l < size && key[heap[l]] > key[heap[b]] ? l : b;
-          b              = r < size && key[heap[r]] > key[heap[b]] ? r : b;
-          if( b == i ) {
-            return;
-          }
-          const uint32 t = heap[i];
-          heap[i]        = heap[b];
-          heap[b]        = t;
-          i              = b;
-        }
-      }
+      // Planes, the one with the largest depth first.
+      struct hull_deepest {
+        const fp64 *depth;
+
+        bool before( uint32 a, uint32 b ) const { return depth[a] > depth[b]; }
+      };
 
       // The principal axes of the form's vertices (about its centroid): the eigenvectors of
       // their covariance, by cyclic Jacobi rotations. Columns of the returned basis; any
@@ -32521,39 +33344,38 @@ namespace styx {
         const fp64 within = options.tolerance * 0.5 * len( hi - lo );
         const fp64 flat   = within > 1e-12 * scale ? within : 1e-12 * scale;
         bool       full   = false; // a cut was refused for the budget
-        uint32    *heap   = scratch.push_array<uint32>( nf );
         fp64      *depth  = scratch.push_array<fp64>( nf );
-        uint32     size   = 0;
+        typedef col::fixed_array<uint32> planes_left;
+        col::heap<uint32, hull_deepest, planes_left> heap(
+          planes_left( scratch, nf ), hull_deepest{ depth }
+        );
         for( uint32 f = 0; f < nf; ++f ) {
           const fp64 d = hull_crop_depth( h.normals[f], offsets[f], corners, ncorners, h.centroid );
           if( d > flat ) {
-            depth[f]     = d;
-            heap[size++] = f;
+            depth[f] = d;
+            heap.items.push( f );
           }
         }
-        for( uint32 i = size / 2; i-- > 0; ) {
-          hull_heap_down( heap, depth, size, i );
-        }
-        while( count < plane_room && size > 0 ) {
-          const uint32 top = heap[0];
+        heap.settle();
+        while( count < plane_room && heap.count() > 0 ) {
+          const uint32 top = heap.top();
           const fp64   d =
             hull_crop_depth( h.normals[top], offsets[top], corners, ncorners, h.centroid );
           if( d <= flat ) {
-            heap[0] = heap[--size];
-            hull_heap_down( heap, depth, size, 0 );
+            heap.pop();
             continue;
           }
           // the next largest bound: the larger of the top's children
           fp64 next_bound = -DBL_MAX;
-          if( size > 1 ) {
-            next_bound = depth[heap[1]];
+          if( heap.count() > 1 ) {
+            next_bound = depth[heap.items[1]];
           }
-          if( size > 2 && depth[heap[2]] > next_bound ) {
-            next_bound = depth[heap[2]];
+          if( heap.count() > 2 && depth[heap.items[2]] > next_bound ) {
+            next_bound = depth[heap.items[2]];
           }
           if( d < next_bound ) {
             depth[top] = d;
-            hull_heap_down( heap, depth, size, 0 );
+            heap.settle_top();
             continue;
           }
           normals[count] = h.normals[top];
@@ -32564,8 +33386,7 @@ namespace styx {
             full = true;
             break;
           }
-          heap[0] = heap[--size];
-          hull_heap_down( heap, depth, size, 0 );
+          heap.pop();
           ++count;
           ncorners = c;
           vec3 *t  = corners;
@@ -36939,6 +37760,13 @@ namespace styx {
         uint32 i;
       };
 
+      // By u, then v, then index.
+      struct hull_2d_order {
+        bool before( const hull_2d_item &a, const hull_2d_item &b ) const {
+          return a.u != b.u ? a.u < b.u : a.v != b.v ? a.v < b.v : a.i < b.i;
+        }
+      };
+
       // The convex hull of n points in the plane, counter-clockwise from the lowest u, then v, into
       // hu and hv, with the points' indices in hi unless it is null; its count. work has room for
       // 3 n items.
@@ -36958,15 +37786,9 @@ namespace styx {
         // Sorted by u, then v, as values with their index (no indirection in the sort).
         hull_2d_item *sorted = work, *out = work + n;
         for( uint32 i = 0; i < n; ++i ) {
-          const hull_2d_item t = { u[i], v[i], i };
-          uint32             j = i;
-          while( j > 0 && ( sorted[j - 1].u > t.u ||
-                            ( sorted[j - 1].u == t.u && sorted[j - 1].v > t.v ) ) ) {
-            sorted[j] = sorted[j - 1];
-            --j;
-          }
-          sorted[j] = t;
+          sorted[i] = hull_2d_item{ u[i], v[i], i };
         }
+        algo::quick_sort( sorted, n, hull_2d_order() );
         uint32 k = 0;
         for( int pass = 0; pass < 2; ++pass ) {
           const uint32 base = k;

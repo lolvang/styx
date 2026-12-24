@@ -23,6 +23,13 @@ namespace styx {
         uint32 i;
       };
 
+      // By u, then v, then index.
+      struct hull_2d_order {
+        bool before( const hull_2d_item &a, const hull_2d_item &b ) const {
+          return a.u != b.u ? a.u < b.u : a.v != b.v ? a.v < b.v : a.i < b.i;
+        }
+      };
+
       // The convex hull of n points in the plane, counter-clockwise from the lowest u, then v, into
       // hu and hv, with the points' indices in hi unless it is null; its count. work has room for
       // 3 n items.
@@ -42,15 +49,9 @@ namespace styx {
         // Sorted by u, then v, as values with their index (no indirection in the sort).
         hull_2d_item *sorted = work, *out = work + n;
         for( uint32 i = 0; i < n; ++i ) {
-          const hull_2d_item t = { u[i], v[i], i };
-          uint32             j = i;
-          while( j > 0 && ( sorted[j - 1].u > t.u ||
-                            ( sorted[j - 1].u == t.u && sorted[j - 1].v > t.v ) ) ) {
-            sorted[j] = sorted[j - 1];
-            --j;
-          }
-          sorted[j] = t;
+          sorted[i] = hull_2d_item{ u[i], v[i], i };
         }
+        algo::quick_sort( sorted, n, hull_2d_order() );
         uint32 k = 0;
         for( int pass = 0; pass < 2; ++pass ) {
           const uint32 base = k;

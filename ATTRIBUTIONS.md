@@ -58,6 +58,12 @@ The tests check GJK against the closest point on a triangle (section 5.1.5) and 
 
 ---
 
+### Sorting
+
+`quick_sort` in `src/algo/sort.inl` splits its pieces as C. A. R. Hoare, "Quicksort", The Computer Journal 5(1), 1962, [doi:10.1093/comjnl/5.1.10](https://doi.org/10.1093/comjnl/5.1.10), with random pivots as he suggests. `radix_sort_in_place` is the American flag sort of Peter M. McIlroy, Keith Bostic and M. Douglas McIlroy, "Engineering Radix Sort", Computing Systems 6(1), 1993. The input made against a pivot from three fixed places, in `test/algo/sort_test.h`, is after David R. Musser, "Introspective Sorting and Selection Algorithms", Software: Practice and Experience 27(8), 1997.
+
+---
+
 ### Random generators
 
 `styx::xor_shift` in `src/util/random.inl` builds on George Marsaglia's xorshift, "Xorshift RNGs", Journal of Statistical Software 8(14), 2003, [doi:10.18637/jss.v008.i14](https://doi.org/10.18637/jss.v008.i14).

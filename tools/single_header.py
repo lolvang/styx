@@ -54,8 +54,12 @@ LAYERS: tuple[Layer, ...] = (
     Layer("util", ("util/utils.h",), ("types", "os")),
     Layer("vecmath", ("vecmath/vecmath.h",), ("types", "base")),
     Layer("batch", ("batch/batch.h",), ("base", "vecmath")),
-    Layer("algo", ("algo/algo.h",), ("types", "memory", "collections")),
-    Layer("geometric", ("geometric/geometric.h",), ("base", "os", "memory", "collections", "vecmath", "batch", "algo")),
+    Layer("algo", ("algo/algo.h",), ("types", "base", "memory", "collections", "util")),
+    Layer(
+        "geometric",
+        ("geometric/geometric.h",),
+        ("base", "os", "memory", "collections", "util", "vecmath", "batch", "algo"),
+    ),
 )
 
 # Each header and the parts it is for; it holds them and every layer they need.

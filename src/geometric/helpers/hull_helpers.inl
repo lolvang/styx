@@ -416,49 +416,20 @@ namespace styx {
         return len_sqr( p - ( a + ab * t ) );
       }
 
-      // Sorts idx[0..n) by ( u[i], v[i] ) ascending, then index (heapsort: no recursion, no extra
-      // memory, the same order every time).
-      inline bool qh_less( const fp64 *u, const fp64 *v, uint32 a, uint32 b ) {
-        if( u[a] != u[b] ) {
-          return u[a] < u[b];
-        }
-        if( v[a] != v[b] ) {
-          return v[a] < v[b];
-        }
-        return a < b;
-      }
+      // Indices by ( u[i], v[i] ), then index.
+      struct qh_by_uv {
+        const fp64 *u, *v;
 
-      inline void qh_sift(
-        uint32 *idx, usize root, usize end, const fp64 *u, const fp64 *v
-      ) {
-        for( ;; ) {
-          usize child = 2 * root + 1;
-          if( child >= end ) {
-            return;
+        bool before( uint32 a, uint32 b ) const {
+          if( u[a] != u[b] ) {
+            return u[a] < u[b];
           }
-          if( child + 1 < end && qh_less( u, v, idx[child], idx[child + 1] ) ) {
-            ++child;
+          if( v[a] != v[b] ) {
+            return v[a] < v[b];
           }
-          if( !qh_less( u, v, idx[root], idx[child] ) ) {
-            return;
-          }
-          std::swap( idx[root], idx[child] );
-          root = child;
+          return a < b;
         }
-      }
-
-      inline void qh_sort( uint32 *idx, usize n, const fp64 *u, const fp64 *v ) {
-        if( n < 2 ) {
-          return;
-        }
-        for( usize start = n / 2; start-- > 0; ) {
-          qh_sift( idx, start, n, u, v );
-        }
-        for( usize end = n - 1; end > 0; --end ) {
-          std::swap( idx[0], idx[end] );
-          qh_sift( idx, 0, end, u, v );
-        }
-      }
+      };
 
       // How well a face's three corners define its plane: twice its area over its longest edge
       // squared, the sine of its smallest angle or more (0 for a sliver).
@@ -2166,7 +2137,7 @@ namespace styx {
           pw[i]  = dot( d, w );
           idx[i] = uint32( i );
         }
-        qh_sort( idx, n, pu, pw );
+        algo::quick_sort( idx, n, qh_by_uv{ pu, pw } );
 
         // Lower then upper chain, counter-clockwise seen from +nrm. A point that doesn't turn
         // left by more than eps (from the line through the last two) is dropped.
@@ -3039,44 +3010,15 @@ namespace styx {
         uint32 born;
       };
 
-      template <class Heap> void qh_heap_push( Heap &heap, const qh_waiting &w ) {
-        usize i = heap.count;
-        heap.push( w );
-        while( i > 0 ) {
-          const usize up = ( i - 1 ) / 2;
-          if( !( heap[up].dist < heap[i].dist ) ) {
-            break;
-          }
-          std::swap( heap[up], heap[i] );
-          i = up;
-        }
-      }
-
-      template <class Heap> qh_waiting qh_heap_pop( Heap &heap ) {
-        const qh_waiting top = heap[0];
-        heap[0]              = heap[heap.count - 1];
-        heap.pop();
-        const usize n = heap.count;
-        usize       i = 0;
-        for( ;; ) {
-          const usize l = 2 * i + 1, r = l + 1;
-          usize       b = i;
-          b                   = l < n && heap[b].dist < heap[l].dist ? l : b;
-          b                   = r < n && heap[b].dist < heap[r].dist ? r : b;
-          if( b == i ) {
-            break;
-          }
-          std::swap( heap[b], heap[i] );
-          i = b;
-        }
-        return top;
-      }
+      struct qh_furthest {
+        bool before( const qh_waiting &a, const qh_waiting &b ) const { return a.dist > b.dist; }
+      };
 
       template <class Mesh, class Heap> void qh_wait( const Mesh &m, uint32 f, Heap &heap ) {
         const fm_face &ff = m.faces[f];
         if( ff.bucket_count > 0 ) {
           const fp64 d = dot( ff.normal, m.points[ff.eye] ) - ff.offset;
-          qh_heap_push( heap, qh_waiting{ d, f, ff.born } );
+          heap.push( qh_waiting{ d, f, ff.born } );
         }
       }
 
@@ -3092,9 +3034,10 @@ namespace styx {
         Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
         const qh_target &out, mem::arena_ref scratch
       ) {
-        qh_point                          *taken = scratch.push_array<qh_point>( n );
-        col::block_array<qh_waiting, 1024> heap( scratch );
-        uint32                             faces = 0;
+        typedef col::block_array<qh_waiting, 1024> waiting;
+        qh_point *taken = scratch.push_array<qh_point>( n );
+        uint32    faces = 0;
+        col::heap<qh_waiting, qh_furthest, waiting> heap{ waiting( scratch ) };
         for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
@@ -3106,8 +3049,8 @@ namespace styx {
           out.vertex_limit == 0 ? 0 : ( out.vertex_limit < 4 ? 4 : out.vertex_limit );
         const uint32 face_limit =
           out.face_limit == 0 ? 0 : ( out.face_limit < 4 ? 4 : out.face_limit );
-        while( heap.count > 0 ) {
-          const qh_waiting w  = qh_heap_pop( heap );
+        while( heap.count() > 0 ) {
+          const qh_waiting w  = heap.pop();
           const fm_face   &ff = m.faces[w.face];
           if( ff.born != w.born || !ff.alive || ff.bucket_count == 0 ) {
             continue;
@@ -5477,22 +5420,12 @@ namespace styx {
         return d - offset;
       }
 
-      // A max-heap of indices into key: entry i moved down to its place.
-      inline void hull_heap_down( uint32 *heap, const fp64 *key, uint32 size, uint32 i ) {
-        for( ;; ) {
-          const uint32 l = 2 * i + 1, r = l + 1;
-          uint32       b = i;
-          b              = l < size && key[heap[l]] > key[heap[b]] ? l : b;
-          b              = r < size && key[heap[r]] > key[heap[b]] ? r : b;
-          if( b == i ) {
-            return;
-          }
-          const uint32 t = heap[i];
-          heap[i]        = heap[b];
-          heap[b]        = t;
-          i              = b;
-        }
-      }
+      // Planes, the one with the largest depth first.
+      struct hull_deepest {
+        const fp64 *depth;
+
+        bool before( uint32 a, uint32 b ) const { return depth[a] > depth[b]; }
+      };
 
       // The principal axes of the form's vertices (about its centroid): the eigenvectors of
       // their covariance, by cyclic Jacobi rotations. Columns of the returned basis; any
@@ -5628,39 +5561,38 @@ namespace styx {
         const fp64 within = options.tolerance * 0.5 * len( hi - lo );
         const fp64 flat   = within > 1e-12 * scale ? within : 1e-12 * scale;
         bool       full   = false; // a cut was refused for the budget
-        uint32    *heap   = scratch.push_array<uint32>( nf );
         fp64      *depth  = scratch.push_array<fp64>( nf );
-        uint32     size   = 0;
+        typedef col::fixed_array<uint32> planes_left;
+        col::heap<uint32, hull_deepest, planes_left> heap(
+          planes_left( scratch, nf ), hull_deepest{ depth }
+        );
         for( uint32 f = 0; f < nf; ++f ) {
           const fp64 d = hull_crop_depth( h.normals[f], offsets[f], corners, ncorners, h.centroid );
           if( d > flat ) {
-            depth[f]     = d;
-            heap[size++] = f;
+            depth[f] = d;
+            heap.items.push( f );
           }
         }
-        for( uint32 i = size / 2; i-- > 0; ) {
-          hull_heap_down( heap, depth, size, i );
-        }
-        while( count < plane_room && size > 0 ) {
-          const uint32 top = heap[0];
+        heap.settle();
+        while( count < plane_room && heap.count() > 0 ) {
+          const uint32 top = heap.top();
           const fp64   d =
             hull_crop_depth( h.normals[top], offsets[top], corners, ncorners, h.centroid );
           if( d <= flat ) {
-            heap[0] = heap[--size];
-            hull_heap_down( heap, depth, size, 0 );
+            heap.pop();
             continue;
           }
           // the next largest bound: the larger of the top's children
           fp64 next_bound = -DBL_MAX;
-          if( size > 1 ) {
-            next_bound = depth[heap[1]];
+          if( heap.count() > 1 ) {
+            next_bound = depth[heap.items[1]];
           }
-          if( size > 2 && depth[heap[2]] > next_bound ) {
-            next_bound = depth[heap[2]];
+          if( heap.count() > 2 && depth[heap.items[2]] > next_bound ) {
+            next_bound = depth[heap.items[2]];
           }
           if( d < next_bound ) {
             depth[top] = d;
-            hull_heap_down( heap, depth, size, 0 );
+            heap.settle_top();
             continue;
           }
           normals[count] = h.normals[top];
@@ -5671,8 +5603,7 @@ namespace styx {
             full = true;
             break;
           }
-          heap[0] = heap[--size];
-          hull_heap_down( heap, depth, size, 0 );
+          heap.pop();
           ++count;
           ncorners = c;
           vec3 *t  = corners;
