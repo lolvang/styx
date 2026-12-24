@@ -2641,7 +2641,56 @@ little to each.
 
 So bodies across lanes it is. That way the sums are 3 times as fast, but AVBD as a whole gains less than the soft step. Much
 of its step is not in the sweeps: building the contacts, their stiffnesses, the lanes themselves, the projection and the joint
-trees. Those are what is left to make faster.
+trees. The next section takes those.
+
+---
+
+### AVBD outside the sweeps
+
+A timer profile of the step alone showed two things. Much of the time went to moving records through memory: a
+contact's memory took 1,888 bytes, most of it friction per point that the default doesn't use, and a pair's record 2,208. For
+the pyramid's 590 pairs a step went through some 5 MB. And in the mixed scene a third of the time went to the joints.
+
+The friction per point now has arrays of its own, which only `pointfriction` touches, and a pair's record is built where it
+stays instead of being copied there. The record of what bounces is only kept when something can bounce.
+
+The passes that hold the joints while overlaps are pushed apart went over every joint until the worst was within 0.1 mm, and
+hit their limit of 20 passes in 73% of the mixed scene's steps, though 82% of the joints they looked at were within it.
+Bodies that touch or hang together now make an island, and an island stops when it is within the limit itself.
+
+Joint trees with loops through contacts are solved as one matrix. Its rows are now multiplied in lanes, and a body's six rows
+are taken side by side, so that one doesn't wait for the other.
+
+| scene | before | after | speedup |
+|---|---:|---:|---:|
+| pyramid of 20 rows | 342 | 315 | 1.09 |
+| pit of 48 hulls | 57.6 | 55.1 | 1.05 |
+| mixed | 440 | 376 | 1.17 |
+
+Legend: AVBD us per step, 4 lanes, lower is better, clang on a Zen 5 core, built for AVX2, best of 3; speedup = before /
+after, above 1 = faster. The first table of "In SIMD lanes" is from before this.
+
+The pyramid, the pit, a free chain and bouncing bodies move bit for bit as before. In the mixed scene three groups change,
+those where a chain hits something. Over 24 runs with starts nudged by up to a micrometre, the chain dropped on a pile moves
+7 mm after the first 6 s against 86 (medians), and the other two the same or a little less. The joints open as far as
+before, 0.31 mm on average.
+
+Fetching the pairs' records ahead of time gave nothing. What is left is mostly the sweeps and the multipliers, 55% of the
+pyramid's step.
+
+Other layouts were tried and dropped. The sweeps already read lanes of x, of y and of z, but the pairs' records before them
+are padded vectors, a point at a time. Three changes, each timed on one and the same step:
+
+| layout | pyramid of 20 rows | pit of 48 hulls | mixed |
+|---|---:|---:|---:|
+| four points' geometry in lanes, built and given stiffnesses that way | -1.6% | 0% | -0.2% |
+| a body's move and turn side by side | 0% | -0.5% | +0.6% |
+| what only the multipliers' update reads apart from the sweeps' data | 0% | +0.9% | +0.8% |
+
+Legend: change of AVBD's cycles per step, below 0 = faster, best of 4 to 6 rounds; differences under about 1% are noise.
+
+Memory costs little here. With every sweep taken, a pyramid takes about 510 cycles a point while it fits the 1 MB L2 cache
+(14 rows), and about 590 at 20 rows and more, up to 40. So no layout could gain more than some 15%, and only in large scenes.
 
 ---
 

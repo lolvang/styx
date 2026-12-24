@@ -57,6 +57,14 @@ namespace solver {
   // a where the mask is set, else 0
   STYX_FORCE_INLINE f64x4 only( __m256d m, f64x4 a ) { return _mm256_and_pd( m, a.v ); }
 
+  // Four doubles in a row, and the sum of the lanes.
+  STYX_FORCE_INLINE f64x4 take_run( const fp64 *p ) { return _mm256_loadu_pd( p ); }
+  STYX_FORCE_INLINE fp64  total_of( f64x4 a ) {
+    const __m128d two =
+      _mm_add_pd( _mm256_castpd256_pd128( a.v ), _mm256_extractf128_pd( a.v, 1 ) );
+    return _mm_cvtsd_f64( _mm_add_sd( two, _mm_unpackhi_pd( two, two ) ) );
+  }
+
   // The vectors at p[0..3], each as styx lays out a vec3 or a quat, turned into lanes.
   STYX_FORCE_INLINE void take4( const fp64 *const *p, f64x4 &x, f64x4 &y, f64x4 &z, f64x4 &w ) {
     const __m256d a = _mm256_loadu_pd( p[0] ), b = _mm256_loadu_pd( p[1] );
@@ -145,6 +153,13 @@ namespace solver {
   }
   STYX_FORCE_INLINE f64x4 only( const f64x4::mask &m, const f64x4 &a ) {
     return f64x4( _mm_and_pd( m.low, a.low ), _mm_and_pd( m.high, a.high ) );
+  }
+  STYX_FORCE_INLINE f64x4 take_run( const fp64 *p ) {
+    return f64x4( _mm_loadu_pd( p ), _mm_loadu_pd( p + 2 ) );
+  }
+  STYX_FORCE_INLINE fp64 total_of( const f64x4 &a ) {
+    const __m128d two = _mm_add_pd( a.low, a.high );
+    return _mm_cvtsd_f64( _mm_add_sd( two, _mm_unpackhi_pd( two, two ) ) );
   }
   STYX_FORCE_INLINE void take4( const fp64 *const *p, f64x4 &x, f64x4 &y, f64x4 &z, f64x4 &w ) {
     const __m128d a0 = _mm_loadu_pd( p[0] ), a1 = _mm_loadu_pd( p[0] + 2 );
@@ -282,6 +297,14 @@ namespace solver {
     return ( a.m[0] ? 1u : 0u ) | ( a.m[1] ? 2u : 0u ) | ( a.m[2] ? 4u : 0u ) |
            ( a.m[3] ? 8u : 0u );
   }
+  inline f64x4 take_run( const fp64 *p ) {
+    f64x4 r;
+    for( int i = 0; i < 4; ++i ) {
+      r.v[i] = p[i];
+    }
+    return r;
+  }
+  inline fp64 total_of( const f64x4 &a ) { return ( a.v[0] + a.v[2] ) + ( a.v[1] + a.v[3] ); }
   inline void take4( const fp64 *const *p, f64x4 &x, f64x4 &y, f64x4 &z, f64x4 &w ) {
     for( int i = 0; i < 4; ++i ) {
       x.v[i] = p[i][0];

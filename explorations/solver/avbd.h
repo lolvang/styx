@@ -1,5 +1,6 @@
 #pragma once
 #include "soft_step.h"
+#include "wide.h"
 // AVBD (solver plan, step 3; plan 3-avbd.md): one implicit Euler step per frame, minimised one
 // body at a time. Each body takes a Newton step on its 6x6 system: the inertial term pulls it
 // towards its predicted pose, and each row touching it adds an augmented Lagrangian energy whose
@@ -310,13 +311,22 @@ namespace solver {
   // multipliers, the stiffnesses, the anchors of what sticks, and the bodies' last moves.
   struct avbd_point_memory {
     fp64 lambda_n;
-    fp64 push; // the whole normal force at the step's end, 0 or more
-    // the friction multipliers as a world vector, so it carries over a change of tangents
+    fp64 push;       // the whole normal force at the step's end, 0 or more
+    fp64 penalty[2]; // A's side and B's; 0 before the point's first step
+  };
+
+  // Friction per point: only without friction_per_manifold. Kept apart from the points, which every
+  // step reads and copies.
+  struct avbd_point_friction {
+    // the multipliers as a world vector, so it carries over a change of tangents
     vec3 lambda_t;
-    fp64 penalty[3]; // 0 before the point's first step; A's side, then B's
-    fp64 penalty_b[3];
+    fp64 penalty[2][2];      // per side and tangent
     vec3 anchor_a, anchor_b; // in each body's frame while the point sticks
     bool stuck;
+  };
+
+  struct avbd_points_friction {
+    avbd_point_friction p[manifold_point_room];
   };
 
   // Friction per manifold: the tangent multipliers as a world vector, the twist's, the stiffnesses
@@ -366,25 +376,20 @@ namespace solver {
     avbd_body_memory    *bodies;
     avbd_joint_memory   *joints;
     avbd_contact_memory *contacts, *next_contacts;
-    uint32               body_count, joint_count;
-    uint32               most_colours; // the most colours a step needed
+    // friction per point, kept only while a step uses it
+    avbd_points_friction *point_friction, *next_point_friction;
+    bool                  has_point_friction;
+    uint32                body_count, joint_count;
+    uint32                most_colours; // the most colours a step needed
     // jointed bodies' steps, and how many of them were by BDF2
     uint64 jointed_steps, second_steps;
   };
 
-  inline avbd_point_memory fresh_point() {
-    avbd_point_memory p;
-    p.lambda_n = 0;
-    p.push     = 0;
-    p.lambda_t = vec3( 0, 0, 0 );
-    for( int i = 0; i < 3; ++i ) {
-      p.penalty[i]   = 0;
-      p.penalty_b[i] = 0;
-    }
-    p.anchor_a = vec3( 0, 0, 0 );
-    p.anchor_b = vec3( 0, 0, 0 );
-    p.stuck    = false;
-    return p;
+  inline avbd_point_memory fresh_point() { return avbd_point_memory{ 0, 0, { 0, 0 } }; }
+
+  inline avbd_point_friction fresh_point_friction() {
+    const vec3 none( 0, 0, 0 );
+    return avbd_point_friction{ none, { { 0, 0 }, { 0, 0 } }, none, none, false };
   }
 
   inline avbd_contact_memory fresh_contact() {
@@ -430,14 +435,17 @@ namespace solver {
 
   inline avbd_state make_avbd_state( const world &w, mem::arena_ref arena ) {
     avbd_state s;
-    s.search        = 0;
-    s.body_count    = w.capacity;
-    s.joint_count   = w.joints.capacity;
-    s.bodies        = arena.push_array<avbd_body_memory>( w.capacity );
-    s.joints        = arena.push_array<avbd_joint_memory>( w.joints.capacity );
-    s.contacts      = arena.push_array<avbd_contact_memory>( w.contacts.capacity );
-    s.next_contacts = arena.push_array<avbd_contact_memory>( w.contacts.capacity );
-    s.most_colours  = 0;
+    s.search              = 0;
+    s.body_count          = w.capacity;
+    s.joint_count         = w.joints.capacity;
+    s.bodies              = arena.push_array<avbd_body_memory>( w.capacity );
+    s.joints              = arena.push_array<avbd_joint_memory>( w.joints.capacity );
+    s.contacts            = arena.push_array<avbd_contact_memory>( w.contacts.capacity );
+    s.next_contacts       = arena.push_array<avbd_contact_memory>( w.contacts.capacity );
+    s.point_friction      = arena.push_array<avbd_points_friction>( w.contacts.capacity );
+    s.next_point_friction = arena.push_array<avbd_points_friction>( w.contacts.capacity );
+    s.has_point_friction  = false;
+    s.most_colours        = 0;
     s.jointed_steps = s.second_steps = 0;
     for( uint32 i = 0; i < w.capacity; ++i ) {
       s.bodies[i].solves = 0;
@@ -471,21 +479,11 @@ namespace solver {
     avbd_contact_memory m   = fresh_contact();
     const fp64          per = -1 / ( h * warm_keep( o ) );
     const fp64          k   = pair_stiffness( w, c.a, c.b, h );
-    const fp64 k3[]         = { takeover_normal * k, takeover_friction * k, takeover_friction * k };
-    fp64       sum          = 0;
-    for( uint32 i = 0; i < c.m.count; ++i ) {
-      sum += c.impulse.normal[i];
-    }
     for( uint32 i = 0; i < c.m.count; ++i ) {
       avbd_point_memory &p = m.point[i];
       p.lambda_n           = c.impulse.normal[i] * per;
       p.push               = c.impulse.normal[i] / h;
-      // for friction per point: its share by the normals
-      p.lambda_t =
-        sum > 0 ? c.impulse.friction * ( per * c.impulse.normal[i] / sum ) : vec3( 0, 0, 0 );
-      for( int axis = 0; axis < 3; ++axis ) {
-        p.penalty[axis] = p.penalty_b[axis] = k3[axis];
-      }
+      p.penalty[0] = p.penalty[1] = takeover_normal * k;
     }
     m.friction.lambda_t = c.impulse.friction * per;
     m.friction.lambda_w = c.impulse.twist * per;
@@ -506,6 +504,53 @@ namespace solver {
     m.hinge_side   = p.limit < 0 ? 1 : p.limit > 0 ? -1 : 0;
     m.penalty = m.penalty_b = m.hinge_penalty = m.hinge_penalty_b = vec3( k, k, k );
     return m;
+  }
+
+  // The same for friction per point: each point's share of the pair's friction, by the normals.
+  inline avbd_points_friction points_friction_from(
+    const world &w, const contact_pair &c, fp64 h, const avbd_options &o
+  ) {
+    avbd_points_friction f;
+    const fp64           per = -1 / ( h * warm_keep( o ) );
+    const fp64           k   = takeover_friction * pair_stiffness( w, c.a, c.b, h );
+    fp64                 sum = 0;
+    for( uint32 i = 0; i < c.m.count; ++i ) {
+      sum += c.impulse.normal[i];
+    }
+    for( uint32 i = 0; i < c.m.count; ++i ) {
+      avbd_point_friction &p = f.p[i];
+      p                      = fresh_point_friction();
+      if( sum > 0 ) {
+        p.lambda_t = c.impulse.friction * ( per * c.impulse.normal[i] / sum );
+      }
+      for( int axis = 0; axis < 2; ++axis ) {
+        p.penalty[0][axis] = p.penalty[1][axis] = k;
+      }
+    }
+    return f;
+  }
+
+  // carry_memory's part for friction per point; from the impulses when the memory is of another
+  // motion.
+  inline void carry_point_friction(
+    const world &w, avbd_state &s, const avbd_options &o, fp64 h, bool knows
+  ) {
+    for( uint32 i = 0; i < w.contacts.count; ++i ) {
+      const contact_pair   &c  = w.contacts.items[i];
+      avbd_points_friction &to = s.next_point_friction[i];
+      if( !knows && c.from != no_contact ) {
+        to = points_friction_from( w, c, h, o );
+        continue;
+      }
+      for( uint32 k = 0; k < c.m.count; ++k ) {
+        const bool fresh =
+          c.from == no_contact || c.from_point[k] == no_point || !s.has_point_friction;
+        to.p[k] = fresh ? fresh_point_friction() : s.point_friction[c.from].p[c.from_point[k]];
+      }
+    }
+    avbd_points_friction *const old = s.point_friction;
+    s.point_friction                = s.next_point_friction;
+    s.next_point_friction           = old;
   }
 
   // Brings the memory to the world's latest contacts, each contact and point taking what it
@@ -539,6 +584,10 @@ namespace solver {
       }
       to.friction = old.friction;
     }
+    if( !o.friction_per_manifold ) {
+      carry_point_friction( w, s, o, h, knows );
+    }
+    s.has_point_friction           = !o.friction_per_manifold;
     avbd_contact_memory *const old = s.contacts;
     s.contacts                     = s.next_contacts;
     s.next_contacts                = old;
@@ -1289,12 +1338,14 @@ namespace solver {
   // anchors of the step before; its multipliers and stiffnesses carried over and decayed.
   inline avbd_row contact_row_of(
     const world &w, const contact_pair &c, const contact_points &points,
-    const avbd_contact_memory &memory, uint32 pair, uint32 k, const avbd_options &o
+    const avbd_contact_memory &memory, const avbd_points_friction &friction, uint32 pair, uint32 k,
+    const avbd_options &o
   ) {
-    const body              &ba = w.bodies[c.a];
-    const body              &bb = w.bodies[c.b];
-    const avbd_point_memory &s  = memory.point[k];
-    avbd_row                 r;
+    const body                &ba = w.bodies[c.a];
+    const body                &bb = w.bodies[c.b];
+    const avbd_point_memory   &s  = memory.point[k];
+    const avbd_point_friction &f  = friction.p[k];
+    avbd_row                   r;
     r.spring      = false;
     r.kind        = avbd_row_contact;
     r.a           = c.a;
@@ -1311,9 +1362,9 @@ namespace solver {
       r.lin[i] = r.axis[i];
     }
     vec3 pa, pb;
-    if( s.stuck && o.stick ) {
-      pa = ba.position + rotate( s.anchor_a, ba.rotation );
-      pb = bb.position + rotate( s.anchor_b, bb.rotation );
+    if( f.stuck && o.stick ) {
+      pa = ba.position + rotate( f.anchor_a, ba.rotation );
+      pb = bb.position + rotate( f.anchor_b, bb.rotation );
       for( int i = 0; i < 3; ++i ) {
         r.c0[i] = dot( r.axis[i], pa - pb );
       }
@@ -1340,11 +1391,12 @@ namespace solver {
     );
     const fp64 keep = warm_keep( o );
     r.lambda[0]     = s.lambda_n * keep;
-    r.lambda[1]     = dot( s.lambda_t, r.axis[1] ) * keep;
-    r.lambda[2]     = dot( s.lambda_t, r.axis[2] ) * keep;
-    for( int i = 0; i < 3; ++i ) {
-      r.penalty[0][i] = s.penalty[i] * o.gamma;
-      r.penalty[1][i] = s.penalty_b[i] * o.gamma;
+    r.lambda[1]     = dot( f.lambda_t, r.axis[1] ) * keep;
+    r.lambda[2]     = dot( f.lambda_t, r.axis[2] ) * keep;
+    for( int side = 0; side < 2; ++side ) {
+      r.penalty[side][0] = s.penalty[side] * o.gamma;
+      r.penalty[side][1] = f.penalty[side][0] * o.gamma;
+      r.penalty[side][2] = f.penalty[side][1] * o.gamma;
     }
     return r;
   }
@@ -1361,25 +1413,24 @@ namespace solver {
 
   // A pair's record: its points from the manifold, the tangents and the twist at the friction
   // centre (the mean of the points' midpoints, or while the pair sticks its anchors of the step
-  // before), all multipliers and stiffnesses carried over.
-  inline avbd_contact contact_of(
-    const world &w, const contact_pair &p, const contact_points &points,
+  // before), all multipliers and stiffnesses carried over. Built in place, as it is large.
+  inline void set_contact(
+    avbd_contact &c, const world &w, const contact_pair &p, const contact_points &points,
     const avbd_contact_memory &memory, uint32 pair, const avbd_options &o
   ) {
-    const body  &ba   = w.bodies[p.a];
-    const body  &bb   = w.bodies[p.b];
-    const vec3   n    = p.m.normal;
-    const fp64   keep = warm_keep( o );
-    avbd_contact c;
-    c.a           = p.a;
-    c.b           = p.b;
-    c.count       = p.m.count;
-    c.pair        = pair;
-    c.friction    = std::sqrt( ba.friction * bb.friction );
-    c.restitution = std::fmax( ba.restitution, bb.restitution );
-    c.normal      = n;
-    c.tangent[0]  = any_perpendicular( n );
-    c.tangent[1]  = cross( n, c.tangent[0] );
+    const body &ba   = w.bodies[p.a];
+    const body &bb   = w.bodies[p.b];
+    const vec3  n    = p.m.normal;
+    const fp64  keep = warm_keep( o );
+    c.a              = p.a;
+    c.b              = p.b;
+    c.count          = p.m.count;
+    c.pair           = pair;
+    c.friction       = std::sqrt( ba.friction * bb.friction );
+    c.restitution    = std::fmax( ba.restitution, bb.restitution );
+    c.normal         = n;
+    c.tangent[0]     = any_perpendicular( n );
+    c.tangent[1]     = cross( n, c.tangent[0] );
     vec3 mid[manifold_point_room], centre( 0, 0, 0 );
     for( uint32 k = 0; k < c.count; ++k ) {
       const manifold_point    &mp = points.p[k];
@@ -1395,7 +1446,7 @@ namespace solver {
                                     dot( c.turn[k][1], bb.angular_velocity );
       c.last[k]                   = s.push;
       c.push[k]                   = line_of(
-        mp.distance + o.slop, s.lambda_n * keep, s.penalty[0] * o.gamma, s.penalty_b[0] * o.gamma
+        mp.distance + o.slop, s.lambda_n * keep, s.penalty[0] * o.gamma, s.penalty[1] * o.gamma
       );
     }
     centre = centre / fp64( c.count );
@@ -1439,7 +1490,6 @@ namespace solver {
       memory.friction.penalty[1][2] * o.gamma
     );
     set_friction_bounds( c, o );
-    return c;
   }
 
   inline avbd_row ball_row_of(
@@ -2193,31 +2243,52 @@ namespace solver {
     }
   }
 
-  // Factors m in place and solves for rhs.
+  // The sum of a[k] b[k] over n.
+  STYX_FORCE_INLINE fp64 run_product( const fp64 *a, const fp64 *b, uint32 n ) {
+    uint32 k     = 0;
+    fp64   total = 0;
+    if( n >= 4 ) {
+      f64x4 sum = take_run( a ) * take_run( b );
+      for( k = 4; k + 4 <= n; k += 4 ) {
+        sum = mul_add( take_run( a + k ), take_run( b + k ), sum );
+      }
+      total = total_of( sum );
+    }
+    for( ; k < n; ++k ) {
+      total += a[k] * b[k];
+    }
+    return total;
+  }
+
+  // Factors m in place and solves for rhs. A body's 6 rows are taken together, column by column:
+  // each row's next entry waits for its last one, so six at once keep the processor busy. The
+  // diagonal is left inverted.
   inline void solve_loops( const loop_system &s ) {
-    const uint32 n = s.count * 6;
-    for( uint32 y = 0; y < n; ++y ) {
-      const uint32 from_y = s.start[y / 6] * 6;
-      fp64        *row_y  = loop_row( s, y / 6, y % 6 );
-      for( uint32 x = from_y; x <= y; ++x ) {
+    for( uint32 i = 0; i < s.count; ++i ) {
+      const uint32 from_y = s.start[i] * 6;
+      for( uint32 x = from_y; x < 6 * i + 6; ++x ) {
         const uint32 from_x = s.start[x / 6] * 6;
         const fp64  *row_x  = loop_row( s, x / 6, x % 6 );
-        fp64         sum    = row_y[x - from_y];
-        for( uint32 k = std::max( from_x, from_y ); k < x; ++k ) {
-          sum -= row_y[k - from_y] * row_x[k - from_x];
+        const uint32 from   = std::max( from_x, from_y );
+        for( uint32 r = x < 6 * i ? 0 : x - 6 * i; r < 6; ++r ) {
+          fp64      *row_y = loop_row( s, i, r );
+          const fp64 left =
+            row_y[x - from_y] -
+            run_product( row_y + ( from - from_y ), row_x + ( from - from_x ), x - from );
+          row_y[x - from_y] = x == 6 * i + r ? 1 / std::sqrt( left ) : left * row_x[x - from_x];
         }
-        row_y[x - from_y] = x == y ? std::sqrt( sum ) : sum / row_x[x - from_x];
       }
-      fp64 sum = s.rhs[y];
-      for( uint32 k = from_y; k < y; ++k ) {
-        sum -= row_y[k - from_y] * s.rhs[k];
+      for( uint32 r = 0; r < 6; ++r ) {
+        const uint32 y     = 6 * i + r;
+        const fp64  *row_y = loop_row( s, i, r );
+        s.rhs[y] =
+          ( s.rhs[y] - run_product( row_y, s.rhs + from_y, y - from_y ) ) * row_y[y - from_y];
       }
-      s.rhs[y] = sum / row_y[y - from_y];
     }
-    for( uint32 y = n; y-- > 0; ) {
+    for( uint32 y = s.count * 6; y-- > 0; ) {
       const uint32 from  = s.start[y / 6] * 6;
       const fp64  *row_y = loop_row( s, y / 6, y % 6 );
-      s.rhs[y] /= row_y[y - from];
+      s.rhs[y] *= row_y[y - from];
       for( uint32 k = from; k < y; ++k ) {
         s.rhs[k] -= row_y[k - from] * s.rhs[y];
       }
@@ -2282,10 +2353,8 @@ namespace solver {
       const fp64 stiff = std::fmax( l.penalty[0], l.penalty[1] );
       s.push           = std::fmax( -l.lambda - stiff * gap_of( c, k, m, along, alpha ), 0.0 );
       s.lambda_n       = l.lambda;
-      s.lambda_t       = vec3( 0, 0, 0 );
       s.penalty[0]     = l.penalty[0];
-      s.penalty_b[0]   = l.penalty[1];
-      s.stuck          = l.lambda < 0 && c.friction > 0;
+      s.penalty[1]     = l.penalty[1];
     }
     const fp64 f0 = c.drag[0].lambda, f1 = c.drag[1].lambda;
     to.friction.lambda_t = c.tangent[0] * f0 + c.tangent[1] * f1;
@@ -2387,11 +2456,13 @@ namespace solver {
       }
       if( o.friction_per_manifold ) {
         pair_ends[pair_count] = algo::edge{ cs.items[i].a, cs.items[i].b };
-        pairs[pair_count++]   = contact_of( w, cs.items[i], points[i], as.contacts[i], i, o );
+        set_contact( pairs[pair_count++], w, cs.items[i], points[i], as.contacts[i], i, o );
         continue;
       }
       for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
-        rows[n++] = contact_row_of( w, cs.items[i], points[i], as.contacts[i], i, k, o );
+        rows[n++] = contact_row_of(
+          w, cs.items[i], points[i], as.contacts[i], as.point_friction[i], i, k, o
+        );
       }
     }
     for( uint32 i = 0; i < js.count; ++i ) {
@@ -3145,8 +3216,12 @@ namespace solver {
     // restitution: each point that approached faster than the threshold and pushed gets its
     // normal velocity set to -e times its approach, by impulses on top of the step's own
     // (-lambda h), the total held to push only
-    fp64 *pushed = nullptr; // the points' normal impulses so far
-    if( o.restitution ) {
+    fp64 *pushed  = nullptr; // the points' normal impulses so far
+    bool  bounces = false;
+    for( uint32 i = 0; i < w.count && o.restitution && !bounces; ++i ) {
+      bounces = w.bodies[i].restitution > 0;
+    }
+    if( bounces ) {
       pushed = scratch.push_array<fp64>( n + usize( pair_count ) * manifold_point_room + 1 );
       for( uint32 i = 0; i < n; ++i ) {
         pushed[i] = -rows[i].lambda[0] * h;
@@ -3197,21 +3272,23 @@ namespace solver {
       avbd_row &r = rows[i];
       switch( r.kind ) {
         case avbd_row_contact: {
-          avbd_point_memory &s = as.contacts[r.pair].point[r.point];
-          s.lambda_n           = r.lambda[0];
+          avbd_point_memory   &s = as.contacts[r.pair].point[r.point];
+          avbd_point_friction &f = as.point_friction[r.pair].p[r.point];
+          s.lambda_n             = r.lambda[0];
           // the whole push, with what the last iteration's stiffness carried
           const row_eval e     = eval_row( w, st, r, alphas_of( o, o.post_stabilise ) );
           const fp64     stiff = std::fmax( r.penalty[0][0], r.penalty[1][0] );
           s.push               = std::fmax( -r.lambda[0] - stiff * e.c[0], 0.0 );
-          s.lambda_t           = r.axis[1] * r.lambda[1] + r.axis[2] * r.lambda[2];
-          for( int k = 0; k < 3; ++k ) {
-            s.penalty[k]   = r.penalty[0][k];
-            s.penalty_b[k] = r.penalty[1][k];
+          f.lambda_t           = r.axis[1] * r.lambda[1] + r.axis[2] * r.lambda[2];
+          for( int side = 0; side < 2; ++side ) {
+            s.penalty[side]    = r.penalty[side][0];
+            f.penalty[side][0] = r.penalty[side][1];
+            f.penalty[side][1] = r.penalty[side][2];
           }
           const fp64 l = std::sqrt( r.lambda[1] * r.lambda[1] + r.lambda[2] * r.lambda[2] );
-          s.stuck      = r.lambda[0] < 0 && l < r.friction * std::fabs( r.lambda[0] ) * below_bound;
-          s.anchor_a   = rotate( r.arm_a, conj( st.rotation[r.a] ) );
-          s.anchor_b   = rotate( r.arm_b, conj( st.rotation[r.b] ) );
+          f.stuck      = r.lambda[0] < 0 && l < r.friction * std::fabs( r.lambda[0] ) * below_bound;
+          f.anchor_a   = rotate( r.arm_a, conj( st.rotation[r.a] ) );
+          f.anchor_b   = rotate( r.arm_b, conj( st.rotation[r.b] ) );
           // a cone per point: their sum at the centre, its twist left out
           contact_impulse &to = cs.items[r.pair].impulse;
           if( r.point == 0 ) {
@@ -3220,7 +3297,7 @@ namespace solver {
           to.normal[r.point] = std::fmax( -r.lambda[0], 0.0 ) * whole;
           to.given[r.point] =
             to.normal[r.point] + ( pushed != nullptr ? pushed[i] + r.lambda[0] * h : 0 );
-          to.friction = to.friction - s.lambda_t * whole;
+          to.friction = to.friction - f.lambda_t * whole;
         } break;
         case avbd_row_hinge: {
           joint_impulse &to              = js.items[r.pair].impulse;

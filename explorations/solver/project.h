@@ -25,7 +25,7 @@ namespace solver {
       return 0;
     }
     const avbd_point_memory &p     = memory[i].point[k];
-    const fp64               stiff = std::fmin( p.penalty[0], p.penalty_b[0] );
+    const fp64               stiff = std::fmin( p.penalty[0], p.penalty[1] );
     return stiff > 0 && p.lambda_n < 0 ? load_share * -p.lambda_n / stiff : 0;
   }
 
@@ -307,6 +307,13 @@ namespace solver {
     return closed;
   }
 
+  // Joins two bodies' sets when both move.
+  inline void join_moving( algo::disjoint_sets &sets, const world &w, uint32 a, uint32 b ) {
+    if( w.bodies[a].inverse_mass > 0 && w.bodies[b].inverse_mass > 0 ) {
+      algo::join( sets, a, b );
+    }
+  }
+
   // Projects the overlaps of jointed bodies apart, their joints held: passes over their contacts,
   // then over the joints out and back. In a contact the lower body (by level) stands still, as in
   // the loose bodies' pass; a loose body only moves, a jointed one turns too.
@@ -355,16 +362,41 @@ namespace solver {
     const fp64   close = 1e-4;
     const uint8 *closed =
       o.joint_trees ? project_trees( w, cs, js, gap, skew, close, scratch ) : nullptr;
-    for( uint32 pass = 0; pass < passes; ++pass ) {
-      fp64 worst = 0;
-      for( uint32 i = 0; i < cs.count; ++i ) {
-        const contact_pair &c  = cs.items[i];
-        body               &ba = w.bodies[c.a];
-        body               &bb = w.bodies[c.b];
-        if( ( !joined[c.a] && !joined[c.b] ) || both_fixed( w, c.a, c.b ) ) {
-          continue;
-        }
-        const bool moves_a =
+    // The contacts and joints to pass over, and the islands they make: bodies that move and touch
+    // or hang together. An island is done when a pass finds it close; the others don't reach it.
+    uint32             *contacts      = scratch.push_array<uint32>( cs.count + 1 );
+    uint32             *links         = scratch.push_array<uint32>( js.count + 1 );
+    fp64               *worst         = scratch.push_array<fp64>( w.count );
+    algo::disjoint_sets islands       = algo::make_disjoint_sets( w.count, scratch );
+    uint32              contact_count = 0, link_count = 0;
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      const contact_pair &c = cs.items[i];
+      if( c.m.count > 0 && ( joined[c.a] || joined[c.b] ) && !both_fixed( w, c.a, c.b ) ) {
+        contacts[contact_count++] = i;
+        join_moving( islands, w, c.a, c.b );
+      }
+    }
+    for( uint32 i = 0; i < js.count; ++i ) {
+      const joint &j = js.items[i];
+      if( j.hertz > 0 || both_fixed( w, j.a, j.b ) || ( closed != nullptr && closed[i] ) ) {
+        continue;
+      }
+      links[link_count++] = i;
+      join_moving( islands, w, j.a, j.b );
+    }
+    algo::flatten( islands );
+    const uint32 *root = islands.root.data;
+    for( uint32 pass = 0; pass < passes && contact_count + link_count > 0; ++pass ) {
+      for( uint32 i = 0; i < w.count; ++i ) {
+        worst[i] = 0;
+      }
+      for( uint32 at = 0; at < contact_count; ++at ) {
+        const uint32        i   = contacts[at];
+        const contact_pair &c   = cs.items[i];
+        body               &ba  = w.bodies[c.a];
+        body               &bb  = w.bodies[c.b];
+        fp64               &off = worst[root[ba.inverse_mass > 0 ? c.a : c.b]];
+        const bool          moves_a =
           ba.inverse_mass > 0 && ( bb.inverse_mass == 0 || level[c.a] >= level[c.b] );
         const bool moves_b =
           bb.inverse_mass > 0 && ( ba.inverse_mass == 0 || level[c.b] >= level[c.a] );
@@ -377,7 +409,7 @@ namespace solver {
           if( miss <= 0 ) {
             continue;
           }
-          worst           = std::fmax( worst, miss );
+          off             = std::fmax( off, miss );
           const fp64 give = ( moves_a ? give_along( ba, n, ra, joined[c.a] ) : 0 ) +
                             ( moves_b ? give_along( bb, n, rb, joined[c.b] ) : 0 );
           const vec3 p    = n * ( miss / give );
@@ -389,21 +421,19 @@ namespace solver {
           }
         }
       }
-      for( uint32 q = 0; q < 2 * js.count; ++q ) {
-        const uint32 i = q < js.count ? q : 2 * js.count - 1 - q;
-        const joint &j = js.items[i];
-        if( j.hertz > 0 || both_fixed( w, j.a, j.b ) || ( closed != nullptr && closed[i] ) ) {
-          continue;
-        }
-        body &ba = w.bodies[j.a];
-        body &bb = w.bodies[j.b];
+      for( uint32 q = 0; q < 2 * link_count; ++q ) {
+        const uint32 i    = links[q < link_count ? q : 2 * link_count - 1 - q];
+        const joint &j    = js.items[i];
+        body        &ba   = w.bodies[j.a];
+        body        &bb   = w.bodies[j.b];
+        fp64        &most = worst[root[ba.inverse_mass > 0 ? j.a : j.b]];
         if( j.hinge ) {
           // the axes turned back onto each other
           const vec3 a    = rotate( j.axis_a, ba.rotation );
           const vec3 off  = cross( a, rotate( j.axis_b, bb.rotation ) ) - skew[i];
           const fp64 size = len( off );
           if( size > 1e-9 ) {
-            worst         = std::fmax( worst, size );
+            most          = std::fmax( most, size );
             const vec3 u  = off / size;
             const vec3 ia = ba.inverse_inertia * u, ib = bb.inverse_inertia * u;
             const fp64 l = size / ( dot( u, ia ) + dot( u, ib ) );
@@ -418,16 +448,30 @@ namespace solver {
         if( size < 1e-9 ) {
           continue;
         }
-        worst           = std::fmax( worst, size );
+        most            = std::fmax( most, size );
         const vec3 n    = off / size;
         const fp64 give = give_along( ba, n, ra, true ) + give_along( bb, n, rb, true );
         const vec3 p    = n * ( -size / give );
         push_body( ba, p, ra, true );
         push_body( bb, -p, rb, true );
       }
-      if( worst < close ) {
-        break;
+      // the islands that aren't close yet, in the same order
+      uint32 kept = 0;
+      for( uint32 at = 0; at < contact_count; ++at ) {
+        const contact_pair &c = cs.items[contacts[at]];
+        if( worst[root[w.bodies[c.a].inverse_mass > 0 ? c.a : c.b]] >= close ) {
+          contacts[kept++] = contacts[at];
+        }
       }
+      contact_count = kept;
+      kept          = 0;
+      for( uint32 at = 0; at < link_count; ++at ) {
+        const joint &j = js.items[links[at]];
+        if( worst[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] >= close ) {
+          links[kept++] = links[at];
+        }
+      }
+      link_count = kept;
     }
     // the points where their bodies are now
     for( uint32 i = 0; i < cs.count; ++i ) {
