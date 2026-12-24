@@ -2260,6 +2260,10 @@ namespace solver {
     return held;
   }
 
+  // Friction sticks when its force is below this share of its bound. One that slides is scaled to
+  // the bound itself, so compared with all of it, rounding would decide.
+  constexpr fp64 below_bound = 1 - 1e-9;
+
   // Stores a pair back to its memory for the next step.
   inline void store_contact(
     const avbd_contact &c, avbd_contact_memory &to, const avbd_start &st, const avbd_options &o
@@ -2290,7 +2294,7 @@ namespace solver {
       }
       to.friction.penalty[side][2] = c.twist.penalty[side];
     }
-    to.friction.stuck    = c.bound_t > 0 && std::sqrt( f0 * f0 + f1 * f1 ) < c.bound_t;
+    to.friction.stuck = c.bound_t > 0 && std::sqrt( f0 * f0 + f1 * f1 ) < c.bound_t * below_bound;
     to.friction.anchor_a = rotate( c.centre_a, conj( st.rotation[c.a] ) );
     to.friction.anchor_b = rotate( c.centre_b, conj( st.rotation[c.b] ) );
   }
@@ -3176,7 +3180,7 @@ namespace solver {
             s.penalty_b[k] = r.penalty[1][k];
           }
           const fp64 l = std::sqrt( r.lambda[1] * r.lambda[1] + r.lambda[2] * r.lambda[2] );
-          s.stuck      = r.lambda[0] < 0 && l < r.friction * std::fabs( r.lambda[0] );
+          s.stuck      = r.lambda[0] < 0 && l < r.friction * std::fabs( r.lambda[0] ) * below_bound;
           s.anchor_a   = rotate( r.arm_a, conj( st.rotation[r.a] ) );
           s.anchor_b   = rotate( r.arm_b, conj( st.rotation[r.b] ) );
           // a cone per point: their sum at the centre, its twist left out
