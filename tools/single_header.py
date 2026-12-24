@@ -54,6 +54,7 @@ LAYERS: tuple[Layer, ...] = (
     Layer("util", ("util/utils.h",), ("types", "os")),
     Layer("vecmath", ("vecmath/vecmath.h",), ("types", "base")),
     Layer("batch", ("batch/batch.h",), ("base", "vecmath")),
+    Layer("algo", ("algo/algo.h",), ("types", "memory", "collections")),
     Layer("geometric", ("geometric/geometric.h",), ("base", "os", "memory", "collections", "vecmath", "batch")),
 )
 
@@ -66,6 +67,7 @@ HEADERS: dict[str, tuple[str, ...]] = {
     "styx_util.h": ("util",),
     "styx_vecmath.h": ("vecmath",),
     "styx_batch.h": ("batch",),
+    "styx_algo.h": ("algo",),
     "styx_geometric.h": ("geometric",),
 }
 
@@ -78,6 +80,7 @@ FOLDER_LAYER = {
     "util": "util",
     "vecmath": "vecmath",
     "batch": "batch",
+    "algo": "algo",
     "geometric": "geometric",
 }
 

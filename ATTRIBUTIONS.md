@@ -52,6 +52,12 @@ The tests check GJK against the closest point on a triangle (section 5.1.5) and 
 
 ## Followed: algorithms in the library
 
+### Union-find
+
+`styx::algo::disjoint_sets` in `src/algo/disjoint_sets.inl` shortens its paths by halving, after Robert E. Tarjan and Jan van Leeuwen, "Worst-case Analysis of Set Union Algorithms", Journal of the ACM 31(2), 1984, [doi:10.1145/62.2160](https://doi.org/10.1145/62.2160).
+
+---
+
 ### Random generators
 
 `styx::xor_shift` in `src/util/random.inl` builds on George Marsaglia's xorshift, "Xorshift RNGs", Journal of Statistical Software 8(14), 2003, [doi:10.18637/jss.v008.i14](https://doi.org/10.18637/jss.v008.i14).

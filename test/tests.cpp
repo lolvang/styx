@@ -128,6 +128,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #define CATCH_CONFIG_RUNNER
 #include "catch.hpp"
 
+#include "./algo/disjoint_sets_test.h"
 #include "./batch/extremes_test.h"
 #include "./batch/planes_test.h"
 #include "./batch/triangles_test.h"

@@ -32,6 +32,7 @@ part needs, so code that wants the arenas or the vectors alone doesn't compile t
 | `styx_util.h` | random numbers, the timer, CPU detection | types, os, util |
 | `styx_vecmath.h` | vectors, quaternions, matrices, trigonometry | types, base, vecmath |
 | `styx_batch.h` | the SIMD scans over arrays | types, base, vecmath, batch |
+| `styx_algo.h` | algorithms on indices and graphs (union-find) | types, base, os, memory, collections, algo |
 | `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, vecmath, batch, geometric |
 
 The layers are styx's parts in the order they build on each other. types are the number types
@@ -728,6 +729,27 @@ Under `STYX_MEM_CHECK`, indexing checks its bounds, a `str` made from a pointer 
 for the zero, and the arrays, the map and the builder check that their arena hasn't been reset
 under them. Besides the
 arenas, the collections need `<charconv>` (numbers) and `<cstring>` (searching and comparing).
+
+## Algorithms
+
+`styx::algo` holds algorithms on indices, keys and graphs. Their results are arrays from an arena
+the caller gives. So far there is one.
+
+`disjoint_sets` is union-find: it tells which elements are connected, from pairs joined one at a
+time, such as bodies connected by joints.
+
+```cpp
+algo::disjoint_sets s = algo::make_disjoint_sets( 6, scratch ); // 0 .. 5, each its own set
+algo::join( s, 1, 2 );                                          // true
+algo::join( s, 5, 2 );                                          // true
+algo::join( s, 5, 1 );                                          // false: one set already, a loop
+algo::find( s, 5 );                                             // 1, the set's root
+algo::flatten( s );                                             // s.root is now 0 1 1 3 4 1
+```
+
+A set is named by its root, the lowest index in it, so the names don't depend on the order of the
+joins. `find` shortens the way to the root as it goes, so long chains stay cheap. After `flatten`,
+and until the next `join`, `s.root[i]` is the root of `i` for every element.
 
 ## Shapes
 
@@ -1839,7 +1861,7 @@ every run, which takes about 50 ms, and so does `tools/linux/linux.py` before it
 container; `zig build` on its own uses them as they are. The script needs only Python's standard
 library.
 
-It writes each layer of styx (types, base, os, memory, collections, util, vecmath, batch,
+It writes each layer of styx (types, base, os, memory, collections, util, vecmath, batch, algo,
 geometric) as a chunk inside its own `#ifndef STYX_LAYER_<NAME>` guard, with each file's quoted
 includes inlined where they stand, and refuses an include it can't place: a file of a layer the
 including one doesn't build on, or a second include of a file outside the `#if` it was first
@@ -1905,6 +1927,8 @@ src/
                       namespace styx::col (slice.h, array.h, map.h, str.h, string_builder.h;
                       collections.h includes them all)
     helpers/          their shared internals, namespace styx::col::helpers
+  algo/               algorithms on indices, keys and graphs, their results in arrays from an
+                      arena, namespace styx::algo (disjoint_sets.h; algo.h includes them all)
   os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
                       (memory.h, clock.h; os.h includes both; helpers/win32.h declares
                       the Win32 calls instead of including windows.h)

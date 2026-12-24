@@ -1,7 +1,7 @@
 #pragma once
 // styx.h: generated from src/ by tools/single_header.py; edit src/, not this file.
 // Any mix of styx's single headers can be included together.
-// Layers: types, base, os, memory, collections, util, vecmath, batch, geometric.
+// Layers: types, base, os, memory, collections, util, vecmath, batch, algo, geometric.
 
 // STYX_INCLUDE_WINDOWS_H: include the real <windows.h> before any of styx, as code that includes
 // it first would (see os/helpers/win32.h). styx's tests define it.
@@ -23770,6 +23770,96 @@ namespace styx {
 #endif
 
 #endif // STYX_LAYER_BATCH
+
+#ifndef STYX_LAYER_ALGO
+#define STYX_LAYER_ALGO
+
+// styx::algo: algorithms on indices, keys and graphs, whose results are arrays from an arena the
+// caller gives. Work over the elements themselves by SIMD is styx::batch, and containers that
+// live on and change are styx::col.
+//
+//   disjoint_sets   union-find: which elements are connected, by pairs joined one at a time
+
+
+namespace styx {
+  namespace algo {
+    // Union-find: the elements 0 .. count - 1 in sets, each alone at first, joined two sets at a
+    // time. For bodies connected by joints or contacts, or faces across edges:
+    //
+    //   algo::disjoint_sets s = algo::make_disjoint_sets( body_count, scratch );
+    //   for( each joint ) {
+    //     algo::join( s, a, b );
+    //   }
+    //   algo::flatten( s ); // s.root[i] now names i's set
+    //
+    // A set is named by its root, the lowest index in it, so the names don't depend on the order
+    // of the joins.
+    struct disjoint_sets {
+      // An element of the same set with a lower index, or the element itself at the root. After
+      // flatten, and until the next join, the root of every element.
+      col::slice<uint32> root;
+    };
+
+    // `count` elements, each a set of its own, 4 bytes each from the arena.
+    disjoint_sets make_disjoint_sets( uint32 count, mem::arena_ref arena );
+
+    // The root of i's set. Shortens the way there for later calls, so it writes to s.
+    uint32 find( disjoint_sets &s, uint32 i );
+
+    // Joins the sets of a and b. False when they were one set already: the pair closes a loop.
+    bool join( disjoint_sets &s, uint32 a, uint32 b );
+
+    // Makes s.root[i] the root of i's set for every i, in one pass.
+    void flatten( disjoint_sets &s );
+  } // namespace algo
+} // namespace styx
+
+
+namespace styx {
+  namespace algo {
+    inline disjoint_sets make_disjoint_sets( uint32 count, mem::arena_ref arena ) {
+      disjoint_sets s = { { arena.push_array<uint32>( count ), count } };
+      for( uint32 i = 0; i < count; ++i ) {
+        s.root[i] = i;
+      }
+      return s;
+    }
+
+    // Path halving: every other element on the way is pointed at its grandparent, which keeps a
+    // way of n joins to about log n steps over many calls.
+    inline uint32 find( disjoint_sets &s, uint32 i ) {
+      const col::slice<uint32> root = s.root;
+      while( root[i] != i ) {
+        root[i] = root[root[i]];
+        i       = root[i];
+      }
+      return i;
+    }
+
+    inline bool join( disjoint_sets &s, uint32 a, uint32 b ) {
+      const uint32 ra = find( s, a ), rb = find( s, b );
+      if( ra == rb ) {
+        return false;
+      }
+      if( ra < rb ) {
+        s.root[rb] = ra;
+      } else {
+        s.root[ra] = rb;
+      }
+      return true;
+    }
+
+    // An element points at itself or a lower index, whose root is known by the time it is reached.
+    inline void flatten( disjoint_sets &s ) {
+      const col::slice<uint32> root = s.root;
+      for( uint32 i = 0; i < root.count; ++i ) {
+        root[i] = root[root[i]];
+      }
+    }
+  } // namespace algo
+} // namespace styx
+
+#endif // STYX_LAYER_ALGO
 
 #ifndef STYX_LAYER_GEOMETRIC
 #define STYX_LAYER_GEOMETRIC

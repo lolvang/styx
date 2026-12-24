@@ -62,11 +62,10 @@ namespace solver {
   inline uint8 *held_trees(
     const world &w, const contact_set &cs, const joint_set &js, mem::arena_ref scratch
   ) {
-    uint8  *held = scratch.push_array<uint8>( w.count );
-    uint32 *root = scratch.push_array<uint32>( w.count );
+    uint8              *held  = scratch.push_array<uint8>( w.count );
+    algo::disjoint_sets trees = algo::make_disjoint_sets( w.count, scratch );
     for( uint32 i = 0; i < w.count; ++i ) {
       held[i] = 0;
-      root[i] = i;
     }
     for( uint32 i = 0; i < cs.count; ++i ) {
       if( cs.items[i].m.count > 0 ) {
@@ -79,28 +78,17 @@ namespace solver {
         held[j.a] = held[j.b] = 1;
       }
       if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-        uint32 x = j.a, y = j.b;
-        while( root[x] != x ) {
-          x = root[x];
-        }
-        while( root[y] != y ) {
-          y = root[y];
-        }
-        root[x] = y;
+        algo::join( trees, j.a, j.b );
       }
     }
+    algo::flatten( trees );
     for( uint32 i = 0; i < w.count; ++i ) {
-      uint32 x = i;
-      while( root[x] != x ) {
-        x = root[x];
-      }
-      root[i] = x;
       if( held[i] ) {
-        held[x] = 1;
+        held[trees.root[i]] = 1;
       }
     }
     for( uint32 i = 0; i < w.count; ++i ) {
-      held[i] = w.bodies[i].inverse_mass > 0 && held[root[i]] ? 1 : 0;
+      held[i] = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
     }
     return held;
   }
@@ -163,15 +151,14 @@ namespace solver {
     world &w, const contact_set &cs, const joint_set &js, const vec3 *gap, const vec3 *skew,
     fp64 close, mem::arena_ref scratch
   ) {
-    constexpr uint32 never  = 0xffffffffu;
-    const fp64       stiff  = 1e6; // times the tree's largest mass: errors left are about 1e-6
-    uint8           *closed = scratch.push_array<uint8>( js.count + 1 );
-    uint32          *root   = scratch.push_array<uint32>( w.count + 1 );
-    uint8           *skip   = scratch.push_array<uint8>( w.count + 1 );
-    uint32          *first  = scratch.push_array<uint32>( w.count + 2 );
-    uint32          *link   = scratch.push_array<uint32>( 2 * js.count + 1 );
+    constexpr uint32    never  = 0xffffffffu;
+    const fp64          stiff  = 1e6; // times the tree's largest mass: errors left are about 1e-6
+    uint8              *closed = scratch.push_array<uint8>( js.count + 1 );
+    algo::disjoint_sets trees  = algo::make_disjoint_sets( w.count, scratch );
+    uint8              *skip   = scratch.push_array<uint8>( w.count + 1 );
+    uint32             *first  = scratch.push_array<uint32>( w.count + 2 );
+    uint32             *link   = scratch.push_array<uint32>( 2 * js.count + 1 );
     for( uint32 i = 0; i < w.count; ++i ) {
-      root[i]  = i;
       skip[i]  = 0;
       first[i] = 0;
     }
@@ -188,28 +175,21 @@ namespace solver {
       if( w.bodies[j.a].inverse_mass == 0 || w.bodies[j.b].inverse_mass == 0 ) {
         continue;
       }
-      uint32 x = j.a, y = j.b;
-      while( root[x] != x ) {
-        x = root[x] = root[root[x]];
-      }
-      while( root[y] != y ) {
-        y = root[y] = root[root[y]];
-      }
-      if( x == y ) {
-        skip[x] = 1; // a loop
-      } else {
-        root[x] = y;
-        skip[y] = skip[y] | skip[x];
-      }
-    }
-    for( uint32 i = 0; i < w.count; ++i ) {
-      while( root[i] != root[root[i]] ) {
-        root[i] = root[root[i]];
+      if( !algo::join( trees, j.a, j.b ) ) {
+        skip[j.a] = 1; // a loop
       }
     }
     for( uint32 i = 0; i < cs.count; ++i ) {
       if( cs.items[i].m.count > 0 ) {
-        skip[root[cs.items[i].a]] = skip[root[cs.items[i].b]] = 1;
+        skip[cs.items[i].a] = skip[cs.items[i].b] = 1;
+      }
+    }
+    // a tree with one body to skip is skipped whole
+    algo::flatten( trees );
+    const uint32 *root = trees.root.data;
+    for( uint32 i = 0; i < w.count; ++i ) {
+      if( skip[i] ) {
+        skip[root[i]] = 1;
       }
     }
     // each body's joints

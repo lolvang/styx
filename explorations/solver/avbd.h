@@ -1555,13 +1555,12 @@ namespace solver {
     const world &w, const avbd_contact *pairs, uint32 pair_count, const avbd_row *rows, uint32 n,
     fp64 impact_speed, fp64 h, mem::arena_ref scratch
   ) {
-    uint8  *state = scratch.push_array<uint8>( w.count );
-    uint8  *hit   = scratch.push_array<uint8>( w.count );
-    uint32 *root  = scratch.push_array<uint32>( w.count );
+    uint8              *state = scratch.push_array<uint8>( w.count );
+    uint8              *hit   = scratch.push_array<uint8>( w.count );
+    algo::disjoint_sets trees = algo::make_disjoint_sets( w.count, scratch );
     for( uint32 i = 0; i < w.count; ++i ) {
       state[i] = 0;
       hit[i]   = 0;
-      root[i]  = i;
     }
     for( uint32 i = 0; i < pair_count; ++i ) {
       const avbd_contact &c = pairs[i];
@@ -1584,30 +1583,19 @@ namespace solver {
         hit[r.a] = hit[r.b] = 1;
       }
       if( w.bodies[r.a].inverse_mass > 0 && w.bodies[r.b].inverse_mass > 0 ) {
-        uint32 x = r.a, y = r.b;
-        while( root[x] != x ) {
-          x = root[x];
-        }
-        while( root[y] != y ) {
-          y = root[y];
-        }
-        root[x] = y;
+        algo::join( trees, r.a, r.b );
       }
     }
+    algo::flatten( trees );
     for( uint32 i = 0; i < w.count; ++i ) {
-      uint32 x = i;
-      while( root[x] != x ) {
-        x = root[x];
-      }
-      root[i] = x;
       if( hit[i] ) {
-        hit[x] = 1;
+        hit[trees.root[i]] = 1;
       }
     }
     for( uint32 i = 0; i < w.count; ++i ) {
       if( w.bodies[i].inverse_mass == 0 ) {
         state[i] = 0;
-      } else if( state[i] == 2 && hit[root[i]] ) {
+      } else if( state[i] == 2 && hit[trees.root[i]] ) {
         state[i] = 1;
       }
     }
@@ -1616,35 +1604,26 @@ namespace solver {
 
   // ---- Energy restoration ----
 
-  // What restoration needs from before the step, per body: its group (named by one of its
-  // bodies), its energy, and for the body naming a group whether that keeps energy.
+  // What restoration needs from before the step, per body: its group (named by its first
+  // body), its energy, and for the body naming a group whether that keeps energy.
   struct restore_start {
     uint32 *group;
     uint8  *keeps;
     fp64   *energy;
   };
 
-  // The body naming i's group in a union-find forest, halving the path there on the way.
-  inline uint32 group_of( uint32 *group, uint32 i ) {
-    while( group[i] != i ) {
-      group[i] = group[group[i]];
-      i        = group[i];
-    }
-    return i;
-  }
-
   inline restore_start begin_restore(
     const world &w, const avbd_contact *pairs, uint32 pair_count, const avbd_row *rows, uint32 n,
     mem::arena_ref scratch
   ) {
-    restore_start s;
-    s.group       = scratch.push_array<uint32>( w.count );
+    algo::disjoint_sets groups = algo::make_disjoint_sets( w.count, scratch );
+    restore_start       s;
+    s.group       = groups.root.data;
     s.keeps       = scratch.push_array<uint8>( w.count );
     s.energy      = scratch.push_array<fp64>( w.count );
     uint8 *joined = scratch.push_array<uint8>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
       const body &b = w.bodies[i];
-      s.group[i]    = i;
       s.keeps[i]    = 1;
       s.energy[i]   = 0;
       joined[i]     = 0;
@@ -1654,12 +1633,12 @@ namespace solver {
                        m * dot( w.gravity, b.position );
       }
     }
-    // union-find over the pairs and rows between moving bodies
+    // the groups, from the pairs and rows between moving bodies
     for( uint32 k = 0; k < pair_count; ++k ) {
       const uint32 a = pairs[k].a, b = pairs[k].b;
       s.keeps[a] = s.keeps[b] = 0;
       if( w.bodies[a].inverse_mass > 0 && w.bodies[b].inverse_mass > 0 ) {
-        s.group[group_of( s.group, a )] = group_of( s.group, b );
+        algo::join( groups, a, b );
       }
     }
     for( uint32 k = 0; k < n; ++k ) {
@@ -1673,15 +1652,14 @@ namespace solver {
       }
       const bool again = k > 0 && rows[k - 1].a == r.a && rows[k - 1].b == r.b; // already joined
       if( !again && w.bodies[r.a].inverse_mass > 0 && w.bodies[r.b].inverse_mass > 0 ) {
-        s.group[group_of( s.group, r.a )] = group_of( s.group, r.b );
+        algo::join( groups, r.a, r.b );
       }
     }
+    algo::flatten( groups );
     // a group keeps its energy only if all its bodies do
     for( uint32 i = 0; i < w.count; ++i ) {
-      const uint32 x = group_of( s.group, i );
-      s.group[i]     = x;
       if( !s.keeps[i] || !joined[i] ) {
-        s.keeps[x] = 0;
+        s.keeps[s.group[i]] = 0;
       }
     }
     return s;

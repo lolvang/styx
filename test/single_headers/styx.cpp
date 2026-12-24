@@ -45,6 +45,11 @@ int main() {
   const fp64 x[3] = { 0, 5, 2 }, y[3] = {}, z[3] = {};
   ok = ok && batch::furthest_along( x, y, z, 3, vec3( 1, 0, 0 ) ) == 1;
 
+  // algo
+  mem::fixed_arena    arena( 1 << 12 );
+  algo::disjoint_sets sets = algo::make_disjoint_sets( 3, arena );
+  ok = ok && algo::join( sets, 2, 1 ) && algo::find( sets, 2 ) == 1;
+
   // geometric
   ok = ok && support( geometric::make_sphere( vec3( 0, 0, 0 ), 2 ), vec3( 0, 1, 0 ) ).y == 2;
   std::printf( "styx: %s\n", ok ? "ok" : "wrong value" );
