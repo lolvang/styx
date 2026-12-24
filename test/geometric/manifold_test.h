@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <thread>
 
 namespace styx {
   namespace manifold_test {
@@ -619,6 +620,104 @@ namespace styx {
       CHECK( scratch.pos() == 0 );
     }
 
+    // Outlines of more points than any fixed buffer held: a circle's points in a shuffled order,
+    // with as many inside it, and a ring with points of the cap outside it.
+    TEST_CASE( "cap manifold: outlines of many points" ) {
+      mem::growing_arena                scratch( 1 << 20, 1 << 20, 1 << 26 );
+      const uint32                      m = 6000, n = 2 * m;
+      fp64                             *u  = scratch.push_array<fp64>( n );
+      fp64                             *v  = scratch.push_array<fp64>( n );
+      fp64                             *hu = scratch.push_array<fp64>( 2 * n );
+      fp64                             *hv = scratch.push_array<fp64>( 2 * n );
+      uint32                           *hi = scratch.push_array<uint32>( 2 * n );
+      geometric::helpers::hull_2d_item *work =
+        scratch.push_array<geometric::helpers::hull_2d_item>( 3 * n );
+      for( uint32 k = 0; k < n; ++k ) {
+        const uint32 at = uint32( uint64( k ) * 7919 % n ); // 7919 is prime, so every k once
+        const fp64   q = 6.283185307179586 * ( at % m ) / m, r = at < m ? 100 : 50;
+        u[k] = r * std::cos( q );
+        v[k] = r * std::sin( q );
+      }
+      CHECK( geometric::helpers::hull_2d( u, v, n, hu, hv, hi, work ) == m );
+      bool outer = true, turns = true;
+      for( uint32 k = 0; k < m; ++k ) {
+        const uint32 j = k + 1 < m ? k + 1 : 0;
+        outer          = outer && hu[k] == u[hi[k]] && hu[k] * hu[k] + hv[k] * hv[k] > 9999;
+        turns          = turns && hu[k] * hv[j] - hu[j] * hv[k] > 0;
+      }
+      CHECK( outer );
+      CHECK( turns );
+      // the ring with 4 points far outside, before it as a cap has them
+      geometric::helpers::cap c;
+      c.points     = scratch.push_array<vec3>( m + 4 );
+      c.ring_first = 4;
+      c.ring_count = m;
+      c.count      = m + 4;
+      for( uint32 k = 0; k < 4; ++k ) {
+        const fp64 q = 1.5707963267948966 * k + 0.7;
+        c.points[k]  = vec3( 1000 * std::cos( q ), 1000 * std::sin( q ), 0 );
+      }
+      for( uint32 k = 0; k < m; ++k ) {
+        const fp64 q    = 6.283185307179586 * k / m;
+        c.points[4 + k] = vec3( 100 * std::cos( q ), 100 * std::sin( q ), 0 );
+      }
+      const usize before = scratch.pos();
+      CHECK( geometric::helpers::ring_outline( c, hu, hv, hi, scratch ) == 4 );
+      CHECK( scratch.pos() == before );
+    }
+
+    // The same pairs on several threads at once, each with its own scratch, give what one thread
+    // gives.
+    TEST_CASE( "cap manifold: the same on several threads" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 26 );
+      constexpr uint32   n = 200, pairs = 32, thread_count = 4;
+      vec3               pts[n];
+      for( uint32 k = 0; k < n; ++k ) {
+        const fp64 y = 1 - 2 * ( k + 0.5 ) / n, r = std::sqrt( 1 - y * y );
+        const fp64 t = 2.399963229728653 * k; // the golden angle
+        pts[k]       = vec3( r * std::cos( t ), 0.3 * y, r * std::sin( t ) );
+      }
+      const hull_data *h = make_hull_data( pts, n, a, a ).hull;
+      struct job {
+        const hull_data *hull;
+        manifold_res     alone[pairs];
+        uint32           different[thread_count];
+      };
+      struct one {
+        static manifold_res pair( const hull_data *hull, uint32 k, mem::arena_ref scratch ) {
+          const shape x = make_hull( vec3( 0.01 * k, 0.59, 0 ), quat::rotation_y( 0.1 * k ), hull );
+          const shape y = make_hull( vec3( 0, 0, 0 ), quat::identity(), hull );
+          return cap_manifold( x, y, scratch );
+        }
+        static void run( job *j, uint32 thread ) {
+          mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+          for( uint32 i = 0; i < 400 * pairs; ++i ) {
+            const uint32       k    = ( 7 * i + 11 * thread ) % pairs;
+            const manifold_res m    = pair( j->hull, k, scratch );
+            bool               same = m.count == j->alone[k].count;
+            for( uint32 q = 0; same && q < m.count; ++q ) {
+              same = m.points[q].point_a.x == j->alone[k].points[q].point_a.x &&
+                     m.points[q].distance == j->alone[k].points[q].distance;
+            }
+            j->different[thread] += same ? 0 : 1;
+          }
+        }
+      };
+      job *j  = a.push_zeroed<job>();
+      j->hull = h;
+      for( uint32 k = 0; k < pairs; ++k ) {
+        j->alone[k] = one::pair( h, k, a );
+      }
+      std::thread threads[thread_count];
+      for( uint32 k = 0; k < thread_count; ++k ) {
+        threads[k] = std::thread( one::run, j, k );
+      }
+      for( uint32 k = 0; k < thread_count; ++k ) {
+        threads[k].join();
+        CHECK( j->different[k] == 0 );
+      }
+    }
+
     // Every pair of kinds, overlapping at random: the cap's points are consistent and on the
     // shapes, with last frame's points or without. Points may lie up to 100 times the cap's
     // tolerance (1e-9 of the size) beyond the margin. With last frame's points the deepest point
@@ -781,7 +880,9 @@ namespace styx {
               tv[k] = sv[k];
             }
           }
-          const uint32 h = gh::hull_2d( tu, tv, n, side == 0 ? su : cu, side == 0 ? sv : cv, ti );
+          gh::hull_2d_item work[3 * 16];
+          const uint32     h =
+            gh::hull_2d( tu, tv, n, side == 0 ? su : cu, side == 0 ? sv : cv, ti, work );
           ( side == 0 ? ns : nc ) = h;
         }
         if( ns < 3 || nc < 3 ) {

@@ -36423,7 +36423,7 @@ namespace styx {
     };
 
     // margin and direction as contact(); history from last frame, or none. Memory: scratch as
-    // contact(), plus the caps: about 100 bytes per hull vertex, all given back before returning.
+    // contact(), plus the caps: 1 to 3 KB per hull vertex, all given back before returning.
     manifold_res cap_manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 ), const manifold_history &history = manifold_history(),
@@ -37238,8 +37238,17 @@ namespace styx {
         return vec3( h.x[v], h.y[v], h.z[v] );
       }
 
+      // A point of hull_2d's work, with its index.
+      struct hull_2d_item {
+        fp64   u, v;
+        uint32 i;
+      };
+
+      // The convex hull of n points in the plane, counter-clockwise from the lowest u, then v, into
+      // hu and hv, with the points' indices in hi unless it is null; its count. work has room for
+      // 3 n items.
       inline uint32 hull_2d(
-        const fp64 *u, const fp64 *v, uint32 n, fp64 *hu, fp64 *hv, uint32 *hi
+        const fp64 *u, const fp64 *v, uint32 n, fp64 *hu, fp64 *hv, uint32 *hi, hull_2d_item *work
       ) {
         if( n < 3 ) {
           for( uint32 i = 0; i < n; ++i ) {
@@ -37252,15 +37261,10 @@ namespace styx {
           return n;
         }
         // Sorted by u, then v, as values with their index (no indirection in the sort).
-        struct item {
-          fp64   u, v;
-          uint32 i;
-        };
-        static item sorted[4096];
-        static item out[8200];
+        hull_2d_item *sorted = work, *out = work + n;
         for( uint32 i = 0; i < n; ++i ) {
-          const item t = { u[i], v[i], i };
-          uint32     j = i;
+          const hull_2d_item t = { u[i], v[i], i };
+          uint32             j = i;
           while( j > 0 && ( sorted[j - 1].u > t.u ||
                             ( sorted[j - 1].u == t.u && sorted[j - 1].v > t.v ) ) ) {
             sorted[j] = sorted[j - 1];
@@ -37272,9 +37276,9 @@ namespace styx {
         for( int pass = 0; pass < 2; ++pass ) {
           const uint32 base = k;
           for( uint32 j = 0; j < n; ++j ) {
-            const item &c = sorted[pass == 0 ? j : n - 1 - j];
+            const hull_2d_item &c = sorted[pass == 0 ? j : n - 1 - j];
             while( k >= base + 2 ) {
-              const item &p = out[k - 2], &q = out[k - 1];
+              const hull_2d_item &p = out[k - 2], &q = out[k - 1];
               if( ( q.u - p.u ) * ( c.v - p.v ) - ( q.v - p.v ) * ( c.u - p.u ) > 1e-15 ) {
                 break;
               }
@@ -37398,7 +37402,9 @@ namespace styx {
       // straight on: convex. A corner of the cap outside it (a cap that reaches past the hull's
       // silhouette, as a box's bottom corners whose sides lean out) replaces the ring's edges it
       // sees.
-      inline uint32 ring_outline( const cap &c, fp64 *hu, fp64 *hv, uint32 *hi ) {
+      inline uint32 ring_outline(
+        const cap &c, fp64 *hu, fp64 *hv, uint32 *hi, mem::arena_ref scratch
+      ) {
         const uint32 f0 = c.ring_first;
         uint32       n  = c.ring_count;
         if( n < 3 ) {
@@ -37429,9 +37435,16 @@ namespace styx {
         if( !ok ) {
           return 0;
         }
-        static bool   sees[8200];
-        static fp64   tu[8200], tv[8200];
-        static uint32 ti[8200];
+        if( f0 == 0 ) {
+          return n;
+        }
+        // Each point before the ring adds at most one corner.
+        const usize  mark = scratch.pos();
+        const uint32 room = n + f0;
+        bool        *sees = scratch.push_array<bool>( room );
+        fp64        *tu   = scratch.push_array<fp64>( room );
+        fp64        *tv   = scratch.push_array<fp64>( room );
+        uint32      *ti   = scratch.push_array<uint32>( room );
         for( uint32 k = 0; k < f0; ++k ) {
           const fp64 qu = c.points[k].x, qv = c.points[k].y;
           bool       out = false;
@@ -37473,6 +37486,7 @@ namespace styx {
           }
           n = m;
         }
+        scratch.pop( scratch.pos() - mark );
         return n;
       }
 
@@ -38662,12 +38676,13 @@ namespace styx {
       inline fp64 pick_area(
         const manifold_point *pts, const uint32 *pick, uint32 s, const cap_frame &f
       ) {
-        fp64 u[4], v[4], hu[8], hv[8];
+        fp64         u[4], v[4], hu[8], hv[8];
+        hull_2d_item work[12];
         for( uint32 k = 0; k < s; ++k ) {
           u[k] = dot( pts[pick[k]].point_b - f.o, f.e1 );
           v[k] = dot( pts[pick[k]].point_b - f.o, f.e2 );
         }
-        const uint32 h = hull_2d( u, v, s, hu, hv, nullptr );
+        const uint32 h = hull_2d( u, v, s, hu, hv, nullptr, work );
         return h < 3 ? 0 : std::fabs( area_2d( hu, hv, h ) );
       }
 
@@ -38865,20 +38880,26 @@ namespace styx {
           u[k] = ca.points[k].x;
           v[k] = ca.points[k].y;
         }
-        na = wk.options->ring_outlines ? ring_outline( ca, au, av, ai ) : 0;
+        na = wk.options->ring_outlines ? ring_outline( ca, au, av, ai, scratch ) : 0;
         if( wk.counts != nullptr ) {
           wk.counts->ring_outlines += na > 0 ? 1 : 0;
         }
         if( na == 0 ) {
-          na = hull_2d( u, v, ca.count, au, av, ai );
+          const usize   mark = scratch.pos();
+          hull_2d_item *work = scratch.push_array<hull_2d_item>( 3 * usize( ca.count ) );
+          na                 = hull_2d( u, v, ca.count, au, av, ai, work );
+          scratch.pop( scratch.pos() - mark );
         }
         for( uint32 k = 0; k < cb.count; ++k ) {
           u[k] = cb.points[k].x;
           v[k] = cb.points[k].y;
         }
-        nb = wk.options->ring_outlines ? ring_outline( cb, bu, bv, bi ) : 0;
+        nb = wk.options->ring_outlines ? ring_outline( cb, bu, bv, bi, scratch ) : 0;
         if( nb == 0 ) {
-          nb = hull_2d( u, v, cb.count, bu, bv, bi );
+          const usize   mark = scratch.pos();
+          hull_2d_item *work = scratch.push_array<hull_2d_item>( 3 * usize( cb.count ) );
+          nb                 = hull_2d( u, v, cb.count, bu, bv, bi, work );
+          scratch.pop( scratch.pos() - mark );
         }
         if( wk.counts != nullptr ) {
           wk.counts->points_a += ca.count;

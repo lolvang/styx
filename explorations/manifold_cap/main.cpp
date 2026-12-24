@@ -75,7 +75,12 @@ namespace {
   typedef gh::cap_frame frame;
   frame  make_frame( const vec3 &o, const vec3 &n ) { return gh::make_frame( o, n ); }
   uint32 hull2( const fp64 *u, const fp64 *v, uint32 n, fp64 *hu, fp64 *hv, uint32 *hi ) {
-    return gh::hull_2d( u, v, n, hu, hv, hi );
+    static mem::growing_arena scratch( 1 << 20, 1 << 20, 1 << 28 );
+    const usize               mark = scratch.pos();
+    gh::hull_2d_item         *work = scratch.push_array<gh::hull_2d_item>( 3 * usize( n ) );
+    const uint32              h    = gh::hull_2d( u, v, n, hu, hv, hi, work );
+    scratch.pop( scratch.pos() - mark );
+    return h;
   }
   fp64 area2( const fp64 *u, const fp64 *v, uint32 n ) { return gh::area_2d( u, v, n ); }
   bool inside2( const fp64 *u, const fp64 *v, uint32 n, fp64 x, fp64 y, fp64 in ) {

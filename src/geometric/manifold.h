@@ -242,7 +242,7 @@ namespace styx {
     };
 
     // margin and direction as contact(); history from last frame, or none. Memory: scratch as
-    // contact(), plus the caps: about 100 bytes per hull vertex, all given back before returning.
+    // contact(), plus the caps: 1 to 3 KB per hull vertex, all given back before returning.
     manifold_res cap_manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 ), const manifold_history &history = manifold_history(),
