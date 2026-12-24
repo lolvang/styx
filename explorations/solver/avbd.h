@@ -2309,43 +2309,17 @@ namespace solver {
     to.rolling  = m.friction.lambda_r * -h;
   }
 
-  // The two bodies of a pair or a row.
-  struct body_ends {
-    uint32 a, b;
-  };
-
-  // Per moving body the pairs or rows that touch it: those of body i are index[first[i]] up to
-  // index[first[i + 1]].
-  struct touching {
-    uint32 *first, *index;
-  };
-
-  inline touching touching_of(
-    const world &w, const body_ends *items, uint32 count, mem::arena_ref scratch
+  // Per moving body the pairs or rows that touch it, static bodies left out.
+  inline algo::key_groups touching_of(
+    const world &w, const algo::edge *items, uint32 count, mem::arena_ref scratch
   ) {
-    touching t;
-    t.first = scratch.push_array<uint32>( w.count + 2 );
-    for( uint32 i = 0; i < w.count + 2; ++i ) {
-      t.first[i] = 0;
-    }
-    // counted two places on, so that filling moves each start to where it belongs
+    algo::edge *moving = scratch.push_array<algo::edge>( count );
     for( uint32 i = 0; i < count; ++i ) {
-      t.first[items[i].a + 2] += w.bodies[items[i].a].inverse_mass > 0 ? 1 : 0;
-      t.first[items[i].b + 2] += w.bodies[items[i].b].inverse_mass > 0 ? 1 : 0;
+      const uint32 a = items[i].a, b = items[i].b;
+      moving[i].a = w.bodies[a].inverse_mass > 0 ? a : algo::no_group;
+      moving[i].b = w.bodies[b].inverse_mass > 0 ? b : algo::no_group;
     }
-    for( uint32 i = 0; i < w.count; ++i ) {
-      t.first[i + 2] += t.first[i + 1];
-    }
-    t.index = scratch.push_array<uint32>( t.first[w.count + 1] + 1 );
-    for( uint32 i = 0; i < count; ++i ) {
-      if( w.bodies[items[i].a].inverse_mass > 0 ) {
-        t.index[t.first[items[i].a + 1]++] = i;
-      }
-      if( w.bodies[items[i].b].inverse_mass > 0 ) {
-        t.index[t.first[items[i].b + 1]++] = i;
-      }
-    }
-    return t;
+    return algo::edges_by_node( { moving, count }, w.count, scratch );
   }
 
   struct avbd_step_info {
@@ -2379,8 +2353,8 @@ namespace solver {
     }
     avbd_contact *pairs     = scratch.push_array<avbd_contact>( most_pairs + 1 );
     avbd_row     *rows      = scratch.push_array<avbd_row>( row_count + 1 );
-    body_ends    *pair_ends = scratch.push_array<body_ends>( most_pairs + 1 );
-    body_ends    *row_ends  = scratch.push_array<body_ends>( row_count + 1 );
+    algo::edge   *pair_ends = scratch.push_array<algo::edge>( most_pairs + 1 );
+    algo::edge   *row_ends  = scratch.push_array<algo::edge>( row_count + 1 );
     avbd_start    st;
     st.position = scratch.push_array<vec3>( w.count );
     st.rotation = scratch.push_array<quat>( w.count );
@@ -2399,7 +2373,7 @@ namespace solver {
         continue;
       }
       if( o.friction_per_manifold ) {
-        pair_ends[pair_count] = body_ends{ cs.items[i].a, cs.items[i].b };
+        pair_ends[pair_count] = algo::edge{ cs.items[i].a, cs.items[i].b };
         pairs[pair_count++]   = contact_of( w, cs.items[i], points[i], as.contacts[i], i, o );
         continue;
       }
@@ -2421,14 +2395,14 @@ namespace solver {
       }
     }
     for( uint32 i = 0; i < n; ++i ) {
-      row_ends[i] = body_ends{ rows[i].a, rows[i].b };
+      row_ends[i] = algo::edge{ rows[i].a, rows[i].b };
     }
     // each dynamic body's pairs and rows (adjacency in compressed rows)
-    const touching   by_pair  = touching_of( w, pair_ends, pair_count, scratch );
-    const touching   by_row   = touching_of( w, row_ends, n, scratch );
-    const touching   lists[2] = { by_pair, by_row };
-    const body_ends *ends[2]  = { pair_ends, row_ends };
-    const uint32    *first = by_row.first, *index = by_row.index;
+    const algo::key_groups by_pair  = touching_of( w, pair_ends, pair_count, scratch );
+    const algo::key_groups by_row   = touching_of( w, row_ends, n, scratch );
+    const algo::key_groups lists[2] = { by_pair, by_row };
+    const algo::edge      *ends[2]  = { pair_ends, row_ends };
+    const uint32          *first = by_row.first.data, *index = by_row.index.data;
     // the stiffnesses' start, ramp and cap; the carried ones held between start and cap. The
     // rows a body's stiffness is shared by count points and joints, not friction rows, so friction
     // per manifold leaves the normals as they were. The alternatives count each body's
@@ -2467,8 +2441,8 @@ namespace solver {
     for( uint32 i = 0; i < w.count; ++i ) {
       for( int list = 0; list < 2; ++list ) {
         for( uint32 k = lists[list].first[i]; k < lists[list].first[i + 1]; ++k ) {
-          const body_ends e     = ends[list][lists[list].index[k]];
-          const uint32    other = e.a == i ? e.b : e.a;
+          const algo::edge e     = ends[list][lists[list].index[k]];
+          const uint32     other = e.a == i ? e.b : e.a;
           if( seen[other] != i ) {
             seen[other] = i;
             neighbours[i] += 1;
@@ -2604,8 +2578,8 @@ namespace solver {
       uint64 used = 0;
       for( int list = 0; list < 2; ++list ) {
         for( uint32 k = lists[list].first[i]; k < lists[list].first[i + 1]; ++k ) {
-          const body_ends e     = ends[list][lists[list].index[k]];
-          const uint32    other = e.a == i ? e.b : e.a;
+          const algo::edge e     = ends[list][lists[list].index[k]];
+          const uint32     other = e.a == i ? e.b : e.a;
           if( colour[other] < 64 && other < i ) {
             used |= uint64( 1 ) << colour[other];
           }
@@ -2628,7 +2602,7 @@ namespace solver {
     }
     for( int list = 0; list < 2 && o.statics_last; ++list ) {
       for( uint32 i = 0; i < ( list == 0 ? pair_count : n ); ++i ) {
-        const body_ends e = ends[list][i];
+        const algo::edge e = ends[list][i];
         if( w.bodies[e.a].inverse_mass == 0 ) {
           on_static[e.b] = 1;
         }
@@ -2637,30 +2611,17 @@ namespace solver {
         }
       }
     }
-    // the order: a counting sort by static or not, then colour, then index
-    const uint32 buckets = 2 * colours;
-    uint32      *place   = scratch.push_array<uint32>( buckets + 1 );
-    for( uint32 i = 0; i <= buckets; ++i ) {
-      place[i] = 0;
-    }
-    uint8 *held = scratch.push_array<uint8>( w.count ); // touched by a pair or a row
+    // the order: by static or not, then colour, then index
+    uint8  *held = scratch.push_array<uint8>( w.count ); // touched by a pair or a row
+    uint32 *key  = scratch.push_array<uint32>( w.count );
     for( uint32 i = 0; i < w.count; ++i ) {
       held[i] = by_pair.first[i + 1] > by_pair.first[i] || first[i + 1] > first[i] ? 1 : 0;
-      if( held[i] ) {
-        ++place[on_static[i] * colours + colour[i] + 1];
-      }
+      key[i]  = held[i] ? on_static[i] * colours + colour[i] : algo::no_group;
     }
-    for( uint32 i = 0; i < buckets; ++i ) {
-      place[i + 1] += place[i];
-    }
-    const uint32 most_swept = place[buckets];
-    uint32      *order      = scratch.push_array<uint32>( most_swept + 1 );
-    uint32       count      = most_swept;
-    for( uint32 i = 0; i < w.count; ++i ) {
-      if( held[i] ) {
-        order[place[on_static[i] * colours + colour[i]]++] = i;
-      }
-    }
+    const algo::key_groups swept_by = algo::group_by_key( { key, w.count }, 2 * colours, scratch );
+    const uint32           most_swept = uint32( swept_by.index.count );
+    uint32                *order      = swept_by.index.data;
+    uint32                 count      = most_swept;
     // joint trees for tree_solve: a breadth-first search over the joint rows between moving
     // bodies; each tree's bodies in search order (parents before children), a joint closing a
     // loop left to couple as in the sweep. Trees of two or more bodies leave the colour order.
@@ -2798,7 +2759,7 @@ namespace solver {
         l.start[i] = i;
       }
       for( uint32 k = 0; k < n + pair_count; ++k ) {
-        const body_ends e = k < n ? row_ends[k] : pair_ends[k - n];
+        const algo::edge e = k < n ? row_ends[k] : pair_ends[k - n];
         if( tree[e.a] == t && tree[e.b] == t ) {
           const uint32 a = last - slot[e.a], b = last - slot[e.b];
           loop_rows[inside++]       = k;
@@ -2886,8 +2847,9 @@ namespace solver {
       st.moved[i]  = b.position - st.position[i];
       st.turned[i] = rotation_delta( b.rotation, st.rotation[i], o.exact_rotation );
     }
-    const step_rows solved = { pairs, rows,     by_pair.first, by_pair.index, first,
-                               index, inertial, turn,          inertia,       weight };
+    const step_rows solved = { pairs,   rows,  by_pair.first.data, by_pair.index.data,
+                               first,   index, inertial,           turn,
+                               inertia, weight };
     // with stop_at: the bodies of the groups that are done, whether a group moved in the sweep
     const bool stops =
       ( o.stop_at > 0 || ( free_count > 0 && o.free_stop_at > 0 ) ) && !o.post_stabilise;

@@ -23779,6 +23779,7 @@ namespace styx {
 // live on and change are styx::col.
 //
 //   disjoint_sets   union-find: which elements are connected, by pairs joined one at a time
+//   key_groups      items grouped or sorted by a small key, and the edges at each node of a graph
 
 
 namespace styx {
@@ -23855,6 +23856,106 @@ namespace styx {
       for( uint32 i = 0; i < root.count; ++i ) {
         root[i] = root[root[i]];
       }
+    }
+  } // namespace algo
+} // namespace styx
+
+namespace styx {
+  namespace algo {
+    // The key of an item that goes in no group.
+    constexpr uint32 no_group = 0xffffffffu;
+
+    // Items grouped by a key: those of group g are index[first[g]] up to index[first[g + 1]], in
+    // increasing order.
+    //
+    //   const algo::key_groups by_vertex = algo::group_by_key( { corners, n }, vertices, scratch );
+    //   for( uint32 k = by_vertex.first[v]; k < by_vertex.first[v + 1]; ++k ) {
+    //     by_vertex.index[k]; // a corner at vertex v
+    //   }
+    //
+    // index is also the items sorted by key, equal keys in their own order.
+    struct key_groups {
+      col::slice<uint32> first; // one more than there are groups
+      col::slice<uint32> index; // every item but those in no group
+    };
+
+    // Groups the items 0 .. keys.count - 1 by a counting sort. Each key is below `groups`, or
+    // no_group to leave the item out. The arena holds 4 bytes per item in a group and per group.
+    key_groups group_by_key( col::slice<const uint32> keys, uint32 groups, mem::arena_ref arena );
+
+    // Two nodes that belong together: bodies in contact, vertices of an edge.
+    struct edge {
+      uint32 a, b;
+    };
+
+    // The edges at each node: every edge is listed at both its ends, twice at a node joined to
+    // itself. An end that is no_group is left out, the other one still listed.
+    key_groups edges_by_node( col::slice<const edge> edges, uint32 nodes, mem::arena_ref arena );
+  } // namespace algo
+} // namespace styx
+
+
+namespace styx {
+  namespace algo {
+    namespace helpers {
+      // The starts are counted two places on: summed, first[g + 1] is where group g begins, and
+      // filling moves it to where g ends, so that first needs no second array.
+      inline col::slice<uint32> make_counts( uint32 groups, mem::arena_ref arena ) {
+        const usize n = usize( groups ) + 2;
+        return { arena.push_array_zeroed<uint32>( n ), n };
+      }
+
+      inline col::slice<uint32> sum_counts( col::slice<uint32> counts, mem::arena_ref arena ) {
+        for( usize g = 2; g < counts.count; ++g ) {
+          counts[g] += counts[g - 1];
+        }
+        const uint32 total = counts[counts.count - 1];
+        return { arena.push_array<uint32>( total ), total };
+      }
+    } // namespace helpers
+
+    inline key_groups group_by_key(
+      col::slice<const uint32> keys, uint32 groups, mem::arena_ref arena
+    ) {
+      const col::slice<uint32> counts = helpers::make_counts( groups, arena );
+      for( usize i = 0; i < keys.count; ++i ) {
+        if( keys[i] != no_group ) {
+          ++counts[usize( keys[i] ) + 2];
+        }
+      }
+      const col::slice<uint32> index = helpers::sum_counts( counts, arena );
+      for( usize i = 0; i < keys.count; ++i ) {
+        if( keys[i] != no_group ) {
+          index[counts[usize( keys[i] ) + 1]++] = uint32( i );
+        }
+      }
+      return { { counts.data, counts.count - 1 }, index };
+    }
+
+    inline key_groups edges_by_node(
+      col::slice<const edge> edges, uint32 nodes, mem::arena_ref arena
+    ) {
+      const col::slice<uint32> counts = helpers::make_counts( nodes, arena );
+      for( usize i = 0; i < edges.count; ++i ) {
+        const edge e = edges[i];
+        if( e.a != no_group ) {
+          ++counts[usize( e.a ) + 2];
+        }
+        if( e.b != no_group ) {
+          ++counts[usize( e.b ) + 2];
+        }
+      }
+      const col::slice<uint32> index = helpers::sum_counts( counts, arena );
+      for( usize i = 0; i < edges.count; ++i ) {
+        const edge e = edges[i];
+        if( e.a != no_group ) {
+          index[counts[usize( e.a ) + 1]++] = uint32( i );
+        }
+        if( e.b != no_group ) {
+          index[counts[usize( e.b ) + 1]++] = uint32( i );
+        }
+      }
+      return { { counts.data, counts.count - 1 }, index };
     }
   } // namespace algo
 } // namespace styx
@@ -24813,19 +24914,9 @@ namespace styx {
           }
         }
         // Each vertex's corners (its outgoing edges), bucketed by vertex.
-        uint32 *first = scratch.push_array_zeroed<uint32>( usize( nv ) + 1 );
-        uint32 *from  = scratch.push_array<uint32>( total );
-        uint32 *fill  = scratch.push_array<uint32>( nv );
-        for( uint32 k = 0; k < total; ++k ) {
-          ++first[corners[k] + 1];
-        }
-        for( uint32 v = 0; v < nv; ++v ) {
-          first[v + 1] += first[v];
-          fill[v] = first[v];
-        }
-        for( uint32 k = 0; k < total; ++k ) {
-          from[fill[corners[k]]++] = k;
-        }
+        const algo::key_groups by_vertex =
+          algo::group_by_key( { corners, total }, nv, scratch );
+        const uint32 *first = by_vertex.first.data, *from = by_vertex.index.data;
         // Corner k's edge u -> v: its twin is v's corner whose edge goes to u.
         uint32 *twin = scratch.push_array<uint32>( total );
         for( uint32 k = 0; k < total; ++k ) {
@@ -35820,22 +35911,9 @@ namespace styx {
           fns[nk++] = n / nl;
         }
 
-        // Each merged point's triangles, as lists in one array: first[v] to first[v + 1].
-        uint32 *first  = scratch.push_array_zeroed<uint32>( nv + 1 );
-        uint32 *around = scratch.push_array<uint32>( 3 * nk );
-        for( usize i = 0; i < 3 * nk; ++i ) {
-          ++first[kept[i] + 1];
-        }
-        for( usize v = 0; v < nv; ++v ) {
-          first[v + 1] += first[v];
-        }
-        uint32 *fill = scratch.push_array<uint32>( nv );
-        for( usize v = 0; v < nv; ++v ) {
-          fill[v] = first[v];
-        }
-        for( usize i = 0; i < 3 * nk; ++i ) {
-          around[fill[kept[i]]++] = uint32( i / 3 );
-        }
+        // Each merged point's corners; corner k is one of triangle k / 3.
+        const algo::key_groups by_point =
+          algo::group_by_key( { kept, 3 * nk }, uint32( nv ), scratch );
 
         dm_out  o( scratch, 3 * nk );
         uint32 *shared = scratch.push_array<uint32>( nv );
@@ -35870,8 +35948,8 @@ namespace styx {
               continue;
             }
             vec3 sum( 0, 0, 0 );
-            for( uint32 k = first[v]; k < first[v + 1]; ++k ) {
-              const uint32 t = around[k];
+            for( uint32 k = by_point.first[v]; k < by_point.first[v + 1]; ++k ) {
+              const uint32 t = by_point.index[k] / 3;
               if( dot( fns[t], fn ) <= smooth_cos ) {
                 continue;
               }

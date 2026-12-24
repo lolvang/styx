@@ -129,6 +129,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "catch.hpp"
 
 #include "./algo/disjoint_sets_test.h"
+#include "./algo/key_groups_test.h"
 #include "./batch/extremes_test.h"
 #include "./batch/planes_test.h"
 #include "./batch/triangles_test.h"

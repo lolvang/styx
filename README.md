@@ -32,8 +32,8 @@ part needs, so code that wants the arenas or the vectors alone doesn't compile t
 | `styx_util.h` | random numbers, the timer, CPU detection | types, os, util |
 | `styx_vecmath.h` | vectors, quaternions, matrices, trigonometry | types, base, vecmath |
 | `styx_batch.h` | the SIMD scans over arrays | types, base, vecmath, batch |
-| `styx_algo.h` | algorithms on indices and graphs (union-find) | types, base, os, memory, collections, algo |
-| `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, vecmath, batch, geometric |
+| `styx_algo.h` | algorithms on indices, keys and graphs (union-find, grouping by key) | types, base, os, memory, collections, algo |
+| `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, vecmath, batch, algo, geometric |
 
 The layers are styx's parts in the order they build on each other. types are the number types
 (int8 to uint64 of exactly their width, usize, isize, uintptr, fp32, fp64) and base the compiler
@@ -733,7 +733,7 @@ arenas, the collections need `<charconv>` (numbers) and `<cstring>` (searching a
 ## Algorithms
 
 `styx::algo` holds algorithms on indices, keys and graphs. Their results are arrays from an arena
-the caller gives. So far there is one.
+the caller gives.
 
 `disjoint_sets` is union-find: it tells which elements are connected, from pairs joined one at a
 time, such as bodies connected by joints.
@@ -750,6 +750,19 @@ algo::flatten( s );                                             // s.root is now
 A set is named by its root, the lowest index in it, so the names don't depend on the order of the
 joins. `find` shortens the way to the root as it goes, so long chains stay cheap. After `flatten`,
 and until the next `join`, `s.root[i]` is the root of `i` for every element.
+
+`group_by_key` groups items by a small key with a counting sort, in time linear in the items and
+groups:
+
+```cpp
+const uint32 keys[5] = { 2, 0, algo::no_group, 2, 0 }; // no_group leaves an item out
+algo::key_groups g = algo::group_by_key( { keys, 5 }, 3, scratch );
+// g.first is 0 2 2 4 and g.index is 1 4 0 3: group 2 is index[first[2]] up to index[first[3]]
+```
+
+Items of one group keep their order, so `index` is also the items sorted by key. `edges_by_node`
+does the same for the edges of a graph, each listed at both its ends: a body's contacts, or a
+vertex's edges.
 
 ## Shapes
 
@@ -1928,7 +1941,8 @@ src/
                       collections.h includes them all)
     helpers/          their shared internals, namespace styx::col::helpers
   algo/               algorithms on indices, keys and graphs, their results in arrays from an
-                      arena, namespace styx::algo (disjoint_sets.h; algo.h includes them all)
+                      arena, namespace styx::algo (disjoint_sets.h, key_groups.h; algo.h
+                      includes them all)
   os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
                       (memory.h, clock.h; os.h includes both; helpers/win32.h declares
                       the Win32 calls instead of including windows.h)

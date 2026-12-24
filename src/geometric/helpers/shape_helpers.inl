@@ -541,19 +541,9 @@ namespace styx {
           }
         }
         // Each vertex's corners (its outgoing edges), bucketed by vertex.
-        uint32 *first = scratch.push_array_zeroed<uint32>( usize( nv ) + 1 );
-        uint32 *from  = scratch.push_array<uint32>( total );
-        uint32 *fill  = scratch.push_array<uint32>( nv );
-        for( uint32 k = 0; k < total; ++k ) {
-          ++first[corners[k] + 1];
-        }
-        for( uint32 v = 0; v < nv; ++v ) {
-          first[v + 1] += first[v];
-          fill[v] = first[v];
-        }
-        for( uint32 k = 0; k < total; ++k ) {
-          from[fill[corners[k]]++] = k;
-        }
+        const algo::key_groups by_vertex =
+          algo::group_by_key( { corners, total }, nv, scratch );
+        const uint32 *first = by_vertex.first.data, *from = by_vertex.index.data;
         // Corner k's edge u -> v: its twin is v's corner whose edge goes to u.
         uint32 *twin = scratch.push_array<uint32>( total );
         for( uint32 k = 0; k < total; ++k ) {

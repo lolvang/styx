@@ -156,22 +156,19 @@ namespace solver {
     uint8              *closed = scratch.push_array<uint8>( js.count + 1 );
     algo::disjoint_sets trees  = algo::make_disjoint_sets( w.count, scratch );
     uint8              *skip   = scratch.push_array<uint8>( w.count + 1 );
-    uint32             *first  = scratch.push_array<uint32>( w.count + 2 );
-    uint32             *link   = scratch.push_array<uint32>( 2 * js.count + 1 );
+    algo::edge         *ends   = scratch.push_array<algo::edge>( js.count );
     for( uint32 i = 0; i < w.count; ++i ) {
-      skip[i]  = 0;
-      first[i] = 0;
+      skip[i] = 0;
     }
-    first[w.count] = first[w.count + 1] = 0;
     // the trees: joints that hold, between bodies that move
     for( uint32 i = 0; i < js.count; ++i ) {
       const joint &j = js.items[i];
       closed[i]      = 0;
+      ends[i]        = algo::edge{ algo::no_group, algo::no_group };
       if( j.hertz > 0 || both_fixed( w, j.a, j.b ) ) {
         continue;
       }
-      ++first[j.a + 2];
-      ++first[j.b + 2];
+      ends[i] = algo::edge{ j.a, j.b };
       if( w.bodies[j.a].inverse_mass == 0 || w.bodies[j.b].inverse_mass == 0 ) {
         continue;
       }
@@ -193,17 +190,8 @@ namespace solver {
       }
     }
     // each body's joints
-    for( uint32 i = 0; i < w.count; ++i ) {
-      first[i + 2] += first[i + 1];
-    }
-    for( uint32 i = 0; i < js.count; ++i ) {
-      const joint &j = js.items[i];
-      if( j.hertz > 0 || both_fixed( w, j.a, j.b ) ) {
-        continue;
-      }
-      link[first[j.a + 1]++] = i;
-      link[first[j.b + 1]++] = i;
-    }
+    const algo::key_groups by_body = algo::edges_by_node( { ends, js.count }, w.count, scratch );
+    const uint32          *first = by_body.first.data, *link = by_body.index.data;
     uint32 *order = scratch.push_array<uint32>( w.count + 1 ); // a tree's bodies, parents first
     uint32 *place = scratch.push_array<uint32>( w.count + 1 );
     uint32 *up    = scratch.push_array<uint32>( w.count + 1 ); // the joint to the parent
@@ -481,68 +469,39 @@ namespace solver {
         queue[tail++] = i;
       }
     }
-    // adjacency in compressed rows
-    uint32 *first = scratch.push_array<uint32>( w.count + 1 );
-    for( uint32 i = 0; i <= w.count; ++i ) {
-      first[i] = 0;
-    }
-    for( uint32 i = 0; i < cs.count; ++i ) {
-      if( cs.items[i].m.count > 0 ) {
-        ++first[cs.items[i].a + 1];
-        ++first[cs.items[i].b + 1];
-      }
-    }
-    for( uint32 i = 0; i < w.count; ++i ) {
-      first[i + 1] += first[i];
-    }
-    uint32 *fill  = scratch.push_array<uint32>( w.count );
-    uint32 *other = scratch.push_array<uint32>( first[w.count] + 1 );
-    for( uint32 i = 0; i < w.count; ++i ) {
-      fill[i] = first[i];
-    }
+    // the contacts at each body
+    algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
     for( uint32 i = 0; i < cs.count; ++i ) {
       const contact_pair &c = cs.items[i];
-      if( c.m.count > 0 ) {
-        other[fill[c.a]++] = c.b;
-        other[fill[c.b]++] = c.a;
-      }
+      ends[i] =
+        c.m.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
     }
+    const algo::key_groups by_body = algo::edges_by_node( { ends, cs.count }, w.count, scratch );
     while( head < tail ) {
       const uint32 i = queue[head++];
-      for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
-        const uint32 next = other[k];
+      for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
+        const algo::edge e    = ends[by_body.index[k]];
+        const uint32     next = e.a == i ? e.b : e.a;
         if( level[next] == never ) {
           level[next]   = level[i] + 1;
           queue[tail++] = next;
         }
       }
     }
-    // the contacts by their lower body's level (a counting sort; floating groups last)
+    // the contacts by their lower body's level, floating groups last
     uint32 most = 0;
     for( uint32 i = 0; i < w.count; ++i ) {
       if( level[i] != never && level[i] > most ) {
         most = level[i];
       }
     }
-    const uint32 buckets = most + 2;
-    uint32      *start   = scratch.push_array<uint32>( buckets + 1 );
-    for( uint32 i = 0; i <= buckets; ++i ) {
-      start[i] = 0;
-    }
-    uint32 *bucket = scratch.push_array<uint32>( cs.count + 1 );
+    uint32 *bucket = scratch.push_array<uint32>( cs.count );
     for( uint32 i = 0; i < cs.count; ++i ) {
       const contact_pair &c  = cs.items[i];
       const uint32        lo = level[c.a] < level[c.b] ? level[c.a] : level[c.b];
       bucket[i]              = lo == never ? most + 1 : lo;
-      ++start[bucket[i] + 1];
     }
-    for( uint32 i = 0; i < buckets; ++i ) {
-      start[i + 1] += start[i];
-    }
-    uint32 *order = scratch.push_array<uint32>( cs.count + 1 );
-    for( uint32 i = 0; i < cs.count; ++i ) {
-      order[start[bucket[i]]++] = i;
-    }
+    const uint32 *order = algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
     // the bodies a joint holds, projected with their joints
     uint8 *joined = scratch.push_array<uint8>( w.count );
     vec3  *from   = scratch.push_array<vec3>( w.count );
