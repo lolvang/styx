@@ -4,16 +4,29 @@
 
 namespace styx {
   namespace physics {
-    inline world make_world( uint32 bodies, uint32 joints, mem::arena_ref memory ) {
+    inline world make_world(
+      uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
+      mem::arena_ref contacts_b
+    ) {
       body   *body_slots  = memory.push_array<body>( bodies );
       joint  *joint_slots = memory.push_array<joint>( joints );
       uint32 *free_bodies = memory.push_array<uint32>( bodies );
       uint32 *free_joints = memory.push_array<uint32>( joints );
       return world{
-        body_slots,        0,           bodies,
-        joint_slots,       0,           joints,
-        vec3( 0, -10, 0 ), free_bodies, 0,
-        free_joints,       0,           col::fixed_unstable_map<uint64, uint32>( memory, joints )
+        body_slots,
+        0,
+        bodies,
+        joint_slots,
+        0,
+        joints,
+        vec3( 0, -10, 0 ),
+        free_bodies,
+        0,
+        free_joints,
+        0,
+        contact_set{ nullptr, 0, 0, contacts_a },
+        contact_set{ nullptr, 0, 0, contacts_b },
+        col::fixed_unstable_map<uint64, uint32>( memory, joints )
       };
     }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "contacts.h"
+#include "library.h"
 #include "sleep.h"
 #include "solve_step.h"
 // The scenes of the solver plan's step 2 (decision 0.8), each a function that fills a
@@ -29,6 +30,8 @@ namespace solver {
     uint32          watch_count;
     fp64            expected; // a scene's expected value, where it has one
     sleep_options   sleep;    // off unless a scene turns it on
+    // "library": the contacts found by styx::physics too and compared (library.h)
+    std::shared_ptr<library_mirror> mirror;
   };
 
   inline sim make_sim( uint32 bodies, uint32 contacts, manifold_kind kind, mem::arena_ref arena ) {
@@ -77,7 +80,23 @@ namespace solver {
     if( s.frozen ) {
       refresh_contacts( s.w );
     } else {
-      counts = find_contacts( s.w, s.contacts, scratch );
+      const bool compared = compare_library && has_library_options( s.contacts );
+      if( compared && s.mirror == nullptr ) {
+        s.mirror = std::make_shared<library_mirror>( s.w );
+      }
+      // the two take turns at going first, so that neither always finds the other's memory warm
+      if( compared && s.steps % 2 == 0 ) {
+        s.mirror->search( s.w, s.w.contacts, s.contacts, scratch );
+      }
+      const int64 before = os::ticks();
+      counts             = find_contacts( s.w, s.contacts, scratch );
+      if( compared ) {
+        library_ticks_here += os::ticks() - before;
+        if( s.steps % 2 != 0 ) {
+          s.mirror->search( s.w, s.w.last_contacts, s.contacts, scratch );
+        }
+        s.mirror->compare( s.w );
+      }
     }
     const int64   t1     = os::ticks();
     const uint32 *island = nullptr;

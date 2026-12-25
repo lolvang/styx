@@ -81,13 +81,52 @@ namespace styx {
       bool          used;       // false in a free slot
     };
 
-    // Bodies and joints, all in memory taken once from the caller's arena by make_world. A plain
+    constexpr uint32 no_contact = 0xFFFFFFFFu;
+    constexpr uint8  no_point   = 0xFF;
+
+    // What a contact gave body A over the last step, in N s and N m s; B got the opposite.
+    struct contact_impulse {
+      // per point along the normal, 0 or more, as the next step starts from it
+      fp64 normal[geometric::manifold_point_room];
+      vec3 friction; // at the contact's centre, a world vector
+      fp64 twist;    // about the normal
+      vec3 rolling;  // across the normal, a world vector
+      // per point, all that it gave, a bounce too: what a caller reads for sounds and damage
+      fp64 given[geometric::manifold_point_room];
+    };
+
+    // Two bodies that touch, or are close enough to within the next step (find_contacts,
+    // contacts.h).
+    struct contact_pair {
+      uint32                      a, b;                       // the bodies' slots, a below b
+      uint32                      generation_a, generation_b; // and which bodies had them
+      geometric::manifold_res     m; // the points; its normal is from B to A
+      geometric::manifold_history h; // for the next search's manifold
+      vec3            local_a[geometric::manifold_point_room]; // the points in A's own frame
+      vec3            local_b[geometric::manifold_point_room]; // and in B's
+      vec3            normal_b;                                // the normal in B's frame
+      contact_impulse impulse;
+      // the contact of last_contacts that this one continues, or no_contact; and the point there
+      // that each point continues, or no_point
+      uint32 from;
+      uint8  from_point[geometric::manifold_point_room];
+    };
+
+    // The contacts of one search, sorted by a, then b.
+    struct contact_set {
+      contact_pair  *items;
+      uint32         count;
+      fp64           reach; // how far apart its points may be (contact_options, contacts.h)
+      mem::arena_ref arena; // what items lies in
+    };
+
+    // Bodies and joints, in memory taken once from the caller's arena by make_world. A plain
     // struct: to go through all bodies, look at bodies[0 .. body_count) and skip those not used.
     //
-    // It points only into that arena and at the shapes' hulls, so a world in a mem::region can be
+    // It points only into its arenas and at the shapes' hulls, so a world in a mem::region can be
     // dumped and restored if its hulls lie in the region too (layout_fingerprint, layout.h).
     // Worlds share nothing, so separate ones can be used by separate threads. A world can be moved
-    // but not copied, and holds a reference to its arena, which must stay where it is.
+    // but not copied, and holds references to its arenas, which must stay where they are.
     struct world {
       body  *bodies;
       uint32 body_count; // slots used at some time, free ones included
@@ -101,6 +140,8 @@ namespace styx {
       uint32  free_body_count;
       uint32 *free_joints;
       uint32  free_joint_count;
+      // the latest search's (contacts.h), and the one's before it, which they continue
+      contact_set contacts, last_contacts;
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
       col::fixed_unstable_map<uint64, uint32> joined;
@@ -110,7 +151,15 @@ namespace styx {
     // sizeof( body ) + 4 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and under 200 more: 836 bytes per body and at most 538
     // per joint.
-    world make_world( uint32 bodies, uint32 joints, mem::arena_ref memory );
+    //
+    // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
+    // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
+    // may push to them while the world lives. Each holds sizeof( contact_pair ) per contact, about
+    // 2.3 KB.
+    world make_world(
+      uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
+      mem::arena_ref contacts_b
+    );
 
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6 and
     // restitution 0. density is in kg/m^3 for lengths in m; at 0 the body is static, and so is one

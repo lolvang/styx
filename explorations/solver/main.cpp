@@ -3381,6 +3381,9 @@ namespace {
 
 int main( int argc, char **argv ) {
   for( int i = 1; i < argc; ++i ) {
+    if( std::strcmp( argv[i], "library" ) == 0 ) {
+      compare_library = true;
+    }
     if( std::strcmp( argv[i], "quick" ) == 0 ) {
       quick = true;
     }
@@ -4073,6 +4076,9 @@ int main( int argc, char **argv ) {
     if( wants( argc, argv, "sweep" ) ) {
       run_sweep();
     }
+  }
+  if( compare_library ) {
+    report_library();
   }
   return 0;
 }

@@ -46321,8 +46321,8 @@ namespace styx {
 
 // styx::physics: rigid bodies on top of the shapes and contacts of styx::geometric.
 //
-// So far a world of bodies and joints that can be filled, changed, dumped and restored; the
-// contact search and the solvers are still to come.
+// So far a world of bodies and joints that can be filled, changed, dumped and restored, and the
+// search for its contacts; the solvers are still to come.
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -46413,13 +46413,52 @@ namespace styx {
       bool          used;       // false in a free slot
     };
 
-    // Bodies and joints, all in memory taken once from the caller's arena by make_world. A plain
+    constexpr uint32 no_contact = 0xFFFFFFFFu;
+    constexpr uint8  no_point   = 0xFF;
+
+    // What a contact gave body A over the last step, in N s and N m s; B got the opposite.
+    struct contact_impulse {
+      // per point along the normal, 0 or more, as the next step starts from it
+      fp64 normal[geometric::manifold_point_room];
+      vec3 friction; // at the contact's centre, a world vector
+      fp64 twist;    // about the normal
+      vec3 rolling;  // across the normal, a world vector
+      // per point, all that it gave, a bounce too: what a caller reads for sounds and damage
+      fp64 given[geometric::manifold_point_room];
+    };
+
+    // Two bodies that touch, or are close enough to within the next step (find_contacts,
+    // contacts.h).
+    struct contact_pair {
+      uint32                      a, b;                       // the bodies' slots, a below b
+      uint32                      generation_a, generation_b; // and which bodies had them
+      geometric::manifold_res     m; // the points; its normal is from B to A
+      geometric::manifold_history h; // for the next search's manifold
+      vec3            local_a[geometric::manifold_point_room]; // the points in A's own frame
+      vec3            local_b[geometric::manifold_point_room]; // and in B's
+      vec3            normal_b;                                // the normal in B's frame
+      contact_impulse impulse;
+      // the contact of last_contacts that this one continues, or no_contact; and the point there
+      // that each point continues, or no_point
+      uint32 from;
+      uint8  from_point[geometric::manifold_point_room];
+    };
+
+    // The contacts of one search, sorted by a, then b.
+    struct contact_set {
+      contact_pair  *items;
+      uint32         count;
+      fp64           reach; // how far apart its points may be (contact_options, contacts.h)
+      mem::arena_ref arena; // what items lies in
+    };
+
+    // Bodies and joints, in memory taken once from the caller's arena by make_world. A plain
     // struct: to go through all bodies, look at bodies[0 .. body_count) and skip those not used.
     //
-    // It points only into that arena and at the shapes' hulls, so a world in a mem::region can be
+    // It points only into its arenas and at the shapes' hulls, so a world in a mem::region can be
     // dumped and restored if its hulls lie in the region too (layout_fingerprint, layout.h).
     // Worlds share nothing, so separate ones can be used by separate threads. A world can be moved
-    // but not copied, and holds a reference to its arena, which must stay where it is.
+    // but not copied, and holds references to its arenas, which must stay where they are.
     struct world {
       body  *bodies;
       uint32 body_count; // slots used at some time, free ones included
@@ -46433,6 +46472,8 @@ namespace styx {
       uint32  free_body_count;
       uint32 *free_joints;
       uint32  free_joint_count;
+      // the latest search's (contacts.h), and the one's before it, which they continue
+      contact_set contacts, last_contacts;
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
       col::fixed_unstable_map<uint64, uint32> joined;
@@ -46442,7 +46483,15 @@ namespace styx {
     // sizeof( body ) + 4 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and under 200 more: 836 bytes per body and at most 538
     // per joint.
-    world make_world( uint32 bodies, uint32 joints, mem::arena_ref memory );
+    //
+    // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
+    // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
+    // may push to them while the world lives. Each holds sizeof( contact_pair ) per contact, about
+    // 2.3 KB.
+    world make_world(
+      uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
+      mem::arena_ref contacts_b
+    );
 
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6 and
     // restitution 0. density is in kg/m^3 for lengths in m; at 0 the body is static, and so is one
@@ -46648,16 +46697,29 @@ namespace styx {
 
 namespace styx {
   namespace physics {
-    inline world make_world( uint32 bodies, uint32 joints, mem::arena_ref memory ) {
+    inline world make_world(
+      uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
+      mem::arena_ref contacts_b
+    ) {
       body   *body_slots  = memory.push_array<body>( bodies );
       joint  *joint_slots = memory.push_array<joint>( joints );
       uint32 *free_bodies = memory.push_array<uint32>( bodies );
       uint32 *free_joints = memory.push_array<uint32>( joints );
       return world{
-        body_slots,        0,           bodies,
-        joint_slots,       0,           joints,
-        vec3( 0, -10, 0 ), free_bodies, 0,
-        free_joints,       0,           col::fixed_unstable_map<uint64, uint32>( memory, joints )
+        body_slots,
+        0,
+        bodies,
+        joint_slots,
+        0,
+        joints,
+        vec3( 0, -10, 0 ),
+        free_bodies,
+        0,
+        free_joints,
+        0,
+        contact_set{ nullptr, 0, 0, contacts_a },
+        contact_set{ nullptr, 0, 0, contacts_b },
+        col::fixed_unstable_map<uint64, uint32>( memory, joints )
       };
     }
 
@@ -46736,6 +46798,438 @@ namespace styx {
   } // namespace physics
 } // namespace styx
 
+
+
+namespace styx {
+  namespace physics {
+    // Two bodies' slots, a below b.
+    struct body_pair {
+      uint32 a, b;
+    };
+
+    // Half a centimetre, for lengths in m: how far a contact point may move over a body in a step
+    // and still be the same point, and the size of errors that don't matter.
+    constexpr fp64 linear_slop = 0.005;
+
+    // The manifold's margin, m: how far apart the points of one contact may be from its closest.
+    constexpr fp64 contact_margin = 0.01;
+
+    enum manifold_kind : uint32 {
+      manifold_kind_face = 0, // geometric::manifold()
+      manifold_kind_cap  = 1, // geometric::cap_manifold()
+    };
+
+    // How contacts are found, whichever solver reads them.
+    struct contact_options {
+      manifold_kind kind = manifold_kind_cap;
+      // Shapes get contact points before they touch, so that the solver can stop a body at the
+      // surface instead of inside it. A contact starts once the shapes are closer than this less
+      // contact_margin, and then has points up to this far apart.
+      fp64                            reach = 4 * linear_slop;
+      geometric::manifold_options     face; // for manifold_kind_face
+      geometric::cap_manifold_options cap;  // for manifold_kind_cap
+    };
+
+    // The pairs of bodies that may be within `reach` of each other, sorted by a, then b: those
+    // whose bounding spheres are, and whose boxes along the world's axes are along each axis. Left
+    // out are pairs of two static bodies, of one group other than 0, and with a joint between them.
+    // Sleeping bodies are looked at as awake ones are.
+    //
+    // Tests every pair's spheres, so the time grows with the square of the number of bodies.
+    //
+    // The list lies in scratch, for the caller to give back: at most 85 bytes per body and 8 per
+    // pair, and under 300 more. While it runs the list takes up to twice that and 8 per body more.
+    col::slice<body_pair> find_pairs( const world &w, fp64 reach, mem::arena_ref scratch );
+
+    // Finds the contacts of the pairs, from where the bodies are now, into w.contacts; those that
+    // were there become w.last_contacts, and the ones before them are gone.
+    //
+    // The pairs are find_pairs', with at least the options' reach, or a caller's own in the same
+    // order. Each pair whose shapes are close enough gives one contact (contact_options). It says
+    // which contact and which points of last_contacts it continues, and starts with their impulses.
+    //
+    // A point continues the old one whose places on both bodies are within a linear_slop of its
+    // own, or else one body's (a point that slides). A lone point always continues a lone one (a
+    // ball that rolls).
+    //
+    // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
+    // turns. Scratch is used as by the manifold and given back.
+    void find_contacts(
+      world &w, col::slice<body_pair> pairs, const contact_options &o, mem::arena_ref scratch
+    );
+  } // namespace physics
+} // namespace styx
+
+#include <cmath>
+#include <new>
+
+// Internals of contacts.inl (namespace styx::physics::helpers, not part of the API).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // The bodies in use as the pair search reads them: arrays padded so that a load of a
+      // register's lanes from any of the `count` stays inside, the padding out of everyone's reach.
+      struct search_bodies {
+        fp64   *x, *y, *z, *bound;
+        uint32 *slot; // rising
+        uint32  count;
+      };
+
+      inline search_bodies gather_bodies( const world &w, mem::arena_ref scratch ) {
+        uint32 count = 0;
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          count += w.bodies[i].used ? 1 : 0;
+        }
+        constexpr uint32 padding = uint32( batch::helpers::lanes::width ) - 1;
+        search_bodies    s;
+        s.x     = scratch.push_array<fp64>( count + padding );
+        s.y     = scratch.push_array<fp64>( count + padding );
+        s.z     = scratch.push_array<fp64>( count + padding );
+        s.bound = scratch.push_array<fp64>( count + padding );
+        s.slot  = scratch.push_array<uint32>( count );
+        s.count = 0;
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          const body &b = w.bodies[i];
+          if( b.used ) {
+            s.x[s.count]     = b.position.x;
+            s.y[s.count]     = b.position.y;
+            s.z[s.count]     = b.position.z;
+            s.bound[s.count] = b.bound;
+            s.slot[s.count]  = i;
+            ++s.count;
+          }
+        }
+        for( uint32 i = count; i < count + padding; ++i ) {
+          s.x[i]     = 1e150; // its square still fits a double
+          s.y[i]     = 0;
+          s.z[i]     = 0;
+          s.bound[i] = 0;
+        }
+        return s;
+      }
+
+      // One register of bodies, as bits: which of the bodies from j on come within `reach` of body
+      // i, compared as the scalar code would: | d |^2 <= ( the bounds' sum + reach )^2.
+      STYX_FORCE_INLINE uint32 within_reach(
+        const search_bodies &s, const batch::helpers::lanes::reg at[4], fp64 reach, uint32 j
+      ) {
+        using lanes            = batch::helpers::lanes;
+        const lanes::reg dx    = lanes::sub( at[0], lanes::loadu( s.x + j ) );
+        const lanes::reg dy    = lanes::sub( at[1], lanes::loadu( s.y + j ) );
+        const lanes::reg dz    = lanes::sub( at[2], lanes::loadu( s.z + j ) );
+        const lanes::reg bound = lanes::add( at[3], lanes::loadu( s.bound + j ) );
+        const lanes::reg most  = lanes::add( bound, lanes::set1( reach ) );
+        const lanes::reg d2    = batch::helpers::dot_lanes( dx, dy, dz, dx, dy, dz );
+        return ~lanes::bits( lanes::gt( d2, lanes::mul( most, most ) ) ) &
+               ( ( 1u << lanes::width ) - 1 );
+      }
+
+      // A box along the world's axes that holds a shape, grown by half the reach.
+      struct axis_box {
+        fp64 lower[3], upper[3];
+      };
+
+      // Whether the core is the same seen from the opposite side of its origin.
+      inline bool is_symmetric( geometric::shape_type type ) {
+        return type != geometric::shape_frustum && type != geometric::shape_hull &&
+               type != geometric::shape_polygon_hull && type != geometric::shape_hullf &&
+               type != geometric::shape_polygon_hullf;
+      }
+
+      inline axis_box box_of( const body &b, fp64 reach ) {
+        const quat back      = conj( b.rotation );
+        const fp64 at[3]     = { b.position.x, b.position.y, b.position.z };
+        const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
+        const bool symmetric = is_symmetric( b.core.type );
+        axis_box   r;
+        for( uint32 k = 0; k < 3; ++k ) {
+          const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
+          const fp64 up   = dot( support( b.core, u ), u );
+          const fp64 down = symmetric ? up : -dot( support( b.core, -u ), u );
+          r.upper[k]      = at[k] + up + reach / 2;
+          r.lower[k]      = at[k] - down - reach / 2;
+        }
+        return r;
+      }
+
+      inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
+        bool meet = true;
+        for( uint32 k = 0; k < 3; ++k ) {
+          meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
+        }
+        return meet;
+      }
+
+      // The boxes of the bodies searched, each made when it is first asked for: a body without
+      // neighbours needs none.
+      struct search_boxes {
+        axis_box *box;
+        uint8    *made;
+      };
+
+      inline search_boxes no_boxes( uint32 count, mem::arena_ref scratch ) {
+        search_boxes s;
+        s.box  = scratch.push_array<axis_box>( count );
+        s.made = scratch.push_array_zeroed<uint8>( count );
+        return s;
+      }
+
+      inline const axis_box &box_at( search_boxes &s, uint32 i, const body &b, fp64 reach ) {
+        if( !s.made[i] ) {
+          s.box[i]  = box_of( b, reach );
+          s.made[i] = 1;
+        }
+        return s.box[i];
+      }
+
+      // The room for pairs grown in place to at least `needed`, doubling. A full arena reports it.
+      inline usize grow_pairs(
+        mem::arena_ref scratch, body_pair *pairs, usize room, usize needed
+      ) {
+        const usize to = needed > 2 * room ? needed : 2 * room;
+        if( !scratch.resize_last( pairs, room * sizeof( body_pair ), to * sizeof( body_pair ) ) ) {
+          if( !scratch
+                 .resize_last( pairs, room * sizeof( body_pair ), needed * sizeof( body_pair ) ) ) {
+            scratch.push_bytes( ( needed - room ) * sizeof( body_pair ), alignof( body_pair ) );
+          }
+          return needed;
+        }
+        return to;
+      }
+
+      // Whether two bodies whose bounding spheres meet may collide at all.
+      inline bool may_collide( const world &w, uint32 a, uint32 b ) {
+        const body &ba = w.bodies[a], &bb = w.bodies[b];
+        if( is_static( ba ) && is_static( bb ) ) {
+          return false;
+        }
+        if( ba.group != 0 && ba.group == bb.group ) {
+          return false;
+        }
+        return !w.joined.contains( pair_key( a, b ) );
+      }
+
+      inline contact_impulse no_impulse() {
+        return contact_impulse{ {}, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ), {} };
+      }
+
+      // The old point, not taken yet, closest to the new point i and within one slop of it: on
+      // both bodies, or on either one. no_point if there is none.
+      inline uint8 closest_old_point(
+        const contact_pair &c, uint32 i, const contact_pair &old, const bool *taken, bool either
+      ) {
+        uint8 best   = no_point;
+        fp64  best_d = linear_slop * linear_slop;
+        for( uint32 j = 0; j < old.m.count; ++j ) {
+          if( taken[j] ) {
+            continue;
+          }
+          const vec3 da = c.local_a[i] - old.local_a[j], db = c.local_b[i] - old.local_b[j];
+          const fp64 aa = dot( da, da ), bb = dot( db, db );
+          const fp64 d = either ? std::fmin( aa, bb ) : std::fmax( aa, bb );
+          if( d <= best_d ) {
+            best_d = d;
+            best   = uint8( j );
+          }
+        }
+        return best;
+      }
+
+      // Which old point each of the new contact's points continues, each old one taken once, and
+      // its normal impulse: first the points that stayed where they were on both bodies, then
+      // those that stayed on one of them (a box's corner sliding over the ground), and a lone
+      // point to a lone point. The friction, at the contact's centre, comes along whole.
+      inline void match_points( contact_pair &c, const contact_pair &old ) {
+        bool taken[geometric::manifold_point_room] = {};
+        c.impulse.friction                         = old.impulse.friction;
+        c.impulse.twist                            = old.impulse.twist;
+        c.impulse.rolling                          = old.impulse.rolling;
+        for( uint32 pass = 0; pass < 2; ++pass ) {
+          for( uint32 i = 0; i < c.m.count; ++i ) {
+            if( c.from_point[i] != no_point ) {
+              continue;
+            }
+            uint8 best = closest_old_point( c, i, old, taken, pass == 1 );
+            if( pass == 1 && c.m.count == 1 && old.m.count == 1 ) {
+              best = 0;
+            }
+            if( best != no_point ) {
+              taken[best]         = true;
+              c.from_point[i]     = best;
+              c.impulse.normal[i] = old.impulse.normal[best];
+            }
+          }
+        }
+      }
+
+      // The set without its contacts, their memory given back to its arena.
+      inline contact_set emptied( contact_set s ) {
+        s.arena.pop( usize( s.count ) * sizeof( contact_pair ) );
+        s.count = 0;
+        return s;
+      }
+
+      // Adds a contact after the others. Nothing else pushes to the arena, so they lie in a row.
+      inline void add_contact( contact_set &s, const contact_pair &c ) {
+        void         *place = s.arena.push_bytes( sizeof( contact_pair ), alignof( contact_pair ) );
+        contact_pair *added = new( place ) contact_pair( c );
+        if( s.count == 0 ) {
+          s.items = added;
+        }
+        ++s.count;
+      }
+
+      // The order of contacts and pairs, by a, then b.
+      inline bool comes_before( const contact_pair &c, body_pair p ) {
+        return c.a != p.a ? c.a < p.a : c.b < p.b;
+      }
+
+      // Whether the old contact is between the pair's bodies, and not ones since removed.
+      inline bool continues( const world &w, const contact_pair &old, body_pair p ) {
+        return old.a == p.a && old.b == p.b && old.generation_a == w.bodies[p.a].generation &&
+               old.generation_b == w.bodies[p.b].generation;
+      }
+
+      // The two bodies' contact, with its history from `old` when that isn't null; without points
+      // when they are further apart than the reach. Impulses and matches are left empty.
+      inline contact_pair contact_of(
+        const world &w, body_pair p, const contact_pair *old, const contact_options &o,
+        mem::arena_ref scratch
+      ) {
+        const body  &ba = w.bodies[p.a], &bb = w.bodies[p.b];
+        contact_pair c;
+        c.a            = p.a;
+        c.b            = p.b;
+        c.generation_a = ba.generation;
+        c.generation_b = bb.generation;
+        c.from         = no_contact;
+        c.impulse      = no_impulse();
+        for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
+          c.from_point[k] = no_point;
+        }
+        // The manifolds hold overlapping shapes only, and points up to their margin apart. So both
+        // shapes grow by half of what the reach is above that margin; the points are moved
+        // back to the true surfaces after, and those further apart than the reach dropped.
+        const fp64       grow = std::fmax( o.reach - contact_margin, 0.0 );
+        geometric::shape sa = shape_of( ba ), sb = shape_of( bb );
+        sa.core.radius += grow / 2;
+        sb.core.radius += grow / 2;
+        geometric::manifold_history h;
+        if( old != nullptr ) {
+          h = old->h;
+        }
+        const vec3 no_direction( 0, 0, 0 );
+        switch( o.kind ) {
+          case manifold_kind_face: {
+            c.m = geometric::manifold( sa, sb, scratch, contact_margin, no_direction, h, o.face );
+          } break;
+          case manifold_kind_cap: {
+            c.m =
+              geometric::cap_manifold( sa, sb, scratch, contact_margin, no_direction, h, o.cap );
+          } break;
+        }
+        geometric::manifold_res &m = c.m;
+        if( m.count == 0 ) {
+          return c;
+        }
+        c.h         = geometric::manifold_history_of( m, sa, sb );
+        uint32 kept = 0;
+        for( uint32 k = 0; k < m.count; ++k ) {
+          geometric::manifold_point q = m.points[k];
+          q.point_a                   = q.point_a + m.normal * ( grow / 2 );
+          q.point_b                   = q.point_b - m.normal * ( grow / 2 );
+          q.distance += grow;
+          if( q.distance <= o.reach ) {
+            m.points[kept++] = q;
+          }
+        }
+        m.count    = kept;
+        c.normal_b = rotate( m.normal, conj( bb.rotation ) );
+        for( uint32 k = 0; k < m.count; ++k ) {
+          c.local_a[k] = rotate( m.points[k].point_a - ba.position, conj( ba.rotation ) );
+          c.local_b[k] = rotate( m.points[k].point_b - bb.position, conj( bb.rotation ) );
+        }
+        return c;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline col::slice<body_pair> find_pairs( const world &w, fp64 reach, mem::arena_ref scratch ) {
+      const helpers::search_bodies s     = helpers::gather_bodies( w, scratch );
+      const uint32                 width = uint32( batch::helpers::lanes::width );
+      helpers::search_boxes        boxes = helpers::no_boxes( s.count, scratch );
+      // The list is scratch's last block all along, with room for all of the next row's pairs.
+      usize      count = 0, room = s.count;
+      body_pair *pairs = static_cast<body_pair *>(
+        scratch.push_bytes( room * sizeof( body_pair ), alignof( body_pair ) )
+      );
+      for( uint32 i = 0; i < s.count; ++i ) {
+        if( room < count + s.count - i ) {
+          room = helpers::grow_pairs( scratch, pairs, room, count + s.count );
+        }
+        const batch::helpers::lanes::reg at[4] = {
+          batch::helpers::lanes::set1( s.x[i] ), batch::helpers::lanes::set1( s.y[i] ),
+          batch::helpers::lanes::set1( s.z[i] ), batch::helpers::lanes::set1( s.bound[i] )
+        };
+        const uint32 a = s.slot[i];
+        for( uint32 j = i + 1; j < s.count; j += width ) {
+          uint32 hits = helpers::within_reach( s, at, reach, j );
+          while( hits != 0 ) {
+            const uint32 k = j + uint32( col::helpers::lowest_bit( hits ) );
+            const uint32 b = s.slot[k];
+            hits &= hits - 1;
+            if(
+              helpers::may_collide( w, a, b ) &&
+              helpers::boxes_meet(
+                helpers::box_at( boxes, i, w.bodies[a], reach ),
+                helpers::box_at( boxes, k, w.bodies[b], reach )
+              )
+            ) {
+              pairs[count++] = body_pair{ a, b };
+            }
+          }
+        }
+      }
+      scratch.resize_last( pairs, room * sizeof( body_pair ), count * sizeof( body_pair ) );
+      return col::slice<body_pair>{ pairs, count };
+    }
+
+    inline void find_contacts(
+      world &w, col::slice<body_pair> pairs, const contact_options &o, mem::arena_ref scratch
+    ) {
+      const contact_set out  = helpers::emptied( w.last_contacts );
+      w.last_contacts        = w.contacts;
+      w.contacts             = out;
+      w.contacts.reach       = o.reach;
+      const contact_set &old = w.last_contacts;
+      // both lists are sorted by slots, so they are walked side by side
+      uint32 next = 0;
+      for( usize i = 0; i < pairs.count; ++i ) {
+        const body_pair p = pairs.data[i];
+        while( next < old.count && helpers::comes_before( old.items[next], p ) ) {
+          ++next;
+        }
+        const contact_pair *from = nullptr;
+        if( next < old.count && helpers::continues( w, old.items[next], p ) ) {
+          from = &old.items[next];
+        }
+        contact_pair c = helpers::contact_of( w, p, from, o, scratch );
+        if( c.m.count == 0 ) {
+          continue;
+        }
+        if( from != nullptr ) {
+          c.from = next;
+          helpers::match_points( c, *from );
+        }
+        helpers::add_contact( w.contacts, c );
+      }
+    }
+  } // namespace physics
+} // namespace styx
 
 
 namespace styx {
@@ -46933,6 +47427,55 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, joint, impulse );
       STYX_LAYOUT_FIELD( h, joint, generation );
       STYX_LAYOUT_FIELD( h, joint, used );
+      STYX_LAYOUT_TYPE( h, geometric::contact_res );
+      STYX_LAYOUT_TYPE( h, geometric::manifold_point );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_point, point_a );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_point, point_b );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_point, distance );
+      STYX_LAYOUT_TYPE( h, geometric::manifold_res );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_res, contact );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_res, normal );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_res, count );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_res, points );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_res, found_offset );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_res, found_turn );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_res, still_frames );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_res, refine_depth );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_res, refine_rising );
+      STYX_LAYOUT_TYPE( h, geometric::manifold_history );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_history, count );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_history, point_a );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_history, point_b );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_history, normal_b );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_history, found_offset );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_history, found_turn );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_history, still_frames );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_history, refine_depth );
+      STYX_LAYOUT_FIELD( h, geometric::manifold_history, refine_rising );
+      STYX_LAYOUT_TYPE( h, contact_impulse );
+      STYX_LAYOUT_FIELD( h, contact_impulse, normal );
+      STYX_LAYOUT_FIELD( h, contact_impulse, friction );
+      STYX_LAYOUT_FIELD( h, contact_impulse, twist );
+      STYX_LAYOUT_FIELD( h, contact_impulse, rolling );
+      STYX_LAYOUT_FIELD( h, contact_impulse, given );
+      STYX_LAYOUT_TYPE( h, contact_pair );
+      STYX_LAYOUT_FIELD( h, contact_pair, a );
+      STYX_LAYOUT_FIELD( h, contact_pair, b );
+      STYX_LAYOUT_FIELD( h, contact_pair, generation_a );
+      STYX_LAYOUT_FIELD( h, contact_pair, generation_b );
+      STYX_LAYOUT_FIELD( h, contact_pair, m );
+      STYX_LAYOUT_FIELD( h, contact_pair, h );
+      STYX_LAYOUT_FIELD( h, contact_pair, local_a );
+      STYX_LAYOUT_FIELD( h, contact_pair, local_b );
+      STYX_LAYOUT_FIELD( h, contact_pair, normal_b );
+      STYX_LAYOUT_FIELD( h, contact_pair, impulse );
+      STYX_LAYOUT_FIELD( h, contact_pair, from );
+      STYX_LAYOUT_FIELD( h, contact_pair, from_point );
+      STYX_LAYOUT_TYPE( h, contact_set );
+      STYX_LAYOUT_FIELD( h, contact_set, items );
+      STYX_LAYOUT_FIELD( h, contact_set, count );
+      STYX_LAYOUT_FIELD( h, contact_set, reach );
+      STYX_LAYOUT_FIELD( h, contact_set, arena );
       STYX_LAYOUT_TYPE( h, world );
       STYX_LAYOUT_FIELD( h, world, bodies );
       STYX_LAYOUT_FIELD( h, world, body_count );
@@ -46945,6 +47488,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, free_body_count );
       STYX_LAYOUT_FIELD( h, world, free_joints );
       STYX_LAYOUT_FIELD( h, world, free_joint_count );
+      STYX_LAYOUT_FIELD( h, world, contacts );
+      STYX_LAYOUT_FIELD( h, world, last_contacts );
       STYX_LAYOUT_FIELD( h, world, joined );
       return h;
     }

@@ -18,10 +18,11 @@ namespace styx {
     }
 
     TEST_CASE( "physics_joint_anchors_and_axes" ) {
+      contact_arenas     contacts;
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
       split_mix::Rng64   rng( 3 );
       for( uint32 round = 0; round < 50; ++round ) {
-        world         w = make_world( 2, 3, memory );
+        world         w = make_world( 2, 3, memory, contacts.a, contacts.b );
         const vec3    half( 0.1, 0.4, 0.2 );
         const quat    qa = random_turn( rng ), qb = random_turn( rng );
         const vec3    pa = random_vec3( rng ), pb = random_vec3( rng ), p = random_vec3( rng );
@@ -60,8 +61,9 @@ namespace styx {
 
     // Joints go with either of their bodies, others stay, and a freed slot's old id is stale.
     TEST_CASE( "physics_joints_removed_with_their_bodies" ) {
+      contact_arenas     contacts;
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
-      world              w = make_world( 4, 4, memory );
+      world              w = make_world( 4, 4, memory, contacts.a, contacts.b );
       const shape        s = geo::make_sphere( vec3( 0, 0, 0 ), 1 );
       const vec3         p( 0, 0, 0 );
       body_id            b[4];

@@ -114,6 +114,7 @@ nohistory nostill coldquery noseed       the manifolds' history options off
 jolt box3d               the second pick weighted by depth, on both manifolds (the cap's default is Jolt's)
 deep deep=X              the cap's candidates from its deep part only
 unfit                    the manifold grown by the whole reach, its margin on top
+library                  every step's contacts found by the library's physics layer too, and compared to the bit
 trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S + 10: its row)
 ```
 
@@ -124,6 +125,7 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 | `world.h` | all that the solvers share: bodies (pose, velocities, mass and inertia from `shape_mass_properties`), joints, contacts with their impulses, and gravity; the integration and the implicit gyroscopic step |
 | `joints.h` | making ball joints, springs and hinges |
 | `contacts.h` | the contact pairs: a bounding-sphere prefilter, the face or cap manifold with its history, the speculative reach, and matching each point to last frame's |
+| `library.h` | `library`: the scene followed by a `styx::physics` world, whose contacts are compared with these to the bit |
 | `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, a ball joint, a spring and a hinge with limits |
 | `soft_wide.h` | the soft step's contacts in SIMD lanes: pairs coloured, and those of one colour solved several at once |
 | `avbd.h` | AVBD: its own memory from step to step, contact, ball-joint, spring and hinge rows, the per-body 6x6 solve and the joint tree's, BDF2 and the energy given back, the dual pass, colouring, warm starting, and its three parameter sets |

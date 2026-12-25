@@ -60,7 +60,7 @@ LAYERS: tuple[Layer, ...] = (
         ("geometric/geometric.h",),
         ("base", "os", "memory", "collections", "util", "vecmath", "batch", "algo"),
     ),
-    Layer("physics", ("physics/physics.h",), ("types", "memory", "collections", "vecmath", "algo", "geometric")),
+    Layer("physics", ("physics/physics.h",), ("types", "memory", "collections", "vecmath", "batch", "algo", "geometric")),
 )
 
 # Each header and the parts it is for; it holds them and every layer they need.

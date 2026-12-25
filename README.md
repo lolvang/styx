@@ -1578,13 +1578,14 @@ answers instead.
 ## Physics
 
 `styx::physics` is a world of rigid bodies and joints. It is being built: so far a world can be
-filled, changed, dumped and restored, but nothing moves yet. The contact search and the solvers come
-next, and the types may still change.
+filled, changed, dumped and restored, and its contacts found, but nothing moves yet. The solvers
+come next, and the types may still change.
 
 ```cpp
 using namespace styx;
 
-physics::world w = physics::make_world( 1000, 100, arena ); // room for bodies and joints
+// room for bodies and joints, and two arenas of their own for the contacts
+physics::world w = physics::make_world( 1000, 100, arena, contacts_a, contacts_b );
 geometric::shape ground =
   geometric::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 50, 1, 50 ) );
 geometric::shape ball = geometric::make_sphere( vec3( 0, 3, 0 ), 0.5 );
@@ -1607,10 +1608,37 @@ The mass and the inertia come from the shape and the density. Besides `add_ball`
 `add_spring` and `add_hinge`, whose limits are fields of the joint. Two joined bodies don't collide,
 and neither do bodies of the same `group`.
 
-All memory is taken once, by `make_world`: 836 bytes for each body there is room for, and at most
-538 for each joint. A world can be moved but not copied. It points only into its arena and at the
-hulls of its shapes, so one in a `mem::region` can be dumped and restored if the hulls are there
-too. Pass `physics::layout_fingerprint()` as the layout.
+The contacts are found in two steps, each a function of its own:
+
+```cpp
+physics::contact_options o; // the cap manifold, points up to 2 cm apart
+
+const usize mark = scratch.pos();
+const col::slice<physics::body_pair> pairs = physics::find_pairs( w, o.reach, scratch );
+physics::find_contacts( w, pairs, o, scratch );
+scratch.pop( scratch.pos() - mark );
+
+for( uint32 i = 0; i < w.contacts.count; ++i ) {
+  const physics::contact_pair &c = w.contacts.items[i]; // slots c.a and c.b, the manifold c.m
+  const bool started = c.from == physics::no_contact;   // these two didn't touch last time
+}
+```
+
+`find_pairs` gives the pairs whose bounding spheres and boxes come within the reach, sorted by
+slot. It compares every body with every other, 4 at a time with AVX: 0.2 ms at 1,000 bodies but 15
+ms at 10,000, on one thread of an AMD Ryzen 9 9950X3D. A search of your own can replace it, if it
+gives the pairs in the same order.
+
+`find_contacts` makes a manifold for each pair. It keeps the contacts of the search before in
+`last_contacts`, and each new contact says which old one it continues, point by point, and starts with
+that one's impulses.
+
+Bodies and joints take their memory once, in `make_world`: 836 bytes for each body there is room
+for, and at most 538 for each joint. Contacts take 2,336 bytes each, in the two arenas by turns,
+with no limit but the arenas' own; nothing else may push to those. A world can be moved but not
+copied. It points only into its arenas and at the hulls of its shapes, so one in a `mem::region`
+can be dumped and restored if the hulls are there too. Pass `physics::layout_fingerprint()` as the
+layout.
 
 ## Building
 
@@ -2049,7 +2077,7 @@ src/
                       intersect; scene_file.h scenes as text, for a renderer)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   physics/            a world of rigid bodies and joints, namespace styx::physics (world.h,
-                      joints.h, layout.h; physics.h includes them all)
+                      contacts.h, joints.h, layout.h; physics.h includes them all)
     helpers/          its internals, namespace styx::physics::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;
