@@ -4097,6 +4097,8 @@ namespace styx {
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
 //   heap<T, Order>    a binary heap on one of the arrays: the item that comes first at the top
 //   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
+//   fixed_unstable_map<K, V>  a hash map of a fixed capacity whose erase reuses the place, by
+//                     moving other entries
 //   ring_buffer<T>    slots of a power-of-two count, indexed by a position that wraps around
 //   fifo_queue<T>     first in, first out, on a ring_buffer
 //   block_ring<T>     contiguous blocks of any size on a ring, released oldest first
@@ -6260,6 +6262,301 @@ namespace styx {
     }
   } // namespace col
 } // namespace styx
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+#include <cstddef>
+#include <cstdio>
+
+// The fixed unstable map's internals that don't depend on its types (namespace
+// styx::col::helpers, not part of the API). Its tags are the hash map's (map_helpers.inl).
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // The slots for `capacity` entries: a power of two, at least 4, at most 3/4 full.
+      inline usize unstable_map_slots( usize capacity ) {
+        if( capacity > ( usize( 1 ) << 31 ) / 4 * 3 ) {
+          mem::helpers::fail( "styx: fixed_unstable_map: more than 2^31 slots" );
+        }
+        usize n = 4;
+        while( capacity * 4 > n * 3 ) {
+          n *= 2;
+        }
+        return n;
+      }
+
+      // One entry too many: reported through STYX_MEM_FAIL, then abort.
+      [[noreturn]] inline void unstable_map_full( usize capacity ) {
+        char msg[160];
+        std::snprintf( msg, sizeof msg, "styx: fixed_unstable_map full: capacity %zu", capacity );
+        mem::helpers::fail( msg );
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // A hash map of at most `cap` entries, taken from the arena at once when it is made. Erasing
+    // frees the entry's place for the next insert, so entries can come and go for ever in the same
+    // memory; hash_map (map.h) keeps every entry it ever had until the arena's reset.
+    //
+    // The price is in the name: an erase moves other entries to close the gap, so it ends every
+    // pointer to a value and every iterator. Inserts move nothing. When pointers must last or the
+    // number of entries has no known bound, use hash_map.
+    //
+    // Open addressing with linear probing over a power-of-two number of slots, at most 3/4 full,
+    // the entries in the slots themselves. An erase moves each entry that probed past the gap back
+    // into it, so no marks of erased entries are left and lookups never slow down with age.
+    //
+    // Memory: sizeof( entry ) + 4 bytes per slot, at least 4 slots, 4/3 to 8/3 slots per entry
+    // of the capacity.
+    //
+    // Inserting into a full map is reported through STYX_MEM_FAIL, then abort; try_insert gives a
+    // null value instead. Keys are hashed by key_hash and compared with ==, as hash_map's, and
+    // string keys are views here too. K and V must be trivially destructible. As the arrays, it
+    // holds an arena_ref and must not outlive a move of its arena, checks under STYX_MEM_CHECK that
+    // the arena wasn't reset, and can be moved, which leaves the source empty, but not copied.
+    template <class K, class V> struct fixed_unstable_map {
+      static_assert(
+        std::is_trivially_destructible<K>::value && std::is_trivially_destructible<V>::value,
+        "styx arenas never run destructors: K and V must be trivially destructible"
+      );
+
+      struct entry {
+        K key;
+        V value;
+      };
+      struct insert_res {
+        V   *value;    // valid until the next erase
+        bool inserted; // false: the key was there, and its value is unchanged
+      };
+
+      // For reading; only the members below may change them.
+      mem::arena_ref arena;
+      entry         *entries; // one per slot
+      uint32        *tags;    // one per slot: a part of the key's hash, 0 in an empty slot
+      usize          count;
+      usize          cap;
+      usize          mask;   // the number of slots - 1
+      usize          resets; // the arena's reset count when the memory was taken
+
+      fixed_unstable_map( mem::arena_ref a, usize capacity );
+      fixed_unstable_map( const fixed_unstable_map & )            = delete;
+      fixed_unstable_map &operator=( const fixed_unstable_map & ) = delete;
+      fixed_unstable_map( fixed_unstable_map &&other ) noexcept;
+      // What this held stays in its arena until its reset.
+      fixed_unstable_map &operator=( fixed_unstable_map &&other ) noexcept;
+
+      V   *find( const K &k ) const; // the value of `k`, or nullptr
+      bool contains( const K &k ) const { return find( k ) != nullptr; }
+      // Adds `k` with `value` unless it is there; either way returns its value.
+      insert_res insert( const K &k, const V &value );
+      insert_res try_insert( const K &k, const V &value ); // a null value when it doesn't fit
+      V         &operator[]( const K &k ); // the value of `k`, added value-initialised if absent
+      bool       erase( const K &k );      // false if it wasn't there; moves other entries
+      void       clear();                  // erases every entry, in time linear in the slots
+
+      // Iteration visits the entries slot by slot: in no useful order, and in time linear in the
+      // slots. It must not erase or insert.
+      struct iterator {
+        const fixed_unstable_map *map;
+        usize                     slot;
+
+        entry    &operator*() const { return map->entries[slot]; }
+        entry    *operator->() const { return map->entries + slot; }
+        iterator &operator++() {
+          slot = map->live_from( slot + 1 );
+          return *this;
+        }
+        bool operator==( const iterator &o ) const { return slot == o.slot; }
+        bool operator!=( const iterator &o ) const { return slot != o.slot; }
+      };
+      iterator begin() const { return iterator{ this, live_from( 0 ) }; }
+      iterator end() const { return iterator{ this, slots() }; }
+
+      private:
+      usize slots() const { return tags != nullptr ? mask + 1 : 0; }
+      usize live_from( usize slot ) const; // the first slot in use from this one on, or slots()
+      void  check() const { helpers::check_resets( arena, tags, resets, "fixed_unstable_map" ); }
+      usize slot_of( const K &k, uint32 tag ) const;
+      insert_res place_for( const K &k );
+      void       empty();
+    };
+  } // namespace col
+} // namespace styx
+
+#include <new>
+
+namespace styx {
+  namespace col {
+    template <class K, class V>
+    fixed_unstable_map<K, V>::fixed_unstable_map( mem::arena_ref a, usize capacity )
+    : arena( a ), entries( nullptr ), tags( nullptr ), count( 0 ), cap( capacity ),
+      mask( helpers::unstable_map_slots( capacity ) - 1 ), resets( a.reset_count() ) {
+      const usize n = mask + 1;
+      entries       = static_cast<entry *>( a.push_bytes(
+        mem::helpers::element_bytes( n, sizeof( entry ), "fixed_unstable_map" ), alignof( entry )
+      ) );
+      tags =
+        static_cast<uint32 *>( a.push_bytes_zeroed( n * sizeof( uint32 ), alignof( uint32 ) ) );
+    }
+
+    template <class K, class V>
+    fixed_unstable_map<K, V>::fixed_unstable_map( fixed_unstable_map &&other ) noexcept
+    : arena( other.arena ), entries( other.entries ), tags( other.tags ), count( other.count ),
+      cap( other.cap ), mask( other.mask ), resets( other.resets ) {
+      other.empty();
+    }
+
+    template <class K, class V>
+    fixed_unstable_map<K, V> &fixed_unstable_map<K, V>::operator=(
+      fixed_unstable_map &&other
+    ) noexcept {
+      if( this != &other ) {
+        arena   = other.arena;
+        entries = other.entries;
+        tags    = other.tags;
+        count   = other.count;
+        cap     = other.cap;
+        mask    = other.mask;
+        resets  = other.resets;
+        other.empty();
+      }
+      return *this;
+    }
+
+    template <class K, class V> V *fixed_unstable_map<K, V>::find( const K &k ) const {
+      check();
+      if( count == 0 ) {
+        return nullptr;
+      }
+      const usize i = slot_of( k, helpers::live_tag( key_hash<K>::of( k ) ) );
+      return tags[i] != 0 ? &entries[i].value : nullptr;
+    }
+
+    template <class K, class V>
+    typename fixed_unstable_map<K, V>::insert_res fixed_unstable_map<K, V>::try_insert(
+      const K &k, const V &value
+    ) {
+      const insert_res r = place_for( k );
+      if( r.inserted ) {
+        new( r.value ) V( value );
+      }
+      return r;
+    }
+
+    template <class K, class V>
+    typename fixed_unstable_map<K, V>::insert_res fixed_unstable_map<K, V>::insert(
+      const K &k, const V &value
+    ) {
+      const insert_res r = try_insert( k, value );
+      if( r.value == nullptr ) {
+        helpers::unstable_map_full( cap );
+      }
+      return r;
+    }
+
+    template <class K, class V> V &fixed_unstable_map<K, V>::operator[]( const K &k ) {
+      const insert_res r = place_for( k );
+      if( r.value == nullptr ) {
+        helpers::unstable_map_full( cap );
+      }
+      if( r.inserted ) {
+        new( r.value ) V();
+      }
+      return *r.value;
+    }
+
+    template <class K, class V> bool fixed_unstable_map<K, V>::erase( const K &k ) {
+      check();
+      if( count == 0 ) {
+        return false;
+      }
+      usize gap = slot_of( k, helpers::live_tag( key_hash<K>::of( k ) ) );
+      if( tags[gap] == 0 ) {
+        return false;
+      }
+      // Each entry from the gap to the next empty slot moves into the gap, unless its home slot
+      // lies after it: a lookup of it would then no longer pass there.
+      for( usize i = ( gap + 1 ) & mask; tags[i] != 0; i = ( i + 1 ) & mask ) {
+        const usize home = helpers::home_slot( tags[i], mask );
+        if( ( ( i - home ) & mask ) >= ( ( i - gap ) & mask ) ) {
+          new( entries + gap ) entry( entries[i] );
+          tags[gap] = tags[i];
+          gap       = i;
+        }
+      }
+      tags[gap] = 0;
+      --count;
+      return true;
+    }
+
+    template <class K, class V> void fixed_unstable_map<K, V>::clear() {
+      check();
+      const usize n = slots();
+      for( usize i = 0; i < n; ++i ) {
+        tags[i] = 0;
+      }
+      count = 0;
+    }
+
+    // --- private --------------------------------------------------------------------------------
+
+    template <class K, class V> usize fixed_unstable_map<K, V>::live_from( usize slot ) const {
+      const usize n = slots();
+      while( slot < n && tags[slot] == 0 ) {
+        ++slot;
+      }
+      return slot;
+    }
+
+    // The slot that holds `k`, or the empty one that ends its probe. There is always an empty one,
+    // as at most 3/4 are used.
+    template <class K, class V>
+    usize fixed_unstable_map<K, V>::slot_of( const K &k, uint32 tag ) const {
+      usize i = helpers::home_slot( tag, mask );
+      while( tags[i] != 0 && !( tags[i] == tag && entries[i].key == k ) ) {
+        i = ( i + 1 ) & mask;
+      }
+      return i;
+    }
+
+    // The value slot of `k`: its own if it is there, else a new entry with the key set and the
+    // value not yet constructed; null when the map is full.
+    template <class K, class V>
+    typename fixed_unstable_map<K, V>::insert_res fixed_unstable_map<K, V>::place_for(
+      const K &k
+    ) {
+      check();
+      if( tags == nullptr ) {
+        return insert_res{ nullptr, false };
+      }
+      const uint32 tag = helpers::live_tag( key_hash<K>::of( k ) );
+      const usize  i   = slot_of( k, tag );
+      if( tags[i] != 0 ) {
+        return insert_res{ &entries[i].value, false };
+      }
+      if( count == cap ) {
+        return insert_res{ nullptr, false };
+      }
+      new( &entries[i].key ) K( k );
+      tags[i] = tag;
+      ++count;
+      return insert_res{ &entries[i].value, true };
+    }
+
+    template <class K, class V> void fixed_unstable_map<K, V>::empty() {
+      entries = nullptr;
+      tags    = nullptr;
+      count   = 0;
+      cap     = 0;
+      mask    = 0;
+    }
+  } // namespace col
+} // namespace styx
 
 namespace styx {
   namespace col {
@@ -6305,6 +6602,15 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, str_slice, data );
       STYX_LAYOUT_FIELD( h, str_slice, size );
       STYX_LAYOUT_TYPE( h, str );
+      typedef fixed_unstable_map<uint64, uint64> unstable_t;
+      STYX_LAYOUT_TYPE( h, unstable_t );
+      STYX_LAYOUT_FIELD( h, unstable_t, arena );
+      STYX_LAYOUT_FIELD( h, unstable_t, entries );
+      STYX_LAYOUT_FIELD( h, unstable_t, tags );
+      STYX_LAYOUT_FIELD( h, unstable_t, count );
+      STYX_LAYOUT_FIELD( h, unstable_t, cap );
+      STYX_LAYOUT_FIELD( h, unstable_t, mask );
+      STYX_LAYOUT_FIELD( h, unstable_t, resets );
       typedef hash_map<uint64, uint64> map_t;
       typedef block_array<uint64>      block_array_t;
       STYX_LAYOUT_TYPE( h, map_t );

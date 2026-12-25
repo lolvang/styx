@@ -29,7 +29,7 @@ part needs, so code that wants the arenas or the vectors alone doesn't compile t
 | `styx.h` | everything | every layer below |
 | `styx_os.h` | the clock and memory pages | types, os |
 | `styx_memory.h` | the arenas, copy, equal, compare | types, base, os, memory |
-| `styx_collections.h` | slices, arrays, the hash map, text | types, base, os, memory, collections |
+| `styx_collections.h` | slices, arrays, the hash maps, text | types, base, os, memory, collections |
 | `styx_util.h` | random numbers, the timer, CPU detection | types, os, util |
 | `styx_vecmath.h` | vectors, quaternions, matrices, trigonometry | types, base, vecmath |
 | `styx_batch.h` | the SIMD scans over arrays | types, base, vecmath, batch |
@@ -574,6 +574,7 @@ struct str : str_slice {};                                          // finished 
 class string_builder;                                               // appends into an arena
 template <class T, class Order, class Array> struct heap;            // first by an order at the top
 template <class K, class V, usize EntriesPerBlock = 256> class hash_map;
+template <class K, class V> struct fixed_unstable_map;              // erased places are reused
 template <class T> struct ring_buffer;                              // index wraps around
 template <class T> struct fifo_queue;                               // first in, first out
 template <class T> struct block_ring;                               // blocks, oldest released first
@@ -722,6 +723,31 @@ is in [benchmarks/simulation](benchmarks/simulation/README.md#the-map-simulation
 2-7 times faster, finds are faster on everything but MSVC's integer hits in cache (about level),
 and iteration is 3-5 times faster in cache and far more beyond it, where the std map follows a
 list of nodes scattered through memory.
+
+**The fixed unstable map** is for entries that come and go for a long time, when the most there can
+be at once is known. It takes its memory when it is made, and an erased entry's place is free for
+the next insert, so it never takes more.
+
+The price is in its name: an erase moves other entries to close the gap, so it ends every pointer
+to a value and every iterator. Inserts move nothing.
+
+```cpp
+col::fixed_unstable_map<uint64, uint32> joined( arena, 100 ); // room for 100 entries
+++joined[key];                                                // added as 0 if it isn't there
+if( uint32 *n = joined.find( key ) ) { ... }                  // valid until the next erase
+joined.erase( key );                                          // moves other entries
+```
+
+| | `hash_map` | `fixed_unstable_map` |
+|---|---|---|
+| Capacity | grows without limit | given when it is made |
+| An erased entry's memory | kept until the arena's reset | reused by the next insert |
+| Pointers to values | valid until the arena's reset | valid until the next erase |
+| Iteration | in insertion order | in slot order |
+
+Inserting into a full one is reported through `STYX_MEM_FAIL`; `try_insert` gives a null value
+instead. The entries sit in the slots themselves, with a 4-byte tag each, at 4/3 to 8/3 slots per
+entry of the capacity. Keys are hashed and compared as `hash_map`'s are.
 
 A `heap<T, Order>` keeps the item that comes first at the top, for work taken best first. The order
 is a struct with `before( a, b )`; the items sit in a `block_array`, or in a `fixed_array` given as
@@ -1989,8 +2015,9 @@ src/
                       memory.h includes them all; vecmath.h includes copy.h too, for the types'
                       own copies)
     helpers/          the arenas' shared internals, namespace styx::mem::helpers
-  collections/        views, arrays, the hash map, text and the string builder on the arenas,
-                      namespace styx::col (slice.h, array.h, heap.h, map.h, str.h, string_builder.h;
+  collections/        views, arrays, the hash maps, text and the string builder on the arenas,
+                      namespace styx::col (slice.h, array.h, heap.h, map.h,
+                      unstable_map.h, str.h, string_builder.h;
                       collections.h includes them all)
     helpers/          their shared internals, namespace styx::col::helpers
   algo/               algorithms on indices, keys and graphs, their results in arrays from an

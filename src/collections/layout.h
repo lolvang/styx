@@ -9,6 +9,7 @@
 #include "slice.h"
 #include "str.h"
 #include "string_builder.h"
+#include "unstable_map.h"
 
 namespace styx {
   namespace col {
@@ -54,6 +55,15 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, str_slice, data );
       STYX_LAYOUT_FIELD( h, str_slice, size );
       STYX_LAYOUT_TYPE( h, str );
+      typedef fixed_unstable_map<uint64, uint64> unstable_t;
+      STYX_LAYOUT_TYPE( h, unstable_t );
+      STYX_LAYOUT_FIELD( h, unstable_t, arena );
+      STYX_LAYOUT_FIELD( h, unstable_t, entries );
+      STYX_LAYOUT_FIELD( h, unstable_t, tags );
+      STYX_LAYOUT_FIELD( h, unstable_t, count );
+      STYX_LAYOUT_FIELD( h, unstable_t, cap );
+      STYX_LAYOUT_FIELD( h, unstable_t, mask );
+      STYX_LAYOUT_FIELD( h, unstable_t, resets );
       typedef hash_map<uint64, uint64> map_t;
       typedef block_array<uint64>      block_array_t;
       STYX_LAYOUT_TYPE( h, map_t );
