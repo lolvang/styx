@@ -398,6 +398,9 @@ namespace solver {
     vec3 last_moved; // for BDF2: last step's move and turn
     vec3 last_turned;
     bool has_last; // a step behind it: BDF2 starts each body with an implicit Euler step
+    // as the last step left it: what the velocity differs by now came from outside
+    vec3 left_velocity;
+    vec3 left_angular;
     // the sweeps of the last step, and the energy its free joint tree is still owed
     uint32 taken;
     fp64   owed;
@@ -462,6 +465,8 @@ namespace solver {
       b.last_moved        = none;
       b.last_turned       = none;
       b.has_last          = false;
+      b.left_velocity     = none;
+      b.left_angular      = none;
       b.taken             = 0;
       b.owed              = 0;
     }
@@ -2107,7 +2112,7 @@ namespace solver {
       const bool within  = parent != nullptr && tree[r.a] == tree[r.b];
       const bool edge    = within && ( parent[r.a] == r.b || parent[r.b] == r.a );
       const bool coupled = edge && parent[i] == ( side == 0 ? r.b : r.a );
-      if( parent != nullptr && r.kind == avbd_row_ball && r.frozen == 0 ) {
+      if( ( parent != nullptr || o.tree_solve ) && r.kind == avbd_row_ball && r.frozen == 0 ) {
         build_ball( w, r, alpha, pass, within, side );
         sum.add_ball( r.world_arm[side], r.stiff, side == 0 ? r.force : -r.force );
         if( coupled && by_ball[i] == never_row ) {
@@ -2490,6 +2495,25 @@ namespace solver {
 #include "avbd_wide.h"
 
 namespace solver {
+
+  // Gives a velocity that the caller changed since the last step to the past that BDF2 goes on from
+  // too, as if the body had always had it. Else the change would grow to 1.5 times itself over the
+  // next steps. Before the overlaps are projected: what that takes off a velocity is left to grow,
+  // as folded hinge chains gained a little more energy without.
+  inline void bring_past( const world &w, avbd_state &as, fp64 h ) {
+    for( uint32 i = 0; i < w.count; ++i ) {
+      const body       &b = w.bodies[i];
+      avbd_body_memory &m = as.bodies[i];
+      if( b.inverse_mass > 0 && m.has_last ) {
+        const vec3 dv       = b.velocity - m.left_velocity;
+        const vec3 dw       = b.angular_velocity - m.left_angular;
+        m.previous_velocity = m.previous_velocity + dv;
+        m.previous_angular  = m.previous_angular + dw;
+        m.last_moved        = m.last_moved + dv * h;
+        m.last_turned       = m.last_turned + dw * h;
+      }
+    }
+  }
 
   // One solve over dt: the bodies' poses by `iterations` sweeps, velocities from the poses. The
   // contacts start from `points`. With joints_projected, the joints of trees that touch something
@@ -3420,6 +3444,10 @@ namespace solver {
           as.joints[r.pair].penalty_b = vec3( r.penalty[1][0], r.penalty[1][1], r.penalty[1][2] );
         } break;
       }
+    }
+    for( uint32 i = 0; i < w.count; ++i ) {
+      as.bodies[i].left_velocity = w.bodies[i].velocity;
+      as.bodies[i].left_angular  = w.bodies[i].angular_velocity;
     }
     as.most_colours = colours > as.most_colours ? colours : as.most_colours;
     scratch.pop( scratch.pos() - mark );

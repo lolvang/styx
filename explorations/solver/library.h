@@ -10,7 +10,7 @@
 // goes on with the exploration's.
 //
 // Solved are the worlds where the options are ones the library has: the soft step's with
-// hertzshare=X, AVBD's where no joint has a body to move, both in four or eight lanes. Waking and
+// hertzshare=X and AVBD's, both in four or eight lanes. Waking and
 // falling asleep are compared too where a scene sleeps. Rolling resistance has no lanes here, so
 // with lanes=1, which solves in the lanes' order, the largest difference is reported in place of
 // the bits.
@@ -91,22 +91,20 @@ namespace solver {
     return true;
   }
 
-  // AVBD's options but the ones the library has as well must be the defaults, and it has no joints.
-  inline bool has_library_avbd( const world &w, const avbd_options &o ) {
+  // AVBD's options but the ones the library has as well must be the defaults.
+  inline bool has_library_avbd( const avbd_options &o ) {
     const avbd_options    d;
     const project_options p;
-    for( uint32 i = 0; i < w.joints.count; ++i ) {
-      if( !both_fixed( w, w.joints.items[i].a, w.joints.items[i].b ) ) {
-        return false;
-      }
-    }
     return o.lanes >= 4 && o.params == d.params && !o.bdf2 && !o.midpoint && !o.trapezoid &&
            o.gyroscopic && o.exact_rotation && o.restitution && o.statics_last &&
            o.friction_per_manifold && o.slip_memory && o.stick && o.steps == 1 &&
            !o.warm_by_iterations && o.warm_alpha > 0 && o.normal_fade >= 0 &&
            o.friction_fade == 0 && o.start_scale == 1 && !o.post_stabilise && o.per_side == 6 &&
            o.slop == 0 && o.project.enabled && o.project.keep == 0 && o.project.hold == p.hold &&
-           o.project.speed == p.speed;
+           o.project.speed == p.speed && o.tree_solve && !o.shake && o.touch_bdf2 &&
+           o.restore > 0 && o.free_iterations > 0 && o.joint_warm_alpha < 0 &&
+           o.joint_warm_by_iterations && o.project.joint_passes > 0 && o.project.joint_trees &&
+           o.project.joint_share > 0;
   }
 
   // A library world that follows a scene's.
@@ -267,9 +265,16 @@ namespace solver {
       physics::avbd_options to;
       to.iterations                = o.iterations;
       to.stop_at                   = o.stop_at;
+      to.free_iterations           = o.free_iterations;
+      to.free_stop_at              = o.free_stop_at;
       to.lanes                     = o.lanes;
       to.rolling                   = o.rolling;
       to.restitution_threshold     = o.restitution_threshold;
+      to.tuning.joint_left         = alpha_or( o.joint_alpha, o );
+      to.tuning.joint_kept         = o.gamma;
+      to.tuning.joint_closed       = o.project.joint_share;
+      to.tuning.joint_passes       = o.project.joint_passes;
+      to.tuning.energy_back        = o.restore;
       to.tuning.overlap_left       = alpha_or( o.contact_alpha, o );
       to.tuning.slip_left          = alpha_or( o.friction_alpha, o );
       to.tuning.force_kept         = warm_keep( o );

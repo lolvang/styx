@@ -4,6 +4,8 @@
 
 namespace styx {
   namespace physics_test {
+    constexpr fp64 half_turn = 3.14159265358979323846;
+
     // A world stepped by AVBD.
     struct avbd_scene {
       mem::growing_arena memory, scratch;
@@ -15,7 +17,7 @@ namespace styx {
 
       explicit avbd_scene( uint32 bodies )
       : memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 28 ),
-        w( make_world( bodies, 0, memory, contacts.a, contacts.b ) ),
+        w( make_world( bodies, bodies, memory, contacts.a, contacts.b ) ),
         state( make_avbd_state( w, memory, kept.a, kept.b ) ) {
         o.solver        = solver_avbd;
         o.sleep.enabled = false;
@@ -23,6 +25,57 @@ namespace styx {
 
       body &add( const shape &s, fp64 density ) {
         return *find_body( w, add_body( w, s, density, scratch ) );
+      }
+      // A chain along x from a still ball at `from`, of 0.8 m long capsules joined every metre by
+      // balls, or by hinges about z.
+      void add_chain( const vec3 &from, uint32 links, bool hinges = false ) {
+        const quat level = quat::rotation_z( 0.5 * half_turn );
+        body_id    last  = add_body( w, geo::make_sphere( from, 0.05 ), 0, scratch );
+        for( uint32 i = 0; i < links; ++i ) {
+          const vec3    at = from + vec3( i + 0.5, 0, 0 );
+          const body_id next =
+            add_body( w, geo::make_segment( at, level, 0.3, 0.1 ), 1000, scratch );
+          if( hinges ) {
+            add_hinge( w, last, next, from + vec3( i, 0, 0 ), vec3( 0, 0, 1 ) );
+          } else {
+            add_ball( w, last, next, from + vec3( i, 0, 0 ) );
+          }
+          last = next;
+        }
+      }
+      // The largest distance between joined points, and between hinges' axes, m and radians.
+      fp64 worst_joint() const {
+        fp64 worst = 0;
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          const body  &a = w.bodies[j.a];
+          const body  &b = w.bodies[j.b];
+          worst          = std::fmax(
+            worst, len(
+                     a.position + rotate( j.local_a, a.rotation ) - b.position -
+                     rotate( j.local_b, b.rotation )
+                   )
+          );
+          if( j.hinge ) {
+            worst = std::fmax(
+              worst, len( cross( rotate( j.axis_a, a.rotation ), rotate( j.axis_b, b.rotation ) ) )
+            );
+          }
+        }
+        return worst;
+      }
+      // What moves, turns and falls, J.
+      fp64 energy() const {
+        fp64 total = 0;
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          const body &b = w.bodies[i];
+          if( b.inverse_mass > 0 ) {
+            total += ( 0.5 * dot( b.velocity, b.velocity ) - dot( w.gravity, b.position ) ) /
+                     b.inverse_mass;
+            total += physics::helpers::turning_energy( b );
+          }
+        }
+        return total;
       }
       body &add_cube( const vec3 &at, fp64 density ) {
         return add( geo::make_box( at, quat::identity(), vec3( 0.5 ) ), density );
@@ -249,6 +302,186 @@ namespace styx {
       }
       CHECK( len( ended[0] - ended[1] ) == 0 );
       CHECK( ended[0].x > 0.1 );
+    }
+
+    TEST_CASE( "physics_avbd_pendulum" ) {
+      avbd_scene s( 2 );
+      s.add_chain( vec3( 0, 5, 0 ), 1 );
+      const body &b     = s.w.bodies[1];
+      const fp64  mass  = 1 / b.inverse_mass;
+      const fp64  about = b.inertia_local( 0, 0 ) + 0.25 * mass; // about the joint
+      fp64        angle = 0, speed = 0, off = 0;                 // from level, in fine steps
+      for( uint32 i = 0; i < 120; ++i ) {
+        s.run( 1 );
+        for( uint32 k = 0; k < 1000; ++k ) {
+          speed += std::cos( angle ) * 0.5 * mass * 10 / about * s.dt / 1000;
+          angle += speed * s.dt / 1000;
+        }
+        const vec3 at = vec3( 0, 5, 0 ) + vec3( std::cos( angle ), -std::sin( angle ), 0 ) * 0.5;
+        off           = std::fmax( off, len( b.position - at ) );
+      }
+      CHECK( off < 0.03 );
+      CHECK( s.worst_joint() < 1e-3 );
+    }
+
+    TEST_CASE( "physics_avbd_chain_keeps_energy" ) {
+      for( uint32 hinges = 0; hinges < 2; ++hinges ) {
+        avbd_scene s( 8 );
+        s.add_chain( vec3( 0, 10, 0 ), 6, hinges > 0 );
+        const fp64 before = s.energy();
+        fp64       worst = 0, least = before, most = before;
+        for( uint32 i = 0; i < 180; ++i ) {
+          s.run( 1 );
+          worst = std::fmax( worst, s.worst_joint() );
+          least = std::fmin( least, s.energy() );
+          most  = std::fmax( most, s.energy() );
+        }
+        CHECK( worst < 0.02 );
+        CHECK( most < before * 1.002 );
+        CHECK( least > before * 0.98 );
+      }
+    }
+
+    // A chain on the ground, its ends joined: trees that touch things, and loops.
+    TEST_CASE( "physics_avbd_ring_rests" ) {
+      for( uint32 hinges = 0; hinges < 2; ++hinges ) {
+        avbd_scene s( 8 );
+        s.add_ground();
+        body_id ids[6];
+        for( uint32 i = 0; i < 6; ++i ) {
+          const fp64 turn = i * half_turn / 3;
+          const quat q    = quat::rotation_y( -turn );
+          ids[i]          = add_body(
+            s.w, geo::make_box( rotate( vec3( 0, 0.3, 1.5 ), q ), q, vec3( 0.7, 0.25, 0.25 ) ),
+            1000, s.scratch
+          );
+        }
+        for( uint32 i = 0; i < 6; ++i ) {
+          const quat q  = quat::rotation_y( -( i + 0.5 ) * half_turn / 3 );
+          const vec3 at = rotate( vec3( 0, 0.3, 1.7 ), q );
+          if( hinges > 0 ) {
+            add_hinge( s.w, ids[i], ids[( i + 1 ) % 6], at, vec3( 0, 1, 0 ) );
+          } else {
+            add_ball( s.w, ids[i], ids[( i + 1 ) % 6], at );
+          }
+        }
+        s.run( 120 );
+        fp64 off = 0, speed = 0;
+        for( uint32 i = 1; i < 7; ++i ) {
+          off   = std::fmax( off, std::fabs( s.w.bodies[i].position.y - 0.25 ) );
+          speed = std::fmax( speed, len( s.w.bodies[i].velocity ) );
+        }
+        CHECK( off < 0.005 );
+        CHECK( speed < 0.01 );
+        CHECK( s.worst_joint() < 1e-3 );
+      }
+    }
+
+    TEST_CASE( "physics_avbd_hinge_limit" ) {
+      avbd_scene s( 2 );
+      s.add_chain( vec3( 0, 5, 0 ), 1, true );
+      joint &j = s.w.joints[0];
+      j.limit  = true;
+      j.lower  = -0.5;
+      j.upper  = 1;
+      s.run( 180 );
+      // it hangs from the lower limit, which gives the weight's torque
+      const fp64 weight = 10 / s.w.bodies[1].inverse_mass;
+      CHECK( std::fabs( hinge_angle( s.w, j ) + 0.5 ) < 0.005 );
+      CHECK( std::fabs( j.impulse.limit / s.dt / ( weight * 0.5 * std::cos( 0.5 ) ) + 1 ) < 0.02 );
+      CHECK( std::fabs( j.impulse.force.y / s.dt ) > weight * 0.98 );
+      CHECK( std::fabs( j.impulse.force.y / s.dt ) < weight * 1.02 );
+    }
+
+    TEST_CASE( "physics_avbd_spring" ) {
+      avbd_scene s( 2 );
+      s.add( geo::make_sphere( vec3( 0, 5, 0 ), 0.2 ), 0 );
+      body &ball = s.add( geo::make_sphere( vec3( 0, 5, 0 ), 0.2 ), 1000 );
+      add_spring( s.w, id_of_body( s.w, 0 ), id_of_body( s.w, 1 ), vec3( 0, 5, 0 ), 2, 1 );
+      s.run( 180 );
+      const fp64 omega = 4 * half_turn;
+      CHECK( std::fabs( ball.position.y - ( 5 - 10 / ( omega * omega ) ) ) < 1e-3 );
+      CHECK( len( ball.velocity ) < 1e-3 );
+    }
+
+    // What the caller adds to a velocity comes out as it is, also where a spring keeps the bodies
+    // from going as a free chain.
+    TEST_CASE( "physics_avbd_push" ) {
+      for( uint32 kind = 0; kind < 4; ++kind ) {
+        avbd_scene    s( 2 );
+        const body_id a =
+          add_body( s.w, geo::make_sphere( vec3( 0, 0, 0 ), 0.4 ), 1000, s.scratch );
+        const body_id b =
+          add_body( s.w, geo::make_sphere( vec3( 1, 0, 0 ), 0.4 ), 1000, s.scratch );
+        s.w.gravity = vec3( 0, 0, 0 );
+        if( kind < 2 ) {
+          add_ball( s.w, a, b, vec3( 0.5, 0, 0 ) );
+        } else {
+          add_spring( s.w, a, b, vec3( 0.5, 0, 0 ), 5, 0.7 );
+        }
+        s.run( 5 );
+        const uint32 pushes = kind % 2 == 0 ? 1 : 30;
+        for( uint32 i = 0; i < pushes; ++i ) {
+          for( uint32 k = 0; k < 2; ++k ) {
+            s.w.bodies[k].velocity = s.w.bodies[k].velocity + vec3( 1.0 / pushes, 0, 0 );
+          }
+          s.run( 1 );
+        }
+        CHECK( std::fabs( s.w.bodies[0].velocity.x - 1 ) < 1e-9 );
+        s.run( 30 );
+        CHECK( std::fabs( s.w.bodies[1].velocity.x - 1 ) < 1e-9 );
+        // nor does a change of the step's length throw them
+        const fp64 from = s.w.bodies[1].position.x;
+        s.dt            = 1.0 / 120;
+        s.run( 12 );
+        CHECK( std::fabs( s.w.bodies[1].position.x - from - 0.1 ) < 1e-9 );
+      }
+    }
+
+    // A hanging chain stays as it hangs while the solvers take turns, and with one iteration.
+    TEST_CASE( "physics_avbd_joints_taken_over" ) {
+      avbd_scene s( 5 );
+      s.add_chain( vec3( 0, 9, 0 ), 4 );
+      s.w.gravity = vec3( 10, 0, 0 ); // along it
+      s.run( 60 );
+      const fp64 pull  = 4 * 10 / s.w.bodies[1].inverse_mass;
+      fp64       moved = 0, worst = 0;
+      for( uint32 i = 0; i < 90; ++i ) {
+        s.o.solver          = ( i / 15 ) % 2 == 0 ? solver_soft : solver_avbd;
+        s.o.avbd.iterations = i < 60 ? 6 : 1;
+        s.run( 1 );
+        moved = std::fmax( moved, len( s.w.bodies[4].position - vec3( 3.5, 9, 0 ) ) );
+        if( s.o.solver == solver_avbd ) {
+          worst = std::fmax(
+            worst, std::fabs( std::fabs( s.w.joints[0].impulse.force.x ) / s.dt / pull - 1 )
+          );
+        }
+      }
+      CHECK( moved < 0.01 );
+      CHECK( worst < 0.15 );
+    }
+
+    TEST_CASE( "physics_avbd_joint_slot_reused" ) {
+      avbd_scene s( 3 );
+      s.add_chain( vec3( 0, 9, 0 ), 1 );
+      s.run( 60 );
+      const fp64 held = len( s.w.joints[0].impulse.force );
+      CHECK( held > 0 );
+      CHECK( remove_joint( s.w, joint_id{ 0, s.w.joints[0].generation } ) );
+      s.run( 1 );
+      const fp64 fall = s.w.bodies[1].velocity.y;
+      s.run( 1 );
+      // nothing holds it any more
+      CHECK( std::fabs( s.w.bodies[1].velocity.y - fall + 10 * s.dt ) < 1e-12 );
+      const uint32 before    = s.state.joints[0].generation;
+      s.w.bodies[1].velocity = vec3( 0, 0, 0 );
+      s.w.gravity            = vec3( 0, 0, 0 );
+      add_ball( s.w, id_of_body( s.w, 0 ), id_of_body( s.w, 1 ), s.w.bodies[1].position );
+      s.w.bodies[1].angular_velocity = vec3( 0, 0, 0 );
+      s.run( 1 );
+      // the new one starts with no force of the old one's
+      CHECK( s.state.joints[0].generation != before );
+      CHECK( len( s.w.joints[0].impulse.force ) < 1e-6 * held );
     }
   } // namespace physics_test
 } // namespace styx

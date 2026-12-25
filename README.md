@@ -1578,7 +1578,7 @@ answers instead.
 ## Physics
 
 `styx::physics` is a world of rigid bodies and joints that fall, collide, stack, swing and come to
-rest. More is on its way, joints for its second solver among it, and the types may still change.
+rest. More is on its way, and the types may still change.
 
 ```cpp
 using namespace styx;
@@ -1644,9 +1644,10 @@ eight with `o.soft.lanes = 8` at the v4 level. That is faster in piles, and solv
 another order, so the results differ a little.
 
 AVBD solves the whole step at once, by moving each body in turn to where the forces on it balance.
-It holds up large differences in mass better, such as a heavy box on a light one. **It doesn't solve
-joints yet**: joined bodies move as if they weren't. It remembers more of each contact than the
-world does, in a state of its own that `step` then takes:
+It holds up large differences in mass better, such as a heavy box on a light one. Bodies on joints
+are solved a whole chain at a time, so long chains don't stretch, and one that swings freely keeps
+its energy. AVBD remembers more of each contact, joint and body than the world does, in a state of
+its own that `step` then takes:
 
 ```cpp
 physics::avbd_state state = physics::make_avbd_state( w, arena, avbd_a, avbd_b );
@@ -1680,11 +1681,11 @@ with that one's impulses.
 
 Bodies and joints take their memory once, in `make_world`: 836 bytes for each body there is room
 for, and at most 538 for each joint. Contacts take 2,336 bytes each, in the two arenas by turns,
-with no limit but the arenas' own; nothing else may push to those. AVBD's state takes 64 bytes more
-for each body and 1,024 for each contact, the contacts' again in two arenas of their own. A world can be moved but not
-copied. It points only into its arenas and at the hulls of its shapes, so one in a `mem::region`
-can be dumped and restored if the hulls are there too. Pass `physics::layout_fingerprint()` as the
-layout.
+with no limit but the arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more
+for each body, 168 for each joint and 1,024 for each contact, the contacts' again in two arenas of
+their own. A world can be moved but not copied. It points only into its arenas and at the hulls of
+its shapes, so one in a `mem::region` can be dumped and restored if the hulls are there too. Pass
+`physics::layout_fingerprint()` as the layout.
 
 ## Building
 

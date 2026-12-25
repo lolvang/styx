@@ -139,7 +139,7 @@ Joining strings by adding up the lengths first and allocating once is the idea o
 
 ### The solvers
 
-These are in `explorations/solver`. The library's physics layer (`src/physics/`) has the soft step with its joints, the implicit gyroscopic step and the test for which bodies need it, all after Box3D, islands and sleep after Box2D, and AVBD for contacts.
+These are in `explorations/solver`. The library's physics layer (`src/physics/`) has the soft step with its joints, the implicit gyroscopic step and the test for which bodies need it, all after Box3D, islands and sleep after Box2D, and AVBD, whose free chains get back the energy a step loses (below).
 
 The soft step follows Box3D, which carries Box2D v3's to 3D: the substeps, the soft contacts and joints, friction per manifold, the revolute and spherical joints, and the implicit gyroscopic step. Catto's talks and articles are at [box2d.org](https://box2d.org/publications/).
 

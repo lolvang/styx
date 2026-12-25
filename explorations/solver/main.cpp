@@ -3992,6 +3992,9 @@ int main( int argc, char **argv ) {
       }
     }
   }
+  if( compare_library ) {
+    mode = modes[0]; // the library has no slop
+  }
   // Only when named: the chain against its exact motion
   for( int i = 1; i < argc; ++i ) {
     if( std::strncmp( argv[i], "record=", 7 ) == 0 ) {

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../../algo/algo.h"
-#include "avbd_contact_helpers.inl"
+#include "avbd_joint_overlap_helpers.inl"
 
 // Overlaps pushed apart before AVBD's solve: bodies are moved along their contacts' normals by
 // position only, before the step records its start, so the move adds no speed and no energy.
@@ -10,6 +10,8 @@
 // contacts are taken from the lowest level up, the upper body moved the whole overlap, so a body
 // never pushes down on its support. Bodies at the same level, or in a group touching nothing
 // static, share the move by inverse mass. The contacts' points move with their bodies.
+//
+// Bodies on joints are left out of that, and pushed apart after it with their joints.
 
 namespace styx {
   namespace physics {
@@ -99,6 +101,21 @@ namespace styx {
         }
         const uint32 *order =
           algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
+        // the bodies a joint holds, which are pushed apart with their joints
+        uint8 *joined = scratch.push_array_zeroed<uint8>( w.body_count );
+        bool   some   = false;
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.hertz == 0 && holds_moving( w, j ) ) {
+            joined[j.a] = w.bodies[j.a].inverse_mass > 0 ? 1 : 0;
+            joined[j.b] = w.bodies[j.b].inverse_mass > 0 ? 1 : 0;
+            some        = true;
+          }
+        }
+        vec3 *from = some ? scratch.push_array<vec3>( w.body_count ) : nullptr;
+        for( uint32 i = 0; i < w.body_count && some; ++i ) {
+          from[i] = w.bodies[i].position;
+        }
         // each body's move so far, applied to its later contacts' points as they are reached
         vec3 *moved  = scratch.push_array<vec3>( w.body_count );
         vec3 *seen_a = scratch.push_array<vec3>( cs.count + 1 );
@@ -111,7 +128,7 @@ namespace styx {
         }
         for( uint32 q = 0; q < cs.count; ++q ) {
           const contact_pair &c = cs.items[order[q]];
-          if( c.m.count == 0 ) {
+          if( c.m.count == 0 || joined[c.a] || joined[c.b] ) {
             continue;
           }
           // bring the points up to the bodies' moves so far
@@ -159,6 +176,27 @@ namespace styx {
         for( uint32 i = 0; i < cs.count; ++i ) {
           const contact_pair &c = cs.items[i];
           move_points( c, points[i], moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
+        }
+        if( some ) {
+          push_joined_apart( w, points, joined, level, o.tuning, scratch );
+          // a loose body that a joined one moved took its other contacts' points along
+          for( uint32 i = 0; i < cs.count; ++i ) {
+            const contact_pair &c = cs.items[i];
+            if( joined[c.a] || joined[c.b] ) {
+              continue;
+            }
+            const vec3 da = w.bodies[c.a].position - from[c.a] - moved[c.a];
+            const vec3 db = w.bodies[c.b].position - from[c.b] - moved[c.b];
+            if( dot( da, da ) + dot( db, db ) > 1e-24 ) {
+              move_points( c, points[i], da, db );
+            }
+          }
+          for( uint32 i = 0; i < w.body_count; ++i ) {
+            const vec3 d = w.bodies[i].position - from[i];
+            if( joined[i] || dot( d - moved[i], d - moved[i] ) > 1e-24 ) {
+              moved[i] = d;
+            }
+          }
         }
         // Gravity added speed over the distance moved: a body that fell d into another spent about
         // d / |v| inside it, at most a step, and gained g t, which a bounce would return as height.

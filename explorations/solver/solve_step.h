@@ -14,6 +14,7 @@ namespace solver {
   ) {
     const usize mark = scratch.pos();
     carry_memory( w, state, o, dt );
+    bring_past( w, state, dt / o.steps );
     contact_points *points = scratch.push_array<contact_points>( w.contacts.count + 1 );
     for( uint32 i = 0; i < w.contacts.count; ++i ) {
       for( uint32 k = 0; k < w.contacts.items[i].m.count; ++k ) {

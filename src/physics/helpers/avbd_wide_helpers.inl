@@ -83,8 +83,9 @@ namespace styx {
       // What a sweep reads and marks for stopping early.
       struct wide_stop {
         bool          enabled;
-        fp64          at;
+        fp64          at, free_at;
         const uint32 *group;
+        const uint8  *is_free; // the bodies that go by free_at, null without joints
         const uint8  *done;
         uint8        *stirred;
       };
@@ -808,11 +809,13 @@ namespace styx {
 
       // Splits the swept bodies, `order` sorted by `key` (on_static, then the colour), into groups
       // and singles, run by run of one key. A body goes in lanes when its colour is its own: the
-      // last one is shared by all that found none free.
+      // last one is shared by all that found none free. Bodies on joints go one at a time;
+      // first_joint, null without joints, is where each one's begin in a list.
       template <class F>
       inline wide_sweep<F> make_wide_sweep(
         const world &w, const avbd_start &st, const step_rows &s, col::slice<const uint32> order,
-        const uint32 *key, const uint32 *colour, const avbd_tuning &t, mem::arena_ref scratch
+        const uint32 *key, const uint32 *colour, const uint32 *first_joint, const avbd_tuning &t,
+        mem::arena_ref scratch
       ) {
         const uint32  count = uint32( order.count );
         wide_sweep<F> out;
@@ -831,8 +834,9 @@ namespace styx {
           run.single       = singles;
           from[at]         = ranked;
           for( ; q < count && key[order.data[q]] == k; ++q ) {
-            const uint32 i = order.data[q];
-            if( colour[i] >= last_colour ) {
+            const uint32 i      = order.data[q];
+            const bool   joined = first_joint != nullptr && first_joint[i] < first_joint[i + 1];
+            if( joined || colour[i] >= last_colour ) {
               out.single[singles++] = i;
               continue;
             }

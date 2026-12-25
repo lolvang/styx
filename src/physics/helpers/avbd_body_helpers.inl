@@ -1,6 +1,7 @@
 #pragma once
 
 #include "avbd_contact_helpers.inl"
+#include "avbd_matrix_helpers.inl"
 
 // AVBD's primal pass for one body: the 6 x 6 system of its mass and the rows touching it, whose
 // solution is the body's next move and turn. Most bodies go several at a time instead
@@ -9,66 +10,16 @@
 namespace styx {
   namespace physics {
     namespace helpers {
-      struct vec6 {
-        fp64 v[6];
-      };
-
-      struct mat6 {
-        fp64 m[6][6];
-      };
-
-      // A symmetric positive definite a as L D L^T: L below its unit diagonal, and 1 / D.
-      struct factor6 {
-        fp64 l[6][6];
-        fp64 inv[6];
-      };
-
-      inline factor6 factor6_of( const mat6 &a ) {
-        factor6 f;
-        fp64    ld[6][6]; // l d
-        for( int i = 0; i < 6; ++i ) {
-          for( int j = 0; j < i; ++j ) {
-            fp64 s = a.m[i][j];
-            for( int k = 0; k < j; ++k ) {
-              s -= ld[i][k] * f.l[j][k];
-            }
-            ld[i][j]  = s;
-            f.l[i][j] = s * f.inv[j];
-          }
-          fp64 s = a.m[i][i];
-          for( int k = 0; k < i; ++k ) {
-            s -= ld[i][k] * f.l[i][k];
-          }
-          f.inv[i] = 1 / s;
-        }
-        return f;
-      }
-
-      // a x = b with a factored.
-      inline vec6 solve6( const factor6 &f, const vec6 &b ) {
-        vec6 y;
-        for( int i = 0; i < 6; ++i ) {
-          fp64 s = b.v[i];
-          for( int k = 0; k < i; ++k ) {
-            s -= f.l[i][k] * y.v[k];
-          }
-          y.v[i] = s;
-        }
-        vec6 x;
-        for( int i = 5; i >= 0; --i ) {
-          fp64 s = y.v[i] * f.inv[i];
-          for( int k = i + 1; k < 6; ++k ) {
-            s -= f.l[k][i] * x.v[k];
-          }
-          x.v[i] = s;
-        }
-        return x;
-      }
-
       // What two forces across each other are scaled by to stay within a bound together.
       inline fp64 held_share( fp64 f0, fp64 f1, fp64 bound ) {
         const fp64 l2 = f0 * f0 + f1 * f1;
         return l2 > bound * bound ? bound / std::sqrt( l2 ) : 1;
+      }
+
+      // What the body on `side` of a line takes as its stiffness: its own, or within a joint tree
+      // one for both bodies, so that the tree's forces are one energy's gradient.
+      inline fp64 stiffness_at( const avbd_line &l, int side, bool within ) {
+        return within ? std::sqrt( l.penalty[0] * l.penalty[1] ) : l.penalty[side];
       }
 
       // A body's matrix and right-hand side being summed: the lower triangle in 3 x 3 blocks by
@@ -86,9 +37,9 @@ namespace styx {
           aa[2]          = aa[2] + kja * ja.z;
         }
         // A pair's points on one side of it: they share the normal, so the linear parts are added
-        // once.
+        // once. `within` when both bodies are in one joint tree.
         void add_points(
-          const avbd_contact &c, int side, const pair_move &m, const avbd_tuning &t
+          const avbd_contact &c, int side, bool within, const pair_move &m, const avbd_tuning &t
         ) {
           const fp64 along = dot( c.normal, m.moved );
           fp64       k_all = 0, f_all = 0;
@@ -96,7 +47,7 @@ namespace styx {
           for( uint32 i = 0; i < c.count; ++i ) {
             const avbd_line &l  = c.push[i];
             const vec3       ja = c.turn[i][side];
-            const fp64       k  = l.penalty[side];
+            const fp64       k  = stiffness_at( l, side, within );
             const fp64       f =
               std::fmin( k * gap_of( c, i, m, along, t.overlap_left ) + l.lambda, 0.0 );
             add_turn( ja, k, f );
@@ -119,7 +70,7 @@ namespace styx {
         }
         // A pair's friction and rolling resistance.
         void add_slide(
-          const avbd_contact &c, int side, const pair_move &m, const avbd_tuning &t
+          const avbd_contact &c, int side, bool within, const pair_move &m, const avbd_tuning &t
         ) {
           const slide_values v    = slide_of( c, m, 1 - t.slip_left );
           const fp64         sign = side == 0 ? 1 : -1;
@@ -127,7 +78,7 @@ namespace styx {
           const fp64         x[5] = { v.drag[0], v.drag[1], v.twist, v.roll[0], v.roll[1] };
           fp64               k[5], f[5];
           for( int i = 0; i < 5; ++i ) {
-            k[i] = l[i]->penalty[side];
+            k[i] = stiffness_at( *l[i], side, within );
             f[i] = k[i] * x[i] + l[i]->lambda;
           }
           const fp64 drag = held_share( f[0], f[1], c.bound_t );
@@ -144,24 +95,67 @@ namespace styx {
             add_turn( c.tangent[1] * sign, k[4], f[4] * roll );
           }
         }
+        // The three lines that hold a joint's anchors at once, for the arm r, stiffnesses k along
+        // x, y and z, and the force f on this body: with Jacobians e_i and r x e_i both sums have
+        // short closed forms. The last three terms stand in for the rows' second derivatives in the
+        // rotation, on the diagonal alone (the paper's Eq. 17): the column norms of each row's
+        // Hessian times its force.
+        void add_pins( const vec3 &r, const vec3 &k, const vec3 &f ) {
+          push          = push + f;
+          twist         = twist + cross( r, f );
+          const vec3 rr = r * r, q = rr * 0.25;
+          const fp64 fx = std::fabs( f.x ), fy = std::fabs( f.y ), fz = std::fabs( f.z );
+          const fp64 hx = std::sqrt( q.y + q.z ) * fx + std::sqrt( q.x + rr.y ) * fy +
+                          std::sqrt( q.x + rr.z ) * fz;
+          const fp64 hy = std::sqrt( q.y + rr.x ) * fx + std::sqrt( q.x + q.z ) * fy +
+                          std::sqrt( q.y + rr.z ) * fz;
+          const fp64 hz = std::sqrt( q.z + rr.x ) * fx + std::sqrt( q.z + rr.y ) * fy +
+                          std::sqrt( q.x + q.y ) * fz;
+          const vec3 kx = vec3( 0, r.z, -r.y ) * k.x; // k_x ( r x e_x ), and so on
+          const vec3 ky = vec3( -r.z, 0, r.x ) * k.y;
+          const vec3 kz = vec3( r.y, -r.x, 0 ) * k.z;
+          ll[0]         = ll[0] + vec3( k.x, 0, 0 );
+          ll[1]         = ll[1] + vec3( 0, k.y, 0 );
+          ll[2]         = ll[2] + vec3( 0, 0, k.z );
+          al[0]         = al[0] + vec3( 0, ky.x, kz.x );
+          al[1]         = al[1] + vec3( kx.y, 0, kz.y );
+          al[2]         = al[2] + vec3( kx.z, ky.z, 0 );
+          aa[0]         = aa[0] + vec3( k.y * rr.z + k.z * rr.y + hx, 0, 0 );
+          aa[1]         = aa[1] + vec3( -kz.x * r.x, k.x * rr.z + k.z * rr.x + hy, 0 );
+          aa[2]         = aa[2] + vec3( ky.x * r.x, kx.z * r.z, k.x * rr.y + k.y * rr.x + hz );
+        }
       };
 
       // What the solve reads of the step: its pairs, and per body which of them touch it, its
-      // predicted pose, its inertia in the world, and the mass term's 1 / step^2.
+      // predicted pose, its inertia in the world, and the mass term's 1 / step^2. With joints, also
+      // which bodies step by BDF2, whose step is shorter there, and each one's joint tree.
       struct step_rows {
         avbd_contact *pairs;
         const uint32 *first_pair, *pair_index;
         vec3         *inertial;
         quat         *turn;
         mat3         *inertia;
-        fp64          weight;
+        fp64          weight, smooth_weight;
+        const uint8  *smooth; // null without joints, and so is tree
+        const uint32 *tree;   // no_tree for a body in none
       };
 
-      // A body's whole sum: its mass term and the pairs touching it.
+      constexpr uint32 no_tree = 0xFFFFFFFFu;
+
+      inline fp64 weight_of( const step_rows &s, uint32 i ) {
+        return s.smooth != nullptr && s.smooth[i] ? s.smooth_weight : s.weight;
+      }
+
+      // Whether two bodies are in one joint tree.
+      inline bool in_one_tree( const step_rows &s, uint32 a, uint32 b ) {
+        return s.tree != nullptr && s.tree[a] != no_tree && s.tree[a] == s.tree[b];
+      }
+
+      // A body's sum without its joints: its mass term and the pairs touching it.
       inline body_sum touched_sum(
         const body &b, uint32 i, const step_rows &s, const avbd_start &st, const avbd_tuning &t
       ) {
-        const fp64  mh = s.weight / b.inverse_mass, ih2 = s.weight;
+        const fp64  ih2 = weight_of( s, i ), mh = ih2 / b.inverse_mass;
         const mat3 &inertia = s.inertia[i];
         body_sum    sum;
         for( uint32 q = 0; q < 3; ++q ) {
@@ -172,12 +166,13 @@ namespace styx {
         sum.push  = ( b.position - s.inertial[i] ) * mh;
         sum.twist = inertia * rotation_delta( b.rotation, s.turn[i] ) * ih2;
         for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
-          const avbd_contact &c    = s.pairs[s.pair_index[k]];
-          const int           side = c.a == i ? 0 : 1;
-          const pair_move     m    = move_of( st, c );
-          sum.add_points( c, side, m, t );
+          const avbd_contact &c      = s.pairs[s.pair_index[k]];
+          const int           side   = c.a == i ? 0 : 1;
+          const bool          within = in_one_tree( s, c.a, c.b );
+          const pair_move     m      = move_of( st, c );
+          sum.add_points( c, side, within, m, t );
           if( grips( c ) ) {
-            sum.add_slide( c, side, m, t );
+            sum.add_slide( c, side, within, m, t );
           }
         }
         return sum;

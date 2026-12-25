@@ -7,6 +7,11 @@
 namespace styx {
   namespace physics {
     namespace helpers {
+      inline avbd_body_memory fresh_body() {
+        const vec3 none( 0, 0, 0 );
+        return avbd_body_memory{ none, none, none, none, none, none, 0, 0, 0, 0, false };
+      }
+
       inline avbd_contact_memory fresh_contact( uint64 search ) {
         const vec3          none( 0, 0, 0 );
         avbd_contact_memory c;
@@ -59,18 +64,72 @@ namespace styx {
         return m;
       }
 
-      // Brings the memory to the world's bodies and latest contacts, each contact and point taking
-      // what it continues had. What this solver didn't step last time remembers another motion: a
-      // body then starts afresh, and a contact from the impulses that the last step left.
+      // The same for a joint. Its stiffness starts higher: from the usual start hanging chains sag
+      // and bounce, while closer to its cap the last iteration's small error makes a large force,
+      // which the next solver would start from.
+      constexpr fp64 takeover_joint = 100;
+
+      // The share of last step's forces that joints start with. A joint's holds the correction of
+      // its gap as well as its load, so fewer iterations, which leave more of that, carry less.
+      inline fp64 joint_keep( const avbd_options &o ) {
+        return ( 1 - 1.0 / fp64( o.iterations > 0 ? o.iterations : 1 ) ) * o.tuning.joint_kept;
+      }
+
+      inline avbd_joint_memory joint_from( const world &w, const joint &j, fp64 h, fp64 keep ) {
+        const joint_impulse &p   = j.impulse;
+        const fp64           per = keep > 0 ? 1 / ( h * keep ) : 0;
+        const fp64           k   = takeover_joint * pair_stiffness( w, j.a, j.b, h );
+        avbd_joint_memory    m;
+        m.lambda[0] = p.force.x * -per;
+        m.lambda[1] = p.force.y * -per;
+        m.lambda[2] = p.force.z * -per;
+        m.lambda[3] = p.align[0] * per;
+        m.lambda[4] = p.align[1] * per;
+        m.lambda[5] = -std::fabs( p.limit ) * per;
+        m.side      = p.limit < 0 ? 1 : p.limit > 0 ? -1 : 0;
+        for( int i = 0; i < 6; ++i ) {
+          m.penalty[0][i] = m.penalty[1][i] = k;
+        }
+        return m;
+      }
+
+      // Whether a joint gave nothing last step, as a new one.
+      inline bool gave_nothing( const joint_impulse &p ) {
+        return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0;
+      }
+
+      inline void carry_joints( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint       &j = w.joints[i];
+          avbd_joint_memory &m = s.joints[i];
+          if( !j.used ) {
+            continue;
+          }
+          const bool same = m.generation == j.generation;
+          if( !same && gave_nothing( j.impulse ) ) {
+            m = avbd_joint_memory{};
+          } else if( !same || m.search + 1 < w.searches ) {
+            m = joint_from( w, j, h, joint_keep( o ) );
+          }
+          m.generation = j.generation;
+          m.search     = w.searches;
+        }
+      }
+
+      // Brings the memory to the world's bodies, joints and latest contacts, each contact and point
+      // taking what it continues had. What this solver didn't step last time remembers another
+      // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
+      // step left.
       inline void carry_memory( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
         for( uint32 i = 0; i < w.body_count; ++i ) {
           avbd_body_memory &m = s.bodies[i];
           if( m.generation != w.bodies[i].generation || m.search + 1 < w.searches ) {
-            m.previous_velocity = vec3( 0, 0, 0 );
-            m.generation        = w.bodies[i].generation;
+            m            = fresh_body();
+            m.generation = w.bodies[i].generation;
           }
           m.search = w.searches;
         }
+        carry_joints( w, s, o, h );
         if( s.search == w.searches ) {
           return; // the same contacts, stepped again
         }

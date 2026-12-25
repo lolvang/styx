@@ -39,7 +39,18 @@ namespace styx {
       fp64 rolling_reach = 0.05;
       // The share of an overlap that is taken away before the solve by moving the bodies apart,
       // which gives them no speed. The part that holds a resting body's weight stays.
-      fp64   push_apart         = 0.95;
+      fp64 push_apart = 0.95;
+      // Joints: the share of an error that a step leaves for later ones, and the share of their
+      // stiffnesses that a step keeps. Joined bodies that touch something have joint_closed of
+      // their joints' errors taken away before the solve instead, along with their overlaps, in at
+      // most joint_passes passes over them.
+      fp64   joint_left   = 0.8;
+      fp64   joint_kept   = 0.99;
+      fp64   joint_closed = 0.95;
+      uint32 joint_passes = 20;
+      // How much of its speed's energy a chain that swings freely may get back for what a step
+      // lost, in its first step and in one after a hit. In the others it gets all of it back.
+      fp64   energy_back        = 0.2;
       uint32 restitution_passes = 2; // over the contacts, for bounces that pass through a pile
     };
 
@@ -50,6 +61,10 @@ namespace styx {
       // iteration moved none of them further than this, a turn counted at the body's bound. 0
       // always takes them all.
       fp64 stop_at = 1e-5;
+      // The same two for joined bodies that touch nothing, and have no limit and no spring. They
+      // take at most `iterations` too, and 1 or more.
+      uint32 free_iterations = 6;
+      fp64   free_stop_at    = 5e-4;
       // How many bodies are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at the
       // others. Results differ between the two by rounding.
       uint32 lanes = 4;
@@ -87,10 +102,25 @@ namespace styx {
       uint64               search; // the world's count of searches when it was last stepped
     };
 
+    struct avbd_joint_memory {
+      // the multipliers and each side's stiffnesses: the anchors' along x, y and z, a hinge's two
+      // axes' and its limit's
+      fp64   lambda[6];
+      fp64   penalty[2][6];
+      fp64   side;       // the limit that was held: 1 the lower, -1 the upper, 0 none
+      uint64 search;     // as the contact's
+      uint32 generation; // of the joint it was
+    };
+
     struct avbd_body_memory {
-      vec3   previous_velocity; // as the last step began
-      uint64 search;            // as the contact's
-      uint32 generation;        // of the body it was
+      vec3   previous_velocity, previous_angular; // as the last step began
+      vec3   last_moved, last_turned;             // in the last step, for BDF2
+      vec3   left_velocity, left_angular;         // as the last step left them
+      fp64   owed;                                // energy that its free chain is to get back
+      uint64 search;                              // as the contact's
+      uint32 generation;                          // of the body it was
+      uint32 taken;                               // the last step's iterations, on joints only
+      bool   has_last; // whether last_moved is one that BDF2 may go on from
     };
 
     struct avbd_contact_set {
@@ -102,15 +132,17 @@ namespace styx {
     // The memory for one world. A plain struct that points only into its arenas, so one in a
     // mem::region is dumped and restored with its world. It can be moved but not copied.
     struct avbd_state {
-      avbd_body_memory *bodies; // by slot, with room for the world's body_capacity
-      uint64            search; // the search whose contacts it holds
-      avbd_contact_set  contacts, spare;
+      avbd_body_memory  *bodies; // by slot, with room for the world's body_capacity
+      avbd_joint_memory *joints; // and for its joint_capacity
+      uint64             search; // the search whose contacts it holds
+      fp64               step;   // the last step's length, s
+      avbd_contact_set   contacts, spare;
     };
 
     // The memory for w, which must be the world it is used with. Takes sizeof( avbd_body_memory )
-    // per body there is room for, 64 bytes, from the first arena. The contacts lie in the other two
-    // by turns, sizeof( avbd_contact_memory ) each, about 0.5 KB: give them arenas of their own, as
-    // make_world's.
+    // per body there is room for, 224 bytes, and sizeof( avbd_joint_memory ) per joint, 168, from
+    // the first arena. The contacts lie in the other two by turns, sizeof( avbd_contact_memory )
+    // each, about 0.5 KB: give them arenas of their own, as make_world's.
     avbd_state make_avbd_state(
       const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b
     );
@@ -118,22 +150,23 @@ namespace styx {
     // Moves the world's bodies by dt seconds, above 0, with the contacts that find_contacts found
     // where they are now (contacts.h). Search once before every step.
     //
-    // It changes the bodies' poses and velocities, and the contacts' impulses. Static and sleeping
-    // bodies stay where they are, and contacts between two such keep the impulses they had. Nothing
-    // wakes or falls asleep here (sleep.h).
+    // It changes the bodies' poses and velocities, and the contacts' and joints' impulses. Static
+    // and sleeping bodies stay where they are, and contacts between two such keep the impulses they
+    // had. Nothing wakes or falls asleep here (sleep.h).
     //
     // It may take turns with soft_step from one step to the next, in either direction: the state
     // notices that it was away, and starts from the impulses the other left.
     //
-    // The world's joints are not solved yet: joined bodies move as if they weren't.
-    //
     // This is Augmented Vertex Block Descent (ATTRIBUTIONS.md): one implicit step for the whole of
     // dt, found by moving each body in turn to where the forces on it balance. It holds up large
-    // differences in mass better than the soft step.
+    // differences in mass better than the soft step. Bodies on joints are solved together, a whole
+    // chain at a time, and one that swings freely keeps its energy.
     //
     // The result depends only on the world, the state and the options, not on addresses or on what
-    // scratch held. Meanwhile scratch holds about 320 bytes per body and 5 KB per contact of four
-    // points between two bodies that move. It is given back.
+    // scratch held. Meanwhile scratch holds about 320 bytes per body, 5 KB per contact of four
+    // points between two bodies that move, and 2 KB per joint. Bodies whose joints or contacts make
+    // loops take more: 1 KB per link in a ring, and up to the square of the bodies held together
+    // where many touch, 288 bytes for every two. It is given back.
     void avbd_step(
       world &w, avbd_state &state, fp64 dt, const avbd_options &o, mem::arena_ref scratch
     );

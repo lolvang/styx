@@ -9,10 +9,15 @@ namespace styx {
     ) {
       avbd_body_memory *bodies = memory.push_array<avbd_body_memory>( w.body_capacity );
       for( uint32 i = 0; i < w.body_capacity; ++i ) {
-        bodies[i] = avbd_body_memory{ vec3( 0, 0, 0 ), 0, 0 };
+        bodies[i] = helpers::fresh_body();
       }
+      avbd_joint_memory *joints = memory.push_array_zeroed<avbd_joint_memory>( w.joint_capacity );
       return avbd_state{
-        bodies, 0, avbd_contact_set{ nullptr, 0, contacts_a },
+        bodies,
+        joints,
+        0,
+        0,
+        avbd_contact_set{ nullptr, 0, contacts_a },
         avbd_contact_set{ nullptr, 0, contacts_b }
       };
     }

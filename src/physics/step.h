@@ -9,7 +9,7 @@ namespace styx {
   namespace physics {
     enum solver_kind : uint32 {
       solver_soft = 0, // the soft step (soft_step.h)
-      solver_avbd = 1, // AVBD (avbd.h), which doesn't solve joints yet
+      solver_avbd = 1, // AVBD (avbd.h)
     };
 
     struct step_options {

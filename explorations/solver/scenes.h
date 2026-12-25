@@ -119,7 +119,7 @@ namespace solver {
     const bool solved =
       s.mirror != nullptr && !s.frozen &&
       ( s.solver.kind == solver_soft ? !s.project_soft && has_library_soft_step( s.solver.soft ) :
-                                       has_library_avbd( s.w, s.solver.avbd ) );
+                                       has_library_avbd( s.solver.avbd ) );
     if( solved && s.steps % 2 == 0 ) {
       s.mirror->solve( s.w, s.solver, s.dt, scratch );
     }
