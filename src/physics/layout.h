@@ -4,12 +4,14 @@
 
 #include "../geometric/layout.h"
 
+#include "avbd.h"
 #include "world.h"
 
 namespace styx {
   namespace physics {
     // The layout fingerprint of the physics layer (region.h, "Layout fingerprints"): the geometric
-    // layer's and the members of a world and all it holds. Pass it for a region that holds a world.
+    // layer's and the members of a world and an avbd_state and all they hold. Pass it for a region
+    // that holds a world.
     constexpr uint64 layout_fingerprint() {
       uint64 h = geometric::layout_fingerprint();
       STYX_LAYOUT_TYPE( h, body_id );
@@ -125,7 +127,38 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, free_joint_count );
       STYX_LAYOUT_FIELD( h, world, contacts );
       STYX_LAYOUT_FIELD( h, world, last_contacts );
+      STYX_LAYOUT_FIELD( h, world, searches );
       STYX_LAYOUT_FIELD( h, world, joined );
+      STYX_LAYOUT_TYPE( h, avbd_point_memory );
+      STYX_LAYOUT_FIELD( h, avbd_point_memory, lambda_n );
+      STYX_LAYOUT_FIELD( h, avbd_point_memory, push );
+      STYX_LAYOUT_FIELD( h, avbd_point_memory, penalty );
+      STYX_LAYOUT_TYPE( h, avbd_friction_memory );
+      STYX_LAYOUT_FIELD( h, avbd_friction_memory, lambda_t );
+      STYX_LAYOUT_FIELD( h, avbd_friction_memory, lambda_r );
+      STYX_LAYOUT_FIELD( h, avbd_friction_memory, lambda_w );
+      STYX_LAYOUT_FIELD( h, avbd_friction_memory, penalty );
+      STYX_LAYOUT_FIELD( h, avbd_friction_memory, rolling_penalty );
+      STYX_LAYOUT_FIELD( h, avbd_friction_memory, slid );
+      STYX_LAYOUT_FIELD( h, avbd_friction_memory, rolled );
+      STYX_LAYOUT_FIELD( h, avbd_friction_memory, twisted );
+      STYX_LAYOUT_TYPE( h, avbd_contact_memory );
+      STYX_LAYOUT_FIELD( h, avbd_contact_memory, point );
+      STYX_LAYOUT_FIELD( h, avbd_contact_memory, friction );
+      STYX_LAYOUT_FIELD( h, avbd_contact_memory, search );
+      STYX_LAYOUT_TYPE( h, avbd_body_memory );
+      STYX_LAYOUT_FIELD( h, avbd_body_memory, previous_velocity );
+      STYX_LAYOUT_FIELD( h, avbd_body_memory, search );
+      STYX_LAYOUT_FIELD( h, avbd_body_memory, generation );
+      STYX_LAYOUT_TYPE( h, avbd_contact_set );
+      STYX_LAYOUT_FIELD( h, avbd_contact_set, items );
+      STYX_LAYOUT_FIELD( h, avbd_contact_set, count );
+      STYX_LAYOUT_FIELD( h, avbd_contact_set, arena );
+      STYX_LAYOUT_TYPE( h, avbd_state );
+      STYX_LAYOUT_FIELD( h, avbd_state, bodies );
+      STYX_LAYOUT_FIELD( h, avbd_state, search );
+      STYX_LAYOUT_FIELD( h, avbd_state, contacts );
+      STYX_LAYOUT_FIELD( h, avbd_state, spare );
       return h;
     }
   } // namespace physics

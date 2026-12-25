@@ -1,0 +1,186 @@
+#pragma once
+
+#include "../../algo/algo.h"
+#include "avbd_contact_helpers.inl"
+
+// Overlaps pushed apart before AVBD's solve: bodies are moved along their contacts' normals by
+// position only, before the step records its start, so the move adds no speed and no energy.
+//
+// It goes from the ground up. A body's level is its distance in contacts from a static one, and
+// contacts are taken from the lowest level up, the upper body moved the whole overlap, so a body
+// never pushes down on its support. Bodies at the same level, or in a group touching nothing
+// static, share the move by inverse mass. The contacts' points move with their bodies.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // The overlap that holds a contact still, as a multiple of its force over its stiffness. A
+      // step starts with a share of the last force (force_kept), and the rest must come from the
+      // faded stiffness times the share of the overlap that a step corrects:
+      //   ( 1 - force_kept ) f = normal_keep k ( 1 - overlap_left ) overlap
+      // Pushed apart, a resting pile would fall again every step to rebuild it. 0 when the solve
+      // corrects no overlap, as nothing would come from it.
+      inline fp64 held_overlap( const avbd_options &o ) {
+        const fp64 corrects = normal_keep( o ) * ( 1 - o.tuning.overlap_left );
+        return corrects > 0 ? ( 1 - o.tuning.force_kept ) / corrects : 0;
+      }
+
+      // The overlap of a contact's point that holds its load, for `held` (held_overlap); 0 for a
+      // point that carried nothing.
+      inline fp64 load_overlap( const avbd_point_memory &p, fp64 held ) {
+        const fp64 stiff = std::fmin( p.penalty[0], p.penalty[1] );
+        return stiff > 0 && p.lambda_n < 0 ? held * -p.lambda_n / stiff : 0;
+      }
+
+      // Moves a contact's points with its bodies' moves da and db: the points with each body, the
+      // distance by the change along the normal (B to A).
+      inline void move_points(
+        const contact_pair &c, contact_points &at, const vec3 &da, const vec3 &db
+      ) {
+        const fp64 along = dot( c.m.normal, da - db );
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          at.p[k].point_a = at.p[k].point_a + da;
+          at.p[k].point_b = at.p[k].point_b + db;
+          at.p[k].distance += along;
+        }
+      }
+
+      // Moves the bodies apart, and `points` with them.
+      inline void push_overlaps_apart(
+        world &w, contact_points *points, const avbd_contact_memory *memory, const avbd_options &o,
+        fp64 h, mem::arena_ref scratch
+      ) {
+        const contact_set &cs    = w.contacts;
+        const fp64         held  = held_overlap( o );
+        const usize        mark  = scratch.pos();
+        const uint32       never = 0xffffffffu;
+        // levels by breadth-first search from the statics over the contacts with points
+        uint32 *level = scratch.push_array<uint32>( w.body_count );
+        uint32 *queue = scratch.push_array<uint32>( w.body_count + 1 );
+        uint32  head = 0, tail = 0;
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          level[i] = w.bodies[i].inverse_mass == 0 ? 0 : never;
+          if( level[i] == 0 ) {
+            queue[tail++] = i;
+          }
+        }
+        // the contacts at each body
+        algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_pair &c = cs.items[i];
+          ends[i] =
+            c.m.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
+        }
+        const algo::key_groups by_body =
+          algo::edges_by_node( { ends, cs.count }, w.body_count, scratch );
+        while( head < tail ) {
+          const uint32 i = queue[head++];
+          for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
+            const algo::edge e    = ends[by_body.index[k]];
+            const uint32     next = e.a == i ? e.b : e.a;
+            if( level[next] == never ) {
+              level[next]   = level[i] + 1;
+              queue[tail++] = next;
+            }
+          }
+        }
+        // the contacts by their lower body's level, floating groups last
+        uint32 most = 0;
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( level[i] != never && level[i] > most ) {
+            most = level[i];
+          }
+        }
+        uint32 *bucket = scratch.push_array<uint32>( cs.count );
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_pair &c  = cs.items[i];
+          const uint32        lo = level[c.a] < level[c.b] ? level[c.a] : level[c.b];
+          bucket[i]              = lo == never ? most + 1 : lo;
+        }
+        const uint32 *order =
+          algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
+        // each body's move so far, applied to its later contacts' points as they are reached
+        vec3 *moved  = scratch.push_array<vec3>( w.body_count );
+        vec3 *seen_a = scratch.push_array<vec3>( cs.count + 1 );
+        vec3 *seen_b = scratch.push_array<vec3>( cs.count + 1 );
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          moved[i] = vec3( 0, 0, 0 );
+        }
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
+        }
+        for( uint32 q = 0; q < cs.count; ++q ) {
+          const contact_pair &c = cs.items[order[q]];
+          if( c.m.count == 0 ) {
+            continue;
+          }
+          // bring the points up to the bodies' moves so far
+          move_points(
+            c, points[order[q]], moved[c.a] - seen_a[order[q]], moved[c.b] - seen_b[order[q]]
+          );
+          seen_a[order[q]] = moved[c.a];
+          seen_b[order[q]] = moved[c.b];
+          fp64 deepest     = 0;
+          for( uint32 k = 0; k < c.m.count; ++k ) {
+            deepest = std::fmin(
+              deepest,
+              points[order[q]].p[k].distance + load_overlap( memory[order[q]].point[k], held )
+            );
+          }
+          const fp64 overlap = -deepest * o.tuning.push_apart;
+          if( overlap <= 0 ) {
+            continue;
+          }
+          const body &ba = w.bodies[c.a];
+          const body &bb = w.bodies[c.b];
+          // the shares of the overlap each moves: the upper body all of it, else by inverse mass
+          fp64 sa = 0, sb = 0;
+          if( ba.inverse_mass == 0 && bb.inverse_mass == 0 ) {
+            continue;
+          } else if( ba.inverse_mass == 0 || level[c.a] < level[c.b] ) {
+            sb = 1;
+          } else if( bb.inverse_mass == 0 || level[c.b] < level[c.a] ) {
+            sa = 1;
+          } else {
+            sa = ba.inverse_mass / ( ba.inverse_mass + bb.inverse_mass );
+            sb = 1 - sa;
+          }
+          const vec3 da = c.m.normal * ( overlap * sa ), db = c.m.normal * ( -overlap * sb );
+          moved[c.a] = moved[c.a] + da;
+          moved[c.b] = moved[c.b] + db;
+          move_points( c, points[order[q]], da, db );
+          seen_a[order[q]] = moved[c.a];
+          seen_b[order[q]] = moved[c.b];
+        }
+        // the moves, and every contact's points brought up to them
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          w.bodies[i].position = w.bodies[i].position + moved[i];
+        }
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_pair &c = cs.items[i];
+          move_points( c, points[i], moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
+        }
+        // Gravity added speed over the distance moved: a body that fell d into another spent about
+        // d / |v| inside it, at most a step, and gained g t, which a bounce would return as height.
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          body      &b = w.bodies[i];
+          const fp64 d = len( moved[i] );
+          if( d == 0 ) {
+            continue;
+          }
+          const vec3 u = moved[i] / d;
+          const fp64 vn =
+            dot( b.velocity, u );              // below 0: moving against the push, into the overlap
+          const fp64 gn = dot( w.gravity, u ); // below 0: gravity drove it in
+          if( vn < 0 && gn < 0 ) {
+            // the time inside, at most a step: gravity adds no more than a step's worth per step
+            const fp64 inside = std::fmin( d / -vn, h );
+            const fp64 back   = std::fmin( -gn * inside, -vn ); // never turned around
+            b.velocity        = b.velocity + u * back;
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx

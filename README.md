@@ -1578,7 +1578,7 @@ answers instead.
 ## Physics
 
 `styx::physics` is a world of rigid bodies and joints that fall, collide, stack, swing and come to
-rest. More is on its way, a second solver among it, and the types may still change.
+rest. More is on its way, joints for its second solver among it, and the types may still change.
 
 ```cpp
 using namespace styx;
@@ -1613,7 +1613,7 @@ and neither do bodies of the same `group`.
 physics::step_options o; // 22 substeps, resting bodies fall asleep
 
 for( uint32 frame = 0; frame < 60; ++frame ) {
-  physics::step( w, 1.0 / 60, o, scratch );
+  physics::step( w, nullptr, 1.0 / 60, o, scratch ); // nullptr: see the solvers
 
   for( uint32 i = 0; i < w.contacts.count; ++i ) {
     const physics::contact_pair &c = w.contacts.items[i]; // slots c.a and c.b, the manifold c.m
@@ -1636,10 +1636,27 @@ together and cost the solver next to nothing. They wake when something awake tou
 a body or joint that held them is removed. Before you change a sleeping body yourself, call `wake`
 on it. Wake bodies too after changing gravity or moving a static body.
 
-**The solver** is Box3D's soft step: contacts and joints are damped springs, and the step is cut
+**The solvers** are two, and `o.solver` picks one.
+
+The soft step, the default, is Box3D's: contacts and joints are damped springs, and the step is cut
 into substeps. More of them make both stiffer and take longer. Four contacts are solved at once, or
 eight with `o.soft.lanes = 8` at the v4 level. That is faster in piles, and solves the contacts in
 another order, so the results differ a little.
+
+AVBD solves the whole step at once, by moving each body in turn to where the forces on it balance.
+It holds up large differences in mass better, such as a heavy box on a light one. **It doesn't solve
+joints yet**: joined bodies move as if they weren't. It remembers more of each contact than the
+world does, in a state of its own that `step` then takes:
+
+```cpp
+physics::avbd_state state = physics::make_avbd_state( w, arena, avbd_a, avbd_b );
+o.solver                  = physics::solver_avbd;
+physics::step( w, &state, 1.0 / 60, o, scratch );
+```
+
+It goes through the bodies `o.avbd.iterations` times, fewer where they have come to rest. The solver
+may change from one step to the next, in either direction: AVBD starts from the impulses that the
+soft step left, and the other way round.
 
 **The parts of a step** are functions of their own, for a caller who wants to do something in
 between:
@@ -1648,7 +1665,7 @@ between:
 const col::slice<physics::body_pair> pairs = physics::find_pairs( w, o.contacts.reach, scratch );
 physics::find_contacts( w, pairs, o.contacts, scratch );
 const uint32 *island = physics::wake_islands( w, scratch );
-physics::soft_step( w, 1.0 / 60, o.soft, scratch );
+physics::soft_step( w, 1.0 / 60, o.soft, scratch ); // or avbd_step
 physics::sleep_islands( w, island, 1.0 / 60, o.sleep, scratch );
 ```
 
@@ -1663,7 +1680,8 @@ with that one's impulses.
 
 Bodies and joints take their memory once, in `make_world`: 836 bytes for each body there is room
 for, and at most 538 for each joint. Contacts take 2,336 bytes each, in the two arenas by turns,
-with no limit but the arenas' own; nothing else may push to those. A world can be moved but not
+with no limit but the arenas' own; nothing else may push to those. AVBD's state takes 64 bytes more
+for each body and 1,024 for each contact, the contacts' again in two arenas of their own. A world can be moved but not
 copied. It points only into its arenas and at the hulls of its shapes, so one in a `mem::region`
 can be dumped and restored if the hulls are there too. Pass `physics::layout_fingerprint()` as the
 layout.
@@ -2105,7 +2123,7 @@ src/
                       intersect; scene_file.h scenes as text, for a renderer)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   physics/            a world of rigid bodies and joints, namespace styx::physics (world.h,
-                      joints.h, contacts.h, soft_step.h, sleep.h, step.h, layout.h;
+                      joints.h, contacts.h, soft_step.h, avbd.h, sleep.h, step.h, layout.h;
                       physics.h includes them all)
     helpers/          its internals, namespace styx::physics::helpers; the solvers' lanes of four
                       doubles are in avx, sse, neon and scalar, those of eight in avx512

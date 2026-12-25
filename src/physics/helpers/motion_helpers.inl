@@ -35,6 +35,41 @@ namespace styx {
         return rotate( w2, b.rotation );
       }
 
+      // The rotation from r0 to r as a vector, the shorter way: its axis times its angle.
+      inline vec3 rotation_delta( const quat &r, const quat &r0 ) {
+        const quat d    = r * conj( r0 );
+        const fp64 sign = d.w < 0 ? -1 : 1;
+        const vec3 v    = vec3( d.x, d.y, d.z ) * sign;
+        const fp64 q    = dot( v, v );
+        if( q < 0.02 * 0.02 ) {
+          // 2 asin( |v| ) / |v| by its series, to 1e-15: a step turns a body by little
+          return v *
+                 ( 2 + q * ( 1.0 / 3 + q * ( 3.0 / 20 + q * ( 5.0 / 56 + q * ( 35.0 / 576 ) ) ) ) );
+        }
+        const fp64 sn = std::sqrt( q );
+        return v * ( 2 * std::atan2( sn, d.w * sign ) / sn );
+      }
+
+      // q turned by the angular velocity w over h: the rotation by the angle |w| h about w.
+      inline quat rotation_step( const quat &q, const vec3 &w, fp64 h ) {
+        const fp64 a2 = dot( w, w ) * h * h;
+        if( a2 < 0.04 * 0.04 ) {
+          // sine and cosine of the half angle by their series, to 1e-15
+          const fp64 x = 0.25 * a2;
+          const fp64 sine =
+            0.5 * h * ( 1 - x * ( 1.0 / 6 - x * ( 1.0 / 120 - x * ( 1.0 / 5040 ) ) ) );
+          const fp64 cosine = 1 - x * ( 0.5 - x * ( 1.0 / 24 - x * ( 1.0 / 720 ) ) );
+          const quat turn   = quat( w * sine, cosine ) * q;
+          // both of unit length, so one Newton step from 1 normalises to 1e-15 without a root
+          const fp64 off =
+            1 - ( turn.x * turn.x + turn.y * turn.y + turn.z * turn.z + turn.w * turn.w );
+          return std::fabs( off ) < 1e-8 ? turn * ( 1 + 0.5 * off ) : norm( turn );
+        }
+        const fp64 a    = std::sqrt( a2 );
+        const vec3 axis = w * ( std::sin( 0.5 * a ) / ( a / h ) );
+        return norm( quat( axis, std::cos( 0.5 * a ) ) * q );
+      }
+
       // Velocities by gravity over h, and the gyroscopic step.
       inline void integrate_velocities( world &w, fp64 h ) {
         for( uint32 i = 0; i < w.body_count; ++i ) {

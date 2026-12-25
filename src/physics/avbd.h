@@ -1,0 +1,147 @@
+#pragma once
+
+#include "world.h"
+
+#if defined( _MSC_VER )
+// MSVC warns of the padding that vec3's alignment gives the memory's structs.
+#pragma warning( push )
+#pragma warning( disable : 4324 )
+#endif
+
+namespace styx {
+  namespace physics {
+    // What AVBD was tuned with. Few have a reason to change these.
+    //
+    // Every row of a contact has a stiffness of its own, which grows while the row is off, and the
+    // force found so far, which carries over to the next step. Masses are the bodies' own as the
+    // row sees them, over the step squared, shared out over the body's contacts.
+    struct avbd_tuning {
+      // The shares of an overlap, and of how far a contact has slid, that a step leaves for later
+      // ones. Correcting more at once keeps leaning piles swaying.
+      fp64 overlap_left = 0.95;
+      fp64 slip_left    = 0.95;
+      // The share of the last step's force that a step starts with, above 0. With more than 0.91 a
+      // tall pile sways further each time until it slips.
+      fp64 force_kept = 0.8514;
+      // The stiffnesses: where a contact's normal starts, as a multiple of the mass (friction
+      // starts at 1), how much of that they grow by per metre of error and iteration, friction's
+      // share of the growth, and the most they reach.
+      fp64 normal_start  = 10;
+      fp64 ramp          = 1000;
+      fp64 friction_ramp = 0.2;
+      fp64 most          = 1e6;
+      fp64 normal_fade   = 0.001; // the share of a normal's that fades per step, for each iteration
+      // m/s: in the step where a contact closes faster than this, a body's stiffness is shared out
+      // evenly, else lighter neighbours get less of it
+      fp64 impact_speed = 0.5;
+      // m: rolling resistance counts a point at most this far from the contact's middle, about a
+      // contact patch's size. Further out it would hold a box that tips about its edge.
+      fp64 rolling_reach = 0.05;
+      // The share of an overlap that is taken away before the solve by moving the bodies apart,
+      // which gives them no speed. The part that holds a resting body's weight stays.
+      fp64   push_apart         = 0.95;
+      uint32 restitution_passes = 2; // over the contacts, for bounces that pass through a pile
+    };
+
+    struct avbd_options {
+      // The most times the bodies are gone through, 1 or more; the step's time grows with it.
+      uint32 iterations = 6;
+      // m: bodies that touch each other, straight or through others, are done early once an
+      // iteration moved none of them further than this, a turn counted at the body's bound. 0
+      // always takes them all.
+      fp64 stop_at = 1e-5;
+      // How many bodies are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at the
+      // others. Results differ between the two by rounding.
+      uint32 lanes = 4;
+      // Rolling resistance: how hard a contact holds against rolling, as a share of what it can
+      // hold against twisting about its normal. 0 is off. A contact of one point, such as a ball's,
+      // can hold neither.
+      fp64        rolling               = 0.5;
+      fp64        restitution_threshold = 1; // m/s, below which nothing bounces
+      avbd_tuning tuning;
+    };
+
+    // ---- What AVBD remembers from step to step ----
+
+    struct avbd_point_memory {
+      fp64 lambda_n;   // the force along the normal, 0 or less, that the next step starts from
+      fp64 push;       // the whole of it at the step's end, 0 or more
+      fp64 penalty[2]; // A's stiffness and B's; 0 before the point's first step
+    };
+
+    struct avbd_friction_memory {
+      // the forces, as world vectors where they lie across the normal, and the twist about it
+      vec3 lambda_t, lambda_r;
+      fp64 lambda_w;
+      fp64 penalty[2][3]; // per side, the two tangents' and the twist's
+      fp64 rolling_penalty[2][2];
+      // how far A has moved against B while the friction held: the slide and the roll as world
+      // vectors across the normal, and the twist about it, radians
+      vec3 slid, rolled;
+      fp64 twisted;
+    };
+
+    struct avbd_contact_memory {
+      avbd_point_memory    point[geometric::manifold_point_room];
+      avbd_friction_memory friction;
+      uint64               search; // the world's count of searches when it was last stepped
+    };
+
+    struct avbd_body_memory {
+      vec3   previous_velocity; // as the last step began
+      uint64 search;            // as the contact's
+      uint32 generation;        // of the body it was
+    };
+
+    struct avbd_contact_set {
+      avbd_contact_memory *items; // one per contact of the world, in its order
+      uint32               count;
+      mem::arena_ref       arena; // what items lies in
+    };
+
+    // The memory for one world. A plain struct that points only into its arenas, so one in a
+    // mem::region is dumped and restored with its world. It can be moved but not copied.
+    struct avbd_state {
+      avbd_body_memory *bodies; // by slot, with room for the world's body_capacity
+      uint64            search; // the search whose contacts it holds
+      avbd_contact_set  contacts, spare;
+    };
+
+    // The memory for w, which must be the world it is used with. Takes sizeof( avbd_body_memory )
+    // per body there is room for, 64 bytes, from the first arena. The contacts lie in the other two
+    // by turns, sizeof( avbd_contact_memory ) each, about 0.5 KB: give them arenas of their own, as
+    // make_world's.
+    avbd_state make_avbd_state(
+      const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b
+    );
+
+    // Moves the world's bodies by dt seconds, above 0, with the contacts that find_contacts found
+    // where they are now (contacts.h). Search once before every step.
+    //
+    // It changes the bodies' poses and velocities, and the contacts' impulses. Static and sleeping
+    // bodies stay where they are, and contacts between two such keep the impulses they had. Nothing
+    // wakes or falls asleep here (sleep.h).
+    //
+    // It may take turns with soft_step from one step to the next, in either direction: the state
+    // notices that it was away, and starts from the impulses the other left.
+    //
+    // The world's joints are not solved yet: joined bodies move as if they weren't.
+    //
+    // This is Augmented Vertex Block Descent (ATTRIBUTIONS.md): one implicit step for the whole of
+    // dt, found by moving each body in turn to where the forces on it balance. It holds up large
+    // differences in mass better than the soft step.
+    //
+    // The result depends only on the world, the state and the options, not on addresses or on what
+    // scratch held. Meanwhile scratch holds about 320 bytes per body and 5 KB per contact of four
+    // points between two bodies that move. It is given back.
+    void avbd_step(
+      world &w, avbd_state &state, fp64 dt, const avbd_options &o, mem::arena_ref scratch
+    );
+  } // namespace physics
+} // namespace styx
+
+#include "avbd.inl"
+
+#if defined( _MSC_VER )
+#pragma warning( pop )
+#endif

@@ -1,0 +1,394 @@
+#pragma once
+
+#include "../avbd.h"
+#include "motion_helpers.inl"
+
+// AVBD's contacts: a pair's rows as the step begins, the dual pass that updates their multipliers
+// and stiffnesses after each sweep over the bodies, and storing them back. All of a pair is
+// linearised at the step's start.
+//
+// A row pushes with its stiffness times its value plus its multiplier. The value is how far the
+// bodies are from where the row wants them; the multiplier is the force found so far.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // A contact's points as a solve starts from them: the manifold's, moved with their bodies
+      // when overlaps were pushed apart.
+      struct contact_points {
+        geometric::manifold_point p[geometric::manifold_point_room];
+      };
+
+      // What is left of a contact's normal stiffness after a step's fading.
+      inline fp64 normal_keep( const avbd_options &o ) {
+        return std::fmax( 1 - o.tuning.normal_fade * o.iterations, 0.0 );
+      }
+
+      // One scalar row: its value at the step's start, its multiplier, and per side (0: A, 1: B)
+      // its stiffness, the ramp and the cap.
+      struct avbd_line {
+        fp64 c0, lambda;
+        fp64 penalty[2], ramp[2], most[2];
+      };
+
+      // A touching pair: its points' normals, two tangents and the twist at the friction centre,
+      // and the rolling resistance, the relative rotation about the tangents. One record, since the
+      // points share the normal, so a body's matrix takes their linear parts once, and a pile's
+      // pairs stay in the cache. All of it is linearised at the step's start.
+      struct avbd_contact {
+        uint32 a, b;
+        uint32 count; // points
+        uint32 pair;  // where it is stored back
+        // the bounds from the points' pushes: the tangents', the twist's and the rolling's, 0 or
+        // more
+        fp64 bound_t, bound_w, bound_r;
+        fp64 friction;
+        vec3 normal; // from B towards A
+        vec3 tangent[2];
+        vec3 turn[geometric::manifold_point_room][2]; // the normals' angular Jacobians per side
+        vec3 slide[2][2];                             // the tangents'
+        avbd_line push[geometric::manifold_point_room];
+        avbd_line drag[2];
+        avbd_line twist;
+        avbd_line roll[2];
+        fp64 last[geometric::manifold_point_room];  // each point's whole normal force at the end of
+                                                    // last step, 0 or more
+        fp64 lever[geometric::manifold_point_room]; // each point's distance from the friction
+                                                    // centre
+        // what only the step's start and end read
+        vec3 arm_a[geometric::manifold_point_room]; // the points from the centres of mass, world
+        vec3 arm_b[geometric::manifold_point_room];
+        fp64 approach[geometric::manifold_point_room]; // the normal velocity, below 0 approaching
+        fp64 restitution;                              // the larger of the two bodies'
+      };
+
+      // The bodies' poses at the step's start, which the contacts' linearisation reads, and each
+      // body's displacement from them (position, and rotation as a vector), kept current as the
+      // bodies move so a contact row's value is a few dot products. A static body's stays 0.
+      struct avbd_start {
+        vec3 *position;
+        quat *rotation;
+        vec3 *moved;
+        vec3 *turned;
+      };
+
+      inline void grow( avbd_line &l, fp64 c ) {
+        for( int side = 0; side < 2; ++side ) {
+          l.penalty[side] =
+            std::fmin( l.penalty[side] + l.ramp[side] * std::fabs( c ), l.most[side] );
+        }
+      }
+
+      // The friction bounds from the points, each pushing with the larger of its multiplier and
+      // last step's whole force: the multiplier alone lacks what the stiffness carries, half the
+      // load at 2 iterations. The tangents to mu times the summed pushes, the twist to mu times
+      // each one by its lever (Box3D's), the rolling to its share of mu times each one by its
+      // lever, up to the reach.
+      inline void set_friction_bounds( avbd_contact &c, const avbd_options &o ) {
+        fp64 total = 0, twist = 0, rolling = 0;
+        for( uint32 k = 0; k < c.count; ++k ) {
+          const fp64 lambda = c.push[k].lambda;
+          const fp64 push   = lambda < 0 ? std::fmax( -lambda, c.last[k] ) : 0;
+          total += push;
+          twist += push * c.lever[k];
+          rolling += push * std::fmin( c.lever[k], o.tuning.rolling_reach );
+        }
+        c.bound_t = c.friction * total;
+        c.bound_w = c.friction * twist;
+        c.bound_r = o.rolling * c.friction * rolling;
+      }
+
+      // Whether the pair's friction can push. If not, its stiffness is left out of the bodies'
+      // matrices.
+      inline bool grips( const avbd_contact &c ) { return c.bound_t > 0 || c.bound_w > 0; }
+
+      // How far the pair's bodies have moved against each other since the step's start.
+      struct pair_move {
+        vec3 moved; // A less B
+        vec3 turned_a, turned_b;
+      };
+
+      inline pair_move move_of( const avbd_start &st, const avbd_contact &c ) {
+        return pair_move{ st.moved[c.a] - st.moved[c.b], st.turned[c.a], st.turned[c.b] };
+      }
+
+      // A point's gap: `left` of an overlap is left for later steps, and a gap is kept whole, so a
+      // speculative point acts only once the gap closes. `along` is the bodies' move along the
+      // normal.
+      inline fp64 gap_of(
+        const avbd_contact &c, uint32 k, const pair_move &m, fp64 along, fp64 left
+      ) {
+        const fp64 c0 = c.push[k].c0;
+        return c0 - left * std::fmin( c0, 0.0 ) + along + dot( c.turn[k][0], m.turned_a ) +
+               dot( c.turn[k][1], m.turned_b );
+      }
+
+      // The friction lines' values: the slide along the tangents, the twist, the roll about them,
+      // with the share `corrected` of what they started the step with.
+      struct slide_values {
+        fp64 drag[2], twist, roll[2];
+      };
+
+      inline slide_values slide_of( const avbd_contact &c, const pair_move &m, fp64 corrected ) {
+        slide_values v;
+        const vec3   turned = m.turned_a - m.turned_b;
+        for( int i = 0; i < 2; ++i ) {
+          v.drag[i] = corrected * c.drag[i].c0 + dot( c.tangent[i], m.moved ) +
+                      dot( c.slide[i][0], m.turned_a ) + dot( c.slide[i][1], m.turned_b );
+          v.roll[i] = corrected * c.roll[i].c0 + dot( c.tangent[i], turned );
+        }
+        v.twist = corrected * c.twist.c0 + dot( c.normal, turned );
+        return v;
+      }
+
+      // The dual pass on two lines whose force together is held to a bound.
+      inline void update_pair( avbd_line *l, const fp64 *c, fp64 bound ) {
+        fp64       f0 = std::fmin( l[0].penalty[0], l[0].penalty[1] ) * c[0] + l[0].lambda;
+        fp64       f1 = std::fmin( l[1].penalty[0], l[1].penalty[1] ) * c[1] + l[1].lambda;
+        const fp64 l2 = f0 * f0 + f1 * f1;
+        if( l2 > bound * bound ) {
+          const fp64 s = bound / std::sqrt( l2 );
+          f0 *= s;
+          f1 *= s;
+        } else {
+          grow( l[0], c[0] );
+          grow( l[1], c[1] );
+        }
+        l[0].lambda = f0;
+        l[1].lambda = f1;
+      }
+
+      // The dual pass on a pair: the points, the bounds they give, then the friction.
+      inline void update_contact( avbd_contact &c, const avbd_start &st, const avbd_options &o ) {
+        const pair_move m     = move_of( st, c );
+        const fp64      along = dot( c.normal, m.moved );
+        for( uint32 k = 0; k < c.count; ++k ) {
+          avbd_line &l   = c.push[k];
+          const fp64 gap = gap_of( c, k, m, along, o.tuning.overlap_left );
+          l.lambda = std::fmin( std::fmin( l.penalty[0], l.penalty[1] ) * gap + l.lambda, 0.0 );
+          if( l.lambda < 0 ) {
+            grow( l, gap );
+          }
+        }
+        set_friction_bounds( c, o );
+        if( !grips( c ) ) {
+          c.drag[0].lambda = c.drag[1].lambda = c.twist.lambda = 0;
+          c.roll[0].lambda = c.roll[1].lambda = 0;
+          return;
+        }
+        const slide_values v = slide_of( c, m, 1 - o.tuning.slip_left );
+        update_pair( c.drag, v.drag, c.bound_t );
+        update_pair( c.roll, v.roll, c.bound_r );
+        const fp64 w =
+          std::fmin( c.twist.penalty[0], c.twist.penalty[1] ) * v.twist + c.twist.lambda;
+        if( std::fabs( w ) < c.bound_w ) {
+          grow( c.twist, v.twist );
+        }
+        c.twist.lambda = std::fmin( std::fmax( w, -c.bound_w ), c.bound_w );
+      }
+
+      // The effective mass of a row with these Jacobians, from the bodies' inverse masses and world
+      // inverse inertias.
+      inline fp64 effective_mass(
+        const body &ba, const body &bb, const vec3 &ja_ang, const vec3 &jb_ang
+      ) {
+        const fp64 k = ba.inverse_mass + bb.inverse_mass +
+                       dot( ja_ang, ba.inverse_inertia * ja_ang ) +
+                       dot( jb_ang, bb.inverse_inertia * jb_ang );
+        return k > 0 ? 1 / k : 0;
+      }
+
+      // What a neighbour counts for when a body shares its stiffness out over its contacts: 1, or
+      // its mass over the body's when it is lighter. Else a large body follows the errors of the
+      // small ones lying on it and trembles.
+      inline fp64 neighbour_weight( const body &self, const body &other ) {
+        return other.inverse_mass > self.inverse_mass ? self.inverse_mass / other.inverse_mass : 1;
+      }
+
+      // A line with last step's multiplier and stiffnesses.
+      inline avbd_line line_of( fp64 c0, fp64 lambda, fp64 penalty_a, fp64 penalty_b ) {
+        avbd_line l;
+        l.c0         = c0;
+        l.lambda     = lambda;
+        l.penalty[0] = penalty_a;
+        l.penalty[1] = penalty_b;
+        return l;
+      }
+
+      // A pair's record: its points from the manifold, the tangents and the twist at the friction
+      // centre, the mean of the points' midpoints, with what the last step left carried over.
+      // Built in place, as it is large.
+      inline void set_contact(
+        avbd_contact &c, const world &w, const contact_pair &p, const contact_points &points,
+        const avbd_contact_memory &memory, uint32 pair, const avbd_options &o
+      ) {
+        const body &ba   = w.bodies[p.a];
+        const body &bb   = w.bodies[p.b];
+        const vec3  n    = p.m.normal;
+        const fp64  keep = o.tuning.force_kept, push = normal_keep( o );
+        c.a           = p.a;
+        c.b           = p.b;
+        c.count       = p.m.count;
+        c.pair        = pair;
+        c.friction    = std::sqrt( ba.friction * bb.friction );
+        c.restitution = std::fmax( ba.restitution, bb.restitution );
+        c.normal      = n;
+        c.tangent[0]  = any_perpendicular( n );
+        c.tangent[1]  = cross( n, c.tangent[0] );
+        vec3 mid[geometric::manifold_point_room], centre( 0, 0, 0 );
+        for( uint32 k = 0; k < c.count; ++k ) {
+          const geometric::manifold_point &mp = points.p[k];
+          const avbd_point_memory         &s  = memory.point[k];
+          mid[k]                              = ( mp.point_a + mp.point_b ) * 0.5;
+          centre                              = centre + mid[k];
+          c.arm_a[k]                          = mid[k] + n * ( mp.distance * 0.5 ) - ba.position;
+          c.arm_b[k]                          = mid[k] - n * ( mp.distance * 0.5 ) - bb.position;
+          c.turn[k][0]                        = cross( c.arm_a[k], n );
+          c.turn[k][1]                        = -cross( c.arm_b[k], n );
+          c.approach[k]                       = dot( n, ba.velocity - bb.velocity ) +
+                                                dot( c.turn[k][0], ba.angular_velocity ) +
+                                                dot( c.turn[k][1], bb.angular_velocity );
+          c.last[k]                           = s.push;
+          c.push[k] =
+            line_of( mp.distance, s.lambda_n * keep, s.penalty[0] * push, s.penalty[1] * push );
+        }
+        centre = centre / fp64( c.count );
+        for( uint32 k = 0; k < c.count; ++k ) {
+          const vec3 d = mid[k] - centre;
+          c.lever[k]   = len( d - n * dot( d, n ) );
+        }
+        const avbd_friction_memory &held = memory.friction;
+        const vec3 centre_a = centre - ba.position, centre_b = centre - bb.position;
+        for( int i = 0; i < 2; ++i ) {
+          c.slide[i][0] = cross( centre_a, c.tangent[i] );
+          c.slide[i][1] = -cross( centre_b, c.tangent[i] );
+          c.drag[i]     = line_of(
+            dot( c.tangent[i], held.slid ), dot( held.lambda_t, c.tangent[i] ) * keep,
+            held.penalty[0][i], held.penalty[1][i]
+          );
+          c.roll[i] = line_of(
+            dot( held.rolled, c.tangent[i] ), dot( held.lambda_r, c.tangent[i] ) * keep,
+            held.rolling_penalty[0][i], held.rolling_penalty[1][i]
+          );
+        }
+        c.twist =
+          line_of( held.twisted, held.lambda_w * keep, held.penalty[0][2], held.penalty[1][2] );
+        set_friction_bounds( c, o );
+      }
+
+      // Whether a pair hits: one of its points closes this step at more than impact_speed.
+      inline bool hits( const avbd_contact &c, fp64 impact_speed, fp64 h ) {
+        for( uint32 k = 0; k < c.count; ++k ) {
+          if( c.approach[k] < -impact_speed && c.push[k].c0 + c.approach[k] * h < 0 ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      // A contact point that comes back from the other body: its normal, its arms at the step's
+      // start and the speed along the normal there (below 0 approaching).
+      struct bounce_point {
+        uint32 a, b;
+        vec3   normal, arm_a, arm_b;
+        fp64   approach, restitution;
+      };
+
+      // Gives the point its bounce by an impulse, with `pushed` its normal impulse so far, held to
+      // push only. Returns the new one.
+      inline fp64 bounce( world &w, const avbd_start &st, const bounce_point &p, fp64 pushed ) {
+        body      &ba = w.bodies[p.a];
+        body      &bb = w.bodies[p.b];
+        const vec3 ra = rotate( p.arm_a, ba.rotation * conj( st.rotation[p.a] ) );
+        const vec3 rb = rotate( p.arm_b, bb.rotation * conj( st.rotation[p.b] ) );
+        const fp64 vn = dot(
+          p.normal, ( ba.velocity + cross( ba.angular_velocity, ra ) ) -
+                      ( bb.velocity + cross( bb.angular_velocity, rb ) )
+        );
+        const vec3 ja    = cross( ra, p.normal );
+        const vec3 jb    = cross( rb, p.normal );
+        const fp64 mass  = effective_mass( ba, bb, ja, jb );
+        const fp64 held  = std::fmax( pushed + ( -p.restitution * p.approach - vn ) * mass, 0.0 );
+        const fp64 apply = held - pushed;
+        ba.velocity      = ba.velocity + p.normal * ( apply * ba.inverse_mass );
+        ba.angular_velocity = ba.angular_velocity + ba.inverse_inertia * ( ja * apply );
+        bb.velocity         = bb.velocity - p.normal * ( apply * bb.inverse_mass );
+        bb.angular_velocity = bb.angular_velocity - bb.inverse_inertia * ( jb * apply );
+        return held;
+      }
+
+      // Friction sticks when its force is below this share of its bound. One that slides is scaled
+      // to the bound itself, so compared with all of it, rounding would decide.
+      constexpr fp64 below_bound = 1 - 1e-9;
+
+      // How far a pair has slid, rolled and twisted by the step's end, each since its friction last
+      // gave way: a row at its bound slips, and starts again from nothing.
+      inline void store_slip(
+        const avbd_contact &c, const pair_move &m, avbd_friction_memory &to
+      ) {
+        // the step's own move, without what it started from
+        const slide_values v  = slide_of( c, m, 0 );
+        const fp64         f0 = c.drag[0].lambda, f1 = c.drag[1].lambda;
+        const fp64         r = std::hypot( c.roll[0].lambda, c.roll[1].lambda );
+        to.slid = to.rolled = vec3( 0, 0, 0 );
+        to.twisted          = 0;
+        if( c.bound_t > 0 && std::sqrt( f0 * f0 + f1 * f1 ) < c.bound_t * below_bound ) {
+          to.slid = c.tangent[0] * ( c.drag[0].c0 + v.drag[0] ) +
+                    c.tangent[1] * ( c.drag[1].c0 + v.drag[1] );
+        }
+        if( r < c.bound_r * below_bound ) {
+          to.rolled = c.tangent[0] * ( c.roll[0].c0 + v.roll[0] ) +
+                      c.tangent[1] * ( c.roll[1].c0 + v.roll[1] );
+        }
+        if( std::fabs( c.twist.lambda ) < c.bound_w * below_bound ) {
+          to.twisted = c.twist.c0 + v.twist;
+        }
+      }
+
+      // Stores a pair back to its memory for the next step.
+      inline void store_contact(
+        const avbd_contact &c, avbd_contact_memory &to, const avbd_start &st, const avbd_options &o
+      ) {
+        const pair_move m     = move_of( st, c );
+        const fp64      along = dot( c.normal, m.moved );
+        for( uint32 k = 0; k < c.count; ++k ) {
+          const avbd_line   &l = c.push[k];
+          avbd_point_memory &s = to.point[k];
+          // the whole push, with what the last iteration's stiffness carried
+          const fp64 stiff = std::fmax( l.penalty[0], l.penalty[1] );
+          s.push =
+            std::fmax( -l.lambda - stiff * gap_of( c, k, m, along, o.tuning.overlap_left ), 0.0 );
+          s.lambda_n   = l.lambda;
+          s.penalty[0] = l.penalty[0];
+          s.penalty[1] = l.penalty[1];
+        }
+        const fp64 f0 = c.drag[0].lambda, f1 = c.drag[1].lambda;
+        to.friction.lambda_t = c.tangent[0] * f0 + c.tangent[1] * f1;
+        to.friction.lambda_w = c.twist.lambda;
+        to.friction.lambda_r = c.tangent[0] * c.roll[0].lambda + c.tangent[1] * c.roll[1].lambda;
+        for( int side = 0; side < 2; ++side ) {
+          for( int k = 0; k < 2; ++k ) {
+            to.friction.penalty[side][k]         = c.drag[k].penalty[side];
+            to.friction.rolling_penalty[side][k] = c.roll[k].penalty[side];
+          }
+          to.friction.penalty[side][2] = c.twist.penalty[side];
+        }
+        store_slip( c, m, to.friction );
+      }
+
+      // The impulse that a pair gave A over `h`, from its memory: a row's force on A is minus its
+      // multiplier along its Jacobian.
+      inline void store_impulse(
+        const avbd_contact &c, const avbd_contact_memory &m, contact_impulse &to, fp64 h
+      ) {
+        for( uint32 k = 0; k < c.count; ++k ) {
+          to.normal[k] = std::fmax( -m.point[k].lambda_n, 0.0 ) * h;
+          to.given[k]  = to.normal[k];
+        }
+        to.friction = m.friction.lambda_t * -h;
+        to.twist    = m.friction.lambda_w * -h;
+        to.rolling  = m.friction.lambda_r * -h;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx

@@ -1,22 +1,32 @@
 #pragma once
 
+#include "avbd.h"
 #include "contacts.h"
 #include "sleep.h"
 #include "soft_step.h"
 
 namespace styx {
   namespace physics {
+    enum solver_kind : uint32 {
+      solver_soft = 0, // the soft step (soft_step.h)
+      solver_avbd = 1, // AVBD (avbd.h), which doesn't solve joints yet
+    };
+
     struct step_options {
+      solver_kind     solver = solver_soft; // may change from one step to the next
       contact_options contacts;
-      soft_options    soft;
+      soft_options    soft; // read only when it is the solver, as avbd
+      avbd_options    avbd;
       sleep_options   sleep;
     };
 
-    // Moves the world by dt seconds, above 0. The solvers are tuned for 1/60. It is
+    // Moves the world by dt seconds, above 0. The solvers are tuned for 1/60. AVBD keeps its memory
+    // in `state`, made for this world (make_avbd_state); nullptr will do where only the soft step
+    // is used. AVBD without one is reported through STYX_MEM_FAIL, then abort. It is
     //
     //   find_contacts( w, find_pairs( w, o.contacts.reach, scratch ), o.contacts, scratch );
     //   const uint32 *island = wake_islands( w, scratch );
-    //   soft_step( w, dt, o.soft, scratch );
+    //   soft_step( w, dt, o.soft, scratch ); // or avbd_step( w, *state, dt, o.avbd, scratch )
     //   sleep_islands( w, island, dt, o.sleep, scratch );
     //
     // which can be called one by one instead, to do something of your own in between: change what
@@ -28,7 +38,9 @@ namespace styx {
     //
     // For a force on a body, add force x inverse_mass x dt to its velocity before the step, and
     // wake it (wake, world.h). Scratch is given back.
-    void step( world &w, fp64 dt, const step_options &o, mem::arena_ref scratch );
+    void step(
+      world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
+    );
   } // namespace physics
 } // namespace styx
 

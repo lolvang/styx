@@ -26,6 +26,7 @@ namespace styx {
         0,
         contact_set{ nullptr, 0, 0, contacts_a },
         contact_set{ nullptr, 0, 0, contacts_b },
+        0,
         col::fixed_unstable_map<uint64, uint32>( memory, joints )
       };
     }

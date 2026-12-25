@@ -142,6 +142,7 @@ namespace styx {
       uint32  free_joint_count;
       // the latest search's (contacts.h), and the one's before it, which they continue
       contact_set contacts, last_contacts;
+      uint64      searches; // how many there were: tells AVBD whether it was away (avbd.h)
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
       col::fixed_unstable_map<uint64, uint32> joined;

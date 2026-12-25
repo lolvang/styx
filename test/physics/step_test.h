@@ -29,7 +29,7 @@ namespace styx {
       body &at( body_id id ) { return *find_body( w, id ); }
       void  run( uint32 steps ) {
         for( uint32 i = 0; i < steps; ++i ) {
-          step( w, dt, o, scratch );
+          step( w, nullptr, dt, o, scratch );
         }
       }
     };
@@ -244,7 +244,7 @@ namespace styx {
       }
       for( uint32 i = 0; i < 40; ++i ) {
         const usize mark = a.scratch.pos();
-        step( a.w, a.dt, a.o, a.scratch );
+        step( a.w, nullptr, a.dt, a.o, a.scratch );
         CHECK( a.scratch.pos() == mark );
         const usize from = b.scratch.pos();
         find_contacts(

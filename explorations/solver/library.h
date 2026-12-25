@@ -4,15 +4,16 @@
 #include <memory>
 
 #include "contacts.h"
-#include "soft_step.h"
+#include "solve_step.h"
 // "library": every step's contacts found and solved by the library's physics layer as well, from
 // the same bodies and the same impulses, and compared with the exploration's to the bit. The scene
 // goes on with the exploration's.
 //
-// Solved are the soft step's worlds where the options are ones the library has: hertzshare=X, and
-// four or eight lanes. Waking and falling asleep are compared too where a scene sleeps. Rolling
-// resistance has no lanes here, so with lanes=1, which solves in the lanes' order, the largest
-// difference is reported in place of the bits.
+// Solved are the worlds where the options are ones the library has: the soft step's with
+// hertzshare=X, AVBD's where no joint has a body to move, both in four or eight lanes. Waking and
+// falling asleep are compared too where a scene sleeps. Rolling resistance has no lanes here, so
+// with lanes=1, which solves in the lanes' order, the largest difference is reported in place of
+// the bits.
 //
 // The library never leaves it to the compiler which multiply-adds to fuse, and clang does so here
 // unless built with -ffp-contract=off. Without it the joints differ by rounding at v3 and v4.
@@ -90,18 +91,39 @@ namespace solver {
     return true;
   }
 
+  // AVBD's options but the ones the library has as well must be the defaults, and it has no joints.
+  inline bool has_library_avbd( const world &w, const avbd_options &o ) {
+    const avbd_options    d;
+    const project_options p;
+    for( uint32 i = 0; i < w.joints.count; ++i ) {
+      if( !both_fixed( w, w.joints.items[i].a, w.joints.items[i].b ) ) {
+        return false;
+      }
+    }
+    return o.lanes >= 4 && o.params == d.params && !o.bdf2 && !o.midpoint && !o.trapezoid &&
+           o.gyroscopic && o.exact_rotation && o.restitution && o.statics_last &&
+           o.friction_per_manifold && o.slip_memory && o.stick && o.steps == 1 &&
+           !o.warm_by_iterations && o.warm_alpha > 0 && o.normal_fade >= 0 &&
+           o.friction_fade == 0 && o.start_scale == 1 && !o.post_stabilise && o.per_side == 6 &&
+           o.slop == 0 && o.project.enabled && o.project.keep == 0 && o.project.hold == p.hold &&
+           o.project.speed == p.speed;
+  }
+
   // A library world that follows a scene's.
   struct library_mirror {
-    mem::growing_arena memory, contacts_a, contacts_b;
-    physics::world     w;
-    uint32             joints = 0;
+    mem::growing_arena  memory, contacts_a, contacts_b, avbd_a, avbd_b;
+    physics::world      w;
+    physics::avbd_state avbd;
+    uint32              joints = 0;
 
     explicit library_mirror( const world &from )
     : memory( 1 << 16, 1 << 16, 1ull << 30 ), contacts_a( 1 << 16, 1 << 16, 1ull << 30 ),
-      contacts_b( 1 << 16, 1 << 16, 1ull << 30 ),
+      contacts_b( 1 << 16, 1 << 16, 1ull << 30 ), avbd_a( 1 << 16, 1 << 16, 1ull << 30 ),
+      avbd_b( 1 << 16, 1 << 16, 1ull << 30 ),
       w(
         physics::make_world( from.capacity, from.joints.capacity, memory, contacts_a, contacts_b )
-      ) {}
+      ),
+      avbd( physics::make_avbd_state( w, memory, avbd_a, avbd_b ) ) {}
 
     // The bodies as they are now, with the exploration's bounds, which the library makes in
     // another way; `last` holds the impulses that the solver has given the last contacts.
@@ -238,6 +260,41 @@ namespace solver {
       solver_ticks += os::ticks() - t0;
     }
 
+    // The library's AVBD step, with its own memory of the steps before.
+    void solve( const world &from, const avbd_options &o, fp64 dt, mem::arena_ref scratch ) {
+      copy( from );
+      w.gravity = from.gravity;
+      physics::avbd_options to;
+      to.iterations                = o.iterations;
+      to.stop_at                   = o.stop_at;
+      to.lanes                     = o.lanes;
+      to.rolling                   = o.rolling;
+      to.restitution_threshold     = o.restitution_threshold;
+      to.tuning.overlap_left       = alpha_or( o.contact_alpha, o );
+      to.tuning.slip_left          = alpha_or( o.friction_alpha, o );
+      to.tuning.force_kept         = warm_keep( o );
+      to.tuning.normal_start       = o.normal_start;
+      to.tuning.ramp               = o.beta_scale;
+      to.tuning.friction_ramp      = o.friction_ramp;
+      to.tuning.most               = o.max_scale;
+      to.tuning.normal_fade        = o.normal_fade;
+      to.tuning.impact_speed       = o.impact_speed;
+      to.tuning.rolling_reach      = o.rolling_reach;
+      to.tuning.push_apart         = o.project.share;
+      to.tuning.restitution_passes = o.restitution_iterations;
+      const int64 t0               = os::ticks();
+      physics::avbd_step( w, avbd, dt, to, scratch );
+      solver_ticks += os::ticks() - t0;
+    }
+
+    void solve( const world &from, const solver_settings &o, fp64 dt, mem::arena_ref scratch ) {
+      if( o.kind == solver_soft ) {
+        solve( from, o.soft, dt, scratch );
+      } else {
+        solve( from, o.avbd, dt, scratch );
+      }
+    }
+
     void compare_solved( const world &from ) {
       ++solver_steps;
       solver_bodies += from.count;
@@ -300,7 +357,7 @@ namespace solver {
     );
     const fp64 each = os::tick_seconds() * 1e6 / fp64( solver_steps > 0 ? solver_steps : 1 );
     std::printf(
-      "library soft step: %llu steps, %llu bodies, %llu contacts, %llu joints, %llu different, by "
+      "library solver: %llu steps, %llu bodies, %llu contacts, %llu joints, %llu different, by "
       "at most %.2g; "
       "us per step: exploration %.2f, library %.2f\n",
       (unsigned long long)solver_steps, (unsigned long long)solver_bodies,

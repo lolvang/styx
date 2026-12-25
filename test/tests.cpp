@@ -138,10 +138,10 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./collections/array_test.h"
 #include "./collections/heap_test.h"
 #include "./collections/map_test.h"
-#include "./collections/unstable_map_test.h"
 #include "./collections/ring_test.h"
 #include "./collections/str_test.h"
 #include "./collections/string_builder_test.h"
+#include "./collections/unstable_map_test.h"
 #include "./geometric/debug_mesh_test.h"
 #include "./geometric/gjk_test.h"
 #include "./geometric/hull_test.h"
@@ -170,10 +170,11 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 
 #include "./physics/joints_test.h"
 
+#include "./physics/avbd_test.h"
 #include "./physics/contacts_test.h"
-#include "./physics/wide_test.h"
 #include "./physics/soft_step_test.h"
 #include "./physics/step_test.h"
+#include "./physics/wide_test.h"
 
 #include "./random_test.h"
 #include "./trig_test.h"

@@ -50,6 +50,7 @@ namespace styx {
       w.last_contacts        = w.contacts;
       w.contacts             = out;
       w.contacts.reach       = o.reach;
+      ++w.searches;
       const contact_set &old = w.last_contacts;
       // both lists are sorted by slots, so they are walked side by side
       uint32 next = 0;

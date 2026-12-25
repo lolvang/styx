@@ -116,10 +116,12 @@ namespace solver {
     if( s.project_soft && s.solver.kind == solver_soft ) {
       project_before_soft( s, scratch );
     }
-    const bool solved = s.mirror != nullptr && s.solver.kind == solver_soft && !s.frozen &&
-                        !s.project_soft && has_library_soft_step( s.solver.soft );
+    const bool solved =
+      s.mirror != nullptr && !s.frozen &&
+      ( s.solver.kind == solver_soft ? !s.project_soft && has_library_soft_step( s.solver.soft ) :
+                                       has_library_avbd( s.w, s.solver.avbd ) );
     if( solved && s.steps % 2 == 0 ) {
-      s.mirror->solve( s.w, s.solver.soft, s.dt, scratch );
+      s.mirror->solve( s.w, s.solver, s.dt, scratch );
     }
     // the library's step comes second every other time, so it starts from a copy
     const usize kept_at = scratch.pos();
@@ -135,7 +137,7 @@ namespace solver {
     if( solved ) {
       solver_ticks_here += os::ticks() - solve_start;
       if( s.steps % 2 != 0 ) {
-        s.mirror->solve( before, s.solver.soft, s.dt, scratch );
+        s.mirror->solve( before, s.solver, s.dt, scratch );
       }
       s.mirror->compare_solved( s.w );
     }
